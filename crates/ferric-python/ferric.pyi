@@ -7120,7 +7120,7 @@ def run_tddft(
     (no polarizable or PCM response). None or an empty list is the vacuum run,
     bit for bit, and so is a list of zero charges. TDA and Casida, singlets and
     triplets, RHF/RKS and UHF/UKS, HF, GGA, hybrid and range-separated hybrid
-    functionals match PySCF `qmmm.mm_charge` to <= 4e-7 eV (water, formaldehyde,
+    functionals match PySCF `qmmm.mm_charge` to <= 5.2e-7 eV (water, formaldehyde,
     4-hydroxybenzaldehyde, NH2 / 6-31G, up to 96 charges; see the embedded TDDFT
     row of the validation page). For a `QmmmSystem`, pass
     `point_charges=sys.point_charges()` (and `smeared_charges=` for
