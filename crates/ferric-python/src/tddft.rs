@@ -141,12 +141,16 @@ impl PyTddftResult {
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` / `run_uhf` (`run_dft` / `run_uks` with `functional`) solves.
+///
+/// `point_charges` / `smeared_charges`: fixed classical charges, the `(q, x, y, z)` /
+/// `(q, x, y, z, width)` Bohr tuples of `run_rhf`, in the reference SCF's core Hamiltonian.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis, functional=None, n_roots=3, method="tda",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, scf_ri_j_precision=None,
     solver="auto", spin="singlet", reference="auto",
+    point_charges=None, smeared_charges=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
@@ -168,6 +172,8 @@ pub(crate) fn run_tddft(
     solver: &str,
     spin: &str,
     reference: &str,
+    point_charges: Option<Vec<(f64, f64, f64, f64)>>,
+    smeared_charges: Option<Vec<(f64, f64, f64, f64, f64)>>,
 ) -> PyResult<PyTddftResult> {
     use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
     let solver = TddftSolver::parse_config_str(solver)
@@ -234,7 +240,15 @@ pub(crate) fn run_tddft(
              Kohn-Sham grid, and functional=None (an HF reference) builds none",
         ));
     }
-    let mut scf_cfg = RhfConfig::default();
+    // Fixed classical charges are a one-electron operator: they enter the
+    // reference SCF's core Hamiltonian (`RhfConfig::external_potential`, the
+    // same lowering `run_rhf` / `run_dft` use) and reach the roots through
+    // the converged orbitals and orbital energies. The response kernel (A, B)
+    // has no h_core term, so `run_tddft_on` is unchanged. None/empty lists
+    // are `None`: the vacuum run, bit for bit.
+    let mut scf_cfg = RhfConfig::default().with_external_potential(
+        build_external_potential_with_smeared(point_charges, smeared_charges, None),
+    );
     let (scf, grid) = if let Some(xc_name) = functional {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
         scf_cfg = ks_jkfit_config(scf_cfg, xc_name, parse_ri_j_precision(scf_ri_j_precision)?);

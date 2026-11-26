@@ -7059,6 +7059,8 @@ def run_tddft(
     solver: str = "auto",
     spin: str = "singlet",
     reference: str = "auto",
+    point_charges: list[tuple[float, float, float, float]] | None = None,
+    smeared_charges: list[tuple[float, float, float, float, float]] | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7106,6 +7108,23 @@ def run_tddft(
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` / `run_uhf` (`run_dft` / `run_uks` with `functional`) solves.
+
+    point_charges / smeared_charges: fixed classical charges around the molecule,
+    the (q, x, y, z) and (q, x, y, z, width) tuples of `run_rhf` (charges in e,
+    coordinates and widths in Bohr, not Angstrom; width as in `run_rhf`). They are
+    added to the reference SCF's core Hamiltonian and reach the roots through its
+    orbitals and orbital energies; the response kernel has no core-Hamiltonian
+    term and is unchanged. This is electrostatic embedding: the electrochromic
+    shift of a chromophore in a fixed field (an aptamer pocket's or a solvent
+    snapshot's partial charges). The charges do not respond to the excitation
+    (no polarizable or PCM response). None or an empty list is the vacuum run,
+    bit for bit, and so is a list of zero charges. TDA and Casida, singlets and
+    triplets, RHF/RKS and UHF/UKS, HF, GGA, hybrid and range-separated hybrid
+    functionals match PySCF `qmmm.mm_charge` to <= 4e-7 eV (water, formaldehyde,
+    4-hydroxybenzaldehyde, NH2 / 6-31G, up to 96 charges; see the embedded TDDFT
+    row of the validation page). For a `QmmmSystem`, pass
+    `point_charges=sys.point_charges()` (and `smeared_charges=` for
+    Gaussian-smeared MM sites) with the QM region as `mol`.
     """
     ...
 
