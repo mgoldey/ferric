@@ -5794,6 +5794,19 @@ impl Config {
             ));
         }
 
+        // A solvated reference under linear response needs the solvent's own
+        // response term (nonequilibrium, optical dielectric), which is not
+        // built; refused as `[pcm]` is (PCM_KINDS). Fixed charges
+        // (`[external_potential]`, `[qmmm]`) need none and are accepted.
+        if self.cosmo.is_some() && matches!(kind, "tda" | "tddft") {
+            return Err(format!(
+                "[cosmo] is not supported with method.kind = \"{kind}\": the roots would come \
+                 from a solvated reference with no solvent response term in the linear-response \
+                 matrices. Remove [cosmo]; fixed charges in [external_potential] or [qmmm] are \
+                 supported."
+            ));
+        }
+
         self.validate_pcm(kind, task)?;
 
         self.validate_relativistic()?;

@@ -649,7 +649,10 @@ table and checks are shared with Python `run_rhf(solvent=...)`. See
 Conductor-like implicit solvent, applied to every SCF variant. It cannot be
 combined with `[pcm]`. `task = "energy"` only: COSMO has no analytic
 gradient, so `task = "optimize"` and `task = "frequencies"` with `[cosmo]` are
-errors. Use `[pcm]` (which has a gradient) for optimization.
+errors. Use `[pcm]` (which has a gradient) for optimization. `kind = "tda"`
+and `"tddft"` refuse it, as they refuse `[pcm]`: the linear-response matrices
+carry no solvent response term. Fixed charges (`[external_potential]`,
+`[qmmm]`) need none and run with them.
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
@@ -668,7 +671,11 @@ charge is an error.
 | `point_charges` | array of `{ q, x, y, z, width }` | `[]` | q in e; x, y, z in **Bohr**; `width` in **Bohr**, finite and > 0 | Written as `[[external_potential.point_charges]]` tables. `width` is optional: with it the charge is Gaussian-smeared, density ∝ exp(−r²/width²) and potential q·erf(r/width)/r (the Python `smeared_charges=`); without it the charge is a point. See `examples/water-rhf-smeared-charge.toml`. The order of the list changes the one-electron potential only by summation roundoff (reordering 6458 charges: 3e-15 to 1e-14 relative) and ferric does not reorder it; a different SCF iteration count was seen only for the closed-shell direct-J/K path, on rc7 and, on main, with `FERRIC_SCF_INCREMENTAL=1` below the incremental noise floor (see Sharp bits, "`energy_conv` is a sanity bound"). |
 | `field` | `[Ex, Ey, Ez]` | none | atomic units | Uniform electric field. |
 
-With both empty, the run is identical to a vacuum run.
+With both empty, the run is identical to a vacuum run. On `kind = "tda"`
+and `"tddft"` the charges enter the reference SCF; the response matrices
+have no core-Hamiltonian term and are unchanged (PySCF `qmmm.mm_charge`
+anchors on the [validation page](./validation.md#anchors), point and smeared
+charges; the `field` is not anchored for these kinds).
 
 ## `[cell]`
 
