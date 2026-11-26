@@ -33,7 +33,7 @@ validated set runs and is certified Smoke.
 The $\omega$ of this chapter is the range-separation parameter of a
 range-separated hybrid (section @sec:rsh); a driving frequency is $\nu$.
 
-**Known limits (2026-11-19).**
+**Known limits (2026-11-26).**
 
 - Restricted (RHF, RKS) and unrestricted (UHF, UKS) references only. ROHF
   and ROKS references are refused (section @sec:unrestricted-occupations-refusals).
@@ -51,6 +51,10 @@ range-separated hybrid (section @sec:rsh); a driving frequency is $\nu$.
 - The dense solver holds several $d\times d$ matrices, $d = n_on_v$, so its
   memory grows as $N^4$. The Davidson solver avoids them (section
   @sec:response-matrix-free-solvers); the RI tensors remain.
+- Fixed point and smeared charges enter the reference SCF only (section
+  @sec:response-external-charges). There is no environment response: no
+  polarizable embedding and no continuum solvent in $\mathbf A$ and
+  $\mathbf B$, and the CLI refuses `[pcm]` and `[cosmo]` on these kinds.
 - The OH radical runs TDA only in the validation: the zero mode of its
   degenerate ground state leaves the sign of its lowest Casida $\Omega^2$
   undetermined.
@@ -64,6 +68,7 @@ The chapter's tests and their reference data:
 | TDA and Casida roots against PySCF `TDA`/`TDDFT` | `crates/ferric-tddft/tests/validation_tddft.rs` | generator `scripts/validation/gen_tddft_refs.py`; grades in `site/src/reference/validation.md`, rows `tda` and `tddft` |
 | range-separated hybrids and triplets against PySCF `get_ab` | `crates/ferric-tddft/tests/validation_tddft_rsh.rs` | generator `scripts/validation/gen_tddft_rsh_refs.py`; RHF blocks for singlets, the UKS spin blocks for triplets; the response integrals, the SCF fit and the grid are matched to PySCF |
 | unrestricted roots and $\langle S^2\rangle$ against PySCF `tdscf.uhf.get_ab` | `crates/ferric-tddft/tests/validation_tddft_open_shell.rs` | generator `scripts/validation/gen_tddft_open_shell_refs.py` |
+| roots on a reference embedded in fixed point and smeared charges against PySCF `qmmm.mm_charge` then `get_ab` | `crates/ferric-tddft/tests/validation_tddft_embedded.rs` | generator `scripts/validation/gen_tddft_embedded_refs.py`; the vacuum generators' SCF fit and grid |
 | the exact limits of section @sec:rsh and the singlet + triplet identity of section @sec:triplets | unit tests in `crates/ferric-tddft/src` | exact identities |
 | the Davidson solvers against the dense solve | unit tests in `crates/ferric-tddft/src/davidson.rs` | the dense roots |
 | refusals | `crates/ferric-tddft/tests/refusals.rs` | |

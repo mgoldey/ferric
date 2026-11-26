@@ -436,7 +436,7 @@ The text also has 2015 distinct backticked snake_case names that are not in this
 | `ferric-integrals/src/oneelectron.rs::field_hcore_term` | function | [23.1](23-embedding/01-external-potentials.md) |
 | `ferric-integrals/src/oneelectron.rs::hcore` | function | [3.1](03-integrals/01-one-electron.md) |
 | `ferric-integrals/src/oneelectron.rs::hcore_ecp` | function | [3.1](03-integrals/01-one-electron.md), [3.5](03-integrals/05-ecp.md) |
-| `ferric-integrals/src/oneelectron.rs::hcore_ecp_with_external` | function | [23.1](23-embedding/01-external-potentials.md) |
+| `ferric-integrals/src/oneelectron.rs::hcore_ecp_with_external` | function | [19.1](19-tddft/01-response.md), [23.1](23-embedding/01-external-potentials.md) |
 | `ferric-integrals/src/oneelectron.rs::hcore_with_external` | function | [3.1](03-integrals/01-one-electron.md), [23.1](23-embedding/01-external-potentials.md) |
 | `ferric-integrals/src/oneelectron.rs::kinetic` | function | [3.1](03-integrals/01-one-electron.md), [3.6](03-integrals/06-pvp-x2c.md) |
 | `ferric-integrals/src/oneelectron.rs::nuclear` | function | [3.1](03-integrals/01-one-electron.md), [3.5](03-integrals/05-ecp.md), [3.6](03-integrals/06-pvp-x2c.md) |
@@ -1266,7 +1266,7 @@ The text also has 2015 distinct backticked snake_case names that are not in this
 | `ferric-scf/src/driver.rs::diagonalize_rect` | function | [7.2](07-hartree-fock/02-orthogonalization-and-guesses.md) |
 | `ferric-scf/src/driver.rs::effective_level_shift` | function | [8.2](08-convergence/02-level-shift-mom-smearing.md) |
 | `ferric-scf/src/driver.rs::open_shell_level_shift_ramp` | function | [8.2](08-convergence/02-level-shift-mom-smearing.md) |
-| `ferric-scf/src/driver.rs::prepare` | function | [23.1](23-embedding/01-external-potentials.md) |
+| `ferric-scf/src/driver.rs::prepare` | function | [19.1](19-tddft/01-response.md), [23.1](23-embedding/01-external-potentials.md) |
 | `ferric-scf/src/driver.rs::solvent_terms` | function | [22.3](22-implicit-solvation/03-reaction-field.md), [22.5](22-implicit-solvation/05-conductor-limit-and-cosmo.md), [23.3](23-embedding/03-polarizable-embedding.md) |
 | `ferric-scf/src/fock_assembly.rs::build_rsh_dfk_pair` | function | [9.4](09-kohn-sham/04-hybrids.md) |
 | `ferric-scf/src/fock_assembly.rs::resolve_jk_route` | function | [7.1](07-hartree-fock/01-energy-functionals.md), [7.3](07-hartree-fock/03-direct-and-incremental.md) |
@@ -1541,7 +1541,7 @@ The text also has 2015 distinct backticked snake_case names that are not in this
 | `ferric-scf/src/uhf_newton.rs::uhf_newton_step` | function | [8.3](08-convergence/03-second-order.md) |
 | `ferric-scf/src/x2c.rs::LIGHT_SPEED` | constant | [3.6](03-integrals/06-pvp-x2c.md) |
 | `ferric-scf/src/x2c.rs::contraction_matrix` | function | [3.6](03-integrals/06-pvp-x2c.md) |
-| `ferric-scf/src/x2c.rs::reference_hcore` | function | [3.6](03-integrals/06-pvp-x2c.md) |
+| `ferric-scf/src/x2c.rs::reference_hcore` | function | [3.6](03-integrals/06-pvp-x2c.md), [19.1](19-tddft/01-response.md) |
 | `ferric-scf/src/x2c.rs::refuse_relativistic` | function | [3.6](03-integrals/06-pvp-x2c.md), [14.1](14-derivatives/01-hf-gradient.md) |
 | `ferric-scf/src/x2c.rs::uncontracted_basis` | function | [3.6](03-integrals/06-pvp-x2c.md) |
 | `ferric-scf/src/x2c.rs::x2c1e_hcore` | function | [3.6](03-integrals/06-pvp-x2c.md) |

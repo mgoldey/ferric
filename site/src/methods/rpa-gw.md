@@ -329,6 +329,23 @@ closed-shell molecule forced through the unrestricted route (Python
 `reference="unrestricted"`) gives the restricted singlets and triplets
 together.
 
+**Fixed external charges.** Python `run_tddft(point_charges=,
+smeared_charges=)` takes the `(q, x, y, z)` and `(q, x, y, z, width)` tuples
+of `run_rhf`, in Bohr. The CLI reads `[external_potential]` point and
+smeared charges and the MM charges of `[qmmm]`. The charges enter the
+reference SCF's core Hamiltonian; A and B have no core-Hamiltonian term, so
+the response is unchanged and the charges act through the orbitals and
+orbital energies (`book/src/19-tddft/01-response.md#response-external-charges`).
+This gives the electrochromic shift of a chromophore in a fixed field, for
+example the partial charges of a binding pocket or a solvent snapshot. The
+charges do not respond to the excitation: there is no polarizable or
+continuum-solvent response term, and `run_tddft` has no `solvent=`. A
+`QmmmSystem` goes in as `run_tddft(sys.qm_molecule(), ...,
+point_charges=sys.point_charges(), smeared_charges=sys.smeared_charges())`;
+its Thole sites are not included. The roots match PySCF `qmmm.mm_charge` to
+the same 2e-5 eV bar as the vacuum comparisons (see
+[validation](../reference/validation.md#anchors)).
+
 Grade: Proven (narrow): water, formaldehyde and NH3 at 6-31G and
 aug-cc-pVDZ with HF, LDA, PBE and B3LYP match PySCF `TDA`/`TDDFT` to at most
 8.1e-4 eV on the default pruned grid (2.8e-6 eV for B3LYP/aug-cc-pVDZ on the

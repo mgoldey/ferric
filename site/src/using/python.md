@@ -374,6 +374,11 @@ as `response-grid`. With no
 methods match PySCF `TDA`/`TDDFT` to 1e-3 eV on the systems listed in
 [Capabilities and validation](../reference/validation.md#anchors).
 
+`point_charges=[(q, x, y, z), ...]` and `smeared_charges=[(q, x, y, z, width), ...]`
+(Bohr, as in `run_rhf`) embed the molecule in fixed classical charges: they
+enter the reference SCF, and the roots carry the field's electrochromic
+shift. An empty list is the vacuum run.
+
 ## Properties and charges
 
 The property functions take the molecule, the basis and a converged
