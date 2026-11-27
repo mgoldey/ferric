@@ -4313,6 +4313,18 @@
       }
      ]
     },
+    "memory_budget_explicit": {
+     "kind": "attribute"
+    },
+    "memory_budget_gb": {
+     "kind": "attribute"
+    },
+    "memory_plan": {
+     "kind": "attribute"
+    },
+    "memory_projected_peak_gb": {
+     "kind": "attribute"
+    },
     "method": {
      "kind": "attribute"
     },
@@ -11116,6 +11128,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "atom_character"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_tdhf_static_polarizability": [

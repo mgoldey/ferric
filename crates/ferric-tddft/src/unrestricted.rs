@@ -690,6 +690,7 @@ pub(crate) fn run_unrestricted(
             .zip(pcm.as_ref())
             .map(|(c, k)| PcmResponseRecord::new(c, k.n_tesserae(), true)),
         atom_character,
+        memory: crate::tddft::ResponseMemory::from_plan(&plan, config.memory_budget_bytes),
     })
 }
 

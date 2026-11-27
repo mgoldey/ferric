@@ -148,6 +148,14 @@ pub struct TddftConfig {
     /// [`ferric_core::memory::resolve_budget_bytes`] (env / cgroup / RAM
     /// auto-detect).
     ///
+    /// A run whose declared reservations exceed it is refused with
+    /// [`FerricError::MemoryExhausted`] and a per-term breakdown BEFORE the
+    /// first large allocation (`build_b_tensors` declares the RI tensors and
+    /// calls `MemoryPlan::check` before `stream_dressed_mo_band` runs), so an
+    /// over-large job fails in seconds instead of climbing until the OOM
+    /// killer or an operator stops it. What was declared comes back in
+    /// [`TddftResult::memory`].
+    ///
     /// This field did not exist before: the crate had NO budget machinery at
     /// all, so `[memory] budget_gb` and a caller-supplied ceiling were both
     /// unreachable from here, and `build_b_tensors` hardcoded
@@ -299,6 +307,69 @@ pub struct TddftResult {
     /// order; empty when it asked for none. Each root's hole and particle
     /// weights sum to 1 over the atoms.
     pub atom_character: Vec<AtomCharacterSet>,
+    /// What the memory plan declared, and the budget it was checked against.
+    pub memory: ResponseMemory,
+}
+
+/// What the run's memory plan declared: the projected peak of the response's
+/// own tensors and the budget it was checked against.
+///
+/// The peak is the sum of the plan's resident and per-worker reservations plus
+/// its largest transient one
+/// (`ferric_core::memory::plan::MemoryPlan::peak_bytes`), evaluated after the
+/// run, so it is what the gate in
+/// [`MemoryPlan::check`](ferric_core::memory::plan::MemoryPlan::check)
+/// compared against the budget.
+///
+/// It is a **lower bound on the process peak, not a prediction of it**: it
+/// counts the response tensors, the dense `(ia, jb)` matrices or the Davidson
+/// subspace, and the f_xc grid values, and it does not count the reference
+/// SCF's own residency, the integral engine's buffers, or the allocator's
+/// fragmentation. Measured ratios of real peak RSS to this number are on the
+/// TDDFT page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResponseMemory {
+    /// Sum of the declared reservations, in bytes, as the gate saw it.
+    pub projected_peak_bytes: usize,
+    /// The ceiling the reservations were checked against: the caller's
+    /// [`TddftConfig::memory_budget_bytes`] when set, else the resolved
+    /// default (env, cgroup or total RAM).
+    pub budget_bytes: usize,
+    /// Whether the budget came from the caller rather than the resolver.
+    pub budget_explicit: bool,
+    /// The largest single reservation, `(label, bytes)`.
+    pub largest: Option<(String, usize)>,
+    /// The breakdown, largest contributor first
+    /// (`MemoryPlan::report`).
+    pub report: String,
+}
+
+impl ResponseMemory {
+    /// Projected peak in GB (10⁹ bytes, as the plan's messages print it).
+    pub fn projected_peak_gb(&self) -> f64 {
+        self.projected_peak_bytes as f64 / 1e9
+    }
+
+    /// Budget in GB.
+    pub fn budget_gb(&self) -> f64 {
+        self.budget_bytes as f64 / 1e9
+    }
+
+    /// Read a finished plan.
+    pub(crate) fn from_plan(plan: &MemoryPlan, explicit: Option<usize>) -> Self {
+        let largest = plan
+            .reservations()
+            .iter()
+            .max_by_key(|r| r.bytes())
+            .map(|r| (r.label.clone(), r.bytes()));
+        Self {
+            projected_peak_bytes: plan.peak_bytes(),
+            budget_bytes: plan.budget_bytes(),
+            budget_explicit: explicit.is_some(),
+            largest,
+            report: plan.report(),
+        }
+    }
 }
 
 /// What the PCM response term of a run was.
@@ -1562,6 +1633,7 @@ pub fn run_tddft(
         iterations: roots.iterations,
         pcm: pcm_record,
         atom_character,
+        memory: ResponseMemory::from_plan(&plan, config.memory_budget_bytes),
     })
 }
 

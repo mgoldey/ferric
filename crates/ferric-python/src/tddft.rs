@@ -82,6 +82,19 @@ pub(crate) struct PyTddftResult {
     pub(crate) atom_partitions: Vec<String>,
     /// `(scheme, hole, particle)` per scheme, in the order asked for.
     pub(crate) atom_weights: Vec<(String, ndarray::Array2<f64>, ndarray::Array2<f64>)>,
+    /// Projected peak of the response's own declared tensors, in GB (10^9 B).
+    #[pyo3(get)]
+    pub(crate) memory_projected_peak_gb: f64,
+    /// The ceiling those reservations were checked against, in GB.
+    #[pyo3(get)]
+    pub(crate) memory_budget_gb: f64,
+    /// Whether that ceiling came from `memory_budget_gb=` rather than the
+    /// resolver.
+    #[pyo3(get)]
+    pub(crate) memory_budget_explicit: bool,
+    /// The per-term breakdown, largest first.
+    #[pyo3(get)]
+    pub(crate) memory_plan: String,
 }
 
 #[pymethods]
@@ -252,6 +265,15 @@ impl PyTddftResult {
 /// `point_charges` / `smeared_charges`: fixed classical charges, the `(q, x, y, z)` /
 /// `(q, x, y, z, width)` Bohr tuples of `run_rhf`, in the reference SCF's core Hamiltonian.
 ///
+/// `memory_budget_gb`: ceiling (GiB) on the response's declared allocations. A run whose
+/// plan exceeds it is refused with a per-term breakdown BEFORE the first large allocation,
+/// so an over-large job fails in seconds. It binds the dense (ia, jb) matrices or the
+/// Davidson subspace, the RI 3-index build and the f_xc grid values; it does not bind the
+/// reference SCF, so a budget below what the SCF needs does not refuse here. Omitted, the
+/// ceiling is the resolved default (FERRIC_MEM_BUDGET_GB, cgroup, or total RAM), which is
+/// why a 96-atom job can climb past 60 GB unchallenged on a large host.
+/// `TddftResult.memory_*` reports what was declared.
+///
 /// `atom_character`: `"mulliken"` or `"lowdin"`, or a list of both, adds
 /// `hole_weights` and `particle_weights`, `(n_roots, n_atoms)` arrays whose rows
 /// sum to 1, so a caller can ask where a root sits without a second SCF. A list
@@ -273,7 +295,7 @@ impl PyTddftResult {
     solver="auto", spin="singlet", reference="auto",
     point_charges=None, smeared_charges=None,
     solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None, pcm_lebedev_order=None,
-    amplitudes=false, atom_character=None,
+    amplitudes=false, atom_character=None, memory_budget_gb=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
@@ -303,6 +325,7 @@ pub(crate) fn run_tddft(
     pcm_lebedev_order: Option<usize>,
     amplitudes: bool,
     atom_character: Option<&Bound<'_, PyAny>>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<PyTddftResult> {
     use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
     let atom_character = parse_atom_character(atom_character)?;
@@ -448,6 +471,7 @@ pub(crate) fn run_tddft(
         spin,
         pcm: tddft_pcm,
         atom_character: atom_character.clone(),
+        memory_budget_bytes: crate::budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     };
     // The closure borrows only Rust values (the prepared system and locals
@@ -507,6 +531,10 @@ pub(crate) fn run_tddft(
         } else {
             None
         },
+        memory_projected_peak_gb: r.memory.projected_peak_gb(),
+        memory_budget_gb: r.memory.budget_gb(),
+        memory_budget_explicit: r.memory.budget_explicit,
+        memory_plan: r.memory.report.clone(),
         atom_partition: r
             .atom_character
             .first()

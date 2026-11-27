@@ -8854,6 +8854,20 @@ fn run_tddft_arm(
     if r.reference == ferric_scf::Spin::Unrestricted {
         println!("  reference <S^2> = {:.6}", r.s2_reference);
     }
+    // What the response declared, so a launcher sizing several jobs has the
+    // number without parsing the plan's own stderr audit line. It is the
+    // response's own tensors only; the real process peak is larger (see the
+    // TDDFT page).
+    println!(
+        "  declared memory peak {:.3} GB of {:.3} GB budget ({})",
+        r.memory.projected_peak_gb(),
+        r.memory.budget_gb(),
+        if r.memory.budget_explicit {
+            "[memory] budget_gb"
+        } else {
+            "resolved default"
+        }
+    );
     println!(
         "  {:>5}  {:>12}  {:>10}  {:>10}  {:>8}  {:>10}",
         "Root", "Energy (Ha)", "eV", "f", "<S^2>", "residual"

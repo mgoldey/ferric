@@ -3130,6 +3130,35 @@ class TddftResult:
         ...
 
     @property
+    def memory_projected_peak_gb(self) -> float:
+        """What the run's memory plan declared, in GB (10^9 B): the response's
+        resident and per-worker reservations plus its largest transient one.
+        This is the number the budget gate compared against, and a LOWER BOUND
+        on the process peak: it excludes the reference SCF, the integral
+        engine's buffers and the allocator's overhead. Measured ratios of real
+        peak RSS to this number are on the methods page."""
+        ...
+
+    @property
+    def memory_budget_gb(self) -> float:
+        """The ceiling those reservations were checked against, in GB: the
+        memory_budget_gb= argument when given (converted from GiB), else the
+        resolved default."""
+        ...
+
+    @property
+    def memory_budget_explicit(self) -> bool:
+        """True when that ceiling came from memory_budget_gb= rather than from
+        FERRIC_MEM_BUDGET_GB, a cgroup limit or total RAM."""
+        ...
+
+    @property
+    def memory_plan(self) -> str:
+        """The per-term breakdown of the plan, largest contributor first, as
+        the refusal message prints it."""
+        ...
+
+    @property
     def hole_weights(self) -> NDArray[np.float64] | None:
         """Per-atom weight of each root's hole density, (n_roots, n_atoms), in
         the molecule's atom order, with atom_character=; else None. Each row
@@ -7152,6 +7181,7 @@ def run_tddft(
     pcm_lebedev_order: int | None = None,
     amplitudes: bool = False,
     atom_character: str | Sequence[str] | None = None,
+    memory_budget_gb: float | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7245,6 +7275,15 @@ def run_tddft(
     S^1/2 for Loewdin, and O(nbasis * nmo^2) per root and scheme. Both
     partitions are conventions, not observables; see the TDDFT state-character
     section of the methods page.
+
+    memory_budget_gb: ceiling (GiB) on the response's declared allocations. A run whose
+    plan exceeds it raises MemoryBudgetError with a per-term breakdown BEFORE the first
+    large allocation, so an over-large job fails in seconds instead of climbing until it
+    is killed. It binds the dense (ia, jb) matrices or the Davidson subspace, the RI
+    3-index build and the f_xc grid values, and not the reference SCF. Omitted, the
+    ceiling is the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
+    TddftResult.memory_projected_peak_gb reports what was declared; it is a lower bound on
+    the process peak, measured at 1.5 to 3.1 times smaller (see the methods page).
     """
     ...
 

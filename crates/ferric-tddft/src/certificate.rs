@@ -154,6 +154,7 @@ pub fn tddft_certificate(
             ));
         }
     }
+    c = c.with_approximation("memory", memory_label(&result.memory));
     c = with_exchange_and_spin(c, aux, cfg, result);
     if let Some(p) = result.pcm.as_ref() {
         c = c.with_approximation("pcm-response", pcm_label(p));
@@ -162,6 +163,33 @@ pub fn tddft_certificate(
         c = c.cap_grade(Grade::Smoke, why);
     }
     c
+}
+
+/// The `memory` approximation: the declared peak of the response's own
+/// tensors, the ceiling it was checked against and where that ceiling came
+/// from, and the largest single term.
+///
+/// The wording says "declared" because that is what it is: the sum of the
+/// plan's reservations, which is a lower bound on the process peak. It does
+/// not include the reference SCF's residency or the integral engine's
+/// buffers, so a launcher sizing `n_workers × peak` should use the measured
+/// ratio on the TDDFT page, not this number alone.
+pub fn memory_label(m: &crate::ResponseMemory) -> String {
+    let source = if m.budget_explicit {
+        "caller budget"
+    } else {
+        "resolved default (env / cgroup / RAM)"
+    };
+    let largest = match m.largest.as_ref() {
+        Some((label, bytes)) => format!("; largest term {label} {:.3} GB", *bytes as f64 / 1e9),
+        None => String::new(),
+    };
+    format!(
+        "declared peak {:.3} GB of {:.3} GB [{source}]{largest}; response tensors only, \
+         excludes the reference SCF and integral buffers",
+        m.projected_peak_gb(),
+        m.budget_gb(),
+    )
 }
 
 /// The `pcm-response` approximation: which variant, the two dielectrics and
@@ -270,6 +298,13 @@ mod tests {
                 y: None,
             },
             atom_character: Vec::new(),
+            memory: crate::ResponseMemory {
+                projected_peak_bytes: 2_000_000_000,
+                budget_bytes: 8_000_000_000,
+                budget_explicit: true,
+                largest: Some(("B(P|ia) [b_ov]".to_string(), 1_500_000_000)),
+                report: String::new(),
+            },
         }
     }
 
@@ -313,7 +348,11 @@ mod tests {
         assert_eq!(c.capability, "tda");
         assert_eq!(c.grade, Grade::ProvenNarrow);
         let names: Vec<&str> = c.approximations.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["ri", "eigensolver"], "an HF reference has no grid");
+        assert_eq!(
+            names,
+            ["ri", "eigensolver", "memory"],
+            "an HF reference has no grid"
+        );
         let cas = TddftConfig::new(3, TddftMethod::Casida);
         assert_eq!(rhf_cert(&cas).capability, "tddft");
         let bad = ks().cap_grade(Grade::Ungraded, "SCF did not converge");
@@ -321,6 +360,43 @@ mod tests {
             tddft_certificate(&bad, "a", &tda, &result(TddftSolver::Dense), false).grade,
             Grade::Ungraded
         );
+    }
+
+    #[test]
+    fn memory_entry_names_the_peak_the_ceiling_and_where_it_came_from() {
+        let cfg = TddftConfig::new(3, TddftMethod::Tda);
+        let c = tddft_certificate(
+            &Certificate::for_method_kind("rhf"),
+            "a",
+            &cfg,
+            &result(TddftSolver::Dense),
+            false,
+        );
+        let detail = &c
+            .approximations
+            .iter()
+            .find(|a| a.name == "memory")
+            .expect("memory")
+            .detail;
+        assert!(
+            detail.contains("declared peak 2.000 GB of 8.000 GB"),
+            "{detail}"
+        );
+        assert!(detail.contains("[caller budget]"), "{detail}");
+        assert!(
+            detail.contains("largest term B(P|ia) [b_ov] 1.500 GB"),
+            "{detail}"
+        );
+        // The scope disclaimer is the point: this is not a process-peak guard.
+        assert!(detail.contains("excludes the reference SCF"), "{detail}");
+        // A resolved ceiling says so instead.
+        let mut r = result(TddftSolver::Dense);
+        r.memory.budget_explicit = false;
+        let c = tddft_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg, &r, false);
+        assert!(c
+            .approximations
+            .iter()
+            .any(|a| a.name == "memory" && a.detail.contains("resolved default")));
     }
 
     #[test]
