@@ -195,8 +195,8 @@ MRCI+Q / NEVPT2, ten cofacial cation dimers at 3.5–5.0 Å). With PBE50
 RI-K, and each state holding one monomer's Becke population at its nuclear
 charge, ferric's |H_ab| has a mean relative unsigned error of 4.6 % (n = 40)
 and the distance-decay constant 4.8 % (n = 10), against the paper's own
-CDFT/PBE50 5.3 % and 4.3 %. B3LYP overestimates by 21 % on average; PBE
-more (ethylene: +19 % at 3.5 Å). A from-scratch PySCF implementation of the
+CDFT/PBE50 5.3 % and 4.3 %. B3LYP overestimates by 21 % on average and PBE
+by 39 % (the paper's CDFT/PBE: +38.7 %). A from-scratch PySCF implementation of the
 same partition and coupling agrees to 1.2 % on the ethylene dimer. Three
 practical notes from that run: a semilocal or 20 %-exchange solve can stall
 at the root, where `level_shift=0.3` helps; on cyclobutadiene a shifted
