@@ -483,6 +483,62 @@ that manifold with nothing to show it; the per-atom hole and particle weights
 of `atom_character=` are what make the mixing visible. Read them on the
 inheritors before treating a tracked energy as a chromophore excitation.
 
+**Memory.** `run_tddft(memory_budget_gb=)` (CLI `[memory] budget_gb`) caps
+the response's declared allocations. A run whose plan exceeds the ceiling is
+refused with `MemoryBudgetError` and a per-term breakdown before the first
+large allocation: `build_b_tensors` declares the RI tensors and calls the gate
+before the MO-basis transform runs, so an over-large job fails in seconds
+instead of climbing until it is killed. Without the argument the ceiling is the
+resolved default (`FERRIC_MEM_BUDGET_GB`, a cgroup limit, or total RAM), which
+on a large host is no constraint at all. The budget binds the dense
+`(ia, jb)` matrices or the Davidson subspace, the RI 3-index build and the
+f_xc grid values; it does not bind the reference SCF.
+
+`TddftResult.memory_projected_peak_gb` reports what the plan declared and
+`memory_plan` the breakdown, so a launcher can size `n_workers × peak`. The
+certificate carries the same under `memory`.
+
+**That number is a lower bound on the process peak, not a prediction of it.**
+It counts the reservations the response declares and nothing else: not the
+reference SCF's residency, not the integral engine's buffers, not allocator
+overhead. MEASURED 2026-11-27, fractal3, 16 threads, B3LYP/TDA with the
+Davidson solver, peak RSS from `VmHWM`:
+
+| system | atoms | nbf | roots | declared | peak RSS | RSS / declared | wall |
+|---|---|---|---|---|---|---|---|
+| benzene / def2-SVP | 12 | 114 | 14 | 0.247 GB | 0.746 GB | 3.0 | 1.9 s |
+| DFHBI phenolate / def2-SVP | 27 | 297 | 6 | 1.829 GB | 3.537 GB | 1.9 | 15 s |
+| DFHBI phenolate / def2-SVP | 27 | 297 | 14 | 1.863 GB | 3.879 GB | 2.1 | 24 s |
+| DFHBI phenolate / def2-SVP | 27 | 297 | 28 | 1.924 GB | 4.576 GB | 2.4 | 37 s |
+| DFHBI phenolate / def2-TZVP | 27 | 612 | 14 | 6.727 GB | 10.310 GB | 1.5 | 92 s |
+| C20H42 / def2-SVP | 62 | 490 | 14 | 6.792 GB | 12.010 GB | 1.8 | 114 s |
+
+Read three things off that table.
+
+- **Size a launcher with the declared peak times 2 to 3**, not with the
+  declared peak. The ratio is 1.5 to 3.0 over this range and falls as the
+  system grows, because the fixed cost of the SCF and the integral engine is a
+  smaller share of a larger total.
+- **The root count barely moves the declared peak and does move the real
+  one.** From 6 to 28 roots the declaration grows 5 % (1.829 to 1.924 GB) while
+  peak RSS grows 29 % (3.537 to 4.576 GB): the dominant declared terms, the RI
+  tensors and the f_xc MO values on the grid, do not depend on the root count,
+  and the Davidson subspace and its per-iteration scratch are not declared
+  term by term. Budget by basis size; expect the roots to cost extra on top.
+- **Basis size is what drives it, not atom count.** 62 atoms at def2-SVP
+  (490 basis functions) and 27 atoms at def2-TZVP (612) declare 6.79 and
+  6.73 GB, within 1 % of each other. Over this range the declared peak goes
+  roughly as `nbf²·²`, so doubling the basis is a four- to five-fold cost. A
+  job sized by atom count alone will be wrong whenever the heavy-atom fraction
+  or the basis changes: a 96-atom dye-and-nucleobase cluster at def2-SVP has
+  been measured at 63.6 GB of resident memory and still climbing, where the
+  atom count alone suggests twice the 62-atom alkane above.
+
+The practical recipe: run one representative system, read
+`memory_projected_peak_gb`, multiply by 2.5, and pass that as
+`memory_budget_gb` for the series so that an outlier fails fast rather than
+taking the host down.
+
 **Implicit solvent (IEF-PCM).** Python `run_tddft(solvent="water")` (a name or a
 dielectric constant, as in `run_dft`) converges the reference SCF with the
 static-dielectric reaction field and adds the solvent polarisation induced by
