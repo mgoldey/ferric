@@ -3077,7 +3077,7 @@ class TddftResult:
 
     @property
     def pcm_solvation(self) -> str | None:
-        """"nonequilibrium" or "equilibrium" with solvent=; None in vacuum."""
+        """ "nonequilibrium" or "equilibrium" with solvent=; None in vacuum."""
         ...
 
     @property

@@ -338,13 +338,28 @@ the response is unchanged and the charges act through the orbitals and
 orbital energies (`book/src/19-tddft/01-response.md#response-external-charges`).
 This gives the electrochromic shift of a chromophore in a fixed field, for
 example the partial charges of a binding pocket or a solvent snapshot. The
-charges do not respond to the excitation: there is no polarizable or
-continuum-solvent response term, and `run_tddft` has no `solvent=`. A
+charges do not respond to the excitation: there is no polarizable response
+term for them. A
 `QmmmSystem` goes in as `run_tddft(sys.qm_molecule(), ...,
 point_charges=sys.point_charges(), smeared_charges=sys.smeared_charges())`;
 its Thole sites are not included. The roots match PySCF `qmmm.mm_charge` to
 the same 2e-5 eV bar as the vacuum comparisons (see
 [validation](../reference/validation.md#anchors)).
+
+**Implicit solvent (IEF-PCM).** Python `run_tddft(solvent="water")` (a name or a
+dielectric constant, as in `run_dft`) converges the reference SCF with the
+static-dielectric reaction field and adds the solvent polarisation induced by
+each transition density to A and B, where the Coulomb term sits
+(`book/src/19-tddft/07-pcm.md#pcm-kernel`). `pcm_solvation="nonequilibrium"`
+(default, for vertical absorption) builds that term at the optical dielectric
+`pcm_eps_optical` (n² of a named solvent; water 1.3328² = 1.776; a numeric
+`solvent` needs it); `"equilibrium"` uses the static one. TDA and Casida,
+singlets and triplets (no kernel term), RHF/RKS and UHF/UKS, HF, GGA, hybrid
+and range-separated functionals. On PySCF's cavity the roots match PySCF
+`TDSCFWithSolvent` to the 2e-5 eV bar; on ferric's own cavity the solvent
+shift matches PySCF's to 0.6 meV on formaldehyde (see
+[validation](../reference/validation.md#anchors)). Linear response only: no
+state-specific correction. The CLI refuses `[pcm]` on `tda` and `tddft`.
 
 Grade: Proven (narrow): water, formaldehyde and NH3 at 6-31G and
 aug-cc-pVDZ with HF, LDA, PBE and B3LYP match PySCF `TDA`/`TDDFT` to at most

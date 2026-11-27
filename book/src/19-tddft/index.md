@@ -16,15 +16,16 @@ dipoles and oscillator strengths. Section @sec:kernel covers the
 exchange-correlation kernel and which functionals are accepted, section
 @sec:rsh range-separated hybrids, and section @sec:triplets triplets. Section @sec:unrestricted
 solves the spin-conserving problem of UHF and UKS references and gives
-$\langle S^2\rangle$ for each root.
+$\langle S^2\rangle$ for each root. Section @sec:td-pcm adds the IEF-PCM solvent response
+(nonequilibrium or equilibrium) to $\mathbf A$ and $\mathbf B$.
 
 The kernel itself is derived in section @sec:fxc, and the matrix
 $\mathbf A + \mathbf B$ is the orbital Hessian of sections @sec:second-order and @sec:stability.
 
 | CLI kind | Python | Sections | Grade |
 |---|---|---|---|
-| `tda` | `run_tddft(method="tda")` | @sec:response to @sec:unrestricted | Proven (narrow) |
-| `tddft` (Casida) | `run_tddft(method="casida")` | @sec:response to @sec:unrestricted | Proven (narrow) |
+| `tda` | `run_tddft(method="tda")` | @sec:response to @sec:td-pcm | Proven (narrow) |
+| `tddft` (Casida) | `run_tddft(method="casida")` | @sec:response to @sec:td-pcm | Proven (narrow) |
 
 The grades and their envelopes are the `tda` and `tddft` rows of
 `site/src/reference/validation.md`. A functional or spin outside the
@@ -52,9 +53,11 @@ range-separated hybrid (section @sec:rsh); a driving frequency is $\nu$.
   memory grows as $N^4$. The Davidson solver avoids them (section
   @sec:response-matrix-free-solvers); the RI tensors remain.
 - Fixed point and smeared charges enter the reference SCF only (section
-  @sec:response-external-charges). There is no environment response: no
-  polarizable embedding and no continuum solvent in $\mathbf A$ and
-  $\mathbf B$, and the CLI refuses `[pcm]` and `[cosmo]` on these kinds.
+  @sec:response-external-charges): no polarizable embedding in $\mathbf A$
+  and $\mathbf B$. IEF-PCM enters both the reference and the response
+  (section @sec:td-pcm), in linear response only, with no state-specific
+  correction, and from Python only: the CLI refuses `[pcm]` and `[cosmo]` on
+  these kinds.
 - The OH radical runs TDA only in the validation: the zero mode of its
   degenerate ground state leaves the sign of its lowest Casida $\Omega^2$
   undetermined.
