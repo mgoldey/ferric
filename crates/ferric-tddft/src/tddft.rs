@@ -49,6 +49,8 @@
 use crate::davidson::{davidson_casida, davidson_tda, DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
+use crate::pcm::PcmKernel;
+pub use crate::pcm::{PcmSolvation, TddftPcm};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
@@ -176,6 +178,10 @@ pub struct TddftConfig {
     pub davidson: DavidsonSettings,
     /// Singlet (default) or `M_S = 0` triplet excitations.
     pub spin: ResponseSpin,
+    /// IEF-PCM solvent response (`None`: vacuum kernel). The reference must
+    /// have been converged with the same ground-state model
+    /// (`RhfConfig::pcm == Some(pcm.pcm)`); see [`TddftPcm`].
+    pub pcm: Option<TddftPcm>,
 }
 
 impl TddftConfig {
@@ -202,6 +208,7 @@ impl TddftConfig {
             solver: TddftSolver::Auto,
             davidson: DavidsonSettings::default(),
             spin: ResponseSpin::Singlet,
+            pcm: None,
         }
     }
 }
@@ -265,6 +272,36 @@ pub struct TddftResult {
     pub residuals: Vec<f64>,
     /// Davidson iterations (0 for the dense solver).
     pub iterations: usize,
+    /// The PCM response that entered the kernel (`None`: vacuum kernel).
+    pub pcm: Option<PcmResponseRecord>,
+}
+
+/// What the PCM response term of a run was.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PcmResponseRecord {
+    /// Equilibrium or nonequilibrium.
+    pub solvation: PcmSolvation,
+    /// Static dielectric of the ground-state reaction field.
+    pub epsilon: f64,
+    /// Dielectric of the response kernel (`ε∞` or `ε`).
+    pub epsilon_response: f64,
+    /// Cavity tesserae.
+    pub n_tesserae: usize,
+    /// Whether the term entered A and B: false for restricted triplets, whose
+    /// transition density carries no charge.
+    pub kernel_term: bool,
+}
+
+impl PcmResponseRecord {
+    pub(crate) fn new(cfg: &TddftPcm, n_tesserae: usize, kernel_term: bool) -> Self {
+        Self {
+            solvation: cfg.solvation,
+            epsilon: cfg.pcm.epsilon,
+            epsilon_response: cfg.response_epsilon(),
+            n_tesserae,
+            kernel_term,
+        }
+    }
 }
 
 impl std::fmt::Display for TddftResult {
@@ -1072,6 +1109,7 @@ pub(crate) fn select_roots(
 }
 
 /// The dense path: assemble A (and B), add the f_xc block, diagonalize.
+#[allow(clippy::too_many_arguments)]
 fn solve_dense(
     config: &TddftConfig,
     scf: &ScfResult,
@@ -1079,6 +1117,7 @@ fn solve_dense(
     ri: &RiTensors,
     mix: ExchangeMix,
     kernel: Option<&SingletKernel>,
+    pcm: Option<&PcmKernel>,
     acc: &mut PhaseAccumulator,
 ) -> Result<Roots, FerricError> {
     let (nocc, nvir) = (space.nocc, space.nvir);
@@ -1088,6 +1127,13 @@ fn solve_dense(
     let mut a = acc.time("dense: A assembly", || {
         build_a_matrix(eps, nocc, nvir, ri, mix, c_j)
     });
+    // The PCM term sits where c_J (ia|jb) does, in A and in B.
+    let pcm_block = pcm
+        .filter(|_| c_j != 0.0)
+        .map(|p| acc.time("dense: PCM block", || c_j * &p.dense()));
+    if let Some(p) = &pcm_block {
+        a += p;
+    }
     match config.method {
         TddftMethod::Tda => {
             acc.time("dense: f_xc block", || {
@@ -1107,6 +1153,9 @@ fn solve_dense(
             let mut b_mat = acc.time("dense: B assembly", || {
                 build_b_matrix(nocc, nvir, ri, mix, c_j)
             });
+            if let Some(p) = &pcm_block {
+                b_mat += p;
+            }
             acc.time("dense: f_xc block", || {
                 add_fxc_block(kernel, spin, scf, nocc, nvir, &mut [&mut a, &mut b_mat])
             })?;
@@ -1151,6 +1200,7 @@ fn response_operator<'a>(
     mix: ExchangeMix,
     spin: ResponseSpin,
     fxc: Option<SingletOvFxc>,
+    pcm: Option<&'a PcmKernel>,
 ) -> ResponseOperator<'a> {
     ResponseOperator {
         diag: space.orbital_differences(eps),
@@ -1165,6 +1215,7 @@ fn response_operator<'a>(
             .zip(mix.long_range())
             .map(|(lr, dc)| (lr.tensors(), dc)),
         fxc,
+        pcm,
     }
 }
 
@@ -1177,6 +1228,7 @@ fn solve_davidson(
     ri: &RiTensors,
     mix: ExchangeMix,
     kernel: Option<&SingletKernel>,
+    pcm: Option<&PcmKernel>,
     plan: &mut MemoryPlan,
     acc: &mut PhaseAccumulator,
 ) -> Result<Roots, FerricError> {
@@ -1209,7 +1261,7 @@ fn solve_davidson(
                 .transpose()
         })
         .map_err(|e| FerricError::General(format!("run_tddft: f_xc operator: {e}")))?;
-    let op = response_operator(space, scf.eps_r(), ri, mix, config.spin, fxc);
+    let op = response_operator(space, scf.eps_r(), ri, mix, config.spin, fxc, pcm);
     let s = &config.davidson;
     let out: DavidsonOutcome = match config.method {
         TddftMethod::Tda => davidson_tda(|x| op.apply_a(x, acc), &op.diag, config.n_roots, s)?,
@@ -1388,6 +1440,29 @@ pub fn run_tddft(
     let mut plan = plan_response_memory(config, solver, dim, xc_def.is_some());
     let ri = build_response_tensors(obs, dfbs, &space, mix, config, &mut plan, &mut acc)?;
     let kernel = timed_kernel(mol, obs, xc_def, &config.grid, scf, &mut acc)?;
+    // A triplet transition density carries no charge: no PCM term to build.
+    let pcm_kernel = match config.pcm.as_ref() {
+        Some(p) if coulomb_factor(config.spin) != 0.0 => {
+            if solver == TddftSolver::Dense {
+                reserve_pcm_dense(&mut plan, dim);
+            }
+            Some(acc.time("PCM response setup", || {
+                PcmKernel::build(p, mol, obs, &[&space], &mut plan)
+            })?)
+        }
+        _ => None,
+    };
+    let pcm_record = match config.pcm.as_ref() {
+        None => None,
+        Some(p) => {
+            let nt = match &pcm_kernel {
+                Some(k) => k.n_tesserae(),
+                // A triplet run builds no kernel; count the cavity it would use.
+                None => ferric_pcm::PcmContext::new(mol, &p.pcm)?.n_tesserae(),
+            };
+            Some(PcmResponseRecord::new(p, nt, pcm_kernel.is_some()))
+        }
+    };
     let roots = match solver {
         TddftSolver::Davidson => solve_davidson(
             config,
@@ -1396,10 +1471,20 @@ pub fn run_tddft(
             &ri,
             mix,
             kernel.as_ref(),
+            pcm_kernel.as_ref(),
             &mut plan,
             &mut acc,
         )?,
-        _ => solve_dense(config, scf, &space, &ri, mix, kernel.as_ref(), &mut acc)?,
+        _ => solve_dense(
+            config,
+            scf,
+            &space,
+            &ri,
+            mix,
+            kernel.as_ref(),
+            pcm_kernel.as_ref(),
+            &mut acc,
+        )?,
     };
 
     let (oscillator_strengths, transition_dipoles) =
@@ -1421,7 +1506,18 @@ pub fn run_tddft(
         solver,
         residuals: roots.residuals,
         iterations: roots.iterations,
+        pcm: pcm_record,
     })
+}
+
+/// The dense PCM block (`L_σᵀ Q L_τ`, its transpose and the scaled copy)
+/// built while A is live.
+pub(crate) fn reserve_pcm_dense(plan: &mut MemoryPlan, dim: usize) {
+    plan.reserve(
+        "PCM dense block",
+        3usize.saturating_mul(dim.saturating_mul(dim)),
+        Lifetime::Transient,
+    );
 }
 
 /// [`run_tddft`] on the system `aux` was prepared on; see [`PreparedAux`] for
@@ -1643,7 +1739,7 @@ mod tests {
             )
             .unwrap()
         });
-        let op = response_operator(&space, eps, &ri, mix, spin, fxc);
+        let op = response_operator(&space, eps, &ri, mix, spin, fxc, None);
         let mut acc = PhaseAccumulator::new();
         let eye = Array2::<f64>::eye(dim);
         let a_mf = op.apply_a(&eye, &mut acc).unwrap();

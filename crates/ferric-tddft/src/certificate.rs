@@ -155,10 +155,33 @@ pub fn tddft_certificate(
         }
     }
     c = with_exchange_and_spin(c, aux, cfg, result);
+    if let Some(p) = result.pcm.as_ref() {
+        c = c.with_approximation("pcm-response", pcm_label(p));
+    }
     if let Some(why) = outside_envelope(cfg.xc.as_deref(), result.spin, result.omega) {
         c = c.cap_grade(Grade::Smoke, why);
     }
     c
+}
+
+/// The `pcm-response` approximation: which variant, the two dielectrics and
+/// the cavity size.
+pub fn pcm_label(p: &crate::PcmResponseRecord) -> String {
+    let term = if p.kernel_term {
+        format!(
+            "solvent response to the transition density at eps = {} in A and B",
+            p.epsilon_response
+        )
+    } else {
+        "no kernel term (a restricted triplet transition density has no charge)".to_string()
+    };
+    format!(
+        "IEF-PCM linear response, {}: ground-state reaction field at eps = {}, {term}; \
+         {} tesserae; no state-specific (corrected linear-response) term",
+        p.solvation.name(),
+        p.epsilon,
+        p.n_tesserae
+    )
 }
 
 /// The model choices of [`tddft_certificate`] beyond the reference: a
@@ -240,6 +263,7 @@ mod tests {
             } else {
                 0
             },
+            pcm: None,
         }
     }
 

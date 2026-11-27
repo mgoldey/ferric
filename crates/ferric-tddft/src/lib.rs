@@ -6,9 +6,11 @@
 pub mod certificate;
 pub mod davidson;
 mod matvec;
+mod pcm;
 pub mod tddft;
 mod unrestricted;
 
 pub use tddft::{
-    run_tddft, run_tddft_on, ResponseSpin, TddftConfig, TddftMethod, TddftResult, TddftSolver,
+    run_tddft, run_tddft_on, PcmResponseRecord, PcmSolvation, ResponseSpin, TddftConfig,
+    TddftMethod, TddftPcm, TddftResult, TddftSolver,
 };
