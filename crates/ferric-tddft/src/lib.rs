@@ -11,7 +11,9 @@ mod pcm;
 pub mod tddft;
 mod unrestricted;
 
+pub use character::AtomPartitioner;
 pub use tddft::{
-    run_tddft, run_tddft_on, Excitation, PairSpin, PcmResponseRecord, PcmSolvation, ResponseSpin,
-    RootAmplitudes, TddftConfig, TddftMethod, TddftPcm, TddftResult, TddftSolver,
+    run_tddft, run_tddft_on, AtomCharacter, AtomPartition, Excitation, PairSpin, PcmResponseRecord,
+    PcmSolvation, ResponseSpin, RootAmplitudes, TddftConfig, TddftMethod, TddftPcm, TddftResult,
+    TddftSolver,
 };

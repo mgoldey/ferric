@@ -46,8 +46,8 @@
 //! Under `FERRIC_TIMING` a phase table is printed to stderr (RI tensors,
 //! kernel setup, assembly / products, eigensolve, oscillator strengths).
 
-use crate::character::x_minus_y;
-pub use crate::character::{Excitation, PairSpin, RootAmplitudes};
+use crate::character::{ao_atoms, x_minus_y, AtomPartitioner};
+pub use crate::character::{AtomCharacter, AtomPartition, Excitation, PairSpin, RootAmplitudes};
 use crate::davidson::{davidson_casida, davidson_tda, DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
@@ -184,6 +184,14 @@ pub struct TddftConfig {
     /// have been converged with the same ground-state model
     /// (`RhfConfig::pcm == Some(pcm.pcm)`); see [`TddftPcm`].
     pub pcm: Option<TddftPcm>,
+    /// Report [`TddftResult::atom_character`] with this population analysis
+    /// (`None`, the default: not reported).
+    ///
+    /// Opt-in because it costs work after the roots are converged: the AO
+    /// overlap, one `S^{1/2}` for Löwdin, and per root two MO-basis
+    /// contractions plus `O(nbasis · nmo²)` for the partition. That is small
+    /// next to the response solve and not free.
+    pub atom_character: Option<AtomPartition>,
 }
 
 impl TddftConfig {
@@ -211,6 +219,7 @@ impl TddftConfig {
             davidson: DavidsonSettings::default(),
             spin: ResponseSpin::Singlet,
             pcm: None,
+            atom_character: None,
         }
     }
 }
@@ -279,6 +288,10 @@ pub struct TddftResult {
     /// `X` and `Y` of each root and their dominant `i → a` pairs
     /// ([`RootAmplitudes::dominant_pairs`]).
     pub amplitudes: RootAmplitudes,
+    /// Per-atom hole and particle weights of each root, same ordering as the
+    /// energies; `None` unless [`TddftConfig::atom_character`] asked for them.
+    /// Each root's hole and particle weights sum to 1 over the atoms.
+    pub atom_character: Option<Vec<AtomCharacter>>,
 }
 
 /// What the PCM response term of a run was.
@@ -1508,6 +1521,21 @@ pub fn run_tddft(
     let (oscillator_strengths, transition_dipoles) =
         transition_properties(obs, &space, &roots, config.spin, &mut acc)?;
 
+    let amplitudes = RootAmplitudes::from_solver(
+        vec![(space.nocc, space.nvir)],
+        &roots.amplitudes,
+        roots.xmy.as_ref(),
+    );
+    let atom_character = atom_character(
+        config,
+        mol,
+        obs,
+        &amplitudes,
+        &[(&space.c_occ, &space.c_vir)],
+        roots.omega.len(),
+        &mut acc,
+    )?;
+
     Ok(TddftResult {
         excitation_energies: roots.omega.to_vec(),
         oscillator_strengths,
@@ -1522,14 +1550,36 @@ pub fn run_tddft(
         s2_reference: 0.0,
         fxc_included: kernel.is_some(),
         solver,
-        amplitudes: RootAmplitudes::from_solver(
-            vec![(space.nocc, space.nvir)],
-            &roots.amplitudes,
-            roots.xmy.as_ref(),
-        ),
+        amplitudes,
         residuals: roots.residuals,
         iterations: roots.iterations,
         pcm: pcm_record,
+        atom_character,
+    })
+}
+
+/// [`TddftConfig::atom_character`] applied to the converged roots: the AO
+/// overlap, the partition's metric and the per-root hole and particle
+/// weights, or `None` when the caller did not ask for them.
+///
+/// The arrays are `O(nbasis · nmo)` and are built after the response tensors
+/// and the dense matrices are gone, so they are not in the memory plan.
+pub(crate) fn atom_character(
+    config: &TddftConfig,
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    amplitudes: &RootAmplitudes,
+    mos: &[(&Array2<f64>, &Array2<f64>)],
+    n_roots: usize,
+    acc: &mut PhaseAccumulator,
+) -> Result<Option<Vec<AtomCharacter>>, FerricError> {
+    let Some(partition) = config.atom_character else {
+        return Ok(None);
+    };
+    acc.time("atom-resolved character", || {
+        let s = oneelectron::overlap(obs);
+        let p = AtomPartitioner::new(&s, ao_atoms(obs), mol.atoms.len(), partition)?;
+        p.characters(amplitudes, mos, n_roots).map(Some)
     })
 }
 

@@ -650,6 +650,23 @@ pub(crate) fn run_unrestricted(
     );
     let s2 = ur.x.columns().into_iter().map(|x| so.excited(x)).collect();
 
+    let amplitudes = RootAmplitudes::from_solver(
+        sp.spins.iter().map(|o| (o.nocc, o.nvir)).collect(),
+        &ur.roots.amplitudes,
+        ur.roots.xmy.as_ref(),
+    );
+    let mos: Vec<(&Array2<f64>, &Array2<f64>)> =
+        sp.spins.iter().map(|o| (&o.c_occ, &o.c_vir)).collect();
+    let atom_character = crate::tddft::atom_character(
+        config,
+        mol,
+        obs,
+        &amplitudes,
+        &mos,
+        ur.roots.omega.len(),
+        &mut acc,
+    )?;
+
     Ok(TddftResult {
         excitation_energies: ur.roots.omega.to_vec(),
         oscillator_strengths,
@@ -664,11 +681,7 @@ pub(crate) fn run_unrestricted(
         s2_reference: so.reference(),
         fxc_included: kernel.is_some(),
         solver,
-        amplitudes: RootAmplitudes::from_solver(
-            sp.spins.iter().map(|o| (o.nocc, o.nvir)).collect(),
-            &ur.roots.amplitudes,
-            ur.roots.xmy.as_ref(),
-        ),
+        amplitudes,
         residuals: ur.roots.residuals,
         iterations: ur.roots.iterations,
         pcm: config
@@ -676,6 +689,7 @@ pub(crate) fn run_unrestricted(
             .as_ref()
             .zip(pcm.as_ref())
             .map(|(c, k)| PcmResponseRecord::new(c, k.n_tesserae(), true)),
+        atom_character,
     })
 }
 

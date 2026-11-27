@@ -8814,6 +8814,10 @@ fn run_tddft_arm(
             .map(|p| cfg.tddft_pcm(p))
             .transpose()
             .map_err(CliError::msg)?,
+        // The atom-resolved character is a Python-side descriptor: the CLI
+        // prints energies, oscillator strengths and `<S^2>`, and has no
+        // output row for an (n_roots, n_atoms) table.
+        atom_character: None,
     };
     if let Some(p) = config.pcm.as_ref() {
         println!(

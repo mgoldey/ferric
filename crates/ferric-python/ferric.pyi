@@ -3118,6 +3118,26 @@ class TddftResult:
         ...
 
     @property
+    def atom_partition(self) -> str | None:
+        """The population analysis behind hole_weights / particle_weights:
+        "mulliken" or "lowdin" with atom_character=, else None."""
+        ...
+
+    @property
+    def hole_weights(self) -> NDArray[np.float64] | None:
+        """Per-atom weight of each root's hole density, (n_roots, n_atoms), in
+        the molecule's atom order, with atom_character=; else None. Each row
+        sums to 1. A Mulliken entry can be slightly negative in a diffuse
+        basis."""
+        ...
+
+    @property
+    def particle_weights(self) -> NDArray[np.float64] | None:
+        """Per-atom weight of each root's particle density, as
+        hole_weights."""
+        ...
+
+    @property
     def y_amplitudes(self) -> NDArray[np.float64] | None:
         """Y per root (Casida with amplitudes=True); else None."""
         ...
@@ -7113,6 +7133,7 @@ def run_tddft(
     pcm_eps_optical: float | None = None,
     pcm_lebedev_order: int | None = None,
     amplitudes: bool = False,
+    atom_character: str | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7195,6 +7216,13 @@ def run_tddft(
     amplitudes: True keeps X (and Y for Casida) per root in
     TddftResult.x_amplitudes / y_amplitudes (n_roots x dim; large). The
     transition dipoles and the dominant i -> a pairs are always reported.
+
+    atom_character: "mulliken" or "lowdin" adds TddftResult.hole_weights and
+    particle_weights, (n_roots, n_atoms) arrays whose rows sum to 1, so "is
+    this root on atoms 0..30?" needs no second SCF. Opt-in: it costs the AO
+    overlap, one S^1/2 for Loewdin, and O(nbasis * nmo^2) per root. Both
+    partitions are conventions, not observables; see the TDDFT state-character
+    section of the methods page.
     """
     ...
 

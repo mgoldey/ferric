@@ -4268,6 +4268,9 @@
   "TddftResult": {
    "constructor": null,
    "members": {
+    "atom_partition": {
+     "kind": "attribute"
+    },
     "c_hf": {
      "kind": "attribute"
     },
@@ -4287,6 +4290,9 @@
      "kind": "attribute"
     },
     "grid": {
+     "kind": "attribute"
+    },
+    "hole_weights": {
      "kind": "attribute"
     },
     "iterations": {
@@ -4311,6 +4317,9 @@
      "kind": "attribute"
     },
     "oscillator_strengths": {
+     "kind": "attribute"
+    },
+    "particle_weights": {
      "kind": "attribute"
     },
     "pcm_epsilon": {
@@ -11093,6 +11102,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "amplitudes"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "atom_character"
    }
   ],
   "run_tdhf_static_polarizability": [

@@ -73,6 +73,11 @@ pub(crate) struct PyTddftResult {
     pub(crate) dominant_pairs: Vec<Vec<(Option<String>, usize, usize, f64)>>,
     pub(crate) x_amplitudes: Option<ndarray::Array2<f64>>,
     pub(crate) y_amplitudes: Option<ndarray::Array2<f64>>,
+    /// `"mulliken"` or `"lowdin"` with `atom_character=`; `None` otherwise.
+    #[pyo3(get)]
+    pub(crate) atom_partition: Option<String>,
+    pub(crate) hole_weights: Option<ndarray::Array2<f64>>,
+    pub(crate) particle_weights: Option<ndarray::Array2<f64>>,
 }
 
 #[pymethods]
@@ -129,6 +134,22 @@ impl PyTddftResult {
         self.y_amplitudes
             .as_ref()
             .map(|a| numpy::PyArray2::from_owned_array(py, a.t().to_owned()))
+    }
+    /// Per-atom weight of each root's hole density, shape
+    /// `(n_roots, n_atoms)`, with `atom_character=`; otherwise None. Each row
+    /// sums to 1.
+    #[getter]
+    fn hole_weights<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray2<f64>>> {
+        self.hole_weights
+            .as_ref()
+            .map(|a| numpy::PyArray2::from_owned_array(py, a.clone()))
+    }
+    /// Per-atom weight of each root's particle density, as `hole_weights`.
+    #[getter]
+    fn particle_weights<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray2<f64>>> {
+        self.particle_weights
+            .as_ref()
+            .map(|a| numpy::PyArray2::from_owned_array(py, a.clone()))
     }
     fn lowest_ev(&self) -> f64 {
         if self.excitation_energies.is_empty() {
@@ -189,6 +210,11 @@ impl PyTddftResult {
 /// `point_charges` / `smeared_charges`: fixed classical charges, the `(q, x, y, z)` /
 /// `(q, x, y, z, width)` Bohr tuples of `run_rhf`, in the reference SCF's core Hamiltonian.
 ///
+/// `atom_character`: `"mulliken"` or `"lowdin"` adds `hole_weights` and
+/// `particle_weights`, `(n_roots, n_atoms)` arrays whose rows sum to 1, so a
+/// caller can ask where a root sits without a second SCF. Opt-in: it costs the
+/// AO overlap, one S^1/2 for Löwdin, and `O(nbasis * nmo^2)` per root.
+///
 /// `solvent` / `pcm_lebedev_order`: IEF-PCM, as in `run_dft`. The reference SCF carries the
 /// static-dielectric reaction field and the response adds the solvent polarisation of the
 /// transition density to A and B. `pcm_solvation="nonequilibrium"` (default) uses the optical
@@ -202,7 +228,7 @@ impl PyTddftResult {
     solver="auto", spin="singlet", reference="auto",
     point_charges=None, smeared_charges=None,
     solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None, pcm_lebedev_order=None,
-    amplitudes=false,
+    amplitudes=false, atom_character=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
@@ -231,8 +257,13 @@ pub(crate) fn run_tddft(
     pcm_eps_optical: Option<f64>,
     pcm_lebedev_order: Option<usize>,
     amplitudes: bool,
+    atom_character: Option<&str>,
 ) -> PyResult<PyTddftResult> {
-    use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
+    use ferric_tddft::{AtomPartition, ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
+    let atom_character = atom_character
+        .map(AtomPartition::parse_config_str)
+        .transpose()
+        .map_err(|e| crate::errors::input_err(format!("run_tddft: atom_character: {e}")))?;
     let solver = TddftSolver::parse_config_str(solver)
         .map_err(|e| crate::errors::input_err_msg(&e, format!("run_tddft: {e}")))?;
     let spin = ResponseSpin::parse_config_str(spin)
@@ -374,6 +405,7 @@ pub(crate) fn run_tddft(
         solver,
         spin,
         pcm: tddft_pcm,
+        atom_character,
         ..Default::default()
     };
     // The closure borrows only Rust values (the prepared system and locals
@@ -433,9 +465,27 @@ pub(crate) fn run_tddft(
         } else {
             None
         },
+        atom_partition: atom_character.map(|p| p.name().to_string()),
+        hole_weights: r
+            .atom_character
+            .as_deref()
+            .map(|c| atom_weight_array(c, |a| &a.hole)),
+        particle_weights: r
+            .atom_character
+            .as_deref()
+            .map(|c| atom_weight_array(c, |a| &a.particle)),
         excitation_energies: r.excitation_energies,
         oscillator_strengths: r.oscillator_strengths,
     })
+}
+
+/// One `AtomCharacter` field of every root as an `(n_roots, n_atoms)` array.
+fn atom_weight_array(
+    character: &[ferric_tddft::AtomCharacter],
+    field: impl Fn(&ferric_tddft::AtomCharacter) -> &Vec<f64>,
+) -> ndarray::Array2<f64> {
+    let n_atoms = character.first().map_or(0, |c| field(c).len());
+    ndarray::Array2::from_shape_fn((character.len(), n_atoms), |(n, a)| field(&character[n])[a])
 }
 
 /// The `solvent=` kwargs of `run_tddft` as the response's PCM model: the
