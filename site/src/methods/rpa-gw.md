@@ -355,6 +355,94 @@ reference). `run_tddft(amplitudes=True)` also keeps `x_amplitudes` and
 9.2e-7 a.u. on formaldehyde and NH2 / 6-31G (HF, B3LYP, CAM-B3LYP, TDA and
 Casida; `validation_tddft_character.rs`); the weights of each root sum to 1.
 
+**Transition-dipole direction does not label a state.** For an elongated
+chromophore every root is polarised along the long molecular axis, so the
+angle between a root's dipole and a reference dipole carries almost no
+information.
+Measured on the push-pull dye HBC530 in a stacked RNA cluster (B3LYP/TDA/def2-SVP,
+14 roots, against the isolated dye's bright state): every one of the 14 roots
+has `|cos θ| ≥ 0.70`, and the five largest are 1.00, 1.00, 1.00, 0.99 and
+0.98. A matcher built on `|cos θ|` alone accepts every root of such a dye.
+
+The discriminator is the dipole magnitude relative to the reference. In
+the same spectrum, as a fraction of the isolated bright state's `|μ_ref|²`,
+root 1 carries 0.693 and every other root at most 0.099. Direction is still
+worth keeping as a cheap filter, since a root polarised across the molecule
+is not the same state; the decision belongs to the magnitude.
+
+**Atom-resolved character.** `run_tddft(atom_character="mulliken")` (or
+`"lowdin"`) adds `TddftResult.hole_weights` and `particle_weights`,
+`(n_roots, n_atoms)` arrays in the molecule's atom order. Row `n` of
+`hole_weights` is the share of root `n`'s hole density on each atom, and of
+`particle_weights` its particle density; each row sums to 1. A caller asks
+"does root 5 sit on atoms 0 to 29?" by summing a slice, with no second SCF.
+`atom_partition` reports which analysis ran, and `None` means the run was not
+asked for one.
+
+| Field | Meaning |
+|---|---|
+| `hole_weights[n, A]` | share of root `n`'s hole on atom `A` |
+| `particle_weights[n, A]` | share of root `n`'s particle on atom `A` |
+| `atom_partition` | `"mulliken"`, `"lowdin"`, or `None` |
+
+The root's hole and particle one-particle matrices are
+`T^h_ij = Σ_a (X_ia X_ja − Y_ia Y_ja)` and
+`T^p_ab = Σ_i (X_ia X_ib − Y_ia Y_ib)`, whose traces are the pair weights of
+the root; each is taken to the AO basis as `D = C T Cᵀ` and divided over the
+atoms. Both partitions are conventions and not observables: an atom owns no
+part of a molecular orbital. Mulliken (`Σ_{μ∈A} (D S)_{μμ}`) splits an
+overlap density evenly between its two centres and can give a negative weight
+to an individual atom in a diffuse basis; Löwdin
+(`Σ_{μ∈A} (S^{1/2} D S^{1/2})_{μμ}`) is less basis-set-sensitive and costs one
+`S^{1/2}`. The two sum to 1 either way, so they differ only in how they share
+out the same total. The option is opt-in because it costs the AO overlap, that
+`S^{1/2}` for Löwdin, and `O(nbasis · nmo²)` per root after the roots have
+converged. Measured on the DFHBI phenolate (27 atoms, def2-SVP, 297 basis
+functions, B3LYP/TDA, 10 roots, 4 threads): 0.018 s for Mulliken and 0.043 s
+for Löwdin, against 73 s for the run. The weights match a PySCF construction
+from the same amplitudes to 4.1e-7 per atom on formaldehyde / 6-31G and on
+formaldehyde plus ethylene 8 Å apart (dense solves 6.5e-8; the Davidson runs
+carry their looser residuals)
+(see [validation](../reference/validation.md#anchors)). Roots closer than
+10 meV are excluded from that comparison: inside a degenerate subspace the
+individual roots are an arbitrary rotation, so their per-atom character is not
+defined root by root.
+
+**Following one state between calculations.** `ferric.tracking` applies the
+magnitude rule above:
+
+```python
+from ferric.tracking import reference_state, track_state
+
+ref = reference_state(isolated)  # brightest root, or root=
+hit = track_state(ref, cluster)
+if hit.captured:
+    print(hit.roots, hit.energy_ev, hit.shift_ev, hit.weight)
+```
+
+Candidates are the roots with `|cos θ| ≥ cos_min` against the reference
+dipole; the inheritors are the candidates with
+`|μ_n|² ≥ inherit_min · |μ_ref|²`. The state is captured when there is at
+least one inheritor, their intensity reaches `capture_min · |μ_ref|²`, and
+they span at most `span_max_ev`. The reported energy is the `|μ|²`-weighted
+mean over the inheritors. `TrackedState` carries the verdict, the inheritor
+indices, `reason` for a failure, and the per-root `abs_cos` and
+`mu2_fraction` arrays.
+
+| Parameter | Default | Condition |
+|---|---|---|
+| `cos_min` | 0.70 | direction filter on `|cos θ|` |
+| `inherit_min` | 0.25 | `|μ_n|² / |μ_ref|²` of an inheritor |
+| `capture_min` | 0.40 | summed `|μ_n|² / |μ_ref|²` of the inheritors |
+| `span_max_ev` | 0.5 | energy span of the inheritors, eV |
+| `on_atoms`, `fragment_min` | off | inheritors must also carry `fragment_min` of their mean hole-and-particle weight on `on_atoms`, which needs `atom_character=` |
+
+The defaults are heuristics, not physics. They were fixed on one dye family
+(the Pepper/HBC series) and they encode a tolerance for what counts as the
+same state in an absorption screen. Report the values used, and check with
+`inherit_sensitivity`, which re-runs the rule over a range of `inherit_min`,
+that the assignment does not rest on the gate.
+
 **Implicit solvent (IEF-PCM).** Python `run_tddft(solvent="water")` (a name or a
 dielectric constant, as in `run_dft`) converges the reference SCF with the
 static-dielectric reaction field and adds the solvent polarisation induced by
