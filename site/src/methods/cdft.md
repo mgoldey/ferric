@@ -188,6 +188,24 @@ independent transition-density construction. Apart from the HeNe⁺ and LiH⁺
 states above, treat UHF-cDFT energies as unvalidated against other codes; see
 [Capabilities and validation](../reference/validation.md#python-entry-points).
 
+On molecular dimers the coupling has a published high-level anchor: the
+HAB11 hole-transfer set (Kubas et al., J. Chem. Phys. 140, 104105 (2014),
+MRCI+Q / NEVPT2, ten cofacial cation dimers at 3.5–5.0 Å). With PBE50
+(`functional="HYB_GGA_XC_PBE50"`, 50 % HF exchange) / 6-31+G\*, RI-J and
+RI-K, and each state holding one monomer's Becke population at its nuclear
+charge, ferric's |H_ab| has a mean relative unsigned error of 4.6 % (n = 40)
+and the distance-decay constant 4.8 % (n = 10), against the paper's own
+CDFT/PBE50 5.3 % and 4.3 %. B3LYP overestimates by 21 % on average; PBE
+more (ethylene: +19 % at 3.5 Å). A from-scratch PySCF implementation of the
+same partition and coupling agrees to 1.2 % on the ethylene dimer. Three
+practical notes from that run: a semilocal or 20 %-exchange solve can stall
+at the root, where `level_shift=0.3` helps; on cyclobutadiene a shifted
+B3LYP solve landed on the orthogonal π hole (|S_ab| ~ 1e-3, |H_ab| ~ 2 meV
+against 120 meV), which nothing flags, so check |S_ab| along a series; and
+the λ root of these symmetric cations sits on a nearly flat N(λ), so λ itself
+is ill-conditioned even when |H_ab| is not. Numbers and links are on
+[Capabilities and validation](../reference/validation.md#anchors).
+
 ## The response connection
 
 A cDFT constraint couples a Lagrange multiplier \\( \lambda \\) to a
