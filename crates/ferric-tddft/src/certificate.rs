@@ -264,6 +264,11 @@ mod tests {
                 0
             },
             pcm: None,
+            amplitudes: crate::RootAmplitudes {
+                spaces: vec![(1, 2)],
+                x: ndarray::Array2::zeros((2, 2)),
+                y: None,
+            },
         }
     }
 

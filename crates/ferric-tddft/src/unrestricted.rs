@@ -10,6 +10,7 @@
 //! links the spins, and the f_xc kernel `(iaσ|f_στ|jbτ)` fills all four
 //! blocks ([`ferric_dft::lr_kernel::UksOvFxc`]).
 
+use crate::character::{x_minus_y, RootAmplitudes};
 use crate::davidson::{davidson_casida, davidson_tda};
 use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
@@ -351,6 +352,7 @@ fn solve_dense_u(
                 roots: Roots {
                     omega,
                     amplitudes,
+                    xmy: None,
                     residuals,
                     iterations: 0,
                 },
@@ -360,12 +362,15 @@ fn solve_dense_u(
             let (w, xpy) = acc.time("dense: eigh", || solve_casida(&m.a, b))?;
             let (omega, amplitudes) = select_roots(&w, &xpy, n_roots);
             let residuals = casida_residuals(&m.a, b, &omega, &amplitudes);
-            let x = casida_x(&amplitudes, &(&m.a + b).dot(&amplitudes), &omega);
+            let apb = (&m.a + b).dot(&amplitudes);
+            let x = casida_x(&amplitudes, &apb, &omega);
+            let xmy = x_minus_y(&apb, omega.as_slice().unwrap());
             Ok(URoots {
                 x,
                 roots: Roots {
                     omega,
                     amplitudes,
+                    xmy: Some(xmy),
                     residuals,
                     iterations: 0,
                 },
@@ -385,11 +390,14 @@ fn solve_davidson_u(
         TddftMethod::Tda => davidson_tda(|x| op.apply_a(x, acc), &diag, config.n_roots, s)?,
         TddftMethod::Casida => davidson_casida(|x| op.apply_pm(x, acc), &diag, config.n_roots, s)?,
     };
-    let x = match config.method {
-        TddftMethod::Tda => out.vectors.clone(),
+    let (x, xmy) = match config.method {
+        TddftMethod::Tda => (out.vectors.clone(), None),
         TddftMethod::Casida => {
             let (p, _) = op.apply_pm(&out.vectors, acc)?;
-            casida_x(&out.vectors, &p, &out.eigenvalues)
+            (
+                casida_x(&out.vectors, &p, &out.eigenvalues),
+                Some(x_minus_y(&p, out.eigenvalues.as_slice().unwrap())),
+            )
         }
     };
     Ok(URoots {
@@ -397,6 +405,7 @@ fn solve_davidson_u(
         roots: Roots {
             omega: out.eigenvalues,
             amplitudes: out.vectors,
+            xmy,
             residuals: out.residuals,
             iterations: out.iterations,
         },
@@ -655,6 +664,11 @@ pub(crate) fn run_unrestricted(
         s2_reference: so.reference(),
         fxc_included: kernel.is_some(),
         solver,
+        amplitudes: RootAmplitudes::from_solver(
+            sp.spins.iter().map(|o| (o.nocc, o.nvir)).collect(),
+            &ur.roots.amplitudes,
+            ur.roots.xmy.as_ref(),
+        ),
         residuals: ur.roots.residuals,
         iterations: ur.roots.iterations,
         pcm: config

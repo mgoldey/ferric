@@ -46,6 +46,8 @@
 //! Under `FERRIC_TIMING` a phase table is printed to stderr (RI tensors,
 //! kernel setup, assembly / products, eigensolve, oscillator strengths).
 
+use crate::character::x_minus_y;
+pub use crate::character::{Excitation, PairSpin, RootAmplitudes};
 use crate::davidson::{davidson_casida, davidson_tda, DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
@@ -274,6 +276,9 @@ pub struct TddftResult {
     pub iterations: usize,
     /// The PCM response that entered the kernel (`None`: vacuum kernel).
     pub pcm: Option<PcmResponseRecord>,
+    /// `X` and `Y` of each root and their dominant `i → a` pairs
+    /// ([`RootAmplitudes::dominant_pairs`]).
+    pub amplitudes: RootAmplitudes,
 }
 
 /// What the PCM response term of a run was.
@@ -990,6 +995,8 @@ fn lowest_positive_roots(eigenvalues: &Array1<f64>, n_roots: usize) -> Vec<usize
 pub(crate) struct Roots {
     pub(crate) omega: Array1<f64>,
     pub(crate) amplitudes: Array2<f64>,
+    /// `X − Y = (A+B)(X+Y)/Ω` (Casida); `None` for TDA.
+    pub(crate) xmy: Option<Array2<f64>>,
     pub(crate) residuals: Vec<f64>,
     pub(crate) iterations: usize,
 }
@@ -1145,6 +1152,7 @@ fn solve_dense(
             Ok(Roots {
                 omega,
                 amplitudes,
+                xmy: None,
                 residuals,
                 iterations: 0,
             })
@@ -1162,9 +1170,11 @@ fn solve_dense(
             let (w, xpy) = acc.time("dense: eigh", || solve_casida(&a, &b_mat))?;
             let (omega, amplitudes) = select_roots(&w, &xpy, n_roots);
             let residuals = casida_residuals(&a, &b_mat, &omega, &amplitudes);
+            let xmy = x_minus_y(&(&a + &b_mat).dot(&amplitudes), omega.as_slice().unwrap());
             Ok(Roots {
                 omega,
                 amplitudes,
+                xmy: Some(xmy),
                 residuals,
                 iterations: 0,
             })
@@ -1269,9 +1279,17 @@ fn solve_davidson(
             davidson_casida(|x| op.apply_pm(x, acc), &op.diag, config.n_roots, s)?
         }
     };
+    let xmy = match config.method {
+        TddftMethod::Tda => None,
+        TddftMethod::Casida => {
+            let (p, _) = op.apply_pm(&out.vectors, acc)?;
+            Some(x_minus_y(&p, out.eigenvalues.as_slice().unwrap()))
+        }
+    };
     Ok(Roots {
         omega: out.eigenvalues,
         amplitudes: out.vectors,
+        xmy,
         residuals: out.residuals,
         iterations: out.iterations,
     })
@@ -1504,6 +1522,11 @@ pub fn run_tddft(
         s2_reference: 0.0,
         fxc_included: kernel.is_some(),
         solver,
+        amplitudes: RootAmplitudes::from_solver(
+            vec![(space.nocc, space.nvir)],
+            &roots.amplitudes,
+            roots.xmy.as_ref(),
+        ),
         residuals: roots.residuals,
         iterations: roots.iterations,
         pcm: pcm_record,

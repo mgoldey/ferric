@@ -4277,6 +4277,9 @@
     "certificate": {
      "kind": "attribute"
     },
+    "dominant_pairs": {
+     "kind": "attribute"
+    },
     "excitation_energies": {
      "kind": "attribute"
     },
@@ -4338,6 +4341,15 @@
      "kind": "attribute"
     },
     "spin": {
+     "kind": "attribute"
+    },
+    "transition_dipoles": {
+     "kind": "attribute"
+    },
+    "x_amplitudes": {
+     "kind": "attribute"
+    },
+    "y_amplitudes": {
      "kind": "attribute"
     }
    }
@@ -11076,6 +11088,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "pcm_lebedev_order"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "amplitudes"
    }
   ],
   "run_tdhf_static_polarizability": [

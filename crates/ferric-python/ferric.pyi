@@ -3097,6 +3097,32 @@ class TddftResult:
         ...
 
     @property
+    def transition_dipoles(self) -> NDArray[np.float64]:
+        """<0|r|n> per root, shape (n_roots, 3), a.u., origin 0; the sign of
+        each row is the arbitrary phase of the root. Matches PySCF
+        `td.transition_dipole()` up to that sign."""
+        ...
+
+    @property
+    def dominant_pairs(self) -> list[list[tuple[str | None, int, int, float]]]:
+        """Per root, up to three (spin, i, a, weight) pairs with weight
+        X_ia^2 - Y_ia^2 > 0.1, largest first. i and a are 0-based MO indices
+        (a absolute, >= nocc); spin is "alpha"/"beta" on an unrestricted
+        reference, None on a restricted one. All weights of a root sum to 1."""
+        ...
+
+    @property
+    def x_amplitudes(self) -> NDArray[np.float64] | None:
+        """X per root, (n_roots, dim), rows ia = i*nvir + a (alpha then beta on
+        an unrestricted reference), with amplitudes=True; else None."""
+        ...
+
+    @property
+    def y_amplitudes(self) -> NDArray[np.float64] | None:
+        """Y per root (Casida with amplitudes=True); else None."""
+        ...
+
+    @property
     def certificate(self) -> dict[str, Any]:
         """Validation certificate (same fields as ``RhfResult.certificate``):
         ``capability`` ``"tda"`` or ``"tddft"``, ``grade`` ``"proven_narrow"``
@@ -7086,6 +7112,7 @@ def run_tddft(
     pcm_solvation: str = "nonequilibrium",
     pcm_eps_optical: float | None = None,
     pcm_lebedev_order: int | None = None,
+    amplitudes: bool = False,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7164,6 +7191,10 @@ def run_tddft(
     match PySCF `TDSCFWithSolvent` on PySCF's cavity to <= 2e-5 eV (formaldehyde,
     4-formylphenolate, the DFHBI phenolate, NH2 / 6-31G; see the TDDFT IEF-PCM
     row of the validation page). TddftResult.pcm_* report what ran.
+
+    amplitudes: True keeps X (and Y for Casida) per root in
+    TddftResult.x_amplitudes / y_amplitudes (n_roots x dim; large). The
+    transition dipoles and the dominant i -> a pairs are always reported.
     """
     ...
 

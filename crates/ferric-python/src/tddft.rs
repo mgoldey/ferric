@@ -66,6 +66,13 @@ pub(crate) struct PyTddftResult {
     /// Cavity tesserae; `None` in vacuum.
     #[pyo3(get)]
     pub(crate) pcm_n_tesserae: Option<usize>,
+    pub(crate) transition_dipoles: Vec<[f64; 3]>,
+    /// Per root, `(spin, i, a, weight)` for the up-to-3 pairs with weight
+    /// `X_ia^2 - Y_ia^2` above 0.1; `spin` is None on a restricted reference.
+    #[pyo3(get)]
+    pub(crate) dominant_pairs: Vec<Vec<(Option<String>, usize, usize, f64)>>,
+    pub(crate) x_amplitudes: Option<ndarray::Array2<f64>>,
+    pub(crate) y_amplitudes: Option<ndarray::Array2<f64>>,
 }
 
 #[pymethods]
@@ -98,6 +105,30 @@ impl PyTddftResult {
     #[getter]
     fn oscillator_strengths<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.oscillator_strengths)
+    }
+    /// `<0|r|n>` per root (a.u., origin 0), shape `(n_roots, 3)`; the sign
+    /// of each row is arbitrary (the phase of the root).
+    #[getter]
+    fn transition_dipoles<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
+        let a = ndarray::Array2::from_shape_fn((self.transition_dipoles.len(), 3), |(n, c)| {
+            self.transition_dipoles[n][c]
+        });
+        numpy::PyArray2::from_owned_array(py, a)
+    }
+    /// `X`, shape `(n_roots, dim)` (rows `ia = i*nvir + a`, alpha then beta on an
+    /// unrestricted reference), with `amplitudes=True`; otherwise None.
+    #[getter]
+    fn x_amplitudes<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray2<f64>>> {
+        self.x_amplitudes
+            .as_ref()
+            .map(|a| numpy::PyArray2::from_owned_array(py, a.t().to_owned()))
+    }
+    /// `Y` (Casida; None for TDA), as `x_amplitudes`.
+    #[getter]
+    fn y_amplitudes<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray2<f64>>> {
+        self.y_amplitudes
+            .as_ref()
+            .map(|a| numpy::PyArray2::from_owned_array(py, a.t().to_owned()))
     }
     fn lowest_ev(&self) -> f64 {
         if self.excitation_energies.is_empty() {
@@ -171,6 +202,7 @@ impl PyTddftResult {
     solver="auto", spin="singlet", reference="auto",
     point_charges=None, smeared_charges=None,
     solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None, pcm_lebedev_order=None,
+    amplitudes=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
@@ -198,6 +230,7 @@ pub(crate) fn run_tddft(
     pcm_solvation: &str,
     pcm_eps_optical: Option<f64>,
     pcm_lebedev_order: Option<usize>,
+    amplitudes: bool,
 ) -> PyResult<PyTddftResult> {
     use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
     let solver = TddftSolver::parse_config_str(solver)
@@ -384,6 +417,22 @@ pub(crate) fn run_tddft(
         pcm_epsilon: r.pcm.map(|p| p.epsilon),
         pcm_epsilon_response: r.pcm.map(|p| p.epsilon_response),
         pcm_n_tesserae: r.pcm.map(|p| p.n_tesserae),
+        transition_dipoles: r.transition_dipoles.clone(),
+        dominant_pairs: (0..r.excitation_energies.len())
+            .map(|n| {
+                r.amplitudes
+                    .dominant_pairs(n, 3, 0.1)
+                    .into_iter()
+                    .map(|e| (e.spin.map(|s| s.name().to_string()), e.occ, e.vir, e.weight))
+                    .collect()
+            })
+            .collect(),
+        x_amplitudes: amplitudes.then(|| r.amplitudes.x.clone()),
+        y_amplitudes: if amplitudes {
+            r.amplitudes.y.clone()
+        } else {
+            None
+        },
         excitation_energies: r.excitation_energies,
         oscillator_strengths: r.oscillator_strengths,
     })
