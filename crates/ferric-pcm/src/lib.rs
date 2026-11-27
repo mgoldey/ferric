@@ -52,6 +52,9 @@ pub mod matrices;
 pub mod potential;
 /// Bondi van der Waals radii table.
 pub mod radii;
+/// Linear-response pieces: tessera potentials in an MO pair basis and the
+/// symmetrised response matrix.
+pub mod response;
 /// IEF-PCM linear solve for apparent surface charges.
 pub mod solver;
 
@@ -61,8 +64,12 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ndarray::Array2;
 
 pub use cavity::{build_cavity, CavityConfig, Tessera};
-pub use config::{solvent_epsilon, PcmConfig, ProbeKind, NAMED_SOLVENTS, SUPPORTED_LEBEDEV_ORDERS};
+pub use config::{
+    solvent_eps_optical, solvent_epsilon, PcmConfig, ProbeKind, NAMED_SOLVENTS,
+    NAMED_SOLVENT_REFRACTIVE_INDEX, SUPPORTED_LEBEDEV_ORDERS,
+};
 pub use gradient::{pcm_gradient, pcm_gradient_parts, PcmGradient};
+pub use response::tessera_mo_potentials;
 pub use solver::PcmChargeResult;
 
 /// Geometry-only PCM state built ONCE before the SCF loop (cavity + S/D/K/R
@@ -75,6 +82,7 @@ pub struct PcmContext {
     k: Array2<f64>,
     r: Array2<f64>,
     probe: ProbeKind,
+    sd_kind: matrices::SdKind,
 }
 
 impl PcmContext {
@@ -134,6 +142,7 @@ impl PcmContext {
             k,
             r,
             probe: cfg.probe,
+            sd_kind: cfg.sd_kind,
         })
     }
 
