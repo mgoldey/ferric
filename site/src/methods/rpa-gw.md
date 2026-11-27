@@ -371,19 +371,43 @@ worth keeping as a cheap filter, since a root polarised across the molecule
 is not the same state; the decision belongs to the magnitude.
 
 **Atom-resolved character.** `run_tddft(atom_character="mulliken")` (or
-`"lowdin"`) adds `TddftResult.hole_weights` and `particle_weights`,
-`(n_roots, n_atoms)` arrays in the molecule's atom order. Row `n` of
-`hole_weights` is the share of root `n`'s hole density on each atom, and of
-`particle_weights` its particle density; each row sums to 1. A caller asks
-"does root 5 sit on atoms 0 to 29?" by summing a slice, with no second SCF.
-`atom_partition` reports which analysis ran, and `None` means the run was not
-asked for one.
+`"lowdin"`, or a list of both) adds `TddftResult.hole_weights` and
+`particle_weights`, `(n_roots, n_atoms)` arrays in the molecule's atom order.
+Row `n` of `hole_weights` is the share of root `n`'s hole density on each atom,
+and of `particle_weights` its particle density; each row sums to 1. A caller
+asks "does root 5 sit on atoms 0 to 29?" by summing a slice, with no second
+SCF. `atom_partition` reports which analysis ran, and `None` means the run was
+not asked for one.
+
+A list of schemes comes out of one response solve. The analyses read the
+converged amplitudes, so the second one is another partition pass, not a
+second solve, and each array equals a separate single-scheme run's bit for bit
+(`validation_tddft_atom_character.rs`). Use it to compare the two partitions on
+a system where the solve is the expensive part. A repeated scheme is ignored,
+and `hole_weights` is the first scheme asked for.
+
+The weights answer a question oscillator strengths cannot. On a stacked dye and
+nucleobase cluster the roots a dipole-based tracker selects can carry a large
+share of their hole on the partner: 45.8 % for HBC485 in the series below, so
+what looks like one bright state is a mixed local and charge-transfer manifold.
+Summing `hole_weights` and `particle_weights` over the dye's atoms is what
+shows it.
+
+```python
+r = ferric.run_tddft(mol, bs, aux, functional="B3LYP", n_roots=14,
+                     atom_character=["mulliken", "lowdin"])
+mulliken = r.hole_weights_by_partition["mulliken"]
+lowdin = r.hole_weights_by_partition["lowdin"]
+```
 
 | Field | Meaning |
 |---|---|
-| `hole_weights[n, A]` | share of root `n`'s hole on atom `A` |
-| `particle_weights[n, A]` | share of root `n`'s particle on atom `A` |
-| `atom_partition` | `"mulliken"`, `"lowdin"`, or `None` |
+| `hole_weights[n, A]` | share of root `n`'s hole on atom `A`, for the first scheme asked for |
+| `particle_weights[n, A]` | share of root `n`'s particle on atom `A`, same scheme |
+| `hole_weights_by_partition` | `{scheme: hole_weights}` for every scheme asked for |
+| `particle_weights_by_partition` | `{scheme: particle_weights}` |
+| `atom_partition` | the first scheme, or `None` |
+| `atom_partitions` | every scheme in the order asked for; empty without the option |
 
 The root's hole and particle one-particle matrices are
 `T^h_ij = Σ_a (X_ia X_ja − Y_ia Y_ja)` and
@@ -431,17 +455,33 @@ indices, `reason` for a failure, and the per-root `abs_cos` and
 
 | Parameter | Default | Condition |
 |---|---|---|
-| `cos_min` | 0.70 | direction filter on `|cos θ|` |
-| `inherit_min` | 0.25 | `|μ_n|² / |μ_ref|²` of an inheritor |
-| `capture_min` | 0.40 | summed `|μ_n|² / |μ_ref|²` of the inheritors |
+| `cos_min` | 0.70 | direction filter on `\|cos θ\|` |
+| `inherit_min` | 0.25 | `\|μ_n\|² / \|μ_ref\|²` of an inheritor |
+| `capture_min` | 0.40 | summed `\|μ_n\|² / \|μ_ref\|²` of the inheritors |
 | `span_max_ev` | 0.5 | energy span of the inheritors, eV |
 | `on_atoms`, `fragment_min` | off | inheritors must also carry `fragment_min` of their mean hole-and-particle weight on `on_atoms`, which needs `atom_character=` |
 
-The defaults are heuristics, not physics. They were fixed on one dye family
-(the Pepper/HBC series) and they encode a tolerance for what counts as the
-same state in an absorption screen. Report the values used, and check with
+**The defaults are heuristics, not physics.** They were fixed on one dye family
+(the Pepper/HBC series) and they encode a tolerance for what counts as the same
+state in an absorption screen. Report the values used, and check with
 `inherit_sensitivity`, which re-runs the rule over a range of `inherit_min`,
 that the assignment does not rest on the gate.
+
+What the tracker buys, measured by the first consumer of this feature on seven
+stacked Pepper/HBC dye-plus-nucleobase clusters (B3LYP/TDA/def2-SVP, 14 roots,
+each dye also run alone at its crystal geometry): the bright state is captured
+in 7 of 7 complexes, against 3 of 7 under a brightest-root rule with an
+oscillator-strength threshold. Below that bar no ranking test over the series
+could be run at all, so the gain is a measurement that was otherwise
+unavailable.
+
+A capture does not make the state a clean one. On HBC485 the two inheritors
+carry 45.8 % of their hole weight on the nucleobases, so their `|μ|²`-weighted
+energy belongs to a mixed local and charge-transfer manifold rather than to a
+π → π* state. The brightest-root rule had been taking one arbitrary root out of
+that manifold with nothing to show it; the per-atom hole and particle weights
+of `atom_character=` are what make the mixing visible. Read them on the
+inheritors before treating a tracked energy as a chromophore excitation.
 
 **Implicit solvent (IEF-PCM).** Python `run_tddft(solvent="water")` (a name or a
 dielectric constant, as in `run_dft`) converges the reference SCF with the
