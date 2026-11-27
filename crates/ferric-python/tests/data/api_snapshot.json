@@ -4310,6 +4310,18 @@
     "oscillator_strengths": {
      "kind": "attribute"
     },
+    "pcm_epsilon": {
+     "kind": "attribute"
+    },
+    "pcm_epsilon_response": {
+     "kind": "attribute"
+    },
+    "pcm_n_tesserae": {
+     "kind": "attribute"
+    },
+    "pcm_solvation": {
+     "kind": "attribute"
+    },
     "reference": {
      "kind": "attribute"
     },
@@ -11044,6 +11056,26 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "smeared_charges"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "solvent"
+   },
+   {
+    "default": "'nonequilibrium'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_solvation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_eps_optical"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_lebedev_order"
    }
   ],
   "run_tdhf_static_polarizability": [

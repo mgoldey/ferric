@@ -8806,7 +8806,23 @@ fn run_tddft_arm(
         solver: cfg.tddft.solver().map_err(CliError::msg)?,
         davidson: ferric_tddft::davidson::DavidsonSettings::default(),
         spin: cfg.tddft.spin().map_err(CliError::msg)?,
+        // `[pcm]`: the reference SCF ran with `rhf_config.pcm`; the response
+        // takes the same ground-state model plus the response dielectric.
+        pcm: rhf_config
+            .pcm
+            .clone()
+            .map(|p| cfg.tddft_pcm(p))
+            .transpose()
+            .map_err(CliError::msg)?,
     };
+    if let Some(p) = config.pcm.as_ref() {
+        println!(
+            "TDDFT IEF-PCM response: {}, ground state eps = {}, response eps = {}",
+            p.solvation.name(),
+            p.pcm.epsilon,
+            p.response_epsilon()
+        );
+    }
     if let Some(xc) = config.xc.as_deref() {
         println!(
             "{}",

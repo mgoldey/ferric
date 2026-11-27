@@ -3076,6 +3076,27 @@ class TddftResult:
         ...
 
     @property
+    def pcm_solvation(self) -> str | None:
+        """"nonequilibrium" or "equilibrium" with solvent=; None in vacuum."""
+        ...
+
+    @property
+    def pcm_epsilon(self) -> float | None:
+        """Static dielectric of the reference's reaction field; None in vacuum."""
+        ...
+
+    @property
+    def pcm_epsilon_response(self) -> float | None:
+        """Dielectric of the solvent response term in A and B (the optical one
+        for nonequilibrium); None in vacuum."""
+        ...
+
+    @property
+    def pcm_n_tesserae(self) -> int | None:
+        """Cavity tesserae; None in vacuum."""
+        ...
+
+    @property
     def certificate(self) -> dict[str, Any]:
         """Validation certificate (same fields as ``RhfResult.certificate``):
         ``capability`` ``"tda"`` or ``"tddft"``, ``grade`` ``"proven_narrow"``
@@ -7061,6 +7082,10 @@ def run_tddft(
     reference: str = "auto",
     point_charges: list[tuple[float, float, float, float]] | None = None,
     smeared_charges: list[tuple[float, float, float, float, float]] | None = None,
+    solvent: float | str | None = None,
+    pcm_solvation: str = "nonequilibrium",
+    pcm_eps_optical: float | None = None,
+    pcm_lebedev_order: int | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7125,6 +7150,20 @@ def run_tddft(
     row of the validation page). For a `QmmmSystem`, pass
     `point_charges=sys.point_charges()` (and `smeared_charges=` for
     Gaussian-smeared MM sites) with the QM region as `mol`.
+
+    solvent / pcm_solvation / pcm_eps_optical / pcm_lebedev_order: IEF-PCM
+    implicit solvation. `solvent` is a dielectric constant or a solvent name, as in
+    `run_dft` (None = vacuum); `pcm_lebedev_order` as in `run_dft`. The reference SCF
+    carries the static-dielectric reaction field, and the solvent polarisation
+    induced by each transition density is added to A and B (linear-response PCM).
+    pcm_solvation="nonequilibrium" (default, the convention for vertical absorption)
+    builds that term at the optical dielectric: `pcm_eps_optical`, or n^2 of a named
+    solvent (water 1.3328^2 = 1.776). A numeric `solvent` needs `pcm_eps_optical`.
+    "equilibrium" builds it at the static dielectric. Restricted triplets get no
+    kernel term (no charge displacement). No state-specific correction. Roots
+    match PySCF `TDSCFWithSolvent` on PySCF's cavity to <= 2e-5 eV (formaldehyde,
+    4-formylphenolate, the DFHBI phenolate, NH2 / 6-31G; see the TDDFT IEF-PCM
+    row of the validation page). TddftResult.pcm_* report what ran.
     """
     ...
 

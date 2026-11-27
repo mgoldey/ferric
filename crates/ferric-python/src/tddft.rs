@@ -53,6 +53,19 @@ pub(crate) struct PyTddftResult {
     pub(crate) excitation_energies: Vec<f64>,
     pub(crate) oscillator_strengths: Vec<f64>,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
+    /// `"nonequilibrium"` or `"equilibrium"` with `solvent=`; `None` in vacuum.
+    #[pyo3(get)]
+    pub(crate) pcm_solvation: Option<String>,
+    /// Static dielectric of the reference's reaction field; `None` in vacuum.
+    #[pyo3(get)]
+    pub(crate) pcm_epsilon: Option<f64>,
+    /// Dielectric of the solvent response term in A and B (`eps_optical` for
+    /// nonequilibrium, the static one for equilibrium); `None` in vacuum.
+    #[pyo3(get)]
+    pub(crate) pcm_epsilon_response: Option<f64>,
+    /// Cavity tesserae; `None` in vacuum.
+    #[pyo3(get)]
+    pub(crate) pcm_n_tesserae: Option<usize>,
 }
 
 #[pymethods]
@@ -144,6 +157,12 @@ impl PyTddftResult {
 ///
 /// `point_charges` / `smeared_charges`: fixed classical charges, the `(q, x, y, z)` /
 /// `(q, x, y, z, width)` Bohr tuples of `run_rhf`, in the reference SCF's core Hamiltonian.
+///
+/// `solvent` / `pcm_lebedev_order`: IEF-PCM, as in `run_dft`. The reference SCF carries the
+/// static-dielectric reaction field and the response adds the solvent polarisation of the
+/// transition density to A and B. `pcm_solvation="nonequilibrium"` (default) uses the optical
+/// dielectric in that term: `pcm_eps_optical`, or n^2 of a named solvent. A numeric `solvent`
+/// with the default needs `pcm_eps_optical`. `"equilibrium"` uses the static dielectric.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis, functional=None, n_roots=3, method="tda",
@@ -151,6 +170,7 @@ impl PyTddftResult {
     grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, scf_ri_j_precision=None,
     solver="auto", spin="singlet", reference="auto",
     point_charges=None, smeared_charges=None,
+    solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None, pcm_lebedev_order=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
@@ -174,6 +194,10 @@ pub(crate) fn run_tddft(
     reference: &str,
     point_charges: Option<Vec<(f64, f64, f64, f64)>>,
     smeared_charges: Option<Vec<(f64, f64, f64, f64, f64)>>,
+    solvent: Option<&Bound<'_, PyAny>>,
+    pcm_solvation: &str,
+    pcm_eps_optical: Option<f64>,
+    pcm_lebedev_order: Option<usize>,
 ) -> PyResult<PyTddftResult> {
     use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
     let solver = TddftSolver::parse_config_str(solver)
@@ -206,6 +230,7 @@ pub(crate) fn run_tddft(
              roots are not spin-adapted. Run the default and read TddftResult.s2.",
         ));
     }
+    let tddft_pcm = tddft_pcm_config(solvent, pcm_solvation, pcm_eps_optical, pcm_lebedev_order)?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let mol = sys.mol();
@@ -249,6 +274,9 @@ pub(crate) fn run_tddft(
     let mut scf_cfg = RhfConfig::default().with_external_potential(
         build_external_potential_with_smeared(point_charges, smeared_charges, None),
     );
+    // The reference is the PCM-solvated SCF (static dielectric); the same
+    // ground-state model goes to the response.
+    scf_cfg.pcm = tddft_pcm.as_ref().map(|p| p.pcm.clone());
     let (scf, grid) = if let Some(xc_name) = functional {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
         scf_cfg = ks_jkfit_config(scf_cfg, xc_name, parse_ri_j_precision(scf_ri_j_precision)?);
@@ -312,6 +340,7 @@ pub(crate) fn run_tddft(
         grid,
         solver,
         spin,
+        pcm: tddft_pcm,
         ..Default::default()
     };
     // The closure borrows only Rust values (the prepared system and locals
@@ -351,7 +380,42 @@ pub(crate) fn run_tddft(
         iterations: r.iterations,
         residuals: r.residuals,
         certificate_data,
+        pcm_solvation: r.pcm.map(|p| p.solvation.name().to_string()),
+        pcm_epsilon: r.pcm.map(|p| p.epsilon),
+        pcm_epsilon_response: r.pcm.map(|p| p.epsilon_response),
+        pcm_n_tesserae: r.pcm.map(|p| p.n_tesserae),
         excitation_energies: r.excitation_energies,
         oscillator_strengths: r.oscillator_strengths,
     })
+}
+
+/// The `solvent=` kwargs of `run_tddft` as the response's PCM model: the
+/// ground-state `PcmConfig` of `run_dft` plus the response dielectric.
+fn tddft_pcm_config(
+    solvent: Option<&Bound<'_, PyAny>>,
+    pcm_solvation: &str,
+    pcm_eps_optical: Option<f64>,
+    pcm_lebedev_order: Option<usize>,
+) -> PyResult<Option<ferric_tddft::TddftPcm>> {
+    let Some(pcm) = build_pcm_config(solvent, pcm_lebedev_order)? else {
+        if pcm_eps_optical.is_some() || pcm_lebedev_order.is_some() {
+            return Err(crate::errors::input_err(
+                "run_tddft: pcm_eps_optical / pcm_lebedev_order configure the solvent; set \
+                 solvent= as well",
+            ));
+        }
+        // Still parse the mode, so a typo is an error in vacuum too.
+        ferric_tddft::PcmSolvation::parse_mode(pcm_solvation)
+            .map_err(|e| crate::errors::input_err(format!("run_tddft: pcm_solvation: {e}")))?;
+        return Ok(None);
+    };
+    let name = solvent.and_then(|o| o.extract::<String>().ok());
+    ferric_tddft::TddftPcm::from_settings(
+        pcm,
+        name.as_deref(),
+        pcm_eps_optical,
+        Some(pcm_solvation),
+    )
+    .map(Some)
+    .map_err(|e| crate::errors::input_err(format!("run_tddft: {e}")))
 }
