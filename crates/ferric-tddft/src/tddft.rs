@@ -47,7 +47,9 @@
 //! kernel setup, assembly / products, eigensolve, oscillator strengths).
 
 use crate::character::{ao_atoms, x_minus_y, AtomPartitioner};
-pub use crate::character::{AtomCharacter, AtomPartition, Excitation, PairSpin, RootAmplitudes};
+pub use crate::character::{
+    AtomCharacter, AtomCharacterSet, AtomPartition, Excitation, PairSpin, RootAmplitudes,
+};
 use crate::davidson::{davidson_casida, davidson_tda, DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
@@ -184,14 +186,18 @@ pub struct TddftConfig {
     /// have been converged with the same ground-state model
     /// (`RhfConfig::pcm == Some(pcm.pcm)`); see [`TddftPcm`].
     pub pcm: Option<TddftPcm>,
-    /// Report [`TddftResult::atom_character`] with this population analysis
-    /// (`None`, the default: not reported).
+    /// Population analyses to report in [`TddftResult::atom_character`], in
+    /// the order asked for (empty, the default: not reported).
+    ///
+    /// Several schemes share the converged amplitudes, so asking for both
+    /// Mulliken and Löwdin costs one extra partition pass over the same roots
+    /// and no second response solve. Repeats are ignored.
     ///
     /// Opt-in because it costs work after the roots are converged: the AO
-    /// overlap, one `S^{1/2}` for Löwdin, and per root two MO-basis
+    /// overlap, one `S^{1/2}` for Löwdin, and per root and scheme two MO-basis
     /// contractions plus `O(nbasis · nmo²)` for the partition. That is small
     /// next to the response solve and not free.
-    pub atom_character: Option<AtomPartition>,
+    pub atom_character: Vec<AtomPartition>,
 }
 
 impl TddftConfig {
@@ -219,7 +225,7 @@ impl TddftConfig {
             davidson: DavidsonSettings::default(),
             spin: ResponseSpin::Singlet,
             pcm: None,
-            atom_character: None,
+            atom_character: Vec::new(),
         }
     }
 }
@@ -288,10 +294,11 @@ pub struct TddftResult {
     /// `X` and `Y` of each root and their dominant `i → a` pairs
     /// ([`RootAmplitudes::dominant_pairs`]).
     pub amplitudes: RootAmplitudes,
-    /// Per-atom hole and particle weights of each root, same ordering as the
-    /// energies; `None` unless [`TddftConfig::atom_character`] asked for them.
-    /// Each root's hole and particle weights sum to 1 over the atoms.
-    pub atom_character: Option<Vec<AtomCharacter>>,
+    /// Per-atom hole and particle weights of each root, one entry per
+    /// population analysis [`TddftConfig::atom_character`] asked for, in that
+    /// order; empty when it asked for none. Each root's hole and particle
+    /// weights sum to 1 over the atoms.
+    pub atom_character: Vec<AtomCharacterSet>,
 }
 
 /// What the PCM response term of a run was.
@@ -1559,11 +1566,13 @@ pub fn run_tddft(
 }
 
 /// [`TddftConfig::atom_character`] applied to the converged roots: the AO
-/// overlap, the partition's metric and the per-root hole and particle
-/// weights, or `None` when the caller did not ask for them.
+/// overlap once, then each analysis's metric and per-root hole and particle
+/// weights. Empty when the caller asked for none.
 ///
-/// The arrays are `O(nbasis · nmo)` and are built after the response tensors
-/// and the dense matrices are gone, so they are not in the memory plan.
+/// The schemes read the same amplitudes and the same overlap, which is what
+/// makes a second scheme a partition pass rather than a second solve. The
+/// arrays are `O(nbasis · nmo)` and are built after the response tensors and
+/// the dense matrices are gone, so they are not in the memory plan.
 pub(crate) fn atom_character(
     config: &TddftConfig,
     mol: &Molecule,
@@ -1572,14 +1581,25 @@ pub(crate) fn atom_character(
     mos: &[(&Array2<f64>, &Array2<f64>)],
     n_roots: usize,
     acc: &mut PhaseAccumulator,
-) -> Result<Option<Vec<AtomCharacter>>, FerricError> {
-    let Some(partition) = config.atom_character else {
-        return Ok(None);
-    };
+) -> Result<Vec<AtomCharacterSet>, FerricError> {
+    if config.atom_character.is_empty() {
+        return Ok(Vec::new());
+    }
     acc.time("atom-resolved character", || {
         let s = oneelectron::overlap(obs);
-        let p = AtomPartitioner::new(&s, ao_atoms(obs), mol.atoms.len(), partition)?;
-        p.characters(amplitudes, mos, n_roots).map(Some)
+        let aoat = ao_atoms(obs);
+        let mut out: Vec<AtomCharacterSet> = Vec::new();
+        for &partition in &config.atom_character {
+            if out.iter().any(|set| set.partition == partition) {
+                continue;
+            }
+            let p = AtomPartitioner::new(&s, aoat.clone(), mol.atoms.len(), partition)?;
+            out.push(AtomCharacterSet {
+                partition,
+                roots: p.characters(amplitudes, mos, n_roots)?,
+            });
+        }
+        Ok(out)
     })
 }
 

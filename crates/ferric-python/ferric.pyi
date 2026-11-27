@@ -3119,8 +3119,14 @@ class TddftResult:
 
     @property
     def atom_partition(self) -> str | None:
-        """The population analysis behind hole_weights / particle_weights:
-        "mulliken" or "lowdin" with atom_character=, else None."""
+        """The population analysis behind hole_weights / particle_weights: the
+        first scheme atom_character= asked for, else None."""
+        ...
+
+    @property
+    def atom_partitions(self) -> list[str]:
+        """Every analysis atom_character= asked for, in that order; empty
+        without it."""
         ...
 
     @property
@@ -3128,13 +3134,25 @@ class TddftResult:
         """Per-atom weight of each root's hole density, (n_roots, n_atoms), in
         the molecule's atom order, with atom_character=; else None. Each row
         sums to 1. A Mulliken entry can be slightly negative in a diffuse
-        basis."""
+        basis. With several schemes this is the first one asked for."""
         ...
 
     @property
     def particle_weights(self) -> NDArray[np.float64] | None:
         """Per-atom weight of each root's particle density, as
         hole_weights."""
+        ...
+
+    @property
+    def hole_weights_by_partition(self) -> dict[str, NDArray[np.float64]] | None:
+        """{scheme: hole_weights} for every scheme atom_character= asked for;
+        None without it. The schemes share one response solve, so each array
+        equals a single-scheme run's bit for bit."""
+        ...
+
+    @property
+    def particle_weights_by_partition(self) -> dict[str, NDArray[np.float64]] | None:
+        """{scheme: particle_weights}, as hole_weights_by_partition."""
         ...
 
     @property
@@ -7133,7 +7151,7 @@ def run_tddft(
     pcm_eps_optical: float | None = None,
     pcm_lebedev_order: int | None = None,
     amplitudes: bool = False,
-    atom_character: str | None = None,
+    atom_character: str | Sequence[str] | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7217,10 +7235,14 @@ def run_tddft(
     TddftResult.x_amplitudes / y_amplitudes (n_roots x dim; large). The
     transition dipoles and the dominant i -> a pairs are always reported.
 
-    atom_character: "mulliken" or "lowdin" adds TddftResult.hole_weights and
-    particle_weights, (n_roots, n_atoms) arrays whose rows sum to 1, so "is
-    this root on atoms 0..30?" needs no second SCF. Opt-in: it costs the AO
-    overlap, one S^1/2 for Loewdin, and O(nbasis * nmo^2) per root. Both
+    atom_character: "mulliken" or "lowdin", or a sequence of both, adds
+    TddftResult.hole_weights and particle_weights, (n_roots, n_atoms) arrays
+    whose rows sum to 1, so "is this root on atoms 0..30?" needs no second SCF.
+    A sequence reports every scheme in hole_weights_by_partition /
+    particle_weights_by_partition from one response solve, bit-identical to
+    separate single-scheme runs; hole_weights is then the first scheme asked
+    for, and a repeated scheme is ignored. Opt-in: it costs the AO overlap, one
+    S^1/2 for Loewdin, and O(nbasis * nmo^2) per root and scheme. Both
     partitions are conventions, not observables; see the TDDFT state-character
     section of the methods page.
     """

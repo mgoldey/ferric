@@ -4,6 +4,10 @@
 //! CAM-B3LYP) and on formaldehyde plus ethylene 8 Å apart (B3LYP), where every
 //! root must come out on one fragment.
 //!
+//! Each `(method, solver)` runs once for both analyses
+//! (`atom_character = [Mulliken, Lowdin]`) and both are compared, then the two
+//! single-scheme runs are compared against that one.
+//!
 //! References: `testdata/reference/validation/tddft_atom_character/`, from
 //! `scripts/validation/gen_tddft_atom_character_refs.py` (the vacuum reference
 //! SCF and RI-matched dense A, B of `validation_tddft_character.rs`; the
@@ -33,7 +37,11 @@
 //!   π → π* (0.985 on ethylene). Hole and particle therefore label the two
 //!   charge-transfer directions apart;
 //! * a root of the isolated fragment (formaldehyde alone) is 100 % on it by
-//!   construction, which is the sum rule above.
+//!   construction, which is the sum rule above;
+//! * a multi-scheme call returns the schemes in the order asked for, with
+//!   weights equal to two single-scheme calls' bit for bit and the same
+//!   excitation energies, so a second analysis neither perturbs the first nor
+//!   re-solves; an empty request reports nothing and a repeat is ignored.
 //!
 //! Mutation checks (applied and reverted, 2026-11-27), each failing
 //! `pair_b3lyp`:
@@ -58,7 +66,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
-use ferric_tddft::{run_tddft, AtomPartition, TddftConfig, TddftMethod, TddftResult, TddftSolver};
+use ferric_tddft::{
+    run_tddft, AtomCharacter, AtomPartition, TddftConfig, TddftMethod, TddftResult, TddftSolver,
+};
 use serde_json::Value;
 
 const HARTREE_TO_EV: f64 = 27.211_386_245_988;
@@ -129,6 +139,7 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
     let ctx = ParallelContext::default();
     let scf = solve_rhf(&ctx, &m, &obs, op, &bounds, &cfg).unwrap();
     let frags = fragments(&refj);
+    let both = vec![AtomPartition::Mulliken, AtomPartition::Lowdin];
     for method in [TddftMethod::Tda, TddftMethod::Casida] {
         let mkey = if method == TddftMethod::Tda {
             "tda"
@@ -136,34 +147,105 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
             "casida"
         };
         let rec = &refj["cases"][key][mkey];
-        for partition in [AtomPartition::Mulliken, AtomPartition::Lowdin] {
-            for solver in [TddftSolver::Dense, TddftSolver::Davidson] {
+        for solver in [TddftSolver::Dense, TddftSolver::Davidson] {
+            let run = |schemes: Vec<AtomPartition>| {
                 let tcfg = TddftConfig {
                     n_roots: n_states,
                     method,
                     grid: flat_grid(),
                     xc: xc.map(str::to_string),
                     solver,
-                    atom_character: Some(partition),
+                    atom_character: schemes,
                     ..Default::default()
                 };
-                let r = run_tddft(&m, &obs, &dfbs, &scf, &tcfg).unwrap();
+                run_tddft(&m, &obs, &dfbs, &scf, &tcfg).unwrap()
+            };
+            // One solve, both analyses: the schemes read the same
+            // amplitudes. The repeated Mulliken is dropped, so the order asked
+            // for comes back without it.
+            let r = run(vec![
+                AtomPartition::Mulliken,
+                AtomPartition::Lowdin,
+                AtomPartition::Mulliken,
+            ]);
+            assert_eq!(
+                r.atom_character
+                    .iter()
+                    .map(|set| set.partition)
+                    .collect::<Vec<_>>(),
+                both,
+                "{mol}/{key}/{mkey}: the schemes come back in the order asked for, deduplicated"
+            );
+            for set in &r.atom_character {
                 compare(
-                    &format!("{mol}/{key}/{mkey}/{}/{}", partition.name(), solver.name()),
+                    &format!(
+                        "{mol}/{key}/{mkey}/{}/{}",
+                        set.partition.name(),
+                        solver.name()
+                    ),
                     &r,
+                    &set.roots,
                     rec,
-                    partition,
+                    set.partition,
                     n_states,
                     frags.as_deref(),
                 );
             }
+            // A multi-scheme call must give what two single-scheme calls give,
+            // bit for bit: asking for the second analysis may not perturb the
+            // first, and neither may it re-solve. Checked on TDA with the dense
+            // solver to keep the run time down; the property involves neither
+            // the method nor the eigensolver, and it held for all four
+            // combinations when it was first measured.
+            if method != TddftMethod::Tda || solver != TddftSolver::Dense {
+                continue;
+            }
+            for partition in both.iter().copied() {
+                let single = run(vec![partition]);
+                let want = &single.atom_character;
+                assert_eq!(want.len(), 1, "a single scheme returns one set");
+                let got = r
+                    .atom_character
+                    .iter()
+                    .find(|set| set.partition == partition)
+                    .expect("the scheme asked for");
+                assert_eq!(
+                    got,
+                    &want[0],
+                    "{mol}/{key}/{mkey}/{}/{}: multi-scheme weights differ from the \
+                     single-scheme ones",
+                    partition.name(),
+                    solver.name()
+                );
+                assert_eq!(
+                    single.excitation_energies,
+                    r.excitation_energies,
+                    "{mol}/{key}/{mkey}/{}: the roots themselves must be identical",
+                    solver.name()
+                );
+            }
         }
     }
+    // Asking for nothing reports nothing.
+    let off = TddftConfig {
+        n_roots: n_states,
+        method: TddftMethod::Tda,
+        grid: flat_grid(),
+        xc: xc.map(str::to_string),
+        solver: TddftSolver::Dense,
+        ..Default::default()
+    };
+    assert!(run_tddft(&m, &obs, &dfbs, &scf, &off)
+        .unwrap()
+        .atom_character
+        .is_empty());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compare(
     label: &str,
     r: &TddftResult,
+    character: &[AtomCharacter],
     rec: &Value,
     partition: AtomPartition,
     n_states: usize,
@@ -171,10 +253,6 @@ fn compare(
 ) {
     let w_ref = f64s(&rec["omega_ev"]);
     let rows = &rec["partitions"][partition.name()];
-    let character = r
-        .atom_character
-        .as_deref()
-        .unwrap_or_else(|| panic!("{label}: atom_character was not reported"));
     let mut worst = 0.0_f64;
     for k in 0..n_states {
         let w = r.excitation_energies[k] * HARTREE_TO_EV;

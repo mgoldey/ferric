@@ -189,6 +189,20 @@ pub struct AtomCharacter {
     pub particle: Vec<f64>,
 }
 
+/// The atom-resolved character of every returned root under one population
+/// analysis, in the root order of the energies.
+///
+/// Several of these come out of one response solve: the analyses share the
+/// converged amplitudes, so a second scheme costs another partition pass and
+/// no second solve (see [`crate::TddftConfig::atom_character`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AtomCharacterSet {
+    /// The analysis these weights come from.
+    pub partition: AtomPartition,
+    /// One entry per returned root.
+    pub roots: Vec<AtomCharacter>,
+}
+
 impl AtomCharacter {
     /// Hole weight on `atoms` (indices outside the molecule are ignored).
     pub fn hole_on(&self, atoms: &[usize]) -> f64 {

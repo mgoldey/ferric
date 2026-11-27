@@ -73,11 +73,15 @@ pub(crate) struct PyTddftResult {
     pub(crate) dominant_pairs: Vec<Vec<(Option<String>, usize, usize, f64)>>,
     pub(crate) x_amplitudes: Option<ndarray::Array2<f64>>,
     pub(crate) y_amplitudes: Option<ndarray::Array2<f64>>,
-    /// `"mulliken"` or `"lowdin"` with `atom_character=`; `None` otherwise.
+    /// The population analysis behind `hole_weights` / `particle_weights`:
+    /// the first scheme `atom_character=` asked for; `None` otherwise.
     #[pyo3(get)]
     pub(crate) atom_partition: Option<String>,
-    pub(crate) hole_weights: Option<ndarray::Array2<f64>>,
-    pub(crate) particle_weights: Option<ndarray::Array2<f64>>,
+    /// Every scheme asked for, in that order (empty without `atom_character=`).
+    #[pyo3(get)]
+    pub(crate) atom_partitions: Vec<String>,
+    /// `(scheme, hole, particle)` per scheme, in the order asked for.
+    pub(crate) atom_weights: Vec<(String, ndarray::Array2<f64>, ndarray::Array2<f64>)>,
 }
 
 #[pymethods]
@@ -137,19 +141,38 @@ impl PyTddftResult {
     }
     /// Per-atom weight of each root's hole density, shape
     /// `(n_roots, n_atoms)`, with `atom_character=`; otherwise None. Each row
-    /// sums to 1.
+    /// sums to 1. With several schemes this is the first one asked for; read
+    /// `hole_weights_by_partition` for all of them.
     #[getter]
     fn hole_weights<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray2<f64>>> {
-        self.hole_weights
-            .as_ref()
-            .map(|a| numpy::PyArray2::from_owned_array(py, a.clone()))
+        self.atom_weights
+            .first()
+            .map(|(_, h, _)| numpy::PyArray2::from_owned_array(py, h.clone()))
     }
     /// Per-atom weight of each root's particle density, as `hole_weights`.
     #[getter]
     fn particle_weights<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray2<f64>>> {
-        self.particle_weights
-            .as_ref()
-            .map(|a| numpy::PyArray2::from_owned_array(py, a.clone()))
+        self.atom_weights
+            .first()
+            .map(|(_, _, p)| numpy::PyArray2::from_owned_array(py, p.clone()))
+    }
+    /// `{scheme: hole_weights}` for every scheme `atom_character=` asked for;
+    /// `None` without it. The arrays are the same numbers a single-scheme run
+    /// gives, bit for bit: the schemes share one response solve.
+    #[getter]
+    fn hole_weights_by_partition<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> Option<Bound<'py, pyo3::types::PyDict>> {
+        self.weights_dict(py, true)
+    }
+    /// `{scheme: particle_weights}`, as `hole_weights_by_partition`.
+    #[getter]
+    fn particle_weights_by_partition<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> Option<Bound<'py, pyo3::types::PyDict>> {
+        self.weights_dict(py, false)
     }
     fn lowest_ev(&self) -> f64 {
         if self.excitation_energies.is_empty() {
@@ -199,6 +222,25 @@ impl PyTddftResult {
     fn spin_label(&self) -> &str {
         self.spin.as_deref().unwrap_or("unrestricted")
     }
+
+    /// The hole (`hole = true`) or particle weights of every scheme, keyed by
+    /// the scheme's name.
+    fn weights_dict<'py>(
+        &self,
+        py: Python<'py>,
+        hole: bool,
+    ) -> Option<Bound<'py, pyo3::types::PyDict>> {
+        if self.atom_weights.is_empty() {
+            return None;
+        }
+        let d = pyo3::types::PyDict::new(py);
+        for (name, h, p) in &self.atom_weights {
+            let a = if hole { h } else { p };
+            d.set_item(name, numpy::PyArray2::from_owned_array(py, a.clone()))
+                .ok()?;
+        }
+        Some(d)
+    }
 }
 
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
@@ -210,10 +252,13 @@ impl PyTddftResult {
 /// `point_charges` / `smeared_charges`: fixed classical charges, the `(q, x, y, z)` /
 /// `(q, x, y, z, width)` Bohr tuples of `run_rhf`, in the reference SCF's core Hamiltonian.
 ///
-/// `atom_character`: `"mulliken"` or `"lowdin"` adds `hole_weights` and
-/// `particle_weights`, `(n_roots, n_atoms)` arrays whose rows sum to 1, so a
-/// caller can ask where a root sits without a second SCF. Opt-in: it costs the
-/// AO overlap, one S^1/2 for Löwdin, and `O(nbasis * nmo^2)` per root.
+/// `atom_character`: `"mulliken"` or `"lowdin"`, or a list of both, adds
+/// `hole_weights` and `particle_weights`, `(n_roots, n_atoms)` arrays whose rows
+/// sum to 1, so a caller can ask where a root sits without a second SCF. A list
+/// reports every scheme in `hole_weights_by_partition` /
+/// `particle_weights_by_partition` from one response solve; `hole_weights` is
+/// then the first scheme asked for. Opt-in: it costs the AO overlap, one S^1/2
+/// for Löwdin, and `O(nbasis * nmo^2)` per root and scheme.
 ///
 /// `solvent` / `pcm_lebedev_order`: IEF-PCM, as in `run_dft`. The reference SCF carries the
 /// static-dielectric reaction field and the response adds the solvent polarisation of the
@@ -257,13 +302,10 @@ pub(crate) fn run_tddft(
     pcm_eps_optical: Option<f64>,
     pcm_lebedev_order: Option<usize>,
     amplitudes: bool,
-    atom_character: Option<&str>,
+    atom_character: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<PyTddftResult> {
-    use ferric_tddft::{AtomPartition, ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
-    let atom_character = atom_character
-        .map(AtomPartition::parse_config_str)
-        .transpose()
-        .map_err(|e| crate::errors::input_err(format!("run_tddft: atom_character: {e}")))?;
+    use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
+    let atom_character = parse_atom_character(atom_character)?;
     let solver = TddftSolver::parse_config_str(solver)
         .map_err(|e| crate::errors::input_err_msg(&e, format!("run_tddft: {e}")))?;
     let spin = ResponseSpin::parse_config_str(spin)
@@ -405,7 +447,7 @@ pub(crate) fn run_tddft(
         solver,
         spin,
         pcm: tddft_pcm,
-        atom_character,
+        atom_character: atom_character.clone(),
         ..Default::default()
     };
     // The closure borrows only Rust values (the prepared system and locals
@@ -465,18 +507,55 @@ pub(crate) fn run_tddft(
         } else {
             None
         },
-        atom_partition: atom_character.map(|p| p.name().to_string()),
-        hole_weights: r
+        atom_partition: r
             .atom_character
-            .as_deref()
-            .map(|c| atom_weight_array(c, |a| &a.hole)),
-        particle_weights: r
+            .first()
+            .map(|set| set.partition.name().to_string()),
+        atom_partitions: r
             .atom_character
-            .as_deref()
-            .map(|c| atom_weight_array(c, |a| &a.particle)),
+            .iter()
+            .map(|set| set.partition.name().to_string())
+            .collect(),
+        atom_weights: r
+            .atom_character
+            .iter()
+            .map(|set| {
+                (
+                    set.partition.name().to_string(),
+                    atom_weight_array(&set.roots, |a| &a.hole),
+                    atom_weight_array(&set.roots, |a| &a.particle),
+                )
+            })
+            .collect(),
         excitation_energies: r.excitation_energies,
         oscillator_strengths: r.oscillator_strengths,
     })
+}
+
+/// `atom_character=`: one scheme name, or a sequence of them, in the order
+/// given. `None` (and an empty sequence) means the character is not reported.
+fn parse_atom_character(
+    arg: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Vec<ferric_tddft::AtomPartition>> {
+    let Some(obj) = arg else {
+        return Ok(Vec::new());
+    };
+    let names: Vec<String> = if let Ok(one) = obj.extract::<String>() {
+        vec![one]
+    } else {
+        obj.extract::<Vec<String>>().map_err(|_| {
+            crate::errors::input_err(
+                "run_tddft: atom_character takes \"mulliken\", \"lowdin\", or a list of them",
+            )
+        })?
+    };
+    names
+        .iter()
+        .map(|n| {
+            ferric_tddft::AtomPartition::parse_config_str(n)
+                .map_err(|e| crate::errors::input_err(format!("run_tddft: atom_character: {e}")))
+        })
+        .collect()
 }
 
 /// One `AtomCharacter` field of every root as an `(n_roots, n_atoms)` array.

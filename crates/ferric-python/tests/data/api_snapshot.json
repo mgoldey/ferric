@@ -4271,6 +4271,9 @@
     "atom_partition": {
      "kind": "attribute"
     },
+    "atom_partitions": {
+     "kind": "attribute"
+    },
     "c_hf": {
      "kind": "attribute"
     },
@@ -4293,6 +4296,9 @@
      "kind": "attribute"
     },
     "hole_weights": {
+     "kind": "attribute"
+    },
+    "hole_weights_by_partition": {
      "kind": "attribute"
     },
     "iterations": {
@@ -4320,6 +4326,9 @@
      "kind": "attribute"
     },
     "particle_weights": {
+     "kind": "attribute"
+    },
+    "particle_weights_by_partition": {
      "kind": "attribute"
     },
     "pcm_epsilon": {

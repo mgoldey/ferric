@@ -8817,7 +8817,7 @@ fn run_tddft_arm(
         // The atom-resolved character is a Python-side descriptor: the CLI
         // prints energies, oscillator strengths and `<S^2>`, and has no
         // output row for an (n_roots, n_atoms) table.
-        atom_character: None,
+        atom_character: Vec::new(),
     };
     if let Some(p) = config.pcm.as_ref() {
         println!(

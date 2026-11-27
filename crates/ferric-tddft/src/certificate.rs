@@ -269,7 +269,7 @@ mod tests {
                 x: ndarray::Array2::zeros((2, 2)),
                 y: None,
             },
-            atom_character: None,
+            atom_character: Vec::new(),
         }
     }
 
