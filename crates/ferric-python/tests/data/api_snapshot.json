@@ -12915,6 +12915,190 @@
     ]
    }
   },
+  "tracking": {
+   "classes": {
+    "ReferenceState": {
+     "constructor": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "dipole"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "energy_ev"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "root"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "oscillator_strength"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "hole"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "particle"
+      }
+     ],
+     "members": {
+      "energy_ev": {
+       "kind": "attribute"
+      },
+      "hole": {
+       "kind": "attribute"
+      },
+      "mu2": {
+       "kind": "attribute"
+      },
+      "oscillator_strength": {
+       "kind": "attribute"
+      },
+      "particle": {
+       "kind": "attribute"
+      },
+      "root": {
+       "kind": "attribute"
+      }
+     }
+    },
+    "TrackedState": {
+     "constructor": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "captured"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "reason"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "roots"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "energy_ev"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "shift_ev"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "weight"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "span_ev"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "abs_cos"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "mu2_fraction"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "fragment_weight"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "thresholds"
+      }
+     ],
+     "members": {}
+    }
+   },
+   "constants": {
+    "CAPTURE_MIN": "0.4",
+    "COS_MIN": "0.7",
+    "INHERIT_MIN": "0.25",
+    "SPAN_MAX_EV": "0.5"
+   },
+   "functions": {
+    "inherit_sensitivity": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "reference"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "target"
+     },
+     {
+      "default": "(0.15, 0.25, 0.35)",
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "gates"
+     },
+     {
+      "kind": "VAR_KEYWORD",
+      "name": "kwargs"
+     }
+    ],
+    "reference_state": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "result"
+     },
+     {
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "root"
+     }
+    ],
+    "track_state": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "reference"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "target"
+     },
+     {
+      "default": "0.7",
+      "kind": "KEYWORD_ONLY",
+      "name": "cos_min"
+     },
+     {
+      "default": "0.25",
+      "kind": "KEYWORD_ONLY",
+      "name": "inherit_min"
+     },
+     {
+      "default": "0.4",
+      "kind": "KEYWORD_ONLY",
+      "name": "capture_min"
+     },
+     {
+      "default": "0.5",
+      "kind": "KEYWORD_ONLY",
+      "name": "span_max_ev"
+     },
+     {
+      "default": "None",
+      "kind": "KEYWORD_ONLY",
+      "name": "on_atoms"
+     },
+     {
+      "default": "None",
+      "kind": "KEYWORD_ONLY",
+      "name": "fragment_min"
+     }
+    ]
+   }
+  },
   "units": {
    "classes": {},
    "constants": {
