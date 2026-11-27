@@ -346,6 +346,15 @@ its Thole sites are not included. The roots match PySCF `qmmm.mm_charge` to
 the same 2e-5 eV bar as the vacuum comparisons (see
 [validation](../reference/validation.md#anchors)).
 
+**State character.** `TddftResult.transition_dipoles` gives `<0|r|n>` per
+root (a.u., origin 0; the sign is the root's arbitrary phase) and
+`dominant_pairs` up to three `(spin, i, a, weight)` pairs per root with weight
+`X_ia² − Y_ia²` above 0.1 (`spin` is `"alpha"`/`"beta"` on an unrestricted
+reference). `run_tddft(amplitudes=True)` also keeps `x_amplitudes` and
+`y_amplitudes`. The dipoles match PySCF `td.transition_dipole()` up to sign to
+9.2e-7 a.u. on formaldehyde and NH2 / 6-31G (HF, B3LYP, CAM-B3LYP, TDA and
+Casida; `validation_tddft_character.rs`); the weights of each root sum to 1.
+
 **Implicit solvent (IEF-PCM).** Python `run_tddft(solvent="water")` (a name or a
 dielectric constant, as in `run_dft`) converges the reference SCF with the
 static-dielectric reaction field and adds the solvent polarisation induced by
