@@ -41,7 +41,7 @@ use std::cell::Cell;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 // OpenBLAS runtime API. Present in the OpenBLAS we link (verified: `nm -D`
 // shows openblas_set_num_threads / openblas_get_num_threads as T). The `#[link]`
@@ -305,6 +305,11 @@ pub fn current_blas_threads() -> usize {
 /// `n > 1` must not be requested on a rayon worker (debug-asserted): that is a
 /// parallel region, which runs at the baseline. [`opt_in_blas_threads`]
 /// already returns 1 there.
+///
+/// When the last scope with `n > 1` open anywhere in the process closes and
+/// the baseline is 1, the OpenBLAS worker threads are stopped (see
+/// `park_blas_pool`), so they do not spin through the parallel region that
+/// follows. Nested and concurrent scopes park once, at the last exit.
 pub fn with_blas_threads<R>(n: usize, f: impl FnOnce() -> R) -> R {
     // Clamped to OpenBLAS's MAX_THREADS (warning once), so the count this scope
     // records, and a nested scope restores, is the one OpenBLAS runs.
@@ -314,11 +319,16 @@ pub fn with_blas_threads<R>(n: usize, f: impl FnOnce() -> R) -> R {
         "with_blas_threads({n}) on a rayon worker: serial-section BLAS threads \
          are raised outside parallel regions only"
     );
-    struct Restore(c_int, (usize, c_int));
+    /// (count to restore, this thread's scope state to restore, whether this
+    /// scope raised the count above 1).
+    struct Restore(c_int, (usize, c_int), bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             SCOPE.with(|s| s.set(self.1));
-            unsafe { openblas_set_num_threads(self.0) }
+            set_count(self.0);
+            if self.2 {
+                raised_scope_exit(BASELINE.load(Ordering::SeqCst).max(1));
+            }
         }
     }
     let outer = SCOPE.with(|s| s.get());
@@ -331,10 +341,127 @@ pub fn with_blas_threads<R>(n: usize, f: impl FnOnce() -> R) -> R {
             Err(b) => b,
         }
     };
-    let _restore = Restore(restore_to, outer);
+    let raised = n > 1;
+    if raised {
+        raised_scope_enter();
+    }
+    let _restore = Restore(restore_to, outer, raised);
     SCOPE.with(|s| s.set((outer.0 + 1, n)));
-    unsafe { openblas_set_num_threads(n) };
+    set_count(n);
     f()
+}
+
+/// Set OpenBLAS's count to `n` unless it already is `n`.
+///
+/// Not a shortcut: OpenBLAS 0.3.26's `openblas_set_num_threads` starts the
+/// thread server whenever it is not running, whatever `n` is, and every
+/// worker it starts spins first. A `with_blas_threads(1, ..)` around a rayon
+/// region (the XC digestion's) would otherwise restart a parked pool and
+/// leave it spinning through that region (seen in gdb on B3LYP: the restart
+/// came from `goto_set_num_threads` under `integrate_closed_exec`).
+fn set_count(n: c_int) {
+    if unsafe { openblas_get_num_threads() } != n {
+        unsafe { openblas_set_num_threads(n) }
+    }
+}
+
+/// Raised (`n > 1`) [`with_blas_threads`] scopes open in the whole process,
+/// on any thread. The pool is parked when the count returns to 0.
+static RAISED_SCOPES: Mutex<usize> = Mutex::new(0);
+
+/// How many times the OpenBLAS pool has been parked (read by the tests).
+static PARKS: AtomicUsize = AtomicUsize::new(0);
+
+fn raised_scope_enter() {
+    *RAISED_SCOPES.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+}
+
+/// Close one raised scope; `baseline` is the count just restored. The last
+/// raised scope of the process parks the pool when parallel regions run at
+/// 1 BLAS thread (a baseline above 1 keeps the pool busy, and parking it
+/// would only respawn it). The lock is held across the park, so a scope
+/// opening on another thread meanwhile waits for it and its BLAS calls never
+/// meet a pool that is being shut down.
+fn raised_scope_exit(baseline: c_int) {
+    let mut open = RAISED_SCOPES.lock().unwrap_or_else(|e| e.into_inner());
+    *open = open.saturating_sub(1);
+    if should_park(*open, baseline) {
+        park_blas_pool();
+        PARKS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The parking rule, free of process state: park when no raised scope is
+/// left open and parallel regions run OpenBLAS single-threaded.
+#[doc(hidden)]
+pub fn should_park(open_raised_scopes: usize, baseline: c_int) -> bool {
+    open_raised_scopes == 0 && baseline <= 1
+}
+
+/// Stop OpenBLAS's worker threads; the next threaded call starts them again.
+///
+/// Why: after a threaded call, OpenBLAS 0.3.26 (pthreads server) keeps each
+/// worker spinning in `sched_yield` for its `OPENBLAS_THREAD_TIMEOUT` (about
+/// 75 ms here) before it sleeps. A serial section is followed at once by a
+/// rayon region, so those spinners compete with rayon's workers for the
+/// cores and their hyperthread siblings. Measured 2026-11-28 (C12H26 RHF
+/// RI-JK def2-SVP, 6 threads): 3.2 s of system time per run. Lowering the
+/// count does not stop a spinning worker: after a 6-thread DGEMM the process
+/// burned 0.39 CPU s in the next 100 ms idle with nothing done and the same
+/// with `openblas_set_num_threads(1)`, 0.000 after `blas_thread_shutdown_`,
+/// which joins them; the next threaded DGEMM then pays about 0.5 ms to start
+/// them again. No result changes: the pool's size and the work split of
+/// every later call are what they would have been.
+///
+/// `blas_thread_shutdown_` is looked up at run time in the library that
+/// provides `openblas_set_num_threads`, not linked: a single-threaded
+/// OpenBLAS has no thread server and does not define it (then there is
+/// nothing to park and this is a no-op). Every threaded OpenBLAS defines it
+/// (its fork handler calls it). Windows: a no-op (no `dladdr`; the OpenBLAS
+/// Windows server's export list is not checked here).
+fn park_blas_pool() {
+    if let Some(shutdown) = blas_thread_shutdown() {
+        // SAFETY: OpenBLAS's own entry point, no arguments; it takes OpenBLAS's
+        // server lock, and no raised scope (the only callers of threaded BLAS
+        // at a baseline of 1) is open: `raised_scope_exit` holds the count.
+        unsafe { shutdown() };
+    }
+}
+
+type ShutdownFn = unsafe extern "C" fn() -> c_int;
+
+/// `blas_thread_shutdown_` of the linked OpenBLAS, if it has one.
+#[cfg(unix)]
+fn blas_thread_shutdown() -> Option<ShutdownFn> {
+    static F: OnceLock<Option<ShutdownFn>> = OnceLock::new();
+    *F.get_or_init(|| {
+        const NAME: &CStr = c"blas_thread_shutdown_";
+        // SAFETY: plain libc symbol queries. The handle from dlopen(RTLD_NOLOAD)
+        // names a library that is already mapped (it provides the function we
+        // ask about) and is never closed, so the symbol stays valid.
+        unsafe {
+            let mut sym = libc::dlsym(libc::RTLD_DEFAULT, NAME.as_ptr());
+            if sym.is_null() {
+                // Not in the global scope (the Python extension is loaded
+                // RTLD_LOCAL, and its OpenBLAS with it): ask the library that
+                // holds openblas_set_num_threads.
+                let mut info: libc::Dl_info = std::mem::zeroed();
+                let addr = openblas_set_num_threads as *const libc::c_void;
+                if libc::dladdr(addr, &mut info) != 0 && !info.dli_fname.is_null() {
+                    let h = libc::dlopen(info.dli_fname, libc::RTLD_NOW | libc::RTLD_NOLOAD);
+                    if !h.is_null() {
+                        sym = libc::dlsym(h, NAME.as_ptr());
+                    }
+                }
+            }
+            (!sym.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, ShutdownFn>(sym))
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn blas_thread_shutdown() -> Option<ShutdownFn> {
+    None
 }
 
 #[cfg(test)]
@@ -569,6 +696,88 @@ mod tests {
             base,
             "interleaved scopes leaked a raised BLAS count"
         );
+    }
+
+    #[test]
+    fn parking_rule() {
+        assert!(should_park(0, 1));
+        assert!(!should_park(1, 1), "a raised scope is still open");
+        assert!(
+            !should_park(0, 3),
+            "parallel regions use the pool at baseline 3"
+        );
+    }
+
+    /// Parks happen at the outermost raised exit only: a nested raised scope,
+    /// a nested 1-thread scope and a 1-thread scope on its own do not park;
+    /// two sequential raised scopes park twice. Counted, not timed.
+    #[test]
+    fn the_pool_is_parked_once_per_outermost_raised_scope() {
+        let _g = GLOBAL_THREAD_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Baseline 1 (no OPENBLAS_NUM_THREADS), the case that parks.
+        std::env::remove_var("OPENBLAS_NUM_THREADS");
+        init_threading();
+        let parks = || PARKS.load(Ordering::SeqCst);
+        let p0 = parks();
+        with_blas_threads(1, || ());
+        assert_eq!(parks(), p0, "a 1-thread scope parks nothing");
+        with_blas_threads(4, || {
+            with_blas_threads(3, || ());
+            with_blas_threads(1, || ());
+            assert_eq!(parks(), p0, "inner exits must not park");
+        });
+        assert_eq!(parks(), p0 + 1, "the outermost exit parks");
+        with_blas_threads(2, || ());
+        assert_eq!(parks(), p0 + 2);
+        // The pool restarts on the next threaded call, and the count is back
+        // at the baseline.
+        let n = with_blas_threads(2, || unsafe { openblas_get_num_threads() });
+        assert_eq!(n, effective_blas_threads(2) as c_int);
+        assert_eq!(unsafe { openblas_get_num_threads() }, 1);
+    }
+
+    /// Scopes on two threads that overlap (A enters, B enters, A exits,
+    /// B exits) park once, when B, the last open one, exits.
+    #[test]
+    fn overlapping_scopes_on_two_threads_park_once_at_the_last_exit() {
+        use std::sync::mpsc::channel;
+        let _g = GLOBAL_THREAD_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("OPENBLAS_NUM_THREADS");
+        init_threading();
+        let p0 = PARKS.load(Ordering::SeqCst);
+        let (a_in_tx, a_in_rx) = channel::<()>();
+        let (b_in_tx, b_in_rx) = channel::<()>();
+        let (a_out_tx, a_out_rx) = channel::<usize>();
+        let a = std::thread::spawn(move || {
+            with_blas_threads(3, || {
+                a_in_tx.send(()).unwrap();
+                b_in_rx.recv().unwrap();
+            });
+            a_out_tx.send(PARKS.load(Ordering::SeqCst)).unwrap();
+        });
+        let b = std::thread::spawn(move || {
+            a_in_rx.recv().unwrap();
+            with_blas_threads(2, || {
+                b_in_tx.send(()).unwrap();
+                let after_a = a_out_rx.recv().unwrap();
+                assert_eq!(after_a, p0, "A's exit parked while B's scope was open");
+            });
+        });
+        a.join().unwrap();
+        b.join().unwrap();
+        assert_eq!(PARKS.load(Ordering::SeqCst), p0 + 1);
+    }
+
+    /// The system OpenBLAS on Linux is threaded, so the shutdown entry point
+    /// must resolve there (else parking would be a silent no-op).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn blas_thread_shutdown_resolves_on_linux() {
+        assert!(blas_thread_shutdown().is_some());
     }
 
     /// The debug assertion: raising BLAS threads on a rayon worker is a bug at
