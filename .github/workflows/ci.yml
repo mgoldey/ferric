@@ -2183,6 +2183,13 @@ jobs:
           done
           echo "OK: $n_stems MPI test binaries located from cargo's own artifact records"
 
+      # The `ferric` CLI with MPI. `ferric-gw/mpi` chains the mpi feature of
+      # every crate the CLI links that has one (ferric-core, -scf, -mp2, -rpa,
+      # -gw): the same set `--workspace --features mpi` gives the CLI, without
+      # building the rest of the workspace.
+      - name: Build the MPI ferric CLI
+        run: cargo build -p ferric-cli --bin ferric --features ferric-gw/mpi --locked
+
       # THE POINT OF THIS JOB. Runs each cross-rank test binary under 1, 2 and
       # 3 ranks and requires every rank of every run to pass. At -np 2 the aux
       # band is genuinely split (measured locally: rank 0 owns [0,42), rank 1
@@ -2211,10 +2218,9 @@ jobs:
       # in the PR for this job's expansion.
       #
       # WHY THE EXIT CODE IS PARSED FROM OUTPUT INSTEAD OF TRUSTED.
-      # ferric parks the MPI Universe process-globally and never calls
-      # MPI_Finalize (crates/ferric-core/src/parallel.rs: the Universe is
-      # held in a OnceLock until process exit, deliberately, so it can never
-      # be finalized while a later rayon region still wants a communicator).
+      # These are libtest binaries: their `main` is libtest's, which returns
+      # without calling ferric_core::parallel::finalize_mpi (the ferric CLI
+      # does call it; the "CLI under mpirun" step below checks its status).
       # mpirun treats a process that called MPI_Init and exited without
       # MPI_Finalize as an ABNORMAL TERMINATION and returns non-zero EVEN
       # WHEN EVERY TEST PASSED -- reproduced locally: `test result: ok. 1
@@ -2514,6 +2520,18 @@ jobs:
           run_ranks mpi_guess_collective_ordering          4 minao_guess_is_collective_order_safe_across_ranks 1
 
           echo "MPI cross-rank correctness check passed at np 1, 2, 3 (+4 for the ordering guard)"
+
+      # The CLI as users launch it, checked by its exit status (which, unlike
+      # the libtest binaries above, it owns): water RHF at np 1, 2 and 3 must
+      # exit 0 with exactly one result block on the combined stdout and a run
+      # log written once (valid JSONL, one run_start, one run_end, seq with no
+      # gap or repeat); an unknown basis at np 2 must exit non-zero within 60 s
+      # rather than hang. scripts/mpi-cli-check.sh holds the assertions and
+      # runs the same way locally.
+      - name: CLI under mpirun (exit status, one writer, failing input)
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: scripts/mpi-cli-check.sh target/debug/ferric /tmp/mpi-cli-check 1 2 3
 
   # The ONLY job that builds the `research` feature of ferric-rpa: the parked
   # AO imaginary-time chi0 (`ao_rpa`), OSV/DNV (`pno`) and pair-PNO
