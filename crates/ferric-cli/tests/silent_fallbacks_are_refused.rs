@@ -991,11 +991,7 @@ fn df_guess_warnings_fire_only_when_the_user_asked_for_df_guess() {
     let pre_stage = "SCF: DF-guess pre-stage via def2-universal-jkfit";
     let rhf_default = stderr("dfg_rhf_default", 1, "rhf", "");
     assert!(!rhf_default.contains("df_guess"), "{rhf_default}");
-    assert_eq!(
-        rhf_default.contains(pre_stage),
-        ferric_scf::ladder::DF_GUESS_DEFAULT_ON,
-        "{rhf_default}"
-    );
+    assert!(rhf_default.contains(pre_stage), "{rhf_default}");
     let rhf_explicit = stderr("dfg_rhf_explicit", 1, "rhf", explicit);
     assert!(!rhf_explicit.contains("df_guess"), "{rhf_explicit}");
     assert!(rhf_explicit.contains(pre_stage), "{rhf_explicit}");

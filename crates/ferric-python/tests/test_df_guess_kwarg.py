@@ -2,9 +2,8 @@
 
 It runs ``ferric_scf::ladder``'s DF pre-stage (Psi4's ``DF_SCF_GUESS``): the
 SCF converged loosely with RI-J/RI-K on ``def2-universal-jkfit``, then the
-exact four-centre SCF from that density. ``None`` follows
-``ladder::DF_GUESS_DEFAULT_ON`` wherever the SCF has a four-centre build to
-save and no starting point of its own (``DfGuessPlan::decide``, shared with the
+exact four-centre SCF from that density. ``None`` runs it wherever the SCF
+has a four-centre build to save and no starting point of its own (``DfGuessPlan::decide``, shared with the
 CLI ``rhf`` ladder); ``False`` never runs; ``True`` where it cannot apply
 raises ``ValueError`` naming why. ``result.df_guess`` reports the decision.
 The Rust side of the rule is ``crates/ferric-scf/tests/df_guess_plan.rs``.

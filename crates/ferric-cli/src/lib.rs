@@ -1465,13 +1465,10 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             log_jk_path(&rung0.config, false);
         }
         let plan = match ladder.first() {
-            // An unset `df_guess` resolves as `ScfSection::df_guess_enabled`
-            // does: `df_increments = true` (ignored on this route, warned
-            // above) still turns the DEFAULTED pre-stage off.
+            // `df_increments = true` (ignored on this route, warned above)
+            // still turns the DEFAULTED pre-stage off (`df_guess_request`).
             Some(rung0) => ferric_scf::ladder::DfGuessPlan::decide(
-                cfg.scf
-                    .df_guess
-                    .or((!cfg.scf.df_guess_enabled()).then_some(false)),
+                cfg.scf.df_guess_request(),
                 &rung0.config,
                 mol,
                 df_guess_aux.as_deref(),
@@ -1479,28 +1476,19 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             )
             .map_err(|e| CliError::msg(format!("[scf] {e}")))?,
             None => ferric_scf::ladder::DfGuessPlan {
-                run: false,
                 reason: Some("empty ladder".into()),
                 aux: String::new(),
             },
         };
-        let lr = if plan.run {
-            let dfg = ferric_scf::ladder::solve_rhf_ladder_with_df_guess(
-                ctx,
-                mol,
-                prep,
-                op,
-                bounds,
-                &ladder,
-                Some(&plan.aux),
-            )
+        // Every rung is `rhf_config` (screening `sys.screening()`) with
+        // convergence knobs changed (`build_ladder`), so the system's
+        // screening check always passes here.
+        let (lr, pre) = sys
+            .solve_rhf_ladder_planned(&ladder, &plan)
             .map_err(|e| CliError::msg(format!("SCF ladder failed: {e:?}")))?;
-            print_df_guess_outcome(&dfg, Some(&plan.aux), jk_route.mode);
-            dfg.result
-        } else {
-            ferric_scf::ladder::solve_rhf_ladder(ctx, mol, prep, op, bounds, &ladder)
-                .map_err(|e| CliError::msg(format!("SCF ladder failed: {e:?}")))?
-        };
+        if let Some(pre) = &pre {
+            print_df_guess_outcome(pre, Some(&plan.aux), jk_route.mode);
+        }
         if !lr.converged {
             eprintln!(
                 "warning: SCF did not fully converge (best rung {}, exit {:?})",

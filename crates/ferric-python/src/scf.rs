@@ -191,6 +191,14 @@ pub(crate) struct DfGuessInfo {
     pub(crate) pre: Option<ferric_scf::ladder::DfGuessed<()>>,
 }
 
+impl DfGuessInfo {
+    /// The decision of a solve that never runs the pre-stage (a hooked or
+    /// gradient solve; `plan` names why).
+    pub(crate) fn without_pre_stage(plan: ferric_scf::ladder::DfGuessPlan) -> Self {
+        Self { plan, pre: None }
+    }
+}
+
 /// Decide the DF-guess pre-stage of `config` on `sys` for `who`'s `df_guess=`
 /// (`requested`); `caller_blocker` is a condition of the call itself (a Fock
 /// hook, a gradient). An explicit `True` that cannot apply is a ValueError.
@@ -1005,16 +1013,12 @@ pub(crate) fn run_rhf(
         &config,
     );
     let user_set = energy_conv.is_some();
+    // The gradient differentiates a solve without the pre-stage: an explicit
+    // df_guess=True is refused there, an unset one stays off. A hooked
+    // gradient run names the gradient (run_dft names the hook).
+    let blocker = caller_blocker(fock_hook.is_some() && !with_gradient, with_gradient);
+    let plan = plan_df_guess("run_rhf", df_guess, &config, &sys, blocker)?;
     if with_gradient {
-        // The gradient differentiates a plain solve: an explicit
-        // df_guess=True is refused here, an unset one stays off.
-        let plan = plan_df_guess(
-            "run_rhf",
-            df_guess,
-            &config,
-            &sys,
-            Some(WITH_GRADIENT_BLOCKER),
-        )?;
         let hooked = hook.as_ref().and_then(|h| {
             h.grad().map(|grad| RhfGradientHook {
                 hook: h.callable(),
@@ -1026,15 +1030,26 @@ pub(crate) fn run_rhf(
             sys: &sys,
             config,
             hooked,
-            df_guess: plan,
         };
-        return solve_rhf_with_gradient(py, args);
+        let mut result = solve_rhf_with_gradient(py, args)?;
+        result.df_guess_info = Some(DfGuessInfo::without_pre_stage(plan));
+        return Ok(Py::new(py, result)?.into_any());
     }
-    solve_rhf_outcome(py, &sys, config, fock_hook, user_set, df_guess)
+    solve_rhf_outcome(py, &sys, config, fock_hook, user_set, plan)
 }
 
-/// The DF-guess blocker of a `with_gradient=True` run.
-pub(crate) const WITH_GRADIENT_BLOCKER: &str = "with_gradient=True (a gradient task)";
+/// The DF-guess blocker of a condition of the call itself, for
+/// [`plan_df_guess`]: a `fock_hook` (checked first), then
+/// `with_gradient=True`.
+pub(crate) fn caller_blocker(fock_hooked: bool, with_gradient: bool) -> Option<&'static str> {
+    if fock_hooked {
+        Some("a fock_hook is set")
+    } else if with_gradient {
+        Some("with_gradient=True (a gradient task)")
+    } else {
+        None
+    }
+}
 
 /// Which SCF a `with_gradient=True` run differentiates.
 #[derive(Clone, Copy)]
@@ -1150,8 +1165,6 @@ pub(crate) struct RhfGradientArgs<'a, 'py> {
     /// `Some`: the solve is the hooked one and the gradient gains the hook's
     /// explicit term.
     pub(crate) hooked: Option<RhfGradientHook<'a, 'py>>,
-    /// The DF-guess decision (never runs here: reported by `df_guess`).
-    pub(crate) df_guess: ferric_scf::ladder::DfGuessPlan,
 }
 
 /// `run_rhf(with_gradient=True)`: the closed-shell solve (the refusals of
@@ -1159,12 +1172,11 @@ pub(crate) struct RhfGradientArgs<'a, 'py> {
 pub(crate) fn solve_rhf_with_gradient(
     py: Python<'_>,
     args: RhfGradientArgs<'_, '_>,
-) -> PyResult<PyObject> {
+) -> PyResult<PyRhfResult> {
     let RhfGradientArgs {
         sys,
         config,
         hooked,
-        df_guess,
     } = args;
     let (mol, prep) = (sys.mol(), sys.basis());
     let r = match &hooked {
@@ -1186,11 +1198,7 @@ pub(crate) fn solve_rhf_with_gradient(
     let basis = prep.basis_set();
     let mut result = PyRhfResult::from_scf(mol, basis, r, config, hooked.is_some());
     result.gradient_data = Some(g);
-    result.df_guess_info = Some(DfGuessInfo {
-        plan: df_guess,
-        pre: None,
-    });
-    Ok(Py::new(py, result)?.into_any())
+    Ok(result)
 }
 
 /// A `fock_hook=` with the `fock_hook_grad=` that goes with it: a gradient
@@ -1305,19 +1313,17 @@ pub(crate) fn solve_symmetric_outcome(
 /// (`blocks::solve_rhf_hooked`), which refuses symmetry itself, and is
 /// followed by the hook's noise-floor advisory ([`warn_hook_noise_floor`];
 /// `user_set_energy_conv` says whether `energy_conv` was passed). The plain
-/// path runs behind the DF-guess pre-stage when `df_guess` (the kwarg) and
-/// [`ferric_scf::ladder::DfGuessPlan::decide`] say so.
+/// path runs behind the DF-guess pre-stage when `plan`
+/// ([`plan_df_guess`]) says so.
 pub(crate) fn solve_rhf_outcome(
     py: Python<'_>,
     sys: &PreparedSystem,
     config: RhfConfig,
     fock_hook: Option<&Bound<'_, PyAny>>,
     user_set_energy_conv: bool,
-    df_guess: Option<bool>,
+    plan: ferric_scf::ladder::DfGuessPlan,
 ) -> PyResult<PyObject> {
     let (mol, prep) = (sys.mol(), sys.basis());
-    let hooked = fock_hook.is_some().then_some("a fock_hook is set");
-    let plan = plan_df_guess("run_rhf", df_guess, &config, sys, hooked)?;
     if let Some(hook) = fock_hook {
         let (r, term) = blocks::solve_rhf_hooked(py, sys, &config, hook)?;
         warn_hook_noise_floor(
@@ -1330,7 +1336,7 @@ pub(crate) fn solve_rhf_outcome(
             &config,
             term,
         );
-        let info = DfGuessInfo { plan, pre: None };
+        let info = DfGuessInfo::without_pre_stage(plan);
         return wrap_rhf_result(py, mol, prep.basis_set(), r, config, true, Some(info));
     }
     if config.irrep_nelec.is_some() && !config.symmetry {

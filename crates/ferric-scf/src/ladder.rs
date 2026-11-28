@@ -702,11 +702,6 @@ pub(crate) fn run_df_guess_pre_stage(
     solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
 }
 
-/// Whether an unset `df_guess` (Python `df_guess=None`, the CLI `rhf`/`ksdft`
-/// ladder without `[scf] df_guess`) runs the pre-stage where
-/// [`df_guess_blocker`] finds nothing against it.
-pub const DF_GUESS_DEFAULT_ON: bool = true;
-
 /// Why the DF-guess pre-stage does not apply to the closed-shell SCF `base`
 /// on `mol`, or `None` when it does. It applies only where it can save
 /// something and changes nothing else the caller asked for:
@@ -773,8 +768,6 @@ pub fn df_guess_blocker(base: &RhfConfig, mol: &Molecule, df_aux: Option<&str>) 
 /// Whether a closed-shell SCF runs the DF-guess pre-stage, and why.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DfGuessPlan {
-    /// The pre-stage runs.
-    pub run: bool,
     /// Why it does not run (`None` when it does).
     pub reason: Option<String>,
     /// The pre-stage's aux basis.
@@ -782,8 +775,14 @@ pub struct DfGuessPlan {
 }
 
 impl DfGuessPlan {
+    /// The pre-stage runs: no [`reason`](Self::reason) against it.
+    pub fn run(&self) -> bool {
+        self.reason.is_none()
+    }
+
     /// Decide for `base` on `mol`: `requested` is the caller's `df_guess`
-    /// (`None` = unset, which follows [`DF_GUESS_DEFAULT_ON`]), and
+    /// (`None` = unset, which runs the pre-stage wherever neither
+    /// [`df_guess_blocker`] nor `caller_blocker` stands against it), and
     /// `caller_blocker` a condition only the caller knows (a Fock hook, a
     /// gradient task). An explicit `Some(true)` that cannot apply is an
     /// error naming the reason; unset, the pre-stage is off for that reason.
@@ -812,19 +811,14 @@ impl DfGuessPlan {
                 }
                 None => None,
             },
-            None if !DF_GUESS_DEFAULT_ON => Some("df_guess is unset (default off)".to_string()),
             None => blocker(),
         };
-        let plan = Self {
-            run: reason.is_none(),
-            reason,
-            aux,
-        };
+        let plan = Self { reason, aux };
         if let Some(rl) = crate::runlog::log() {
             rl.note(
                 "df_guess",
                 serde_json::json!({
-                    "run": plan.run,
+                    "run": plan.run(),
                     "reason": plan.reason,
                     "aux": plan.aux,
                 }),

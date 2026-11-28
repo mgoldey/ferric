@@ -13,7 +13,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ladder::{
     default_ladder_from, df_guess_blocker, solve_rhf_ladder, solve_rhf_ladder_with_df_guess,
-    solve_rhf_with_df_guess, DfGuessPlan, DF_GUESS_DEFAULT_AUX, DF_GUESS_DEFAULT_ON,
+    solve_rhf_with_df_guess, DfGuessPlan, DF_GUESS_DEFAULT_AUX,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -32,7 +32,8 @@ fn exact(e: f64, d: f64) -> RhfConfig {
 #[test]
 fn unset_follows_the_default_on_an_exact_closed_shell_scf() {
     let plan = DfGuessPlan::decide(None, &RhfConfig::default(), &water(), None, None).unwrap();
-    assert_eq!(plan.run, DF_GUESS_DEFAULT_ON);
+    assert!(plan.run());
+    assert_eq!(plan.reason, None);
     assert_eq!(plan.aux, DF_GUESS_DEFAULT_AUX);
     assert_eq!(
         df_guess_blocker(&RhfConfig::default(), &water(), None),
@@ -44,10 +45,10 @@ fn unset_follows_the_default_on_an_exact_closed_shell_scf() {
 fn false_never_runs_and_true_runs_where_it_applies() {
     let mol = water();
     let off = DfGuessPlan::decide(Some(false), &RhfConfig::default(), &mol, None, None).unwrap();
-    assert!(!off.run);
+    assert!(!off.run());
     assert!(off.reason.is_some());
     let on = DfGuessPlan::decide(Some(true), &RhfConfig::default(), &mol, None, None).unwrap();
-    assert!(on.run);
+    assert!(on.run());
     assert_eq!(on.reason, None);
 }
 
@@ -90,7 +91,7 @@ fn each_gate_condition_blocks_with_its_reason() {
             .unwrap_or_else(|| panic!("{needle}: the gate let the pre-stage through"));
         assert!(why.contains(needle), "{needle}: reason was {why:?}");
         let plan = DfGuessPlan::decide(None, &cfg, &mol, None, None).unwrap();
-        assert!(!plan.run, "{needle}: unset must stay off");
+        assert!(!plan.run(), "{needle}: unset must stay off");
         assert_eq!(plan.reason.as_deref(), Some(why.as_str()));
         let err = DfGuessPlan::decide(Some(true), &cfg, &mol, None, None).unwrap_err();
         assert!(format!("{err}").contains(needle), "{needle}: {err}");
@@ -104,7 +105,7 @@ fn each_gate_condition_blocks_with_its_reason() {
         Some("a fock_hook is set"),
     )
     .unwrap();
-    assert!(!plan.run);
+    assert!(!plan.run());
     assert_eq!(plan.reason.as_deref(), Some("a fock_hook is set"));
 }
 
@@ -131,14 +132,26 @@ fn an_aux_that_misses_an_element_blocks() {
 
 /// The plain pre-stage on a fixed small case: the same energy as the exact SCF
 /// without it, in fewer exact builds.
-#[test]
-fn the_pre_stage_saves_exact_builds_at_the_same_energy() {
+/// Water/cc-pVDZ with Coulomb Schwarz bounds: the fixed case of the two
+/// pre-stage tests below.
+fn water_dz() -> (
+    Molecule,
+    PreparedBasis,
+    Operator,
+    SchwarzBounds,
+    ParallelContext,
+) {
     let mol = water();
     let bs = basis::bundled("cc-pvdz").unwrap();
     let prep = PreparedBasis::new(&mol, &bs).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
-    let ctx = ParallelContext::default();
+    (mol, prep, op, bounds, ParallelContext::default())
+}
+
+#[test]
+fn the_pre_stage_saves_exact_builds_at_the_same_energy() {
+    let (mol, prep, op, bounds, ctx) = water_dz();
     let base = exact(1e-10, 1e-8);
     let plain = solve_rhf(&ctx, &mol, &prep, op, &bounds, &base).unwrap();
     let dfg = solve_rhf_with_df_guess(&ctx, &mol, &prep, op, &bounds, &base, None).unwrap();
@@ -162,12 +175,7 @@ fn the_pre_stage_saves_exact_builds_at_the_same_energy() {
 /// the plain ladder's energy, in fewer exact builds.
 #[test]
 fn the_ladder_pre_stage_saves_exact_builds_at_the_same_energy() {
-    let mol = water();
-    let bs = basis::bundled("cc-pvdz").unwrap();
-    let prep = PreparedBasis::new(&mol, &bs).unwrap();
-    let op = Operator::coulomb();
-    let bounds = SchwarzBounds::compute(op, &prep).unwrap();
-    let ctx = ParallelContext::default();
+    let (mol, prep, op, bounds, ctx) = water_dz();
     let ladder = default_ladder_from(&exact(1e-10, 1e-8));
     let plain = solve_rhf_ladder(&ctx, &mol, &prep, op, &bounds, &ladder).unwrap();
     let dfg =
