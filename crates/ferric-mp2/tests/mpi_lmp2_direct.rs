@@ -71,6 +71,11 @@ struct Case {
     groups_striped: usize,
     strips_serial: usize,
     strips_striped: usize,
+    /// Strips built and (P|mn) shell triples evaluated by each run.
+    built_serial: usize,
+    built_striped: usize,
+    triples_serial: u64,
+    triples_striped: u64,
     hwm_serial: usize,
     hwm_striped: usize,
     /// Resident set when each run started (the high-water mark's reset).
@@ -135,6 +140,10 @@ fn run_alkane(n: usize) -> Case {
         groups_striped: st_striped.n_pair_groups,
         strips_serial: st_serial.strip_bytes_total,
         strips_striped: st_striped.strip_bytes_total,
+        built_serial: st_serial.n_strips_built,
+        built_striped: st_striped.n_strips_built,
+        triples_serial: st_serial.n_eri3_shell_triples,
+        triples_striped: st_striped.n_eri3_shell_triples,
         hwm_serial,
         hwm_striped,
         start_serial,
@@ -224,10 +233,42 @@ fn check(case: &Case) {
         hi - lo
     );
     // Every rank's groups together are the serial groups.
-    let mut totals = [case.groups_striped as f64];
+    let mut totals = [
+        case.groups_striped as f64,
+        case.built_striped as f64,
+        case.triples_striped as f64,
+    ];
     ctx.all_reduce_sum(&mut totals);
+    if ctx.is_root() {
+        eprintln!(
+            "strips built over {} ranks: {} (serial {}); (P|mn) triples summed {} (serial {}, \
+             overlap x{:.2})",
+            ctx.size,
+            totals[1],
+            case.built_serial,
+            totals[2],
+            case.triples_serial,
+            totals[2] / case.triples_serial.max(1) as f64
+        );
+    }
     if ctx.world().is_some() {
         assert_eq!(totals[0] as usize, case.groups_serial);
+        // Strip ownership: each rank builds only the strips its own groups
+        // read (never more than the serial run, and it evaluates no more
+        // triples), and together the ranks build at least every strip.
+        assert!(case.built_striped <= case.built_serial);
+        assert!(case.triples_striped <= case.triples_serial);
+        if case.built_striped < case.built_serial {
+            assert!(
+                case.triples_striped < case.triples_serial,
+                "rank {}: {} of {} strips but all {} triples evaluated",
+                ctx.rank,
+                case.built_striped,
+                case.built_serial,
+                case.triples_serial
+            );
+        }
+        assert!(totals[1] as usize >= case.built_serial);
     }
 }
 

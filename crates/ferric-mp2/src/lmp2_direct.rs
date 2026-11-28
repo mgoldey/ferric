@@ -333,6 +333,9 @@ pub struct DirectStats {
     pub strip_cols_max: usize,
     /// Total bytes held by all strips (the peak 3-index working set).
     pub strip_bytes_total: usize,
+    /// Per-occupied strips this process built: all `no` serially, under a
+    /// rank stripe only the ones its own pair groups read.
+    pub n_strips_built: usize,
     /// (P|μν) shell triples actually evaluated (recompute across batches
     /// included — the honest integral-work counter).
     pub n_eri3_shell_triples: u64,
@@ -3314,15 +3317,15 @@ fn group_owners(
         .collect();
     let mut order: Vec<usize> = (0..group_list.len()).collect();
     order.sort_unstable_by_key(|&g| (keys[g], g));
-    let total: f64 = weight.iter().sum();
+    // The one cost-weighted contiguous split of the distributed stages (the
+    // RI-MP2 aux-shell and occupied ownership use it too).
+    let sorted: Vec<f64> = order.iter().map(|&g| weight[g]).collect();
+    let cuts = crate::mpi_rimp2::contiguous_cost_split(&sorted, size);
     let mut owner = vec![0usize; group_list.len()];
-    let mut before = 0.0f64;
-    for g in order {
-        if total > 0.0 {
-            let mid = before + 0.5 * weight[g];
-            owner[g] = ((mid / total * size as f64) as usize).min(size - 1);
+    for (r, run) in cuts.windows(2).enumerate() {
+        for &g in &order[run[0]..run[1]] {
+            owner[g] = r;
         }
-        before += weight[g];
     }
     owner
 }
@@ -3913,6 +3916,7 @@ fn collect_strips(
     }
     let strips = fill_absent_strips(strips, needed)?;
     let n_built = needed.map_or(no, |n| n.iter().filter(|&&b| b).count());
+    stats.n_strips_built = n_built;
     for st in &strips {
         stats.strip_rows_mean += st.rows.len() as f64;
         stats.strip_rows_max = stats.strip_rows_max.max(st.rows.len());
@@ -5313,6 +5317,17 @@ pub fn amplitude_lmp2_direct(
 ) -> Result<(AmplitudeLmp2Result, DirectStats), FerricError> {
     crate::lmp2_amplitude::require_hf_reference(rhf, "lmp2_direct")?;
     mem_trace("entry", &[]);
+    // Under a rank stripe every rank localizes and builds its strips from
+    // rank 0's reference, bit for bit (the one shared-reference hand-off of
+    // the distributed correlated stages).
+    let shared;
+    let rhf = match dcfg.mpi.filter(|c| c.reduces()) {
+        Some(c) => {
+            shared = crate::mpi_rimp2::share_reference(&c, rhf);
+            &shared
+        }
+        None => rhf,
+    };
     let (vvhv, t_spaces_s, report) =
         checked_vvhv_with(mol, obs, obs_bs, rhf, "lmp2_direct", &cfg.virtual_space)?;
     mem_trace("vvhv", &[]);
