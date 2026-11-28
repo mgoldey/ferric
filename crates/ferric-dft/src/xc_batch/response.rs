@@ -21,6 +21,12 @@
 //! potential, and one `V_b = A·Bᵀ` GEMM, reduced in the production fixed
 //! group order (bit-identical across rayon thread counts).
 //!
+//! Under MPI distribution (`ranks.rs`) the kernel data cover the rank's own
+//! batches only, and each product ends in the same single all-reduce as the
+//! V_xc build, so every rank returns the full δV_xc; the products must then
+//! be applied on every rank, in the same order, as the SCF's Newton, AH and
+//! TRAH steps already do (their J/K builds reduce too).
+//!
 //! # Same mathematics
 //!
 //! The point-local algebra is `crate::fxc::linearize_point` — the kernel
@@ -121,6 +127,7 @@ enum Points {
 /// See the module docs.
 pub struct ScreenedFxc<'g> {
     screened: &'g ScreenedGrid,
+    /// The grid the screened batches index (`ScreenedGrid::points`).
     grid: &'g [GridPoint],
     has_gga: bool,
     has_mgga: bool,
@@ -237,6 +244,7 @@ impl<'g> ScreenedFxc<'g> {
         no_pool_budget: &dyn Fn() -> usize,
     ) -> Result<Self, String> {
         check_fxc(xc_pol)?;
+        let grid = screened.points(grid);
         let (has_gga, has_mgga) = families(xc_pol);
         let floor = DensityFloor::for_xc(xc_pol);
         let per_pt = 8 * (3 + 3 + if has_mgga { 3 } else { 0 } + 1 + 3);
@@ -316,6 +324,7 @@ impl<'g> ScreenedFxc<'g> {
         no_pool_budget: &dyn Fn() -> usize,
     ) -> Result<Self, String> {
         check_fxc(xc_pol)?;
+        let grid = screened.points(grid);
         let (has_gga, has_mgga) = families(xc_pol);
         let floor = DensityFloor::for_xc(xc_pol);
         let per_pt = 8 * (std::mem::size_of::<PointHessian>() / 8 + 3 + 6 + 1) + 2;
@@ -382,12 +391,24 @@ impl<'g> ScreenedFxc<'g> {
     /// δD_α = δD_β = `dd`. The closed-shell Fock carries V_xc once, so this
     /// is the whole restricted XC response. Panics on a polarized reference.
     pub fn apply_restricted(&self, dd: &Array2<f64>) -> Array2<f64> {
+        self.apply_restricted_exec(dd, Exec::auto())
+    }
+
+    /// `M = Σ_b |δV_b + δV_bᵀ|` of [`Self::apply_restricted`] at `dd`: the
+    /// per-batch contributions it sums, as magnitudes (see
+    /// `xc_batch::with_magnitudes`), which bound how far two summation orders
+    /// of them can differ. Test and diagnostics only.
+    #[doc(hidden)]
+    pub fn restricted_magnitudes(&self, dd: &Array2<f64>) -> Array2<f64> {
+        super::with_magnitudes(|| self.apply_restricted_exec(dd, Exec::serial_single_blas()))
+    }
+
+    fn apply_restricted_exec(&self, dd: &Array2<f64>, exec: Exec) -> Array2<f64> {
         let Points::Restricted(pts) = &self.points else {
             panic!("ScreenedFxc::apply_restricted on a polarized reference");
         };
         let (has_gga, has_mgga) = (self.has_gga, self.has_mgga);
         let din = DensityInput::Dense(dd);
-        let exec = Exec::auto();
         let sg = self.screened;
         let mut v = with_blas_threads(exec.blas, || {
             sg.reduce_groups(exec.serial, 1, |bi, accs| {
@@ -429,7 +450,9 @@ impl<'g> ScreenedFxc<'g> {
             })
         })
         .expect(EVAL_INFALLIBLE);
-        v.pop().expect("one matrix")
+        let mut v = v.pop().expect("one matrix");
+        sg.reduce_ranks(&mut [&mut v], &mut []);
+        v
     }
 
     /// (δV_α, δV_β) for the perturbation (δD_α, δD_β). Panics on a
@@ -500,8 +523,9 @@ impl<'g> ScreenedFxc<'g> {
             })
         })
         .expect(EVAL_INFALLIBLE);
-        let vb = v.pop().expect("two matrices");
-        let va = v.pop().expect("two matrices");
+        let mut vb = v.pop().expect("two matrices");
+        let mut va = v.pop().expect("two matrices");
+        sg.reduce_ranks(&mut [&mut va, &mut vb], &mut []);
         (va, vb)
     }
 }

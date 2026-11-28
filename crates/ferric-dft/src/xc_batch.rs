@@ -116,6 +116,7 @@ use std::borrow::Cow;
 use ndarray::{s, Array1, Array2, ArrayView2};
 use rayon::prelude::*;
 
+use ferric_core::parallel::ParallelContext;
 use ferric_integrals::blas_threads::with_blas_threads;
 
 use crate::ao_grid::{eval_shell_and_grad, GtoEvalError, LocatedShell};
@@ -130,11 +131,13 @@ use crate::vxc::{
 /// Device offload of the per-batch GEMMs (feature `gpu`).
 #[cfg(feature = "gpu")]
 mod gpu;
+mod ranks;
 mod response;
 #[cfg(feature = "gpu")]
 pub use gpu::xc_grid_routes_to_device;
 #[cfg(feature = "test-seams")]
 pub use gpu::{SeamGuard, FORCE_HOST, MIXED_VXC_HOST_TWIN, POISON_XC_STAGING, XC_GEMM_LOOP};
+pub use ranks::{balanced_owners, packed_reduce_bytes};
 pub use response::ScreenedFxc;
 
 /// True when this process asked for V_xc in mixed precision and could run it:
@@ -598,15 +601,10 @@ pub(crate) fn screen_batch(
     if thresh <= 0.0 {
         return Ok((0..shells.len() as u32).collect());
     }
-    let (lo, hi) = points_box(pts);
+    let bx = points_box(pts);
     let mut keep = Vec::new();
     for (si, sh) in shells.iter().enumerate() {
-        let mut d2 = 0.0_f64;
-        for a in 0..3 {
-            let e = (lo[a] - sh.center[a]).max(sh.center[a] - hi[a]).max(0.0);
-            d2 += e * e;
-        }
-        if d2 > radii2[si] * (1.0 + SCREEN_DIST2_MARGIN) {
+        if !within_screen_radius(sh, radii2[si], bx) {
             continue;
         }
         if shell_significant(sh, pts, thresh)? {
@@ -614,6 +612,41 @@ pub(crate) fn screen_batch(
         }
     }
     Ok(keep)
+}
+
+/// The radius prefilter of [`screen_batch`]: false when `sh`'s center is
+/// further from the box `(lo, hi)` than its screening radius (`radius2`
+/// squared), i.e. when the shell provably fails the screen on every point
+/// inside the box.
+pub(crate) fn within_screen_radius(
+    sh: &OwnedShell,
+    radius2: f64,
+    (lo, hi): ([f64; 3], [f64; 3]),
+) -> bool {
+    let mut d2 = 0.0_f64;
+    for a in 0..3 {
+        let e = (lo[a] - sh.center[a]).max(sh.center[a] - hi[a]).max(0.0);
+        d2 += e * e;
+    }
+    // Written as `!(d2 > r)` so a NaN distance keeps the shell (it is then
+    // evaluated), as the screen always did.
+    !(d2 > radius2 * (1.0 + SCREEN_DIST2_MARGIN))
+}
+
+/// Functions of the shells that pass the radius prefilter on `pts`: an upper
+/// bound on the exactly screened count, at no AO evaluation. At `thresh <= 0`
+/// every shell is kept, as in [`screen_batch`].
+fn prefilter_funcs(shells: &[OwnedShell], radii2: &[f64], pts: &[[f64; 3]], thresh: f64) -> usize {
+    if thresh <= 0.0 {
+        return shells.iter().map(|s| s.nfunc).sum();
+    }
+    let bx = points_box(pts);
+    shells
+        .iter()
+        .zip(radii2)
+        .filter(|(sh, &r2)| within_screen_radius(sh, r2, bx))
+        .map(|(sh, _)| sh.nfunc)
+        .sum()
 }
 
 /// Compact AO block for one batch: shape `(nact, 4·nb)`, row `r` = the r-th
@@ -780,6 +813,16 @@ fn scatter_sym_ld(v: &[f64], ld: usize, funcs: &[u32], acc: &mut Array2<f64>) {
     let nbf = acc.ncols();
     debug_assert!(n == 0 || v.len() >= (n - 1) * ld + n);
     let acc_s = acc.as_slice_mut().expect("accumulator is contiguous");
+    if magnitude_mode() {
+        for i in 0..n {
+            let fi = funcs[i] as usize;
+            for j in 0..n {
+                let fj = funcs[j] as usize;
+                acc_s[fi * nbf + fj] += (v[i * ld + j] + v[j * ld + i]).abs();
+            }
+        }
+        return;
+    }
     for i in 0..n {
         let fi = funcs[i] as usize;
         for j in 0..n {
@@ -787,6 +830,46 @@ fn scatter_sym_ld(v: &[f64], ld: usize, funcs: &[u32], acc: &mut Array2<f64>) {
             acc_s[fi * nbf + fj] += v[i * ld + j] + v[j * ld + i];
         }
     }
+}
+
+thread_local! {
+    /// Set only inside [`with_magnitudes`], on the thread that runs a SERIAL
+    /// integration.
+    static MAGNITUDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True inside [`with_magnitudes`] on this thread.
+fn magnitude_mode() -> bool {
+    MAGNITUDE.with(std::cell::Cell::get)
+}
+
+/// `t`, or `|t|` in magnitude mode: the E_xc point terms as summed.
+fn term_or_magnitude(t: f64, mag: bool) -> f64 {
+    if mag {
+        t.abs()
+    } else {
+        t
+    }
+}
+
+/// Run `f` (a SERIAL integration on this thread: `Exec::serial_single_blas`)
+/// in magnitude mode: every per-batch V contribution and every E_xc point
+/// term is accumulated as its absolute value, in the same order. The result
+/// is then `(Σ_g |t_g|, Σ_b |V_b + V_bᵀ|)`, the `S` of the rounding bound
+/// `|fl(Σ x) − Σ x| <= γ_{n−1}·Σ|x|` for any order of summation of the same
+/// terms: what bounds the difference between two summation orders (a
+/// distributed and a single-rank build) of those very terms. Test and
+/// diagnostics only.
+pub(crate) fn with_magnitudes<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MAGNITUDE.with(|m| m.set(false));
+        }
+    }
+    MAGNITUDE.with(|m| m.set(true));
+    let _reset = Reset;
+    f()
 }
 
 /// Where a per-batch row-major block keeps its numbers: rows `ld` apart and
@@ -1172,7 +1255,7 @@ impl Exec {
     pub(crate) fn with_mixed_vxc(self, mixed_vxc: bool) -> Self {
         Self { mixed_vxc, ..self }
     }
-    #[cfg(test)]
+    /// Serial, one BLAS thread: everything on the calling thread.
     pub(crate) fn serial_single_blas() -> Self {
         Self {
             serial: true,
@@ -1223,7 +1306,40 @@ impl<'a> KernelXc<'a> {
     }
 }
 
-/// One spatial batch: original point indices, active shells, active functions.
+/// Keep the batches of `parts` whose `owner` is `rank` (in their original,
+/// ascending order) and re-index them into the grid of their own points:
+/// those points in ascending original order, and each batch's indices
+/// (ascending, as `partition_points` returns them) mapped to their positions
+/// there, so they stay ascending. Returns the kept batches' original indices
+/// too.
+fn localize(
+    parts: Vec<Vec<u32>>,
+    (owner, rank): (&[usize], usize),
+    grid: &[GridPoint],
+) -> (Vec<Vec<u32>>, Vec<GridPoint>, Vec<u32>) {
+    let (ids, mine): (Vec<u32>, Vec<Vec<u32>>) = parts
+        .into_iter()
+        .enumerate()
+        .filter(|(b, _)| owner[*b] == rank)
+        .map(|(b, idx)| (b as u32, idx))
+        .unzip();
+    let mut owned: Vec<u32> = mine.iter().flatten().copied().collect();
+    owned.sort_unstable();
+    let local = owned.iter().map(|&g| grid[g as usize]).collect();
+    let mine = mine
+        .into_iter()
+        .map(|idx| {
+            idx.iter()
+                .map(|g| owned.binary_search(g).expect("owned point") as u32)
+                .collect()
+        })
+        .collect();
+    (mine, local, ids)
+}
+
+/// One spatial batch: point indices (into the grid the `ScreenedGrid`
+/// integrates: the caller's on one rank, the owned points under MPI), active
+/// shells, active functions.
 #[derive(Debug)]
 pub(crate) struct XcBatch {
     idx: Vec<u32>,
@@ -1235,8 +1351,22 @@ pub(crate) struct XcBatch {
 #[derive(Debug)]
 pub(crate) struct ScreenedGrid {
     nbf: usize,
+    /// Points this grid integrates: the whole grid on one rank, the owned
+    /// points under MPI distribution (see `ranks`).
     npts: usize,
     shells: Vec<OwnedShell>,
+    /// The ranks the batches are distributed over (`size == 1`: not
+    /// distributed) and the ONE reduction every integration ends with.
+    ranks: ParallelContext,
+    /// Under distribution: the owned points, in ascending original order —
+    /// the grid every batch's `idx` indexes into. `None` on one rank, where
+    /// `idx` indexes the caller's grid directly.
+    local: Option<Vec<GridPoint>>,
+    /// Points of the caller's (whole) grid, which every entry point checks.
+    npts_global: usize,
+    /// The whole grid's batch indices this rank owns (ascending; every one
+    /// on a single rank), and that whole-grid batch count.
+    owned: (Vec<u32>, usize),
     batches: Vec<XcBatch>,
     /// Resident compact AO blocks, one per batch; `None` = recompute.
     ao: Option<Vec<Array2<f64>>>,
@@ -1257,11 +1387,27 @@ pub(crate) struct ScreenedGrid {
 impl ScreenedGrid {
     /// Partition `grid` and screen every batch (parallel over batches; each
     /// batch serial). Does NOT store AO values — see [`Self::materialize`].
+    /// Single rank: [`Self::build_for`] with a one-rank context (the tests'
+    /// entry point; production goes through `build_for`).
+    #[cfg(test)]
     pub(crate) fn build(
         grid: &[GridPoint],
         shells: Vec<OwnedShell>,
         nbf: usize,
         cfg: &XcBatchConfig,
+    ) -> Result<Self, GtoEvalError> {
+        Self::build_for(grid, shells, nbf, cfg, &ParallelContext::for_rank(0, 1))
+    }
+
+    /// [`Self::build`] distributed over `ranks` (see `ranks.rs`): every rank
+    /// partitions the whole grid, keeps its cost-balanced share of the
+    /// batches (`ranks::balanced_owners`), and screens only those. `ranks.size == 1` is exactly `build`.
+    pub(crate) fn build_for(
+        grid: &[GridPoint],
+        shells: Vec<OwnedShell>,
+        nbf: usize,
+        cfg: &XcBatchConfig,
+        ranks: &ParallelContext,
     ) -> Result<Self, GtoEvalError> {
         debug_assert_eq!(shells.iter().map(|s| s.nfunc).sum::<usize>(), nbf);
         // Evaluate every shell once, whatever the threshold. `screen_batch`
@@ -1288,10 +1434,27 @@ impl ScreenedGrid {
         let parts = partition_points(&xyz, cfg.max_batch_pts);
         let thresh = cfg.screen_thresh;
         let radii2 = shell_screen_radii2(&shells, thresh);
+        let nbatches = parts.len();
+        let (parts, local, owned) = if ranks.size > 1 {
+            let costs: Vec<f64> = parts
+                .par_iter()
+                .map(|idx| {
+                    let pts: Vec<[f64; 3]> = idx.iter().map(|&i| xyz[i as usize]).collect();
+                    ranks::batch_cost(idx.len(), prefilter_funcs(&shells, &radii2, &pts, thresh))
+                })
+                .collect();
+            let owner = balanced_owners(&costs, ranks.size);
+            let (mine, local, ids) = localize(parts, (&owner, ranks.rank), grid);
+            (mine, Some(local), (ids, nbatches))
+        } else {
+            (parts, None, ((0..nbatches as u32).collect(), nbatches))
+        };
+        // The grid the batches index: the owned points, or the caller's.
+        let pgrid: &[GridPoint] = local.as_deref().unwrap_or(grid);
         let batches = parts
             .into_par_iter()
             .map(|idx| -> Result<XcBatch, GtoEvalError> {
-                let pts: Vec<[f64; 3]> = idx.iter().map(|&i| xyz[i as usize]).collect();
+                let pts: Vec<[f64; 3]> = idx.iter().map(|&i| pgrid[i as usize].xyz).collect();
                 let kept = screen_batch(&shells, &radii2, &pts, thresh)?;
                 let funcs: Vec<u32> = kept
                     .iter()
@@ -1309,8 +1472,12 @@ impl ScreenedGrid {
             .collect::<Result<Vec<_>, GtoEvalError>>()?;
         Ok(Self {
             nbf,
-            npts: grid.len(),
+            npts: local.as_ref().map_or(grid.len(), Vec::len),
             shells,
+            ranks: *ranks,
+            local,
+            npts_global: grid.len(),
+            owned,
             batches,
             ao: None,
             max_batch_pts: cfg.max_batch_pts.max(1),
@@ -1319,6 +1486,64 @@ impl ScreenedGrid {
             #[cfg(feature = "gpu")]
             device: Default::default(),
         })
+    }
+
+    /// The grid the batches index, given the caller's whole `grid`: the owned
+    /// points under distribution, else `grid` itself. Every entry point that
+    /// takes the caller's grid goes through this, so nothing below it can mix
+    /// the two index spaces.
+    pub(crate) fn points<'a>(&'a self, grid: &'a [GridPoint]) -> &'a [GridPoint] {
+        assert_eq!(
+            grid.len(),
+            self.npts_global,
+            "grid does not match the screened grid"
+        );
+        self.local.as_deref().unwrap_or(grid)
+    }
+
+    /// Sum this rank's partial `mats` (exactly symmetric) and `scalars` with
+    /// every other rank's, in one collective (`ranks::all_reduce_packed`); a
+    /// no-op on one rank. The integrations call it once each, on their
+    /// calling thread after their rayon regions have joined.
+    pub(crate) fn reduce_ranks(&self, mats: &mut [&mut Array2<f64>], scalars: &mut [f64]) {
+        ranks::all_reduce_packed(&self.ranks, mats, scalars);
+    }
+
+    /// `Σ_g w_g ρ_i(g)` for each density in `ds` (the integrated electron
+    /// counts), over this rank's points and then reduced like every other
+    /// integration. A test and diagnostics entry point; the SCF never calls it.
+    pub(crate) fn electron_counts(
+        &self,
+        grid: &[GridPoint],
+        ds: &[DensityInput],
+    ) -> Result<Vec<f64>, GtoEvalError> {
+        let grid = self.points(grid);
+        let exec = Exec::auto();
+        let parts = with_blas_threads(exec.blas, || {
+            let mut dev = self.device_session(grid);
+            self.density_pass(grid, ds, false, exec.serial, &mut dev)
+        })?;
+        let mut n: Vec<f64> = parts
+            .iter()
+            .map(|per_batch| {
+                let mut wr = vec![0.0_f64; self.npts];
+                for (b, p) in self.batches.iter().zip(per_batch) {
+                    for (j, &gi) in b.idx.iter().enumerate() {
+                        wr[gi as usize] = grid[gi as usize].weight * p.rho[j];
+                    }
+                }
+                let mag = magnitude_mode();
+                deterministic_point_sum(self.npts, |g| term_or_magnitude(wr[g], mag))
+            })
+            .collect();
+        self.reduce_ranks(&mut [], &mut n);
+        Ok(n)
+    }
+
+    /// The whole grid's batch indices this rank integrates (ascending), and
+    /// the whole-grid batch count `n` (`(0..n, n)` on one rank).
+    pub(crate) fn owned_batches(&self) -> (&[u32], usize) {
+        (&self.owned.0, self.owned.1)
     }
 
     /// Bytes the resident compact AO blocks would occupy.
@@ -1366,6 +1591,7 @@ impl ScreenedGrid {
     /// batches, each batch serial).
     pub(crate) fn materialize(&mut self, grid: &[GridPoint]) -> Result<(), GtoEvalError> {
         let this = &*self;
+        let grid = this.points(grid);
         let ao = (0..this.batches.len())
             .into_par_iter()
             .map(|bi| this.eval_batch(bi, grid))
@@ -1858,7 +2084,8 @@ impl ScreenedGrid {
                 term[gi as usize] = t[j];
             }
         }
-        deterministic_point_sum(self.npts, |g| term[g])
+        let mag = magnitude_mode();
+        deterministic_point_sum(self.npts, |g| term_or_magnitude(term[g], mag))
     }
 
     /// Closed-shell `(E_xc, V_xc)` for the total density matrix `d`.
@@ -1870,6 +2097,10 @@ impl ScreenedGrid {
     /// before, see `blas_threads.rs`); `opt_in_blas_threads()` in the serial
     /// mode. See `Exec` for when each is chosen and what is bit-identical
     /// (`Exec::auto()` is the production mode), and for `mixed_vxc`.
+    ///
+    /// `grid` is the caller's whole grid. Distributed over MPI ranks, this
+    /// rank integrates its own batches and the result is the all-reduced
+    /// total: every rank must call this, in the same order (see `ranks.rs`).
     pub(crate) fn integrate_closed_exec(
         &self,
         grid: &[GridPoint],
@@ -1877,7 +2108,12 @@ impl ScreenedGrid {
         xc: &XcDef,
         exec: Exec,
     ) -> Result<(f64, Array2<f64>), GtoEvalError> {
-        with_blas_threads(exec.blas, || self.integrate_closed_inner(grid, d, xc, exec))
+        let grid = self.points(grid);
+        let (e, mut v) =
+            with_blas_threads(exec.blas, || self.integrate_closed_inner(grid, d, xc, exec))?;
+        let mut e = [e];
+        self.reduce_ranks(&mut [&mut v], &mut e);
+        Ok((e[0], v))
     }
 
     fn integrate_closed_inner(
@@ -1936,7 +2172,10 @@ impl ScreenedGrid {
 
         // ── Kernel: one global libxc evaluation (shared with the dense path).
         let k = closed_kernel(&dens, if has_mgga { Some(&tau) } else { None }, xc);
-        let e_xc = deterministic_point_sum(npts, |g| grid[g].weight * dens.rho[g] * k.exc[g]);
+        let mag = magnitude_mode();
+        let e_xc = deterministic_point_sum(npts, |g| {
+            term_or_magnitude(grid[g].weight * dens.rho[g] * k.exc[g], mag)
+        });
 
         // ── Pass 2: V, fixed-group ordered reduction.
         let factors = |b: &XcBatch, _mat: usize| -> BatchFactors {
@@ -1960,7 +2199,8 @@ impl ScreenedGrid {
     }
 
     /// Spin-polarized `(E_xc, V_α, V_β)` for the spin density matrices. BLAS
-    /// threading and execution mode as in [`Self::integrate_closed_exec`].
+    /// threading, execution mode and MPI reduction as in
+    /// [`Self::integrate_closed_exec`].
     pub(crate) fn integrate_polarized_exec(
         &self,
         grid: &[GridPoint],
@@ -1969,9 +2209,13 @@ impl ScreenedGrid {
         xc: &XcDef,
         exec: Exec,
     ) -> Result<(f64, Array2<f64>, Array2<f64>), GtoEvalError> {
-        with_blas_threads(exec.blas, || {
+        let grid = self.points(grid);
+        let (e, mut v_a, mut v_b) = with_blas_threads(exec.blas, || {
             self.integrate_polarized_inner(grid, d_a, d_b, xc, exec)
-        })
+        })?;
+        let mut e = [e];
+        self.reduce_ranks(&mut [&mut v_a, &mut v_b], &mut e);
+        Ok((e[0], v_a, v_b))
     }
 
     fn integrate_polarized_inner(
@@ -2061,8 +2305,12 @@ impl ScreenedGrid {
             },
             xc,
         );
+        let mag = magnitude_mode();
         let e_xc = deterministic_point_sum(npts, |g| {
-            grid[g].weight * (dens.rho_a[g] + dens.rho_b[g]) * k.exc[g]
+            term_or_magnitude(
+                grid[g].weight * (dens.rho_a[g] + dens.rho_b[g]) * k.exc[g],
+                mag,
+            )
         });
 
         // ── Pass 2. Spin σ gates on its own ρ_σ, exactly as the dense
@@ -3203,5 +3451,187 @@ mod tests {
             live > n,
             "the kernels returned almost nothing: {live} nonzero"
         );
+    }
+
+    /// Catches, without MPI: a rank-local partial that is not the owned
+    /// batches' share (a batch integrated twice or never, points relabelled
+    /// into the wrong slots, a local grid out of the original order, a cost
+    /// map that differs between ranks). Simulated ranks
+    /// (`ParallelContext::for_rank`, whose reduction is a no-op) return their
+    /// partials; their sum must equal the one-rank V_xc / E_xc within the
+    /// two-orders summation bound `2·γ_{n−1}·Σ|x|` (see `with_magnitudes`),
+    /// the owned batches must partition the batches and the local point counts
+    /// the grid. Closed shell GGA and open shell meta-GGA, 2/3/6 ranks.
+    #[test]
+    fn simulated_ranks_sum_to_the_single_rank_result() {
+        let (grid, shells, nbf, d, d_b) = fused_fixture();
+        let cfg = XcBatchConfig::default();
+        let gam = |n: usize| {
+            let nu = n as f64 * (f64::EPSILON / 2.0);
+            2.0 * nu / (1.0 - nu)
+        };
+        let one = ScreenedGrid::build(&grid, shells.clone(), nbf, &cfg).unwrap();
+        let nbatches = one.batches.len();
+        let npts = grid.len();
+        let pbe = crate::libxc::xc_def_from_name_nspin("PBE", 1).unwrap();
+        let scan = crate::libxc::xc_def_from_name_nspin("SCAN", 2).unwrap();
+        let dh = 0.5 * &d;
+        let exec = Exec::serial_single_blas();
+        let closed = |sg: &ScreenedGrid| {
+            sg.integrate_closed_exec(&grid, DensityInput::Dense(&d), &pbe, exec)
+                .unwrap()
+        };
+        let open = |sg: &ScreenedGrid| {
+            sg.integrate_polarized_exec(
+                &grid,
+                DensityInput::Dense(&dh),
+                DensityInput::Dense(&d_b),
+                &scan,
+                exec,
+            )
+            .unwrap()
+        };
+        let (e1, v1) = closed(&one);
+        let (me, mv) = with_magnitudes(|| closed(&one));
+        let (u1, ua, ub) = open(&one);
+        let (mu, ma, mb) = with_magnitudes(|| open(&one));
+        assert!(e1 != 0.0 && v1.iter().any(|x| *x != 0.0), "vacuous fixture");
+        let within = |what: &str, a: &Array2<f64>, b: &Array2<f64>, m: &Array2<f64>| {
+            for ((x, y), s) in a.iter().zip(b).zip(m) {
+                let bound = gam(nbatches - 1) * s;
+                assert!(
+                    (x - y).abs() <= bound,
+                    "{what}: |ΔV| {:.3e} over {bound:.3e}",
+                    (x - y).abs()
+                );
+            }
+        };
+        for size in [2usize, 3, 6] {
+            let mut owned = vec![0usize; nbatches];
+            let (mut e, mut v) = (0.0, Array2::<f64>::zeros((nbf, nbf)));
+            let (mut u, mut va, mut vb) = (0.0, v.clone(), v.clone());
+            let mut pts = 0usize;
+            for rank in 0..size {
+                let ctx = ParallelContext::for_rank(rank, size);
+                let sg = ScreenedGrid::build_for(&grid, shells.clone(), nbf, &cfg, &ctx).unwrap();
+                let (ids, nb) = sg.owned_batches();
+                assert_eq!(nb, nbatches);
+                assert_eq!(sg.batches.len(), ids.len());
+                for &b in ids {
+                    owned[b as usize] += 1;
+                }
+                pts += sg.npts;
+                let (er, vr) = closed(&sg);
+                e += er;
+                v += &vr;
+                let (ur, xa, xb) = open(&sg);
+                u += ur;
+                va += &xa;
+                vb += &xb;
+            }
+            assert!(owned.iter().all(|&c| c == 1), "{size} ranks: {owned:?}");
+            assert_eq!(pts, npts, "{size} ranks: owned points");
+            let (de, du) = ((e - e1).abs(), (u - u1).abs());
+            assert!(de <= gam(npts - 1) * me, "{size} ranks: ΔE {de:.3e}");
+            assert!(du <= gam(npts - 1) * mu, "{size} ranks: ΔE (open) {du:.3e}");
+            within("closed", &v, &v1, &mv);
+            within("alpha", &va, &ua, &ma);
+            within("beta", &vb, &ub, &mb);
+        }
+    }
+
+    /// Per-batch cost data for the partition prototype
+    /// (`scripts/prototypes/xc_grid_partition_proto.py`). Ignored: run by hand
+    /// with `FERRIC_XC_DUMP_XYZ=<xyz> FERRIC_XC_DUMP_OUT=<csv>`. Production
+    /// grid, def2-SVP, resident AO blocks; serial, after one discarded warm-up
+    /// pass over every batch, the minimum of 3 repeats of each measured piece: the AO evaluation
+    /// (recompute mode's extra), the density GEMM + reductions, the PBE kernel
+    /// on the batch's points, and the potential GEMM + scatter.
+    #[test]
+    #[ignore = "data dump for the partition prototype"]
+    fn dump_batch_costs() {
+        use std::io::Write;
+        use std::time::Instant;
+        let xyz = std::env::var("FERRIC_XC_DUMP_XYZ").expect("FERRIC_XC_DUMP_XYZ");
+        let out = std::env::var("FERRIC_XC_DUMP_OUT").expect("FERRIC_XC_DUMP_OUT");
+        let mol = ferric_core::mol::Molecule::load_xyz(&xyz).unwrap();
+        let bs = ferric_core::basis::bundled("def2-svp").unwrap();
+        let gcfg = crate::grid::AtomicGridConfig::production();
+        let grid = crate::grid::build_atomic_grid_pruned(&mol, &gcfg, gcfg.prune).unwrap();
+        let shells = owned_shells(&crate::ao_grid::collect_shells(&mol, &bs).unwrap());
+        let nbf = crate::ao_grid::nbasis(&mol, &bs).unwrap();
+        let cfg = XcBatchConfig::default();
+        let mut sg = ScreenedGrid::build(&grid, shells.clone(), nbf, &cfg).unwrap();
+        sg.materialize(&grid).unwrap();
+        let radii2 = shell_screen_radii2(&shells, cfg.screen_thresh);
+        let xc = crate::libxc::xc_def_from_name_nspin("PBE", 1).unwrap();
+        let nocc = mol.nelec() as usize / 2;
+        let c = Array2::from_shape_fn((nbf, nocc), |(i, j)| {
+            ((i * 7 + j * 3) % 11) as f64 * 0.02 - 0.09
+        });
+        let dm = 2.0 * c.dot(&c.t());
+        let din = DensityInput::Dense(&dm);
+        let mut f = std::fs::File::create(&out).unwrap();
+        writeln!(f, "nb,npre,nact,t_ao,t_dens,t_xc,t_pot").unwrap();
+        let best = |g: &mut dyn FnMut()| {
+            (0..3)
+                .map(|_| {
+                    let t = Instant::now();
+                    g();
+                    t.elapsed().as_secs_f64()
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        // Pass 0 warms the clocks and caches and is discarded; pass 1 writes.
+        with_blas_threads(1, || {
+            for (pass, (bi, b)) in
+                (0..2).flat_map(|pass| sg.batches.iter().enumerate().map(move |x| (pass, x)))
+            {
+                let pts: Vec<[f64; 3]> = b.idx.iter().map(|&i| grid[i as usize].xyz).collect();
+                let npre = prefilter_funcs(&shells, &radii2, &pts, cfg.screen_thresh);
+                let nb = b.idx.len();
+                let ao = &sg.ao.as_ref().unwrap()[bi];
+                let t_ao = best(&mut || {
+                    let blk = eval_batch_ao(&sg.shells, &b.shells, b.funcs.len(), &pts);
+                    std::hint::black_box(blk).unwrap();
+                });
+                let sub = din.gather(&b.funcs);
+                let mut p = None;
+                let t_dens = best(&mut || p = Some(batch_density_one(ao, &sub, nb, false)));
+                let p = p.unwrap();
+                let grad = Array2::from_shape_fn((3, nb), |(a, j)| p.grad[a][j]);
+                let sigma = Array1::from_shape_fn(nb, |j| {
+                    grad[(0, j)].powi(2) + grad[(1, j)].powi(2) + grad[(2, j)].powi(2)
+                });
+                let dens = DensityGrid {
+                    rho: Array1::from(p.rho.clone()),
+                    grad,
+                    sigma,
+                };
+                let t_xc = best(&mut || {
+                    std::hint::black_box(closed_kernel(&dens, None, &xc));
+                });
+                let mut fac = BatchFactors::zeros(nb, true, false);
+                for j in 0..nb {
+                    fac.s_half[j] = 1e-3;
+                    for a in 0..3 {
+                        fac.f[a][j] = 1e-4;
+                    }
+                }
+                let mut acc = Array2::<f64>::zeros((nbf, nbf));
+                let t_pot = best(&mut || {
+                    batch_vxc_one(ao, &b.funcs, nb, &fac, (true, false, false), &mut acc)
+                });
+                let nact = b.funcs.len();
+                if pass == 0 {
+                    continue;
+                }
+                writeln!(
+                    f,
+                    "{nb},{npre},{nact},{t_ao:.4e},{t_dens:.4e},{t_xc:.4e},{t_pot:.4e}"
+                )
+                .unwrap();
+            }
+        });
     }
 }
