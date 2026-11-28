@@ -409,25 +409,31 @@ fn build_df_jk_impl<'a>(
             // V^{-1/2}-dressed copy, so raw survives and is then MOVED into DfJ,
             // which does retain it (it applies V^{-1} every iteration).
             //
-            // Single-rank ONLY. Under MPI the two sides need different extents —
-            // DfJ holds just its own band `ctx.aux_band(naux)`, while DfK needs
-            // the FULL aux range because dressing any band sums over all Q — so
-            // a shared source would either over-allocate DfJ or under-feed DfK.
-            // Multi-rank keeps the independent builds below.
+            // The pair-major tensor first, on any rank count (spread over the
+            // ranks on several, `PairMajor::build_on`): the route, and with it
+            // the RI-J precision it implies, must not depend on how many ranks
+            // run.
+            let metric = match pair_major_fitters(
+                ctx,
+                op,
+                (prep, &dfbs),
+                ooc_budget,
+                j_pair_thresh,
+                k_request,
+            )? {
+                PairRoute::Taken((df_j, df_k)) => return Ok((Some(df_j), Some(df_k))),
+                // What the declined attempt computed of DF-K's metric.
+                PairRoute::Declined(metric) => metric,
+            };
+            // The shared aux-major raw tensor is single-rank ONLY. Under MPI
+            // the two sides need different extents — DfJ holds just its own
+            // band `ctx.aux_band(naux)`, while DfK needs the FULL aux range
+            // because dressing any band sums over all Q — so a shared source
+            // would either over-allocate DfJ or under-feed DfK. Multi-rank
+            // keeps the independent builds below.
             if ctx.size <= 1 {
                 use ferric_integrals::three_index_source::ThreeIndexSource;
                 let naux = dfbs.nbasis();
-                let metric = match pair_major_fitters(
-                    op,
-                    (prep, &dfbs),
-                    ooc_budget,
-                    j_pair_thresh,
-                    k_request,
-                )? {
-                    PairRoute::Taken((df_j, df_k)) => return Ok((Some(df_j), Some(df_k))),
-                    // What the declined attempt computed of DF-K's metric.
-                    PairRoute::Declined(metric) => metric,
-                };
                 // Leave room for the packed dressed band DF-K will hold beside
                 // the raw tensor (`DfK::packed_band_bytes`).
                 let beside = DfK::packed_band_bytes(naux, prep.nbasis(), k_precision);
@@ -571,29 +577,40 @@ fn build_df_jk_impl<'a>(
 /// out (the value an unset key resolves to for an energy task) therefore runs
 /// what the unset key runs; `FERRIC_DF_LAYOUT=aux` brings the stored f32
 /// tensor back.
-fn pair_major_fitters(
+///
+/// Every rank count takes it alike: on several ranks of `ctx` the tensor is
+/// spread over them ([`crate::df_pair::PairMajor::build_on`]) and J and K
+/// sum the ranks' partials. Until 2026-11-28 only one rank took it, so the
+/// same input ran f64 RI-J on one rank and the default f32 aux-major RI-J on
+/// several (water/cc-pVDZ RHF: 6.3e-7 Ha apart).
+fn pair_major_fitters<'a>(
+    ctx: &'a ParallelContext,
     op: Operator,
     (prep, dfbs): (&PreparedBasis, &PreparedBasis),
     budget: usize,
     pair_thresh: f64,
     k: DfKRequest,
-) -> Result<PairRoute<(RiJ<'static>, DfK<'static>)>, FerricError> {
+) -> Result<PairRoute<(RiJ<'a>, DfK<'a>)>, FerricError> {
     if jk_storage() != JkStorage::Auto {
         return Ok(PairRoute::Declined(None));
     }
     Ok(
         match DfK::try_pair_major(
+            ctx,
             op,
-            prep,
-            dfbs,
+            (prep, dfbs),
             budget,
             pair_thresh,
             k.precision,
             k.gc_rotation,
         )? {
+            PairRoute::Taken(tensor) if ctx.reduces() => {
+                let df_j = RiJ::Pair(crate::df_pair::PairJ::new_on(tensor.clone(), ctx));
+                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget, Some(ctx))))
+            }
             PairRoute::Taken(tensor) => {
                 let df_j = RiJ::Pair(crate::df_pair::PairJ::new(tensor.clone()));
-                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget)))
+                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget, None)))
             }
             PairRoute::Declined(metric) => PairRoute::Declined(metric),
         },

@@ -2146,7 +2146,8 @@ jobs:
             --test mpi_sad_guess_correctness \
             --test mpi_direct_jk_incremental_carryover \
             --test mpi_guess_collective_ordering \
-            --test mpi_gc_kernel
+            --test mpi_gc_kernel \
+            --test mpi_pair_major
           build -p ferric-rpa --test mpi_rpa_freq_banding
           build -p ferric-gw  --test mpi_gw_qp_banding
           build -p ferric-mp2 --test mpi_rimp2_banding
@@ -2161,13 +2162,14 @@ jobs:
                  | "\(.target.name) \(.executable)"' \
             /tmp/mpi-artifacts.json | sort -u > /tmp/mpi-bins.txt
           cat /tmp/mpi-bins.txt
-          # Exactly the nine binaries below must be present. A missing line
+          # Exactly the ten binaries below must be present. A missing line
           # means a --test target was renamed or its build silently produced
           # no executable, and the run step would then skip it in silence.
           for stem in mpi_dfjk_banding mpi_direct_jk_correctness \
                       mpi_sad_guess_correctness \
                       mpi_direct_jk_incremental_carryover \
                       mpi_guess_collective_ordering mpi_gc_kernel \
+                      mpi_pair_major \
                       mpi_rpa_freq_banding mpi_gw_qp_banding \
                       mpi_rimp2_banding; do
             n=$(awk -v s="$stem" '$1 == s {c++} END {print c + 0}' /tmp/mpi-bins.txt)
@@ -2176,7 +2178,7 @@ jobs:
               exit 1
             fi
           done
-          echo "OK: 9 MPI test binaries located from cargo's own artifact records"
+          echo "OK: 10 MPI test binaries located from cargo's own artifact records"
 
       # THE POINT OF THIS JOB. Runs each cross-rank test binary under 1, 2 and
       # 3 ranks and requires every rank of every run to pass. At -np 2 the aux
@@ -2430,6 +2432,7 @@ jobs:
           #   mpi_sad_guess_correctness       (1)      0.14 / 0.05 / 0.05
           #   mpi_direct_jk_incremental_carryover (6)  0.14 / 0.11 / 0.17
           #   mpi_guess_collective_ordering   (1)      0.30 / 0.30 / 0.37  (+0.48 at np 4)
+          #   mpi_pair_major                  (2)      0.69 / 0.66 / 0.84
           #   mpi_rpa_freq_banding   water   (2)       0.37 / 0.38 / 0.73
           #   mpi_gw_qp_banding      water   (2)       0.63 / 0.62 / 1.22
           #   mpi_rimp2_banding      water   (2)       0.29 / 0.34 / 0.67
@@ -2464,6 +2467,7 @@ jobs:
           run_ranks mpi_direct_jk_incremental_carryover    1 '' 6
           run_ranks mpi_guess_collective_ordering          1 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          1 mpi_gc_kernel_ 2
+          run_ranks mpi_pair_major                         1 mpi_pair_major_ 2
           run_ranks mpi_rpa_freq_banding                   1 _water 2
           run_ranks mpi_gw_qp_banding                      1 _water_g0w0 2
 
@@ -2477,6 +2481,7 @@ jobs:
           run_ranks mpi_direct_jk_incremental_carryover    2 '' 6
           run_ranks mpi_guess_collective_ordering          2 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          2 mpi_gc_kernel_ 2
+          run_ranks mpi_pair_major                         2 mpi_pair_major_ 2
           run_ranks mpi_rpa_freq_banding                   2 _water 2
           run_ranks mpi_gw_qp_banding                      2 _water_g0w0 2
 
@@ -2490,6 +2495,7 @@ jobs:
           run_ranks mpi_direct_jk_incremental_carryover    3 '' 6
           run_ranks mpi_guess_collective_ordering          3 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          3 mpi_gc_kernel_ 2
+          run_ranks mpi_pair_major                         3 mpi_pair_major_ 2
           run_ranks mpi_rpa_freq_banding                   3 _water 2
           run_ranks mpi_gw_qp_banding                      3 _water_g0w0 2
 

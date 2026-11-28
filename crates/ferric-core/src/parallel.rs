@@ -613,6 +613,107 @@ impl Default for ParallelContext {
     }
 }
 
+/// Collectives the distributed pair-major RI-JK tensor needs (`ferric_scf::df_pair`):
+/// agreeing on a route, replicating rank 0's metric factor and the set-up exchange.
+impl ParallelContext {
+    /// Whether `local` holds on EVERY rank (a logical AND, one `MIN`
+    /// all-reduce); `local` itself with nothing to reduce. The way ranks agree
+    /// on a route each decided alone, so none enters a collective the others
+    /// skip. Same call-site rule as [`Self::all_reduce_sum`].
+    pub fn all_true(&self, local: bool) -> bool {
+        #[cfg(feature = "mpi")]
+        if let Some(world) = self.world() {
+            use mpi::traits::CommunicatorCollectives;
+            let mine = [i32::from(local)];
+            let mut all = [0i32];
+            world.all_reduce_into(
+                &mine[..],
+                &mut all[..],
+                mpi::collective::SystemOperation::min(),
+            );
+            return all[0] == 1;
+        }
+        local
+    }
+
+    /// Overwrite `data` on every rank with rank 0's copy (`MPI_Bcast`); a
+    /// no-op with nothing to reduce. Every rank passes the same length. Same
+    /// call-site rule as [`Self::all_reduce_sum`].
+    pub fn broadcast_from_root(&self, data: &mut [f64]) {
+        #[cfg(feature = "mpi")]
+        if let Some(world) = self.world() {
+            use mpi::traits::{Communicator, Root};
+            world.process_at_rank(0).broadcast_into(data);
+        }
+        #[cfg(not(feature = "mpi"))]
+        let _ = data;
+    }
+
+    /// One `MPI_Alltoallv`: `send` holds, back to back in rank order, the
+    /// `send_counts[r]` values for each rank `r`; the result holds, back to
+    /// back in rank order, the `recv_counts[s]` values each rank `s` sent
+    /// here. With nothing to reduce the context is its own only peer, so the
+    /// result is `send` itself (the counts must then be one entry each and
+    /// equal). Every count and running total must fit an MPI `int`; a larger
+    /// exchange is refused before any rank sends. Same call-site rule as
+    /// [`Self::all_reduce_sum`].
+    pub fn all_to_all_varcount(
+        &self,
+        send: Vec<f64>,
+        send_counts: &[usize],
+        recv_counts: &[usize],
+    ) -> Result<Vec<f64>, crate::FerricError> {
+        let total = |c: &[usize]| c.iter().sum::<usize>();
+        if send_counts.len() != recv_counts.len() || total(send_counts) != send.len() {
+            return Err(crate::FerricError::General(format!(
+                "all_to_all_varcount: {} send counts summing to {} for {} values, {} receive counts",
+                send_counts.len(),
+                total(send_counts),
+                send.len(),
+                recv_counts.len()
+            )));
+        }
+        #[cfg(feature = "mpi")]
+        if let Some(world) = self.world() {
+            use mpi::datatype::{Partition, PartitionMut};
+            use mpi::traits::CommunicatorCollectives;
+            let as_int = |c: &[usize]| -> Option<(Vec<i32>, Vec<i32>)> {
+                let counts: Vec<i32> = c
+                    .iter()
+                    .map(|&x| i32::try_from(x).ok())
+                    .collect::<Option<_>>()?;
+                let mut displs = Vec::with_capacity(c.len());
+                let mut at = 0usize;
+                for &x in c {
+                    displs.push(i32::try_from(at).ok()?);
+                    at += x;
+                }
+                i32::try_from(at).ok()?;
+                Some((counts, displs))
+            };
+            let (Some((sc, sd)), Some((rc, rd))) = (as_int(send_counts), as_int(recv_counts))
+            else {
+                return Err(crate::FerricError::General(
+                    "all_to_all_varcount: an exchange beyond 2^31 - 1 values per rank".into(),
+                ));
+            };
+            let mut recv = crate::memory::vec_zeros_huge_paged(total(recv_counts));
+            {
+                let sp = Partition::new(&send[..], &sc[..], &sd[..]);
+                let mut rp = PartitionMut::new(&mut recv[..], &rc[..], &rd[..]);
+                world.all_to_all_varcount_into(&sp, &mut rp);
+            }
+            return Ok(recv);
+        }
+        if send_counts != recv_counts {
+            return Err(crate::FerricError::General(
+                "all_to_all_varcount: one rank must send what it receives".into(),
+            ));
+        }
+        Ok(send)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::aux_band_for;

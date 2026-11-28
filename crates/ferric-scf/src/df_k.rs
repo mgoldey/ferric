@@ -338,7 +338,7 @@ impl Dressed {
     fn band_naux(&self) -> usize {
         match self {
             Dressed::Source(s) => s.band_naux(),
-            Dressed::Pair(t) => t.naux(),
+            Dressed::Pair(t) => t.rows().1 - t.rows().0,
         }
     }
 
@@ -412,7 +412,9 @@ impl Dressed {
             Dressed::Source(s) => return s.for_each_block(f),
             Dressed::Pair(t) => t,
         };
-        let (n, naux) = (t.nao(), t.naux());
+        // The held rows only (this rank's band on several ranks), named by
+        // their place in the whole fit as the aux-major band's blocks are.
+        let (n, naux, first) = (t.nao(), t.rows().1 - t.rows().0, t.rows().0);
         let grain = 2 * ferric_integrals::three_index_source::df_chunk_width(n);
         // A tensor on rotated shells unpacks through a second dense block of
         // the same size (its pair rows, back-transformed); both count against
@@ -454,7 +456,7 @@ impl Dressed {
             }
             t.unpack_square(p0, p1, &mut scratch, &mut pair_rows)?;
             f(ferric_integrals::three_index_source::AuxBlock {
-                p0,
+                p0: first + p0,
                 data: scratch.view(),
             })?;
             p0 = p1;
@@ -463,16 +465,21 @@ impl Dressed {
     }
 }
 
-impl DfK<'static> {
+impl<'a> DfK<'a> {
     /// DF-K on the pair-major tensor `tensor` ([`crate::df_pair`]), shared
-    /// with the run's RI-J. Single rank; f64; the Cholesky metric route.
+    /// with the run's RI-J; f64; the Cholesky metric route. `ctx`: the ranks
+    /// the tensor's aux rows are spread over ([`PairMajor::build_on`]), whose
+    /// partial K every build sums; `None` on one rank.
+    ///
+    /// [`PairMajor::build_on`]: crate::df_pair::PairMajor::build_on
     pub(crate) fn from_pair_major(
         tensor: std::sync::Arc<crate::df_pair::PairMajor>,
         budget_bytes: usize,
+        ctx: Option<&'a ParallelContext>,
     ) -> Self {
         DfK {
             dressed: Dressed::Pair(tensor),
-            ctx: None,
+            ctx,
             budget_bytes,
             precision: RiKPrecision::F64,
             layout: DressedLayout::PackedF64,
@@ -499,10 +506,18 @@ impl DfK<'static> {
     /// The size and pool checks come before the `O(naux³)` factorisation; a
     /// decline after the metric or the factor were computed hands them on,
     /// so the aux-major route computes neither again.
+    ///
+    /// On several ranks of `ctx` the tensor is spread over them
+    /// ([`PairMajor::build_on`]) and every decision is agreed (`all_true`):
+    /// the gate, the budget and pool test (each rank's own share), and the
+    /// Cholesky certificate, at the same three serial points on every rank,
+    /// so the ranks take one route together. One rank: no collective.
+    ///
+    /// [`PairMajor::build_on`]: crate::df_pair::PairMajor::build_on
     pub(crate) fn try_pair_major(
+        ctx: &ParallelContext,
         op: Operator,
-        obs: &PreparedBasis,
-        dfbs: &PreparedBasis,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
         budget_bytes: usize,
         thresh: f64,
         precision: RiKPrecision,
@@ -513,13 +528,13 @@ impl DfK<'static> {
             return Ok(PairRoute::Declined(None));
         }
         let nao = obs.nbasis();
-        if op.kind != ferric_integrals::operator::OperatorKind::Coulomb
-            || op.is_composite()
-            || device_may_take_k(nao)
-            || square_forced()
-            || effective_precision(precision) != RiKPrecision::F64
-            || !attempts_cholesky(op, effective_metric_setting()?)
-        {
+        let eligible = op.kind == ferric_integrals::operator::OperatorKind::Coulomb
+            && !op.is_composite()
+            && !device_may_take_k(nao)
+            && !square_forced()
+            && effective_precision(precision) == RiKPrecision::F64
+            && attempts_cholesky(op, effective_metric_setting()?);
+        if !ctx.all_true(eligible) {
             return Ok(PairRoute::Declined(None));
         }
         let v = coulomb_metric_2c(op, dfbs)?;
@@ -540,11 +555,22 @@ impl DfK<'static> {
                 }
             }
         };
-        let Some(plan) = PairMajor::plan(op, obs, dfbs, (q_aux_max, thresh), level, budget_bytes)?
-        else {
+        let plan = PairMajor::plan_on(
+            ctx,
+            op,
+            (obs, dfbs),
+            (q_aux_max, thresh),
+            level,
+            budget_bytes,
+        )?;
+        // Exactly one vote per decision on every rank, whatever it decided.
+        let fits_everywhere = ctx.all_true(plan.is_some());
+        let Some(plan) = plan.filter(|_| fits_everywhere) else {
             return declined(v, None);
         };
-        let Some(linv) = timed_certified_cholesky(&v) else {
+        let linv = timed_certified_cholesky(&v);
+        let certified_everywhere = all_ranks_vote_cholesky(Some(ctx), linv.is_some());
+        let Some(linv) = linv.filter(|_| certified_everywhere) else {
             drop(plan); // releases the tensor's pool charge
             return declined(v, Some(None));
         };
@@ -1021,21 +1047,7 @@ pub(crate) fn certified_cholesky_factor(v: &Array2<f64>) -> Option<Array2<f64>> 
 /// follows each rank's BLAS thread count, the env var or the capture may
 /// differ), so it is reduced here.
 fn all_ranks_vote_cholesky(ctx: Option<&ParallelContext>, local: bool) -> bool {
-    #[cfg(feature = "mpi")]
-    if let Some(world) = ctx.filter(|c| c.size > 1).and_then(|c| c.world()) {
-        use mpi::traits::CommunicatorCollectives;
-        let mine = [i32::from(local)];
-        let mut all = [0i32];
-        world.all_reduce_into(
-            &mine[..],
-            &mut all[..],
-            mpi::collective::SystemOperation::min(),
-        );
-        return all[0] == 1;
-    }
-    #[cfg(not(feature = "mpi"))]
-    let _ = ctx;
-    local
+    ctx.map_or(local, |c| c.all_true(local))
 }
 
 /// The dressing factor `M` of DF-K's metric and the route that produced it,
@@ -1723,7 +1735,7 @@ impl DfK<'_> {
         if let Dressed::Pair(t) = &self.dressed {
             let band = crate::reduce::resolve_band_bytes(self.budget_bytes);
             t.build_k_occ_banded(c_occ, k, band)?;
-            self.reduce_k_across_ranks(k);
+            crate::df_pair::reduce_band_partial(self.ctx, k);
             return Ok(0);
         }
 
@@ -2433,7 +2445,7 @@ H 0.93 0 -0.26
                     .unwrap();
                 pool.install(|| {
                     PAIR_UNPACK_BLOCK_BYTES_OVERRIDE.with(|c| c.set(block_bytes));
-                    let mut dfk = DfK::from_pair_major(t.clone(), usize::MAX);
+                    let mut dfk = DfK::from_pair_major(t.clone(), usize::MAX, None);
                     let mut blocks = Vec::new();
                     dfk.dressed
                         .for_each_block(|blk| {
