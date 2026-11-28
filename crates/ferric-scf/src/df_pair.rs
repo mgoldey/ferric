@@ -921,6 +921,12 @@ impl PairMajor {
         let c = self.layout.sig_start[mu] + k;
         &self.data[c * w..(c + 1) * w]
     }
+    /// The dense column rotation `T` (`χ = T χ'`) the tensor is stored
+    /// under, `None` on unrotated shells. Test hook.
+    #[doc(hidden)]
+    pub fn rotation_t_for_test(&self) -> Option<&Array2<f64>> {
+        self.rot.as_ref().map(|r| &r.t)
+    }
     /// Held aux rows (the leading dimension of every block).
     fn held(&self) -> usize {
         self.rows.1 - self.rows.0

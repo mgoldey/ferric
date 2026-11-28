@@ -137,6 +137,38 @@ fn dense_abs(t: &PairMajor) -> ndarray::Array3<f64> {
     b
 }
 
+/// The sums of |terms| of J and K on the tensor's own (stored) shells, from
+/// the dense `|B|` of `t` (every aux row), an elementwise bound `ad ≥ |D|`
+/// and `ac ≥ |C|` on those shells: `Σ_P |B_P| (Σ |B_P| ad)` and
+/// `Σ_P (|B_P| ac)(|B_P| ac)ᵀ`.
+fn abs_scales(t: &PairMajor, ad: &Array2<f64>, ac: &Array2<f64>) -> (Array2<f64>, Array2<f64>) {
+    let (n, naux) = (t.nao(), t.naux());
+    let b = dense_abs(t);
+    let (mut ja, mut ka) = (Array2::<f64>::zeros((n, n)), Array2::<f64>::zeros((n, n)));
+    for p in 0..naux {
+        let bp = b.index_axis(ndarray::Axis(0), p);
+        let g: f64 = bp.iter().zip(ad.iter()).map(|(x, y)| x * y).sum();
+        ja.scaled_add(g, &bp);
+        let m = bp.dot(ac);
+        ka += &m.dot(&m.t());
+    }
+    (ja, ka)
+}
+
+/// `(2 γ_N(J), 2 γ_N(K))`: any two evaluation orders of the J and K sums of
+/// `t` with an `nocc`-column factor differ by at most these times the sums
+/// of |terms| (Higham Thm 3.1), `N = n² + naux` for J (the per-μ fold of
+/// `g`, then a dot over P) and `N = |sig|_max + naux · nocc` for K (the
+/// half transform over `sig(μ)`, then the reduction over (P, i)).
+fn reassociation_factors(t: &PairMajor, nocc: usize) -> (f64, f64) {
+    let (n, naux) = (t.nao(), t.naux());
+    let nsig = (0..n)
+        .map(|mu| t.layout().partners(mu).len())
+        .max()
+        .unwrap();
+    (2.0 * gamma(n * n + naux), 2.0 * gamma(nsig + naux * nocc))
+}
+
 /// `γ_m = m u / (1 − m u)` (Higham, Accuracy and Stability, eq. 3.8).
 fn gamma(m: usize) -> f64 {
     let mu = m as f64 * f64::EPSILON / 2.0;
@@ -221,25 +253,8 @@ fn mpi_pair_major_distributed_jk_matches_one_process() {
         let (mut j, mut k) = jk(&dist);
         world.all_reduce_sum_array(&mut j);
         world.all_reduce_sum_array(&mut k);
-        // Reference scales.
-        let b = dense_abs(&serial);
-        let (ad, ac) = (d.mapv(f64::abs), c.mapv(f64::abs));
-        let (mut ja, mut ka) = (Array2::<f64>::zeros((n, n)), Array2::<f64>::zeros((n, n)));
-        for p in 0..naux {
-            let bp = b.index_axis(ndarray::Axis(0), p);
-            let g: f64 = bp.iter().zip(ad.iter()).map(|(x, y)| x * y).sum();
-            ja.scaled_add(g, &bp);
-            let m = bp.dot(&ac);
-            ka += &m.dot(&m.t());
-        }
-        let nsig = (0..n)
-            .map(|mu| serial.layout().partners(mu).len())
-            .max()
-            .unwrap();
-        let (gj, gk) = (
-            2.0 * gamma(n * n + naux),
-            2.0 * gamma(nsig + naux * c.ncols()),
-        );
+        let (ja, ka) = abs_scales(&serial, &d.mapv(f64::abs), &c.mapv(f64::abs));
+        let (gj, gk) = reassociation_factors(&serial, c.ncols());
         let (mut worst_j, mut worst_k) = (0.0f64, 0.0f64);
         for ((x, y), s) in j.iter().zip(j1.iter()).zip(ja.iter()) {
             assert!(
@@ -272,6 +287,104 @@ fn mpi_pair_major_distributed_jk_matches_one_process() {
             world.size,
             gj * ja.iter().fold(0.0f64, |m, v| m.max(*v)),
             gk * ka.iter().fold(0.0f64, |m, v| m.max(*v)),
+        );
+    }
+}
+
+/// The distributed pair-major tensor on ROTATED shells (cc-pVDZ, the
+/// contraction rotation `auto` applies) against the single-process one:
+/// J and K in the parent basis, each rank's band partial summed over the
+/// ranks, within the bound below; bitwise at np 1.
+///
+/// Both sides take the same `D' = Tᵀ D T` and `C' = Tᵀ C` (same code, same
+/// inputs), so they differ by the reassociation of the rotated-basis sums
+/// (`2 γ_N` of their sums of |terms|, [`reassociation_factors`], with
+/// `|D'| ≤ |T|ᵀ|D||T|` and `|C'| ≤ |T|ᵀ|C|`), carried to the parent basis by
+/// `|T| · |T|ᵀ`, plus the rounding of each side's back transform
+/// `T J' Tᵀ` (applied per band partial) and of the sum over the ranks:
+/// `γ_{2n + R}` each side, times `|T| S' |T|ᵀ` (`|J'| ≤ S'_J`, `|K'| ≤ S'_K`).
+#[test]
+fn mpi_pair_major_rotated_jk_matches_one_process() {
+    use ferric_integrals::contraction_rotation::RotationLevel;
+    let world = ParallelContext::default();
+    let mol = Molecule::parse_xyz(TWO_WATERS, 0, 1).unwrap();
+    let op = Operator::coulomb();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap()).unwrap();
+    let v = ferric_integrals::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
+    let linv = ferric_core::linalg::cholesky_inverse_lower(&v).unwrap();
+    let q = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
+    for level in [RotationLevel::Rot1, RotationLevel::Ogc] {
+        let screen = (q, 1e-5);
+        let serial = PairMajor::build(op, &obs, &dfbs, &linv, screen, Some(level), usize::MAX)
+            .unwrap()
+            .expect("fits");
+        let dist = PairMajor::build_on(
+            &world,
+            op,
+            (&obs, &dfbs),
+            &linv,
+            screen,
+            Some(level),
+            usize::MAX,
+        )
+        .unwrap()
+        .expect("fits");
+        assert!(
+            serial.is_rotated() && dist.is_rotated(),
+            "{level:?}: cc-pVDZ water is not rotated"
+        );
+        let n = serial.nao();
+        let c = factor(n, 5);
+        let d = c.dot(&c.t());
+        let jk = |t: &PairMajor| {
+            let (mut j, mut k) = (Array2::<f64>::zeros((n, n)), Array2::zeros((n, n)));
+            t.build_j(&d, &mut j).unwrap();
+            t.build_k_occ(&c, &mut k).unwrap();
+            (j, k)
+        };
+        let (j1, k1) = jk(&serial);
+        let (mut j, mut k) = jk(&dist);
+        world.all_reduce_sum_array(&mut j);
+        world.all_reduce_sum_array(&mut k);
+        let t_abs = serial
+            .rotation_t_for_test()
+            .expect("rotated")
+            .mapv(f64::abs);
+        let ad = t_abs.t().dot(&d.mapv(f64::abs)).dot(&t_abs);
+        let ac = t_abs.t().dot(&c.mapv(f64::abs));
+        let (sj, sk) = abs_scales(&serial, &ad, &ac);
+        let (gj, gk) = reassociation_factors(&serial, c.ncols());
+        let back = 2.0 * gamma(2 * n + world.size);
+        let to_parent = |s: &Array2<f64>| t_abs.dot(s).dot(&t_abs.t());
+        let (bj, bk) = (to_parent(&sj) * (gj + back), to_parent(&sk) * (gk + back));
+        let (mut worst_j, mut worst_k) = (0.0f64, 0.0f64);
+        for (what, got, want, bound, worst) in [
+            ("J", &j, &j1, &bj, &mut worst_j),
+            ("K", &k, &k1, &bk, &mut worst_k),
+        ] {
+            for ((x, y), b) in got.iter().zip(want.iter()).zip(bound.iter()) {
+                assert!(
+                    (x - y).abs() <= *b,
+                    "{level:?}: {what} off by {:e} > bound {b:e}",
+                    (x - y).abs()
+                );
+                *worst = worst.max((x - y).abs());
+            }
+        }
+        if world.size == 1 {
+            assert!(
+                j == j1 && k == k1,
+                "{level:?}: one rank must reproduce the one-process J and K bitwise"
+            );
+        }
+        eprintln!(
+            "[cc-pvdz {level:?}] rank {}/{}: rotated; max|dJ| {worst_j:.2e} (bound scale {:.2e}), \
+             max|dK| {worst_k:.2e} (bound scale {:.2e})",
+            world.rank,
+            world.size,
+            bj.iter().fold(0.0f64, |m, v| m.max(*v)),
+            bk.iter().fold(0.0f64, |m, v| m.max(*v)),
         );
     }
 }
