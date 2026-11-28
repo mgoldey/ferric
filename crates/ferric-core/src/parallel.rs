@@ -931,7 +931,6 @@ impl ParallelContext {
         }
         #[cfg(feature = "mpi")]
         if let Some(world) = self.world() {
-            use mpi::datatype::{Partition, PartitionMut};
             use mpi::traits::CommunicatorCollectives;
             let to_count = |n: usize| i32::try_from(n).ok();
             let displs = |counts: &[usize]| -> Vec<usize> {
@@ -980,11 +979,11 @@ impl ParallelContext {
                 as_i32(&rd),
             );
             let mut recv = vec![0.0_f64; total_recv];
-            {
-                let sp = Partition::new(send, &sc[..], &sdi[..]);
-                let mut rp = PartitionMut::new(&mut recv[..], &rc[..], &rdi[..]);
-                world.all_to_all_varcount_into(&sp, &mut rp);
-            }
+            alltoallv(
+                &world,
+                (send, &sc[..], &sdi[..]),
+                (&mut recv[..], &rc[..], &rdi[..]),
+            );
             let mut offsets = rd;
             offsets.push(total_recv);
             return Ok((recv, offsets));
@@ -1028,19 +1027,6 @@ impl ParallelContext {
         local
     }
 
-    /// Overwrite `data` on every rank with rank 0's copy (`MPI_Bcast`); a
-    /// no-op with nothing to reduce. Every rank passes the same length. Same
-    /// call-site rule as [`Self::all_reduce_sum`].
-    pub fn broadcast_from_root(&self, data: &mut [f64]) {
-        #[cfg(feature = "mpi")]
-        if let Some(world) = self.world() {
-            use mpi::traits::{Communicator, Root};
-            world.process_at_rank(0).broadcast_into(data);
-        }
-        #[cfg(not(feature = "mpi"))]
-        let _ = data;
-    }
-
     /// One `MPI_Alltoallv`: `send` holds, back to back in rank order, the
     /// `send_counts[r]` values for each rank `r`; the result holds, back to
     /// back in rank order, the `recv_counts[s]` values each rank `s` sent
@@ -1067,8 +1053,6 @@ impl ParallelContext {
         }
         #[cfg(feature = "mpi")]
         if let Some(world) = self.world() {
-            use mpi::datatype::{Partition, PartitionMut};
-            use mpi::traits::CommunicatorCollectives;
             let as_int = |c: &[usize]| -> Option<(Vec<i32>, Vec<i32>)> {
                 let counts: Vec<i32> = c
                     .iter()
@@ -1090,11 +1074,11 @@ impl ParallelContext {
                 ));
             };
             let mut recv = crate::memory::vec_zeros_huge_paged(total(recv_counts));
-            {
-                let sp = Partition::new(&send[..], &sc[..], &sd[..]);
-                let mut rp = PartitionMut::new(&mut recv[..], &rc[..], &rd[..]);
-                world.all_to_all_varcount_into(&sp, &mut rp);
-            }
+            alltoallv(
+                &world,
+                (&send[..], &sc[..], &sd[..]),
+                (&mut recv[..], &rc[..], &rd[..]),
+            );
             return Ok(recv);
         }
         if send_counts != recv_counts {
@@ -1104,6 +1088,21 @@ impl ParallelContext {
         }
         Ok(send)
     }
+}
+
+/// The one `MPI_Alltoallv` both ragged exchanges issue: `(buffer, counts,
+/// displacements)` for the send and the receive side, already as MPI `int`s.
+#[cfg(feature = "mpi")]
+fn alltoallv(
+    world: &mpi::topology::SimpleCommunicator,
+    (send, send_counts, send_displs): (&[f64], &[i32], &[i32]),
+    (recv, recv_counts, recv_displs): (&mut [f64], &[i32], &[i32]),
+) {
+    use mpi::datatype::{Partition, PartitionMut};
+    use mpi::traits::CommunicatorCollectives;
+    let sp = Partition::new(send, send_counts, send_displs);
+    let mut rp = PartitionMut::new(recv, recv_counts, recv_displs);
+    world.all_to_all_varcount_into(&sp, &mut rp);
 }
 
 #[cfg(test)]
