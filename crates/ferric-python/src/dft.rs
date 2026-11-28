@@ -330,6 +330,7 @@ struct Wb97xLVArgs<'a> {
     unrestricted: bool,
     lambda: Option<f64>,
     omega: Option<f64>,
+    scf_df_guess: Option<bool>,
 }
 
 /// `run_double_hybrid(kind="wb97x-l-v")`: the driver the CLI's
@@ -386,6 +387,9 @@ fn run_wb97x_l_v_kind(
         WB97X_L_V_NAME,
         parse_ri_j_precision(a.scf_ri_j_precision)?,
     );
+    // This reference fits J and K, so there is no pre-stage to run: unset and
+    // `False` change nothing, and an explicit `True` is the shared refusal.
+    crate::scf::reference_plan("run_double_hybrid", a.scf_df_guess, &cfg, mol)?;
     // Published lambda / omega unless overridden, as the CLI's `[dft]` keys.
     let mut dh_cfg = DoubleHybridConfig::default();
     if let Some(lambda) = a.lambda {
@@ -489,6 +493,7 @@ pub(crate) fn run_double_hybrid(
                 unrestricted,
                 lambda: lambda_,
                 omega,
+                scf_df_guess,
             },
         );
     }
