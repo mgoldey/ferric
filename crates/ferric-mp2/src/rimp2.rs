@@ -712,13 +712,13 @@ const DRESS_ROW_ALIGN: usize = 32;
 /// it out changes no value. The kept rows run the same GEMM over the same
 /// chunk columns, from a start row aligned to [`DRESS_ROW_ALIGN`], so they
 /// keep the dense call's bits.
-struct DressRows {
+pub(crate) struct DressRows {
     /// `first[q]` = the first row with `M[row, q] != 0`, or `nrows` if none.
     first: Vec<usize>,
 }
 
 impl DressRows {
-    fn of(m: &Array2<f64>) -> Self {
+    pub(crate) fn of(m: &Array2<f64>) -> Self {
         let first = m
             .columns()
             .into_iter()
@@ -731,12 +731,12 @@ impl DressRows {
     /// `[band_p0, band_p1)` that can be nonzero for this chunk, through
     /// [`ferric_core::linalg::par_gemm_into`] (fixed column blocks, so the
     /// bits do not depend on the thread count).
-    fn chunk(
+    pub(crate) fn chunk(
         &self,
         m: &Array2<f64>,
         (band_p0, band_p1): (usize, usize),
         (q0, q1): (usize, usize),
-        mo: &Array2<f64>,
+        mo: &ndarray::ArrayView2<'_, f64>,
         b: &mut Array2<f64>,
     ) {
         let row0 = self.first[q0..q1]
@@ -755,7 +755,7 @@ impl DressRows {
         let row0 = band_p0 + (row0 - band_p0) / DRESS_ROW_ALIGN * DRESS_ROW_ALIGN;
         let msub = m.slice(ndarray::s![row0..band_p1, q0..q1]);
         let out = b.slice_mut(ndarray::s![row0 - band_p0.., ..]);
-        ferric_core::linalg::par_gemm_into(1.0, &msub, &mo.view(), 1.0, out);
+        ferric_core::linalg::par_gemm_into(1.0, &msub, mo, 1.0, out);
     }
 }
 
@@ -804,52 +804,13 @@ pub fn stream_dressed_mo_band_budgeted(
         let mut q0 = 0;
         while q0 < qb {
             let q1 = (q0 + chunk).min(qb);
-            let qc = q1 - q0;
-            // MO-transform this chunk: mo[q, pq] = c_left^T (Q|μν) c_right
-            // (BLAS3 per q). Each q owns a disjoint output row and reads only
-            // its own AO slab, so above the work threshold this fans out over
-            // rayon; BLAS stays at its ambient (serial, OPENBLAS_NUM_THREADS=1)
-            // count inside each closure — never raised under rayon.
-            let mut mo_blk = Array2::<f64>::zeros((qc, width));
-            let mo_transform_row = |q: usize, mut row: ndarray::ArrayViewMut1<f64>| {
-                let bq_ao = blk.data.slice(ndarray::s![q0 + q, .., ..]);
-                // Contract the SMALLER MO index (c_left, typically nocc) first:
-                // half = c_left^T (Q|μν) is (nleft, nao), costing nao^2*nleft;
-                // then half·c_right is (nleft, nright), costing nao*nleft*nright.
-                // The old order (c_right first) cost nao^2*nright then
-                // nao*nleft*nright -- since nright (nvir) >> nleft (nocc) at
-                // production scale, that was ~nright/nleft times more FLOPs on
-                // the dominant first GEMM (e.g. ~14x at benzene/aug-cc-pVTZ,
-                // nocc=15 vs nvir=393). Same contraction, reordered per the
-                // exactness note above -- not approximated. Matches PySCF's
-                // ao2mo (nr_ao2mo.c AO2MOmmm_nr_s2_iltj, occupied-first),
-                // Psi4's DFMP2 form_Aia (occupied N-dim first), and NWChem's
-                // XF3cI_Step12b (q->i before p->a); this is the same
-                // occupied-orbital-first pattern already applied to the SCF
-                // DF-K exchange build (see df_k.rs's build_from_occ_impl).
-                let half = c_left.t().dot(&bq_ao); // (nleft, nao)
-                let bq_mo = half.dot(c_right); // (nleft, nright)
-                row.assign(&bq_mo.into_shape_with_order(width).unwrap());
-            };
-            if qc * width < PAR_MO_TRANSFORM_WORK_THRESHOLD {
-                for q in 0..qc {
-                    mo_transform_row(q, mo_blk.slice_mut(ndarray::s![q, ..]));
-                }
-            } else {
-                use rayon::prelude::*;
-                // Pin BLAS to 1 for the fan-out: a caller may have raised the
-                // serial-section count around this whole function (gw mo_b).
-                ferric_integrals::blas_threads::with_blas_threads(1, || {
-                    ndarray::Zip::indexed(mo_blk.axis_iter_mut(ndarray::Axis(0)))
-                        .into_par_iter()
-                        .for_each(|(q, row)| mo_transform_row(q, row));
-                });
-            }
+            let mo_blk =
+                mo_transform_rows(blk.data.slice(ndarray::s![q0..q1, .., ..]), c_left, c_right);
             dress.chunk(
                 v_inv_sqrt,
                 (band_p0, band_p1),
                 (blk.p0 + q0, blk.p0 + q1),
-                &mo_blk,
+                &mo_blk.view(),
                 &mut b_flat,
             );
             q0 = q1;
@@ -857,6 +818,66 @@ pub fn stream_dressed_mo_band_budgeted(
         Ok(())
     })?;
     Ok(b_flat)
+}
+
+/// MO-transform raw AO rows: `mo[q, l·nright + r] = (c_leftᵀ (Q|μν) c_right)[l, r]`
+/// for each row `q` of `rows` (shape `(qc, nao, nao)`), returned as
+/// `(qc, nleft·nright)`.
+///
+/// The per-row kernel of [`stream_dressed_mo_band_budgeted`] and of the MPI
+/// aux-band fill (`crate::mpi_rimp2`): each row is two BLAS3 products on its
+/// own AO slab and writes its own output row, so a row's bits do not depend
+/// on which other rows share the call, the chunking, or the thread count.
+/// Above [`PAR_MO_TRANSFORM_WORK_THRESHOLD`] the rows fan out over rayon with
+/// BLAS pinned to one thread.
+pub(crate) fn mo_transform_rows(
+    rows: ndarray::ArrayView3<'_, f64>,
+    c_left: &Array2<f64>,
+    c_right: &Array2<f64>,
+) -> Array2<f64> {
+    let qc = rows.shape()[0];
+    let width = c_left.ncols() * c_right.ncols();
+    // MO-transform this chunk: mo[q, pq] = c_left^T (Q|μν) c_right
+    // (BLAS3 per q). Each q owns a disjoint output row and reads only
+    // its own AO slab, so above the work threshold this fans out over
+    // rayon; BLAS stays at its ambient (serial, OPENBLAS_NUM_THREADS=1)
+    // count inside each closure — never raised under rayon.
+    let mut mo_blk = Array2::<f64>::zeros((qc, width));
+    let mo_transform_row = |q: usize, mut row: ndarray::ArrayViewMut1<f64>| {
+        let bq_ao = rows.slice(ndarray::s![q, .., ..]);
+        // Contract the SMALLER MO index (c_left, typically nocc) first:
+        // half = c_left^T (Q|μν) is (nleft, nao), costing nao^2*nleft;
+        // then half·c_right is (nleft, nright), costing nao*nleft*nright.
+        // The old order (c_right first) cost nao^2*nright then
+        // nao*nleft*nright -- since nright (nvir) >> nleft (nocc) at
+        // production scale, that was ~nright/nleft times more FLOPs on
+        // the dominant first GEMM (e.g. ~14x at benzene/aug-cc-pVTZ,
+        // nocc=15 vs nvir=393). Same contraction, reordered per the
+        // exactness note above -- not approximated. Matches PySCF's
+        // ao2mo (nr_ao2mo.c AO2MOmmm_nr_s2_iltj, occupied-first),
+        // Psi4's DFMP2 form_Aia (occupied N-dim first), and NWChem's
+        // XF3cI_Step12b (q->i before p->a); this is the same
+        // occupied-orbital-first pattern already applied to the SCF
+        // DF-K exchange build (see df_k.rs's build_from_occ_impl).
+        let half = c_left.t().dot(&bq_ao); // (nleft, nao)
+        let bq_mo = half.dot(c_right); // (nleft, nright)
+        row.assign(&bq_mo.into_shape_with_order(width).unwrap());
+    };
+    if qc * width < PAR_MO_TRANSFORM_WORK_THRESHOLD {
+        for q in 0..qc {
+            mo_transform_row(q, mo_blk.slice_mut(ndarray::s![q, ..]));
+        }
+    } else {
+        use rayon::prelude::*;
+        // Pin BLAS to 1 for the fan-out: a caller may have raised the
+        // serial-section count around this whole function (gw mo_b).
+        ferric_integrals::blas_threads::with_blas_threads(1, || {
+            ndarray::Zip::indexed(mo_blk.axis_iter_mut(ndarray::Axis(0)))
+                .into_par_iter()
+                .for_each(|(q, row)| mo_transform_row(q, row));
+        });
+    }
+    mo_blk
 }
 
 /// Compute RI-MP2 with spin-component resolution.
@@ -1121,6 +1142,29 @@ pub fn spin_components_from_g(
     }
 }
 
+/// The closed-shell RI-MP2 dimensions `(nocc, nvir, first_occ, nocc_total)`
+/// (active occupied after `frozen_core`) and the active occupied and virtual
+/// coefficient blocks of `rhf`, shared by the serial and MPI energy paths.
+#[allow(clippy::type_complexity)]
+pub(crate) fn active_mo_blocks(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    rhf: &ScfResult,
+    frozen_core: usize,
+) -> Result<((usize, usize, usize, usize), Array2<f64>, Array2<f64>), FerricError> {
+    let nbas = obs.nbasis();
+    let nocc_total = mol.nelec() as usize / 2;
+    let nocc = active_occ(nocc_total, frozen_core)?;
+    let first_occ = frozen_core;
+    let nvir = nbas - nocc_total;
+    let c = rhf.mos_r();
+    let c_occ = c
+        .slice(ndarray::s![.., first_occ..first_occ + nocc])
+        .to_owned();
+    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    Ok(((nocc, nvir, first_occ, nocc_total), c_occ, c_vir))
+}
+
 /// Compute RI-MP2 opposite-spin and same-spin correlation energies separately, returning `(SpinComponents, B_ov)`.
 pub fn ri_mp2_spin_components(
     mol: &Molecule,
@@ -1180,19 +1224,9 @@ pub fn ri_mp2_spin_components_fitted(
             "RI-MP2: the omega-RI fit and RiMp2Config::metric_op are mutually exclusive".into(),
         ));
     }
-    let nbas = obs.nbasis();
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let first_occ = config.frozen_core;
-    let nvir = nbas - nocc_total;
     let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let ((nocc, nvir, first_occ, nocc_total), c_occ, c_vir) =
+        active_mo_blocks(mol, obs, rhf, config.frozen_core)?;
 
     // `FERRIC_TIMING` phase table of this route, printed when it returns.
     let mut acc = PhaseAccumulator::new().report_on_drop("RI-MP2 energy");
@@ -1623,15 +1657,52 @@ pub fn spin_components_from_b_ov_kappa_cpu(
 fn spin_components_from_blocks<F>(
     pair_block: F,
     eps: &[f64],
-    (nocc, nvir, first_occ, nocc_total): (usize, usize, usize, usize),
+    dims: (usize, usize, usize, usize),
     kappa: Option<f64>,
 ) -> SpinComponents
 where
     F: Fn(usize) -> Array2<f64> + Sync,
 {
+    let partials = pair_partials_from_blocks(pair_block, eps, dims, kappa, 0..dims.0);
+    sum_pair_partials(&partials)
+}
+
+/// The i-ordered serial sum of per-occupied `(e_os_i, e_ss_i)` partials, the
+/// final step of [`spin_components_from_blocks`]. The MPI path gathers every
+/// rank's partials into one i-ordered list and calls this too, so its total
+/// has the serial summation order.
+pub(crate) fn sum_pair_partials(partials: &[(f64, f64)]) -> SpinComponents {
+    let mut e_os = 0.0;
+    let mut e_ss = 0.0;
+    for &(e_os_i, e_ss_i) in partials {
+        e_os += e_os_i;
+        e_ss += e_ss_i;
+    }
+    SpinComponents {
+        e_os,
+        e_ss,
+        e_total: e_os + e_ss,
+    }
+}
+
+/// Per-occupied `(e_os_i, e_ss_i)` partials of [`spin_components_from_blocks`]
+/// for the occupied indices `occ` only (in order), `pair_block(i)` giving
+/// `g_i[a, (j−i)·nvir + b] = (ia|jb)` for `j >= i`. The serial path asks for
+/// `0..nocc`; an MPI rank asks for the occupied range it owns, from its own
+/// copy of the `j >= i` tail (`crate::mpi_rimp2`).
+pub(crate) fn pair_partials_from_blocks<F>(
+    pair_block: F,
+    eps: &[f64],
+    (nocc, nvir, first_occ, nocc_total): (usize, usize, usize, usize),
+    kappa: Option<f64>,
+    occ: std::ops::Range<usize>,
+) -> Vec<(f64, f64)>
+where
+    F: Fn(usize) -> Array2<f64> + Sync,
+{
     use rayon::prelude::*;
-    let partials: Vec<(f64, f64)> = (0..nocc)
-        .into_par_iter()
+    assert!(occ.end <= nocc, "pair partials: occupied range past nocc");
+    occ.into_par_iter()
         .map(|i| {
             let g_i = pair_block(i);
 
@@ -1646,18 +1717,7 @@ where
             }
             (e_os_i, e_ss_i)
         })
-        .collect();
-    let mut e_os = 0.0;
-    let mut e_ss = 0.0;
-    for (e_os_i, e_ss_i) in partials {
-        e_os += e_os_i;
-        e_ss += e_ss_i;
-    }
-    SpinComponents {
-        e_os,
-        e_ss,
-        e_total: e_os + e_ss,
-    }
+        .collect()
 }
 
 /// A signed RI factor of an interaction kernel that is not positive definite:
@@ -2883,7 +2943,7 @@ mod tests {
                 let mut full = skip.clone();
                 for (q0, q1) in [(0, 64), (64, 91), (91, 256), (256, n)] {
                     let mo = mo_all.slice(ndarray::s![q0..q1, ..]).to_owned();
-                    dress.chunk(m, band, (q0, q1), &mo, &mut skip);
+                    dress.chunk(m, band, (q0, q1), &mo.view(), &mut skip);
                     let msub = m.slice(ndarray::s![band.0..band.1, q0..q1]);
                     ferric_core::linalg::par_gemm(1.0, &msub, &mo.view(), 1.0, &mut full);
                 }
