@@ -255,10 +255,14 @@ pub(crate) fn minao_or_report(
 /// `config.three_index_budget_bytes`: `budget_gb = 4` on a 64 GB box still sized the
 /// grid cache against ~51 GB. 0 means unset, matching
 /// `rhf::resolve_three_index_budget`.
+///
+/// The grid batches are distributed over `ranks` (`KsXcUks::new_deferred_on`:
+/// every XC call then runs on every rank); a one-rank context replicates.
 pub(crate) fn uks_xc_contribution(
     mol: &Molecule,
     prep: &PreparedBasis,
     config: &RhfConfig,
+    ranks: &ParallelContext,
 ) -> Result<Option<Box<dyn ferric_dft::xc_trait::UksXcContribution>>, FerricError> {
     let Some(name) = config.xc.as_deref() else {
         return Ok(None);
@@ -271,14 +275,13 @@ pub(crate) fn uks_xc_contribution(
         .nlc_grid
         .clone()
         .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::default_nlc);
-    let ks = ferric_dft::ks::KsXcUks::new_deferred(
-        mol,
-        prep.basis_set(),
-        name,
-        &main,
-        &nlc,
+    let budget = (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes);
+    let ks = ferric_dft::ks::KsXcUks::new_deferred_on(
+        ranks,
+        (mol, prep.basis_set(), name),
+        (&main, &nlc),
         config.xc_omega,
-        (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes),
+        budget,
     )
     .map_err(|e| e.into_ferric(&format!("KsXcUks init for {name}")))?;
     Ok(Some(Box::new(ks)))

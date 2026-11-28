@@ -817,7 +817,7 @@ fn solve_uhf_impl(
     let (pre_env, mut inj_jk, inj_xc) = crate::driver::split_injection(inj);
 
     // Build UKS XC contribution once. None for pure UHF.
-    let mut xc_contrib = crate::driver::uks_xc_contribution(mol, prep, config)?;
+    let mut xc_contrib = crate::driver::uks_xc_contribution(mol, prep, config, ctx)?;
     // Injected (periodic) UKS: validate_injected_uhf guarantees `xc_contrib`
     // is None there, so the two sources never coexist.
     let k_mix = crate::driver::resolve_k_mix(

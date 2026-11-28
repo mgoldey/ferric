@@ -802,7 +802,7 @@ fn solve_rohf_impl(
     let injected = inj_jk.is_some();
 
     // Build UKS XC contribution once. None for pure ROHF.
-    let mut xc_contrib = crate::driver::uks_xc_contribution(mol, prep, config)?;
+    let mut xc_contrib = crate::driver::uks_xc_contribution(mol, prep, config, ctx)?;
     // Injected (periodic) ROKS: validate_injected_rohf guarantees
     // `xc_contrib` is None there.
     let k_mix = crate::driver::resolve_k_mix(

@@ -2188,11 +2188,17 @@ pub(crate) fn phase_table_title_for(
 /// `KsXc` on `config.dft_grid` / `config.nlc_grid` with `config.xc_omega` and
 /// the caller's memory budget. Shared with [`ks_vxc_closed`] so a post-SCF
 /// V_xc is evaluated with exactly the functional and grids the SCF used.
+///
+/// `deferred_on`: `Some(ctx)` builds the SCF's evaluator, storage deferred to
+/// `driver::commit_xc` and the grid batches distributed over `ctx`'s ranks
+/// (every XC call then runs on every rank: see `KsXc::new_deferred_on`);
+/// `None` builds a committed, single-rank (replicated) evaluator for one-off
+/// callers that may run on any subset of ranks.
 pub(crate) fn molecular_ks_xc(
     mol: &Molecule,
     bs: &ferric_core::basis::BasisSet,
     config: &RhfConfig,
-    defer_storage: bool,
+    deferred_on: Option<&ParallelContext>,
 ) -> Result<Option<ferric_dft::ks::KsXc>, FerricError> {
     let Some(name) = config.xc.as_deref() else {
         return Ok(None);
@@ -2216,8 +2222,14 @@ pub(crate) fn molecular_ks_xc(
     // FERRIC_MEM_BUDGET_GB worked. 0 means unset, matching
     // `rhf::resolve_three_index_budget`.
     let budget = (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes);
-    let built = if defer_storage {
-        ferric_dft::ks::KsXc::new_deferred(mol, bs, name, &main, &nlc, config.xc_omega, budget)
+    let built = if let Some(ranks) = deferred_on {
+        ferric_dft::ks::KsXc::new_deferred_on(
+            ranks,
+            (mol, bs, name),
+            (&main, &nlc),
+            config.xc_omega,
+            budget,
+        )
     } else {
         ferric_dft::ks::KsXc::new_with_omega_budgeted(
             mol,
@@ -2255,7 +2267,7 @@ pub fn ks_vxc_closed(
     d: &Array2<f64>,
 ) -> Result<(f64, Array2<f64>), FerricError> {
     use ferric_dft::xc_trait::XcContribution;
-    let ks = molecular_ks_xc(mol, bs, config, false)?.ok_or_else(|| {
+    let ks = molecular_ks_xc(mol, bs, config, None)?.ok_or_else(|| {
         FerricError::General("ks_vxc_closed: config.xc is None (no functional)".to_string())
     })?;
     let mut v = Array2::<f64>::zeros(d.raw_dim());
@@ -2360,7 +2372,7 @@ fn solve_rhf_impl(
     // JK-aux auto-defaults can see hybrid/RSH-ness. It takes its memory only
     // at `driver::commit_xc` (in `RhfJk::new`), after RI-J/K setup.
     let xc_contrib: Option<Box<dyn ferric_dft::xc_trait::XcContribution>> =
-        molecular_ks_xc(mol, prep.basis_set(), config, true)?
+        molecular_ks_xc(mol, prep.basis_set(), config, Some(ctx))?
             .map(|ks| Box::new(ks) as Box<dyn ferric_dft::xc_trait::XcContribution>);
     // Injected (periodic) KS: validate_injected guarantees `xc_contrib` is
     // None there, so the two sources never coexist.
@@ -2926,8 +2938,9 @@ impl<'a> RhfJk<'a> {
         // XC fills the idle cores. XC writes into `vxc_buf` and is folded into F
         // at the same point and with the same single `+=` as the sequential
         // path, so F and E are bitwise unchanged (`adds_single_potential`, which
-        // rules out VV10). Off under MPI: J's all-reduce must stay on the main
-        // thread. The rayon-worker BLAS self-guard keeps both arms at 1 BLAS thread.
+        // rules out VV10). Off under MPI: J's all-reduce and the distributed XC
+        // grid's (`KsXc::new_deferred_on`) must stay on the main thread, in a
+        // fixed order. The rayon-worker BLAS self-guard keeps both arms at 1 BLAS thread.
         // Off when a device is usable: the device RI-J and XC paths decline on a
         // rayon worker, so the overlap would keep both on the CPU.
         let jxc_overlap = SCF_JXC_OVERLAP.toggle()
