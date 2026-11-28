@@ -336,12 +336,54 @@ PyPI.
 ```bash
 sudo apt-get install -y libopenmpi-dev openmpi-bin libclang-dev
 cargo build --release --workspace --features mpi
-mpirun -np 4 -x OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
+mpirun -np 2 --bind-to none -x OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
 ```
 
 `libclang-dev` is needed by `mpi-sys`'s bindgen step. MPICH and Intel MPI are
 not supported: their `libmpi.so.12` ABI differs from OpenMPI 4.x's
 `libmpi.so.40`.
+
+### Ranks and threads
+
+Each rank runs a rayon pool. Without `RAYON_NUM_THREADS`, a run with more
+than one rank gives each rank `max(1, floor(physical cores / ranks on the
+node))` threads: 2 ranks × 3 threads or 3 × 2 on a 6-core node. An explicit
+`RAYON_NUM_THREADS` always wins. Keep `OPENBLAS_NUM_THREADS` at 1 (what
+ferric sets when it is unset): above 1 every rank threads BLAS inside its
+rayon regions.
+
+Open MPI binds each rank to one core by default at 2 ranks
+(`--bind-to core`), so the threads of a rank would all share that core. Pass
+`--bind-to none`, or reserve the cores explicitly with
+`--map-by slot:PE=<threads>`:
+
+```bash
+mpirun -np 2 --map-by slot:PE=3 -x OPENBLAS_NUM_THREADS=1 ./target/release/ferric input.toml
+```
+
+ferric reads each rank's CPU affinity mask. When the mask holds fewer
+physical cores than the planned thread count, it caps the threads to the mask
+and rank 0 prints one warning naming the fix. With an explicit
+`RAYON_NUM_THREADS` larger than the mask it only warns. A single-rank run is
+not resized.
+
+`[memory] budget_gb` and `FERRIC_MEM_BUDGET_GB` are per rank. Without either,
+the budget auto-detected from available RAM is divided among the ranks on the
+node, and the `memory budget:` line says so.
+
+### Output and exit status
+
+- Only rank 0 prints to stdout and writes the JSON run log, MD trajectories
+  and `[scf] save_reference` files. The other ranks compute the same result
+  and stay quiet on stdout.
+- Every rank's stderr is shown, each line prefixed `[rank N] `. The
+  `FERRIC_TIMING=1` tables come from rank 0 only.
+- `FERRIC_MPI_ALL_RANKS=1` lets every rank print its stdout and timing
+  tables, prefixed by rank, for debugging. Files are still written by rank 0
+  alone.
+- A completed run exits 0. An error or a panic on any rank aborts the whole
+  job (`MPI_Abort`) with a non-zero status, so a rank that fails while the
+  others wait in a collective cannot hang the job.
 
 ### The CLI is the MPI entry point; the Python API is not
 
