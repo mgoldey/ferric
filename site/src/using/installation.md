@@ -381,9 +381,16 @@ node, and the `memory budget:` line says so.
 - `FERRIC_MPI_ALL_RANKS=1` lets every rank print its stdout and timing
   tables, prefixed by rank, for debugging. Files are still written by rank 0
   alone.
-- A completed run exits 0. An error or a panic on any rank aborts the whole
-  job (`MPI_Abort`) with a non-zero status, so a rank that fails while the
-  others wait in a collective cannot hang the job.
+- A completed run exits 0. An error, or a panic that ends a rank's run,
+  aborts the whole job (`MPI_Abort`) with a non-zero status (101 for a
+  panic), so a rank that fails while the others wait in a collective cannot
+  hang the job. A panic that ferric catches and recovers from does not.
+
+The `ferric` command installed by the `ferric-mpi` wheel follows the same
+rules, with one difference: its rayon pool starts when the Python module is
+imported, before ferric knows the rank count, so it is not divided among the
+ranks. Set `RAYON_NUM_THREADS` yourself, for example
+`mpirun -np 2 --bind-to none -x RAYON_NUM_THREADS=3 -x OPENBLAS_NUM_THREADS=1 ferric input.toml`.
 
 ### The CLI is the MPI entry point; the Python API is not
 
