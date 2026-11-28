@@ -16,6 +16,7 @@ pub mod error;
 mod gpu_flag;
 mod info_text;
 mod md;
+mod mpi_launch;
 mod opmp3;
 mod periodic;
 mod polarization;
@@ -793,11 +794,16 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
 /// `--version`/`-V` and `--help`/`-h`.
 ///
 /// The process entry point over [`try_run`]: it does process init
-/// (`init_threading`), then an error is written to stderr
+/// (`init_threading`, MPI), then an error is written to stderr
 /// ([`CliError::eprint`]) and terminates the process through
 /// `std::process::exit` with [`CliError::exit_code`] (status 2 for usage
 /// errors, 1 for input or run errors). `--help`/`--version` and a completed
 /// run return normally (status 0). This is the only place the CLI exits.
+///
+/// Under `mpirun -np N` (N > 1) a completed run finalizes MPI on every rank
+/// and an error aborts the whole job with the same status (`MPI_Abort`);
+/// only rank 0 prints to stdout and writes the run log and other files. See
+/// the `mpi_launch` module.
 ///
 /// This is the actual CLI, taking argv explicitly instead of reading
 /// `std::env::args()` itself. Split out so a caller whose real OS-process
@@ -830,6 +836,10 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
 /// to being stable, not an implementation detail of how CPython's runtime
 /// happens to report process argv on this platform/version.
 pub fn run(args: Vec<String>) {
+    // Under a multi-rank MPI launch without RAYON_NUM_THREADS: this rank's
+    // share of the node, set in the environment for the pool below to read
+    // (`mpi_launch::plan_threads`). Before any thread exists.
+    let thread_warning = mpi_launch::plan_threads();
     // Threading model (see ferric_core::blas_threads): thread stacks large
     // enough for threaded LAPACK on any thread, OpenBLAS at 1 thread in
     // parallel regions unless the user set OPENBLAS_NUM_THREADS, and serial
@@ -837,10 +847,11 @@ pub fn run(args: Vec<String>) {
     // Must run before anything spawns a thread, so it is process init, done
     // here and not in `try_run`.
     ferric_integrals::blas_threads::init_threading();
-    if let Err(e) = try_run(args) {
-        e.eprint();
-        std::process::exit(e.exit_code());
-    }
+    // MPI up, and with N > 1 ranks: stdout on rank 0 only, rank-tagged
+    // stderr, abort on a panic (`mpi_launch`). Then MPI_Finalize on success,
+    // MPI_Abort on an error.
+    let launch = mpi_launch::Launch::begin(thread_warning);
+    launch.finish(try_run(args));
 }
 
 /// The command line of a run: the input path and the flags.
@@ -966,7 +977,12 @@ fn load_and_install(cli: &CliArgs) -> Result<Config, CliError> {
     // Installed HERE -- after the config parses, before anything expensive --
     // so the `run_start` record can carry the resolved config and so every
     // downstream SCF iteration is covered.
+    //
+    // Under MPI only rank 0 writes it (`writes_artifacts`): every rank runs
+    // the same calculation, and N writers on one path interleave and
+    // truncate each other's records.
     let json_path = match &cli.json {
+        _ if !ferric_core::parallel::writes_artifacts() => None,
         Some(explicit) => explicit.as_ref().map(std::path::PathBuf::from),
         None => cfg
             .output

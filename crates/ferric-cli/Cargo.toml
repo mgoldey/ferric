@@ -69,6 +69,11 @@ serde = { workspace = true }
 ndarray = { workspace = true }
 rayon = { workspace = true }
 
+# libc: the per-rank stdout/stderr redirection of an MPI run
+# (src/mpi_launch.rs). Already in Cargo.lock through ferric-core.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 # CUDA backend. Forwarded to every crate with a device path (ferric-scf: the
 # device-resident DF-K occupied path). (ferric-tensors is not a dependency
