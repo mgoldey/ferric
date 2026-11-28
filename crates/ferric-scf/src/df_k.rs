@@ -475,7 +475,9 @@ impl DfK<'static> {
     /// `FERRIC_DFK_METRIC=auto` and no geometry task capturing the metric),
     /// the tensor fits `budget_bytes` and the pool, and the Cholesky route
     /// certifies the metric. `thresh` is the Schwarz threshold of the pair
-    /// screen (`[scf] integral_thresh`).
+    /// screen (`[scf] integral_thresh`); `gc_rotation` the configured
+    /// contraction rotation (`[scf] gc_rotation`), resolved against
+    /// `FERRIC_GC_ROTATE` as every other builder resolves it.
     ///
     /// The size and pool checks come before the `O(naux³)` factorisation; a
     /// decline after the metric or the factor were computed hands them on,
@@ -487,6 +489,7 @@ impl DfK<'static> {
         budget_bytes: usize,
         thresh: f64,
         precision: RiKPrecision,
+        gc_rotation: Option<crate::direct_jk::GcRotate>,
     ) -> Result<PairRoute<std::sync::Arc<crate::df_pair::PairMajor>>, FerricError> {
         use crate::df_pair::PairMajor;
         if !crate::df_pair::pair_layout_requested()? {
@@ -506,9 +509,10 @@ impl DfK<'static> {
         let declined = |v, cholesky| Ok(PairRoute::Declined(Some(MetricWork { v, cholesky })));
         let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
         // The tensor is held on the column-rotated shells the direct builder
-        // uses (`FERRIC_GC_ROTATE`, default both stages): a generally
-        // contracted basis fills faster and screens more pairs there.
-        let level = match crate::direct_jk::GcRotate::env_setting() {
+        // uses (`[scf] gc_rotation`, else `FERRIC_GC_ROTATE`, default both
+        // stages): a generally contracted basis fills faster and screens
+        // more pairs there.
+        let level = match crate::direct_jk::GcRotate::resolve(gc_rotation) {
             Ok(rotate) => rotate.level(),
             // A malformed value is reported only for a metric the Cholesky
             // route certifies, as when the factor was computed first.
@@ -528,7 +532,7 @@ impl DfK<'static> {
             return declined(v, Some(None));
         };
         let tensor = plan.build(&linv)?;
-        crate::df_pair::note_pair_major_taken();
+        crate::df_pair::note_pair_major_taken(&tensor);
         Ok(PairRoute::Taken(std::sync::Arc::new(tensor)))
     }
 

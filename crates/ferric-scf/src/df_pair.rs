@@ -970,11 +970,24 @@ thread_local! {
     /// Thread-local, like [`override_pair_layout_for_test`], so a test reads
     /// only its own solves and never a sibling test's.
     static PAIR_MAJOR_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Of those, the set-ups whose tensor is held on rotated shells.
+    static PAIR_MAJOR_ROTATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Record that an RI-JK set-up on this thread took the pair-major route.
-pub(crate) fn note_pair_major_taken() {
+/// Record that an RI-JK set-up on this thread took the pair-major route
+/// with `tensor`.
+pub(crate) fn note_pair_major_taken(tensor: &PairMajor) {
     PAIR_MAJOR_TAKEN.with(|c| c.set(c.get() + 1));
+    if tensor.is_rotated() {
+        PAIR_MAJOR_ROTATED.with(|c| c.set(c.get() + 1));
+    }
+}
+
+/// How many of the [`pair_major_count_for_test`] set-ups held the tensor on
+/// rotated shells. Test hook.
+#[doc(hidden)]
+pub fn pair_major_rotated_count_for_test() -> usize {
+    PAIR_MAJOR_ROTATED.with(std::cell::Cell::get)
 }
 
 /// How many RI-JK set-ups on this thread took the pair-major route. Test hook.
@@ -1357,6 +1370,7 @@ mod tests {
                 budget,
                 1e-12,
                 crate::df_k::RiKPrecision::F64,
+                None,
             )
             .unwrap()
         };
@@ -1387,6 +1401,59 @@ mod tests {
         assert!(
             e_pair.to_bits() == e_aux.to_bits(),
             "declined pair route {e_pair} vs aux-major {e_aux}"
+        );
+    }
+
+    /// The pair-major tensor follows the configured `gc_rotation`
+    /// (`[scf] gc_rotation`): `off` holds it on the parent shells, and an
+    /// explicit `auto` is the unset key's run bit for bit (rotated).
+    /// cc-pVDZ, where the O s and p groups rotate. Catches a pair route that
+    /// reads only `FERRIC_GC_ROTATE` and ignores the config.
+    #[test]
+    fn the_pair_major_tensor_follows_the_configured_gc_rotation() {
+        use crate::direct_jk::GcRotate;
+        use crate::rhf::{solve_rhf, RhfConfig};
+        let mol = Molecule::parse_xyz(TWO_WATERS, 0, 1).unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let bounds = crate::screening::SchwarzBounds::compute(op, &obs).unwrap();
+        let base = RhfConfig::default()
+            .with_energy_conv(1e-3)
+            .with_density_conv(1e-9)
+            .with_max_iter(100)
+            .with_df_j_aux(AUX)
+            .with_df_k_aux(AUX)
+            .with_ri_j_precision(crate::df_j::RiJPrecision::F64);
+        let run = |mode: Option<GcRotate>| {
+            let cfg = match mode {
+                Some(m) => base.clone().with_gc_rotation(m),
+                None => base.clone(),
+            };
+            let _g = override_pair_layout_for_test(true);
+            let taken0 = pair_major_count_for_test();
+            let rotated0 = pair_major_rotated_count_for_test();
+            let r = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();
+            let taken = pair_major_count_for_test() - taken0;
+            assert!(taken >= 1, "{mode:?}: the pair-major route was not taken");
+            (
+                r.energy,
+                pair_major_rotated_count_for_test() - rotated0,
+                taken,
+            )
+        };
+        let (e_unset, rot_unset, taken_unset) = run(None);
+        assert_eq!(rot_unset, taken_unset, "unset: every pair tensor rotated");
+        let (e_auto, rot_auto, _) = run(Some(GcRotate::Auto));
+        assert_eq!(rot_auto, rot_unset, "auto: rotated as unset");
+        assert!(
+            e_auto.to_bits() == e_unset.to_bits(),
+            "auto {e_auto} vs unset {e_unset}"
+        );
+        let (_, rot_off, _) = run(Some(GcRotate::Off));
+        assert_eq!(
+            rot_off, 0,
+            "gc_rotation = off still rotated the pair tensor"
         );
     }
 
