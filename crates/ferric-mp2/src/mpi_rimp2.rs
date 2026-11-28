@@ -1,83 +1,87 @@
-//! MPI-distributed RI-MP2 (requires `mpi` feature).
+//! MPI-distributed closed-shell RI-MP2 energy.
 //!
-//! ## MPI aux-band striping (T9)
+//! [`run_mpi_ri_mp2`](crate::mpi_rimp2::run_mpi_ri_mp2) distributes every expensive stage of
+//! [`crate::rimp2::ri_mp2_spin_components`] across the ranks of a
+//! [`ParallelContext`](ferric_core::parallel::ParallelContext), each computed by exactly one rank, and calls the same
+//! kernels the serial path does on the rank's share:
 //!
-//! Follows exactly the same aux-band-striping convention T8
-//! (`ferric_scf::df_j`/`df_k`) established for the SCF Fock build, applied to
-//! the RI-MP2 `B^P_{ia}` tensor and correlation-energy contraction:
+//! | stage | serial kernel | partition |
+//! |---|---|---|
+//! | raw `(P|μν)` fill | `ThreeIndexSource::build_band` | contiguous AUX SHELLS, balanced on function count ([`aux_shell_bands`](crate::mpi_rimp2::aux_shell_bands)) |
+//! | MO transform `c_occᵀ (P|μν) c_vir` | `rimp2::mo_transform_rows` | the same aux rows |
+//! | transpose to occupied ownership | one ragged all-to-all | rank `r` receives `(P|ia)` for all `P` and its occupied columns |
+//! | dressing `B = L⁻¹ (P|ia)` | `rimp2::DressRows::chunk` | owned occupied columns ([`occupied_owners`](crate::mpi_rimp2::occupied_owners)), widened to the 128-column blocks of `par_gemm_into` |
+//! | tail exchange | one ragged all-to-all | rank `r` receives the dressed columns `j ≥ i0_r` it does not own |
+//! | pair energies `B_iᵀ B_{j≥i}` | `rimp2::pair_partials_from_blocks` | owned occupied `i` |
+//! | energy | `rimp2::sum_pair_partials` | per-`i` partials all-reduced (each has one nonzero owner) and summed in `i` order |
 //!
-//! * **Aux-band ownership.** `naux` is split into contiguous, disjoint,
-//!   balanced bands via [`ferric_core::parallel::ParallelContext::aux_band`]. Each rank builds and
-//!   holds ONLY its own band of the dressed `B^P_{ia}` tensor
-//!   (`crate::rimp2::eri3_mo_block_dressed_band`, the same private helper
-//!   `df_k.rs`'s `build_dressed_band` mirrors) — the resident B_ov footprint
-//!   per rank is `(band) · nocc·nvir · 8` bytes ≈ (full tensor) / N, a real
-//!   memory reduction, not just compute striping.
-//! * **Why NOT a plain sum-over-P reduction (unlike DF-K's K).** DF-K's K =
-//!   Σ_P B_P D B_Pᵀ is LINEAR in the aux band, so each rank's band-restricted
-//!   partial K can be Allreduce-summed directly. RI-MP2's correlation energy
-//!   is QUADRATIC in `(ia|jb) = Σ_P B^P_ia B^P_jb`: the energy needs
-//!   `(ia|jb)²`, and `(Σ_band x_band)² ≠ Σ_band x_band²` — the full-P
-//!   `(ia|jb)` must be assembled (summed over ALL P) before it can be
-//!   squared. This is the same coupling shape DF-J hits with its `c_P = V⁻¹
-//!   d_P` step: reduce an intermediate BEFORE the nonlinear stage.
-//! * **Two-stage reduction, mirroring DF-J's two-Allreduce pattern.** For
-//!   each occupied index `i`, `g_i[a, jb] = (ia|jb) = Σ_P B^P_ia B^P_jb` is
-//!   itself a matrix product contracted over P — a LINEAR reduction over the
-//!   aux axis. Each rank computes `g_i` restricted to its own aux band
-//!   (`b_i_band^T · b_ov_band`, a genuine partial sum over P) and
-//!   Allreduce-sums it once per `i` to assemble the full `g_i` on every rank
-//!   (mirrors DF-J's Pass-1 `d_P` reduction: sum a linear intermediate before
-//!   the quadratic/nonlinear step). Only THEN is `g_i` squared into the MP2
-//!   denominator sum — never before the aux-P sum is complete, so this is
-//!   algebraically exact, not an approximation.
-//! * **Distributing the O(i) contraction itself.** Rather than have every
-//!   rank redundantly loop over all `nocc` values of `i` (replicating FLOPs),
-//!   the occupied index `i` is ALSO round-robin distributed across ranks
-//!   (`i % size == rank`, mirroring the direct-JK shell-quartet
-//!   round-robin convention in `direct_j.rs`/`direct_k.rs`): each rank
-//!   computes only its own subset of `i`'s `(e_os_i, e_ss_i)` partials (after
-//!   assembling that `i`'s full `g_i` via the aux-band Allreduce above), and a
-//!   single final `Allreduce(sum)` over the two scalars yields the total
-//!   correlation energy. This distributes BOTH the aux-band memory AND the
-//!   O(nocc) contraction compute, while keeping the aux-P reduction exact.
-//! * **1 rank / feature off.** The aux band is `[0, naux)` (full) and the `i`
-//!   round-robin is trivially every `i` on the single rank, so every
-//!   Allreduce is a no-op and this reproduces
-//!   [`crate::rimp2::ri_mp2_spin_components`] to ~machine precision (same
-//!   `eri3_mo_block_dressed_band` code path with a full band == the serial
-//!   `eri3_mo_block_dressed`). The contraction is NOT the same loop as
-//!   [`crate::rimp2::spin_components_from_b_ov`]: that one visits only the
-//!   unique pairs `j >= i` and weights the `j > i` pairs by 2, whereas this
-//!   path visits every `(i, j)` with weight 1 (each rank needs the full-width
-//!   `g_i` for its round-robin share). Both are exact for the same pair sums;
-//!   this one walks `i = 0, 1, ..., nocc-1` sequentially into a single running
-//!   total.
+//! ## Why this partition (numbers: `scripts/prototypes/mpi_rimp2_fill_proto.py`)
 //!
-//!   NOT bit-identical: this path forms the full-width `g_i = b_i^T · b_ov`
-//!   while the serial path now forms only the `j >= i` tail
-//!   `g_i = b_i^T · b_ov[:, i*nvir..]` (the `j < i` blocks it used to compute
-//!   were never read — see `spin_components_from_b_ov`). Same contraction, but
-//!   a different GEMM width means a different internal accumulation order.
-//!   Measured deviation over five shapes (naux 40-912, nocc 3-15, nvir 1-393,
-//!   with and without frozen core) is <= 4.3e-16 relative, i.e. ~2 ulp and
-//!   ~11 orders below the RI fitting error — hence the 1e-11 tolerances in
-//!   `tests/mpi_rimp2_banding.rs` rather than exact equality.
+//! `B = naux·nocc·nvir·8` bytes (101 MB at C12H26/cc-pVDZ: nocc 49, nvir 249,
+//! naux 1036; 1 GB at nocc 100, nvir 500, naux 2500). Every candidate does the
+//! serial FLOPs once in total; they differ in bytes moved and memory held.
 //!
-//! ## Hybrid rank x thread binding
+//! - **Aux-band B, per-`i` all-reduce of `g_i` (the previous code).** Ships
+//!   `o²v²·8` bytes to EVERY rank (1.19 GB per rank at C12, 20 GB at the large
+//!   shape) and replicated the whole AO fill on every rank.
+//! - **Aux-band B, partial `g_ij` reduced to the pair owner.** Still
+//!   `O(o²v²)`: 0.3-0.5 GB per rank at C12 (2-6 ranks), 5-8 GB at the large
+//!   shape. The quadratic step needs the full-P `(ia|jb)`, so whichever rank
+//!   squares it must receive everyone's partial.
+//! - **Occupied ownership, ship `B` columns (chosen).** The transpose moves
+//!   `(1 − 1/size)·B` once and the tail exchange the columns `j ≥ i0_r` a rank
+//!   does not own: 0.12 / 0.20 / 0.42 GB IN TOTAL at 2 / 3 / 6 ranks for C12,
+//!   1.2 / 2.0 / 4.2 GB at the large shape — 6-30x less than the alternatives.
+//!   Cost: the rank owning `i = 0` holds the whole dressed `B` for its pair
+//!   GEMMs, as the serial run does (a ring pass of the tail blocks would cut
+//!   that to ~3B/size at the same traffic; not needed at this scale).
 //!
-//! `run_mpi_ri_mp2` installs a rayon pool of
-//! [`ferric_core::parallel::ParallelContext::rayon_threads`] workers around its whole body, so N local
-//! ranks each take `floor(physical_cores / N)` threads instead of a full-width
-//! pool apiece. See `ferric_core::parallel::threads_per_rank` for the policy
-//! (floor, never oversubscribe, physical not logical cores) and why a
-//! full-width pool per rank was an N-fold oversubscription. This is a
-//! SCHEDULING change only — the aux-band split, the round-robin over `i`, and
-//! both Allreduces are untouched, so it moves no number.
+//! Occupied ownership is a contiguous `i` range balanced on the per-`i` cost
+//! `(nocc − i) + naux/(2·nvir)`: the pair GEMM of `i` is `2·naux·nvir²·(nocc − i)`
+//! FLOPs and its share of the triangular dressing `naux²·nvir`.
 //!
-//! `frozen_core` is handled by [`crate::rimp2::active_occ`] exactly as the
-//! serial path does — it restricts the occupied index RANGE, which is
-//! orthogonal to (and applied before) the aux-P band split.
+//! ## Exactness
+//!
+//! At one rank (`ctx.reduces()` false) this IS [`crate::rimp2::ri_mp2_spin_components`],
+//! bit for bit. Across ranks every value is computed by the same kernel with
+//! the same shapes: an MO row does not depend on its neighbours, the dressing
+//! sees the serial k-chunks (`MO_STREAM_CHUNK` edges from 0, which are the
+//! serial edges whenever the serial AO source is a single in-core block) and
+//! the serial 128-column GEMM blocks, each `g_i` is the same
+//! `(nvir, naux)·(naux, (nocc−i)·nvir)` product, and the total is summed in
+//! the serial `i` order. The energy is therefore bit-identical to the serial
+//! one when OpenBLAS's result does not depend on the leading dimension of
+//! the tail operand (its packing copies the panels, so it should not); the
+//! tests bound the difference at 1e-11 Eh and print the bits.
+//!
+//! The reference orbitals and the metric factor are BROADCAST from rank 0
+//! ([`share_reference`](crate::mpi_rimp2::share_reference), [`ParallelContext::broadcast_from_root`](ferric_core::parallel::ParallelContext::broadcast_from_root)) so every
+//! rank transforms with identical bits: a rank whose degenerate occupied
+//! orbitals were rotated differently would otherwise mix two bases.
+//!
+//! ## Collectives
+//!
+//! Every collective runs from a serial point of this function, in the same
+//! order on every rank, never inside a rayon worker. A rank that fails a local
+//! step (an allocation refusal, a metric that is not positive definite) votes
+//! before the next collective, so every rank returns the error instead of the
+//! others blocking in an exchange.
+
+use crate::rimp2::{
+    active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_stream_chunk_for,
+    mo_transform_rows, pair_partials_from_blocks, ri_mp2_spin_components,
+    rotated_three_index_basis, sum_pair_partials, DressRows, RiMp2Config, MO_STREAM_CHUNK,
+};
+use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
+use ferric_core::timing::PhaseAccumulator;
+use ferric_core::FerricError;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::operator::Operator;
+use ferric_integrals::three_index_source::ThreeIndexSource;
+use ferric_integrals::threeindex::coulomb_metric_2c;
+use ferric_scf::ScfResult;
+use ndarray::{s, Array2};
 
 /// Refuse [`RiMp2Config`] knobs the MPI path does not implement.
 ///
@@ -86,10 +90,22 @@
 /// builds the 3-index tensor densely. A set `kappa`, `metric_op` or
 /// `eri3_screen_thresh` would therefore be dropped without a word, so each is a
 /// hard error rather than a silently different energy.
-#[cfg_attr(not(feature = "mpi"), allow(dead_code))]
 pub(crate) fn refuse_unsupported_mpi_config(
     config: &crate::rimp2::RiMp2Config,
 ) -> Result<(), ferric_core::FerricError> {
+    let unsupported = unsupported_mpi_knobs(config);
+    if unsupported.is_empty() {
+        Ok(())
+    } else {
+        Err(ferric_core::FerricError::General(format!(
+            "run_mpi_ri_mp2 does not implement: {}; run the serial RI-MP2 path or leave \
+             these at their defaults (None)",
+            unsupported.join(", ")
+        )))
+    }
+}
+
+fn unsupported_mpi_knobs(config: &RiMp2Config) -> Vec<&'static str> {
     let mut unsupported: Vec<&str> = Vec::new();
     if config.kappa.is_some() {
         unsupported.push("kappa (kappa-regularized MP2)");
@@ -100,15 +116,13 @@ pub(crate) fn refuse_unsupported_mpi_config(
     if config.eri3_screen_thresh.is_some() {
         unsupported.push("eri3_screen_thresh (3-index screening)");
     }
-    if unsupported.is_empty() {
-        Ok(())
-    } else {
-        Err(ferric_core::FerricError::General(format!(
-            "run_mpi_ri_mp2 does not implement: {}; run the serial RI-MP2 path or leave \
-             these at their defaults (None)",
-            unsupported.join(", ")
-        )))
-    }
+    unsupported
+}
+
+/// Whether [`run_mpi_ri_mp2`] implements `config` (the CLI's dispatch test:
+/// a config it refuses runs the serial path on every rank instead).
+pub fn mpi_ri_mp2_supports(config: &RiMp2Config) -> bool {
+    unsupported_mpi_knobs(config).is_empty()
 }
 
 #[cfg(test)]
@@ -138,185 +152,545 @@ mod refuse_tests {
     }
 }
 
-#[cfg(feature = "mpi")]
-mod inner {
-    use crate::rimp2::{
-        active_occ, eri3_budget_bytes, eri3_mo_block_dressed_band, metric_inverse_sqrt, RiMp2Config,
-    };
-    use ferric_core::mol::Molecule;
-    use ferric_core::parallel::ParallelContext;
-    use ferric_core::FerricError;
-    use ferric_integrals::basis_bridge::PreparedBasis;
-    use ferric_integrals::operator::Operator;
-    use ferric_integrals::three_index_source::ThreeIndexSource;
-    use ferric_integrals::threeindex::coulomb_metric_2c;
-    use ferric_scf::ScfResult;
+/// Result of [`run_mpi_ri_mp2`]. The energies are the same on every rank;
+/// the ownership fields are this rank's share.
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct MpiMp2Result {
+    /// MP2 correlation energy (e_os + e_ss).
+    pub mp2_corr: f64,
+    /// Opposite-spin correlation energy.
+    pub e_os: f64,
+    /// Same-spin correlation energy.
+    pub e_ss: f64,
+    /// Reference energy plus `mp2_corr`.
+    pub total_energy: f64,
+    /// Precision provenance of the energy kernel (as [`crate::rimp2::RiMp2Result`]).
+    pub precision: ferric_core::gpu::provenance::PrecisionRecord,
+    /// Whether the stage ran distributed (`false`: one rank, the serial path).
+    pub distributed: bool,
+    /// Aux shells `[s0, s1)` whose `(P|μν)` this rank filled and transformed.
+    pub aux_shells: (usize, usize),
+    /// The aux functions `[p0, p1)` of those shells.
+    pub aux_rows: (usize, usize),
+    /// Active occupied indices `[i0, i1)` whose pair energies this rank owns.
+    pub occ_rows: (usize, usize),
+}
 
-    /// Result of an MPI-distributed RI-MP2 run. Every rank returns the same
-    /// (post-Allreduce) totals.
-    #[derive(Debug, Clone)]
-    #[must_use]
-    pub struct MpiMp2Result {
-        pub mp2_corr: f64,
-        pub e_os: f64,
-        pub e_ss: f64,
-        pub total_energy: f64,
+/// Contiguous split of `weights` into `size` runs of near-equal summed weight:
+/// returns `size + 1` cut points `0 = c_0 <= c_1 <= ... <= c_size = len`, run
+/// `r` being `c_r..c_{r+1}` (possibly empty when there are fewer items than
+/// ranks). Cut `r` is the first index whose prefix sum reaches `r/size` of the
+/// total, so a run's excess over the ideal share is at most one item.
+///
+/// Weights summing to zero (no work anywhere) split on item count instead.
+///
+/// A pure function of `(weights, size)`: every rank computes the same cuts.
+pub fn contiguous_cost_split(weights: &[f64], size: usize) -> Vec<usize> {
+    let size = size.max(1);
+    let n = weights.len();
+    let total: f64 = weights.iter().sum();
+    if n > 0 && (total.is_nan() || total <= 0.0) {
+        return contiguous_cost_split(&vec![1.0; n], size);
     }
-
-    /// Compute RI-MP2 correlation energy, distributing the `B^P_{ia}` tensor
-    /// across MPI ranks by aux-band striping (see module docs for the
-    /// two-stage-reduction derivation). `ctx` selects the band via
-    /// [`ParallelContext::aux_band`]; with `ctx.size == 1` (or the `mpi`
-    /// feature simply unused at 1 rank) every reduction is a no-op and the
-    /// result matches [`crate::rimp2::ri_mp2_spin_components`] to ~machine
-    /// precision (~2 ulp; see the module docs for why it is not exact).
-    pub fn run_mpi_ri_mp2(
-        ctx: &ParallelContext,
-        mol: &Molecule,
-        obs: &PreparedBasis,
-        dfbs: &PreparedBasis,
-        op: Operator,
-        rhf: &ScfResult,
-        config: &RiMp2Config,
-    ) -> Result<MpiMp2Result, FerricError> {
-        super::refuse_unsupported_mpi_config(config)?;
-        // Rank-aware rayon width. Without this, `mpirun -np N` starts N
-        // processes that each build a FULL-width rayon pool on the SAME node,
-        // so N ranks x (all cores) threads contend for (all cores) — the
-        // oversubscription hazard `ferric_core::parallel::threads_per_rank`
-        // documents, which erases any hybrid win outright.
-        //
-        // Installed as a SCOPED pool around the whole body rather than by
-        // touching the global pool: every rayon region in the RI-MP2 call tree
-        // (`ThreeIndexSource::build`'s par_iter, `mo_transform`'s
-        // par-over-aux-P, `rimp2`'s per-i contraction) is nested inside this
-        // `install`, and rayon runs a nested `par_iter` on the pool of the
-        // worker that hit it — so one install at the top bounds them all,
-        // with no edit to shared code paths a serial run also uses.
-        //
-        // At 1 local rank this builds a pool of exactly `physical_cores()`
-        // threads, i.e. the same width the global pool would have used, so
-        // `-np 1` and non-MPI runs are unchanged. NOTE this must NOT resolve
-        // any BLAS thread count here: `opt_in_blas_threads()` on a caller
-        // thread outside a worker is the bug just fixed in ferric-cc. BLAS
-        // stays at the process-wide pin of 1 (`init_threading`), which is
-        // exactly right inside a rayon region.
-        ctx.with_rank_pool(|| run_mpi_ri_mp2_inner(ctx, mol, obs, dfbs, op, rhf, config))?
-    }
-
-    fn run_mpi_ri_mp2_inner(
-        ctx: &ParallelContext,
-        mol: &Molecule,
-        obs: &PreparedBasis,
-        dfbs: &PreparedBasis,
-        op: Operator,
-        rhf: &ScfResult,
-        config: &RiMp2Config,
-    ) -> Result<MpiMp2Result, FerricError> {
-        let nbas = obs.nbasis();
-        let nelec = mol.nelec() as usize;
-        let nocc_total = nelec / 2;
-        let nocc = active_occ(nocc_total, config.frozen_core)?;
-        let first_occ = config.frozen_core;
-        let nvir = nbas - nocc_total;
-        let naux = dfbs.nbasis();
-        let eps = rhf.eps_r();
-        let c = rhf.mos_r();
-
-        let c_occ = c
-            .slice(ndarray::s![.., first_occ..first_occ + nocc])
-            .to_owned();
-        let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
-
-        // (P|Q) metric and V^{-1/2}. Small (naux, naux); every rank builds and
-        // holds the FULL metric identically (mirrors DfJ's full V^{-1}) — it
-        // is not the memory hazard, B^P_ia is.
-        let v2c = coulomb_metric_2c(op, dfbs)?;
-        let v_inv_sqrt = metric_inverse_sqrt(&v2c, op)?;
-
-        // This rank's aux band. [0, naux) at size==1 — identical to the serial
-        // full-range path.
-        let (p0, p1) = ctx.aux_band(naux);
-
-        // Full raw AO source, budget-bounded / streamable (the dressing sum
-        // over Q needs every Q regardless of this rank's P band) — same
-        // requirement ThreeIndexSource::build_dressed_band imposes on DF-K.
-        let mut raw =
-            ThreeIndexSource::build(op, obs, dfbs, eri3_budget_bytes(config.memory_budget_bytes))?;
-
-        // This rank's band of the dressed B^P_ia tensor: shape (band, nocc*nvir).
-        // Real memory reduction — only [p0,p1) rows are ever resident here.
-        let b_band = eri3_mo_block_dressed_band(&mut raw, &v_inv_sqrt, &c_occ, &c_vir, p0, p1)?;
-        drop(raw);
-
-        let size = ctx.size.max(1);
-        let rank = ctx.rank;
-
-        // Two-stage reduction per occupied index i, round-robin distributed
-        // across ranks (i % size == rank) so the O(nocc) contraction is ALSO
-        // split, not just the aux band.
-        //
-        // Stage 1 (linear, aux-P): g_i_partial[a, jb] = Σ_{P in band}
-        // B^P_ia B^P_jb — a genuine partial sum over the contracted aux axis,
-        // computed from THIS rank's band of both operands. Allreduce-sum over
-        // all ranks' bands (which tile [0,naux) disjointly) assembles the
-        // FULL g_i on every rank — exactly mirroring DF-K's "band-restricted
-        // partial, then Allreduce(sum)" but applied to the (nvir, nocc*nvir)
-        // intermediate instead of the (nao,nao) K matrix.
-        //
-        // Stage 2 (quadratic, only after g_i is complete): square g_i into
-        // the (e_os_i, e_ss_i) MP2 denominator sum. This can only happen
-        // AFTER stage 1's Allreduce — squaring a partial-P g_i would be wrong
-        // (see module docs: (Σx)² ≠ Σx²).
-        let mut e_os = 0.0_f64;
-        let mut e_ss = 0.0_f64;
-        for i in 0..nocc {
-            // g_i_partial = b_i_band^T · b_band  (nvir, nocc*nvir), summed
-            // over only THIS rank's aux rows.
-            let b_i_band = b_band.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
-            let mut g_i = b_i_band.t().dot(&b_band); // partial sum over this rank's P band
-
-            // A `dot` result can come back column-major (e.g. a one-row band
-            // on this rank only); the array reduction sums in logical order.
-            ctx.all_reduce_sum_array(&mut g_i);
-
-            // Round-robin: only the owning rank spends FLOPs squaring this i's
-            // (now-complete) g_i into the energy sum. Every rank still paid
-            // for the Allreduce above (needed so the owning rank has the full
-            // g_i), but the O(nocc*nvir^2) inner double loop is NOT
-            // replicated nocc times across ranks.
-            if i % size == rank {
-                let e_ij_i = eps[first_occ + i];
-                for j in 0..nocc {
-                    let e_ij = e_ij_i + eps[first_occ + j];
-                    for a in 0..nvir {
-                        for b in 0..nvir {
-                            let g_ab = g_i[(a, j * nvir + b)]; // (ia|jb)
-                            let g_ba = g_i[(b, j * nvir + a)]; // (ib|ja)
-                            let denom = e_ij - eps[nocc_total + a] - eps[nocc_total + b];
-                            e_os += g_ab * g_ab / denom;
-                            e_ss += g_ab * (g_ab - g_ba) / denom;
-                        }
-                    }
-                }
-            }
+    let mut cuts = Vec::with_capacity(size + 1);
+    cuts.push(0);
+    let mut prefix = 0.0;
+    let mut k = 0;
+    for r in 1..size {
+        let target = total * r as f64 / size as f64;
+        while k < n && prefix + 0.5 * weights[k] < target {
+            prefix += weights[k];
+            k += 1;
         }
+        cuts.push(k);
+    }
+    cuts.push(n);
+    cuts
+}
 
-        // Final scalar reduction: sum each rank's round-robin energy share.
-        let mut totals = [e_os, e_ss];
-        ctx.all_reduce_sum(&mut totals);
-        e_os = totals[0];
-        e_ss = totals[1];
+/// Aux-shell ownership of the fill: `size` contiguous shell runs balanced on
+/// function count, as `(shells [s0, s1), functions [p0, p1))` per rank. Shell
+/// aligned, so no aux shell is evaluated by two ranks.
+pub fn aux_shell_bands(dfbs: &PreparedBasis, size: usize) -> Vec<((usize, usize), (usize, usize))> {
+    let dims = dfbs.shell_dims();
+    let offs = dfbs.shell_offsets();
+    let weights: Vec<f64> = dims.iter().map(|&d| d as f64).collect();
+    let cuts = contiguous_cost_split(&weights, size);
+    let start = |s: usize| {
+        if s < offs.len() {
+            offs[s]
+        } else {
+            dfbs.nbasis()
+        }
+    };
+    cuts.windows(2)
+        .map(|w| ((w[0], w[1]), (start(w[0]), start(w[1]))))
+        .collect()
+}
 
-        let mp2_corr = e_os + e_ss;
-        Ok(MpiMp2Result {
-            mp2_corr,
-            e_os,
-            e_ss,
-            total_energy: rhf.energy + mp2_corr,
-        })
+/// Occupied ownership of the dressing and the pair stage: `size` contiguous
+/// ranges of active occupied indices balanced on `(nocc − i) + naux/(2·nvir)`
+/// (see the module doc).
+pub fn occupied_owners(nocc: usize, nvir: usize, naux: usize, size: usize) -> Vec<(usize, usize)> {
+    let dress = naux as f64 / (2.0 * nvir.max(1) as f64);
+    let weights: Vec<f64> = (0..nocc).map(|i| (nocc - i) as f64 + dress).collect();
+    contiguous_cost_split(&weights, size)
+        .windows(2)
+        .map(|w| (w[0], w[1]))
+        .collect()
+}
+
+/// The `B` columns a rank dresses for the occupied range `own`: its own
+/// columns `[lo·nvir, hi·nvir)` widened outward to multiples of `block`
+/// (capped at `width`), so the dressing GEMM's column blocks are the serial
+/// ones. Empty for an empty range.
+fn dressing_columns(
+    own: (usize, usize),
+    nvir: usize,
+    width: usize,
+    block: usize,
+) -> (usize, usize) {
+    if own.0 == own.1 {
+        return (0, 0);
+    }
+    let c0 = own.0 * nvir / block * block;
+    let c1 = (own.1 * nvir).div_ceil(block) * block;
+    (c0, c1.min(width))
+}
+
+/// Return `res` on every rank only if every rank succeeded: a rank that
+/// failed votes, and the others return an error naming it, so no rank enters
+/// the next collective alone.
+fn agree<T>(
+    ctx: &ParallelContext,
+    step: &str,
+    res: Result<T, FerricError>,
+) -> Result<T, FerricError> {
+    let mut failed = [if res.is_err() { 1.0 } else { 0.0 }];
+    ctx.all_reduce_sum(&mut failed);
+    match res {
+        Err(e) => Err(e),
+        Ok(_) if failed[0] != 0.0 => Err(FerricError::General(format!(
+            "distributed RI-MP2: {step} failed on another rank"
+        ))),
+        Ok(v) => Ok(v),
     }
 }
 
-#[cfg(feature = "mpi")]
-pub use inner::*;
+/// Run `f` on a rayon pool sized for this rank. When the current pool is
+/// already no wider than [`ParallelContext::rayon_threads`] (a process-level
+/// per-rank pool, or a caller's deliberately narrower one) `f` runs on it
+/// directly; only a wider pool is replaced by
+/// [`ParallelContext::with_rank_pool`], so a rank never oversubscribes and a
+/// sized pool is never sized twice.
+pub(crate) fn on_rank_pool<F, R>(ctx: &ParallelContext, f: F) -> Result<R, FerricError>
+where
+    F: FnOnce() -> R + Send,
+    R: Send,
+{
+    if rayon::current_num_threads() <= ctx.rayon_threads() {
+        Ok(f())
+    } else {
+        ctx.with_rank_pool(f)
+    }
+}
+
+/// A copy of `rhf` whose orbitals, orbital energies, densities, Fock matrices
+/// and energy are rank 0's on every rank, bit for bit
+/// ([`ParallelContext::broadcast_from_root`]); a plain clone without a
+/// multi-rank world.
+///
+/// The one reference hand-off of the distributed correlated stages (this
+/// module's RI-MP2 and the integral-direct local MP2): ranks that each
+/// solved, or each received, the SCF can still differ in the last bits of a
+/// diagonalisation, and a degenerate occupied pair rotated differently on two
+/// ranks would make their transformed blocks inconsistent.
+pub fn share_reference(ctx: &ParallelContext, rhf: &ScfResult) -> ScfResult {
+    let mut out = rhf.clone();
+    if !ctx.reduces() {
+        return out;
+    }
+    let bcast_mat = |m: &mut Array2<f64>| {
+        let mut flat: Vec<f64> = m.iter().copied().collect();
+        ctx.broadcast_from_root(&mut flat);
+        for (v, x) in m.iter_mut().zip(flat) {
+            *v = x;
+        }
+    };
+    let mut scalars = [out.energy, if out.converged { 1.0 } else { 0.0 }];
+    ctx.broadcast_from_root(&mut scalars);
+    out.energy = scalars[0];
+    out.converged = scalars[1] != 0.0;
+    bcast_mat(&mut out.mos_alpha);
+    ctx.broadcast_from_root(&mut out.eps_alpha);
+    bcast_mat(&mut out.density_total);
+    bcast_mat(&mut out.density_alpha);
+    bcast_mat(&mut out.fock_alpha);
+    if let Some(m) = out.mos_beta.as_mut() {
+        bcast_mat(m);
+    }
+    if let Some(e) = out.eps_beta.as_mut() {
+        ctx.broadcast_from_root(e);
+    }
+    if let Some(m) = out.density_beta.as_mut() {
+        bcast_mat(m);
+    }
+    if let Some(m) = out.fock_beta.as_mut() {
+        bcast_mat(m);
+    }
+    out
+}
+
+/// Closed-shell RI-MP2 correlation energy with the 3-index fill, MO
+/// transform, dressing and pair energies distributed over the ranks of `ctx`
+/// (see the module doc for the partition and its exactness). Collective:
+/// every rank of the world calls it with the same arguments. One rank (or no
+/// MPI world) runs [`ri_mp2_spin_components`] unchanged.
+pub fn run_mpi_ri_mp2(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    config: &RiMp2Config,
+) -> Result<MpiMp2Result, FerricError> {
+    refuse_unsupported_mpi_config(config)?;
+    let probe = ferric_core::gpu::provenance::PrecisionProbe::start();
+    if !ctx.reduces() {
+        let (sc, _) = ri_mp2_spin_components(mol, obs, dfbs, op, rhf, config)?;
+        let nocc = crate::rimp2::active_occ(mol.nelec() as usize / 2, config.frozen_core)?;
+        return Ok(MpiMp2Result {
+            mp2_corr: sc.e_total,
+            e_os: sc.e_os,
+            e_ss: sc.e_ss,
+            total_energy: rhf.energy + sc.e_total,
+            precision: probe.finish(ferric_core::gpu::provenance::RIMP2_KERNELS),
+            distributed: false,
+            aux_shells: (0, dfbs.nshells()),
+            aux_rows: (0, dfbs.nbasis()),
+            occ_rows: (0, nocc),
+        });
+    }
+    let rhf = share_reference(ctx, rhf);
+    let mut res = on_rank_pool(ctx, || distributed(ctx, mol, obs, dfbs, op, &rhf, config))??;
+    res.precision = probe.finish(ferric_core::gpu::provenance::RIMP2_KERNELS);
+    Ok(res)
+}
+
+// See `distributed_runs`.
+static DISTRIBUTED_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many distributed RI-MP2 stages this process completed: a caller
+/// several layers up (the CLI) can tell that the stage ran distributed
+/// rather than through the serial path on every rank.
+#[doc(hidden)]
+pub fn distributed_runs() -> usize {
+    DISTRIBUTED_RUNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Copy the `[c0, c1)` columns of `m` into a row-major flat buffer.
+fn columns_flat(m: &Array2<f64>, (c0, c1): (usize, usize), out: &mut Vec<f64>) {
+    for row in m.rows() {
+        out.extend(row.slice(s![c0..c1]).iter());
+    }
+}
+
+fn distributed(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    config: &RiMp2Config,
+) -> Result<MpiMp2Result, FerricError> {
+    let (rank, size) = (ctx.rank, ctx.size);
+    let eps = rhf.eps_r();
+    let (dims, c_occ, c_vir) = active_mo_blocks(mol, obs, rhf, config.frozen_core)?;
+    let (nocc, nvir, _, _) = dims;
+    let naux = dfbs.nbasis();
+    let width = nocc * nvir;
+    let mut acc = PhaseAccumulator::new().report_on_drop("RI-MP2 energy (MPI)");
+
+    // Metric factor: every rank factors, all agree it worked, rank 0's bits win.
+    let tok = acc.begin("metric V^-1/2");
+    let linv = coulomb_metric_2c(op, dfbs).and_then(|v| metric_inverse_sqrt(&v, op));
+    let mut linv = agree(ctx, "the metric factor", linv)?;
+    if let Some(flat) = linv.as_slice_mut() {
+        ctx.broadcast_from_root(flat);
+    } else {
+        let mut std = linv.as_standard_layout().into_owned();
+        ctx.broadcast_from_root(std.as_slice_mut().expect("standard layout"));
+        linv = std;
+    }
+    acc.stop(tok);
+
+    // The serial path's budget fixes the dressing k-chunk; the AO band is
+    // budgeted per node-local rank (every rank of the node holds one).
+    let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
+    let band_budget = budget_bytes / ferric_core::parallel::local_ranks_per_node().max(1);
+    let bands = aux_shell_bands(dfbs, size);
+    let (aux_shells, aux_rows) = bands[rank];
+    let owners = occupied_owners(nocc, nvir, naux, size);
+    let own = owners[rank];
+    let col_block = ferric_core::linalg::PAR_GEMM_COL_BLOCK;
+    let dcols: Vec<(usize, usize)> = owners
+        .iter()
+        .map(|&o| dressing_columns(o, nvir, width, col_block))
+        .collect();
+
+    // Fill and MO-transform this rank's aux shells, on the rotated basis the
+    // serial path uses for a generally contracted set.
+    let fill = (|| -> Result<Array2<f64>, FerricError> {
+        let rotated = rotated_three_index_basis(obs, config.gc_rotation, &[&c_occ, &c_vir])?;
+        let rotated_prep;
+        let (obs_r, c_occ_r, c_vir_r) = match rotated {
+            Some((prep, mut cs)) => {
+                let cv = cs.pop().expect("two coefficient blocks");
+                let co = cs.pop().expect("two coefficient blocks");
+                rotated_prep = prep;
+                (&rotated_prep, co, cv)
+            }
+            None => (obs, c_occ.clone(), c_vir.clone()),
+        };
+        let rows = aux_rows.1 - aux_rows.0;
+        let mut mo_band = Array2::<f64>::zeros((rows, width));
+        if rows == 0 {
+            return Ok(mo_band);
+        }
+        let tok = acc.begin("3c AO (P|mn)");
+        let mut src =
+            ThreeIndexSource::build_band(op, obs_r, dfbs, band_budget, aux_rows.0, aux_rows.1)?;
+        acc.stop(tok);
+        let tok = acc.begin("MO transform (own aux rows)");
+        src.for_each_block(|blk| {
+            let qb = blk.data.shape()[0];
+            let mut q0 = 0;
+            while q0 < qb {
+                let q1 = (q0 + MO_STREAM_CHUNK).min(qb);
+                let mo = mo_transform_rows(blk.data.slice(s![q0..q1, .., ..]), &c_occ_r, &c_vir_r);
+                let r0 = blk.p0 - aux_rows.0 + q0;
+                mo_band.slice_mut(s![r0..r0 + (q1 - q0), ..]).assign(&mo);
+                q0 = q1;
+            }
+            Ok(())
+        })?;
+        acc.stop(tok);
+        Ok(mo_band)
+    })();
+    let mo_band = agree(ctx, "the 3-index fill", fill)?;
+
+    // Transpose: rank s gets my rows of its dressing columns.
+    let tok = acc.begin("transpose (P|ia)");
+    let mut send =
+        Vec::with_capacity(mo_band.nrows() * dcols.iter().map(|c| c.1 - c.0).sum::<usize>());
+    let counts: Vec<usize> = dcols
+        .iter()
+        .map(|&c| {
+            columns_flat(&mo_band, c, &mut send);
+            mo_band.nrows() * (c.1 - c.0)
+        })
+        .collect();
+    drop(mo_band);
+    let (recv, offsets) = ctx.all_to_all_v(&send, &counts)?;
+    drop(send);
+    let wloc = dcols[rank].1 - dcols[rank].0;
+    let mut raw: Array2<f64> = ferric_core::memory::zeros_huge_paged((naux, wloc));
+    for (r, &(_, (p0, p1))) in bands.iter().enumerate() {
+        let piece = &recv[offsets[r]..offsets[r + 1]];
+        if piece.len() != (p1 - p0) * wloc {
+            return Err(FerricError::General(format!(
+                "distributed RI-MP2: rank {r} sent {} values, expected {}",
+                piece.len(),
+                (p1 - p0) * wloc
+            )));
+        }
+        if wloc > 0 {
+            let blk = ndarray::ArrayView2::from_shape((p1 - p0, wloc), piece).expect("shape");
+            raw.slice_mut(s![p0..p1, ..]).assign(&blk);
+        }
+    }
+    drop(recv);
+    acc.stop(tok);
+
+    // Dress the owned columns with the serial k-chunks.
+    let tok = acc.begin("dress B[P,ia]");
+    let chunk = mo_stream_chunk_for(width, budget_bytes);
+    let dress = DressRows::of(&linv);
+    let mut b_loc: Array2<f64> = ferric_core::memory::zeros_huge_paged((naux, wloc));
+    if wloc > 0 {
+        let mut q0 = 0;
+        while q0 < naux {
+            let q1 = (q0 + chunk).min(naux);
+            dress.chunk(
+                &linv,
+                (0, naux),
+                (q0, q1),
+                &raw.slice(s![q0..q1, ..]),
+                &mut b_loc,
+            );
+            q0 = q1;
+        }
+    }
+    drop(raw);
+    acc.stop(tok);
+
+    // Tail exchange: rank r needs the owned columns of every s > r.
+    let tok = acc.begin("tail exchange");
+    let my_cols = (own.0 * nvir - dcols[rank].0, own.1 * nvir - dcols[rank].0);
+    let mut send = Vec::new();
+    let counts: Vec<usize> = owners
+        .iter()
+        .enumerate()
+        .map(|(r, &o)| {
+            if r < rank && o.0 < o.1 && own.0 < own.1 {
+                columns_flat(&b_loc, my_cols, &mut send);
+                naux * (my_cols.1 - my_cols.0)
+            } else {
+                0
+            }
+        })
+        .collect();
+    let (recv, offsets) = ctx.all_to_all_v(&send, &counts)?;
+    drop(send);
+    let tail_w = (nocc - own.0) * nvir;
+    let mut tail: Array2<f64> =
+        ferric_core::memory::zeros_huge_paged((naux, if own.0 < own.1 { tail_w } else { 0 }));
+    if own.0 < own.1 {
+        let n_own = my_cols.1 - my_cols.0;
+        tail.slice_mut(s![.., 0..n_own])
+            .assign(&b_loc.slice(s![.., my_cols.0..my_cols.1]));
+        for (s_rank, &o) in owners.iter().enumerate().skip(rank + 1) {
+            let cols = (o.1 - o.0) * nvir;
+            let piece = &recv[offsets[s_rank]..offsets[s_rank + 1]];
+            if piece.len() != naux * cols {
+                return Err(FerricError::General(format!(
+                    "distributed RI-MP2: rank {s_rank} sent {} tail values, expected {}",
+                    piece.len(),
+                    naux * cols
+                )));
+            }
+            if cols > 0 {
+                let c0 = (o.0 - own.0) * nvir;
+                let blk = ndarray::ArrayView2::from_shape((naux, cols), piece).expect("shape");
+                tail.slice_mut(s![.., c0..c0 + cols]).assign(&blk);
+            }
+        }
+    }
+    drop(recv);
+    drop(b_loc);
+    acc.stop(tok);
+
+    // Pair energies of the owned occupied indices from the local tail.
+    let tok = acc.begin("pair energies");
+    let partials = pair_partials_from_blocks(
+        |i| {
+            let off = (i - own.0) * nvir;
+            let b_i = tail.slice(s![.., off..off + nvir]);
+            let b_tail = tail.slice(s![.., off..]);
+            b_i.t().dot(&b_tail)
+        },
+        eps,
+        dims,
+        None,
+        own.0..own.1,
+    );
+    acc.stop(tok);
+    drop(tail);
+
+    // Each per-i partial has one owner and zeros elsewhere: the all-reduce
+    // returns it unchanged, and the i-ordered sum is the serial one.
+    let mut flat = vec![0.0_f64; 2 * nocc];
+    for (k, &(eo, es)) in partials.iter().enumerate() {
+        flat[2 * (own.0 + k)] = eo;
+        flat[2 * (own.0 + k) + 1] = es;
+    }
+    ctx.all_reduce_sum(&mut flat);
+    let all: Vec<(f64, f64)> = flat
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (p[0], p[1]))
+        .collect();
+    let sc = sum_pair_partials(&all);
+    DISTRIBUTED_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(MpiMp2Result {
+        mp2_corr: sc.e_total,
+        e_os: sc.e_os,
+        e_ss: sc.e_ss,
+        total_energy: rhf.energy + sc.e_total,
+        precision: ferric_core::gpu::provenance::PrecisionRecord::default(),
+        distributed: true,
+        aux_shells,
+        aux_rows,
+        occ_rows: own,
+    })
+}
+
+#[cfg(test)]
+mod partition_tests {
+    use super::{contiguous_cost_split, dressing_columns, occupied_owners};
+
+    #[test]
+    fn cost_split_is_a_contiguous_cover_for_any_size() {
+        let w: Vec<f64> = (0..37).map(|i| 1.0 + (i % 5) as f64).collect();
+        for size in 1..=40 {
+            let c = contiguous_cost_split(&w, size);
+            assert_eq!(c.len(), size + 1);
+            assert_eq!((c[0], c[size]), (0, w.len()));
+            assert!(c.windows(2).all(|p| p[0] <= p[1]), "cuts must not decrease");
+        }
+    }
+
+    #[test]
+    fn cost_split_of_no_work_splits_on_count() {
+        assert_eq!(contiguous_cost_split(&[0.0; 6], 3), vec![0, 2, 4, 6]);
+        assert_eq!(contiguous_cost_split(&[], 3), vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn cost_split_balances_within_one_item() {
+        let w: Vec<f64> = (0..49).map(|i| (49 - i) as f64 + 2.08).collect();
+        let total: f64 = w.iter().sum();
+        let wmax = w.iter().cloned().fold(0.0, f64::max);
+        for size in [2, 3, 6] {
+            let c = contiguous_cost_split(&w, size);
+            for r in 0..size {
+                let run: f64 = w[c[r]..c[r + 1]].iter().sum();
+                assert!(
+                    (run - total / size as f64).abs() <= wmax,
+                    "size {size} run {r}: {run} vs ideal {}",
+                    total / size as f64
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn occupied_owners_cover_every_index_once() {
+        for size in [1, 2, 3, 6, 60] {
+            let own = occupied_owners(49, 249, 1036, size);
+            let mut seen = [0; 49];
+            for &(lo, hi) in &own {
+                for s in &mut seen[lo..hi] {
+                    *s += 1;
+                }
+            }
+            assert!(seen.iter().all(|&s| s == 1), "size {size}");
+        }
+    }
+
+    #[test]
+    fn dressing_columns_are_block_aligned_and_cover_the_owned_columns() {
+        let (nvir, width, blk) = (249, 49 * 249, 128);
+        for own in [(0, 7), (7, 16), (16, 49), (3, 4)] {
+            let (c0, c1) = dressing_columns(own, nvir, width, blk);
+            assert_eq!(c0 % blk, 0);
+            assert!(c1 % blk == 0 || c1 == width);
+            assert!(c0 <= own.0 * nvir && own.1 * nvir <= c1);
+        }
+        assert_eq!(dressing_columns((5, 5), nvir, width, blk), (0, 0));
+    }
+}

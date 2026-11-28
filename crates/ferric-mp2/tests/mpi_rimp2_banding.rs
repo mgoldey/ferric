@@ -36,7 +36,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mpi_rimp2::run_mpi_ri_mp2;
+use ferric_mp2::mpi_rimp2::{run_mpi_ri_mp2, share_reference};
 use ferric_mp2::rimp2::{ri_mp2_spin_components, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -408,4 +408,205 @@ fn mpi_rimp2_band_memory_probe() {
             );
         }
     }
+}
+
+/// Every rank's 0/1 membership vector over `n` items, summed over the world:
+/// each item must be covered exactly once (a partition), at any rank count.
+fn assert_partition(ctx: &ParallelContext, label: &str, n: usize, (lo, hi): (usize, usize)) {
+    let mut cover = vec![0.0_f64; n];
+    for c in &mut cover[lo..hi] {
+        *c = 1.0;
+    }
+    ctx.all_reduce_sum(&mut cover);
+    let bad: Vec<usize> = (0..n).filter(|&k| cover[k] != 1.0).collect();
+    assert!(
+        bad.is_empty(),
+        "[{label}] items not covered exactly once over {} ranks: {bad:?}",
+        ctx.size
+    );
+}
+
+/// The distributed stage against the serial `ri_mp2_spin_components` on the
+/// SAME (shared) reference, at any rank count: energies, the ownership
+/// partitions, and the integral count.
+///
+/// - E_corr within 1e-11 Eh of serial. The distributed path runs every
+///   serial kernel on identical inputs and shapes and sums the per-i partials
+///   in the serial order (module doc of `mpi_rimp2`), so the expected
+///   difference is ZERO; the bound leaves room only for an OpenBLAS result
+///   that depended on the operand leading dimension, which would be a few ulp
+///   of the ~0.2 Eh total (~1e-16 relative, five orders inside the bound).
+///   The bits of both are printed.
+/// - aux shells, aux functions and active occupied indices: each owned by
+///   exactly one rank.
+/// - shell triples handed to the engine, summed over ranks == the serial
+///   fill's count on one rank: no triple is evaluated twice.
+fn distributed_matches_serial(
+    label: &str,
+    mol: &Molecule,
+    basis: &str,
+    aux: &str,
+    frozen_core: usize,
+) {
+    let ctx = ParallelContext::default();
+    let obs = PreparedBasis::new(mol, &basis::bundled(basis).unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(mol, &basis::bundled(aux).unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let rhf = solve_rhf(&ctx, mol, &obs, op, &bounds, &df_rhf_config()).unwrap();
+    let rhf = share_reference(&ctx, &rhf);
+    // Bit-identical reference on every rank: min == max of each checksum.
+    for (what, sum) in [
+        (
+            "C",
+            rhf.mos_r()
+                .iter()
+                .enumerate()
+                .map(|(k, x)| x * (1.0 + k as f64 * 1e-3))
+                .sum::<f64>(),
+        ),
+        (
+            "eps",
+            rhf.eps_r()
+                .iter()
+                .enumerate()
+                .map(|(k, x)| x * (1.0 + k as f64))
+                .sum::<f64>(),
+        ),
+        ("E_ref", rhf.energy),
+    ] {
+        let (hi, lo) = ctx.all_reduce_extremes(sum);
+        assert_eq!(
+            hi.to_bits(),
+            lo.to_bits(),
+            "[{label}] shared reference {what} differs across ranks"
+        );
+    }
+    let cfg = RiMp2Config::default().with_frozen_core(frozen_core);
+
+    ferric_integrals::threeindex::reset_eri3_triple_count();
+    let (sc, _) = ri_mp2_spin_components(mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
+    let serial_triples = ferric_integrals::threeindex::eri3_triple_count();
+
+    ferric_integrals::threeindex::reset_eri3_triple_count();
+    let res = run_mpi_ri_mp2(&ctx, mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
+    let mut triples = [ferric_integrals::threeindex::eri3_triple_count() as f64];
+    ctx.all_reduce_sum(&mut triples);
+
+    eprintln!(
+        "[{label}] rank {}/{}: distributed={} aux shells {:?} rows {:?} occ {:?}  \
+         serial={:.15} (0x{:016x})  mpi={:.15} (0x{:016x})  diff={:.3e}  triples serial={} summed={}",
+        ctx.rank,
+        ctx.size,
+        res.distributed,
+        res.aux_shells,
+        res.aux_rows,
+        res.occ_rows,
+        sc.e_total,
+        sc.e_total.to_bits(),
+        res.mp2_corr,
+        res.mp2_corr.to_bits(),
+        (sc.e_total - res.mp2_corr).abs(),
+        serial_triples,
+        triples[0],
+    );
+    assert_eq!(
+        res.distributed,
+        ctx.reduces(),
+        "[{label}] stage must run distributed under >1 rank"
+    );
+    for (what, a, b) in [
+        ("E_corr", sc.e_total, res.mp2_corr),
+        ("E_os", sc.e_os, res.e_os),
+        ("E_ss", sc.e_ss, res.e_ss),
+    ] {
+        assert!(
+            (a - b).abs() <= 1e-11,
+            "[{label}] {what}: serial {a:.15} vs distributed {b:.15}"
+        );
+    }
+    assert_partition(
+        &ctx,
+        &format!("{label} aux shells"),
+        dfbs.nshells(),
+        res.aux_shells,
+    );
+    assert_partition(
+        &ctx,
+        &format!("{label} aux rows"),
+        dfbs.nbasis(),
+        res.aux_rows,
+    );
+    let nocc = mol.nelec() as usize / 2 - frozen_core;
+    assert_partition(&ctx, &format!("{label} occupied"), nocc, res.occ_rows);
+    assert_eq!(
+        triples[0] as usize, serial_triples,
+        "[{label}] shell triples evaluated over all ranks must equal the serial fill's"
+    );
+    assert_all_ranks_agree(&ctx, label, res.mp2_corr, 0.0);
+}
+
+/// Water / cc-pVDZ (generally contracted: the rotated-shell fill), all
+/// electrons and one frozen core orbital.
+#[test]
+fn mpi_rimp2_distributed_matches_serial_water() {
+    let mol = water();
+    distributed_matches_serial("water fc0", &mol, "cc-pvdz", "cc-pvdz-ri", 0);
+    distributed_matches_serial("water fc1", &mol, "cc-pvdz", "cc-pvdz-ri", 1);
+}
+
+/// Benzene / cc-pVDZ: the larger generally contracted case (naux 420, nocc 21,
+/// nvir 93), with uneven aux and occupied splits at 3 ranks.
+#[test]
+fn mpi_rimp2_distributed_matches_serial_benzene_gc() {
+    let mol = Molecule::load_xyz(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/molecules/benzene.xyz"
+    ))
+    .unwrap();
+    distributed_matches_serial("benzene", &mol, "cc-pvdz", "cc-pvdz-ri", 0);
+}
+
+/// The distributed energy does not depend on the rayon width of a rank: one
+/// worker and two workers give the same bits (the serial kernels it calls are
+/// thread-count independent at this size).
+#[test]
+fn mpi_rimp2_thread_count_independent_water() {
+    let ctx = ParallelContext::default();
+    let mol = water();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &df_rhf_config()).unwrap();
+    let cfg = RiMp2Config::default();
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let width = rayon::current_num_threads();
+            (
+                width,
+                run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &cfg)
+                    .unwrap()
+                    .mp2_corr,
+            )
+        })
+    };
+    let (w1, e1) = run(1);
+    let (w2, e2) = run(2);
+    eprintln!(
+        "[threads] rank {}/{}: {w1} worker(s) 0x{:016x}, {w2} worker(s) 0x{:016x}",
+        ctx.rank,
+        ctx.size,
+        e1.to_bits(),
+        e2.to_bits()
+    );
+    assert_eq!(
+        e1.to_bits(),
+        e2.to_bits(),
+        "distributed RI-MP2 moved with the rayon width"
+    );
 }
