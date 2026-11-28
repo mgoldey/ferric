@@ -292,8 +292,7 @@ pub(crate) fn run_tddft(
         if unrestricted {
             (sys.solve_uhf(cfg).map_err(make_err)?, grid)
         } else {
-            let ladder = ferric_scf::ladder::ksdft_ladder(cfg);
-            let lr = sys.solve_rhf_ladder(&ladder).map_err(make_err)?;
+            let (lr, _) = crate::mp2::ks_ladder_planned(&sys, cfg)?;
             (lr.result, grid)
         }
     } else {
@@ -301,7 +300,7 @@ pub(crate) fn run_tddft(
         let scf = if unrestricted {
             sys.solve_uhf(&scf_cfg)
         } else {
-            sys.solve_rhf(&scf_cfg)
+            sys.solve_rhf_reference(&scf_cfg, None)
         }
         .map_err(make_err)?;
         (scf, ferric_dft::grid::AtomicGridConfig::default())

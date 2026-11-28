@@ -134,7 +134,7 @@ pub(crate) fn run_omega_ri(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     // RHF for a singlet, UHF otherwise; non-convergence is an error.
-    let rhf = sys.solve_reference(&rhf_config).map_err(make_err)?;
+    let rhf = sys.solve_reference(&rhf_config, None).map_err(make_err)?;
     let emol = sys.mol();
     let method_s = method.to_string();
     let mut out = PyOmegaRiResult {

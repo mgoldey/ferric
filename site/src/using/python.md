@@ -168,7 +168,12 @@ why. It is skipped when the call brings its own start (`dm0`, `guess_basis`,
 `guess="hcore"`, MOM), with `symmetry=True`, a `fock_hook` or
 `with_gradient=True`, and when nothing is four-centre; `df_guess=False`
 turns it off, and `df_guess=True` raises where it cannot run. `run_dft`
-takes the same keyword; its default fitted J/K leaves it off.
+takes the same keyword; its default fitted J/K leaves it off. The correlated
+drivers that solve their own closed-shell reference (`run_rimp2`, `run_ccsd`,
+`run_drpa`, `run_tddft` and the others) apply the same rule with the keyword
+unset, so a reference with exact J/K starts from the pre-stage there too, the
+route `run_rhf` takes by default; `with_gradient=True` keeps it off. They
+take no `df_guess` keyword.
 
 Open shell, using the triplet `o2` built above:
 

@@ -232,7 +232,7 @@ pub(crate) fn run_rs_mp2_rpa(
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys.solve_reference(&cfg_rhf).map_err(make_err)?;
+    let rhf = sys.solve_reference(&cfg_rhf, None).map_err(make_err)?;
     let mol = sys.mol();
     let (forms, forms_seq) = rs_scan_axis::<String>(formulation, "formulation")?;
     let forms = forms
@@ -978,7 +978,10 @@ pub(crate) fn run_pdep_rpa(
     scf_config.external_potential = build_external_potential(point_charges, external_field);
     scf_config.pcm = pcm;
     let rhf = sys
-        .solve_rhf(&scf_config)
+        .solve_rhf_reference(
+            &scf_config,
+            crate::scf::caller_blocker(false, with_gradient),
+        )
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
 

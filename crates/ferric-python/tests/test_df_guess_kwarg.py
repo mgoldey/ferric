@@ -109,3 +109,31 @@ def test_run_dft_default_fits_jk_so_unset_stays_off(water, dz):
     assert r.df_guess["ran"] is False and "no four-centre" in r.df_guess["reason"]
     with pytest.raises(ValueError, match="no four-centre"):
         ferric.run_dft(water, dz, functional="PBE0", df_guess=True, **TIGHT)
+
+
+# The correlated drivers that solve their own closed-shell reference decide the
+# pre-stage by the same rule with ``df_guess`` unset
+# (``PreparedSystem::reference_df_guess``), so their reference IS ``run_rhf``'s
+# default solve, bit for bit, and a gradient task keeps it off as
+# ``run_rhf(with_gradient=True)`` does.
+@pytest.fixture(scope="module")
+def dz_ri():
+    return ferric.BasisSet.bundled("cc-pvdz-ri")
+
+
+@pytest.fixture(scope="module")
+def default_rhf(water, dz):
+    r = ferric.run_rhf(water, dz)
+    assert r.df_guess["ran"], r.df_guess
+    return r
+
+
+def test_correlated_driver_reference_is_run_rhf_default(water, dz, dz_ri, default_rhf):
+    mp2 = ferric.run_rimp2(water, dz, dz_ri)
+    assert mp2.rhf_energy == default_rhf.energy
+
+
+def test_gradient_driver_reference_skips_the_pre_stage(water, dz, dz_ri):
+    plain = ferric.run_rhf(water, dz, df_guess=False)
+    mp2 = ferric.run_rimp2(water, dz, dz_ri, with_gradient=True)
+    assert mp2.rhf_energy == plain.energy
