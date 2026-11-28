@@ -5725,6 +5725,7 @@ def run_rimp2(
     pair_skip: str | None = None,
     relativistic: Literal["x2c1e"] | None = None,
     cg_energy_target: float | str | None = None,
+    scf_df_guess: bool | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     with_gradient=True adds the analytic gradient of total_energy
@@ -5837,6 +5838,15 @@ def run_rimp2(
     corrupted file included, raises ``InputError`` naming why, never a fresh
     SCF. CLI and Python files are not interchangeable. Exact energy only:
     with ``local=`` or ``with_gradient=True`` the two keys raise ValueError.
+
+    scf_df_guess=None | True | False is run_rhf's df_guess on the reference
+    SCF this driver solves (the same rule for every correlated driver that
+    takes the keyword): None (default) runs the DF-guess pre-stage where it applies (some J or
+    K build is four-centre, a closed-shell restricted reference); False
+    never runs it; True raises ValueError where it cannot apply (an open
+    shell or unrestricted reference, fitted J/K, ...). A gradient is taken
+    from the converged reference, so with_gradient=True follows the same
+    rule. With read_reference the decision is part of the file's identity.
     """
     ...
 
@@ -5860,6 +5870,7 @@ def run_oo_rimp2(
     oo_max_iter: int | None = None,
     with_gradient: bool = False,
     scf_eri: Literal["auto", "direct", "incore"] | None = None,
+    scf_df_guess: bool | None = None,
 ) -> OoRiMp2Result:
     """Orbital-optimized RI-MP2. with_gradient=True adds the analytic
     gradient of total_energy (result.gradient(), natoms x 3, Hartree/Bohr):
@@ -5882,6 +5893,8 @@ def run_oo_rimp2(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -5895,6 +5908,7 @@ def run_mp3(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> Mp3Result:
     """Spin-orbital MP3 via einsum.
 
@@ -5902,6 +5916,8 @@ def run_mp3(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -5965,6 +5981,7 @@ def run_omega_ri(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> OmegaRiResult:
     """Correlation energy with the omega-RI fitting metric.
 
@@ -5982,6 +5999,8 @@ def run_omega_ri(
     exchange screens, default 0 = none; ``c_os`` default 1.3), or ``"rpa"``
     (full-rank PDEP-RPA, closed shell or UHF). A key the chosen method does
     not read raises ``ValueError``. The MP2 methods are closed-shell only.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -5999,6 +6018,7 @@ def run_laplace_mp2(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> LaplaceMp2Result:
     """Laplace-transform RI-MP2.
 
@@ -6006,6 +6026,8 @@ def run_laplace_mp2(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6026,6 +6048,7 @@ def run_laplace_sos_mp2(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> SosMp2Result:
     """Laplace-transform SOS-MP2: E = c_os * E_OS.
 
@@ -6033,6 +6056,8 @@ def run_laplace_sos_mp2(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6050,6 +6075,7 @@ def run_attenuated_rimp2(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> AttenuatedMp2Result:
     """Attenuated RI-MP2 (erfc(omega*r)/r). omega in Angstrom^-1.
 
@@ -6061,6 +6087,8 @@ def run_attenuated_rimp2(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6078,6 +6106,7 @@ def run_terfc_rimp2(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> RiMp2Result:
     """MP2(terfc): RI-MP2 with exact tempered-erfc operator. r0 in Angstrom.
 
@@ -6092,6 +6121,8 @@ def run_terfc_rimp2(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6111,6 +6142,7 @@ def run_scs_mp2(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     relativistic: Literal["x2c1e"] | None = None,
+    scf_df_guess: bool | None = None,
 ) -> ScsMp2Result:
     """Spin-component-scaled MP2.
 
@@ -6127,6 +6159,8 @@ def run_scs_mp2(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6147,6 +6181,7 @@ def run_scs_mp2_2terfc(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> ScsMp2Result:
     """SCS-MP2(2terfc): dual-attenuated SCS-MP2 with exact terfc. r0 in Angstrom.
 
@@ -6160,6 +6195,8 @@ def run_scs_mp2_2terfc(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6182,6 +6219,7 @@ def run_mp2_v(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> Mp2VResult:
     """MP2-V: attenuated MP2 + Eq-11-damped VV10. r0 in Angstrom, omega in Angstrom^-1.
 
@@ -6189,6 +6227,8 @@ def run_mp2_v(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6210,6 +6250,7 @@ def run_mp2_v_scan(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
+    scf_df_guess: bool | None = None,
 ) -> dict[str, Any]:
     """EXPERIMENTAL (research harness). MP2-V scan on ONE converged RHF reference:
     the attenuated-MP2 half for every `(r0, omega)` arm (Angstrom, Angstrom^-1;
@@ -6224,6 +6265,8 @@ def run_mp2_v_scan(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6240,6 +6283,7 @@ def run_vv10_variants(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
+    scf_df_guess: bool | None = None,
 ) -> list[float]:
     """EXPERIMENTAL (research harness). Post-HF VV10 E_nl (Ha) for alternative
     short-range weights: each spec is `(kind, r0_angstrom, r0_times_omega_or_None,
@@ -6248,6 +6292,8 @@ def run_vv10_variants(
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6269,6 +6315,7 @@ def run_rs_mp2_rpa(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -6293,6 +6340,8 @@ def run_rs_mp2_rpa(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6840,6 +6889,7 @@ def run_ccd(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> CcResult:
     """Coupled-cluster doubles (CCD).
 
@@ -6847,6 +6897,8 @@ def run_ccd(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6865,6 +6917,7 @@ def run_ccsd(
     read_reference: str | None = None,
     read_reference_other_build: bool = False,
     relativistic: Literal["x2c1e"] | None = None,
+    scf_df_guess: bool | None = None,
 ) -> CcResult:
     """Coupled-cluster singles and doubles (CCSD).
 
@@ -6906,6 +6959,8 @@ def run_ccsd(
     ``read_reference_other_build=True``); anything else, a missing or
     corrupted file included, raises ``InputError`` naming why, never a fresh
     SCF. CLI and Python files are not interchangeable.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6924,6 +6979,7 @@ def run_eom_ccsd(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> EomCcsdResult:
     """EE-EOM-CCSD singlet excitation energies on an RHF reference.
 
@@ -6940,6 +6996,8 @@ def run_eom_ccsd(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -6958,6 +7016,7 @@ def run_ccsd_t(
     read_reference: str | None = None,
     read_reference_other_build: bool = False,
     relativistic: Literal["x2c1e"] | None = None,
+    scf_df_guess: bool | None = None,
 ) -> CcResult:
     """CCSD(T): CCSD plus perturbative triples correction.
 
@@ -6998,6 +7057,8 @@ def run_ccsd_t(
     ``read_reference_other_build=True``); anything else, a missing or
     corrupted file included, raises ``InputError`` naming why, never a fresh
     SCF. CLI and Python files are not interchangeable.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -7050,6 +7111,7 @@ def run_pdep_rpa(
     cube_margin: float | None = None,
     with_gradient: bool = False,
     with_inv_dielectric_freq: bool = False,
+    scf_df_guess: bool | None = None,
 ) -> PdepRpaResult:
     """PDEP-RPA (dielectric eigendecomposition RPA).
 
@@ -7102,6 +7164,8 @@ def run_pdep_rpa(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -7129,6 +7193,7 @@ def run_gw(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
+    scf_df_guess: bool | None = None,
 ) -> GwResult:
     """Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
 
@@ -7141,6 +7206,8 @@ def run_gw(
     the one `run_rhf` (`run_dft` with `xc`) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -7197,6 +7264,7 @@ def run_bse_tda(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> BseResult:
     """BSE-TDA singlet excitation energies on a closed-shell RHF reference.
 
@@ -7204,6 +7272,8 @@ def run_bse_tda(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -7226,6 +7296,7 @@ def run_tdhf_static_polarizability(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
+    scf_df_guess: bool | None = None,
 ) -> TdhfStaticPolarizabilityResult:
     """RPAx@KS static polarizability (omega=0). xc is REQUIRED.
 
@@ -7237,6 +7308,8 @@ def run_tdhf_static_polarizability(
     the one `run_dft` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -7258,6 +7331,7 @@ def run_tddft(
     solver: str = "auto",
     spin: str = "singlet",
     reference: str = "auto",
+    scf_df_guess: bool | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7305,6 +7379,8 @@ def run_tddft(
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` / `run_uhf` (`run_dft` / `run_uks` with `functional`) solves.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -7324,6 +7400,7 @@ def run_double_hybrid(
     unrestricted: bool = False,
     lambda_: float | None = None,
     omega: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> DoubleHybridResult:
     """Double hybrid. MP2-based: kind="b2plyp" (Grimme 2006) or "dsd-pbep86"
     (Kozuch and Martin 2013, no dispersion: 0.72 HF, 0.28 PBE, 0.44 P86,
@@ -7354,6 +7431,8 @@ def run_double_hybrid(
     the one `run_dft` (`run_uks` for the unrestricted route) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -7372,6 +7451,7 @@ def run_drpa(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
 
@@ -7388,6 +7468,8 @@ def run_drpa(
     count valence virtuals on ECP atoms.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -7405,6 +7487,7 @@ def run_drpa_scan(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> list[dict[str, object]]:
     """The LOCAL (amplitude-threshold) dRPA over a list of eps values, one
     SCF and one localized assembly. Each dict carries "local" and the
@@ -7414,6 +7497,8 @@ def run_drpa_scan(
     count valence virtuals on ECP atoms.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 
@@ -7431,6 +7516,7 @@ def run_linlccd(
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell. variant: "hh" (default),
     "drivers-only" or "full". Exact by default; local="amplitude-threshold"
@@ -7444,6 +7530,8 @@ def run_linlccd(
     cannot count valence virtuals on ECP atoms.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
     ...
 

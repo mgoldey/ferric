@@ -1,6 +1,7 @@
 //! RHF, UHF, ROHF drivers: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::reference_file::DriverError;
 use ferric_scf::options::entry::{ScfEntryPoint, ScfKwargs};
 use ferric_scf::options::{Guess, ScfOptions, TrahTrigger};
 
@@ -199,18 +200,65 @@ impl DfGuessInfo {
     }
 }
 
-/// Decide the DF-guess pre-stage of `config` on `sys` for `who`'s `df_guess=`
+/// Decide the DF-guess pre-stage of `config` on `mol` for `who`'s `df_guess=`
 /// (`requested`); `caller_blocker` is a condition of the call itself (a Fock
 /// hook, [`hook_blocker`]). An explicit `True` that cannot apply is a ValueError.
 pub(crate) fn plan_df_guess(
     who: &str,
     requested: Option<bool>,
     config: &RhfConfig,
-    sys: &PreparedSystem,
+    mol: &Molecule,
     caller_blocker: Option<&str>,
 ) -> PyResult<ferric_scf::ladder::DfGuessPlan> {
-    ferric_scf::ladder::DfGuessPlan::decide(requested, config, sys.mol(), None, caller_blocker)
-        .map_err(|e| crate::errors::input_err(format!("{who}: {e}")))
+    Ok(decide_df_guess(
+        who,
+        requested,
+        config,
+        mol,
+        caller_blocker,
+    )?)
+}
+
+/// [`plan_df_guess`] as a [`DriverError`] (an input error: a `ValueError`),
+/// so a driver can decide inside its GIL-free compute.
+fn decide_df_guess(
+    who: &str,
+    requested: Option<bool>,
+    config: &RhfConfig,
+    mol: &Molecule,
+    caller_blocker: Option<&str>,
+) -> Result<ferric_scf::ladder::DfGuessPlan, DriverError> {
+    ferric_scf::ladder::DfGuessPlan::decide(requested, config, mol, None, caller_blocker)
+        .map_err(|e| DriverError::Reference(format!("{who}: {e}")))
+}
+
+/// The DF-guess plan of the reference SCF a correlated driver `who` solves
+/// itself, for its `scf_df_guess=` keyword: `run_rhf`'s `df_guess` rule
+/// ([`plan_df_guess`]) on the reference config. `None` runs the pre-stage
+/// where it applies, `False` never, `True` requires it (a `ValueError`
+/// naming the blocker: an open shell, fitted J/K, ...).
+pub(crate) fn reference_plan(
+    who: &str,
+    scf_df_guess: Option<bool>,
+    config: &RhfConfig,
+    mol: &Molecule,
+) -> Result<ferric_scf::ladder::DfGuessPlan, DriverError> {
+    reference_plan_for(who, scf_df_guess, config, mol, false)
+}
+
+/// [`reference_plan`] of a driver whose reference is unrestricted when
+/// `unrestricted` (an explicit UHF/UKS reference of a closed shell included):
+/// the pre-stage is then blocked, as on an open shell
+/// ([`ferric_scf::ladder::DF_GUESS_CLOSED_SHELL`]).
+pub(crate) fn reference_plan_for(
+    who: &str,
+    scf_df_guess: Option<bool>,
+    config: &RhfConfig,
+    mol: &Molecule,
+    unrestricted: bool,
+) -> Result<ferric_scf::ladder::DfGuessPlan, DriverError> {
+    let blocker = unrestricted.then_some(ferric_scf::ladder::DF_GUESS_CLOSED_SHELL);
+    decide_df_guess(who, scf_df_guess, config, mol, blocker)
 }
 
 /// The `df_guess` getter's dict: `{"ran", "reason", "aux", "df_iterations",
@@ -1019,7 +1067,7 @@ pub(crate) fn run_rhf(
         "run_rhf",
         df_guess,
         &config,
-        &sys,
+        sys.mol(),
         hook_blocker(fock_hook.is_some()),
     )?;
     if with_gradient {

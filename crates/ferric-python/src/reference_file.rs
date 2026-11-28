@@ -84,7 +84,9 @@ impl ReferenceFile {
 
     /// The reference of `sys` under `config` and its DF-guess decision
     /// `df_guess`: read from the file, or solved by
-    /// `PreparedSystem::solve_reference_planned` (and saved when asked). The
+    /// `PreparedSystem::solve_reference` (and saved when asked). The plan is
+    /// part of the file's identity (its route), so a read file must have been
+    /// solved under the same decision. The
     /// second value is the certificate route of a read reference
     /// (`with_read_route`).
     fn solve(
@@ -126,7 +128,7 @@ impl ReferenceFile {
                 reference_io::read(path, sys, &identity, &plan, self.other_build).map_err(msg)?;
             return Ok((read.result, Some(read.provenance)));
         }
-        let result = sys.solve_reference_planned(config, df_guess)?;
+        let result = sys.solve_reference(config, df_guess)?;
         if let Some(path) = &self.save {
             reference_io::save(path, sys, identity, &plan, &result).map_err(msg)?;
         }
@@ -136,17 +138,18 @@ impl ReferenceFile {
 
 /// The converged reference of a driver that takes these keywords:
 /// `PreparedSystem::solve_reference` (UHF on an open shell, else RHF behind
-/// the DF-guess pre-stage where `reference_df_guess` runs it), through
-/// [`ReferenceFile::solve`] when a file is named.
+/// the DF-guess pre-stage where `df_guess`, the driver's
+/// [`crate::scf::reference_plan`], runs it), through [`ReferenceFile::solve`]
+/// when a file is named.
 pub(crate) fn solve_reference(
     file: Option<&ReferenceFile>,
     sys: &PreparedSystem,
     config: &RhfConfig,
+    df_guess: &DfGuessPlan,
 ) -> Result<(ScfResult, Option<String>), DriverError> {
-    let df_guess = sys.reference_df_guess(config)?;
     match file {
-        Some(f) => f.solve(sys, config, &df_guess),
-        None => Ok((sys.solve_reference_planned(config, &df_guess)?, None)),
+        Some(f) => f.solve(sys, config, df_guess),
+        None => Ok((sys.solve_reference(config, df_guess)?, None)),
     }
 }
 

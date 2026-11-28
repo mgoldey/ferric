@@ -506,40 +506,24 @@ impl PreparedSystem {
         )
     }
 
-    /// Whether the reference SCF a correlated driver solves under `config`
-    /// runs the DF-guess pre-stage: [`DfGuessPlan::decide`](crate::ladder::DfGuessPlan::decide)
-    /// with `df_guess` unset, the default of the Python `run_rhf` and of the
-    /// CLI's correlated kinds (it runs where the SCF has a four-centre build
-    /// to save and no starting point of its own; never on an open shell). A
-    /// gradient taken from the converged reference does not change it: the
-    /// pre-stage moves only the start, not the fixed point.
-    pub fn reference_df_guess(
+    /// The closed-shell reference of a correlated driver under its DF-guess
+    /// `plan` ([`DfGuessPlan::decide`](crate::ladder::DfGuessPlan::decide),
+    /// the rule the Python `run_rhf` and the CLI's correlated kinds share):
+    /// [`Self::solve_rhf_planned`]. Not checked for convergence.
+    pub fn solve_rhf_reference(
         &self,
         config: &RhfConfig,
-    ) -> Result<crate::ladder::DfGuessPlan, FerricError> {
-        crate::ladder::DfGuessPlan::decide(None, config, &self.mol, None, None)
-    }
-
-    /// The closed-shell reference of a correlated driver:
-    /// [`Self::solve_rhf_planned`] under [`Self::reference_df_guess`]. Not
-    /// checked for convergence.
-    pub fn solve_rhf_reference(&self, config: &RhfConfig) -> Result<ScfResult, FerricError> {
-        let plan = self.reference_df_guess(config)?;
-        Ok(self.solve_rhf_planned(config, &plan)?.0)
+        plan: &crate::ladder::DfGuessPlan,
+    ) -> Result<ScfResult, FerricError> {
+        Ok(self.solve_rhf_planned(config, plan)?.0)
     }
 
     /// The converged reference by the spin rule of the correlated drivers:
-    /// [`Self::solve_uhf`] when the multiplicity is above 1, else
+    /// [`Self::solve_uhf`] when the multiplicity is above 1 (`plan` then
+    /// names the open shell and never runs), else
     /// [`Self::solve_rhf_reference`]; non-convergence is
     /// [`FerricError::ScfConvergence`] ([`ScfResult::into_converged`]).
-    pub fn solve_reference(&self, config: &RhfConfig) -> Result<ScfResult, FerricError> {
-        let plan = self.reference_df_guess(config)?;
-        self.solve_reference_planned(config, &plan)
-    }
-
-    /// [`Self::solve_reference`] under a `plan` already decided by
-    /// [`Self::reference_df_guess`] (an open shell never runs the pre-stage).
-    pub fn solve_reference_planned(
+    pub fn solve_reference(
         &self,
         config: &RhfConfig,
         plan: &crate::ladder::DfGuessPlan,
@@ -547,7 +531,7 @@ impl PreparedSystem {
         let scf = if self.mol.multiplicity > 1 {
             self.solve_uhf(config)?
         } else {
-            self.solve_rhf_planned(config, plan)?.0
+            self.solve_rhf_reference(config, plan)?
         };
         scf.into_converged()
     }
@@ -802,11 +786,15 @@ mod tests {
         let sys = csb_water();
         let schwarz = RhfConfig::default();
         assert_eq!(schwarz.screening, ScreeningKind::Schwarz);
+        let plan =
+            crate::ladder::DfGuessPlan::decide(None, &schwarz, sys.mol(), None, None).unwrap();
         let errors = [
             sys.solve_rhf(&schwarz).map(|_| ()).unwrap_err(),
             sys.solve_uhf(&schwarz).map(|_| ()).unwrap_err(),
             sys.solve_rohf(&schwarz).map(|_| ()).unwrap_err(),
-            sys.solve_reference(&schwarz).map(|_| ()).unwrap_err(),
+            sys.solve_reference(&schwarz, &plan)
+                .map(|_| ())
+                .unwrap_err(),
         ];
         for e in errors {
             let msg = e.to_string();

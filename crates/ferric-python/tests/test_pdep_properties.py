@@ -9,8 +9,8 @@ certificate, and the eigenpotential cubes are byte-identical.
 "Same settings" means: the same SCF convergence thresholds, RI-JK on
 def2-universal-jkfit (the CLI's pdep-rpa reference default; Python's default is
 exact J/K, so the Python side passes df_j_aux/df_k_aux), and the CLI's default
-DF-guess pre-stage turned off (`[scf] df_guess = false`; Python has no
-pre-stage, and a different starting density moves the converged SCF by ~5e-14,
+DF-guess pre-stage turned off (`[scf] df_guess = false`; Python's fitted
+reference has no pre-stage to run, and a different starting density moves the converged SCF by ~5e-14,
 which every downstream array inherits). With those, the two SCFs are the same
 computation, so nothing weaker than bitwise equality is the right bar. The
 CLI runs in a subprocess through `ferric._cli_main` (the console script's entry

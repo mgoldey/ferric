@@ -171,10 +171,12 @@ exact stage, so it runs there too. `df_guess=False`
 turns it off, and `df_guess=True` raises where it cannot run. `run_dft`
 takes the same keyword; its default fitted J/K leaves it off. The correlated
 drivers that solve their own closed-shell reference (`run_rimp2`, `run_ccsd`,
-`run_drpa`, `run_tddft` and the others) apply the same rule with the keyword
-unset, so a reference with exact J/K starts from the pre-stage there too, the
-route `run_rhf` takes by default, `with_gradient=True` included. They take
-no `df_guess` keyword.
+`run_drpa`, `run_tddft` and the others) take the same rule as `scf_df_guess`,
+named like their other reference-SCF options (`scf_max_iter`, `scf_jk`, ...):
+unset, a reference with exact J/K starts from the pre-stage, the route
+`run_rhf` takes by default, `with_gradient=True` included; `False` turns it
+off; `True` raises where it cannot run (an open-shell or unrestricted
+reference, fitted J/K).
 
 Open shell, using the triplet `o2` built above:
 

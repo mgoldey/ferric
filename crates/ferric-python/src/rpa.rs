@@ -196,7 +196,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -217,6 +217,7 @@ pub(crate) fn run_rs_mp2_rpa(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyObject> {
     // The default differs from the other MP2 entry points: this one has
     // always used RI-JK on def2-universal-jkfit (same convention as pdep-rpa).
@@ -232,7 +233,8 @@ pub(crate) fn run_rs_mp2_rpa(
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys.solve_reference(&cfg_rhf).map_err(make_err)?;
+    let df_guess = crate::scf::reference_plan("run_rs_mp2_rpa", scf_df_guess, &cfg_rhf, sys.mol())?;
+    let rhf = sys.solve_reference(&cfg_rhf, &df_guess).map_err(make_err)?;
     let mol = sys.mol();
     let (forms, forms_seq) = rs_scan_axis::<String>(formulation, "formulation")?;
     let forms = forms
@@ -851,8 +853,7 @@ impl PyPdepRpaResult {
     c6_partition=None, df_j_aux=None, df_k_aux=None,
     export_eigpot_prefix=None, export_eigpot_count=None,
     cube_spacing=None, cube_margin=None, with_gradient=false,
-    with_inv_dielectric_freq=false,
-))]
+    with_inv_dielectric_freq=false,scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pdep_rpa(
     py: Python<'_>,
@@ -904,6 +905,7 @@ pub(crate) fn run_pdep_rpa(
     cube_margin: Option<f64>,
     with_gradient: bool,
     with_inv_dielectric_freq: bool,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyPdepRpaResult> {
     use ferric_rpa::config::{QuadratureConfig, QuadratureScheme, SternheimerConfig};
     let prop_kwargs = PropertyKwargs {
@@ -977,8 +979,10 @@ pub(crate) fn run_pdep_rpa(
     scf_config.df_k_aux = df_k_aux.map(ferric_scf::rhf::normalize_df_aux);
     scf_config.external_potential = build_external_potential(point_charges, external_field);
     scf_config.pcm = pcm;
+    let df_guess =
+        crate::scf::reference_plan("run_pdep_rpa", scf_df_guess, &scf_config, sys.mol())?;
     let rhf = sys
-        .solve_rhf_reference(&scf_config)
+        .solve_rhf_reference(&scf_config, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
 

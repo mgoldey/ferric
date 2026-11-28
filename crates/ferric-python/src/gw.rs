@@ -200,8 +200,7 @@ fn gw_config(
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
-))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_gw(
     py: Python<'_>,
@@ -228,6 +227,7 @@ pub(crate) fn run_gw(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyGwResult> {
     use ferric_gw::{run_gw_on, vxc_mo::vxc_diagonal_mo_on_grids};
 
@@ -250,7 +250,8 @@ pub(crate) fn run_gw(
     let (scf, cfg, vxc_diag) = if let Some(xc_name) = xc {
         // KS reference through the level-shift ladder.
         let cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
-        let (scf, cfg) = ks_ladder_reference(&sys, cfg)?;
+        let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, mol)?;
+        let (scf, cfg) = ks_ladder_reference(&sys, cfg, &df_guess)?;
         let (diag, _beta) = {
             // The grids this reference SCF ran on.
             let grids = ferric_scf::ks_gradient::KsGradGrids::from_config(&cfg);
@@ -267,8 +268,9 @@ pub(crate) fn run_gw(
         };
         (scf, cfg, Some(diag))
     } else {
+        let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, sys.mol())?;
         let scf = sys
-            .solve_rhf_reference(&cfg)
+            .solve_rhf_reference(&cfg, &df_guess)
             .and_then(ScfResult::into_converged)
             .map_err(make_err)?;
         (scf, cfg, None)
@@ -768,8 +770,7 @@ impl PyBseResult {
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_bse_tda(
     py: Python<'_>,
@@ -788,6 +789,7 @@ pub(crate) fn run_bse_tda(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyBseResult> {
     use ferric_gw::bse::run_bse_tda_on;
 
@@ -798,8 +800,9 @@ pub(crate) fn run_bse_tda(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
+    let df_guess = crate::scf::reference_plan("run_bse_tda", scf_df_guess, &cfg, sys.mol())?;
     let scf = sys
-        .solve_rhf_reference(&cfg)
+        .solve_rhf_reference(&cfg, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -928,8 +931,7 @@ impl PyTdhfStaticPolarizabilityResult {
     scissor=None, frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
-))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tdhf_static_polarizability(
     py: Python<'_>,
@@ -951,6 +953,7 @@ pub(crate) fn run_tdhf_static_polarizability(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyTdhfStaticPolarizabilityResult> {
     use ferric_gw::bse::run_rpax_static_polarizability_on;
 
@@ -967,7 +970,9 @@ pub(crate) fn run_tdhf_static_polarizability(
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
     let cfg = ks_jkfit_config(cfg, xc, ri_j_precision);
-    let (scf, cfg) = ks_ladder_reference(&sys, cfg)?;
+    let df_guess =
+        crate::scf::reference_plan("run_tdhf_static_polarizability", scf_df_guess, &cfg, mol)?;
+    let (scf, cfg) = ks_ladder_reference(&sys, cfg, &df_guess)?;
 
     let fc = frozen_core.unwrap_or(0);
     let pdep_cfg = ferric_rpa::PdepRpaConfig {
