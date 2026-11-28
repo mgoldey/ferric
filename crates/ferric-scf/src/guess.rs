@@ -322,7 +322,18 @@ fn free_atom_density(
     // which is why it sits here rather than at the two call sites.
     let _sub = crate::runlog::SubSolveScope::enter();
 
-    let ctx = ParallelContext::default();
+    // A LOCAL context (rank 0 of 1, no MPI world), never the job's. A free
+    // atom is milliseconds of work, so every rank solves it whole on its own
+    // and the solve issues no collective at all: its DF-J/DF-K reductions,
+    // the Cholesky vote and the convergence agreement are all no-ops on a
+    // context whose `world()` is `None`. That is what lets the per-element
+    // builds of `minao_projection_guess` run rayon-parallel under MPI (no
+    // collective can be issued from a worker thread in a rank-dependent
+    // order), and it makes the block a function of (Z, basis) alone: the
+    // same bits on every rank and in a single-rank run. With
+    // `ParallelContext::default()` (the job's world) the atom's DF work was
+    // banded over the ranks and summed, in a rank-count-dependent order.
+    let ctx = ParallelContext::for_rank(0, 1);
     let op = Operator::coulomb();
 
     // Build a single-atom Molecule at the origin (SCF is translationally invariant).
@@ -990,29 +1001,26 @@ pub fn minao_projection_guess(
     // single-unique-Z case — nothing to parallelize, and it avoids spinning
     // up rayon's fan-out for a single item.
     //
-    // MPI guard (the second condition): under a real multi-rank world the
-    // per-element builds MUST run serially, in an order every rank agrees on.
-    // `build_one` is not a pure local computation — for a light main-group
-    // element it runs `free_atom_density`, i.e. a full `solve_rhf` against a
-    // live MPI `ParallelContext` with DF-J/DF-K aux bases set, so it drives
-    // `DfJ`/`DfK`'s `all_reduce_into` on MPI_COMM_WORLD. Issuing those from
-    // rayon workers means two elements' collectives are in flight at once in
-    // an order no two ranks agree on, and MPI matches collectives positionally
-    // per communicator: rank A's H reduce (naux 18) gets matched against rank
-    // B's O reduce (naux 77) and the job dies with MPI_ERR_TRUNCATE. Measured
-    // on water/cc-pVDZ DF-B3LYP at np=2/3/4: 9/10, 8/10, 8/10 runs aborted
-    // before the fix; a one-element system (H2, which took the `<= 1` branch
-    // and so never hit the par_iter) was 0/10 — that contrast is what isolated
-    // this site. `unique_zs` is built in deterministic first-encountered order
-    // above, identical on every rank, so the serial branch is also a
-    // rank-agreed order.
-    //
-    // NOTE this is a correctness constraint, not a perf tradeoff: rayon's
-    // `install`/scope cannot help, because the problem is cross-RANK ordering,
-    // not intra-process data races. The single-rank (and non-MPI) path keeps
-    // the parallel build untouched, so ordinary serial runs lose nothing.
-    let mpi_multi_rank = ferric_core::parallel::ParallelContext::default().size > 1;
-    let atom_density_cache: HashMap<i32, Array2<f64>> = if unique_zs.len() <= 1 || mpi_multi_rank {
+    // Under MPI too: `build_one` issues NO collective. Every rank builds every
+    // unique element itself, with no communication. It used to be forced
+    // serial under a multi-rank world, because `free_atom_density` ran its
+    // `solve_rhf` against the job's live MPI context, so each element's
+    // DF-J/DF-K `Allreduce` on MPI_COMM_WORLD went out from a rayon worker:
+    // two elements' collectives in flight at once, in an order no two ranks
+    // agreed on, and MPI matched rank A's H reduce (naux 18) against rank B's
+    // O reduce (naux 77) -> MPI_ERR_TRUNCATE (water/cc-pVDZ DF-B3LYP at
+    // np=2/3/4: 9/10, 8/10, 8/10 runs aborted). The atom solve now runs on a
+    // LOCAL context (see `free_atom_density`), and `atomic_hcore_density` is
+    // one-electron integrals only, so there is nothing left to order across
+    // ranks; `mpi_guess_collective_ordering` pins that, including a build
+    // only rank 0 makes. Replicating the atoms rather than splitting the
+    // elements over ranks needs no exchange of the blocks afterwards, and the
+    // whole guess is tens of milliseconds. MEASURED (def2-SVP, best of 5,
+    // max over ranks, serial-under-MPI -> local+parallel): sulfamethoxazole
+    // (5 elements) 1x6 13.5 -> 12.0 ms, 2x3 37.5 -> 16.3 ms; a 9-element
+    // C/H/N/O/S/P/F/Cl/Br probe 1x6 20.8 -> 22.2 ms, 2x3 69.7 -> 25.7 ms.
+    // The guess bits now match the single-rank guess at every layout.
+    let atom_density_cache: HashMap<i32, Array2<f64>> = if unique_zs.len() <= 1 {
         unique_zs.iter().map(|&z| (z, build_one(z))).collect()
     } else {
         use rayon::prelude::*;
