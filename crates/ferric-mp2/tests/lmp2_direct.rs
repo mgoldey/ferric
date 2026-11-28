@@ -2283,7 +2283,7 @@ fn rtol_row(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64, in_core: bo
         assert!(new.cg_converged && strict.cg_converged);
         assert_eq!(strict.cg_rtol_outcome.source, CgRtolSource::Explicit);
         assert_eq!(strict.cg_rtol_outcome.rtol_used, 1e-11);
-        assert_eq!(o.source, CgRtolSource::AdaptiveDefault);
+        assert_eq!(o.source, CgRtolSource::Strict);
         assert_eq!(o.target_met, Some(true), "{xyz} {opn} {path}");
         assert!(bound <= 1e-10, "{xyz} {opn} {path}: bound {bound:.3e}");
         assert!(
@@ -2388,7 +2388,7 @@ fn tightening_fires_and_meets_a_low_target() {
         );
         let lam = operator_lambda_min_lower_bound(&f_oo, &f_vv).unwrap();
         let derived = 0.5 * (target * lam / 3.0).sqrt() / pattern_rhs_norm(&rg);
-        assert_eq!(o.source, CgRtolSource::AdaptiveDefault);
+        assert_eq!(o.source, CgRtolSource::Strict);
         assert!(o.tightened, "target {target:.0e} did not fire");
         assert_eq!(o.rtol_used, derived.max(1e-11));
         assert_eq!(o.target_met, Some(true));
@@ -2580,7 +2580,7 @@ fn strict_setting_reproduces_the_old_rule_and_the_default_is_the_1e7_target() {
     };
     let s1 = run(&strict_cfg).unwrap();
     let s2 = run(&strict_cfg).unwrap();
-    assert_eq!(s1.cg_rtol_outcome.source, CgRtolSource::AdaptiveDefault);
+    assert_eq!(s1.cg_rtol_outcome.source, CgRtolSource::Strict);
     assert_eq!(s1.cg_rtol_outcome.rtol_used, LMP2_CG_RTOL_DEFAULT);
     assert_eq!(
         s1.cg_rtol_outcome.target_ha,

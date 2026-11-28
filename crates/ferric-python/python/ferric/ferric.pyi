@@ -5797,7 +5797,7 @@ def run_rimp2(
     the true residual; `result.local["cg_rtol_source"]` is "energy-bound". A
     float (Hartree, finite and > 0) sets another target. "strict" is the
     earlier rule, bit-identical: relres 1e-6, tightened while the bound
-    exceeds 1e-10 Ha (`cg_rtol_source` "adaptive-default"). Measured on
+    exceeds 1e-10 Ha (`cg_rtol_source` "strict"). Measured on
     C8-C16 alkanes (cc-pVDZ, eps 1e-4 to 1e-5), the default takes 8-9 PCG
     iterations where "strict" takes 11-13 and moves the energy by at most
     3.4e-9 Ha. A ValueError on the exact method.

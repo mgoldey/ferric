@@ -9257,7 +9257,7 @@ mod local_printout_tests {
             }),
             precision: "f64",
             cg_rtol: 1e-6,
-            cg_rtol_source: "adaptive-default",
+            cg_rtol_source: "strict",
             cg_tightened: false,
             cg_energy_error_target: Some(1e-10),
             cg_energy_target_met: Some(true),

@@ -541,9 +541,7 @@ fn solver_warnings(o: &CgRtolOutcome, bound: f64, true_relres: f64, relres: f64)
              at the strict cg_rtol = {:.0e}",
             o.rtol_used
         )),
-        CgRtolSource::AdaptiveDefault | CgRtolSource::EnergyBound
-            if o.target_met == Some(false) =>
-        {
+        CgRtolSource::Strict | CgRtolSource::EnergyBound if o.target_met == Some(false) => {
             w.push(format!(
                 "PCG energy-error target NOT met: bound {bound:.2e} Ha > {:.0e} Ha at true relres \
              {true_relres:.2e}, recursive {relres:.2e} (cg_rtol {:.0e}; floor or residual drift)",
@@ -585,11 +583,9 @@ mod tests {
     #[test]
     fn solver_warnings_fire_exactly_on_their_conditions() {
         use CgRtolSource::*;
-        assert!(
-            solver_warnings(&outcome(AdaptiveDefault, Some(true)), 1e-13, 5e-7, 5e-7).is_empty()
-        );
+        assert!(solver_warnings(&outcome(Strict, Some(true)), 1e-13, 5e-7, 5e-7).is_empty());
         assert!(solver_warnings(&outcome(Explicit, None), 1e-13, 5e-7, 5e-7).is_empty());
-        let w = solver_warnings(&outcome(AdaptiveDefault, Some(false)), 1e-9, 5e-7, 5e-7);
+        let w = solver_warnings(&outcome(Strict, Some(false)), 1e-9, 5e-7, 5e-7);
         assert!(w.len() == 1 && w[0].contains("NOT met"), "{w:?}");
         assert!(!w[0].contains("iteration limit"), "{w:?}");
         assert!(solver_warnings(&outcome(EnergyBound, Some(true)), 1e-9, 5e-5, 5e-5).is_empty());
@@ -677,7 +673,7 @@ mod tests {
             pair_fit: None,
             precision: "f64",
             cg_rtol: 1e-6,
-            cg_rtol_source: "adaptive-default",
+            cg_rtol_source: "strict",
             cg_tightened: false,
             cg_energy_error_target: None,
             cg_energy_target_met: None,

@@ -473,7 +473,7 @@ pub struct AmplitudeLmp2Result {
 pub enum CgRtolSource {
     /// The `"strict"` rule ([`CgEnergyTarget::Strict`]: relres 1e-6 tightened
     /// to a 1e-10 Ha bound), with its bound defined. Not the default.
-    AdaptiveDefault,
+    Strict,
     /// The energy-target stop (`AmplitudeLmp2Config::cg_energy_target` =
     /// `CgEnergyTarget::Ha(t)`, the default at 1e-7 Ha), with its bound
     /// defined.
@@ -486,11 +486,11 @@ pub enum CgRtolSource {
 }
 
 impl CgRtolSource {
-    /// Kebab-case label for printouts (`"adaptive-default"`,
+    /// Kebab-case label for printouts (`"strict"`,
     /// `"energy-bound"`, `"strict-no-gap"`, `"explicit"`).
     pub fn as_str(self) -> &'static str {
         match self {
-            CgRtolSource::AdaptiveDefault => "adaptive-default",
+            CgRtolSource::Strict => "strict",
             CgRtolSource::EnergyBound => "energy-bound",
             CgRtolSource::StrictNoGap => "strict-no-gap",
             CgRtolSource::Explicit => "explicit",
@@ -2211,11 +2211,7 @@ pub fn solve_under_rtol_policy(
             start,
             floor,
             target_ha,
-        } => (
-            start,
-            CgRtolSource::AdaptiveDefault,
-            Some((floor, target_ha)),
-        ),
+        } => (start, CgRtolSource::Strict, Some((floor, target_ha))),
     };
     let (mut rtol_used, mut tightened) = (start, false);
     let b = solve_ragged_budgeted_steered(
