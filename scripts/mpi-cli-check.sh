@@ -19,13 +19,24 @@
 # within FAIL_SECS seconds (default 60) and not by being killed at that
 # timeout: an error must end the whole job, not leave a rank waiting.
 #
+# With PANIC_CHECKS=1 (needs a debug build: the FERRIC_DEBUG_PANIC test hook
+# is compiled out of release), two more runs at 2 ranks:
+#   a. FERRIC_DEBUG_PANIC=top: rank 1 panics before the run while rank 0
+#      goes on into its collectives. The job must exit non-zero within
+#      FAIL_SECS, not by the timeout, with the panic message on stderr.
+#   b. FERRIC_DEBUG_PANIC=caught: every rank panics inside a catch_unwind
+#      and carries on. The job must exit 0 with one result block, the panic
+#      message printed and the hook's "continuing" line present (a release
+#      binary lacks it, and fails here rather than passing unchecked).
+#
 # Env: MPIRUN (default `mpirun`), MPIRUN_ARGS (default `--oversubscribe`),
-# RUN_SECS (default 300, the bound on one successful run), FAIL_SECS.
+# RUN_SECS (default 300, the bound on one successful run), FAIL_SECS,
+# PANIC_CHECKS (default 0).
 # Exit status: 0 when every check passes, 1 at the first failure (its logs are
 # printed), 2 on a usage error.
 set -uo pipefail
 
-usage() { sed -n '2,24p' "$0" >&2; exit 2; }
+usage() { sed -n '2,36p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 BIN=$1
 OUT=$2
@@ -137,4 +148,46 @@ echo "-- exit $rc, ${wall} s"
 [ "$rc" -ne 0 ] || fail "np 2: a failing input exited 0"
 grep -q 'no-such-basis' "$d/stderr" || fail "np 2: the error does not name the bad basis on stderr"
 
-echo "mpi-cli-check: OK (np ${NPS[*]}; failing input exit $rc in ${wall} s)"
+summary="np ${NPS[*]}; failing input exit $rc in ${wall} s"
+
+if [ "${PANIC_CHECKS:-0}" = 1 ]; then
+  d=$OUT/panic-top
+  rm -rf "$d"
+  mkdir -p "$d"
+  write_input "$d/water.toml" sto-3g
+  SHOW=("$d/stdout" "$d/stderr")
+  echo "=== np 2: FERRIC_DEBUG_PANIC=top (rank 1 panics, rank 0 waits)"
+  t0=$(date +%s.%N)
+  FERRIC_DEBUG_PANIC=top timeout "$FAIL_SECS" "$MPIRUN" -np 2 "${MPI_ARGS[@]}" \
+    -x FERRIC_DEBUG_PANIC "$BIN" "$d/water.toml" > "$d/stdout" 2> "$d/stderr"
+  rc=$?
+  t1=$(date +%s.%N)
+  wall=$(python3 -c "print(f'{$t1 - $t0:.1f}')")
+  echo "-- exit $rc, ${wall} s"
+  [ "$rc" -ne 124 ] || fail "panic-top: the job was still alive after ${FAIL_SECS} s"
+  [ "$rc" -ne 0 ] || fail "panic-top: a panicking rank let the job exit 0"
+  grep -q '^\[rank 1\] .*FERRIC_DEBUG_PANIC=top: test panic' "$d/stderr" \
+    || fail "panic-top: rank 1's panic message is not on stderr"
+  summary="$summary; top-level panic exit $rc in ${wall} s"
+
+  d=$OUT/panic-caught
+  rm -rf "$d"
+  mkdir -p "$d"
+  write_input "$d/water.toml" sto-3g
+  SHOW=("$d/stdout" "$d/stderr")
+  echo "=== np 2: FERRIC_DEBUG_PANIC=caught (a caught panic must not end the job)"
+  FERRIC_DEBUG_PANIC=caught timeout "$RUN_SECS" "$MPIRUN" -np 2 "${MPI_ARGS[@]}" \
+    -x FERRIC_DEBUG_PANIC "$BIN" "$d/water.toml" > "$d/stdout" 2> "$d/stderr"
+  rc=$?
+  blocks=$(grep -c '^certificate$' "$d/stdout")
+  echo "-- exit $rc, $blocks result block(s)"
+  grep -q 'FERRIC_DEBUG_PANIC=caught: the panic was caught; continuing' "$d/stderr" \
+    || fail "panic-caught: no 'continuing' line: is $BIN a debug build?"
+  grep -q 'FERRIC_DEBUG_PANIC=caught: test panic inside a caught region' "$d/stderr" \
+    || fail "panic-caught: the caught panic's message was not printed"
+  [ "$rc" -eq 0 ] || fail "panic-caught: a caught panic ended the job (exit $rc)"
+  [ "$blocks" -eq 1 ] || fail "panic-caught: $blocks result blocks (want 1)"
+  summary="$summary; caught panic exit 0"
+fi
+
+echo "mpi-cli-check: OK ($summary)"

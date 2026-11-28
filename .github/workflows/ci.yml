@@ -2537,11 +2537,15 @@ jobs:
       # exit 0 with exactly one result block on the combined stdout and a run
       # log written once (valid JSONL, one run_start, one run_end, seq with no
       # gap or repeat); an unknown basis at np 2 must exit non-zero within 60 s
-      # rather than hang. scripts/mpi-cli-check.sh holds the assertions and
-      # runs the same way locally.
-      - name: CLI under mpirun (exit status, one writer, failing input)
+      # rather than hang. PANIC_CHECKS=1 adds a panic at the top of the run
+      # on rank 1 (must end the job non-zero, message shown) and a panic the
+      # program catches (must not end it): the FERRIC_DEBUG_PANIC hook exists
+      # in this debug build only. scripts/mpi-cli-check.sh holds the
+      # assertions and runs the same way locally.
+      - name: CLI under mpirun (exit status, one writer, failing input, panics)
         env:
           OPENBLAS_NUM_THREADS: "1"
+          PANIC_CHECKS: "1"
         run: scripts/mpi-cli-check.sh target/debug/ferric /tmp/mpi-cli-check 1 2 3
 
   # The ONLY job that builds the `research` feature of ferric-rpa: the parked

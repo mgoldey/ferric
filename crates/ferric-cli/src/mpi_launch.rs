@@ -1,8 +1,12 @@
 //! Process entry and exit of the CLI, for `mpirun -np N ferric input.toml`.
 //!
-//! [`crate::run`] brackets [`crate::try_run`] with this module:
-//! [`plan_threads`] before any thread starts, [`Launch::begin`] right after
-//! MPI comes up, [`Launch::finish`] once the run returns.
+//! [`crate::run`] (the `ferric` binaries) and `ferric-python`'s `_cli_main`
+//! (the `ferric` console script) both go through [`run_launched`]:
+//! [`Launch::begin`] right after MPI comes up, [`crate::try_run`] inside
+//! `catch_unwind`, then the exit handling below. `run` also calls
+//! [`plan_threads`] before any thread starts; the console script cannot (its
+//! rayon pool exists from `import ferric` on), so its ranks keep the pool
+//! they have.
 //!
 //! One process (a plain run, `mpirun -np 1`, a build without MPI) behaves as
 //! it always has; the only addition is `MPI_Finalize` at the end when MPI was
@@ -25,8 +29,16 @@
 //! * **Exit.** A completed run finalizes MPI on every rank, so `mpirun` exits
 //!   0. An error prints and calls `MPI_Abort` with the run's status: the
 //!   failing rank may be the only one, with its peers blocked in a collective
-//!   it will never join, and `MPI_Finalize` is collective too. A panic prints
-//!   (the standard hook) and aborts with status 101 the same way.
+//!   it will never join, and `MPI_Finalize` is collective too.
+//! * **Panics.** No panic hook is installed: a hook runs before unwinding and
+//!   cannot tell a panic the program catches (the GPU driver probe in
+//!   `ferric_core::gpu::device`) from one that ends the run. A panic that
+//!   reaches the top of the run (on the main thread, or on a rayon worker or
+//!   scoped thread, which re-raise it on the thread that waited for them) is
+//!   caught by [`run_launched`], already printed by the standard hook, and
+//!   becomes `MPI_Abort(101)` from the main thread. The one thread nobody
+//!   joins, the stderr-tagging forwarder, catches its own panic and puts its
+//!   stream back untagged (`streams`).
 //!
 //! No rank's result depends on another's stdout: every rank computes the same
 //! answer (the reductions are all-reduces), and the root-only branches in the
@@ -45,18 +57,66 @@ pub(crate) static ALL_RANKS: ferric_core::config::ConfigVar<bool> =
         validate: ferric_core::config::accept_any,
     };
 
+/// The warning of the plan [`plan_threads`] applied, for rank 0 to print.
+static THREAD_WARNING: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
 /// Size the global rayon pool for this rank before it exists: under a
 /// multi-rank MPI launch without `RAYON_NUM_THREADS`, set that variable to
-/// the planned width, which the pool `init_threading` builds then reads.
-/// Returns the plan's warning, for rank 0 to print once MPI says which rank
-/// this is. Must run before any thread is spawned (it writes the
-/// environment); a no-op for one rank and for a build without MPI.
-pub(crate) fn plan_threads() -> Option<String> {
+/// the planned width, which the pool `init_threading` builds then reads. The
+/// plan's warning is kept for rank 0 to print once MPI says which rank this
+/// is. Must run before any thread is spawned (it writes the environment); a
+/// no-op for one rank and for a build without MPI.
+pub(crate) fn plan_threads() {
     let plan = ferric_core::parallel::rank_thread_plan();
     if let Some(t) = plan.threads {
         std::env::set_var("RAYON_NUM_THREADS", t.to_string());
     }
-    plan.warning
+    let _ = THREAD_WARNING.set(plan.warning);
+}
+
+/// One CLI invocation as the process's whole job, under MPI or not: MPI up
+/// and, with N > 1 ranks, this rank's output policy applied (rank 0 alone on
+/// stdout, every rank's stderr tagged `[rank r] `); [`crate::try_run`] with
+/// panics caught; then
+///
+/// * success: `MPI_Finalize` (when MPI is up), `Ok(())`;
+/// * an error: with N > 1 ranks, print it and `MPI_Abort` with its status
+///   (never returns); with one, finalize and return it, for the caller to
+///   print and exit with (`run` exits, `_cli_main` raises `SystemExit`);
+/// * a panic that reached the top: with N > 1 ranks, `MPI_Abort(101)` (the
+///   standard hook has printed it); with one, finalize and resume the panic,
+///   which then ends the process as before.
+///
+/// The caller does the process initialisation [`crate::try_run`] asks for.
+pub fn run_launched(args: Vec<String>) -> Result<(), CliError> {
+    let launch = Launch::begin();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        debug_panic_trigger();
+        crate::try_run(args)
+    }));
+    launch.finish(outcome)
+}
+
+/// Test hook, debug builds only: `FERRIC_DEBUG_PANIC=top` panics on every
+/// rank but 0 before the run starts (rank 0 goes on into its collectives and
+/// must be ended by the abort); `FERRIC_DEBUG_PANIC=caught` panics inside a
+/// `catch_unwind` on every rank and the run carries on. Exercised by
+/// `scripts/mpi-cli-check.sh`. Compiled out of release builds.
+fn debug_panic_trigger() {
+    #[cfg(debug_assertions)]
+    match std::env::var("FERRIC_DEBUG_PANIC").as_deref() {
+        Ok("top") if !ferric_core::parallel::writes_artifacts() => {
+            panic!("FERRIC_DEBUG_PANIC=top: test panic at the top of the run")
+        }
+        Ok("caught") => {
+            let caught = std::panic::catch_unwind(|| {
+                panic!("FERRIC_DEBUG_PANIC=caught: test panic inside a caught region")
+            });
+            assert!(caught.is_err());
+            eprintln!("[ferric] FERRIC_DEBUG_PANIC=caught: the panic was caught; continuing");
+        }
+        _ => {}
+    }
 }
 
 /// The output stream policy of one rank, a pure function of where it sits.
@@ -95,15 +155,15 @@ impl RankOutput {
 }
 
 /// The running launch: whether there is a multi-rank world to tear down.
-pub(crate) struct Launch {
+struct Launch {
     multi_rank: bool,
 }
 
 impl Launch {
-    /// Bring MPI up (a no-op without the `mpi` feature) and apply this rank's
-    /// [`RankOutput`]. For N > 1 ranks also install the panic hook that
-    /// aborts the job, and print `thread_warning` on rank 0.
-    pub(crate) fn begin(thread_warning: Option<String>) -> Self {
+    /// Bring MPI up (a no-op without the `mpi` feature) and, for N > 1
+    /// ranks, apply this rank's [`RankOutput`] and print the thread plan's
+    /// warning on rank 0.
+    fn begin() -> Self {
         let ctx = ferric_core::parallel::ParallelContext::new();
         if ctx.size <= 1 {
             return Self { multi_rank: false };
@@ -114,49 +174,41 @@ impl Launch {
             ferric_core::timing::silence();
         }
         streams::apply(out, &tag);
-        install_abort_on_panic();
         if ctx.is_root() {
-            if let Some(w) = thread_warning {
+            if let Some(Some(w)) = THREAD_WARNING.get() {
                 eprintln!("{w}");
             }
         }
         Self { multi_rank: true }
     }
 
-    /// End the process with the run's outcome. Success: finalize MPI (every
-    /// rank reaches this, after its last collective) and return, so the
-    /// process exits 0. Error: print it, then abort the job (N > 1 ranks) or
-    /// finalize and exit (one rank) with [`CliError::exit_code`].
-    pub(crate) fn finish(self, result: Result<(), CliError>) {
-        match result {
-            Ok(()) => {
+    /// The run's outcome, as [`run_launched`] describes.
+    fn finish(self, outcome: std::thread::Result<Result<(), CliError>>) -> Result<(), CliError> {
+        match outcome {
+            Ok(Ok(())) => {
                 ferric_core::parallel::finalize_mpi();
                 streams::restore();
+                Ok(())
             }
-            Err(e) => {
+            Ok(Err(e)) if self.multi_rank => {
                 e.eprint();
-                if self.multi_rank {
-                    streams::restore();
-                    ferric_core::parallel::abort_mpi(e.exit_code());
-                }
+                streams::restore();
+                ferric_core::parallel::abort_mpi(e.exit_code())
+            }
+            Ok(Err(e)) => {
                 ferric_core::parallel::finalize_mpi();
-                std::process::exit(e.exit_code());
+                Err(e)
+            }
+            Err(_) if self.multi_rank => {
+                streams::restore();
+                ferric_core::parallel::abort_mpi(101)
+            }
+            Err(payload) => {
+                ferric_core::parallel::finalize_mpi();
+                std::panic::resume_unwind(payload)
             }
         }
     }
-}
-
-/// Under N > 1 ranks a panic on any thread of any rank ends the job: the
-/// standard hook prints the message (through the rank-prefixed stderr), the
-/// buffered output is drained, and `MPI_Abort(101)` stops every rank, where
-/// an unwinding rank would otherwise leave its peers in a collective.
-fn install_abort_on_panic() {
-    let standard = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        standard(info);
-        streams::restore();
-        ferric_core::parallel::abort_mpi(101);
-    }));
 }
 
 /// The file-descriptor plumbing behind [`RankOutput`]: `/dev/null` for a
@@ -264,23 +316,63 @@ mod streams {
             )
         };
         let tag = tag.as_bytes().to_vec();
-        let thread = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name(format!("ferric-rank-fd{fd}"))
-            .spawn(move || forward(reader, sink, &tag))
-            .ok();
-        Some(Redirect { fd, saved, thread })
+            .spawn(move || forward_or_untag(fd, reader, sink, &tag));
+        match spawned {
+            Ok(thread) => Some(Redirect {
+                fd,
+                saved,
+                thread: Some(thread),
+            }),
+            Err(_) => {
+                // No reader for the pipe: put the stream back untagged now.
+                // SAFETY: `saved` is the dup taken above, owned here.
+                unsafe {
+                    libc::dup2(saved, fd);
+                    libc::close(saved);
+                }
+                None
+            }
+        }
+    }
+
+    /// The forwarder thread's body. Nobody joins it until [`restore`], so a
+    /// failure here would leave `fd` writing into a pipe without a reader
+    /// (every later `eprintln!` would then fail). A read error or a panic in
+    /// [`forward`] therefore points `fd` back at the original stream, untagged,
+    /// and says so there once. The panic's own message went into the pipe
+    /// and is lost; the line below replaces it.
+    fn forward_or_untag(fd: i32, reader: std::fs::File, mut sink: std::fs::File, tag: &[u8]) {
+        use std::os::unix::io::AsRawFd;
+        let sink_fd = sink.as_raw_fd();
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            forward(reader, &mut sink, tag)
+        }));
+        if matches!(ended, Ok(true)) {
+            return;
+        }
+        // SAFETY: `sink_fd` is the original stream, kept open by `sink`.
+        unsafe {
+            libc::dup2(sink_fd, fd);
+        }
+        let mut note = tag.to_vec();
+        note.extend_from_slice(b"[ferric] warning: rank tagging of this stream stopped\n");
+        let _ = sink.write_all(&note);
     }
 
     /// Copy `reader` to `sink` line by line, each line prefixed with `tag`.
-    /// Write errors are dropped: there is nowhere left to report them.
-    fn forward(reader: std::fs::File, mut sink: std::fs::File, tag: &[u8]) {
+    /// `true` at end of file, `false` on a read error. Write errors are
+    /// dropped: there is nowhere left to report them.
+    fn forward(reader: std::fs::File, sink: &mut std::fs::File, tag: &[u8]) -> bool {
         let mut lines = std::io::BufReader::new(reader);
         let mut line = Vec::new();
         let mut out = Vec::new();
         loop {
             line.clear();
             match lines.read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => return,
+                Ok(0) => return true,
+                Err(_) => return false,
                 Ok(_) => {}
             }
             if !line.ends_with(b"\n") {
@@ -338,5 +430,35 @@ mod tests {
             assert!(loud.stdout && loud.prefix_stdout && loud.timing, "{loud:?}");
         }
         assert_eq!(RankOutput::of(0, 3, true), root);
+    }
+
+    /// One process: an error comes back for the caller to print and exit
+    /// with, and a panic that reached the top resumes (its payload intact),
+    /// so a plain run ends exactly as it did before the launch wrapper.
+    #[test]
+    fn one_rank_returns_errors_and_resumes_panics() {
+        use super::{CliError, Launch};
+        let one = || Launch { multi_rank: false };
+        assert!(one().finish(Ok(Ok(()))).is_ok());
+        let e = one()
+            .finish(Ok(Err(CliError::Msg("bad".into()))))
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 1);
+        let payload: Box<dyn std::any::Any + Send> = Box::new("boom");
+        let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = one().finish(Err(payload));
+        }))
+        .unwrap_err();
+        assert_eq!(resumed.downcast_ref::<&str>(), Some(&"boom"));
+    }
+
+    /// The shared entry, without MPI: `--version` succeeds and no arguments
+    /// is the usage error (status 2), returned rather than exited on.
+    #[test]
+    fn run_launched_without_mpi_is_try_run() {
+        let ok = super::run_launched(vec!["ferric".into(), "--version".into()]);
+        assert!(ok.is_ok());
+        let usage = super::run_launched(vec!["ferric".into()]).unwrap_err();
+        assert_eq!(usage.exit_code(), 2);
     }
 }

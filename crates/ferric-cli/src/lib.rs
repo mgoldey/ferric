@@ -17,6 +17,7 @@ mod gpu_flag;
 mod info_text;
 mod md;
 mod mpi_launch;
+pub use mpi_launch::run_launched;
 mod opmp3;
 mod periodic;
 mod polarization;
@@ -801,9 +802,9 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
 /// run return normally (status 0). This is the only place the CLI exits.
 ///
 /// Under `mpirun -np N` (N > 1) a completed run finalizes MPI on every rank
-/// and an error aborts the whole job with the same status (`MPI_Abort`);
+/// and an error or an uncaught panic aborts the whole job (`MPI_Abort`);
 /// only rank 0 prints to stdout and writes the run log and other files. See
-/// the `mpi_launch` module.
+/// [`run_launched`], which the `ferric` console script calls too.
 ///
 /// This is the actual CLI, taking argv explicitly instead of reading
 /// `std::env::args()` itself. Split out so a caller whose real OS-process
@@ -839,7 +840,7 @@ pub fn run(args: Vec<String>) {
     // Under a multi-rank MPI launch without RAYON_NUM_THREADS: this rank's
     // share of the node, set in the environment for the pool below to read
     // (`mpi_launch::plan_threads`). Before any thread exists.
-    let thread_warning = mpi_launch::plan_threads();
+    mpi_launch::plan_threads();
     // Threading model (see ferric_core::blas_threads): thread stacks large
     // enough for threaded LAPACK on any thread, OpenBLAS at 1 thread in
     // parallel regions unless the user set OPENBLAS_NUM_THREADS, and serial
@@ -848,10 +849,12 @@ pub fn run(args: Vec<String>) {
     // here and not in `try_run`.
     ferric_integrals::blas_threads::init_threading();
     // MPI up, and with N > 1 ranks: stdout on rank 0 only, rank-tagged
-    // stderr, abort on a panic (`mpi_launch`). Then MPI_Finalize on success,
-    // MPI_Abort on an error.
-    let launch = mpi_launch::Launch::begin(thread_warning);
-    launch.finish(try_run(args));
+    // stderr. Then MPI_Finalize on success, MPI_Abort on an error or a panic
+    // that reaches the top (`mpi_launch::run_launched`).
+    if let Err(e) = run_launched(args) {
+        e.eprint();
+        std::process::exit(e.exit_code());
+    }
 }
 
 /// The command line of a run: the input path and the flags.
