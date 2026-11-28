@@ -1889,7 +1889,7 @@ impl ThreeIndexSource {
         }
         // Output storage is band-local (height `band`), addressed by (P - band_p0).
         let mut out_incore: Option<Array3<f64>> = if in_core {
-            Some(Array3::zeros((band, nao, nao)))
+            Some(ferric_core::memory::zeros_huge_paged((band, nao, nao)))
         } else {
             None
         };

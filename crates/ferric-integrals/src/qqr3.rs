@@ -361,9 +361,9 @@ fn q3_aux_tight(op: Operator, dfbs: &PreparedBasis) -> Result<Vec<f64>, FerricEr
 /// but built from the diagonal `(μν|μν)` elements at [`QQR3_SEED_PREC`].
 ///
 /// Parallelized over the outer shell index `s1` (independent row bands) once
-/// `nsh` clears [`PAR_SEED_SHELL_THRESHOLD`]; each rayon worker builds its own
-/// `Engine` via `for_each_init`. Worker `s1` writes the coordinate pairs
-/// `{(s1,s2), (s2,s1) : s2 ≤ s1}` — i.e. every unordered pair `{i,j}` with
+/// `nsh` clears [`PAR_SEED_SHELL_THRESHOLD`] (serial below it), with one
+/// pooled `Engine` per rayon worker (`for_each_with_engine`). Worker `s1`
+/// writes the coordinate pairs `{(s1,s2), (s2,s1) : s2 ≤ s1}` — i.e. every unordered pair `{i,j}` with
 /// `i ≤ j` is written exactly once, by the worker whose `s1` equals the larger
 /// index `j`. Two distinct workers `s1 ≠ s1'` (say `s1 < s1'`) can only
 /// collide if some pair `{s1, s2}` from the first equals some pair
@@ -376,43 +376,13 @@ fn q_obs_tight(op: Operator, obs: &PreparedBasis) -> Result<Array2<f64>, FerricE
     let nsh = obs.nshells();
     let dims = obs.shell_dims();
     let mut q = Array2::zeros((nsh, nsh));
-
-    if nsh < PAR_SEED_SHELL_THRESHOLD {
-        let mut eng = Engine::new_2e(op, obs, QQR3_SEED_PREC)?;
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                let mut maxv = 0.0f64;
-                if let Some(block) = eng.compute_quartet(obs, s1, s2, s1, s2) {
-                    let n1 = dims[s1];
-                    let n2 = dims[s2];
-                    for i in 0..n1 {
-                        for j in 0..n2 {
-                            let idx = ((i * n2 + j) * n1 + i) * n2 + j;
-                            if idx < block.len() {
-                                let v = block[idx].abs();
-                                if v > maxv {
-                                    maxv = v;
-                                }
-                            }
-                        }
-                    }
-                }
-                let val = maxv.sqrt();
-                q[(s1, s2)] = val;
-                q[(s2, s1)] = val;
-            }
-        }
-        return Ok(q);
-    }
-
-    use rayon::prelude::*;
-    Engine::new_2e(op, obs, QQR3_SEED_PREC)?;
     let q_ptr = q.as_mut_ptr() as usize;
     let stride = nsh;
-
-    (0..nsh).into_par_iter().for_each_init(
-        || Engine::new_2e(op, obs, QQR3_SEED_PREC).expect("2e engine (pre-validated)"),
-        |eng, s1| {
+    crate::engine_pool::for_each_with_engine(
+        nsh >= PAR_SEED_SHELL_THRESHOLD,
+        nsh,
+        || Engine::new_2e(op, obs, QQR3_SEED_PREC),
+        |eng, s1| -> Result<(), FerricError> {
             let n1 = dims[s1];
             for s2 in 0..=s1 {
                 let mut maxv = 0.0f64;
@@ -431,16 +401,18 @@ fn q_obs_tight(op: Operator, obs: &PreparedBasis) -> Result<Array2<f64>, FerricE
                     }
                 }
                 let val = maxv.sqrt();
-                // SAFETY: rayon workers write to disjoint (s1, s2) shell-pair
-                // entries; the symmetric write stays within the same pair.
+                // SAFETY: each `s1` (one task) writes its own disjoint
+                // (s1, s2) shell-pair entries; the symmetric write stays
+                // within the same pair (see the doc comment).
                 unsafe {
                     let base = q_ptr as *mut f64;
                     *base.add(s1 * stride + s2) = val;
                     *base.add(s2 * stride + s1) = val;
                 }
             }
+            Ok(())
         },
-    );
+    )?;
     Ok(q)
 }
 

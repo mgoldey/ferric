@@ -994,6 +994,17 @@ impl RotatedBasis {
         t
     }
 
+    /// MO coefficients on the rotated shells: `C' = Tᵀ C` (`χ = T χ'`, so
+    /// `Σ_μ C_μi χ_μ = Σ_m C'_mi χ'_m`), for an `nbasis × k` `c`.
+    ///
+    /// Exactly `self.dense_t().t().dot(c)`: the same expression the
+    /// pair-major DF-K and the RI-MP2 rotated-basis path write by hand
+    /// (`t.t().dot(c)` and `t.reversed_axes().dot(c)` give the same strides,
+    /// so the same matrix product), so adopting it is bit-for-bit.
+    pub fn forward_coefficients(&self, c: &Array2<f64>) -> Array2<f64> {
+        self.dense_t().t().dot(c)
+    }
+
     /// In-place back-transform of a pair-row tensor from the rotated to the
     /// parent AO basis: `data` is `(n², w)` row-major, row `μ n + ν`,
     /// EXACTLY symmetric under `μ ↔ ν` on input (the s2 walks), and on
