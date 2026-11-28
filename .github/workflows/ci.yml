@@ -2150,7 +2150,8 @@ jobs:
             --test mpi_pair_major
           build -p ferric-rpa --test mpi_rpa_freq_banding
           build -p ferric-gw  --test mpi_gw_qp_banding
-          build -p ferric-mp2 --test mpi_rimp2_banding
+          build -p ferric-mp2 --test mpi_rimp2_banding --test mpi_shared_reference
+          build -p ferric-cli --test mpi_rimp2_cli
           build -p ferric-core --test mpi_reduce_in_place
 
           # One `<stem> <path>` line per test binary. `jq -r` over the
@@ -2173,7 +2174,8 @@ jobs:
                       mpi_guess_collective_ordering mpi_gc_kernel \
                       mpi_pair_major \
                       mpi_rpa_freq_banding mpi_gw_qp_banding \
-                      mpi_rimp2_banding mpi_reduce_in_place; do
+                      mpi_rimp2_banding mpi_shared_reference mpi_rimp2_cli \
+                      mpi_reduce_in_place; do
             n=$(awk -v s="$stem" '$1 == s {c++} END {print c + 0}' /tmp/mpi-bins.txt)
             if [ "$n" -ne 1 ]; then
               echo "::error::expected exactly 1 built test binary for $stem, cargo reported $n"
@@ -2469,7 +2471,10 @@ jobs:
           # multi-rank number is ever reported from a build whose serial
           # reference assertions have not already passed.
           echo "##### -np 1: exactness anchors (band == full range) #####"
-          run_ranks mpi_rimp2_banding                      1 _water 2
+          run_ranks mpi_rimp2_banding                      1 _water 4
+          run_ranks mpi_rimp2_banding                      1 _benzene_gc 1
+          run_ranks mpi_shared_reference                   1 _water 1
+          run_ranks mpi_rimp2_cli                          1 _water 1
           run_ranks mpi_dfjk_banding                       1 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              1 mpi_ 2
           run_ranks mpi_sad_guess_correctness              1 mpi_sad_guess_direct_rhf_water_sto3g 1
@@ -2484,7 +2489,10 @@ jobs:
           # -np 2: the real distributed run. Bands are disjoint and the
           # Allreduce is what must put them back together.
           echo "##### -np 2: disjoint, EQUAL-width bands #####"
-          run_ranks mpi_rimp2_banding                      2 _water 2
+          run_ranks mpi_rimp2_banding                      2 _water 4
+          run_ranks mpi_rimp2_banding                      2 _benzene_gc 1
+          run_ranks mpi_shared_reference                   2 _water 1
+          run_ranks mpi_rimp2_cli                          2 _water 1
           run_ranks mpi_dfjk_banding                       2 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              2 mpi_ 2
           run_ranks mpi_sad_guess_correctness              2 mpi_sad_guess_direct_rhf_water_sto3g 1
@@ -2499,7 +2507,10 @@ jobs:
           # -np 3: UNEVEN bands. This is the case -np 2 cannot reach (see the
           # block comment above the step).
           echo "##### -np 3: UNEVEN bands (the case -np 2 cannot exercise) #####"
-          run_ranks mpi_rimp2_banding                      3 _water 2
+          run_ranks mpi_rimp2_banding                      3 _water 4
+          run_ranks mpi_rimp2_banding                      3 _benzene_gc 1
+          run_ranks mpi_shared_reference                   3 _water 1
+          run_ranks mpi_rimp2_cli                          3 _water 1
           run_ranks mpi_dfjk_banding                       3 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              3 mpi_ 2
           run_ranks mpi_sad_guess_correctness              3 mpi_sad_guess_direct_rhf_water_sto3g 1
