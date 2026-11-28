@@ -620,17 +620,9 @@ fn stage3_scratch(configured: usize, budget: usize, strips: usize) -> usize {
     configured.min(budget.saturating_sub(strips).max(1))
 }
 
-/// Ranks of a `world`-rank stripe that share this node, given the launcher's
-/// node-local rank count (`None`: no recognised launcher variable). An
-/// unrecognised launcher counts every rank as local: that over-divides the
-/// slab budget on a multi-node run (more, smaller slabs) rather than
-/// over-committing the node.
-fn ranks_sharing_node(world: usize, launcher_local: Option<usize>) -> usize {
-    if world <= 1 {
-        return 1;
-    }
-    launcher_local.map_or(world, |l| l.clamp(1, world))
-}
+// Ranks of a `world`-rank stripe that share this node (shared with the
+// distributed XC grid's budget split; see the core function).
+use ferric_core::parallel::ranks_sharing_node;
 
 /// The launcher's node-local rank count, `None` when no launcher variable
 /// parses as a positive count (unset, or Slurm's `"4,2"`): the world-size

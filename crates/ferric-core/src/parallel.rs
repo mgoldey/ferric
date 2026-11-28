@@ -1582,3 +1582,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+/// Ranks of a `world`-rank job that share this node, given the launcher's
+/// node-local rank count (`None`: no recognised launcher variable, see
+/// [`local_ranks_hint_with`]). An unrecognised launcher counts every rank as
+/// local: that over-divides a per-node budget on a multi-node run (smaller
+/// per-rank shares) rather than over-committing the node. 1 for `world <= 1`.
+///
+/// Used to split a node's memory budget among its ranks: the LMP2 direct
+/// slab cap and the distributed KS-DFT grid's AO storage.
+pub fn ranks_sharing_node(world: usize, launcher_local: Option<usize>) -> usize {
+    if world <= 1 {
+        return 1;
+    }
+    launcher_local.map_or(world, |l| l.clamp(1, world))
+}
