@@ -2899,6 +2899,7 @@ fn lmp2_timings_json(
             strip_cols_mean,
             strip_cols_max,
             strip_bytes_total,
+            n_strips_built,
             n_eri3_shell_triples,
             n_eri3_skipped,
             n_metric_shell_pairs,
@@ -2959,6 +2960,7 @@ fn lmp2_timings_json(
             "strip_cols_mean": strip_cols_mean,
             "strip_cols_max": strip_cols_max,
             "strip_bytes_total": strip_bytes_total,
+            "n_strips_built": n_strips_built,
             "n_eri3_shell_triples": n_eri3_shell_triples,
             "n_eri3_skipped": n_eri3_skipped,
             "n_metric_shell_pairs": n_metric_shell_pairs,
@@ -3311,7 +3313,7 @@ fn run_rimp2(
         kappa: cfg.mp2.kappa,
         ..Default::default()
     };
-    let mp2_result = ferric_mp2::rimp2::ri_mp2_fitted_on(&dfbs, result, &fit, &mp2_config)?;
+    let (mp2_result, mpi_share) = rimp2_energy_stage(&dfbs, result, &fit, &mp2_config)?;
     println!("{}", model_label("RI-MP2", None));
     if !fit.is_coulomb() {
         println!("  RI fit     = {}", fit.label());
@@ -3379,6 +3381,7 @@ fn run_rimp2(
                 "precision": mp2_result.precision.to_json(),
                 "timings": serde_json::Value::Null,
                 "certificate": cert,
+                "mpi": mpi_share,
             }),
         );
     }
@@ -3390,6 +3393,55 @@ fn run_rimp2(
         );
     }
     Ok(())
+}
+
+/// The closed-shell RI-MP2 energy of `kind = "rimp2"`, distributed over the
+/// MPI ranks when there are several (`ferric_mp2::mpi_rimp2::run_mpi_ri_mp2`:
+/// each rank fills and transforms its own aux shells and owns a share of the
+/// pair energies; every rank returns the same energy). The Coulomb fit
+/// with a config the distributed path implements; anything else (omega-RI,
+/// kappa) runs the serial stage on every rank, which is replicated but
+/// correct. Also returns the run-log `mpi` record: `null` for the serial
+/// stage, else the rank count and this rank's share.
+fn rimp2_energy_stage(
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    result: &ferric_scf::result::ScfResult,
+    fit: &ferric_mp2::rimp2::RiFit,
+    mp2_config: &RiMp2Config,
+) -> Result<(ferric_mp2::rimp2::RiMp2Result, serde_json::Value), CliError> {
+    let ctx = ParallelContext::new();
+    if !(ctx.reduces()
+        && fit.is_coulomb()
+        && ferric_mp2::mpi_rimp2::mpi_ri_mp2_supports(mp2_config))
+    {
+        let r = ferric_mp2::rimp2::ri_mp2_fitted_on(dfbs, result, fit, mp2_config)?;
+        return Ok((r, serde_json::Value::Null));
+    }
+    dfbs.check_restricted_reference(result)?;
+    let sys = dfbs.system();
+    let r = ferric_mp2::mpi_rimp2::run_mpi_ri_mp2(
+        &ctx,
+        sys.mol(),
+        sys.basis(),
+        dfbs.basis(),
+        sys.op(),
+        result,
+        mp2_config,
+    )?;
+    let share = serde_json::json!({
+        "ranks": ctx.size,
+        "distributed": r.distributed,
+        "aux_shells": [r.aux_shells.0, r.aux_shells.1],
+        "occupied": [r.occ_rows.0, r.occ_rows.1],
+    });
+    Ok((
+        ferric_mp2::rimp2::RiMp2Result {
+            mp2_corr: r.mp2_corr,
+            total_energy: r.total_energy,
+            precision: r.precision,
+        },
+        share,
+    ))
 }
 
 /// `method.kind = "rimp2"` on an open-shell molecule: unrestricted RI-MP2
@@ -9113,6 +9165,7 @@ mod local_printout_tests {
             strip_cols_mean: 12.5,
             strip_cols_max: 13,
             strip_bytes_total: 14,
+            n_strips_built: 97,
             n_eri3_shell_triples: 15,
             n_eri3_skipped: 16,
             n_metric_shell_pairs: 17,
@@ -9205,6 +9258,7 @@ mod local_printout_tests {
             ("strip_cols_mean", 12.5),
             ("strip_cols_max", 13.0),
             ("strip_bytes_total", 14.0),
+            ("n_strips_built", 97.0),
             ("n_eri3_shell_triples", 15.0),
             ("n_eri3_skipped", 16.0),
             ("n_metric_shell_pairs", 17.0),
