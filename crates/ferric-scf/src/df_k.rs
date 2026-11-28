@@ -310,6 +310,23 @@ enum Dressed {
 /// Bytes one unpacked block of the pair-major tensor may take.
 const PAIR_UNPACK_BLOCK_BYTES: usize = 256 * 1024 * 1024;
 
+#[cfg(test)]
+thread_local! {
+    /// Test override of [`PAIR_UNPACK_BLOCK_BYTES`] on this thread (forces
+    /// a many-block unpack on a small system).
+    static PAIR_UNPACK_BLOCK_BYTES_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// [`PAIR_UNPACK_BLOCK_BYTES`], or the test override on this thread.
+fn pair_unpack_block_bytes() -> usize {
+    #[cfg(test)]
+    if let Some(b) = PAIR_UNPACK_BLOCK_BYTES_OVERRIDE.with(std::cell::Cell::get) {
+        return b;
+    }
+    PAIR_UNPACK_BLOCK_BYTES
+}
+
 impl Dressed {
     fn nao(&self) -> usize {
         match self {
@@ -401,7 +418,7 @@ impl Dressed {
         // the same size (its pair rows, back-transformed); both count against
         // the block bound and the pool.
         let per_row = n * n * 8 * if t.is_rotated() { 2 } else { 1 };
-        let mut rows = (PAIR_UNPACK_BLOCK_BYTES / per_row.max(1) / grain * grain)
+        let mut rows = (pair_unpack_block_bytes() / per_row.max(1) / grain * grain)
             .max(grain)
             .min(naux.max(1));
         // A pool that refuses the block gets a smaller one (halved down to
@@ -2360,6 +2377,120 @@ H 0.93 0 -0.26
         let refused = factor(DfkMetricSetting::Auto, Some(None));
         assert_eq!(refused.1, DfkMetricRoute::Eigh);
         assert!(refused.0 == eigh.0, "a refused factor's eigh differs");
+    }
+
+    /// The pair-major density path over MANY unpack blocks of a tensor that
+    /// DROPS pairs, on parent and on rotated shells, at 1 and 4 rayon
+    /// threads: `K(D)` for a symmetric indefinite `D` (no `C Cᵀ`, the density
+    /// path) is the single-block build bit for bit; every block is the
+    /// matching rows of the single-block unpack bit for bit (stale pair rows
+    /// from an earlier block would show here); and on parent shells every
+    /// dropped pair is exactly +0.0 in every block after the first (what the
+    /// removed per-block zeroing guaranteed). Four waters 6 Å apart in
+    /// cc-pVDZ, Schwarz 1e-5: the intermolecular pairs drop.
+    #[test]
+    fn a_many_block_pair_unpack_with_dropped_pairs_is_the_single_block_one() {
+        use crate::df_pair::PairMajor;
+        use ferric_integrals::contraction_rotation::RotationLevel;
+        use ndarray::s;
+        let mut xyz = String::from("12\n\n");
+        for w in 0..4 {
+            let x = 6.0 * w as f64;
+            xyz += &format!("O {x} 0.000 0.117\nH {x} 0.757 -0.467\nH {x} -0.757 -0.467\n");
+        }
+        let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let dfbs =
+            PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let v = coulomb_metric_2c(op, &dfbs).unwrap();
+        let linv = ferric_core::linalg::cholesky_inverse_lower(&v).unwrap();
+        let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
+        let (n, naux) = (obs.nbasis(), dfbs.nbasis());
+        // Symmetric and indefinite: not an occupied product.
+        let d = Array2::from_shape_fn((n, n), |(i, j)| {
+            let (a, b) = (i.min(j), i.max(j));
+            ((a * 7 + b * 13 + 3) % 17) as f64 / 17.0 - 0.45
+        });
+        let bits = |a: &[f64]| a.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
+        for level in [None, Some(RotationLevel::Ogc)] {
+            let t = std::sync::Arc::new(
+                PairMajor::build(op, &obs, &dfbs, &linv, (q_aux_max, 1e-5), level, usize::MAX)
+                    .unwrap()
+                    .expect("fits an unbounded budget"),
+            );
+            assert_eq!(t.is_rotated(), level.is_some(), "{level:?}: rotation");
+            let stored = t.layout().stored();
+            assert!(
+                stored < n * n,
+                "{level:?}: no pair dropped ({stored} of {})",
+                n * n
+            );
+            let run = |threads: usize, block_bytes: Option<usize>| {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                pool.install(|| {
+                    PAIR_UNPACK_BLOCK_BYTES_OVERRIDE.with(|c| c.set(block_bytes));
+                    let mut dfk = DfK::from_pair_major(t.clone(), usize::MAX);
+                    let mut blocks = Vec::new();
+                    dfk.dressed
+                        .for_each_block(|blk| {
+                            blocks.push((blk.p0, blk.data.to_owned()));
+                            Ok(())
+                        })
+                        .unwrap();
+                    let mut k = Array2::<f64>::zeros((n, n));
+                    dfk.build(&d, &mut k).unwrap();
+                    PAIR_UNPACK_BLOCK_BYTES_OVERRIDE.with(|c| c.set(None));
+                    (blocks, k)
+                })
+            };
+            let (single, k_single) = run(1, None);
+            assert_eq!(single.len(), 1, "{level:?}: the default is one block");
+            let whole = &single[0].1;
+            for threads in [1, 4] {
+                // One byte: every block is the minimum (one grain of rows).
+                let (many, k_many) = run(threads, Some(1));
+                eprintln!(
+                    "{level:?}, {threads} threads: {} blocks of naux {naux}, stored {stored} of {} pairs",
+                    many.len(),
+                    n * n
+                );
+                assert!(many.len() >= 3, "{level:?}: only {} blocks", many.len());
+                assert!(
+                    bits(k_many.as_slice().unwrap()) == bits(k_single.as_slice().unwrap()),
+                    "{level:?}, {threads} threads: K differs from the single-block build"
+                );
+                for (p0, blk) in &many {
+                    let w = blk.shape()[0];
+                    let want = whole.slice(s![*p0..*p0 + w, .., ..]).to_owned();
+                    assert!(
+                        bits(blk.as_slice().unwrap()) == bits(want.as_slice().unwrap()),
+                        "{level:?}, {threads} threads: block at {p0} differs"
+                    );
+                    if level.is_some() || *p0 == 0 {
+                        continue;
+                    }
+                    for mu in 0..n {
+                        let partners = t.layout().partners(mu);
+                        for nu in 0..n {
+                            if partners.binary_search(&(nu as u32)).is_ok() {
+                                continue;
+                            }
+                            for p in 0..w {
+                                assert_eq!(
+                                    blk[(p, mu, nu)].to_bits(),
+                                    0,
+                                    "block at {p0}: dropped ({mu}, {nu}) row {p} not +0.0"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The erf metric is not factored at all (it always has near-null modes).
