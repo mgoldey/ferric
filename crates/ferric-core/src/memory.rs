@@ -686,7 +686,8 @@ static COLLAPSE_SEEN: std::sync::Mutex<Option<std::collections::HashSet<Collapse
 /// whatever the process has already allocated. A caller that resolves it BEFORE
 /// allocating something it has already committed to would otherwise count those
 /// bytes twice over: this applies the fall in advance. A cgroup limit does not
-/// move with usage, and every other source is fixed, so neither changes.
+/// move with usage, and every other source is fixed, so neither changes. Under
+/// MPI the result is this rank's share, as for [`resolve_budget`].
 pub fn resolve_budget_after(explicit: Option<usize>, planned_bytes: usize) -> BudgetResolution {
     let res = resolve_budget(explicit);
     if res.source != BudgetSource::AutoDetected {
@@ -694,16 +695,21 @@ pub fn resolve_budget_after(explicit: Option<usize>, planned_bytes: usize) -> Bu
     }
     let meminfo = sys::available_ram_bytes();
     match auto_budget_after(detect_cgroup_limit_bytes(), meminfo, planned_bytes) {
-        Some(bytes) if bytes > 0 => BudgetResolution { bytes, ..res },
+        Some(bytes) if bytes > 0 => {
+            share_among_ranks(BudgetResolution { bytes, ..res }, node_sharers())
+        }
         _ => res,
     }
 }
 
 /// The most an auto-detected budget can be under this process's cgroup limit, if it
 /// has one. Unlike `MemAvailable` this does not fall as the process allocates.
+/// Under MPI it is this rank's share ([`node_sharers`]): ranks started by one
+/// `mpirun` sit in one cgroup.
 #[must_use]
 pub fn auto_cgroup_ceiling_bytes() -> Option<usize> {
-    detect_cgroup_limit_bytes().map(|c| (c as f64 * AUTO_FRACTION) as usize)
+    detect_cgroup_limit_bytes()
+        .map(|c| ((c as f64 * AUTO_FRACTION) as usize / node_sharers().max(1)).max(1))
 }
 
 /// The arithmetic of [`resolve_budget_after`].
