@@ -69,6 +69,8 @@ pub use crate::lmp2_pair_skip::PairSkip;
 use crate::ragged::{pair_blocks_screened, PairBlock, Ragged};
 use crate::rimp2::{ri_mp2, RiMp2Config};
 
+mod strip_owner;
+
 /// κ of the Fock-propagated screen on the integral-direct path. Kept as the
 /// name the direct-path code and tests use; it is
 /// [`crate::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT`], which the CLI and
@@ -336,6 +338,13 @@ pub struct DirectStats {
     /// Per-occupied strips this process built: all `no` serially, under a
     /// rank stripe only the ones its own pair groups read.
     pub n_strips_built: usize,
+    /// Under a rank stripe with the aux-major pass: strip bytes this process
+    /// sent to the other ranks (each strip is built by one owner and shipped;
+    /// see `strip_owner`), the exchange rounds, and their wall seconds (part
+    /// of `t_eri3_s`). 0 serially.
+    pub strip_exchange_bytes: usize,
+    pub strip_exchange_rounds: usize,
+    pub t_strip_exchange_s: f64,
     /// (P|μν) shell triples actually evaluated (recompute across batches
     /// included — the honest integral-work counter).
     pub n_eri3_shell_triples: u64,
@@ -751,6 +760,27 @@ struct Strip {
 }
 
 impl Strip {
+    /// A zero strip on these aux-function rows and virtual columns (both
+    /// sorted), with its `naux`- and `nv`-length inverse maps.
+    fn zeros(rows: Vec<usize>, cols: Vec<usize>, naux: usize, nv: usize) -> Self {
+        let mut row_pos = vec![usize::MAX; naux];
+        for (k, &f) in rows.iter().enumerate() {
+            row_pos[f] = k;
+        }
+        let mut col_pos = vec![usize::MAX; nv];
+        for (k, &a) in cols.iter().enumerate() {
+            col_pos[a] = k;
+        }
+        let b = Array2::<f64>::zeros((rows.len(), cols.len()));
+        Self {
+            rows,
+            row_pos,
+            cols,
+            col_pos,
+            b,
+        }
+    }
+
     /// The placeholder for an occupied this rank does not build under a
     /// rank stripe. Its inverse maps are empty, so any read of it panics on
     /// the index instead of returning a zero integral.
@@ -2425,28 +2455,14 @@ fn batch_coefficients(
 /// Zeroed strips (rows = i's extended aux functions, cols = i's extended
 /// virtuals) for the batch's occupieds.
 fn alloc_strips(ctx: &BatchCtx<'_>, is: &[usize]) -> Vec<Strip> {
-    let naux = ctx.dfbs.nbasis();
-    let nv = ctx.spaces.nv;
     is.iter()
         .map(|&i| {
-            let rows = shell_funcs(ctx.dfbs, &ctx.aux_ext[i]);
-            let mut row_pos = vec![usize::MAX; naux];
-            for (k, &f) in rows.iter().enumerate() {
-                row_pos[f] = k;
-            }
-            let cols = ctx.virt_ext[i].clone();
-            let mut col_pos = vec![usize::MAX; nv];
-            for (k, &a) in cols.iter().enumerate() {
-                col_pos[a] = k;
-            }
-            let b = Array2::<f64>::zeros((rows.len(), cols.len()));
-            Strip {
-                rows,
-                row_pos,
-                cols,
-                col_pos,
-                b,
-            }
+            Strip::zeros(
+                shell_funcs(ctx.dfbs, &ctx.aux_ext[i]),
+                ctx.virt_ext[i].clone(),
+                ctx.dfbs.nbasis(),
+                ctx.spaces.nv,
+            )
         })
         .collect()
 }
@@ -3144,26 +3160,83 @@ fn aux_major_pass(
     budget_bytes: usize,
     stats: &mut DirectStats,
 ) -> Vec<BatchOut> {
-    use rayon::prelude::*;
-    let dfbs = ctx.dfbs;
     let no = ctx.spaces.no;
-    let own: Vec<OwnCoeffs> = (0..no)
+    let own = aux_own_coeffs(ctx, stats);
+    let owners = aux_shell_occupieds(ctx);
+    let tasks = aux_tasks(ctx, &own, &owners);
+    let all: Vec<usize> = (0..no).collect();
+    let strips: Vec<Mutex<Strip>> = alloc_strips(ctx, &all)
+        .into_iter()
+        .map(Mutex::new)
+        .collect();
+    let mut out = run_aux_tasks(ctx, &own, &strips, &tasks, budget_bytes, stats);
+    let built: Vec<(usize, Strip)> = strips
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| (i, m.into_inner().expect("strip lock")))
+        .collect();
+    attach_strips(&mut out, built);
+    out
+}
+
+/// Every occupied's [`OwnCoeffs`] (the aux-major tasks read them).
+fn aux_own_coeffs(ctx: &BatchCtx<'_>, stats: &mut DirectStats) -> Vec<OwnCoeffs> {
+    use rayon::prelude::*;
+    let own: Vec<OwnCoeffs> = (0..ctx.spaces.no)
         .into_par_iter()
         .map(|i| own_coeffs(ctx, i))
         .collect();
     stats.aux_major_coeff_bytes = own.iter().map(|o| 8 * o.c_virt.len()).sum();
-    let mut owners: Vec<Vec<usize>> = vec![Vec::new(); dfbs.nshells()];
+    own
+}
+
+/// Per aux shell: the occupieds whose extended aux set holds it, ascending.
+fn aux_shell_occupieds(ctx: &BatchCtx<'_>) -> Vec<Vec<usize>> {
+    let mut owners: Vec<Vec<usize>> = vec![Vec::new(); ctx.dfbs.nshells()];
     for (i, shells) in ctx.aux_ext.iter().enumerate() {
         for &sp in shells {
             owners[sp].push(i);
         }
     }
-    let tasks: Vec<(usize, &[usize], AuxAxes)> = owners
+    owners
+}
+
+/// One aux-major task: the aux shell, the occupieds it covers, its axes.
+type AuxTask<'a> = (usize, &'a [usize], AuxAxes);
+
+/// One task per aux shell some occupied needs, in shell order.
+fn aux_tasks<'a>(
+    ctx: &BatchCtx<'_>,
+    own: &[OwnCoeffs],
+    owners: &'a [Vec<usize>],
+) -> Vec<AuxTask<'a>> {
+    owners
         .iter()
         .enumerate()
         .filter(|(_, is)| !is.is_empty())
-        .map(|(sp, is)| (sp, is.as_slice(), AuxAxes::new(ctx, &own, is)))
-        .collect();
+        .map(|(sp, is)| (sp, is.as_slice(), AuxAxes::new(ctx, own, is)))
+        .collect()
+}
+
+/// The first output carries the built strips (the tasks wrote them in place).
+fn attach_strips(out: &mut Vec<BatchOut>, built: Vec<(usize, Strip)>) {
+    match out.first_mut() {
+        Some(first) => first.0 = built,
+        None => out.push((built, 0, 0, BatchTimers::default())),
+    }
+}
+
+/// Run `tasks` into `strips` under the scratch budget (see [`aux_major_pass`]).
+fn run_aux_tasks(
+    ctx: &BatchCtx<'_>,
+    own: &[OwnCoeffs],
+    strips: &[Mutex<Strip>],
+    tasks: &[AuxTask<'_>],
+    budget_bytes: usize,
+    stats: &mut DirectStats,
+) -> Vec<BatchOut> {
+    use rayon::prelude::*;
+    let dfbs = ctx.dfbs;
     let dims_df = dfbs.shell_dims();
     let task_max = tasks
         .iter()
@@ -3173,11 +3246,6 @@ fn aux_major_pass(
     let concurrent = (budget_bytes / task_max.max(1)).clamp(1, rayon::current_num_threads().max(1));
     stats.aux_major_task_bytes_max = task_max;
     stats.aux_major_concurrency = concurrent;
-    let all: Vec<usize> = (0..no).collect();
-    let strips: Vec<Mutex<Strip>> = alloc_strips(ctx, &all)
-        .into_iter()
-        .map(Mutex::new)
-        .collect();
     let nsh = ctx.obs.nshells();
     let mut out: Vec<BatchOut> = Vec::with_capacity(tasks.len() + 1);
     let (in_flight, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -3204,7 +3272,7 @@ fn aux_major_pass(
                 |w, (sp, is, ax)| {
                     let now = in_flight.fetch_add(1, Ordering::Relaxed) + 1;
                     peak.fetch_max(now, Ordering::Relaxed);
-                    let done = aux_task(ctx, w, &own, &strips, *sp, is, ax);
+                    let done = aux_task(ctx, w, own, strips, *sp, is, ax);
                     in_flight.fetch_sub(1, Ordering::Relaxed);
                     done
                 },
@@ -3213,15 +3281,6 @@ fn aux_major_pass(
         out.extend(done);
     }
     stats.aux_major_in_flight_peak = peak.into_inner();
-    let built: Vec<(usize, Strip)> = strips
-        .into_iter()
-        .enumerate()
-        .map(|(i, m)| (i, m.into_inner().expect("strip lock")))
-        .collect();
-    match out.first_mut() {
-        Some(first) => first.0 = built,
-        None => out.push((built, 0, 0, BatchTimers::default())),
-    }
     out
 }
 
@@ -3288,6 +3347,10 @@ struct RankStripe {
     /// Per occupied: it is in a pair this rank fits, so this rank builds its
     /// strip.
     needed: Vec<bool>,
+    /// Every rank's partners, `[rank][occupied]` (the ones `rank_stripe`
+    /// returns are this rank's row): what each rank's strips cover, which the
+    /// strip owners need to know what to send where.
+    partners_all: Vec<Vec<Vec<usize>>>,
 }
 
 /// The rank that fits each domain group. Groups are ordered by where their
@@ -3375,24 +3438,30 @@ fn rank_stripe(
         .collect();
     let owner = group_owners(&group_list, &unique, &pos, &weight, ctx.size);
     let mut mine = vec![false; unique.len()];
-    let mut partners: Vec<Vec<usize>> = vec![Vec::new(); no];
+    let mut partners_all: Vec<Vec<Vec<usize>>> = vec![vec![Vec::new(); no]; ctx.size];
     for ((_, pxs), &r) in group_list.iter().zip(&owner) {
-        if r != ctx.rank {
-            continue;
-        }
         for &px in pxs {
-            mine[px] = true;
+            mine[px] |= r == ctx.rank;
             let (i, j) = unique[px];
-            partners[i].extend([i, j]);
-            partners[j].extend([i, j]);
+            partners_all[r][i].extend([i, j]);
+            partners_all[r][j].extend([i, j]);
         }
     }
-    for p in &mut partners {
+    for p in partners_all.iter_mut().flatten() {
         p.sort_unstable();
         p.dedup();
     }
+    let partners = partners_all[ctx.rank].clone();
     let needed = partners.iter().map(|p| !p.is_empty()).collect();
-    (RankStripe { ctx, mine, needed }, partners)
+    (
+        RankStripe {
+            ctx,
+            mine,
+            needed,
+            partners_all,
+        },
+        partners,
+    )
 }
 
 /// Occupieds grouped by the atom nearest their Boys centroid; with
@@ -3830,7 +3899,16 @@ fn strips_and_metric(
             .par_iter()
             .map(|(_, is)| eval_batch(&bctx, is, fill_slab))
             .collect(),
-        Eri3Pass::AuxMajor => aux_major_pass(&bctx, dcfg.scratch_budget_bytes, stats),
+        Eri3Pass::AuxMajor => match stripe.as_ref() {
+            None => aux_major_pass(&bctx, dcfg.scratch_budget_bytes, stats),
+            Some(s) => strip_owner::owned_aux_major_pass(
+                &bctx,
+                s,
+                (&aux_dom, &virt_dom),
+                dcfg.scratch_budget_bytes,
+                stats,
+            )?,
+        },
     };
     let needed = stripe.as_ref().map(|s| s.needed.as_slice());
     let strips = collect_strips(no, batch_out, dcfg.split_eri3_timers, needed, stats)?;

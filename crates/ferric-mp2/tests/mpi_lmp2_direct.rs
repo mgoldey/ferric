@@ -253,19 +253,15 @@ fn check(case: &Case) {
     }
     if ctx.world().is_some() {
         assert_eq!(totals[0] as usize, case.groups_serial);
-        // Strip ownership: each rank builds only the strips its own groups
-        // read (never more than the serial run, and it evaluates no more
-        // triples), and together the ranks build at least every strip.
+        // Strip ownership: every aux-shell task of the serial build has ONE
+        // owner, so the shell triples summed over the ranks are the serial
+        // count exactly; each rank holds only the strips its own groups read
+        // (never more than the serial run), and together they hold every one.
         assert!(case.built_striped <= case.built_serial);
-        assert!(case.triples_striped <= case.triples_serial);
-        if case.built_striped < case.built_serial {
-            assert!(
-                case.triples_striped < case.triples_serial,
-                "rank {}: {} of {} strips but all {} triples evaluated",
-                ctx.rank,
-                case.built_striped,
-                case.built_serial,
-                case.triples_serial
+        if ctx.size > 1 {
+            assert_eq!(
+                totals[2] as u64, case.triples_serial,
+                "(P|mn) shell triples summed over ranks vs serial"
             );
         }
         assert!(totals[1] as usize >= case.built_serial);

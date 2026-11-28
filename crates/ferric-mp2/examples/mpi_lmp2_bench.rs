@@ -386,6 +386,9 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
         "memory_budget_bytes": budget,
         "strip_bytes_total": st.strip_bytes_total,
         "n_strips_built": st.n_strips_built,
+        "strip_exchange_bytes": st.strip_exchange_bytes,
+        "strip_exchange_rounds": st.strip_exchange_rounds,
+        "t_strip_exchange_s": st.t_strip_exchange_s,
         "cg_iterations": res.cg_iterations,
         "peak_rss_bytes": hwm,
     });
