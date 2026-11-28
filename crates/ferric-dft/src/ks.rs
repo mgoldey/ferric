@@ -547,9 +547,11 @@ fn commit_pending(
     let Some(p) = pending.take() else {
         return Ok(XcCommit::default());
     };
+    let t = ferric_core::timing::Stage::start("ks:commit-storage");
     let done = p
         .settle(screened, grid, nlc_grid)
         .map_err(|e| e.to_string())?;
+    t.end();
     *charge = done.charge;
     Ok(done.commit)
 }
@@ -1039,6 +1041,7 @@ impl KsXc {
             None => xc_def_from_name(xc_name)?,
             Some(w) => crate::libxc::xc_def_from_name_nspin_omega(xc_name, 1, w)?,
         };
+        let t = ferric_core::timing::Stage::start("ks:build-grids");
         let b = build_grids(
             mol,
             bs,
@@ -1050,6 +1053,7 @@ impl KsXc {
             &batch,
             defer,
         )?;
+        t.end();
         Ok(Self {
             xc,
             grid: b.grid,
@@ -1412,6 +1416,7 @@ impl KsXcUks {
             None => xc_def_from_name_nspin(xc_name, 2)?,
             Some(w) => crate::libxc::xc_def_from_name_nspin_omega(xc_name, 2, w)?,
         };
+        let t = ferric_core::timing::Stage::start("ks:build-grids");
         let b = build_grids(
             mol,
             bs,
@@ -1423,6 +1428,7 @@ impl KsXcUks {
             &batch,
             defer,
         )?;
+        t.end();
         Ok(Self {
             xc,
             grid: b.grid,

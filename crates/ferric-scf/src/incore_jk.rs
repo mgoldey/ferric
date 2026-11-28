@@ -350,6 +350,7 @@ impl IncoreEri {
         charge: Reservation,
     ) -> Result<Self, FerricError> {
         let t0 = std::time::Instant::now();
+        let stage = ferric_core::timing::Stage::start("incore:eri-build");
         let prep = rot.as_ref().map_or(parent, |r| &r.basis.prep);
         let n = prep.nbasis();
         let npair = n * (n + 1) / 2;
@@ -423,6 +424,7 @@ impl IncoreEri {
                 });
                 quartets.fetch_add(local, Ordering::Relaxed);
             });
+        stage.end();
         ctx.check_interrupted()?;
         Ok(IncoreEri {
             n,
