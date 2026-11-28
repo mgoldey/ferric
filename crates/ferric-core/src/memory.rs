@@ -29,6 +29,14 @@
 //!    warning naming the value and how to set `[memory] budget_gb` /
 //!    `FERRIC_MEM_BUDGET_GB`.
 //!
+//! # Under MPI
+//!
+//! Tiers 1-3 and 5 are per process: each rank of `mpirun -np N` gets the
+//! whole set figure. Tier 4 measures the NODE, which every rank on it shares,
+//! so `resolve_budget` divides it among the node-local ranks
+//! ([`node_sharers`](crate::memory::node_sharers)) when this process runs in
+//! a multi-rank MPI world.
+//!
 //! The resolved value and the source it came from are returned together by
 //! `resolve_budget` (see `BudgetResolution`) so callers can log the audit
 //! line; `resolve_budget_bytes` is the thin wrapper that returns just the bytes.
@@ -210,10 +218,18 @@ impl BudgetResolution {
         .then_some(self.bytes)
     }
 
-    /// The `source -> value` audit line for debug/trace logging.
+    /// The `source -> value` audit line for debug/trace logging. An
+    /// auto-detected budget that [`resolve_budget`] shared among node-local
+    /// MPI ranks says so.
     pub fn audit_line(&self) -> String {
+        let sharers = node_sharers();
+        let shared = if self.source == BudgetSource::AutoDetected && sharers > 1 {
+            format!(", divided among {sharers} ranks on this node")
+        } else {
+            String::new()
+        };
         format!(
-            "memory budget: {:.2} GiB  [source: {}]",
+            "memory budget: {:.2} GiB  [source: {}{shared}]",
             self.bytes as f64 / (1024.0 * 1024.0 * 1024.0),
             self.source.label()
         )
@@ -238,10 +254,40 @@ fn env_gib_bytes(var: &str) -> Option<usize> {
 ///
 /// Landing on [`BudgetSource::Fallback`] prints a once-per-process stderr
 /// warning ([`fallback_warning`]).
+///
+/// Under a multi-rank MPI world the auto-detected tier is this rank's share
+/// of the node ([`share_among_ranks`] with [`node_sharers`]); a set budget is
+/// per rank as given.
 pub fn resolve_budget(explicit: Option<usize>) -> BudgetResolution {
-    resolve_budget_with(explicit, detect_available_bytes, |msg| {
+    let r = resolve_budget_with(explicit, detect_available_bytes, |msg| {
         warn_once(&FALLBACK_WARNED, msg, |m| eprintln!("{m}"));
-    })
+    });
+    share_among_ranks(r, node_sharers())
+}
+
+/// How many processes share this node's detected memory: the node-local rank
+/// count ([`crate::parallel::local_ranks_per_node`]) when this process is in
+/// a multi-rank MPI world, else 1.
+pub fn node_sharers() -> usize {
+    match crate::parallel::mpi_world() {
+        Some((_, size)) if size > 1 => crate::parallel::local_ranks_per_node(),
+        _ => 1,
+    }
+}
+
+/// `r` with an auto-detected budget divided among `sharers` processes (each
+/// keeps at least one byte); any other source, and `sharers <= 1`, unchanged.
+/// The detected figure is the node's available memory, which `sharers` ranks
+/// would otherwise each plan to fill.
+pub fn share_among_ranks(r: BudgetResolution, sharers: usize) -> BudgetResolution {
+    if r.source == BudgetSource::AutoDetected && sharers > 1 {
+        BudgetResolution {
+            bytes: (r.bytes / sharers).max(1),
+            source: r.source,
+        }
+    } else {
+        r
+    }
 }
 
 /// Set once the fallback warning has been printed in this process.
@@ -870,6 +916,42 @@ mod tests {
             }
             assert!(v.iter().enumerate().all(|(i, &x)| x == i as f64));
         }
+    }
+
+    /// Only the auto-detected tier (a measurement of the node) is shared
+    /// among node-local ranks; a set budget and the fixed fallback are per
+    /// process, and one sharer changes nothing.
+    #[test]
+    fn only_the_auto_detected_budget_is_shared_among_ranks() {
+        let gib = 1usize << 30;
+        let r = |source| BudgetResolution {
+            bytes: 12 * gib,
+            source,
+        };
+        assert_eq!(
+            share_among_ranks(r(BudgetSource::AutoDetected), 3).bytes,
+            4 * gib
+        );
+        assert_eq!(
+            share_among_ranks(r(BudgetSource::AutoDetected), 1),
+            r(BudgetSource::AutoDetected)
+        );
+        for source in [
+            BudgetSource::Explicit,
+            BudgetSource::UnifiedEnv,
+            BudgetSource::LegacyOocEnv,
+            BudgetSource::LegacyEri3Env,
+            BudgetSource::Fallback,
+        ] {
+            assert_eq!(share_among_ranks(r(source), 6), r(source), "{source:?}");
+        }
+        let tiny = BudgetResolution {
+            bytes: 2,
+            source: BudgetSource::AutoDetected,
+        };
+        assert_eq!(share_among_ranks(tiny, 6).bytes, 1, "never a zero budget");
+        // A process outside an MPI world (this test binary) shares with no one.
+        assert_eq!(node_sharers(), 1);
     }
 
     /// `budget_reads_os` is false for an explicit budget, and otherwise true
