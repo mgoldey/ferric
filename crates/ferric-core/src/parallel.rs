@@ -882,6 +882,123 @@ impl ParallelContext {
     }
 }
 
+/// Typed collectives beyond the all-reduce: a root broadcast and a ragged
+/// all-to-all. Same call-site rule as [`ParallelContext::all_reduce_sum`]:
+/// serial points only, same order on every rank, never inside a rayon worker.
+impl ParallelContext {
+    /// Overwrite `data` on every rank with rank 0's values. No-op without a
+    /// multi-rank world. Every rank must pass the same length.
+    ///
+    /// The tool for state every rank must hold BIT-IDENTICALLY (a reference
+    /// SCF's orbitals, a factored metric): an all-reduce can round
+    /// differently per rank, and a recomputed factor can take a different
+    /// LAPACK path, while a broadcast copies bytes.
+    pub fn broadcast_from_root(&self, data: &mut [f64]) {
+        #[cfg(feature = "mpi")]
+        if let Some(world) = self.world() {
+            use mpi::traits::{Communicator, Root};
+            world.process_at_rank(0).broadcast_into(data);
+        }
+        #[cfg(not(feature = "mpi"))]
+        let _ = data;
+    }
+
+    /// Ragged all-to-all: `send` is the concatenation of this rank's messages
+    /// to ranks `0..size` (`send_counts[s]` values for rank `s`, in order).
+    /// Returns `(recv, offsets)`: the message from rank `r` is
+    /// `recv[offsets[r]..offsets[r + 1]]`. Receive sizes travel first (one
+    /// fixed-size all-to-all), so a receiver needs no prior knowledge of them.
+    /// Without a multi-rank world only the message to this rank itself is
+    /// delivered (for `size == 1`: `send` back unchanged); the others are
+    /// dropped, which is what a pinned [`Self::for_rank`] context simulates.
+    ///
+    /// Errors (on every rank alike, before any data moves) when a count or
+    /// displacement does not fit MPI's `int`; nothing here splits a message.
+    pub fn all_to_all_v(
+        &self,
+        send: &[f64],
+        send_counts: &[usize],
+    ) -> Result<(Vec<f64>, Vec<usize>), crate::FerricError> {
+        let size = self.size.max(1);
+        if send_counts.len() != size || send_counts.iter().sum::<usize>() != send.len() {
+            return Err(crate::FerricError::General(format!(
+                "all_to_all_v: {} counts summing to {} for {} ranks and {} values",
+                send_counts.len(),
+                send_counts.iter().sum::<usize>(),
+                size,
+                send.len()
+            )));
+        }
+        #[cfg(feature = "mpi")]
+        if let Some(world) = self.world() {
+            use mpi::datatype::{Partition, PartitionMut};
+            use mpi::traits::CommunicatorCollectives;
+            let to_count = |n: usize| i32::try_from(n).ok();
+            let displs = |counts: &[usize]| -> Vec<usize> {
+                counts
+                    .iter()
+                    .scan(0usize, |acc, &c| {
+                        let d = *acc;
+                        *acc += c;
+                        Some(d)
+                    })
+                    .collect()
+            };
+            let mut recv_counts = vec![0usize; size];
+            {
+                let s: Vec<u64> = send_counts.iter().map(|&c| c as u64).collect();
+                let mut r = vec![0u64; size];
+                world.all_to_all_into(&s[..], &mut r[..]);
+                for (d, v) in recv_counts.iter_mut().zip(r) {
+                    *d = v as usize;
+                }
+            }
+            let (sd, rd) = (displs(send_counts), displs(&recv_counts));
+            let fits = |c: &[usize], d: &[usize], total: usize| {
+                to_count(total).is_some() && c.iter().chain(d).all(|&x| to_count(x).is_some())
+            };
+            let total_recv: usize = recv_counts.iter().sum();
+            // Agree on the refusal, so no rank enters the exchange alone.
+            let mut ok = [
+                if fits(send_counts, &sd, send.len()) && fits(&recv_counts, &rd, total_recv) {
+                    0.0
+                } else {
+                    1.0
+                },
+            ];
+            self.all_reduce_sum(&mut ok);
+            if ok[0] != 0.0 {
+                return Err(crate::FerricError::General(
+                    "all_to_all_v: a message exceeds MPI's int count on some rank".into(),
+                ));
+            }
+            let as_i32 = |v: &[usize]| -> Vec<i32> { v.iter().map(|&x| x as i32).collect() };
+            let (sc, sdi, rc, rdi) = (
+                as_i32(send_counts),
+                as_i32(&sd),
+                as_i32(&recv_counts),
+                as_i32(&rd),
+            );
+            let mut recv = vec![0.0_f64; total_recv];
+            {
+                let sp = Partition::new(send, &sc[..], &sdi[..]);
+                let mut rp = PartitionMut::new(&mut recv[..], &rc[..], &rdi[..]);
+                world.all_to_all_varcount_into(&sp, &mut rp);
+            }
+            let mut offsets = rd;
+            offsets.push(total_recv);
+            return Ok((recv, offsets));
+        }
+        let start: usize = send_counts[..self.rank.min(size - 1)].iter().sum();
+        let own = send[start..start + send_counts[self.rank.min(size - 1)]].to_vec();
+        let mut offsets = vec![0usize; size + 1];
+        for o in offsets.iter_mut().skip(self.rank.min(size - 1) + 1) {
+            *o = own.len();
+        }
+        Ok((own, offsets))
+    }
+}
+
 impl Default for ParallelContext {
     fn default() -> Self {
         Self::new()
