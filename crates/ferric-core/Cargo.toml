@@ -37,7 +37,7 @@ windows-sys = { version = "0.61", features = [
 
 [features]
 default = []
-mpi = ["dep:mpi"]
+mpi = ["dep:mpi", "dep:cc", "dep:build-probe-mpi"]
 # CUDA backend. Compiles and runs (reporting `Unavailable`) on a machine with
 # no driver or toolkit; see src/gpu/mod.rs.
 gpu = ["dep:cudarc", "dep:libloading"]
@@ -49,6 +49,10 @@ test-seams = ["gpu"]
 # build.rs packs src/basis/bundled/*.json into one deduplicated, deflated blob.
 serde_json = { workspace = true }
 miniz_oxide = "0.8"
+# `mpi` feature only: compile src/mpi_in_place.c against the MPI headers, the
+# way mpi-sys builds its own shim. Both are already in Cargo.lock via mpi-sys.
+cc = { workspace = true, optional = true }
+build-probe-mpi = { version = "0.1.5", optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

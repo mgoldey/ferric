@@ -48,6 +48,32 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={BUNDLED_DIR}");
     pack_bundled_bases();
+    #[cfg(feature = "mpi")]
+    build_mpi_in_place_shim();
+}
+
+/// With the `mpi` feature, compile `src/mpi_in_place.c` (one function that
+/// returns `MPI_IN_PLACE`) against the MPI library mpi-sys found, the same
+/// way mpi-sys builds its own C shim: through `mpicc` when there is one.
+#[cfg(feature = "mpi")]
+fn build_mpi_in_place_shim() {
+    const SHIM: &str = "src/mpi_in_place.c";
+    println!("cargo:rerun-if-changed={SHIM}");
+    let lib = build_probe_mpi::probe()
+        .unwrap_or_else(|errs| panic!("the mpi feature needs an MPI library: {errs:?}"));
+    let mut build = cc::Build::new();
+    build.file(SHIM);
+    match lib.mpicc {
+        Some(mpicc) => {
+            build.compiler(mpicc);
+        }
+        None => {
+            for inc in &lib.include_paths {
+                build.include(inc);
+            }
+        }
+    }
+    build.compile("ferric_mpi_in_place");
 }
 
 /// Index of `v` in `pool`, appending it if new.

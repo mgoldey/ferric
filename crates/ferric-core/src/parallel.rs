@@ -310,20 +310,65 @@ impl ParallelContext {
     /// an `ndarray` goes through [`Self::all_reduce_sum_array`], which takes
     /// care of the layout. Call it from a serial reduction point only (see
     /// `world()`).
+    ///
+    /// The reduction is IN PLACE (`MPI_IN_PLACE`): MPI reads and writes `data`
+    /// itself, so no second buffer of `data.len()` is allocated or copied
+    /// back. The sum is MPI's own `MPI_SUM` over the same communicator as a
+    /// two-buffer `MPI_Allreduce`, and gives the same bits (pinned by the
+    /// `mpi_reduce_in_place` test). Lengths above `i32::MAX` (MPI's count
+    /// type) go in consecutive chunks; see [`Self::all_reduce_sum_in_chunks`].
     pub fn all_reduce_sum(&self, data: &mut [f64]) {
+        self.all_reduce_sum_in_chunks(data, i32::MAX as usize);
+    }
+
+    /// [`Self::all_reduce_sum`] in consecutive chunks of at most `max_count`
+    /// elements (clamped to `1..=i32::MAX`), one in-place `MPI_Allreduce`
+    /// each. Every rank must pass the same length and `max_count`. Public
+    /// so the chunk edges are testable at small sizes; callers want
+    /// [`Self::all_reduce_sum`].
+    #[doc(hidden)]
+    pub fn all_reduce_sum_in_chunks(&self, data: &mut [f64], max_count: usize) {
         #[cfg(feature = "mpi")]
         if let Some(world) = self.world() {
-            use mpi::traits::CommunicatorCollectives;
-            let mut global = vec![0.0_f64; data.len()];
-            world.all_reduce_into(
-                data,
-                global.as_mut_slice(),
-                mpi::collective::SystemOperation::sum(),
-            );
-            data.copy_from_slice(&global);
+            use mpi::collective::SystemOperation;
+            use mpi::datatype::Equivalence;
+            use mpi::raw::AsRaw;
+
+            extern "C" {
+                /// `MPI_IN_PLACE` from the linked library's own `mpi.h`
+                /// (`src/mpi_in_place.c`); rsmpi 0.7 does not expose it.
+                fn ferric_mpi_in_place() -> *mut std::ffi::c_void;
+            }
+
+            let max_count = max_count.clamp(1, i32::MAX as usize);
+            for chunk in data.chunks_mut(max_count) {
+                let count = std::ffi::c_int::try_from(chunk.len())
+                    .expect("chunk length is clamped to i32::MAX");
+                // SAFETY: MPI_Allreduce with sendbuf = MPI_IN_PLACE reads its
+                // input from and writes its result to recvbuf. `chunk` is an
+                // exclusively borrowed, initialized run of `count` f64 for the
+                // whole (blocking) call, matched by the MPI_DOUBLE datatype
+                // (`f64::equivalent_datatype`); nothing else aliases it. The
+                // communicator is MPI_COMM_WORLD, valid while the parked
+                // Universe lives, and we are at a serial reduction point (see
+                // `world()`), as MPI_THREAD_SERIALIZED requires. Its error
+                // handler is MPI_ERRORS_ARE_FATAL, so a failure aborts rather
+                // than returning; the code is checked anyway.
+                let rc = unsafe {
+                    mpi::ffi::MPI_Allreduce(
+                        ferric_mpi_in_place(),
+                        chunk.as_mut_ptr().cast(),
+                        count,
+                        f64::equivalent_datatype().as_raw(),
+                        SystemOperation::sum().as_raw(),
+                        world.as_raw(),
+                    )
+                };
+                assert_eq!(rc, 0, "in-place MPI_Allreduce returned error code {rc}");
+            }
         }
         #[cfg(not(feature = "mpi"))]
-        let _ = data;
+        let _ = (data, max_count);
     }
 
     /// `(max, min)` of `value` over the ranks. With nothing to reduce
@@ -368,6 +413,13 @@ impl ParallelContext {
     /// in place, any other through a standard-layout copy. With nothing to
     /// reduce ([`Self::reduces`] false) the array is not touched, so no
     /// layout can make this fail.
+    ///
+    /// The copy is kept on purpose for every non-standard layout, a
+    /// contiguous column-major one included: reducing such an array in its
+    /// MEMORY order would be right only if every rank's array had the same
+    /// strides, which nothing here can check without another collective.
+    /// The SCF's reduced matrices (J, K, `d_P`, the RI-MP2 `g_i`) are built
+    /// standard-layout, so they take the in-place branch and copy nothing.
     pub fn all_reduce_sum_array<S, D>(&self, a: &mut ndarray::ArrayBase<S, D>)
     where
         S: ndarray::DataMut<Elem = f64>,
