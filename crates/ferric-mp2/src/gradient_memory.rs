@@ -180,13 +180,14 @@ pub fn fitted_gradient_plan(
 
 /// Refuse a fitted MP2-family gradient whose declared peak
 /// ([`fitted_gradient_plan`], with the process's resident set at entry) does
-/// not fit `budget_bytes`, before any integral is computed. The error names
-/// every term and the two ways out.
+/// not fit the budget `explicit_budget` resolves to
+/// ([`ferric_core::memory::resolve_budget_bytes`]), before any integral is
+/// computed. The error names every term and the two ways out.
 pub fn preflight_fitted_gradient(
     s: FittedGradientShape,
-    budget_bytes: usize,
+    explicit_budget: Option<usize>,
 ) -> Result<(), FerricError> {
-    let baseline = ferric_core::memory::read_own_rss_bytes().unwrap_or(0);
+    let (budget_bytes, baseline) = budget_and_rss_baseline(explicit_budget);
     fitted_gradient_plan(s, budget_bytes, baseline)
         .check()
         .map_err(|e| {
@@ -196,6 +197,20 @@ pub fn preflight_fitted_gradient(
                  reference ([scf] jk = \"exact\", Python scf_jk=\"exact\")"
             ))
         })
+}
+
+/// The resolved budget of a preflight and the process RSS it starts from.
+/// When the budget came from the OS (`MemAvailable`, which already excludes
+/// the allocator's retained free heap), that heap is handed back first so the
+/// RSS does not count it a second time (rationale: `ferric_dft::ks`
+/// `grid_working_budget`).
+fn budget_and_rss_baseline(explicit_budget: Option<usize>) -> (usize, usize) {
+    let budget_bytes = ferric_core::memory::resolve_budget_bytes(explicit_budget);
+    if ferric_core::memory::budget_reads_os(explicit_budget) {
+        ferric_core::memory::sys::release_free_heap();
+    }
+    let baseline = ferric_core::memory::read_own_rss_bytes().unwrap_or(0);
+    (budget_bytes, baseline)
 }
 
 /// [`EXCHANGE_CHANNEL_RANK2_BOUND`] of the open-shell bilinear derivative
@@ -360,9 +375,9 @@ pub fn fitted_gradient_plan_unrestricted(
 /// ([`fitted_gradient_plan_unrestricted`]).
 pub fn preflight_fitted_gradient_unrestricted(
     s: UnrestrictedFittedGradientShape,
-    budget_bytes: usize,
+    explicit_budget: Option<usize>,
 ) -> Result<(), FerricError> {
-    let baseline = ferric_core::memory::read_own_rss_bytes().unwrap_or(0);
+    let (budget_bytes, baseline) = budget_and_rss_baseline(explicit_budget);
     fitted_gradient_plan_unrestricted(s, budget_bytes, baseline)
         .check()
         .map_err(|e| {

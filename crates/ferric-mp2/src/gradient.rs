@@ -1256,7 +1256,6 @@ pub(crate) fn solve_rhf_reference(
         // The fitted route keeps the reference's RI-J/RI-K tensors through
         // the gradient: check the whole peak before any integral, and size
         // the reference's tensors by the same budget.
-        let budget = ferric_core::memory::resolve_budget_bytes(mp2_config.memory_budget_bytes);
         let shape = crate::gradient_memory::FittedGradientShape::new(
             mol,
             &obs,
@@ -1264,7 +1263,7 @@ pub(crate) fn solve_rhf_reference(
             aux,
             mp2_config.frozen_core,
         )?;
-        crate::gradient_memory::preflight_fitted_gradient(shape, budget)?;
+        crate::gradient_memory::preflight_fitted_gradient(shape, mp2_config.memory_budget_bytes)?;
         rhf_cfg.three_index_budget_bytes = mp2_config.memory_budget_bytes.unwrap_or(0);
     }
     let bounds = SchwarzBounds::compute(ref_op, &obs)?;
