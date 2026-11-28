@@ -127,9 +127,7 @@ fn trivial_limit_matches_global_domain_fit_and_canonical() {
         compute_reference: true,
         eps: 0.0,
         frozen_core: 1,
-        // 1e-9 against canonical RI-MP2: below what the 1e-7 Ha default target guarantees
-        cg_energy_target: CgEnergyTarget::Strict,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let glob_cfg = AmplitudeLmp2Config {
         fit_radius_bohr: Some(1e6),
@@ -181,9 +179,7 @@ fn trivial_limit_holds_for_erfc() {
         compute_reference: true,
         eps: 0.0,
         frozen_core: 0,
-        // 1e-9 against canonical RI-MP2: below what the 1e-7 Ha default target guarantees
-        cg_energy_target: CgEnergyTarget::Strict,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let (dir, _) = amplitude_lmp2_direct(
         &su.mol,
@@ -594,9 +590,7 @@ fn terfc_direct_probe() {
             compute_reference: true,
             eps: 0.0,
             frozen_core: fc,
-            // 1e-9 against canonical RI-MP2: below what the 1e-7 Ha default target guarantees
-            cg_energy_target: CgEnergyTarget::Strict,
-            ..Default::default()
+            ..AmplitudeLmp2Config::strict_cg()
         };
         let (coul, _) = amplitude_lmp2_direct(
             &su.mol,
@@ -829,9 +823,7 @@ fn aux_major_trivial_limit_matches_canonical() {
             eps: 0.0,
             frozen_core: 4,
             compute_reference: true,
-            // 1e-9 against canonical RI-MP2: below what the 1e-7 Ha default target guarantees
-            cg_energy_target: CgEnergyTarget::Strict,
-            ..Default::default()
+            ..AmplitudeLmp2Config::strict_cg()
         };
         let dcfg = DirectConfig {
             eri3_pass: Eri3Pass::AuxMajor,
@@ -2244,8 +2236,7 @@ fn rtol_row(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64, in_core: bo
         frozen_core: fc,
         pair_gate_cal: Some(cal),
         cg_rtol: rtol,
-        cg_energy_target: CgEnergyTarget::Strict,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let run_direct = |rtol| {
         amplitude_lmp2_direct(

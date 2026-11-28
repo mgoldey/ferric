@@ -588,8 +588,7 @@ fn default_cg_rtol_size_rows_are_within_their_bound() {
                     frozen_core: carbons,
                     pair_gate_cal: Some(cal),
                     cg_rtol: rtol,
-                    cg_energy_target: CgEnergyTarget::Strict,
-                    ..Default::default()
+                    ..AmplitudeLmp2Config::strict_cg()
                 };
                 amplitude_lmp2_direct(
                     &mol,
