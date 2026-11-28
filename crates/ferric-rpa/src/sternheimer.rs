@@ -7,25 +7,8 @@
 //! tensors — no AO-space Fock rebuild is needed at this level.
 
 use crate::channel::RpaChannel;
+use ferric_core::blas_ffi::dsyrk_;
 use ndarray::{Array1, Array2, ArrayView2, Axis, Zip};
-
-// Direct BLAS DSYRK binding — OpenBLAS is already linked via openblas-src.
-// Avoids adding a cblas/blas-sys dependency just for a symmetric rank-k update.
-// Fortran interface: dsyrk(uplo, trans, n, k, alpha, A, lda, beta, C, ldc).
-extern "C" {
-    fn dsyrk_(
-        uplo: *const u8,
-        trans: *const u8,
-        n: *const i32,
-        k: *const i32,
-        alpha: *const f64,
-        a: *const f64,
-        lda: *const i32,
-        beta: *const f64,
-        c: *mut f64,
-        ldc: *const i32,
-    );
-}
 
 /// Compute C = A · A^T using DSYRK (symmetric rank-k update).
 ///

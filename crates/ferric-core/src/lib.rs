@@ -13,6 +13,9 @@
 /// Gaussian basis sets: [`BasisSet`](basis::BasisSet), [`Shell`](basis::Shell), BSE-JSON/G94 parsers, and the bundled-set registry (64 sets plus the def2 ECP file, packed into one compressed blob).
 pub mod basis;
 mod basis_util;
+/// Raw Fortran BLAS bindings (`dgemm_`, `dgemv_`, `dsymm_`, `dsyrk_`, `dtrmm_`)
+/// shared by the direct-BLAS call sites.
+pub mod blas_ffi;
 /// OpenBLAS thread counts (parallel-region baseline, serial sections) and
 /// thread stack sizes.
 pub mod blas_threads;

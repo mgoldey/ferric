@@ -172,25 +172,22 @@ pub fn own_cpu_seconds() -> Option<f64> {
 ///
 /// It costs about 50 ms per GB released and the pages fault back in on reuse,
 /// so call it once per budget decision, never per iteration.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub fn release_free_heap() -> bool {
-    imp::release_free_heap()
+    // SAFETY: `malloc_trim` takes no pointers and only returns free pages to
+    // the kernel; it is thread-safe (it locks each arena it trims).
+    unsafe { libc::malloc_trim(0) != 0 }
+}
+
+/// [`release_free_heap`] off glibc Linux: nothing to release, `false`.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn release_free_heap() -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
 mod imp {
     use super::{parse_proc_stat_cpu_seconds, parse_status_kb_field};
-
-    #[cfg(target_env = "gnu")]
-    pub(super) fn release_free_heap() -> bool {
-        // SAFETY: `malloc_trim` takes no pointers and only returns free pages to
-        // the kernel; it is thread-safe (it locks each arena it trims).
-        unsafe { libc::malloc_trim(0) != 0 }
-    }
-
-    #[cfg(not(target_env = "gnu"))]
-    pub(super) fn release_free_heap() -> bool {
-        false
-    }
 
     fn read(path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
@@ -260,10 +257,6 @@ mod imp {
 
     pub(super) fn total_ram_bytes() -> Option<usize> {
         sysctl_u64(c"hw.memsize").map(|b| usize::try_from(b).unwrap_or(usize::MAX))
-    }
-
-    pub(super) fn release_free_heap() -> bool {
-        false
     }
 
     pub(super) fn available_ram_bytes() -> Option<usize> {
@@ -357,10 +350,6 @@ mod imp {
         usize::try_from(v).unwrap_or(usize::MAX)
     }
 
-    pub(super) fn release_free_heap() -> bool {
-        false
-    }
-
     pub(super) fn available_ram_bytes() -> Option<usize> {
         memory_status().map(|s| to_usize(s.ullAvailPhys))
     }
@@ -404,10 +393,6 @@ mod imp {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod imp {
-    pub(super) fn release_free_heap() -> bool {
-        false
-    }
-
     pub(super) fn available_ram_bytes() -> Option<usize> {
         None
     }

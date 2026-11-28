@@ -855,11 +855,16 @@ pub struct KsXc {
 /// SCF in the same process (a repeat, a ladder rung, a DF-guess pre-stage, a
 /// geometry step) could push the AO blocks to recompute. See
 /// [`ferric_core::memory::sys::release_free_heap`] for the measurement. The
-/// storage choice it can move is bit-identical either way.
+/// storage choice it can move is bit-identical either way. It runs only when
+/// one of those figures is read: an explicit (or env) budget answered by the
+/// pool's ledger reads neither, so the trim and its re-faults are skipped.
 fn grid_working_budget(memory_budget_bytes: Option<usize>) -> usize {
-    ferric_core::memory::sys::release_free_heap();
+    let pool = ferric_core::memory::pool::global();
+    if pool.is_none() || ferric_core::memory::budget_reads_os(memory_budget_bytes) {
+        ferric_core::memory::sys::release_free_heap();
+    }
     let ceiling = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
-    match ferric_core::memory::pool::global() {
+    match pool {
         // Deterministic: capacity minus what THIS job has reserved.
         Some(pool) => pool.available_bytes().min(ceiling),
         // Unbudgeted: unchanged historical behaviour.
