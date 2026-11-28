@@ -3398,7 +3398,15 @@ fn group_owners(
 /// pairs with; empty for an occupied this rank never fits). Integral-free and
 /// the same arithmetic on every rank, so the ranks agree on the owners
 /// without talking. A group's weight is a flop proxy for its fit: `d²·(d +
-/// Σ_pairs |C_ij|)` for a domain of `d` functions.
+/// Σ_pairs |V_i ∪ V_j|)` for a domain of `d` functions.
+///
+/// Calibrated against measured per-group walls (`FERRIC_LMP2_GROUP_TRACE`,
+/// one thread, eps 1e-4): R² 0.953 on C20 / 6-31G (251 groups), 0.907 on
+/// C12 (42 groups). Adding a per-distinct-occupied `d²` term and a per-group
+/// constant (~8 ms) fits better (R² 0.988 / 0.942 with the C20 constants) but
+/// did NOT balance the ranks better: pair-fit work max/mean went 1.04 →
+/// 1.01 at 3x2 and 1.05 → 1.08 at 6x1, with no LMP2 wall gain beyond the
+/// run-to-run spread, so the plain proxy stays.
 fn rank_stripe(
     ctx: ferric_core::parallel::ParallelContext,
     keep: &[bool],
@@ -3426,14 +3434,14 @@ fn rank_stripe(
         .iter()
         .map(|(dsh, pxs)| {
             let d: usize = dsh.iter().map(|&sh| dims_df[sh]).sum();
-            let n: usize = pxs
+            let cv: usize = pxs
                 .iter()
                 .map(|&px| {
                     let (i, j) = unique[px];
                     sorted_union([virt_dom[i].iter().copied(), virt_dom[j].iter().copied()]).len()
                 })
                 .sum();
-            (d * d) as f64 * (d + n) as f64
+            (d * d) as f64 * (d + cv) as f64
         })
         .collect();
     let owner = group_owners(&group_list, &unique, &pos, &weight, ctx.size);
@@ -4552,6 +4560,7 @@ fn fit_pair_slots(
         tripped: Mutex::new(None),
     });
     let (in_flight, in_flight_peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let trace_groups = std::env::var_os(GROUP_TRACE_ENV).is_some_and(|v| !v.is_empty());
     let run_group = |(dsh, pxs): &(Vec<usize>, Vec<usize>)| -> GroupResult {
         if charge.as_ref().is_some_and(BlockCharge::is_tripped) {
             return Ok((Vec::new(), GroupCounts::default()));
@@ -4579,6 +4588,9 @@ fn fit_pair_slots(
         };
         in_flight.fetch_sub(1, Ordering::Relaxed);
         let out = out?;
+        if trace_groups {
+            trace_group(&ctx, &pre.virt_dom, dsh, pxs, &out.1);
+        }
         if let Some(c) = &charge {
             c.charge(&out.0);
         }
@@ -4766,6 +4778,41 @@ fn fit_pairs(
     let (slots, base_bytes) = fit_pair_slots(input, stats)?;
     let ctx = pre.stripe.as_ref().map(|s| s.ctx);
     gather_ragged(slots, ctx, gate, base_bytes, t0, stats)
+}
+
+/// Set (non-empty) to print one `[lmp2-group]` line per fitted domain group
+/// to stderr: its aux functions `d`, pair count `n`, `Σ|V_i ∪ V_j|` (`cv`,
+/// the integral-free size the rank stripe weighs), `Σ|candidates|` (`cc`)
+/// and its wall seconds. The data the group cost proxy is calibrated on.
+const GROUP_TRACE_ENV: &str = "FERRIC_LMP2_GROUP_TRACE";
+
+fn trace_group(
+    ctx: &PairFitCtx<'_>,
+    virt_dom: &[Vec<usize>],
+    dsh: &[usize],
+    pxs: &[usize],
+    counts: &GroupCounts,
+) {
+    let d: usize = dsh.iter().map(|&sh| ctx.dims_df[sh]).sum();
+    let cv: usize = pxs
+        .iter()
+        .map(|&px| {
+            let (i, j) = ctx.unique[px];
+            sorted_union([virt_dom[i].iter().copied(), virt_dom[j].iter().copied()]).len()
+        })
+        .sum();
+    let cc: usize = pxs.iter().map(|&px| ctx.pair_cands[px].len()).sum();
+    let t = counts.t;
+    eprintln!(
+        "[lmp2-group] d={d} n={} cv={cv} cc={cc} nocc={} wall={:.6} parts={:.6},{:.6},{:.6},{:.6}",
+        pxs.len(),
+        counts.n_occ,
+        t.iter().sum::<f64>(),
+        t[0],
+        t[1],
+        t[2],
+        t[3]
+    );
 }
 
 /// Pairs grouped by their pair domain D_ij (shell list), groups ordered by

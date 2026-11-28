@@ -305,6 +305,7 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
         .expect("lmp2");
     let wall = t0.elapsed().as_secs_f64();
     let hwm = vm_hwm();
+    let spread = ferric_mp2::ragged::spread_totals();
     let tm = &res.timings;
 
     // NaN (an unsplit eri3 timer) is not JSON: serde_json writes null.
@@ -390,6 +391,9 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
         "strip_exchange_rounds": st.strip_exchange_rounds,
         "t_strip_exchange_s": st.t_strip_exchange_s,
         "cg_iterations": res.cg_iterations,
+        "pcg_spread_calls": spread.0,
+        "pcg_spread_elems": spread.1,
+        "t_pcg_spread_s": spread.2,
         "peak_rss_bytes": hwm,
     });
     println!("{line}");

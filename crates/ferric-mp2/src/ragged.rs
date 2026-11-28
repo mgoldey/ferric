@@ -7,6 +7,24 @@
 use ndarray::Array2;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SPREAD_CALLS: AtomicU64 = AtomicU64::new(0);
+static SPREAD_ELEMS: AtomicU64 = AtomicU64::new(0);
+static SPREAD_NANOS: AtomicU64 = AtomicU64::new(0);
+
+/// Process-wide totals of the shared PCG's vector exchange (every
+/// `RaggedShare` spread since start): `(calls, f64 elements reduced, wall
+/// seconds)`. The exchange is a zero-padded all-reduce over the whole
+/// amplitude vector, so each call moves `8 · elements` bytes into the
+/// reduction on every rank. Diagnostic only; nothing reads it back.
+pub fn spread_totals() -> (u64, u64, f64) {
+    (
+        SPREAD_CALLS.load(Ordering::Relaxed),
+        SPREAD_ELEMS.load(Ordering::Relaxed),
+        SPREAD_NANOS.load(Ordering::Relaxed) as f64 * 1e-9,
+    )
+}
 
 /// One pair's ragged domain block: indices, sparsity pattern, and local integrals.
 #[derive(Debug, Clone)]
@@ -164,7 +182,12 @@ impl Ragged {
                 *b = Array2::zeros((pb.da.len(), pb.db.len()));
             }
         }
+        let t0 = std::time::Instant::now();
         crate::ragged_transport::exchange_blocks(&s.ctx, v, &s.owned);
+        let elems: usize = v.iter().map(Array2::len).sum();
+        SPREAD_CALLS.fetch_add(1, Ordering::Relaxed);
+        SPREAD_ELEMS.fetch_add(elems as u64, Ordering::Relaxed);
+        SPREAD_NANOS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// Heap bytes the ragged system holds: every block's storage, the
