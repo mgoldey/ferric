@@ -127,12 +127,51 @@ N_BDOTX_CHECK = 24
 NATIVE_TOL_EV = 1e-6
 BDOTX_TOL = 1e-10
 
+# Screened range-separated hybrid (book/src/19-tddft/08-srsh.md): ferric's
+# parameterised name resolves to libxc HYB_GGA_XC_CAM_PBEH with external
+# parameters; PySCF gets the same functional assembled from its pieces,
+# RSH(c_lr; c_sr - c_lr; omega) + (1 - c_lr) PBE_x + beta HJS-PBE_x^SR(omega)
+# + PBE_c, so the reference does not go through libxc's CAM_PBEH ext-param
+# code at all. alpha = 0.35, alpha + beta = 1/37.5, omega = 0.192 is
+# PMC13671178's SRSH-PCM setting for cis-azobenzene in acetonitrile.
+SRSH_ALPHA = 0.35
+SRSH_EPS = 37.5
+SRSH_OMEGA = 0.192
+SRSH_DBETA = 0.05  # the beta_shift control: beta + 0.05, everything else equal
+SRSH = "SRSH-PBE(alpha=0.35, eps=37.5, omega=0.192)"
+
+
+def srsh_beta(alpha, eps):
+    """beta = 1/eps - alpha, in the same floating-point order as ferric."""
+    return 1.0 / eps - alpha
+
+
+def srsh_name(alpha, beta, omega):
+    return f"SRSH-PBE(alpha={alpha!r}, beta={beta!r}, omega={omega!r})"
+
+
+def srsh_pyscf(alpha, beta, omega):
+    """PySCF xc string of SRSH-PBE (alpha SR, alpha + beta LR exact exchange).
+    `+-` because PySCF's parser mangles `X_PBE-0.3` (its dash-name table)."""
+    lr = alpha + beta
+    return (
+        f"RSH({lr!r};{-beta!r};{omega!r})+{1.0 - lr!r}*GGA_X_PBE"
+        f"+{beta!r}*GGA_X_HJS_PBE,GGA_C_PBE"
+    )
+
+
+SRSH_BETA = srsh_beta(SRSH_ALPHA, SRSH_EPS)
+SRSH_SHIFTED = srsh_name(SRSH_ALPHA, SRSH_BETA + SRSH_DBETA, SRSH_OMEGA)
+
 FUNCTIONALS = {
     "HF": None,
     "PBE": "GGA_X_PBE,GGA_C_PBE",
     "B3LYP": "HYB_GGA_XC_B3LYP",
     "HYB_GGA_XC_CAM_B3LYP": "HYB_GGA_XC_CAM_B3LYP",
+    SRSH: srsh_pyscf(SRSH_ALPHA, SRSH_BETA, SRSH_OMEGA),
 }
+# SRSH keys whose reference also stores the beta_shift control.
+BETA_SHIFT = {SRSH: srsh_pyscf(SRSH_ALPHA, SRSH_BETA + SRSH_DBETA, SRSH_OMEGA)}
 # key -> (xyz under testdata/molecules, charge, multiplicity, functionals,
 #         restricted triplets, native PySCF check functionals)
 MOLECULES = {
@@ -140,19 +179,26 @@ MOLECULES = {
         "h2co.xyz",
         0,
         1,
-        ("HF", "PBE", "B3LYP", "HYB_GGA_XC_CAM_B3LYP"),
+        ("HF", "PBE", "B3LYP", "HYB_GGA_XC_CAM_B3LYP", SRSH),
         True,
-        ("HF", "B3LYP"),
+        ("HF", "B3LYP", SRSH),
     ),
     "formylphenolate": (
         "validation/4-formylphenolate.xyz",
         -1,
         1,
-        ("HF", "B3LYP", "HYB_GGA_XC_CAM_B3LYP"),
+        ("HF", "B3LYP", "HYB_GGA_XC_CAM_B3LYP", SRSH),
         True,
         (),
     ),
-    "nh2": ("nh2.xyz", 0, 2, ("HF", "PBE", "HYB_GGA_XC_CAM_B3LYP"), False, ("HF",)),
+    "nh2": (
+        "nh2.xyz",
+        0,
+        2,
+        ("HF", "PBE", "HYB_GGA_XC_CAM_B3LYP", SRSH),
+        False,
+        ("HF",),
+    ),
     "dfhbi": (
         "validation/dfhbi_phenolate.xyz",
         -1,
@@ -413,6 +459,26 @@ def native_check(atoms, charge, mult, xc, cav_ref):
     return worst
 
 
+def beta_shift_control(mol, xc_shifted, ri, unrestricted, cav):
+    """SRSH with beta + SRSH_DBETA (alpha, omega, eps unchanged): vacuum and
+    PCM SCF energies, vacuum and nonequilibrium TDA singlets. ferric must
+    reproduce these with the shifted name, and the unshifted reference must
+    sit far from them (the override reaches every path, and moves it)."""
+    mf_vac = run_scf(mol, xc_shifted, None, unrestricted)
+    vac = roots(mf_vac, ri, None, mol, unrestricted, False)
+    mf = run_scf(mol, xc_shifted, EPS, unrestricted)
+    m_neq, _, _ = pcm_block(mol, EPS_OPTICAL, mo_pairs(mf, unrestricted), cav)
+    neq = roots(mf, ri, m_neq, mol, unrestricted, False)
+    return {
+        "name": SRSH_SHIFTED,
+        "xc_pyscf": xc_shifted,
+        "e_scf_vacuum": float(mf_vac.e_tot),
+        "e_scf_pcm": float(mf.e_tot),
+        "vacuum_tda_ev": tda_singlet_ev(vac, unrestricted),
+        "nonequilibrium_tda_ev": tda_singlet_ev(neq, unrestricted),
+    }
+
+
 def short(v, n=5):
     return [round(x, 4) for x in v[:n]]
 
@@ -492,6 +558,10 @@ def run_case(mol_key, only=None):
                 },
             },
         }
+        if name in BETA_SHIFT:
+            case["controls"]["beta_shift"] = beta_shift_control(
+                mol, BETA_SHIFT[name], ri, unrestricted, cav
+            )
         if name in native:
             case["native_pyscf_max_dev_ev"] = native_check(atoms, charge, mult, xc, cav)
         rec["cases"][name] = case
@@ -531,7 +601,10 @@ def run_case(mol_key, only=None):
 
 def main(argv):
     mols = [argv[1]] if len(argv) > 1 else list(MOLECULES)
-    only = argv[2].split(",") if len(argv) > 2 else None
+    only = None
+    if len(argv) > 2:
+        # An SRSH-PBE(...) key contains commas: an exact key is one key.
+        only = [argv[2]] if argv[2] in FUNCTIONALS else argv[2].split(",")
     OUTDIR.mkdir(parents=True, exist_ok=True)
     for m in mols:
         rec = run_case(m, only)

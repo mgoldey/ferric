@@ -619,3 +619,217 @@ native!(
 );
 native!(native_dfhbi_cam_b3lyp, "dfhbi", "HYB_GGA_XC_CAM_B3LYP", CAM);
 native!(native_nh2_pbe, "nh2", "PBE", Some("PBE"));
+
+// ---------------------------------------------------------------------------
+// Screened range-separated hybrid (SRSH-PBE), gas phase and in IEF-PCM.
+// ---------------------------------------------------------------------------
+
+/// The SRSH key the generator stores (PMC13671178's cis-azobenzene setting):
+/// α = 0.35, α + β = 1/37.5, ω = 0.192.
+const SRSH: &str = "SRSH-PBE(alpha=0.35, eps=37.5, omega=0.192)";
+
+/// `SRSH-PBE` with the vacuum (no PCM) reference SCF and response: SCF energy
+/// and the lowest roots, TDA and Casida.
+fn check_vacuum(mol: &str, key: &str, xc: Option<&str>, solver: TddftSolver) {
+    let refj = load_ref(mol);
+    let case = &refj["cases"][key];
+    let unrestricted = refj["multiplicity"].as_u64().unwrap() > 1;
+    let s = setup(&refj, xc, None);
+    let base = format!("{mol}/{BASIS}/{key} vacuum");
+    let e_ref = case["e_scf_vacuum"].as_f64().unwrap();
+    let de = (s.scf.energy - e_ref).abs();
+    println!(
+        "{base}: E_SCF ferric {:.10} PySCF {e_ref:.10} (|d| {de:.1e})",
+        s.scf.energy
+    );
+    assert!(
+        de < SCF_TOL,
+        "{base}: vacuum SCF energy differs by {de:e} Ha"
+    );
+    let rec = singlets(&case["vacuum"], unrestricted);
+    let tda = run(
+        &s,
+        xc,
+        TddftMethod::Tda,
+        ResponseSpin::Singlet,
+        solver,
+        None,
+    )
+    .unwrap();
+    compare(&format!("{base} TDA"), &tda, &rec["tda"], false);
+    let cas = run(
+        &s,
+        xc,
+        TddftMethod::Casida,
+        ResponseSpin::Singlet,
+        solver,
+        None,
+    );
+    compare_casida(&base, cas, &rec["casida"], false);
+}
+
+/// The β override reaches every path and moves it.
+///
+/// The stored `beta_shift` control is PySCF's SRSH with β + 0.05 (α, ω and
+/// the solvent unchanged). ferric with the shifted name must reproduce it to
+/// the bar, gas and nonequilibrium PCM, and each path-specific mismatch must
+/// sit `NEG_CONTROL_FACTOR` bars from both the reference and the control:
+///
+/// * SCF at β + δ, response at β: the SCF (exact-exchange mixing and the
+///   libxc complement) consumed β;
+/// * SCF at β, response at β + δ: the response (its exchange mixing and the
+///   f_xc kernel) consumed β, under PCM.
+fn check_beta_shift(mol: &str, solver: TddftSolver) {
+    let refj = load_ref(mol);
+    let case = &refj["cases"][SRSH];
+    let ctl = &case["controls"]["beta_shift"];
+    let shifted = ctl["name"].as_str().unwrap();
+    let unrestricted = refj["multiplicity"].as_u64().unwrap() > 1;
+    let p = &refj["pcm"];
+    let (eps, eps_inf) = (
+        p["eps"].as_f64().unwrap(),
+        p["eps_optical"].as_f64().unwrap(),
+    );
+    let tess = pyscf_cavity(&refj);
+    let ground = injected(eps, &tess);
+    let neq = TddftPcm::nonequilibrium(ground.clone(), eps_inf).unwrap();
+    let base = format!("{mol}/{BASIS} beta_shift [{shifted}]");
+
+    let truth_vac = f64s(&singlets(&case["vacuum"], unrestricted)["tda"]["omega_ev"]);
+    let truth_neq = f64s(&singlets(&case["nonequilibrium"], unrestricted)["tda"]["omega_ev"]);
+    let ctl_vac = f64s(&ctl["vacuum_tda_ev"]);
+    let ctl_neq = f64s(&ctl["nonequilibrium_tda_ev"]);
+
+    for (label, pcm, truth, want, e_key) in [
+        ("vacuum", None, &truth_vac, &ctl_vac, "e_scf_vacuum"),
+        (
+            "nonequilibrium",
+            Some(&neq),
+            &truth_neq,
+            &ctl_neq,
+            "e_scf_pcm",
+        ),
+    ] {
+        let ground_pcm = pcm.map(|_| ground.clone());
+        let s_shift = setup(&refj, Some(shifted), ground_pcm.clone());
+        let e_want = ctl[e_key].as_f64().unwrap();
+        let de = (s_shift.scf.energy - e_want).abs();
+        println!("{base} {label}: E_SCF |d| {de:.1e} Ha");
+        assert!(
+            de < SCF_TOL,
+            "{base} {label}: shifted SCF energy off by {de:e} Ha"
+        );
+        let e_truth = case[e_key].as_f64().unwrap();
+        assert!(
+            (e_want - e_truth).abs() > NEG_CONTROL_FACTOR * SCF_TOL,
+            "{base} {label}: beta + 0.05 moves E_SCF by only {:e} Ha",
+            (e_want - e_truth).abs()
+        );
+        let both = run(
+            &s_shift,
+            Some(shifted),
+            TddftMethod::Tda,
+            ResponseSpin::Singlet,
+            solver,
+            pcm.cloned(),
+        )
+        .unwrap();
+        let d = max_dev(&ev(&both), want, N_CHECK);
+        println!("{base} {label}: shifted SCF + shifted response |dOmega| {d:.2e} eV");
+        assert!(d < TOL_EV, "{base} {label}: shifted roots off by {d:e} eV");
+        let gap = max_dev(truth, want, N_CHECK);
+        println!("{base} {label}: beta + 0.05 moves the PySCF roots by {gap:.4} eV");
+        assert!(
+            gap > NEG_CONTROL_FACTOR * TOL_EV,
+            "{base} {label}: beta + 0.05 moves the roots by only {gap:.2e} eV"
+        );
+
+        // SCF shifted, response unshifted.
+        let scf_only = run(
+            &s_shift,
+            Some(SRSH),
+            TddftMethod::Tda,
+            ResponseSpin::Singlet,
+            solver,
+            pcm.cloned(),
+        )
+        .unwrap();
+        // SCF unshifted, response shifted.
+        let s = setup(&refj, Some(SRSH), ground_pcm);
+        let resp_only = run(
+            &s,
+            Some(shifted),
+            TddftMethod::Tda,
+            ResponseSpin::Singlet,
+            solver,
+            pcm.cloned(),
+        )
+        .unwrap();
+        for (what, r) in [
+            ("SCF-only shift", &scf_only),
+            ("response-only shift", &resp_only),
+        ] {
+            let w = ev(r);
+            let to_truth = max_dev(&w, truth, N_CHECK);
+            let to_ctl = max_dev(&w, want, N_CHECK);
+            println!(
+                "{base} {label} {what}: {to_truth:.4} eV from the reference, {to_ctl:.4} eV \
+                 from the control"
+            );
+            assert!(
+                to_truth > NEG_CONTROL_FACTOR * TOL_EV && to_ctl > NEG_CONTROL_FACTOR * TOL_EV,
+                "{base} {label} {what}: beta did not reach this path"
+            );
+        }
+        // The response records the coefficients it used.
+        assert!((both.c_hf - 0.35).abs() < 1e-14, "c_sr {}", both.c_hf);
+        assert!(
+            (both.c_lr - (1.0 / 37.5 + 0.05)).abs() < 1e-14,
+            "c_lr {}",
+            both.c_lr
+        );
+        assert!((both.omega - 0.192).abs() < 1e-14);
+    }
+}
+
+macro_rules! srsh {
+    ($vac:ident, $pcm:ident, $beta:ident, $mol:literal, $solver:expr) => {
+        #[test]
+        #[ignore = "validation: SRSH-PBE TDDFT in vacuum vs PySCF"]
+        fn $vac() {
+            check_vacuum($mol, SRSH, Some(SRSH), $solver);
+        }
+        #[test]
+        #[ignore = "validation: SRSH-PBE TDDFT in IEF-PCM vs PySCF"]
+        fn $pcm() {
+            check_case($mol, SRSH, Some(SRSH), &[$solver]);
+        }
+        #[test]
+        #[ignore = "validation: SRSH-PBE beta override reaches the SCF and the response"]
+        fn $beta() {
+            check_beta_shift($mol, $solver);
+        }
+    };
+}
+
+srsh!(
+    formaldehyde_srsh_vacuum,
+    formaldehyde_srsh_pcm,
+    formaldehyde_srsh_beta_shift,
+    "formaldehyde",
+    TddftSolver::Dense
+);
+srsh!(
+    formylphenolate_srsh_vacuum,
+    formylphenolate_srsh_pcm,
+    formylphenolate_srsh_beta_shift,
+    "formylphenolate",
+    TddftSolver::Davidson
+);
+srsh!(
+    nh2_srsh_vacuum,
+    nh2_srsh_pcm,
+    nh2_srsh_beta_shift,
+    "nh2",
+    TddftSolver::Dense
+);
