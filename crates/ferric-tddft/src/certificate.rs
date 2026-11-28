@@ -62,7 +62,11 @@ pub fn functional_key(name: &str) -> String {
 fn outside_envelope(xc: Option<&str>, spin: Option<ResponseSpin>, omega: f64) -> Option<String> {
     let name = xc.unwrap_or("HF");
     let key = functional_key(name);
-    let listed = |list: &[&str]| list.iter().any(|f| functional_key(f) == key);
+    // Every SRSH-PBE(...) parameter set shares one implementation and one
+    // anchor (validation_tddft_pcm.rs: gas and IEF-PCM, RKS singlets and
+    // triplets, UKS), so the family is listed as a whole.
+    let srsh = matches!(ferric_dft::srsh::parse_srsh_name(name), Ok(Some(_)));
+    let listed = |list: &[&str]| srsh || list.iter().any(|f| functional_key(f) == key);
     match spin {
         None if !listed(VALIDATED_UNRESTRICTED) => Some(format!(
             "unrestricted response on {name} has no PySCF reference (validated: {})",
@@ -373,6 +377,14 @@ mod tests {
             Grade::ProvenNarrow
         );
         assert_eq!(grade(Some("BLYP"), Triplet, 0.0), Grade::Smoke);
+        let srsh = "SRSH-PBE(alpha=0.2, eps=4, omega=0.3)";
+        assert_eq!(grade(Some(srsh), Singlet, 0.3), Grade::ProvenNarrow);
+        assert_eq!(grade(Some(srsh), Triplet, 0.3), Grade::ProvenNarrow);
+        // A malformed SRSH name is not the validated family.
+        assert_eq!(
+            grade(Some("SRSH-PBE(alpha=0.2)"), Singlet, 0.3),
+            Grade::Smoke
+        );
     }
 
     /// An unrestricted run is graded against [`VALIDATED_UNRESTRICTED`], not
@@ -409,6 +421,10 @@ mod tests {
         );
         assert_eq!(run(Some("BLYP"), 0.0).grade, Grade::Smoke);
         assert_eq!(run(Some("HYB_GGA_XC_WB97X"), 0.3).grade, Grade::Smoke);
+        assert_eq!(
+            run(Some("SRSH-PBE(alpha=0.35, eps=37.5, omega=0.192)"), 0.192).grade,
+            Grade::ProvenNarrow
+        );
         let c = run(Some("PBE"), 0.0);
         let spin = c
             .approximations
