@@ -157,7 +157,10 @@ thread_local! {
 ///    [`THREAD_STACK_BYTES`], so every `std::thread` and rayon worker spawned
 ///    afterwards (including pools built with `ThreadPoolBuilder` and no
 ///    explicit `stack_size`) can run threaded LAPACK; and build the global
-///    rayon pool with at least that stack (a no-op if the pool already exists).
+///    rayon pool with at least that stack, at `RAYON_NUM_THREADS` threads or
+///    rayon's default (every logical CPU the process may run on). A no-op if
+///    the pool already exists: rayon's global pool is built once, and
+///    whoever builds it first sets its size.
 /// 2. **BLAS baseline.** Pin OpenBLAS to 1 thread for parallel regions, unless
 ///    the user set `OPENBLAS_NUM_THREADS` (respected as given). Serial sections
 ///    raise above this baseline per [`opt_in_blas_threads`].
@@ -168,6 +171,16 @@ thread_local! {
 /// point (CLI `main`, Python module init), before any thread is spawned: Rust
 /// reads `RUST_MIN_STACK` once, at the first spawn. Idempotent.
 pub fn init_threading() {
+    init_threading_with(None);
+}
+
+/// [`init_threading`] with a thread count for the global rayon pool
+/// (`Some(n)`), used when `RAYON_NUM_THREADS` is unset; `None` means
+/// rayon's default. An entry point that sizes the pool itself (an
+/// MPI rank sharing its node with other ranks) passes its count here rather
+/// than building the pool before this call, so the pool still gets
+/// [`THREAD_STACK_BYTES`] stacks. `RAYON_NUM_THREADS` always wins.
+pub fn init_threading_with(rayon_threads: Option<usize>) {
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         std::env::set_var("RUST_MIN_STACK", THREAD_STACK_BYTES.to_string());
     }
@@ -176,10 +189,16 @@ pub fn init_threading() {
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or(THREAD_STACK_BYTES)
         .max(THREAD_STACK_BYTES);
+    let threads = resolve_rayon_threads(
+        std::env::var("RAYON_NUM_THREADS").ok().as_deref(),
+        rayon_threads,
+    );
     // Err = the global pool already exists (an earlier rayon call, or a host
-    // that configured it); its workers then carry whatever stack size the
-    // first spawn read, which is why this function must run first.
+    // that configured it); its size and its workers' stack size are then
+    // whatever its builder chose, which is why this function must run first.
+    // 0 = rayon's default.
     let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.unwrap_or(0))
         .stack_size(stack)
         .build_global();
 
@@ -202,6 +221,24 @@ pub fn init_threading() {
     unsafe { openblas_set_num_threads(1) };
     BASELINE.store(1, Ordering::SeqCst);
     std::env::set_var("OPENBLAS_NUM_THREADS", "1");
+}
+
+/// The rule behind the global pool size, free of process state:
+/// `RAYON_NUM_THREADS` (a positive integer; anything else is ignored, as
+/// rayon does) > `requested` (a positive caller count) > `None`, rayon's own
+/// default (the CPUs this process may run on: `available_parallelism`, which
+/// follows the affinity mask and the cgroup CPU quota on Linux).
+///
+/// The default stays rayon's (every logical CPU). Measured 2026-11-28 on a
+/// 6-core / 12-thread box against the physical core count, after the
+/// OpenBLAS pool parking: 6 threads won on four of six SCF/MP2 benchmarks by
+/// 2-6 %, but 12 won on the in-core exact J/K RHF (7.43 vs 7.98 s) and on a
+/// PBE SCF (2.90 vs 3.03 s), beyond the 1-3 % spread.
+#[doc(hidden)]
+pub fn resolve_rayon_threads(env: Option<&str>, requested: Option<usize>) -> Option<usize> {
+    env.and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .or(requested.filter(|&n| n > 0))
 }
 
 /// Set the serial-section BLAS thread count for the rest of the process
@@ -696,6 +733,20 @@ mod tests {
             base,
             "interleaved scopes leaked a raised BLAS count"
         );
+    }
+
+    #[test]
+    fn rayon_pool_size_precedence() {
+        // Nothing set: rayon's default.
+        assert_eq!(resolve_rayon_threads(None, None), None);
+        // A caller's count (MPI per-rank sizing) beats the default.
+        assert_eq!(resolve_rayon_threads(None, Some(3)), Some(3));
+        assert_eq!(resolve_rayon_threads(None, Some(0)), None);
+        // RAYON_NUM_THREADS beats both; non-positive or garbage is ignored.
+        assert_eq!(resolve_rayon_threads(Some("12"), Some(3)), Some(12));
+        assert_eq!(resolve_rayon_threads(Some(" 2 "), None), Some(2));
+        assert_eq!(resolve_rayon_threads(Some("0"), None), None);
+        assert_eq!(resolve_rayon_threads(Some("lots"), Some(4)), Some(4));
     }
 
     #[test]
