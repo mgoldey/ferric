@@ -361,6 +361,23 @@ shift matches PySCF's to 0.6 meV on formaldehyde (see
 [validation](../reference/validation.md#anchors)). Linear response only: no
 state-specific correction. The CLI refuses `[pcm]` on `tda` and `tddft`.
 
+**Screened range-separated hybrid (SRSH).** The functional name
+`SRSH-PBE(alpha=0.35, eps=37.5, omega=0.192)` (or `beta=` in place of `eps=`)
+is the PBE-based SRSH: exact exchange \\(\alpha\\) at short range and
+\\(\alpha + \beta = 1/\varepsilon\\) at long range, the HJS ωPBE semilocal
+split and PBE correlation (`book/src/19-tddft/08-srsh.md#srsh-def`). It is
+accepted wherever a functional name is resolved (`run_dft`, `run_uks`,
+`run_tddft`), and every path (SCF exact exchange, the libxc
+complement, the response exchange and f<sub>xc</sub>) reads the same three
+numbers from the name. The ε in the name screens the functional; it is
+independent of the PCM `solvent=` and `pcm_eps_optical=`, so SRSH in PCM sets
+both. On formaldehyde, 4-formylphenolate and NH2 / 6-31G the roots match
+PySCF (the functional assembled from `RSH`, `GGA_X_PBE`, `GGA_X_HJS_PBE` and
+`GGA_C_PBE`) to at most 3.9e-7 eV in vacuum and in IEF-PCM (see
+[validation](../reference/validation.md#anchors)). A malformed name is an
+error. ω is not tuned for you: tune it (for example by the J² condition on
+ΔSCF ionization energies) and write the result into the name.
+
 Grade: Proven (narrow): water, formaldehyde and NH3 at 6-31G and
 aug-cc-pVDZ with HF, LDA, PBE and B3LYP match PySCF `TDA`/`TDDFT` to at most
 8.1e-4 eV on the default pruned grid (2.8e-6 eV for B3LYP/aug-cc-pVDZ on the

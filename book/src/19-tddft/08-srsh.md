@@ -1,0 +1,147 @@
+# Screened range-separated hybrids {#srsh}
+
+<!-- status: ready; registry: tddft -->
+
+A range-separated hybrid puts a fixed fraction of exact exchange at long
+range, $c_{\rm lr} = 1$ for the long-range-corrected forms. In a dielectric
+the electron–hole interaction at long range is screened by $1/\varepsilon$,
+so a functional meant for a solvated or condensed molecule should carry
+$c_{\rm lr} = 1/\varepsilon$ instead. The screened range-separated hybrid
+(SRSH) does this inside the functional. It is a ground-state functional: the
+SCF, the semilocal complement and the response kernel all carry the same
+three parameters. This section defines it, gives the libxc functional
+ferric evaluates it through, and lists the paths that must receive the
+parameters.
+
+| Symbol | Meaning | Code name |
+|---|---|---|
+| $\alpha$ | short-range exact-exchange fraction | `SrshParams::alpha` |
+| $\alpha + \beta$ | long-range exact-exchange fraction; $1/\varepsilon_{\rm LR}$ in the screened form | `SrshParams::c_lr` |
+| $\omega$ | range-separation parameter (Bohr⁻¹) | `SrshParams::omega` |
+| $a, b$ | libxc CAM coefficients `_alpha`, `_beta` ($c_{\rm lr} = a$, $c_{\rm sr} = a + b$) | `SrshParams::libxc_ext_params` |
+
+| Entry point | Location |
+|---|---|
+| Name | `SRSH-PBE(alpha=…, eps=…, omega=…)` or `SRSH-PBE(alpha=…, beta=…, omega=…)` wherever a functional name is accepted |
+| Rust | `ferric-dft/src/srsh.rs::parse_srsh_name`, `ferric-dft/src/srsh.rs::srsh_pbe_def` |
+| Python | `run_dft(functional=...)`, `run_uks(functional=...)`, `run_tddft(functional=...)` |
+
+## The functional {#srsh-def}
+
+Partition the Coulomb operator with the error function and give exact
+exchange a fraction that runs from $\alpha$ at short range to $\alpha + \beta$
+at long range:
+
+$$ \frac1r = \frac{\alpha + \beta\,\operatorname{erf}(\omega r)}{r}
++ \frac{1 - \alpha - \beta\,\operatorname{erf}(\omega r)}{r} . $$
+
+The first term is treated with exact (HF) exchange, the second with
+semilocal exchange. Use $\operatorname{erf} = 1 - \operatorname{erfc}$ to
+write each part as a short-range (erfc) and a long-range (erf) piece:
+
+$$ E_{xc}^{\rm SRSH} = \alpha E_x^{\rm HF,SR} + (1-\alpha) E_x^{\rm DFA,SR}
++ (\alpha+\beta) E_x^{\rm HF,LR} + (1-\alpha-\beta) E_x^{\rm DFA,LR}
++ E_c^{\rm DFA} . \label{eq:srsh-energy} $$
+
+The screened form fixes $\alpha + \beta = 1/\varepsilon_{\rm LR}$. ferric's
+DFA is PBE, with the short-range part of PBE exchange in the
+Henderson–Janesko–Scuseria model (libxc `GGA_X_HJS_PBE`, the ωPBE of
+LRC-ωPBEh) and full PBE correlation.
+
+In libxc's CAM convention the exact-exchange operator is
+$a/r + b\,\operatorname{erfc}(\omega r)/r$, so $c_{\rm lr} = a$ and
+$c_{\rm sr} = a + b$. Matching short and long range gives
+
+$$ a = \alpha + \beta, \qquad b = -\beta . \label{eq:srsh-libxc} $$
+
+Write the semilocal exchange of equation @eq:srsh-energy with
+$E_x^{\rm DFA,LR} = E_x^{\rm PBE} - E_x^{\rm DFA,SR}$:
+
+$$ (1-\alpha) E_x^{\rm SR} + (1-\alpha-\beta)(E_x^{\rm PBE} - E_x^{\rm SR})
+= (1-\alpha-\beta) E_x^{\rm PBE} + \beta E_x^{\rm SR} = (1 - a) E_x^{\rm PBE} - b\,E_x^{\rm SR} . $$
+
+The right-hand side is the semilocal part of libxc `HYB_GGA_XC_CAM_PBEH` at
+external parameters $(a, b, \omega)$. ferric therefore resolves an SRSH name
+to that functional with `_alpha` $= \alpha+\beta$, `_beta` $= -\beta$,
+`_omega` $= \omega$, then reads libxc's CAM coefficients back and refuses
+the definition unless they equal $(\alpha, \alpha+\beta, \omega)$
+(`ferric-dft/src/srsh.rs::srsh_pbe_def`).
+
+> **Verified: the libxc mapping and the semilocal complement**
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/srsh_sympy.py`, claims S1, S2, S3, S4 |
+> | Negative control | the runner sets `_beta` $= +\beta$ (S1 fails) or drops the $\beta$ term from the complement (S2 fails) |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-dft/src/srsh.rs::srsh_pbe_def` |
+> | Code test | `cam_pbeh_is_the_srsh_complement` in `ferric-dft/src/srsh.rs` (libxc pointwise, three parameter sets) |
+>
+> <!-- verified: id=dft.srsh.def; script=scripts/srsh_sympy.py; claim=S1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-dft/src/srsh.rs::srsh_pbe_def; rust_test=ferric-dft/src/srsh.rs::cam_pbeh_is_the_srsh_complement; registry=tddft -->
+
+Check the limits (claim S3). With $\beta = 0$ the exact-exchange fraction
+is $\alpha$ at every range and the functional is the global hybrid
+$\alpha E_x^{\rm HF} + (1-\alpha) E_x^{\rm PBE} + E_c^{\rm PBE}$: PBE0 at
+$\alpha = 1/4$. With $\alpha + \beta = 1$ it is the long-range-corrected
+LRC-ωPBEh with short-range fraction $\alpha$. With $\varepsilon \to \infty$,
+$\alpha + \beta \to 0$ and only short-range exact exchange remains, the
+HSE-type screened hybrid.
+
+Other libxc CAM functionals are not offered with changed coefficients.
+`HYB_GGA_XC_LRC_WPBEH` with non-default `_alpha` and `_beta` reports the
+requested CAM coefficients but evaluates a different semilocal part
+(`lrc_wpbeh_ext_params_are_not_the_srsh_form` in `ferric-dft/src/srsh.rs`
+pins this). A coefficient override that reaches only the exact exchange
+would be a silent model change.
+
+## Where the parameters go {#srsh-paths}
+
+The name is the only carrier. Every consumer resolves the functional from
+the name through `ferric-dft/src/libxc.rs::xc_def_from_name_nspin`, so it
+receives one definition with the three numbers:
+
+| Path | What it reads |
+|---|---|
+| SCF exact exchange | $c_{\rm sr}, c_{\rm lr}, \omega$ from `XcDef::cam` (`ferric-dft/src/libxc.rs::k_mix_from_xc_def`) |
+| SCF semilocal exchange-correlation | the libxc handle with its external parameters, replayed on every per-thread clone |
+| TDA/TDDFT exchange | the same CAM coefficients, through `ferric-dft/src/lr_kernel.rs::resolve_response_xc` (section @sec:rsh-split) |
+| f_xc kernel | the spin-polarized libxc handle of the same name |
+| PCM | the solvated reference SCF and the PCM response term of section @sec:pcm-kernel, both unchanged; the dielectric that screens the functional is the user's $\varepsilon_{\rm LR}$, independent of the PCM $\varepsilon$ and $\varepsilon_\infty$ |
+
+An `xc_omega` override (ω tuning) replaces $\omega$ only. It starts from the
+external parameters already applied, so $\alpha$ and $\beta$ survive
+(`ferric-dft/src/libxc.rs::xc_def_from_name_nspin_omega`; claim S4 and
+`omega_override_keeps_alpha_and_beta`).
+
+The anchor is PySCF with the functional assembled from its parts,
+`RSH(a; b; ω) + (1-a) GGA_X_PBE - b GGA_X_HJS_PBE, GGA_C_PBE`, so the
+reference does not use libxc's `CAM_PBEH` external-parameter code
+(`check_vacuum`, `check_case` and `check_beta_shift` in
+`crates/ferric-tddft/tests/validation_tddft_pcm.rs`). `check_beta_shift`
+tests each path separately: ferric with $\beta + 0.05$ must reproduce PySCF's
+shifted roots, and an SCF converged at $\beta + 0.05$ with the response at
+$\beta$ (or the reverse) must miss both references. Measured
+(formaldehyde, 4-formylphenolate, NH2 / 6-31G, gas and nonequilibrium PCM):
+the shift moves the roots by 0.009 to 0.055 eV, and either mismatch misses
+by 0.23 to 0.27 eV.
+
+Source mutations (applied and reverted, 2026-11-28), each failing
+`formaldehyde_srsh_vacuum`:
+
+| Mutation | Effect |
+|---|---|
+| `XcDef::cam` at libxc's stock `CAM_PBEH` coefficients (SCF and response exact exchange) | SCF energy off by 5.8 Ha |
+| the libxc handle at stock parameters, CAM coefficients kept (SCF and kernel semilocal part) | SCF energy off by 5.7 Ha |
+| `resolve_response_xc` resolves the stock functional (response only) | SCF unchanged (6.3e-10 Ha), roots off by 1.3 eV |
+
+### Limits
+
+- PBE form only. Another base functional needs its own verified
+  complement.
+- The dielectric in the name is a number the user chooses. ferric does not
+  derive it from the PCM settings and does not tune $\omega$ in solvent on
+  its own; `tune_omega` tunes the IP condition only.
+- `ScfResult` does not record its functional. A Rust caller who converges
+  the SCF with one SRSH name and runs `run_tddft` with another gets a
+  mismatched response; the Python `run_tddft` sets both from one
+  `functional=`.
