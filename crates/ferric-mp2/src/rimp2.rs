@@ -108,8 +108,7 @@ pub fn rotated_three_index_basis(
     let Some(rot) = RotatedBasis::detect_prepared(obs, level)? else {
         return Ok(None);
     };
-    let tt = rot.dense_t().reversed_axes();
-    let rotated = coefs.iter().map(|c| tt.dot(*c)).collect();
+    let rotated = coefs.iter().map(|c| rot.forward_coefficients(c)).collect();
     Ok(Some((rot.prep, rotated)))
 }
 
@@ -799,10 +798,7 @@ pub fn stream_dressed_mo_band_budgeted(
     }
 
     let dress = DressRows::of(v_inv_sqrt);
-    let mut b_flat = Array2::<f64>::zeros((band, width));
-    if let Some(buf) = b_flat.as_slice_mut() {
-        ferric_core::memory::advise_huge_pages(buf);
-    }
+    let mut b_flat: Array2<f64> = ferric_core::memory::zeros_huge_paged((band, width));
     src.for_each_block(|blk| {
         let qb = blk.data.shape()[0];
         let mut q0 = 0;
