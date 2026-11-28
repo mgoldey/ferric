@@ -317,6 +317,18 @@ impl AmplitudeLmp2Config {
         }
     }
 
+    /// [`Default`] with the [`CgEnergyTarget::Strict`] PCG stop (relres 1e-6
+    /// / 1e-10 Ha) in place of the default 1e-7 Ha energy target. For tests
+    /// that compare against canonical RI-MP2 (or an exact dense solve) tighter
+    /// than that target guarantees; use it as the struct-update base
+    /// (`..AmplitudeLmp2Config::strict_cg()`).
+    pub fn strict_cg() -> Self {
+        Self {
+            cg_energy_target: CgEnergyTarget::Strict,
+            ..Default::default()
+        }
+    }
+
     /// THE production local-MP2 model: what the CLI (`kind = "rimp2"` with
     /// `[local] scheme = "amplitude-threshold"`), the Python binding and
     /// every benchmark run when no model key is given. `eps`, `frozen_core`
@@ -459,12 +471,14 @@ pub struct AmplitudeLmp2Result {
 /// Where a solve's PCG tolerance came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CgRtolSource {
-    /// The adaptive default, with its bound defined.
-    AdaptiveDefault,
-    /// The opt-in energy-target stop (`AmplitudeLmp2Config::cg_energy_target`),
-    /// with its bound defined.
+    /// The `"strict"` rule ([`CgEnergyTarget::Strict`]: relres 1e-6 tightened
+    /// to a 1e-10 Ha bound), with its bound defined. Not the default.
+    Strict,
+    /// The energy-target stop (`AmplitudeLmp2Config::cg_energy_target` =
+    /// `CgEnergyTarget::Ha(t)`, the default at 1e-7 Ha), with its bound
+    /// defined.
     EnergyBound,
-    /// The adaptive default with no positive gap: the bound is undefined, so
+    /// Either stopping rule with no positive gap: the bound is undefined, so
     /// the solve ran at [`LMP2_CG_RTOL_STRICT`].
     StrictNoGap,
     /// `cg_rtol: Some(x)`, taken literally.
@@ -472,11 +486,11 @@ pub enum CgRtolSource {
 }
 
 impl CgRtolSource {
-    /// Kebab-case label for printouts (`"adaptive-default"`,
+    /// Kebab-case label for printouts (`"strict"`,
     /// `"energy-bound"`, `"strict-no-gap"`, `"explicit"`).
     pub fn as_str(self) -> &'static str {
         match self {
-            CgRtolSource::AdaptiveDefault => "adaptive-default",
+            CgRtolSource::Strict => "strict",
             CgRtolSource::EnergyBound => "energy-bound",
             CgRtolSource::StrictNoGap => "strict-no-gap",
             CgRtolSource::Explicit => "explicit",
@@ -2197,11 +2211,7 @@ pub fn solve_under_rtol_policy(
             start,
             floor,
             target_ha,
-        } => (
-            start,
-            CgRtolSource::AdaptiveDefault,
-            Some((floor, target_ha)),
-        ),
+        } => (start, CgRtolSource::Strict, Some((floor, target_ha))),
     };
     let (mut rtol_used, mut tightened) = (start, false);
     let b = solve_ragged_budgeted_steered(
@@ -2939,6 +2949,22 @@ pub(crate) fn compare_vvhv_spaces(obs: &PreparedBasis, a: &VvHv, b: &VvHv) -> Vv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `strict_cg()` is `Default` with only the PCG stop changed.
+    #[test]
+    fn strict_cg_differs_from_default_only_in_the_cg_energy_target() {
+        let strict = AmplitudeLmp2Config::strict_cg();
+        assert_eq!(strict.cg_energy_target, CgEnergyTarget::Strict);
+        assert_ne!(strict.cg_energy_target, CgEnergyTarget::default());
+        let normalised = AmplitudeLmp2Config {
+            cg_energy_target: CgEnergyTarget::default(),
+            ..strict
+        };
+        assert_eq!(
+            format!("{normalised:?}"),
+            format!("{:?}", AmplitudeLmp2Config::default())
+        );
+    }
 
     use ferric_core::parallel::ParallelContext;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};

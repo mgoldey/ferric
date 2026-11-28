@@ -535,7 +535,10 @@ pub(crate) fn build_df_fitters<'a>(
             env.ooc_budget,
             config.integral_thresh,
             config.resolved_ri_j_precision(crate::df_j::ri_j_site(prep.nbasis(), xc_k_mix)),
-            crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
+            crate::fock_assembly::DfKRequest {
+                precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
+                gc_rotation: config.gc_rotation,
+            },
         )
     })?;
     phases.stop(df_fitters_t);

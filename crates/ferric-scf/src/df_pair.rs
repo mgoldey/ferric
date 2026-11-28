@@ -49,70 +49,17 @@
 //! [`K_REDUCE_ROWS`]: crate::df_pair::K_REDUCE_ROWS
 //! [`half_transform_rows`]: crate::df_pair::half_transform_rows
 
+use ferric_core::blas_ffi::{dgemm_, dgemv_, dsyrk_, dtrmm_};
+use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
 use ferric_core::memory::pool::Reservation;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::for_each_with_engine;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::three_index_source::pair_screen::keeps_shell_pair;
 use ndarray::{Array2, Array3};
 use rayon::prelude::*;
-
-extern "C" {
-    fn dtrmm_(
-        side: *const u8,
-        uplo: *const u8,
-        transa: *const u8,
-        diag: *const u8,
-        m: *const i32,
-        n: *const i32,
-        alpha: *const f64,
-        a: *const f64,
-        lda: *const i32,
-        b: *mut f64,
-        ldb: *const i32,
-    );
-    fn dgemm_(
-        transa: *const u8,
-        transb: *const u8,
-        m: *const i32,
-        n: *const i32,
-        k: *const i32,
-        alpha: *const f64,
-        a: *const f64,
-        lda: *const i32,
-        b: *const f64,
-        ldb: *const i32,
-        beta: *const f64,
-        c: *mut f64,
-        ldc: *const i32,
-    );
-    fn dsyrk_(
-        uplo: *const u8,
-        trans: *const u8,
-        n: *const i32,
-        k: *const i32,
-        alpha: *const f64,
-        a: *const f64,
-        lda: *const i32,
-        beta: *const f64,
-        c: *mut f64,
-        ldc: *const i32,
-    );
-    fn dgemv_(
-        trans: *const u8,
-        m: *const i32,
-        n: *const i32,
-        alpha: *const f64,
-        a: *const f64,
-        lda: *const i32,
-        x: *const f64,
-        incx: *const i32,
-        beta: *const f64,
-        y: *mut f64,
-        incy: *const i32,
-    );
-}
 
 /// Pool label of the resident tensor.
 const PAIR_TENSOR_LABEL: &str = "DF pair-major dressed B[mu][nu][P]";
@@ -185,7 +132,7 @@ impl PairLayout {
         let nao = (0..nsh).map(|s| offs[s] + dims[s]).max().unwrap_or(0);
         let kept = |a: usize, b: usize| {
             let (hi, lo) = (a.max(b), a.min(b));
-            thresh <= 0.0 || q[(hi, lo)] * q_aux_max > thresh
+            thresh <= 0.0 || keeps_shell_pair(q[(hi, lo)], q_aux_max, thresh)
         };
         let mut shell_partners = Vec::with_capacity(nsh);
         let mut sig = Vec::new();
@@ -303,6 +250,46 @@ struct Rotation {
     t: Array2<f64>,
 }
 
+/// A pair-major tensor screened and charged to the pool but not yet filled
+/// ([`PairMajor::plan`]); dropping it releases the charge.
+pub struct PairPlan<'b> {
+    op: Operator,
+    obs: &'b PreparedBasis,
+    dfbs: &'b PreparedBasis,
+    rot: Option<ferric_integrals::contraction_rotation::RotatedBasis>,
+    layout: PairLayout,
+    charge: Reservation,
+}
+
+impl PairPlan<'_> {
+    /// Fill and dress the planned tensor (`linv` as in [`PairMajor::dress`]).
+    pub fn build(self, linv: &Array2<f64>) -> Result<PairMajor, FerricError> {
+        use ferric_core::timing::Stage;
+        use ferric_integrals::contraction_rotation::DerivRotMutant;
+        let PairPlan {
+            op,
+            obs,
+            dfbs,
+            rot,
+            layout,
+            charge,
+        } = self;
+        let ints = rot.as_ref().map_or(obs, |r| &r.prep);
+        let t = Stage::start("dfpair:fill");
+        let mut tensor = PairMajor::fill_charged(op, ints, dfbs, layout, charge)?;
+        t.end();
+        let t = Stage::start("dfpair:dress");
+        tensor.dress(linv)?;
+        t.end();
+        tensor.rot = rot.map(|basis| Rotation {
+            forward: basis.ao_transpose(DerivRotMutant::None),
+            t: basis.dense_t(),
+            basis,
+        });
+        Ok(tensor)
+    }
+}
+
 impl std::fmt::Debug for PairMajor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PairMajor")
@@ -369,7 +356,7 @@ impl PairMajor {
                 obs.nshells()
             )));
         }
-        let mut data = vec![0.0f64; layout.stored() * naux];
+        let mut data = ferric_core::memory::vec_zeros_huge_paged(layout.stored() * naux);
         let base = SharedMut(data.as_mut_ptr());
         let (dims, offs) = (obs.shell_dims(), obs.shell_offsets());
         let (dims_df, offs_df) = (dfbs.shell_dims(), dfbs.shell_offsets());
@@ -523,38 +510,67 @@ impl PairMajor {
     /// block the aux-major consumers read, in the PARENT AO basis; dropped
     /// pairs are zero (before the back-transform, when the tensor is held on
     /// rotated shells).
-    pub fn unpack_square(
+    ///
+    /// On unrotated shells only the stored pairs are written, so `out` must
+    /// already hold zeros at every dropped pair: a freshly zeroed block, or
+    /// one an earlier call on this tensor wrote. On rotated shells every
+    /// element is written. `rows` is the rotated case's pair-row workspace,
+    /// kept by the caller across blocks (re-zeroed here); it is not touched
+    /// on unrotated shells. Each task of the parallel scatters owns one `μ`
+    /// and writes only its elements, so the block is the serial one bit for
+    /// bit.
+    pub(crate) fn unpack_square(
         &self,
         p0: usize,
         p1: usize,
         out: &mut Array3<f64>,
+        rows: &mut Vec<f64>,
     ) -> Result<(), FerricError> {
+        let (n, naux, w) = (self.layout.nao, self.naux, p1 - p0);
+        assert_eq!(out.dim(), (w, n, n), "pair-major unpack: block shape");
+        assert!(out.is_standard_layout(), "pair-major unpack: block layout");
+        let nn = n * n;
+        let base = SharedMut(out.as_mut_ptr());
         let Some(rot) = &self.rot else {
-            self.unpack_square_stored(p0, p1, out);
+            (0..n).into_par_iter().for_each(|mu| {
+                let col0 = self.layout.sig_start[mu];
+                for (k, &nu) in self.layout.partners(mu).iter().enumerate() {
+                    let col = &self.data[(col0 + k) * naux + p0..(col0 + k) * naux + p1];
+                    for (p, &v) in col.iter().enumerate() {
+                        // SAFETY: element `(p, mu, nu)` of the standard-layout
+                        // `(w, n, n)` block; only this task writes row `mu`.
+                        unsafe { *base.ptr().add(p * nn + mu * n + nu as usize) = v };
+                    }
+                }
+            });
             return Ok(());
         };
-        let (n, w) = (self.layout.nao, p1 - p0);
-        assert_eq!(out.dim(), (w, n, n), "pair-major unpack: block shape");
         // Pair rows `(μ n + ν, P)`, the layout the rotation's own
-        // back-transform takes: `B_P = T B'_P Tᵀ` for every P at once.
-        let mut rows = vec![0.0f64; n * n * w];
-        for mu in 0..n {
-            let col0 = self.layout.sig_start[mu];
-            for (k, &nu) in self.layout.partners(mu).iter().enumerate() {
-                let src = &self.data[(col0 + k) * self.naux + p0..(col0 + k) * self.naux + p1];
-                let dst = (mu * n + nu as usize) * w;
-                rows[dst..dst + w].copy_from_slice(src);
-            }
-        }
-        rot.basis.back_transform_pair_rows(&mut rows, w)?;
-        for mu in 0..n {
+        // back-transform takes: `B_P = T B'_P Tᵀ` for every P at once. The
+        // dropped pairs' rows must be zero going in.
+        rows.clear();
+        rows.resize(nn * w, 0.0);
+        rows.par_chunks_mut(n * w)
+            .enumerate()
+            .for_each(|(mu, rows_mu)| {
+                let col0 = self.layout.sig_start[mu];
+                for (k, &nu) in self.layout.partners(mu).iter().enumerate() {
+                    let src = &self.data[(col0 + k) * naux + p0..(col0 + k) * naux + p1];
+                    let dst = nu as usize * w;
+                    rows_mu[dst..dst + w].copy_from_slice(src);
+                }
+            });
+        rot.basis.back_transform_pair_rows(rows, w)?;
+        let rows: &[f64] = rows;
+        (0..n).into_par_iter().for_each(|mu| {
             for nu in 0..n {
-                let src = (mu * n + nu) * w;
-                for p in 0..w {
-                    out[(p, mu, nu)] = rows[src + p];
+                let src = &rows[(mu * n + nu) * w..(mu * n + nu + 1) * w];
+                for (p, &v) in src.iter().enumerate() {
+                    // SAFETY: as above; every element of row `mu` is written.
+                    unsafe { *base.ptr().add(p * nn + mu * n + nu) = v };
                 }
             }
-        }
+        });
         Ok(())
     }
 
@@ -613,24 +629,40 @@ impl PairMajor {
     /// rotates (`ferric_integrals::contraction_rotation`), else on `obs`
     /// itself. `linv` and `q_aux_max` as in [`PairMajor::dress`] and
     /// [`PairLayout::schwarz`]. `None` when the tensor would exceed
-    /// `budget_bytes`.
+    /// `budget_bytes` ([`Self::plan`], then [`PairPlan::build`]).
     pub fn build(
         op: Operator,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
         linv: &Array2<f64>,
-        (q_aux_max, thresh): (f64, f64),
+        screen: (f64, f64),
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
         budget_bytes: usize,
     ) -> Result<Option<Self>, FerricError> {
-        use ferric_core::timing::Stage;
-        use ferric_integrals::contraction_rotation::{DerivRotMutant, RotatedBasis};
+        Self::plan(op, obs, dfbs, screen, level, budget_bytes)?
+            .map(|plan| plan.build(linv))
+            .transpose()
+    }
+
+    /// The part of [`Self::build`] that needs no metric factor: the rotation,
+    /// the pair screen, the budget test and the tensor's pool charge. `None`
+    /// when the tensor would exceed `budget_bytes` or the pool cannot hold
+    /// it.
+    pub fn plan<'b>(
+        op: Operator,
+        obs: &'b PreparedBasis,
+        dfbs: &'b PreparedBasis,
+        (q_aux_max, thresh): (f64, f64),
+        level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
+        budget_bytes: usize,
+    ) -> Result<Option<PairPlan<'b>>, FerricError> {
+        use ferric_integrals::contraction_rotation::RotatedBasis;
         let rot = match level {
             Some(level) => RotatedBasis::detect_prepared(obs, level)?,
             None => None,
         };
         let ints = rot.as_ref().map_or(obs, |r| &r.prep);
-        let t = Stage::start("dfpair:schwarz");
+        let t = ferric_core::timing::Stage::start("dfpair:schwarz");
         let layout = PairLayout::schwarz(op, ints, q_aux_max, thresh)?;
         t.end();
         if layout.tensor_bytes(dfbs.nbasis()) > budget_bytes {
@@ -644,35 +676,14 @@ impl PairMajor {
         ) else {
             return Ok(None);
         };
-        let t = Stage::start("dfpair:fill");
-        let mut tensor = Self::fill_charged(op, ints, dfbs, layout, charge)?;
-        t.end();
-        let t = Stage::start("dfpair:dress");
-        tensor.dress(linv)?;
-        t.end();
-        tensor.rot = rot.map(|basis| Rotation {
-            forward: basis.ao_transpose(DerivRotMutant::None),
-            t: basis.dense_t(),
-            basis,
-        });
-        Ok(Some(tensor))
-    }
-
-    /// The stored tensor's own rows `[p0, p1)`, unpacked (rotated shells
-    /// when [`Self::is_rotated`]).
-    fn unpack_square_stored(&self, p0: usize, p1: usize, out: &mut Array3<f64>) {
-        let n = self.layout.nao;
-        assert_eq!(out.dim(), (p1 - p0, n, n), "pair-major unpack: block shape");
-        out.fill(0.0);
-        for mu in 0..n {
-            let col0 = self.layout.sig_start[mu];
-            for (k, &nu) in self.layout.partners(mu).iter().enumerate() {
-                let col = &self.data[(col0 + k) * self.naux..(col0 + k + 1) * self.naux];
-                for p in p0..p1 {
-                    out[(p - p0, mu, nu as usize)] = col[p];
-                }
-            }
-        }
+        Ok(Some(PairPlan {
+            op,
+            obs,
+            dfbs,
+            rot,
+            layout,
+            charge,
+        }))
     }
 
     /// `J[μν] = Σ_P B[P,μν] g_P`, `g_P = Σ_λσ B[P,λσ] D[λσ]`, for any `D`
@@ -813,11 +824,11 @@ impl PairMajor {
         let KScratch { buf, charge } = &mut *guard;
         let need = n * nocc * rows;
         if buf.len() < need {
-            *charge = None; // release before asking for the larger size
-                            // `reserve_exact`, then charge what the allocator actually gave:
-                            // `resize` alone may over-allocate past the charged length.
-            buf.reserve_exact(need - buf.len());
-            buf.resize(need, 0.0);
+            // Release the old buffer and its charge before asking for the
+            // larger size; charge what the allocator actually gave.
+            *charge = None;
+            *buf = Vec::new();
+            *buf = ferric_core::memory::vec_zeros_huge_paged(need);
             *charge = ferric_core::memory::pool::try_reserve_global(
                 "DF pair-major half-transformed T[mu][i][P]",
                 buf.capacity() * 8,
@@ -926,33 +937,26 @@ static DF_LAYOUT: ferric_core::config::ConfigVar<bool> = ferric_core::config::Co
 };
 
 thread_local! {
-    static DF_LAYOUT_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static DF_LAYOUT_CELL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
+static DF_LAYOUT_OVERRIDE: ThreadOverride<bool> = ThreadOverride::new(&DF_LAYOUT_CELL);
 
 /// Restores the previous [`override_pair_layout_for_test`] setting on drop.
 #[doc(hidden)]
-#[must_use = "the override ends when the guard is dropped"]
-pub struct PairLayoutOverrideGuard(Option<bool>);
-
-impl Drop for PairLayoutOverrideGuard {
-    fn drop(&mut self) {
-        let prev = self.0.take();
-        DF_LAYOUT_OVERRIDE.with(|c| c.set(prev));
-    }
-}
+pub type PairLayoutOverrideGuard = ThreadOverrideGuard<bool>;
 
 /// Use `on` in place of `FERRIC_DF_LAYOUT` for every RI-JK set-up on THIS
 /// thread until the guard drops. Test hook.
 #[doc(hidden)]
 pub fn override_pair_layout_for_test(on: bool) -> PairLayoutOverrideGuard {
-    PairLayoutOverrideGuard(DF_LAYOUT_OVERRIDE.with(|c| c.replace(Some(on))))
+    DF_LAYOUT_OVERRIDE.set(on)
 }
 
 /// Whether the pair-major layout is asked for (the override, else
 /// `FERRIC_DF_LAYOUT`). A malformed value is an input error naming the
 /// variable.
 pub fn pair_layout_requested() -> Result<bool, FerricError> {
-    if let Some(on) = DF_LAYOUT_OVERRIDE.with(|c| c.get()) {
+    if let Some(on) = DF_LAYOUT_OVERRIDE.get() {
         return Ok(on);
     }
     DF_LAYOUT
@@ -966,11 +970,24 @@ thread_local! {
     /// Thread-local, like [`override_pair_layout_for_test`], so a test reads
     /// only its own solves and never a sibling test's.
     static PAIR_MAJOR_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Of those, the set-ups whose tensor is held on rotated shells.
+    static PAIR_MAJOR_ROTATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Record that an RI-JK set-up on this thread took the pair-major route.
-pub(crate) fn note_pair_major_taken() {
+/// Record that an RI-JK set-up on this thread took the pair-major route
+/// with `tensor`.
+pub(crate) fn note_pair_major_taken(tensor: &PairMajor) {
     PAIR_MAJOR_TAKEN.with(|c| c.set(c.get() + 1));
+    if tensor.is_rotated() {
+        PAIR_MAJOR_ROTATED.with(|c| c.set(c.get() + 1));
+    }
+}
+
+/// How many of the [`pair_major_count_for_test`] set-ups held the tensor on
+/// rotated shells. Test hook.
+#[doc(hidden)]
+pub fn pair_major_rotated_count_for_test() -> usize {
+    PAIR_MAJOR_ROTATED.with(std::cell::Cell::get)
 }
 
 /// How many RI-JK set-ups on this thread took the pair-major route. Test hook.
@@ -1034,7 +1051,9 @@ mod tests {
         let dfbs = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap()).unwrap();
         let v = coulomb_metric_2c(Operator::coulomb(), &dfbs).unwrap();
         let linv = ferric_core::linalg::cholesky_inverse_lower(&v).unwrap();
-        let q_aux_max = v.diag().iter().fold(0.0f64, |m, x| m.max(x.sqrt()));
+        // The factorisation above succeeded, so every diagonal is positive and
+        // the shared fold's `abs` changes nothing.
+        let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
         System {
             obs,
             dfbs,
@@ -1325,6 +1344,117 @@ mod tests {
         for name in ["def2-svp", "cc-pvdz"] {
             rhf_matches_the_aux_major_route(name);
         }
+    }
+
+    /// A pair route that declines after computing DF-K's metric (the tensor
+    /// does not fit the budget) hands that metric to the aux-major route,
+    /// and the RHF energy is the opted-out aux-major run's bit for bit.
+    /// Catches a handed-on metric or factor that differs from the one the
+    /// aux-major route computes itself, and a decline that takes the pair
+    /// route anyway.
+    #[test]
+    fn a_declined_pair_route_gives_the_aux_major_energy_bit_for_bit() {
+        use crate::rhf::{solve_rhf, RhfConfig};
+        let sys = system("def2-svp");
+        let op = Operator::coulomb();
+        let full = PairLayout::schwarz(op, &sys.obs, sys.q_aux_max, 0.0)
+            .unwrap()
+            .tensor_bytes(sys.dfbs.nbasis());
+        let budget = full / 2;
+        let declined = {
+            let _g = override_pair_layout_for_test(true);
+            DfK::try_pair_major(
+                op,
+                &sys.obs,
+                &sys.dfbs,
+                budget,
+                1e-12,
+                crate::df_k::RiKPrecision::F64,
+                None,
+            )
+            .unwrap()
+        };
+        assert!(
+            matches!(declined, crate::df_k::PairRoute::Declined(Some(_))),
+            "the attempt must decline after computing the metric"
+        );
+        let mol = Molecule::parse_xyz(TWO_WATERS, 0, 1).unwrap();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let bounds = crate::screening::SchwarzBounds::compute(op, &sys.obs).unwrap();
+        let mut cfg = RhfConfig::default()
+            .with_energy_conv(1e-3)
+            .with_density_conv(1e-9)
+            .with_max_iter(100)
+            .with_df_j_aux(AUX)
+            .with_df_k_aux(AUX)
+            .with_ri_j_precision(crate::df_j::RiJPrecision::F64);
+        cfg.three_index_budget_bytes = budget;
+        let run = |pair: bool| {
+            let _g = override_pair_layout_for_test(pair);
+            let before = pair_major_count_for_test();
+            let r = solve_rhf(&ctx, &mol, &sys.obs, op, &bounds, &cfg).unwrap();
+            (r.energy, pair_major_count_for_test() - before)
+        };
+        let (e_aux, taken_aux) = run(false);
+        let (e_pair, taken_pair) = run(true);
+        assert_eq!((taken_aux, taken_pair), (0, 0), "a pair route was taken");
+        assert!(
+            e_pair.to_bits() == e_aux.to_bits(),
+            "declined pair route {e_pair} vs aux-major {e_aux}"
+        );
+    }
+
+    /// The pair-major tensor follows the configured `gc_rotation`
+    /// (`[scf] gc_rotation`): `off` holds it on the parent shells, and an
+    /// explicit `auto` is the unset key's run bit for bit (rotated).
+    /// cc-pVDZ, where the O s and p groups rotate. Catches a pair route that
+    /// reads only `FERRIC_GC_ROTATE` and ignores the config.
+    #[test]
+    fn the_pair_major_tensor_follows_the_configured_gc_rotation() {
+        use crate::direct_jk::GcRotate;
+        use crate::rhf::{solve_rhf, RhfConfig};
+        let mol = Molecule::parse_xyz(TWO_WATERS, 0, 1).unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let bounds = crate::screening::SchwarzBounds::compute(op, &obs).unwrap();
+        let base = RhfConfig::default()
+            .with_energy_conv(1e-3)
+            .with_density_conv(1e-9)
+            .with_max_iter(100)
+            .with_df_j_aux(AUX)
+            .with_df_k_aux(AUX)
+            .with_ri_j_precision(crate::df_j::RiJPrecision::F64);
+        let run = |mode: Option<GcRotate>| {
+            let cfg = match mode {
+                Some(m) => base.clone().with_gc_rotation(m),
+                None => base.clone(),
+            };
+            let _g = override_pair_layout_for_test(true);
+            let taken0 = pair_major_count_for_test();
+            let rotated0 = pair_major_rotated_count_for_test();
+            let r = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();
+            let taken = pair_major_count_for_test() - taken0;
+            assert!(taken >= 1, "{mode:?}: the pair-major route was not taken");
+            (
+                r.energy,
+                pair_major_rotated_count_for_test() - rotated0,
+                taken,
+            )
+        };
+        let (e_unset, rot_unset, taken_unset) = run(None);
+        assert_eq!(rot_unset, taken_unset, "unset: every pair tensor rotated");
+        let (e_auto, rot_auto, _) = run(Some(GcRotate::Auto));
+        assert_eq!(rot_auto, rot_unset, "auto: rotated as unset");
+        assert!(
+            e_auto.to_bits() == e_unset.to_bits(),
+            "auto {e_auto} vs unset {e_unset}"
+        );
+        let (_, rot_off, _) = run(Some(GcRotate::Off));
+        assert_eq!(
+            rot_off, 0,
+            "gc_rotation = off still rotated the pair tensor"
+        );
     }
 
     fn rhf_matches_the_aux_major_route(name: &str) {

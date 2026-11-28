@@ -90,7 +90,7 @@ pub fn eri3_tensor(
     let nbas = obs.nbasis();
     let nsh_obs = obs.nshells();
     let nsh_df = dfbs.nshells();
-    let mut eri = Array3::<f64>::zeros((naux, nbas, nbas));
+    let mut eri: Array3<f64> = ferric_core::memory::zeros_huge_paged((naux, nbas, nbas));
     let eri_ptr = eri.as_mut_ptr() as usize;
     let parallel = nsh_df * nsh_obs * (nsh_obs + 1) / 2 >= PAR_ERI3_TRIPLE_THRESHOLD;
     for_each_with_engine(
@@ -105,6 +105,36 @@ pub fn eri3_tensor(
     Ok(eri)
 }
 
+/// Which shell triples `(P|s1 s2)` [`fill_aux_shell_band`] skips (they stay
+/// zero). Every criterion is a deterministic function of `(op, obs, dfbs)`
+/// and a fixed threshold, so the skipped set is identical on every rebuild
+/// (see [`eri3_block_screened`]'s purity contract).
+#[derive(Clone, Copy)]
+enum TripleScreen<'a> {
+    /// Keep every triple.
+    None,
+    /// Skip when the QQR-3 estimate is below the threshold.
+    Qqr(&'a QqrBounds3, f64),
+    /// Skip when the Cauchy–Schwarz bound `Q3[P] · Q(s1, s2)` is below
+    /// `thresh`.
+    Schwarz {
+        q_obs: &'a Array2<f64>,
+        q3: &'a [f64],
+        thresh: f64,
+    },
+}
+
+impl TripleScreen<'_> {
+    #[inline]
+    fn skips(&self, sp: usize, s1: usize, s2: usize) -> bool {
+        match *self {
+            TripleScreen::None => false,
+            TripleScreen::Qqr(bounds, thresh) => bounds.estimate3(sp, s1, s2) < thresh,
+            TripleScreen::Schwarz { q_obs, q3, thresh } => q3[sp] * q_obs[(s1, s2)] < thresh,
+        }
+    }
+}
+
 /// Write (P|μν) for every P of aux shell `sp` into the (naux, nbas, nbas)
 /// tensor at `eri_ptr`, both μν triangles.
 fn fill_aux_shell(
@@ -114,41 +144,50 @@ fn fill_aux_shell(
     sp: usize,
     eri_ptr: usize,
 ) {
-    fill_aux_shell_band(eng, obs, dfbs, sp, (0, dfbs.nbasis()), None, eri_ptr);
+    fill_aux_shell_band(
+        eng,
+        obs,
+        dfbs,
+        sp,
+        (0, dfbs.nbasis()),
+        TripleScreen::None,
+        eri_ptr,
+    );
 }
 
 /// [`fill_aux_shell`] into a `(band_p1 - band_p0, nbas, nbas)` tensor holding
 /// the global aux rows `[band_p0, band_p1)`: the rows of `sp` outside the band
-/// are skipped, and so is every triple whose QQR-3 estimate is below the
-/// `screen` threshold (it stays zero).
+/// are skipped, and so is every triple `screen` skips (it stays zero).
+///
+/// Returns `(kept, total)` shell-triple counts for `sp`: `total` counts every
+/// `s1 ≥ s2` triple of an `sp` that overlaps the band (0 for one that does
+/// not), `kept` those that passed `screen` and that the engine did not drop.
 fn fill_aux_shell_band(
     eng: &mut Engine,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     sp: usize,
     (band_p0, band_p1): (usize, usize),
-    screen: Option<(&crate::qqr3::QqrBounds3, f64)>,
+    screen: TripleScreen<'_>,
     eri_ptr: usize,
-) {
+) -> (usize, usize) {
     let nbas = obs.nbasis();
     let (dims_obs, offs_obs) = (obs.shell_dims(), obs.shell_offsets());
     let (np, p0) = (dfbs.shell_dims()[sp], dfbs.shell_offsets()[sp]);
     if p0 + np <= band_p0 || p0 >= band_p1 {
-        return;
+        return (0, 0);
     }
+    let (mut kept, mut total) = (0usize, 0usize);
     for s1 in 0..obs.nshells() {
         for s2 in 0..=s1 {
-            // QQR-3 distance screen, from a bound that is deterministic in
-            // (op, obs, dfbs): the skipped set is identical on every rebuild
-            // (see eri3_block_screened's purity contract).
-            if let Some((bounds, thresh)) = screen {
-                if bounds.estimate3(sp, s1, s2) < thresh {
-                    continue;
-                }
+            total += 1;
+            if screen.skips(sp, s1, s2) {
+                continue;
             }
             let Some(block) = eng.compute_eri3(obs, dfbs, sp, s1, s2) else {
                 continue;
             };
+            kept += 1;
             let (n1, n2) = (dims_obs[s1], dims_obs[s2]);
             for p in 0..np {
                 let pg = p0 + p;
@@ -174,6 +213,40 @@ fn fill_aux_shell_band(
             }
         }
     }
+    (kept, total)
+}
+
+/// The full `(naux, nbas, nbas)` tensor through [`fill_aux_shell_band`] with
+/// `screen`, plus the summed `(kept, total)` shell-triple counts. Parallel
+/// (one pooled engine per rayon worker) above [`PAR_ERI3_TRIPLE_THRESHOLD`],
+/// serial below; the tensor and the counts are the same either way.
+fn eri3_tensor_with_screen(
+    op: Operator,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    screen: TripleScreen<'_>,
+) -> Result<(Array3<f64>, usize, usize), FerricError> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let naux = dfbs.nbasis();
+    let nbas = obs.nbasis();
+    let nsh_obs = obs.nshells();
+    let nsh_df = dfbs.nshells();
+    let mut eri: Array3<f64> = ferric_core::memory::zeros_huge_paged((naux, nbas, nbas));
+    let eri_ptr = eri.as_mut_ptr() as usize;
+    let (n_kept, n_total) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let parallel = nsh_df * nsh_obs * (nsh_obs + 1) / 2 >= PAR_ERI3_TRIPLE_THRESHOLD;
+    for_each_with_engine(
+        parallel,
+        nsh_df,
+        || Engine::new_3center(op, obs, dfbs, 1e-14),
+        |eng, sp| -> Result<(), FerricError> {
+            let (kept, total) = fill_aux_shell_band(eng, obs, dfbs, sp, (0, naux), screen, eri_ptr);
+            n_kept.fetch_add(kept, Ordering::Relaxed);
+            n_total.fetch_add(total, Ordering::Relaxed);
+            Ok(())
+        },
+    )?;
+    Ok((eri, n_kept.into_inner(), n_total.into_inner()))
 }
 
 /// Build raw (P|μν) for aux rows [p0, p1) only, returned as (p1-p0, nbas, nbas).
@@ -231,12 +304,13 @@ pub fn eri3_block_screened(
     let nbas = obs.nbasis();
     let nsh_obs = obs.nshells();
     let nsh_df = dfbs.nshells();
-    let mut eri = Array3::<f64>::zeros((p1 - p0, nbas, nbas));
-    if let Some(buf) = eri.as_slice_mut() {
-        ferric_core::memory::advise_huge_pages(buf);
-    }
+    let mut eri: Array3<f64> = ferric_core::memory::zeros_huge_paged((p1 - p0, nbas, nbas));
     let eri_ptr = eri.as_mut_ptr() as usize;
     let parallel = nsh_df * nsh_obs * (nsh_obs + 1) / 2 >= PAR_ERI3_TRIPLE_THRESHOLD;
+    let screen = match screen {
+        Some((bounds, thresh)) => TripleScreen::Qqr(bounds, thresh),
+        None => TripleScreen::None,
+    };
     for_each_with_engine(
         parallel,
         nsh_df,
@@ -259,92 +333,31 @@ pub fn eri3_block_screened(
 /// Returns `(tensor, n_kept, n_total)` where the shell-triple counts let
 /// callers report screening effectiveness without re-walking the loop.
 ///
-/// Parallelized over aux shells `sp` exactly like [`eri3_tensor`] (one
-/// `Engine` per rayon worker, disjoint aux-row-band raw-pointer scatter).
-/// Screening decisions are evaluated per `(sp, s1, s2)` triple with the same
-/// bound and threshold as the serial loop, so the kept/skipped set — and the
-/// output tensor — are bit-identical to a serial build.
+/// Built like [`eri3_tensor`] (the shared aux-shell fill; one pooled
+/// `Engine` per rayon worker above [`PAR_ERI3_TRIPLE_THRESHOLD`], disjoint
+/// aux-row-band raw-pointer scatter). Screening decisions are evaluated per
+/// `(sp, s1, s2)` triple with the same bound and threshold as the serial
+/// loop, so the kept/skipped set — and the output tensor — are bit-identical
+/// to a serial build.
 pub fn eri3_tensor_screened(
     op: Operator,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     thresh: f64,
 ) -> Result<(Array3<f64>, usize, usize), FerricError> {
-    use rayon::prelude::*;
-
-    let naux = dfbs.nbasis();
-    let nbas = obs.nbasis();
-    let nsh_obs = obs.nshells();
-    let nsh_df = dfbs.nshells();
-    let dims_obs = obs.shell_dims();
-    let offs_obs = obs.shell_offsets();
-    let dims_df = dfbs.shell_dims();
-    let offs_df = dfbs.shell_offsets();
-
     // Schwarz bounds matched to the operator: |(P|μν)| ≤ Q3[P] · Q(μ,ν).
     let q_obs = schwarz(op, obs)?;
     let q3 = schwarz3_aux(op, dfbs)?;
-
-    // Surface any engine-construction error up front (see eri3_tensor).
-    Engine::new_3center(op, obs, dfbs, 1e-14)?;
-
-    let mut eri = Array3::<f64>::zeros((naux, nbas, nbas));
-
-    // Raw-pointer scatter: each aux shell `sp` writes a disjoint band of aux
-    // rows, so writes from distinct workers never overlap.
-    let eri_ptr = eri.as_mut_ptr() as usize;
-    let stride0 = nbas * nbas; // p-stride
-    let stride1 = nbas; // mu-stride
-
-    let (n_kept, n_total) = (0..nsh_df)
-        .into_par_iter()
-        .map_init(
-            || Engine::new_3center(op, obs, dfbs, 1e-14).expect("3-center engine (pre-validated)"),
-            |eng, sp| {
-                let mut kept = 0usize;
-                let mut total = 0usize;
-                let q3p = q3[sp];
-                let np = dims_df[sp];
-                let p0 = offs_df[sp];
-                for s1 in 0..nsh_obs {
-                    let n1 = dims_obs[s1];
-                    let m0 = offs_obs[s1];
-                    for s2 in 0..=s1 {
-                        total += 1;
-                        if q3p * q_obs[(s1, s2)] < thresh {
-                            continue;
-                        }
-                        let Some(block) = eng.compute_eri3(obs, dfbs, sp, s1, s2) else {
-                            continue;
-                        };
-                        kept += 1;
-                        let n2 = dims_obs[s2];
-                        let n0 = offs_obs[s2];
-                        for p in 0..np {
-                            for i in 0..n1 {
-                                for j in 0..n2 {
-                                    let val = block[(p * n1 + i) * n2 + j];
-                                    let pp = p0 + p;
-                                    let mm = m0 + i;
-                                    let nn = n0 + j;
-                                    // SAFETY: rayon workers write to disjoint
-                                    // (P, s1, s2) shell-triple blocks; the μ↔ν
-                                    // symmetry write stays within the same block.
-                                    unsafe {
-                                        let base = eri_ptr as *mut f64;
-                                        *base.add(pp * stride0 + mm * stride1 + nn) = val;
-                                        *base.add(pp * stride0 + nn * stride1 + mm) = val;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                (kept, total)
-            },
-        )
-        .reduce(|| (0usize, 0usize), |a, b| (a.0 + b.0, a.1 + b.1));
-    Ok((eri, n_kept, n_total))
+    eri3_tensor_with_screen(
+        op,
+        obs,
+        dfbs,
+        TripleScreen::Schwarz {
+            q_obs: &q_obs,
+            q3: &q3,
+            thresh,
+        },
+    )
 }
 
 /// QQR-screened 3-center ERI builder.
@@ -357,12 +370,12 @@ pub fn eri3_tensor_screened(
 ///
 /// Skipped blocks remain zero. Returns `(tensor, n_kept, n_total)`.
 ///
-/// Parallelized over aux shells `sp` exactly like [`eri3_tensor`] (one
-/// `Engine` per rayon worker, disjoint aux-row-band raw-pointer scatter).
-/// The QQR bound is evaluated per `(sp, s1, s2)` triple with the same
-/// threshold as the serial loop (`QqrBounds3` is shared read-only), so the
-/// kept/skipped set — and the output tensor — are bit-identical to a serial
-/// build.
+/// Built like [`eri3_tensor`] (the shared aux-shell fill; one pooled
+/// `Engine` per rayon worker above [`PAR_ERI3_TRIPLE_THRESHOLD`], disjoint
+/// aux-row-band raw-pointer scatter). The QQR bound is evaluated per
+/// `(sp, s1, s2)` triple with the same threshold as the serial loop
+/// (`QqrBounds3` is shared read-only), so the kept/skipped set — and the
+/// output tensor — are bit-identical to a serial build.
 pub fn eri3_tensor_screened_qqr(
     op: Operator,
     obs: &PreparedBasis,
@@ -370,76 +383,7 @@ pub fn eri3_tensor_screened_qqr(
     bounds: &QqrBounds3,
     thresh: f64,
 ) -> Result<(Array3<f64>, usize, usize), FerricError> {
-    use rayon::prelude::*;
-
-    let naux = dfbs.nbasis();
-    let nbas = obs.nbasis();
-    let nsh_obs = obs.nshells();
-    let nsh_df = dfbs.nshells();
-    let dims_obs = obs.shell_dims();
-    let offs_obs = obs.shell_offsets();
-    let dims_df = dfbs.shell_dims();
-    let offs_df = dfbs.shell_offsets();
-
-    // Surface any engine-construction error up front (see eri3_tensor).
-    Engine::new_3center(op, obs, dfbs, 1e-14)?;
-
-    let mut eri = Array3::<f64>::zeros((naux, nbas, nbas));
-
-    // Raw-pointer scatter: each aux shell `sp` writes a disjoint band of aux
-    // rows, so writes from distinct workers never overlap.
-    let eri_ptr = eri.as_mut_ptr() as usize;
-    let stride0 = nbas * nbas; // p-stride
-    let stride1 = nbas; // mu-stride
-
-    let (n_kept, n_total) = (0..nsh_df)
-        .into_par_iter()
-        .map_init(
-            || Engine::new_3center(op, obs, dfbs, 1e-14).expect("3-center engine (pre-validated)"),
-            |eng, sp| {
-                let mut kept = 0usize;
-                let mut total = 0usize;
-                let np = dims_df[sp];
-                let p0 = offs_df[sp];
-                for s1 in 0..nsh_obs {
-                    let n1 = dims_obs[s1];
-                    let m0 = offs_obs[s1];
-                    for s2 in 0..=s1 {
-                        total += 1;
-                        if bounds.estimate3(sp, s1, s2) < thresh {
-                            continue;
-                        }
-                        let Some(block) = eng.compute_eri3(obs, dfbs, sp, s1, s2) else {
-                            continue;
-                        };
-                        kept += 1;
-                        let n2 = dims_obs[s2];
-                        let n0 = offs_obs[s2];
-                        for p in 0..np {
-                            for i in 0..n1 {
-                                for j in 0..n2 {
-                                    let val = block[(p * n1 + i) * n2 + j];
-                                    let pp = p0 + p;
-                                    let mm = m0 + i;
-                                    let nn = n0 + j;
-                                    // SAFETY: rayon workers write to disjoint
-                                    // (P, s1, s2) shell-triple blocks; the μ↔ν
-                                    // symmetry write stays within the same block.
-                                    unsafe {
-                                        let base = eri_ptr as *mut f64;
-                                        *base.add(pp * stride0 + mm * stride1 + nn) = val;
-                                        *base.add(pp * stride0 + nn * stride1 + mm) = val;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                (kept, total)
-            },
-        )
-        .reduce(|| (0usize, 0usize), |a, b| (a.0 + b.0, a.1 + b.1));
-    Ok((eri, n_kept, n_total))
+    eri3_tensor_with_screen(op, obs, dfbs, TripleScreen::Qqr(bounds, thresh))
 }
 
 #[cfg(test)]

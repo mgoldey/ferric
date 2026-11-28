@@ -187,8 +187,7 @@ impl PyTddftResult {
     mol, basis_set, auxbasis, functional=None, n_roots=3, method="tda",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, scf_ri_j_precision=None,
-    solver="auto", spin="singlet", reference="auto",
-))]
+    solver="auto", spin="singlet", reference="auto",scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
     py: Python<'_>,
@@ -209,6 +208,7 @@ pub(crate) fn run_tddft(
     solver: &str,
     spin: &str,
     reference: &str,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyTddftResult> {
     use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
     let solver = TddftSolver::parse_config_str(solver)
@@ -289,19 +289,32 @@ pub(crate) fn run_tddft(
             .dft_grid
             .clone()
             .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+        let df_guess = crate::scf::reference_plan_for(
+            "run_tddft",
+            scf_df_guess,
+            cfg,
+            sys.mol(),
+            unrestricted,
+        )?;
         if unrestricted {
             (sys.solve_uhf(cfg).map_err(make_err)?, grid)
         } else {
-            let ladder = ferric_scf::ladder::ksdft_ladder(cfg);
-            let lr = sys.solve_rhf_ladder(&ladder).map_err(make_err)?;
+            let (lr, _) = crate::mp2::ks_ladder_planned(&sys, cfg, &df_guess)?;
             (lr.result, grid)
         }
     } else {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
+        let df_guess = crate::scf::reference_plan_for(
+            "run_tddft",
+            scf_df_guess,
+            &scf_cfg,
+            sys.mol(),
+            unrestricted,
+        )?;
         let scf = if unrestricted {
             sys.solve_uhf(&scf_cfg)
         } else {
-            sys.solve_rhf(&scf_cfg)
+            sys.solve_rhf_reference(&scf_cfg, &df_guess)
         }
         .map_err(make_err)?;
         (scf, ferric_dft::grid::AtomicGridConfig::default())

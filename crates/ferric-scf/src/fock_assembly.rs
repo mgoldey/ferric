@@ -68,7 +68,7 @@
 //! separate, carefully-validated refactor, not a drive-by extraction.
 
 use crate::df_j::{DfJ, ResolvedRiJPrecision, RiJPrecision};
-use crate::df_k::DfK;
+use crate::df_k::{DfK, PairRoute};
 use crate::fock::KBuilder;
 use crate::options::KBuilderKind;
 use crate::split_rij::RiJ;
@@ -288,6 +288,16 @@ impl JkRoute {
 /// [`RiJ::precision`](crate::split_rij::RiJ::precision) says what was used
 /// (an f32 request falls back to f64 when the f32 tier declines, and
 /// Split-RI-J has no tensor).
+/// What an SCF asks of its DF-K beyond the aux basis: the storage
+/// precision (`config.ri_k_precision`, resolved) and the configured
+/// contraction rotation (`[scf] gc_rotation`, unresolved) the pair-major
+/// tensor follows through [`crate::direct_jk::GcRotate::resolve`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DfKRequest {
+    pub precision: crate::df_k::RiKPrecision,
+    pub gc_rotation: Option<crate::direct_jk::GcRotate>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_df_jk<'a>(
     ctx: &'a ParallelContext,
@@ -299,7 +309,7 @@ pub(crate) fn build_df_jk<'a>(
     ooc_budget: usize,
     j_pair_thresh: f64,
     resolved: ResolvedRiJPrecision,
-    k_precision: crate::df_k::RiKPrecision,
+    k_request: DfKRequest,
 ) -> Result<(Option<RiJ<'a>>, Option<DfK<'a>>), FerricError> {
     let j_precision = resolved.precision;
     let mut out = crate::df_j::with_request_source(resolved.source, || {
@@ -312,7 +322,7 @@ pub(crate) fn build_df_jk<'a>(
             ooc_budget,
             (j_pair_thresh, resolved.site),
             j_precision,
-            k_precision,
+            k_request,
         )
     })?;
     // Every stored route (including a tensor shared with DF-K) gates its
@@ -367,8 +377,9 @@ fn build_df_jk_impl<'a>(
     ooc_budget: usize,
     (j_pair_thresh, j_site): (f64, ferric_core::gpu::DeviceSite),
     j_precision: RiJPrecision,
-    k_precision: crate::df_k::RiKPrecision,
+    k_request: DfKRequest,
 ) -> Result<(Option<RiJ<'a>>, Option<DfK<'a>>), FerricError> {
+    let k_precision = k_request.precision;
     // `Some("")` is the explicit "do not density-fit" sentinel (see
     // `solve_rhf`); UHF/ROHF pass the config straight through, so honour it
     // here rather than letting it reach `basis::bundled("")`.
@@ -406,11 +417,17 @@ fn build_df_jk_impl<'a>(
             if ctx.size <= 1 {
                 use ferric_integrals::three_index_source::ThreeIndexSource;
                 let naux = dfbs.nbasis();
-                if let Some((df_j, df_k)) =
-                    pair_major_fitters(op, (prep, &dfbs), ooc_budget, j_pair_thresh, k_precision)?
-                {
-                    return Ok((Some(df_j), Some(df_k)));
-                }
+                let metric = match pair_major_fitters(
+                    op,
+                    (prep, &dfbs),
+                    ooc_budget,
+                    j_pair_thresh,
+                    k_request,
+                )? {
+                    PairRoute::Taken((df_j, df_k)) => return Ok((Some(df_j), Some(df_k))),
+                    // What the declined attempt computed of DF-K's metric.
+                    PairRoute::Declined(metric) => metric,
+                };
                 // Leave room for the packed dressed band DF-K will hold beside
                 // the raw tensor (`DfK::packed_band_bytes`).
                 let beside = DfK::packed_band_bytes(naux, prep.nbasis(), k_precision);
@@ -428,14 +445,14 @@ fn build_df_jk_impl<'a>(
                         beside,
                     )?
                 };
-                let df_k = Some(DfK::from_full_raw_with_precision(
+                let df_k = Some(DfK::from_full_raw_with_metric(
                     &mut raw,
-                    prep,
                     &dfbs,
                     op,
                     ooc_budget,
                     Some(ctx),
                     k_precision,
+                    metric,
                 )?);
                 // DF-K has its dressed copy now. A raw tensor that was spilled
                 // or is recomputed becomes RI-J's f32 tensor by one streamed
@@ -543,8 +560,8 @@ fn build_df_jk_impl<'a>(
 }
 
 /// The default shared RI-JK route: RI-J and DF-K on one pair-major dressed
-/// tensor ([`crate::df_pair`]), or `None` when the run keeps the aux-major
-/// tensors. An explicit `jk_storage` names the aux-major tensors' placement,
+/// tensor ([`crate::df_pair`]), or [`PairRoute::Declined`] (with the metric
+/// work done so far) when the run keeps the aux-major tensors. An explicit `jk_storage` names the aux-major tensors' placement,
 /// so only `auto` takes the pair route; the rest of the gate is
 /// [`DfK::try_pair_major`].
 ///
@@ -559,16 +576,27 @@ fn pair_major_fitters(
     (prep, dfbs): (&PreparedBasis, &PreparedBasis),
     budget: usize,
     pair_thresh: f64,
-    k_precision: crate::df_k::RiKPrecision,
-) -> Result<Option<(RiJ<'static>, DfK<'static>)>, FerricError> {
+    k: DfKRequest,
+) -> Result<PairRoute<(RiJ<'static>, DfK<'static>)>, FerricError> {
     if jk_storage() != JkStorage::Auto {
-        return Ok(None);
+        return Ok(PairRoute::Declined(None));
     }
     Ok(
-        DfK::try_pair_major(op, prep, dfbs, budget, pair_thresh, k_precision)?.map(|tensor| {
-            let df_j = RiJ::Pair(crate::df_pair::PairJ::new(tensor.clone()));
-            (df_j, DfK::from_pair_major(tensor, budget))
-        }),
+        match DfK::try_pair_major(
+            op,
+            prep,
+            dfbs,
+            budget,
+            pair_thresh,
+            k.precision,
+            k.gc_rotation,
+        )? {
+            PairRoute::Taken(tensor) => {
+                let df_j = RiJ::Pair(crate::df_pair::PairJ::new(tensor.clone()));
+                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget)))
+            }
+            PairRoute::Declined(metric) => PairRoute::Declined(metric),
+        },
     )
 }
 
@@ -1215,7 +1243,10 @@ mod tests {
                 budget,
                 (0.0, ferric_core::gpu::DeviceSite::plain(nao)),
                 RiJPrecision::F32,
-                RiKPrecision::F64,
+                DfKRequest {
+                    precision: RiKPrecision::F64,
+                    gc_rotation: None,
+                },
             )
             .unwrap()
         };

@@ -43,14 +43,41 @@ fn workspace_root() -> PathBuf {
 /// The pid keeps parallel nextest processes apart even when two tests pass the
 /// same tag (both NH2 ROKS optimization tests use `nh2_roks_plain_opt`).
 fn run_toml(tag: &str, body: &str) -> std::process::Output {
+    run_cli(tag, body, None)
+}
+
+/// [`run_toml`] with the JSON run log written and returned as its records
+/// (empty when the run was refused before logging).
+fn run_toml_logged(tag: &str, body: &str) -> (std::process::Output, Vec<serde_json::Value>) {
+    let log = workspace_root().join("target").join(format!(
+        "silent_fallback_{tag}_{}.jsonl",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&log);
+    let out = run_cli(tag, body, Some(&log));
+    let records = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let _ = std::fs::remove_file(&log);
+    (out, records)
+}
+
+/// Run `body` through the binary, with the JSON run log at `log` or none.
+fn run_cli(tag: &str, body: &str, log: Option<&Path>) -> std::process::Output {
     let root = workspace_root();
     let path = root
         .join("target")
         .join(format!("silent_fallback_{tag}_{}.toml", std::process::id()));
     std::fs::write(&path, body).expect("write temp toml");
-    let output = Command::new(ferric_cli_bin())
-        .arg(&path)
-        .arg("--no-json")
+    let mut cmd = Command::new(ferric_cli_bin());
+    cmd.arg(&path);
+    match log {
+        Some(log) => cmd.arg("--json").arg(log),
+        None => cmd.arg("--no-json"),
+    };
+    let output = cmd
         .current_dir(&root)
         .env("OPENBLAS_NUM_THREADS", "1")
         .env("RAYON_NUM_THREADS", "2")
@@ -971,10 +998,9 @@ fn b2plyp_honours_scf_df_j_aux() {
     );
 }
 
-/// The open-shell df_guess warning fires only for an EXPLICIT `[scf] df_guess
-/// = true`: df_guess defaults on, so a condition on `df_guess_enabled()`
-/// printed the "ignored" warning on every open-shell run (UHF path) although
-/// the user asked for nothing. On the closed-shell `rhf` ladder the pre-stage
+/// On an open shell only an EXPLICIT `[scf] df_guess = true` is answered (it
+/// is refused): df_guess defaults on, and an unset key says nothing there,
+/// since the user asked for nothing. On the closed-shell `rhf` ladder the pre-stage
 /// runs (`ladder::solve_rhf_ladder_with_df_guess`) and says so in one line,
 /// by default on its four-centre route and when asked for; no word of a
 /// `df_guess` warning either way.
@@ -991,11 +1017,7 @@ fn df_guess_warnings_fire_only_when_the_user_asked_for_df_guess() {
     let pre_stage = "SCF: DF-guess pre-stage via def2-universal-jkfit";
     let rhf_default = stderr("dfg_rhf_default", 1, "rhf", "");
     assert!(!rhf_default.contains("df_guess"), "{rhf_default}");
-    assert_eq!(
-        rhf_default.contains(pre_stage),
-        ferric_scf::ladder::DF_GUESS_DEFAULT_ON,
-        "{rhf_default}"
-    );
+    assert!(rhf_default.contains(pre_stage), "{rhf_default}");
     let rhf_explicit = stderr("dfg_rhf_explicit", 1, "rhf", explicit);
     assert!(!rhf_explicit.contains("df_guess"), "{rhf_explicit}");
     assert!(rhf_explicit.contains(pre_stage), "{rhf_explicit}");
@@ -1015,14 +1037,174 @@ fn df_guess_warnings_fire_only_when_the_user_asked_for_df_guess() {
 
     let uhf_default = stderr("dfg_rimp2_triplet_default", 3, "rimp2", aux);
     assert!(!uhf_default.contains("df_guess"), "{uhf_default}");
-    let uhf_explicit = stderr(
-        "dfg_rimp2_triplet_explicit",
-        3,
+    // An explicit request on an open shell is refused, with the reason the
+    // Python open-shell entry points give (`ladder::DF_GUESS_CLOSED_SHELL`):
+    // on the correlated kinds' UHF reference and on `kind = "uhf"` alike.
+    let open_shell = "df_guess = true does not apply here: the DF-guess pre-stage";
+    for (tag, kind, extra) in [
+        (
+            "dfg_rimp2_triplet_explicit",
+            "rimp2",
+            format!("{aux}{explicit}"),
+        ),
+        ("dfg_uhf_triplet_explicit", "uhf", explicit.to_string()),
+    ] {
+        let out = run_toml(tag, &body_at(water, 3, "sto-3g", kind, "energy", &extra));
+        assert_refused(&out, &[open_shell, "closed-shell solve only"]);
+    }
+    // A singlet sent to the uhf/rohf solver by `method.kind` has no pre-stage
+    // either: unset runs quietly, an explicit request is refused.
+    for kind in ["uhf", "rohf"] {
+        let unset = stderr(&format!("dfg_{kind}_singlet_default"), 1, kind, "");
+        assert!(!unset.contains("df_guess"), "{unset}");
+        assert!(!unset.contains(pre_stage), "{unset}");
+        let out = run_toml(
+            &format!("dfg_{kind}_singlet_explicit"),
+            &body_at(water, 1, "sto-3g", kind, "energy", explicit),
+        );
+        assert_refused(&out, &[open_shell, "closed-shell solve only"]);
+    }
+}
+
+/// The run's one `df_guess` run-log record (`DfGuessPlan::decide`'s note),
+/// without its sequence number and time stamp.
+fn df_guess_record(records: &[serde_json::Value], tag: &str) -> serde_json::Value {
+    let found: Vec<_> = records
+        .iter()
+        .filter(|r| r["record"] == "df_guess")
+        .collect();
+    assert_eq!(found.len(), 1, "{tag}: one df_guess record in {records:?}");
+    let mut note = found[0].clone();
+    if let Some(o) = note.as_object_mut() {
+        o.remove("seq");
+        o.remove("t");
+    }
+    note
+}
+
+/// `run_end.energy`: the SCF energy of an `rhf` run, the reference SCF
+/// energy of a correlated one (`energy_is = "scf_reference_only"`).
+fn run_end_energy(records: &[serde_json::Value], tag: &str) -> f64 {
+    records
+        .iter()
+        .find(|r| r["record"] == "run_end")
+        .and_then(|r| r["energy"].as_f64())
+        .unwrap_or_else(|| panic!("{tag}: no run_end energy in {records:?}"))
+}
+
+const DFG_PRE_STAGE: &str = "SCF: DF-guess pre-stage via";
+
+/// Water/STO-3G `rimp2` on the four-centre reference (`jk = "exact"`, where
+/// the pre-stage has a build to save); `[scf]` is [`TIGHT_SCF`] + `scf_extra`.
+fn dfg_rimp2(scf_extra: &str) -> String {
+    body_at(
+        "testdata/molecules/water.xyz",
+        1,
+        "sto-3g",
         "rimp2",
-        &format!("{aux}{explicit}"),
-    );
-    assert!(
-        uhf_explicit.contains("df_guess / df_increments are closed-shell only"),
-        "{uhf_explicit}"
-    );
+        "energy",
+        &format!("[mp2]\nauxbasis = \"cc-pvdz-ri\"\n\n{TIGHT_SCF}jk = \"exact\"\n{scf_extra}"),
+    )
+}
+
+/// The same molecule, basis and `[scf]` block (four-centre by default) under
+/// `kind = "rhf"`, the convergence-ladder route.
+fn dfg_rhf(scf_extra: &str) -> String {
+    body_at(
+        "testdata/molecules/water.xyz",
+        1,
+        "sto-3g",
+        "rhf",
+        "energy",
+        &format!("{TIGHT_SCF}{scf_extra}"),
+    )
+}
+
+/// One rule decides the DF-guess pre-stage on every closed-shell route
+/// (`DfGuessPlan::decide`), so a starting point of the user's own (the core
+/// guess, MOM) keeps it off under `rimp2` exactly as under `rhf`. Per blocker:
+/// - `df_guess` unset: no pre-stage, the `df_guess` record is the `rhf`
+///   run's (same reason), and the reference energy is that of
+///   `df_guess = false` bit for bit (the same route) and of the `rhf` run of
+///   the same `[scf]` block;
+/// - `df_guess = true`: the `rhf` route's error, word for word.
+#[test]
+fn correlated_reference_honours_the_df_guess_blockers() {
+    for (tag, scf_extra, reason) in [
+        (
+            "hcore",
+            "guess = \"hcore\"\n",
+            "the core-Hamiltonian guess was requested",
+        ),
+        (
+            "mom",
+            "mom_after_iter = 5\n",
+            "MOM follows the guess orbitals",
+        ),
+    ] {
+        let rhf_tag = format!("dfg_block_{tag}_rhf");
+        let (rhf, rhf_log) = run_toml_logged(&rhf_tag, &dfg_rhf(scf_extra));
+        assert_runs(&rhf, &rhf_tag);
+        let rhf_note = df_guess_record(&rhf_log, &rhf_tag);
+        assert_eq!(rhf_note["run"], false, "{rhf_tag}: {rhf_note}");
+        assert_eq!(rhf_note["reason"], reason, "{rhf_tag}: {rhf_note}");
+
+        let unset_tag = format!("dfg_block_{tag}_rimp2_unset");
+        let (unset, unset_log) = run_toml_logged(&unset_tag, &dfg_rimp2(scf_extra));
+        assert_runs(&unset, &unset_tag);
+        let stderr = String::from_utf8_lossy(&unset.stderr);
+        assert!(!stderr.contains(DFG_PRE_STAGE), "{unset_tag}:\n{stderr}");
+        assert_eq!(
+            df_guess_record(&unset_log, &unset_tag),
+            rhf_note,
+            "{unset_tag}"
+        );
+
+        let off_tag = format!("dfg_block_{tag}_rimp2_off");
+        let (off, off_log) = run_toml_logged(
+            &off_tag,
+            &dfg_rimp2(&format!("{scf_extra}df_guess = false\n")),
+        );
+        assert_runs(&off, &off_tag);
+        let e_unset = run_end_energy(&unset_log, &unset_tag);
+        let e_off = run_end_energy(&off_log, &off_tag);
+        assert_eq!(e_unset, e_off, "{unset_tag} vs {off_tag}");
+        let e_rhf = run_end_energy(&rhf_log, &rhf_tag);
+        assert!(
+            (e_unset - e_rhf).abs() <= 1e-10,
+            "{unset_tag}: {e_unset:.14} vs rhf {e_rhf:.14}"
+        );
+
+        let explicit = format!("{scf_extra}df_guess = true\n");
+        let refusal = format!("df_guess = true does not apply here: {reason}");
+        let rhf_err = assert_refused(
+            &run_toml(&format!("dfg_block_{tag}_rhf_true"), &dfg_rhf(&explicit)),
+            &[&refusal],
+        );
+        let mp2_err = assert_refused(
+            &run_toml(
+                &format!("dfg_block_{tag}_rimp2_true"),
+                &dfg_rimp2(&explicit),
+            ),
+            &[&refusal],
+        );
+        let error_line = |e: &str| e.lines().find(|l| l.contains(&refusal)).map(str::to_string);
+        assert_eq!(error_line(&rhf_err), error_line(&mp2_err), "{tag}");
+    }
+}
+
+/// With no blocker the correlated reference still runs the pre-stage, unset
+/// or explicit, and its `df_guess` record says so.
+#[test]
+fn correlated_reference_runs_the_df_guess_pre_stage_without_a_blocker() {
+    for (tag, scf_extra) in [("unset", ""), ("true", "df_guess = true\n")] {
+        let tag = format!("dfg_free_rimp2_{tag}");
+        let (out, log) = run_toml_logged(&tag, &dfg_rimp2(scf_extra));
+        assert_runs(&out, &tag);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(DFG_PRE_STAGE), "{tag}:\n{stderr}");
+        let note = df_guess_record(&log, &tag);
+        assert_eq!(note["run"], true, "{tag}: {note}");
+        assert_eq!(note["reason"], serde_json::Value::Null, "{tag}: {note}");
+    }
 }

@@ -76,7 +76,7 @@ fn refuse(cond: bool, msg: &str) -> PyResult<()> {
 ///     (full-rank PDEP-RPA, closed shell or UHF). A key the chosen method does
 ///     not read raises ``ValueError``. The MP2 methods are closed-shell only.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega_bohr, method="rimp2", frozen_core=None, n_quad=None, cdd_tol=None, cdd_schwarz_thresh=None, cdd_pair_thresh=None, c_os=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega_bohr, method="rimp2", frozen_core=None, n_quad=None, cdd_tol=None, cdd_schwarz_thresh=None, cdd_pair_thresh=None, c_os=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_omega_ri(
     py: Python<'_>,
@@ -95,6 +95,7 @@ pub(crate) fn run_omega_ri(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyOmegaRiResult> {
     let fit = RiFit::omega_ri(omega_bohr).map_err(make_err)?;
     let cdd = matches!(method, "cdd-mp2" | "cdd-sos-mp2");
@@ -134,7 +135,11 @@ pub(crate) fn run_omega_ri(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     // RHF for a singlet, UHF otherwise; non-convergence is an error.
-    let rhf = sys.solve_reference(&rhf_config).map_err(make_err)?;
+    let df_guess =
+        crate::scf::reference_plan("run_omega_ri", scf_df_guess, &rhf_config, sys.mol())?;
+    let rhf = sys
+        .solve_reference(&rhf_config, &df_guess)
+        .map_err(make_err)?;
     let emol = sys.mol();
     let method_s = method.to_string();
     let mut out = PyOmegaRiResult {

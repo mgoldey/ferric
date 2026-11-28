@@ -94,6 +94,8 @@ def test_certificate_describes_the_wb97x_l_v_reference(published):
         ({"unrestricted": True}, "closed-shell only"),
         ({"lambda_": 1.5}, "lambda_ must lie in"),
         ({"omega": 0.0}, "omega must be a positive"),
+        # The reference fits J and K: there is no pre-stage to require.
+        ({"scf_df_guess": True}, "df_guess = true does not apply here"),
     ],
 )
 def test_keywords_the_route_cannot_honour_raise(kw, needle):

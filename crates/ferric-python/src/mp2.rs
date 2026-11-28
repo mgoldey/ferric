@@ -291,7 +291,7 @@ pub(crate) fn rimp2_energies(
     mol: Molecule,
     basis_set: &basis::BasisSet,
     auxbasis: &basis::BasisSet,
-    rhf_config: &RhfConfig,
+    (rhf_config, df_guess): (&RhfConfig, &ferric_scf::ladder::DfGuessPlan),
     mp2_config: &RiMp2Config,
     with_gradient: bool,
     reference_file: Option<&ReferenceFile>,
@@ -307,9 +307,7 @@ pub(crate) fn rimp2_energies(
     acc.stop(tok);
     let (mol, op) = (sys.mol(), sys.op());
     let tok = acc.begin("reference (solve or read)");
-    let (scf, read_from) = solve_reference(reference_file, &sys, rhf_config, || {
-        sys.solve_reference(rhf_config)
-    })?;
+    let (scf, read_from) = solve_reference(reference_file, &sys, rhf_config, df_guess)?;
     acc.stop(tok);
     let tok = acc.begin("RI-MP2 energy (ri_mp2_on)");
     let (mp2_corr, total_energy, precision) = if scf.spin == ferric_scf::Spin::Unrestricted {
@@ -529,7 +527,7 @@ pub(crate) fn local_correlation_operator(
 /// `[scf] relativistic` for this kind). Energies only (`with_gradient=True`
 /// raises); an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rimp2(
     py: Python<'_>,
@@ -577,6 +575,7 @@ pub(crate) fn run_rimp2(
     pair_skip: Option<String>,
     relativistic: Option<&str>,
     cg_energy_target: Option<&Bound<'_, PyAny>>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyRiMp2Result> {
     let cg_energy_target = parse_cg_energy_target(cg_energy_target)?;
     let reference_file = ReferenceFile::new(
@@ -645,6 +644,7 @@ pub(crate) fn run_rimp2(
              only, not with local= or with_gradient=True",
         ));
     }
+    let df_guess = crate::scf::reference_plan("run_rimp2", scf_df_guess, &rhf_config, &mol.inner)?;
     if let Some(model) = model {
         return run_rimp2_local(
             py,
@@ -657,6 +657,7 @@ pub(crate) fn run_rimp2(
             kappa,
             &model,
             if sets_att { Some(&att_keys) } else { None },
+            &df_guess,
         );
     }
     if sets_att {
@@ -673,6 +674,7 @@ pub(crate) fn run_rimp2(
         (rhf_config, jk),
         with_gradient,
         reference_file,
+        df_guess,
     )
 }
 
@@ -739,6 +741,7 @@ pub(crate) fn run_rimp2_exact(
     (rhf_config, jk): (RhfConfig, ferric_scf::scf_jk::ScfJk),
     with_gradient: bool,
     reference_file: Option<ReferenceFile>,
+    df_guess: ferric_scf::ladder::DfGuessPlan,
 ) -> PyResult<PyRiMp2Result> {
     let raw_mol = mol.inner.clone();
     let ebasis = basis_set.inner.clone();
@@ -775,7 +778,7 @@ pub(crate) fn run_rimp2_exact(
                 raw_mol,
                 &ebasis,
                 &eaux,
-                &rhf_config,
+                (&rhf_config, &df_guess),
                 &mp2_config,
                 with_gradient,
                 reference_file.as_ref(),
@@ -886,14 +889,32 @@ pub(crate) fn ks_jkfit_config(
 pub(crate) fn ks_ladder_reference(
     sys: &PreparedSystem,
     cfg: RhfConfig,
+    plan: &ferric_scf::ladder::DfGuessPlan,
 ) -> PyResult<(ferric_scf::result::ScfResult, RhfConfig)> {
-    let ladder = ferric_scf::ladder::ksdft_ladder(&cfg);
-    let lr = sys.solve_rhf_ladder(&ladder).map_err(make_err)?;
+    let (lr, ladder) = ks_ladder_planned(sys, &cfg, plan)?;
     let cfg = match ladder.get(lr.rung_reached) {
         Some(r) => r.config.clone(),
         None => cfg,
     };
     Ok((lr.result.into_converged().map_err(make_err)?, cfg))
+}
+
+/// The KS-DFT ladder of `cfg` (`ksdft_ladder`) behind the DF-guess
+/// pre-stage where `plan` ([`crate::scf::reference_plan`]) runs it, and the
+/// ladder that ran.
+pub(crate) fn ks_ladder_planned(
+    sys: &PreparedSystem,
+    cfg: &RhfConfig,
+    plan: &ferric_scf::ladder::DfGuessPlan,
+) -> PyResult<(
+    ferric_scf::ladder::LadderResult,
+    Vec<ferric_scf::ladder::Rung>,
+)> {
+    let ladder = ferric_scf::ladder::ksdft_ladder(cfg);
+    let (lr, _) = sys
+        .solve_rhf_ladder_planned(&ladder, plan)
+        .map_err(make_err)?;
+    Ok((lr, ladder))
 }
 
 /// "RHF" or "UHF": what `PreparedSystem::solve_reference` solved.
@@ -912,9 +933,11 @@ pub(crate) fn local_rhf_reference(
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     conv: ScfConv,
+    (who, scf_df_guess): (&str, Option<bool>),
 ) -> PyResult<ferric_scf::result::ScfResult> {
     let config = rhf_config_conv(k_builder, budget_bytes_from_gb(memory_budget_gb), conv)?;
-    sys.solve_rhf(&config)
+    let df_guess = crate::scf::reference_plan(who, scf_df_guess, &config, sys.mol())?;
+    sys.solve_rhf_reference(&config, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)
 }
@@ -934,6 +957,7 @@ pub(crate) fn run_rimp2_local(
     kappa: Option<f64>,
     model: &ferric_cli::LocalModel,
     att_keys: Option<&ferric_cli::Mp2Cfg>,
+    df_guess: &ferric_scf::ladder::DfGuessPlan,
 ) -> PyResult<PyRiMp2Result> {
     use ferric_mp2::lmp2_amplitude::amplitude_lmp2_on;
     use ferric_mp2::lmp2_direct::amplitude_lmp2_direct_on;
@@ -955,7 +979,7 @@ pub(crate) fn run_rimp2_local(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let rhf = sys
-        .solve_rhf(rhf_config)
+        .solve_rhf_reference(rhf_config, df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -1131,7 +1155,7 @@ pub(crate) fn drpa_result_to_dict(
 /// virtuals on ECP atoms.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, local=None, eps=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, local=None, eps=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_drpa(
     py: Python<'_>,
@@ -1149,6 +1173,7 @@ pub(crate) fn run_drpa(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     use ferric_mp2::drpa_amplitude::{amplitude_drpa_on, exact_drpa_peak_bytes};
     let model = local_model_from_kwargs(
@@ -1204,6 +1229,7 @@ pub(crate) fn run_drpa(
         k_builder,
         memory_budget_gb,
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ("run_drpa", scf_df_guess),
     )?;
     let cfg = drpa_config(
         Some(eps),
@@ -1265,7 +1291,7 @@ pub(crate) fn run_drpa(
 /// virtuals on ECP atoms.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, eps_list, frozen_core=None, k_builder=None, memory_budget_gb=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, eps_list, frozen_core=None, k_builder=None, memory_budget_gb=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_drpa_scan(
     py: Python<'_>,
@@ -1282,6 +1308,7 @@ pub(crate) fn run_drpa_scan(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<Py<pyo3::types::PyList>> {
     use ferric_mp2::drpa_amplitude::amplitude_drpa_scan_timed_on;
     // The same eps_sweep rules as the CLI's [local] eps_sweep (non-empty,
@@ -1303,8 +1330,10 @@ pub(crate) fn run_drpa_scan(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
+    let df_guess =
+        crate::scf::reference_plan("run_drpa_scan", scf_df_guess, &rhf_config, sys.mol())?;
     let rhf = sys
-        .solve_rhf(&rhf_config)
+        .solve_rhf_reference(&rhf_config, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -1373,7 +1402,7 @@ pub(crate) fn run_drpa_scan(
 /// valence virtuals on ECP atoms.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, variant=None, local=None, eps=None, compute_reference=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, variant=None, local=None, eps=None, compute_reference=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_linlccd(
     py: Python<'_>,
@@ -1390,6 +1419,7 @@ pub(crate) fn run_linlccd(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     use ferric_cc::linlccd::{linlccd_on, LadderVariant};
     use ferric_cc::linlccd_amplitude::{amplitude_linlccd_on, AmplitudeLinLccdConfig};
@@ -1422,6 +1452,7 @@ pub(crate) fn run_linlccd(
         k_builder,
         memory_budget_gb,
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ("run_linlccd", scf_df_guess),
     )?;
     let fc = frozen_core.unwrap_or(0);
     let budget = budget_bytes_from_gb(memory_budget_gb);
@@ -1727,7 +1758,7 @@ impl PyOoRiMp2Result {
     max_iter=None, grad_conv=None, level_shift=None, diis_size=None,
     memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    oo_max_iter=None, with_gradient=false, scf_eri=None,
+    oo_max_iter=None, with_gradient=false, scf_eri=None, scf_df_guess=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_oo_rimp2(
@@ -1751,6 +1782,7 @@ pub(crate) fn run_oo_rimp2(
     oo_max_iter: Option<usize>,
     with_gradient: bool,
     scf_eri: Option<&str>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyOoRiMp2Result> {
     let max_iter = alias_kwarg(
         py,
@@ -1796,8 +1828,10 @@ pub(crate) fn run_oo_rimp2(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let (mol, op) = (sys.mol(), sys.op());
+    let df_guess =
+        crate::scf::reference_plan("run_oo_rimp2", scf_df_guess, &rhf_config, sys.mol())?;
     let rhf = sys
-        .solve_rhf(&rhf_config)
+        .solve_rhf_reference(&rhf_config, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     // Orbital-rotation loop knobs default to OoRiMp2Config::default() (same
@@ -1918,7 +1952,7 @@ impl PyMp3Result {
 /// `run_rhf` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_mp3(
     py: Python<'_>,
@@ -1931,6 +1965,7 @@ pub(crate) fn run_mp3(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyMp3Result> {
     let op = Operator::coulomb();
     let budget = budget_bytes_from_gb(memory_budget_gb);
@@ -1941,8 +1976,9 @@ pub(crate) fn run_mp3(
         budget,
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
+    let df_guess = crate::scf::reference_plan("run_mp3", scf_df_guess, &rhf_config, sys.mol())?;
     let rhf = sys
-        .solve_rhf(&rhf_config)
+        .solve_rhf_reference(&rhf_config, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -2028,7 +2064,7 @@ impl PyLaplaceMp2Result {
 /// `run_rhf` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, n_quad=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, n_quad=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_laplace_mp2(
     py: Python<'_>,
@@ -2045,6 +2081,7 @@ pub(crate) fn run_laplace_mp2(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyLaplaceMp2Result> {
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_laplace_mp2",
@@ -2059,8 +2096,10 @@ pub(crate) fn run_laplace_mp2(
     let budget = budget_bytes_from_gb(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
+    let df_guess =
+        crate::scf::reference_plan("run_laplace_mp2", scf_df_guess, &rhf_config, sys.mol())?;
     let rhf = sys
-        .solve_rhf(&rhf_config)
+        .solve_rhf_reference(&rhf_config, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -2193,7 +2232,7 @@ impl PySosMp2Result {
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, auxbasis, c_os=None, n_quad=None, frozen_core=None,
                     formulation=None, domain_cutoff_bohr=None, k_builder=None,
-                    memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+                    memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_laplace_sos_mp2(
     py: Python<'_>,
@@ -2213,6 +2252,7 @@ pub(crate) fn run_laplace_sos_mp2(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PySosMp2Result> {
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_laplace_sos_mp2",
@@ -2226,8 +2266,10 @@ pub(crate) fn run_laplace_sos_mp2(
     let op = Operator::coulomb();
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
+    let df_guess =
+        crate::scf::reference_plan("run_laplace_sos_mp2", scf_df_guess, &rhf_config, sys.mol())?;
     let rhf = sys
-        .solve_rhf(&rhf_config)
+        .solve_rhf_reference(&rhf_config, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -2338,7 +2380,7 @@ impl PyAttenuatedMp2Result {
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_attenuated_rimp2(
     py: Python<'_>,
@@ -2355,6 +2397,7 @@ pub(crate) fn run_attenuated_rimp2(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyAttenuatedMp2Result> {
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_attenuated_rimp2",
@@ -2367,7 +2410,11 @@ pub(crate) fn run_attenuated_rimp2(
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys.solve_reference(&rhf_config).map_err(make_err)?;
+    let df_guess =
+        crate::scf::reference_plan("run_attenuated_rimp2", scf_df_guess, &rhf_config, sys.mol())?;
+    let rhf = sys
+        .solve_reference(&rhf_config, &df_guess)
+        .map_err(make_err)?;
     let mol = sys.mol();
     // omega is supplied in Å⁻¹; convert to Bohr⁻¹ for the operator.
     let cfg = AttenuatedMp2Config {
@@ -2420,7 +2467,7 @@ pub(crate) fn run_attenuated_rimp2(
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, r0=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, r0=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_terfc_rimp2(
     py: Python<'_>,
@@ -2437,6 +2484,7 @@ pub(crate) fn run_terfc_rimp2(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyRiMp2Result> {
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_terfc_rimp2",
@@ -2449,7 +2497,11 @@ pub(crate) fn run_terfc_rimp2(
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys.solve_reference(&rhf_config).map_err(make_err)?;
+    let df_guess =
+        crate::scf::reference_plan("run_terfc_rimp2", scf_df_guess, &rhf_config, sys.mol())?;
+    let rhf = sys
+        .solve_reference(&rhf_config, &df_guess)
+        .map_err(make_err)?;
     let mol = sys.mol();
     // r0 supplied in Å; convert to Bohr for the operator.
     let resolved = ferric_mp2::terfc_r0::resolve_terfc_r0(&basis_set.inner.name, r0)
@@ -2595,7 +2647,7 @@ impl PyScsMp2Result {
 /// correlation energy is evaluated on its orbitals (the CLI's
 /// `[scf] relativistic` for this kind). Energies only; an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, c_os=None, c_ss=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, relativistic=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, c_os=None, c_ss=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, relativistic=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_scs_mp2(
     py: Python<'_>,
@@ -2614,6 +2666,7 @@ pub(crate) fn run_scs_mp2(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     relativistic: Option<&str>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyScsMp2Result> {
     let (mut rhf_config, jk) = mp2_exact_default_config(
         "run_scs_mp2",
@@ -2627,7 +2680,10 @@ pub(crate) fn run_scs_mp2(
     rhf_config.relativistic = crate::scf::parse_relativistic(relativistic)?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys.solve_reference(&rhf_config).map_err(make_err)?;
+    let df_guess = crate::scf::reference_plan("run_scs_mp2", scf_df_guess, &rhf_config, sys.mol())?;
+    let rhf = sys
+        .solve_reference(&rhf_config, &df_guess)
+        .map_err(make_err)?;
     let mol = sys.mol();
     let cfg = ScsMp2Config {
         c_os: c_os.unwrap_or(6.0 / 5.0),
@@ -2667,7 +2723,7 @@ pub(crate) fn run_scs_mp2(
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, r0_bonded=None, r0_nonbonded=None, c_os=None, c_ss=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, r0_bonded=None, r0_nonbonded=None, c_os=None, c_ss=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_scs_mp2_2terfc(
     py: Python<'_>,
@@ -2687,6 +2743,7 @@ pub(crate) fn run_scs_mp2_2terfc(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyScsMp2Result> {
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_scs_mp2_2terfc",
@@ -2699,7 +2756,11 @@ pub(crate) fn run_scs_mp2_2terfc(
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys.solve_reference(&rhf_config).map_err(make_err)?;
+    let df_guess =
+        crate::scf::reference_plan("run_scs_mp2_2terfc", scf_df_guess, &rhf_config, sys.mol())?;
+    let rhf = sys
+        .solve_reference(&rhf_config, &df_guess)
+        .map_err(make_err)?;
     let mol = sys.mol();
     const ANG2BOHR: f64 = ANGSTROM_TO_BOHR;
     let params = ferric_mp2::terfc_r0::resolve_scs_2terfc(
@@ -2822,7 +2883,7 @@ impl PyMp2VResult {
 /// `run_rhf` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, r0=None, b=None, c=None, omega=None, attenuator=None, vv10_damping=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, r0=None, b=None, c=None, omega=None, attenuator=None, vv10_damping=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_mp2_v(
     py: Python<'_>,
@@ -2844,6 +2905,7 @@ pub(crate) fn run_mp2_v(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyMp2VResult> {
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_mp2_v",
@@ -2856,8 +2918,9 @@ pub(crate) fn run_mp2_v(
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
+    let df_guess = crate::scf::reference_plan("run_mp2_v", scf_df_guess, &rhf_config, sys.mol())?;
     let rhf = sys
-        .solve_rhf(&rhf_config)
+        .solve_rhf_reference(&rhf_config, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -2955,7 +3018,7 @@ pub(crate) fn run_mp2_v(
 /// `run_rhf` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, arms, bs, c=None, frozen_core=None, nlc_grid=None, df_j_aux=None, df_k_aux=None, k_builder=None, memory_budget_gb=None, include_coulomb_mp2=false, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, arms, bs, c=None, frozen_core=None, nlc_grid=None, df_j_aux=None, df_k_aux=None, k_builder=None, memory_budget_gb=None, include_coulomb_mp2=false, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_mp2_v_scan(
     py: Python<'_>,
@@ -2976,6 +3039,7 @@ pub(crate) fn run_mp2_v_scan(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     use pyo3::types::{PyDict, PyList};
     for (r0, _) in &arms {
@@ -2997,8 +3061,9 @@ pub(crate) fn run_mp2_v_scan(
     rcfg.df_j_aux = resolve_df_aux(df_j_aux, "def2-universal-jkfit");
     rcfg.ri_j_precision = ri_j_precision;
     rcfg.df_k_aux = resolve_df_aux(df_k_aux, "def2-universal-jkfit");
+    let df_guess = crate::scf::reference_plan("run_mp2_v_scan", scf_df_guess, &rcfg, sys.mol())?;
     let rhf = sys
-        .solve_rhf(&rcfg)
+        .solve_rhf_reference(&rcfg, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mut base = AttVv10Config::mp2_v_terfc_atz();
@@ -3070,7 +3135,7 @@ pub(crate) fn run_mp2_v_scan(
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, specs, b=11.0, c=0.0089, nlc_grid=None, df_j_aux=None, df_k_aux=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None))]
+#[pyo3(signature = (mol, basis_set, specs, b=11.0, c=0.0089, nlc_grid=None, df_j_aux=None, df_k_aux=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_vv10_variants(
     py: Python<'_>,
@@ -3086,6 +3151,7 @@ pub(crate) fn run_vv10_variants(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<Vec<f64>> {
     use ferric_dft::vv10::{Vv10Damping, Vv10Weight};
     let sys = prepare(py, mol, basis_set)?;
@@ -3098,8 +3164,9 @@ pub(crate) fn run_vv10_variants(
     rcfg.df_j_aux = resolve_df_aux(df_j_aux, "def2-universal-jkfit");
     rcfg.ri_j_precision = parse_ri_j_precision(scf_ri_j_precision)?;
     rcfg.df_k_aux = resolve_df_aux(df_k_aux, "def2-universal-jkfit");
+    let df_guess = crate::scf::reference_plan("run_vv10_variants", scf_df_guess, &rcfg, sys.mol())?;
     let rhf = sys
-        .solve_rhf(&rcfg)
+        .solve_rhf_reference(&rcfg, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mut weights = Vec::new();

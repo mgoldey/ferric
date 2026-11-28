@@ -523,7 +523,7 @@ The target is `[local] cg_energy_target` (CLI, `rimp2` / `att-rimp2`),
 Hartree, or `"strict"` (`CgEnergyTarget::Strict`) for the rule ferric used
 before. That rule is a relative residual of 1e-6, continued while the bound
 exceeds 1e-10 Ha, and it reproduces those runs bit for bit; the certificate's
-`cg_rtol_source` is `adaptive-default` under it and `energy-bound` under a
+`cg_rtol_source` is `strict` under it and `energy-bound` under a
 target. On C8–C16 n-alkanes / cc-pVDZ at ε = 1e-4 … 1e-5 the default takes 8–9
 PCG iterations where `"strict"` takes 11–13, cuts the solve time by 1.3–1.4x,
 and moves the correlation energy by at most 3.4e-9 Ha (the bound over-estimates

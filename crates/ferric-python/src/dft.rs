@@ -330,6 +330,7 @@ struct Wb97xLVArgs<'a> {
     unrestricted: bool,
     lambda: Option<f64>,
     omega: Option<f64>,
+    scf_df_guess: Option<bool>,
 }
 
 /// `run_double_hybrid(kind="wb97x-l-v")`: the driver the CLI's
@@ -386,6 +387,9 @@ fn run_wb97x_l_v_kind(
         WB97X_L_V_NAME,
         parse_ri_j_precision(a.scf_ri_j_precision)?,
     );
+    // This reference fits J and K, so there is no pre-stage to run: unset and
+    // `False` change nothing, and an explicit `True` is the shared refusal.
+    crate::scf::reference_plan("run_double_hybrid", a.scf_df_guess, &cfg, mol)?;
     // Published lambda / omega unless overridden, as the CLI's `[dft]` keys.
     let mut dh_cfg = DoubleHybridConfig::default();
     if let Some(lambda) = a.lambda {
@@ -451,7 +455,7 @@ fn run_wb97x_l_v_kind(
 /// `run_dft` (`run_uks` for the unrestricted route) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_double_hybrid(
     py: Python<'_>,
@@ -470,6 +474,7 @@ pub(crate) fn run_double_hybrid(
     unrestricted: bool,
     lambda_: Option<f64>,
     omega: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyDoubleHybridResult> {
     let kind_key = kind.to_lowercase().replace(['-', '_'], "");
     if kind_key == "wb97xlv" {
@@ -488,6 +493,7 @@ pub(crate) fn run_double_hybrid(
                 unrestricted,
                 lambda: lambda_,
                 omega,
+                scf_df_guess,
             },
         );
     }
@@ -531,11 +537,13 @@ pub(crate) fn run_double_hybrid(
     )?;
     let cfg = ks_jkfit_config(cfg, dh_kind.xc_name(), ri_j_precision);
 
+    let df_guess =
+        crate::scf::reference_plan_for("run_double_hybrid", scf_df_guess, &cfg, mol, open_shell)?;
     let (ks, cfg) = if open_shell {
         let ks = sys.solve_uhf(&cfg).and_then(ScfResult::into_converged);
         (ks.map_err(make_err)?, cfg)
     } else {
-        ks_ladder_reference(&sys, cfg)?
+        ks_ladder_reference(&sys, cfg, &df_guess)?
     };
 
     let mut mp2_cfg = dh_kind.mp2_config();
@@ -825,7 +833,7 @@ pub(crate) fn run_dft(
         // The blocked solver has no pre-stage: an explicit df_guess=True is
         // refused (the plan names symmetry), an unset one stays off.
         if df_guess == Some(true) {
-            crate::scf::plan_df_guess("run_dft", df_guess, &cfg, &sys, None)?;
+            crate::scf::plan_df_guess("run_dft", df_guess, &cfg, sys.mol(), None)?;
         }
         return solve_symmetric_outcome(py, "run_dft", &sys, &cfg);
     }
@@ -862,14 +870,8 @@ pub(crate) fn run_dft(
     // `ladder` is built above), so nothing Python-borrowed crosses the
     // closure boundary.
     let fock_hooked = fock_hook.is_some();
-    let caller_blocker = if fock_hooked {
-        Some("a fock_hook is set")
-    } else if with_gradient {
-        Some(crate::scf::WITH_GRADIENT_BLOCKER)
-    } else {
-        None
-    };
-    let plan = crate::scf::plan_df_guess("run_dft", df_guess, &cfg, &sys, caller_blocker)?;
+    let caller_blocker = crate::scf::hook_blocker(fock_hooked);
+    let plan = crate::scf::plan_df_guess("run_dft", df_guess, &cfg, sys.mol(), caller_blocker)?;
     let (rhf, rung_cfg, pre) = blocks::solve_ks_ladder(
         py,
         &sys,

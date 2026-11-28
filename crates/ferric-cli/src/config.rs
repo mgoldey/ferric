@@ -4596,23 +4596,27 @@ impl ScfCfg {
         }
         Ok(())
     }
-    /// Resolve `df_guess_aux` under the config-honesty convention: setting it
-    /// while `df_guess = false` would be a silent no-op, so it is a hard
-    /// error instead (mirrors `cosx_config`'s treatment of `cosx_*` knobs set
-    /// without `k_builder = "cosx"`).
-    /// Is the DF-guess pre-stage active? Defaults ON when the key is absent.
+    /// The `df_guess` request handed to `ferric_scf::ladder::DfGuessPlan::decide`:
+    /// the explicit key, else `Some(false)` under `df_increments`, else `None`
+    /// (unset, which defaults ON).
     ///
     /// `df_increments` takes precedence over a DEFAULTED `df_guess` (it runs
     /// its own DF pre-stage internally, so the two would be redundant); an
     /// EXPLICIT `df_guess = true` alongside `df_increments` is still a hard
     /// error, because that is a user asking for two mutually exclusive things
     /// rather than a default colliding with a request.
-    pub fn df_guess_enabled(&self) -> bool {
-        match self.df_guess {
-            Some(explicit) => explicit,
-            None => !self.df_increments,
-        }
+    pub fn df_guess_request(&self) -> Option<bool> {
+        self.df_guess.or(self.df_increments.then_some(false))
     }
+    /// Is the DF-guess pre-stage active? [`Self::df_guess_request`], with an
+    /// unset key ON.
+    pub fn df_guess_enabled(&self) -> bool {
+        self.df_guess_request().unwrap_or(true)
+    }
+    /// Resolve `df_guess_aux` under the config-honesty convention: setting it
+    /// while `df_guess = false` would be a silent no-op, so it is a hard
+    /// error instead (mirrors `cosx_config`'s treatment of `cosx_*` knobs set
+    /// without `k_builder = "cosx"`).
     pub fn df_guess_aux_resolved(&self) -> Result<Option<String>, String> {
         if !self.df_guess_enabled() && self.df_guess_aux.is_some() {
             return Err(format!(
@@ -5512,45 +5516,50 @@ impl Config {
         let maps_kind = matches!(kind, "rimp2" | "att-rimp2" | "opmp3");
         if kind != "rimp2" && kind != "att-rimp2" {
             if let Some(l) = self.local.as_ref() {
-                // (key set?, key, what it selects, what the other kinds do instead)
-                let mp2_only: [(bool, &str, &str, &str); 5] = [
+                // The kinds a key applies to: the local MP2, or also the
+                // local OP-MP3 on the MP2 maps.
+                const MP2: &str = "\"rimp2\" or \"att-rimp2\"";
+                const MAPS: &str = "\"rimp2\", \"att-rimp2\" or \"opmp3\"";
+                // (key set?, key, what it selects, what the other kinds do
+                // instead, the kinds it applies to)
+                let mp2_only: [(bool, &str, &str, &str, &str); 5] = [
                     (
                         l.integral_direct.is_some(),
                         "integral_direct",
                         "is the integral-direct local MP2",
                         "",
+                        MP2,
                     ),
                     (
                         l.cg_energy_target.is_some(),
                         "cg_energy_target",
                         "sets the energy-error stop of the local-MP2 amplitude solve",
                         ", which solves to its own tolerance",
+                        MP2,
                     ),
                     (
                         l.virtual_space.is_some() && !maps_kind,
                         "virtual_space",
                         "selects the VV-HV build of the local MP2",
                         ", which always uses the dense build",
+                        MAPS,
                     ),
                     (
                         l.fock_screen.is_some() && !maps_kind,
                         "fock_screen",
                         "sets the Fock-propagated mask screen of the local MP2",
                         ", which runs the plain amplitude mask",
+                        MAPS,
                     ),
                     (
                         l.lambda_boys.is_some() && !maps_kind,
                         "lambda_boys",
                         "sets the λ-Boys occupied localization of the local MP2",
                         ", which localizes with plain Boys",
+                        MAPS,
                     ),
                 ];
-                if let Some((_, key, what, instead)) = mp2_only.iter().find(|r| r.0) {
-                    let kinds = if matches!(*key, "integral_direct" | "cg_energy_target") {
-                        "\"rimp2\" or \"att-rimp2\""
-                    } else {
-                        "\"rimp2\", \"att-rimp2\" or \"opmp3\""
-                    };
+                if let Some((_, key, what, instead, kinds)) = mp2_only.iter().find(|r| r.0) {
                     return Err(format!(
                         "[local] {key} {what} and applies to method.kind = {kinds} only (got \
                          \"{kind}\"{instead})"
@@ -13178,6 +13187,7 @@ df_increments = true
             "df_increments must take precedence over a DEFAULTED df_guess (it runs its own \
              DF pre-stage), otherwise the two are redundant"
         );
+        assert_eq!(cfg.scf.df_guess_request(), Some(false));
         assert!(cfg.scf.df_increments_aux_resolved().is_ok());
         assert!(cfg.scf.df_guess_aux_resolved().is_ok());
 
@@ -13196,6 +13206,7 @@ df_guess = true
 df_increments = true
 "#;
         let cfg_both: Config = toml::from_str(both).unwrap();
+        assert_eq!(cfg_both.scf.df_guess_request(), Some(true));
         assert!(cfg_both.scf.df_increments_aux_resolved().is_err());
         assert!(cfg_both.scf.df_guess_aux_resolved().is_err());
     }

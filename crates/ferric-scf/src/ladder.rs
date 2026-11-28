@@ -633,9 +633,16 @@ pub(crate) fn run_df_guess_pre_stage(
     base: &RhfConfig,
     df_aux: Option<&str>,
 ) -> Result<ScfResult, FerricError> {
-    let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
+    let df_cfg = df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX));
+    solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
+}
 
-    let mut df_cfg = base.clone();
+/// The DF pre-stage's config from the exact stage's `base`, fitted on `aux`.
+/// It carries no raw hand-off ([`crate::raw_handoff::without_handoff`]): a
+/// gradient that follows the exact stage reads that stage's tensors only, so
+/// the fitted pre-stage must never deposit a tensor or metric into its slot.
+fn df_pre_stage_config(base: &RhfConfig, aux: &str) -> RhfConfig {
+    let mut df_cfg = crate::raw_handoff::without_handoff(base);
     df_cfg.df_j_aux = Some(aux.to_string());
     df_cfg.df_k_aux = Some(aux.to_string());
     // The fitted pre-stage has no in-core route; `[scf] eri` applies to the
@@ -698,14 +705,15 @@ pub(crate) fn run_df_guess_pre_stage(
     // The DF stage still wants its own fast route to a starting density,
     // exactly like an un-laddered `solve_rhf` call would.
     df_cfg.init_guess_density = None;
-
-    solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
+    df_cfg
 }
 
-/// Whether an unset `df_guess` (Python `df_guess=None`, the CLI `rhf`/`ksdft`
-/// ladder without `[scf] df_guess`) runs the pre-stage where
-/// [`df_guess_blocker`] finds nothing against it.
-pub const DF_GUESS_DEFAULT_ON: bool = true;
+/// Why there is no DF-guess pre-stage on an open shell: the reason
+/// [`df_guess_blocker`] gives there and the Python open-shell entry points
+/// refuse `df_guess=` with.
+pub const DF_GUESS_CLOSED_SHELL: &str =
+    "the DF-guess pre-stage (ladder::solve_rhf_with_df_guess) seeds the closed-shell solve only; \
+     the open-shell solvers have no fitted pre-stage";
 
 /// Why the DF-guess pre-stage does not apply to the closed-shell SCF `base`
 /// on `mol`, or `None` when it does. It applies only where it can save
@@ -719,11 +727,16 @@ pub const DF_GUESS_DEFAULT_ON: bool = true;
 /// - no starting point of the caller's own: no `init_guess_density` (`dm0`),
 ///   no secondary-basis guess, no core-Hamiltonian guess, no MOM (it follows
 ///   the guess orbitals);
-/// - point-group blocking is off (the blocked solver has no pre-stage).
+/// - point-group blocking is off (the blocked solver has no pre-stage);
+/// - `mol` is a closed shell ([`DF_GUESS_CLOSED_SHELL`], checked first).
 ///
-/// Caller-level conditions (a Python `fock_hook`, a gradient or geometry
-/// task) are checked by the caller, which knows them.
+/// Caller-level conditions (a Python `fock_hook`) are checked by the caller,
+/// which knows them. A gradient taken from the converged exact stage is not
+/// one: the pre-stage moves the start, not the fixed point.
 pub fn df_guess_blocker(base: &RhfConfig, mol: &Molecule, df_aux: Option<&str>) -> Option<String> {
+    if mol.multiplicity > 1 {
+        return Some(DF_GUESS_CLOSED_SHELL.into());
+    }
     if base.symmetry {
         return Some("point-group symmetry blocking is on".into());
     }
@@ -773,8 +786,6 @@ pub fn df_guess_blocker(base: &RhfConfig, mol: &Molecule, df_aux: Option<&str>) 
 /// Whether a closed-shell SCF runs the DF-guess pre-stage, and why.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DfGuessPlan {
-    /// The pre-stage runs.
-    pub run: bool,
     /// Why it does not run (`None` when it does).
     pub reason: Option<String>,
     /// The pre-stage's aux basis.
@@ -782,8 +793,14 @@ pub struct DfGuessPlan {
 }
 
 impl DfGuessPlan {
+    /// The pre-stage runs: no [`reason`](Self::reason) against it.
+    pub fn run(&self) -> bool {
+        self.reason.is_none()
+    }
+
     /// Decide for `base` on `mol`: `requested` is the caller's `df_guess`
-    /// (`None` = unset, which follows [`DF_GUESS_DEFAULT_ON`]), and
+    /// (`None` = unset, which runs the pre-stage wherever neither
+    /// [`df_guess_blocker`] nor `caller_blocker` stands against it), and
     /// `caller_blocker` a condition only the caller knows (a Fock hook, a
     /// gradient task). An explicit `Some(true)` that cannot apply is an
     /// error naming the reason; unset, the pre-stage is off for that reason.
@@ -812,19 +829,14 @@ impl DfGuessPlan {
                 }
                 None => None,
             },
-            None if !DF_GUESS_DEFAULT_ON => Some("df_guess is unset (default off)".to_string()),
             None => blocker(),
         };
-        let plan = Self {
-            run: reason.is_none(),
-            reason,
-            aux,
-        };
+        let plan = Self { reason, aux };
         if let Some(rl) = crate::runlog::log() {
             rl.note(
                 "df_guess",
                 serde_json::json!({
-                    "run": plan.run,
+                    "run": plan.run(),
                     "reason": plan.reason,
                     "aux": plan.aux,
                 }),
@@ -999,6 +1011,19 @@ pub fn ksdft_ladder(base: &RhfConfig) -> Vec<Rung> {
 mod tests {
     use super::*;
     use ferric_core::basis;
+
+    /// The fitted pre-stage never writes into the slot a following gradient
+    /// reads: its config drops the exact stage's hand-off, and changes only
+    /// the J/K route and the iteration policy otherwise.
+    #[test]
+    fn the_pre_stage_config_carries_no_raw_handoff() {
+        let base = crate::raw_handoff::with_fresh_handoff(&RhfConfig::default());
+        assert!(base.raw_handoff.is_some());
+        let df = df_pre_stage_config(&base, DF_GUESS_DEFAULT_AUX);
+        assert!(df.raw_handoff.is_none());
+        assert_eq!(df.df_j_aux.as_deref(), Some(DF_GUESS_DEFAULT_AUX));
+        assert_eq!(df.df_k_aux.as_deref(), Some(DF_GUESS_DEFAULT_AUX));
+    }
 
     #[test]
     fn ladder_converges_water_first_rung() {

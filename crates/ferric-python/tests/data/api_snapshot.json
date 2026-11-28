@@ -5615,6 +5615,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_bse_tda": [
@@ -5689,6 +5694,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_casci": [
@@ -5904,6 +5914,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_ccsd": [
@@ -5973,6 +5988,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "relativistic"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_ccsd_t": [
@@ -6042,6 +6062,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "relativistic"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_cdft": [
@@ -6490,6 +6515,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "omega"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_drpa": [
@@ -6559,6 +6589,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_drpa_gamma": [
@@ -6795,6 +6830,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_eom_ccsd": [
@@ -6864,6 +6904,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_ffmd": [
@@ -7271,6 +7316,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_j_precision"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_irc": [
@@ -7554,6 +7604,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_laplace_sos_mp2": [
@@ -7633,6 +7688,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_linlccd": [
@@ -7697,6 +7757,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_mp2_gamma": [
@@ -7944,6 +8009,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_mp2_v_scan": [
@@ -8026,6 +8096,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_j_precision"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_mp3": [
@@ -8070,6 +8145,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_nevpt2": [
@@ -8251,6 +8331,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_oo_rimp2": [
@@ -8345,6 +8430,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_eri"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_opmp3": [
@@ -9049,6 +9139,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "with_inv_dielectric_freq"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_qmmm": [
@@ -9725,6 +9820,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "cg_energy_target"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_rks_gamma": [
@@ -10815,6 +10915,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_saddle": [
@@ -10969,6 +11074,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "relativistic"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_scs_mp2_2terfc": [
@@ -11048,6 +11158,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_tddft": [
@@ -11132,6 +11247,11 @@
     "default": "'auto'",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "reference"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_tdhf_static_polarizability": [
@@ -11220,6 +11340,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_j_precision"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_terfc_rimp2": [
@@ -11284,6 +11409,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_u_gw": [
@@ -12278,6 +12408,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_j_precision"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_xtb_energy_gradient": [

@@ -1039,7 +1039,6 @@ pub(crate) fn solve_reference(
         cfg.gc_kernel = scf_jk.gc_kernel;
     }
     if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_deref()) {
-        let budget = ferric_core::memory::resolve_budget_bytes(mp2_config.memory_budget_bytes);
         let shape = crate::gradient_memory::UnrestrictedFittedGradientShape::new(
             mol,
             &obs,
@@ -1047,7 +1046,10 @@ pub(crate) fn solve_reference(
             aux,
             mp2_config.frozen_core,
         )?;
-        crate::gradient_memory::preflight_fitted_gradient_unrestricted(shape, budget)?;
+        crate::gradient_memory::preflight_fitted_gradient_unrestricted(
+            shape,
+            mp2_config.memory_budget_bytes,
+        )?;
         cfg.three_index_budget_bytes = mp2_config.memory_budget_bytes.unwrap_or(0);
     }
     let bounds = SchwarzBounds::compute(op, &obs)?;

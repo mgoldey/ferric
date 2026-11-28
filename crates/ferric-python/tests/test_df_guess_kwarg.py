@@ -1,10 +1,10 @@
-"""The ``df_guess`` keyword of ``run_rhf`` and ``run_dft``.
+"""The ``df_guess`` keyword of ``run_rhf`` and ``run_dft``, and its
+``scf_df_guess`` twin on the correlated drivers' reference SCF.
 
 It runs ``ferric_scf::ladder``'s DF pre-stage (Psi4's ``DF_SCF_GUESS``): the
 SCF converged loosely with RI-J/RI-K on ``def2-universal-jkfit``, then the
-exact four-centre SCF from that density. ``None`` follows
-``ladder::DF_GUESS_DEFAULT_ON`` wherever the SCF has a four-centre build to
-save and no starting point of its own (``DfGuessPlan::decide``, shared with the
+exact four-centre SCF from that density. ``None`` runs it wherever the SCF
+has a four-centre build to save and no starting point of its own (``DfGuessPlan::decide``, shared with the
 CLI ``rhf`` ladder); ``False`` never runs; ``True`` where it cannot apply
 raises ``ValueError`` naming why. ``result.df_guess`` reports the decision.
 The Rust side of the rule is ``crates/ferric-scf/tests/df_guess_plan.rs``.
@@ -68,18 +68,56 @@ def test_unset_follows_the_default(water, dz, plain):
             "no four-centre",
         ),
         ({"fock_hook": lambda d: (0.0, np.zeros_like(d))}, "fock_hook"),
-        ({"with_gradient": True}, "with_gradient"),
+        # A hooked gradient run is blocked by its hook, not by the gradient.
+        (
+            {
+                "fock_hook": lambda d: (0.0, np.zeros_like(d)),
+                "fock_hook_grad": lambda d, mol: np.zeros((len(mol.symbols()), 3)),
+                "with_gradient": True,
+            },
+            "fock_hook",
+        ),
     ],
 )
 def test_each_gate_keeps_unset_off_and_refuses_true(water, dz, kwargs, needle):
     kw = {**EXACT, **TIGHT, **kwargs}
     r = ferric.run_rhf(water, dz, **kw)
-    if isinstance(r, tuple):  # with_gradient=True returns (result, gradient)
-        r = r[0]
     assert r.df_guess["ran"] is False
     assert needle in r.df_guess["reason"], r.df_guess
     with pytest.raises(ValueError, match=needle):
         ferric.run_rhf(water, dz, df_guess=True, **kw)
+
+
+# A gradient is taken from the converged exact stage, so the pre-stage moves
+# it only as far as it moves that stage's fixed point. Each run stops once its
+# density step is below ``density_conv`` (tau), so each density lies within
+# about tau of the fixed point and two runs within 2 tau of each other; the
+# gradient is first order in the density with a coefficient below 1 Ha/bohr
+# per unit element here (measured on this water/cc-pVDZ: max |g_on - g_off|
+# = 2.3e-9 for RHF and 3.9e-9 for PBE0 at tau = 1e-8, 1.4e-7 for RHF at the
+# default tau = 1e-6; slope 0.14-0.39). Bound: 2 tau.
+GRADIENT_BOUND = 2 * TIGHT["density_conv"]
+
+
+@pytest.mark.parametrize(
+    "run, kw",
+    [
+        (ferric.run_rhf, {}),
+        (ferric.run_dft, {"functional": "PBE0"}),
+    ],
+    ids=["run_rhf", "run_dft"],
+)
+def test_a_gradient_run_takes_the_pre_stage_at_the_same_gradient(water, dz, run, kw):
+    kw = {**EXACT, **TIGHT, **kw}
+    on = run(water, dz, with_gradient=True, **kw)
+    off = run(water, dz, with_gradient=True, df_guess=False, **kw)
+    assert on.df_guess["ran"] is True and on.df_guess["reason"] is None
+    assert off.df_guess["ran"] is False
+    diff = np.abs(np.asarray(on.gradient()) - np.asarray(off.gradient())).max()
+    assert diff < GRADIENT_BOUND, diff
+    # An explicit True is accepted with a gradient: it is the unset default.
+    explicit = run(water, dz, with_gradient=True, df_guess=True, **kw)
+    np.testing.assert_array_equal(explicit.gradient(), on.gradient())
 
 
 def test_dm0_keeps_unset_off(water, dz, plain):
@@ -110,3 +148,116 @@ def test_run_dft_default_fits_jk_so_unset_stays_off(water, dz):
     assert r.df_guess["ran"] is False and "no four-centre" in r.df_guess["reason"]
     with pytest.raises(ValueError, match="no four-centre"):
         ferric.run_dft(water, dz, functional="PBE0", df_guess=True, **TIGHT)
+
+
+# The correlated drivers that solve their own closed-shell reference take
+# ``scf_df_guess`` (the ``scf_`` prefix of their other reference-SCF options),
+# run_rhf's ``df_guess`` rule on that reference (``crate::scf::reference_plan``):
+# unset, their reference IS ``run_rhf``'s default solve, bit for bit; False is
+# ``run_rhf(df_guess=False)``'s; True where a blocker applies raises the shared
+# ``ValueError``. ``with_gradient=True`` follows the same rule.
+@pytest.fixture(scope="module")
+def dz_ri():
+    return ferric.BasisSet.bundled("cc-pvdz-ri")
+
+
+@pytest.fixture(scope="module")
+def default_rhf(water, dz):
+    r = ferric.run_rhf(water, dz)
+    assert r.df_guess["ran"], r.df_guess
+    return r
+
+
+NH2 = ferric.Molecule.from_xyz_string(
+    "3\nNH2\nN 0 0 0.15\nH 0 0.80 -0.40\nH 0 -0.80 -0.40\n", multiplicity=2
+)
+
+
+@pytest.fixture(scope="module")
+def plain_rhf(water, dz):
+    return ferric.run_rhf(water, dz, df_guess=False)
+
+
+def _rimp2(mol, bs, aux, **kw):
+    return ferric.run_rimp2(mol, bs, aux, **kw).rhf_energy
+
+
+def _eom_ccsd(mol, bs, aux, **kw):
+    return ferric.run_eom_ccsd(mol, bs, aux, n_roots=1, **kw).rhf_energy
+
+
+def _pdep(mol, bs, aux, **kw):
+    return ferric.run_pdep_rpa(mol, bs, aux, n_quad=4, **kw).rhf_energy
+
+
+def _gw(mol, bs, aux, **kw):
+    return ferric.run_gw(mol, bs, aux, qp_mos=(4, 5), **kw).ref_energy
+
+
+# (driver, a blocker of the pre-stage for that driver, the reason it names)
+DRIVERS = [
+    (_rimp2, {"scf_jk": "rijk"}, "no four-centre"),
+    (_eom_ccsd, {"mol": "nh2"}, "closed-shell solve only"),
+    (
+        _pdep,
+        {"df_j_aux": "def2-universal-jkfit", "df_k_aux": "def2-universal-jkfit"},
+        "no four-centre",
+    ),
+    (_gw, {"xc": "PBE"}, "no four-centre"),
+]
+IDS = ["run_rimp2", "run_eom_ccsd", "run_pdep_rpa", "run_gw"]
+
+
+@pytest.mark.parametrize("run, blocker, needle", DRIVERS, ids=IDS)
+def test_correlated_scf_df_guess_is_run_rhf_df_guess(
+    water, dz, dz_ri, default_rhf, plain_rhf, run, blocker, needle
+):
+    assert run(water, dz, dz_ri) == default_rhf.energy
+    assert run(water, dz, dz_ri, scf_df_guess=False) == plain_rhf.energy
+    assert run(water, dz, dz_ri, scf_df_guess=True) == default_rhf.energy
+    kw = dict(blocker)
+    mol = NH2 if kw.pop("mol", None) == "nh2" else water
+    with pytest.raises(
+        ValueError, match=f"df_guess = true does not apply here: .*{needle}"
+    ):
+        run(mol, dz, dz_ri, scf_df_guess=True, **kw)
+
+
+def test_tddft_scf_df_guess(water, dz, dz_ri):
+    # TddftResult carries no SCF energy: the excitation energies stand in.
+    # Unset and True are the same solve; False starts elsewhere and lands on
+    # the same fixed point: the excitation energies are first order in the
+    # reference density, so they differ by at most 2 * density_conv (default
+    # 1e-6), the bound of GRADIENT_BOUND's derivation (measured 4.0e-8 Ha).
+    def omegas(**kw):
+        r = ferric.run_tddft(water, dz, dz_ri, n_roots=2, **kw)
+        return np.asarray(r.excitation_energies)
+
+    on = omegas()
+    np.testing.assert_array_equal(omegas(scf_df_guess=True), on)
+    assert np.abs(omegas(scf_df_guess=False) - on).max() < 2e-6
+    with pytest.raises(ValueError, match="does not apply here: no four-centre"):
+        omegas(functional="PBE", scf_df_guess=True)
+    with pytest.raises(ValueError, match="closed-shell solve only"):
+        omegas(reference="unrestricted", scf_df_guess=True)
+
+
+def test_correlated_scf_df_guess_true_refuses_an_open_shell(dz, dz_ri):
+    # run_ccsd solves UHF for an open shell: there is no pre-stage to require.
+    with pytest.raises(ValueError, match="closed-shell solve only"):
+        ferric.run_ccsd(NH2, dz, dz_ri, scf_df_guess=True)
+
+
+def test_rimp2_gradient_takes_the_pre_stage_at_the_same_gradient(water, dz, dz_ri):
+    kw = {
+        "scf_energy_conv": TIGHT["energy_conv"],
+        "scf_density_conv": TIGHT["density_conv"],
+    }
+    on = ferric.run_rimp2(water, dz, dz_ri, with_gradient=True, **kw)
+    off = ferric.run_rimp2(
+        water, dz, dz_ri, with_gradient=True, scf_df_guess=False, **kw
+    )
+    diff = np.abs(np.asarray(on.gradient()) - np.asarray(off.gradient())).max()
+    # The bound of the SCF gradient test above: the MP2 gradient is first order
+    # in the reference density as well (measured: see GRADIENT_BOUND's comment).
+    assert diff < GRADIENT_BOUND, diff

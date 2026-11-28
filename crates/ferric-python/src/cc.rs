@@ -40,6 +40,14 @@ enum CcLevel {
 }
 
 impl CcLevel {
+    /// The Python entry point (`who` of its refusals).
+    fn who(self) -> &'static str {
+        match self {
+            CcLevel::Ccsd => "run_ccsd",
+            CcLevel::CcsdT => "run_ccsd_t",
+        }
+    }
+
     /// The certificate's method kind.
     fn kind(self) -> &'static str {
         match self {
@@ -56,7 +64,7 @@ fn run_u_ccsd_inner(
     mol: Molecule,
     basis: &ferric_core::basis::BasisSet,
     aux: &ferric_core::basis::BasisSet,
-    (scf_config, k_builder): (&RhfConfig, Option<&str>),
+    (scf_config, k_builder, scf_df_guess): (&RhfConfig, Option<&str>, Option<bool>),
     cfg: &CcConfig,
     level: CcLevel,
     reference_file: Option<&ReferenceFile>,
@@ -65,9 +73,8 @@ fn run_u_ccsd_inner(
     let dfbs = sys.prepare_aux(aux)?;
     let scf_config = &with_k_builder(scf_config, k_builder)?;
     let mol = sys.mol();
-    let (uhf, read_from) = solve_reference(reference_file, &sys, scf_config, || {
-        sys.solve_uhf(scf_config)?.into_converged()
-    })?;
+    let df_guess = crate::scf::reference_plan(level.who(), scf_df_guess, scf_config, mol)?;
+    let (uhf, read_from) = solve_reference(reference_file, &sys, scf_config, &df_guess)?;
     let cc = ferric_cc::u_ccsd::u_ccsd_on(&dfbs, &uhf, cfg)?;
     let mut comps = std::collections::HashMap::from([
         ("e_aa".to_string(), cc.e_aa),
@@ -168,7 +175,7 @@ impl PyCcResult {
 /// `run_rhf` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ccd(
     py: Python<'_>,
@@ -181,6 +188,7 @@ pub(crate) fn run_ccd(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyCcResult> {
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
@@ -189,8 +197,9 @@ pub(crate) fn run_ccd(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
+    let df_guess = crate::scf::reference_plan("run_ccd", scf_df_guess, &rhf_config, sys.mol())?;
     let rhf = sys
-        .solve_rhf(&rhf_config)
+        .solve_rhf_reference(&rhf_config, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -246,6 +255,7 @@ struct CcsdArgs<'a> {
     conv: ScfConv,
     reference_file: Option<ReferenceFile>,
     relativistic: Option<&'a str>,
+    scf_df_guess: Option<bool>,
 }
 
 /// `run_ccsd` / `run_ccsd_t`: UCCSD(/T) for an open-shell molecule, else the
@@ -262,6 +272,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
     rhf_config.relativistic = crate::scf::parse_relativistic(a.relativistic)?;
     let k_builder = a.k_builder;
     let reference_file = a.reference_file.as_ref();
+    let scf_df_guess = a.scf_df_guess;
     if raw_mol.multiplicity > 1 {
         return py
             .allow_threads(|| {
@@ -269,7 +280,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
                     raw_mol,
                     &ebasis,
                     &eaux,
-                    (&rhf_config, k_builder),
+                    (&rhf_config, k_builder, scf_df_guess),
                     &cfg,
                     level,
                     reference_file,
@@ -300,9 +311,9 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
             let sys = PreparedSystem::new(raw_mol, &ebasis)?;
             let aux = sys.prepare_aux(&eaux)?;
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
-            let (rhf, read_from) = solve_reference(reference_file, &sys, &rhf_config, || {
-                sys.solve_rhf(&rhf_config)?.into_converged()
-            })?;
+            let df_guess =
+                crate::scf::reference_plan(level.who(), scf_df_guess, &rhf_config, sys.mol())?;
+            let (rhf, read_from) = solve_reference(reference_file, &sys, &rhf_config, &df_guess)?;
             let mol = sys.mol();
             let r = ccsd_closed_shell_on(&aux, &rhf, &cfg)?;
             let e_t = match level {
@@ -362,7 +373,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
 /// correlation energy is evaluated on its orbitals (the CLI's
 /// `[scf] relativistic` for this kind). Energies only; an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false, relativistic=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false, relativistic=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ccsd(
     py: Python<'_>,
@@ -380,6 +391,7 @@ pub(crate) fn run_ccsd(
     read_reference: Option<String>,
     read_reference_other_build: bool,
     relativistic: Option<&str>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyCcResult> {
     let conv = ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv);
     let reference_file = ReferenceFile::new(
@@ -399,6 +411,7 @@ pub(crate) fn run_ccsd(
         conv,
         reference_file,
         relativistic,
+        scf_df_guess,
     };
     run_ccsd_level(py, args, CcLevel::Ccsd)
 }
@@ -419,7 +432,7 @@ pub(crate) fn run_ccsd(
 /// correlation energy is evaluated on its orbitals (the CLI's
 /// `[scf] relativistic` for this kind). Energies only; an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false, relativistic=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false, relativistic=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ccsd_t(
     py: Python<'_>,
@@ -437,6 +450,7 @@ pub(crate) fn run_ccsd_t(
     read_reference: Option<String>,
     read_reference_other_build: bool,
     relativistic: Option<&str>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyCcResult> {
     let conv = ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv);
     let reference_file = ReferenceFile::new(
@@ -456,6 +470,7 @@ pub(crate) fn run_ccsd_t(
         conv,
         reference_file,
         relativistic,
+        scf_df_guess,
     };
     run_ccsd_level(py, args, CcLevel::CcsdT)
 }
@@ -543,7 +558,7 @@ impl PyEomCcsdResult {
 ///     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
 ///     removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, max_iter=100, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, max_iter=100, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_eom_ccsd(
     py: Python<'_>,
@@ -561,6 +576,7 @@ pub(crate) fn run_eom_ccsd(
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
 ) -> PyResult<PyEomCcsdResult> {
     if n_roots == 0 || max_iter == 0 || !(conv_tol.is_finite() && conv_tol > 0.0) {
         return Err(crate::errors::input_err(
@@ -590,11 +606,15 @@ pub(crate) fn run_eom_ccsd(
         memory_budget_bytes: budget,
     };
     let (rhf_energy, cc, eom, reference) = py
-        .allow_threads(|| -> Result<_, ferric_core::FerricError> {
+        .allow_threads(|| -> Result<_, DriverError> {
             let sys = PreparedSystem::new(raw_mol, &ebasis)?;
             let dfbs = sys.prepare_aux(&eaux)?;
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
-            let rhf = sys.solve_rhf(&rhf_config)?.into_converged()?;
+            let df_guess =
+                crate::scf::reference_plan("run_eom_ccsd", scf_df_guess, &rhf_config, sys.mol())?;
+            let rhf = sys
+                .solve_rhf_reference(&rhf_config, &df_guess)?
+                .into_converged()?;
             let mol = sys.mol();
             let cc = ccsd_closed_shell_on(&dfbs, &rhf, &cfg)?;
             let eom = ferric_cc::eom_ccsd::eom_ccsd_singlets_on(
@@ -607,7 +627,7 @@ pub(crate) fn run_eom_ccsd(
             let reference = reference_certificate(mol, &rhf, &rhf_config, &ebasis);
             Ok((rhf.energy, cc, eom, reference))
         })
-        .map_err(make_err)?;
+        .map_err(PyErr::from)?;
     let ladder_route = match eom.ladder_route {
         ferric_cc::ccsd_closed_shell::LadderRoute::Dense => "dense".to_string(),
         ferric_cc::ccsd_closed_shell::LadderRoute::Ri { .. } => "ri".to_string(),

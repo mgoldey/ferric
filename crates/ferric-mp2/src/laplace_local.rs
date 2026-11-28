@@ -71,6 +71,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
+use ferric_integrals::engine_pool::for_each_with_engine;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ScfResult;
 use ndarray::linalg::general_mat_mul;
@@ -372,13 +373,13 @@ fn occ_half_transform(
     let offs_obs = obs.shell_offsets();
     let dims_df = dfbs.shell_dims();
     let offs_df = dfbs.shell_offsets();
-    Engine::new_3center(op, obs, dfbs, 1e-14)?;
-
     let mut x = Array2::<f64>::zeros((naux, ntot));
     let x_ptr = x.as_mut_ptr() as usize;
-    (0..dfbs.nshells()).into_par_iter().for_each_init(
-        || Engine::new_3center(op, obs, dfbs, 1e-14).expect("3-center engine (pre-validated)"),
-        |eng, sp| {
+    for_each_with_engine(
+        true,
+        dfbs.nshells(),
+        || Engine::new_3center(op, obs, dfbs, 1e-14),
+        |eng, sp| -> Result<(), FerricError> {
             let np = dims_df[sp];
             let p0 = offs_df[sp];
             for ((s1, s2), owners) in &dom.pair_owners {
@@ -421,8 +422,9 @@ fn occ_half_transform(
                     }
                 }
             }
+            Ok(())
         },
-    );
+    )?;
     Ok(x)
 }
 

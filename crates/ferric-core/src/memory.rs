@@ -96,6 +96,32 @@ pub fn advise_huge_pages(buf: &mut [f64]) {
     }
 }
 
+/// A zero-filled `f64` array of `shape` with [`advise_huge_pages`] applied
+/// (when its storage is one contiguous slice, which a fresh array's always
+/// is): the one-call form of "allocate a large in-core tensor, then fill it
+/// once". Values are those of `Array::zeros(shape)`; the advice only changes
+/// how the kernel backs the pages, and a buffer below
+/// [`HUGE_PAGE_ADVICE_MIN_BYTES`] is left alone.
+pub fn zeros_huge_paged<D, Sh>(shape: Sh) -> ndarray::Array<f64, D>
+where
+    D: ndarray::Dimension,
+    Sh: ndarray::ShapeBuilder<Dim = D>,
+{
+    let mut a = ndarray::Array::<f64, D>::zeros(shape);
+    if let Some(buf) = a.as_slice_mut() {
+        advise_huge_pages(buf);
+    }
+    a
+}
+
+/// `vec![0.0; len]` with [`advise_huge_pages`] applied: the `Vec<f64>` form
+/// of [`zeros_huge_paged`].
+pub fn vec_zeros_huge_paged(len: usize) -> Vec<f64> {
+    let mut v = vec![0.0f64; len];
+    advise_huge_pages(&mut v);
+    v
+}
+
 /// Final fallback budget when nothing else resolves: 2 GiB.
 pub const DEFAULT_BUDGET_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
@@ -318,6 +344,26 @@ pub fn resolve_budget_with(
 /// discards the source. This is the primary M2 entry point.
 pub fn resolve_budget_bytes(explicit: Option<usize>) -> usize {
     resolve_budget(explicit).bytes
+}
+
+/// Whether [`resolve_budget`]`(explicit)` reads the OS (reaches the
+/// auto-detect tier, [`detect_available_bytes`]) rather than answering from
+/// `explicit` or an env var. Reads no OS figure itself.
+///
+/// For a gate that hands the allocator's free heap back
+/// ([`sys::release_free_heap`]) only when a figure it is about to read would
+/// count that heap: the auto ceiling (`MemAvailable`) or an RSS subtraction.
+pub fn budget_reads_os(explicit: Option<usize>) -> bool {
+    let mut reads = false;
+    let _ = resolve_budget_with(
+        explicit,
+        || {
+            reads = true;
+            None
+        },
+        |_| {},
+    );
+    reads
 }
 
 /// Named vocabulary for "what fraction of the resolved budget may a
@@ -823,6 +869,43 @@ mod tests {
                 *x = i as f64;
             }
             assert!(v.iter().enumerate().all(|(i, &x)| x == i as f64));
+        }
+    }
+
+    /// `budget_reads_os` is false for an explicit budget, and otherwise true
+    /// exactly when the real resolver lands on an OS-derived tier.
+    #[test]
+    fn budget_reads_os_matches_the_resolver_tier() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_budget_env();
+        assert!(!budget_reads_os(Some(1 << 30)));
+        let tier = resolve_budget(None).source;
+        assert_eq!(
+            budget_reads_os(None),
+            matches!(tier, BudgetSource::AutoDetected | BudgetSource::Fallback),
+            "tier {tier:?}"
+        );
+        assert!(budget_reads_os(None), "no explicit value and no env var");
+        std::env::set_var(ENV_UNIFIED, "16");
+        assert!(!budget_reads_os(None), "the env var answers");
+        clear_budget_env();
+    }
+
+    /// The allocate-and-advise helpers return exactly the zeroed buffer of
+    /// the requested shape, above and below the size cutoff.
+    #[test]
+    fn zeros_huge_paged_matches_zeros() {
+        let big = HUGE_PAGE_ADVICE_MIN_BYTES / 8 + 5;
+        let a = zeros_huge_paged((3, 4, 5));
+        assert_eq!(a.shape(), &[3, 4, 5]);
+        assert!(a.iter().all(|&x| x == 0.0));
+        let b: ndarray::Array2<f64> = zeros_huge_paged((big / 5, 5));
+        assert_eq!(b.dim(), (big / 5, 5));
+        assert!(b.iter().all(|&x| x == 0.0));
+        for len in [0, 7, big] {
+            let v = vec_zeros_huge_paged(len);
+            assert_eq!(v.len(), len);
+            assert!(v.iter().all(|&x| x == 0.0));
         }
     }
 

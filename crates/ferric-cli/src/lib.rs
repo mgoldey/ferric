@@ -433,20 +433,19 @@ fn install_integral_settings(scf: &config::ScfCfg) -> Result<(), String> {
 
 /// `[scf] jk` / `jk_aux` (MP2-family kinds): the shared `ferric_scf::scf_jk`
 /// rule, with the kind's own default, writes `df_j_aux` / `df_k_aux` /
-/// `k_builder`. Returns whether the reference SCF is density-fitted by that
-/// rule (`false` when the rule does not govern the run, which then is
-/// untouched). Already validated at load, so an error here is not expected.
-fn apply_scf_jk(cfg: &Config, task: &str, rhf_config: &mut RhfConfig) -> Result<bool, CliError> {
+/// `k_builder` (a run the rule does not govern is untouched). Already
+/// validated at load, so an error here is not expected.
+fn apply_scf_jk(cfg: &Config, task: &str, rhf_config: &mut RhfConfig) -> Result<(), CliError> {
     let choice = cfg.scf_jk_choice(task).map_err(CliError::msg)?;
     let Some(jk) = choice else {
-        return Ok(false);
+        return Ok(());
     };
     if let Some(w) = jk.aux_warning(ferric_scf::scf_jk::ScfJkKeys::CLI) {
         eprintln!("warning: {w}");
     }
     println!("{}", scf_jk_route_line(cfg, &jk, rhf_config.k_builder));
     jk.apply(rhf_config);
-    Ok(jk.is_fitted())
+    Ok(())
 }
 
 /// The run-log line naming the reference SCF's J/K route: what `[scf] jk`
@@ -462,6 +461,40 @@ fn scf_jk_route_line(
         None => format!("[scf] jk omitted: {}", cfg.omitted_scf_jk().why),
     };
     format!("Reference SCF J/K: {} ({source})", jk.label(k_builder))
+}
+
+/// Whether the closed-shell SCF `config` runs the DF-guess pre-stage, by
+/// `DfGuessPlan::decide`'s rule (the Python run_rhf / run_dft's): unset
+/// follows the default where the SCF has a four-centre build to save and no
+/// starting point of its own; an explicit `df_guess = true` that cannot apply
+/// is an error naming why. `df_increments` turns the DEFAULTED pre-stage off
+/// (`ScfCfg::df_guess_request`).
+fn decide_df_guess(
+    cfg: &Config,
+    config: &RhfConfig,
+    mol: &Molecule,
+    df_guess_aux: Option<&str>,
+) -> Result<ferric_scf::ladder::DfGuessPlan, CliError> {
+    decide_df_guess_with(cfg, config, mol, df_guess_aux, None)
+}
+
+/// [`decide_df_guess`] with a condition only the dispatch knows (the run goes
+/// to an open-shell solver whatever the multiplicity).
+fn decide_df_guess_with(
+    cfg: &Config,
+    config: &RhfConfig,
+    mol: &Molecule,
+    df_guess_aux: Option<&str>,
+    caller_blocker: Option<&str>,
+) -> Result<ferric_scf::ladder::DfGuessPlan, CliError> {
+    ferric_scf::ladder::DfGuessPlan::decide(
+        cfg.scf.df_guess_request(),
+        config,
+        mol,
+        df_guess_aux,
+        caller_blocker,
+    )
+    .map_err(|e| CliError::msg(format!("[scf] {e}")))
 }
 
 /// One stderr line saying what the DF-guess stage actually did.
@@ -1187,10 +1220,10 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             qmmm_system: qmmm_system.as_ref(),
         },
     )?;
-    // A fitted reference (`[scf] jk`, or rs-mp2-rpa's RI-JK default) skips
-    // the DF-guess pre-stage below: a density-fitted pre-stage in front of a
-    // density-fitted SCF only repeats it.
-    let scf_jk_fitted = apply_scf_jk(&cfg, task, &mut rhf_config)?;
+    // A fitted reference (`[scf] jk`, or rs-mp2-rpa's RI-JK default) has no
+    // four-centre build for the DF-guess pre-stage to save, so
+    // `decide_df_guess` keeps it off below.
+    apply_scf_jk(&cfg, task, &mut rhf_config)?;
 
     // Advisory only (issue #410): a USER-SET `[scf] energy_conv` below the
     // estimated noise floor of dE is met only by chance, so the run just
@@ -1300,6 +1333,23 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
 
     check_cuest_route(&cfg, task, cfg.dispatch_kind(mol.multiplicity))?;
 
+    // The DF-guess pre-stage is closed-shell only: on an open shell every
+    // route (uhf/rohf, the correlated kinds' UHF reference, optimize, ...)
+    // runs without it, and an explicit `df_guess = true` is refused with
+    // `DfGuessPlan::decide`'s open-shell reason, as Python refuses it. A
+    // singlet sent to the uhf/rohf solver by `method.kind` is refused the
+    // same way: those solvers have no pre-stage at any multiplicity.
+    let open_shell_solver = matches!(method, "uhf" | "rohf");
+    if mol.multiplicity > 1 || open_shell_solver {
+        decide_df_guess_with(
+            &cfg,
+            &rhf_config,
+            mol,
+            df_guess_aux.as_deref(),
+            open_shell_solver.then_some(ferric_scf::ladder::DF_GUESS_CLOSED_SHELL),
+        )?;
+    }
+
     // The runs below return before this function's `run_end`; each writes
     // the whole-run `precision` note instead.
     if task == "optimize" {
@@ -1383,7 +1433,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // level shift and J/K route are what the certificate must report);
     // `None` off the ladder, where `rhf_config` is the config that ran.
     let mut rung_config: Option<RhfConfig> = None;
-    let route = ReferenceRoute::of(method, mol.multiplicity, &cfg, scf_jk_fitted);
+    let route = ReferenceRoute::of(method, mol.multiplicity, &cfg, || {
+        decide_df_guess(&cfg, &rhf_config, mol, df_guess_aux.as_deref())
+    })?;
     // `[scf] save_reference` / `read_reference`: the identity of the reference
     // this run would solve, built only when either key is set.
     let reference_keys = cfg.scf.save_reference.is_some() || cfg.scf.read_reference.is_some();
@@ -1465,42 +1517,23 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             log_jk_path(&rung0.config, false);
         }
         let plan = match ladder.first() {
-            // An unset `df_guess` resolves as `ScfSection::df_guess_enabled`
-            // does: `df_increments = true` (ignored on this route, warned
-            // above) still turns the DEFAULTED pre-stage off.
-            Some(rung0) => ferric_scf::ladder::DfGuessPlan::decide(
-                cfg.scf
-                    .df_guess
-                    .or((!cfg.scf.df_guess_enabled()).then_some(false)),
-                &rung0.config,
-                mol,
-                df_guess_aux.as_deref(),
-                None,
-            )
-            .map_err(|e| CliError::msg(format!("[scf] {e}")))?,
+            // `df_increments = true` (ignored on this route, warned above)
+            // still turns the DEFAULTED pre-stage off (`df_guess_request`).
+            Some(rung0) => decide_df_guess(&cfg, &rung0.config, mol, df_guess_aux.as_deref())?,
             None => ferric_scf::ladder::DfGuessPlan {
-                run: false,
                 reason: Some("empty ladder".into()),
                 aux: String::new(),
             },
         };
-        let lr = if plan.run {
-            let dfg = ferric_scf::ladder::solve_rhf_ladder_with_df_guess(
-                ctx,
-                mol,
-                prep,
-                op,
-                bounds,
-                &ladder,
-                Some(&plan.aux),
-            )
+        // Every rung is `rhf_config` (screening `sys.screening()`) with
+        // convergence knobs changed (`build_ladder`), so the system's
+        // screening check always passes here.
+        let (lr, pre) = sys
+            .solve_rhf_ladder_planned(&ladder, &plan)
             .map_err(|e| CliError::msg(format!("SCF ladder failed: {e:?}")))?;
-            print_df_guess_outcome(&dfg, Some(&plan.aux), jk_route.mode);
-            dfg.result
-        } else {
-            ferric_scf::ladder::solve_rhf_ladder(ctx, mol, prep, op, bounds, &ladder)
-                .map_err(|e| CliError::msg(format!("SCF ladder failed: {e:?}")))?
-        };
+        if let Some(pre) = &pre {
+            print_df_guess_outcome(pre, Some(&plan.aux), jk_route.mode);
+        }
         if !lr.converged {
             eprintln!(
                 "warning: SCF did not fully converge (best rung {}, exit {:?})",
@@ -1529,11 +1562,12 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             solve_open_shell_reference(method, &cfg, &sys, &rhf_config)?
         }
     } else if route == ReferenceRoute::DfGuess {
-        // Opt-in DF-guess two-stage SCF (see
-        // `ferric_scf::ladder::solve_rhf_with_df_guess`). Closed-shell only:
-        // open-shell (UHF/ROHF) df_guess is not implemented, and open-shell
-        // molecules took the branch above (which warns that the key is
-        // ignored there).
+        // DF-guess two-stage SCF (see
+        // `ferric_scf::ladder::solve_rhf_with_df_guess`), taken where
+        // `decide_df_guess`, the ladder route's rule, runs it
+        // (`ReferenceRoute::of`). Closed-shell only: open-shell (UHF/ROHF) df_guess is not
+        // implemented, and open-shell molecules took the branch above (which
+        // warns that the key is ignored there).
         let dfg = ferric_scf::ladder::solve_rhf_with_df_guess(
             ctx,
             mol,
@@ -2478,7 +2512,7 @@ enum ReferenceRoute {
     GwOpenShell,
     /// Any other open-shell kind: `solve_uhf`.
     OpenShell,
-    /// Closed shell, `[scf] df_guess` on and J/K not already fitted.
+    /// Closed shell, the DF-guess pre-stage runs ([`decide_df_guess`]).
     DfGuess,
     /// Closed shell, `[scf] df_increments`.
     DfIncrements,
@@ -2487,8 +2521,16 @@ enum ReferenceRoute {
 }
 
 impl ReferenceRoute {
-    fn of(method: &str, multiplicity: usize, cfg: &Config, scf_jk_fitted: bool) -> Self {
-        if method == "rhf" || method == "ksdft" {
+    /// `df_guess` decides the closed-shell pre-stage ([`decide_df_guess`] on
+    /// the reference config); it is called only on that route, whose
+    /// explicit `df_guess = true` that cannot apply is its error.
+    fn of(
+        method: &str,
+        multiplicity: usize,
+        cfg: &Config,
+        df_guess: impl FnOnce() -> Result<ferric_scf::ladder::DfGuessPlan, CliError>,
+    ) -> Result<Self, CliError> {
+        Ok(if method == "rhf" || method == "ksdft" {
             Self::Ladder
         } else if multiplicity > 1 {
             if method == "gw" {
@@ -2496,13 +2538,13 @@ impl ReferenceRoute {
             } else {
                 Self::OpenShell
             }
-        } else if cfg.scf.df_guess_enabled() && !scf_jk_fitted {
+        } else if df_guess()?.run() {
             Self::DfGuess
         } else if cfg.scf.df_increments {
             Self::DfIncrements
         } else {
             Self::Plain
-        }
+        })
     }
 
     /// What decides the reference on this route besides the molecule and
@@ -2645,14 +2687,13 @@ fn solve_open_shell_reference(
     rhf_config: &RhfConfig,
 ) -> Result<ferric_scf::result::ScfResult, CliError> {
     let (ctx, mol, prep, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.bounds());
-    // Same config-honesty rule as the ladder path: these two are closed-shell
-    // only, so say they were not used rather than ignore them silently.
-    // Explicit settings only: df_guess defaults on, so df_guess_enabled()
-    // would warn on every open-shell run.
-    if cfg.scf.df_guess == Some(true) || cfg.scf.df_increments {
+    // Same config-honesty rule as the ladder path: df_increments is
+    // closed-shell only, so say it was not used rather than ignore it
+    // silently. (An explicit df_guess = true was refused in `try_run`.)
+    if cfg.scf.df_increments {
         eprintln!(
-            "warning: [scf] df_guess / df_increments are closed-shell only; ignored for the \
-             open-shell (UHF) reference of method.kind = \"{method}\""
+            "warning: [scf] df_increments is closed-shell only; ignored for the open-shell \
+             (UHF) reference of method.kind = \"{method}\""
         );
     }
     let uhf_cfg = open_shell_reference_config(method, rhf_config);
@@ -9269,7 +9310,7 @@ mod local_printout_tests {
             }),
             precision: "f64",
             cg_rtol: 1e-6,
-            cg_rtol_source: "adaptive-default",
+            cg_rtol_source: "strict",
             cg_tightened: false,
             cg_energy_error_target: Some(1e-10),
             cg_energy_target_met: Some(true),

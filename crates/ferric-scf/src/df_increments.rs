@@ -339,7 +339,10 @@ pub fn solve_rhf_with_df_increments(
                 site: ferric_core::gpu::DeviceSite::plain(prep.nbasis()),
             },
         },
-        crate::df_k::RiKPrecision::resolve(base.ri_k_precision, prep.nbasis()),
+        crate::fock_assembly::DfKRequest {
+            precision: crate::df_k::RiKPrecision::resolve(base.ri_k_precision, prep.nbasis()),
+            gc_rotation: base.gc_rotation,
+        },
     )?;
     let mut df_j = df_j_opt.ok_or_else(|| {
         FerricError::General(

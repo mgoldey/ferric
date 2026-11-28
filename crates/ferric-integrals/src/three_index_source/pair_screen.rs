@@ -40,6 +40,26 @@ use crate::operator::Operator;
 use ferric_core::FerricError;
 use ndarray::Array2;
 
+/// The Schwarz keep rule of [`PairScreen`]: a shell pair with bound `q_pair`
+/// (`Q[s1, s2] = max sqrt((μν|μν))` over the pair) survives iff
+/// `q_pair · q_aux_max > thresh`. Strict `>`: at `thresh = 0` a pair whose
+/// bound is exactly zero is dropped, and a NaN product is always dropped.
+/// (A caller that wants `thresh <= 0` to keep everything must test that
+/// first; `PairScreen` is never built with such a threshold by DF-J.)
+#[inline]
+pub fn keeps_shell_pair(q_pair: f64, q_aux_max: f64, thresh: f64) -> bool {
+    q_pair * q_aux_max > thresh
+}
+
+/// `max_P sqrt(|(P|P)|)` over the diagonal of the aux metric `v`, the
+/// `q_aux_max` of [`PairScreen::schwarz`] and [`keeps_shell_pair`]: a left
+/// fold from `0.0` in diagonal order with `f64::max` (so NaN entries are
+/// ignored and an empty metric gives `0.0`). The `abs` guards a slightly
+/// negative rounded diagonal.
+pub fn aux_schwarz_max(v: &Array2<f64>) -> f64 {
+    v.diag().iter().fold(0.0_f64, |m, &x| m.max(x.abs().sqrt()))
+}
+
 /// The AO shell pairs whose RI-J rows survive a Schwarz screen, and the column
 /// layout the compressed tensor stores them in.
 ///
@@ -99,7 +119,7 @@ impl PairScreen {
         };
         for s1 in 0..nsh {
             for s2 in 0..=s1 {
-                if q[(s1, s2)] * q_aux_max > thresh {
+                if keeps_shell_pair(q[(s1, s2)], q_aux_max, thresh) {
                     screen.push_shell_pair(s1, s2, dims, offs);
                 }
             }
@@ -156,8 +176,6 @@ pub fn fill_eri3_pairs(
     screen: &PairScreen,
     out: &mut Array2<f64>,
 ) -> Result<(), FerricError> {
-    use rayon::prelude::*;
-
     check_band(dfbs, (p0, p1))?;
     check_layout(obs, screen)?;
     let ncols = screen.ncols();
@@ -168,18 +186,21 @@ pub fn fill_eri3_pairs(
             p1 - p0
         )));
     }
-    Engine::new_3center(op, obs, dfbs, 1e-14)?;
     let rows = out
         .as_slice_mut()
         .ok_or_else(|| FerricError::General("pair-screened block not contiguous".into()))?;
     let out_ptr = rows.as_mut_ptr() as usize;
     let (dims_df, offs_df) = (dfbs.shell_dims(), dfbs.shell_offsets());
-    (0..dfbs.nshells()).into_par_iter().for_each_init(
-        || Engine::new_3center(op, obs, dfbs, 1e-14).expect("3-center engine (pre-validated)"),
-        |eng, sp| {
+    // One pooled engine per rayon worker (never one per rayon split); an
+    // engine-construction error surfaces here.
+    crate::engine_pool::for_each_with_engine(
+        true,
+        dfbs.nshells(),
+        || Engine::new_3center(op, obs, dfbs, 1e-14),
+        |eng, sp| -> Result<(), FerricError> {
             let (pbase, np) = (offs_df[sp], dims_df[sp]);
             if pbase + np <= p0 || pbase >= p1 {
-                return;
+                return Ok(());
             }
             // SAFETY: aux shell `sp` owns rows [pbase, pbase+np) ∩ [p0, p1),
             // disjoint from every other shell's, and `out` outlives the loop.
@@ -195,9 +216,9 @@ pub fn fill_eri3_pairs(
                     scatter_pair_row(block, (p, n1, n2), s1 == s2, screen.col_start[k], row);
                 }
             }
+            Ok(())
         },
-    );
-    Ok(())
+    )
 }
 
 /// Refuse an aux band that is reversed or runs past `dfbs`. Called before any

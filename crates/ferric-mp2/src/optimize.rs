@@ -387,10 +387,7 @@ pub fn oo_rimp2_energy_gradient(
             aux,
             oo_config.frozen_core,
         )?;
-        crate::gradient_memory::preflight_fitted_gradient(
-            shape,
-            ferric_core::memory::resolve_budget_bytes(oo_config.memory_budget_bytes),
-        )?;
+        crate::gradient_memory::preflight_fitted_gradient(shape, oo_config.memory_budget_bytes)?;
     }
     let bounds = ferric_scf::screening::SchwarzBounds::compute_for_screening(
         op,

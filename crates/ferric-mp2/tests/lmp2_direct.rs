@@ -127,9 +127,7 @@ fn trivial_limit_matches_global_domain_fit_and_canonical() {
         compute_reference: true,
         eps: 0.0,
         frozen_core: 1,
-        // 1e-9 against canonical RI-MP2: below what the 1e-7 Ha default target guarantees
-        cg_energy_target: CgEnergyTarget::Strict,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let glob_cfg = AmplitudeLmp2Config {
         fit_radius_bohr: Some(1e6),
@@ -181,9 +179,7 @@ fn trivial_limit_holds_for_erfc() {
         compute_reference: true,
         eps: 0.0,
         frozen_core: 0,
-        // 1e-9 against canonical RI-MP2: below what the 1e-7 Ha default target guarantees
-        cg_energy_target: CgEnergyTarget::Strict,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let (dir, _) = amplitude_lmp2_direct(
         &su.mol,
@@ -594,9 +590,7 @@ fn terfc_direct_probe() {
             compute_reference: true,
             eps: 0.0,
             frozen_core: fc,
-            // 1e-9 against canonical RI-MP2: below what the 1e-7 Ha default target guarantees
-            cg_energy_target: CgEnergyTarget::Strict,
-            ..Default::default()
+            ..AmplitudeLmp2Config::strict_cg()
         };
         let (coul, _) = amplitude_lmp2_direct(
             &su.mol,
@@ -829,9 +823,7 @@ fn aux_major_trivial_limit_matches_canonical() {
             eps: 0.0,
             frozen_core: 4,
             compute_reference: true,
-            // 1e-9 against canonical RI-MP2: below what the 1e-7 Ha default target guarantees
-            cg_energy_target: CgEnergyTarget::Strict,
-            ..Default::default()
+            ..AmplitudeLmp2Config::strict_cg()
         };
         let dcfg = DirectConfig {
             eri3_pass: Eri3Pass::AuxMajor,
@@ -2244,8 +2236,7 @@ fn rtol_row(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64, in_core: bo
         frozen_core: fc,
         pair_gate_cal: Some(cal),
         cg_rtol: rtol,
-        cg_energy_target: CgEnergyTarget::Strict,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let run_direct = |rtol| {
         amplitude_lmp2_direct(
@@ -2292,7 +2283,7 @@ fn rtol_row(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64, in_core: bo
         assert!(new.cg_converged && strict.cg_converged);
         assert_eq!(strict.cg_rtol_outcome.source, CgRtolSource::Explicit);
         assert_eq!(strict.cg_rtol_outcome.rtol_used, 1e-11);
-        assert_eq!(o.source, CgRtolSource::AdaptiveDefault);
+        assert_eq!(o.source, CgRtolSource::Strict);
         assert_eq!(o.target_met, Some(true), "{xyz} {opn} {path}");
         assert!(bound <= 1e-10, "{xyz} {opn} {path}: bound {bound:.3e}");
         assert!(
@@ -2397,7 +2388,7 @@ fn tightening_fires_and_meets_a_low_target() {
         );
         let lam = operator_lambda_min_lower_bound(&f_oo, &f_vv).unwrap();
         let derived = 0.5 * (target * lam / 3.0).sqrt() / pattern_rhs_norm(&rg);
-        assert_eq!(o.source, CgRtolSource::AdaptiveDefault);
+        assert_eq!(o.source, CgRtolSource::Strict);
         assert!(o.tightened, "target {target:.0e} did not fire");
         assert_eq!(o.rtol_used, derived.max(1e-11));
         assert_eq!(o.target_met, Some(true));
@@ -2589,7 +2580,7 @@ fn strict_setting_reproduces_the_old_rule_and_the_default_is_the_1e7_target() {
     };
     let s1 = run(&strict_cfg).unwrap();
     let s2 = run(&strict_cfg).unwrap();
-    assert_eq!(s1.cg_rtol_outcome.source, CgRtolSource::AdaptiveDefault);
+    assert_eq!(s1.cg_rtol_outcome.source, CgRtolSource::Strict);
     assert_eq!(s1.cg_rtol_outcome.rtol_used, LMP2_CG_RTOL_DEFAULT);
     assert_eq!(
         s1.cg_rtol_outcome.target_ha,

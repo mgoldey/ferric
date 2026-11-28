@@ -1,11 +1,12 @@
 //! `save_reference=` / `read_reference=` / `read_reference_other_build=` on
 //! `run_rimp2`, `run_ccsd` and `run_ccsd_t`: the CLI's `[scf]` keys of the
 //! same names (`ferric_cli::reference_io`), on the reference SCF these
-//! entry points solve (`PreparedSystem::solve_rhf`, or `solve_uhf` for an
+//! entry points solve (`PreparedSystem::solve_reference`: RHF, or UHF for an
 //! open-shell molecule).
 //!
 //! The file is the CLI's checkpoint, with the route field naming the Python
-//! solve ("python solve_rhf" / "python solve_uhf"), so a Python file and a
+//! solve ("python solve_rhf", `"python df_guess aux=<aux>"` behind the DF-guess
+//! pre-stage, or "python solve_uhf"), so a Python file and a
 //! CLI file are never read as each other. A read reference replaces the
 //! solve; every refusal (another calculation, a corrupted or missing file,
 //! another build) is an `InputError` (a `ValueError`) naming why, never a
@@ -15,6 +16,7 @@ use crate::errors::{from_core, input_err};
 use ferric_cli::reference_io::{self, ReferencePlan, Surface};
 use ferric_core::certificate::Certificate;
 use ferric_core::FerricError;
+use ferric_scf::ladder::DfGuessPlan;
 use ferric_scf::result::{ScfResult, Spin};
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::PreparedSystem;
@@ -80,25 +82,34 @@ impl ReferenceFile {
         }))
     }
 
-    /// The reference of `sys` under `config`: read from the file, or solved by
-    /// `solve` (and saved when asked). The second value is the certificate
-    /// route of a read reference (`with_read_route`).
-    pub(crate) fn solve(
+    /// The reference of `sys` under `config` and its DF-guess decision
+    /// `df_guess`: read from the file, or solved by
+    /// `PreparedSystem::solve_reference` (and saved when asked). The plan is
+    /// part of the file's identity (its route), so a read file must have been
+    /// solved under the same decision. The
+    /// second value is the certificate route of a read reference
+    /// (`with_read_route`).
+    fn solve(
         &self,
         sys: &PreparedSystem,
         config: &RhfConfig,
-        solve: impl FnOnce() -> Result<ScfResult, FerricError>,
+        df_guess: &DfGuessPlan,
     ) -> Result<(ScfResult, Option<String>), DriverError> {
         let msg = |e: ferric_cli::error::CliError| DriverError::Reference(e.message());
         let (spin, route) = if sys.mol().multiplicity > 1 {
-            (Spin::Unrestricted, "python solve_uhf")
+            (Spin::Unrestricted, "python solve_uhf".to_string())
+        } else if df_guess.run() {
+            (
+                Spin::Restricted,
+                format!("python df_guess aux={}", df_guess.aux),
+            )
         } else {
-            (Spin::Restricted, "python solve_rhf")
+            (Spin::Restricted, "python solve_rhf".to_string())
         };
         let plan = ReferencePlan {
             spin,
             config,
-            route: route.to_string(),
+            route,
             surface: Surface::Python,
         };
         let identity = reference_io::identity(sys, &plan).map_err(msg)?;
@@ -117,7 +128,7 @@ impl ReferenceFile {
                 reference_io::read(path, sys, &identity, &plan, self.other_build).map_err(msg)?;
             return Ok((read.result, Some(read.provenance)));
         }
-        let result = solve()?;
+        let result = sys.solve_reference(config, df_guess)?;
         if let Some(path) = &self.save {
             reference_io::save(path, sys, identity, &plan, &result).map_err(msg)?;
         }
@@ -125,16 +136,20 @@ impl ReferenceFile {
     }
 }
 
-/// [`ReferenceFile::solve`] when a file is named, else `solve` alone.
+/// The converged reference of a driver that takes these keywords:
+/// `PreparedSystem::solve_reference` (UHF on an open shell, else RHF behind
+/// the DF-guess pre-stage where `df_guess`, the driver's
+/// [`crate::scf::reference_plan`], runs it), through [`ReferenceFile::solve`]
+/// when a file is named.
 pub(crate) fn solve_reference(
     file: Option<&ReferenceFile>,
     sys: &PreparedSystem,
     config: &RhfConfig,
-    solve: impl FnOnce() -> Result<ScfResult, FerricError>,
+    df_guess: &DfGuessPlan,
 ) -> Result<(ScfResult, Option<String>), DriverError> {
     match file {
-        Some(f) => f.solve(sys, config, solve),
-        None => Ok((solve()?, None)),
+        Some(f) => f.solve(sys, config, df_guess),
+        None => Ok((sys.solve_reference(config, df_guess)?, None)),
     }
 }
 

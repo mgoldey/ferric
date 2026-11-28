@@ -141,7 +141,7 @@ def test_certificate_fields_round_trip_direct(water):
     assert s["cg_rtol"] == 1e-6 and s["cg_relres"] < s["cg_rtol"]
     assert 0.0 < s["cg_true_relres"] < 1e-5
     assert s["solver_warnings"] == []
-    assert s["cg_rtol_source"] == "adaptive-default"
+    assert s["cg_rtol_source"] == "strict"
     assert s["cg_tightened"] is False
     assert s["cg_energy_error_target"] == 1e-10
     assert s["cg_energy_target_met"] is True

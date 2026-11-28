@@ -82,6 +82,8 @@
 //! implemented.
 
 use crate::fock::KBuilder;
+use ferric_core::blas_ffi::{dsymm_, dsyrk_};
+use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -96,40 +98,6 @@ use ndarray::{Array2, Array3, ArrayView3};
 
 mod response;
 pub use response::{factored_pass_width, OccHalfTransform};
-
-// Direct BLAS bindings for the occupied-path exchange build. OpenBLAS is already
-// linked via openblas-src; these avoid a cblas/blas-sys dep for two calls.
-// Fortran signatures:
-//   dsymm(side, uplo, m, n, alpha, a, lda, b, ldb, beta, c, ldc)
-//   dsyrk(uplo, trans, n, k, alpha, a, lda, beta, c, ldc)
-extern "C" {
-    fn dsymm_(
-        side: *const u8,
-        uplo: *const u8,
-        m: *const i32,
-        n: *const i32,
-        alpha: *const f64,
-        a: *const f64,
-        lda: *const i32,
-        b: *const f64,
-        ldb: *const i32,
-        beta: *const f64,
-        c: *mut f64,
-        ldc: *const i32,
-    );
-    fn dsyrk_(
-        uplo: *const u8,
-        trans: *const u8,
-        n: *const i32,
-        k: *const i32,
-        alpha: *const f64,
-        a: *const f64,
-        lda: *const i32,
-        beta: *const f64,
-        c: *mut f64,
-        ldc: *const i32,
-    );
-}
 
 /// How the SCF's DF-K (RI-K) V^{-1/2}-dressed 3-index tensor is stored:
 /// `[scf] ri_k_precision` (CLI), `ri_k_precision=` (Python),
@@ -342,6 +310,23 @@ enum Dressed {
 /// Bytes one unpacked block of the pair-major tensor may take.
 const PAIR_UNPACK_BLOCK_BYTES: usize = 256 * 1024 * 1024;
 
+#[cfg(test)]
+thread_local! {
+    /// Test override of [`PAIR_UNPACK_BLOCK_BYTES`] on this thread (forces
+    /// a many-block unpack on a small system).
+    static PAIR_UNPACK_BLOCK_BYTES_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// [`PAIR_UNPACK_BLOCK_BYTES`], or the test override on this thread.
+fn pair_unpack_block_bytes() -> usize {
+    #[cfg(test)]
+    if let Some(b) = PAIR_UNPACK_BLOCK_BYTES_OVERRIDE.with(std::cell::Cell::get) {
+        return b;
+    }
+    PAIR_UNPACK_BLOCK_BYTES
+}
+
 impl Dressed {
     fn nao(&self) -> usize {
         match self {
@@ -367,6 +352,17 @@ impl Dressed {
     fn resident_tensor_bytes(&self) -> usize {
         match self {
             Dressed::Source(s) => s.resident_tensor_bytes(),
+            Dressed::Pair(t) => t.bytes(),
+        }
+    }
+
+    /// Bytes of the dressed band held in `layout`; the pair-major tensor's
+    /// own size whatever `layout` says.
+    fn band_bytes(&self, layout: DressedLayout) -> usize {
+        match self {
+            Dressed::Source(s) => {
+                ThreeIndexSource::dressed_band_bytes(s.band_naux(), s.nao(), layout)
+            }
             Dressed::Pair(t) => t.bytes(),
         }
     }
@@ -422,7 +418,7 @@ impl Dressed {
         // the same size (its pair rows, back-transformed); both count against
         // the block bound and the pool.
         let per_row = n * n * 8 * if t.is_rotated() { 2 } else { 1 };
-        let mut rows = (PAIR_UNPACK_BLOCK_BYTES / per_row.max(1) / grain * grain)
+        let mut rows = (pair_unpack_block_bytes() / per_row.max(1) / grain * grain)
             .max(grain)
             .min(naux.max(1));
         // A pool that refuses the block gets a smaller one (halved down to
@@ -440,7 +436,11 @@ impl Dressed {
             rows = (rows / 2 / grain * grain).max(grain);
             _charge = reserve(rows);
         }
-        let mut scratch = Array3::<f64>::zeros((rows, n, n));
+        // Zeroed once: an unpack writes only stored pairs (unrotated) or every
+        // element (rotated), so the dropped pairs stay zero block to block.
+        let mut scratch: Array3<f64> = ferric_core::memory::zeros_huge_paged((rows, n, n));
+        // The rotated unpack's pair rows, kept across blocks.
+        let mut pair_rows = Vec::new();
         let mut p0 = 0usize;
         while p0 < naux {
             let p1 = (p0 + rows).min(naux);
@@ -450,9 +450,9 @@ impl Dressed {
                     &mut scratch,
                     Array3::<f64>::zeros((0, 0, 0)),
                 ));
-                scratch = Array3::<f64>::zeros((p1 - p0, n, n));
+                scratch = ferric_core::memory::zeros_huge_paged((p1 - p0, n, n));
             }
-            t.unpack_square(p0, p1, &mut scratch)?;
+            t.unpack_square(p0, p1, &mut scratch, &mut pair_rows)?;
             f(ferric_integrals::three_index_source::AuxBlock {
                 p0,
                 data: scratch.view(),
@@ -483,13 +483,22 @@ impl DfK<'static> {
         }
     }
 
-    /// The pair-major tensor for an RI-JK run that qualifies (and has not
-    /// opted out with `FERRIC_DF_LAYOUT=aux`), else `None` (the caller takes
-    /// the aux-major route): the plain (not composite) Coulomb operator, f64 K
-    /// storage, no device K,
-    /// no geometry task capturing the metric, a metric the Cholesky route
-    /// certifies, and a tensor that fits `budget_bytes`. `thresh` is the
-    /// Schwarz threshold of the pair screen (`[scf] integral_thresh`).
+    /// The pair-major tensor for an RI-JK run that qualifies, else the
+    /// metric work done before it declined (the caller takes the aux-major
+    /// route, [`DfK::from_full_raw_with_metric`]). It qualifies when it has
+    /// not been opted out of (`FERRIC_DF_LAYOUT=aux`), the operator is the
+    /// plain (not composite) Coulomb one, K is stored at f64 and not on the
+    /// device, DF-K would try the Cholesky factor ([`attempts_cholesky`]:
+    /// `FERRIC_DFK_METRIC=auto` and no geometry task capturing the metric),
+    /// the tensor fits `budget_bytes` and the pool, and the Cholesky route
+    /// certifies the metric. `thresh` is the Schwarz threshold of the pair
+    /// screen (`[scf] integral_thresh`); `gc_rotation` the configured
+    /// contraction rotation (`[scf] gc_rotation`), resolved against
+    /// `FERRIC_GC_ROTATE` as every other builder resolves it.
+    ///
+    /// The size and pool checks come before the `O(naux³)` factorisation; a
+    /// decline after the metric or the factor were computed hands them on,
+    /// so the aux-major route computes neither again.
     pub(crate) fn try_pair_major(
         op: Operator,
         obs: &PreparedBasis,
@@ -497,11 +506,11 @@ impl DfK<'static> {
         budget_bytes: usize,
         thresh: f64,
         precision: RiKPrecision,
-    ) -> Result<Option<std::sync::Arc<crate::df_pair::PairMajor>>, FerricError> {
+        gc_rotation: Option<crate::direct_jk::GcRotate>,
+    ) -> Result<PairRoute<std::sync::Arc<crate::df_pair::PairMajor>>, FerricError> {
         use crate::df_pair::PairMajor;
-        use ferric_core::timing::Stage;
         if !crate::df_pair::pair_layout_requested()? {
-            return Ok(None);
+            return Ok(PairRoute::Declined(None));
         }
         let nao = obs.nbasis();
         if op.kind != ferric_integrals::operator::OperatorKind::Coulomb
@@ -509,43 +518,65 @@ impl DfK<'static> {
             || device_may_take_k(nao)
             || square_forced()
             || effective_precision(precision) != RiKPrecision::F64
-            || crate::raw_handoff::metric_capture_active()
-            || effective_metric_setting()? != DfkMetricSetting::Auto
+            || !attempts_cholesky(op, effective_metric_setting()?)
         {
-            return Ok(None);
+            return Ok(PairRoute::Declined(None));
         }
         let v = coulomb_metric_2c(op, dfbs)?;
-        let t = Stage::start("dfk:metric-cholesky");
-        let linv = certified_cholesky_factor(&v);
-        t.end();
-        let Some(linv) = linv else {
-            return Ok(None);
-        };
-        let q_aux_max = v.diag().iter().fold(0.0f64, |m, x| m.max(x.abs().sqrt()));
+        let declined = |v, cholesky| Ok(PairRoute::Declined(Some(MetricWork { v, cholesky })));
+        let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
         // The tensor is held on the column-rotated shells the direct builder
-        // uses (`FERRIC_GC_ROTATE`, default both stages): a generally
-        // contracted basis fills faster and screens more pairs there.
-        let level = crate::direct_jk::GcRotate::env_setting()?.level();
-        let Some(tensor) = PairMajor::build(
-            op,
-            obs,
-            dfbs,
-            &linv,
-            (q_aux_max, thresh),
-            level,
-            budget_bytes,
-        )?
-        else {
-            return Ok(None);
+        // uses (`[scf] gc_rotation`, else `FERRIC_GC_ROTATE`, default both
+        // stages): a generally contracted basis fills faster and screens
+        // more pairs there.
+        let level = match crate::direct_jk::GcRotate::resolve(gc_rotation) {
+            Ok(rotate) => rotate.level(),
+            // A malformed value is reported only for a metric the Cholesky
+            // route certifies, as when the factor was computed first.
+            Err(e) => {
+                return match timed_certified_cholesky(&v) {
+                    None => declined(v, Some(None)),
+                    Some(_) => Err(e),
+                }
+            }
         };
-        crate::df_pair::note_pair_major_taken();
-        Ok(Some(std::sync::Arc::new(tensor)))
+        let Some(plan) = PairMajor::plan(op, obs, dfbs, (q_aux_max, thresh), level, budget_bytes)?
+        else {
+            return declined(v, None);
+        };
+        let Some(linv) = timed_certified_cholesky(&v) else {
+            drop(plan); // releases the tensor's pool charge
+            return declined(v, Some(None));
+        };
+        let tensor = plan.build(&linv)?;
+        crate::df_pair::note_pair_major_taken(&tensor);
+        Ok(PairRoute::Taken(std::sync::Arc::new(tensor)))
     }
 
     /// Whether this DF-K reads the pair-major tensor.
-    pub fn is_pair_major(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_pair_major(&self) -> bool {
         matches!(self.dressed, Dressed::Pair(_))
     }
+}
+
+/// The outcome of a pair-major attempt ([`DfK::try_pair_major`]): the route
+/// was taken, or it declined, with the metric work it did before declining.
+pub(crate) enum PairRoute<T> {
+    /// The pair-major route, built.
+    Taken(T),
+    /// The aux-major route; `Some` when the metric was already computed.
+    Declined(Option<MetricWork>),
+}
+
+/// DF-K's auxiliary metric `V`, computed once and handed from a declined
+/// pair-major attempt to the aux-major constructor
+/// ([`DfK::from_full_raw_with_metric`]).
+pub(crate) struct MetricWork {
+    v: Array2<f64>,
+    /// The certified Cholesky factor when it was tried (`Some(None)`: tried
+    /// and not certified), `None` when it was not tried.
+    cholesky: Option<Option<Array2<f64>>>,
 }
 
 impl<'a> std::fmt::Debug for DfK<'a> {
@@ -876,21 +907,15 @@ pub fn dfk_metric_setting() -> Result<DfkMetricSetting, FerricError> {
 
 thread_local! {
     /// Test override of `FERRIC_DFK_METRIC` on this thread.
-    static DFK_METRIC_OVERRIDE: std::cell::Cell<Option<DfkMetricSetting>> =
+    static DFK_METRIC_CELL: std::cell::Cell<Option<DfkMetricSetting>> =
         const { std::cell::Cell::new(None) };
 }
+static DFK_METRIC_OVERRIDE: ThreadOverride<DfkMetricSetting> =
+    ThreadOverride::new(&DFK_METRIC_CELL);
 
 /// Restores the previous [`override_dfk_metric_for_test`] setting on drop.
 #[doc(hidden)]
-#[must_use = "the override ends when the guard is dropped"]
-pub struct DfkMetricOverrideGuard(Option<DfkMetricSetting>);
-
-impl Drop for DfkMetricOverrideGuard {
-    fn drop(&mut self) {
-        let prev = self.0.take();
-        DFK_METRIC_OVERRIDE.with(|c| c.set(prev));
-    }
-}
+pub type DfkMetricOverrideGuard = ThreadOverrideGuard<DfkMetricSetting>;
 
 /// Use `setting` in place of `FERRIC_DFK_METRIC` for every DfK built on THIS
 /// thread until the guard drops. Test hook. THREAD-LOCAL: it does not reach a
@@ -898,22 +923,42 @@ impl Drop for DfkMetricOverrideGuard {
 /// tests do not see each other's setting.
 #[doc(hidden)]
 pub fn override_dfk_metric_for_test(setting: DfkMetricSetting) -> DfkMetricOverrideGuard {
-    DfkMetricOverrideGuard(DFK_METRIC_OVERRIDE.with(|c| c.replace(Some(setting))))
+    DFK_METRIC_OVERRIDE.set(setting)
 }
 
 /// Run `f` with every DfK built on THIS thread on `setting`, whatever
 /// `FERRIC_DFK_METRIC` says (the guess's free-atom solves, see
 /// `crate::guess`).
 pub(crate) fn with_dfk_metric<R>(setting: DfkMetricSetting, f: impl FnOnce() -> R) -> R {
-    let _guard = DfkMetricOverrideGuard(DFK_METRIC_OVERRIDE.with(|c| c.replace(Some(setting))));
-    f()
+    DFK_METRIC_OVERRIDE.scoped(setting, f)
 }
 
 fn effective_metric_setting() -> Result<DfkMetricSetting, FerricError> {
-    match DFK_METRIC_OVERRIDE.with(|c| c.get()) {
+    match DFK_METRIC_OVERRIDE.get() {
         Some(s) => Ok(s),
         None => dfk_metric_setting(),
     }
+}
+
+/// Whether DF-K tries the certified Cholesky factor of `op`'s metric under
+/// `setting` (else it takes `eigh`): `auto`, no geometry task capturing the
+/// metric, and not the erf operator. A geometry task's gradient reuses this
+/// DF-K's `eigh` (raw_handoff), so there the eigendecomposition is not extra
+/// work and keeps the energy and gradient on one decomposition. The erf
+/// metric of a range-separated hybrid always has near-null modes in a JK-fit
+/// basis, so the factorization would be refused: it is not tried.
+fn attempts_cholesky(op: Operator, setting: DfkMetricSetting) -> bool {
+    setting == DfkMetricSetting::Auto
+        && !crate::raw_handoff::metric_capture_active()
+        && op.kind != ferric_integrals::operator::OperatorKind::ErfCoulomb
+}
+
+/// [`certified_cholesky_factor`] under the `dfk:metric-cholesky` stage.
+fn timed_certified_cholesky(v: &Array2<f64>) -> Option<Array2<f64>> {
+    let t_st = ferric_core::timing::Stage::start("dfk:metric-cholesky");
+    let linv = certified_cholesky_factor(v);
+    t_st.end();
+    linv
 }
 
 /// Safety factor on the eigenvalue bound of [`certified_cholesky_factor`].
@@ -994,14 +1039,18 @@ fn all_ranks_vote_cholesky(ctx: Option<&ParallelContext>, local: bool) -> bool {
 }
 
 /// The dressing factor `M` of DF-K's metric and the route that produced it,
-/// agreed across the ranks of `ctx`.
+/// agreed across the ranks of `ctx`. `tried` is the certified Cholesky
+/// factor already tried on this `v` ([`MetricWork`]), if any.
 fn dfk_metric_factor(
     op: Operator,
     dfbs: &PreparedBasis,
     v: &Array2<f64>,
+    tried: Option<Option<Array2<f64>>>,
     ctx: Option<&ParallelContext>,
 ) -> Result<(Array2<f64>, DfkMetricRoute), FerricError> {
-    dfk_metric_factor_agreed(op, dfbs, v, |local| all_ranks_vote_cholesky(ctx, local))
+    dfk_metric_factor_agreed(op, dfbs, v, tried, |local| {
+        all_ranks_vote_cholesky(ctx, local)
+    })
 }
 
 /// [`dfk_metric_factor`] with the cross-rank vote injected (`agree` maps this
@@ -1011,26 +1060,19 @@ fn dfk_metric_factor_agreed(
     op: Operator,
     dfbs: &PreparedBasis,
     v: &Array2<f64>,
+    tried: Option<Option<Array2<f64>>>,
     agree: impl FnOnce(bool) -> bool,
 ) -> Result<(Array2<f64>, DfkMetricRoute), FerricError> {
     // A malformed setting still votes (no) before it errors, so no rank
     // waits on one that left the collective.
     let setting = effective_metric_setting();
-    // A geometry task's gradient reuses this DF-K's `eigh` (raw_handoff), so
-    // there the eigendecomposition is not extra work and keeps the energy
-    // and gradient on one decomposition. The erf metric of a range-separated
-    // hybrid always has near-null modes in a JK-fit basis, so the factorization
-    // would be refused: it is not tried.
-    let attempt = matches!(setting, Ok(DfkMetricSetting::Auto))
-        && !crate::raw_handoff::metric_capture_active()
-        && op.kind != ferric_integrals::operator::OperatorKind::ErfCoulomb;
-    let linv = if attempt {
-        let t_st = ferric_core::timing::Stage::start("dfk:metric-cholesky");
-        let linv = certified_cholesky_factor(v);
-        t_st.end();
-        linv
-    } else {
-        None
+    let linv = match tried {
+        // Tried under the same gate on the same `v` (`DfK::try_pair_major`).
+        Some(linv) => linv,
+        None if matches!(&setting, Ok(s) if attempts_cholesky(op, *s)) => {
+            timed_certified_cholesky(v)
+        }
+        None => None,
     };
     let agreed = agree(linv.is_some());
     setting?;
@@ -1168,7 +1210,7 @@ impl<'a> DfK<'a> {
         // spilling build already uses the whole budget.
         let mut raw = ThreeIndexSource::build(op, obs, dfbs, budget_bytes)?;
         let v = coulomb_metric_2c(op, dfbs)?;
-        let (factor, route) = dfk_metric_factor(op, dfbs, &v, ctx)?;
+        let (factor, route) = dfk_metric_factor(op, dfbs, &v, None, ctx)?;
         Self::from_raw(
             &mut raw,
             dfbs,
@@ -1214,8 +1256,26 @@ impl<'a> DfK<'a> {
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
         let _ = obs;
-        let v = coulomb_metric_2c(op, dfbs)?;
-        let (factor, route) = dfk_metric_factor(op, dfbs, &v, ctx)?;
+        Self::from_full_raw_with_metric(raw, dfbs, op, budget_bytes, ctx, precision, None)
+    }
+
+    /// [`DfK::from_full_raw_with_precision`] reusing `metric`, the metric of
+    /// `(op, dfbs)` (and the Cholesky factor, when tried) a declined
+    /// [`DfK::try_pair_major`] already computed; `None` computes them here.
+    pub(crate) fn from_full_raw_with_metric(
+        raw: &mut ThreeIndexSource,
+        dfbs: &PreparedBasis,
+        op: Operator,
+        budget_bytes: usize,
+        ctx: Option<&'a ParallelContext>,
+        precision: RiKPrecision,
+        metric: Option<MetricWork>,
+    ) -> Result<Self, FerricError> {
+        let (v, tried) = match metric {
+            Some(MetricWork { v, cholesky }) => (v, cholesky),
+            None => (coulomb_metric_2c(op, dfbs)?, None),
+        };
+        let (factor, route) = dfk_metric_factor(op, dfbs, &v, tried, ctx)?;
         let naux = dfbs.nbasis();
         let (p0, p1) = match ctx {
             Some(c) => c.aux_band(naux),
@@ -1400,14 +1460,7 @@ impl<'a> DfK<'a> {
     /// [`DfK::packed_band_bytes`] (0 for the square layout, the room a raw
     /// placement reserves), this is the band's own size in every layout.
     pub fn stored_band_bytes(&self) -> usize {
-        if let Dressed::Pair(t) = &self.dressed {
-            return t.bytes();
-        }
-        ThreeIndexSource::dressed_band_bytes(
-            self.dressed.band_naux(),
-            self.dressed.nao(),
-            self.layout,
-        )
+        self.dressed.band_bytes(self.layout)
     }
 
     /// The layout the request and the inputs alone give this DfK's band: the
@@ -1426,14 +1479,7 @@ impl<'a> DfK<'a> {
     /// counts. When the pool forced the square layout the real band is larger
     /// by at most the square minus the packed size.
     pub fn nominal_band_bytes(&self) -> usize {
-        if let Dressed::Pair(t) = &self.dressed {
-            return t.bytes();
-        }
-        ThreeIndexSource::dressed_band_bytes(
-            self.dressed.band_naux(),
-            self.dressed.nao(),
-            self.nominal_layout,
-        )
+        self.dressed.band_bytes(self.nominal_layout)
     }
 
     /// The storage precision of the dressed tensor (after any fallback).
@@ -2239,12 +2285,12 @@ mod tests {
 
         let auto = {
             let _g = override_dfk_metric_for_test(DfkMetricSetting::Auto);
-            dfk_metric_factor(op, &dfbs, &v, None).unwrap()
+            dfk_metric_factor(op, &dfbs, &v, None, None).unwrap()
         };
         assert_eq!(auto.1, DfkMetricRoute::Eigh);
         let eigh = {
             let _g = override_dfk_metric_for_test(DfkMetricSetting::Eigh);
-            dfk_metric_factor(op, &dfbs, &v, None).unwrap()
+            dfk_metric_factor(op, &dfbs, &v, None, None).unwrap()
         };
         assert_eq!(eigh.1, DfkMetricRoute::Eigh);
         let mut auto = dfk_from_factor(op, &obs, &dfbs, auto);
@@ -2283,7 +2329,7 @@ H 0.93 0 -0.26
         let vote = |setting| {
             let _g = override_dfk_metric_for_test(setting);
             let mut mine = None;
-            dfk_metric_factor_agreed(op, &dfbs, &v, |local| {
+            dfk_metric_factor_agreed(op, &dfbs, &v, None, |local| {
                 mine = Some(local);
                 local
             })
@@ -2295,13 +2341,156 @@ H 0.93 0 -0.26
         let all = vote_a && vote_b;
         for setting in [DfkMetricSetting::Auto, DfkMetricSetting::Eigh] {
             let _g = override_dfk_metric_for_test(setting);
-            let (_, route) = dfk_metric_factor_agreed(op, &dfbs, &v, |_| all).unwrap();
+            let (_, route) = dfk_metric_factor_agreed(op, &dfbs, &v, None, |_| all).unwrap();
             assert_eq!(route, DfkMetricRoute::Eigh, "{setting:?}");
         }
         // And unanimity keeps Cholesky.
         let _g = override_dfk_metric_for_test(DfkMetricSetting::Auto);
-        let (_, route) = dfk_metric_factor_agreed(op, &dfbs, &v, |local| local).unwrap();
+        let (_, route) = dfk_metric_factor_agreed(op, &dfbs, &v, None, |local| local).unwrap();
         assert_eq!(route, DfkMetricRoute::Cholesky);
+    }
+
+    /// A factor handed on from a declined pair-major attempt (`tried`) gives
+    /// the factor and route DF-K computes itself, bit for bit: a certified
+    /// factor is the Cholesky route's, a refused one is the `eigh` route's.
+    /// Catches a handed-on factor that is not the one the gate would compute,
+    /// or a refusal that does not reach `eigh`.
+    #[test]
+    fn a_tried_cholesky_factor_matches_the_one_computed_here() {
+        let mol = Molecule::parse_xyz("3\n\nO 0 0 0\nH 0 0 0.96\nH 0.93 0 -0.26\n", 0, 1).unwrap();
+        let dfbs =
+            PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let v = coulomb_metric_2c(op, &dfbs).unwrap();
+        let factor = |setting, tried| {
+            let _g = override_dfk_metric_for_test(setting);
+            dfk_metric_factor_agreed(op, &dfbs, &v, tried, |local| local).unwrap()
+        };
+        let auto = factor(DfkMetricSetting::Auto, None);
+        assert_eq!(auto.1, DfkMetricRoute::Cholesky, "fixture: certified");
+        let certified = certified_cholesky_factor(&v);
+        assert!(certified.is_some());
+        let handed = factor(DfkMetricSetting::Auto, Some(certified));
+        assert_eq!(handed.1, DfkMetricRoute::Cholesky);
+        assert!(handed.0 == auto.0, "handed-on Cholesky factor differs");
+        let eigh = factor(DfkMetricSetting::Eigh, None);
+        let refused = factor(DfkMetricSetting::Auto, Some(None));
+        assert_eq!(refused.1, DfkMetricRoute::Eigh);
+        assert!(refused.0 == eigh.0, "a refused factor's eigh differs");
+    }
+
+    /// The pair-major density path over MANY unpack blocks of a tensor that
+    /// DROPS pairs, on parent and on rotated shells, at 1 and 4 rayon
+    /// threads: `K(D)` for a symmetric indefinite `D` (no `C Cᵀ`, the density
+    /// path) is the single-block build bit for bit; every block is the
+    /// matching rows of the single-block unpack bit for bit (stale pair rows
+    /// from an earlier block would show here); and on parent shells every
+    /// dropped pair is exactly +0.0 in every block after the first (what the
+    /// removed per-block zeroing guaranteed). Four waters 6 Å apart in
+    /// cc-pVDZ, Schwarz 1e-5: the intermolecular pairs drop.
+    #[test]
+    fn a_many_block_pair_unpack_with_dropped_pairs_is_the_single_block_one() {
+        use crate::df_pair::PairMajor;
+        use ferric_integrals::contraction_rotation::RotationLevel;
+        use ndarray::s;
+        let mut xyz = String::from("12\n\n");
+        for w in 0..4 {
+            let x = 6.0 * w as f64;
+            xyz += &format!("O {x} 0.000 0.117\nH {x} 0.757 -0.467\nH {x} -0.757 -0.467\n");
+        }
+        let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let dfbs =
+            PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let v = coulomb_metric_2c(op, &dfbs).unwrap();
+        let linv = ferric_core::linalg::cholesky_inverse_lower(&v).unwrap();
+        let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
+        let (n, naux) = (obs.nbasis(), dfbs.nbasis());
+        // Symmetric and indefinite: not an occupied product.
+        let d = Array2::from_shape_fn((n, n), |(i, j)| {
+            let (a, b) = (i.min(j), i.max(j));
+            ((a * 7 + b * 13 + 3) % 17) as f64 / 17.0 - 0.45
+        });
+        let bits = |a: &[f64]| a.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
+        for level in [None, Some(RotationLevel::Ogc)] {
+            let t = std::sync::Arc::new(
+                PairMajor::build(op, &obs, &dfbs, &linv, (q_aux_max, 1e-5), level, usize::MAX)
+                    .unwrap()
+                    .expect("fits an unbounded budget"),
+            );
+            assert_eq!(t.is_rotated(), level.is_some(), "{level:?}: rotation");
+            let stored = t.layout().stored();
+            assert!(
+                stored < n * n,
+                "{level:?}: no pair dropped ({stored} of {})",
+                n * n
+            );
+            let run = |threads: usize, block_bytes: Option<usize>| {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                pool.install(|| {
+                    PAIR_UNPACK_BLOCK_BYTES_OVERRIDE.with(|c| c.set(block_bytes));
+                    let mut dfk = DfK::from_pair_major(t.clone(), usize::MAX);
+                    let mut blocks = Vec::new();
+                    dfk.dressed
+                        .for_each_block(|blk| {
+                            blocks.push((blk.p0, blk.data.to_owned()));
+                            Ok(())
+                        })
+                        .unwrap();
+                    let mut k = Array2::<f64>::zeros((n, n));
+                    dfk.build(&d, &mut k).unwrap();
+                    PAIR_UNPACK_BLOCK_BYTES_OVERRIDE.with(|c| c.set(None));
+                    (blocks, k)
+                })
+            };
+            let (single, k_single) = run(1, None);
+            assert_eq!(single.len(), 1, "{level:?}: the default is one block");
+            let whole = &single[0].1;
+            for threads in [1, 4] {
+                // One byte: every block is the minimum (one grain of rows).
+                let (many, k_many) = run(threads, Some(1));
+                eprintln!(
+                    "{level:?}, {threads} threads: {} blocks of naux {naux}, stored {stored} of {} pairs",
+                    many.len(),
+                    n * n
+                );
+                assert!(many.len() >= 3, "{level:?}: only {} blocks", many.len());
+                assert!(
+                    bits(k_many.as_slice().unwrap()) == bits(k_single.as_slice().unwrap()),
+                    "{level:?}, {threads} threads: K differs from the single-block build"
+                );
+                for (p0, blk) in &many {
+                    let w = blk.shape()[0];
+                    let want = whole.slice(s![*p0..*p0 + w, .., ..]).to_owned();
+                    assert!(
+                        bits(blk.as_slice().unwrap()) == bits(want.as_slice().unwrap()),
+                        "{level:?}, {threads} threads: block at {p0} differs"
+                    );
+                    if level.is_some() || *p0 == 0 {
+                        continue;
+                    }
+                    for mu in 0..n {
+                        let partners = t.layout().partners(mu);
+                        for nu in 0..n {
+                            if partners.binary_search(&(nu as u32)).is_ok() {
+                                continue;
+                            }
+                            for p in 0..w {
+                                assert_eq!(
+                                    blk[(p, mu, nu)].to_bits(),
+                                    0,
+                                    "block at {p0}: dropped ({mu}, {nu}) row {p} not +0.0"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The erf metric is not factored at all (it always has near-null modes).
@@ -2324,7 +2513,7 @@ H 0.93 0 -0.26
         let v = coulomb_metric_2c(op, &dfbs).unwrap();
         let _g = override_dfk_metric_for_test(DfkMetricSetting::Auto);
         let mut vote = None;
-        let (_, route) = dfk_metric_factor_agreed(op, &dfbs, &v, |l| {
+        let (_, route) = dfk_metric_factor_agreed(op, &dfbs, &v, None, |l| {
             vote = Some(l);
             l
         })
