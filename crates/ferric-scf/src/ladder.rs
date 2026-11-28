@@ -633,9 +633,16 @@ pub(crate) fn run_df_guess_pre_stage(
     base: &RhfConfig,
     df_aux: Option<&str>,
 ) -> Result<ScfResult, FerricError> {
-    let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
+    let df_cfg = df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX));
+    solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
+}
 
-    let mut df_cfg = base.clone();
+/// The DF pre-stage's config from the exact stage's `base`, fitted on `aux`.
+/// It carries no raw hand-off ([`crate::raw_handoff::without_handoff`]): a
+/// gradient that follows the exact stage reads that stage's tensors only, so
+/// the fitted pre-stage must never deposit a tensor or metric into its slot.
+fn df_pre_stage_config(base: &RhfConfig, aux: &str) -> RhfConfig {
+    let mut df_cfg = crate::raw_handoff::without_handoff(base);
     df_cfg.df_j_aux = Some(aux.to_string());
     df_cfg.df_k_aux = Some(aux.to_string());
     // The fitted pre-stage has no in-core route; `[scf] eri` applies to the
@@ -698,8 +705,7 @@ pub(crate) fn run_df_guess_pre_stage(
     // The DF stage still wants its own fast route to a starting density,
     // exactly like an un-laddered `solve_rhf` call would.
     df_cfg.init_guess_density = None;
-
-    solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
+    df_cfg
 }
 
 /// Why there is no DF-guess pre-stage on an open shell: the reason
@@ -724,8 +730,9 @@ pub const DF_GUESS_CLOSED_SHELL: &str =
 /// - point-group blocking is off (the blocked solver has no pre-stage);
 /// - `mol` is a closed shell ([`DF_GUESS_CLOSED_SHELL`], checked first).
 ///
-/// Caller-level conditions (a Python `fock_hook`, a gradient or geometry
-/// task) are checked by the caller, which knows them.
+/// Caller-level conditions (a Python `fock_hook`) are checked by the caller,
+/// which knows them. A gradient taken from the converged exact stage is not
+/// one: the pre-stage moves the start, not the fixed point.
 pub fn df_guess_blocker(base: &RhfConfig, mol: &Molecule, df_aux: Option<&str>) -> Option<String> {
     if mol.multiplicity > 1 {
         return Some(DF_GUESS_CLOSED_SHELL.into());
@@ -1004,6 +1011,19 @@ pub fn ksdft_ladder(base: &RhfConfig) -> Vec<Rung> {
 mod tests {
     use super::*;
     use ferric_core::basis;
+
+    /// The fitted pre-stage never writes into the slot a following gradient
+    /// reads: its config drops the exact stage's hand-off, and changes only
+    /// the J/K route and the iteration policy otherwise.
+    #[test]
+    fn the_pre_stage_config_carries_no_raw_handoff() {
+        let base = crate::raw_handoff::with_fresh_handoff(&RhfConfig::default());
+        assert!(base.raw_handoff.is_some());
+        let df = df_pre_stage_config(&base, DF_GUESS_DEFAULT_AUX);
+        assert!(df.raw_handoff.is_none());
+        assert_eq!(df.df_j_aux.as_deref(), Some(DF_GUESS_DEFAULT_AUX));
+        assert_eq!(df.df_k_aux.as_deref(), Some(DF_GUESS_DEFAULT_AUX));
+    }
 
     #[test]
     fn ladder_converges_water_first_rung() {

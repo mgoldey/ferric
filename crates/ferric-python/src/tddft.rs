@@ -300,7 +300,7 @@ pub(crate) fn run_tddft(
         let scf = if unrestricted {
             sys.solve_uhf(&scf_cfg)
         } else {
-            sys.solve_rhf_reference(&scf_cfg, None)
+            sys.solve_rhf_reference(&scf_cfg)
         }
         .map_err(make_err)?;
         (scf, ferric_dft::grid::AtomicGridConfig::default())

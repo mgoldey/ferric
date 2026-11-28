@@ -98,8 +98,12 @@ def b631g():
 )
 def test_gradient_equals_the_rust_gradient_bitwise(atoms, mult, method, run, b631g):
     symbols, coords = atoms
+    # run_qmmm solves without the DF-guess pre-stage; a bitwise comparison
+    # needs the same start (with the pre-stage the RHF gradient moves by at
+    # most 2.0e-10 Ha/bohr, within the density_conv=1e-9 convergence level).
+    pin = {"df_guess": False} if run == "run_rhf" else {}
     r = getattr(ferric, run)(
-        _mol(atoms, mult), b631g, density_conv=1e-9, with_gradient=True
+        _mol(atoms, mult), b631g, density_conv=1e-9, with_gradient=True, **pin
     )
     system = ferric.QmmmSystem(
         symbols,
@@ -197,8 +201,7 @@ def test_oo_rimp2_gradient_matches_fd_of_its_energy(sto3g):
 
 
 def test_gradient_is_none_without_the_flag_and_the_energy_is_unchanged(sto3g):
-    # The gradient differentiates a plain solve (no DF-guess pre-stage).
-    plain = ferric.run_rhf(_mol(WATER), sto3g, df_guess=False, **TIGHT)
+    plain = ferric.run_rhf(_mol(WATER), sto3g, **TIGHT)
     assert plain.gradient() is None
     assert ferric.run_uhf(_mol(NH2, 2), sto3g).gradient() is None
     with_g = ferric.run_rhf(_mol(WATER), sto3g, with_gradient=True, **TIGHT)

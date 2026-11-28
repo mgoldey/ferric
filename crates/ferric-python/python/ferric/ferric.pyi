@@ -4537,9 +4537,10 @@ def run_rhf(
     builds; the reported energy and orbitals are the exact stage's. None
     (default) runs it when it applies: some J or K build is four-centre
     (run_rhf's default, or LinK), the JK-fit set covers every element, and
-    there is no dm0, guess_basis, guess="hcore", MOM, symmetry=True,
-    fock_hook or with_gradient=True. True raises ValueError
-    where it does not apply; False never runs it. result.df_guess says what
+    there is no dm0, guess_basis, guess="hcore", MOM, symmetry=True or
+    fock_hook; with_gradient=True differentiates the converged exact stage,
+    so it follows the same rule. True raises ValueError where it does not
+    apply; False never runs it. result.df_guess says what
     ran and why; result.iterations counts the exact stage only. Same kwarg on
     run_dft (whose default fitted J/K leaves it off). Open-shell run_uhf /
     run_rohf have no pre-stage.

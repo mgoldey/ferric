@@ -65,7 +65,7 @@ fn run_u_ccsd_inner(
     let dfbs = sys.prepare_aux(aux)?;
     let scf_config = &with_k_builder(scf_config, k_builder)?;
     let mol = sys.mol();
-    let (uhf, read_from) = solve_reference(reference_file, &sys, scf_config, None)?;
+    let (uhf, read_from) = solve_reference(reference_file, &sys, scf_config)?;
     let cc = ferric_cc::u_ccsd::u_ccsd_on(&dfbs, &uhf, cfg)?;
     let mut comps = std::collections::HashMap::from([
         ("e_aa".to_string(), cc.e_aa),
@@ -188,7 +188,7 @@ pub(crate) fn run_ccd(
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
     let rhf = sys
-        .solve_rhf_reference(&rhf_config, None)
+        .solve_rhf_reference(&rhf_config)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -298,7 +298,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
             let sys = PreparedSystem::new(raw_mol, &ebasis)?;
             let aux = sys.prepare_aux(&eaux)?;
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
-            let (rhf, read_from) = solve_reference(reference_file, &sys, &rhf_config, None)?;
+            let (rhf, read_from) = solve_reference(reference_file, &sys, &rhf_config)?;
             let mol = sys.mol();
             let r = ccsd_closed_shell_on(&aux, &rhf, &cfg)?;
             let e_t = match level {
@@ -590,9 +590,7 @@ pub(crate) fn run_eom_ccsd(
             let sys = PreparedSystem::new(raw_mol, &ebasis)?;
             let dfbs = sys.prepare_aux(&eaux)?;
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
-            let rhf = sys
-                .solve_rhf_reference(&rhf_config, None)?
-                .into_converged()?;
+            let rhf = sys.solve_rhf_reference(&rhf_config)?.into_converged()?;
             let mol = sys.mol();
             let cc = ccsd_closed_shell_on(&dfbs, &rhf, &cfg)?;
             let eom = ferric_cc::eom_ccsd::eom_ccsd_singlets_on(

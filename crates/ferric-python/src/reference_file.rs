@@ -137,15 +137,13 @@ impl ReferenceFile {
 /// The converged reference of a driver that takes these keywords:
 /// `PreparedSystem::solve_reference` (UHF on an open shell, else RHF behind
 /// the DF-guess pre-stage where `reference_df_guess` runs it), through
-/// [`ReferenceFile::solve`] when a file is named. `caller_blocker` as in
-/// `reference_df_guess` (a gradient task).
+/// [`ReferenceFile::solve`] when a file is named.
 pub(crate) fn solve_reference(
     file: Option<&ReferenceFile>,
     sys: &PreparedSystem,
     config: &RhfConfig,
-    caller_blocker: Option<&str>,
 ) -> Result<(ScfResult, Option<String>), DriverError> {
-    let df_guess = sys.reference_df_guess(config, caller_blocker)?;
+    let df_guess = sys.reference_df_guess(config)?;
     match file {
         Some(f) => f.solve(sys, config, &df_guess),
         None => Ok((sys.solve_reference_planned(config, &df_guess)?, None)),

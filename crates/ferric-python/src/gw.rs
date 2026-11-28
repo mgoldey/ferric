@@ -268,7 +268,7 @@ pub(crate) fn run_gw(
         (scf, cfg, Some(diag))
     } else {
         let scf = sys
-            .solve_rhf_reference(&cfg, None)
+            .solve_rhf_reference(&cfg)
             .and_then(ScfResult::into_converged)
             .map_err(make_err)?;
         (scf, cfg, None)
@@ -799,7 +799,7 @@ pub(crate) fn run_bse_tda(
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
     let scf = sys
-        .solve_rhf_reference(&cfg, None)
+        .solve_rhf_reference(&cfg)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();

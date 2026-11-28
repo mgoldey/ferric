@@ -67,18 +67,56 @@ def test_unset_follows_the_default(water, dz, plain):
             "no four-centre",
         ),
         ({"fock_hook": lambda d: (0.0, np.zeros_like(d))}, "fock_hook"),
-        ({"with_gradient": True}, "with_gradient"),
+        # A hooked gradient run is blocked by its hook, not by the gradient.
+        (
+            {
+                "fock_hook": lambda d: (0.0, np.zeros_like(d)),
+                "fock_hook_grad": lambda d, mol: np.zeros((len(mol.symbols()), 3)),
+                "with_gradient": True,
+            },
+            "fock_hook",
+        ),
     ],
 )
 def test_each_gate_keeps_unset_off_and_refuses_true(water, dz, kwargs, needle):
     kw = {**EXACT, **TIGHT, **kwargs}
     r = ferric.run_rhf(water, dz, **kw)
-    if isinstance(r, tuple):  # with_gradient=True returns (result, gradient)
-        r = r[0]
     assert r.df_guess["ran"] is False
     assert needle in r.df_guess["reason"], r.df_guess
     with pytest.raises(ValueError, match=needle):
         ferric.run_rhf(water, dz, df_guess=True, **kw)
+
+
+# A gradient is taken from the converged exact stage, so the pre-stage moves
+# it only as far as it moves that stage's fixed point. Each run stops once its
+# density step is below ``density_conv`` (tau), so each density lies within
+# about tau of the fixed point and two runs within 2 tau of each other; the
+# gradient is first order in the density with a coefficient below 1 Ha/bohr
+# per unit element here (measured on this water/cc-pVDZ: max |g_on - g_off|
+# = 2.3e-9 for RHF and 3.9e-9 for PBE0 at tau = 1e-8, 1.4e-7 for RHF at the
+# default tau = 1e-6; slope 0.14-0.39). Bound: 2 tau.
+GRADIENT_BOUND = 2 * TIGHT["density_conv"]
+
+
+@pytest.mark.parametrize(
+    "run, kw",
+    [
+        (ferric.run_rhf, {}),
+        (ferric.run_dft, {"functional": "PBE0"}),
+    ],
+    ids=["run_rhf", "run_dft"],
+)
+def test_a_gradient_run_takes_the_pre_stage_at_the_same_gradient(water, dz, run, kw):
+    kw = {**EXACT, **TIGHT, **kw}
+    on = run(water, dz, with_gradient=True, **kw)
+    off = run(water, dz, with_gradient=True, df_guess=False, **kw)
+    assert on.df_guess["ran"] is True and on.df_guess["reason"] is None
+    assert off.df_guess["ran"] is False
+    diff = np.abs(np.asarray(on.gradient()) - np.asarray(off.gradient())).max()
+    assert diff < GRADIENT_BOUND, diff
+    # An explicit True is accepted with a gradient: it is the unset default.
+    explicit = run(water, dz, with_gradient=True, df_guess=True, **kw)
+    np.testing.assert_array_equal(explicit.gradient(), on.gradient())
 
 
 def test_dm0_keeps_unset_off(water, dz, plain):
@@ -114,8 +152,8 @@ def test_run_dft_default_fits_jk_so_unset_stays_off(water, dz):
 # The correlated drivers that solve their own closed-shell reference decide the
 # pre-stage by the same rule with ``df_guess`` unset
 # (``PreparedSystem::reference_df_guess``), so their reference IS ``run_rhf``'s
-# default solve, bit for bit, and a gradient task keeps it off as
-# ``run_rhf(with_gradient=True)`` does.
+# default solve, bit for bit, ``with_gradient=True`` included: the gradient is
+# taken from the converged solve, as ``run_rhf(with_gradient=True)``'s is.
 @pytest.fixture(scope="module")
 def dz_ri():
     return ferric.BasisSet.bundled("cc-pvdz-ri")
@@ -133,7 +171,10 @@ def test_correlated_driver_reference_is_run_rhf_default(water, dz, dz_ri, defaul
     assert mp2.rhf_energy == default_rhf.energy
 
 
-def test_gradient_driver_reference_skips_the_pre_stage(water, dz, dz_ri):
-    plain = ferric.run_rhf(water, dz, df_guess=False)
+def test_gradient_driver_reference_runs_the_pre_stage(water, dz, dz_ri, default_rhf):
+    # run_rimp2 takes no df_guess keyword, so its gradient without the
+    # pre-stage is not reachable here; its reference is run_rhf's default solve
+    # bit for bit, whose gradient the test above bounds against df_guess=False.
     mp2 = ferric.run_rimp2(water, dz, dz_ri, with_gradient=True)
-    assert mp2.rhf_energy == plain.energy
+    assert mp2.rhf_energy == default_rhf.energy
+    assert mp2.gradient() is not None

@@ -165,15 +165,16 @@ fewer, at the same energy (benzene/def2-TZVP: 6 exact builds instead of 11,
 15.6 s instead of 26.5 s on 4 threads). `rhf.iterations` counts the exact
 stage only, and `rhf.df_guess` says whether the pre-stage ran and, if not,
 why. It is skipped when the call brings its own start (`dm0`, `guess_basis`,
-`guess="hcore"`, MOM), with `symmetry=True`, a `fock_hook` or
-`with_gradient=True`, and when nothing is four-centre; `df_guess=False`
+`guess="hcore"`, MOM), with `symmetry=True` or a `fock_hook`, and when
+nothing is four-centre; `with_gradient=True` differentiates the converged
+exact stage, so it runs there too. `df_guess=False`
 turns it off, and `df_guess=True` raises where it cannot run. `run_dft`
 takes the same keyword; its default fitted J/K leaves it off. The correlated
 drivers that solve their own closed-shell reference (`run_rimp2`, `run_ccsd`,
 `run_drpa`, `run_tddft` and the others) apply the same rule with the keyword
 unset, so a reference with exact J/K starts from the pre-stage there too, the
-route `run_rhf` takes by default; `with_gradient=True` keeps it off. They
-take no `df_guess` keyword.
+route `run_rhf` takes by default, `with_gradient=True` included. They take
+no `df_guess` keyword.
 
 Open shell, using the triplet `o2` built above:
 

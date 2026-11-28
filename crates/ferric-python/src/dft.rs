@@ -862,7 +862,7 @@ pub(crate) fn run_dft(
     // `ladder` is built above), so nothing Python-borrowed crosses the
     // closure boundary.
     let fock_hooked = fock_hook.is_some();
-    let caller_blocker = crate::scf::caller_blocker(fock_hooked, with_gradient);
+    let caller_blocker = crate::scf::hook_blocker(fock_hooked);
     let plan = crate::scf::plan_df_guess("run_dft", df_guess, &cfg, &sys, caller_blocker)?;
     let (rhf, rung_cfg, pre) = blocks::solve_ks_ladder(
         py,

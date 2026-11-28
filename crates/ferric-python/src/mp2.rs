@@ -307,8 +307,7 @@ pub(crate) fn rimp2_energies(
     acc.stop(tok);
     let (mol, op) = (sys.mol(), sys.op());
     let tok = acc.begin("reference (solve or read)");
-    let blocker = crate::scf::caller_blocker(false, with_gradient);
-    let (scf, read_from) = solve_reference(reference_file, &sys, rhf_config, blocker)?;
+    let (scf, read_from) = solve_reference(reference_file, &sys, rhf_config)?;
     acc.stop(tok);
     let tok = acc.begin("RI-MP2 energy (ri_mp2_on)");
     let (mp2_corr, total_energy, precision) = if scf.spin == ferric_scf::Spin::Unrestricted {
@@ -905,7 +904,7 @@ pub(crate) fn ks_ladder_planned(
     Vec<ferric_scf::ladder::Rung>,
 )> {
     let ladder = ferric_scf::ladder::ksdft_ladder(cfg);
-    let plan = sys.reference_df_guess(cfg, None).map_err(make_err)?;
+    let plan = sys.reference_df_guess(cfg).map_err(make_err)?;
     let (lr, _) = sys
         .solve_rhf_ladder_planned(&ladder, &plan)
         .map_err(make_err)?;
@@ -930,7 +929,7 @@ pub(crate) fn local_rhf_reference(
     conv: ScfConv,
 ) -> PyResult<ferric_scf::result::ScfResult> {
     let config = rhf_config_conv(k_builder, budget_bytes_from_gb(memory_budget_gb), conv)?;
-    sys.solve_rhf_reference(&config, None)
+    sys.solve_rhf_reference(&config)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)
 }
@@ -971,7 +970,7 @@ pub(crate) fn run_rimp2_local(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let rhf = sys
-        .solve_rhf_reference(rhf_config, None)
+        .solve_rhf_reference(rhf_config)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -1320,7 +1319,7 @@ pub(crate) fn run_drpa_scan(
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
     let rhf = sys
-        .solve_rhf_reference(&rhf_config, None)
+        .solve_rhf_reference(&rhf_config)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -1813,10 +1812,7 @@ pub(crate) fn run_oo_rimp2(
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let (mol, op) = (sys.mol(), sys.op());
     let rhf = sys
-        .solve_rhf_reference(
-            &rhf_config,
-            crate::scf::caller_blocker(false, with_gradient),
-        )
+        .solve_rhf_reference(&rhf_config)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     // Orbital-rotation loop knobs default to OoRiMp2Config::default() (same
@@ -1961,7 +1957,7 @@ pub(crate) fn run_mp3(
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
     let rhf = sys
-        .solve_rhf_reference(&rhf_config, None)
+        .solve_rhf_reference(&rhf_config)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -2079,7 +2075,7 @@ pub(crate) fn run_laplace_mp2(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let rhf = sys
-        .solve_rhf_reference(&rhf_config, None)
+        .solve_rhf_reference(&rhf_config)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -2246,7 +2242,7 @@ pub(crate) fn run_laplace_sos_mp2(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let rhf = sys
-        .solve_rhf_reference(&rhf_config, None)
+        .solve_rhf_reference(&rhf_config)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -2386,7 +2382,7 @@ pub(crate) fn run_attenuated_rimp2(
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys.solve_reference(&rhf_config, None).map_err(make_err)?;
+    let rhf = sys.solve_reference(&rhf_config).map_err(make_err)?;
     let mol = sys.mol();
     // omega is supplied in Å⁻¹; convert to Bohr⁻¹ for the operator.
     let cfg = AttenuatedMp2Config {
@@ -2468,7 +2464,7 @@ pub(crate) fn run_terfc_rimp2(
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys.solve_reference(&rhf_config, None).map_err(make_err)?;
+    let rhf = sys.solve_reference(&rhf_config).map_err(make_err)?;
     let mol = sys.mol();
     // r0 supplied in Å; convert to Bohr for the operator.
     let resolved = ferric_mp2::terfc_r0::resolve_terfc_r0(&basis_set.inner.name, r0)
@@ -2646,7 +2642,7 @@ pub(crate) fn run_scs_mp2(
     rhf_config.relativistic = crate::scf::parse_relativistic(relativistic)?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys.solve_reference(&rhf_config, None).map_err(make_err)?;
+    let rhf = sys.solve_reference(&rhf_config).map_err(make_err)?;
     let mol = sys.mol();
     let cfg = ScsMp2Config {
         c_os: c_os.unwrap_or(6.0 / 5.0),
@@ -2718,7 +2714,7 @@ pub(crate) fn run_scs_mp2_2terfc(
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys.solve_reference(&rhf_config, None).map_err(make_err)?;
+    let rhf = sys.solve_reference(&rhf_config).map_err(make_err)?;
     let mol = sys.mol();
     const ANG2BOHR: f64 = ANGSTROM_TO_BOHR;
     let params = ferric_mp2::terfc_r0::resolve_scs_2terfc(
@@ -2876,7 +2872,7 @@ pub(crate) fn run_mp2_v(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let rhf = sys
-        .solve_rhf_reference(&rhf_config, None)
+        .solve_rhf_reference(&rhf_config)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -3017,7 +3013,7 @@ pub(crate) fn run_mp2_v_scan(
     rcfg.ri_j_precision = ri_j_precision;
     rcfg.df_k_aux = resolve_df_aux(df_k_aux, "def2-universal-jkfit");
     let rhf = sys
-        .solve_rhf_reference(&rcfg, None)
+        .solve_rhf_reference(&rcfg)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mut base = AttVv10Config::mp2_v_terfc_atz();
@@ -3118,7 +3114,7 @@ pub(crate) fn run_vv10_variants(
     rcfg.ri_j_precision = parse_ri_j_precision(scf_ri_j_precision)?;
     rcfg.df_k_aux = resolve_df_aux(df_k_aux, "def2-universal-jkfit");
     let rhf = sys
-        .solve_rhf_reference(&rcfg, None)
+        .solve_rhf_reference(&rcfg)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mut weights = Vec::new();
