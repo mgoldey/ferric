@@ -2163,9 +2163,10 @@ jobs:
                  | "\(.target.name) \(.executable)"' \
             /tmp/mpi-artifacts.json | sort -u > /tmp/mpi-bins.txt
           cat /tmp/mpi-bins.txt
-          # Exactly the ten binaries below must be present. A missing line
+          # Every binary below must be present exactly once. A missing line
           # means a --test target was renamed or its build silently produced
           # no executable, and the run step would then skip it in silence.
+          n_stems=0
           for stem in mpi_dfjk_banding mpi_direct_jk_correctness \
                       mpi_sad_guess_correctness \
                       mpi_direct_jk_incremental_carryover \
@@ -2178,8 +2179,9 @@ jobs:
               echo "::error::expected exactly 1 built test binary for $stem, cargo reported $n"
               exit 1
             fi
+            n_stems=$((n_stems + 1))
           done
-          echo "OK: 10 MPI test binaries located from cargo's own artifact records"
+          echo "OK: $n_stems MPI test binaries located from cargo's own artifact records"
 
       # THE POINT OF THIS JOB. Runs each cross-rank test binary under 1, 2 and
       # 3 ranks and requires every rank of every run to pass. At -np 2 the aux
