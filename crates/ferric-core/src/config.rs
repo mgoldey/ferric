@@ -201,6 +201,7 @@ impl<T: Copy + 'static> ThreadOverride<T> {
         ThreadOverrideGuard {
             cell: self.cell,
             prev: self.cell.with(|c| c.replace(Some(value))),
+            not_send: std::marker::PhantomData,
         }
     }
 
@@ -222,6 +223,9 @@ impl<T: Copy + 'static> ThreadOverride<T> {
 pub struct ThreadOverrideGuard<T: Copy + 'static> {
     cell: &'static std::thread::LocalKey<std::cell::Cell<Option<T>>>,
     prev: Option<T>,
+    /// Not `Send`: dropped on another thread it would restore that thread's
+    /// cell and leave the override in force on the one that set it.
+    not_send: std::marker::PhantomData<*mut ()>,
 }
 
 impl<T: Copy + 'static> Drop for ThreadOverrideGuard<T> {

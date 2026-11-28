@@ -205,10 +205,12 @@ pub fn preflight_fitted_gradient(
 /// RSS does not count it a second time (rationale: `ferric_dft::ks`
 /// `grid_working_budget`).
 fn budget_and_rss_baseline(explicit_budget: Option<usize>) -> (usize, usize) {
-    let budget_bytes = ferric_core::memory::resolve_budget_bytes(explicit_budget);
+    // Release before resolving: the heap handed back raises `MemAvailable`,
+    // so a budget read first would keep the lower, stale ceiling.
     if ferric_core::memory::budget_reads_os(explicit_budget) {
         ferric_core::memory::sys::release_free_heap();
     }
+    let budget_bytes = ferric_core::memory::resolve_budget_bytes(explicit_budget);
     let baseline = ferric_core::memory::read_own_rss_bytes().unwrap_or(0);
     (budget_bytes, baseline)
 }

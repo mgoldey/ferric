@@ -475,12 +475,24 @@ fn decide_df_guess(
     mol: &Molecule,
     df_guess_aux: Option<&str>,
 ) -> Result<ferric_scf::ladder::DfGuessPlan, CliError> {
+    decide_df_guess_with(cfg, config, mol, df_guess_aux, None)
+}
+
+/// [`decide_df_guess`] with a condition only the dispatch knows (the run goes
+/// to an open-shell solver whatever the multiplicity).
+fn decide_df_guess_with(
+    cfg: &Config,
+    config: &RhfConfig,
+    mol: &Molecule,
+    df_guess_aux: Option<&str>,
+    caller_blocker: Option<&str>,
+) -> Result<ferric_scf::ladder::DfGuessPlan, CliError> {
     ferric_scf::ladder::DfGuessPlan::decide(
         cfg.scf.df_guess_request(),
         config,
         mol,
         df_guess_aux,
-        None,
+        caller_blocker,
     )
     .map_err(|e| CliError::msg(format!("[scf] {e}")))
 }
@@ -1324,9 +1336,18 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // The DF-guess pre-stage is closed-shell only: on an open shell every
     // route (uhf/rohf, the correlated kinds' UHF reference, optimize, ...)
     // runs without it, and an explicit `df_guess = true` is refused with
-    // `DfGuessPlan::decide`'s open-shell reason, as Python refuses it.
-    if mol.multiplicity > 1 {
-        decide_df_guess(&cfg, &rhf_config, mol, df_guess_aux.as_deref())?;
+    // `DfGuessPlan::decide`'s open-shell reason, as Python refuses it. A
+    // singlet sent to the uhf/rohf solver by `method.kind` is refused the
+    // same way: those solvers have no pre-stage at any multiplicity.
+    let open_shell_solver = matches!(method, "uhf" | "rohf");
+    if mol.multiplicity > 1 || open_shell_solver {
+        decide_df_guess_with(
+            &cfg,
+            &rhf_config,
+            mol,
+            df_guess_aux.as_deref(),
+            open_shell_solver.then_some(ferric_scf::ladder::DF_GUESS_CLOSED_SHELL),
+        )?;
     }
 
     // The runs below return before this function's `run_end`; each writes

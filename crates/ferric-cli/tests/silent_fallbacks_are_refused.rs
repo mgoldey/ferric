@@ -1052,6 +1052,18 @@ fn df_guess_warnings_fire_only_when_the_user_asked_for_df_guess() {
         let out = run_toml(tag, &body_at(water, 3, "sto-3g", kind, "energy", &extra));
         assert_refused(&out, &[open_shell, "closed-shell solve only"]);
     }
+    // A singlet sent to the uhf/rohf solver by `method.kind` has no pre-stage
+    // either: unset runs quietly, an explicit request is refused.
+    for kind in ["uhf", "rohf"] {
+        let unset = stderr(&format!("dfg_{kind}_singlet_default"), 1, kind, "");
+        assert!(!unset.contains("df_guess"), "{unset}");
+        assert!(!unset.contains(pre_stage), "{unset}");
+        let out = run_toml(
+            &format!("dfg_{kind}_singlet_explicit"),
+            &body_at(water, 1, "sto-3g", kind, "energy", explicit),
+        );
+        assert_refused(&out, &[open_shell, "closed-shell solve only"]);
+    }
 }
 
 /// The run's one `df_guess` run-log record (`DfGuessPlan::decide`'s note),
