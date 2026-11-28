@@ -1321,6 +1321,14 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
 
     check_cuest_route(&cfg, task, cfg.dispatch_kind(mol.multiplicity))?;
 
+    // The DF-guess pre-stage is closed-shell only: on an open shell every
+    // route (uhf/rohf, the correlated kinds' UHF reference, optimize, ...)
+    // runs without it, and an explicit `df_guess = true` is refused with
+    // `DfGuessPlan::decide`'s open-shell reason, as Python refuses it.
+    if mol.multiplicity > 1 {
+        decide_df_guess(&cfg, &rhf_config, mol, df_guess_aux.as_deref())?;
+    }
+
     // The runs below return before this function's `run_end`; each writes
     // the whole-run `precision` note instead.
     if task == "optimize" {
@@ -2658,14 +2666,13 @@ fn solve_open_shell_reference(
     rhf_config: &RhfConfig,
 ) -> Result<ferric_scf::result::ScfResult, CliError> {
     let (ctx, mol, prep, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.bounds());
-    // Same config-honesty rule as the ladder path: these two are closed-shell
-    // only, so say they were not used rather than ignore them silently.
-    // Explicit settings only: df_guess defaults on, so df_guess_enabled()
-    // would warn on every open-shell run.
-    if cfg.scf.df_guess == Some(true) || cfg.scf.df_increments {
+    // Same config-honesty rule as the ladder path: df_increments is
+    // closed-shell only, so say it was not used rather than ignore it
+    // silently. (An explicit df_guess = true was refused in `try_run`.)
+    if cfg.scf.df_increments {
         eprintln!(
-            "warning: [scf] df_guess / df_increments are closed-shell only; ignored for the \
-             open-shell (UHF) reference of method.kind = \"{method}\""
+            "warning: [scf] df_increments is closed-shell only; ignored for the open-shell \
+             (UHF) reference of method.kind = \"{method}\""
         );
     }
     let uhf_cfg = open_shell_reference_config(method, rhf_config);

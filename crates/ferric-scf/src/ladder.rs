@@ -702,6 +702,13 @@ pub(crate) fn run_df_guess_pre_stage(
     solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
 }
 
+/// Why there is no DF-guess pre-stage on an open shell: the reason
+/// [`df_guess_blocker`] gives there and the Python open-shell entry points
+/// refuse `df_guess=` with.
+pub const DF_GUESS_CLOSED_SHELL: &str =
+    "the DF-guess pre-stage (ladder::solve_rhf_with_df_guess) seeds the closed-shell solve only; \
+     the open-shell solvers have no fitted pre-stage";
+
 /// Why the DF-guess pre-stage does not apply to the closed-shell SCF `base`
 /// on `mol`, or `None` when it does. It applies only where it can save
 /// something and changes nothing else the caller asked for:
@@ -714,11 +721,15 @@ pub(crate) fn run_df_guess_pre_stage(
 /// - no starting point of the caller's own: no `init_guess_density` (`dm0`),
 ///   no secondary-basis guess, no core-Hamiltonian guess, no MOM (it follows
 ///   the guess orbitals);
-/// - point-group blocking is off (the blocked solver has no pre-stage).
+/// - point-group blocking is off (the blocked solver has no pre-stage);
+/// - `mol` is a closed shell ([`DF_GUESS_CLOSED_SHELL`], checked first).
 ///
 /// Caller-level conditions (a Python `fock_hook`, a gradient or geometry
 /// task) are checked by the caller, which knows them.
 pub fn df_guess_blocker(base: &RhfConfig, mol: &Molecule, df_aux: Option<&str>) -> Option<String> {
+    if mol.multiplicity > 1 {
+        return Some(DF_GUESS_CLOSED_SHELL.into());
+    }
     if base.symmetry {
         return Some("point-group symmetry blocking is on".into());
     }

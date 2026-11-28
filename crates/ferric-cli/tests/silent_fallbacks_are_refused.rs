@@ -998,10 +998,9 @@ fn b2plyp_honours_scf_df_j_aux() {
     );
 }
 
-/// The open-shell df_guess warning fires only for an EXPLICIT `[scf] df_guess
-/// = true`: df_guess defaults on, so a condition on `df_guess_enabled()`
-/// printed the "ignored" warning on every open-shell run (UHF path) although
-/// the user asked for nothing. On the closed-shell `rhf` ladder the pre-stage
+/// On an open shell only an EXPLICIT `[scf] df_guess = true` is answered (it
+/// is refused): df_guess defaults on, and an unset key says nothing there,
+/// since the user asked for nothing. On the closed-shell `rhf` ladder the pre-stage
 /// runs (`ladder::solve_rhf_ladder_with_df_guess`) and says so in one line,
 /// by default on its four-centre route and when asked for; no word of a
 /// `df_guess` warning either way.
@@ -1038,16 +1037,21 @@ fn df_guess_warnings_fire_only_when_the_user_asked_for_df_guess() {
 
     let uhf_default = stderr("dfg_rimp2_triplet_default", 3, "rimp2", aux);
     assert!(!uhf_default.contains("df_guess"), "{uhf_default}");
-    let uhf_explicit = stderr(
-        "dfg_rimp2_triplet_explicit",
-        3,
-        "rimp2",
-        &format!("{aux}{explicit}"),
-    );
-    assert!(
-        uhf_explicit.contains("df_guess / df_increments are closed-shell only"),
-        "{uhf_explicit}"
-    );
+    // An explicit request on an open shell is refused, with the reason the
+    // Python open-shell entry points give (`ladder::DF_GUESS_CLOSED_SHELL`):
+    // on the correlated kinds' UHF reference and on `kind = "uhf"` alike.
+    let open_shell = "df_guess = true does not apply here: the DF-guess pre-stage";
+    for (tag, kind, extra) in [
+        (
+            "dfg_rimp2_triplet_explicit",
+            "rimp2",
+            format!("{aux}{explicit}"),
+        ),
+        ("dfg_uhf_triplet_explicit", "uhf", explicit.to_string()),
+    ] {
+        let out = run_toml(tag, &body_at(water, 3, "sto-3g", kind, "energy", &extra));
+        assert_refused(&out, &[open_shell, "closed-shell solve only"]);
+    }
 }
 
 /// The run's one `df_guess` run-log record (`DfGuessPlan::decide`'s note),

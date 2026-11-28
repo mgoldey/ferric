@@ -28,6 +28,8 @@ use std::fmt;
 
 use ndarray::Array2;
 
+use crate::ladder::DF_GUESS_CLOSED_SHELL;
+
 use super::{
     ks_jk_fit_defaults, AuxBasis, Guess, KBuilderKind, ScfOptions, Stability, TrahTrigger,
 };
@@ -171,9 +173,6 @@ const HF_NO_FUNCTIONAL: &str = "Hartree-Fock has no exchange-correlation functio
 const HF_NO_GRID: &str = "Hartree-Fock has no Kohn-Sham integration grid";
 const HF_NO_DISPERSION: &str =
     "a dispersion correction is parameterised per functional; Hartree-Fock has none";
-const DF_GUESS_CLOSED_SHELL: &str =
-    "the DF-guess pre-stage (ladder::solve_rhf_with_df_guess) seeds the closed-shell solve only; \
-     the open-shell solvers have no fitted pre-stage";
 const DISPERSION_RESULT: &str =
     "UhfResult has no e_scf / e_dispersion / dispersion_model fields to report a dispersion \
      correction in";

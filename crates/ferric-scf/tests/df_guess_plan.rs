@@ -13,7 +13,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ladder::{
     default_ladder_from, df_guess_blocker, solve_rhf_ladder, solve_rhf_ladder_with_df_guess,
-    solve_rhf_with_df_guess, DfGuessPlan, DF_GUESS_DEFAULT_AUX,
+    solve_rhf_with_df_guess, DfGuessPlan, DF_GUESS_CLOSED_SHELL, DF_GUESS_DEFAULT_AUX,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -120,6 +120,25 @@ fn one_four_centre_build_is_enough() {
     let mut exact_k = RhfConfig::default();
     exact_k.df_j_aux = Some(DF_GUESS_DEFAULT_AUX.into());
     assert_eq!(df_guess_blocker(&exact_k, &mol, None), None);
+}
+
+/// An open shell blocks with the reason the Python open-shell entry points
+/// refuse `df_guess=` with (`DF_GUESS_CLOSED_SHELL`), first among the gates.
+#[test]
+fn an_open_shell_blocks_with_the_closed_shell_only_reason() {
+    let mut triplet = water();
+    triplet.multiplicity = 3;
+    let mut hcore = RhfConfig::default();
+    hcore.use_sad_guess = false;
+    for cfg in [RhfConfig::default(), hcore] {
+        assert_eq!(
+            df_guess_blocker(&cfg, &triplet, None).as_deref(),
+            Some(DF_GUESS_CLOSED_SHELL)
+        );
+    }
+    let err =
+        DfGuessPlan::decide(Some(true), &RhfConfig::default(), &triplet, None, None).unwrap_err();
+    assert!(format!("{err}").contains(DF_GUESS_CLOSED_SHELL), "{err}");
 }
 
 #[test]
