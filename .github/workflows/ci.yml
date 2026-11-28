@@ -2443,7 +2443,7 @@ jobs:
           #   mpi_sad_guess_correctness       (1)      0.14 / 0.05 / 0.05
           #   mpi_direct_jk_incremental_carryover (6)  0.14 / 0.11 / 0.17
           #   mpi_guess_collective_ordering   (1)      0.30 / 0.30 / 0.37  (+0.48 at np 4)
-          #   mpi_pair_major                  (2)      0.69 / 0.66 / 0.84
+          #   mpi_pair_major                  (4)      1.06 / 1.11 / 1.99
           #   mpi_rpa_freq_banding   water   (2)       0.37 / 0.38 / 0.73
           #   mpi_gw_qp_banding      water   (2)       0.63 / 0.62 / 1.22
           #   mpi_rimp2_banding      water   (2)       0.29 / 0.34 / 0.67
@@ -2481,7 +2481,7 @@ jobs:
           run_ranks mpi_direct_jk_incremental_carryover    1 '' 6
           run_ranks mpi_guess_collective_ordering          1 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          1 mpi_gc_kernel_ 2
-          run_ranks mpi_pair_major                         1 mpi_pair_major_ 3
+          run_ranks mpi_pair_major                         1 mpi_pair_major_ 4
           run_ranks mpi_rpa_freq_banding                   1 _water 2
           run_ranks mpi_gw_qp_banding                      1 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    1 '' 3
@@ -2499,7 +2499,7 @@ jobs:
           run_ranks mpi_direct_jk_incremental_carryover    2 '' 6
           run_ranks mpi_guess_collective_ordering          2 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          2 mpi_gc_kernel_ 2
-          run_ranks mpi_pair_major                         2 mpi_pair_major_ 3
+          run_ranks mpi_pair_major                         2 mpi_pair_major_ 4
           run_ranks mpi_rpa_freq_banding                   2 _water 2
           run_ranks mpi_gw_qp_banding                      2 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    2 '' 3
@@ -2517,7 +2517,7 @@ jobs:
           run_ranks mpi_direct_jk_incremental_carryover    3 '' 6
           run_ranks mpi_guess_collective_ordering          3 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          3 mpi_gc_kernel_ 2
-          run_ranks mpi_pair_major                         3 mpi_pair_major_ 3
+          run_ranks mpi_pair_major                         3 mpi_pair_major_ 4
           run_ranks mpi_rpa_freq_banding                   3 _water 2
           run_ranks mpi_gw_qp_banding                      3 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    3 '' 3

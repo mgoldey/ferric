@@ -243,7 +243,9 @@ pub const SUPPORTED_TASKS: &[&str] = &["energy", "optimize", "frequencies", "md"
 /// The RI-J storage default's task class for a `method.task`: `optimize`,
 /// `frequencies` and `md` are [`RiJTask::Geometry`](ferric_scf::df_j::RiJTask) (an
 /// unset `[scf] ri_j_precision` resolves to f64), everything else `Energy`
-/// (f32). An explicit `ri_j_precision` wins either way.
+/// (f32 with RI-J alone, f64 beside a fitted K:
+/// [`resolve_ri_j_precision`](ferric_scf::df_j::resolve_ri_j_precision)). An
+/// explicit `ri_j_precision` wins either way.
 pub fn ri_j_task_for(task: &str) -> ferric_scf::df_j::RiJTask {
     match task {
         "optimize" | "frequencies" | "md" => ferric_scf::df_j::RiJTask::Geometry,
@@ -1259,11 +1261,25 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // The header's request-side estimate; the run's `ri_j_tensor` note records
     // the precision the tensor was stored at. The functional class comes
     // from the exact exchange of the functional the SCF converges.
-    let ri_j_resolved =
-        rhf_config.resolved_ri_j_precision(ferric_scf::df_j::ri_j_site_for_functional(
-            prep.nbasis(),
-            scf_functional(method, &rhf_config),
-        ));
+    let spin = if mol.multiplicity > 1 {
+        ferric_scf::Spin::Unrestricted
+    } else {
+        ferric_scf::Spin::Restricted
+    };
+    // The J/K route of that SCF: the config's, with the functional it
+    // converges (a double hybrid's own RI-JK reference).
+    let mut scf_config = rhf_config.clone();
+    scf_config.xc = scf_functional(method, &rhf_config).map(str::to_string);
+    let ri_j_resolved = rhf_config.resolved_ri_j_precision(
+        ferric_scf::df_j::ri_j_site_for_functional(prep.nbasis(), scf_config.xc.as_deref()),
+        ferric_scf::resolve_jk_route(
+            &scf_config,
+            ferric_scf::JkExchange::from_config(&scf_config),
+            spin,
+        )
+        .ok()
+        .as_ref(),
+    );
     if let Some(rl) = ferric_scf::runlog::log() {
         ferric_scf::runlog::set_build_identity(
             ferric_build_info::VERSION,

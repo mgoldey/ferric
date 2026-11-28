@@ -218,10 +218,11 @@ impl RiJPrecision {
         }
     }
 
-    /// The precision a single-point SCF requests for `requested` on `site`:
-    /// [`resolve_ri_j_precision`] with [`RiJTask::Energy`].
+    /// The precision a single-point SCF with RI-J alone (no fitted K)
+    /// requests for `requested` on `site`: [`resolve_ri_j_precision`] with
+    /// [`RiJTask::Energy`].
     pub fn resolve(requested: Option<Self>, site: DeviceSite) -> Self {
-        resolve_ri_j_precision(RiJTask::Energy, requested, site).precision
+        resolve_ri_j_precision(RiJTask::Energy, requested, site, false).precision
     }
 }
 
@@ -265,6 +266,8 @@ pub enum RiJPrecisionSource {
     GeometryTaskDefault,
     /// Unset with a `[gpu]` mode that may build J on the device: f64.
     DeviceDefault,
+    /// Unset with the exchange density-fitted too (RI-JK): f64.
+    RiJkDefault,
     /// Unset on a single-point task: [`RiJPrecision::DEFAULT`].
     Default,
     /// Unset, on a library path that fixes its own default instead of
@@ -280,6 +283,7 @@ impl RiJPrecisionSource {
             Self::Explicit => "explicit",
             Self::GeometryTaskDefault => "geometry-task default",
             Self::DeviceDefault => "gpu default",
+            Self::RiJkDefault => "ri-jk default",
             Self::Default => "default",
             Self::PathDefault => "path default",
         }
@@ -330,18 +334,26 @@ pub fn ri_j_site_for_functional(nbf: usize, xc: Option<&str>) -> DeviceSite {
 }
 
 /// THE resolution rule for an unset or set `ri_j_precision`, used by every
-/// SCF (RHF/UHF/ROHF and their KS forms):
+/// SCF (RHF/UHF/ROHF and their KS forms), decided BEFORE the RI-JK tensor
+/// layout (`fock_assembly::build_df_jk`), which honours it on every route and
+/// rank count:
 ///
 /// 1. an explicit value always wins (f32 in an optimization is honoured);
 /// 2. unset on a [`RiJTask::Geometry`] task is f64;
 /// 3. unset with a `[gpu]` mode that sends J to the device on `site` (see
 ///    [`ferric_core::gpu::routes_to_device`]) is f64 (the device RI-J needs
 ///    the f64 tensor);
-/// 4. otherwise [`RiJPrecision::DEFAULT`] (f32).
+/// 4. unset with the ω = 0 exchange density-fitted too (`k_fitted`: RI-JK,
+///    [`JkRoute::fits_k`](crate::fock_assembly::JkRoute::fits_k)) is f64: K
+///    is the cost there, and the default RI-JK route (the pair-major tensor)
+///    has always run f64 J;
+/// 5. otherwise (RI-J alone, RIJCOSX, a range-separated functional's J
+///    beside its SR/LR exchange pair) [`RiJPrecision::DEFAULT`] (f32).
 pub fn resolve_ri_j_precision(
     task: RiJTask,
     explicit: Option<RiJPrecision>,
     site: DeviceSite,
+    k_fitted: bool,
 ) -> ResolvedRiJPrecision {
     let (precision, source) = match (explicit, task) {
         (Some(p), _) => (p, RiJPrecisionSource::Explicit),
@@ -349,6 +361,7 @@ pub fn resolve_ri_j_precision(
         (None, RiJTask::Energy) if device_may_take_j(site) => {
             (RiJPrecision::F64, RiJPrecisionSource::DeviceDefault)
         }
+        (None, RiJTask::Energy) if k_fitted => (RiJPrecision::F64, RiJPrecisionSource::RiJkDefault),
         (None, RiJTask::Energy) => (RiJPrecision::DEFAULT, RiJPrecisionSource::Default),
     };
     ResolvedRiJPrecision {

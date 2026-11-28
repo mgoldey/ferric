@@ -231,6 +231,15 @@ impl JkRoute {
         )
     }
 
+    /// Whether the ω = 0 exchange (HF, global hybrids) is density-fitted
+    /// (RI-K), what makes an unset `ri_j_precision` f64
+    /// ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision)). A
+    /// range-separated SR/LR pair does not count: its J is built alone (it
+    /// never shares a tensor with K) and keeps the RI-J default.
+    pub fn fits_k(&self) -> bool {
+        self.k_aux.is_some()
+    }
+
     /// Whether `record` (an SCF's `df_jk`) names the same fitted builders as
     /// this route: the RI-J aux, the ω = 0 RI-K aux and the SR/LR pair.
     /// Storage precisions are not part of the route.
@@ -421,7 +430,29 @@ fn build_df_jk_impl<'a>(
                 j_pair_thresh,
                 k_request,
             )? {
-                PairRoute::Taken((df_j, df_k)) => return Ok((Some(df_j), Some(df_k))),
+                PairRoute::Taken((df_j, df_k)) if !crate::df_j::dfj_f32_wanted(j_precision) => {
+                    return Ok((Some(df_j), Some(df_k)));
+                }
+                // An f32 RI-J beside the pair tensor's K: the pair tensor's own
+                // J is f64, so J comes from the f32 aux-major tensor the
+                // request asks for, banded over the ranks as on the aux route
+                // (`pair_major_fitters`).
+                PairRoute::Taken((pair_j, df_k)) => {
+                    drop(pair_j);
+                    let left = ooc_budget.saturating_sub(df_k.resident_tensor_bytes());
+                    let df_j = DfJ::new_for_jk(
+                        op,
+                        mol,
+                        prep,
+                        &dfbs,
+                        left,
+                        Some(ctx),
+                        j_pair_thresh,
+                        j_precision,
+                        j_site,
+                    )?;
+                    return Ok((Some(RiJ::Stored(df_j)), Some(df_k)));
+                }
                 // What the declined attempt computed of DF-K's metric.
                 PairRoute::Declined(metric) => metric,
             };
@@ -571,12 +602,13 @@ fn build_df_jk_impl<'a>(
 /// so only `auto` takes the pair route; the rest of the gate is
 /// [`DfK::try_pair_major`].
 ///
-/// `ri_j_precision` does not gate it: the pair tensor's J is f64 whatever was
-/// asked, exactly as a declined f32 request falls back to f64 on the
-/// aux-major route, and [`RiJ::precision`] reports f64. An f32 request spelled
-/// out (the value an unset key resolves to for an energy task) therefore runs
-/// what the unset key runs; `FERRIC_DF_LAYOUT=aux` brings the stored f32
-/// tensor back.
+/// The pair tensor's J is f64 (two GEMVs over the f64 dressed tensor K
+/// reads). An f32 RI-J (resolved before this choice by
+/// [`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision): an
+/// explicit `"f32"`, never an unset key under RI-JK) still takes the route
+/// for K, and the caller builds J from the f32 aux-major tensor it asks for
+/// ([`DfJ::new_for_jk`]). Until 2026-11-28 an explicit f32 request took this
+/// route and ran f64 J (commit e20f7f242).
 ///
 /// Every rank count takes it alike: on several ranks of `ctx` the tensor is
 /// spread over them ([`crate::df_pair::PairMajor::build_on`]) and J and K

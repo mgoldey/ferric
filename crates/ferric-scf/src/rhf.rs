@@ -671,12 +671,21 @@ impl RhfConfig {
 
     /// The RI-J storage precision this config's SCF requests on `site`, and
     /// why ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision) of
-    /// [`Self::ri_j_task`] and [`Self::ri_j_precision`]).
+    /// [`Self::ri_j_task`], [`Self::ri_j_precision`] and whether `route`, the
+    /// SCF's J/K route, fits the exchange too
+    /// ([`JkRoute::fits_k`](crate::fock_assembly::JkRoute::fits_k)); `None`
+    /// counts as RI-J alone).
     pub fn resolved_ri_j_precision(
         &self,
         site: ferric_core::gpu::DeviceSite,
+        route: Option<&crate::fock_assembly::JkRoute>,
     ) -> crate::df_j::ResolvedRiJPrecision {
-        crate::df_j::resolve_ri_j_precision(self.ri_j_task, self.ri_j_precision, site)
+        crate::df_j::resolve_ri_j_precision(
+            self.ri_j_task,
+            self.ri_j_precision,
+            site,
+            route.is_some_and(crate::fock_assembly::JkRoute::fits_k),
+        )
     }
 
     /// This config marked as a geometry/frequency task

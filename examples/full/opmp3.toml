@@ -50,7 +50,7 @@ density_conv = 1e-8  # density-change threshold, the convergence signal
 # integral_thresh: integral screening threshold; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # eri_precision: libint primitive-screening precision, 0 to 1e-8 (omitted: FERRIC_ERI_PRECISION, else 1e-20); not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # jk_storage: RI tensor storage: auto | memory | disk | direct | split; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
-# ri_j_precision: RI-J tensor storage precision: f32 | f64 (omitted: f32 for energy, f64 for optimize/frequencies/md); not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
+# ri_j_precision: RI-J tensor storage precision: f32 | f64 (omitted: f64 with RI-K or for optimize/frequencies/md, f32 for an energy with RI-J alone); not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # ri_k_precision: RI-K tensor storage precision: f64 | f32; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # k_builder: exchange builder: direct | link | cosx; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # screening: four-centre screening: schwarz | csb | csam; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv

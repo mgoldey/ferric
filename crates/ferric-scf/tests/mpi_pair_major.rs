@@ -18,8 +18,10 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_scf::df_j::RiJPrecision;
 use ferric_scf::df_pair::{
-    pair_major_count_for_test, pair_major_rotated_count_for_test, PairMajor,
+    override_pair_layout_for_test, pair_major_count_for_test, pair_major_rotated_count_for_test,
+    PairMajor,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -37,29 +39,54 @@ fn extremes(ctx: &ParallelContext, v: f64) -> (f64, f64) {
     ctx.all_reduce_extremes(v)
 }
 
-/// A converged RI-JK RHF energy at the DEFAULT RI-J precision (unset key:
-/// f32 for an energy task, which only the aux-major route honours), and how
-/// many set-ups on this thread took the pair route, how many of them on
-/// rotated shells.
-fn ri_jk_rhf(ctx: &ParallelContext, mol: &Molecule, obs: &PreparedBasis) -> (f64, usize, usize) {
+/// What one converged RI-JK RHF reports.
+struct Run {
+    energy: f64,
+    /// Set-ups on this thread that took the pair route, and of those on
+    /// rotated shells.
+    pair: usize,
+    rotated: usize,
+    /// The RI-J storage precision the energy was built from.
+    ri_j: RiJPrecision,
+}
+
+/// A converged RI-JK RHF at the RI-J precision `request` (`None`: the unset
+/// key, f64 beside a fitted K).
+fn ri_jk_rhf_at(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    request: Option<RiJPrecision>,
+) -> Run {
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, obs).unwrap();
-    let cfg = RhfConfig::default()
+    let mut cfg = RhfConfig::default()
         .with_df_j_aux(AUX)
         .with_df_k_aux(AUX)
         .with_density_conv(1e-9)
         .with_max_iter(100);
+    if let Some(p) = request {
+        cfg = cfg.with_ri_j_precision(p);
+    }
     let (taken0, rot0) = (
         pair_major_count_for_test(),
         pair_major_rotated_count_for_test(),
     );
     let res = solve_rhf(ctx, mol, obs, op, &bounds, &cfg).unwrap();
     assert!(res.converged, "the RI-JK RHF did not converge");
-    (
-        res.energy,
-        pair_major_count_for_test() - taken0,
-        pair_major_rotated_count_for_test() - rot0,
-    )
+    Run {
+        energy: res.energy,
+        pair: pair_major_count_for_test() - taken0,
+        rotated: pair_major_rotated_count_for_test() - rot0,
+        ri_j: res.ri_j_precision().expect("RI-J was density-fitted"),
+    }
+}
+
+/// [`ri_jk_rhf_at`] at the DEFAULT RI-J precision: the energy, and how many
+/// set-ups took the pair route, how many of them on rotated shells.
+fn ri_jk_rhf(ctx: &ParallelContext, mol: &Molecule, obs: &PreparedBasis) -> (f64, usize, usize) {
+    let r = ri_jk_rhf_at(ctx, mol, obs, None);
+    (r.energy, r.pair, r.rotated)
 }
 
 /// The Part-1 regression of the MPI pair-major work: an RI-JK RHF at default
@@ -387,4 +414,118 @@ fn mpi_pair_major_rotated_jk_matches_one_process() {
             bk.iter().fold(0.0f64, |m, v| m.max(*v)),
         );
     }
+}
+
+/// `ri_j_precision` on each RI-JK tensor layout, on one rank and on the
+/// world: the request is resolved once, before the layout is chosen
+/// (`ferric_scf::df_j::resolve_ri_j_precision`), so every layout and rank
+/// count stores what it resolves to:
+///
+/// | layout       | unset | "f32" | "f64" |
+/// |--------------|-------|-------|-------|
+/// | pair-major   | f64   | f32   | f64   |
+/// | aux-major    | f64   | f32   | f64   |
+///
+/// (unset is f64 because K is fitted too; an explicit "f32" on the pair
+/// layout takes K from the pair tensor and J from the f32 aux-major RI-J
+/// tensor beside it). Until 2026-11-28 the pair layout stored f64 for every
+/// request and the aux layout f32 for the unset key. Water on def2-SVP, the
+/// aux-major layout forced with the `FERRIC_DF_LAYOUT=aux` override.
+/// Asserts:
+///
+/// * the stored precision, read from the result (`ScfResult::ri_j_precision`,
+///   what the RI-J tensor was built at), not inferred from the energy;
+/// * the layout taken (the pair counter);
+/// * unset is "f64" to the bit on each layout;
+/// * the layouts agree for each request to 1e-10 Ha (f64: they differ by
+///   summation order only, measured ~1e-13; f32: both round each raw
+///   integral to the nearest f32 once, unscreened at this size, so they too
+///   differ by summation order only);
+/// * "f32" is really f32: it moves the energy from "f64" by more than
+///   1e-9 Ha and by less than the documented f32 RI-J error bound of 1e-5 Ha
+///   (`[scf] ri_j_precision`);
+/// * every layout and request gives the world the one-rank energy to
+///   1e-10 Ha and the one-rank stored precision, the ranks agreeing bitwise.
+#[test]
+fn mpi_pair_major_ri_j_precision_is_the_same_on_every_layout() {
+    let world = ParallelContext::default();
+    let one = ParallelContext::for_rank(0, 1);
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let requests = [None, Some(RiJPrecision::F32), Some(RiJPrecision::F64)];
+    let name = |r: Option<RiJPrecision>| r.map_or("unset", |p| p.as_str());
+    let mut e_one = std::collections::HashMap::new();
+    for pair in [true, false] {
+        let route = if pair { "pair" } else { "aux" };
+        let _layout = override_pair_layout_for_test(pair);
+        for request in requests {
+            let want = request.unwrap_or(RiJPrecision::F64);
+            let r1 = ri_jk_rhf_at(&one, &mol, &obs, request);
+            let rw = ri_jk_rhf_at(&world, &mol, &obs, request);
+            let (hi, lo) = extremes(&world, rw.energy);
+            eprintln!(
+                "[precision] rank {}/{}: {route} {:>5}: stored {} (one rank {}), \
+                 E(world) = {:.15} E(1 rank) = {:.15} diff {:.3e}",
+                world.rank,
+                world.size,
+                name(request),
+                rw.ri_j,
+                r1.ri_j,
+                rw.energy,
+                r1.energy,
+                rw.energy - r1.energy
+            );
+            assert_eq!(
+                r1.ri_j,
+                want,
+                "{route} {}: one-rank precision",
+                name(request)
+            );
+            assert_eq!(rw.ri_j, want, "{route} {}: world precision", name(request));
+            assert_eq!(
+                (r1.pair >= 1, rw.pair >= 1),
+                (pair, pair),
+                "{route} {}: pair layout taken",
+                name(request)
+            );
+            assert!(hi == lo, "{route} {}: the ranks disagree", name(request));
+            assert!(
+                (rw.energy - r1.energy).abs() <= 1e-10,
+                "{route} {}: {} ranks give {:.15}, one rank {:.15}",
+                name(request),
+                world.size,
+                rw.energy,
+                r1.energy
+            );
+            e_one.insert((pair, name(request)), r1.energy);
+        }
+    }
+    let e = |pair: bool, r: &str| e_one[&(pair, r)];
+    for pair in [true, false] {
+        assert!(
+            e(pair, "unset") == e(pair, "f64"),
+            "pair={pair}: the unset key must be \"f64\" beside a fitted K"
+        );
+        let shift = (e(pair, "f32") - e(pair, "f64")).abs();
+        assert!(
+            shift > 1e-9 && shift <= 1e-5,
+            "pair={pair}: f32 RI-J moved the energy {shift:.3e} Ha"
+        );
+    }
+    for r in ["f32", "f64"] {
+        assert!(
+            (e(true, r) - e(false, r)).abs() <= 1e-10,
+            "{r}: pair vs aux {:.3e} Ha",
+            e(true, r) - e(false, r)
+        );
+    }
+    eprintln!(
+        "[precision] rank {}/{}: f32 - f64 (pair {:.3e}, aux {:.3e}); pair - aux (f32 {:.3e}, f64 {:.3e})",
+        world.rank,
+        world.size,
+        e(true, "f32") - e(true, "f64"),
+        e(false, "f32") - e(false, "f64"),
+        e(true, "f32") - e(false, "f32"),
+        e(true, "f64") - e(false, "f64")
+    );
 }
