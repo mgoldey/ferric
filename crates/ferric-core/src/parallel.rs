@@ -100,6 +100,51 @@ pub fn finalize_mpi() {
     }
 }
 
+/// `(rank, size)` of MPI_COMM_WORLD, recorded when this process initialized
+/// MPI; unset when it never did (feature off, or no [`ParallelContext::new`]
+/// yet).
+static WORLD: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+
+/// `(rank, size)` of the MPI world this process initialized, `None` when MPI
+/// was never initialized here (a build without the `mpi` feature, or before
+/// the first [`ParallelContext::new`]). A plain run of an `mpi` build is
+/// `Some((0, 1))`.
+pub fn mpi_world() -> Option<(usize, usize)> {
+    WORLD.get().copied()
+}
+
+/// Whether the process at `world` (as [`mpi_world`] gives it) is the one that
+/// writes a run's artifacts: rank 0 of an MPI world, and every process outside
+/// one.
+pub fn is_writer(world: Option<(usize, usize)>) -> bool {
+    world.is_none_or(|(rank, _)| rank == 0)
+}
+
+/// Whether THIS process writes the run's artifacts (the JSON run log, MD
+/// trajectories, saved references): [`is_writer`] of [`mpi_world`]. Under
+/// `mpirun -np N` only rank 0 does; every rank computes the same result, so
+/// one copy is the whole record and N writers would race on one path.
+pub fn writes_artifacts() -> bool {
+    is_writer(mpi_world())
+}
+
+/// End the job now: `MPI_Abort` on MPI_COMM_WORLD with `code` when this
+/// process initialized MPI and has not finalized it, so every rank stops,
+/// including one blocked in a collective that the failing rank will never
+/// join; otherwise `std::process::exit(code)`.
+///
+/// The error path of an MPI run: a rank that fails while its peers wait in a
+/// collective cannot finalize (MPI_Finalize is collective too), and exiting
+/// without it leaves the teardown to the launcher. Open MPI then reports the
+/// job as aborted with `code`.
+pub fn abort_mpi(code: i32) -> ! {
+    #[cfg(feature = "mpi")]
+    if mpi_world().is_some() && !MPI_FINALIZED.load(std::sync::atomic::Ordering::SeqCst) {
+        SimpleCommunicator::world().abort(code);
+    }
+    std::process::exit(code)
+}
+
 /// Initialize MPI once per process (parking the `Universe` until
 /// [`finalize_mpi`]) and return this rank's `(rank, size)`, or `None` when MPI
 /// did not initialize here. Panics after [`finalize_mpi`].
@@ -132,8 +177,10 @@ fn init_world() -> Option<(usize, usize)> {
     });
     let initialized = cell.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     initialized.then(|| {
-        let w = SimpleCommunicator::world();
-        (w.rank() as usize, w.size() as usize)
+        *WORLD.get_or_init(|| {
+            let w = SimpleCommunicator::world();
+            (w.rank() as usize, w.size() as usize)
+        })
     })
 }
 
@@ -623,6 +670,182 @@ pub fn physical_cores_from_sysfs(cpu_root: &str) -> Option<usize> {
     }
 }
 
+/// The MPI world size the launcher announces in the environment, before
+/// `MPI_Init`: `OMPI_COMM_WORLD_SIZE` (Open MPI), `MV2_COMM_WORLD_SIZE`
+/// (MVAPICH2), `PMI_SIZE` (MPICH / Hydra, Slurm PMI), in that order; `None`
+/// when none parses as a positive count.
+#[doc(hidden)]
+pub fn world_ranks_hint_with(get: impl Fn(&str) -> Option<String>) -> Option<usize> {
+    ["OMPI_COMM_WORLD_SIZE", "MV2_COMM_WORLD_SIZE", "PMI_SIZE"]
+        .into_iter()
+        .filter_map(|k| get(k)?.trim().parse::<usize>().ok())
+        .find(|&n| n >= 1)
+}
+
+/// What sized this rank's global rayon pool (see [`plan_rank_threads`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RankThreadInputs {
+    /// MPI world size (1 outside a multi-rank launch).
+    pub world_ranks: usize,
+    /// Ranks sharing this node ([`local_ranks_per_node`]).
+    pub local_ranks: usize,
+    /// Physical cores of the node ([`physical_cores`]).
+    pub physical_cores: usize,
+    /// Physical cores in this process's CPU affinity mask, `None` when it
+    /// cannot be read ([`affinity_physical_cores`]).
+    pub affinity_cores: Option<usize>,
+    /// `RAYON_NUM_THREADS` when the user set it: `Some(0)` is rayon's "the
+    /// default", a value that does not parse is `Some(0)` too.
+    pub explicit_threads: Option<usize>,
+}
+
+/// The CLI's decision for this rank's global rayon pool.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RankThreadPlan {
+    /// The pool width to install, `None` to leave rayon's own default (or the
+    /// user's `RAYON_NUM_THREADS`) alone.
+    pub threads: Option<usize>,
+    /// One warning for rank 0 to print: the CPU affinity the launcher gave
+    /// this rank is narrower than the threads it would run.
+    pub warning: Option<String>,
+}
+
+/// Thread count for one rank of a multi-rank MPI launch, and whether the
+/// launcher's core binding is in the way. A pure function of its inputs.
+///
+/// * One rank (`world_ranks <= 1`, a plain run or `mpirun -np 1`): nothing
+///   changes, `threads` is `None` and there is no warning.
+/// * An explicit `RAYON_NUM_THREADS` always wins (`threads` stays `None`).
+///   When it exceeds the physical cores in this rank's affinity mask the
+///   threads share those cores, and the plan warns.
+/// * Otherwise `threads = threads_per_rank(local_ranks, physical_cores)`,
+///   capped to the physical cores in the affinity mask, with a warning when
+///   the cap bites. Open MPI binds each rank to one core by default at 2
+///   ranks (`--bind-to core`), so without `--bind-to none` the planned width
+///   would put every thread of a rank on one core.
+pub fn plan_rank_threads(i: RankThreadInputs) -> RankThreadPlan {
+    if i.world_ranks <= 1 {
+        return RankThreadPlan::default();
+    }
+    let fix = |t: usize| {
+        format!(
+            "launch with `mpirun --bind-to none` (or `--map-by slot:PE={t}`) so each rank's \
+             threads get cores of their own"
+        )
+    };
+    if let Some(n) = i.explicit_threads {
+        let warning = match i.affinity_cores {
+            Some(a) if n > a => Some(format!(
+                "[ferric] warning: RAYON_NUM_THREADS={n}, but the launcher bound this rank to \
+                 {a} physical core(s), so its {n} threads share them; {}",
+                fix(n)
+            )),
+            _ => None,
+        };
+        return RankThreadPlan {
+            threads: None,
+            warning,
+        };
+    }
+    let planned = threads_per_rank(i.local_ranks, i.physical_cores);
+    match i.affinity_cores {
+        Some(a) if a.max(1) < planned => {
+            let a = a.max(1);
+            RankThreadPlan {
+                threads: Some(a),
+                warning: Some(format!(
+                    "[ferric] warning: the launcher bound this rank to {a} physical core(s); \
+                     running {a} rayon thread(s) per rank instead of {planned} ({} ranks on \
+                     {} physical cores); {}",
+                    i.local_ranks,
+                    i.physical_cores,
+                    fix(planned)
+                )),
+            }
+        }
+        _ => RankThreadPlan {
+            threads: Some(planned),
+            warning: None,
+        },
+    }
+}
+
+/// [`plan_rank_threads`] for this process: the launcher's environment, the
+/// node's physical cores, this process's affinity mask and
+/// `RAYON_NUM_THREADS`. Reads the environment only, not MPI, so it can run
+/// before `MPI_Init` and before any thread starts (the global rayon pool is
+/// sized from it). A build without the `mpi` feature always gets the empty
+/// plan: its ranks, if launched by `mpirun`, are independent processes.
+pub fn rank_thread_plan() -> RankThreadPlan {
+    if !MPI_ENABLED {
+        return RankThreadPlan::default();
+    }
+    let get = |k: &str| std::env::var(k).ok();
+    let world_ranks = world_ranks_hint_with(get).unwrap_or(1);
+    if world_ranks <= 1 {
+        return RankThreadPlan::default();
+    }
+    plan_rank_threads(RankThreadInputs {
+        world_ranks,
+        local_ranks: local_ranks_per_node(),
+        physical_cores: physical_cores(),
+        affinity_cores: affinity_physical_cores(),
+        explicit_threads: std::env::var("RAYON_NUM_THREADS")
+            .ok()
+            .map(|v| v.trim().parse::<usize>().unwrap_or(0)),
+    })
+}
+
+/// Physical cores in this process's CPU affinity mask (`sched_getaffinity`,
+/// SMT siblings collapsed through sysfs as in [`physical_cores`]); `None` off
+/// Linux or when the mask cannot be read. An SMT pair counts once: a rank
+/// bound to one core sees two logical CPUs and gets one thread's worth.
+pub fn affinity_physical_cores() -> Option<usize> {
+    let cpus = affinity_cpus()?;
+    physical_cores_in("/sys/devices/system/cpu", &cpus).or(Some(cpus.len()))
+}
+
+/// The logical CPUs in this process's affinity mask (Linux).
+#[cfg(target_os = "linux")]
+fn affinity_cpus() -> Option<Vec<usize>> {
+    // SAFETY: `cpu_set_t` is a plain bitmask, valid all-zero.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    // SAFETY: the call fills `set`, whose size is passed with it.
+    let rc =
+        unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) };
+    if rc != 0 {
+        return None;
+    }
+    let cpus: Vec<usize> = (0..libc::CPU_SETSIZE as usize)
+        // SAFETY: `cpu` is below CPU_SETSIZE, the size of `set`.
+        .filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &set) })
+        .collect();
+    (!cpus.is_empty()).then_some(cpus)
+}
+
+/// No affinity mask is read off Linux.
+#[cfg(not(target_os = "linux"))]
+fn affinity_cpus() -> Option<Vec<usize>> {
+    None
+}
+
+/// Distinct physical cores among the logical CPUs `cpus`, from
+/// `<cpu_root>/cpuN/topology/thread_siblings_list`; `None` when none of them
+/// has a readable topology. The testable core of
+/// [`affinity_physical_cores`].
+#[doc(hidden)]
+pub fn physical_cores_in(cpu_root: &str, cpus: &[usize]) -> Option<usize> {
+    let sets: std::collections::BTreeSet<String> = cpus
+        .iter()
+        .filter_map(|cpu| {
+            std::fs::read_to_string(format!("{cpu_root}/cpu{cpu}/topology/thread_siblings_list"))
+                .ok()
+                .map(|s| s.trim().to_string())
+        })
+        .collect();
+    (!sets.is_empty()).then_some(sets.len())
+}
+
 /// Pure balanced contiguous partition: item range `[p0, p1)` for `rank` of
 /// `size` over `n` items. First `n % size` ranks get one extra item. Extracted
 /// as a free function so it is unit-testable without an MPI context.
@@ -991,6 +1214,177 @@ mod tests {
             local_ranks_per_node_with(|k| (k == "MPI_LOCALNRANKS").then(|| "6".into())),
             6
         );
+    }
+
+    // ---- the CLI's per-rank global pool (`plan_rank_threads`) -----------
+
+    fn inputs(world: usize, local: usize, cores: usize) -> super::RankThreadInputs {
+        super::RankThreadInputs {
+            world_ranks: world,
+            local_ranks: local,
+            physical_cores: cores,
+            affinity_cores: Some(cores),
+            explicit_threads: None,
+        }
+    }
+
+    /// One rank (a plain run, `mpirun -np 1`) changes nothing, whatever the
+    /// affinity or the env says.
+    #[test]
+    fn a_single_rank_plan_changes_nothing() {
+        use super::{plan_rank_threads, RankThreadInputs, RankThreadPlan};
+        for affinity_cores in [None, Some(1), Some(6)] {
+            for explicit_threads in [None, Some(12)] {
+                let plan = plan_rank_threads(RankThreadInputs {
+                    affinity_cores,
+                    explicit_threads,
+                    ..inputs(1, 1, 6)
+                });
+                assert_eq!(plan, RankThreadPlan::default());
+            }
+        }
+    }
+
+    /// Unbound ranks get `threads_per_rank`, silently: 2x3, 3x2, 6x1 on 6.
+    #[test]
+    fn unbound_ranks_split_the_node() {
+        use super::plan_rank_threads;
+        for (np, want) in [(2, 3), (3, 2), (4, 1), (6, 1)] {
+            let plan = plan_rank_threads(inputs(np, np, 6));
+            assert_eq!(plan.threads, Some(want), "np {np}");
+            assert_eq!(plan.warning, None, "np {np}");
+        }
+        // Unreadable affinity: the rule alone, no warning.
+        let plan = plan_rank_threads(super::RankThreadInputs {
+            affinity_cores: None,
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!((plan.threads, plan.warning), (Some(3), None));
+    }
+
+    /// Open MPI's default `--bind-to core` at np 2 leaves one core per rank:
+    /// the width is capped to it and the warning names the fix.
+    #[test]
+    fn a_core_bound_rank_is_capped_and_warned() {
+        use super::plan_rank_threads;
+        let plan = plan_rank_threads(super::RankThreadInputs {
+            affinity_cores: Some(1),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!(plan.threads, Some(1));
+        let w = plan.warning.expect("a capped plan warns");
+        assert!(
+            w.contains("--bind-to none") && w.contains("slot:PE=3"),
+            "{w}"
+        );
+        // A zero count (nothing readable) is treated as one core, never 0.
+        let plan = plan_rank_threads(super::RankThreadInputs {
+            affinity_cores: Some(0),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!(plan.threads, Some(1));
+    }
+
+    /// An explicit `RAYON_NUM_THREADS` always wins; it is only warned about
+    /// when it exceeds the affinity mask.
+    #[test]
+    fn an_explicit_rayon_num_threads_wins() {
+        use super::plan_rank_threads;
+        let fits = plan_rank_threads(super::RankThreadInputs {
+            explicit_threads: Some(3),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!((fits.threads, fits.warning), (None, None));
+        let bound = plan_rank_threads(super::RankThreadInputs {
+            explicit_threads: Some(3),
+            affinity_cores: Some(1),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!(bound.threads, None, "never overrides the user");
+        assert!(bound
+            .warning
+            .expect("warns")
+            .contains("RAYON_NUM_THREADS=3"));
+        // `RAYON_NUM_THREADS=0` (rayon's default) is still the user's choice.
+        let zero = plan_rank_threads(super::RankThreadInputs {
+            explicit_threads: Some(0),
+            affinity_cores: Some(1),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!((zero.threads, zero.warning), (None, None));
+    }
+
+    /// World size from the launcher env, in precedence order, garbage skipped.
+    #[test]
+    fn world_ranks_hint_reads_the_launcher_env() {
+        use super::world_ranks_hint_with;
+        assert_eq!(world_ranks_hint_with(|_| None), None);
+        let get = |k: &str| match k {
+            "OMPI_COMM_WORLD_SIZE" => Some("3".to_string()),
+            "PMI_SIZE" => Some("8".to_string()),
+            _ => None,
+        };
+        assert_eq!(world_ranks_hint_with(get), Some(3));
+        assert_eq!(
+            world_ranks_hint_with(|k| (k == "PMI_SIZE").then(|| "4".into())),
+            Some(4)
+        );
+        let garbage = |k: &str| match k {
+            "OMPI_COMM_WORLD_SIZE" => Some("x".to_string()),
+            "MV2_COMM_WORLD_SIZE" => Some("0".to_string()),
+            "PMI_SIZE" => Some("2".to_string()),
+            _ => None,
+        };
+        assert_eq!(world_ranks_hint_with(garbage), Some(2));
+    }
+
+    /// The affinity count collapses SMT siblings: a mask holding one core's
+    /// two hyperthreads is one physical core.
+    #[test]
+    fn affinity_cores_collapse_smt_siblings() {
+        let root = std::env::temp_dir().join(format!(
+            "ferric-affinity-topo-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        for (cpu, siblings) in [(0, "0,2"), (1, "1,3"), (2, "0,2"), (3, "1,3")] {
+            let d = root.join(format!("cpu{cpu}/topology"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("thread_siblings_list"), format!("{siblings}\n")).unwrap();
+        }
+        let r = root.to_str().unwrap();
+        assert_eq!(super::physical_cores_in(r, &[0, 2]), Some(1));
+        assert_eq!(super::physical_cores_in(r, &[0, 1, 2, 3]), Some(2));
+        assert_eq!(super::physical_cores_in(r, &[7]), None);
+        let _ = std::fs::remove_dir_all(&root);
+        // The live mask, where readable, is within the node.
+        if let Some(a) = super::affinity_physical_cores() {
+            assert!(a >= 1);
+            assert!(a <= std::thread::available_parallelism().map_or(a, |n| n.get()));
+        }
+    }
+
+    /// The writer is rank 0 of a world, and any process outside one.
+    #[test]
+    fn the_writer_is_rank_zero_or_a_process_without_mpi() {
+        use super::is_writer;
+        assert!(is_writer(None));
+        assert!(is_writer(Some((0, 1))));
+        assert!(is_writer(Some((0, 4))));
+        assert!(!is_writer(Some((1, 4))));
+        assert!(!is_writer(Some((3, 4))));
+    }
+
+    /// A build without MPI has no world, writes its artifacts, and gets the
+    /// empty thread plan.
+    #[cfg(not(feature = "mpi"))]
+    #[test]
+    fn a_build_without_mpi_writes_and_keeps_its_pool() {
+        let _ = super::ParallelContext::new();
+        assert_eq!(super::mpi_world(), None);
+        assert!(super::writes_artifacts());
+        assert_eq!(super::rank_thread_plan(), super::RankThreadPlan::default());
     }
 
     /// Physical-core detection must (a) return something usable and (b) never

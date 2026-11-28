@@ -41,10 +41,20 @@ static TIMING: crate::config::ConfigVar<bool> = crate::config::ConfigVar {
     validate: crate::config::accept_any,
 };
 
+/// `FERRIC_TIMING`, resolved on first use; [`silence`] can fix it off first.
+static ON: OnceLock<bool> = OnceLock::new();
+
 /// Whether stage timing is enabled for this process.
 pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| TIMING.toggle())
+}
+
+/// Turn stage timing off for the rest of this process, whatever
+/// `FERRIC_TIMING` says. Call it before anything is timed: once [`enabled`]
+/// has answered, the answer stands. The CLI calls it on the non-root ranks of
+/// an MPI run, so the timing tables come from rank 0 alone.
+pub fn silence() {
+    let _ = ON.set(false);
 }
 
 /// A scoped one-shot stage timer. Construct with `start`, call `end` when the
