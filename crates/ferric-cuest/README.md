@@ -1,7 +1,8 @@
 # ferric-cuest
 
 Optional NVIDIA [cuEST](https://docs.nvidia.com/cuda/cuest/) backend for
-ferric. **Status: wired into the SCF, not yet run on a supported GPU.**
+ferric. **Status: wired into the SCF; validated on one supported GPU
+(RTX 3080 Ti, sm_86) by Joe ([LRParser](https://github.com/LRParser)), PR #723.**
 
 With `[gpu] backend = "cuest"` (CLI) or `ferric_scf::cuest_route::solve_{rhf,uhf}_cuest`
 (library), an SCF gets S, T, V and exact integral-direct J and K from cuEST on
@@ -77,6 +78,28 @@ iteration counts, the AO calibration and cuEST timings.
 
 The runner then builds the CLI with cuEST and runs
 `examples/water-rhf-cuest.toml` end to end.
+
+## Verified on a supported GPU
+
+Run by Joe ([LRParser](https://github.com/LRParser)) on 2026-11-28, PR #723:
+2× RTX 3080 Ti (sm_86, 12 GiB, cuEST on device 0), driver 595.99.02 /
+CUDA 13.2, cuEST 0.3.0 `cuda13`, libint2 2.13.1, branch commit `502ea00f`.
+`scripts/cuest/run_gpu_check.sh cuda13` exited 0 (one-electron, SCF and CLI).
+
+- One-electron S/T/V on NH3, all four bases (STO-3G, 6-31G*, cc-pVDZ,
+  cc-pVTZ): max |Δ| vs libint ≤ 1.8e-15 / 1.1e-14 / 9.2e-14. The inferred AO
+  map equals the documented guess, pure f (l = 3) included.
+- SCF on cuEST vs ferric's CPU SCF with exact J/K: |ΔE| 8.5e-14 to 3.1e-12 Ha
+  over the eight cases above (bar 1e-8), same iteration counts.
+- CLI `examples/water-rhf-cuest.toml`: E = −76.0267679974 Ha, which matches the
+  stored PySCF reference for this geometry (−76.02676799738).
+- Timing, reduced-fp64 consumer card: water cc-pVDZ about 0.03 s J and 0.2 s K
+  in total over about 12 builds, cc-pVTZ 9.1 s J and 36.2 s K over 14. The first
+  (smaller) cases took longer per build than cc-pVDZ, probably warm-up; not yet
+  explained.
+
+This is one card and one molecule family. Datacenter parts (A100, H100) and
+timings on larger systems have not been run.
 
 ## Running it (GPU tester)
 

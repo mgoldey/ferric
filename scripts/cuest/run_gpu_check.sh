@@ -29,8 +29,10 @@ say "host"
   rustc --version; cargo --version; git rev-parse HEAD; } 2>&1 | tee -a "$log"
 
 # libint2's headers include Boost.Preprocessor; without it ferric-integrals
-# fails deep inside its build script, so check up front.
-if ! echo '#include <boost/preprocessor.hpp>' | "${CXX:-c++}" -E -x c++ - >/dev/null 2>&1; then
+# fails deep inside its build script, so check up front. Search the libint
+# prefix too, as ferric-integrals' build.rs does (a conda env may hold Boost).
+if ! echo '#include <boost/preprocessor.hpp>' \
+    | "${CXX:-c++}" ${LIBINT2_PREFIX:+-I"$LIBINT2_PREFIX/include"} -E -x c++ - >/dev/null 2>&1; then
   say "MISSING Boost headers (boost/preprocessor.hpp): sudo apt install libboost-dev"
   exit 1
 fi
