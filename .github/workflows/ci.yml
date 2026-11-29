@@ -2468,9 +2468,10 @@ jobs:
           # function does water AND benzene DF-B3LYP and cannot be filtered
           # apart -- and it does NOT need to be: measured 7.4 s at np 1 and
           # 4.3 s at np 3, both systems included. `mpi_xc_grid` runs whole
-          # (both functions: the grid matrices for four functionals and an
-          # open shell, then four converged RKS/UKS/ROKS SCFs): measured 4.8 s
-          # at np 1, 5.5 s at np 2 and 4.2 s at np 3 (2 rayon threads a rank).
+          # (all three functions: the grid matrices for four functionals and
+          # an open shell, four converged RKS/UKS/ROKS SCFs, and the injected
+          # one-rank failure that every rank must report): measured 5.7 s at
+          # np 1, 5.5 s at np 2 and 4.9 s at np 3 (2 rayon threads a rank).
           #
           # ORDER: every binary at -np 1 FIRST. -np 1 is the exactness anchor
           # (band == full range), and a multi-rank agreement check proves
@@ -2491,7 +2492,7 @@ jobs:
           run_ranks mpi_guess_collective_ordering          1 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          1 mpi_gc_kernel_ 2
           run_ranks mpi_pair_major                         1 mpi_pair_major_ 4
-          run_ranks mpi_xc_grid                            1 mpi_xc_grid_ 2
+          run_ranks mpi_xc_grid                            1 mpi_xc_grid_ 3
           run_ranks mpi_rpa_freq_banding                   1 _water 2
           run_ranks mpi_gw_qp_banding                      1 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    1 '' 3
@@ -2511,7 +2512,7 @@ jobs:
           run_ranks mpi_guess_collective_ordering          2 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          2 mpi_gc_kernel_ 2
           run_ranks mpi_pair_major                         2 mpi_pair_major_ 4
-          run_ranks mpi_xc_grid                            2 mpi_xc_grid_ 2
+          run_ranks mpi_xc_grid                            2 mpi_xc_grid_ 3
           run_ranks mpi_rpa_freq_banding                   2 _water 2
           run_ranks mpi_gw_qp_banding                      2 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    2 '' 3
@@ -2531,7 +2532,7 @@ jobs:
           run_ranks mpi_guess_collective_ordering          3 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          3 mpi_gc_kernel_ 2
           run_ranks mpi_pair_major                         3 mpi_pair_major_ 4
-          run_ranks mpi_xc_grid                            3 mpi_xc_grid_ 2
+          run_ranks mpi_xc_grid                            3 mpi_xc_grid_ 3
           run_ranks mpi_rpa_freq_banding                   3 _water 2
           run_ranks mpi_gw_qp_banding                      3 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    3 '' 3

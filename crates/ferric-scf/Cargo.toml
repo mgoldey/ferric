@@ -68,6 +68,7 @@ cfmm-incomplete = []
 # The checkpoint tests write a deflated npz to prove it is refused.
 ndarray-npy = { version = "0.9", default-features = false, features = ["compressed_npz"] }
 ferric-testkit = { path = "../ferric-testkit" }
-ferric-dft = { path = "../ferric-dft" }
+# `fault-injection`: tests/mpi_xc_grid.rs fails one rank's XC stage on purpose.
+ferric-dft = { path = "../ferric-dft", features = ["fault-injection"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

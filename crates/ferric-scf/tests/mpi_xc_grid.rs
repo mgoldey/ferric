@@ -297,10 +297,13 @@ fn mpi_xc_grid_matrices_match_single_rank() {
 /// distributed J/K the context selects) against the same SCF on a one-rank
 /// context, on every rank. Four-centre direct J/K for the hybrids
 /// (`df_j_aux = df_k_aux = ""`, the explicit opt-out of the hybrid DF
-/// auto-default), so the J/K side only reorders a sum too: the auto-default
-/// RI-K takes a different route under MPI (aux-major, banded) than on one
-/// rank (pair-major) and the two differ by 2.7e-7 Eh here (measured, B3LYP
-/// water, np 2 and 3 alike), which is a J/K property, not the grid's.
+/// auto-default), so the J/K side only reorders a sum too. On this branch's
+/// base the auto-default RI-K takes a different route under MPI (aux-major,
+/// banded) than on one rank (pair-major) and the two differ by 2.7e-7 Eh
+/// (measured, B3LYP water, np 2 and 3 alike): a J/K property, not the
+/// grid's. That rank-count difference is fixed on the MPI integration branch
+/// (`perf/mpi-parallelism`), so once this merges there the four-centre pin
+/// can be dropped and the hybrids run on the RI-JK default.
 #[test]
 fn mpi_xc_grid_scf_energies_match_single_rank() {
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -360,4 +363,169 @@ fn mpi_xc_grid_scf_energies_match_single_rank() {
     if ctx.is_root() {
         eprintln!("[scf] worst |E(dist) − E(one rank)| over ranks: {hi:.2e} Eh");
     }
+}
+
+/// Aborts the process if not dropped within `limit`: a rank stuck in a
+/// collective its peers skipped never returns, and a hung job is the failure
+/// this guards against, so it must fail the run rather than stall it.
+struct Watchdog(Option<std::sync::mpsc::Sender<()>>);
+
+impl Watchdog {
+    fn start(limit: std::time::Duration) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
+                eprintln!("[fault] watchdog: no result after {limit:?}, a rank is hung; aborting");
+                std::process::abort();
+            }
+        });
+        Self(Some(tx))
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.0.take();
+    }
+}
+
+/// A failure on ONE rank (rank 1; nothing to check at np 1) of any distributed XC stage
+/// fails EVERY rank, promptly, with the same verdict: the failing rank its own
+/// error and the others `OTHER_RANK_FAILED`. No rank enters the reduction
+/// after a failed vote, so the ranks stay in lockstep: each stage is followed
+/// by a clean call that must succeed and agree across ranks. The fault is
+/// injected (`ferric_dft::xc_batch::fault`, test-only feature) into each
+/// stage in turn: the Becke weight band, the construction (screening and
+/// storage), the deferred commit, an RKS and a UKS integration, the f_xc
+/// kernel build, and one f_xc product (which panics, on every rank).
+#[test]
+fn mpi_xc_grid_failure_on_one_rank_fails_every_rank() {
+    use ferric_dft::xc_batch::{fault, XcStage, OTHER_RANK_FAILED};
+    use std::time::{Duration, Instant};
+    let ctx = ParallelContext::default();
+    if ctx.size == 1 {
+        // One rank has no peer to leave waiting, and its grid build is the
+        // untouched single-rank one (no vote to inject into).
+        eprintln!("[fault] one rank: nothing to check");
+        return;
+    }
+    let victim = 1;
+    let _watchdog = Watchdog::start(Duration::from_secs(300));
+    let want = |stage: XcStage| {
+        if ctx.rank == victim {
+            fault::message(stage, victim)
+        } else {
+            OTHER_RANK_FAILED.to_string()
+        }
+    };
+    let mut slowest = 0.0_f64;
+    let mut check = |label: &str, stage: XcStage, t: Instant, got: Result<(), String>| {
+        let secs = t.elapsed().as_secs_f64();
+        let e = got.expect_err(&format!("[{label}] rank {} succeeded", ctx.rank));
+        assert!(
+            e.contains(&want(stage)),
+            "[{label}] rank {}: expected {:?} in {e:?}",
+            ctx.rank,
+            want(stage)
+        );
+        eprintln!(
+            "[fault {label}] rank {}/{}: failed in {secs:.3} s: {e}",
+            ctx.rank, ctx.size
+        );
+        slowest = slowest.max(secs);
+    };
+    // The ranks agree on a value after each failure: they are in lockstep.
+    let agreed = |label: &str, x: f64| {
+        let (hi, lo) = ctx.all_reduce_extremes(x);
+        assert_eq!(hi.to_bits(), lo.to_bits(), "[{label}] ranks disagree");
+    };
+    let armed = |stage: XcStage, f: &mut dyn FnMut() -> Result<(), String>| {
+        fault::arm(stage, victim);
+        let r = f();
+        fault::disarm();
+        r
+    };
+
+    let (main, nlc) = grids();
+    let w = water();
+    let bs = basis::bundled("cc-pvdz").unwrap();
+    let build = || KsXc::new_deferred_on(&ctx, (&w, &bs, "PBE"), (&main, &nlc), None, None);
+    for (label, stage) in [
+        ("becke", XcStage::BeckeWeights),
+        ("construct", XcStage::Construct),
+    ] {
+        let t = Instant::now();
+        let r = armed(stage, &mut || {
+            build().map(|_| ()).map_err(|e| e.to_string())
+        });
+        check(label, stage, t, r);
+    }
+    let mut x = build().unwrap();
+    let t = Instant::now();
+    let r = armed(XcStage::Commit, &mut || x.commit_storage().map(|_| ()));
+    check("commit", XcStage::Commit, t, r);
+
+    let mut x = build().unwrap();
+    x.commit_storage().unwrap();
+    let nbf = ferric_dft::ao_grid::nbasis(&w, &bs).unwrap();
+    let dm = density(nbf, 5, 1, 2.0);
+    let t = Instant::now();
+    let r = armed(XcStage::Integrate, &mut || {
+        let mut f = Array2::zeros((nbf, nbf));
+        x.try_add_xc(&dm, &mut f)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    check("rks integrate", XcStage::Integrate, t, r);
+    let mut f = Array2::zeros((nbf, nbf));
+    agreed("rks integrate", x.try_add_xc(&dm, &mut f).unwrap());
+
+    let xc_pol = ferric_dft::libxc::xc_def_from_name_nspin("PBE", 2).unwrap();
+    let budget = || usize::MAX;
+    let t = Instant::now();
+    let r = armed(XcStage::Fxc, &mut || {
+        x.restricted_fxc(&xc_pol, &dm, &budget)
+            .expect("a screened grid")
+            .map(|_| ())
+    });
+    check("fxc build", XcStage::Fxc, t, r);
+    let fx = x.restricted_fxc(&xc_pol, &dm, &budget).unwrap().unwrap();
+    let dd = density(nbf, 2, 7, 0.01);
+    let t = Instant::now();
+    let r = armed(XcStage::Fxc, &mut || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fx.apply_restricted(&dd)))
+            .map(|_| ())
+            .map_err(|p| {
+                p.downcast_ref::<String>()
+                    .cloned()
+                    .unwrap_or_else(|| "non-string panic".into())
+            })
+    });
+    check("fxc product", XcStage::Fxc, t, r);
+    agreed("fxc product", fx.apply_restricted(&dd).sum());
+
+    let r = nh2();
+    let mut u =
+        KsXcUks::new_deferred_on(&ctx, (&r, &bs, "PBE"), (&main, &nlc), None, None).unwrap();
+    u.commit_storage().unwrap();
+    let (da, db) = (density(nbf, 5, 2, 1.0), density(nbf, 4, 3, 1.0));
+    let t = Instant::now();
+    let res = armed(XcStage::Integrate, &mut || {
+        let (mut fa, mut fb) = (Array2::zeros((nbf, nbf)), Array2::zeros((nbf, nbf)));
+        u.try_add_xc_uks((&da, &db), &mut fa, &mut fb)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    check("uks integrate", XcStage::Integrate, t, res);
+    let (mut fa, mut fb) = (Array2::zeros((nbf, nbf)), Array2::zeros((nbf, nbf)));
+    agreed(
+        "uks integrate",
+        u.try_add_xc_uks((&da, &db), &mut fa, &mut fb).unwrap(),
+    );
+
+    let (hi, _) = ctx.all_reduce_extremes(slowest);
+    if ctx.is_root() {
+        eprintln!("[fault] slowest failing stage over ranks: {hi:.3} s");
+    }
+    assert!(hi < 60.0, "a failing stage took {hi:.1} s");
 }
