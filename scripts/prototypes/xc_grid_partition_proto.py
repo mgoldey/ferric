@@ -94,6 +94,29 @@ def greedy_in_order(costs: np.ndarray, parts: int) -> np.ndarray:
     return owner
 
 
+def proxy(nb: np.ndarray, npre: np.ndarray, c: float) -> np.ndarray:
+    """The proxy family `nb * npre * (npre + c) + nb`."""
+    return nb * npre * (npre + c) + nb
+
+
+def fitted_c(nb: np.ndarray, npre: np.ndarray, resident: np.ndarray) -> float | None:
+    """The least-squares `c` of `resident ~ a nb npre**2 + b nb npre`
+    (`c = b / a`, rounded to 0.1), or None when the fit cannot weigh a
+    schedule: a leading coefficient `a` that is not positive (the GEMM term
+    must grow with `npre`), or a weight that is not finite and nonnegative
+    (`contiguous` would clip it to zero and `lpt` chase the most negative
+    load, either putting every batch on one rank)."""
+    a = np.stack([nb * npre**2, nb * npre], axis=1)
+    coef, *_ = np.linalg.lstsq(a, resident, rcond=None)
+    if not (np.isfinite(coef).all() and coef[0] > 0.0):
+        return None
+    c = round(float(coef[1] / coef[0]), 1)
+    w = proxy(nb, npre, c)
+    if not (np.isfinite(w).all() and (w >= 0.0).all()):
+        return None
+    return c
+
+
 def imbalance(true: np.ndarray, owner: np.ndarray, parts: int) -> float:
     per = np.bincount(owner, weights=true, minlength=parts)
     return float(per.max() / per.mean())
@@ -107,8 +130,8 @@ def main(paths: list[str]) -> None:
         recompute = resident + d["t_ao"]
         a = np.stack([nb * npre**2, nb * npre], axis=1)
         coef, *_ = np.linalg.lstsq(a, resident, rcond=None)
-        c_fit = coef[1] / coef[0]
         rel = np.abs(a @ coef - resident).sum() / resident.sum()
+        c_fit = fitted_c(nb, npre, resident)
         print(f"== {path}: {len(nb)} batches, {int(nb.sum())} points")
         print(
             f"   mean nact/npre = {nact.sum() / npre.sum():.3f}; "
@@ -116,10 +139,18 @@ def main(paths: list[str]) -> None:
             f"(ao {d['t_ao'].sum():.3f}, dens {d['t_dens'].sum():.3f}, "
             f"xc {d['t_xc'].sum():.3f}, pot {d['t_pot'].sum():.3f})"
         )
-        print(
-            f"   fit resident ~ nb*npre*(npre + c): c = {c_fit:.1f} "
-            f"(sum |residual| / sum = {rel:.3f})"
-        )
+        if c_fit is None:
+            print(
+                f"   fit resident ~ nb*npre*(npre + c): unavailable (coefficients "
+                f"{coef[0]:.3e}, {coef[1]:.3e} give no nonnegative weights); "
+                f"only the fixed c are scored"
+            )
+        else:
+            print(
+                f"   fit resident ~ nb*npre*(npre + c): c = {c_fit:.1f} "
+                f"(sum |residual| / sum = {rel:.3f})"
+            )
+        cs = (0.0, 16.0) if c_fit is None else (0.0, 16.0, c_fit)
         n = len(nb)
         idx = np.arange(n)
         schemes: dict[str, callable] = {
@@ -128,14 +159,14 @@ def main(paths: list[str]) -> None:
             "contig-nb": lambda p: contiguous(nb, p),
             "contig-nb*npre": lambda p: contiguous(nb * npre, p),
         }
-        for c in (0.0, 16.0, round(c_fit, 1)):
-            w = nb * npre * (npre + c) + nb
+        for c in cs:
+            w = proxy(nb, npre, c)
             schemes[f"contig-npre(c={c:g})"] = lambda p, w=w: contiguous(w, p)
         schemes["contig-oracle"] = lambda p: contiguous(resident, p)
-        for c in (0.0, 16.0, round(c_fit, 1)):
-            w = nb * npre * (npre + c) + nb
+        for c in cs:
+            w = proxy(nb, npre, c)
             schemes[f"lpt-npre(c={c:g})"] = lambda p, w=w: lpt(w, p)
-        w16 = nb * npre * (npre + 16.0) + nb
+        w16 = proxy(nb, npre, 16.0)
         schemes["greedy-npre(c=16)"] = lambda p: greedy_in_order(w16, p)
         schemes["greedy-nb"] = lambda p: greedy_in_order(nb, p)
         print(
