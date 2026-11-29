@@ -413,6 +413,31 @@ fn f32_rounding() -> F32Rounding {
 }
 
 thread_local! {
+    /// Fault injection ([`fail_ri_j_set_up_for_test`]): the next RI-J
+    /// construction on this thread fails.
+    static FAIL_SET_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make every RI-J construction on THIS thread fail (a rank-local set-up
+/// error, as a metric that will not factor) until the guard drops. Test hook
+/// for the MPI tests that check a failing rank fails every rank.
+#[doc(hidden)]
+pub fn fail_ri_j_set_up_for_test() -> FailSetUpGuard {
+    FAIL_SET_UP.with(|c| c.set(true));
+    FailSetUpGuard(())
+}
+
+/// Clears [`fail_ri_j_set_up_for_test`] on drop.
+#[doc(hidden)]
+pub struct FailSetUpGuard(());
+
+impl Drop for FailSetUpGuard {
+    fn drop(&mut self) {
+        FAIL_SET_UP.with(|c| c.set(false));
+    }
+}
+
+thread_local! {
     /// Why the RI-J builders on this thread were asked for their precision,
     /// while a caller that knows it builds them ([`with_request_source`]).
     static REQUEST_SOURCE: std::cell::Cell<Option<RiJPrecisionSource>> =
@@ -872,6 +897,11 @@ impl<'a> DfJ<'a> {
         // every thread enough stack — see ferric_core::blas_threads.) A metric
         // that is not numerically positive definite is a hard error, never a
         // silently garbage inverse.
+        if FAIL_SET_UP.with(std::cell::Cell::get) {
+            return Err(FerricError::General(
+                "RI-J set-up: injected failure (fail_ri_j_set_up_for_test)".into(),
+            ));
+        }
         let v_chol = v.factorizec(UPLO::Lower).map_err(|e| {
             FerricError::Lapack(format!(
                 "Cholesky of the DF-J Coulomb metric failed (V is not numerically \

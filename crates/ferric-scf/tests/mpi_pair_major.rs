@@ -804,6 +804,44 @@ fn mpi_pair_major_a_failed_plan_on_one_rank_fails_every_rank() {
     );
 }
 
+/// An RI-J set-up that fails on ONE rank (rank `size − 1`, by the test
+/// hook) after the distributed aux-major fill fails the SCF on EVERY rank,
+/// promptly, instead of the others entering the first J/K reduction alone.
+#[test]
+fn mpi_pair_major_a_failed_ri_j_set_up_on_one_rank_fails_every_rank() {
+    let _watchdog = Watchdog::start(std::time::Duration::from_secs(120));
+    let world = ParallelContext::default();
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let cfg = RhfConfig::default()
+        .with_df_j_aux(AUX)
+        .with_df_k_aux(AUX)
+        .with_density_conv(1e-9)
+        .with_max_iter(100);
+    let _layout = override_pair_layout_for_test(false);
+    let failing = world.rank + 1 == world.size;
+    let r = {
+        let _fail = failing.then(ferric_scf::df_j::fail_ri_j_set_up_for_test);
+        solve_rhf(&world, &mol, &obs, op, &bounds, &cfg)
+    };
+    let (_, lo) = extremes(&world, f64::from(u8::from(r.is_err())));
+    eprintln!(
+        "[ri-j] rank {}/{}: {}",
+        world.rank,
+        world.size,
+        match &r {
+            Ok(res) => format!("converged E = {:.12}", res.energy),
+            Err(e) => format!("failed: {e}"),
+        }
+    );
+    assert!(
+        lo == 1.0,
+        "some rank ran the SCF although a rank's RI-J set-up failed"
+    );
+}
+
 /// Rank-different storage tiers keep the ranks in lockstep: with rank
 /// `size − 1` on a short memory pool its tensors (and its MINAO guess's
 /// free-atom RI-JK tensors) sit on other tiers than the others', so its

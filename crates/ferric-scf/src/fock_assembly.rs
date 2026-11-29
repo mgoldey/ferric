@@ -69,6 +69,7 @@
 
 use crate::df_j::{DfJ, ResolvedRiJPrecision, RiJPrecision};
 use crate::df_k::{DfK, PairRoute};
+use crate::df_pair::agree_ok;
 use crate::fock::KBuilder;
 use crate::options::KBuilderKind;
 use crate::split_rij::RiJ;
@@ -79,6 +80,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::{jk_storage, JkStorage};
 use ndarray::Array2;
+
+/// What a failed (or elsewhere failed) multi-rank RI-J set-up names.
+const RI_J_SET_UP: &str = "RI-J set-up on several ranks";
 
 /// Default JK-fit auxiliary basis when the caller hasn't set one (the same
 /// default the solvers use for RI-J/RI-K auto-selection).
@@ -450,7 +454,11 @@ fn build_df_jk_impl<'a>(
                         j_pair_thresh,
                         j_precision,
                         j_site,
-                    )?;
+                    );
+                    // No collective inside, but the SCF's first J/K
+                    // reduction follows: a rank whose RI-J set-up failed
+                    // must not leave the others in it.
+                    let df_j = agree_ok(ctx, df_j, RI_J_SET_UP)?;
                     return Ok((Some(RiJ::Stored(df_j)), Some(df_k)));
                 }
                 // What the declined attempt computed of DF-K's metric.
@@ -548,14 +556,16 @@ fn build_df_jk_impl<'a>(
                 DfK::try_distributed_aux(ctx, op, (prep, &dfbs), ooc_budget, k_precision, metric)?
             {
                 let df_k = Some(df_k);
-                let mut df_j = DfJ::from_source_beside(
+                let df_j = DfJ::from_source_beside(
                     raw,
                     op,
                     &dfbs,
                     (ooc_budget, rij_f32_beside(df_k.as_ref(), ooc_budget)),
                     Some(ctx),
                     j_precision,
-                )?;
+                );
+                // As above: agreed before the SCF's first J/K reduction.
+                let mut df_j = agree_ok(ctx, df_j, RI_J_SET_UP)?;
                 if !crate::df_j::dfj_f32_wanted(j_precision) {
                     df_j.route_device_by(j_site);
                 }
@@ -563,7 +573,7 @@ fn build_df_jk_impl<'a>(
                 yield_device_to_k(&mut df_j, &df_k);
                 return Ok((df_j, df_k));
             }
-            let df_j = Some(RiJ::Stored(DfJ::new_for_jk(
+            let df_j = DfJ::new_for_jk(
                 op,
                 mol,
                 prep,
@@ -573,7 +583,10 @@ fn build_df_jk_impl<'a>(
                 j_pair_thresh,
                 j_precision,
                 j_site,
-            )?));
+            );
+            // Agreed before DF-K's set-up below, whose metric vote is a
+            // collective.
+            let df_j = Some(RiJ::Stored(agree_ok(ctx, df_j, RI_J_SET_UP)?));
             let df_k = Some(DfK::new_banded_with_precision(
                 op,
                 prep,
