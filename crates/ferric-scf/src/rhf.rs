@@ -2515,6 +2515,7 @@ fn solve_rhf_impl(
         crate::aurora::TARGET_JK_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let e_xc_joined = jk.build_fock(&inp, &mut st, (iter, &jk_ladder), &mut phases)?;
         let energy = st.energy(&inp, &mut jk, e_xc_joined, hook.as_mut(), &mut phases)?;
+        let energy = st.hold_root_state(ctx, energy);
         let err_max = st.measure(&inp, &jk, iter, energy, &mut phases);
         match st.gate(&inp, &mut jk, (iter, &jk_ladder), energy, err_max)? {
             RhfGate::Iterate => {}
@@ -3345,6 +3346,20 @@ struct RhfState {
 }
 
 impl RhfState {
+    /// Rank 0's iteration state on every rank, and its energy
+    /// ([`crate::driver::hold_root_state`]): F, D, the MOs and orbital
+    /// energies, the cached C_occ, and the carried ΔP.
+    fn hold_root_state(&mut self, ctx: &ParallelContext, energy: f64) -> f64 {
+        let mut scalars = [energy, self.mon.dp_rms, self.mon.dp_max];
+        let mut arrays = vec![&mut self.f, &mut self.d, &mut self.last_c];
+        if let Some(c_occ) = self.d_occ.as_mut() {
+            arrays.push(c_occ);
+        }
+        crate::driver::hold_root_state(ctx, &mut arrays, &mut [&mut scalars, &mut self.last_eps]);
+        [_, self.mon.dp_rms, self.mon.dp_max] = scalars;
+        scalars[0]
+    }
+
     fn new(inp: &RhfInputs<'_, '_>, d: Array2<f64>) -> Self {
         let n = inp.prep.nbasis();
         let config = inp.config;

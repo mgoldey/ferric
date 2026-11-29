@@ -1024,6 +1024,7 @@ fn solve_uhf_impl(
         )?;
         (st.f_a, st.f_b) = (f_a, f_b);
         let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases)?;
+        let energy = st.hold_root_state(ctx, energy);
         let (sig, err_max) = st.measure(&inp, &xc, iter, energy, &mut phases);
         let swapped = match st.gate(
             &inp,
@@ -1280,6 +1281,26 @@ struct UhfState {
 }
 
 impl UhfState {
+    /// Rank 0's iteration state on every rank, and its energy
+    /// ([`crate::driver::hold_root_state`]): both spins' F, D, MOs and cached
+    /// C_occ, and the carried ΔP.
+    fn hold_root_state(&mut self, ctx: &ParallelContext, energy: f64) -> f64 {
+        let mut scalars = [energy, self.mon.dp_rms, self.mon.dp_max];
+        let mut arrays = vec![
+            &mut self.f_a,
+            &mut self.f_b,
+            &mut self.d_a,
+            &mut self.d_b,
+            &mut self.c_a,
+            &mut self.c_b,
+        ];
+        arrays.extend(self.d_occ_a.as_mut());
+        arrays.extend(self.d_occ_b.as_mut());
+        crate::driver::hold_root_state(ctx, &mut arrays, &mut [&mut scalars]);
+        [_, self.mon.dp_rms, self.mon.dp_max] = scalars;
+        scalars[0]
+    }
+
     fn new(inp: &UhfInputs<'_, '_>, (c_a, c_b): (Array2<f64>, Array2<f64>)) -> Self {
         let (nocc_a, nocc_b) = inp.nocc;
         let config = inp.config;

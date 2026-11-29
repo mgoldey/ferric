@@ -42,6 +42,10 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ndarray::Array2;
 
+#[path = "common/watchdog.rs"]
+mod watchdog;
+use watchdog::Watchdog;
+
 fn gamma(n: usize) -> f64 {
     let u = f64::EPSILON / 2.0;
     let nu = n as f64 * u;
@@ -362,30 +366,6 @@ fn mpi_xc_grid_scf_energies_match_single_rank() {
     let (hi, _) = ctx.all_reduce_extremes(worst);
     if ctx.is_root() {
         eprintln!("[scf] worst |E(dist) − E(one rank)| over ranks: {hi:.2e} Eh");
-    }
-}
-
-/// Aborts the process if not dropped within `limit`: a rank stuck in a
-/// collective its peers skipped never returns, and a hung job is the failure
-/// this guards against, so it must fail the run rather than stall it.
-struct Watchdog(Option<std::sync::mpsc::Sender<()>>);
-
-impl Watchdog {
-    fn start(limit: std::time::Duration) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
-                eprintln!("[fault] watchdog: no result after {limit:?}, a rank is hung; aborting");
-                std::process::abort();
-            }
-        });
-        Self(Some(tx))
-    }
-}
-
-impl Drop for Watchdog {
-    fn drop(&mut self) {
-        self.0.take();
     }
 }
 

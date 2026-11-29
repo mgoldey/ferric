@@ -1467,6 +1467,50 @@ pub(crate) fn solvent_terms(
     Ok((e_cosmo, e_pcm, e_pol, induced_dipoles))
 }
 
+/// Overwrite an SCF iteration's state on every rank with rank 0's bytes:
+/// each array of `arrays` and each slice of `flat` (scalars such as the
+/// energy and the carried ΔP), one broadcast each. No-op without a live
+/// multi-rank world, so a single-rank run is untouched.
+///
+/// Every rank runs the whole SCF loop on replicated state, and only the J, K
+/// and XC contributions are reduced over the ranks. That state is NOT
+/// bit-identical by construction: a rank-local step upstream can round
+/// differently on one rank (the MINAO guess's free-atom RI-JK solve picks
+/// its storage tier from THAT rank's memory pool; an all-reduce may round
+/// per rank; a rank may run other BLAS thread counts), and then every
+/// control decision downstream (the convergence and divergence gates, DIIS
+/// resets, the second-order switch, MOM, the occupation guard) would read
+/// rank-local inputs and could send the ranks down different paths, one of
+/// them into a collective the others never enter. The solvers call this
+/// once per iteration, right after the energy stage and before any of those
+/// decisions, so every decision of the iteration reads the same inputs on
+/// every rank.
+///
+/// Every rank must pass the same number of arrays and slices, of the same
+/// lengths (each solver derives them from rank-agreed control flow).
+pub(crate) fn hold_root_state(
+    ctx: &ParallelContext,
+    arrays: &mut [&mut Array2<f64>],
+    flat: &mut [&mut [f64]],
+) {
+    if !ctx.reduces() {
+        return;
+    }
+    for a in arrays.iter_mut() {
+        let data = a
+            .as_slice_memory_order_mut()
+            .expect("SCF state arrays are contiguous");
+        if !data.is_empty() {
+            ctx.broadcast_from_root(data);
+        }
+    }
+    for s in flat.iter_mut() {
+        if !s.is_empty() {
+            ctx.broadcast_from_root(s);
+        }
+    }
+}
+
 /// Convergence bookkeeping shared by every SCF variant: previous energy, the
 /// carried ΔP signals (INFINITY before the first density rebuild, so the gate
 /// can never fire on iteration 1), the divergence streak, and the stall

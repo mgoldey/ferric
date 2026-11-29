@@ -28,6 +28,10 @@ use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ndarray::Array2;
 
+#[path = "common/watchdog.rs"]
+mod watchdog;
+use watchdog::Watchdog;
+
 const AUX: &str = "def2-universal-jkfit";
 const WATER: &str = "3\nH2O\nO 0 0 0\nH 0 0.7572 0.5868\nH 0 -0.7572 0.5868\n";
 /// Two waters 6 Å apart: a 1e-5 Schwarz screen drops intermolecular pairs.
@@ -749,13 +753,9 @@ fn mpi_pair_major_a_short_pool_on_one_rank_declines_the_distributed_aux_fill() {
         taken_hi == 0.0,
         "a rank took the distributed fill although one rank's pool cannot hold both bands"
     );
-    // Not bitwise: declined, each rank builds its own whole raw tensor, and
-    // the short rank's lands on another tier (spilled, not in core), so its
-    // sums may round differently in the last bits.
-    assert!(
-        hi - lo <= 1e-10,
-        "the ranks disagree ({lo:.15} .. {hi:.15})"
-    );
+    // Bitwise although the short rank's tensors (and its guess's free-atom
+    // tensors) sit on other tiers: every rank holds rank 0's SCF state.
+    assert!(hi == lo, "the ranks disagree ({lo:.15} .. {hi:.15})");
     assert!(
         (short.energy - r1.energy).abs() <= 1e-10,
         "{} ranks give {:.15}, one rank {:.15}",
@@ -763,4 +763,97 @@ fn mpi_pair_major_a_short_pool_on_one_rank_declines_the_distributed_aux_fill() {
         short.energy,
         r1.energy
     );
+}
+
+/// Rank-different storage tiers keep the ranks in lockstep: with rank
+/// `size − 1` on a short memory pool its tensors (and its MINAO guess's
+/// free-atom RI-JK tensors) sit on other tiers than the others', so its
+/// rank-local arithmetic rounds differently, yet every rank reports the same
+/// converged flag, the same iteration count and the same energy to the bit,
+/// for RHF, UHF and ROHF, and the energy is the one-rank energy to 1e-10 Ha.
+/// The watchdog fails the run if a control decision split the ranks into a
+/// collective only some entered.
+#[test]
+fn mpi_pair_major_rank_different_tiers_keep_the_scf_in_lockstep() {
+    use ferric_core::memory::pool::{install_global, MemoryPool};
+    use ferric_scf::{solve_rohf, solve_uhf};
+    let _watchdog = Watchdog::start(std::time::Duration::from_secs(300));
+    let world = ParallelContext::default();
+    let one = ParallelContext::for_rank(0, 1);
+    let op = Operator::coulomb();
+    let cases = [
+        ("RHF H2O", WATER, 1, "rhf"),
+        ("UHF OH", "2\nOH\nO 0 0 0\nH 0 0 0.97\n", 2, "uhf"),
+        ("ROHF OH", "2\nOH\nO 0 0 0\nH 0 0 0.97\n", 2, "rohf"),
+    ];
+    for (name, xyz, mult, kind) in cases {
+        let mol = Molecule::parse_xyz(xyz, 0, mult).unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+        let naux = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap())
+            .unwrap()
+            .nbasis();
+        let n = obs.nbasis();
+        let (p0, p1) = world.aux_band(naux);
+        let band_bytes = (p1 - p0) * n * (n + 1) / 2 * 8;
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let mut cfg = RhfConfig::default()
+            .with_df_j_aux(AUX)
+            .with_df_k_aux(AUX)
+            .with_density_conv(1e-9)
+            .with_max_iter(100);
+        // The short-pool test's configuration: declined on several ranks,
+        // the short rank's tensors land on another tier.
+        cfg.three_index_budget_bytes = naux * n * n * 8 - 8;
+        let solve = |ctx: &ParallelContext| {
+            match kind {
+                "rhf" => solve_rhf(ctx, &mol, &obs, op, &bounds, &cfg),
+                "uhf" => solve_uhf(ctx, &mol, &obs, &bounds, &cfg),
+                _ => solve_rohf(ctx, &mol, &obs, op, &bounds, &cfg),
+            }
+            .unwrap()
+        };
+        let r1 = solve(&one);
+        let short_rank = world.size > 1 && world.rank + 1 == world.size;
+        let got = {
+            let _guard = short_rank.then(|| {
+                install_global(MemoryPool::with_capacity_bytes(2 * band_bytes - 8));
+                PoolGuard
+            });
+            solve(&world)
+        };
+        let (e_hi, e_lo) = extremes(&world, got.energy);
+        let (it_hi, it_lo) = extremes(&world, got.iterations as f64);
+        let (c_hi, c_lo) = extremes(&world, f64::from(u8::from(got.converged)));
+        eprintln!(
+            "[lockstep] {name} rank {}/{}: {} pool, {} iterations, converged {}, \
+             E(world) = {:.15} E(1 rank) = {:.15} diff {:.3e}",
+            world.rank,
+            world.size,
+            if short_rank { "short" } else { "no" },
+            got.iterations,
+            got.converged,
+            got.energy,
+            r1.energy,
+            got.energy - r1.energy
+        );
+        assert!(
+            c_lo == 1.0 && c_hi == 1.0,
+            "{name}: the ranks' converged flags differ"
+        );
+        assert!(
+            it_hi == it_lo,
+            "{name}: iterations {it_lo} .. {it_hi} over the ranks"
+        );
+        assert!(
+            e_hi == e_lo,
+            "{name}: the ranks' energies differ ({e_lo:.15} .. {e_hi:.15})"
+        );
+        assert!(
+            (got.energy - r1.energy).abs() <= 1e-10,
+            "{name}: {} ranks give {:.15}, one rank {:.15}",
+            world.size,
+            got.energy,
+            r1.energy
+        );
+    }
 }

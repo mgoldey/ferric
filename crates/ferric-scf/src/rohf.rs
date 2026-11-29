@@ -991,6 +991,7 @@ fn solve_rohf_impl(
         )?;
         (st.f_a, st.f_b) = (f_a, f_b);
         let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases)?;
+        let energy = st.hold_root_state(ctx, energy);
         // Swap witness: while a probe is outstanding, `energy` is the probe
         // determinant's unrelaxed energy (see OccupationGuard::on_energy).
         match st
@@ -1355,6 +1356,24 @@ struct RohfState {
 }
 
 impl RohfState {
+    /// Rank 0's iteration state on every rank, and its energy
+    /// ([`crate::driver::hold_root_state`]): F_α, F_β, D_α, D_β, the MOs, the
+    /// previous total density and the carried ΔP.
+    fn hold_root_state(&mut self, ctx: &ParallelContext, energy: f64) -> f64 {
+        let mut scalars = [energy, self.mon.dp_rms, self.mon.dp_max];
+        let mut arrays = vec![
+            &mut self.f_a,
+            &mut self.f_b,
+            &mut self.d_a,
+            &mut self.d_b,
+            &mut self.c,
+        ];
+        arrays.extend(self.prev_d_total.as_mut());
+        crate::driver::hold_root_state(ctx, &mut arrays, &mut [&mut scalars]);
+        [_, self.mon.dp_rms, self.mon.dp_max] = scalars;
+        scalars[0]
+    }
+
     fn new(
         inp: &RohfInputs<'_, '_>,
         c: Array2<f64>,
