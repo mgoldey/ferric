@@ -95,12 +95,21 @@ pub(crate) struct ScfEnv<'a> {
 ///   [`budget_beside_nlc`].
 ///
 /// Nothing here reads the thread count at an explicit budget.
-pub(crate) fn raw_budget(config_bytes: usize, plan: ferric_dft::xc_trait::XcMemoryPlan) -> usize {
+///
+/// Under MPI every rank calls this at the same point: the auto budget takes
+/// the ranks' mean plan off the node (`node_plan_per_rank`, one all-reduce),
+/// so ranks whose plans differ do not over-commit it together.
+pub(crate) fn raw_budget(
+    ctx: &ParallelContext,
+    config_bytes: usize,
+    plan: ferric_dft::xc_trait::XcMemoryPlan,
+) -> usize {
     use ferric_core::memory::{
-        auto_cgroup_ceiling_bytes, pool, resolve_budget_after, BudgetSource,
+        auto_cgroup_ceiling_bytes, node_plan_per_rank, pool, resolve_budget_after, BudgetSource,
     };
     let explicit = (config_bytes != 0).then_some(config_bytes);
-    let res = resolve_budget_after(explicit, plan.resident_if_alone);
+    let node_plan = node_plan_per_rank(ctx, plan.resident_if_alone);
+    let res = resolve_budget_after(explicit, node_plan);
     budget_beside_nlc(
         res.bytes,
         res.source == BudgetSource::AutoDetected,
@@ -367,7 +376,7 @@ pub(crate) fn prepare<'a>(
         }
         _ => None,
     };
-    let ooc_budget = raw_budget(config.three_index_budget_bytes, xc_plan);
+    let ooc_budget = raw_budget(ctx, config.three_index_budget_bytes, xc_plan);
     let (dfk_sr, dfk_lr) = if k_mix.omega > 0.0 {
         // RSH exchange is density-fitted ONLY: there is no conventional
         // four-centre erf/erfc exchange path. The explicit opt-out
@@ -1668,9 +1677,10 @@ mod raw_budget_tests {
             nlc_bytes,
             resident_if_alone: 3000,
         };
-        assert_eq!(raw_budget(10_000, plan(0, 0)), 10_000);
-        assert_eq!(raw_budget(10_000, plan(0, 500)), 9_500, "no pool");
-        assert_eq!(raw_budget(10_000, plan(500, 500)), 9_500, "pool");
+        let one = ParallelContext::for_rank(0, 1);
+        assert_eq!(raw_budget(&one, 10_000, plan(0, 0)), 10_000);
+        assert_eq!(raw_budget(&one, 10_000, plan(0, 500)), 9_500, "no pool");
+        assert_eq!(raw_budget(&one, 10_000, plan(500, 500)), 9_500, "pool");
     }
 
     #[test]
@@ -1727,8 +1737,12 @@ mod raw_budget_tests {
             ..Default::default()
         };
         let want = 0.8 * x as f64;
+        let one = ParallelContext::for_rank(0, 1);
         let drops: Vec<usize> = (0..5)
-            .map(|_| raw_budget(0, XcMemoryPlan::default()).saturating_sub(raw_budget(0, plan)))
+            .map(|_| {
+                raw_budget(&one, 0, XcMemoryPlan::default())
+                    .saturating_sub(raw_budget(&one, 0, plan))
+            })
             .collect();
         assert!(
             drops.iter().any(|&d| (d as f64 - want).abs() < 0.25 * want),

@@ -13,7 +13,9 @@
 //! * one rank (`mpirun -np 1`, or no launcher) leaves the data untouched;
 //! * a reduction split into count-limited chunks (the `i32` count limit) sums
 //!   every element exactly once, chunk edges included;
-//! * an array in any memory layout reduces in LOGICAL element order.
+//! * an array in any memory layout reduces in LOGICAL element order;
+//! * `memory::node_plan_per_rank` gives every rank the rounded-up mean of
+//!   the ranks' plans, and an equal plan unchanged.
 //!
 //! Build and launch, as CI does:
 //!   cargo test -p ferric-core --features mpi --test mpi_reduce_in_place --no-run
@@ -158,4 +160,18 @@ fn array_sum_reduces_in_logical_order_for_any_layout() {
             assert_eq!(big[[2 * i + 1, j]], -1.0, "strided view touched a gap row");
         }
     }
+}
+
+#[test]
+fn node_plan_per_rank_is_the_rounded_up_mean_of_the_ranks_plans() {
+    use ferric_core::memory::node_plan_per_rank;
+    let ctx = ParallelContext::new();
+    // Plans that differ per rank and do not divide evenly.
+    let plan = |r: usize| (11usize << 30) - r * (3 << 30) + r;
+    let got = node_plan_per_rank(&ctx, plan(ctx.rank));
+    let want = (0..ctx.size).map(plan).sum::<usize>().div_ceil(ctx.size);
+    assert_eq!(got, want, "rank {} of {}", ctx.rank, ctx.size);
+    // Equal plans: the plan itself, on every rank.
+    assert_eq!(node_plan_per_rank(&ctx, 6 << 30), 6 << 30);
+    assert_eq!(node_plan_per_rank(&ctx, 0), 0);
 }

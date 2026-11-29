@@ -269,10 +269,47 @@ pub fn resolve_budget(explicit: Option<usize>) -> BudgetResolution {
 /// count ([`crate::parallel::local_ranks_per_node`]) when this process is in
 /// a multi-rank MPI world, else 1.
 pub fn node_sharers() -> usize {
-    match crate::parallel::mpi_world() {
-        Some((_, size)) if size > 1 => crate::parallel::local_ranks_per_node(),
+    node_sharers_with(crate::parallel::mpi_world(), |k| std::env::var(k).ok())
+}
+
+/// [`node_sharers`] for a given `world` (`(rank, size)`, `None` without MPI)
+/// and env lookup `get`: the testable core. A launcher hint that parses (a
+/// parsed 1 included) is used, clamped to the world; NO hint counts every
+/// rank as local ([`crate::parallel::ranks_sharing_node`]), so ranks that
+/// share a node without saying so never each budget against the whole node.
+/// That over-divides on a multi-node run with an unknown launcher, the safe
+/// direction for a memory budget (the thread plan, a performance knob, falls
+/// back to 1 instead: [`crate::parallel::local_ranks_per_node`]).
+#[doc(hidden)]
+pub fn node_sharers_with(
+    world: Option<(usize, usize)>,
+    get: impl Fn(&str) -> Option<String>,
+) -> usize {
+    match world {
+        Some((_, size)) if size > 1 => {
+            crate::parallel::ranks_sharing_node(size, crate::parallel::local_ranks_hint_with(get))
+        }
         _ => 1,
     }
+}
+
+/// The plan [`resolve_budget_after`] should take off per node-local rank:
+/// the mean of every rank's `own` planned bytes, rounded up (one all-reduce),
+/// so ranks whose plans differ all budget from one node total; `own` itself
+/// without a multi-rank world. Equal plans give `own` exactly. Same call-site
+/// rule as [`crate::parallel::ParallelContext::all_reduce_sum`]: every rank
+/// calls it, at the same point.
+///
+/// The mean is over the WORLD, which is the node's mean on one node; on
+/// several nodes it stands in for each node's own mean.
+pub fn node_plan_per_rank(ctx: &crate::parallel::ParallelContext, own: usize) -> usize {
+    if !ctx.reduces() {
+        return own;
+    }
+    // Exact: byte counts below 2^53, and a sum of them, are exact in f64.
+    let mut sum = [own as f64];
+    ctx.all_reduce_sum(&mut sum);
+    (sum[0] as usize).div_ceil(ctx.size.max(1))
 }
 
 /// `r` with an auto-detected budget divided among `sharers` processes (each
@@ -688,8 +725,10 @@ static COLLAPSE_SEEN: std::sync::Mutex<Option<std::collections::HashSet<Collapse
 /// bytes twice over: this applies the fall in advance. A cgroup limit does not
 /// move with usage, and every other source is fixed, so neither changes. Under
 /// MPI the result is this rank's share, as for [`resolve_budget`], after every
-/// node-local rank's plan (taken to be this rank's) has come off the node's
-/// `MemAvailable`: see [`rank_budget_after`].
+/// node-local rank's plan has come off the node's `MemAvailable`, with
+/// `planned_bytes` the plan per rank: the ranks' mean
+/// ([`node_plan_per_rank`]) where plans differ. See [`rank_budget_after`]:
+/// plans that use the node up leave 1 byte, not the budget before them.
 pub fn resolve_budget_after(explicit: Option<usize>, planned_bytes: usize) -> BudgetResolution {
     let res = resolve_budget(explicit);
     if res.source != BudgetSource::AutoDetected {
@@ -709,17 +748,17 @@ pub fn resolve_budget_after(explicit: Option<usize>, planned_bytes: usize) -> Bu
 
 /// This rank's share of the auto budget left once every one of the `sharers`
 /// node-local ranks has made its planned allocation: the arithmetic of
-/// [`resolve_budget_after`]. `None` when nothing would be left (or nothing
-/// can be read).
+/// [`resolve_budget_after`]. `None` only when nothing can be read (no cgroup
+/// limit and no `MemAvailable`); plans that use the node up leave the
+/// minimum, 1 byte, never the budget from before the plans.
 ///
 /// `meminfo` is the NODE's `MemAvailable`, and every local rank plans its own
 /// bytes out of it, so `sharers` times this rank's plan comes off before the
 /// split. Taking off only this rank's own plan would over-commit the node by
-/// `(sharers - 1)` plans. The ranks' plans differ a little (XC batches are
-/// cost-balanced per rank), yet no collective is needed: summed over the
-/// ranks, each rank's `sharers x plan / sharers` gives exactly the node's
-/// total plan, the same node-wide figure an agreed sum would give. At
-/// `sharers <= 1` this is [`auto_budget_after`] unchanged.
+/// `(sharers - 1)` plans. Ranks whose plans differ pass their mean
+/// ([`node_plan_per_rank`]), so every rank takes the same node total off and
+/// none clamps at zero while another does not. At `sharers <= 1` this is
+/// [`auto_budget_after`], with an exhausted figure raised to 1 byte.
 #[must_use]
 pub fn rank_budget_after(
     cgroup: Option<usize>,
@@ -729,7 +768,7 @@ pub fn rank_budget_after(
 ) -> Option<usize> {
     let sharers = sharers.max(1);
     let node_plan = planned_per_rank.saturating_mul(sharers);
-    let bytes = auto_budget_after(cgroup, meminfo, node_plan).filter(|&b| b > 0)?;
+    let bytes = auto_budget_after(cgroup, meminfo, node_plan)?;
     Some((bytes / sharers).max(1))
 }
 
@@ -1080,23 +1119,74 @@ mod tests {
         for (c, m, p) in [
             (None, Some(1000), 0),
             (None, Some(1000), 500),
-            (None, Some(1000), 1000),
             (Some(600), Some(1000), 300),
             (Some(600), Some(1000), 500),
             (Some(600), None, 500),
             (None, None, 0),
         ] {
-            assert_eq!(
-                rank_budget_after(c, m, p, 1),
-                auto_budget_after(c, m, p).filter(|&b| b > 0)
-            );
+            assert_eq!(rank_budget_after(c, m, p, 1), auto_budget_after(c, m, p));
         }
         // A cgroup limit is the ranks' common ceiling and does not move with
         // usage: split, not reduced.
         assert_eq!(rank_budget_after(Some(600), None, 500, 2), Some(240));
-        // Plans that leave the node nothing: no figure (the caller keeps the
-        // plain auto budget, as at one rank).
-        assert_eq!(rank_budget_after(None, Some(1000), 600, 2), None);
+    }
+
+    /// Plans that use up the node leave the minimum budget, not the plain
+    /// budget from before the plans: the reviewer's 2 ranks planning 11 GiB on
+    /// 20 GiB would otherwise each get back the full 8 GiB share. Only an
+    /// unreadable figure (no cgroup limit, no `MemAvailable`) gives `None`, for
+    /// the caller to keep the budget it already has.
+    #[test]
+    fn exhausted_memory_leaves_the_minimum_not_the_unplanned_budget() {
+        const GIB: usize = 1 << 30;
+        assert_eq!(
+            rank_budget_after(None, Some(20 * GIB), 11 * GIB, 2),
+            Some(1)
+        );
+        assert_eq!(rank_budget_after(None, Some(1000), 600, 2), Some(1));
+        assert_eq!(rank_budget_after(None, Some(1000), 1000, 1), Some(1));
+        assert_eq!(rank_budget_after(None, Some(1000), 5000, 1), Some(1));
+        assert_eq!(rank_budget_after(None, None, 0, 2), None);
+        assert_eq!(rank_budget_after(None, None, 5000, 1), None);
+    }
+
+    /// Ranks whose plans differ budget from their MEAN ([`node_plan_per_rank`]):
+    /// 11 and 8 GiB on 20 GiB leave 0.8 x (20 - 19) / 2 = 0.4 GiB each, and
+    /// the node holds 19.8 GiB. Equal plans keep the per-rank figure exactly
+    /// (two 6 GiB plans: 3.2 GiB each). Without a world the mean is the own plan.
+    #[test]
+    fn unequal_plans_budget_from_the_ranks_mean() {
+        const GIB: usize = 1 << 30;
+        let mean = (11 * GIB + 8 * GIB).div_ceil(2);
+        let each = rank_budget_after(None, Some(20 * GIB), mean, 2).unwrap();
+        assert!(2 * each + 19 * GIB <= 20 * GIB, "{each}");
+        let six = rank_budget_after(None, Some(20 * GIB), 6 * GIB, 2).unwrap();
+        assert_eq!(six, ((8 * GIB) as f64 * AUTO_FRACTION) as usize / 2);
+        let pinned = crate::parallel::ParallelContext::for_rank(1, 3);
+        assert_eq!(node_plan_per_rank(&pinned, 7 * GIB), 7 * GIB);
+        let one = crate::parallel::ParallelContext::for_rank(0, 1);
+        assert_eq!(node_plan_per_rank(&one, 5), 5);
+    }
+
+    /// A multi-rank world with no launcher hint counts every rank as local
+    /// (the conservative split), so the node's memory is never handed out
+    /// in full to each rank; a parsed hint, a parsed 1 included, is used as
+    /// given (clamped to the world); one rank or no world is 1.
+    #[test]
+    fn node_sharers_without_a_launcher_hint_counts_every_rank() {
+        let none = |_: &str| None::<String>;
+        let ompi = |v: &'static str| {
+            move |k: &str| (k == "OMPI_COMM_WORLD_LOCAL_SIZE").then(|| v.to_string())
+        };
+        let slurm_garbage = |k: &str| (k == "SLURM_NTASKS_PER_NODE").then(|| "4,2".to_string());
+        assert_eq!(node_sharers_with(None, none), 1);
+        assert_eq!(node_sharers_with(Some((0, 1)), none), 1);
+        assert_eq!(node_sharers_with(Some((0, 1)), ompi("8")), 1);
+        assert_eq!(node_sharers_with(Some((1, 4)), none), 4);
+        assert_eq!(node_sharers_with(Some((1, 4)), slurm_garbage), 4);
+        assert_eq!(node_sharers_with(Some((1, 4)), ompi("2")), 2);
+        assert_eq!(node_sharers_with(Some((1, 4)), ompi("1")), 1);
+        assert_eq!(node_sharers_with(Some((1, 4)), ompi("9")), 4);
     }
 
     // FERRIC_* budget env vars are process-global; the default harness runs
