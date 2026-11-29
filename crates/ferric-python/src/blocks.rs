@@ -657,6 +657,11 @@ impl PyAoIntegrals {
     fn nao(&self) -> usize {
         self.prep.nbasis()
     }
+    /// Number of auxiliary functions `aux` places on this molecule: the first
+    /// axis of `df_mo`, and what `aux_range` bands (builds no integrals).
+    fn n_aux(&self, aux: &PyBasisSet) -> PyResult<usize> {
+        Ok(self.aux_prep(aux)?.nbasis())
+    }
     /// Electron count after ECP core removal (what the SCF occupies).
     #[getter]
     fn nelec(&self) -> i32 {
@@ -958,23 +963,36 @@ impl PyAoIntegrals {
     /// shape (naux, k1, k2), so that (pq|rs) ≈ Σ_P B^P_pq B^P_rs. V is the
     /// (P|Q) metric under the same operator (RI-MP2's `metric_inverse_sqrt`:
     /// Cholesky, or a regularized eigh for erf).
-    #[pyo3(signature = (aux, c1, c2, operator="coulomb", omega=None))]
+    ///
+    /// `aux_range=(p0, p1)` returns only rows `[p0, p1)` of that tensor,
+    /// shape (p1 - p0, k1, k2), equal to `df_mo(...)[p0:p1]`. The fit mixes
+    /// every auxiliary function, so the raw (Q|pq) still runs over all Q (in
+    /// blocks, never held whole): per call the memory is the metric factor
+    /// (naux^2) plus the band, not (naux, k1, k2). This is what a rank of an
+    /// MPI job asks for (`ferric.parallel.world().aux_band(naux)`).
+    #[pyo3(signature = (aux, c1, c2, operator="coulomb", omega=None, aux_range=None))]
     fn df_mo<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
         aux: &PyBasisSet,
         c1: PyReadonlyArray2<'py, f64>,
         c2: PyReadonlyArray2<'py, f64>,
         operator: &str,
         omega: Option<f64>,
+        aux_range: Option<(usize, usize)>,
     ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+        let py = slf.py();
+        let this = slf.get();
         let op = parse_operator(operator, omega)?;
-        let n = self.prep.nbasis();
+        let n = this.prep.nbasis();
         let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
-        let dfbs = self.aux_prep(aux)?;
-        let obs = &self.prep;
+        let dfbs = this.aux_prep(aux)?;
+        let obs = &this.prep;
+        let band = df_batches::check_aux_range(aux_range, dfbs.nbasis(), "df_mo")?;
         let b = py
             .allow_threads(|| -> Result<Array3<f64>, FerricError> {
+                if aux_range.is_some() {
+                    return df_batches::df_mo_band(op, obs, &dfbs, &c1, &c2, band);
+                }
                 let raw = eri3_tensor(op, obs, &dfbs)?;
                 let mo = ferric_mp2::mo_transform::transform_3center_ov(&raw, &c1, &c2);
                 let v = coulomb_metric_2c(op, &dfbs)?;
@@ -982,8 +1000,8 @@ impl PyAoIntegrals {
                 Ok(ferric_mp2::mo_transform::dress_3index(&mo, &v_is))
             })
             .map_err(make_err)?;
-        self.log
-            .note(self.op_use("df_mo", operator, omega, Some(aux)));
+        this.log
+            .note(this.op_use("df_mo", operator, omega, Some(aux)));
         Ok(PyArray3::from_owned_array(py, b))
     }
     /// `df_mo(aux, c1, c2)` streamed in batches of the first MO index:
@@ -1011,7 +1029,7 @@ impl PyAoIntegrals {
     /// batch (one row if unset) does not fit it raises `ValueError`, before
     /// C1 and C2 are copied.
     /// The iterator's `path` says which path runs.
-    #[pyo3(signature = (aux, c1, c2, *, batch_size=None, max_gb=None, operator="coulomb", omega=None))]
+    #[pyo3(signature = (aux, c1, c2, *, batch_size=None, max_gb=None, operator="coulomb", omega=None, aux_range=None))]
     #[allow(clippy::too_many_arguments)]
     fn df_mo_batches(
         slf: &Bound<'_, Self>,
@@ -1022,12 +1040,14 @@ impl PyAoIntegrals {
         max_gb: Option<f64>,
         operator: &str,
         omega: Option<f64>,
+        aux_range: Option<(usize, usize)>,
     ) -> PyResult<PyDfMoBatches> {
         let opts = df_batches::DfMoBatchesOptions {
             batch_size,
             max_gb,
             operator,
             omega,
+            aux_range,
         };
         df_batches::df_mo_batches(slf, aux, c1, c2, opts)
     }

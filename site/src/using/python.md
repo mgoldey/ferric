@@ -775,10 +775,11 @@ results vary at the last bit from run to run. `run_rhf`, `run_uhf`,
 `ThreadPoolExecutor` run in parallel. The other drivers hold it. For throughput
 across many molecules, prefer many single-threaded processes.
 
-Do not run a Python script under `mpirun`. The bindings expose no rank or
-world-size accessor, so every rank runs the whole script. Distributed-memory
-runs go through the CLI built from source with MPI; see
-[Installation](./installation.md#mpi).
+A Python script runs under `mpirun` only when it is written for it: without
+`ferric.parallel` every rank runs the whole script and prints and writes it
+N times. Whole calculations go through the CLI built with MPI (see
+[Installation](./installation.md#mpi)); scripts built from the blocks use
+[`ferric.parallel`](#distributed-memory-mpi).
 
 ## Full reference
 
@@ -1208,3 +1209,117 @@ Notes from these ports:
   all orbitals, 4 threads: `df_mo` peaks at 1181 MiB above baseline, the
   stream at 734 MiB with `max_gb=0.6` (half-transformed, 1.6 s against 2.0 to
   2.5 s) and 310 MiB with `max_gb=0.1` (recompute, 11 batches, 12.7 s).
+
+
+### Distributed memory (MPI)
+
+`ferric.parallel` lets a method-development script run SPMD, one Python
+process per rank:
+
+```text
+mpirun -np 4 python examples/python/ccd_from_blocks.py
+```
+
+It needs the MPI build (the `ferric-mpi` wheel, or `maturin develop --features
+mpi`); the default wheel links no MPI. There `ferric.parallel.world()` is rank
+0 of size 1 and every collective is a no-op, so the same script runs serially
+and prints the same bytes. For a whole calculation prefer the CLI
+(`mpirun -np N ferric input.toml`, [Installation](./installation.md#mpi)),
+which handles output and errors for you; this section is for scripts built from
+the blocks.
+
+**The model.** Every rank runs the whole script. Only the auxiliary index P
+of the density-fitted factor B<sup>P</sup><sub>pq</sub> is distributed: rank r
+holds the contiguous band `world.aux_band(naux) = (p0, p1)` of rows (the
+first `naux % size` ranks take one extra), so (pq|rs) = Σ<sub>P</sub> B<sup>P</sup><sub>pq</sub>
+B<sup>P</sup><sub>rs</sub> is a sum of per-rank partial sums. Everything
+else is replicated: orbitals and orbital energies (rank 0's, broadcast, so
+every rank holds the same bits), amplitudes, DIIS and Davidson subspaces. Every
+contraction over P yields a partial result, which is summed over the ranks
+with `world.allreduce_sum`. A contraction that does not run over P (the
+quadratic CCD terms, the Davidson algebra) is computed redundantly on every
+rank: it costs no communication and no more wall time than one rank's share.
+Only rank 0 prints or writes (`if world.is_root`).
+
+```python
+import ferric, ferric.parallel
+from ferric.mo import Reference, ThreeIndex
+
+world = ferric.parallel.world()          # rank, size, is_root
+ref = Reference.from_result(scf, ints).replicated(world)
+f = ThreeIndex.density_fitted(ints, aux, ref, world)   # this rank's band of P
+g = f.ovov(world)                        # (ia|jb): partial sums, all-reduced
+```
+
+**API.**
+
+| | |
+|---|---|
+| `world.rank`, `.size`, `.is_root`, `.mpi_enabled` | this process in `MPI_COMM_WORLD`; `0`, `1`, `True` without MPI |
+| `world.allreduce_sum(a, identical=False)` | sum a C-contiguous float64 array over the ranks, in place, on the array's own buffer (no copy). `identical=True` then broadcasts rank 0's result so every rank holds the same bits: use it for anything that steers control flow |
+| `world.bcast(a)`, `world.barrier()`, `world.all_true(flag)` | rank 0's array to all; synchronize; AND of a flag over the ranks |
+| `world.aux_band(naux)` | this rank's `(p0, p1)` |
+| `AoIntegrals.n_aux(aux)` | `naux`, without building integrals |
+| `AoIntegrals.df_mo(aux, c1, c2, aux_range=(p0, p1))`, `df_mo_batches(..., aux_range=)` | rows `[p0, p1)` of the fitted B, equal to `df_mo(...)[p0:p1]` |
+| `ThreeIndex.density_fitted(..., world=)`, `ThreeIndex.exact(..., world=)`, `stream_ov(..., world=)`, `Reference.replicated(world)`, `ferric.mo.reduce` / `replicate` | the banded factor (`ThreeIndex.band`), the banded stream (one `.rank<r>` memmap per rank) and the helpers the ports use |
+
+Collectives are called by every rank, in the same order; a rank that skips one
+leaves the others waiting. An all-reduce may round differently on different
+ranks (the sum order is the library's); the ports use `identical=True` for the
+residuals and subspaces they iterate on, so every rank takes the same
+branches.
+
+**Why the fitted rows need all of P.** The fit is B = V<sup>−1/2</sup>(Q|μν)C C
+with V the (P|Q) metric, which mixes every auxiliary function, so a rank cannot
+fit its own band from its own raw rows. `df_mo(aux_range=)` forms
+V<sup>−1/2</sup> (naux², on every rank), streams the raw (Q|μν) in blocks over
+all Q, MO-transforms each block and multiplies it by the band's rows of
+V<sup>−1/2</sup> into the band. Per rank, memory is naux² for the metric plus
+the band, `(p1 − p0)·k1·k2`, plus one raw block of about 512 MiB (less when
+nao is large): the band is 1/size of the factor, the metric factor is not
+reduced. The raw three-index integrals and their transformation are computed by
+every rank in full; distributing that work would need a message exchange
+between ranks and is not done. What scales with the rank count is the storage
+of B and every later contraction over P.
+
+**Per port** (o occupied, v virtual, k Davidson block width; each "all-reduce"
+is followed by the broadcast of `identical=True`, so counts are of `allreduce`
+plus `bcast` of the same size):
+
+| Port | Per rank | Communication |
+|---|---|---|
+| `ccd_from_blocks` (CCD, LCCD, LinLCCD, MP3) | band of oo, ov, vv; replicated t (o²v²), g = (ia\|jb), DIIS history | one all-reduce of o²v² for g at the start; one all-reduce of o²v² for L(t) each iteration (all of L's terms, ladders and rings, are P-sums); the quadratic terms and DIIS are local |
+| `tdhf_from_blocks`, factor route | band of oo, ov, vv; replicated Davidson subspace | one all-reduce of 3·o·v·k per product block (the three integral terms stacked); A+B and A−B each need one |
+| `tdhf_from_blocks`, integral-direct route | no B at all | `jk(hermi=0)` is a collective inside ferric: the exact quartets are striped over the ranks (the `DirectJK` reduction, correct at np ≥ 2 since the carry-over fix) and each rank gets the whole J, K; then rank 0's three o·v·k terms are broadcast |
+| `streamed_mp2_from_blocks` | band of the ov block on disk, `(p1 − p0)·o·v` per rank, two batches in memory | one all-reduce of a (b<sub>I</sub>, v, b<sub>J</sub>, v) block per pair of occupied batches (the energy is quadratic in (ia\|jb), so the P-sum comes before the square); o²v² in total |
+
+The SCF that produces the orbitals is not part of this: every rank runs it,
+its J/K are distributed inside ferric (the exact path and the DF path both,
+see the `mpi` feature comment in `crates/ferric-python/Cargo.toml`), and rank
+0's orbitals are broadcast.
+
+**Interop with mpi4py.** There is one MPI per process, initialized once. If
+you use mpi4py too, import `ferric.parallel` and call `world()` before
+`mpi4py.MPI`: ferric then initializes MPI and mpi4py finds it initialized and
+shares the same `COMM_WORLD`. Importing mpi4py first makes it initialize MPI;
+ferric then sees MPI started behind its back, reports a one-rank world, and
+`world()` raises rather than let every rank compute alone. Both must link the
+same MPI library.
+
+**Exit.** ferric finalizes MPI at interpreter exit. A rank that dies with an
+uncaught exception skips the finalize, so `mpirun` tears the job down instead
+of leaving the other ranks in a collective. Set `RAYON_NUM_THREADS` per rank:
+`import ferric` creates the rayon pool before any rank count is known, so
+`np` ranks on one node each take every core unless told otherwise.
+
+**Not supported.** Only the auxiliary index is distributed: no distributed
+occupied or virtual indices, so amplitudes and the (ia\|jb) tensor are
+replicated and bound a single node's memory. The raw three-index integral work
+is replicated (above). Only float64 C-contiguous arrays go through the
+collectives; there are no point-to-point calls, communicators other than the
+world, or non-blocking collectives. `ThreeIndex.exact(world=)` keeps a band of
+an already-replicated factor and exists to test; it saves no memory. The other
+`run_*` drivers are unchanged: those that build J/K through ferric's own SCF
+paths are distributed as the `mpi` feature comment in
+`crates/ferric-python/Cargo.toml` describes, and the rest run replicated and
+print on every rank.
