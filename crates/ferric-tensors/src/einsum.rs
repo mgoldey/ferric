@@ -657,9 +657,11 @@ fn batched_dot_into(
 #[inline]
 fn dot_kernel(x: &[f64], y: &[f64]) -> f64 {
     debug_assert_eq!(x.len(), y.len());
-    let n8 = x.len() / 8 * 8;
+    let (xs, _) = x.as_chunks::<8>();
+    let (ys, _) = y.as_chunks::<8>();
+    let n8 = xs.len() * 8;
     let mut acc = [0.0f64; 8];
-    for (cx, cy) in x[..n8].chunks_exact(8).zip(y[..n8].chunks_exact(8)) {
+    for (cx, cy) in xs.iter().zip(ys) {
         for l in 0..8 {
             acc[l] += cx[l] * cy[l];
         }

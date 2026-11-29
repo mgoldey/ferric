@@ -1648,7 +1648,7 @@ The text also has 2015 distinct backticked snake_case names that are not in this
 | `ferric-tensors/src/einsum.rs::einsum_binary_batched` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |
 | `ferric-tensors/src/einsum.rs::einsum_dyn` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |
 | `ferric-tensors/src/einsum.rs::gemm_kblocked` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |
-| `ferric-tensors/src/einsum.rs::to_2d_or_transpose` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |
+| `ferric-tensors/src/einsum.rs::to_2d_or_transpose` | - | [2.4](02-molecules-and-numerics/04-tensors.md) |
 | `ferric-tensors/src/einsum_chain.rs::einsum_chain_dyn` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |
 | `ferric-tensors/src/tensor.rs::Tensor` | type | [2.4](02-molecules-and-numerics/04-tensors.md) |
 

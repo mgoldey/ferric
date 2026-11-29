@@ -1067,7 +1067,17 @@ class _NativeProgram:
         self,
         n_inputs: int,
         input_shapes: list[list[int]],
-        ops: list[tuple[str, list[tuple[int, list[tuple[str, list[int]]]]], list[float], str, bool, bool, float]],
+        ops: list[
+            tuple[
+                str,
+                list[tuple[int, list[tuple[str, list[int]]]]],
+                list[float],
+                str,
+                bool,
+                bool,
+                float,
+            ]
+        ],
         outputs: list[tuple[int, list[tuple[str, list[int]]]]],
     ) -> None: ...
     def run(
