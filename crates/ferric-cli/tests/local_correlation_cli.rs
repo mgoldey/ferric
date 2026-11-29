@@ -297,6 +297,7 @@ const DIRECT_KEYS: &[&str] = &[
     "transform_flops_own_support",
     "n_eri3_integrals",
     "n_eri3_null_blocks",
+    "n_strips_built",
     "aux_major_task_bytes_max",
     "aux_major_concurrency",
     "aux_major_in_flight_peak",
