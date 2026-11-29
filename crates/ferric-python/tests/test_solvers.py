@@ -24,6 +24,7 @@ misses np.linalg.solve.
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +38,8 @@ except ImportError:  # extension missing: load the pure module by path
     _path = Path(__file__).resolve().parents[1] / "python" / "ferric" / "solvers.py"
     _spec = importlib.util.spec_from_file_location("ferric_solvers_standalone", _path)
     solvers = importlib.util.module_from_spec(_spec)
+    # dataclass resolves its module through sys.modules (CPython 3.10 fails without).
+    sys.modules[_spec.name] = solvers
     _spec.loader.exec_module(solvers)
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -87,7 +90,7 @@ def test_davidson_restart_path_gives_the_same_roots():
     tight = solvers.davidson(lambda v: a @ v, np.diag(a), 4, tol=1e-8, max_space=8)
     assert free.converged.all() and tight.converged.all()
     # max_space=8 with 4 roots must have collapsed: more iterations than vectors fit.
-    assert tight.n_iter > 2
+    assert tight.n_iter > 2 and tight.n_restart > 0 and free.n_restart == 0
     np.testing.assert_allclose(tight.eigenvalues, w, rtol=0, atol=1e-10)
     np.testing.assert_allclose(free.eigenvalues, w, rtol=0, atol=1e-10)
 
@@ -115,6 +118,61 @@ def test_davidson_full_space_and_ties_in_the_diagonal():
     a = 0.5 * (a + a.T) + 2.0 * np.eye(12)
     res = solvers.davidson(lambda v: a @ v, np.full(12, 2.0), 2, tol=1e-10)
     np.testing.assert_allclose(res.eigenvalues, np.linalg.eigh(a)[0][:2], atol=1e-12)
+
+
+def test_davidson_tie_expansion_never_exceeds_max_space():
+    # 50,000 tied diagonal entries: the tie group does not fit in max_space=24,
+    # so the guess keeps nroots columns instead of building a 50,000-column block.
+    n, widths = 50_000, []
+
+    def matvec(v):
+        widths.append(v.shape[1])
+        return 2.0 * v
+
+    res = solvers.davidson(matvec, np.full(n, 2.0), 2, max_space=24)
+    assert max(widths) <= 24
+    np.testing.assert_allclose(res.eigenvalues, [2.0, 2.0])
+
+
+def test_davidson_returns_ritz_pairs_of_the_explored_subspace():
+    # The diagonal guess e1 spans an invariant subspace of A: the solver
+    # converges (zero residual) on 1.0, although the lowest eigenvalue is 0.5.
+    # This is the documented behaviour; a guess overlapping e2 + e3 finds 0.5.
+    a = np.array([[1.0, 0.0, 0.0], [0.0, 2.0, 1.5], [0.0, 1.5, 2.0]])
+    res = solvers.davidson(lambda v: a @ v, np.diag(a), 1)
+    assert res.converged.all() and res.residual_norms[0] < 1e-14
+    np.testing.assert_allclose(res.eigenvalues, [1.0])
+    guess = np.array([0.0, 1.0, 0.0])
+    res = solvers.davidson(lambda v: a @ v, np.diag(a), 1, guess=guess)
+    np.testing.assert_allclose(res.eigenvalues, [0.5], atol=1e-12)
+    rpa = solvers.davidson_rpa(lambda v: a @ v, lambda v: a @ v, np.diag(a), 1)
+    np.testing.assert_allclose(rpa.eigenvalues, [1.0])
+    rpa = solvers.davidson_rpa(
+        lambda v: a @ v, lambda v: a @ v, np.diag(a), 1, guess=guess
+    )
+    np.testing.assert_allclose(rpa.eigenvalues, [0.5], atol=1e-12)
+
+
+@pytest.mark.parametrize("rpa", [False, True])
+def test_budget_error_is_raised_before_another_operator_call(rpa):
+    # max_iter=2 permits the initial block plus one expansion; a third call
+    # would be a product nobody uses, and its failure would hide the
+    # ConvergenceError.
+    a = _spd(200, 5)  # positive definite: valid for davidson_rpa with A+B = A-B
+    calls = []
+
+    def matvec(v):
+        calls.append(v.shape[1])
+        if len(calls) > 2 * (1 + rpa):
+            raise KeyError("unused product requested")
+        return a @ v
+
+    with pytest.raises(solvers.ConvergenceError) as info:
+        if rpa:
+            solvers.davidson_rpa(matvec, matvec, np.diag(a), 2, tol=1e-12, max_iter=2)
+        else:
+            solvers.davidson(matvec, np.diag(a), 2, tol=1e-12, max_iter=2)
+    assert info.value.result.n_iter == 2
 
 
 def test_davidson_nonsymmetric_matches_eig():
@@ -149,6 +207,8 @@ def test_davidson_rejects_bad_arguments():
         solvers.davidson(lambda v: a @ v, np.diag(a), 2, max_space=3)
     with pytest.raises(ValueError, match="returned shape"):
         solvers.davidson(lambda v: v[:2], np.diag(a), 1)
+    with pytest.raises(ValueError, match="guess"):
+        solvers.davidson(lambda v: a @ v, np.diag(a), 1, guess=3.0)
 
 
 def _rpa_pair(n, seed):
@@ -177,6 +237,38 @@ def test_davidson_rpa_matches_the_full_nonhermitian_problem():
         lambda v: (a + b) @ v, lambda v: (a - b) @ v, np.diag(a), 4, max_space=12
     )
     np.testing.assert_allclose(tight.eigenvalues, ref, rtol=0, atol=1e-11)
+    assert tight.n_restart > 0
+
+
+def test_davidson_rpa_collapse_with_a_y_zero_root_matches_dense():
+    # Coordinate 0 is decoupled with B = 0: the lowest root has Y = 0, so
+    # X+Y and X-Y are parallel and the collapse basis is rank deficient. A
+    # truncated QR there lost the current Ritz vector and gave products
+    # inconsistent with the basis: a false "A - B is not positive definite"
+    # NumericalError, or a residual stuck near 1e-3 (it never converged).
+    rng = np.random.default_rng(0)
+    n = 60
+    a = np.diag(1.0 + 0.3 * np.arange(n) + 0.1 * rng.random(n))
+    off = 0.05 * rng.standard_normal((n, n))
+    a += 0.5 * (off + off.T)
+    b = 0.1 * rng.standard_normal((n, n))
+    b = 0.5 * (b + b.T)
+    a[0, :] = a[:, 0] = b[0, :] = b[:, 0] = 0.0
+    a[0, 0] = 0.5
+    w = np.linalg.eigvals(np.block([[a, b], [-b, -a]])).real
+    ref = np.sort(w[w > 0])[:2]
+    for max_space in (6, 14):
+        res = solvers.davidson_rpa(
+            lambda v: (a + b) @ v,
+            lambda v: (a - b) @ v,
+            np.diag(a),
+            2,
+            tol=1e-9,
+            max_iter=300,
+            max_space=max_space,
+        )
+        assert res.n_restart > 0  # it collapsed
+        np.testing.assert_allclose(res.eigenvalues, ref, rtol=0, atol=1e-10)
 
 
 def test_davidson_rpa_refuses_an_unstable_reference():
@@ -255,6 +347,21 @@ def test_diis_drops_oldest_on_a_singular_b_matrix():
     np.testing.assert_allclose(solvers.Diis().update(np.ones(2), np.zeros(2)), 1.0)
 
 
+def test_diis_integer_errors_do_not_overflow():
+    # int64 errors 2**32 and 2**33 square past 2**63 in the Gram matrix; it
+    # wrapped to zero and the newest x came back. Promoted to float, the
+    # extrapolation is exact: 2 * x1 - x2 = 0.
+    diis = solvers.Diis()
+    diis.update(np.array([1.0]), np.array([2**32]))
+    out = diis.update(np.array([2.0]), np.array([2**33]))
+    np.testing.assert_allclose(out, [0.0], atol=1e-9)
+    # Complex errors keep the conjugate inner product.
+    diis = solvers.Diis()
+    diis.update(np.array([1.0]), np.array([1j]))
+    out = diis.update(np.array([2.0]), np.array([2j]))
+    np.testing.assert_allclose(out, [0.0], atol=1e-9)
+
+
 # ------------------------------------------------------------------ solve_linear
 
 
@@ -293,6 +400,28 @@ def test_solve_linear_raises_rather_than_return_unconverged():
     indefinite = np.diag(np.r_[1.0, -1.0, np.ones(8)])
     with pytest.raises(solvers.NumericalError):
         solvers.solve_linear(lambda v: indefinite @ v, np.ones(10))
+
+
+def test_solve_linear_curvature_is_judged_by_sign_not_angle():
+    # p.Ap = 2 > 0, but |p| |Ap| ~ 1e30 made an angular threshold call it
+    # non-positive curvature.
+    d = np.array([1.0, 1e30])
+    res = solvers.solve_linear(lambda v: d[:, None] * v, np.array([1.0, 1e-15]))
+    assert res.converged.all() and res.residual_norms[0] <= 1e-10
+    np.testing.assert_allclose(res.x[0], 1.0, rtol=1e-12)
+
+
+def test_solve_linear_tiny_rhs_does_not_underflow_to_converged_zero():
+    # ||[1e-200]||^2 underflowed to 0, so x = 0 was "converged" in 0 iterations.
+    res = solvers.solve_linear(lambda v: v, np.array([1e-200, 3e-200]))
+    assert res.converged.all() and res.n_iter >= 1
+    np.testing.assert_allclose(res.x, [1e-200, 3e-200], rtol=1e-12)
+    assert res.residual_norms[0] <= 1e-10 * np.sqrt(10) * 1e-200
+    # A huge column converges too; a genuinely zero column stays at 0 iterations.
+    res = solvers.solve_linear(lambda v: 2.0 * v, np.array([[1e300], [1e300]]))
+    np.testing.assert_allclose(res.x, 5e299, rtol=1e-12)
+    zero = solvers.solve_linear(lambda v: v, np.zeros(3))
+    assert zero.converged.all() and zero.n_iter == 0 and zero.n_matvec == 0
 
 
 # ------------------------------------------------------------ ferric integration

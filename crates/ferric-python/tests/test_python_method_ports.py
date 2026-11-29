@@ -300,7 +300,8 @@ def test_integral_direct_tdhf_matches_pyscf(name, spin):
     # A+B and A-B of a block share one J/K build: one jk call per block,
     # each density built once.
     assert ints.densities == res.n_matvec
-    assert ints.calls <= res.n_iter + 1
+    # (a collapse recomputes A+B and A-B on the kept basis: one more build)
+    assert ints.calls <= res.n_iter + 1 + res.n_restart
 
 
 def test_integral_direct_and_exact_factor_routes_agree():

@@ -75,7 +75,9 @@ class DavidsonResult:
     X^T X - Y^T Y = 1 per root); ``converged`` (nroots,) bool;
     ``residual_norms`` (nroots,) 2-norm of A x - w x at return; ``n_iter``
     subspace iterations; ``n_matvec`` single-vector products applied (for
-    :func:`davidson_rpa`, products with A+B, each paired with one by A-B).
+    :func:`davidson_rpa`, products with A+B, each paired with one by A-B);
+    ``n_restart`` subspace collapses (each costs :func:`davidson_rpa` one
+    extra A+B and one A-B call on the collapsed basis; :func:`davidson` none).
     """
 
     eigenvalues: np.ndarray
@@ -85,6 +87,7 @@ class DavidsonResult:
     n_iter: int
     n_matvec: int
     y: np.ndarray | None = None
+    n_restart: int = 0
 
 
 @dataclass
@@ -162,6 +165,13 @@ def _orthonormalize(new: np.ndarray, basis: np.ndarray) -> np.ndarray:
     return np.column_stack(kept) if kept else np.zeros((new.shape[0], 0))
 
 
+def _colnorm(m: np.ndarray) -> np.ndarray:
+    """Column 2-norms computed on max-abs-scaled columns (no under/overflow)."""
+    s = np.max(np.abs(m), axis=0) if m.shape[0] else np.zeros(m.shape[1])
+    safe = np.where(s > 0.0, s, 1.0)
+    return s * np.sqrt(np.sum((m / safe) ** 2, axis=0))
+
+
 def _precondition(r: np.ndarray, theta: np.ndarray, diag: np.ndarray) -> np.ndarray:
     """Jacobi correction r / (theta - diag), with |denominator| floored."""
     denom = theta[None, :] - diag[:, None]
@@ -171,13 +181,17 @@ def _precondition(r: np.ndarray, theta: np.ndarray, diag: np.ndarray) -> np.ndar
 
 
 def _initial_space(
-    diag: np.ndarray, nroots: int, guess: np.ndarray | None
+    diag: np.ndarray, nroots: int, guess: np.ndarray | None, max_space: int
 ) -> np.ndarray:
     n = diag.shape[0]
     if guess is not None:
         g = np.asarray(guess, dtype=float)
         if g.ndim == 1:
             g = g[:, None]
+        if g.ndim != 2:
+            raise ValueError(
+                f"guess must be (n,) or (n, m), got shape {np.shape(guess)}"
+            )
         if g.shape[0] != n:
             raise ValueError(f"guess has {g.shape[0]} rows, diag has {n}")
         if g.shape[1] < nroots:
@@ -187,10 +201,13 @@ def _initial_space(
     else:
         order = np.argsort(diag, kind="stable")
         # Extend over exact ties at the cut so a degenerate diagonal does not
-        # pick one symmetry arbitrarily.
+        # pick one symmetry arbitrarily -- but only when the whole tie group
+        # fits in max_space; otherwise keep nroots (never exceed the limit).
         k = nroots
         while k < n and abs(diag[order[k]] - diag[order[nroots - 1]]) < 1e-12:
             k += 1
+        if k > max_space:
+            k = nroots
         g = np.zeros((n, k))
         g[order[:k], np.arange(k)] = 1.0
     v = _orthonormalize(g, np.zeros((n, 0)))
@@ -241,6 +258,14 @@ def davidson(
     would exceed ``max_space`` (default max(6 nroots, 2 nroots + 20), capped at
     n) it collapses onto the current Ritz vectors.
 
+    The result is the ``nroots`` lowest converged Ritz pairs of the subspace
+    explored from the starting space -- the lowest eigenpairs of A only if that
+    space overlaps them. The default unit-vector guess on the smallest ``diag``
+    entries is a heuristic: if it spans an invariant subspace of A that misses
+    a lower eigenvector, the iteration converges (zero residual) on the higher
+    root it holds. Pass a ``guess`` overlapping the wanted roots when the
+    diagonal does not order them.
+
     ``symmetric=False`` handles a non-symmetric A with a real spectrum: right
     eigenvectors, eigenvalues sorted by real part, real parts returned. It
     picks the lowest real parts, so for the full TDHF/RPA matrix
@@ -252,9 +277,9 @@ def davidson(
     """
     d, n, max_space = _check_common(diag, nroots, max_space, tol, max_iter)
     op = _Op(matvec, n, block)
-    v = _initial_space(d, nroots, guess)
+    v = _initial_space(d, nroots, guess, max_space)
     av = op(v)
-    result = None
+    result, n_restart = None, 0
     for it in range(1, max_iter + 1):
         h = v.T @ av
         if symmetric:
@@ -272,14 +297,19 @@ def davidson(
         r = ax - x * theta
         rnorm = np.linalg.norm(r, axis=0)
         conv = rnorm < tol
-        result = DavidsonResult(theta.copy(), x, conv, rnorm, it, op.count)
+        result = DavidsonResult(
+            theta.copy(), x, conv, rnorm, it, op.count, n_restart=n_restart
+        )
         if conv.all():
             return result
+        if it == max_iter:  # budget spent: no trial block whose product is unused
+            break
         t = _precondition(r[:, ~conv], theta[~conv], d)
         if v.shape[1] + t.shape[1] > max_space:
             # Collapse onto the Ritz vectors (QR keeps V orthonormal and A V consistent).
             q, rq = np.linalg.qr(x)
             v, av = q, np.linalg.solve(rq.T, ax.T).T
+            n_restart += 1
         t = _orthonormalize(t, v)
         if t.shape[1] == 0:
             raise _not_converged(
@@ -323,6 +353,10 @@ def davidson_rpa(
     converged when sqrt(|r+|^2 + |r-|^2) / sqrt(|X+Y|^2 + |X-Y|^2) < ``tol``
     for the two residuals r+ = (A+B)(X+Y) - w(X-Y), r- = (A-B)(X-Y) - w(X+Y).
     Returns X as ``eigenvectors`` and Y as ``y``, with X^T X - Y^T Y = 1.
+    As for :func:`davidson`, these are the lowest converged roots of the
+    subspace explored from the starting space; the default diagonal guess is a
+    heuristic, so pass a ``guess`` overlapping the wanted roots when ``diag``
+    does not order them.
 
     Raises ConvergenceError (``err.result`` = last iterate) as :func:`davidson`.
     """
@@ -331,9 +365,9 @@ def davidson_rpa(
         _Op(apb_matvec, n, block, "apb_matvec"),
         _Op(amb_matvec, n, block, "amb_matvec"),
     )
-    v = _initial_space(d, nroots, guess)
+    v = _initial_space(d, nroots, guess, max_space)
     pv, mv = opp(v), opm(v)
-    result = None
+    result, n_restart = None, 0
     for it in range(1, max_iter + 1):
         hp = v.T @ pv
         hm = v.T @ mv
@@ -364,9 +398,13 @@ def davidson_rpa(
         # Normalize (X+Y).(X-Y) = X.X - Y.Y = 1.
         c = np.sqrt(np.sum(xpy * xmy, axis=0))
         xv, yv = 0.5 * (xpy + xmy) / c, 0.5 * (xpy - xmy) / c
-        result = DavidsonResult(w.copy(), xv, conv, rnorm, it, opp.count, y=yv)
+        result = DavidsonResult(
+            w.copy(), xv, conv, rnorm, it, opp.count, y=yv, n_restart=n_restart
+        )
         if conv.all():
             return result
+        if it == max_iter:  # budget spent: no trial block whose product is unused
+            break
         t = np.hstack(
             [
                 _precondition(rp[:, ~conv], w[~conv], d),
@@ -374,12 +412,15 @@ def davidson_rpa(
             ]
         )
         if v.shape[1] + t.shape[1] > max_space:
-            q, rq = np.linalg.qr(np.hstack([xpy, xmy]))
-            keep = np.abs(np.diag(rq)) > LINDEP * np.abs(np.diag(rq)).max()
-            q, rq = q[:, keep], rq[np.ix_(keep, keep)]
-            pb = np.hstack([pv @ p, pv @ m])[:, keep]
-            mb = np.hstack([mv @ p, mv @ m])[:, keep]
-            v, pv, mv = q, np.linalg.solve(rq.T, pb.T).T, np.linalg.solve(rq.T, mb.T).T
+            # Collapse onto span(X+Y, X-Y), which is rank deficient when a root
+            # has Y = 0. Truncating a QR there is wrong twice over: a dropped
+            # row of R can be nonzero in a kept column, so Q[:, keep] neither
+            # spans the kept columns nor has products old_products @ R^-1.
+            # Gram-Schmidt with dependency dropping spans them exactly, and
+            # the products are recomputed on that basis.
+            v = _orthonormalize(np.hstack([xpy, xmy]), np.zeros((n, 0)))
+            pv, mv = opp(v), opm(v)
+            n_restart += 1
         t = _orthonormalize(t, v)
         if t.shape[1] == 0:
             raise _not_converged(
@@ -480,6 +521,8 @@ class Diis:
 
     def _coefficients(self) -> np.ndarray | None:
         e = np.array(self._errs)
+        if e.dtype.kind in "biu":  # integer products overflow; complex stays complex
+            e = e.astype(float)
         be = np.real(e.conj() @ e.T)
         scale = np.max(np.abs(np.diag(be)))
         if not np.isfinite(scale):
@@ -562,15 +605,20 @@ def solve_linear(
         def apply_m(r):
             return r * inv[:, None]
 
-    bnorm = np.linalg.norm(b, axis=0)
+    # Solve for b_j / ||b_j|| (A is linear) so tiny or huge right-hand sides
+    # neither underflow nor overflow the CG inner products; scaled back at return.
+    colscale = _colnorm(b)
+    colscale = np.where(colscale > 0.0, colscale, 1.0)  # zero column: unscaled
+    b = b / colscale
+    bnorm = _colnorm(b)
     target = tol * bnorm
     if x0 is None:
         x = np.zeros((n, k))
         r = b.copy()
     else:
-        x = np.array(x0, dtype=float).reshape(n, k)
+        x = np.array(x0, dtype=float).reshape(n, k) / colscale
         r = b - op(x)
-    rnorm = np.linalg.norm(r, axis=0)
+    rnorm = _colnorm(r)
     conv = rnorm <= target
     z = np.zeros((n, k))
     p = np.zeros((n, k))
@@ -582,17 +630,22 @@ def solve_linear(
     it = 0
 
     def finish():
-        out = x[:, 0] if vector else x
-        return LinearSolveResult(out.copy(), conv.copy(), rnorm.copy(), it, op.count)
+        xs = x * colscale
+        out = xs[:, 0] if vector else xs
+        return LinearSolveResult(out, conv.copy(), rnorm * colscale, it, op.count)
 
     while it < max_iter and not conv.all():
         it += 1
         act = np.flatnonzero(~conv)
         ap = op(p[:, act])
         pap = np.sum(p[:, act] * ap, axis=0)
-        pnorm2 = np.sum(p[:, act] ** 2, axis=0)
-        apnorm = np.linalg.norm(ap, axis=0)
-        bad = pap <= 1e-14 * np.sqrt(pnorm2) * apnorm
+        broken = ~np.isfinite(pap)
+        if broken.any():
+            raise NumericalError(
+                f"solve_linear: numerical breakdown, p.Ap = {pap[broken][0]} "
+                f"(column {int(act[broken][0])})"
+            )
+        bad = pap <= 0.0
         if bad.any():
             raise NumericalError(
                 f"solve_linear: non-positive curvature p.Ap = {pap[bad].min():.3e} "
@@ -601,12 +654,12 @@ def solve_linear(
         alpha = rz[act] / pap
         x[:, act] += p[:, act] * alpha
         r[:, act] -= ap * alpha
-        rnorm[act] = np.linalg.norm(r[:, act], axis=0)
+        rnorm[act] = _colnorm(r[:, act])
         done = act[rnorm[act] <= target[act]]
         if done.size:
             # Accept only on the true residual; restart a drifted recurrence.
             true_r = b[:, done] - op(x[:, done])
-            true_n = np.linalg.norm(true_r, axis=0)
+            true_n = _colnorm(true_r)
             r[:, done] = true_r
             rnorm[done] = true_n
             ok = true_n <= target[done]
@@ -629,7 +682,7 @@ def solve_linear(
         raise _not_converged(
             f"solve_linear did not converge in {max_iter} iterations "
             f"({int((~conv).sum())} of {k} columns above tol {tol:.1e} relative, "
-            f"max residual {rnorm.max():.2e})",
+            f"max residual {result.residual_norms.max():.2e})",
             result,
         )
     return result
