@@ -52,7 +52,7 @@ use ferric_integrals::blas_threads::with_blas_threads;
 
 use super::{
     batch_density_one, batch_vxc_one, BatchDensity, BatchFactors, DensityInput, Exec, KernelXc,
-    ScreenedGrid,
+    ScreenedGrid, XcStage,
 };
 use crate::ao_grid::GtoEvalError;
 use crate::fxc::{
@@ -67,9 +67,18 @@ const FXC_LABEL: &str = "KS-DFT f_xc response kernel (screened batches)";
 
 /// Message for an AO evaluation failing after `ScreenedGrid::build` already
 /// evaluated every shell once (it cannot: the only error depends on `l`).
+#[cfg(test)]
 const EVAL_INFALLIBLE: &str =
     "per-shell AO evaluation failed in the f_xc response, after the screened grid's \
      constructor evaluated every shell";
+
+/// A product's rank-local accumulators once every rank has voted on them
+/// (`ScreenedGrid::agree`): all ranks panic with the same verdict rather
+/// than one panicking while the others wait in the reduction.
+fn agreed<T>(sg: &ScreenedGrid, local: Result<T, GtoEvalError>) -> T {
+    sg.agree(XcStage::Fxc, local.map_err(|e| e.to_string()), |m| m)
+        .unwrap_or_else(|e| panic!("f_xc response product failed: {e}"))
+}
 
 /// Restricted (closed-shell) per-point kernel data of one batch, quadrature
 /// weight folded in: the `(δρ_α, g·∇δρ_α, δτ_α)` coefficients of u, of
@@ -243,6 +252,20 @@ impl<'g> ScreenedFxc<'g> {
         d: &Array2<f64>,
         no_pool_budget: &dyn Fn() -> usize,
     ) -> Result<Self, String> {
+        // The kernel data, its budget and libxc's second derivatives are all
+        // over this rank's points, so they can fail on one rank alone: vote
+        // before any product with it reduces.
+        let local = Self::restricted_local(screened, grid, xc_pol, d, no_pool_budget);
+        screened.agree(XcStage::Fxc, local, |m| m)
+    }
+
+    fn restricted_local(
+        screened: &'g ScreenedGrid,
+        grid: &'g [GridPoint],
+        xc_pol: &XcDef,
+        d: &Array2<f64>,
+        no_pool_budget: &dyn Fn() -> usize,
+    ) -> Result<Self, String> {
         check_fxc(xc_pol)?;
         let grid = screened.points(grid);
         let (has_gga, has_mgga) = families(xc_pol);
@@ -317,6 +340,18 @@ impl<'g> ScreenedFxc<'g> {
     /// `nspin = 2`. Spin σ is live where ρ_σ is above the floor, as the
     /// polarized V_xc gates it.
     pub(crate) fn polarized(
+        screened: &'g ScreenedGrid,
+        grid: &'g [GridPoint],
+        xc_pol: &XcDef,
+        ds: (&Array2<f64>, &Array2<f64>),
+        no_pool_budget: &dyn Fn() -> usize,
+    ) -> Result<Self, String> {
+        // Voted on as the restricted kernel is.
+        let local = Self::polarized_local(screened, grid, xc_pol, ds, no_pool_budget);
+        screened.agree(XcStage::Fxc, local, |m| m)
+    }
+
+    fn polarized_local(
         screened: &'g ScreenedGrid,
         grid: &'g [GridPoint],
         xc_pol: &XcDef,
@@ -410,7 +445,7 @@ impl<'g> ScreenedFxc<'g> {
         let (has_gga, has_mgga) = (self.has_gga, self.has_mgga);
         let din = DensityInput::Dense(dd);
         let sg = self.screened;
-        let mut v = with_blas_threads(exec.blas, || {
+        let v = with_blas_threads(exec.blas, || {
             sg.reduce_groups(exec.serial, 1, |bi, accs| {
                 let b = &sg.batches[bi];
                 if b.funcs.is_empty() {
@@ -448,8 +483,8 @@ impl<'g> ScreenedFxc<'g> {
                 );
                 Ok(())
             })
-        })
-        .expect(EVAL_INFALLIBLE);
+        });
+        let mut v = agreed(sg, v);
         let mut v = v.pop().expect("one matrix");
         sg.reduce_ranks(&mut [&mut v], &mut []);
         v
@@ -469,7 +504,7 @@ impl<'g> ScreenedFxc<'g> {
         let (ia, ib) = (DensityInput::Dense(dd_a), DensityInput::Dense(dd_b));
         let exec = Exec::auto();
         let sg = self.screened;
-        let mut v = with_blas_threads(exec.blas, || {
+        let v = with_blas_threads(exec.blas, || {
             sg.reduce_groups(exec.serial, 2, |bi, accs| {
                 let b = &sg.batches[bi];
                 if b.funcs.is_empty() {
@@ -521,8 +556,8 @@ impl<'g> ScreenedFxc<'g> {
                 batch_vxc_one(&ao, &b.funcs, nb, fb, flags, acc_b);
                 Ok(())
             })
-        })
-        .expect(EVAL_INFALLIBLE);
+        });
+        let mut v = agreed(sg, v);
         let mut vb = v.pop().expect("two matrices");
         let mut va = v.pop().expect("two matrices");
         sg.reduce_ranks(&mut [&mut va, &mut vb], &mut []);

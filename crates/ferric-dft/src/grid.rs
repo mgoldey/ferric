@@ -517,7 +517,10 @@ pub fn build_atomic_grid_pruned(
 ///
 /// # Errors
 ///
-/// As [`build_atomic_grid_pruned`].
+/// As [`build_atomic_grid_pruned`], on every rank: a rank whose band failed
+/// returns its own error and the others
+/// [`OTHER_RANK_FAILED`](crate::xc_batch::OTHER_RANK_FAILED), before any
+/// rank reduces.
 pub fn build_atomic_grid_pruned_on(
     mol: &Molecule,
     cfg: &AtomicGridConfig,
@@ -527,16 +530,27 @@ pub fn build_atomic_grid_pruned_on(
     if !ranks.reduces() {
         return build_atomic_grid_pruned(mol, cfg, prune);
     }
-    let cut = weight_cut_threshold(cfg)?;
-    let pre = match prune {
-        None => flat_quadrature_points(mol, cfg),
-        Some(scheme) => pruned_quadrature_points(mol, cfg, scheme)?,
-    };
-    let (lo, hi) = ranks.aux_band(pre.len());
-    let mut w = vec![0.0_f64; pre.len()];
-    for (wi, p) in w[lo..hi].iter_mut().zip(weigh_points(mol, &pre[lo..hi])) {
-        *wi = p.weight;
-    }
+    let local = (|| {
+        let cut = weight_cut_threshold(cfg)?;
+        let pre = match prune {
+            None => flat_quadrature_points(mol, cfg),
+            Some(scheme) => pruned_quadrature_points(mol, cfg, scheme)?,
+        };
+        let (lo, hi) = ranks.aux_band(pre.len());
+        let mut w = vec![0.0_f64; pre.len()];
+        for (wi, p) in w[lo..hi].iter_mut().zip(weigh_points(mol, &pre[lo..hi])) {
+            *wi = p.weight;
+        }
+        Ok((cut, pre, w))
+    })();
+    // Every rank votes on its band before the reduction, so a rank that
+    // failed cannot leave the others waiting in it (`xc_batch::ranks::agree`).
+    let (cut, pre, mut w) = crate::xc_batch::agree(
+        ranks,
+        crate::xc_batch::XcStage::BeckeWeights,
+        local,
+        FerricError::General,
+    )?;
     ranks.all_reduce_sum(&mut w);
     let grid = pre
         .into_iter()

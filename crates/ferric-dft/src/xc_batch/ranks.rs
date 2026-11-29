@@ -153,6 +153,97 @@ pub(crate) fn all_reduce_packed(
     }
 }
 
+/// The error every rank but the failing one returns from a distributed XC
+/// stage that failed somewhere (`agree`).
+pub const OTHER_RANK_FAILED: &str = "XC evaluation failed on another rank";
+
+/// A distributed XC stage whose rank-local outcome the ranks vote on
+/// (`agree`); also where a test may inject a failure ([`fault`]).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XcStage {
+    /// The rank's band of Becke partition weights.
+    BeckeWeights,
+    /// Screening, localizing and (non-deferred) storing the rank's batches.
+    Construct,
+    /// The deferred storage decision (`commit_storage`).
+    Commit,
+    /// One V_xc / E_xc (or electron-count) integration.
+    Integrate,
+    /// The f_xc response kernel's construction or one product with it.
+    Fxc,
+}
+
+/// Agree on `local` across `ranks` BEFORE any data reduction: one
+/// `ParallelContext::all_true` vote at the caller's serial point. When every
+/// rank succeeded, `local` comes back unchanged; otherwise EVERY rank returns
+/// an error and none enters the reduction that follows, so a failure on one
+/// rank cannot leave the others waiting in a collective: the failing rank
+/// its own error, the others `lift(OTHER_RANK_FAILED)`. With nothing to
+/// reduce (one rank) the vote is `local` itself and costs nothing, so the
+/// single-rank path is unchanged. Same call-site rule as
+/// [`all_reduce_packed`]: every rank calls it, in the same order.
+pub(crate) fn agree<T, E>(
+    ranks: &ParallelContext,
+    stage: XcStage,
+    local: Result<T, E>,
+    lift: impl Fn(String) -> E,
+) -> Result<T, E> {
+    let local = match local {
+        Ok(_) if fault::hit(stage, ranks.rank) => Err(lift(fault::message(stage, ranks.rank))),
+        r => r,
+    };
+    if ranks.all_true(local.is_ok()) {
+        local
+    } else {
+        local.and_then(|_| Err(lift(OTHER_RANK_FAILED.to_string())))
+    }
+}
+
+/// Test-only failure injection into a distributed XC stage on one rank (the
+/// `fault-injection` feature, which no shipped build enables): `agree`
+/// turns that rank's success at the armed stage into an error, so a test can
+/// show every rank returns one promptly. Thread-local, so a test arms only
+/// the thread it runs on.
+#[doc(hidden)]
+pub mod fault {
+    use super::XcStage;
+
+    #[cfg(feature = "fault-injection")]
+    thread_local! {
+        static ARMED: std::cell::Cell<Option<(XcStage, usize)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Fail `stage` on `rank` (this thread) until [`disarm`].
+    #[cfg(feature = "fault-injection")]
+    pub fn arm(stage: XcStage, rank: usize) {
+        ARMED.with(|a| a.set(Some((stage, rank))));
+    }
+
+    /// Clear any armed fault on this thread.
+    #[cfg(feature = "fault-injection")]
+    pub fn disarm() {
+        ARMED.with(|a| a.set(None));
+    }
+
+    /// The error the injected fault returns.
+    pub fn message(stage: XcStage, rank: usize) -> String {
+        format!("injected {stage:?} fault on rank {rank}")
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub(crate) fn hit(stage: XcStage, rank: usize) -> bool {
+        ARMED.with(|a| a.get() == Some((stage, rank)))
+    }
+
+    #[cfg(not(feature = "fault-injection"))]
+    #[inline(always)]
+    pub(crate) fn hit(_: XcStage, _: usize) -> bool {
+        false
+    }
+}
+
 /// Bytes the packed XC all-reduce (`all_reduce_packed`) sends per call for `nmats` `nbf × nbf`
 /// matrices and `nscalars` scalars.
 pub fn packed_reduce_bytes(nbf: usize, nmats: usize, nscalars: usize) -> usize {

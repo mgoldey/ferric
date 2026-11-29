@@ -116,6 +116,7 @@ use std::borrow::Cow;
 use ndarray::{s, Array1, Array2, ArrayView2};
 use rayon::prelude::*;
 
+use ferric_core::error::FerricError;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::blas_threads::with_blas_threads;
 
@@ -137,7 +138,8 @@ mod response;
 pub use gpu::xc_grid_routes_to_device;
 #[cfg(feature = "test-seams")]
 pub use gpu::{SeamGuard, FORCE_HOST, MIXED_VXC_HOST_TWIN, POISON_XC_STAGING, XC_GEMM_LOOP};
-pub use ranks::{balanced_owners, packed_reduce_bytes};
+pub(crate) use ranks::agree;
+pub use ranks::{balanced_owners, fault, packed_reduce_bytes, XcStage, OTHER_RANK_FAILED};
 pub use response::ScreenedFxc;
 
 /// True when this process asked for V_xc in mixed precision and could run it:
@@ -1509,6 +1511,17 @@ impl ScreenedGrid {
         ranks::all_reduce_packed(&self.ranks, mats, scalars);
     }
 
+    /// [`ranks::agree`] over this grid's ranks: the vote every distributed
+    /// stage takes on its rank-local outcome before [`Self::reduce_ranks`].
+    pub(crate) fn agree<T, E>(
+        &self,
+        stage: XcStage,
+        local: Result<T, E>,
+        lift: impl Fn(String) -> E,
+    ) -> Result<T, E> {
+        ranks::agree(&self.ranks, stage, local, lift)
+    }
+
     /// `Σ_g w_g ρ_i(g)` for each density in `ds` (the integrated electron
     /// counts), over this rank's points and then reduced like every other
     /// integration. A test and diagnostics entry point; the SCF never calls it.
@@ -1516,13 +1529,18 @@ impl ScreenedGrid {
         &self,
         grid: &[GridPoint],
         ds: &[DensityInput],
-    ) -> Result<Vec<f64>, GtoEvalError> {
+    ) -> Result<Vec<f64>, FerricError> {
         let grid = self.points(grid);
         let exec = Exec::auto();
         let parts = with_blas_threads(exec.blas, || {
             let mut dev = self.device_session(grid);
             self.density_pass(grid, ds, false, exec.serial, &mut dev)
-        })?;
+        });
+        let parts = self.agree(
+            XcStage::Integrate,
+            parts.map_err(FerricError::from),
+            FerricError::General,
+        )?;
         let mut n: Vec<f64> = parts
             .iter()
             .map(|per_batch| {
@@ -2107,10 +2125,14 @@ impl ScreenedGrid {
         d: DensityInput,
         xc: &XcDef,
         exec: Exec,
-    ) -> Result<(f64, Array2<f64>), GtoEvalError> {
+    ) -> Result<(f64, Array2<f64>), FerricError> {
         let grid = self.points(grid);
-        let (e, mut v) =
-            with_blas_threads(exec.blas, || self.integrate_closed_inner(grid, d, xc, exec))?;
+        let local = with_blas_threads(exec.blas, || self.integrate_closed_inner(grid, d, xc, exec));
+        let (e, mut v) = self.agree(
+            XcStage::Integrate,
+            local.map_err(FerricError::from),
+            FerricError::General,
+        )?;
         let mut e = [e];
         self.reduce_ranks(&mut [&mut v], &mut e);
         Ok((e[0], v))
@@ -2208,11 +2230,16 @@ impl ScreenedGrid {
         d_b: DensityInput,
         xc: &XcDef,
         exec: Exec,
-    ) -> Result<(f64, Array2<f64>, Array2<f64>), GtoEvalError> {
+    ) -> Result<(f64, Array2<f64>, Array2<f64>), FerricError> {
         let grid = self.points(grid);
-        let (e, mut v_a, mut v_b) = with_blas_threads(exec.blas, || {
+        let local = with_blas_threads(exec.blas, || {
             self.integrate_polarized_inner(grid, d_a, d_b, xc, exec)
-        })?;
+        });
+        let (e, mut v_a, mut v_b) = self.agree(
+            XcStage::Integrate,
+            local.map_err(FerricError::from),
+            FerricError::General,
+        )?;
         let mut e = [e];
         self.reduce_ranks(&mut [&mut v_a, &mut v_b], &mut e);
         Ok((e[0], v_a, v_b))
