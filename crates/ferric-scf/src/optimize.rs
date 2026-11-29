@@ -545,7 +545,7 @@ pub fn optimize_geometry_with_scf_correction(
         let (e, g, scf) =
             compute_energy_gradient_and_result(ctx, m, basis_name, op, rhf_config, &mut warm)?;
         let (de, dg) = correction(m, &scf)?;
-        let out = add_correction(e, g, de, dg);
+        let out = add_correction(e, g, de, dg).map(|eg| hold_step(ctx, eg));
         t.end();
         out
     });
@@ -643,7 +643,7 @@ pub fn optimize_geometry_uhf_with_scf_correction(
         let (e, g, scf) =
             compute_energy_and_gradient_uhf(ctx, m, basis_name, op, uhf_config, &mut warm)?;
         let (de, dg) = correction(m, &scf)?;
-        add_correction(e, g, de, dg)
+        add_correction(e, g, de, dg).map(|eg| hold_step(ctx, eg))
     });
     print_warm_start_summary(&warm);
     out
@@ -693,7 +693,7 @@ pub fn optimize_geometry_rohf_with_scf_correction(
         let (e, g, scf) =
             compute_energy_and_gradient_rohf(ctx, m, basis_name, op, rohf_config, &mut warm)?;
         let (de, dg) = correction(m, &scf)?;
-        add_correction(e, g, de, dg)
+        add_correction(e, g, de, dg).map(|eg| hold_step(ctx, eg))
     });
     print_warm_start_summary(&warm);
     out
@@ -1813,7 +1813,7 @@ pub(crate) fn compute_energy_gradient_and_result(
     let grad =
         crate::gradient::restricted_scf_gradient(mol, &prep, &bs, op, &bounds, rhf_config, &res)?;
     t.end();
-    Ok((res.energy, grad, res))
+    Ok((res.energy, hold_gradient(ctx, grad), res))
 }
 
 pub(crate) fn compute_energy_and_gradient_uhf(
@@ -1854,7 +1854,7 @@ pub(crate) fn compute_energy_and_gradient_uhf(
     // came from COSX (then the COSX derivative; a fitted setup is refused).
     let grad =
         crate::gradient::unrestricted_scf_gradient(mol, &prep, &bs, op, &bounds, uhf_config, &res)?;
-    Ok((res.energy, grad, res))
+    Ok((res.energy, hold_gradient(ctx, grad), res))
 }
 
 pub(crate) fn compute_energy_and_gradient_rohf(
@@ -1894,16 +1894,39 @@ pub(crate) fn compute_energy_and_gradient_rohf(
         &crate::gradient::gradient_task_config(rohf_config),
     );
     let res = solve_rohf_warm(ctx, mol, &prep, op, &bounds, rohf_config, warm)?;
-    let grad = crate::gradient::restricted_open_scf_gradient(
-        mol,
-        &prep,
-        &bs,
-        op,
-        &bounds,
-        rohf_config,
-        &res,
-    )?;
+    let grad = hold_gradient(
+        ctx,
+        crate::gradient::restricted_open_scf_gradient(
+            mol,
+            &prep,
+            &bs,
+            op,
+            &bounds,
+            rohf_config,
+            &res,
+        )?,
+    );
     Ok((res.energy, grad, res))
+}
+
+/// The gradient rank 0 computed ([`crate::driver::hold_root_state`]): each
+/// rank computes it alone (no collective) from its own builders, and the
+/// step it decides is the geometry of the next SCF, whose J/K builds are
+/// collectives, so every rank must take the same one. Unchanged on one rank.
+fn hold_gradient(ctx: &ParallelContext, mut grad: Array2<f64>) -> Array2<f64> {
+    crate::driver::hold_root_state(ctx, &mut [&mut grad], &mut []);
+    grad
+}
+
+/// The corrected `(energy, gradient)` an optimizer step reads, as rank 0
+/// has it: the caller's correction runs on each rank alone (e.g. D3 or
+/// MBD@rsSCS from its own copy of the density), and the step it feeds is
+/// the next SCF's geometry. Unchanged on one rank.
+fn hold_step(ctx: &ParallelContext, (e, g): (f64, Array2<f64>)) -> (f64, Array2<f64>) {
+    let mut e = [e];
+    let mut g = g;
+    crate::driver::hold_root_state(ctx, &mut [&mut g], &mut [&mut e]);
+    (e[0], g)
 }
 
 fn flatten_gradient(grad: &Array2<f64>) -> Array1<f64> {
