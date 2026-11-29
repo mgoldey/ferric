@@ -95,6 +95,7 @@ mod rpa;
 mod scf;
 mod system;
 mod tddft;
+mod tensor_plan;
 
 use cdft::*;
 use conformers::*;
@@ -2043,6 +2044,7 @@ fn register_device_and_geometry(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_configure(m)?;
     // `AoIntegrals` + `einsum`: the building blocks for writing a method in
     // Python (see blocks.rs).
+    tensor_plan::register(m)?;
     blocks::register(m)
 }
 
