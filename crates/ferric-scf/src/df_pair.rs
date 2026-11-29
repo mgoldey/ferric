@@ -364,9 +364,10 @@ impl PairLayout {
 
     /// The most `rank` of `size` holds at once while the tensor of `naux` aux
     /// functions is built over the ranks ([`PairMajor::build_on`]), in bytes:
-    /// its filled columns beside their packed send buffer, then the send and
-    /// receive buffers of the exchange, then the received rows beside its
-    /// band. `None` when one of the exchange's counts or offsets would not fit
+    /// its filled columns beside the broadcast copy of the `naux × naux`
+    /// metric factor they are dressed with, then beside their packed send
+    /// buffer, then the send and receive buffers of the exchange, then the
+    /// received rows beside its band. `None` when one of the exchange's counts or offsets would not fit
     /// an MPI `int` (the set-up is then declined, by every rank alike: the
     /// counts are the layout's).
     pub fn rank_peak_bytes(&self, naux: usize, rank: usize, size: usize) -> Option<usize> {
@@ -388,7 +389,11 @@ impl PairLayout {
             return None;
         }
         let band = self.stored().checked_mul(w)?;
-        let peak = (2 * send).max(send + recv).max(recv + band);
+        let factor = naux.checked_mul(naux)?;
+        let peak = (send + factor)
+            .max(2 * send)
+            .max(send + recv)
+            .max(recv + band);
         peak.checked_mul(8)
     }
 
@@ -1004,6 +1009,9 @@ impl PairMajor {
         let t2 = Stage::start("dfpair:dress-trmm");
         let mine = mine.and_then(|mut m| m.dress(&layout, &linv).map(|()| m));
         t2.end();
+        // The copy is live through the fill and the dressing only
+        // ([`PairLayout::rank_peak_bytes`]).
+        drop(linv);
         // A rank whose fill or dressing failed must not leave the others in
         // the exchange.
         let mine = agree_ok(ctx, mine, "pair-major MPI set-up")?;
@@ -1994,6 +2002,27 @@ mod tests {
     /// `lda ≥ max(1, m)`, and OpenBLAS reports it on stdout), on every entry
     /// point: J (also through `PairJ`), the occupied K, and DF-K's density
     /// path through the unpacked blocks. The shapes are still checked.
+    /// The distributed set-up's peak counts the broadcast copy of the metric
+    /// factor beside the rank's filled columns: on as many ranks as aux
+    /// functions (one aux row a rank, so the exchange buffers are small) the
+    /// `naux²` copy is most of every rank's peak, which before was left out.
+    #[test]
+    fn the_distributed_peak_counts_the_metric_factor_copy() {
+        let sys = system("def2-svp");
+        let layout =
+            PairLayout::schwarz(Operator::coulomb(), &sys.obs, sys.q_aux_max, 1e-5).unwrap();
+        let naux = sys.dfbs.nbasis();
+        let ranges = layout.shell_ranges(naux);
+        for (rank, &range) in ranges.iter().enumerate() {
+            let send = layout.lower_in(range) * naux;
+            let peak = layout.rank_peak_bytes(naux, rank, naux).unwrap();
+            assert!(
+                peak >= 8 * (send + naux * naux),
+                "rank {rank}: peak {peak} below its columns ({send}) beside the factor ({naux}²)"
+            );
+        }
+    }
+
     #[test]
     fn an_empty_band_gives_zero_j_and_k_without_a_zero_row_blas_call() {
         let sys = system("def2-svp");
