@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use ferric_tensors::einsum_dyn;
+use ferric_tensors::{einsum_dyn, einsum_dyn_into};
 use ndarray::{ArrayD, ArrayViewD, ArrayViewMutD, Axis, IxDyn, Zip};
 use numpy::{PyArrayDyn, PyReadonlyArrayDyn, PyReadwriteArrayDyn};
 use pyo3::prelude::*;
@@ -72,11 +72,26 @@ enum Kind {
     Ew { div: bool },
 }
 
+/// Whether an engine contraction's result stays in a slot between calls and is
+/// rewritten in place by `einsum_dyn_into` (`alpha*A.B + 0*C`). MEASURED on a
+/// three-contraction CCD-style residual (no=20, nv=100, naux=300) with this
+/// engine: 3.9 s -> 3.4 s at one thread and 1.37 s -> 1.2-1.3 s at four (5-15 %
+/// faster: no result allocation, no first touch), at the price of 902 MB held
+/// between calls (`Program.nbytes`; `release()` drops it). Off by default
+/// because that retention is the cost the module docs record; flip it for a
+/// memory-rich iteration loop. With it off the in-place branch in `run_op`
+/// finds no slot and the allocating path runs, exactly as before.
+const KEEP_CONTRACTION_SLOTS: bool = false;
+
 impl Op {
     /// Whether this op's result buffer is kept between calls (see the module
     /// docs): only the ones the executor itself writes.
     fn keeps_slot(&self) -> bool {
-        !self.is_output && !matches!(self.kind, Kind::Bin { .. })
+        !self.is_output
+            && match self.kind {
+                Kind::Bin { naive, .. } => KEEP_CONTRACTION_SLOTS && !naive,
+                _ => true,
+            }
     }
 }
 
@@ -514,6 +529,20 @@ impl Program {
             Kind::Bin { spec, naive } => {
                 let (a, b) = (res[0].view(), res[1].view());
                 let c = op.coefs[0] * mult;
+                // A kept slot still holding last call's result is rewritten in
+                // place (`alpha*A.B + 0*C`, the engine's output-buffer form):
+                // no allocation, no first-touch of a fresh array. A buffer of
+                // another shape or layout, an empty operand, or any engine
+                // refusal falls through to the allocating path, which then
+                // reports the error itself.
+                if !*naive && !a.is_empty() && !b.is_empty() {
+                    if let Some(buf) = dst.as_mut() {
+                        if einsum_dyn_into(spec, a.view(), b.view(), buf.view_mut(), c, 0.0).is_ok()
+                        {
+                            return Ok(());
+                        }
+                    }
+                }
                 let r = if *naive {
                     naive_binary(spec, a, b, c)
                 } else {

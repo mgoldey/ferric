@@ -466,7 +466,10 @@ def test_to_rust_matches_the_golden_file():
 
 
 def test_to_rust_refuses_numpy_engine_steps():
-    prog = tp.Program.trace(lambda a, b: tp.contract("ij,ij->ij", a, b), (2, 3), (2, 3))
+    # batch indices in a different order in the two operands stay on numpy
+    prog = tp.Program.trace(
+        lambda a, b: tp.contract("ijab,jiab->ij", a, b), (2, 3, 4, 5), (3, 2, 4, 5)
+    )
     with pytest.raises(tp.ProgramError, match="GEMM"):
         prog.to_rust()
 
