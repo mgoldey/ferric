@@ -12,8 +12,9 @@
 //! level so hot transposes are discoverable.
 
 use ferric_core::blas_threads::{opt_in_blas_threads, with_blas_threads};
+use ferric_einsum_spec::Spec;
 use ndarray::linalg::general_mat_mul;
-use ndarray::{ArrayD, ArrayViewD, IxDyn};
+use ndarray::{ArrayD, ArrayView3, ArrayViewD, ArrayViewMutD, IxDyn};
 use thiserror::Error;
 
 /// Errors from a contraction.
@@ -61,6 +62,13 @@ impl From<TensorError> for ferric_core::error::FerricError {
 ///
 /// This is the plain (no batch axes, unit scale) entry point. See
 /// [`einsum_binary_batched`] for diagonal/batch axes and a scale factor.
+///
+/// Each operand is handed to the GEMM as a strided view whenever its axis
+/// groups can be merged into one stride each (see [`operand3`]): the identity
+/// order, the exact group swap, and any other order whose groups happen to be
+/// contiguous in memory read the caller's data in place, with the transpose
+/// absorbed into dgemm's `transa`/`transb` flag. Only genuinely interleaved
+/// orders are gathered into a contiguous copy.
 pub fn einsum_binary(
     left: ArrayViewD<f64>,
     left_free: &[usize],
@@ -70,67 +78,42 @@ pub fn einsum_binary(
     right_contr: &[usize],
     out_shape: &[usize],
 ) -> Result<ArrayD<f64>, TensorError> {
-    // `to_2d_or_transpose` returns the operand already viewable as a matrix
-    // whenever the required axis order is either the identity OR the exact
-    // swap of the two axis groups — in the latter case it hands back the
-    // TRANSPOSED view and ndarray's GEMM absorbs it into dgemm's transa/transb
-    // flag, so no permutation copy is materialized at all. 72 of the ~130
-    // workspace specs have at least one operand in that class (e.g. the CCSD
-    // VVVV term `ijcd,abcd->ijab`), which is 52% of all copies that survived
-    // the identity check. Only genuinely interleaved orders still copy.
-    let l2 = to_2d_or_transpose(left, left_free, left_contr, "left");
-    let r2 = to_2d_or_transpose(right, right_contr, right_free, "right");
-
-    let (lf, lc) = (l2.view().shape()[0], l2.view().shape()[1]);
-    let (rc, rf) = (r2.view().shape()[0], r2.view().shape()[1]);
-    if lc != rc {
-        return Err(TensorError::ContractedDimMismatch {
-            left: lc,
-            right: rc,
-        });
-    }
-
-    let mut out2 = ArrayD::<f64>::zeros(IxDyn(&[lf, rf]));
-    {
-        let l2m = l2.view().into_dimensionality::<ndarray::Ix2>().unwrap();
-        let r2m = r2.view().into_dimensionality::<ndarray::Ix2>().unwrap();
-        let mut o2m = out2
-            .view_mut()
-            .into_dimensionality::<ndarray::Ix2>()
-            .unwrap();
-        // Threading model, in two independent layers:
-        //
-        // 1. `gemm_row_banded` fans the GEMM out over rayon on disjoint bands
-        //    of output ROWS, with OpenBLAS pinned to 1 inside. This is
-        //    bit-identical to the serial product BY CONSTRUCTION (disjoint
-        //    writes, unchanged per-element k-order) and thread-count
-        //    independent, so it is ON by default. Below its size threshold, or
-        //    inside an enclosing rayon region, it degrades to the serial
-        //    `gemm_kblocked` with the caller's opt-in BLAS count — i.e. the
-        //    exact pre-existing behavior.
-        //
-        // 2. The OpenBLAS opt-in (`FERRIC_BLAS_THREADS`) is unchanged and still
-        //    applies on that serial path. It parallelizes over m/n INSIDE a
-        //    block, so it does NOT preserve bit-identity: CCSD across
-        //    FERRIC_BLAS_THREADS 1..12 shows 4 bit patterns (5 ulp, 6.0e-16
-        //    rel). That is why it stays opt-in while (1) does not need to be.
-        //
-        // Orthogonally, the k-axis is blocked in OUR code (see
-        // `gemm_kblocked`): coarse pairwise summation, measured 1.10-1.40x more
-        // accurate than one full-k GEMM against a compensated reference. That
-        // is an unconditional win at ANY thread count, and every row band runs
-        // the same ascending-k block loop.
-        gemm_row_banded(&l2m, &r2m, &mut o2m);
-    }
-
-    let want: usize = out_shape.iter().product::<usize>().max(1);
-    let got = lf * rf;
-    if got != want {
-        return Err(TensorError::OutputReshape { got, want });
-    }
-    let out = out2
-        .into_shape_with_order(IxDyn(out_shape))
-        .map_err(|_| TensorError::OutputReshape { got, want })?;
+    // Threading model, in two independent layers (see `contract_core` for the
+    // dispatch and `gemm_row_banded` for the details):
+    //
+    // 1. `gemm_row_banded` fans the GEMM out over rayon on disjoint bands
+    //    of output ROWS, with OpenBLAS pinned to 1 inside. This is
+    //    bit-identical to the serial product BY CONSTRUCTION (disjoint
+    //    writes, unchanged per-element k-order) and thread-count
+    //    independent, so it is ON by default. Below its size threshold, or
+    //    inside an enclosing rayon region, it degrades to the serial
+    //    `gemm_kblocked` with the caller's opt-in BLAS count.
+    //
+    // 2. The OpenBLAS opt-in (`FERRIC_BLAS_THREADS`) is unchanged and still
+    //    applies on that serial path. It parallelizes over m/n INSIDE a
+    //    block, so it does NOT preserve bit-identity (CCSD across
+    //    FERRIC_BLAS_THREADS 1..12 shows 4 bit patterns, 5 ulp). That is why
+    //    it stays opt-in while (1) does not need to be.
+    let mut out = ArrayD::<f64>::zeros(IxDyn(out_shape));
+    let l = Side {
+        op: left,
+        batch: &[],
+        free: left_free,
+        contr: left_contr,
+    };
+    let r = Side {
+        op: right,
+        batch: &[],
+        free: right_free,
+        contr: right_contr,
+    };
+    contract_core(
+        l,
+        r,
+        out.as_slice_mut().expect("fresh array is contiguous"),
+        1.0,
+        0.0,
+    )?;
     Ok(out)
 }
 
@@ -148,6 +131,31 @@ pub fn einsum_dyn(
     scale: f64,
 ) -> Result<ArrayD<f64>, TensorError> {
     let s = ferric_einsum_spec::parse(spec).map_err(TensorError::Spec)?;
+    let out_shape = checked_out_shape(spec, &s, &left, &right)?;
+    // Zero-extent axes are handled inside `einsum_binary_batched` (shared
+    // with the macro path).
+    einsum_binary_batched(
+        left,
+        &s.left_batch,
+        &s.left_free,
+        &s.left_contr,
+        right,
+        &s.right_batch,
+        &s.right_free,
+        &s.right_contr,
+        &out_shape,
+        scale,
+    )
+}
+
+/// Validate ranks and shared extents of `left`/`right` against `s`, and return
+/// the output shape (batch, left-free, right-free extents).
+fn checked_out_shape(
+    spec: &str,
+    s: &Spec,
+    left: &ArrayViewD<f64>,
+    right: &ArrayViewD<f64>,
+) -> Result<Vec<usize>, TensorError> {
     let ranks = [
         ("left", left.ndim(), s.left_rank),
         ("right", right.ndim(), s.right_rank),
@@ -168,27 +176,79 @@ pub fn einsum_dyn(
             )));
         }
     }
-    let out_shape: Vec<usize> = s
-        .out_from_batch
+    Ok(s.out_from_batch
         .iter()
         .map(|&p| left.shape()[p])
         .chain(s.out_from_left.iter().map(|&p| left.shape()[p]))
         .chain(s.out_from_right.iter().map(|&p| right.shape()[p]))
-        .collect();
-    // Zero-extent axes are handled inside `einsum_binary_batched` (shared
-    // with the macro path).
-    einsum_binary_batched(
-        left,
-        &s.left_batch,
-        &s.left_free,
-        &s.left_contr,
-        right,
-        &s.right_batch,
-        &s.right_free,
-        &s.right_contr,
-        &out_shape,
-        scale,
-    )
+        .collect())
+}
+
+/// Contract two operands under a run-time spec into a caller-owned buffer:
+/// `out = alpha * (left . right) + beta * out`, the BLAS `C = alpha*A*B +
+/// beta*C` convention.
+///
+/// `out` must have exactly the result's shape and be C-contiguous (the
+/// `einsum_dyn` result layout), else [`TensorError::Operand`]. With
+/// `beta == 0` the buffer's old contents are never read (it may hold NaN or
+/// uninitialised-looking data); with `beta == 1` the product accumulates. No
+/// result array is allocated: the GEMM writes into `out`, and `alpha` is
+/// folded into it rather than applied in a second pass over the result.
+///
+/// Rounding: `alpha` is applied inside the GEMM here, whereas [`einsum_dyn`]'s
+/// `scale` multiplies the finished product, so `alpha != 1` can differ from
+/// `einsum_dyn(.., scale = alpha)` in the last bits (never for `alpha == 1`).
+///
+/// A zero-extent operand is an empty sum: `out = beta * out`.
+pub fn einsum_dyn_into(
+    spec: &str,
+    left: ArrayViewD<f64>,
+    right: ArrayViewD<f64>,
+    out: ArrayViewMutD<f64>,
+    alpha: f64,
+    beta: f64,
+) -> Result<(), TensorError> {
+    let s = ferric_einsum_spec::parse(spec).map_err(TensorError::Spec)?;
+    let out_shape = checked_out_shape(spec, &s, &left, &right)?;
+    einsum_spec_into(&s, left, right, out, alpha, beta, &out_shape)
+}
+
+/// [`einsum_dyn_into`] for an already-parsed, already-validated spec.
+/// `out_shape` is the result shape ([`checked_out_shape`]).
+pub(crate) fn einsum_spec_into(
+    s: &Spec,
+    left: ArrayViewD<f64>,
+    right: ArrayViewD<f64>,
+    mut out: ArrayViewMutD<f64>,
+    alpha: f64,
+    beta: f64,
+    out_shape: &[usize],
+) -> Result<(), TensorError> {
+    if out.shape() != out_shape {
+        return Err(TensorError::Operand(format!(
+            "out has shape {:?}, the result has shape {:?}",
+            out.shape(),
+            out_shape
+        )));
+    }
+    let Some(buf) = out.as_slice_mut() else {
+        return Err(TensorError::Operand(
+            "out must be a C-contiguous array".to_string(),
+        ));
+    };
+    let l = Side {
+        op: left,
+        batch: &s.left_batch,
+        free: &s.left_free,
+        contr: &s.left_contr,
+    };
+    let r = Side {
+        op: right,
+        batch: &s.right_batch,
+        free: &s.right_free,
+        contr: &s.right_contr,
+    };
+    contract_core(l, r, buf, alpha, beta)
 }
 
 /// Contract two operands with optional *batch* (diagonal) axes and a scale.
@@ -204,6 +264,11 @@ pub fn einsum_dyn(
 ///   in the output; batch dims always lead the output (`batch..., left_free...,
 ///   right_free...`), which the macro enforces.
 /// - When `*_batch` is empty this is exactly [`einsum_binary`] times `scale`.
+///
+/// `scale` multiplies the finished product (a pass over the result), so every
+/// batch slice rounds exactly as the unbatched call would;
+/// `batched_is_bit_identical_to_loop_of_unbatched` pins this. Use
+/// [`einsum_dyn_into`] to fold the factor into the GEMM instead.
 #[allow(clippy::too_many_arguments)]
 pub fn einsum_binary_batched(
     left: ArrayViewD<f64>,
@@ -217,14 +282,75 @@ pub fn einsum_binary_batched(
     out_shape: &[usize],
     scale: f64,
 ) -> Result<ArrayD<f64>, TensorError> {
+    let mut out = ArrayD::<f64>::zeros(IxDyn(out_shape));
+    let l = Side {
+        op: left,
+        batch: left_batch,
+        free: left_free,
+        contr: left_contr,
+    };
+    let r = Side {
+        op: right,
+        batch: right_batch,
+        free: right_free,
+        contr: right_contr,
+    };
+    // The shapes are checked in `contract_core`; a zero-extent axis leaves the
+    // zeros above (the sum over nothing) and `scale` of zero is zero.
+    contract_core(
+        l,
+        r,
+        out.as_slice_mut().expect("fresh array is contiguous"),
+        1.0,
+        0.0,
+    )?;
+    if scale != 1.0 {
+        out.mapv_inplace(|x| x * scale);
+    }
+    Ok(out)
+}
+
+/// One side of a binary contraction: the operand and the positions of its
+/// batch, free and contracted axes.
+struct Side<'a, 'b> {
+    op: ArrayViewD<'a, f64>,
+    batch: &'b [usize],
+    free: &'b [usize],
+    contr: &'b [usize],
+}
+
+fn group_extent(op: &ArrayViewD<f64>, axes: &[usize]) -> usize {
+    axes.iter().map(|&ax| op.shape()[ax]).product::<usize>()
+}
+
+/// `out = alpha * L.R + beta * out` for one binary contraction, where `out` is
+/// the contiguous result buffer in (batch, left-free, right-free) order.
+///
+/// Dispatch, in order:
+///
+/// 1. a zero-extent operand: an empty sum, `out = beta * out`;
+/// 2. no contracted extent (`k == 1`): an element-wise / broadcast product (a
+///    Hadamard when there are no free extents either, otherwise an outer
+///    product per batch slice) — no GEMM, nothing to sum;
+/// 3. no free extent on either side (`m == n == 1`): a batched dot;
+/// 4. no batch: one GEMM, row-banded over rayon when large;
+/// 5. batches of GEMMs, rayon over the batch when the slices are small.
+fn contract_core(
+    l: Side,
+    r: Side,
+    out: &mut [f64],
+    alpha: f64,
+    beta: f64,
+) -> Result<(), TensorError> {
     // Shared-axis extents first, so the empty shortcut below cannot hide a
     // mismatch (the macro path has no other run-time extent check).
-    let pairs = left_batch
+    let pairs = l
+        .batch
         .iter()
-        .zip(right_batch)
-        .chain(left_contr.iter().zip(right_contr));
+        .zip(r.batch)
+        .chain(l.contr.iter().zip(r.contr));
     for (&lp, &rp) in pairs {
-        let (ln, rn) = (left.shape()[lp], right.shape()[rp]);
+        let (ln, rn) = (l.op.shape()[lp], r.op.shape()[rp]);
         if ln != rn {
             return Err(TensorError::ContractedDimMismatch {
                 left: ln,
@@ -233,97 +359,339 @@ pub fn einsum_binary_batched(
         }
     }
     // A zero-extent axis: every output element is an empty sum (or the output
-    // is itself empty). The reshapes below cannot take empty views (`.max(1)`
-    // turns a 0 extent into 1) and would panic, on the macro path as well.
-    if left.is_empty() || right.is_empty() {
-        return Ok(ArrayD::zeros(IxDyn(out_shape)));
+    // is itself empty). A reshape cannot take empty views and would panic.
+    if l.op.is_empty() || r.op.is_empty() {
+        scale_buffer(out, beta);
+        return Ok(());
     }
-
-    // Fast path: no batch axes -> one GEMM, then scale.
-    if left_batch.is_empty() {
-        let mut out = einsum_binary(
-            left,
-            left_free,
-            left_contr,
-            right,
-            right_free,
-            right_contr,
-            out_shape,
-        )?;
-        if scale != 1.0 {
-            out.mapv_inplace(|x| x * scale);
-        }
-        return Ok(out);
+    let nb = group_extent(&l.op, l.batch);
+    let (lf, lc) = (group_extent(&l.op, l.free), group_extent(&l.op, l.contr));
+    let (rc, rf) = (group_extent(&r.op, r.contr), group_extent(&r.op, r.free));
+    if lc != rc {
+        return Err(TensorError::ContractedDimMismatch {
+            left: lc,
+            right: rc,
+        });
     }
-
-    // Batched path. Every batch slice is an independent
-    // (free x contr)·(contr x rfree) product, and it must round EXACTLY like
-    // the unbatched engine would for that slice: the same k-blocked GEMM, and
-    // `scale` applied AFTER the product (not folded into alpha).
-    // `batched_is_bit_identical_to_loop_of_unbatched` pins this.
-    let extent = |op: &ArrayViewD<f64>, axes: &[usize]| -> usize {
-        axes.iter().map(|&ax| op.shape()[ax]).product::<usize>()
-    };
-    let nb = extent(&left, left_batch);
-    let (lf, lc, rf) = (
-        extent(&left, left_free),
-        extent(&left, left_contr),
-        extent(&right, right_free),
-    );
-
-    let mut out = if lf == 1 && rf == 1 {
-        // Every slice is a 1 x k x 1 "GEMM" (a dot; a product when k == 1:
-        // `ij,ij->ij`, `kij,kij->ij`). One GEMM call per OUTPUT ELEMENT was
-        // 43x (Hadamard) / 8x (k-dot) slower than a vectorized loop — see
-        // `bench_batched_vs_unbatched`. Not routed through GEMM, so for k > 1
-        // the sum order is this function's own, not dgemm's.
-        batched_dot(
-            &left,
-            left_batch,
-            left_contr,
-            &right,
-            right_batch,
-            right_contr,
-            nb,
-            lc,
-        )
-    } else {
-        // Reshape each operand to (batch, free, contr): index 0 walks the
-        // (flattened) batch space. No copy when already in that order.
-        let l3 = to_3d(left, left_batch, left_free, left_contr, "left");
-        let r3 = to_3d(right, right_batch, right_contr, right_free, "right");
-        let mut out3 = ndarray::Array3::<f64>::zeros((nb, lf, rf));
-        batched_gemm(&l3.view(), &r3.view(), &mut out3.view_mut());
-        out3.into_dyn()
-    };
-    if scale != 1.0 {
-        out.mapv_inplace(|x| x * scale);
-    }
-
-    let want: usize = out_shape.iter().product::<usize>().max(1);
     let got = nb * lf * rf;
-    if got != want {
-        return Err(TensorError::OutputReshape { got, want });
+    if got != out.len() {
+        return Err(TensorError::OutputReshape {
+            got,
+            want: out.len().max(1),
+        });
     }
-    let out = out
-        .into_shape_with_order(IxDyn(out_shape))
-        .map_err(|_| TensorError::OutputReshape { got, want })?;
-    Ok(out)
+
+    // (batch, free, contr) and (batch, contr, free), strided views onto the
+    // callers' data where the axis groups allow it.
+    // An unbatched dot (`ai,ai->`) stays on dgemm, as it always has: the
+    // dedicated dot kernel's k order differs from dgemm's.
+    let dot = lf == 1 && rf == 1 && nb > 1;
+    let blas = lc != 1 && !dot;
+    let l3 = operand3(l.op, l.batch, l.free, l.contr, blas, "left");
+    let r3 = operand3(r.op, r.batch, r.contr, r.free, blas, "right");
+    let (l3, r3) = (l3.view(), r3.view());
+
+    if lc == 1 {
+        if lf == 1 && rf == 1 {
+            hadamard_into(&l3, &r3, out, alpha, beta);
+        } else {
+            outer_into(&l3, &r3, out, alpha, beta);
+        }
+    } else if dot {
+        batched_dot_into(&l3, &r3, out, alpha, beta);
+    } else if nb == 1 {
+        let mut o2 = ndarray::ArrayViewMut2::from_shape((lf, rf), out).expect("out is lf*rf");
+        gemm_row_banded_ab(
+            alpha,
+            &l3.index_axis(ndarray::Axis(0), 0),
+            &r3.index_axis(ndarray::Axis(0), 0),
+            beta,
+            &mut o2,
+        );
+    } else {
+        let mut o3 =
+            ndarray::ArrayViewMut3::from_shape((nb, lf, rf), out).expect("out is nb*lf*rf");
+        batched_gemm(alpha, &l3, &r3, beta, &mut o3);
+    }
+    Ok(())
 }
 
-/// One GEMM per batch slice, through the same engine as the unbatched path.
+/// `out *= beta` with BLAS semantics: `beta == 0` writes zeros without reading
+/// (NaN-safe), `beta == 1` is a no-op.
+fn scale_buffer(out: &mut [f64], beta: f64) {
+    if beta == 0.0 {
+        out.fill(0.0);
+    } else if beta != 1.0 {
+        out.iter_mut().for_each(|x| *x *= beta);
+    }
+}
+
+/// `*o = alpha * v + beta * *o`, never reading `*o` when `beta == 0`. For
+/// `alpha == 1, beta == 0` this is exactly `v`.
+#[inline(always)]
+fn axpby(alpha: f64, v: f64, beta: f64, o: &mut f64) {
+    *o = if beta == 0.0 {
+        alpha * v
+    } else {
+        alpha * v + beta * *o
+    };
+}
+
+/// Minimum element count before a bandwidth-bound kernel (copy, element-wise,
+/// batched dot) is fanned out over rayon; below it the dispatch costs more
+/// than the loop.
+const PAR_KERNEL_MIN_ELEMS: usize = 1 << 16;
+
+/// Whether a kernel of `work` elements should use rayon: large enough, a pool
+/// with more than one worker, and not already inside a parallel region (the
+/// enclosing region owns the threads).
+fn par_ok(work: usize) -> bool {
+    work >= PAR_KERNEL_MIN_ELEMS
+        && rayon::current_num_threads() >= 2
+        && rayon::current_thread_index().is_none()
+}
+
+/// `out[b] = alpha * l[b] * r[b] + beta * out[b]` for the (nb, 1, 1) x
+/// (nb, 1, 1) views of a contraction with no free and no contracted extent
+/// (`ij,ij->ij`). A single rounding of the product when `alpha == 1`.
+fn hadamard_into(
+    l3: &ArrayView3<f64>,
+    r3: &ArrayView3<f64>,
+    out: &mut [f64],
+    alpha: f64,
+    beta: f64,
+) {
+    use ndarray::Axis;
+    use rayon::prelude::*;
+    let l1 = l3.index_axis(Axis(2), 0).index_axis_move(Axis(1), 0);
+    let r1 = r3.index_axis(Axis(2), 0).index_axis_move(Axis(1), 0);
+    let mut o1 = ndarray::ArrayViewMut1::from_shape(out.len(), out).expect("1-d out");
+    if par_ok(o1.len()) {
+        let chunk = o1
+            .len()
+            .div_ceil(rayon::current_num_threads() * 4)
+            .max(4096);
+        let mut parts: Vec<_> = o1
+            .axis_chunks_iter_mut(Axis(0), chunk)
+            .zip(l1.axis_chunks_iter(Axis(0), chunk))
+            .zip(r1.axis_chunks_iter(Axis(0), chunk))
+            .collect();
+        parts
+            .par_iter_mut()
+            .for_each(|((o, l), r)| hadamard_chunk(o, l, r, alpha, beta));
+    } else {
+        hadamard_chunk(&mut o1, &l1, &r1, alpha, beta);
+    }
+}
+
+fn hadamard_chunk(
+    o: &mut ndarray::ArrayViewMut1<f64>,
+    l: &ndarray::ArrayView1<f64>,
+    r: &ndarray::ArrayView1<f64>,
+    alpha: f64,
+    beta: f64,
+) {
+    ndarray::Zip::from(o)
+        .and(l)
+        .and(r)
+        .for_each(|o, &x, &y| axpby(alpha, x * y, beta, o));
+}
+
+/// `out[b, i, j] = alpha * l[b, i] * r[b, j] + beta * out[b, i, j]`: the
+/// `k == 1` product with free extents on at least one side (`ia,ib->iab`,
+/// `ia,jb->iajb`). One multiplication per element, so identical to the 1-deep
+/// GEMM it replaces when `alpha == 1, beta == 0`; parallel over output rows.
+fn outer_into(l3: &ArrayView3<f64>, r3: &ArrayView3<f64>, out: &mut [f64], alpha: f64, beta: f64) {
+    use ndarray::Axis;
+    use rayon::prelude::*;
+    let (_, lf, _) = l3.dim();
+    let rf = r3.dim().2;
+    let l2 = l3.index_axis(Axis(2), 0); // (nb, lf)
+    let r2 = r3.index_axis(Axis(1), 0); // (nb, rf)
+    let row = |idx: usize, o: &mut [f64]| {
+        let (b, i) = (idx / lf, idx % lf);
+        let x = l2[[b, i]];
+        let rr = r2.index_axis(Axis(0), b);
+        match rr.as_slice() {
+            Some(rs) => {
+                for (o, &y) in o.iter_mut().zip(rs) {
+                    axpby(alpha, x * y, beta, o);
+                }
+            }
+            None => {
+                for (o, &y) in o.iter_mut().zip(rr.iter()) {
+                    axpby(alpha, x * y, beta, o);
+                }
+            }
+        }
+    };
+    let rows_per_task = (PAR_KERNEL_MIN_ELEMS / rf.max(1)).max(1);
+    if par_ok(out.len()) {
+        out.par_chunks_mut(rows_per_task * rf)
+            .enumerate()
+            .for_each(|(t, chunk)| {
+                for (j, o) in chunk.chunks_mut(rf).enumerate() {
+                    row(t * rows_per_task + j, o);
+                }
+            });
+    } else {
+        for (idx, o) in out.chunks_mut(rf).enumerate() {
+            row(idx, o);
+        }
+    }
+}
+
+/// `out[b] = alpha * sum_k l[b, k] * r[b, k] + beta * out[b]`: a batch of dot
+/// products (`ijab,ijab->ij`, `kij,kij->ij`), the contraction with no free
+/// extent on either side.
+///
+/// Three layouts, picked from the operands' strides so the common ones copy
+/// nothing:
+///
+/// - both contracted axes unit-stride (`ijab,ijab->ij`): per-batch contiguous
+///   dot, rayon over batch rows;
+/// - both batch axes unit-stride (`kij,kij->ij`): accumulate whole k-rows
+///   into the batch vector (the k loop outside, unit-stride inside), rayon
+///   over batch chunks;
+/// - anything else: the operand that does not fit is gathered into a
+///   contiguous `(batch, k)` copy first.
+///
+/// The k order is this function's own (8-lane partial sums), not dgemm's; it
+/// is the same for every thread count.
+fn batched_dot_into(
+    l3: &ArrayView3<f64>,
+    r3: &ArrayView3<f64>,
+    out: &mut [f64],
+    alpha: f64,
+    beta: f64,
+) {
+    use ndarray::Axis;
+    use rayon::prelude::*;
+    let l2 = l3.index_axis(Axis(1), 0); // (nb, k)
+    let r2 = r3.index_axis(Axis(2), 0); // (nb, k)
+    let (nb, k) = l2.dim();
+    let unit_k = |v: &ndarray::ArrayView2<f64>| v.strides()[1] == 1 || k == 1;
+    let unit_b = |v: &ndarray::ArrayView2<f64>| v.strides()[0] == 1 || nb == 1;
+    let parallel = par_ok(nb.saturating_mul(k));
+
+    if nb >= 64 && !(unit_k(&l2) && unit_k(&r2)) && unit_b(&l2) && unit_b(&r2) {
+        // (k, nb) with the batch unit-stride: add whole rows.
+        let (lt, rt) = (l2.t(), r2.t());
+        let chunk = if parallel {
+            nb.div_ceil(rayon::current_num_threads() * 4).max(2048)
+        } else {
+            nb
+        };
+        let work = |(c, o): (usize, &mut [f64])| {
+            let b0 = c * chunk;
+            let w = o.len();
+            let mut part = vec![0.0f64; w];
+            let mut acc = vec![0.0f64; w];
+            let mut k0 = 0;
+            while k0 < k {
+                let k1 = (k0 + GEMM_K_BLOCK).min(k);
+                part.iter_mut().for_each(|p| *p = 0.0);
+                for kk in k0..k1 {
+                    let lr = lt.index_axis(Axis(0), kk);
+                    let rr = rt.index_axis(Axis(0), kk);
+                    let ls = lr.slice(ndarray::s![b0..b0 + w]);
+                    let rs = rr.slice(ndarray::s![b0..b0 + w]);
+                    ndarray::Zip::from(&mut part[..])
+                        .and(&ls)
+                        .and(&rs)
+                        .for_each(|p, &x, &y| *p += x * y);
+                }
+                acc.iter_mut().zip(&part).for_each(|(a, p)| *a += p);
+                k0 = k1;
+            }
+            for (o, a) in o.iter_mut().zip(&acc) {
+                axpby(alpha, *a, beta, o);
+            }
+        };
+        if parallel {
+            out.par_chunks_mut(chunk).enumerate().for_each(work);
+        } else {
+            out.chunks_mut(chunk).enumerate().for_each(work);
+        }
+        return;
+    }
+
+    // Row dots over contiguous k. Gather an operand that is not unit-stride in
+    // k (a parallel gather for large ones) before the loop.
+    let (lo, ro);
+    let lv = if unit_k(&l2) {
+        l2
+    } else {
+        lo = permute_to_owned(l2.into_dyn())
+            .into_dimensionality::<ndarray::Ix2>()
+            .expect("gathered (nb, k)");
+        lo.view()
+    };
+    let rv = if unit_k(&r2) {
+        r2
+    } else {
+        ro = permute_to_owned(r2.into_dyn())
+            .into_dimensionality::<ndarray::Ix2>()
+            .expect("gathered (nb, k)");
+        ro.view()
+    };
+    let row = |b: usize, o: &mut f64| {
+        let x = lv.index_axis(Axis(0), b);
+        let y = rv.index_axis(Axis(0), b);
+        let (xs, ys) = match (x.as_slice(), y.as_slice()) {
+            (Some(xs), Some(ys)) => (xs, ys),
+            _ => unreachable!("rows are unit-stride in k by construction"),
+        };
+        axpby(alpha, dot_kernel(xs, ys), beta, o);
+    };
+    if parallel {
+        out.par_iter_mut().enumerate().for_each(|(b, o)| row(b, o));
+    } else {
+        out.iter_mut().enumerate().for_each(|(b, o)| row(b, o));
+    }
+}
+
+/// `sum_i x[i] * y[i]` over contiguous slices: 8 independent partial sums (so
+/// the loop vectorizes and the dependent-add latency is hidden), folded in a
+/// fixed order. The result is a function of the data alone.
+#[inline]
+fn dot_kernel(x: &[f64], y: &[f64]) -> f64 {
+    debug_assert_eq!(x.len(), y.len());
+    let n8 = x.len() / 8 * 8;
+    let mut acc = [0.0f64; 8];
+    for (cx, cy) in x[..n8].chunks_exact(8).zip(y[..n8].chunks_exact(8)) {
+        for l in 0..8 {
+            acc[l] += cx[l] * cy[l];
+        }
+    }
+    let mut s = ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7]));
+    for i in n8..x.len() {
+        s += x[i] * y[i];
+    }
+    s
+}
+
+/// One GEMM per batch slice, through the same engine as the unbatched path:
+/// `out[b] = alpha * l[b] . r[b] + beta * out[b]`.
 ///
 /// - A slice large enough to band (>= [`PAR_GEMM_MIN_FLOPS`]) goes through
-///   [`gemm_row_banded`], exactly what [`einsum_binary`] calls for it: device
-///   GEMM when configured, rayon row bands otherwise, serial k-blocked below.
+///   [`gemm_row_banded_ab`], exactly what [`einsum_binary`] calls for it:
+///   device GEMM when configured, rayon row bands otherwise, serial k-blocked
+///   below.
 /// - Small slices: rayon over the BATCH axis when the whole product clears the
-///   same threshold, each slice the serial [`gemm_kblocked`] with BLAS pinned
-///   to 1 — disjoint output slices, no cross-slice accumulation, so
+///   same threshold, each slice the serial [`gemm_kblocked_ab`] with BLAS
+///   pinned to 1 — disjoint output slices, no cross-slice accumulation, so
 ///   bit-identical to the serial loop. Otherwise the serial loop with the
 ///   caller's opt-in BLAS count (the pre-existing behaviour).
+///
+/// The operands are strided views (`operand3`), so a slice whose matrices are
+/// transposed in memory (`Pia,Pib->Pab`: left is `(P, i, a)` read as `a x i`)
+/// is a transposed dgemm over the caller's data, not a gathered copy.
 fn batched_gemm(
-    l3: &ndarray::ArrayView3<f64>,
-    r3: &ndarray::ArrayView3<f64>,
+    alpha: f64,
+    l3: &ArrayView3<f64>,
+    r3: &ArrayView3<f64>,
+    beta: f64,
     o3: &mut ndarray::ArrayViewMut3<f64>,
 ) {
     use ndarray::Axis;
@@ -334,9 +702,11 @@ fn batched_gemm(
     if slice_flops >= PAR_GEMM_MIN_FLOPS {
         for b in 0..nb {
             let mut ob = o3.index_axis_mut(Axis(0), b);
-            gemm_row_banded(
+            gemm_row_banded_ab(
+                alpha,
                 &l3.index_axis(Axis(0), b),
                 &r3.index_axis(Axis(0), b),
+                beta,
                 &mut ob,
             );
         }
@@ -348,13 +718,19 @@ fn batched_gemm(
         && rayon::current_thread_index().is_none();
     if parallel {
         // Literal 1, evaluated on the caller before the fan-out (see
-        // `gemm_row_banded` for why it must not be `opt_in_blas_threads()`).
+        // `gemm_row_banded_ab` for why it must not be `opt_in_blas_threads()`).
         // ndarray's own `rayon` feature is off in this workspace (see
-        // `gemm_row_banded`): drive rayon over a Vec of disjoint slice views.
+        // `gemm_row_banded_ab`): drive rayon over a Vec of disjoint slice views.
         let mut slices: Vec<ndarray::ArrayViewMut2<f64>> = o3.axis_iter_mut(Axis(0)).collect();
         with_blas_threads(1, || {
             slices.par_iter_mut().enumerate().for_each(|(b, ob)| {
-                gemm_kblocked(&l3.index_axis(Axis(0), b), &r3.index_axis(Axis(0), b), ob);
+                gemm_kblocked_ab(
+                    alpha,
+                    &l3.index_axis(Axis(0), b),
+                    &r3.index_axis(Axis(0), b),
+                    beta,
+                    ob,
+                );
             });
         });
         return;
@@ -363,92 +739,24 @@ fn batched_gemm(
     with_blas_threads(opt_in_blas_threads(), || {
         for b in 0..nb {
             let mut ob = o3.index_axis_mut(Axis(0), b);
-            gemm_kblocked(
+            gemm_kblocked_ab(
+                alpha,
                 &l3.index_axis(Axis(0), b),
                 &r3.index_axis(Axis(0), b),
+                beta,
                 &mut ob,
             );
         }
     });
 }
 
-/// `out[b] = Σ_k left[b, k] · right[b, k]` over the flattened batch `b`, for
-/// the batched case where both operands have no free extent (lf = rf = 1).
-///
-/// Operands are viewed as `(contr, batch)` so the inner loop runs over the
-/// batch with unit stride (zero-copy for the common `kij,kij->ij` layout).
-/// Accumulated in [`GEMM_K_BLOCK`]-wide k-blocks (a partial sum per block,
-/// then added) — the same coarse pairwise summation as [`gemm_kblocked`].
-/// For k == 1 this is a plain product, bit-identical to the 1x1x1 GEMM.
-#[allow(clippy::too_many_arguments)]
-fn batched_dot(
-    left: &ArrayViewD<f64>,
-    left_batch: &[usize],
-    left_contr: &[usize],
-    right: &ArrayViewD<f64>,
-    right_batch: &[usize],
-    right_contr: &[usize],
-    nb: usize,
-    k: usize,
-) -> ArrayD<f64> {
-    use ndarray::{Axis, Zip};
-    // (contr, batch ++ free) as a matrix; the free axes all have extent 1, so
-    // appending them to the batch group changes no index. Zero-copy whenever
-    // the operand is already laid out that way (or exactly transposed).
-    fn as_kb<'a>(
-        op: &ArrayViewD<'a, f64>,
-        contr: &[usize],
-        batch: &[usize],
-        which: &str,
-    ) -> Operand2d<'a> {
-        let rest = (0..op.ndim()).filter(|ax| !contr.contains(ax) && !batch.contains(ax));
-        let second: Vec<usize> = batch.iter().copied().chain(rest).collect();
-        to_2d_or_transpose(op.clone(), contr, &second, which)
-    }
-    let l2 = as_kb(left, left_contr, left_batch, "left");
-    let r2 = as_kb(right, right_contr, right_batch, "right");
-    let (l2, r2) = (l2.view(), r2.view());
-    debug_assert_eq!(l2.dim(), (k, nb));
-    debug_assert_eq!(r2.dim(), (k, nb));
-
-    let mut out = ndarray::Array1::<f64>::zeros(nb);
-    let blocked = k > GEMM_K_BLOCK;
-    let mut part = if blocked {
-        ndarray::Array1::<f64>::zeros(nb)
-    } else {
-        ndarray::Array1::<f64>::zeros(0)
-    };
-    let mut k0 = 0;
-    while k0 < k {
-        let k1 = (k0 + GEMM_K_BLOCK).min(k);
-        let acc = if blocked { &mut part } else { &mut out };
-        // First row assigns (so k == 1 is exactly x*y, like the 1x1x1 GEMM).
-        Zip::from(&mut *acc)
-            .and(l2.index_axis(Axis(0), k0))
-            .and(r2.index_axis(Axis(0), k0))
-            .for_each(|o, &x, &y| *o = x * y);
-        for kk in k0 + 1..k1 {
-            Zip::from(&mut *acc)
-                .and(l2.index_axis(Axis(0), kk))
-                .and(r2.index_axis(Axis(0), kk))
-                .for_each(|o, &x, &y| *o += x * y);
-        }
-        if blocked {
-            if k0 == 0 {
-                out.assign(&part);
-            } else {
-                out += &part;
-            }
-        }
-        k0 = k1;
-    }
-    out.into_dyn()
-}
-
 /// Contraction-axis block size for `gemm_kblocked`. Matches
 /// `three_index_source.rs`'s `DRESS_K_BLOCK`, which the DF dressing work
 /// (`eb895df`) measured as the accuracy knee.
 pub const GEMM_K_BLOCK: usize = 128;
+
+/// Contraction-axis block of the CPU engine (see [`gemm_kblocked_ab`]).
+const K_BLOCK: usize = GEMM_K_BLOCK;
 
 /// `out = left · right`, accumulating over the contraction axis in fixed
 /// blocks of [`GEMM_K_BLOCK`] rather than as one full-k GEMM.
@@ -490,28 +798,53 @@ pub const GEMM_K_BLOCK: usize = 128;
 /// slightly above full-k); 128 is the knee that `eb895df` independently landed
 /// on for the DF dressing, so both paths now share one constant and one
 /// rationale.
+fn gemm_kblocked_ab(
+    alpha: f64,
+    left: &ndarray::ArrayView2<f64>,
+    right: &ndarray::ArrayView2<f64>,
+    beta: f64,
+    out: &mut ndarray::ArrayViewMut2<f64>,
+) {
+    gemm_blocked(alpha, left, right, beta, out, K_BLOCK);
+}
+
+/// [`gemm_kblocked_ab`] with an explicit block width (the sweep test's knob).
+fn gemm_blocked(
+    alpha: f64,
+    left: &ndarray::ArrayView2<f64>,
+    right: &ndarray::ArrayView2<f64>,
+    beta: f64,
+    out: &mut ndarray::ArrayViewMut2<f64>,
+    block: usize,
+) {
+    let k = left.ncols();
+    if k <= block {
+        general_mat_mul(alpha, left, right, beta, out);
+        return;
+    }
+    let mut k0 = 0;
+    while k0 < k {
+        let k1 = (k0 + block).min(k);
+        let lb = left.slice(ndarray::s![.., k0..k1]);
+        let rb = right.slice(ndarray::s![k0..k1, ..]);
+        // The caller's beta on the first block (initializes `out` when it is
+        // 0), 1 thereafter, so the blocks accumulate in ascending-k order --
+        // fixed, and independent of how many threads OpenBLAS uses inside
+        // each block. alpha scales every block's product.
+        let b = if k0 == 0 { beta } else { 1.0 };
+        general_mat_mul(alpha, &lb, &rb, b, out);
+        k0 = k1;
+    }
+}
+
+/// `out = left . right`, the unit-alpha, zero-beta [`gemm_kblocked_ab`].
+#[cfg(test)]
 fn gemm_kblocked(
     left: &ndarray::ArrayView2<f64>,
     right: &ndarray::ArrayView2<f64>,
     out: &mut ndarray::ArrayViewMut2<f64>,
 ) {
-    let k = left.ncols();
-    if k <= GEMM_K_BLOCK {
-        general_mat_mul(1.0, left, right, 0.0, out);
-        return;
-    }
-    let mut k0 = 0;
-    while k0 < k {
-        let k1 = (k0 + GEMM_K_BLOCK).min(k);
-        let lb = left.slice(ndarray::s![.., k0..k1]);
-        let rb = right.slice(ndarray::s![k0..k1, ..]);
-        // beta = 0 on the first block (initializes `out`), 1 thereafter, so
-        // the blocks accumulate in ascending-k order — fixed, and independent
-        // of how many threads OpenBLAS uses inside each block.
-        let beta = if k0 == 0 { 0.0 } else { 1.0 };
-        general_mat_mul(1.0, &lb, &rb, beta, out);
-        k0 = k1;
-    }
+    gemm_kblocked_ab(1.0, left, right, 0.0, out);
 }
 
 /// Number of output ROWS per rayon band in [`gemm_row_banded`].
@@ -691,7 +1024,7 @@ fn try_device_gemm(
     }
 }
 
-/// `out = left · right`, computed by [`gemm_kblocked`] on disjoint bands of
+/// `out = alpha * left · right + beta * out`, computed by [`gemm_kblocked_ab`] on disjoint bands of
 /// output ROWS in parallel.
 ///
 /// **Bit-identical to the serial [`gemm_kblocked`]**, and therefore independent
@@ -753,15 +1086,18 @@ fn try_device_gemm(
 /// already running inside a rayon worker (an enclosing parallel region owns the
 /// threads — nesting would oversubscribe), this degrades to the serial
 /// [`gemm_kblocked`] with the caller's existing opt-in BLAS behavior intact.
-fn gemm_row_banded(
+fn gemm_row_banded_ab(
+    alpha: f64,
     left: &ndarray::ArrayView2<f64>,
     right: &ndarray::ArrayView2<f64>,
+    beta: f64,
     out: &mut ndarray::ArrayViewMut2<f64>,
 ) {
     use rayon::prelude::*;
 
+    // The device GEMM computes a plain product (no alpha/beta).
     #[cfg(feature = "gpu")]
-    if try_device_gemm(left, right, out) {
+    if alpha == 1.0 && beta == 0.0 && try_device_gemm(left, right, out) {
         return;
     }
 
@@ -787,7 +1123,9 @@ fn gemm_row_banded(
         // Preserve the EXISTING opt-in BLAS behavior for the serial path
         // (default: the rayon pool size, and forced back to 1
         // by the resolver's own guard when this runs on a rayon worker).
-        with_blas_threads(opt_in_blas_threads(), || gemm_kblocked(left, right, out));
+        with_blas_threads(opt_in_blas_threads(), || {
+            gemm_kblocked_ab(alpha, left, right, beta, out)
+        });
         return;
     }
 
@@ -821,9 +1159,19 @@ fn gemm_row_banded(
             .zip(bounds.par_iter())
             .for_each(|(band, &(r0, r1))| {
                 let lb = left.slice(ndarray::s![r0..r1, ..]);
-                gemm_kblocked(&lb, right, band);
+                gemm_kblocked_ab(alpha, &lb, right, beta, band);
             });
     });
+}
+
+/// `out = left . right`, the unit-alpha, zero-beta [`gemm_row_banded_ab`].
+#[cfg(test)]
+fn gemm_row_banded(
+    left: &ndarray::ArrayView2<f64>,
+    right: &ndarray::ArrayView2<f64>,
+    out: &mut ndarray::ArrayViewMut2<f64>,
+) {
+    gemm_row_banded_ab(1.0, left, right, 0.0, out);
 }
 
 /// Minimum element count before the permutation copy is worth fanning out over
@@ -895,165 +1243,134 @@ pub fn permute_to_owned(permuted: ndarray::ArrayViewD<f64>) -> ArrayD<f64> {
     out
 }
 
-/// Permute `op` to (batch, second, third) axis order and reshape to the 3D
-/// shape (prod(batch), prod(second), prod(third)), copying to contiguous when
-/// the permutation is non-trivial. Borrowed (no copy) when `op` is already
-/// standard-layout in that order — the previous version copied even then.
-fn to_3d<'a>(
-    op: ArrayViewD<'a, f64>,
-    batch: &[usize],
-    second: &[usize],
-    third: &[usize],
-    which: &str,
-) -> ndarray::CowArray<'a, f64, ndarray::Ix3> {
-    let order: Vec<usize> = batch
-        .iter()
-        .chain(second.iter())
-        .chain(third.iter())
-        .copied()
-        .collect();
-    let is_identity = order.iter().enumerate().all(|(i, &p)| i == p);
-    if !is_identity {
-        log::debug!(
-            "einsum: {which} operand permuted to {:?} (transpose copy)",
-            order
-        );
-    }
-    let nb: usize = batch
-        .iter()
-        .map(|&ax| op.shape()[ax])
-        .product::<usize>()
-        .max(1);
-    let d1: usize = second
-        .iter()
-        .map(|&ax| op.shape()[ax])
-        .product::<usize>()
-        .max(1);
-    let d2: usize = third
-        .iter()
-        .map(|&ax| op.shape()[ax])
-        .product::<usize>()
-        .max(1);
-    if is_identity && op.is_standard_layout() {
-        if let Ok(v) = op.clone().into_shape_with_order(ndarray::Ix3(nb, d1, d2)) {
-            return ndarray::CowArray::from(v);
-        }
-    }
-    let permuted = op.permuted_axes(order);
-    let owned = permute_to_owned(permuted.view())
-        .into_shape_with_order(ndarray::Ix3(nb, d1, d2))
-        .expect("einsum: 3D reshape after permutation");
-    ndarray::CowArray::from(owned)
+/// A 3D operand `(group0, group1, group2)` for the kernels: either a strided
+/// view onto the caller's data (no copy) or an owned, gathered array.
+enum Operand3<'a> {
+    /// Zero-copy: every axis group merged into one strided axis. A transposed
+    /// group order is absorbed into dgemm's `transa`/`transb` flag.
+    Borrowed(ArrayView3<'a, f64>),
+    /// The axes were genuinely interleaved (or the strides unusable), so a
+    /// gather into standard layout was unavoidable.
+    Owned(ndarray::Array3<f64>),
 }
 
-/// A 2D operand for GEMM: either a borrowed view onto the caller's data (no
-/// copy) or an owned permuted array. `view()` yields the matrix either way.
-enum Operand2d<'a> {
-    /// Zero-copy: the operand was already usable as a matrix, possibly only
-    /// after a transpose that `general_mat_mul` absorbs into dgemm's
-    /// `transa`/`transb` flag.
-    Borrowed(ndarray::ArrayView2<'a, f64>),
-    /// The axis order was genuinely interleaved, so a gather was unavoidable.
-    Owned(ArrayD<f64>),
-}
-
-impl Operand2d<'_> {
-    fn view(&self) -> ndarray::ArrayView2<'_, f64> {
+impl Operand3<'_> {
+    fn view(&self) -> ArrayView3<'_, f64> {
         match self {
-            Operand2d::Borrowed(v) => v.reborrow(),
-            Operand2d::Owned(a) => a
-                .view()
-                .into_dimensionality::<ndarray::Ix2>()
-                .expect("2D by construction"),
+            Operand3::Borrowed(v) => v.reborrow(),
+            Operand3::Owned(a) => a.view(),
         }
     }
 }
 
-/// Like [`to_2d`], but avoids the permutation copy whenever the required axis
-/// order is reachable by a pure transpose.
-///
-/// Three cases, in order:
-///  1. The operand is already in `(first..., second...)` order → view it as
-///     `(prod(first), prod(second))`, no copy.
-///  2. It is in `(second..., first...)` order → view it as
-///     `(prod(second), prod(first))` and TRANSPOSE the view. ndarray's
-///     `general_mat_mul` maps a transposed view onto dgemm's `transa`/`transb`
-///     flag, so BLAS reads the original memory with a stride — still no copy.
-///  3. Anything else (genuinely interleaved axes) → fall back to [`to_2d`].
-///
-/// Case 2 is what pays: 72 of the workspace's ~130 specs have at least one
-/// operand there, including the O(N^6) CCSD VVVV term `ijcd,abcd->ijab`.
-///
-/// The reshape in cases 1 and 2 requires the underlying data to be contiguous
-/// in the grouped order, which is exactly `is_standard_layout()` on the
-/// correspondingly-permuted view; when that does not hold (a non-contiguous
-/// input slice) we fall back to the copy rather than reshape a strided view.
-fn to_2d_or_transpose<'a>(
+/// Merge the axes `axes` (outermost first, in the order the group lists
+/// them) into ONE axis `(extent, stride)`, if their strides allow it: each
+/// axis's stride must equal the stride times extent of the one inside it, i.e.
+/// the group is a contiguous run of memory in that order. Extent-1 axes
+/// merge with anything. `None` for a negative or zero stride on an axis that
+/// is walked. An empty (or all extent-1) group is `(1, 1)`.
+fn merge_group(shape: &[usize], strides: &[isize], axes: &[usize]) -> Option<(usize, isize)> {
+    let mut merged: Option<(usize, isize)> = None;
+    for &ax in axes.iter().rev() {
+        let (n, s) = (shape[ax], strides[ax]);
+        if n == 1 {
+            continue;
+        }
+        if s <= 0 {
+            return None;
+        }
+        merged = match merged {
+            None => Some((n, s)),
+            Some((len, inner)) if s == inner * len as isize => Some((len * n, inner)),
+            Some(_) => return None,
+        };
+    }
+    Some(merged.unwrap_or((1, 1)))
+}
+
+/// Whether a `(d1, s1) x (d2, s2)` matrix is one BLAS can read in place
+/// (ndarray's own rule: one unit stride, the other at least the extent).
+/// Extent-1 dimensions get a harmless stride so a vector or a scalar is never
+/// refused for the stride of an axis that is not there.
+fn blas_matrix(d1: usize, s1: isize, d2: usize, s2: isize) -> Option<(isize, isize)> {
+    let (mut s1, mut s2) = (s1, s2);
+    if d1 == 1 {
+        s1 = if s2 == 1 { d2 as isize } else { 1 };
+    }
+    if d2 == 1 {
+        s2 = if s1 == 1 { d1 as isize } else { 1 };
+    }
+    let c_like = s2 == 1 && (d1 <= 1 || s1 >= d2 as isize);
+    let f_like = s1 == 1 && (d2 <= 1 || s2 >= d1 as isize);
+    (c_like || f_like).then_some((s1, s2))
+}
+
+/// `op` as a `(group0, group1, group2)` view without copying, when each group
+/// merges into one stride (see [`merge_group`]) and, if `blas`, the trailing
+/// two dimensions form a matrix BLAS accepts (see [`blas_matrix`]).
+fn strided_view3<'a>(
+    op: &ArrayViewD<'a, f64>,
+    g0: &[usize],
+    g1: &[usize],
+    g2: &[usize],
+    blas: bool,
+) -> Option<ArrayView3<'a, f64>> {
+    use ndarray::ShapeBuilder;
+    let (shape, strides) = (op.shape(), op.strides());
+    let (n0, s0) = merge_group(shape, strides, g0)?;
+    let (n1, s1) = merge_group(shape, strides, g1)?;
+    let (n2, s2) = merge_group(shape, strides, g2)?;
+    let (s1, s2) = if blas {
+        blas_matrix(n1, s1, n2, s2)?
+    } else {
+        (s1, s2)
+    };
+    // SAFETY: every axis of `op` is walked by at most the merged groups above,
+    // each of which spans exactly the memory its axes span in `op` (strides
+    // are positive, so `op.as_ptr()` is the lowest address and the largest
+    // reachable offset, sum of (extent-1)*stride per group, is within the
+    // original view's own reach); extent-1 groups are only ever indexed at 0.
+    // The result borrows for `'a` like `op`, and is read-only.
+    Some(unsafe {
+        ArrayView3::from_shape_ptr(
+            (n0, n1, n2).strides((s0 as usize, s1 as usize, s2 as usize)),
+            op.as_ptr(),
+        )
+    })
+}
+
+/// Permute `op` to (group0, group1, group2) axis order as a 3D operand:
+/// a borrowed strided view when the groups merge ([`strided_view3`]: no copy,
+/// whatever the group order, so a swap of two groups, a batch axis moved
+/// outermost, or any other contiguous-run layout is read in place),
+/// otherwise a gathered contiguous copy (logged at debug level). `blas`
+/// asks that the matrix dimensions also be BLAS-readable (set when a GEMM
+/// will consume the view).
+fn operand3<'a>(
     op: ArrayViewD<'a, f64>,
-    first: &[usize],
-    second: &[usize],
+    g0: &[usize],
+    g1: &[usize],
+    g2: &[usize],
+    blas: bool,
     which: &str,
-) -> Operand2d<'a> {
-    let rows: usize = first
-        .iter()
-        .map(|&ax| op.shape()[ax])
-        .product::<usize>()
-        .max(1);
-    let cols: usize = second
-        .iter()
-        .map(|&ax| op.shape()[ax])
-        .product::<usize>()
-        .max(1);
-
-    // `into_shape_with_order` consumes the view, so hand it a clone — an
-    // ArrayView clone is just a pointer + shape + strides, not the data.
-    let fwd: Vec<usize> = first.iter().chain(second.iter()).copied().collect();
-    if fwd.iter().enumerate().all(|(i, &p)| i == p) && op.is_standard_layout() {
-        if let Ok(v) = op.clone().into_shape_with_order(ndarray::Ix2(rows, cols)) {
-            return Operand2d::Borrowed(v);
-        }
+) -> Operand3<'a> {
+    if let Some(v) = strided_view3(&op, g0, g1, g2, blas) {
+        return Operand3::Borrowed(v);
     }
-
-    // Transposed grouping: the operand is laid out as (second..., first...).
-    let rev: Vec<usize> = second.iter().chain(first.iter()).copied().collect();
-    if rev.iter().enumerate().all(|(i, &p)| i == p) && op.is_standard_layout() {
-        if let Ok(v) = op.clone().into_shape_with_order(ndarray::Ix2(cols, rows)) {
-            log::debug!("einsum: {which} operand consumed transposed (no copy)");
-            return Operand2d::Borrowed(v.reversed_axes());
-        }
-    }
-
-    Operand2d::Owned(to_2d(op, first, second, which))
-}
-
-/// Permute `op` so the axes in `first` come before the axes in `second`, then
-/// reshape to 2D (prod(first), prod(second)). Copies to contiguous when the
-/// permutation is non-trivial; logs the copy at debug level.
-fn to_2d(op: ArrayViewD<f64>, first: &[usize], second: &[usize], which: &str) -> ArrayD<f64> {
-    let order: Vec<usize> = first.iter().chain(second.iter()).copied().collect();
-    let is_identity = order.iter().enumerate().all(|(i, &p)| i == p);
-    if !is_identity {
-        log::debug!(
-            "einsum: {which} operand permuted to {:?} (transpose copy)",
-            order
-        );
-    }
-    let rows: usize = first
-        .iter()
-        .map(|&ax| op.shape()[ax])
-        .product::<usize>()
-        .max(1);
-    let cols: usize = second
-        .iter()
-        .map(|&ax| op.shape()[ax])
-        .product::<usize>()
-        .max(1);
-    let permuted = op.permuted_axes(order);
-    // The result must be C-contiguous so `into_shape_with_order` (which requires
-    // standard layout) succeeds; `permute_to_owned` guarantees that.
-    permute_to_owned(permuted.view())
-        .into_shape_with_order(IxDyn(&[rows, cols]))
-        .expect("einsum: 2D reshape after permutation")
+    let order: Vec<usize> = g0.iter().chain(g1).chain(g2).copied().collect();
+    log::debug!(
+        "einsum: {which} operand permuted to {:?} (transpose copy)",
+        order
+    );
+    let (n0, n1, n2) = (
+        group_extent(&op, g0),
+        group_extent(&op, g1),
+        group_extent(&op, g2),
+    );
+    let owned = permute_to_owned(op.permuted_axes(order).view())
+        .into_shape_with_order(ndarray::Ix3(n0, n1, n2))
+        .expect("einsum: 3D reshape after permutation");
+    Operand3::Owned(owned)
 }
 
 #[cfg(test)]
@@ -1553,6 +1870,69 @@ mod tests {
                 ban * 1e3,
                 ser / ban
             );
+        }
+    }
+
+    /// Serial GEMM time and accuracy against the contraction-axis block width
+    /// (`--ignored`, `--nocapture`, `--test-threads=1`, `OPENBLAS_NUM_THREADS=1`).
+    /// Accuracy is the max |error| against a Neumaier-compensated reference on
+    /// a few sampled elements.
+    #[test]
+    #[ignore]
+    fn gemm_k_block_sweep() {
+        use ndarray::Array2;
+        use std::time::Instant;
+        let shapes = [
+            (2000usize, 300usize, 2000usize),
+            (2000, 2000, 2000),
+            (400, 10000, 2000),
+            (100, 8000, 100),
+        ];
+        let blocks = [128usize, 256, 512, 1024, 2048, 4096, usize::MAX];
+        for (m, k, n) in shapes {
+            let (a, b) = gemm_pair(m, k, n, 7);
+            // Compensated reference on 40 sampled elements.
+            let mut samples = Vec::new();
+            for t in 0..40 {
+                let (i, j) = ((t * 7919) % m, (t * 104729) % n);
+                let (mut s, mut c) = (0.0f64, 0.0f64);
+                for p in 0..k {
+                    let y = a[[i, p]] * b[[p, j]];
+                    let tt = s + y;
+                    c += if s.abs() >= y.abs() {
+                        (s - tt) + y
+                    } else {
+                        (y - tt) + s
+                    };
+                    s = tt;
+                }
+                samples.push((i, j, s + c));
+            }
+            for &blk in &blocks {
+                let mut o = Array2::<f64>::zeros((m, n));
+                gemm_blocked(1.0, &a.view(), &b.view(), 0.0, &mut o.view_mut(), blk);
+                let t = Instant::now();
+                let reps = 3;
+                for _ in 0..reps {
+                    gemm_blocked(1.0, &a.view(), &b.view(), 0.0, &mut o.view_mut(), blk);
+                }
+                let dt = t.elapsed().as_secs_f64() / reps as f64;
+                let err = samples
+                    .iter()
+                    .map(|&(i, j, r)| (o[[i, j]] - r).abs())
+                    .fold(0.0, f64::max);
+                println!(
+                    "{m}x{k}x{n} block {:>8}: {:8.1} ms  {:6.1} GFLOP/s  maxerr {:.2e}",
+                    if blk == usize::MAX {
+                        "full".to_string()
+                    } else {
+                        blk.to_string()
+                    },
+                    dt * 1e3,
+                    2.0 * (m * n * k) as f64 / dt / 1e9,
+                    err
+                );
+            }
         }
     }
 

@@ -7667,6 +7667,8 @@ def einsum(
     spec: str,
     *operands: NDArray[np.float64],
     scale: float = 1.0,
+    out: NDArray[np.float64] | None = None,
+    beta: float = 0.0,
 ) -> NDArray[np.float64] | float:
     """Contraction on ferric's GEMM engine (the einsum! macro's).
 
@@ -7677,6 +7679,17 @@ def einsum(
     carries it. Explicit '->', no repeated index within a term, no implicit
     single-operand sums; the output lists batch, then left-free, then
     right-free indices of the last step. Scalar specs return float.
+
+    ``out`` / ``beta`` (keyword-only, additive) write the result into a
+    caller's buffer, BLAS-style: ``out = scale * result + beta * out``, inside
+    the GEMM (no result allocation, no second pass over it). ``out`` must be a
+    writable, C-contiguous float64 ``numpy.ndarray`` of exactly the result's
+    shape (0-d for a scalar spec) sharing no memory with an operand, else
+    ValueError. ``beta=0`` never reads the old contents (NaN-safe), ``beta=1``
+    accumulates; ``beta`` without ``out`` is a ValueError. Returns ``out``
+    itself (also for a scalar spec). With ``out`` the factor ``scale`` is
+    applied inside the GEMM, so for ``scale != 1`` the last bits can differ
+    from the same call without ``out`` (identical for ``scale == 1``).
     """
     ...
 

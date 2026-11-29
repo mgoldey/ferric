@@ -3380,26 +3380,69 @@ pub(crate) fn refuse_symmetric_dft(
 /// the output lists batch indices, then the running result's free indices,
 /// then the last operand's (any order within each group). A scalar spec
 /// (`"ij,ij->"`) returns a float.
+///
+/// `out`/`beta` write the result into a caller's buffer, BLAS-style:
+/// `out = scale * result + beta * out`, computed inside the GEMM (no result
+/// allocation, no second pass). `out` must be a writable, C-contiguous
+/// float64 `numpy.ndarray` of exactly the result's shape (0-d for a scalar
+/// spec) that shares no memory with an operand, else ValueError. With
+/// `beta == 0` the old contents are never read (NaN-safe); `beta == 1`
+/// accumulates. The call then returns `out` itself. `beta` without `out` is a
+/// ValueError.
 #[pyfunction]
-#[pyo3(signature = (spec, *operands, scale=1.0))]
+#[pyo3(signature = (spec, *operands, scale=1.0, out=None, beta=0.0))]
 fn einsum(
     py: Python<'_>,
     spec: &str,
     operands: Vec<PyReadonlyArrayDyn<'_, f64>>,
     scale: f64,
+    out: Option<&Bound<'_, PyAny>>,
+    beta: f64,
 ) -> PyResult<PyObject> {
+    use numpy::{PyArrayMethods, PyUntypedArrayMethods};
     let views: Vec<_> = operands.iter().map(|a| a.as_array()).collect();
-    let out = py
-        .allow_threads(|| ferric_tensors::einsum_chain_dyn(spec, &views, scale))
-        .map_err(crate::errors::input_err)?;
-    if out.ndim() == 0 {
-        let v = *out
-            .iter()
-            .next()
-            .expect("0-d einsum result holds one element");
-        return Ok(v.into_pyobject(py)?.into_any().unbind());
+    let Some(out_obj) = out else {
+        if beta != 0.0 {
+            return Err(crate::errors::input_err(
+                "einsum: beta needs out= (it scales the buffer's old contents)".to_string(),
+            ));
+        }
+        let res = py
+            .allow_threads(|| ferric_tensors::einsum_chain_dyn(spec, &views, scale))
+            .map_err(crate::errors::input_err)?;
+        if res.ndim() == 0 {
+            let v = *res
+                .iter()
+                .next()
+                .expect("0-d einsum result holds one element");
+            return Ok(v.into_pyobject(py)?.into_any().unbind());
+        }
+        return Ok(PyArrayDyn::from_owned_array(py, res).into_any().unbind());
+    };
+    let arr = out_obj.downcast::<PyArrayDyn<f64>>().map_err(|_| {
+        crate::errors::input_err(
+            "einsum: out must be a float64 numpy.ndarray (C-contiguous, writable)".to_string(),
+        )
+    })?;
+    if !arr.is_c_contiguous() {
+        return Err(crate::errors::input_err(
+            "einsum: out must be C-contiguous".to_string(),
+        ));
     }
-    Ok(PyArrayDyn::from_owned_array(py, out).into_any().unbind())
+    // The borrow checker refuses a read-only array and one that overlaps an
+    // operand already borrowed above, which would be read while written.
+    let mut guard = arr.try_readwrite().map_err(|e| {
+        crate::errors::input_err(format!(
+            "einsum: out must be writable and share no memory with an operand ({e})"
+        ))
+    })?;
+    {
+        let out_view = guard.as_array_mut();
+        py.allow_threads(|| ferric_tensors::einsum_chain_into(spec, &views, out_view, scale, beta))
+            .map_err(crate::errors::input_err)?;
+    }
+    drop(guard);
+    Ok(out_obj.clone().unbind())
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

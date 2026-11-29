@@ -257,6 +257,7 @@ class _Plan:
     naive_path: tuple[tuple[int, int], ...]
     naive_flops: int
     naive_largest: int
+    out_shape: tuple[int, ...]
 
 
 def _size(labels, ext) -> int:
@@ -588,6 +589,7 @@ def _build_plan(spec: str, shapes: tuple[tuple[int, ...], ...], optimize) -> _Pl
         tuple(naive),
         naive_flops,
         naive_largest,
+        tuple(ext[c] for c in out),
     )
 
 
@@ -652,6 +654,14 @@ def _ferric_engine(spec, a, b, scale):
     return np.asarray(einsum(spec, a, b, scale=scale), dtype=np.float64)
 
 
+def _ferric_engine_into(spec, a, b, scale, out, beta):
+    """``out = scale * einsum(spec, a, b) + beta * out`` inside the engine."""
+    from ferric import einsum
+
+    einsum(spec, a, b, scale=scale, out=out, beta=beta)
+    return out
+
+
 def _ascii_spec(spec: str) -> str:
     """`spec` with every label renamed to a numpy letter, consistently."""
     names: dict[str, str] = {}
@@ -678,7 +688,33 @@ def _numpy_engine(spec, a, b, scale):
     return np.asarray(r, dtype=np.float64)
 
 
-def _execute(plan: _Plan, arrays, scale: float, engine=None):
+def _native_out_ok(plan: _Plan, arrays, pre, out) -> bool:
+    """Can the last engine step write straight into ``out``?
+
+    It must be a ferric step whose result is already in the requested index
+    order (a transposed result is not a C-contiguous buffer), ``out`` must be
+    a writable C-contiguous array that shares no memory with any operand (the
+    engine writes while it reads, whereas the copy path reads everything
+    first), and no operand may be empty (the empty-sum rules live in the
+    copy path).
+    """
+    if out is None or not plan.steps or plan.transpose is not None:
+        return False
+    if plan.steps[-1].engine != "ferric":
+        return False
+    if not (out.flags.c_contiguous and out.flags.writeable):
+        return False
+    if any(a.size == 0 for a in arrays):
+        return False
+    return not any(
+        np.may_share_memory(out, x) for x in list(arrays) + [p for p in pre]
+    )
+
+
+def _execute(plan: _Plan, arrays, scale: float, engine=None, out=None, accumulate=False):
+    """Run ``plan``. With ``out`` the last step may write into it (see
+    ``_native_out_ok``); the return value is then ``out`` itself, and
+    otherwise the result array (the caller copies or adds it into ``out``)."""
     engine = engine or _ferric_engine
     scale = float(scale)
     pre = [_apply_pre(a, p) for a, p in zip(arrays, plan.pre)]
@@ -692,11 +728,16 @@ def _execute(plan: _Plan, arrays, scale: float, engine=None):
         if plan.transpose is not None:
             r = r.transpose(plan.transpose)
         return np.multiply(r, scale) if scale != 1.0 else np.array(r, order="K")
+    native = _native_out_ok(plan, arrays, pre, out)
     for s in plan.steps:
         i, j = s.pair
         a = cur[s.left]
         b = cur[j if s.left == i else i]
         step_scale = scale if s.is_final else 1.0
+        if native and s.is_final:
+            return _ferric_engine_into(
+                s.spec, a, b, step_scale, out, 1.0 if accumulate else 0.0
+            )
         run = engine if s.engine == "ferric" else _numpy_engine
         # An empty contraction is all zeros, which the engine returns without
         # applying scale; scale * 0 is NaN for a non-finite scale, as in
@@ -753,8 +794,12 @@ def contract(
     out: a float64 array of the output's shape. Without ``accumulate`` the
         result is written into it (``out[...] = result``); with
         ``accumulate=True`` it is added (``out += result``). ``out`` is then
-        returned. The engine always allocates the result, so ``out`` saves
-        the caller's buffer management, not the allocation.
+        returned. When the last step runs on the ferric engine, ``out`` is a
+        C-contiguous writable array that shares no memory with an operand,
+        and the result needs no transposition, that step writes into ``out``
+        itself (``ferric.einsum(..., out=out, beta=...)``: ``scale`` and the
+        accumulation happen inside the GEMM, no result allocation, no extra
+        pass). Otherwise the result is computed first and copied or added.
 
     The plan (path, per-step specs, index orders) is cached per (spec,
     shapes, optimize), so repeated calls in an iteration plan once.
@@ -763,16 +808,20 @@ def contract(
     if not arrays:
         raise ValueError("contract needs at least one operand")
     plan = _cached_plan(spec, _shapes_of(arrays), _optimize_key(optimize))
-    result = _execute(plan, arrays, scale)
     if out is None:
         if accumulate:
             raise ValueError("accumulate=True needs out=")
+        result = _execute(plan, arrays, scale)
         return np.float64(result) if np.ndim(result) == 0 else result
     if not isinstance(out, np.ndarray) or out.dtype != np.float64:
         raise TypeError("out must be a float64 numpy array")
-    shape = tuple(np.shape(result))
-    if out.shape != shape:
-        raise ValueError(f"out has shape {out.shape}, the result has shape {shape}")
+    if out.shape != plan.out_shape:
+        raise ValueError(
+            f"out has shape {out.shape}, the result has shape {plan.out_shape}"
+        )
+    result = _execute(plan, arrays, scale, out=out, accumulate=accumulate)
+    if result is out:
+        return out
     if accumulate:
         out += result
     else:

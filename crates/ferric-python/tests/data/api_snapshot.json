@@ -5251,6 +5251,16 @@
     "default": "1.0",
     "kind": "KEYWORD_ONLY",
     "name": "scale"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "out"
+   },
+   {
+    "default": "0.0",
+    "kind": "KEYWORD_ONLY",
+    "name": "beta"
    }
   ],
   "esp_at_atoms": [
