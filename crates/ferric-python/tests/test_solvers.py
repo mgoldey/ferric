@@ -234,7 +234,12 @@ def test_davidson_rpa_matches_the_full_nonhermitian_problem():
     assert np.abs(resid).max() < 1e-7
     # The same with a forced collapse.
     tight = solvers.davidson_rpa(
-        lambda v: (a + b) @ v, lambda v: (a - b) @ v, np.diag(a), 4, max_space=12
+        lambda v: (a + b) @ v,
+        lambda v: (a - b) @ v,
+        np.diag(a),
+        4,
+        max_space=12,
+        max_iter=300,
     )
     np.testing.assert_allclose(tight.eigenvalues, ref, rtol=0, atol=1e-11)
     assert tight.n_restart > 0
@@ -422,6 +427,54 @@ def test_solve_linear_tiny_rhs_does_not_underflow_to_converged_zero():
     np.testing.assert_allclose(res.x, 5e299, rtol=1e-12)
     zero = solvers.solve_linear(lambda v: v, np.zeros(3))
     assert zero.converged.all() and zero.n_iter == 0 and zero.n_matvec == 0
+
+
+def test_davidson_rpa_subspace_never_exceeds_max_space(monkeypatch):
+    MAX_SPACE = 6
+    # The collapse basis (up to 2 nroots columns) plus the appended corrections
+    # (up to 2 per unconverged root) used to reach 4 nroots > max_space.
+    a, b = _rpa_pair(60, 3)
+    sizes = []
+    real_eigh = np.linalg.eigh
+
+    def spy(x, *args, **kw):
+        sizes.append(x.shape[0])
+        return real_eigh(x, *args, **kw)
+
+    monkeypatch.setattr(np.linalg, "eigh", spy)
+    res = solvers.davidson_rpa(
+        lambda v: (a + b) @ v,
+        lambda v: (a - b) @ v,
+        np.diag(a),
+        2,
+        tol=1e-6,
+        max_iter=500,
+        max_space=MAX_SPACE,
+    )
+    monkeypatch.undo()
+    assert res.n_restart > 0 and max(sizes) <= MAX_SPACE
+    w = np.linalg.eigvals(np.block([[a, b], [-b, -a]])).real
+    np.testing.assert_allclose(res.eigenvalues, np.sort(w[w > 0])[:2], atol=1e-5)
+
+
+def test_solve_linear_scales_by_max_component_not_overflowing_norm():
+    # The 2-norm of this column is inf; the max component is finite.
+    b = np.full(3, 1.7e308)
+    res = solvers.solve_linear(lambda v: v, b)
+    assert res.converged.all()
+    np.testing.assert_allclose(res.x, b, rtol=1e-12)
+
+
+def test_solve_linear_warm_start_that_overflows_restarts_from_zero():
+    # x0 / colscale is finite per entry but overflows the first products.
+    b = np.array([1e-200, 2e-200])
+    x0 = np.array([1e150, -1e150])
+    res = solvers.solve_linear(lambda v: v, b, x0=x0)
+    assert res.converged.all() and np.isfinite(res.x).all()
+    np.testing.assert_allclose(res.x, b, rtol=1e-8)
+    # An ordinary warm start is still used (solution as x0: no iterations).
+    warm = solvers.solve_linear(lambda v: v, b, x0=b)
+    assert warm.n_iter == 0
 
 
 # ------------------------------------------------------------ ferric integration

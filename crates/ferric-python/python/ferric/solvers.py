@@ -405,12 +405,10 @@ def davidson_rpa(
             return result
         if it == max_iter:  # budget spent: no trial block whose product is unused
             break
-        t = np.hstack(
-            [
-                _precondition(rp[:, ~conv], w[~conv], d),
-                _precondition(rm[:, ~conv], w[~conv], d),
-            ]
-        )
+        tp = _precondition(rp[:, ~conv], w[~conv], d)
+        tm = _precondition(rm[:, ~conv], w[~conv], d)
+        # Interleaved per root, so truncating to the free capacity keeps whole roots.
+        t = np.stack([tp, tm], axis=2).reshape(n, -1)
         if v.shape[1] + t.shape[1] > max_space:
             # Collapse onto span(X+Y, X-Y), which is rank deficient when a root
             # has Y = 0. Truncating a QR there is wrong twice over: a dropped
@@ -418,10 +416,17 @@ def davidson_rpa(
             # spans the kept columns nor has products old_products @ R^-1.
             # Gram-Schmidt with dependency dropping spans them exactly, and
             # the products are recomputed on that basis.
-            v = _orthonormalize(np.hstack([xpy, xmy]), np.zeros((n, 0)))
+            v = _orthonormalize(
+                np.stack([xpy, xmy], axis=2).reshape(n, -1), np.zeros((n, 0))
+            )
+            # Reserve room for corrections (up to nroots of them): keep a leading
+            # prefix (whole roots, X+Y then X-Y) of the restart basis, never fewer than nroots
+            # columns (max_space >= 2 nroots), so the subspace stays <= max_space.
+            keep = max(nroots, max_space - min(t.shape[1], nroots))
+            v = v[:, :keep]
             pv, mv = opp(v), opm(v)
             n_restart += 1
-        t = _orthonormalize(t, v)
+        t = _orthonormalize(t, v)[:, : max_space - v.shape[1]]
         if t.shape[1] == 0:
             raise _not_converged(
                 f"davidson_rpa stalled after {it} iterations: no new independent direction "
@@ -607,7 +612,9 @@ def solve_linear(
 
     # Solve for b_j / ||b_j|| (A is linear) so tiny or huge right-hand sides
     # neither underflow nor overflow the CG inner products; scaled back at return.
-    colscale = _colnorm(b)
+    # The largest |component| (not the 2-norm, which overflows to inf for entries
+    # near the float limit) is finite for every finite rhs.
+    colscale = np.max(np.abs(b), axis=0) if n else np.zeros(k)
     colscale = np.where(colscale > 0.0, colscale, 1.0)  # zero column: unscaled
     b = b / colscale
     bnorm = _colnorm(b)
@@ -616,17 +623,40 @@ def solve_linear(
         x = np.zeros((n, k))
         r = b.copy()
     else:
-        x = np.array(x0, dtype=float).reshape(n, k) / colscale
-        r = b - op(x)
+        with np.errstate(all="ignore"):
+            x = np.array(x0, dtype=float).reshape(n, k) / colscale
+            r = b - op(x)
     rnorm = _colnorm(r)
     conv = rnorm <= target
     z = np.zeros((n, k))
     p = np.zeros((n, k))
     rz = np.zeros(k)
     act = ~conv
-    z[:, act] = apply_m(r[:, act])
-    p[:, act] = z[:, act]
-    rz[act] = np.sum(r[:, act] * z[:, act], axis=0)
+    with np.errstate(all="ignore"):
+        z[:, act] = apply_m(r[:, act])
+        p[:, act] = z[:, act]
+        rz[act] = np.sum(r[:, act] * z[:, act], axis=0)
+        # A warm start that is finite but overflows once divided by colscale gives a
+        # non-finite residual or initial direction; start those columns from zero.
+        bad = ~(
+            np.isfinite(x).all(axis=0)
+            & np.isfinite(r).all(axis=0)
+            & np.isfinite(p).all(axis=0)
+            & np.isfinite(rz)
+        )
+    if bad.any():
+        x[:, bad] = 0.0
+        r[:, bad] = b[:, bad]
+        rnorm[bad] = _colnorm(r[:, bad])
+        conv[bad] = rnorm[bad] <= target[bad]
+        act = ~conv
+        bi = np.flatnonzero(bad & act)
+        z[:, bad] = 0.0
+        p[:, bad] = 0.0
+        rz[bad] = 0.0
+        z[:, bi] = apply_m(r[:, bi])
+        p[:, bi] = z[:, bi]
+        rz[bi] = np.sum(r[:, bi] * z[:, bi], axis=0)
     it = 0
 
     def finish():
