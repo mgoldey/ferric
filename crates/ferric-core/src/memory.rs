@@ -687,19 +687,50 @@ static COLLAPSE_SEEN: std::sync::Mutex<Option<std::collections::HashSet<Collapse
 /// allocating something it has already committed to would otherwise count those
 /// bytes twice over: this applies the fall in advance. A cgroup limit does not
 /// move with usage, and every other source is fixed, so neither changes. Under
-/// MPI the result is this rank's share, as for [`resolve_budget`].
+/// MPI the result is this rank's share, as for [`resolve_budget`], after every
+/// node-local rank's plan (taken to be this rank's) has come off the node's
+/// `MemAvailable`: see [`rank_budget_after`].
 pub fn resolve_budget_after(explicit: Option<usize>, planned_bytes: usize) -> BudgetResolution {
     let res = resolve_budget(explicit);
     if res.source != BudgetSource::AutoDetected {
         return res;
     }
     let meminfo = sys::available_ram_bytes();
-    match auto_budget_after(detect_cgroup_limit_bytes(), meminfo, planned_bytes) {
-        Some(bytes) if bytes > 0 => {
-            share_among_ranks(BudgetResolution { bytes, ..res }, node_sharers())
-        }
-        _ => res,
+    match rank_budget_after(
+        detect_cgroup_limit_bytes(),
+        meminfo,
+        planned_bytes,
+        node_sharers(),
+    ) {
+        Some(bytes) => BudgetResolution { bytes, ..res },
+        None => res,
     }
+}
+
+/// This rank's share of the auto budget left once every one of the `sharers`
+/// node-local ranks has made its planned allocation: the arithmetic of
+/// [`resolve_budget_after`]. `None` when nothing would be left (or nothing
+/// can be read).
+///
+/// `meminfo` is the NODE's `MemAvailable`, and every local rank plans its own
+/// bytes out of it, so `sharers` times this rank's plan comes off before the
+/// split. Taking off only this rank's own plan would over-commit the node by
+/// `(sharers - 1)` plans. The ranks' plans differ a little (XC batches are
+/// cost-balanced per rank), yet no collective is needed: summed over the
+/// ranks, each rank's `sharers x plan / sharers` gives exactly the node's
+/// total plan, the same node-wide figure an agreed sum would give. At
+/// `sharers <= 1` this is [`auto_budget_after`] unchanged.
+#[must_use]
+pub fn rank_budget_after(
+    cgroup: Option<usize>,
+    meminfo: Option<usize>,
+    planned_per_rank: usize,
+    sharers: usize,
+) -> Option<usize> {
+    let sharers = sharers.max(1);
+    let node_plan = planned_per_rank.saturating_mul(sharers);
+    let bytes = auto_budget_after(cgroup, meminfo, node_plan).filter(|&b| b > 0)?;
+    Some((bytes / sharers).max(1))
 }
 
 /// The most an auto-detected budget can be under this process's cgroup limit, if it
@@ -1021,6 +1052,51 @@ mod tests {
         assert_eq!(auto_budget_after(Some(600), Some(1000), 500), Some(400));
         assert_eq!(auto_budget_after(Some(600), None, 500), Some(480));
         assert_eq!(auto_budget_after(None, None, 0), None);
+    }
+
+    /// Under MPI every rank on the node plans its own deferred bytes, and all
+    /// of them come out of the one node-wide `MemAvailable` before it is
+    /// split: the reviewer's case, 2 ranks each planning 6 GiB on 20 GiB
+    /// available, gets 0.8 x (20 - 12) / 2 = 3.2 GiB each, and the node holds
+    /// at most 2 x (3.2 + 6) = 18.4 GiB, not 2 x (5.6 + 6) = 23.2 GiB. One
+    /// rank is the single-process arithmetic exactly.
+    #[test]
+    fn rank_budget_after_takes_every_local_ranks_plan_off_the_node() {
+        const GIB: usize = 1 << 30;
+        let per_rank = rank_budget_after(None, Some(20 * GIB), 6 * GIB, 2).unwrap();
+        assert_eq!(per_rank, ((8 * GIB) as f64 * AUTO_FRACTION) as usize / 2);
+        assert!(
+            2 * (per_rank + 6 * GIB) <= 20 * GIB,
+            "node oversubscribed: 2 x ({per_rank} + 6 GiB) > 20 GiB"
+        );
+        // Ranks planning different amounts still fit the node together:
+        // each takes every local rank's share of its OWN plan off, so the
+        // sum over the ranks is what one agreed node total would give.
+        let (a, b) = (4 * GIB, 7 * GIB);
+        let ra = rank_budget_after(None, Some(30 * GIB), a, 2).unwrap();
+        let rb = rank_budget_after(None, Some(30 * GIB), b, 2).unwrap();
+        assert!(ra + a + rb + b <= 30 * GIB);
+        // One rank: the single-process figure, unchanged.
+        for (c, m, p) in [
+            (None, Some(1000), 0),
+            (None, Some(1000), 500),
+            (None, Some(1000), 1000),
+            (Some(600), Some(1000), 300),
+            (Some(600), Some(1000), 500),
+            (Some(600), None, 500),
+            (None, None, 0),
+        ] {
+            assert_eq!(
+                rank_budget_after(c, m, p, 1),
+                auto_budget_after(c, m, p).filter(|&b| b > 0)
+            );
+        }
+        // A cgroup limit is the ranks' common ceiling and does not move with
+        // usage: split, not reduced.
+        assert_eq!(rank_budget_after(Some(600), None, 500, 2), Some(240));
+        // Plans that leave the node nothing: no figure (the caller keeps the
+        // plain auto budget, as at one rank).
+        assert_eq!(rank_budget_after(None, Some(1000), 600, 2), None);
     }
 
     // FERRIC_* budget env vars are process-global; the default harness runs
