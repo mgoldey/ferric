@@ -2154,7 +2154,7 @@ jobs:
           build -p ferric-mp2 --test mpi_rimp2_banding --test mpi_shared_reference \
             --test mpi_lmp2_direct
           build -p ferric-cli --test mpi_rimp2_cli
-          build -p ferric-core --test mpi_reduce_in_place
+          build -p ferric-core --test mpi_reduce_in_place --test mpi_exchange_validation
 
           # One `<stem> <path>` line per test binary. `jq -r` over the
           # compiler-artifact stream; the stem is the file name with cargo's
@@ -2178,7 +2178,7 @@ jobs:
                       mpi_xc_grid \
                       mpi_rpa_freq_banding mpi_gw_qp_banding \
                       mpi_rimp2_banding mpi_shared_reference mpi_rimp2_cli \
-                      mpi_lmp2_direct mpi_reduce_in_place; do
+                      mpi_lmp2_direct mpi_reduce_in_place mpi_exchange_validation; do
             n=$(awk -v s="$stem" '$1 == s {c++} END {print c + 0}' /tmp/mpi-bins.txt)
             if [ "$n" -ne 1 ]; then
               echo "::error::expected exactly 1 built test binary for $stem, cargo reported $n"
@@ -2499,6 +2499,7 @@ jobs:
           run_ranks mpi_rpa_freq_banding                   1 _water 2
           run_ranks mpi_gw_qp_banding                      1 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    1 '' 3
+          run_ranks mpi_exchange_validation                1 '' 5
 
           # -np 2: the real distributed run. Bands are disjoint and the
           # Allreduce is what must put them back together.
@@ -2522,6 +2523,7 @@ jobs:
           run_ranks mpi_rpa_freq_banding                   2 _water 2
           run_ranks mpi_gw_qp_banding                      2 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    2 '' 3
+          run_ranks mpi_exchange_validation                2 '' 5
 
           # -np 3: UNEVEN bands. This is the case -np 2 cannot reach (see the
           # block comment above the step).
@@ -2545,6 +2547,7 @@ jobs:
           run_ranks mpi_rpa_freq_banding                   3 _water 2
           run_ranks mpi_gw_qp_banding                      3 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    3 '' 3
+          run_ranks mpi_exchange_validation                3 '' 5
 
           # -np 4 for the collective-ORDERING guard only, the count its own
           # file header specifies. That bug was probabilistic in the rank

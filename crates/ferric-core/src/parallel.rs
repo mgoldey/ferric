@@ -912,37 +912,23 @@ impl ParallelContext {
     /// delivered (for `size == 1`: `send` back unchanged); the others are
     /// dropped, which is what a pinned [`Self::for_rank`] context simulates.
     ///
-    /// Errors (on every rank alike, before any data moves) when a count or
-    /// displacement does not fit MPI's `int`; nothing here splits a message.
+    /// Errors on EVERY rank, before any data moves, when any rank's counts are
+    /// not one per rank summing to its send length, or when a count or
+    /// displacement does not fit MPI's `int` (nothing here splits a message):
+    /// the ranks vote on each check ([`Self::all_true`]) so none enters an
+    /// exchange the others left. A pinned context has no world to vote with:
+    /// its checks are its own.
     pub fn all_to_all_v(
         &self,
         send: &[f64],
         send_counts: &[usize],
     ) -> Result<(Vec<f64>, Vec<usize>), crate::FerricError> {
+        const OP: &str = "all_to_all_v";
         let size = self.size.max(1);
-        if send_counts.len() != size || send_counts.iter().sum::<usize>() != send.len() {
-            return Err(crate::FerricError::General(format!(
-                "all_to_all_v: {} counts summing to {} for {} ranks and {} values",
-                send_counts.len(),
-                send_counts.iter().sum::<usize>(),
-                size,
-                send.len()
-            )));
-        }
+        self.agree(OP, check_counts(send.len(), send_counts, size))?;
         #[cfg(feature = "mpi")]
         if let Some(world) = self.world() {
             use mpi::traits::CommunicatorCollectives;
-            let to_count = |n: usize| i32::try_from(n).ok();
-            let displs = |counts: &[usize]| -> Vec<usize> {
-                counts
-                    .iter()
-                    .scan(0usize, |acc, &c| {
-                        let d = *acc;
-                        *acc += c;
-                        Some(d)
-                    })
-                    .collect()
-            };
             let mut recv_counts = vec![0usize; size];
             {
                 let s: Vec<u64> = send_counts.iter().map(|&c| c as u64).collect();
@@ -952,46 +938,22 @@ impl ParallelContext {
                     *d = v as usize;
                 }
             }
-            let (sd, rd) = (displs(send_counts), displs(&recv_counts));
-            let fits = |c: &[usize], d: &[usize], total: usize| {
-                to_count(total).is_some() && c.iter().chain(d).all(|&x| to_count(x).is_some())
-            };
-            let total_recv: usize = recv_counts.iter().sum();
-            // Agree on the refusal, so no rank enters the exchange alone.
-            let mut ok = [
-                if fits(send_counts, &sd, send.len()) && fits(&recv_counts, &rd, total_recv) {
-                    0.0
-                } else {
-                    1.0
-                },
-            ];
-            self.all_reduce_sum(&mut ok);
-            if ok[0] != 0.0 {
-                return Err(crate::FerricError::General(
-                    "all_to_all_v: a message exceeds MPI's int count on some rank".into(),
-                ));
-            }
-            let as_i32 = |v: &[usize]| -> Vec<i32> { v.iter().map(|&x| x as i32).collect() };
-            let (sc, sdi, rc, rdi) = (
-                as_i32(send_counts),
-                as_i32(&sd),
-                as_i32(&recv_counts),
-                as_i32(&rd),
-            );
-            let mut recv = vec![0.0_f64; total_recv];
+            let ints = self.agree(OP, mpi_counts(send_counts, &recv_counts, count_limit()))?;
+            let mut recv = vec![0.0_f64; ints.recv_total];
             alltoallv(
                 &world,
-                (send, &sc[..], &sdi[..]),
-                (&mut recv[..], &rc[..], &rdi[..]),
+                (send, &ints.send.0[..], &ints.send.1[..]),
+                (&mut recv[..], &ints.recv.0[..], &ints.recv.1[..]),
             );
-            let mut offsets = rd;
-            offsets.push(total_recv);
+            let mut offsets: Vec<usize> = ints.recv.1.iter().map(|&d| d as usize).collect();
+            offsets.push(ints.recv_total);
             return Ok((recv, offsets));
         }
-        let start: usize = send_counts[..self.rank.min(size - 1)].iter().sum();
-        let own = send[start..start + send_counts[self.rank.min(size - 1)]].to_vec();
+        let me = self.rank.min(size - 1);
+        let start: usize = send_counts[..me].iter().sum();
+        let own = send[start..start + send_counts[me]].to_vec();
         let mut offsets = vec![0usize; size + 1];
-        for o in offsets.iter_mut().skip(self.rank.min(size - 1) + 1) {
+        for o in offsets.iter_mut().skip(me + 1) {
             *o = own.len();
         }
         Ok((own, offsets))
@@ -1035,59 +997,176 @@ impl ParallelContext {
     /// equal). Every count and running total must fit an MPI `int`; a larger
     /// exchange is refused before any rank sends. Same call-site rule as
     /// [`Self::all_reduce_sum`].
+    ///
+    /// In a multi-rank world both count vectors must hold one entry per rank
+    /// and the send counts must sum to `send.len()`; the ranks vote on every
+    /// check ([`Self::all_true`]) before any receive buffer exists, so one
+    /// rank's bad input is an error on every rank, never a rank left alone
+    /// in the exchange.
     pub fn all_to_all_varcount(
         &self,
         send: Vec<f64>,
         send_counts: &[usize],
         recv_counts: &[usize],
     ) -> Result<Vec<f64>, crate::FerricError> {
-        let total = |c: &[usize]| c.iter().sum::<usize>();
-        if send_counts.len() != recv_counts.len() || total(send_counts) != send.len() {
+        const OP: &str = "all_to_all_varcount";
+        #[cfg(feature = "mpi")]
+        if let Some(world) = self.world() {
+            let local = check_counts(send.len(), send_counts, self.size)
+                .and_then(|()| {
+                    if recv_counts.len() == self.size {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "{} receive counts for {} ranks",
+                            recv_counts.len(),
+                            self.size
+                        ))
+                    }
+                })
+                .and_then(|()| mpi_counts(send_counts, recv_counts, count_limit()));
+            let ints = self.agree(OP, local)?;
+            let mut recv = crate::memory::vec_zeros_huge_paged(ints.recv_total);
+            alltoallv(
+                &world,
+                (&send[..], &ints.send.0[..], &ints.send.1[..]),
+                (&mut recv[..], &ints.recv.0[..], &ints.recv.1[..]),
+            );
+            return Ok(recv);
+        }
+        // No world to vote with: the local checks, as documented.
+        if send_counts.len() != recv_counts.len() || checked_total(send_counts) != Some(send.len())
+        {
             return Err(crate::FerricError::General(format!(
-                "all_to_all_varcount: {} send counts summing to {} for {} values, {} receive counts",
+                "{OP}: {} send counts summing to {} for {} values, {} receive counts",
                 send_counts.len(),
-                total(send_counts),
+                shown_total(send_counts),
                 send.len(),
                 recv_counts.len()
             )));
         }
-        #[cfg(feature = "mpi")]
-        if let Some(world) = self.world() {
-            let as_int = |c: &[usize]| -> Option<(Vec<i32>, Vec<i32>)> {
-                let counts: Vec<i32> = c
-                    .iter()
-                    .map(|&x| i32::try_from(x).ok())
-                    .collect::<Option<_>>()?;
-                let mut displs = Vec::with_capacity(c.len());
-                let mut at = 0usize;
-                for &x in c {
-                    displs.push(i32::try_from(at).ok()?);
-                    at += x;
-                }
-                i32::try_from(at).ok()?;
-                Some((counts, displs))
-            };
-            let (Some((sc, sd)), Some((rc, rd))) = (as_int(send_counts), as_int(recv_counts))
-            else {
-                return Err(crate::FerricError::General(
-                    "all_to_all_varcount: an exchange beyond 2^31 - 1 values per rank".into(),
-                ));
-            };
-            let mut recv = crate::memory::vec_zeros_huge_paged(total(recv_counts));
-            alltoallv(
-                &world,
-                (&send[..], &sc[..], &sd[..]),
-                (&mut recv[..], &rc[..], &rd[..]),
-            );
-            return Ok(recv);
-        }
         if send_counts != recv_counts {
-            return Err(crate::FerricError::General(
-                "all_to_all_varcount: one rank must send what it receives".into(),
-            ));
+            return Err(crate::FerricError::General(format!(
+                "{OP}: one rank must send what it receives"
+            )));
         }
         Ok(send)
     }
+
+    /// Agree on a check each rank made alone (one [`Self::all_true`]), so a
+    /// rank whose own input is bad does not return while its peers go on into
+    /// an exchange: `Ok` on every rank iff `local` is `Ok` on every rank.
+    /// Otherwise every rank errs: with its own reason, or, where its own input
+    /// was fine, saying a peer refused. Without a world (one rank, the `mpi`
+    /// feature off, or a pinned [`Self::for_rank`] context) there is no one to
+    /// vote with and the verdict is `local`'s. Same call-site rule as
+    /// [`Self::all_reduce_sum`]: every rank must reach it.
+    fn agree<T>(&self, op: &str, local: Result<T, String>) -> Result<T, crate::FerricError> {
+        let everywhere = self.all_true(local.is_ok());
+        match local {
+            Err(why) => Err(crate::FerricError::General(format!("{op}: {why}"))),
+            Ok(_) if !everywhere => Err(crate::FerricError::General(format!(
+                "{op}: refused on every rank: another rank's arguments are invalid"
+            ))),
+            Ok(v) => Ok(v),
+        }
+    }
+}
+
+/// `counts`' sum, `None` past `usize::MAX`.
+fn checked_total(counts: &[usize]) -> Option<usize> {
+    counts.iter().try_fold(0usize, |a, &c| a.checked_add(c))
+}
+
+/// [`checked_total`] for an error message.
+fn shown_total(counts: &[usize]) -> String {
+    checked_total(counts).map_or_else(|| "more than usize::MAX".into(), |t| t.to_string())
+}
+
+/// One count per rank, summing (without overflow) to the `len` values sent.
+fn check_counts(len: usize, counts: &[usize], ranks: usize) -> Result<(), String> {
+    if counts.len() == ranks && checked_total(counts) == Some(len) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} counts summing to {} for {ranks} ranks and {len} values",
+        counts.len(),
+        shown_total(counts)
+    ))
+}
+
+/// Both sides of one `MPI_Alltoallv` as MPI `int`s: `(counts, displacements)`
+/// per side, and the receive total.
+#[cfg(any(test, feature = "mpi"))]
+#[derive(Debug, PartialEq)]
+struct MpiCounts {
+    send: (Vec<i32>, Vec<i32>),
+    recv: (Vec<i32>, Vec<i32>),
+    recv_total: usize,
+}
+
+/// `counts` and their running displacements as MPI `int`s, and their total,
+/// if every count, displacement and the total are at most `limit` (itself at
+/// most `i32::MAX`).
+#[cfg(any(test, feature = "mpi"))]
+fn mpi_ints(counts: &[usize], limit: usize) -> Option<(Vec<i32>, Vec<i32>, usize)> {
+    let limit = limit.min(i32::MAX as usize);
+    let (mut c, mut d) = (
+        Vec::with_capacity(counts.len()),
+        Vec::with_capacity(counts.len()),
+    );
+    let mut at = 0usize;
+    for &x in counts {
+        if x > limit || at > limit {
+            return None;
+        }
+        c.push(x as i32);
+        d.push(at as i32);
+        at = at.checked_add(x)?;
+    }
+    (at <= limit).then_some((c, d, at))
+}
+
+/// [`MpiCounts`] for this rank's exchange, or why it does not fit an MPI `int`.
+#[cfg(any(test, feature = "mpi"))]
+fn mpi_counts(send: &[usize], recv: &[usize], limit: usize) -> Result<MpiCounts, String> {
+    let refuse = || {
+        format!(
+            "a count, displacement or total beyond MPI's int ({}) on this rank",
+            limit.min(i32::MAX as usize)
+        )
+    };
+    let (sc, sd, _) = mpi_ints(send, limit).ok_or_else(refuse)?;
+    let (rc, rd, recv_total) = mpi_ints(recv, limit).ok_or_else(refuse)?;
+    Ok(MpiCounts {
+        send: (sc, sd),
+        recv: (rc, rd),
+        recv_total,
+    })
+}
+
+/// The most a ragged exchange hands MPI as one count or displacement: its
+/// `int`, unless a test lowered it ([`set_exchange_count_limit_for_tests`]).
+#[cfg(feature = "mpi")]
+static MPI_COUNT_LIMIT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(i32::MAX as usize);
+
+#[cfg(feature = "mpi")]
+fn count_limit() -> usize {
+    MPI_COUNT_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// TEST HOOK, not API: lower (or, with `usize::MAX`, restore) the count limit
+/// the ragged exchanges enforce on THIS process only, so a multi-rank test can
+/// give one rank an over-`int` exchange without a 16 GB message. Clamped to
+/// `i32::MAX`.
+#[doc(hidden)]
+#[cfg(feature = "mpi")]
+pub fn set_exchange_count_limit_for_tests(limit: usize) {
+    MPI_COUNT_LIMIT.store(
+        limit.min(i32::MAX as usize),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 /// The one `MPI_Alltoallv` both ragged exchanges issue: `(buffer, counts,
@@ -1595,5 +1674,110 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The local checks both ragged exchanges vote on: one count per rank,
+    /// a sum equal to the send length, and a sum that does not overflow.
+    #[test]
+    fn exchange_counts_check_length_sum_and_overflow() {
+        use super::check_counts;
+        assert_eq!(check_counts(6, &[1, 2, 3], 3), Ok(()));
+        assert_eq!(check_counts(0, &[0, 0], 2), Ok(()));
+        let short = check_counts(3, &[1, 2], 3).unwrap_err();
+        assert!(
+            short.contains("2 counts summing to 3 for 3 ranks"),
+            "{short}"
+        );
+        let sum = check_counts(5, &[1, 2, 3], 3).unwrap_err();
+        assert!(
+            sum.contains("summing to 6 for 3 ranks and 5 values"),
+            "{sum}"
+        );
+        let wrap = check_counts(1, &[usize::MAX, 2], 2).unwrap_err();
+        assert!(wrap.contains("more than usize::MAX"), "{wrap}");
+    }
+
+    /// Counts, displacements and the total must each fit the limit (MPI's
+    /// `int`, or a lower test limit); nothing wraps.
+    #[test]
+    fn mpi_counts_fit_the_int_limit_or_are_refused() {
+        use super::{mpi_counts, mpi_ints, MpiCounts};
+        assert_eq!(
+            mpi_ints(&[3, 4, 3], 10),
+            Some((vec![3, 4, 3], vec![0, 3, 7], 10))
+        );
+        assert_eq!(mpi_ints(&[], 0), Some((vec![], vec![], 0)));
+        assert_eq!(mpi_ints(&[3, 4, 4], 10), None, "total over the limit");
+        assert_eq!(mpi_ints(&[11], 10), None, "count over the limit");
+        assert_eq!(
+            mpi_ints(&[5, 6, 0], 10),
+            None,
+            "displacement over the limit"
+        );
+        assert_eq!(mpi_ints(&[usize::MAX, 1], usize::MAX), None);
+        let top = i32::MAX as usize;
+        assert_eq!(
+            mpi_ints(&[top], usize::MAX),
+            Some((vec![i32::MAX], vec![0], top))
+        );
+        assert_eq!(mpi_ints(&[top, 1], usize::MAX), None, "past i32::MAX");
+        assert_eq!(
+            mpi_counts(&[1, 2], &[2, 3], 10),
+            Ok(MpiCounts {
+                send: (vec![1, 2], vec![0, 1]),
+                recv: (vec![2, 3], vec![0, 2]),
+                recv_total: 5,
+            })
+        );
+        assert!(
+            mpi_counts(&[1, 2], &[9, 3], 10).is_err(),
+            "receive side too"
+        );
+        assert!(mpi_counts(&[11], &[1], 10).is_err(), "send side too");
+    }
+
+    /// No world: the vote is the local verdict, with the operation named.
+    #[test]
+    fn agree_without_a_world_is_the_local_verdict() {
+        let ctx = super::ParallelContext::for_rank(1, 3);
+        assert_eq!(ctx.agree("op", Ok::<_, String>(7)).unwrap(), 7);
+        let e = ctx.agree::<()>("op", Err("bad".into())).unwrap_err();
+        assert!(e.to_string().contains("op: bad"), "{e}");
+    }
+
+    /// Without a world the ragged exchanges keep their documented local
+    /// behaviour: one rank, or a pinned context, gets its own message back,
+    /// and bad counts are refused locally.
+    #[test]
+    fn ragged_exchanges_without_a_world_are_local() {
+        use super::ParallelContext;
+        let one = ParallelContext::for_rank(0, 1);
+        let (r, o) = one.all_to_all_v(&[1.0, 2.0], &[2]).unwrap();
+        assert_eq!((r, o), (vec![1.0, 2.0], vec![0, 2]));
+        assert!(one.all_to_all_v(&[1.0], &[2]).is_err());
+        assert!(one.all_to_all_v(&[1.0], &[1, 0]).is_err());
+        assert!(one.all_to_all_v(&[1.0], &[usize::MAX]).is_err());
+
+        let pinned = ParallelContext::for_rank(1, 3);
+        let send = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let (r, o) = pinned.all_to_all_v(&send, &[1, 2, 3]).unwrap();
+        assert_eq!((r, o), (vec![1.0, 2.0], vec![0, 0, 2, 2]));
+        assert!(pinned.all_to_all_v(&send, &[3, 3]).is_err());
+
+        assert_eq!(
+            one.all_to_all_varcount(vec![1.0, 2.0], &[2], &[2]).unwrap(),
+            vec![1.0, 2.0]
+        );
+        assert!(one.all_to_all_varcount(vec![1.0, 2.0], &[2], &[1]).is_err());
+        assert!(one.all_to_all_varcount(vec![1.0], &[2], &[2]).is_err());
+        assert!(one
+            .all_to_all_varcount(vec![1.0], &[usize::MAX, 2], &[usize::MAX, 2])
+            .is_err());
+        assert_eq!(
+            pinned
+                .all_to_all_varcount(send.to_vec(), &[1, 2, 3], &[1, 2, 3])
+                .unwrap(),
+            send.to_vec()
+        );
     }
 }
