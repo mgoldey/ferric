@@ -50,9 +50,10 @@ def _concat(it, k1):
 
 
 def _recompute_gb(naux: int, k2: int, rows: int = 2) -> float:
-    """A budget (GiB) that fits `rows` rows on the recompute path but not the
-    half-transformed tensor: A^2 + 2*A*rows*k2 words (module docs' peaks)."""
-    return (naux * naux + 2 * naux * rows * k2) * 8 / 2**30
+    """A budget (GiB) that fits at least `rows` rows on the recompute path but
+    not the half-transformed tensor (A*nao*k2 words) for these water/cc-pVDZ
+    shapes: 2*A^2 (metric + its factor) + 3*A*rows*k2 words (module docs)."""
+    return (2 * naux * naux + 3 * naux * rows * k2) * 8 / 2**30
 
 
 def test_default_runs_half_transformed_and_equals_df_mo(water, coeffs):
@@ -72,7 +73,8 @@ def test_recompute_path_equals_df_mo(water, coeffs):
     naux = ints.df_mo_batches(aux, c1, c2).naux
     it = ints.df_mo_batches(aux, c1, c2, max_gb=_recompute_gb(naux, c2.shape[1]))
     assert it.path == "recompute"
-    assert it.batch_size == 2 and len(it) == math.ceil(c1.shape[1] / 2)
+    assert 2 <= it.batch_size < c1.shape[1]
+    assert len(it) == math.ceil(c1.shape[1] / it.batch_size)
     assert it.peak_gb <= _recompute_gb(naux, c2.shape[1])
     np.testing.assert_allclose(
         _concat(it, c1.shape[1]), ints.df_mo(aux, c1, c2), rtol=0, atol=1e-12
@@ -90,7 +92,11 @@ def test_attenuated_operators_equal_df_mo(water, coeffs, operator, force_recompu
     it = ints.df_mo_batches(aux, c1, c2, **kw)
     assert it.path == ("recompute" if force_recompute else "half-transformed")
     ref = ints.df_mo(aux, c1, c2, operator=operator, omega=0.4)
-    np.testing.assert_allclose(_concat(it, c1.shape[1]), ref, rtol=0, atol=1e-12)
+    # erf's V^-1/2 is a regularized eigh of a near-singular metric (condition
+    # number ~1e17 here), which amplifies the round-off of a reordered
+    # contraction: measured 1.5e-10 max difference on the half-transformed path.
+    atol = 1e-12 if operator == "erfc" else 1e-9
+    np.testing.assert_allclose(_concat(it, c1.shape[1]), ref, rtol=0, atol=atol)
 
 
 def test_batch_size_one_and_larger_than_k1(water, coeffs):
@@ -136,7 +142,7 @@ def test_streamed_rimp2_equals_run_rimp2(water, tmp_path):
     path = tmp_path / "ref.npz"
     ref = ferric.run_rimp2(mol, bs, aux, frozen_core=0, save_reference=str(path))
     saved = np.load(path)
-    c, e = saved["mo_coefficients"], saved["mo_energies"]
+    c, e = saved["mos_alpha"], saved["eps_alpha"]
     nocc = ints.nelec // 2
     co, cv, eo, ev = c[:, :nocc], c[:, nocc:], e[:nocc], e[nocc:]
     # Stream the occupied index; each (ia|jb) block needs B_i and B_j, so keep

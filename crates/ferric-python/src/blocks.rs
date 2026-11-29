@@ -50,6 +50,7 @@ mod df_batches;
 mod provenance;
 
 use super::{make_err, PyBasisSet, PyMolecule};
+use df_batches::PyDfMoBatches;
 use ferric_core::basis::BasisSet;
 use ferric_core::certificate::BlockUse;
 use ferric_core::mol::Molecule;
@@ -978,9 +979,11 @@ impl PyAoIntegrals {
     ///
     /// * half-transformed: (P|μq) = Σ_ν (P|μν) C2_νq built once (by aux
     ///   blocks) and kept; each batch is two GEMMs. Peak
-    ///   max(2·A², A² + A·n·k2 + max(a·n², 2·T)).
+    ///   max(2·A², A² + A·n·k2 + T + max(a·n², 2·T)).
     /// * recompute: each batch recomputes the raw (P|μν) blocks. Peak
-    ///   max(2·A², A² + T + max(a·n², T)).
+    ///   max(2·A², A² + 2·T + max(a·n², T)).
+    ///
+    /// One T is the previous batch, still held by the caller's loop.
     ///
     /// Half-transformed runs whenever it fits; `batch_size` (default: the
     /// largest that fits) is clamped to k1. `max_gb` defaults to 2 GiB, like
@@ -997,7 +1000,7 @@ impl PyAoIntegrals {
         max_gb: Option<f64>,
         operator: &str,
         omega: Option<f64>,
-    ) -> PyResult<df_batches::PyDfMoBatches> {
+    ) -> PyResult<PyDfMoBatches> {
         df_batches::df_mo_batches(slf, aux, c1, c2, batch_size, max_gb, operator, omega)
     }
     /// Nuclear-repulsion gradient dV_nn/dR, shape (natoms, 3), Hartree/Bohr.
@@ -3324,7 +3327,7 @@ fn einsum(
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
-    m.add_class::<df_batches::PyDfMoBatches>()?;
+    m.add_class::<PyDfMoBatches>()?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;

@@ -17,13 +17,18 @@
 //! * half-transformed: (P|μ q) = Σ_ν (P|μν) C2_νq is built ONCE (aux block by
 //!   aux block, so the AO tensor is never whole) and kept; each batch is then
 //!   two GEMMs (C1 over μ, then the metric). Peak
-//!   max(2·A², A² + A·n·k2 + max(a·n², 2·T)).
+//!   max(2·A², A² + A·n·k2 + T + max(a·n², 2·T)).
 //! * recompute: each batch rebuilds the raw (P|μν) blocks and contracts them
-//!   with C1[:, batch] and C2 directly. Peak max(2·A², A² + T + max(a·n², T)).
+//!   with C1[:, batch] and C2 directly. Peak
+//!   max(2·A², A² + 2·T + max(a·n², T)).
 //!
 //! The 2·A² is the metric and its factor while the factor is formed; A² stays
-//! resident. Per-worker GEMM scratch (one (b, n) or (n, k2) panel per rayon
-//! thread) is not counted, as in `ao2mo`.
+//! resident. One T in each stage is the PREVIOUS batch, which a `for` loop
+//! still holds while the next is computed (measured: without it, benzene
+//! cc-pVTZ at max_gb=0.25 overshot the plan by one batch). Not counted: the
+//! libint 3-center engines, one per rayon worker inside `eri3_block`
+//! (measured ~20 MiB each for benzene cc-pVTZ / cc-pVTZ-RI) and per-worker
+//! GEMM scratch (one (b, n) or (n, k2) panel per thread), as in `ao2mo`.
 //!
 //! Half-transformed runs whenever its peak fits at the batch size (it
 //! computes each 3-index integral once; recompute computes them once per
@@ -98,9 +103,12 @@ fn peak(path: DfBatchPath, d: DfDims, b: usize, a: usize) -> usize {
             let half = d.naux.saturating_mul(d.nao).saturating_mul(d.k2);
             metric
                 .saturating_add(half)
+                .saturating_add(t)
                 .saturating_add(slab.max(t.saturating_mul(2)))
         }
-        DfBatchPath::Recompute => metric.saturating_add(t).saturating_add(slab.max(t)),
+        DfBatchPath::Recompute => metric
+            .saturating_add(t.saturating_mul(2))
+            .saturating_add(slab.max(t)),
     };
     stage.max(metric.saturating_mul(2))
 }
@@ -165,14 +173,14 @@ pub(super) fn df_batch_plan(
         Some(b) if b.min(rows) > 1 && peak(DfBatchPath::Recompute, d, 1, 1) <= budget_words => {
             let b = b.min(rows);
             format!(
-                "df_mo_batches: batch_size={b} needs {:.3} GiB > max_gb={budget:.3} (recompute \
+                "df_mo_batches: batch_size={b} needs {:.3e} GiB > max_gb={budget:.3e} (recompute \
                  path); lower batch_size or leave it unset",
                 gb(peak(DfBatchPath::Recompute, d, b, 1))
             )
         }
         _ => format!(
-            "df_mo_batches: even one row of p needs {:.3} GiB > max_gb={budget:.3} (naux={}, \
-             nao={}, k2={}: the metric, one fitted row and one raw aux row); raise max_gb",
+            "df_mo_batches: even one row of p needs {:.3e} GiB > max_gb={budget:.3e} (naux={}, \
+             nao={}, k2={}: the metric, two fitted rows and one raw aux row); raise max_gb",
             gb(peak(DfBatchPath::Recompute, d, 1, 1)),
             d.naux,
             d.nao,

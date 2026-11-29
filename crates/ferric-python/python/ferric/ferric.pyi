@@ -733,8 +733,9 @@ class AoIntegrals:
 
         Peak f64 words (A=naux, n=nao, b=batch rows, a=raw aux rows,
         T=A*b*k2): "half-transformed" ((P|mu q) built once, kept; batches are
-        GEMMs) max(2A^2, A^2 + A*n*k2 + max(a*n^2, 2T)); "recompute" (raw
-        (P|mu nu) per batch) max(2A^2, A^2 + T + max(a*n^2, T)).
+        GEMMs) max(2A^2, A^2 + A*n*k2 + T + max(a*n^2, 2T)); "recompute" (raw
+        (P|mu nu) per batch) max(2A^2, A^2 + 2T + max(a*n^2, T)); one T is
+        the previous batch, still held by the caller's loop.
         Half-transformed whenever it fits. batch_size defaults to the largest
         that fits max_gb (default 2 GiB, as eri()/ao2mo()) and is clamped to
         k1; ValueError when not even one row fits."""

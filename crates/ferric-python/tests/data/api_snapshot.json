@@ -175,6 +175,47 @@
       }
      ]
     },
+    "df_mo_batches": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "c1"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "c2"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "batch_size"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "max_gb"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "KEYWORD_ONLY",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "omega"
+      }
+     ]
+    },
     "dipole": {
      "kind": "method",
      "signature": [
@@ -1597,6 +1638,26 @@
      ]
     },
     "naux": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "DfMoBatches": {
+   "constructor": null,
+   "members": {
+    "aux_block": {
+     "kind": "attribute"
+    },
+    "batch_size": {
+     "kind": "attribute"
+    },
+    "naux": {
+     "kind": "attribute"
+    },
+    "path": {
+     "kind": "attribute"
+    },
+    "peak_gb": {
      "kind": "attribute"
     }
    }
