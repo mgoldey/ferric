@@ -8,7 +8,9 @@ driver and, where one exists, PySCF's own implementation:
   amplitude equation on a three-index factor (density-fitted from ``df_mo``,
   or an exact factorization of ``ao2mo``), solved with ``solvers.Diis``;
 * `tdhf_from_blocks`: full TDHF singlet and triplet roots by
-  ``solvers.davidson_rpa`` on the same factor, never forming A or B;
+  ``solvers.davidson_rpa`` on the same factor, never forming A or B, and
+  integral-direct from one ``jk(D, hermi=0)`` stack of transition densities
+  per Davidson block;
 * `streamed_mp2_from_blocks`: SCS- and SOS-MP2 from
   ``AoIntegrals.df_mo_batches`` streamed once to a disk-backed memmap, the
   energy summed over pairs of occupied batches (two batches in memory).
@@ -43,7 +45,9 @@ HOW THESE FAIL IF BROKEN (each mutation applied to the port and seen to fail):
 * the (ib|ja) sign flipped in the triplet ``amb``: the triplet comparisons
   fail (roots move by up to 7.4e-2 Ha, water) while the singlets pass;
 * the off-diagonal batch pairs counted once instead of twice: every
-  multi-batch streamed comparison fails, the single-batch one still passes.
+  multi-batch streamed comparison fails, the single-batch one still passes;
+* (ij|ab) and (ib|ja) swapped in the integral-direct A - B (C_v^T K C_o
+  read as C_o^T K C_v): all five integral-direct tests fail.
 
 LCCD (CEPA(0)) with rings has no ferric driver and no PySCF reference: it is
 anchored only through its parts (the linear operator gives MP3 exactly, the
@@ -248,3 +252,47 @@ def test_streamed_mp2_recompute_path_matches(tmp_path):
     assert plan["path"] == "recompute" and plan["n_batches"] > 1
     ref = ferric.run_scs_mp2(mol, bs, aux, frozen_core=0, **DRV)
     assert abs(mp2_mod.SCS[0] * e_os + mp2_mod.SCS[1] * e_ss - ref.scs_corr) < BAR
+
+
+class _CountingJk:
+    """AoIntegrals stand-in counting jk calls and densities."""
+
+    def __init__(self, ints):
+        self.ints, self.calls, self.densities = ints, 0, 0
+
+    def jk(self, d, **kw):
+        self.calls += 1
+        self.densities += d.shape[0]
+        return self.ints.jk(d, **kw)
+
+
+@pytest.mark.parametrize("spin", ["singlet", "triplet"])
+@pytest.mark.parametrize("name", MOLS)
+def test_integral_direct_tdhf_matches_pyscf(name, spin):
+    """jk(hermi=0) of transition densities: exact TDHF without any MO tensor."""
+    ref = _pyscf("tdhf_from_blocks", name)
+    mol = ferric.Molecule.from_xyz(str(MOLECULES / f"{name}.xyz"))
+    bs = ferric.BasisSet.bundled(ref["basis"])
+    c, e, nocc = ccd_mod.reference(mol, bs)
+    ints = _CountingJk(ferric.AoIntegrals(mol, bs))
+    res = tdhf_mod.tdhf_direct(ints, c, e, nocc, 5, spin)
+    assert np.abs(res.eigenvalues - np.asarray(ref[spin])).max() < BAR
+    # A+B and A-B of a block share one J/K build: one jk call per block,
+    # each density built once.
+    assert ints.densities == res.n_matvec
+    assert ints.calls <= res.n_iter + 1
+
+
+def test_integral_direct_and_exact_factor_routes_agree():
+    """The two exact routes, cc-pVDZ: same products, roots to round-off."""
+    mol, bs, _, f, eo, ev = _system("water", "cc-pvdz", None)
+    c, e, nocc = ccd_mod.reference(mol, bs)
+    ints = ferric.AoIntegrals(mol, bs)
+    apb_f, amb_f, _ = tdhf_mod.products(f, eo, ev, "singlet")
+    apb_d, amb_d, _ = tdhf_mod.direct_products(ints, c[:, :nocc], c[:, nocc:], eo, ev)
+    x = np.random.default_rng(7).standard_normal((len(eo) * len(ev), 3))
+    assert np.abs(apb_f(x) - apb_d(x)).max() < 1e-10
+    assert np.abs(amb_f(x) - amb_d(x)).max() < 1e-10
+    w_f = tdhf_mod.tdhf(f, eo, ev, 5).eigenvalues
+    w_d = tdhf_mod.tdhf_direct(ints, c, e, nocc, 5).eigenvalues
+    assert np.abs(w_f - w_d).max() < 1e-10

@@ -502,6 +502,11 @@
        "default": "1e-12",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "thresh"
+      },
+      {
+       "default": "1",
+       "kind": "KEYWORD_ONLY",
+       "name": "hermi"
       }
      ]
     },
@@ -1608,6 +1613,11 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "density"
+      },
+      {
+       "default": "1",
+       "kind": "KEYWORD_ONLY",
+       "name": "hermi"
       }
      ]
     },
@@ -1621,6 +1631,11 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "density"
+      },
+      {
+       "default": "1",
+       "kind": "KEYWORD_ONLY",
+       "name": "hermi"
       }
      ]
     },
@@ -1634,6 +1649,11 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "density"
+      },
+      {
+       "default": "1",
+       "kind": "KEYWORD_ONLY",
+       "name": "hermi"
       }
      ]
     },

@@ -561,6 +561,7 @@ throughout; AOs are in ferric's shell order (`shell_offsets()`).
 |---|---|
 | `overlap()`, `kinetic()`, `nuclear()`, `ecp()`, `hcore()`, `dipole(origin)` | (nao, nao); `hcore()` includes the ECP; `dipole` is (3, nao, nao) |
 | `jk(D)` | (J, K) of the TOTAL density, direct and Schwarz-screened: the RHF Fock matrix is `hcore() + J - 0.5 * K` |
+| `jk(D, hermi=0)`, `jk(Ds)` | J/K of a non-symmetric D (hermi=0: J of (D + Dᵀ)/2, K general, e.g. a transition density C_v X C_oᵀ; hermi=2: antisymmetric D, J = 0); a (k, nao, nao) stack takes one integral pass. Default hermi=1 refuses an asymmetric D. `DfJk.jk` takes the same |
 | `df_jk(aux)` | a `DfJk` holding the RI-J/RI-K fit, reused for every `.jk(D)` |
 | `eri()` | dense (μν\|λσ), chemists' order, refused above `max_gb` (default 2 GiB) |
 | `eri3(aux)`, `eri2(aux)` | raw (P\|μν) as (naux, nao, nao) and the metric (P\|Q) |
@@ -1171,7 +1172,7 @@ written by `scripts/gen_pyscf_{ccd,tdhf}_from_blocks_refs.py`:
 | Script | Method | Built on | Method lines |
 |---|---|---|---|
 | `ccd_from_blocks.py` | closed-shell CCD, LCCD (CEPA(0)), LinLCCD (Carter-Fenk, JPCA 129, 7251 (2025)) and MP3 from one amplitude equation, on a DF (`df_mo`) or exact (`ao2mo`) three-index factor | `contract`, `Diis` | 83 |
-| `tdhf_from_blocks.py` | full TDHF singlets and triplets, A and B never formed | `davidson_rpa`, `contract` | 25 |
+| `tdhf_from_blocks.py` | full TDHF singlets and triplets, A and B never formed; on a three-index factor or integral-direct | `davidson_rpa`, `contract`, `jk(hermi=0)` | 62 |
 | `streamed_mp2_from_blocks.py` | SCS-MP2 (Grimme, JCP 118, 9095 (2003)) and SOS-MP2, B streamed once to a disk-backed memmap and summed over pairs of occupied batches | `df_mo_batches`, `contract` | 52 |
 
 Measured agreement (2026-11-29, Hartree; cc-pVDZ / cc-pVDZ-RI against the
@@ -1192,8 +1193,11 @@ alone give LinLCCD, adding the quadratic terms gives CCD).
 
 Notes from these ports:
 
-- `jk` refuses a non-symmetric density, so a TDA or A − B product cannot use
-  it; `tdhf_from_blocks.py` applies A ± B through the DF factor instead.
+- A TDA or A − B product needs K of a non-symmetric transition density.
+  `jk(D, hermi=0)` takes one (and a `(k, nao, nao)` stack in one pass over the
+  integrals), so `tdhf_from_blocks.tdhf_direct` runs exact TDHF with no MO
+  integral tensor at all: one `jk` call per Davidson block, shared by A + B and
+  A − B. Its roots equal PySCF's TDHF to 8.5e-11 Ha (water, NH3, 6-31G).
 - `contract` keeps the written order when that is cheapest: for water's
   particle-particle ladder `Pac,Pbd,ijcd->ijab` it forms (ac|bd) (19 virtuals),
   and `contract_path` shows when a larger virtual space makes it contract a B

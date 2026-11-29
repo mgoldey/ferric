@@ -692,7 +692,14 @@ class AoIntegrals:
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
         thresh: float = 1e-12,
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+        *,
+        hermi: Literal[0, 1, 2] = 1,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """(J, K) of an AO density, (nao, nao) or a (k, nao, nao) stack (built
+        in one integral pass; J, K take the same shape). hermi (PySCF's): 1
+        symmetric, checked; 0 any real D (J of (D + D^T)/2, K general, e.g. a
+        transition density); 2 antisymmetric, checked (J = 0, K antisymmetric)."""
+        ...
     def ao2mo(
         self,
         c1: NDArray[np.float64],
@@ -1028,11 +1035,18 @@ class DfJk:
 
     @property
     def naux(self) -> int: ...
-    def j(self, density: NDArray[np.float64]) -> NDArray[np.float64]: ...
-    def k(self, density: NDArray[np.float64]) -> NDArray[np.float64]: ...
+    def j(
+        self, density: NDArray[np.float64], *, hermi: Literal[0, 1, 2] = 1
+    ) -> NDArray[np.float64]: ...
+    def k(
+        self, density: NDArray[np.float64], *, hermi: Literal[0, 1, 2] = 1
+    ) -> NDArray[np.float64]: ...
     def jk(
-        self, density: NDArray[np.float64]
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+        self, density: NDArray[np.float64], *, hermi: Literal[0, 1, 2] = 1
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """hermi and (k, nao, nao) stacks as AoIntegrals.jk; RI-K is exact
+        for any D; a stack is a loop over its densities."""
+        ...
 
 class SymmetricRhfResult:
     """Result of run_rhf(symmetry=True) (point-group-blocked closed-shell RHF)

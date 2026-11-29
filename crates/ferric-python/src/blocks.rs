@@ -47,6 +47,7 @@
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
 mod df_batches;
+mod jk_general;
 mod provenance;
 
 use super::{make_err, PyBasisSet, PyMolecule};
@@ -68,6 +69,7 @@ use ferric_scf::df_k::DfK;
 use ferric_scf::fock::{JBuilder, KBuilder};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::PreparedSystem;
+use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
 use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
 use provenance::certificate_from_blocks;
@@ -839,50 +841,65 @@ impl PyAoIntegrals {
         self.log.note(self.op_use("csam_x", operator, omega, None));
         Ok(PyArray2::from_owned_array(py, x))
     }
-    /// Coulomb and exchange matrices `(J, K)` for a symmetric AO density,
-    /// built by the same Schwarz-screened direct J/K the SCF uses.
+    /// Coulomb and exchange matrices `(J, K)` of an AO density, built by the
+    /// same Schwarz-screened direct J/K the SCF uses.
     ///
     /// `J_μν = Σ (μν|λσ) D_λσ`, `K_μν = Σ (μλ|νσ) D_λσ`; pass the TOTAL
     /// density and the closed-shell Fock matrix is `hcore() + J - 0.5 * K`.
     /// `thresh` is the Schwarz screening threshold (the SCF's
     /// `integral_thresh`, default 1e-12).
-    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12))]
+    ///
+    /// `hermi` (PySCF's convention): 1 (default) a symmetric density,
+    /// checked; 0 any real density (`J[D] = J[(D + Dᵀ)/2]`, K general, e.g.
+    /// a transition density `C_v X C_oᵀ`); 2 an antisymmetric density,
+    /// checked (`J = 0`, K antisymmetric). `density` may be `(nao, nao)` or
+    /// a stack `(k, nao, nao)`; J and K come back in the same shape, the
+    /// whole stack built in ONE pass over the integrals. A single symmetric
+    /// density takes the original build; every other call takes the
+    /// multi-density build, which screens each density scaled to
+    /// `max|D| ~ 1` (so `jk(s·D) = s·jk(D)`) — the two agree to the
+    /// screening error (`blocks/jk_general.rs`).
+    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1))]
     fn jk<'py>(
         &self,
         py: Python<'py>,
-        density: PyReadonlyArray2<'py, f64>,
+        density: PyReadonlyArrayDyn<'py, f64>,
         operator: &str,
         omega: Option<f64>,
         thresh: f64,
-    ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+        hermi: i64,
+    ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<f64>>)> {
         let op = parse_operator(operator, omega)?;
+        let hermi = Hermi::parse(hermi)?;
         let n = self.prep.nbasis();
-        let d = checked_density(density, n)?;
+        let ds = checked_densities(density, n, hermi)?;
         let prep = &self.prep;
-        let (j, k) = py.allow_threads(|| -> PyResult<(Array2<f64>, Array2<f64>)> {
-            let bounds = SchwarzBounds::compute(op, prep).map_err(make_err)?;
-            let mut j = Array2::<f64>::zeros((n, n));
-            let mut k = Array2::<f64>::zeros((n, n));
-            ferric_scf::rhf::build_jk(
-                &ParallelContext::default(),
-                prep,
-                &bounds,
-                thresh,
-                &d,
-                &mut j,
-                &mut k,
-            )
-            .map_err(make_err)?;
-            Ok((j, k))
+        let stacked = ds.stacked;
+        let mats = ds.mats;
+        let (js, ks) = py.allow_threads(|| -> PyResult<(Vec<Array2<f64>>, Vec<Array2<f64>>)> {
+            if !stacked && hermi == Hermi::Symmetric {
+                let bounds = SchwarzBounds::compute(op, prep).map_err(make_err)?;
+                let mut j = Array2::<f64>::zeros((n, n));
+                let mut k = Array2::<f64>::zeros((n, n));
+                ferric_scf::rhf::build_jk(
+                    &ParallelContext::default(),
+                    prep,
+                    &bounds,
+                    thresh,
+                    &mats[0],
+                    &mut j,
+                    &mut k,
+                )
+                .map_err(make_err)?;
+                return Ok((vec![j], vec![k]));
+            }
+            ao_jk_multi(op, prep, thresh, &mats, hermi)
         })?;
         self.log.note(
             self.op_use("jk", operator, omega, None)
                 .with_approximation("screening", format!("Schwarz threshold {thresh:e} (jk)")),
         );
-        Ok((
-            PyArray2::from_owned_array(py, j),
-            PyArray2::from_owned_array(py, k),
-        ))
+        Ok((shaped(py, js, n, stacked), shaped(py, ks, n, stacked)))
     }
     /// MO-basis ERIs (pq|rs) = Σ C1_μp C2_νq C3_λr C4_σs (μν|λσ), shape
     /// (k1, k2, k3, k4), chemists' notation.
@@ -1577,6 +1594,39 @@ impl PyDfJk {
         self.k.build(d, &mut k).map_err(make_err)?;
         Ok(k)
     }
+    /// J of every density under `hermi`: RI-J of the symmetric part (zero
+    /// for hermi=2, without a fit), the density itself for hermi=1.
+    fn build_js(&mut self, ds: &[Array2<f64>], hermi: Hermi) -> PyResult<Vec<Array2<f64>>> {
+        ds.iter()
+            .map(|d| match hermi {
+                Hermi::Symmetric => self.build_j(d),
+                Hermi::General => self.build_j(&sym_part(d)),
+                Hermi::Antisymmetric => {
+                    // Still refuse where RI-J is unavailable, as for hermi=1.
+                    self.j.as_ref().map_err(|e| {
+                        crate::make_err(format!(
+                            "RI-J is unavailable for this operator/aux basis ({e}); k() still \
+                             works"
+                        ))
+                    })?;
+                    Ok(Array2::<f64>::zeros((self.nao, self.nao)))
+                }
+            })
+            .collect()
+    }
+    /// K of every density: `Σ_P B_P D B_Pᵀ` is the general K for any `D`
+    /// (`blocks/jk_general.rs`); hermi=2 returns the antisymmetric part.
+    fn build_ks(&mut self, ds: &[Array2<f64>], hermi: Hermi) -> PyResult<Vec<Array2<f64>>> {
+        ds.iter()
+            .map(|d| {
+                let k = self.build_k(d)?;
+                Ok(match hermi {
+                    Hermi::Antisymmetric => 0.5 * (&k - &k.t()),
+                    _ => k,
+                })
+            })
+            .collect()
+    }
 }
 
 #[pymethods]
@@ -1586,36 +1636,53 @@ impl PyDfJk {
     fn naux(&self) -> usize {
         self.naux
     }
-    /// Fitted Coulomb matrix J for a symmetric AO density.
+    /// Fitted Coulomb matrix J of an AO density (`hermi` and stacks as in
+    /// `jk`).
+    #[pyo3(signature = (density, *, hermi=1))]
     fn j<'py>(
         &mut self,
         py: Python<'py>,
-        density: PyReadonlyArray2<'py, f64>,
-    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        let d = checked_density(density, self.nao)?;
-        Ok(PyArray2::from_owned_array(py, self.build_j(&d)?))
+        density: PyReadonlyArrayDyn<'py, f64>,
+        hermi: i64,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        let hermi = Hermi::parse(hermi)?;
+        let ds = checked_densities(density, self.nao, hermi)?;
+        let js = self.build_js(&ds.mats, hermi)?;
+        Ok(shaped(py, js, self.nao, ds.stacked))
     }
-    /// Fitted exchange matrix K for a symmetric AO density.
+    /// Fitted exchange matrix K of an AO density (`hermi` and stacks as in
+    /// `jk`).
+    #[pyo3(signature = (density, *, hermi=1))]
     fn k<'py>(
         &mut self,
         py: Python<'py>,
-        density: PyReadonlyArray2<'py, f64>,
-    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        let d = checked_density(density, self.nao)?;
-        Ok(PyArray2::from_owned_array(py, self.build_k(&d)?))
+        density: PyReadonlyArrayDyn<'py, f64>,
+        hermi: i64,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        let hermi = Hermi::parse(hermi)?;
+        let ds = checked_densities(density, self.nao, hermi)?;
+        let ks = self.build_ks(&ds.mats, hermi)?;
+        Ok(shaped(py, ks, self.nao, ds.stacked))
     }
-    /// `(J, K)` for a symmetric AO density.
+    /// `(J, K)` of an AO density. `hermi` as `AoIntegrals.jk`: 1 (default)
+    /// symmetric, checked; 0 any real density (RI-J of `(D + Dᵀ)/2`, RI-K
+    /// `Σ_P B_P D B_Pᵀ`, which is exact for any D); 2 antisymmetric, checked
+    /// (J = 0). `density` may be `(nao, nao)` or `(k, nao, nao)`; a stack is
+    /// a loop over its densities (one 3-index pass each).
+    #[pyo3(signature = (density, *, hermi=1))]
     fn jk<'py>(
         &mut self,
         py: Python<'py>,
-        density: PyReadonlyArray2<'py, f64>,
-    ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
-        let d = checked_density(density, self.nao)?;
-        let j = self.build_j(&d)?;
-        let k = self.build_k(&d)?;
+        density: PyReadonlyArrayDyn<'py, f64>,
+        hermi: i64,
+    ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<f64>>)> {
+        let hermi = Hermi::parse(hermi)?;
+        let ds = checked_densities(density, self.nao, hermi)?;
+        let js = self.build_js(&ds.mats, hermi)?;
+        let ks = self.build_ks(&ds.mats, hermi)?;
         Ok((
-            PyArray2::from_owned_array(py, j),
-            PyArray2::from_owned_array(py, k),
+            shaped(py, js, self.nao, ds.stacked),
+            shaped(py, ks, self.nao, ds.stacked),
         ))
     }
     fn __repr__(&self) -> String {
