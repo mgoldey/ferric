@@ -833,7 +833,7 @@ fn j_only_builder<'a>(
         }
         _ => {}
     }
-    Ok(RiJ::Stored(DfJ::new_for_jk(
+    let df_j = DfJ::new_for_jk(
         op,
         mol,
         prep,
@@ -843,7 +843,9 @@ fn j_only_builder<'a>(
         j_pair_thresh,
         j_precision,
         j_site,
-    )?))
+    );
+    // As on the shared routes: agreed before the SCF's first J reduction.
+    Ok(RiJ::Stored(agree_ok(ctx, df_j, RI_J_SET_UP)?))
 }
 
 /// Shared J/K raw tensor (single rank): J by Split-RI-J for `"split"`, or
@@ -869,12 +871,19 @@ fn split_j_for_shared_raw(
     }
 }
 
-/// `auto` chose Split-RI-J: say so once per build (stderr).
+/// `auto` chose Split-RI-J: say so once per build (stderr and the run log,
+/// whose `ri_j_tensor` record then shows an f32 request stored as f64).
 fn note_auto_split() {
     eprintln!(
         "[jk_storage] auto: the RI-J tensor does not fit the memory budget; \
          J by Split-RI-J (recomputed in contracted form each build, no stored J tensor)"
     );
+    if let Some(rl) = crate::runlog::log() {
+        rl.note(
+            "ri_j_auto_split",
+            serde_json::json!({ "reason": "the RI-J tensor does not fit the memory budget" }),
+        );
+    }
 }
 
 /// RI-J is built before DF-K every iteration, so under `gpu = on` its device

@@ -474,17 +474,38 @@ fn note_f32_declined(why: &F32Declined) {
              the f32 storage error): set ri_j_precision = \"f64\" for results that do not \
              depend on the budget"
         }
+        F32Declined::OtherRank => {
+            "; that rank's own notice says why, and the energy is the f64 one on every rank: \
+             set ri_j_precision = \"f64\" for results that do not depend on the ranks' budgets"
+        }
         _ => "",
     };
     eprintln!(
         "[ferric] RI-J: ri_j_precision = \"f32\"{requested} but the tensor stays f64 \
          ({why}){budget_note}"
     );
+    // The run log's `ri_j_tensor` record names the requested and the stored
+    // precision; this one says why they differ.
+    if let Some(rl) = crate::runlog::log() {
+        rl.note(
+            "ri_j_f32_declined",
+            serde_json::json!({ "reason": why.to_string() }),
+        );
+    }
     let reason = match why {
         F32Declined::OutOfRange { .. } => MixedFallback::F32Range,
         _ => MixedFallback::CpuF64,
     };
     note_mixed_fallback(MixedKernel::DfjF32, reason);
+}
+
+/// The f32 RI-J vote over the ranks of `ctx`
+/// ([`F32Vote`](ferric_integrals::three_index_source::F32Vote)): one
+/// `all_true` per decision, so the ranks' bands of one tensor are stored at
+/// one precision, the one `precision()` and the run's record report. Without
+/// a live world (one rank, or `None`) it is this rank's answer.
+fn rank_f32_vote(ctx: Option<&ParallelContext>) -> impl Fn(bool) -> bool + '_ {
+    move |ok| ctx.map_or(ok, |c| c.all_true(ok))
 }
 
 /// ε of pass 1 on the f32 tensor: `|d̂_P − (Bw)_P| ≤ ε·(|B||w|)_P` (plus the
@@ -773,14 +794,16 @@ impl<'a> DfJ<'a> {
         v: Array2<f64>,
     ) -> Result<Result<Self, Array2<f64>>, FerricError> {
         let screen = pair_screen_with(op, obs, &v, pair_thresh, false);
-        let built = ThreeIndexSource::build_ri_j_f32(
+        // Agreed over the ranks before anything is charged or built: one
+        // short rank keeps every rank's band f64.
+        let built = ThreeIndexSource::build_ri_j_f32_voted(
             op,
-            obs,
-            dfbs,
+            (obs, dfbs),
             budget_bytes,
             band,
             screen,
             f32_rounding(),
+            &rank_f32_vote(ctx),
         )?;
         match built {
             Ok(source) => Self::from_source_and_metric(source, v, budget_bytes, ctx).map(Ok),
@@ -835,8 +858,12 @@ impl<'a> DfJ<'a> {
         precision: RiJPrecision,
     ) -> Result<Self, FerricError> {
         let source = if dfj_f32_wanted(precision) {
-            let (s, declined) =
-                source.into_ri_j_f32_beside((budget_bytes, beside_bytes), f32_rounding())?;
+            // Agreed over the ranks (each holds one band of the tensor).
+            let (s, declined) = source.into_ri_j_f32_beside_voted(
+                (budget_bytes, beside_bytes),
+                f32_rounding(),
+                &rank_f32_vote(ctx),
+            )?;
             if let Some(why) = declined {
                 note_f32_declined(&why);
             }
@@ -859,6 +886,9 @@ impl<'a> DfJ<'a> {
     ///
     /// The values are those of [`DfJ::from_source`] on a resident tensor (the
     /// rounding of the same integrals), so J is too.
+    ///
+    /// Single rank only (the shared aux-major raw tensor is): whether the raw
+    /// tensor is resident is this rank's pool's answer, so it takes no vote.
     pub(crate) fn from_streamed_source_f32(
         source: ThreeIndexSource,
         op: Operator,

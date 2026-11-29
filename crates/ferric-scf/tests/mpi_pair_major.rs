@@ -55,6 +55,8 @@ struct Run {
     aux_distributed: usize,
     /// The RI-J storage precision the energy was built from.
     ri_j: RiJPrecision,
+    /// The certificate's `ri-j` detail (stored and requested precision).
+    ri_j_detail: String,
 }
 
 /// A converged RI-JK RHF at the RI-J precision `request` (`None`: the unset
@@ -94,7 +96,14 @@ fn ri_jk_rhf_within(
     );
     let res = solve_rhf(ctx, mol, obs, op, &bounds, &cfg).unwrap();
     assert!(res.converged, "the RI-JK RHF did not converge");
+    let ri_j_detail = ferric_scf::certificate::scf_certificate(mol, &res, &cfg)
+        .approximations
+        .iter()
+        .find(|a| a.name == "ri-j")
+        .map(|a| a.detail.clone())
+        .expect("the certificate names RI-J");
     Run {
+        ri_j_detail,
         energy: res.energy,
         pair: pair_major_count_for_test() - taken0,
         rotated: pair_major_rotated_count_for_test() - rot0,
@@ -932,5 +941,179 @@ fn mpi_pair_major_rank_different_tiers_keep_the_scf_in_lockstep() {
             got.energy,
             r1.energy
         );
+    }
+}
+
+/// The RI-J storage precision as a number, for [`extremes`].
+fn precision_code(p: RiJPrecision) -> f64 {
+    match p {
+        RiJPrecision::F32 => 32.0,
+        RiJPrecision::F64 => 64.0,
+    }
+}
+
+/// An explicit f32 RI-J request that ONE rank's budget cannot hold (rank
+/// `size − 1` runs on a 3-index budget of half its f32 band; the others on
+/// the default) is declined on EVERY rank: the ranks' bands of one tensor
+/// are stored at one precision, so J is the f64 one and not a sum of f32 and
+/// f64 band partials, and the record says f64 on every rank. Before, the
+/// short rank kept f64 and the others f32 (the decision read each rank's own
+/// budget): the ranks' certificates disagreed (f32 on one, f64 on the
+/// other) and J summed f32 and f64 band partials, an energy that is neither
+/// (water/def2-SVP at np 2: 1.0e-6 Ha from the f64 energy).
+///
+/// The precision decision reads the budget only, never the pool (a pool
+/// cannot make one rank decline it; `F32Declined::DoesNotFit`), so the
+/// rank-different input here is the budget, which an unset budget resolves
+/// per rank from its own `MemAvailable`.
+///
+/// Asserts, on the pair layout, the aux layout's per-rank builders and its
+/// distributed fill (where the decline comes after the fill, beside the
+/// dressed band): with the default budget on
+/// every rank the world stores f32 on every rank and gives the one-rank f32
+/// energy to 1e-10 Ha (the request is honoured where it fits, so the test is
+/// not vacuous); with the short rank every rank stores f64, the certificate
+/// says "f64 tensor storage (requested f32: explicit)" on every rank, the
+/// ranks agree to the bit and the energy is the one-rank f64 energy to
+/// 1e-10 Ha (the bound of the band-sum order, as in
+/// `mpi_pair_major_ri_j_precision_is_the_same_on_every_layout`). At np 1 the
+/// one rank is the short one: its own decline, recorded the same way.
+#[test]
+fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f64_on_every_rank() {
+    let _watchdog = Watchdog::start(std::time::Duration::from_secs(300));
+    let world = ParallelContext::default();
+    let one = ParallelContext::for_rank(0, 1);
+    let short_rank = world.rank + 1 == world.size;
+    let f32 = Some(RiJPrecision::F32);
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let naux = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap())
+        .unwrap()
+        .nbasis();
+    let n = obs.nbasis();
+    let (p0, p1) = world.aux_band(naux);
+    let f32_band = (p1 - p0) * n * (n + 1) / 2 * 4;
+    // Half its f32 band: every tensor of the short rank spills, so both
+    // layouts fall to the per-rank builders, whose f32 build declines there.
+    let short_budget = if short_rank { f32_band / 2 } else { 0 };
+    for pair in [true, false] {
+        let route = if pair { "pair" } else { "aux" };
+        let _layout = override_pair_layout_for_test(pair);
+        let one_f32 = ri_jk_rhf_at(&one, &mol, &obs, f32);
+        let one_f64 = ri_jk_rhf_at(&one, &mol, &obs, Some(RiJPrecision::F64));
+        assert_eq!(one_f32.ri_j, RiJPrecision::F32, "{route}: one-rank f32");
+        let ample = ri_jk_rhf_at(&world, &mol, &obs, f32);
+        let (a_hi, a_lo) = extremes(&world, precision_code(ample.ri_j));
+        let short = ri_jk_rhf_within(&world, &mol, &obs, f32, short_budget);
+        let (p_hi, p_lo) = extremes(&world, precision_code(short.ri_j));
+        let (e_hi, e_lo) = extremes(&world, short.energy);
+        eprintln!(
+            "[f32 vote] {route} rank {}/{}: budget {}, stored {} (ample {}), \
+             pair set-ups {}, distributed fills {}, E(world) = {:.15} \
+             E(1 rank f64) = {:.15} diff {:.3e}; certificate: {}",
+            world.rank,
+            world.size,
+            if short_rank {
+                format!("{short_budget} bytes (f32 band {f32_band})")
+            } else {
+                "default".to_string()
+            },
+            short.ri_j,
+            ample.ri_j,
+            short.pair,
+            short.aux_distributed,
+            short.energy,
+            one_f64.energy,
+            short.energy - one_f64.energy,
+            short.ri_j_detail
+        );
+        assert!(
+            a_hi == 32.0 && a_lo == 32.0,
+            "{route}: with the default budget some rank did not store f32"
+        );
+        assert!(
+            (ample.energy - one_f32.energy).abs() <= 1e-10,
+            "{route}: ample world {:.15}, one-rank f32 {:.15}",
+            ample.energy,
+            one_f32.energy
+        );
+        assert!(
+            p_hi == 64.0 && p_lo == 64.0,
+            "{route}: the ranks stored f32 and f64 ({p_lo} .. {p_hi}) although one rank \
+             cannot hold f32"
+        );
+        assert!(
+            short
+                .ri_j_detail
+                .ends_with("f64 tensor storage (requested f32: explicit)"),
+            "{route}: the certificate says {}",
+            short.ri_j_detail
+        );
+        assert!(
+            e_hi == e_lo,
+            "{route}: the ranks disagree ({e_lo:.15} .. {e_hi:.15})"
+        );
+        assert!(
+            (short.energy - one_f64.energy).abs() <= 1e-10,
+            "{route}: {} ranks give {:.15}, one-rank f64 {:.15}",
+            world.size,
+            short.energy,
+            one_f64.energy
+        );
+    }
+}
+
+/// The f32 conversion of an f64 band the ranks already hold (the RI-J side
+/// of the distributed aux-major fill, `DfJ::from_source_beside`), voted over
+/// the ranks: with rank `size − 1`'s budget below its f32 band, and the
+/// others' ample, EVERY rank keeps its f64
+/// band; the short rank says why (`DoesNotFit`), the others that another
+/// rank declined (`OtherRank`). With every budget ample every rank converts.
+#[test]
+fn mpi_pair_major_an_f32_conversion_one_rank_cannot_hold_keeps_every_band_f64() {
+    use ferric_integrals::three_index_source::{F32Declined, F32Rounding, ThreeIndexSource};
+    let _watchdog = Watchdog::start(std::time::Duration::from_secs(120));
+    let world = ParallelContext::default();
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap()).unwrap();
+    let (p0, p1) = world.aux_band(dfbs.nbasis());
+    let n = obs.nbasis();
+    let f32_band = (p1 - p0) * n * (n + 1) / 2 * 4;
+    let short_rank = world.rank + 1 == world.size;
+    let vote = |ok: bool| world.all_true(ok);
+    let band = || {
+        ThreeIndexSource::build_band(Operator::coulomb(), &obs, &dfbs, usize::MAX, p0, p1).unwrap()
+    };
+    for (case, short) in [("ample", false), ("short", true)] {
+        // Below the f32 band alone, so below it plus any f64 placement.
+        let budget = if short && short_rank {
+            f32_band - 8
+        } else {
+            usize::MAX
+        };
+        let (src, declined) = band()
+            .into_ri_j_f32_beside_voted((budget, 0), F32Rounding::Nearest, &vote)
+            .unwrap();
+        let code = if src.is_ri_j_f32() { 32.0 } else { 64.0 };
+        let (hi, lo) = extremes(&world, code);
+        eprintln!(
+            "[f32 conversion] {case} rank {}/{}: budget {budget}, stored f{code}, declined {:?}",
+            world.rank, world.size, declined
+        );
+        assert!(hi == lo, "{case}: the ranks' bands differ in precision");
+        if !short {
+            assert!(lo == 32.0 && declined.is_none(), "{case}: not converted");
+            continue;
+        }
+        assert!(lo == 64.0, "{case}: a band was converted");
+        if short_rank {
+            assert!(
+                matches!(declined, Some(F32Declined::DoesNotFit { .. })),
+                "{case}: the short rank's reason is {declined:?}"
+            );
+        } else {
+            assert_eq!(declined, Some(F32Declined::OtherRank), "{case}");
+        }
     }
 }
