@@ -493,3 +493,108 @@ fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
         );
     }
 }
+
+/// Stage-3 scratch cap small enough that one aux shell's block of the strip
+/// exchange (the planner's indivisible unit) is over it on some rank.
+const TINY_SCRATCH: usize = 1024;
+
+/// One aux shell's block is the strip exchange's floor: the planner cannot
+/// split it, so a scratch cap below it cannot hold that round's buffers.
+/// Ungated (no memory budget), the scratch cap is the only budget there is,
+/// so every rank must refuse together, before any strip exists, instead of
+/// allocating the round over the cap. Gated, the floor is charged against
+/// the memory budget beside the strips, which admits it here. Untouched
+/// scratch, the ungated run succeeds (else the refusal could be anything).
+/// At `-np 1` the stripe is off and there is no exchange to refuse.
+#[test]
+fn mpi_lmp2_direct_exchange_floor_over_scratch_octane() {
+    use ferric_core::error::FerricError;
+    use ferric_mp2::lmp2_amplitude::{checked_vvhv, localized_spaces_lambda};
+    use ferric_mp2::lmp2_direct::assemble_ragged_direct_local;
+
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(300, "exchange floor over the scratch cap");
+    let a = alkane(8);
+    let cfg = AmplitudeLmp2Config::production(1e-4, 8, None);
+    let (vvhv, _) = checked_vvhv(&a.mol, &a.obs, &a.obs_bs, &a.rhf, "test").unwrap();
+    let spaces = localized_spaces_lambda(
+        &a.mol,
+        &a.obs,
+        &a.rhf,
+        cfg.frozen_core,
+        &vvhv,
+        cfg.lambda_boys_spec(),
+    )
+    .unwrap();
+    let maps = |scratch_budget_bytes| DirectConfig {
+        mpi: Some(ctx),
+        scratch_budget_bytes,
+        ..DirectConfig::production()
+    };
+    let ungated = |d: &DirectConfig| {
+        assemble_ragged_direct_local(
+            &a.mol,
+            &a.obs,
+            &a.dfbs,
+            Operator::coulomb(),
+            &spaces,
+            cfg.eps,
+            1.0,
+            cfg.pair_gate_cal,
+            d,
+        )
+    };
+    let base = ungated(&maps(DirectConfig::production().scratch_budget_bytes));
+    let tiny = ungated(&maps(TINY_SCRATCH));
+    let gated = amplitude_lmp2_direct(
+        &a.mol,
+        &a.obs,
+        &a.obs_bs,
+        &a.dfbs,
+        Operator::coulomb(),
+        &a.rhf,
+        &cfg,
+        &maps(TINY_SCRATCH),
+    );
+    let refused = matches!(&tiny, Err(FerricError::MemoryExhausted(_)));
+    eprintln!(
+        "[exchange floor] rank {}/{}: base ok {}, tiny {}, gated {}",
+        ctx.rank,
+        ctx.size,
+        base.is_ok(),
+        match &tiny {
+            Ok(_) => "ok".to_string(),
+            Err(e) => format!("{e}"),
+        },
+        match &gated {
+            Ok((_, st)) => format!("ok ({} rounds)", st.strip_exchange_rounds),
+            Err(e) => format!("{e}"),
+        },
+    );
+    // Collectives first, the watchdog armed, then the assertions.
+    let all_base = ctx.all_true(base.is_ok());
+    let all_refused = ctx.all_true(refused);
+    let all_tiny_ok = ctx.all_true(tiny.is_ok());
+    let all_gated = ctx.all_true(gated.is_ok());
+    dog.disarm();
+    assert!(
+        all_base,
+        "the ungated run failed on some rank at the default scratch"
+    );
+    if ctx.size > 1 {
+        assert!(
+            all_refused,
+            "rank {}: an exchange round over the scratch cap was admitted ungated \
+             (this rank: {})",
+            ctx.rank,
+            if refused { "refused" } else { "admitted" }
+        );
+    } else {
+        assert!(all_tiny_ok, "one rank has no exchange, nothing to refuse");
+    }
+    assert!(
+        all_gated,
+        "the memory budget admits one aux shell's block over the scratch cap"
+    );
+}

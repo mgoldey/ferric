@@ -181,7 +181,12 @@ pub struct DirectConfig {
     /// user splits it over its concurrent workers, so the co-resident scratch
     /// never exceeds it (the ferric-batch N×-overcommit lesson: a per-worker
     /// budget is a budget on nothing). It also bounds
-    /// [`Self::slab_budget_bytes`] from above.
+    /// [`Self::slab_budget_bytes`] from above. Floor: one indivisible unit
+    /// (one aux-shell task of the aux-major pass; under a rank stripe, one
+    /// exchange round of a single aux shell's strip block) may exceed it.
+    /// Under a rank stripe such a round is admitted only when the solve's
+    /// memory budget holds it beside the strips; ungated, every rank refuses
+    /// it together before any strip is built.
     pub scratch_budget_bytes: usize,
     /// Integral-slab scratch cap (bytes) of the stage-3 batch pass
     /// ([`Eri3Pass::Batches`]), per node and shared across the batch workers:

@@ -2492,6 +2492,7 @@ jobs:
           run_ranks mpi_lmp2_direct                        1 striped_matches_serial_octane 1
           run_ranks mpi_lmp2_direct                        1 one_rank_fails 1
           run_ranks mpi_lmp2_direct                        1 rank_dependent_exchange_budget 1
+          run_ranks mpi_lmp2_direct                        1 exchange_floor_over_scratch 1
           run_ranks mpi_dfjk_banding                       1 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              1 mpi_ 2
           run_ranks mpi_sad_guess_correctness              1 mpi_sad_guess_direct_rhf_water_sto3g 1
@@ -2519,6 +2520,7 @@ jobs:
           run_ranks mpi_lmp2_direct                        2 striped_matches_serial_octane 1
           run_ranks mpi_lmp2_direct                        2 one_rank_fails 1
           run_ranks mpi_lmp2_direct                        2 rank_dependent_exchange_budget 1
+          run_ranks mpi_lmp2_direct                        2 exchange_floor_over_scratch 1
           run_ranks mpi_dfjk_banding                       2 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              2 mpi_ 2
           run_ranks mpi_sad_guess_correctness              2 mpi_sad_guess_direct_rhf_water_sto3g 1
@@ -2546,6 +2548,7 @@ jobs:
           run_ranks mpi_lmp2_direct                        3 striped_matches_serial_octane 1
           run_ranks mpi_lmp2_direct                        3 one_rank_fails 1
           run_ranks mpi_lmp2_direct                        3 rank_dependent_exchange_budget 1
+          run_ranks mpi_lmp2_direct                        3 exchange_floor_over_scratch 1
           run_ranks mpi_dfjk_banding                       3 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              3 mpi_ 2
           run_ranks mpi_sad_guess_correctness              3 mpi_sad_guess_direct_rhf_water_sto3g 1

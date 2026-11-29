@@ -45,7 +45,13 @@
 //! phases against the memory budget and the ranks refuse together, before
 //! any partial strip is allocated, when one of them cannot fit; the
 //! coefficient blocks are sized from the maps and voted on before they are
-//! built.
+//! built. The round buffers stay within the agreed exchange allowance (the
+//! scratch cap, or less beside the strips) EXCEPT a round of one aux shell's
+//! block: that block is indivisible here, so it is the documented floor and
+//! may exceed the scratch cap. It is admitted only when a memory budget
+//! holds it beside the strips; ungated, the scratch cap is the only budget,
+//! and a floor over it is refused on every rank before any strip exists
+//! (`stage3_admits`).
 //!
 //! Prototype: `scripts/prototypes/mpi_lmp2_strip_owner_proto.py` (fake ranks:
 //! each piece built once, tasks == serial, strips bit-identical; at C20 at
@@ -87,7 +93,10 @@ fn extended(
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Stage3Budget {
     /// [`DirectConfig::scratch_budget_bytes`](super::DirectConfig::scratch_budget_bytes)
-    /// as configured: the task scratch and the exchange buffers stay within it.
+    /// as configured: the task scratch and the exchange buffers stay within
+    /// it, but for one indivisible unit (one aux-shell task; one round of a
+    /// single aux shell's block), which may exceed it. An exchange round over
+    /// it is admitted only against [`Self::total`] (module doc).
     pub(super) scratch: usize,
     /// The memory budget of the solve gate, which this rank's strips and
     /// buffers must fit together (`None`: ungated).
@@ -314,14 +323,31 @@ fn stage3_peak(l: Stage3Live) -> usize {
     (l.partial + l.coeffs).max(l.live_strips + l.buffers)
 }
 
-/// The rounds every rank agrees on (module doc), or the same error on every
+/// Whether this rank's stage 3 is admitted, given the AGREED exchange
+/// allowance (the smallest rank's, which the rounds were planned within)
+/// and the memory budget. A round of several units keeps its buffers within
+/// the allowance (its per-rank send and receive are each within the cap, a
+/// sixteenth of it); only a round of one aux shell's block, which the
+/// planner cannot split, can exceed it. With a memory budget that floor is
+/// charged there beside everything else (the peak); without one the
+/// allowance, the scratch cap, is the only budget there is, so a floor over
+/// it is refused.
+fn stage3_admits(l: Stage3Live, allowance: usize, total: Option<usize>) -> bool {
+    match total {
+        Some(b) => stage3_peak(l) <= b,
+        None => l.buffers <= allowance,
+    }
+}
+
+/// The rounds every rank agrees on (module doc) with the agreed exchange
+/// allowance they were planned within (bytes), or the same error on every
 /// rank. Collective.
 fn agreed_rounds(
     pctx: &ferric_core::parallel::ParallelContext,
     units: &[usize],
     unit: &impl Fn(usize, usize, &mut Vec<(usize, usize)>) -> usize,
     allowance: usize,
-) -> Result<Vec<Round>, FerricError> {
+) -> Result<(Vec<Round>, usize), FerricError> {
     let allowance = match EXCHANGE_BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
         0 => allowance,
         b => b,
@@ -346,7 +372,7 @@ fn agreed_rounds(
             r.units, r.max_count
         )));
     }
-    Ok(rounds)
+    Ok((rounds, smallest as usize))
 }
 
 /// The unit range of occupied `i` inside the round `(u0, u1)` (relative to
@@ -473,22 +499,30 @@ pub(super) fn owned_aux_major_pass(
             budget.scratch.min(b.saturating_sub(used))
         })
     };
-    let rounds = agreed_rounds(&pctx, &units, &unit, left(live_strips))?;
+    let (rounds, allowance) = agreed_rounds(&pctx, &units, &unit, left(live_strips))?;
     let buffers = rounds
         .iter()
         .map(|r| 8 * (r.mine.0 + r.mine.1))
         .max()
         .unwrap_or(0);
-    let peak = stage3_peak(Stage3Live {
+    let live = Stage3Live {
         live_strips,
         buffers,
         partial: partial_total,
         coeffs,
-    });
-    let fits = budget.total.is_none_or(|b| peak <= b);
+    };
+    let peak = stage3_peak(live);
+    let fits = stage3_admits(live, allowance, budget.total);
     if !pctx.all_true(fits) {
         let gb = |b: usize| b as f64 / 1e9;
         return Err(FerricError::MemoryExhausted(match budget.total {
+            None if !fits => format!(
+                "lmp2_direct: rank {me}'s largest strip exchange round needs {buffers} bytes \
+                 of send and receive buffers, over the {allowance}-byte exchange allowance \
+                 (the stage-3 scratch cap, agreed over the ranks); a round over it moves one \
+                 aux shell's block, which cannot be split, and no memory budget admits it \
+                 beside the strips; raise DirectConfig::scratch_budget_bytes"
+            ),
             Some(b) if !fits => format!(
                 "lmp2_direct: rank {me}'s stage-3 peak ({:.3} GB) is over the memory budget \
                  of {:.3} GB: while building, {:.3} GB of partial strips beside {:.3} GB of \
@@ -504,7 +538,7 @@ pub(super) fn owned_aux_major_pass(
                 gb(buffers),
             ),
             _ => "lmp2_direct: another rank's stage-3 strips and exchange buffers are over \
-                  its memory budget"
+                  its budget"
                 .to_string(),
         }));
     }
@@ -659,8 +693,8 @@ pub(super) fn owned_aux_major_pass(
 #[cfg(test)]
 mod tests {
     use super::{
-        plan_hash, plan_rounds, round_cap, stage3_peak, strips_peak, traffic_most, Round,
-        Stage3Live,
+        plan_hash, plan_rounds, round_cap, stage3_admits, stage3_peak, strips_peak, traffic_most,
+        Round, Stage3Live,
     };
 
     /// The planner this module had before the unit split: whole occupieds,
@@ -922,5 +956,51 @@ mod tests {
             ..build
         };
         assert_eq!(stage3_peak(exchange), 310 * mib);
+    }
+
+    /// CodeRabbit 4729548755: a round of one aux shell's block over the
+    /// scratch cap. Ungated it was admitted unchecked; now the scratch cap,
+    /// the only budget, refuses it. Gated, the memory budget decides, with
+    /// the block charged beside the strips.
+    #[test]
+    fn a_floor_round_over_the_scratch_cap_needs_a_memory_budget() {
+        let floor = Stage3Live {
+            live_strips: 1000,
+            buffers: 4096,
+            partial: 600,
+            coeffs: 100,
+        };
+        let scratch = 1024;
+        assert!(!stage3_admits(floor, scratch, None));
+        assert!(stage3_admits(floor, scratch, Some(5096)));
+        assert!(!stage3_admits(floor, scratch, Some(5095)));
+        // Within the cap, ungated, it goes ahead as before.
+        assert!(stage3_admits(floor, 4096, None));
+        // The planner's side of the contract: with the cap derived from the
+        // allowance, a round of several units stays within the allowance
+        // (8 bytes each way), so only a single unit can be over it.
+        let occ: Vec<Vec<usize>> = vec![vec![10, 10, 10, 200, 10], vec![10, 10]];
+        let units: Vec<usize> = occ.iter().map(Vec::len).collect();
+        let unit = |i: usize, k: usize, out: &mut Vec<(usize, usize)>| {
+            out.clear();
+            out.push((0, occ[i][k]));
+            0
+        };
+        let cap = round_cap(traffic_most(&units, 1, &unit), scratch);
+        let rounds = plan_rounds(&units, 1, 0, cap, &unit);
+        assert!(
+            rounds.iter().any(|r| r.units.1 - r.units.0 > 1),
+            "{rounds:?}"
+        );
+        assert!(
+            rounds.iter().any(|r| 8 * (r.mine.0 + r.mine.1) > scratch),
+            "{rounds:?}"
+        );
+        for r in rounds {
+            assert!(
+                8 * (r.mine.0 + r.mine.1) <= scratch || r.units.1 - r.units.0 == 1,
+                "{r:?}"
+            );
+        }
     }
 }
