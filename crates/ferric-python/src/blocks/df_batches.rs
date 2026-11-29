@@ -1,7 +1,9 @@
 //! `AoIntegrals.df_mo_batches(aux, c1, c2)`: `df_mo`'s fitted
 //! B^P_pq = Σ_Q (V^-1/2)_PQ (Q|μν) C1_μp C2_νq streamed in batches of the
-//! first MO index p, under a memory budget, so a Python prototype never holds
-//! the full (naux, k1, k2) tensor or the AO (P|μν) tensor.
+//! first MO index p, under a memory budget that bounds the batch and raw aux
+//! block sizes: the full (naux, k1, k2) tensor and the AO (P|μν) tensor are
+//! never held unless they fit the budget (a roomy budget takes all of k1 in
+//! one batch and all of naux in one raw block).
 //!
 //! Every kernel is an existing one: raw (P|μν) aux-row blocks from
 //! `ferric_integrals::threeindex::eri3_block`, the metric from
@@ -12,20 +14,25 @@
 //! # Paths and memory planner ([`df_batch_plan`])
 //!
 //! Sizes in f64 words; A = naux, n = nao, b = batch rows, a = aux rows per
-//! raw (P|μν) block, T = A·b·k2 (one batch, before and after fitting).
+//! raw (P|μν) block, T = A·b·k2 (one batch, before and after fitting),
+//! C = n·(k1 + k2) (the iterator's own copies of C1 and C2, held for its
+//! lifetime), M = 2 for coulomb/erfc and 4 for erf (setup, below).
 //!
 //! * half-transformed: (P|μ q) = Σ_ν (P|μν) C2_νq is built ONCE (aux block by
-//!   aux block, so the AO tensor is never whole) and kept; each batch is then
-//!   two GEMMs (C1 over μ, then the metric). Peak
-//!   max(2·A², A² + A·n·k2 + T + max(a·n², 2·T)).
+//!   aux block, so the AO tensor is whole only when a = A) and kept; each
+//!   batch is then two GEMMs (C1 over μ, then the metric). Peak
+//!   max(M·A² + C, A² + C + A·n·k2 + T + max(a·n², 2·T)).
 //! * recompute: each batch rebuilds the raw (P|μν) blocks and contracts them
-//!   with C1[:, batch] and C2 directly. Peak
-//!   max(2·A², A² + 2·T + max(a·n², T)).
+//!   with C1[:, batch] and C2, writing each block's rows straight into the
+//!   batch. Peak max(M·A² + C, A² + C + 2·T + max(a·n², T)).
 //!
-//! The 2·A² is the metric and its factor while the factor is formed; A² stays
-//! resident. One T in each stage is the PREVIOUS batch, which a `for` loop
-//! still holds while the next is computed (measured: without it, benzene
-//! cc-pVTZ at max_gb=0.25 overshot the plan by one batch). Not counted: the
+//! M·A² is the metric setup: the metric and its Cholesky factor (coulomb,
+//! erfc), or for erf the metric, its eigenvectors, the scaled eigenvectors
+//! and their product (`metric_inverse_sqrt`'s regularized eigh; dsyev's
+//! O(n) workspace is below that). The factor, A², stays resident. One T in
+//! each stage is the PREVIOUS batch, which a `for` loop still holds while
+//! the next is computed (measured: without it, benzene cc-pVTZ at
+//! max_gb=0.25 overshot the plan by one batch). Not counted: the
 //! libint 3-center engines, one per rayon worker inside `eri3_block`
 //! (measured ~20 MiB each for benzene cc-pVTZ / cc-pVTZ-RI) and per-worker
 //! GEMM scratch (one (b, n) or (n, k2) panel per thread), as in `ao2mo`.
@@ -34,18 +41,21 @@
 //! computes each 3-index integral once; recompute computes them once per
 //! batch). Unless `batch_size` is given, the batch is the largest that fits,
 //! with a raw block of at least one aux shell (one aux row if even that does
-//! not fit); the raw block then grows into what is left, up to all of A.
-//! When neither path fits one row (b = 1, a = 1) the call raises `ValueError`
-//! naming the GiB that one row needs.
+//! not fit); a given `batch_size` must fit with one aux row, and its raw
+//! block starts at one aux shell when that fits the batch. The raw block then
+//! grows into what is left, up to all of A. When neither path fits the batch
+//! (one row unless `batch_size` is given) with one aux row, the call raises
+//! `ValueError` naming the GiB it needs. Shapes are read and the plan made
+//! before C1 and C2 are copied.
 
 use super::{checked_coeffs, make_err, parse_operator, PyAoIntegrals, DEFAULT_ERI_MAX_GB};
 use crate::PyBasisSet;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_integrals::operator::Operator;
+use ferric_integrals::operator::{Operator, OperatorKind};
 use ferric_integrals::threeindex::{coulomb_metric_2c, eri3_block};
-use ndarray::{s, Array2, Array3, Axis};
-use numpy::{PyArray3, PyReadonlyArray2};
+use ndarray::{s, Array2, Array3, ArrayView2, ArrayViewMut2, Axis};
+use numpy::{PyArray3, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::prelude::*;
 use rayon::prelude::*;
 
@@ -79,6 +89,21 @@ pub(super) struct DfDims {
     /// Largest aux shell: the raw block floor below which `eri3_block`
     /// recomputes a straddling shell once per block.
     pub max_aux_shell: usize,
+    /// (A, A) matrices live while the metric's inverse square root is
+    /// formed (module docs: M).
+    pub setup_metrics: usize,
+}
+
+impl DfDims {
+    /// M of the module docs for `op`: 4 for erf's regularized eigh (metric,
+    /// eigenvectors, scaled eigenvectors, product), 2 for the Cholesky
+    /// factor of every other kernel `metric_inverse_sqrt` accepts.
+    pub(super) fn setup_metrics_for(op: Operator) -> usize {
+        match op.kind {
+            OperatorKind::ErfCoulomb => 4,
+            _ => 2,
+        }
+    }
 }
 
 /// What [`df_batch_plan`] picked.
@@ -96,6 +121,7 @@ pub(super) struct DfBatchPlan {
 /// Peak words of `path` at `b` batch rows and `a` raw aux rows (module docs).
 fn peak(path: DfBatchPath, d: DfDims, b: usize, a: usize) -> usize {
     let metric = d.naux.saturating_mul(d.naux);
+    let coeffs = d.nao.saturating_mul(d.k1.saturating_add(d.k2));
     let t = d.naux.saturating_mul(b).saturating_mul(d.k2);
     let slab = a.saturating_mul(d.nao).saturating_mul(d.nao);
     let stage = match path {
@@ -110,7 +136,8 @@ fn peak(path: DfBatchPath, d: DfDims, b: usize, a: usize) -> usize {
             .saturating_add(t.saturating_mul(2))
             .saturating_add(slab.max(t)),
     };
-    stage.max(metric.saturating_mul(2))
+    let setup = metric.saturating_mul(d.setup_metrics.max(2));
+    stage.max(setup).saturating_add(coeffs)
 }
 
 /// Largest `x` in `[lo, hi]` with `fits(x)`, for `fits` monotone decreasing;
@@ -144,20 +171,24 @@ pub(super) fn df_batch_plan(
     let shell_floor = d.max_aux_shell.clamp(1, naux);
     for path in [DfBatchPath::HalfTransformed, DfBatchPath::Recompute] {
         let fits = |b: usize, a: usize| peak(path, d, b, a) <= budget_words;
-        // Raw block floor: one aux shell when that fits one row, else one row.
-        let floor = if fits(1, shell_floor) { shell_floor } else { 1 };
-        let b = match batch {
+        // Raw block floor: one aux shell when that fits the batch (one row
+        // when the batch is the planner's to pick), else one aux row. A given
+        // batch is accepted when it fits with one aux row.
+        let (b, floor) = match batch {
             Some(b) => {
                 let b = b.min(rows);
-                if !fits(b, floor) {
+                if !fits(b, 1) {
                     continue;
                 }
-                b
+                (b, if fits(b, shell_floor) { shell_floor } else { 1 })
             }
-            None => match largest(1, rows, |b| fits(b, floor)) {
-                Some(b) => b,
-                None => continue,
-            },
+            None => {
+                let floor = if fits(1, shell_floor) { shell_floor } else { 1 };
+                match largest(1, rows, |b| fits(b, floor)) {
+                    Some(b) => (b, floor),
+                    None => continue,
+                }
+            }
         };
         let a = largest(floor, naux, |a| fits(b, a)).unwrap_or(floor);
         return Ok(DfBatchPlan {
@@ -180,33 +211,39 @@ pub(super) fn df_batch_plan(
         }
         _ => format!(
             "df_mo_batches: even one row of p needs {:.3e} GiB > max_gb={budget:.3e} (naux={}, \
-             nao={}, k2={}: the metric, two fitted rows and one raw aux row); raise max_gb",
+             nao={}, k1={}, k2={}: the metric setup, two fitted rows, one raw aux row and \
+             the coefficients); raise max_gb",
             gb(peak(DfBatchPath::Recompute, d, 1, 1)),
             d.naux,
             d.nao,
+            d.k1,
             d.k2
         ),
     })
 }
 
-/// out[P, r, c] = Σ_μν cl_μr cr_νc raw[P, μ, ν] for one raw block, as
-/// (rows, kl·kr); the smaller of kl, kr is contracted first. Parallel over P
-/// (disjoint output rows).
-fn mo_block(raw: &Array3<f64>, cl: &Array2<f64>, cr: &Array2<f64>) -> Array2<f64> {
+/// out[P, r, c] = Σ_μν cl_μr cr_νc raw[P, μ, ν] for one raw block, written
+/// into `out` (rows, kl·kr) in place (no block-sized buffer); the smaller of
+/// kl, kr is contracted first. Parallel over P (disjoint output rows).
+fn mo_block_into(
+    raw: &Array3<f64>,
+    cl: ArrayView2<'_, f64>,
+    cr: ArrayView2<'_, f64>,
+    mut out: ArrayViewMut2<'_, f64>,
+) {
     let (kl, kr) = (cl.ncols(), cr.ncols());
-    let mut out = Array2::<f64>::zeros((raw.shape()[0], kl * kr));
+    debug_assert_eq!(out.dim(), (raw.shape()[0], kl * kr));
     out.axis_iter_mut(Axis(0))
         .into_par_iter()
         .zip(raw.axis_iter(Axis(0)).into_par_iter())
         .for_each(|(mut row, g)| {
             let m = if kl <= kr {
-                cl.t().dot(&g).dot(cr)
+                cl.t().dot(&g).dot(&cr)
             } else {
-                cl.t().dot(&g.dot(cr))
+                cl.t().dot(&g.dot(&cr))
             };
             row.iter_mut().zip(m.iter()).for_each(|(o, v)| *o = *v);
         });
-    out
 }
 
 /// Aux-row block edges `[p0, p1)` of width `block` over `naux`.
@@ -218,7 +255,7 @@ fn aux_blocks(naux: usize, block: usize) -> impl Iterator<Item = (usize, usize)>
 }
 
 /// (P|μ q) = Σ_ν (P|μν) C2_νq as (naux, nao, k2), from raw blocks of
-/// `aux_block` rows (the AO tensor is never whole).
+/// `aux_block` rows (the AO tensor is whole only when `aux_block` = naux).
 fn half_transform(
     op: Operator,
     obs: &PreparedBasis,
@@ -266,7 +303,7 @@ impl PyDfMoBatches {
     fn batch(&self, i0: usize, i1: usize) -> Result<Array3<f64>, FerricError> {
         let ints = self.ints.get();
         let (naux, k2) = (self.dfbs.nbasis(), self.c2.ncols());
-        let c1b = self.c1.slice(s![.., i0..i1]).to_owned();
+        let c1b = self.c1.slice(s![.., i0..i1]);
         let nb = i1 - i0;
         let t = match &self.half {
             Some(half) => {
@@ -284,9 +321,7 @@ impl PyDfMoBatches {
                 let mut t = Array2::<f64>::zeros((naux, nb * k2));
                 for (p0, p1) in aux_blocks(naux, self.plan.aux_block) {
                     let raw = eri3_block(self.op, &ints.prep, &self.dfbs, p0, p1)?;
-                    let mo = mo_block(&raw, &c1b, &self.c2);
-                    drop(raw);
-                    t.slice_mut(s![p0..p1, ..]).assign(&mo);
+                    mo_block_into(&raw, c1b, self.c2.view(), t.slice_mut(s![p0..p1, ..]));
                 }
                 t
             }
@@ -390,7 +425,9 @@ pub(super) fn df_mo_batches(
     let ints = slf.get();
     let op = parse_operator(operator, omega)?;
     let n = ints.prep.nbasis();
-    let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
+    // Shapes only: the copies (and their finiteness scan) wait for the plan,
+    // so a budget that cannot hold them refuses before allocating them.
+    let (k1, k2) = (coeff_cols(&c1, n, "c1")?, coeff_cols(&c2, n, "c2")?);
     if batch_size == Some(0) {
         return Err(crate::errors::input_err(
             "df_mo_batches: batch_size must be >= 1",
@@ -406,12 +443,14 @@ pub(super) fn df_mo_batches(
     let dims = DfDims {
         naux: dfbs.nbasis(),
         nao: n,
-        k1: c1.ncols(),
-        k2: c2.ncols(),
+        k1,
+        k2,
         max_aux_shell: dfbs.shell_dims().iter().copied().max().unwrap_or(1),
+        setup_metrics: DfDims::setup_metrics_for(op),
     };
     let budget_words = (max_gb * GIB / 8.0) as usize;
     let plan = df_batch_plan(dims, batch_size, budget_words).map_err(crate::errors::input_err)?;
+    let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
     let obs = &ints.prep;
     let (v_is, half) = py
         .allow_threads(|| -> Result<_, FerricError> {
@@ -442,6 +481,19 @@ pub(super) fn df_mo_batches(
     })
 }
 
+/// Columns of a `(nao, k)` coefficient argument, read from its shape alone
+/// (no copy); the message is `checked_coeffs`'.
+fn coeff_cols(c: &PyReadonlyArray2<'_, f64>, nao: usize, what: &str) -> PyResult<usize> {
+    let (rows, cols) = (c.shape()[0], c.shape()[1]);
+    if rows != nao {
+        return Err(crate::errors::input_err(format!(
+            "{what} has shape {:?}, expected ({nao}, k)",
+            (rows, cols)
+        )));
+    }
+    Ok(cols)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,7 +505,13 @@ mod tests {
             k1: 40,
             k2: 30,
             max_aux_shell: 7,
+            setup_metrics: 2,
         }
+    }
+
+    /// n·(k1 + k2): the iterator's coefficient copies.
+    fn coeffs(d: DfDims) -> usize {
+        d.nao * (d.k1 + d.k2)
     }
 
     #[test]
@@ -486,5 +544,111 @@ mod tests {
         }
         let p = df_batch_plan(d, Some(1000), usize::MAX / 4).unwrap();
         assert_eq!(p.batch, 40);
+    }
+
+    #[test]
+    fn peak_counts_the_coefficient_copies() {
+        // recompute, b = 2, a = 7: A² + 2T + a·n² + n·(k1 + k2)
+        let d = dims();
+        assert_eq!(
+            peak(DfBatchPath::Recompute, d, 2, 7),
+            10_000 + 2 * 6_000 + 7 * 2_500 + coeffs(d)
+        );
+        let wide = DfDims { k1: 4_000, ..d };
+        assert_eq!(
+            peak(DfBatchPath::Recompute, wide, 2, 7) - peak(DfBatchPath::Recompute, d, 2, 7),
+            d.nao * (4_000 - 40)
+        );
+        // A budget below the copies alone refuses before anything is held.
+        let e = df_batch_plan(wide, None, coeffs(wide)).unwrap_err();
+        assert!(e.contains("one row"), "{e}");
+    }
+
+    #[test]
+    fn erf_setup_holds_four_metric_sized_matrices() {
+        let d = DfDims {
+            setup_metrics: 4,
+            ..dims()
+        };
+        let one_row = peak(DfBatchPath::Recompute, d, 1, 1);
+        assert_eq!(one_row, 4 * d.naux * d.naux + coeffs(d));
+        assert!(df_batch_plan(d, None, one_row).is_ok());
+        let e = df_batch_plan(d, None, one_row - 1).unwrap_err();
+        assert!(e.contains("one row"), "{e}");
+        // The Cholesky kernels plan at that budget.
+        assert!(df_batch_plan(dims(), None, one_row - 1).is_ok());
+        assert_eq!(
+            DfDims::setup_metrics_for(Operator::erf(0.4)),
+            4,
+            "erf: eigh path"
+        );
+        assert_eq!(DfDims::setup_metrics_for(Operator::erfc(0.4)), 2);
+        assert_eq!(DfDims::setup_metrics_for(Operator::coulomb()), 2);
+    }
+
+    /// The two GiB figures of a refusal message, in order.
+    fn gib_figures(e: &str) -> (f64, f64) {
+        let need = e.split("needs ").nth(1).unwrap().split(' ').next().unwrap();
+        let have = e
+            .split("max_gb=")
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap();
+        (need.parse().unwrap(), have.parse().unwrap())
+    }
+
+    #[test]
+    fn explicit_batch_is_validated_at_one_aux_row() {
+        // b = 5 fits with one aux row (A² + 2T + T + C = 58,500) but not
+        // with one aux shell of 7 rows (A² + 2T + 7·n² + C = 61,000).
+        let d = dims();
+        let budget = 10_000 + 3 * 15_000 + coeffs(d);
+        assert_eq!(peak(DfBatchPath::Recompute, d, 5, 1), budget);
+        assert!(peak(DfBatchPath::Recompute, d, 5, 7) > budget);
+        let p = df_batch_plan(d, Some(5), budget).unwrap();
+        assert_eq!((p.path, p.batch), (DfBatchPath::Recompute, 5));
+        assert_eq!(p.aux_block, 6);
+        assert!(p.peak_words <= budget);
+        assert!(df_batch_plan(d, Some(5), budget - 1).is_err());
+        // Below it, the message's requirement (at one aux row) exceeds its
+        // budget (it used to report the same figure as both).
+        let e = df_batch_plan(d, Some(5), budget - 2_000).unwrap_err();
+        assert!(e.contains("batch_size=5"), "{e}");
+        let (need, have) = gib_figures(&e);
+        assert!(need > have, "{e}");
+        // The planner's own pick keeps the one-shell floor.
+        let p = df_batch_plan(d, None, budget).unwrap();
+        assert!(p.aux_block >= d.max_aux_shell, "{p:?}");
+    }
+
+    #[test]
+    fn mo_block_writes_only_its_rows_of_the_batch() {
+        let (np, n, kl, kr) = (3, 4, 2, 3);
+        let f = |i: usize| ((i * 37 % 11) as f64 - 5.0) / 7.0;
+        let raw = Array3::from_shape_fn((np, n, n), |(p, m, v)| f(p * 16 + m * 4 + v));
+        let cl = Array2::from_shape_fn((n, kl), |(m, r)| f(3 * m + r + 1));
+        let cr = Array2::from_shape_fn((n, kr), |(v, c)| f(5 * v + c + 2));
+        let mut t = Array2::<f64>::from_elem((np + 2, kl * kr), 9.0);
+        mo_block_into(&raw, cl.view(), cr.view(), t.slice_mut(s![1..1 + np, ..]));
+        for p in 0..np {
+            for r in 0..kl {
+                for c in 0..kr {
+                    let mut want = 0.0;
+                    for m in 0..n {
+                        for v in 0..n {
+                            want += cl[[m, r]] * cr[[v, c]] * raw[[p, m, v]];
+                        }
+                    }
+                    assert!((t[[1 + p, r * kr + c]] - want).abs() < 1e-12);
+                }
+            }
+        }
+        assert!(t
+            .row(0)
+            .iter()
+            .chain(t.row(np + 1).iter())
+            .all(|&x| x == 9.0));
     }
 }

@@ -89,6 +89,13 @@ pub(super) fn checked_densities(
 ) -> PyResult<Densities> {
     let a = density.as_array();
     let shape = a.shape().to_vec();
+    // Trailing dims first: a (0, n, m) stack has no matrix for the loop
+    // below to check, and must not pass as (0, n, n).
+    if matches!(a.ndim(), 2 | 3) && shape[shape.len() - 2..] != [n, n] {
+        return Err(crate::errors::input_err(format!(
+            "density has shape {shape:?}, expected ({n}, {n}) or (k, {n}, {n})"
+        )));
+    }
     let (mats, stacked) = match a.ndim() {
         2 => {
             let m = a.into_dimensionality::<Ix2>().expect("ndim 2").to_owned();

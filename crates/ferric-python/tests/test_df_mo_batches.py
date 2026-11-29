@@ -14,6 +14,7 @@ Anchors:
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 import pytest
@@ -49,11 +50,38 @@ def _concat(it, k1):
     return np.concatenate(rows, axis=1)
 
 
-def _recompute_gb(naux: int, k2: int, rows: int = 2) -> float:
-    """A budget (GiB) that fits at least `rows` rows on the recompute path but
-    not the half-transformed tensor (A*nao*k2 words) for these water/cc-pVDZ
-    shapes: 2*A^2 (metric + its factor) + 3*A*rows*k2 words (module docs)."""
-    return (2 * naux * naux + 3 * naux * rows * k2) * 8 / 2**30
+def _words(gb: float) -> float:
+    return gb * 2**30 / 8
+
+
+def _gb(words: float) -> float:
+    # Half a word up, so the binding's float -> words truncation keeps `words`.
+    return (words + 0.5) * 8 / 2**30
+
+
+def _recompute_words(
+    naux: int,
+    nao: int,
+    k1: int,
+    k2: int,
+    rows: int = 2,
+    aux_rows: int = 1,
+    setup: int = 2,
+) -> int:
+    """The recompute plan's peak words at `rows` batch rows and `aux_rows` raw
+    aux rows (module docs of blocks/df_batches.rs): max(M*A^2, A^2 + 2T +
+    max(a*nao^2, T)) + nao*(k1 + k2), T = A*rows*k2, M = 2 (Cholesky) or 4
+    (erf's eigh)."""
+    t = naux * rows * k2
+    stage = naux * naux + 2 * t + max(aux_rows * nao * nao, t)
+    return max(setup * naux * naux, stage) + nao * (k1 + k2)
+
+
+def _recompute_gb(naux: int, c1, c2, rows: int = 2, setup: int = 2) -> float:
+    """A budget (GiB) that fits `rows` rows on the recompute path; the callers
+    check (via `.path`) that it does not fit the half-transformed tensor."""
+    nao, k1, k2 = c1.shape[0], c1.shape[1], c2.shape[1]
+    return _gb(_recompute_words(naux, nao, k1, k2, rows=rows, setup=setup))
 
 
 def test_default_runs_half_transformed_and_equals_df_mo(water, coeffs):
@@ -71,11 +99,11 @@ def test_recompute_path_equals_df_mo(water, coeffs):
     _, _, ints, aux = water
     c1, c2 = coeffs
     naux = ints.df_mo_batches(aux, c1, c2).naux
-    it = ints.df_mo_batches(aux, c1, c2, max_gb=_recompute_gb(naux, c2.shape[1]))
+    it = ints.df_mo_batches(aux, c1, c2, max_gb=_recompute_gb(naux, c1, c2))
     assert it.path == "recompute"
     assert 2 <= it.batch_size < c1.shape[1]
     assert len(it) == math.ceil(c1.shape[1] / it.batch_size)
-    assert it.peak_gb <= _recompute_gb(naux, c2.shape[1])
+    assert it.peak_gb <= _recompute_gb(naux, c1, c2)
     np.testing.assert_allclose(
         _concat(it, c1.shape[1]), ints.df_mo(aux, c1, c2), rtol=0, atol=1e-12
     )
@@ -87,10 +115,23 @@ def test_attenuated_operators_equal_df_mo(water, coeffs, operator, force_recompu
     _, _, ints, aux = water
     c1, c2 = coeffs
     kw = dict(operator=operator, omega=0.4)
+    setup = 4 if operator == "erf" else 2
     if force_recompute:
-        kw["max_gb"] = _recompute_gb(ints.df_mo_batches(aux, c1, c2).naux, c2.shape[1])
+        # erf's setup holds 4 metric-sized matrices (its regularized eigh),
+        # more than the half-transformed stage at k2=9 for water, so a budget
+        # that fits the setup cannot force recompute there: widen c2 until
+        # (P|mu q) is the larger term.
+        c2 = _RNG.standard_normal((ints.nao, ints.nao))
+        naux = ints.df_mo_batches(aux, c1, c2).naux
+        kw["max_gb"] = _recompute_gb(naux, c1, c2, setup=setup)
     it = ints.df_mo_batches(aux, c1, c2, **kw)
     assert it.path == ("recompute" if force_recompute else "half-transformed")
+    # The planned peak covers the metric setup: M*A^2 + the coefficients.
+    assert _words(it.peak_gb) >= setup * it.naux**2 + ints.nao * (
+        c1.shape[1] + c2.shape[1]
+    )
+    if force_recompute:
+        assert it.peak_gb <= kw["max_gb"]
     ref = ints.df_mo(aux, c1, c2, operator=operator, omega=0.4)
     # erf's V^-1/2 is a regularized eigh of a near-singular metric (condition
     # number ~1e17 here), which amplifies the round-off of a reordered
@@ -111,6 +152,50 @@ def test_batch_size_one_and_larger_than_k1(water, coeffs):
     ((i0, i1, b),) = list(big)
     assert (i0, i1) == (0, c1.shape[1])
     np.testing.assert_allclose(b, ref, rtol=0, atol=1e-12)
+
+
+def test_explicit_batch_size_needs_only_one_aux_row(water, coeffs):
+    # A budget that fits batch_size=5 with one raw aux row but not with one
+    # aux shell: the batch is accepted (it used to be refused, the message
+    # quoting the budget as the requirement), its raw block below one shell.
+    _, _, ints, aux = water
+    c1, c2 = coeffs
+    naux, nao, k1, k2 = (
+        ints.df_mo_batches(aux, c1, c2).naux,
+        ints.nao,
+        c1.shape[1],
+        c2.shape[1],
+    )
+    words = _recompute_words(naux, nao, k1, k2, rows=5, aux_rows=1)
+    assert words > 2 * naux * naux + nao * (k1 + k2)  # the stage, not the setup, binds
+    it = ints.df_mo_batches(aux, c1, c2, batch_size=5, max_gb=_gb(words))
+    assert (it.path, it.batch_size) == ("recompute", 5)
+    assert (
+        _recompute_words(naux, nao, k1, k2, rows=5, aux_rows=it.aux_block + 1) > words
+    )
+    np.testing.assert_allclose(
+        _concat(it, k1), ints.df_mo(aux, c1, c2), rtol=0, atol=1e-12
+    )
+    with pytest.raises(ValueError, match="batch_size=5 needs") as e:
+        ints.df_mo_batches(aux, c1, c2, batch_size=5, max_gb=_gb(0.9 * words))
+    need, have = _gib(str(e.value))
+    assert need > have
+
+
+def _gib(msg: str) -> tuple[float, float]:
+    need = re.search(r"needs ([^ ]+) GiB", msg).group(1)
+    have = re.search(r"max_gb=([^ ]+) ", msg).group(1)
+    return float(need), float(have)
+
+
+def test_budget_is_checked_before_the_coefficients_are_copied(water, coeffs):
+    # A zero-stride broadcast c1 of 10^6 columns: copying it would allocate
+    # nao*10^6 words. The plan (which counts the copies) refuses first, before
+    # the NaN scan that needs the copy.
+    _, _, ints, aux = water
+    c1 = np.broadcast_to(np.nan, (ints.nao, 10**6))
+    with pytest.raises(ValueError, match="one row"):
+        ints.df_mo_batches(aux, c1, coeffs[1], max_gb=0.01)
 
 
 def test_refusals(water, coeffs):
@@ -149,7 +234,7 @@ def test_streamed_rimp2_equals_run_rimp2(water, tmp_path):
     # one batch's B_i and re-stream j (the pattern a prototype too large for
     # one B_ia would use).
     naux = ints.df_mo_batches(aux, co, cv).naux
-    budget = dict(max_gb=_recompute_gb(naux, cv.shape[1]))
+    budget = dict(max_gb=_recompute_gb(naux, co, cv))
     e_corr = 0.0
     for i0, i1, bi in ints.df_mo_batches(aux, co, cv, **budget):
         for j0, j1, bj in ints.df_mo_batches(aux, co, cv, **budget):

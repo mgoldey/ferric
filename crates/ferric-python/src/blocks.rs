@@ -989,22 +989,27 @@ impl PyAoIntegrals {
     /// `df_mo(aux, c1, c2)` streamed in batches of the first MO index:
     /// returns a `DfMoBatches` iterator yielding `(i0, i1, B)` with
     /// B = `df_mo(aux, c1, c2)[:, i0:i1, :]`, shape (naux, i1 - i0, k2),
-    /// never holding the full (naux, k1, k2) tensor or the AO (P|μν) tensor.
+    /// `max_gb` bounds the batch and raw aux block sizes: the full
+    /// (naux, k1, k2) and AO (P|μν) tensors are never held unless they fit.
     ///
     /// Two paths, planned by peak memory (f64 words; A = naux, n = nao,
-    /// b = batch rows, a = raw aux rows per block, T = A·b·k2):
+    /// b = batch rows, a = raw aux rows per block, T = A·b·k2,
+    /// C = n·(k1 + k2) for the iterator's copies of C1 and C2, M = 2 for
+    /// coulomb/erfc and 4 for erf's regularized-eigh metric factor):
     ///
     /// * half-transformed: (P|μq) = Σ_ν (P|μν) C2_νq built once (by aux
     ///   blocks) and kept; each batch is two GEMMs. Peak
-    ///   max(2·A², A² + A·n·k2 + T + max(a·n², 2·T)).
+    ///   max(M·A² + C, A² + C + A·n·k2 + T + max(a·n², 2·T)).
     /// * recompute: each batch recomputes the raw (P|μν) blocks. Peak
-    ///   max(2·A², A² + 2·T + max(a·n², T)).
+    ///   max(M·A² + C, A² + C + 2·T + max(a·n², T)).
     ///
     /// One T is the previous batch, still held by the caller's loop.
     ///
     /// Half-transformed runs whenever it fits; `batch_size` (default: the
-    /// largest that fits) is clamped to k1. `max_gb` defaults to 2 GiB, like
-    /// `eri()`/`ao2mo()`; when not even one row fits it raises `ValueError`.
+    /// largest that fits) is clamped to k1 and must fit with one raw aux
+    /// row. `max_gb` defaults to 2 GiB, like `eri()`/`ao2mo()`; when the
+    /// batch (one row if unset) does not fit it raises `ValueError`, before
+    /// C1 and C2 are copied.
     /// The iterator's `path` says which path runs.
     #[pyo3(signature = (aux, c1, c2, *, batch_size=None, max_gb=None, operator="coulomb", omega=None))]
     #[allow(clippy::too_many_arguments)]

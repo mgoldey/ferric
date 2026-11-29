@@ -735,17 +735,24 @@ class AoIntegrals:
         omega: float | None = None,
     ) -> DfMoBatches:
         """df_mo(aux, c1, c2) streamed in batches of p: an iterator of
-        (i0, i1, B), B = df_mo(aux, c1, c2)[:, i0:i1, :] (naux, i1-i0, k2),
-        never holding the full (naux, k1, k2) or AO (P|mu nu) tensor.
+        (i0, i1, B), B = df_mo(aux, c1, c2)[:, i0:i1, :] (naux, i1-i0, k2).
+        max_gb bounds the batch and raw aux block sizes: the full
+        (naux, k1, k2) and AO (P|mu nu) tensors are never held unless they
+        fit the budget.
 
         Peak f64 words (A=naux, n=nao, b=batch rows, a=raw aux rows,
-        T=A*b*k2): "half-transformed" ((P|mu q) built once, kept; batches are
-        GEMMs) max(2A^2, A^2 + A*n*k2 + T + max(a*n^2, 2T)); "recompute" (raw
-        (P|mu nu) per batch) max(2A^2, A^2 + 2T + max(a*n^2, T)); one T is
-        the previous batch, still held by the caller's loop.
+        T=A*b*k2, C=n*(k1+k2) for the iterator's copies of c1 and c2, M=2
+        for coulomb/erfc and 4 for erf, whose metric factor is a regularized
+        eigh): "half-transformed" ((P|mu q) built once, kept; batches are
+        GEMMs) max(M*A^2 + C, A^2 + C + A*n*k2 + T + max(a*n^2, 2T));
+        "recompute" (raw (P|mu nu) per batch) max(M*A^2 + C,
+        A^2 + C + 2T + max(a*n^2, T)); one T is the previous batch, still
+        held by the caller's loop.
         Half-transformed whenever it fits. batch_size defaults to the largest
         that fits max_gb (default 2 GiB, as eri()/ao2mo()) and is clamped to
-        k1; ValueError when not even one row fits."""
+        k1; a given batch_size must fit with one raw aux row. ValueError when
+        the batch (one row if unset) does not fit; the budget is checked
+        before c1 and c2 are copied."""
         ...
     def grad_nuclear_repulsion(self) -> NDArray[np.float64]:
         """dV_nn/dR, (natoms, 3), Hartree/Bohr."""

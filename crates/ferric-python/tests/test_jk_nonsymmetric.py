@@ -116,6 +116,13 @@ def test_bad_hermi_and_shapes_are_refused(water_dz):
         ints.jk(np.zeros(n), hermi=0)
     with pytest.raises(ValueError, match="shape"):
         ints.jk(np.zeros((2, n, n + 1)), hermi=0)
+    # An empty stack has no matrix to check: its trailing dims still must be
+    # (n, n) (it used to return (0, n, n) arrays).
+    for bad in [(0, n, n + 1), (0, n + 1, n), (0, 1, 1)]:
+        with pytest.raises(ValueError, match=r"expected \(\d+, \d+\) or \(k,"):
+            ints.jk(np.empty(bad), hermi=0)
+    j0, k0 = ints.jk(np.empty((0, n, n)), hermi=0)
+    assert j0.shape == k0.shape == (0, n, n)
     with pytest.raises(ValueError, match="NaN"):
         ints.jk(np.full((2, n, n), np.nan), hermi=0)
     with pytest.raises(ValueError, match=r"density\[1\] is not symmetric"):
@@ -181,6 +188,8 @@ def test_df_jk_general_density_matches_a_numpy_fit(hermi):
     k_ref = np.einsum("pik,pjl,kl->ij", b, b_fit, d)
 
     df = ints.df_jk(aux)
+    with pytest.raises(ValueError, match="expected"):
+        df.jk(np.empty((0, ints.nao, ints.nao + 1)), hermi=hermi)
     j, k = df.jk(d, hermi=hermi)
     np.testing.assert_allclose(j, j_ref, rtol=0, atol=1e-9)
     np.testing.assert_allclose(k, k_ref, rtol=0, atol=1e-9)
