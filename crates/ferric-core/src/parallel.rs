@@ -682,7 +682,7 @@ pub fn world_ranks_hint_with(get: impl Fn(&str) -> Option<String>) -> Option<usi
         .find(|&n| n >= 1)
 }
 
-/// What sized this rank's global rayon pool (see [`plan_rank_threads`]).
+/// What sizes this rank's threads (see [`plan_rank_threads`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RankThreadInputs {
     /// MPI world size (1 outside a multi-rank launch).
@@ -697,24 +697,35 @@ pub struct RankThreadInputs {
     /// `RAYON_NUM_THREADS` when the user set it: `Some(0)` is rayon's "the
     /// default", a value that does not parse is `Some(0)` too.
     pub explicit_threads: Option<usize>,
+    /// `FERRIC_BLAS_THREADS` when the user set it to a positive count
+    /// ([`crate::blas_threads::env_serial_blas_threads_with`]).
+    pub explicit_blas_threads: Option<usize>,
 }
 
-/// The CLI's decision for this rank's global rayon pool.
+/// The CLI's decision for this rank's threads.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RankThreadPlan {
     /// The pool width to install, `None` to leave rayon's own default (or the
     /// user's `RAYON_NUM_THREADS`) alone.
     pub threads: Option<usize>,
-    /// One warning for rank 0 to print: the CPU affinity the launcher gave
-    /// this rank is narrower than the threads it would run.
-    pub warning: Option<String>,
+    /// The rank's serial-section BLAS width, which its OpenBLAS worker pool
+    /// is held to ([`crate::blas_threads::hold_blas_pool`]); `None` leaves
+    /// OpenBLAS's pool alone. The serial sections resolve the same figure
+    /// themselves ([`crate::blas_threads::opt_in_blas_threads`]:
+    /// `FERRIC_BLAS_THREADS`, else the rayon pool's width).
+    pub serial_blas_threads: Option<usize>,
+    /// Warnings for rank 0 to print: the CPU affinity the launcher gave this
+    /// rank is narrower than the threads it would run; the ranks' explicit
+    /// serial-section widths add up to more than the node's physical cores.
+    pub warnings: Vec<String>,
 }
 
-/// Thread count for one rank of a multi-rank MPI launch, and whether the
-/// launcher's core binding is in the way. A pure function of its inputs.
+/// Threads for one rank of a multi-rank MPI launch, and whether the
+/// launcher's core binding or the user's BLAS width is in the way. A pure
+/// function of its inputs.
 ///
 /// * One rank (`world_ranks <= 1`, a plain run or `mpirun -np 1`): nothing
-///   changes, `threads` is `None` and there is no warning.
+///   changes, the plan is empty.
 /// * An explicit `RAYON_NUM_THREADS` always wins (`threads` stays `None`).
 ///   When it exceeds the physical cores in this rank's affinity mask the
 ///   threads share those cores, and the plan warns.
@@ -723,6 +734,12 @@ pub struct RankThreadPlan {
 ///   the cap bites. Open MPI binds each rank to one core by default at 2
 ///   ranks (`--bind-to core`), so without `--bind-to none` the planned width
 ///   would put every thread of a rank on one core.
+/// * `serial_blas_threads` is the rank's rayon width (the planned `threads`,
+///   or a positive `RAYON_NUM_THREADS`), so serial sections stay within the
+///   rank's threads. An explicit `FERRIC_BLAS_THREADS` wins, with a warning
+///   when `local_ranks` times it exceeds the node's physical cores. `None`
+///   (OpenBLAS's pool left alone) only for `RAYON_NUM_THREADS=0` without
+///   `FERRIC_BLAS_THREADS`: rayon's own default width is not known here.
 pub fn plan_rank_threads(i: RankThreadInputs) -> RankThreadPlan {
     if i.world_ranks <= 1 {
         return RankThreadPlan::default();
@@ -733,48 +750,65 @@ pub fn plan_rank_threads(i: RankThreadInputs) -> RankThreadPlan {
              threads get cores of their own"
         )
     };
-    if let Some(n) = i.explicit_threads {
-        let warning = match i.affinity_cores {
-            Some(a) if n > a => Some(format!(
+    let share = threads_per_rank(i.local_ranks, i.physical_cores);
+    let mut warnings = Vec::new();
+    // (the pool width to install, the rank's rayon width when known)
+    let (threads, rayon_width) = if let Some(n) = i.explicit_threads {
+        if let Some(a) = i.affinity_cores.filter(|&a| n > a) {
+            warnings.push(format!(
                 "[ferric] warning: RAYON_NUM_THREADS={n}, but the launcher bound this rank to \
                  {a} physical core(s), so its {n} threads share them; {}",
                 fix(n)
-            )),
-            _ => None,
-        };
-        return RankThreadPlan {
-            threads: None,
-            warning,
-        };
-    }
-    let planned = threads_per_rank(i.local_ranks, i.physical_cores);
-    match i.affinity_cores {
-        Some(a) if a.max(1) < planned => {
-            let a = a.max(1);
-            RankThreadPlan {
-                threads: Some(a),
-                warning: Some(format!(
+            ));
+        }
+        (None, (n > 0).then_some(n))
+    } else {
+        let t = match i.affinity_cores {
+            Some(a) if a.max(1) < share => {
+                let a = a.max(1);
+                warnings.push(format!(
                     "[ferric] warning: the launcher bound this rank to {a} physical core(s); \
-                     running {a} rayon thread(s) per rank instead of {planned} ({} ranks on \
+                     running {a} rayon thread(s) per rank instead of {share} ({} ranks on \
                      {} physical cores); {}",
                     i.local_ranks,
                     i.physical_cores,
-                    fix(planned)
-                )),
+                    fix(share)
+                ));
+                a
             }
+            _ => share,
+        };
+        (Some(t), Some(t))
+    };
+    let serial_blas_threads = match i.explicit_blas_threads {
+        Some(n) => {
+            let ranks = i.local_ranks.max(1);
+            if ranks * n > i.physical_cores {
+                warnings.push(format!(
+                    "[ferric] warning: FERRIC_BLAS_THREADS={n}, so the {ranks} ranks on this \
+                     node run up to {} BLAS threads at once in serial sections on {} physical \
+                     cores; unset it (each rank then uses its rayon width) or set it to at \
+                     most {share}",
+                    ranks * n,
+                    i.physical_cores
+                ));
+            }
+            Some(n)
         }
-        _ => RankThreadPlan {
-            threads: Some(planned),
-            warning: None,
-        },
+        None => rayon_width,
+    };
+    RankThreadPlan {
+        threads,
+        serial_blas_threads,
+        warnings,
     }
 }
 
 /// [`plan_rank_threads`] for this process: the launcher's environment, the
-/// node's physical cores, this process's affinity mask and
-/// `RAYON_NUM_THREADS`. Reads the environment only, not MPI, so it can run
-/// before `MPI_Init` and before any thread starts (the global rayon pool is
-/// sized from it). A build without the `mpi` feature always gets the empty
+/// node's physical cores, this process's affinity mask, `RAYON_NUM_THREADS`
+/// and `FERRIC_BLAS_THREADS`. Reads the environment only, not MPI, so it can
+/// run before `MPI_Init` and before any thread starts (the global rayon pool
+/// is sized from it). A build without the `mpi` feature always gets the empty
 /// plan: its ranks, if launched by `mpirun`, are independent processes.
 pub fn rank_thread_plan() -> RankThreadPlan {
     if !MPI_ENABLED {
@@ -793,6 +827,7 @@ pub fn rank_thread_plan() -> RankThreadPlan {
         explicit_threads: std::env::var("RAYON_NUM_THREADS")
             .ok()
             .map(|v| v.trim().parse::<usize>().unwrap_or(0)),
+        explicit_blas_threads: crate::blas_threads::env_serial_blas_threads_with(get),
     })
 }
 
@@ -1464,41 +1499,134 @@ mod tests {
             physical_cores: cores,
             affinity_cores: Some(cores),
             explicit_threads: None,
+            explicit_blas_threads: None,
+        }
+    }
+
+    /// The one warning of a plan that must have exactly one.
+    fn only_warning(plan: &super::RankThreadPlan) -> &str {
+        match &plan.warnings[..] {
+            [w] => w,
+            other => panic!("expected one warning, got {other:?}"),
         }
     }
 
     /// One rank (a plain run, `mpirun -np 1`) changes nothing, whatever the
-    /// affinity or the env says.
+    /// affinity or the env says: no rayon width, no BLAS pool hold, no
+    /// warning.
     #[test]
     fn a_single_rank_plan_changes_nothing() {
         use super::{plan_rank_threads, RankThreadInputs, RankThreadPlan};
         for affinity_cores in [None, Some(1), Some(6)] {
             for explicit_threads in [None, Some(12)] {
-                let plan = plan_rank_threads(RankThreadInputs {
-                    affinity_cores,
-                    explicit_threads,
-                    ..inputs(1, 1, 6)
-                });
-                assert_eq!(plan, RankThreadPlan::default());
+                for explicit_blas_threads in [None, Some(12)] {
+                    let plan = plan_rank_threads(RankThreadInputs {
+                        affinity_cores,
+                        explicit_threads,
+                        explicit_blas_threads,
+                        ..inputs(1, 1, 6)
+                    });
+                    assert_eq!(plan, RankThreadPlan::default());
+                }
             }
         }
     }
 
-    /// Unbound ranks get `threads_per_rank`, silently: 2x3, 3x2, 6x1 on 6.
+    /// Unbound ranks get `threads_per_rank`, silently: 2x3, 3x2, 6x1 on 6;
+    /// the serial-section BLAS width is that same figure.
     #[test]
     fn unbound_ranks_split_the_node() {
         use super::plan_rank_threads;
         for (np, want) in [(2, 3), (3, 2), (4, 1), (6, 1)] {
             let plan = plan_rank_threads(inputs(np, np, 6));
             assert_eq!(plan.threads, Some(want), "np {np}");
-            assert_eq!(plan.warning, None, "np {np}");
+            assert_eq!(plan.serial_blas_threads, Some(want), "np {np}");
+            assert!(plan.warnings.is_empty(), "np {np}: {:?}", plan.warnings);
         }
         // Unreadable affinity: the rule alone, no warning.
         let plan = plan_rank_threads(super::RankThreadInputs {
             affinity_cores: None,
             ..inputs(2, 2, 6)
         });
-        assert_eq!((plan.threads, plan.warning), (Some(3), None));
+        assert_eq!(
+            (plan.threads, plan.serial_blas_threads, plan.warnings),
+            (Some(3), Some(3), vec![])
+        );
+        // Ranks spread over nodes: the node-local count splits the node.
+        let plan = plan_rank_threads(inputs(8, 2, 6));
+        assert_eq!((plan.threads, plan.serial_blas_threads), (Some(3), Some(3)));
+    }
+
+    /// The serial-section BLAS width follows the rank's rayon width, so the
+    /// per-rank arithmetic exists once: the planned width, the affinity cap,
+    /// or the user's `RAYON_NUM_THREADS`. Rayon's own default
+    /// (`RAYON_NUM_THREADS=0`) is not known to the plan: OpenBLAS's pool is
+    /// then left alone.
+    #[test]
+    fn the_serial_blas_width_is_the_rank_rayon_width() {
+        use super::{plan_rank_threads, RankThreadInputs};
+        let capped = plan_rank_threads(RankThreadInputs {
+            affinity_cores: Some(1),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!(
+            (capped.threads, capped.serial_blas_threads),
+            (Some(1), Some(1))
+        );
+        let user = plan_rank_threads(RankThreadInputs {
+            explicit_threads: Some(4),
+            ..inputs(3, 3, 6)
+        });
+        assert_eq!((user.threads, user.serial_blas_threads), (None, Some(4)));
+        let rayon_default = plan_rank_threads(RankThreadInputs {
+            explicit_threads: Some(0),
+            ..inputs(3, 3, 6)
+        });
+        assert_eq!(rayon_default.serial_blas_threads, None);
+    }
+
+    /// An explicit `FERRIC_BLAS_THREADS` is the serial width, whatever the
+    /// rayon width; rank 0 warns once when the node's ranks then run more
+    /// serial BLAS threads than it has physical cores, and not when they fit.
+    #[test]
+    fn an_explicit_ferric_blas_threads_wins_and_warns_past_the_node() {
+        use super::{plan_rank_threads, RankThreadInputs};
+        // 3 ranks x 2 = 6 = the node: no warning.
+        let fits = plan_rank_threads(RankThreadInputs {
+            explicit_blas_threads: Some(2),
+            ..inputs(3, 3, 6)
+        });
+        assert_eq!(
+            (fits.threads, fits.serial_blas_threads, fits.warnings),
+            (Some(2), Some(2), vec![])
+        );
+        // 3 ranks x 4 = 12 > 6: honoured, warned.
+        let over = plan_rank_threads(RankThreadInputs {
+            explicit_blas_threads: Some(4),
+            ..inputs(3, 3, 6)
+        });
+        assert_eq!((over.threads, over.serial_blas_threads), (Some(2), Some(4)));
+        let w = only_warning(&over);
+        assert!(
+            w.starts_with("[ferric] warning: FERRIC_BLAS_THREADS=4")
+                && w.contains("3 ranks")
+                && w.contains("up to 12 BLAS threads")
+                && w.contains("6 physical cores")
+                && w.contains("at most 2"),
+            "{w}"
+        );
+        // It wins over an explicit RAYON_NUM_THREADS too, and its warning
+        // comes after the affinity one when both apply.
+        let both = plan_rank_threads(RankThreadInputs {
+            explicit_threads: Some(3),
+            explicit_blas_threads: Some(6),
+            affinity_cores: Some(1),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!((both.threads, both.serial_blas_threads), (None, Some(6)));
+        assert_eq!(both.warnings.len(), 2, "{:?}", both.warnings);
+        assert!(both.warnings[0].contains("RAYON_NUM_THREADS=3"));
+        assert!(both.warnings[1].contains("FERRIC_BLAS_THREADS=6"));
     }
 
     /// Open MPI's default `--bind-to core` at np 2 leaves one core per rank:
@@ -1511,7 +1639,7 @@ mod tests {
             ..inputs(2, 2, 6)
         });
         assert_eq!(plan.threads, Some(1));
-        let w = plan.warning.expect("a capped plan warns");
+        let w = only_warning(&plan);
         assert!(
             w.contains("--bind-to none") && w.contains("slot:PE=3"),
             "{w}"
@@ -1533,24 +1661,21 @@ mod tests {
             explicit_threads: Some(3),
             ..inputs(2, 2, 6)
         });
-        assert_eq!((fits.threads, fits.warning), (None, None));
+        assert_eq!((fits.threads, fits.warnings), (None, vec![]));
         let bound = plan_rank_threads(super::RankThreadInputs {
             explicit_threads: Some(3),
             affinity_cores: Some(1),
             ..inputs(2, 2, 6)
         });
         assert_eq!(bound.threads, None, "never overrides the user");
-        assert!(bound
-            .warning
-            .expect("warns")
-            .contains("RAYON_NUM_THREADS=3"));
+        assert!(only_warning(&bound).contains("RAYON_NUM_THREADS=3"));
         // `RAYON_NUM_THREADS=0` (rayon's default) is still the user's choice.
         let zero = plan_rank_threads(super::RankThreadInputs {
             explicit_threads: Some(0),
             affinity_cores: Some(1),
             ..inputs(2, 2, 6)
         });
-        assert_eq!((zero.threads, zero.warning), (None, None));
+        assert_eq!((zero.threads, zero.warnings), (None, vec![]));
     }
 
     /// World size from the launcher env, in precedence order, garbage skipped.

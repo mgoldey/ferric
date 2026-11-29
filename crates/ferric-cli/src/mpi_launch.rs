@@ -22,7 +22,10 @@
 //! * **Threads.** Without `RAYON_NUM_THREADS`, the global rayon pool takes
 //!   `ferric_core::parallel::plan_rank_threads`: the node's physical cores
 //!   split among its ranks, capped to the cores the launcher bound this rank
-//!   to (rank 0 warns once when the cap bites).
+//!   to (rank 0 warns once when the cap bites). The serial-section BLAS
+//!   width is the same figure (or `FERRIC_BLAS_THREADS`, warned about on
+//!   rank 0 when the node's ranks then exceed its physical cores), and
+//!   OpenBLAS's worker pool is held to it.
 //! * **stdout.** Rank 0 only: every other rank's stdout goes to `/dev/null`,
 //!   so the result block appears once. [`ALL_RANKS`] (`FERRIC_MPI_ALL_RANKS=1`)
 //!   keeps every rank's stdout, each line of rank r > 0 prefixed `[rank r] `.
@@ -62,21 +65,30 @@ pub(crate) static ALL_RANKS: ferric_core::config::ConfigVar<bool> =
         validate: ferric_core::config::accept_any,
     };
 
-/// The warning of the plan [`plan_threads`] applied, for rank 0 to print.
-static THREAD_WARNING: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+/// The warnings of the plan [`plan_threads`] applied, for rank 0 to print.
+static THREAD_WARNINGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
-/// Size the global rayon pool for this rank before it exists: under a
-/// multi-rank MPI launch without `RAYON_NUM_THREADS`, set that variable to
-/// the planned width, which the pool `init_threading` builds then reads. The
-/// plan's warning is kept for rank 0 to print once MPI says which rank this
-/// is. Must run before any thread is spawned (it writes the environment); a
+/// Size this rank's threads before any exists, from one plan
+/// (`ferric_core::parallel::rank_thread_plan`): under a multi-rank MPI launch
+/// without `RAYON_NUM_THREADS`, set that variable to the planned width, which
+/// the pool `init_threading` builds then reads; and hold OpenBLAS's worker
+/// pool to the rank's serial-section width (that same width, or
+/// `FERRIC_BLAS_THREADS`), which the serial sections then run at
+/// (`ferric_core::blas_threads::hold_blas_pool`: without it every serial
+/// section of a plain-launched rank restarts OpenBLAS's load-time pool, one
+/// thread per logical CPU of the node, and the idle ones spin). The plan's
+/// warnings are kept for rank 0 to print once MPI says which rank this is.
+/// Must run before any thread is spawned (it writes the environment); a
 /// no-op for one rank and for a build without MPI.
 pub(crate) fn plan_threads() {
     let plan = ferric_core::parallel::rank_thread_plan();
     if let Some(t) = plan.threads {
         std::env::set_var("RAYON_NUM_THREADS", t.to_string());
     }
-    let _ = THREAD_WARNING.set(plan.warning);
+    if let Some(n) = plan.serial_blas_threads {
+        ferric_core::blas_threads::hold_blas_pool(Some(n));
+    }
+    let _ = THREAD_WARNINGS.set(plan.warnings);
 }
 
 /// One CLI invocation as the process's whole job, under MPI or not: MPI up
@@ -193,7 +205,7 @@ impl Launch {
         // (a tensor's precision or tier, a block size) is one choice.
         ferric_core::memory::agree_unset_budget(&ctx);
         if ctx.is_root() {
-            if let Some(Some(w)) = THREAD_WARNING.get() {
+            for w in THREAD_WARNINGS.get().into_iter().flatten() {
                 eprintln!("{w}");
             }
         }

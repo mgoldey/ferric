@@ -352,6 +352,14 @@ node))` threads: 2 ranks × 3 threads or 3 × 2 on a 6-core node. An explicit
 ferric sets when it is unset): above 1 every rank threads BLAS inside its
 rayon regions.
 
+The serial sections between parallel regions (Fock diagonalization, DIIS,
+the orthogonalizer) run BLAS on as many threads as the rank's rayon pool,
+and each rank holds OpenBLAS's worker pool to that width, so a plain
+`mpirun --bind-to none -np 3 ferric input.toml` runs like one that exports
+`RAYON_NUM_THREADS=2` and `OPENBLAS_NUM_THREADS=1`. `FERRIC_BLAS_THREADS`
+sets that width explicitly. When the ranks on a node then run more serial
+BLAS threads than it has physical cores, rank 0 prints one warning.
+
 Open MPI binds each rank to one core by default at 2 ranks
 (`--bind-to core`), so the threads of a rank would all share that core. Pass
 `--bind-to none`, or reserve the cores explicitly with
