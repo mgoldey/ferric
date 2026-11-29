@@ -276,12 +276,23 @@ fn agree<T>(
     step: &str,
     res: Result<T, FerricError>,
 ) -> Result<T, FerricError> {
+    agree_as(ctx, "distributed RI-MP2", step, res)
+}
+
+/// [`agree`] for another stage: the error on the ranks that did not fail
+/// reads "`{who}`: `{step}` failed on another rank". Collective.
+pub(crate) fn agree_as<T>(
+    ctx: &ParallelContext,
+    who: &str,
+    step: &str,
+    res: Result<T, FerricError>,
+) -> Result<T, FerricError> {
     let mut failed = [if res.is_err() { 1.0 } else { 0.0 }];
     ctx.all_reduce_sum(&mut failed);
     match res {
         Err(e) => Err(e),
         Ok(_) if failed[0] != 0.0 => Err(FerricError::General(format!(
-            "distributed RI-MP2: {step} failed on another rank"
+            "{who}: {step} failed on another rank"
         ))),
         Ok(v) => Ok(v),
     }
@@ -367,25 +378,80 @@ pub fn run_mpi_ri_mp2(
 ) -> Result<MpiMp2Result, FerricError> {
     refuse_unsupported_mpi_config(config)?;
     let probe = ferric_core::gpu::provenance::PrecisionProbe::start();
-    if !ctx.reduces() {
-        let (sc, _) = ri_mp2_spin_components(mol, obs, dfbs, op, rhf, config)?;
+    let serial_result = |sc: crate::rimp2::SpinComponents| -> Result<MpiMp2Result, FerricError> {
         let nocc = crate::rimp2::active_occ(mol.nelec() as usize / 2, config.frozen_core)?;
-        return Ok(MpiMp2Result {
+        Ok(MpiMp2Result {
             mp2_corr: sc.e_total,
             e_os: sc.e_os,
             e_ss: sc.e_ss,
             total_energy: rhf.energy + sc.e_total,
-            precision: probe.finish(ferric_core::gpu::provenance::RIMP2_KERNELS),
+            precision: ferric_core::gpu::provenance::PrecisionRecord::default(),
             distributed: false,
             aux_shells: (0, dfbs.nshells()),
             aux_rows: (0, dfbs.nbasis()),
             occ_rows: (0, nocc),
-        });
-    }
-    let rhf = share_reference(ctx, rhf);
-    let mut res = on_rank_pool(ctx, || distributed(ctx, mol, obs, dfbs, op, &rhf, config))??;
+        })
+    };
+    let mut res = if ctx.reduces() {
+        let rhf = share_reference(ctx, rhf);
+        // `Serial`: some rank's panels do not fit its share but the serial
+        // stage fits the budget, so every rank runs the serial stage (the
+        // replicated pre-distribution behaviour) under the AGREED budget,
+        // which fixes its chunking: the same bits on every rank.
+        on_rank_pool(ctx, || {
+            match distributed(ctx, mol, obs, dfbs, op, &rhf, config)? {
+                Route::Distributed(r) => Ok(r),
+                Route::Serial(budget) => {
+                    let config = &RiMp2Config {
+                        memory_budget_bytes: Some(budget),
+                        ..config.clone()
+                    };
+                    let (sc, _) = ri_mp2_spin_components(mol, obs, dfbs, op, &rhf, config)?;
+                    serial_result(sc)
+                }
+            }
+        })??
+    } else {
+        let (sc, _) = ri_mp2_spin_components(mol, obs, dfbs, op, rhf, config)?;
+        serial_result(sc)?
+    };
     res.precision = probe.finish(ferric_core::gpu::provenance::RIMP2_KERNELS);
     Ok(res)
+}
+
+/// Memory figures of the distributed stage for this world (collective):
+/// `(smallest, serial)` where `smallest` is the smallest memory budget at
+/// which every rank's MO-side panels fit its node share (below it the stage
+/// falls back to the replicated serial one) and `serial` is what the serial
+/// stage's own budget check asks for (below it the stage is refused). Both
+/// in bytes, at the current rayon width.
+#[doc(hidden)]
+pub fn mpi_ri_mp2_memory_figures(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    config: &RiMp2Config,
+) -> Result<(usize, usize), FerricError> {
+    let nbas = obs.nbasis();
+    let nocc_total = mol.nelec() as usize / 2;
+    let nocc = crate::rimp2::active_occ(nocc_total, config.frozen_core)?;
+    let shape = (dfbs.nbasis(), nocc, nbas - nocc_total);
+    // At the width the stage runs at (its rank pool).
+    let (mine, serial) = on_rank_pool(ctx, || {
+        let workers = rayon::current_num_threads().max(1);
+        let mine = world_peaks(dfbs, shape, ctx.size, workers)[ctx.rank];
+        (
+            mine,
+            crate::rimp2::mo_side_need(shape.0, shape.1, shape.2, false).0,
+        )
+    })?;
+    let local = ferric_core::parallel::local_ranks_per_node().max(1);
+    let (full, _) = ctx.all_reduce_extremes(mine.full as f64);
+    let (ring, _) = ctx.all_reduce_extremes(mine.ring as f64);
+    let (serial, _) = ctx.all_reduce_extremes(serial as f64);
+    let smallest = (full.min(ring) as usize).saturating_mul(local);
+    Ok((smallest, serial as usize))
 }
 
 // See `distributed_runs`.
@@ -408,6 +474,18 @@ static FORCE_TAIL_RING: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 #[doc(hidden)]
 pub fn force_tail_ring(on: bool) {
     FORCE_TAIL_RING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+// See `override_rank_budget`.
+static RANK_BUDGET_OVERRIDE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Test-only: resolve THIS process's memory budget to `bytes` in the
+/// distributed stage (`None`: the configured one), as an automatic budget on
+/// a node with less memory would. It may differ by rank.
+#[doc(hidden)]
+pub fn override_rank_budget(bytes: Option<usize>) {
+    RANK_BUDGET_OVERRIDE.store(bytes.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Copy the `[c0, c1)` columns of `m` into a row-major flat buffer.
@@ -570,6 +648,9 @@ impl Tail<'_> {
         let mine = Array2::from_shape_vec((naux, n_own), mine).expect("shape");
         let mut partials = vec![(0.0_f64, 0.0_f64); own.1 - own.0];
         self.pairs.add(mine.view(), mine.view(), own, &mut partials);
+        // A short block is recorded, not returned: the other ranks are still
+        // in the ring, and [`distributed`] votes on the result after it.
+        let mut bad = None;
         for k in 1..size {
             let counts: Vec<usize> = (0..size)
                 .map(|r| if r + k == rank { naux * n_own } else { 0 })
@@ -585,20 +666,149 @@ impl Tail<'_> {
             };
             let cols = (from.1 - from.0) * nvir;
             if recv.len() != naux * cols {
-                return Err(FerricError::General(format!(
+                bad.get_or_insert(FerricError::General(format!(
                     "distributed RI-MP2: rank {} sent {} tail values, expected {}",
                     rank + k,
                     recv.len(),
                     naux * cols
                 )));
+                continue;
             }
             let blk = ndarray::ArrayView2::from_shape((naux, cols), &recv).expect("shape");
             self.pairs.add(mine.view(), blk, from, &mut partials);
         }
-        Ok(partials)
+        bad.map_or(Ok(partials), Err)
     }
 }
 
+/// One rank's MO-side panels at their co-resident peaks (bytes), for each
+/// tail path: every stage of [`distributed`] from the MO-transformed band to
+/// the pair energies, with the exchange buffers live beside it. The AO band
+/// is not here: its source keeps it under the band budget or spills it, as
+/// the serial path's does. Panels are sized with
+/// [`mo_side_alloc_bytes`](crate::rimp2::mo_side_alloc_bytes) and the `g`
+/// transient is counted per worker, as in the serial `check_mo_side_alloc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PanelPeaks {
+    /// With the one-shot all-to-all tail.
+    full: usize,
+    /// With the ring tail.
+    ring: usize,
+}
+
+/// Rank `rank`'s [`PanelPeaks`] (pure: shapes and ownership only).
+fn panel_peaks(
+    (naux, nocc, nvir): (usize, usize, usize),
+    rows: usize,
+    (dcols, owners): (&[(usize, usize)], &[(usize, usize)]),
+    rank: usize,
+    workers: usize,
+) -> PanelPeaks {
+    // `r x c` doubles.
+    let p = |r: usize, c: usize| crate::rimp2::mo_side_alloc_bytes(r, 1, c, false);
+    let width = nocc * nvir;
+    let sent: usize = dcols.iter().map(|c| c.1 - c.0).sum();
+    let w = dcols[rank].1 - dcols[rank].0;
+    let own = owners[rank];
+    let n = (own.1 - own.0) * nvir;
+    let tail = if own.0 < own.1 {
+        (nocc - own.0) * nvir
+    } else {
+        0
+    };
+    let common = [
+        p(rows, width) + p(rows, sent), // the MO band beside the transpose's send buffer
+        p(rows, sent) + p(naux, w),     // the transpose's send and receive buffers
+        2 * p(naux, w),                 // receive + raw, then raw + dressed
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0);
+    let lower = if own.0 < own.1 {
+        owners[..rank].iter().filter(|o| o.0 < o.1).count()
+    } else {
+        0
+    };
+    let recv = p(naux, tail - n.min(tail));
+    let full = [
+        p(naux, w) + lower * p(naux, n) + recv, // dressed + tail send + tail receive
+        p(naux, w) + recv + p(naux, tail),      // ... + the assembled tail
+        p(naux, tail) + workers.saturating_mul(p(nvir, tail)), // tail + g per worker
+    ]
+    .into_iter()
+    .fold(common, usize::max);
+    let block = owners[rank + 1..]
+        .iter()
+        .map(|o| (o.1 - o.0) * nvir)
+        .max()
+        .unwrap_or(0);
+    let ring = [
+        p(naux, w) + p(naux, n), // dressed + the owned copy
+        p(naux, n) + p(naux, block) + workers.saturating_mul(p(nvir, n.max(block))),
+    ]
+    .into_iter()
+    .fold(common, usize::max);
+    PanelPeaks { full, ring }
+}
+
+/// Every rank's [`PanelPeaks`] in a world of `size` ranks of `workers`
+/// threads (the partition of [`distributed`]).
+fn world_peaks(
+    dfbs: &PreparedBasis,
+    (naux, nocc, nvir): (usize, usize, usize),
+    size: usize,
+    workers: usize,
+) -> Vec<PanelPeaks> {
+    let bands = aux_shell_bands(dfbs, size);
+    let owners = occupied_owners(nocc, nvir, naux, size);
+    let dcols = dressing_columns_all(&owners, nvir, nocc * nvir);
+    (0..size)
+        .map(|r| {
+            let rows = bands[r].1 .1 - bands[r].1 .0;
+            panel_peaks((naux, nocc, nvir), rows, (&dcols, &owners), r, workers)
+        })
+        .collect()
+}
+
+/// [`dressing_columns`] of every owner, on the dressing GEMM's column blocks.
+fn dressing_columns_all(
+    owners: &[(usize, usize)],
+    nvir: usize,
+    width: usize,
+) -> Vec<(usize, usize)> {
+    let col_block = ferric_core::linalg::PAR_GEMM_COL_BLOCK;
+    owners
+        .iter()
+        .map(|&o| dressing_columns(o, nvir, width, col_block))
+        .collect()
+}
+
+/// The budget every rank plans with: the SMALLEST rank's resolved budget
+/// (an automatic one is a fraction of each node's memory), so the dressing
+/// k-chunk it fixes, and with it the bits, are the same on every rank.
+/// Collective.
+fn agreed_budget(ctx: &ParallelContext, config: &RiMp2Config) -> usize {
+    let mine = match RANK_BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => eri3_budget_bytes(config.memory_budget_bytes),
+        b => b,
+    };
+    let (_, lo) = ctx.all_reduce_extremes(mine.min(1 << 52) as f64);
+    lo as usize
+}
+
+/// What [`distributed`] did.
+enum Route {
+    /// The stage ran distributed.
+    Distributed(MpiMp2Result),
+    /// Every rank agreed to run the serial stage instead, at this (agreed)
+    /// budget.
+    Serial(usize),
+}
+
+/// The distributed stage, or [`Route::Serial`] when every rank agreed to run
+/// the serial stage instead (some rank's panels are over its share of the
+/// budget, the serial stage's are not). Nothing is allocated before that
+/// decision. The serial stage's own refusal is returned on every rank.
 fn distributed(
     ctx: &ParallelContext,
     mol: &Molecule,
@@ -607,13 +817,63 @@ fn distributed(
     op: Operator,
     rhf: &ScfResult,
     config: &RiMp2Config,
-) -> Result<MpiMp2Result, FerricError> {
+) -> Result<Route, FerricError> {
     let (rank, size) = (ctx.rank, ctx.size);
     let eps = rhf.eps_r();
     let (dims, c_occ, c_vir) = active_mo_blocks(mol, obs, rhf, config.frozen_core)?;
     let (nocc, nvir, _, _) = dims;
     let naux = dfbs.nbasis();
     let width = nocc * nvir;
+
+    // The serial path's budget fixes the dressing k-chunk; the AO band and
+    // the MO panels are budgeted per node-local rank (every rank of the node
+    // holds its own).
+    let budget_bytes = agreed_budget(ctx, config);
+    let band_budget = budget_bytes / ferric_core::parallel::local_ranks_per_node().max(1);
+    let bands = aux_shell_bands(dfbs, size);
+    let (aux_shells, aux_rows) = bands[rank];
+    let owners = occupied_owners(nocc, nvir, naux, size);
+    let own = owners[rank];
+    let dcols = dressing_columns_all(&owners, nvir, width);
+
+    // The panels' plan, agreed before any of them exists. The ring runs when
+    // some rank's full tail would pass its share (or a test forces it).
+    let workers = rayon::current_num_threads().max(1);
+    let peaks = panel_peaks(
+        (naux, nocc, nvir),
+        aux_rows.1 - aux_rows.0,
+        (&dcols, &owners),
+        rank,
+        workers,
+    );
+    let forced = FORCE_TAIL_RING.load(std::sync::atomic::Ordering::Relaxed);
+    let ring = !ctx.all_true(!forced && peaks.full <= band_budget);
+    let need = if ring { peaks.ring } else { peaks.full };
+    let (most, _) = ctx.all_reduce_extremes(need as f64);
+    if !ctx.all_true(need <= band_budget) {
+        // The serial stage's own check, with the largest worker count of any
+        // rank, so every rank returns the same verdict (and message).
+        let (serial, workers) = crate::rimp2::mo_side_need(naux, nocc, nvir, false);
+        let (serial, _) = ctx.all_reduce_extremes(serial as f64);
+        let (workers, _) = ctx.all_reduce_extremes(workers as f64);
+        let serial = serial as usize;
+        crate::rimp2::check_mo_side_need(
+            "RI-MP2",
+            (naux, nocc, nvir),
+            (serial, workers as usize),
+            budget_bytes,
+        )?;
+        if ctx.is_root() {
+            eprintln!(
+                "distributed RI-MP2: a rank's MO-side panels need {} bytes, over its share of \
+                 {band_budget} bytes; the serial stage needs {} bytes of the {budget_bytes}-byte \
+                 budget, so every rank runs the serial stage (replicated, as before \
+                 distribution)",
+                most as usize, serial
+            );
+        }
+        return Ok(Route::Serial(budget_bytes));
+    }
     let mut acc = PhaseAccumulator::new().report_on_drop("RI-MP2 energy (MPI)");
 
     // Metric factor: every rank factors, all agree it worked, rank 0's bits win.
@@ -628,20 +888,6 @@ fn distributed(
         linv = std;
     }
     acc.stop(tok);
-
-    // The serial path's budget fixes the dressing k-chunk; the AO band is
-    // budgeted per node-local rank (every rank of the node holds one).
-    let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
-    let band_budget = budget_bytes / ferric_core::parallel::local_ranks_per_node().max(1);
-    let bands = aux_shell_bands(dfbs, size);
-    let (aux_shells, aux_rows) = bands[rank];
-    let owners = occupied_owners(nocc, nvir, naux, size);
-    let own = owners[rank];
-    let col_block = ferric_core::linalg::PAR_GEMM_COL_BLOCK;
-    let dcols: Vec<(usize, usize)> = owners
-        .iter()
-        .map(|&o| dressing_columns(o, nvir, width, col_block))
-        .collect();
 
     // Fill and MO-transform this rank's aux shells, on the rotated basis the
     // serial path uses for a generally contracted set.
@@ -700,14 +946,16 @@ fn distributed(
     drop(send);
     let wloc = dcols[rank].1 - dcols[rank].0;
     let mut raw: Array2<f64> = ferric_core::memory::zeros_huge_paged((naux, wloc));
+    let mut placed = Ok(());
     for (r, &(_, (p0, p1))) in bands.iter().enumerate() {
         let piece = &recv[offsets[r]..offsets[r + 1]];
         if piece.len() != (p1 - p0) * wloc {
-            return Err(FerricError::General(format!(
+            placed = Err(FerricError::General(format!(
                 "distributed RI-MP2: rank {r} sent {} values, expected {}",
                 piece.len(),
                 (p1 - p0) * wloc
             )));
+            break;
         }
         if wloc > 0 {
             let blk = ndarray::ArrayView2::from_shape((p1 - p0, wloc), piece).expect("shape");
@@ -715,6 +963,7 @@ fn distributed(
         }
     }
     drop(recv);
+    agree(ctx, "the transpose", placed)?;
     acc.stop(tok);
 
     // Dress the owned columns with the serial k-chunks.
@@ -742,14 +991,14 @@ fn distributed(
     // The j >= i tail: rank r needs the owned columns of every s >= r. One
     // all-to-all hands every rank its whole tail (fastest; the rank owning
     // i = 0 then holds all of B, twice while the receive buffer lives); the
-    // ring holds one owned block plus one in-flight block instead. The ring
-    // runs when some rank's full tail would pass its share of the budget, or
-    // when a test forces it; every rank takes the same branch.
-    let my_cols = (own.0 * nvir - dcols[rank].0, own.1 * nvir - dcols[rank].0);
-    let full_tail_bytes = 2 * 8 * naux * (nocc - own.0) * nvir;
-    let wants_ring = FORCE_TAIL_RING.load(std::sync::atomic::Ordering::Relaxed)
-        || (own.0 < own.1 && full_tail_bytes > band_budget);
-    let (any_ring, _) = ctx.all_reduce_extremes(if wants_ring { 1.0 } else { 0.0 });
+    // ring holds one owned block plus one in-flight block instead (`ring`,
+    // agreed with the panel plan above). A rank that owns no occupied has no
+    // owned columns (and joins both with zero counts).
+    let my_cols = if own.0 < own.1 {
+        (own.0 * nvir - dcols[rank].0, own.1 * nvir - dcols[rank].0)
+    } else {
+        (0, 0)
+    };
     let tail = Tail {
         ctx,
         owners: &owners,
@@ -764,14 +1013,15 @@ fn distributed(
             nocc_total: dims.3,
         },
     };
-    let partials = if any_ring > 0.0 {
+    let partials = if ring {
         let tok = acc.begin("tail ring + pair energies");
-        let p = tail.ring(b_loc)?;
+        let p = tail.ring(b_loc);
         acc.stop(tok);
         p
     } else {
-        tail.full(b_loc, &mut acc, dims)?
+        tail.full(b_loc, &mut acc, dims)
     };
+    let partials = agree(ctx, "the tail exchange", partials)?;
 
     // Each per-i partial has one owner and zeros elsewhere: the all-reduce
     // returns it unchanged, and the i-ordered sum is the serial one.
@@ -789,7 +1039,7 @@ fn distributed(
         .collect();
     let sc = sum_pair_partials(&all);
     DISTRIBUTED_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Ok(MpiMp2Result {
+    Ok(Route::Distributed(MpiMp2Result {
         mp2_corr: sc.e_total,
         e_os: sc.e_os,
         e_ss: sc.e_ss,
@@ -799,12 +1049,15 @@ fn distributed(
         aux_shells,
         aux_rows,
         occ_rows: own,
-    })
+    }))
 }
 
 #[cfg(test)]
 mod partition_tests {
-    use super::{contiguous_cost_split, dressing_columns, occupied_owners};
+    use super::{
+        contiguous_cost_split, dressing_columns, dressing_columns_all, occupied_owners,
+        panel_peaks, world_peaks,
+    };
 
     #[test]
     fn cost_split_is_a_contiguous_cover_for_any_size() {
@@ -852,6 +1105,82 @@ mod partition_tests {
                 }
             }
             assert!(seen.iter().all(|&s| s == 1), "size {size}");
+        }
+    }
+
+    /// The review's shape: naux 2500, nocc 100, nvir 500 on two ranks under a
+    /// 256 MiB budget. Rank 0's raw and dressed panels alone are over it, so
+    /// no tail path fits and the plan must say so before any panel exists
+    /// (the old check looked at the full tail only, after the panels).
+    #[test]
+    fn panel_peaks_see_the_raw_and_dressed_panels() {
+        let (naux, nocc, nvir) = (2500, 100, 500);
+        let owners = occupied_owners(nocc, nvir, naux, 2);
+        let dcols = dressing_columns_all(&owners, nvir, nocc * nvir);
+        let w0 = dcols[0].1 - dcols[0].0;
+        let p0 = panel_peaks((naux, nocc, nvir), 1250, (&dcols, &owners), 0, 1);
+        let budget = 256usize << 20;
+        assert!(
+            2 * 8 * naux * w0 > budget,
+            "raw + dressed: {}",
+            16 * naux * w0
+        );
+        assert!(p0.full >= 2 * 8 * naux * w0 && p0.ring >= 2 * 8 * naux * w0);
+        assert!(p0.full > budget && p0.ring > budget);
+        // The full tail holds all of B on rank 0 (the old ring trigger).
+        assert!(p0.full >= 2 * 8 * naux * nocc * nvir);
+    }
+
+    /// An empty owner (fewer occupieds than ranks) holds no panels beyond its
+    /// share of the transpose.
+    #[test]
+    fn panel_peaks_of_an_empty_owner() {
+        let (naux, nocc, nvir) = (84, 1, 9);
+        let owners = occupied_owners(nocc, nvir, naux, 3);
+        assert_eq!(owners[2], (1, 1));
+        let dcols = dressing_columns_all(&owners, nvir, nocc * nvir);
+        let p = panel_peaks((naux, nocc, nvir), 28, (&dcols, &owners), 2, 4);
+        let transpose = 8 * 28 * (nocc * nvir + dcols.iter().map(|c| c.1 - c.0).sum::<usize>());
+        assert_eq!((p.full, p.ring), (transpose, transpose));
+    }
+
+    /// Not a check: prints the smallest budget at which C12H26 / cc-pVDZ
+    /// (cc-pVDZ-RI, all electrons) runs distributed at 2 ranks x 3 threads
+    /// and 6 x 1 on one node, and the serial stage's own requirement.
+    #[test]
+    #[ignore = "prints memory figures"]
+    fn c12_distributed_budget_figures() {
+        let mol = ferric_core::mol::Molecule::load_xyz(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/molecules/alkane_12.xyz"
+        ))
+        .unwrap();
+        let bs = |n: &str| {
+            ferric_integrals::basis_bridge::PreparedBasis::new(
+                &mol,
+                &ferric_core::basis::bundled(n).unwrap(),
+            )
+            .unwrap()
+        };
+        let (obs, dfbs) = (bs("cc-pvdz"), bs("cc-pvdz-ri"));
+        let nocc = mol.nelec() as usize / 2;
+        let shape = (dfbs.nbasis(), nocc, obs.nbasis() - nocc);
+        for (ranks, threads) in [(2, 3), (6, 1)] {
+            let peaks = world_peaks(&dfbs, shape, ranks, threads);
+            let full = peaks.iter().map(|p| p.full).max().unwrap();
+            let ring = peaks.iter().map(|p| p.ring).max().unwrap();
+            let serial = crate::rimp2::mo_side_alloc_bytes(shape.0, shape.1, shape.2, false)
+                + threads * 8 * shape.1 * shape.2 * shape.2;
+            eprintln!(
+                "C12H26/cc-pVDZ (naux, nocc, nvir) {shape:?} at {ranks}x{threads}: distributed \
+                 from a budget of {:.1} MB (all-to-all tail {:.1} MB, ring {:.1} MB: the \
+                 largest rank's peak x {ranks} ranks on the node); the serial stage's check \
+                 ({threads} workers) {:.1} MB",
+                (full.min(ring) * ranks) as f64 / 1e6,
+                (full * ranks) as f64 / 1e6,
+                (ring * ranks) as f64 / 1e6,
+                serial as f64 / 1e6
+            );
         }
     }
 

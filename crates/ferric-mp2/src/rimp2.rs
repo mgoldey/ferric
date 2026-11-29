@@ -318,31 +318,45 @@ pub(crate) fn check_mo_side_alloc(
     include_b_vv: bool,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
+    let need = mo_side_need(naux, nocc, nvir, include_b_vv);
+    check_mo_side_need(label, (naux, nocc, nvir), need, budget_bytes)
+}
+
+/// What [`check_mo_side_alloc`] charges, with the worker count it read:
+/// `(bytes, workers)` — `b_flat` (+ `b_vv`) plus the per-worker `g_i`
+/// transient at the current rayon width.
+pub(crate) fn mo_side_need(
+    naux: usize,
+    nocc: usize,
+    nvir: usize,
+    include_b_vv: bool,
+) -> (usize, usize) {
     let n_workers = rayon::current_num_threads().max(1);
-    let b_flat = naux
-        .saturating_mul(nocc)
-        .saturating_mul(nvir)
-        .saturating_mul(8);
-    let _ = &b_flat;
     let g_i = nocc
         .saturating_mul(nvir)
         .saturating_mul(nvir)
         .saturating_mul(8)
         .saturating_mul(n_workers);
-    let b_vv = if include_b_vv {
-        naux.saturating_mul(nvir)
-            .saturating_mul(nvir)
-            .saturating_mul(8)
-    } else {
-        0
-    };
+    (
+        mo_side_alloc_bytes(naux, nocc, nvir, include_b_vv).saturating_add(g_i),
+        n_workers,
+    )
+}
 
+/// [`check_mo_side_alloc`]'s verdict and message for a need already sized by
+/// [`mo_side_need`] (the distributed stage votes the need across ranks first).
+pub(crate) fn check_mo_side_need(
+    label: &str,
+    (naux, nocc, nvir): (usize, usize, usize),
+    (bytes, n_workers): (usize, usize),
+    budget_bytes: usize,
+) -> Result<(), FerricError> {
     ferric_core::memory::check_alloc(
         &format!(
             "{label} MO-side blocks (naux={naux}, nocc={nocc}, nvir={nvir}, \
              {n_workers} workers)"
         ),
-        b_flat.saturating_add(g_i).saturating_add(b_vv),
+        bytes,
         budget_bytes,
     )
 }

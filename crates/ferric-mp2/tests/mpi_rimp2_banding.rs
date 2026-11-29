@@ -592,6 +592,174 @@ fn mpi_rimp2_distributed_matches_serial_benzene_gc() {
     distributed_matches_serial("benzene", &mol, "cc-pvdz", "cc-pvdz-ri", 0);
 }
 
+/// H2 / cc-pVDZ: ONE active occupied, so at 3 ranks two ranks own no
+/// occupied at all (an empty owner after the owner of `i = 0`, too). They
+/// still join every exchange with zero counts, on the all-to-all tail and on
+/// the ring (which `distributed_matches_serial` forces as its second run).
+#[test]
+fn mpi_rimp2_edge_one_occupied_h2() {
+    let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
+    distributed_matches_serial("h2", &mol, "cc-pvdz", "cc-pvdz-ri", 0);
+}
+
+/// A memory budget the MO-side panels cannot fit is refused on EVERY rank,
+/// before any of them allocates a panel or enters an exchange the others
+/// skip, the way the serial path refuses it (`check_mo_side_alloc`).
+#[test]
+fn mpi_rimp2_edge_budget_refusal() {
+    let ctx = ParallelContext::default();
+    let mol = water();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &df_rhf_config()).unwrap();
+    // B is 84 x 5 x 19 doubles (64 KB): 4 KB is well under any rank's panels.
+    let cfg = RiMp2Config::default().with_memory_budget_bytes(4096);
+    let res = run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &cfg);
+    let msg = res.as_ref().err().map(|e| e.to_string());
+    eprintln!("[budget refusal] rank {}/{}: {msg:?}", ctx.rank, ctx.size);
+    assert!(
+        res.is_err(),
+        "rank {}: a 4 KB budget must be refused",
+        ctx.rank
+    );
+    let all = ctx.all_true(res.is_err());
+    assert!(all, "some rank did not refuse");
+}
+
+/// The memory budget a rank resolves may differ by rank (an automatic one is
+/// a fraction of each node's RAM); it sets the dressing k-chunk, so the ranks
+/// must agree on one (the smallest). Here the last rank alone resolves a
+/// 380 KB budget (a 32-row chunk for water's 95 columns): the energy must be
+/// the one every rank gets when all of them are given 380 KB.
+#[test]
+fn mpi_rimp2_edge_rank_dependent_budget() {
+    let ctx = ParallelContext::default();
+    let mol = water();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &df_rhf_config()).unwrap();
+    let small = 380_000;
+    let all_small = RiMp2Config::default().with_memory_budget_bytes(small);
+    let reference = run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &all_small).unwrap();
+    if ctx.rank + 1 == ctx.size {
+        ferric_mp2::mpi_rimp2::override_rank_budget(Some(small));
+    }
+    let res = run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &RiMp2Config::default());
+    ferric_mp2::mpi_rimp2::override_rank_budget(None);
+    let res = res.unwrap();
+    eprintln!(
+        "[rank budget] rank {}/{}: distributed {} / {}: 0x{:016x} vs all-small 0x{:016x}",
+        ctx.rank,
+        ctx.size,
+        res.distributed,
+        reference.distributed,
+        res.mp2_corr.to_bits(),
+        reference.mp2_corr.to_bits()
+    );
+    assert_eq!(res.distributed, reference.distributed);
+    assert_eq!(
+        res.mp2_corr.to_bits(),
+        reference.mp2_corr.to_bits(),
+        "rank {}: the ranks did not agree on the budget",
+        ctx.rank
+    );
+}
+
+/// The three outcomes of the panel plan, from the stage's own figures
+/// (`mpi_ri_mp2_memory_figures`): at the default budget the stage runs
+/// distributed; between the serial stage's need and the smallest distributed
+/// budget every rank runs the serial stage (the pre-distribution behaviour:
+/// the serial energy bit for bit, within the stage's 1e-11 of the
+/// distributed one); below the serial need every rank returns the serial
+/// path's own refusal.
+#[test]
+fn mpi_rimp2_edge_panel_plan_outcomes() {
+    let ctx = ParallelContext::default();
+    let mol = water();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &df_rhf_config()).unwrap();
+    let rhf = share_reference(&ctx, &rhf);
+    let cfg = RiMp2Config::default();
+    let (smallest, serial) =
+        ferric_mp2::mpi_rimp2::mpi_ri_mp2_memory_figures(&ctx, &mol, &obs, &dfbs, &cfg).unwrap();
+    eprintln!(
+        "[panel plan] rank {}/{}: distributed from {smallest} bytes, serial stage {serial} bytes",
+        ctx.rank, ctx.size
+    );
+
+    // Fits.
+    let dist = run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
+    assert_eq!(
+        dist.distributed,
+        ctx.reduces(),
+        "the default budget runs distributed"
+    );
+    if !ctx.reduces() {
+        return;
+    }
+    assert!(
+        serial < smallest,
+        "no fallback window: serial {serial} >= distributed {smallest}"
+    );
+
+    // Falls back.
+    let fallback =
+        RiMp2Config::default().with_memory_budget_bytes(serial + (smallest - serial) / 2);
+    let res = run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &fallback).unwrap();
+    let (sc, _) = ri_mp2_spin_components(&mol, &obs, &dfbs, op, &rhf, &fallback).unwrap();
+    eprintln!(
+        "[panel plan] rank {}/{}: fallback distributed={} 0x{:016x}, serial 0x{:016x}, \
+         distributed 0x{:016x}",
+        ctx.rank,
+        ctx.size,
+        res.distributed,
+        res.mp2_corr.to_bits(),
+        sc.e_total.to_bits(),
+        dist.mp2_corr.to_bits()
+    );
+    assert!(
+        !res.distributed,
+        "rank {}: the fallback ran distributed",
+        ctx.rank
+    );
+    assert_eq!(
+        res.mp2_corr.to_bits(),
+        sc.e_total.to_bits(),
+        "fallback != serial"
+    );
+    assert_eq!(res.e_os.to_bits(), sc.e_os.to_bits());
+    assert_eq!(res.e_ss.to_bits(), sc.e_ss.to_bits());
+    assert!((res.mp2_corr - dist.mp2_corr).abs() <= 1e-11);
+    assert_all_ranks_agree(&ctx, "fallback", res.mp2_corr, 0.0);
+
+    // Refused, with the serial path's message.
+    let refused = RiMp2Config::default().with_memory_budget_bytes(serial - 1);
+    let err = run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &refused)
+        .err()
+        .map(|e| e.to_string());
+    let serial_err = ri_mp2_spin_components(&mol, &obs, &dfbs, op, &rhf, &refused)
+        .err()
+        .map(|e| e.to_string());
+    eprintln!(
+        "[panel plan] rank {}/{}: refused {err:?}",
+        ctx.rank, ctx.size
+    );
+    assert!(
+        err.is_some(),
+        "rank {}: under the serial need must refuse",
+        ctx.rank
+    );
+    assert_eq!(err, serial_err, "the refusal is not the serial path's");
+    assert!(ctx.all_true(err.is_some()));
+}
+
 /// The distributed energy does not depend on the rayon width of a rank: one
 /// worker and two workers give the same bits (the serial kernels it calls are
 /// thread-count independent at this size).
