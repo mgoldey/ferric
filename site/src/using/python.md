@@ -1219,7 +1219,7 @@ code that issues many small ones:
 | Name | What it does |
 |---|---|
 | `compile(spec, *shapes)` | a `Plan`: `contract`'s pairwise plan executed natively in one call, `plan(*operands, out=, scale=, accumulate=)` |
-| `Program.trace(fn, *shapes)` | records `fn` on placeholders (`contract`, `+`, `-`, `*` and `/` by a scalar or tensor, `.T` / `.transpose`, `.reshape`; anything else raises `ProgramError`), folds scalars into the GEMMs, merges sums, and replays the whole graph per call with independent steps in parallel |
+| `Program.trace(fn, *shapes)` | records `fn` on placeholders (`contract`, `+`, `-`, `*` and `/` by a scalar or tensor, `.T` / `.transpose`, `.reshape`; anything else raises `ProgramError`) and replays the whole graph per call with independent steps in parallel. The recorded floating-point order is kept; `reassociate=True` opts in to folding scalars into the GEMMs and merging sums, which changes results at round-off |
 | `Program.map(items)`, `contract_many(spec, operand_tuples)` | many independent evaluations in one call, rayon across items |
 | `Program.to_rust(name)` | Rust source of the recorded program on the `einsum!` macro (the same spec grammar), to move a prototype into a crate |
 
