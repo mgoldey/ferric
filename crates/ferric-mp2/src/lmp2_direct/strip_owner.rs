@@ -37,11 +37,15 @@
 //! SMALLEST one (an all-reduce min), derive the rounds from the same maps,
 //! and compare a hash of the plan (min == max) before the first exchange.
 //!
-//! Memory: a rank's partial strips, its held strips (allocated in the round
-//! that first fills them while its partial strips are freed once packed), and
-//! one round's send and receive buffers. The plan bounds all three together
-//! against the memory budget and the ranks refuse together, before any
-//! partial strip is allocated, when one of them cannot fit.
+//! Memory: while the tasks build, a rank's partial strips beside the
+//! coefficient blocks every rank replicates (dropped before the exchange);
+//! while it exchanges, its partial strips, its held strips (allocated in the
+//! round that first fills them while its partial strips are freed once
+//! packed), and one round's send and receive buffers. The plan bounds both
+//! phases against the memory budget and the ranks refuse together, before
+//! any partial strip is allocated, when one of them cannot fit; the
+//! coefficient blocks are sized from the maps and voted on before they are
+//! built.
 //!
 //! Prototype: `scripts/prototypes/mpi_lmp2_strip_owner_proto.py` (fake ranks:
 //! each piece built once, tasks == serial, strips bit-identical; at C20 at
@@ -55,8 +59,9 @@ use std::time::Instant;
 use ferric_core::error::FerricError;
 
 use super::{
-    attach_strips, aux_own_coeffs, aux_shell_occupieds, aux_tasks, run_aux_tasks, shell_funcs,
-    sorted_union, strip_heap_bytes, BatchCtx, BatchOut, DirectStats, RankStripe, Strip,
+    attach_strips, aux_own_coeffs, aux_shell_occupieds, aux_tasks, own_coeffs_bytes, run_aux_tasks,
+    shell_funcs, sorted_union, strip_heap_bytes, BatchCtx, BatchOut, DirectStats, RankStripe,
+    Strip,
 };
 
 /// Per rank, per occupied: the extended aux shells and virtuals of that
@@ -288,6 +293,27 @@ fn strips_peak(partial: &[usize], held: &[usize]) -> usize {
     peak
 }
 
+/// Stage 3's largest live bytes on one rank, over its two phases.
+#[derive(Debug, Clone, Copy)]
+struct Stage3Live {
+    /// The strips at once over the exchange ([`strips_peak`]).
+    live_strips: usize,
+    /// The largest round's send and receive buffers.
+    buffers: usize,
+    /// The partial strips the rank builds.
+    partial: usize,
+    /// The replicated coefficient blocks its tasks read.
+    coeffs: usize,
+}
+
+/// The rank's peak: while its tasks build, the partial strips beside the
+/// coefficient blocks (the task scratch gets what the budget leaves); while
+/// it exchanges, the strips beside one round's buffers (the coefficients are
+/// dropped before the first round is packed).
+fn stage3_peak(l: Stage3Live) -> usize {
+    (l.partial + l.coeffs).max(l.live_strips + l.buffers)
+}
+
 /// The rounds every rank agrees on (module doc), or the same error on every
 /// rank. Collective.
 fn agreed_rounds(
@@ -368,7 +394,25 @@ pub(super) fn owned_aux_major_pass(
         .collect();
     let (my_aux, my_vir) = &local[me];
 
-    // Task ownership: contiguous aux shells by slab size.
+    // Task ownership: contiguous aux shells by slab size. The coefficient
+    // blocks every rank replicates are sized from the maps and voted on
+    // before they are built; they stay live beside the partial strips while
+    // the tasks run.
+    let coeffs: usize = (0..no).map(|i| own_coeffs_bytes(&gctx, i)).sum();
+    let coeffs_fit = budget.total.is_none_or(|b| coeffs <= b);
+    if !pctx.all_true(coeffs_fit) {
+        return Err(FerricError::MemoryExhausted(format!(
+            "lmp2_direct: the stage-3 coefficient blocks ({:.3} GB, every occupied on every \
+             rank) are over {} memory budget; raise [memory] budget_gb / \
+             FERRIC_MEM_BUDGET_GB",
+            coeffs as f64 / 1e9,
+            if coeffs_fit {
+                "another rank's"
+            } else {
+                "this rank's"
+            }
+        )));
+    }
     let own = aux_own_coeffs(&gctx, stats);
     let occs = aux_shell_occupieds(&gctx);
     let tasks = aux_tasks(&gctx, &own, &occs);
@@ -435,20 +479,29 @@ pub(super) fn owned_aux_major_pass(
         .map(|r| 8 * (r.mine.0 + r.mine.1))
         .max()
         .unwrap_or(0);
-    let fits = budget.total.is_none_or(|b| live_strips + buffers <= b);
+    let peak = stage3_peak(Stage3Live {
+        live_strips,
+        buffers,
+        partial: partial_total,
+        coeffs,
+    });
+    let fits = budget.total.is_none_or(|b| peak <= b);
     if !pctx.all_true(fits) {
         let gb = |b: usize| b as f64 / 1e9;
         return Err(FerricError::MemoryExhausted(match budget.total {
             Some(b) if !fits => format!(
-                "lmp2_direct: rank {me}'s stage-3 strips ({:.3} GB at most at once: {:.3} GB \
-                 of partial strips it builds, {:.3} GB it reads) and its largest exchange \
-                 round's buffers ({:.3} GB) are over the memory budget of {:.3} GB; raise \
+                "lmp2_direct: rank {me}'s stage-3 peak ({:.3} GB) is over the memory budget \
+                 of {:.3} GB: while building, {:.3} GB of partial strips beside {:.3} GB of \
+                 coefficient blocks; while exchanging, {:.3} GB of strips at most at once \
+                 ({:.3} GB it reads) beside its largest round's buffers ({:.3} GB); raise \
                  [memory] budget_gb / FERRIC_MEM_BUDGET_GB or run on more ranks",
-                gb(live_strips),
+                gb(peak),
+                gb(b),
                 gb(partial_total),
+                gb(coeffs),
+                gb(live_strips),
                 gb(held_bytes.iter().sum()),
                 gb(buffers),
-                gb(b)
             ),
             _ => "lmp2_direct: another rank's stage-3 strips and exchange buffers are over \
                   its memory budget"
@@ -472,13 +525,15 @@ pub(super) fn owned_aux_major_pass(
         })
         .map(Mutex::new)
         .collect();
-    // The tasks run beside the partial strips only (the held ones come later).
+    // The tasks run beside the partial strips and the coefficient blocks
+    // (the held strips come later); the scratch gets what those leave, which
+    // sets only how many tasks run at once.
     let mut out = run_aux_tasks(
         &gctx,
         &own,
         &partial,
         &tasks[cuts[me]..cuts[me + 1]],
-        left(partial_total).max(1),
+        left(partial_total + coeffs).max(1),
         stats,
     );
     drop(tasks);
@@ -603,7 +658,10 @@ pub(super) fn owned_aux_major_pass(
 
 #[cfg(test)]
 mod tests {
-    use super::{plan_hash, plan_rounds, round_cap, strips_peak, traffic_most, Round};
+    use super::{
+        plan_hash, plan_rounds, round_cap, stage3_peak, strips_peak, traffic_most, Round,
+        Stage3Live,
+    };
 
     /// The planner this module had before the unit split: whole occupieds,
     /// `elems[i][s][r]` = what `s` sends `r` for `i` (an occupied over `cap`
@@ -842,5 +900,27 @@ mod tests {
         // strip (3), whose last unit is still to be packed.
         assert_eq!(strips_peak(&[1, 2, 3], &[1, 2, 3]), 9);
         assert_eq!(strips_peak(&[5, 0, 0], &[1, 1, 1]), 6);
+    }
+
+    /// The review's case: 240 MiB of partial strips beside 96 MiB of
+    /// coefficient blocks is over a 320 MiB gate while the exchange phase
+    /// (strips plus buffers) fits it; the peak must see the build phase.
+    #[test]
+    fn stage3_peak_counts_the_coefficients_while_building() {
+        let mib = 1usize << 20;
+        let build = Stage3Live {
+            live_strips: 280 * mib,
+            buffers: 30 * mib,
+            partial: 240 * mib,
+            coeffs: 96 * mib,
+        };
+        assert_eq!(stage3_peak(build), 336 * mib);
+        assert!(stage3_peak(build) > 320 * mib);
+        // The exchange phase dominates when the coefficients are small.
+        let exchange = Stage3Live {
+            coeffs: mib,
+            ..build
+        };
+        assert_eq!(stage3_peak(exchange), 310 * mib);
     }
 }

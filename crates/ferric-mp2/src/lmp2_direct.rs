@@ -2889,6 +2889,39 @@ struct OwnCoeffs {
     c_virt: Array2<f64>,
 }
 
+impl OwnCoeffs {
+    /// Bytes of one [`OwnCoeffs`] with `occ` occupied entries, `n_shells`
+    /// virtual-support shells of `n_funcs` functions, and `cols` virtuals.
+    fn bytes(occ: usize, n_shells: usize, n_funcs: usize, cols: usize) -> usize {
+        std::mem::size_of::<Self>()
+            + std::mem::size_of::<(usize, usize, f64)>() * occ
+            + std::mem::size_of::<usize>() * (n_shells + n_funcs)
+            + 8 * n_funcs * cols
+    }
+
+    /// [`Self::bytes`] of this block.
+    #[cfg(test)]
+    fn heap_bytes(&self) -> usize {
+        Self::bytes(
+            self.occ.len(),
+            self.n_shells.len(),
+            self.n_funcs.len(),
+            self.c_virt.ncols(),
+        )
+    }
+}
+
+/// [`OwnCoeffs::bytes`] of occupied `i`'s block, from the maps alone (before
+/// [`own_coeffs`] allocates it).
+fn own_coeffs_bytes(ctx: &BatchCtx<'_>, i: usize) -> usize {
+    let dims = ctx.obs.shell_dims();
+    let occ: usize = ctx.occ_supp[i].iter().map(|&sh| dims[sh]).sum();
+    let cols = &ctx.virt_ext[i];
+    let n_shells = sorted_union(cols.iter().map(|&a| ctx.virt_supp[a].iter().copied()));
+    let n_funcs: usize = n_shells.iter().map(|&sh| dims[sh]).sum();
+    OwnCoeffs::bytes(occ, n_shells.len(), n_funcs, cols.len())
+}
+
 fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
     let obs = ctx.obs;
     let (dims, offs) = (obs.shell_dims(), obs.shell_offsets());
@@ -6534,6 +6567,32 @@ mod stage_b_tests {
             n_blocked += usize::from(tm.n_slabs > 1);
         }
         assert!(n_blocked > 0, "no batch blocked: the test is vacuous");
+    }
+
+    /// The striped aux-major pass charges the coefficient blocks before it
+    /// builds them: the map-only size is the built block's, occupied by
+    /// occupied.
+    #[test]
+    fn own_coeffs_bytes_match_the_built_blocks() {
+        let fx = BatchFixture::butane();
+        let ctx = fx.ctx(usize::MAX);
+        let mut total = 0usize;
+        for i in 0..ctx.spaces.no {
+            let built = own_coeffs(&ctx, i);
+            assert_eq!(
+                own_coeffs_bytes(&ctx, i),
+                built.heap_bytes(),
+                "occupied {i}"
+            );
+            assert!(!built.c_virt.is_empty(), "occupied {i}: an empty block");
+            total += built.heap_bytes();
+        }
+        let mut stats = DirectStats::default();
+        let _ = aux_own_coeffs(&ctx, &mut stats);
+        assert!(
+            total > stats.aux_major_coeff_bytes,
+            "values plus index vectors"
+        );
     }
 
     #[test]
