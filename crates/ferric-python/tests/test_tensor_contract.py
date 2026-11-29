@@ -295,12 +295,16 @@ def test_path_reports_preprocessing_and_engines():
     p = contract_path("ijk,jl->il", (3, 4, 5), (4, 2))
     assert any("sum over 'k'" in n for n in p.preprocessing)
     p = contract_path("ij,ij->ij", (4, 5), (4, 5))
-    assert [s.engine for s in p.steps] == ["numpy"]
+    assert [s.engine for s in p.steps] == ["ferric"]  # element-wise kernel
+    p = contract_path("ij,j->ij", (4, 5), (5,))
+    assert [s.engine for s in p.steps] == ["numpy"]  # broadcast product
     p = contract_path("Pia,Pjb->iajb", (P, o, v), (P, o, v))
     assert [s.engine for s in p.steps] == ["ferric"]
     assert p.steps[0].spec == "Pia,Pjb->iajb" and p.output_transpose is None
     p = contract_path("ijab,ijab->ij", (o, o, v, v), (o, o, v, v))
-    assert [s.engine for s in p.steps] == ["numpy"]  # batched dot
+    assert [s.engine for s in p.steps] == ["ferric"]  # batched dot kernel
+    p = contract_path("ijab,jiab->ij", (o, o, v, v), (o, o, v, v))
+    assert [s.engine for s in p.steps] == ["numpy"]  # batch order differs: gather
 
 
 def test_gemm_steps_run_on_ferric_and_satisfy_its_grammar(monkeypatch):
@@ -347,8 +351,12 @@ def test_matches_ferric_einsum_where_it_applies():
 
 def test_numpy_steps_get_ascii_labels_for_ellipsis():
     # "..." becomes internal non-ASCII labels; numpy.einsum takes only ASCII.
+    a, b = _ops([(2, 3), (3,)])
+    assert contract_path("...i,i->...i", a, b).steps[0].engine == "numpy"
+    np.testing.assert_allclose(
+        contract("...i,i->...i", a, b), np.einsum("...i,i->...i", a, b)
+    )
     a, b = _ops([(2, 3), (2, 3)])
-    assert contract_path("...i,...i->...", a, b).steps[0].engine == "numpy"
     np.testing.assert_allclose(
         contract("...i,...i->...", a, b), np.einsum("...i,...i->...", a, b)
     )

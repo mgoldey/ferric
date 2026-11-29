@@ -91,23 +91,50 @@ fn cases() -> Vec<(&'static str, Vec<(char, usize)>)> {
         ("ji,kj->ik", e(&[('i', 7), ('j', 9), ('k', 5)])),
         // k > the engine's k block, strided in both operands.
         ("ji,kj->ik", e(&[('i', 6), ('j', 300), ('k', 5)])),
-        ("Pia,Pjb->iajb", e(&[('P', 11), ('i', 3), ('a', 5), ('j', 4), ('b', 6)])),
-        ("ijcd,abcd->ijab", e(&[('i', 3), ('j', 4), ('c', 6), ('d', 5), ('a', 7), ('b', 2)])),
-        ("ikac,kcjb->iajb", e(&[('i', 3), ('k', 4), ('a', 5), ('c', 6), ('j', 2), ('b', 3)])),
+        (
+            "Pia,Pjb->iajb",
+            e(&[('P', 11), ('i', 3), ('a', 5), ('j', 4), ('b', 6)]),
+        ),
+        (
+            "ijcd,abcd->ijab",
+            e(&[('i', 3), ('j', 4), ('c', 6), ('d', 5), ('a', 7), ('b', 2)]),
+        ),
+        (
+            "ikac,kcjb->iajb",
+            e(&[('i', 3), ('k', 4), ('a', 5), ('c', 6), ('j', 2), ('b', 3)]),
+        ),
         // Batched GEMM: transposed per-slice operands (no copy), and a batch
         // index in the middle (a copy).
-        ("Pia,Pib->Pab", e(&[('P', 13), ('i', 6), ('a', 5), ('b', 7)])),
-        ("Pai,Pib->Pab", e(&[('P', 13), ('i', 6), ('a', 5), ('b', 7)])),
-        ("aPi,Pib->Pab", e(&[('P', 13), ('i', 6), ('a', 5), ('b', 7)])),
+        (
+            "Pia,Pib->Pab",
+            e(&[('P', 13), ('i', 6), ('a', 5), ('b', 7)]),
+        ),
+        (
+            "Pai,Pib->Pab",
+            e(&[('P', 13), ('i', 6), ('a', 5), ('b', 7)]),
+        ),
+        (
+            "aPi,Pib->Pab",
+            e(&[('P', 13), ('i', 6), ('a', 5), ('b', 7)]),
+        ),
         ("iPa,biP->Pab", e(&[('P', 5), ('i', 6), ('a', 4), ('b', 3)])),
         // Batched dot: contiguous k, unit-stride batch, and a gathered layout.
-        ("ijab,ijab->ij", e(&[('i', 4), ('j', 5), ('a', 6), ('b', 7)])),
+        (
+            "ijab,ijab->ij",
+            e(&[('i', 4), ('j', 5), ('a', 6), ('b', 7)]),
+        ),
         ("kij,kij->ij", e(&[('k', 9), ('i', 12), ('j', 11)])),
         ("kij,kij->ij", e(&[('k', 140), ('i', 12), ('j', 11)])),
-        ("ijab,jiab->ij", e(&[('i', 4), ('j', 5), ('a', 6), ('b', 7)])),
+        (
+            "ijab,jiab->ij",
+            e(&[('i', 4), ('j', 5), ('a', 6), ('b', 7)]),
+        ),
         ("kij,ijk->ij", e(&[('k', 9), ('i', 12), ('j', 11)])),
         // Element-wise and outer products (no contracted extent).
-        ("ijab,ijab->ijab", e(&[('i', 3), ('j', 4), ('a', 5), ('b', 6)])),
+        (
+            "ijab,ijab->ijab",
+            e(&[('i', 3), ('j', 4), ('a', 5), ('b', 6)]),
+        ),
         ("ia,ib->iab", e(&[('i', 5), ('a', 4), ('b', 6)])),
         ("ia,jb->iajb", e(&[('i', 3), ('a', 4), ('j', 2), ('b', 5)])),
         ("ia,i->ia", e(&[('i', 5), ('a', 4)])),
@@ -133,7 +160,12 @@ fn into_matches_naive_for_alpha_and_beta() {
             let mut out = start.clone();
             einsum_dyn_into(spec, a.view(), b.view(), out.view_mut(), alpha, beta).unwrap();
             let expect = &want * alpha + &start * beta;
-            assert_close(&out, &expect, 1e-12, &format!("{spec} alpha={alpha} beta={beta}"));
+            assert_close(
+                &out,
+                &expect,
+                1e-12,
+                &format!("{spec} alpha={alpha} beta={beta}"),
+            );
         }
         // beta == 0 never reads the old contents: NaN must not leak.
         let mut out = ArrayD::from_elem(IxDyn(want.shape()), f64::NAN);
@@ -208,7 +240,14 @@ fn bad_out_is_an_error_not_a_panic() {
     assert!(e.unwrap_err().to_string().contains("shape"));
     let mut padded = ArrayD::<f64>::zeros(IxDyn(&[3, 10]));
     let mut strided = padded.slice_mut(ndarray::s![.., ..5]).into_dyn();
-    let e = einsum_dyn_into("ij,jk->ik", a.view(), b.view(), strided.view_mut(), 1.0, 0.0);
+    let e = einsum_dyn_into(
+        "ij,jk->ik",
+        a.view(),
+        b.view(),
+        strided.view_mut(),
+        1.0,
+        0.0,
+    );
     assert!(e.unwrap_err().to_string().contains("contiguous"));
 }
 
@@ -220,7 +259,12 @@ fn chain_into_writes_the_last_step() {
     let start = filled(&[4, 3], 4);
     let mut out = start.clone();
     einsum_chain_into("ij,jk,kl->il", &ops, out.view_mut(), 2.0, 1.0).unwrap();
-    assert_close(&out, &(&fresh * 2.0 + &start), 1e-12, "chain alpha=2 beta=1");
+    assert_close(
+        &out,
+        &(&fresh * 2.0 + &start),
+        1e-12,
+        "chain alpha=2 beta=1",
+    );
     let mut out = ArrayD::from_elem(IxDyn(&[4, 3]), f64::NAN);
     einsum_chain_into("ij,jk,kl->il", &ops, out.view_mut(), 1.0, 0.0).unwrap();
     assert_close(&out, &fresh, 1e-13, "chain beta=0");
@@ -228,7 +272,12 @@ fn chain_into_writes_the_last_step() {
     let two = [a.view(), b.view()];
     let mut out = ArrayD::<f64>::zeros(IxDyn(&[4, 6]));
     einsum_chain_into("ij,jk->ik", &two, out.view_mut(), 1.0, 0.0).unwrap();
-    assert_close(&out, &naive("ij,jk->ik", a.view(), b.view()), 1e-13, "two operands");
+    assert_close(
+        &out,
+        &naive("ij,jk->ik", a.view(), b.view()),
+        1e-13,
+        "two operands",
+    );
 }
 
 /// Thread-count independence of the kernels this file's cases exercise: the
@@ -238,12 +287,24 @@ fn chain_into_writes_the_last_step() {
 #[test]
 fn kernels_are_thread_count_independent() {
     let big: Vec<(&str, Vec<(char, usize)>)> = vec![
-        ("ijab,ijab->ij", vec![('i', 20), ('j', 20), ('a', 60), ('b', 60)]),
+        (
+            "ijab,ijab->ij",
+            vec![('i', 20), ('j', 20), ('a', 60), ('b', 60)],
+        ),
         ("kij,kij->ij", vec![('k', 200), ('i', 60), ('j', 60)]),
-        ("ijab,ijab->ijab", vec![('i', 20), ('j', 20), ('a', 60), ('b', 60)]),
+        (
+            "ijab,ijab->ijab",
+            vec![('i', 20), ('j', 20), ('a', 60), ('b', 60)],
+        ),
         ("ia,ib->iab", vec![('i', 300), ('a', 60), ('b', 60)]),
-        ("Pia,Pib->Pab", vec![('P', 120), ('i', 20), ('a', 50), ('b', 50)]),
-        ("ijab,jiab->ij", vec![('i', 20), ('j', 20), ('a', 60), ('b', 60)]),
+        (
+            "Pia,Pib->Pab",
+            vec![('P', 120), ('i', 20), ('a', 50), ('b', 50)],
+        ),
+        (
+            "ijab,jiab->ij",
+            vec![('i', 20), ('j', 20), ('a', 60), ('b', 60)],
+        ),
     ];
     for (spec, ext) in big {
         let ext = extents(&ext);

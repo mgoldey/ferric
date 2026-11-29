@@ -64,7 +64,7 @@ impl From<TensorError> for ferric_core::error::FerricError {
 /// [`einsum_binary_batched`] for diagonal/batch axes and a scale factor.
 ///
 /// Each operand is handed to the GEMM as a strided view whenever its axis
-/// groups can be merged into one stride each (see [`operand3`]): the identity
+/// groups can be merged into one stride each (see `operand3`): the identity
 /// order, the exact group swap, and any other order whose groups happen to be
 /// contiguous in memory read the caller's data in place, with the transpose
 /// absorbed into dgemm's `transa`/`transb` flag. Only genuinely interleaved

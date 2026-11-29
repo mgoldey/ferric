@@ -12,8 +12,9 @@ Every example below is a test in `crates/ferric-tensors/tests/einsum_spec_exampl
 |---|---|---|---|
 | `einsum!(spec, &a, &b)` (Rust macro) | at compile time; the spec must be a string literal | optional fourth argument, default `1.0` | `f64` |
 | `einsum_dyn(spec, a, b, scale)` (Rust) | at run time, as `TensorError` | `scale: f64` | 0-dimensional `ArrayD<f64>` |
-| `ferric.einsum(spec, *operands, scale=1.0)` (Python) | at run time, as `ValueError` | `scale` keyword | Python `float` |
+| `ferric.einsum(spec, *operands, scale=1.0, out=None, beta=0.0)` (Python) | at run time, as `ValueError` | `scale` keyword | Python `float` (the `out` array when `out` is given) |
 | `einsum_chain_dyn(spec, &[operands], scale)` (Rust) | at run time, as `TensorError` | `scale: f64` | 0-dimensional `ArrayD<f64>` |
+| `einsum_dyn_into(spec, a, b, out, alpha, beta)`, `einsum_chain_into(spec, &[operands], out, alpha, beta)` (Rust) | at run time, as `TensorError` | `alpha: f64` | writes `out` |
 
 The macro takes `Tensor` or `ArrayD<f64>` operands. For `Tensor` operands a debug build also checks that contracted and batch axes carry the same `Axis` label. A shape mismatch inside a macro call panics; `einsum_dyn` returns an error instead.
 
@@ -69,6 +70,20 @@ Operands used below: `A = [[1,2,3],[4,5,6]]` (2x3), `B = [[1,0],[0,1],[1,1]]` (3
 | `kij,kij->ij` | dot over `k` per `(i,j)`, `k=2`, shape `(2,1,3)` | `[[17,29,45]]` |
 | `ijk,kl->jil` | `i,j` free in operand order `j,i`; shape `(1,2,2)` with `(2,1)` | shape `(2,1,1)` |
 
+### Writing into a buffer: `out` and `beta`
+
+`out` and `beta` follow the BLAS convention `C = alpha * A.B + beta * C`, with `alpha` the `scale`. The GEMM writes the result into `out` itself: nothing is allocated for the result and there is no second pass over it for the scale or the accumulation.
+
+```python
+out = np.zeros((no, nv, no, nv))
+for bi, bj in chunks:
+    ferric.einsum("Pia,Pjb->iajb", bi, bj, out=out, beta=1.0)   # out += result
+```
+
+`out` must be a writable, C-contiguous `float64` `numpy.ndarray` of exactly the result's shape (0-d for a scalar spec) that shares no memory with an operand; anything else is a `ValueError`, raised before `out` is touched. With `beta=0` (the default) the old contents of `out` are never read, so an uninitialised or NaN buffer is fine; `beta=1` accumulates; `beta` without `out` is a `ValueError`. The call returns `out`. For three or more operands the last step writes into `out`; the intermediates are still allocated.
+
+With `out`, `scale` is applied inside the GEMM instead of as a pass over the finished product, so for `scale != 1` the last bits can differ from the same call without `out`. For `scale == 1, beta == 0` the two are bit-identical. `ferric.tensor.contract(out=..., accumulate=True)` uses this natively for its last step when `out` is C-contiguous, does not overlap an operand and needs no transposition.
+
 ### Scale
 
 The scale multiplies the whole result. With scale `-0.5`, `ij,jk->ik` gives `[[-2,-2.5],[-5,-5.5]]`. For a scalar spec, scale `2` gives `182`.
@@ -105,12 +120,16 @@ An operand with a zero-extent axis returns an array of zeros with the output sha
 
 The contraction is one binary product, not a loop over indices.
 
-1. Each operand is permuted so batch, free and contracted axes are contiguous. When the needed order is the identity or the swap of the two axis groups, the operand is passed as a (transposed) view with no copy.
-2. Axes are flattened to a matrix and multiplied with `ndarray::linalg::general_mat_mul`. `ferric-tensors` builds ndarray with its `blas` feature through `ndarray-linalg`, so the product is an OpenBLAS `dgemm`.
-3. With batch indices, one GEMM runs per batch slice, in a sequential loop.
-4. The contracted axis is summed in blocks of `GEMM_K_BLOCK` (128). Large products split output rows over rayon bands; this path is bit-identical to the serial product.
-5. The scale is applied (`alpha` of the batched GEMM, or a pass over the result when there is no batch index) and the result is reshaped to the output shape.
+1. Each operand is read as a (batch, free, contracted) 3-d view. The axes of each group are merged into one stride whenever they are a contiguous run of memory in the group's order, so the identity order, the swap of two groups, a batch axis that is not leading (`aPi`) and every other contiguous-group layout are read in place; dgemm absorbs the transpose in its `transa`/`transb` flag. Only genuinely interleaved orders (and non-positive strides) are gathered into a contiguous copy, in parallel for large operands.
+2. The kernel depends on the shape:
+   - no contracted extent (`ij,ij->ij`, `ia,ib->iab`, `i,j->ij`): an element-wise or per-slice outer product, no GEMM, parallel over output rows;
+   - batch indices and no free extent (`ijab,ijab->ij`, `kij,kij->ij`): a batched dot, parallel over the batch, k summed in 8 partial sums (this order is the kernel's own, not dgemm's, and is independent of the thread count);
+   - one GEMM (no batch), via `ndarray::linalg::general_mat_mul`. `ferric-tensors` builds ndarray with its `blas` feature through `ndarray-linalg`, so the product is an OpenBLAS `dgemm`. Large products split output rows over rayon bands; this path is bit-identical to the serial product;
+   - batch indices with free extents (`Pia,Pib->Pab`): one dgemm per batch slice, rayon over the batch when the slices are small (OpenBLAS pinned to one thread inside), over row bands inside each slice when they are large.
+3. The contracted axis of a GEMM is summed in blocks of `GEMM_K_BLOCK` (128), a coarse pairwise summation that is measurably more accurate than one full-k product. Measured on this engine, the block costs 5-10% of single-thread GEMM speed at k above 128 (each block re-reads and rewrites the result), not the large factor an unblocked comparison would suggest.
+4. `scale` multiplies the finished product (a pass over the result), so every batch slice rounds exactly as the unbatched call would; with `out=` it is `alpha` inside the GEMM instead, and `beta` is the first block's `beta`.
+5. The result is reshaped to the output shape.
 
-An outer product (`i,j->ij`) is a GEMM with inner dimension 1. Contractions run on the CPU unless the crate is built with the `gpu` feature.
+Contractions run on the CPU unless the crate is built with the `gpu` feature.
 
 Leave `OPENBLAS_NUM_THREADS` unset (one BLAS thread inside rayon regions), as described in [Installation](../using/installation.md#threading).

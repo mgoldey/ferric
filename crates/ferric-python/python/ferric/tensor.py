@@ -390,14 +390,32 @@ def _check_path(path, n: int) -> list[tuple[int, int]]:
 
 
 def _engine_for(left: str, right: str, keep: frozenset) -> str:
+    """Which engine runs one binary step.
+
+    ferric takes every GEMM-shaped step. The batched steps (no contracted
+    index, or no free index) used to be numpy's: the engine ran one tiny GEMM
+    per batch slice and lost 3-7x. It now has rayon batched / element-wise /
+    dot kernels (MEASURED on 4 cores against ``numpy.einsum(optimize=True)``:
+    ``ijab,ijab->ij`` 1.0-1.4 ms vs 2.5 ms, ``kij,kij->ij`` 0.35 vs 1.5 ms,
+    ``Pia,Pia->P`` 0.2 vs 0.4 ms, ``ijab,ijab->ijab`` 2.9 vs 3.7 ms; one thread
+    they tie at large sizes and win small ones, where numpy's per-call
+    overhead is 10x). numpy keeps the two shapes ferric still does not win:
+
+    - a broadcast product (one side has free indices, nothing is summed);
+    - a batched dot whose batch indices come in a different order in the two
+      operands (``ijab,jiab->ij``): the engine gathers one operand first,
+      which numpy's strided loop avoids.
+    """
     shared = set(left) & set(right)
     summed = shared - keep
     lfree = set(left) - set(right)
     rfree = set(right) - set(left)
     if not summed and (not lfree or not rfree):
-        return "numpy"  # element-wise / broadcast product
+        return "ferric" if not lfree and not rfree else "numpy"
     if summed and not lfree and not rfree and shared - summed:
-        return "numpy"  # batched dot: one 1x1xK GEMM per batch slice
+        batch = shared - summed
+        same_order = [c for c in left if c in batch] == [c for c in right if c in batch]
+        return "ferric" if same_order else "numpy"
     return "ferric"
 
 
@@ -706,12 +724,12 @@ def _native_out_ok(plan: _Plan, arrays, pre, out) -> bool:
         return False
     if any(a.size == 0 for a in arrays):
         return False
-    return not any(
-        np.may_share_memory(out, x) for x in list(arrays) + [p for p in pre]
-    )
+    return not any(np.may_share_memory(out, x) for x in list(arrays) + [p for p in pre])
 
 
-def _execute(plan: _Plan, arrays, scale: float, engine=None, out=None, accumulate=False):
+def _execute(
+    plan: _Plan, arrays, scale: float, engine=None, out=None, accumulate=False
+):
     """Run ``plan``. With ``out`` the last step may write into it (see
     ``_native_out_ok``); the return value is then ``out`` itself, and
     otherwise the result array (the caller copies or adds it into ``out``)."""
