@@ -217,7 +217,7 @@ pub fn uks_fock_residual(
     let mut j = build(&total)?.0;
     if let Some(r) = route.filter(|r| r.j_aux.is_some()) {
         j.fill(0.0);
-        df_j_builder(mol, prep, r)?.build(&total, &mut j)?;
+        df_j_builder(ctx, mol, prep, r)?.build(&total, &mut j)?;
     }
     let mut ks = [Array2::<f64>::zeros((n, n)), Array2::<f64>::zeros((n, n))];
     if exx != 0.0 {
@@ -347,6 +347,7 @@ pub fn uks_hessian_parts_with(
     phases.stop(t);
     let t = phases.begin("2e skeleton + J/K first-order");
     let mut fitted = open_shell_two_electron(
+        ctx,
         mol,
         prep,
         op,
@@ -456,7 +457,7 @@ pub fn uks_response_operator(
     let route = crate::gradient::active_df_route(uks);
     let df_j = route
         .filter(|r| r.j_aux.is_some())
-        .map(|r| df_j_builder(mol, prep, r))
+        .map(|r| df_j_builder(ctx, mol, prep, r))
         .transpose()?;
     let df_k = route
         .filter(|r| r.k_aux.is_some())

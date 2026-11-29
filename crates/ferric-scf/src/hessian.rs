@@ -478,7 +478,9 @@ fn rhf_hessian_parts_with(
     add_extra_first_order(&mut first, mol, prep, config)?;
     phases.stop(t);
     let t = phases.begin("CPHF");
-    let df_j = route_j.map(|r| df_j_builder(mol, prep, r)).transpose()?;
+    let df_j = route_j
+        .map(|r| df_j_builder(ctx, mol, prep, r))
+        .transpose()?;
     let df_k = route_k
         .filter(|_| !rik_mutants.cphf_exact_k)
         .map(|r| df_k_builder(mol, prep, r))
@@ -497,7 +499,12 @@ fn rhf_hessian_parts_with(
 
 /// The `DfJ` the SCF used (same auxiliary basis, operator and budget; the
 /// Cholesky factor of the same metric), for the Coulomb part of the CPHF `G`.
+///
+/// The f32 decision is agreed over `ctx` ([`crate::df_j::DfJ::new_with_precision_on`]):
+/// the budget is each rank's own, and a KS SCF's can differ between ranks
+/// (its cgroup ceiling is taken less this rank's own XC plan).
 fn df_j_builder(
+    ctx: &ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
     route: &crate::result::DfJkRoute,
@@ -507,7 +514,8 @@ fn df_j_builder(
     })?;
     let dfbs = crate::df_gradient::aux_basis(mol, name)?;
     // The CPHF response J reads the integrals at the SCF's RI-J precision.
-    crate::df_j::DfJ::new_with_precision(
+    crate::df_j::DfJ::new_with_precision_on(
+        Some(ctx),
         route.op,
         prep,
         &dfbs,

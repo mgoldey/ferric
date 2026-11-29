@@ -69,6 +69,7 @@ pub(super) fn uhf_hessian_parts_with(
     phases.stop(t);
     let t = phases.begin("2e skeleton + J/K first-order");
     let mut fitted = open_shell_two_electron(
+        ctx,
         mol,
         prep,
         op,
@@ -111,6 +112,7 @@ pub(super) fn uhf_hessian_parts_with(
 /// orbital set: the energy is the same functional of `(D_α, D_β)`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn open_shell_two_electron(
+    ctx: &ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
     op: Operator,
@@ -290,7 +292,9 @@ pub(super) fn open_shell_two_electron(
             }
         }
     }
-    let df_j = route_j.map(|r| df_j_builder(mol, prep, r)).transpose()?;
+    let df_j = route_j
+        .map(|r| df_j_builder(ctx, mol, prep, r))
+        .transpose()?;
     let df_k = route_k.map(|r| df_k_builder(mol, prep, r)).transpose()?;
     Ok(OpenShellTwoElectron {
         two_electron,

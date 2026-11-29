@@ -798,6 +798,7 @@ pub fn rohf_hessian_parts_df_mutated(
             let [na, nb] = uhf_occupations(mol);
             let dens = &skel.densities;
             Some(open_shell_two_electron(
+                ctx,
                 mol,
                 prep,
                 op,

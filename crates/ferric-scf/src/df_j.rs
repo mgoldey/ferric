@@ -642,18 +642,36 @@ impl<'a> DfJ<'a> {
         budget_bytes: usize,
         precision: RiJPrecision,
     ) -> Result<Self, FerricError> {
+        Self::new_with_precision_on(None, op, obs, dfbs, budget_bytes, precision)
+    }
+
+    /// [`DfJ::new_with_precision`] whose f32 decision the ranks of `ctx`
+    /// agree on (`None`: this rank's alone, exactly `new_with_precision`).
+    /// Every rank builds the whole tensor against its own budget, and one
+    /// rank that cannot hold the f32 tensor (or meets a value beyond the f32
+    /// range) keeps every rank's f64, so a response J that the ranks combine
+    /// reads one set of rounded integrals. Collective over `ctx` when f32 is
+    /// asked for: every rank calls it, at the same point.
+    pub fn new_with_precision_on(
+        ctx: Option<&ParallelContext>,
+        op: Operator,
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        budget_bytes: usize,
+        precision: RiJPrecision,
+    ) -> Result<Self, FerricError> {
         if !dfj_f32_wanted(precision) {
             return Self::new(op, obs, dfbs, budget_bytes);
         }
         let naux = dfbs.nbasis();
-        let built = ThreeIndexSource::build_ri_j_f32(
+        let built = ThreeIndexSource::build_ri_j_f32_voted(
             op,
-            obs,
-            dfbs,
+            (obs, dfbs),
             budget_bytes,
             (0, naux),
             None,
             f32_rounding(),
+            &rank_f32_vote(ctx),
         )?;
         match built {
             Ok(source) => {

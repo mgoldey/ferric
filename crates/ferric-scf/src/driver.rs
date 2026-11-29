@@ -1683,6 +1683,33 @@ mod raw_budget_tests {
         assert_eq!(raw_budget(&one, 10_000, plan(500, 500)), 9_500, "pool");
     }
 
+    /// The ranks' mean plan (`node_plan_per_rank`) equalises only what
+    /// `resolve_budget_after` returns. The route budget then loses THIS
+    /// rank's NLC cache and is capped by the cgroup ceiling less THIS rank's
+    /// AO plan, so two ranks with one resolved budget and one mean plan but
+    /// different XC partitions still get different RI-J budgets: the reason
+    /// the CPHF RI-J keeps its own f32 vote (`DfJ::new_with_precision_on`).
+    #[test]
+    fn one_mean_plan_still_leaves_rank_budgets_that_differ() {
+        let resolved = 9_000; // the same on both ranks (agreed figures, mean plan)
+        let cgroup = Some(10_000);
+        let route = |resident_if_alone, nlc| {
+            budget_beside_nlc(
+                resolved,
+                true,
+                nlc,
+                lowest_ceiling(None, ceiling_beside_ao(cgroup, resident_if_alone)),
+            )
+        };
+        assert_ne!(route(2_000, 500), route(1_000, 500), "AO plans differ");
+        assert_ne!(route(0, 500), route(0, 2_000), "NLC caches differ");
+        assert_ne!(
+            budget_beside_nlc(resolved, false, 500, None),
+            budget_beside_nlc(resolved, false, 700, None),
+            "a fixed budget loses each rank's own cache"
+        );
+    }
+
     #[test]
     fn a_live_budget_does_not_count_the_cache_twice() {
         // Live, no pool: the live figure has already fallen with the cache.

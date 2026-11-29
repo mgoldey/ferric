@@ -584,7 +584,8 @@ pub fn rks_fixed_grid_fock_residual(
     if let Some(fit) = fits.j {
         j.fill(0.0);
         let dfbs = (fit.aux)()?;
-        crate::df_j::DfJ::new_with_precision(
+        crate::df_j::DfJ::new_with_precision_on(
+            Some(ctx),
             bounds.op,
             prep,
             &dfbs,
@@ -973,6 +974,7 @@ fn fitted_terms(
 /// The fitters the CPHF `G` uses: the SCF's own `DfJ` / `DfK` (the mutants
 /// swap in the exact four-centre matrices).
 fn cphf_fitters(
+    ctx: &ParallelContext,
     prep: &PreparedBasis,
     op: Operator,
     fits: KsFits<'_>,
@@ -985,7 +987,8 @@ fn cphf_fitters(
     FerricError,
 > {
     let df_j = match fits.j {
-        Some(fit) if !mutants.exact_j_response => Some(crate::df_j::DfJ::new_with_precision(
+        Some(fit) if !mutants.exact_j_response => Some(crate::df_j::DfJ::new_with_precision_on(
+            Some(ctx),
             op,
             prep,
             &(fit.aux)()?,
@@ -1118,7 +1121,7 @@ fn rks_fixed_grid_hessian_core(
     )?;
     phases.stop(t);
     let t = phases.begin("CPKS fitted J/K construction");
-    let (df_j, df_k) = cphf_fitters(prep, op, j_for_k(mutants.cphf_dfk_from_j_aux), mutants)?;
+    let (df_j, df_k) = cphf_fitters(ctx, prep, op, j_for_k(mutants.cphf_dfk_from_j_aux), mutants)?;
     phases.stop(t);
     let g = TwoElectronBuilder::new(ctx, prep, bounds)?
         .fitted(df_j, df_k, false)

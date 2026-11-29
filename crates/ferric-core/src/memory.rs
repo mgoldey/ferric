@@ -1311,6 +1311,35 @@ mod tests {
         assert_eq!(rank_budget_after(None, None, 5000, 1), None);
     }
 
+    /// The agreed path of [`resolve_budget_after`] is [`rank_budget_after`]
+    /// at one sharer on the agreed shares (node figure / sharers): it takes
+    /// the plan per rank off the share, which is the node's figure less the
+    /// node's plan, split; and a plan that uses the share up gives way to the
+    /// unplanned share budget, exactly when the node's plan uses the node up.
+    #[test]
+    fn the_agreed_shares_compose_with_the_plan_and_the_give_way_rule() {
+        const GIB: usize = 1 << 30;
+        let sharers = 2;
+        let node = 20 * GIB;
+        let share = node / sharers;
+        // (Within a byte or two of exhaustion the two round apart: 0.8 x 2
+        // bytes split is 1 byte, 0.8 x 1 byte is 0, which gives way.)
+        for plan in [0, 3 * GIB, 6 * GIB, 10 * GIB - GIB / 2, 10 * GIB, 11 * GIB] {
+            let agreed = rank_budget_after(None, Some(share), plan, 1);
+            let live = rank_budget_after(None, Some(node), plan, sharers);
+            assert_eq!(agreed, live, "plan {plan}");
+        }
+        // Under a cgroup share the same: min(cgroup, MemAvailable - plan).
+        let agreed = rank_budget_after(Some(4 * GIB), Some(share), 3 * GIB, 1);
+        let live = rank_budget_after(Some(8 * GIB), Some(node), 3 * GIB, sharers);
+        assert_eq!(agreed, live);
+        // Give way: a share the plan uses up is the share with no plan.
+        assert_eq!(
+            rank_budget_after(None, Some(share), 11 * GIB, 1),
+            rank_budget_after(None, Some(share), 0, 1)
+        );
+    }
+
     /// Ranks whose plans differ budget from their MEAN ([`node_plan_per_rank`]):
     /// 11 and 8 GiB on 20 GiB leave 0.8 x (20 - 19) / 2 = 0.4 GiB each, and
     /// the node holds 19.8 GiB. Equal plans keep the per-rank figure exactly
