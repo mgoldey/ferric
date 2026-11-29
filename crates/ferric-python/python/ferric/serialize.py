@@ -74,6 +74,19 @@ _ARRAY_ACCESSORS = (
 _SCALARS = (bool, int, float, str, type(None))
 
 
+# Getters that return a (start, stop) tuple of ints: written as a two-element
+# list, which JSON can hold (``DfMoBatches.aux_range``).
+_PAIR_FIELDS = frozenset({"aux_range"})
+
+
+def _is_int_pair(value: Any) -> bool:
+    return (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and all(isinstance(v, (int, np.integer)) for v in value)
+    )
+
+
 class ResultSchema(NamedTuple):
     """What ``to_dict`` reads from one ferric class: the getters, in output
     order (sorted, as the reflection it replaced listed them), and the
@@ -482,6 +495,8 @@ def to_dict(obj: Any, arrays: bool = False) -> dict[str, Any]:
             out[name] = _plain(value)
         elif isinstance(value, _SCALARS):
             out[name] = value
+        elif name in _PAIR_FIELDS and _is_int_pair(value):
+            out[name] = [int(value[0]), int(value[1])]
     certificate = getattr(obj, "certificate", None)
     if callable(certificate):
         out["certificate"] = _plain(certificate())

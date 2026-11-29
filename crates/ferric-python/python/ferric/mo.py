@@ -244,8 +244,12 @@ class ThreeIndex:
 
     def ovov(self, world=None) -> np.ndarray:
         """(ia|jb) as g[i, a, j, b]; summed over the ranks of ``world`` when
-        the factor is banded (every rank gets the whole tensor)."""
-        return reduce(world, contract("Pia,Pjb->iajb", self.ov, self.ov))
+        the factor is banded (every rank gets the whole tensor). A complete
+        factor already holds every row of P on every rank: its contraction is
+        returned as is, since summing replicated copies would multiply it by
+        the number of ranks."""
+        g = contract("Pia,Pjb->iajb", self.ov, self.ov)
+        return g if self.band is None else reduce(world, g)
 
 
 def _band(world, naux):
@@ -256,6 +260,21 @@ def _band(world, naux):
     return world.aux_band(naux())
 
 
+def _collective_buffer(a: np.ndarray, what: str) -> np.ndarray:
+    """``a`` as a C-contiguous float64 buffer for a collective (a copy unless
+    it already is one). Only dtypes that round-trip through float64 exactly
+    are accepted: floating types up to 64 bits. Integers beyond 2**53,
+    complex, longdouble, bool and object arrays would lose or misread values
+    in a float64 sum, so they are refused (by dtype alone, so every rank
+    refuses together, before any rank enters the collective)."""
+    if a.dtype.kind != "f" or a.dtype.itemsize > 8:
+        raise TypeError(
+            f"{what} needs a float64-compatible array (float16/32/64), "
+            f"got dtype {a.dtype}: it would not survive the float64 collective"
+        )
+    return np.ascontiguousarray(a, dtype=np.float64)
+
+
 def replicate(world, a: np.ndarray) -> np.ndarray:
     """Overwrite ``a`` on every rank with rank 0's values (in place; returns
     ``a``). A no-op without a multi-rank world."""
@@ -264,7 +283,7 @@ def replicate(world, a: np.ndarray) -> np.ndarray:
     if a.dtype == np.float64 and a.flags["C_CONTIGUOUS"]:
         world.bcast(a)
     else:
-        flat = np.ascontiguousarray(a, dtype=np.float64)
+        flat = _collective_buffer(a, "replicate")
         world.bcast(flat)
         a[...] = flat
     return a
@@ -280,7 +299,7 @@ def reduce(world, a: np.ndarray, identical: bool = True) -> np.ndarray:
     if a.dtype == np.float64 and a.flags["C_CONTIGUOUS"]:
         world.allreduce_sum(a, identical)
     else:
-        flat = np.ascontiguousarray(a, dtype=np.float64)
+        flat = _collective_buffer(a, "reduce")
         world.allreduce_sum(flat, identical)
         a[...] = flat
     return a
