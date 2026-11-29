@@ -744,9 +744,19 @@ fn mpi_rimp2_edge_panel_plan_outcomes() {
     let err = run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &refused)
         .err()
         .map(|e| e.to_string());
-    let serial_err = ri_mp2_spin_components(&mol, &obs, &dfbs, op, &rhf, &refused)
-        .err()
-        .map(|e| e.to_string());
+    // The message names the worker count, and the stage runs on a pool no
+    // wider than the rank's share of the node: take the serial path's message
+    // on that same width, whatever pool the test process started with.
+    let serial_refusal = || {
+        ri_mp2_spin_components(&mol, &obs, &dfbs, op, &rhf, &refused)
+            .err()
+            .map(|e| e.to_string())
+    };
+    let serial_err = if rayon::current_num_threads() <= ctx.rayon_threads() {
+        serial_refusal()
+    } else {
+        ctx.with_rank_pool(serial_refusal).unwrap()
+    };
     eprintln!(
         "[panel plan] rank {}/{}: refused {err:?}",
         ctx.rank, ctx.size
