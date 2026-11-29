@@ -4,7 +4,8 @@ Each map is checked against the AO-side quantity it stands for, so a wrong
 index order or a transposed coefficient block fails here rather than inside a
 method's energy:
 
-* ``Reference`` slices, gaps and denominators against the orbital energies;
+* ``Reference`` slices, gaps and denominators against the orbital energies,
+  and its occupied count after an ECP (HI, def2-SVP) against the SCF density;
 * ``transition_densities`` / ``ov_part`` / ``vo_part`` with ``jk(hermi=0)``
   against (ia|jb), (ib|ja) and (ij|ab) contracted with the same amplitudes,
   from ``ao2mo`` (water 6-31G, round-off: 1e-12);
@@ -36,8 +37,9 @@ EXACT = {
 def water():
     mol = ferric.Molecule.from_xyz(str(MOLECULES / "water.xyz"))
     bs = ferric.BasisSet.bundled("6-31g")
-    ref = Reference.from_result(ferric.run_rhf(mol, bs, **EXACT), mol)
-    return mol, bs, ferric.AoIntegrals(mol, bs), ref
+    ints = ferric.AoIntegrals(mol, bs)
+    ref = Reference.from_result(ferric.run_rhf(mol, bs, **EXACT), ints)
+    return mol, bs, ints, ref
 
 
 def test_reference_slices_and_denominators(water):
@@ -55,7 +57,7 @@ def test_reference_slices_and_denominators(water):
 
 
 def test_reference_validates_its_inputs(water):
-    mol, _, _, ref = water
+    _, bs, _, ref = water
     with pytest.raises(ValueError, match="nocc"):
         Reference(ref.mo_coeff, ref.mo_energy, 0)
     with pytest.raises(ValueError, match="mo_energy"):
@@ -72,7 +74,24 @@ def test_reference_validates_its_inputs(water):
             return ref.mo_energy
 
     with pytest.raises(ValueError, match="closed-shell"):
+        Reference.from_result(_Result(), ferric.AoIntegrals(cation, bs))
+    # A Molecule does not know the basis set's ECP: refused, not miscounted.
+    with pytest.raises(TypeError, match="AoIntegrals"):
         Reference.from_result(_Result(), cation)
+
+
+def test_reference_counts_electrons_after_the_ecp():
+    """HI in def2-SVP: iodine's 28-electron ECP leaves 26 electrons, so 13
+    occupied orbitals (Molecule.nelec() says 54). The occupied block rebuilds
+    the SCF density to the convergence of the SCF (a split at 27 would be off
+    by order one)."""
+    mol = ferric.Molecule.from_xyz_string("2\nhi\nH 0 0 0\nI 0 0 1.61\n", 0, 1)
+    bs = ferric.BasisSet.bundled("def2-svp")
+    ints = ferric.AoIntegrals(mol, bs)
+    scf = ferric.run_rhf(mol, bs, **EXACT)
+    ref = Reference.from_result(scf, ints)
+    assert mol.nelec() == 54 and ref.nocc == 13
+    assert np.abs(2.0 * ref.c_occ @ ref.c_occ.T - scf.density()).max() < 1e-8
 
 
 def test_transition_density_maps_give_the_response_integrals(water):

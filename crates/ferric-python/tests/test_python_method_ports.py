@@ -65,7 +65,7 @@ import numpy as np
 import pytest
 
 ferric = pytest.importorskip("ferric")
-from ferric.mo import ThreeIndex  # noqa: E402
+from ferric.mo import Reference, ThreeIndex  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 EXAMPLES = ROOT / "examples" / "python"
@@ -76,6 +76,9 @@ BAR = 1e-9
 
 
 def _load(name: str):
+    # The examples put their own directory on sys.path while they import their
+    # siblings; restore the whole list so nothing is left behind.
+    saved = list(sys.path)
     sys.path.insert(0, str(EXAMPLES))
     try:
         spec = importlib.util.spec_from_file_location(name, EXAMPLES / f"{name}.py")
@@ -83,7 +86,7 @@ def _load(name: str):
         spec.loader.exec_module(module)
         return module
     finally:
-        sys.path.remove(str(EXAMPLES))
+        sys.path[:] = saved
 
 
 ccd_mod = _load("ccd_from_blocks")
@@ -155,6 +158,23 @@ def test_lccd_first_iterate_is_mp3():
     # converged LCCD lies below MP3 here (a property of water, not a rule)
     e_lccd, _, _ = ccd_mod.doubles(f, orb, "lccd")
     assert e_lccd < e2 + e3
+
+
+def test_doubles_never_accepts_a_stale_residual():
+    """One amplitude, oo = vv = 1, ov = 1e-3, e = (-1, 0): the LCCD amplitude
+    is g / (D - L) = 1e-6 / (-2 - (-2 + 2e-6)) = -0.5, E = -5e-7. Checking the
+    residual at the pre-DIIS amplitudes made it vanish on the first step and
+    returned E ~ -1e-12; at the returned amplitudes the solver either reaches
+    -5e-7 or says it did not converge (plain iteration contracts by 1 - 1e-6
+    per step here, and a one-amplitude DIIS subspace is singular)."""
+    one = np.ones((1, 1, 1))
+    f = ThreeIndex(one, 1e-3 * one, one)
+    orb = Reference(np.eye(2), np.array([-1.0, 0.0]), 1)
+    try:
+        e, _, _ = ccd_mod.doubles(f, orb, "lccd")
+    except ferric.ConvergenceError:
+        return
+    assert abs(e + 5e-7) < 1e-12
 
 
 def test_doubles_refuses_unknown_method():
@@ -295,3 +315,41 @@ def test_integral_direct_and_exact_factor_routes_agree():
     w_f = tdhf_mod.tdhf(f, orb, 5).eigenvalues
     w_d = tdhf_mod.tdhf_direct(ints, orb, 5).eigenvalues
     assert np.abs(w_f - w_d).max() < 1e-10
+
+
+def test_loading_the_examples_leaves_sys_path_unchanged():
+    before = list(sys.path)
+    _load("tdhf_from_blocks")
+    assert sys.path == before
+    assert str(EXAMPLES) not in sys.path
+
+
+def test_direct_terms_cache_survives_a_failed_build():
+    """A J/K build that fails mid-block must not leave a cache entry keyed by
+    the failed block: retrying it rebuilds, never returns another block's
+    terms."""
+    mol, bs, _, _, orb = _system("water", "cc-pvdz", "cc-pvdz-ri")
+    ints = ferric.AoIntegrals(mol, bs)
+
+    class _FailOnce:
+        def __init__(self):
+            self.fail = False
+
+        def jk(self, d, **kw):
+            j, k = ints.jk(d, **kw)
+            if self.fail:
+                self.fail = False
+                return j, None  # no K: the projections after ov_part(J) raise
+            return j, k
+
+    flaky = _FailOnce()
+    terms = tdhf_mod.direct_terms(flaky, orb)
+    rng = np.random.default_rng(11)
+    x1, x2 = (rng.standard_normal((orb.nocc * orb.nvir, 2)) for _ in range(2))
+    terms(x1)
+    flaky.fail = True
+    with pytest.raises(ValueError):
+        terms(x2)
+    want = tdhf_mod.direct_terms(ints, orb)(x2)
+    got = terms(x2)
+    assert all(np.abs(g - w).max() < 1e-12 for g, w in zip(got, want))

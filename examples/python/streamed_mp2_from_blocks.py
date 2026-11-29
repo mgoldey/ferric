@@ -13,9 +13,11 @@ whole (naux, nocc, nvir) tensor. Here ``ferric.mo.stream_ov`` streams it from
 ``AoIntegrals.df_mo_batches`` in occupied batches whose size it picks from
 ``max_gb``, writing each batch once to a disk-backed ``numpy.memmap``. The
 energy is then a loop over pairs of batches (I, J >= I), reading two batches
-at a time: memory holds two batches plus one (ia|jb) block, never the full
-tensor. Off-diagonal pairs count twice, since (ia|jb) for (I, J) and (J, I)
-are transposes.
+at a time: memory holds two batches plus two (b_I, nvir, b_J, nvir) blocks,
+never the full tensor. ``max_gb`` bounds the integral stream only; the energy
+stage's blocks are sized by ``batch_size`` (see ``spin_components``).
+Off-diagonal pairs count twice, since (ia|jb) for (I, J) and (J, I) are
+transposes.
 
 Every contraction goes through ``ferric.tensor.contract``. Hartree, all
 electrons correlated.
@@ -47,7 +49,14 @@ SOS = (1.3, 0.0)  # Jung et al.'s c_os
 
 
 def spin_components(store, bounds, ref: Reference) -> tuple[float, float]:
-    """(E_os, E_ss) by pairs of occupied batches read from ``store``."""
+    """(E_os, E_ss) by pairs of occupied batches read from ``store``.
+
+    Per (I, J) pair this holds the two batches read from disk and two
+    (b_I, nvir, b_J, nvir) blocks: g = (ia|jb) and t, whose denominators are
+    built in place: 2 b^2 nvir^2 + 2 naux b nvir words. ``max_gb`` bounds
+    only the integral stream, so choose ``batch_size`` for this stage too when
+    nvir is large.
+    """
     e_occ, e_vir = ref.e_occ, ref.e_vir
     e_os = e_ss = 0.0
     for n, (i0, i1) in enumerate(bounds):
@@ -55,13 +64,13 @@ def spin_components(store, bounds, ref: Reference) -> tuple[float, float]:
         for j0, j1 in bounds[n:]:
             bj = bi if j0 == i0 else np.asarray(store[:, j0:j1, :])
             g = contract("Pia,Pjb->iajb", bi, bj)
-            d = (
-                e_occ[i0:i1, None, None, None]
-                + e_occ[None, None, j0:j1, None]
-                - e_vir[None, :, None, None]
-                - e_vir[None, None, None, :]
+            t = np.empty_like(g)  # D_ijab in place, then (ia|jb) / D
+            np.subtract(
+                e_occ[i0:i1, None, None, None], e_vir[None, :, None, None], out=t
             )
-            t = g / d
+            t += e_occ[None, None, j0:j1, None]
+            t -= e_vir[None, None, None, :]
+            np.divide(g, t, out=t)
             weight = 1.0 if j0 == i0 else 2.0
             os_ = float(contract("iajb,iajb->", t, g))
             ex = float(contract("iajb,ibja->", t, g))

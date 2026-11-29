@@ -343,3 +343,46 @@ def test_matches_ferric_einsum_where_it_applies():
     assert contract("Pia,Pjb,ijab->", a, b, c) == pytest.approx(
         ferric.einsum("Pia,Pjb,ijab->", a, b, c), rel=1e-12
     )
+
+
+def test_numpy_steps_get_ascii_labels_for_ellipsis():
+    # "..." becomes internal non-ASCII labels; numpy.einsum takes only ASCII.
+    a, b = _ops([(2, 3), (2, 3)])
+    assert contract_path("...i,...i->...", a, b).steps[0].engine == "numpy"
+    np.testing.assert_allclose(
+        contract("...i,...i->...", a, b), np.einsum("...i,...i->...", a, b)
+    )
+    a, b = _ops([(4, 2, 3), (3,)])
+    np.testing.assert_allclose(
+        contract("...ij,j->j...", a, b), np.einsum("...ij,j->j...", a, b)
+    )
+
+
+def test_ellipsis_rank_is_not_capped_by_a_label_pool():
+    x = np.ones((1,) * 26)
+    assert contract("...->...", x).shape == x.shape
+    assert contract_path("...->...", x.shape).steps == ()
+    assert contract("...,...->...", x, x).shape == x.shape  # a 26-label numpy step
+    a, b = np.full((1,) * 26 + (2,), 2.0), np.full((2,), 3.0)
+    np.testing.assert_allclose(contract("...i,i->...", a, b), np.full((1,) * 26, 12.0))
+
+
+def test_explicit_path_with_nothing_left_to_contract_is_rejected():
+    a, b = _ops([(2, 3), (4,)])  # k is summed away: one live operand
+    for fn, args in ((contract, (a, b)), (contract_path, ((2, 3), (4,)))):
+        with pytest.raises(ValueError, match="nothing to contract"):
+            fn("ij,k->ij", *args, optimize=[(0, 1)])
+    np.testing.assert_allclose(
+        contract("ij,k->ij", a, b, optimize=[]), np.einsum("ij,k->ij", a, b)
+    )
+    assert contract_path("ij,k->ij", (2, 3), (4,), optimize=[]).path == ()
+
+
+def test_empty_native_contraction_applies_scale():
+    a, b = np.ones((2, 0)), np.ones((0, 3))
+    assert contract_path("ij,jk->ik", a, b).steps[-1].engine == "ferric"
+    with np.errstate(invalid="ignore"):
+        assert np.isnan(contract("ij,jk->ik", a, b, scale=np.inf)).all()
+    np.testing.assert_array_equal(
+        contract("ij,jk->ik", a, b, scale=2.0), np.zeros((2, 3))
+    )

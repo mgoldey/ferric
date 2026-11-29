@@ -61,9 +61,24 @@ __all__ = [
 #: to this many operands after preprocessing, and falls back to greedy above.
 OPTIMAL_MAX_OPERANDS = 10
 
-# Labels substituted for "..." axes; never valid numpy einsum letters, so they
-# cannot collide with a user's labels.
-_ELLIPSIS_POOL = "".join(chr(c) for c in range(0x3B1, 0x3C9 + 1))  # Greek a..w
+# Labels substituted for "..." axes start here (Greek alpha) and run on as far
+# as the rank needs, skipping any character the spec already uses; they are
+# never numpy einsum letters, so _numpy_engine maps every label to ASCII.
+_ELLIPSIS_START = 0x3B1
+
+# numpy.einsum accepts only these 52 labels.
+_NUMPY_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _ellipsis_labels(n: int, used: set) -> str:
+    """n distinct labels, none in `used` (generated, so any rank fits)."""
+    labels = []
+    c = _ELLIPSIS_START
+    while len(labels) < n:
+        if chr(c) not in used:
+            labels.append(chr(c))
+        c += 1
+    return "".join(labels)
 
 
 # --------------------------------------------------------------------------
@@ -161,8 +176,6 @@ def _parse(spec: str, shapes: tuple[tuple[int, ...], ...]) -> tuple[list[str], s
             raise ValueError(f"einsum spec {spec!r}: '.' only as one '...' per term")
         if any(c in "->," for c in t):
             raise ValueError(f"einsum spec {spec!r} is malformed")
-    used = set(s)
-    pool = [c for c in _ELLIPSIS_POOL if c not in used]
     ell_rank = 0
     for t, shape in zip(terms, shapes):
         if "..." in t:
@@ -172,9 +185,7 @@ def _parse(spec: str, shapes: tuple[tuple[int, ...], ...]) -> tuple[list[str], s
                     f"operand of shape {shape} has fewer axes than term {t!r} names"
                 )
             ell_rank = max(ell_rank, r)
-    if ell_rank > len(pool):
-        raise ValueError(f"'...' covers {ell_rank} axes; at most {len(pool)} supported")
-    ell = "".join(pool[:ell_rank])
+    ell = _ellipsis_labels(ell_rank, set(s))
     new_terms = []
     for t, shape in zip(terms, shapes):
         if "..." in t:
@@ -459,6 +470,12 @@ def _build_plan(spec: str, shapes: tuple[tuple[int, ...], ...], optimize) -> _Pl
     n = len(live)
     # 4. Pairwise order.
     if n <= 1:
+        if isinstance(optimize, tuple) and optimize:
+            raise ValueError(
+                f"explicit path {optimize} has steps, but only {n} operand(s) are "
+                "left after preprocessing (single-operand sums, scalars), so there "
+                "is nothing to contract pairwise; pass optimize=[]"
+            )
         path: list[tuple[int, int]] = []
     elif isinstance(optimize, tuple):
         path = _check_path(optimize, n)
@@ -635,8 +652,27 @@ def _ferric_engine(spec, a, b, scale):
     return np.asarray(einsum(spec, a, b, scale=scale), dtype=np.float64)
 
 
+def _ascii_spec(spec: str) -> str:
+    """`spec` with every label renamed to a numpy letter, consistently."""
+    names: dict[str, str] = {}
+    out = []
+    for c in spec:
+        if c in ",->":
+            out.append(c)
+            continue
+        if c not in names:
+            if len(names) == len(_NUMPY_LETTERS):
+                raise ValueError(
+                    f"step {spec!r} uses more than {len(_NUMPY_LETTERS)} distinct "
+                    "indices, the most numpy.einsum can label"
+                )
+            names[c] = _NUMPY_LETTERS[len(names)]
+        out.append(names[c])
+    return "".join(out)
+
+
 def _numpy_engine(spec, a, b, scale):
-    r = np.einsum(spec, a, b)
+    r = np.einsum(_ascii_spec(spec), a, b)
     if scale != 1.0:
         r *= scale
     return np.asarray(r, dtype=np.float64)
@@ -662,7 +698,15 @@ def _execute(plan: _Plan, arrays, scale: float, engine=None):
         b = cur[j if s.left == i else i]
         step_scale = scale if s.is_final else 1.0
         run = engine if s.engine == "ferric" else _numpy_engine
+        # An empty contraction is all zeros, which the engine returns without
+        # applying scale; scale * 0 is NaN for a non-finite scale, as in
+        # scale * numpy.einsum, so apply it here.
+        post = 1.0
+        if step_scale != 1.0 and (a.size == 0 or b.size == 0):
+            step_scale, post = 1.0, step_scale
         r = run(s.spec, a, b, step_scale)
+        if post != 1.0:
+            r = r * post
         del cur[j], cur[i]
         cur.append(r)
     r = cur[0]

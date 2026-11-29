@@ -76,8 +76,10 @@ def direct_terms(ints, ref: Reference):
     def terms(x):
         if last.get("x") is None or not np.array_equal(last["x"], x):
             j, k = ints.jk(ref.transition_densities(x), hermi=0)
-            last["x"] = x.copy()
-            last["terms"] = (ref.ov_part(j), ref.vo_part(k), ref.ov_part(k))
+            computed = (ref.ov_part(j), ref.vo_part(k), ref.ov_part(k))
+            # Publish key and terms together, only once all three exist: a
+            # failure above leaves the previous complete entry in place.
+            last.update(x=x.copy(), terms=computed)
         return last["terms"]
 
     return terms

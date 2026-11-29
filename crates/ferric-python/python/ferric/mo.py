@@ -56,13 +56,25 @@ class Reference:
         object.__setattr__(self, "mo_energy", e)
 
     @classmethod
-    def from_result(cls, result, mol) -> Reference:
+    def from_result(cls, result, ints) -> Reference:
         """From an RHF or RKS result (``mo_coefficients()``,
-        ``orbital_energies()``) and the closed-shell ``Molecule`` it ran on."""
-        nelec = mol.nelec()
+        ``orbital_energies()``) and the ``AoIntegrals`` of the same molecule and
+        basis set.
+
+        The occupied count is ``ints.nelec // 2``: the electrons the SCF
+        occupies, after an ECP has removed its core electrons. A ``Molecule``
+        does not know the basis set's ECP (``Molecule.nelec()`` of HI is 54;
+        in def2-SVP the SCF occupies 26), so it is not accepted here.
+        """
+        nelec = getattr(ints, "nelec", None)
+        if not isinstance(nelec, int):
+            raise TypeError(
+                "Reference.from_result needs the AoIntegrals of the molecule and basis "
+                f"set (for its ECP-aware nelec), got {type(ints).__name__}"
+            )
         if nelec % 2:
             raise ValueError(
-                f"Reference is closed-shell; the molecule has {nelec} electrons"
+                f"Reference is closed-shell; the SCF has {nelec} electrons"
             )
         return cls(result.mo_coefficients(), result.orbital_energies(), nelec // 2)
 

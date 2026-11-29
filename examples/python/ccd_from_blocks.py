@@ -115,29 +115,38 @@ def doubles(
     tol: float = 1e-10,
     max_iter: int = 200,
 ):
-    """(E_corr, t, iterations) for method "ccd" or "lccd" (DIIS-accelerated)."""
+    """(E_corr, t, iterations) for method "ccd" or "lccd" (DIIS-accelerated).
+
+    Converged when, at the amplitudes returned, the energy moved less than
+    ``tol`` since the previous iterate and the equation residual
+    max |(ia|jb) + L(t) [+ Q(t)] - D t| is below ``10 * tol``. The residual is
+    evaluated at those same amplitudes, never at the pre-DIIS ones (whose
+    Jacobi step makes it vanish by construction).
+    """
     if method not in ("ccd", "lccd"):
         raise ValueError(f"method must be 'ccd' or 'lccd', not {method!r}")
     g, d = f.ovov(), ref.denominators()
     gt = g.transpose(0, 2, 1, 3)
     t = gt / d
-    diis, e_old = Diis(max_vecs=8), energy(g, t)
+    diis, e_old = Diis(max_vecs=8), None
     for it in range(1, max_iter + 1):
         r = gt + linear(f, t, rings)
         if method == "ccd":
             r += quadratic(g, t)
-        t_new = r / d
-        t = diis.update(t_new, t_new - t)
         e = energy(g, t)
-        if abs(e - e_old) < tol and np.abs(r - d * t).max() < 10 * tol:
+        converged = np.abs(r - d * t).max() < 10 * tol
+        if converged and e_old is not None and abs(e - e_old) < tol:
             return e, t, it
         e_old = e
+        t_new = r / d
+        t = diis.update(t_new, t_new - t)
     raise ferric.ConvergenceError(f"{method} did not converge in {max_iter} iterations")
 
 
 def reference(mol, bs) -> Reference:
     """The orbitals of a tight exact-J/K RHF."""
-    return Reference.from_result(ferric.run_rhf(mol, bs, **EXACT_JK, **TIGHT), mol)
+    scf = ferric.run_rhf(mol, bs, **EXACT_JK, **TIGHT)
+    return Reference.from_result(scf, ferric.AoIntegrals(mol, bs))
 
 
 def main() -> None:
