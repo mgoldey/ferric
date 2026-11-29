@@ -296,6 +296,9 @@ pub(super) struct PyDfMoBatches {
     half: Option<Array3<f64>>,
     plan: DfBatchPlan,
     next_row: usize,
+    /// Rows `[p0, p1)` of the fitted B this iterator yields (all of naux
+    /// unless `aux_range` was given).
+    band: (usize, usize),
 }
 
 impl PyDfMoBatches {
@@ -326,10 +329,15 @@ impl PyDfMoBatches {
                 t
             }
         };
-        let mut b = Array2::<f64>::zeros((naux, nb * k2));
-        ferric_core::linalg::par_gemm_into(1.0, &self.v_is.view(), &t.view(), 0.0, b.view_mut());
+        // B[band] = V^-1/2[band, :] . t: the fit mixes every raw row Q, so t
+        // is whole, but only this rank's rows of the product are formed.
+        let (p0, p1) = self.band;
+        let mut b = Array2::<f64>::zeros((p1 - p0, nb * k2));
+        let rows = self.v_is.slice(s![p0..p1, ..]);
+        ferric_core::linalg::par_gemm_into(1.0, &rows, &t.view(), 0.0, b.view_mut());
         drop(t);
-        Ok(b.into_shape_with_order((naux, nb, k2)).expect("contiguous"))
+        Ok(b.into_shape_with_order((p1 - p0, nb, k2))
+            .expect("contiguous"))
     }
 
     fn nbatches(&self) -> usize {
@@ -380,10 +388,16 @@ impl PyDfMoBatches {
     fn peak_gb(&self) -> f64 {
         self.plan.peak_words as f64 * 8.0 / GIB
     }
-    /// Number of auxiliary functions (B's first axis).
+    /// Length of B's first axis: the auxiliary functions, or the width of
+    /// `aux_range` when one was given.
     #[getter]
     fn naux(&self) -> usize {
-        self.dfbs.nbasis()
+        self.band.1 - self.band.0
+    }
+    /// Rows `(p0, p1)` of the full fitted B this iterator yields.
+    #[getter]
+    fn aux_range(&self) -> (usize, usize) {
+        self.band
     }
     fn __repr__(&self) -> String {
         format!(
@@ -405,6 +419,8 @@ pub(super) struct DfMoBatchesOptions<'a> {
     pub(super) max_gb: Option<f64>,
     pub(super) operator: &'a str,
     pub(super) omega: Option<f64>,
+    /// Rows `[p0, p1)` of the fitted B to yield (default: all of naux).
+    pub(super) aux_range: Option<(usize, usize)>,
 }
 
 /// `AoIntegrals.df_mo_batches`, called from the `#[pymethods]` block.
@@ -420,6 +436,7 @@ pub(super) fn df_mo_batches(
         max_gb,
         operator,
         omega,
+        aux_range,
     } = opts;
     let py = slf.py();
     let ints = slf.get();
@@ -448,6 +465,7 @@ pub(super) fn df_mo_batches(
         max_aux_shell: dfbs.shell_dims().iter().copied().max().unwrap_or(1),
         setup_metrics: DfDims::setup_metrics_for(op),
     };
+    let band = check_aux_range(aux_range, dfbs.nbasis(), "df_mo_batches")?;
     let budget_words = (max_gb * GIB / 8.0) as usize;
     let plan = df_batch_plan(dims, batch_size, budget_words).map_err(crate::errors::input_err)?;
     let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
@@ -478,7 +496,64 @@ pub(super) fn df_mo_batches(
         half,
         plan,
         next_row: 0,
+        band,
     })
+}
+
+/// `aux_range` checked against `naux`: `[p0, p1)` with `p0 <= p1 <= naux`
+/// (an empty band is allowed: a rank with no rows when ranks exceed naux).
+pub(super) fn check_aux_range(
+    r: Option<(usize, usize)>,
+    naux: usize,
+    what: &str,
+) -> PyResult<(usize, usize)> {
+    let (p0, p1) = r.unwrap_or((0, naux));
+    if p0 > p1 || p1 > naux {
+        return Err(crate::errors::input_err(format!(
+            "{what}: aux_range=({p0}, {p1}) must satisfy 0 <= p0 <= p1 <= naux={naux}"
+        )));
+    }
+    Ok((p0, p1))
+}
+
+/// Rows `[p0, p1)` of the fitted `df_mo` tensor, (p1 - p0, k1, k2):
+/// B[P] = sum_Q V^-1/2[P, Q] (Q|pq). The raw (Q|mu nu) blocks stream (about
+/// 512 MiB of AO rows at a time) and each is MO-transformed and folded into
+/// the band at once, so neither the (naux, nao, nao) nor the (naux, k1, k2)
+/// tensor is ever held: per rank, the metric factor (naux^2) plus the band.
+pub(super) fn df_mo_band(
+    op: Operator,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    c1: &Array2<f64>,
+    c2: &Array2<f64>,
+    band: (usize, usize),
+) -> Result<Array3<f64>, FerricError> {
+    let (naux, nao) = (dfbs.nbasis(), obs.nbasis());
+    let (k1, k2) = (c1.ncols(), c2.ncols());
+    let (p0, p1) = band;
+    let v = coulomb_metric_2c(op, dfbs)?;
+    let v_is = ferric_mp2::rimp2::metric_inverse_sqrt(&v, op)?;
+    drop(v);
+    let mut out = Array2::<f64>::zeros((p1 - p0, k1 * k2));
+    if p1 > p0 {
+        let block = ((1usize << 26) / (nao * nao).max(1)).max(1);
+        for (q0, q1) in aux_blocks(naux, block) {
+            let raw = eri3_block(op, obs, dfbs, q0, q1)?;
+            let mo = ferric_mp2::mo_transform::transform_3center_ov(&raw, c1, c2);
+            drop(raw);
+            let flat = mo
+                .into_shape_with_order((q1 - q0, k1 * k2))
+                .expect("contiguous");
+            let rows = v_is.slice(s![p0..p1, q0..q1]);
+            let mut part = Array2::<f64>::zeros(out.dim());
+            ferric_core::linalg::par_gemm_into(1.0, &rows, &flat.view(), 0.0, part.view_mut());
+            out += &part;
+        }
+    }
+    Ok(out
+        .into_shape_with_order((p1 - p0, k1, k2))
+        .expect("contiguous"))
 }
 
 /// Columns of a `(nao, k)` coefficient argument, read from its shape alone

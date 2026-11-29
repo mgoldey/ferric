@@ -321,8 +321,9 @@ def test_integral_direct_and_exact_factor_routes_agree():
 def test_loading_the_examples_leaves_sys_path_unchanged():
     before = list(sys.path)
     _load("tdhf_from_blocks")
+    # Exactly as found (other test modules may already have the examples
+    # directory on the path; _load must neither add to nor remove from it).
     assert sys.path == before
-    assert str(EXAMPLES) not in sys.path
 
 
 def test_direct_terms_cache_survives_a_failed_build():

@@ -233,10 +233,10 @@ def test_program_equals_eager_for_the_ccd_residual(rings, quad):
     t = rng.standard_normal((no, no, nv, nv))
     shapes = [x.shape for x in (oo, vv, ov, g, gt, t)]
     prog = tp.Program.trace(
-        lambda *x: ccd._residual(*x, rings, quad), *shapes, name="residual"
+        lambda *x: ccd._residual(*x, rings, quad, False), *shapes, name="residual"
     )
     r, e = prog(oo, vv, ov, g, gt, t)
-    r0, e0 = ccd._residual(oo, vv, ov, g, gt, t, rings, quad)
+    r0, e0 = ccd._residual(oo, vv, ov, g, gt, t, rings, quad, False)
     close(r, r0)
     assert abs(e - e0) <= 1e-11 * max(1.0, abs(e0))
     assert isinstance(e, np.float64)
@@ -249,6 +249,52 @@ def test_program_equals_eager_for_the_ccd_residual(rings, quad):
     r2, _ = prog(oo, vv, ov, g, gt, t)
     assert prog.buffer_allocs == n and prog.buffer_ptrs() == ptrs
     np.testing.assert_array_equal(r, r2)
+
+
+class _CountingWorld:
+    """A 2-rank world whose collectives change nothing (every rank holds the
+    whole factor), counting the all-reduces."""
+
+    size, rank, is_root = 2, 0, True
+
+    def __init__(self):
+        self.reduces = 0
+
+    def allreduce_sum(self, a, identical=True):
+        self.reduces += 1
+
+    def bcast(self, a):
+        pass
+
+
+def test_mpi_split_reduces_only_the_p_summed_part():
+    """With more than one rank the residual program returns the P-summed L(t)
+    apart (so doubles can all-reduce it before adding the replicated terms);
+    the sum of the parts equals the fused residual, and doubles(world=) agrees
+    with the serial run while all-reducing once up front and once per iteration."""
+    ccd = _load("ccd_from_blocks")
+    rng = np.random.default_rng(15)
+    oo, vv, ov, no, nv = _factor(rng)
+    g = rng.standard_normal((no, nv, no, nv))
+    gt = g.transpose(0, 2, 1, 3)
+    t = rng.standard_normal((no, no, nv, nv))
+    rest, lin, e = ccd._residual(oo, vv, ov, g, gt, t, True, True, True)
+    fused, e1 = ccd._residual(oo, vv, ov, g, gt, t, True, True, False)
+    close(rest + lin, fused)
+    close(lin, ccd.linear(type("F", (), {"oo": oo, "vv": vv, "ov": ov})(), t))
+    assert e == e1
+    # a converging toy system: small integrals so the iteration contracts
+    from ferric.mo import Reference, ThreeIndex
+
+    f = ThreeIndex(0.02 * oo, 0.02 * ov, 0.02 * vv)
+    orb = Reference(
+        np.eye(no + nv), np.r_[-2.0 - np.arange(no), 1.0 + np.arange(nv)], no
+    )
+    serial = ccd.doubles(f, orb, "ccd")
+    world = _CountingWorld()
+    banded = ccd.doubles(f, orb, "ccd", world=world)
+    assert abs(serial[0] - banded[0]) < 1e-12 and serial[2] == banded[2]
+    assert world.reduces == 1 + banded[2]  # (ia|jb) once, L(t) per iteration
 
 
 def test_program_equals_eager_for_the_tdhf_products():
@@ -265,6 +311,20 @@ def test_program_equals_eager_for_the_tdhf_products():
         for a, b in zip(got, want):
             assert a.shape == (no * nv, k)
             close(a, b)
+
+
+def test_tdhf_reduces_the_three_terms_once_after_the_call():
+    td = _load("tdhf_from_blocks")
+    rng = np.random.default_rng(16)
+    oo, vv, ov, no, nv = _factor(rng)
+    ref = type("R", (), {"nocc": no, "nvir": nv})()
+    f = type("F", (), {"oo": oo, "vv": vv, "ov": ov})()
+    x = rng.standard_normal((no * nv, 3))
+    world = _CountingWorld()
+    got = td.factor_terms(f, ref, world)(x)
+    assert world.reduces == 1
+    for a, b in zip(got, td.factor_terms(f, ref)(x)):
+        close(a, b)
 
 
 def test_tdhf_cache_reuses_the_last_block_and_can_be_off():

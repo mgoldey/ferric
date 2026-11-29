@@ -87,12 +87,21 @@ abi3 = ["pyo3/abi3-py310"]
 # the job on an error. Unlike the native binary it cannot size each rank's
 # rayon pool (that pool exists from `import ferric` on), so set
 # RAYON_NUM_THREADS per rank. It sidesteps the Python rank problem below
-# entirely. Point users at the CLI; do not advertise the Python API for MPI.
+# entirely. Point users at the CLI for whole calculations; the Python API is
+# for method-development scripts that opt in through `ferric.parallel`.
 #
-# READ THIS BEFORE ASSUMING THE MPI WHEEL EXPOSES AN MPI API -- IT DOES NOT.
-# There is no `run_mpi_ri_mp2` binding, and nothing in src/lib.rs names a
-# rank, a world size, or a communicator. What the feature actually changes is
-# INDIRECT and worth understanding before relying on it:
+# THE PYTHON API IS NOW SPMD-AWARE, in a small way (2026-11-29):
+# `ferric.parallel.world()` (src/parallel.rs) exposes `rank`, `size`,
+# `is_root`, `allreduce_sum`, `bcast`, `barrier` and `aux_band`, every one a
+# face on `ferric_core::parallel::ParallelContext`. `df_mo`/`df_mo_batches`
+# take `aux_range=(p0, p1)` so a rank holds only its band of the fitted
+# three-index factor, and the method-development ports in examples/python/
+# sum their contractions over the auxiliary index across ranks. See
+# site/src/using/python.md, "Distributed memory (MPI)". Without this feature
+# `world()` is rank 0 of size 1 and every collective is a no-op. There is
+# still no `run_mpi_ri_mp2` binding, and a script that does not use
+# `ferric.parallel` is not made parallel by it -- except through the
+# context every driver builds:
 #
 #   Every binding builds its context with `ParallelContext::default()`
 #   (= `ParallelContext::new()`). With `mpi` ON that constructor calls
@@ -105,26 +114,31 @@ abi3 = ["pyo3/abi3-py310"]
 #   real per-rank memory savings, from an unchanged Python script.
 #
 # The caveats are equally real, which is why this is NOT the default wheel:
-#   * ONLY THE DF/RI-JK PATH IS CORRECT UNDER MPI. The exact 4-index
-#     (`DirectJK`) path is SILENTLY WRONG at np >= 2 -- MEASURED 2026-09-16,
-#     OpenMPI 4.1.6, water/STO-3G: np=1 gives -74.9631468000 Ha converged,
-#     np=2 gives +156.3238081949 Ha with converged=false, from BOTH the wheel
-#     and a native `--features mpi` binary (so it is a library bug, not a
-#     packaging artifact). Cause: `DirectJK::build`/`build_uhf` do
-#     `*j += &total_j` and THEN Allreduce `*j` itself, but rhf.rs's
-#     incremental Fock path may hand in a buffer already holding the previous
-#     iteration's J/K -- so that carried-over content is summed across ranks
-#     too and multiplied by the world size each iteration. The DF path is
-#     unaffected and verified: water/cc-pVDZ RI-JK gives -76.0278457869 Ha on
-#     np=1 AND bit-identically on both ranks at np=2. Set `df_j_aux`/`df_k_aux`
-#     for any multi-rank run until this is fixed.
+#   * THE EXACT 4-INDEX (`DirectJK`) PATH WAS SILENTLY WRONG at np >= 2 until
+#     it was fixed (the older text of this comment recorded it as open) --
+#     MEASURED 2026-09-16, OpenMPI 4.1.6, water/STO-3G: np=1 gave
+#     -74.9631468000 Ha converged, np=2 gave +156.3238081949 Ha with
+#     converged=false. Cause: `DirectJK::build`/`build_uhf` did `*j += &total_j`
+#     and THEN Allreduced `*j` itself, but rhf.rs's incremental Fock path hands
+#     in a buffer already holding the previous iteration's J/K, so the carried
+#     content was summed across ranks and multiplied by the world size each
+#     iteration. FIXED: every exact-ERI builder reduces its rank-local
+#     partial BEFORE it touches the caller's buffer
+#     (`ferric_scf::reduce::reduce_partial_across_ranks`). Pinned by
+#     crates/ferric-scf/tests/mpi_direct_jk_incremental_carryover.rs (energies
+#     vs a serial anchor, closed and open shell, incremental and from-scratch)
+#     and mpi_direct_jk_correctness.rs, both run at np 1/2/3 by ci.yml's `mpi`
+#     job; re-verified 2026-11-29 at np 1/2/3 (and np=1/2/3 through this
+#     wheel's Python API: crates/ferric-python/tests/test_mpi_world.py). The DF
+#     path was never affected: water/cc-pVDZ RI-JK gives -76.0278457869 Ha on
+#     np=1 AND bit-identically on both ranks at np=2.
 #   * It is SPMD, not a parallel API. Every rank runs the WHOLE script
 #     independently -- all N ranks read the same input, print the same
 #     output, and write the same files (N processes racing on one path).
-#   * Python sees NO rank or size. There is no exposed `rank()`/`size()`, so
-#     a script cannot guard its own I/O with `if rank == 0`. Callers who need
-#     that must get it from mpi4py, whose MPI runtime must then be the SAME
-#     OpenMPI this extension links (see the ABI note in wheels.yml).
+#   * Python sees rank and size only through `ferric.parallel.world()`. A script
+#     that prints or writes files without `if world.is_root` does it N times.
+#     mpi4py, if used too, must be imported AFTER `ferric.parallel` and link the
+#     SAME OpenMPI this extension links (see the ABI note in wheels.yml).
 #   * Only the DF-J/DF-K SCF path is distributed this way. The genuinely
 #     MPI-parallel correlation kernels (ferric_mp2::mpi_rimp2::run_mpi_ri_mp2,
 #     ferric_rpa::mpi_rpa, ferric_gw::mpi_gw) have NO Python binding at all
