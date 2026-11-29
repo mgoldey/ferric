@@ -8,10 +8,13 @@ driver and, where one exists, PySCF's own implementation:
   amplitude equation on a three-index factor (density-fitted from ``df_mo``,
   or an exact factorization of ``ao2mo``), solved with ``solvers.Diis``;
 * `tdhf_from_blocks`: full TDHF singlet and triplet roots by
-  ``solvers.davidson_rpa`` on the same factor, never forming A or B.
+  ``solvers.davidson_rpa`` on the same factor, never forming A or B;
+* `streamed_mp2_from_blocks`: SCS- and SOS-MP2 from
+  ``AoIntegrals.df_mo_batches`` streamed once to a disk-backed memmap, the
+  energy summed over pairs of occupied batches (two batches in memory).
 
-References: run_ccd, run_mp3, run_linlccd(variant="full") and
-run_tddft(method="rpa", solver="dense") on cc-pVDZ / cc-pVDZ-RI; PySCF's
+References: run_ccd, run_mp3, run_linlccd(variant="full"),
+run_tddft(method="rpa", solver="dense") and run_scs_mp2 on cc-pVDZ / cc-pVDZ-RI; PySCF's
 ``pyscf.cc.ccd.CCD`` and ``tdscf.TDHF`` on 6-31G with exact integrals, read from
 testdata/reference/{ccd,tdhf}_from_blocks_pyscf.json (written by
 scripts/gen_pyscf_{ccd,tdhf}_from_blocks_refs.py; those tests skip without
@@ -26,7 +29,8 @@ amplitude equations are converged to 1e-10 in the energy and the Davidson
 roots to a relative residual of 1e-9, inside that bar. MEASURED 2026-11-29,
 water: CCD vs run_ccd 5.2e-12, MP3 vs run_mp3 1.2e-16, LinLCCD vs run_linlccd
 6.7e-11, exact CCD vs PySCF 3.2e-11, TDHF vs run_tddft 9.5e-14 (singlet) and
-3.5e-13 (triplet), exact TDHF vs PySCF 8.2e-11 / 8.5e-11.
+3.5e-13 (triplet), exact TDHF vs PySCF 8.2e-11 / 8.5e-11, streamed SCS-MP2
+vs run_scs_mp2 2.5e-16 (and 3.7e-15 for benzene in three batches).
 
 HOW THESE FAIL IF BROKEN (each mutation applied to the port and seen to fail):
 
@@ -37,7 +41,9 @@ HOW THESE FAIL IF BROKEN (each mutation applied to the port and seen to fail):
   two CCD comparisons fail (E_CCD moves by 5.3e-4 Ha, water); MP3 and the
   linear methods pass;
 * the (ib|ja) sign flipped in the triplet ``amb``: the triplet comparisons
-  fail (roots move by up to 7.4e-2 Ha, water) while the singlets pass.
+  fail (roots move by up to 7.4e-2 Ha, water) while the singlets pass;
+* the off-diagonal batch pairs counted once instead of twice: every
+  multi-batch streamed comparison fails, the single-batch one still passes.
 
 LCCD (CEPA(0)) with rings has no ferric driver and no PySCF reference: it is
 anchored only through its parts (the linear operator gives MP3 exactly, the
@@ -206,3 +212,39 @@ def test_tdhf_refuses_unknown_spin():
     _, _, _, f, eo, ev = _system("water", "cc-pvdz", "cc-pvdz-ri")
     with pytest.raises(ValueError, match="singlet"):
         tdhf_mod.products(f, eo, ev, "quintet")
+
+
+mp2_mod = _load("streamed_mp2_from_blocks")
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, None])
+@pytest.mark.parametrize("name", MOLS)
+def test_streamed_scs_and_sos_mp2_match_run_scs_mp2(name, batch_size, tmp_path):
+    """Pair-batched energies from the on-disk stream equal the driver's.
+
+    batch_size=1 makes every (I, J) pair a single (i, j) block, 2 mixes
+    diagonal and off-diagonal blocks of unequal size (nocc = 5), None lets
+    the planner take everything in one batch.
+    """
+    mol = ferric.Molecule.from_xyz(str(MOLECULES / f"{name}.xyz"))
+    bs, aux = ferric.BasisSet.bundled("cc-pvdz"), ferric.BasisSet.bundled("cc-pvdz-ri")
+    e_os, e_ss, plan = mp2_mod.scs_mp2(
+        mol, bs, aux, batch_size=batch_size, workdir=tmp_path
+    )
+    assert plan["n_batches"] == {1: 5, 2: 3, None: 1}[batch_size]
+    for c_os, c_ss in (mp2_mod.SCS, mp2_mod.SOS):
+        ref = ferric.run_scs_mp2(
+            mol, bs, aux, c_os=c_os, c_ss=c_ss, frozen_core=0, **DRV
+        )
+        assert abs(c_os * e_os + c_ss * e_ss - ref.scs_corr) < BAR
+    assert list(tmp_path.iterdir()) == []  # the memmap is removed
+
+
+def test_streamed_mp2_recompute_path_matches(tmp_path):
+    """A budget too small for (P|mu q) forces the recompute path; same energy."""
+    mol = ferric.Molecule.from_xyz(str(MOLECULES / "water.xyz"))
+    bs, aux = ferric.BasisSet.bundled("cc-pvdz"), ferric.BasisSet.bundled("cc-pvdz-ri")
+    e_os, e_ss, plan = mp2_mod.scs_mp2(mol, bs, aux, max_gb=2e-4, workdir=tmp_path)
+    assert plan["path"] == "recompute" and plan["n_batches"] > 1
+    ref = ferric.run_scs_mp2(mol, bs, aux, frozen_core=0, **DRV)
+    assert abs(mp2_mod.SCS[0] * e_os + mp2_mod.SCS[1] * e_ss - ref.scs_corr) < BAR
