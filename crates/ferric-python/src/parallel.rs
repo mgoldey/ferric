@@ -151,7 +151,7 @@ fn _parallel_world(py: Python<'_>) -> PyResult<PyWorld> {
         let here = threading.call_method0("current_thread")?;
         let main = threading.call_method0("main_thread")?;
         if !here.is(&main) {
-            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+            return Err(crate::errors::computation(
                 "ferric.parallel.world() must first be called from the main thread: MPI is \
                  finalized at interpreter exit, on the thread that initialized it. Call \
                  world() at the top of the script, before starting threads",

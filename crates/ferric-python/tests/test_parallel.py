@@ -212,7 +212,11 @@ class RecordingWorld:
 
 @pytest.mark.parametrize("op", [reduce, replicate])
 @pytest.mark.parametrize(
-    "dtype", [np.int64, np.uint64, np.complex128, np.bool_, np.longdouble, object]
+    "dtype",
+    [np.int64, np.uint64, np.complex128, np.bool_, object]
+    # longdouble only where it is wider than float64: on macOS arm64 (and
+    # MSVC) it IS float64, so the collective carries it losslessly.
+    + ([np.longdouble] if np.dtype(np.longdouble).itemsize > 8 else []),
 )
 def test_collectives_refuse_dtypes_float64_cannot_carry(op, dtype):
     w = RecordingWorld()
