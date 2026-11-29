@@ -2482,9 +2482,12 @@ jobs:
           echo "##### -np 1: exactness anchors (band == full range) #####"
           run_ranks mpi_rimp2_banding                      1 _water 4
           run_ranks mpi_rimp2_banding                      1 _benzene_gc 1
+          run_ranks mpi_rimp2_banding                      1 mpi_rimp2_edge_ 4
           run_ranks mpi_shared_reference                   1 _water 1
           run_ranks mpi_rimp2_cli                          1 _water 1
           run_ranks mpi_lmp2_direct                        1 striped_matches_serial_octane 1
+          run_ranks mpi_lmp2_direct                        1 one_rank_fails 1
+          run_ranks mpi_lmp2_direct                        1 rank_dependent_exchange_budget 1
           run_ranks mpi_dfjk_banding                       1 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              1 mpi_ 2
           run_ranks mpi_sad_guess_correctness              1 mpi_sad_guess_direct_rhf_water_sto3g 1
@@ -2502,9 +2505,12 @@ jobs:
           echo "##### -np 2: disjoint, EQUAL-width bands #####"
           run_ranks mpi_rimp2_banding                      2 _water 4
           run_ranks mpi_rimp2_banding                      2 _benzene_gc 1
+          run_ranks mpi_rimp2_banding                      2 mpi_rimp2_edge_ 4
           run_ranks mpi_shared_reference                   2 _water 1
           run_ranks mpi_rimp2_cli                          2 _water 1
           run_ranks mpi_lmp2_direct                        2 striped_matches_serial_octane 1
+          run_ranks mpi_lmp2_direct                        2 one_rank_fails 1
+          run_ranks mpi_lmp2_direct                        2 rank_dependent_exchange_budget 1
           run_ranks mpi_dfjk_banding                       2 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              2 mpi_ 2
           run_ranks mpi_sad_guess_correctness              2 mpi_sad_guess_direct_rhf_water_sto3g 1
@@ -2522,9 +2528,12 @@ jobs:
           echo "##### -np 3: UNEVEN bands (the case -np 2 cannot exercise) #####"
           run_ranks mpi_rimp2_banding                      3 _water 4
           run_ranks mpi_rimp2_banding                      3 _benzene_gc 1
+          run_ranks mpi_rimp2_banding                      3 mpi_rimp2_edge_ 4
           run_ranks mpi_shared_reference                   3 _water 1
           run_ranks mpi_rimp2_cli                          3 _water 1
           run_ranks mpi_lmp2_direct                        3 striped_matches_serial_octane 1
+          run_ranks mpi_lmp2_direct                        3 one_rank_fails 1
+          run_ranks mpi_lmp2_direct                        3 rank_dependent_exchange_budget 1
           run_ranks mpi_dfjk_banding                       3 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              3 mpi_ 2
           run_ranks mpi_sad_guess_correctness              3 mpi_sad_guess_direct_rhf_water_sto3g 1
