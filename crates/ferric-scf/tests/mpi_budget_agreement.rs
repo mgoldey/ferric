@@ -12,7 +12,10 @@
 //! no unset budget.
 
 use ferric_core::basis;
-use ferric_core::memory::{agree_unset_budget, node_sharers, override_available_ram_for_test};
+use ferric_core::memory::{
+    agree_unset_budget, node_sharers, override_available_ram_for_test, ENV_LEGACY_ERI3,
+    ENV_LEGACY_OOC, ENV_UNIFIED,
+};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -72,6 +75,13 @@ fn f32_need(obs: &PreparedBasis, dfbs: &PreparedBasis, band: (usize, usize)) -> 
 #[test]
 fn mpi_budget_agreement_the_hessian_ri_j_precision_is_one_choice_on_every_rank() {
     let _watchdog = Watchdog::start(std::time::Duration::from_secs(600));
+    // The scenario is an UNSET budget. A budget variable in the environment
+    // (the CI job exports FERRIC_MEM_BUDGET_GB) is itself the agreed budget on
+    // every rank, and the detected figure this test shortens is never read.
+    // `--test-threads=1` under mpirun makes the process-wide change safe.
+    for var in [ENV_UNIFIED, ENV_LEGACY_OOC, ENV_LEGACY_ERI3] {
+        std::env::remove_var(var);
+    }
     let world = ParallelContext::default();
     let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
     let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
