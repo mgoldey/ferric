@@ -301,6 +301,233 @@ every $n_{\rm quad} \ge 30$. A state with no root of weight in $(0, 1]$ is
 left unsolved: `GwResult.qp_converged` records it, and `run_gw` warns
 (`warn_gw_unconverged`).
 
+## Contour deformation for states far from the Fermi level {#continuation-and-qp-equation-contour-deformation}
+
+**The problem.** The continued fraction $C_N$ is fitted on a line that sits
+at $\mathrm{Re}\,z = \epsilon_F$. For a state near $\epsilon_F$ the real
+energy at which $C_N$ is read is close to that line, and the reading is
+stable. For a state a hartree or more away, $C_N$ is read far from every
+node, between the real poles of $\Sigma^c_p$ (the satellites at
+$\epsilon_i - \Omega_s$ and $\epsilon_a + \Omega_s$), and the value depends
+on the last digits of the node values. Measured on OH, CH3 and H2O in
+cc-pVDZ (G0W0@(RO)HF, `scripts/prototypes/gw_continuation_proto.py`): a
+random relative change of $10^{-13}$ in the 18 node values moves the
+quasiparticle energy by $A\times10^{-13}$ Ha, with $A \le 9\times10^{5}$ for every
+state within 0.6 Ha of $\epsilon_F$ and $A$ = $10^{7}$ to $10^{12}$ beyond
+1 Ha. More nodes, other node grids, Padé averaging over node subsets and
+AAA rational least squares all leave $A \ge 10^{7}$ beyond 1 Ha (the table
+at the end of this section). The amplification belongs to continuation
+itself: the data on the line do not determine the function between nearby
+real poles. Contour deformation needs no continuation of $\Sigma^c$.
+
+**Status.** This section derives the method and records the prototype
+measurements. The Rust port is pending; the code references below name the
+existing functions the port reuses.
+
+**The derivation.** Section @sec:correlation-self-energy-frequency-integral
+showed that the imaginary-axis integral
+
+$$ I_p(z) = -\frac{1}{\pi}\sum_q \int_0^\infty du'\; W_{pq}(iu')\,\frac{z - \epsilon_q}{(z - \epsilon_q)^2 + u'^2} $$
+
+is the GW self-energy while $\mathrm{Re}\,z$ lies in the gap, and a
+different function outside it: it counts state $q$ as occupied when
+$\mathrm{Re}(z - \epsilon_q) > 0$. Evaluate it at a real energy $x$ above
+$\epsilon_F$. Every virtual state with $\epsilon_F < \epsilon_a < x$ is then
+counted as occupied. Below $\epsilon_F$, every occupied state with
+$x < \epsilon_i < \epsilon_F$ is counted as virtual. Contour deformation
+adds back what the rotated contour passed over: the residues of $G$ at those
+states. The result is
+
+$$ \Sigma^c_p(x) = I_p(x) + R_p(x), \qquad R_p(x) = \sum_{a:\ \epsilon_F < \epsilon_a < x} W_{pa}(x - \epsilon_a) \;-\; \sum_{i:\ x < \epsilon_i < \epsilon_F} W_{pi}(\epsilon_i - x) , \label{eq:gw-cd-residues} $$
+
+with $W_{pq}(\nu)$ the screened element at the real frequency $\nu$.
+
+Check it on one pole. Take $W_{pq}(iu) = -2\Omega s/(u^2+\Omega^2)$. At a
+real energy with $a = x - \epsilon_q \ne 0$ the integral is
+$I = s\,\mathrm{sgn}(a)/(|a| + \Omega)$. Continue $W$ to the real axis by
+$u^2 \to -\nu^2$:
+
+$$ W(\nu) = \frac{2\Omega s}{\nu^2 - \Omega^2} . $$
+
+For a virtual $q$ crossed by $x$ ($a > 0$), $I = s/(a+\Omega)$ and the
+residue adds $W(a)$:
+
+$$ \frac{s}{a+\Omega} + \frac{2\Omega s}{(a-\Omega)(a+\Omega)} = \frac{s}{a - \Omega} , $$
+
+the exact pole $s/(x - \epsilon_q - \Omega)$ of a virtual state. For an
+occupied $q$ crossed from above ($a < 0$), $I = s/(a - \Omega)$ and the
+residue subtracts $W(-a)$:
+
+$$ \frac{s}{a-\Omega} - \frac{2\Omega s}{(a-\Omega)(a+\Omega)} = \frac{s}{a + \Omega} , $$
+
+the exact occupied pole. A state that $x$ does not cross needs no residue:
+$I$ alone already has the right sign. Since every RPA $W$ is a sum of such
+poles, (@eq:gw-cd-residues) is exact for the full $W$.
+
+Is the sum continuous as $x$ crosses $\epsilon_q$? $I$ jumps by
+$2s/\Omega = -W(0)$ there, and the residue of a virtual $q$ switches on with
+the value $W(0)$; for an occupied $q$ the residue $-W(0)$ switches off. The
+two cancel.
+
+**The real-frequency $W$.** In the PDEP basis the imaginary-axis code
+forms $\tilde W(iu) = \tilde\epsilon(iu)^{-1} - I$ with
+$\tilde\epsilon = I + \tilde\Pi$ and
+$\tilde\Pi_{\alpha\beta}(iu) = c\sum_{ia} Y_{\alpha,ia} Y_{\beta,ia}\,
+\Delta_{ia}/(\Delta_{ia}^2 + u^2)$ ($c = 4$ closed shell, 2 per spin;
+`ferric-rpa/src/energy.rs::eval_inv_dielectric_matrices`). The same
+expression at $u^2 = -\nu^2$ is the real-frequency dielectric matrix, so one
+routine taking the signed $u^2$ serves both axes:
+
+$$ W_{pq}(\nu) = M_{pq}^{\mathsf T}\left[\tilde\epsilon(\nu)^{-1} - I\right] M_{pq}, \qquad \tilde\Pi_{\alpha\beta}(\nu) = c\sum_{ia} \frac{Y_{\alpha,ia}Y_{\beta,ia}\,\Delta_{ia}}{\Delta_{ia}^2 - \nu^2} . $$
+
+It costs what one frequency of the imaginary-axis build costs:
+$O(n_{ov}M^2)$ for $\tilde\Pi$ and $O(M^3)$ for the inverse.
+
+**The integral at a real energy.** $I_p(x)$ is
+`ferric-gw/src/sigma.rs::sigma_c_at_z_product` at $z = x$. The kernel
+identity of section @sec:correlation-self-energy-product-integration holds
+for real $a$: $x_1 = (a - iu_0)/(a + iu_0)$ then lies on the unit circle and
+`ProductQuadrature::cauchy` integrates it as before. Only $a = 0$ exactly
+(the energy equal to a propagator energy) is singular, a set of measure zero
+that the sum (@eq:gw-cd-residues) makes continuous.
+
+> **Verified equation @eq:gw-cd-residues** · the residue decomposition
+>
+> For a single-pole $W$, $I(x) + R(x)$ equals the exact G0W0 pole in all
+> four cases (virtual or occupied state, crossed or not), symbolically; the
+> occupied residue with the opposite sign does not. $I + R$ is continuous at
+> $x = \epsilon_q$. The product rule at a real energy plus the residues
+> reproduces the pole sum to $10^{-14}$ for states 0.55 to 4.2 Ha from
+> $\epsilon_F$, including a residue frequency above the first RPA pole.
+> The PDEP-type solve for $W(\nu)$ equals the Casida pole sum at real and
+> imaginary frequencies to $10^{-30}$; the prefactor 2 instead of 4 does not.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/gw_contour_deformation_sympy.py`, claims CD1 to CD4 |
+> | Negative control | the flipped occupied residue sign (CD1); prefactor 2 (CD2) |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-gw/src/sigma.rs::sigma_c_at_z_product`, `ferric-rpa/src/energy.rs::eval_inv_dielectric_matrices` |
+>
+> <!-- verified: id=gw.cd.residues; script=scripts/gw_contour_deformation_sympy.py; claim=CD1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/sigma.rs::sigma_c_at_z_product, ferric-rpa/src/energy.rs::eval_inv_dielectric_matrices; registry=gw -->
+
+**The quasiparticle equation on the real axis.** The CD $\Sigma^c_p(x)$
+has the real poles of the exact self-energy, so the four-point stencil with
+$h = 0.05$ Ha of `deriv_real` would straddle them. The prototype takes the
+slope by a central difference with $h = 10^{-6}$ Ha, runs Newton from the
+linearized start to a step below $10^{-9}$ Ha (the product rule's
+barycentric/plain branch switch leaves jumps of order $10^{-10}$ that a
+tighter step cannot resolve), and accepts the root when Newton converges with
+$Z \ge 0.8$. The start $x = \epsilon_p$ is itself a propagator energy, where
+the Cauchy kernel is singular; the prototype shifts it by $2\times10^{-10}$
+Ha, and a port should take the one-sided limit $\pm W_{pp}(0)/2$ of that term. Otherwise it takes the root of largest weight $Z \in (0, 1]$ in
+$\epsilon_p \pm 1$ Ha, the rule of `ferric-gw/src/sigma.rs::qp_root_by_weight`,
+with one addition: a bracket whose bisected midpoint has
+$|f| > 10^{-8}$ is a pole of $\Sigma^c$, not a root. On exact data this
+rule reproduces the largest-weight exact root of every state of the three
+molecules (states with split weight, $Z$ = 0.34 to 0.88, included).
+
+**Where to switch.** Inside the conditioned region the continuation is
+accurate and costs no real-frequency $W$, and replacing it there would move
+golden values by the continuation error. The proposal keeps the Thiele
+fraction for a state only when two tests pass, and uses CD otherwise:
+
+$$ \text{CD if}\quad |\epsilon_p - \epsilon_F| > X \quad\text{or}\quad A > A_{\max},
+\qquad A = Z\left(\tfrac12\sum_k |g_k f_k|^2\right)^{1/2}, \label{eq:gw-cd-gate} $$
+
+with $g_k = \partial C_N(x)/\partial f_k$ at the Thiele root $x$. The
+factor $\tfrac12$ is the variance of the real part of a circular complex
+perturbation, so $A$ is the root-mean-square response of the QP energy to
+relative node noise of unit size, the quantity the prototype measured with
+random draws; $g_k$ comes from forward-mode differentiation of the Thiele
+recursion, $O(N^3)$ for all $k$ (`thiele_sensitivity` in the prototype).
+Over 240 (state, grid) pairs the estimate is within a factor 0.27 to 590 of
+the drawn $A$, median 1.1.
+
+The constants come from the measurements. $u = 10^{-15}$ is the node floor
+(QP shifts between equivalent builds fit $A\times10^{-15}$ Ha), and
+$\tau = 10^{-9}$ Ha is one decade below the tightest QP comparison in the
+suite ($10^{-8}$ Ha), so $A_{\max} = \tau/u = 10^{6}$. $X$ is the largest
+distance below which every measured state has $A \le A_{\max}$: $0.646$ Ha
+(CH3 $\beta$ MO 1, $A = 2\times10^{5}$); the first state above $A_{\max}$
+sits at $0.701$ Ha (CH3 $\alpha$ MO 8, $4\times10^{6}$). $X = 0.6$ Ha
+rounds that down and is the window the open-shell test already uses.
+
+Why both tests? $A$ alone misses a state that is stable because it is
+biased: OH $\alpha$ MO 7 at 1.28 Ha on the 20-point grid has
+$A = 5\times10^{5}$ and a Thiele error of $4\times10^{-5}$ Ha. The distance
+alone misses a molecule whose amplification rises closer to $\epsilon_F$
+than on this set, since $A$ is not monotone in $d$ (CH3 $\alpha$ MO 1 at
+0.85 Ha has $4\times10^{8}$, H2O MO 7 at 0.94 Ha $2\times10^{7}$). A
+single fitted line is no substitute: the line
+$\log_{10}A \le c_0 + c_1 d + r$ that bounds every measured state
+($c_0 = 1.13$, $c_1 = 7.36$, $r = 2.07$ over $d < 1.2$ Ha, n_quad = 100)
+gives $X = (\log_{10}A_{\max} - c_0 - r)/c_1 = 0.38$ Ha, which would move
+states with $A \approx 10^{3}$ to CD for nothing. On the prototype set
+every state with $d \le 0.6$ Ha has $A < A_{\max}$ on both grids, so the
+rule changes no QP energy inside the window.
+
+> **Verified equation @eq:gw-cd-gate** · the amplification in the gate
+>
+> For circular complex noise $\xi$, $E[(\mathrm{Re}\,c\,\xi)^2] = |c|^2/2$,
+> so $A$ in (@eq:gw-cd-gate) is the root-mean-square response that random
+> draws measure; the forward-mode $g_k$ equals an 80-digit central difference of
+> the same continued fraction.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/gw_contour_deformation_sympy.py`, claim CD5 |
+> | Negative control | none separate: both checks compare with an independent route |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-gw/src/pade.rs::fit`, `ferric-gw/src/sigma.rs::solve_qp_for_mo_with` |
+>
+> <!-- verified: id=gw.cd.gate; script=scripts/gw_contour_deformation_sympy.py; claim=CD5; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/pade.rs::fit, ferric-gw/src/sigma.rs::solve_qp_for_mo_with; registry=gw -->
+
+**What the candidates measured.** OH (both spins), CH3 (both spins) and H2O,
+cc-pVDZ / cc-pvdz-ri, every state (115 with $d < 5$ Ha, plus the 1s cores).
+$A_{\rm node}$: rms response to $10^{-13}$ relative noise on the data the
+method consumes; $A_{\rm in}$: the same with the noise on $L_{pq}$ and
+$\epsilon$, everything recomputed; error: QP minus the largest-weight root of
+the exact real-axis Casida pole sum on the same $L_{pq}$. Data: ferric's
+product rule at n_quad = 100 (the emulation matches ferric's QP energies to
+$\le 8\times10^{-10}$ Ha inside 0.6 Ha). Bands: $d < 0.6$ / $0.6$ to $1.5$ /
+$> 1.5$ Ha.
+
+| Method | $A_{\rm node}$ in / mid / far | $A_{\rm in}$ in / mid / far | error (Ha) in / mid / far | cost per state |
+|---|---|---|---|---|
+| Thiele, 18 nodes (current) | $2\times10^{5}$ / $4\times10^{10}$ / $2\times10^{12}$ | $5\times10^{3}$ / $3\times10^{8}$ / $2\times10^{12}$ | $5\times10^{-9}$ / $6\times10^{-3}$ / $0.2$ | 18 $\Sigma(iu)$ |
+| Thiele, 24 nodes | $2\times10^{5}$ / $4\times10^{10}$ / $7\times10^{12}$ | $3\times10^{5}$ / $8\times10^{9}$ / $8\times10^{12}$ | $3\times10^{-8}$ / $4\times10^{-3}$ / $0.2$ | 24 $\Sigma(iu)$ |
+| Thiele, 32 nodes | $2\times10^{5}$ / $3\times10^{10}$ / $3\times10^{11}$ | $3\times10^{3}$ / $6\times10^{10}$ / $10^{11}$ | $2\times10^{-10}$ / $2\times10^{-3}$ / $0.1$ | 32 $\Sigma(iu)$ |
+| Thiele, 18 GL nodes | $3\times10^{5}$ / $3\times10^{10}$ / $3\times10^{12}$ | $4\times10^{3}$ / $10^{9}$ / $4\times10^{12}$ | $9\times10^{-9}$ / $6\times10^{-3}$ / $0.4$ | 18 $\Sigma(iu)$ |
+| Thiele, 32 GL nodes | $2\times10^{5}$ / $5\times10^{10}$ / $6\times10^{11}$ | $4\times10^{4}$ / $2\times10^{10}$ / $2\times10^{11}$ | $2\times10^{-10}$ / $3\times10^{-3}$ / $0.1$ | 32 $\Sigma(iu)$ |
+| Schott averaging (72 fits) | $2\times10^{5}$ / $10^{10}$ / $7\times10^{11}$ | $10^{4}$ / $3\times10^{9}$ / $3\times10^{11}$ | $2\times10^{-8}$ / $4\times10^{-3}$ / $0.1$ | 101 $\Sigma(iu)$, 72 fits |
+| AAA + Froissart cleanup | $7\times10^{5}$ / $2\times10^{10}$ / $8\times10^{12}$ | $6\times10^{4}$ / $5\times10^{9}$ / $3\times10^{12}$ | $4\times10^{-9}$ / $10^{-3}$ / $0.2$ | 101 $\Sigma(iu)$ |
+| CD, residue $W$ continued | $9$ / $8\times10^{9}$ / $10^{14}$ | $0.8$ / $10^{9}$ / $3\times10^{12}$ | $2\times10^{-14}$ / $5\times10^{-5}$ / $3\times10^{-2}$ | $\Sigma(x)$ per step |
+| CD, real-frequency $W$ | $10^{-2}$ / $5\times10^{-2}$ / $3\times10^{-2}$ | $0.8$ / $1$ / $20$ | $2\times10^{-14}$ / $2\times10^{-14}$ / $3\times10^{-14}$ | 12 / 55 / $2.5\times10^{4}$ $W(\nu)$, median |
+
+One $W(\nu)$ costs one frequency of the imaginary-axis build. The far-band
+CD cost is the largest-weight scan: beyond 1.5 Ha Newton lands at $Z < 0.8$
+for 47 of 59 states (split weight), and the scan over $\pm1$ Ha evaluates
+$\Sigma$ at about $10^{3}$ energies. Newton alone costs 10 to 100.
+
+At n_quad = 20 (the open-shell test's grid) every method, CD included, sits
+$\sim2\times10^{-7}$ Ha from the exact root inside 0.6 Ha and CD reaches
+$3\times10^{-6}$ Ha far out: that is the $W$ quadrature
+(node error $2.9\times10^{-4}$ Ha at 20 points, $8\times10^{-13}$ at 100),
+not the continuation. More nodes, a different grid, averaging and AAA buy
+accuracy near $\epsilon_F$ (AAA: $3\times10^{-12}$ Ha on exact data) but no
+conditioning beyond 0.6 Ha. CD with the residue $W$ itself continued from
+the imaginary axis (cdwac) inherits the same amplification once the residue
+frequency passes the first RPA pole.
+
+**What is proven and what is not.** The identities are proven for a sum of
+RPA poles, which is every $W$ the code builds. The prototype measures
+conditioning and accuracy on three small molecules in one basis; it does not
+cover KS references, large basis sets, or PDEP truncation
+($\texttt{trunc\_thresh} > 0$), where $\tilde W(\nu)$ is the projected
+matrix and the CD answer is exact for that projection, not for the full RI
+$W$.
+
 ## The algorithm {#continuation-and-qp-equation-algorithm}
 
 | Step | Quantity | Cost | Function |
@@ -360,6 +587,10 @@ the PDEP truncation when it is enabled.
 | Source | What it gives |
 |---|---|
 | `scripts/gw_self_energy_sympy.py`, claims 4, 5, 6 | the proofs |
+| `scripts/gw_contour_deformation_sympy.py`, claims CD1 to CD5; `scripts/prototypes/gw_continuation_proto.py` | contour deformation: proofs and the prototype measurements |
+| Golze, Wilhelm, van Setten and Rinke, *J. Chem. Theory Comput.* **14**, 4856 (2018) | contour deformation for molecular core and deep states |
+| Schott, Locht, Lundgren *et al.*, *Phys. Rev. B* **93**, 075104 (2016) | Padé averaging over node subsets |
+| Nakatsukasa, Sète and Trefethen, *SIAM J. Sci. Comput.* **40**, A1494 (2018) | the AAA rational approximation |
 | Vidberg and Serene, *J. Low Temp. Phys.* **29**, 179 (1977) | Thiele–Padé continuation |
 | Zhu and Chan, *J. Chem. Theory Comput.* **17**, 727 (2021) | the `gw_ac` conventions matched here |
 | Wilhelm, Golze, Talirz *et al.*, *J. Phys. Chem. Lett.* **9**, 306 (2018) | analytic-continuation G0W0 for molecules |

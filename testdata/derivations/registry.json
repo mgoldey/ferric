@@ -1037,13 +1037,15 @@
         "book/src/20-gw-bse/02-screened-interaction.md#screened-interaction-dielectric-matrix-single-pole",
         "book/src/20-gw-bse/04-cohsex.md#cohsex-static-limit",
         "book/src/20-gw-bse/05-continuation-and-qp-equation.md#continuation-and-qp-equation-quasiparticle-equation",
+        "book/src/20-gw-bse/05-continuation-and-qp-equation.md#continuation-and-qp-equation-contour-deformation",
         "book/src/20-gw-bse/06-eigenvalue-self-consistency.md#eigenvalue-self-consistency-update"
       ],
       "scripts": [
         "scripts/gw_self_energy_sympy.py",
         "scripts/rpa_quadrature_sympy.py",
         "scripts/gw_hybrid_vmf_sympy.py",
-        "scripts/gw_evgw_sympy.py"
+        "scripts/gw_evgw_sympy.py",
+        "scripts/gw_contour_deformation_sympy.py"
       ]
     },
     "harmonic-frequencies": {

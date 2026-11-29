@@ -1852,6 +1852,14 @@ CASES = [
         ],
     ),
     (
+        "gw_contour_deformation_sympy.py",
+        10,
+        [
+            ("R_OCC_SIGN = -1", "R_OCC_SIGN = +1", "FAIL [CD1]"),
+            ("PREF_CLOSED = 4", "PREF_CLOSED = 2", "FAIL [CD2]"),
+        ],
+    ),
+    (
         "gw_hybrid_vmf_sympy.py",
         15,
         [
