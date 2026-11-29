@@ -98,10 +98,16 @@ fn production_maps() -> DirectConfig {
     }
 }
 
-/// `alkane_<n>` / 6-31G / cc-pVDZ-RI at eps = 1e-4 with the production maps,
-/// striped over the world and then serial, on every rank.
-fn run_alkane(n: usize) -> Case {
-    let ctx = ParallelContext::default();
+/// `alkane_<n>` / 6-31G / cc-pVDZ-RI with its serial RHF reference.
+struct Alkane {
+    mol: Molecule,
+    obs_bs: ferric_core::basis::BasisSet,
+    obs: PreparedBasis,
+    dfbs: PreparedBasis,
+    rhf: ferric_scf::ScfResult,
+}
+
+fn alkane(n: usize) -> Alkane {
     let xyz = format!(
         "{}/../../testdata/molecules/alkane_{n}.xyz",
         env!("CARGO_MANIFEST_DIR")
@@ -115,7 +121,28 @@ fn run_alkane(n: usize) -> Case {
     // Serial SCF on every rank: `for_rank(0, 1)` has no MPI world.
     let serial_ctx = ParallelContext::for_rank(0, 1);
     let rhf = solve_rhf(&serial_ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).unwrap();
-    assert!(rhf.converged, "rank {}: RHF must converge", ctx.rank);
+    assert!(rhf.converged, "RHF must converge");
+    Alkane {
+        mol,
+        obs_bs,
+        obs,
+        dfbs,
+        rhf,
+    }
+}
+
+/// `alkane_<n>` / 6-31G / cc-pVDZ-RI at eps = 1e-4 with the production maps,
+/// striped over the world and then serial, on every rank.
+fn run_alkane(n: usize) -> Case {
+    let ctx = ParallelContext::default();
+    let Alkane {
+        mol,
+        obs_bs,
+        obs,
+        dfbs,
+        rhf,
+    } = alkane(n);
+    let op = Operator::coulomb();
 
     // The production model (Fock screen on), as the CLI runs it.
     let cfg = AmplitudeLmp2Config::production(1e-4, n, None);
@@ -299,4 +326,139 @@ fn mpi_lmp2_direct_striped_memory_alkane() {
     if case.ctx.size > 1 {
         assert!(lo < case.strips_serial as f64, "no rank's strips shrank");
     }
+}
+
+/// Ends the process (exit 124, so `mpirun` fails) unless the returned flag is
+/// set within `secs`: a rank blocked in a collective its failed peer never
+/// joins hangs forever, and a hang must fail the test instead.
+fn watchdog(secs: u64, what: &'static str) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = done.clone();
+    std::thread::spawn(move || {
+        for _ in 0..secs {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+        }
+        eprintln!("TIMEOUT after {secs} s: {what} (a rank is stuck in a collective)");
+        std::process::exit(124);
+    });
+    done
+}
+
+/// Each place where one rank may fail alone (its own memory gate) while its
+/// peers go on to a collective: the last rank is made to fail there, and
+/// every rank must return an error, within the watchdog's time, instead of
+/// the others hanging in the next exchange.
+#[test]
+fn mpi_lmp2_direct_one_rank_fails_octane() {
+    use ferric_mp2::lmp2_direct::{inject_rank_failure, FailPoint};
+    let ctx = ParallelContext::default();
+    let a = alkane(8);
+    let cfg = AmplitudeLmp2Config::production(1e-4, 8, None);
+    let maps = DirectConfig {
+        mpi: Some(ctx),
+        ..DirectConfig::production()
+    };
+    for at in [
+        FailPoint::Preflight,
+        FailPoint::Fits,
+        FailPoint::Gather,
+        FailPoint::Solve,
+    ] {
+        let done = watchdog(300, "one-rank failure");
+        if ctx.rank + 1 == ctx.size {
+            inject_rank_failure(Some(at));
+        }
+        let res = amplitude_lmp2_direct(
+            &a.mol,
+            &a.obs,
+            &a.obs_bs,
+            &a.dfbs,
+            Operator::coulomb(),
+            &a.rhf,
+            &cfg,
+            &maps,
+        );
+        inject_rank_failure(None);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = res.err().map(|e| e.to_string());
+        eprintln!("[fail {at:?}] rank {}/{}: {err:?}", ctx.rank, ctx.size);
+        // At one rank the gather never runs (no stripe): nothing to fail.
+        if at == FailPoint::Gather && ctx.size == 1 {
+            continue;
+        }
+        assert!(
+            err.is_some(),
+            "rank {}: {at:?} failure not reported",
+            ctx.rank
+        );
+        assert!(
+            ctx.all_true(err.is_some()),
+            "{at:?}: some rank did not return the error"
+        );
+    }
+}
+
+/// The strip exchange's rounds are planned from a stage-3 budget that can
+/// differ by rank (it is what the memory budget leaves beside that rank's
+/// strips). Here the last rank alone plans with a 4 KiB budget (so many
+/// small rounds) while the others keep the default: the ranks must still
+/// exchange identical layouts, so the energy is the default plan's, bit for
+/// bit (the strips are copies, whatever the rounds), and every rank reports
+/// the same round count. Ranks that disagree on the round count deadlock in
+/// the exchange: the watchdog turns that into a failure.
+#[test]
+fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
+    let ctx = ParallelContext::default();
+    let done = watchdog(300, "rank-dependent exchange budget");
+    let a = alkane(8);
+    let cfg = AmplitudeLmp2Config::production(1e-4, 8, None);
+    let maps = DirectConfig {
+        mpi: Some(ctx),
+        ..DirectConfig::production()
+    };
+    let run = || {
+        amplitude_lmp2_direct(
+            &a.mol,
+            &a.obs,
+            &a.obs_bs,
+            &a.dfbs,
+            Operator::coulomb(),
+            &a.rhf,
+            &cfg,
+            &maps,
+        )
+    };
+    let (base, st_base) = run().unwrap();
+    let last = ctx.rank + 1 == ctx.size;
+    ferric_mp2::lmp2_direct::override_strip_exchange_budget(last.then_some(4096));
+    let tight = run();
+    ferric_mp2::lmp2_direct::override_strip_exchange_budget(None);
+    let (tight, st_tight) = tight.unwrap();
+    eprintln!(
+        "[rank-dependent budget] rank {}/{}: rounds {} -> {}, e_corr 0x{:016x} / 0x{:016x}",
+        ctx.rank,
+        ctx.size,
+        st_base.strip_exchange_rounds,
+        st_tight.strip_exchange_rounds,
+        base.e_corr.to_bits(),
+        tight.e_corr.to_bits()
+    );
+    assert_eq!(
+        base.e_corr.to_bits(),
+        tight.e_corr.to_bits(),
+        "rank {}: the exchange rounds moved the energy",
+        ctx.rank
+    );
+    let (hi, lo) = ctx.all_reduce_extremes(st_tight.strip_exchange_rounds as f64);
+    assert_eq!(hi, lo, "ranks report different round counts");
+    if ctx.size > 1 {
+        assert!(
+            st_tight.strip_exchange_rounds > st_base.strip_exchange_rounds,
+            "the small budget did not split the exchange further"
+        );
+    }
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
 }

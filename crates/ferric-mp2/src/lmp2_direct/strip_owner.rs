@@ -16,24 +16,39 @@
 //! restricted to the owner's aux shells). One ragged all-to-all per round
 //! then sends rank `r`, for each occupied `i` its pairs read, the rows of
 //! `i`'s strip on `r`'s own aux set and `r`'s own columns. The message needs
-//! no header: for sender `s` and receiver `r`, occupied `i` ascending, aux
-//! shell `sp` in `owned(s) ∩ aux_ext_r[i]` ascending, an
-//! `(n_sp × |virt_ext_r[i]|)` row-major block. A receiver's strip has the
-//! shape it had before and the serial strip's values: entries are copied,
-//! never recomputed, so every (shell triple) is evaluated once over the job.
+//! no header. The exchange moves UNITS `(i, sp)`, `sp` running over the
+//! serial aux set of `i`, i-major; unit `(i, sp)` is sent by the owner of
+//! `sp` to every `r` with `sp` in `aux_ext_r[i]`, as an
+//! `(n_sp × |virt_ext_r[i]|)` row-major block. For sender `s` and receiver
+//! `r` a round's message is its units in order, those `s` owns and `r`
+//! reads. A receiver's strip has the shape it had before and the serial
+//! strip's values: entries are copied, never recomputed, so every (shell
+//! triple) is evaluated once over the job.
 //!
-//! Rounds: contiguous occupied ranges whose largest per-rank send and
-//! receive stay within about an eighth of the largest total (and within the
-//! stage-3 scratch budget and MPI's int count); every rank computes the same
-//! rounds from the same maps, and they check it before the first exchange.
-//! A round's partial strips are dropped once packed and its held strips are
-//! allocated only then, so the two sets never coexist in full.
+//! Rounds ([`plan_rounds`]): contiguous runs of units. Occupieds are grouped
+//! whole while a round's largest per-rank send and receive stay within the
+//! cap (about an eighth of the largest per-rank total, within the stage-3
+//! exchange allowance and MPI's int count); an occupied larger than the cap
+//! alone is split by aux shell across rounds of its own, so only a single
+//! aux shell's block can exceed the cap (the same floor as one aux-shell task
+//! in [`run_aux_tasks`](super::run_aux_tasks)). The rounds must be identical
+//! on every rank, or a receiver decodes a layout its sender did not pack:
+//! the allowance depends on the rank's own strips, so the ranks take the
+//! SMALLEST one (an all-reduce min), derive the rounds from the same maps,
+//! and compare a hash of the plan (min == max) before the first exchange.
+//!
+//! Memory: a rank's partial strips, its held strips (allocated in the round
+//! that first fills them while its partial strips are freed once packed), and
+//! one round's send and receive buffers. The plan bounds all three together
+//! against the memory budget and the ranks refuse together, before any
+//! partial strip is allocated, when one of them cannot fit.
 //!
 //! Prototype: `scripts/prototypes/mpi_lmp2_strip_owner_proto.py` (fake ranks:
 //! each piece built once, tasks == serial, strips bit-identical; at C20 at
 //! most ~75 MiB received per rank against 3.3M / 6.5M / 15.8M shell triples
 //! saved at 2 / 3 / 6 ranks).
 
+use std::ops::Range;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -41,7 +56,7 @@ use ferric_core::error::FerricError;
 
 use super::{
     attach_strips, aux_own_coeffs, aux_shell_occupieds, aux_tasks, run_aux_tasks, shell_funcs,
-    sorted_union, BatchCtx, BatchOut, DirectStats, RankStripe, Strip,
+    sorted_union, strip_heap_bytes, BatchCtx, BatchOut, DirectStats, RankStripe, Strip,
 };
 
 /// Per rank, per occupied: the extended aux shells and virtuals of that
@@ -63,57 +78,261 @@ fn extended(
     (aux, vir)
 }
 
-/// Contiguous `[i0, i1)` occupied ranges whose largest per-rank send and
-/// receive (f64 elements) stay within `cap` (a single occupied may exceed it
-/// and then goes alone). `elems[i][s][r]` = what `s` sends `r` for `i`.
-pub(super) fn exchange_rounds(elems: &[Vec<Vec<usize>>], cap: usize) -> Vec<(usize, usize)> {
-    let no = elems.len();
-    let size = elems.first().map_or(0, |e| e.len());
-    let mut rounds = Vec::new();
-    let (mut lo, mut send, mut recv) = (0, vec![0usize; size], vec![0usize; size]);
-    for (i, m) in elems.iter().enumerate() {
-        let over = (0..size).any(|s| send[s] + m[s].iter().sum::<usize>() > cap)
-            || (0..size).any(|r| recv[r] + (0..size).map(|s| m[s][r]).sum::<usize>() > cap);
-        if over && lo < i {
-            rounds.push((lo, i));
-            lo = i;
-            send.iter_mut().for_each(|x| *x = 0);
-            recv.iter_mut().for_each(|x| *x = 0);
+/// Stage 3's memory limits under a rank stripe.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Stage3Budget {
+    /// [`DirectConfig::scratch_budget_bytes`](super::DirectConfig::scratch_budget_bytes)
+    /// as configured: the task scratch and the exchange buffers stay within it.
+    pub(super) scratch: usize,
+    /// The memory budget of the solve gate, which this rank's strips and
+    /// buffers must fit together (`None`: ungated).
+    pub(super) total: Option<usize>,
+}
+
+/// One exchange round: the units `[u0, u1)` it moves (flattened, i-major).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Round {
+    pub(super) units: (usize, usize),
+    /// Largest per-rank send or receive total of the round (f64 elements).
+    pub(super) max_count: usize,
+    /// This rank's send and receive totals (f64 elements).
+    pub(super) mine: (usize, usize),
+}
+
+/// The round under construction: per-rank send and receive totals.
+struct Open {
+    send: Vec<usize>,
+    recv: Vec<usize>,
+    lo: usize,
+}
+
+impl Open {
+    fn fits(&self, add_s: &[usize], add_r: &[usize], cap: usize) -> bool {
+        self.send.iter().zip(add_s).all(|(a, b)| a + b <= cap)
+            && self.recv.iter().zip(add_r).all(|(a, b)| a + b <= cap)
+    }
+
+    fn add(&mut self, add_s: &[usize], add_r: &[usize]) {
+        self.send.iter_mut().zip(add_s).for_each(|(a, b)| *a += b);
+        self.recv.iter_mut().zip(add_r).for_each(|(a, b)| *a += b);
+    }
+
+    /// Close `[lo, hi)` as a round (nothing when it is empty).
+    fn close(&mut self, hi: usize, me: usize, rounds: &mut Vec<Round>) {
+        if self.lo < hi {
+            let max_count = self
+                .send
+                .iter()
+                .chain(&self.recv)
+                .copied()
+                .max()
+                .unwrap_or(0);
+            rounds.push(Round {
+                units: (self.lo, hi),
+                max_count,
+                mine: (self.send[me], self.recv[me]),
+            });
         }
-        for s in 0..size {
-            for r in 0..size {
-                send[s] += m[s][r];
-                recv[r] += m[s][r];
-            }
+        self.lo = hi;
+        self.send.fill(0);
+        self.recv.fill(0);
+    }
+}
+
+/// Dense per-rank send/receive increments of unit `k` of occupied `i`, added
+/// into `(s, r)` (`unit` fills `flows` with `(receiver, f64 count)` and
+/// returns the sender).
+fn add_unit(
+    unit: &impl Fn(usize, usize, &mut Vec<(usize, usize)>) -> usize,
+    (i, k): (usize, usize),
+    flows: &mut Vec<(usize, usize)>,
+    (s, r): (&mut [usize], &mut [usize]),
+) {
+    let sender = unit(i, k, flows);
+    for &(to, c) in flows.iter() {
+        s[sender] += c;
+        r[to] += c;
+    }
+}
+
+/// The largest per-rank send or receive total over the whole exchange
+/// (f64 elements). `units[i]` is occupied `i`'s unit count.
+pub(super) fn traffic_most(
+    units: &[usize],
+    size: usize,
+    unit: &impl Fn(usize, usize, &mut Vec<(usize, usize)>) -> usize,
+) -> usize {
+    let (mut send, mut recv) = (vec![0usize; size], vec![0usize; size]);
+    let mut flows = Vec::new();
+    for (i, &n) in units.iter().enumerate() {
+        for k in 0..n {
+            add_unit(unit, (i, k), &mut flows, (&mut send, &mut recv));
         }
     }
-    if lo < no || no == 0 {
-        rounds.push((lo, no));
+    send.iter().chain(&recv).copied().max().unwrap_or(0)
+}
+
+/// The exchange rounds (module doc): runs of whole occupieds while the
+/// round's largest per-rank send and receive stay within `cap` elements; an
+/// occupied over `cap` by itself is split by unit into rounds of its own (a
+/// single unit over `cap` goes alone). Holds O(ranks) counters, never a
+/// per-occupied traffic matrix. A pure function of its inputs, so ranks that
+/// pass the same maps and `cap` get the same rounds.
+pub(super) fn plan_rounds(
+    units: &[usize],
+    size: usize,
+    me: usize,
+    cap: usize,
+    unit: &impl Fn(usize, usize, &mut Vec<(usize, usize)>) -> usize,
+) -> Vec<Round> {
+    let mut rounds = Vec::new();
+    let mut open = Open {
+        send: vec![0; size],
+        recv: vec![0; size],
+        lo: 0,
+    };
+    let (mut add_s, mut add_r) = (vec![0usize; size], vec![0usize; size]);
+    let mut flows = Vec::new();
+    let mut u = 0usize;
+    for (i, &n) in units.iter().enumerate() {
+        add_s.fill(0);
+        add_r.fill(0);
+        for k in 0..n {
+            add_unit(unit, (i, k), &mut flows, (&mut add_s, &mut add_r));
+        }
+        if add_s.iter().chain(&add_r).all(|&x| x <= cap) {
+            if !open.fits(&add_s, &add_r, cap) {
+                open.close(u, me, &mut rounds);
+            }
+            open.add(&add_s, &add_r);
+            u += n;
+            continue;
+        }
+        // Larger than a round by itself: split it by unit.
+        open.close(u, me, &mut rounds);
+        for k in 0..n {
+            add_s.fill(0);
+            add_r.fill(0);
+            add_unit(unit, (i, k), &mut flows, (&mut add_s, &mut add_r));
+            if !open.fits(&add_s, &add_r, cap) {
+                open.close(u, me, &mut rounds);
+            }
+            open.add(&add_s, &add_r);
+            u += 1;
+        }
+    }
+    open.close(u, me, &mut rounds);
+    if rounds.is_empty() {
+        rounds.push(Round {
+            units: (0, 0),
+            max_count: 0,
+            mine: (0, 0),
+        });
     }
     rounds
 }
 
-/// Round size (f64 elements): an eighth of the largest per-rank send or
-/// receive, so the transport buffers stay a fraction of the strips a rank
-/// holds, within the stage-3 scratch budget and MPI's int count. A pure
-/// function of maps every rank shares, so every rank gets the same rounds.
-fn round_cap(elems: &[Vec<Vec<usize>>], budget_bytes: usize) -> usize {
-    let size = elems.first().map_or(0, |e| e.len());
-    let mut most = 0usize;
-    for x in 0..size {
-        let send: usize = elems.iter().map(|m| m[x].iter().sum::<usize>()).sum();
-        let recv: usize = elems
-            .iter()
-            .map(|m| (0..size).map(|s| m[s][x]).sum::<usize>())
-            .sum();
-        most = most.max(send).max(recv);
+/// FNV-1a over the cap and the round boundaries: equal on two ranks iff (up
+/// to a hash collision) their plans are.
+fn plan_hash(cap: usize, rounds: &[Round]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let words = [cap, rounds.len()]
+        .into_iter()
+        .chain(rounds.iter().flat_map(|r| [r.units.0, r.units.1]));
+    for w in words {
+        for b in (w as u64).to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
     }
-    let hard = (budget_bytes / 16).clamp(1, (i32::MAX as usize) / 2);
+    h
+}
+
+/// Round size (f64 elements): an eighth of the largest per-rank total, so
+/// the transport buffers stay a fraction of the strips a rank holds, within
+/// the SMALLEST rank's exchange allowance (send + receive, 16 bytes per
+/// element) and MPI's int count.
+fn round_cap(most: usize, smallest_allowance: usize) -> usize {
+    let hard = (smallest_allowance / 16).clamp(1, (i32::MAX as usize) / 2);
     most.div_ceil(EXCHANGE_ROUNDS).clamp(1, hard)
 }
 
 /// Target number of exchange rounds (see [`round_cap`]).
 const EXCHANGE_ROUNDS: usize = 8;
+
+// See `override_strip_exchange_budget`.
+static EXCHANGE_BUDGET_OVERRIDE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Test-only: plan this process's strip exchange rounds as if its exchange
+/// allowance were `bytes` (`None`: the real one). It MAY differ by rank: that
+/// is the rank-dependent budget the round planner must agree on.
+#[doc(hidden)]
+pub fn override_strip_exchange_budget(bytes: Option<usize>) {
+    EXCHANGE_BUDGET_OVERRIDE.store(bytes.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Largest bytes of strips live at once over the exchange: occupied `i`'s
+/// partial strip lives until the round that packs its last unit, its held
+/// strip from the round that receives its first, in occupied order, so at
+/// any time the live strips are within `P_{>=i} + H_{<=i}` for some `i`.
+fn strips_peak(partial: &[usize], held: &[usize]) -> usize {
+    let mut after: usize = partial.iter().sum();
+    let mut before = 0usize;
+    let mut peak = after;
+    for (p, h) in partial.iter().zip(held) {
+        before += h;
+        peak = peak.max(after + before);
+        after -= p;
+    }
+    peak
+}
+
+/// The rounds every rank agrees on (module doc), or the same error on every
+/// rank. Collective.
+fn agreed_rounds(
+    pctx: &ferric_core::parallel::ParallelContext,
+    units: &[usize],
+    unit: &impl Fn(usize, usize, &mut Vec<(usize, usize)>) -> usize,
+    allowance: usize,
+) -> Result<Vec<Round>, FerricError> {
+    let allowance = match EXCHANGE_BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => allowance,
+        b => b,
+    };
+    let (_, smallest) = pctx.all_reduce_extremes(allowance.min(1 << 52) as f64);
+    let cap = round_cap(traffic_most(units, pctx.size, unit), smallest as usize);
+    let rounds = plan_rounds(units, pctx.size, pctx.rank, cap, unit);
+    let h = plan_hash(cap, &rounds) & ((1 << 52) - 1);
+    let (hi, lo) = pctx.all_reduce_extremes(h as f64);
+    if hi != lo {
+        return Err(FerricError::General(format!(
+            "lmp2_direct: ranks planned different strip exchange rounds (plan hashes {lo} .. \
+             {hi}, {} rounds here at cap {cap})",
+            rounds.len()
+        )));
+    }
+    // The plan is the same everywhere, so every rank refuses alike.
+    if let Some(r) = rounds.iter().find(|r| r.max_count > i32::MAX as usize) {
+        return Err(FerricError::General(format!(
+            "lmp2_direct: strip exchange round {:?} moves {} values to or from one rank, over \
+             MPI's int count; one aux shell's strip block is that large",
+            r.units, r.max_count
+        )));
+    }
+    Ok(rounds)
+}
+
+/// The unit range of occupied `i` inside the round `(u0, u1)` (relative to
+/// `i`'s first unit `off[i]`).
+fn span(off: &[usize], i: usize, (u0, u1): (usize, usize)) -> Range<usize> {
+    let (a, b) = (off[i].max(u0), off[i + 1].min(u1));
+    if a < b {
+        a - off[i]..b - off[i]
+    } else {
+        0..0
+    }
+}
 
 /// Stage 3 with one owner per aux-shell task (module doc). Returns this
 /// rank's strips (its own partners' shape) as [`BatchOut`]s carrying the
@@ -123,7 +342,7 @@ pub(super) fn owned_aux_major_pass(
     ctx: &BatchCtx<'_>,
     stripe: &RankStripe,
     doms: (&[Vec<usize>], &[Vec<usize>]),
-    budget_bytes: usize,
+    budget: Stage3Budget,
     stats: &mut DirectStats,
 ) -> Result<Vec<BatchOut>, FerricError> {
     let pctx = stripe.ctx;
@@ -147,6 +366,7 @@ pub(super) fn owned_aux_major_pass(
         .iter()
         .map(|p| extended(p, doms))
         .collect();
+    let (my_aux, my_vir) = &local[me];
 
     // Task ownership: contiguous aux shells by slab size.
     let own = aux_own_coeffs(&gctx, stats);
@@ -157,12 +377,83 @@ pub(super) fn owned_aux_major_pass(
         .map(|(sp, _, ax)| (dims_df[*sp] * ax.nsf * ax.nnf) as f64)
         .collect();
     let cuts = crate::mpi_rimp2::contiguous_cost_split(&cost, size);
-    let shells_of: Vec<Vec<usize>> = (0..size)
-        .map(|r| tasks[cuts[r]..cuts[r + 1]].iter().map(|t| t.0).collect())
+    let mut owner_of = vec![usize::MAX; ctx.dfbs.nshells()];
+    for (r, run) in cuts.windows(2).enumerate() {
+        for t in &tasks[run[0]..run[1]] {
+            owner_of[t.0] = r;
+        }
+    }
+    // This rank's strips: the partial ones it builds, the ones its pairs read.
+    let partial_bytes: Vec<usize> = (0..no)
+        .map(|i| {
+            let rows: usize = g_aux[i]
+                .iter()
+                .filter(|&&sp| owner_of[sp] == me)
+                .map(|&sp| dims_df[sp])
+                .sum();
+            if rows == 0 {
+                0
+            } else {
+                strip_heap_bytes(rows, g_vir[i].len(), naux, nv)
+            }
+        })
         .collect();
-    let mut owns_shell = vec![false; ctx.dfbs.nshells()];
-    for &sp in &shells_of[me] {
-        owns_shell[sp] = true;
+    let held_bytes: Vec<usize> = (0..no)
+        .map(|i| {
+            if stripe.needed[i] {
+                let rows: usize = my_aux[i].iter().map(|&sp| dims_df[sp]).sum();
+                strip_heap_bytes(rows, my_vir[i].len(), naux, nv)
+            } else {
+                0
+            }
+        })
+        .collect();
+    let partial_total: usize = partial_bytes.iter().sum();
+    let live_strips = strips_peak(&partial_bytes, &held_bytes);
+
+    // The exchange plan, agreed before any strip exists.
+    let in_set = |set: &[usize], sp: usize| set.binary_search(&sp).is_ok();
+    let units: Vec<usize> = g_aux.iter().map(Vec::len).collect();
+    let unit = |i: usize, k: usize, out: &mut Vec<(usize, usize)>| -> usize {
+        let sp = g_aux[i][k];
+        out.clear();
+        for (r, (aux_r, vir_r)) in local.iter().enumerate() {
+            if in_set(&aux_r[i], sp) {
+                out.push((r, dims_df[sp] * vir_r[i].len()));
+            }
+        }
+        owner_of[sp]
+    };
+    let left = |used: usize| {
+        budget.total.map_or(budget.scratch, |b| {
+            budget.scratch.min(b.saturating_sub(used))
+        })
+    };
+    let rounds = agreed_rounds(&pctx, &units, &unit, left(live_strips))?;
+    let buffers = rounds
+        .iter()
+        .map(|r| 8 * (r.mine.0 + r.mine.1))
+        .max()
+        .unwrap_or(0);
+    let fits = budget.total.is_none_or(|b| live_strips + buffers <= b);
+    if !pctx.all_true(fits) {
+        let gb = |b: usize| b as f64 / 1e9;
+        return Err(FerricError::MemoryExhausted(match budget.total {
+            Some(b) if !fits => format!(
+                "lmp2_direct: rank {me}'s stage-3 strips ({:.3} GB at most at once: {:.3} GB \
+                 of partial strips it builds, {:.3} GB it reads) and its largest exchange \
+                 round's buffers ({:.3} GB) are over the memory budget of {:.3} GB; raise \
+                 [memory] budget_gb / FERRIC_MEM_BUDGET_GB or run on more ranks",
+                gb(live_strips),
+                gb(partial_total),
+                gb(held_bytes.iter().sum()),
+                gb(buffers),
+                gb(b)
+            ),
+            _ => "lmp2_direct: another rank's stage-3 strips and exchange buffers are over \
+                  its memory budget"
+                .to_string(),
+        }));
     }
 
     // Partial strips: the serial strip on this rank's shells only.
@@ -171,7 +462,7 @@ pub(super) fn owned_aux_major_pass(
             let mine: Vec<usize> = g_aux[i]
                 .iter()
                 .copied()
-                .filter(|&sp| owns_shell[sp])
+                .filter(|&sp| owner_of[sp] == me)
                 .collect();
             if mine.is_empty() {
                 Strip::absent()
@@ -181,12 +472,13 @@ pub(super) fn owned_aux_major_pass(
         })
         .map(Mutex::new)
         .collect();
+    // The tasks run beside the partial strips only (the held ones come later).
     let mut out = run_aux_tasks(
         &gctx,
         &own,
         &partial,
         &tasks[cuts[me]..cuts[me + 1]],
-        budget_bytes,
+        left(partial_total).max(1),
         stats,
     );
     drop(tasks);
@@ -196,48 +488,33 @@ pub(super) fn owned_aux_major_pass(
         .map(|m| m.into_inner().expect("strip lock"))
         .collect();
 
-    // What each rank sends each rank, per occupied (the same on every rank).
-    let in_set = |set: &[usize], sp: usize| set.binary_search(&sp).is_ok();
-    let elems: Vec<Vec<Vec<usize>>> = (0..no)
-        .map(|i| {
-            (0..size)
-                .map(|s| {
-                    (0..size)
-                        .map(|r| {
-                            let (aux_r, vir_r) = (&local[r].0[i], &local[r].1[i]);
-                            shells_of[s]
-                                .iter()
-                                .filter(|&&sp| in_set(aux_r, sp))
-                                .map(|&sp| dims_df[sp] * vir_r.len())
-                                .sum()
-                        })
-                        .collect()
-                })
-                .collect()
-        })
-        .collect();
-    let rounds = exchange_rounds(&elems, round_cap(&elems, budget_bytes));
-    let (hi, lo) = pctx.all_reduce_extremes(rounds.len() as f64);
-    if hi != lo {
-        return Err(FerricError::General(format!(
-            "lmp2_direct: ranks disagree on the strip exchange rounds ({lo} vs {hi})"
-        )));
-    }
-
     // This rank's strips, in the shape its own pairs read, allocated in the
-    // round that fills them (a round's partial strips are freed once packed,
-    // so the held strips grow while the partial ones shrink).
-    let (my_aux, my_vir) = &local[me];
+    // round that first fills them (a partial strip is freed once its last
+    // unit is packed, so the held strips grow while the partial ones shrink).
+    let mut off = vec![0usize; no + 1];
+    for i in 0..no {
+        off[i + 1] = off[i] + units[i];
+    }
     let mut mine: Vec<Option<Strip>> = (0..no).map(|_| None).collect();
+    // A layout mismatch is recorded, not returned: every rank still joins
+    // every round, and the ranks fail together after the last one.
+    let mut bad: Option<String> = None;
     let t_x = Instant::now();
     let mut sent = 0usize;
-    for &(i0, i1) in &rounds {
-        let mut send = Vec::new();
+    for round in &rounds {
+        let (u0, u1) = round.units;
+        let occ = off.partition_point(|&o| o <= u0).saturating_sub(1)
+            ..off[..no].partition_point(|&o| o < u1);
+        let mut send = Vec::with_capacity(round.mine.0);
         let mut counts = vec![0usize; size];
         for (r, (aux_r, vir_r)) in local.iter().enumerate() {
             let at = send.len();
-            for (i, p) in partial.iter().enumerate().take(i1).skip(i0) {
-                for &sp in shells_of[me].iter().filter(|&&sp| in_set(&aux_r[i], sp)) {
+            for i in occ.clone() {
+                let p = &partial[i];
+                for &sp in &g_aux[i][span(&off, i, round.units)] {
+                    if owner_of[sp] != me || !in_set(&aux_r[i], sp) {
+                        continue;
+                    }
                     for f in offs_df[sp]..offs_df[sp] + dims_df[sp] {
                         let row = p.b.row(p.row_pos[f]);
                         send.extend(vir_r[i].iter().map(|&a| row[p.col_pos[a]]));
@@ -249,41 +526,68 @@ pub(super) fn owned_aux_major_pass(
                 sent += 8 * counts[r];
             }
         }
-        for p in &mut partial[i0..i1] {
-            *p = Strip::absent();
+        if send.len() != round.mine.0 && bad.is_none() {
+            bad = Some(format!(
+                "lmp2_direct: rank {me} packed {} strip values for round {:?}, the plan {}",
+                send.len(),
+                round.units,
+                round.mine.0
+            ));
+        }
+        for i in occ.clone() {
+            if off[i] < off[i + 1] && off[i + 1] <= u1 {
+                partial[i] = Strip::absent();
+            }
         }
         let (recv, at) = pctx.all_to_all_v(&send, &counts)?;
         drop(send);
-        for (i, slot) in mine.iter_mut().enumerate().take(i1).skip(i0) {
-            if stripe.needed[i] {
+        for i in occ.clone() {
+            if stripe.needed[i] && u0 <= off[i] && off[i] < u1 {
                 let rows = shell_funcs(ctx.dfbs, &my_aux[i]);
-                *slot = Some(Strip::zeros(rows, my_vir[i].clone(), naux, nv));
+                mine[i] = Some(Strip::zeros(rows, my_vir[i].clone(), naux, nv));
             }
         }
-        for (s, shells) in shells_of.iter().enumerate() {
-            let mut k = at[s];
-            for (i, slot) in mine.iter_mut().enumerate().take(i1).skip(i0) {
-                let Some(st) = slot.as_mut() else { continue };
+        for s in 0..size {
+            let piece = &recv[at[s]..at[s + 1]];
+            let mut k = 0usize;
+            for i in occ.clone() {
+                let Some(st) = mine[i].as_mut() else { continue };
                 let ncol = st.cols.len();
-                for &sp in shells.iter().filter(|&&sp| in_set(&my_aux[i], sp)) {
+                for &sp in &g_aux[i][span(&off, i, round.units)] {
+                    if owner_of[sp] != s || !in_set(&my_aux[i], sp) {
+                        continue;
+                    }
                     for f in offs_df[sp]..offs_df[sp] + dims_df[sp] {
-                        let row = st.row_pos[f];
-                        st.b.row_mut(row)
-                            .as_slice_mut()
-                            .expect("strip rows are contiguous")
-                            .copy_from_slice(&recv[k..k + ncol]);
+                        if let Some(vals) = piece.get(k..k + ncol) {
+                            let row = st.row_pos[f];
+                            st.b.row_mut(row)
+                                .as_slice_mut()
+                                .expect("strip rows are contiguous")
+                                .copy_from_slice(vals);
+                        }
                         k += ncol;
                     }
                 }
             }
-            if k != at[s + 1] {
-                return Err(FerricError::General(format!(
-                    "lmp2_direct: strip message from rank {s} has {} values, the layout {}",
-                    at[s + 1] - at[s],
-                    k - at[s]
-                )));
+            if k != piece.len() && bad.is_none() {
+                bad = Some(format!(
+                    "lmp2_direct: strip message from rank {s} has {} values, the layout {k}",
+                    piece.len()
+                ));
             }
         }
+    }
+    // Occupieds this rank reads with no unit at all (an empty aux set).
+    for (i, slot) in mine.iter_mut().enumerate() {
+        if stripe.needed[i] && slot.is_none() {
+            let rows = shell_funcs(ctx.dfbs, &my_aux[i]);
+            *slot = Some(Strip::zeros(rows, my_vir[i].clone(), naux, nv));
+        }
+    }
+    if !pctx.all_true(bad.is_none()) {
+        return Err(FerricError::General(bad.unwrap_or_else(|| {
+            "lmp2_direct: another rank's strip exchange did not match its plan".to_string()
+        })));
     }
     stats.t_strip_exchange_s = t_x.elapsed().as_secs_f64();
     stats.strip_exchange_bytes = sent;
@@ -299,31 +603,244 @@ pub(super) fn owned_aux_major_pass(
 
 #[cfg(test)]
 mod tests {
-    use super::exchange_rounds;
+    use super::{plan_hash, plan_rounds, round_cap, strips_peak, traffic_most, Round};
+
+    /// The planner this module had before the unit split: whole occupieds,
+    /// `elems[i][s][r]` = what `s` sends `r` for `i` (an occupied over `cap`
+    /// goes alone). The reference the unit planner must reproduce whenever no
+    /// occupied exceeds the cap.
+    fn dense_rounds(elems: &[Vec<Vec<usize>>], cap: usize) -> Vec<(usize, usize)> {
+        let no = elems.len();
+        let size = elems.first().map_or(0, |e| e.len());
+        let mut rounds = Vec::new();
+        let (mut lo, mut send, mut recv) = (0, vec![0usize; size], vec![0usize; size]);
+        for (i, m) in elems.iter().enumerate() {
+            let over = (0..size).any(|s| send[s] + m[s].iter().sum::<usize>() > cap)
+                || (0..size).any(|r| recv[r] + (0..size).map(|s| m[s][r]).sum::<usize>() > cap);
+            if over && lo < i {
+                rounds.push((lo, i));
+                lo = i;
+                send.iter_mut().for_each(|x| *x = 0);
+                recv.iter_mut().for_each(|x| *x = 0);
+            }
+            for s in 0..size {
+                for r in 0..size {
+                    send[s] += m[s][r];
+                    recv[r] += m[s][r];
+                }
+            }
+        }
+        if lo < no || no == 0 {
+            rounds.push((lo, no));
+        }
+        rounds
+    }
+
+    /// `elems[i][s][r]` as units: occupied `i` has one unit per sender `s`
+    /// (unit `k` is sent by rank `k`).
+    fn as_units(
+        elems: &[Vec<Vec<usize>>],
+    ) -> (
+        Vec<usize>,
+        impl Fn(usize, usize, &mut Vec<(usize, usize)>) -> usize + '_,
+    ) {
+        let size = elems.first().map_or(0, |e| e.len());
+        let unit = move |i: usize, k: usize, out: &mut Vec<(usize, usize)>| {
+            out.clear();
+            out.extend(elems[i][k].iter().copied().enumerate());
+            k
+        };
+        (vec![size; elems.len()], unit)
+    }
+
+    /// Occupied `i`'s unit `k` occupies flat unit `offs[i] + k`; turn unit
+    /// rounds back into occupied rounds (valid when no occupied is split).
+    fn occupied_rounds(rounds: &[Round], per_occ: usize) -> Vec<(usize, usize)> {
+        rounds
+            .iter()
+            .map(|r| (r.units.0 / per_occ, r.units.1 / per_occ))
+            .collect()
+    }
 
     fn elems(per_i: &[usize], size: usize) -> Vec<Vec<Vec<usize>>> {
         per_i.iter().map(|&e| vec![vec![e; size]; size]).collect()
     }
 
+    /// The review's case: one rank, per-occupied payloads [2, 1, 1, 32]. Caps
+    /// 2 and 3 give the same NUMBER of rounds but different boundaries, so
+    /// comparing counts (the old cross-rank check) cannot tell two ranks'
+    /// plans apart and a receiver would decode a layout its sender did not
+    /// pack. The plan hash does tell them apart.
     #[test]
-    fn rounds_cover_every_occupied_once_in_order() {
-        for cap in [1, 5, 13, 1000] {
-            let e = elems(&[3, 0, 7, 2, 2, 9, 1], 2);
-            let r = exchange_rounds(&e, cap);
-            assert_eq!(r.first().map(|x| x.0), Some(0));
-            assert_eq!(r.last().map(|x| x.1), Some(7));
-            assert!(r.windows(2).all(|w| w[0].1 == w[1].0 && w[0].0 < w[0].1));
-        }
-        assert_eq!(exchange_rounds(&elems(&[3, 0, 7], 2), 1000), vec![(0, 3)]);
-        assert_eq!(exchange_rounds(&[], 10), vec![(0, 0)]);
+    fn rounds_with_equal_counts_can_have_different_boundaries() {
+        let e = elems(&[2, 1, 1, 32], 1);
+        let (a, b) = (dense_rounds(&e, 2), dense_rounds(&e, 3));
+        assert_eq!(a, vec![(0, 1), (1, 3), (3, 4)]);
+        assert_eq!(b, vec![(0, 2), (2, 3), (3, 4)]);
+        assert_eq!(a.len(), b.len());
+        let (units, unit) = as_units(&e);
+        let (pa, pb) = (
+            plan_rounds(&units, 1, 0, 2, &unit),
+            plan_rounds(&units, 1, 0, 3, &unit),
+        );
+        assert_eq!(occupied_rounds(&pa, 1), a);
+        assert_eq!(occupied_rounds(&pb, 1), b);
+        assert_ne!(plan_hash(2, &pa), plan_hash(3, &pb));
+        // Same cap, same maps: same plan, same hash (what every rank checks).
+        assert_eq!(
+            plan_hash(2, &pa),
+            plan_hash(2, &plan_rounds(&units, 1, 0, 2, &unit))
+        );
+    }
+
+    /// The cap is a function of the SMALLEST allowance only (the all-reduce
+    /// min every rank feeds): two ranks with different allowances plan with
+    /// the same cap.
+    #[test]
+    fn round_cap_follows_the_smallest_allowance() {
+        let most = 1 << 20;
+        assert_eq!(round_cap(most, usize::MAX), most / 8);
+        assert_eq!(round_cap(most, 16 * 1000), 1000);
+        assert_eq!(round_cap(most, 0), 1);
+        assert_eq!(
+            round_cap(usize::MAX / 2, usize::MAX),
+            (i32::MAX as usize) / 2
+        );
     }
 
     #[test]
-    fn rounds_respect_the_cap_unless_one_occupied_exceeds_it() {
-        let e = elems(&[3, 3, 3, 20, 3], 3);
-        for (i0, i1) in exchange_rounds(&e, 18) {
-            let send: usize = (i0..i1).map(|i| e[i][0].iter().sum::<usize>()).sum();
-            assert!(send <= 18 || i1 - i0 == 1, "round [{i0},{i1}) sends {send}");
+    fn rounds_cover_every_unit_once_in_order() {
+        for cap in [1, 5, 13, 1000] {
+            let e = elems(&[3, 0, 7, 2, 2, 9, 1], 2);
+            let (units, unit) = as_units(&e);
+            let r = plan_rounds(&units, 2, 0, cap, &unit);
+            assert_eq!(r.first().map(|x| x.units.0), Some(0));
+            assert_eq!(r.last().map(|x| x.units.1), Some(14));
+            assert!(r
+                .windows(2)
+                .all(|w| w[0].units.1 == w[1].units.0 && w[0].units.0 < w[0].units.1));
         }
+        let (units, unit) = as_units(&[]);
+        assert_eq!(
+            plan_rounds(&units, 1, 0, 10, &unit),
+            vec![Round {
+                units: (0, 0),
+                max_count: 0,
+                mine: (0, 0)
+            }]
+        );
+    }
+
+    /// Whenever every occupied fits the cap the unit planner groups whole
+    /// occupieds exactly as the dense one did, and its totals are the dense
+    /// ones (without the dense matrix).
+    #[test]
+    fn unit_rounds_match_the_dense_planner_when_occupieds_fit() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m) as usize
+        };
+        for _ in 0..200 {
+            let (no, size) = (1 + next(12), 1 + next(5));
+            let e: Vec<Vec<Vec<usize>>> = (0..no)
+                .map(|_| {
+                    (0..size)
+                        .map(|_| (0..size).map(|_| next(9)).collect())
+                        .collect()
+                })
+                .collect();
+            let (units, unit) = as_units(&e);
+            let most = traffic_most(&units, size, &unit);
+            let occ_max = e
+                .iter()
+                .map(|m| {
+                    let s = (0..size).map(|s| m[s].iter().sum::<usize>()).max().unwrap();
+                    let r = (0..size)
+                        .map(|r| (0..size).map(|s| m[s][r]).sum())
+                        .max()
+                        .unwrap();
+                    s.max(r)
+                })
+                .max()
+                .unwrap();
+            for cap in [occ_max.max(1), occ_max + next(40), most.max(1)] {
+                let me = next(size as u64);
+                let p = plan_rounds(&units, size, me, cap, &unit);
+                assert_eq!(occupied_rounds(&p, size), dense_rounds(&e, cap));
+                for r in &p {
+                    let (u0, u1) = (r.units.0 / size, r.units.1 / size);
+                    let send: usize = (u0..u1).map(|i| e[i][me].iter().sum::<usize>()).sum();
+                    let recv: usize = (u0..u1)
+                        .map(|i| (0..size).map(|s| e[i][s][me]).sum::<usize>())
+                        .sum();
+                    assert_eq!(r.mine, (send, recv));
+                    assert!(r.max_count <= cap);
+                }
+            }
+            let send_tot =
+                (0..size).map(|s| e.iter().map(|m| m[s].iter().sum::<usize>()).sum::<usize>());
+            let recv_tot = (0..size).map(|r| {
+                e.iter()
+                    .map(|m| (0..size).map(|s| m[s][r]).sum::<usize>())
+                    .sum::<usize>()
+            });
+            assert_eq!(most, send_tot.chain(recv_tot).max().unwrap());
+        }
+    }
+
+    /// An occupied whose payload exceeds the cap is split by unit, so no
+    /// round's per-rank send or receive passes the cap unless the round is a
+    /// single unit; the occupieds around it keep their whole-occupied rounds.
+    #[test]
+    fn an_oversized_occupied_is_split_within_the_cap() {
+        // One rank; per occupied, its units' payloads (aux-shell blocks).
+        let occ: Vec<Vec<usize>> = vec![vec![3], vec![3], vec![4, 4, 4, 4, 4], vec![3]];
+        let units: Vec<usize> = occ.iter().map(Vec::len).collect();
+        let unit = |i: usize, k: usize, out: &mut Vec<(usize, usize)>| {
+            out.clear();
+            out.push((0, occ[i][k]));
+            0
+        };
+        let cap = 8;
+        let p = plan_rounds(&units, 1, 0, cap, &unit);
+        // Occupieds 0 and 1 stay together, occupied 2 (20) goes 8 / 8 / 4,
+        // and occupied 3 joins its last piece.
+        let bounds: Vec<(usize, usize)> = p.iter().map(|r| r.units).collect();
+        assert_eq!(bounds, vec![(0, 2), (2, 4), (4, 6), (6, 8)]);
+        assert!(p.iter().all(|r| r.max_count <= cap), "{p:?}");
+        // The dense planner put occupied 2's 20 values in ONE round.
+        let e = elems(&[3, 3, 20, 3], 1);
+        assert!(dense_rounds(&e, cap).contains(&(2, 3)));
+        // Several ranks: no round passes the cap unless it is one unit.
+        let e = elems(&[3, 3, 3, 20, 3], 3);
+        let (units, unit) = as_units(&e);
+        for r in plan_rounds(&units, 3, 0, 18, &unit) {
+            assert!(
+                r.max_count <= 18 || r.units.1 - r.units.0 == 1,
+                "round {:?} moves {}",
+                r.units,
+                r.max_count
+            );
+        }
+        // A single unit over the cap goes alone (the one-aux-shell floor).
+        let big = elems(&[50], 1);
+        let (units, unit) = as_units(&big);
+        assert_eq!(plan_rounds(&units, 1, 0, 10, &unit).len(), 1);
+    }
+
+    /// The live-strip bound: partial strips shrink in occupied order while
+    /// held strips grow.
+    #[test]
+    fn strips_peak_bounds_partial_beside_held() {
+        assert_eq!(strips_peak(&[], &[]), 0);
+        assert_eq!(strips_peak(&[10, 0, 0], &[0, 0, 0]), 10);
+        assert_eq!(strips_peak(&[0, 0], &[4, 5]), 9);
+        // At i = 2 every held strip (6) sits beside occupied 2's partial
+        // strip (3), whose last unit is still to be packed.
+        assert_eq!(strips_peak(&[1, 2, 3], &[1, 2, 3]), 9);
+        assert_eq!(strips_peak(&[5, 0, 0], &[1, 1, 1]), 6);
     }
 }

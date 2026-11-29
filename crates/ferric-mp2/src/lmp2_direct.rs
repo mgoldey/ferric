@@ -70,6 +70,44 @@ use crate::ragged::{pair_blocks_screened, PairBlock, Ragged};
 use crate::rimp2::{ri_mp2, RiMp2Config};
 
 mod strip_owner;
+#[doc(hidden)]
+pub use strip_owner::override_strip_exchange_budget;
+
+/// Test-only: the rank-local failure points of the striped driver, each a
+/// place where one rank may refuse alone (a memory gate on its own share)
+/// while its peers go on to a collective.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FailPoint {
+    /// The integral-free pre-flight memory gate.
+    Preflight = 1,
+    /// The pair fits (stage 5), before the pair-block gather.
+    Fits = 2,
+    /// The gather buffer's memory check.
+    Gather = 3,
+    /// The exact solve footprint, before the solve.
+    Solve = 4,
+}
+
+static FAIL_AT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Test-only: make THIS process fail at `at` (`None`: never). Set on one
+/// rank only, it is the one-rank failure every rank must report.
+#[doc(hidden)]
+pub fn inject_rank_failure(at: Option<FailPoint>) {
+    FAIL_AT.store(at.map_or(0, |p| p as u8), Ordering::Relaxed);
+}
+
+/// Whether [`inject_rank_failure`] armed `at` here.
+pub(crate) fn injected(at: FailPoint) -> bool {
+    FAIL_AT.load(Ordering::Relaxed) == at as u8
+}
+
+/// The injected failure's error.
+pub(crate) fn injected_error(at: FailPoint) -> FerricError {
+    FerricError::MemoryExhausted(format!("lmp2_direct: injected failure at {at:?}"))
+}
 
 /// κ of the Fock-propagated screen on the integral-direct path. Kept as the
 /// name the direct-path code and tests use; it is
@@ -661,6 +699,13 @@ fn memory_refusal(est: &DirectMemoryEstimate, budget: usize, lead: &str) -> Ferr
     ))
 }
 
+/// Heap bytes of one [`Strip`] of `rows` aux rows by `cols` virtuals (its
+/// values and index vectors), as the pre-flight charges it.
+fn strip_heap_bytes(rows: usize, cols: usize, naux: usize, nv: usize) -> usize {
+    let us = std::mem::size_of::<usize>();
+    std::mem::size_of::<Strip>() + 8 * rows * cols + us * (rows + naux + cols + nv)
+}
+
 /// The integral-free pre-flight (see [`DirectMemoryEstimate`]); the stage-3
 /// scratch is left at 0 for the caller to fill.
 fn preflight_memory(
@@ -671,15 +716,13 @@ fn preflight_memory(
     nv: usize,
     eps: f64,
 ) -> DirectMemoryEstimate {
-    let us = std::mem::size_of::<usize>();
     let dims_df = dfbs.shell_dims();
     let naux = dfbs.nbasis();
     let strips_bytes = (0..no)
         .filter(|&i| maps.stripe.as_ref().is_none_or(|s| s.needed[i]))
         .map(|i| {
             let rows: usize = maps.aux_ext[i].iter().map(|&sh| dims_df[sh]).sum();
-            let cols = maps.virt_ext[i].len();
-            std::mem::size_of::<Strip>() + 8 * rows * cols + us * (rows + naux + cols + nv)
+            strip_heap_bytes(rows, maps.virt_ext[i].len(), naux, nv)
         })
         .sum();
     let metric_bytes = need
@@ -3700,7 +3743,12 @@ fn assemble_gated(
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
     let mut stats = DirectStats::default();
-    let pre = strips_and_metric(
+    let mut t0 = Instant::now();
+    // Everything from the strips to the fits, then ONE vote before the
+    // pair-block gather: a rank that failed alone after the strip exchange
+    // (its strips, its metric blocks, its fits' memory gate) must not leave
+    // its peers in the gather.
+    let staged = strips_and_metric(
         mol,
         obs,
         dfbs,
@@ -3711,20 +3759,27 @@ fn assemble_gated(
         dcfg,
         gate,
         &mut stats,
-    )?;
-    let t0 = Instant::now();
-    let input = PairFitInput {
-        pre: &pre,
-        dfbs,
-        spaces,
-        eps,
-        scale,
-        dcfg,
-        path: FitPath::Cholesky,
-        gate,
-        fock_screen,
-    };
-    let (slots, _) = fit_pair_slots(input, &mut stats)?;
+    )
+    .and_then(|pre| {
+        t0 = Instant::now();
+        let input = PairFitInput {
+            pre: &pre,
+            dfbs,
+            spaces,
+            eps,
+            scale,
+            dcfg,
+            path: FitPath::Cholesky,
+            gate,
+            fock_screen,
+        };
+        let (slots, _) = fit_pair_slots(input, &mut stats)?;
+        if injected(FailPoint::Fits) {
+            return Err(injected_error(FailPoint::Fits));
+        }
+        Ok((pre, slots))
+    });
+    let (pre, slots) = agree_on_stripe(dcfg, "the strips and the pair fits", staged)?;
     mem_trace(
         "fits",
         &[(
@@ -3742,8 +3797,24 @@ fn assemble_gated(
     // beside the whole ragged system.
     let (n_gated, ctx) = (pre.n_gated, pre.stripe.as_ref().map(|s| s.ctx));
     drop(pre);
-    let ragged = gather_ragged(slots, ctx, gate, 0, t0, &mut stats)?;
+    let ragged = gather_ragged(slots, ctx, gate, 0, t0, &mut stats);
+    let ragged = agree_on_stripe(dcfg, "the pair-block gather", ragged)?;
     Ok((ragged, n_gated, stats))
+}
+
+/// Under a rank stripe (`dcfg.mpi` with more than one rank), `res` on every
+/// rank only if every rank succeeded: one vote at a serial point, so a rank
+/// that failed alone does not leave its peers in the next collective (see
+/// [`crate::mpi_rimp2::agree_as`]). Without a stripe, `res`.
+fn agree_on_stripe<T>(
+    dcfg: &DirectConfig,
+    step: &str,
+    res: Result<T, FerricError>,
+) -> Result<T, FerricError> {
+    match dcfg.mpi.filter(|c| c.size > 1) {
+        Some(c) => crate::mpi_rimp2::agree_as(&c, "lmp2_direct", step, res),
+        None => res,
+    }
 }
 
 /// What stages 1–4 hand to stage 5: the gate, the distance domains, the
@@ -3837,17 +3908,24 @@ fn strips_and_metric(
             ("resident_peak", est.resident_peak()),
         ],
     );
-    if let Some(g) = gate {
-        if est.strips_bytes + est.metric_bytes > g.budget_bytes
-            || (est.exact && est.resident_peak() > g.budget_bytes)
+    // This rank's estimate: under a stripe it can refuse alone (voted below).
+    let preflight = match gate {
+        Some(g)
+            if est.strips_bytes + est.metric_bytes > g.budget_bytes
+                || (est.exact && est.resident_peak() > g.budget_bytes) =>
         {
-            return Err(memory_refusal(
+            Err(memory_refusal(
                 &est,
                 g.budget_bytes,
                 "refused before any integral",
-            ));
+            ))
         }
-    }
+        _ => Ok(()),
+    };
+    let stage3 = strip_owner::Stage3Budget {
+        scratch: dcfg.scratch_budget_bytes,
+        total: gate.map(|g| g.budget_bytes),
+    };
     let dcfg = &DirectConfig {
         scratch_budget_bytes,
         ..dcfg.clone()
@@ -3867,15 +3945,22 @@ fn strips_and_metric(
     stats.t_maps_s = t0.elapsed().as_secs_f64();
 
     let t0 = Instant::now();
-    if dcfg.eri3_pass == Eri3Pass::AuxMajor && dcfg.batch_merge > 1 {
-        return Err(FerricError::General(format!(
-            "lmp2_direct: eri3_pass = AuxMajor has no batches, so batch_merge = {} means nothing; \
-             set batch_merge = 1",
-            dcfg.batch_merge
-        )));
-    }
-    Engine::new_3center(op, obs, dfbs, 1e-14)?; // surface construction errors serially
-    let qpair = schwarz_triple_factors(op, obs, dfbs, spaces, dcfg.schwarz_skip)?;
+    // Every refusal before the strip exchange's collectives, voted once.
+    let qpair = preflight.and_then(|()| {
+        if injected(FailPoint::Preflight) {
+            return Err(injected_error(FailPoint::Preflight));
+        }
+        if dcfg.eri3_pass == Eri3Pass::AuxMajor && dcfg.batch_merge > 1 {
+            return Err(FerricError::General(format!(
+                "lmp2_direct: eri3_pass = AuxMajor has no batches, so batch_merge = {} means \
+                 nothing; set batch_merge = 1",
+                dcfg.batch_merge
+            )));
+        }
+        Engine::new_3center(op, obs, dfbs, 1e-14)?; // surface construction errors serially
+        schwarz_triple_factors(op, obs, dfbs, spaces, dcfg.schwarz_skip)
+    });
+    let qpair = agree_on_stripe(dcfg, "the pre-flight and the 3-index set-up", qpair)?;
     stats.t_eri3_setup_s = t0.elapsed().as_secs_f64();
     let n_workers = rayon::current_num_threads()
         .max(1)
@@ -3901,13 +3986,9 @@ fn strips_and_metric(
             .collect(),
         Eri3Pass::AuxMajor => match stripe.as_ref() {
             None => aux_major_pass(&bctx, dcfg.scratch_budget_bytes, stats),
-            Some(s) => strip_owner::owned_aux_major_pass(
-                &bctx,
-                s,
-                (&aux_dom, &virt_dom),
-                dcfg.scratch_budget_bytes,
-                stats,
-            )?,
+            Some(s) => {
+                strip_owner::owned_aux_major_pass(&bctx, s, (&aux_dom, &virt_dom), stage3, stats)?
+            }
         },
     };
     let needed = stripe.as_ref().map(|s| s.needed.as_slice());
@@ -5492,20 +5573,27 @@ pub fn amplitude_lmp2_direct_with_virtuals(
     )?;
     // The exact solve footprint, now that the blocks exist (the charge gate
     // already bounded it; this is the authority the solve runs under).
+    // Under a stripe it is this rank's share: one rank can refuse alone, so
+    // the verdict is voted before the solve's first reduction.
     let resident = crate::ragged::solve_resident_bytes(&rg, cfg.cg_max_iter);
-    if resident > budget_bytes {
+    let fits = if injected(FailPoint::Solve) {
+        Err(injected_error(FailPoint::Solve))
+    } else if resident > budget_bytes {
         let est = DirectMemoryEstimate {
             pair_block_bytes: rg.heap_bytes(),
             pcg_vector_bytes: crate::ragged::amplitude_vector_bytes(&rg),
             exact: true,
             ..dstats.memory
         };
-        return Err(memory_refusal(
+        Err(memory_refusal(
             &est,
             budget_bytes,
             "refused before the solve",
-        ));
-    }
+        ))
+    } else {
+        Ok(())
+    };
+    agree_on_stripe(dcfg, "the solve's memory check", fits)?;
     let t_assembly_s = t0.elapsed().as_secs_f64();
     dstats.t_loc_s = t_loc_s;
 
