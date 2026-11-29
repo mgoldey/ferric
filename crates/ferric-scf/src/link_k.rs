@@ -149,29 +149,41 @@ impl<'a, B: Bound> LinkK<'a, B> {
 
     /// The build on the rotated shells: `D' = Tᵀ D T`, the LinK walk on the
     /// rotated basis (its own significant-pair list, a density-pair list
-    /// from `D'`), then `k = T K' Tᵀ`. `None`: unrotated.
+    /// from `D'`), then `k = T K' Tᵀ`.
+    ///
+    /// `prior` is the caller's rank-local steps, settled in the rotated
+    /// build's first vote (its charge); the rotated engine pool, built
+    /// after it, is settled in the walk's K reduction.
     fn build_rotated(
         &mut self,
+        r: std::sync::Arc<crate::direct_jk::gc_rotation::RotatedJk>,
+        prior: Result<(), FerricError>,
         d: &Array2<f64>,
         k: &mut Array2<f64>,
-    ) -> Result<Option<usize>, FerricError> {
-        let Some(r) = self.rotation()? else {
-            return Ok(None);
-        };
-        let _charge = r.charge_collective(self.ctx, 2)?;
+    ) -> Result<usize, FerricError> {
+        let _charge = r.charge_collective(self.ctx, prior, 2)?;
         let rprep = &r.basis.prep;
         if self.rot.is_none() {
+            let pool = crate::engine_pool::EnginePool::new(
+                self.op,
+                rprep,
+                ferric_integrals::engine_pool::eri_precision(),
+            )
+            .map_err(|e| {
+                crate::reduce::fail_reduction(
+                    self.ctx,
+                    e,
+                    (rprep.nbasis(), rprep.nbasis()),
+                    crate::rank_agree::stage::LINK_K,
+                )
+            })?;
             self.rot = Some(RotatedLink {
                 sp: SignificantPairs::build(
                     &crate::screening::LinkBound::SchwarzRef(&r.bounds),
                     rprep.nshells(),
                     self.thresh,
                 ),
-                pool: crate::engine_pool::EnginePool::new(
-                    self.op,
-                    rprep,
-                    ferric_integrals::engine_pool::eri_precision(),
-                )?,
+                pool,
             });
         }
         let rot = self.rot.as_ref().expect("rotated state built above");
@@ -195,7 +207,7 @@ impl<'a, B: Bound> LinkK<'a, B> {
         let count = walk.run(&dr, &mut kr)?;
         k.fill(0.0);
         r.back_add(&kr, k)?;
-        Ok(Some(count))
+        Ok(count)
     }
 }
 
@@ -214,25 +226,48 @@ struct LinkWalk<'w, Bw: Bound> {
 
 impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
     fn build(&mut self, d: &Array2<f64>, k: &mut Array2<f64>) -> Result<usize, FerricError> {
-        crate::quartet_scatter::check_nbf_shapes(
+        let nbf = self.prep.nbasis();
+        let shapes = crate::quartet_scatter::check_nbf_shapes(
             "LinkK::build",
-            self.prep.nbasis(),
+            nbf,
             &[("d", d.dim()), ("k", k.dim())],
-        )?;
-        self.ctx.check_interrupted()?;
-        if let Some(count) = self.build_rotated(d, k)? {
-            return Ok(count);
-        }
-
+        );
+        // The rotation is a config decision, the same on every rank, so it is
+        // resolved whatever the rank-local steps above gave: a rank that
+        // failed them still meets the build its peers run, the rotated
+        // build's first vote (its charge) or the unrotated walk's K
+        // reduction. A failed resolution is cast in the first vote, as the
+        // other direct builders' is (`fail_first_vote`).
+        let pre = shapes.and_then(|()| self.ctx.check_interrupted());
+        let pre = match self.rotation() {
+            Err(e) => {
+                let e = pre.err().unwrap_or(e);
+                return Err(crate::direct_jk::gc_rotation::fail_first_vote(self.ctx, e));
+            }
+            Ok(Some(r)) => return self.build_rotated(r, pre, d, k),
+            Ok(None) => pre,
+        };
         // One engine per rayon thread (see engine_pool) — the fold init below
         // runs once per work-chunk, so constructing an engine there storms the
-        // global libint2 ctor mutex.
-        if self.pool.is_none() {
-            self.pool = Some(crate::engine_pool::EnginePool::new(
+        // global libint2 ctor mutex. These rank-local steps come before the
+        // build's only collective (the K reduction), which a rank that failed
+        // them still enters, carrying the failure.
+        let pre = pre.and_then(|()| match self.pool {
+            Some(_) => Ok(()),
+            None => crate::engine_pool::EnginePool::new(
                 self.op,
                 self.prep,
                 ferric_integrals::engine_pool::eri_precision(),
-            )?);
+            )
+            .map(|p| self.pool = Some(p)),
+        });
+        if let Err(e) = pre {
+            return Err(crate::reduce::fail_reduction(
+                self.ctx,
+                e,
+                (nbf, nbf),
+                crate::rank_agree::stage::LINK_K,
+            ));
         }
         let pool = self.pool.as_ref().expect("pool initialized above");
 
@@ -287,6 +322,7 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
     fn run(&self, d: &Array2<f64>, k: &mut Array2<f64>) -> Result<usize, FerricError> {
         let dp = self.dp;
         let pool = self.pool;
+        let nbf = self.prep.nbasis();
         let nsh = self.prep.nshells();
         let dims = self.prep.shell_dims();
         let offs = self.prep.shell_offsets();
@@ -347,7 +383,6 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
         let n_pairs = ij_pairs.len();
         let group_size = crate::reduce::deterministic_group_size(n_pairs);
         let n_groups = n_pairs.div_ceil(group_size);
-        let nbf = self.prep.nbasis();
         let count_acc = std::sync::atomic::AtomicUsize::new(0);
         let visited_acc = std::sync::atomic::AtomicUsize::new(0);
         let t_walk = std::time::Instant::now();
@@ -466,15 +501,17 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
             visited_acc.fetch_add(visited, std::sync::atomic::Ordering::Relaxed);
         };
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
+        // The digest's charge vote is this walk's first collective; its fold
+        // is rank-local, so its outcome is settled in the K reduction below.
         let out = crate::quartet_scatter::PairSpec::k_only(nbf, dims, d).sum_groups(
             self.ctx,
             n_groups,
             band_bytes,
             None,
             run,
-        )?;
-        let kernel = out.kernel;
-        let mut k_out = out.k.into_iter().next().expect("the K-only pair digest builds K");
+        );
+        let kernel = out.as_ref().map_or_else(|_| "none".to_string(), |o| o.kernel.to_string());
+        let built = out.map(|o| o.k.into_iter().next().expect("the K-only pair digest builds K"));
         if ferric_core::timing::enabled() {
             eprintln!(
                 "[timing] link-k build: nbf {nbf} nsh {nsh} bra pairs {n_pairs} groups {n_groups} \
@@ -499,7 +536,12 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
         // green. That is a stronger statement than the `direct_j`/`direct_k`
         // hardening, where the ordering genuinely matters but no caller exercises
         // it.
-        crate::reduce::reduce_partial_across_ranks(self.ctx, &mut k_out);
+        let k_out = crate::reduce::reduce_partial_across_ranks(
+            self.ctx,
+            built,
+            (nbf, nbf),
+            crate::rank_agree::stage::LINK_K,
+        )?;
         k.assign(&k_out);
 
         Ok(count_acc.load(std::sync::atomic::Ordering::Relaxed))

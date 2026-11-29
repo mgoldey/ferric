@@ -61,15 +61,25 @@ impl<'a> DirectK<'a> {
     /// generally contracted shells and the rotation is on
     /// ([`crate::direct_jk::gc_rotation`]): `D' = Tᵀ D T`, this builder's
     /// walk on the rotated basis, then `x += T X' Tᵀ`. `None`: unrotated.
+    ///
+    /// `shapes` is the caller's shape check: it and the rotation's
+    /// resolution are rank-local steps before the build's first vote, so a
+    /// failure among them is cast in that vote
+    /// ([`crate::direct_jk::gc_rotation::fail_first_vote`]) before it is
+    /// returned.
     fn build_rotated(
         &mut self,
+        shapes: Result<(), FerricError>,
         d: &Array2<f64>,
         x: &mut Array2<f64>,
     ) -> Result<Option<usize>, FerricError> {
-        let Some(r) = self.gc.resolve(self.prep, self.bounds)? else {
+        let rot = shapes
+            .and_then(|()| self.gc.resolve(self.prep, self.bounds))
+            .map_err(|e| crate::direct_jk::gc_rotation::fail_first_vote(self.ctx, e))?;
+        let Some(r) = rot else {
             return Ok(None);
         };
-        let _charge = r.charge_collective(self.ctx, 2)?;
+        let _charge = r.charge_collective(self.ctx, Ok(()), 2)?;
         let dr = r.forward(d);
         let n = dr.nrows();
         let mut xr = Array2::<f64>::zeros((n, n));
@@ -91,12 +101,12 @@ impl<'a> DirectK<'a> {
 
 impl<'a> KBuilder for DirectK<'a> {
     fn build(&mut self, d: &Array2<f64>, k: &mut Array2<f64>) -> Result<usize, FerricError> {
-        crate::quartet_scatter::check_nbf_shapes(
+        let shapes = crate::quartet_scatter::check_nbf_shapes(
             "DirectK::build",
             self.prep.nbasis(),
             &[("d", d.dim()), ("k", k.dim())],
-        )?;
-        if let Some(computed) = self.build_rotated(d, k)? {
+        );
+        if let Some(computed) = self.build_rotated(shapes, d, k)? {
             return Ok(computed);
         }
         use crate::quartet_scatter::{
@@ -122,13 +132,18 @@ impl<'a> KBuilder for DirectK<'a> {
 
         // One engine per rayon thread (see engine_pool) — avoids the per-chunk
         // libint2-ctor-mutex storm that made heavy-element bases 10×+ slower.
-        if self.pool.is_none() {
-            self.pool = Some(crate::engine_pool::EnginePool::new(
+        // Rank-local and fallible: settled in the build's first vote (the
+        // digest's) below.
+        let pool_built = match self.pool {
+            Some(_) => Ok(()),
+            None => crate::engine_pool::EnginePool::new(
                 self.bounds.op,
                 self.prep,
                 ferric_integrals::engine_pool::eri_precision(),
-            )?);
-        }
+            )
+            .map(|p| self.pool = Some(p)),
+        };
+        let digest = self.bounds.digest.mode_collective(self.ctx, pool_built)?;
         let pool = self.pool.as_ref().expect("pool initialized above");
 
         // Deterministic, memory-bounded reduction. The old rayon
@@ -193,7 +208,7 @@ impl<'a> KBuilder for DirectK<'a> {
             }
             computed_quartets.fetch_add(local_count, Ordering::Relaxed);
         };
-        let mut total_k = match self.bounds.digest.mode_collective(self.ctx)? {
+        let total_k = match digest {
             JkDigest::Legacy => {
                 let mut total_k = Array2::<f64>::zeros((nbf, nbf));
                 crate::reduce::grouped_deterministic_sum(
@@ -209,17 +224,21 @@ impl<'a> KBuilder for DirectK<'a> {
                             _ => unreachable!("DirectK::build's legacy walk uses JkMode::KOnly"),
                         }
                     },
-                )?;
-                total_k
+                )
+                .map(|()| total_k)
             }
             JkDigest::Pair => PairSpec::k_only(nbf, dims, d)
-                .sum_groups(self.ctx, n_groups, band_bytes, None, run)?
-                .k
-                .pop()
-                .expect("the K-only pair digest builds K"),
+                .sum_groups(self.ctx, n_groups, band_bytes, None, run)
+                .map(|mut o| o.k.pop().expect("the K-only pair digest builds K")),
         };
 
-        crate::reduce::reduce_partial_across_ranks(self.ctx, &mut total_k);
+        // The build's outcome since the digest vote is settled here.
+        let total_k = crate::reduce::reduce_partial_across_ranks(
+            self.ctx,
+            total_k,
+            (nbf, nbf),
+            crate::rank_agree::stage::DIRECT_K,
+        )?;
         *k += &total_k;
 
         Ok(computed_quartets.load(Ordering::SeqCst))

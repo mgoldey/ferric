@@ -859,7 +859,7 @@ impl MixedLadder {
         Self::with_request(
             ranks
                 .reduces()
-                .then(|| ranks.all_true(mixed_vxc_requested())),
+                .then(|| ranks.all_true(mixed_vxc_requested(), "XC: the mixed V_xc request")),
         )
     }
 

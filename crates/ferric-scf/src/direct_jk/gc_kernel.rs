@@ -183,18 +183,19 @@ impl GcKernelSlot {
         &self,
         ctx: &ferric_core::parallel::ParallelContext,
     ) -> Result<GcKernel, FerricError> {
-        use super::gc_rotation::all_ranks_agree;
         let local = self.mode();
-        let all_auto = all_ranks_agree(ctx, matches!(local, Ok(GcKernel::Auto)));
-        let all_off = all_ranks_agree(ctx, matches!(local, Ok(GcKernel::Off)));
-        match local {
-            Ok(m) if all_auto || all_off => Ok(m),
-            Ok(m) => Err(FerricError::General(format!(
-                "gc kernel: this rank resolved {m}, another MPI rank a different setting or \
-                 none ({GC_KERNEL_ENV} differs between ranks); set [scf] gc_kernel, or the \
-                 variable alike on every rank"
+        let mine = local.as_ref().ok().copied();
+        let auto =
+            crate::rank_agree::agree_choice(ctx, local.map(|m| m == GcKernel::Auto), "gc kernel")?;
+        match (auto, mine) {
+            (Some(true), _) => Ok(GcKernel::Auto),
+            (Some(false), _) => Ok(GcKernel::Off),
+            (None, m) => Err(FerricError::General(format!(
+                "gc kernel: this rank resolved {}, another MPI rank a different setting \
+                 ({GC_KERNEL_ENV} differs between ranks); set [scf] gc_kernel, or the \
+                 variable alike on every rank",
+                m.map_or_else(|| "none".to_string(), |m| m.to_string())
             ))),
-            Err(e) => Err(e),
         }
     }
 }

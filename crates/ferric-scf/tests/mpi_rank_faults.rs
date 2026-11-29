@@ -83,7 +83,7 @@ fn every_rank_fails<T>(
     let failed_here = out.is_err();
     // Every rank failed: one collective all of them meet.
     assert!(
-        world.all_true(failed_here),
+        world.all_true(failed_here, "test: every rank failed"),
         "{site}: some rank returned Ok while another failed"
     );
     assert!(failed_here, "{site}: this rank returned Ok");
@@ -248,6 +248,141 @@ fn mpi_rank_faults_a_cphf_application_on_one_rank_fails_every_rank() {
     });
 }
 
+/// An RI-JK configuration (RI-J and RI-K on the def2 JK-fit basis).
+fn ri_jk_config() -> RhfConfig {
+    config().with_df_j_aux(AUX).with_df_k_aux(AUX)
+}
+
+/// The exact four-centre J/K built directly every iteration (never from
+/// the in-core ERI store, which `auto` picks for water on one rank and
+/// whose replicated build has no collective to test).
+fn direct_config() -> RhfConfig {
+    let mut cfg = config();
+    cfg.eri = ferric_scf::incore_jk::EriMode::Direct;
+    cfg
+}
+
+/// The range-separated hybrid whose separate SR and LR RI-K builds follow
+/// each other within one Fock build (on the stored-tensor RI-J).
+const RSH: &str = "wb97x-v";
+
+/// A rank-local failure inside one J/K build, just before one of its
+/// reductions (the J reduction of RI-J, the K reduction of RI-K), for the
+/// RHF, UHF and ROHF RI-JK SCF, and the d_P, J and K reductions of a
+/// range-separated UKS (whose SR and LR exchange builds follow each other;
+/// its stored-tensor RI-J has the d_P reduction, the shared pair-major
+/// tensor of the others does not). On one rank the build's error used to
+/// return while the others waited in that reduction, or in the next
+/// build's (the open-shell J before K, the second RSH exchange).
+#[test]
+fn mpi_rank_faults_an_ri_jk_reduction_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let op = Operator::coulomb();
+    let (closed, open) = (water(0, 1), water(1, 2));
+    let (cp, cb) = setup(&closed, "def2-svp");
+    let (op_, ob) = setup(&open, "def2-svp");
+    for site in [stage::RI_J_J, stage::RI_K] {
+        every_rank_fails(&world, site, || {
+            solve_rhf(&world, &closed, &cp, op, &cb, &ri_jk_config())
+        });
+        every_rank_fails(&world, site, || {
+            ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &ri_jk_config())
+        });
+        every_rank_fails(&world, site, || {
+            ferric_scf::rohf::solve_rohf(&world, &open, &op_, op, &ob, &ri_jk_config())
+        });
+    }
+    for site in [stage::RI_J_D_P, stage::RI_J_J, stage::RI_K] {
+        every_rank_fails(&world, site, || {
+            ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &ri_jk_config().with_xc(RSH))
+        });
+    }
+}
+
+/// A rank-local failure inside one J/K build of a DF-increments step,
+/// whose RI-J build is followed by its RI-K build (gap: the J build's
+/// error returned while the others waited in the K reduction), and in its
+/// exact four-centre increment build (before its digest vote and before
+/// its reduction).
+#[test]
+fn mpi_rank_faults_a_df_increments_build_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let mol = water(0, 1);
+    let (prep, bounds) = setup(&mol, "def2-svp");
+    for site in [
+        stage::RI_J_J,
+        stage::RI_K,
+        stage::JK_DIGEST,
+        stage::DIRECT_JK,
+    ] {
+        every_rank_fails(&world, site, || {
+            ferric_scf::df_increments::solve_rhf_with_df_increments(
+                &world,
+                &mol,
+                &prep,
+                Operator::coulomb(),
+                &bounds,
+                &config(),
+                None,
+            )
+        });
+    }
+}
+
+/// A rank-local failure in a four-centre J/K build: before its first vote
+/// (the digest), and just before its reduction, for the default direct
+/// builders of RHF, UHF and ROHF and the LinK exchange beside DirectJ.
+#[test]
+fn mpi_rank_faults_a_direct_jk_build_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let op = Operator::coulomb();
+    let (closed, open) = (water(0, 1), water(1, 2));
+    let (cp, cb) = setup(&closed, BASIS);
+    let (op_, ob) = setup(&open, BASIS);
+    for site in [stage::JK_DIGEST, stage::DIRECT_JK] {
+        every_rank_fails(&world, site, || {
+            solve_rhf(&world, &closed, &cp, op, &cb, &direct_config())
+        });
+        every_rank_fails(&world, site, || {
+            ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &direct_config())
+        });
+        every_rank_fails(&world, site, || {
+            ferric_scf::rohf::solve_rohf(&world, &open, &op_, op, &ob, &direct_config())
+        });
+    }
+    let link = direct_config().with_k_builder(ferric_scf::options::KBuilderKind::Link);
+    for site in [stage::JK_DIGEST, stage::DIRECT_J, stage::LINK_K] {
+        every_rank_fails(&world, site, || {
+            solve_rhf(&world, &closed, &cp, op, &cb, &link)
+        });
+        every_rank_fails(&world, site, || {
+            ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &link)
+        });
+    }
+}
+
+/// A geometry step's basis and screening set-up fails on one rank, before
+/// the step's SCF (whose first collective the others would wait in).
+#[test]
+fn mpi_rank_faults_a_geometry_set_up_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let opt = OptimizeConfig {
+        max_steps: 0,
+        ..OptimizeConfig::default()
+    };
+    let op = Operator::coulomb();
+    let (closed, open) = (water(0, 1), water(1, 2));
+    every_rank_fails(&world, stage::GEOMETRY_SETUP, || {
+        ferric_scf::optimize::optimize_geometry(&world, &closed, BASIS, op, &config(), &opt)
+    });
+    every_rank_fails(&world, stage::GEOMETRY_SETUP, || {
+        ferric_scf::optimize::optimize_geometry_uhf(&world, &open, BASIS, op, &config(), &opt)
+    });
+    every_rank_fails(&world, stage::GEOMETRY_SETUP, || {
+        ferric_scf::optimize::optimize_geometry_rohf(&world, &open, BASIS, op, &config(), &opt)
+    });
+}
+
 /// The votes carry a stage tag: ranks at the same stage agree as before,
 /// and a rank at another stage (a mis-paired collective) makes EVERY rank
 /// fail loudly instead of reading the other stage's counts as its own. The
@@ -318,13 +453,53 @@ fn mpi_rank_faults_without_a_fault_every_rank_gets_one_result() {
         None,
     )
     .unwrap();
+    let (op2, ob2) = setup(&open, "def2-svp");
+    let rijk = solve_rhf(&world, &closed, &sp, op, &sb, &ri_jk_config()).unwrap();
+    let uhf_rijk = ferric_scf::uhf::solve_uhf(&world, &open, &op2, &ob2, &ri_jk_config()).unwrap();
+    let rohf_rijk =
+        ferric_scf::rohf::solve_rohf(&world, &open, &op2, op, &ob2, &ri_jk_config()).unwrap();
+    let pbe = solve_rhf(
+        &world,
+        &closed,
+        &sp,
+        op,
+        &sb,
+        &ri_jk_config().with_xc("pbe"),
+    )
+    .unwrap();
+    let rsh = ferric_scf::uhf::solve_uhf(&world, &open, &op2, &ob2, &ri_jk_config().with_xc(RSH))
+        .unwrap();
+    let link = solve_rhf(
+        &world,
+        &closed,
+        &cp,
+        op,
+        &cb,
+        &config().with_k_builder(ferric_scf::options::KBuilderKind::Link),
+    )
+    .unwrap();
     let values = [
         ("rhf", rhf.energy),
         ("uhf", uhf.energy),
         ("rohf", rohf.energy),
         ("opt", geo.energy),
+        // The stepped geometry (the gradients decided it).
+        (
+            "opt_geom",
+            geo.mol
+                .atoms
+                .iter()
+                .map(|a| a.x + 2.0 * a.y + 3.0 * a.zpos)
+                .sum::<f64>(),
+        ),
         ("hess", h.iter().sum::<f64>()),
         ("dfinc", inc.result.energy),
+        ("rijk", rijk.energy),
+        ("uhf_rijk", uhf_rijk.energy),
+        ("rohf_rijk", rohf_rijk.energy),
+        ("pbe_rijk", pbe.energy),
+        ("wb97x_uks_rijk", rsh.energy),
+        ("link", link.energy),
     ];
     for (name, v) in values {
         let (hi, lo) = world.all_reduce_extremes(v);

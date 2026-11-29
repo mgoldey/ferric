@@ -738,7 +738,8 @@ where
     Ok(())
 }
 
-/// Sum a rank-LOCAL matrix partial across the MPI world, in place.
+/// Sum a rank-LOCAL matrix partial across the MPI world, settling the
+/// rank-local build that made it in the same collective.
 ///
 /// # The contract, and why it is not "Allreduce the output buffer"
 ///
@@ -760,8 +761,14 @@ where
 ///
 /// The reduction must therefore act on the rank-local CONTRIBUTION, before it
 /// touches the caller's buffer. This helper is that operation, and callers must
-/// use it as `reduce_partial_across_ranks(ctx, &mut total)?; *out += &total;` —
-/// never the reverse order.
+/// use it as `let total = reduce_partial_across_ranks(ctx, total, dim, what)?;
+/// *out += &total;` — never the reverse order.
+///
+/// `partial` is the rank-local build's `Result`, not its `?`-ed value: a rank
+/// whose build failed still enters the reduction (with a zero `dim` matrix
+/// that carries the failure, [`reduce_partials_across_ranks`]),
+/// so every rank returns the error together and none is left waiting in it.
+/// A healthy run reduces exactly the bytes it did before.
 ///
 /// A from-scratch build whose caller zeroed the buffer is accidentally immune
 /// (the carry-over is 0, and `N·0 == 0`), but the two orderings are NOT
@@ -770,9 +777,54 @@ where
 /// at a single rank (`ParallelContext::world()` is `None` when `size == 1`).
 pub fn reduce_partial_across_ranks(
     ctx: &ferric_core::parallel::ParallelContext,
-    partial: &mut Array2<f64>,
-) {
-    ctx.all_reduce_sum_array(partial);
+    partial: Result<Array2<f64>, FerricError>,
+    dim: (usize, usize),
+    what: &str,
+) -> Result<Array2<f64>, FerricError> {
+    let [m] = reduce_partials_across_ranks(ctx, partial.map(|m| [m]), dim, what)?;
+    Ok(m)
+}
+
+/// The error of a build whose rank-local steps failed on this rank before
+/// its only collective, the `dim` partial's reduction: the rank still
+/// enters that reduction (carrying the failure, as
+/// [`reduce_partial_across_ranks`] does), so every rank fails with it.
+pub fn fail_reduction(
+    ctx: &ferric_core::parallel::ParallelContext,
+    e: FerricError,
+    dim: (usize, usize),
+    what: &str,
+) -> FerricError {
+    match reduce_partial_across_ranks(ctx, Err(e), dim, what) {
+        Err(e) => e,
+        Ok(_) => unreachable!("a failed partial is an error"),
+    }
+}
+
+/// [`reduce_partial_across_ranks`] for the `N` rank-local partials of one
+/// build (J and K, or J, K_α and K_β), each `dim`: the first reduction
+/// settles the build's outcome
+/// ([`ferric_core::rank_agree::settled_sum_array`]), so after it every rank
+/// holds the same verdict and the rest are plain reductions. A rank whose
+/// build failed enters the first reduction with zero matrices.
+pub fn reduce_partials_across_ranks<const N: usize>(
+    ctx: &ferric_core::parallel::ParallelContext,
+    partials: Result<[Array2<f64>; N], FerricError>,
+    dim: (usize, usize),
+    what: &str,
+) -> Result<[Array2<f64>; N], FerricError> {
+    let (mut ms, local) = match partials {
+        Ok(ms) => (ms, Ok(())),
+        Err(e) => (std::array::from_fn(|_| Array2::zeros(dim)), Err(e)),
+    };
+    let Some((first, rest)) = ms.split_first_mut() else {
+        return crate::rank_agree::agree_ok(ctx, local, what).map(|()| ms);
+    };
+    crate::rank_agree::settled_sum_array(ctx, local, first, what)?;
+    for m in rest {
+        ctx.all_reduce_sum_array(m);
+    }
+    Ok(ms)
 }
 
 #[cfg(test)]

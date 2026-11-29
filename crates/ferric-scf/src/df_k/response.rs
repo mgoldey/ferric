@@ -171,7 +171,9 @@ impl DfK<'_> {
         let m = xs.len();
         if nocc == 0 || m == 0 {
             let mut zeros: Vec<Array2<f64>> = vec![Array2::zeros((n, n)); m];
-            zeros.iter_mut().for_each(|k| self.reduce_k_across_ranks(k));
+            zeros
+                .iter_mut()
+                .try_for_each(|k| self.settle_k(Ok(()), k))?;
             return Ok(zeros);
         }
         // Xᵀ, row-major (o, n) = the Fortran (n, o) operand of DSYMM.
@@ -183,7 +185,7 @@ impl DfK<'_> {
         let mut acc = vec![0.0f64; n * m * n];
         let mut scratch: Vec<Vec<f64>> = Vec::new();
         let mut first = 0usize;
-        self.for_each_chunk_source(chunk, |srcs| {
+        let built = self.for_each_chunk_source(chunk, |srcs| {
             let panels = half.panels.get(first..first + srcs.len()).ok_or_else(|| {
                 FerricError::General("DfK factored K: half-transform chunk mismatch".into())
             })?;
@@ -204,19 +206,25 @@ impl DfK<'_> {
                 Some(e) => Err(e),
                 None => Ok(()),
             }
-        })?;
-        if first != half.panels.len() {
-            return Err(FerricError::General(
-                "DfK factored K: the tensor's chunks changed since its half transform".into(),
-            ));
-        }
-        let gt = ArrayView2::from_shape((n, m * n), &acc)
-            .map_err(|e| FerricError::General(format!("factored K accumulator: {e}")))?;
+        });
+        // This rank's pass is settled in the first K reduction
+        // ([`DfK::settle_k`]), so a rank whose pass failed does not leave the
+        // others waiting there.
+        let mut built = built.and_then(|()| {
+            if first == half.panels.len() {
+                Ok(())
+            } else {
+                Err(FerricError::General(
+                    "DfK factored K: the tensor's chunks changed since its half transform".into(),
+                ))
+            }
+        });
+        let gt = ArrayView2::from_shape((n, m * n), &acc).expect("an n x m·n accumulator");
         let mut out = Vec::with_capacity(m);
         for k in 0..m {
             let g = gt.slice(ndarray::s![.., k * n..(k + 1) * n]);
             let mut kmat = &g + &g.t();
-            self.reduce_k_across_ranks(&mut kmat);
+            self.settle_k(std::mem::replace(&mut built, Ok(())), &mut kmat)?;
             out.push(kmat);
         }
         Ok(out)

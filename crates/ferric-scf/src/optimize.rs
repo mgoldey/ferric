@@ -2045,28 +2045,14 @@ pub(crate) fn compute_energy_gradient_and_result(
     rhf_config: &RhfConfig,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>, ScfResult), FerricError> {
-    let t = Stage::start("opt-step:basis+prep");
-    let bs = ferric_core::basis::bundled(basis_name)?;
-    let prep = PreparedBasis::new(mol, &bs)?;
-    t.end();
-    // Honour `[scf] screening` here too: geometry optimization rebuilds the
-    // bound at every step, and a step that silently dropped back to plain
-    // Schwarz would make the optimizer's energies inconsistent with a
-    // single-point run at the same geometry. `ScreeningKind::Schwarz` (the
-    // default) delegates verbatim to `compute`, so this is byte-identical
-    // unless CSB was explicitly selected.
-    //
-    // SCOPE: this governs the SCF only. `gradient.rs` carries its OWN inline
-    // `bounds.q[(s1,s2)] * bounds.q[(s3,s4)]` screen that does not consult
-    // `csb_m`, so the GRADIENT stays on plain Schwarz regardless. That is
-    // sound (plain Schwarz is still a rigorous bound, just looser) and is
-    // recorded as a known gap rather than silently assumed to be covered.
-    let t = Stage::start("opt-step:schwarz");
-    let bounds = SchwarzBounds::compute_for_screening(op, &prep, rhf_config.screening)?;
-    t.end();
     // Fail before the SCF if the exchange will come from a COSX setup whose
     // gradient is refused (pruned grid, or overlap fit with a KS functional) — not after it.
-    crate::gradient::preflight_cosx_restricted(rhf_config)?;
+    let (bs, prep, bounds) = step_setup(
+        ctx,
+        (mol, basis_name, op),
+        rhf_config,
+        crate::gradient::preflight_cosx_restricted,
+    )?;
     // A fresh hand-off per evaluation: the SCF keeps its raw RI-JK tensor for
     // the gradient below, which takes and drops it (`crate::raw_handoff`).
     let rhf_config =
@@ -2098,22 +2084,12 @@ pub(crate) fn compute_energy_and_gradient_uhf(
     // RSH/meta-GGA + VV10) and is FD- and PySCF-validated by
     // tests/uks_gradient.rs, tests/uks_gradient_rsh.rs and
     // tests/dft_gradient_mgga.rs.
-    let bs = ferric_core::basis::bundled(basis_name)?;
-    let prep = PreparedBasis::new(mol, &bs)?;
-    // Honour `[scf] screening` here too: geometry optimization rebuilds the
-    // bound at every step, and a step that silently dropped back to plain
-    // Schwarz would make the optimizer's energies inconsistent with a
-    // single-point run at the same geometry. `ScreeningKind::Schwarz` (the
-    // default) delegates verbatim to `compute`, so this is byte-identical
-    // unless CSB was explicitly selected.
-    //
-    // SCOPE: this governs the SCF only. `gradient.rs` carries its OWN inline
-    // `bounds.q[(s1,s2)] * bounds.q[(s3,s4)]` screen that does not consult
-    // `csb_m`, so the GRADIENT stays on plain Schwarz regardless. That is
-    // sound (plain Schwarz is still a rigorous bound, just looser) and is
-    // recorded as a known gap rather than silently assumed to be covered.
-    let bounds = SchwarzBounds::compute_for_screening(op, &prep, uhf_config.screening)?;
-    crate::gradient::preflight_cosx_unrestricted(uhf_config)?;
+    let (bs, prep, bounds) = step_setup(
+        ctx,
+        (mol, basis_name, op),
+        uhf_config,
+        crate::gradient::preflight_cosx_unrestricted,
+    )?;
     // A fresh hand-off per evaluation: the SCF keeps its raw RI-JK tensor for
     // the gradient below, which takes and drops it (`crate::raw_handoff`).
     let uhf_config =
@@ -2138,25 +2114,15 @@ pub(crate) fn compute_energy_and_gradient_rohf(
     // run to `ks_gradient_roks` (FD-validated by tests/roks_gradient.rs,
     // LDA/PBE/B3LYP/wB97X-V), or to their COSX forms when the SCF built its
     // exchange with COSX. Same shape as the UHF path above.
-    let bs = ferric_core::basis::bundled(basis_name)?;
-    let prep = PreparedBasis::new(mol, &bs)?;
-    // Honour `[scf] screening` here too: geometry optimization rebuilds the
-    // bound at every step, and a step that silently dropped back to plain
-    // Schwarz would make the optimizer's energies inconsistent with a
-    // single-point run at the same geometry. `ScreeningKind::Schwarz` (the
-    // default) delegates verbatim to `compute`, so this is byte-identical
-    // unless CSB was explicitly selected.
-    //
-    // SCOPE: this governs the SCF only. `gradient.rs` carries its OWN inline
-    // `bounds.q[(s1,s2)] * bounds.q[(s3,s4)]` screen that does not consult
-    // `csb_m`, so the GRADIENT stays on plain Schwarz regardless. That is
-    // sound (plain Schwarz is still a rigorous bound, just looser) and is
-    // recorded as a known gap rather than silently assumed to be covered.
-    let bounds = SchwarzBounds::compute_for_screening(op, &prep, rohf_config.screening)?;
     // A COSX setup whose ROHF/ROKS gradient is not implemented (the overlap
     // fit) is refused BEFORE the SCF; the gradient differentiates the
     // exchange the SCF actually built.
-    crate::gradient::preflight_cosx_restricted_open(rohf_config)?;
+    let (bs, prep, bounds) = step_setup(
+        ctx,
+        (mol, basis_name, op),
+        rohf_config,
+        crate::gradient::preflight_cosx_restricted_open,
+    )?;
     // A fresh hand-off per evaluation: the SCF keeps its raw RI-JK tensor for
     // the gradient below, which takes and drops it (`crate::raw_handoff`).
     let rohf_config = &crate::raw_handoff::with_fresh_handoff(
@@ -2176,6 +2142,47 @@ pub(crate) fn compute_energy_and_gradient_rohf(
         ),
     )?;
     Ok((res.energy, grad, res))
+}
+
+/// A geometry step's set-up before its SCF: the basis, its preparation, the
+/// screening bound and the COSX `preflight`, shared by the RHF, UHF and ROHF
+/// steps.
+///
+/// They run on each rank alone and can fail on one (the bound's integrals
+/// and allocations are rank-local), while the SCF that follows opens with
+/// collectives, so the outcome is agreed first
+/// ([`crate::rank_agree::stage::GEOMETRY_SETUP`]): a rank whose set-up
+/// failed must not leave the others in the SCF. A no-op vote on one rank.
+fn step_setup(
+    ctx: &ParallelContext,
+    (mol, basis_name, op): (&Molecule, &str, Operator),
+    config: &RhfConfig,
+    preflight: fn(&RhfConfig) -> Result<(), FerricError>,
+) -> Result<(ferric_core::basis::BasisSet, PreparedBasis, SchwarzBounds), FerricError> {
+    let setup = (|| {
+        let t = Stage::start("opt-step:basis+prep");
+        let bs = ferric_core::basis::bundled(basis_name)?;
+        let prep = PreparedBasis::new(mol, &bs)?;
+        t.end();
+        // Honour `[scf] screening` here too: geometry optimization rebuilds the
+        // bound at every step, and a step that silently dropped back to plain
+        // Schwarz would make the optimizer's energies inconsistent with a
+        // single-point run at the same geometry. `ScreeningKind::Schwarz` (the
+        // default) delegates verbatim to `compute`, so this is byte-identical
+        // unless CSB was explicitly selected.
+        //
+        // SCOPE: this governs the SCF only. `gradient.rs` carries its OWN inline
+        // `bounds.q[(s1,s2)] * bounds.q[(s3,s4)]` screen that does not consult
+        // `csb_m`, so the GRADIENT stays on plain Schwarz regardless. That is
+        // sound (plain Schwarz is still a rigorous bound, just looser) and is
+        // recorded as a known gap rather than silently assumed to be covered.
+        let t = Stage::start("opt-step:schwarz");
+        let bounds = SchwarzBounds::compute_for_screening(op, &prep, config.screening)?;
+        t.end();
+        preflight(config)?;
+        Ok((bs, prep, bounds))
+    })();
+    crate::rank_agree::agree_ok(ctx, setup, crate::rank_agree::stage::GEOMETRY_SETUP)
 }
 
 /// The gradient rank 0 computed ([`crate::driver::hold_root_state`]): each

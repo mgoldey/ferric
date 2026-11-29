@@ -54,6 +54,10 @@ pub mod parallel;
 /// The SCF precision ladder shared by the mixed-precision Fock-build kernels
 /// (`xc-vxc`, `dfj-pack`, `dfk-occ`): mixed only while the density moves, f64 exit.
 pub mod precision_ladder;
+// Documented by its inner module doc (agreeing rank-local outcomes across
+// MPI ranks: votes, settled reductions); an outer doc here would move its
+// intra-doc links into this file's scope.
+pub mod rank_agree;
 /// Special functions: [`special::erf`], [`special::erfc`].
 pub mod special;
 /// Abelian point-group detection (D2h and subgroups), AO representation, SO bases.

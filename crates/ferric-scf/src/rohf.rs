@@ -1105,7 +1105,10 @@ fn solve_rohf_impl(
             jk.k_delta.invalidate();
             jk.j_delta.invalidate();
         }
-        ctx.check_interrupted()?;
+        // The interrupt check is settled in the Fock vote below (as in RHF:
+        // an early return would leave the other ranks in the build's first
+        // collective; an interrupted build skips its quartet work).
+        let head = ctx.check_interrupted();
         let direct_incremental = jk.begin_iteration(iter);
         let d_total = &st.d_a + &st.d_b;
         st.record_density_change(&d_total);
@@ -1123,7 +1126,7 @@ fn solve_rohf_impl(
         );
         // As in RHF: the Fock assembly and the energy stage are agreed
         // before the root-state broadcast.
-        let (f_a, f_b) = agree_ok(ctx, fock, stage::SCF_FOCK_BUILD)?;
+        let (f_a, f_b) = agree_ok(ctx, head.and(fock), stage::SCF_FOCK_BUILD)?;
         (st.f_a, st.f_b) = (f_a, f_b);
         let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases);
         let energy = agree_ok(ctx, energy, stage::SCF_ENERGY_STAGE)?;

@@ -1828,23 +1828,32 @@ impl DigestSlot {
     /// would issue different collectives). A rank whose own resolution
     /// failed returns that error; the others name the disagreement. Without
     /// MPI, or at one rank, this is `mode`.
+    ///
+    /// `prior` is every rank-local step of the build before this, its first
+    /// vote ([`crate::rank_agree::stage::JK_DIGEST`]): settled here too, so a
+    /// rank that failed there fails every rank in this vote instead of
+    /// leaving it. One stage-tagged collective.
     pub(crate) fn mode_collective(
         &self,
         ctx: &ferric_core::parallel::ParallelContext,
+        prior: Result<(), FerricError>,
     ) -> Result<JkDigest, FerricError> {
-        use crate::direct_jk::gc_rotation::all_ranks_agree;
-        let local = self.mode();
-        // Two collectives on every rank, whatever it resolved.
-        let all_pair = all_ranks_agree(ctx, matches!(local, Ok(JkDigest::Pair)));
-        let all_legacy = all_ranks_agree(ctx, matches!(local, Ok(JkDigest::Legacy)));
-        match local {
-            Ok(d) if all_pair || all_legacy => Ok(d),
-            Ok(d) => Err(FerricError::General(format!(
-                "J/K digest: this rank resolved {d}, another MPI rank a different digest \
-                 or none ({JK_DIGEST_ENV} differs between ranks); set [scf] jk_digest, \
-                 or the variable alike on every rank"
+        let local = prior.and_then(|()| self.mode());
+        let mine = local.as_ref().ok().copied();
+        let pair = crate::rank_agree::agree_choice(
+            ctx,
+            local.map(|d| d == JkDigest::Pair),
+            crate::rank_agree::stage::JK_DIGEST,
+        )?;
+        match (pair, mine) {
+            (Some(true), _) => Ok(JkDigest::Pair),
+            (Some(false), _) => Ok(JkDigest::Legacy),
+            (None, d) => Err(FerricError::General(format!(
+                "J/K digest: this rank resolved {}, another MPI rank a different digest \
+                 ({JK_DIGEST_ENV} differs between ranks); set [scf] jk_digest, \
+                 or the variable alike on every rank",
+                d.map_or("none", JkDigest::as_str)
             ))),
-            Err(e) => Err(e),
         }
     }
 }
@@ -2390,9 +2399,10 @@ impl<'a> PairSpec<'a> {
     where
         F: Fn(usize, &mut JkMode<'_>) + Sync,
     {
-        self.check_shapes()?;
+        let shapes = self.check_shapes();
         let _charge = crate::direct_jk::gc_rotation::reserve_collective(
             ctx,
+            shapes,
             &format!(
                 "direct J/K pair-digest densities and accumulators (n={})",
                 self.nbf
@@ -3292,11 +3302,11 @@ mod tests {
         let slot = DigestSlot::default();
         for d in [JkDigest::Pair, JkDigest::Legacy] {
             slot.set(Some(d));
-            assert_eq!(slot.mode_collective(&ctx).unwrap(), d);
+            assert_eq!(slot.mode_collective(&ctx, Ok(())).unwrap(), d);
         }
         slot.set(None);
         assert_eq!(
-            slot.mode_collective(&ctx).ok(),
+            slot.mode_collective(&ctx, Ok(())).ok(),
             JkDigest::env_setting().ok()
         );
     }

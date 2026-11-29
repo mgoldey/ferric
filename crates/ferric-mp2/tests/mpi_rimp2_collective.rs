@@ -97,7 +97,7 @@ fn mpi_rimp2_collective_one_rank_pool_failure() {
     // One rank (no reducing world) runs the serial stage on the caller's
     // pool: only the figures take the rank pool there.
     let run_ok = !ctx.reduces() || run.is_some();
-    let all = ctx.all_true(run_ok && figures.is_some());
+    let all = ctx.all_true(run_ok && figures.is_some(), "test: run ok");
     dog.disarm();
     assert!(
         run_ok,

@@ -385,27 +385,26 @@ impl RotatedJk {
     /// [`RotatedJk::charge`] agreed across the MPI ranks of `ctx`: the
     /// rotated walk reduces its partial matrices across the ranks, so a rank
     /// whose reservation fails must not leave the others waiting in that
-    /// reduction. Every rank reserves, then all vote (a min all-reduce, as
-    /// `df_k`'s Cholesky vote); unless every rank succeeded, every rank
-    /// returns an error (its own, or one naming another rank) before any
-    /// collective of the build. A no-op vote at one rank or without `mpi`.
+    /// reduction. Every rank reserves, then all vote; unless every rank
+    /// succeeded, every rank returns an error (its own, or one naming
+    /// another rank) before any other collective of the build. It is the
+    /// rotated build's FIRST vote and is tagged as the unrotated build's
+    /// first vote is ([`crate::rank_agree::stage::JK_DIGEST`]), so a rank
+    /// that failed before it knew which build it runs
+    /// ([`fail_first_vote`]) still pairs with it. `prior` is the caller's
+    /// rank-local steps since its last collective, settled in the same vote.
+    /// A no-op vote at one rank or without `mpi`.
     pub(crate) fn charge_collective(
         &self,
         ctx: &ferric_core::parallel::ParallelContext,
+        prior: Result<(), FerricError>,
         count: usize,
     ) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
-        let local = self.charge(count);
-        if all_ranks_agree(ctx, local.is_ok()) {
-            return local;
-        }
-        match local {
-            Err(e) => Err(e),
-            Ok(_) => Err(FerricError::General(
-                "direct J/K contraction-rotation buffers: the reservation failed on another MPI \
-                 rank, so no rank runs the rotated build"
-                    .into(),
-            )),
-        }
+        crate::rank_agree::agree_ok(
+            ctx,
+            prior.and_then(|()| self.charge(count)),
+            crate::rank_agree::stage::JK_DIGEST,
+        )
     }
 
     /// The `D'` and `X'` buffers of a rotated build (`count · n²` doubles),
@@ -423,43 +422,31 @@ impl RotatedJk {
 }
 
 /// `bytes` charged to the memory pool under `label` while the guard lives,
-/// on every MPI rank or on none: a rank whose reservation failed makes the
-/// others fail too, so no rank enters a build's collectives alone.
+/// on every MPI rank or on none: a rank whose reservation (or whose `prior`
+/// rank-local step) failed makes the others fail too, so no rank enters a
+/// build's collectives alone. One vote tagged `label`.
 pub(crate) fn reserve_collective(
     ctx: &ferric_core::parallel::ParallelContext,
+    prior: Result<(), FerricError>,
     label: &str,
     bytes: usize,
 ) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
-    let local = ferric_core::memory::pool::reserve_global(label, bytes);
-    if all_ranks_agree(ctx, local.is_ok()) {
-        return local;
-    }
-    match local {
-        Err(e) => Err(e),
-        Ok(_) => Err(FerricError::General(format!(
-            "{label}: the reservation failed on another MPI rank, so no rank runs the build"
-        ))),
-    }
+    let local = prior.and_then(|()| ferric_core::memory::pool::reserve_global(label, bytes));
+    crate::rank_agree::agree_ok(ctx, local, label)
 }
 
-/// Whether `local` holds on every MPI rank of `ctx` (a min all-reduce;
-/// `local` itself at one rank or without the `mpi` feature).
-pub(crate) fn all_ranks_agree(ctx: &ferric_core::parallel::ParallelContext, local: bool) -> bool {
-    #[cfg(feature = "mpi")]
-    if let Some(world) = ctx.world() {
-        use mpi::traits::CommunicatorCollectives;
-        let mine = [i32::from(local)];
-        let mut all = [0i32];
-        world.all_reduce_into(
-            &mine[..],
-            &mut all[..],
-            mpi::collective::SystemOperation::min(),
-        );
-        return all[0] == 1;
+/// The error of a four-centre build whose rank-local steps failed on this
+/// rank before its first vote: the rank still casts that vote (as failed),
+/// so the others, at the same vote whichever path they took (the rotated
+/// build's charge or the digest; one tag), fail with it.
+pub(crate) fn fail_first_vote(
+    ctx: &ferric_core::parallel::ParallelContext,
+    e: FerricError,
+) -> FerricError {
+    match crate::rank_agree::agree_ok::<()>(ctx, Err(e), crate::rank_agree::stage::JK_DIGEST) {
+        Err(e) => e,
+        Ok(()) => unreachable!("a failed vote is an error"),
     }
-    #[cfg(not(feature = "mpi"))]
-    let _ = ctx;
-    local
 }
 
 /// The contraction rotation cache of one [`SchwarzBounds`] (its `gc`

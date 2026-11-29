@@ -1005,16 +1005,25 @@ fn solve_uhf_impl(
     let mut st = UhfState::new(&inp, guess);
 
     for iter in 1..=config.max_iter {
-        ctx.check_interrupted()?;
+        // The interrupt check and the COSX schedule are rank-local steps
+        // before this iteration's first collective (inside the Fock build).
+        // Their outcome is settled in the Fock vote below rather than by an
+        // early return, which would leave the other ranks in that first
+        // collective: the build runs regardless (an interrupt makes the
+        // builders skip their quartet work, and a failed schedule switch
+        // keeps the previous, collective-free COSX builder), then the vote
+        // fails every rank.
         // COSX grid schedule: a pending coarse -> production switch rebuilds
         // the builder and restarts DIIS here, before this iteration's K.
-        crate::cosx_schedule::before_k_build(
-            &mut jk.cosx_sched,
-            iter,
-            &mut jk.pluggable_k,
-            &mut st.diis,
-            &k_args,
-        )?;
+        let head = ctx.check_interrupted().and_then(|()| {
+            crate::cosx_schedule::before_k_build(
+                &mut jk.cosx_sched,
+                iter,
+                &mut jk.pluggable_k,
+                &mut st.diis,
+                &k_args,
+            )
+        });
         let d_total = &st.d_a + &st.d_b;
         let direct_incremental = jk.begin_iteration(iter);
         let fock = jk.build_fock(
@@ -1028,7 +1037,7 @@ fn solve_uhf_impl(
         );
         // As in RHF: the Fock assembly and the energy stage are agreed
         // before the root-state broadcast.
-        let (f_a, f_b) = agree_ok(ctx, fock, stage::SCF_FOCK_BUILD)?;
+        let (f_a, f_b) = agree_ok(ctx, head.and(fock), stage::SCF_FOCK_BUILD)?;
         (st.f_a, st.f_b) = (f_a, f_b);
         let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases);
         let energy = agree_ok(ctx, energy, stage::SCF_ENERGY_STAGE)?;

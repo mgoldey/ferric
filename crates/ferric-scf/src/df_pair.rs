@@ -1705,18 +1705,27 @@ pub fn pair_major_count_for_test() -> usize {
 /// Sum a band's partial J or K over the ranks of `ctx` (a no-op on one rank
 /// or without a world), then copy its lower triangle up: the reduction may
 /// associate the two triangles' sums differently, and J and K are kept
-/// exactly symmetric, as on one rank.
-pub(crate) fn reduce_band_partial(ctx: Option<&ParallelContext>, m: &mut Array2<f64>) {
+/// exactly symmetric, as on one rank. `local` (the band's build on this
+/// rank) is settled in the same reduction
+/// ([`crate::rank_agree::settled_sum_array`]): an error on every rank, or
+/// the sum on every rank.
+pub(crate) fn settle_band_partial(
+    ctx: Option<&ParallelContext>,
+    local: Result<(), FerricError>,
+    m: &mut Array2<f64>,
+    what: &str,
+) -> Result<(), FerricError> {
     let Some(ctx) = ctx.filter(|c| c.reduces()) else {
-        return;
+        return crate::rank_agree::settled_sum_array_on(None, local, m, what);
     };
-    ctx.all_reduce_sum_array(m);
+    crate::rank_agree::settled_sum_array(ctx, local, m, what)?;
     let n = m.nrows();
     for mu in 0..n {
         for nu in 0..mu {
             m[(nu, mu)] = m[(mu, nu)];
         }
     }
+    Ok(())
 }
 
 /// RI-J on the shared pair-major tensor.
@@ -1748,8 +1757,13 @@ impl PairJ {
 
 impl crate::fock::JBuilder for PairJ {
     fn build(&mut self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<usize, FerricError> {
-        self.tensor.build_j(d, j)?;
-        reduce_band_partial(self.ctx.as_ref(), j);
+        let built = self.tensor.build_j(d, j);
+        settle_band_partial(
+            self.ctx.as_ref(),
+            built,
+            j,
+            crate::rank_agree::stage::RI_J_J,
+        )?;
         Ok(0)
     }
 

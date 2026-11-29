@@ -5644,8 +5644,14 @@ pub fn amplitude_lmp2_direct(
         }
         None => rhf,
     };
-    let (vvhv, t_spaces_s, report) =
-        checked_vvhv_with(mol, obs, obs_bs, rhf, "lmp2_direct", &cfg.virtual_space)?;
+    // The virtual space is built on each rank alone and can fail on one
+    // (its full-space check is an environment read per process), while the
+    // strip build that follows is collective: agreed first.
+    let (vvhv, t_spaces_s, report) = agree_on_stripe(
+        dcfg,
+        "the virtual space",
+        checked_vvhv_with(mol, obs, obs_bs, rhf, "lmp2_direct", &cfg.virtual_space),
+    )?;
     mem_trace("vvhv", &[]);
     let (mut r, st) =
         amplitude_lmp2_direct_with_virtuals(mol, obs, dfbs, op, rhf, cfg, dcfg, &vvhv)?;
@@ -5670,8 +5676,13 @@ pub fn amplitude_lmp2_direct_with_virtuals(
 ) -> Result<(AmplitudeLmp2Result, DirectStats), FerricError> {
     crate::lmp2_amplitude::require_hf_reference(rhf, "lmp2_direct")?;
     let t0 = Instant::now();
-    let spaces =
-        localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, cfg.lambda_boys_spec())?;
+    // Rank-local (each rank localizes alone) before the strip build's
+    // collectives: agreed first.
+    let spaces = agree_on_stripe(
+        dcfg,
+        "the localized spaces",
+        localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, cfg.lambda_boys_spec()),
+    )?;
     let t_loc_s = t0.elapsed().as_secs_f64();
     mem_trace("localized", &[]);
     let (no, nv) = (spaces.no, spaces.nv);
@@ -5711,10 +5722,12 @@ pub fn amplitude_lmp2_direct_with_virtuals(
     } else {
         Ok(())
     };
-    agree_on_stripe(dcfg, "the solve's memory check", fits)?;
     let t_assembly_s = t0.elapsed().as_secs_f64();
     dstats.t_loc_s = t_loc_s;
 
+    // The optional canonical RI-MP2 reference runs on each rank alone (no
+    // collective) before the solve's first reduction, so its outcome is
+    // settled in the solve's memory vote with the memory check.
     let t0 = Instant::now();
     let e_ref = if cfg.compute_reference {
         ri_mp2(
@@ -5728,16 +5741,21 @@ pub fn amplitude_lmp2_direct_with_virtuals(
                 memory_budget_bytes: cfg.eri3_budget_bytes,
                 ..Default::default()
             },
-        )?
-        .mp2_corr
+        )
+        .map(|r| r.mp2_corr)
     } else {
-        f64::NAN
+        Ok(f64::NAN)
     };
     let t_reference_s = if cfg.compute_reference {
         t0.elapsed().as_secs_f64()
     } else {
         0.0
     };
+    let e_ref = agree_on_stripe(
+        dcfg,
+        "the solve's memory check and the reference",
+        fits.and(e_ref),
+    )?;
 
     mem_trace(
         "pre-solve",

@@ -282,23 +282,17 @@ fn agree<T>(
     agree_as(ctx, "distributed RI-MP2", step, res)
 }
 
-/// [`agree`] for another stage: the error on the ranks that did not fail
-/// reads "`{who}`: `{step}` failed on another rank". Collective.
+/// [`agree`] for another stage: the stage-tagged vote of
+/// [`ferric_core::rank_agree::agree_ok`] on the stage "`{who}`: `{step}`",
+/// whose error on the ranks that did not fail names it. Collective; a
+/// mis-paired vote (two ranks at different stages) panics on every rank.
 pub(crate) fn agree_as<T>(
     ctx: &ParallelContext,
     who: &str,
     step: &str,
     res: Result<T, FerricError>,
 ) -> Result<T, FerricError> {
-    let mut failed = [if res.is_err() { 1.0 } else { 0.0 }];
-    ctx.all_reduce_sum(&mut failed);
-    match res {
-        Err(e) => Err(e),
-        Ok(_) if failed[0] != 0.0 => Err(FerricError::General(format!(
-            "{who}: {step} failed on another rank"
-        ))),
-        Ok(v) => Ok(v),
-    }
+    ferric_core::rank_agree::agree_ok(ctx, res, &format!("{who}: {step}"))
 }
 
 /// Run `f` on a rayon pool sized for this rank. When the current pool is
@@ -892,10 +886,13 @@ fn distributed(
         workers,
     );
     let forced = FORCE_TAIL_RING.load(std::sync::atomic::Ordering::Relaxed);
-    let ring = !ctx.all_true(!forced && peaks.full <= band_budget);
+    let ring = !ctx.all_true(
+        !forced && peaks.full <= band_budget,
+        "RI-MP2: the full-band fit",
+    );
     let need = if ring { peaks.ring } else { peaks.full };
     let (most, _) = ctx.all_reduce_extremes(need as f64);
-    if !ctx.all_true(need <= band_budget) {
+    if !ctx.all_true(need <= band_budget, "RI-MP2: the ring fit") {
         // The serial stage's own check, with the largest worker count of any
         // rank, so every rank returns the same verdict (and message).
         let (serial, workers) = crate::rimp2::mo_side_need(naux, nocc, nvir, false);

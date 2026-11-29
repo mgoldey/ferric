@@ -660,7 +660,7 @@ fn mpi_rimp2_edge_budget_refusal() {
         "rank {}: a 4 KB budget must be refused",
         ctx.rank
     );
-    let all = ctx.all_true(res.is_err());
+    let all = ctx.all_true(res.is_err(), "test: every rank refused");
     assert!(all, "some rank did not refuse");
 }
 
@@ -715,7 +715,7 @@ fn mpi_rimp2_edge_rank_dependent_budget() {
     // RAYON 1 and 2, rank 1 printed no summary while ranks 0 and 2 passed.
     let agreed = res.distributed == reference.distributed
         && res.mp2_corr.to_bits() == reference.mp2_corr.to_bits();
-    let everywhere = ctx.all_true(agreed);
+    let everywhere = ctx.all_true(agreed, "test: agreed");
     assert_eq!(res.distributed, reference.distributed);
     assert_eq!(
         res.mp2_corr.to_bits(),
@@ -822,7 +822,7 @@ fn panel_plan_outcomes(ctx: ParallelContext) {
         ctx.rank
     );
     assert_eq!(err, serial_err, "the refusal is not the serial path's");
-    assert!(ctx.all_true(err.is_some()));
+    assert!(ctx.all_true(err.is_some(), "test: every rank erred"));
 }
 
 /// The distributed energy does not depend on the rayon width of a rank: one
