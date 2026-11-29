@@ -604,6 +604,17 @@ fn mpi_pair_major_a_wrong_size_factor_on_one_rank_fails_every_rank() {
     );
     let failed = r.is_err();
     let (_, lo) = extremes(&world, f64::from(u8::from(failed)));
+    // The refusal is the factor's, not an unrelated planning failure: the
+    // injected rank names the factor's shape, every other rank its peer.
+    let cause_ok = match &r {
+        Ok(_) => false,
+        Err(e) if world.rank + 1 == world.size => {
+            let e = e.to_string();
+            e.contains("metric factor is (1, 1), expected")
+        }
+        Err(e) => e.to_string().contains("another rank failed"),
+    };
+    let (_, causes) = extremes(&world, f64::from(u8::from(cause_ok)));
     eprintln!(
         "[factor] rank {}/{}: factor {:?}, set-up {}",
         world.rank,
@@ -617,6 +628,54 @@ fn mpi_pair_major_a_wrong_size_factor_on_one_rank_fails_every_rank() {
     assert!(
         lo == 1.0,
         "some rank built a tensor from a mismatched factor"
+    );
+    assert!(
+        causes == 1.0,
+        "some rank refused for another reason than the mismatched factor"
+    );
+}
+
+/// A layout request that differs between the ranks (rank `size − 1` opts
+/// out with `FERRIC_DF_LAYOUT=aux`, by the thread-local test hook; the
+/// others ask for pair-major) is agreed before any rank declines: every rank
+/// takes the aux-major route, none the pair route, the ranks agree to the
+/// bit, and the energy is the one-rank aux-major energy to 1e-10 Ha. The
+/// watchdog fails the run if the opting-out rank left the others in a vote.
+#[test]
+fn mpi_pair_major_a_layout_request_one_rank_declines_is_declined_by_every_rank() {
+    let _watchdog = Watchdog::start(std::time::Duration::from_secs(300));
+    let world = ParallelContext::default();
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let one = {
+        let _layout = override_pair_layout_for_test(false);
+        ri_jk_rhf_at(&ParallelContext::for_rank(0, 1), &mol, &obs, None)
+    };
+    let opts_out = world.rank + 1 == world.size;
+    let run = {
+        let _layout = override_pair_layout_for_test(!opts_out);
+        ri_jk_rhf_at(&world, &mol, &obs, None)
+    };
+    let (hi, lo) = extremes(&world, run.energy);
+    let (pair_hi, _) = extremes(&world, run.pair as f64);
+    eprintln!(
+        "[layout] rank {}/{}: requested {}, E = {:.12} (one rank {:.12}), pair {}",
+        world.rank,
+        world.size,
+        if opts_out { "aux" } else { "pair" },
+        run.energy,
+        one.energy,
+        run.pair
+    );
+    if world.size > 1 {
+        assert_eq!(pair_hi, 0.0, "a rank took the pair route alone");
+    }
+    assert_eq!(hi, lo, "the ranks disagree on the energy");
+    assert!(
+        (run.energy - one.energy).abs() < 1e-10,
+        "world {} vs one rank {}",
+        run.energy,
+        one.energy
     );
 }
 
