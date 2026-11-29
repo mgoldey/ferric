@@ -530,20 +530,25 @@ impl<'a> DfK<'a> {
         gc_rotation: Option<crate::direct_jk::GcRotate>,
     ) -> Result<PairRoute<std::sync::Arc<crate::df_pair::PairMajor>>, FerricError> {
         use crate::df_pair::PairMajor;
-        if !crate::df_pair::pair_layout_requested()? {
+        let what = "pair-major set-up";
+        // `FERRIC_DF_LAYOUT` and `FERRIC_DFK_METRIC` are each rank's own
+        // environment: their parse is agreed, then the request, before any
+        // rank declines, so no rank returns while the others wait in a vote.
+        let requested = agree_ok(ctx, crate::df_pair::pair_layout_requested(), what)?;
+        if !ctx.all_true(requested) {
             return Ok(PairRoute::Declined(None));
         }
+        let setting = agree_ok(ctx, effective_metric_setting(), what)?;
         let nao = obs.nbasis();
         let eligible = op.kind == ferric_integrals::operator::OperatorKind::Coulomb
             && !op.is_composite()
             && !device_may_take_k(nao)
             && !square_forced()
             && effective_precision(precision) == RiKPrecision::F64
-            && attempts_cholesky(op, effective_metric_setting()?);
+            && attempts_cholesky(op, setting);
         if !ctx.all_true(eligible) {
             return Ok(PairRoute::Declined(None));
         }
-        let what = "pair-major set-up";
         let v = agree_ok(ctx, coulomb_metric_2c(op, dfbs), what)?;
         let declined = |v, cholesky| Ok(PairRoute::Declined(Some(MetricWork { v, cholesky })));
         let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
@@ -551,17 +556,24 @@ impl<'a> DfK<'a> {
         // uses (`[scf] gc_rotation`, else `FERRIC_GC_ROTATE`, default both
         // stages): a generally contracted basis fills faster and screens
         // more pairs there.
-        let level = match crate::direct_jk::GcRotate::resolve(gc_rotation) {
-            Ok(rotate) => rotate.level(),
+        // `FERRIC_GC_ROTATE` too is each rank's own: its parse is agreed,
+        // and so is the certificate that decides between its error and a
+        // decline, so the ranks leave together.
+        let level = crate::direct_jk::GcRotate::resolve(gc_rotation);
+        if !ctx.all_true(level.is_ok()) {
             // A malformed value is reported only for a metric the Cholesky
             // route certifies, as when the factor was computed first.
-            Err(e) => {
-                return match timed_certified_cholesky(&v) {
-                    None => declined(v, Some(None)),
-                    Some(_) => Err(e),
-                }
+            let certified = timed_certified_cholesky(&v).is_some();
+            if !all_ranks_vote_cholesky(Some(ctx), certified) {
+                return declined(v, Some(None));
             }
-        };
+            return Err(level.err().unwrap_or_else(|| {
+                FerricError::General(format!(
+                    "{what}: another rank's gc_rotation failed (its error is in its own output)"
+                ))
+            }));
+        }
+        let level = level?.level();
         let plan = PairMajor::plan_on(
             ctx,
             op,
