@@ -40,7 +40,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use ferric_tensors::{einsum_dyn, einsum_dyn_into};
 use ndarray::{ArrayD, ArrayViewD, ArrayViewMutD, Axis, IxDyn, Zip};
-use numpy::{PyArrayDyn, PyReadonlyArrayDyn, PyReadwriteArrayDyn};
+use numpy::{PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::prelude::*;
 use rayon::prelude::*;
 
@@ -411,6 +411,10 @@ fn naive_binary(
     let out_ext: Vec<usize> = ot.iter().map(|c| ext[c]).collect();
     let out_sa: Vec<usize> = ot.iter().map(|&c| get(&sa, c)).collect();
     let out_sb: Vec<usize> = ot.iter().map(|&c| get(&sb, c)).collect();
+    if out_ext.contains(&0) {
+        // Nothing to compute: do not build the summed-axis offsets at all.
+        return ArrayD::from_shape_vec(IxDyn(&out_ext), Vec::new()).map_err(|e| e.to_string());
+    }
     let mut pairs = vec![(0usize, 0usize)];
     for &c in &sum {
         let (n, da, db) = (ext[&c], get(&sa, c), get(&sb, c));
@@ -783,7 +787,7 @@ impl PyNativeProgram {
         &self,
         py: Python<'_>,
         inputs: Vec<PyReadonlyArrayDyn<'_, f64>>,
-        mut outs: Vec<Option<PyReadwriteArrayDyn<'_, f64>>>,
+        outs: Vec<Option<Bound<'_, PyArrayDyn<f64>>>>,
         accumulate: bool,
         scale: f64,
     ) -> PyResult<Vec<Option<PyObject>>> {
@@ -793,33 +797,51 @@ impl PyNativeProgram {
             ));
         }
         let views: Vec<_> = inputs.iter().map(|a| a.as_array()).collect();
-        let mut out_views: Vec<Option<ArrayViewMutD<f64>>> = outs
-            .iter_mut()
-            .map(|o| o.as_mut().map(|a| a.as_array_mut()))
-            .collect();
-        let results = py
-            .allow_threads(|| -> Result<Vec<Option<ArrayD<f64>>>, String> {
+        // Compute owned results first; the output arrays are not borrowed yet,
+        // so an output that aliases an input cannot panic the extraction.
+        let res = py
+            .allow_threads(|| -> Result<Vec<ArrayD<f64>>, String> {
                 let mut st = self.lock();
                 let res = self.prog.exec(&mut st.slots, &views, scale, &self.allocs)?;
                 drop(st);
                 self.calls.fetch_add(1, Ordering::Relaxed);
-                let mut kept = Vec::with_capacity(res.len());
-                for (k, r) in res.into_iter().enumerate() {
-                    match out_views.get_mut(k).and_then(|o| o.as_mut()) {
-                        Some(o) => {
-                            deliver(&r, o, accumulate)?;
-                            kept.push(None);
-                        }
-                        None => kept.push(Some(r)),
-                    }
-                }
-                Ok(kept)
+                Ok(res)
             })
             .map_err(crate::errors::input_err)?;
-        results
-            .into_iter()
-            .map(|r| r.map(|a| to_py(py, a)).transpose())
-            .collect()
+        drop(views);
+        drop(inputs);
+        // Every destination is checked against its result before any is written.
+        for (k, r) in res.iter().enumerate() {
+            if let Some(Some(o)) = outs.get(k) {
+                if o.shape() != r.shape() {
+                    return Err(crate::errors::input_err(format!(
+                        "out has shape {:?}, the result has shape {:?}",
+                        o.shape(),
+                        r.shape()
+                    )));
+                }
+            }
+        }
+        let mut guards = Vec::with_capacity(outs.len());
+        for o in &outs {
+            guards.push(
+                o.as_ref()
+                    .map(|a| a.try_readwrite().map_err(crate::errors::input_err))
+                    .transpose()?,
+            );
+        }
+        let mut kept = Vec::with_capacity(res.len());
+        for (k, r) in res.into_iter().enumerate() {
+            match guards.get_mut(k).and_then(|g| g.as_mut()) {
+                Some(g) => {
+                    deliver(&r, &mut g.as_array_mut(), accumulate)
+                        .map_err(crate::errors::input_err)?;
+                    kept.push(None);
+                }
+                None => kept.push(Some(to_py(py, r)?)),
+            }
+        }
+        Ok(kept)
     }
 
     /// Run the program once per item of `batch`, items in parallel on rayon,

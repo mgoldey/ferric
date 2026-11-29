@@ -2989,6 +2989,21 @@ jobs:
           uv run --no-sync pytest crates/ferric-python/tests/ --ignore=crates/ferric-python/tests/test_derivation_scripts.py \
             --cov=ferric --cov-report=lcov:python-ext-coverage.lcov -q
 
+      - name: pytest -- emitted Rust compiles and matches (tensor_program)
+        # Program.to_rust's output is compiled in a scratch crate against the
+        # workspace's ferric-tensors and run: its numbers must equal the Python
+        # program's. ~1 min cold (it builds ferric-tensors in its own target
+        # dir), so it is opt-in by FERRIC_TEST_EMITTED_RUST=1 and runs here,
+        # the one job that has both cargo and the built extension. The golden
+        # file comparison is a separate test that always runs (previous step).
+        # Blocking: unlike the full-suite step above it runs one test file.
+        env:
+          FERRIC_TEST_EMITTED_RUST: "1"
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          uv run --no-sync pytest crates/ferric-python/tests/test_tensor_program.py \
+            -k test_emitted_rust_compiles_and_matches -q -rs -p no:cacheprovider
+
       - name: pytest -- avogadro-ferric plugin (plugins/avogadro-ferric)
         # The Avogadro 2 plugin's tests drive its entry point as Avogadro does
         # (subprocess, JSON on stdin) against the extension built above; they
