@@ -154,9 +154,13 @@ impl RankOutput {
     }
 }
 
-/// The running launch: whether there is a multi-rank world to tear down.
+/// The running launch: whether there is a multi-rank world to tear down, and
+/// how this process finalizes MPI ([`ferric_core::parallel::finalize_mpi`];
+/// a unit test passes a recorder instead, since finalizing ends MPI for every
+/// other test in the binary).
 struct Launch {
     multi_rank: bool,
+    finalize: fn(),
 }
 
 impl Launch {
@@ -165,8 +169,12 @@ impl Launch {
     /// warning on rank 0.
     fn begin() -> Self {
         let ctx = ferric_core::parallel::ParallelContext::new();
+        let finalize = ferric_core::parallel::finalize_mpi;
         if ctx.size <= 1 {
-            return Self { multi_rank: false };
+            return Self {
+                multi_rank: false,
+                finalize,
+            };
         }
         let out = RankOutput::of(ctx.rank, ctx.size, ALL_RANKS.toggle());
         let tag = format!("[rank {}] ", ctx.rank);
@@ -179,14 +187,17 @@ impl Launch {
                 eprintln!("{w}");
             }
         }
-        Self { multi_rank: true }
+        Self {
+            multi_rank: true,
+            finalize,
+        }
     }
 
     /// The run's outcome, as [`run_launched`] describes.
     fn finish(self, outcome: std::thread::Result<Result<(), CliError>>) -> Result<(), CliError> {
         match outcome {
             Ok(Ok(())) => {
-                ferric_core::parallel::finalize_mpi();
+                (self.finalize)();
                 streams::restore();
                 Ok(())
             }
@@ -196,7 +207,7 @@ impl Launch {
                 ferric_core::parallel::abort_mpi(e.exit_code())
             }
             Ok(Err(e)) => {
-                ferric_core::parallel::finalize_mpi();
+                (self.finalize)();
                 Err(e)
             }
             Err(_) if self.multi_rank => {
@@ -204,7 +215,7 @@ impl Launch {
                 ferric_core::parallel::abort_mpi(101)
             }
             Err(payload) => {
-                ferric_core::parallel::finalize_mpi();
+                (self.finalize)();
                 std::panic::resume_unwind(payload)
             }
         }
@@ -432,28 +443,53 @@ mod tests {
         assert_eq!(RankOutput::of(0, 3, true), root);
     }
 
+    thread_local! {
+        /// Finalizations [`record_finalize`] saw on this test's thread.
+        static FINALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Stands in for `finalize_mpi`: the real one would end MPI for every
+    /// other test in this binary under `--features mpi`, or panic when
+    /// another test's thread initialized it.
+    fn record_finalize() {
+        FINALIZED.with(|f| f.set(f.get() + 1));
+    }
+
     /// One process: an error comes back for the caller to print and exit
     /// with, and a panic that reached the top resumes (its payload intact),
-    /// so a plain run ends exactly as it did before the launch wrapper.
+    /// so a plain run ends exactly as it did before the launch wrapper. Each
+    /// of the three outcomes finalizes MPI once.
     #[test]
     fn one_rank_returns_errors_and_resumes_panics() {
         use super::{CliError, Launch};
-        let one = || Launch { multi_rank: false };
+        let one = || Launch {
+            multi_rank: false,
+            finalize: record_finalize,
+        };
+        let finalized = || FINALIZED.with(std::cell::Cell::get);
         assert!(one().finish(Ok(Ok(()))).is_ok());
+        assert_eq!(finalized(), 1);
         let e = one()
             .finish(Ok(Err(CliError::Msg("bad".into()))))
             .unwrap_err();
         assert_eq!(e.exit_code(), 1);
+        assert_eq!(finalized(), 2);
         let payload: Box<dyn std::any::Any + Send> = Box::new("boom");
         let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = one().finish(Err(payload));
         }))
         .unwrap_err();
         assert_eq!(resumed.downcast_ref::<&str>(), Some(&"boom"));
+        assert_eq!(finalized(), 3);
     }
 
     /// The shared entry, without MPI: `--version` succeeds and no arguments
     /// is the usage error (status 2), returned rather than exited on.
+    ///
+    /// Not built with `--features mpi`: there `run_launched` initializes MPI
+    /// and finalizes it on the way out, so its second call (and any later
+    /// test in this binary that makes a `ParallelContext`) would panic.
+    #[cfg(not(feature = "mpi"))]
     #[test]
     fn run_launched_without_mpi_is_try_run() {
         let ok = super::run_launched(vec!["ferric".into(), "--version".into()]);
