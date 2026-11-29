@@ -716,6 +716,29 @@ class AoIntegrals:
     ) -> NDArray[np.float64]:
         """Fitted B^P_pq (naux, k1, k2) with (pq|rs) ~ sum_P B^P_pq B^P_rs."""
         ...
+    def df_mo_batches(
+        self,
+        aux: BasisSet,
+        c1: NDArray[np.float64],
+        c2: NDArray[np.float64],
+        *,
+        batch_size: int | None = None,
+        max_gb: float | None = None,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+    ) -> DfMoBatches:
+        """df_mo(aux, c1, c2) streamed in batches of p: an iterator of
+        (i0, i1, B), B = df_mo(aux, c1, c2)[:, i0:i1, :] (naux, i1-i0, k2),
+        never holding the full (naux, k1, k2) or AO (P|mu nu) tensor.
+
+        Peak f64 words (A=naux, n=nao, b=batch rows, a=raw aux rows,
+        T=A*b*k2): "half-transformed" ((P|mu q) built once, kept; batches are
+        GEMMs) max(2A^2, A^2 + A*n*k2 + max(a*n^2, 2T)); "recompute" (raw
+        (P|mu nu) per batch) max(2A^2, A^2 + T + max(a*n^2, T)).
+        Half-transformed whenever it fits. batch_size defaults to the largest
+        that fits max_gb (default 2 GiB, as eri()/ao2mo()) and is clamped to
+        k1; ValueError when not even one row fits."""
+        ...
     def grad_nuclear_repulsion(self) -> NDArray[np.float64]:
         """dV_nn/dR, (natoms, 3), Hartree/Bohr."""
         ...
@@ -974,6 +997,29 @@ class Ucphf:
     def density(
         self, u_a: NDArray[np.float64], u_b: NDArray[np.float64]
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
+class DfMoBatches:
+    """Iterator from AoIntegrals.df_mo_batches: yields (i0, i1, B) with
+    B (naux, i1 - i0, k2) for consecutive row ranges covering 0..k1.
+    len() is the total number of batches."""
+
+    @property
+    def path(self) -> Literal["half-transformed", "recompute"]: ...
+    @property
+    def batch_size(self) -> int: ...
+    @property
+    def aux_block(self) -> int:
+        """Aux rows per raw (P|mu nu) block."""
+        ...
+    @property
+    def peak_gb(self) -> float:
+        """Planned peak memory, GiB (per-worker GEMM scratch not counted)."""
+        ...
+    @property
+    def naux(self) -> int: ...
+    def __iter__(self) -> DfMoBatches: ...
+    def __next__(self) -> tuple[int, int, NDArray[np.float64]]: ...
+    def __len__(self) -> int: ...
 
 class DfJk:
     """Density-fitted J and K from AoIntegrals.df_jk(aux); TOTAL density in,

@@ -11,7 +11,8 @@
 //!
 //! MO transforms: `ao2mo(c1, c2, c3, c4)` ((pq|rs) from the dense AO tensor
 //! when that is small, else integral-direct, never holding nao⁴) and
-//! `df_mo(aux, c1, c2)` (fitted B^P_pq).
+//! `df_mo(aux, c1, c2)` (fitted B^P_pq); `df_mo_batches(aux, c1, c2)` streams
+//! the same B^P_pq in batches of p under a memory budget (`df_batches.rs`).
 //!
 //! `AoIntegrals.xc_functional(name)` returns an `XcFunctional`: E_xc and V_xc
 //! (closed or spin-polarized) and the XC gradient on the SCF's own grid;
@@ -45,6 +46,7 @@
 //! (`shell_offsets()`), and `jk()` takes the TOTAL density, so the closed-shell
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
+mod df_batches;
 mod provenance;
 
 use super::{make_err, PyBasisSet, PyMolecule};
@@ -965,6 +967,38 @@ impl PyAoIntegrals {
         self.log
             .note(self.op_use("df_mo", operator, omega, Some(aux)));
         Ok(PyArray3::from_owned_array(py, b))
+    }
+    /// `df_mo(aux, c1, c2)` streamed in batches of the first MO index:
+    /// returns a `DfMoBatches` iterator yielding `(i0, i1, B)` with
+    /// B = `df_mo(aux, c1, c2)[:, i0:i1, :]`, shape (naux, i1 - i0, k2),
+    /// never holding the full (naux, k1, k2) tensor or the AO (P|μν) tensor.
+    ///
+    /// Two paths, planned by peak memory (f64 words; A = naux, n = nao,
+    /// b = batch rows, a = raw aux rows per block, T = A·b·k2):
+    ///
+    /// * half-transformed: (P|μq) = Σ_ν (P|μν) C2_νq built once (by aux
+    ///   blocks) and kept; each batch is two GEMMs. Peak
+    ///   max(2·A², A² + A·n·k2 + max(a·n², 2·T)).
+    /// * recompute: each batch recomputes the raw (P|μν) blocks. Peak
+    ///   max(2·A², A² + T + max(a·n², T)).
+    ///
+    /// Half-transformed runs whenever it fits; `batch_size` (default: the
+    /// largest that fits) is clamped to k1. `max_gb` defaults to 2 GiB, like
+    /// `eri()`/`ao2mo()`; when not even one row fits it raises `ValueError`.
+    /// The iterator's `path` says which path runs.
+    #[pyo3(signature = (aux, c1, c2, *, batch_size=None, max_gb=None, operator="coulomb", omega=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn df_mo_batches(
+        slf: &Bound<'_, Self>,
+        aux: &PyBasisSet,
+        c1: PyReadonlyArray2<'_, f64>,
+        c2: PyReadonlyArray2<'_, f64>,
+        batch_size: Option<usize>,
+        max_gb: Option<f64>,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<df_batches::PyDfMoBatches> {
+        df_batches::df_mo_batches(slf, aux, c1, c2, batch_size, max_gb, operator, omega)
     }
     /// Nuclear-repulsion gradient dV_nn/dR, shape (natoms, 3), Hartree/Bohr.
     fn grad_nuclear_repulsion<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
@@ -3290,6 +3324,7 @@ fn einsum(
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
+    m.add_class::<df_batches::PyDfMoBatches>()?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;
