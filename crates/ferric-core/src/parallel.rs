@@ -708,11 +708,12 @@ pub struct RankThreadPlan {
     /// The pool width to install, `None` to leave rayon's own default (or the
     /// user's `RAYON_NUM_THREADS`) alone.
     pub threads: Option<usize>,
-    /// The rank's serial-section BLAS width, which its OpenBLAS worker pool
-    /// is held to ([`crate::blas_threads::hold_blas_pool`]); `None` leaves
-    /// OpenBLAS's pool alone. The serial sections resolve the same figure
-    /// themselves ([`crate::blas_threads::opt_in_blas_threads`]:
-    /// `FERRIC_BLAS_THREADS`, else the rayon pool's width).
+    /// The rank's serial-section BLAS width (`None`: rayon's own default
+    /// width, unknown here), which its `FERRIC_BLAS_THREADS` warning is about.
+    /// Not applied from here: the serial sections, and the OpenBLAS pool each
+    /// park cuts to them, resolve the same figure from the same sources
+    /// ([`crate::blas_threads::opt_in_blas_threads`]: `FERRIC_BLAS_THREADS`,
+    /// else the rayon pool's width, which is `threads`).
     pub serial_blas_threads: Option<usize>,
     /// Warnings for rank 0 to print: the CPU affinity the launcher gave this
     /// rank is narrower than the threads it would run; the ranks' explicit
