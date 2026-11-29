@@ -928,16 +928,7 @@ impl ParallelContext {
         self.agree(OP, check_counts(send.len(), send_counts, size))?;
         #[cfg(feature = "mpi")]
         if let Some(world) = self.world() {
-            use mpi::traits::CommunicatorCollectives;
-            let mut recv_counts = vec![0usize; size];
-            {
-                let s: Vec<u64> = send_counts.iter().map(|&c| c as u64).collect();
-                let mut r = vec![0u64; size];
-                world.all_to_all_into(&s[..], &mut r[..]);
-                for (d, v) in recv_counts.iter_mut().zip(r) {
-                    *d = v as usize;
-                }
-            }
+            let recv_counts = exchange_counts(&world, send_counts);
             let ints = self.agree(OP, mpi_counts(send_counts, &recv_counts, count_limit()))?;
             let mut recv = vec![0.0_f64; ints.recv_total];
             alltoallv(
@@ -998,11 +989,13 @@ impl ParallelContext {
     /// exchange is refused before any rank sends. Same call-site rule as
     /// [`Self::all_reduce_sum`].
     ///
-    /// In a multi-rank world both count vectors must hold one entry per rank
-    /// and the send counts must sum to `send.len()`; the ranks vote on every
-    /// check ([`Self::all_true`]) before any receive buffer exists, so one
-    /// rank's bad input is an error on every rank, never a rank left alone
-    /// in the exchange.
+    /// In a multi-rank world both count vectors must hold one entry per rank,
+    /// the send counts must sum to `send.len()`, and each `recv_counts[s]`
+    /// must equal what rank `s` sends here (checked with one small all-to-all
+    /// of the counts); the ranks vote on every check ([`Self::all_true`])
+    /// before any receive buffer exists, so one rank's bad input is an error
+    /// on every rank, never a rank left alone in the exchange or a mismatched
+    /// pair inside it.
     pub fn all_to_all_varcount(
         &self,
         send: Vec<f64>,
@@ -1012,18 +1005,20 @@ impl ParallelContext {
         const OP: &str = "all_to_all_varcount";
         #[cfg(feature = "mpi")]
         if let Some(world) = self.world() {
-            let local = check_counts(send.len(), send_counts, self.size)
-                .and_then(|()| {
-                    if recv_counts.len() == self.size {
-                        Ok(())
-                    } else {
-                        Err(format!(
-                            "{} receive counts for {} ranks",
-                            recv_counts.len(),
-                            self.size
-                        ))
-                    }
-                })
+            let shape = check_counts(send.len(), send_counts, self.size).and_then(|()| {
+                if recv_counts.len() == self.size {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{} receive counts for {} ranks",
+                        recv_counts.len(),
+                        self.size
+                    ))
+                }
+            });
+            self.agree(OP, shape)?;
+            let peer_sends = exchange_counts(&world, send_counts);
+            let local = check_pairing(recv_counts, &peer_sends)
                 .and_then(|()| mpi_counts(send_counts, recv_counts, count_limit()));
             let ints = self.agree(OP, local)?;
             let mut recv = crate::memory::vec_zeros_huge_paged(ints.recv_total);
@@ -1034,8 +1029,12 @@ impl ParallelContext {
             );
             return Ok(recv);
         }
-        // No world to vote with: the local checks, as documented.
-        if send_counts.len() != recv_counts.len() || checked_total(send_counts) != Some(send.len())
+        // No world to vote with: the local checks, as documented. One rank
+        // is its own only peer: one count per side.
+        let one_rank_shape = self.size > 1 || send_counts.len() == 1;
+        if !one_rank_shape
+            || send_counts.len() != recv_counts.len()
+            || checked_total(send_counts) != Some(send.len())
         {
             return Err(crate::FerricError::General(format!(
                 "{OP}: {} send counts summing to {} for {} values, {} receive counts",
@@ -1081,6 +1080,36 @@ fn checked_total(counts: &[usize]) -> Option<usize> {
 /// [`checked_total`] for an error message.
 fn shown_total(counts: &[usize]) -> String {
     checked_total(counts).map_or_else(|| "more than usize::MAX".into(), |t| t.to_string())
+}
+
+/// Each `recv_counts[s]` equals `peer_sends[s]`, what rank `s` sends here:
+/// `MPI_Alltoallv` needs every pair of ranks to agree on the amount, and a
+/// mismatch truncates, hangs or leaves stale values depending on the MPI.
+#[cfg(any(test, feature = "mpi"))]
+fn check_pairing(recv_counts: &[usize], peer_sends: &[usize]) -> Result<(), String> {
+    match recv_counts
+        .iter()
+        .zip(peer_sends)
+        .enumerate()
+        .find(|(_, (r, p))| r != p)
+    {
+        None => Ok(()),
+        Some((s, (r, p))) => Err(format!(
+            "this rank expects {r} values from rank {s}, which sends {p}"
+        )),
+    }
+}
+
+/// What every rank sends here, given what this rank sends each (one
+/// fixed-size all-to-all of the counts). `send_counts` must hold one entry
+/// per rank on every rank: vote on that first.
+#[cfg(feature = "mpi")]
+fn exchange_counts(world: &mpi::topology::SimpleCommunicator, send_counts: &[usize]) -> Vec<usize> {
+    use mpi::traits::CommunicatorCollectives;
+    let s: Vec<u64> = send_counts.iter().map(|&c| c as u64).collect();
+    let mut r = vec![0u64; s.len()];
+    world.all_to_all_into(&s[..], &mut r[..]);
+    r.into_iter().map(|v| v as usize).collect()
 }
 
 /// One count per rank, summing (without overflow) to the `len` values sent.
@@ -1779,5 +1808,37 @@ mod tests {
                 .unwrap(),
             send.to_vec()
         );
+    }
+
+    /// A one-rank exchange takes one count per side (`[0]` for an empty
+    /// message); a pinned multi-rank context keeps its documented local
+    /// behaviour.
+    #[test]
+    fn one_rank_varcount_takes_one_count_per_side() {
+        use super::ParallelContext;
+        let one = ParallelContext::for_rank(0, 1);
+        assert!(one.all_to_all_varcount(Vec::new(), &[], &[]).is_err());
+        assert!(one
+            .all_to_all_varcount(Vec::new(), &[0, 0], &[0, 0])
+            .is_err());
+        assert_eq!(
+            one.all_to_all_varcount(Vec::new(), &[0], &[0]).unwrap(),
+            Vec::<f64>::new()
+        );
+        let pinned = ParallelContext::for_rank(1, 3);
+        assert!(pinned.all_to_all_varcount(Vec::new(), &[], &[]).is_ok());
+    }
+
+    /// Each receive count must be what that peer sends here.
+    #[test]
+    fn receive_counts_must_match_what_each_peer_sends() {
+        use super::check_pairing;
+        assert_eq!(check_pairing(&[1, 0, 3], &[1, 0, 3]), Ok(()));
+        let e = check_pairing(&[1, 0], &[0, 2]).unwrap_err();
+        assert!(
+            e.contains("expects 1 values from rank 0, which sends 0"),
+            "{e}"
+        );
+        assert!(check_pairing(&[0, 2], &[0, 3]).is_err());
     }
 }

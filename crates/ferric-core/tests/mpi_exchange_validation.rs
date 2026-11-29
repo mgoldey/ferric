@@ -12,7 +12,9 @@
 //!   few, and counts whose sum overflows `usize`;
 //! * `all_to_all_varcount`: a send sum that does not match, count vectors one
 //!   entry short of the rank count (equal lengths, so a length-equality check
-//!   alone passes them), and a count over MPI's `int` (simulated with the
+//!   alone passes them; at one rank, empty vectors), a receive count that is
+//!   not what the peer sends (locally consistent, so only the count exchange
+//!   sees it), and a count over MPI's `int` (simulated with the
 //!   test-only `set_exchange_count_limit_for_tests` on that rank, rather than
 //!   a 16 GB message).
 //!
@@ -234,13 +236,21 @@ fn all_to_all_varcount_refuses_one_ranks_bad_counts_everywhere() {
     } else {
         send.clone()
     };
+    // At one rank the vectors are empty: still one count too few per side.
     let outcome = ctx.all_to_all_varcount(sent, &s, &r);
-    if ctx.world().is_some() {
-        assert_refused_everywhere(&ctx, "varcount short vectors", outcome);
-    } else {
-        // Documented local behaviour, unchanged: equal counts, `send` back.
-        assert!(outcome.is_ok());
+    assert_refused_everywhere(&ctx, "varcount short vectors", outcome);
+
+    // Locally consistent counts, but one more value expected from rank 0
+    // than rank 0 sends here.
+    let mut expect_more = recv_counts.clone();
+    if faulty {
+        expect_more[0] += 1;
     }
+    assert_refused_everywhere(
+        &ctx,
+        "varcount receive count != peer's send count",
+        ctx.all_to_all_varcount(send.clone(), &send_counts, &expect_more),
+    );
 }
 
 #[test]
