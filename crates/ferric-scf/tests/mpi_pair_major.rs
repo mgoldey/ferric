@@ -78,8 +78,11 @@ fn ri_jk_rhf_within(
     request: Option<RiJPrecision>,
     budget_bytes: usize,
 ) -> Run {
-    let op = Operator::coulomb();
-    let bounds = SchwarzBounds::compute(op, obs).unwrap();
+    ri_jk_rhf_with(ctx, mol, obs, ri_jk_config(request, budget_bytes))
+}
+
+/// The RI-JK RHF configuration of [`ri_jk_rhf_within`].
+fn ri_jk_config(request: Option<RiJPrecision>, budget_bytes: usize) -> RhfConfig {
     let mut cfg = RhfConfig::default()
         .with_df_j_aux(AUX)
         .with_df_k_aux(AUX)
@@ -89,6 +92,18 @@ fn ri_jk_rhf_within(
     if let Some(p) = request {
         cfg = cfg.with_ri_j_precision(p);
     }
+    cfg
+}
+
+/// A converged RHF under `cfg` (an RI-JK one) and what it reports.
+fn ri_jk_rhf_with(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    cfg: RhfConfig,
+) -> Run {
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, obs).unwrap();
     let (taken0, rot0, aux0) = (
         pair_major_count_for_test(),
         pair_major_rotated_count_for_test(),
@@ -831,6 +846,79 @@ fn mpi_pair_major_a_short_pool_on_one_rank_declines_the_distributed_aux_fill() {
         short.energy,
         r1.energy
     );
+}
+
+/// An f32 RI-K request on the distributed aux-major fill holds the f32
+/// dressed band while both f64 bands are still live (20 bytes per element),
+/// so a pool on ONE rank (rank `size − 1`) that holds the two f64 bands but
+/// not the f32 band beside them declines the distributed fill on EVERY
+/// rank, as a pool short of the two f64 bands does
+/// (`mpi_pair_major_a_short_pool_on_one_rank_declines_the_distributed_aux_fill`).
+/// Before, the reservation covered 16 bytes per element and was released
+/// before the f32 band was allocated: the fill was taken and the conversion
+/// ran a half f64 band past what the pool had agreed to.
+///
+/// Asserts: without the short pool every rank takes the distributed route
+/// (np > 1), so the test is not vacuous; with it no rank does; the ranks
+/// agree to the bit.
+#[test]
+fn mpi_pair_major_an_f32_k_conversion_one_pool_cannot_hold_declines_the_distributed_fill() {
+    use ferric_core::memory::pool::{install_global, MemoryPool};
+    let _watchdog = Watchdog::start(std::time::Duration::from_secs(300));
+    let world = ParallelContext::default();
+    if world.size < 2 {
+        // One rank never takes the distributed fill: nothing to decline.
+        return;
+    }
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let naux = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap())
+        .unwrap()
+        .nbasis();
+    let n = obs.nbasis();
+    let (p0, p1) = world.aux_band(naux);
+    let band_bytes = (p1 - p0) * n * (n + 1) / 2 * 8;
+    // The budget of the short-pool test: the distributed fill fits it.
+    let mut cfg = ri_jk_config(None, naux * n * n * 8 - 8);
+    cfg.ri_k_precision = Some(ferric_scf::df_k::RiKPrecision::F32);
+    let _layout = override_pair_layout_for_test(false);
+    let ample = ri_jk_rhf_with(&world, &mol, &obs, cfg.clone());
+    let (_, ample_lo) = extremes(&world, ample.aux_distributed as f64);
+    assert!(
+        ample_lo >= 1.0,
+        "without a short pool some rank did not fill distributed"
+    );
+    let short_rank = world.rank + 1 == world.size;
+    // The two f64 bands and one word less than the f32 band beside them.
+    let pool = 2 * band_bytes + band_bytes / 2 - 8;
+    let short = {
+        let _guard = short_rank.then(|| {
+            install_global(MemoryPool::with_capacity_bytes(pool));
+            PoolGuard
+        });
+        ri_jk_rhf_with(&world, &mol, &obs, cfg)
+    };
+    let (taken_hi, _) = extremes(&world, short.aux_distributed as f64);
+    let (hi, lo) = extremes(&world, short.energy);
+    eprintln!(
+        "[f32 conversion pool] rank {}/{}: pool {}, distributed fills {} (ample {}), \
+         E(world) = {:.15}",
+        world.rank,
+        world.size,
+        if short_rank {
+            format!("{pool} bytes (one f64 band {band_bytes})")
+        } else {
+            "none".to_string()
+        },
+        short.aux_distributed,
+        ample.aux_distributed,
+        short.energy,
+    );
+    assert!(
+        taken_hi == 0.0,
+        "a rank took the distributed fill although one rank's pool cannot hold its f32 conversion"
+    );
+    assert!(hi == lo, "the ranks disagree ({lo:.15} .. {hi:.15})");
 }
 
 /// A plan that fails on ONE rank (rank `size − 1` asks for the Schwarz

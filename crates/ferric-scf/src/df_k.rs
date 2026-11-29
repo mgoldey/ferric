@@ -1511,14 +1511,26 @@ impl<'a> DfK<'a> {
         // rank whose pool is short declines with the others before any of
         // them fills, and they all take the per-rank builders (which pick a
         // tier the pool holds, spilled if need be) instead of that rank
-        // failing alone on its band's hard charge after the fill.
+        // failing alone on its band's hard charge after the fill. An f32
+        // request also holds the f32 band from the start: it is allocated
+        // while both f64 bands are still live (the conversion's peak, 20
+        // bytes per element), so the pool must have that peak, not 16.
+        let elems = (band.1 - band.0).saturating_mul(nao * (nao + 1) / 2);
+        let mut conversion = None;
         let held = crate::df_aux_dist::reserve_agreed(
             ctx,
             "DF RI-JK raw + dressed bands (distributed fill)",
-            (band.1 - band.0)
-                .saturating_mul(nao * (nao + 1) / 2)
-                .saturating_mul(16),
-            ferric_core::memory::pool::try_reserve_global,
+            elems.saturating_mul(16),
+            |label, bytes| {
+                let held = ferric_core::memory::pool::try_reserve_global(label, bytes)?;
+                if requested == RiKPrecision::F32 {
+                    conversion = Some(ferric_core::memory::pool::try_reserve_global(
+                        "DF RI-K f32 band (distributed fill conversion)",
+                        elems.saturating_mul(4),
+                    )?);
+                }
+                Some(held)
+            },
         );
         let Some(held) = held else {
             return Ok(Err(metric));
@@ -1552,15 +1564,14 @@ impl<'a> DfK<'a> {
             (&factor, route == DfkMetricRoute::Cholesky),
         )?;
         t_st.end();
-        // The bands' own (hard) charges take over the reserved bytes: at most
-        // the two f64 bands, which the pool held a moment ago.
-        drop(held);
+        // The bands' own (hard) charges take over the reserved bytes, each
+        // released just before the charge it makes room for.
         let built = Self::hold_distributed_bands(
             (raw, dressed),
             (naux, nao),
             band,
             budget_bytes,
-            requested,
+            (requested, held, conversion),
         );
         // Agreed as well: a rank whose pool moved between the release above
         // and the charges (another user of the pool in this process) must
@@ -1587,14 +1598,22 @@ impl<'a> DfK<'a> {
 
     /// The distributed fill's packed `(raw, dressed)` bands as sources: the
     /// dressed one at `requested` (f64 when a value is beyond the f32 range),
-    /// the raw one at f64, each hard-charged to the pool.
+    /// the raw one at f64, each hard-charged to the pool. `held` reserves the
+    /// two f64 bands and `conversion` (an f32 request) the f32 band; each is
+    /// released just before the charge that takes its bytes over, so the pool
+    /// covers every byte live at once: the f32 band is charged while `held`
+    /// still covers the two f64 bands it is converted beside.
     #[allow(clippy::type_complexity)]
     fn hold_distributed_bands(
         (raw, dressed): (Array2<f64>, Array2<f64>),
         shape: (usize, usize),
         band: (usize, usize),
         budget_bytes: usize,
-        requested: RiKPrecision,
+        (requested, held, conversion): (
+            RiKPrecision,
+            ferric_core::memory::pool::Reservation,
+            Option<ferric_core::memory::pool::Reservation>,
+        ),
     ) -> Result<
         (
             ThreeIndexSource,
@@ -1605,7 +1624,9 @@ impl<'a> DfK<'a> {
         FerricError,
     > {
         let label = "DF 3-index dressed B[P,mn] packed";
+        let mut held = Some(held);
         let (dressed, stored, layout_kind) = if requested == RiKPrecision::F32 {
+            drop(conversion);
             let rounding = if truncate_dfk_f32() {
                 F32Rounding::TowardZero
             } else {
@@ -1618,8 +1639,12 @@ impl<'a> DfK<'a> {
                 rounding,
                 "DF 3-index dressed B[P,mn] packed f32",
             )? {
-                Ok(src) => (src, RiKPrecision::F32, DressedLayout::PackedF32),
+                Ok(src) => {
+                    drop(held.take());
+                    (src, RiKPrecision::F32, DressedLayout::PackedF32)
+                }
                 Err((back, (row, col, value))) => {
+                    drop(held.take());
                     ferric_core::gpu::stats::note_mixed_fallback(
                         ferric_core::gpu::MixedKernel::DfkF32,
                         ferric_core::gpu::stats::MixedFallback::F32Range,
@@ -1634,10 +1659,12 @@ impl<'a> DfK<'a> {
                 }
             }
         } else {
+            drop(held.take());
             let src =
                 ThreeIndexSource::from_packed_band(dressed, shape, band, budget_bytes, label)?;
             (src, RiKPrecision::F64, DressedLayout::PackedF64)
         };
+        drop(held);
         let raw = ThreeIndexSource::from_packed_band(
             raw,
             shape,
