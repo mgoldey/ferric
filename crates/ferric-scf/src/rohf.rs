@@ -991,7 +991,14 @@ fn solve_rohf_impl(
         )?;
         (st.f_a, st.f_b) = (f_a, f_b);
         let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases)?;
+        // Timed only where it broadcasts (several ranks), so a one-rank
+        // phase table has no empty row.
+        let hold_t = ctx
+            .reduces()
+            .then(|| phases.begin("hold_root_state"))
+            .flatten();
         let energy = st.hold_root_state(ctx, energy);
+        phases.stop(hold_t);
         // Swap witness: while a probe is outstanding, `energy` is the probe
         // determinant's unrelaxed energy (see OccupationGuard::on_energy).
         match st

@@ -2515,7 +2515,14 @@ fn solve_rhf_impl(
         crate::aurora::TARGET_JK_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let e_xc_joined = jk.build_fock(&inp, &mut st, (iter, &jk_ladder), &mut phases)?;
         let energy = st.energy(&inp, &mut jk, e_xc_joined, hook.as_mut(), &mut phases)?;
+        // Timed only where it broadcasts (several ranks), so a one-rank
+        // phase table has no empty row.
+        let hold_t = ctx
+            .reduces()
+            .then(|| phases.begin("hold_root_state"))
+            .flatten();
         let energy = st.hold_root_state(ctx, energy);
+        phases.stop(hold_t);
         let err_max = st.measure(&inp, &jk, iter, energy, &mut phases);
         match st.gate(&inp, &mut jk, (iter, &jk_ladder), energy, err_max)? {
             RhfGate::Iterate => {}
