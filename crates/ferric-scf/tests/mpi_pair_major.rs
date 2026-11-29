@@ -61,6 +61,17 @@ fn ri_jk_rhf_at(
     obs: &PreparedBasis,
     request: Option<RiJPrecision>,
 ) -> Run {
+    ri_jk_rhf_within(ctx, mol, obs, request, 0)
+}
+
+/// [`ri_jk_rhf_at`] with a 3-index budget of `budget_bytes` (0: the default).
+fn ri_jk_rhf_within(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    request: Option<RiJPrecision>,
+    budget_bytes: usize,
+) -> Run {
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, obs).unwrap();
     let mut cfg = RhfConfig::default()
@@ -68,6 +79,7 @@ fn ri_jk_rhf_at(
         .with_df_k_aux(AUX)
         .with_density_conv(1e-9)
         .with_max_iter(100);
+    cfg.three_index_budget_bytes = budget_bytes;
     if let Some(p) = request {
         cfg = cfg.with_ri_j_precision(p);
     }
@@ -543,5 +555,212 @@ fn mpi_pair_major_ri_j_precision_is_the_same_on_every_layout() {
         e(false, "f32") - e(false, "f64"),
         e(true, "f32") - e(false, "f32"),
         e(true, "f64") - e(false, "f64")
+    );
+}
+
+/// A metric factor whose shape differs between the ranks (rank `size − 1`
+/// passes a `1 × 1` factor, the others the right one) fails the distributed
+/// set-up on EVERY rank, before rank 0's factor is broadcast: a broadcast of
+/// `naux²` values on one rank and of one on another is a mismatched MPI type
+/// signature (truncation error or hang), and the shape check that ran only
+/// inside each rank's dressing came after it. At np 1 the one rank's own
+/// dressing refuses the factor.
+#[test]
+fn mpi_pair_major_a_wrong_size_factor_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let op = Operator::coulomb();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap()).unwrap();
+    let v = ferric_integrals::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
+    let linv = ferric_core::linalg::cholesky_inverse_lower(&v).unwrap();
+    let q = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
+    let factor = if world.rank + 1 == world.size {
+        Array2::<f64>::eye(1)
+    } else {
+        linv
+    };
+    let r = PairMajor::build_on(
+        &world,
+        op,
+        (&obs, &dfbs),
+        &factor,
+        (q, 0.0),
+        None,
+        usize::MAX,
+    );
+    let failed = r.is_err();
+    let (_, lo) = extremes(&world, f64::from(u8::from(failed)));
+    eprintln!(
+        "[factor] rank {}/{}: factor {:?}, set-up {}",
+        world.rank,
+        world.size,
+        factor.dim(),
+        match &r {
+            Ok(_) => "built".to_string(),
+            Err(e) => format!("refused: {e}"),
+        }
+    );
+    assert!(
+        lo == 1.0,
+        "some rank built a tensor from a mismatched factor"
+    );
+}
+
+/// H2 on STO-3G with the JK-fit aux basis, the smallest RI-JK system the
+/// bundled bases give (the fewest aux rows, so at np 3 the thinnest bands):
+/// the world energy equals the one-rank energy to 1e-10 Ha on the
+/// pair-major and on the aux-major layout, the ranks agree to the bit, and
+/// each layout was taken (the aux-major one from one distributed fill on
+/// several ranks). A band with NO rows (more ranks than aux functions)
+/// cannot be reached with a real basis at these rank counts; the unit tests
+/// drive the band builders on an empty band directly.
+#[test]
+fn mpi_pair_major_tiny_bands_match_one_rank() {
+    let world = ParallelContext::default();
+    let one = ParallelContext::for_rank(0, 1);
+    let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("sto-3g").unwrap()).unwrap();
+    let naux = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap())
+        .unwrap()
+        .nbasis();
+    let band = world.aux_band(naux);
+    for pair in [true, false] {
+        let route = if pair { "pair" } else { "aux" };
+        let _layout = override_pair_layout_for_test(pair);
+        let r1 = ri_jk_rhf_at(&one, &mol, &obs, None);
+        let rw = ri_jk_rhf_at(&world, &mol, &obs, None);
+        let (hi, lo) = extremes(&world, rw.energy);
+        let (_, pair_lo) = extremes(&world, rw.pair as f64);
+        let (_, aux_lo) = extremes(&world, rw.aux_distributed as f64);
+        eprintln!(
+            "[tiny] rank {}/{}: {route}: aux rows {band:?} of {naux}, E(world) = {:.15} \
+             E(1 rank) = {:.15} diff {:.3e}",
+            world.rank,
+            world.size,
+            rw.energy,
+            r1.energy,
+            rw.energy - r1.energy
+        );
+        if pair {
+            assert!(
+                pair_lo >= 1.0,
+                "pair: some rank did not take the pair route"
+            );
+        } else if world.size > 1 {
+            assert!(aux_lo >= 1.0, "aux: some rank did not fill distributed");
+        }
+        assert!(
+            hi == lo,
+            "{route}: the ranks disagree ({lo:.15} .. {hi:.15})"
+        );
+        assert!(
+            (rw.energy - r1.energy).abs() <= 1e-10,
+            "{route}: {} ranks give {:.15}, one rank {:.15}",
+            world.size,
+            rw.energy,
+            r1.energy
+        );
+    }
+}
+
+/// Clears the process-global memory pool when dropped (also on a panic).
+struct PoolGuard;
+impl Drop for PoolGuard {
+    fn drop(&mut self) {
+        ferric_core::memory::pool::clear_global();
+    }
+}
+
+/// One rank whose memory pool holds its aux band once but not twice (rank
+/// `size − 1`; the others run without a pool): the aux-major RI-JK set-up
+/// filled over the ranks (`ferric_scf::df_aux_dist`) holds a raw and a
+/// dressed band, so it must DECLINE on every rank together (the pool's fit
+/// is part of the agreed plan), and each rank then builds its tensors the
+/// per-rank way, which can spill. Before, the short rank's hard charge of
+/// its second band failed after the others had agreed the route: that rank
+/// left the set-up with an error while the others went on into the SCF's
+/// collectives.
+///
+/// Asserts: without the short pool every rank takes the distributed route
+/// (np > 1), so the test is not vacuous; with it NO rank does; the SCF
+/// completes on every rank; the ranks agree to the bit; and the energy is
+/// the one-rank energy to 1e-10 Ha.
+#[test]
+fn mpi_pair_major_a_short_pool_on_one_rank_declines_the_distributed_aux_fill() {
+    use ferric_core::memory::pool::{install_global, MemoryPool};
+    let world = ParallelContext::default();
+    let one = ParallelContext::for_rank(0, 1);
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let naux = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap())
+        .unwrap()
+        .nbasis();
+    let n = obs.nbasis();
+    let (p0, p1) = world.aux_band(naux);
+    let band_bytes = (p1 - p0) * n * (n + 1) / 2 * 8;
+    let r1 = ri_jk_rhf_at(&one, &mol, &obs, None);
+    if world.size < 2 {
+        // One rank never takes the distributed fill: nothing to decline.
+        return;
+    }
+    // A budget just short of the square raw tensor the per-rank builders
+    // would hold: it still holds both bands and a round of the distributed
+    // fill, and once that is declined the builders keep the raw tensor
+    // packed or spilled. The short pool is one byte-word below the two
+    // packed bands the distributed fill reserves, which still holds the
+    // per-rank builders' square DF-K band (`w n²` < `w n (n + 1)`).
+    let budget = naux * n * n * 8 - 8;
+    let _layout = override_pair_layout_for_test(false);
+    let ample = ri_jk_rhf_within(&world, &mol, &obs, None, budget);
+    let (_, ample_lo) = extremes(&world, ample.aux_distributed as f64);
+    assert!(
+        ample_lo >= 1.0,
+        "without a short pool some rank did not fill distributed"
+    );
+    let short_rank = world.rank + 1 == world.size;
+    let pool = 2 * band_bytes - 8;
+    let short = {
+        let _guard = short_rank.then(|| {
+            install_global(MemoryPool::with_capacity_bytes(pool));
+            PoolGuard
+        });
+        ri_jk_rhf_within(&world, &mol, &obs, None, budget)
+    };
+    let (taken_hi, _) = extremes(&world, short.aux_distributed as f64);
+    let (hi, lo) = extremes(&world, short.energy);
+    eprintln!(
+        "[short pool] rank {}/{}: pool {}, budget {budget}, distributed fills {} (ample {}), \
+         E(world) = {:.15} E(1 rank) = {:.15} diff {:.3e}",
+        world.rank,
+        world.size,
+        if short_rank {
+            format!("{pool} bytes (one band {band_bytes})")
+        } else {
+            "none".to_string()
+        },
+        short.aux_distributed,
+        ample.aux_distributed,
+        short.energy,
+        r1.energy,
+        short.energy - r1.energy
+    );
+    assert!(
+        taken_hi == 0.0,
+        "a rank took the distributed fill although one rank's pool cannot hold both bands"
+    );
+    // Not bitwise: declined, each rank builds its own whole raw tensor, and
+    // the short rank's lands on another tier (spilled, not in core), so its
+    // sums may round differently in the last bits.
+    assert!(
+        hi - lo <= 1e-10,
+        "the ranks disagree ({lo:.15} .. {hi:.15})"
+    );
+    assert!(
+        (short.energy - r1.energy).abs() <= 1e-10,
+        "{} ranks give {:.15}, one rank {:.15}",
+        world.size,
+        short.energy,
+        r1.energy
     );
 }

@@ -23,7 +23,9 @@
 //! When the filled columns, their send copy and the receive buffer do not fit
 //! a rank's budget beside the two bands, every rank cuts its shells into the
 //! same number of rounds (`Plan::agreed`, the fewest that fit every rank),
-//! one exchange pair each.
+//! one exchange pair each. The two bands are charged to each rank's memory
+//! pool before the fill, and the route is taken only when every rank's
+//! charge succeeded (`reserve_agreed`).
 //!
 //! The values: every integral is computed once, by the same shell-triple
 //! kernel as the pair-major fill; the dressing sums over `Q` in a different
@@ -31,7 +33,8 @@
 //! with it to summation order (the one-rank and world energies to ~1e-13 Ha
 //! measured, water/def2-SVP).
 
-use crate::df_pair::{LowerColumns, PairLayout};
+use crate::df_pair::{agree_ok, LowerColumns, PairLayout};
+use ferric_core::memory::pool::Reservation;
 use ferric_core::parallel::{aux_band_for, ParallelContext};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -167,6 +170,30 @@ fn agreed_rounds_over(layout: &PairLayout, naux: usize, budgets: &[usize]) -> Op
     first_fitting_everywhere(&votes, size)
 }
 
+/// A pool charge every rank of `ctx` holds or none does: this rank's
+/// `reserve(label, bytes)`, kept only when every rank's succeeded (one
+/// vote), else released. The distributed fill holds its two bands from its
+/// first round to the end, so a rank whose pool cannot hold them must
+/// decline with the others, before any of them fills, not fail alone later.
+pub(crate) fn reserve_agreed(
+    ctx: &ParallelContext,
+    label: &str,
+    bytes: usize,
+    reserve: impl FnOnce(&str, usize) -> Option<Reservation>,
+) -> Option<Reservation> {
+    reserve_agreed_with(reserve(label, bytes), |ok| ctx.all_true(ok))
+}
+
+/// [`reserve_agreed`] with the reservation made and the vote injected.
+fn reserve_agreed_with(
+    mine: Option<Reservation>,
+    agree: impl FnOnce(bool) -> bool,
+) -> Option<Reservation> {
+    let everywhere = agree(mine.is_some());
+    // Dropping a reservation the other ranks did not match releases it.
+    mine.filter(|_| everywhere)
+}
+
 /// The most `rank` holds at once with the rounds `ranges`, in bytes, or
 /// `None` when an exchange count would not fit an MPI `int`.
 fn peak_bytes(
@@ -223,7 +250,14 @@ pub(crate) fn fill_and_exchange(
     let mut dressed = Array2::<f64>::zeros((w, pair));
     for t in 0..plan.rounds {
         let round: Vec<(usize, usize)> = plan.ranges.iter().map(|r| r[t]).collect();
-        let mut cols = LowerColumns::fill(op, bases, layout, round[ctx.rank])?;
+        // A rank whose fill or dressing fails must not leave the others in
+        // the exchange: each step is agreed before the exchange that follows.
+        let what = "aux-major MPI set-up";
+        let mut cols = agree_ok(
+            ctx,
+            LowerColumns::fill(op, bases, layout, round[ctx.rank]),
+            what,
+        )?;
         let send_counts: Vec<usize> = bands
             .iter()
             .map(|&(a, b)| cols.columns() * (b - a))
@@ -241,11 +275,12 @@ pub(crate) fn fill_and_exchange(
             Ok(())
         };
         exchange(&cols, &mut raw)?;
-        if cholesky {
-            cols.dress(layout, factor)?;
+        let dressing = if cholesky {
+            cols.dress(layout, factor)
         } else {
-            cols.dress_dense(factor)?;
-        }
+            cols.dress_dense(factor)
+        };
+        agree_ok(ctx, dressing, what)?;
         exchange(&cols, &mut dressed)?;
     }
     Ok((raw, dressed))
@@ -386,6 +421,39 @@ mod tests {
             "the full layout holds {} index bytes at n = {n}",
             full.index_bytes()
         );
+    }
+
+    /// The pool charge of the two bands is all ranks' or none's: a pool that
+    /// holds one band but not two refuses it (and keeps nothing), a charge
+    /// this rank got but another rank did not is released, and one every
+    /// rank got is kept.
+    #[test]
+    fn the_band_charge_is_kept_only_when_every_rank_got_it() {
+        use ferric_core::memory::pool::MemoryPool;
+        let band = 1_000_000usize;
+        let pool = MemoryPool::with_capacity_bytes(band * 3 / 2);
+        let reserve = |l: &str, b: usize| pool.try_reserve(l, b);
+        let ctx = ParallelContext::for_rank(0, 1);
+        assert!(reserve_agreed(&ctx, "bands", 2 * band, reserve).is_none());
+        assert_eq!(
+            pool.outstanding_bytes(),
+            0,
+            "a refused charge holds nothing"
+        );
+        let lone = reserve_agreed_with(reserve("bands", band), |mine| {
+            assert!(mine);
+            false
+        });
+        assert!(lone.is_none());
+        assert_eq!(
+            pool.outstanding_bytes(),
+            0,
+            "an unmatched charge is released"
+        );
+        let kept = reserve_agreed(&ctx, "bands", band, reserve).expect("fits");
+        assert_eq!(pool.outstanding_bytes(), band);
+        drop(kept);
+        assert_eq!(pool.outstanding_bytes(), 0);
     }
 
     /// The round count the ranks agree on fits EVERY rank's budget, although

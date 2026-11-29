@@ -84,6 +84,27 @@ fn serial() -> ParallelContext {
     ParallelContext::for_rank(0, 1)
 }
 
+/// `r` on every rank of `ctx` when it is `Ok` on every rank, else an error
+/// on every rank (this rank's own, or one naming the failure elsewhere):
+/// one vote, so a step that can fail on one rank alone (an engine or shape
+/// error) never leaves that rank out of a collective the others enter. On
+/// one rank, or without a world, `r` itself.
+pub(crate) fn agree_ok<T>(
+    ctx: &ParallelContext,
+    r: Result<T, FerricError>,
+    what: &str,
+) -> Result<T, FerricError> {
+    if ctx.all_true(r.is_ok()) {
+        return r;
+    }
+    match r {
+        Err(e) => Err(e),
+        Ok(_) => Err(FerricError::General(format!(
+            "{what}: another rank failed (its error is in its own output)"
+        ))),
+    }
+}
+
 /// Pool label of the resident tensor.
 const PAIR_TENSOR_LABEL: &str = "DF pair-major dressed B[mu][nu][P]";
 
@@ -940,6 +961,11 @@ impl PairMajor {
                 )));
             }
         }
+        // The broadcast below moves `naux²` values: every rank must pass
+        // that count (a mismatched one is an MPI type-signature error or a
+        // hang), so the shape is agreed before it, not checked after.
+        let shape = check_factor("pair-major MPI set-up", linv, naux);
+        agree_ok(ctx, shape, "pair-major MPI set-up: the metric factor")?;
         let mut linv = linv.as_standard_layout().into_owned();
         ctx.broadcast_from_root(linv.as_slice_mut().expect("standard layout"));
         let ranges = layout.shell_ranges(size);
@@ -947,12 +973,15 @@ impl PairMajor {
             .map(|r| ferric_core::parallel::aux_band_for(naux, r, size))
             .collect();
         let t = Stage::start("dfpair:fill");
-        let mut mine = LowerColumns::fill(op, (obs, dfbs), &layout, ranges[rank])?;
+        let mine = LowerColumns::fill(op, (obs, dfbs), &layout, ranges[rank]);
         t.end();
         let t = Stage::start("dfpair:dress");
         let t2 = Stage::start("dfpair:dress-trmm");
-        mine.dress(&layout, &linv)?;
+        let mine = mine.and_then(|mut m| m.dress(&layout, &linv).map(|()| m));
         t2.end();
+        // A rank whose fill or dressing failed must not leave the others in
+        // the exchange.
+        let mine = agree_ok(ctx, mine, "pair-major MPI set-up")?;
         let send_counts: Vec<usize> = bands
             .iter()
             .map(|&(p0, p1)| mine.columns() * (p1 - p0))
