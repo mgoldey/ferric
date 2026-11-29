@@ -13,12 +13,9 @@ roots w of (A B; B A)(X; Y) = w (1 0; 0 -1)(X; Y), found matrix-free by
 with De_ia = e_a - e_i. Neither A nor B is ever formed, and every product is
 a block of vectors at once. Two routes supply the integral terms:
 
-* ``factor_terms``: the three terms on a ``ferric.mo.ThreeIndex`` factor
-  (density-fitted from ``df_mo``, the drivers' RI integrals, or exact from
-  ``ao2mo``), as one ``ferric.tensor_program.Program``: a single Rust call per
-  block of vectors, the three independent contractions run in parallel, and
-  (like ``direct_terms``) the last block is cached, because ``davidson_rpa``
-  applies A+B and A-B to the same vectors;
+* ``factor_terms``: one ``ferric.tensor.contract`` per term on a
+  ``ferric.mo.ThreeIndex`` factor (density-fitted from ``df_mo``, the
+  drivers' RI integrals, or exact from ``ao2mo``);
 * ``direct_terms``: integral-direct, from ONE ``AoIntegrals.jk(D, hermi=0)``
   call per Davidson block on the stack of transition densities
   D_k = C_v X_k^T C_o^T (``Reference.transition_densities``; non-symmetric,
@@ -47,7 +44,9 @@ import ferric
 import ferric.parallel
 from ferric.mo import Reference, ThreeIndex, reduce, replicate
 from ferric.solvers import davidson_rpa
-from ferric.tensor_program import Program, contract
+from ferric.tensor_program import (
+    contract,
+)  # ferric.tensor.contract on arrays; traceable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ccd_from_blocks import reference  # noqa: E402
@@ -57,57 +56,31 @@ PYSCF_REF = ROOT / "testdata" / "reference" / "tdhf_from_blocks_pyscf.json"
 SPINS = ("singlet", "triplet")
 
 
-def _factor_body(oo, ov, vv, x, no: int, nv: int):
-    """The three terms for a block ``x`` of (no*nv, k) vectors (arrays or a trace)."""
-    xs = x.reshape(no, nv, -1)
-    coul = contract("Pia,Pjb,jbk->iak", ov, ov, xs)
-    direct = contract("Pij,Pab,jbk->iak", oo, vv, xs)
-    cross = contract("Pib,Pja,jbk->iak", ov, ov, xs)
-    return tuple(t.reshape(no * nv, -1) for t in (coul, direct, cross))
+def factor_contractions(f, xs):
+    """((ia|jb) x_jb, (ij|ab) x_jb, (ib|ja) x_jb) for a block xs[i, a, k]."""
+    coul = contract("Pia,Pjb,jbk->iak", f.ov, f.ov, xs)
+    direct = contract("Pij,Pab,jbk->iak", f.oo, f.vv, xs)
+    cross = contract("Pib,Pja,jbk->iak", f.ov, f.ov, xs)
+    return coul, direct, cross
 
 
-def factor_terms(f: ThreeIndex, ref: Reference, world=None, cache: bool = True):
+def factor_terms(f: ThreeIndex, ref: Reference, world=None):
     """x -> ((ia|jb) x_jb, (ij|ab) x_jb, (ib|ja) x_jb) on a three-index factor.
 
     With a banded ``f`` each term is this rank's partial over P; ``world`` sums
-    the three together in ONE all-reduce of 3 (o v, k) per product, right after
-    the program's single call (the sum over P is the one thing outside it).
-
-    One recorded program per block width (a Davidson run uses a handful), held
-    by the returned closure; with ``cache`` the last block's terms are reused
-    when the same vectors come back (A+B and A-B).
+    the three together in ONE all-reduce of 3 (o v, k) per product. The last
+    block is cached as in ``direct_terms``: ``davidson_rpa`` applies A+B and
+    A-B to the same vectors, so they share one set of contractions.
     """
     no, nv = ref.nocc, ref.nvir
-    programs: dict = {}
     last: dict = {}
 
-    def compute(x):
-        k = x.shape[1]
-        prog = programs.get(k)
-        if prog is None:
-            if len(programs) >= 8:  # a program holds its element-wise buffers
-                programs.pop(next(iter(programs))).release()
-            prog = programs[k] = Program.trace(
-                lambda oo, ov, vv, x_: _factor_body(oo, ov, vv, x_, no, nv),
-                f.oo.shape,
-                f.ov.shape,
-                f.vv.shape,
-                x.shape,
-                name="tdhf_terms",
-            )
-        coul, direct, cross = prog(f.oo, f.ov, f.vv, x)
-        if world is not None and world.size > 1:
-            stacked = np.stack([t.reshape(no, nv, -1) for t in (coul, direct, cross)])
-            coul, direct, cross = (
-                t.reshape(no * nv, -1) for t in reduce(world, stacked)
-            )
-        return coul, direct, cross
-
     def terms(x):
-        if not cache:
-            return compute(x)
         if last.get("x") is None or not np.array_equal(last["x"], x):
-            computed = compute(x)
+            coul, direct, cross = factor_contractions(f, x.reshape(no, nv, -1))
+            if world is not None and world.size > 1:
+                coul, direct, cross = reduce(world, np.stack([coul, direct, cross]))
+            computed = tuple(t.reshape(no * nv, -1) for t in (coul, direct, cross))
             last.update(x=x.copy(), terms=computed)
         return last["terms"]
 

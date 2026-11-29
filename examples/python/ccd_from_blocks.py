@@ -25,16 +25,9 @@ The integrals enter only as a ``ferric.mo.ThreeIndex`` factor
 ``ThreeIndex.density_fitted`` (``AoIntegrals.df_mo``, the drivers' RI
 integrals) or ``ThreeIndex.exact`` (an eigenvalue factorization of the exact
 ``ao2mo`` tensor), so the same code runs on either. The orbitals are a
-``ferric.mo.Reference``. Every contraction is a ``contract`` call, which picks
+``ferric.mo.Reference``. Every contraction is a ``ferric.tensor.contract`` call, which picks
 the pairwise order (``contract_path`` shows it) and runs each step on ferric's
-GEMM engine. ``contract`` here is ``ferric.tensor_program.contract``: on arrays
-it is ``ferric.tensor.contract``, and ``linear``/``quadratic``/``energy`` are
-plain functions of arrays. ``doubles`` records the whole residual and the energy
-once with ``Program.trace`` and replays it every iteration as ONE Rust call
-(independent contractions in parallel), instead of about twenty ``contract``
-calls and as many numpy passes. Under MPI the one thing that cannot be inside
-the call is the all-reduce of the P-summed L(t), so the program returns it
-apart from the replicated terms and ``doubles`` reduces it, then adds. For the particle-particle ladder it decides whether to form
+GEMM engine. For the particle-particle ladder it decides whether to form
 (ac|bd) (cheapest for small virtual spaces) or to contract one B factor into
 the amplitudes first.
 
@@ -55,7 +48,9 @@ import ferric
 import ferric.parallel
 from ferric.mo import Reference, ThreeIndex, reduce
 from ferric.solvers import Diis
-from ferric.tensor_program import Program, Sym, contract
+from ferric.tensor_program import (
+    contract,
+)  # ferric.tensor.contract on arrays; traceable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rhf_from_blocks import ROOT, WATER  # noqa: E402
@@ -71,20 +66,6 @@ def pair(x: np.ndarray) -> np.ndarray:
     return x + x.transpose(1, 0, 3, 2)
 
 
-def _linear(oo, vv, ov, t, rings: bool = True):
-    """This rank's partial L(t) on the three factor blocks; arrays, or
-    ``Program.trace`` placeholders."""
-    r = contract("Pki,Plj,klab->ijab", oo, oo, t)  # (ki|lj) t_klab
-    r = r + contract("Pac,Pbd,ijcd->ijab", vv, vv, t)  # (ac|bd) t_ijcd
-    if rings:
-        ring = 2.0 * contract("Pkc,Pia,kjcb->ijab", ov, ov, t)  # (kc|ai)
-        ring = ring - contract("Pki,Pac,kjcb->ijab", oo, vv, t)  # (ki|ac)
-        ring = ring - contract("Pkc,Pia,kjbc->ijab", ov, ov, t)
-        ring = ring - contract("Pki,Pbc,kjac->ijab", oo, vv, t)
-        r = r + pair(ring)
-    return r
-
-
 def linear(f: ThreeIndex, t: np.ndarray, rings: bool = True, world=None) -> np.ndarray:
     """L(t): ladders and, with ``rings``, the ring and crossed-ring terms.
 
@@ -92,7 +73,15 @@ def linear(f: ThreeIndex, t: np.ndarray, rings: bool = True, world=None) -> np.n
     rank's rows of P) the result is this rank's partial; ``world`` sums it over
     the ranks, one o^2v^2 all-reduce per call.
     """
-    return reduce(world, _linear(f.oo, f.vv, f.ov, t, rings))
+    r = contract("Pki,Plj,klab->ijab", f.oo, f.oo, t)  # (ki|lj) t_klab
+    r += contract("Pac,Pbd,ijcd->ijab", f.vv, f.vv, t)  # (ac|bd) t_ijcd
+    if rings:
+        ring = 2.0 * contract("Pkc,Pia,kjcb->ijab", f.ov, f.ov, t)  # (kc|ai)
+        ring -= contract("Pki,Pac,kjcb->ijab", f.oo, f.vv, t)  # (ki|ac)
+        ring -= contract("Pkc,Pia,kjbc->ijab", f.ov, f.ov, t)
+        ring -= contract("Pki,Pbc,kjac->ijab", f.oo, f.vv, t)
+        r += pair(ring)
+    return reduce(world, r)
 
 
 def quadratic(g: np.ndarray, t: np.ndarray) -> np.ndarray:
@@ -101,36 +90,21 @@ def quadratic(g: np.ndarray, t: np.ndarray) -> np.ndarray:
     fvv = contract("kdlc,klad->ac", g, t) - 2.0 * contract("kcld,klad->ac", g, t)
     w_oooo = contract("kcld,ijcd->klij", g, t)
     w_voov = contract("ldkc,ilad->akic", g, t)
-    w_voov = w_voov - 0.5 * contract("ldkc,ilda->akic", g, t)
-    w_voov = w_voov - 0.5 * contract("lckd,ilad->akic", g, t)
+    w_voov -= 0.5 * contract("ldkc,ilda->akic", g, t)
+    w_voov -= 0.5 * contract("lckd,ilad->akic", g, t)
     w_vovo = -0.5 * contract("lckd,ilda->akci", g, t)
     r = contract("klij,klab->ijab", w_oooo, t)
     ring = contract("ac,ijcb->ijab", fvv, t) - contract("ki,kjab->ijab", foo, t)
-    ring = ring + 2.0 * contract("akic,kjcb->ijab", w_voov, t)
-    ring = ring - contract("akci,kjcb->ijab", w_vovo, t)
-    ring = ring - contract("akic,kjbc->ijab", w_voov, t)
-    ring = ring - contract("bkci,kjac->ijab", w_vovo, t)
+    ring += 2.0 * contract("akic,kjcb->ijab", w_voov, t)
+    ring -= contract("akci,kjcb->ijab", w_vovo, t)
+    ring -= contract("akic,kjbc->ijab", w_voov, t)
+    ring -= contract("bkci,kjac->ijab", w_vovo, t)
     return r + pair(ring)
 
 
 def energy(g: np.ndarray, t: np.ndarray) -> float:
     """sum_ijab [2 (ia|jb) - (ib|ja)] t_ijab, with g[i,a,j,b] = (ia|jb)."""
-    e = contract("iajb,ijab->", 2.0 * g - g.transpose(0, 3, 2, 1), t)
-    return e if isinstance(e, Sym) else float(e)
-
-
-def _residual(oo, vv, ov, g, gt, t, rings: bool, quadratic_terms: bool, split: bool):
-    """The iteration's outputs, written once for arrays and for ``Program.trace``.
-
-    One rank (``split`` False): (gt + L(t) [+ Q(t)], energy). Under MPI the
-    P-summed L(t) must be all-reduced BEFORE it joins the replicated terms, so
-    ``split`` returns (gt [+ Q(t)], this rank's partial L(t), energy) and the
-    caller reduces the middle one.
-    """
-    lin = _linear(oo, vv, ov, t, rings)
-    rest = gt + quadratic(g, t) if quadratic_terms else gt
-    e = energy(g, t)
-    return (rest, lin, e) if split else (rest + lin, e)
+    return float(contract("iajb,ijab->", 2.0 * g - g.transpose(0, 3, 2, 1), t))
 
 
 def mp3(f: ThreeIndex, ref: Reference, world=None) -> tuple[float, float]:
@@ -169,31 +143,18 @@ def doubles(
     g, d = f.ovov(world), ref.denominators()
     gt = g.transpose(0, 2, 1, 3)
     t = gt / d
-    split = world is not None and world.size > 1
-    shapes = (f.oo.shape, f.vv.shape, f.ov.shape, g.shape, gt.shape, t.shape)
-    step = Program.trace(
-        lambda oo, vv, ov, g_, gt_, t_: _residual(
-            oo, vv, ov, g_, gt_, t_, rings, method == "ccd", split
-        ),
-        *shapes,
-        name="ccd_residual",
-    )
     diis, e_old = Diis(max_vecs=8), None
-    try:
-        for it in range(1, max_iter + 1):
-            if split:  # all-reduce the P-summed L(t) before it meets the rest
-                rest, lin, e = step(f.oo, f.vv, f.ov, g, gt, t)
-                r = rest + reduce(world, lin)
-            else:
-                r, e = step(f.oo, f.vv, f.ov, g, gt, t)
-            converged = np.abs(r - d * t).max() < 10 * tol
-            if converged and e_old is not None and abs(e - e_old) < tol:
-                return e, t, it
-            e_old = e
-            t_new = r / d
-            t = diis.update(t_new, t_new - t)
-    finally:
-        step.release()  # the program keeps its element-wise buffers between iterations
+    for it in range(1, max_iter + 1):
+        r = gt + linear(f, t, rings, world)
+        if method == "ccd":
+            r += quadratic(g, t)
+        e = energy(g, t)
+        converged = np.abs(r - d * t).max() < 10 * tol
+        if converged and e_old is not None and abs(e - e_old) < tol:
+            return e, t, it
+        e_old = e
+        t_new = r / d
+        t = diis.update(t_new, t_new - t)
     raise ferric.ConvergenceError(f"{method} did not converge in {max_iter} iterations")
 
 

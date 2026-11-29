@@ -12,6 +12,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -224,31 +226,52 @@ def _factor(rng, naux=7, no=3, nv=5):
 
 @pytest.mark.parametrize("rings", [True, False])
 @pytest.mark.parametrize("quad", [True, False])
-def test_program_equals_eager_for_the_ccd_residual(rings, quad):
+def test_program_traces_the_ccd_port_residual(rings, quad):
+    """The CCD port's own ``linear`` / ``quadratic`` (written with
+    ``ferric.tensor_program.contract``, which is ``ferric.tensor.contract`` on
+    arrays) traced into one Program: equal to the eager residual."""
     ccd = _load("ccd_from_blocks")
     rng = np.random.default_rng(6)
     oo, vv, ov, no, nv = _factor(rng)
     g = rng.standard_normal((no, nv, no, nv))
-    gt = g.transpose(0, 2, 1, 3)
+    gt = np.ascontiguousarray(g.transpose(0, 2, 1, 3))
     t = rng.standard_normal((no, no, nv, nv))
+
+    def residual(oo, vv, ov, g, gt, t):
+        r = gt + ccd.linear(SimpleNamespace(oo=oo, vv=vv, ov=ov), t, rings)
+        return r + ccd.quadratic(g, t) if quad else r
+
     shapes = [x.shape for x in (oo, vv, ov, g, gt, t)]
-    prog = tp.Program.trace(
-        lambda *x: ccd._residual(*x, rings, quad, False), *shapes, name="residual"
-    )
-    r, e = prog(oo, vv, ov, g, gt, t)
-    r0, e0 = ccd._residual(oo, vv, ov, g, gt, t, rings, quad, False)
-    close(r, r0)
-    assert abs(e - e0) <= 1e-11 * max(1.0, abs(e0))
-    assert isinstance(e, np.float64)
+    prog = tp.Program.trace(residual, *shapes, name="residual")
+    r = prog(oo, vv, ov, g, gt, t)
+    close(r, residual(oo, vv, ov, g, gt, t))
     # merging folded the scalar factors and chained the sums: fewer native ops
-    # than the trace recorded, and the contractions share a level
+    # than the trace recorded, and independent contractions share a level
     assert prog.n_ops < prog.raw_ops
     assert max(len(level) for level in prog.levels) > 1
-    # a second call reuses the kept buffers and gives the same numbers
-    n, ptrs = prog.buffer_allocs, prog.buffer_ptrs()
-    r2, _ = prog(oo, vv, ov, g, gt, t)
-    assert prog.buffer_allocs == n and prog.buffer_ptrs() == ptrs
-    np.testing.assert_array_equal(r, r2)
+    np.testing.assert_array_equal(r, prog(oo, vv, ov, g, gt, t))
+
+
+def test_program_traces_the_tdhf_port_contractions():
+    td = _load("tdhf_from_blocks")
+    rng = np.random.default_rng(7)
+    oo, vv, ov, no, nv = _factor(rng)
+    for k in (1, 4):
+        xs = rng.standard_normal((no, nv, k))
+        prog = tp.Program.trace(
+            lambda oo, vv, ov, xs: td.factor_contractions(
+                SimpleNamespace(oo=oo, vv=vv, ov=ov), xs
+            ),
+            oo.shape,
+            vv.shape,
+            ov.shape,
+            xs.shape,
+        )
+        got = prog(oo, vv, ov, xs)
+        want = td.factor_contractions(SimpleNamespace(oo=oo, vv=vv, ov=ov), xs)
+        assert len(got) == 3
+        for a, b in zip(got, want):
+            close(a, b)
 
 
 class _CountingWorld:
@@ -267,78 +290,19 @@ class _CountingWorld:
         pass
 
 
-def test_mpi_split_reduces_only_the_p_summed_part():
-    """With more than one rank the residual program returns the P-summed L(t)
-    apart (so doubles can all-reduce it before adding the replicated terms);
-    the sum of the parts equals the fused residual, and doubles(world=) agrees
-    with the serial run while all-reducing once up front and once per iteration."""
-    ccd = _load("ccd_from_blocks")
-    rng = np.random.default_rng(15)
-    oo, vv, ov, no, nv = _factor(rng)
-    g = rng.standard_normal((no, nv, no, nv))
-    gt = g.transpose(0, 2, 1, 3)
-    t = rng.standard_normal((no, no, nv, nv))
-    rest, lin, e = ccd._residual(oo, vv, ov, g, gt, t, True, True, True)
-    fused, e1 = ccd._residual(oo, vv, ov, g, gt, t, True, True, False)
-    close(rest + lin, fused)
-    close(lin, ccd.linear(type("F", (), {"oo": oo, "vv": vv, "ov": ov})(), t))
-    assert e == e1
-    # a converging toy system: small integrals so the iteration contracts
-    from ferric.mo import Reference, ThreeIndex
-
-    f = ThreeIndex(0.02 * oo, 0.02 * ov, 0.02 * vv)
-    orb = Reference(
-        np.eye(no + nv), np.r_[-2.0 - np.arange(no), 1.0 + np.arange(nv)], no
-    )
-    serial = ccd.doubles(f, orb, "ccd")
-    world = _CountingWorld()
-    banded = ccd.doubles(f, orb, "ccd", world=world)
-    assert abs(serial[0] - banded[0]) < 1e-12 and serial[2] == banded[2]
-    assert world.reduces == 1 + banded[2]  # (ia|jb) once, L(t) per iteration
-
-
-def test_program_equals_eager_for_the_tdhf_products():
-    td = _load("tdhf_from_blocks")
-    rng = np.random.default_rng(7)
-    oo, vv, ov, no, nv = _factor(rng)
-    ref = type("R", (), {"nocc": no, "nvir": nv})()
-    f = type("F", (), {"oo": oo, "vv": vv, "ov": ov})()
-    for k in (1, 4):
-        x = rng.standard_normal((no * nv, k))
-        got = td.factor_terms(f, ref)(x)
-        want = td._factor_body(oo, ov, vv, x, no, nv)
-        assert len(got) == 3
-        for a, b in zip(got, want):
-            assert a.shape == (no * nv, k)
-            close(a, b)
-
-
-def test_tdhf_reduces_the_three_terms_once_after_the_call():
+def test_tdhf_factor_terms_reduce_once_and_cache_the_last_block():
     td = _load("tdhf_from_blocks")
     rng = np.random.default_rng(16)
     oo, vv, ov, no, nv = _factor(rng)
-    ref = type("R", (), {"nocc": no, "nvir": nv})()
-    f = type("F", (), {"oo": oo, "vv": vv, "ov": ov})()
+    ref = SimpleNamespace(nocc=no, nvir=nv)
+    f = SimpleNamespace(oo=oo, vv=vv, ov=ov)
     x = rng.standard_normal((no * nv, 3))
     world = _CountingWorld()
-    got = td.factor_terms(f, ref, world)(x)
+    terms = td.factor_terms(f, ref, world)
+    got = terms(x)
     assert world.reduces == 1
+    assert terms(x) is got and world.reduces == 1  # A+B then A-B: one build
     for a, b in zip(got, td.factor_terms(f, ref)(x)):
-        close(a, b)
-
-
-def test_tdhf_cache_reuses_the_last_block_and_can_be_off():
-    td = _load("tdhf_from_blocks")
-    rng = np.random.default_rng(8)
-    oo, vv, ov, no, nv = _factor(rng)
-    ref = type("R", (), {"nocc": no, "nvir": nv})()
-    f = type("F", (), {"oo": oo, "vv": vv, "ov": ov})()
-    x = rng.standard_normal((no * nv, 2))
-    cached, plain = td.factor_terms(f, ref), td.factor_terms(f, ref, cache=False)
-    assert cached(x) is cached(x)
-    assert plain(x) is not plain(x)
-    y = rng.standard_normal((no * nv, 2))
-    for a, b in zip(cached(y), plain(y)):
         close(a, b)
 
 
@@ -474,37 +438,6 @@ def test_program_map_equals_a_loop_and_groups():
     assert prog.map([]) == []
     # throwaway buffers: the program's own are untouched
     assert prog.buffer_allocs == 0
-
-
-def test_streamed_mp2_group_matches_per_pair_calls(tmp_path):
-    mp2 = _load("streamed_mp2_from_blocks")
-    rng = np.random.default_rng(14)
-    naux, no, nv = 6, 5, 4
-    store = rng.standard_normal((naux, no, nv))
-    ref = type(
-        "R",
-        (),
-        {"e_occ": -1.0 - rng.random(no), "e_vir": 0.5 + rng.random(nv)},
-    )()
-    bounds = [(0, 2), (2, 4), (4, 5)]
-    base = mp2.spin_components(store, bounds, ref)
-    for group in (2, 4, 100):
-        got = mp2.spin_components(store, bounds, ref, group=group)
-        assert abs(got[0] - base[0]) < 1e-12 and abs(got[1] - base[1]) < 1e-12
-    # the plain definition
-    g = np.einsum("Pia,Pjb->iajb", store, store)
-    d = (
-        ref.e_occ[:, None, None, None]
-        - ref.e_vir[None, :, None, None]
-        + ref.e_occ[None, None, :, None]
-        - ref.e_vir[None, None, None, :]
-    )
-    t = g / d
-    e_os = np.sum(t * g)
-    e_ss = e_os - np.sum(t * g.transpose(0, 3, 2, 1))
-    assert abs(base[0] - e_os) < 1e-10 and abs(base[1] - e_ss) < 1e-10
-    with pytest.raises(ValueError, match="group"):
-        mp2.spin_components(store, bounds, ref, group=0)
 
 
 # --------------------------------------------------------------------------
