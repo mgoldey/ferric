@@ -2153,7 +2153,7 @@ jobs:
           build -p ferric-rpa --test mpi_rpa_freq_banding
           build -p ferric-gw  --test mpi_gw_qp_banding
           build -p ferric-mp2 --test mpi_rimp2_banding --test mpi_shared_reference \
-            --test mpi_lmp2_direct
+            --test mpi_lmp2_direct --test mpi_rimp2_collective
           build -p ferric-cli --test mpi_rimp2_cli
           build -p ferric-core --test mpi_reduce_in_place --test mpi_exchange_validation
 
@@ -2179,7 +2179,8 @@ jobs:
                       mpi_xc_grid mpi_loop_lockstep \
                       mpi_rpa_freq_banding mpi_gw_qp_banding \
                       mpi_rimp2_banding mpi_shared_reference mpi_rimp2_cli \
-                      mpi_lmp2_direct mpi_reduce_in_place mpi_exchange_validation; do
+                      mpi_lmp2_direct mpi_rimp2_collective \
+                      mpi_reduce_in_place mpi_exchange_validation; do
             n=$(awk -v s="$stem" '$1 == s {c++} END {print c + 0}' /tmp/mpi-bins.txt)
             if [ "$n" -ne 1 ]; then
               echo "::error::expected exactly 1 built test binary for $stem, cargo reported $n"
@@ -2485,6 +2486,7 @@ jobs:
           run_ranks mpi_rimp2_banding                      1 _benzene_gc 1
           run_ranks mpi_rimp2_banding                      1 mpi_rimp2_edge_ 4
           run_ranks mpi_shared_reference                   1 _water 1
+          run_ranks mpi_rimp2_collective                   1 mpi_rimp2_collective_ 2
           run_ranks mpi_rimp2_cli                          1 _water 1
           run_ranks mpi_lmp2_direct                        1 striped_matches_serial_octane 1
           run_ranks mpi_lmp2_direct                        1 one_rank_fails 1
@@ -2510,6 +2512,7 @@ jobs:
           run_ranks mpi_rimp2_banding                      2 _benzene_gc 1
           run_ranks mpi_rimp2_banding                      2 mpi_rimp2_edge_ 4
           run_ranks mpi_shared_reference                   2 _water 1
+          run_ranks mpi_rimp2_collective                   2 mpi_rimp2_collective_ 2
           run_ranks mpi_rimp2_cli                          2 _water 1
           run_ranks mpi_lmp2_direct                        2 striped_matches_serial_octane 1
           run_ranks mpi_lmp2_direct                        2 one_rank_fails 1
@@ -2535,6 +2538,7 @@ jobs:
           run_ranks mpi_rimp2_banding                      3 _benzene_gc 1
           run_ranks mpi_rimp2_banding                      3 mpi_rimp2_edge_ 4
           run_ranks mpi_shared_reference                   3 _water 1
+          run_ranks mpi_rimp2_collective                   3 mpi_rimp2_collective_ 2
           run_ranks mpi_rimp2_cli                          3 _water 1
           run_ranks mpi_lmp2_direct                        3 striped_matches_serial_octane 1
           run_ranks mpi_lmp2_direct                        3 one_rank_fails 1

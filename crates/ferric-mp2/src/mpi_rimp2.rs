@@ -304,9 +304,16 @@ pub(crate) fn agree_as<T>(
 /// Run `f` on a rayon pool sized for this rank. When the current pool is
 /// already no wider than [`ParallelContext::rayon_threads`] (a process-level
 /// per-rank pool, or a caller's deliberately narrower one) `f` runs on it
-/// directly; only a wider pool is replaced by
-/// [`ParallelContext::with_rank_pool`], so a rank never oversubscribes and a
-/// sized pool is never sized twice.
+/// directly; only a wider pool is replaced by one of
+/// [`ParallelContext::rayon_threads`] threads (as
+/// [`ParallelContext::with_rank_pool`] builds it), so a rank never
+/// oversubscribes and a sized pool is never sized twice.
+///
+/// Collective: `f` is collective, so the pool is set up first (built or
+/// reused) and every rank votes on it before any rank runs `f`. A rank whose
+/// pool failed to build returns that error and its peers return an error
+/// naming it, instead of waiting in `f`'s first reduction. Every rank must
+/// therefore call this at the same point.
 ///
 /// Where `f` runs moves the last bits of RI-MP2: the metric factor
 /// ([`crate::rimp2::cholesky_inverse_sqrt`]) runs LAPACK at
@@ -321,11 +328,33 @@ where
     F: FnOnce() -> R + Send,
     R: Send,
 {
-    if rayon::current_num_threads() <= ctx.rayon_threads() {
-        Ok(f())
+    let pool = if FAIL_RANK_POOL.load(std::sync::atomic::Ordering::Relaxed) {
+        Err(FerricError::Libint(
+            "rank-aware rayon pool build failed: injected".into(),
+        ))
+    } else if rayon::current_num_threads() <= ctx.rayon_threads() {
+        Ok(None)
     } else {
-        ctx.with_rank_pool(f)
-    }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(ctx.rayon_threads())
+            .build()
+            .map(Some)
+            .map_err(|e| FerricError::Libint(format!("rank-aware rayon pool build failed: {e}")))
+    };
+    Ok(match agree(ctx, "the rank pool", pool)? {
+        Some(pool) => pool.install(f),
+        None => f(),
+    })
+}
+
+// See `fail_rank_pool`.
+static FAIL_RANK_POOL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test-only: this process's rank pool fails to build (as when rayon cannot
+/// spawn its threads), whether or not the stage would have built one.
+#[doc(hidden)]
+pub fn fail_rank_pool(on: bool) {
+    FAIL_RANK_POOL.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// A copy of `rhf` whose orbitals, orbital energies, densities, Fock matrices
@@ -390,13 +419,17 @@ pub fn run_mpi_ri_mp2(
 ) -> Result<MpiMp2Result, FerricError> {
     refuse_unsupported_mpi_config(config)?;
     let probe = ferric_core::gpu::provenance::PrecisionProbe::start();
-    let serial_result = |sc: crate::rimp2::SpinComponents| -> Result<MpiMp2Result, FerricError> {
+    // `reference` is the one the correlation was computed from (the shared
+    // copy under a reducing world), so its energy is the total's.
+    let serial_result = |sc: crate::rimp2::SpinComponents,
+                         reference: &ScfResult|
+     -> Result<MpiMp2Result, FerricError> {
         let nocc = crate::rimp2::active_occ(mol.nelec() as usize / 2, config.frozen_core)?;
         Ok(MpiMp2Result {
             mp2_corr: sc.e_total,
             e_os: sc.e_os,
             e_ss: sc.e_ss,
-            total_energy: rhf.energy + sc.e_total,
+            total_energy: reference.energy + sc.e_total,
             precision: ferric_core::gpu::provenance::PrecisionRecord::default(),
             distributed: false,
             aux_shells: (0, dfbs.nshells()),
@@ -419,13 +452,13 @@ pub fn run_mpi_ri_mp2(
                         ..config.clone()
                     };
                     let (sc, _) = ri_mp2_spin_components(mol, obs, dfbs, op, &rhf, config)?;
-                    serial_result(sc)
+                    serial_result(sc, &rhf)
                 }
             }
         })??
     } else {
         let (sc, _) = ri_mp2_spin_components(mol, obs, dfbs, op, rhf, config)?;
-        serial_result(sc)?
+        serial_result(sc, rhf)?
     };
     res.precision = probe.finish(ferric_core::gpu::provenance::RIMP2_KERNELS);
     Ok(res)
