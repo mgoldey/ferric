@@ -172,6 +172,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux_range"
       }
      ]
     },
@@ -213,6 +218,11 @@
        "default": "None",
        "kind": "KEYWORD_ONLY",
        "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "aux_range"
       }
      ]
     },
@@ -549,6 +559,19 @@
       {
        "kind": "POSITIONAL_ONLY",
        "name": "self"
+      }
+     ]
+    },
+    "n_aux": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
       }
      ]
     },
@@ -1666,6 +1689,9 @@
    "constructor": null,
    "members": {
     "aux_block": {
+     "kind": "attribute"
+    },
+    "aux_range": {
      "kind": "attribute"
     },
     "batch_size": {
@@ -3235,6 +3261,89 @@
      "kind": "attribute"
     },
     "e_total": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "MpiWorld": {
+   "constructor": null,
+   "members": {
+    "all_true": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "local"
+      }
+     ]
+    },
+    "allreduce_sum": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "a"
+      },
+      {
+       "default": "False",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "identical"
+      }
+     ]
+    },
+    "aux_band": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "naux"
+      }
+     ]
+    },
+    "barrier": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "bcast": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "a"
+      }
+     ]
+    },
+    "is_root": {
+     "kind": "attribute"
+    },
+    "mpi_enabled": {
+     "kind": "attribute"
+    },
+    "rank": {
+     "kind": "attribute"
+    },
+    "size": {
      "kind": "attribute"
     }
    }

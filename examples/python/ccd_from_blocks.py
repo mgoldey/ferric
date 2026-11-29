@@ -45,7 +45,8 @@ from pathlib import Path
 import numpy as np
 
 import ferric
-from ferric.mo import Reference, ThreeIndex
+import ferric.parallel
+from ferric.mo import Reference, ThreeIndex, reduce
 from ferric.solvers import Diis
 from ferric.tensor import contract
 
@@ -63,8 +64,13 @@ def pair(x: np.ndarray) -> np.ndarray:
     return x + x.transpose(1, 0, 3, 2)
 
 
-def linear(f: ThreeIndex, t: np.ndarray, rings: bool = True) -> np.ndarray:
-    """L(t): ladders and, with ``rings``, the ring and crossed-ring terms."""
+def linear(f: ThreeIndex, t: np.ndarray, rings: bool = True, world=None) -> np.ndarray:
+    """L(t): ladders and, with ``rings``, the ring and crossed-ring terms.
+
+    Every term is a sum over the auxiliary index P, so with a banded ``f`` (one
+    rank's rows of P) the result is this rank's partial; ``world`` sums it over
+    the ranks, one o^2v^2 all-reduce per call.
+    """
     r = contract("Pki,Plj,klab->ijab", f.oo, f.oo, t)  # (ki|lj) t_klab
     r += contract("Pac,Pbd,ijcd->ijab", f.vv, f.vv, t)  # (ac|bd) t_ijcd
     if rings:
@@ -73,7 +79,7 @@ def linear(f: ThreeIndex, t: np.ndarray, rings: bool = True) -> np.ndarray:
         ring -= contract("Pkc,Pia,kjbc->ijab", f.ov, f.ov, t)
         ring -= contract("Pki,Pbc,kjac->ijab", f.oo, f.vv, t)
         r += pair(ring)
-    return r
+    return reduce(world, r)
 
 
 def quadratic(g: np.ndarray, t: np.ndarray) -> np.ndarray:
@@ -99,12 +105,12 @@ def energy(g: np.ndarray, t: np.ndarray) -> float:
     return float(contract("iajb,ijab->", 2.0 * g - g.transpose(0, 3, 2, 1), t))
 
 
-def mp3(f: ThreeIndex, ref: Reference) -> tuple[float, float]:
+def mp3(f: ThreeIndex, ref: Reference, world=None) -> tuple[float, float]:
     """(E2, E3): MP2 and the third-order correction."""
-    g, d = f.ovov(), ref.denominators()
+    g, d = f.ovov(world), ref.denominators()
     gt = g.transpose(0, 2, 1, 3)
     t1 = gt / d
-    return energy(g, t1), energy(g, linear(f, t1) / d)
+    return energy(g, t1), energy(g, linear(f, t1, world=world) / d)
 
 
 def doubles(
@@ -114,6 +120,7 @@ def doubles(
     rings: bool = True,
     tol: float = 1e-10,
     max_iter: int = 200,
+    world=None,
 ):
     """(E_corr, t, iterations) for method "ccd" or "lccd" (DIIS-accelerated).
 
@@ -122,15 +129,21 @@ def doubles(
     max |(ia|jb) + L(t) [+ Q(t)] - D t| is below ``10 * tol``. The residual is
     evaluated at those same amplitudes, never at the pre-DIIS ones (whose
     Jacobi step makes it vanish by construction).
+
+    ``world``: with a banded ``f`` (``ThreeIndex.density_fitted(..., world=)``)
+    the amplitudes, residual and DIIS history are replicated on every rank and
+    only the P-sums are distributed: one all-reduce of (ia|jb) up front and one
+    of L(t) per iteration. The reduced residual is bit-identical on all ranks
+    (so is the converged test); the quadratic terms run replicated.
     """
     if method not in ("ccd", "lccd"):
         raise ValueError(f"method must be 'ccd' or 'lccd', not {method!r}")
-    g, d = f.ovov(), ref.denominators()
+    g, d = f.ovov(world), ref.denominators()
     gt = g.transpose(0, 2, 1, 3)
     t = gt / d
     diis, e_old = Diis(max_vecs=8), None
     for it in range(1, max_iter + 1):
-        r = gt + linear(f, t, rings)
+        r = gt + linear(f, t, rings, world)
         if method == "ccd":
             r += quadratic(g, t)
         e = energy(g, t)
@@ -143,45 +156,50 @@ def doubles(
     raise ferric.ConvergenceError(f"{method} did not converge in {max_iter} iterations")
 
 
-def reference(mol, bs) -> Reference:
-    """The orbitals of a tight exact-J/K RHF."""
+def reference(mol, bs, world=None) -> Reference:
+    """The orbitals of a tight exact-J/K RHF (rank 0's on every rank under MPI:
+    each rank runs the SCF, its J/K distributed inside ferric)."""
     scf = ferric.run_rhf(mol, bs, **EXACT_JK, **TIGHT)
-    return Reference.from_result(scf, ferric.AoIntegrals(mol, bs))
+    return Reference.from_result(scf, ferric.AoIntegrals(mol, bs)).replicated(world)
 
 
 def main() -> None:
+    """Under ``mpirun -np N python ccd_from_blocks.py`` each rank holds a band
+    of the auxiliary index and only rank 0 prints (the drivers' reference
+    values run replicated on every rank)."""
+    world = ferric.parallel.world()
     mol = ferric.Molecule.from_xyz(str(WATER))
     bs = ferric.BasisSet.bundled("cc-pvdz")
     aux = ferric.BasisSet.bundled("cc-pvdz-ri")
     ints = ferric.AoIntegrals(mol, bs)
-    ref0 = reference(mol, bs)
-    f = ThreeIndex.density_fitted(ints, aux, ref0)
-    print(contract_path_report(f, ref0.nocc, ref0.nvir))
+    ref0 = reference(mol, bs, world)
+    f = ThreeIndex.density_fitted(ints, aux, ref0, world)
+    say = print if world.is_root else (lambda *a, **k: None)
+    say(contract_path_report(f, ref0.nocc, ref0.nvir))
 
     drv = {"scf_energy_conv": 1e-11, "scf_density_conv": 1e-9}
-    _, e3 = mp3(f, ref0)
+    _, e3 = mp3(f, ref0, world)
     ref = ferric.run_mp3(mol, bs, aux, frozen_core=0, **drv)
-    print(f"MP3     E3 {e3:.12f}  run_mp3 diff {e3 - ref.e_mp3:.1e}")
-    e_ccd, _, n = doubles(f, ref0, "ccd")
+    say(f"MP3     E3 {e3:.12f}  run_mp3 diff {e3 - ref.e_mp3:.1e}")
+    e_ccd, _, n = doubles(f, ref0, "ccd", world=world)
     ref = ferric.run_ccd(mol, bs, aux, frozen_core=0, **drv)
-    print(
+    say(
         f"CCD     {e_ccd:.12f}  ({n} it)  run_ccd diff {e_ccd - ref.correlation_energy:.1e}"
     )
-    e_lad, _, n = doubles(f, ref0, "lccd", rings=False)
+    e_lad, _, n = doubles(f, ref0, "lccd", rings=False, world=world)
     ref = ferric.run_linlccd(mol, bs, aux, variant="full", frozen_core=0, **drv)
-    print(
-        f"LinLCCD {e_lad:.12f}  ({n} it)  run_linlccd diff {e_lad - ref['e_corr']:.1e}"
-    )
-    e_lccd, _, n = doubles(f, ref0, "lccd")
-    print(f"LCCD    {e_lccd:.12f}  ({n} it)  (no ferric driver)")
+    say(f"LinLCCD {e_lad:.12f}  ({n} it)  run_linlccd diff {e_lad - ref['e_corr']:.1e}")
+    e_lccd, _, n = doubles(f, ref0, "lccd", world=world)
+    say(f"LCCD    {e_lccd:.12f}  ({n} it)  (no ferric driver)")
     if PYSCF_REF.exists():
         pyscf_ref = json.loads(PYSCF_REF.read_text())["water"]
         mol_s = ferric.Molecule.from_xyz(str(WATER))
         bs_s = ferric.BasisSet.bundled(pyscf_ref["basis"])
         ints_s = ferric.AoIntegrals(mol_s, bs_s)
-        ref_s = reference(mol_s, bs_s)
-        e_x, _, _ = doubles(ThreeIndex.exact(ints_s, ref_s), ref_s, "ccd")
-        print(
+        ref_s = reference(mol_s, bs_s, world)
+        fx = ThreeIndex.exact(ints_s, ref_s, world=world)
+        e_x, _, _ = doubles(fx, ref_s, "ccd", world=world)
+        say(
             f"exact CCD ({pyscf_ref['basis']}) PySCF diff {e_x - pyscf_ref['e_ccd']:.1e}"
         )
 

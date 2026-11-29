@@ -2595,6 +2595,26 @@ jobs:
           PANIC_CHECKS: "1"
         run: scripts/mpi-cli-check.sh target/debug/ferric /tmp/mpi-cli-check 1 2 3
 
+      # ferric.parallel and the three method-development ports under
+      # `mpirun -np 1/2/3` from the MPI build of the Python extension. The
+      # test (crates/ferric-python/tests/test_mpi_world.py) launches mpirun
+      # itself and requires every rank's energies and TDHF roots to equal the
+      # serial ones to 1e-10, the aux-band partition, and water/STO-3G exact-JK
+      # RHF = -74.9631468000 Ha at every rank count; it skips unless the
+      # extension was built with `--features mpi`, which is why this step
+      # installs it that way.
+      - name: Python ferric.parallel ports under mpirun (np 1, 2, 3)
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/mpi-venv
+          /tmp/mpi-venv/bin/pip install --quiet maturin numpy pytest
+          VIRTUAL_ENV=/tmp/mpi-venv /tmp/mpi-venv/bin/maturin develop --release --features mpi
+          /tmp/mpi-venv/bin/python -m pytest -q \
+            crates/ferric-python/tests/test_parallel.py \
+            crates/ferric-python/tests/test_mpi_world.py
+
   # The ONLY job that builds the `research` feature of ferric-rpa: the parked
   # AO imaginary-time chi0 (`ao_rpa`), OSV/DNV (`pno`) and pair-PNO
   # (`dlpno_rpa`) routes and their tests. They have no CLI or Python caller and

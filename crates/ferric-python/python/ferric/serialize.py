@@ -153,7 +153,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "ConformerEnsemble": _s(""),
     "Cphf": _s("", "density"),
     "DfJk": _s("naux"),
-    "DfMoBatches": _s("aux_block batch_size naux path peak_gb"),
+    "DfMoBatches": _s("aux_block aux_range batch_size naux path peak_gb"),
     "DftResult": _s(
         (
             "certificate converged cosx_final_pass df_guess dispersion_model "
@@ -285,6 +285,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
     ),
     "Mp3Result": _s("certificate e_corr e_hf e_mp2 e_mp3 e_total"),
+    "MpiWorld": _s("is_root mpi_enabled rank size"),
     "Nevpt2Result": _s(
         (
             "certificate ci_residual_norm e_corr e_reference e_total energies "
