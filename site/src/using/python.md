@@ -1155,9 +1155,9 @@ Notes from these ports:
   the semicanonical orbital energies of the FNO port (a three-operand diagonal)
   use `numpy.einsum`.
 
-### Third set: solvers, `contract` and streamed integrals
+### Third set: solvers, `contract`, `ferric.mo` and streamed integrals
 
-Three Python modules take the boilerplate out of the ports above:
+Four pieces take the boilerplate out of the ports above:
 
 | Module | What it gives |
 |---|---|
@@ -1165,15 +1165,17 @@ Three Python modules take the boilerplate out of the ports above:
 | `ferric.tensor` | `contract(spec, *operands, optimize="greedy", out=None, accumulate=False)`: any `numpy.einsum` spec (implicit output, `...`, diagonals, traces) on the engine behind `ferric.einsum`, with a pairwise order search (`"greedy"`, `"optimal"`, `False` for written order). `contract_path(spec, *shapes)` reports the chosen order, its FLOPs and largest intermediate against the written order. `ferric.einsum` itself is unchanged. |
 | `AoIntegrals.df_mo_batches(aux, C1, C2, max_gb=)` | `df_mo` as an iterator of `(i0, i1, B)` occupied batches whose size comes from `max_gb` (default 2 GiB), never holding the full `(naux, k1, k2)` or AO `(P\|μν)` tensor; `.path` says whether `(P\|μq)` was kept (`"half-transformed"`) or rebuilt per batch (`"recompute"`). |
 
+| `ferric.mo` | The orbital-space objects a method script otherwise re-derives. `Reference(mo_coeff, mo_energy, nocc)` (or `Reference.from_result(rhf, mol)`, closed shell): occupied/virtual slices, `excitation_gaps()` (the Davidson diagonal), `denominators("ijab")`, and the integral-direct response maps `transition_densities(x)` (D_k = C_v X_kᵀ C_oᵀ, for `jk(D, hermi=0)`), `ov_part(M)` and `vo_part(M)`: with J and K of D, `ov_part(J)` is (ia\|jb) x_jb, `ov_part(K)` is (ib\|ja) x_jb and `vo_part(K)` is (ij\|ab) x_jb. `ThreeIndex.density_fitted(ints, aux, ref)` / `ThreeIndex.exact(ints, ref)`: the oo, ov and vv blocks of a three-index factor. `stream_ov(ints, aux, ref, path, max_gb=)`: the ov block from `df_mo_batches` into a disk-backed memmap. Checks: `tests/test_mo.py`. |
+
 The new ports use them, with the checks in
 `crates/ferric-python/tests/test_python_method_ports.py` and PySCF references
 written by `scripts/gen_pyscf_{ccd,tdhf}_from_blocks_refs.py`:
 
 | Script | Method | Built on | Method lines |
 |---|---|---|---|
-| `ccd_from_blocks.py` | closed-shell CCD, LCCD (CEPA(0)), LinLCCD (Carter-Fenk, JPCA 129, 7251 (2025)) and MP3 from one amplitude equation, on a DF (`df_mo`) or exact (`ao2mo`) three-index factor | `contract`, `Diis` | 83 |
-| `tdhf_from_blocks.py` | full TDHF singlets and triplets, A and B never formed; on a three-index factor or integral-direct | `davidson_rpa`, `contract`, `jk(hermi=0)` | 62 |
-| `streamed_mp2_from_blocks.py` | SCS-MP2 (Grimme, JCP 118, 9095 (2003)) and SOS-MP2, B streamed once to a disk-backed memmap and summed over pairs of occupied batches | `df_mo_batches`, `contract` | 52 |
+| `ccd_from_blocks.py` | closed-shell CCD, LCCD (CEPA(0)), LinLCCD (Carter-Fenk, JPCA 129, 7251 (2025)) and MP3 from one amplitude equation, on a DF (`df_mo`) or exact (`ao2mo`) three-index factor | `ferric.mo`, `contract`, `Diis` | 59 |
+| `tdhf_from_blocks.py` | full TDHF singlets and triplets, A and B never formed; on a three-index factor or integral-direct | `ferric.mo`, `davidson_rpa`, `jk(hermi=0)` | 34 |
+| `streamed_mp2_from_blocks.py` | SCS-MP2 (Grimme, JCP 118, 9095 (2003)) and SOS-MP2, B streamed once to a disk-backed memmap and summed over pairs of occupied batches | `ferric.mo.stream_ov`, `contract` | 32 |
 
 Measured agreement (2026-11-29, Hartree; cc-pVDZ / cc-pVDZ-RI against the
 drivers, 6-31G exact integrals against PySCF):

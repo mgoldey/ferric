@@ -9,12 +9,13 @@ scaled-opposite-spin variant (Jung, Lochan, Dutoi, Head-Gordon, J. Chem. Phys.
     E    = c_os E_os + c_ss E_ss,  D_ijab = e_i + e_j - e_a - e_b,
 
 with (ia|jb) = sum_P B_ia^P B_jb^P the RI-MP2 fit. ``df_mo`` would hold the
-whole (naux, nocc, nvir) tensor. Here ``AoIntegrals.df_mo_batches`` streams it
-in occupied batches whose size it picks from ``max_gb``, and each batch is
-written once to a disk-backed ``numpy.memmap``. The energy is then a loop over
-pairs of batches (I, J >= I), reading two batches at a time: memory holds two
-batches plus one (ia|jb) block, never the full tensor. Off-diagonal pairs
-count twice, since (ia|jb) for (I, J) and (J, I) are transposes.
+whole (naux, nocc, nvir) tensor. Here ``ferric.mo.stream_ov`` streams it from
+``AoIntegrals.df_mo_batches`` in occupied batches whose size it picks from
+``max_gb``, writing each batch once to a disk-backed ``numpy.memmap``. The
+energy is then a loop over pairs of batches (I, J >= I), reading two batches
+at a time: memory holds two batches plus one (ia|jb) block, never the full
+tensor. Off-diagonal pairs count twice, since (ia|jb) for (I, J) and (J, I)
+are transposes.
 
 Every contraction goes through ``ferric.tensor.contract``. Hartree, all
 electrons correlated.
@@ -33,6 +34,7 @@ from pathlib import Path
 import numpy as np
 
 import ferric
+from ferric.mo import Reference, stream_ov
 from ferric.tensor import contract
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -44,30 +46,9 @@ SCS = (1.2, 1.0 / 3.0)  # Grimme's c_os, c_ss
 SOS = (1.3, 0.0)  # Jung et al.'s c_os
 
 
-def stream_to_disk(ints, aux, c_occ, c_vir, path, max_gb=None, batch_size=None):
-    """Write df_mo(aux, c_occ, c_vir) to a memmap at ``path`` batch by batch.
-
-    Returns (memmap of shape (naux, nocc, nvir), list of (i0, i1), the
-    iterator's planner record).
-    """
-    it = ints.df_mo_batches(aux, c_occ, c_vir, max_gb=max_gb, batch_size=batch_size)
-    store = np.lib.format.open_memmap(
-        path,
-        mode="w+",
-        dtype=np.float64,
-        shape=(it.naux, c_occ.shape[1], c_vir.shape[1]),
-    )
-    bounds = []
-    for i0, i1, b in it:
-        store[:, i0:i1, :] = b
-        bounds.append((i0, i1))
-    store.flush()
-    plan = {"path": it.path, "batch_size": it.batch_size, "peak_gb": it.peak_gb}
-    return store, bounds, plan
-
-
-def spin_components(store, bounds, e_occ, e_vir) -> tuple[float, float]:
+def spin_components(store, bounds, ref: Reference) -> tuple[float, float]:
     """(E_os, E_ss) by pairs of occupied batches read from ``store``."""
+    e_occ, e_vir = ref.e_occ, ref.e_vir
     e_os = e_ss = 0.0
     for n, (i0, i1) in enumerate(bounds):
         bi = np.asarray(store[:, i0:i1, :])
@@ -92,20 +73,14 @@ def spin_components(store, bounds, e_occ, e_vir) -> tuple[float, float]:
 def scs_mp2(mol, bs, aux, max_gb=None, batch_size=None, workdir=None):
     """(E_os, E_ss, planner record) for ``mol`` with a tight exact-J/K RHF."""
     ints = ferric.AoIntegrals(mol, bs)
-    c, e, nocc = reference(mol, bs)
+    ref = reference(mol, bs)
     with tempfile.TemporaryDirectory(dir=workdir) as tmp:
-        store, bounds, plan = stream_to_disk(
-            ints,
-            aux,
-            c[:, :nocc],
-            c[:, nocc:],
-            Path(tmp) / "b_ov.npy",
-            max_gb,
-            batch_size,
+        path = Path(tmp) / "b_ov.npy"
+        store, bounds, plan = stream_ov(
+            ints, aux, ref, path, max_gb=max_gb, batch_size=batch_size
         )
-        e_os, e_ss = spin_components(store, bounds, e[:nocc], e[nocc:])
+        e_os, e_ss = spin_components(store, bounds, ref)
         del store
-    plan["n_batches"] = len(bounds)
     return e_os, e_ss, plan
 
 

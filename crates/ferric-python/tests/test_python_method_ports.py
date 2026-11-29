@@ -65,6 +65,7 @@ import numpy as np
 import pytest
 
 ferric = pytest.importorskip("ferric")
+from ferric.mo import ThreeIndex  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 EXAMPLES = ROOT / "examples" / "python"
@@ -92,19 +93,19 @@ _CACHE: dict = {}
 
 
 def _system(name: str, basis: str, aux: str | None):
-    """(mol, bs, aux, factor, e_occ, e_vir), cached; aux=None = exact factor."""
+    """(mol, bs, aux, factor, Reference), cached; aux=None = exact factor."""
     key = (name, basis, aux)
     if key not in _CACHE:
         mol = ferric.Molecule.from_xyz(str(MOLECULES / f"{name}.xyz"))
         bs = ferric.BasisSet.bundled(basis)
         ints = ferric.AoIntegrals(mol, bs)
-        c, e, nocc = ccd_mod.reference(mol, bs)
+        orb = ccd_mod.reference(mol, bs)
         if aux is None:
-            aux_bs, f = None, ccd_mod.exact_factor(ints, c, nocc)
+            aux_bs, f = None, ThreeIndex.exact(ints, orb)
         else:
             aux_bs = ferric.BasisSet.bundled(aux)
-            f = ccd_mod.df_factor(ints, aux_bs, c[:, :nocc], c[:, nocc:])
-        _CACHE[key] = (mol, bs, aux_bs, f, e[:nocc], e[nocc:])
+            f = ThreeIndex.density_fitted(ints, aux_bs, orb)
+        _CACHE[key] = (mol, bs, aux_bs, f, orb)
     return _CACHE[key]
 
 
@@ -120,8 +121,8 @@ MOLS = ["water", "nh3"]
 
 @pytest.mark.parametrize("name", MOLS)
 def test_mp3_matches_run_mp3(name):
-    mol, bs, aux, f, eo, ev = _system(name, "cc-pvdz", "cc-pvdz-ri")
-    e2, e3 = ccd_mod.mp3(f, eo, ev)
+    mol, bs, aux, f, orb = _system(name, "cc-pvdz", "cc-pvdz-ri")
+    e2, e3 = ccd_mod.mp3(f, orb)
     ref = ferric.run_mp3(mol, bs, aux, frozen_core=0, **DRV)
     assert abs(e2 - ref.e_mp2) < BAR
     assert abs(e3 - ref.e_mp3) < BAR
@@ -129,46 +130,46 @@ def test_mp3_matches_run_mp3(name):
 
 @pytest.mark.parametrize("name", MOLS)
 def test_ccd_matches_run_ccd(name):
-    mol, bs, aux, f, eo, ev = _system(name, "cc-pvdz", "cc-pvdz-ri")
-    e, _, _ = ccd_mod.doubles(f, eo, ev, "ccd")
+    mol, bs, aux, f, orb = _system(name, "cc-pvdz", "cc-pvdz-ri")
+    e, _, _ = ccd_mod.doubles(f, orb, "ccd")
     ref = ferric.run_ccd(mol, bs, aux, frozen_core=0, **DRV)
     assert abs(e - ref.correlation_energy) < BAR
 
 
 @pytest.mark.parametrize("name", MOLS)
 def test_ladder_only_lccd_matches_run_linlccd(name):
-    mol, bs, aux, f, eo, ev = _system(name, "cc-pvdz", "cc-pvdz-ri")
-    e, _, _ = ccd_mod.doubles(f, eo, ev, "lccd", rings=False)
+    mol, bs, aux, f, orb = _system(name, "cc-pvdz", "cc-pvdz-ri")
+    e, _, _ = ccd_mod.doubles(f, orb, "lccd", rings=False)
     ref = ferric.run_linlccd(mol, bs, aux, variant="full", frozen_core=0, **DRV)
     assert abs(e - ref["e_corr"]) < BAR
 
 
 def test_lccd_first_iterate_is_mp3():
     """LCCD from t = 0: one Jacobi step gives E2 + E3 (the MP3 energy)."""
-    _, _, _, f, eo, ev = _system("water", "cc-pvdz", "cc-pvdz-ri")
-    e2, e3 = ccd_mod.mp3(f, eo, ev)
-    g, d = ccd_mod.ovov(f), ccd_mod.denominators(eo, ev)
+    _, _, _, f, orb = _system("water", "cc-pvdz", "cc-pvdz-ri")
+    e2, e3 = ccd_mod.mp3(f, orb)
+    g, d = f.ovov(), orb.denominators()
     gt = g.transpose(0, 2, 1, 3)
     t = (gt + ccd_mod.linear(f, gt / d)) / d
     assert abs(ccd_mod.energy(g, t) - (e2 + e3)) < 1e-12
     # converged LCCD lies below MP3 here (a property of water, not a rule)
-    e_lccd, _, _ = ccd_mod.doubles(f, eo, ev, "lccd")
+    e_lccd, _, _ = ccd_mod.doubles(f, orb, "lccd")
     assert e_lccd < e2 + e3
 
 
 def test_doubles_refuses_unknown_method():
-    _, _, _, f, eo, ev = _system("water", "cc-pvdz", "cc-pvdz-ri")
+    _, _, _, f, orb = _system("water", "cc-pvdz", "cc-pvdz-ri")
     with pytest.raises(ValueError, match="ccd"):
-        ccd_mod.doubles(f, eo, ev, "ccsd")
+        ccd_mod.doubles(f, orb, "ccsd")
 
 
 def test_exact_factor_reproduces_ao2mo():
     mol = ferric.Molecule.from_xyz(str(MOLECULES / "water.xyz"))
     bs = ferric.BasisSet.bundled("6-31g")
     ints = ferric.AoIntegrals(mol, bs)
-    c, _, nocc = ccd_mod.reference(mol, bs)
-    f = ccd_mod.exact_factor(ints, c, nocc)
-    o, v = c[:, :nocc], c[:, nocc:]
+    orb = ccd_mod.reference(mol, bs)
+    f = ThreeIndex.exact(ints, orb)
+    o, v = orb.c_occ, orb.c_vir
     assert (
         np.abs(np.einsum("Pia,Pjb->iajb", f.ov, f.ov) - ints.ao2mo(o, v, o, v)).max()
         < 1e-12
@@ -182,16 +183,16 @@ def test_exact_factor_reproduces_ao2mo():
 @pytest.mark.parametrize("name", MOLS)
 def test_exact_ccd_matches_pyscf(name):
     ref = _pyscf("ccd_from_blocks", name)
-    _, _, _, f, eo, ev = _system(name, ref["basis"], None)
-    e, _, _ = ccd_mod.doubles(f, eo, ev, "ccd")
+    _, _, _, f, orb = _system(name, ref["basis"], None)
+    e, _, _ = ccd_mod.doubles(f, orb, "ccd")
     assert abs(e - ref["e_ccd"]) < BAR
 
 
 @pytest.mark.parametrize("spin", ["singlet", "triplet"])
 @pytest.mark.parametrize("name", MOLS)
 def test_tdhf_matches_run_tddft(name, spin):
-    mol, bs, aux, f, eo, ev = _system(name, "cc-pvdz", "cc-pvdz-ri")
-    res = tdhf_mod.tdhf(f, eo, ev, 5, spin)
+    mol, bs, aux, f, orb = _system(name, "cc-pvdz", "cc-pvdz-ri")
+    res = tdhf_mod.tdhf(f, orb, 5, spin)
     assert res.converged.all()
     ref = ferric.run_tddft(
         mol, bs, aux, n_roots=5, method="rpa", spin=spin, solver="dense", **DRV
@@ -207,15 +208,15 @@ def test_tdhf_matches_run_tddft(name, spin):
 @pytest.mark.parametrize("name", MOLS)
 def test_exact_tdhf_matches_pyscf(name, spin):
     ref = _pyscf("tdhf_from_blocks", name)
-    _, _, _, f, eo, ev = _system(name, ref["basis"], None)
-    w = tdhf_mod.tdhf(f, eo, ev, 5, spin).eigenvalues
+    _, _, _, f, orb = _system(name, ref["basis"], None)
+    w = tdhf_mod.tdhf(f, orb, 5, spin).eigenvalues
     assert np.abs(w - np.asarray(ref[spin])).max() < BAR
 
 
 def test_tdhf_refuses_unknown_spin():
-    _, _, _, f, eo, ev = _system("water", "cc-pvdz", "cc-pvdz-ri")
+    _, _, _, f, orb = _system("water", "cc-pvdz", "cc-pvdz-ri")
     with pytest.raises(ValueError, match="singlet"):
-        tdhf_mod.products(f, eo, ev, "quintet")
+        tdhf_mod.products(tdhf_mod.factor_terms(f, orb), orb, "quintet")
 
 
 mp2_mod = _load("streamed_mp2_from_blocks")
@@ -273,9 +274,8 @@ def test_integral_direct_tdhf_matches_pyscf(name, spin):
     ref = _pyscf("tdhf_from_blocks", name)
     mol = ferric.Molecule.from_xyz(str(MOLECULES / f"{name}.xyz"))
     bs = ferric.BasisSet.bundled(ref["basis"])
-    c, e, nocc = ccd_mod.reference(mol, bs)
     ints = _CountingJk(ferric.AoIntegrals(mol, bs))
-    res = tdhf_mod.tdhf_direct(ints, c, e, nocc, 5, spin)
+    res = tdhf_mod.tdhf_direct(ints, ccd_mod.reference(mol, bs), 5, spin)
     assert np.abs(res.eigenvalues - np.asarray(ref[spin])).max() < BAR
     # A+B and A-B of a block share one J/K build: one jk call per block,
     # each density built once.
@@ -285,14 +285,13 @@ def test_integral_direct_tdhf_matches_pyscf(name, spin):
 
 def test_integral_direct_and_exact_factor_routes_agree():
     """The two exact routes, cc-pVDZ: same products, roots to round-off."""
-    mol, bs, _, f, eo, ev = _system("water", "cc-pvdz", None)
-    c, e, nocc = ccd_mod.reference(mol, bs)
+    mol, bs, _, f, orb = _system("water", "cc-pvdz", None)
     ints = ferric.AoIntegrals(mol, bs)
-    apb_f, amb_f, _ = tdhf_mod.products(f, eo, ev, "singlet")
-    apb_d, amb_d, _ = tdhf_mod.direct_products(ints, c[:, :nocc], c[:, nocc:], eo, ev)
-    x = np.random.default_rng(7).standard_normal((len(eo) * len(ev), 3))
+    apb_f, amb_f, _ = tdhf_mod.products(tdhf_mod.factor_terms(f, orb), orb)
+    apb_d, amb_d, _ = tdhf_mod.products(tdhf_mod.direct_terms(ints, orb), orb)
+    x = np.random.default_rng(7).standard_normal((orb.nocc * orb.nvir, 3))
     assert np.abs(apb_f(x) - apb_d(x)).max() < 1e-10
     assert np.abs(amb_f(x) - amb_d(x)).max() < 1e-10
-    w_f = tdhf_mod.tdhf(f, eo, ev, 5).eigenvalues
-    w_d = tdhf_mod.tdhf_direct(ints, c, e, nocc, 5).eigenvalues
+    w_f = tdhf_mod.tdhf(f, orb, 5).eigenvalues
+    w_d = tdhf_mod.tdhf_direct(ints, orb, 5).eigenvalues
     assert np.abs(w_f - w_d).max() < 1e-10

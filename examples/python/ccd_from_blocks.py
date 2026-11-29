@@ -20,12 +20,12 @@ E = sum_ijab [2 (ia|jb) - (ib|ja)] t_ijab.
   second-order amplitudes are D^-1 L(t1), t1 = (ia|jb) / D, so
   E3 = E[D^-1 L(t1)] (the Fock terms of Q vanish in canonical orbitals).
 
-The integrals enter only as a three-index factor (pq|rs) = sum_P B_pq^P B_rs^P,
-split into oo, ov and vv blocks. ``df_factor`` builds it from
-``AoIntegrals.df_mo`` (density fitting, the drivers' RI integrals);
-``exact_factor`` builds it from the exact ``ao2mo`` tensor by an eigenvalue
-factorization of the (pq, rs) matrix, so the same code also runs on exact
-integrals. Every contraction is a ``ferric.tensor.contract`` call, which picks
+The integrals enter only as a ``ferric.mo.ThreeIndex`` factor
+(pq|rs) = sum_P B_pq^P B_rs^P in oo, ov and vv blocks:
+``ThreeIndex.density_fitted`` (``AoIntegrals.df_mo``, the drivers' RI
+integrals) or ``ThreeIndex.exact`` (an eigenvalue factorization of the exact
+``ao2mo`` tensor), so the same code runs on either. The orbitals are a
+``ferric.mo.Reference``. Every contraction is a ``ferric.tensor.contract`` call, which picks
 the pairwise order (``contract_path`` shows it) and runs each step on ferric's
 GEMM engine. For the particle-particle ladder it decides whether to form
 (ac|bd) (cheapest for small virtual spaces) or to contract one B factor into
@@ -40,12 +40,12 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 import ferric
+from ferric.mo import Reference, ThreeIndex
 from ferric.solvers import Diis
 from ferric.tensor import contract
 
@@ -58,51 +58,12 @@ EXACT_JK = {"df_j_aux": "exact", "df_k_aux": "exact"}
 TIGHT = {"energy_conv": 1e-11, "density_conv": 1e-9}
 
 
-@dataclass
-class Factor:
-    """(pq|rs) = sum_P B[P,p,q] B[P,r,s], by orbital block."""
-
-    oo: np.ndarray
-    ov: np.ndarray
-    vv: np.ndarray
-
-
-def df_factor(ints, aux, c_occ, c_vir) -> Factor:
-    """The density-fitted factor from ``df_mo``."""
-    return Factor(
-        ints.df_mo(aux, c_occ, c_occ),
-        ints.df_mo(aux, c_occ, c_vir),
-        ints.df_mo(aux, c_vir, c_vir),
-    )
-
-
-def exact_factor(ints, c, nocc: int, cutoff: float = 1e-13) -> Factor:
-    """An exact factor of the MO ``ao2mo`` tensor (small bases only).
-
-    The (pq, rs) supermatrix is symmetric positive semidefinite; its
-    eigenvectors with eigenvalue above ``cutoff`` times the largest give
-    B = sqrt(w) V^T, reproducing (pq|rs) to round-off.
-    """
-    n = c.shape[1]
-    g = ints.ao2mo(c, c, c, c).reshape(n * n, n * n)
-    w, v = np.linalg.eigh(0.5 * (g + g.T))
-    keep = w > cutoff * w[-1]
-    b = (v[:, keep] * np.sqrt(w[keep])).T.reshape(-1, n, n)
-    o, vv = slice(0, nocc), slice(nocc, n)
-    return Factor(b[:, o, o].copy(), b[:, o, vv].copy(), b[:, vv, vv].copy())
-
-
-def ovov(f: Factor) -> np.ndarray:
-    """(ia|jb) as g[i, a, j, b]."""
-    return contract("Pia,Pjb->iajb", f.ov, f.ov)
-
-
 def pair(x: np.ndarray) -> np.ndarray:
     """x_ijab + x_jiba: the P(ia, jb) symmetrizer of the residual."""
     return x + x.transpose(1, 0, 3, 2)
 
 
-def linear(f: Factor, t: np.ndarray, rings: bool = True) -> np.ndarray:
+def linear(f: ThreeIndex, t: np.ndarray, rings: bool = True) -> np.ndarray:
     """L(t): ladders and, with ``rings``, the ring and crossed-ring terms."""
     r = contract("Pki,Plj,klab->ijab", f.oo, f.oo, t)  # (ki|lj) t_klab
     r += contract("Pac,Pbd,ijcd->ijab", f.vv, f.vv, t)  # (ac|bd) t_ijcd
@@ -138,23 +99,17 @@ def energy(g: np.ndarray, t: np.ndarray) -> float:
     return float(contract("iajb,ijab->", 2.0 * g - g.transpose(0, 3, 2, 1), t))
 
 
-def denominators(e_occ: np.ndarray, e_vir: np.ndarray) -> np.ndarray:
-    eia = e_occ[:, None] - e_vir[None, :]
-    return eia[:, None, :, None] + eia[None, :, None, :]
-
-
-def mp3(f: Factor, e_occ, e_vir) -> tuple[float, float]:
+def mp3(f: ThreeIndex, ref: Reference) -> tuple[float, float]:
     """(E2, E3): MP2 and the third-order correction."""
-    g, d = ovov(f), denominators(e_occ, e_vir)
+    g, d = f.ovov(), ref.denominators()
     gt = g.transpose(0, 2, 1, 3)
     t1 = gt / d
     return energy(g, t1), energy(g, linear(f, t1) / d)
 
 
 def doubles(
-    f: Factor,
-    e_occ,
-    e_vir,
+    f: ThreeIndex,
+    ref: Reference,
     method: str = "ccd",
     rings: bool = True,
     tol: float = 1e-10,
@@ -163,7 +118,7 @@ def doubles(
     """(E_corr, t, iterations) for method "ccd" or "lccd" (DIIS-accelerated)."""
     if method not in ("ccd", "lccd"):
         raise ValueError(f"method must be 'ccd' or 'lccd', not {method!r}")
-    g, d = ovov(f), denominators(e_occ, e_vir)
+    g, d = f.ovov(), ref.denominators()
     gt = g.transpose(0, 2, 1, 3)
     t = gt / d
     diis, e_old = Diis(max_vecs=8), energy(g, t)
@@ -180,10 +135,9 @@ def doubles(
     raise ferric.ConvergenceError(f"{method} did not converge in {max_iter} iterations")
 
 
-def reference(mol, bs):
-    """Tight exact-J/K RHF: (C, e, nocc)."""
-    scf = ferric.run_rhf(mol, bs, **EXACT_JK, **TIGHT)
-    return scf.mo_coefficients(), scf.orbital_energies(), mol.nelec() // 2
+def reference(mol, bs) -> Reference:
+    """The orbitals of a tight exact-J/K RHF."""
+    return Reference.from_result(ferric.run_rhf(mol, bs, **EXACT_JK, **TIGHT), mol)
 
 
 def main() -> None:
@@ -191,41 +145,39 @@ def main() -> None:
     bs = ferric.BasisSet.bundled("cc-pvdz")
     aux = ferric.BasisSet.bundled("cc-pvdz-ri")
     ints = ferric.AoIntegrals(mol, bs)
-    c, e, nocc = reference(mol, bs)
-    eo, ev = e[:nocc], e[nocc:]
-    f = df_factor(ints, aux, c[:, :nocc], c[:, nocc:])
-    print(contract_path_report(f, nocc, len(ev)))
+    ref0 = reference(mol, bs)
+    f = ThreeIndex.density_fitted(ints, aux, ref0)
+    print(contract_path_report(f, ref0.nocc, ref0.nvir))
 
     drv = {"scf_energy_conv": 1e-11, "scf_density_conv": 1e-9}
-    e2, e3 = mp3(f, eo, ev)
+    _, e3 = mp3(f, ref0)
     ref = ferric.run_mp3(mol, bs, aux, frozen_core=0, **drv)
     print(f"MP3     E3 {e3:.12f}  run_mp3 diff {e3 - ref.e_mp3:.1e}")
-    e_ccd, _, n = doubles(f, eo, ev, "ccd")
+    e_ccd, _, n = doubles(f, ref0, "ccd")
     ref = ferric.run_ccd(mol, bs, aux, frozen_core=0, **drv)
     print(
         f"CCD     {e_ccd:.12f}  ({n} it)  run_ccd diff {e_ccd - ref.correlation_energy:.1e}"
     )
-    e_lad, _, n = doubles(f, eo, ev, "lccd", rings=False)
+    e_lad, _, n = doubles(f, ref0, "lccd", rings=False)
     ref = ferric.run_linlccd(mol, bs, aux, variant="full", frozen_core=0, **drv)
     print(
         f"LinLCCD {e_lad:.12f}  ({n} it)  run_linlccd diff {e_lad - ref['e_corr']:.1e}"
     )
-    e_lccd, _, n = doubles(f, eo, ev, "lccd")
+    e_lccd, _, n = doubles(f, ref0, "lccd")
     print(f"LCCD    {e_lccd:.12f}  ({n} it)  (no ferric driver)")
     if PYSCF_REF.exists():
         pyscf_ref = json.loads(PYSCF_REF.read_text())["water"]
         mol_s = ferric.Molecule.from_xyz(str(WATER))
         bs_s = ferric.BasisSet.bundled(pyscf_ref["basis"])
         ints_s = ferric.AoIntegrals(mol_s, bs_s)
-        c, e, nocc = reference(mol_s, bs_s)
-        fx = exact_factor(ints_s, c, nocc)
-        e_x, _, _ = doubles(fx, e[:nocc], e[nocc:], "ccd")
+        ref_s = reference(mol_s, bs_s)
+        e_x, _, _ = doubles(ThreeIndex.exact(ints_s, ref_s), ref_s, "ccd")
         print(
             f"exact CCD ({pyscf_ref['basis']}) PySCF diff {e_x - pyscf_ref['e_ccd']:.1e}"
         )
 
 
-def contract_path_report(f: Factor, nocc: int, nvir: int) -> str:
+def contract_path_report(f: ThreeIndex, nocc: int, nvir: int) -> str:
     """What the path search does for the particle-particle ladder."""
     from ferric.tensor import contract_path
 
