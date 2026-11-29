@@ -108,7 +108,7 @@ def test_batch_size_one_and_larger_than_k1(water, coeffs):
     np.testing.assert_allclose(_concat(one, c1.shape[1]), ref, rtol=0, atol=1e-12)
     big = ints.df_mo_batches(aux, c1, c2, batch_size=100)
     assert len(big) == 1 and big.batch_size == c1.shape[1]
-    (i0, i1, b), = list(big)
+    ((i0, i1, b),) = list(big)
     assert (i0, i1) == (0, c1.shape[1])
     np.testing.assert_allclose(b, ref, rtol=0, atol=1e-12)
 

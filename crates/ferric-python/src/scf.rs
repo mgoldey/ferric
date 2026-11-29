@@ -60,55 +60,64 @@ pub(crate) fn alias_kwarg<T>(
     }
 }
 
-/// Warn, once and before the SCF starts, when a USER-SUPPLIED `energy_conv` is
-/// below the estimated noise floor of `dE` for this system (issue #410). Purely
-/// advisory: the threshold is not clamped and the SCF is unchanged. The default
-/// (`energy_conv=None`) never warns.
-pub(crate) fn warn_energy_conv_noise_floor(
-    py: Python<'_>,
-    fname: &str,
-    family: ferric_scf::noise_floor::SolverFamily,
-    user_set: bool,
-    mol: &ferric_core::mol::Molecule,
-    prep: &PreparedBasis,
-    config: &RhfConfig,
-) {
-    if !user_set {
-        return;
-    }
-    if let Some(text) =
-        ferric_scf::noise_floor::energy_conv_warning(mol, prep.nbasis(), config, family)
-    {
-        emit_runtime_warning(py, format!("{fname}: {text}"));
-    }
+/// The advisory `energy_conv` noise-floor check of one SCF entry point: the
+/// function name the warning names, the solver family whose floor applies,
+/// and whether the caller set `energy_conv` (the default never warns).
+/// [`Self::before_scf`] runs once before the SCF, [`Self::after_hooked_scf`]
+/// after a hooked one.
+#[derive(Clone, Copy)]
+pub(crate) struct NoiseFloorCheck<'a> {
+    pub(crate) fname: &'a str,
+    pub(crate) family: ferric_scf::noise_floor::SolverFamily,
+    pub(crate) user_set: bool,
 }
 
-/// After a hooked SCF: warn when the hook's noise-floor term (`hook_term`,
-/// [`ferric_scf::noise_floor::hook_floor_term`]) puts a USER-SUPPLIED
-/// `energy_conv` below the floor that [`warn_energy_conv_noise_floor`]
-/// judged it against before the SCF. A zero term never warns.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn warn_hook_noise_floor(
-    py: Python<'_>,
-    fname: &str,
-    family: ferric_scf::noise_floor::SolverFamily,
-    user_set: bool,
-    mol: &ferric_core::mol::Molecule,
-    prep: &PreparedBasis,
-    config: &RhfConfig,
-    hook_term: f64,
-) {
-    if !user_set {
-        return;
-    }
-    if let Some(text) = ferric_scf::noise_floor::hook_energy_conv_warning(
-        mol,
-        prep.nbasis(),
-        config,
-        family,
-        hook_term,
+impl NoiseFloorCheck<'_> {
+    /// Warn, once and before the SCF starts, when a USER-SUPPLIED
+    /// `energy_conv` is below the estimated noise floor of `dE` for this
+    /// system (issue #410). Purely advisory: the threshold is not clamped and
+    /// the SCF is unchanged.
+    pub(crate) fn before_scf(
+        &self,
+        py: Python<'_>,
+        mol: &ferric_core::mol::Molecule,
+        prep: &PreparedBasis,
+        config: &RhfConfig,
     ) {
-        emit_runtime_warning(py, format!("{fname}: {text}"));
+        if !self.user_set {
+            return;
+        }
+        if let Some(text) =
+            ferric_scf::noise_floor::energy_conv_warning(mol, prep.nbasis(), config, self.family)
+        {
+            emit_runtime_warning(py, format!("{}: {text}", self.fname));
+        }
+    }
+
+    /// After a hooked SCF: warn when the hook's noise-floor term (`hook_term`,
+    /// [`ferric_scf::noise_floor::hook_floor_term`]) puts a USER-SUPPLIED
+    /// `energy_conv` below the floor that [`Self::before_scf`] judged it
+    /// against. A zero term never warns.
+    pub(crate) fn after_hooked_scf(
+        &self,
+        py: Python<'_>,
+        mol: &ferric_core::mol::Molecule,
+        prep: &PreparedBasis,
+        config: &RhfConfig,
+        hook_term: f64,
+    ) {
+        if !self.user_set {
+            return;
+        }
+        if let Some(text) = ferric_scf::noise_floor::hook_energy_conv_warning(
+            mol,
+            prep.nbasis(),
+            config,
+            self.family,
+            hook_term,
+        ) {
+            emit_runtime_warning(py, format!("{}: {text}", self.fname));
+        }
     }
 }
 
@@ -1051,15 +1060,12 @@ pub(crate) fn run_rhf(
     // until the first call returns, so independent jobs submitted from a
     // ThreadPoolExecutor serialize at the FFI boundary no matter how many
     // cores rayon could use. The compute itself never touches the interpreter.
-    warn_energy_conv_noise_floor(
-        py,
-        "run_rhf",
-        SolverFamily::ClosedShell,
-        energy_conv.is_some(),
-        emol,
-        prep,
-        &config,
-    );
+    NoiseFloorCheck {
+        fname: "run_rhf",
+        family: SolverFamily::ClosedShell,
+        user_set: energy_conv.is_some(),
+    }
+    .before_scf(py, emol, prep, &config);
     let user_set = energy_conv.is_some();
     // A gradient is taken from the converged solve, so it follows the same
     // plan as the energy; only a hooked solve (gradient or not) blocks it.
@@ -1198,7 +1204,7 @@ pub(crate) fn scf_gradient(
 pub(crate) struct RhfGradientHook<'a, 'py> {
     pub(crate) hook: &'a Bound<'py, PyAny>,
     pub(crate) grad: &'a blocks::PyFockHookGrad,
-    /// The caller passed `energy_conv=` (for [`warn_hook_noise_floor`]).
+    /// The caller passed `energy_conv=` (for [`NoiseFloorCheck::after_hooked_scf`]).
     pub(crate) user_set_energy_conv: bool,
 }
 
@@ -1234,9 +1240,12 @@ pub(crate) fn solve_rhf_with_gradient(
             .map_err(make_err)?,
         Some(h) => {
             let (r, term) = blocks::solve_rhf_hooked(py, sys, &config, h.hook)?;
-            let family = SolverFamily::ClosedShell;
-            let user_set = h.user_set_energy_conv;
-            warn_hook_noise_floor(py, "run_rhf", family, user_set, mol, prep, &config, term);
+            NoiseFloorCheck {
+                fname: "run_rhf",
+                family: SolverFamily::ClosedShell,
+                user_set: h.user_set_energy_conv,
+            }
+            .after_hooked_scf(py, mol, prep, &config, term);
             (r, None)
         }
     };
@@ -1361,7 +1370,7 @@ pub(crate) fn solve_symmetric_outcome(
 /// `config.symmetry` the blocked solve returned as the distinct frame-aware
 /// `SymmetricRhfResult`. A `fock_hook` takes the hooked solve
 /// (`blocks::solve_rhf_hooked`), which refuses symmetry itself, and is
-/// followed by the hook's noise-floor advisory ([`warn_hook_noise_floor`];
+/// followed by the hook's noise-floor advisory ([`NoiseFloorCheck::after_hooked_scf`];
 /// `user_set_energy_conv` says whether `energy_conv` was passed). The plain
 /// path runs behind the DF-guess pre-stage when `plan`
 /// ([`plan_df_guess`]) says so.
@@ -1376,16 +1385,12 @@ pub(crate) fn solve_rhf_outcome(
     let (mol, prep) = (sys.mol(), sys.basis());
     if let Some(hook) = fock_hook {
         let (r, term) = blocks::solve_rhf_hooked(py, sys, &config, hook)?;
-        warn_hook_noise_floor(
-            py,
-            "run_rhf",
-            SolverFamily::ClosedShell,
-            user_set_energy_conv,
-            mol,
-            prep,
-            &config,
-            term,
-        );
+        NoiseFloorCheck {
+            fname: "run_rhf",
+            family: SolverFamily::ClosedShell,
+            user_set: user_set_energy_conv,
+        }
+        .after_hooked_scf(py, mol, prep, &config, term);
         let info = DfGuessInfo::without_pre_stage(plan);
         return wrap_rhf_result(py, mol, prep.basis_set(), r, config, true, Some(info));
     }
@@ -2172,27 +2177,15 @@ fn solve_open_shell_entry(
     // Release the GIL for the duration of the SCF. Every argument below is an
     // owned Rust value (`sys` holds a clone of the molecule; `config` is built
     // above), so nothing Python-borrowed crosses the closure boundary.
-    warn_energy_conv_noise_floor(
-        py,
-        who,
-        SolverFamily::OpenShell,
-        user_set_energy_conv,
-        emol,
-        prep,
-        &config,
-    );
+    let floor = NoiseFloorCheck {
+        fname: who,
+        family: SolverFamily::OpenShell,
+        user_set: user_set_energy_conv,
+    };
+    floor.before_scf(py, emol, prep, &config);
     let fock_hooked = fock_hook.is_some();
     let (r, term) = blocks::solve_open_shell(py, shell, sys, &config, fock_hook, dm0.as_ref())?;
-    warn_hook_noise_floor(
-        py,
-        who,
-        SolverFamily::OpenShell,
-        user_set_energy_conv,
-        emol,
-        prep,
-        &config,
-        term,
-    );
+    floor.after_hooked_scf(py, emol, prep, &config, term);
     let gradient = with_gradient
         .then(|| {
             let k = gradient_kind;

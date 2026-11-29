@@ -5097,8 +5097,9 @@ fn multi_density_abs_max(nbf: usize, stacks: &[&ndarray::Array3<f64>]) -> Array2
 /// a power of two `s` — the property a response solver's shrinking trial
 /// vectors need. Builds its own engine pool; the in-core store and the
 /// contraction rotation are honoured as in [`build_jk`], and both are exact
-/// for any density. See [`build_multi_jk_with_pool_homogeneous`] for why the
-/// scatter is exact for a non-symmetric density.
+/// for any density. The scatter applies each of the eight images of an
+/// integral literally and never folds two of them by assuming `D = Dᵀ`, so
+/// it is exact for a non-symmetric density.
 pub fn build_multi_jk(
     ctx: &ParallelContext,
     prep: &PreparedBasis,

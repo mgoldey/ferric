@@ -1018,7 +1018,13 @@ impl PyAoIntegrals {
         operator: &str,
         omega: Option<f64>,
     ) -> PyResult<PyDfMoBatches> {
-        df_batches::df_mo_batches(slf, aux, c1, c2, batch_size, max_gb, operator, omega)
+        let opts = df_batches::DfMoBatchesOptions {
+            batch_size,
+            max_gb,
+            operator,
+            omega,
+        };
+        df_batches::df_mo_batches(slf, aux, c1, c2, opts)
     }
     /// Nuclear-repulsion gradient dV_nn/dR, shape (natoms, 3), Hartree/Bohr.
     fn grad_nuclear_repulsion<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {

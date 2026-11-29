@@ -152,7 +152,9 @@ def test_range_separated_operators(operator, hermi):
     j_ref, k_ref = _ref_jk(eri, d)
     j, k = ints.jk(d, operator, omega=w, hermi=hermi)
     np.testing.assert_allclose(k, k_ref, rtol=0, atol=1e-12)
-    np.testing.assert_allclose(j, j_ref if hermi == 0 else 0 * j_ref, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        j, j_ref if hermi == 0 else 0 * j_ref, rtol=0, atol=1e-12
+    )
     # erf + erfc = coulomb for a stack, too.
     other = "erfc" if operator == "erf" else "erf"
     stack = np.stack([d, 2 * d])

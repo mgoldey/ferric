@@ -363,18 +363,29 @@ impl PyDfMoBatches {
     }
 }
 
+/// The keyword arguments of `AoIntegrals.df_mo_batches`: the batching
+/// request (`batch_size`, `max_gb`) and the two-electron operator.
+pub(super) struct DfMoBatchesOptions<'a> {
+    pub(super) batch_size: Option<usize>,
+    pub(super) max_gb: Option<f64>,
+    pub(super) operator: &'a str,
+    pub(super) omega: Option<f64>,
+}
+
 /// `AoIntegrals.df_mo_batches`, called from the `#[pymethods]` block.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn df_mo_batches(
     slf: &Bound<'_, PyAoIntegrals>,
     aux: &PyBasisSet,
     c1: PyReadonlyArray2<'_, f64>,
     c2: PyReadonlyArray2<'_, f64>,
-    batch_size: Option<usize>,
-    max_gb: Option<f64>,
-    operator: &str,
-    omega: Option<f64>,
+    opts: DfMoBatchesOptions<'_>,
 ) -> PyResult<PyDfMoBatches> {
+    let DfMoBatchesOptions {
+        batch_size,
+        max_gb,
+        operator,
+        omega,
+    } = opts;
     let py = slf.py();
     let ints = slf.get();
     let op = parse_operator(operator, omega)?;

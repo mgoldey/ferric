@@ -1540,16 +1540,12 @@ fn run_open_ks(
         blocks::solve_open_shell(py, solver, &sys, &config, fock_hook, dm0.as_ref())?;
     // As run_uhf / run_rohf: the hook's noise-floor term can put a
     // user-set energy_conv below the floor (a zero term never warns).
-    crate::scf::warn_hook_noise_floor(
-        py,
-        who,
-        SolverFamily::OpenShell,
-        energy_conv.is_some(),
-        emol,
-        prep,
-        &config,
-        hook_term,
-    );
+    crate::scf::NoiseFloorCheck {
+        fname: who,
+        family: SolverFamily::OpenShell,
+        user_set: energy_conv.is_some(),
+    }
+    .after_hooked_scf(py, emol, prep, &config, hook_term);
     let gradient = with_gradient
         .then(|| {
             let g = scf_gradient(py, gradient_kind, &sys, &config, &r)?;

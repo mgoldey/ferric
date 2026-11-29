@@ -153,6 +153,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "ConformerEnsemble": _s(""),
     "Cphf": _s("", "density"),
     "DfJk": _s("naux"),
+    "DfMoBatches": _s("aux_block batch_size naux path peak_gb"),
     "DftResult": _s(
         (
             "certificate converged cosx_final_pass df_guess dispersion_model "
