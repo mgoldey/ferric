@@ -65,8 +65,10 @@
 //!
 //! Every rank calls `ferric_core::parallel::finalize_mpi` before exiting, so
 //! `mpirun` exits 0 when the run succeeded and 1 (the binary says why) when
-//! the ranks' `e_corr` differ by more than 1e-12 Ha. A panic on any rank
-//! skips the finalize and `mpirun` reports an abnormal termination.
+//! the ranks' `e_corr` differ by more than 1e-12 Ha. A failure on any rank
+//! (a bad flag, an error, a panic) is caught: under several ranks that rank
+//! calls `abort_mpi(101)`, which ends the whole job with code 101 instead of
+//! leaving its peers in a collective; on one rank it finalizes and exits 101.
 //!
 //! ## Output
 //!
@@ -239,14 +241,31 @@ fn in_rank_pool<R: Send>(ctx: &ParallelContext, f: impl FnOnce() -> R + Send) ->
 fn main() {
     // Stack size for threaded LAPACK and the OpenBLAS baseline of 1.
     ferric_core::blas_threads::init_threading();
-    let args = parse_args();
     let ctx = ParallelContext::default();
-    let agree = in_rank_pool(&ctx, || run(&ctx, &args));
-    // Every rank reaches this point with the same verdict (it follows a
-    // reduction), so all of them finalize; `mpirun` then exits 0 or 1.
-    ferric_core::parallel::finalize_mpi();
-    if !agree {
-        std::process::exit(1);
+    // Every failure (a bad flag, an input that does not load, an error or a
+    // panic in the run) is a panic here, caught so that no exit path skips
+    // the MPI teardown.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let args = parse_args();
+        in_rank_pool(&ctx, || run(&ctx, &args))
+    }));
+    match outcome {
+        // Every rank reaches this point with the same verdict (it follows a
+        // reduction), so all of them finalize; `mpirun` then exits 0 or 1.
+        Ok(agree) => {
+            ferric_core::parallel::finalize_mpi();
+            if !agree {
+                std::process::exit(1);
+            }
+        }
+        // A failed rank cannot know whether its peers wait in a collective it
+        // will never join, so it cannot finalize (MPI_Finalize is collective
+        // too): it aborts the whole job, which every rank leaves at once.
+        Err(_) if ctx.size > 1 => ferric_core::parallel::abort_mpi(101),
+        Err(_) => {
+            ferric_core::parallel::finalize_mpi();
+            std::process::exit(101);
+        }
     }
 }
 
