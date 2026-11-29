@@ -1242,6 +1242,13 @@ impl PairMajor {
                 j.dim()
             )));
         }
+        // An empty band (more ranks than aux rows) holds no rows: its partial
+        // J is zero, and a GEMV of `m = 0` rows would pass `lda = 0`, which
+        // BLAS refuses (`lda ≥ max(1, m)`). The caller's reduction still runs.
+        if naux == 0 {
+            j.fill(0.0);
+            return Ok(());
+        }
         let (one, zero, inc, m) = (1.0f64, 0.0f64, 1i32, naux as i32);
         // g_P: one GEMV per μ over its ν ≤ μ columns, weights D_μν + D_νμ.
         let partials: Vec<Vec<f64>> = (0..n)
@@ -1350,7 +1357,8 @@ impl PairMajor {
         }
         let nocc = c.ncols();
         k.fill(0.0);
-        if nocc == 0 || n == 0 {
+        // An empty band: no rows to transform, and no scratch to size.
+        if nocc == 0 || n == 0 || naux == 0 {
             return Ok(());
         }
         let rows = half_transform_rows(n, nocc, naux);
@@ -1862,6 +1870,62 @@ mod tests {
         assert!(err.contains("was not built for"), "{err}");
         let right = PairLayout::schwarz(op, &sys.obs, sys.q_aux_max, 0.0).unwrap();
         assert!(right.matches(&sys.obs));
+    }
+
+    /// A rank whose aux band is EMPTY (more ranks than aux functions) holds a
+    /// tensor of no rows, built as the distributed set-up builds every band
+    /// (`from_lower_band` of what the exchange delivers to it: nothing). Its
+    /// partial J and K are zero and are computed without a BLAS call of zero
+    /// rows (`DGEMV` with `m = lda = 0` is an illegal argument: BLAS requires
+    /// `lda ≥ max(1, m)`, and OpenBLAS reports it on stdout), on every entry
+    /// point: J (also through `PairJ`), the occupied K, and DF-K's density
+    /// path through the unpacked blocks. The shapes are still checked.
+    #[test]
+    fn an_empty_band_gives_zero_j_and_k_without_a_zero_row_blas_call() {
+        let sys = system("def2-svp");
+        let op = Operator::coulomb();
+        let layout = PairLayout::schwarz(op, &sys.obs, sys.q_aux_max, 1e-5).unwrap();
+        let (n, naux) = (layout.nao(), sys.dfbs.nbasis());
+        assert!(layout.stored_lower() > 0);
+        let ranges = layout.shell_ranges(2);
+        let charge = ferric_core::memory::pool::reserve_global("test band", 0).unwrap();
+        let band = std::sync::Arc::new(PairMajor::from_lower_band(
+            naux,
+            (naux, naux),
+            layout,
+            &ranges,
+            &[],
+            charge,
+        ));
+        assert_eq!(band.rows(), (naux, naux));
+        let c = factor(n, 5);
+        let d = c.dot(&c.t());
+        let ones = || Array2::<f64>::from_elem((n, n), 1.0);
+        let zero = Array2::<f64>::zeros((n, n));
+        let (mut j, mut k) = (ones(), ones());
+        band.build_j(&d, &mut j).unwrap();
+        band.build_k_occ(&c, &mut k).unwrap();
+        assert!(j == zero && k == zero, "an empty band's partial J and K");
+        let mut jp = ones();
+        PairJ::new(band.clone()).build(&d, &mut jp).unwrap();
+        assert!(jp == zero, "PairJ on an empty band");
+        let mut dfk = DfK::from_pair_major(band.clone(), usize::MAX, None);
+        for occ in [false, true] {
+            let mut kd = ones();
+            if occ {
+                dfk.build_from_occ(&c, &mut kd).unwrap();
+            } else {
+                dfk.build(&d, &mut kd).unwrap();
+            }
+            assert!(kd == zero, "DF-K (occ = {occ}) on an empty band");
+        }
+        let wrong = Array2::<f64>::zeros((n + 1, n + 1));
+        assert!(band.build_j(&wrong, &mut j).is_err(), "J shape check");
+        assert!(
+            band.build_k_occ(&Array2::zeros((n + 1, 2)), &mut k)
+                .is_err(),
+            "K shape check"
+        );
     }
 
     /// A metric factor of the wrong size is refused before the tensor is

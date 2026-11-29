@@ -415,6 +415,11 @@ impl Dressed {
         // The held rows only (this rank's band on several ranks), named by
         // their place in the whole fit as the aux-major band's blocks are.
         let (n, naux, first) = (t.nao(), t.rows().1 - t.rows().0, t.rows().0);
+        // An empty band (more ranks than aux rows) has no block to unpack,
+        // so none is charged or allocated.
+        if naux == 0 {
+            return Ok(());
+        }
         let grain = 2 * ferric_integrals::three_index_source::df_chunk_width(n);
         // A tensor on rotated shells unpacks through a second dense block of
         // the same size (its pair rows, back-transformed); both count against
@@ -2181,6 +2186,65 @@ mod tests {
     use ferric_core::mol::Molecule;
     use ferric_core::parallel::ParallelContext;
     use ndarray_linalg::{Eigh, UPLO};
+
+    /// The aux-major tensors of a rank whose band is EMPTY, as the
+    /// distributed fill (`crate::df_aux_dist`) hands them over (packed bands
+    /// of no rows): DF-K's density and occupied paths and RI-J give zero
+    /// partials, with no zero-row BLAS call.
+    #[test]
+    fn an_empty_aux_major_band_gives_zero_k_and_j() {
+        use crate::fock::JBuilder;
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+        let aux =
+            PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
+        let (n, naux) = (obs.nbasis(), aux.nbasis());
+        let empty = |label| {
+            ThreeIndexSource::from_packed_band(
+                Array2::zeros((0, n * (n + 1) / 2)),
+                (naux, n),
+                (naux, naux),
+                usize::MAX / 4,
+                label,
+            )
+            .unwrap()
+        };
+        let mut dfk = DfK::from_dressed(
+            empty("test dressed band"),
+            (
+                RiKPrecision::F64,
+                DressedLayout::PackedF64,
+                DressedLayout::PackedF64,
+            ),
+            DfkMetricRoute::Cholesky,
+            usize::MAX / 4,
+            None,
+        );
+        let c = Array2::from_shape_fn((n, 5), |(i, j)| ((i * 7 + j * 3) % 11) as f64 - 5.0);
+        let d = c.dot(&c.t());
+        let zero = Array2::<f64>::zeros((n, n));
+        for occ in [false, true] {
+            let mut k = Array2::<f64>::from_elem((n, n), 1.0);
+            if occ {
+                dfk.build_from_occ(&c, &mut k).unwrap();
+            } else {
+                dfk.build(&d, &mut k).unwrap();
+            }
+            assert!(k == zero, "DF-K (occ = {occ}) on an empty band");
+        }
+        let mut dfj = crate::df_j::DfJ::from_source_beside(
+            empty("test raw band"),
+            Operator::coulomb(),
+            &aux,
+            (usize::MAX / 4, 0),
+            None,
+            crate::df_j::RiJPrecision::F64,
+        )
+        .unwrap();
+        let mut j = Array2::<f64>::from_elem((n, n), 1.0);
+        dfj.build(&d, &mut j).unwrap();
+        assert!(j == zero, "RI-J on an empty band");
+    }
 
     /// Catches: a factor of the wrong rank or sign (a dropped negative part, a
     /// missing √λ, a wrong cut), a factored K that differs from the density
