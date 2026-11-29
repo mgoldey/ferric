@@ -920,8 +920,19 @@ def _lowered(spec: str, shapes, optimize="greedy") -> Lowered:
     )
 
 
-# Compiled plans, recorded programs and batched calls live in tensor_program.py
-# (imported last: it needs the names above).
-from .tensor_program import Plan, Program, compile, contract_many  # noqa: E402
+# Compiled plans, recorded programs and batched calls live in tensor_program.py,
+# which imports this module; they are re-exported lazily (PEP 562) so that
+# importing either module first works.
+_LAZY = ("Plan", "Program", "compile", "contract_many")
 
-__all__ += ["Plan", "Program", "compile", "contract_many"]
+__all__ += list(_LAZY)
+
+
+def __getattr__(name: str):
+    if name in _LAZY:
+        from . import tensor_program
+
+        value = getattr(tensor_program, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

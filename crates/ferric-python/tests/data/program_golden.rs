@@ -24,7 +24,7 @@ fn __bshape(a: &[usize], b: &[usize]) -> Vec<usize> {
         .map(|k| {
             let x = if k + a.len() >= n { a[k + a.len() - n] } else { 1 };
             let y = if k + b.len() >= n { b[k + b.len() - n] } else { 1 };
-            x.max(y)
+            if x == 1 { y } else { x }
         })
         .collect()
 }
@@ -56,10 +56,12 @@ pub fn small_program(x0: &ArrayD<f64>, x1: &ArrayD<f64>, x2: &ArrayD<f64>) -> (f
     debug_assert_eq!(x2.shape(), &[2, 2, 4, 4]);
     let v3: ArrayD<f64> = einsum!("Pki,Pjc->ikjc", x0, x1);
     let v4: ArrayD<f64> = einsum!("ikjc,kjcb->ib", &v3, x2);
-    let v5: ArrayD<f64> = einsum!("Pia,Pjb->iajb", x1, x1, 2.0_f64);
-    let t1 = __view_steps(&v4, &[('r', &[4, 2][..])]);
-    let t2 = __view_steps(&v4, &[('p', &[1, 0][..])]);
-    let v6: ArrayD<f64> = __lin(&[(1.0_f64, &t1), (-0.5_f64, &t2)]);
-    let v7: ArrayD<f64> = ArrayD::from_elem(IxDyn(&[]), einsum!("iajb,iajb->", &v5, &v5));
-    (*v7.iter().next().expect("scalar"), v6.clone())
+    let v5: ArrayD<f64> = einsum!("Pia,Pjb->iajb", x1, x1);
+    let v6: ArrayD<f64> = __lin(&[(2.0_f64, &v5)]);
+    let t1 = __view_steps(&v4, &[('p', &[1, 0][..])]);
+    let v7: ArrayD<f64> = __lin(&[(0.5_f64, &t1)]);
+    let t2 = __view_steps(&v4, &[('r', &[4, 2][..])]);
+    let v8: ArrayD<f64> = __lin(&[(1.0_f64, &t2), (-1.0_f64, &v7)]);
+    let v9: ArrayD<f64> = ArrayD::from_elem(IxDyn(&[]), einsum!("iajb,iajb->", &v6, &v6));
+    (*v9.iter().next().expect("scalar"), v8.clone())
 }

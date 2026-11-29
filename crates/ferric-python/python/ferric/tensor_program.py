@@ -42,7 +42,9 @@ engine can write into a caller's buffer.
 from __future__ import annotations
 
 import functools
+import itertools
 import math
+import re
 from dataclasses import dataclass
 
 import numpy as np
@@ -211,9 +213,15 @@ def _emit_plan(
     return out
 
 
-def _simplify(n_in: int, ops: list, outs: list):
-    """Fold scalar factors into GEMM scales, merge chains of linear
-    combinations, drop copies and dead ops. Returns (ops, outs) renumbered."""
+def _simplify(n_in: int, ops: list, outs: list, reassociate: bool = False):
+    """Drop copies and dead ops; with ``reassociate``, also fold scalar factors
+    into GEMM scales and merge chains of linear combinations. Returns (ops,
+    outs) renumbered.
+
+    Folding changes the floating-point operation order (``c * (a + b)`` becomes
+    ``c*a + c*b``, ``c * (A.B)`` becomes ``(c*A).B``), so it is off unless the
+    caller opts in: by default every recorded operation keeps its boundary.
+    """
 
     def counts():
         cnt: dict[int, int] = {}
@@ -229,7 +237,7 @@ def _simplify(n_in: int, ops: list, outs: list):
     outset = {r.id for r in outs}
 
     for op in ops:
-        if op.kind != "lin":
+        if not reassociate or op.kind != "lin":
             continue
         terms = list(zip(op.operands, op.coefs))
         new_ops, new_c = [], []
@@ -574,10 +582,19 @@ class Program:
     ``numpy.float64``). Input shapes are fixed by the trace.
     """
 
-    def __init__(self, builder: _Builder, outs: list, single: bool, name: str):
+    def __init__(
+        self,
+        builder: _Builder,
+        outs: list,
+        single: bool,
+        name: str,
+        reassociate: bool = False,
+    ):
         self._input_shapes = builder.input_shapes
         self._raw_ops = len(builder.ops)
-        self._ops, self._outs = _simplify(builder.n_inputs, builder.ops, outs)
+        self._ops, self._outs = _simplify(
+            builder.n_inputs, builder.ops, outs, reassociate
+        )
         self._single = single
         self.name = name
         self._native = _NativeProgram(
@@ -588,11 +605,17 @@ class Program:
         )
 
     @classmethod
-    def trace(cls, fn, *shapes, name: str | None = None) -> Program:
+    def trace(
+        cls, fn, *shapes, name: str | None = None, reassociate: bool = False
+    ) -> Program:
         """Run ``fn`` once on placeholders of ``shapes`` and record it.
 
         ``shapes`` are shape tuples or arrays. See the module docstring for the
-        operations ``fn`` may use.
+        operations ``fn`` may use. By default every recorded operation keeps its
+        boundary and order, so the program rounds like ``fn`` run eagerly.
+        ``reassociate=True`` lets the simplifier fold scalar factors into GEMM
+        scales and merge chains of sums (fewer passes over memory, at the cost
+        of a different floating-point operation order).
         """
         b = _Builder(_shapes_of(shapes))
         result = fn(*(Sym(b, r) for r in b.inputs()))
@@ -609,11 +632,16 @@ class Program:
                 "the traced function must return a traced tensor or a tuple of "
                 f"them, not {type(result).__name__}"
             )
+        if any(x._b is not b for x in items):
+            raise ProgramError(
+                "the traced function returned a tensor from another trace"
+            )
         return cls(
             b,
             [x._ref for x in items],
             single,
             name or getattr(fn, "__name__", "program"),
+            reassociate,
         )
 
     @classmethod
@@ -695,15 +723,27 @@ class Program:
 
         Each item runs with its own throwaway buffers, so peak memory is about
         ``rayon threads`` items; ``group`` bounds how many items are handed to
-        one native call (and so how many input tuples the caller must hold).
+        one native call (and so how many input tuples the caller must hold):
+        with ``group`` set, ``items`` is consumed incrementally, ``group``
+        tuples at a time. ``group`` is ``None`` (everything in one call) or a
+        positive int.
         """
-        items = [tuple(it) for it in items]
-        step = group or max(len(items), 1)
+        if group is not None and (
+            isinstance(group, bool)
+            or not isinstance(group, (int, np.integer))
+            or group < 1
+        ):
+            raise ValueError(f"group must be None or a positive int, not {group!r}")
+        it = iter(items)
         out = []
-        for lo in range(0, len(items), step):
-            batch = [self._inputs(it) for it in items[lo : lo + step]]
+        while True:
+            chunk = list(itertools.islice(it, None if group is None else int(group)))
+            if not chunk:
+                return out
+            batch = [self._inputs(t) for t in chunk]
             out.extend(self._pack(r) for r in self._native.run_many(batch, 1.0))
-        return out
+            if group is None:
+                return out
 
     def __str__(self) -> str:
         lines = [
@@ -733,7 +773,7 @@ class Program:
         ``ArrayD<f64>``) as a tuple, or bare for one output. The crate that
         compiles it needs ``ferric-tensors`` and ``ndarray``.
         """
-        return _emit_rust(self, name or self.name)
+        return _emit_rust(self, name)
 
 
 def _coefs(op: _Op):
@@ -773,7 +813,7 @@ fn __bshape(a: &[usize], b: &[usize]) -> Vec<usize> {
         .map(|k| {
             let x = if k + a.len() >= n { a[k + a.len() - n] } else { 1 };
             let y = if k + b.len() >= n { b[k + b.len() - n] } else { 1 };
-            x.max(y)
+            if x == 1 { y } else { x }
         })
         .collect()
 }
@@ -801,7 +841,51 @@ fn __ew(a: &ArrayD<f64>, b: &ArrayD<f64>, div: bool, c: f64) -> ArrayD<f64> {
 """
 
 
-def _emit_rust(prog: Program, name: str) -> str:
+_RUST_KEYWORDS = frozenset(
+    "as async await break const continue crate dyn else enum extern false fn for "
+    "if impl in let loop match mod move mut pub ref return self Self static struct "
+    "super trait true type unsafe use where while abstract become box do final gen "
+    "macro override priv try typeof unsized virtual yield".split()
+)
+# Names the emitted file already defines or imports.
+_RUST_TAKEN = frozenset({"einsum", "ArrayD", "IxDyn", "main"})
+_RUST_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def _rust_fn_name(name: str | None, default: str) -> str:
+    """A valid Rust function name. An explicit ``name`` must already be one
+    (``-`` is read as ``_``); the traced function's own name (``<lambda>``,
+    ``my-prog``) is sanitized, falling back to ``program``."""
+    explicit = name is not None
+    ident = (name if explicit else default).replace("-", "_")
+    ok = (
+        _RUST_IDENT.match(ident) is not None
+        and ident != "_"
+        and ident not in _RUST_KEYWORDS
+        and ident not in _RUST_TAKEN
+        and not ident.startswith("__")
+    )
+    if ok:
+        return ident
+    if explicit:
+        raise ValueError(
+            f"{name!r} is not usable as a Rust function name (an ASCII "
+            "identifier that is not a keyword, `einsum`, `main` or `__*`)"
+        )
+    return "program"
+
+
+def _rs_f64(c) -> str:
+    """A Rust `f64` expression for a coefficient (inf and NaN have no literal)."""
+    c = float(c)
+    if math.isnan(c):
+        return "f64::NAN"
+    if math.isinf(c):
+        return "f64::INFINITY" if c > 0 else "f64::NEG_INFINITY"
+    return f"{c!r}_f64"
+
+
+def _emit_rust(prog: Program, name: str | None) -> str:
     n_in = len(prog._input_shapes)
     for op in prog._ops:
         if op.kind == "bin" and op.naive:
@@ -809,7 +893,7 @@ def _emit_rust(prog: Program, name: str) -> str:
                 f"step {op.spec!r} is an element-wise / batched-dot step the engine "
                 "does not take; to_rust supports GEMM steps only"
             )
-    ident = name.replace("-", "_")
+    ident = _rust_fn_name(name, prog.name)
     lines = [
         f"// Generated by ferric.tensor_program.Program.to_rust for {prog.name!r}.",
         "// Needs the crates `ferric-tensors` and `ndarray`.",
@@ -842,19 +926,28 @@ def _emit_rust(prog: Program, name: str) -> str:
         args = [ref(r) for r in op.operands]
         if op.kind == "bin":
             coef = op.coefs[0]
-            scale = "" if coef == 1.0 else f", {coef!r}_f64"
+            # Like the engine: an empty operand makes an empty sum, so the
+            # scale is applied to that (zero) result afterwards; otherwise it
+            # goes into the contraction once.
+            empty = any(math.prod(r.shape) == 0 for r in op.operands)
+            post = coef != 1.0 and empty
+            scale = "" if coef == 1.0 or post else f", {_rs_f64(coef)}"
             call = f'einsum!("{op.spec}", {args[0]}, {args[1]}{scale})'
             if not op.shape:
                 call = f"ArrayD::from_elem(IxDyn(&[]), {call})"
-            lines.append(f"    let v{vid}: ArrayD<f64> = {call};")
+            if post:
+                lines.append(f"    let mut v{vid}: ArrayD<f64> = {call};")
+                lines.append(f"    v{vid}.mapv_inplace(|x| x * {_rs_f64(coef)});")
+            else:
+                lines.append(f"    let v{vid}: ArrayD<f64> = {call};")
         elif op.kind == "lin":
-            terms = ", ".join(f"({c!r}_f64, {a})" for c, a in zip(op.coefs, args))
+            terms = ", ".join(f"({_rs_f64(c)}, {a})" for c, a in zip(op.coefs, args))
             lines.append(f"    let v{vid}: ArrayD<f64> = __lin(&[{terms}]);")
         else:
             div = "true" if op.kind == "div" else "false"
             lines.append(
                 f"    let v{vid}: ArrayD<f64> = "
-                f"__ew({args[0]}, {args[1]}, {div}, {op.coefs[0]!r}_f64);"
+                f"__ew({args[0]}, {args[1]}, {div}, {_rs_f64(op.coefs[0])});"
             )
     rets = []
     for r in prog._outs:
@@ -1050,6 +1143,8 @@ def contract_many(
     items = [tuple(t) for t in operand_tuples]
     if not items:
         return []
-    shapes = _shapes_of(items[0])
+    # Operands, not shape descriptors: nested lists are data here (as in
+    # `contract`), so the shapes come from the converted values.
+    shapes = tuple(a.shape for a in _f64(items[0]))
     plan = _plan_for(spec, shapes, _okey(optimize))
     return plan.map(items, scale)
