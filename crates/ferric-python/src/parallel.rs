@@ -15,6 +15,23 @@ use ferric_core::parallel::ParallelContext;
 use numpy::{PyArrayDyn, PyArrayMethods};
 use pyo3::prelude::*;
 
+/// Serializes entry into MPI from this extension. ferric initializes MPI at
+/// `MPI_THREAD_SERIALIZED` (`ferric_core::parallel`), which allows any thread
+/// to call MPI but never two at once; Python threads each release the GIL
+/// around a collective, so without this lock two of them could be inside MPI
+/// together. The lock is taken AFTER the GIL is released, so a thread waiting
+/// for it does not stop the others from running Python.
+static MPI_ENTRY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Run `f` (which may call MPI) without the GIL and as the only thread of this
+/// extension inside MPI.
+fn in_mpi<R: Send>(py: Python<'_>, f: impl FnOnce() -> R + Send) -> R {
+    py.allow_threads(|| {
+        let _entry = MPI_ENTRY.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    })
+}
+
 /// The MPI world of this process: `rank`, `size`, `is_root`, and the
 /// collectives a method script needs. Get it with `ferric.parallel.world()`.
 #[pyclass(name = "MpiWorld", module = "ferric")]
@@ -69,7 +86,7 @@ impl PyWorld {
             )
         })?;
         let ctx = self.ctx;
-        py.allow_threads(|| {
+        in_mpi(py, || {
             ctx.all_reduce_sum(data);
             if identical {
                 ctx.broadcast_from_root(data);
@@ -87,7 +104,7 @@ impl PyWorld {
             )
         })?;
         let ctx = self.ctx;
-        py.allow_threads(|| ctx.broadcast_from_root(data));
+        in_mpi(py, || ctx.broadcast_from_root(data));
         Ok(())
     }
     /// Block until every rank has arrived. A no-op at size 1.
@@ -95,7 +112,7 @@ impl PyWorld {
         let ctx = self.ctx;
         // One MIN all-reduce is a barrier: it cannot return before every
         // rank has contributed.
-        py.allow_threads(|| {
+        in_mpi(py, || {
             ctx.all_true(true);
         });
     }
@@ -103,7 +120,7 @@ impl PyWorld {
     /// before entering a collective the others might skip).
     fn all_true(&self, py: Python<'_>, local: bool) -> bool {
         let ctx = self.ctx;
-        py.allow_threads(|| ctx.all_true(local))
+        in_mpi(py, || ctx.all_true(local))
     }
     /// The contiguous band `(p0, p1)` of `naux` items this rank owns: the
     /// first `naux % size` ranks take one extra; bands are disjoint and cover
@@ -123,12 +140,27 @@ impl PyWorld {
 
 /// The MPI world of this process. With the `mpi` feature this initializes MPI
 /// once (MPI_THREAD_SERIALIZED); import `ferric.parallel` BEFORE `mpi4py`
-/// (module docs of `ferric.parallel`).
+/// (module docs of `ferric.parallel`). MPI must be finalized on the thread
+/// that initialized it, and that is the main thread (the interpreter's exit
+/// handlers run there), so the first call must be made from it: from another
+/// thread this raises instead of initializing.
 #[pyfunction]
-fn _parallel_world() -> PyWorld {
-    PyWorld {
-        ctx: ParallelContext::new(),
+fn _parallel_world(py: Python<'_>) -> PyResult<PyWorld> {
+    if ferric_core::parallel::MPI_ENABLED && ferric_core::parallel::mpi_world().is_none() {
+        let threading = py.import("threading")?;
+        let here = threading.call_method0("current_thread")?;
+        let main = threading.call_method0("main_thread")?;
+        if !here.is(&main) {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "ferric.parallel.world() must first be called from the main thread: MPI is \
+                 finalized at interpreter exit, on the thread that initialized it. Call \
+                 world() at the top of the script, before starting threads",
+            ));
+        }
     }
+    Ok(PyWorld {
+        ctx: ParallelContext::new(),
+    })
 }
 
 /// Finalize MPI if this process initialized it (once, on the main thread, at

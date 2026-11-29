@@ -546,9 +546,11 @@ pub(super) fn df_mo_band(
                 .into_shape_with_order((q1 - q0, k1 * k2))
                 .expect("contiguous");
             let rows = v_is.slice(s![p0..p1, q0..q1]);
-            let mut part = Array2::<f64>::zeros(out.dim());
-            ferric_core::linalg::par_gemm_into(1.0, &rows, &flat.view(), 0.0, part.view_mut());
-            out += &part;
+            // The first block writes `out` (beta 0, so the zeros are never
+            // read); later blocks accumulate into it (beta 1): no
+            // band-sized temporary per raw block.
+            let beta = if q0 == 0 { 0.0 } else { 1.0 };
+            ferric_core::linalg::par_gemm_into(1.0, &rows, &flat.view(), beta, out.view_mut());
         }
     }
     Ok(out

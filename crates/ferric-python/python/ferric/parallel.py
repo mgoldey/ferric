@@ -31,9 +31,15 @@ alone; ``world()`` detects that and raises. mpi4py must link the same MPI
 library as the ferric wheel.
 
 ferric finalizes MPI at interpreter exit if it initialized it, except after
-an uncaught exception: a failed rank exits without finalizing, so ``mpirun``
-tears the job down instead of leaving the other ranks waiting in a
-collective.
+an uncaught exception or a nonzero ``sys.exit``: a failed rank exits without
+finalizing, so ``mpirun`` tears the job down instead of leaving the other
+ranks waiting in a collective. (A bare ``raise SystemExit(1)`` is not seen:
+Python gives exit handlers no way to tell it from a clean exit; use
+``sys.exit(1)``.)
+
+Threads: the collectives may be called from any Python thread, one at a time
+(ferric holds a lock around each); the first ``world()`` call must come from
+the main thread, because MPI is finalized on the thread that initialized it.
 """
 
 from __future__ import annotations
@@ -57,6 +63,26 @@ def _excepthook(kind, value, tb):
 
 _previous = sys.excepthook
 sys.excepthook = _excepthook
+
+
+def _failed_exit(code) -> bool:
+    """Whether ``sys.exit(code)`` reports failure (anything but None or 0)."""
+    return code is not None and code != 0
+
+
+_sys_exit = sys.exit
+
+
+def _exit(status=None):
+    # SystemExit does not pass through sys.excepthook, so a rank that exits
+    # nonzero would otherwise run the atexit finalizer: MPI_Finalize waits for
+    # every rank, and the ones still in a collective never arrive.
+    if _failed_exit(status):
+        _state["failed"] = True
+    _sys_exit(status)
+
+
+sys.exit = _exit
 
 
 def _finalize() -> None:

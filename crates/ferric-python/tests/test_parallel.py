@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -171,3 +174,85 @@ def test_stream_ov_banded_store_is_this_ranks_rows(system, tmp_path):
     assert plan["band"] == (p0, p1) and (tmp_path / "ov.npy.rank1").exists()
     np.testing.assert_allclose(np.asarray(store), full[p0:p1], atol=1e-12, rtol=0)
     del store
+
+
+class SummingWorld:
+    """A two-rank world whose every collective fails the test: a complete
+    factor must not enter one."""
+
+    rank, size = 0, 2
+
+    def allreduce_sum(self, a, identical=False):
+        raise AssertionError("a complete factor must not be reduced")
+
+    bcast = allreduce_sum
+
+
+def test_complete_factor_ovov_is_not_reduced_over_the_world(system):
+    ints, aux, ref = system
+    whole = ThreeIndex.density_fitted(ints, aux, ref)
+    assert whole.band is None
+    np.testing.assert_array_equal(whole.ovov(SummingWorld()), whole.ovov())
+
+
+class RecordingWorld:
+    """Records the buffer a collective receives; size 2 but a no-op."""
+
+    rank, size = 0, 2
+
+    def __init__(self):
+        self.seen = []
+
+    def allreduce_sum(self, a, identical=False):
+        self.seen.append(a)
+
+    def bcast(self, a):
+        self.seen.append(a)
+
+
+@pytest.mark.parametrize("op", [reduce, replicate])
+@pytest.mark.parametrize(
+    "dtype", [np.int64, np.uint64, np.complex128, np.bool_, np.longdouble, object]
+)
+def test_collectives_refuse_dtypes_float64_cannot_carry(op, dtype):
+    w = RecordingWorld()
+    a = np.zeros(3, dtype=dtype)
+    with pytest.raises(TypeError, match="float64"):
+        op(w, a)
+    assert not w.seen  # refused before any collective
+
+
+@pytest.mark.parametrize("op", [reduce, replicate])
+def test_collectives_keep_strided_and_float32_arrays_working(op):
+    w = RecordingWorld()
+    base = np.arange(12.0).reshape(3, 4)
+    a = base[:, ::2]
+    before = a.copy()
+    assert op(w, a) is a
+    np.testing.assert_array_equal(a, before)
+    assert w.seen[0].flags["C_CONTIGUOUS"] and w.seen[0].dtype == np.float64
+    f32 = np.arange(4, dtype=np.float32)
+    op(w, f32)
+    assert f32.dtype == np.float32
+    np.testing.assert_array_equal(f32, np.arange(4, dtype=np.float32))
+
+
+_EXIT_SCRIPT = """
+import sys
+from ferric import parallel
+parallel._ext._parallel_finalize = lambda: print("FINALIZED")
+import atexit
+atexit.register(parallel._finalize)
+sys.exit({code})
+"""
+
+
+@pytest.mark.parametrize("code,finalized", [(3, False), ("'boom'", False), (0, True)])
+def test_nonzero_sys_exit_skips_collective_finalization(code, finalized):
+    run = subprocess.run(
+        [sys.executable, "-c", _EXIT_SCRIPT.format(code=code)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert ("FINALIZED" in run.stdout) is finalized, run.stdout + run.stderr

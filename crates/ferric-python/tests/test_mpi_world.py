@@ -59,17 +59,23 @@ def serial():
     return worker.compute(None)
 
 
-def _launch(np_: int, out_dir: Path) -> list[dict]:
-    env = dict(
+def _env() -> dict:
+    return dict(
         os.environ,
         OMPI_ALLOW_RUN_AS_ROOT="1",
         OMPI_ALLOW_RUN_AS_ROOT_CONFIRM="1",
         OPENBLAS_NUM_THREADS="1",
         RAYON_NUM_THREADS="1",
     )
+
+
+def _launch(np_: int, out_dir: Path) -> list[dict]:
+    env = _env()
     cmd = [MPIRUN, "-np", str(np_), "--oversubscribe", sys.executable]
     cmd += [str(HERE / "mpi_ports_worker.py"), str(out_dir)]
-    run = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=900)
+    run = subprocess.run(
+        cmd, env=env, capture_output=True, text=True, timeout=900, check=True
+    )
     ranks = sorted(out_dir.glob("rank*.json"))
     assert len(ranks) == np_, f"np={np_}: {len(ranks)} rank files\n{run.stderr[-3000:]}"
     return [json.loads(p.read_text()) for p in ranks]
@@ -126,3 +132,67 @@ def test_exact_four_index_rhf_is_the_same_at_every_rank_count(ranks):
     for r in results:
         for key in ("rhf_sto3g_default", "rhf_sto3g_exact_jk"):
             assert abs(r[key] - RHF_WATER_STO3G) < 1e-9, (np_, key, r[key])
+
+
+def _mpirun_code(np_: int, code: str, timeout: int):
+    cmd = [MPIRUN, "-np", str(np_), "--oversubscribe", sys.executable, "-c", code]
+    return subprocess.run(
+        cmd, env=_env(), capture_output=True, text=True, timeout=timeout
+    )
+
+
+def test_concurrent_python_threads_enter_mpi_one_at_a_time():
+    # Every thread issues the same collective (same op, same shape), so any
+    # pairing of one rank's threads with the other's is a valid matching.
+    code = """
+import threading
+import numpy as np
+from ferric import parallel
+w = parallel.world()
+bad = []
+def work():
+    for _ in range(40):
+        a = np.ones(64)
+        w.allreduce_sum(a)
+        if not (a == w.size).all():
+            bad.append(a[0])
+ts = [threading.Thread(target=work) for _ in range(6)]
+[t.start() for t in ts]
+[t.join() for t in ts]
+assert not bad, bad[:3]
+"""
+    run = _mpirun_code(2, code, 300)
+    assert run.returncode == 0, run.stderr[-2000:]
+
+
+def test_world_cannot_be_first_initialized_on_a_worker_thread():
+    code = """
+import threading
+from ferric import parallel
+err = []
+def work():
+    try:
+        parallel.world()
+    except RuntimeError as e:
+        err.append(str(e))
+t = threading.Thread(target=work)
+t.start()
+t.join()
+assert err and "main thread" in err[0], err
+assert parallel.world().mpi_enabled
+"""
+    run = _mpirun_code(1, code, 120)
+    assert run.returncode == 0, run.stderr[-2000:]
+
+
+def test_a_rank_that_exits_nonzero_does_not_hang_the_others():
+    code = """
+import sys
+from ferric import parallel
+w = parallel.world()
+if w.rank == 1:
+    sys.exit(3)
+w.barrier()
+"""
+    run = _mpirun_code(2, code, 120)  # a hang is a TimeoutExpired failure
+    assert run.returncode != 0
