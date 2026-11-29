@@ -527,6 +527,20 @@ fn fill_lower(
     )
 }
 
+/// Refuse a metric factor that is not `(naux, naux)` for a tensor of `naux`
+/// aux rows, before anything is dressed: [`dress_lower`] alone checks only
+/// that its factor is square and that the columns fit the buffer at the
+/// factor's own stride, which a too-small square factor also passes.
+fn check_factor(what: &str, m: &Array2<f64>, naux: usize) -> Result<(), FerricError> {
+    if m.dim() != (naux, naux) {
+        return Err(FerricError::General(format!(
+            "{what}: the metric factor is {:?}, expected ({naux}, {naux})",
+            m.dim()
+        )));
+    }
+    Ok(())
+}
+
 /// `B_μ[:, ν ≤ μ] ← L⁻¹ B_μ[:, ν ≤ μ]` in place for every `μ` in `mus`, one
 /// `DTRMM` per `μ` (columns at `starts[μ − μ_lo]`, `naux` long). `linv` is the
 /// row-major lower triangular `L⁻¹` of `V = L Lᵀ`. The call of one `μ` reads
@@ -657,13 +671,7 @@ impl LowerColumns {
         layout: &PairLayout,
         linv: &Array2<f64>,
     ) -> Result<(), FerricError> {
-        if linv.nrows() != self.naux {
-            return Err(FerricError::General(format!(
-                "pair-major dress: the metric factor is {:?}, expected ({n}, {n})",
-                linv.dim(),
-                n = self.naux
-            )));
-        }
+        check_factor("pair-major dress", linv, self.naux)?;
         dress_lower(linv, layout, self.mus, &self.starts, &mut self.data)
     }
 
@@ -672,12 +680,7 @@ impl LowerColumns {
     /// triangular; [`Self::dress`] is the Cholesky route's DTRMM).
     pub(crate) fn dress_dense(&mut self, m: &Array2<f64>) -> Result<(), FerricError> {
         let naux = self.naux;
-        if m.dim() != (naux, naux) {
-            return Err(FerricError::General(format!(
-                "aux-major dress: the metric factor is {:?}, expected ({naux}, {naux})",
-                m.dim()
-            )));
-        }
+        check_factor("aux-major dress", m, naux)?;
         let cols = self.columns();
         let x = ndarray::ArrayView2::from_shape((cols, naux), &self.data[..cols * naux])
             .map_err(|e| FerricError::General(format!("aux-major dress: {e}")))?;
@@ -827,6 +830,7 @@ impl PairMajor {
                 self.rows
             )));
         }
+        check_factor("pair-major dress", linv, naux)?;
         let t = ferric_core::timing::Stage::start("dfpair:dress-trmm");
         dress_lower(
             linv,
@@ -1858,6 +1862,53 @@ mod tests {
         assert!(err.contains("was not built for"), "{err}");
         let right = PairLayout::schwarz(op, &sys.obs, sys.q_aux_max, 0.0).unwrap();
         assert!(right.matches(&sys.obs));
+    }
+
+    /// A metric factor of the wrong size is refused before the tensor is
+    /// touched, by the whole-tensor dressing and by a rank's lower columns
+    /// alike. Catches the case a square-and-fits check alone lets through: a
+    /// `1 × 1` factor on a tensor of `naux > 1` rows passes "square" and "the
+    /// columns fit the buffer" (at stride one), is applied with stride one,
+    /// and the mirror then copies with stride `naux`, so `dress` returned
+    /// success with wrong integrals. Also a non-square factor and one with the
+    /// right row count but too few columns.
+    #[test]
+    fn a_metric_factor_of_the_wrong_size_is_refused_before_any_mutation() {
+        let sys = system("sto-3g");
+        let op = Operator::coulomb();
+        let naux = sys.dfbs.nbasis();
+        assert!(naux > 2, "fixture needs several aux rows");
+        let layout = PairLayout::schwarz(op, &sys.obs, sys.q_aux_max, 0.0).unwrap();
+        let bits = |d: &[f64]| d.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for dim in [
+            (1, 1),
+            (naux - 1, naux - 1),
+            (naux, naux - 1),
+            (naux - 1, naux),
+        ] {
+            let bad = Array2::<f64>::eye(dim.0.max(dim.1))
+                .slice(ndarray::s![..dim.0, ..dim.1])
+                .to_owned();
+            let mut t = PairMajor::fill(op, &sys.obs, &sys.dfbs, layout.clone()).unwrap();
+            let before = bits(&t.data);
+            let err = t
+                .dress(&bad)
+                .expect_err("a wrong-size factor must be refused");
+            assert!(err.to_string().contains("metric factor"), "{dim:?}: {err}");
+            assert_eq!(bits(&t.data), before, "{dim:?}: the tensor was touched");
+            let all = (0, sys.obs.nshells());
+            let mut cols = LowerColumns::fill(op, (&sys.obs, &sys.dfbs), &layout, all).unwrap();
+            let before = bits(&cols.data);
+            assert!(cols.dress(&layout, &bad).is_err(), "{dim:?}: lower columns");
+            assert_eq!(
+                bits(&cols.data),
+                before,
+                "{dim:?}: the columns were touched"
+            );
+        }
+        // The right size still dresses, through the same helper.
+        let mut t = PairMajor::fill(op, &sys.obs, &sys.dfbs, layout).unwrap();
+        t.dress(&sys.linv).unwrap();
     }
 
     /// Catches a K (or J) whose bits depend on the rayon pool: a reduction
