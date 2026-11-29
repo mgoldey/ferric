@@ -1153,3 +1153,53 @@ Notes from these ports:
 - `ferric.einsum` takes explicit `->` specs with no repeated index within a term;
   the semicanonical orbital energies of the FNO port (a three-operand diagonal)
   use `numpy.einsum`.
+
+### Third set: solvers, `contract` and streamed integrals
+
+Three Python modules take the boilerplate out of the ports above:
+
+| Module | What it gives |
+|---|---|
+| `ferric.solvers` | `davidson(matvec, diag, nroots)` (block Davidson; `symmetric=False` for right eigenvectors), `davidson_rpa(apb, amb, diag, nroots)` (full TDHF/RPA in the Stratmann–Scuseria–Frisch reduced form, X and Y normalized as XᵀX − YᵀY = 1), `Diis(max_vecs=8)` (`.update(x, err)` on arrays or tuples of arrays) and `solve_linear(matvec, rhs)` (block preconditioned CG). Matvecs take an `(n, k)` block so a J/K build or contraction serves k vectors at once. An unconverged solve raises `ConvergenceError` with the last iterate in `err.result`; a non-positive-definite operator raises `NumericalError`. |
+| `ferric.tensor` | `contract(spec, *operands, optimize="greedy", out=None, accumulate=False)`: any `numpy.einsum` spec (implicit output, `...`, diagonals, traces) on the engine behind `ferric.einsum`, with a pairwise order search (`"greedy"`, `"optimal"`, `False` for written order). `contract_path(spec, *shapes)` reports the chosen order, its FLOPs and largest intermediate against the written order. `ferric.einsum` itself is unchanged. |
+| `AoIntegrals.df_mo_batches(aux, C1, C2, max_gb=)` | `df_mo` as an iterator of `(i0, i1, B)` occupied batches whose size comes from `max_gb` (default 2 GiB), never holding the full `(naux, k1, k2)` or AO `(P\|μν)` tensor; `.path` says whether `(P\|μq)` was kept (`"half-transformed"`) or rebuilt per batch (`"recompute"`). |
+
+The new ports use them, with the checks in
+`crates/ferric-python/tests/test_python_method_ports.py` and PySCF references
+written by `scripts/gen_pyscf_{ccd,tdhf}_from_blocks_refs.py`:
+
+| Script | Method | Built on | Method lines |
+|---|---|---|---|
+| `ccd_from_blocks.py` | closed-shell CCD, LCCD (CEPA(0)), LinLCCD (Carter-Fenk, JPCA 129, 7251 (2025)) and MP3 from one amplitude equation, on a DF (`df_mo`) or exact (`ao2mo`) three-index factor | `contract`, `Diis` | 83 |
+| `tdhf_from_blocks.py` | full TDHF singlets and triplets, A and B never formed | `davidson_rpa`, `contract` | 25 |
+| `streamed_mp2_from_blocks.py` | SCS-MP2 (Grimme, JCP 118, 9095 (2003)) and SOS-MP2, B streamed once to a disk-backed memmap and summed over pairs of occupied batches | `df_mo_batches`, `contract` | 52 |
+
+Measured agreement (2026-11-29, Hartree; cc-pVDZ / cc-pVDZ-RI against the
+drivers, 6-31G exact integrals against PySCF):
+
+| Port | Reference | Difference (water) |
+|---|---|---|
+| CCD | `run_ccd` / PySCF `pyscf.cc.ccd.CCD` (exact) | 5.2e-12 / 3.2e-11 |
+| MP3 (E3) | `run_mp3` | 1.2e-16 |
+| LinLCCD | `run_linlccd(variant="full")` | 6.7e-11 |
+| TDHF, 5 singlets / 5 triplets | `run_tddft(method="rpa")` | 9.5e-14 / 3.5e-13 |
+| TDHF, exact | PySCF `tdscf.TDHF` | 8.2e-11 / 8.5e-11 |
+| SCS- and SOS-MP2 | `run_scs_mp2` | 2.5e-16 (benzene, 3 batches at 0.01 GiB: 3.7e-15) |
+
+LCCD with its ring terms has no ferric driver and no PySCF reference; it is
+anchored through its parts (its linear operator gives MP3 exactly, the ladders
+alone give LinLCCD, adding the quadratic terms gives CCD).
+
+Notes from these ports:
+
+- `jk` refuses a non-symmetric density, so a TDA or A − B product cannot use
+  it; `tdhf_from_blocks.py` applies A ± B through the DF factor instead.
+- `contract` keeps the written order when that is cheapest: for water's
+  particle-particle ladder `Pac,Pbd,ijcd->ijab` it forms (ac|bd) (19 virtuals),
+  and `contract_path` shows when a larger virtual space makes it contract a B
+  factor into the amplitudes first.
+- `df_mo_batches` plans memory from the tensors it holds; libint's per-thread
+  three-centre engines (about 20 MiB each) come on top. Benzene/cc-pVTZ with
+  all orbitals, 4 threads: `df_mo` peaks at 1181 MiB above baseline, the
+  stream at 734 MiB with `max_gb=0.6` (half-transformed, 1.6 s against 2.0 to
+  2.5 s) and 310 MiB with `max_gb=0.1` (recompute, 11 batches, 12.7 s).
