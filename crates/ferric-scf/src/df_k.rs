@@ -81,8 +81,8 @@
 //! once at the f32 density, which is second order in `u32`); that is not
 //! implemented.
 
-use crate::df_pair::agree_ok;
 use crate::fock::KBuilder;
+use crate::rank_agree::agree_ok;
 use ferric_core::blas_ffi::{dsymm_, dsyrk_};
 use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
 use ferric_core::parallel::ParallelContext;
@@ -585,7 +585,7 @@ impl<'a> DfK<'a> {
         // Exactly one vote per decision on every rank, whatever it decided:
         // a rank whose plan failed (the rotation, the Schwarz bounds) fails
         // with the others instead of leaving them in the vote.
-        let Some(plan) = crate::df_pair::agree_plan(ctx, plan, what)? else {
+        let Some(plan) = crate::rank_agree::agree_plan(ctx, plan, what)? else {
             return declined(v, None);
         };
         let linv = timed_certified_cholesky(&v);

@@ -1,0 +1,353 @@
+//! A rank-local failure on ONE rank of an MPI world, at each rank-local step
+//! that sits before a collective (`ferric_scf::rank_agree`): every rank must
+//! return an error, promptly, instead of the failing rank leaving while the
+//! others wait in the collective.
+//!
+//! Launch under `mpirun` at np = 1, 2, 3 (the CI `mpi` job does):
+//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features mpi \
+//!       --test mpi_rank_faults --no-run
+//!   mpirun -np 2 <path-to-test-binary> --nocapture --test-threads=1
+//!
+//! The fault is armed on rank `size − 1` only (at np 1 that is the one rank,
+//! which then just returns its own error). Each test ends in a world
+//! collective, so a rank that left early would be caught there too; the
+//! watchdog aborts a hung run.
+
+use ferric_core::basis;
+use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
+use ferric_core::FerricError;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::operator::Operator;
+use ferric_scf::df_j::{DfJ, RiJPrecision};
+use ferric_scf::optimize::OptimizeConfig;
+use ferric_scf::rank_agree::{inject_fault_for_test, stage};
+use ferric_scf::rhf::{solve_rhf, RhfConfig};
+use ferric_scf::screening::SchwarzBounds;
+use ndarray::Array2;
+use std::time::{Duration, Instant};
+
+#[path = "common/watchdog.rs"]
+mod watchdog;
+use watchdog::Watchdog;
+
+const WATER: &str = "3\nH2O\nO 0 0 0\nH 0 0.7572 0.5868\nH 0 -0.7572 0.5868\n";
+const BASIS: &str = "sto-3g";
+const AUX: &str = "def2-universal-jkfit";
+
+/// The watchdog limit: every test here finishes in seconds when the ranks
+/// agree, and a hung one is the failure.
+const LIMIT: Duration = Duration::from_secs(120);
+
+fn water(charge: i32, mult: usize) -> Molecule {
+    Molecule::parse_xyz(WATER, charge, mult).unwrap()
+}
+
+fn setup(mol: &Molecule, name: &str) -> (PreparedBasis, SchwarzBounds) {
+    let obs = PreparedBasis::new(mol, &basis::bundled(name).unwrap()).unwrap();
+    let bounds = SchwarzBounds::compute(Operator::coulomb(), &obs).unwrap();
+    (obs, bounds)
+}
+
+fn config() -> RhfConfig {
+    RhfConfig::default()
+        .with_density_conv(1e-8)
+        .with_max_iter(60)
+}
+
+/// Run `f` with `site` armed on the last rank, then require an error on
+/// every rank within the watchdog, and meet the other ranks once more.
+fn every_rank_fails<T>(
+    world: &ParallelContext,
+    site: &'static str,
+    f: impl FnOnce() -> Result<T, FerricError>,
+) {
+    let _watchdog = Watchdog::start(LIMIT);
+    let t0 = Instant::now();
+    let armed = world.rank + 1 == world.size;
+    let out = {
+        let _fault = armed.then(|| inject_fault_for_test(site));
+        f()
+    };
+    let msg = match &out {
+        Ok(_) => "Ok".to_string(),
+        Err(e) => e.to_string(),
+    };
+    eprintln!(
+        "[fault] {site}: rank {}/{} ({}) -> {msg} after {:.2?}",
+        world.rank,
+        world.size,
+        if armed { "armed" } else { "healthy" },
+        t0.elapsed()
+    );
+    let failed_here = out.is_err();
+    // Every rank failed: one collective all of them meet.
+    assert!(
+        world.all_true(failed_here),
+        "{site}: some rank returned Ok while another failed"
+    );
+    assert!(failed_here, "{site}: this rank returned Ok");
+}
+
+/// The RI-J metric build of `DfJ::new_for_jk` fails on one rank while the
+/// f32 tier is asked for, so the healthy ranks would next meet the f32 vote
+/// (the CodeRabbit 4730370003 hazard). Every rank must return an error.
+#[test]
+fn mpi_rank_faults_ri_j_metric_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let mol = water(0, 1);
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap()).unwrap();
+    every_rank_fails(&world, stage::RI_J_METRIC, || {
+        DfJ::new_for_jk(
+            Operator::coulomb(),
+            &mol,
+            &obs,
+            &dfbs,
+            usize::MAX / 4,
+            Some(&world),
+            0.0,
+            RiJPrecision::F32,
+            ferric_core::gpu::DeviceSite::plain(obs.nbasis()),
+        )
+    });
+}
+
+/// A geometry step's correction fails on one rank (each of the three SCF
+/// families' callbacks), with `max_steps = 0`: the initial geometry is still
+/// evaluated through the callback (the CodeRabbit 4730370009 hazard).
+#[test]
+fn mpi_rank_faults_a_geometry_correction_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let opt = OptimizeConfig {
+        max_steps: 0,
+        ..OptimizeConfig::default()
+    };
+    let op = Operator::coulomb();
+    let failing = world.rank + 1 == world.size;
+    let correction = |_: &Molecule, _: &ferric_scf::result::ScfResult| {
+        if failing {
+            Err(FerricError::General("injected correction failure".into()))
+        } else {
+            Ok((0.0, None::<Array2<f64>>))
+        }
+    };
+    let closed = water(0, 1);
+    let open = water(1, 2);
+    every_rank_fails(&world, stage::GEOMETRY_CORRECTION, || {
+        ferric_scf::optimize::optimize_geometry_with_scf_correction(
+            &world,
+            &closed,
+            BASIS,
+            op,
+            &config(),
+            &opt,
+            correction,
+        )
+    });
+    every_rank_fails(&world, stage::GEOMETRY_CORRECTION, || {
+        ferric_scf::optimize::optimize_geometry_uhf_with_scf_correction(
+            &world,
+            &open,
+            BASIS,
+            op,
+            &config(),
+            &opt,
+            correction,
+        )
+    });
+    every_rank_fails(&world, stage::GEOMETRY_CORRECTION, || {
+        ferric_scf::optimize::optimize_geometry_rohf_with_scf_correction(
+            &world,
+            &open,
+            BASIS,
+            op,
+            &config(),
+            &opt,
+            correction,
+        )
+    });
+}
+
+/// A geometry step's SCF gradient fails on one rank.
+#[test]
+fn mpi_rank_faults_a_geometry_gradient_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let opt = OptimizeConfig {
+        max_steps: 0,
+        ..OptimizeConfig::default()
+    };
+    let op = Operator::coulomb();
+    let (closed, open) = (water(0, 1), water(1, 2));
+    every_rank_fails(&world, stage::SCF_GRADIENT, || {
+        ferric_scf::optimize::optimize_geometry(&world, &closed, BASIS, op, &config(), &opt)
+    });
+    every_rank_fails(&world, stage::SCF_GRADIENT, || {
+        ferric_scf::optimize::optimize_geometry_uhf(&world, &open, BASIS, op, &config(), &opt)
+    });
+    every_rank_fails(&world, stage::SCF_GRADIENT, || {
+        ferric_scf::optimize::optimize_geometry_rohf(&world, &open, BASIS, op, &config(), &opt)
+    });
+}
+
+/// An SCF iteration's Fock assembly, then its energy stage, fails on one
+/// rank (after the last J/K collective, before the root-state broadcast),
+/// for RHF, UHF and ROHF.
+#[test]
+fn mpi_rank_faults_an_scf_iteration_step_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let op = Operator::coulomb();
+    let closed = water(0, 1);
+    let open = water(1, 2);
+    let (cp, cb) = setup(&closed, BASIS);
+    let (op_, ob) = setup(&open, BASIS);
+    for site in [stage::SCF_FOCK_BUILD, stage::SCF_ENERGY_STAGE] {
+        every_rank_fails(&world, site, || {
+            solve_rhf(&world, &closed, &cp, op, &cb, &config())
+        });
+        every_rank_fails(&world, site, || {
+            ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &config())
+        });
+        every_rank_fails(&world, site, || {
+            ferric_scf::rohf::solve_rohf(&world, &open, &op_, op, &ob, &config())
+        });
+    }
+}
+
+/// A DF-increments step's Fock diagonalization fails on one rank.
+#[test]
+fn mpi_rank_faults_a_df_increments_diagonalization_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let mol = water(0, 1);
+    let (prep, bounds) = setup(&mol, "def2-svp");
+    every_rank_fails(&world, stage::DF_INCREMENTS_DIAG, || {
+        ferric_scf::df_increments::solve_rhf_with_df_increments(
+            &world,
+            &mol,
+            &prep,
+            Operator::coulomb(),
+            &bounds,
+            &config(),
+            None,
+        )
+    });
+}
+
+/// A block-CPHF operator application of the analytic Hessian fails on one
+/// rank.
+#[test]
+fn mpi_rank_faults_a_cphf_application_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let mol = water(0, 1);
+    let op = Operator::coulomb();
+    let (prep, bounds) = setup(&mol, BASIS);
+    let cfg = config();
+    let res = solve_rhf(&world, &mol, &prep, op, &bounds, &cfg).unwrap();
+    every_rank_fails(&world, stage::CPHF_APPLY, || {
+        ferric_scf::hessian::rhf_hessian(&world, &mol, &prep, op, &bounds, &res, &cfg)
+    });
+}
+
+/// The votes carry a stage tag: ranks at the same stage agree as before,
+/// and a rank at another stage (a mis-paired collective) makes EVERY rank
+/// fail loudly instead of reading the other stage's counts as its own. The
+/// panic is caught here (its message silenced) so the test reports it.
+#[test]
+fn mpi_rank_faults_a_mis_paired_vote_is_detected_on_every_rank() {
+    let _watchdog = Watchdog::start(LIMIT);
+    let world = ParallelContext::default();
+    let vote = ferric_scf::rank_agree::tagged_vote_for_test;
+    // Same stage: the plain vote.
+    assert!(vote(&world, true, "stage A"));
+    // Rank 0 votes false: false on every rank.
+    assert!(!vote(&world, world.rank != 0, "stage A"));
+    // Rank 0 at another stage than the rest.
+    let stage = if world.rank == 0 {
+        "stage A"
+    } else {
+        "stage B"
+    };
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let caught = std::panic::catch_unwind(|| vote(&world, true, stage));
+    std::panic::set_hook(hook);
+    let detected = match &caught {
+        Err(p) => p
+            .downcast_ref::<String>()
+            .is_some_and(|m| m.contains("mis-paired rank collective")),
+        Ok(_) => false,
+    };
+    eprintln!(
+        "[tag] rank {}/{}: mis-paired vote detected = {detected}",
+        world.rank, world.size
+    );
+    assert_eq!(detected, world.size > 1, "detection on this rank");
+    // The ranks are still in lockstep after it.
+    assert!(vote(&world, true, "stage C"));
+}
+
+/// No fault: the same calls succeed on every rank with one result (the
+/// bits printed, for a before/after comparison of the agreed code paths).
+#[test]
+fn mpi_rank_faults_without_a_fault_every_rank_gets_one_result() {
+    let _watchdog = Watchdog::start(LIMIT * 4);
+    let world = ParallelContext::default();
+    let op = Operator::coulomb();
+    let (closed, open) = (water(0, 1), water(1, 2));
+    let (cp, cb) = setup(&closed, BASIS);
+    let (op_, ob) = setup(&open, BASIS);
+    let opt = OptimizeConfig {
+        max_steps: 2,
+        ..OptimizeConfig::default()
+    };
+    let rhf = solve_rhf(&world, &closed, &cp, op, &cb, &config()).unwrap();
+    let uhf = ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &config()).unwrap();
+    let rohf = ferric_scf::rohf::solve_rohf(&world, &open, &op_, op, &ob, &config()).unwrap();
+    let geo = ferric_scf::optimize::optimize_geometry(&world, &closed, BASIS, op, &config(), &opt)
+        .unwrap();
+    let h =
+        ferric_scf::hessian::rhf_hessian(&world, &closed, &cp, op, &cb, &rhf, &config()).unwrap();
+    let (sp, sb) = setup(&closed, "def2-svp");
+    let inc = ferric_scf::df_increments::solve_rhf_with_df_increments(
+        &world,
+        &closed,
+        &sp,
+        op,
+        &sb,
+        &config(),
+        None,
+    )
+    .unwrap();
+    let values = [
+        ("rhf", rhf.energy),
+        ("uhf", uhf.energy),
+        ("rohf", rohf.energy),
+        ("opt", geo.energy),
+        ("hess", h.iter().sum::<f64>()),
+        ("dfinc", inc.result.energy),
+    ];
+    for (name, v) in values {
+        let (hi, lo) = world.all_reduce_extremes(v);
+        eprintln!(
+            "[nofault] rank {}/{} {name} = {v:.15} bits {:016x}",
+            world.rank,
+            world.size,
+            v.to_bits()
+        );
+        // The SCF-family values are rank 0's (held root state); the
+        // Hessian sums each rank's own fitted parts, as mpi_budget_agreement
+        // checks it.
+        if name == "hess" {
+            assert!(
+                (hi - lo).abs() <= 1e-10 * hi.abs().max(1.0),
+                "{name}: {lo} vs {hi}"
+            );
+        } else {
+            assert_eq!(
+                hi.to_bits(),
+                lo.to_bits(),
+                "{name} differs between the ranks"
+            );
+        }
+    }
+}

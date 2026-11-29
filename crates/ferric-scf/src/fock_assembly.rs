@@ -69,9 +69,9 @@
 
 use crate::df_j::{DfJ, ResolvedRiJPrecision, RiJPrecision};
 use crate::df_k::{DfK, PairRoute};
-use crate::df_pair::agree_ok;
 use crate::fock::KBuilder;
 use crate::options::KBuilderKind;
+use crate::rank_agree::agree_ok;
 use crate::split_rij::RiJ;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;

@@ -66,6 +66,7 @@
 //! [`K_REDUCE_ROWS`]: crate::df_pair::K_REDUCE_ROWS
 //! [`half_transform_rows`]: crate::df_pair::half_transform_rows
 
+pub(crate) use crate::rank_agree::{agree_ok, agree_plan};
 use ferric_core::blas_ffi::{dgemm_, dgemv_, dsyrk_, dtrmm_};
 use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
 use ferric_core::memory::pool::Reservation;
@@ -82,52 +83,6 @@ use rayon::prelude::*;
 /// A context with one rank and no MPI world: the single-rank set-up.
 fn serial() -> ParallelContext {
     ParallelContext::for_rank(0, 1)
-}
-
-/// `r` on every rank of `ctx` when it is `Ok` on every rank, else an error
-/// on every rank (this rank's own, or one naming the failure elsewhere):
-/// one vote, so a step that can fail on one rank alone (an engine or shape
-/// error) never leaves that rank out of a collective the others enter. On
-/// one rank, or without a world, `r` itself.
-pub(crate) fn agree_ok<T>(
-    ctx: &ParallelContext,
-    r: Result<T, FerricError>,
-    what: &str,
-) -> Result<T, FerricError> {
-    if ctx.all_true(r.is_ok()) {
-        return r;
-    }
-    match r {
-        Err(e) => Err(e),
-        Ok(_) => Err(FerricError::General(format!(
-            "{what}: another rank failed (its error is in its own output)"
-        ))),
-    }
-}
-
-/// [`agree_ok`] for a step that may also decline (`Ok(None)`): every rank
-/// gets its own plan when every rank has one, `Ok(None)` (dropping the plan,
-/// and so its pool charge) when some rank declined and none failed, and an
-/// error when any rank failed. One collective (a sum of two counts), as the
-/// decline vote alone took, so a failing rank never leaves the others in it.
-pub(crate) fn agree_plan<T>(
-    ctx: &ParallelContext,
-    r: Result<Option<T>, FerricError>,
-    what: &str,
-) -> Result<Option<T>, FerricError> {
-    let mut votes = [
-        f64::from(u8::from(r.is_err())),
-        f64::from(u8::from(matches!(r, Ok(None)))),
-    ];
-    ctx.all_reduce_sum(&mut votes);
-    match r {
-        Err(e) => Err(e),
-        Ok(_) if votes[0] > 0.0 => Err(FerricError::General(format!(
-            "{what}: another rank failed (its error is in its own output)"
-        ))),
-        Ok(_) if votes[1] > 0.0 => Ok(None),
-        Ok(plan) => Ok(plan),
-    }
 }
 
 /// Pool label of the resident tensor.

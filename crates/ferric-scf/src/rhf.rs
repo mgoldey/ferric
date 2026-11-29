@@ -11,6 +11,7 @@ use crate::direct_k::DirectK;
 use crate::fock::{JBuilder, KBuilder};
 use crate::guess::hcore_guess;
 use crate::options::KBuilderKind;
+use crate::rank_agree::{agree_ok, stage};
 use crate::result::{ScfExit, ScfResult, Spin};
 use ferric_dft::cdft::Constraint;
 
@@ -2513,8 +2514,13 @@ fn solve_rhf_impl(
         // makes it comparable across DIIS and AURORA runs. Auxiliary-curvature
         // work is deliberately NOT counted here.
         crate::aurora::TARGET_JK_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let e_xc_joined = jk.build_fock(&inp, &mut st, (iter, &jk_ladder), &mut phases)?;
-        let energy = st.energy(&inp, &mut jk, e_xc_joined, hook.as_mut(), &mut phases)?;
+        // Each stage ends with rank-local work after its last collective
+        // (Fock assembly; the hook and solvent terms): agreed, so a rank that
+        // fails there never leaves the others in the broadcast below.
+        let fock = jk.build_fock(&inp, &mut st, (iter, &jk_ladder), &mut phases);
+        let e_xc_joined = agree_ok(ctx, fock, stage::SCF_FOCK_BUILD)?;
+        let energy = st.energy(&inp, &mut jk, e_xc_joined, hook.as_mut(), &mut phases);
+        let energy = agree_ok(ctx, energy, stage::SCF_ENERGY_STAGE)?;
         // Timed only where it broadcasts (several ranks), so a one-rank
         // phase table has no empty row.
         let hold_t = ctx
@@ -3118,6 +3124,7 @@ impl<'a> RhfJk<'a> {
         }
         drop(jk_scope);
         phases.stop(fock_t);
+        crate::rank_agree::fault_point(crate::rank_agree::stage::SCF_FOCK_BUILD)?;
         Ok(e_xc_joined)
     }
 

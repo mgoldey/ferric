@@ -379,9 +379,11 @@ impl ThreeIndexSource {
         ) {
             return Ok(Err(F32Declined::Policy(policy)));
         }
-        pair_screen::check_band(dfbs, (band_p0, band_p1))?;
+        // A band that fails the check still takes the fit vote (voting
+        // "failed") before it returns its error, so no rank is left in it.
+        let checked = pair_screen::check_band(dfbs, (band_p0, band_p1));
         let (naux, nao) = (dfbs.nbasis(), obs.nbasis());
-        let rows = band_p1 - band_p0;
+        let rows = band_p1.saturating_sub(band_p0);
         let cols = screen.as_ref().map_or(packed_pair_len(nao), |s| s.ncols());
         let bytes = Self::ri_j_f32_bytes(rows, cols);
         // The f64 block: an unpacked eri3 block (rows × n²) for the packed
@@ -390,7 +392,8 @@ impl ThreeIndexSource {
             None => nao.saturating_mul(nao).saturating_mul(8),
             Some(_) => cols.saturating_mul(8),
         };
-        if let Err(why) = voted(vote, f32_fits(bytes, rows, scratch_row, budget_bytes)) {
+        let fit = checked.map(|()| f32_fits(bytes, rows, scratch_row, budget_bytes));
+        if let Err(why) = voted_fallible(vote, fit)? {
             return Ok(Err(why));
         }
         let label = if screen.is_some() {

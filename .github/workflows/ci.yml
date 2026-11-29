@@ -2150,7 +2150,8 @@ jobs:
             --test mpi_pair_major \
             --test mpi_xc_grid \
             --test mpi_loop_lockstep \
-            --test mpi_budget_agreement
+            --test mpi_budget_agreement \
+            --test mpi_rank_faults
           build -p ferric-rpa --test mpi_rpa_freq_banding
           build -p ferric-gw  --test mpi_gw_qp_banding
           build -p ferric-mp2 --test mpi_rimp2_banding --test mpi_shared_reference \
@@ -2178,6 +2179,7 @@ jobs:
                       mpi_guess_collective_ordering mpi_gc_kernel \
                       mpi_pair_major \
                       mpi_xc_grid mpi_loop_lockstep mpi_budget_agreement \
+                      mpi_rank_faults \
                       mpi_rpa_freq_banding mpi_gw_qp_banding \
                       mpi_rimp2_banding mpi_shared_reference mpi_rimp2_cli \
                       mpi_lmp2_direct mpi_rimp2_collective \
@@ -2503,6 +2505,7 @@ jobs:
           run_ranks mpi_xc_grid                            1 mpi_xc_grid_ 3
           run_ranks mpi_loop_lockstep                      1 mpi_loop_lockstep_ 2
           run_ranks mpi_budget_agreement                   1 mpi_budget_agreement_ 2
+          run_ranks mpi_rank_faults                        1 mpi_rank_faults_ 8
           run_ranks mpi_rpa_freq_banding                   1 _water 2
           run_ranks mpi_gw_qp_banding                      1 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    1 '' 4
@@ -2531,6 +2534,7 @@ jobs:
           run_ranks mpi_xc_grid                            2 mpi_xc_grid_ 3
           run_ranks mpi_loop_lockstep                      2 mpi_loop_lockstep_ 2
           run_ranks mpi_budget_agreement                   2 mpi_budget_agreement_ 2
+          run_ranks mpi_rank_faults                        2 mpi_rank_faults_ 8
           run_ranks mpi_rpa_freq_banding                   2 _water 2
           run_ranks mpi_gw_qp_banding                      2 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    2 '' 4
@@ -2559,6 +2563,7 @@ jobs:
           run_ranks mpi_xc_grid                            3 mpi_xc_grid_ 3
           run_ranks mpi_loop_lockstep                      3 mpi_loop_lockstep_ 2
           run_ranks mpi_budget_agreement                   3 mpi_budget_agreement_ 2
+          run_ranks mpi_rank_faults                        3 mpi_rank_faults_ 8
           run_ranks mpi_rpa_freq_banding                   3 _water 2
           run_ranks mpi_gw_qp_banding                      3 _water_g0w0 2
           run_ranks mpi_reduce_in_place                    3 '' 4

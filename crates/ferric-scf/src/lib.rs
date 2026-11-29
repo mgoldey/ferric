@@ -196,6 +196,8 @@ pub mod guess;
 pub mod jk_ladder;
 /// LinK exchange builder: linear-scaling K via Schwarz-screened column lists.
 pub mod link_k;
+/// Agreeing a rank-local outcome over the ranks before a collective.
+pub mod rank_agree;
 pub mod split_rij;
 
 /// In-core four-centre J/K: the AO ERIs of one geometry held in memory.

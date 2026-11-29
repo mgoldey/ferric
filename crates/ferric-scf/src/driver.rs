@@ -822,6 +822,7 @@ impl<'a> OpenShellJk<'a> {
         }
         drop(jk_scope);
         phases.stop(jk_t);
+        crate::rank_agree::fault_point(crate::rank_agree::stage::SCF_FOCK_BUILD)?;
         Ok((f_a, f_b))
     }
 
@@ -1420,6 +1421,7 @@ pub(crate) fn solvent_terms(
     d_total: &Array2<f64>,
     focks: &mut [&mut Array2<f64>],
 ) -> Result<(f64, f64, f64, Option<Array2<f64>>), FerricError> {
+    crate::rank_agree::fault_point(crate::rank_agree::stage::SCF_ENERGY_STAGE)?;
     let e_cosmo = if let Some(cavity) = cosmo_cavity {
         let cosmo_cfg = config
             .cosmo

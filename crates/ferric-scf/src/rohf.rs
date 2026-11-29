@@ -26,6 +26,7 @@
 use crate::diis::Diis;
 use crate::fock::{JBuilder, KBuilder};
 use crate::guess::hcore_guess;
+use crate::rank_agree::{agree_ok, stage};
 use crate::result::{ScfResult, Spin};
 use crate::rhf::{validate_injected, InjectedConfigError, PeriodicInjection, RhfConfig};
 use crate::screening::SchwarzBounds;
@@ -980,7 +981,7 @@ fn solve_rohf_impl(
         // ROHF caches no occupied MO block (its densities are built from the
         // integer closed/open blocks), so the DF-K and RSH exchange take the
         // density contraction (`d_occ = None`).
-        let (f_a, f_b) = jk.build_fock(
+        let fock = jk.build_fock(
             direct_incremental,
             (&st.d_a, &st.d_b, &d_total),
             (None, None),
@@ -988,9 +989,13 @@ fn solve_rohf_impl(
             (k_mix, need_k, c_k),
             &jk_ladder,
             &mut phases,
-        )?;
+        );
+        // As in RHF: the Fock assembly and the energy stage are agreed
+        // before the root-state broadcast.
+        let (f_a, f_b) = agree_ok(ctx, fock, stage::SCF_FOCK_BUILD)?;
         (st.f_a, st.f_b) = (f_a, f_b);
-        let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases)?;
+        let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases);
+        let energy = agree_ok(ctx, energy, stage::SCF_ENERGY_STAGE)?;
         // Timed only where it broadcasts (several ranks), so a one-rank
         // phase table has no empty row.
         let hold_t = ctx

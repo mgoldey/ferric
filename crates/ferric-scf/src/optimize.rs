@@ -544,8 +544,7 @@ pub fn optimize_geometry_with_scf_correction(
         let t = Stage::start("opt-step:eval-total");
         let (e, g, scf) =
             compute_energy_gradient_and_result(ctx, m, basis_name, op, rhf_config, &mut warm)?;
-        let (de, dg) = correction(m, &scf)?;
-        let out = add_correction(e, g, de, dg).map(|eg| hold_step(ctx, eg));
+        let out = corrected_step(ctx, m, (e, g, &scf), &mut correction);
         t.end();
         out
     });
@@ -642,8 +641,7 @@ pub fn optimize_geometry_uhf_with_scf_correction(
     let out = run_bfgs(mol, opt_config, |m| {
         let (e, g, scf) =
             compute_energy_and_gradient_uhf(ctx, m, basis_name, op, uhf_config, &mut warm)?;
-        let (de, dg) = correction(m, &scf)?;
-        add_correction(e, g, de, dg).map(|eg| hold_step(ctx, eg))
+        corrected_step(ctx, m, (e, g, &scf), &mut correction)
     });
     print_warm_start_summary(&warm);
     out
@@ -692,8 +690,7 @@ pub fn optimize_geometry_rohf_with_scf_correction(
     let out = run_bfgs(mol, opt_config, |m| {
         let (e, g, scf) =
             compute_energy_and_gradient_rohf(ctx, m, basis_name, op, rohf_config, &mut warm)?;
-        let (de, dg) = correction(m, &scf)?;
-        add_correction(e, g, de, dg).map(|eg| hold_step(ctx, eg))
+        corrected_step(ctx, m, (e, g, &scf), &mut correction)
     });
     print_warm_start_summary(&warm);
     out
@@ -1811,9 +1808,9 @@ pub(crate) fn compute_energy_gradient_and_result(
     // effect, in which case the exchange term is the COSX derivative.
     let t = Stage::start("opt-step:gradient");
     let grad =
-        crate::gradient::restricted_scf_gradient(mol, &prep, &bs, op, &bounds, rhf_config, &res)?;
+        crate::gradient::restricted_scf_gradient(mol, &prep, &bs, op, &bounds, rhf_config, &res);
     t.end();
-    Ok((res.energy, hold_gradient(ctx, grad), res))
+    Ok((res.energy, hold_gradient(ctx, grad)?, res))
 }
 
 pub(crate) fn compute_energy_and_gradient_uhf(
@@ -1853,8 +1850,8 @@ pub(crate) fn compute_energy_and_gradient_uhf(
     // Exactly `ks_gradient_uks` / `uhf_gradient` unless the SCF's exchange
     // came from COSX (then the COSX derivative; a fitted setup is refused).
     let grad =
-        crate::gradient::unrestricted_scf_gradient(mol, &prep, &bs, op, &bounds, uhf_config, &res)?;
-    Ok((res.energy, hold_gradient(ctx, grad), res))
+        crate::gradient::unrestricted_scf_gradient(mol, &prep, &bs, op, &bounds, uhf_config, &res);
+    Ok((res.energy, hold_gradient(ctx, grad)?, res))
 }
 
 pub(crate) fn compute_energy_and_gradient_rohf(
@@ -1904,8 +1901,8 @@ pub(crate) fn compute_energy_and_gradient_rohf(
             &bounds,
             rohf_config,
             &res,
-        )?,
-    );
+        ),
+    )?;
     Ok((res.energy, grad, res))
 }
 
@@ -1913,9 +1910,38 @@ pub(crate) fn compute_energy_and_gradient_rohf(
 /// rank computes it alone (no collective) from its own builders, and the
 /// step it decides is the geometry of the next SCF, whose J/K builds are
 /// collectives, so every rank must take the same one. Unchanged on one rank.
-fn hold_gradient(ctx: &ParallelContext, mut grad: Array2<f64>) -> Array2<f64> {
+///
+/// The gradient's outcome is agreed first: a rank whose gradient failed
+/// must not leave the others in the broadcast.
+fn hold_gradient(
+    ctx: &ParallelContext,
+    grad: Result<Array2<f64>, FerricError>,
+) -> Result<Array2<f64>, FerricError> {
+    let stage = crate::rank_agree::stage::SCF_GRADIENT;
+    let grad = grad.and_then(|g| crate::rank_agree::fault_point(stage).map(|()| g));
+    let mut grad = crate::rank_agree::agree_ok(ctx, grad, stage)?;
     crate::driver::hold_root_state(ctx, &mut [&mut grad], &mut []);
-    grad
+    Ok(grad)
+}
+
+/// One optimizer callback's step from an SCF `(energy, gradient, result)`
+/// at `m`: the caller's correction added ([`add_correction`]), the outcome
+/// agreed over the ranks (the correction runs on each rank alone, and a
+/// rank whose correction or its combination failed must not leave the
+/// others in the broadcast), then rank 0's step held ([`hold_step`]). The
+/// RHF, UHF and ROHF callbacks all go through it.
+fn corrected_step<C>(
+    ctx: &ParallelContext,
+    m: &Molecule,
+    (e, g, scf): (f64, Array2<f64>, &ScfResult),
+    correction: &mut C,
+) -> Result<(f64, Array2<f64>), FerricError>
+where
+    C: FnMut(&Molecule, &ScfResult) -> Result<(f64, Option<Array2<f64>>), FerricError>,
+{
+    let out = correction(m, scf).and_then(|(de, dg)| add_correction(e, g, de, dg));
+    crate::rank_agree::agree_ok(ctx, out, crate::rank_agree::stage::GEOMETRY_CORRECTION)
+        .map(|eg| hold_step(ctx, eg))
 }
 
 /// The corrected `(energy, gradient)` an optimizer step reads, as rank 0

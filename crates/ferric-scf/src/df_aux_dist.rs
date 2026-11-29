@@ -33,7 +33,8 @@
 //! with it to summation order (the one-rank and world energies to ~1e-13 Ha
 //! measured, water/def2-SVP).
 
-use crate::df_pair::{agree_ok, LowerColumns, PairLayout};
+use crate::df_pair::{LowerColumns, PairLayout};
+use crate::rank_agree::agree_ok;
 use ferric_core::memory::pool::Reservation;
 use ferric_core::parallel::{aux_band_for, ParallelContext};
 use ferric_core::FerricError;

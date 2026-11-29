@@ -3876,7 +3876,12 @@ where
     hold(&mut held_rhs);
     let rhs = &held_rhs[..];
     let mut apply = |ps: &[&Array2<f64>]| -> Result<Vec<Array2<f64>>, FerricError> {
-        let mut out = apply(ps)?;
+        let out = apply(ps).and_then(|o| {
+            crate::rank_agree::fault_point(crate::rank_agree::stage::CPHF_APPLY).map(|()| o)
+        });
+        // Agreed before the broadcast: the application ends in each rank's
+        // own fitted part.
+        let mut out = crate::rank_agree::agree_ok(ctx, out, crate::rank_agree::stage::CPHF_APPLY)?;
         hold(&mut out);
         Ok(out)
     };

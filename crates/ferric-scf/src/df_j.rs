@@ -499,15 +499,6 @@ fn note_f32_declined(why: &F32Declined) {
     note_mixed_fallback(MixedKernel::DfjF32, reason);
 }
 
-/// The f32 RI-J vote over the ranks of `ctx`
-/// ([`F32Vote`](ferric_integrals::three_index_source::F32Vote)): one
-/// `all_true` per decision, so the ranks' bands of one tensor are stored at
-/// one precision, the one `precision()` and the run's record report. Without
-/// a live world (one rank, or `None`) it is this rank's answer.
-fn rank_f32_vote(ctx: Option<&ParallelContext>) -> impl Fn(bool) -> bool + '_ {
-    move |ok| ctx.map_or(ok, |c| c.all_true(ok))
-}
-
 /// ε of pass 1 on the f32 tensor: `|d̂_P − (Bw)_P| ≤ ε·(|B||w|)_P` (plus the
 /// underflow term, module docs), `ε = u32 + γ_cols(u64)(1+u32)`.
 pub fn dfj_f32_d_error_factor(cols: usize) -> f64 {
@@ -646,7 +637,8 @@ impl<'a> DfJ<'a> {
     }
 
     /// [`DfJ::new_with_precision`] whose f32 decision the ranks of `ctx`
-    /// agree on (`None`: this rank's alone, exactly `new_with_precision`).
+    /// agree on (`None`: this rank's alone, exactly `new_with_precision`), and
+    /// whose outcome they agree on after it (a rank that fails fails every rank).
     /// Every rank builds the whole tensor against its own budget, and one
     /// rank that cannot hold the f32 tensor (or meets a value beyond the f32
     /// range) keeps every rank's f64, so a response J that the ranks combine
@@ -671,18 +663,20 @@ impl<'a> DfJ<'a> {
             (0, naux),
             None,
             f32_rounding(),
-            &rank_f32_vote(ctx),
+            &crate::rank_agree::f32_vote(ctx),
         )?;
-        match built {
-            Ok(source) => {
-                let v = coulomb_metric_2c(op, dfbs)?;
-                Self::from_source_and_metric(source, v, budget_bytes, None)
-            }
+        // The rank-local rest (the metric and its factor, or the f64 build)
+        // is agreed: the caller's next collective (a CPHF J/K reduction)
+        // must find every rank.
+        let rest = match built {
+            Ok(source) => coulomb_metric_2c(op, dfbs)
+                .and_then(|v| Self::from_source_and_metric(source, v, budget_bytes, None)),
             Err(why) => {
                 note_f32_declined(&why);
                 Self::new(op, obs, dfbs, budget_bytes)
             }
-        }
+        };
+        crate::rank_agree::agree_on(ctx, rest, "RI-J response set-up")
     }
 
     /// The precision this builder's tensor is actually stored at.
@@ -757,7 +751,13 @@ impl<'a> DfJ<'a> {
             Some(c) => c.aux_band(naux),
             None => (0, naux),
         };
-        let mut v = coulomb_metric_2c(op, dfbs)?;
+        // Agreed before the f32 vote below: a rank whose metric failed
+        // returning here would meet the others' f32 vote with its caller's
+        // set-up vote (one collective each, mis-paired). Every rank now
+        // issues the same collectives whether its metric built or not.
+        let stage = crate::rank_agree::stage::RI_J_METRIC;
+        let v = crate::rank_agree::fault_point(stage).and_then(|()| coulomb_metric_2c(op, dfbs));
+        let mut v = crate::rank_agree::agree_on(ctx, v, stage)?;
         if dfj_f32_wanted(precision) {
             match Self::try_new_f32(op, (obs, dfbs), budget_bytes, band, ctx, pair_thresh, v)? {
                 // The f32 tensor never goes to the device: no site to route by.
@@ -821,7 +821,7 @@ impl<'a> DfJ<'a> {
             band,
             screen,
             f32_rounding(),
-            &rank_f32_vote(ctx),
+            &crate::rank_agree::f32_vote(ctx),
         )?;
         match built {
             Ok(source) => Self::from_source_and_metric(source, v, budget_bytes, ctx).map(Ok),
@@ -880,7 +880,7 @@ impl<'a> DfJ<'a> {
             let (s, declined) = source.into_ri_j_f32_beside_voted(
                 (budget_bytes, beside_bytes),
                 f32_rounding(),
-                &rank_f32_vote(ctx),
+                &crate::rank_agree::f32_vote(ctx),
             )?;
             if let Some(why) = declined {
                 note_f32_declined(&why);

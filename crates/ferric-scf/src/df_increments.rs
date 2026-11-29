@@ -256,7 +256,12 @@ pub fn solve_rhf_with_df_increments(
     // `solve_rhf_with_df_guess` — we do NOT then run a full exact SCF to
     // convergence here. That exact convergence is exactly what stages 3-5
     // below replace with the cheaper DF-corrected inner loop.
-    let df_guess = run_df_guess_pre_stage(ctx, mol, prep, op, bounds, base, Some(aux))?;
+    // Agreed before the broadcast below (the pre-stage ends in rank-local work).
+    let df_guess = crate::rank_agree::agree_ok(
+        ctx,
+        run_df_guess_pre_stage(ctx, mol, prep, op, bounds, base, Some(aux)),
+        "DF increments: the DF-guess pre-stage",
+    )?;
     let mut d0 = df_guess.density_total.clone();
     // Under several ranks every rank starts the loops below from rank 0's
     // density (the pre-stage's last density was computed, not broadcast).
@@ -284,18 +289,22 @@ pub fn solve_rhf_with_df_increments(
     // XC/COSMO/PCM/polarizable/RSH machinery `prepare` also assembles — see
     // "What this does NOT support" above.
     let s = ferric_integrals::oneelectron::overlap(prep);
+    // Agreed with the orthogonalizer below, before the first exact J/K build
+    // (a collective): both are rank-local and can fail.
     let h = crate::x2c::reference_hcore(
         prep,
         mol,
         prep.basis_set(),
         base.external_potential.as_ref(),
         base.relativistic,
-    )?;
+    );
     let vnn = mol.nuclear_repulsion()
         + base.external_potential.as_ref().map_or(0.0, |ext| {
             ext.charge_nuclear_energy(mol) + ext.field_nuclear_energy(mol)
         });
-    let x = canonical_orthogonalizer(&s)?;
+    let setup = h.and_then(|h| canonical_orthogonalizer(&s).map(|x| (h, x)));
+    let (h, x) =
+        crate::rank_agree::agree_ok(ctx, setup, "DF increments: hcore and orthogonalizer")?;
 
     // ---- Stage 2: ONE exact full build at D0, retained as F_ex(D0) ------
     bounds.gc.set_request(base.gc_rotation);
@@ -404,7 +413,7 @@ pub fn solve_rhf_with_df_increments(
         // follow. The veto used by `solve_rhf` (`rhf::veto_stalled_energy_diis`)
         // would apply here unchanged if a measured case needs it.
         let f_new = diis.step(&f, &err, &d, energy, err_max);
-        let (_eps, c) = diagonalize_rect(&f_new, &x)?;
+        let (_eps, c) = diag_on_ranks(ctx, &f_new, &x)?;
         let c_occ = c.slice(ndarray::s![.., ..nocc]);
         let mut d_new = with_blas_threads(opt_in_blas_threads(), || 2.0 * c_occ.dot(&c_occ.t()));
 
@@ -465,7 +474,7 @@ pub fn solve_rhf_with_df_increments(
             .for_each(|e, &a, &b| *e = a - b);
         let err_max = err.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
 
-        let (eps, c) = diagonalize_rect(&f_e, &x)?;
+        let (eps, c) = diag_on_ranks(ctx, &f_e, &x)?;
         let c_occ = c.slice(ndarray::s![.., ..nocc]);
         let mut d_new = with_blas_threads(opt_in_blas_threads(), || 2.0 * c_occ.dot(&c_occ.t()));
         let (dp_rms, dp_max) = density_change(&d_new, &d_cur);
@@ -576,13 +585,26 @@ pub fn solve_rhf_with_df_increments(
         // Not converged against the exact residual: take a normal
         // Roothaan/DIIS step from the exact Fock and try again.
         let f_new = diis.step(&f_e, &err, &d_cur, energy, err_max);
-        let (_eps2, c2) = diagonalize_rect(&f_new, &x)?;
+        let (_eps2, c2) = diag_on_ranks(ctx, &f_new, &x)?;
         let c_occ2 = c2.slice(ndarray::s![.., ..nocc]);
         d_cur = with_blas_threads(opt_in_blas_threads(), || 2.0 * c_occ2.dot(&c_occ2.t()));
         // The next exact build's density is this rank's DIIS step: rank 0's,
         // so every rank's partial J/K is of the same density.
         crate::driver::hold_root_state(ctx, &mut [&mut d_cur], &mut []);
     }
+}
+
+/// The Fock diagonalization of a DF-increments step, which runs on each
+/// rank alone between the step's J/K collectives and the broadcast of its
+/// next density: agreed, so a rank that fails fails every rank.
+fn diag_on_ranks(
+    ctx: &ParallelContext,
+    f: &Array2<f64>,
+    x: &Array2<f64>,
+) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
+    let stage = crate::rank_agree::stage::DF_INCREMENTS_DIAG;
+    let r = crate::rank_agree::fault_point(stage).and_then(|()| diagonalize_rect(f, x));
+    crate::rank_agree::agree_ok(ctx, r, stage)
 }
 
 /// `(a·b)·c` computed as two `general_mat_mul` calls into caller-supplied
