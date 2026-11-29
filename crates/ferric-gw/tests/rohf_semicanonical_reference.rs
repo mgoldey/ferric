@@ -57,6 +57,32 @@ const N_QUAD: usize = 20;
 const TOL_DIRECT_VS_SEMI_E: f64 = 1e-7;
 const TOL_DIRECT_VS_SEMI_QP: f64 = 1e-6;
 
+/// Half-width (Ha) around each spin's mid-gap `ε_F,σ` inside which a state's G0W0
+/// QP energy is compared at [`TOL_DIRECT_VS_SEMI_QP`]. Outside it the QP energy is
+/// not determined to 1e-6 by the method, so the test compares that state's
+/// inputs instead (`ε_mf`, `Σ_x`, both at the same tolerance).
+///
+/// # Why (measured 2026-11-28, `diag/gw-sigma-c-noise`)
+///
+/// The real-axis Σ_c comes from an 18-point Thiele/Padé fit of Σ_c(ε_F + iω)
+/// (`sigma::solve_qp_for_mo_with`). Refitting the dumped f64 node values at 60
+/// digits reproduces the f64 direct-vs-semi QP differences (OH β MO 7: −8.54e-8 at
+/// 60 digits vs −8.65e-8 in f64), so the noise is the INTERPOLANT's sensitivity to
+/// its data, not rounding in the recursion. A random 1e-13 relative perturbation of
+/// the node values moves the continued Σ_c at the QP energy by A·1e-13 with
+/// A ≤ 9.3e5 for every state with |ε_mf − ε_F,σ| < 0.5 Ha (OH and CH3, both
+/// spins), but A = 4.1e7 / 1.3e7 / 1.1e9 for OH α MO 6, β MO 6, β MO 7
+/// (|ε_mf − ε_F,σ| = 0.97 / 0.99 / 1.35 Ha). The node values carry a rounding floor
+/// that moves with any last-bit change (BLAS kernel, even buffer alignment between
+/// two builds of the same tree); the observed shifts fit |ΔQP| ≈ A·1e-15: ≤ 1e-9
+/// inside the window, up to ~1e-6 outside — what the OPENBLAS_CORETYPE runs show
+/// (OH max|ΔQP| 2.7e-8 … 7.5e-7, all of it in those states; the imaginary-axis Σ_c
+/// at the nodes agrees to ≤ 4e-13 there). 0.6 Ha sits between the largest
+/// in-window distance (0.49) and the smallest out-of-window one (0.97). A is not
+/// monotone in the distance (OH α MO 7, 1.28 Ha, has A = 3.7e5), so this window is
+/// conservative, not a proof that every out-of-window state is ill-conditioned.
+const AC_CONDITIONED_HA: f64 = 0.6;
+
 /// MEASURE: proposed must-differ bars for `legacy` vs `semi`. The existing U-MP2
 /// measurement (ferric-cc/tests/semicanonical_mp2.rs) is 4.7e-3 (OH) / 4.0e-3 (CH3)
 /// Ha; these bars sit ~40x below it.
@@ -188,6 +214,80 @@ fn qp_dev(a: &UGwResult, b: &UGwResult) -> f64 {
         .fold(0.0f64, |m, (x, y)| m.max((x - y).abs()))
 }
 
+/// Mid-gap Fermi level of one spin (as `sigma::fermi_level`): mean of the
+/// `nocc`-th and `(nocc+1)`-th orbital energies.
+fn fermi(eps: &[f64], nocc: usize) -> f64 {
+    0.5 * (eps[nocc - 1] + eps[nocc])
+}
+
+/// `direct` vs `semi`, per state and spin. Every state's inputs to the QP solve
+/// (`ε_mf`, `Σ_x`) must agree to `tol`; the QP energy itself must agree to `tol`
+/// for the states within [`AC_CONDITIONED_HA`] of the spin's `ε_F` (the states
+/// outside it are printed as MEASURE). Returns the number of QP energies compared
+/// per spin, so the caller can require that the window was not empty.
+fn assert_direct_matches_semi(
+    label: &str,
+    d: &UGwResult,
+    s: &UGwResult,
+    ef: [f64; 2],
+    tol: f64,
+) -> [usize; 2] {
+    assert_eq!(d.mo_indices, s.mo_indices, "QP windows differ");
+    let spins = [
+        (
+            "alpha",
+            &d.eps_mf_a,
+            &d.sigma_x_a,
+            &d.eps_qp_a,
+            &d.qp_converged_a,
+            &s.eps_mf_a,
+            &s.sigma_x_a,
+            &s.eps_qp_a,
+            &s.qp_converged_a,
+        ),
+        (
+            "beta",
+            &d.eps_mf_b,
+            &d.sigma_x_b,
+            &d.eps_qp_b,
+            &d.qp_converged_b,
+            &s.eps_mf_b,
+            &s.sigma_x_b,
+            &s.eps_qp_b,
+            &s.qp_converged_b,
+        ),
+    ];
+    let mut compared = [0usize; 2];
+    for (si, (spin, mf_d, sx_d, qp_d, cv_d, mf_s, sx_s, qp_s, cv_s)) in spins.iter().enumerate() {
+        for (k, &mo) in d.mo_indices.iter().enumerate() {
+            let (dmf, dsx, dqp) = (mf_d[k] - mf_s[k], sx_d[k] - sx_s[k], qp_d[k] - qp_s[k]);
+            assert!(
+                cv_d[k] && cv_s[k],
+                "{label} {spin} MO {mo}: QP solve did not converge"
+            );
+            assert!(
+                dmf.abs() < tol && dsx.abs() < tol,
+                "{label} {spin} MO {mo}: QP inputs differ (d eps_mf {dmf:.2e}, d Sigma_x {dsx:.2e})"
+            );
+            let dist = (mf_s[k] - ef[si]).abs();
+            if dist < AC_CONDITIONED_HA {
+                compared[si] += 1;
+                assert!(
+                    dqp.abs() < tol,
+                    "{label} {spin} MO {mo} ({dist:.2} Ha from eps_F): U-G0W0 on raw ROHF \
+                     differs from semi-canonical by {dqp:.2e} Ha"
+                );
+            } else {
+                eprintln!(
+                    "{label} {spin} MO {mo} ({dist:.2} Ha from eps_F, outside the conditioned \
+                     window): MEASURE d QP {dqp:+.2e} Ha"
+                );
+            }
+        }
+    }
+    compared
+}
+
 fn print_gw(label: &str, arm: &str, r: &UGwResult) {
     let ha = 27.211_386_245_988;
     eprintln!(
@@ -267,9 +367,22 @@ fn direct_is_semicanonical(system: &'static str) {
         "{}: U-MP2 on raw ROHF {mp2_d:.10} is not the semi-canonical {mp2_s:.10}",
         c.label
     );
+    // Doublets: n_alpha = n_beta + 1.
+    let nelec = c.mol.nelec() as usize;
+    let (n_a, n_b) = (nelec.div_ceil(2), nelec / 2);
+    let eps_b = c
+        .semi
+        .eps_beta
+        .as_ref()
+        .expect("semi-canonical result is unrestricted");
+    let ef = [fermi(&c.semi.eps_alpha, n_a), fermi(eps_b, n_b)];
+    let compared = assert_direct_matches_semi(c.label, &gw_d, &gw_s, ef, TOL_DIRECT_VS_SEMI_QP);
+    // At least 4 QP energies per spin, including each spin's HOMO and LUMO (OH and
+    // CH3: MOs 2..=5 in both spins), so the conditioning filter cannot quietly
+    // empty the QP check.
     assert!(
-        d_qp < TOL_DIRECT_VS_SEMI_QP,
-        "{}: U-G0W0 on raw ROHF differs from semi-canonical by {d_qp:.2e} Ha",
+        compared.iter().all(|&n| n >= 4),
+        "{}: only {compared:?} QP energies inside the conditioned window",
         c.label
     );
 }
