@@ -215,10 +215,10 @@ opposite-spin.
 
 Section @sec:closed-shell-ri-mp2 uses (@eq:so-mp2-spin-adaptation) as its working equation and shows the inner loop,
 `pair_energy`, which evaluates one $(i,j)$ block. The loop that calls it,
-in `ferric-mp2/src/rimp2.rs::spin_components_from_blocks`, visits
+in `ferric-mp2/src/rimp2.rs::pair_partials_from_blocks`, visits
 only $j \ge i$:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_blocks -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partials_from_blocks -->
 ```rust
 for j in i..nocc {
     // Symmetry weight: off-diagonal pairs stand in for their mirror.

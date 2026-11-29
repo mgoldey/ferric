@@ -60,36 +60,51 @@ reshape the product back to four axes. One contraction is one GEMM of
 $n_o^3n_v^3$ multiply-adds, the same count as the four nested loops over
 $i, a, j, b$ and the sum over $k, c$.
 
-The engine does those steps. It permutes each operand so that each group is
-contiguous, reshapes to a matrix, and calls a k-blocked matrix product. A
-permutation can cost a full copy of the operand, so the code avoids it where
-it can. From `ferric-tensors/src/einsum.rs::to_2d_or_transpose`, with the
-row and column counts computed above it removed:
+The engine does those steps, writing $\alpha AB + \beta C$ into one output
+buffer. It groups each operand's axes into batch, free and contracted groups,
+presents each operand as a three-dimensional view (batch, rows, inner or
+batch, inner, columns), and calls a k-blocked matrix product. A permutation
+can cost a full copy of the operand, so the code reads the caller's data in
+place wherever it can. `ferric-tensors/src/einsum.rs::operand3` first asks
+`ferric-tensors/src/einsum.rs::strided_view3` for a view with each group
+merged into one stride; it gathers a copy only when that fails. With the
+log message and the shape computation removed:
 
-<!-- excerpt: ferric-tensors/src/einsum.rs::to_2d_or_transpose -->
+<!-- excerpt: ferric-tensors/src/einsum.rs::operand3 -->
 ```rust
-let fwd: Vec<usize> = first.iter().chain(second.iter()).copied().collect();
-if fwd.iter().enumerate().all(|(i, &p)| i == p) && op.is_standard_layout() {
-    if let Ok(v) = op.clone().into_shape_with_order(ndarray::Ix2(rows, cols)) {
-        return Operand2d::Borrowed(v);                 // already (first, second): a view
-    }
+if let Some(v) = strided_view3(&op, g0, g1, g2, blas) {
+    return Operand3::Borrowed(v);                      // groups merge: a view, no copy
 }
-let rev: Vec<usize> = second.iter().chain(first.iter()).copied().collect();
-if rev.iter().enumerate().all(|(i, &p)| i == p) && op.is_standard_layout() {
-    if let Ok(v) = op.clone().into_shape_with_order(ndarray::Ix2(cols, rows)) {
-        log::debug!("einsum: {which} operand consumed transposed (no copy)");
-        return Operand2d::Borrowed(v.reversed_axes()); // (second, first): transposed view
-    }
-}
-Operand2d::Owned(to_2d(op, first, second, which))  // interleaved: permute and copy
+// ...
+let owned = permute_to_owned(op.permuted_axes(order).view())   // interleaved: permute and copy
+    .into_shape_with_order(ndarray::Ix3(n0, n1, n2))
+    .expect("einsum: 3D reshape after permutation");
+Operand3::Owned(owned)
 ```
 
-The second branch is the transpose case. A permutation that swaps the two
-groups is absorbed into the transpose flag of the product and costs no copy.
-The source comment in `einsum_binary` counts 72 of the roughly 130 specs in
-the workspace with at least one operand in this class, the CCSD VVVV term
-`ijcd,abcd->ijab` among them. Only an interleaved order, where the two groups
-alternate in memory, is copied.
+A group of axes merges into one stride when each axis's stride equals the
+stride times the extent of the axis inside it, so that the group is one
+contiguous run of memory. `ferric-tensors/src/einsum.rs::merge_group` tests
+this, walking the group from the innermost axis outward:
+
+<!-- excerpt: ferric-tensors/src/einsum.rs::merge_group -->
+```rust
+merged = match merged {
+    None => Some((n, s)),                                          // innermost axis of the group
+    Some((len, inner)) if s == inner * len as isize => Some((len * n, inner)),   // contiguous: merge
+    Some(_) => return None,                                        // gap in memory: no single stride
+};
+```
+
+Axes of extent 1 merge with anything. The order of the groups does not matter
+to this test. The identity order, a swap of the two groups, and any other order
+whose groups are each contiguous all read the caller's data in place, and a
+swap is absorbed into the transpose flag of the product (the `transa` or
+`transb` argument of dgemm) at no cost. This covers the CCSD VVVV term
+`ijcd,abcd->ijab`, whose operands are in the swap class. Only an
+interleaved order, where the axes of one group alternate with those of another
+in memory, is copied. The copy, `permute_to_owned`, runs in parallel over the
+outermost axis for a large operand.
 
 Three or more operands are a fixed left-to-right chain of binary
 contractions, with no search for a cheaper order, so the result is a
@@ -139,23 +154,25 @@ $c_{ij} = \tfrac12\sum_k a_{kij}^2$, one length-$k$ dot product per $(i, j)$.
 The product the engine calls does not hand the whole inner dimension to one
 GEMM. It splits the contracted axis into blocks of `GEMM_K_BLOCK` = 128 and
 accumulates the blocks in ascending order, in
-`ferric-tensors/src/einsum.rs::gemm_kblocked`:
+`ferric-tensors/src/einsum.rs::gemm_blocked`. The engine reaches it through
+`gemm_kblocked_ab` with the block width `GEMM_K_BLOCK`. The caller's $\alpha$
+scales every block, and the caller's $\beta$ applies to the first:
 
-<!-- excerpt: ferric-tensors/src/einsum.rs::gemm_kblocked -->
+<!-- excerpt: ferric-tensors/src/einsum.rs::gemm_blocked -->
 ```rust
 let mut k0 = 0;
 while k0 < k {
-    let k1 = (k0 + GEMM_K_BLOCK).min(k);
+    let k1 = (k0 + block).min(k);
     let lb = left.slice(ndarray::s![.., k0..k1]);      // A[:, k0..k1]
     let rb = right.slice(ndarray::s![k0..k1, ..]);     // B[k0..k1, :]
-    let beta = if k0 == 0 { 0.0 } else { 1.0 };        // first block initializes C
-    general_mat_mul(1.0, &lb, &rb, beta, out);         // C += A_blk B_blk
+    let b = if k0 == 0 { beta } else { 1.0 };          // first block applies beta to C
+    general_mat_mul(alpha, &lb, &rb, b, out);          // C = alpha A_blk B_blk + b C
     k0 = k1;
 }
 ```
 
 The early return for $k \le 128$, which makes one plain GEMM, has been
-removed. Each block's partial product is formed on its own and then added,
+removed. With $\alpha = 1$ and $\beta = 0$ the loop computes $C = AB$. Each block's partial product is formed on its own and then added,
 which is a coarse pairwise summation: rounding error grows like
 $\log(k/128)$ instead of $k$. The function's documentation measures it at
 1.10 to 1.40 times more accurate than one full-$k$ GEMM against a compensated

@@ -56,15 +56,21 @@ first,
 
 Called from a rayon worker, the resolver returns 1. That covers a serial
 section that runs as one task of a parallel region, such as the free-atom
-SCFs of the SAD guess. The first lines of
-`ferric-core/src/blas_threads.rs::opt_in_blas_threads_with` are the guard and
-the precedence:
+SCFs of the SAD guess. `ferric-core/src/blas_threads.rs::opt_in_blas_threads_with`
+is the guard and a call to the precedence:
 
 <!-- excerpt: ferric-core/src/blas_threads.rs::opt_in_blas_threads_with -->
 ```rust
 if rayon::current_thread_index().is_some() {
     return 1;                                  // inside a parallel region: rayon owns the cores
 }
+serial_width_with(get)                         // outside: the serial-section width
+```
+
+The precedence is in `ferric-core/src/blas_threads.rs::serial_width_with`:
+
+<!-- excerpt: ferric-core/src/blas_threads.rs::serial_width_with -->
+```rust
 let explicit = EXPLICIT_SERIAL.load(Ordering::SeqCst);   // TOML / Python setting, 0 = unset
 effective_blas_threads(resolve_serial_blas_threads(
     (explicit > 0).then_some(explicit),        // 1. explicit
@@ -102,15 +108,31 @@ let restore_to = if outer.0 > 0 {
         Err(b) => b,                            // otherwise: the recorded baseline
     }
 };
-let _restore = Restore(restore_to, outer);      // restores on drop, also on panic
+let raised = n > 1;
+if raised {
+    raised_scope_enter();                       // counts raised scopes in the whole process
+}
+let _restore = Restore(restore_to, outer, raised);   // restores on drop, also on panic
 SCOPE.with(|s| s.set((outer.0 + 1, n)));
-unsafe { openblas_set_num_threads(n) };
+set_count(n);
 f()
 ```
 
 The excerpt starts after the clamp and the debug assertion that `n > 1` is
 never requested on a rayon worker, and the definition of the `Restore` guard
-is removed.
+is removed. When a raised scope (`n > 1`) closes, the guard calls
+`raised_scope_exit`, which counts raised scopes across all threads. The last
+one to close, at a process baseline of 1, parks the OpenBLAS pool
+(`park_blas_pool`): it stops the worker threads, which would otherwise spin in
+`sched_yield` for OpenBLAS's thread timeout and compete with the rayon
+workers that follow a serial section. The next threaded call starts them
+again. The stopped pool is also cut to the serial-section width, only ever
+smaller, so a process whose rayon pool is narrower than the machine (an MPI
+rank, an affinity-limited run) restarts as many workers as its serial
+sections use, not one per logical CPU. `init_threading` makes the same cut
+once at start-up. A baseline above 1 never parks, because parking would only
+respawn a busy pool. No result changes, since every call splits its work by the
+requested count, not the pool size.
 
 **Stack size.** OpenBLAS's threaded LU (`dgetrf_parallel`) takes about
 527 KiB of stack per frame and recurses, 4 frames deep at $n = 113$. That is
@@ -138,23 +160,37 @@ dependence is the serial BLAS count, below.
 
 The RI-MP2 energy (section @sec:closed-shell-ri-mp2) shows the pattern. Each occupied orbital
 $i$ gets its own partial sums on some worker, the partials are collected
-into a vector indexed by $i$, and one thread adds them in order. From
-`ferric-mp2/src/rimp2.rs::spin_components_from_blocks`, the driver that
-`ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu` calls, with
-the body of the per-$i$ closure removed:
+into a vector indexed by $i$, and one thread adds them in order.
+`ferric-mp2/src/rimp2.rs::spin_components_from_blocks` is those two calls,
+the driver that `ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu`
+calls:
 
 <!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_blocks -->
 ```rust
-let partials: Vec<(f64, f64)> = (0..nocc)
-    .into_par_iter()                     // parallel over i
+let partials = pair_partials_from_blocks(pair_block, eps, dims, kappa, 0..dims.0);
+sum_pair_partials(&partials)
+```
+
+The parallel half is `ferric-mp2/src/rimp2.rs::pair_partials_from_blocks`,
+with the body of the per-$i$ closure removed:
+
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partials_from_blocks -->
+```rust
+occ.into_par_iter()                      // parallel over i
     .map(|i| {
         // ... (e_os_i, e_ss_i) = sum over j >= i of the pair energies
         (e_os_i, e_ss_i)
     })
-    .collect();                          // ordered by i, whatever worker ran it
+    .collect()                           // ordered by i, whatever worker ran it
+```
+
+The serial half is `ferric-mp2/src/rimp2.rs::sum_pair_partials`:
+
+<!-- excerpt: ferric-mp2/src/rimp2.rs::sum_pair_partials -->
+```rust
 let mut e_os = 0.0;
 let mut e_ss = 0.0;
-for (e_os_i, e_ss_i) in partials {       // serial, ascending i
+for &(e_os_i, e_ss_i) in partials {      // serial, ascending i
     e_os += e_os_i;
     e_ss += e_ss_i;
 }
@@ -162,7 +198,9 @@ for (e_os_i, e_ss_i) in partials {       // serial, ascending i
 
 A rayon `reduce` would be shorter and would change the bits with the worker
 count. The cost of the
-fixed order is one vector of `nocc` pairs and a serial loop over it.
+fixed order is one vector of `nocc` pairs and a serial loop over it. The MPI
+path gathers every rank's partials into one list ordered by $i$ and calls
+`sum_pair_partials` on it, so its total is added in the same order.
 
 The contraction engine's row-banded matrix product gives the same bits for
 every worker count because every even band width rounds identically
