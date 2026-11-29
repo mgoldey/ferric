@@ -459,9 +459,8 @@ fn build_df_jk_impl<'a>(
             // The shared aux-major raw tensor is single-rank ONLY. Under MPI
             // the two sides need different extents — DfJ holds just its own
             // band `ctx.aux_band(naux)`, while DfK needs the FULL aux range
-            // because dressing any band sums over all Q — so a shared source
-            // would either over-allocate DfJ or under-feed DfK. Multi-rank
-            // keeps the independent builds below.
+            // because dressing any band sums over all Q — so several ranks
+            // share one distributed fill instead (below).
             if ctx.size <= 1 {
                 use ferric_integrals::three_index_source::ThreeIndexSource;
                 let naux = dfbs.nbasis();
@@ -538,6 +537,29 @@ fn build_df_jk_impl<'a>(
                         )?)
                     },
                 );
+                yield_device_to_k(&mut df_j, &df_k);
+                return Ok((df_j, df_k));
+            }
+            // Several ranks: one fill spread over them gives each its raw
+            // band for RI-J and its dressed band for DF-K
+            // (`crate::df_aux_dist`); declined, each rank fills the whole
+            // raw tensor below.
+            if let Ok((df_k, raw)) =
+                DfK::try_distributed_aux(ctx, op, (prep, &dfbs), ooc_budget, k_precision, metric)?
+            {
+                let df_k = Some(df_k);
+                let mut df_j = DfJ::from_source_beside(
+                    raw,
+                    op,
+                    &dfbs,
+                    (ooc_budget, rij_f32_beside(df_k.as_ref(), ooc_budget)),
+                    Some(ctx),
+                    j_precision,
+                )?;
+                if !crate::df_j::dfj_f32_wanted(j_precision) {
+                    df_j.route_device_by(j_site);
+                }
+                let mut df_j = Some(RiJ::Stored(df_j));
                 yield_device_to_k(&mut df_j, &df_k);
                 return Ok((df_j, df_k));
             }

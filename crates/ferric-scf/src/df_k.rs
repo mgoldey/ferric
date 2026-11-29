@@ -1414,10 +1414,27 @@ impl<'a> DfK<'a> {
         raw.release_scratch();
         t_st.end();
 
-        let ctx = ctx.filter(|c| c.size > 1);
-        Ok(DfK {
-            dressed: Dressed::Source(dressed),
+        Ok(Self::from_dressed(
+            dressed,
+            (stored, layout, nominal_layout),
+            metric_route,
+            budget_bytes,
             ctx,
+        ))
+    }
+
+    /// A DF-K over the dressed band `dressed`, stored at `stored` in
+    /// `layout` (`nominal`: the layout the request and the inputs determine).
+    fn from_dressed(
+        dressed: ThreeIndexSource,
+        (stored, layout, nominal_layout): (RiKPrecision, DressedLayout, DressedLayout),
+        metric_route: DfkMetricRoute,
+        budget_bytes: usize,
+        ctx: Option<&'a ParallelContext>,
+    ) -> Self {
+        DfK {
+            dressed: Dressed::Source(dressed),
+            ctx: ctx.filter(|c| c.size > 1),
             budget_bytes,
             precision: stored,
             layout,
@@ -1425,7 +1442,115 @@ impl<'a> DfK<'a> {
             metric_route,
             #[cfg(feature = "gpu")]
             device: crate::df_k_gpu::DeviceSlot::default(),
-        })
+        }
+    }
+
+    /// The aux-major RI-JK tensors of several ranks from ONE fill spread
+    /// over them ([`crate::df_aux_dist`]): this rank's packed dressed band as
+    /// a DF-K at `precision`, and its packed raw band for RI-J
+    /// ([`crate::df_j::DfJ::from_source_beside`]). `Ok(Err(metric))` (every
+    /// rank alike) when the route declines: one rank, an explicit
+    /// `jk_storage` other than `auto`/`memory`, a `[gpu]` mode that may
+    /// build K on the device, the forced square tensor, or bands and rounds
+    /// that fit no rank's budget. The caller then builds the tensors as
+    /// before, each rank filling the whole raw tensor.
+    ///
+    /// The metric factor is the one [`dfk_metric_factor`] agrees on, taken
+    /// from rank 0 so every rank dresses with the same bits.
+    pub(crate) fn try_distributed_aux(
+        ctx: &'a ParallelContext,
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        budget_bytes: usize,
+        precision: RiKPrecision,
+        metric: Option<MetricWork>,
+    ) -> Result<Result<(Self, ThreeIndexSource), Option<MetricWork>>, FerricError> {
+        use ferric_integrals::three_index_source::{jk_storage, JkStorage};
+        let (nao, naux) = (obs.nbasis(), dfbs.nbasis());
+        let requested = effective_precision(precision);
+        let eligible = ctx.size > 1
+            && matches!(jk_storage(), JkStorage::Auto | JkStorage::Memory)
+            && !device_may_take_k(nao)
+            && !(requested == RiKPrecision::F64 && square_forced());
+        if !ctx.all_true(eligible) {
+            return Ok(Err(metric));
+        }
+        let layout = crate::df_aux_dist::full_layout(obs);
+        let band = ctx.aux_band(naux);
+        let Some(plan) = crate::df_aux_dist::Plan::agreed(ctx, &layout, naux, budget_bytes) else {
+            return Ok(Err(metric));
+        };
+        let (v, tried) = match metric {
+            Some(MetricWork { v, cholesky }) => (v, cholesky),
+            None => (coulomb_metric_2c(op, dfbs)?, None),
+        };
+        let (mut factor, route) = dfk_metric_factor(op, dfbs, &v, tried, Some(ctx))?;
+        drop(v);
+        ctx.broadcast_from_root(
+            factor
+                .as_slice_mut()
+                .ok_or_else(|| FerricError::General("DF-K metric factor layout".into()))?,
+        );
+        let t_st = ferric_core::timing::Stage::start("dfk:dress");
+        let (raw, dressed) = crate::df_aux_dist::fill_and_exchange(
+            ctx,
+            op,
+            (obs, dfbs),
+            (&layout, &plan),
+            (&factor, route == DfkMetricRoute::Cholesky),
+        )?;
+        t_st.end();
+        let shape = (naux, nao);
+        let label = "DF 3-index dressed B[P,mn] packed";
+        let (dressed, stored, layout_kind) = if requested == RiKPrecision::F32 {
+            let rounding = if truncate_dfk_f32() {
+                F32Rounding::TowardZero
+            } else {
+                F32Rounding::Nearest
+            };
+            match ThreeIndexSource::from_packed_band_f32(
+                dressed,
+                shape,
+                band,
+                rounding,
+                "DF 3-index dressed B[P,mn] packed f32",
+            )? {
+                Ok(src) => (src, RiKPrecision::F32, DressedLayout::PackedF32),
+                Err((back, (row, col, value))) => {
+                    ferric_core::gpu::stats::note_mixed_fallback(
+                        ferric_core::gpu::MixedKernel::DfkF32,
+                        ferric_core::gpu::stats::MixedFallback::F32Range,
+                    );
+                    eprintln!(
+                        "[ferric] RI-K: ri_k_precision = \"f32\" but the dressed tensor stays \
+                         f64 (B[{row}, {col}] = {value:e} is beyond the f32 range)"
+                    );
+                    let src =
+                        ThreeIndexSource::from_packed_band(back, shape, band, budget_bytes, label)?;
+                    (src, RiKPrecision::F64, DressedLayout::PackedF64)
+                }
+            }
+        } else {
+            let src =
+                ThreeIndexSource::from_packed_band(dressed, shape, band, budget_bytes, label)?;
+            (src, RiKPrecision::F64, DressedLayout::PackedF64)
+        };
+        let raw = ThreeIndexSource::from_packed_band(
+            raw,
+            shape,
+            band,
+            budget_bytes,
+            "DF 3-index (P|mn) in-core packed",
+        )?;
+        crate::df_aux_dist::note_taken();
+        let df_k = Self::from_dressed(
+            dressed,
+            (stored, layout_kind, layout_kind),
+            route,
+            budget_bytes,
+            Some(ctx),
+        );
+        Ok(Ok((df_k, raw)))
     }
 
     /// How the auxiliary metric was factored for the dressing

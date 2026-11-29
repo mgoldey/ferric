@@ -292,25 +292,32 @@ impl PairLayout {
     /// be empty. A function of the layout alone, so every rank computes the
     /// same ranges.
     pub fn shell_ranges(&self, size: usize) -> Vec<(usize, usize)> {
-        let size = size.max(1);
-        let nsh = self.shell_dims.len();
-        let mut cum = Vec::with_capacity(nsh);
+        self.split_shells((0, self.shell_dims.len()), size)
+    }
+
+    /// [`Self::shell_ranges`] of the shells `[s_lo, s_hi)` alone: `parts`
+    /// contiguous ranges covering them, cut where the running count of their
+    /// stored `ν ≤ μ` entries first reaches `r / parts` of their total (the
+    /// rounds of a fill cut to a memory budget, `crate::df_aux_dist`).
+    pub fn split_shells(&self, (s_lo, s_hi): (usize, usize), parts: usize) -> Vec<(usize, usize)> {
+        let parts = parts.max(1);
+        let mut cum = Vec::with_capacity(s_hi - s_lo);
         let mut at = 0usize;
-        for s in 0..nsh {
+        for s in s_lo..s_hi {
             at += self.lower_in((s, s + 1));
             cum.push(at);
         }
         let total = at as u128;
-        let mut cuts = vec![0usize];
-        for r in 1..size {
-            // The first shell whose running count reaches r·total/size ends
-            // the range of rank r − 1.
+        let mut cuts = vec![s_lo];
+        for r in 1..parts {
+            // The first shell whose running count reaches r·total/parts ends
+            // range r − 1.
             let goal = r as u128 * total;
-            let s = cum.partition_point(|&c| (c as u128) * (size as u128) < goal);
-            let prev = *cuts.last().expect("starts with 0");
-            cuts.push((s + 1).min(nsh).max(prev));
+            let s = cum.partition_point(|&c| (c as u128) * (parts as u128) < goal);
+            let prev = *cuts.last().expect("starts with s_lo");
+            cuts.push((s_lo + s + 1).min(s_hi).max(prev));
         }
-        cuts.push(nsh);
+        cuts.push(s_hi);
         cuts.windows(2).map(|w| (w[0], w[1])).collect()
     }
 }
@@ -658,6 +665,29 @@ impl LowerColumns {
             )));
         }
         dress_lower(linv, layout, self.mus, &self.starts, &mut self.data)
+    }
+
+    /// Dress the columns in place by a dense factor `m`: column `c` becomes
+    /// `m · c` (the truncated `V^{-1/2}` of DF-K's eigen route, which is not
+    /// triangular; [`Self::dress`] is the Cholesky route's DTRMM).
+    pub(crate) fn dress_dense(&mut self, m: &Array2<f64>) -> Result<(), FerricError> {
+        let naux = self.naux;
+        if m.dim() != (naux, naux) {
+            return Err(FerricError::General(format!(
+                "aux-major dress: the metric factor is {:?}, expected ({naux}, {naux})",
+                m.dim()
+            )));
+        }
+        let cols = self.columns();
+        let x = ndarray::ArrayView2::from_shape((cols, naux), &self.data[..cols * naux])
+            .map_err(|e| FerricError::General(format!("aux-major dress: {e}")))?;
+        // Row c of X Mᵀ is (M x_c)ᵀ.
+        let out = x.dot(&m.t());
+        self.data[..cols * naux].copy_from_slice(
+            out.as_slice()
+                .ok_or_else(|| FerricError::General("aux-major dress: layout".into()))?,
+        );
+        Ok(())
     }
 
     /// Columns held.

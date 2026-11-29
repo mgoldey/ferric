@@ -18,6 +18,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_scf::df_aux_dist::aux_distributed_count_for_test;
 use ferric_scf::df_j::RiJPrecision;
 use ferric_scf::df_pair::{
     override_pair_layout_for_test, pair_major_count_for_test, pair_major_rotated_count_for_test,
@@ -46,6 +47,8 @@ struct Run {
     /// rotated shells.
     pair: usize,
     rotated: usize,
+    /// Set-ups that built the aux-major tensors from one distributed fill.
+    aux_distributed: usize,
     /// The RI-J storage precision the energy was built from.
     ri_j: RiJPrecision,
 }
@@ -68,9 +71,10 @@ fn ri_jk_rhf_at(
     if let Some(p) = request {
         cfg = cfg.with_ri_j_precision(p);
     }
-    let (taken0, rot0) = (
+    let (taken0, rot0, aux0) = (
         pair_major_count_for_test(),
         pair_major_rotated_count_for_test(),
+        aux_distributed_count_for_test(),
     );
     let res = solve_rhf(ctx, mol, obs, op, &bounds, &cfg).unwrap();
     assert!(res.converged, "the RI-JK RHF did not converge");
@@ -78,6 +82,7 @@ fn ri_jk_rhf_at(
         energy: res.energy,
         pair: pair_major_count_for_test() - taken0,
         rotated: pair_major_rotated_count_for_test() - rot0,
+        aux_distributed: aux_distributed_count_for_test() - aux0,
         ri_j: res.ri_j_precision().expect("RI-J was density-fitted"),
     }
 }
@@ -435,7 +440,9 @@ fn mpi_pair_major_rotated_jk_matches_one_process() {
 ///
 /// * the stored precision, read from the result (`ScfResult::ri_j_precision`,
 ///   what the RI-J tensor was built at), not inferred from the energy;
-/// * the layout taken (the pair counter);
+/// * the layout taken (the pair counter; on several ranks the aux-major
+///   tensors come from one fill spread over them, `ferric_scf::df_aux_dist`,
+///   the aux counter);
 /// * unset is "f64" to the bit on each layout;
 /// * the layouts agree for each request to 1e-10 Ha (f64: they differ by
 ///   summation order only, measured ~1e-13; f32: both round each raw
@@ -463,6 +470,7 @@ fn mpi_pair_major_ri_j_precision_is_the_same_on_every_layout() {
             let r1 = ri_jk_rhf_at(&one, &mol, &obs, request);
             let rw = ri_jk_rhf_at(&world, &mol, &obs, request);
             let (hi, lo) = extremes(&world, rw.energy);
+            let (_, aux_lo) = extremes(&world, rw.aux_distributed as f64);
             eprintln!(
                 "[precision] rank {}/{}: {route} {:>5}: stored {} (one rank {}), \
                  E(world) = {:.15} E(1 rank) = {:.15} diff {:.3e}",
@@ -488,6 +496,14 @@ fn mpi_pair_major_ri_j_precision_is_the_same_on_every_layout() {
                 "{route} {}: pair layout taken",
                 name(request)
             );
+            if !pair && world.size > 1 {
+                assert!(
+                    aux_lo >= 1.0,
+                    "aux {}: some rank did not build the aux-major tensors from one \
+                     distributed fill",
+                    name(request)
+                );
+            }
             assert!(hi == lo, "{route} {}: the ranks disagree", name(request));
             assert!(
                 (rw.energy - r1.energy).abs() <= 1e-10,

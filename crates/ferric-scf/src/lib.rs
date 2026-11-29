@@ -175,6 +175,8 @@ pub mod cosx_gradient;
 pub mod cosx_k;
 /// Optional COSX SCF grid schedule (coarse grid early, production grid to convergence).
 pub mod cosx_schedule;
+/// The aux-major RI-JK tensors of several MPI ranks from one distributed fill.
+pub mod df_aux_dist;
 /// Density-fitted Coulomb (J) matrix builder (RI-J).
 pub mod df_j;
 #[cfg(feature = "gpu")]
