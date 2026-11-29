@@ -1468,7 +1468,10 @@ impl<'a> DfK<'a> {
         use ferric_integrals::three_index_source::{jk_storage, JkStorage};
         let (nao, naux) = (obs.nbasis(), dfbs.nbasis());
         let requested = effective_precision(precision);
-        let eligible = ctx.size > 1
+        // `reduces`, not `size > 1`: the set-up exchange needs a live world. A
+        // context pinned to one rank of several without one (`for_rank`, a
+        // rank-local test of the band) builds its band alone, as before.
+        let eligible = ctx.reduces()
             && matches!(jk_storage(), JkStorage::Auto | JkStorage::Memory)
             && !device_may_take_k(nao)
             && !(requested == RiKPrecision::F64 && square_forced());

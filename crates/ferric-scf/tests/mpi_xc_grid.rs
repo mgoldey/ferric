@@ -492,6 +492,12 @@ fn mpi_xc_grid_failure_on_one_rank_fails_every_rank() {
     let fx = x.restricted_fxc(&xc_pol, &dm, &budget).unwrap().unwrap();
     let dd = density(nbf, 2, 7, 0.01);
     let t = Instant::now();
+    // The product reports a failed vote by panicking on every rank. The
+    // panic is expected and caught here, so the default hook's "panicked at"
+    // line is kept out of the rank's output: the CI job reads any such line
+    // as a failed rank.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
     let r = armed(XcStage::Fxc, &mut || {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fx.apply_restricted(&dd)))
             .map(|_| ())
@@ -501,6 +507,7 @@ fn mpi_xc_grid_failure_on_one_rank_fails_every_rank() {
                     .unwrap_or_else(|| "non-string panic".into())
             })
     });
+    std::panic::set_hook(hook);
     check("fxc product", XcStage::Fxc, t, r);
     agreed("fxc product", fx.apply_restricted(&dd).sum());
 
