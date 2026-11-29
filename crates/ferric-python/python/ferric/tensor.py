@@ -14,7 +14,8 @@ Python, before and around the engine, and never changes the engine itself:
 - **Size-1 broadcasting** (numpy's rule for ``...`` and size-1 axes) squeezes
   the size-1 axis; the factor is constant along it.
 - **Contraction order** is searched: ``optimize="greedy"`` (the default; the
-  opt_einsum greedy rule) or ``"optimal"`` (exhaustive over pairwise trees,
+  opt_einsum greedy rule, replaced by the written order when that is
+  cheaper, so it is never worse than written order) or ``"optimal"`` (exhaustive over pairwise trees,
   up to ``OPTIMAL_MAX_OPERANDS`` operands, greedy beyond), or ``False`` for
   the order written. A written chain that costs an extra power of N is
   reordered; ``contract_path`` shows what the search saved.
@@ -321,7 +322,7 @@ def _optimal_path(terms, out, ext) -> list[tuple[int, int]]:
     best: dict[int, tuple[tuple[int, int], int | None]] = {}
     for k in range(n):
         best[1 << k] = ((0, 0), None)
-    for mask in sorted(range(1, full + 1), key=lambda m: bin(m).count("1")):
+    for mask in sorted(range(1, full + 1), key=int.bit_count):
         if mask in best:
             continue
         low = mask & -mask
@@ -332,7 +333,9 @@ def _optimal_path(terms, out, ext) -> list[tuple[int, int]]:
                 other = mask ^ sub
                 fa, la = best[sub][0]
                 fb, lb = best[other][0]
-                f, size = _step_cost(labels_of[sub], labels_of[other], labels_of[mask], ext)
+                f, size = _step_cost(
+                    labels_of[sub], labels_of[other], labels_of[mask], ext
+                )
                 big = max(la, lb, size if mask != full else 0)
                 key = (fa + fb + f, big)
                 if choice is None or key < choice[0]:
@@ -425,7 +428,9 @@ def _build_plan(spec: str, shapes: tuple[tuple[int, ...], ...], optimize) -> _Pl
                 )
     squeezes = []
     for k, (t, shape) in enumerate(zip(after_terms, after_shapes)):
-        axes = tuple(a for a, (c, n) in enumerate(zip(t, shape)) if n == 1 and ext[c] != 1)
+        axes = tuple(
+            a for a, (c, n) in enumerate(zip(t, shape)) if n == 1 and ext[c] != 1
+        )
         squeezes.append(axes)
         if axes:
             notes.append(f"operand {k}: squeeze broadcast size-1 axes {axes}")
@@ -440,7 +445,9 @@ def _build_plan(spec: str, shapes: tuple[tuple[int, ...], ...], optimize) -> _Pl
         axes = tuple(a for a, c in enumerate(t) if counts[c] == 1 and c not in out)
         new_t = "".join(c for a, c in enumerate(t) if a not in axes)
         if axes:
-            notes.append(f"operand {k}: sum over {''.join(t[a] for a in axes)!r} -> {new_t!r}")
+            notes.append(
+                f"operand {k}: sum over {''.join(t[a] for a in axes)!r} -> {new_t!r}"
+            )
         pre.append(_Pre(pre_diag[k], squeezes[k], axes, new_t))
     scalars = tuple(k for k, p in enumerate(pre) if not p.term)
     live = tuple(k for k, p in enumerate(pre) if p.term)
@@ -457,14 +464,17 @@ def _build_plan(spec: str, shapes: tuple[tuple[int, ...], ...], optimize) -> _Pl
         path = _check_path(optimize, n)
     elif optimize is False or optimize is None:
         path = _written_path(n)
-    elif optimize in (True, "greedy"):
-        path = _greedy_path(sets, out_set, ext)
-    elif optimize == "optimal":
-        path = (
-            _optimal_path(sets, out_set, ext)
-            if n <= OPTIMAL_MAX_OPERANDS
-            else _greedy_path(sets, out_set, ext)
+    elif optimize in (True, "greedy") or (
+        optimize == "optimal" and n > OPTIMAL_MAX_OPERANDS
+    ):
+        # Greedy can lose to the written order (a chain of matrices whose
+        # cheap pair is not the locally best one); keep whichever is cheaper.
+        path = min(
+            (_greedy_path(sets, out_set, ext), _written_path(n)),
+            key=lambda p: _simulate(sets, p, out_set, ext),
         )
+    elif optimize == "optimal":
+        path = _optimal_path(sets, out_set, ext)
     else:
         raise ValueError(
             f"optimize must be 'greedy', 'optimal', True, False or a path, got {optimize!r}"
@@ -493,7 +503,11 @@ def _build_plan(spec: str, shapes: tuple[tuple[int, ...], ...], optimize) -> _Pl
             role = 0
             if cons is not None:
                 partner, keep = cons
-                role = 0 if (c in partner and c in keep) else (1 if c not in partner else 2)
+                role = (
+                    0
+                    if (c in partner and c in keep)
+                    else (1 if c not in partner else 2)
+                )
             return (role, outpos.get(c, len(out)), appearance.index(c))
 
         return key
