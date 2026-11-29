@@ -817,11 +817,17 @@ pub use crate::xc_batch::MIXED_VXC_BUILDS;
 /// without a change of arithmetic; the RI-J/DF-K ladder of `ferric_scf::jk_ladder`
 /// uses the same type).
 #[derive(Debug)]
-struct MixedLadder(PrecisionLadder<MixedBuild>);
+struct MixedLadder {
+    steps: PrecisionLadder<MixedBuild>,
+    /// The mixed request every rank of a distributed evaluator agreed on at
+    /// construction ([`Self::for_ranks`]); `None` (one rank): this process's
+    /// own [`mixed_vxc_requested`], read at every build as before.
+    agreed_request: Option<bool>,
+}
 
 impl Default for MixedLadder {
     fn default() -> Self {
-        Self(PrecisionLadder::new(LadderSite::XcVxc))
+        Self::with_request(None)
     }
 }
 
@@ -833,25 +839,49 @@ struct MixedBuild {
 }
 
 impl MixedLadder {
+    /// A ladder whose builds read `agreed_request` (`None`: the process's
+    /// own request at every build).
+    fn with_request(agreed_request: Option<bool>) -> Self {
+        Self {
+            steps: PrecisionLadder::new(LadderSite::XcVxc),
+            agreed_request,
+        }
+    }
+
+    /// The ladder of an evaluator over `ranks`: a distributed one agrees the
+    /// mixed request (which reads this rank's device status) once, here, so
+    /// every build, and with it whether a converged exit refines a mixed
+    /// build (`refine_last_to_f64`, a distributed integration), is one
+    /// decision on every rank (the densities are every rank's same). Mixed
+    /// only when every rank asked for it and has a ready device. One rank: no
+    /// collective, as before. Collective over `ranks`.
+    fn for_ranks(ranks: &ParallelContext) -> Self {
+        Self::with_request(
+            ranks
+                .reduces()
+                .then(|| ranks.all_true(mixed_vxc_requested())),
+        )
+    }
+
     /// Record `ds` and say whether this build may use the mixed kernel (the
     /// shared [`PrecisionLadder::step_with`] with this kernel's request and
     /// threshold).
     fn step(&self, ds: &[&Array2<f64>]) -> bool {
-        let requested = mixed_vxc_requested();
+        let requested = self.agreed_request.unwrap_or_else(mixed_vxc_requested);
         if requested {
             ferric_core::gpu::stats::note_ladder_build(ferric_core::gpu::MixedKernel::XcVxc);
         }
-        self.0.step_with(requested, MIXED_VXC_LADDER_THRESH, ds)
+        self.steps.step_with(requested, MIXED_VXC_LADDER_THRESH, ds)
     }
 
     /// Forget every earlier build: the next one has no previous build.
     fn reset(&self) {
-        self.0.reset();
+        self.steps.reset();
     }
 
     /// Keep the mixed build just made (dense densities `ds`, potentials `vs`).
     fn keep_mixed(&self, ds: &[&Array2<f64>], vs: &[&Array2<f64>]) {
-        self.0.keep_mixed(MixedBuild {
+        self.steps.keep_mixed(MixedBuild {
             ds: ds.iter().map(|d| (*d).clone()).collect(),
             vs: vs.iter().map(|v| (*v).clone()).collect(),
         });
@@ -859,7 +889,7 @@ impl MixedLadder {
 
     /// The last build, if it was mixed (and forget it).
     fn take_mixed(&self) -> Option<MixedBuild> {
-        self.0.take_mixed()
+        self.steps.take_mixed()
     }
 }
 
@@ -1249,7 +1279,7 @@ impl KsXc {
             nlc_chi: b.nlc_chi,
             nlc_dchi: b.nlc_dchi,
             nlc_scratch: Mutex::new(VxcScratch::new()),
-            ladder: MixedLadder::default(),
+            ladder: MixedLadder::for_ranks(ranks),
             pending: b.pending,
             _nlc_charge: b.nlc_charge,
             plan: b.plan,
@@ -1720,7 +1750,7 @@ impl KsXcUks {
             nlc_chi: b.nlc_chi,
             nlc_dchi: b.nlc_dchi,
             nlc_scratch: Mutex::new(VxcScratch::new()),
-            ladder: MixedLadder::default(),
+            ladder: MixedLadder::for_ranks(ranks),
             pending: b.pending,
             _nlc_charge: b.nlc_charge,
             plan: b.plan,
@@ -1907,6 +1937,34 @@ mod storage_tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
+
+    /// A distributed evaluator's builds read the mixed request its ranks
+    /// agreed at construction, not this rank's own at every build (which
+    /// reads its own device status): an agreed `true` steps the ladder to a
+    /// mixed build here, where this process's own request is `false` (no
+    /// device), and an agreed `false` never does. So every rank keeps a mixed
+    /// build, and refines it at a converged exit, or none does.
+    #[test]
+    fn a_distributed_ladder_reads_the_agreed_mixed_request() {
+        let d0 = ndarray::Array2::<f64>::zeros((2, 2));
+        let d1 = ndarray::Array2::<f64>::eye(2);
+        let steps = |agreed: Option<bool>| {
+            let ladder = MixedLadder::with_request(agreed);
+            [ladder.step(&[&d0]), ladder.step(&[&d1])]
+        };
+        let local = mixed_vxc_requested();
+        assert_eq!(
+            steps(Some(true)),
+            [false, true],
+            "an agreed request ignored"
+        );
+        assert_eq!(steps(Some(false)), [false, false]);
+        assert_eq!(
+            steps(None),
+            [false, local],
+            "one rank reads its own request"
+        );
+    }
 
     /// A deferred `Auto` evaluator's pending decision on one of `node_ranks`
     /// ranks with a share of `budget` bytes and the NLC cache already held.
