@@ -765,6 +765,45 @@ fn mpi_pair_major_a_short_pool_on_one_rank_declines_the_distributed_aux_fill() {
     );
 }
 
+/// A plan that fails on ONE rank (rank `size − 1` asks for the Schwarz
+/// bounds of the terf operator, which are invalid; the others plan the
+/// Coulomb tensor) fails the pair-major set-up on EVERY rank, promptly: the
+/// failing rank no longer returns before the vote the others wait in.
+#[test]
+fn mpi_pair_major_a_failed_plan_on_one_rank_fails_every_rank() {
+    let _watchdog = Watchdog::start(std::time::Duration::from_secs(120));
+    let world = ParallelContext::default();
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap()).unwrap();
+    let coulomb = Operator::coulomb();
+    let v = ferric_integrals::threeindex::coulomb_metric_2c(coulomb, &dfbs).unwrap();
+    let linv = ferric_core::linalg::cholesky_inverse_lower(&v).unwrap();
+    let q = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
+    let failing = world.rank + 1 == world.size;
+    let op = if failing {
+        Operator::terf(2.0)
+    } else {
+        coulomb
+    };
+    let r = PairMajor::build_on(&world, op, (&obs, &dfbs), &linv, (q, 0.0), None, usize::MAX);
+    let (_, lo) = extremes(&world, f64::from(u8::from(r.is_err())));
+    eprintln!(
+        "[plan] rank {}/{}: {}, set-up {}",
+        world.rank,
+        world.size,
+        if failing { "terf" } else { "coulomb" },
+        match &r {
+            Ok(_) => "built".to_string(),
+            Err(e) => format!("refused: {e}"),
+        }
+    );
+    assert!(
+        lo == 1.0,
+        "some rank built a tensor although a rank's plan failed"
+    );
+}
+
 /// Rank-different storage tiers keep the ranks in lockstep: with rank
 /// `size − 1` on a short memory pool its tensors (and its MINAO guess's
 /// free-atom RI-JK tensors) sit on other tiers than the others', so its

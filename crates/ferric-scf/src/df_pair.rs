@@ -105,6 +105,31 @@ pub(crate) fn agree_ok<T>(
     }
 }
 
+/// [`agree_ok`] for a step that may also decline (`Ok(None)`): every rank
+/// gets its own plan when every rank has one, `Ok(None)` (dropping the plan,
+/// and so its pool charge) when some rank declined and none failed, and an
+/// error when any rank failed. One collective (a sum of two counts), as the
+/// decline vote alone took, so a failing rank never leaves the others in it.
+pub(crate) fn agree_plan<T>(
+    ctx: &ParallelContext,
+    r: Result<Option<T>, FerricError>,
+    what: &str,
+) -> Result<Option<T>, FerricError> {
+    let mut votes = [
+        f64::from(u8::from(r.is_err())),
+        f64::from(u8::from(matches!(r, Ok(None)))),
+    ];
+    ctx.all_reduce_sum(&mut votes);
+    match r {
+        Err(e) => Err(e),
+        Ok(_) if votes[0] > 0.0 => Err(FerricError::General(format!(
+            "{what}: another rank failed (its error is in its own output)"
+        ))),
+        Ok(_) if votes[1] > 0.0 => Ok(None),
+        Ok(plan) => Ok(plan),
+    }
+}
+
 /// Pool label of the resident tensor.
 const PAIR_TENSOR_LABEL: &str = "DF pair-major dressed B[mu][nu][P]";
 
@@ -1245,10 +1270,8 @@ impl PairMajor {
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
         budget_bytes: usize,
     ) -> Result<Option<Self>, FerricError> {
-        let plan = Self::plan_on(ctx, op, (obs, dfbs), screen, level, budget_bytes)?;
-        if !ctx.all_true(plan.is_some()) {
-            return Ok(None);
-        }
+        let plan = Self::plan_on(ctx, op, (obs, dfbs), screen, level, budget_bytes);
+        let plan = agree_plan(ctx, plan, "pair-major set-up")?;
         plan.map(|plan| plan.build(linv)).transpose()
     }
 

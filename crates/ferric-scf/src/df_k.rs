@@ -543,7 +543,8 @@ impl<'a> DfK<'a> {
         if !ctx.all_true(eligible) {
             return Ok(PairRoute::Declined(None));
         }
-        let v = coulomb_metric_2c(op, dfbs)?;
+        let what = "pair-major set-up";
+        let v = agree_ok(ctx, coulomb_metric_2c(op, dfbs), what)?;
         let declined = |v, cholesky| Ok(PairRoute::Declined(Some(MetricWork { v, cholesky })));
         let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
         // The tensor is held on the column-rotated shells the direct builder
@@ -568,10 +569,11 @@ impl<'a> DfK<'a> {
             (q_aux_max, thresh),
             level,
             budget_bytes,
-        )?;
-        // Exactly one vote per decision on every rank, whatever it decided.
-        let fits_everywhere = ctx.all_true(plan.is_some());
-        let Some(plan) = plan.filter(|_| fits_everywhere) else {
+        );
+        // Exactly one vote per decision on every rank, whatever it decided:
+        // a rank whose plan failed (the rotation, the Schwarz bounds) fails
+        // with the others instead of leaving them in the vote.
+        let Some(plan) = crate::df_pair::agree_plan(ctx, plan, what)? else {
             return declined(v, None);
         };
         let linv = timed_certified_cholesky(&v);
