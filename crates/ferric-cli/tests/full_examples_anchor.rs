@@ -126,7 +126,7 @@ const VOLATILE: &[&str] = &[
     "memory_budget_bytes",
     "build_seconds",
     // Why a value was chosen ("default", "explicit", "geometry-task
-    // default"); the value itself is compared.
+    // default", "ri-jk default"); the value itself is compared.
     "precision_source",
     // The free-atom guess SCFs of different elements interleave their
     // records, so record order (and with it `seq`) is not reproducible; the
@@ -144,6 +144,7 @@ fn strip_labels(s: &str) -> String {
             "explicit",
             "geometry-task default",
             "gpu default",
+            "ri-jk default",
         ] {
             out = out.replace(&format!(" (requested {prec}: {src})"), "");
         }

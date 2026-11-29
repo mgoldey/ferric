@@ -218,10 +218,11 @@ impl RiJPrecision {
         }
     }
 
-    /// The precision a single-point SCF requests for `requested` on `site`:
-    /// [`resolve_ri_j_precision`] with [`RiJTask::Energy`].
+    /// The precision a single-point SCF with RI-J alone (no fitted K)
+    /// requests for `requested` on `site`: [`resolve_ri_j_precision`] with
+    /// [`RiJTask::Energy`].
     pub fn resolve(requested: Option<Self>, site: DeviceSite) -> Self {
-        resolve_ri_j_precision(RiJTask::Energy, requested, site).precision
+        resolve_ri_j_precision(RiJTask::Energy, requested, site, false).precision
     }
 }
 
@@ -265,6 +266,8 @@ pub enum RiJPrecisionSource {
     GeometryTaskDefault,
     /// Unset with a `[gpu]` mode that may build J on the device: f64.
     DeviceDefault,
+    /// Unset with the exchange density-fitted too (RI-JK): f64.
+    RiJkDefault,
     /// Unset on a single-point task: [`RiJPrecision::DEFAULT`].
     Default,
     /// Unset, on a library path that fixes its own default instead of
@@ -280,6 +283,7 @@ impl RiJPrecisionSource {
             Self::Explicit => "explicit",
             Self::GeometryTaskDefault => "geometry-task default",
             Self::DeviceDefault => "gpu default",
+            Self::RiJkDefault => "ri-jk default",
             Self::Default => "default",
             Self::PathDefault => "path default",
         }
@@ -330,18 +334,26 @@ pub fn ri_j_site_for_functional(nbf: usize, xc: Option<&str>) -> DeviceSite {
 }
 
 /// THE resolution rule for an unset or set `ri_j_precision`, used by every
-/// SCF (RHF/UHF/ROHF and their KS forms):
+/// SCF (RHF/UHF/ROHF and their KS forms), decided BEFORE the RI-JK tensor
+/// layout (`fock_assembly::build_df_jk`), which honours it on every route and
+/// rank count:
 ///
 /// 1. an explicit value always wins (f32 in an optimization is honoured);
 /// 2. unset on a [`RiJTask::Geometry`] task is f64;
 /// 3. unset with a `[gpu]` mode that sends J to the device on `site` (see
 ///    [`ferric_core::gpu::routes_to_device`]) is f64 (the device RI-J needs
 ///    the f64 tensor);
-/// 4. otherwise [`RiJPrecision::DEFAULT`] (f32).
+/// 4. unset with the ω = 0 exchange density-fitted too (`k_fitted`: RI-JK,
+///    [`JkRoute::fits_k`](crate::fock_assembly::JkRoute::fits_k)) is f64: K
+///    is the cost there, and the default RI-JK route (the pair-major tensor)
+///    has always run f64 J;
+/// 5. otherwise (RI-J alone, RIJCOSX, a range-separated functional's J
+///    beside its SR/LR exchange pair) [`RiJPrecision::DEFAULT`] (f32).
 pub fn resolve_ri_j_precision(
     task: RiJTask,
     explicit: Option<RiJPrecision>,
     site: DeviceSite,
+    k_fitted: bool,
 ) -> ResolvedRiJPrecision {
     let (precision, source) = match (explicit, task) {
         (Some(p), _) => (p, RiJPrecisionSource::Explicit),
@@ -349,6 +361,7 @@ pub fn resolve_ri_j_precision(
         (None, RiJTask::Energy) if device_may_take_j(site) => {
             (RiJPrecision::F64, RiJPrecisionSource::DeviceDefault)
         }
+        (None, RiJTask::Energy) if k_fitted => (RiJPrecision::F64, RiJPrecisionSource::RiJkDefault),
         (None, RiJTask::Energy) => (RiJPrecision::DEFAULT, RiJPrecisionSource::Default),
     };
     ResolvedRiJPrecision {
@@ -400,6 +413,31 @@ fn f32_rounding() -> F32Rounding {
 }
 
 thread_local! {
+    /// Fault injection ([`fail_ri_j_set_up_for_test`]): the next RI-J
+    /// construction on this thread fails.
+    static FAIL_SET_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make every RI-J construction on THIS thread fail (a rank-local set-up
+/// error, as a metric that will not factor) until the guard drops. Test hook
+/// for the MPI tests that check a failing rank fails every rank.
+#[doc(hidden)]
+pub fn fail_ri_j_set_up_for_test() -> FailSetUpGuard {
+    FAIL_SET_UP.with(|c| c.set(true));
+    FailSetUpGuard(())
+}
+
+/// Clears [`fail_ri_j_set_up_for_test`] on drop.
+#[doc(hidden)]
+pub struct FailSetUpGuard(());
+
+impl Drop for FailSetUpGuard {
+    fn drop(&mut self) {
+        FAIL_SET_UP.with(|c| c.set(false));
+    }
+}
+
+thread_local! {
     /// Why the RI-J builders on this thread were asked for their precision,
     /// while a caller that knows it builds them ([`with_request_source`]).
     static REQUEST_SOURCE: std::cell::Cell<Option<RiJPrecisionSource>> =
@@ -436,12 +474,24 @@ fn note_f32_declined(why: &F32Declined) {
              the f32 storage error): set ri_j_precision = \"f64\" for results that do not \
              depend on the budget"
         }
+        F32Declined::OtherRank => {
+            "; that rank's own notice says why, and the energy is the f64 one on every rank: \
+             set ri_j_precision = \"f64\" for results that do not depend on the ranks' budgets"
+        }
         _ => "",
     };
     eprintln!(
         "[ferric] RI-J: ri_j_precision = \"f32\"{requested} but the tensor stays f64 \
          ({why}){budget_note}"
     );
+    // The run log's `ri_j_tensor` record names the requested and the stored
+    // precision; this one says why they differ.
+    if let Some(rl) = crate::runlog::log() {
+        rl.note(
+            "ri_j_f32_declined",
+            serde_json::json!({ "reason": why.to_string() }),
+        );
+    }
     let reason = match why {
         F32Declined::OutOfRange { .. } => MixedFallback::F32Range,
         _ => MixedFallback::CpuF64,
@@ -583,29 +633,50 @@ impl<'a> DfJ<'a> {
         budget_bytes: usize,
         precision: RiJPrecision,
     ) -> Result<Self, FerricError> {
+        Self::new_with_precision_on(None, op, obs, dfbs, budget_bytes, precision)
+    }
+
+    /// [`DfJ::new_with_precision`] whose f32 decision the ranks of `ctx`
+    /// agree on (`None`: this rank's alone, exactly `new_with_precision`), and
+    /// whose outcome they agree on after it (a rank that fails fails every rank).
+    /// Every rank builds the whole tensor against its own budget, and one
+    /// rank that cannot hold the f32 tensor (or meets a value beyond the f32
+    /// range) keeps every rank's f64, so a response J that the ranks combine
+    /// reads one set of rounded integrals. Collective over `ctx` when f32 is
+    /// asked for: every rank calls it, at the same point.
+    pub fn new_with_precision_on(
+        ctx: Option<&ParallelContext>,
+        op: Operator,
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        budget_bytes: usize,
+        precision: RiJPrecision,
+    ) -> Result<Self, FerricError> {
         if !dfj_f32_wanted(precision) {
             return Self::new(op, obs, dfbs, budget_bytes);
         }
         let naux = dfbs.nbasis();
-        let built = ThreeIndexSource::build_ri_j_f32(
+        let built = ThreeIndexSource::build_ri_j_f32_voted(
             op,
-            obs,
-            dfbs,
+            (obs, dfbs),
             budget_bytes,
             (0, naux),
             None,
             f32_rounding(),
+            &crate::rank_agree::f32_vote(ctx),
         )?;
-        match built {
-            Ok(source) => {
-                let v = coulomb_metric_2c(op, dfbs)?;
-                Self::from_source_and_metric(source, v, budget_bytes, None)
-            }
+        // The rank-local rest (the metric and its factor, or the f64 build)
+        // is agreed: the caller's next collective (a CPHF J/K reduction)
+        // must find every rank.
+        let rest = match built {
+            Ok(source) => coulomb_metric_2c(op, dfbs)
+                .and_then(|v| Self::from_source_and_metric(source, v, budget_bytes, None)),
             Err(why) => {
                 note_f32_declined(&why);
                 Self::new(op, obs, dfbs, budget_bytes)
             }
-        }
+        };
+        crate::rank_agree::agree_on(ctx, rest, "RI-J response set-up")
     }
 
     /// The precision this builder's tensor is actually stored at.
@@ -680,7 +751,13 @@ impl<'a> DfJ<'a> {
             Some(c) => c.aux_band(naux),
             None => (0, naux),
         };
-        let mut v = coulomb_metric_2c(op, dfbs)?;
+        // Agreed before the f32 vote below: a rank whose metric failed
+        // returning here would meet the others' f32 vote with its caller's
+        // set-up vote (one collective each, mis-paired). Every rank now
+        // issues the same collectives whether its metric built or not.
+        let stage = crate::rank_agree::stage::RI_J_METRIC;
+        let v = crate::rank_agree::fault_point(stage).and_then(|()| coulomb_metric_2c(op, dfbs));
+        let mut v = crate::rank_agree::agree_on(ctx, v, stage)?;
         if dfj_f32_wanted(precision) {
             match Self::try_new_f32(op, (obs, dfbs), budget_bytes, band, ctx, pair_thresh, v)? {
                 // The f32 tensor never goes to the device: no site to route by.
@@ -735,14 +812,16 @@ impl<'a> DfJ<'a> {
         v: Array2<f64>,
     ) -> Result<Result<Self, Array2<f64>>, FerricError> {
         let screen = pair_screen_with(op, obs, &v, pair_thresh, false);
-        let built = ThreeIndexSource::build_ri_j_f32(
+        // Agreed over the ranks before anything is charged or built: one
+        // short rank keeps every rank's band f64.
+        let built = ThreeIndexSource::build_ri_j_f32_voted(
             op,
-            obs,
-            dfbs,
+            (obs, dfbs),
             budget_bytes,
             band,
             screen,
             f32_rounding(),
+            &crate::rank_agree::f32_vote(ctx),
         )?;
         match built {
             Ok(source) => Self::from_source_and_metric(source, v, budget_bytes, ctx).map(Ok),
@@ -797,8 +876,12 @@ impl<'a> DfJ<'a> {
         precision: RiJPrecision,
     ) -> Result<Self, FerricError> {
         let source = if dfj_f32_wanted(precision) {
-            let (s, declined) =
-                source.into_ri_j_f32_beside((budget_bytes, beside_bytes), f32_rounding())?;
+            // Agreed over the ranks (each holds one band of the tensor).
+            let (s, declined) = source.into_ri_j_f32_beside_voted(
+                (budget_bytes, beside_bytes),
+                f32_rounding(),
+                &crate::rank_agree::f32_vote(ctx),
+            )?;
             if let Some(why) = declined {
                 note_f32_declined(&why);
             }
@@ -821,6 +904,9 @@ impl<'a> DfJ<'a> {
     ///
     /// The values are those of [`DfJ::from_source`] on a resident tensor (the
     /// rounding of the same integrals), so J is too.
+    ///
+    /// Single rank only (the shared aux-major raw tensor is): whether the raw
+    /// tensor is resident is this rank's pool's answer, so it takes no vote.
     pub(crate) fn from_streamed_source_f32(
         source: ThreeIndexSource,
         op: Operator,
@@ -859,6 +945,11 @@ impl<'a> DfJ<'a> {
         // every thread enough stack — see ferric_core::blas_threads.) A metric
         // that is not numerically positive definite is a hard error, never a
         // silently garbage inverse.
+        if FAIL_SET_UP.with(std::cell::Cell::get) {
+            return Err(FerricError::General(
+                "RI-J set-up: injected failure (fail_ri_j_set_up_for_test)".into(),
+            ));
+        }
         let v_chol = v.factorizec(UPLO::Lower).map_err(|e| {
             FerricError::Lapack(format!(
                 "Cholesky of the DF-J Coulomb metric failed (V is not numerically \

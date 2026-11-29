@@ -447,7 +447,12 @@ pub(crate) fn compute_metric_2c<'py>(
 /// `args[1..]`), so this only needs to be non-empty and present, not any
 /// particular string.
 ///
-/// Runs `ferric_cli::try_run`. On an error it writes the CLI's exact stderr
+/// Runs `ferric_cli::run_launched`, the native binary's own MPI-aware entry
+/// (`try_run` plus MPI start-up and exit: under `mpirun -np N` stdout on rank
+/// 0 only, rank-tagged stderr, `MPI_Finalize` on success, `MPI_Abort` on an
+/// error or a panic; without MPI exactly `try_run`). The rayon pool is not
+/// resized per rank here: it exists from `import ferric` on. On an error it
+/// writes the CLI's exact stderr
 /// text (`CliError::eprint`) and raises `SystemExit(status)` (2 for a usage
 /// error, 1 otherwise): the console script then exits with that status and
 /// no traceback, exactly as the native binary does, but through Python's own
@@ -456,13 +461,13 @@ pub(crate) fn compute_metric_2c<'py>(
 /// reads $?/returncode, as before. `--help`, `--version` and a completed run
 /// return normally, so the console script exits 0.
 ///
-/// Process init is the caller's job for `try_run` (it does not call
+/// Process init is the caller's job for `run_launched` (it does not call
 /// `init_threading()`); here it already ran at `import ferric`, in this
 /// module's own init, together with the ctrlc handler.
 #[pyfunction]
 pub(crate) fn _cli_main(py: Python<'_>) -> PyResult<()> {
     let argv: Vec<String> = py.import("sys")?.getattr("argv")?.extract()?;
-    match ferric_cli::try_run(argv) {
+    match ferric_cli::run_launched(argv) {
         Ok(()) => Ok(()),
         Err(e) => {
             e.eprint();

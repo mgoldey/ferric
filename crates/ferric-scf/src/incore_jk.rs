@@ -30,12 +30,12 @@
 //! * **K** `K_mb = Σ_{l a} (m l|a b) D_la` splits by which triangle holds the
 //!   integral. Task `t` gathers, for each `l`, the stored prefix of row
 //!   `pair(t, l)` unpacked to `X_l[a, b]` (zero where `pair(a, b) >
-//!   pair(t, l)`), in fixed blocks of [`K_L_BLOCK`](crate::incore_jk::K_L_BLOCK) values of `l`, and one GEMM of
+//!   pair(t, l)`), in fixed blocks of [`k_l_block`](crate::incore_jk::k_l_block)`(n)` values of `l`, and one GEMM of
 //!   the slab's transpose with `[vec D | vec Dᵀ]` gives row `t` of `K`
 //!   (the terms with `pair(a, b) ≤ pair(m, l)`) and column `t` (the terms
 //!   with `pair(a, b) > pair(m, l)`, read from row `pair(a, b)`), less the
 //!   `pair(a, b) = pair(m, l)` terms the row part already has. A worker
-//!   holds `K_L_BLOCK · n²` doubles. Any `D` is accepted, symmetric or not:
+//!   holds at most [`K_SLAB_DOUBLES`](crate::incore_jk::K_SLAB_DOUBLES) (or `n²`) doubles. Any `D` is accepted, symmetric or not:
 //!   `K[D]_mb = Σ (m l|a b) D_la` exactly as the direct builder's 8-fold
 //!   scatter forms it.
 //!
@@ -46,7 +46,7 @@
 //!
 //! Each J row block and each K row is computed by one task over a fixed
 //! partition (row blocks of [`J_ROW_BLOCK`](crate::incore_jk::J_ROW_BLOCK), one task per `m`, `l` blocks of
-//! [`K_L_BLOCK`](crate::incore_jk::K_L_BLOCK)), so the result does not depend on the thread count.
+//! [`k_l_block`](crate::incore_jk::k_l_block)`(n)`), so the result does not depend on the thread count.
 //!
 //! # Lifetime and staleness
 //!
@@ -103,8 +103,37 @@ pub const AUTO_BUDGET_DIVISOR: usize = 4;
 /// Rows of the pair-packed store per J task.
 pub const J_ROW_BLOCK: usize = 256;
 
-/// Values of `l` per K slab block (a worker holds `K_L_BLOCK · n²` doubles).
-pub const K_L_BLOCK: usize = 16;
+/// The size of one worker's K slab block, in doubles (32 KiB, an L1 data
+/// cache): a block holds [`k_l_block`]`(n)` values of `l`, `n²` doubles each.
+pub const K_SLAB_DOUBLES: usize = 4096;
+
+/// Values of `l` per K slab block for `n` basis functions: as many as fit
+/// [`K_SLAB_DOUBLES`], at least 1 (so 1 from `n = 64` up, and the whole of
+/// `l` in one block up to `n = 16`).
+///
+/// The block was a fixed 16, which gave each worker 5.2 MB at n = 202: six
+/// workers needed 31 MB against a 15 MB L3. Measured 2026-11-28 (6-core /
+/// 15 MB L3 box; in-core K of one symmetric density, min of 3, s;
+/// `scripts/queue/out/rayonfix/` harness), by block width:
+///
+/// | n (alkane / cc-pVDZ) | T | 16 | 8 | 4 | 2 | 1 |
+/// |---|---|---|---|---|---|---|
+/// | 106 (C4) | 1 | 0.212 | 0.209 | 0.215 | 0.193 | 0.164 |
+/// | 106 (C4) | 6 | 0.045 | 0.047 | 0.049 | 0.040 | 0.034 |
+/// | 202 (C8) | 1 | 3.00 | 2.92 | 2.90 | 2.94 | 2.85 |
+/// | 202 (C8) | 6 | 0.920 | 0.666 | 0.528 | 0.529 | 0.509 |
+/// | 274 (C11) | 1 | 11.26 | 10.74 | 10.59 | 10.42 | 9.97 |
+/// | 274 (C11) | 6 | 3.37 | 3.29 | 2.36 | 1.90 | 1.85 |
+///
+/// 1 is fastest at every size measured. Below that, a block that fits L1
+/// costs nothing, and up to n = 16 it is the old single block, so small-basis
+/// results (the recorded STO-3G optimizer trajectories among them) keep
+/// their bits. The block fixes the order in which a K element's terms are
+/// summed, so it depends on `n` only: never on the thread count or on a
+/// cache size read at run time, which would make results machine-dependent.
+pub fn k_l_block(n: usize) -> usize {
+    (K_SLAB_DOUBLES / n.saturating_mul(n).max(1)).clamp(1, n.max(1))
+}
 
 /// How the exact four-centre route builds J and K (`[scf] eri`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -291,7 +320,7 @@ impl IncoreEri {
         plan.reserve("in-core ERI (pq|rs)", elems, Lifetime::Resident);
         plan.reserve_per_worker(
             "in-core K slab block",
-            K_L_BLOCK * n * n,
+            k_l_block(n) * n * n,
             rayon::current_num_threads().max(1),
         );
         Ok(plan)
@@ -321,6 +350,7 @@ impl IncoreEri {
         charge: Reservation,
     ) -> Result<Self, FerricError> {
         let t0 = std::time::Instant::now();
+        let stage = ferric_core::timing::Stage::start("incore:eri-build");
         let prep = rot.as_ref().map_or(parent, |r| &r.basis.prep);
         let n = prep.nbasis();
         let npair = n * (n + 1) / 2;
@@ -394,6 +424,7 @@ impl IncoreEri {
                 });
                 quartets.fetch_add(local, Ordering::Relaxed);
             });
+        stage.end();
         ctx.check_interrupted()?;
         Ok(IncoreEri {
             n,
@@ -605,6 +636,7 @@ impl IncoreEri {
             return Vec::new();
         }
         let n2 = n * n;
+        let klb = k_l_block(n);
         // Columns 0..m contract D (row parts A), m..2m contract Dᵀ (column parts B).
         let mut dmat = Array2::<f64>::zeros((n2, 2 * m));
         dmat.slice_mut(s![.., ..m])
@@ -614,12 +646,12 @@ impl IncoreEri {
         let parts: Vec<Array2<f64>> = (0..n)
             .into_par_iter()
             .map_init(
-                || vec![0.0f64; K_L_BLOCK * n2],
+                || vec![0.0f64; klb * n2],
                 |slab, t| {
                     let mut kr = Array2::<f64>::zeros((n, 2 * m));
                     let mut l0 = 0;
                     while l0 < n {
-                        let nl = K_L_BLOCK.min(n - l0);
+                        let nl = klb.min(n - l0);
                         gather_prefix_slab(self, t, l0, nl, slab);
                         let v = ArrayView2::from_shape((nl * n, n), &slab[..nl * n2])
                             .expect("slab block is (nl n) x n");
@@ -979,4 +1011,27 @@ pub fn attach_for_scf(
         );
     }
     Ok(Some(store))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The K block: the whole of `l` up to n = 16 (the old fixed 16, so those
+    /// sizes keep their bits), an L1-sized slab above, one `l` from n = 64.
+    #[test]
+    fn k_block_is_a_function_of_n_only() {
+        for n in 1..=16 {
+            assert_eq!(k_l_block(n), n, "n = {n}");
+        }
+        assert_eq!(k_l_block(0), 1);
+        assert_eq!(k_l_block(17), 14);
+        assert_eq!(k_l_block(32), 4);
+        assert_eq!(k_l_block(63), 1);
+        assert_eq!(k_l_block(64), 1);
+        assert_eq!(k_l_block(202), 1);
+        for n in 1..300 {
+            assert!(k_l_block(n) * n * n <= K_SLAB_DOUBLES.max(n * n), "n = {n}");
+        }
+    }
 }

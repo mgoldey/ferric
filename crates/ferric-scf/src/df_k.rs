@@ -82,6 +82,7 @@
 //! implemented.
 
 use crate::fock::KBuilder;
+use crate::rank_agree::agree_ok;
 use ferric_core::blas_ffi::{dsymm_, dsyrk_};
 use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
 use ferric_core::parallel::ParallelContext;
@@ -338,7 +339,7 @@ impl Dressed {
     fn band_naux(&self) -> usize {
         match self {
             Dressed::Source(s) => s.band_naux(),
-            Dressed::Pair(t) => t.naux(),
+            Dressed::Pair(t) => t.rows().1 - t.rows().0,
         }
     }
 
@@ -412,7 +413,14 @@ impl Dressed {
             Dressed::Source(s) => return s.for_each_block(f),
             Dressed::Pair(t) => t,
         };
-        let (n, naux) = (t.nao(), t.naux());
+        // The held rows only (this rank's band on several ranks), named by
+        // their place in the whole fit as the aux-major band's blocks are.
+        let (n, naux, first) = (t.nao(), t.rows().1 - t.rows().0, t.rows().0);
+        // An empty band (more ranks than aux rows) has no block to unpack,
+        // so none is charged or allocated.
+        if naux == 0 {
+            return Ok(());
+        }
         let grain = 2 * ferric_integrals::three_index_source::df_chunk_width(n);
         // A tensor on rotated shells unpacks through a second dense block of
         // the same size (its pair rows, back-transformed); both count against
@@ -454,7 +462,7 @@ impl Dressed {
             }
             t.unpack_square(p0, p1, &mut scratch, &mut pair_rows)?;
             f(ferric_integrals::three_index_source::AuxBlock {
-                p0,
+                p0: first + p0,
                 data: scratch.view(),
             })?;
             p0 = p1;
@@ -463,16 +471,21 @@ impl Dressed {
     }
 }
 
-impl DfK<'static> {
+impl<'a> DfK<'a> {
     /// DF-K on the pair-major tensor `tensor` ([`crate::df_pair`]), shared
-    /// with the run's RI-J. Single rank; f64; the Cholesky metric route.
+    /// with the run's RI-J; f64; the Cholesky metric route. `ctx`: the ranks
+    /// the tensor's aux rows are spread over ([`PairMajor::build_on`]), whose
+    /// partial K every build sums; `None` on one rank.
+    ///
+    /// [`PairMajor::build_on`]: crate::df_pair::PairMajor::build_on
     pub(crate) fn from_pair_major(
         tensor: std::sync::Arc<crate::df_pair::PairMajor>,
         budget_bytes: usize,
+        ctx: Option<&'a ParallelContext>,
     ) -> Self {
         DfK {
             dressed: Dressed::Pair(tensor),
-            ctx: None,
+            ctx,
             budget_bytes,
             precision: RiKPrecision::F64,
             layout: DressedLayout::PackedF64,
@@ -499,52 +512,85 @@ impl DfK<'static> {
     /// The size and pool checks come before the `O(naux³)` factorisation; a
     /// decline after the metric or the factor were computed hands them on,
     /// so the aux-major route computes neither again.
+    ///
+    /// On several ranks of `ctx` the tensor is spread over them
+    /// ([`PairMajor::build_on`]) and every decision is agreed (`all_true`):
+    /// the gate, the budget and pool test (each rank's own share), and the
+    /// Cholesky certificate, at the same three serial points on every rank,
+    /// so the ranks take one route together. One rank: no collective.
+    ///
+    /// [`PairMajor::build_on`]: crate::df_pair::PairMajor::build_on
     pub(crate) fn try_pair_major(
+        ctx: &ParallelContext,
         op: Operator,
-        obs: &PreparedBasis,
-        dfbs: &PreparedBasis,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
         budget_bytes: usize,
         thresh: f64,
         precision: RiKPrecision,
         gc_rotation: Option<crate::direct_jk::GcRotate>,
     ) -> Result<PairRoute<std::sync::Arc<crate::df_pair::PairMajor>>, FerricError> {
         use crate::df_pair::PairMajor;
-        if !crate::df_pair::pair_layout_requested()? {
+        let what = "pair-major set-up";
+        // `FERRIC_DF_LAYOUT` and `FERRIC_DFK_METRIC` are each rank's own
+        // environment: their parse is agreed, then the request, before any
+        // rank declines, so no rank returns while the others wait in a vote.
+        let requested = agree_ok(ctx, crate::df_pair::pair_layout_requested(), what)?;
+        if !ctx.all_true(requested) {
             return Ok(PairRoute::Declined(None));
         }
+        let setting = agree_ok(ctx, effective_metric_setting(), what)?;
         let nao = obs.nbasis();
-        if op.kind != ferric_integrals::operator::OperatorKind::Coulomb
-            || op.is_composite()
-            || device_may_take_k(nao)
-            || square_forced()
-            || effective_precision(precision) != RiKPrecision::F64
-            || !attempts_cholesky(op, effective_metric_setting()?)
-        {
+        let eligible = op.kind == ferric_integrals::operator::OperatorKind::Coulomb
+            && !op.is_composite()
+            && !device_may_take_k(nao)
+            && !square_forced()
+            && effective_precision(precision) == RiKPrecision::F64
+            && attempts_cholesky(op, setting);
+        if !ctx.all_true(eligible) {
             return Ok(PairRoute::Declined(None));
         }
-        let v = coulomb_metric_2c(op, dfbs)?;
+        let v = agree_ok(ctx, coulomb_metric_2c(op, dfbs), what)?;
         let declined = |v, cholesky| Ok(PairRoute::Declined(Some(MetricWork { v, cholesky })));
         let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
         // The tensor is held on the column-rotated shells the direct builder
         // uses (`[scf] gc_rotation`, else `FERRIC_GC_ROTATE`, default both
         // stages): a generally contracted basis fills faster and screens
         // more pairs there.
-        let level = match crate::direct_jk::GcRotate::resolve(gc_rotation) {
-            Ok(rotate) => rotate.level(),
+        // `FERRIC_GC_ROTATE` too is each rank's own: its parse is agreed,
+        // and so is the certificate that decides between its error and a
+        // decline, so the ranks leave together.
+        let level = crate::direct_jk::GcRotate::resolve(gc_rotation);
+        if !ctx.all_true(level.is_ok()) {
             // A malformed value is reported only for a metric the Cholesky
             // route certifies, as when the factor was computed first.
-            Err(e) => {
-                return match timed_certified_cholesky(&v) {
-                    None => declined(v, Some(None)),
-                    Some(_) => Err(e),
-                }
+            let certified = timed_certified_cholesky(&v).is_some();
+            if !all_ranks_vote_cholesky(Some(ctx), certified) {
+                return declined(v, Some(None));
             }
-        };
-        let Some(plan) = PairMajor::plan(op, obs, dfbs, (q_aux_max, thresh), level, budget_bytes)?
-        else {
+            return Err(level.err().unwrap_or_else(|| {
+                FerricError::General(format!(
+                    "{what}: another rank's gc_rotation failed (its error is in its own output)"
+                ))
+            }));
+        }
+        let level = level?.level();
+        let plan = PairMajor::plan_on(
+            ctx,
+            op,
+            (obs, dfbs),
+            (q_aux_max, thresh),
+            level,
+            budget_bytes,
+        );
+        // Exactly one vote per decision on every rank, whatever it decided:
+        // a rank whose plan failed (the rotation, the Schwarz bounds) fails
+        // with the others instead of leaving them in the vote.
+        let Some(plan) = crate::rank_agree::agree_plan(ctx, plan, what)? else {
             return declined(v, None);
         };
-        let Some(linv) = timed_certified_cholesky(&v) else {
+        let linv = timed_certified_cholesky(&v);
+        let certified_everywhere = all_ranks_vote_cholesky(Some(ctx), linv.is_some());
+        let Some(linv) = linv.filter(|_| certified_everywhere) else {
             drop(plan); // releases the tensor's pool charge
             return declined(v, Some(None));
         };
@@ -1021,21 +1067,7 @@ pub(crate) fn certified_cholesky_factor(v: &Array2<f64>) -> Option<Array2<f64>> 
 /// follows each rank's BLAS thread count, the env var or the capture may
 /// differ), so it is reduced here.
 fn all_ranks_vote_cholesky(ctx: Option<&ParallelContext>, local: bool) -> bool {
-    #[cfg(feature = "mpi")]
-    if let Some(world) = ctx.filter(|c| c.size > 1).and_then(|c| c.world()) {
-        use mpi::traits::CommunicatorCollectives;
-        let mine = [i32::from(local)];
-        let mut all = [0i32];
-        world.all_reduce_into(
-            &mine[..],
-            &mut all[..],
-            mpi::collective::SystemOperation::min(),
-        );
-        return all[0] == 1;
-    }
-    #[cfg(not(feature = "mpi"))]
-    let _ = ctx;
-    local
+    ctx.map_or(local, |c| c.all_true(local))
 }
 
 /// The dressing factor `M` of DF-K's metric and the route that produced it,
@@ -1402,10 +1434,27 @@ impl<'a> DfK<'a> {
         raw.release_scratch();
         t_st.end();
 
-        let ctx = ctx.filter(|c| c.size > 1);
-        Ok(DfK {
-            dressed: Dressed::Source(dressed),
+        Ok(Self::from_dressed(
+            dressed,
+            (stored, layout, nominal_layout),
+            metric_route,
+            budget_bytes,
             ctx,
+        ))
+    }
+
+    /// A DF-K over the dressed band `dressed`, stored at `stored` in
+    /// `layout` (`nominal`: the layout the request and the inputs determine).
+    fn from_dressed(
+        dressed: ThreeIndexSource,
+        (stored, layout, nominal_layout): (RiKPrecision, DressedLayout, DressedLayout),
+        metric_route: DfkMetricRoute,
+        budget_bytes: usize,
+        ctx: Option<&'a ParallelContext>,
+    ) -> Self {
+        DfK {
+            dressed: Dressed::Source(dressed),
+            ctx: ctx.filter(|c| c.size > 1),
             budget_bytes,
             precision: stored,
             layout,
@@ -1413,7 +1462,217 @@ impl<'a> DfK<'a> {
             metric_route,
             #[cfg(feature = "gpu")]
             device: crate::df_k_gpu::DeviceSlot::default(),
-        })
+        }
+    }
+
+    /// The aux-major RI-JK tensors of several ranks from ONE fill spread
+    /// over them ([`crate::df_aux_dist`]): this rank's packed dressed band as
+    /// a DF-K at `precision`, and its packed raw band for RI-J
+    /// ([`crate::df_j::DfJ::from_source_beside`]). `Ok(Err(metric))` (every
+    /// rank alike) when the route declines: one rank, an explicit
+    /// `jk_storage` other than `auto`/`memory`, a `[gpu]` mode that may
+    /// build K on the device, the forced square tensor, bands and rounds
+    /// that do not fit every rank's budget, or a rank whose memory pool
+    /// cannot hold its two bands. The caller then builds the tensors as
+    /// before, each rank filling the whole raw tensor. Every step that can
+    /// fail on one rank alone before a collective is agreed first
+    /// ([`agree_ok`]), so the ranks fail or decline together.
+    ///
+    /// The metric factor is the one [`dfk_metric_factor`] agrees on, taken
+    /// from rank 0 so every rank dresses with the same bits.
+    pub(crate) fn try_distributed_aux(
+        ctx: &'a ParallelContext,
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        budget_bytes: usize,
+        precision: RiKPrecision,
+        metric: Option<MetricWork>,
+    ) -> Result<Result<(Self, ThreeIndexSource), Option<MetricWork>>, FerricError> {
+        use ferric_integrals::three_index_source::{jk_storage, JkStorage};
+        let (nao, naux) = (obs.nbasis(), dfbs.nbasis());
+        let requested = effective_precision(precision);
+        // `reduces`, not `size > 1`: the set-up exchange needs a live world. A
+        // context pinned to one rank of several without one (`for_rank`, a
+        // rank-local test of the band) builds its band alone, as before.
+        let eligible = ctx.reduces()
+            && matches!(jk_storage(), JkStorage::Auto | JkStorage::Memory)
+            && !device_may_take_k(nao)
+            && !(requested == RiKPrecision::F64 && square_forced());
+        if !ctx.all_true(eligible) {
+            return Ok(Err(metric));
+        }
+        let band = ctx.aux_band(naux);
+        let Some((layout, plan)) = crate::df_aux_dist::Plan::agreed(ctx, obs, naux, budget_bytes)
+        else {
+            return Ok(Err(metric));
+        };
+        // The pool must hold this rank's two f64 bands (raw and dressed) from
+        // the first round on, on EVERY rank: charged here and agreed, so a
+        // rank whose pool is short declines with the others before any of
+        // them fills, and they all take the per-rank builders (which pick a
+        // tier the pool holds, spilled if need be) instead of that rank
+        // failing alone on its band's hard charge after the fill. An f32
+        // request also holds the f32 band from the start: it is allocated
+        // while both f64 bands are still live (the conversion's peak, 20
+        // bytes per element), so the pool must have that peak, not 16.
+        let elems = (band.1 - band.0).saturating_mul(nao * (nao + 1) / 2);
+        let mut conversion = None;
+        let held = crate::df_aux_dist::reserve_agreed(
+            ctx,
+            "DF RI-JK raw + dressed bands (distributed fill)",
+            elems.saturating_mul(16),
+            |label, bytes| {
+                let held = ferric_core::memory::pool::try_reserve_global(label, bytes)?;
+                if requested == RiKPrecision::F32 {
+                    conversion = Some(ferric_core::memory::pool::try_reserve_global(
+                        "DF RI-K f32 band (distributed fill conversion)",
+                        elems.saturating_mul(4),
+                    )?);
+                }
+                Some(held)
+            },
+        );
+        let Some(held) = held else {
+            return Ok(Err(metric));
+        };
+        let what = "aux-major MPI set-up";
+        let (v, tried) = match metric {
+            Some(MetricWork { v, cholesky }) => (v, cholesky),
+            None => (agree_ok(ctx, coulomb_metric_2c(op, dfbs), what)?, None),
+        };
+        // Every rank must broadcast `naux²` values: the factor's shape (and
+        // any error making it) is agreed before the broadcast.
+        let factor = dfk_metric_factor(op, dfbs, &v, tried, Some(ctx)).and_then(|(f, r)| {
+            if f.dim() == (naux, naux) && f.is_standard_layout() {
+                Ok((f, r))
+            } else {
+                Err(FerricError::General(format!(
+                    "{what}: the DF-K metric factor is {:?}, expected ({naux}, {naux})",
+                    f.dim()
+                )))
+            }
+        });
+        let (mut factor, route) = agree_ok(ctx, factor, what)?;
+        drop(v);
+        ctx.broadcast_from_root(factor.as_slice_mut().expect("checked standard layout"));
+        let t_st = ferric_core::timing::Stage::start("dfk:dress");
+        let (raw, dressed) = crate::df_aux_dist::fill_and_exchange(
+            ctx,
+            op,
+            (obs, dfbs),
+            (&layout, &plan),
+            (&factor, route == DfkMetricRoute::Cholesky),
+        )?;
+        t_st.end();
+        // The bands' own (hard) charges take over the reserved bytes, each
+        // released just before the charge it makes room for.
+        let built = Self::hold_distributed_bands(
+            (raw, dressed),
+            (naux, nao),
+            band,
+            budget_bytes,
+            (requested, held, conversion),
+        );
+        // Agreed as well: a rank whose pool moved between the release above
+        // and the charges (another user of the pool in this process) must
+        // not leave the others with a route it cannot hold.
+        if !ctx.all_true(built.is_ok()) {
+            if let Err(e) = &built {
+                eprintln!(
+                    "[ferric] RI-JK: the distributed aux-major set-up declined on this rank: {e}"
+                );
+            }
+            return Ok(Err(None));
+        }
+        let (dressed, stored, layout_kind, raw) = built?;
+        crate::df_aux_dist::note_taken();
+        let df_k = Self::from_dressed(
+            dressed,
+            (stored, layout_kind, layout_kind),
+            route,
+            budget_bytes,
+            Some(ctx),
+        );
+        Ok(Ok((df_k, raw)))
+    }
+
+    /// The distributed fill's packed `(raw, dressed)` bands as sources: the
+    /// dressed one at `requested` (f64 when a value is beyond the f32 range),
+    /// the raw one at f64, each hard-charged to the pool. `held` reserves the
+    /// two f64 bands and `conversion` (an f32 request) the f32 band; each is
+    /// released just before the charge that takes its bytes over, so the pool
+    /// covers every byte live at once: the f32 band is charged while `held`
+    /// still covers the two f64 bands it is converted beside.
+    #[allow(clippy::type_complexity)]
+    fn hold_distributed_bands(
+        (raw, dressed): (Array2<f64>, Array2<f64>),
+        shape: (usize, usize),
+        band: (usize, usize),
+        budget_bytes: usize,
+        (requested, held, conversion): (
+            RiKPrecision,
+            ferric_core::memory::pool::Reservation,
+            Option<ferric_core::memory::pool::Reservation>,
+        ),
+    ) -> Result<
+        (
+            ThreeIndexSource,
+            RiKPrecision,
+            DressedLayout,
+            ThreeIndexSource,
+        ),
+        FerricError,
+    > {
+        let label = "DF 3-index dressed B[P,mn] packed";
+        let mut held = Some(held);
+        let (dressed, stored, layout_kind) = if requested == RiKPrecision::F32 {
+            drop(conversion);
+            let rounding = if truncate_dfk_f32() {
+                F32Rounding::TowardZero
+            } else {
+                F32Rounding::Nearest
+            };
+            match ThreeIndexSource::from_packed_band_f32(
+                dressed,
+                shape,
+                band,
+                rounding,
+                "DF 3-index dressed B[P,mn] packed f32",
+            )? {
+                Ok(src) => {
+                    drop(held.take());
+                    (src, RiKPrecision::F32, DressedLayout::PackedF32)
+                }
+                Err((back, (row, col, value))) => {
+                    drop(held.take());
+                    ferric_core::gpu::stats::note_mixed_fallback(
+                        ferric_core::gpu::MixedKernel::DfkF32,
+                        ferric_core::gpu::stats::MixedFallback::F32Range,
+                    );
+                    eprintln!(
+                        "[ferric] RI-K: ri_k_precision = \"f32\" but the dressed tensor stays \
+                         f64 (B[{row}, {col}] = {value:e} is beyond the f32 range)"
+                    );
+                    let src =
+                        ThreeIndexSource::from_packed_band(back, shape, band, budget_bytes, label)?;
+                    (src, RiKPrecision::F64, DressedLayout::PackedF64)
+                }
+            }
+        } else {
+            drop(held.take());
+            let src =
+                ThreeIndexSource::from_packed_band(dressed, shape, band, budget_bytes, label)?;
+            (src, RiKPrecision::F64, DressedLayout::PackedF64)
+        };
+        drop(held);
+        let raw = ThreeIndexSource::from_packed_band(
+            raw,
+            shape,
+            band,
+            budget_bytes,
+            "DF 3-index (P|mn) in-core packed",
+        )?;
+        Ok((dressed, stored, layout_kind, raw))
     }
 
     /// How the auxiliary metric was factored for the dressing
@@ -1723,7 +1982,7 @@ impl DfK<'_> {
         if let Dressed::Pair(t) = &self.dressed {
             let band = crate::reduce::resolve_band_bytes(self.budget_bytes);
             t.build_k_occ_banded(c_occ, k, band)?;
-            self.reduce_k_across_ranks(k);
+            crate::df_pair::reduce_band_partial(self.ctx, k);
             return Ok(0);
         }
 
@@ -2041,6 +2300,65 @@ mod tests {
     use ferric_core::mol::Molecule;
     use ferric_core::parallel::ParallelContext;
     use ndarray_linalg::{Eigh, UPLO};
+
+    /// The aux-major tensors of a rank whose band is EMPTY, as the
+    /// distributed fill (`crate::df_aux_dist`) hands them over (packed bands
+    /// of no rows): DF-K's density and occupied paths and RI-J give zero
+    /// partials, with no zero-row BLAS call.
+    #[test]
+    fn an_empty_aux_major_band_gives_zero_k_and_j() {
+        use crate::fock::JBuilder;
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+        let aux =
+            PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
+        let (n, naux) = (obs.nbasis(), aux.nbasis());
+        let empty = |label| {
+            ThreeIndexSource::from_packed_band(
+                Array2::zeros((0, n * (n + 1) / 2)),
+                (naux, n),
+                (naux, naux),
+                usize::MAX / 4,
+                label,
+            )
+            .unwrap()
+        };
+        let mut dfk = DfK::from_dressed(
+            empty("test dressed band"),
+            (
+                RiKPrecision::F64,
+                DressedLayout::PackedF64,
+                DressedLayout::PackedF64,
+            ),
+            DfkMetricRoute::Cholesky,
+            usize::MAX / 4,
+            None,
+        );
+        let c = Array2::from_shape_fn((n, 5), |(i, j)| ((i * 7 + j * 3) % 11) as f64 - 5.0);
+        let d = c.dot(&c.t());
+        let zero = Array2::<f64>::zeros((n, n));
+        for occ in [false, true] {
+            let mut k = Array2::<f64>::from_elem((n, n), 1.0);
+            if occ {
+                dfk.build_from_occ(&c, &mut k).unwrap();
+            } else {
+                dfk.build(&d, &mut k).unwrap();
+            }
+            assert!(k == zero, "DF-K (occ = {occ}) on an empty band");
+        }
+        let mut dfj = crate::df_j::DfJ::from_source_beside(
+            empty("test raw band"),
+            Operator::coulomb(),
+            &aux,
+            (usize::MAX / 4, 0),
+            None,
+            crate::df_j::RiJPrecision::F64,
+        )
+        .unwrap();
+        let mut j = Array2::<f64>::from_elem((n, n), 1.0);
+        dfj.build(&d, &mut j).unwrap();
+        assert!(j == zero, "RI-J on an empty band");
+    }
 
     /// Catches: a factor of the wrong rank or sign (a dropped negative part, a
     /// missing √λ, a wrong cut), a factored K that differs from the density
@@ -2433,7 +2751,7 @@ H 0.93 0 -0.26
                     .unwrap();
                 pool.install(|| {
                     PAIR_UNPACK_BLOCK_BYTES_OVERRIDE.with(|c| c.set(block_bytes));
-                    let mut dfk = DfK::from_pair_major(t.clone(), usize::MAX);
+                    let mut dfk = DfK::from_pair_major(t.clone(), usize::MAX, None);
                     let mut blocks = Vec::new();
                     dfk.dressed
                         .for_each_block(|blk| {

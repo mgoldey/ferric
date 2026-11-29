@@ -478,7 +478,9 @@ fn rhf_hessian_parts_with(
     add_extra_first_order(&mut first, mol, prep, config)?;
     phases.stop(t);
     let t = phases.begin("CPHF");
-    let df_j = route_j.map(|r| df_j_builder(mol, prep, r)).transpose()?;
+    let df_j = route_j
+        .map(|r| df_j_builder(ctx, mol, prep, r))
+        .transpose()?;
     let df_k = route_k
         .filter(|_| !rik_mutants.cphf_exact_k)
         .map(|r| df_k_builder(mol, prep, r))
@@ -497,7 +499,12 @@ fn rhf_hessian_parts_with(
 
 /// The `DfJ` the SCF used (same auxiliary basis, operator and budget; the
 /// Cholesky factor of the same metric), for the Coulomb part of the CPHF `G`.
+///
+/// The f32 decision is agreed over `ctx` ([`crate::df_j::DfJ::new_with_precision_on`]):
+/// the budget is each rank's own, and a KS SCF's can differ between ranks
+/// (its cgroup ceiling is taken less this rank's own XC plan).
 fn df_j_builder(
+    ctx: &ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
     route: &crate::result::DfJkRoute,
@@ -507,7 +514,8 @@ fn df_j_builder(
     })?;
     let dfbs = crate::df_gradient::aux_basis(mol, name)?;
     // The CPHF response J reads the integrals at the SCF's RI-J precision.
-    crate::df_j::DfJ::new_with_precision(
+    crate::df_j::DfJ::new_with_precision_on(
+        Some(ctx),
         route.op,
         prep,
         &dfbs,
@@ -3629,7 +3637,7 @@ fn solve_cphf_blocks_of(
             Ok(av)
         };
         let solved =
-            pcg_block(matvec, &rhs, &precond).map_err(|(i, e)| at_coordinate(x0 + i, e))?;
+            pcg_block(g.ctx, matvec, &rhs, &precond).map_err(|(i, e)| at_coordinate(x0 + i, e))?;
         let xs_vo: Vec<&Array2<f64>> = solved.iter().map(|s| &s.0).collect();
         let g1 = response(&xs_vo)?;
         let xc_e1 = rotation_xc_oo(g, &xs_vo, xc_oo.as_deref(), nocc);
@@ -3774,7 +3782,7 @@ fn solve_ucphf_blocks_of(
                 .collect())
         };
         let solved =
-            pcg_block(matvec, &rhs, &precond).map_err(|(i, e)| at_coordinate(x0 + i, e))?;
+            pcg_block(g.ctx, matvec, &rhs, &precond).map_err(|(i, e)| at_coordinate(x0 + i, e))?;
         let us: Vec<[Array2<f64>; 2]> = solved.iter().map(|s| unpack(&s.0, frames)).collect();
         let v1 = response(&us)?;
         let xc_e1 = rotation_xc_oo_uhf(g, &us, xc_oo.as_deref(), nocc);
@@ -3845,7 +3853,15 @@ fn rotation_xc_oo_uhf(
 /// [`pcg`]'s recurrence and stops on its own, and `apply` sees the search
 /// directions of all still-running systems at once (one batched operator
 /// application per iteration). An error carries the index of its system.
+///
+/// Under several ranks of `ctx` the right-hand sides and every operator
+/// application are rank 0's ([`crate::driver::hold_root_state`]): the
+/// application is a collective when it builds exact J or K, and its fitted
+/// part comes from each rank's own builders, so without the broadcast a
+/// residual test or the positive-definiteness check could stop one rank
+/// and not another. On one rank nothing is broadcast.
 fn pcg_block<F>(
+    ctx: &ParallelContext,
     mut apply: F,
     rhs: &[Array2<f64>],
     precond: &[Array2<f64>],
@@ -3853,6 +3869,22 @@ fn pcg_block<F>(
 where
     F: FnMut(&[&Array2<f64>]) -> Result<Vec<Array2<f64>>, FerricError>,
 {
+    let hold = |v: &mut Vec<Array2<f64>>| {
+        crate::driver::hold_root_state(ctx, &mut v.iter_mut().collect::<Vec<_>>(), &mut []);
+    };
+    let mut held_rhs = rhs.to_vec();
+    hold(&mut held_rhs);
+    let rhs = &held_rhs[..];
+    let mut apply = |ps: &[&Array2<f64>]| -> Result<Vec<Array2<f64>>, FerricError> {
+        let out = apply(ps).and_then(|o| {
+            crate::rank_agree::fault_point(crate::rank_agree::stage::CPHF_APPLY).map(|()| o)
+        });
+        // Agreed before the broadcast: the application ends in each rank's
+        // own fitted part.
+        let mut out = crate::rank_agree::agree_ok(ctx, out, crate::rank_agree::stage::CPHF_APPLY)?;
+        hold(&mut out);
+        Ok(out)
+    };
     struct State {
         x: Array2<f64>,
         r: Array2<f64>,

@@ -100,6 +100,51 @@ pub fn finalize_mpi() {
     }
 }
 
+/// `(rank, size)` of MPI_COMM_WORLD, recorded when this process initialized
+/// MPI; unset when it never did (feature off, or no [`ParallelContext::new`]
+/// yet).
+static WORLD: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+
+/// `(rank, size)` of the MPI world this process initialized, `None` when MPI
+/// was never initialized here (a build without the `mpi` feature, or before
+/// the first [`ParallelContext::new`]). A plain run of an `mpi` build is
+/// `Some((0, 1))`.
+pub fn mpi_world() -> Option<(usize, usize)> {
+    WORLD.get().copied()
+}
+
+/// Whether the process at `world` (as [`mpi_world`] gives it) is the one that
+/// writes a run's artifacts: rank 0 of an MPI world, and every process outside
+/// one.
+pub fn is_writer(world: Option<(usize, usize)>) -> bool {
+    world.is_none_or(|(rank, _)| rank == 0)
+}
+
+/// Whether THIS process writes the run's artifacts (the JSON run log, MD
+/// trajectories, saved references): [`is_writer`] of [`mpi_world`]. Under
+/// `mpirun -np N` only rank 0 does; every rank computes the same result, so
+/// one copy is the whole record and N writers would race on one path.
+pub fn writes_artifacts() -> bool {
+    is_writer(mpi_world())
+}
+
+/// End the job now: `MPI_Abort` on MPI_COMM_WORLD with `code` when this
+/// process initialized MPI and has not finalized it, so every rank stops,
+/// including one blocked in a collective that the failing rank will never
+/// join; otherwise `std::process::exit(code)`.
+///
+/// The error path of an MPI run: a rank that fails while its peers wait in a
+/// collective cannot finalize (MPI_Finalize is collective too), and exiting
+/// without it leaves the teardown to the launcher. Open MPI then reports the
+/// job as aborted with `code`.
+pub fn abort_mpi(code: i32) -> ! {
+    #[cfg(feature = "mpi")]
+    if mpi_world().is_some() && !MPI_FINALIZED.load(std::sync::atomic::Ordering::SeqCst) {
+        SimpleCommunicator::world().abort(code);
+    }
+    std::process::exit(code)
+}
+
 /// Initialize MPI once per process (parking the `Universe` until
 /// [`finalize_mpi`]) and return this rank's `(rank, size)`, or `None` when MPI
 /// did not initialize here. Panics after [`finalize_mpi`].
@@ -132,8 +177,10 @@ fn init_world() -> Option<(usize, usize)> {
     });
     let initialized = cell.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     initialized.then(|| {
-        let w = SimpleCommunicator::world();
-        (w.rank() as usize, w.size() as usize)
+        *WORLD.get_or_init(|| {
+            let w = SimpleCommunicator::world();
+            (w.rank() as usize, w.size() as usize)
+        })
     })
 }
 
@@ -310,20 +357,65 @@ impl ParallelContext {
     /// an `ndarray` goes through [`Self::all_reduce_sum_array`], which takes
     /// care of the layout. Call it from a serial reduction point only (see
     /// `world()`).
+    ///
+    /// The reduction is IN PLACE (`MPI_IN_PLACE`): MPI reads and writes `data`
+    /// itself, so no second buffer of `data.len()` is allocated or copied
+    /// back. The sum is MPI's own `MPI_SUM` over the same communicator as a
+    /// two-buffer `MPI_Allreduce`, and gives the same bits (pinned by the
+    /// `mpi_reduce_in_place` test). Lengths above `i32::MAX` (MPI's count
+    /// type) go in consecutive chunks; see [`Self::all_reduce_sum_in_chunks`].
     pub fn all_reduce_sum(&self, data: &mut [f64]) {
+        self.all_reduce_sum_in_chunks(data, i32::MAX as usize);
+    }
+
+    /// [`Self::all_reduce_sum`] in consecutive chunks of at most `max_count`
+    /// elements (clamped to `1..=i32::MAX`), one in-place `MPI_Allreduce`
+    /// each. Every rank must pass the same length and `max_count`. Public
+    /// so the chunk edges are testable at small sizes; callers want
+    /// [`Self::all_reduce_sum`].
+    #[doc(hidden)]
+    pub fn all_reduce_sum_in_chunks(&self, data: &mut [f64], max_count: usize) {
         #[cfg(feature = "mpi")]
         if let Some(world) = self.world() {
-            use mpi::traits::CommunicatorCollectives;
-            let mut global = vec![0.0_f64; data.len()];
-            world.all_reduce_into(
-                data,
-                global.as_mut_slice(),
-                mpi::collective::SystemOperation::sum(),
-            );
-            data.copy_from_slice(&global);
+            use mpi::collective::SystemOperation;
+            use mpi::datatype::Equivalence;
+            use mpi::raw::AsRaw;
+
+            extern "C" {
+                /// `MPI_IN_PLACE` from the linked library's own `mpi.h`
+                /// (`src/mpi_in_place.c`); rsmpi 0.7 does not expose it.
+                fn ferric_mpi_in_place() -> *mut std::ffi::c_void;
+            }
+
+            let max_count = max_count.clamp(1, i32::MAX as usize);
+            for chunk in data.chunks_mut(max_count) {
+                let count = std::ffi::c_int::try_from(chunk.len())
+                    .expect("chunk length is clamped to i32::MAX");
+                // SAFETY: MPI_Allreduce with sendbuf = MPI_IN_PLACE reads its
+                // input from and writes its result to recvbuf. `chunk` is an
+                // exclusively borrowed, initialized run of `count` f64 for the
+                // whole (blocking) call, matched by the MPI_DOUBLE datatype
+                // (`f64::equivalent_datatype`); nothing else aliases it. The
+                // communicator is MPI_COMM_WORLD, valid while the parked
+                // Universe lives, and we are at a serial reduction point (see
+                // `world()`), as MPI_THREAD_SERIALIZED requires. Its error
+                // handler is MPI_ERRORS_ARE_FATAL, so a failure aborts rather
+                // than returning; the code is checked anyway.
+                let rc = unsafe {
+                    mpi::ffi::MPI_Allreduce(
+                        ferric_mpi_in_place(),
+                        chunk.as_mut_ptr().cast(),
+                        count,
+                        f64::equivalent_datatype().as_raw(),
+                        SystemOperation::sum().as_raw(),
+                        world.as_raw(),
+                    )
+                };
+                assert_eq!(rc, 0, "in-place MPI_Allreduce returned error code {rc}");
+            }
         }
         #[cfg(not(feature = "mpi"))]
-        let _ = data;
+        let _ = (data, max_count);
     }
 
     /// `(max, min)` of `value` over the ranks. With nothing to reduce
@@ -368,6 +460,13 @@ impl ParallelContext {
     /// in place, any other through a standard-layout copy. With nothing to
     /// reduce ([`Self::reduces`] false) the array is not touched, so no
     /// layout can make this fail.
+    ///
+    /// The copy is kept on purpose for every non-standard layout, a
+    /// contiguous column-major one included: reducing such an array in its
+    /// MEMORY order would be right only if every rank's array had the same
+    /// strides, which nothing here can check without another collective.
+    /// The SCF's reduced matrices (J, K, `d_P`, the RI-MP2 `g_i`) are built
+    /// standard-layout, so they take the in-place branch and copy nothing.
     pub fn all_reduce_sum_array<S, D>(&self, a: &mut ndarray::ArrayBase<S, D>)
     where
         S: ndarray::DataMut<Elem = f64>,
@@ -571,6 +670,218 @@ pub fn physical_cores_from_sysfs(cpu_root: &str) -> Option<usize> {
     }
 }
 
+/// The MPI world size the launcher announces in the environment, before
+/// `MPI_Init`: `OMPI_COMM_WORLD_SIZE` (Open MPI), `MV2_COMM_WORLD_SIZE`
+/// (MVAPICH2), `PMI_SIZE` (MPICH / Hydra, Slurm PMI), in that order; `None`
+/// when none parses as a positive count.
+#[doc(hidden)]
+pub fn world_ranks_hint_with(get: impl Fn(&str) -> Option<String>) -> Option<usize> {
+    ["OMPI_COMM_WORLD_SIZE", "MV2_COMM_WORLD_SIZE", "PMI_SIZE"]
+        .into_iter()
+        .filter_map(|k| get(k)?.trim().parse::<usize>().ok())
+        .find(|&n| n >= 1)
+}
+
+/// What sizes this rank's threads (see [`plan_rank_threads`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RankThreadInputs {
+    /// MPI world size (1 outside a multi-rank launch).
+    pub world_ranks: usize,
+    /// Ranks sharing this node ([`local_ranks_per_node`]).
+    pub local_ranks: usize,
+    /// Physical cores of the node ([`physical_cores`]).
+    pub physical_cores: usize,
+    /// Physical cores in this process's CPU affinity mask, `None` when it
+    /// cannot be read ([`affinity_physical_cores`]).
+    pub affinity_cores: Option<usize>,
+    /// `RAYON_NUM_THREADS` when the user set it: `Some(0)` is rayon's "the
+    /// default", a value that does not parse is `Some(0)` too.
+    pub explicit_threads: Option<usize>,
+    /// `FERRIC_BLAS_THREADS` when the user set it to a positive count
+    /// ([`crate::blas_threads::env_serial_blas_threads_with`]).
+    pub explicit_blas_threads: Option<usize>,
+}
+
+/// The CLI's decision for this rank's threads.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RankThreadPlan {
+    /// The pool width to install, `None` to leave rayon's own default (or the
+    /// user's `RAYON_NUM_THREADS`) alone.
+    pub threads: Option<usize>,
+    /// The rank's serial-section BLAS width (`None`: rayon's own default
+    /// width, unknown here), which its `FERRIC_BLAS_THREADS` warning is about.
+    /// Not applied from here: the serial sections, and the OpenBLAS pool each
+    /// park cuts to them, resolve the same figure from the same sources
+    /// ([`crate::blas_threads::opt_in_blas_threads`]: `FERRIC_BLAS_THREADS`,
+    /// else the rayon pool's width, which is `threads`).
+    pub serial_blas_threads: Option<usize>,
+    /// Warnings for rank 0 to print: the CPU affinity the launcher gave this
+    /// rank is narrower than the threads it would run; the ranks' explicit
+    /// serial-section widths add up to more than the node's physical cores.
+    pub warnings: Vec<String>,
+}
+
+/// Threads for one rank of a multi-rank MPI launch, and whether the
+/// launcher's core binding or the user's BLAS width is in the way. A pure
+/// function of its inputs.
+///
+/// * One rank (`world_ranks <= 1`, a plain run or `mpirun -np 1`): nothing
+///   changes, the plan is empty.
+/// * An explicit `RAYON_NUM_THREADS` always wins (`threads` stays `None`).
+///   When it exceeds the physical cores in this rank's affinity mask the
+///   threads share those cores, and the plan warns.
+/// * Otherwise `threads = threads_per_rank(local_ranks, physical_cores)`,
+///   capped to the physical cores in the affinity mask, with a warning when
+///   the cap bites. Open MPI binds each rank to one core by default at 2
+///   ranks (`--bind-to core`), so without `--bind-to none` the planned width
+///   would put every thread of a rank on one core.
+/// * `serial_blas_threads` is the rank's rayon width (the planned `threads`,
+///   or a positive `RAYON_NUM_THREADS`), so serial sections stay within the
+///   rank's threads. An explicit `FERRIC_BLAS_THREADS` wins, with a warning
+///   when `local_ranks` times it exceeds the node's physical cores. `None`
+///   (OpenBLAS's pool left alone) only for `RAYON_NUM_THREADS=0` without
+///   `FERRIC_BLAS_THREADS`: rayon's own default width is not known here.
+pub fn plan_rank_threads(i: RankThreadInputs) -> RankThreadPlan {
+    if i.world_ranks <= 1 {
+        return RankThreadPlan::default();
+    }
+    let fix = |t: usize| {
+        format!(
+            "launch with `mpirun --bind-to none` (or `--map-by slot:PE={t}`) so each rank's \
+             threads get cores of their own"
+        )
+    };
+    let share = threads_per_rank(i.local_ranks, i.physical_cores);
+    let mut warnings = Vec::new();
+    // (the pool width to install, the rank's rayon width when known)
+    let (threads, rayon_width) = if let Some(n) = i.explicit_threads {
+        if let Some(a) = i.affinity_cores.filter(|&a| n > a) {
+            warnings.push(format!(
+                "[ferric] warning: RAYON_NUM_THREADS={n}, but the launcher bound this rank to \
+                 {a} physical core(s), so its {n} threads share them; {}",
+                fix(n)
+            ));
+        }
+        (None, (n > 0).then_some(n))
+    } else {
+        let t = match i.affinity_cores {
+            Some(a) if a.max(1) < share => {
+                let a = a.max(1);
+                warnings.push(format!(
+                    "[ferric] warning: the launcher bound this rank to {a} physical core(s); \
+                     running {a} rayon thread(s) per rank instead of {share} ({} ranks on \
+                     {} physical cores); {}",
+                    i.local_ranks,
+                    i.physical_cores,
+                    fix(share)
+                ));
+                a
+            }
+            _ => share,
+        };
+        (Some(t), Some(t))
+    };
+    let serial_blas_threads = match i.explicit_blas_threads {
+        Some(n) => {
+            let ranks = i.local_ranks.max(1);
+            if ranks * n > i.physical_cores {
+                warnings.push(format!(
+                    "[ferric] warning: FERRIC_BLAS_THREADS={n}, so the {ranks} ranks on this \
+                     node run up to {} BLAS threads at once in serial sections on {} physical \
+                     cores; unset it (each rank then uses its rayon width) or set it to at \
+                     most {share}",
+                    ranks * n,
+                    i.physical_cores
+                ));
+            }
+            Some(n)
+        }
+        None => rayon_width,
+    };
+    RankThreadPlan {
+        threads,
+        serial_blas_threads,
+        warnings,
+    }
+}
+
+/// [`plan_rank_threads`] for this process: the launcher's environment, the
+/// node's physical cores, this process's affinity mask, `RAYON_NUM_THREADS`
+/// and `FERRIC_BLAS_THREADS`. Reads the environment only, not MPI, so it can
+/// run before `MPI_Init` and before any thread starts (the global rayon pool
+/// is sized from it). A build without the `mpi` feature always gets the empty
+/// plan: its ranks, if launched by `mpirun`, are independent processes.
+pub fn rank_thread_plan() -> RankThreadPlan {
+    if !MPI_ENABLED {
+        return RankThreadPlan::default();
+    }
+    let get = |k: &str| std::env::var(k).ok();
+    let world_ranks = world_ranks_hint_with(get).unwrap_or(1);
+    if world_ranks <= 1 {
+        return RankThreadPlan::default();
+    }
+    plan_rank_threads(RankThreadInputs {
+        world_ranks,
+        local_ranks: local_ranks_per_node(),
+        physical_cores: physical_cores(),
+        affinity_cores: affinity_physical_cores(),
+        explicit_threads: std::env::var("RAYON_NUM_THREADS")
+            .ok()
+            .map(|v| v.trim().parse::<usize>().unwrap_or(0)),
+        explicit_blas_threads: crate::blas_threads::env_serial_blas_threads_with(get),
+    })
+}
+
+/// Physical cores in this process's CPU affinity mask (`sched_getaffinity`,
+/// SMT siblings collapsed through sysfs as in [`physical_cores`]); `None` off
+/// Linux or when the mask cannot be read. An SMT pair counts once: a rank
+/// bound to one core sees two logical CPUs and gets one thread's worth.
+pub fn affinity_physical_cores() -> Option<usize> {
+    let cpus = affinity_cpus()?;
+    physical_cores_in("/sys/devices/system/cpu", &cpus).or(Some(cpus.len()))
+}
+
+/// The logical CPUs in this process's affinity mask (Linux).
+#[cfg(target_os = "linux")]
+fn affinity_cpus() -> Option<Vec<usize>> {
+    // SAFETY: `cpu_set_t` is a plain bitmask, valid all-zero.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    // SAFETY: the call fills `set`, whose size is passed with it.
+    let rc =
+        unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) };
+    if rc != 0 {
+        return None;
+    }
+    let cpus: Vec<usize> = (0..libc::CPU_SETSIZE as usize)
+        // SAFETY: `cpu` is below CPU_SETSIZE, the size of `set`.
+        .filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &set) })
+        .collect();
+    (!cpus.is_empty()).then_some(cpus)
+}
+
+/// No affinity mask is read off Linux.
+#[cfg(not(target_os = "linux"))]
+fn affinity_cpus() -> Option<Vec<usize>> {
+    None
+}
+
+/// Distinct physical cores among the logical CPUs `cpus`, from
+/// `<cpu_root>/cpuN/topology/thread_siblings_list`; `None` when none of them
+/// has a readable topology. The testable core of
+/// [`affinity_physical_cores`].
+#[doc(hidden)]
+pub fn physical_cores_in(cpu_root: &str, cpus: &[usize]) -> Option<usize> {
+    let sets: std::collections::BTreeSet<String> = cpus
+        .iter()
+        .filter_map(|cpu| {
+            std::fs::read_to_string(format!("{cpu_root}/cpu{cpu}/topology/thread_siblings_list"))
+                .ok()
+                .map(|s| s.trim().to_string())
+        })
+        .collect();
+    (!sets.is_empty()).then_some(sets.len())
+}
+
 /// Pure balanced contiguous partition: item range `[p0, p1)` for `rank` of
 /// `size` over `n` items. First `n % size` ranks get one extra item. Extracted
 /// as a free function so it is unit-testable without an MPI context.
@@ -607,10 +918,350 @@ impl ParallelContext {
     }
 }
 
+/// Typed collectives beyond the all-reduce: a root broadcast and a ragged
+/// all-to-all. Same call-site rule as [`ParallelContext::all_reduce_sum`]:
+/// serial points only, same order on every rank, never inside a rayon worker.
+impl ParallelContext {
+    /// Overwrite `data` on every rank with rank 0's values. No-op without a
+    /// multi-rank world. Every rank must pass the same length.
+    ///
+    /// The tool for state every rank must hold BIT-IDENTICALLY (a reference
+    /// SCF's orbitals, a factored metric): an all-reduce can round
+    /// differently per rank, and a recomputed factor can take a different
+    /// LAPACK path, while a broadcast copies bytes.
+    pub fn broadcast_from_root(&self, data: &mut [f64]) {
+        #[cfg(feature = "mpi")]
+        if let Some(world) = self.world() {
+            use mpi::traits::{Communicator, Root};
+            world.process_at_rank(0).broadcast_into(data);
+        }
+        #[cfg(not(feature = "mpi"))]
+        let _ = data;
+    }
+
+    /// Ragged all-to-all: `send` is the concatenation of this rank's messages
+    /// to ranks `0..size` (`send_counts[s]` values for rank `s`, in order).
+    /// Returns `(recv, offsets)`: the message from rank `r` is
+    /// `recv[offsets[r]..offsets[r + 1]]`. Receive sizes travel first (one
+    /// fixed-size all-to-all), so a receiver needs no prior knowledge of them.
+    /// Without a multi-rank world only the message to this rank itself is
+    /// delivered (for `size == 1`: `send` back unchanged); the others are
+    /// dropped, which is what a pinned [`Self::for_rank`] context simulates.
+    ///
+    /// Errors on EVERY rank, before any data moves, when any rank's counts are
+    /// not one per rank summing to its send length, or when a count or
+    /// displacement does not fit MPI's `int` (nothing here splits a message):
+    /// the ranks vote on each check ([`Self::all_true`]) so none enters an
+    /// exchange the others left. A pinned context has no world to vote with:
+    /// its checks are its own.
+    pub fn all_to_all_v(
+        &self,
+        send: &[f64],
+        send_counts: &[usize],
+    ) -> Result<(Vec<f64>, Vec<usize>), crate::FerricError> {
+        const OP: &str = "all_to_all_v";
+        let size = self.size.max(1);
+        self.agree(OP, check_counts(send.len(), send_counts, size))?;
+        #[cfg(feature = "mpi")]
+        if let Some(world) = self.world() {
+            let recv_counts = exchange_counts(&world, send_counts);
+            let ints = self.agree(OP, mpi_counts(send_counts, &recv_counts, count_limit()))?;
+            let mut recv = vec![0.0_f64; ints.recv_total];
+            alltoallv(
+                &world,
+                (send, &ints.send.0[..], &ints.send.1[..]),
+                (&mut recv[..], &ints.recv.0[..], &ints.recv.1[..]),
+            );
+            let mut offsets: Vec<usize> = ints.recv.1.iter().map(|&d| d as usize).collect();
+            offsets.push(ints.recv_total);
+            return Ok((recv, offsets));
+        }
+        let me = self.rank.min(size - 1);
+        let start: usize = send_counts[..me].iter().sum();
+        let own = send[start..start + send_counts[me]].to_vec();
+        let mut offsets = vec![0usize; size + 1];
+        for o in offsets.iter_mut().skip(me + 1) {
+            *o = own.len();
+        }
+        Ok((own, offsets))
+    }
+}
+
 impl Default for ParallelContext {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Collectives the distributed pair-major RI-JK tensor needs (`ferric_scf::df_pair`):
+/// agreeing on a route, replicating rank 0's metric factor and the set-up exchange.
+impl ParallelContext {
+    /// Whether `local` holds on EVERY rank (a logical AND, one `MIN`
+    /// all-reduce); `local` itself with nothing to reduce. The way ranks agree
+    /// on a route each decided alone, so none enters a collective the others
+    /// skip. Same call-site rule as [`Self::all_reduce_sum`].
+    pub fn all_true(&self, local: bool) -> bool {
+        #[cfg(feature = "mpi")]
+        if let Some(world) = self.world() {
+            use mpi::traits::CommunicatorCollectives;
+            let mine = [i32::from(local)];
+            let mut all = [0i32];
+            world.all_reduce_into(
+                &mine[..],
+                &mut all[..],
+                mpi::collective::SystemOperation::min(),
+            );
+            return all[0] == 1;
+        }
+        local
+    }
+
+    /// One `MPI_Alltoallv`: `send` holds, back to back in rank order, the
+    /// `send_counts[r]` values for each rank `r`; the result holds, back to
+    /// back in rank order, the `recv_counts[s]` values each rank `s` sent
+    /// here. With nothing to reduce the context is its own only peer, so the
+    /// result is `send` itself (the counts must then be one entry each and
+    /// equal). Every count and running total must fit an MPI `int`; a larger
+    /// exchange is refused before any rank sends. Same call-site rule as
+    /// [`Self::all_reduce_sum`].
+    ///
+    /// In a multi-rank world both count vectors must hold one entry per rank,
+    /// the send counts must sum to `send.len()`, and each `recv_counts[s]`
+    /// must equal what rank `s` sends here (checked with one small all-to-all
+    /// of the counts); the ranks vote on every check ([`Self::all_true`])
+    /// before any receive buffer exists, so one rank's bad input is an error
+    /// on every rank, never a rank left alone in the exchange or a mismatched
+    /// pair inside it.
+    pub fn all_to_all_varcount(
+        &self,
+        send: Vec<f64>,
+        send_counts: &[usize],
+        recv_counts: &[usize],
+    ) -> Result<Vec<f64>, crate::FerricError> {
+        const OP: &str = "all_to_all_varcount";
+        #[cfg(feature = "mpi")]
+        if let Some(world) = self.world() {
+            let shape = check_counts(send.len(), send_counts, self.size).and_then(|()| {
+                if recv_counts.len() == self.size {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{} receive counts for {} ranks",
+                        recv_counts.len(),
+                        self.size
+                    ))
+                }
+            });
+            self.agree(OP, shape)?;
+            let peer_sends = exchange_counts(&world, send_counts);
+            let local = check_pairing(recv_counts, &peer_sends)
+                .and_then(|()| mpi_counts(send_counts, recv_counts, count_limit()));
+            let ints = self.agree(OP, local)?;
+            let mut recv = crate::memory::vec_zeros_huge_paged(ints.recv_total);
+            alltoallv(
+                &world,
+                (&send[..], &ints.send.0[..], &ints.send.1[..]),
+                (&mut recv[..], &ints.recv.0[..], &ints.recv.1[..]),
+            );
+            return Ok(recv);
+        }
+        // No world to vote with: the local checks, as documented. One rank
+        // is its own only peer: one count per side.
+        let one_rank_shape = self.size > 1 || send_counts.len() == 1;
+        if !one_rank_shape
+            || send_counts.len() != recv_counts.len()
+            || checked_total(send_counts) != Some(send.len())
+        {
+            return Err(crate::FerricError::General(format!(
+                "{OP}: {} send counts summing to {} for {} values, {} receive counts",
+                send_counts.len(),
+                shown_total(send_counts),
+                send.len(),
+                recv_counts.len()
+            )));
+        }
+        if send_counts != recv_counts {
+            return Err(crate::FerricError::General(format!(
+                "{OP}: one rank must send what it receives"
+            )));
+        }
+        Ok(send)
+    }
+
+    /// Agree on a check each rank made alone (one [`Self::all_true`]), so a
+    /// rank whose own input is bad does not return while its peers go on into
+    /// an exchange: `Ok` on every rank iff `local` is `Ok` on every rank.
+    /// Otherwise every rank errs: with its own reason, or, where its own input
+    /// was fine, saying a peer refused. Without a world (one rank, the `mpi`
+    /// feature off, or a pinned [`Self::for_rank`] context) there is no one to
+    /// vote with and the verdict is `local`'s. Same call-site rule as
+    /// [`Self::all_reduce_sum`]: every rank must reach it.
+    fn agree<T>(&self, op: &str, local: Result<T, String>) -> Result<T, crate::FerricError> {
+        let everywhere = self.all_true(local.is_ok());
+        match local {
+            Err(why) => Err(crate::FerricError::General(format!("{op}: {why}"))),
+            Ok(_) if !everywhere => Err(crate::FerricError::General(format!(
+                "{op}: refused on every rank: another rank's arguments are invalid"
+            ))),
+            Ok(v) => Ok(v),
+        }
+    }
+}
+
+/// `counts`' sum, `None` past `usize::MAX`.
+fn checked_total(counts: &[usize]) -> Option<usize> {
+    counts.iter().try_fold(0usize, |a, &c| a.checked_add(c))
+}
+
+/// [`checked_total`] for an error message.
+fn shown_total(counts: &[usize]) -> String {
+    checked_total(counts).map_or_else(|| "more than usize::MAX".into(), |t| t.to_string())
+}
+
+/// Each `recv_counts[s]` equals `peer_sends[s]`, what rank `s` sends here:
+/// `MPI_Alltoallv` needs every pair of ranks to agree on the amount, and a
+/// mismatch truncates, hangs or leaves stale values depending on the MPI.
+#[cfg(any(test, feature = "mpi"))]
+fn check_pairing(recv_counts: &[usize], peer_sends: &[usize]) -> Result<(), String> {
+    match recv_counts
+        .iter()
+        .zip(peer_sends)
+        .enumerate()
+        .find(|(_, (r, p))| r != p)
+    {
+        None => Ok(()),
+        Some((s, (r, p))) => Err(format!(
+            "this rank expects {r} values from rank {s}, which sends {p}"
+        )),
+    }
+}
+
+/// What every rank sends here, given what this rank sends each (one
+/// fixed-size all-to-all of the counts). `send_counts` must hold one entry
+/// per rank on every rank: vote on that first.
+#[cfg(feature = "mpi")]
+fn exchange_counts(world: &mpi::topology::SimpleCommunicator, send_counts: &[usize]) -> Vec<usize> {
+    use mpi::traits::CommunicatorCollectives;
+    let s: Vec<u64> = send_counts.iter().map(|&c| c as u64).collect();
+    let mut r = vec![0u64; s.len()];
+    world.all_to_all_into(&s[..], &mut r[..]);
+    r.into_iter().map(|v| v as usize).collect()
+}
+
+/// One count per rank, summing (without overflow) to the `len` values sent.
+fn check_counts(len: usize, counts: &[usize], ranks: usize) -> Result<(), String> {
+    if counts.len() == ranks && checked_total(counts) == Some(len) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} counts summing to {} for {ranks} ranks and {len} values",
+        counts.len(),
+        shown_total(counts)
+    ))
+}
+
+/// Both sides of one `MPI_Alltoallv` as MPI `int`s: `(counts, displacements)`
+/// per side, and the receive total.
+#[cfg(any(test, feature = "mpi"))]
+#[derive(Debug, PartialEq)]
+struct MpiCounts {
+    send: (Vec<i32>, Vec<i32>),
+    recv: (Vec<i32>, Vec<i32>),
+    recv_total: usize,
+}
+
+/// `counts` and their running displacements as MPI `int`s, and their total,
+/// if every count, displacement and the total are at most `limit` (itself at
+/// most `i32::MAX`).
+#[cfg(any(test, feature = "mpi"))]
+fn mpi_ints(counts: &[usize], limit: usize) -> Option<(Vec<i32>, Vec<i32>, usize)> {
+    let limit = limit.min(i32::MAX as usize);
+    let (mut c, mut d) = (
+        Vec::with_capacity(counts.len()),
+        Vec::with_capacity(counts.len()),
+    );
+    let mut at = 0usize;
+    for &x in counts {
+        if x > limit || at > limit {
+            return None;
+        }
+        c.push(x as i32);
+        d.push(at as i32);
+        at = at.checked_add(x)?;
+    }
+    (at <= limit).then_some((c, d, at))
+}
+
+/// [`MpiCounts`] for this rank's exchange, or why it does not fit an MPI `int`.
+#[cfg(any(test, feature = "mpi"))]
+fn mpi_counts(send: &[usize], recv: &[usize], limit: usize) -> Result<MpiCounts, String> {
+    let refuse = || {
+        format!(
+            "a count, displacement or total beyond MPI's int ({}) on this rank",
+            limit.min(i32::MAX as usize)
+        )
+    };
+    let (sc, sd, _) = mpi_ints(send, limit).ok_or_else(refuse)?;
+    let (rc, rd, recv_total) = mpi_ints(recv, limit).ok_or_else(refuse)?;
+    Ok(MpiCounts {
+        send: (sc, sd),
+        recv: (rc, rd),
+        recv_total,
+    })
+}
+
+/// The most a ragged exchange hands MPI as one count or displacement: its
+/// `int`, unless a test lowered it ([`set_exchange_count_limit_for_tests`]).
+#[cfg(feature = "mpi")]
+static MPI_COUNT_LIMIT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(i32::MAX as usize);
+
+#[cfg(feature = "mpi")]
+fn count_limit() -> usize {
+    MPI_COUNT_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// TEST HOOK, not API: lower (or, with `usize::MAX`, restore) the count limit
+/// the ragged exchanges enforce on THIS process only, so a multi-rank test can
+/// give one rank an over-`int` exchange without a 16 GB message. Clamped to
+/// `i32::MAX`.
+#[doc(hidden)]
+#[cfg(feature = "mpi")]
+pub fn set_exchange_count_limit_for_tests(limit: usize) {
+    MPI_COUNT_LIMIT.store(
+        limit.min(i32::MAX as usize),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The one `MPI_Alltoallv` both ragged exchanges issue: `(buffer, counts,
+/// displacements)` for the send and the receive side, already as MPI `int`s.
+#[cfg(feature = "mpi")]
+fn alltoallv(
+    world: &mpi::topology::SimpleCommunicator,
+    (send, send_counts, send_displs): (&[f64], &[i32], &[i32]),
+    (recv, recv_counts, recv_displs): (&mut [f64], &[i32], &[i32]),
+) {
+    use mpi::datatype::{Partition, PartitionMut};
+    use mpi::traits::CommunicatorCollectives;
+    let sp = Partition::new(send, send_counts, send_displs);
+    let mut rp = PartitionMut::new(recv, recv_counts, recv_displs);
+    world.all_to_all_varcount_into(&sp, &mut rp);
+}
+
+/// Ranks of a `world`-rank job that share this node, given the launcher's
+/// node-local rank count (`None`: no recognised launcher variable, see
+/// [`local_ranks_hint_with`]). An unrecognised launcher counts every rank as
+/// local: that over-divides a per-node budget on a multi-node run (smaller
+/// per-rank shares) rather than over-committing the node. 1 for `world <= 1`.
+///
+/// Used to split a node's memory budget among its ranks: the LMP2 direct
+/// slab cap and the distributed KS-DFT grid's AO storage.
+pub fn ranks_sharing_node(world: usize, launcher_local: Option<usize>) -> usize {
+    if world <= 1 {
+        return 1;
+    }
+    launcher_local.map_or(world, |l| l.clamp(1, world))
 }
 
 #[cfg(test)]
@@ -840,6 +1491,267 @@ mod tests {
         );
     }
 
+    // ---- the CLI's per-rank global pool (`plan_rank_threads`) -----------
+
+    fn inputs(world: usize, local: usize, cores: usize) -> super::RankThreadInputs {
+        super::RankThreadInputs {
+            world_ranks: world,
+            local_ranks: local,
+            physical_cores: cores,
+            affinity_cores: Some(cores),
+            explicit_threads: None,
+            explicit_blas_threads: None,
+        }
+    }
+
+    /// The one warning of a plan that must have exactly one.
+    fn only_warning(plan: &super::RankThreadPlan) -> &str {
+        match &plan.warnings[..] {
+            [w] => w,
+            other => panic!("expected one warning, got {other:?}"),
+        }
+    }
+
+    /// One rank (a plain run, `mpirun -np 1`) changes nothing, whatever the
+    /// affinity or the env says: no rayon width, no BLAS pool hold, no
+    /// warning.
+    #[test]
+    fn a_single_rank_plan_changes_nothing() {
+        use super::{plan_rank_threads, RankThreadInputs, RankThreadPlan};
+        for affinity_cores in [None, Some(1), Some(6)] {
+            for explicit_threads in [None, Some(12)] {
+                for explicit_blas_threads in [None, Some(12)] {
+                    let plan = plan_rank_threads(RankThreadInputs {
+                        affinity_cores,
+                        explicit_threads,
+                        explicit_blas_threads,
+                        ..inputs(1, 1, 6)
+                    });
+                    assert_eq!(plan, RankThreadPlan::default());
+                }
+            }
+        }
+    }
+
+    /// Unbound ranks get `threads_per_rank`, silently: 2x3, 3x2, 6x1 on 6;
+    /// the serial-section BLAS width is that same figure.
+    #[test]
+    fn unbound_ranks_split_the_node() {
+        use super::plan_rank_threads;
+        for (np, want) in [(2, 3), (3, 2), (4, 1), (6, 1)] {
+            let plan = plan_rank_threads(inputs(np, np, 6));
+            assert_eq!(plan.threads, Some(want), "np {np}");
+            assert_eq!(plan.serial_blas_threads, Some(want), "np {np}");
+            assert!(plan.warnings.is_empty(), "np {np}: {:?}", plan.warnings);
+        }
+        // Unreadable affinity: the rule alone, no warning.
+        let plan = plan_rank_threads(super::RankThreadInputs {
+            affinity_cores: None,
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!(
+            (plan.threads, plan.serial_blas_threads, plan.warnings),
+            (Some(3), Some(3), vec![])
+        );
+        // Ranks spread over nodes: the node-local count splits the node.
+        let plan = plan_rank_threads(inputs(8, 2, 6));
+        assert_eq!((plan.threads, plan.serial_blas_threads), (Some(3), Some(3)));
+    }
+
+    /// The serial-section BLAS width follows the rank's rayon width, so the
+    /// per-rank arithmetic exists once: the planned width, the affinity cap,
+    /// or the user's `RAYON_NUM_THREADS`. Rayon's own default
+    /// (`RAYON_NUM_THREADS=0`) is not known to the plan: OpenBLAS's pool is
+    /// then left alone.
+    #[test]
+    fn the_serial_blas_width_is_the_rank_rayon_width() {
+        use super::{plan_rank_threads, RankThreadInputs};
+        let capped = plan_rank_threads(RankThreadInputs {
+            affinity_cores: Some(1),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!(
+            (capped.threads, capped.serial_blas_threads),
+            (Some(1), Some(1))
+        );
+        let user = plan_rank_threads(RankThreadInputs {
+            explicit_threads: Some(4),
+            ..inputs(3, 3, 6)
+        });
+        assert_eq!((user.threads, user.serial_blas_threads), (None, Some(4)));
+        let rayon_default = plan_rank_threads(RankThreadInputs {
+            explicit_threads: Some(0),
+            ..inputs(3, 3, 6)
+        });
+        assert_eq!(rayon_default.serial_blas_threads, None);
+    }
+
+    /// An explicit `FERRIC_BLAS_THREADS` is the serial width, whatever the
+    /// rayon width; rank 0 warns once when the node's ranks then run more
+    /// serial BLAS threads than it has physical cores, and not when they fit.
+    #[test]
+    fn an_explicit_ferric_blas_threads_wins_and_warns_past_the_node() {
+        use super::{plan_rank_threads, RankThreadInputs};
+        // 3 ranks x 2 = 6 = the node: no warning.
+        let fits = plan_rank_threads(RankThreadInputs {
+            explicit_blas_threads: Some(2),
+            ..inputs(3, 3, 6)
+        });
+        assert_eq!(
+            (fits.threads, fits.serial_blas_threads, fits.warnings),
+            (Some(2), Some(2), vec![])
+        );
+        // 3 ranks x 4 = 12 > 6: honoured, warned.
+        let over = plan_rank_threads(RankThreadInputs {
+            explicit_blas_threads: Some(4),
+            ..inputs(3, 3, 6)
+        });
+        assert_eq!((over.threads, over.serial_blas_threads), (Some(2), Some(4)));
+        let w = only_warning(&over);
+        assert!(
+            w.starts_with("[ferric] warning: FERRIC_BLAS_THREADS=4")
+                && w.contains("3 ranks")
+                && w.contains("up to 12 BLAS threads")
+                && w.contains("6 physical cores")
+                && w.contains("at most 2"),
+            "{w}"
+        );
+        // It wins over an explicit RAYON_NUM_THREADS too, and its warning
+        // comes after the affinity one when both apply.
+        let both = plan_rank_threads(RankThreadInputs {
+            explicit_threads: Some(3),
+            explicit_blas_threads: Some(6),
+            affinity_cores: Some(1),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!((both.threads, both.serial_blas_threads), (None, Some(6)));
+        assert_eq!(both.warnings.len(), 2, "{:?}", both.warnings);
+        assert!(both.warnings[0].contains("RAYON_NUM_THREADS=3"));
+        assert!(both.warnings[1].contains("FERRIC_BLAS_THREADS=6"));
+    }
+
+    /// Open MPI's default `--bind-to core` at np 2 leaves one core per rank:
+    /// the width is capped to it and the warning names the fix.
+    #[test]
+    fn a_core_bound_rank_is_capped_and_warned() {
+        use super::plan_rank_threads;
+        let plan = plan_rank_threads(super::RankThreadInputs {
+            affinity_cores: Some(1),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!(plan.threads, Some(1));
+        let w = only_warning(&plan);
+        assert!(
+            w.contains("--bind-to none") && w.contains("slot:PE=3"),
+            "{w}"
+        );
+        // A zero count (nothing readable) is treated as one core, never 0.
+        let plan = plan_rank_threads(super::RankThreadInputs {
+            affinity_cores: Some(0),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!(plan.threads, Some(1));
+    }
+
+    /// An explicit `RAYON_NUM_THREADS` always wins; it is only warned about
+    /// when it exceeds the affinity mask.
+    #[test]
+    fn an_explicit_rayon_num_threads_wins() {
+        use super::plan_rank_threads;
+        let fits = plan_rank_threads(super::RankThreadInputs {
+            explicit_threads: Some(3),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!((fits.threads, fits.warnings), (None, vec![]));
+        let bound = plan_rank_threads(super::RankThreadInputs {
+            explicit_threads: Some(3),
+            affinity_cores: Some(1),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!(bound.threads, None, "never overrides the user");
+        assert!(only_warning(&bound).contains("RAYON_NUM_THREADS=3"));
+        // `RAYON_NUM_THREADS=0` (rayon's default) is still the user's choice.
+        let zero = plan_rank_threads(super::RankThreadInputs {
+            explicit_threads: Some(0),
+            affinity_cores: Some(1),
+            ..inputs(2, 2, 6)
+        });
+        assert_eq!((zero.threads, zero.warnings), (None, vec![]));
+    }
+
+    /// World size from the launcher env, in precedence order, garbage skipped.
+    #[test]
+    fn world_ranks_hint_reads_the_launcher_env() {
+        use super::world_ranks_hint_with;
+        assert_eq!(world_ranks_hint_with(|_| None), None);
+        let get = |k: &str| match k {
+            "OMPI_COMM_WORLD_SIZE" => Some("3".to_string()),
+            "PMI_SIZE" => Some("8".to_string()),
+            _ => None,
+        };
+        assert_eq!(world_ranks_hint_with(get), Some(3));
+        assert_eq!(
+            world_ranks_hint_with(|k| (k == "PMI_SIZE").then(|| "4".into())),
+            Some(4)
+        );
+        let garbage = |k: &str| match k {
+            "OMPI_COMM_WORLD_SIZE" => Some("x".to_string()),
+            "MV2_COMM_WORLD_SIZE" => Some("0".to_string()),
+            "PMI_SIZE" => Some("2".to_string()),
+            _ => None,
+        };
+        assert_eq!(world_ranks_hint_with(garbage), Some(2));
+    }
+
+    /// The affinity count collapses SMT siblings: a mask holding one core's
+    /// two hyperthreads is one physical core.
+    #[test]
+    fn affinity_cores_collapse_smt_siblings() {
+        let root = std::env::temp_dir().join(format!(
+            "ferric-affinity-topo-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        for (cpu, siblings) in [(0, "0,2"), (1, "1,3"), (2, "0,2"), (3, "1,3")] {
+            let d = root.join(format!("cpu{cpu}/topology"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("thread_siblings_list"), format!("{siblings}\n")).unwrap();
+        }
+        let r = root.to_str().unwrap();
+        assert_eq!(super::physical_cores_in(r, &[0, 2]), Some(1));
+        assert_eq!(super::physical_cores_in(r, &[0, 1, 2, 3]), Some(2));
+        assert_eq!(super::physical_cores_in(r, &[7]), None);
+        let _ = std::fs::remove_dir_all(&root);
+        // The live mask, where readable, is within the node.
+        if let Some(a) = super::affinity_physical_cores() {
+            assert!(a >= 1);
+            assert!(a <= std::thread::available_parallelism().map_or(a, |n| n.get()));
+        }
+    }
+
+    /// The writer is rank 0 of a world, and any process outside one.
+    #[test]
+    fn the_writer_is_rank_zero_or_a_process_without_mpi() {
+        use super::is_writer;
+        assert!(is_writer(None));
+        assert!(is_writer(Some((0, 1))));
+        assert!(is_writer(Some((0, 4))));
+        assert!(!is_writer(Some((1, 4))));
+        assert!(!is_writer(Some((3, 4))));
+    }
+
+    /// A build without MPI has no world, writes its artifacts, and gets the
+    /// empty thread plan.
+    #[cfg(not(feature = "mpi"))]
+    #[test]
+    fn a_build_without_mpi_writes_and_keeps_its_pool() {
+        let _ = super::ParallelContext::new();
+        assert_eq!(super::mpi_world(), None);
+        assert!(super::writes_artifacts());
+        assert_eq!(super::rank_thread_plan(), super::RankThreadPlan::default());
+    }
+
     /// Physical-core detection must (a) return something usable and (b) never
     /// exceed the logical count. On an SMT box it should be strictly less; on a
     /// non-SMT box equal — this asserts the bound that holds either way.
@@ -917,5 +1829,142 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The local checks both ragged exchanges vote on: one count per rank,
+    /// a sum equal to the send length, and a sum that does not overflow.
+    #[test]
+    fn exchange_counts_check_length_sum_and_overflow() {
+        use super::check_counts;
+        assert_eq!(check_counts(6, &[1, 2, 3], 3), Ok(()));
+        assert_eq!(check_counts(0, &[0, 0], 2), Ok(()));
+        let short = check_counts(3, &[1, 2], 3).unwrap_err();
+        assert!(
+            short.contains("2 counts summing to 3 for 3 ranks"),
+            "{short}"
+        );
+        let sum = check_counts(5, &[1, 2, 3], 3).unwrap_err();
+        assert!(
+            sum.contains("summing to 6 for 3 ranks and 5 values"),
+            "{sum}"
+        );
+        let wrap = check_counts(1, &[usize::MAX, 2], 2).unwrap_err();
+        assert!(wrap.contains("more than usize::MAX"), "{wrap}");
+    }
+
+    /// Counts, displacements and the total must each fit the limit (MPI's
+    /// `int`, or a lower test limit); nothing wraps.
+    #[test]
+    fn mpi_counts_fit_the_int_limit_or_are_refused() {
+        use super::{mpi_counts, mpi_ints, MpiCounts};
+        assert_eq!(
+            mpi_ints(&[3, 4, 3], 10),
+            Some((vec![3, 4, 3], vec![0, 3, 7], 10))
+        );
+        assert_eq!(mpi_ints(&[], 0), Some((vec![], vec![], 0)));
+        assert_eq!(mpi_ints(&[3, 4, 4], 10), None, "total over the limit");
+        assert_eq!(mpi_ints(&[11], 10), None, "count over the limit");
+        assert_eq!(
+            mpi_ints(&[5, 6, 0], 10),
+            None,
+            "displacement over the limit"
+        );
+        assert_eq!(mpi_ints(&[usize::MAX, 1], usize::MAX), None);
+        let top = i32::MAX as usize;
+        assert_eq!(
+            mpi_ints(&[top], usize::MAX),
+            Some((vec![i32::MAX], vec![0], top))
+        );
+        assert_eq!(mpi_ints(&[top, 1], usize::MAX), None, "past i32::MAX");
+        assert_eq!(
+            mpi_counts(&[1, 2], &[2, 3], 10),
+            Ok(MpiCounts {
+                send: (vec![1, 2], vec![0, 1]),
+                recv: (vec![2, 3], vec![0, 2]),
+                recv_total: 5,
+            })
+        );
+        assert!(
+            mpi_counts(&[1, 2], &[9, 3], 10).is_err(),
+            "receive side too"
+        );
+        assert!(mpi_counts(&[11], &[1], 10).is_err(), "send side too");
+    }
+
+    /// No world: the vote is the local verdict, with the operation named.
+    #[test]
+    fn agree_without_a_world_is_the_local_verdict() {
+        let ctx = super::ParallelContext::for_rank(1, 3);
+        assert_eq!(ctx.agree("op", Ok::<_, String>(7)).unwrap(), 7);
+        let e = ctx.agree::<()>("op", Err("bad".into())).unwrap_err();
+        assert!(e.to_string().contains("op: bad"), "{e}");
+    }
+
+    /// Without a world the ragged exchanges keep their documented local
+    /// behaviour: one rank, or a pinned context, gets its own message back,
+    /// and bad counts are refused locally.
+    #[test]
+    fn ragged_exchanges_without_a_world_are_local() {
+        use super::ParallelContext;
+        let one = ParallelContext::for_rank(0, 1);
+        let (r, o) = one.all_to_all_v(&[1.0, 2.0], &[2]).unwrap();
+        assert_eq!((r, o), (vec![1.0, 2.0], vec![0, 2]));
+        assert!(one.all_to_all_v(&[1.0], &[2]).is_err());
+        assert!(one.all_to_all_v(&[1.0], &[1, 0]).is_err());
+        assert!(one.all_to_all_v(&[1.0], &[usize::MAX]).is_err());
+
+        let pinned = ParallelContext::for_rank(1, 3);
+        let send = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let (r, o) = pinned.all_to_all_v(&send, &[1, 2, 3]).unwrap();
+        assert_eq!((r, o), (vec![1.0, 2.0], vec![0, 0, 2, 2]));
+        assert!(pinned.all_to_all_v(&send, &[3, 3]).is_err());
+
+        assert_eq!(
+            one.all_to_all_varcount(vec![1.0, 2.0], &[2], &[2]).unwrap(),
+            vec![1.0, 2.0]
+        );
+        assert!(one.all_to_all_varcount(vec![1.0, 2.0], &[2], &[1]).is_err());
+        assert!(one.all_to_all_varcount(vec![1.0], &[2], &[2]).is_err());
+        assert!(one
+            .all_to_all_varcount(vec![1.0], &[usize::MAX, 2], &[usize::MAX, 2])
+            .is_err());
+        assert_eq!(
+            pinned
+                .all_to_all_varcount(send.to_vec(), &[1, 2, 3], &[1, 2, 3])
+                .unwrap(),
+            send.to_vec()
+        );
+    }
+
+    /// A one-rank exchange takes one count per side (`[0]` for an empty
+    /// message); a pinned multi-rank context keeps its documented local
+    /// behaviour.
+    #[test]
+    fn one_rank_varcount_takes_one_count_per_side() {
+        use super::ParallelContext;
+        let one = ParallelContext::for_rank(0, 1);
+        assert!(one.all_to_all_varcount(Vec::new(), &[], &[]).is_err());
+        assert!(one
+            .all_to_all_varcount(Vec::new(), &[0, 0], &[0, 0])
+            .is_err());
+        assert_eq!(
+            one.all_to_all_varcount(Vec::new(), &[0], &[0]).unwrap(),
+            Vec::<f64>::new()
+        );
+        let pinned = ParallelContext::for_rank(1, 3);
+        assert!(pinned.all_to_all_varcount(Vec::new(), &[], &[]).is_ok());
+    }
+
+    /// Each receive count must be what that peer sends here.
+    #[test]
+    fn receive_counts_must_match_what_each_peer_sends() {
+        use super::check_pairing;
+        assert_eq!(check_pairing(&[1, 0, 3], &[1, 0, 3]), Ok(()));
+        let e = check_pairing(&[1, 0], &[0, 2]).unwrap_err();
+        assert!(
+            e.contains("expects 1 values from rank 0, which sends 0"),
+            "{e}"
+        );
+        assert!(check_pairing(&[0, 2], &[0, 3]).is_err());
     }
 }

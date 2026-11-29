@@ -6,7 +6,12 @@
 //! a config with `use_sad_guess = false` (`with_guess(Guess::Core)`) — i.e. with
 //! `df_j_aux`/`df_k_aux` left `None`, which routes the free-atom sub-solve
 //! through the DIRECT `build_jk` path (rhf.rs), not DF-JK. That sub-solve
-//! uses its own fresh `ParallelContext::default()`.
+//! used its own fresh `ParallelContext::default()`, i.e. the job's MPI world;
+//! since 2026-11-28 it runs on a LOCAL context (`ParallelContext::for_rank(0,
+//! 1)`), so every rank solves each free atom whole with no collective, and
+//! only the molecular SCF below is distributed. The test also checks that
+//! the MINAO and SAD guesses of a five-element molecule have the same bits
+//! on every rank.
 //!
 //! `build_jk` used to N-fold under multi-rank MPI (every rank built the FULL
 //! J/K then did an unconditional `Allreduce(sum)`) — see
@@ -164,5 +169,46 @@ fn mpi_sad_guess_direct_rhf_water_sto3g() {
         "sad-guess-direct-rhf",
         res.energy,
         EXPECTED_SERIAL_ENERGY,
+    );
+
+    // The guesses themselves on a FIVE-element molecule (C, H, N, O, S):
+    // both the MINAO guess (per-element builds run in parallel) and the plain
+    // SAD guess must give every rank the same bits.
+    let drug = Molecule::parse_xyz(SULFAMETHOXAZOLE_XYZ, 0, 1).unwrap();
+    let bs = basis::bundled("sto-3g").unwrap();
+    let prep = PreparedBasis::new(&drug, &bs).unwrap();
+    let minao = ferric_scf::guess::minao_projection_guess(&drug, &prep, &bs).unwrap();
+    assert_guess_bits_agree(&ctx, "minao-sulfamethoxazole", &minao);
+    let sad = ferric_scf::guess::sad_guess(&drug, &prep, &bs).unwrap();
+    assert_guess_bits_agree(&ctx, "sad-sulfamethoxazole", &sad);
+}
+
+/// Sulfamethoxazole, `testdata/molecules/sulfamethoxazole.xyz`.
+const SULFAMETHOXAZOLE_XYZ: &str = include_str!("../../../testdata/molecules/sulfamethoxazole.xyz");
+
+/// Every rank's guess has the same 64-bit FNV-1a hash of its bits (min/max
+/// all-reduced, so it is checked on every rank).
+fn assert_guess_bits_agree(ctx: &ParallelContext, label: &str, d: &ndarray::Array2<f64>) {
+    let hash = d
+        .as_standard_layout()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, x| {
+            x.to_bits()
+                .to_le_bytes()
+                .iter()
+                .fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+        });
+    let (hi_max, hi_min) = ctx.all_reduce_extremes((hash >> 32) as f64);
+    let (lo_max, lo_min) = ctx.all_reduce_extremes((hash & 0xffff_ffff) as f64);
+    eprintln!(
+        "[{label}] rank {}/{}: guess bit hash 0x{hash:016x}, trace {:.12}",
+        ctx.rank,
+        ctx.size,
+        d.diag().sum()
+    );
+    assert!(
+        hi_max == hi_min && lo_max == lo_min,
+        "[{label}] rank {}: the ranks' guess bit hashes differ (this rank 0x{hash:016x})",
+        ctx.rank
     );
 }

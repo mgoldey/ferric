@@ -26,6 +26,7 @@
 use crate::diis::Diis;
 use crate::fock::{JBuilder, KBuilder};
 use crate::guess::hcore_guess;
+use crate::rank_agree::{agree_ok, stage};
 use crate::result::{ScfResult, Spin};
 use crate::rhf::{validate_injected, InjectedConfigError, PeriodicInjection, RhfConfig};
 use crate::screening::SchwarzBounds;
@@ -802,7 +803,7 @@ fn solve_rohf_impl(
     let injected = inj_jk.is_some();
 
     // Build UKS XC contribution once. None for pure ROHF.
-    let mut xc_contrib = crate::driver::uks_xc_contribution(mol, prep, config)?;
+    let mut xc_contrib = crate::driver::uks_xc_contribution(mol, prep, config, ctx)?;
     // Injected (periodic) ROKS: validate_injected_rohf guarantees
     // `xc_contrib` is None there.
     let k_mix = crate::driver::resolve_k_mix(
@@ -980,7 +981,7 @@ fn solve_rohf_impl(
         // ROHF caches no occupied MO block (its densities are built from the
         // integer closed/open blocks), so the DF-K and RSH exchange take the
         // density contraction (`d_occ = None`).
-        let (f_a, f_b) = jk.build_fock(
+        let fock = jk.build_fock(
             direct_incremental,
             (&st.d_a, &st.d_b, &d_total),
             (None, None),
@@ -988,9 +989,21 @@ fn solve_rohf_impl(
             (k_mix, need_k, c_k),
             &jk_ladder,
             &mut phases,
-        )?;
+        );
+        // As in RHF: the Fock assembly and the energy stage are agreed
+        // before the root-state broadcast.
+        let (f_a, f_b) = agree_ok(ctx, fock, stage::SCF_FOCK_BUILD)?;
         (st.f_a, st.f_b) = (f_a, f_b);
-        let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases)?;
+        let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases);
+        let energy = agree_ok(ctx, energy, stage::SCF_ENERGY_STAGE)?;
+        // Timed only where it broadcasts (several ranks), so a one-rank
+        // phase table has no empty row.
+        let hold_t = ctx
+            .reduces()
+            .then(|| phases.begin("hold_root_state"))
+            .flatten();
+        let energy = st.hold_root_state(ctx, energy);
+        phases.stop(hold_t);
         // Swap witness: while a probe is outstanding, `energy` is the probe
         // determinant's unrelaxed energy (see OccupationGuard::on_energy).
         match st
@@ -1355,6 +1368,24 @@ struct RohfState {
 }
 
 impl RohfState {
+    /// Rank 0's iteration state on every rank, and its energy
+    /// ([`crate::driver::hold_root_state`]): F_α, F_β, D_α, D_β, the MOs, the
+    /// previous total density and the carried ΔP.
+    fn hold_root_state(&mut self, ctx: &ParallelContext, energy: f64) -> f64 {
+        let mut scalars = [energy, self.mon.dp_rms, self.mon.dp_max];
+        let mut arrays = vec![
+            &mut self.f_a,
+            &mut self.f_b,
+            &mut self.d_a,
+            &mut self.d_b,
+            &mut self.c,
+        ];
+        arrays.extend(self.prev_d_total.as_mut());
+        crate::driver::hold_root_state(ctx, &mut arrays, &mut [&mut scalars]);
+        [_, self.mon.dp_rms, self.mon.dp_max] = scalars;
+        scalars[0]
+    }
+
     fn new(
         inp: &RohfInputs<'_, '_>,
         c: Array2<f64>,

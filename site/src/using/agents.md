@@ -76,7 +76,14 @@ read the `result` record ([Run logs](run-logs.md)).
    and the wheel are both release builds. `./target/debug/ferric` is not.
 3. **MPI is a workspace feature, not a CLI one.** `ferric-cli` has no `mpi`
    feature of its own, so `-p ferric-cli --features mpi` fails. The working
-   build is `cargo build --release --workspace --features mpi`.
+   build is `cargo build --release --workspace --features mpi`. Launch with
+   `mpirun -np N --bind-to none -x OPENBLAS_NUM_THREADS=1 ferric input.toml`:
+   without `--bind-to none` Open MPI pins each of 2 ranks to one core, and
+   ferric caps that rank to one thread and warns. Without `RAYON_NUM_THREADS`
+   each rank takes `floor(physical cores / ranks on the node)` threads. Only
+   rank 0 prints the result and writes the run log; stderr lines carry
+   `[rank N] `. A completed run exits 0 and an error on any rank aborts the
+   job non-zero ([Installation](installation.md#mpi)).
 4. **Threading.** Set the thread count with `RAYON_NUM_THREADS` and leave
    `OPENBLAS_NUM_THREADS` unset: above 1 it threads BLAS inside every rayon
    region and oversubscribes the machine. Serial sections (Fock

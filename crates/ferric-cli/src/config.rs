@@ -5459,8 +5459,9 @@ impl Config {
     /// Value checks on `[external_potential]` smeared-charge widths and the
     /// `[pcm]` section, run by [`load_config`] so a bad value fails at load
     /// time on every entry point.
-    /// `dfj-f32` in `[precision] mixed_kernels` asks for the f32 RI-J tensor
-    /// (the default since `[scf] ri_j_precision` exists); naming it next to
+    /// `dfj-f32` in `[precision] mixed_kernels` names the f32 RI-J tensor
+    /// (`[scf] ri_j_precision` alone sets the storage: f32 by default with
+    /// RI-J alone, f64 beside a fitted K); naming it next to
     /// `ri_j_precision = "f64"` asks for both precisions and is refused.
     fn check_ri_j_precision_against_mixed_kernels(&self) -> Result<(), String> {
         let gpu_kernels = match &self.gpu {

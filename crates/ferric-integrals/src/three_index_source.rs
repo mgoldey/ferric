@@ -10,7 +10,9 @@ pub mod jk_storage;
 pub mod pair_screen;
 mod spill_os;
 pub use dressed_packed::{DressedLayout, DressedRows, PackedDressOutcome};
-pub use f32_store::{F32Declined, F32Outcome, F32Rounding, F32_UNDERFLOW_ABS};
+pub use f32_store::{
+    local_f32_vote, F32Declined, F32Outcome, F32Rounding, F32Vote, F32_UNDERFLOW_ABS,
+};
 pub use jk_storage::{jk_storage, set_jk_storage, validate_jk_storage, JkStorage};
 pub use pair_screen::PairScreen;
 
@@ -1772,6 +1774,99 @@ impl ThreeIndexSource {
             },
             _charge,
         })
+    }
+
+    /// A band of the packed `(P|μν)` tensor, or of DF-K's dressed one,
+    /// filled outside this module (the RI-JK fill spread over MPI ranks,
+    /// `ferric_scf::df_aux_dist`): `packed` holds the rows `band` of the
+    /// `naux`-row tensor, one row of `packed_pair_len(nao)` per aux function in
+    /// `(μ, ν ≤ μ)` row-major order, exactly what [`Self::packed_flat`] returns
+    /// of a packed in-core build. Held as that tier, hard-charged to the
+    /// pool under `label`; its unpack scratch is sized to `budget_bytes` as a
+    /// built one's.
+    pub fn from_packed_band(
+        packed: Array2<f64>,
+        (naux, nao): (usize, usize),
+        (band_p0, band_p1): (usize, usize),
+        budget_bytes: usize,
+        label: &'static str,
+    ) -> Result<Self, FerricError> {
+        Self::check_packed_band(packed.dim(), (naux, nao), (band_p0, band_p1))?;
+        let rows = band_p1 - band_p0;
+        let packed_bytes = packed.len().saturating_mul(8);
+        let _charge = charge_three_index(label, packed_bytes)?;
+        let step = packed_scratch_rows(packed_bytes, nao, budget_bytes).min(rows.max(1));
+        Ok(Self {
+            naux,
+            nao,
+            block_naux: step,
+            band_p0,
+            band_p1,
+            backend: Backend::InCorePacked {
+                packed,
+                scratch: None,
+            },
+            _charge,
+        })
+    }
+
+    /// [`Self::from_packed_band`] of DF-K's dressed band stored as f32: each
+    /// value rounded once by `rounding`, the tier `build_dressed_band_packed`
+    /// builds for `DressedLayout::PackedF32`. `Ok(Err(..))` hands the f64 band
+    /// back, with the `(row, col, value)` of a value beyond the f32 range, so
+    /// the caller keeps it at f64.
+    #[allow(clippy::type_complexity)]
+    pub fn from_packed_band_f32(
+        packed: Array2<f64>,
+        (naux, nao): (usize, usize),
+        (band_p0, band_p1): (usize, usize),
+        rounding: F32Rounding,
+        label: &'static str,
+    ) -> Result<Result<Self, (Array2<f64>, (usize, usize, f64))>, FerricError> {
+        Self::check_packed_band(packed.dim(), (naux, nao), (band_p0, band_p1))?;
+        let bad = packed.indexed_iter().find_map(|((r, c), &x)| {
+            (x.is_finite() && !rounding.round(x).is_finite()).then_some((band_p0 + r, c, x))
+        });
+        if let Some(at) = bad {
+            return Ok(Err((packed, at)));
+        }
+        let _charge = charge_three_index(label, packed.len().saturating_mul(4))?;
+        let mut data = Array2::<f32>::zeros(packed.dim());
+        {
+            use rayon::prelude::*;
+            let src = packed
+                .as_slice()
+                .ok_or_else(|| FerricError::General("packed band not contiguous".into()))?;
+            data.as_slice_mut()
+                .expect("a fresh array is contiguous")
+                .par_iter_mut()
+                .zip(src.par_iter())
+                .for_each(|(d, &x)| *d = rounding.round(x));
+        }
+        drop(packed);
+        Ok(Ok(Self {
+            naux,
+            nao,
+            block_naux: (band_p1 - band_p0).max(1),
+            band_p0,
+            band_p1,
+            backend: Backend::InCoreF32 { data, screen: None },
+            _charge,
+        }))
+    }
+
+    fn check_packed_band(
+        dim: (usize, usize),
+        (naux, nao): (usize, usize),
+        (band_p0, band_p1): (usize, usize),
+    ) -> Result<(), FerricError> {
+        if band_p0 > band_p1 || band_p1 > naux || dim != (band_p1 - band_p0, packed_pair_len(nao)) {
+            return Err(FerricError::General(format!(
+                "packed band: {dim:?} for rows [{band_p0}, {band_p1}) of a {naux}-row tensor \
+                 on {nao} basis functions"
+            )));
+        }
+        Ok(())
     }
 
     /// Bytes the pair-screened tier stores for a band of `band` aux rows.

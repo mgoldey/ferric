@@ -22,6 +22,7 @@ use thiserror::Error;
 use ferric_core::basis::BasisSet;
 use ferric_core::memory::pool::Reservation;
 use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
 use ferric_core::precision_ladder::{LadderSite, PrecisionLadder};
 
 use crate::ao_grid::{collect_shells, eval_basis_and_grad_on_points, nbasis, GtoEvalError};
@@ -325,8 +326,14 @@ struct PendingStorage {
     budget: usize,
     nbf: usize,
     is_uks: bool,
-    /// The NLC cache is already charged, so the decision below must not see it.
+    /// The NLC cache is already charged, so the decision below must not
+    /// charge it again (the rank-share cap still counts it).
     nlc_held: bool,
+    /// Ranks of a distributed grid sharing this node (1: not distributed).
+    /// Above 1, `budget` is this rank's share of the node's and also caps a
+    /// pool-backed resident choice, since every rank's pool is sized for the
+    /// whole node.
+    node_ranks: usize,
 }
 
 /// What [`PendingStorage::settle`] took and decided.
@@ -395,6 +402,63 @@ fn warn_recompute(resident_bytes: usize, uncharged: usize, nlc_uncharged: bool) 
 }
 
 impl PendingStorage {
+    /// The storage policy after this rank's share of the node: a distributed
+    /// `Auto` grid whose resident working set exceeds the share recomputes
+    /// (bit-identical, so only memory and time move). Otherwise `storage`.
+    fn capped_storage(&self, resident: usize, transient: usize, nlc: Option<usize>) -> AoStorage {
+        let needed = resident
+            .saturating_add(transient)
+            .saturating_add(nlc.unwrap_or(0));
+        if self.node_ranks > 1 && self.storage == AoStorage::Auto && needed > self.budget {
+            AoStorage::Recompute
+        } else {
+            self.storage
+        }
+    }
+
+    /// The policy [`decide_storage`] gets and the NLC bytes it charges, for
+    /// a cache of `nlc` bytes (`None`: no VV10). The rank-share cap counts
+    /// the cache whether or not it is already charged: a held cache is still
+    /// this rank's memory. `decide_storage` sees it only when it is not held
+    /// yet, so a held cache is not charged twice.
+    fn storage_for(
+        &self,
+        resident: usize,
+        transient: usize,
+        nlc: Option<usize>,
+    ) -> (AoStorage, Option<usize>) {
+        let nlc_for_decision = if self.nlc_held { None } else { nlc };
+        (
+            self.capped_storage(resident, transient, nlc),
+            nlc_for_decision,
+        )
+    }
+
+    /// The room a deferred plan reads beside the NLC cache of `nlc` bytes:
+    /// the pool's free bytes `pool_free` (`None`: no pool), capped on a
+    /// distributed rank by its share of the node less the cache, since every
+    /// rank's pool is sized for the whole node; without a pool the budget
+    /// less the cache.
+    fn plan_room(&self, pool_free: Option<usize>, nlc: usize) -> usize {
+        match pool_free {
+            Some(free) if self.node_ranks > 1 => free.min(self.budget.saturating_sub(nlc)),
+            Some(free) => free,
+            None => self.budget.saturating_sub(nlc),
+        }
+    }
+
+    /// The NLC cache of `nlc` bytes (on `npts` points) against this rank's
+    /// share of the node, before it is evaluated: a distributed rank's pool
+    /// is sized for the whole node, so it alone would admit a cache every
+    /// node-local rank then replicates past the node's budget. One rank:
+    /// the pool or the budget decides, as before ([`nlc_precheck`]).
+    fn nlc_share_check(&self, nlc: usize, npts: usize) -> Result<(), KsXcError> {
+        if self.node_ranks <= 1 || nlc <= self.budget {
+            return Ok(());
+        }
+        Err(nlc_over_budget(nlc, self.budget, self.nbf, npts))
+    }
+
     /// Charge the pool, and keep or skip the AO blocks.
     fn settle(
         self,
@@ -403,19 +467,22 @@ impl PendingStorage {
         nlc_grid: Option<&[GridPoint]>,
     ) -> Result<Settled, KsXcError> {
         let nlc_bytes = nlc_grid.map(|g| nlc_cache_bytes(self.nbf, g.len()));
-        let nlc_for_decision = if self.nlc_held { None } else { nlc_bytes };
         let resident_bytes = screened.resident_ao_bytes();
+        let transient = screened.transient_bytes(self.is_uks);
+        let (storage, nlc_for_decision) = self.storage_for(resident_bytes, transient, nlc_bytes);
         let decision = decide_storage(
-            self.storage,
+            storage,
             resident_bytes,
-            screened.transient_bytes(self.is_uks),
+            transient,
             nlc_for_decision,
             self.budget,
             self.nbf,
             grid.len(),
         )?;
         if decision.resident {
+            let t = ferric_core::timing::Stage::start("xc:materialize");
             screened.materialize(grid)?;
+            t.end();
         } else if self.storage == AoStorage::Auto {
             // The budget, not the caller, forced recompute: say so. Results are
             // bit-identical to resident mode; only speed changes.
@@ -442,13 +509,18 @@ fn nlc_precheck(nlc_bytes: usize, budget: usize, nbf: usize, npts: usize) -> Res
     if nlc_bytes <= room {
         return Ok(());
     }
-    Err(KsXcError::OverBudget {
+    Err(nlc_over_budget(nlc_bytes, room, nbf, npts))
+}
+
+/// The refusal of a VV10 NLC cache of `nlc_bytes` that does not fit `room`.
+fn nlc_over_budget(nlc_bytes: usize, room: usize, nbf: usize, npts: usize) -> KsXcError {
+    KsXcError::OverBudget {
         needed_gb: nlc_bytes as f64 / 1e9,
         budget_gb: room as f64 / 1e9,
         nbf,
         npts,
         vv10: ", +VV10 NLC grid (not batchable, and does not fit alone)",
-    })
+    }
 }
 
 /// The VV10 AO values and gradients on the NLC grid, if there is one.
@@ -496,6 +568,7 @@ fn charge_nlc_early(
     // Ask first, so a cache that cannot fit costs no evaluation. Released for the
     // evaluation itself, whose own guard debits the same bytes.
     if let (Some(n), Some(g)) = (nlc_bytes, nlc_grid) {
+        pending.nlc_share_check(n, g.len())?;
         match &pool {
             Some(p) => drop(p.reserve(NLC_LABEL, n).map_err(KsXcError::Pool)?),
             None => nlc_precheck(n, pending.budget, pending.nbf, g.len())?,
@@ -517,10 +590,10 @@ fn plan_memory(
     nlc_charge: &Reservation,
 ) -> XcMemoryPlan {
     let nlc = nlc_bytes.unwrap_or(0);
-    let room = match ferric_core::memory::pool::global() {
-        Some(p) => p.available_bytes(),
-        None => pending.budget.saturating_sub(nlc),
-    };
+    let room = pending.plan_room(
+        ferric_core::memory::pool::global().map(|p| p.available_bytes()),
+        nlc,
+    );
     let resident = screened.resident_ao_bytes();
     let lean = screened.transient_bytes(pending.is_uks);
     let resident_if_alone = match pending.storage {
@@ -536,7 +609,9 @@ fn plan_memory(
     }
 }
 
-/// Take the storage decision a deferred evaluator put off, once.
+/// Take the storage decision a deferred evaluator put off, once. The
+/// decision and its allocations are this rank's, so the ranks vote on the
+/// outcome (`xc_batch::ranks::agree`) and all return an error if any failed.
 fn commit_pending(
     pending: &mut Option<PendingStorage>,
     screened: &mut ScreenedGrid,
@@ -544,14 +619,23 @@ fn commit_pending(
     nlc_grid: Option<&[GridPoint]>,
     charge: &mut Reservation,
 ) -> Result<XcCommit, String> {
-    let Some(p) = pending.take() else {
-        return Ok(XcCommit::default());
+    let local = match pending.take() {
+        None => Ok(XcCommit::default()),
+        Some(p) => {
+            let t = ferric_core::timing::Stage::start("ks:commit-storage");
+            let settled = p.settle(screened, grid, nlc_grid);
+            t.end();
+            settled.map(|done| {
+                *charge = done.charge;
+                done.commit
+            })
+        }
     };
-    let done = p
-        .settle(screened, grid, nlc_grid)
-        .map_err(|e| e.to_string())?;
-    *charge = done.charge;
-    Ok(done.commit)
+    screened.agree(
+        crate::xc_batch::XcStage::Commit,
+        local.map_err(|e| e.to_string()),
+        |m| m,
+    )
 }
 
 /// VV10's cache and the AO blocks are settled at commit, so a missed commit must
@@ -573,75 +657,115 @@ fn build_grids(
     nlc: &AtomicGridConfig,
     memory_budget_bytes: Option<usize>,
     is_uks: bool,
-    batch: &XcBatchConfig,
+    (batch, ranks): (&XcBatchConfig, &ParallelContext),
     defer: bool,
 ) -> Result<GridBuild, KsXcError> {
     validate_batch_config(batch)?;
+    // A distributed evaluator integrates only this rank's batches and relies
+    // on the reduction to see the rest. A multi-rank context that reduces
+    // nothing (a `ParallelContext::for_rank` simulation) would silently
+    // return a fraction of the grid, so it is refused here, the one public
+    // way in: rank-partial XC data never leaves the evaluator unreduced.
+    if ranks.size > 1 && !ranks.reduces() {
+        return Err(KsXcError::BatchConfig(format!(
+            "a distributed XC grid needs a live MPI world: rank {} of a {}-rank context \
+             that reduces nothing would integrate only its own batches",
+            ranks.rank, ranks.size
+        )));
+    }
 
     // Honour `main.prune`. `prune = None` (the default) delegates to
     // `build_atomic_grid` and is bit-identical to the historical grid;
     // `Some(scheme)` drops the angular order on core/tail radial shells.
     // Errors rather than silently un-pruning if the order has no table.
-    let grid = build_atomic_grid_pruned(mol, main, main.prune).map_err(KsXcError::Grid)?;
-    let nbf = nbasis(mol, bs)?;
-    // Resolve the budget ONCE per construction (see `grid_working_budget`).
-    let budget = grid_working_budget(memory_budget_bytes);
+    let t_grid = ferric_core::timing::Stage::start("xc:becke_grid");
+    // The Becke weights are distributed too (one all-reduce; the grid is
+    // bit-identical on every rank): replicated, they cost each rank the
+    // whole serial weight pass (1.3 s of a 5 s C12H26 run at 6x1).
+    let grid = crate::grid::build_atomic_grid_pruned_on(mol, main, main.prune, ranks)
+        .map_err(KsXcError::Grid)?;
+    t_grid.end();
+    // Everything below is this rank's: its batches, their storage and its
+    // budget share, so it can fail on one rank alone. Vote before anything
+    // reduces (`xc_batch::ranks::agree`); one rank is unaffected.
+    let local = (|| -> Result<GridBuild, KsXcError> {
+        let nbf = nbasis(mol, bs)?;
+        // Resolve the budget ONCE per construction (see `grid_working_budget`).
+        // A distributed grid holds only its own batches, so it sizes itself
+        // against its share of the node.
+        let node_ranks = if ranks.size > 1 {
+            ferric_core::parallel::ranks_sharing_node(
+                ranks.size,
+                ferric_core::parallel::local_ranks_hint_with(|k| std::env::var(k).ok()),
+            )
+        } else {
+            1
+        };
+        let budget = grid_working_budget(memory_budget_bytes) / node_ranks;
 
-    // Partition + screen. This evaluates every shell on every point once (the
-    // same work as a dense cache construction), keeping only per-batch
-    // shell lists — no AO values are retained yet. It also surfaces a genuine
-    // per-shell error (UnsupportedL) here, at construction, so the per-Fock
-    // `.expect` below can never see one.
-    let shells = collect_shells(mol, bs)?;
-    let mut screened = ScreenedGrid::build(&grid, owned_shells(&shells), nbf, batch)?;
+        // Partition + screen. This evaluates every shell on every point once (the
+        // same work as a dense cache construction), keeping only per-batch
+        // shell lists — no AO values are retained yet. It also surfaces a genuine
+        // per-shell error (UnsupportedL) here, at construction, so the per-Fock
+        // `.expect` below can never see one.
+        let shells = collect_shells(mol, bs)?;
+        let t_screen = ferric_core::timing::Stage::start("xc:screen");
+        let mut screened =
+            ScreenedGrid::build_for(&grid, owned_shells(&shells), nbf, batch, ranks)?;
+        t_screen.end();
 
-    // The NLC grid carries its OWN prune setting, independent of the main
-    // grid's. Every construction site builds it at 50x50 with `prune: None`,
-    // and pruning has no table at n_angular = 50, so enabling pruning on the
-    // main grid must never reach this one. Built before the storage decision
-    // so its real size enters the budget.
-    let nlc_grid = if xc.vv10.is_some() {
-        Some(build_atomic_grid_pruned(mol, nlc, nlc.prune).map_err(KsXcError::Grid)?)
-    } else {
-        None
-    };
-    let nlc_bytes = nlc_grid.as_ref().map(|g| nlc_cache_bytes(nbf, g.len()));
+        // The NLC grid carries its OWN prune setting, independent of the main
+        // grid's. Every construction site builds it at 50x50 with `prune: None`,
+        // and pruning has no table at n_angular = 50, so enabling pruning on the
+        // main grid must never reach this one. Built before the storage decision
+        // so its real size enters the budget.
+        let nlc_grid = if xc.vv10.is_some() {
+            Some(build_atomic_grid_pruned(mol, nlc, nlc.prune).map_err(KsXcError::Grid)?)
+        } else {
+            None
+        };
+        let nlc_bytes = nlc_grid.as_ref().map(|g| nlc_cache_bytes(nbf, g.len()));
 
-    let pending = PendingStorage {
-        storage: batch.storage,
-        budget,
-        nbf,
-        is_uks,
-        nlc_held: defer && ferric_core::memory::pool::global().is_some(),
-    };
-    if defer {
-        let (nlc_chi, nlc_dchi, nlc_charge) =
-            charge_nlc_early(nlc_grid.as_deref(), nlc_bytes, pending, (mol, bs))?;
-        let plan = plan_memory(&screened, pending, nlc_bytes, &nlc_charge);
-        return Ok(GridBuild {
+        let pending = PendingStorage {
+            storage: batch.storage,
+            budget,
+            nbf,
+            is_uks,
+            nlc_held: defer && ferric_core::memory::pool::global().is_some(),
+            node_ranks,
+        };
+        if defer {
+            let (nlc_chi, nlc_dchi, nlc_charge) =
+                charge_nlc_early(nlc_grid.as_deref(), nlc_bytes, pending, (mol, bs))?;
+            let plan = plan_memory(&screened, pending, nlc_bytes, &nlc_charge);
+            return Ok(GridBuild {
+                grid,
+                screened,
+                charge: Reservation::inert(RECOMPUTE_LABEL),
+                nlc_grid,
+                nlc_chi,
+                nlc_dchi,
+                pending: Some(pending),
+                nlc_charge,
+                plan,
+            });
+        }
+        let done = pending.settle(&mut screened, &grid, nlc_grid.as_deref())?;
+        let (nlc_chi, nlc_dchi) = eval_nlc_cache(nlc_grid.as_deref(), mol, bs)?;
+        Ok(GridBuild {
             grid,
             screened,
-            charge: Reservation::inert(RECOMPUTE_LABEL),
+            charge: done.charge,
             nlc_grid,
             nlc_chi,
             nlc_dchi,
-            pending: Some(pending),
-            nlc_charge,
-            plan,
-        });
-    }
-    let done = pending.settle(&mut screened, &grid, nlc_grid.as_deref())?;
-    let (nlc_chi, nlc_dchi) = eval_nlc_cache(nlc_grid.as_deref(), mol, bs)?;
-    Ok(GridBuild {
-        grid,
-        screened,
-        charge: done.charge,
-        nlc_grid,
-        nlc_chi,
-        nlc_dchi,
-        pending: None,
-        nlc_charge: Reservation::inert(NLC_LABEL),
-        plan: XcMemoryPlan::default(),
+            pending: None,
+            nlc_charge: Reservation::inert(NLC_LABEL),
+            plan: XcMemoryPlan::default(),
+        })
+    })();
+    crate::xc_batch::agree(ranks, crate::xc_batch::XcStage::Construct, local, |m| {
+        KsXcError::Grid(ferric_core::FerricError::General(m))
     })
 }
 
@@ -693,11 +817,17 @@ pub use crate::xc_batch::MIXED_VXC_BUILDS;
 /// without a change of arithmetic; the RI-J/DF-K ladder of `ferric_scf::jk_ladder`
 /// uses the same type).
 #[derive(Debug)]
-struct MixedLadder(PrecisionLadder<MixedBuild>);
+struct MixedLadder {
+    steps: PrecisionLadder<MixedBuild>,
+    /// The mixed request every rank of a distributed evaluator agreed on at
+    /// construction ([`Self::for_ranks`]); `None` (one rank): this process's
+    /// own [`mixed_vxc_requested`], read at every build as before.
+    agreed_request: Option<bool>,
+}
 
 impl Default for MixedLadder {
     fn default() -> Self {
-        Self(PrecisionLadder::new(LadderSite::XcVxc))
+        Self::with_request(None)
     }
 }
 
@@ -709,25 +839,49 @@ struct MixedBuild {
 }
 
 impl MixedLadder {
+    /// A ladder whose builds read `agreed_request` (`None`: the process's
+    /// own request at every build).
+    fn with_request(agreed_request: Option<bool>) -> Self {
+        Self {
+            steps: PrecisionLadder::new(LadderSite::XcVxc),
+            agreed_request,
+        }
+    }
+
+    /// The ladder of an evaluator over `ranks`: a distributed one agrees the
+    /// mixed request (which reads this rank's device status) once, here, so
+    /// every build, and with it whether a converged exit refines a mixed
+    /// build (`refine_last_to_f64`, a distributed integration), is one
+    /// decision on every rank (the densities are every rank's same). Mixed
+    /// only when every rank asked for it and has a ready device. One rank: no
+    /// collective, as before. Collective over `ranks`.
+    fn for_ranks(ranks: &ParallelContext) -> Self {
+        Self::with_request(
+            ranks
+                .reduces()
+                .then(|| ranks.all_true(mixed_vxc_requested())),
+        )
+    }
+
     /// Record `ds` and say whether this build may use the mixed kernel (the
     /// shared [`PrecisionLadder::step_with`] with this kernel's request and
     /// threshold).
     fn step(&self, ds: &[&Array2<f64>]) -> bool {
-        let requested = mixed_vxc_requested();
+        let requested = self.agreed_request.unwrap_or_else(mixed_vxc_requested);
         if requested {
             ferric_core::gpu::stats::note_ladder_build(ferric_core::gpu::MixedKernel::XcVxc);
         }
-        self.0.step_with(requested, MIXED_VXC_LADDER_THRESH, ds)
+        self.steps.step_with(requested, MIXED_VXC_LADDER_THRESH, ds)
     }
 
     /// Forget every earlier build: the next one has no previous build.
     fn reset(&self) {
-        self.0.reset();
+        self.steps.reset();
     }
 
     /// Keep the mixed build just made (dense densities `ds`, potentials `vs`).
     fn keep_mixed(&self, ds: &[&Array2<f64>], vs: &[&Array2<f64>]) {
-        self.0.keep_mixed(MixedBuild {
+        self.steps.keep_mixed(MixedBuild {
             ds: ds.iter().map(|d| (*d).clone()).collect(),
             vs: vs.iter().map(|v| (*v).clone()).collect(),
         });
@@ -735,7 +889,7 @@ impl MixedLadder {
 
     /// The last build, if it was mixed (and forget it).
     fn take_mixed(&self) -> Option<MixedBuild> {
-        self.0.take_mixed()
+        self.steps.take_mixed()
     }
 }
 
@@ -1000,7 +1154,7 @@ impl KsXc {
             (main, nlc),
             omega,
             memory_budget_bytes,
-            batch,
+            (batch, &ParallelContext::for_rank(0, 1)),
             false,
         )
     }
@@ -1017,14 +1171,78 @@ impl KsXc {
         omega: Option<f64>,
         memory_budget_bytes: Option<usize>,
     ) -> Result<Self, KsXcError> {
+        Self::new_deferred_on(
+            &ParallelContext::for_rank(0, 1),
+            (mol, bs, xc_name),
+            (main, nlc),
+            omega,
+            memory_budget_bytes,
+        )
+    }
+
+    /// [`Self::new_deferred`] with the main grid's batches distributed over
+    /// `ranks` (see `xc_batch::ranks`): this rank screens, stores and
+    /// integrates only its own cost-balanced share, sized against its share
+    /// of the node's memory, and every XC result (V_xc and E_xc, the f_xc
+    /// response products) is all-reduced to the full value on every rank.
+    /// So every XC call must then be made on EVERY rank, in the same order,
+    /// from a serial point. A one-rank context (or a feature-off build) is
+    /// exactly [`Self::new_deferred`]. The VV10 NLC grid stays replicated.
+    pub fn new_deferred_on(
+        ranks: &ParallelContext,
+        (mol, bs, xc_name): (&Molecule, &BasisSet, &str),
+        (main, nlc): (&AtomicGridConfig, &AtomicGridConfig),
+        omega: Option<f64>,
+        memory_budget_bytes: Option<usize>,
+    ) -> Result<Self, KsXcError> {
         Self::construct(
             (mol, bs, xc_name),
             (main, nlc),
             omega,
             memory_budget_bytes,
-            XcBatchConfig::default(),
+            (XcBatchConfig::default(), ranks),
             true,
         )
+    }
+
+    /// The main grid's batch indices this evaluator integrates (ascending),
+    /// and the whole grid's batch count `n` (see [`Self::new_deferred_on`]);
+    /// `(0..n, n)` when not distributed.
+    #[doc(hidden)]
+    pub fn xc_owned_batches(&self) -> (&[u32], usize) {
+        self.screened.owned_batches()
+    }
+
+    /// `∫ρ` of the closed-shell density `d` on the main grid (all-reduced
+    /// when distributed, so a call on every rank is required).
+    #[doc(hidden)]
+    pub fn integrated_electrons(&self, d: &Array2<f64>) -> f64 {
+        self.screened
+            .electron_counts(&self.grid, &[DensityInput::Dense(d)])
+            .expect(EVAL_INFALLIBLE)[0]
+    }
+
+    /// `(Σ_g |t_g|, Σ_b |V_b + V_bᵀ|)` of the semilocal E_xc point terms and
+    /// per-batch V_xc contributions at `d` (see `xc_batch::with_magnitudes`):
+    /// the magnitudes that bound how far two summation orders of the same
+    /// terms (e.g. a distributed and a single-rank evaluator) can differ.
+    /// The third entry is `Σ_g w_g |ρ(g)|`, the same magnitude for
+    /// [`Self::integrated_electrons`].
+    #[doc(hidden)]
+    pub fn xc_magnitudes(&self, d: &Array2<f64>) -> (f64, Array2<f64>, f64) {
+        crate::xc_batch::with_magnitudes(|| {
+            let (e, v) = self.screened.integrate_closed_exec(
+                &self.grid,
+                DensityInput::Dense(d),
+                &self.xc,
+                Exec::serial_single_blas(),
+            )?;
+            let n = self
+                .screened
+                .electron_counts(&self.grid, &[DensityInput::Dense(d)])?;
+            Ok::<_, ferric_core::FerricError>((e, v, n[0]))
+        })
+        .expect(EVAL_INFALLIBLE)
     }
 
     fn construct(
@@ -1032,13 +1250,14 @@ impl KsXc {
         (main, nlc): (&AtomicGridConfig, &AtomicGridConfig),
         omega: Option<f64>,
         memory_budget_bytes: Option<usize>,
-        batch: XcBatchConfig,
+        (batch, ranks): (XcBatchConfig, &ParallelContext),
         defer: bool,
     ) -> Result<Self, KsXcError> {
         let xc = match omega {
             None => xc_def_from_name(xc_name)?,
             Some(w) => crate::libxc::xc_def_from_name_nspin_omega(xc_name, 1, w)?,
         };
+        let t = ferric_core::timing::Stage::start("ks:build-grids");
         let b = build_grids(
             mol,
             bs,
@@ -1047,9 +1266,10 @@ impl KsXc {
             nlc,
             memory_budget_bytes,
             false,
-            &batch,
+            (&batch, ranks),
             defer,
         )?;
+        t.end();
         Ok(Self {
             xc,
             grid: b.grid,
@@ -1059,7 +1279,7 @@ impl KsXc {
             nlc_chi: b.nlc_chi,
             nlc_dchi: b.nlc_dchi,
             nlc_scratch: Mutex::new(VxcScratch::new()),
-            ladder: MixedLadder::default(),
+            ladder: MixedLadder::for_ranks(ranks),
             pending: b.pending,
             _nlc_charge: b.nlc_charge,
             plan: b.plan,
@@ -1103,18 +1323,20 @@ fn density_input<'a>(
 impl KsXc {
     /// Shared body of [`XcContribution::add_xc`] and `add_xc_occ`: semilocal
     /// XC from `input`, VV10 (if any) from the dense `d`.
-    fn add_xc_input(&self, d: &Array2<f64>, input: DensityInput, f: &mut Array2<f64>) -> f64 {
+    fn add_xc_input(
+        &self,
+        d: &Array2<f64>,
+        input: DensityInput,
+        f: &mut Array2<f64>,
+    ) -> Result<f64, ferric_core::FerricError> {
         assert_committed(self.pending.as_ref());
         let mixed = mixed_vxc_allowed(&self.xc, &self.ladder, &[d]);
-        let (e_xc, vxc) = self
-            .screened
-            .integrate_closed_exec(
-                &self.grid,
-                input,
-                &self.xc,
-                Exec::auto().with_mixed_vxc(mixed),
-            )
-            .expect(EVAL_INFALLIBLE);
+        let (e_xc, vxc) = self.screened.integrate_closed_exec(
+            &self.grid,
+            input,
+            &self.xc,
+            Exec::auto().with_mixed_vxc(mixed),
+        )?;
         *f += &vxc;
         if mixed {
             self.ladder.keep_mixed(&[d], &[&vxc]);
@@ -1139,8 +1361,31 @@ impl KsXc {
             0.0
         };
 
-        e_xc + e_nl
+        Ok(e_xc + e_nl)
     }
+
+    /// [`XcContribution::add_xc`] that returns a failure instead of
+    /// panicking. Distributed over MPI ranks, every rank returns the same
+    /// verdict: a rank whose share failed its own error, the others
+    /// [`OTHER_RANK_FAILED`](crate::xc_batch::OTHER_RANK_FAILED), and no
+    /// rank enters the reduction (so none waits in it).
+    ///
+    /// # Errors
+    ///
+    /// An XC integration failure on any rank.
+    pub fn try_add_xc(
+        &self,
+        d: &Array2<f64>,
+        f: &mut Array2<f64>,
+    ) -> Result<f64, ferric_core::FerricError> {
+        self.add_xc_input(d, DensityInput::Dense(d), f)
+    }
+}
+
+/// The panic of an infallible-by-signature `add_xc*` whose integration
+/// failed; with the ranks' vote, every rank panics with the same verdict.
+fn fock_build_failed(e: ferric_core::FerricError) -> ! {
+    panic!("XC integration failed inside a Fock build: {e}")
 }
 
 impl XcStorage for KsXc {
@@ -1161,11 +1406,13 @@ impl XcStorage for KsXc {
 
 impl XcContribution for KsXc {
     fn add_xc(&self, d: &Array2<f64>, f: &mut Array2<f64>) -> f64 {
-        self.add_xc_input(d, DensityInput::Dense(d), f)
+        self.try_add_xc(d, f)
+            .unwrap_or_else(|e| fock_build_failed(e))
     }
 
     fn add_xc_occ(&self, d: &Array2<f64>, c_occ: &Array2<f64>, f: &mut Array2<f64>) -> f64 {
         self.add_xc_input(d, density_input(d, Some(c_occ), 2.0), f)
+            .unwrap_or_else(|e| fock_build_failed(e))
     }
 
     fn start_scf(&self) {
@@ -1373,7 +1620,7 @@ impl KsXcUks {
             (main, nlc),
             omega,
             memory_budget_bytes,
-            batch,
+            (batch, &ParallelContext::for_rank(0, 1)),
             false,
         )
     }
@@ -1390,14 +1637,83 @@ impl KsXcUks {
         omega: Option<f64>,
         memory_budget_bytes: Option<usize>,
     ) -> Result<Self, KsXcError> {
+        Self::new_deferred_on(
+            &ParallelContext::for_rank(0, 1),
+            (mol, bs, xc_name),
+            (main, nlc),
+            omega,
+            memory_budget_bytes,
+        )
+    }
+
+    /// [`Self::new_deferred`] with the main grid's batches distributed over
+    /// `ranks` (see `xc_batch::ranks`): this rank screens, stores and
+    /// integrates only its own cost-balanced share, sized against its share
+    /// of the node's memory, and every XC result (V_xc and E_xc, the f_xc
+    /// response products) is all-reduced to the full value on every rank.
+    /// So every XC call must then be made on EVERY rank, in the same order,
+    /// from a serial point. A one-rank context (or a feature-off build) is
+    /// exactly [`Self::new_deferred`]. The VV10 NLC grid stays replicated.
+    pub fn new_deferred_on(
+        ranks: &ParallelContext,
+        (mol, bs, xc_name): (&Molecule, &BasisSet, &str),
+        (main, nlc): (&AtomicGridConfig, &AtomicGridConfig),
+        omega: Option<f64>,
+        memory_budget_bytes: Option<usize>,
+    ) -> Result<Self, KsXcError> {
         Self::construct(
             (mol, bs, xc_name),
             (main, nlc),
             omega,
             memory_budget_bytes,
-            XcBatchConfig::default(),
+            (XcBatchConfig::default(), ranks),
             true,
         )
+    }
+
+    /// The main grid's batch indices this evaluator integrates (ascending),
+    /// and the whole grid's batch count `n` (see [`Self::new_deferred_on`]);
+    /// `(0..n, n)` when not distributed.
+    #[doc(hidden)]
+    pub fn xc_owned_batches(&self) -> (&[u32], usize) {
+        self.screened.owned_batches()
+    }
+
+    /// `(∫ρ_α, ∫ρ_β)` on the main grid; see [`KsXc::integrated_electrons`].
+    #[doc(hidden)]
+    pub fn integrated_electrons_uks(&self, d_a: &Array2<f64>, d_b: &Array2<f64>) -> (f64, f64) {
+        let n = self
+            .screened
+            .electron_counts(
+                &self.grid,
+                &[DensityInput::Dense(d_a), DensityInput::Dense(d_b)],
+            )
+            .expect(EVAL_INFALLIBLE);
+        (n[0], n[1])
+    }
+
+    /// Polarized [`KsXc::xc_magnitudes`]: `(Σ_g |t_g|, M_α, M_β, (Σ w|ρ_α|,
+    /// Σ w|ρ_β|))`.
+    #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
+    pub fn xc_magnitudes_uks(
+        &self,
+        d_a: &Array2<f64>,
+        d_b: &Array2<f64>,
+    ) -> (f64, Array2<f64>, Array2<f64>, (f64, f64)) {
+        let ins = [DensityInput::Dense(d_a), DensityInput::Dense(d_b)];
+        crate::xc_batch::with_magnitudes(|| {
+            let (e, va, vb) = self.screened.integrate_polarized_exec(
+                &self.grid,
+                ins[0],
+                ins[1],
+                &self.xc,
+                Exec::serial_single_blas(),
+            )?;
+            let n = self.screened.electron_counts(&self.grid, &ins)?;
+            Ok::<_, ferric_core::FerricError>((e, va, vb, (n[0], n[1])))
+        })
+        .expect(EVAL_INFALLIBLE)
     }
 
     fn construct(
@@ -1405,13 +1721,14 @@ impl KsXcUks {
         (main, nlc): (&AtomicGridConfig, &AtomicGridConfig),
         omega: Option<f64>,
         memory_budget_bytes: Option<usize>,
-        batch: XcBatchConfig,
+        (batch, ranks): (XcBatchConfig, &ParallelContext),
         defer: bool,
     ) -> Result<Self, KsXcError> {
         let xc = match omega {
             None => xc_def_from_name_nspin(xc_name, 2)?,
             Some(w) => crate::libxc::xc_def_from_name_nspin_omega(xc_name, 2, w)?,
         };
+        let t = ferric_core::timing::Stage::start("ks:build-grids");
         let b = build_grids(
             mol,
             bs,
@@ -1420,9 +1737,10 @@ impl KsXcUks {
             nlc,
             memory_budget_bytes,
             true,
-            &batch,
+            (&batch, ranks),
             defer,
         )?;
+        t.end();
         Ok(Self {
             xc,
             grid: b.grid,
@@ -1432,7 +1750,7 @@ impl KsXcUks {
             nlc_chi: b.nlc_chi,
             nlc_dchi: b.nlc_dchi,
             nlc_scratch: Mutex::new(VxcScratch::new()),
-            ladder: MixedLadder::default(),
+            ladder: MixedLadder::for_ranks(ranks),
             pending: b.pending,
             _nlc_charge: b.nlc_charge,
             plan: b.plan,
@@ -1449,21 +1767,18 @@ impl KsXcUks {
         (in_a, in_b): (DensityInput, DensityInput),
         f_a: &mut Array2<f64>,
         f_b: &mut Array2<f64>,
-    ) -> f64 {
+    ) -> Result<f64, ferric_core::FerricError> {
         assert_committed(self.pending.as_ref());
         // Semilocal: (ρ_α, ρ_β, σ_αα, σ_αβ, σ_ββ[, τ_α, τ_β]) on the screened
         // batches, then the polarized libxc kernel.
         let mixed = mixed_vxc_allowed(&self.xc, &self.ladder, &[d_a, d_b]);
-        let (e_xc, vxc_a, vxc_b) = self
-            .screened
-            .integrate_polarized_exec(
-                &self.grid,
-                in_a,
-                in_b,
-                &self.xc,
-                Exec::auto().with_mixed_vxc(mixed),
-            )
-            .expect(EVAL_INFALLIBLE);
+        let (e_xc, vxc_a, vxc_b) = self.screened.integrate_polarized_exec(
+            &self.grid,
+            in_a,
+            in_b,
+            &self.xc,
+            Exec::auto().with_mixed_vxc(mixed),
+        )?;
         *f_a += &vxc_a;
         *f_b += &vxc_b;
         if mixed {
@@ -1492,7 +1807,23 @@ impl KsXcUks {
             0.0
         };
 
-        e_xc + e_nl
+        Ok(e_xc + e_nl)
+    }
+
+    /// [`UksXcContribution::add_xc_uks`] that returns a failure instead of
+    /// panicking, with the same every-rank verdict as [`KsXc::try_add_xc`].
+    ///
+    /// # Errors
+    ///
+    /// An XC integration failure on any rank.
+    pub fn try_add_xc_uks(
+        &self,
+        (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+        f_a: &mut Array2<f64>,
+        f_b: &mut Array2<f64>,
+    ) -> Result<f64, ferric_core::FerricError> {
+        let inputs = (DensityInput::Dense(d_a), DensityInput::Dense(d_b));
+        self.add_xc_uks_input((d_a, d_b), inputs, f_a, f_b)
     }
 }
 
@@ -1520,8 +1851,8 @@ impl UksXcContribution for KsXcUks {
         f_a: &mut Array2<f64>,
         f_b: &mut Array2<f64>,
     ) -> f64 {
-        let inputs = (DensityInput::Dense(d_a), DensityInput::Dense(d_b));
-        self.add_xc_uks_input((d_a, d_b), inputs, f_a, f_b)
+        self.try_add_xc_uks((d_a, d_b), f_a, f_b)
+            .unwrap_or_else(|e| fock_build_failed(e))
     }
 
     fn add_xc_uks_occ(
@@ -1533,6 +1864,7 @@ impl UksXcContribution for KsXcUks {
     ) -> f64 {
         let inputs = (density_input(d_a, c_a, 1.0), density_input(d_b, c_b, 1.0));
         self.add_xc_uks_input((d_a, d_b), inputs, f_a, f_b)
+            .unwrap_or_else(|e| fock_build_failed(e))
     }
 
     fn start_scf(&self) {
@@ -1605,6 +1937,109 @@ mod storage_tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
+
+    /// A distributed evaluator's builds read the mixed request its ranks
+    /// agreed at construction, not this rank's own at every build (which
+    /// reads its own device status): an agreed `true` steps the ladder to a
+    /// mixed build here, where this process's own request is `false` (no
+    /// device), and an agreed `false` never does. So every rank keeps a mixed
+    /// build, and refines it at a converged exit, or none does.
+    #[test]
+    fn a_distributed_ladder_reads_the_agreed_mixed_request() {
+        let d0 = ndarray::Array2::<f64>::zeros((2, 2));
+        let d1 = ndarray::Array2::<f64>::eye(2);
+        let steps = |agreed: Option<bool>| {
+            let ladder = MixedLadder::with_request(agreed);
+            [ladder.step(&[&d0]), ladder.step(&[&d1])]
+        };
+        let local = mixed_vxc_requested();
+        assert_eq!(
+            steps(Some(true)),
+            [false, true],
+            "an agreed request ignored"
+        );
+        assert_eq!(steps(Some(false)), [false, false]);
+        assert_eq!(
+            steps(None),
+            [false, local],
+            "one rank reads its own request"
+        );
+    }
+
+    /// A deferred `Auto` evaluator's pending decision on one of `node_ranks`
+    /// ranks with a share of `budget` bytes and the NLC cache already held.
+    fn held_pending(budget: usize, node_ranks: usize) -> PendingStorage {
+        PendingStorage {
+            storage: AoStorage::Auto,
+            budget,
+            nbf: 1,
+            is_uks: false,
+            nlc_held: true,
+            node_ranks,
+        }
+    }
+
+    /// A held NLC cache is this rank's memory: on a 4-byte share of the
+    /// node, a 3-byte held cache beside a 3-byte main-grid working set
+    /// recomputes the AO blocks (before, the cap left the held cache out and
+    /// kept them resident: 6 bytes on a 4-byte share), while the decision
+    /// itself still does not charge the held cache again. One rank, or a
+    /// working set that fits beside the cache, keeps `Auto`.
+    #[test]
+    fn a_held_nlc_cache_counts_against_the_rank_share() {
+        let p = held_pending(4, 2);
+        assert_eq!(
+            p.storage_for(3, 0, Some(3)),
+            (AoStorage::Recompute, None),
+            "a held cache left out of the rank-share cap"
+        );
+        assert_eq!(p.storage_for(1, 0, Some(3)), (AoStorage::Auto, None));
+        assert_eq!(
+            held_pending(4, 1).storage_for(3, 0, Some(3)).0,
+            AoStorage::Auto
+        );
+        let unheld = PendingStorage {
+            nlc_held: false,
+            ..p
+        };
+        assert_eq!(
+            unheld.storage_for(1, 0, Some(3)),
+            (AoStorage::Auto, Some(3))
+        );
+    }
+
+    /// The deferred plan's room on a distributed rank is its share less the
+    /// NLC cache, as without a pool: a 3-byte cache on a 4-byte share of a
+    /// node whose pool has 8 bytes free leaves 1 (before: 4). One rank reads
+    /// the pool alone, as before.
+    #[test]
+    fn a_distributed_plan_reads_the_share_left_beside_the_nlc_cache() {
+        let p = held_pending(4, 2);
+        assert_eq!(
+            p.plan_room(Some(8), 3),
+            1,
+            "the share ignored the held cache"
+        );
+        assert_eq!(p.plan_room(Some(2), 3), 1);
+        assert_eq!(p.plan_room(None, 3), 1);
+        assert_eq!(held_pending(4, 1).plan_room(Some(8), 3), 8);
+    }
+
+    /// The NLC cache is checked against a distributed rank's share before it
+    /// is evaluated, pool or not: a 5-byte cache on a 4-byte share is refused
+    /// (before, the node-sized pool alone admitted it on every rank), a
+    /// 4-byte one fits. One rank leaves it to the pool or the budget, as
+    /// before.
+    #[test]
+    fn a_distributed_nlc_cache_must_fit_the_rank_share() {
+        let p = held_pending(4, 2);
+        let err = p
+            .nlc_share_check(5, 10)
+            .expect_err("a cache past the rank share was admitted");
+        assert!(matches!(err, KsXcError::OverBudget { .. }), "{err}");
+        assert!(p.nlc_share_check(4, 10).is_ok());
+        assert!(held_pending(4, 1).nlc_share_check(5, 10).is_ok());
+    }
 
     // FERRIC_MEM_BUDGET_GB is process-global; serialize any test that sets it.
     // Shared crate-wide lock (see lib.rs) — a module-local lock cannot stop
@@ -1863,6 +2298,25 @@ mod storage_tests {
         let n = nbasis(&mol, &bs).unwrap();
         let d = Array2::<f64>::zeros((n, n));
         late.add_xc(&d, &mut d.clone());
+    }
+
+    /// A multi-rank context that reduces nothing (a `for_rank` simulation)
+    /// would leave the evaluator integrating one rank's batches with no
+    /// reduction to add the rest: both evaluators refuse it at construction.
+    #[test]
+    fn a_distributed_evaluator_without_a_live_world_is_refused() {
+        let mol = water();
+        let bs = basis::bundled("sto-3g").unwrap();
+        let (main, nlc) = small_grids();
+        let sim = ParallelContext::for_rank(1, 2);
+        let closed = KsXc::new_deferred_on(&sim, (&mol, &bs, "PBE"), (&main, &nlc), None, None);
+        let open = KsXcUks::new_deferred_on(&sim, (&mol, &bs, "PBE"), (&main, &nlc), None, None);
+        for e in [closed.err(), open.err()] {
+            let e = e
+                .expect("a non-reducing 2-rank context must be refused")
+                .to_string();
+            assert!(e.contains("needs a live MPI world"), "{e}");
+        }
     }
 
     #[test]

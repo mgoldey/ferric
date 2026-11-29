@@ -176,6 +176,13 @@ impl Ctx {
             "tddft",
         ])
     }
+    /// The reference SCF density-fits the ω = 0 exchange (RI-K): `[scf] jk`
+    /// RI-JK, a Hartree-Fock reference of an RI-default kind, or a global
+    /// double hybrid. Pure-functional references and the range-separated
+    /// wB97X-L-V fit J alone.
+    fn fitted_k(&self) -> bool {
+        self.fitted_jk() || self.is(&["gw", "pdep-rpa", "bse-tda", "b2plyp", "dsd-pbep86"])
+    }
     /// The double hybrids, which build their own Kohn-Sham reference.
     fn double_hybrid(&self) -> bool {
         self.is(&["wb97x-l-v", "b2plyp", "dsd-pbep86"])
@@ -280,8 +287,8 @@ fn keys() -> Vec<Key> {
         key!("scf", "integral_thresh", "integral screening threshold", |_| n("1e-12")),
         key!("scf", "eri_precision", "libint primitive-screening precision, 0 to 1e-8 (omitted: FERRIC_ERI_PRECISION, else 1e-20)", |_| n("1e-20")),
         key!("scf", "jk_storage", "RI tensor storage: auto | memory | disk | direct | split", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s("auto") } else { Off("only with RI-J or RI-K") }),
-        key!("scf", "ri_j_precision", "RI-J tensor storage precision: f32 | f64 (omitted: f32 for energy, f64 for optimize/frequencies/md)", |c| {
-            if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s(if c.energy() { "f32" } else { "f64" }) } else { Off("only with RI-J") }
+        key!("scf", "ri_j_precision", "RI-J tensor storage precision: f32 | f64 (omitted: f64 with RI-K or for optimize/frequencies/md, f32 for an energy with RI-J alone)", |c| {
+            if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s(if c.energy() && !c.fitted_k() { "f32" } else { "f64" }) } else { Off("only with RI-J") }
         }),
         key!("scf", "ri_k_precision", "RI-K tensor storage precision: f64 | f32", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s("f64") } else { Off("only with RI-K") }),
         key!("scf", "k_builder", "exchange builder: direct | link | cosx", |c| if c.exact_k() { s("direct") } else { Off(FOUR_CENTRE) }),

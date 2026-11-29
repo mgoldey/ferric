@@ -74,14 +74,19 @@ abi3 = ["pyo3/abi3-py310"]
 #
 # THE CLI, NOT THE PYTHON API, IS THE SUPPORTED MPI ENTRY POINT.
 # `pyproject.toml` declares `ferric = "ferric:_cli_main"`, and `_cli_main`
-# (src/lib.rs) reads sys.argv and calls `ferric_cli::run(argv)` inside THIS
-# SAME .so. So `pip install ferric-mpi` puts a `ferric` executable on PATH and
+# (src/integrals.rs) reads sys.argv and calls `ferric_cli::run_launched(argv)`
+# inside THIS SAME .so. So `pip install ferric-mpi` puts a `ferric` executable
+# on PATH and
 #
 #     mpirun -np N ferric input.toml
 #
 # runs the whole CLI once per rank with MPI initialized from this library.
-# That is the shape MPI wants -- the CLI is SPMD by construction and already
-# handles rank-aware output -- and it sidesteps the Python rank problem below
+# That is the shape MPI wants: the CLI is SPMD by construction, and
+# `run_launched` (ferric-cli/src/mpi_launch.rs) keeps stdout and the output
+# files on rank 0, tags each rank's stderr, finalizes on success and aborts
+# the job on an error. Unlike the native binary it cannot size each rank's
+# rayon pool (that pool exists from `import ferric` on), so set
+# RAYON_NUM_THREADS per rank. It sidesteps the Python rank problem below
 # entirely. Point users at the CLI; do not advertise the Python API for MPI.
 #
 # READ THIS BEFORE ASSUMING THE MPI WHEEL EXPOSES AN MPI API -- IT DOES NOT.

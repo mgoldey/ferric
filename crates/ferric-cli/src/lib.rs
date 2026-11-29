@@ -16,6 +16,8 @@ pub mod error;
 mod gpu_flag;
 mod info_text;
 mod md;
+mod mpi_launch;
+pub use mpi_launch::run_launched;
 mod opmp3;
 mod periodic;
 mod polarization;
@@ -241,7 +243,9 @@ pub const SUPPORTED_TASKS: &[&str] = &["energy", "optimize", "frequencies", "md"
 /// The RI-J storage default's task class for a `method.task`: `optimize`,
 /// `frequencies` and `md` are [`RiJTask::Geometry`](ferric_scf::df_j::RiJTask) (an
 /// unset `[scf] ri_j_precision` resolves to f64), everything else `Energy`
-/// (f32). An explicit `ri_j_precision` wins either way.
+/// (f32 with RI-J alone, f64 beside a fitted K:
+/// [`resolve_ri_j_precision`](ferric_scf::df_j::resolve_ri_j_precision)). An
+/// explicit `ri_j_precision` wins either way.
 pub fn ri_j_task_for(task: &str) -> ferric_scf::df_j::RiJTask {
     match task {
         "optimize" | "frequencies" | "md" => ferric_scf::df_j::RiJTask::Geometry,
@@ -793,11 +797,16 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
 /// `--version`/`-V` and `--help`/`-h`.
 ///
 /// The process entry point over [`try_run`]: it does process init
-/// (`init_threading`), then an error is written to stderr
+/// (`init_threading`, MPI), then an error is written to stderr
 /// ([`CliError::eprint`]) and terminates the process through
 /// `std::process::exit` with [`CliError::exit_code`] (status 2 for usage
 /// errors, 1 for input or run errors). `--help`/`--version` and a completed
 /// run return normally (status 0). This is the only place the CLI exits.
+///
+/// Under `mpirun -np N` (N > 1) a completed run finalizes MPI on every rank
+/// and an error or an uncaught panic aborts the whole job (`MPI_Abort`);
+/// only rank 0 prints to stdout and writes the run log and other files. See
+/// [`run_launched`], which the `ferric` console script calls too.
 ///
 /// This is the actual CLI, taking argv explicitly instead of reading
 /// `std::env::args()` itself. Split out so a caller whose real OS-process
@@ -830,6 +839,10 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
 /// to being stable, not an implementation detail of how CPython's runtime
 /// happens to report process argv on this platform/version.
 pub fn run(args: Vec<String>) {
+    // Under a multi-rank MPI launch without RAYON_NUM_THREADS: this rank's
+    // share of the node, set in the environment for the pool below to read
+    // (`mpi_launch::plan_threads`). Before any thread exists.
+    mpi_launch::plan_threads();
     // Threading model (see ferric_core::blas_threads): thread stacks large
     // enough for threaded LAPACK on any thread, OpenBLAS at 1 thread in
     // parallel regions unless the user set OPENBLAS_NUM_THREADS, and serial
@@ -837,7 +850,10 @@ pub fn run(args: Vec<String>) {
     // Must run before anything spawns a thread, so it is process init, done
     // here and not in `try_run`.
     ferric_integrals::blas_threads::init_threading();
-    if let Err(e) = try_run(args) {
+    // MPI up, and with N > 1 ranks: stdout on rank 0 only, rank-tagged
+    // stderr. Then MPI_Finalize on success, MPI_Abort on an error or a panic
+    // that reaches the top (`mpi_launch::run_launched`).
+    if let Err(e) = run_launched(args) {
         e.eprint();
         std::process::exit(e.exit_code());
     }
@@ -966,7 +982,12 @@ fn load_and_install(cli: &CliArgs) -> Result<Config, CliError> {
     // Installed HERE -- after the config parses, before anything expensive --
     // so the `run_start` record can carry the resolved config and so every
     // downstream SCF iteration is covered.
+    //
+    // Under MPI only rank 0 writes it (`writes_artifacts`): every rank runs
+    // the same calculation, and N writers on one path interleave and
+    // truncate each other's records.
     let json_path = match &cli.json {
+        _ if !ferric_core::parallel::writes_artifacts() => None,
         Some(explicit) => explicit.as_ref().map(std::path::PathBuf::from),
         None => cfg
             .output
@@ -1240,11 +1261,25 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // The header's request-side estimate; the run's `ri_j_tensor` note records
     // the precision the tensor was stored at. The functional class comes
     // from the exact exchange of the functional the SCF converges.
-    let ri_j_resolved =
-        rhf_config.resolved_ri_j_precision(ferric_scf::df_j::ri_j_site_for_functional(
-            prep.nbasis(),
-            scf_functional(method, &rhf_config),
-        ));
+    let spin = if mol.multiplicity > 1 {
+        ferric_scf::Spin::Unrestricted
+    } else {
+        ferric_scf::Spin::Restricted
+    };
+    // The J/K route of that SCF: the config's, with the functional it
+    // converges (a double hybrid's own RI-JK reference).
+    let mut scf_config = rhf_config.clone();
+    scf_config.xc = scf_functional(method, &rhf_config).map(str::to_string);
+    let ri_j_resolved = rhf_config.resolved_ri_j_precision(
+        ferric_scf::df_j::ri_j_site_for_functional(prep.nbasis(), scf_config.xc.as_deref()),
+        ferric_scf::resolve_jk_route(
+            &scf_config,
+            ferric_scf::JkExchange::from_config(&scf_config),
+            spin,
+        )
+        .ok()
+        .as_ref(),
+    );
     if let Some(rl) = ferric_scf::runlog::log() {
         ferric_scf::runlog::set_build_identity(
             ferric_build_info::VERSION,
@@ -2883,6 +2918,10 @@ fn lmp2_timings_json(
             strip_cols_mean,
             strip_cols_max,
             strip_bytes_total,
+            n_strips_built,
+            strip_exchange_bytes,
+            strip_exchange_rounds,
+            t_strip_exchange_s,
             n_eri3_shell_triples,
             n_eri3_skipped,
             n_metric_shell_pairs,
@@ -2943,6 +2982,7 @@ fn lmp2_timings_json(
             "strip_cols_mean": strip_cols_mean,
             "strip_cols_max": strip_cols_max,
             "strip_bytes_total": strip_bytes_total,
+            "n_strips_built": n_strips_built,
             "n_eri3_shell_triples": n_eri3_shell_triples,
             "n_eri3_skipped": n_eri3_skipped,
             "n_metric_shell_pairs": n_metric_shell_pairs,
@@ -2982,6 +3022,9 @@ fn lmp2_timings_json(
         // recursion limit.
         let gate = serde_json::json!({
             "group_concurrency": group_concurrency,
+            "strip_exchange_bytes": strip_exchange_bytes,
+            "strip_exchange_rounds": strip_exchange_rounds,
+            "t_strip_exchange_s": t_strip_exchange_s,
             "group_scratch_bound_bytes": group_scratch_bound_bytes,
             "group_in_flight_peak": group_in_flight_peak,
             "n_group_waves": n_group_waves,
@@ -3295,7 +3338,7 @@ fn run_rimp2(
         kappa: cfg.mp2.kappa,
         ..Default::default()
     };
-    let mp2_result = ferric_mp2::rimp2::ri_mp2_fitted_on(&dfbs, result, &fit, &mp2_config)?;
+    let (mp2_result, mpi_share) = rimp2_energy_stage(&dfbs, result, &fit, &mp2_config)?;
     println!("{}", model_label("RI-MP2", None));
     if !fit.is_coulomb() {
         println!("  RI fit     = {}", fit.label());
@@ -3363,6 +3406,7 @@ fn run_rimp2(
                 "precision": mp2_result.precision.to_json(),
                 "timings": serde_json::Value::Null,
                 "certificate": cert,
+                "mpi": mpi_share,
             }),
         );
     }
@@ -3374,6 +3418,55 @@ fn run_rimp2(
         );
     }
     Ok(())
+}
+
+/// The closed-shell RI-MP2 energy of `kind = "rimp2"`, distributed over the
+/// MPI ranks when there are several (`ferric_mp2::mpi_rimp2::run_mpi_ri_mp2`:
+/// each rank fills and transforms its own aux shells and owns a share of the
+/// pair energies; every rank returns the same energy). The Coulomb fit
+/// with a config the distributed path implements; anything else (omega-RI,
+/// kappa) runs the serial stage on every rank, which is replicated but
+/// correct. Also returns the run-log `mpi` record: `null` for the serial
+/// stage, else the rank count and this rank's share.
+fn rimp2_energy_stage(
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    result: &ferric_scf::result::ScfResult,
+    fit: &ferric_mp2::rimp2::RiFit,
+    mp2_config: &RiMp2Config,
+) -> Result<(ferric_mp2::rimp2::RiMp2Result, serde_json::Value), CliError> {
+    let ctx = ParallelContext::new();
+    if !(ctx.reduces()
+        && fit.is_coulomb()
+        && ferric_mp2::mpi_rimp2::mpi_ri_mp2_supports(mp2_config))
+    {
+        let r = ferric_mp2::rimp2::ri_mp2_fitted_on(dfbs, result, fit, mp2_config)?;
+        return Ok((r, serde_json::Value::Null));
+    }
+    dfbs.check_restricted_reference(result)?;
+    let sys = dfbs.system();
+    let r = ferric_mp2::mpi_rimp2::run_mpi_ri_mp2(
+        &ctx,
+        sys.mol(),
+        sys.basis(),
+        dfbs.basis(),
+        sys.op(),
+        result,
+        mp2_config,
+    )?;
+    let share = serde_json::json!({
+        "ranks": ctx.size,
+        "distributed": r.distributed,
+        "aux_shells": [r.aux_shells.0, r.aux_shells.1],
+        "occupied": [r.occ_rows.0, r.occ_rows.1],
+    });
+    Ok((
+        ferric_mp2::rimp2::RiMp2Result {
+            mp2_corr: r.mp2_corr,
+            total_energy: r.total_energy,
+            precision: r.precision,
+        },
+        share,
+    ))
 }
 
 /// `method.kind = "rimp2"` on an open-shell molecule: unrestricted RI-MP2
@@ -9097,6 +9190,10 @@ mod local_printout_tests {
             strip_cols_mean: 12.5,
             strip_cols_max: 13,
             strip_bytes_total: 14,
+            n_strips_built: 97,
+            strip_exchange_bytes: 98,
+            strip_exchange_rounds: 99,
+            t_strip_exchange_s: 96.5,
             n_eri3_shell_triples: 15,
             n_eri3_skipped: 16,
             n_metric_shell_pairs: 17,
@@ -9189,6 +9286,10 @@ mod local_printout_tests {
             ("strip_cols_mean", 12.5),
             ("strip_cols_max", 13.0),
             ("strip_bytes_total", 14.0),
+            ("n_strips_built", 97.0),
+            ("strip_exchange_bytes", 98.0),
+            ("strip_exchange_rounds", 99.0),
+            ("t_strip_exchange_s", 96.5),
             ("n_eri3_shell_triples", 15.0),
             ("n_eri3_skipped", 16.0),
             ("n_metric_shell_pairs", 17.0),

@@ -175,6 +175,8 @@ pub mod cosx_gradient;
 pub mod cosx_k;
 /// Optional COSX SCF grid schedule (coarse grid early, production grid to convergence).
 pub mod cosx_schedule;
+/// The aux-major RI-JK tensors of several MPI ranks from one distributed fill.
+pub mod df_aux_dist;
 /// Density-fitted Coulomb (J) matrix builder (RI-J).
 pub mod df_j;
 #[cfg(feature = "gpu")]
@@ -194,6 +196,8 @@ pub mod guess;
 pub mod jk_ladder;
 /// LinK exchange builder: linear-scaling K via Schwarz-screened column lists.
 pub mod link_k;
+/// Agreeing a rank-local outcome over the ranks before a collective.
+pub mod rank_agree;
 pub mod split_rij;
 
 /// In-core four-centre J/K: the AO ERIs of one geometry held in memory.
