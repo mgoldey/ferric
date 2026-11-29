@@ -728,7 +728,7 @@ static COLLAPSE_SEEN: std::sync::Mutex<Option<std::collections::HashSet<Collapse
 /// node-local rank's plan has come off the node's `MemAvailable`, with
 /// `planned_bytes` the plan per rank: the ranks' mean
 /// ([`node_plan_per_rank`]) where plans differ. See [`rank_budget_after`]:
-/// plans that use the node up leave 1 byte, not the budget before them.
+/// plans that use the node up give way, leaving the budget with no plan.
 pub fn resolve_budget_after(explicit: Option<usize>, planned_bytes: usize) -> BudgetResolution {
     let res = resolve_budget(explicit);
     if res.source != BudgetSource::AutoDetected {
@@ -749,8 +749,16 @@ pub fn resolve_budget_after(explicit: Option<usize>, planned_bytes: usize) -> Bu
 /// This rank's share of the auto budget left once every one of the `sharers`
 /// node-local ranks has made its planned allocation: the arithmetic of
 /// [`resolve_budget_after`]. `None` only when nothing can be read (no cgroup
-/// limit and no `MemAvailable`); plans that use the node up leave the
-/// minimum, 1 byte, never the budget from before the plans.
+/// limit and no `MemAvailable`).
+///
+/// Plans that use the node up are not taken off: the budget is the one with
+/// no plan. A plan that does not fit is not one the caller can hold, and the
+/// allocation it stands for (XC's resident AO blocks) is still an `Auto`
+/// choice, taken later against the pool, with recomputation as its fallback.
+/// Taking it off anyway leaves RI-J/K nothing, which sends a tensor that fits
+/// to disk (refused outright when the spill directory is short) or to
+/// per-pass recomputation, and frees nothing for XC, which still commits
+/// against the same pool.
 ///
 /// `meminfo` is the NODE's `MemAvailable`, and every local rank plans its own
 /// bytes out of it, so `sharers` times this rank's plan comes off before the
@@ -758,7 +766,7 @@ pub fn resolve_budget_after(explicit: Option<usize>, planned_bytes: usize) -> Bu
 /// `(sharers - 1)` plans. Ranks whose plans differ pass their mean
 /// ([`node_plan_per_rank`]), so every rank takes the same node total off and
 /// none clamps at zero while another does not. At `sharers <= 1` this is
-/// [`auto_budget_after`], with an exhausted figure raised to 1 byte.
+/// [`auto_budget_after`] while the plan fits.
 #[must_use]
 pub fn rank_budget_after(
     cgroup: Option<usize>,
@@ -768,7 +776,10 @@ pub fn rank_budget_after(
 ) -> Option<usize> {
     let sharers = sharers.max(1);
     let node_plan = planned_per_rank.saturating_mul(sharers);
-    let bytes = auto_budget_after(cgroup, meminfo, node_plan)?;
+    let bytes = match auto_budget_after(cgroup, meminfo, node_plan)? {
+        0 => auto_budget_after(cgroup, meminfo, 0)?,
+        b => b,
+    };
     Some((bytes / sharers).max(1))
 }
 
@@ -1131,21 +1142,35 @@ mod tests {
         assert_eq!(rank_budget_after(Some(600), None, 500, 2), Some(240));
     }
 
-    /// Plans that use up the node leave the minimum budget, not the plain
-    /// budget from before the plans: the reviewer's 2 ranks planning 11 GiB on
-    /// 20 GiB would otherwise each get back the full 8 GiB share. Only an
-    /// unreadable figure (no cgroup limit, no `MemAvailable`) gives `None`, for
-    /// the caller to keep the budget it already has.
+    /// Plans that use up the node are not taken off: the budget is the one
+    /// with no plan, split among the ranks, so RI-J/K is not starved to a
+    /// byte (and sent to disk or per-pass recomputation) for an XC plan that
+    /// cannot be held anyway; XC's `Auto` commit falls back to recomputing
+    /// against the pool RI-J/K has drawn on. A plan that fits, however
+    /// close, still comes off in full. Only an unreadable figure (no cgroup
+    /// limit, no `MemAvailable`) gives `None`, for the caller to keep the
+    /// budget it already has.
     #[test]
-    fn exhausted_memory_leaves_the_minimum_not_the_unplanned_budget() {
+    fn plans_that_use_up_the_node_give_way_to_the_unplanned_budget() {
         const GIB: usize = 1 << 30;
+        let unplanned = |m: usize, sharers: usize| {
+            Some((auto_budget_after(None, Some(m), 0).unwrap() / sharers).max(1))
+        };
         assert_eq!(
             rank_budget_after(None, Some(20 * GIB), 11 * GIB, 2),
-            Some(1)
+            unplanned(20 * GIB, 2)
         );
-        assert_eq!(rank_budget_after(None, Some(1000), 600, 2), Some(1));
-        assert_eq!(rank_budget_after(None, Some(1000), 1000, 1), Some(1));
-        assert_eq!(rank_budget_after(None, Some(1000), 5000, 1), Some(1));
+        assert_eq!(
+            rank_budget_after(None, Some(1000), 600, 2),
+            unplanned(1000, 2)
+        );
+        assert_eq!(rank_budget_after(None, Some(1000), 1000, 1), Some(800));
+        assert_eq!(rank_budget_after(None, Some(1000), 5000, 1), Some(800));
+        // Under a cgroup limit the fall is MemAvailable's: min(600, 1000).
+        assert_eq!(rank_budget_after(Some(600), Some(1000), 5000, 1), Some(480));
+        // Just short of exhaustion the plan still comes off.
+        assert_eq!(rank_budget_after(None, Some(1000), 998, 1), Some(1));
+        assert_eq!(rank_budget_after(None, Some(1000), 990, 1), Some(8));
         assert_eq!(rank_budget_after(None, None, 0, 2), None);
         assert_eq!(rank_budget_after(None, None, 5000, 1), None);
     }
