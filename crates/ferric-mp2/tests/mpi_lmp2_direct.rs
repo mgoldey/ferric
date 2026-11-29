@@ -299,6 +299,7 @@ fn check(case: &Case) {
 /// domain groups to stripe.
 #[test]
 fn mpi_lmp2_direct_striped_matches_serial_octane() {
+    let _serial = one_at_a_time();
     check(&run_alkane(8));
 }
 
@@ -307,6 +308,7 @@ fn mpi_lmp2_direct_striped_matches_serial_octane() {
 #[test]
 #[ignore = "minutes; run under mpirun for the per-rank memory numbers"]
 fn mpi_lmp2_direct_striped_memory_alkane() {
+    let _serial = one_at_a_time();
     let n = std::env::var("FERRIC_MPI_LMP2_ALKANE")
         .ok()
         .map_or(20, |v| {
@@ -328,32 +330,30 @@ fn mpi_lmp2_direct_striped_memory_alkane() {
     }
 }
 
-/// Ends the process (exit 124, so `mpirun` fails) unless the returned flag is
-/// set within `secs`: a rank blocked in a collective its failed peer never
-/// joins hangs forever, and a hang must fail the test instead.
-fn watchdog(secs: u64, what: &'static str) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = done.clone();
-    std::thread::spawn(move || {
-        for _ in 0..secs {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            if flag.load(std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-        }
-        eprintln!("TIMEOUT after {secs} s: {what} (a rank is stuck in a collective)");
-        std::process::exit(124);
-    });
-    done
+#[path = "common/mpi_watchdog.rs"]
+mod mpi_watchdog;
+use mpi_watchdog::Watchdog;
+
+/// Serializes this binary's tests. The failure and exchange-budget hooks are
+/// process-wide statics, and libtest runs a binary's tests on parallel
+/// threads unless told `--test-threads=1` (the MPI launches are; a plain
+/// `cargo test` is not): a hook armed by one test would reach another's run.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Each place where one rank may fail alone (its own memory gate) while its
 /// peers go on to a collective: the last rank is made to fail there, and
 /// every rank must return an error, within the watchdog's time, instead of
-/// the others hanging in the next exchange.
+/// the others hanging in the next exchange. The uninjected run must succeed
+/// on every rank (else an early refusal would pass every point unreached),
+/// and the injecting rank must report the point it was given.
 #[test]
 fn mpi_lmp2_direct_one_rank_fails_octane() {
     use ferric_mp2::lmp2_direct::{inject_rank_failure, FailPoint};
+    let _serial = one_at_a_time();
     let ctx = ParallelContext::default();
     let a = alkane(8);
     let cfg = AmplitudeLmp2Config::production(1e-4, 8, None);
@@ -361,17 +361,8 @@ fn mpi_lmp2_direct_one_rank_fails_octane() {
         mpi: Some(ctx),
         ..DirectConfig::production()
     };
-    for at in [
-        FailPoint::Preflight,
-        FailPoint::Fits,
-        FailPoint::Gather,
-        FailPoint::Solve,
-    ] {
-        let done = watchdog(300, "one-rank failure");
-        if ctx.rank + 1 == ctx.size {
-            inject_rank_failure(Some(at));
-        }
-        let res = amplitude_lmp2_direct(
+    let run = || {
+        amplitude_lmp2_direct(
             &a.mol,
             &a.obs,
             &a.obs_bs,
@@ -380,24 +371,57 @@ fn mpi_lmp2_direct_one_rank_fails_octane() {
             &a.rhf,
             &cfg,
             &maps,
-        );
-        inject_rank_failure(None);
-        done.store(true, std::sync::atomic::Ordering::SeqCst);
-        let err = res.err().map(|e| e.to_string());
-        eprintln!("[fail {at:?}] rank {}/{}: {err:?}", ctx.rank, ctx.size);
+        )
+    };
+    let dog = Watchdog::arm(300, "uninjected baseline");
+    let base = run().map(|_| ()).map_err(|e| e.to_string());
+    let base_ok = ctx.all_true(base.is_ok());
+    dog.disarm();
+    assert!(
+        base_ok,
+        "rank {}: the uninjected run failed: {base:?}",
+        ctx.rank
+    );
+    let injecting = ctx.rank + 1 == ctx.size;
+    for at in [
+        FailPoint::Preflight,
+        FailPoint::Fits,
+        FailPoint::Gather,
+        FailPoint::Solve,
+    ] {
         // At one rank the gather never runs (no stripe): nothing to fail.
         if at == FailPoint::Gather && ctx.size == 1 {
             continue;
         }
+        let dog = Watchdog::arm(300, "one-rank failure");
+        if injecting {
+            inject_rank_failure(Some(at));
+        }
+        let res = run();
+        inject_rank_failure(None);
+        let err = res.err().map(|e| e.to_string());
+        eprintln!("[fail {at:?}] rank {}/{}: {err:?}", ctx.rank, ctx.size);
+        // The injecting rank reports its own point; every peer an error.
+        let marker = format!("injected failure at {at:?}");
+        let mine = match &err {
+            Some(e) => !injecting || e.contains(&marker),
+            None => false,
+        };
+        // Vote before asserting, the watchdog still armed: a rank that
+        // panicked here would leave its peers in the vote.
+        let all = ctx.all_true(mine);
+        dog.disarm();
         assert!(
-            err.is_some(),
-            "rank {}: {at:?} failure not reported",
-            ctx.rank
+            mine,
+            "rank {}: {at:?}: expected {}, got {err:?}",
+            ctx.rank,
+            if injecting {
+                marker.as_str()
+            } else {
+                "an error"
+            }
         );
-        assert!(
-            ctx.all_true(err.is_some()),
-            "{at:?}: some rank did not return the error"
-        );
+        assert!(all, "{at:?}: some rank did not report the failure");
     }
 }
 
@@ -411,8 +435,9 @@ fn mpi_lmp2_direct_one_rank_fails_octane() {
 /// the exchange: the watchdog turns that into a failure.
 #[test]
 fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
+    let _serial = one_at_a_time();
     let ctx = ParallelContext::default();
-    let done = watchdog(300, "rank-dependent exchange budget");
+    let dog = Watchdog::arm(300, "rank-dependent exchange budget");
     let a = alkane(8);
     let cfg = AmplitudeLmp2Config::production(1e-4, 8, None);
     let maps = DirectConfig {
@@ -446,13 +471,20 @@ fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
         base.e_corr.to_bits(),
         tight.e_corr.to_bits()
     );
+    // Both runs share this process's pool and memory budget; the override
+    // moves only the round boundaries, and the strips are copies whatever
+    // the rounds, so the bits are guaranteed equal. Collectives first, the
+    // watchdog armed, then the assertions.
+    let (hi, lo) = ctx.all_reduce_extremes(st_tight.strip_exchange_rounds as f64);
+    let same = ctx.all_true(base.e_corr.to_bits() == tight.e_corr.to_bits());
+    dog.disarm();
     assert_eq!(
         base.e_corr.to_bits(),
         tight.e_corr.to_bits(),
         "rank {}: the exchange rounds moved the energy",
         ctx.rank
     );
-    let (hi, lo) = ctx.all_reduce_extremes(st_tight.strip_exchange_rounds as f64);
+    assert!(same, "some rank's energy moved with the rounds");
     assert_eq!(hi, lo, "ranks report different round counts");
     if ctx.size > 1 {
         assert!(
@@ -460,5 +492,4 @@ fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
             "the small budget did not split the exchange further"
         );
     }
-    done.store(true, std::sync::atomic::Ordering::SeqCst);
 }
