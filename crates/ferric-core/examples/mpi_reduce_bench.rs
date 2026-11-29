@@ -14,6 +14,7 @@
 //! ```
 //!
 //! Without the `mpi` feature (or at one rank) every reduction is a no-op.
+//! Every rank calls `ferric_core::parallel::finalize_mpi` before exiting.
 
 use ferric_core::parallel::ParallelContext;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -120,4 +121,8 @@ fn main() {
         }
         assert!(ranks_agree, "ranks hold different reduced bits at n={n}");
     }
+    // Every rank leaves the loop together (each pass ends in reductions, and a
+    // disagreement fails the assert on every rank alike), so all of them
+    // finalize; without it `mpirun` reports an abnormal termination.
+    ferric_core::parallel::finalize_mpi();
 }

@@ -74,5 +74,11 @@ fn main() {
             ctx.size
         );
     }
-    assert!(agree, "ranks built different guess bits");
+    // Every rank reaches this point with the same verdict (it follows a
+    // reduction), so all of them finalize; `mpirun` then exits 0 or 1.
+    ferric_core::parallel::finalize_mpi();
+    if !agree {
+        eprintln!("ranks built different guess bits");
+        std::process::exit(1);
+    }
 }
