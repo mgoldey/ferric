@@ -326,7 +326,8 @@ struct PendingStorage {
     budget: usize,
     nbf: usize,
     is_uks: bool,
-    /// The NLC cache is already charged, so the decision below must not see it.
+    /// The NLC cache is already charged, so the decision below must not
+    /// charge it again (the rank-share cap still counts it).
     nlc_held: bool,
     /// Ranks of a distributed grid sharing this node (1: not distributed).
     /// Above 1, `budget` is this rank's share of the node's and also caps a
@@ -415,6 +416,49 @@ impl PendingStorage {
         }
     }
 
+    /// The policy [`decide_storage`] gets and the NLC bytes it charges, for
+    /// a cache of `nlc` bytes (`None`: no VV10). The rank-share cap counts
+    /// the cache whether or not it is already charged: a held cache is still
+    /// this rank's memory. `decide_storage` sees it only when it is not held
+    /// yet, so a held cache is not charged twice.
+    fn storage_for(
+        &self,
+        resident: usize,
+        transient: usize,
+        nlc: Option<usize>,
+    ) -> (AoStorage, Option<usize>) {
+        let nlc_for_decision = if self.nlc_held { None } else { nlc };
+        (
+            self.capped_storage(resident, transient, nlc),
+            nlc_for_decision,
+        )
+    }
+
+    /// The room a deferred plan reads beside the NLC cache of `nlc` bytes:
+    /// the pool's free bytes `pool_free` (`None`: no pool), capped on a
+    /// distributed rank by its share of the node less the cache, since every
+    /// rank's pool is sized for the whole node; without a pool the budget
+    /// less the cache.
+    fn plan_room(&self, pool_free: Option<usize>, nlc: usize) -> usize {
+        match pool_free {
+            Some(free) if self.node_ranks > 1 => free.min(self.budget.saturating_sub(nlc)),
+            Some(free) => free,
+            None => self.budget.saturating_sub(nlc),
+        }
+    }
+
+    /// The NLC cache of `nlc` bytes (on `npts` points) against this rank's
+    /// share of the node, before it is evaluated: a distributed rank's pool
+    /// is sized for the whole node, so it alone would admit a cache every
+    /// node-local rank then replicates past the node's budget. One rank:
+    /// the pool or the budget decides, as before ([`nlc_precheck`]).
+    fn nlc_share_check(&self, nlc: usize, npts: usize) -> Result<(), KsXcError> {
+        if self.node_ranks <= 1 || nlc <= self.budget {
+            return Ok(());
+        }
+        Err(nlc_over_budget(nlc, self.budget, self.nbf, npts))
+    }
+
     /// Charge the pool, and keep or skip the AO blocks.
     fn settle(
         self,
@@ -423,11 +467,11 @@ impl PendingStorage {
         nlc_grid: Option<&[GridPoint]>,
     ) -> Result<Settled, KsXcError> {
         let nlc_bytes = nlc_grid.map(|g| nlc_cache_bytes(self.nbf, g.len()));
-        let nlc_for_decision = if self.nlc_held { None } else { nlc_bytes };
         let resident_bytes = screened.resident_ao_bytes();
         let transient = screened.transient_bytes(self.is_uks);
+        let (storage, nlc_for_decision) = self.storage_for(resident_bytes, transient, nlc_bytes);
         let decision = decide_storage(
-            self.capped_storage(resident_bytes, transient, nlc_for_decision),
+            storage,
             resident_bytes,
             transient,
             nlc_for_decision,
@@ -465,13 +509,18 @@ fn nlc_precheck(nlc_bytes: usize, budget: usize, nbf: usize, npts: usize) -> Res
     if nlc_bytes <= room {
         return Ok(());
     }
-    Err(KsXcError::OverBudget {
+    Err(nlc_over_budget(nlc_bytes, room, nbf, npts))
+}
+
+/// The refusal of a VV10 NLC cache of `nlc_bytes` that does not fit `room`.
+fn nlc_over_budget(nlc_bytes: usize, room: usize, nbf: usize, npts: usize) -> KsXcError {
+    KsXcError::OverBudget {
         needed_gb: nlc_bytes as f64 / 1e9,
         budget_gb: room as f64 / 1e9,
         nbf,
         npts,
         vv10: ", +VV10 NLC grid (not batchable, and does not fit alone)",
-    })
+    }
 }
 
 /// The VV10 AO values and gradients on the NLC grid, if there is one.
@@ -519,6 +568,7 @@ fn charge_nlc_early(
     // Ask first, so a cache that cannot fit costs no evaluation. Released for the
     // evaluation itself, whose own guard debits the same bytes.
     if let (Some(n), Some(g)) = (nlc_bytes, nlc_grid) {
+        pending.nlc_share_check(n, g.len())?;
         match &pool {
             Some(p) => drop(p.reserve(NLC_LABEL, n).map_err(KsXcError::Pool)?),
             None => nlc_precheck(n, pending.budget, pending.nbf, g.len())?,
@@ -540,12 +590,10 @@ fn plan_memory(
     nlc_charge: &Reservation,
 ) -> XcMemoryPlan {
     let nlc = nlc_bytes.unwrap_or(0);
-    let room = match ferric_core::memory::pool::global() {
-        // A distributed rank's share caps what its node-sized pool offers.
-        Some(p) if pending.node_ranks > 1 => p.available_bytes().min(pending.budget),
-        Some(p) => p.available_bytes(),
-        None => pending.budget.saturating_sub(nlc),
-    };
+    let room = pending.plan_room(
+        ferric_core::memory::pool::global().map(|p| p.available_bytes()),
+        nlc,
+    );
     let resident = screened.resident_ao_bytes();
     let lean = screened.transient_bytes(pending.is_uks);
     let resident_if_alone = match pending.storage {
@@ -1859,6 +1907,81 @@ mod storage_tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
+
+    /// A deferred `Auto` evaluator's pending decision on one of `node_ranks`
+    /// ranks with a share of `budget` bytes and the NLC cache already held.
+    fn held_pending(budget: usize, node_ranks: usize) -> PendingStorage {
+        PendingStorage {
+            storage: AoStorage::Auto,
+            budget,
+            nbf: 1,
+            is_uks: false,
+            nlc_held: true,
+            node_ranks,
+        }
+    }
+
+    /// A held NLC cache is this rank's memory: on a 4-byte share of the
+    /// node, a 3-byte held cache beside a 3-byte main-grid working set
+    /// recomputes the AO blocks (before, the cap left the held cache out and
+    /// kept them resident: 6 bytes on a 4-byte share), while the decision
+    /// itself still does not charge the held cache again. One rank, or a
+    /// working set that fits beside the cache, keeps `Auto`.
+    #[test]
+    fn a_held_nlc_cache_counts_against_the_rank_share() {
+        let p = held_pending(4, 2);
+        assert_eq!(
+            p.storage_for(3, 0, Some(3)),
+            (AoStorage::Recompute, None),
+            "a held cache left out of the rank-share cap"
+        );
+        assert_eq!(p.storage_for(1, 0, Some(3)), (AoStorage::Auto, None));
+        assert_eq!(
+            held_pending(4, 1).storage_for(3, 0, Some(3)).0,
+            AoStorage::Auto
+        );
+        let unheld = PendingStorage {
+            nlc_held: false,
+            ..p
+        };
+        assert_eq!(
+            unheld.storage_for(1, 0, Some(3)),
+            (AoStorage::Auto, Some(3))
+        );
+    }
+
+    /// The deferred plan's room on a distributed rank is its share less the
+    /// NLC cache, as without a pool: a 3-byte cache on a 4-byte share of a
+    /// node whose pool has 8 bytes free leaves 1 (before: 4). One rank reads
+    /// the pool alone, as before.
+    #[test]
+    fn a_distributed_plan_reads_the_share_left_beside_the_nlc_cache() {
+        let p = held_pending(4, 2);
+        assert_eq!(
+            p.plan_room(Some(8), 3),
+            1,
+            "the share ignored the held cache"
+        );
+        assert_eq!(p.plan_room(Some(2), 3), 1);
+        assert_eq!(p.plan_room(None, 3), 1);
+        assert_eq!(held_pending(4, 1).plan_room(Some(8), 3), 8);
+    }
+
+    /// The NLC cache is checked against a distributed rank's share before it
+    /// is evaluated, pool or not: a 5-byte cache on a 4-byte share is refused
+    /// (before, the node-sized pool alone admitted it on every rank), a
+    /// 4-byte one fits. One rank leaves it to the pool or the budget, as
+    /// before.
+    #[test]
+    fn a_distributed_nlc_cache_must_fit_the_rank_share() {
+        let p = held_pending(4, 2);
+        let err = p
+            .nlc_share_check(5, 10)
+            .expect_err("a cache past the rank share was admitted");
+        assert!(matches!(err, KsXcError::OverBudget { .. }), "{err}");
+        assert!(p.nlc_share_check(4, 10).is_ok());
+        assert!(held_pending(4, 1).nlc_share_check(5, 10).is_ok());
+    }
 
     // FERRIC_MEM_BUDGET_GB is process-global; serialize any test that sets it.
     // Shared crate-wide lock (see lib.rs) — a module-local lock cannot stop
