@@ -544,6 +544,31 @@ fn distributed_matches_serial(
         "[{label}] shell triples evaluated over all ranks must equal the serial fill's"
     );
     assert_all_ranks_agree(&ctx, label, res.mp2_corr, 0.0);
+
+    // The ring tail (taken when the full tail passes the budget) gives the
+    // all-to-all tail's bits: same blocks, pairs added in the same j order.
+    ferric_mp2::mpi_rimp2::force_tail_ring(true);
+    let ring = run_mpi_ri_mp2(&ctx, mol, &obs, &dfbs, op, &rhf, &cfg);
+    ferric_mp2::mpi_rimp2::force_tail_ring(false);
+    let ring = ring.unwrap();
+    eprintln!(
+        "[{label}] rank {}/{}: ring tail mpi={:.15} (0x{:016x})",
+        ctx.rank,
+        ctx.size,
+        ring.mp2_corr,
+        ring.mp2_corr.to_bits()
+    );
+    for (what, a, b) in [
+        ("E_corr", res.mp2_corr, ring.mp2_corr),
+        ("E_os", res.e_os, ring.e_os),
+        ("E_ss", res.e_ss, ring.e_ss),
+    ] {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "[{label}] {what}: all-to-all tail {a:.15} vs ring tail {b:.15}"
+        );
+    }
 }
 
 /// Water / cc-pVDZ (generally contracted: the rotated-shell fill), all

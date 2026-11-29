@@ -11,8 +11,8 @@
 //! | MO transform `c_occᵀ (P|μν) c_vir` | `rimp2::mo_transform_rows` | the same aux rows |
 //! | transpose to occupied ownership | one ragged all-to-all | rank `r` receives `(P|ia)` for all `P` and its occupied columns |
 //! | dressing `B = L⁻¹ (P|ia)` | `rimp2::DressRows::chunk` | owned occupied columns ([`occupied_owners`](crate::mpi_rimp2::occupied_owners)), widened to the 128-column blocks of `par_gemm_into` |
-//! | tail exchange | one ragged all-to-all | rank `r` receives the dressed columns `j ≥ i0_r` it does not own |
-//! | pair energies `B_iᵀ B_{j≥i}` | `rimp2::pair_partials_from_blocks` | owned occupied `i` |
+//! | tail exchange | one ragged all-to-all, or (over budget) a ring of `size − 1` shifts | rank `r` receives the dressed columns `j ≥ i0_r` it does not own: all at once, or rank `r + k`'s block at step `k` |
+//! | pair energies `B_iᵀ B_{j≥i}` | `rimp2::pair_partials_from_blocks`, or `rimp2::pair_energy_of_block` per ring block | owned occupied `i` |
 //! | energy | `rimp2::sum_pair_partials` | per-`i` partials all-reduced (each has one nonzero owner) and summed in `i` order |
 //!
 //! ## Why this partition (numbers: `scripts/prototypes/mpi_rimp2_fill_proto.py`)
@@ -32,9 +32,15 @@
 //!   `(1 − 1/size)·B` once and the tail exchange the columns `j ≥ i0_r` a rank
 //!   does not own: 0.12 / 0.20 / 0.42 GB IN TOTAL at 2 / 3 / 6 ranks for C12,
 //!   1.2 / 2.0 / 4.2 GB at the large shape — 6-30x less than the alternatives.
-//!   Cost: the rank owning `i = 0` holds the whole dressed `B` for its pair
-//!   GEMMs, as the serial run does (a ring pass of the tail blocks would cut
-//!   that to ~3B/size at the same traffic; not needed at this scale).
+//!   Cost: the rank owning `i = 0` holds the whole dressed `B` (twice, with
+//!   the receive buffer) for its pair GEMMs. When that would pass a rank's
+//!   share of the budget, the tail travels as a
+//!   RING of owned blocks instead (same traffic, same bits): a rank holds its
+//!   own block plus one in-flight block. It is not the default because the
+//!   ring's steps are lockstep, so a step waits for the rank with the most
+//!   pairs in it: at C12 / cc-pVDZ the stage went 1.6-1.8 → 2.0-3.4 s at
+//!   2-6 ranks, while the process peak (the SCF's, ~1.5-1.8 GB a rank)
+//!   did not move.
 //!
 //! Occupied ownership is a contiguous `i` range balanced on the per-`i` cost
 //! `(nocc − i) + naux/(2·nvir)`: the pair GEMM of `i` is `2·naux·nvir²·(nocc − i)`
@@ -47,12 +53,15 @@
 //! the same shapes: an MO row does not depend on its neighbours, the dressing
 //! sees the serial k-chunks (`MO_STREAM_CHUNK` edges from 0, which are the
 //! serial edges whenever the serial AO source is a single in-core block) and
-//! the serial 128-column GEMM blocks, each `g_i` is the same
-//! `(nvir, naux)·(naux, (nocc−i)·nvir)` product, and the total is summed in
-//! the serial `i` order. The energy is therefore bit-identical to the serial
-//! one when OpenBLAS's result does not depend on the leading dimension of
-//! the tail operand (its packing copies the panels, so it should not); the
-//! tests bound the difference at 1e-11 Eh and print the bits.
+//! the serial 128-column GEMM blocks, each `g_i` is the serial
+//! `(nvir, naux)·(naux, (nocc−i)·nvir)` product split by columns into the
+//! ring blocks, every per-`i` partial adds its pairs in ascending `j`, and
+//! the total is summed in the serial `i` order. The energy is therefore
+//! bit-identical to the serial one when OpenBLAS's result for a column does
+//! not depend on the leading dimension or the column count of the operand
+//! (its packing copies the panels and its K loop does not depend on N, so it
+//! should not); the tests bound the difference at 1e-11 Eh and print the
+//! bits.
 //!
 //! The reference orbitals and the metric factor are BROADCAST from rank 0
 //! ([`share_reference`](crate::mpi_rimp2::share_reference), [`ParallelContext::broadcast_from_root`](ferric_core::parallel::ParallelContext::broadcast_from_root)) so every
@@ -69,7 +78,7 @@
 
 use crate::rimp2::{
     active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_stream_chunk_for,
-    mo_transform_rows, pair_partials_from_blocks, ri_mp2_spin_components,
+    mo_transform_rows, pair_energy_of_block, pair_partials_from_blocks, ri_mp2_spin_components,
     rotated_three_index_basis, sum_pair_partials, DressRows, RiMp2Config, MO_STREAM_CHUNK,
 };
 use ferric_core::mol::Molecule;
@@ -390,10 +399,203 @@ pub fn distributed_runs() -> usize {
     DISTRIBUTED_RUNS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+// See `force_tail_ring`.
+static FORCE_TAIL_RING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make every later distributed RI-MP2 in this process take the ring tail
+/// whatever the budget says (tests: the ring must give the all-to-all
+/// path's bits). Every rank must set the same value.
+#[doc(hidden)]
+pub fn force_tail_ring(on: bool) {
+    FORCE_TAIL_RING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Copy the `[c0, c1)` columns of `m` into a row-major flat buffer.
 fn columns_flat(m: &Array2<f64>, (c0, c1): (usize, usize), out: &mut Vec<f64>) {
     for row in m.rows() {
         out.extend(row.slice(s![c0..c1]).iter());
+    }
+}
+
+/// The pair energies of one rank's owned occupied range, accumulated one
+/// ring block at a time.
+struct RingPairs<'a> {
+    own: (usize, usize),
+    nvir: usize,
+    eps: &'a [f64],
+    first_occ: usize,
+    nocc_total: usize,
+}
+
+impl RingPairs<'_> {
+    /// Add the pairs `(i, j)`, `i` owned, `j ∈ from` with `j >= i`, to the
+    /// per-`i` partials. `mine` is the owned dressed block `B[P, (i, a)]`,
+    /// `blk` the owner of `from`'s block. Each `g = B_iᵀ B_blk` is the
+    /// serial `g_i` restricted to `from`'s columns, and each pair adds in
+    /// ascending `j`, so a ring that hands the blocks over in ascending
+    /// order sums every partial exactly as
+    /// [`pair_partials_from_blocks`](crate::rimp2::pair_partials_from_blocks)
+    /// does.
+    fn add(
+        &self,
+        mine: ndarray::ArrayView2<f64>,
+        blk: ndarray::ArrayView2<f64>,
+        from: (usize, usize),
+        partials: &mut [(f64, f64)],
+    ) {
+        use rayon::prelude::*;
+        let nvir = self.nvir;
+        let eps_vir = &self.eps[self.nocc_total..self.nocc_total + nvir];
+        partials.par_iter_mut().enumerate().for_each(|(k, acc)| {
+            let i = self.own.0 + k;
+            let j0 = from.0.max(i);
+            if j0 >= from.1 {
+                return;
+            }
+            let b_i = mine.slice(s![.., k * nvir..(k + 1) * nvir]);
+            let b_j = blk.slice(s![.., (j0 - from.0) * nvir..]);
+            let g = b_i.t().dot(&b_j);
+            for j in j0..from.1 {
+                let fac = if i == j { 1.0 } else { 2.0 };
+                let c = (j - j0) * nvir;
+                let (e_os, e_ss) = pair_energy_of_block(
+                    &g.slice(s![.., c..c + nvir]),
+                    self.eps[self.first_occ + i] + self.eps[self.first_occ + j],
+                    eps_vir,
+                    None,
+                );
+                acc.0 += fac * e_os;
+                acc.1 += fac * e_ss;
+            }
+        });
+    }
+}
+
+/// The `j ≥ i` tail stage of [`distributed`]: everything both tail paths
+/// read, so each is a method instead of a long argument list.
+struct Tail<'a> {
+    ctx: &'a ParallelContext,
+    owners: &'a [(usize, usize)],
+    naux: usize,
+    nvir: usize,
+    /// This rank's owned columns inside its dressing columns.
+    my_cols: (usize, usize),
+    pairs: RingPairs<'a>,
+}
+
+impl Tail<'_> {
+    /// One all-to-all: rank `r` receives the owned columns of every `s > r`
+    /// and squares its whole tail at once.
+    fn full(
+        &self,
+        b_loc: Array2<f64>,
+        acc: &mut PhaseAccumulator,
+        dims: (usize, usize, usize, usize),
+    ) -> Result<Vec<(f64, f64)>, FerricError> {
+        let (ctx, naux, nvir, my_cols) = (self.ctx, self.naux, self.nvir, self.my_cols);
+        let (rank, own, nocc) = (ctx.rank, self.pairs.own, dims.0);
+        let tok = acc.begin("tail exchange");
+        let mut send = Vec::new();
+        let counts: Vec<usize> = self
+            .owners
+            .iter()
+            .enumerate()
+            .map(|(r, &o)| {
+                if r < rank && o.0 < o.1 && own.0 < own.1 {
+                    columns_flat(&b_loc, my_cols, &mut send);
+                    naux * (my_cols.1 - my_cols.0)
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let (recv, offsets) = ctx.all_to_all_v(&send, &counts)?;
+        drop(send);
+        let tail_w = (nocc - own.0) * nvir;
+        let mut tail: Array2<f64> =
+            ferric_core::memory::zeros_huge_paged((naux, if own.0 < own.1 { tail_w } else { 0 }));
+        if own.0 < own.1 {
+            let n_own = my_cols.1 - my_cols.0;
+            tail.slice_mut(s![.., 0..n_own])
+                .assign(&b_loc.slice(s![.., my_cols.0..my_cols.1]));
+            for (s_rank, &o) in self.owners.iter().enumerate().skip(rank + 1) {
+                let cols = (o.1 - o.0) * nvir;
+                let piece = &recv[offsets[s_rank]..offsets[s_rank + 1]];
+                if piece.len() != naux * cols {
+                    return Err(FerricError::General(format!(
+                        "distributed RI-MP2: rank {s_rank} sent {} tail values, expected {}",
+                        piece.len(),
+                        naux * cols
+                    )));
+                }
+                if cols > 0 {
+                    let c0 = (o.0 - own.0) * nvir;
+                    let blk = ndarray::ArrayView2::from_shape((naux, cols), piece).expect("shape");
+                    tail.slice_mut(s![.., c0..c0 + cols]).assign(&blk);
+                }
+            }
+        }
+        drop(recv);
+        drop(b_loc);
+        acc.stop(tok);
+
+        let tok = acc.begin("pair energies");
+        let partials = pair_partials_from_blocks(
+            |i| {
+                let off = (i - own.0) * nvir;
+                let b_i = tail.slice(s![.., off..off + nvir]);
+                let b_tail = tail.slice(s![.., off..]);
+                b_i.t().dot(&b_tail)
+            },
+            self.pairs.eps,
+            dims,
+            None,
+            own.0..own.1,
+        );
+        acc.stop(tok);
+        Ok(partials)
+    }
+
+    /// The ring: step `k` sends this rank's owned block to rank − k and
+    /// receives rank + k's, so a rank holds its own block plus ONE in-flight
+    /// block, and the blocks arrive in ascending `j`: each per-`i` partial
+    /// adds its pairs in the serial `j` order ([`RingPairs::add`]).
+    fn ring(&self, b_loc: Array2<f64>) -> Result<Vec<(f64, f64)>, FerricError> {
+        let (ctx, naux, nvir, my_cols) = (self.ctx, self.naux, self.nvir, self.my_cols);
+        let (rank, size, own) = (ctx.rank, ctx.size, self.pairs.own);
+        let n_own = my_cols.1 - my_cols.0;
+        let mut mine = Vec::with_capacity(naux * n_own);
+        columns_flat(&b_loc, my_cols, &mut mine);
+        drop(b_loc);
+        let mine = Array2::from_shape_vec((naux, n_own), mine).expect("shape");
+        let mut partials = vec![(0.0_f64, 0.0_f64); own.1 - own.0];
+        self.pairs.add(mine.view(), mine.view(), own, &mut partials);
+        for k in 1..size {
+            let counts: Vec<usize> = (0..size)
+                .map(|r| if r + k == rank { naux * n_own } else { 0 })
+                .collect();
+            let send: &[f64] = if rank >= k {
+                mine.as_slice().expect("standard layout")
+            } else {
+                &[]
+            };
+            let (recv, _) = ctx.all_to_all_v(send, &counts)?;
+            let Some(&from) = self.owners.get(rank + k) else {
+                continue;
+            };
+            let cols = (from.1 - from.0) * nvir;
+            if recv.len() != naux * cols {
+                return Err(FerricError::General(format!(
+                    "distributed RI-MP2: rank {} sent {} tail values, expected {}",
+                    rank + k,
+                    recv.len(),
+                    naux * cols
+                )));
+            }
+            let blk = ndarray::ArrayView2::from_shape((naux, cols), &recv).expect("shape");
+            self.pairs.add(mine.view(), blk, from, &mut partials);
+        }
+        Ok(partials)
     }
 }
 
@@ -537,68 +739,39 @@ fn distributed(
     drop(raw);
     acc.stop(tok);
 
-    // Tail exchange: rank r needs the owned columns of every s > r.
-    let tok = acc.begin("tail exchange");
+    // The j >= i tail: rank r needs the owned columns of every s >= r. One
+    // all-to-all hands every rank its whole tail (fastest; the rank owning
+    // i = 0 then holds all of B, twice while the receive buffer lives); the
+    // ring holds one owned block plus one in-flight block instead. The ring
+    // runs when some rank's full tail would pass its share of the budget, or
+    // when a test forces it; every rank takes the same branch.
     let my_cols = (own.0 * nvir - dcols[rank].0, own.1 * nvir - dcols[rank].0);
-    let mut send = Vec::new();
-    let counts: Vec<usize> = owners
-        .iter()
-        .enumerate()
-        .map(|(r, &o)| {
-            if r < rank && o.0 < o.1 && own.0 < own.1 {
-                columns_flat(&b_loc, my_cols, &mut send);
-                naux * (my_cols.1 - my_cols.0)
-            } else {
-                0
-            }
-        })
-        .collect();
-    let (recv, offsets) = ctx.all_to_all_v(&send, &counts)?;
-    drop(send);
-    let tail_w = (nocc - own.0) * nvir;
-    let mut tail: Array2<f64> =
-        ferric_core::memory::zeros_huge_paged((naux, if own.0 < own.1 { tail_w } else { 0 }));
-    if own.0 < own.1 {
-        let n_own = my_cols.1 - my_cols.0;
-        tail.slice_mut(s![.., 0..n_own])
-            .assign(&b_loc.slice(s![.., my_cols.0..my_cols.1]));
-        for (s_rank, &o) in owners.iter().enumerate().skip(rank + 1) {
-            let cols = (o.1 - o.0) * nvir;
-            let piece = &recv[offsets[s_rank]..offsets[s_rank + 1]];
-            if piece.len() != naux * cols {
-                return Err(FerricError::General(format!(
-                    "distributed RI-MP2: rank {s_rank} sent {} tail values, expected {}",
-                    piece.len(),
-                    naux * cols
-                )));
-            }
-            if cols > 0 {
-                let c0 = (o.0 - own.0) * nvir;
-                let blk = ndarray::ArrayView2::from_shape((naux, cols), piece).expect("shape");
-                tail.slice_mut(s![.., c0..c0 + cols]).assign(&blk);
-            }
-        }
-    }
-    drop(recv);
-    drop(b_loc);
-    acc.stop(tok);
-
-    // Pair energies of the owned occupied indices from the local tail.
-    let tok = acc.begin("pair energies");
-    let partials = pair_partials_from_blocks(
-        |i| {
-            let off = (i - own.0) * nvir;
-            let b_i = tail.slice(s![.., off..off + nvir]);
-            let b_tail = tail.slice(s![.., off..]);
-            b_i.t().dot(&b_tail)
+    let full_tail_bytes = 2 * 8 * naux * (nocc - own.0) * nvir;
+    let wants_ring = FORCE_TAIL_RING.load(std::sync::atomic::Ordering::Relaxed)
+        || (own.0 < own.1 && full_tail_bytes > band_budget);
+    let (any_ring, _) = ctx.all_reduce_extremes(if wants_ring { 1.0 } else { 0.0 });
+    let tail = Tail {
+        ctx,
+        owners: &owners,
+        naux,
+        nvir,
+        my_cols,
+        pairs: RingPairs {
+            own,
+            nvir,
+            eps,
+            first_occ: dims.2,
+            nocc_total: dims.3,
         },
-        eps,
-        dims,
-        None,
-        own.0..own.1,
-    );
-    acc.stop(tok);
-    drop(tail);
+    };
+    let partials = if any_ring > 0.0 {
+        let tok = acc.begin("tail ring + pair energies");
+        let p = tail.ring(b_loc)?;
+        acc.stop(tok);
+        p
+    } else {
+        tail.full(b_loc, &mut acc, dims)?
+    };
 
     // Each per-i partial has one owner and zeros elsewhere: the all-reduce
     // returns it unchanged, and the i-ordered sum is the serial one.

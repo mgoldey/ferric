@@ -1558,16 +1558,36 @@ pub(crate) fn pair_energy(
     kappa: Option<f64>,
 ) -> (f64, f64) {
     let jcol = (j - i) * nvir; // column offset within the tail
-    let e_ij = eps[first_occ + i] + eps[first_occ + j];
+    pair_energy_of_block(
+        &g_i.slice(ndarray::s![.., jcol..jcol + nvir]),
+        eps[first_occ + i] + eps[first_occ + j],
+        &eps[nocc_total..nocc_total + nvir],
+        kappa,
+    )
+}
+
+/// [`pair_energy`] on the pair's own `nvir × nvir` block `g_ij[a, b] =
+/// (ia|jb)`, with `e_ij = ε_i + ε_j` and the virtual energies `eps_vir`.
+/// The same loop and arithmetic, so the same bits: a caller that formed the
+/// `(i, j)` block on its own (the MPI ring of `crate::mpi_rimp2`) reaches it
+/// without the wide `g_i`.
+#[inline]
+pub(crate) fn pair_energy_of_block(
+    g_ij: &ndarray::ArrayView2<f64>,
+    e_ij: f64,
+    eps_vir: &[f64],
+    kappa: Option<f64>,
+) -> (f64, f64) {
+    let nvir = eps_vir.len();
     let mut e_os_ij = 0.0;
     let mut e_ss_ij = 0.0;
     match kappa {
         None => {
             for a in 0..nvir {
                 for b in 0..nvir {
-                    let g_ab = g_i[(a, jcol + b)]; // (ia|jb)
-                    let g_ba = g_i[(b, jcol + a)]; // (ib|ja)
-                    let denom = e_ij - eps[nocc_total + a] - eps[nocc_total + b];
+                    let g_ab = g_ij[(a, b)]; // (ia|jb)
+                    let g_ba = g_ij[(b, a)]; // (ib|ja)
+                    let denom = e_ij - eps_vir[a] - eps_vir[b];
                     e_os_ij += g_ab * g_ab / denom;
                     e_ss_ij += g_ab * (g_ab - g_ba) / denom;
                 }
@@ -1576,9 +1596,9 @@ pub(crate) fn pair_energy(
         Some(k) => {
             for a in 0..nvir {
                 for b in 0..nvir {
-                    let g_ab = g_i[(a, jcol + b)]; // (ia|jb)
-                    let g_ba = g_i[(b, jcol + a)]; // (ib|ja)
-                    let denom = e_ij - eps[nocc_total + a] - eps[nocc_total + b];
+                    let g_ab = g_ij[(a, b)]; // (ia|jb)
+                    let g_ba = g_ij[(b, a)]; // (ib|ja)
+                    let denom = e_ij - eps_vir[a] - eps_vir[b];
                     // Δ = −denom > 0; damp = (1 − e^{−κΔ})²
                     let d1 = 1.0 - (k * denom).exp();
                     let damp = d1 * d1;
