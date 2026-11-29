@@ -36,7 +36,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mpi_rimp2::{run_mpi_ri_mp2, share_reference};
+use ferric_mp2::mpi_rimp2::{on_rank_pool, run_mpi_ri_mp2, share_reference};
 use ferric_mp2::rimp2::{ri_mp2_spin_components, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -138,6 +138,30 @@ fn df_rhf_config() -> RhfConfig {
         // below already does; that one is the primary criterion and is kept.
         .with_density_conv(1e-8)
         .with_guess(ferric_scf::options::Guess::Core)
+}
+
+/// Run a test body where the distributed stage runs its own
+/// ([`on_rank_pool`]: on the rank pool when the process pool is wider than
+/// the rank's share, else in place), so the stage and the serial references
+/// the body takes run in the same context, whatever pool the test process
+/// started with.
+///
+/// The context matters to the last bit. The serial RI-MP2 energy is
+/// run-to-run deterministic and does not move with the rayon width
+/// (water / cc-pVDZ, budgets default, 380 KB and 181 KB, 1-6 workers: one
+/// value per budget), but the metric factor runs LAPACK at
+/// `opt_in_blas_threads()`: 1 on a pool worker, the pool width off one. At
+/// `mpirun -np 2` with a 6-wide process pool the stage's serial fallback
+/// (on the 3-wide rank pool, so at 1 BLAS thread) and the same serial call
+/// on the test thread (6 BLAS threads) differed by one ulp of E_corr
+/// (0x...e7da vs 0x...e7d9: the V^-1/2 factors differ, the streamed B on
+/// a fixed factor does not). Off a worker, BLAS widths 1, 2, 3 and 6 each
+/// give their own B and an E_corr up to 3 ulp apart, every one reproducible
+/// over 5 runs. Inside this helper both sides factor on the same BLAS width,
+/// so the bitwise assertions below are guarantees.
+fn on_stage_pool<R: Send>(body: impl FnOnce(ParallelContext) -> R + Send) -> R {
+    let ctx = ParallelContext::default();
+    on_rank_pool(&ctx, || body(ctx)).unwrap()
 }
 
 /// Assert every rank agrees on `value` to <= tol. On a single rank
@@ -436,7 +460,8 @@ fn assert_partition(ctx: &ParallelContext, label: &str, n: usize, (lo, hi): (usi
 ///   difference is ZERO; the bound leaves room only for an OpenBLAS result
 ///   that depended on the operand leading dimension, which would be a few ulp
 ///   of the ~0.2 Eh total (~1e-16 relative, five orders inside the bound).
-///   The bits of both are printed.
+///   The bits of both are printed. Both run on the stage's pool
+///   ([`on_stage_pool`]).
 /// - aux shells, aux functions and active occupied indices: each owned by
 ///   exactly one rank.
 /// - shell triples handed to the engine, summed over ranks == the serial
@@ -448,7 +473,18 @@ fn distributed_matches_serial(
     aux: &str,
     frozen_core: usize,
 ) {
-    let ctx = ParallelContext::default();
+    on_stage_pool(|ctx| distributed_matches_serial_on(ctx, label, mol, basis, aux, frozen_core));
+}
+
+/// [`distributed_matches_serial`]'s body, on the stage's pool.
+fn distributed_matches_serial_on(
+    ctx: ParallelContext,
+    label: &str,
+    mol: &Molecule,
+    basis: &str,
+    aux: &str,
+    frozen_core: usize,
+) {
     let obs = PreparedBasis::new(mol, &basis::bundled(basis).unwrap()).unwrap();
     let dfbs = PreparedBasis::new(mol, &basis::bundled(aux).unwrap()).unwrap();
     let op = Operator::coulomb();
@@ -633,6 +669,13 @@ fn mpi_rimp2_edge_budget_refusal() {
 /// must agree on one (the smallest). Here the last rank alone resolves a
 /// 380 KB budget (a 32-row chunk for water's 95 columns): the energy must be
 /// the one every rank gets when all of them are given 380 KB.
+///
+/// At one rank there is no distributed stage and nothing to agree on:
+/// `run_mpi_ri_mp2` is the serial path at the CONFIGURED budget and the
+/// override is never read, so the reference there is the default budget's
+/// energy. Not the 380 KB one: the budget sets the AO tier and the dressing
+/// k-chunk, which move the last bit (water / cc-pVDZ, measured: default
+/// 0x...e79a, 380 KB 0x...e799 at every rayon width).
 #[test]
 fn mpi_rimp2_edge_rank_dependent_budget() {
     let ctx = ParallelContext::default();
@@ -643,7 +686,11 @@ fn mpi_rimp2_edge_rank_dependent_budget() {
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &df_rhf_config()).unwrap();
     let small = 380_000;
-    let all_small = RiMp2Config::default().with_memory_budget_bytes(small);
+    let all_small = if ctx.reduces() {
+        RiMp2Config::default().with_memory_budget_bytes(small)
+    } else {
+        RiMp2Config::default()
+    };
     let reference = run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &all_small).unwrap();
     if ctx.rank + 1 == ctx.size {
         ferric_mp2::mpi_rimp2::override_rank_budget(Some(small));
@@ -660,6 +707,15 @@ fn mpi_rimp2_edge_rank_dependent_budget() {
         res.mp2_corr.to_bits(),
         reference.mp2_corr.to_bits()
     );
+    // End on a collective, taken before any rank can panic. When the stage
+    // takes its serial route (np 3 here: every rank's share is under its
+    // panels), the whole serial RI-MP2 runs after the last collective, so
+    // without one the first rank to finish exits (no MPI_Finalize under
+    // libtest) and mpirun kills the others mid-test: measured at np 3,
+    // RAYON 1 and 2, rank 1 printed no summary while ranks 0 and 2 passed.
+    let agreed = res.distributed == reference.distributed
+        && res.mp2_corr.to_bits() == reference.mp2_corr.to_bits();
+    let everywhere = ctx.all_true(agreed);
     assert_eq!(res.distributed, reference.distributed);
     assert_eq!(
         res.mp2_corr.to_bits(),
@@ -667,6 +723,7 @@ fn mpi_rimp2_edge_rank_dependent_budget() {
         "rank {}: the ranks did not agree on the budget",
         ctx.rank
     );
+    assert!(everywhere, "another rank did not agree on the budget");
 }
 
 /// The three outcomes of the panel plan, from the stage's own figures
@@ -675,10 +732,16 @@ fn mpi_rimp2_edge_rank_dependent_budget() {
 /// budget every rank runs the serial stage (the pre-distribution behaviour:
 /// the serial energy bit for bit, within the stage's 1e-11 of the
 /// distributed one); below the serial need every rank returns the serial
-/// path's own refusal.
+/// path's own refusal. The serial references are taken on the stage's pool
+/// ([`on_stage_pool`]): the refusal names the worker count, and the energy's
+/// last bit depends on the BLAS width of the metric factor.
 #[test]
 fn mpi_rimp2_edge_panel_plan_outcomes() {
-    let ctx = ParallelContext::default();
+    on_stage_pool(panel_plan_outcomes);
+}
+
+/// [`mpi_rimp2_edge_panel_plan_outcomes`]'s body, on the stage's pool.
+fn panel_plan_outcomes(ctx: ParallelContext) {
     let mol = water();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
     let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
@@ -744,19 +807,11 @@ fn mpi_rimp2_edge_panel_plan_outcomes() {
     let err = run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &refused)
         .err()
         .map(|e| e.to_string());
-    // The message names the worker count, and the stage runs on a pool no
-    // wider than the rank's share of the node: take the serial path's message
-    // on that same width, whatever pool the test process started with.
-    let serial_refusal = || {
-        ri_mp2_spin_components(&mol, &obs, &dfbs, op, &rhf, &refused)
-            .err()
-            .map(|e| e.to_string())
-    };
-    let serial_err = if rayon::current_num_threads() <= ctx.rayon_threads() {
-        serial_refusal()
-    } else {
-        ctx.with_rank_pool(serial_refusal).unwrap()
-    };
+    // The message names the worker count: on the stage's pool (this body's),
+    // the serial path counts the same workers.
+    let serial_err = ri_mp2_spin_components(&mol, &obs, &dfbs, op, &rhf, &refused)
+        .err()
+        .map(|e| e.to_string());
     eprintln!(
         "[panel plan] rank {}/{}: refused {err:?}",
         ctx.rank, ctx.size
@@ -771,8 +826,12 @@ fn mpi_rimp2_edge_panel_plan_outcomes() {
 }
 
 /// The distributed energy does not depend on the rayon width of a rank: one
-/// worker and two workers give the same bits (the serial kernels it calls are
-/// thread-count independent at this size).
+/// worker and two workers give the same bits. Both runs are on a pool worker,
+/// so the metric factor runs at one BLAS thread in each, and every rayon
+/// kernel of the stage has fixed partitions (measured, serial path, water /
+/// cc-pVDZ: one value at 1-6 workers per budget). Off a pool worker the
+/// factor runs at the pool's width in BLAS threads, which can move the last
+/// bit (see [`on_stage_pool`]); that is not what this compares.
 #[test]
 fn mpi_rimp2_thread_count_independent_water() {
     let ctx = ParallelContext::default();

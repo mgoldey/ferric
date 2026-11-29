@@ -61,7 +61,10 @@
 //! not depend on the leading dimension or the column count of the operand
 //! (its packing copies the panels and its K loop does not depend on N, so it
 //! should not); the tests bound the difference at 1e-11 Eh and print the
-//! bits.
+//! bits. Above one rank the stage runs on the rank pool
+//! ([`on_rank_pool`](crate::mpi_rimp2::on_rank_pool)), and whether the metric
+//! factor runs on a pool worker or not moves its last bits, so a serial
+//! reference is comparable bit for bit only when taken there too.
 //!
 //! The reference orbitals and the metric factor are BROADCAST from rank 0
 //! ([`share_reference`](crate::mpi_rimp2::share_reference), [`ParallelContext::broadcast_from_root`](ferric_core::parallel::ParallelContext::broadcast_from_root)) so every
@@ -304,7 +307,16 @@ pub(crate) fn agree_as<T>(
 /// directly; only a wider pool is replaced by
 /// [`ParallelContext::with_rank_pool`], so a rank never oversubscribes and a
 /// sized pool is never sized twice.
-pub(crate) fn on_rank_pool<F, R>(ctx: &ParallelContext, f: F) -> Result<R, FerricError>
+///
+/// Where `f` runs moves the last bits of RI-MP2: the metric factor
+/// ([`crate::rimp2::cholesky_inverse_sqrt`]) runs LAPACK at
+/// [`opt_in_blas_threads`](ferric_core::blas_threads::opt_in_blas_threads),
+/// which is 1 on a rayon worker (inside the rank pool) and the pool width (or
+/// `FERRIC_BLAS_THREADS`) on a thread outside any pool. A caller comparing
+/// [`run_mpi_ri_mp2`] bit for bit with the serial path runs the serial
+/// reference through this function too, so both sides factor the metric on
+/// the same BLAS width.
+pub fn on_rank_pool<F, R>(ctx: &ParallelContext, f: F) -> Result<R, FerricError>
 where
     F: FnOnce() -> R + Send,
     R: Send,
