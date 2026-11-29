@@ -108,9 +108,11 @@ impl<'b> EcpMolecule<'b> {
     /// those of the bounds (e.g. `Csam` refuses a short-range operator).
     pub fn prepare(self, options: PrepareOptions) -> Result<PreparedSystem, FerricError> {
         let PrepareOptions { screening, ctx } = options;
+        let t = ferric_core::timing::Stage::start("prepare:basis+schwarz");
         let basis = PreparedBasis::new(&self.mol, self.basis)?;
         let op = Operator::coulomb();
         let bounds = SchwarzBounds::compute_for_screening(op, &basis, screening)?;
+        t.end();
         Ok(PreparedSystem {
             mol: self.mol,
             basis_set: self.basis.clone(),

@@ -9,6 +9,7 @@ use crate::direct_k::DirectK;
 use crate::fock::{JBuilder, KBuilder};
 use crate::guess::hcore_guess;
 use crate::options::KBuilderKind;
+use crate::rank_agree::{agree_ok, stage};
 use crate::result::{ScfExit, ScfResult, Spin};
 use crate::rhf::{validate_injected, InjectedConfigError, PeriodicInjection, RhfConfig};
 use crate::screening::SchwarzBounds;
@@ -817,7 +818,7 @@ fn solve_uhf_impl(
     let (pre_env, mut inj_jk, inj_xc) = crate::driver::split_injection(inj);
 
     // Build UKS XC contribution once. None for pure UHF.
-    let mut xc_contrib = crate::driver::uks_xc_contribution(mol, prep, config)?;
+    let mut xc_contrib = crate::driver::uks_xc_contribution(mol, prep, config, ctx)?;
     // Injected (periodic) UKS: validate_injected_uhf guarantees `xc_contrib`
     // is None there, so the two sources never coexist.
     let k_mix = crate::driver::resolve_k_mix(
@@ -1013,7 +1014,7 @@ fn solve_uhf_impl(
         )?;
         let d_total = &st.d_a + &st.d_b;
         let direct_incremental = jk.begin_iteration(iter);
-        let (f_a, f_b) = jk.build_fock(
+        let fock = jk.build_fock(
             direct_incremental,
             (&st.d_a, &st.d_b, &d_total),
             (st.d_occ_a.as_ref(), st.d_occ_b.as_ref()),
@@ -1021,9 +1022,21 @@ fn solve_uhf_impl(
             (k_mix, need_k, c_k),
             &jk_ladder,
             &mut phases,
-        )?;
+        );
+        // As in RHF: the Fock assembly and the energy stage are agreed
+        // before the root-state broadcast.
+        let (f_a, f_b) = agree_ok(ctx, fock, stage::SCF_FOCK_BUILD)?;
         (st.f_a, st.f_b) = (f_a, f_b);
-        let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases)?;
+        let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases);
+        let energy = agree_ok(ctx, energy, stage::SCF_ENERGY_STAGE)?;
+        // Timed only where it broadcasts (several ranks), so a one-rank
+        // phase table has no empty row.
+        let hold_t = ctx
+            .reduces()
+            .then(|| phases.begin("hold_root_state"))
+            .flatten();
+        let energy = st.hold_root_state(ctx, energy);
+        phases.stop(hold_t);
         let (sig, err_max) = st.measure(&inp, &xc, iter, energy, &mut phases);
         let swapped = match st.gate(
             &inp,
@@ -1280,6 +1293,26 @@ struct UhfState {
 }
 
 impl UhfState {
+    /// Rank 0's iteration state on every rank, and its energy
+    /// ([`crate::driver::hold_root_state`]): both spins' F, D, MOs and cached
+    /// C_occ, and the carried ΔP.
+    fn hold_root_state(&mut self, ctx: &ParallelContext, energy: f64) -> f64 {
+        let mut scalars = [energy, self.mon.dp_rms, self.mon.dp_max];
+        let mut arrays = vec![
+            &mut self.f_a,
+            &mut self.f_b,
+            &mut self.d_a,
+            &mut self.d_b,
+            &mut self.c_a,
+            &mut self.c_b,
+        ];
+        arrays.extend(self.d_occ_a.as_mut());
+        arrays.extend(self.d_occ_b.as_mut());
+        crate::driver::hold_root_state(ctx, &mut arrays, &mut [&mut scalars]);
+        [_, self.mon.dp_rms, self.mon.dp_max] = scalars;
+        scalars[0]
+    }
+
     fn new(inp: &UhfInputs<'_, '_>, (c_a, c_b): (Array2<f64>, Array2<f64>)) -> Self {
         let (nocc_a, nocc_b) = inp.nocc;
         let config = inp.config;

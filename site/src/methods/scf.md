@@ -113,7 +113,8 @@ derived in [DFT derivations](./dft-derivations.md).
 ### RI-J tensor precision
 
 The RI-J three-index tensor is stored as **f32 by default for single
-points** and **f64 by default for geometry and frequency tasks**
+points with RI-J alone** and **f64 by default beside a fitted K (RI-JK) and
+for geometry and frequency tasks**
 (`[scf] ri_j_precision = "f32"|"f64"`; Python `ri_j_precision=`, or
 `scf_ri_j_precision=` on drivers with more than one iterative stage;
 library `RhfConfig::ri_j_precision`). Each integral is rounded to the
@@ -123,13 +124,17 @@ J itself stay f64. The tensor takes half the memory. `"f64"` stores the
 tensor in f64 and reproduces the former default bit for bit (measured:
 identical energies, gradients and iteration counts for water and
 sulfamethoxazole, PBE and B3LYP, and RHF with RI-J). An explicit value
-always wins. Omitted, the precision is resolved in one place
-(`ferric_scf::df_j::resolve_ri_j_precision`, from `RhfConfig::ri_j_task`):
+always wins, on every RI-JK tensor layout and MPI rank count (with
+`"f32"` the pair-major tensor builds K and J comes from the f32 RI-J tensor
+beside it). Omitted, the precision is resolved in one place, before the
+RI-JK tensor layout is chosen (`ferric_scf::df_j::resolve_ri_j_precision`,
+from `RhfConfig::ri_j_task` and whether the SCF fits the ω = 0 exchange):
 
 | task | omitted `ri_j_precision` resolves to |
 |---|---|
 | CLI `task = "optimize"` / `"frequencies"`; Python `run_optimize`, `run_optimize_uhf`, `run_optimize_qmmm`, `run_frequencies`, `run_saddle`, `run_irc`; library `optimize_geometry*`, `harmonic_frequencies*`, `optimize_qmmm` | f64 (geometry-task default) |
-| everything else (energies, SCF, gradients at one geometry, TDDFT, GW, MP2, ...) | f32, or f64 under a `[gpu]` mode that may build J on the device (it needs the f64 tensor) |
+| everything else with the ω = 0 exchange density-fitted too (RI-JK: Hartree-Fock, global hybrids, the RI-JK reference of MP2, GW, ...) | f64 (ri-jk default: K is the cost there, and the default pair-major RI-JK tensor contracts J in f64) |
+| everything else (RI-J alone: pure and range-separated functionals, RIJCOSX) | f32, or f64 under a `[gpu]` mode that may build J on the device (it needs the f64 tensor) |
 
 The geometry default is f64 because the f32 surface is jagged (below):
 optimizers and finite-difference Hessians compare energies and gradients at

@@ -22,6 +22,7 @@
 use ferric_core::error::FerricError;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
 use rayon::prelude::*;
 
 use crate::becke::{BeckeGradScratch, BeckeScratch, BeckeTable};
@@ -497,7 +498,80 @@ pub fn build_atomic_grid_pruned(
     let Some(scheme) = prune else {
         return Ok(build_atomic_grid(mol, cfg));
     };
+    let pre = pruned_quadrature_points(mol, cfg, scheme)?;
+    Ok(apply_weight_cut(weigh_points(mol, &pre), cut))
+}
 
+/// [`build_atomic_grid_pruned`] with the Becke weights -- the whole cost of
+/// the grid (`O(N_pts * N_atom^2)`; the quadrature points themselves are a
+/// cheap serial loop) -- computed over `ranks`: each rank weighs one
+/// contiguous band of the un-cut points ([`ParallelContext::aux_band`]) and
+/// ONE all-reduce of a zero-filled weight vector assembles them (every entry
+/// has exactly one non-zero addend, so the sum is that weight, bit for bit).
+/// Every rank then applies the same cutoff to the same weights, so the grid
+/// is bit-identical to [`build_atomic_grid_pruned`]'s on every rank. A
+/// context that reduces nothing (one rank, the `mpi` feature off, a
+/// `ParallelContext::for_rank` simulation) is exactly
+/// [`build_atomic_grid_pruned`]. A collective: call it on every rank, from a
+/// serial point.
+///
+/// # Errors
+///
+/// As [`build_atomic_grid_pruned`], on every rank: a rank whose band failed
+/// returns its own error and the others
+/// [`OTHER_RANK_FAILED`](crate::xc_batch::OTHER_RANK_FAILED), before any
+/// rank reduces.
+pub fn build_atomic_grid_pruned_on(
+    mol: &Molecule,
+    cfg: &AtomicGridConfig,
+    prune: Option<PruneScheme>,
+    ranks: &ParallelContext,
+) -> std::result::Result<Vec<GridPoint>, FerricError> {
+    if !ranks.reduces() {
+        return build_atomic_grid_pruned(mol, cfg, prune);
+    }
+    let local = (|| {
+        let cut = weight_cut_threshold(cfg)?;
+        let pre = match prune {
+            None => flat_quadrature_points(mol, cfg),
+            Some(scheme) => pruned_quadrature_points(mol, cfg, scheme)?,
+        };
+        let (lo, hi) = ranks.aux_band(pre.len());
+        let mut w = vec![0.0_f64; pre.len()];
+        for (wi, p) in w[lo..hi].iter_mut().zip(weigh_points(mol, &pre[lo..hi])) {
+            *wi = p.weight;
+        }
+        Ok((cut, pre, w))
+    })();
+    // Every rank votes on its band before the reduction, so a rank that
+    // failed cannot leave the others waiting in it (`xc_batch::ranks::agree`).
+    let (cut, pre, mut w) = crate::xc_batch::agree(
+        ranks,
+        crate::xc_batch::XcStage::BeckeWeights,
+        local,
+        FerricError::General,
+    )?;
+    ranks.all_reduce_sum(&mut w);
+    let grid = pre
+        .into_iter()
+        .zip(w)
+        .map(|((home_atom, xyz, _), weight)| GridPoint {
+            xyz,
+            weight,
+            home_atom,
+        })
+        .collect();
+    Ok(apply_weight_cut(grid, cut))
+}
+
+/// The un-weighted points of the pruned grid [`build_atomic_grid_pruned`]
+/// weighs: `(home atom, xyz, w_r * w_l)`, atom-major, then radial shell, then
+/// angular point (the per-shell Lebedev order from `scheme`).
+fn pruned_quadrature_points(
+    mol: &Molecule,
+    cfg: &AtomicGridConfig,
+    scheme: PruneScheme,
+) -> std::result::Result<Vec<(usize, [f64; 3], f64)>, FerricError> {
     // Cache one Lebedev table per distinct order actually used, so a 75-shell
     // atom does not regenerate the same rule 75 times.
     let mut cache: Vec<(usize, Vec<[f64; 3]>, Vec<f64>)> = Vec::new();
@@ -529,7 +603,7 @@ pub fn build_atomic_grid_pruned(
         }
     }
 
-    Ok(apply_weight_cut(weigh_points(mol, &pre), cut))
+    Ok(pre)
 }
 
 /// Lebedev order of each radial shell `rs` of an atom with charge `z`: the

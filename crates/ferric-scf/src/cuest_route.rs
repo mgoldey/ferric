@@ -315,14 +315,19 @@ fn injected_config<'x>(
     let xc: Option<Box<dyn XcBuilder + 'x>> = match config.xc.as_deref() {
         None => None,
         Some(name) if open_shell => {
-            let mut x =
-                crate::driver::uks_xc_contribution(mol, prep, config)?.expect("config.xc is set");
+            let mut x = crate::driver::uks_xc_contribution(
+                mol,
+                prep,
+                config,
+                &ParallelContext::for_rank(0, 1),
+            )?
+            .expect("config.xc is set");
             crate::driver::commit_xc(Some(&mut *x))?;
             refuse_range_separated(x.k_mix(), name)?;
             Some(Box::new(OpenXc(x)))
         }
         Some(name) => {
-            let x = crate::rhf::molecular_ks_xc(mol, prep.basis_set(), config, false)?
+            let x = crate::rhf::molecular_ks_xc(mol, prep.basis_set(), config, None)?
                 .expect("config.xc is set");
             {
                 use ferric_dft::xc_trait::XcContribution;

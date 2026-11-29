@@ -2146,10 +2146,18 @@ jobs:
             --test mpi_sad_guess_correctness \
             --test mpi_direct_jk_incremental_carryover \
             --test mpi_guess_collective_ordering \
-            --test mpi_gc_kernel
+            --test mpi_gc_kernel \
+            --test mpi_pair_major \
+            --test mpi_xc_grid \
+            --test mpi_loop_lockstep \
+            --test mpi_budget_agreement \
+            --test mpi_rank_faults
           build -p ferric-rpa --test mpi_rpa_freq_banding
           build -p ferric-gw  --test mpi_gw_qp_banding
-          build -p ferric-mp2 --test mpi_rimp2_banding
+          build -p ferric-mp2 --test mpi_rimp2_banding --test mpi_shared_reference \
+            --test mpi_lmp2_direct --test mpi_rimp2_collective
+          build -p ferric-cli --test mpi_rimp2_cli
+          build -p ferric-core --test mpi_reduce_in_place --test mpi_exchange_validation
 
           # One `<stem> <path>` line per test binary. `jq -r` over the
           # compiler-artifact stream; the stem is the file name with cargo's
@@ -2161,22 +2169,36 @@ jobs:
                  | "\(.target.name) \(.executable)"' \
             /tmp/mpi-artifacts.json | sort -u > /tmp/mpi-bins.txt
           cat /tmp/mpi-bins.txt
-          # Exactly the nine binaries below must be present. A missing line
+          # Every binary below must be present exactly once. A missing line
           # means a --test target was renamed or its build silently produced
           # no executable, and the run step would then skip it in silence.
+          n_stems=0
           for stem in mpi_dfjk_banding mpi_direct_jk_correctness \
                       mpi_sad_guess_correctness \
                       mpi_direct_jk_incremental_carryover \
                       mpi_guess_collective_ordering mpi_gc_kernel \
+                      mpi_pair_major \
+                      mpi_xc_grid mpi_loop_lockstep mpi_budget_agreement \
+                      mpi_rank_faults \
                       mpi_rpa_freq_banding mpi_gw_qp_banding \
-                      mpi_rimp2_banding; do
+                      mpi_rimp2_banding mpi_shared_reference mpi_rimp2_cli \
+                      mpi_lmp2_direct mpi_rimp2_collective \
+                      mpi_reduce_in_place mpi_exchange_validation; do
             n=$(awk -v s="$stem" '$1 == s {c++} END {print c + 0}' /tmp/mpi-bins.txt)
             if [ "$n" -ne 1 ]; then
               echo "::error::expected exactly 1 built test binary for $stem, cargo reported $n"
               exit 1
             fi
+            n_stems=$((n_stems + 1))
           done
-          echo "OK: 9 MPI test binaries located from cargo's own artifact records"
+          echo "OK: $n_stems MPI test binaries located from cargo's own artifact records"
+
+      # The `ferric` CLI with MPI. `ferric-gw/mpi` chains the mpi feature of
+      # every crate the CLI links that has one (ferric-core, -scf, -mp2, -rpa,
+      # -gw): the same set `--workspace --features mpi` gives the CLI, without
+      # building the rest of the workspace.
+      - name: Build the MPI ferric CLI
+        run: cargo build -p ferric-cli --bin ferric --features ferric-gw/mpi --locked
 
       # THE POINT OF THIS JOB. Runs each cross-rank test binary under 1, 2 and
       # 3 ranks and requires every rank of every run to pass. At -np 2 the aux
@@ -2206,10 +2228,9 @@ jobs:
       # in the PR for this job's expansion.
       #
       # WHY THE EXIT CODE IS PARSED FROM OUTPUT INSTEAD OF TRUSTED.
-      # ferric parks the MPI Universe process-globally and never calls
-      # MPI_Finalize (crates/ferric-core/src/parallel.rs: the Universe is
-      # held in a OnceLock until process exit, deliberately, so it can never
-      # be finalized while a later rayon region still wants a communicator).
+      # These are libtest binaries: their `main` is libtest's, which returns
+      # without calling ferric_core::parallel::finalize_mpi (the ferric CLI
+      # does call it; the "CLI under mpirun" step below checks its status).
       # mpirun treats a process that called MPI_Init and exited without
       # MPI_Finalize as an ABNORMAL TERMINATION and returns non-zero EVEN
       # WHEN EVERY TEST PASSED -- reproduced locally: `test result: ok. 1
@@ -2430,9 +2451,12 @@ jobs:
           #   mpi_sad_guess_correctness       (1)      0.14 / 0.05 / 0.05
           #   mpi_direct_jk_incremental_carryover (6)  0.14 / 0.11 / 0.17
           #   mpi_guess_collective_ordering   (1)      0.30 / 0.30 / 0.37  (+0.48 at np 4)
+          #   mpi_pair_major                  (4)      1.06 / 1.11 / 1.99
           #   mpi_rpa_freq_banding   water   (2)       0.37 / 0.38 / 0.73
           #   mpi_gw_qp_banding      water   (2)       0.63 / 0.62 / 1.22
           #   mpi_rimp2_banding      water   (2)       0.29 / 0.34 / 0.67
+          #   mpi_lmp2_direct        octane  (1)       8.0 / 7.2 / 6.6  (local debug
+          #     build, launch to exit; its own serial-vs-striped LMP2 per rank)
           # All 25 launches, measured end to end including every mpirun
           # startup: 58 SECONDS. This job's timeout-minutes is 120, nearly all
           # of which is headroom for a cold cargo build; the mpirun phase is
@@ -2448,7 +2472,11 @@ jobs:
           # index. `mpi_dfjk_banding` is the exception -- its single test
           # function does water AND benzene DF-B3LYP and cannot be filtered
           # apart -- and it does NOT need to be: measured 7.4 s at np 1 and
-          # 4.3 s at np 3, both systems included.
+          # 4.3 s at np 3, both systems included. `mpi_xc_grid` runs whole
+          # (all three functions: the grid matrices for four functionals and
+          # an open shell, four converged RKS/UKS/ROKS SCFs, and the injected
+          # one-rank failure that every rank must report): measured 5.7 s at
+          # np 1, 5.5 s at np 2 and 4.9 s at np 3 (2 rayon threads a rank).
           #
           # ORDER: every binary at -np 1 FIRST. -np 1 is the exactness anchor
           # (band == full range), and a multi-rank agreement check proves
@@ -2457,41 +2485,89 @@ jobs:
           # multi-rank number is ever reported from a build whose serial
           # reference assertions have not already passed.
           echo "##### -np 1: exactness anchors (band == full range) #####"
-          run_ranks mpi_rimp2_banding                      1 _water 2
+          run_ranks mpi_rimp2_banding                      1 _water 4
+          run_ranks mpi_rimp2_banding                      1 _benzene_gc 1
+          run_ranks mpi_rimp2_banding                      1 mpi_rimp2_edge_ 4
+          run_ranks mpi_shared_reference                   1 _water 1
+          run_ranks mpi_rimp2_collective                   1 mpi_rimp2_collective_ 2
+          run_ranks mpi_rimp2_cli                          1 _water 1
+          run_ranks mpi_lmp2_direct                        1 striped_matches_serial_octane 1
+          run_ranks mpi_lmp2_direct                        1 one_rank_fails 1
+          run_ranks mpi_lmp2_direct                        1 rank_dependent_exchange_budget 1
+          run_ranks mpi_lmp2_direct                        1 exchange_floor_over_scratch 1
           run_ranks mpi_dfjk_banding                       1 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              1 mpi_ 2
           run_ranks mpi_sad_guess_correctness              1 mpi_sad_guess_direct_rhf_water_sto3g 1
           run_ranks mpi_direct_jk_incremental_carryover    1 '' 6
           run_ranks mpi_guess_collective_ordering          1 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          1 mpi_gc_kernel_ 2
+          run_ranks mpi_pair_major                         1 mpi_pair_major_ 14
+          run_ranks mpi_xc_grid                            1 mpi_xc_grid_ 3
+          run_ranks mpi_loop_lockstep                      1 mpi_loop_lockstep_ 2
+          run_ranks mpi_budget_agreement                   1 mpi_budget_agreement_ 2
+          run_ranks mpi_rank_faults                        1 mpi_rank_faults_ 8
           run_ranks mpi_rpa_freq_banding                   1 _water 2
           run_ranks mpi_gw_qp_banding                      1 _water_g0w0 2
+          run_ranks mpi_reduce_in_place                    1 '' 4
+          run_ranks mpi_exchange_validation                1 '' 5
 
           # -np 2: the real distributed run. Bands are disjoint and the
           # Allreduce is what must put them back together.
           echo "##### -np 2: disjoint, EQUAL-width bands #####"
-          run_ranks mpi_rimp2_banding                      2 _water 2
+          run_ranks mpi_rimp2_banding                      2 _water 4
+          run_ranks mpi_rimp2_banding                      2 _benzene_gc 1
+          run_ranks mpi_rimp2_banding                      2 mpi_rimp2_edge_ 4
+          run_ranks mpi_shared_reference                   2 _water 1
+          run_ranks mpi_rimp2_collective                   2 mpi_rimp2_collective_ 2
+          run_ranks mpi_rimp2_cli                          2 _water 1
+          run_ranks mpi_lmp2_direct                        2 striped_matches_serial_octane 1
+          run_ranks mpi_lmp2_direct                        2 one_rank_fails 1
+          run_ranks mpi_lmp2_direct                        2 rank_dependent_exchange_budget 1
+          run_ranks mpi_lmp2_direct                        2 exchange_floor_over_scratch 1
           run_ranks mpi_dfjk_banding                       2 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              2 mpi_ 2
           run_ranks mpi_sad_guess_correctness              2 mpi_sad_guess_direct_rhf_water_sto3g 1
           run_ranks mpi_direct_jk_incremental_carryover    2 '' 6
           run_ranks mpi_guess_collective_ordering          2 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          2 mpi_gc_kernel_ 2
+          run_ranks mpi_pair_major                         2 mpi_pair_major_ 14
+          run_ranks mpi_xc_grid                            2 mpi_xc_grid_ 3
+          run_ranks mpi_loop_lockstep                      2 mpi_loop_lockstep_ 2
+          run_ranks mpi_budget_agreement                   2 mpi_budget_agreement_ 2
+          run_ranks mpi_rank_faults                        2 mpi_rank_faults_ 8
           run_ranks mpi_rpa_freq_banding                   2 _water 2
           run_ranks mpi_gw_qp_banding                      2 _water_g0w0 2
+          run_ranks mpi_reduce_in_place                    2 '' 4
+          run_ranks mpi_exchange_validation                2 '' 5
 
           # -np 3: UNEVEN bands. This is the case -np 2 cannot reach (see the
           # block comment above the step).
           echo "##### -np 3: UNEVEN bands (the case -np 2 cannot exercise) #####"
-          run_ranks mpi_rimp2_banding                      3 _water 2
+          run_ranks mpi_rimp2_banding                      3 _water 4
+          run_ranks mpi_rimp2_banding                      3 _benzene_gc 1
+          run_ranks mpi_rimp2_banding                      3 mpi_rimp2_edge_ 4
+          run_ranks mpi_shared_reference                   3 _water 1
+          run_ranks mpi_rimp2_collective                   3 mpi_rimp2_collective_ 2
+          run_ranks mpi_rimp2_cli                          3 _water 1
+          run_ranks mpi_lmp2_direct                        3 striped_matches_serial_octane 1
+          run_ranks mpi_lmp2_direct                        3 one_rank_fails 1
+          run_ranks mpi_lmp2_direct                        3 rank_dependent_exchange_budget 1
+          run_ranks mpi_lmp2_direct                        3 exchange_floor_over_scratch 1
           run_ranks mpi_dfjk_banding                       3 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              3 mpi_ 2
           run_ranks mpi_sad_guess_correctness              3 mpi_sad_guess_direct_rhf_water_sto3g 1
           run_ranks mpi_direct_jk_incremental_carryover    3 '' 6
           run_ranks mpi_guess_collective_ordering          3 minao_guess_is_collective_order_safe_across_ranks 1
           run_ranks mpi_gc_kernel                          3 mpi_gc_kernel_ 2
+          run_ranks mpi_pair_major                         3 mpi_pair_major_ 14
+          run_ranks mpi_xc_grid                            3 mpi_xc_grid_ 3
+          run_ranks mpi_loop_lockstep                      3 mpi_loop_lockstep_ 2
+          run_ranks mpi_budget_agreement                   3 mpi_budget_agreement_ 2
+          run_ranks mpi_rank_faults                        3 mpi_rank_faults_ 8
           run_ranks mpi_rpa_freq_banding                   3 _water 2
           run_ranks mpi_gw_qp_banding                      3 _water_g0w0 2
+          run_ranks mpi_reduce_in_place                    3 '' 4
+          run_ranks mpi_exchange_validation                3 '' 5
 
           # -np 4 for the collective-ORDERING guard only, the count its own
           # file header specifies. That bug was probabilistic in the rank
@@ -2502,6 +2578,22 @@ jobs:
           run_ranks mpi_guess_collective_ordering          4 minao_guess_is_collective_order_safe_across_ranks 1
 
           echo "MPI cross-rank correctness check passed at np 1, 2, 3 (+4 for the ordering guard)"
+
+      # The CLI as users launch it, checked by its exit status (which, unlike
+      # the libtest binaries above, it owns): water RHF at np 1, 2 and 3 must
+      # exit 0 with exactly one result block on the combined stdout and a run
+      # log written once (valid JSONL, one run_start, one run_end, seq with no
+      # gap or repeat); an unknown basis at np 2 must exit non-zero within 60 s
+      # rather than hang. PANIC_CHECKS=1 adds a panic at the top of the run
+      # on rank 1 (must end the job non-zero, message shown) and a panic the
+      # program catches (must not end it): the FERRIC_DEBUG_PANIC hook exists
+      # in this debug build only. scripts/mpi-cli-check.sh holds the
+      # assertions and runs the same way locally.
+      - name: CLI under mpirun (exit status, one writer, failing input, panics)
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          PANIC_CHECKS: "1"
+        run: scripts/mpi-cli-check.sh target/debug/ferric /tmp/mpi-cli-check 1 2 3
 
   # The ONLY job that builds the `research` feature of ferric-rpa: the parked
   # AO imaginary-time chi0 (`ao_rpa`), OSV/DNV (`pno`) and pair-PNO

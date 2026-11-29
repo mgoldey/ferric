@@ -71,6 +71,11 @@ struct Case {
     groups_striped: usize,
     strips_serial: usize,
     strips_striped: usize,
+    /// Strips built and (P|mn) shell triples evaluated by each run.
+    built_serial: usize,
+    built_striped: usize,
+    triples_serial: u64,
+    triples_striped: u64,
     hwm_serial: usize,
     hwm_striped: usize,
     /// Resident set when each run started (the high-water mark's reset).
@@ -93,10 +98,16 @@ fn production_maps() -> DirectConfig {
     }
 }
 
-/// `alkane_<n>` / 6-31G / cc-pVDZ-RI at eps = 1e-4 with the production maps,
-/// striped over the world and then serial, on every rank.
-fn run_alkane(n: usize) -> Case {
-    let ctx = ParallelContext::default();
+/// `alkane_<n>` / 6-31G / cc-pVDZ-RI with its serial RHF reference.
+struct Alkane {
+    mol: Molecule,
+    obs_bs: ferric_core::basis::BasisSet,
+    obs: PreparedBasis,
+    dfbs: PreparedBasis,
+    rhf: ferric_scf::ScfResult,
+}
+
+fn alkane(n: usize) -> Alkane {
     let xyz = format!(
         "{}/../../testdata/molecules/alkane_{n}.xyz",
         env!("CARGO_MANIFEST_DIR")
@@ -110,7 +121,28 @@ fn run_alkane(n: usize) -> Case {
     // Serial SCF on every rank: `for_rank(0, 1)` has no MPI world.
     let serial_ctx = ParallelContext::for_rank(0, 1);
     let rhf = solve_rhf(&serial_ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).unwrap();
-    assert!(rhf.converged, "rank {}: RHF must converge", ctx.rank);
+    assert!(rhf.converged, "RHF must converge");
+    Alkane {
+        mol,
+        obs_bs,
+        obs,
+        dfbs,
+        rhf,
+    }
+}
+
+/// `alkane_<n>` / 6-31G / cc-pVDZ-RI at eps = 1e-4 with the production maps,
+/// striped over the world and then serial, on every rank.
+fn run_alkane(n: usize) -> Case {
+    let ctx = ParallelContext::default();
+    let Alkane {
+        mol,
+        obs_bs,
+        obs,
+        dfbs,
+        rhf,
+    } = alkane(n);
+    let op = Operator::coulomb();
 
     // The production model (Fock screen on), as the CLI runs it.
     let cfg = AmplitudeLmp2Config::production(1e-4, n, None);
@@ -135,6 +167,10 @@ fn run_alkane(n: usize) -> Case {
         groups_striped: st_striped.n_pair_groups,
         strips_serial: st_serial.strip_bytes_total,
         strips_striped: st_striped.strip_bytes_total,
+        built_serial: st_serial.n_strips_built,
+        built_striped: st_striped.n_strips_built,
+        triples_serial: st_serial.n_eri3_shell_triples,
+        triples_striped: st_striped.n_eri3_shell_triples,
         hwm_serial,
         hwm_striped,
         start_serial,
@@ -224,10 +260,38 @@ fn check(case: &Case) {
         hi - lo
     );
     // Every rank's groups together are the serial groups.
-    let mut totals = [case.groups_striped as f64];
+    let mut totals = [
+        case.groups_striped as f64,
+        case.built_striped as f64,
+        case.triples_striped as f64,
+    ];
     ctx.all_reduce_sum(&mut totals);
+    if ctx.is_root() {
+        eprintln!(
+            "strips built over {} ranks: {} (serial {}); (P|mn) triples summed {} (serial {}, \
+             overlap x{:.2})",
+            ctx.size,
+            totals[1],
+            case.built_serial,
+            totals[2],
+            case.triples_serial,
+            totals[2] / case.triples_serial.max(1) as f64
+        );
+    }
     if ctx.world().is_some() {
         assert_eq!(totals[0] as usize, case.groups_serial);
+        // Strip ownership: every aux-shell task of the serial build has ONE
+        // owner, so the shell triples summed over the ranks are the serial
+        // count exactly; each rank holds only the strips its own groups read
+        // (never more than the serial run), and together they hold every one.
+        assert!(case.built_striped <= case.built_serial);
+        if ctx.size > 1 {
+            assert_eq!(
+                totals[2] as u64, case.triples_serial,
+                "(P|mn) shell triples summed over ranks vs serial"
+            );
+        }
+        assert!(totals[1] as usize >= case.built_serial);
     }
 }
 
@@ -235,6 +299,7 @@ fn check(case: &Case) {
 /// domain groups to stripe.
 #[test]
 fn mpi_lmp2_direct_striped_matches_serial_octane() {
+    let _serial = one_at_a_time();
     check(&run_alkane(8));
 }
 
@@ -243,6 +308,7 @@ fn mpi_lmp2_direct_striped_matches_serial_octane() {
 #[test]
 #[ignore = "minutes; run under mpirun for the per-rank memory numbers"]
 fn mpi_lmp2_direct_striped_memory_alkane() {
+    let _serial = one_at_a_time();
     let n = std::env::var("FERRIC_MPI_LMP2_ALKANE")
         .ok()
         .map_or(20, |v| {
@@ -262,4 +328,273 @@ fn mpi_lmp2_direct_striped_memory_alkane() {
     if case.ctx.size > 1 {
         assert!(lo < case.strips_serial as f64, "no rank's strips shrank");
     }
+}
+
+#[path = "common/mpi_watchdog.rs"]
+mod mpi_watchdog;
+use mpi_watchdog::Watchdog;
+
+/// Serializes this binary's tests. The failure and exchange-budget hooks are
+/// process-wide statics, and libtest runs a binary's tests on parallel
+/// threads unless told `--test-threads=1` (the MPI launches are; a plain
+/// `cargo test` is not): a hook armed by one test would reach another's run.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Each place where one rank may fail alone (its own memory gate) while its
+/// peers go on to a collective: the last rank is made to fail there, and
+/// every rank must return an error, within the watchdog's time, instead of
+/// the others hanging in the next exchange. The uninjected run must succeed
+/// on every rank (else an early refusal would pass every point unreached),
+/// and the injecting rank must report the point it was given.
+#[test]
+fn mpi_lmp2_direct_one_rank_fails_octane() {
+    use ferric_mp2::lmp2_direct::{inject_rank_failure, FailPoint};
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let a = alkane(8);
+    let cfg = AmplitudeLmp2Config::production(1e-4, 8, None);
+    let maps = DirectConfig {
+        mpi: Some(ctx),
+        ..DirectConfig::production()
+    };
+    let run = || {
+        amplitude_lmp2_direct(
+            &a.mol,
+            &a.obs,
+            &a.obs_bs,
+            &a.dfbs,
+            Operator::coulomb(),
+            &a.rhf,
+            &cfg,
+            &maps,
+        )
+    };
+    let dog = Watchdog::arm(300, "uninjected baseline");
+    let base = run().map(|_| ()).map_err(|e| e.to_string());
+    let base_ok = ctx.all_true(base.is_ok());
+    dog.disarm();
+    assert!(
+        base_ok,
+        "rank {}: the uninjected run failed: {base:?}",
+        ctx.rank
+    );
+    let injecting = ctx.rank + 1 == ctx.size;
+    for at in [
+        FailPoint::Preflight,
+        FailPoint::Fits,
+        FailPoint::Gather,
+        FailPoint::Solve,
+    ] {
+        // At one rank the gather never runs (no stripe): nothing to fail.
+        if at == FailPoint::Gather && ctx.size == 1 {
+            continue;
+        }
+        let dog = Watchdog::arm(300, "one-rank failure");
+        if injecting {
+            inject_rank_failure(Some(at));
+        }
+        let res = run();
+        inject_rank_failure(None);
+        let err = res.err().map(|e| e.to_string());
+        eprintln!("[fail {at:?}] rank {}/{}: {err:?}", ctx.rank, ctx.size);
+        // The injecting rank reports its own point; every peer an error.
+        let marker = format!("injected failure at {at:?}");
+        let mine = match &err {
+            Some(e) => !injecting || e.contains(&marker),
+            None => false,
+        };
+        // Vote before asserting, the watchdog still armed: a rank that
+        // panicked here would leave its peers in the vote.
+        let all = ctx.all_true(mine);
+        dog.disarm();
+        assert!(
+            mine,
+            "rank {}: {at:?}: expected {}, got {err:?}",
+            ctx.rank,
+            if injecting {
+                marker.as_str()
+            } else {
+                "an error"
+            }
+        );
+        assert!(all, "{at:?}: some rank did not report the failure");
+    }
+}
+
+/// The strip exchange's rounds are planned from a stage-3 budget that can
+/// differ by rank (it is what the memory budget leaves beside that rank's
+/// strips). Here the last rank alone plans with a 4 KiB budget (so many
+/// small rounds) while the others keep the default: the ranks must still
+/// exchange identical layouts, so the energy is the default plan's, bit for
+/// bit (the strips are copies, whatever the rounds), and every rank reports
+/// the same round count. Ranks that disagree on the round count deadlock in
+/// the exchange: the watchdog turns that into a failure.
+#[test]
+fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(300, "rank-dependent exchange budget");
+    let a = alkane(8);
+    let cfg = AmplitudeLmp2Config::production(1e-4, 8, None);
+    let maps = DirectConfig {
+        mpi: Some(ctx),
+        ..DirectConfig::production()
+    };
+    let run = || {
+        amplitude_lmp2_direct(
+            &a.mol,
+            &a.obs,
+            &a.obs_bs,
+            &a.dfbs,
+            Operator::coulomb(),
+            &a.rhf,
+            &cfg,
+            &maps,
+        )
+    };
+    let (base, st_base) = run().unwrap();
+    let last = ctx.rank + 1 == ctx.size;
+    ferric_mp2::lmp2_direct::override_strip_exchange_budget(last.then_some(4096));
+    let tight = run();
+    ferric_mp2::lmp2_direct::override_strip_exchange_budget(None);
+    let (tight, st_tight) = tight.unwrap();
+    eprintln!(
+        "[rank-dependent budget] rank {}/{}: rounds {} -> {}, e_corr 0x{:016x} / 0x{:016x}",
+        ctx.rank,
+        ctx.size,
+        st_base.strip_exchange_rounds,
+        st_tight.strip_exchange_rounds,
+        base.e_corr.to_bits(),
+        tight.e_corr.to_bits()
+    );
+    // Both runs share this process's pool and memory budget; the override
+    // moves only the round boundaries, and the strips are copies whatever
+    // the rounds, so the bits are guaranteed equal. Collectives first, the
+    // watchdog armed, then the assertions.
+    let (hi, lo) = ctx.all_reduce_extremes(st_tight.strip_exchange_rounds as f64);
+    let same = ctx.all_true(base.e_corr.to_bits() == tight.e_corr.to_bits());
+    dog.disarm();
+    assert_eq!(
+        base.e_corr.to_bits(),
+        tight.e_corr.to_bits(),
+        "rank {}: the exchange rounds moved the energy",
+        ctx.rank
+    );
+    assert!(same, "some rank's energy moved with the rounds");
+    assert_eq!(hi, lo, "ranks report different round counts");
+    if ctx.size > 1 {
+        assert!(
+            st_tight.strip_exchange_rounds > st_base.strip_exchange_rounds,
+            "the small budget did not split the exchange further"
+        );
+    }
+}
+
+/// Stage-3 scratch cap small enough that one aux shell's block of the strip
+/// exchange (the planner's indivisible unit) is over it on some rank.
+const TINY_SCRATCH: usize = 1024;
+
+/// One aux shell's block is the strip exchange's floor: the planner cannot
+/// split it, so a scratch cap below it cannot hold that round's buffers.
+/// Ungated (no memory budget), the scratch cap is the only budget there is,
+/// so every rank must refuse together, before any strip exists, instead of
+/// allocating the round over the cap. Gated, the floor is charged against
+/// the memory budget beside the strips, which admits it here. Untouched
+/// scratch, the ungated run succeeds (else the refusal could be anything).
+/// At `-np 1` the stripe is off and there is no exchange to refuse.
+#[test]
+fn mpi_lmp2_direct_exchange_floor_over_scratch_octane() {
+    use ferric_core::error::FerricError;
+    use ferric_mp2::lmp2_amplitude::{checked_vvhv, localized_spaces_lambda};
+    use ferric_mp2::lmp2_direct::assemble_ragged_direct_local;
+
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(300, "exchange floor over the scratch cap");
+    let a = alkane(8);
+    let cfg = AmplitudeLmp2Config::production(1e-4, 8, None);
+    let (vvhv, _) = checked_vvhv(&a.mol, &a.obs, &a.obs_bs, &a.rhf, "test").unwrap();
+    let spaces = localized_spaces_lambda(
+        &a.mol,
+        &a.obs,
+        &a.rhf,
+        cfg.frozen_core,
+        &vvhv,
+        cfg.lambda_boys_spec(),
+    )
+    .unwrap();
+    let maps = |scratch_budget_bytes| DirectConfig {
+        mpi: Some(ctx),
+        scratch_budget_bytes,
+        ..DirectConfig::production()
+    };
+    let ungated = |d: &DirectConfig| {
+        assemble_ragged_direct_local(
+            &a.mol,
+            &a.obs,
+            &a.dfbs,
+            Operator::coulomb(),
+            &spaces,
+            cfg.eps,
+            1.0,
+            cfg.pair_gate_cal,
+            d,
+        )
+    };
+    let base = ungated(&maps(DirectConfig::production().scratch_budget_bytes));
+    let tiny = ungated(&maps(TINY_SCRATCH));
+    let gated = amplitude_lmp2_direct(
+        &a.mol,
+        &a.obs,
+        &a.obs_bs,
+        &a.dfbs,
+        Operator::coulomb(),
+        &a.rhf,
+        &cfg,
+        &maps(TINY_SCRATCH),
+    );
+    let refused = matches!(&tiny, Err(FerricError::MemoryExhausted(_)));
+    eprintln!(
+        "[exchange floor] rank {}/{}: base ok {}, tiny {}, gated {}",
+        ctx.rank,
+        ctx.size,
+        base.is_ok(),
+        match &tiny {
+            Ok(_) => "ok".to_string(),
+            Err(e) => format!("{e}"),
+        },
+        match &gated {
+            Ok((_, st)) => format!("ok ({} rounds)", st.strip_exchange_rounds),
+            Err(e) => format!("{e}"),
+        },
+    );
+    // Collectives first, the watchdog armed, then the assertions.
+    let all_base = ctx.all_true(base.is_ok());
+    let all_refused = ctx.all_true(refused);
+    let all_tiny_ok = ctx.all_true(tiny.is_ok());
+    let all_gated = ctx.all_true(gated.is_ok());
+    dog.disarm();
+    assert!(
+        all_base,
+        "the ungated run failed on some rank at the default scratch"
+    );
+    if ctx.size > 1 {
+        assert!(
+            all_refused,
+            "rank {}: an exchange round over the scratch cap was admitted ungated \
+             (this rank: {})",
+            ctx.rank,
+            if refused { "refused" } else { "admitted" }
+        );
+    } else {
+        assert!(all_tiny_ok, "one rank has no exchange, nothing to refuse");
+    }
+    assert!(
+        all_gated,
+        "the memory budget admits one aux shell's block over the scratch cap"
+    );
 }

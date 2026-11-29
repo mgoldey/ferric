@@ -168,11 +168,14 @@ fn approximations(
     if let Some(r) = route.filter(|r| r.j_aux.is_some()) {
         let a = r.j_aux.as_deref().unwrap_or_default();
         // What ran, then what was requested and why (`explicit`, or the
-        // default for the config's task: f64 for geometry/frequency tasks).
-        let req = config.resolved_ri_j_precision(crate::df_j::ri_j_site_for_functional(
-            result.mos_alpha.nrows(),
-            result.xc.as_deref(),
-        ));
+        // default: f64 for geometry/frequency tasks and beside a fitted ω = 0
+        // K, the recorded `k_aux`).
+        let req = crate::df_j::resolve_ri_j_precision(
+            config.ri_j_task,
+            config.ri_j_precision,
+            crate::df_j::ri_j_site_for_functional(result.mos_alpha.nrows(), result.xc.as_deref()),
+            r.k_aux.is_some(),
+        );
         out.push((
             "ri-j",
             format!(

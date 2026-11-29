@@ -4,7 +4,8 @@
 //!
 //! Every recorded frame is printed as a table row, appended to a multi-frame
 //! XYZ trajectory (Angstrom) and to an energy CSV (`[md] trajectory` /
-//! `energies`, default `<input stem>.md.xyz` / `.md.csv`). The run ends with a
+//! `energies`, default `<input stem>.md.xyz` / `.md.csv`; rank 0 alone writes
+//! them under MPI). The run ends with a
 //! summary, an ungraded `md:<kind>` certificate whose reference is the SCF at
 //! the final geometry, and an `md` run-log record.
 
@@ -71,10 +72,17 @@ pub(crate) fn run_md(
     let spin = md_spin(method);
     let model = crate::dispersion_gradient_model(cfg, ctx, mol, bs, op, rhf_config, "md", spin)?;
     let (xyz_path, csv_path) = md_cfg.output_paths(toml_path);
-    let mut xyz =
-        XyzTrajectoryWriter::create(&xyz_path).map_err(|e| md_error(" in [md] trajectory", e))?;
-    let mut csv =
-        EnergyCsvWriter::create(&csv_path).map_err(|e| md_error(" in [md] energies", e))?;
+    // Rank 0 alone writes the files under MPI (every rank runs the same
+    // trajectory); the others only print, to their silenced stdout.
+    let mut files = if ferric_core::parallel::writes_artifacts() {
+        Some((
+            XyzTrajectoryWriter::create(&xyz_path)
+                .map_err(|e| md_error(" in [md] trajectory", e))?,
+            EnergyCsvWriter::create(&csv_path).map_err(|e| md_error(" in [md] energies", e))?,
+        ))
+    } else {
+        None
+    };
     let config = ferric_scf::AimdConfig {
         md,
         scf_warm_start: md_cfg.scf_warm_start.unwrap_or(true),
@@ -92,6 +100,13 @@ pub(crate) fn run_md(
         Some(_) => Some(&mut correction),
         None => None,
     };
+    let mut printer = FramePrinter;
+    let mut observers: Vec<&mut dyn MdObserver> = Vec::new();
+    if let Some((xyz, csv)) = files.as_mut() {
+        observers.push(xyz);
+        observers.push(csv);
+    }
+    observers.push(&mut printer);
     let r = ferric_scf::run_aimd(
         ctx,
         mol,
@@ -101,7 +116,7 @@ pub(crate) fn run_md(
         spin,
         &config,
         correction,
-        &mut [&mut xyz, &mut csv, &mut FramePrinter],
+        &mut observers,
     )
     .map_err(|e| md_error(" during molecular dynamics", e))?;
     print_summary(&r, &xyz_path, &csv_path);

@@ -75,7 +75,11 @@ pub struct ResponseJk<'a> {
 /// for a different RI-K layout than the second raw tensor did) (the SCF's `fock_assembly::build_df_jk`
 /// shares it the same way). An f32 RI-J tensor is built by its own f32 pass,
 /// so that route keeps the two independent builds.
+///
+/// `ctx` agrees the f32 RI-J decision over the ranks
+/// ([`crate::df_j::DfJ::new_with_precision_on`]); `None` is this rank's alone.
 fn fitted_pair(
+    ctx: Option<&ParallelContext>,
     route: &DfJkRoute,
     prep: &PreparedBasis,
     dfbs: &PreparedBasis,
@@ -85,7 +89,7 @@ fn fitted_pair(
     use ferric_integrals::three_index_source::ThreeIndexSource;
     let (op, budget) = (route.op, route.budget_bytes);
     if route.ri_j_precision != RiJPrecision::F64 {
-        let j = DfJ::new_with_precision(op, prep, dfbs, budget, route.ri_j_precision)?;
+        let j = DfJ::new_with_precision_on(ctx, op, prep, dfbs, budget, route.ri_j_precision)?;
         let k = DfK::new_with_precision(op, prep, dfbs, budget, route.ri_k_precision)?;
         return Ok((j, k));
     }
@@ -165,7 +169,7 @@ impl<'a> ResponseJk<'a> {
             }
         };
         let dfbs = crate::df_gradient::aux_basis(mol, &aux)?;
-        let (j, k) = fitted_pair(route, prep, &dfbs)?;
+        let (j, k) = fitted_pair(Some(ctx), route, prep, &dfbs)?;
         Ok(ResponseJk {
             ctx,
             prep,
@@ -650,7 +654,7 @@ mod tests {
         let route = scf.df_jk.clone().expect("RI-JK route");
         assert_eq!(route.ri_j_precision, crate::df_j::RiJPrecision::F64);
         let dfbs = crate::df_gradient::aux_basis(&mol, route.j_aux.as_deref().unwrap()).unwrap();
-        let (mut j_shared, mut k_shared) = fitted_pair(&route, &prep, &dfbs).unwrap();
+        let (mut j_shared, mut k_shared) = fitted_pair(None, &route, &prep, &dfbs).unwrap();
         let mut j_alone = crate::df_j::DfJ::new_with_precision(
             route.op,
             &prep,

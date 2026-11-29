@@ -1028,9 +1028,10 @@ class RhfResult:
     @property
     def ri_j_precision(self) -> str | None:
         """Storage precision of the RI-J tensor the SCF actually used:
-        ``"f32"`` (the default; f64 accumulation) or ``"f64"`` (the
-        ``ri_j_precision="f64"`` opt-out, or an f32 request whose tensor did
-        not fit). ``None`` when J was not density-fitted."""
+        ``"f32"`` (f64 accumulation; the default with RI-J alone) or
+        ``"f64"`` (the default beside a fitted K, ``ri_j_precision="f64"``,
+        or an f32 request whose tensor did not fit). ``None`` when J was not
+        density-fitted."""
         ...
     @property
     def ri_k_precision(self) -> str | None:
@@ -2486,9 +2487,10 @@ class DftResult:
     @property
     def ri_j_precision(self) -> str | None:
         """Storage precision of the RI-J tensor the SCF actually used:
-        ``"f32"`` (the default; f64 accumulation) or ``"f64"`` (the
-        ``ri_j_precision="f64"`` opt-out, or an f32 request whose tensor did
-        not fit). ``None`` when J was not density-fitted."""
+        ``"f32"`` (f64 accumulation; the default with RI-J alone) or
+        ``"f64"`` (the default beside a fitted K, ``ri_j_precision="f64"``,
+        or an f32 request whose tensor did not fit). ``None`` when J was not
+        density-fitted."""
         ...
     @property
     def ri_k_precision(self) -> str | None:
@@ -4626,10 +4628,12 @@ def run_rhf(
     "none" / "off" / "conventional" select conventional four-centre integrals
     (the same spellings run_dft accepts, also for run_uhf / run_rohf).
 
-    ri_j_precision: storage of the RI-J three-index tensor, "f32" (the default:
-    half the memory, f64 accumulation) or "f64" (bit-identical to the default
-    before 2026-11-07); any other value raises ValueError, and it is ignored
-    without RI-J. The same setting is ``ri_j_precision`` on run_uhf / run_rohf /
+    ri_j_precision: storage of the RI-J three-index tensor, "f32" (half the
+    memory, f64 accumulation) or "f64"; any other value raises ValueError, and
+    it is ignored without RI-J. Unset, it is "f32" with RI-J alone (a pure or
+    range-separated functional on fitted J, RIJCOSX) and "f64" when the
+    omega = 0 exchange is density-fitted too (RI-JK); an explicit value is
+    honoured on every RI-JK tensor layout and MPI rank count. The same setting is ``ri_j_precision`` on run_uhf / run_rohf /
     run_dft / run_ksdft / run_qmmm and ``scf_ri_j_precision`` on drivers with
     more than one iterative stage (run_cdft, run_frequencies, the MP2 family,
     GW, TDDFT, ...). Gradients, Hessians, optimisation and frequencies follow

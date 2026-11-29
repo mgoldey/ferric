@@ -11,6 +11,7 @@ use crate::direct_k::DirectK;
 use crate::fock::{JBuilder, KBuilder};
 use crate::guess::hcore_guess;
 use crate::options::KBuilderKind;
+use crate::rank_agree::{agree_ok, stage};
 use crate::result::{ScfExit, ScfResult, Spin};
 use ferric_dft::cdft::Constraint;
 
@@ -671,12 +672,21 @@ impl RhfConfig {
 
     /// The RI-J storage precision this config's SCF requests on `site`, and
     /// why ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision) of
-    /// [`Self::ri_j_task`] and [`Self::ri_j_precision`]).
+    /// [`Self::ri_j_task`], [`Self::ri_j_precision`] and whether `route`, the
+    /// SCF's J/K route, fits the exchange too
+    /// ([`JkRoute::fits_k`](crate::fock_assembly::JkRoute::fits_k)); `None`
+    /// counts as RI-J alone).
     pub fn resolved_ri_j_precision(
         &self,
         site: ferric_core::gpu::DeviceSite,
+        route: Option<&crate::fock_assembly::JkRoute>,
     ) -> crate::df_j::ResolvedRiJPrecision {
-        crate::df_j::resolve_ri_j_precision(self.ri_j_task, self.ri_j_precision, site)
+        crate::df_j::resolve_ri_j_precision(
+            self.ri_j_task,
+            self.ri_j_precision,
+            site,
+            route.is_some_and(crate::fock_assembly::JkRoute::fits_k),
+        )
     }
 
     /// This config marked as a geometry/frequency task
@@ -2179,11 +2189,17 @@ pub(crate) fn phase_table_title_for(
 /// `KsXc` on `config.dft_grid` / `config.nlc_grid` with `config.xc_omega` and
 /// the caller's memory budget. Shared with [`ks_vxc_closed`] so a post-SCF
 /// V_xc is evaluated with exactly the functional and grids the SCF used.
+///
+/// `deferred_on`: `Some(ctx)` builds the SCF's evaluator, storage deferred to
+/// `driver::commit_xc` and the grid batches distributed over `ctx`'s ranks
+/// (every XC call then runs on every rank: see `KsXc::new_deferred_on`);
+/// `None` builds a committed, single-rank (replicated) evaluator for one-off
+/// callers that may run on any subset of ranks.
 pub(crate) fn molecular_ks_xc(
     mol: &Molecule,
     bs: &ferric_core::basis::BasisSet,
     config: &RhfConfig,
-    defer_storage: bool,
+    deferred_on: Option<&ParallelContext>,
 ) -> Result<Option<ferric_dft::ks::KsXc>, FerricError> {
     let Some(name) = config.xc.as_deref() else {
         return Ok(None);
@@ -2207,8 +2223,14 @@ pub(crate) fn molecular_ks_xc(
     // FERRIC_MEM_BUDGET_GB worked. 0 means unset, matching
     // `rhf::resolve_three_index_budget`.
     let budget = (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes);
-    let built = if defer_storage {
-        ferric_dft::ks::KsXc::new_deferred(mol, bs, name, &main, &nlc, config.xc_omega, budget)
+    let built = if let Some(ranks) = deferred_on {
+        ferric_dft::ks::KsXc::new_deferred_on(
+            ranks,
+            (mol, bs, name),
+            (&main, &nlc),
+            config.xc_omega,
+            budget,
+        )
     } else {
         ferric_dft::ks::KsXc::new_with_omega_budgeted(
             mol,
@@ -2246,7 +2268,7 @@ pub fn ks_vxc_closed(
     d: &Array2<f64>,
 ) -> Result<(f64, Array2<f64>), FerricError> {
     use ferric_dft::xc_trait::XcContribution;
-    let ks = molecular_ks_xc(mol, bs, config, false)?.ok_or_else(|| {
+    let ks = molecular_ks_xc(mol, bs, config, None)?.ok_or_else(|| {
         FerricError::General("ks_vxc_closed: config.xc is None (no functional)".to_string())
     })?;
     let mut v = Array2::<f64>::zeros(d.raw_dim());
@@ -2351,7 +2373,7 @@ fn solve_rhf_impl(
     // JK-aux auto-defaults can see hybrid/RSH-ness. It takes its memory only
     // at `driver::commit_xc` (in `RhfJk::new`), after RI-J/K setup.
     let xc_contrib: Option<Box<dyn ferric_dft::xc_trait::XcContribution>> =
-        molecular_ks_xc(mol, prep.basis_set(), config, true)?
+        molecular_ks_xc(mol, prep.basis_set(), config, Some(ctx))?
             .map(|ks| Box::new(ks) as Box<dyn ferric_dft::xc_trait::XcContribution>);
     // Injected (periodic) KS: validate_injected guarantees `xc_contrib` is
     // None there, so the two sources never coexist.
@@ -2492,8 +2514,21 @@ fn solve_rhf_impl(
         // makes it comparable across DIIS and AURORA runs. Auxiliary-curvature
         // work is deliberately NOT counted here.
         crate::aurora::TARGET_JK_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let e_xc_joined = jk.build_fock(&inp, &mut st, (iter, &jk_ladder), &mut phases)?;
-        let energy = st.energy(&inp, &mut jk, e_xc_joined, hook.as_mut(), &mut phases)?;
+        // Each stage ends with rank-local work after its last collective
+        // (Fock assembly; the hook and solvent terms): agreed, so a rank that
+        // fails there never leaves the others in the broadcast below.
+        let fock = jk.build_fock(&inp, &mut st, (iter, &jk_ladder), &mut phases);
+        let e_xc_joined = agree_ok(ctx, fock, stage::SCF_FOCK_BUILD)?;
+        let energy = st.energy(&inp, &mut jk, e_xc_joined, hook.as_mut(), &mut phases);
+        let energy = agree_ok(ctx, energy, stage::SCF_ENERGY_STAGE)?;
+        // Timed only where it broadcasts (several ranks), so a one-rank
+        // phase table has no empty row.
+        let hold_t = ctx
+            .reduces()
+            .then(|| phases.begin("hold_root_state"))
+            .flatten();
+        let energy = st.hold_root_state(ctx, energy);
+        phases.stop(hold_t);
         let err_max = st.measure(&inp, &jk, iter, energy, &mut phases);
         match st.gate(&inp, &mut jk, (iter, &jk_ladder), energy, err_max)? {
             RhfGate::Iterate => {}
@@ -2917,8 +2952,9 @@ impl<'a> RhfJk<'a> {
         // XC fills the idle cores. XC writes into `vxc_buf` and is folded into F
         // at the same point and with the same single `+=` as the sequential
         // path, so F and E are bitwise unchanged (`adds_single_potential`, which
-        // rules out VV10). Off under MPI: J's all-reduce must stay on the main
-        // thread. The rayon-worker BLAS self-guard keeps both arms at 1 BLAS thread.
+        // rules out VV10). Off under MPI: J's all-reduce and the distributed XC
+        // grid's (`KsXc::new_deferred_on`) must stay on the main thread, in a
+        // fixed order. The rayon-worker BLAS self-guard keeps both arms at 1 BLAS thread.
         // Off when a device is usable: the device RI-J and XC paths decline on a
         // rayon worker, so the overlap would keep both on the CPU.
         let jxc_overlap = SCF_JXC_OVERLAP.toggle()
@@ -3088,6 +3124,7 @@ impl<'a> RhfJk<'a> {
         }
         drop(jk_scope);
         phases.stop(fock_t);
+        crate::rank_agree::fault_point(crate::rank_agree::stage::SCF_FOCK_BUILD)?;
         Ok(e_xc_joined)
     }
 
@@ -3323,6 +3360,20 @@ struct RhfState {
 }
 
 impl RhfState {
+    /// Rank 0's iteration state on every rank, and its energy
+    /// ([`crate::driver::hold_root_state`]): F, D, the MOs and orbital
+    /// energies, the cached C_occ, and the carried ΔP.
+    fn hold_root_state(&mut self, ctx: &ParallelContext, energy: f64) -> f64 {
+        let mut scalars = [energy, self.mon.dp_rms, self.mon.dp_max];
+        let mut arrays = vec![&mut self.f, &mut self.d, &mut self.last_c];
+        if let Some(c_occ) = self.d_occ.as_mut() {
+            arrays.push(c_occ);
+        }
+        crate::driver::hold_root_state(ctx, &mut arrays, &mut [&mut scalars, &mut self.last_eps]);
+        [_, self.mon.dp_rms, self.mon.dp_max] = scalars;
+        scalars[0]
+    }
+
     fn new(inp: &RhfInputs<'_, '_>, d: Array2<f64>) -> Self {
         let n = inp.prep.nbasis();
         let config = inp.config;

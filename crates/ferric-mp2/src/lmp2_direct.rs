@@ -69,6 +69,46 @@ pub use crate::lmp2_pair_skip::PairSkip;
 use crate::ragged::{pair_blocks_screened, PairBlock, Ragged};
 use crate::rimp2::{ri_mp2, RiMp2Config};
 
+mod strip_owner;
+#[doc(hidden)]
+pub use strip_owner::override_strip_exchange_budget;
+
+/// Test-only: the rank-local failure points of the striped driver, each a
+/// place where one rank may refuse alone (a memory gate on its own share)
+/// while its peers go on to a collective.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FailPoint {
+    /// The integral-free pre-flight memory gate.
+    Preflight = 1,
+    /// The pair fits (stage 5), before the pair-block gather.
+    Fits = 2,
+    /// The gather buffer's memory check.
+    Gather = 3,
+    /// The exact solve footprint, before the solve.
+    Solve = 4,
+}
+
+static FAIL_AT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Test-only: make THIS process fail at `at` (`None`: never). Set on one
+/// rank only, it is the one-rank failure every rank must report.
+#[doc(hidden)]
+pub fn inject_rank_failure(at: Option<FailPoint>) {
+    FAIL_AT.store(at.map_or(0, |p| p as u8), Ordering::Relaxed);
+}
+
+/// Whether [`inject_rank_failure`] armed `at` here.
+pub(crate) fn injected(at: FailPoint) -> bool {
+    FAIL_AT.load(Ordering::Relaxed) == at as u8
+}
+
+/// The injected failure's error.
+pub(crate) fn injected_error(at: FailPoint) -> FerricError {
+    FerricError::MemoryExhausted(format!("lmp2_direct: injected failure at {at:?}"))
+}
+
 /// κ of the Fock-propagated screen on the integral-direct path. Kept as the
 /// name the direct-path code and tests use; it is
 /// [`crate::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT`], which the CLI and
@@ -141,7 +181,12 @@ pub struct DirectConfig {
     /// user splits it over its concurrent workers, so the co-resident scratch
     /// never exceeds it (the ferric-batch N×-overcommit lesson: a per-worker
     /// budget is a budget on nothing). It also bounds
-    /// [`Self::slab_budget_bytes`] from above.
+    /// [`Self::slab_budget_bytes`] from above. Floor: one indivisible unit
+    /// (one aux-shell task of the aux-major pass; under a rank stripe, one
+    /// exchange round of a single aux shell's strip block) may exceed it.
+    /// Under a rank stripe such a round is admitted only when the solve's
+    /// memory budget holds it beside the strips; ungated, every rank refuses
+    /// it together before any strip is built.
     pub scratch_budget_bytes: usize,
     /// Integral-slab scratch cap (bytes) of the stage-3 batch pass
     /// ([`Eri3Pass::Batches`]), per node and shared across the batch workers:
@@ -333,6 +378,16 @@ pub struct DirectStats {
     pub strip_cols_max: usize,
     /// Total bytes held by all strips (the peak 3-index working set).
     pub strip_bytes_total: usize,
+    /// Per-occupied strips this process built: all `no` serially, under a
+    /// rank stripe only the ones its own pair groups read.
+    pub n_strips_built: usize,
+    /// Under a rank stripe with the aux-major pass: strip bytes this process
+    /// sent to the other ranks (each strip is built by one owner and shipped;
+    /// see `strip_owner`), the exchange rounds, and their wall seconds (part
+    /// of `t_eri3_s`). 0 serially.
+    pub strip_exchange_bytes: usize,
+    pub strip_exchange_rounds: usize,
+    pub t_strip_exchange_s: f64,
     /// (P|μν) shell triples actually evaluated (recompute across batches
     /// included — the honest integral-work counter).
     pub n_eri3_shell_triples: u64,
@@ -608,17 +663,9 @@ fn stage3_scratch(configured: usize, budget: usize, strips: usize) -> usize {
     configured.min(budget.saturating_sub(strips).max(1))
 }
 
-/// Ranks of a `world`-rank stripe that share this node, given the launcher's
-/// node-local rank count (`None`: no recognised launcher variable). An
-/// unrecognised launcher counts every rank as local: that over-divides the
-/// slab budget on a multi-node run (more, smaller slabs) rather than
-/// over-committing the node.
-fn ranks_sharing_node(world: usize, launcher_local: Option<usize>) -> usize {
-    if world <= 1 {
-        return 1;
-    }
-    launcher_local.map_or(world, |l| l.clamp(1, world))
-}
+// Ranks of a `world`-rank stripe that share this node (shared with the
+// distributed XC grid's budget split; see the core function).
+use ferric_core::parallel::ranks_sharing_node;
 
 /// The launcher's node-local rank count, `None` when no launcher variable
 /// parses as a positive count (unset, or Slurm's `"4,2"`): the world-size
@@ -657,6 +704,13 @@ fn memory_refusal(est: &DirectMemoryEstimate, budget: usize, lead: &str) -> Ferr
     ))
 }
 
+/// Heap bytes of one [`Strip`] of `rows` aux rows by `cols` virtuals (its
+/// values and index vectors), as the pre-flight charges it.
+fn strip_heap_bytes(rows: usize, cols: usize, naux: usize, nv: usize) -> usize {
+    let us = std::mem::size_of::<usize>();
+    std::mem::size_of::<Strip>() + 8 * rows * cols + us * (rows + naux + cols + nv)
+}
+
 /// The integral-free pre-flight (see [`DirectMemoryEstimate`]); the stage-3
 /// scratch is left at 0 for the caller to fill.
 fn preflight_memory(
@@ -667,15 +721,13 @@ fn preflight_memory(
     nv: usize,
     eps: f64,
 ) -> DirectMemoryEstimate {
-    let us = std::mem::size_of::<usize>();
     let dims_df = dfbs.shell_dims();
     let naux = dfbs.nbasis();
     let strips_bytes = (0..no)
         .filter(|&i| maps.stripe.as_ref().is_none_or(|s| s.needed[i]))
         .map(|i| {
             let rows: usize = maps.aux_ext[i].iter().map(|&sh| dims_df[sh]).sum();
-            let cols = maps.virt_ext[i].len();
-            std::mem::size_of::<Strip>() + 8 * rows * cols + us * (rows + naux + cols + nv)
+            strip_heap_bytes(rows, maps.virt_ext[i].len(), naux, nv)
         })
         .sum();
     let metric_bytes = need
@@ -748,6 +800,27 @@ struct Strip {
 }
 
 impl Strip {
+    /// A zero strip on these aux-function rows and virtual columns (both
+    /// sorted), with its `naux`- and `nv`-length inverse maps.
+    fn zeros(rows: Vec<usize>, cols: Vec<usize>, naux: usize, nv: usize) -> Self {
+        let mut row_pos = vec![usize::MAX; naux];
+        for (k, &f) in rows.iter().enumerate() {
+            row_pos[f] = k;
+        }
+        let mut col_pos = vec![usize::MAX; nv];
+        for (k, &a) in cols.iter().enumerate() {
+            col_pos[a] = k;
+        }
+        let b = Array2::<f64>::zeros((rows.len(), cols.len()));
+        Self {
+            rows,
+            row_pos,
+            cols,
+            col_pos,
+            b,
+        }
+    }
+
     /// The placeholder for an occupied this rank does not build under a
     /// rank stripe. Its inverse maps are empty, so any read of it panics on
     /// the index instead of returning a zero integral.
@@ -2422,28 +2495,14 @@ fn batch_coefficients(
 /// Zeroed strips (rows = i's extended aux functions, cols = i's extended
 /// virtuals) for the batch's occupieds.
 fn alloc_strips(ctx: &BatchCtx<'_>, is: &[usize]) -> Vec<Strip> {
-    let naux = ctx.dfbs.nbasis();
-    let nv = ctx.spaces.nv;
     is.iter()
         .map(|&i| {
-            let rows = shell_funcs(ctx.dfbs, &ctx.aux_ext[i]);
-            let mut row_pos = vec![usize::MAX; naux];
-            for (k, &f) in rows.iter().enumerate() {
-                row_pos[f] = k;
-            }
-            let cols = ctx.virt_ext[i].clone();
-            let mut col_pos = vec![usize::MAX; nv];
-            for (k, &a) in cols.iter().enumerate() {
-                col_pos[a] = k;
-            }
-            let b = Array2::<f64>::zeros((rows.len(), cols.len()));
-            Strip {
-                rows,
-                row_pos,
-                cols,
-                col_pos,
-                b,
-            }
+            Strip::zeros(
+                shell_funcs(ctx.dfbs, &ctx.aux_ext[i]),
+                ctx.virt_ext[i].clone(),
+                ctx.dfbs.nbasis(),
+                ctx.spaces.nv,
+            )
         })
         .collect()
 }
@@ -2835,6 +2894,39 @@ struct OwnCoeffs {
     c_virt: Array2<f64>,
 }
 
+impl OwnCoeffs {
+    /// Bytes of one [`OwnCoeffs`] with `occ` occupied entries, `n_shells`
+    /// virtual-support shells of `n_funcs` functions, and `cols` virtuals.
+    fn bytes(occ: usize, n_shells: usize, n_funcs: usize, cols: usize) -> usize {
+        std::mem::size_of::<Self>()
+            + std::mem::size_of::<(usize, usize, f64)>() * occ
+            + std::mem::size_of::<usize>() * (n_shells + n_funcs)
+            + 8 * n_funcs * cols
+    }
+
+    /// [`Self::bytes`] of this block.
+    #[cfg(test)]
+    fn heap_bytes(&self) -> usize {
+        Self::bytes(
+            self.occ.len(),
+            self.n_shells.len(),
+            self.n_funcs.len(),
+            self.c_virt.ncols(),
+        )
+    }
+}
+
+/// [`OwnCoeffs::bytes`] of occupied `i`'s block, from the maps alone (before
+/// [`own_coeffs`] allocates it).
+fn own_coeffs_bytes(ctx: &BatchCtx<'_>, i: usize) -> usize {
+    let dims = ctx.obs.shell_dims();
+    let occ: usize = ctx.occ_supp[i].iter().map(|&sh| dims[sh]).sum();
+    let cols = &ctx.virt_ext[i];
+    let n_shells = sorted_union(cols.iter().map(|&a| ctx.virt_supp[a].iter().copied()));
+    let n_funcs: usize = n_shells.iter().map(|&sh| dims[sh]).sum();
+    OwnCoeffs::bytes(occ, n_shells.len(), n_funcs, cols.len())
+}
+
 fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
     let obs = ctx.obs;
     let (dims, offs) = (obs.shell_dims(), obs.shell_offsets());
@@ -3141,26 +3233,83 @@ fn aux_major_pass(
     budget_bytes: usize,
     stats: &mut DirectStats,
 ) -> Vec<BatchOut> {
-    use rayon::prelude::*;
-    let dfbs = ctx.dfbs;
     let no = ctx.spaces.no;
-    let own: Vec<OwnCoeffs> = (0..no)
+    let own = aux_own_coeffs(ctx, stats);
+    let owners = aux_shell_occupieds(ctx);
+    let tasks = aux_tasks(ctx, &own, &owners);
+    let all: Vec<usize> = (0..no).collect();
+    let strips: Vec<Mutex<Strip>> = alloc_strips(ctx, &all)
+        .into_iter()
+        .map(Mutex::new)
+        .collect();
+    let mut out = run_aux_tasks(ctx, &own, &strips, &tasks, budget_bytes, stats);
+    let built: Vec<(usize, Strip)> = strips
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| (i, m.into_inner().expect("strip lock")))
+        .collect();
+    attach_strips(&mut out, built);
+    out
+}
+
+/// Every occupied's [`OwnCoeffs`] (the aux-major tasks read them).
+fn aux_own_coeffs(ctx: &BatchCtx<'_>, stats: &mut DirectStats) -> Vec<OwnCoeffs> {
+    use rayon::prelude::*;
+    let own: Vec<OwnCoeffs> = (0..ctx.spaces.no)
         .into_par_iter()
         .map(|i| own_coeffs(ctx, i))
         .collect();
     stats.aux_major_coeff_bytes = own.iter().map(|o| 8 * o.c_virt.len()).sum();
-    let mut owners: Vec<Vec<usize>> = vec![Vec::new(); dfbs.nshells()];
+    own
+}
+
+/// Per aux shell: the occupieds whose extended aux set holds it, ascending.
+fn aux_shell_occupieds(ctx: &BatchCtx<'_>) -> Vec<Vec<usize>> {
+    let mut owners: Vec<Vec<usize>> = vec![Vec::new(); ctx.dfbs.nshells()];
     for (i, shells) in ctx.aux_ext.iter().enumerate() {
         for &sp in shells {
             owners[sp].push(i);
         }
     }
-    let tasks: Vec<(usize, &[usize], AuxAxes)> = owners
+    owners
+}
+
+/// One aux-major task: the aux shell, the occupieds it covers, its axes.
+type AuxTask<'a> = (usize, &'a [usize], AuxAxes);
+
+/// One task per aux shell some occupied needs, in shell order.
+fn aux_tasks<'a>(
+    ctx: &BatchCtx<'_>,
+    own: &[OwnCoeffs],
+    owners: &'a [Vec<usize>],
+) -> Vec<AuxTask<'a>> {
+    owners
         .iter()
         .enumerate()
         .filter(|(_, is)| !is.is_empty())
-        .map(|(sp, is)| (sp, is.as_slice(), AuxAxes::new(ctx, &own, is)))
-        .collect();
+        .map(|(sp, is)| (sp, is.as_slice(), AuxAxes::new(ctx, own, is)))
+        .collect()
+}
+
+/// The first output carries the built strips (the tasks wrote them in place).
+fn attach_strips(out: &mut Vec<BatchOut>, built: Vec<(usize, Strip)>) {
+    match out.first_mut() {
+        Some(first) => first.0 = built,
+        None => out.push((built, 0, 0, BatchTimers::default())),
+    }
+}
+
+/// Run `tasks` into `strips` under the scratch budget (see [`aux_major_pass`]).
+fn run_aux_tasks(
+    ctx: &BatchCtx<'_>,
+    own: &[OwnCoeffs],
+    strips: &[Mutex<Strip>],
+    tasks: &[AuxTask<'_>],
+    budget_bytes: usize,
+    stats: &mut DirectStats,
+) -> Vec<BatchOut> {
+    use rayon::prelude::*;
+    let dfbs = ctx.dfbs;
     let dims_df = dfbs.shell_dims();
     let task_max = tasks
         .iter()
@@ -3170,11 +3319,6 @@ fn aux_major_pass(
     let concurrent = (budget_bytes / task_max.max(1)).clamp(1, rayon::current_num_threads().max(1));
     stats.aux_major_task_bytes_max = task_max;
     stats.aux_major_concurrency = concurrent;
-    let all: Vec<usize> = (0..no).collect();
-    let strips: Vec<Mutex<Strip>> = alloc_strips(ctx, &all)
-        .into_iter()
-        .map(Mutex::new)
-        .collect();
     let nsh = ctx.obs.nshells();
     let mut out: Vec<BatchOut> = Vec::with_capacity(tasks.len() + 1);
     let (in_flight, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -3201,7 +3345,7 @@ fn aux_major_pass(
                 |w, (sp, is, ax)| {
                     let now = in_flight.fetch_add(1, Ordering::Relaxed) + 1;
                     peak.fetch_max(now, Ordering::Relaxed);
-                    let done = aux_task(ctx, w, &own, &strips, *sp, is, ax);
+                    let done = aux_task(ctx, w, own, strips, *sp, is, ax);
                     in_flight.fetch_sub(1, Ordering::Relaxed);
                     done
                 },
@@ -3210,15 +3354,6 @@ fn aux_major_pass(
         out.extend(done);
     }
     stats.aux_major_in_flight_peak = peak.into_inner();
-    let built: Vec<(usize, Strip)> = strips
-        .into_iter()
-        .enumerate()
-        .map(|(i, m)| (i, m.into_inner().expect("strip lock")))
-        .collect();
-    match out.first_mut() {
-        Some(first) => first.0 = built,
-        None => out.push((built, 0, 0, BatchTimers::default())),
-    }
     out
 }
 
@@ -3285,6 +3420,10 @@ struct RankStripe {
     /// Per occupied: it is in a pair this rank fits, so this rank builds its
     /// strip.
     needed: Vec<bool>,
+    /// Every rank's partners, `[rank][occupied]` (the ones `rank_stripe`
+    /// returns are this rank's row): what each rank's strips cover, which the
+    /// strip owners need to know what to send where.
+    partners_all: Vec<Vec<Vec<usize>>>,
 }
 
 /// The rank that fits each domain group. Groups are ordered by where their
@@ -3314,15 +3453,15 @@ fn group_owners(
         .collect();
     let mut order: Vec<usize> = (0..group_list.len()).collect();
     order.sort_unstable_by_key(|&g| (keys[g], g));
-    let total: f64 = weight.iter().sum();
+    // The one cost-weighted contiguous split of the distributed stages (the
+    // RI-MP2 aux-shell and occupied ownership use it too).
+    let sorted: Vec<f64> = order.iter().map(|&g| weight[g]).collect();
+    let cuts = crate::mpi_rimp2::contiguous_cost_split(&sorted, size);
     let mut owner = vec![0usize; group_list.len()];
-    let mut before = 0.0f64;
-    for g in order {
-        if total > 0.0 {
-            let mid = before + 0.5 * weight[g];
-            owner[g] = ((mid / total * size as f64) as usize).min(size - 1);
+    for (r, run) in cuts.windows(2).enumerate() {
+        for &g in &order[run[0]..run[1]] {
+            owner[g] = r;
         }
-        before += weight[g];
     }
     owner
 }
@@ -3332,7 +3471,15 @@ fn group_owners(
 /// pairs with; empty for an occupied this rank never fits). Integral-free and
 /// the same arithmetic on every rank, so the ranks agree on the owners
 /// without talking. A group's weight is a flop proxy for its fit: `d²·(d +
-/// Σ_pairs |C_ij|)` for a domain of `d` functions.
+/// Σ_pairs |V_i ∪ V_j|)` for a domain of `d` functions.
+///
+/// Calibrated against measured per-group walls (`FERRIC_LMP2_GROUP_TRACE`,
+/// one thread, eps 1e-4): R² 0.953 on C20 / 6-31G (251 groups), 0.907 on
+/// C12 (42 groups). Adding a per-distinct-occupied `d²` term and a per-group
+/// constant (~8 ms) fits better (R² 0.988 / 0.942 with the C20 constants) but
+/// did NOT balance the ranks better: pair-fit work max/mean went 1.04 →
+/// 1.01 at 3x2 and 1.05 → 1.08 at 6x1, with no LMP2 wall gain beyond the
+/// run-to-run spread, so the plain proxy stays.
 fn rank_stripe(
     ctx: ferric_core::parallel::ParallelContext,
     keep: &[bool],
@@ -3360,36 +3507,42 @@ fn rank_stripe(
         .iter()
         .map(|(dsh, pxs)| {
             let d: usize = dsh.iter().map(|&sh| dims_df[sh]).sum();
-            let n: usize = pxs
+            let cv: usize = pxs
                 .iter()
                 .map(|&px| {
                     let (i, j) = unique[px];
                     sorted_union([virt_dom[i].iter().copied(), virt_dom[j].iter().copied()]).len()
                 })
                 .sum();
-            (d * d) as f64 * (d + n) as f64
+            (d * d) as f64 * (d + cv) as f64
         })
         .collect();
     let owner = group_owners(&group_list, &unique, &pos, &weight, ctx.size);
     let mut mine = vec![false; unique.len()];
-    let mut partners: Vec<Vec<usize>> = vec![Vec::new(); no];
+    let mut partners_all: Vec<Vec<Vec<usize>>> = vec![vec![Vec::new(); no]; ctx.size];
     for ((_, pxs), &r) in group_list.iter().zip(&owner) {
-        if r != ctx.rank {
-            continue;
-        }
         for &px in pxs {
-            mine[px] = true;
+            mine[px] |= r == ctx.rank;
             let (i, j) = unique[px];
-            partners[i].extend([i, j]);
-            partners[j].extend([i, j]);
+            partners_all[r][i].extend([i, j]);
+            partners_all[r][j].extend([i, j]);
         }
     }
-    for p in &mut partners {
+    for p in partners_all.iter_mut().flatten() {
         p.sort_unstable();
         p.dedup();
     }
+    let partners = partners_all[ctx.rank].clone();
     let needed = partners.iter().map(|p| !p.is_empty()).collect();
-    (RankStripe { ctx, mine, needed }, partners)
+    (
+        RankStripe {
+            ctx,
+            mine,
+            needed,
+            partners_all,
+        },
+        partners,
+    )
 }
 
 /// Occupieds grouped by the atom nearest their Boys centroid; with
@@ -3628,7 +3781,12 @@ fn assemble_gated(
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
     let mut stats = DirectStats::default();
-    let pre = strips_and_metric(
+    let mut t0 = Instant::now();
+    // Everything from the strips to the fits, then ONE vote before the
+    // pair-block gather: a rank that failed alone after the strip exchange
+    // (its strips, its metric blocks, its fits' memory gate) must not leave
+    // its peers in the gather.
+    let staged = strips_and_metric(
         mol,
         obs,
         dfbs,
@@ -3639,20 +3797,27 @@ fn assemble_gated(
         dcfg,
         gate,
         &mut stats,
-    )?;
-    let t0 = Instant::now();
-    let input = PairFitInput {
-        pre: &pre,
-        dfbs,
-        spaces,
-        eps,
-        scale,
-        dcfg,
-        path: FitPath::Cholesky,
-        gate,
-        fock_screen,
-    };
-    let (slots, _) = fit_pair_slots(input, &mut stats)?;
+    )
+    .and_then(|pre| {
+        t0 = Instant::now();
+        let input = PairFitInput {
+            pre: &pre,
+            dfbs,
+            spaces,
+            eps,
+            scale,
+            dcfg,
+            path: FitPath::Cholesky,
+            gate,
+            fock_screen,
+        };
+        let (slots, _) = fit_pair_slots(input, &mut stats)?;
+        if injected(FailPoint::Fits) {
+            return Err(injected_error(FailPoint::Fits));
+        }
+        Ok((pre, slots))
+    });
+    let (pre, slots) = agree_on_stripe(dcfg, "the strips and the pair fits", staged)?;
     mem_trace(
         "fits",
         &[(
@@ -3670,8 +3835,24 @@ fn assemble_gated(
     // beside the whole ragged system.
     let (n_gated, ctx) = (pre.n_gated, pre.stripe.as_ref().map(|s| s.ctx));
     drop(pre);
-    let ragged = gather_ragged(slots, ctx, gate, 0, t0, &mut stats)?;
+    let ragged = gather_ragged(slots, ctx, gate, 0, t0, &mut stats);
+    let ragged = agree_on_stripe(dcfg, "the pair-block gather", ragged)?;
     Ok((ragged, n_gated, stats))
+}
+
+/// Under a rank stripe (`dcfg.mpi` with more than one rank), `res` on every
+/// rank only if every rank succeeded: one vote at a serial point, so a rank
+/// that failed alone does not leave its peers in the next collective (see
+/// [`crate::mpi_rimp2::agree_as`]). Without a stripe, `res`.
+fn agree_on_stripe<T>(
+    dcfg: &DirectConfig,
+    step: &str,
+    res: Result<T, FerricError>,
+) -> Result<T, FerricError> {
+    match dcfg.mpi.filter(|c| c.size > 1) {
+        Some(c) => crate::mpi_rimp2::agree_as(&c, "lmp2_direct", step, res),
+        None => res,
+    }
 }
 
 /// What stages 1–4 hand to stage 5: the gate, the distance domains, the
@@ -3765,17 +3946,24 @@ fn strips_and_metric(
             ("resident_peak", est.resident_peak()),
         ],
     );
-    if let Some(g) = gate {
-        if est.strips_bytes + est.metric_bytes > g.budget_bytes
-            || (est.exact && est.resident_peak() > g.budget_bytes)
+    // This rank's estimate: under a stripe it can refuse alone (voted below).
+    let preflight = match gate {
+        Some(g)
+            if est.strips_bytes + est.metric_bytes > g.budget_bytes
+                || (est.exact && est.resident_peak() > g.budget_bytes) =>
         {
-            return Err(memory_refusal(
+            Err(memory_refusal(
                 &est,
                 g.budget_bytes,
                 "refused before any integral",
-            ));
+            ))
         }
-    }
+        _ => Ok(()),
+    };
+    let stage3 = strip_owner::Stage3Budget {
+        scratch: dcfg.scratch_budget_bytes,
+        total: gate.map(|g| g.budget_bytes),
+    };
     let dcfg = &DirectConfig {
         scratch_budget_bytes,
         ..dcfg.clone()
@@ -3795,15 +3983,22 @@ fn strips_and_metric(
     stats.t_maps_s = t0.elapsed().as_secs_f64();
 
     let t0 = Instant::now();
-    if dcfg.eri3_pass == Eri3Pass::AuxMajor && dcfg.batch_merge > 1 {
-        return Err(FerricError::General(format!(
-            "lmp2_direct: eri3_pass = AuxMajor has no batches, so batch_merge = {} means nothing; \
-             set batch_merge = 1",
-            dcfg.batch_merge
-        )));
-    }
-    Engine::new_3center(op, obs, dfbs, 1e-14)?; // surface construction errors serially
-    let qpair = schwarz_triple_factors(op, obs, dfbs, spaces, dcfg.schwarz_skip)?;
+    // Every refusal before the strip exchange's collectives, voted once.
+    let qpair = preflight.and_then(|()| {
+        if injected(FailPoint::Preflight) {
+            return Err(injected_error(FailPoint::Preflight));
+        }
+        if dcfg.eri3_pass == Eri3Pass::AuxMajor && dcfg.batch_merge > 1 {
+            return Err(FerricError::General(format!(
+                "lmp2_direct: eri3_pass = AuxMajor has no batches, so batch_merge = {} means \
+                 nothing; set batch_merge = 1",
+                dcfg.batch_merge
+            )));
+        }
+        Engine::new_3center(op, obs, dfbs, 1e-14)?; // surface construction errors serially
+        schwarz_triple_factors(op, obs, dfbs, spaces, dcfg.schwarz_skip)
+    });
+    let qpair = agree_on_stripe(dcfg, "the pre-flight and the 3-index set-up", qpair)?;
     stats.t_eri3_setup_s = t0.elapsed().as_secs_f64();
     let n_workers = rayon::current_num_threads()
         .max(1)
@@ -3827,7 +4022,12 @@ fn strips_and_metric(
             .par_iter()
             .map(|(_, is)| eval_batch(&bctx, is, fill_slab))
             .collect(),
-        Eri3Pass::AuxMajor => aux_major_pass(&bctx, dcfg.scratch_budget_bytes, stats),
+        Eri3Pass::AuxMajor => match stripe.as_ref() {
+            None => aux_major_pass(&bctx, dcfg.scratch_budget_bytes, stats),
+            Some(s) => {
+                strip_owner::owned_aux_major_pass(&bctx, s, (&aux_dom, &virt_dom), stage3, stats)?
+            }
+        },
     };
     let needed = stripe.as_ref().map(|s| s.needed.as_slice());
     let strips = collect_strips(no, batch_out, dcfg.split_eri3_timers, needed, stats)?;
@@ -3913,6 +4113,7 @@ fn collect_strips(
     }
     let strips = fill_absent_strips(strips, needed)?;
     let n_built = needed.map_or(no, |n| n.iter().filter(|&&b| b).count());
+    stats.n_strips_built = n_built;
     for st in &strips {
         stats.strip_rows_mean += st.rows.len() as f64;
         stats.strip_rows_max = stats.strip_rows_max.max(st.rows.len());
@@ -4470,6 +4671,7 @@ fn fit_pair_slots(
         tripped: Mutex::new(None),
     });
     let (in_flight, in_flight_peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let trace_groups = std::env::var_os(GROUP_TRACE_ENV).is_some_and(|v| !v.is_empty());
     let run_group = |(dsh, pxs): &(Vec<usize>, Vec<usize>)| -> GroupResult {
         if charge.as_ref().is_some_and(BlockCharge::is_tripped) {
             return Ok((Vec::new(), GroupCounts::default()));
@@ -4497,6 +4699,9 @@ fn fit_pair_slots(
         };
         in_flight.fetch_sub(1, Ordering::Relaxed);
         let out = out?;
+        if trace_groups {
+            trace_group(&ctx, &pre.virt_dom, dsh, pxs, &out.1);
+        }
         if let Some(c) = &charge {
             c.charge(&out.0);
         }
@@ -4684,6 +4889,41 @@ fn fit_pairs(
     let (slots, base_bytes) = fit_pair_slots(input, stats)?;
     let ctx = pre.stripe.as_ref().map(|s| s.ctx);
     gather_ragged(slots, ctx, gate, base_bytes, t0, stats)
+}
+
+/// Set (non-empty) to print one `[lmp2-group]` line per fitted domain group
+/// to stderr: its aux functions `d`, pair count `n`, `Σ|V_i ∪ V_j|` (`cv`,
+/// the integral-free size the rank stripe weighs), `Σ|candidates|` (`cc`)
+/// and its wall seconds. The data the group cost proxy is calibrated on.
+const GROUP_TRACE_ENV: &str = "FERRIC_LMP2_GROUP_TRACE";
+
+fn trace_group(
+    ctx: &PairFitCtx<'_>,
+    virt_dom: &[Vec<usize>],
+    dsh: &[usize],
+    pxs: &[usize],
+    counts: &GroupCounts,
+) {
+    let d: usize = dsh.iter().map(|&sh| ctx.dims_df[sh]).sum();
+    let cv: usize = pxs
+        .iter()
+        .map(|&px| {
+            let (i, j) = ctx.unique[px];
+            sorted_union([virt_dom[i].iter().copied(), virt_dom[j].iter().copied()]).len()
+        })
+        .sum();
+    let cc: usize = pxs.iter().map(|&px| ctx.pair_cands[px].len()).sum();
+    let t = counts.t;
+    eprintln!(
+        "[lmp2-group] d={d} n={} cv={cv} cc={cc} nocc={} wall={:.6} parts={:.6},{:.6},{:.6},{:.6}",
+        pxs.len(),
+        counts.n_occ,
+        t.iter().sum::<f64>(),
+        t[0],
+        t[1],
+        t[2],
+        t[3]
+    );
 }
 
 /// Pairs grouped by their pair domain D_ij (shell list), groups ordered by
@@ -5313,6 +5553,17 @@ pub fn amplitude_lmp2_direct(
 ) -> Result<(AmplitudeLmp2Result, DirectStats), FerricError> {
     crate::lmp2_amplitude::require_hf_reference(rhf, "lmp2_direct")?;
     mem_trace("entry", &[]);
+    // Under a rank stripe every rank localizes and builds its strips from
+    // rank 0's reference, bit for bit (the one shared-reference hand-off of
+    // the distributed correlated stages).
+    let shared;
+    let rhf = match dcfg.mpi.filter(|c| c.reduces()) {
+        Some(c) => {
+            shared = crate::mpi_rimp2::share_reference(&c, rhf);
+            &shared
+        }
+        None => rhf,
+    };
     let (vvhv, t_spaces_s, report) =
         checked_vvhv_with(mol, obs, obs_bs, rhf, "lmp2_direct", &cfg.virtual_space)?;
     mem_trace("vvhv", &[]);
@@ -5360,20 +5611,27 @@ pub fn amplitude_lmp2_direct_with_virtuals(
     )?;
     // The exact solve footprint, now that the blocks exist (the charge gate
     // already bounded it; this is the authority the solve runs under).
+    // Under a stripe it is this rank's share: one rank can refuse alone, so
+    // the verdict is voted before the solve's first reduction.
     let resident = crate::ragged::solve_resident_bytes(&rg, cfg.cg_max_iter);
-    if resident > budget_bytes {
+    let fits = if injected(FailPoint::Solve) {
+        Err(injected_error(FailPoint::Solve))
+    } else if resident > budget_bytes {
         let est = DirectMemoryEstimate {
             pair_block_bytes: rg.heap_bytes(),
             pcg_vector_bytes: crate::ragged::amplitude_vector_bytes(&rg),
             exact: true,
             ..dstats.memory
         };
-        return Err(memory_refusal(
+        Err(memory_refusal(
             &est,
             budget_bytes,
             "refused before the solve",
-        ));
-    }
+        ))
+    } else {
+        Ok(())
+    };
+    agree_on_stripe(dcfg, "the solve's memory check", fits)?;
     let t_assembly_s = t0.elapsed().as_secs_f64();
     dstats.t_loc_s = t_loc_s;
 
@@ -6314,6 +6572,32 @@ mod stage_b_tests {
             n_blocked += usize::from(tm.n_slabs > 1);
         }
         assert!(n_blocked > 0, "no batch blocked: the test is vacuous");
+    }
+
+    /// The striped aux-major pass charges the coefficient blocks before it
+    /// builds them: the map-only size is the built block's, occupied by
+    /// occupied.
+    #[test]
+    fn own_coeffs_bytes_match_the_built_blocks() {
+        let fx = BatchFixture::butane();
+        let ctx = fx.ctx(usize::MAX);
+        let mut total = 0usize;
+        for i in 0..ctx.spaces.no {
+            let built = own_coeffs(&ctx, i);
+            assert_eq!(
+                own_coeffs_bytes(&ctx, i),
+                built.heap_bytes(),
+                "occupied {i}"
+            );
+            assert!(!built.c_virt.is_empty(), "occupied {i}: an empty block");
+            total += built.heap_bytes();
+        }
+        let mut stats = DirectStats::default();
+        let _ = aux_own_coeffs(&ctx, &mut stats);
+        assert!(
+            total > stats.aux_major_coeff_bytes,
+            "values plus index vectors"
+        );
     }
 
     #[test]

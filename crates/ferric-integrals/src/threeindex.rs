@@ -177,13 +177,14 @@ fn fill_aux_shell_band(
     if p0 + np <= band_p0 || p0 >= band_p1 {
         return (0, 0);
     }
-    let (mut kept, mut total) = (0usize, 0usize);
+    let (mut kept, mut total, mut evaluated) = (0usize, 0usize, 0usize);
     for s1 in 0..obs.nshells() {
         for s2 in 0..=s1 {
             total += 1;
             if screen.skips(sp, s1, s2) {
                 continue;
             }
+            evaluated += 1;
             let Some(block) = eng.compute_eri3(obs, dfbs, sp, s1, s2) else {
                 continue;
             };
@@ -213,7 +214,30 @@ fn fill_aux_shell_band(
             }
         }
     }
+    ERI3_SHELL_TRIPLES_EVALUATED.fetch_add(evaluated, std::sync::atomic::Ordering::Relaxed);
     (kept, total)
+}
+
+// See `eri3_triple_count`.
+static ERI3_SHELL_TRIPLES_EVALUATED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Shell triples `(P|s1 s2)` handed to the integral engine by the aux-shell
+/// fill behind [`eri3_tensor`], [`eri3_block`] and every `ThreeIndexSource`
+/// tier, process-wide, since start or the last [`reset_eri3_triple_count`].
+///
+/// One relaxed atomic add per aux shell. It lets an MPI test check that a
+/// distributed fill evaluates, summed over the ranks, exactly the triples of
+/// the serial fill, each once.
+#[doc(hidden)]
+pub fn eri3_triple_count() -> usize {
+    ERI3_SHELL_TRIPLES_EVALUATED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Zero the shell-triple counter (tests only: it is process-global).
+#[doc(hidden)]
+pub fn reset_eri3_triple_count() {
+    ERI3_SHELL_TRIPLES_EVALUATED.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The full `(naux, nbas, nbas)` tensor through [`fill_aux_shell_band`] with

@@ -49,7 +49,7 @@ use super::*;
 use crate::ao_grid::{eval_shell_and_grad, eval_shell_grad_hess, GtoEvalError};
 use crate::xc_batch::{
     gather_sub, group_ranges, owned_shells, partition_points, points_box, shell_screen_radii2,
-    shell_screen_radii2_hess, OwnedShell, DEFAULT_MAX_BATCH_PTS, SCREEN_DIST2_MARGIN,
+    shell_screen_radii2_hess, within_screen_radius, OwnedShell, DEFAULT_MAX_BATCH_PTS,
 };
 
 /// Default per-batch shell-screening threshold of the XC gradient, on
@@ -140,22 +140,15 @@ fn eval_batch_ao_screened(
 ) -> Result<BatchAo, GtoEvalError> {
     let nb = pts.len();
     let nplanes = if hess { 13 } else { 4 };
-    let (lo, hi) = points_box(pts);
+    let bx = points_box(pts);
     // (shell index, values laid out [plane][function][point]).
     let mut kept: Vec<(usize, Vec<f64>)> = Vec::new();
     let mut buf = [0.0f64; 15];
     let mut gbuf: [[f64; 15]; 3] = [[0.0; 15]; 3];
     let mut hbuf: [[f64; 15]; 9] = [[0.0; 15]; 9];
     for (si, sh) in shells.iter().enumerate() {
-        if thresh > 0.0 {
-            let mut d2 = 0.0_f64;
-            for a in 0..3 {
-                let e = (lo[a] - sh.center[a]).max(sh.center[a] - hi[a]).max(0.0);
-                d2 += e * e;
-            }
-            if d2 > radii2[si] * (1.0 + SCREEN_DIST2_MARGIN) {
-                continue;
-            }
+        if thresh > 0.0 && !within_screen_radius(sh, radii2[si], bx) {
+            continue;
         }
         let n = sh.nfunc;
         let loc = sh.located();

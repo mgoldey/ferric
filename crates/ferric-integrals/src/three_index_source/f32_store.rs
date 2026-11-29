@@ -90,6 +90,44 @@ pub enum F32Declined {
     DoesNotFit { need: usize, budget: usize },
     /// A finite integral beyond `f32::MAX` (global aux row, stored column).
     OutOfRange { row: usize, col: usize, value: f64 },
+    /// Another rank's band declined (one of the reasons above, on that
+    /// rank), so this rank keeps f64 too: the ranks' bands of one tensor are
+    /// stored at one precision ([`F32Vote`]).
+    OtherRank,
+}
+
+/// The agreement of an f32 RI-J decision over the ranks that hold the bands
+/// of one tensor: called with this rank's answer (`true`: f32 taken so far),
+/// it returns whether every rank's answer was `true`. A collective under
+/// MPI (each rank calls it the same number of times, at the same points);
+/// [`local_f32_vote`] on one rank.
+pub type F32Vote<'a> = &'a dyn Fn(bool) -> bool;
+
+/// The single-rank [`F32Vote`]: this rank's answer.
+pub fn local_f32_vote(ok: bool) -> bool {
+    ok
+}
+
+/// `mine` when every rank agreed on `ok`, else this rank's own reason or
+/// [`F32Declined::OtherRank`].
+fn voted(vote: F32Vote<'_>, mine: F32Outcome<()>) -> F32Outcome<()> {
+    voted_fallible(vote, Ok(mine)).unwrap_or(Err(F32Declined::OtherRank))
+}
+
+/// [`voted`] for a step that can also fail: a rank whose step failed still
+/// votes `false` (the other ranks then keep f64 and leave the collective) before
+/// it returns its error, so no rank is left waiting in the vote.
+fn voted_fallible(
+    vote: F32Vote<'_>,
+    mine: Result<F32Outcome<()>, FerricError>,
+) -> Result<F32Outcome<()>, FerricError> {
+    let all = vote(matches!(mine, Ok(Ok(()))));
+    match mine {
+        Err(e) => Err(e),
+        Ok(Err(why)) => Ok(Err(why)),
+        Ok(Ok(())) if all => Ok(Ok(())),
+        Ok(Ok(())) => Ok(Err(F32Declined::OtherRank)),
+    }
 }
 
 impl std::fmt::Display for F32Declined {
@@ -107,6 +145,10 @@ impl std::fmt::Display for F32Declined {
             F32Declined::OutOfRange { row, col, value } => {
                 write!(f, "B[{row}, {col}] = {value:e} is beyond the f32 range")
             }
+            F32Declined::OtherRank => write!(
+                f,
+                "another rank's band of the tensor stays f64, so every rank's does"
+            ),
         }
     }
 }
@@ -300,9 +342,33 @@ impl ThreeIndexSource {
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
         budget_bytes: usize,
+        band: (usize, usize),
+        screen: Option<Arc<PairScreen>>,
+        rounding: F32Rounding,
+    ) -> Result<F32Outcome<Self>, FerricError> {
+        Self::build_ri_j_f32_voted(
+            op,
+            (obs, dfbs),
+            budget_bytes,
+            band,
+            screen,
+            rounding,
+            &local_f32_vote,
+        )
+    }
+
+    /// [`Self::build_ri_j_f32`] for one band of a tensor whose bands several
+    /// ranks hold: the fit (before anything is charged or built) and the
+    /// f32 range of the built band (before it is kept) are each agreed with
+    /// `vote`, so every rank stores its band at one precision.
+    pub fn build_ri_j_f32_voted(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        budget_bytes: usize,
         (band_p0, band_p1): (usize, usize),
         screen: Option<Arc<PairScreen>>,
         rounding: F32Rounding,
+        vote: F32Vote<'_>,
     ) -> Result<F32Outcome<Self>, FerricError> {
         let policy = jk_storage();
         // `split` stores a J tensor only where Split-RI-J cannot run (it is then
@@ -313,9 +379,11 @@ impl ThreeIndexSource {
         ) {
             return Ok(Err(F32Declined::Policy(policy)));
         }
-        pair_screen::check_band(dfbs, (band_p0, band_p1))?;
+        // A band that fails the check still takes the fit vote (voting
+        // "failed") before it returns its error, so no rank is left in it.
+        let checked = pair_screen::check_band(dfbs, (band_p0, band_p1));
         let (naux, nao) = (dfbs.nbasis(), obs.nbasis());
-        let rows = band_p1 - band_p0;
+        let rows = band_p1.saturating_sub(band_p0);
         let cols = screen.as_ref().map_or(packed_pair_len(nao), |s| s.ncols());
         let bytes = Self::ri_j_f32_bytes(rows, cols);
         // The f64 block: an unpacked eri3 block (rows × n²) for the packed
@@ -324,7 +392,8 @@ impl ThreeIndexSource {
             None => nao.saturating_mul(nao).saturating_mul(8),
             Some(_) => cols.saturating_mul(8),
         };
-        if let Err(why) = f32_fits(bytes, rows, scratch_row, budget_bytes) {
+        let fit = checked.map(|()| f32_fits(bytes, rows, scratch_row, budget_bytes));
+        if let Err(why) = voted_fallible(vote, fit)? {
             return Ok(Err(why));
         }
         let label = if screen.is_some() {
@@ -345,18 +414,24 @@ impl ThreeIndexSource {
         }
         let mut data = Array2::<f32>::zeros((rows, cols));
         let edges = shell_aligned_edges(dfbs.shell_offsets(), (band_p0, band_p1), step);
-        for (q0, q1) in edges {
-            let blk = f64_rows((op, obs, dfbs), (q0, q1), screen.as_deref())?;
-            let src = blk
-                .as_slice()
-                .ok_or_else(|| FerricError::General("f64 rows not contiguous".into()))?;
-            let dst = data
-                .slice_mut(ndarray::s![q0 - band_p0..q1 - band_p0, ..])
-                .into_slice()
-                .ok_or_else(|| FerricError::General("f32 rows not contiguous".into()))?;
-            if let Err(why) = round_rows(src, dst, cols, q0, rounding) {
-                return Ok(Err(why));
+        let ranged = (|| -> Result<F32Outcome<()>, FerricError> {
+            for (q0, q1) in edges {
+                let blk = f64_rows((op, obs, dfbs), (q0, q1), screen.as_deref())?;
+                let src = blk
+                    .as_slice()
+                    .ok_or_else(|| FerricError::General("f64 rows not contiguous".into()))?;
+                let dst = data
+                    .slice_mut(ndarray::s![q0 - band_p0..q1 - band_p0, ..])
+                    .into_slice()
+                    .ok_or_else(|| FerricError::General("f32 rows not contiguous".into()))?;
+                if let Err(why) = round_rows(src, dst, cols, q0, rounding) {
+                    return Ok(Err(why));
+                }
             }
+            Ok(Ok(()))
+        })();
+        if let Err(why) = voted_fallible(vote, ranged)? {
+            return Ok(Err(why));
         }
         Ok(Ok(Self {
             naux,
@@ -441,9 +516,24 @@ impl ThreeIndexSource {
     /// `budget_bytes`: the shapes and the budget decide the precision, never
     /// the pool's state or the tier the pool pushed this tensor to.
     pub fn into_ri_j_f32_beside(
+        self,
+        budget_bytes: (usize, usize),
+        rounding: F32Rounding,
+    ) -> Result<(Self, Option<F32Declined>), FerricError> {
+        self.into_ri_j_f32_beside_voted(budget_bytes, rounding, &local_f32_vote)
+    }
+
+    /// [`Self::into_ri_j_f32_beside`] for one band of a tensor whose bands
+    /// several ranks hold: the fit (before the f32 tensor is charged) and
+    /// the f32 range of the converted band (before this f64 band is dropped)
+    /// are each agreed with `vote`, so every rank keeps its band at one
+    /// precision. A band that is f32 already, or a `disk`/`direct` policy,
+    /// takes no vote: both are the same on every rank.
+    pub fn into_ri_j_f32_beside_voted(
         mut self,
         (budget_bytes, beside_bytes): (usize, usize),
         rounding: F32Rounding,
+        vote: F32Vote<'_>,
     ) -> Result<(Self, Option<F32Declined>), FerricError> {
         if matches!(self.backend, Backend::InCoreF32 { .. }) {
             return Ok((self, None));
@@ -469,11 +559,15 @@ impl ThreeIndexSource {
         let need = bytes
             .saturating_add(self.budget_placed_f64_bytes(budget_bytes, beside_bytes))
             .saturating_add(beside_bytes);
-        if need > budget_bytes {
-            let declined = F32Declined::DoesNotFit {
+        let fits = if need > budget_bytes {
+            Err(F32Declined::DoesNotFit {
                 need,
                 budget: budget_bytes,
-            };
+            })
+        } else {
+            Ok(())
+        };
+        if let Err(declined) = voted(vote, fits) {
             return Ok((self, Some(declined)));
         }
         let label = if screen.is_some() {
@@ -491,11 +585,11 @@ impl ThreeIndexSource {
             _ => Kind::Stream,
         };
         let mut data = Array2::<f32>::zeros((rows, cols));
-        let filled = {
+        let filled = (|| -> Result<F32Outcome<()>, FerricError> {
             let dst = data
                 .as_slice_mut()
                 .ok_or_else(|| FerricError::General("f32 rows not contiguous".into()))?;
-            if matches!(kind, Kind::Stream) {
+            Ok(if matches!(kind, Kind::Stream) {
                 let mut why: Option<F32Declined> = None;
                 let streamed = self.for_each_packed_block(1, |blk| {
                     let std = blk.data.as_standard_layout();
@@ -541,9 +635,9 @@ impl ThreeIndexSource {
                     }
                     _ => unreachable!("kind is read from the backend above"),
                 }
-            }
-        };
-        if let Err(why) = filled {
+            })
+        })();
+        if let Err(why) = voted_fallible(vote, filled)? {
             drop(charge);
             return Ok((self, Some(why)));
         }

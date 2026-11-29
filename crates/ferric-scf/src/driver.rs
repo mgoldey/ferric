@@ -95,12 +95,21 @@ pub(crate) struct ScfEnv<'a> {
 ///   [`budget_beside_nlc`].
 ///
 /// Nothing here reads the thread count at an explicit budget.
-pub(crate) fn raw_budget(config_bytes: usize, plan: ferric_dft::xc_trait::XcMemoryPlan) -> usize {
+///
+/// Under MPI every rank calls this at the same point: the auto budget takes
+/// the ranks' mean plan off the node (`node_plan_per_rank`, one all-reduce),
+/// so ranks whose plans differ do not over-commit it together.
+pub(crate) fn raw_budget(
+    ctx: &ParallelContext,
+    config_bytes: usize,
+    plan: ferric_dft::xc_trait::XcMemoryPlan,
+) -> usize {
     use ferric_core::memory::{
-        auto_cgroup_ceiling_bytes, pool, resolve_budget_after, BudgetSource,
+        auto_cgroup_ceiling_bytes, node_plan_per_rank, pool, resolve_budget_after, BudgetSource,
     };
     let explicit = (config_bytes != 0).then_some(config_bytes);
-    let res = resolve_budget_after(explicit, plan.resident_if_alone);
+    let node_plan = node_plan_per_rank(ctx, plan.resident_if_alone);
+    let res = resolve_budget_after(explicit, node_plan);
     budget_beside_nlc(
         res.bytes,
         res.source == BudgetSource::AutoDetected,
@@ -255,10 +264,14 @@ pub(crate) fn minao_or_report(
 /// `config.three_index_budget_bytes`: `budget_gb = 4` on a 64 GB box still sized the
 /// grid cache against ~51 GB. 0 means unset, matching
 /// `rhf::resolve_three_index_budget`.
+///
+/// The grid batches are distributed over `ranks` (`KsXcUks::new_deferred_on`:
+/// every XC call then runs on every rank); a one-rank context replicates.
 pub(crate) fn uks_xc_contribution(
     mol: &Molecule,
     prep: &PreparedBasis,
     config: &RhfConfig,
+    ranks: &ParallelContext,
 ) -> Result<Option<Box<dyn ferric_dft::xc_trait::UksXcContribution>>, FerricError> {
     let Some(name) = config.xc.as_deref() else {
         return Ok(None);
@@ -271,14 +284,13 @@ pub(crate) fn uks_xc_contribution(
         .nlc_grid
         .clone()
         .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::default_nlc);
-    let ks = ferric_dft::ks::KsXcUks::new_deferred(
-        mol,
-        prep.basis_set(),
-        name,
-        &main,
-        &nlc,
+    let budget = (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes);
+    let ks = ferric_dft::ks::KsXcUks::new_deferred_on(
+        ranks,
+        (mol, prep.basis_set(), name),
+        (&main, &nlc),
         config.xc_omega,
-        (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes),
+        budget,
     )
     .map_err(|e| e.into_ferric(&format!("KsXcUks init for {name}")))?;
     Ok(Some(Box::new(ks)))
@@ -364,7 +376,7 @@ pub(crate) fn prepare<'a>(
         }
         _ => None,
     };
-    let ooc_budget = raw_budget(config.three_index_budget_bytes, xc_plan);
+    let ooc_budget = raw_budget(ctx, config.three_index_budget_bytes, xc_plan);
     let (dfk_sr, dfk_lr) = if k_mix.omega > 0.0 {
         // RSH exchange is density-fitted ONLY: there is no conventional
         // four-centre erf/erfc exchange path. The explicit opt-out
@@ -534,7 +546,10 @@ pub(crate) fn build_df_fitters<'a>(
             jk_route.k_aux.as_deref(),
             env.ooc_budget,
             config.integral_thresh,
-            config.resolved_ri_j_precision(crate::df_j::ri_j_site(prep.nbasis(), xc_k_mix)),
+            config.resolved_ri_j_precision(
+                crate::df_j::ri_j_site(prep.nbasis(), xc_k_mix),
+                Some(jk_route),
+            ),
             crate::fock_assembly::DfKRequest {
                 precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
                 gc_rotation: config.gc_rotation,
@@ -807,6 +822,7 @@ impl<'a> OpenShellJk<'a> {
         }
         drop(jk_scope);
         phases.stop(jk_t);
+        crate::rank_agree::fault_point(crate::rank_agree::stage::SCF_FOCK_BUILD)?;
         Ok((f_a, f_b))
     }
 
@@ -1405,6 +1421,7 @@ pub(crate) fn solvent_terms(
     d_total: &Array2<f64>,
     focks: &mut [&mut Array2<f64>],
 ) -> Result<(f64, f64, f64, Option<Array2<f64>>), FerricError> {
+    crate::rank_agree::fault_point(crate::rank_agree::stage::SCF_ENERGY_STAGE)?;
     let e_cosmo = if let Some(cavity) = cosmo_cavity {
         let cosmo_cfg = config
             .cosmo
@@ -1459,6 +1476,50 @@ pub(crate) fn solvent_terms(
         (0.0, None)
     };
     Ok((e_cosmo, e_pcm, e_pol, induced_dipoles))
+}
+
+/// Overwrite an SCF iteration's state on every rank with rank 0's bytes:
+/// each array of `arrays` and each slice of `flat` (scalars such as the
+/// energy and the carried ΔP), one broadcast each. No-op without a live
+/// multi-rank world, so a single-rank run is untouched.
+///
+/// Every rank runs the whole SCF loop on replicated state, and only the J, K
+/// and XC contributions are reduced over the ranks. That state is NOT
+/// bit-identical by construction: a rank-local step upstream can round
+/// differently on one rank (the MINAO guess's free-atom RI-JK solve picks
+/// its storage tier from THAT rank's memory pool; an all-reduce may round
+/// per rank; a rank may run other BLAS thread counts), and then every
+/// control decision downstream (the convergence and divergence gates, DIIS
+/// resets, the second-order switch, MOM, the occupation guard) would read
+/// rank-local inputs and could send the ranks down different paths, one of
+/// them into a collective the others never enter. The solvers call this
+/// once per iteration, right after the energy stage and before any of those
+/// decisions, so every decision of the iteration reads the same inputs on
+/// every rank.
+///
+/// Every rank must pass the same number of arrays and slices, of the same
+/// lengths (each solver derives them from rank-agreed control flow).
+pub(crate) fn hold_root_state(
+    ctx: &ParallelContext,
+    arrays: &mut [&mut Array2<f64>],
+    flat: &mut [&mut [f64]],
+) {
+    if !ctx.reduces() {
+        return;
+    }
+    for a in arrays.iter_mut() {
+        let data = a
+            .as_slice_memory_order_mut()
+            .expect("SCF state arrays are contiguous");
+        if !data.is_empty() {
+            ctx.broadcast_from_root(data);
+        }
+    }
+    for s in flat.iter_mut() {
+        if !s.is_empty() {
+            ctx.broadcast_from_root(s);
+        }
+    }
 }
 
 /// Convergence bookkeeping shared by every SCF variant: previous energy, the
@@ -1618,9 +1679,37 @@ mod raw_budget_tests {
             nlc_bytes,
             resident_if_alone: 3000,
         };
-        assert_eq!(raw_budget(10_000, plan(0, 0)), 10_000);
-        assert_eq!(raw_budget(10_000, plan(0, 500)), 9_500, "no pool");
-        assert_eq!(raw_budget(10_000, plan(500, 500)), 9_500, "pool");
+        let one = ParallelContext::for_rank(0, 1);
+        assert_eq!(raw_budget(&one, 10_000, plan(0, 0)), 10_000);
+        assert_eq!(raw_budget(&one, 10_000, plan(0, 500)), 9_500, "no pool");
+        assert_eq!(raw_budget(&one, 10_000, plan(500, 500)), 9_500, "pool");
+    }
+
+    /// The ranks' mean plan (`node_plan_per_rank`) equalises only what
+    /// `resolve_budget_after` returns. The route budget then loses THIS
+    /// rank's NLC cache and is capped by the cgroup ceiling less THIS rank's
+    /// AO plan, so two ranks with one resolved budget and one mean plan but
+    /// different XC partitions still get different RI-J budgets: the reason
+    /// the CPHF RI-J keeps its own f32 vote (`DfJ::new_with_precision_on`).
+    #[test]
+    fn one_mean_plan_still_leaves_rank_budgets_that_differ() {
+        let resolved = 9_000; // the same on both ranks (agreed figures, mean plan)
+        let cgroup = Some(10_000);
+        let route = |resident_if_alone, nlc| {
+            budget_beside_nlc(
+                resolved,
+                true,
+                nlc,
+                lowest_ceiling(None, ceiling_beside_ao(cgroup, resident_if_alone)),
+            )
+        };
+        assert_ne!(route(2_000, 500), route(1_000, 500), "AO plans differ");
+        assert_ne!(route(0, 500), route(0, 2_000), "NLC caches differ");
+        assert_ne!(
+            budget_beside_nlc(resolved, false, 500, None),
+            budget_beside_nlc(resolved, false, 700, None),
+            "a fixed budget loses each rank's own cache"
+        );
     }
 
     #[test]
@@ -1677,8 +1766,12 @@ mod raw_budget_tests {
             ..Default::default()
         };
         let want = 0.8 * x as f64;
+        let one = ParallelContext::for_rank(0, 1);
         let drops: Vec<usize> = (0..5)
-            .map(|_| raw_budget(0, XcMemoryPlan::default()).saturating_sub(raw_budget(0, plan)))
+            .map(|_| {
+                raw_budget(&one, 0, XcMemoryPlan::default())
+                    .saturating_sub(raw_budget(&one, 0, plan))
+            })
             .collect();
         assert!(
             drops.iter().any(|&d| (d as f64 - want).abs() < 0.25 * want),

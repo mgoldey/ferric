@@ -1,9 +1,11 @@
 //! Timing harness for the MPI integral-direct LMP2 (`DirectConfig::mpi`).
 //!
 //! One timed LMP2 call per rank, no serial comparison run inside the binary.
-//! The reference RHF is solved serially on every rank
-//! (`ParallelContext::for_rank(0, 1)`, no MPI world) before the clock starts
-//! and is NOT part of any LMP2 number. Correctness of the stripe is the job of
+//! The reference RHF is ONE collective solve over the world (`solve_rhf`
+//! with the world context: the direct J/K shell pairs are striped over the
+//! ranks), timed separately as `t_ref_scf_s` and NOT part of any LMP2
+//! number; the LMP2 call then hands rank 0's copy to every rank
+//! (`ferric_mp2::mpi_rimp2::share_reference`). Correctness of the stripe is the job of
 //! `tests/mpi_lmp2_direct.rs`; this binary only checks that the ranks agree.
 //!
 //! ## Build
@@ -63,8 +65,10 @@
 //!
 //! Every rank calls `ferric_core::parallel::finalize_mpi` before exiting, so
 //! `mpirun` exits 0 when the run succeeded and 1 (the binary says why) when
-//! the ranks' `e_corr` differ by more than 1e-12 Ha. A panic on any rank
-//! skips the finalize and `mpirun` reports an abnormal termination.
+//! the ranks' `e_corr` differ by more than 1e-12 Ha. A failure on any rank
+//! (a bad flag, an error, a panic) is caught: under several ranks that rank
+//! calls `abort_mpi(101)`, which ends the whole job with code 101 instead of
+//! leaving its peers in a collective; on one rank it finalizes and exits 101.
 //!
 //! ## Output
 //!
@@ -237,14 +241,31 @@ fn in_rank_pool<R: Send>(ctx: &ParallelContext, f: impl FnOnce() -> R + Send) ->
 fn main() {
     // Stack size for threaded LAPACK and the OpenBLAS baseline of 1.
     ferric_core::blas_threads::init_threading();
-    let args = parse_args();
     let ctx = ParallelContext::default();
-    let agree = in_rank_pool(&ctx, || run(&ctx, &args));
-    // Every rank reaches this point with the same verdict (it follows a
-    // reduction), so all of them finalize; `mpirun` then exits 0 or 1.
-    ferric_core::parallel::finalize_mpi();
-    if !agree {
-        std::process::exit(1);
+    // Every failure (a bad flag, an input that does not load, an error or a
+    // panic in the run) is a panic here, caught so that no exit path skips
+    // the MPI teardown.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let args = parse_args();
+        in_rank_pool(&ctx, || run(&ctx, &args))
+    }));
+    match outcome {
+        // Every rank reaches this point with the same verdict (it follows a
+        // reduction), so all of them finalize; `mpirun` then exits 0 or 1.
+        Ok(agree) => {
+            ferric_core::parallel::finalize_mpi();
+            if !agree {
+                std::process::exit(1);
+            }
+        }
+        // A failed rank cannot know whether its peers wait in a collective it
+        // will never join, so it cannot finalize (MPI_Finalize is collective
+        // too): it aborts the whole job, which every rank leaves at once.
+        Err(_) if ctx.size > 1 => ferric_core::parallel::abort_mpi(101),
+        Err(_) => {
+            ferric_core::parallel::finalize_mpi();
+            std::process::exit(101);
+        }
     }
 }
 
@@ -259,18 +280,10 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
     let frozen_core = args.frozen_core.unwrap_or_else(|| mol.auto_frozen_core());
     let bounds = SchwarzBounds::compute(op, &obs).expect("schwarz");
 
-    // Serial SCF on every rank (`for_rank(0, 1)` has no MPI world): outside
-    // the LMP2 timing, and the only distributed step left is the LMP2.
+    // One collective SCF for the job (the J/K builds stripe over the ranks),
+    // outside the LMP2 timing.
     let t_scf = Instant::now();
-    let rhf = solve_rhf(
-        &ParallelContext::for_rank(0, 1),
-        &mol,
-        &obs,
-        op,
-        &bounds,
-        &RhfConfig::default(),
-    )
-    .expect("rhf");
+    let rhf = solve_rhf(ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).expect("rhf");
     assert!(rhf.converged, "rank {}: RHF must converge", ctx.rank);
     let t_scf = t_scf.elapsed().as_secs_f64();
 
@@ -288,7 +301,7 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
         eprintln!(
             "mpi_lmp2_bench: {} {}/{} eps {:e} frozen_core {frozen_core} gate_cal {:?} nbas {} naux {} ranks {}; \
              correlation operator {corr_op:?}; \
-             reference RHF solved serially on every rank ({t_scf:.1} s, excluded from LMP2 timings); \
+             reference RHF solved once over the ranks ({t_scf:.1} s, excluded from LMP2 timings); \
              maps {:?}",
             args.xyz,
             args.basis,
@@ -311,6 +324,7 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
         .expect("lmp2");
     let wall = t0.elapsed().as_secs_f64();
     let hwm = vm_hwm();
+    let spread = ferric_mp2::ragged::spread_totals();
     let tm = &res.timings;
 
     // NaN (an unsplit eri3 timer) is not JSON: serde_json writes null.
@@ -318,6 +332,7 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
         "rank": ctx.rank,
         "size": ctx.size,
         "rayon_threads": rayon::current_num_threads(),
+        "t_ref_scf_s": t_scf,
         "system": args.xyz,
         "basis": args.basis,
         "aux": args.aux,
@@ -390,7 +405,14 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
         "n_group_waves": st.n_group_waves,
         "memory_budget_bytes": budget,
         "strip_bytes_total": st.strip_bytes_total,
+        "n_strips_built": st.n_strips_built,
+        "strip_exchange_bytes": st.strip_exchange_bytes,
+        "strip_exchange_rounds": st.strip_exchange_rounds,
+        "t_strip_exchange_s": st.t_strip_exchange_s,
         "cg_iterations": res.cg_iterations,
+        "pcg_spread_calls": spread.0,
+        "pcg_spread_elems": spread.1,
+        "t_pcg_spread_s": spread.2,
         "peak_rss_bytes": hwm,
     });
     println!("{line}");

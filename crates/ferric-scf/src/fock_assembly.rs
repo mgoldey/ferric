@@ -71,6 +71,7 @@ use crate::df_j::{DfJ, ResolvedRiJPrecision, RiJPrecision};
 use crate::df_k::{DfK, PairRoute};
 use crate::fock::KBuilder;
 use crate::options::KBuilderKind;
+use crate::rank_agree::agree_ok;
 use crate::split_rij::RiJ;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -79,6 +80,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::{jk_storage, JkStorage};
 use ndarray::Array2;
+
+/// What a failed (or elsewhere failed) multi-rank RI-J set-up names.
+const RI_J_SET_UP: &str = "RI-J set-up on several ranks";
 
 /// Default JK-fit auxiliary basis when the caller hasn't set one (the same
 /// default the solvers use for RI-J/RI-K auto-selection).
@@ -229,6 +233,15 @@ impl JkRoute {
             budget_bytes,
             ri_j_precision,
         )
+    }
+
+    /// Whether the ω = 0 exchange (HF, global hybrids) is density-fitted
+    /// (RI-K), what makes an unset `ri_j_precision` f64
+    /// ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision)). A
+    /// range-separated SR/LR pair does not count: its J is built alone (it
+    /// never shares a tensor with K) and keeps the RI-J default.
+    pub fn fits_k(&self) -> bool {
+        self.k_aux.is_some()
     }
 
     /// Whether `record` (an SCF's `df_jk`) names the same fitted builders as
@@ -409,25 +422,56 @@ fn build_df_jk_impl<'a>(
             // V^{-1/2}-dressed copy, so raw survives and is then MOVED into DfJ,
             // which does retain it (it applies V^{-1} every iteration).
             //
-            // Single-rank ONLY. Under MPI the two sides need different extents —
-            // DfJ holds just its own band `ctx.aux_band(naux)`, while DfK needs
-            // the FULL aux range because dressing any band sums over all Q — so
-            // a shared source would either over-allocate DfJ or under-feed DfK.
-            // Multi-rank keeps the independent builds below.
+            // The pair-major tensor first, on any rank count (spread over the
+            // ranks on several, `PairMajor::build_on`): the route, and with it
+            // the RI-J precision it implies, must not depend on how many ranks
+            // run.
+            let metric = match pair_major_fitters(
+                ctx,
+                op,
+                (prep, &dfbs),
+                ooc_budget,
+                j_pair_thresh,
+                k_request,
+            )? {
+                PairRoute::Taken((df_j, df_k)) if !crate::df_j::dfj_f32_wanted(j_precision) => {
+                    return Ok((Some(df_j), Some(df_k)));
+                }
+                // An f32 RI-J beside the pair tensor's K: the pair tensor's own
+                // J is f64, so J comes from the f32 aux-major tensor the
+                // request asks for, banded over the ranks as on the aux route
+                // (`pair_major_fitters`).
+                PairRoute::Taken((pair_j, df_k)) => {
+                    drop(pair_j);
+                    let left = ooc_budget.saturating_sub(df_k.resident_tensor_bytes());
+                    let df_j = DfJ::new_for_jk(
+                        op,
+                        mol,
+                        prep,
+                        &dfbs,
+                        left,
+                        Some(ctx),
+                        j_pair_thresh,
+                        j_precision,
+                        j_site,
+                    );
+                    // No collective inside, but the SCF's first J/K
+                    // reduction follows: a rank whose RI-J set-up failed
+                    // must not leave the others in it.
+                    let df_j = agree_ok(ctx, df_j, RI_J_SET_UP)?;
+                    return Ok((Some(RiJ::Stored(df_j)), Some(df_k)));
+                }
+                // What the declined attempt computed of DF-K's metric.
+                PairRoute::Declined(metric) => metric,
+            };
+            // The shared aux-major raw tensor is single-rank ONLY. Under MPI
+            // the two sides need different extents — DfJ holds just its own
+            // band `ctx.aux_band(naux)`, while DfK needs the FULL aux range
+            // because dressing any band sums over all Q — so several ranks
+            // share one distributed fill instead (below).
             if ctx.size <= 1 {
                 use ferric_integrals::three_index_source::ThreeIndexSource;
                 let naux = dfbs.nbasis();
-                let metric = match pair_major_fitters(
-                    op,
-                    (prep, &dfbs),
-                    ooc_budget,
-                    j_pair_thresh,
-                    k_request,
-                )? {
-                    PairRoute::Taken((df_j, df_k)) => return Ok((Some(df_j), Some(df_k))),
-                    // What the declined attempt computed of DF-K's metric.
-                    PairRoute::Declined(metric) => metric,
-                };
                 // Leave room for the packed dressed band DF-K will hold beside
                 // the raw tensor (`DfK::packed_band_bytes`).
                 let beside = DfK::packed_band_bytes(naux, prep.nbasis(), k_precision);
@@ -504,7 +548,32 @@ fn build_df_jk_impl<'a>(
                 yield_device_to_k(&mut df_j, &df_k);
                 return Ok((df_j, df_k));
             }
-            let df_j = Some(RiJ::Stored(DfJ::new_for_jk(
+            // Several ranks: one fill spread over them gives each its raw
+            // band for RI-J and its dressed band for DF-K
+            // (`crate::df_aux_dist`); declined, each rank fills the whole
+            // raw tensor below.
+            if let Ok((df_k, raw)) =
+                DfK::try_distributed_aux(ctx, op, (prep, &dfbs), ooc_budget, k_precision, metric)?
+            {
+                let df_k = Some(df_k);
+                let df_j = DfJ::from_source_beside(
+                    raw,
+                    op,
+                    &dfbs,
+                    (ooc_budget, rij_f32_beside(df_k.as_ref(), ooc_budget)),
+                    Some(ctx),
+                    j_precision,
+                );
+                // As above: agreed before the SCF's first J/K reduction.
+                let mut df_j = agree_ok(ctx, df_j, RI_J_SET_UP)?;
+                if !crate::df_j::dfj_f32_wanted(j_precision) {
+                    df_j.route_device_by(j_site);
+                }
+                let mut df_j = Some(RiJ::Stored(df_j));
+                yield_device_to_k(&mut df_j, &df_k);
+                return Ok((df_j, df_k));
+            }
+            let df_j = DfJ::new_for_jk(
                 op,
                 mol,
                 prep,
@@ -514,7 +583,10 @@ fn build_df_jk_impl<'a>(
                 j_pair_thresh,
                 j_precision,
                 j_site,
-            )?));
+            );
+            // Agreed before DF-K's set-up below, whose metric vote is a
+            // collective.
+            let df_j = Some(RiJ::Stored(agree_ok(ctx, df_j, RI_J_SET_UP)?));
             let df_k = Some(DfK::new_banded_with_precision(
                 op,
                 prep,
@@ -565,35 +637,47 @@ fn build_df_jk_impl<'a>(
 /// so only `auto` takes the pair route; the rest of the gate is
 /// [`DfK::try_pair_major`].
 ///
-/// `ri_j_precision` does not gate it: the pair tensor's J is f64 whatever was
-/// asked, exactly as a declined f32 request falls back to f64 on the
-/// aux-major route, and [`RiJ::precision`] reports f64. An f32 request spelled
-/// out (the value an unset key resolves to for an energy task) therefore runs
-/// what the unset key runs; `FERRIC_DF_LAYOUT=aux` brings the stored f32
-/// tensor back.
-fn pair_major_fitters(
+/// The pair tensor's J is f64 (two GEMVs over the f64 dressed tensor K
+/// reads). An f32 RI-J (resolved before this choice by
+/// [`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision): an
+/// explicit `"f32"`, never an unset key under RI-JK) still takes the route
+/// for K, and the caller builds J from the f32 aux-major tensor it asks for
+/// ([`DfJ::new_for_jk`]). Until 2026-11-28 an explicit f32 request took this
+/// route and ran f64 J (commit e20f7f242).
+///
+/// Every rank count takes it alike: on several ranks of `ctx` the tensor is
+/// spread over them ([`crate::df_pair::PairMajor::build_on`]) and J and K
+/// sum the ranks' partials. Until 2026-11-28 only one rank took it, so the
+/// same input ran f64 RI-J on one rank and the default f32 aux-major RI-J on
+/// several (water/cc-pVDZ RHF: 6.3e-7 Ha apart).
+fn pair_major_fitters<'a>(
+    ctx: &'a ParallelContext,
     op: Operator,
     (prep, dfbs): (&PreparedBasis, &PreparedBasis),
     budget: usize,
     pair_thresh: f64,
     k: DfKRequest,
-) -> Result<PairRoute<(RiJ<'static>, DfK<'static>)>, FerricError> {
+) -> Result<PairRoute<(RiJ<'a>, DfK<'a>)>, FerricError> {
     if jk_storage() != JkStorage::Auto {
         return Ok(PairRoute::Declined(None));
     }
     Ok(
         match DfK::try_pair_major(
+            ctx,
             op,
-            prep,
-            dfbs,
+            (prep, dfbs),
             budget,
             pair_thresh,
             k.precision,
             k.gc_rotation,
         )? {
+            PairRoute::Taken(tensor) if ctx.reduces() => {
+                let df_j = RiJ::Pair(crate::df_pair::PairJ::new_on(tensor.clone(), ctx));
+                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget, Some(ctx))))
+            }
             PairRoute::Taken(tensor) => {
                 let df_j = RiJ::Pair(crate::df_pair::PairJ::new(tensor.clone()));
-                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget)))
+                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget, None)))
             }
             PairRoute::Declined(metric) => PairRoute::Declined(metric),
         },
@@ -749,7 +833,7 @@ fn j_only_builder<'a>(
         }
         _ => {}
     }
-    Ok(RiJ::Stored(DfJ::new_for_jk(
+    let df_j = DfJ::new_for_jk(
         op,
         mol,
         prep,
@@ -759,7 +843,9 @@ fn j_only_builder<'a>(
         j_pair_thresh,
         j_precision,
         j_site,
-    )?))
+    );
+    // As on the shared routes: agreed before the SCF's first J reduction.
+    Ok(RiJ::Stored(agree_ok(ctx, df_j, RI_J_SET_UP)?))
 }
 
 /// Shared J/K raw tensor (single rank): J by Split-RI-J for `"split"`, or
@@ -785,12 +871,19 @@ fn split_j_for_shared_raw(
     }
 }
 
-/// `auto` chose Split-RI-J: say so once per build (stderr).
+/// `auto` chose Split-RI-J: say so once per build (stderr and the run log,
+/// whose `ri_j_tensor` record then shows an f32 request stored as f64).
 fn note_auto_split() {
     eprintln!(
         "[jk_storage] auto: the RI-J tensor does not fit the memory budget; \
          J by Split-RI-J (recomputed in contracted form each build, no stored J tensor)"
     );
+    if let Some(rl) = crate::runlog::log() {
+        rl.note(
+            "ri_j_auto_split",
+            serde_json::json!({ "reason": "the RI-J tensor does not fit the memory budget" }),
+        );
+    }
 }
 
 /// RI-J is built before DF-K every iteration, so under `gpu = on` its device
