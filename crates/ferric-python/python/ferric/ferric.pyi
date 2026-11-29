@@ -644,6 +644,11 @@ class AoIntegrals:
     def nao(self) -> int: ...
     @property
     def nelec(self) -> int: ...
+    def n_aux(self, aux: BasisSet) -> int:
+        """Number of auxiliary functions `aux` places on this molecule: the
+        first axis of ``df_mo``, and what ``aux_range`` bands. Builds no
+        integrals."""
+        ...
     def nuclear_repulsion(self) -> float: ...
     def shell_offsets(self) -> list[int]:
         """AO offset per shell plus trailing nao (length nshells + 1)."""
@@ -720,8 +725,14 @@ class AoIntegrals:
         c2: NDArray[np.float64],
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
+        aux_range: tuple[int, int] | None = None,
     ) -> NDArray[np.float64]:
-        """Fitted B^P_pq (naux, k1, k2) with (pq|rs) ~ sum_P B^P_pq B^P_rs."""
+        """Fitted B^P_pq (naux, k1, k2) with (pq|rs) ~ sum_P B^P_pq B^P_rs.
+        ``aux_range=(p0, p1)`` returns only rows [p0, p1), equal to
+        ``df_mo(...)[p0:p1]``: the fit still runs over every auxiliary
+        function (blocks of raw integrals, never held whole), but only the
+        band is kept (memory: the metric factor naux^2 plus the band). This is
+        one MPI rank's share, ``ferric.parallel.world().aux_band(naux)``."""
         ...
     def df_mo_batches(
         self,
@@ -733,6 +744,7 @@ class AoIntegrals:
         max_gb: float | None = None,
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
+        aux_range: tuple[int, int] | None = None,
     ) -> DfMoBatches:
         """df_mo(aux, c1, c2) streamed in batches of p: an iterator of
         (i0, i1, B), B = df_mo(aux, c1, c2)[:, i0:i1, :] (naux, i1-i0, k2).
@@ -1031,10 +1043,47 @@ class DfMoBatches:
         """Planned peak memory, GiB (per-worker GEMM scratch not counted)."""
         ...
     @property
-    def naux(self) -> int: ...
+    def naux(self) -> int:
+        """Length of B's first axis: naux, or the width of ``aux_range``."""
+        ...
+    @property
+    def aux_range(self) -> tuple[int, int]:
+        """Rows (p0, p1) of the full fitted B this iterator yields."""
+        ...
     def __iter__(self) -> DfMoBatches: ...
     def __next__(self) -> tuple[int, int, NDArray[np.float64]]: ...
     def __len__(self) -> int: ...
+
+class MpiWorld:
+    """The MPI world of this process, from ``ferric.parallel.world()``: rank 0
+    of size 1 without MPI, where every collective is a no-op. Collectives are
+    called by every rank in the same order; arrays are C-contiguous float64."""
+
+    @property
+    def rank(self) -> int: ...
+    @property
+    def size(self) -> int: ...
+    @property
+    def is_root(self) -> bool: ...
+    @property
+    def mpi_enabled(self) -> bool:
+        """Whether this build has MPI compiled in (the ``ferric-mpi`` wheel)."""
+        ...
+    def allreduce_sum(self, a: NDArray[np.float64], identical: bool = False) -> None:
+        """Sum ``a`` over the ranks in place. ``identical=True`` then
+        broadcasts rank 0's result so every rank holds the same bits."""
+        ...
+    def bcast(self, a: NDArray[np.float64]) -> None:
+        """Overwrite ``a`` on every rank with rank 0's values, in place."""
+        ...
+    def barrier(self) -> None: ...
+    def all_true(self, local: bool) -> bool:
+        """True when ``local`` is true on every rank."""
+        ...
+    def aux_band(self, naux: int) -> tuple[int, int]:
+        """This rank's contiguous band (p0, p1) of naux items: the first
+        naux % size ranks take one extra; (0, naux) at size 1."""
+        ...
 
 class DfJk:
     """Density-fitted J and K from AoIntegrals.df_jk(aux); TOTAL density in,

@@ -36,7 +36,8 @@ from pathlib import Path
 import numpy as np
 
 import ferric
-from ferric.mo import Reference, stream_ov
+import ferric.parallel
+from ferric.mo import Reference, reduce, stream_ov
 from ferric.tensor import contract
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -48,8 +49,14 @@ SCS = (1.2, 1.0 / 3.0)  # Grimme's c_os, c_ss
 SOS = (1.3, 0.0)  # Jung et al.'s c_os
 
 
-def spin_components(store, bounds, ref: Reference) -> tuple[float, float]:
+def spin_components(store, bounds, ref: Reference, world=None) -> tuple[float, float]:
     """(E_os, E_ss) by pairs of occupied batches read from ``store``.
+
+    With a banded store (``stream_ov(..., world=)``: this rank's rows of P) the
+    pair integrals g = (ia|jb) are partial sums over P, and the energy is
+    quadratic in g, so each pair block is summed over the ranks BEFORE it is
+    squared: one (b_I, nvir, b_J, nvir) all-reduce per batch pair, the same
+    pairs in the same order on every rank.
 
     Per (I, J) pair this holds the two batches read from disk and two
     (b_I, nvir, b_J, nvir) blocks: g = (ia|jb) and t, whose denominators are
@@ -63,7 +70,7 @@ def spin_components(store, bounds, ref: Reference) -> tuple[float, float]:
         bi = np.asarray(store[:, i0:i1, :])
         for j0, j1 in bounds[n:]:
             bj = bi if j0 == i0 else np.asarray(store[:, j0:j1, :])
-            g = contract("Pia,Pjb->iajb", bi, bj)
+            g = reduce(world, contract("Pia,Pjb->iajb", bi, bj))
             t = np.empty_like(g)  # D_ijab in place, then (ia|jb) / D
             np.subtract(
                 e_occ[i0:i1, None, None, None], e_vir[None, :, None, None], out=t
@@ -79,37 +86,43 @@ def spin_components(store, bounds, ref: Reference) -> tuple[float, float]:
     return e_os, e_ss
 
 
-def scs_mp2(mol, bs, aux, max_gb=None, batch_size=None, workdir=None):
-    """(E_os, E_ss, planner record) for ``mol`` with a tight exact-J/K RHF."""
+def scs_mp2(mol, bs, aux, max_gb=None, batch_size=None, workdir=None, world=None):
+    """(E_os, E_ss, planner record) for ``mol`` with a tight exact-J/K RHF.
+
+    ``world``: each rank streams and stores only its band of P (the store is
+    ``naux / size`` rows on disk per rank); E_os and E_ss are the same on
+    every rank."""
     ints = ferric.AoIntegrals(mol, bs)
-    ref = reference(mol, bs)
+    ref = reference(mol, bs, world)
     with tempfile.TemporaryDirectory(dir=workdir) as tmp:
         path = Path(tmp) / "b_ov.npy"
         store, bounds, plan = stream_ov(
-            ints, aux, ref, path, max_gb=max_gb, batch_size=batch_size
+            ints, aux, ref, path, max_gb=max_gb, batch_size=batch_size, world=world
         )
-        e_os, e_ss = spin_components(store, bounds, ref)
+        e_os, e_ss = spin_components(store, bounds, ref, world)
         del store
     return e_os, e_ss, plan
 
 
 def main() -> None:
+    world = ferric.parallel.world()
+    say = print if world.is_root else (lambda *a, **k: None)
     drv = {"frozen_core": 0, "scf_energy_conv": 1e-11, "scf_density_conv": 1e-9}
     mol = ferric.Molecule.from_xyz(str(WATER))
     bs = ferric.BasisSet.bundled("cc-pvdz")
     aux = ferric.BasisSet.bundled("cc-pvdz-ri")
-    e_os, e_ss, plan = scs_mp2(mol, bs, aux, batch_size=2)
+    e_os, e_ss, plan = scs_mp2(mol, bs, aux, batch_size=2, world=world)
     for name, (cos, css) in (("SCS", SCS), ("SOS", SOS)):
         ref = ferric.run_scs_mp2(mol, bs, aux, c_os=cos, c_ss=css, **drv)
         e = cos * e_os + css * e_ss
-        print(
+        say(
             f"water {name}-MP2 {e:.12f}  run_scs_mp2 diff {e - ref.scs_corr:.1e}  {plan}"
         )
     mol = ferric.Molecule.from_xyz(str(BENZENE))
-    e_os, e_ss, plan = scs_mp2(mol, bs, aux, max_gb=0.01)
+    e_os, e_ss, plan = scs_mp2(mol, bs, aux, max_gb=0.01, world=world)
     e = SCS[0] * e_os + SCS[1] * e_ss
     ref = ferric.run_scs_mp2(mol, bs, aux, **drv).scs_corr
-    print(f"benzene SCS-MP2 {e:.12f}  run_scs_mp2 diff {e - ref:.1e}  {plan}")
+    say(f"benzene SCS-MP2 {e:.12f}  run_scs_mp2 diff {e - ref:.1e}  {plan}")
 
 
 if __name__ == "__main__":

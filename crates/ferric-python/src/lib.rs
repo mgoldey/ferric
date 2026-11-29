@@ -85,6 +85,7 @@ mod md;
 mod mp2;
 mod omega_ri;
 mod opmp3;
+mod parallel;
 mod pbc;
 mod pdep_properties;
 mod properties;
@@ -1949,6 +1950,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_rhf_gamma, m)?)?;
     m.add_class::<PyGammaRhfResult>()?;
     pbc::register(m)?;
+    parallel::register(m)?;
     ci::register(m)?;
     response_modes::register(m)?;
     pbc::register_omega_chooser(m)?;

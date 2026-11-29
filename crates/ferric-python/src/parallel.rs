@@ -1,0 +1,147 @@
+//! `ferric.parallel`'s extension half: the MPI world of this process as a
+//! small Python object, for scripts that run SPMD under
+//! `mpirun -np N python script.py` (the SPMD model and what stays
+//! unsupported: `site/src/using/python.md`, "Distributed memory (MPI)").
+//!
+//! Everything here is a thin face on `ferric_core::parallel::ParallelContext`;
+//! no collective is written twice. Without the `mpi` cargo feature (the
+//! default wheel) the context is rank 0 of size 1 and every method is a
+//! no-op, so a serial run is byte-identical.
+//!
+//! Collectives are called by EVERY rank, in the same order. They release the
+//! GIL while they wait.
+
+use ferric_core::parallel::ParallelContext;
+use numpy::{PyArrayDyn, PyArrayMethods};
+use pyo3::prelude::*;
+
+/// The MPI world of this process: `rank`, `size`, `is_root`, and the
+/// collectives a method script needs. Get it with `ferric.parallel.world()`.
+#[pyclass(name = "MpiWorld", module = "ferric")]
+#[derive(Clone, Copy)]
+pub(crate) struct PyWorld {
+    ctx: ParallelContext,
+}
+
+#[pymethods]
+impl PyWorld {
+    /// This process's rank, 0 .. size-1 (always 0 without MPI).
+    #[getter]
+    fn rank(&self) -> usize {
+        self.ctx.rank
+    }
+    /// Number of ranks (always 1 without MPI).
+    #[getter]
+    fn size(&self) -> usize {
+        self.ctx.size
+    }
+    /// Whether this is rank 0: the only rank that should print or write files.
+    #[getter]
+    fn is_root(&self) -> bool {
+        self.ctx.is_root()
+    }
+    /// Whether this build has MPI compiled in (the `ferric-mpi` wheel).
+    #[getter]
+    fn mpi_enabled(&self) -> bool {
+        ferric_core::parallel::MPI_ENABLED
+    }
+    /// Sum `a` over the ranks, IN PLACE, on every rank. `a` must be a
+    /// C-contiguous float64 array of the same shape on every rank; the
+    /// reduction runs on its buffer with no copy. A no-op at size 1.
+    ///
+    /// An all-reduce may round differently on different ranks (the sum order
+    /// is the library's). With `identical=True` rank 0's result is then
+    /// broadcast, so every rank holds the SAME BITS: use it for state that
+    /// steers control flow (a convergence test, an iterative solver's
+    /// subspace), where ranks that disagree by one ulp can leave a collective
+    /// the others are still in.
+    #[pyo3(signature = (a, identical=false))]
+    fn allreduce_sum(
+        &self,
+        py: Python<'_>,
+        a: &Bound<'_, PyArrayDyn<f64>>,
+        identical: bool,
+    ) -> PyResult<()> {
+        let mut rw = a.try_readwrite().map_err(crate::errors::input_err)?;
+        let data = rw.as_slice_mut().map_err(|_| {
+            crate::errors::input_err(
+                "allreduce_sum needs a C-contiguous float64 array (use np.ascontiguousarray)",
+            )
+        })?;
+        let ctx = self.ctx;
+        py.allow_threads(|| {
+            ctx.all_reduce_sum(data);
+            if identical {
+                ctx.broadcast_from_root(data);
+            }
+        });
+        Ok(())
+    }
+    /// Overwrite `a` on every rank with rank 0's values, in place. Same array
+    /// rules as `allreduce_sum`. A no-op at size 1.
+    fn bcast(&self, py: Python<'_>, a: &Bound<'_, PyArrayDyn<f64>>) -> PyResult<()> {
+        let mut rw = a.try_readwrite().map_err(crate::errors::input_err)?;
+        let data = rw.as_slice_mut().map_err(|_| {
+            crate::errors::input_err(
+                "bcast needs a C-contiguous float64 array (use np.ascontiguousarray)",
+            )
+        })?;
+        let ctx = self.ctx;
+        py.allow_threads(|| ctx.broadcast_from_root(data));
+        Ok(())
+    }
+    /// Block until every rank has arrived. A no-op at size 1.
+    fn barrier(&self, py: Python<'_>) {
+        let ctx = self.ctx;
+        // One MIN all-reduce is a barrier: it cannot return before every
+        // rank has contributed.
+        py.allow_threads(|| {
+            ctx.all_true(true);
+        });
+    }
+    /// `True` when `local` is true on every rank (the ranks agree on a route
+    /// before entering a collective the others might skip).
+    fn all_true(&self, py: Python<'_>, local: bool) -> bool {
+        let ctx = self.ctx;
+        py.allow_threads(|| ctx.all_true(local))
+    }
+    /// The contiguous band `(p0, p1)` of `naux` items this rank owns: the
+    /// first `naux % size` ranks take one extra; bands are disjoint and cover
+    /// `0..naux`. `(0, naux)` at size 1.
+    fn aux_band(&self, naux: usize) -> (usize, usize) {
+        self.ctx.aux_band(naux)
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "MpiWorld(rank={}, size={}, mpi={})",
+            self.ctx.rank,
+            self.ctx.size,
+            ferric_core::parallel::MPI_ENABLED
+        )
+    }
+}
+
+/// The MPI world of this process. With the `mpi` feature this initializes MPI
+/// once (MPI_THREAD_SERIALIZED); import `ferric.parallel` BEFORE `mpi4py`
+/// (module docs of `ferric.parallel`).
+#[pyfunction]
+fn _parallel_world() -> PyWorld {
+    PyWorld {
+        ctx: ParallelContext::new(),
+    }
+}
+
+/// Finalize MPI if this process initialized it (once, on the main thread, at
+/// interpreter exit); a no-op otherwise. `ferric.parallel` registers it with
+/// `atexit`, so a script does not call it.
+#[pyfunction]
+fn _parallel_finalize() {
+    ferric_core::parallel::finalize_mpi();
+}
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyWorld>()?;
+    m.add_function(wrap_pyfunction!(_parallel_world, m)?)?;
+    m.add_function(wrap_pyfunction!(_parallel_finalize, m)?)?;
+    Ok(())
+}
