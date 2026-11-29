@@ -1173,8 +1173,8 @@ written by `scripts/gen_pyscf_{ccd,tdhf}_from_blocks_refs.py`:
 
 | Script | Method | Built on | Method lines |
 |---|---|---|---|
-| `ccd_from_blocks.py` | closed-shell CCD, LCCD (CEPA(0)), LinLCCD (Carter-Fenk, JPCA 129, 7251 (2025)) and MP3 from one amplitude equation, on a DF (`df_mo`) or exact (`ao2mo`) three-index factor | `ferric.mo`, `contract`, `Diis` | 59 |
-| `tdhf_from_blocks.py` | full TDHF singlets and triplets, A and B never formed; on a three-index factor or integral-direct | `ferric.mo`, `davidson_rpa`, `jk(hermi=0)` | 34 |
+| `ccd_from_blocks.py` | closed-shell CCD, LCCD (CEPA(0)), LinLCCD (Carter-Fenk, JPCA 129, 7251 (2025)) and MP3 from one amplitude equation, on a DF (`df_mo`) or exact (`ao2mo`) three-index factor | `ferric.mo`, `contract`, `Diis` | 61 |
+| `tdhf_from_blocks.py` | full TDHF singlets and triplets, A and B never formed; on a three-index factor or integral-direct | `ferric.mo`, `davidson_rpa`, `jk(hermi=0)` | 47 |
 | `streamed_mp2_from_blocks.py` | SCS-MP2 (Grimme, JCP 118, 9095 (2003)) and SOS-MP2, B streamed once to a disk-backed memmap and summed over pairs of occupied batches | `ferric.mo.stream_ov`, `contract` | 32 |
 
 Measured agreement (2026-11-29, Hartree; cc-pVDZ / cc-pVDZ-RI against the
@@ -1210,6 +1210,31 @@ Notes from these ports:
   stream at 734 MiB with `max_gb=0.6` (half-transformed, 1.6 s against 2.0 to
   2.5 s) and 310 MiB with `max_gb=0.1` (recompute, 11 batches, 12.7 s).
 
+
+### Compiled contractions: `ferric.tensor_program`
+
+`ferric.tensor_program` runs several contractions in ONE call into Rust, for
+code that issues many small ones:
+
+| Name | What it does |
+|---|---|
+| `compile(spec, *shapes)` | a `Plan`: `contract`'s pairwise plan executed natively in one call, `plan(*operands, out=, scale=, accumulate=)` |
+| `Program.trace(fn, *shapes)` | records `fn` on placeholders (`contract`, `+`, `-`, `*` and `/` by a scalar or tensor, `.T` / `.transpose`, `.reshape`; anything else raises `ProgramError`), folds scalars into the GEMMs, merges sums, and replays the whole graph per call with independent steps in parallel |
+| `Program.map(items)`, `contract_many(spec, operand_tuples)` | many independent evaluations in one call, rayon across items |
+| `Program.to_rust(name)` | Rust source of the recorded program on the `einsum!` macro (the same spec grammar), to move a prototype into a crate |
+
+The ports import `contract` from here; on arrays it is `ferric.tensor.contract`,
+so their functions run eagerly as written and can also be traced
+(`tests/test_tensor_program.py` traces the CCD residual and the TDHF
+contractions and checks them against the eager result).
+
+What it buys, measured (4 shared cores, under load, so approximate): a program
+of 11 small contractions (24 x 24 operands) took 1.6 ms through `contract` and
+49 us as one program call. GEMM-bound work gains nothing: the CCD and MP3 ports
+spend their time in a few large contractions, and compiling them did not change
+their wall time, so the ports stay eager. The TDHF factor route's speedup came
+from reusing the last block's contractions for A+B and A-B (`factor_terms`
+caches it, as `direct_terms` does), not from compiling.
 
 ### Distributed memory (MPI)
 

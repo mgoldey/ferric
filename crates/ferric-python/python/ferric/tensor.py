@@ -874,3 +874,54 @@ def contract_path(spec: str, *shapes_or_operands, optimize="greedy") -> Contract
         naive_largest_intermediate=plan.naive_largest,
         output_transpose=plan.transpose,
     )
+
+
+@dataclass(frozen=True)
+class Lowered:
+    """The plan ``contract`` runs, as plain data (what ``tensor_program`` reads).
+
+    The ONLY coupling between this module's executor and ``tensor_program``;
+    ``tests/test_tensor_program.py::test_lowered_contract`` pins it. Whatever
+    the executor becomes, ``_lowered`` must keep returning these fields with
+    these meanings:
+
+    ``pre[k]`` = ``(diag, squeeze, sum_axes)`` for operand ``k``, applied in
+    that order: ``diag`` is None or a tuple of axis groups (each group of
+    equal-extent axes becomes one axis, strided, no copy); ``squeeze`` and
+    ``sum_axes`` are axis tuples into the array as it is at that point.
+    ``scalars`` are the operands that are 0-d after ``pre`` (their values
+    multiply the scale); ``live`` the others, in order. ``steps`` are
+    ``(pair, left, spec, engine, flops, is_final)``: ``pair`` (i, j) are
+    positions in the current operand list (both removed, result appended),
+    ``left`` is which of i, j is the left operand of the binary ``spec``
+    ``"lt,rt->res"``, ``engine`` is "ferric" or "numpy" (a hint: element-wise
+    or batched-dot step), and the last step carries the scale. ``transpose``
+    is None or the axes that put the last result in the requested output order.
+    """
+
+    pre: tuple
+    scalars: tuple
+    live: tuple
+    steps: tuple
+    transpose: tuple | None
+
+
+def _lowered(spec: str, shapes, optimize="greedy") -> Lowered:
+    """``contract``'s plan for ``spec`` over ``shapes`` as a ``Lowered``."""
+    plan = _cached_plan(spec, tuple(tuple(s) for s in shapes), _optimize_key(optimize))
+    return Lowered(
+        tuple((p.diag[0] if p.diag else None, p.squeeze, p.sum_axes) for p in plan.pre),
+        plan.scalars,
+        plan.live,
+        tuple(
+            (s.pair, s.left, s.spec, s.engine, s.flops, s.is_final) for s in plan.steps
+        ),
+        plan.transpose,
+    )
+
+
+# Compiled plans, recorded programs and batched calls live in tensor_program.py
+# (imported last: it needs the names above).
+from .tensor_program import Plan, Program, compile, contract_many  # noqa: E402
+
+__all__ += ["Plan", "Program", "compile", "contract_many"]

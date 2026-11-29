@@ -1054,6 +1054,42 @@ class DfMoBatches:
     def __next__(self) -> tuple[int, int, NDArray[np.float64]]: ...
     def __len__(self) -> int: ...
 
+class _NativeProgram:
+    """Native half of ``ferric.tensor_program.Plan`` / ``Program``; use those.
+
+    One lowered program for one set of input shapes, with its intermediate
+    buffers. ``ops`` are ``(kind, operands, coefs, spec, naive, scaled, flops)``
+    tuples over numbered values (inputs first); an operand is
+    ``(value_id, [("p", axes) | ("r", shape), ...])``.
+    """
+
+    def __init__(
+        self,
+        n_inputs: int,
+        input_shapes: list[list[int]],
+        ops: list[tuple[str, list[tuple[int, list[tuple[str, list[int]]]]], list[float], str, bool, bool, float]],
+        outputs: list[tuple[int, list[tuple[str, list[int]]]]],
+    ) -> None: ...
+    def run(
+        self,
+        inputs: list[NDArray[np.float64]],
+        outs: list[NDArray[np.float64] | None],
+        accumulate: bool,
+        scale: float,
+    ) -> list[NDArray[np.float64] | float | None]: ...
+    def run_many(
+        self, batch: list[list[NDArray[np.float64]]], scale: float
+    ) -> list[list[NDArray[np.float64] | float]]: ...
+    @property
+    def buffer_allocs(self) -> int: ...
+    @property
+    def calls(self) -> int: ...
+    @property
+    def nbytes(self) -> int: ...
+    def buffer_ptrs(self) -> list[int]: ...
+    def release(self) -> None: ...
+    def levels(self) -> list[list[int]]: ...
+
 class MpiWorld:
     """The MPI world of this process, from ``ferric.parallel.world()``: rank 0
     of size 1 without MPI, where every collective is a no-op. Collectives are

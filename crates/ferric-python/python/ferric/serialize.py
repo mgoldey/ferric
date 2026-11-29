@@ -102,6 +102,7 @@ NOT_SERIALIZED: dict[str, frozenset[str]] = {
 # and dict-valued fields in it are filtered out by to_dict (module docstring).
 RESULT_SCHEMA: dict[str, ResultSchema] = {
     "AoIntegrals": _s("nao nelec"),
+    "_NativeProgram": _s("buffer_allocs calls nbytes"),
     "AttenuatedMp2Result": _s(
         (
             "certificate e_os e_ss jk_auxbasis jk_label mp2_corr reference rhf_energy "

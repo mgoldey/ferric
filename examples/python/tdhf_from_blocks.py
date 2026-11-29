@@ -44,7 +44,9 @@ import ferric
 import ferric.parallel
 from ferric.mo import Reference, ThreeIndex, reduce, replicate
 from ferric.solvers import davidson_rpa
-from ferric.tensor import contract
+from ferric.tensor_program import (
+    contract,
+)  # ferric.tensor.contract on arrays; traceable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ccd_from_blocks import reference  # noqa: E402
@@ -54,22 +56,33 @@ PYSCF_REF = ROOT / "testdata" / "reference" / "tdhf_from_blocks_pyscf.json"
 SPINS = ("singlet", "triplet")
 
 
+def factor_contractions(f, xs):
+    """((ia|jb) x_jb, (ij|ab) x_jb, (ib|ja) x_jb) for a block xs[i, a, k]."""
+    coul = contract("Pia,Pjb,jbk->iak", f.ov, f.ov, xs)
+    direct = contract("Pij,Pab,jbk->iak", f.oo, f.vv, xs)
+    cross = contract("Pib,Pja,jbk->iak", f.ov, f.ov, xs)
+    return coul, direct, cross
+
+
 def factor_terms(f: ThreeIndex, ref: Reference, world=None):
     """x -> ((ia|jb) x_jb, (ij|ab) x_jb, (ib|ja) x_jb) on a three-index factor.
 
     With a banded ``f`` each term is this rank's partial over P; ``world`` sums
-    the three together in ONE all-reduce of 3 (o v, k) per product.
+    the three together in ONE all-reduce of 3 (o v, k) per product. The last
+    block is cached as in ``direct_terms``: ``davidson_rpa`` applies A+B and
+    A-B to the same vectors, so they share one set of contractions.
     """
     no, nv = ref.nocc, ref.nvir
+    last: dict = {}
 
     def terms(x):
-        xs = x.reshape(no, nv, -1)
-        coul = contract("Pia,Pjb,jbk->iak", f.ov, f.ov, xs)
-        direct = contract("Pij,Pab,jbk->iak", f.oo, f.vv, xs)
-        cross = contract("Pib,Pja,jbk->iak", f.ov, f.ov, xs)
-        if world is not None and world.size > 1:
-            coul, direct, cross = reduce(world, np.stack([coul, direct, cross]))
-        return tuple(t.reshape(no * nv, -1) for t in (coul, direct, cross))
+        if last.get("x") is None or not np.array_equal(last["x"], x):
+            coul, direct, cross = factor_contractions(f, x.reshape(no, nv, -1))
+            if world is not None and world.size > 1:
+                coul, direct, cross = reduce(world, np.stack([coul, direct, cross]))
+            computed = tuple(t.reshape(no * nv, -1) for t in (coul, direct, cross))
+            last.update(x=x.copy(), terms=computed)
+        return last["terms"]
 
     return terms
 

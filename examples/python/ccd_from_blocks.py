@@ -48,7 +48,9 @@ import ferric
 import ferric.parallel
 from ferric.mo import Reference, ThreeIndex, reduce
 from ferric.solvers import Diis
-from ferric.tensor import contract
+from ferric.tensor_program import (
+    contract,
+)  # ferric.tensor.contract on arrays; traceable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rhf_from_blocks import ROOT, WATER  # noqa: E402
