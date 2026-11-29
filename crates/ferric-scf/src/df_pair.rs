@@ -109,13 +109,17 @@ pub fn half_transform_rows(n: usize, nocc: usize, naux: usize) -> usize {
 pub struct PairLayout {
     nao: usize,
     /// `sig[sig_start[μ]..sig_start[μ + 1]]`: the partners of `μ`, ascending.
+    /// For a [`Self::full`] layout, the one list `0..nao` every `μ` shares.
     sig: Vec<u32>,
     sig_start: Vec<usize>,
     /// Partners `ν ≤ μ` of each `μ` (a prefix of its list).
     n_lower: Vec<u32>,
     /// Per shell `s1`: its kept partner shells, ascending, and for each the
-    /// position of its first function inside `sig(μ)` of any `μ ∈ s1`.
+    /// position of its first function inside `sig(μ)` of any `μ ∈ s1`. For a
+    /// [`Self::full`] layout, the one list every shell shares.
     shell_partners: Vec<Vec<(u32, u32)>>,
+    /// Every pair kept, the lists above held once ([`Self::full`]).
+    full: bool,
     /// The shell sizes and AO offsets the layout was built for.
     shell_dims: Vec<usize>,
     shell_offs: Vec<usize>,
@@ -196,7 +200,60 @@ impl PairLayout {
             shell_offs: offs[..nsh].to_vec(),
             kept_shell_pairs,
             thresh,
+            full: false,
         }
+    }
+
+    /// The layout that keeps every pair of the shells `dims` at the AO
+    /// offsets `offs`: [`Self::from_shell_bounds`] with `thresh ≤ 0`, every
+    /// accessor the same, but held in memory linear in the basis. Every
+    /// function's partners are all functions and every shell's partners all
+    /// shells, so each list is stored once and shared, instead of `n²` partner
+    /// entries and `nsh²` shell pairs (4 n² + 8 nsh² bytes: over 1.5 GiB at
+    /// 20,000 functions). What the aux-major fill over the ranks
+    /// (`crate::df_aux_dist`) cuts and fills.
+    pub fn full(dims: &[usize], offs: &[usize]) -> Self {
+        let nsh = dims.len();
+        let nao = (0..nsh).map(|s| offs[s] + dims[s]).max().unwrap_or(0);
+        let mut partners = Vec::with_capacity(nsh);
+        let mut pos = 0u32;
+        for (s2, &d) in dims.iter().enumerate() {
+            partners.push((s2 as u32, pos));
+            pos += d as u32;
+        }
+        Self {
+            nao,
+            sig: (0..nao as u32).collect(),
+            sig_start: (0..=nao).map(|mu| mu * nao).collect(),
+            n_lower: (1..=nao as u32).collect(),
+            shell_partners: vec![partners],
+            shell_dims: dims.to_vec(),
+            shell_offs: offs[..nsh].to_vec(),
+            kept_shell_pairs: nsh * (nsh + 1) / 2,
+            thresh: 0.0,
+            full: true,
+        }
+    }
+
+    /// Bytes of the layout's own index (its lists), not of any tensor. Test
+    /// hook: a [`Self::full`] layout's is linear in the basis.
+    #[doc(hidden)]
+    pub fn index_bytes(&self) -> usize {
+        self.sig.capacity() * 4
+            + (self.sig_start.capacity() + self.shell_dims.capacity() + self.shell_offs.capacity())
+                * 8
+            + self.n_lower.capacity() * 4
+            + self
+                .shell_partners
+                .iter()
+                .map(|p| p.capacity() * 8 + 24)
+                .sum::<usize>()
+    }
+
+    /// The kept partner shells of `s1`, ascending, each with the position of
+    /// its first function in the partner list of a function of `s1`.
+    fn partner_shells(&self, s1: usize) -> &[(u32, u32)] {
+        &self.shell_partners[if self.full { 0 } else { s1 }]
     }
 
     /// Whether this layout was built for exactly `obs`'s shell partition
@@ -215,7 +272,7 @@ impl PairLayout {
     }
     /// Stored `(μ, ν)` entries, both triangles (the tensor's column count).
     pub fn stored(&self) -> usize {
-        self.sig.len()
+        self.sig_start[self.nao]
     }
     /// Stored entries with `ν ≤ μ`: what is computed and dressed.
     pub fn stored_lower(&self) -> usize {
@@ -235,6 +292,10 @@ impl PairLayout {
     }
     /// The partners of `mu`, ascending.
     pub fn partners(&self, mu: usize) -> &[u32] {
+        if self.full {
+            assert!(mu < self.nao, "pair layout: function {mu} of {}", self.nao);
+            return &self.sig;
+        }
         &self.sig[self.sig_start[mu]..self.sig_start[mu + 1]]
     }
     /// How many of [`Self::partners`] are `≤ mu` (its leading entries).
@@ -479,7 +540,8 @@ fn fill_lower(
     let (dims_df, offs_df) = (dfbs.shell_dims(), dfbs.shell_offsets());
     let kept: usize = (shells.0..shells.1)
         .map(|s1| {
-            layout.shell_partners[s1]
+            layout
+                .partner_shells(s1)
                 .iter()
                 .filter(|&&(s2, _)| s2 as usize <= s1)
                 .count()
@@ -494,7 +556,7 @@ fn fill_lower(
         |eng, idx| -> Result<(), FerricError> {
             let s1 = shells.0 + idx;
             let (n1, m0) = (dims[s1], offs[s1]);
-            for &(s2, pos) in &layout.shell_partners[s1] {
+            for &(s2, pos) in layout.partner_shells(s1) {
                 let (s2, pos) = (s2 as usize, pos as usize);
                 if s2 > s1 {
                     break;

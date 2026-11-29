@@ -22,8 +22,8 @@
 //!
 //! When the filled columns, their send copy and the receive buffer do not fit
 //! a rank's budget beside the two bands, every rank cuts its shells into the
-//! same number of rounds (`Plan::agreed`, the largest any rank needs), one
-//! exchange pair each.
+//! same number of rounds (`Plan::agreed`, the fewest that fit every rank),
+//! one exchange pair each.
 //!
 //! The values: every integral is computed once, by the same shell-triple
 //! kernel as the pair-major fill; the dressing sums over `Q` in a different
@@ -61,17 +61,11 @@ pub(crate) fn note_taken() {
 const MAX_ROUNDS: usize = 64;
 
 /// The pair layout that keeps every pair of `obs`: its `ν ≤ μ` columns are
-/// the packed `(μ, ν ≤ μ)` order of the aux-major tensors.
+/// the packed `(μ, ν ≤ μ)` order of the aux-major tensors. Held implicitly
+/// ([`PairLayout::full`]): linear in the basis, not one partner entry per
+/// AO pair.
 pub(crate) fn full_layout(obs: &PreparedBasis) -> PairLayout {
-    let nsh = obs.shell_dims().len();
-    // `thresh ≤ 0` keeps every shell pair without reading the bounds.
-    PairLayout::from_shell_bounds(
-        &Array2::zeros((nsh, nsh)),
-        obs.shell_dims(),
-        obs.shell_offsets(),
-        0.0,
-        0.0,
-    )
+    PairLayout::full(obs.shell_dims(), obs.shell_offsets())
 }
 
 /// The shells each rank fills in each round: `ranges[r][t]`.
@@ -81,35 +75,96 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// The fewest rounds `k` with which EVERY rank of `ctx` holds its two f64
-    /// bands, the filled columns of a round, their send copy, the dressing's
-    /// output and the round's receive buffer within `budget_bytes`, and every
-    /// count of the exchanges fits an MPI `int`; `None` (every rank alike)
-    /// when no `k ≤ MAX_ROUNDS` does. Collective: one reduction.
+    /// The full layout of `obs` and the fewest rounds `k` with which EVERY
+    /// rank of `ctx` holds its two f64 bands, the filled columns of a round,
+    /// their send copy, the dressing's output and the round's receive buffer
+    /// within its `budget_bytes`, and every count of the exchanges fits an
+    /// MPI `int`; `None` (every rank alike) when no `k ≤ MAX_ROUNDS` does.
+    ///
+    /// The shell cuts move with `k`, so a rank that fits in `k` rounds need
+    /// not fit in `k + 1`: each rank votes on every candidate and the first
+    /// candidate every rank fits is taken. A rank whose two resident bands
+    /// alone exceed its budget (they bound every candidate from below) votes
+    /// no on all of them without building the layout. Collective: one
+    /// sum-reduction of the votes.
     pub(crate) fn agreed(
         ctx: &ParallelContext,
-        layout: &PairLayout,
+        obs: &PreparedBasis,
         naux: usize,
         budget_bytes: usize,
-    ) -> Option<Self> {
+    ) -> Option<(PairLayout, Self)> {
         let size = ctx.size.max(1);
-        let ranks = layout.shell_ranges(size);
-        let split = |k: usize| -> Vec<Vec<(usize, usize)>> {
-            ranks.iter().map(|&r| layout.split_shells(r, k)).collect()
-        };
-        let need = |k: usize| -> bool {
-            peak_bytes(layout, naux, &split(k), ctx.rank, size).is_some_and(|b| b <= budget_bytes)
-        };
-        let mine = (1..=MAX_ROUNDS)
-            .find(|&k| need(k))
-            .unwrap_or(MAX_ROUNDS + 1);
-        let (most, _) = ctx.all_reduce_extremes(mine as f64);
-        let rounds = most as usize;
-        (rounds <= MAX_ROUNDS).then(|| Self {
-            ranges: split(rounds),
-            rounds,
-        })
+        let layout = bands_bytes(obs.nbasis(), naux, ctx.rank, size)
+            .is_some_and(|b| b <= budget_bytes)
+            .then(|| full_layout(obs));
+        let mut votes = layout.as_ref().map_or_else(
+            || vec![0.0; MAX_ROUNDS],
+            |l| fit_votes(l, naux, ctx.rank, size, budget_bytes),
+        );
+        ctx.all_reduce_sum(&mut votes);
+        let rounds = first_fitting_everywhere(&votes, size)?;
+        // Every rank voted for `rounds`, this one included, so it built the
+        // layout.
+        let layout = layout?;
+        let ranges = split_rounds(&layout, size, rounds);
+        Some((layout, Self { ranges, rounds }))
     }
+}
+
+/// Bytes of `rank`'s two f64 bands (raw and dressed, `(band, n(n+1)/2)`),
+/// held for the whole fill; `None` on overflow.
+fn bands_bytes(nao: usize, naux: usize, rank: usize, size: usize) -> Option<usize> {
+    let (p0, p1) = aux_band_for(naux, rank, size);
+    let pair = nao.checked_mul(nao + 1)? / 2;
+    (p1 - p0).checked_mul(pair)?.checked_mul(16)
+}
+
+/// Every rank's shells cut into `k` rounds: `[r][t]`.
+fn split_rounds(layout: &PairLayout, size: usize, k: usize) -> Vec<Vec<(usize, usize)>> {
+    layout
+        .shell_ranges(size)
+        .iter()
+        .map(|&r| layout.split_shells(r, k))
+        .collect()
+}
+
+/// `rank`'s vote on each candidate round count `1..=MAX_ROUNDS`: 1 when its
+/// peak ([`peak_bytes`]) fits `budget_bytes` with that many rounds, else 0.
+fn fit_votes(
+    layout: &PairLayout,
+    naux: usize,
+    rank: usize,
+    size: usize,
+    budget_bytes: usize,
+) -> Vec<f64> {
+    (1..=MAX_ROUNDS)
+        .map(|k| {
+            let fits = peak_bytes(layout, naux, &split_rounds(layout, size, k), rank, size)
+                .is_some_and(|b| b <= budget_bytes);
+            f64::from(u8::from(fits))
+        })
+        .collect()
+}
+
+/// The first round count all `size` ranks voted for, from the summed votes.
+fn first_fitting_everywhere(votes: &[f64], size: usize) -> Option<usize> {
+    votes.iter().position(|&v| v == size as f64).map(|i| i + 1)
+}
+
+/// The round count [`Plan::agreed`] picks when rank `r` of `budgets.len()`
+/// has the budget `budgets[r]`, without a world (the reduction done here).
+#[cfg(test)]
+fn agreed_rounds_over(layout: &PairLayout, naux: usize, budgets: &[usize]) -> Option<usize> {
+    let size = budgets.len();
+    let mut votes = vec![0.0; MAX_ROUNDS];
+    for (rank, &b) in budgets.iter().enumerate() {
+        if bands_bytes(layout.nao(), naux, rank, size).is_some_and(|x| x <= b) {
+            for (v, mine) in votes.iter_mut().zip(fit_votes(layout, naux, rank, size, b)) {
+                *v += mine;
+            }
+        }
+    }
+    first_fitting_everywhere(&votes, size)
 }
 
 /// The most `rank` holds at once with the rounds `ranges`, in bytes, or
@@ -130,10 +185,7 @@ fn peak_bytes(
         })
         .max()
         .unwrap_or(0);
-    let pair = layout.nao() * (layout.nao() + 1) / 2;
     let fits = |n: usize| i32::try_from(n).is_ok();
-    // Both f64 bands, held for the whole fill.
-    let bands = w.checked_mul(pair)?.checked_mul(2)?;
     let mut peak = 0usize;
     for t in 0..ranges[rank].len() {
         let cols = layout.lower_in(ranges[rank][t]);
@@ -147,7 +199,8 @@ fn peak_bytes(
         // received rows.
         peak = peak.max(filled.checked_mul(2)?.checked_add(recv)?);
     }
-    bands.checked_add(peak)?.checked_mul(8)
+    // Both f64 bands, held for the whole fill, beside the round's buffers.
+    bands_bytes(layout.nao(), naux, rank, size)?.checked_add(peak.checked_mul(8)?)
 }
 
 /// Fill, exchange and dress the RI-JK tensors over the ranks of `ctx` by
@@ -267,6 +320,130 @@ mod tests {
         assert_eq!(layout.split_shells((0, nsh), 4), layout.shell_ranges(4));
     }
 
+    /// The implicit full layout ([`PairLayout::full`]) is the explicit one
+    /// that keeps every pair (`from_shell_bounds` at `thresh` 0) accessor by
+    /// accessor, and the fill on it gives the same columns bit for bit, while
+    /// its index is linear in the basis (the explicit one holds `n²` partner
+    /// entries). cc-pVDZ water: shells of several sizes.
+    #[test]
+    fn the_implicit_full_layout_is_the_explicit_one_in_linear_memory() {
+        let mol = ferric_core::mol::Molecule::parse_xyz(
+            "3\n\nO 0 0 0\nH 0 0.7572 0.5868\nH 0 -0.7572 0.5868\n",
+            0,
+            1,
+        )
+        .unwrap();
+        let obs =
+            PreparedBasis::new(&mol, &ferric_core::basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let dfbs = PreparedBasis::new(
+            &mol,
+            &ferric_core::basis::bundled("def2-universal-jkfit").unwrap(),
+        )
+        .unwrap();
+        let nsh = obs.shell_dims().len();
+        let explicit = PairLayout::from_shell_bounds(
+            &Array2::zeros((nsh, nsh)),
+            obs.shell_dims(),
+            obs.shell_offsets(),
+            0.0,
+            0.0,
+        );
+        let full = full_layout(&obs);
+        let n = obs.nbasis();
+        assert_eq!(full.nao(), explicit.nao());
+        assert_eq!(full.stored(), explicit.stored());
+        assert_eq!(full.stored_lower(), explicit.stored_lower());
+        assert_eq!(full.kept_shell_pairs(), explicit.kept_shell_pairs());
+        assert!(full.matches(&obs));
+        for mu in 0..n {
+            assert_eq!(full.partners(mu), explicit.partners(mu), "partners of {mu}");
+            assert_eq!(full.lower_count(mu), explicit.lower_count(mu));
+        }
+        for s in 0..nsh {
+            assert_eq!(full.lower_in((s, s + 1)), explicit.lower_in((s, s + 1)));
+        }
+        for k in 1..=4 {
+            assert_eq!(full.shell_ranges(k), explicit.shell_ranges(k));
+        }
+        let all = (0, nsh);
+        let op = Operator::coulomb();
+        let a = LowerColumns::fill(op, (&obs, &dfbs), &full, all).unwrap();
+        let b = LowerColumns::fill(op, (&obs, &dfbs), &explicit, all).unwrap();
+        let bits = |c: &LowerColumns| {
+            c.pack_bands(&full, &[(0, dfbs.nbasis())])
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            bits(&a),
+            bits(&b),
+            "the fill differs on the implicit layout"
+        );
+        assert!(explicit.index_bytes() >= 4 * n * n);
+        assert!(
+            full.index_bytes() <= 32 * (n + nsh) + 256,
+            "the full layout holds {} index bytes at n = {n}",
+            full.index_bytes()
+        );
+    }
+
+    /// The round count the ranks agree on fits EVERY rank's budget, although
+    /// the shell boundaries move with the round count (so fitting at `k`
+    /// rounds does not imply fitting at `k + 1`). The reviewer's case
+    /// (PR #726): shells of 6, 1, 3, 1, 1, 1, 1 functions, 20 aux rows on two
+    /// ranks (ten each), budgets 30,880 and 28,800 bytes. Rank 0 fits in 2
+    /// rounds (30,880 bytes) but not in 3 (31,440), rank 1 first fits in 3
+    /// (27,680); the largest of the per-rank minima, 3, overruns rank 0, and
+    /// 4 rounds is the first count that fits both (28,720 and 27,680). Also:
+    /// one round when both fit one, and no plan when no count up to the cap
+    /// fits (a budget below the two resident bands).
+    #[test]
+    fn the_agreed_round_count_fits_every_rank() {
+        let dims = [6usize, 1, 3, 1, 1, 1, 1];
+        let mut offs = vec![0usize; dims.len()];
+        for s in 1..dims.len() {
+            offs[s] = offs[s - 1] + dims[s - 1];
+        }
+        let nsh = dims.len();
+        let layout =
+            PairLayout::from_shell_bounds(&Array2::zeros((nsh, nsh)), &dims, &offs, 0.0, 0.0);
+        let (naux, size) = (20usize, 2usize);
+        let peak = |k: usize, rank: usize| {
+            let ranges: Vec<_> = layout
+                .shell_ranges(size)
+                .iter()
+                .map(|&r| layout.split_shells(r, k))
+                .collect();
+            peak_bytes(&layout, naux, &ranges, rank, size).unwrap()
+        };
+        // The reviewer's numbers, as this module computes them.
+        assert_eq!(
+            (peak(2, 0), peak(3, 0), peak(4, 0)),
+            (30_880, 31_440, 28_720)
+        );
+        assert_eq!(
+            (peak(2, 1), peak(3, 1), peak(4, 1)),
+            (33_440, 27_680, 27_680)
+        );
+        let budgets = [30_880usize, 28_800];
+        let k = agreed_rounds_over(&layout, naux, &budgets).expect("4 rounds fit both");
+        for (rank, &b) in budgets.iter().enumerate() {
+            assert!(
+                peak(k, rank) <= b,
+                "{k} rounds: rank {rank} needs {} > its budget {b}",
+                peak(k, rank)
+            );
+        }
+        assert_eq!(k, 4, "the first count that fits both");
+        assert_eq!(agreed_rounds_over(&layout, naux, &[usize::MAX; 2]), Some(1));
+        let bands = 2 * 10 * (14 * 15 / 2) * 8;
+        assert_eq!(
+            agreed_rounds_over(&layout, naux, &[bands, usize::MAX]),
+            None
+        );
+    }
+
     /// One rank: the fill cut into rounds by a small budget gives the bands
     /// of one round bit for bit (the rounds only regroup columns), the raw
     /// band is the packed in-core raw tensor bit for bit (the same
@@ -293,12 +470,12 @@ mod tests {
         let layout = full_layout(&obs);
         let v = ferric_integrals::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
         let linv = ferric_core::linalg::cholesky_inverse_lower(&v).unwrap();
-        let one = Plan::agreed(&ctx, &layout, naux, usize::MAX).unwrap();
+        let one = Plan::agreed(&ctx, &obs, naux, usize::MAX).unwrap().1;
         assert_eq!(one.rounds, 1);
         let pair = nao * (nao + 1) / 2;
         // Room for the bands and about a third of the columns per round.
         let tight = 8 * (2 * naux * pair + naux * pair);
-        let cut = Plan::agreed(&ctx, &layout, naux, tight).unwrap();
+        let cut = Plan::agreed(&ctx, &obs, naux, tight).unwrap().1;
         assert!(cut.rounds > 1, "the budget did not cut the fill");
         let run = |plan: &Plan, cholesky: bool| {
             fill_and_exchange(&ctx, op, (&obs, &dfbs), (&layout, plan), (&linv, cholesky)).unwrap()

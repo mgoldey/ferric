@@ -1483,9 +1483,9 @@ impl<'a> DfK<'a> {
         if !ctx.all_true(eligible) {
             return Ok(Err(metric));
         }
-        let layout = crate::df_aux_dist::full_layout(obs);
         let band = ctx.aux_band(naux);
-        let Some(plan) = crate::df_aux_dist::Plan::agreed(ctx, &layout, naux, budget_bytes) else {
+        let Some((layout, plan)) = crate::df_aux_dist::Plan::agreed(ctx, obs, naux, budget_bytes)
+        else {
             return Ok(Err(metric));
         };
         let (v, tried) = match metric {
