@@ -38,7 +38,10 @@ use ndarray::Array2;
 pub(crate) type Slot = Option<Vec<PairBlock>>;
 
 /// Elements per reduction call: 2^24 `f64` (128 MiB), far below MPI's `i32`
-/// count limit, and it bounds the scratch copy `all_reduce_sum` allocates.
+/// count limit. It also sizes the windows ([`window_end`],
+/// [`block_window_end`]), so a transport buffer holds one window of slots or
+/// blocks (at most one chunk, or one oversized item), never the whole
+/// system, and it caps the message the MPI library reduces at once.
 const REDUCE_CHUNK: usize = 1 << 24;
 
 /// Header elements per block: `i`, `j`, `|da|`, `|db|`, `|pos_da|`, `|pos_db|`.
