@@ -83,6 +83,10 @@ def spin_components(store, bounds, ref: Reference, world=None) -> tuple[float, f
             ex = float(contract("iajb,ibja->", t, g))
             e_os += weight * os_
             e_ss += weight * (os_ - ex)
+            # Release this pair before the next is built: otherwise the old g
+            # and t are still alive while the next g is allocated (three
+            # pair blocks, and three batches, at the peak).
+            del g, t, bj
     return e_os, e_ss
 
 
