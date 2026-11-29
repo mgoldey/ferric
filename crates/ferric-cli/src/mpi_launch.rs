@@ -14,6 +14,11 @@
 //!
 //! With N > 1 ranks:
 //!
+//! * **Memory budget.** An unset budget is agreed once, at start-up
+//!   (`ferric_core::memory::agree_unset_budget`): every rank takes the
+//!   smallest rank's share of its free memory, and the smallest budget
+//!   variable any rank set. An explicit `[memory] budget_gb` is per rank as
+//!   given (every rank reads the same input).
 //! * **Threads.** Without `RAYON_NUM_THREADS`, the global rayon pool takes
 //!   `ferric_core::parallel::plan_rank_threads`: the node's physical cores
 //!   split among its ranks, capped to the cores the launcher bound this rank
@@ -182,6 +187,11 @@ impl Launch {
             ferric_core::timing::silence();
         }
         streams::apply(out, &tag);
+        // One unset budget for every rank, agreed here, at a serial point
+        // every rank reaches: the smallest rank's share of its free memory
+        // (and of a budget variable set per rank), so a budget-driven choice
+        // (a tensor's precision or tier, a block size) is one choice.
+        ferric_core::memory::agree_unset_budget(&ctx);
         if ctx.is_root() {
             if let Some(Some(w)) = THREAD_WARNING.get() {
                 eprintln!("{w}");
