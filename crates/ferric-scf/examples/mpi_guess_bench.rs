@@ -58,7 +58,13 @@ fn main() {
             }
             (times, hash)
         })
-        .expect("rank pool");
+        // A pool that cannot be built fails before this rank's first
+        // collective, while its peers may already wait in it: end the whole
+        // job (MPI_Abort) rather than leave them there.
+        .unwrap_or_else(|e| {
+            eprintln!("mpi_guess_bench: rank {}: {e}", ctx.rank);
+            ferric_core::parallel::abort_mpi(1)
+        });
 
     let first = times[0];
     let best = times.iter().copied().fold(f64::INFINITY, f64::min);
