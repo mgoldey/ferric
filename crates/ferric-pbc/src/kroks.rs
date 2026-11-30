@@ -1,7 +1,8 @@
 //! k-point restricted open-shell HF / Kohn-Sham (`solve_krohf`,
 //! `solve_kroks`): the k-mesh analogue of [`crate::rohf::gamma_roks`], with
 //! LDA, GGA, global-hybrid and range-separated-hybrid functionals, and the
-//! pure SCAN / r2SCAN meta-GGAs (energy, force and stress on the dense-AFT J/K).
+//! pure SCAN / r2SCAN meta-GGAs (energy, force and stress on the dense-AFT J/K)
+//! and the SCAN0 hybrid (energy only, issue #492).
 //!
 //! One spatial orbital set per k with closed (2), open (1) and virtual (0)
 //! levels; the per-spin Focks of the k-point UHF/UKS,
@@ -414,9 +415,9 @@ pub fn solve_kroks_keep(
 /// evaluator): LDA, GGA, global hybrids
 /// ([`crate::dft::resolve_periodic_functional`]), range-separated hybrids
 /// ([`crate::rsh::resolve_periodic_functional_rsh`]: no range-separated
-/// meta-GGA, VV10 or double hybrid) and the pure SCAN / r2SCAN meta-GGAs
-/// (with the library force and stress, dense-AFT J/K). Any other meta-GGA is
-/// refused by name.
+/// meta-GGA other than the closed-shell LC-TMLYP, VV10 or double hybrid), the
+/// pure SCAN / r2SCAN meta-GGAs (with the library force and stress, dense-AFT
+/// J/K) and the SCAN0 hybrid (energy). Any other meta-GGA is refused by name.
 pub fn resolve_kroks_functional(name: &str) -> Result<(), FerricError> {
     crate::kuks::resolve_open_shell_k_functional(name, "ROKS")
 }

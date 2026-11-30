@@ -4317,8 +4317,8 @@ def run_rks_gamma(
     neighbour_switch: float = 0.0,
 ) -> GammaRksResult:
     """Closed-shell Gamma-point periodic RKS; open shells raise ValueError.
-    Meta-GGA: only SCAN / r2SCAN / TPSS; with_gradient / with_stress route the
-    Gamma SCF through the 1x1x1 k-point force / stress (jk="dense" only).
+    Meta-GGA: only SCAN / r2SCAN / TPSS and the hybrids SCAN0 / TPSSh;
+    with_gradient / with_stress route the Gamma SCF through the 1x1x1 k-point force / stress (jk="dense" only).
     Range-separated hybrids (HSE06, CAM-B3LYP, wB97X): attenuated K via the
     k = 0 point of the k-point RSH exchange (dense or RS-GDF); with_gradient /
     with_stress run for HSE06 and CAM-B3LYP on jk="dense" (the 1x1x1 k-point
@@ -4454,15 +4454,15 @@ def run_rks_kpts(
     neighbour_switch: float = 0.0,
 ) -> KpointRksResult:
     """Closed-shell k-point RKS (LDA / GGA / global hybrids and the pure
-    meta-GGAs SCAN / r2SCAN / TPSS, and the range-separated
+    meta-GGAs SCAN / r2SCAN / TPSS, the hybrid meta-GGAs SCAN0 / TPSSh, and the range-separated
     hybrids HSE06, CAM-B3LYP and wB97X with either J/K; with_gradient /
     with_stress run for HSE06 and CAM-B3LYP on either J/K, wB97X is
-    energy only). VV10, hybrid meta-GGAs, and TPSS derivatives on jk="rsgdf"
-    raise
+    energy only). VV10, other hybrid meta-GGAs (M06-2X, r2SCAN0), and
+    TPSS / SCAN0 / TPSSh derivatives on jk="rsgdf" raise
     ValueError naming the unsupported feature; ECP cells are supported,
     derivatives included. with_gradient=True gives result.gradient() (the
     analytic force, Hartree/Bohr per cell) and with_stress=True result.stress()
-    (Hartree/Bohr^3), with either jk (TPSS: jk="dense" only); range_split with
+    (Hartree/Bohr^3), with either jk (TPSS, SCAN0, TPSSh: jk="dense" only); range_split with
     either runs for any non-meta-GGA functional at any lambda (a meta-GGA with
     a split is a ValueError). Set neighbour_cutoff (Angstrom)
     explicitly with with_gradient / with_stress or finite differences: the
@@ -4499,7 +4499,8 @@ def run_uks_kpts(
     """k-point UKS (LDA / GGA / global hybrids; spin state from the Molecule's
     multiplicity, electrons per cell). Mesh, ewald_start and jk as
     run_uhf_kpts, functional and grid as run_rks_kpts. SCAN / r2SCAN (energy,
-    with_gradient and with_stress on either J/K) and the
+    with_gradient and with_stress on either J/K), the SCAN0 hybrid (energy
+    only; its derivatives raise) and the
     range-separated (CAM) GGA hybrids (energy on either J/K; any libxc one is
     accepted, "HSE06" and "HYB_GGA_XC_CAM_B3LYP" are pinned, open-shell
     "HYB_GGA_XC_WB97X" is accepted, not pinned; with_gradient and with_stress
@@ -4538,7 +4539,7 @@ def run_roks_kpts(
     """k-point ROKS (restricted open-shell Kohn-Sham, Roothaan effective Fock)
     with the arguments of run_uks_kpts; LDA / GGA / global hybrids and the
     range-separated (CAM) GGA hybrids on either J/K, SCAN / r2SCAN on
-    jk="dense" only (TPSS, other meta-GGAs and a meta-GGA with jk="rsgdf"
+    jk="dense" only (SCAN0: energy only; TPSS, other meta-GGAs and a meta-GGA with jk="rsgdf"
     raise). with_gradient / with_stress run with jk="dense" or the unsplit
     jk="rsgdf" (range-separated hybrids: HSE06 / CAM-B3LYP, wB97X raises;
     SCAN / r2SCAN: jk="dense"); converge grad_conv well below 1e-5 for the

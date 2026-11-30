@@ -164,12 +164,26 @@ fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
         ),
         "{e}"
     );
-    // Hybrid meta-GGA and the raw TPSS component names stay refused by the
-    // energy gate (TPSS itself has a force: `printed_force_equals_the_library_force_for_meta_gga`).
-    for f in ["TPSSh", "MGGA_X_TPSS", "wB97X-V"] {
+    // Hybrid meta-GGAs other than SCAN0 / TPSSh and the raw TPSS component
+    // names stay refused by the energy gate (TPSS itself has a force:
+    // `printed_force_equals_the_library_force_for_meta_gga`; SCAN0 / TPSSh have
+    // one too, `periodic_mgga_hybrid_derivs.rs`).
+    for f in ["M06-2X", "MGGA_X_TPSS", "wB97X-V"] {
         let e = refused(&run(&loose_input("mgga-ref", f, "[1, 1, 2]", DENSE)), f);
         assert!(e.contains("[cell] kmesh with functional"), "{f}: {e}");
     }
+    // The SCAN0 / TPSSh hybrid force is validated on the dense J/K only.
+    let e = refused(
+        &run(&loose_input("tpssh-gdf", "TPSSh", "[1, 1, 2]", RSGDF)),
+        "tpssh-gdf",
+    );
+    assert!(
+        e.contains(
+            "the k-point hybrid meta-GGA force and stress are validated on the dense-AFT J/K \
+             only"
+        ),
+        "{e}"
+    );
     // TPSS derivatives are validated on the dense J only: RS-GDF is refused
     // by name (SCAN / r2SCAN on RS-GDF stay accepted: the meta-GGA test).
     let e = refused(

@@ -8409,10 +8409,11 @@ impl PeriodicRoute {
                         self.label(),
                         if self == PeriodicRoute::Rks {
                             "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN / \
-                             TPSS meta-GGAs and range-separated hybrids"
+                             TPSS meta-GGAs, the SCAN0 / TPSSh hybrid meta-GGAs and \
+                             range-separated hybrids"
                         } else {
                             "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN \
-                             meta-GGAs and range-separated hybrids"
+                             meta-GGAs, the SCAN0 hybrid meta-GGA and range-separated hybrids"
                         }
                     )
                 })
@@ -9085,7 +9086,7 @@ fn check_kpoint_roks_mgga_jk(
     }
 }
 
-/// Gamma-point meta-GGA: closed-shell RKS, SCAN / r2SCAN / TPSS; the UKS and
+/// Gamma-point meta-GGA: closed-shell RKS, SCAN / r2SCAN / TPSS, the SCAN0 / TPSSh hybrids and the range-separated LC-TMLYP (library `check_gamma_rks_request`); the UKS and
 /// ROKS routes, the SCAN / r2SCAN energy on the dense-AFT J/K (the library
 /// request gates; the RS-GDF J/K and any other meta-GGA are refused by name,
 /// the force by `check_optimize_gate`). Plan time.
@@ -9109,8 +9110,7 @@ fn check_gamma_meta_gga(
                 .map_err(|e| format!("[dft] functional {f:?} at the Gamma point: {e}"))
         }
         Some(f) if route == PeriodicRoute::Rks && ferric_pbc::dft::is_meta_gga_name(f) => {
-            ferric_pbc::dft::resolve_gamma_rks_functional(f)
-                .map(|_| ())
+            ferric_pbc::dft::check_gamma_rks_request(f, &[], false)
                 .map_err(|e| format!("[dft] functional {f:?} at the Gamma point: {e}"))
         }
         _ => Ok(()),

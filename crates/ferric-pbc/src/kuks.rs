@@ -1,5 +1,5 @@
 //! k-point open-shell Kohn-Sham DFT (`solve_kuks`: LDA, GGA, global hybrids,
-//! and the pure SCAN / r2SCAN meta-GGAs, energy only):
+//! the pure SCAN / r2SCAN meta-GGAs and the SCAN0 hybrid, energy only):
 //! the spin-polarized generalization of [`crate::kdft`] on the SCF skeleton
 //! of [`crate::kuscf`] (k-point UHF).
 //!
@@ -25,9 +25,11 @@
 //! ewald from that density) and the per-spin gaps are checked against
 //! `a·v_M`.
 //!
-//! Meta-GGA (issue #355): ONLY the pure SCAN / r2SCAN, on the dense-AFT or
-//! the RS-GDF J/K (any other meta-GGA and a meta-GGA hybrid are refused by
-//! name; a pure meta-GGA has no exact exchange, so the J/K route enters only
+//! Meta-GGA (issue #355): ONLY the pure SCAN / r2SCAN and (issue #492) the
+//! SCAN0 global hybrid, on the dense-AFT or the RS-GDF J/K (any other
+//! meta-GGA and hybrid meta-GGA, TPSSh included, are refused by name; SCAN0
+//! adds only the unchanged hybrid K scaled by a, anchored in
+//! `tests/pbc_mgga_hybrid_open.rs`; a pure meta-GGA has no exact exchange, so the J/K route enters only
 //! through `J`, and the tau path is the same object on both routes,
 //! `tests/pbc_kuks_mgga_rsgdf.rs`, issue #492). The
 //! per-spin kinetic-energy density is
@@ -128,10 +130,12 @@ pub(crate) fn resolve_open_shell_k_functional(name: &str, route: &str) -> Result
     if range_separated {
         crate::rsh::resolve_periodic_functional_rsh(name)?;
     } else if crate::dft::is_meta_gga_name(name) {
-        if !crate::kxcgrad::is_validated_mgga(name) {
+        if !crate::kxcgrad::is_validated_open_mgga_energy(name) {
             return Err(PeriodicDftError::Unsupported {
                 feature: "meta-GGA",
-                reason: format!("{name}: k-point {route} supports only the pure SCAN / r2SCAN"),
+                reason: format!(
+                    "{name}: k-point {route} supports only the pure SCAN / r2SCAN and the SCAN0 hybrid"
+                ),
             }
             .into());
         }

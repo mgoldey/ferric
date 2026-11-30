@@ -51,7 +51,7 @@ input reference, `site/src/reference/input.md`, `[cell]` section):
 | RHF, UHF, ROHF | yes | yes | `dense`, `rsgdf` | yes | yes |
 | RKS, UKS, ROKS, LDA/GGA/global hybrid | yes | yes | `dense`, `rsgdf` | yes | yes |
 | RKS, UKS, ROKS, range-separated hybrid | yes | per route | `dense`, `rsgdf` | HSE06, CAM-B3LYP | per route |
-| RKS, UKS, ROKS, SCAN/r2SCAN/TPSS | per route | per route | per route | per route | per route |
+| RKS, UKS, ROKS, SCAN/r2SCAN/TPSS/SCAN0/TPSSh | per route | per route | per route | per route | per route |
 | MP2, dRPA (RHF reference) | yes | yes | per route | no | no |
 
 "Per route" means the input reference lists which spin route and builder

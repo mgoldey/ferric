@@ -14,7 +14,7 @@ checked by `scripts/pbc_ewald_pairft_stress_sympy.py`.
 | | Gamma point | k-point mesh (`kmesh`) |
 |---|---|---|
 | SCF | RHF, UHF, ROHF | RHF, UHF, ROHF |
-| Kohn-Sham | RKS, UKS, ROKS: LDA, GGA, global hybrids; range-separated (CAM) GGA hybrids; SCAN / r2SCAN / TPSS on the routes listed in [the input reference](../reference/input.md#cell) | RKS, UKS, ROKS with the same families (per-route functional limits in the input reference) |
+| Kohn-Sham | RKS, UKS, ROKS: LDA, GGA, global hybrids; range-separated (CAM) GGA hybrids; SCAN / r2SCAN / TPSS, the SCAN0 / TPSSh hybrid meta-GGAs and the range-separated meta-GGA `HYB_MGGA_XC_LC_TMLYP` (energy) on the routes listed in [the input reference](../reference/input.md#cell) | RKS, UKS, ROKS with the same families (per-route functional limits in the input reference) |
 | Correlation | MP2, dRPA on the RHF reference (open-shell UMP2 / URPA library-only) | MP2, dRPA on the RHF reference |
 | Nuclear forces | analytic, every SCF route; CLI `task = "optimize"` (atoms move, lattice fixed) | analytic; CLI `task = "optimize"` |
 | Stress | analytic, Python `with_stress=True` | analytic, Python `with_stress=True` and CLI `[cell] stress = true` |
