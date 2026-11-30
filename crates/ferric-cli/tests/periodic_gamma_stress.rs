@@ -380,8 +380,8 @@ fn gamma_roks_hse06_rsgdf_stress_equals_the_library() {
 /// * workspace + exchange + SCF J/K: the three together run, and the stress
 ///   equals the library's bit for bit (the charge changes no bit).
 ///
-/// The bisection resolves the workspace to a quarter of the smaller resident
-/// object, so each half-object margin clears it. The thresholds come from the
+/// The workspace is measured exactly (one byte less is refused), so each
+/// half-object margin clears it. The thresholds come from the
 /// library's own ledger, not hard-coded bytes.
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]

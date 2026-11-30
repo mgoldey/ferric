@@ -846,8 +846,8 @@ fn lib_gamma_stress(r: &Run) -> (f64, Vec<f64>) {
 /// The memory the routed Gamma range-separated-hybrid STRESS of `r` needs,
 /// measured on the library's own ledger: [`StressMemory`], `workspace` = the
 /// smallest `KStressConfig::budget_bytes` the stress passes with NOTHING
-/// else charged (bisection on the one SCF, to a quarter of the smaller of the
-/// two resident objects), plus the bytes of the two objects that stay alive
+/// else charged (found exactly, on the one SCF, by raising the budget by each
+/// refusal's shortfall), plus the bytes of the two objects that stay alive
 /// beside the workspace: the kept exchange
 /// (`GammaRshExchange::resident_bytes`) and the SCF's own J/K.
 pub fn rsh_stress_memory(r: &Run) -> StressMemory {
@@ -865,22 +865,49 @@ pub fn rsh_stress_memory(r: &Run) -> StressMemory {
             }
             .map(|_| ())
         };
-        let tol = (ex.resident_bytes().min(jk) / 4).max(1);
-        let (mut lo, mut hi) = (1usize, 1usize << 34);
-        assert!(run(lo).is_err() && run(hi).is_ok());
-        while hi - lo > tol {
-            let mid = lo + (hi - lo) / 2;
-            if run(mid).is_ok() {
-                hi = mid;
-            } else {
-                lo = mid;
+        // Failure-driven ascent: a refused run names the allocation it could
+        // not fit ("({bytes} bytes; {left} of the {budget} byte budget
+        // left)"), so raising the budget by exactly `bytes - left` admits that
+        // allocation and the next run fails (cheaply) at a later one. The
+        // ledger is deterministic, so the first budget that passes is the
+        // smallest passing workspace, reached in about as many runs as the
+        // stress has ledger stages, with only the last one a full stress (a
+        // bisection needed ~25 full or partial stresses and timed out in CI).
+        let shortfall = |e: &str| -> usize {
+            let num = |t: &str| -> usize {
+                t.trim()
+                    .parse()
+                    .unwrap_or_else(|_| panic!("unparsable ledger number in: {e}"))
+            };
+            let open = e.rfind(" (").expect("ledger message");
+            let rest = &e[open + 2..];
+            let (bytes, rest) = rest.split_once(" bytes; ").expect("ledger message");
+            let (left, _) = rest.split_once(" of the ").expect("ledger message");
+            (num(bytes) - num(left)).max(1)
+        };
+        let mut budget = 1usize;
+        let mut steps = 0;
+        loop {
+            match run(budget) {
+                Ok(()) => break,
+                Err(e) => {
+                    let e = e.to_string();
+                    assert!(e.contains("byte budget left"), "not a ledger refusal: {e}");
+                    budget += shortfall(&e);
+                }
             }
+            steps += 1;
+            assert!(steps < 1000, "the budget ascent did not converge");
         }
+        assert!(
+            run(budget - 1).is_err(),
+            "the ascent must stop at the threshold"
+        );
         StressMemory {
-            workspace: hi,
+            workspace: budget,
             exchange: ex.resident_bytes(),
             scf_jk: jk,
-            tol,
+            tol: 1,
         }
     })
 }
@@ -888,13 +915,13 @@ pub fn rsh_stress_memory(r: &Run) -> StressMemory {
 /// What [`rsh_stress_memory`] measured, in bytes.
 #[derive(Debug, Clone, Copy)]
 pub struct StressMemory {
-    /// Smallest passing workspace budget (within `tol` above the true one).
+    /// Smallest passing workspace budget (exact: one byte less is refused).
     pub workspace: usize,
     /// The kept attenuated exchange, resident during the stress.
     pub exchange: usize,
     /// The SCF's own Gamma J/K, resident during the stress.
     pub scf_jk: usize,
-    /// The bisection's resolution.
+    /// The resolution of `workspace` in bytes (1: exact).
     pub tol: usize,
 }
 
