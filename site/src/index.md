@@ -21,7 +21,7 @@ capability is checked is graded in
 [Capabilities and validation](./reference/validation.md).
 
 ```bash
-pip install ferric      # Linux x86_64, Python 3.10–3.13
+pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; Python 3.10–3.13
 ```
 
 ## Start here

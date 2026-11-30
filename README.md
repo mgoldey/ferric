@@ -12,7 +12,7 @@ ferric is the bottom layer of a three-repository stack with
 ## Install
 
 ```bash
-pip install ferric      # Linux x86_64, CPython 3.10–3.13
+pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; CPython 3.10–3.13
 ```
 
 The wheel needs no compiler. To change ferric itself or to use MPI, build from
@@ -112,7 +112,7 @@ shells or gradients is tabulated in
 ## Use it from Avogadro
 
 The [`avogadro-ferric`](plugins/avogadro-ferric/) plugin runs ferric from
-inside [Avogadro 2](https://avogadro.cc) (2.1.0 or later, Linux x86_64): QM
+inside [Avogadro 2](https://avogadro.cc) (2.1.0 or later, on the platforms with a wheel): QM
 energies and gradients for Avogadro's optimizer, Löwdin, Hirshfeld and CHELPG
 charges with the QM electrostatic potential, single points, geometry
 optimization, animated frequencies, molecular orbitals, and a ferric input

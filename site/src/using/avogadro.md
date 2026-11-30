@@ -3,8 +3,9 @@
 [Avogadro 2](https://avogadro.cc) can run ferric from its menus through the
 `avogadro-ferric` package plugin, which lives in this repository at
 `plugins/avogadro-ferric/`. You need Avogadro 2.1.0 or later on Linux x86_64,
-because ferric publishes wheels for that platform only. The plugin installs
-ferric 0.1.0rc11 or newer from PyPI by itself.
+macOS arm64 (Apple Silicon) or Windows x86_64, the platforms ferric publishes
+wheels for (see [Installation](./installation.md)). The plugin installs
+ferric 0.1.0rc12 or newer from PyPI by itself.
 
 ## What it adds
 
