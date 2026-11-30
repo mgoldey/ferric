@@ -34,12 +34,24 @@ install by hand:
 1. Clone the plugin into Avogadro's plugin directory. It is mirrored on its
    own at [github.com/mgoldey/avogadro-ferric](https://github.com/mgoldey/avogadro-ferric),
    so you do not need the whole ferric repository. Set `P` to the plugin
-   directory for your Avogadro (quoted: the macOS path contains a space):
+   directory for your Avogadro, running only the one line for your platform
+   (quoted: the macOS path contains a space):
 
    ```sh
    P="$HOME/.local/share/OpenChemistry/Avogadro/plugins"                 # Linux
+   ```
+
+   ```sh
    P="$HOME/Library/Application Support/OpenChemistry/Avogadro/plugins"  # macOS
+   ```
+
+   ```sh
    P="$HOME/.var/app/org.openchemistry.Avogadro2/data/OpenChemistry/Avogadro/plugins"  # Flathub
+   ```
+
+   then
+
+   ```sh
    git clone https://github.com/mgoldey/avogadro-ferric.git "$P/avogadro-ferric"
    ```
 
