@@ -8221,11 +8221,11 @@ pub struct CellCfg {
     pub drpa_energy: Option<String>,
     /// k-point SCF orbital-gradient threshold (`kmesh` only; default 1e-9).
     pub grad_conv: Option<f64>,
-    /// Print the analytic 3x3 stress tensor of the converged k-point SCF
+    /// Print the analytic 3x3 stress tensor of the converged SCF
     /// (Hartree/Bohr^3 and GPa) and write it to the run log's `run_end`
-    /// record. `kmesh` with `task = "energy"` on rhf / uhf / rohf / ksdft
-    /// only; the same functional and J/K allowlists as the Python bindings'
-    /// `with_stress`. Default false.
+    /// record. `task = "energy"` on rhf / uhf / rohf / ksdft, at the Gamma
+    /// point or with `kmesh`; the same functional and J/K allowlists as the
+    /// Python bindings' `with_stress`. Default false.
     pub stress: Option<bool>,
     /// Periodic XC grid radial points (Kohn-Sham routes only; default 75).
     pub n_radial: Option<usize>,
@@ -8372,8 +8372,8 @@ impl PeriodicRoute {
     /// Single k-point capability check: `Ok(())` when a `[cell] kmesh` run
     /// of this route (with `functional` on a Kohn-Sham route) has a driver,
     /// else a typed refusal naming what is not yet supported. This is the
-    /// one place to widen when a k-point driver lands (ROKS meta-GGA and
-    /// range-separated hybrids, hybrid meta-GGA, ...); the dispatcher in
+    /// one place to widen when a k-point driver lands (hybrid meta-GGA,
+    /// open-shell TPSS, ...); the dispatcher in
     /// `periodic.rs` must gain the matching arm.
     ///
     /// Energy gate: LDA, GGA, global hybrids and the range-separated hybrids
@@ -8495,9 +8495,11 @@ pub struct PeriodicPlan {
     /// `method.task = "optimize"`: Gamma-point SCF routes (RHF/UHF/ROHF/RKS/
     /// UKS/ROKS) and k-point RHF/UHF, either J/K, atoms only at a fixed lattice.
     pub optimize: bool,
-    /// `[cell] stress = true`: a k-point `task = "energy"` run also computes
-    /// and prints the analytic stress tensor (the gates of the Python
-    /// `with_stress` path, `ferric_pbc::kxcgrad::check_kpoint_deriv_*`).
+    /// `[cell] stress = true`: a `task = "energy"` run (Gamma point or k-point
+    /// mesh) also computes and prints the analytic stress tensor (the gates of
+    /// the Python `with_stress` path: `ferric_pbc::kxcgrad::
+    /// check_kpoint_deriv_*` at a mesh, `ferric_pbc::dft::check_gamma_*_request`
+    /// at the Gamma point).
     pub stress: bool,
 }
 
@@ -8636,12 +8638,9 @@ fn resolve_gdf_omega_auto(
 /// Resolve the opt-in `[cell] range_split` key. Energy runs (Gamma or
 /// kmesh) on jk = "rsgdf" only. `false` is today's construction, which every
 /// route runs, so it is accepted anywhere. An explicit λ must be finite and
-/// > 0.
-fn resolve_range_split(
-    key: Option<RangeSplitKey>,
-    rsgdf: bool,
-    optimize: bool,
-) -> Result<Option<f64>, String> {
+/// > 0. Whether a force or stress may be asked of the split is the library
+/// gate's ([`check_split_deriv_request`]).
+fn resolve_range_split(key: Option<RangeSplitKey>, rsgdf: bool) -> Result<Option<f64>, String> {
     let lambda = match key {
         None | Some(RangeSplitKey::Flag(false)) => return Ok(None),
         Some(RangeSplitKey::Lambda(l)) => cell_positive("range_split", l)?,
@@ -8654,15 +8653,49 @@ fn resolve_range_split(
                 .into(),
         );
     }
-    if optimize {
-        return Err(
-            "[cell] range_split is not supported with method.task = \"optimize\": the \
-             CLI optimizer is not wired to the range-split RS-GDF forces. Use \
-             task = \"energy\" or remove range_split"
-                .into(),
-        );
-    }
     Ok(Some(lambda))
+}
+
+/// The library's range-split derivative gate
+/// (`ferric_pbc::rsgdf::split_gate::check_range_split_deriv`, the one the
+/// Python `with_gradient` / `with_stress` run, so the two cannot diverge) for
+/// a plan whose `jk` carries a split; `what` names the request in this CLI's
+/// vocabulary. No split passes.
+fn check_split_deriv_request(
+    route: PeriodicRoute,
+    functional: Option<&str>,
+    jk: &PeriodicJk,
+    kpoints: bool,
+    deriv: ferric_pbc::kxcgrad::Deriv,
+    what: &str,
+) -> Result<(), String> {
+    use ferric_pbc::rsgdf::split_gate::{
+        check_range_split_deriv, SplitDerivRequest, SplitDerivRoute,
+    };
+    let PeriodicJk::RsGdf {
+        range_split: Some(lambda),
+        ..
+    } = jk
+    else {
+        return Ok(());
+    };
+    let route = match route {
+        PeriodicRoute::Rhf => SplitDerivRoute::Rhf,
+        PeriodicRoute::Uhf => SplitDerivRoute::Uhf,
+        PeriodicRoute::Rohf => SplitDerivRoute::Rohf,
+        PeriodicRoute::Rks => SplitDerivRoute::Rks,
+        PeriodicRoute::Uks => SplitDerivRoute::Uks,
+        PeriodicRoute::Roks => SplitDerivRoute::Roks,
+        // Correlated routes are refused before any derivative gate.
+        PeriodicRoute::Mp2 | PeriodicRoute::Drpa => return Ok(()),
+    };
+    let req = SplitDerivRequest {
+        route,
+        functional,
+        lambda: *lambda,
+        gamma_point: !kpoints,
+    };
+    check_range_split_deriv(&req, &[deriv]).map_err(|e| format!("{what}: {e}"))
 }
 
 /// Resolve the `[cell] sr_column_rotation` key to `(on, note)`. `false` is
@@ -8708,7 +8741,7 @@ fn resolve_sr_knobs(
     kpoints: bool,
     optimize: bool,
 ) -> Result<(PeriodicJk, (bool, &'static str)), String> {
-    let range_split = resolve_range_split(c.range_split, rsgdf, optimize)?;
+    let range_split = resolve_range_split(c.range_split, rsgdf)?;
     let rotation = resolve_sr_column_rotation(c.sr_column_rotation, rsgdf)?;
     let auto = resolve_gdf_omega_auto(c.gdf_omega, kpoints, optimize)?;
     Ok((jk_with_sr_knobs(jk, range_split, auto), rotation))
@@ -8778,10 +8811,44 @@ fn check_optimize_gate(
         .map_err(|e| format!("method.task = \"optimize\" with [cell] kmesh: {e}"))
 }
 
-/// `[cell] stress`: the k-point analytic stress of a `task = "energy"` run.
-/// Every refusal names the key. The functional and meta-GGA/J-K gates are the
-/// ones the Python `with_stress` path runs (`ferric_pbc::kxcgrad::
-/// check_kpoint_deriv_functional` / `_cell`), so the two cannot diverge.
+/// The Gamma-point stress gates, the library's own (the ones the Python
+/// `run_*_gamma(with_stress=True)` runs, so the two cannot diverge): the
+/// closed-shell request gate (`check_gamma_rks_request`: validated
+/// range-separated hybrids on either J/K, SCAN / r2SCAN / TPSS on the dense-AFT
+/// J only), the open-shell ones (`check_gamma_uks_request`,
+/// `check_gamma_roks_request`: no open-shell meta-GGA derivatives, no ROKS
+/// range-separated stress) and, for ROHF / ROKS, the missing RS-GDF entry
+/// point. Every refusal names the key.
+fn check_gamma_stress_request(
+    route: PeriodicRoute,
+    functional: Option<&str>,
+    rsgdf: bool,
+    what: &str,
+) -> Result<(), String> {
+    use ferric_pbc::kxcgrad::Deriv::Stress;
+    let f = functional.unwrap_or("LDA");
+    let gate = match route {
+        PeriodicRoute::Rks => ferric_pbc::dft::check_gamma_rks_request(f, &[Stress], rsgdf),
+        PeriodicRoute::Uks => ferric_pbc::dft::check_gamma_uks_request(f, &[Stress]),
+        PeriodicRoute::Roks => ferric_pbc::dft::check_gamma_roks_request(f, &[Stress]),
+        _ => Ok(()),
+    };
+    gate.map_err(|e| format!("{what}: {e}"))?;
+    if rsgdf && matches!(route, PeriodicRoute::Rohf | PeriodicRoute::Roks) {
+        return Err(format!(
+            "{what}: {}",
+            ferric_pbc::stress::RO_RSGDF_STRESS_MSG
+        ));
+    }
+    Ok(())
+}
+
+/// `[cell] stress`: the analytic stress of a `task = "energy"` run, at the
+/// Gamma point or a k-point mesh. Every refusal names the key. The functional
+/// and meta-GGA/J-K gates are the ones the Python `with_stress` path runs
+/// (`ferric_pbc::kxcgrad::check_kpoint_deriv_functional` / `_cell` at a mesh,
+/// [`check_gamma_stress_request`] at the Gamma point), so the two cannot
+/// diverge.
 fn resolve_stress(
     key: Option<bool>,
     route: PeriodicRoute,
@@ -8801,31 +8868,26 @@ fn resolve_stress(
             route.label()
         ));
     }
-    if !kpoints {
-        return Err(format!(
-            "{what} needs [cell] kmesh: the CLI wires the k-point stress only (the Gamma-point \
-             stress is available from the Python run_*_gamma with_stress)"
-        ));
-    }
     if optimize {
         return Err(format!(
             "{what} is not available with method.task = \"optimize\" (fixed lattice, no \
              stress relaxation); use task = \"energy\""
         ));
     }
-    if let PeriodicJk::RsGdf {
-        range_split: Some(_),
-        ..
-    } = jk
-    {
-        return Err(format!(
-            "{what} is not available with [cell] range_split: the split RS-GDF stress is not \
-             wired; remove range_split"
-        ));
+    check_split_deriv_request(
+        route,
+        functional,
+        jk,
+        kpoints,
+        ferric_pbc::kxcgrad::Deriv::Stress,
+        what,
+    )?;
+    let rsgdf = matches!(jk, PeriodicJk::RsGdf { .. });
+    if !kpoints {
+        return check_gamma_stress_request(route, functional, rsgdf, what).map(|()| true);
     }
     if route.kohn_sham() {
         let f = functional.unwrap_or("LDA");
-        let rsgdf = matches!(jk, PeriodicJk::RsGdf { .. });
         ferric_pbc::kxcgrad::check_kpoint_deriv_functional(deriv_spin(route), rsgdf, f, what)?;
     }
     Ok(true)
@@ -9372,6 +9434,16 @@ pub fn periodic_plan(cfg: &Config, raw: &toml::Value) -> Result<Option<PeriodicP
     };
     let (jk, (sr_column_rotation, sr_column_rotation_note)) =
         resolve_sr_knobs(c, jk, rsgdf, kpoints, optimize)?;
+    if optimize {
+        check_split_deriv_request(
+            route,
+            functional.as_deref(),
+            &jk,
+            kpoints,
+            ferric_pbc::kxcgrad::Deriv::Force,
+            "method.task = \"optimize\" with [cell] range_split",
+        )?;
+    }
     periodic_raw_key_check(raw, route, kpoints, rsgdf, optimize)?;
     let stress = resolve_stress(
         c.stress,
@@ -10021,13 +10093,17 @@ kind = "ccsd"
                 assert!(gate(spin, rsgdf, "HYB_GGA_XC_WB97X").is_err());
             }
         }
-        // SCAN / r2SCAN: closed shell on either J/K, UKS and ROKS on dense only.
+        // SCAN / r2SCAN: closed shell and UKS on either J/K, ROKS on dense only.
         for f in ["SCAN", "r2SCAN"] {
             gate(DerivSpin::Restricted, true, f).unwrap();
+            gate(DerivSpin::Unrestricted, true, f).unwrap();
             for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
                 gate(spin, false, f).unwrap();
-                assert!(gate(spin, true, f).is_err(), "{spin:?} {f} rsgdf");
             }
+            assert!(
+                gate(DerivSpin::RestrictedOpen, true, f).is_err(),
+                "ROKS {f} rsgdf"
+            );
         }
         // TPSS: closed shell on the dense-AFT J/K only.
         gate(DerivSpin::Restricted, false, "TPSS").unwrap();
@@ -10075,9 +10151,18 @@ kind = "ccsd"
         // ROHF/ROKS and UKS all take RS-GDF forces.
         assert!(ok(&opt("rohf", rsgdf, "")).optimize);
         assert!(ok(&opt("uhf", rsgdf, "[dft]\nfunctional = \"PBE\"")).optimize);
-        // A range split stays refused with optimize at a mesh.
+        // A range split with optimize at a mesh goes through the library
+        // gate: RHF passes, UKS has no split anchor (the gate's wording).
         let rs = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nkmesh = [1, 1, 2]\nrange_split = true";
-        assert!(err(&opt("rhf", rs, "")).contains("optimize"));
+        assert!(ok(&opt("rhf", rs, "")).optimize);
+        let e = err(&opt("uhf", rs, "[dft]\nfunctional = \"PBE0\""));
+        assert!(
+            e.contains("optimize")
+                && e.contains(
+                    "range_split with a force or stress is not supported on the k-point UKS"
+                ),
+            "{e}"
+        );
     }
 
     /// `[cell] stress = true` (issue #357): the k-point analytic stress of a
@@ -10124,18 +10209,85 @@ kind = "ccsd"
             let dft = format!("[dft]\nfunctional = \"{f}\"");
             assert!(ok(&h2("ksdft", &format!("{rs}\n{km}"), &dft)).stress, "{f}");
         }
-        // Split RS-GDF, Gamma point, optimize, correlated routes.
-        let e = err(&h2("rhf", &format!("{rs}\n{km}\nrange_split = true"), ""));
-        assert!(
-            e.contains("[cell] stress = true") && e.contains("range_split"),
-            "{e}"
-        );
-        let e = err(&h2("rhf", "stress = true", ""));
-        assert_eq!(
-            e,
-            "[cell] stress = true needs [cell] kmesh: the CLI wires the k-point stress only \
-             (the Gamma-point stress is available from the Python run_*_gamma with_stress)"
-        );
+        // Split RS-GDF (library gate: RHF, UHF, ROHF, RKS / ROKS PBE0 at a
+        // mesh), Gamma point, optimize, correlated routes.
+        let split = format!("{rs}\n{km}\nrange_split = true");
+        let pbe0 = "[dft]\nfunctional = \"PBE0\"";
+        for (kind, extra) in [
+            ("rhf", ""),
+            ("uhf", ""),
+            ("rohf", ""),
+            ("rhf", pbe0),
+            ("rohf", pbe0),
+        ] {
+            assert!(ok(&h2(kind, &split, extra)).stress, "{kind} {extra}");
+        }
+        for (kind, extra, route) in [
+            ("uhf", pbe0, "k-point UKS"),
+            ("rhf", pbe, "validated for PBE0"),
+        ] {
+            let e = err(&h2(kind, &split, extra));
+            assert!(
+                e.contains("[cell] stress = true") && e.contains(route),
+                "{kind}: {e}"
+            );
+        }
+        let e = err(&h2("rhf", &format!("{rs}\n{km}\nrange_split = 1.5"), ""));
+        assert!(e.contains("lambda <= 1"), "{e}");
+        // The Gamma point has the stress too, through the library gates the
+        // Python `run_*_gamma(with_stress=True)` runs: every route plans, and
+        // what the library refuses stays refused by name, naming the key.
+        for (kind, extra) in [
+            ("rhf", ""),
+            ("uhf", ""),
+            ("rohf", ""),
+            ("ksdft", ""),
+            ("rhf", pbe),
+            ("uhf", pbe),
+            ("rohf", pbe),
+            ("ksdft", HSE),
+            ("uhf", HSE),
+            ("ksdft", SCAN),
+        ] {
+            assert!(
+                ok(&h2(kind, "stress = true", extra)).stress,
+                "{kind} {extra}"
+            );
+        }
+        for (kind, extra, want) in [
+            // Gamma ROKS range-separated stress: no library entry.
+            (
+                "rohf",
+                HSE,
+                "the Gamma-point ROKS range-separated hybrid stress has no library entry",
+            ),
+            // Gamma open-shell meta-GGA derivatives: not implemented.
+            ("uhf", SCAN, "force and stress are not implemented"),
+            ("rohf", SCAN, "force and stress are not implemented"),
+            // Unvalidated range-separated hybrid.
+            ("ksdft", wb, "validated for HSE06 / CAM-B3LYP"),
+        ] {
+            let e = err(&h2(kind, "stress = true", extra));
+            assert!(
+                e.starts_with("[cell] stress = true: ") && e.contains(want),
+                "{kind} {extra}: {e}"
+            );
+        }
+        // ROHF / ROKS stress on RS-GDF J/K: no library entry point.
+        for (kind, extra) in [("rohf", ""), ("rohf", pbe)] {
+            let e = err(&h2(kind, &format!("{rs}\nstress = true"), extra));
+            assert_eq!(
+                e,
+                format!(
+                    "[cell] stress = true: {}",
+                    ferric_pbc::stress::RO_RSGDF_STRESS_MSG
+                ),
+                "{kind} {extra}"
+            );
+        }
+        // A closed-shell Gamma meta-GGA stress on RS-GDF: dense-AFT J only.
+        let e = err(&h2("ksdft", &format!("{rs}\nstress = true"), SCAN));
+        assert!(e.starts_with("[cell] stress = true: "), "{e}");
         let e = err(&opt("rhf", km, ""));
         assert!(
             e.contains("[cell] stress = true") && e.contains("optimize"),
@@ -10303,14 +10455,22 @@ kind = "ccsd"
         assert!(e.contains("range_split") && e.contains("rsgdf"), "{e}");
         let e = err(&h2("rhf", "kmesh = [1, 1, 2]\nrange_split = true", ""));
         assert!(e.contains("range_split") && e.contains("rsgdf"), "{e}");
-        // The RS-GDF forces are not wired to the CLI optimizer with a split.
-        for kind in ["rhf", "uhf", "rohf", "ksdft"] {
+        // The Gamma-point split force is the library's RHF / UHF only: the
+        // gate (`check_range_split_deriv`) refuses ROHF and Kohn-Sham, and a
+        // lambda above 1, naming the route.
+        for kind in ["rhf", "uhf"] {
+            let p = ok(&opt(kind, &format!("{RSGDF}\nrange_split = true"), ""));
+            assert!(p.optimize && split_of(&p).is_some(), "{kind}");
+        }
+        for (kind, route) in [("rohf", "Gamma-point ROHF"), ("ksdft", "Gamma-point RKS")] {
             let e = err(&opt(kind, &format!("{RSGDF}\nrange_split = true"), ""));
             assert!(
-                e.contains("range_split") && e.contains("optimize"),
+                e.contains("range_split") && e.contains("optimize") && e.contains(route),
                 "{kind}: {e}"
             );
         }
+        let e = err(&opt("rhf", &format!("{RSGDF}\nrange_split = 2.0"), ""));
+        assert!(e.contains("lambda <= 1"), "{e}");
         // `false` is the construction every route runs: accepted anywhere.
         let p = ok(&h2("rhf", "range_split = false", ""));
         assert!(matches!(p.jk, PeriodicJk::Dense { .. }));

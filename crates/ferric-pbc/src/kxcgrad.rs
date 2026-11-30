@@ -1005,16 +1005,17 @@ pub enum Deriv {
 ///   fit of `KRsGdf::build_rsh`).
 /// * RKS: the pure meta-GGAs SCAN and r2SCAN (either J/K) and TPSS (dense-AFT
 ///   J/K only; [`is_validated_mgga_deriv`]).
-/// * UKS: SCAN and r2SCAN on the dense-AFT J/K
+/// * UKS: SCAN and r2SCAN on either J/K
 ///   ([`crate::kuxcgrad::kpoint_uks_gradient`],
-///   [`crate::kuxcstress::kpoint_uks_stress`]).
+///   [`crate::kuxcstress::kpoint_uks_stress`]; RS-GDF validated against FD in
+///   `validation_pbc_kuks_mgga_rsgdf.rs`, #492).
 /// * ROKS: SCAN and r2SCAN on the dense-AFT J/K
 ///   ([`crate::kuxcgrad::kpoint_roks_gradient`],
 ///   [`crate::kuxcstress::kpoint_roks_stress`]; #492, wired #498), the only
 ///   J/K its meta-GGA SCF runs on.
 ///
 /// Refused by name: TPSS on RS-GDF and on UKS / ROKS, SCAN / r2SCAN on the
-/// UKS / ROKS RS-GDF J/K, hybrid meta-GGA and other range-separated hybrids
+/// ROKS RS-GDF J/K, hybrid meta-GGA and other range-separated hybrids
 /// (wB97X, ...).
 pub fn check_deriv_functional(
     spin: DerivSpin,
@@ -1051,12 +1052,15 @@ pub fn check_deriv_functional(
                  only (jk = \"dense\"); on jk = \"rsgdf\" only SCAN / r2SCAN have meta-GGA \
                  derivatives"
             )),
-            // UKS and ROKS: SCAN / r2SCAN on the dense-AFT J/K only.
+            // UKS and ROKS: SCAN / r2SCAN only.
             (_, _) if !scan_family => err(format!(
                 "the open-shell ({}) meta-GGA force and stress cover SCAN / r2SCAN only \
                  (TPSS is closed-shell only)",
                 spin.label()
             )),
+            // UKS: either J/K (RS-GDF validated against FD, #492 / #498).
+            (DerivSpin::Unrestricted, _) => Ok(()),
+            // ROKS: dense-AFT J/K only (its meta-GGA SCF refuses RS-GDF).
             (_, false) => Ok(()),
             (_, true) => err(format!(
                 "the open-shell ({}) meta-GGA force and stress run on the dense-AFT J/K only; \
@@ -1616,6 +1620,8 @@ mod force_allowlist_tests {
             (R, true, "r2SCAN"),
             (U, false, "SCAN"),
             (U, false, "R2SCAN"),
+            (U, true, "SCAN"),
+            (U, true, "r2SCAN"),
             (O, false, "SCAN"),
             (O, false, "r2SCAN"),
             (R, false, "TPSS"),
@@ -1638,12 +1644,6 @@ mod force_allowlist_tests {
             (O, true, wb, val),
             (O, false, wb, val),
             (
-                U,
-                true,
-                "SCAN",
-                "UKS) meta-GGA force and stress run on the dense-AFT",
-            ),
-            (
                 O,
                 true,
                 "SCAN",
@@ -1651,6 +1651,7 @@ mod force_allowlist_tests {
             ),
             (R, true, "TPSS", "validated on the dense-AFT J only"),
             (U, false, "TPSS", "TPSS is closed-shell only"),
+            (U, true, "TPSS", "TPSS is closed-shell only"),
             (
                 O,
                 false,

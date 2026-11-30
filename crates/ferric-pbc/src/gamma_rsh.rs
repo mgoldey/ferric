@@ -101,6 +101,19 @@ pub struct GammaRshExchange {
 }
 
 impl GammaRshExchange {
+    /// Bytes this exchange keeps resident between the SCF and the derivative
+    /// passes: the dense kernels ([`KDenseAftEri::resident_bytes`]) or the
+    /// RS-GDF fit's tensors ([`KRsGdf::resident_bytes`]). The prepared aux
+    /// basis and the config are O(natoms) and not counted. The k-point
+    /// stress / gradient ledger charges only its workspace, so a caller
+    /// deducts this (see [`derivative_budget`]).
+    pub fn resident_bytes(&self) -> usize {
+        match &self.src {
+            Source::Dense(e) => e.resident_bytes(),
+            Source::RsGdf(g) => g.gdf.resident_bytes(),
+        }
+    }
+
     /// Dense-AFT exchange (the test oracle: `nao^4` kernels, capped by
     /// `cfg.max_bytes`). `s` is the Gamma overlap.
     pub fn build_dense(
@@ -1023,4 +1036,22 @@ pub fn check_dense_budget(nao: usize, cap_bytes: usize) -> Result<(), FerricErro
         )));
     }
     Ok(())
+}
+
+/// The memory budget left for a routed Gamma range-separated-hybrid force or
+/// stress: the resolved `explicit` budget minus what stays resident while it
+/// runs, the kept exchange `ex` ([`GammaRshExchange::resident_bytes`]) and the
+/// SCF's own Gamma J/K (`scf_jk_resident`, the `resident_bytes` of the
+/// [`crate::DenseAftEri`] / [`crate::RsGdf`] still alive; 0 if dropped).
+/// Floored at 1 byte like [`crate::budget::derivative_budget`], which this
+/// composes. Pass the result as the `budget_bytes` of the derivative config.
+pub fn derivative_budget(
+    explicit: Option<usize>,
+    ex: &GammaRshExchange,
+    scf_jk_resident: usize,
+) -> usize {
+    crate::budget::derivative_budget(
+        explicit,
+        ex.resident_bytes().saturating_add(scf_jk_resident),
+    )
 }

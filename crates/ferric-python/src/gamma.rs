@@ -670,8 +670,15 @@ pub(crate) fn run_rhf_gamma(
         gradient: with_gradient,
         stress: with_stress,
     };
-    let range_split =
-        pbc::parse_range_split("run_rhf_gamma", range_split, auxbasis.is_some(), want)?;
+    let range_split = pbc::parse_range_split("run_rhf_gamma", range_split, auxbasis.is_some())?;
+    pbc::check_split_derivs(
+        "run_rhf_gamma",
+        range_split,
+        want,
+        ferric_pbc::rsgdf::split_gate::SplitDerivRoute::Rhf,
+        None,
+        true,
+    )?;
     let gdf_omega_bohr = pbc::parse_gdf_omega("run_rhf_gamma", gdf_omega, auxbasis.is_some())?;
     let sr_column_rotation =
         pbc::parse_sr_column_rotation("run_rhf_gamma", sr_column_rotation, auxbasis.is_some())?;

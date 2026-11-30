@@ -5,8 +5,10 @@
 //! basis carries p and d shells and to cells with a heavy (Li) atom.
 //!
 //! One anchor = one CLI run (`task = "optimize"` with `max_steps = 1`, so the
-//! returned geometry is a MOVED one, or `task = "energy"` with `[cell] stress
-//! = true`) whose `run_end` numbers must equal the library call at the same
+//! returned geometry is a MOVED one, or with `max_steps = 0` -- the gradient of
+//! the input geometry, one evaluation instead of two, which every cell here
+//! already sits at off every symmetry axis -- or `task = "energy"` with `[cell]
+//! stress = true`) whose `run_end` numbers must equal the library call at the same
 //! cell, mesh, grid and configs BIT FOR BIT. The library side restates the
 //! CLI's config builders field by field, exactly as the two H/STO-3G files do.
 //!
@@ -21,19 +23,24 @@ use ferric_core::mol::Molecule;
 use ferric_core::units::BOHR_RADIUS_ANGSTROM;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_pbc::dense_aft::DEFAULT_DENSE_AFT_PRECISION;
+use ferric_pbc::gamma_mgga::{gamma_rks_mgga_gradient, GammaMggaDerivConfig};
 use ferric_pbc::gamma_rsh::{
-    gamma_rks_any_keep, gamma_rks_rsh_gradient, gamma_uks_any_keep, gamma_uks_rsh_gradient,
-    GammaRshSizing,
+    gamma_rks_any_keep, gamma_rks_rsh_gradient, gamma_roks_any_keep, gamma_roks_rsh_gradient,
+    gamma_uks_any_keep, gamma_uks_rsh_gradient, GammaRshSizing,
 };
+use ferric_pbc::kroks::{KRohfConfig, KRoksConfig};
 use ferric_pbc::kstress::KStressConfig;
 use ferric_pbc::kxcgrad::{kpoint_rks_gradient, KRksGradConfig, KXcGrid};
 use ferric_pbc::kxcstress::{kpoint_rks_stress, KRksStressConfig};
-use ferric_pbc::rsgdf::DEFAULT_RSGDF_OMEGA;
+use ferric_pbc::rohf::GammaRoksConfig;
+use ferric_pbc::rsgdf::{DEFAULT_RANGE_SPLIT_LAMBDA, DEFAULT_RSGDF_OMEGA};
 use ferric_pbc::{
-    kpoint_uks_gradient, kpoint_uks_stress, periodic_hcore, solve_krks_keep, solve_kuks_keep, Cell,
-    DenseAftEri, ExxDiv, GammaRksConfig, GammaUhfIntegrals, GammaUksConfig, KDenseAftConfig,
-    KGradConfig, KPointMesh, KRksConfig, KScfConfig, KUksConfig, KUksGradConfig, KUksStressConfig,
-    MeshCentring, PeriodicGridConfig, PeriodicHcoreConfig, SrColumnRotation,
+    kpoint_roks_gradient, kpoint_roks_stress, kpoint_uks_gradient, kpoint_uks_stress,
+    periodic_hcore, solve_krks_keep, solve_kroks_keep, solve_kuks_keep, Cell, DenseAftEri, ExxDiv,
+    GammaRksConfig, GammaUhfIntegrals, GammaUksConfig, KDenseAftConfig, KGradConfig, KJkKind,
+    KPointMesh, KRksConfig, KRsGdfConfig, KScfConfig, KUksConfig, KUksGradConfig, KUksStressConfig,
+    MeshCentring, PeriodicGridConfig, PeriodicHcoreConfig, RangeSplit, RsGdfConfig,
+    SrColumnRotation,
 };
 use ferric_scf::rhf::RhfConfig;
 use std::path::{Path, PathBuf};
@@ -44,8 +51,11 @@ pub const CUTOFF_BOHR: f64 = 14.0;
 pub const N_RADIAL: usize = 20;
 pub const N_ANGULAR: usize = 50;
 pub const CAM: &str = "HYB_GGA_XC_CAM_B3LYP";
-/// One BFGS step: two evaluations, the returned geometry is a moved one.
-const OPT: &str = "max_steps = 1\ng_max_thresh = 1e-9\ng_rms_thresh = 1e-9\ne_conv = 1e-14";
+/// The `[optimize]` keys: `max_steps = 1` is two evaluations and a moved
+/// geometry, `max_steps = 0` one evaluation at the input geometry.
+fn opt_keys(steps: usize) -> String {
+    format!("max_steps = {steps}\ng_max_thresh = 1e-9\ng_rms_thresh = 1e-9\ne_conv = 1e-14")
+}
 
 /// H STO-3G (the bundled digits) plus one p shell (zeta 1.0): the cheapest
 /// basis with l = 1 that keeps the dense-AFT G sphere of the H/STO-3G cells
@@ -207,14 +217,24 @@ pub struct Input<'a> {
     pub functional: &'a str,
     pub task: &'a str,
     pub kmesh: &'a str,
+    /// BFGS steps of an optimize run (0 = the gradient of the input geometry).
+    pub steps: usize,
+    /// Extra `[cell]` lines (the `jk = "rsgdf"` keys of [`RSGDF_KEYS`]).
+    pub cell_extra: &'a str,
 }
+
+/// The CLI's RS-GDF J/K keys (cc-pVDZ-RI at the default gdf_omega, SR column
+/// rotation on, which the plan chooses for an RS-GDF run).
+pub const RSGDF_KEYS: &str = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
+/// [`RSGDF_KEYS`] with the range split at the default lambda (issue #498).
+pub const RSGDF_SPLIT_KEYS: &str = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nrange_split = true";
 
 fn write(i: &Input) -> PathBuf {
     let dir = scratch(i.tag);
     let xyz_path = dir.join("m.xyz");
     std::fs::write(&xyz_path, xyz(&i.sys)).unwrap();
     let (optimize, stress) = if i.task == "optimize" {
-        (format!("[optimize]\n{OPT}"), "")
+        (format!("[optimize]\n{}", opt_keys(i.steps)), "")
     } else {
         (String::new(), "stress = true")
     };
@@ -243,6 +263,7 @@ json = "{json}"
 unit = "bohr"
 lattice = [[{a}, 0.0, 0.0], [0.0, {a}, 0.0], [0.0, 0.0, {a}]]
 {kmesh}
+{cell_extra}
 exxdiv = "ewald"
 omega = {OMEGA}
 n_radial = {N_RADIAL}
@@ -259,6 +280,7 @@ neighbour_cutoff = {CUTOFF_BOHR}
             f = i.functional,
             json = dir.join("run.jsonl").display(),
             a = i.sys.a,
+            cell_extra = i.cell_extra,
         ),
     )
     .unwrap();
@@ -646,14 +668,48 @@ pub type ForceFn = fn(&System, &str, &[f64]) -> (f64, Vec<f64>);
 /// CLI `task = "optimize"` (one BFGS step) equals the library at the
 /// returned geometry, energy and force, bit for bit.
 pub fn force_anchor(tag: &str, sys: System, kind: &str, f: &str, kmesh: &str, lib: ForceFn) {
-    let v = cli(&Input {
-        tag,
-        sys,
-        kind,
-        functional: f,
-        task: "optimize",
-        kmesh,
-    });
+    force_anchor_steps(tag, sys, kind, f, kmesh, lib, 1);
+}
+
+/// [`force_anchor_steps`] on the dense-AFT J/K.
+pub fn force_anchor_steps(
+    tag: &str,
+    sys: System,
+    kind: &str,
+    f: &str,
+    kmesh: &str,
+    lib: ForceFn,
+    steps: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    force_anchor_cell(
+        Input {
+            tag,
+            sys,
+            kind,
+            functional: f,
+            task: "optimize",
+            kmesh,
+            steps,
+            cell_extra: "",
+        },
+        lib,
+    )
+}
+
+/// [`force_anchor`] with `steps` BFGS steps; 0 = the force at the input
+/// geometry (one SCF + one derivative instead of two), which the cells here
+/// already sit at off every symmetry axis, and `cell_extra` lines in `[cell]`
+/// (RS-GDF). Returns the CLI `(x, g)`.
+///
+/// `inp.task` must be `"optimize"` (the CLI's force route).
+pub fn force_anchor_cell(inp: Input<'_>, lib: ForceFn) -> (Vec<f64>, Vec<f64>) {
+    assert_eq!(
+        inp.task, "optimize",
+        "{}: a force anchor runs task = optimize",
+        inp.tag
+    );
+    let (tag, sys, f, steps) = (inp.tag, inp.sys, inp.functional, inp.steps);
+    let v = cli(&inp);
     let e = v["energy"].as_f64().expect("energy");
     let x = floats(&v["extra"]["final_geometry_bohr"]);
     let g = floats(&v["extra"]["final_gradient_hartree_per_bohr"]);
@@ -664,27 +720,49 @@ pub fn force_anchor(tag: &str, sys: System, kind: &str, f: &str, kmesh: &str, li
         .zip(&x0)
         .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
     // The xyz round trip alone moves a coordinate by ~1e-13 Bohr.
-    assert!(
-        moved > 1e-6,
-        "{tag}: the optimizer did not move ({moved:e})"
-    );
+    if steps > 0 {
+        assert!(
+            moved > 1e-6,
+            "{tag}: the optimizer did not move ({moved:e})"
+        );
+    } else {
+        // max_steps = 0 is the force AT the input geometry: a step taken
+        // anyway would still match the library at the moved geometry.
+        assert!(
+            moved < 1e-10,
+            "{tag}: max_steps = 0 moved the geometry ({moved:e})"
+        );
+    }
     let (el, gl) = lib(&sys, f, &x);
     let gmax = g.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     eprintln!("{tag}: E {e:.16} max|g| {gmax:.3e}; library E {el:.16}");
     assert!(gmax > 1e-3, "{tag}: trivial force");
     assert_eq!(e.to_bits(), el.to_bits(), "{tag}: energy {e} vs {el}");
     assert_eq!(bits(&g), bits(&gl), "{tag}: force {g:?} vs {gl:?}");
+    (x, g)
 }
 
 /// CLI `task = "energy"` with `[cell] stress = true` equals the library
-/// energy and stress tensor bit for bit.
+/// energy and stress tensor bit for bit. Returns the CLI stress.
 pub fn stress_anchor(
     tag: &str,
     sys: System,
     kind: &str,
     f: &str,
     lib: fn(&System, &str) -> (f64, Vec<f64>),
-) {
+) -> Vec<f64> {
+    stress_anchor_cell(tag, sys, kind, f, lib, "")
+}
+
+/// [`stress_anchor`] with extra `[cell]` lines (RS-GDF).
+pub fn stress_anchor_cell(
+    tag: &str,
+    sys: System,
+    kind: &str,
+    f: &str,
+    lib: fn(&System, &str) -> (f64, Vec<f64>),
+    cell_extra: &str,
+) -> Vec<f64> {
     let v = cli(&Input {
         tag,
         sys,
@@ -692,6 +770,8 @@ pub fn stress_anchor(
         functional: f,
         task: "energy",
         kmesh: "[1, 1, 2]",
+        steps: 0,
+        cell_extra,
     });
     let e = v["energy"].as_f64().expect("energy");
     let s: Vec<f64> = v["extra"]["stress_hartree_per_bohr3"]
@@ -706,4 +786,273 @@ pub fn stress_anchor(
     assert!(smax > 1e-6, "{tag}: trivial stress");
     assert_eq!(e.to_bits(), el.to_bits(), "{tag}: energy {e} vs {el}");
     assert_eq!(bits(&s), bits(&sl), "{tag}: stress {s:?} vs {sl:?}");
+    s
+}
+
+/// The largest absolute difference of two equally long vectors.
+pub fn max_diff(a: &[f64], b: &[f64]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()))
+}
+
+/// SIBLING: the library result of another route (another functional, the UKS
+/// state of a ROKS cell) at the same geometry differs from the CLI's by more
+/// than `floor`, so a mis-route that still ran cannot have produced the
+/// bit-equal pass.
+pub fn assert_sibling_differs(tag: &str, what: &str, cli: &[f64], sibling: &[f64], floor: f64) {
+    let d = max_diff(cli, sibling);
+    eprintln!("{tag}: sibling ({what}) differs by {d:.2e}");
+    assert!(d > floor, "{tag}: sibling ({what}) too close: {d:e}");
+}
+
+// ───────────────────────────────────────────────────────────── ROKS ──
+
+/// The CLI's k-point ROKS SCF (`crate::periodic::kroks_config`, dense AFT).
+fn kroks_scf(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    mesh: &KPointMesh,
+    f: &str,
+) -> (
+    ferric_pbc::kroks::KRoScfResult,
+    ferric_pbc::KRetained,
+    KRoksConfig,
+) {
+    let mut c = KRoksConfig::new(cell, ExxDiv::Ewald, f);
+    let mut ro = KRohfConfig::for_cell(cell, ExxDiv::Ewald);
+    (ro.scf, ro.hcore, ro.dense) = (kscf(), hcore_cfg(), kdense());
+    (c.rohf, c.grid) = (ro, grid());
+    let (r, kept) = solve_kroks_keep(cell, prep, None, mesh, &c).expect("scf");
+    (r.scf, kept, c)
+}
+
+/// Library k-point ROKS `(E, dE/dR)` at `x` (`KForceCtx::xc_cfg`, dense-AFT
+/// J/K), the ROKS twin of [`lib_kuks_force`].
+pub fn lib_kroks_force(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64>) {
+    let (cell, prep) = cell_at(s, Some(x));
+    let mesh = mesh(&cell);
+    let (scf, kept, c) = kroks_scf(&cell, &prep, &mesh, f);
+    let gc = KUksGradConfig {
+        base: KRksGradConfig {
+            grad: KGradConfig {
+                budget_bytes: Some(kept.derivative_budget(None)),
+                ..Default::default()
+            },
+            grid: KXcGrid::Atom(grid()),
+            ao_threshold: c.xc.ao_threshold,
+            exxdiv: Some(ExxDiv::Ewald),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let jk = kept.grad_jk(None, &c.rohf.rsgdf).unwrap();
+    let g = kpoint_roks_gradient(
+        &cell,
+        &prep,
+        &mesh,
+        &c.rohf.hcore,
+        &kept.hk,
+        jk,
+        &scf,
+        f,
+        &gc,
+    )
+    .expect("force");
+    (scf.energy, g.grad.iter().copied().collect())
+}
+
+/// Library k-point ROKS `(E, sigma)` (`kpoint_roks_stress`).
+pub fn lib_kroks_stress(s: &System, f: &str) -> (f64, Vec<f64>) {
+    let (cell, prep) = cell_at(s, None);
+    let mesh = mesh(&cell);
+    let (scf, kept, c) = kroks_scf(&cell, &prep, &mesh, f);
+    let jk = kept.stress_jk(None, &c.rohf.rsgdf).unwrap();
+    let x = KUksStressConfig {
+        base: xc_stress_cfg(&kept, c.xc.ao_threshold),
+        ..Default::default()
+    };
+    let sig = kpoint_roks_stress(
+        &cell,
+        &prep,
+        &mesh,
+        &c.rohf.hcore,
+        &kept.hk,
+        jk,
+        &scf,
+        f,
+        &x,
+    )
+    .unwrap()
+    .sigma;
+    (scf.energy, sig.iter().flatten().copied().collect())
+}
+
+/// Library Gamma ROKS range-separated `(E, dE/dR)` at `x`
+/// (`crate::periodic::roks_config`, `gamma_roks_any_keep`,
+/// `gamma_roks_rsh_gradient`).
+pub fn lib_gamma_roks_rsh_force(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64>) {
+    let (cell, prep) = cell_at(s, Some(x));
+    let (hc, eri) = gamma_ints(&cell, &prep);
+    // `GammaRoksConfig::new`'s level shift and iteration cap, as the CLI
+    // (`[scf]` unwritten) keeps them.
+    let mut c = GammaRoksConfig::new(f);
+    (c.grid, c.exxdiv, c.ewald_start) = (grid(), ExxDiv::Ewald, ferric_pbc::EwaldStart::Staged);
+    c.scf = RhfConfig::default()
+        .with_guess(ferric_scf::options::Guess::Core)
+        .with_density_conv(1e-10)
+        .with_level_shift(c.scf.level_shift)
+        .with_max_iter(c.scf.max_iter);
+    let (r, ex) = gamma_roks_any_keep(
+        &cell,
+        &prep,
+        &hc,
+        GammaUhfIntegrals::DenseAft(&eri),
+        None,
+        sizing(),
+        &c,
+    )
+    .expect("scf");
+    let ex = ex.expect("a range-separated hybrid keeps its exchange");
+    let g = gamma_roks_rsh_gradient(
+        &cell,
+        &prep,
+        &hcore_cfg(),
+        &r.scf,
+        &c,
+        &ex,
+        &KGradConfig::default(),
+    )
+    .expect("force");
+    (r.scf.energy, g.grad.iter().copied().collect())
+}
+
+// ───────────────────────────────────────────── Gamma RKS meta-GGA ──
+
+/// Library Gamma RKS meta-GGA `(E, dE/dR)` at `x`: the Gamma SCF through
+/// `gamma_rks_any_keep` (no exchange kept for a pure meta-GGA), then the
+/// routed 1x1x1 force `gamma_rks_mgga_gradient`
+/// (`crate::periodic::routed_rks_gradient`).
+pub fn lib_gamma_rks_mgga_force(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64>) {
+    let (cell, prep) = cell_at(s, Some(x));
+    let (hc, eri) = gamma_ints(&cell, &prep);
+    let mut c = GammaRksConfig::new(f);
+    (c.grid, c.exxdiv) = (grid(), ExxDiv::Ewald);
+    c.scf = RhfConfig::default()
+        .with_guess(ferric_scf::options::Guess::Core)
+        .with_density_conv(1e-10)
+        .with_max_iter(200);
+    let (r, ex) = gamma_rks_any_keep(
+        &cell,
+        &prep,
+        &hc,
+        GammaUhfIntegrals::DenseAft(&eri),
+        None,
+        sizing(),
+        &c,
+    )
+    .expect("scf");
+    assert!(ex.is_none(), "a pure meta-GGA keeps no exchange");
+    let mcfg = GammaMggaDerivConfig::for_binding(cli_max_eri_bytes(), None);
+    let g = gamma_rks_mgga_gradient(&cell, &prep, &hcore_cfg(), &r.scf, &c, &mcfg).expect("force");
+    (r.scf.energy, g.grad.iter().copied().collect())
+}
+
+// ───────────────────────────────────────────── k-point RKS on RS-GDF ──
+
+/// The k-point RKS config of an RS-GDF run (`crate::periodic::krks_config`
+/// with `jk = "rsgdf"`): SR column rotation on in the hcore and the fit,
+/// cc-pVDZ-RI as the auxiliary basis; `split` adds `[cell] range_split = true`
+/// (lambda 1).
+fn krks_gdf_cfg(cell: &Cell, f: &str, split: bool) -> (KRksConfig, PreparedBasis) {
+    let aux = PreparedBasis::new(cell.mol(), &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let rot = SrColumnRotation::on();
+    let mut c = krks(cell, f);
+    c.krhf.hcore = PeriodicHcoreConfig::with_omega(OMEGA).with_sr_column_rotation(rot);
+    c.krhf.jk = KJkKind::RsGdf;
+    c.krhf.rsgdf = KRsGdfConfig {
+        gdf: RsGdfConfig {
+            omega: DEFAULT_RSGDF_OMEGA,
+            sr_column_rotation: rot,
+            range_split: split.then(|| RangeSplit::new(DEFAULT_RANGE_SPLIT_LAMBDA)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    (c, aux)
+}
+
+/// Library k-point RKS `(E, dE/dR)` at `x` on the RS-GDF J/K.
+pub fn lib_krks_force_rsgdf(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64>) {
+    krks_force_rsgdf(s, f, x, false)
+}
+
+/// [`lib_krks_force_rsgdf`] on the range-split fit (lambda 1).
+pub fn lib_krks_force_rsgdf_split(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64>) {
+    krks_force_rsgdf(s, f, x, true)
+}
+
+fn krks_force_rsgdf(s: &System, f: &str, x: &[f64], split: bool) -> (f64, Vec<f64>) {
+    let (cell, prep) = cell_at(s, Some(x));
+    let mesh = mesh(&cell);
+    let (c, aux) = krks_gdf_cfg(&cell, f, split);
+    let (r, kept) = solve_krks_keep(&cell, &prep, Some(&aux), &mesh, &c).expect("scf");
+    let gc = KRksGradConfig {
+        grad: KGradConfig {
+            budget_bytes: Some(kept.derivative_budget(None)),
+            ..Default::default()
+        },
+        grid: KXcGrid::Atom(grid()),
+        ao_threshold: c.xc.ao_threshold,
+        exxdiv: Some(ExxDiv::Ewald),
+        ..Default::default()
+    };
+    let jk = kept.grad_jk(Some(&aux), &c.krhf.rsgdf).unwrap();
+    let g = kpoint_rks_gradient(
+        &cell,
+        &prep,
+        &mesh,
+        &c.krhf.hcore,
+        &kept.hk,
+        jk,
+        &r.scf,
+        f,
+        &gc,
+    )
+    .expect("force");
+    (r.scf.energy, g.grad.iter().copied().collect())
+}
+
+/// Library k-point RKS `(E, sigma)` on the RS-GDF J/K.
+pub fn lib_krks_stress_rsgdf(s: &System, f: &str) -> (f64, Vec<f64>) {
+    krks_stress_rsgdf(s, f, false)
+}
+
+/// [`lib_krks_stress_rsgdf`] on the range-split fit (lambda 1).
+pub fn lib_krks_stress_rsgdf_split(s: &System, f: &str) -> (f64, Vec<f64>) {
+    krks_stress_rsgdf(s, f, true)
+}
+
+fn krks_stress_rsgdf(s: &System, f: &str, split: bool) -> (f64, Vec<f64>) {
+    let (cell, prep) = cell_at(s, None);
+    let mesh = mesh(&cell);
+    let (c, aux) = krks_gdf_cfg(&cell, f, split);
+    let (r, kept) = solve_krks_keep(&cell, &prep, Some(&aux), &mesh, &c).expect("scf");
+    let jk = kept.stress_jk(Some(&aux), &c.krhf.rsgdf).unwrap();
+    let x = xc_stress_cfg(&kept, c.xc.ao_threshold);
+    let sig = kpoint_rks_stress(
+        &cell,
+        &prep,
+        &mesh,
+        &c.krhf.hcore,
+        &kept.hk,
+        jk,
+        &r.scf,
+        f,
+        &x,
+    )
+    .unwrap()
+    .sigma;
+    (r.scf.energy, sig.iter().flatten().copied().collect())
 }

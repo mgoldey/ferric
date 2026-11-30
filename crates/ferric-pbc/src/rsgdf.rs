@@ -223,6 +223,7 @@ pub mod auto_omega;
 pub(crate) mod deriv;
 pub mod kpoint;
 mod split;
+pub mod split_gate;
 pub(crate) mod strain;
 
 pub use split::{
@@ -2629,6 +2630,20 @@ impl RsGdf {
         cfg: &RsGdfConfig,
     ) -> Result<Self, FerricError> {
         Self::build_impl(cell, obs, aux, s, cfg, false, true, PairSym::S2).map(|(gdf, _)| gdf)
+    }
+
+    /// Bytes this object keeps resident: `B`, the lattice overlap, `W` and,
+    /// for a [`RsGdf::build_for_gradient`] build, the dropped-subspace
+    /// derivative pieces (what the build ledger counted for them). A Gamma
+    /// force or stress charges it against its budget
+    /// ([`crate::budget::derivative_budget`]).
+    pub fn resident_bytes(&self) -> usize {
+        let f = std::mem::size_of::<f64>();
+        let mut n = self.b.len() + self.s.len() + self.metric_inv_sqrt.len();
+        if let Some(g) = &self.grad {
+            n += g.s_kept.len() + g.s_drop.len() + g.u_drop.len() + g.jd.len();
+        }
+        n.saturating_mul(f)
     }
 
     /// Whether this B carries the gradient parts

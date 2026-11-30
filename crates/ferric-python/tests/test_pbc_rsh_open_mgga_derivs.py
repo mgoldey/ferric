@@ -535,6 +535,31 @@ GDF_BAR = 1e-6
 # K_GDF_STRESS_BAR = 1e-8 (50x the worst measured, 6x the 1.65e-9 kernel
 # drift), both far below the RS-GDF - dense gap (>= 1.3e-5 force, >= 6.9e-7
 # stress), so the pins can tell an RS-GDF run from a dense one.
+# UKS SCAN force and r2SCAN stress on the RS-GDF J/K (H3 doublet, 1x1x2,
+# cc-pVDZ-RI): the CLI `run_end` values of the input geometry (zero optimizer
+# steps), proven equal to the library BIT FOR BIT in
+# crates/ferric-cli/tests/periodic_rsh_open_mgga_derivs.rs
+# (`kpoint_uks_scan_rsgdf_force_at_the_input_geometry_equals_the_library`) and
+# periodic_kpoint_stress.rs (`uks_r2scan_rsgdf_gamma_centred`).
+KUKS_GDF_E = -1.6228455326479336
+KUKS_GDF_G = [
+    0.00019046888654060618,
+    0.04238120451243264,
+    0.211715449208271,
+    -0.005770800288513134,
+    0.060864541202003734,
+    -0.3562298615109182,
+    0.005580331401972535,
+    -0.10324574571444628,
+    0.14451441230264703,
+]
+KUKS_GDF_R2_E = -1.6207889463767535
+KUKS_GDF_R2_STRESS = [
+    [0.01052022627864287, -0.00007613651583956898, -0.00005228333942011345],
+    [0.000020474487635660015, -0.00322803151490343, 0.0006551327080732779],
+    [-0.00015538930092242183, 0.00043114219488397726, -0.010437169386592459],
+]
+
 E_BAR = 1e-12
 G_BAR = 1e-12
 K_GDF_FORCE_BAR = 1e-7
@@ -806,3 +831,58 @@ def test_open_shell_rsh_derivatives_that_stay_refused(sto3g):
             ferric.run_uks_gamma(mol3, lat, sto3g, wb, **_kw(**{kw: True}))
     with pytest.raises(ValueError, match=rf"^run_roks_gamma: .*{msg}"):
         ferric.run_roks_gamma(mol3, lat, sto3g, wb, **_kw(with_gradient=True))
+
+
+def _uks_gdf(functional, atoms, lat=None, **kw):
+    return ferric.run_uks_kpts(
+        _mol(atoms, 2),
+        _lat(A) if lat is None else lat,
+        ferric.BasisSet.bundled("sto-3g"),
+        functional,
+        (1, 1, 2),
+        **_kw(**RSGDF, **kw),
+    )
+
+
+def test_uks_meta_gga_rsgdf_derivatives_equal_the_cli_and_match_fd():
+    """Issue #498: UKS SCAN force and r2SCAN stress on the RS-GDF J/K. The
+    pins are the CLI run_end values (CLI == library bit for bit); then one
+    force and one strain component against central FD of the binding's own
+    RS-GDF energy, and the RS-GDF force must not be the dense one."""
+    h3 = [tuple(float(c) for c in p) for p in H3]
+    r = _uks_gdf("SCAN", h3, with_gradient=True)
+    de = abs(r.energy - KUKS_GDF_E)
+    dg = float(np.abs(r.gradient().ravel() - np.array(KUKS_GDF_G)).max())
+    dense = ferric.run_uks_kpts(
+        _mol(h3, 2),
+        _lat(A),
+        ferric.BasisSet.bundled("sto-3g"),
+        "SCAN",
+        (1, 1, 2),
+        with_gradient=True,
+        **_kw(),
+    )
+    gap = float(np.abs(r.gradient() - dense.gradient()).max())
+    fd = _fd(lambda at: _uks_gdf("SCAN", at).energy, h3, ((0, 2),), FD_H)
+    miss = abs(r.gradient()[0, 2] - fd[0, 2])
+    print(
+        f"UKS SCAN RS-GDF: binding - CLI energy {de:.2e}, force {dg:.2e}; "
+        f"RS-GDF - dense {gap:.2e}; FD miss {miss:.2e}"
+    )
+    assert de < 1e-9 and dg < K_GDF_FORCE_BAR and gap > 1e-6 and miss < FD_BAR
+
+    s = _uks_gdf("r2SCAN", h3, with_stress=True)
+    ds = float(np.abs(s.stress() - np.array(KUKS_GDF_R2_STRESS)).max())
+    sg = s.stress()
+    vol, h = A**3, FD_H
+
+    def energy_zz(eps):
+        f = np.diag([1.0, 1.0, 1.0 + eps])
+        at = [tuple(f @ np.array(p)) for p in h3]
+        return _uks_gdf("r2SCAN", at, lat=_lat(A, A * (1.0 + eps))).energy
+
+    fd_zz = (energy_zz(h) - energy_zz(-h)) / (2.0 * h)
+    sm = abs(vol * sg[2, 2] - fd_zz)
+    print(f"UKS r2SCAN RS-GDF stress: binding - CLI {ds:.2e}; zz FD miss {sm:.2e}")
+    assert abs(s.energy - KUKS_GDF_R2_E) < 1e-9 and ds < K_GDF_STRESS_BAR
+    assert abs(sg[2, 2]) > 1e-3 and sm < 5e-7

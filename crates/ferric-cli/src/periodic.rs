@@ -49,6 +49,11 @@ use ferric_pbc::{
     RsGdfGradSource,
 };
 use ferric_pbc::{
+    gamma_rhf_stress, gamma_rhf_stress_rsgdf, gamma_rks_stress, gamma_rks_stress_rsgdf,
+    gamma_rohf_stress, gamma_roks_stress, gamma_uhf_stress, gamma_uhf_stress_rsgdf,
+    gamma_uks_stress, gamma_uks_stress_rsgdf, GammaStressConfig,
+};
+use ferric_pbc::{
     kpoint_rhf_gradient, kpoint_rohf_gradient, kpoint_rohf_stress, kpoint_roks_gradient,
     kpoint_roks_stress, kpoint_uhf_gradient, kpoint_uks_gradient, kpoint_uks_stress,
     solve_krhf_keep, solve_krks_keep, solve_krohf, solve_krohf_keep, solve_kroks, solve_kroks_keep,
@@ -326,13 +331,14 @@ fn setup(cfg: &Config, plan: &PeriodicPlan) -> Result<Setup, CliError> {
                     plan.route,
                     PeriodicRoute::Rks | PeriodicRoute::Uks | PeriodicRoute::Roks
                 ) && f.is_some_and(ferric_pbc::rsh::is_range_separated);
-                // A Gamma meta-GGA optimize builds the 1x1x1 complex kernels
-                // of the routed force (`gamma_mgga`), the same 32 nao^4 bytes
-                // as the attenuated exchange (as the Python preflight counts).
-                let mgga_force = plan.optimize
+                // A Gamma meta-GGA force (optimize) or stress builds the 1x1x1
+                // complex kernels of the routed derivative (`gamma_mgga`), the
+                // same 32 nao^4 bytes as the attenuated exchange (as the Python
+                // preflight counts).
+                let mgga_deriv = (plan.optimize || plan.stress)
                     && plan.route == PeriodicRoute::Rks
                     && f.is_some_and(ferric_pbc::dft::is_meta_gga_name);
-                let need = ferric_pbc::gamma_rsh::gamma_dense_bytes(nao, rsh || mgga_force);
+                let need = ferric_pbc::gamma_rsh::gamma_dense_bytes(nao, rsh || mgga_deriv);
                 if need > *max_eri_bytes as u128 {
                     return Err(CliError::msg(format!(
                         "[cell]: the dense AFT ERI tensors need {need} bytes (nao = {nao}) > \
@@ -760,10 +766,10 @@ fn gamma_system(
             max_eri_bytes(plan),
         )?)),
         Some(aux) => {
-            // The plan only carries a range split on an energy run
-            // (`periodic_plan` refuses it with task = "optimize"; the library
-            // Gamma forces/stress do follow the split, the CLI is not wired).
-            // The k-point build takes it through `krsgdf_config`.
+            // The plan carries a range split into a force run only for the
+            // routes `ferric_pbc::rsgdf::split_gate` anchors (`periodic_plan`
+            // gates it); the library Gamma forces follow the split. The
+            // k-point build takes it through `krsgdf_config`.
             let cfg = RsGdfConfig {
                 exxdiv: plan.exxdiv,
                 sr_column_rotation: sr_column_rotation(plan),
@@ -1836,10 +1842,16 @@ fn k_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricError> {
             other.label()
         ))),
     };
-    // The Kohn-Sham and open-shell retained solvers report a non-converged
-    // SCF as `FerricError::Convergence` (the only way that variant reaches
-    // here); it is a not_converged run, not a failure. Every other error
-    // propagates.
+    soft_convergence(plan, run)
+}
+
+/// The Kohn-Sham and open-shell solvers report a non-converged SCF as
+/// `FerricError::Convergence` (the only way that variant reaches here); it is
+/// a not_converged run, not a failure. Every other error propagates.
+fn soft_convergence(
+    plan: &PeriodicPlan,
+    run: Result<KStressRun, FerricError>,
+) -> Result<KStressRun, FerricError> {
     match run {
         Err(FerricError::Convergence(msg)) => {
             eprintln!("warning: {msg}");
@@ -1855,16 +1867,26 @@ fn k_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricError> {
     }
 }
 
-/// `[cell] stress = true`: the k-point SCF through the retained hcore / J/K
-/// and its analytic stress tensor, printed in Hartree/Bohr^3 and GPa. The
-/// SCF must converge (the library refuses a non-converged state).
+/// `[cell] stress = true` at the Gamma point or a mesh.
+fn stress_run(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricError> {
+    if plan.kmesh.is_some() {
+        k_stress(plan, s)
+    } else {
+        soft_convergence(plan, gamma_stress(plan, s))
+    }
+}
+
+/// `[cell] stress = true`: the SCF (k-point: through the retained hcore /
+/// J/K; Gamma point: [`gamma_stress`]) and its analytic stress tensor,
+/// printed in Hartree/Bohr^3 and GPa. The SCF must converge (the library
+/// refuses a non-converged state).
 fn run_kstress(
     cfg: &Config,
     plan: &PeriodicPlan,
     s: &Setup,
 ) -> Result<(Outcome, StressInfo), CliError> {
     print_header(cfg, plan, s);
-    let r = match k_stress(plan, s) {
+    let r = match stress_run(plan, s) {
         Ok(r) => r,
         Err(e) => {
             // A refusal or library error still closes the run log.
@@ -2572,6 +2594,42 @@ enum GradJk<'a> {
     Fit(RsGdfGradSource<'a>),
 }
 
+impl GradJk<'_> {
+    /// The budget a Gamma force or stress may spend: the plan's budget minus
+    /// the J/K object that stays resident during it
+    /// (`ferric_pbc::budget::derivative_budget`, as the k-point
+    /// `KRetained::derivative_budget`).
+    fn derivative_budget(&self, plan: &PeriodicPlan) -> Option<usize> {
+        Some(ferric_pbc::budget::derivative_budget(
+            budget_bytes(plan),
+            self.resident_bytes(),
+        ))
+    }
+
+    /// Bytes of the SCF's own J/K object.
+    fn resident_bytes(&self) -> usize {
+        match self {
+            GradJk::Dense(e) => e.resident_bytes(),
+            GradJk::Fit(f) => f.gdf.resident_bytes(),
+        }
+    }
+
+    /// The budget a ROUTED range-separated-hybrid force or stress may spend:
+    /// the plan's budget minus the kept exchange `ex` AND this SCF J/K, both
+    /// alive beside the k-point derivative's workspace.
+    fn rsh_derivative_budget(
+        &self,
+        plan: &PeriodicPlan,
+        ex: &ferric_pbc::gamma_rsh::GammaRshExchange,
+    ) -> Option<usize> {
+        Some(ferric_pbc::gamma_rsh::derivative_budget(
+            budget_bytes(plan),
+            ex,
+            self.resident_bytes(),
+        ))
+    }
+}
+
 /// `s` rebuilt at `mol`'s positions: same lattice, basis, aux basis and Ewald
 /// split (the split is a numerical knob of the FIXED lattice; holding it
 /// keeps every step's energy and gradient on one hcore convention).
@@ -2615,6 +2673,7 @@ fn routed_rks_gradient(
     plan: &PeriodicPlan,
     s: &Setup,
     sys: &GammaSystem,
+    jk: &GradJk<'_>,
     scf: &ScfResult,
     c: &GammaRksConfig,
     rsh_k: Option<&ferric_pbc::gamma_rsh::GammaRshExchange>,
@@ -2622,7 +2681,7 @@ fn routed_rks_gradient(
     let (cell, prep, hcfg) = (&s.cell, &s.prep, &sys.hcfg);
     if let Some(ex) = rsh_k {
         let kg = KGradConfig {
-            budget_bytes: budget_bytes(plan),
+            budget_bytes: jk.rsh_derivative_budget(plan, ex),
             ..Default::default()
         };
         let g = ferric_pbc::gamma_rsh::gamma_rks_rsh_gradient(cell, prep, hcfg, scf, c, ex, &kg)?;
@@ -2631,12 +2690,26 @@ fn routed_rks_gradient(
     if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
         let mcfg = ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(
             max_eri_bytes(plan),
-            budget_bytes(plan),
+            jk.derivative_budget(plan),
         );
         let g = ferric_pbc::gamma_mgga::gamma_rks_mgga_gradient(cell, prep, hcfg, scf, c, &mcfg)?;
         return Ok(Some(g.grad));
     }
     Ok(None)
+}
+
+/// The J/K a Gamma derivative differentiates (the SCF's own).
+fn grad_jk<'a>(s: &'a Setup, sys: &'a GammaSystem) -> Result<GradJk<'a>, FerricError> {
+    Ok(match &sys.ints {
+        GammaInts::Dense(e) => GradJk::Dense(e),
+        GammaInts::RsGdf(g) => GradJk::Fit(RsGdfGradSource {
+            gdf: g,
+            aux: s.aux.as_ref().ok_or_else(|| {
+                FerricError::General("internal: RS-GDF J/K without an aux basis".into())
+            })?,
+            aux_jac: None,
+        }),
+    })
 }
 
 /// The route's Gamma SCF on `sys` (built with `for_gradient = true`) and its
@@ -2649,19 +2722,10 @@ fn gamma_energy_and_gradient(
     s: &Setup,
     sys: &GammaSystem,
 ) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
+    let jk = grad_jk(s, sys)?;
     let gcfg = GammaGradConfig {
-        budget_bytes: budget_bytes(plan),
+        budget_bytes: jk.derivative_budget(plan),
         ..Default::default()
-    };
-    let jk = match &sys.ints {
-        GammaInts::Dense(e) => GradJk::Dense(e),
-        GammaInts::RsGdf(g) => GradJk::Fit(RsGdfGradSource {
-            gdf: g,
-            aux: s.aux.as_ref().ok_or_else(|| {
-                FerricError::General("internal: RS-GDF J/K without an aux basis".into())
-            })?,
-            aux_jac: None,
-        }),
     };
     let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &sys.hcfg, &sys.hc);
     let ints = sys.ints.scf();
@@ -2719,7 +2783,7 @@ fn gamma_energy_and_gradient(
             )?;
             require_converged(plan, &r.scf)?;
             let scf = &r.scf;
-            if let Some(g) = routed_rks_gradient(plan, s, sys, scf, &c, rsh_k.as_ref())? {
+            if let Some(g) = routed_rks_gradient(plan, s, sys, &jk, scf, &c, rsh_k.as_ref())? {
                 return Ok((scf.energy, g));
             }
             let g = match &jk {
@@ -2773,7 +2837,7 @@ fn gamma_uks_energy_and_gradient(
     let g = match (rsh_k.as_ref(), jk) {
         (Some(ex), _) => {
             let kg = KGradConfig {
-                budget_bytes: budget_bytes(plan),
+                budget_bytes: jk.rsh_derivative_budget(plan, ex),
                 ..Default::default()
             };
             ferric_pbc::gamma_rsh::gamma_uks_rsh_gradient(cell, prep, hcfg, scf, &c, ex, &kg)?.grad
@@ -2816,7 +2880,7 @@ fn gamma_roks_energy_and_gradient(
     let g = match (rsh_k.as_ref(), jk) {
         (Some(ex), _) => {
             let kg = KGradConfig {
-                budget_bytes: budget_bytes(plan),
+                budget_bytes: jk.rsh_derivative_budget(plan, ex),
                 ..Default::default()
             };
             ferric_pbc::gamma_rsh::gamma_roks_rsh_gradient(cell, prep, hcfg, scf, &c, ex, &kg)?.grad
@@ -2831,13 +2895,219 @@ fn gamma_roks_energy_and_gradient(
     Ok((scf.energy, g))
 }
 
+/// The Gamma RKS stress routed through the 1x1x1 k-point stress: a
+/// range-separated hybrid on the SCF's own exchange (dense AFT or RS-GDF) and
+/// a meta-GGA (`ferric_pbc::gamma_mgga`, dense J only). `None` = the native
+/// Gamma stress applies. The twin of [`routed_rks_gradient`].
+fn routed_rks_stress(
+    plan: &PeriodicPlan,
+    s: &Setup,
+    sys: &GammaSystem,
+    jk: &GradJk<'_>,
+    scf: &ScfResult,
+    c: &GammaRksConfig,
+    rsh_k: Option<&ferric_pbc::gamma_rsh::GammaRshExchange>,
+) -> Result<Option<Mat3>, FerricError> {
+    let (cell, prep, hcfg) = (&s.cell, &s.prep, &sys.hcfg);
+    if let Some(ex) = rsh_k {
+        let kc = KStressConfig {
+            budget_bytes: jk.rsh_derivative_budget(plan, ex),
+            ..Default::default()
+        };
+        let st = ferric_pbc::gamma_rsh::gamma_rks_rsh_stress(cell, prep, hcfg, scf, c, ex, &kc)?;
+        return Ok(Some(st.sigma));
+    }
+    if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
+        let mcfg = ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(
+            max_eri_bytes(plan),
+            jk.derivative_budget(plan),
+        );
+        let st = ferric_pbc::gamma_mgga::gamma_rks_mgga_stress(cell, prep, hcfg, scf, c, &mcfg)?;
+        return Ok(Some(st.sigma));
+    }
+    Ok(None)
+}
+
+/// A stress report of a converged Gamma SCF, or the not-converged report (no
+/// stress at a non-stationary density).
+fn gamma_stress_report(
+    plan: &PeriodicPlan,
+    scf: &ScfResult,
+    sigma: impl FnOnce() -> Result<Mat3, FerricError>,
+) -> Result<KStressRun, FerricError> {
+    if !scf.converged {
+        return Ok(KStressRun::unconverged(
+            plan.route.label(),
+            scf.energy,
+            scf.iterations,
+        ));
+    }
+    Ok(KStressRun {
+        label: plan.route.label(),
+        energy: scf.energy,
+        iterations: Some(scf.iterations),
+        converged: true,
+        sigma: Some(sigma()?),
+    })
+}
+
+/// The refusal of a stress on a Gamma entry the library does not have (ROHF /
+/// ROKS on RS-GDF J/K; `resolve_stress` refuses it at plan time first).
+fn ro_rsgdf_stress_refusal() -> FerricError {
+    FerricError::General(ferric_pbc::stress::RO_RSGDF_STRESS_MSG.into())
+}
+
+/// `[cell] stress = true` at the Gamma point: the route's Gamma SCF (the
+/// energy path's own configs) and its analytic stress, routed as the Python
+/// `run_*_gamma(with_stress=True)` does (`gamma_derivatives`,
+/// `gamma_rsh_derivatives`): the native Gamma stress on dense-AFT or RS-GDF
+/// J/K, a range-separated hybrid and a closed-shell meta-GGA through the
+/// 1x1x1 k-point stress. The request gates (`config::check_gamma_stress_request`)
+/// run at plan time.
+fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricError> {
+    let sys = gamma_system(plan, s, true)?;
+    let jk = grad_jk(s, &sys)?;
+    let scfg = GammaStressConfig {
+        budget_bytes: jk.derivative_budget(plan),
+        ..Default::default()
+    };
+    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &sys.hcfg, &sys.hc);
+    let ints = sys.ints.scf();
+    let x = plan.exxdiv;
+    let sizing = rsh_sizing(plan);
+    let sig = |st: ferric_pbc::GammaStress| st.sigma;
+    match plan.route {
+        PeriodicRoute::Rhf => {
+            let scf = gamma_rhf_scf(s, &sys, &gamma_scf_config(plan))?;
+            gamma_stress_report(plan, &scf, || {
+                Ok(sig(match &jk {
+                    GradJk::Dense(e) => gamma_rhf_stress(cell, prep, hcfg, hc, e, &scf, x, &scfg)?,
+                    GradJk::Fit(f) => {
+                        gamma_rhf_stress_rsgdf(cell, prep, hcfg, hc, f, &scf, x, &scfg)?
+                    }
+                }))
+            })
+        }
+        PeriodicRoute::Uhf => {
+            let r = gamma_uhf(cell, prep, hc, ints, &uhf_config(plan))?;
+            gamma_stress_report(plan, &r.scf, || {
+                Ok(sig(match &jk {
+                    GradJk::Dense(e) => {
+                        gamma_uhf_stress(cell, prep, hcfg, hc, e, &r.scf, x, &scfg)?
+                    }
+                    GradJk::Fit(f) => {
+                        gamma_uhf_stress_rsgdf(cell, prep, hcfg, hc, f, &r.scf, x, &scfg)?
+                    }
+                }))
+            })
+        }
+        PeriodicRoute::Rohf => {
+            let r = gamma_rohf(cell, prep, hc, ints, &rohf_config(plan))?;
+            gamma_stress_report(plan, &r.scf, || match &jk {
+                GradJk::Dense(e) => Ok(sig(gamma_rohf_stress(
+                    cell, prep, hcfg, hc, e, &r.scf, x, &scfg,
+                )?)),
+                GradJk::Fit(_) => Err(ro_rsgdf_stress_refusal()),
+            })
+        }
+        PeriodicRoute::Rks => {
+            let c = rks_config(plan);
+            let (r, rsh_k) = ferric_pbc::gamma_rsh::gamma_rks_any_keep(
+                cell,
+                prep,
+                hc,
+                ints,
+                s.aux.as_ref(),
+                sizing,
+                &c,
+            )?;
+            gamma_stress_report(plan, &r.scf, || {
+                if let Some(sigma) =
+                    routed_rks_stress(plan, s, &sys, &jk, &r.scf, &c, rsh_k.as_ref())?
+                {
+                    return Ok(sigma);
+                }
+                Ok(sig(match &jk {
+                    GradJk::Dense(e) => {
+                        gamma_rks_stress(cell, prep, hcfg, hc, e, &r.scf, &c, &scfg)?
+                    }
+                    GradJk::Fit(f) => {
+                        gamma_rks_stress_rsgdf(cell, prep, hcfg, hc, f, &r.scf, &c, &scfg)?
+                    }
+                }))
+            })
+        }
+        PeriodicRoute::Uks => {
+            let c = uks_config(plan);
+            let (r, rsh_k) = ferric_pbc::gamma_rsh::gamma_uks_any_keep(
+                cell,
+                prep,
+                hc,
+                ints,
+                s.aux.as_ref(),
+                sizing,
+                &c,
+            )?;
+            gamma_stress_report(plan, &r.scf, || {
+                if let Some(ex) = rsh_k.as_ref() {
+                    let kc = KStressConfig {
+                        budget_bytes: jk.rsh_derivative_budget(plan, ex),
+                        ..Default::default()
+                    };
+                    let st = ferric_pbc::gamma_rsh::gamma_uks_rsh_stress(
+                        cell, prep, hcfg, &r.scf, &c, ex, &kc,
+                    )?;
+                    return Ok(st.sigma);
+                }
+                Ok(sig(match &jk {
+                    GradJk::Dense(e) => {
+                        gamma_uks_stress(cell, prep, hcfg, hc, e, &r.scf, &c, &scfg)?
+                    }
+                    GradJk::Fit(f) => {
+                        gamma_uks_stress_rsgdf(cell, prep, hcfg, hc, f, &r.scf, &c, &scfg)?
+                    }
+                }))
+            })
+        }
+        PeriodicRoute::Roks => {
+            // A range-separated ROKS stress has no library entry: the
+            // library gate refuses it by name before any integral work.
+            ferric_pbc::dft::check_gamma_roks_request(
+                plan.functional.as_deref().unwrap_or("LDA"),
+                &[ferric_pbc::kxcgrad::Deriv::Stress],
+            )?;
+            let c = roks_config(plan);
+            let (r, _) = ferric_pbc::gamma_rsh::gamma_roks_any_keep(
+                cell,
+                prep,
+                hc,
+                ints,
+                s.aux.as_ref(),
+                sizing,
+                &c,
+            )?;
+            gamma_stress_report(plan, &r.scf, || match &jk {
+                GradJk::Dense(e) => Ok(sig(gamma_roks_stress(
+                    cell, prep, hcfg, hc, e, &r.scf, &c, &scfg,
+                )?)),
+                GradJk::Fit(_) => Err(ro_rsgdf_stress_refusal()),
+            })
+        }
+        PeriodicRoute::Mp2 | PeriodicRoute::Drpa => Err(FerricError::General(format!(
+            "internal: Gamma {} has no analytic stress",
+            plan.route.label()
+        ))),
+    }
+}
+
 /// `task = "optimize"`: at the Gamma point the analytic periodic force of the
 /// route (`ferric_pbc::grad`: RHF/UHF/ROHF/RKS/UKS/ROKS on dense-AFT or
-/// RS-GDF J/K); with `kmesh` the k-point RHF/UHF/RKS force (`ferric_pbc::kgrad`, `::kxcgrad`) fed to ferric's
+/// RS-GDF J/K); with `kmesh` the k-point RHF/UHF/RKS/UKS/ROKS/ROHF force
+/// (`k_energy_and_gradient`: `ferric_pbc::kgrad`, `::kxcgrad`) fed to ferric's
 /// Cartesian BFGS (`optimize_coordinates`) at a FIXED lattice (atoms only; no stress / lattice relaxation). Each step
 /// rebuilds the cell, basis, hcore and J/K at the new positions and runs a
 /// fresh SCF, which must converge. `periodic_plan` refuses every route without
-/// an analytic force at the requested point (k-point UKS/ROKS/ROHF, correlation).
+/// an analytic force at the requested point (correlation, and any functional outside the library force gates).
 fn run_periodic_optimize(
     cfg: &Config,
     plan: &PeriodicPlan,

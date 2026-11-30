@@ -73,7 +73,8 @@ P   1   1.00
 ";
 
 /// The SCF family of a run (`[method] kind` "rhf" / "uhf" / "rohf" with a
-/// functional = RKS / UKS / ROKS).
+/// functional = RKS / UKS / ROKS; an EMPTY functional writes no `[dft]`
+/// section: plain RHF / UHF / ROHF).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Spin {
     Rks,
@@ -125,9 +126,10 @@ pub struct Run<'a> {
     pub sp: bool,
     /// BFGS steps of an optimize run.
     pub steps: usize,
-    /// `[cell] range_split = true` (the RS-GDF split at the default lambda;
-    /// k-point energy runs only).
+    /// `[cell] range_split = true` (the RS-GDF split at the default lambda).
     pub range_split: bool,
+    /// `[memory] budget_gb` as BYTES (`None` = no `[memory]` table).
+    pub budget_bytes: Option<usize>,
 }
 
 impl<'a> Run<'a> {
@@ -144,6 +146,7 @@ impl<'a> Run<'a> {
             sp: false,
             steps: 0,
             range_split: false,
+            budget_bytes: None,
         }
     }
     fn atoms(&self) -> Vec<[f64; 3]> {
@@ -252,8 +255,7 @@ multiplicity = {mult}
 [method]
 kind = "{kind}"
 task = "{task}"
-[dft]
-functional = "{f}"
+{dft}
 [output]
 json = "{json}"
 [cell]
@@ -262,19 +264,34 @@ lattice = [[{a:?}, 0.0, 0.0], [0.0, {a:?}, 0.0], [0.0, 0.0, {c:?}]]
 {kmesh}
 exxdiv = "ewald"
 omega = {OMEGA}
-n_radial = {N_RADIAL}
-n_angular = {N_ANGULAR}
-neighbour_cutoff = {CUTOFF_BOHR}
+{xc_grid}
 {jk}
 {stress}
 {tail}
+{memory}
 "#,
             xyz = xyz_path.display(),
             mult = r.spin.mult(),
             basis = basis_toml(r, &dir),
             kind = r.spin.kind(),
-            f = r.functional,
+            xc_grid = if r.functional.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "n_radial = {N_RADIAL}\nn_angular = {N_ANGULAR}\nneighbour_cutoff = {CUTOFF_BOHR}"
+                )
+            },
+            dft = if r.functional.is_empty() {
+                String::new()
+            } else {
+                format!("[dft]\nfunctional = \"{}\"", r.functional)
+            },
             json = dir.join("run.jsonl").display(),
+            // bytes / 2^30 is exact in f64 and `{:?}` round-trips it.
+            memory = r.budget_bytes.map_or(String::new(), |b| format!(
+                "[memory]\nbudget_gb = {:?}",
+                b as f64 / 1073741824.0
+            )),
             a = A_BOHR,
         ),
     )
@@ -368,8 +385,15 @@ pub fn cli_stress(r: &Run) -> (f64, Vec<f64>) {
     let rows = v["extra"]["stress_hartree_per_bohr3"]
         .as_array()
         .unwrap_or_else(|| panic!("{}: no stress in {v}", r.tag));
-    let s: Vec<f64> = rows.iter().flat_map(floats).collect();
-    assert_eq!(s.len(), 9);
+    assert_eq!(rows.len(), 3, "{}: stress must be 3 rows, got {v}", r.tag);
+    let s: Vec<f64> = rows
+        .iter()
+        .flat_map(|row| {
+            let f = floats(row);
+            assert_eq!(f.len(), 3, "{}: a stress row must hold 3 values", r.tag);
+            f
+        })
+        .collect();
     (e, s)
 }
 
@@ -413,7 +437,7 @@ pub fn cell_at(r: &Run, at: Option<&[f64]>) -> (Cell, PreparedBasis) {
     (cell, prep)
 }
 
-fn aux_of(cell: &Cell, rsgdf: bool) -> Option<PreparedBasis> {
+pub fn aux_of(cell: &Cell, rsgdf: bool) -> Option<PreparedBasis> {
     rsgdf.then(|| PreparedBasis::new(cell.mol(), &basis::bundled("cc-pvdz-ri").unwrap()).unwrap())
 }
 
@@ -424,7 +448,7 @@ pub fn grid() -> PeriodicGridConfig {
 }
 
 /// The plan's SR column rotation: on only with `jk = "rsgdf"`.
-fn rotation(rsgdf: bool) -> SrColumnRotation {
+pub fn rotation(rsgdf: bool) -> SrColumnRotation {
     if rsgdf {
         SrColumnRotation::on()
     } else {
@@ -438,7 +462,7 @@ pub fn hcore_cfg(rsgdf: bool) -> PeriodicHcoreConfig {
 }
 
 /// `crate::periodic::kscf_config` with the periodic defaults.
-fn kscf() -> KScfConfig {
+pub fn kscf() -> KScfConfig {
     KScfConfig {
         max_iter: 200,
         energy_conv: 1e-12,
@@ -448,7 +472,7 @@ fn kscf() -> KScfConfig {
 }
 
 /// `crate::periodic::kdense_config` (`[cell] max_eri_gb` default 0.5).
-fn kdense() -> KDenseAftConfig {
+pub fn kdense() -> KDenseAftConfig {
     KDenseAftConfig {
         max_bytes: ferric_core::memory::gib_to_bytes(0.5),
         ..Default::default()
@@ -456,7 +480,7 @@ fn kdense() -> KDenseAftConfig {
 }
 
 /// `crate::periodic::rsgdf_config` (no budget, no range split).
-fn rsgdf_cfg(rsgdf: bool) -> RsGdfConfig {
+pub fn rsgdf_cfg(rsgdf: bool) -> RsGdfConfig {
     RsGdfConfig {
         omega: DEFAULT_RSGDF_OMEGA,
         sr_column_rotation: rotation(rsgdf),
@@ -471,7 +495,7 @@ fn krsgdf(rsgdf: bool) -> KRsGdfConfig {
     }
 }
 
-fn jk_kind(rsgdf: bool) -> KJkKind {
+pub fn jk_kind(rsgdf: bool) -> KJkKind {
     if rsgdf {
         KJkKind::RsGdf
     } else {
@@ -608,7 +632,7 @@ fn lib_k_stress(r: &Run) -> (f64, Vec<f64>) {
 }
 
 /// `crate::periodic::rsh_sizing` of a run without `[memory]` or a range split.
-fn sizing(rsgdf: bool) -> GammaRshSizing {
+pub fn sizing(rsgdf: bool) -> GammaRshSizing {
     GammaRshSizing {
         rsgdf_omega: DEFAULT_RSGDF_OMEGA,
         budget_bytes: None,
@@ -622,7 +646,7 @@ fn sizing(rsgdf: bool) -> GammaRshSizing {
 }
 
 /// `crate::periodic::gamma_scf_config` (density_conv 1e-10, 200 iterations).
-fn gamma_scf() -> RhfConfig {
+pub fn gamma_scf() -> RhfConfig {
     RhfConfig::default()
         .with_guess(ferric_scf::options::Guess::Core)
         .with_density_conv(1e-10)
@@ -727,9 +751,10 @@ fn lib_gamma_force(r: &Run, x: Option<&[f64]>) -> (f64, Vec<f64>) {
 
 /// Library Gamma RKS / UKS `(E, sigma row-major)` of a range-separated
 /// hybrid at the fixture geometry (`gamma_*_rsh_stress` on the kept
-/// exchange). The CLI has no Gamma stress: this is the library side of the
-/// Python `run_rks_gamma` / `run_uks_gamma(with_stress=True)` pins (the
-/// binding's Gamma settings are the CLI's ones restated here).
+/// exchange): the library side of the CLI `[cell] stress = true` Gamma
+/// anchors and of the Python `run_rks_gamma` / `run_uks_gamma(with_stress=
+/// True)` pins (the binding's Gamma settings are the CLI's ones restated
+/// here).
 fn lib_gamma_stress(r: &Run) -> (f64, Vec<f64>) {
     with_gamma(r, None, |cell, prep, hcfg, scf, cfg, ex| {
         let sc = KStressConfig::default();
@@ -746,6 +771,42 @@ fn lib_gamma_stress(r: &Run) -> (f64, Vec<f64>) {
             scf.energy,
             s.expect("stress").iter().flatten().copied().collect(),
         )
+    })
+}
+
+/// The memory the routed Gamma range-separated-hybrid STRESS of `r` needs,
+/// measured on the library's own ledger: `(workspace, exchange)` = the
+/// smallest `KStressConfig::budget_bytes` the stress passes with the kept
+/// exchange NOT charged (bisection on the one SCF, to a quarter of the
+/// exchange), and
+/// `GammaRshExchange::resident_bytes` of the exchange that stays alive.
+pub fn rsh_stress_memory(r: &Run) -> (usize, usize) {
+    assert!(!r.kpoints && matches!(r.spin, Spin::Rks | Spin::Uks));
+    with_gamma(r, None, |cell, prep, hcfg, scf, cfg, ex| {
+        let run = |budget: usize| {
+            let sc = KStressConfig {
+                budget_bytes: Some(budget),
+                ..Default::default()
+            };
+            match cfg {
+                GammaCfg::Rks(c) => gamma_rks_rsh_stress(cell, prep, hcfg, scf, c, ex, &sc),
+                GammaCfg::Uks(c) => gamma_uks_rsh_stress(cell, prep, hcfg, scf, c, ex, &sc),
+                GammaCfg::Roks(_) => unreachable!(),
+            }
+            .map(|_| ())
+        };
+        let tol = (ex.resident_bytes() / 4).max(1);
+        let (mut lo, mut hi) = (1usize, 1usize << 34);
+        assert!(run(lo).is_err() && run(hi).is_ok());
+        while hi - lo > tol {
+            let mid = lo + (hi - lo) / 2;
+            if run(mid).is_ok() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        (hi, ex.resident_bytes())
     })
 }
 

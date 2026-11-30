@@ -33,7 +33,7 @@ mesh that of the `diag(N)` supercell.
   conventions). Requires an auxiliary basis (`auxbasis`, e.g.
   `"cc-pvdz-ri"`) and is bounded by the unified memory budget
   (`[memory] budget_gb` / `memory_budget_gb`). Options: `gdf_omega` (the fit's
-  Ewald split), `range_split` (energy only), `sr_column_rotation`.
+  Ewald split), `range_split` (forces and stress for Gamma RHF/UHF and k-point RHF/UHF/ROHF/RKS-ROKS PBE0, lambda <= 1), `sr_column_rotation`.
 
 The nuclear attraction is split at its own `omega` (default
 `min(2.5 √π/Ω^{1/3}, ω_cap)`); any value gives the same energy up to
@@ -80,8 +80,10 @@ print(res.energy, res.stress())
 - Charged cells are an error.
 - No lattice-vector relaxation: `task = "optimize"` moves atoms at a fixed
   lattice. `task = "frequencies"` is an error.
-- Gamma-point stress is Python-only; the CLI `stress = true` requires
-  `kmesh`.
+- The CLI `stress = true` runs at the Gamma point as well as with `kmesh`,
+  through the same library gates as Python `with_stress=True` (the Gamma ROKS
+  range-separated hybrid stress and ROHF / ROKS stress on RS-GDF J/K stay
+  refused by name).
 - The dense AFT builder is toy-scale by construction (memory `8 nao⁴` bytes,
   G count growing as `Ω p_max^{3/2}`); production-size cells need
   `jk = "rsgdf"`.

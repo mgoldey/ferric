@@ -31,7 +31,7 @@ section @sec:forces.
 | Gamma assembly | `ferric-pbc/src/stress.rs::gamma_rhf_stress` and siblings |
 | $k$-point assembly | `ferric-pbc/src/kstress.rs::kpoint_rhf_stress` and siblings |
 | Python | `with_stress=True` on the SCF entry points |
-| CLI | `[cell] stress = true`, which requires `kmesh` |
+| CLI | `[cell] stress = true`, at the Gamma point or with `kmesh` |
 
 ## What a strain moves {#stress-strain-moves}
 
@@ -326,7 +326,7 @@ only, and recorded as gaps in `testdata/derivations/registry.json`.
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `with_stress=` (Python) | `True`, `False` | `False` | Gamma point or mesh |
-| `[cell] stress` (CLI) | `true`, `false` | `false` | prints the stress; requires `kmesh` |
+| `[cell] stress` (CLI) | `true`, `false` | `false` | prints the stress; Gamma point or `kmesh` |
 
 ## Numerical anchors {#stress-numerical-anchors}
 
@@ -358,8 +358,11 @@ files of `crates/ferric-pbc/tests/`.
 ## Limits {#stress-limits}
 
 - No lattice-vector relaxation.
-- Gamma-point stress is Python-only; the CLI `stress = true` requires
-  `kmesh`.
+- The CLI Gamma-point stress runs the same library entries as Python
+  `with_stress=True` and the same gates. It refuses, by name and keeping the
+  library's wording, the Gamma ROKS range-separated hybrid stress (no library
+  entry), ROHF / ROKS stress on RS-GDF J/K, the closed-shell meta-GGA stress
+  on RS-GDF J/K and any open-shell Gamma meta-GGA derivative.
 - VV10 is refused. Per-functional support is listed in the `stress` row of
   the `[cell]` table in `site/src/reference/input.md`.
 - The XC, ECP and RS-GDF strain terms are not derived on this page.

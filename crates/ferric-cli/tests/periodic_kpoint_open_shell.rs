@@ -396,14 +396,13 @@ fn open_shell_refusals_have_exact_messages() {
             ),
         "{tag}: {e}"
     );
-    // The open-shell meta-GGA force and stress need the dense-AFT J/K (the
-    // RS-GDF energy runs, #498).
-    let mut i = input("uks-scan-rsgdf", Method::Uks, "SCAN", "optimize");
+    // The UKS meta-GGA force runs on RS-GDF (#498: periodic_rsh_open_mgga_derivs.rs);
+    // the ROKS meta-GGA runs on the dense-AFT J/K only, refused by the energy gate.
+    let mut i = input("roks-scan-rsgdf", Method::Roks, "SCAN", "optimize");
     i.jk = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
-    let e = refused(&run(&i), "uks-scan-rsgdf");
+    let e = refused(&run(&i), "roks-scan-rsgdf");
     assert!(
-        e.contains("method.task = \"optimize\" with [cell] kmesh")
-            && e.contains("run on the dense-AFT J/K only"),
+        e.contains("energy is validated on the dense-AFT J/K only"),
         "{e}"
     );
     // Gamma-point UKS / ROKS meta-GGA: the energy runs (#498); the force is

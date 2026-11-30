@@ -192,7 +192,9 @@ def test_memory_budget_smaller_than_the_retained_objects_is_a_typed_error(basis)
 def test_refusals_have_exact_wording(basis):
     # Stress is wired for the closed-shell KS route (test_pbc_kpoint_open_shell_and_stress.py).
     assert _krks(H2_ATOMS, basis, "PBE", with_stress=True).stress().shape == (3, 3)
-    with pytest.raises(ValueError, match="range_split"):
+    with pytest.raises(
+        ValueError, match="PBE: the k-point range-split RS-GDF RKS .*PBE0 only"
+    ):
         _krks(
             H2_ATOMS,
             basis,

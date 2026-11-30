@@ -30,6 +30,7 @@ use ferric_pbc::kstress::{kpoint_rhf_stress, kpoint_uhf_stress, KStressConfig};
 use ferric_pbc::kxcgrad::{kpoint_rks_gradient, KRksGradConfig, KXcGrid};
 use ferric_pbc::kxcstress::{kpoint_rks_stress, KRksStressConfig};
 use ferric_pbc::rsgdf::auto_omega::auto_rsgdf_omega;
+use ferric_pbc::rsgdf::split_gate::{check_range_split_deriv, SplitDerivRequest, SplitDerivRoute};
 use ferric_pbc::rsgdf::{DEFAULT_RANGE_SPLIT_LAMBDA, DEFAULT_RSGDF_OMEGA};
 use ferric_pbc::SrColumnRotation;
 use ferric_pbc::{
@@ -401,8 +402,8 @@ struct PbcSetup {
     /// Analytic derivatives requested (the Gamma SCF bindings and the k-point
     /// `run_rhf_kpts` / `run_uhf_kpts`; all-false everywhere else).
     derivs: DerivRequest,
-    /// Opt-in RS-GDF range split (the Gamma and k-point energy runs, resolved
-    /// by [`parse_range_split`]; refused together with `derivs`).
+    /// Opt-in RS-GDF range split (resolved by [`parse_range_split`]; a force
+    /// or stress with it goes through [`check_split_derivs`]).
     range_split: Option<RangeSplit>,
     /// SR column rotation of the Gamma hcore and RS-GDF builds, RESOLVED by
     /// [`parse_sr_column_rotation`] (`On` / `Off`; on by default for a Gamma
@@ -441,7 +442,7 @@ impl PbcSetup {
         sr_column_rotation: Option<bool>,
     ) -> PyResult<()> {
         let rsgdf = self.aux.is_some();
-        self.range_split = parse_range_split(self.fname, range_split, rsgdf, self.derivs)?;
+        self.range_split = parse_range_split(self.fname, range_split, rsgdf)?;
         self.sr_column_rotation = parse_sr_column_rotation(self.fname, sr_column_rotation, rsgdf)?;
         Ok(())
     }
@@ -562,6 +563,18 @@ impl<'f> PbcKind<'f> {
         matches!(self, PbcKind::Rhf | PbcKind::Rks(_))
     }
 
+    /// The route the range-split derivative gate keys on.
+    fn split_route(self) -> SplitDerivRoute {
+        match self {
+            PbcKind::Rhf => SplitDerivRoute::Rhf,
+            PbcKind::Uhf => SplitDerivRoute::Uhf,
+            PbcKind::Rohf => SplitDerivRoute::Rohf,
+            PbcKind::Rks(_) => SplitDerivRoute::Rks,
+            PbcKind::Uks(_) => SplitDerivRoute::Uks,
+            PbcKind::Roks(_) => SplitDerivRoute::Roks,
+        }
+    }
+
     fn ks_kind(self) -> KKsKind {
         match self {
             PbcKind::Rhf | PbcKind::Rks(_) => KKsKind::Closed,
@@ -667,6 +680,14 @@ fn gamma_scf_prep(
         PbcKind::Rhf | PbcKind::Uhf | PbcKind::Rohf => {}
     }
     s.set_sr_knobs(kw.range_split, sr_column_rotation)?;
+    check_split_derivs(
+        fname,
+        s.range_split,
+        s.derivs,
+        kind.split_route(),
+        kind.functional(),
+        true,
+    )?;
     let (start, start_name) = kw.ewald_start(kind, &s)?;
     let grid = kw.grid_config(fname)?;
     Ok(ScfPrep {
@@ -725,7 +746,15 @@ fn kpoint_scf_prep(
     if let Some(f) = kind.functional() {
         check_kpoint_ks_support(fname, f, kind.ks_kind(), &s)?;
     }
-    s.range_split = parse_range_split(fname, kw.range_split, s.aux.is_some(), s.derivs)?;
+    s.range_split = parse_range_split(fname, kw.range_split, s.aux.is_some())?;
+    check_split_derivs(
+        fname,
+        s.range_split,
+        s.derivs,
+        kind.split_route(),
+        kind.functional(),
+        false,
+    )?;
     let mesh = k_mesh(&s, k.mesh, k.centring)?;
     let grid = kw.grid_config(fname)?;
     let (start, start_name) = kw.ewald_start(kind, &s)?;
@@ -754,6 +783,14 @@ enum GammaInts {
 }
 
 impl GammaInts {
+    /// Bytes of the SCF's own J/K object, resident while a derivative runs.
+    fn resident_bytes(&self) -> usize {
+        match self {
+            GammaInts::Dense(e) => e.resident_bytes(),
+            GammaInts::RsGdf(g) => g.resident_bytes(),
+        }
+    }
+
     fn scf(&self) -> GammaUhfIntegrals<'_> {
         match self {
             GammaInts::Dense(e) => GammaUhfIntegrals::DenseAft(e),
@@ -836,14 +873,13 @@ fn gamma_dense_preflight(s: &PbcSetup, range_separated: bool) -> PyResult<()> {
 /// k-point `run_rhf_kpts` / `run_uhf_kpts`; `ferric_pbc::rsgdf::RangeSplit`):
 /// `None` / `False` = off (today's build bit for bit), `True` = λ =
 /// `DEFAULT_RANGE_SPLIT_LAMBDA` (1), a number > 0 = λ. Strict: a split with
-/// `jk="dense"` (nothing to split) or with `with_gradient` / `with_stress`
-/// (the bindings do not wire the range-split RS-GDF derivatives) is a
-/// `ValueError`; a non-number is a `TypeError`.
+/// `jk="dense"` (nothing to split) is a `ValueError`, a non-number a
+/// `TypeError`; whether a force or stress may be asked of the split is
+/// [`check_split_derivs`]'s.
 pub(crate) fn parse_range_split(
     fname: &str,
     v: Option<&Bound<'_, PyAny>>,
     rsgdf: bool,
-    derivs: DerivRequest,
 ) -> PyResult<Option<RangeSplit>> {
     let Some(v) = v else {
         return Ok(None);
@@ -867,13 +903,31 @@ pub(crate) fn parse_range_split(
              jk=\"rsgdf\"; jk=\"dense\" would ignore it"
         )));
     }
-    if derivs.any() {
-        return Err(val_err(format!(
-            "{fname}: range_split is not supported with with_gradient / with_stress: the \
-             bindings do not wire the range-split RS-GDF forces and stress"
-        )));
-    }
     Ok(Some(RangeSplit::new(lambda)))
+}
+
+/// The request gate of a range-split force / stress
+/// (`ferric_pbc::rsgdf::split_gate::check_range_split_deriv`, the one the CLI
+/// runs): which routes have an anchored split derivative is library policy.
+/// No split or no derivative passes.
+pub(crate) fn check_split_derivs(
+    fname: &str,
+    split: Option<RangeSplit>,
+    want: DerivRequest,
+    route: SplitDerivRoute,
+    functional: Option<&str>,
+    gamma_point: bool,
+) -> PyResult<()> {
+    let Some(split) = split else {
+        return Ok(());
+    };
+    let req = SplitDerivRequest {
+        route,
+        functional,
+        lambda: split.lambda,
+        gamma_point,
+    };
+    check_range_split_deriv(&req, &want.kinds()).map_err(|e| val_err(format!("{fname}: {e}")))
 }
 
 /// The `sr_column_rotation` kwarg of the Gamma bindings, resolved to an
@@ -1029,11 +1083,7 @@ pub(crate) struct Derivs {
     pub(crate) stress: Option<Array2<f64>>,
 }
 
-/// The refusal for the one missing Rust entry point: ROHF/ROKS stress on
-/// RS-GDF J/K (`ferric_pbc::stress` has dense-AFT ROHF/ROKS only).
-pub(crate) const RO_RSGDF_STRESS_MSG: &str =
-    "the ROHF/ROKS stress is implemented on the dense-AFT J/K only (no RS-GDF \
-     ROHF/ROKS stress entry point exists); use jk=\"dense\" or drop the stress request";
+pub(crate) use ferric_pbc::stress::RO_RSGDF_STRESS_MSG;
 
 /// Analytic Gamma-point forces / stress of a converged SCF (`ferric_pbc::grad`,
 /// `ferric_pbc::stress`). The Rust side refuses a non-converged or
@@ -1046,18 +1096,27 @@ pub(crate) fn gamma_derivatives(
     want: DerivRequest,
 ) -> Result<Derivs, FerricError> {
     use DerivMethod as M;
+    // The SCF's J/K stays resident during the derivative: charge it.
+    let resident = match &c.jk {
+        DerivJk::Dense(e) => e.resident_bytes(),
+        DerivJk::Fit(f) => f.gdf.resident_bytes(),
+    };
+    let left = Some(ferric_pbc::budget::derivative_budget(
+        c.budget_bytes,
+        resident,
+    ));
     let gcfg = GammaGradConfig {
-        budget_bytes: c.budget_bytes,
+        budget_bytes: left,
         ..Default::default()
     };
     let scfg = GammaStressConfig {
-        budget_bytes: c.budget_bytes,
+        budget_bytes: left,
         ..Default::default()
     };
     let (cell, prep, hcfg, hc, scf) = (c.cell, c.prep, c.hcfg, c.hc, c.scf);
     if let M::Rks(d) = m {
         if ferric_pbc::dft::is_meta_gga_name(&d.functional) {
-            return gamma_mgga_derivatives(c, d, want);
+            return gamma_mgga_derivatives(c, d, want, left);
         }
     }
     let mut out = Derivs::default();
@@ -1111,17 +1170,20 @@ pub(crate) fn gamma_derivatives(
 /// through the 1x1x1 k-point derivatives (`ferric_pbc::gamma_mgga`, dense-AFT
 /// J only; the request gate refuses RS-GDF before the SCF and the routed Fock
 /// guard refuses it after).
+/// `budget_bytes`: the derivative allowance left after the SCF J/K that stays
+/// resident (`budget::derivative_budget`, as the other Gamma branches).
 fn gamma_mgga_derivatives(
     c: &DerivCtx<'_>,
     d: &GammaRksConfig,
     want: DerivRequest,
+    budget_bytes: Option<usize>,
 ) -> Result<Derivs, FerricError> {
     use ferric_pbc::gamma_mgga::{gamma_rks_mgga_gradient, gamma_rks_mgga_stress};
     if let DerivJk::Fit(_) = c.jk {
         ferric_pbc::dft::check_gamma_mgga_deriv_jk(&d.functional, true)?;
     }
     let cfg =
-        ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(c.max_eri_bytes, c.budget_bytes);
+        ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(c.max_eri_bytes, budget_bytes);
     let mut out = Derivs::default();
     if want.gradient {
         out.gradient = Some(gamma_rks_mgga_gradient(c.cell, c.prep, c.hcfg, c.scf, d, &cfg)?.grad);
@@ -1498,10 +1560,30 @@ fn run_open_roks(
     Ok(ks_open_parts!(r, derivs))
 }
 
-/// The derivative budget of a routed Gamma range-separated derivative.
-fn routed_kgrad(s: &PbcSetup) -> KGradConfig {
+/// The derivative budget of a routed Gamma range-separated derivative: the
+/// setup's budget minus the kept exchange `ex` and the SCF's own J/K
+/// (`sys.ints`), both alive beside the k-point workspace
+/// (`ferric_pbc::gamma_rsh::derivative_budget`).
+fn routed_budget(
+    s: &PbcSetup,
+    sys: &GammaSystem,
+    ex: &ferric_pbc::gamma_rsh::GammaRshExchange,
+) -> Option<usize> {
+    Some(ferric_pbc::gamma_rsh::derivative_budget(
+        s.budget_bytes,
+        ex,
+        sys.ints.resident_bytes(),
+    ))
+}
+
+/// The gradient config of a routed Gamma range-separated derivative.
+fn routed_kgrad(
+    s: &PbcSetup,
+    sys: &GammaSystem,
+    ex: &ferric_pbc::gamma_rsh::GammaRshExchange,
+) -> KGradConfig {
     KGradConfig {
-        budget_bytes: s.budget_bytes,
+        budget_bytes: routed_budget(s, sys, ex),
         ..Default::default()
     }
 }
@@ -1520,13 +1602,20 @@ fn gamma_uks_rsh_derivs(
     use ferric_pbc::gamma_rsh::{gamma_uks_rsh_gradient, gamma_uks_rsh_stress};
     let mut out = Derivs::default();
     if s.derivs.gradient {
-        let g =
-            gamma_uks_rsh_gradient(&s.cell, &s.prep, &sys.hcfg, scf, cfg, ex, &routed_kgrad(s))?;
+        let g = gamma_uks_rsh_gradient(
+            &s.cell,
+            &s.prep,
+            &sys.hcfg,
+            scf,
+            cfg,
+            ex,
+            &routed_kgrad(s, sys, ex),
+        )?;
         out.gradient = Some(g.grad);
     }
     if s.derivs.stress {
         let scfg = KStressConfig {
-            budget_bytes: s.budget_bytes,
+            budget_bytes: routed_budget(s, sys, ex),
             ..Default::default()
         };
         let st = gamma_uks_rsh_stress(&s.cell, &s.prep, &sys.hcfg, scf, cfg, ex, &scfg)?;
@@ -1559,7 +1648,7 @@ fn gamma_roks_rsh_force(
             scf,
             cfg,
             ex,
-            &routed_kgrad(s),
+            &routed_kgrad(s, sys, ex),
         )?;
         out.gradient = Some(g.grad);
     }
@@ -1695,10 +1784,14 @@ fn gamma_open_entry(
 /// multiplicity). Same cell/J-K/units/strictness contract as
 /// `run_rhf_gamma` (lattice rows in Å, omega in Å⁻¹, jk "dense"|"rsgdf",
 /// auxbasis/memory_budget_gb only with rsgdf, max_eri_gb only with dense,
-/// `range_split` = the opt-in RS-GDF range split on an rsgdf ENERGY run:
+/// `range_split` = the opt-in RS-GDF range split on an rsgdf run:
 /// None/False off, True lambda 1, a number > 0 = lambda; a ValueError with
-/// jk="dense" or with_gradient/with_stress). Every Gamma binding below
-/// shares the `range_split` contract.
+/// jk="dense". With `with_gradient` / `with_stress` it is accepted for
+/// `run_rhf_gamma` and `run_uhf_gamma` (lambda <= 1; the split forces and
+/// stress are differentiated along the split partition); every other Gamma
+/// route is a ValueError with a derivative request (no split anchor in the
+/// library; `run_*_kpts` on a (1, 1, 1) mesh is the Gamma point). Every Gamma
+/// binding below shares the `range_split` contract.
 ///
 /// `ewald_start` ("staged" | "direct"; exxdiv="ewald" only — passing it with
 /// "none" is a ValueError). Default "staged": converge with exxdiv="none",
@@ -2171,13 +2264,13 @@ fn gamma_rsh_derivatives(
     use ferric_pbc::gamma_rsh::{gamma_rks_rsh_gradient, gamma_rks_rsh_stress};
     let mut out = Derivs::default();
     if s.derivs.gradient {
-        let gcfg = routed_kgrad(s);
+        let gcfg = routed_kgrad(s, sys, ex);
         let g = gamma_rks_rsh_gradient(&s.cell, &s.prep, &sys.hcfg, scf, cfg, ex, &gcfg)?;
         out.gradient = Some(g.grad);
     }
     if s.derivs.stress {
         let scfg = KStressConfig {
-            budget_bytes: s.budget_bytes,
+            budget_bytes: routed_budget(s, sys, ex),
             ..Default::default()
         };
         let st = gamma_rks_rsh_stress(&s.cell, &s.prep, &sys.hcfg, scf, cfg, ex, &scfg)?;
@@ -3124,7 +3217,9 @@ fn krhf_driver(
 ///
 /// `range_split` (jk="rsgdf" only): the opt-in RS-GDF range split, the
 /// Gamma bindings' contract (None/False off, True lambda 1, a number > 0 =
-/// lambda; ValueError with jk="dense").
+/// lambda; ValueError with jk="dense"). With `with_gradient` / `with_stress`
+/// it is differentiated (lambda <= 1; RHF / UHF, ROHF and RKS / ROKS PBE0 at a
+/// k-point mesh).
 ///
 /// Validated vs crates/ferric-pbc/tests/pbc_krhf.rs (PySCF 2.13 KRHF,
 /// AFTDF): H2 / STO-3G (PySCF digits), a = 4 Bohr, Gamma-centred 1x1x2:
@@ -3512,7 +3607,8 @@ fn krks_driver(
 /// nuclear gradient (`result.gradient()`, natoms x 3, dE/dR in Hartree/Bohr
 /// per cell, the force on ONE copy of each atom of the mesh's supercell; XC on
 /// the energy's own grid; a hybrid uses the SCF's exxdiv) on the J/K the SCF
-/// ran on; `range_split` with it is a ValueError. With `with_gradient` (and
+/// ran on; `range_split` with a range-separated hybrid is a ValueError, and
+/// with a derivative it is accepted for PBE0 only (lambda <= 1). With `with_gradient` (and
 /// for finite-difference checks) set `neighbour_cutoff` (Å) explicitly: the
 /// default depends on the atom positions in a large sparse cell and the force
 /// omits that dependence. ECP cells are supported, derivatives included. A 1x1x1 Gamma mesh equals
@@ -3752,7 +3848,7 @@ fn kroks_driver(
 /// HSE06 / CAM-B3LYP (wB97X), a meta-GGA force or stress with `jk="rsgdf"`
 /// (the RS-GDF energy runs, `ferric_pbc::kuks::solve_kuks`), other
 /// meta-GGAs, VV10 / double
-/// hybrids, and `range_split` with derivatives. ECP cells are
+/// hybrids, and `range_split` with derivatives (UKS has no split anchor). ECP cells are
 /// supported, derivatives included. For a range-separated hybrid
 /// `exact_exchange_fraction` is the short-range `c_sr` and `madelung` the
 /// mixed constant.

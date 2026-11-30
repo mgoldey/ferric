@@ -184,22 +184,25 @@ fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
             ),
         "{e}"
     );
-    // Open-shell Kohn-Sham with a meta-GGA (ksdft with multiplicity > 1 is
-    // UKS): the force runs on the dense-AFT J/K (periodic_rsh_open_mgga_derivs.rs);
-    // on RS-GDF the energy gate already names the J/K.
-    let mut i = loose_input("uks-scan", "SCAN", "[1, 1, 2]", RSGDF);
+    // Open-shell Kohn-Sham with SCAN / r2SCAN (ksdft with multiplicity > 1 is
+    // UKS): the force runs on either J/K (periodic_rsh_open_mgga_derivs.rs);
+    // open-shell TPSS is refused by the energy gate on RS-GDF.
+    let mut i = loose_input("uks-tpss", "TPSS", "[1, 1, 2]", RSGDF);
     i.xyz = xyz(&[[0.0, 0.0, 0.0]]);
     i.mult = 2;
-    let e = refused(&run(&i), "uks-scan");
-    assert!(e.contains("dense-AFT J/K only"), "{e}");
-    // The range split and the automatic RS-GDF omega are energy-only.
+    let e = refused(&run(&i), "uks-tpss");
+    assert!(e.contains("TPSS"), "{e}");
+    // The range split forces are the library gate's (PBE0 only for RKS /
+    // ROKS: its anchors are PBE0), the automatic RS-GDF omega is energy-only.
     let split = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nrange_split = true";
     let e = refused(
         &run(&loose_input("split", "PBE", "[1, 1, 2]", split)),
         "split",
     );
     assert!(
-        e.contains("[cell] range_split is not supported with method.task = \"optimize\""),
+        e.contains("method.task = \"optimize\" with [cell] range_split: ")
+            && e.contains("range_split with a force or stress is not supported on the k-point RKS")
+            && e.contains("PBE: the k-point range-split RS-GDF RKS force and stress are validated for PBE0 only"),
         "{e}"
     );
     let auto = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\ngdf_omega = \"auto\"";

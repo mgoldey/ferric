@@ -3603,7 +3603,10 @@ def run_rhf_gamma(
     (the unsplit build bit for bit), True = lambda 1, a number > 0 = lambda.
     Moves the short-range blocks whose Fourier transform converges in the
     long-range G sphere to G space (lambda <= 1 adds no G vectors). rsgdf
-    ENERGY only: ValueError with jk="dense" or with_gradient/with_stress.
+    only: ValueError with jk="dense". with_gradient / with_stress differentiate
+    the split (lambda <= 1) for run_rhf_gamma / run_uhf_gamma and, at a k-point
+    mesh, RHF, UHF, ROHF and RKS / ROKS PBE0; every other route is a ValueError
+    (the library gate ferric_pbc::rsgdf::split_gate).
     Every Gamma binding below takes the same range_split.
 
     gdf_omega (default None): the RS-GDF Ewald split omega_gdf in 1/Angstrom
@@ -4389,7 +4392,8 @@ def run_rhf_kpts(
     range_split: the Gamma bindings' opt-in RS-GDF range split (jk="rsgdf").
     with_gradient / with_stress (default False) add the analytic forces and
     stress of the converged SCF (result.gradient() / result.stress(), units as
-    the Gamma bindings); range_split with either is a ValueError. The hcore and
+    the Gamma bindings), range_split included for lambda <= 1 (lambda > 1 is a
+    ValueError). The hcore and
     J/K the SCF built stay in memory for the derivative and are charged
     against memory_budget_gb (jk="rsgdf"), so a derivative run needs the
     energy's tensors plus the derivative's own working set."""
@@ -4455,8 +4459,9 @@ def run_rks_kpts(
     ValueError naming the unsupported feature; ECP cells are supported,
     derivatives included. with_gradient=True gives result.gradient() (the
     analytic force, Hartree/Bohr per cell) and with_stress=True result.stress()
-    (Hartree/Bohr^3), with either jk (TPSS: jk="dense" only); range_split with either is a
-    ValueError. Set neighbour_cutoff (Angstrom)
+    (Hartree/Bohr^3), with either jk (TPSS: jk="dense" only); range_split with
+    either runs for PBE0 at lambda <= 1 and is a ValueError for other
+    functionals or lambda > 1. Set neighbour_cutoff (Angstrom)
     explicitly with with_gradient / with_stress or finite differences: the
     default depends on the atom positions in a large sparse cell and the
     derivative omits that."""
@@ -4490,14 +4495,13 @@ def run_uks_kpts(
 ) -> KpointScfResult:
     """k-point UKS (LDA / GGA / global hybrids; spin state from the Molecule's
     multiplicity, electrons per cell). Mesh, ewald_start and jk as
-    run_uhf_kpts, functional and grid as run_rks_kpts. SCAN / r2SCAN (energy
-    on either J/K; with_gradient and with_stress on jk="dense") and the
+    run_uhf_kpts, functional and grid as run_rks_kpts. SCAN / r2SCAN (energy,
+    with_gradient and with_stress on either J/K) and the
     range-separated (CAM) GGA hybrids (energy on either J/K; any libxc one is
     accepted, "HSE06" and "HYB_GGA_XC_CAM_B3LYP" are pinned, open-shell
     "HYB_GGA_XC_WB97X" is accepted, not pinned; with_gradient and with_stress
-    for HSE06 and CAM-B3LYP on either J/K). Derivatives of wB97X, a meta-GGA
-    with_gradient / with_stress on jk="rsgdf", TPSS and other meta-GGAs, and
-    VV10 raise ValueError. with_gradient / with_stress as run_rks_kpts (dense
+    for HSE06 and CAM-B3LYP on either J/K). Derivatives of wB97X,
+    TPSS and other meta-GGAs, and VV10 raise ValueError. with_gradient / with_stress as run_rks_kpts (dense
     or RS-GDF J/K) for LDA / GGA / global hybrids."""
     ...
 
