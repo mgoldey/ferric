@@ -711,16 +711,23 @@ pub fn force_anchor_cell(inp: Input<'_>, lib: ForceFn) -> (Vec<f64>, Vec<f64>) {
     let x = floats(&v["extra"]["final_geometry_bohr"]);
     let g = floats(&v["extra"]["final_gradient_hartree_per_bohr"]);
     assert_eq!(x.len(), 3 * sys.atoms.len());
+    let x0: Vec<f64> = sys.atoms.iter().flatten().copied().collect();
+    let moved = x
+        .iter()
+        .zip(&x0)
+        .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    // The xyz round trip alone moves a coordinate by ~1e-13 Bohr.
     if steps > 0 {
-        let x0: Vec<f64> = sys.atoms.iter().flatten().copied().collect();
-        let moved = x
-            .iter()
-            .zip(&x0)
-            .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
-        // The xyz round trip alone moves a coordinate by ~1e-13 Bohr.
         assert!(
             moved > 1e-6,
             "{tag}: the optimizer did not move ({moved:e})"
+        );
+    } else {
+        // max_steps = 0 is the force AT the input geometry: a step taken
+        // anyway would still match the library at the moved geometry.
+        assert!(
+            moved < 1e-10,
+            "{tag}: max_steps = 0 moved the geometry ({moved:e})"
         );
     }
     let (el, gl) = lib(&sys, f, &x);
