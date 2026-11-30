@@ -10037,6 +10037,10 @@ kind = "ccsd"
                     gate(spin, rsgdf, f).unwrap_or_else(|e| panic!("{spin:?} {rsgdf} {f}: {e}"));
                 }
             }
+            assert!(
+                gate(DerivSpin::RestrictedOpen, true, f).is_err(),
+                "ROKS {f} rsgdf"
+            );
         }
     }
 
