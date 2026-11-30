@@ -330,3 +330,51 @@ fn gamma_rks_scan_force_lih_equals_the_library_bit_for_bit() {
     let (_, tpss) = lib_gamma_rks_mgga_force(&LIH, "TPSS", &x);
     assert_sibling_differs(tag, "TPSS", &g, &tpss, 1e-4);
 }
+
+// Issue #498: the range-split RS-GDF derivatives (the library gate anchors the
+// k-point RKS PBE0 force and stress) on a p-shell cell. CLI == library bit for
+// bit on the SPLIT fit; the unsplit fit of the same cell is another set of
+// bits within the split's truncation (a wiring that dropped the split on the
+// derivative path would be bit-equal to it, and a derivative of the unsplit
+// energy would not be the split one).
+#[test]
+#[ignore = "validation: p-shell k-point RKS PBE0 range-split RS-GDF force and stress"]
+fn kpoint_rks_pbe0_range_split_p_shell_force_and_stress_equal_the_library_bit_for_bit() {
+    let tag = "rs-krks-pbe0-split-f";
+    let (x, g) = force_anchor_cell(
+        Input {
+            tag,
+            sys: H2_SP,
+            kind: "rhf",
+            functional: "PBE0",
+            task: "optimize",
+            kmesh: "[1, 1, 2]",
+            steps: 0,
+            cell_extra: RSGDF_SPLIT_KEYS,
+        },
+        lib_krks_force_rsgdf_split,
+    );
+    let (_, off) = lib_krks_force_rsgdf(&H2_SP, "PBE0", &x);
+    let d = max_diff(&g, &off);
+    eprintln!("{tag}: split vs unsplit force differs by {d:.2e}");
+    assert!(g != off, "{tag}: the split changed no bit");
+    assert!(d < 1e-6, "{tag}: split force is not the unsplit one: {d:e}");
+
+    let tag = "rs-krks-pbe0-split-s";
+    let s = stress_anchor_cell(
+        tag,
+        H2_SP,
+        "rhf",
+        "PBE0",
+        lib_krks_stress_rsgdf_split,
+        RSGDF_SPLIT_KEYS,
+    );
+    let (_, off) = lib_krks_stress_rsgdf(&H2_SP, "PBE0");
+    let d = max_diff(&s, &off);
+    eprintln!("{tag}: split vs unsplit stress differs by {d:.2e}");
+    assert!(s != off, "{tag}: the split changed no bit");
+    assert!(
+        d < 1e-6,
+        "{tag}: split stress is not the unsplit one: {d:e}"
+    );
+}

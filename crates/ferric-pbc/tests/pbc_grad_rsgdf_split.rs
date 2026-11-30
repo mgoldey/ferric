@@ -1099,3 +1099,57 @@ fn triclinic_split_stress_matches_fd_with_richardson_and_sees_the_offdiagonal_vi
         }
     }
 }
+
+/// The Gamma derivative budget charges the retained fit (issue #498 review):
+/// a budget that fits the derivative workspace ALONE but not workspace plus
+/// the resident `RsGdf` fails the ledger once `derivative_budget` subtracts
+/// `RsGdf::resident_bytes`, and the stress is bit-identical when the budget
+/// is ample.
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_derivative_budget_charges_the_retained_fit() {
+    let su = setup(h2_cell(), &pyscf_sto3g_h(), &et40(), split(1.0));
+    let scf = rhf_on(&su.cell, &su.prep, &su.hc, &su.gdf, ExxDiv::Ewald);
+    let run = |budget: usize| {
+        let cfg = GammaStressConfig {
+            budget_bytes: Some(budget),
+            ..Default::default()
+        };
+        gamma_rhf_stress_rsgdf(
+            &su.cell,
+            &su.prep,
+            &hcore_cfg(),
+            &su.hc,
+            &src(&su),
+            &scf,
+            ExxDiv::Ewald,
+            &cfg,
+        )
+    };
+    let resident = su.gdf.resident_bytes();
+    let nao = su.prep.nbasis();
+    assert!(resident > 8 * nao * nao, "{resident}");
+    // The smallest budget the derivative workspace alone passes (bisection).
+    let (mut lo, mut hi) = (1usize, AMPLE);
+    assert!(run(lo).is_err());
+    while hi - lo > 1 + resident / 4 {
+        let mid = lo + (hi - lo) / 2;
+        if run(mid).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    // `hi` runs the workspace; with the fit charged on top it must not.
+    assert!(run(hi).is_ok());
+    let left = ferric_pbc::budget::derivative_budget(Some(hi), resident);
+    assert!(left < hi);
+    let e = run(left).expect_err("workspace + retained fit exceeds the budget");
+    eprintln!("charged budget {left} of {hi}: {e}");
+    // Ample budget: the charged budget changes no bit.
+    let a = run(AMPLE).unwrap().sigma;
+    let b = run(ferric_pbc::budget::derivative_budget(Some(AMPLE), resident))
+        .unwrap()
+        .sigma;
+    assert_eq!(a, b);
+}

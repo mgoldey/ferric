@@ -192,14 +192,16 @@ fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
     i.mult = 2;
     let e = refused(&run(&i), "uks-scan");
     assert!(e.contains("dense-AFT J/K only"), "{e}");
-    // The range split and the automatic RS-GDF omega are energy-only.
+    // The range split forces are the library gate's (PBE0 only for RKS /
+    // ROKS: its anchors are PBE0), the automatic RS-GDF omega is energy-only.
     let split = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nrange_split = true";
     let e = refused(
         &run(&loose_input("split", "PBE", "[1, 1, 2]", split)),
         "split",
     );
     assert!(
-        e.contains("[cell] range_split is not supported with method.task = \"optimize\""),
+        e.contains("method.task = \"optimize\" with [cell] range_split: range_split with a force or stress is not supported on the k-point RKS")
+            && e.contains("PBE: the k-point range-split RS-GDF RKS force and stress are validated for PBE0 only"),
         "{e}"
     );
     let auto = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\ngdf_omega = \"auto\"";

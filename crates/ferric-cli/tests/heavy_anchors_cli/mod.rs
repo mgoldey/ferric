@@ -33,13 +33,14 @@ use ferric_pbc::kstress::KStressConfig;
 use ferric_pbc::kxcgrad::{kpoint_rks_gradient, KRksGradConfig, KXcGrid};
 use ferric_pbc::kxcstress::{kpoint_rks_stress, KRksStressConfig};
 use ferric_pbc::rohf::GammaRoksConfig;
-use ferric_pbc::rsgdf::DEFAULT_RSGDF_OMEGA;
+use ferric_pbc::rsgdf::{DEFAULT_RANGE_SPLIT_LAMBDA, DEFAULT_RSGDF_OMEGA};
 use ferric_pbc::{
     kpoint_roks_gradient, kpoint_roks_stress, kpoint_uks_gradient, kpoint_uks_stress,
     periodic_hcore, solve_krks_keep, solve_kroks_keep, solve_kuks_keep, Cell, DenseAftEri, ExxDiv,
     GammaRksConfig, GammaUhfIntegrals, GammaUksConfig, KDenseAftConfig, KGradConfig, KJkKind,
     KPointMesh, KRksConfig, KRsGdfConfig, KScfConfig, KUksConfig, KUksGradConfig, KUksStressConfig,
-    MeshCentring, PeriodicGridConfig, PeriodicHcoreConfig, RsGdfConfig, SrColumnRotation,
+    MeshCentring, PeriodicGridConfig, PeriodicHcoreConfig, RangeSplit, RsGdfConfig,
+    SrColumnRotation,
 };
 use ferric_scf::rhf::RhfConfig;
 use std::path::{Path, PathBuf};
@@ -225,6 +226,8 @@ pub struct Input<'a> {
 /// The CLI's RS-GDF J/K keys (cc-pVDZ-RI at the default gdf_omega, SR column
 /// rotation on, which the plan chooses for an RS-GDF run).
 pub const RSGDF_KEYS: &str = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
+/// [`RSGDF_KEYS`] with the range split at the default lambda (issue #498).
+pub const RSGDF_SPLIT_KEYS: &str = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nrange_split = true";
 
 fn write(i: &Input) -> PathBuf {
     let dir = scratch(i.tag);
@@ -953,8 +956,9 @@ pub fn lib_gamma_rks_mgga_force(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64
 
 /// The k-point RKS config of an RS-GDF run (`crate::periodic::krks_config`
 /// with `jk = "rsgdf"`): SR column rotation on in the hcore and the fit,
-/// cc-pVDZ-RI as the auxiliary basis.
-fn krks_gdf_cfg(cell: &Cell, f: &str) -> (KRksConfig, PreparedBasis) {
+/// cc-pVDZ-RI as the auxiliary basis; `split` adds `[cell] range_split = true`
+/// (lambda 1).
+fn krks_gdf_cfg(cell: &Cell, f: &str, split: bool) -> (KRksConfig, PreparedBasis) {
     let aux = PreparedBasis::new(cell.mol(), &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
     let rot = SrColumnRotation::on();
     let mut c = krks(cell, f);
@@ -964,6 +968,7 @@ fn krks_gdf_cfg(cell: &Cell, f: &str) -> (KRksConfig, PreparedBasis) {
         gdf: RsGdfConfig {
             omega: DEFAULT_RSGDF_OMEGA,
             sr_column_rotation: rot,
+            range_split: split.then(|| RangeSplit::new(DEFAULT_RANGE_SPLIT_LAMBDA)),
             ..Default::default()
         },
         ..Default::default()
@@ -973,9 +978,18 @@ fn krks_gdf_cfg(cell: &Cell, f: &str) -> (KRksConfig, PreparedBasis) {
 
 /// Library k-point RKS `(E, dE/dR)` at `x` on the RS-GDF J/K.
 pub fn lib_krks_force_rsgdf(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64>) {
+    krks_force_rsgdf(s, f, x, false)
+}
+
+/// [`lib_krks_force_rsgdf`] on the range-split fit (lambda 1).
+pub fn lib_krks_force_rsgdf_split(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64>) {
+    krks_force_rsgdf(s, f, x, true)
+}
+
+fn krks_force_rsgdf(s: &System, f: &str, x: &[f64], split: bool) -> (f64, Vec<f64>) {
     let (cell, prep) = cell_at(s, Some(x));
     let mesh = mesh(&cell);
-    let (c, aux) = krks_gdf_cfg(&cell, f);
+    let (c, aux) = krks_gdf_cfg(&cell, f, split);
     let (r, kept) = solve_krks_keep(&cell, &prep, Some(&aux), &mesh, &c).expect("scf");
     let gc = KRksGradConfig {
         grad: KGradConfig {
@@ -1005,9 +1019,18 @@ pub fn lib_krks_force_rsgdf(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64>) {
 
 /// Library k-point RKS `(E, sigma)` on the RS-GDF J/K.
 pub fn lib_krks_stress_rsgdf(s: &System, f: &str) -> (f64, Vec<f64>) {
+    krks_stress_rsgdf(s, f, false)
+}
+
+/// [`lib_krks_stress_rsgdf`] on the range-split fit (lambda 1).
+pub fn lib_krks_stress_rsgdf_split(s: &System, f: &str) -> (f64, Vec<f64>) {
+    krks_stress_rsgdf(s, f, true)
+}
+
+fn krks_stress_rsgdf(s: &System, f: &str, split: bool) -> (f64, Vec<f64>) {
     let (cell, prep) = cell_at(s, None);
     let mesh = mesh(&cell);
-    let (c, aux) = krks_gdf_cfg(&cell, f);
+    let (c, aux) = krks_gdf_cfg(&cell, f, split);
     let (r, kept) = solve_krks_keep(&cell, &prep, Some(&aux), &mesh, &c).expect("scf");
     let jk = kept.stress_jk(Some(&aux), &c.krhf.rsgdf).unwrap();
     let x = xc_stress_cfg(&kept, c.xc.ao_threshold);

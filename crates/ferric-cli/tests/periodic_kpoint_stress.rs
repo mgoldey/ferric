@@ -23,7 +23,7 @@
 //!   bit for bit.
 //! * Refusals are TOML-level errors: the stress gate names `[cell] stress =
 //!   true` (open-shell HSE06: UKS and ROKS, Gamma point,
-//!   optimize, correlated route, split RS-GDF, open-shell SCAN on RS-GDF);
+//!   optimize, correlated route, open-shell SCAN on RS-GDF);
 //!   hybrid meta-GGA (and ROKS meta-GGA) are refused earlier by the
 //!   k-point ENERGY gate (`[cell] kmesh with functional ...`), which does not
 //!   name the key.

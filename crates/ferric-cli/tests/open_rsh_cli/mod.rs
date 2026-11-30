@@ -126,8 +126,7 @@ pub struct Run<'a> {
     pub sp: bool,
     /// BFGS steps of an optimize run.
     pub steps: usize,
-    /// `[cell] range_split = true` (the RS-GDF split at the default lambda;
-    /// k-point energy runs only).
+    /// `[cell] range_split = true` (the RS-GDF split at the default lambda).
     pub range_split: bool,
 }
 
@@ -433,7 +432,7 @@ pub fn grid() -> PeriodicGridConfig {
 }
 
 /// The plan's SR column rotation: on only with `jk = "rsgdf"`.
-fn rotation(rsgdf: bool) -> SrColumnRotation {
+pub fn rotation(rsgdf: bool) -> SrColumnRotation {
     if rsgdf {
         SrColumnRotation::on()
     } else {
@@ -447,7 +446,7 @@ pub fn hcore_cfg(rsgdf: bool) -> PeriodicHcoreConfig {
 }
 
 /// `crate::periodic::kscf_config` with the periodic defaults.
-fn kscf() -> KScfConfig {
+pub fn kscf() -> KScfConfig {
     KScfConfig {
         max_iter: 200,
         energy_conv: 1e-12,
@@ -457,7 +456,7 @@ fn kscf() -> KScfConfig {
 }
 
 /// `crate::periodic::kdense_config` (`[cell] max_eri_gb` default 0.5).
-fn kdense() -> KDenseAftConfig {
+pub fn kdense() -> KDenseAftConfig {
     KDenseAftConfig {
         max_bytes: ferric_core::memory::gib_to_bytes(0.5),
         ..Default::default()
@@ -480,7 +479,7 @@ fn krsgdf(rsgdf: bool) -> KRsGdfConfig {
     }
 }
 
-fn jk_kind(rsgdf: bool) -> KJkKind {
+pub fn jk_kind(rsgdf: bool) -> KJkKind {
     if rsgdf {
         KJkKind::RsGdf
     } else {

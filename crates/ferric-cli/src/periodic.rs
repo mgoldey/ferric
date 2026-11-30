@@ -765,10 +765,10 @@ fn gamma_system(
             max_eri_bytes(plan),
         )?)),
         Some(aux) => {
-            // The plan only carries a range split on an energy run
-            // (`periodic_plan` refuses it with task = "optimize"; the library
-            // Gamma forces/stress do follow the split, the CLI is not wired).
-            // The k-point build takes it through `krsgdf_config`.
+            // The plan carries a range split into a force run only for the
+            // routes `ferric_pbc::rsgdf::split_gate` anchors (`periodic_plan`
+            // gates it); the library Gamma forces follow the split. The
+            // k-point build takes it through `krsgdf_config`.
             let cfg = RsGdfConfig {
                 exxdiv: plan.exxdiv,
                 sr_column_rotation: sr_column_rotation(plan),
@@ -2593,6 +2593,23 @@ enum GradJk<'a> {
     Fit(RsGdfGradSource<'a>),
 }
 
+impl GradJk<'_> {
+    /// The budget a Gamma force or stress may spend: the plan's budget minus
+    /// the J/K object that stays resident during it
+    /// (`ferric_pbc::budget::derivative_budget`, as the k-point
+    /// `KRetained::derivative_budget`).
+    fn derivative_budget(&self, plan: &PeriodicPlan) -> Option<usize> {
+        let resident = match self {
+            GradJk::Dense(e) => e.resident_bytes(),
+            GradJk::Fit(f) => f.gdf.resident_bytes(),
+        };
+        Some(ferric_pbc::budget::derivative_budget(
+            budget_bytes(plan),
+            resident,
+        ))
+    }
+}
+
 /// `s` rebuilt at `mol`'s positions: same lattice, basis, aux basis and Ewald
 /// split (the split is a numerical knob of the FIXED lattice; holding it
 /// keeps every step's energy and gradient on one hcore convention).
@@ -2684,11 +2701,11 @@ fn gamma_energy_and_gradient(
     s: &Setup,
     sys: &GammaSystem,
 ) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
+    let jk = grad_jk(s, sys)?;
     let gcfg = GammaGradConfig {
-        budget_bytes: budget_bytes(plan),
+        budget_bytes: jk.derivative_budget(plan),
         ..Default::default()
     };
-    let jk = grad_jk(s, sys)?;
     let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &sys.hcfg, &sys.hc);
     let ints = sys.ints.scf();
     let x = plan.exxdiv;
@@ -2927,11 +2944,11 @@ fn ro_rsgdf_stress_refusal() -> FerricError {
 /// run at plan time.
 fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricError> {
     let sys = gamma_system(plan, s, true)?;
+    let jk = grad_jk(s, &sys)?;
     let scfg = GammaStressConfig {
-        budget_bytes: budget_bytes(plan),
+        budget_bytes: jk.derivative_budget(plan),
         ..Default::default()
     };
-    let jk = grad_jk(s, &sys)?;
     let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &sys.hcfg, &sys.hc);
     let ints = sys.ints.scf();
     let x = plan.exxdiv;
