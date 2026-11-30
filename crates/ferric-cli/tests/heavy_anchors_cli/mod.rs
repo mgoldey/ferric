@@ -678,34 +678,35 @@ pub fn force_anchor_steps(
     lib: ForceFn,
     steps: usize,
 ) -> (Vec<f64>, Vec<f64>) {
-    force_anchor_cell(tag, sys, kind, f, kmesh, lib, steps, "")
+    force_anchor_cell(
+        Input {
+            tag,
+            sys,
+            kind,
+            functional: f,
+            task: "optimize",
+            kmesh,
+            steps,
+            cell_extra: "",
+        },
+        lib,
+    )
 }
 
 /// [`force_anchor`] with `steps` BFGS steps; 0 = the force at the input
 /// geometry (one SCF + one derivative instead of two), which the cells here
 /// already sit at off every symmetry axis, and `cell_extra` lines in `[cell]`
 /// (RS-GDF). Returns the CLI `(x, g)`.
-#[allow(clippy::too_many_arguments)]
-pub fn force_anchor_cell(
-    tag: &str,
-    sys: System,
-    kind: &str,
-    f: &str,
-    kmesh: &str,
-    lib: ForceFn,
-    steps: usize,
-    cell_extra: &str,
-) -> (Vec<f64>, Vec<f64>) {
-    let v = cli(&Input {
-        tag,
-        sys,
-        kind,
-        functional: f,
-        task: "optimize",
-        kmesh,
-        steps,
-        cell_extra,
-    });
+///
+/// `inp.task` must be `"optimize"` (the CLI's force route).
+pub fn force_anchor_cell(inp: Input<'_>, lib: ForceFn) -> (Vec<f64>, Vec<f64>) {
+    assert_eq!(
+        inp.task, "optimize",
+        "{}: a force anchor runs task = optimize",
+        inp.tag
+    );
+    let (tag, sys, f, steps) = (inp.tag, inp.sys, inp.functional, inp.steps);
+    let v = cli(&inp);
     let e = v["energy"].as_f64().expect("energy");
     let x = floats(&v["extra"]["final_geometry_bohr"]);
     let g = floats(&v["extra"]["final_gradient_hartree_per_bohr"]);

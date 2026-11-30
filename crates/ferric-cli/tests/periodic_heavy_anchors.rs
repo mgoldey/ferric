@@ -171,14 +171,17 @@ fn gamma_rks_hse06_rsgdf_force_p_shell_equals_the_library_bit_for_bit() {
 fn kpoint_rks_cam_b3lyp_rsgdf_force_p_shell_equals_the_library_bit_for_bit() {
     let tag = "rs-krks-cam-f";
     let (x, g) = force_anchor_cell(
-        tag,
-        H2_SP,
-        "rhf",
-        CAM,
-        "[1, 1, 2]",
+        Input {
+            tag,
+            sys: H2_SP,
+            kind: "rhf",
+            functional: CAM,
+            task: "optimize",
+            kmesh: "[1, 1, 2]",
+            steps: 0,
+            cell_extra: RSGDF_KEYS,
+        },
         lib_krks_force_rsgdf,
-        0,
-        RSGDF_KEYS,
     );
     let (_, dense) = lib_krks_force(&H2_SP, CAM, &x);
     assert_sibling_differs(tag, "dense-AFT J/K", &g, &dense, 1e-6);
