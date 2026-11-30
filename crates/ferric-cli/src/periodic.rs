@@ -331,13 +331,14 @@ fn setup(cfg: &Config, plan: &PeriodicPlan) -> Result<Setup, CliError> {
                     plan.route,
                     PeriodicRoute::Rks | PeriodicRoute::Uks | PeriodicRoute::Roks
                 ) && f.is_some_and(ferric_pbc::rsh::is_range_separated);
-                // A Gamma meta-GGA optimize builds the 1x1x1 complex kernels
-                // of the routed force (`gamma_mgga`), the same 32 nao^4 bytes
-                // as the attenuated exchange (as the Python preflight counts).
-                let mgga_force = plan.optimize
+                // A Gamma meta-GGA force (optimize) or stress builds the 1x1x1
+                // complex kernels of the routed derivative (`gamma_mgga`), the
+                // same 32 nao^4 bytes as the attenuated exchange (as the Python
+                // preflight counts).
+                let mgga_deriv = (plan.optimize || plan.stress)
                     && plan.route == PeriodicRoute::Rks
                     && f.is_some_and(ferric_pbc::dft::is_meta_gga_name);
-                let need = ferric_pbc::gamma_rsh::gamma_dense_bytes(nao, rsh || mgga_force);
+                let need = ferric_pbc::gamma_rsh::gamma_dense_bytes(nao, rsh || mgga_deriv);
                 if need > *max_eri_bytes as u128 {
                     return Err(CliError::msg(format!(
                         "[cell]: the dense AFT ERI tensors need {need} bytes (nao = {nao}) > \
@@ -2689,7 +2690,7 @@ fn routed_rks_gradient(
     if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
         let mcfg = ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(
             max_eri_bytes(plan),
-            budget_bytes(plan),
+            jk.derivative_budget(plan),
         );
         let g = ferric_pbc::gamma_mgga::gamma_rks_mgga_gradient(cell, prep, hcfg, scf, c, &mcfg)?;
         return Ok(Some(g.grad));
@@ -2919,7 +2920,7 @@ fn routed_rks_stress(
     if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
         let mcfg = ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(
             max_eri_bytes(plan),
-            budget_bytes(plan),
+            jk.derivative_budget(plan),
         );
         let st = ferric_pbc::gamma_mgga::gamma_rks_mgga_stress(cell, prep, hcfg, scf, c, &mcfg)?;
         return Ok(Some(st.sigma));

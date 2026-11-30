@@ -1116,7 +1116,7 @@ pub(crate) fn gamma_derivatives(
     let (cell, prep, hcfg, hc, scf) = (c.cell, c.prep, c.hcfg, c.hc, c.scf);
     if let M::Rks(d) = m {
         if ferric_pbc::dft::is_meta_gga_name(&d.functional) {
-            return gamma_mgga_derivatives(c, d, want);
+            return gamma_mgga_derivatives(c, d, want, left);
         }
     }
     let mut out = Derivs::default();
@@ -1170,17 +1170,20 @@ pub(crate) fn gamma_derivatives(
 /// through the 1x1x1 k-point derivatives (`ferric_pbc::gamma_mgga`, dense-AFT
 /// J only; the request gate refuses RS-GDF before the SCF and the routed Fock
 /// guard refuses it after).
+/// `budget_bytes`: the derivative allowance left after the SCF J/K that stays
+/// resident (`budget::derivative_budget`, as the other Gamma branches).
 fn gamma_mgga_derivatives(
     c: &DerivCtx<'_>,
     d: &GammaRksConfig,
     want: DerivRequest,
+    budget_bytes: Option<usize>,
 ) -> Result<Derivs, FerricError> {
     use ferric_pbc::gamma_mgga::{gamma_rks_mgga_gradient, gamma_rks_mgga_stress};
     if let DerivJk::Fit(_) = c.jk {
         ferric_pbc::dft::check_gamma_mgga_deriv_jk(&d.functional, true)?;
     }
     let cfg =
-        ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(c.max_eri_bytes, c.budget_bytes);
+        ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(c.max_eri_bytes, budget_bytes);
     let mut out = Derivs::default();
     if want.gradient {
         out.gradient = Some(gamma_rks_mgga_gradient(c.cell, c.prep, c.hcfg, c.scf, d, &cfg)?.grad);
