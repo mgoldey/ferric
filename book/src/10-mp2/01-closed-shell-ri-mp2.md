@@ -278,7 +278,8 @@ $$ G^{(i)}_{a,\,jb} = \sum_P B^P_{ia} B^P_{jb}, \qquad j \ge i . $$
 
 The GEMM is a closure in
 `ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu`; the pair
-loop that consumes it is `ferric-mp2/src/rimp2.rs::spin_components_from_blocks`.
+loop that consumes it is `ferric-mp2/src/rimp2.rs::pair_partials_from_blocks`,
+reached through `ferric-mp2/src/rimp2.rs::spin_components_from_blocks`.
 The closure builds $G^{(i)}$ from the $j \ge i$ tail of $B$:
 
 <!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu -->
@@ -291,7 +292,7 @@ b_i.t().dot(&b_tail)
 The loop calls it once per occupied $i$ (`pair_block(i)`) and weights each
 pair:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_blocks -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partials_from_blocks -->
 ```rust
 let g_i = pair_block(i);
 
@@ -357,13 +358,17 @@ block.
 ### The pair kernel
 
 `ferric-mp2/src/rimp2.rs::pair_energy` is equation (@eq:mp2-cs-spin-adaptation) for one pair,
-read from the block $G^{(i)}$. This is the body of its plain (`None`) arm:
+read from the block $G^{(i)}$. It cuts the $n_v \times n_v$ block of pair
+$(i,j)$ out of $G^{(i)}$, at column offset $(j - i)\,n_v$, and passes it with
+$\varepsilon_i + \varepsilon_j$ and the virtual energies to
+`ferric-mp2/src/rimp2.rs::pair_energy_of_block`. The excerpt is the body of the
+plain (`None`) arm of that function, with `g_ij` the pair's own block:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_energy -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_energy_of_block -->
 ```rust
-let g_ab = g_i[(a, jcol + b)]; // (ia|jb)
-let g_ba = g_i[(b, jcol + a)]; // (ib|ja)
-let denom = e_ij - eps[nocc_total + a] - eps[nocc_total + b];
+let g_ab = g_ij[(a, b)]; // (ia|jb)
+let g_ba = g_ij[(b, a)]; // (ib|ja)
+let denom = e_ij - eps_vir[a] - eps_vir[b];
 e_os_ij += g_ab * g_ab / denom;
 e_ss_ij += g_ab * (g_ab - g_ba) / denom;
 ```
@@ -375,7 +380,7 @@ e_ss_ij += g_ab * (g_ab - g_ba) / denom;
 | `denom` | $-\Delta_{ij}^{ab}$ |
 | `e_os_ij` | the $ij$ term of $E_{\mathrm{OS}}$ |
 | `e_ss_ij` | the $ij$ term of $E_{\mathrm{SS}}$ |
-| `jcol` | $(j - i)\,n_v$, the column offset of $j$ inside the tail block |
+| `g_ij` | the $n_v \times n_v$ block of pair $(i,j)$, a slice of $G^{(i)}$ |
 
 Three points about the kernel:
 
@@ -389,8 +394,9 @@ Three points about the kernel:
   both spin cases.
 - **The loop is per pair on purpose.** For a fixed $(i,j)$ everything is a
   dense $n_v \times n_v$ block. That is the unit later chapters parallelize,
-  ship to a GPU (`rimp2_gpu` calls this same function, so the two paths
-  differ only in how `g_i` was built), and in local MP2 drop
+  ship to a GPU (`rimp2_gpu` calls `pair_energy`, so the two paths
+  differ only in how `g_i` was built; the MPI ring forms each $g_{ij}$ on its
+  own and calls `pair_energy_of_block` directly), and in local MP2 drop
   (section @sec:local-mp2).
 
 The κ-regularized branch of the same function is in section

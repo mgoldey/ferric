@@ -27,6 +27,7 @@ ferric = pytest.importorskip("ferric", reason="the compiled extension is not bui
 
 import ferric.serialize as fs  # noqa: E402
 from ferric._util import _plain  # noqa: E402
+from ferric.mo import Reference  # noqa: E402
 
 KEYS = json.loads((Path(__file__).parent / "data" / "serialize_keys.json").read_text())
 
@@ -207,3 +208,20 @@ def test_unknown_ferric_class_is_refused(monkeypatch, sto3g):
     monkeypatch.delitem(fs.RESULT_SCHEMA, "BasisSet")
     with pytest.raises(TypeError, match="no schema for ferric.BasisSet"):
         fs.to_dict(sto3g)
+
+
+def test_df_mo_batches_serializes_aux_range_as_a_json_list():
+    mol = ferric.Molecule.from_xyz(
+        str(
+            Path(__file__).resolve().parents[3] / "testdata" / "molecules" / "water.xyz"
+        )
+    )
+    bs = ferric.BasisSet.bundled("sto-3g")
+    aux = ferric.BasisSet.bundled("cc-pvdz-ri")
+    ints = ferric.AoIntegrals(mol, bs)
+    ref = Reference.from_result(ferric.run_rhf(mol, bs), ints)
+    it = ints.df_mo_batches(aux, ref.c_occ, ref.c_vir, aux_range=(1, 3))
+    for arrays in (False, True):
+        d = fs.to_dict(it, arrays=arrays)
+        assert d["aux_range"] == [1, 3] and isinstance(d["aux_range"], list)
+        assert json.loads(fs.to_json(it, arrays=arrays))["aux_range"] == [1, 3]

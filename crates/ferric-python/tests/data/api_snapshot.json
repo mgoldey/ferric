@@ -172,6 +172,57 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux_range"
+      }
+     ]
+    },
+    "df_mo_batches": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "c1"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "c2"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "batch_size"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "max_gb"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "KEYWORD_ONLY",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "aux_range"
       }
      ]
     },
@@ -461,6 +512,11 @@
        "default": "1e-12",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "thresh"
+      },
+      {
+       "default": "1",
+       "kind": "KEYWORD_ONLY",
+       "name": "hermi"
       }
      ]
     },
@@ -503,6 +559,19 @@
       {
        "kind": "POSITIONAL_ONLY",
        "name": "self"
+      }
+     ]
+    },
+    "n_aux": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
       }
      ]
     },
@@ -1567,6 +1636,11 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "density"
+      },
+      {
+       "default": "1",
+       "kind": "KEYWORD_ONLY",
+       "name": "hermi"
       }
      ]
     },
@@ -1580,6 +1654,11 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "density"
+      },
+      {
+       "default": "1",
+       "kind": "KEYWORD_ONLY",
+       "name": "hermi"
       }
      ]
     },
@@ -1593,10 +1672,38 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "density"
+      },
+      {
+       "default": "1",
+       "kind": "KEYWORD_ONLY",
+       "name": "hermi"
       }
      ]
     },
     "naux": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "DfMoBatches": {
+   "constructor": null,
+   "members": {
+    "aux_block": {
+     "kind": "attribute"
+    },
+    "aux_range": {
+     "kind": "attribute"
+    },
+    "batch_size": {
+     "kind": "attribute"
+    },
+    "naux": {
+     "kind": "attribute"
+    },
+    "path": {
+     "kind": "attribute"
+    },
+    "peak_gb": {
      "kind": "attribute"
     }
    }
@@ -3154,6 +3261,89 @@
      "kind": "attribute"
     },
     "e_total": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "MpiWorld": {
+   "constructor": null,
+   "members": {
+    "all_true": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "local"
+      }
+     ]
+    },
+    "allreduce_sum": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "a"
+      },
+      {
+       "default": "False",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "identical"
+      }
+     ]
+    },
+    "aux_band": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "naux"
+      }
+     ]
+    },
+    "barrier": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "bcast": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "a"
+      }
+     ]
+    },
+    "is_root": {
+     "kind": "attribute"
+    },
+    "mpi_enabled": {
+     "kind": "attribute"
+    },
+    "rank": {
+     "kind": "attribute"
+    },
+    "size": {
      "kind": "attribute"
     }
    }
@@ -5170,6 +5360,16 @@
     "default": "1.0",
     "kind": "KEYWORD_ONLY",
     "name": "scale"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "out"
+   },
+   {
+    "default": "0.0",
+    "kind": "KEYWORD_ONLY",
+    "name": "beta"
    }
   ],
   "esp_at_atoms": [

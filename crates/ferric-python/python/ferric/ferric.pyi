@@ -644,6 +644,11 @@ class AoIntegrals:
     def nao(self) -> int: ...
     @property
     def nelec(self) -> int: ...
+    def n_aux(self, aux: BasisSet) -> int:
+        """Number of auxiliary functions `aux` places on this molecule: the
+        first axis of ``df_mo``, and what ``aux_range`` bands. Builds no
+        integrals."""
+        ...
     def nuclear_repulsion(self) -> float: ...
     def shell_offsets(self) -> list[int]:
         """AO offset per shell plus trailing nao (length nshells + 1)."""
@@ -692,7 +697,14 @@ class AoIntegrals:
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
         thresh: float = 1e-12,
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+        *,
+        hermi: Literal[0, 1, 2] = 1,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """(J, K) of an AO density, (nao, nao) or a (k, nao, nao) stack (built
+        in one integral pass; J, K take the same shape). hermi (PySCF's): 1
+        symmetric, checked; 0 any real D (J of (D + D^T)/2, K general, e.g. a
+        transition density); 2 antisymmetric, checked (J = 0, K antisymmetric)."""
+        ...
     def ao2mo(
         self,
         c1: NDArray[np.float64],
@@ -713,8 +725,46 @@ class AoIntegrals:
         c2: NDArray[np.float64],
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
+        aux_range: tuple[int, int] | None = None,
     ) -> NDArray[np.float64]:
-        """Fitted B^P_pq (naux, k1, k2) with (pq|rs) ~ sum_P B^P_pq B^P_rs."""
+        """Fitted B^P_pq (naux, k1, k2) with (pq|rs) ~ sum_P B^P_pq B^P_rs.
+        ``aux_range=(p0, p1)`` returns only rows [p0, p1), equal to
+        ``df_mo(...)[p0:p1]``: the fit still runs over every auxiliary
+        function (blocks of raw integrals, never held whole), but only the
+        band is kept (memory: the metric factor naux^2 plus the band). This is
+        one MPI rank's share, ``ferric.parallel.world().aux_band(naux)``."""
+        ...
+    def df_mo_batches(
+        self,
+        aux: BasisSet,
+        c1: NDArray[np.float64],
+        c2: NDArray[np.float64],
+        *,
+        batch_size: int | None = None,
+        max_gb: float | None = None,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+        aux_range: tuple[int, int] | None = None,
+    ) -> DfMoBatches:
+        """df_mo(aux, c1, c2) streamed in batches of p: an iterator of
+        (i0, i1, B), B = df_mo(aux, c1, c2)[:, i0:i1, :] (naux, i1-i0, k2).
+        max_gb bounds the batch and raw aux block sizes: the full
+        (naux, k1, k2) and AO (P|mu nu) tensors are never held unless they
+        fit the budget.
+
+        Peak f64 words (A=naux, n=nao, b=batch rows, a=raw aux rows,
+        T=A*b*k2, C=n*(k1+k2) for the iterator's copies of c1 and c2, M=2
+        for coulomb/erfc and 4 for erf, whose metric factor is a regularized
+        eigh): "half-transformed" ((P|mu q) built once, kept; batches are
+        GEMMs) max(M*A^2 + C, A^2 + C + A*n*k2 + T + max(a*n^2, 2T));
+        "recompute" (raw (P|mu nu) per batch) max(M*A^2 + C,
+        A^2 + C + 2T + max(a*n^2, T)); one T is the previous batch, still
+        held by the caller's loop.
+        Half-transformed whenever it fits. batch_size defaults to the largest
+        that fits max_gb (default 2 GiB, as eri()/ao2mo()) and is clamped to
+        k1; a given batch_size must fit with one raw aux row. ValueError when
+        the batch (one row if unset) does not fit; the budget is checked
+        before c1 and c2 are copied."""
         ...
     def grad_nuclear_repulsion(self) -> NDArray[np.float64]:
         """dV_nn/dR, (natoms, 3), Hartree/Bohr."""
@@ -975,17 +1025,130 @@ class Ucphf:
         self, u_a: NDArray[np.float64], u_b: NDArray[np.float64]
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
+class DfMoBatches:
+    """Iterator from AoIntegrals.df_mo_batches: yields (i0, i1, B) with
+    B (naux, i1 - i0, k2) for consecutive row ranges covering 0..k1.
+    len() is the total number of batches."""
+
+    @property
+    def path(self) -> Literal["half-transformed", "recompute"]: ...
+    @property
+    def batch_size(self) -> int: ...
+    @property
+    def aux_block(self) -> int:
+        """Aux rows per raw (P|mu nu) block."""
+        ...
+    @property
+    def peak_gb(self) -> float:
+        """Planned peak memory, GiB (per-worker GEMM scratch not counted)."""
+        ...
+    @property
+    def naux(self) -> int:
+        """Length of B's first axis: naux, or the width of ``aux_range``."""
+        ...
+    @property
+    def aux_range(self) -> tuple[int, int]:
+        """Rows (p0, p1) of the full fitted B this iterator yields."""
+        ...
+    def __iter__(self) -> DfMoBatches: ...
+    def __next__(self) -> tuple[int, int, NDArray[np.float64]]: ...
+    def __len__(self) -> int: ...
+
+class _NativeProgram:
+    """Native half of ``ferric.tensor_program.Plan`` / ``Program``; use those.
+
+    One lowered program for one set of input shapes, with its intermediate
+    buffers. ``ops`` are ``(kind, operands, coefs, spec, naive, scaled, flops)``
+    tuples over numbered values (inputs first); an operand is
+    ``(value_id, [("p", axes) | ("r", shape), ...])``.
+    """
+
+    def __init__(
+        self,
+        n_inputs: int,
+        input_shapes: list[list[int]],
+        ops: list[
+            tuple[
+                str,
+                list[tuple[int, list[tuple[str, list[int]]]]],
+                list[float],
+                str,
+                bool,
+                bool,
+                float,
+            ]
+        ],
+        outputs: list[tuple[int, list[tuple[str, list[int]]]]],
+    ) -> None: ...
+    def run(
+        self,
+        inputs: list[NDArray[np.float64]],
+        outs: list[NDArray[np.float64] | None],
+        accumulate: bool,
+        scale: float,
+    ) -> list[NDArray[np.float64] | float | None]: ...
+    def run_many(
+        self, batch: list[list[NDArray[np.float64]]], scale: float
+    ) -> list[list[NDArray[np.float64] | float]]: ...
+    @property
+    def buffer_allocs(self) -> int: ...
+    @property
+    def calls(self) -> int: ...
+    @property
+    def nbytes(self) -> int: ...
+    def buffer_ptrs(self) -> list[int]: ...
+    def release(self) -> None: ...
+    def levels(self) -> list[list[int]]: ...
+
+class MpiWorld:
+    """The MPI world of this process, from ``ferric.parallel.world()``: rank 0
+    of size 1 without MPI, where every collective is a no-op. Collectives are
+    called by every rank in the same order; arrays are C-contiguous float64."""
+
+    @property
+    def rank(self) -> int: ...
+    @property
+    def size(self) -> int: ...
+    @property
+    def is_root(self) -> bool: ...
+    @property
+    def mpi_enabled(self) -> bool:
+        """Whether this build has MPI compiled in (the ``ferric-mpi`` wheel)."""
+        ...
+    def allreduce_sum(self, a: NDArray[np.float64], identical: bool = False) -> None:
+        """Sum ``a`` over the ranks in place. ``identical=True`` then
+        broadcasts rank 0's result so every rank holds the same bits."""
+        ...
+    def bcast(self, a: NDArray[np.float64]) -> None:
+        """Overwrite ``a`` on every rank with rank 0's values, in place."""
+        ...
+    def barrier(self) -> None: ...
+    def all_true(self, local: bool) -> bool:
+        """True when ``local`` is true on every rank."""
+        ...
+    def aux_band(self, naux: int) -> tuple[int, int]:
+        """This rank's contiguous band (p0, p1) of naux items: the first
+        naux % size ranks take one extra; (0, naux) at size 1."""
+        ...
+
 class DfJk:
     """Density-fitted J and K from AoIntegrals.df_jk(aux); TOTAL density in,
     so the closed-shell Fock matrix is hcore() + J - 0.5 * K."""
 
     @property
     def naux(self) -> int: ...
-    def j(self, density: NDArray[np.float64]) -> NDArray[np.float64]: ...
-    def k(self, density: NDArray[np.float64]) -> NDArray[np.float64]: ...
+    def j(
+        self, density: NDArray[np.float64], *, hermi: Literal[0, 1, 2] = 1
+    ) -> NDArray[np.float64]: ...
+    def k(
+        self, density: NDArray[np.float64], *, hermi: Literal[0, 1, 2] = 1
+    ) -> NDArray[np.float64]: ...
     def jk(
-        self, density: NDArray[np.float64]
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+        self, density: NDArray[np.float64], *, hermi: Literal[0, 1, 2] = 1
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """hermi and (k, nao, nao) stacks as AoIntegrals.jk; RI-K is exact
+        for any D; a stack is a loop over its densities."""
+        ...
 
 class SymmetricRhfResult:
     """Result of run_rhf(symmetry=True) (point-group-blocked closed-shell RHF)
@@ -7599,6 +7762,8 @@ def einsum(
     spec: str,
     *operands: NDArray[np.float64],
     scale: float = 1.0,
+    out: NDArray[np.float64] | None = None,
+    beta: float = 0.0,
 ) -> NDArray[np.float64] | float:
     """Contraction on ferric's GEMM engine (the einsum! macro's).
 
@@ -7609,6 +7774,17 @@ def einsum(
     carries it. Explicit '->', no repeated index within a term, no implicit
     single-operand sums; the output lists batch, then left-free, then
     right-free indices of the last step. Scalar specs return float.
+
+    ``out`` / ``beta`` (keyword-only, additive) write the result into a
+    caller's buffer, BLAS-style: ``out = scale * result + beta * out``, inside
+    the GEMM (no result allocation, no second pass over it). ``out`` must be a
+    writable, C-contiguous float64 ``numpy.ndarray`` of exactly the result's
+    shape (0-d for a scalar spec) sharing no memory with an operand, else
+    ValueError. ``beta=0`` never reads the old contents (NaN-safe), ``beta=1``
+    accumulates; ``beta`` without ``out`` is a ValueError. Returns ``out``
+    itself (also for a scalar spec). With ``out`` the factor ``scale`` is
+    applied inside the GEMM, so for ``scale != 1`` the last bits can differ
+    from the same call without ``out`` (identical for ``scale == 1``).
     """
     ...
 

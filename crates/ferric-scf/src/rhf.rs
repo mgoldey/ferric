@@ -4951,9 +4951,20 @@ pub(crate) fn build_spin_jk_with_pool_homogeneous(
 /// [`build_jk_with_pool_homogeneous`]: each is scaled by its own
 /// [`pow2_normalizer`] before the build and its matrix by the inverse after
 /// (a zero density gives zero matrices). The quartet screen is the
-/// six-pairing one on the elementwise max of all the scaled `|D|`, a bound
-/// for every density. Fold order is a pure function of the shell-pair list,
-/// so the result does not depend on the thread count.
+/// six-pairing one on the elementwise max of all the scaled `|D|` and
+/// `|Dᵀ|`, a bound for every density. Fold order is a pure function of the
+/// shell-pair list, so the result does not depend on the thread count.
+///
+/// Exact for NON-symmetric densities too: the
+/// [`JkMode::Multi`](crate::quartet_scatter::JkMode::Multi) scatter
+/// applies each of the eight images `(ab|cd)` of a computed integral
+/// literally (`J[a,b] += D[c,d]·v`, `K[a,c] += D[b,d]·v`), never folding a
+/// pair of images through `D = Dᵀ`, so `K[D]` is the general
+/// `Σ (μλ|νσ) D_λσ` (and `J[D] = J[½(D + Dᵀ)]`). The scatter reads the
+/// density blocks of both orientations (`D[s4,s2]` as well as `D[s2,s4]`),
+/// which is why the screening table takes `max(|D|, |Dᵀ|)`; for a symmetric
+/// density that is `|D|` itself, so the symmetric callers are unchanged.
+/// [`build_multi_jk`] is the public entry point.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_multi_jk_with_pool_homogeneous(
     ctx: &ParallelContext,
@@ -5017,13 +5028,7 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
     };
     let (jst, jscale) = stack(jd);
     let (kst, kscale) = stack(kd);
-    let mut dabs = Array2::<f64>::zeros((nbf, nbf));
-    for st in [&jst, &kst] {
-        for ((mu, nu, _), v) in st.indexed_iter() {
-            let a = &mut dabs[(mu, nu)];
-            *a = a.max(v.abs());
-        }
-    }
+    let dabs = multi_density_abs_max(nbf, &[&jst, &kst]);
     let d_max_shell = build_d_max_shell(prep, &dabs);
     let screen = DensityScreen::SixPair(&d_max_shell);
     let dims = prep.shell_dims();
@@ -5108,6 +5113,73 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
             .collect()
     };
     Ok((unstack(0, &jscale), unstack(mj, &kscale)))
+}
+
+/// `max_i max(|D_i[μ,ν]|, |D_i[ν,μ]|)` over the `(nbf, nbf, m)` stacks: the
+/// screening table of [`build_multi_jk_with_pool_homogeneous`], symmetric so
+/// it bounds the transposed density reads of a non-symmetric density.
+fn multi_density_abs_max(nbf: usize, stacks: &[&ndarray::Array3<f64>]) -> Array2<f64> {
+    let mut dabs = Array2::<f64>::zeros((nbf, nbf));
+    for st in stacks {
+        for ((mu, nu, _), v) in st.indexed_iter() {
+            let a = &mut dabs[(mu, nu)];
+            *a = a.max(v.abs());
+        }
+    }
+    for mu in 0..nbf {
+        for nu in 0..mu {
+            let m = dabs[(mu, nu)].max(dabs[(nu, mu)]);
+            dabs[(mu, nu)] = m;
+            dabs[(nu, mu)] = m;
+        }
+    }
+    dabs
+}
+
+/// Coulomb matrices of every `jd` density and exchange matrices of every `kd`
+/// density, any REAL densities (symmetric or not), from ONE pass over the
+/// Schwarz-screened four-centre integrals of `bounds.op`:
+/// `J[D] = Σ (μν|λσ) D_λσ` (which only sees `½(D + Dᵀ)`) and
+/// `K[D] = Σ (μλ|νσ) D_λσ` (`K[Dᵀ] = K[D]ᵀ`, so an antisymmetric density
+/// gives an antisymmetric K).
+///
+/// Homogeneous in each density: `thresh` screens each density scaled into
+/// `max|D| ∈ (½, 1]` ([`pow2_normalizer`]), so `J(s·D) = s·J(D)` exactly for
+/// a power of two `s` — the property a response solver's shrinking trial
+/// vectors need. Builds its own engine pool; the in-core store and the
+/// contraction rotation are honoured as in [`build_jk`], and both are exact
+/// for any density. The scatter applies each of the eight images of an
+/// integral literally and never folds two of them by assuming `D = Dᵀ`, so
+/// it is exact for a non-symmetric density.
+pub fn build_multi_jk(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    bounds: &SchwarzBounds,
+    thresh: f64,
+    jd: &[&Array2<f64>],
+    kd: &[&Array2<f64>],
+) -> Result<(Vec<Array2<f64>>, Vec<Array2<f64>>), FerricError> {
+    let shapes: Vec<(&str, (usize, usize))> = jd
+        .iter()
+        .map(|d| ("jd", d.dim()))
+        .chain(kd.iter().map(|d| ("kd", d.dim())))
+        .collect();
+    crate::quartet_scatter::check_nbf_shapes("build_multi_jk", prep.nbasis(), &shapes)?;
+    let pool = crate::engine_pool::EnginePool::new(
+        bounds.op,
+        prep,
+        ferric_integrals::engine_pool::eri_precision(),
+    )?;
+    build_multi_jk_with_pool_homogeneous(
+        ctx,
+        prep,
+        bounds,
+        thresh,
+        jd,
+        kd,
+        &pool,
+        crate::reduce::default_band_bytes(),
+    )
 }
 
 /// Default linear-dependence threshold for canonical orthogonalization:
@@ -7012,13 +7084,7 @@ mod tests {
         };
         let (jst, jscale) = stack(jd);
         let (kst, kscale) = stack(kd);
-        let mut dabs = Array2::<f64>::zeros((nbf, nbf));
-        for st in [&jst, &kst] {
-            for ((mu, nu, _), v) in st.indexed_iter() {
-                let a = &mut dabs[(mu, nu)];
-                *a = a.max(v.abs());
-            }
-        }
+        let dabs = super::multi_density_abs_max(nbf, &[&jst, &kst]);
         let d_max_shell = build_d_max_shell(prep, &dabs);
         let screen = DensityScreen::SixPair(&d_max_shell);
         let shell_pairs = ctx.stripe(canonical_bra_pairs(prep.nshells()));

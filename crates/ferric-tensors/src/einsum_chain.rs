@@ -19,8 +19,8 @@
 //! The intermediate's index order is (batch, left-free, right-free), each in
 //! term order. A spec with two operands is exactly [`einsum_dyn`].
 
-use crate::einsum::{einsum_dyn, TensorError};
-use ndarray::{ArrayD, ArrayViewD};
+use crate::einsum::{einsum_dyn, einsum_dyn_into, TensorError};
+use ndarray::{ArrayD, ArrayViewD, ArrayViewMutD};
 use std::collections::HashMap;
 
 /// Contract `operands` (two or more) under `spec` as a left-to-right chain,
@@ -30,6 +30,56 @@ pub fn einsum_chain_dyn(
     operands: &[ArrayViewD<f64>],
     scale: f64,
 ) -> Result<ArrayD<f64>, TensorError> {
+    let out = chain(spec, operands, Dest::Fresh(scale))?;
+    Ok(out.expect("a fresh destination returns the result"))
+}
+
+/// [`einsum_chain_dyn`] into a caller-owned buffer: the last step writes
+/// `out = alpha * result + beta * out` (see [`einsum_dyn_into`]; `out` must be
+/// C-contiguous and exactly the result's shape). The earlier steps still
+/// allocate their intermediates.
+pub fn einsum_chain_into(
+    spec: &str,
+    operands: &[ArrayViewD<f64>],
+    out: ArrayViewMutD<f64>,
+    alpha: f64,
+    beta: f64,
+) -> Result<(), TensorError> {
+    chain(spec, operands, Dest::Into { out, alpha, beta }).map(|_| ())
+}
+
+/// Where the last step of a chain puts its result.
+enum Dest<'o> {
+    /// A fresh array, multiplied by the scale.
+    Fresh(f64),
+    /// The caller's buffer, `alpha * result + beta * out`.
+    Into {
+        out: ArrayViewMutD<'o, f64>,
+        alpha: f64,
+        beta: f64,
+    },
+}
+
+/// Run one step into its destination.
+fn run_step(
+    step_spec: &str,
+    left: ArrayViewD<f64>,
+    right: ArrayViewD<f64>,
+    dest: Dest,
+) -> Result<Option<ArrayD<f64>>, TensorError> {
+    match dest {
+        Dest::Fresh(scale) => einsum_dyn(step_spec, left, right, scale).map(Some),
+        Dest::Into { out, alpha, beta } => {
+            einsum_dyn_into(step_spec, left, right, out, alpha, beta).map(|()| None)
+        }
+    }
+}
+
+fn chain(
+    spec: &str,
+    operands: &[ArrayViewD<f64>],
+    dest: Dest,
+) -> Result<Option<ArrayD<f64>>, TensorError> {
     if let Some((ins, _)) = spec.split_once("->") {
         let n_terms = ins.split(',').count();
         if n_terms != operands.len() {
@@ -40,7 +90,7 @@ pub fn einsum_chain_dyn(
         }
     }
     match operands {
-        [a, b] => return einsum_dyn(spec, a.view(), b.view(), scale),
+        [a, b] => return run_step(spec, a.view(), b.view(), dest),
         [] | [_] => {
             return Err(TensorError::Operand(
                 "einsum needs at least two operands".into(),
@@ -57,6 +107,7 @@ pub fn einsum_chain_dyn(
     let out_term: Vec<char> = out.chars().collect();
     let mut acc_term = terms[0].clone();
     let mut acc: Option<ArrayD<f64>> = None;
+    let mut dest = Some(dest);
     for k in 1..operands.len() {
         let last = k == operands.len() - 1;
         let right = &terms[k];
@@ -80,13 +131,18 @@ pub fn einsum_chain_dyn(
             Some(a) => a.view(),
             None => operands[0].view(),
         };
-        let step_scale = if last { scale } else { 1.0 };
-        let next = einsum_dyn(&step_spec, left_view, operands[k].view(), step_scale)
+        let step_dest = if last {
+            dest.take()
+                .expect("the destination is used by the last step")
+        } else {
+            Dest::Fresh(1.0)
+        };
+        let next = run_step(&step_spec, left_view, operands[k].view(), step_dest)
             .map_err(|e| step_error(&spec, k, &step_spec, e))?;
-        acc = Some(next);
+        acc = next;
         acc_term = step_out;
     }
-    Ok(acc.expect("a chain of at least three operands runs a step"))
+    Ok(acc)
 }
 
 /// Every index has one extent across all terms, and each operand's rank is its

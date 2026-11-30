@@ -11,7 +11,8 @@
 //!
 //! MO transforms: `ao2mo(c1, c2, c3, c4)` ((pq|rs) from the dense AO tensor
 //! when that is small, else integral-direct, never holding nao⁴) and
-//! `df_mo(aux, c1, c2)` (fitted B^P_pq).
+//! `df_mo(aux, c1, c2)` (fitted B^P_pq); `df_mo_batches(aux, c1, c2)` streams
+//! the same B^P_pq in batches of p under a memory budget (`df_batches.rs`).
 //!
 //! `AoIntegrals.xc_functional(name)` returns an `XcFunctional`: E_xc and V_xc
 //! (closed or spin-polarized) and the XC gradient on the SCF's own grid;
@@ -45,9 +46,12 @@
 //! (`shell_offsets()`), and `jk()` takes the TOTAL density, so the closed-shell
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
+mod df_batches;
+mod jk_general;
 mod provenance;
 
 use super::{make_err, PyBasisSet, PyMolecule};
+use df_batches::PyDfMoBatches;
 use ferric_core::basis::BasisSet;
 use ferric_core::certificate::BlockUse;
 use ferric_core::mol::Molecule;
@@ -65,6 +69,7 @@ use ferric_scf::df_k::DfK;
 use ferric_scf::fock::{JBuilder, KBuilder};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::PreparedSystem;
+use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
 use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
 use provenance::certificate_from_blocks;
@@ -652,6 +657,11 @@ impl PyAoIntegrals {
     fn nao(&self) -> usize {
         self.prep.nbasis()
     }
+    /// Number of auxiliary functions `aux` places on this molecule: the first
+    /// axis of `df_mo`, and what `aux_range` bands (builds no integrals).
+    fn n_aux(&self, aux: &PyBasisSet) -> PyResult<usize> {
+        Ok(self.aux_prep(aux)?.nbasis())
+    }
     /// Electron count after ECP core removal (what the SCF occupies).
     #[getter]
     fn nelec(&self) -> i32 {
@@ -836,50 +846,65 @@ impl PyAoIntegrals {
         self.log.note(self.op_use("csam_x", operator, omega, None));
         Ok(PyArray2::from_owned_array(py, x))
     }
-    /// Coulomb and exchange matrices `(J, K)` for a symmetric AO density,
-    /// built by the same Schwarz-screened direct J/K the SCF uses.
+    /// Coulomb and exchange matrices `(J, K)` of an AO density, built by the
+    /// same Schwarz-screened direct J/K the SCF uses.
     ///
     /// `J_μν = Σ (μν|λσ) D_λσ`, `K_μν = Σ (μλ|νσ) D_λσ`; pass the TOTAL
     /// density and the closed-shell Fock matrix is `hcore() + J - 0.5 * K`.
     /// `thresh` is the Schwarz screening threshold (the SCF's
     /// `integral_thresh`, default 1e-12).
-    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12))]
+    ///
+    /// `hermi` (PySCF's convention): 1 (default) a symmetric density,
+    /// checked; 0 any real density (`J[D] = J[(D + Dᵀ)/2]`, K general, e.g.
+    /// a transition density `C_v X C_oᵀ`); 2 an antisymmetric density,
+    /// checked (`J = 0`, K antisymmetric). `density` may be `(nao, nao)` or
+    /// a stack `(k, nao, nao)`; J and K come back in the same shape, the
+    /// whole stack built in ONE pass over the integrals. A single symmetric
+    /// density takes the original build; every other call takes the
+    /// multi-density build, which screens each density scaled to
+    /// `max|D| ~ 1` (so `jk(s·D) = s·jk(D)`) — the two agree to the
+    /// screening error (`blocks/jk_general.rs`).
+    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1))]
     fn jk<'py>(
         &self,
         py: Python<'py>,
-        density: PyReadonlyArray2<'py, f64>,
+        density: PyReadonlyArrayDyn<'py, f64>,
         operator: &str,
         omega: Option<f64>,
         thresh: f64,
-    ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+        hermi: i64,
+    ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<f64>>)> {
         let op = parse_operator(operator, omega)?;
+        let hermi = Hermi::parse(hermi)?;
         let n = self.prep.nbasis();
-        let d = checked_density(density, n)?;
+        let ds = checked_densities(density, n, hermi)?;
         let prep = &self.prep;
-        let (j, k) = py.allow_threads(|| -> PyResult<(Array2<f64>, Array2<f64>)> {
-            let bounds = SchwarzBounds::compute(op, prep).map_err(make_err)?;
-            let mut j = Array2::<f64>::zeros((n, n));
-            let mut k = Array2::<f64>::zeros((n, n));
-            ferric_scf::rhf::build_jk(
-                &ParallelContext::default(),
-                prep,
-                &bounds,
-                thresh,
-                &d,
-                &mut j,
-                &mut k,
-            )
-            .map_err(make_err)?;
-            Ok((j, k))
+        let stacked = ds.stacked;
+        let mats = ds.mats;
+        let (js, ks) = py.allow_threads(|| -> PyResult<(Vec<Array2<f64>>, Vec<Array2<f64>>)> {
+            if !stacked && hermi == Hermi::Symmetric {
+                let bounds = SchwarzBounds::compute(op, prep).map_err(make_err)?;
+                let mut j = Array2::<f64>::zeros((n, n));
+                let mut k = Array2::<f64>::zeros((n, n));
+                ferric_scf::rhf::build_jk(
+                    &ParallelContext::default(),
+                    prep,
+                    &bounds,
+                    thresh,
+                    &mats[0],
+                    &mut j,
+                    &mut k,
+                )
+                .map_err(make_err)?;
+                return Ok((vec![j], vec![k]));
+            }
+            ao_jk_multi(op, prep, thresh, &mats, hermi)
         })?;
         self.log.note(
             self.op_use("jk", operator, omega, None)
                 .with_approximation("screening", format!("Schwarz threshold {thresh:e} (jk)")),
         );
-        Ok((
-            PyArray2::from_owned_array(py, j),
-            PyArray2::from_owned_array(py, k),
-        ))
+        Ok((shaped(py, js, n, stacked), shaped(py, ks, n, stacked)))
     }
     /// MO-basis ERIs (pq|rs) = Σ C1_μp C2_νq C3_λr C4_σs (μν|λσ), shape
     /// (k1, k2, k3, k4), chemists' notation.
@@ -938,23 +963,36 @@ impl PyAoIntegrals {
     /// shape (naux, k1, k2), so that (pq|rs) ≈ Σ_P B^P_pq B^P_rs. V is the
     /// (P|Q) metric under the same operator (RI-MP2's `metric_inverse_sqrt`:
     /// Cholesky, or a regularized eigh for erf).
-    #[pyo3(signature = (aux, c1, c2, operator="coulomb", omega=None))]
+    ///
+    /// `aux_range=(p0, p1)` returns only rows `[p0, p1)` of that tensor,
+    /// shape (p1 - p0, k1, k2), equal to `df_mo(...)[p0:p1]`. The fit mixes
+    /// every auxiliary function, so the raw (Q|pq) still runs over all Q (in
+    /// blocks, never held whole): per call the memory is the metric factor
+    /// (naux^2) plus the band, not (naux, k1, k2). This is what a rank of an
+    /// MPI job asks for (`ferric.parallel.world().aux_band(naux)`).
+    #[pyo3(signature = (aux, c1, c2, operator="coulomb", omega=None, aux_range=None))]
     fn df_mo<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
         aux: &PyBasisSet,
         c1: PyReadonlyArray2<'py, f64>,
         c2: PyReadonlyArray2<'py, f64>,
         operator: &str,
         omega: Option<f64>,
+        aux_range: Option<(usize, usize)>,
     ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+        let py = slf.py();
+        let this = slf.get();
         let op = parse_operator(operator, omega)?;
-        let n = self.prep.nbasis();
+        let n = this.prep.nbasis();
         let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
-        let dfbs = self.aux_prep(aux)?;
-        let obs = &self.prep;
+        let dfbs = this.aux_prep(aux)?;
+        let obs = &this.prep;
+        let band = df_batches::check_aux_range(aux_range, dfbs.nbasis(), "df_mo")?;
         let b = py
             .allow_threads(|| -> Result<Array3<f64>, FerricError> {
+                if aux_range.is_some() {
+                    return df_batches::df_mo_band(op, obs, &dfbs, &c1, &c2, band);
+                }
                 let raw = eri3_tensor(op, obs, &dfbs)?;
                 let mo = ferric_mp2::mo_transform::transform_3center_ov(&raw, &c1, &c2);
                 let v = coulomb_metric_2c(op, &dfbs)?;
@@ -962,9 +1000,56 @@ impl PyAoIntegrals {
                 Ok(ferric_mp2::mo_transform::dress_3index(&mo, &v_is))
             })
             .map_err(make_err)?;
-        self.log
-            .note(self.op_use("df_mo", operator, omega, Some(aux)));
+        this.log
+            .note(this.op_use("df_mo", operator, omega, Some(aux)));
         Ok(PyArray3::from_owned_array(py, b))
+    }
+    /// `df_mo(aux, c1, c2)` streamed in batches of the first MO index:
+    /// returns a `DfMoBatches` iterator yielding `(i0, i1, B)` with
+    /// B = `df_mo(aux, c1, c2)[:, i0:i1, :]`, shape (naux, i1 - i0, k2),
+    /// `max_gb` bounds the batch and raw aux block sizes: the full
+    /// (naux, k1, k2) and AO (P|μν) tensors are never held unless they fit.
+    ///
+    /// Two paths, planned by peak memory (f64 words; A = naux, n = nao,
+    /// b = batch rows, a = raw aux rows per block, T = A·b·k2,
+    /// C = n·(k1 + k2) for the iterator's copies of C1 and C2, M = 2 for
+    /// coulomb/erfc and 4 for erf's regularized-eigh metric factor):
+    ///
+    /// * half-transformed: (P|μq) = Σ_ν (P|μν) C2_νq built once (by aux
+    ///   blocks) and kept; each batch is two GEMMs. Peak
+    ///   max(M·A² + C, A² + C + A·n·k2 + T + max(a·n², 2·T)).
+    /// * recompute: each batch recomputes the raw (P|μν) blocks. Peak
+    ///   max(M·A² + C, A² + C + 2·T + max(a·n², T)).
+    ///
+    /// One T is the previous batch, still held by the caller's loop.
+    ///
+    /// Half-transformed runs whenever it fits; `batch_size` (default: the
+    /// largest that fits) is clamped to k1 and must fit with one raw aux
+    /// row. `max_gb` defaults to 2 GiB, like `eri()`/`ao2mo()`; when the
+    /// batch (one row if unset) does not fit it raises `ValueError`, before
+    /// C1 and C2 are copied.
+    /// The iterator's `path` says which path runs.
+    #[pyo3(signature = (aux, c1, c2, *, batch_size=None, max_gb=None, operator="coulomb", omega=None, aux_range=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn df_mo_batches(
+        slf: &Bound<'_, Self>,
+        aux: &PyBasisSet,
+        c1: PyReadonlyArray2<'_, f64>,
+        c2: PyReadonlyArray2<'_, f64>,
+        batch_size: Option<usize>,
+        max_gb: Option<f64>,
+        operator: &str,
+        omega: Option<f64>,
+        aux_range: Option<(usize, usize)>,
+    ) -> PyResult<PyDfMoBatches> {
+        let opts = df_batches::DfMoBatchesOptions {
+            batch_size,
+            max_gb,
+            operator,
+            omega,
+            aux_range,
+        };
+        df_batches::df_mo_batches(slf, aux, c1, c2, opts)
     }
     /// Nuclear-repulsion gradient dV_nn/dR, shape (natoms, 3), Hartree/Bohr.
     fn grad_nuclear_repulsion<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
@@ -1540,6 +1625,39 @@ impl PyDfJk {
         self.k.build(d, &mut k).map_err(make_err)?;
         Ok(k)
     }
+    /// J of every density under `hermi`: RI-J of the symmetric part (zero
+    /// for hermi=2, without a fit), the density itself for hermi=1.
+    fn build_js(&mut self, ds: &[Array2<f64>], hermi: Hermi) -> PyResult<Vec<Array2<f64>>> {
+        ds.iter()
+            .map(|d| match hermi {
+                Hermi::Symmetric => self.build_j(d),
+                Hermi::General => self.build_j(&sym_part(d)),
+                Hermi::Antisymmetric => {
+                    // Still refuse where RI-J is unavailable, as for hermi=1.
+                    self.j.as_ref().map_err(|e| {
+                        crate::make_err(format!(
+                            "RI-J is unavailable for this operator/aux basis ({e}); k() still \
+                             works"
+                        ))
+                    })?;
+                    Ok(Array2::<f64>::zeros((self.nao, self.nao)))
+                }
+            })
+            .collect()
+    }
+    /// K of every density: `Σ_P B_P D B_Pᵀ` is the general K for any `D`
+    /// (`blocks/jk_general.rs`); hermi=2 returns the antisymmetric part.
+    fn build_ks(&mut self, ds: &[Array2<f64>], hermi: Hermi) -> PyResult<Vec<Array2<f64>>> {
+        ds.iter()
+            .map(|d| {
+                let k = self.build_k(d)?;
+                Ok(match hermi {
+                    Hermi::Antisymmetric => 0.5 * (&k - &k.t()),
+                    _ => k,
+                })
+            })
+            .collect()
+    }
 }
 
 #[pymethods]
@@ -1549,36 +1667,53 @@ impl PyDfJk {
     fn naux(&self) -> usize {
         self.naux
     }
-    /// Fitted Coulomb matrix J for a symmetric AO density.
+    /// Fitted Coulomb matrix J of an AO density (`hermi` and stacks as in
+    /// `jk`).
+    #[pyo3(signature = (density, *, hermi=1))]
     fn j<'py>(
         &mut self,
         py: Python<'py>,
-        density: PyReadonlyArray2<'py, f64>,
-    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        let d = checked_density(density, self.nao)?;
-        Ok(PyArray2::from_owned_array(py, self.build_j(&d)?))
+        density: PyReadonlyArrayDyn<'py, f64>,
+        hermi: i64,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        let hermi = Hermi::parse(hermi)?;
+        let ds = checked_densities(density, self.nao, hermi)?;
+        let js = self.build_js(&ds.mats, hermi)?;
+        Ok(shaped(py, js, self.nao, ds.stacked))
     }
-    /// Fitted exchange matrix K for a symmetric AO density.
+    /// Fitted exchange matrix K of an AO density (`hermi` and stacks as in
+    /// `jk`).
+    #[pyo3(signature = (density, *, hermi=1))]
     fn k<'py>(
         &mut self,
         py: Python<'py>,
-        density: PyReadonlyArray2<'py, f64>,
-    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        let d = checked_density(density, self.nao)?;
-        Ok(PyArray2::from_owned_array(py, self.build_k(&d)?))
+        density: PyReadonlyArrayDyn<'py, f64>,
+        hermi: i64,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        let hermi = Hermi::parse(hermi)?;
+        let ds = checked_densities(density, self.nao, hermi)?;
+        let ks = self.build_ks(&ds.mats, hermi)?;
+        Ok(shaped(py, ks, self.nao, ds.stacked))
     }
-    /// `(J, K)` for a symmetric AO density.
+    /// `(J, K)` of an AO density. `hermi` as `AoIntegrals.jk`: 1 (default)
+    /// symmetric, checked; 0 any real density (RI-J of `(D + Dᵀ)/2`, RI-K
+    /// `Σ_P B_P D B_Pᵀ`, which is exact for any D); 2 antisymmetric, checked
+    /// (J = 0). `density` may be `(nao, nao)` or `(k, nao, nao)`; a stack is
+    /// a loop over its densities (one 3-index pass each).
+    #[pyo3(signature = (density, *, hermi=1))]
     fn jk<'py>(
         &mut self,
         py: Python<'py>,
-        density: PyReadonlyArray2<'py, f64>,
-    ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
-        let d = checked_density(density, self.nao)?;
-        let j = self.build_j(&d)?;
-        let k = self.build_k(&d)?;
+        density: PyReadonlyArrayDyn<'py, f64>,
+        hermi: i64,
+    ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<f64>>)> {
+        let hermi = Hermi::parse(hermi)?;
+        let ds = checked_densities(density, self.nao, hermi)?;
+        let js = self.build_js(&ds.mats, hermi)?;
+        let ks = self.build_ks(&ds.mats, hermi)?;
         Ok((
-            PyArray2::from_owned_array(py, j),
-            PyArray2::from_owned_array(py, k),
+            shaped(py, js, self.nao, ds.stacked),
+            shaped(py, ks, self.nao, ds.stacked),
         ))
     }
     fn __repr__(&self) -> String {
@@ -3265,31 +3400,75 @@ pub(crate) fn refuse_symmetric_dft(
 /// the output lists batch indices, then the running result's free indices,
 /// then the last operand's (any order within each group). A scalar spec
 /// (`"ij,ij->"`) returns a float.
+///
+/// `out`/`beta` write the result into a caller's buffer, BLAS-style:
+/// `out = scale * result + beta * out`, computed inside the GEMM (no result
+/// allocation, no second pass). `out` must be a writable, C-contiguous
+/// float64 `numpy.ndarray` of exactly the result's shape (0-d for a scalar
+/// spec) that shares no memory with an operand, else ValueError. With
+/// `beta == 0` the old contents are never read (NaN-safe); `beta == 1`
+/// accumulates. The call then returns `out` itself. `beta` without `out` is a
+/// ValueError.
 #[pyfunction]
-#[pyo3(signature = (spec, *operands, scale=1.0))]
+#[pyo3(signature = (spec, *operands, scale=1.0, out=None, beta=0.0))]
 fn einsum(
     py: Python<'_>,
     spec: &str,
     operands: Vec<PyReadonlyArrayDyn<'_, f64>>,
     scale: f64,
+    out: Option<&Bound<'_, PyAny>>,
+    beta: f64,
 ) -> PyResult<PyObject> {
+    use numpy::{PyArrayMethods, PyUntypedArrayMethods};
     let views: Vec<_> = operands.iter().map(|a| a.as_array()).collect();
-    let out = py
-        .allow_threads(|| ferric_tensors::einsum_chain_dyn(spec, &views, scale))
-        .map_err(crate::errors::input_err)?;
-    if out.ndim() == 0 {
-        let v = *out
-            .iter()
-            .next()
-            .expect("0-d einsum result holds one element");
-        return Ok(v.into_pyobject(py)?.into_any().unbind());
+    let Some(out_obj) = out else {
+        if beta != 0.0 {
+            return Err(crate::errors::input_err(
+                "einsum: beta needs out= (it scales the buffer's old contents)".to_string(),
+            ));
+        }
+        let res = py
+            .allow_threads(|| ferric_tensors::einsum_chain_dyn(spec, &views, scale))
+            .map_err(crate::errors::input_err)?;
+        if res.ndim() == 0 {
+            let v = *res
+                .iter()
+                .next()
+                .expect("0-d einsum result holds one element");
+            return Ok(v.into_pyobject(py)?.into_any().unbind());
+        }
+        return Ok(PyArrayDyn::from_owned_array(py, res).into_any().unbind());
+    };
+    let arr = out_obj.downcast::<PyArrayDyn<f64>>().map_err(|_| {
+        crate::errors::input_err(
+            "einsum: out must be a float64 numpy.ndarray (C-contiguous, writable)".to_string(),
+        )
+    })?;
+    if !arr.is_c_contiguous() {
+        return Err(crate::errors::input_err(
+            "einsum: out must be C-contiguous".to_string(),
+        ));
     }
-    Ok(PyArrayDyn::from_owned_array(py, out).into_any().unbind())
+    // The borrow checker refuses a read-only array and one that overlaps an
+    // operand already borrowed above, which would be read while written.
+    let mut guard = arr.try_readwrite().map_err(|e| {
+        crate::errors::input_err(format!(
+            "einsum: out must be writable and share no memory with an operand ({e})"
+        ))
+    })?;
+    {
+        let out_view = guard.as_array_mut();
+        py.allow_threads(|| ferric_tensors::einsum_chain_into(spec, &views, out_view, scale, beta))
+            .map_err(crate::errors::input_err)?;
+    }
+    drop(guard);
+    Ok(out_obj.clone().unbind())
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
+    m.add_class::<PyDfMoBatches>()?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;

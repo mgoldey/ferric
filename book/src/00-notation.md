@@ -47,13 +47,14 @@ equation.
 
 "Active occupied" excludes frozen core orbitals. In code the active occupied
 block starts at `first_occ = frozen_core`, and virtual orbitals start at
-`nocc_total`. From `ferric-mp2/src/rimp2.rs::ri_mp2_spin_components_fitted`:
+`nocc_total`. `ferric-mp2/src/rimp2.rs::ri_mp2_spin_components_fitted` takes these from
+`ferric-mp2/src/rimp2.rs::active_mo_blocks`, which computes:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::ri_mp2_spin_components_fitted -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::active_mo_blocks -->
 ```rust
-let nocc_total = nelec / 2;                              // all occupied orbitals
-let nocc = active_occ(nocc_total, config.frozen_core)?;  // n_o, the active ones
-let first_occ = config.frozen_core;                      // first active occupied
+let nocc_total = mol.nelec() as usize / 2;               // all occupied orbitals
+let nocc = active_occ(nocc_total, frozen_core)?;         // n_o, the active ones
+let first_occ = frozen_core;                             // first active occupied
 let nvir = nbas - nocc_total;                            // n_v, starting at nocc_total
 ```
 
@@ -167,16 +168,17 @@ $$ E^{(2)} = -\sum_{ijab} \frac{(ia|jb)\,\big[\,2(ia|jb) - (ib|ja)\,\big]}{\Delt
 | Source | Definition | Sign |
 |---|---|---|
 | `dissertation.txt:2852-2857` (Eq. 4.3) | $\varepsilon_a + \varepsilon_b - \varepsilon_i - \varepsilon_j$, unnamed | positive |
-| Code, `ferric-mp2/src/rimp2.rs::pair_energy` | `denom = e_ij - eps[a] - eps[b]` | negative |
+| Code, `ferric-mp2/src/rimp2.rs::pair_energy_of_block` | `denom = e_ij - eps_vir[a] - eps_vir[b]` | negative |
 | Code doc, the `kappa` field of `ferric-mp2/src/rimp2.rs::RiMp2Config` | $\Delta = \varepsilon_a + \varepsilon_b - \varepsilon_i - \varepsilon_j$ | positive |
 
-The pair kernel divides by the negative denominator, with
-`e_ij` $= \varepsilon_i + \varepsilon_j$:
+The pair kernel, `ferric-mp2/src/rimp2.rs::pair_energy_of_block`, divides by
+the negative denominator, with `e_ij` $= \varepsilon_i + \varepsilon_j$ and
+`eps_vir` the virtual orbital energies:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_energy -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_energy_of_block -->
 ```rust
-let denom = e_ij - eps[nocc_total + a] - eps[nocc_total + b];   // -Delta_ij^ab
-e_os_ij += g_ab * g_ab / denom;                                 // carries the minus sign
+let denom = e_ij - eps_vir[a] - eps_vir[b];   // -Delta_ij^ab
+e_os_ij += g_ab * g_ab / denom;               // carries the minus sign
 ```
 
 The book adopts the positive $\Delta$ and never writes $D_{ij}^{ab}$. $D$ is

@@ -85,6 +85,7 @@ mod md;
 mod mp2;
 mod omega_ri;
 mod opmp3;
+mod parallel;
 mod pbc;
 mod pdep_properties;
 mod properties;
@@ -95,6 +96,7 @@ mod rpa;
 mod scf;
 mod system;
 mod tddft;
+mod tensor_plan;
 
 use cdft::*;
 use conformers::*;
@@ -1949,6 +1951,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_rhf_gamma, m)?)?;
     m.add_class::<PyGammaRhfResult>()?;
     pbc::register(m)?;
+    parallel::register(m)?;
     ci::register(m)?;
     response_modes::register(m)?;
     pbc::register_omega_chooser(m)?;
@@ -2043,6 +2046,7 @@ fn register_device_and_geometry(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_configure(m)?;
     // `AoIntegrals` + `einsum`: the building blocks for writing a method in
     // Python (see blocks.rs).
+    tensor_plan::register(m)?;
     blocks::register(m)
 }
 

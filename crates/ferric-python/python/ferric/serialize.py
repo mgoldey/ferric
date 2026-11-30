@@ -74,6 +74,19 @@ _ARRAY_ACCESSORS = (
 _SCALARS = (bool, int, float, str, type(None))
 
 
+# Getters that return a (start, stop) tuple of ints: written as a two-element
+# list, which JSON can hold (``DfMoBatches.aux_range``).
+_PAIR_FIELDS = frozenset({"aux_range"})
+
+
+def _is_int_pair(value: Any) -> bool:
+    return (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and all(isinstance(v, (int, np.integer)) for v in value)
+    )
+
+
 class ResultSchema(NamedTuple):
     """What ``to_dict`` reads from one ferric class: the getters, in output
     order (sorted, as the reflection it replaced listed them), and the
@@ -102,6 +115,7 @@ NOT_SERIALIZED: dict[str, frozenset[str]] = {
 # and dict-valued fields in it are filtered out by to_dict (module docstring).
 RESULT_SCHEMA: dict[str, ResultSchema] = {
     "AoIntegrals": _s("nao nelec"),
+    "_NativeProgram": _s("buffer_allocs calls nbytes"),
     "AttenuatedMp2Result": _s(
         (
             "certificate e_os e_ss jk_auxbasis jk_label mp2_corr reference rhf_energy "
@@ -153,6 +167,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "ConformerEnsemble": _s(""),
     "Cphf": _s("", "density"),
     "DfJk": _s("naux"),
+    "DfMoBatches": _s("aux_block aux_range batch_size naux path peak_gb"),
     "DftResult": _s(
         (
             "certificate converged cosx_final_pass df_guess dispersion_model "
@@ -284,6 +299,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
     ),
     "Mp3Result": _s("certificate e_corr e_hf e_mp2 e_mp3 e_total"),
+    "MpiWorld": _s("is_root mpi_enabled rank size"),
     "Nevpt2Result": _s(
         (
             "certificate ci_residual_norm e_corr e_reference e_total energies "
@@ -479,6 +495,8 @@ def to_dict(obj: Any, arrays: bool = False) -> dict[str, Any]:
             out[name] = _plain(value)
         elif isinstance(value, _SCALARS):
             out[name] = value
+        elif name in _PAIR_FIELDS and _is_int_pair(value):
+            out[name] = [int(value[0]), int(value[1])]
     certificate = getattr(obj, "certificate", None)
     if callable(certificate):
         out["certificate"] = _plain(certificate())

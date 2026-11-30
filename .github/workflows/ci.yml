@@ -2595,6 +2595,26 @@ jobs:
           PANIC_CHECKS: "1"
         run: scripts/mpi-cli-check.sh target/debug/ferric /tmp/mpi-cli-check 1 2 3
 
+      # ferric.parallel and the three method-development ports under
+      # `mpirun -np 1/2/3` from the MPI build of the Python extension. The
+      # test (crates/ferric-python/tests/test_mpi_world.py) launches mpirun
+      # itself and requires every rank's energies and TDHF roots to equal the
+      # serial ones to 1e-10, the aux-band partition, and water/STO-3G exact-JK
+      # RHF = -74.9631468000 Ha at every rank count; it skips unless the
+      # extension was built with `--features mpi`, which is why this step
+      # installs it that way.
+      - name: Python ferric.parallel ports under mpirun (np 1, 2, 3)
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/mpi-venv
+          /tmp/mpi-venv/bin/pip install --quiet maturin numpy pytest
+          VIRTUAL_ENV=/tmp/mpi-venv /tmp/mpi-venv/bin/maturin develop --release --features mpi
+          /tmp/mpi-venv/bin/python -m pytest -q \
+            crates/ferric-python/tests/test_parallel.py \
+            crates/ferric-python/tests/test_mpi_world.py
+
   # The ONLY job that builds the `research` feature of ferric-rpa: the parked
   # AO imaginary-time chi0 (`ao_rpa`), OSV/DNV (`pno`) and pair-PNO
   # (`dlpno_rpa`) routes and their tests. They have no CLI or Python caller and
@@ -2968,6 +2988,21 @@ jobs:
         run: |
           uv run --no-sync pytest crates/ferric-python/tests/ --ignore=crates/ferric-python/tests/test_derivation_scripts.py \
             --cov=ferric --cov-report=lcov:python-ext-coverage.lcov -q
+
+      - name: pytest -- emitted Rust compiles and matches (tensor_program)
+        # Program.to_rust's output is compiled in a scratch crate against the
+        # workspace's ferric-tensors and run: its numbers must equal the Python
+        # program's. ~1 min cold (it builds ferric-tensors in its own target
+        # dir), so it is opt-in by FERRIC_TEST_EMITTED_RUST=1 and runs here,
+        # the one job that has both cargo and the built extension. The golden
+        # file comparison is a separate test that always runs (previous step).
+        # Blocking: unlike the full-suite step above it runs one test file.
+        env:
+          FERRIC_TEST_EMITTED_RUST: "1"
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          uv run --no-sync pytest crates/ferric-python/tests/test_tensor_program.py \
+            -k test_emitted_rust_compiles_and_matches -q -rs -p no:cacheprovider
 
       - name: pytest -- avogadro-ferric plugin (plugins/avogadro-ferric)
         # The Avogadro 2 plugin's tests drive its entry point as Avogadro does
