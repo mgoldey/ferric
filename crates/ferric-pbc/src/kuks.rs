@@ -1,5 +1,5 @@
 //! k-point open-shell Kohn-Sham DFT (`solve_kuks`: LDA, GGA, global hybrids,
-//! and the pure SCAN / r2SCAN / TPSS meta-GGAs):
+//! the pure SCAN / r2SCAN / TPSS meta-GGAs and the SCAN0 hybrid, energy only):
 //! the spin-polarized generalization of [`crate::kdft`] on the SCF skeleton
 //! of [`crate::kuscf`] (k-point UHF).
 //!
@@ -26,9 +26,12 @@
 //! `a·v_M`.
 //!
 //! Meta-GGA (issue #355): ONLY the pure SCAN / r2SCAN / TPSS (TPSS since #492:
-//! PySCF `KUKS` / `KROKS` pins, `tests/pbc_kopen_tpss.rs`), on the dense-AFT or
-//! the RS-GDF J/K (any other meta-GGA and a meta-GGA hybrid are refused by
-//! name; a pure meta-GGA has no exact exchange, so the J/K route enters only
+//! PySCF `KUKS` / `KROKS` pins, `tests/pbc_kopen_tpss.rs`) and (issue #492) the
+//! SCAN0 global hybrid, on the dense-AFT or the RS-GDF J/K (any other
+//! meta-GGA and hybrid meta-GGA, TPSSh included, are refused by name; SCAN0
+//! adds only the unchanged hybrid K scaled by a, anchored in
+//! `tests/pbc_mgga_hybrid_open.rs`, and has no force or stress; a pure
+//! meta-GGA has no exact exchange, so the J/K route enters only
 //! through `J`, and the tau path is the same object on both routes,
 //! `tests/pbc_kuks_mgga_rsgdf.rs`, issue #492). The
 //! per-spin kinetic-energy density is
@@ -127,13 +130,26 @@ pub(crate) fn resolve_open_shell_k_functional(name: &str, route: &str) -> Result
         .map(|d| d.cam.is_some())
         .unwrap_or(false);
     if range_separated {
+        if crate::dft::is_meta_gga_name(name) {
+            // The range-separated meta-GGA (LC-TMLYP) energy is closed shell
+            // only (spin-resolved tau of the attenuated exchange is unvalidated).
+            return Err(PeriodicDftError::Unsupported {
+                feature: "range-separated meta-GGA",
+                reason: format!(
+                    "{name}: the range-separated meta-GGA energy is closed shell only \
+                     (k-point {route} is not supported)"
+                ),
+            }
+            .into());
+        }
         crate::rsh::resolve_periodic_functional_rsh(name)?;
     } else if crate::dft::is_meta_gga_name(name) {
-        if !crate::kxcgrad::is_validated_mgga_open_shell(name) {
+        if !crate::kxcgrad::is_validated_open_mgga_energy(name) {
             return Err(PeriodicDftError::Unsupported {
                 feature: "meta-GGA",
                 reason: format!(
-                    "{name}: k-point {route} supports only the pure SCAN / r2SCAN / TPSS"
+                    "{name}: k-point {route} supports only the pure SCAN / r2SCAN / TPSS and the \
+                     SCAN0 hybrid"
                 ),
             }
             .into());

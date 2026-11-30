@@ -389,10 +389,26 @@ fn gate_admits_the_validated_mggas_on_rsgdf_and_refuses_the_rest() {
             }
         }
     }
-    for f in ["MGGA_X_TPSS", "TPSSh"] {
+    for f in ["MGGA_X_TPSS", "M06-2X"] {
         for d in [Deriv::Force, Deriv::Stress] {
             check_gamma_rks_request(f, &[d], true).unwrap_err();
         }
+    }
+    // The SCAN0 / TPSSh hybrids have a dense-AFT Gamma derivative
+    // (`pbc_gamma_mgga_hybrid_derivs.rs`) and NO RS-GDF one: the merged gate
+    // runs them on dense and refuses them on RS-GDF by name.
+    for f in ["SCAN0", "TPSSh"] {
+        for d in [Deriv::Force, Deriv::Stress] {
+            check_gamma_rks_request(f, &[d], false).unwrap_or_else(|e| panic!("{f}: {e}"));
+            let e = check_gamma_rks_request(f, &[d], true)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("validated on the dense-AFT J/K only"),
+                "{f}: {e}"
+            );
+        }
+        check_gamma_rks_request(f, &[], true).unwrap();
     }
     check_gamma_mgga_deriv_jk("PBE", true).unwrap();
 }

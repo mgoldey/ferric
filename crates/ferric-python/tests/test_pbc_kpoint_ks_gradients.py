@@ -210,7 +210,7 @@ def test_refusals_have_exact_wording(basis):
     with pytest.raises(
         ValueError,
         match=r'^run_rks_kpts: functional "MGGA_X_TPSS": .*meta-GGA.*\. k-point RKS supports '
-        r"LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals \(plus range-separated hybrids\) only$",
+        r"LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals \(plus the SCAN0 / TPSSh hybrids and range-separated hybrids\) only$",
     ):
         _krks(H2_ATOMS, basis, "MGGA_X_TPSS", with_gradient=True)
     # TPSS has a validated closed-shell force and stress (issue #492).

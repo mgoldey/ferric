@@ -328,9 +328,11 @@ Scope gates have no tolerance. They are functional and route allow-lists,
 each with a named-refusal test: VV10 and double hybrids on every derivative
 path; meta-GGA derivatives only for the pure SCAN/r2SCAN/TPSS (k-point RKS, UKS and
 ROKS, either J/K; Gamma closed shell either J/K, Gamma UKS/ROKS SCAN/r2SCAN/TPSS
-on the dense J); range-separated hybrids: every
-libxc CAM GGA hybrid at a k-mesh, HSE06/CAM-B3LYP only at the Gamma point; ROHF
-and non-range-separated ROKS Gamma stress on RS-GDF.
+on the dense J) and, closed shell on the dense J/K only, the SCAN0/TPSSh global
+hybrids (k-point and Gamma; their RS-GDF and every open-shell hybrid meta-GGA
+derivative is refused; range-separated meta-GGAs are energy only); range-separated
+hybrids: every libxc CAM GGA hybrid at a k-mesh, HSE06/CAM-B3LYP only at the
+Gamma point; ROHF and non-range-separated ROKS Gamma stress on RS-GDF.
 
 The tests: `crates/ferric-pbc/tests/pbc_gate_tolerances.rs` brackets each
 Gamma occupation and count tolerance; `kuxcgrad.rs`

@@ -24,7 +24,9 @@
 //! densities and spin Focks are the `k = 0` ones. TPSS has the same anchors
 //! as SCAN (FD of the Gamma energy, Gamma == an independent 1x1x1 SCF and
 //! derivative: `tests/pbc_gamma_open_mgga_derivs.rs`); every other meta-GGA
-//! (a raw component name, a hybrid meta-GGA) is refused by the k-point gates.
+//! (a raw component name, an open-shell hybrid meta-GGA such as SCAN0 or TPSSh)
+//! is refused by the k-point gates; the closed-shell SCAN0 / TPSSh hybrids run
+//! on the dense-AFT J only (`tests/pbc_gamma_mgga_hybrid_derivs.rs`).
 //!
 //! # RS-GDF J
 //!

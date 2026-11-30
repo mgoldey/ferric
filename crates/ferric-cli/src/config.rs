@@ -8372,15 +8372,17 @@ impl PeriodicRoute {
     /// Single k-point capability check: `Ok(())` when a `[cell] kmesh` run
     /// of this route (with `functional` on a Kohn-Sham route) has a driver,
     /// else a typed refusal naming what is not yet supported. This is the
-    /// one place to widen when a k-point driver lands (hybrid meta-GGA,
-    /// open-shell TPSS, ...); the dispatcher in
+    /// one place to widen when a k-point driver lands (open-shell TPSSh,
+    /// range-separated meta-GGA derivatives, ...); the dispatcher in
     /// `periodic.rs` must gain the matching arm.
     ///
     /// Energy gate: LDA, GGA, global hybrids and the range-separated hybrids
     /// (HSE06, CAM-B3LYP, wB97X) on every Kohn-Sham route; the pure
     /// meta-GGAs SCAN / r2SCAN / TPSS on the RKS, UKS and ROKS routes (UKS /
     /// ROKS through the library `resolve_kuks_functional` /
-    /// `resolve_kroks_functional`, either J/K). The
+    /// `resolve_kroks_functional`, either J/K); the SCAN0 / TPSSh hybrid
+    /// meta-GGAs and the range-separated LC-TMLYP on RKS, SCAN0 also on UKS /
+    /// ROKS (energy only). The
     /// force, optimize and stress gates are the separate library allowlist
     /// `ferric_pbc::kxcgrad::check_deriv_functional`.
     pub fn check_kpoint_support(self, functional: Option<&str>) -> Result<(), String> {
@@ -8406,8 +8408,15 @@ impl PeriodicRoute {
                     format!(
                         "[cell] kmesh with functional {f:?}: {e}. k-point {} supports {}",
                         self.label(),
-                        "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN / TPSS \
-                         meta-GGAs and range-separated hybrids"
+                        if self == PeriodicRoute::Rks {
+                            "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN / \
+                             TPSS meta-GGAs, the SCAN0 / TPSSh hybrid meta-GGAs, the \
+                             LC-TMLYP range-separated meta-GGA and range-separated hybrids"
+                        } else {
+                            "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN / \
+                             TPSS meta-GGAs, the SCAN0 hybrid meta-GGA (energy) and \
+                             range-separated hybrids"
+                        }
                     )
                 })
             }
@@ -9056,8 +9065,10 @@ fn resolve_kmesh(
     Ok(Some((n, centring)))
 }
 
-/// Gamma-point meta-GGA: closed-shell RKS, SCAN / r2SCAN / TPSS; the UKS and
-/// ROKS routes, the SCAN / r2SCAN / TPSS energy on the dense-AFT J/K (the library
+/// Gamma-point meta-GGA: closed-shell RKS, SCAN / r2SCAN / TPSS, the SCAN0 /
+/// TPSSh hybrids and the range-separated LC-TMLYP (library
+/// `check_gamma_rks_request`); the UKS and ROKS routes, the SCAN / r2SCAN /
+/// TPSS energy and the SCAN0 hybrid energy on the dense-AFT J/K (the library
 /// request gates; the RS-GDF J/K and any other meta-GGA are refused by name,
 /// the force by `check_optimize_gate`). Plan time.
 fn check_gamma_meta_gga(
@@ -9080,8 +9091,7 @@ fn check_gamma_meta_gga(
                 .map_err(|e| format!("[dft] functional {f:?} at the Gamma point: {e}"))
         }
         Some(f) if route == PeriodicRoute::Rks && ferric_pbc::dft::is_meta_gga_name(f) => {
-            ferric_pbc::dft::resolve_gamma_rks_functional(f)
-                .map(|_| ())
+            ferric_pbc::dft::check_gamma_rks_request(f, &[], false)
                 .map_err(|e| format!("[dft] functional {f:?} at the Gamma point: {e}"))
         }
         _ => Ok(()),

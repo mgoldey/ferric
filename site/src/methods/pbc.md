@@ -14,7 +14,7 @@ checked by `scripts/pbc_ewald_pairft_stress_sympy.py`.
 | | Gamma point | k-point mesh (`kmesh`) |
 |---|---|---|
 | SCF | RHF, UHF, ROHF | RHF, UHF, ROHF |
-| Kohn-Sham | RKS, UKS, ROKS: LDA, GGA, global hybrids; range-separated (CAM) GGA hybrids; SCAN / r2SCAN / TPSS on the routes listed in [the input reference](../reference/input.md#cell) | RKS, UKS, ROKS with the same families (per-route functional limits in the input reference) |
+| Kohn-Sham | RKS, UKS, ROKS: LDA, GGA, global hybrids; range-separated (CAM) GGA hybrids; SCAN / r2SCAN / TPSS, the SCAN0 / TPSSh hybrid meta-GGAs and the range-separated meta-GGA `HYB_MGGA_XC_LC_TMLYP` (energy) on the routes listed in [the input reference](../reference/input.md#cell) | RKS, UKS, ROKS with the same families (per-route functional limits in the input reference) |
 | Correlation | MP2, dRPA on the RHF reference (open-shell UMP2 / URPA library-only) | MP2, dRPA on the RHF reference |
 | Nuclear forces | analytic, every SCF route; CLI `task = "optimize"` (atoms move, lattice fixed) | analytic; CLI `task = "optimize"` |
 | Stress | analytic, Python `with_stress=True` | analytic, Python `with_stress=True` and CLI `[cell] stress = true` |
@@ -96,6 +96,11 @@ print(res.energy, res.stress())
   Gamma SCF, `gamma_mgga::gamma_{uks,roks}_mgga_*`); the RS-GDF open-shell
   meta-GGA is refused by name. The
   closed-shell Gamma SCAN / r2SCAN / TPSS force and stress run on either `jk`.
+  The SCAN0 / TPSSh hybrid meta-GGAs have a closed-shell force and stress on
+  `jk = "dense"` only (k-point and Gamma); their RS-GDF and every open-shell
+  derivative is refused by name (open-shell SCAN0 is an energy only, open-shell
+  TPSSh is refused), and the range-separated meta-GGA LC-TMLYP is a
+  closed-shell energy only.
   The Gamma-point ROKS range-separated stress (HSE06 / CAM-B3LYP) runs on
   either `jk` (`gamma_rsh::gamma_roks_rsh_stress`, the 1×1×1 k-point ROKS
   stress on the SCF's own exchange); the plain Gamma ROHF / ROKS stress has no

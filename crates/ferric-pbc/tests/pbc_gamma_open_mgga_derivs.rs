@@ -288,6 +288,17 @@ fn refusals_and_the_request_gates() {
             assert!(e.contains("unsupported at the Gamma-point"), "{f}: {e}");
         }
     }
+    // The SCAN0 hybrid has an open-shell ENERGY (PySCF pins) and no force or
+    // stress; TPSSh has neither.
+    for gate in [check_gamma_uks_request, check_gamma_roks_request] {
+        gate("SCAN0", &[]).unwrap();
+        for d in [Deriv::Force, Deriv::Stress] {
+            let e = gate("SCAN0", &[d]).unwrap_err().to_string();
+            assert!(e.contains("hybrid meta-GGA force and stress"), "SCAN0: {e}");
+        }
+        let e = gate("TPSSh", &[]).unwrap_err().to_string();
+        assert!(e.contains("unsupported at the Gamma-point"), "TPSSh: {e}");
+    }
     // The J/K half: the open-shell meta-GGA runs on the dense-AFT J only.
     let e = ferric_pbc::dft::check_gamma_open_mgga_jk("SCAN", "UKS", true)
         .unwrap_err()

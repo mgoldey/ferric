@@ -210,7 +210,8 @@ pub fn kpoint_madelung(
 }
 
 /// `true` iff `name` resolves to a range-separated (CAM) hybrid that the
-/// k-point path accepts (no VV10, no meta-GGA, no double hybrid).
+/// k-point path accepts (no VV10 or double hybrid; a meta-GGA only for the
+/// closed-shell LC-TMLYP energy, [`crate::kxcgrad::is_validated_rsh_mgga`]).
 pub fn is_range_separated(name: &str) -> bool {
     matches!(resolve_periodic_functional_rsh(name), Ok((_, _, Some(_))))
 }
@@ -236,10 +237,14 @@ pub fn resolve_periodic_functional_rsh(
         .funcs
         .iter()
         .any(|f| matches!(f.family(), FunctionalFamily::MetaGga))
+        && !crate::kxcgrad::is_validated_rsh_mgga(name)
     {
         return Err(PeriodicDftError::Unsupported {
-            feature: "meta-GGA",
-            reason: format!("{name}: the tau path was not prototyped periodically"),
+            feature: "range-separated meta-GGA",
+            reason: format!(
+                "{name}: the periodic range-separated meta-GGA energy is validated for \
+                 HYB_MGGA_XC_LC_TMLYP only (closed shell); wB97M-V also needs VV10"
+            ),
         }
         .into());
     }

@@ -148,12 +148,32 @@ fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
     // Range-separated hybrids: every libxc range-separated GGA hybrid runs
     // with a force on either J/K at a mesh (wB97X: periodic_kopen_functionals.rs);
     // VV10 ones stay refused by the energy gate below.
-    // Hybrid meta-GGA and the raw TPSS component names stay refused by the
-    // energy gate (TPSS itself has a force: `printed_force_equals_the_library_force_for_meta_gga`).
-    for f in ["TPSSh", "MGGA_X_TPSS", "wB97X-V"] {
+    // Hybrid meta-GGAs other than SCAN0 / TPSSh and the raw TPSS component
+    // names stay refused by the energy gate (TPSS itself has a force:
+    // `printed_force_equals_the_library_force_for_meta_gga`; SCAN0 / TPSSh have
+    // one too, `periodic_mgga_hybrid_derivs.rs`).
+    for f in ["M06-2X", "MGGA_X_TPSS", "wB97X-V"] {
         let e = refused(&run(&loose_input("mgga-ref", f, "[1, 1, 2]", DENSE)), f);
         assert!(e.contains("[cell] kmesh with functional"), "{f}: {e}");
     }
+    // The SCAN0 / TPSSh hybrid force is validated on the dense J/K only.
+    let e = refused(
+        &run(&loose_input("tpssh-gdf", "TPSSh", "[1, 1, 2]", RSGDF)),
+        "tpssh-gdf",
+    );
+    assert!(
+        e.contains(
+            "the k-point hybrid meta-GGA force and stress are validated on the dense-AFT J/K \
+             only"
+        ),
+        "{e}"
+    );
+    // Open-shell TPSSh has no energy (open-shell SCAN0 has an energy, no force).
+    let mut i = loose_input("uks-tpssh", "TPSSh", "[1, 1, 2]", DENSE);
+    i.xyz = xyz(&[[0.0, 0.0, 0.0]]);
+    i.mult = 2;
+    let e = refused(&run(&i), "uks-tpssh");
+    assert!(e.contains("TPSSh"), "{e}");
     // TPSS (closed and open shell) and SCAN / r2SCAN derivatives run on either
     // J/K (#492; periodic_kopen_functionals.rs).
     // The range split forces are the library gate's (every non-meta-GGA

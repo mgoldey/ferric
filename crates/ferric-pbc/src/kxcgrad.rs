@@ -183,9 +183,14 @@
 //! routed through the 1x1x1 mesh, for the Gamma-point UKS / ROKS TPSS (dense-AFT
 //! J: `tests/pbc_gamma_open_mgga_derivs.rs`) and the Gamma RKS TPSS on the
 //! RS-GDF J (`tests/pbc_gamma_mgga_rsgdf_derivs.rs`). Hybrid
-//! meta-GGAs (TPSSh, M06-2X, ...) resolve for molecules but every periodic
-//! route refuses them ([`crate::dft::resolve_periodic_functional_mgga`]), so
-//! there is nothing here for an exchange fraction to compose with.
+//! meta-GGAs: the global hybrids SCAN0 and TPSSh (issue #492) compose the tau
+//! terms with the unchanged `a * K` derivative of a global hybrid (`F = h + J -
+//! (a/2) K + V_xc`, the Fock guard as for PBE0), closed shell on the dense-AFT
+//! J/K only, anchored by FD of the SCF energy and of the strained SCF energy
+//! (`tests/pbc_kxcgrad_mgga_hybrid.rs`; Gamma through [`crate::gamma_mgga`],
+//! `tests/pbc_gamma_mgga_hybrid_derivs.rs`). Their RS-GDF and open-shell
+//! derivatives, and every other hybrid meta-GGA (M06-2X, ...; they resolve for
+//! molecules), are refused ([`crate::dft::resolve_periodic_functional_mgga`]).
 //!
 //! Limits of the checks. The H2 fixtures have `α ≈ 0` (single-orbital
 //! regions) and never reach SCAN's `α ≈ 1` switching region. The null-tau hook
@@ -1018,20 +1023,50 @@ pub enum Deriv {
 ///   `tests/pbc_kroks_mgga_rsgdf.rs`, `tests/validation_pbc_kopen_derivs.rs`,
 ///   #492); UKS SCAN / r2SCAN on RS-GDF in
 ///   `validation_pbc_kuks_mgga_rsgdf.rs`. `rsgdf` therefore no longer narrows
-///   the answer (it stays in the signature: the J/K of the request).
+///   the answer of a pure meta-GGA.
+/// * RKS only: the global hybrid meta-GGAs SCAN0 and TPSSh on the dense-AFT
+///   J/K ([`is_validated_hybrid_mgga`]; the hybrids' `a * K` derivative
+///   composes with the tau terms, anchored in
+///   `tests/pbc_kxcgrad_mgga_hybrid.rs`). Refused by name: those hybrids on
+///   RS-GDF and on UKS / ROKS.
 ///
-/// Refused by name: hybrid meta-GGAs, other meta-GGAs and range-separated
-/// hybrids outside [`is_validated_rsh_deriv`].
+/// Refused by name: every other hybrid meta-GGA (M06-2X, r2SCAN0, ...), other
+/// meta-GGAs and range-separated hybrids outside [`is_validated_rsh_deriv`]
+/// (range-separated meta-GGAs such as LC-TMLYP included).
 pub fn check_deriv_functional(
     spin: DerivSpin,
-    _rsgdf: bool,
+    rsgdf: bool,
     functional: &str,
 ) -> Result<(), FerricError> {
     let err = |m: String| Err(FerricError::General(format!("{functional}: {m}")));
     let (xc, exx, rsh) = resolve_periodic_functional_rsh(functional)?;
     if rsh.is_some() {
-        // Every libxc range-separated GGA hybrid ([`is_validated_rsh_deriv_k`]).
-        return Ok(());
+        // Every libxc range-separated GGA hybrid ([`is_validated_rsh_deriv_k`]);
+        // the range-separated meta-GGA LC-TMLYP has an energy only.
+        if is_validated_rsh_deriv_k(functional) {
+            return Ok(());
+        }
+        return err(
+            "the range-separated hybrid force and stress cover the libxc range-separated GGA \
+             hybrids only; the range-separated meta-GGA (LC-TMLYP) runs as an energy \
+             (closed shell)"
+                .into(),
+        );
+    }
+    if is_validated_hybrid_mgga(functional) {
+        return match (spin, rsgdf) {
+            (DerivSpin::Restricted, false) => Ok(()),
+            (DerivSpin::Restricted, true) => err(
+                "the k-point hybrid meta-GGA force and stress are validated on the dense-AFT J/K \
+                 only (jk = \"dense\")"
+                    .into(),
+            ),
+            _ => err(format!(
+                "the open-shell ({}) hybrid meta-GGA force and stress are not implemented \
+                 (SCAN0 has an open-shell energy only; TPSSh is closed-shell only)",
+                spin.label()
+            )),
+        };
     }
     if is_validated_mgga_deriv(functional) {
         let pure = exx == 0.0
@@ -1059,16 +1094,13 @@ pub fn check_deriv_functional(
         spin.label(),
         match spin {
             DerivSpin::Restricted => {
+                "LDA, GGA, global-hybrid, SCAN / r2SCAN / TPSS, SCAN0 / TPSSh (dense-AFT J/K) \
+                 and range-separated hybrid functionals only (no VV10, double hybrid or \
+                 other meta-GGA)"
+            }
+            DerivSpin::Unrestricted | DerivSpin::RestrictedOpen => {
                 "LDA, GGA, global-hybrid, SCAN / r2SCAN / TPSS and range-separated hybrid \
-                 functionals only (no VV10, double hybrid or other meta-GGA)"
-            }
-            DerivSpin::Unrestricted => {
-                "LDA, GGA, global-hybrid, SCAN / r2SCAN (dense-AFT J/K) and range-separated \
-                 hybrid functionals only (no VV10, double hybrid or other meta-GGA)"
-            }
-            DerivSpin::RestrictedOpen => {
-                "LDA, GGA, global-hybrid, SCAN / r2SCAN (dense-AFT J/K) and range-separated \
-                 hybrid functionals only (no VV10, double hybrid or other meta-GGA)"
+                 functionals only (no hybrid meta-GGA, VV10, double hybrid or other meta-GGA)"
             }
         }
     ))
@@ -1099,7 +1131,8 @@ pub fn is_validated_rsh_deriv(functional: &str) -> bool {
 /// (`0 < c_sr < c_lr`), wB97X (`c_lr = 1`, `c_sr = 0.158`, `omega = 0.3`), and
 /// LRC-wPBE / wB97 (`tests/validation_wb97x_derivs.rs`, #492).
 pub fn is_validated_rsh_deriv_k(functional: &str) -> bool {
-    is_validated_rsh_deriv(functional) || crate::rsh::is_range_separated(functional)
+    is_validated_rsh_deriv(functional)
+        || (crate::rsh::is_range_separated(functional) && !crate::dft::is_meta_gga_name(functional))
 }
 
 /// Refuse, by name, a range-separated derivative at the GAMMA point of a
@@ -1143,25 +1176,67 @@ pub fn is_validated_mgga(functional: &str) -> bool {
 /// `MGGA_X_TPSS` + `MGGA_C_TPSS`). Open shell: [`is_validated_mgga_open_shell`]
 /// (the same three since #492).
 pub fn is_validated_mgga_energy(functional: &str) -> bool {
-    is_validated_mgga(functional) || functional.eq_ignore_ascii_case("TPSS")
+    is_validated_mgga(functional)
+        || functional.eq_ignore_ascii_case("TPSS")
+        || is_validated_hybrid_mgga(functional)
+}
+
+/// The global hybrid meta-GGAs whose periodic ENERGY is validated (#492):
+/// SCAN0 (`HYB_MGGA_X_SCAN0` + `MGGA_C_SCAN`, a = 0.25) and TPSSh
+/// (`HYB_MGGA_XC_TPSSH`, a = 0.10). The exact exchange is the unchanged
+/// global-hybrid K (scaled by `a`, `exxdiv` as for PBE0), the semilocal part
+/// is the meta-GGA's own `PeriodicXc` with tau; closed shell for both, open
+/// shell for SCAN0 only ([`is_validated_open_mgga_energy`]). Their CLOSED-shell
+/// force and stress (dense-AFT J) are validated too ([`is_validated_mgga_deriv`]
+/// lists them); the open-shell ones and the RS-GDF route stay refused.
+pub fn is_validated_hybrid_mgga(functional: &str) -> bool {
+    ["SCAN0", "TPSSh"]
+        .iter()
+        .any(|f| functional.eq_ignore_ascii_case(f))
+}
+
+/// The range-separated meta-GGAs whose closed-shell periodic ENERGY is
+/// validated (#492): `HYB_MGGA_XC_LC_TMLYP` (libxc 7, one id for the
+/// long-range-corrected tau-dependent exchange and its correlation,
+/// omega 0.28, `c_sr = 0`, `c_lr = 1`, no VV10). The attenuated exchange is the
+/// unchanged range-separated K (validated for HSE06 / CAM-B3LYP), the semilocal
+/// part is the meta-GGA `PeriodicXc` / `KPeriodicXc` with tau. wB97M-V (the
+/// other range-separated meta-GGA ferric resolves) needs VV10, which has no
+/// periodic NLC grid, so it stays refused. Force, stress and open shell stay
+/// refused.
+pub fn is_validated_rsh_mgga(functional: &str) -> bool {
+    functional.eq_ignore_ascii_case("HYB_MGGA_XC_LC_TMLYP")
+}
+
+/// The meta-GGAs whose OPEN-shell periodic ENERGY (Gamma UKS / ROKS and the
+/// k-point UKS / ROKS) is validated: [`is_validated_mgga_open_shell`] (SCAN,
+/// r2SCAN, TPSS) plus the SCAN0 hybrid, whose polarized tau term is SCAN's
+/// (PySCF pins). TPSSh stays closed-shell only: its open-shell energy has no
+/// PySCF or other anchor even though open-shell TPSS itself is validated.
+pub fn is_validated_open_mgga_energy(functional: &str) -> bool {
+    is_validated_mgga_open_shell(functional) || functional.eq_ignore_ascii_case("SCAN0")
 }
 
 /// The meta-GGAs whose OPEN-SHELL (UKS, ROKS) k-point SCF, force and stress and
-/// Gamma-point ENERGY are validated: [`is_validated_mgga`] plus TPSS (#492; the
-/// Gamma open-shell force and stress stay refused,
-/// [`crate::dft::check_gamma_uks_request`]).
+/// Gamma-point force and stress are validated: [`is_validated_mgga`] plus TPSS
+/// (#492). The open-shell hybrid meta-GGAs (SCAN0, TPSSh) are NOT here: SCAN0
+/// has an open-shell ENERGY ([`is_validated_open_mgga_energy`]) and no
+/// derivative, TPSSh neither.
 pub fn is_validated_mgga_open_shell(functional: &str) -> bool {
     is_validated_mgga(functional) || functional.eq_ignore_ascii_case("TPSS")
 }
 
 /// The meta-GGAs whose force and stress are validated: SCAN, r2SCAN and TPSS
-/// at the k-point RKS, UKS and ROKS and, closed shell, at the Gamma point
-/// routed through the 1x1x1 mesh ([`crate::gamma_mgga`])
+/// at the k-point RKS, UKS and ROKS and at the Gamma point (routed through the
+/// 1x1x1 mesh, [`crate::gamma_mgga`]), plus, closed shell on the dense-AFT J/K
+/// only, the SCAN0 / TPSSh global hybrids
 /// (`tests/pbc_kxcgrad_mgga.rs`, `tests/pbc_kxcstress_mgga.rs`,
-/// `tests/pbc_gamma_mgga_derivs.rs`, `tests/pbc_kopen_tpss.rs`). Listed on its
-/// own so the derivative allowlist cannot widen with the energy one.
+/// `tests/pbc_gamma_mgga_derivs.rs`, `tests/pbc_kopen_tpss.rs`,
+/// `tests/pbc_kxcgrad_mgga_hybrid.rs`). Listed on its own so the derivative
+/// allowlist cannot widen with the energy one; the open-shell and RS-GDF
+/// narrowing of the hybrids is [`check_deriv_functional`]'s.
 pub fn is_validated_mgga_deriv(functional: &str) -> bool {
-    ["SCAN", "r2SCAN", "TPSS"]
+    ["SCAN", "r2SCAN", "TPSS", "SCAN0", "TPSSh"]
         .iter()
         .any(|f| functional.eq_ignore_ascii_case(f))
 }
@@ -1645,13 +1720,33 @@ mod force_allowlist_tests {
         // raw meta-GGA components and hybrid meta-GGAs, on every route.
         for spin in [R, U, O] {
             for g in [false, true] {
-                for f in ["wB97X-V", "wB97X-L-V", "B2PLYP", "MGGA_X_TPSS", "TPSSh"] {
+                for f in [
+                    "wB97X-V",
+                    "wB97X-L-V",
+                    "B2PLYP",
+                    "MGGA_X_TPSS",
+                    "M06-2X",
+                    "HYB_MGGA_XC_LC_TMLYP",
+                ] {
                     assert!(
                         check_deriv_functional(spin, g, f).is_err(),
                         "{spin:?} {g} {f} must not pass the derivative allowlist"
                     );
                 }
             }
+        }
+        // The SCAN0 / TPSSh global hybrids: closed shell on the dense-AFT J/K
+        // only; RS-GDF and every open-shell route are refused by name, and
+        // the open-shell derivative allowlist does not admit them.
+        for f in ["SCAN0", "TPSSh"] {
+            check_deriv_functional(R, false, f).unwrap();
+            for (spin, g) in [(R, true), (U, false), (U, true), (O, false), (O, true)] {
+                let e = check_deriv_functional(spin, g, f)
+                    .expect_err("hybrid meta-GGA derivative outside closed-shell dense")
+                    .to_string();
+                assert!(e.contains("hybrid meta-GGA force and stress"), "{f}: {e}");
+            }
+            assert!(!super::is_validated_mgga_open_shell(f), "{f}");
         }
         // The Gamma-point allowlist is the narrower one: wB97X runs as an
         // energy there (the k-point rows above are its 1x1x1 equivalent).
