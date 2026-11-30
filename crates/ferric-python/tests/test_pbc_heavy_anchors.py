@@ -39,6 +39,18 @@ Anchors:
   checks the density is 8x8 (s+p) or 18x18 (s+p+d), so a reader that dropped
   the polarisation shells fails the fixture instead of running s-only cells.
 
+* ISSUE #498 (e), more routes on the same cells (all `validation`, see the
+  section at the end of the file): the k-point ROKS SCAN / r2SCAN force and
+  stress, ROKS HSE06 stress, the Gamma ROKS CAM-B3LYP force, the k-point RKS
+  TPSS force and stress, the Gamma RKS SCAN force and stress (the routed 1x1x1
+  meta-GGA derivatives; the CLI has the force only, so the stress is FD-only),
+  and the RS-GDF range-separated derivatives (k-point RKS CAM-B3LYP force and
+  stress, Gamma RKS HSE06 and Gamma UKS CAM-B3LYP force and stress, k-point
+  UKS CAM-B3LYP stress) -- each an FD anchor, and, where the CLI wires the
+  route, `test_p_shell_{force,stress}_equals_the_cli` (RS-GDF bars as in
+  test_pbc_rsh_open_mgga_derivs.py). The CLI side is
+  crates/ferric-cli/tests/{periodic,validation_periodic}_heavy_anchors.rs.
+
 The `validation` marker here means "too slow for the fast tier, or needs the
 CLI binary" (the tier this repo runs with -m validation), not the marker's
 pyproject wording "compares against a committed external reference": these
@@ -223,6 +235,10 @@ def _run(route, system, bs, functional, mult, atoms=None, eps=None, **kw):
         return ferric.run_rks_gamma(mol, lat, bs, functional, **kw)
     if route == "uks_g":
         return ferric.run_uks_gamma(mol, lat, bs, functional, **kw)
+    if route == "roks_k":
+        return ferric.run_roks_kpts(mol, lat, bs, functional, KMESH, **kw)
+    if route == "roks_g":
+        return ferric.run_roks_gamma(mol, lat, bs, functional, **kw)
     raise AssertionError(route)
 
 
@@ -243,9 +259,9 @@ def _displaced_energy(*args, **kw):
 _DIRECTION = np.array([[1.0, 0.7, 0.4], [-0.6, 0.9, -0.3], [0.5, -0.8, 0.2]])
 
 
-def _force_vs_fd(route, system, bs, functional, mult):
+def _force_vs_fd(route, system, bs, functional, mult, **kw):
     """|g . d - dE/dh| along the generic direction d, h = FD_H."""
-    r = _run(route, system, bs, functional, mult, with_gradient=True)
+    r = _run(route, system, bs, functional, mult, with_gradient=True, **kw)
     assert r.converged
     g = r.gradient()
     x0 = np.array(system[1], dtype=float)
@@ -253,16 +269,16 @@ def _force_vs_fd(route, system, bs, functional, mult):
     share = (g * d).sum(axis=0)
     assert (np.abs(share) > 1e-4).all(), f"an axis' share of g.d is trivial: {share}"
     e = [
-        _displaced_energy(route, system, bs, functional, mult, atoms=x0 + h * d)
+        _displaced_energy(route, system, bs, functional, mult, atoms=x0 + h * d, **kw)
         for h in (FD_H, -FD_H)
     ]
     return r, abs(float((g * d).sum()) - (e[0] - e[1]) / (2.0 * FD_H))
 
 
-def _stress_vs_fd(route, system, bs, functional, mult, comps, h_fd=FD_H):
+def _stress_vs_fd(route, system, bs, functional, mult, comps, h_fd=FD_H, **kw):
     """Omega (sigma_ab + sigma_ba) / 2 against the central FD of E under the
     symmetric strain eps_ab = eps_ba = h / 2 (eps_aa = h on the diagonal)."""
-    r = _run(route, system, bs, functional, mult, with_stress=True)
+    r = _run(route, system, bs, functional, mult, with_stress=True, **kw)
     assert r.converged
     s = r.stress()
     vol = A**3
@@ -275,7 +291,9 @@ def _stress_vs_fd(route, system, bs, functional, mult, comps, h_fd=FD_H):
             eps = np.zeros((3, 3))
             eps[a, b] += h / 2.0
             eps[b, a] += h / 2.0
-            e.append(_displaced_energy(route, system, bs, functional, mult, eps=eps))
+            e.append(
+                _displaced_energy(route, system, bs, functional, mult, eps=eps, **kw)
+            )
         fd = (e[0] - e[1]) / (2.0 * h_fd)
         worst = max(worst, abs(sym - fd))
     return r, worst
@@ -363,7 +381,9 @@ def _cli_binary():
     return path if path.is_file() else None
 
 
-def _cli_run_end(tmp, system, mult, kind, functional, kmesh, task):
+def _cli_run_end(
+    tmp, system, mult, kind, functional, kmesh, task, rsgdf=False, steps=1
+):
     cli = _cli_binary()
     if cli is None:
         pytest.skip("no ferric-cli binary (build it, or set FERRIC_CLI)")
@@ -379,7 +399,7 @@ def _cli_run_end(tmp, system, mult, kind, functional, kmesh, task):
     (tmp / "m.xyz").write_text(_xyz(*system))
     (tmp / "basis.g94").write_text(_H_SP_G94)
     extra = (
-        "[optimize]\nmax_steps = 1\ng_max_thresh = 1e-9\ng_rms_thresh = 1e-9\n"
+        f"[optimize]\nmax_steps = {steps}\ng_max_thresh = 1e-9\ng_rms_thresh = 1e-9\n"
         "e_conv = 1e-14\n"
         if task == "optimize"
         else ""
@@ -396,6 +416,7 @@ def _cli_run_end(tmp, system, mult, kind, functional, kmesh, task):
         + (f"kmesh = {list(kmesh)}\n" if kmesh else "")
         + 'exxdiv = "ewald"\nomega = 0.8\nn_radial = 20\nn_angular = 50\n'
         "neighbour_cutoff = 14.0\n"
+        + ('jk = "rsgdf"\nauxbasis = "cc-pvdz-ri"\n' if rsgdf else "")
         + ("stress = true\n" if task == "energy" else "")
         + extra
     )
@@ -411,51 +432,109 @@ def _cli_run_end(tmp, system, mult, kind, functional, kmesh, task):
     raise AssertionError("no run_end record")
 
 
+RSGDF = dict(jk="rsgdf", auxbasis="cc-pvdz-ri")
+# The binding's RS-GDF fit differs from the CLI's by kernel drift (see the
+# bars of test_pbc_rsh_open_mgga_derivs.py: K_GDF_FORCE_BAR / K_GDF_STRESS_BAR
+# at a k mesh, GDF_BAR at Gamma).
+K_GDF_FORCE_BAR = 1e-7
+K_GDF_STRESS_BAR = 1e-8
+GAMMA_GDF_BAR = 1e-6
+
+
 @pytest.mark.validation
 @pytest.mark.parametrize(
-    "tag, system, mult, kind, route, functional, kmesh",
+    "tag, system, mult, kind, route, functional, kmesh, gdf, bar",
     [
-        ("k RKS HSE06", H2, 1, "rhf", "rks_k", "HSE06", KMESH),
-        ("Gamma RKS CAM-B3LYP", H2, 1, "rhf", "rks_g", CAM, None),
-        ("k UKS SCAN", H3, 2, "uhf", "uks_k", "SCAN", KMESH),
-        ("k UKS HSE06", H3, 2, "uhf", "uks_k", "HSE06", KMESH),
-        ("Gamma UKS CAM-B3LYP", H3, 2, "uhf", "uks_g", CAM, None),
+        ("k RKS HSE06", H2, 1, "rhf", "rks_k", "HSE06", KMESH, {}, CLI_BAR),
+        ("Gamma RKS CAM-B3LYP", H2, 1, "rhf", "rks_g", CAM, None, {}, CLI_BAR),
+        ("k UKS SCAN", H3, 2, "uhf", "uks_k", "SCAN", KMESH, {}, CLI_BAR),
+        ("k UKS HSE06", H3, 2, "uhf", "uks_k", "HSE06", KMESH, {}, CLI_BAR),
+        ("Gamma UKS CAM-B3LYP", H3, 2, "uhf", "uks_g", CAM, None, {}, CLI_BAR),
+        # Issue #498 (e), ROKS / TPSS / Gamma meta-GGA / RS-GDF anchors.
+        ("k ROKS SCAN", H3, 2, "rohf", "roks_k", "SCAN", KMESH, {}, CLI_BAR),
+        ("k ROKS r2SCAN", H3, 2, "rohf", "roks_k", "r2SCAN", KMESH, {}, CLI_BAR),
+        ("Gamma ROKS CAM-B3LYP", H3, 2, "rohf", "roks_g", CAM, None, {}, CLI_BAR),
+        ("k RKS TPSS", H2, 1, "rhf", "rks_k", "TPSS", KMESH, {}, CLI_BAR),
+        ("Gamma RKS SCAN", H2, 1, "rhf", "rks_g", "SCAN", None, {}, CLI_BAR),
+        (
+            "k RKS CAM-B3LYP RS-GDF",
+            H2,
+            1,
+            "rhf",
+            "rks_k",
+            CAM,
+            KMESH,
+            RSGDF,
+            K_GDF_FORCE_BAR,
+        ),
+        (
+            "Gamma RKS HSE06 RS-GDF",
+            H2,
+            1,
+            "rhf",
+            "rks_g",
+            "HSE06",
+            None,
+            RSGDF,
+            GAMMA_GDF_BAR,
+        ),
+        (
+            "Gamma UKS CAM-B3LYP RS-GDF",
+            H3,
+            2,
+            "uhf",
+            "uks_g",
+            CAM,
+            None,
+            RSGDF,
+            GAMMA_GDF_BAR,
+        ),
     ],
 )
 def test_p_shell_force_equals_the_cli(
-    tmp_path, h_sp, tag, system, mult, kind, route, functional, kmesh
+    tmp_path, h_sp, tag, system, mult, kind, route, functional, kmesh, gdf, bar
 ):
-    rec = _cli_run_end(tmp_path, system, mult, kind, functional, kmesh, "optimize")
+    rec = _cli_run_end(
+        tmp_path, system, mult, kind, functional, kmesh, "optimize", bool(gdf)
+    )
     x = rec["extra"]["final_geometry_bohr"]
     at = [x[3 * i : 3 * i + 3] for i in range(len(x) // 3)]
-    r = _run(route, system, h_sp, functional, mult, atoms=at, with_gradient=True)
+    r = _run(route, system, h_sp, functional, mult, atoms=at, with_gradient=True, **gdf)
     de = abs(r.energy - rec["energy"])
     g_cli = np.array(rec["extra"]["final_gradient_hartree_per_bohr"])
     dg = float(np.abs(r.gradient().ravel() - g_cli).max())
     print(f"{tag} p-shell: binding - CLI energy {de:.2e}, force {dg:.2e}")
     assert np.abs(g_cli).max() > 1e-3
-    assert de < CLI_BAR and dg < CLI_BAR
+    assert de < CLI_BAR and dg < bar
 
 
 @pytest.mark.validation
 @pytest.mark.parametrize(
-    "tag, system, mult, kind, route, functional",
+    "tag, system, mult, kind, route, functional, gdf, bar",
     [
-        ("k RKS HSE06", H2, 1, "rhf", "rks_k", "HSE06"),
-        ("k UKS SCAN", H3, 2, "uhf", "uks_k", "SCAN"),
+        ("k RKS HSE06", H2, 1, "rhf", "rks_k", "HSE06", {}, CLI_BAR),
+        ("k UKS SCAN", H3, 2, "uhf", "uks_k", "SCAN", {}, CLI_BAR),
+        ("k ROKS HSE06", H3, 2, "rohf", "roks_k", "HSE06", {}, CLI_BAR),
+        ("k ROKS SCAN", H3, 2, "rohf", "roks_k", "SCAN", {}, CLI_BAR),
+        ("k ROKS r2SCAN", H3, 2, "rohf", "roks_k", "r2SCAN", {}, CLI_BAR),
+        ("k RKS TPSS", H2, 1, "rhf", "rks_k", "TPSS", {}, CLI_BAR),
+        ("k RKS CAM-B3LYP RS-GDF", H2, 1, "rhf", "rks_k", CAM, RSGDF, K_GDF_STRESS_BAR),
+        ("k UKS CAM-B3LYP RS-GDF", H3, 2, "uhf", "uks_k", CAM, RSGDF, K_GDF_STRESS_BAR),
     ],
 )
 def test_p_shell_stress_equals_the_cli(
-    tmp_path, h_sp, tag, system, mult, kind, route, functional
+    tmp_path, h_sp, tag, system, mult, kind, route, functional, gdf, bar
 ):
-    rec = _cli_run_end(tmp_path, system, mult, kind, functional, KMESH, "energy")
-    r = _run(route, system, h_sp, functional, mult, with_stress=True)
+    rec = _cli_run_end(
+        tmp_path, system, mult, kind, functional, KMESH, "energy", bool(gdf)
+    )
+    r = _run(route, system, h_sp, functional, mult, with_stress=True, **gdf)
     s_cli = np.array(rec["extra"]["stress_hartree_per_bohr3"])
     de = abs(r.energy - rec["energy"])
     ds = float(np.abs(r.stress() - s_cli).max())
     print(f"{tag} p-shell: binding - CLI energy {de:.2e}, stress {ds:.2e}")
     assert np.abs(s_cli).max() > 1e-6
-    assert de < CLI_BAR and ds < CLI_BAR
+    assert de < CLI_BAR and ds < bar
 
 
 # ───────────────────────────────────────── d shells and Li: validation ──
@@ -515,4 +594,111 @@ def test_kpoint_rks_hse06_lih_force_and_stress_match_fd(sto3g):
 def test_kpoint_uks_scan_lih2_force_matches_fd(sto3g):
     _, miss = _force_vs_fd("uks_k", LIH2, sto3g, "SCAN", 2)
     print(f"k UKS SCAN LiH2 force vs FD: {miss:.2e}")
+    assert miss < FD_BAR
+
+
+# ──────── issue #498 (e): ROKS, TPSS, Gamma meta-GGA, RS-GDF on the p cell ──
+#
+# The same FD anchors (and the same mutants: the p lowering term of
+# pair_ft/residues.rs is in every route's contraction) for the derivatives
+# that had H/STO-3G anchors only. Validation tier: each is 3-9 SCFs.
+
+X_ZZ_XY = ((2, 2), (0, 1))
+
+
+@pytest.mark.validation
+def test_kpoint_roks_scan_p_shell_force_and_stress_match_fd(h_sp):
+    _, fmiss = _force_vs_fd("roks_k", H3, h_sp, "SCAN", 2)
+    # SCAN zz curvature: miss 6.6e-8 / 1.5e-8 / 8.7e-10 at h = 1e-4 / 5e-5 / 2.5e-5
+    # (clean h^2), so h = 5e-5 keeps the bar clear of the truncation.
+    _, smiss = _stress_vs_fd("roks_k", H3, h_sp, "SCAN", 2, X_ZZ_XY, h_fd=FD_H / 2)
+    print(f"k ROKS SCAN p-shell: force vs FD {fmiss:.2e}, stress vs FD {smiss:.2e}")
+    assert fmiss < FD_BAR and smiss < STRESS_BAR
+
+
+@pytest.mark.validation
+def test_kpoint_roks_r2scan_p_shell_force_and_stress_match_fd(h_sp):
+    _, fmiss = _force_vs_fd("roks_k", H3, h_sp, "r2SCAN", 2)
+    _, smiss = _stress_vs_fd("roks_k", H3, h_sp, "r2SCAN", 2, X_ZZ_XY, h_fd=FD_H / 2)
+    print(f"k ROKS r2SCAN p-shell: force vs FD {fmiss:.2e}, stress vs FD {smiss:.2e}")
+    assert fmiss < FD_BAR and smiss < STRESS_BAR
+
+
+@pytest.mark.validation
+def test_kpoint_roks_hse06_p_shell_stress_matches_fd(h_sp):
+    _, miss = _stress_vs_fd("roks_k", H3, h_sp, "HSE06", 2, X_ZZ_XY)
+    print(f"k ROKS HSE06 p-shell stress vs FD: {miss:.2e}")
+    assert miss < STRESS_BAR
+
+
+@pytest.mark.validation
+def test_gamma_roks_cam_b3lyp_p_shell_force_matches_fd(h_sp):
+    _, miss = _force_vs_fd("roks_g", H3, h_sp, CAM, 2)
+    print(f"Gamma ROKS CAM-B3LYP p-shell force vs FD: {miss:.2e}")
+    assert miss < FD_BAR
+
+
+@pytest.mark.validation
+def test_kpoint_rks_tpss_p_shell_force_and_stress_match_fd(h_sp):
+    _, fmiss = _force_vs_fd("rks_k", H2, h_sp, "TPSS", 1)
+    _, smiss = _stress_vs_fd("rks_k", H2, h_sp, "TPSS", 1, X_ZZ_XY)
+    print(f"k RKS TPSS p-shell: force vs FD {fmiss:.2e}, stress vs FD {smiss:.2e}")
+    assert fmiss < FD_BAR and smiss < STRESS_BAR
+
+
+@pytest.mark.validation
+def test_gamma_rks_scan_p_shell_force_and_stress_match_fd(h_sp):
+    # The routed 1x1x1 meta-GGA derivatives (ferric_pbc::gamma_mgga): the CLI
+    # has the force only, the binding the stress too.
+    _, fmiss = _force_vs_fd("rks_g", H2, h_sp, "SCAN", 1)
+    _, smiss = _stress_vs_fd("rks_g", H2, h_sp, "SCAN", 1, ((0, 0), (0, 2)))
+    print(f"Gamma RKS SCAN p-shell: force vs FD {fmiss:.2e}, stress vs FD {smiss:.2e}")
+    assert fmiss < FD_BAR and smiss < STRESS_BAR
+
+
+@pytest.mark.validation
+def test_kpoint_rks_cam_b3lyp_rsgdf_p_shell_force_and_stress_match_fd(h_sp):
+    _, fmiss = _force_vs_fd("rks_k", H2, h_sp, CAM, 1, **RSGDF)
+    _, smiss = _stress_vs_fd("rks_k", H2, h_sp, CAM, 1, X_ZZ_XY, **RSGDF)
+    print(f"k RKS CAM-B3LYP RS-GDF p-shell: force {fmiss:.2e}, stress {smiss:.2e}")
+    assert fmiss < FD_BAR and smiss < STRESS_BAR
+
+
+@pytest.mark.validation
+def test_gamma_rks_hse06_rsgdf_p_shell_force_and_stress_match_fd(h_sp):
+    _, fmiss = _force_vs_fd("rks_g", H2, h_sp, "HSE06", 1, **RSGDF)
+    _, smiss = _stress_vs_fd("rks_g", H2, h_sp, "HSE06", 1, X_ZZ_XY, **RSGDF)
+    print(f"Gamma RKS HSE06 RS-GDF p-shell: force {fmiss:.2e}, stress {smiss:.2e}")
+    assert fmiss < FD_BAR and smiss < STRESS_BAR
+
+
+@pytest.mark.validation
+def test_gamma_uks_cam_b3lyp_rsgdf_p_shell_force_and_stress_match_fd(h_sp):
+    _, fmiss = _force_vs_fd("uks_g", H3, h_sp, CAM, 2, **RSGDF)
+    _, smiss = _stress_vs_fd("uks_g", H3, h_sp, CAM, 2, X_ZZ_XY, **RSGDF)
+    print(f"Gamma UKS CAM-B3LYP RS-GDF p-shell: force {fmiss:.2e}, stress {smiss:.2e}")
+    assert fmiss < FD_BAR and smiss < STRESS_BAR
+
+
+@pytest.mark.validation
+def test_kpoint_uks_cam_b3lyp_rsgdf_p_shell_stress_matches_fd(h_sp):
+    _, miss = _stress_vs_fd("uks_k", H3, h_sp, CAM, 2, X_ZZ_XY, **RSGDF)
+    print(f"k UKS CAM-B3LYP RS-GDF p-shell stress vs FD: {miss:.2e}")
+    assert miss < STRESS_BAR
+
+
+# d shell (validation): the ROKS and meta-GGA routes.
+
+
+@pytest.mark.validation
+def test_kpoint_roks_scan_d_shell_force_matches_fd(h_spd):
+    _, miss = _force_vs_fd("roks_k", H3, h_spd, "SCAN", 2)
+    print(f"k ROKS SCAN d-shell force vs FD: {miss:.2e}")
+    assert miss < FD_BAR
+
+
+@pytest.mark.validation
+def test_gamma_rks_scan_d_shell_force_matches_fd(h_spd):
+    _, miss = _force_vs_fd("rks_g", H2, h_spd, "SCAN", 1)
+    print(f"Gamma RKS SCAN d-shell force vs FD: {miss:.2e}")
     assert miss < FD_BAR
