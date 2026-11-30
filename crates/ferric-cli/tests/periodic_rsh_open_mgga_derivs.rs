@@ -5,7 +5,7 @@
 //! * Closed-shell range-separated hybrid FORCES on the dense-AFT J/K
 //!   (`task = "optimize"`; library `kpoint_rks_gradient`,
 //!   `gamma_rsh::gamma_rks_rsh_gradient`) at a k-mesh and at the Gamma point.
-//! * Open-shell UKS SCAN / r2SCAN forces on the dense-AFT J/K
+//! * Open-shell UKS SCAN / r2SCAN forces on the dense-AFT J/K and (SCAN, RS-GDF)
 //!   (`kpoint_uks_gradient`). The matching STRESS anchors (closed-shell
 //!   HSE06, UKS SCAN, closed-shell CAM-B3LYP on RS-GDF) are cases of
 //!   `periodic_kpoint_stress.rs`.
@@ -161,6 +161,28 @@ fn kpoint_uks_r2scan_force_at_the_input_geometry_differs_from_scan() {
     force_anchor(tag, cli, lib_kuks_force, "r2SCAN", "SCAN");
 }
 
+/// Issue #498: the k-point UKS SCAN force on the RS-GDF J/K (library
+/// `kpoint_uks_gradient` on the `KRsGdf` J/K the SCF kept; validated against
+/// FD in `validation_pbc_kuks_mgga_rsgdf.rs`): CLI == library bit for bit at
+/// the input geometry, and the dense-AFT library force there must differ (a
+/// CLI that ignored `jk = "rsgdf"` would match it).
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn kpoint_uks_scan_rsgdf_force_at_the_input_geometry_equals_the_library() {
+    let tag = "kuks-scan-gdf-f0";
+    let cli = optimize_steps(tag, "uhf", "SCAN", "[1, 1, 2]", RSGDF, 0);
+    let (_, x, g) = &cli;
+    let (_, gl) = lib_kuks_force_rsgdf("SCAN", x);
+    assert_eq!(bits(g), bits(&gl), "CLI {g:?} != library {gl:?}");
+    let (_, gd) = lib_kuks_force("SCAN", x);
+    let d = g
+        .iter()
+        .zip(&gd)
+        .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    eprintln!("UKS SCAN force RS-GDF vs dense: max {d:.2e} Ha/Bohr");
+    assert!(d > 1e-7, "RS-GDF force == dense force: {d:e}");
+}
+
 /// CANARY of the weekly Gamma UKS CAM-B3LYP force anchor (the Gamma UKS
 /// range-separated route, `gamma_uks_any_keep` + `gamma_uks_rsh_gradient`):
 /// CLI == library bit for bit at the input geometry.
@@ -224,11 +246,11 @@ fn refusals_have_exact_wording() {
         });
         assert!(e.contains("optimize") && e.contains(wb), "{tag}: {e}");
     }
-    // UKS meta-GGA derivatives on RS-GDF (the ROKS SCAN / r2SCAN ones on
-    // the dense J/K run: periodic_kroks_mgga_derivs.rs).
+    // ROKS meta-GGA on RS-GDF is refused by the energy gate (the UKS SCAN
+    // force on RS-GDF runs: kpoint_uks_scan_rsgdf_force_*).
     let e = refused(&Input {
-        tag: "uks-scan-rsgdf",
-        kind: "uhf",
+        tag: "roks-scan-rsgdf",
+        kind: "rohf",
         functional: "SCAN",
         task: "optimize",
         kmesh: "[1, 1, 2]",

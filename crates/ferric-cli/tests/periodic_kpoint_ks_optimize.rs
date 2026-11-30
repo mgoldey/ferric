@@ -184,14 +184,14 @@ fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
             ),
         "{e}"
     );
-    // Open-shell Kohn-Sham with a meta-GGA (ksdft with multiplicity > 1 is
-    // UKS): the force runs on the dense-AFT J/K (periodic_rsh_open_mgga_derivs.rs);
-    // on RS-GDF the energy gate already names the J/K.
-    let mut i = loose_input("uks-scan", "SCAN", "[1, 1, 2]", RSGDF);
+    // Open-shell Kohn-Sham with SCAN / r2SCAN (ksdft with multiplicity > 1 is
+    // UKS): the force runs on either J/K (periodic_rsh_open_mgga_derivs.rs);
+    // open-shell TPSS is refused by the energy gate on RS-GDF.
+    let mut i = loose_input("uks-tpss", "TPSS", "[1, 1, 2]", RSGDF);
     i.xyz = xyz(&[[0.0, 0.0, 0.0]]);
     i.mult = 2;
-    let e = refused(&run(&i), "uks-scan");
-    assert!(e.contains("dense-AFT J/K only"), "{e}");
+    let e = refused(&run(&i), "uks-tpss");
+    assert!(e.contains("TPSS"), "{e}");
     // The range split forces are the library gate's (PBE0 only for RKS /
     // ROKS: its anchors are PBE0), the automatic RS-GDF omega is energy-only.
     let split = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nrange_split = true";

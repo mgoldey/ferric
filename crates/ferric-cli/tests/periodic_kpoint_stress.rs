@@ -469,11 +469,13 @@ fn library(c: Case, v: V, centring: MeshCentring, tag: &str) -> [[f64; 3]; 3] {
             .sigma
         }
         Route::Uks => {
-            assert!(!v.rsgdf);
             let mut k = KUksConfig::new(&cell, ExxDiv::Ewald, f);
             (k.kuhf.scf, k.kuhf.hcore, k.grid) = (scf(), hcfg, grid(v));
-            let (r, kept) = solve_kuks_keep(&cell, &prep, None, &mesh, &k).unwrap();
-            let jk = kept.stress_jk(None, &k.kuhf.rsgdf).unwrap();
+            if v.rsgdf {
+                (k.kuhf.jk, k.kuhf.rsgdf) = (ferric_pbc::KJkKind::RsGdf, rs);
+            }
+            let (r, kept) = solve_kuks_keep(&cell, &prep, aux, &mesh, &k).unwrap();
+            let jk = kept.stress_jk(aux, &k.kuhf.rsgdf).unwrap();
             let x = open(&kept, k.xc.ao_threshold);
             kpoint_uks_stress(
                 &cell,
@@ -636,6 +638,31 @@ anchor!(rks_hse06_gamma_centred, 7, "gamma", MeshCentring::Gamma);
 anchor!(rks_hse06_shifted, 7, "mp", MeshCentring::MonkhorstPack);
 anchor_slow!(uks_scan_gamma_centred, 8, "gamma", MeshCentring::Gamma);
 anchor_slow!(uks_r2scan_shifted, 9, "mp", MeshCentring::MonkhorstPack);
+
+/// Issue #498: the open-shell UKS r2SCAN stress on the RS-GDF J/K
+/// (`kpoint_uks_stress` with `KStressJk::RsGdf`, cc-pVDZ-RI), CLI == library
+/// bit for bit on the H3 doublet at a 1x1x2 mesh, and a sibling that must
+/// differ: the same functional on the dense-AFT J/K (a CLI that dropped the
+/// aux basis would match it, not the RS-GDF tensor).
+const RSGDF_V: V = V {
+    rsgdf: true,
+    ..SMALL
+};
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn uks_r2scan_rsgdf_gamma_centred() {
+    check_case(CASES[9], RSGDF_V, "gamma", MeshCentring::Gamma);
+    let rs = library(CASES[9], RSGDF_V, MeshCentring::Gamma, "sib-rsgdf");
+    let dn = library(CASES[9], SMALL, MeshCentring::Gamma, "sib-dense");
+    let d = rs
+        .iter()
+        .flatten()
+        .zip(dn.iter().flatten())
+        .fold(0.0_f64, |m, (p, q)| m.max((p - q).abs()));
+    eprintln!("uks-r2scan RS-GDF vs dense: max |d sigma| {d:.2e}");
+    assert!(d > 1e-9, "RS-GDF == dense tensor: {d:e}");
+}
 
 /// The issue #498 stress routes are not their global siblings: HSE06 vs PBE0
 /// and SCAN vs PBE move the library tensor by far more than one ulp, so the

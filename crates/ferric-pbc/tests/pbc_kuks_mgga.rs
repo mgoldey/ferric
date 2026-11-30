@@ -483,9 +483,10 @@ fn unvalidated_meta_gga_requests_are_refused() {
             solve_kuks_on_grid(&cell, &prep, None, &mesh, &grid, &kuks_cfg(&cell, f)).expect_err(f);
         assert!(e.to_string().contains("meta-GGA"), "{f}: {e}");
     }
-    // Forces / stress: the Python / CLI derivative gate takes the UKS and
-    // ROKS meta-GGA on the dense-AFT J/K only (the ROKS library force and
-    // stress exist since #492; wired to the bindings by #498).
+    // Forces / stress: the Python / CLI derivative gate takes the UKS
+    // meta-GGA on either J/K and the ROKS meta-GGA on the dense-AFT J/K only
+    // (the ROKS library force and stress exist since #492; wired to the
+    // bindings by #498).
     use ferric_pbc::kxcgrad::{check_kpoint_deriv_functional, DerivSpin};
     for f in ["SCAN", "R2SCAN"] {
         for (spin, label) in [
@@ -495,7 +496,12 @@ fn unvalidated_meta_gga_requests_are_refused() {
             for what in ["with_gradient", "with_stress"] {
                 check_kpoint_deriv_functional(spin, false, f, what)
                     .unwrap_or_else(|e| panic!("{f} {label} {what}: {e}"));
-                let e = check_kpoint_deriv_functional(spin, true, f, what).expect_err(f);
+                let r = check_kpoint_deriv_functional(spin, true, f, what);
+                if spin == DerivSpin::Unrestricted {
+                    r.unwrap_or_else(|e| panic!("{f} {label} {what} rsgdf: {e}"));
+                    continue;
+                }
+                let e = r.expect_err(f);
                 assert!(
                     e.starts_with(&format!("{what}: "))
                         && e.contains(&format!("{f}: the open-shell ({label}) meta-GGA"))

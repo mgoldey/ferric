@@ -10093,13 +10093,17 @@ kind = "ccsd"
                 assert!(gate(spin, rsgdf, "HYB_GGA_XC_WB97X").is_err());
             }
         }
-        // SCAN / r2SCAN: closed shell on either J/K, UKS and ROKS on dense only.
+        // SCAN / r2SCAN: closed shell and UKS on either J/K, ROKS on dense only.
         for f in ["SCAN", "r2SCAN"] {
             gate(DerivSpin::Restricted, true, f).unwrap();
+            gate(DerivSpin::Unrestricted, true, f).unwrap();
             for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
                 gate(spin, false, f).unwrap();
-                assert!(gate(spin, true, f).is_err(), "{spin:?} {f} rsgdf");
             }
+            assert!(
+                gate(DerivSpin::RestrictedOpen, true, f).is_err(),
+                "ROKS {f} rsgdf"
+            );
         }
         // TPSS: closed shell on the dense-AFT J/K only.
         gate(DerivSpin::Restricted, false, "TPSS").unwrap();

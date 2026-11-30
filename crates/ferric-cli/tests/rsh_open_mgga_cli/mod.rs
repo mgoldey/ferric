@@ -445,13 +445,40 @@ pub fn lib_krks_force_jk(f: &str, x: &[f64], rsgdf: bool) -> (f64, Vec<f64>) {
     (r.scf.energy, g.grad.iter().copied().collect())
 }
 
-/// Library k-point UKS `(E, dE/dR)` at `x` (`crate::periodic::kuks_config`).
+/// Library k-point UKS `(E, dE/dR)` at `x` (`crate::periodic::kuks_config`)
+/// on the dense-AFT J/K.
 pub fn lib_kuks_force(f: &str, x: &[f64]) -> (f64, Vec<f64>) {
+    lib_kuks_force_jk(f, x, false)
+}
+
+/// [`lib_kuks_force`] on the RS-GDF J/K (`[cell] jk = "rsgdf"`, cc-pVDZ-RI,
+/// default gdf_omega, SR column rotation on; as `lib_krks_force_rsgdf`).
+pub fn lib_kuks_force_rsgdf(f: &str, x: &[f64]) -> (f64, Vec<f64>) {
+    lib_kuks_force_jk(f, x, true)
+}
+
+fn lib_kuks_force_jk(f: &str, x: &[f64], rsgdf: bool) -> (f64, Vec<f64>) {
     let (cell, prep) = cell_at(&H3, 2, Some(x));
     let mesh = KPointMesh::new(&cell, [1, 1, 2], MeshCentring::Gamma).unwrap();
     let mut c = KUksConfig::new(&cell, ExxDiv::Ewald, f);
     (c.kuhf.scf, c.kuhf.hcore, c.kuhf.dense, c.grid) = (kscf(), hcore_cfg(), kdense(), grid());
-    let (r, kept) = solve_kuks_keep(&cell, &prep, None, &mesh, &c).expect("scf");
+    let aux_prep = rsgdf
+        .then(|| PreparedBasis::new(cell.mol(), &basis::bundled("cc-pvdz-ri").unwrap()).unwrap());
+    if rsgdf {
+        let rot = SrColumnRotation::on();
+        c.kuhf.hcore = PeriodicHcoreConfig::with_omega(OMEGA).with_sr_column_rotation(rot);
+        c.kuhf.jk = KJkKind::RsGdf;
+        c.kuhf.rsgdf = KRsGdfConfig {
+            gdf: RsGdfConfig {
+                omega: DEFAULT_RSGDF_OMEGA,
+                sr_column_rotation: rot,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+    }
+    let aux = aux_prep.as_ref();
+    let (r, kept) = solve_kuks_keep(&cell, &prep, aux, &mesh, &c).expect("scf");
     let gc = KUksGradConfig {
         base: KRksGradConfig {
             grad: KGradConfig {
@@ -465,7 +492,7 @@ pub fn lib_kuks_force(f: &str, x: &[f64]) -> (f64, Vec<f64>) {
         },
         ..Default::default()
     };
-    let jk = kept.grad_jk(None, &c.kuhf.rsgdf).unwrap();
+    let jk = kept.grad_jk(aux, &c.kuhf.rsgdf).unwrap();
     let g = kpoint_uks_gradient(
         &cell,
         &prep,

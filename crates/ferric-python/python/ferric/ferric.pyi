@@ -4493,14 +4493,13 @@ def run_uks_kpts(
 ) -> KpointScfResult:
     """k-point UKS (LDA / GGA / global hybrids; spin state from the Molecule's
     multiplicity, electrons per cell). Mesh, ewald_start and jk as
-    run_uhf_kpts, functional and grid as run_rks_kpts. SCAN / r2SCAN (energy
-    on either J/K; with_gradient and with_stress on jk="dense") and the
+    run_uhf_kpts, functional and grid as run_rks_kpts. SCAN / r2SCAN (energy,
+    with_gradient and with_stress on either J/K) and the
     range-separated (CAM) GGA hybrids (energy on either J/K; any libxc one is
     accepted, "HSE06" and "HYB_GGA_XC_CAM_B3LYP" are pinned, open-shell
     "HYB_GGA_XC_WB97X" is accepted, not pinned; with_gradient and with_stress
-    for HSE06 and CAM-B3LYP on either J/K). Derivatives of wB97X, a meta-GGA
-    with_gradient / with_stress on jk="rsgdf", TPSS and other meta-GGAs, and
-    VV10 raise ValueError. with_gradient / with_stress as run_rks_kpts (dense
+    for HSE06 and CAM-B3LYP on either J/K). Derivatives of wB97X,
+    TPSS and other meta-GGAs, and VV10 raise ValueError. with_gradient / with_stress as run_rks_kpts (dense
     or RS-GDF J/K) for LDA / GGA / global hybrids."""
     ...
 

@@ -585,15 +585,15 @@ def test_open_shell_refusals_have_exact_wording(basis):
     ):
         with pytest.raises(ValueError, match=want):
             run(H3_ATOMS, basis, wb, **kw)
-    # UKS meta-GGA derivatives: dense-AFT J/K only.
+    # Open-shell TPSS stays refused by the energy gate (SCAN / r2SCAN derivatives
+    # run on either J/K).
     with pytest.raises(
         ValueError,
-        match=r"^run_uks_kpts: with_stress: General error: SCAN: the open-shell \(UKS\) "
-        r"meta-GGA force and stress run on the dense-AFT J/K only; use jk = "
-        r'"dense"$',
+        match=r'^run_uks_kpts: functional "TPSS": .*k-point UKS supports only the '
+        r"pure SCAN / r2SCAN",
     ):
         _uks(
-            H3_ATOMS, basis, "SCAN", with_stress=True, jk="rsgdf", auxbasis="cc-pvdz-ri"
+            H3_ATOMS, basis, "TPSS", with_stress=True, jk="rsgdf", auxbasis="cc-pvdz-ri"
         )
     # Closed-shell range-separated hybrid derivatives: validated functionals
     # only (on either J/K).

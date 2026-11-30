@@ -39,8 +39,8 @@
 //! [`crate::kuxcstress::kpoint_uks_stress`] (dense-AFT or RS-GDF J/K). The
 //! ENERGY is wired to Python / CLI on either J/K (the RS-GDF energy since
 //! #498). The derivative gate ([`crate::kxcgrad::check_deriv_functional`])
-//! accepts the force and stress on the dense-AFT J/K only; on RS-GDF they
-//! stay library-only.
+//! accepts the force and stress on either J/K (the RS-GDF ones since #498,
+//! validated against FD in `validation_pbc_kuks_mgga_rsgdf.rs`).
 //!
 //! Range-separated hybrids (HSE06, CAM-B3LYP validated against PySCF, wB97X unpinned; mgoldey/ferric#354) take
 //! the closed-shell attenuated K unchanged ([`crate::rsh`], dense AFT or
