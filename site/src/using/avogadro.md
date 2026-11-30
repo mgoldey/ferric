@@ -74,6 +74,8 @@ install by hand:
    `pixi install --manifest-path "$P/avogadro-ferric/pyproject.toml"`
    (PowerShell: `pixi install --manifest-path "$P\avogadro-ferric\pyproject.toml"`;
    Flathub: `flatpak run --command=pixi org.openchemistry.Avogadro2 install --manifest-path "$P/avogadro-ferric/pyproject.toml"`).
+   Outside Flathub this needs a `pixi` on your `PATH`; [pixi.sh](https://pixi.sh)
+   lists the installers (on Windows, for example, `winget install prefix-dev.pixi`).
 3. Start or restart Avogadro and answer Yes to "Install updated plugins?
    avogadro-ferric". The menus appear only after that.
 
