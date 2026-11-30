@@ -1253,7 +1253,9 @@ fn grid_response<'a>(
 /// `solve_kuks` builds them): `K_σ` with scale 1 and the mixed Madelung
 /// constant (module doc, "Range-separated hybrids (UKS, ROKS)").
 ///
-/// Refuses (typed errors) any other meta-GGA, VV10/double hybrids, a hybrid without
+/// Refuses (typed errors) any other meta-GGA, a meta-GGA on a range-split
+/// RS-GDF build ([`crate::rsgdf::split_gate::check_range_split_deriv`]: no
+/// split anchor), VV10/double hybrids, a hybrid without
 /// `cfg.base.exxdiv`, and an SCF whose spin Focks the rebuilt
 /// `h + J − a K_σ + V_xc,σ` do not reproduce.
 #[allow(clippy::too_many_arguments)]
@@ -1268,6 +1270,12 @@ pub fn kpoint_uks_gradient(
     functional: &str,
     cfg: &KUksGradConfig,
 ) -> Result<KUksGradient, FerricError> {
+    crate::rsgdf::split_gate::check_library_split(
+        crate::rsgdf::split_gate::SplitDerivRoute::Uks,
+        functional,
+        jk.range_split(),
+        false,
+    )?;
     let (resp, exch, rsh) =
         grid_response(cell, prep, mesh, functional, cfg, "kpoint_uks_gradient")?;
     uks_gradient_with(
@@ -1298,7 +1306,8 @@ pub fn kpoint_uks_gradient(
 /// `tests/pbc_kroks_mgga_rsgdf.rs`, `tests/pbc_kopen_tpss.rs`), plus: a state whose ROHF
 /// orbital gradient (closed-open `f_β`, open-virtual `f_α`, closed-virtual
 /// `f_α + f_β`, any k) exceeds [`crate::grad::RO_ORBITAL_GRADIENT_TOL`] is
-/// refused.
+/// refused. A meta-GGA on a range-split RS-GDF build is refused as in
+/// [`kpoint_uks_gradient`] (an unsplit RS-GDF build stays supported).
 #[allow(clippy::too_many_arguments)]
 pub fn kpoint_roks_gradient(
     cell: &Cell,
@@ -1341,6 +1350,12 @@ impl RoParts<'_> {
         functional: &str,
         cfg: &KUksGradConfig,
     ) -> Result<KUksGradient, FerricError> {
+        crate::rsgdf::split_gate::check_library_split(
+            crate::rsgdf::split_gate::SplitDerivRoute::Roks,
+            functional,
+            jk.range_split(),
+            false,
+        )?;
         let (resp, exch, rsh) =
             grid_response(self.cell, self.prep, self.mesh, functional, cfg, who)?;
         uks_gradient_with(

@@ -378,6 +378,17 @@ pub enum KGradJk<'a> {
     RsGdf(KRsGdfGradSource<'a>),
 }
 
+impl KGradJk<'_> {
+    /// The range split of the RS-GDF config the force differentiates (`None`:
+    /// the dense-AFT oracle or an unsplit build).
+    pub(crate) fn range_split(&self) -> Option<crate::rsgdf::RangeSplit> {
+        match self {
+            KGradJk::Dense(_) => None,
+            KGradJk::RsGdf(s) => s.cfg.gdf.range_split,
+        }
+    }
+}
+
 /// Per-term breakdown (each `natoms × 3`, Hartree/Bohr per cell).
 #[derive(Debug, Clone)]
 pub struct KGradParts {

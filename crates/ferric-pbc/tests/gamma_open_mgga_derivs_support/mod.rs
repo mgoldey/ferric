@@ -235,22 +235,32 @@ pub fn fd_stress(f: &str, spin: Spin, comps: &[(usize, usize)]) -> Vec<f64> {
         .collect()
 }
 
+/// `f64::max` drops a NaN operand, so a non-finite residual must be rejected
+/// BEFORE the fold or it would read as "matches".
+pub fn finite_residual(r: f64) -> f64 {
+    assert!(
+        r.is_finite(),
+        "non-finite residual {r}: NaN would be dropped by f64::max"
+    );
+    r
+}
+
 pub fn worst_force(g: &Array2<f64>, fd: &[f64], comps: &[(usize, usize)]) -> f64 {
-    comps
-        .iter()
-        .zip(fd)
-        .fold(0.0_f64, |m, (&(a, x), v)| m.max((g[(a, x)] - v).abs()))
+    comps.iter().zip(fd).fold(0.0_f64, |m, (&(a, x), v)| {
+        m.max(finite_residual((g[(a, x)] - v).abs()))
+    })
 }
 
 pub fn worst_stress(s: &Mat3, fd: &[f64], comps: &[(usize, usize)]) -> f64 {
-    comps
-        .iter()
-        .zip(fd)
-        .fold(0.0_f64, |m, (&(i, j), v)| m.max((s[i][j] - v).abs()))
+    comps.iter().zip(fd).fold(0.0_f64, |m, (&(i, j), v)| {
+        m.max(finite_residual((s[i][j] - v).abs()))
+    })
 }
 
 pub fn diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    (a - b).iter().fold(0.0_f64, |m, x| m.max(x.abs()))
+    (a - b)
+        .iter()
+        .fold(0.0_f64, |m, x| m.max(finite_residual(x.abs())))
 }
 
 /// Force FD anchor of `spin` / `f`, plus the force mutants against the same FD.
@@ -262,7 +272,10 @@ pub fn force_case(spin: Spin, f: &str, mutants: &[KXcMutation]) {
     eprintln!("{spin:?} {f}: Gamma routed force vs FD of the Gamma energy {w:.2e}");
     assert!(w < FD_BAR, "{spin:?} {f}: {w:e}");
     // Not a singlet in disguise and not a vanishing force.
-    let big = an.grad.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let big = an
+        .grad
+        .iter()
+        .fold(0.0_f64, |m, x| m.max(finite_residual(x.abs())));
     assert!(big > 1e-3, "{spin:?} {f}: max |F| {big:e}");
     for &m in mutants {
         let mm = worst_force(&force(&g, Some(m)).grad, &fd, &FORCE_ROW);

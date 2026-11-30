@@ -180,8 +180,12 @@ fn stress_run<'a>(tag: &'a str, spin: Spin, functional: &'a str, rsgdf: bool) ->
 /// same CLI) differs in the bits.
 fn force_anchor_mgga(r: &Run, sibling: &Run) {
     let c = cli_force(r);
+    // Zero steps: the force is AT the input geometry, so the library's and the
+    // sibling's evaluations are at one and the same geometry.
+    assert_at_input_geometry(r, &c.1);
     assert_force_bit_equal(r.tag, &c, lib_mgga(r, Some(&c.1), Want::Force));
     let s = cli_force(sibling);
+    assert_at_input_geometry(sibling, &s.1);
     assert_ne!(
         bits(&c.2),
         bits(&s.2),

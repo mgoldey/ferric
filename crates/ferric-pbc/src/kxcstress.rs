@@ -813,7 +813,9 @@ pub(crate) fn resolve_global_mgga_stress(
 /// mixed constant's.
 /// This library entry also accepts other pure meta-GGAs (e.g. raw `MGGA_*`
 /// component names) UNVALIDATED; the Python and CLI bindings refuse them
-/// through [`crate::kxcgrad::check_deriv_functional`].
+/// through [`crate::kxcgrad::check_deriv_functional`]. A meta-GGA on a
+/// range-split RS-GDF build is refused here too
+/// ([`crate::rsgdf::split_gate::check_range_split_deriv`]).
 ///
 /// Refuses (typed errors) VV10/double hybrids, a hybrid without `cfg.exxdiv`,
 /// J/K whose range separation is not the functional's, and an SCF whose
@@ -830,6 +832,12 @@ pub fn kpoint_rks_stress(
     functional: &str,
     cfg: &KRksStressConfig,
 ) -> Result<KRksStress, FerricError> {
+    crate::rsgdf::split_gate::check_library_split(
+        crate::rsgdf::split_gate::SplitDerivRoute::Rks,
+        functional,
+        crate::kstress::grad_jk(&jk).range_split(),
+        false,
+    )?;
     let (xc, exx, rsh) = resolve_global_mgga_stress(functional)?;
     // A range-separated K carries its fractions inside the kernel: scale 1.
     let exch = if rsh.is_some() { 1.0 } else { exx };

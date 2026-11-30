@@ -628,6 +628,14 @@ fn route(
             cell, prep, &mesh, &hk.s, dft.exxdiv, kdense,
         )?),
         GammaMggaJk::RsGdf { aux, cfg } => {
+            // A split meta-GGA derivative has no anchor: the same gate the
+            // bindings run, so a direct library caller cannot reach it.
+            crate::rsgdf::split_gate::check_library_split(
+                crate::rsgdf::split_gate::SplitDerivRoute::Rks,
+                &dft.functional,
+                cfg.gdf.range_split,
+                true,
+            )?;
             // The SCF's own fit (module doc "RS-GDF J"): the plain `k = 0` fit
             // on the Gamma J's aux and config. The aux is re-prepared on the
             // cell's atoms, as the range-separated route does.

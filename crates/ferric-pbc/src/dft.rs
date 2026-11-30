@@ -88,7 +88,7 @@
 //! and `gamma_roks_rsh` for range-separated hybrids).
 //!
 //! Refused by name: range-separated hybrids in every entry but closed-shell
-//! [`gamma_rks_rsh`] (the attenuated K is the k = 0 of the 1x1x1 k-point machinery, [`crate::gamma_rsh`]; open-shell [`gamma_uks_rsh`] and [`crate::rohf::gamma_roks_rsh`] take the same exchange per spin; the closed-shell dense-AFT force and stress are [`crate::gamma_rsh::gamma_rks_rsh_gradient`] and [`crate::gamma_rsh::gamma_rks_rsh_stress`], the open-shell UKS dense-AFT force is [`crate::gamma_rsh::gamma_uks_rsh_gradient`] (wired to the bindings and the CLI through [`check_gamma_uks_request`]) and the ROKS one [`crate::gamma_rsh::gamma_roks_rsh_gradient`] (wired to the bindings and the CLI through [`check_gamma_roks_request`]; its stress is refused by name); the open-shell UKS stress is [`crate::gamma_rsh::gamma_uks_rsh_stress`] (wired to the bindings and the CLI through [`check_gamma_uks_request`])),
+//! [`gamma_rks_rsh`] (the attenuated K is the k = 0 of the 1x1x1 k-point machinery, [`crate::gamma_rsh`]; open-shell [`gamma_uks_rsh`] and [`crate::rohf::gamma_roks_rsh`] take the same exchange per spin; the closed-shell dense-AFT force and stress are [`crate::gamma_rsh::gamma_rks_rsh_gradient`] and [`crate::gamma_rsh::gamma_rks_rsh_stress`], the open-shell UKS dense-AFT force is [`crate::gamma_rsh::gamma_uks_rsh_gradient`] (wired to the bindings and the CLI through [`check_gamma_uks_request`]) and the ROKS one [`crate::gamma_rsh::gamma_roks_rsh_gradient`] (wired to the bindings and the CLI through [`check_gamma_roks_request`]; its stress is [`crate::gamma_rsh::gamma_roks_rsh_stress`], on either J/K for the validated functionals, the plain non-range-separated ROHF / ROKS stress on RS-GDF J/K being the bindings' refusal [`crate::stress::RO_RSGDF_STRESS_MSG`]); the open-shell UKS stress is [`crate::gamma_rsh::gamma_uks_rsh_stress`] (wired to the bindings and the CLI through [`check_gamma_uks_request`])),
 //! meta-GGA except the validated SCAN / r2SCAN / TPSS and the SCAN0 / TPSSh global hybrids (issue #492; the hybrid energies are pinned to PySCF `pbc.dft.RKS`, force and stress by FD of the energy on the dense-AFT J) in closed-shell [`gamma_rks`] (tau from D and ∇χ^Γ, energy anchored to the 1x1x1 k-mesh and PySCF; the force and stress are the 1x1x1 k-point route [`crate::gamma_mgga`] on the dense-AFT J, the native Gamma XC derivatives refuse it; the hybrids' force and stress are refused on the RS-GDF J; open-shell [`gamma_uks`] and [`crate::rohf::gamma_roks`] take SCAN / r2SCAN / TPSS (TPSS since #492: anchored to the 1x1x1 k-point UKS / ROKS and PySCF) and, ENERGY only, the SCAN0 hybrid (PySCF `pbc.dft.UKS` / `ROKS` pins), with per-spin tau from `D_σ` ([`PeriodicXc::eval_polarized`], anchored to the 1x1x1 k-point UKS and to PySCF `pbc.dft.UKS` / `ROKS`; the native Gamma XC derivatives refuse it, the force and stress of SCAN / r2SCAN / TPSS are the routed 1x1x1 k-point derivative [`crate::gamma_mgga`] on the dense-AFT J, FD-anchored, and every open-shell hybrid meta-GGA force and stress is refused; the bindings gate through [`check_gamma_uks_request`] / [`check_gamma_roks_request`], #498, #492), VV10 / double hybrids, grid pruning, Newton /
 //! TRAH / stability (they rebuild molecular J/K and the f_xc kernel on the
 //! molecular grid — rejected by `validate_injected`), the molecular grid knobs
@@ -1865,7 +1865,7 @@ pub fn check_gamma_uks_request(
 /// ([`crate::gamma_rsh::gamma_roks_rsh_gradient`] /
 /// [`crate::gamma_rsh::gamma_roks_rsh_stress`]; the plain ROHF / ROKS stress
 /// on RS-GDF J/K stays refused, [`crate::stress::RO_RSGDF_STRESS_MSG`], by
-/// the bindings). The pure SCAN / r2SCAN
+/// the bindings). The pure SCAN / r2SCAN / TPSS
 /// run as an energy ([`crate::rohf::gamma_roks`]) and with a force and
 /// stress ([`crate::gamma_mgga::gamma_roks_mgga_gradient`] /
 /// [`crate::gamma_mgga::gamma_roks_mgga_stress`], dense-AFT J); every other
@@ -2476,8 +2476,8 @@ pub struct GammaRksConfig {
     /// LDA / GGA / global-hybrid name (ferric-dft friendly names or libxc
     /// identifiers), e.g. `"LDA"` (= PySCF `"LDA,VWN"`), `"PBE"`, `"PBE0"`, or
     /// the pure meta-GGAs `"SCAN"` / `"r2SCAN"` / `"TPSS"` (their force and stress
-    /// are [`crate::gamma_mgga`], on the SCF's own dense-AFT or (SCAN / r2SCAN)
-    /// RS-GDF J; other meta-GGAs are refused by name).
+    /// are [`crate::gamma_mgga`], on the SCF's own dense-AFT or (closed shell) RS-GDF
+    /// J; other meta-GGAs are refused by name).
     pub functional: String,
     /// The periodic grid.
     pub grid: PeriodicGridConfig,
@@ -2882,7 +2882,7 @@ pub(crate) fn refuse_molecular_grid_knobs(scf: &RhfConfig) -> Result<(), FerricE
 ///
 /// `prep` must be the basis `hc`/`ints` were built in, from `cell.mol()`.
 /// Errors (by name) on refused functionals / grid knobs / SCF features, a
-/// meta-GGA (SCAN / r2SCAN: dense-AFT J/K only; its force and stress are
+/// meta-GGA (SCAN / r2SCAN / TPSS: dense-AFT J/K only; its force and stress are
 /// [`crate::gamma_mgga::gamma_uks_mgga_gradient`]) on
 /// `GammaUhfIntegrals::RsGdf`, a neighbour cutoff below the covering bound,
 /// budget overruns, and a non-converged SCF stage. Warns on stderr when the

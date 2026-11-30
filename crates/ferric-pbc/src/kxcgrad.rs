@@ -249,10 +249,11 @@
 //! # Scope
 //!
 //! LDA, GGA, meta-GGA and global hybrids (`0 ≤ a ≤ 1`: PBE0, B3LYP; dense AFT,
-//! unsplit and range-split RS-GDF; the RS-GDF route is exercised for
-//! meta-GGA by one SCF finite-difference component only), and range-separated
-//! hybrids on dense-AFT J/K (above). Range-separated hybrids on RS-GDF, VV10
-//! and double hybrids are refused with typed errors;
+//! unsplit RS-GDF, and range-split RS-GDF for the non-meta functionals; a
+//! meta-GGA on a range-split build is refused by
+//! [`crate::rsgdf::split_gate::check_range_split_deriv`], which this entry runs
+//! itself), and range-separated hybrids on dense-AFT and RS-GDF J/K (above).
+//! VV10 and double hybrids are refused with typed errors;
 //! the open-shell k-point KS (`solve_kuks`, `solve_kroks`) forces are in
 //! [`crate::kuxcgrad`].
 //!
@@ -1301,7 +1302,10 @@ pub(crate) fn resolve_global_or_rsh(
 /// The meta-GGA force is validated for SCAN / r2SCAN / TPSS
 /// ([`is_validated_mgga_deriv`]). This library entry also accepts other pure
 /// meta-GGAs (e.g. raw `MGGA_*` component names) UNVALIDATED; the Python and
-/// CLI bindings gate them out with [`check_deriv_functional`].
+/// CLI bindings gate them out with [`check_deriv_functional`]. A meta-GGA on a
+/// range-split RS-GDF build is refused here too, by the same gate the bindings
+/// run ([`crate::rsgdf::split_gate::check_range_split_deriv`]): a split
+/// meta-GGA derivative has no anchor.
 #[allow(clippy::too_many_arguments)]
 pub fn kpoint_rks_gradient(
     cell: &Cell,
@@ -1314,6 +1318,12 @@ pub fn kpoint_rks_gradient(
     functional: &str,
     cfg: &KRksGradConfig,
 ) -> Result<KRksGradient, FerricError> {
+    crate::rsgdf::split_gate::check_library_split(
+        crate::rsgdf::split_gate::SplitDerivRoute::Rks,
+        functional,
+        jk.range_split(),
+        false,
+    )?;
     let (mut xc, exx, rsh) = resolve_global_or_rsh(functional)?;
     // A range-separated K carries its fractions inside the kernel: scale 1.
     let exch = if rsh.is_some() { 1.0 } else { exx };

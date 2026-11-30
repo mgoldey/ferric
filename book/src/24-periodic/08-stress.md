@@ -364,7 +364,10 @@ files of `crates/ferric-pbc/tests/`.
   (the range-separated ROKS stress runs on either J/K: it is the 1x1x1
   $k$-point ROKS stress), the closed-shell SCAN0 / TPSSh hybrid stress on
   RS-GDF J/K (they run on dense-AFT J/K), every open-shell Gamma hybrid
-  meta-GGA and any open-shell Gamma meta-GGA but SCAN / r2SCAN / TPSS.
+  meta-GGA, any open-shell Gamma meta-GGA but SCAN / r2SCAN / TPSS, and
+  every open-shell Gamma meta-GGA on RS-GDF J/K (open-shell SCAN / r2SCAN /
+  TPSS run on dense-AFT J/K only; closed-shell SCAN / r2SCAN / TPSS run on
+  either).
 - VV10 is refused. Per-functional support is listed in the `stress` row of
   the `[cell]` table in `site/src/reference/input.md`.
 - The XC, ECP and RS-GDF strain terms are not derived on this page.

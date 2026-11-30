@@ -374,6 +374,47 @@ fn routed_rsgdf_derivative_charges_the_resident_fit() {
     assert_eq!(a, b);
 }
 
+/// (4b) A META-GGA ON A RANGE-SPLIT GAMMA RS-GDF J IS REFUSED BY THE LIBRARY
+/// ENTRIES. The split meta-GGA derivative has no anchor
+/// (`rsgdf::split_gate::check_range_split_deriv`, which only the bindings
+/// called before this): the routed force and stress run the gate before the
+/// fit is rebuilt. The SCF is a real split Gamma SCF and the derivative is
+/// handed its own split config, so this is the gate, not the Fock guard.
+/// Controls: the same split J with PBE0 (non-meta) is not refused by the gate
+/// (the derivative itself is anchored in `pbc_grad_rsgdf_split_ks.rs`).
+#[test]
+fn routed_split_meta_gga_derivative_is_refused_in_the_library() {
+    let mut split = jcfg();
+    split.gdf.range_split = Some(ferric_pbc::rsgdf::RangeSplit::new(1.0));
+    let r = gamma_on(cell_at(&H2), "SCAN", split.gdf);
+    let jk = GammaMggaJk::RsGdf {
+        aux: &r.aux,
+        cfg: split,
+    };
+    let want = |e: FerricError| {
+        let s = e.to_string();
+        assert!(
+            s.contains("range_split with a force or stress is not supported")
+                && s.contains("Gamma-point RKS")
+                && s.contains("meta-GGA"),
+            "{s}"
+        );
+    };
+    want(force_with(&r, jk, Some(rs::AMPLE)).expect_err("a split meta-GGA force"));
+    want(
+        gamma_rks_mgga_stress_jk(
+            &r.cell,
+            &r.prep,
+            &hcore_cfg(),
+            &r.scf,
+            &r.cfg,
+            jk,
+            &dcfg(Some(rs::AMPLE)),
+        )
+        .expect_err("a split meta-GGA stress"),
+    );
+}
+
 /// (5) THE LIBRARY GATE. SCAN / r2SCAN / TPSS derivatives are accepted on
 /// either J (TPSS RS-GDF anchored above), plain functionals untouched, any
 /// other meta-GGA refused, and the request gate the bindings call carries it.

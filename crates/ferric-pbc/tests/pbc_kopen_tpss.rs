@@ -331,6 +331,10 @@ fn polarized_roks_case(jk: Jk, n: [usize; 3]) {
          (RoWDropCross {bad_f:.2e}); stress (2,2) vs FD {ok:.2e}; TauNoVxcBeta {bad:.2e}"
     );
     assert!(fmiss < 1e-7, "{fmiss:e}");
+    assert!(
+        bad_f > MUTANT_BAR,
+        "RoWDropCross survives the FD force: {bad_f:e}"
+    );
     assert!(ok < 5e-7, "{ok:e}");
     assert!(bad > MUTANT_BAR, "TauNoVxcBeta survives: {bad:e}");
 }

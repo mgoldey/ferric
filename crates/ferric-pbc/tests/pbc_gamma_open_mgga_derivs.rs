@@ -179,10 +179,12 @@ fn routed_gamma_derivatives_are_the_one_point_mesh_ones() {
             &skcfg,
         )
         .unwrap();
+        // One Gamma stress per functional, not one per component.
+        let gs = stress(&g, None);
         let ds = (0..3)
             .flat_map(|i| (0..3).map(move |j| (i, j)))
             .fold(0.0_f64, |m, (i, j)| {
-                m.max((stress(&g, None).de_deps[i][j] - ks.de_deps[i][j]).abs())
+                m.max(finite_residual((gs.de_deps[i][j] - ks.de_deps[i][j]).abs()))
             });
         eprintln!("UKS {f}: Gamma routed vs 1x1x1 dE/deps {ds:.2e}");
         assert!(ds < GLUE_BAR, "UKS {f} stress: {ds:e}");
@@ -221,7 +223,7 @@ fn routed_gamma_derivatives_are_the_one_point_mesh_ones() {
         let ds = (0..3)
             .flat_map(|i| (0..3).map(move |j| (i, j)))
             .fold(0.0_f64, |m, (i, j)| {
-                m.max((gs.de_deps[i][j] - ks.de_deps[i][j]).abs())
+                m.max(finite_residual((gs.de_deps[i][j] - ks.de_deps[i][j]).abs()))
             });
         eprintln!("ROKS {f}: Gamma routed vs 1x1x1 dE/deps {ds:.2e}");
         assert!(ds < GLUE_BAR, "ROKS {f} stress: {ds:e}");

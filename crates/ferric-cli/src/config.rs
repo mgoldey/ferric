@@ -8869,8 +8869,8 @@ fn resolve_stress(
     let what = "[cell] stress = true";
     if route.correlated() {
         return Err(format!(
-            "{what}: periodic {} has no analytic stress (rhf, uhf, rohf, ksdft at a k-point \
-             mesh only)",
+            "{what}: periodic {} has no analytic stress (rhf, uhf, rohf and ksdft only, at \
+             the Gamma point or a k-point mesh)",
             route.label()
         ));
     }
@@ -9068,9 +9068,9 @@ fn resolve_kmesh(
 /// Gamma-point meta-GGA: closed-shell RKS, SCAN / r2SCAN / TPSS, the SCAN0 /
 /// TPSSh hybrids and the range-separated LC-TMLYP (library
 /// `check_gamma_rks_request`); the UKS and ROKS routes, the SCAN / r2SCAN /
-/// TPSS energy and the SCAN0 hybrid energy on the dense-AFT J/K (the library
-/// request gates; the RS-GDF J/K and any other meta-GGA are refused by name,
-/// the force by `check_optimize_gate`). Plan time.
+/// TPSS energy, force and stress and the SCAN0 hybrid energy on the dense-AFT J/K
+/// (the library request gates; the RS-GDF J/K and any other meta-GGA are
+/// refused by name, the force by `check_optimize_gate`). Plan time.
 fn check_gamma_meta_gga(
     route: PeriodicRoute,
     functional: Option<&str>,
@@ -10271,8 +10271,8 @@ kind = "ccsd"
         ));
         assert_eq!(
             e,
-            "[cell] stress = true: periodic MP2 has no analytic stress (rhf, uhf, rohf, \
-             ksdft at a k-point mesh only)"
+            "[cell] stress = true: periodic MP2 has no analytic stress (rhf, uhf, rohf and \
+             ksdft only, at the Gamma point or a k-point mesh)"
         );
     }
 

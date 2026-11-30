@@ -163,7 +163,7 @@ impl<'a> Run<'a> {
             )
         })
     }
-    fn atoms(&self) -> Vec<[f64; 3]> {
+    pub fn atoms(&self) -> Vec<[f64; 3]> {
         let s = 1.0 + self.strain_zz;
         self.atoms
             .unwrap_or_else(|| self.spin.atoms())
@@ -691,16 +691,37 @@ fn with_gamma<T>(
         &GammaRshExchange,
     ) -> T,
 ) -> T {
+    with_gamma_jk(r, x, |cl, pr, hc, s, c, ex, _jk| f(cl, pr, hc, s, c, ex))
+}
+
+/// [`with_gamma`] that also hands `f` the bytes of the SCF's own Gamma J/K
+/// (`DenseAftEri` / `RsGdf` `resident_bytes`), which stay alive beside the
+/// derivative.
+fn with_gamma_jk<T>(
+    r: &Run,
+    x: Option<&[f64]>,
+    f: impl FnOnce(
+        &Cell,
+        &PreparedBasis,
+        &PeriodicHcoreConfig,
+        &ScfResult,
+        &GammaCfg,
+        &GammaRshExchange,
+        usize,
+    ) -> T,
+) -> T {
     let (cell, prep) = cell_at(r, x);
     let hcfg = hcore_cfg(r.rsgdf);
     let hc = periodic_hcore(&cell, &prep, &hcfg).unwrap();
     let aux = aux_of(&cell, r.rsgdf);
     let (dense, fit);
+    let jk_bytes;
     let ints = match &aux {
         None => {
             let max = ferric_core::memory::gib_to_bytes(0.5);
             let prec = DEFAULT_DENSE_AFT_PRECISION;
             dense = DenseAftEri::build(&cell, &prep, &hc.s, ExxDiv::Ewald, prec, max).unwrap();
+            jk_bytes = dense.resident_bytes();
             GammaUhfIntegrals::DenseAft(&dense)
         }
         Some(a) => {
@@ -710,6 +731,7 @@ fn with_gamma<T>(
                 ..rsgdf_cfg(true)
             };
             fit = RsGdf::build_for_gradient(&cell, &prep, a, &hc.s, &cfg).unwrap();
+            jk_bytes = fit.resident_bytes();
             GammaUhfIntegrals::RsGdf(&fit)
         }
     };
@@ -725,7 +747,15 @@ fn with_gamma<T>(
             let mut c = GammaRksConfig::new(func);
             (c.grid, c.exxdiv, c.scf) = (grid(), ExxDiv::Ewald, gamma_scf());
             let (s, ex) = gamma_rks_any_keep(cl, pr, hcr, ints, aux, sz, &c).expect("scf");
-            f(cl, pr, &hcfg, &s.scf, &GammaCfg::Rks(c), &ex.expect(keep))
+            f(
+                cl,
+                pr,
+                &hcfg,
+                &s.scf,
+                &GammaCfg::Rks(c),
+                &ex.expect(keep),
+                jk_bytes,
+            )
         }
         Spin::Uks => {
             let mut c = GammaUksConfig::new(func);
@@ -733,7 +763,15 @@ fn with_gamma<T>(
             c.ewald_start = ferric_pbc::EwaldStart::Staged;
             c.scf = gamma_scf();
             let (s, ex) = gamma_uks_any_keep(cl, pr, hcr, ints, aux, sz, &c).expect("scf");
-            f(cl, pr, &hcfg, &s.scf, &GammaCfg::Uks(c), &ex.expect(keep))
+            f(
+                cl,
+                pr,
+                &hcfg,
+                &s.scf,
+                &GammaCfg::Uks(c),
+                &ex.expect(keep),
+                jk_bytes,
+            )
         }
         Spin::Roks => {
             // `crate::periodic::roks_config` with `[scf]` unwritten: the
@@ -745,7 +783,15 @@ fn with_gamma<T>(
                 .with_level_shift(c.scf.level_shift)
                 .with_max_iter(c.scf.max_iter);
             let (s, ex) = gamma_roks_any_keep(cl, pr, hcr, ints, aux, sz, &c).expect("scf");
-            f(cl, pr, &hcfg, &s.scf, &GammaCfg::Roks(c), &ex.expect(keep))
+            f(
+                cl,
+                pr,
+                &hcfg,
+                &s.scf,
+                &GammaCfg::Roks(c),
+                &ex.expect(keep),
+                jk_bytes,
+            )
         }
     }
 }
@@ -798,14 +844,15 @@ fn lib_gamma_stress(r: &Run) -> (f64, Vec<f64>) {
 }
 
 /// The memory the routed Gamma range-separated-hybrid STRESS of `r` needs,
-/// measured on the library's own ledger: `(workspace, exchange)` = the
-/// smallest `KStressConfig::budget_bytes` the stress passes with the kept
-/// exchange NOT charged (bisection on the one SCF, to a quarter of the
-/// exchange), and
-/// `GammaRshExchange::resident_bytes` of the exchange that stays alive.
-pub fn rsh_stress_memory(r: &Run) -> (usize, usize) {
+/// measured on the library's own ledger: [`StressMemory`], `workspace` = the
+/// smallest `KStressConfig::budget_bytes` the stress passes with NOTHING
+/// else charged (bisection on the one SCF, to a quarter of the smaller of the
+/// two resident objects), plus the bytes of the two objects that stay alive
+/// beside the workspace: the kept exchange
+/// (`GammaRshExchange::resident_bytes`) and the SCF's own J/K.
+pub fn rsh_stress_memory(r: &Run) -> StressMemory {
     assert!(!r.kpoints && matches!(r.spin, Spin::Rks | Spin::Uks));
-    with_gamma(r, None, |cell, prep, hcfg, scf, cfg, ex| {
+    with_gamma_jk(r, None, |cell, prep, hcfg, scf, cfg, ex, jk| {
         let run = |budget: usize| {
             let sc = KStressConfig {
                 budget_bytes: Some(budget),
@@ -818,7 +865,7 @@ pub fn rsh_stress_memory(r: &Run) -> (usize, usize) {
             }
             .map(|_| ())
         };
-        let tol = (ex.resident_bytes() / 4).max(1);
+        let tol = (ex.resident_bytes().min(jk) / 4).max(1);
         let (mut lo, mut hi) = (1usize, 1usize << 34);
         assert!(run(lo).is_err() && run(hi).is_ok());
         while hi - lo > tol {
@@ -829,8 +876,26 @@ pub fn rsh_stress_memory(r: &Run) -> (usize, usize) {
                 lo = mid;
             }
         }
-        (hi, ex.resident_bytes())
+        StressMemory {
+            workspace: hi,
+            exchange: ex.resident_bytes(),
+            scf_jk: jk,
+            tol,
+        }
     })
+}
+
+/// What [`rsh_stress_memory`] measured, in bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct StressMemory {
+    /// Smallest passing workspace budget (within `tol` above the true one).
+    pub workspace: usize,
+    /// The kept attenuated exchange, resident during the stress.
+    pub exchange: usize,
+    /// The SCF's own Gamma J/K, resident during the stress.
+    pub scf_jk: usize,
+    /// The bisection's resolution.
+    pub tol: usize,
 }
 
 /// Library force of `r` (k-point or Gamma) at `x` (`None` = the fixture
@@ -863,6 +928,24 @@ pub fn assert_force_bit_equal(tag: &str, cli: &(f64, Vec<f64>, Vec<f64>), lib: (
     assert!(gmax > 1e-3, "{tag}: trivial force");
     assert_eq!(e.to_bits(), el.to_bits(), "{tag}: energy {e} vs {el}");
     assert_eq!(bits(g), bits(&gl), "{tag}: force {g:?} vs {gl:?}");
+}
+
+/// The returned geometry `x` of a zero-step (`steps = 0`) optimize run is the
+/// run's input geometry up to the xyz round trip (~1e-13 Bohr; the bar is the
+/// heavy-anchor harness's 1e-10): a step taken anyway would still match the
+/// library, evaluated at the moved geometry, bit for bit.
+pub fn assert_at_input_geometry(r: &Run, x: &[f64]) {
+    let x0: Vec<f64> = r.atoms().iter().flatten().copied().collect();
+    assert_eq!(x.len(), x0.len(), "{}: geometry length", r.tag);
+    let moved = x
+        .iter()
+        .zip(&x0)
+        .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    assert!(
+        r.steps == 0 && moved < 1e-10,
+        "{}: max_steps = 0 moved the geometry ({moved:e})",
+        r.tag
+    );
 }
 
 /// CLI stress `(E, sigma)` equals the library bit for bit.

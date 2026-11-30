@@ -137,7 +137,10 @@ fn wb97x_rks_dense_force_matches_fd() {
         let mut worst = 0.0_f64;
         for (a, x) in [(0, 2), (1, 1)] {
             let d = dsup::fd(&dsup::H2, a, x, h, [1, 1, 3], WB, ExxDiv::Ewald);
-            worst = worst.max((g.grad[(a, x)] - d).abs());
+            let r = (g.grad[(a, x)] - d).abs();
+            // f64::max drops a NaN: reject a non-finite residual first.
+            assert!(r.is_finite(), "non-finite residual at ({a},{x}): {r}");
+            worst = worst.max(r);
         }
         eprintln!("RKS dense h = {h:e}: FD miss {worst:.2e}");
         if h == 5e-5 {
@@ -174,7 +177,10 @@ fn wb97x_rks_rsgdf_force_matches_fd() {
                 Some(rs::LINDEP_FD),
                 ExxDiv::Ewald,
             );
-            m.max((fd - g.grad[(a, x)]).abs())
+            let r = (fd - g.grad[(a, x)]).abs();
+            // f64::max drops a NaN: reject a non-finite residual first.
+            assert!(r.is_finite(), "non-finite residual at ({a},{x}): {r}");
+            m.max(r)
         });
         eprintln!("RKS RS-GDF h = {h:e}: FD miss {worst:.2e}");
         if h == 5e-5 {
@@ -212,7 +218,10 @@ fn open_force_case(f: &str, spin: osup::Spin, lindep: Option<f64>) {
                 lindep,
                 ExxDiv::Ewald,
             );
-            m.max((fd - g.grad[(a, x)]).abs())
+            let r = (fd - g.grad[(a, x)]).abs();
+            // f64::max drops a NaN: reject a non-finite residual first.
+            assert!(r.is_finite(), "non-finite residual at ({a},{x}): {r}");
+            m.max(r)
         });
         eprintln!("{spin:?} lindep {lindep:?} h = {h:e}: FD miss {worst:.2e}");
         if h == 5e-5 {
@@ -320,7 +329,10 @@ fn other_cam_rks_dense_force_matches_fd() {
         let mut worst = 0.0_f64;
         for (a, x) in [(0, 2), (1, 1)] {
             let d = dsup::fd(&dsup::H2, a, x, 5e-5, [1, 1, 3], f, ExxDiv::Ewald);
-            worst = worst.max((g.grad[(a, x)] - d).abs());
+            let r = (g.grad[(a, x)] - d).abs();
+            // f64::max drops a NaN: reject a non-finite residual first.
+            assert!(r.is_finite(), "non-finite residual at ({a},{x}): {r}");
+            worst = worst.max(r);
         }
         eprintln!("{f} RKS dense h = 5e-5: FD miss {worst:.2e}");
         assert!(worst < FORCE_BAR, "{f}: {worst:e}");

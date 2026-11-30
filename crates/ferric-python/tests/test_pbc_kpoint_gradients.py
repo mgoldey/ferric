@@ -257,13 +257,15 @@ def test_krhf_rsgdf_gradient_matches_fd_of_own_energy(basis):
 
 
 def test_refusals(basis):
-    # A split with forces is the library gate's (RHF passes; UKS does not).
-    with pytest.raises(ValueError, match="k-point UKS"):
+    # A split with forces is the library gate's: RHF and a non-meta-GGA UKS
+    # (PBE0, anchored in test_pbc_range_split_derivs.py) pass; a meta-GGA with
+    # a split has no anchor and is refused naming the route.
+    with pytest.raises(ValueError, match="k-point UKS.*meta-GGA"):
         ferric.run_uks_kpts(
             _mol(H3_ATOMS, 2),
             _lat(H3_A),
             basis,
-            "PBE0",
+            "SCAN",
             (1, 1, 2),
             jk="rsgdf",
             auxbasis="cc-pvdz-ri",

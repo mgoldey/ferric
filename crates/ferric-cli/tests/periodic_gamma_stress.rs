@@ -370,35 +370,67 @@ fn gamma_roks_hse06_rsgdf_stress_equals_the_library() {
 /// The routed Gamma range-separated-hybrid stress charges what stays resident
 /// beside its workspace (issue #498 review): the kept exchange
 /// (`GammaRshExchange::resident_bytes`) and the SCF's own J/K, which the
-/// k-point stress ledger does not count. A `[memory] budget_gb` that fits the
-/// workspace ALONE but not workspace + exchange used to run (the full budget
-/// was handed to the stress); it must now fail with the ledger's typed error.
-/// The thresholds come from the library's own ledger (bisection), not
-/// hard-coded bytes.
+/// k-point stress ledger does not count. Each charge is pinned on its own, so
+/// dropping either one fails a budget that only the other one rejects:
+///
+/// * workspace + SCF J/K + half the exchange: fits everything but the
+///   exchange, so it fails ONLY if the exchange is charged;
+/// * workspace + exchange + half the SCF J/K: fits everything but the SCF
+///   J/K, so it fails ONLY if the retained J/K is charged;
+/// * workspace + exchange + SCF J/K: the three together run, and the stress
+///   equals the library's bit for bit (the charge changes no bit).
+///
+/// The bisection resolves the workspace to a quarter of the smaller resident
+/// object, so each half-object margin clears it. The thresholds come from the
+/// library's own ledger, not hard-coded bytes.
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
-fn gamma_rsh_stress_charges_the_kept_exchange() {
+fn gamma_rsh_stress_charges_the_kept_exchange_and_the_scf_jk() {
     let base = Run {
         rsgdf: true,
         ..gamma("g-rsh-budget", Spin::Rks, "HSE06")
     };
-    let (workspace, exchange) = rsh_stress_memory(&base);
-    eprintln!("workspace {workspace} B, kept exchange {exchange} B");
-    assert!(exchange > 1024, "the kept exchange must be a real cost");
-    // Fits the workspace alone, not workspace + exchange (+ the SCF's J/K).
-    let between = workspace + exchange / 2;
-    let e = refused(&Run {
-        budget_bytes: Some(between),
+    let m = rsh_stress_memory(&base);
+    eprintln!("{m:?}");
+    assert!(m.exchange > 1024, "the kept exchange must be a real cost");
+    assert!(m.scf_jk > 1024, "the SCF's J/K must be a real cost");
+    assert!(
+        m.exchange / 2 > m.tol && m.scf_jk / 2 > m.tol,
+        "the half-object margins must clear the bisection: {m:?}"
+    );
+    let under = |tag: &'static str, budget: usize| {
+        let e = refused(&Run {
+            budget_bytes: Some(budget),
+            ..Run { tag, ..base }
+        });
+        eprintln!("{tag}: refused at {budget} B: {e}");
+        // The ledger's typed error, at whichever stress stage first lacks the
+        // bytes (the stage names differ with the remaining budget).
+        assert!(
+            e.contains("ferric-pbc") && e.contains("byte budget left"),
+            "{tag}: budget {budget} B must fail the stress ledger: {e}"
+        );
+    };
+    // Fits workspace + SCF J/K, not the exchange: the exchange charge.
+    under(
+        "g-rsh-budget-no-exchange",
+        m.workspace + m.scf_jk + m.exchange / 2,
+    );
+    // Fits workspace + exchange, not the SCF J/K: the retained J/K charge.
+    under(
+        "g-rsh-budget-no-jk",
+        m.workspace + m.exchange + m.scf_jk / 2,
+    );
+    // All three charged: the stress runs and is the library's.
+    let all = m.workspace + m.exchange + m.scf_jk;
+    let ok = cli_stress(&Run {
+        budget_bytes: Some(all),
         ..Run {
-            tag: "g-rsh-budget-tight",
+            tag: "g-rsh-budget-all",
             ..base
         }
     });
-    eprintln!("refused at {between} B: {e}");
-    assert!(
-        e.contains("ferric-pbc k stress") && e.contains("byte budget left"),
-        "budget {between} B must fail the stress ledger: {e}"
-    );
+    assert_stress_bit_equal("g-rsh-budget-all", &ok, lib_stress(&base));
 }
 
 /// What the library keeps refusing, by name, through the CLI (the gates are

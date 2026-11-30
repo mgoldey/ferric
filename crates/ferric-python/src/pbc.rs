@@ -2029,8 +2029,8 @@ fn run_rohf_gamma(
 
 /// The Gamma UKS / ROKS (`restricted_open`) request gate, before any integral
 /// is built (`pbc_setup` builds none): the library request gate (the
-/// validated RSH force and stress, the SCAN / r2SCAN energy without
-/// derivatives) and the meta-GGA J/K gate (dense-AFT only).
+/// validated RSH force and stress, the SCAN / r2SCAN / TPSS energy, force and
+/// stress on the dense-AFT J) and the meta-GGA J/K gate (dense-AFT only).
 fn check_gamma_open_ks(s: &PbcSetup, functional: &str, restricted_open: bool) -> PyResult<()> {
     use ferric_pbc::dft::check_gamma_uks_request;
     use ferric_pbc::dft::{check_gamma_open_mgga_jk, check_gamma_roks_request};
@@ -3715,9 +3715,10 @@ fn krks_driver(
 /// nuclear gradient (`result.gradient()`, natoms x 3, dE/dR in Hartree/Bohr
 /// per cell, the force on ONE copy of each atom of the mesh's supercell; XC on
 /// the energy's own grid; a hybrid uses the SCF's exxdiv) on the J/K the SCF
-/// ran on; `range_split` with a range-separated hybrid is a ValueError, and
-/// with a derivative it is accepted for any non-meta-GGA functional at any
-/// lambda. With `with_gradient` (and
+/// ran on; `range_split` (jk="rsgdf") also partitions the full-Coulomb fit of
+/// a range-separated hybrid's exchange, and with a derivative it is accepted
+/// for any non-meta-GGA functional at any lambda (a meta-GGA with a split is
+/// a ValueError, the library gate). With `with_gradient` (and
 /// for finite-difference checks) set `neighbour_cutoff` (Å) explicitly: the
 /// default depends on the atom positions in a large sparse cell and the force
 /// omits that dependence. ECP cells are supported, derivatives included. A 1x1x1 Gamma mesh equals
@@ -3936,8 +3937,8 @@ fn kroks_driver(
     Ok((r, derivs))
 }
 
-/// **k-point UKS** (LDA / GGA / global hybrids, plus SCAN / r2SCAN (energy
-/// on either J/K, force and stress on `jk="dense"`), the SCAN0 hybrid
+/// **k-point UKS** (LDA / GGA / global hybrids, plus SCAN / r2SCAN / TPSS (energy,
+/// force and stress on either J/K), the SCAN0 hybrid
 /// meta-GGA (energy only) and range-separated (CAM) GGA
 /// hybrids as an energy on either J/K (any libxc one is accepted; "HSE06" and
 /// "HYB_GGA_XC_CAM_B3LYP" are pinned, open-shell "HYB_GGA_XC_WB97X" is

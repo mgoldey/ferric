@@ -825,7 +825,8 @@ fn grid_response<'a>(
 /// hybrids").
 ///
 /// Refuses (typed errors) J/K whose range separation is not the
-/// functional's, any other meta-GGA, VV10/double
+/// functional's, any other meta-GGA, a meta-GGA on a range-split RS-GDF build
+/// ([`crate::rsgdf::split_gate::check_range_split_deriv`]: no split anchor), VV10/double
 /// hybrids, a hybrid without `cfg.base.exxdiv`, an SCF whose spin Focks the
 /// rebuilt `h + J − a K_σ + V_xc,σ` do not reproduce, an unconverged SCF and a
 /// non-stationary state (`max |F_σ D_σ S − S D_σ F_σ|` above
@@ -842,6 +843,12 @@ pub fn kpoint_uks_stress(
     functional: &str,
     cfg: &KUksStressConfig,
 ) -> Result<KUksStress, FerricError> {
+    crate::rsgdf::split_gate::check_library_split(
+        crate::rsgdf::split_gate::SplitDerivRoute::Uks,
+        functional,
+        crate::kstress::grad_jk(&jk).range_split(),
+        false,
+    )?;
     let (resp, exch, rsh) = grid_response(cell, prep, mesh, functional, cfg, "kpoint_uks_stress")?;
     uks_stress_with(
         "kpoint_uks_stress",
@@ -889,6 +896,12 @@ pub fn kpoint_roks_stress(
     functional: &str,
     cfg: &KUksStressConfig,
 ) -> Result<KUksStress, FerricError> {
+    crate::rsgdf::split_gate::check_library_split(
+        crate::rsgdf::split_gate::SplitDerivRoute::Roks,
+        functional,
+        crate::kstress::grad_jk(&jk).range_split(),
+        false,
+    )?;
     let (resp, exch, rsh) = grid_response(cell, prep, mesh, functional, cfg, "kpoint_roks_stress")?;
     uks_stress_with(
         "kpoint_roks_stress",

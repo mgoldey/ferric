@@ -396,6 +396,8 @@ fn force_vs_fd(g: &Geo, route: Route, f: &str, lambda: f64) -> (f64, Array2<f64>
             "{route:?} {f} lambda {lambda}: ({a},{x}) analytic {:.9} FD {fd:.9} err {err:.2e}",
             grad[(a, x)]
         );
+        // f64::max drops a NaN: reject a non-finite error before the fold.
+        assert!(err.is_finite(), "{route:?} {f}: non-finite error {err}");
         worst = worst.max(err);
     }
     (worst, grad)
@@ -575,6 +577,8 @@ fn stress_vs_fd(
             "{route:?} {f} lambda {lambda:?}: eps({i},{j}) analytic {:.9e} FD {fd:.9e} err {err:.2e}",
             s[i][j]
         );
+        // f64::max drops a NaN: reject a non-finite error before the fold.
+        assert!(err.is_finite(), "{route:?} {f}: non-finite error {err}");
         worst = worst.max(err);
     }
     worst

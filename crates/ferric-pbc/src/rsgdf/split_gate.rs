@@ -78,6 +78,7 @@
 //! three files named above.
 
 use crate::kxcgrad::Deriv;
+use crate::rsgdf::RangeSplit;
 use ferric_core::FerricError;
 
 /// The SCF route a range-split derivative is requested on.
@@ -165,6 +166,31 @@ pub fn check_range_split_deriv(
     }
 }
 
+/// The library entries' form of [`check_range_split_deriv`]: the same refusal
+/// (same rule, same message) for a derivative entry that is handed a build,
+/// so a direct library caller cannot reach a split derivative the front ends
+/// refuse. `split` is the build's `range_split` (`None` = unsplit or dense:
+/// passes); `functional` is the entry's own.
+pub(crate) fn check_library_split(
+    route: SplitDerivRoute,
+    functional: &str,
+    split: Option<RangeSplit>,
+    gamma_point: bool,
+) -> Result<(), FerricError> {
+    let Some(split) = split else {
+        return Ok(());
+    };
+    check_range_split_deriv(
+        &SplitDerivRequest {
+            route,
+            functional: Some(functional),
+            lambda: split.lambda,
+            gamma_point,
+        },
+        &[Deriv::Force, Deriv::Stress],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +248,24 @@ mod tests {
                 .to_string();
             assert!(e.contains(needle) && e.contains("meta-GGA"), "{r:?}: {e}");
         }
+    }
+
+    #[test]
+    fn the_library_form_refuses_a_split_meta_gga_and_passes_the_rest() {
+        use SplitDerivRoute as R;
+        let split = Some(RangeSplit::new(2.0));
+        for f in ["SCAN", "r2SCAN", "TPSS", "SCAN0", "TPSSh"] {
+            let e = check_library_split(R::Rks, f, split, false)
+                .expect_err("a split meta-GGA has no anchor")
+                .to_string();
+            assert!(
+                e.contains("k-point RKS") && e.contains("meta-GGA"),
+                "{f}: {e}"
+            );
+        }
+        // No split (or a non-meta functional) is not this gate's business.
+        assert!(check_library_split(R::Roks, "SCAN", None, true).is_ok());
+        assert!(check_library_split(R::Uks, "PBE0", split, false).is_ok());
     }
 
     #[test]

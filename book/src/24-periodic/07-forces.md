@@ -306,7 +306,7 @@ threshold is a function of system size.
 | SCF $k$-points equal the mesh | $\max\lvert\Delta k\rvert \le 10^{-12}$ | `kgrad.rs` `check_inputs_rsh` | roundoff |
 | RS-GDF overlap equals `hc.s` (J3 $G{=}0$ term) | $\max\lvert\Delta S\rvert \le 10^{-12}\max(1,\max\lvert S\rvert)$ | `grad.rs` `check_rsgdf_inputs` | roundoff |
 | `hcore.omega == hcore_cfg.omega` | exact `f64` equality | `grad.rs`, `kgrad.rs`, `kstress.rs` | definitional (the strain differentiates the build's own partition) |
-| Range split on the RS-GDF stress | $\lambda \le 1$ | `kstress.rs` `refuse_split_mismatch` | measured: $\lambda\le1$ matches FD to $\sim10^{-11}$, $\lambda=2$ to $\sim10^{-8}$ (the Fock-guard bar); also refused: build/config disagreeing on whether a split ran |
+| Range split on the RS-GDF stress | the config says "split" exactly when the build ran the split (no $\lambda$ bound) | `kstress.rs` `refuse_split_mismatch` | definitional: the strain differentiates the build's own partition, and split vs unsplit would differentiate a different one. Accuracy, not a gate: a config whose $\lambda$, $\omega$ or precision differs from the build's moves the stress only at the split tolerance, $\sim10^{-11}$ for $\lambda\le1$ and $\sim10^{-8}$ for $\lambda=2$ (the Fock-guard bar) |
 | Exact-exchange fraction | $\in[0,1]$ | every `*stress.rs`, `*grad.rs` entry | definitional |
 | SCF `converged` | boolean | every gradient entry (stress follows the force checks) | definitional |
 | Non-finite $E_{xc}$, $V_{xc}$, force, strain derivative | any NaN/Inf | each XC and total assembly | definitional |
@@ -371,7 +371,8 @@ a NaN is refused.
   LDA, GGA and global-hybrid functionals, at any $\lambda$ (the force and stress are the exact
   derivatives of the split energy; a larger $\lambda$ costs accuracy of that energy against the
   unsplit one, not of the derivative). Refused by name: a meta-GGA with a split, and the
-  Gamma-point ROHF / ROKS stress on RS-GDF (no entry, split or not).
+  Gamma-point stress of plain (non-range-separated) ROHF / ROKS on RS-GDF (no entry, split or
+  not; the range-separated ROKS stress has one).
 
 ## Sources {#forces-sources}
 
