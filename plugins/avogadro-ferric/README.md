@@ -4,7 +4,9 @@ An [Avogadro 2](https://avogadro.cc) package plugin that runs the
 [ferric](https://github.com/mgoldey/ferric) quantum-chemistry engine from
 inside Avogadro. It needs Avogadro 2.1.0 or later on Linux x86_64, macOS
 arm64 (Apple Silicon) or Windows x86_64, the platforms ferric ships wheels for
-(ferric 0.1.0rc12 or newer). Linux aarch64 and Intel macOS have no wheel.
+(ferric 0.1.0rc12 or newer). Linux aarch64 and Intel macOS have no wheel. The
+x86_64 wheels (Linux and Windows) need a CPU with AVX2 and FMA: Intel Haswell,
+AMD Zen or later.
 
 | Avogadro feature | Where | What it does |
 |---|---|---|

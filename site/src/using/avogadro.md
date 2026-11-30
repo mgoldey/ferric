@@ -4,7 +4,8 @@
 `avogadro-ferric` package plugin, which lives in this repository at
 `plugins/avogadro-ferric/`. You need Avogadro 2.1.0 or later on Linux x86_64,
 macOS arm64 (Apple Silicon) or Windows x86_64, the platforms ferric publishes
-wheels for (see [Installation](./installation.md)). The plugin installs
+wheels for (see [Installation](./installation.md); the x86_64 wheels need a
+CPU with AVX2 and FMA). The plugin installs
 ferric 0.1.0rc12 or newer from PyPI by itself.
 
 ## What it adds
