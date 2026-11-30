@@ -153,11 +153,11 @@ fn unvalidated_open_shell_meta_gga_derivatives_are_refused() {
         let e = try_force_as(&fx, f, &gcfg(&fx.grid, None, None))
             .expect_err(f)
             .to_string();
-        assert!(e.contains("SCAN and r2SCAN"), "{f}: {e}");
+        assert!(e.contains("SCAN, r2SCAN and TPSS"), "{f}: {e}");
         let e = try_stress_as(&fx, f, &scfg(&fx.grid, None, None))
             .expect_err(f)
             .to_string();
-        assert!(e.contains("SCAN and r2SCAN"), "{f}: {e}");
+        assert!(e.contains("SCAN, r2SCAN and TPSS"), "{f}: {e}");
     }
     // ROKS (SCAN / r2SCAN accepted since #492, `pbc_kroks_mgga.rs`): any
     // other meta-GGA is refused by name, before the Fock guard (a PBE ROKS
@@ -184,7 +184,7 @@ fn unvalidated_open_shell_meta_gga_derivatives_are_refused() {
         .expect_err("ROKS TPSS force")
         .to_string();
         eprintln!("ROKS {f} force: {e}");
-        assert!(e.contains("SCAN and r2SCAN"), "{f}: {e}");
+        assert!(e.contains("SCAN, r2SCAN and TPSS"), "{f}: {e}");
         let e = kpoint_roks_stress(
             &fx.cell,
             &fx.prep,
@@ -198,6 +198,6 @@ fn unvalidated_open_shell_meta_gga_derivatives_are_refused() {
         )
         .expect_err("ROKS TPSS stress")
         .to_string();
-        assert!(e.contains("SCAN and r2SCAN"), "{f}: {e}");
+        assert!(e.contains("SCAN, r2SCAN and TPSS"), "{f}: {e}");
     }
 }

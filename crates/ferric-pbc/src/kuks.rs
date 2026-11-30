@@ -1,5 +1,5 @@
 //! k-point open-shell Kohn-Sham DFT (`solve_kuks`: LDA, GGA, global hybrids,
-//! and the pure SCAN / r2SCAN meta-GGAs, energy only):
+//! and the pure SCAN / r2SCAN / TPSS meta-GGAs):
 //! the spin-polarized generalization of [`crate::kdft`] on the SCF skeleton
 //! of [`crate::kuscf`] (k-point UHF).
 //!
@@ -25,7 +25,8 @@
 //! ewald from that density) and the per-spin gaps are checked against
 //! `a·v_M`.
 //!
-//! Meta-GGA (issue #355): ONLY the pure SCAN / r2SCAN, on the dense-AFT or
+//! Meta-GGA (issue #355): ONLY the pure SCAN / r2SCAN / TPSS (TPSS since #492:
+//! PySCF `KUKS` / `KROKS` pins, `tests/pbc_kopen_tpss.rs`), on the dense-AFT or
 //! the RS-GDF J/K (any other meta-GGA and a meta-GGA hybrid are refused by
 //! name; a pure meta-GGA has no exact exchange, so the J/K route enters only
 //! through `J`, and the tau path is the same object on both routes,
@@ -110,8 +111,8 @@ pub enum KUksMggaMutation {
 }
 
 /// The functional gate of [`solve_kuks`]: everything
-/// [`resolve_periodic_functional`] accepts, plus ONLY the pure SCAN / r2SCAN
-/// meta-GGAs (the spin-resolved tau term is validated for those alone).
+/// [`resolve_periodic_functional`] accepts, plus ONLY the pure SCAN / r2SCAN /
+/// TPSS meta-GGAs (the spin-resolved tau term is validated for those alone).
 pub fn resolve_kuks_functional(name: &str) -> Result<(), FerricError> {
     resolve_open_shell_k_functional(name, "UKS")
 }
@@ -128,10 +129,12 @@ pub(crate) fn resolve_open_shell_k_functional(name: &str, route: &str) -> Result
     if range_separated {
         crate::rsh::resolve_periodic_functional_rsh(name)?;
     } else if crate::dft::is_meta_gga_name(name) {
-        if !crate::kxcgrad::is_validated_mgga(name) {
+        if !crate::kxcgrad::is_validated_mgga_open_shell(name) {
             return Err(PeriodicDftError::Unsupported {
                 feature: "meta-GGA",
-                reason: format!("{name}: k-point {route} supports only the pure SCAN / r2SCAN"),
+                reason: format!(
+                    "{name}: k-point {route} supports only the pure SCAN / r2SCAN / TPSS"
+                ),
             }
             .into());
         }

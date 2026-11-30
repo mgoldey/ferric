@@ -203,9 +203,8 @@
 //!
 //! LDA, GGA, global and range-separated (CAM GGA) hybrids on either J/K (the
 //! range-separated stress validated for HSE06 and CAM-B3LYP; other CAM GGA
-//! hybrids such as wB97X are accepted, not exercised); SCAN / r2SCAN for UKS
-//! on either J/K and for ROKS on the dense-AFT J/K (the k-ROKS meta-GGA SCF
-//! refuses RS-GDF). Any other meta-GGA, range-separated meta-GGA, VV10 and
+//! hybrids such as wB97X are FD-tested since #492, `tests/validation_wb97x_derivs.rs`);
+//! SCAN / r2SCAN / TPSS for UKS and ROKS on either J/K (#492). Any other meta-GGA, range-separated meta-GGA, VV10 and
 //! double hybrids are refused with typed errors (the ROHF entry has no
 //! functional). A ROKS state cannot
 //! be handed to [`kpoint_uks_stress`] (its SCF type is
@@ -863,9 +862,9 @@ pub fn kpoint_uks_stress(
 /// (`KRoksResult::scf`): the open-shell assembly of [`kpoint_uks_stress`] on
 /// the ROHF spin densities and spin Focks with the orthonormality Lagrangian
 /// `W_RO = sym(D_α F_α D_α + D_α F_β D_β)` at each k (module doc "ROHF /
-/// ROKS"). Arguments and refusals as [`kpoint_uks_stress`] (SCAN / r2SCAN
-/// included, on the dense-AFT J/K: the k-ROKS meta-GGA SCF refuses RS-GDF;
-/// #492, `tests/pbc_kroks_mgga.rs`), except that the stationarity gate is the ROHF orbital gradient (a state whose closed-open
+/// ROKS"). Arguments and refusals as [`kpoint_uks_stress`] (SCAN / r2SCAN /
+/// TPSS included, on either J/K; #492, `tests/pbc_kroks_mgga.rs`,
+/// `tests/pbc_kroks_mgga_rsgdf.rs`), except that the stationarity gate is the ROHF orbital gradient (a state whose closed-open
 /// `f_β`, open-virtual `f_α` or closed-virtual `f_α + f_β` block, at any k,
 /// exceeds [`crate::grad::RO_ORBITAL_GRADIENT_TOL`] is refused), the MO set
 /// must be one per k-point.
@@ -890,11 +889,6 @@ pub fn kpoint_roks_stress(
     functional: &str,
     cfg: &KUksStressConfig,
 ) -> Result<KUksStress, FerricError> {
-    crate::kuxcgrad::refuse_roks_mgga_on_rsgdf(
-        "kpoint_roks_stress",
-        functional,
-        matches!(jk, KStressJk::RsGdf(_)),
-    )?;
     let (resp, exch, rsh) = grid_response(cell, prep, mesh, functional, cfg, "kpoint_roks_stress")?;
     uks_stress_with(
         "kpoint_roks_stress",

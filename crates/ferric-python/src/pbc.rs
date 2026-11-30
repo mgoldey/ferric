@@ -3366,7 +3366,7 @@ fn run_uhf_kpts(
 
 /// Which k-point Kohn-Sham driver a binding runs: the functional families
 /// each supports differ (RKS, UKS and ROKS take the pure meta-GGAs SCAN /
-/// r2SCAN and range-separated hybrids; TPSS is RKS only).
+/// r2SCAN / TPSS and range-separated hybrids).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KKsKind {
     Closed,
@@ -3398,10 +3398,9 @@ impl KKsKind {
 /// derivative gate sees the J/K (`s.aux`) and the request (`s.derivs`).
 ///
 /// Energy gate: LDA, GGA, global hybrids and range-separated hybrids
-/// everywhere; the pure meta-GGAs SCAN / r2SCAN on RKS, UKS and ROKS (the
+/// everywhere; the pure meta-GGAs SCAN / r2SCAN / TPSS on RKS, UKS and ROKS (the
 /// open-shell ones through the library `resolve_kuks_functional` /
-/// `resolve_kroks_functional`; the ROKS meta-GGA runs on the dense-AFT J/K
-/// only, which `solve_kroks` checks); TPSS on RKS only. The force and stress
+/// `resolve_kroks_functional`, either J/K). The force and stress
 /// gate is the library allowlist `ferric_pbc::kxcgrad::check_deriv_functional`,
 /// independent of the energy gate, so widening the energy path cannot
 /// silently enable a derivative.
@@ -3428,7 +3427,7 @@ fn check_kpoint_ks_support(
                  range-separated hybrids) only"
             }
             KKsKind::Unrestricted | KKsKind::RestrictedOpen => {
-                "LDA, GGA, global-hybrid and SCAN / r2SCAN meta-GGA functionals (plus \
+                "LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals (plus \
                  range-separated hybrids) only"
             }
         };
@@ -3437,15 +3436,6 @@ fn check_kpoint_ks_support(
             kind.label()
         ))
     })?;
-    if kind == KKsKind::RestrictedOpen
-        && s.aux.is_some()
-        && ferric_pbc::dft::is_meta_gga_name(functional)
-    {
-        return Err(val_err(format!(
-            "{fname}: functional {functional:?}: the k-point ROKS SCAN / r2SCAN energy is \
-             validated on the dense-AFT J/K only; use jk=\"dense\""
-        )));
-    }
     for (_, what) in s.derivs.named() {
         ferric_pbc::kxcgrad::check_kpoint_deriv_functional(
             kind.deriv_spin(),
@@ -3598,11 +3588,13 @@ fn krks_driver(
 /// contract as `run_rhf_kpts`; functional and grid (`n_radial`, `n_angular`,
 /// `neighbour_cutoff` in Å) as `run_rks_gamma`. Refused with a ValueError
 /// naming the gap: an open shell (use `run_uks_kpts` / `run_roks_kpts`),
-/// other meta-GGAs, VV10, TPSS derivatives on `jk="rsgdf"`. Range-separated hybrids (HSE06,
+/// other meta-GGAs and VV10. Range-separated hybrids (HSE06,
 /// CAM-B3LYP, wB97X; `ferric_pbc::rsh`) run on either J/K; their
-/// `with_gradient` / `with_stress` (HSE06, CAM-B3LYP; other range-separated
-/// hybrids are ValueErrors) run on either J/K (on `jk="rsgdf"` through the
-/// attenuated fit of the SCF's own RS-GDF build). `with_stress=True` computes the analytic
+/// `with_gradient` / `with_stress` (every libxc range-separated GGA hybrid:
+/// HSE06, CAM-B3LYP, wB97X, LRC-wPBE and wB97 are finite-difference tested)
+/// run on either J/K (on `jk="rsgdf"` through the
+/// attenuated fit of the SCF's own RS-GDF build). SCAN / r2SCAN / TPSS
+/// `with_gradient` / `with_stress` run on either J/K. `with_stress=True` computes the analytic
 /// stress (`result.stress()`, Hartree/Bohr³), `with_gradient=True` the analytic
 /// nuclear gradient (`result.gradient()`, natoms x 3, dE/dR in Hartree/Bohr
 /// per cell, the force on ONE copy of each atom of the mesh's supercell; XC on
@@ -3844,11 +3836,10 @@ fn kroks_driver(
 /// (`result.stress()`, 3 x 3, Hartree/Bohr³) of the converged SCF on the J/K
 /// it ran on, XC on the energy's own grid; set `neighbour_cutoff` explicitly
 /// for finite-difference checks. Refused with a ValueError naming the gap:
-/// `with_gradient` / `with_stress` for a range-separated hybrid other than
-/// HSE06 / CAM-B3LYP (wB97X), a meta-GGA force or stress with `jk="rsgdf"`
-/// (the RS-GDF energy runs, `ferric_pbc::kuks::solve_kuks`), other
-/// meta-GGAs, VV10 / double
-/// hybrids, and `range_split` with derivatives (UKS has no split anchor). ECP cells are
+/// other meta-GGAs, VV10 / double hybrids, and `range_split` with
+/// derivatives (UKS has no split anchor). The pure meta-GGAs SCAN / r2SCAN /
+/// TPSS run with force and stress on either J/K (#492), as does every libxc
+/// range-separated GGA hybrid (wB97X included). ECP cells are
 /// supported, derivatives included. For a range-separated hybrid
 /// `exact_exchange_fraction` is the short-range `c_sr` and `madelung` the
 /// mixed constant.
@@ -4014,15 +4005,15 @@ fn kpoint_open_entry(
 
 /// **k-point ROKS** (restricted open-shell Kohn-Sham; LDA / GGA / global
 /// hybrids, and range-separated (CAM) GGA hybrids on either J/K
-/// (`ferric_pbc::kroks::solve_kroks`), and the pure meta-GGAs SCAN / r2SCAN
-/// on `jk="dense"` with their force and stress (the RS-GDF J/K and TPSS are
-/// ValueErrors); Roothaan effective Fock) on a k-mesh. Arguments and result as
+/// (`ferric_pbc::kroks::solve_kroks`), and the pure meta-GGAs SCAN / r2SCAN /
+/// TPSS on either J/K with their force and stress (#492); Roothaan effective
+/// Fock) on a k-mesh. Arguments and result as
 /// `run_uks_kpts`; `mo_energy` / `mo_energy_beta` are `c† F_σ c` per k in the
 /// Roothaan orbital order. The derivatives run on the dense-AFT and the
-/// unsplit RS-GDF J/K, range-separated hybrids included for HSE06 /
-/// CAM-B3LYP, and on the dense-AFT J/K for SCAN / r2SCAN
+/// unsplit RS-GDF J/K, range-separated hybrids included (every libxc
+/// range-separated GGA hybrid), and for SCAN / r2SCAN / TPSS
 /// (`ferric_pbc::kuxcgrad::kpoint_roks_gradient`,
-/// `ferric_pbc::kuxcstress::kpoint_roks_stress`; wB97X is a ValueError). The
+/// `ferric_pbc::kuxcstress::kpoint_roks_stress`). The
 /// stress gate is the ROHF orbital gradient (converge `grad_conv` well below
 /// 1e-5). `level_shift=None` (default) is the solver's automatic virtual
 /// shift: 0.05 Ha (ramped out at convergence) for a hybrid, 0 otherwise; a

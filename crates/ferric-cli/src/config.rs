@@ -8378,10 +8378,9 @@ impl PeriodicRoute {
     ///
     /// Energy gate: LDA, GGA, global hybrids and the range-separated hybrids
     /// (HSE06, CAM-B3LYP, wB97X) on every Kohn-Sham route; the pure
-    /// meta-GGAs SCAN / r2SCAN on the RKS, UKS and ROKS routes (UKS / ROKS
-    /// through the library `resolve_kuks_functional` /
-    /// `resolve_kroks_functional`; the ROKS meta-GGA needs `jk = "dense"`,
-    /// checked in [`periodic_plan`]); TPSS on the RKS route only. The
+    /// meta-GGAs SCAN / r2SCAN / TPSS on the RKS, UKS and ROKS routes (UKS /
+    /// ROKS through the library `resolve_kuks_functional` /
+    /// `resolve_kroks_functional`, either J/K). The
     /// force, optimize and stress gates are the separate library allowlist
     /// `ferric_pbc::kxcgrad::check_deriv_functional`.
     pub fn check_kpoint_support(self, functional: Option<&str>) -> Result<(), String> {
@@ -8407,13 +8406,8 @@ impl PeriodicRoute {
                     format!(
                         "[cell] kmesh with functional {f:?}: {e}. k-point {} supports {}",
                         self.label(),
-                        if self == PeriodicRoute::Rks {
-                            "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN / \
-                             TPSS meta-GGAs and range-separated hybrids"
-                        } else {
-                            "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN \
-                             meta-GGAs and range-separated hybrids"
-                        }
+                        "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN / TPSS \
+                         meta-GGAs and range-separated hybrids"
                     )
                 })
             }
@@ -9041,7 +9035,6 @@ fn resolve_kmesh(
         return Err(format!("[cell] kmesh = {n:?}: every entry must be >= 1"));
     }
     route.check_kpoint_support(functional)?;
-    check_kpoint_roks_mgga_jk(route, functional, jk)?;
     let centring = match c
         .centring
         .as_deref()
@@ -9058,31 +9051,6 @@ fn resolve_kmesh(
         }
     };
     Ok(Some((n, centring)))
-}
-
-/// The k-point ROKS meta-GGA energy runs on the dense-AFT J/K only (the
-/// library `solve_kroks` refuses RS-GDF for it; this names the key at plan
-/// time). The UKS meta-GGA energy runs on either J/K; its force and stress
-/// gate on the J/K is the library `check_deriv_functional`.
-fn check_kpoint_roks_mgga_jk(
-    route: PeriodicRoute,
-    functional: Option<&str>,
-    jk: &PeriodicJk,
-) -> Result<(), String> {
-    match functional {
-        Some(f)
-            if route == PeriodicRoute::Roks
-                && ferric_pbc::dft::is_meta_gga_name(f)
-                && matches!(jk, PeriodicJk::RsGdf { .. }) =>
-        {
-            Err(format!(
-                "[cell] kmesh with functional {f:?} and jk = \"rsgdf\": the k-point ROKS \
-                 SCAN / r2SCAN energy is validated on the dense-AFT J/K only; set [cell] jk = \
-                 \"dense\""
-            ))
-        }
-        _ => Ok(()),
-    }
 }
 
 /// Gamma-point meta-GGA: closed-shell RKS, SCAN / r2SCAN / TPSS; the UKS and
@@ -9610,7 +9578,7 @@ kind = "ccsd"
     }
 
     /// (kind, extra TOML, triplet?, fragments the refusal must contain).
-    /// The open-shell routes take SCAN / r2SCAN only (TPSS is RKS only).
+    /// The open-shell routes take SCAN / r2SCAN / TPSS only.
     type KmeshRefusal = (&'static str, &'static str, bool, &'static [&'static str]);
     const PBE: &str = "[dft]\nfunctional = \"PBE\"";
     const SCAN: &str = "[dft]\nfunctional = \"SCAN\"";
@@ -9622,35 +9590,7 @@ kind = "ccsd"
             "uhf",
             "[dft]\nfunctional = \"MGGA_X_TPSS\"",
             false,
-            &["kmesh", "meta-GGA", "SCAN / r2SCAN"],
-        ),
-        // TPSS is closed-shell (RKS) only: the UKS routes refuse it and their
-        // supported list does not name it.
-        (
-            "uhf",
-            TPSS,
-            false,
-            &[
-                "kmesh",
-                "k-point UKS supports only the pure SCAN / r2SCAN",
-                "the SCAN / r2SCAN meta-GGAs",
-            ],
-        ),
-        (
-            "ksdft",
-            TPSS,
-            true,
-            &["kmesh", "k-point UKS supports only the pure SCAN / r2SCAN"],
-        ),
-        (
-            "rohf",
-            TPSS,
-            false,
-            &[
-                "kmesh",
-                "k-point ROKS supports only the pure SCAN / r2SCAN",
-                "the SCAN / r2SCAN meta-GGAs",
-            ],
+            &["kmesh", "meta-GGA", "SCAN / r2SCAN / TPSS"],
         ),
     ];
 
@@ -9688,6 +9628,10 @@ kind = "ccsd"
             ("ksdft", SCAN, true, PeriodicRoute::Uks),
             ("uhf", HSE, false, PeriodicRoute::Uks),
             ("ksdft", HSE, true, PeriodicRoute::Uks),
+            // Open-shell TPSS (issue #492).
+            ("uhf", TPSS, false, PeriodicRoute::Uks),
+            ("ksdft", TPSS, true, PeriodicRoute::Uks),
+            ("rohf", TPSS, false, PeriodicRoute::Roks),
             // ROKS range-separated hybrid and SCAN ENERGY (issue #498).
             ("rohf", SCAN, false, PeriodicRoute::Roks),
             ("rohf", HSE, false, PeriodicRoute::Roks),
@@ -9984,19 +9928,15 @@ kind = "ccsd"
         }
     }
 
-    /// The k-point UKS meta-GGA energy runs on either J/K (#498); the ROKS one
-    /// on the dense-AFT J/K only, refused by name at plan time.
+    /// The k-point UKS and ROKS meta-GGA energies run on either J/K (UKS
+    /// #498, ROKS #492).
     #[test]
-    fn kmesh_roks_meta_gga_needs_dense_jk() {
+    fn kmesh_open_shell_meta_gga_runs_on_either_jk() {
         let rsgdf = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nkmesh = [1, 1, 2]";
-        let e = err(&h2("rohf", rsgdf, SCAN));
-        assert!(
-            e.contains("jk = \"rsgdf\"")
-                && e.contains("k-point ROKS SCAN / r2SCAN energy is validated on the dense-AFT")
-                && e.contains("set [cell] jk = \"dense\""),
-            "{e}"
-        );
-        assert_eq!(ok(&h2("uhf", rsgdf, SCAN)).route, PeriodicRoute::Uks);
+        for f in [SCAN, TPSS] {
+            assert_eq!(ok(&h2("rohf", rsgdf, f)).route, PeriodicRoute::Roks);
+            assert_eq!(ok(&h2("uhf", rsgdf, f)).route, PeriodicRoute::Uks);
+        }
         assert_eq!(ok(&h2("ksdft", rsgdf, SCAN)).route, PeriodicRoute::Rks);
         assert_eq!(ok(&h2("rohf", rsgdf, HSE)).route, PeriodicRoute::Roks);
         let dense = "kmesh = [1, 1, 2]";
@@ -10086,34 +10026,20 @@ kind = "ccsd"
                     );
                 }
                 // Range-separated hybrids: either J/K for every SCF family
-                // (#498); wB97X stays refused.
-                for f in ["HSE06", "HYB_GGA_XC_CAM_B3LYP"] {
+                // (#498); every libxc range-separated GGA hybrid at a k-mesh
+                // (wB97X, #492); VV10 ones stay refused (above).
+                for f in ["HSE06", "HYB_GGA_XC_CAM_B3LYP", "HYB_GGA_XC_WB97X"] {
                     gate(spin, rsgdf, f).unwrap();
                 }
-                assert!(gate(spin, rsgdf, "HYB_GGA_XC_WB97X").is_err());
             }
         }
-        // SCAN / r2SCAN: closed shell and UKS on either J/K, ROKS on dense only.
-        for f in ["SCAN", "r2SCAN"] {
-            gate(DerivSpin::Restricted, true, f).unwrap();
-            gate(DerivSpin::Unrestricted, true, f).unwrap();
-            for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
-                gate(spin, false, f).unwrap();
+        // SCAN / r2SCAN / TPSS: closed shell, UKS and ROKS on either J/K.
+        for f in ["SCAN", "r2SCAN", "TPSS"] {
+            for spin in spins {
+                for rsgdf in [false, true] {
+                    gate(spin, rsgdf, f).unwrap_or_else(|e| panic!("{spin:?} {rsgdf} {f}: {e}"));
+                }
             }
-            assert!(
-                gate(DerivSpin::RestrictedOpen, true, f).is_err(),
-                "ROKS {f} rsgdf"
-            );
-        }
-        // TPSS: closed shell on the dense-AFT J/K only.
-        gate(DerivSpin::Restricted, false, "TPSS").unwrap();
-        for (spin, rsgdf) in [
-            (DerivSpin::Restricted, true),
-            (DerivSpin::Unrestricted, false),
-            (DerivSpin::Unrestricted, true),
-            (DerivSpin::RestrictedOpen, false),
-        ] {
-            assert!(gate(spin, rsgdf, "TPSS").is_err(), "{spin:?} {rsgdf} TPSS");
         }
     }
 
@@ -10137,6 +10063,19 @@ kind = "ccsd"
             for cell in ["kmesh = [1, 1, 2]", rsgdf] {
                 assert!(ok(&opt(kind, cell, HSE)).optimize, "{kind} {cell}");
             }
+        }
+        // #492: open-shell TPSS and ROKS SCAN on either J/K, and every libxc
+        // range-separated GGA hybrid (wB97X) at a mesh.
+        let wb = "[dft]\nfunctional = \"HYB_GGA_XC_WB97X\"";
+        for kind in ["uhf", "rohf"] {
+            for cell in ["kmesh = [1, 1, 2]", rsgdf] {
+                for f in [TPSS, SCAN, wb] {
+                    assert!(ok(&opt(kind, cell, f)).optimize, "{kind} {cell} {f}");
+                }
+            }
+        }
+        for cell in ["kmesh = [1, 1, 2]", rsgdf] {
+            assert!(ok(&opt("ksdft", cell, wb)).optimize, "{cell}");
         }
         // UKS, ROKS and ROHF resolve at a mesh with optimize (dense J/K).
         for (kind, dft, route) in [
@@ -10191,18 +10130,27 @@ kind = "ccsd"
         assert!(ok(&h2("ksdft", km, HSE)).stress);
         assert!(ok(&h2("ksdft", &format!("{rs}\n{km}"), HSE)).stress);
         // Open-shell SCAN has a dense-AFT stress; the open-shell
-        // range-separated stress runs on either J/K (#498); an unvalidated
-        // range-separated hybrid is refused by the stress gate, naming the key.
+        // range-separated stress runs on either J/K (#498); wB97X too since #492.
         assert!(ok(&h2("uhf", km, SCAN)).stress);
         let wb = "[dft]\nfunctional = \"HYB_GGA_XC_WB97X\"";
         for kind in ["uhf", "rohf"] {
             assert!(ok(&h2(kind, km, HSE)).stress, "{kind}");
             assert!(ok(&h2(kind, &format!("{rs}\n{km}"), HSE)).stress, "{kind}");
-            let e = err(&h2(kind, km, wb));
-            assert!(
-                e.contains("[cell] stress = true") && e.contains("validated for HSE06 / CAM-B3LYP"),
-                "{kind}: {e}"
-            );
+            // Every libxc range-separated GGA hybrid at a mesh (#492).
+            assert!(ok(&h2(kind, km, wb)).stress, "{kind}");
+            assert!(ok(&h2(kind, &format!("{rs}\n{km}"), wb)).stress, "{kind}");
+        }
+        assert!(ok(&h2("ksdft", &format!("{rs}\n{km}"), wb)).stress);
+        // Open-shell TPSS and ROKS meta-GGA stress on either J/K (#492).
+        for kind in ["uhf", "rohf"] {
+            for f in ["SCAN", "r2SCAN", "TPSS"] {
+                let dft = format!("[dft]\nfunctional = \"{f}\"");
+                assert!(ok(&h2(kind, km, &dft)).stress, "{kind} {f}");
+                assert!(
+                    ok(&h2(kind, &format!("{rs}\n{km}"), &dft)).stress,
+                    "{kind} {f}"
+                );
+            }
         }
         // The SCAN / r2SCAN stress runs on RS-GDF as on dense J (closed shell).
         for f in ["SCAN", "r2SCAN"] {

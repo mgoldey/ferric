@@ -546,70 +546,37 @@ def test_monkhorst_pack_full_stress_tensor_matches_fd(basis, route):
 
 
 def test_open_shell_refusals_have_exact_wording(basis):
-    # k-point ROKS SCAN / r2SCAN: the energy, force and stress run on the
-    # dense J/K (#498, test_pbc_open_shell_mgga_energy.py,
-    # test_pbc_kroks_mgga_derivs.py); the RS-GDF J/K is refused by name.
-    for f in ("SCAN", "r2SCAN"):
-        with pytest.raises(
-            ValueError,
-            match=rf'^run_roks_kpts: functional "{f}": the k-point ROKS SCAN / r2SCAN '
-            r'energy is validated on the dense-AFT J/K only; use jk="dense"$',
-        ):
-            _roks(H3_ATOMS, basis, f, jk="rsgdf", auxbasis="cc-pvdz-ri")
-    # Any other meta-GGA is refused by the library gate itself.
+    # k-point ROKS SCAN / r2SCAN / TPSS run on either J/K since #492
+    # (test_pbc_kopen_functionals.py); a raw meta-GGA component name is
+    # refused by the library gate itself.
     with pytest.raises(
         ValueError,
-        match=r'^run_roks_kpts: functional "TPSS": .*k-point ROKS supports only the '
-        r"pure SCAN / r2SCAN.*k-point ROKS supports LDA, GGA, global-hybrid and "
-        r"SCAN / r2SCAN meta-GGA functionals",
+        match=r'^run_roks_kpts: functional "MGGA_X_TPSS": .*k-point ROKS supports only the '
+        r"pure SCAN / r2SCAN / TPSS.*k-point ROKS supports LDA, GGA, global-hybrid and "
+        r"SCAN / r2SCAN / TPSS meta-GGA functionals",
     ):
-        _roks(H3_ATOMS, basis, "TPSS")
-    # Open-shell range-separated hybrids: the HSE06 / CAM-B3LYP force and
-    # stress run on either J/K (#498, test_pbc_rsh_open_mgga_derivs.py); an
-    # unvalidated one (wB97X) is refused by name, per requested derivative.
-    wb = "HYB_GGA_XC_WB97X"
-    msg = (
-        rf"General error: {wb}: the range-separated hybrid force and stress are "
-        r"validated for HSE06 / CAM-B3LYP \(HYB_GGA_XC_CAM_B3LYP\) only; "
-        rf"{wb} runs as an energy$"
-    )
-    for run, kw, want in (
-        (_uks, {"with_stress": True}, rf"^run_uks_kpts: with_stress: {msg}"),
-        (
-            _uks,
-            {"with_gradient": True, "jk": "rsgdf", "auxbasis": "cc-pvdz-ri"},
-            rf"^run_uks_kpts: with_gradient: {msg}",
-        ),
-        (_roks, {"with_gradient": True}, rf"^run_roks_kpts: with_gradient: {msg}"),
-        (_roks, {"with_stress": True}, rf"^run_roks_kpts: with_stress: {msg}"),
-    ):
-        with pytest.raises(ValueError, match=want):
-            run(H3_ATOMS, basis, wb, **kw)
-    # Open-shell TPSS stays refused by the energy gate (SCAN / r2SCAN derivatives
-    # run on either J/K).
+        _roks(H3_ATOMS, basis, "MGGA_X_TPSS")
     with pytest.raises(
         ValueError,
-        match=r'^run_uks_kpts: functional "TPSS": .*k-point UKS supports only the '
-        r"pure SCAN / r2SCAN",
+        match=r'^run_uks_kpts: functional "MGGA_X_TPSS": .*k-point UKS supports only the '
+        r"pure SCAN / r2SCAN / TPSS",
     ):
         _uks(
-            H3_ATOMS, basis, "TPSS", with_stress=True, jk="rsgdf", auxbasis="cc-pvdz-ri"
-        )
-    # Closed-shell range-separated hybrid derivatives: validated functionals
-    # only (on either J/K).
-    with pytest.raises(
-        ValueError,
-        match=r"^run_rks_kpts: with_stress: General error: HYB_GGA_XC_WB97X: the "
-        r"range-separated hybrid force and stress are validated for HSE06 / CAM-B3LYP",
-    ):
-        _rks(
-            H2_ATOMS,
+            H3_ATOMS,
             basis,
-            "HYB_GGA_XC_WB97X",
+            "MGGA_X_TPSS",
             with_stress=True,
             jk="rsgdf",
             auxbasis="cc-pvdz-ri",
         )
+    # Range-separated hybrids with a VV10 term stay refused (the derivative
+    # allowlist is every libxc range-separated GGA hybrid since #492).
+    with pytest.raises(ValueError, match="VV10"):
+        _uks(H3_ATOMS, basis, "wB97X-V", with_stress=True)
+    with pytest.raises(ValueError, match="VV10"):
+        _roks(H3_ATOMS, basis, "wB97X-V", with_gradient=True)
+    with pytest.raises(ValueError, match="VV10"):
+        _rks(H2_ATOMS, basis, "wB97X-V", with_stress=True)
 
 
 def test_restricted_open_shell_derivatives_run_on_rsgdf(basis):
