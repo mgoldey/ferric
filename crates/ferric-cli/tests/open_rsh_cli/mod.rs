@@ -376,8 +376,15 @@ pub fn cli_stress(r: &Run) -> (f64, Vec<f64>) {
     let rows = v["extra"]["stress_hartree_per_bohr3"]
         .as_array()
         .unwrap_or_else(|| panic!("{}: no stress in {v}", r.tag));
-    let s: Vec<f64> = rows.iter().flat_map(floats).collect();
-    assert_eq!(s.len(), 9);
+    assert_eq!(rows.len(), 3, "{}: stress must be 3 rows, got {v}", r.tag);
+    let s: Vec<f64> = rows
+        .iter()
+        .flat_map(|row| {
+            let f = floats(row);
+            assert_eq!(f.len(), 3, "{}: a stress row must hold 3 values", r.tag);
+            f
+        })
+        .collect();
     (e, s)
 }
 

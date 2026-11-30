@@ -320,24 +320,26 @@ fn gamma_rsgdf_stress_equals_the_library() {
 
 /// Range-separated hybrid HSE06 on the dense-AFT J/K through
 /// `gamma_{rks,uks}_rsh_stress` on the SCF's kept exchange; the sibling is
-/// CAM-B3LYP (the other validated hybrid).
-fn hse06_anchor(tag: &'static str, spin: Spin) {
+/// CAM-B3LYP (the other validated hybrid), run under its own `sib` tag: the
+/// harness keys a scratch input by process and tag, so the RKS and UKS
+/// anchors must not share one.
+fn hse06_anchor(tag: &'static str, sib: &'static str, spin: Spin) {
     let (_, sigma) = stress_anchor(&gamma(tag, spin, "HSE06"));
-    let s = cli_stress(&gamma("g-hse-sib", spin, CAM));
+    let s = cli_stress(&gamma(sib, spin, CAM));
     assert_ne!(bits(&sigma), bits(&s.1), "{tag}: CAM-B3LYP must differ");
 }
 
 /// RKS HSE06 (H2).
 #[test]
 fn gamma_rks_hse06_stress_equals_the_library() {
-    hse06_anchor("g-rks-hse-s", Spin::Rks);
+    hse06_anchor("g-rks-hse-s", "g-rks-hse-s-sib", Spin::Rks);
 }
 
 /// UKS HSE06 (H3 doublet): two H3 SCF runs plus the library one, ~45 s.
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn gamma_uks_hse06_stress_equals_the_library() {
-    hse06_anchor("g-uks-hse-s", Spin::Uks);
+    hse06_anchor("g-uks-hse-s", "g-uks-hse-s-sib", Spin::Uks);
 }
 
 /// What the library keeps refusing, by name, through the CLI (the gates are
