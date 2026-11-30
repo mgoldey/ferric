@@ -200,7 +200,8 @@ fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
         "split",
     );
     assert!(
-        e.contains("method.task = \"optimize\" with [cell] range_split: range_split with a force or stress is not supported on the k-point RKS")
+        e.contains("method.task = \"optimize\" with [cell] range_split: ")
+            && e.contains("range_split with a force or stress is not supported on the k-point RKS")
             && e.contains("PBE: the k-point range-split RS-GDF RKS force and stress are validated for PBE0 only"),
         "{e}"
     );

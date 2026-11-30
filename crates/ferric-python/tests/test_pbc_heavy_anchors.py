@@ -382,7 +382,16 @@ def _cli_binary():
 
 
 def _cli_run_end(
-    tmp, system, mult, kind, functional, kmesh, task, rsgdf=False, steps=1
+    tmp,
+    system,
+    mult,
+    kind,
+    functional,
+    kmesh,
+    task,
+    rsgdf=False,
+    steps=1,
+    range_split=False,
 ):
     cli = _cli_binary()
     if cli is None:
@@ -417,6 +426,7 @@ def _cli_run_end(
         + 'exxdiv = "ewald"\nomega = 0.8\nn_radial = 20\nn_angular = 50\n'
         "neighbour_cutoff = 14.0\n"
         + ('jk = "rsgdf"\nauxbasis = "cc-pvdz-ri"\n' if rsgdf else "")
+        + ("range_split = true\n" if range_split else "")
         + ("stress = true\n" if task == "energy" else "")
         + extra
     )
@@ -702,3 +712,39 @@ def test_gamma_rks_scan_d_shell_force_matches_fd(h_spd):
     _, miss = _force_vs_fd("rks_g", H2, h_spd, "SCAN", 1)
     print(f"Gamma RKS SCAN d-shell force vs FD: {miss:.2e}")
     assert miss < FD_BAR
+
+
+# Issue #498: the range-split RS-GDF derivatives (library gate: k-point RKS /
+# ROKS PBE0) on the p-shell cell.
+SPLIT = dict(RSGDF, range_split=True)
+
+
+@pytest.mark.validation
+def test_kpoint_rks_pbe0_range_split_p_shell_force_and_stress_match_fd(h_sp):
+    _, fmiss = _force_vs_fd("rks_k", H2, h_sp, "PBE0", 1, **SPLIT)
+    _, smiss = _stress_vs_fd("rks_k", H2, h_sp, "PBE0", 1, X_ZZ_XY, **SPLIT)
+    print(f"k RKS PBE0 split RS-GDF p-shell: force {fmiss:.2e}, stress {smiss:.2e}")
+    assert fmiss < FD_BAR and smiss < STRESS_BAR
+
+
+@pytest.mark.validation
+def test_kpoint_rks_pbe0_range_split_p_shell_equals_the_cli(tmp_path, h_sp):
+    rec = _cli_run_end(
+        tmp_path, H2, 1, "rhf", "PBE0", KMESH, "optimize", True, 0, range_split=True
+    )
+    r = _run("rks_k", H2, h_sp, "PBE0", 1, with_gradient=True, **SPLIT)
+    dg = float(
+        np.abs(
+            r.gradient().ravel()
+            - np.array(rec["extra"]["final_gradient_hartree_per_bohr"])
+        ).max()
+    )
+    rec = _cli_run_end(
+        tmp_path, H2, 1, "rhf", "PBE0", KMESH, "energy", True, range_split=True
+    )
+    r = _run("rks_k", H2, h_sp, "PBE0", 1, with_stress=True, **SPLIT)
+    ds = float(
+        np.abs(r.stress() - np.array(rec["extra"]["stress_hartree_per_bohr3"])).max()
+    )
+    print(f"k RKS PBE0 split p-shell: binding - CLI force {dg:.2e}, stress {ds:.2e}")
+    assert dg < K_GDF_FORCE_BAR and ds < K_GDF_STRESS_BAR

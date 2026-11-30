@@ -623,7 +623,9 @@ def test_restricted_open_shell_derivatives_run_on_rsgdf(basis):
 
 
 def test_range_split_with_derivatives_is_refused(basis):
-    with pytest.raises(ValueError, match="range_split"):
+    with pytest.raises(
+        ValueError, match="range_split with a force or stress.*k-point UKS"
+    ):
         _uks(
             H3_ATOMS,
             basis,

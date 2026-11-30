@@ -61,6 +61,7 @@ CLI_BAR = 1e-12
 # The binding's k-point RS-GDF differs from the CLI's by kernel drift (the
 # k-point column rotation is `Auto` in the binding, `on` in the CLI).
 K_FORCE_CLI_BAR = 1e-7
+CLI_BAR_G = 1e-8
 K_STRESS_CLI_BAR = 1e-8
 KSCF = dict(SCF)
 GAMMA_SCF = dict(density_conv=1e-12, max_iter=400)
@@ -149,7 +150,12 @@ def test_gamma_rhf_split_force_and_stress_match_fd_of_own_energy(basis):
 def test_gamma_uhf_split_force_matches_fd_of_own_energy(basis):
     kw = dict(mult=2, a=H3_A)
     r = _gamma(
-        "run_uhf_gamma", H3_ATOMS, basis, with_gradient=True, with_stress=True, **kw,
+        "run_uhf_gamma",
+        H3_ATOMS,
+        basis,
+        with_gradient=True,
+        with_stress=True,
+        **kw,
         **SPLIT,
     )
     assert r.converged
@@ -170,10 +176,14 @@ def test_gamma_uhf_split_force_matches_fd_of_own_energy(basis):
 
 
 def test_kpoint_rhf_split_force_and_stress_match_fd_of_own_energy(basis):
-    r = _k("run_rhf_kpts", H2_ATOMS, basis, with_gradient=True, with_stress=True, **SPLIT)
+    r = _k(
+        "run_rhf_kpts", H2_ATOMS, basis, with_gradient=True, with_stress=True, **SPLIT
+    )
     assert r.converged
     _split_ran(r)
-    off = _k("run_rhf_kpts", H2_ATOMS, basis, with_gradient=True, with_stress=True, **OFF)
+    off = _k(
+        "run_rhf_kpts", H2_ATOMS, basis, with_gradient=True, with_stress=True, **OFF
+    )
     _not_the_unsplit_one("k RHF", r, off, "gradient")
     _not_the_unsplit_one("k RHF", r, off, "stress")
     _force_vs_fd(
@@ -194,7 +204,12 @@ def test_kpoint_rhf_split_force_and_stress_match_fd_of_own_energy(basis):
 def test_kpoint_uhf_split_force_matches_fd_of_own_energy(basis):
     kw = dict(mult=2, a=H3_A)
     r = _k(
-        "run_uhf_kpts", H3_ATOMS, basis, with_gradient=True, with_stress=True, **kw,
+        "run_uhf_kpts",
+        H3_ATOMS,
+        basis,
+        with_gradient=True,
+        with_stress=True,
+        **kw,
         **SPLIT,
     )
     assert r.converged
@@ -228,7 +243,70 @@ def test_kpoint_rohf_split_force_matches_fd_of_own_energy(basis):
 # `max_steps = 0` force / `[cell] stress = true` of the CLI on the SAME input
 # (crates/ferric-cli/tests/periodic_range_split_derivs.rs prints them; the CLI
 # equals the library bit for bit there).
-CLI_CONSTANTS: dict = {}
+CLI_RUN_END = {
+    # (energy, force row-major (2, 3), stress row-major (3, 3))
+    "gamma": (
+        -1.6589192490156577,
+        [
+            0.006593156086850253,
+            -0.010549955715892817,
+            0.1808334184553913,
+            -0.006593156086850185,
+            0.010549955715892704,
+            -0.18083341845539178,
+        ],
+        [
+            0.007252641640219599,
+            8.859452388018535e-6,
+            -0.0001463476212886222,
+            8.859452388018433e-6,
+            0.007247376639691454,
+            0.00023415295735874483,
+            -0.00014634762128862275,
+            0.00023415295735874542,
+            0.004072397952344361,
+        ],
+    ),
+    "k": (
+        -1.354633063814239,
+        [
+            0.004157013551740183,
+            -0.0066532042864373775,
+            -0.03431139159930269,
+            -0.004157013551740176,
+            0.006653204286437404,
+            0.034311391599301994,
+        ],
+        [
+            0.006126352282232904,
+            6.063933646173725e-6,
+            -5.9842191413329584e-5,
+            6.063933646174659e-6,
+            0.006124898727215347,
+            9.582476995417145e-5,
+            -5.984219141332825e-5,
+            9.582476995416973e-5,
+            -0.0031256023476115475,
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("route", ["gamma", "k"])
+def test_split_force_and_stress_equal_the_cli(basis, route):
+    e, g, sg = CLI_RUN_END[route]
+    if route == "gamma":
+        run = lambda **kw: _gamma("run_rhf_gamma", H2_ATOMS, basis, **kw)  # noqa: E731
+        bar_g, bar_s = CLI_BAR_G, CLI_BAR_G
+    else:
+        run = lambda **kw: _k("run_rhf_kpts", H2_ATOMS, basis, **kw)  # noqa: E731
+        bar_g, bar_s = K_FORCE_CLI_BAR, K_STRESS_CLI_BAR
+    r = run(with_gradient=True, with_stress=True, **SPLIT)
+    de = abs(r.energy - e)
+    dg = float(np.abs(r.gradient().ravel() - np.array(g)).max())
+    ds = float(np.abs(r.stress().ravel() - np.array(sg)).max())
+    print(f"{route}: binding - CLI energy {de:.2e}, force {dg:.2e}, stress {ds:.2e}")
+    assert de < 1e-8 and dg < bar_g and ds < bar_s
 
 
 # ─────────────────────────────────────────────────────────── refusals ──
@@ -239,7 +317,8 @@ def _refusal(fn, tail, *args, **kw):
     with pytest.raises(ValueError) as e:
         getattr(ferric, fn)(*args, **kw)
     msg = str(e.value)
-    assert msg.startswith(f"{fn}: range_split with a force or stress is not supported")
+    assert msg.startswith(f"{fn}: ")
+    assert "range_split with a force or stress is not supported" in msg, msg
     assert tail in msg, msg
     return msg
 
@@ -253,32 +332,62 @@ def test_unanchored_routes_are_refused_with_the_library_wording(basis, kw):
         "run_rohf_gamma",
         f"on the Gamma-point ROHF: the Gamma-point range-split RS-GDF force and "
         f"stress are {gamma_tail}",
-        _mol(H3_ATOMS, 2), lat, basis, **gdf, **kw,
+        _mol(H3_ATOMS, 2),
+        lat,
+        basis,
+        **gdf,
+        **kw,
     )
     _refusal(
         "run_rks_gamma",
-        f"on the Gamma-point RKS: the Gamma-point range-split RS-GDF force and "
-        f"stress are validated for RHF and UHF only (no Kohn-Sham split anchor); "
-        f"use a k-point mesh",
-        _mol(H2_ATOMS), lat, basis, "PBE0", **gdf, **kw,
+        "on the Gamma-point RKS: the Gamma-point range-split RS-GDF force and "
+        "stress are validated for RHF and UHF only (no Kohn-Sham split anchor); "
+        "use a k-point mesh",
+        _mol(H2_ATOMS),
+        lat,
+        basis,
+        "PBE0",
+        **gdf,
+        **kw,
     )
     _refusal(
-        "run_uks_gamma", "on the Gamma-point UKS",
-        _mol(H3_ATOMS, 2), lat, basis, "PBE0", **gdf, **kw,
+        "run_uks_gamma",
+        "on the Gamma-point UKS",
+        _mol(H3_ATOMS, 2),
+        lat,
+        basis,
+        "PBE0",
+        **gdf,
+        **kw,
     )
     _refusal(
         "run_uks_kpts",
         "on the k-point UKS: the range-split RS-GDF force and stress are validated "
         "for RHF, UHF, ROHF, and the RKS / ROKS PBE0 (k-point) routes; UKS has no "
         "split anchor",
-        _mol(H3_ATOMS, 2), lat, basis, "PBE0", KMESH, **gdf, **kw,
+        _mol(H3_ATOMS, 2),
+        lat,
+        basis,
+        "PBE0",
+        KMESH,
+        **gdf,
+        **kw,
     )
-    for fn, atoms, mult in [("run_rks_kpts", H2_ATOMS, 1), ("run_roks_kpts", H3_ATOMS, 2)]:
+    for fn, atoms, mult in [
+        ("run_rks_kpts", H2_ATOMS, 1),
+        ("run_roks_kpts", H3_ATOMS, 2),
+    ]:
         _refusal(
             fn,
             "B3LYP: the k-point range-split RS-GDF "
             f"{'RKS' if mult == 1 else 'ROKS'} force and stress are validated for PBE0 only",
-            _mol(atoms, mult), lat, basis, "B3LYP", KMESH, **gdf, **kw,
+            _mol(atoms, mult),
+            lat,
+            basis,
+            "B3LYP",
+            KMESH,
+            **gdf,
+            **kw,
         )
 
 
@@ -286,17 +395,34 @@ def test_unanchored_routes_are_refused_with_the_library_wording(basis, kw):
 def test_a_split_above_one_is_refused_for_every_derivative(basis, kw):
     tail = "the split derivatives are validated for lambda <= 1 (got 1.5)"
     _refusal(
-        "run_rhf_gamma", tail, _mol(H2_ATOMS), _lat(H2_A), basis,
-        jk="rsgdf", auxbasis=AUX, range_split=1.5, **kw,
+        "run_rhf_gamma",
+        tail,
+        _mol(H2_ATOMS),
+        _lat(H2_A),
+        basis,
+        jk="rsgdf",
+        auxbasis=AUX,
+        range_split=1.5,
+        **kw,
     )
     _refusal(
-        "run_rhf_kpts", tail, _mol(H2_ATOMS), _lat(H2_A), basis, KMESH,
-        jk="rsgdf", auxbasis=AUX, range_split=1.5, **kw,
+        "run_rhf_kpts",
+        tail,
+        _mol(H2_ATOMS),
+        _lat(H2_A),
+        basis,
+        KMESH,
+        jk="rsgdf",
+        auxbasis=AUX,
+        range_split=1.5,
+        **kw,
     )
 
 
 def test_a_split_with_no_derivative_request_is_unchanged(basis):
     """Energy runs keep accepting every split (the gate fires on a derivative
     request only), so lambda above 1 still runs as an energy."""
-    r = _gamma("run_rhf_gamma", H2_ATOMS, basis, jk="rsgdf", auxbasis=AUX, range_split=1.5)
+    r = _gamma(
+        "run_rhf_gamma", H2_ATOMS, basis, jk="rsgdf", auxbasis=AUX, range_split=1.5
+    )
     assert r.converged and r.gradient() is None and r.stress() is None

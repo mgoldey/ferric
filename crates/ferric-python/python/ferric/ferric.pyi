@@ -3603,7 +3603,10 @@ def run_rhf_gamma(
     (the unsplit build bit for bit), True = lambda 1, a number > 0 = lambda.
     Moves the short-range blocks whose Fourier transform converges in the
     long-range G sphere to G space (lambda <= 1 adds no G vectors). rsgdf
-    ENERGY only: ValueError with jk="dense" or with_gradient/with_stress.
+    only: ValueError with jk="dense". with_gradient / with_stress differentiate
+    the split (lambda <= 1) for run_rhf_gamma / run_uhf_gamma and, at a k-point
+    mesh, RHF, UHF, ROHF and RKS / ROKS PBE0; every other route is a ValueError
+    (the library gate ferric_pbc::rsgdf::split_gate).
     Every Gamma binding below takes the same range_split.
 
     gdf_omega (default None): the RS-GDF Ewald split omega_gdf in 1/Angstrom

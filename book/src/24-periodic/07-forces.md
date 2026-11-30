@@ -362,7 +362,9 @@ a NaN is refused.
 - The lattice is fixed; there is no lattice-vector relaxation.
   `task = "frequencies"` is an error for a cell.
 - VV10 is refused on every periodic derivative path.
-- `range_split` is refused with `task = "optimize"`.
+- `range_split` with `task = "optimize"` or `stress = true` follows the library gate
+  (`ferric_pbc::rsgdf::split_gate`): Gamma-point RHF and UHF, and at a `kmesh` RHF, UHF,
+  ROHF and RKS / ROKS with PBE0, for $\lambda \le 1$; every other route is refused.
 
 ## Sources {#forces-sources}
 
