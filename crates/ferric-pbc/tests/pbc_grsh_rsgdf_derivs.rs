@@ -244,3 +244,63 @@ fn gamma_rsgdf_rsh_force_matches_fd() {
 const ANCHOR_TOL: f64 = 1e-9;
 /// FD bar at h = 1e-4.
 const FD_BAR: f64 = 5e-8;
+
+/// (4) THE ROUTED DERIVATIVE CHARGES THE KEPT EXCHANGE (issue #498 review).
+/// The k-point stress ledger counts its workspace only, while the
+/// `GammaRshExchange` (here an RS-GDF fit pair) stays resident. Physics: the
+/// stress needs `w` bytes of workspace, so a total budget `w` cannot also
+/// hold the exchange; `gamma_rsh::derivative_budget` hands the stress
+/// `budget - resident`. Artifact: a caller passing the full budget runs at
+/// `w` (the old behaviour); with the exchange charged it fails the ledger,
+/// and an ample budget changes no bit.
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rsh_derivative_budget_charges_the_kept_exchange() {
+    let g = gamma_run(cell_at(&H2), Sp::Rks, CAM, ExxDiv::Ewald, Jk::RsGdf);
+    let ex_bytes = g.ex.resident_bytes();
+    assert!(ex_bytes > 1024, "the kept fit is a real cost: {ex_bytes}");
+    let GCfg::R(d) = &g.cfg else { unreachable!() };
+    let run = |budget: usize| {
+        let sc = ferric_pbc::kstress::KStressConfig {
+            budget_bytes: Some(budget),
+            ..Default::default()
+        };
+        ferric_pbc::gamma_rsh::gamma_rks_rsh_stress(
+            &g.cell,
+            &g.prep,
+            &hcore_cfg(),
+            &g.scf,
+            d,
+            &g.ex,
+            &sc,
+        )
+    };
+    // The smallest budget the stress WORKSPACE alone passes (bisection).
+    let (mut lo, mut hi) = (1usize, rs::AMPLE);
+    assert!(run(lo).is_err());
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if run(mid).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    assert!(run(hi).is_ok());
+    // `hi` total with the exchange resident (+ 0 of the SCF's J/K, a lower
+    // bound) leaves less than the workspace: the ledger refuses.
+    let left = ferric_pbc::gamma_rsh::derivative_budget(Some(hi), &g.ex, 0);
+    assert!(left < hi, "{left} vs {hi}");
+    let e = run(left).expect_err("workspace + kept exchange exceeds the budget");
+    eprintln!("workspace {hi} B, exchange {ex_bytes} B; budget {left} refused: {e}");
+    // An ample budget: the charged budget changes no bit.
+    let a = run(rs::AMPLE).unwrap().sigma;
+    let b = run(ferric_pbc::gamma_rsh::derivative_budget(
+        Some(rs::AMPLE),
+        &g.ex,
+        0,
+    ))
+    .unwrap()
+    .sigma;
+    assert_eq!(a, b);
+}

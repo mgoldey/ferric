@@ -2599,13 +2599,32 @@ impl GradJk<'_> {
     /// (`ferric_pbc::budget::derivative_budget`, as the k-point
     /// `KRetained::derivative_budget`).
     fn derivative_budget(&self, plan: &PeriodicPlan) -> Option<usize> {
-        let resident = match self {
-            GradJk::Dense(e) => e.resident_bytes(),
-            GradJk::Fit(f) => f.gdf.resident_bytes(),
-        };
         Some(ferric_pbc::budget::derivative_budget(
             budget_bytes(plan),
-            resident,
+            self.resident_bytes(),
+        ))
+    }
+
+    /// Bytes of the SCF's own J/K object.
+    fn resident_bytes(&self) -> usize {
+        match self {
+            GradJk::Dense(e) => e.resident_bytes(),
+            GradJk::Fit(f) => f.gdf.resident_bytes(),
+        }
+    }
+
+    /// The budget a ROUTED range-separated-hybrid force or stress may spend:
+    /// the plan's budget minus the kept exchange `ex` AND this SCF J/K, both
+    /// alive beside the k-point derivative's workspace.
+    fn rsh_derivative_budget(
+        &self,
+        plan: &PeriodicPlan,
+        ex: &ferric_pbc::gamma_rsh::GammaRshExchange,
+    ) -> Option<usize> {
+        Some(ferric_pbc::gamma_rsh::derivative_budget(
+            budget_bytes(plan),
+            ex,
+            self.resident_bytes(),
         ))
     }
 }
@@ -2653,6 +2672,7 @@ fn routed_rks_gradient(
     plan: &PeriodicPlan,
     s: &Setup,
     sys: &GammaSystem,
+    jk: &GradJk<'_>,
     scf: &ScfResult,
     c: &GammaRksConfig,
     rsh_k: Option<&ferric_pbc::gamma_rsh::GammaRshExchange>,
@@ -2660,7 +2680,7 @@ fn routed_rks_gradient(
     let (cell, prep, hcfg) = (&s.cell, &s.prep, &sys.hcfg);
     if let Some(ex) = rsh_k {
         let kg = KGradConfig {
-            budget_bytes: budget_bytes(plan),
+            budget_bytes: jk.rsh_derivative_budget(plan, ex),
             ..Default::default()
         };
         let g = ferric_pbc::gamma_rsh::gamma_rks_rsh_gradient(cell, prep, hcfg, scf, c, ex, &kg)?;
@@ -2762,7 +2782,7 @@ fn gamma_energy_and_gradient(
             )?;
             require_converged(plan, &r.scf)?;
             let scf = &r.scf;
-            if let Some(g) = routed_rks_gradient(plan, s, sys, scf, &c, rsh_k.as_ref())? {
+            if let Some(g) = routed_rks_gradient(plan, s, sys, &jk, scf, &c, rsh_k.as_ref())? {
                 return Ok((scf.energy, g));
             }
             let g = match &jk {
@@ -2816,7 +2836,7 @@ fn gamma_uks_energy_and_gradient(
     let g = match (rsh_k.as_ref(), jk) {
         (Some(ex), _) => {
             let kg = KGradConfig {
-                budget_bytes: budget_bytes(plan),
+                budget_bytes: jk.rsh_derivative_budget(plan, ex),
                 ..Default::default()
             };
             ferric_pbc::gamma_rsh::gamma_uks_rsh_gradient(cell, prep, hcfg, scf, &c, ex, &kg)?.grad
@@ -2859,7 +2879,7 @@ fn gamma_roks_energy_and_gradient(
     let g = match (rsh_k.as_ref(), jk) {
         (Some(ex), _) => {
             let kg = KGradConfig {
-                budget_bytes: budget_bytes(plan),
+                budget_bytes: jk.rsh_derivative_budget(plan, ex),
                 ..Default::default()
             };
             ferric_pbc::gamma_rsh::gamma_roks_rsh_gradient(cell, prep, hcfg, scf, &c, ex, &kg)?.grad
@@ -2882,6 +2902,7 @@ fn routed_rks_stress(
     plan: &PeriodicPlan,
     s: &Setup,
     sys: &GammaSystem,
+    jk: &GradJk<'_>,
     scf: &ScfResult,
     c: &GammaRksConfig,
     rsh_k: Option<&ferric_pbc::gamma_rsh::GammaRshExchange>,
@@ -2889,7 +2910,7 @@ fn routed_rks_stress(
     let (cell, prep, hcfg) = (&s.cell, &s.prep, &sys.hcfg);
     if let Some(ex) = rsh_k {
         let kc = KStressConfig {
-            budget_bytes: budget_bytes(plan),
+            budget_bytes: jk.rsh_derivative_budget(plan, ex),
             ..Default::default()
         };
         let st = ferric_pbc::gamma_rsh::gamma_rks_rsh_stress(cell, prep, hcfg, scf, c, ex, &kc)?;
@@ -3000,7 +3021,9 @@ fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricErro
                 &c,
             )?;
             gamma_stress_report(plan, &r.scf, || {
-                if let Some(sigma) = routed_rks_stress(plan, s, &sys, &r.scf, &c, rsh_k.as_ref())? {
+                if let Some(sigma) =
+                    routed_rks_stress(plan, s, &sys, &jk, &r.scf, &c, rsh_k.as_ref())?
+                {
                     return Ok(sigma);
                 }
                 Ok(sig(match &jk {
@@ -3027,7 +3050,7 @@ fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricErro
             gamma_stress_report(plan, &r.scf, || {
                 if let Some(ex) = rsh_k.as_ref() {
                     let kc = KStressConfig {
-                        budget_bytes: budget_bytes(plan),
+                        budget_bytes: jk.rsh_derivative_budget(plan, ex),
                         ..Default::default()
                     };
                     let st = ferric_pbc::gamma_rsh::gamma_uks_rsh_stress(

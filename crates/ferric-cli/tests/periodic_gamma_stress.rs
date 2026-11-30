@@ -342,6 +342,39 @@ fn gamma_uks_hse06_stress_equals_the_library() {
     hse06_anchor("g-uks-hse-s", "g-uks-hse-s-sib", Spin::Uks);
 }
 
+/// The routed Gamma range-separated-hybrid stress charges what stays resident
+/// beside its workspace (issue #498 review): the kept exchange
+/// (`GammaRshExchange::resident_bytes`) and the SCF's own J/K, which the
+/// k-point stress ledger does not count. A `[memory] budget_gb` that fits the
+/// workspace ALONE but not workspace + exchange used to run (the full budget
+/// was handed to the stress); it must now fail with the ledger's typed error.
+/// The thresholds come from the library's own ledger (bisection), not
+/// hard-coded bytes.
+#[test]
+fn gamma_rsh_stress_charges_the_kept_exchange() {
+    let base = Run {
+        rsgdf: true,
+        ..gamma("g-rsh-budget", Spin::Rks, "HSE06")
+    };
+    let (workspace, exchange) = rsh_stress_memory(&base);
+    eprintln!("workspace {workspace} B, kept exchange {exchange} B");
+    assert!(exchange > 1024, "the kept exchange must be a real cost");
+    // Fits the workspace alone, not workspace + exchange (+ the SCF's J/K).
+    let between = workspace + exchange / 2;
+    let e = refused(&Run {
+        budget_bytes: Some(between),
+        ..Run {
+            tag: "g-rsh-budget-tight",
+            ..base
+        }
+    });
+    eprintln!("refused at {between} B: {e}");
+    assert!(
+        e.contains("ferric-pbc k stress") && e.contains("byte budget left"),
+        "budget {between} B must fail the stress ledger: {e}"
+    );
+}
+
 /// What the library keeps refusing, by name, through the CLI (the gates are
 /// the library's own; this pins the wording and that the key is named).
 #[test]

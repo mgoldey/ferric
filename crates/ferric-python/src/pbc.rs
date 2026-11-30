@@ -783,6 +783,14 @@ enum GammaInts {
 }
 
 impl GammaInts {
+    /// Bytes of the SCF's own J/K object, resident while a derivative runs.
+    fn resident_bytes(&self) -> usize {
+        match self {
+            GammaInts::Dense(e) => e.resident_bytes(),
+            GammaInts::RsGdf(g) => g.resident_bytes(),
+        }
+    }
+
     fn scf(&self) -> GammaUhfIntegrals<'_> {
         match self {
             GammaInts::Dense(e) => GammaUhfIntegrals::DenseAft(e),
@@ -1549,10 +1557,30 @@ fn run_open_roks(
     Ok(ks_open_parts!(r, derivs))
 }
 
-/// The derivative budget of a routed Gamma range-separated derivative.
-fn routed_kgrad(s: &PbcSetup) -> KGradConfig {
+/// The derivative budget of a routed Gamma range-separated derivative: the
+/// setup's budget minus the kept exchange `ex` and the SCF's own J/K
+/// (`sys.ints`), both alive beside the k-point workspace
+/// (`ferric_pbc::gamma_rsh::derivative_budget`).
+fn routed_budget(
+    s: &PbcSetup,
+    sys: &GammaSystem,
+    ex: &ferric_pbc::gamma_rsh::GammaRshExchange,
+) -> Option<usize> {
+    Some(ferric_pbc::gamma_rsh::derivative_budget(
+        s.budget_bytes,
+        ex,
+        sys.ints.resident_bytes(),
+    ))
+}
+
+/// The gradient config of a routed Gamma range-separated derivative.
+fn routed_kgrad(
+    s: &PbcSetup,
+    sys: &GammaSystem,
+    ex: &ferric_pbc::gamma_rsh::GammaRshExchange,
+) -> KGradConfig {
     KGradConfig {
-        budget_bytes: s.budget_bytes,
+        budget_bytes: routed_budget(s, sys, ex),
         ..Default::default()
     }
 }
@@ -1571,13 +1599,20 @@ fn gamma_uks_rsh_derivs(
     use ferric_pbc::gamma_rsh::{gamma_uks_rsh_gradient, gamma_uks_rsh_stress};
     let mut out = Derivs::default();
     if s.derivs.gradient {
-        let g =
-            gamma_uks_rsh_gradient(&s.cell, &s.prep, &sys.hcfg, scf, cfg, ex, &routed_kgrad(s))?;
+        let g = gamma_uks_rsh_gradient(
+            &s.cell,
+            &s.prep,
+            &sys.hcfg,
+            scf,
+            cfg,
+            ex,
+            &routed_kgrad(s, sys, ex),
+        )?;
         out.gradient = Some(g.grad);
     }
     if s.derivs.stress {
         let scfg = KStressConfig {
-            budget_bytes: s.budget_bytes,
+            budget_bytes: routed_budget(s, sys, ex),
             ..Default::default()
         };
         let st = gamma_uks_rsh_stress(&s.cell, &s.prep, &sys.hcfg, scf, cfg, ex, &scfg)?;
@@ -1610,7 +1645,7 @@ fn gamma_roks_rsh_force(
             scf,
             cfg,
             ex,
-            &routed_kgrad(s),
+            &routed_kgrad(s, sys, ex),
         )?;
         out.gradient = Some(g.grad);
     }
@@ -2226,13 +2261,13 @@ fn gamma_rsh_derivatives(
     use ferric_pbc::gamma_rsh::{gamma_rks_rsh_gradient, gamma_rks_rsh_stress};
     let mut out = Derivs::default();
     if s.derivs.gradient {
-        let gcfg = routed_kgrad(s);
+        let gcfg = routed_kgrad(s, sys, ex);
         let g = gamma_rks_rsh_gradient(&s.cell, &s.prep, &sys.hcfg, scf, cfg, ex, &gcfg)?;
         out.gradient = Some(g.grad);
     }
     if s.derivs.stress {
         let scfg = KStressConfig {
-            budget_bytes: s.budget_bytes,
+            budget_bytes: routed_budget(s, sys, ex),
             ..Default::default()
         };
         let st = gamma_rks_rsh_stress(&s.cell, &s.prep, &sys.hcfg, scf, cfg, ex, &scfg)?;

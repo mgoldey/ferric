@@ -128,6 +128,8 @@ pub struct Run<'a> {
     pub steps: usize,
     /// `[cell] range_split = true` (the RS-GDF split at the default lambda).
     pub range_split: bool,
+    /// `[memory] budget_gb` as BYTES (`None` = no `[memory]` table).
+    pub budget_bytes: Option<usize>,
 }
 
 impl<'a> Run<'a> {
@@ -144,6 +146,7 @@ impl<'a> Run<'a> {
             sp: false,
             steps: 0,
             range_split: false,
+            budget_bytes: None,
         }
     }
     fn atoms(&self) -> Vec<[f64; 3]> {
@@ -265,6 +268,7 @@ omega = {OMEGA}
 {jk}
 {stress}
 {tail}
+{memory}
 "#,
             xyz = xyz_path.display(),
             mult = r.spin.mult(),
@@ -283,6 +287,11 @@ omega = {OMEGA}
                 format!("[dft]\nfunctional = \"{}\"", r.functional)
             },
             json = dir.join("run.jsonl").display(),
+            // bytes / 2^30 is exact in f64 and `{:?}` round-trips it.
+            memory = r.budget_bytes.map_or(String::new(), |b| format!(
+                "[memory]\nbudget_gb = {:?}",
+                b as f64 / 1073741824.0
+            )),
             a = A_BOHR,
         ),
     )
@@ -762,6 +771,42 @@ fn lib_gamma_stress(r: &Run) -> (f64, Vec<f64>) {
             scf.energy,
             s.expect("stress").iter().flatten().copied().collect(),
         )
+    })
+}
+
+/// The memory the routed Gamma range-separated-hybrid STRESS of `r` needs,
+/// measured on the library's own ledger: `(workspace, exchange)` = the
+/// smallest `KStressConfig::budget_bytes` the stress passes with the kept
+/// exchange NOT charged (bisection on the one SCF, to a quarter of the
+/// exchange), and
+/// `GammaRshExchange::resident_bytes` of the exchange that stays alive.
+pub fn rsh_stress_memory(r: &Run) -> (usize, usize) {
+    assert!(!r.kpoints && matches!(r.spin, Spin::Rks | Spin::Uks));
+    with_gamma(r, None, |cell, prep, hcfg, scf, cfg, ex| {
+        let run = |budget: usize| {
+            let sc = KStressConfig {
+                budget_bytes: Some(budget),
+                ..Default::default()
+            };
+            match cfg {
+                GammaCfg::Rks(c) => gamma_rks_rsh_stress(cell, prep, hcfg, scf, c, ex, &sc),
+                GammaCfg::Uks(c) => gamma_uks_rsh_stress(cell, prep, hcfg, scf, c, ex, &sc),
+                GammaCfg::Roks(_) => unreachable!(),
+            }
+            .map(|_| ())
+        };
+        let tol = (ex.resident_bytes() / 4).max(1);
+        let (mut lo, mut hi) = (1usize, 1usize << 34);
+        assert!(run(lo).is_err() && run(hi).is_ok());
+        while hi - lo > tol {
+            let mid = lo + (hi - lo) / 2;
+            if run(mid).is_ok() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        (hi, ex.resident_bytes())
     })
 }
 
