@@ -36,6 +36,17 @@
 //!
 //! Measured (2026-10-26, test profile, one test at a time): bit-equal; k-point
 //! HSE06 30 s, Gamma CAM-B3LYP 20 s; the FD anchor 9 s.
+//!
+//! Issue #498 (e) additions, same cells (release profile, 2026-11-30, a loaded
+//! box: bit-equal, each with a sibling that must differ): k-point RKS TPSS
+//! force 22 s and stress 32 s (SCAN sibling 2.0e-3 / 2.5e-5), Gamma RKS SCAN
+//! force 27 s (TPSS sibling 2.3e-3), k-point RKS CAM-B3LYP force 25 s and
+//! stress 39 s and Gamma RKS HSE06 force 28 s, all on RS-GDF (dense-AFT
+//! sibling 5.3e-5 / 1.2e-6 / 7.4e-6). All use `max_steps = 0`.
+
+// Both harnesses (`heavy_anchors_cli`, `open_rsh_cli`) include the same
+// `support/cli_bin.rs`, each from its own module.
+#![allow(clippy::duplicate_mod)]
 
 mod heavy_anchors_cli;
 
@@ -103,3 +114,81 @@ const FD_H: f64 = 1e-4;
 /// Measured miss 5.2e-10 (the h^2 floor of the H/STO-3G cells); bar ~100x
 /// that and ~900x below the p-lowering mutant's 4.6e-5.
 const FD_BAR: f64 = 5e-8;
+
+// ───────────────── issue #498 (e): TPSS, Gamma SCAN, RS-GDF (p shell) ──
+//
+// CLI force / stress at the INPUT geometry (`max_steps = 0`) == library bit for
+// bit, plus a SIBLING a mis-route would have produced (another functional or
+// the dense-AFT J/K) that must differ. The ROKS, UKS-on-RS-GDF and heavier
+// routes are in `validation_periodic_heavy_anchors.rs`.
+
+mod open_rsh_cli;
+use open_rsh_cli as rs;
+
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn kpoint_rks_tpss_force_p_shell_equals_the_library_bit_for_bit() {
+    let tag = "krks-tpss-p";
+    let (x, g) = force_anchor_steps(tag, H2_SP, "rhf", "TPSS", "[1, 1, 2]", lib_krks_force, 0);
+    let (_, scan) = lib_krks_force(&H2_SP, "SCAN", &x);
+    assert_sibling_differs(tag, "SCAN", &g, &scan, 1e-4);
+}
+
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn kpoint_rks_tpss_stress_p_shell_equals_the_library_bit_for_bit() {
+    let tag = "krks-tpss-p-stress";
+    let s = stress_anchor(tag, H2_SP, "rhf", "TPSS", lib_krks_stress);
+    let (_, scan) = lib_krks_stress(&H2_SP, "SCAN");
+    assert_sibling_differs(tag, "SCAN", &s, &scan, 1e-6);
+}
+
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rks_scan_force_p_shell_equals_the_library_bit_for_bit() {
+    let tag = "grks-scan-p";
+    let (x, g) = force_anchor_steps(tag, H2_SP, "rhf", "SCAN", "", lib_gamma_rks_mgga_force, 0);
+    let (_, tpss) = lib_gamma_rks_mgga_force(&H2_SP, "TPSS", &x);
+    assert_sibling_differs(tag, "TPSS", &g, &tpss, 1e-4);
+}
+
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rks_hse06_rsgdf_force_p_shell_equals_the_library_bit_for_bit() {
+    let r = rs::Run {
+        sp: true,
+        rsgdf: true,
+        kpoints: false,
+        ..rs::Run::new("rs-grks-hse-f", rs::Spin::Rks, "HSE06", "optimize")
+    };
+    let c = rs::force_anchor(&r);
+    let (_, dense) = rs::lib_force(&r.with("HSE06", false), Some(&c.1));
+    assert_sibling_differs(r.tag, "dense-AFT J/K", &c.2, &dense, 1e-6);
+}
+
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn kpoint_rks_cam_b3lyp_rsgdf_force_p_shell_equals_the_library_bit_for_bit() {
+    let tag = "rs-krks-cam-f";
+    let (x, g) = force_anchor_cell(
+        tag,
+        H2_SP,
+        "rhf",
+        CAM,
+        "[1, 1, 2]",
+        lib_krks_force_rsgdf,
+        0,
+        RSGDF_KEYS,
+    );
+    let (_, dense) = lib_krks_force(&H2_SP, CAM, &x);
+    assert_sibling_differs(tag, "dense-AFT J/K", &g, &dense, 1e-6);
+}
+
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn kpoint_rks_cam_b3lyp_rsgdf_stress_p_shell_equals_the_library_bit_for_bit() {
+    let tag = "rs-krks-cam-s";
+    let s = stress_anchor_cell(tag, H2_SP, "rhf", CAM, lib_krks_stress_rsgdf, RSGDF_KEYS);
+    let (_, dense) = lib_krks_stress(&H2_SP, CAM);
+    assert_sibling_differs(tag, "dense-AFT J/K", &s, &dense, 1e-8);
+}
