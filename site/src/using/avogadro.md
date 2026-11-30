@@ -39,10 +39,17 @@ install by hand:
    git clone https://github.com/mgoldey/avogadro-ferric.git <plugins>/avogadro-ferric
    ```
 
-   where `<plugins>` is `~/.local/share/OpenChemistry/Avogadro/plugins` for a
-   native Avogadro, or
+   where `<plugins>` is, for a native Avogadro,
+   `~/.local/share/OpenChemistry/Avogadro/plugins` on Linux,
+   `~/Library/Application Support/OpenChemistry/Avogadro/plugins` on macOS and
+   `%LOCALAPPDATA%\OpenChemistry\Avogadro\plugins` on Windows, or
    `~/.var/app/org.openchemistry.Avogadro2/data/OpenChemistry/Avogadro/plugins`
-   for the Flathub build.
+   for the Flathub build. Avogadro's Extensions > Manage Plugins… "Install from
+   Directory" action also places a local copy correctly. The mirror is synced
+   from `plugins/avogadro-ferric` in this repository and can lag behind it: if
+   its `pyproject.toml` does not list your platform under
+   `[tool.pixi.workspace] platforms`, copy `plugins/avogadro-ferric` from a
+   ferric checkout instead.
 2. Install its environment, which installs ferric from PyPI:
    `pixi install --manifest-path <plugins>/avogadro-ferric/pyproject.toml`
    (Flathub: `flatpak run --command=pixi org.openchemistry.Avogadro2 install --manifest-path …`).
