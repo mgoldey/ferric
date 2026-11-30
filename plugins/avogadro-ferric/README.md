@@ -57,11 +57,15 @@ flatpak run --command=pixi org.openchemistry.Avogadro2 install \
 
 On a native (non-Flatpak) Avogadro the plugin directory is
 `~/.local/share/OpenChemistry/Avogadro/plugins/` on Linux,
-`~/Library/Application Support/OpenChemistry/Avogadro/plugins/` on macOS and
-`%LOCALAPPDATA%\OpenChemistry\Avogadro\plugins\` on Windows, and `pixi install
+`~/Library/Application Support/OpenChemistry/Avogadro/plugins/` on macOS (quote
+it in a shell: it contains a space) and
+`%LOCALAPPDATA%\OpenChemistry\Avogadro\plugins\` on Windows (in PowerShell,
+`$env:LOCALAPPDATA\OpenChemistry\Avogadro\plugins`), and `pixi install
 --manifest-path …` runs with your own pixi. Avogadro's Extensions > Manage
-Plugins… also has an "Install from Directory" action that copies the plugin
-into the right place on any platform. The standalone mirror is synced from this
+Plugins… also has an "Install from Directory" action that works on any
+platform. It links the directory when it can and copies it otherwise, so keep
+the source directory in place after installing: deleting a linked checkout
+removes the plugin. The standalone mirror is synced from this
 directory and can lag behind it; if its `pyproject.toml` does not yet list your
 platform under `[tool.pixi.workspace] platforms`, copy `plugins/avogadro-ferric`
 from a ferric checkout instead.
