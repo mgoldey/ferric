@@ -716,9 +716,16 @@ fn stress_refusals_name_the_toml_key() {
         "{e}"
     );
     let rhf = CASES[0];
-    let e = refused(rhf, "gamma", "rhf", "stress = true", "");
+    // The Gamma point has the stress (`periodic_gamma_stress.rs`); the same
+    // library gate refuses an unvalidated hybrid there too, naming the key.
+    let wb = Case {
+        tag: "wb",
+        route: Route::Rks,
+        functional: "HYB_GGA_XC_WB97X",
+    };
+    let e = refused(wb, "gamma-wb", "rhf", "stress = true", "");
     assert!(
-        e.contains("[cell] stress = true") && e.contains("kmesh"),
+        e.contains("[cell] stress = true") && e.contains(want),
         "{e}"
     );
     let e = refused(rhf, "opt", "rhf", km, "task = \"optimize\"");

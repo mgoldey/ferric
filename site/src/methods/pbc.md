@@ -80,8 +80,10 @@ print(res.energy, res.stress())
 - Charged cells are an error.
 - No lattice-vector relaxation: `task = "optimize"` moves atoms at a fixed
   lattice. `task = "frequencies"` is an error.
-- Gamma-point stress is Python-only; the CLI `stress = true` requires
-  `kmesh`.
+- The CLI `stress = true` runs at the Gamma point as well as with `kmesh`,
+  through the same library gates as Python `with_stress=True` (the Gamma ROKS
+  range-separated hybrid stress and ROHF / ROKS stress on RS-GDF J/K stay
+  refused by name).
 - The dense AFT builder is toy-scale by construction (memory `8 nao⁴` bytes,
   G count growing as `Ω p_max^{3/2}`); production-size cells need
   `jk = "rsgdf"`.

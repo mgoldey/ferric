@@ -1029,11 +1029,7 @@ pub(crate) struct Derivs {
     pub(crate) stress: Option<Array2<f64>>,
 }
 
-/// The refusal for the one missing Rust entry point: ROHF/ROKS stress on
-/// RS-GDF J/K (`ferric_pbc::stress` has dense-AFT ROHF/ROKS only).
-pub(crate) const RO_RSGDF_STRESS_MSG: &str =
-    "the ROHF/ROKS stress is implemented on the dense-AFT J/K only (no RS-GDF \
-     ROHF/ROKS stress entry point exists); use jk=\"dense\" or drop the stress request";
+pub(crate) use ferric_pbc::stress::RO_RSGDF_STRESS_MSG;
 
 /// Analytic Gamma-point forces / stress of a converged SCF (`ferric_pbc::grad`,
 /// `ferric_pbc::stress`). The Rust side refuses a non-converged or

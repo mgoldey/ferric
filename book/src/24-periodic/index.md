@@ -55,5 +55,6 @@ input reference, `site/src/reference/input.md`, `[cell]` section):
 | MP2, dRPA (RHF reference) | yes | yes | per route | no | no |
 
 "Per route" means the input reference lists which spin route and builder
-runs; anything it does not list is an error, not a fallback. The Gamma-point
-stress is Python-only (`with_stress=True`); the CLI `[cell] stress` needs a mesh.
+runs; anything it does not list is an error, not a fallback. The stress is
+available at the Gamma point and on a mesh from both Python
+(`with_stress=True`) and the CLI (`[cell] stress = true`).

@@ -73,7 +73,8 @@ P   1   1.00
 ";
 
 /// The SCF family of a run (`[method] kind` "rhf" / "uhf" / "rohf" with a
-/// functional = RKS / UKS / ROKS).
+/// functional = RKS / UKS / ROKS; an EMPTY functional writes no `[dft]`
+/// section: plain RHF / UHF / ROHF).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Spin {
     Rks,
@@ -252,8 +253,7 @@ multiplicity = {mult}
 [method]
 kind = "{kind}"
 task = "{task}"
-[dft]
-functional = "{f}"
+{dft}
 [output]
 json = "{json}"
 [cell]
@@ -262,9 +262,7 @@ lattice = [[{a:?}, 0.0, 0.0], [0.0, {a:?}, 0.0], [0.0, 0.0, {c:?}]]
 {kmesh}
 exxdiv = "ewald"
 omega = {OMEGA}
-n_radial = {N_RADIAL}
-n_angular = {N_ANGULAR}
-neighbour_cutoff = {CUTOFF_BOHR}
+{xc_grid}
 {jk}
 {stress}
 {tail}
@@ -273,7 +271,18 @@ neighbour_cutoff = {CUTOFF_BOHR}
             mult = r.spin.mult(),
             basis = basis_toml(r, &dir),
             kind = r.spin.kind(),
-            f = r.functional,
+            xc_grid = if r.functional.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "n_radial = {N_RADIAL}\nn_angular = {N_ANGULAR}\nneighbour_cutoff = {CUTOFF_BOHR}"
+                )
+            },
+            dft = if r.functional.is_empty() {
+                String::new()
+            } else {
+                format!("[dft]\nfunctional = \"{}\"", r.functional)
+            },
             json = dir.join("run.jsonl").display(),
             a = A_BOHR,
         ),
@@ -413,7 +422,7 @@ pub fn cell_at(r: &Run, at: Option<&[f64]>) -> (Cell, PreparedBasis) {
     (cell, prep)
 }
 
-fn aux_of(cell: &Cell, rsgdf: bool) -> Option<PreparedBasis> {
+pub fn aux_of(cell: &Cell, rsgdf: bool) -> Option<PreparedBasis> {
     rsgdf.then(|| PreparedBasis::new(cell.mol(), &basis::bundled("cc-pvdz-ri").unwrap()).unwrap())
 }
 
@@ -456,7 +465,7 @@ fn kdense() -> KDenseAftConfig {
 }
 
 /// `crate::periodic::rsgdf_config` (no budget, no range split).
-fn rsgdf_cfg(rsgdf: bool) -> RsGdfConfig {
+pub fn rsgdf_cfg(rsgdf: bool) -> RsGdfConfig {
     RsGdfConfig {
         omega: DEFAULT_RSGDF_OMEGA,
         sr_column_rotation: rotation(rsgdf),
@@ -608,7 +617,7 @@ fn lib_k_stress(r: &Run) -> (f64, Vec<f64>) {
 }
 
 /// `crate::periodic::rsh_sizing` of a run without `[memory]` or a range split.
-fn sizing(rsgdf: bool) -> GammaRshSizing {
+pub fn sizing(rsgdf: bool) -> GammaRshSizing {
     GammaRshSizing {
         rsgdf_omega: DEFAULT_RSGDF_OMEGA,
         budget_bytes: None,
@@ -622,7 +631,7 @@ fn sizing(rsgdf: bool) -> GammaRshSizing {
 }
 
 /// `crate::periodic::gamma_scf_config` (density_conv 1e-10, 200 iterations).
-fn gamma_scf() -> RhfConfig {
+pub fn gamma_scf() -> RhfConfig {
     RhfConfig::default()
         .with_guess(ferric_scf::options::Guess::Core)
         .with_density_conv(1e-10)
@@ -727,9 +736,10 @@ fn lib_gamma_force(r: &Run, x: Option<&[f64]>) -> (f64, Vec<f64>) {
 
 /// Library Gamma RKS / UKS `(E, sigma row-major)` of a range-separated
 /// hybrid at the fixture geometry (`gamma_*_rsh_stress` on the kept
-/// exchange). The CLI has no Gamma stress: this is the library side of the
-/// Python `run_rks_gamma` / `run_uks_gamma(with_stress=True)` pins (the
-/// binding's Gamma settings are the CLI's ones restated here).
+/// exchange): the library side of the CLI `[cell] stress = true` Gamma
+/// anchors and of the Python `run_rks_gamma` / `run_uks_gamma(with_stress=
+/// True)` pins (the binding's Gamma settings are the CLI's ones restated
+/// here).
 fn lib_gamma_stress(r: &Run) -> (f64, Vec<f64>) {
     with_gamma(r, None, |cell, prep, hcfg, scf, cfg, ex| {
         let sc = KStressConfig::default();

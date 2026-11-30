@@ -1,0 +1,387 @@
+//! Issue #498 (Gamma-point stress in the CLI): `[cell] stress = true` without
+//! `kmesh`, per-commit anchors. The harness is `open_rsh_cli/mod.rs` (the
+//! real `ferric-cli` binary, the run log's `run_end` record, the library
+//! called on the SAME cell with the CLI's configs restated).
+//!
+//! EXACTNESS ANCHOR (CLI vs library, BIT FOR BIT): the CLI energy and the
+//! 3x3 stress tensor (`stress_hartree_per_bohr3`, serde_json parses floats
+//! correctly rounded, #489) equal the library entry the Python
+//! `run_*_gamma(with_stress=True)` runs, on the dense-AFT J/K:
+//!
+//! * RHF, UHF, ROHF (`gamma_{rhf,uhf,rohf}_stress`);
+//! * RKS, UKS, ROKS PBE (`gamma_{rks,uks,roks}_stress`);
+//! * RKS SCAN (`gamma_rks_mgga_stress`, the routed 1x1x1 path);
+//! * RKS and UKS HSE06 (`gamma_{rks,uks}_rsh_stress` on the SCF's kept
+//!   exchange).
+//!
+//! Each anchor also asserts a SIBLING run through the same CLI differs in the
+//! bits (a different functional or SCF family), so a mis-route that sends two
+//! methods to one stress entry cannot pass by comparing a number with itself.
+//! The refusals the library keeps are exact-substring tests at the end; the
+//! policy lives in the library gates (`check_gamma_{rks,uks,roks}_request`,
+//! `RO_RSGDF_STRESS_MSG`), which the CLI reuses.
+
+mod open_rsh_cli;
+use open_rsh_cli::*;
+
+use ferric_pbc::dense_aft::DEFAULT_DENSE_AFT_PRECISION;
+use ferric_pbc::rohf::{GammaRohfConfig, GammaRoksConfig};
+use ferric_pbc::{
+    gamma_rhf_stress, gamma_rks_stress, gamma_rohf_stress, gamma_roks_stress, gamma_uhf_stress,
+    gamma_uks_stress, periodic_hcore, DenseAftEri, ExxDiv, GammaRksConfig, GammaStressConfig,
+    GammaUhfConfig, GammaUhfIntegrals, GammaUksConfig,
+};
+use ferric_scf::rhf::PeriodicInjection;
+
+/// Closed-shell Gamma RHF on injected dense J/K: the CLI's `inject_rhf`.
+fn lib_rhf_scf(
+    cell: &ferric_pbc::Cell,
+    prep: &ferric_integrals::basis_bridge::PreparedBasis,
+    hc: &ferric_pbc::PeriodicHcore,
+    eri: &DenseAftEri,
+) -> ferric_scf::result::ScfResult {
+    use ferric_integrals::operator::Operator;
+    let inj = PeriodicInjection {
+        s: hc.s.clone(),
+        h: hc.h.clone(),
+        vnn: hc.enn,
+        j: Box::new(eri.j_builder()),
+        k: Box::new(eri.k_builder()),
+        xc: None,
+    };
+    let op = Operator::coulomb();
+    let bounds = ferric_scf::screening::SchwarzBounds::compute(op, prep).unwrap();
+    let ctx = ferric_core::parallel::ParallelContext::default();
+    ferric_scf::rhf::solve_rhf_injected(&ctx, cell.mol(), prep, op, &bounds, &gamma_scf(), inj)
+        .expect("scf")
+}
+
+/// Library Gamma stress `(E, sigma row-major)` on the dense-AFT J/K of a
+/// non-range-separated run, restating `crate::periodic::gamma_stress`.
+fn lib_gamma_stress_dense(r: &Run) -> (f64, Vec<f64>) {
+    assert!(!r.rsgdf && !r.kpoints);
+    let (cell, prep) = cell_at(r, None);
+    let hcfg = hcore_cfg(false);
+    let hc = periodic_hcore(&cell, &prep, &hcfg).unwrap();
+    let max = ferric_core::memory::gib_to_bytes(0.5);
+    let eri = DenseAftEri::build(
+        &cell,
+        &prep,
+        &hc.s,
+        ExxDiv::Ewald,
+        DEFAULT_DENSE_AFT_PRECISION,
+        max,
+    )
+    .unwrap();
+    let ints = GammaUhfIntegrals::DenseAft(&eri);
+    let (x, sc) = (ExxDiv::Ewald, GammaStressConfig::default());
+    let f = r.functional;
+    let staged = ferric_pbc::EwaldStart::Staged;
+    let (e, st) = match (r.spin, f.is_empty()) {
+        (Spin::Rks, true) => {
+            let scf = lib_rhf_scf(&cell, &prep, &hc, &eri);
+            let s = gamma_rhf_stress(&cell, &prep, &hcfg, &hc, &eri, &scf, x, &sc);
+            (scf.energy, s)
+        }
+        (Spin::Uks, true) => {
+            let c = GammaUhfConfig {
+                exxdiv: x,
+                ewald_start: staged,
+                scf: gamma_scf(),
+                initial_mos: None,
+            };
+            let r = ferric_pbc::gamma_uhf(&cell, &prep, &hc, ints, &c).expect("scf");
+            let s = gamma_uhf_stress(&cell, &prep, &hcfg, &hc, &eri, &r.scf, x, &sc);
+            (r.scf.energy, s)
+        }
+        (Spin::Roks, true) => {
+            let c = GammaRohfConfig {
+                exxdiv: x,
+                ewald_start: staged,
+                scf: gamma_scf(),
+                initial_mos: None,
+                solver: Default::default(),
+            };
+            let r = ferric_pbc::gamma_rohf(&cell, &prep, &hc, ints, &c).expect("scf");
+            let s = gamma_rohf_stress(&cell, &prep, &hcfg, &hc, &eri, &r.scf, x, &sc);
+            (r.scf.energy, s)
+        }
+        (Spin::Rks, false) => {
+            let mut c = GammaRksConfig::new(f);
+            (c.grid, c.exxdiv, c.scf) = (grid(), x, gamma_scf());
+            let res = ferric_pbc::gamma_rks(&cell, &prep, &hc, ints, &c).expect("scf");
+            if ferric_pbc::dft::is_meta_gga_name(f) {
+                let m = ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(max, None);
+                let s = ferric_pbc::gamma_mgga::gamma_rks_mgga_stress(
+                    &cell, &prep, &hcfg, &res.scf, &c, &m,
+                );
+                return (res.scf.energy, flat(s.expect("stress").sigma));
+            }
+            let s = gamma_rks_stress(&cell, &prep, &hcfg, &hc, &eri, &res.scf, &c, &sc);
+            (res.scf.energy, s)
+        }
+        (Spin::Uks, false) => {
+            let mut c = GammaUksConfig::new(f);
+            (c.grid, c.exxdiv, c.ewald_start, c.scf) = (grid(), x, staged, gamma_scf());
+            let res = ferric_pbc::gamma_uks(&cell, &prep, &hc, ints, &c).expect("scf");
+            let s = gamma_uks_stress(&cell, &prep, &hcfg, &hc, &eri, &res.scf, &c, &sc);
+            (res.scf.energy, s)
+        }
+        (Spin::Roks, false) => {
+            let mut c = GammaRoksConfig::new(f);
+            (c.grid, c.exxdiv, c.ewald_start) = (grid(), x, staged);
+            c.scf = gamma_scf()
+                .with_level_shift(c.scf.level_shift)
+                .with_max_iter(c.scf.max_iter);
+            let res = ferric_pbc::gamma_roks(&cell, &prep, &hc, ints, &c).expect("scf");
+            let s = gamma_roks_stress(&cell, &prep, &hcfg, &hc, &eri, &res.scf, &c, &sc);
+            (res.scf.energy, s)
+        }
+    };
+    (e, flat(st.expect("stress").sigma))
+}
+
+/// Library Gamma stress `(E, sigma)` of an RS-GDF run without a range-
+/// separated exchange: RHF or RKS on `RsGdf::build_for_gradient` and the
+/// `gamma_*_stress_rsgdf` entries (the CLI's `grad_jk` branch).
+fn lib_gamma_stress_rsgdf(r: &Run) -> (f64, Vec<f64>) {
+    use ferric_pbc::{gamma_rhf_stress_rsgdf, gamma_rks_stress_rsgdf, RsGdf, RsGdfGradSource};
+    assert!(r.rsgdf && !r.kpoints);
+    let (cell, prep) = cell_at(r, None);
+    let hcfg = hcore_cfg(true);
+    let hc = periodic_hcore(&cell, &prep, &hcfg).unwrap();
+    let aux = aux_of(&cell, true).unwrap();
+    let cfg = ferric_pbc::RsGdfConfig {
+        exxdiv: ExxDiv::Ewald,
+        ..rsgdf_cfg(true)
+    };
+    let fit = RsGdf::build_for_gradient(&cell, &prep, &aux, &hc.s, &cfg).unwrap();
+    let src = RsGdfGradSource {
+        gdf: &fit,
+        aux: &aux,
+        aux_jac: None,
+    };
+    let (x, sc) = (ExxDiv::Ewald, GammaStressConfig::default());
+    let (e, st) = if r.functional.is_empty() {
+        use ferric_integrals::operator::Operator;
+        let inj = PeriodicInjection {
+            s: hc.s.clone(),
+            h: hc.h.clone(),
+            vnn: hc.enn,
+            j: Box::new(fit.j_builder()),
+            k: Box::new(fit.k_builder()),
+            xc: None,
+        };
+        let op = Operator::coulomb();
+        let bounds = ferric_scf::screening::SchwarzBounds::compute(op, &prep).unwrap();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let scf = ferric_scf::rhf::solve_rhf_injected(
+            &ctx,
+            cell.mol(),
+            &prep,
+            op,
+            &bounds,
+            &gamma_scf(),
+            inj,
+        )
+        .expect("scf");
+        let s = gamma_rhf_stress_rsgdf(&cell, &prep, &hcfg, &hc, &src, &scf, x, &sc);
+        (scf.energy, s)
+    } else {
+        let mut c = GammaRksConfig::new(r.functional);
+        (c.grid, c.exxdiv, c.scf) = (grid(), x, gamma_scf());
+        let ints = GammaUhfIntegrals::RsGdf(&fit);
+        let res = ferric_pbc::gamma_rks(&cell, &prep, &hc, ints, &c).expect("scf");
+        let s = gamma_rks_stress_rsgdf(&cell, &prep, &hcfg, &hc, &src, &res.scf, &c, &sc);
+        (res.scf.energy, s)
+    };
+    (e, flat(st.expect("stress").sigma))
+}
+
+fn flat(m: [[f64; 3]; 3]) -> Vec<f64> {
+    m.iter().flatten().copied().collect()
+}
+
+/// A Gamma-point stress run of `spin` with `functional` (empty = plain HF).
+fn gamma(tag: &'static str, spin: Spin, functional: &'static str) -> Run<'static> {
+    Run {
+        kpoints: false,
+        ..Run::new(tag, spin, functional, "stress")
+    }
+}
+
+/// CLI == library bit for bit (dense-AFT J/K, no range-separated exchange)
+/// and the SIBLING CLI run differs in the bits; returns the CLI sigma.
+fn dense_anchor(r: &Run, sibling: &Run) -> Vec<f64> {
+    let c = cli_stress(r);
+    assert_stress_bit_equal(r.tag, &c, lib_gamma_stress_dense(r));
+    let s = cli_stress(sibling);
+    assert_ne!(
+        bits(&c.1),
+        bits(&s.1),
+        "{}: a sibling ({} {}) must differ",
+        r.tag,
+        sibling.tag,
+        sibling.functional
+    );
+    c.1
+}
+
+macro_rules! dense_route {
+    ($name:ident, $tag:literal, $spin:expr, $f:literal, $sib:literal, $doc:literal) => {
+        #[doc = $doc]
+        #[test]
+        fn $name() {
+            dense_anchor(
+                &gamma($tag, $spin, $f),
+                &gamma(concat!($tag, "-sib"), $spin, $sib),
+            );
+        }
+    };
+}
+
+// Plain Hartree-Fock (siblings = the PBE run of the same SCF family).
+dense_route!(
+    gamma_rhf_stress_equals_the_library,
+    "g-rhf-s",
+    Spin::Rks,
+    "",
+    "PBE",
+    "RHF (H2)."
+);
+dense_route!(
+    gamma_uhf_stress_equals_the_library,
+    "g-uhf-s",
+    Spin::Uks,
+    "",
+    "PBE",
+    "UHF (H3 doublet)."
+);
+dense_route!(
+    gamma_rohf_stress_equals_the_library,
+    "g-rohf-s",
+    Spin::Roks,
+    "",
+    "PBE",
+    "ROHF (H3 doublet)."
+);
+// Kohn-Sham PBE (siblings = LDA).
+dense_route!(
+    gamma_rks_pbe_stress_equals_the_library,
+    "g-rks-s",
+    Spin::Rks,
+    "PBE",
+    "LDA",
+    "RKS PBE (H2)."
+);
+dense_route!(
+    gamma_uks_pbe_stress_equals_the_library,
+    "g-uks-s",
+    Spin::Uks,
+    "PBE",
+    "LDA",
+    "UKS PBE (H3 doublet)."
+);
+dense_route!(
+    gamma_roks_pbe_stress_equals_the_library,
+    "g-roks-s",
+    Spin::Roks,
+    "PBE",
+    "LDA",
+    "ROKS PBE (H3 doublet)."
+);
+// Closed-shell SCAN through the routed 1x1x1 path (`gamma_rks_mgga_stress`);
+// sibling = PBE (the native Gamma stress).
+dense_route!(
+    gamma_rks_scan_stress_equals_the_library,
+    "g-scan-s",
+    Spin::Rks,
+    "SCAN",
+    "PBE",
+    "RKS SCAN (H2)."
+);
+
+/// RS-GDF J/K (`jk = "rsgdf"`, cc-pVDZ-RI): RHF and RKS PBE on the
+/// `gamma_{rhf,rks}_stress_rsgdf` entries, CLI == library bit for bit.
+#[test]
+fn gamma_rsgdf_stress_equals_the_library() {
+    for (tag, f) in [("g-rhf-gdf-s", ""), ("g-rks-gdf-s", "PBE")] {
+        let r = Run {
+            rsgdf: true,
+            ..gamma(tag, Spin::Rks, f)
+        };
+        let c = cli_stress(&r);
+        assert_stress_bit_equal(tag, &c, lib_gamma_stress_rsgdf(&r));
+        // The same cell on dense AFT J/K is another tensor.
+        let d = cli_stress(&gamma("g-gdf-sib", Spin::Rks, f));
+        assert_ne!(bits(&c.1), bits(&d.1), "{tag}: dense sibling must differ");
+    }
+}
+
+/// Range-separated hybrid HSE06 on the dense-AFT J/K through
+/// `gamma_{rks,uks}_rsh_stress` on the SCF's kept exchange; the sibling is
+/// CAM-B3LYP (the other validated hybrid).
+fn hse06_anchor(tag: &'static str, spin: Spin) {
+    let (_, sigma) = stress_anchor(&gamma(tag, spin, "HSE06"));
+    let s = cli_stress(&gamma("g-hse-sib", spin, CAM));
+    assert_ne!(bits(&sigma), bits(&s.1), "{tag}: CAM-B3LYP must differ");
+}
+
+/// RKS HSE06 (H2).
+#[test]
+fn gamma_rks_hse06_stress_equals_the_library() {
+    hse06_anchor("g-rks-hse-s", Spin::Rks);
+}
+
+/// UKS HSE06 (H3 doublet): two H3 SCF runs plus the library one, ~45 s.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_uks_hse06_stress_equals_the_library() {
+    hse06_anchor("g-uks-hse-s", Spin::Uks);
+}
+
+/// What the library keeps refusing, by name, through the CLI (the gates are
+/// the library's own; this pins the wording and that the key is named).
+#[test]
+fn gamma_stress_keeps_the_library_refusals() {
+    let pre = "[cell] stress = true: ";
+    // Gamma ROKS range-separated stress: no library entry.
+    let e = refused(&gamma("r-roks-hse", Spin::Roks, "HSE06"));
+    assert!(
+        e.contains(pre)
+            && e.contains(
+                "the Gamma-point ROKS range-separated hybrid stress has no library entry"
+            ),
+        "{e}"
+    );
+    // ROHF / ROKS stress on RS-GDF J/K: no Rust entry point.
+    let ro = "the ROHF/ROKS stress is implemented on the dense-AFT J/K only (no RS-GDF \
+              ROHF/ROKS stress entry point exists); use jk=\"dense\" or drop the stress request";
+    for (tag, f) in [("r-rohf-gdf", ""), ("r-roks-gdf", "PBE")] {
+        let e = refused(&Run {
+            rsgdf: true,
+            ..gamma(tag, Spin::Roks, f)
+        });
+        assert!(e.contains(&format!("{pre}{ro}")), "{tag}: {e}");
+    }
+    // Closed-shell Gamma meta-GGA on RS-GDF: dense-AFT J only.
+    let e = refused(&Run {
+        rsgdf: true,
+        ..gamma("r-scan-gdf", Spin::Rks, "SCAN")
+    });
+    assert!(e.contains(pre) && e.contains("RS-GDF"), "{e}");
+    // Open-shell Gamma meta-GGA derivatives: not implemented.
+    for (tag, spin) in [("r-uks-scan", Spin::Uks), ("r-roks-scan", Spin::Roks)] {
+        let e = refused(&gamma(tag, spin, "SCAN"));
+        assert!(
+            e.contains(pre) && e.contains("SCAN / r2SCAN force and stress are not implemented"),
+            "{tag}: {e}"
+        );
+    }
+    // An unvalidated range-separated hybrid (wB97X) runs as an energy only.
+    let e = refused(&gamma("r-wb97x", Spin::Rks, "HYB_GGA_XC_WB97X"));
+    assert!(
+        e.contains(pre) && e.contains("validated for HSE06 / CAM-B3LYP"),
+        "{e}"
+    );
+}

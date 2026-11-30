@@ -8221,11 +8221,11 @@ pub struct CellCfg {
     pub drpa_energy: Option<String>,
     /// k-point SCF orbital-gradient threshold (`kmesh` only; default 1e-9).
     pub grad_conv: Option<f64>,
-    /// Print the analytic 3x3 stress tensor of the converged k-point SCF
+    /// Print the analytic 3x3 stress tensor of the converged SCF
     /// (Hartree/Bohr^3 and GPa) and write it to the run log's `run_end`
-    /// record. `kmesh` with `task = "energy"` on rhf / uhf / rohf / ksdft
-    /// only; the same functional and J/K allowlists as the Python bindings'
-    /// `with_stress`. Default false.
+    /// record. `task = "energy"` on rhf / uhf / rohf / ksdft, at the Gamma
+    /// point or with `kmesh`; the same functional and J/K allowlists as the
+    /// Python bindings' `with_stress`. Default false.
     pub stress: Option<bool>,
     /// Periodic XC grid radial points (Kohn-Sham routes only; default 75).
     pub n_radial: Option<usize>,
@@ -8372,8 +8372,8 @@ impl PeriodicRoute {
     /// Single k-point capability check: `Ok(())` when a `[cell] kmesh` run
     /// of this route (with `functional` on a Kohn-Sham route) has a driver,
     /// else a typed refusal naming what is not yet supported. This is the
-    /// one place to widen when a k-point driver lands (ROKS meta-GGA and
-    /// range-separated hybrids, hybrid meta-GGA, ...); the dispatcher in
+    /// one place to widen when a k-point driver lands (hybrid meta-GGA,
+    /// open-shell TPSS, ...); the dispatcher in
     /// `periodic.rs` must gain the matching arm.
     ///
     /// Energy gate: LDA, GGA, global hybrids and the range-separated hybrids
@@ -8495,9 +8495,11 @@ pub struct PeriodicPlan {
     /// `method.task = "optimize"`: Gamma-point SCF routes (RHF/UHF/ROHF/RKS/
     /// UKS/ROKS) and k-point RHF/UHF, either J/K, atoms only at a fixed lattice.
     pub optimize: bool,
-    /// `[cell] stress = true`: a k-point `task = "energy"` run also computes
-    /// and prints the analytic stress tensor (the gates of the Python
-    /// `with_stress` path, `ferric_pbc::kxcgrad::check_kpoint_deriv_*`).
+    /// `[cell] stress = true`: a `task = "energy"` run (Gamma point or k-point
+    /// mesh) also computes and prints the analytic stress tensor (the gates of
+    /// the Python `with_stress` path: `ferric_pbc::kxcgrad::
+    /// check_kpoint_deriv_*` at a mesh, `ferric_pbc::dft::check_gamma_*_request`
+    /// at the Gamma point).
     pub stress: bool,
 }
 
@@ -8778,10 +8780,44 @@ fn check_optimize_gate(
         .map_err(|e| format!("method.task = \"optimize\" with [cell] kmesh: {e}"))
 }
 
-/// `[cell] stress`: the k-point analytic stress of a `task = "energy"` run.
-/// Every refusal names the key. The functional and meta-GGA/J-K gates are the
-/// ones the Python `with_stress` path runs (`ferric_pbc::kxcgrad::
-/// check_kpoint_deriv_functional` / `_cell`), so the two cannot diverge.
+/// The Gamma-point stress gates, the library's own (the ones the Python
+/// `run_*_gamma(with_stress=True)` runs, so the two cannot diverge): the
+/// closed-shell request gate (`check_gamma_rks_request`: validated
+/// range-separated hybrids on either J/K, SCAN / r2SCAN / TPSS on the dense-AFT
+/// J only), the open-shell ones (`check_gamma_uks_request`,
+/// `check_gamma_roks_request`: no open-shell meta-GGA derivatives, no ROKS
+/// range-separated stress) and, for ROHF / ROKS, the missing RS-GDF entry
+/// point. Every refusal names the key.
+fn check_gamma_stress_request(
+    route: PeriodicRoute,
+    functional: Option<&str>,
+    rsgdf: bool,
+    what: &str,
+) -> Result<(), String> {
+    use ferric_pbc::kxcgrad::Deriv::Stress;
+    let f = functional.unwrap_or("LDA");
+    let gate = match route {
+        PeriodicRoute::Rks => ferric_pbc::dft::check_gamma_rks_request(f, &[Stress], rsgdf),
+        PeriodicRoute::Uks => ferric_pbc::dft::check_gamma_uks_request(f, &[Stress]),
+        PeriodicRoute::Roks => ferric_pbc::dft::check_gamma_roks_request(f, &[Stress]),
+        _ => Ok(()),
+    };
+    gate.map_err(|e| format!("{what}: {e}"))?;
+    if rsgdf && matches!(route, PeriodicRoute::Rohf | PeriodicRoute::Roks) {
+        return Err(format!(
+            "{what}: {}",
+            ferric_pbc::stress::RO_RSGDF_STRESS_MSG
+        ));
+    }
+    Ok(())
+}
+
+/// `[cell] stress`: the analytic stress of a `task = "energy"` run, at the
+/// Gamma point or a k-point mesh. Every refusal names the key. The functional
+/// and meta-GGA/J-K gates are the ones the Python `with_stress` path runs
+/// (`ferric_pbc::kxcgrad::check_kpoint_deriv_functional` / `_cell` at a mesh,
+/// [`check_gamma_stress_request`] at the Gamma point), so the two cannot
+/// diverge.
 fn resolve_stress(
     key: Option<bool>,
     route: PeriodicRoute,
@@ -8801,12 +8837,6 @@ fn resolve_stress(
             route.label()
         ));
     }
-    if !kpoints {
-        return Err(format!(
-            "{what} needs [cell] kmesh: the CLI wires the k-point stress only (the Gamma-point \
-             stress is available from the Python run_*_gamma with_stress)"
-        ));
-    }
     if optimize {
         return Err(format!(
             "{what} is not available with method.task = \"optimize\" (fixed lattice, no \
@@ -8823,9 +8853,12 @@ fn resolve_stress(
              wired; remove range_split"
         ));
     }
+    let rsgdf = matches!(jk, PeriodicJk::RsGdf { .. });
+    if !kpoints {
+        return check_gamma_stress_request(route, functional, rsgdf, what).map(|()| true);
+    }
     if route.kohn_sham() {
         let f = functional.unwrap_or("LDA");
-        let rsgdf = matches!(jk, PeriodicJk::RsGdf { .. });
         ferric_pbc::kxcgrad::check_kpoint_deriv_functional(deriv_spin(route), rsgdf, f, what)?;
     }
     Ok(true)
@@ -10130,12 +10163,60 @@ kind = "ccsd"
             e.contains("[cell] stress = true") && e.contains("range_split"),
             "{e}"
         );
-        let e = err(&h2("rhf", "stress = true", ""));
-        assert_eq!(
-            e,
-            "[cell] stress = true needs [cell] kmesh: the CLI wires the k-point stress only \
-             (the Gamma-point stress is available from the Python run_*_gamma with_stress)"
-        );
+        // The Gamma point has the stress too, through the library gates the
+        // Python `run_*_gamma(with_stress=True)` runs: every route plans, and
+        // what the library refuses stays refused by name, naming the key.
+        for (kind, extra) in [
+            ("rhf", ""),
+            ("uhf", ""),
+            ("rohf", ""),
+            ("ksdft", ""),
+            ("rhf", pbe),
+            ("uhf", pbe),
+            ("rohf", pbe),
+            ("ksdft", HSE),
+            ("uhf", HSE),
+            ("ksdft", SCAN),
+        ] {
+            assert!(
+                ok(&h2(kind, "stress = true", extra)).stress,
+                "{kind} {extra}"
+            );
+        }
+        for (kind, extra, want) in [
+            // Gamma ROKS range-separated stress: no library entry.
+            (
+                "rohf",
+                HSE,
+                "the Gamma-point ROKS range-separated hybrid stress has no library entry",
+            ),
+            // Gamma open-shell meta-GGA derivatives: not implemented.
+            ("uhf", SCAN, "force and stress are not implemented"),
+            ("rohf", SCAN, "force and stress are not implemented"),
+            // Unvalidated range-separated hybrid.
+            ("ksdft", wb, "validated for HSE06 / CAM-B3LYP"),
+        ] {
+            let e = err(&h2(kind, "stress = true", extra));
+            assert!(
+                e.starts_with("[cell] stress = true: ") && e.contains(want),
+                "{kind} {extra}: {e}"
+            );
+        }
+        // ROHF / ROKS stress on RS-GDF J/K: no library entry point.
+        for (kind, extra) in [("rohf", ""), ("rohf", pbe)] {
+            let e = err(&h2(kind, &format!("{rs}\nstress = true"), extra));
+            assert_eq!(
+                e,
+                format!(
+                    "[cell] stress = true: {}",
+                    ferric_pbc::stress::RO_RSGDF_STRESS_MSG
+                ),
+                "{kind} {extra}"
+            );
+        }
+        // A closed-shell Gamma meta-GGA stress on RS-GDF: dense-AFT J only.
+        let e = err(&h2("ksdft", &format!("{rs}\nstress = true"), SCAN));
+        assert!(e.starts_with("[cell] stress = true: "), "{e}");
         let e = err(&opt("rhf", km, ""));
         assert!(
             e.contains("[cell] stress = true") && e.contains("optimize"),
