@@ -350,6 +350,7 @@ fn gamma_uks_hse06_stress_equals_the_library() {
 /// was handed to the stress); it must now fail with the ledger's typed error.
 /// The thresholds come from the library's own ledger (bisection), not
 /// hard-coded bytes.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn gamma_rsh_stress_charges_the_kept_exchange() {
     let base = Run {
