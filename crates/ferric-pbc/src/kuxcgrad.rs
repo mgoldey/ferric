@@ -216,9 +216,8 @@
 //! # Scope
 //!
 //! LDA, GGA and global hybrids; range-separated hybrids for UKS and ROKS on
-//! the dense-AFT and RS-GDF J/K; SCAN / r2SCAN for UKS on either J/K and for
-//! ROKS on the dense-AFT J/K (the k-ROKS meta-GGA SCF refuses RS-GDF, so no
-//! ROKS state exists there; any other meta-GGA is refused). VV10 and double
+//! the dense-AFT and RS-GDF J/K; SCAN / r2SCAN / TPSS for UKS and ROKS on
+//! either J/K (#492; any other meta-GGA is refused). VV10 and double
 //! hybrids are refused with the typed errors of [`crate::kxcgrad`].
 
 use crate::budget::{bytes_of, Ledger};
@@ -1148,12 +1147,12 @@ pub(crate) fn resolve_open_shell(
         .funcs
         .iter()
         .any(|f| matches!(f.family(), FunctionalFamily::MetaGga));
-    if mgga && !crate::kxcgrad::is_validated_mgga(functional) {
+    if mgga && !crate::kxcgrad::is_validated_mgga_open_shell(functional) {
         return Err(PeriodicDftError::Unsupported {
             feature: "open-shell meta-GGA derivative at k",
             reason: format!(
                 "{who}: {functional}: the k-point UKS / ROKS force and stress cover the pure \
-                 SCAN and r2SCAN meta-GGAs only (those the k-point UKS / ROKS SCF accepts)"
+                 SCAN, r2SCAN and TPSS meta-GGAs only (those the k-point UKS / ROKS SCF accepts)"
             ),
         }
         .into());
@@ -1248,8 +1247,8 @@ fn grid_response<'a>(
 /// Also the pure meta-GGAs SCAN / r2SCAN on the dense-AFT or RS-GDF J/K
 /// (module doc, "Meta-GGA (UKS)").
 ///
-/// Also range-separated hybrids (HSE06 and CAM-B3LYP force-tested; wB97X and
-/// other CAM GGA hybrids accepted, not exercised by a force test) on the
+/// Also range-separated hybrids (HSE06, CAM-B3LYP, wB97X, LRC-wPBE and wB97
+/// force-tested, `tests/validation_wb97x_derivs.rs`) on the
 /// dense-AFT or RS-GDF J/K built with the functional's [`RshParams`] (as
 /// `solve_kuks` builds them): `K_σ` with scale 1 and the mixed Madelung
 /// constant (module doc, "Range-separated hybrids (UKS, ROKS)").
@@ -1294,8 +1293,9 @@ pub fn kpoint_uks_gradient(
 /// [`kpoint_uks_gradient`] (range-separated hybrids included, on the
 /// dense-AFT or RS-GDF J/K built with the functional's [`RshParams`], as `solve_kroks`
 /// builds them; module doc "Range-separated hybrids (UKS, ROKS)") and the
-/// pure SCAN / r2SCAN on the dense-AFT J/K (the per-spin tau terms of the UKS
-/// force on the ROHF spin densities; #492, `tests/pbc_kroks_mgga.rs`), plus: a state whose ROHF
+/// pure SCAN / r2SCAN / TPSS on either J/K (the per-spin tau terms of the UKS
+/// force on the ROHF spin densities; #492, `tests/pbc_kroks_mgga.rs`,
+/// `tests/pbc_kroks_mgga_rsgdf.rs`, `tests/pbc_kopen_tpss.rs`), plus: a state whose ROHF
 /// orbital gradient (closed-open `f_β`, open-virtual `f_α`, closed-virtual
 /// `f_α + f_β`, any k) exceeds [`crate::grad::RO_ORBITAL_GRADIENT_TOL`] is
 /// refused.
@@ -1321,29 +1321,6 @@ pub fn kpoint_roks_gradient(
     parts.roks_gradient("kpoint_roks_gradient", jk, &ro_input(scf), functional, cfg)
 }
 
-/// Refuse a k-point ROKS meta-GGA derivative on the RS-GDF J/K by name: the
-/// k-ROKS meta-GGA SCF refuses RS-GDF ([`crate::kroks`]), so no such state is
-/// validated, and the derivative must not run on a hand-built one either.
-/// Shared with [`crate::kuxcstress::kpoint_roks_stress`].
-pub(crate) fn refuse_roks_mgga_on_rsgdf(
-    who: &str,
-    functional: &str,
-    rsgdf: bool,
-) -> Result<(), FerricError> {
-    if rsgdf && crate::dft::is_meta_gga_name(functional) {
-        return Err(PeriodicDftError::Unsupported {
-            feature: "ROKS meta-GGA derivative on RS-GDF",
-            reason: format!(
-                "{who}: {functional}: the k-point ROKS SCAN / r2SCAN force and stress are \
-                 validated on the dense-AFT J/K only (the k-ROKS meta-GGA SCF refuses RS-GDF, \
-                 #492)"
-            ),
-        }
-        .into());
-    }
-    Ok(())
-}
-
 /// The cell, basis, mesh and hcore of a ROKS force (the arguments
 /// [`kpoint_roks_gradient`] and the routed Gamma ROKS force share).
 pub(crate) struct RoParts<'a> {
@@ -1364,7 +1341,6 @@ impl RoParts<'_> {
         functional: &str,
         cfg: &KUksGradConfig,
     ) -> Result<KUksGradient, FerricError> {
-        refuse_roks_mgga_on_rsgdf(who, functional, matches!(jk, KGradJk::RsGdf(_)))?;
         let (resp, exch, rsh) =
             grid_response(self.cell, self.prep, self.mesh, functional, cfg, who)?;
         uks_gradient_with(

@@ -52,10 +52,13 @@ def test_unsupported_combinations_are_refused_by_name(h2, h_atom, basis):
         ferric.run_rks_kpts(h_atom, lat, basis, "LDA", (1, 1, 2))
     # Open-shell SCAN runs as a UKS and a ROKS energy (#498,
     # test_pbc_open_shell_mgga_energy.py) and, on the dense-AFT J/K, with a
-    # force and stress (test_pbc_kroks_mgga_derivs.py); TPSS is closed-shell
-    # only and its ROKS energy is refused by name before any SCF.
+    # force and stress (test_pbc_kroks_mgga_derivs.py); TPSS joins them since
+    # #492 (test_pbc_kopen_functionals.py); a raw component name is refused by
+    # name before any SCF.
     with pytest.raises(ValueError, match="k-point ROKS supports"):
-        ferric.run_roks_kpts(h_atom, lat, basis, "TPSS", (1, 1, 2), with_gradient=True)
+        ferric.run_roks_kpts(
+            h_atom, lat, basis, "MGGA_X_TPSS", (1, 1, 2), with_gradient=True
+        )
     # The k-point KS stress is wired (test_pbc_kpoint_open_shell_and_stress.py).
     r = ferric.run_rks_kpts(
         h2, lat, basis, "LDA", (1, 1, 2), omega=OMEGA, with_stress=True, **GRID
@@ -113,18 +116,26 @@ def test_range_separated_hybrid_runs_on_rsgdf(h2, h_atom, basis):
     )
     assert d.energy == r.energy
     assert np.isfinite(d.gradient()).all() and np.isfinite(d.stress()).all()
-    # An unvalidated range-separated hybrid's open-shell stress is refused by
-    # name (HSE06 / CAM-B3LYP run on either J/K, #498:
-    # test_pbc_rsh_open_mgga_derivs.py).
-    with pytest.raises(
-        ValueError,
-        match="HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are validated",
-    ):
+    # wB97X's open-shell stress runs on RS-GDF since #492
+    # (test_pbc_kopen_functionals.py); VV10 hybrids stay refused.
+    r = ferric.run_uks_kpts(
+        h_atom,
+        lat,
+        basis,
+        "HYB_GGA_XC_WB97X",
+        (1, 1, 2),
+        omega=OMEGA,
+        with_stress=True,
+        **RSGDF,
+        **GRID,
+    )
+    assert np.isfinite(r.stress()).all()
+    with pytest.raises(ValueError, match="VV10"):
         ferric.run_uks_kpts(
             h_atom,
             lat,
             basis,
-            "HYB_GGA_XC_WB97X",
+            "wB97X-V",
             (1, 1, 2),
             omega=OMEGA,
             with_stress=True,

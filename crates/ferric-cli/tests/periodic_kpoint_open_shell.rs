@@ -363,47 +363,18 @@ fn cli_open_shell_hse06_rsgdf_equals_library_solve_kuks() {
 
 #[test]
 fn open_shell_refusals_have_exact_messages() {
-    // k-point ROKS SCAN runs as an energy on the dense-AFT J/K (#498,
-    // periodic_open_mgga_energy.rs); RS-GDF and its force refuse at plan time.
-    let tag = "roks-SCAN-rsgdf";
-    let mut i = input(tag, Method::Roks, "SCAN", "energy");
-    i.jk = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
-    let e = refused(&run(&i), tag);
-    assert!(
-        e.contains("[cell] kmesh with functional \"SCAN\" and jk = \"rsgdf\"")
-            && e.contains("the k-point ROKS SCAN / r2SCAN energy is validated on the dense-AFT"),
-        "{tag}: {e}"
+    // k-point ROKS SCAN / TPSS run as energies and with forces on either J/K
+    // (#492: periodic_kopen_functionals.rs); a raw meta-GGA component and the
+    // range-separated VV10 hybrids are refused by the energy gate.
+    let tag = "roks-raw-tpss";
+    let e = refused(
+        &run(&input(tag, Method::Roks, "MGGA_X_TPSS", "energy")),
+        tag,
     );
-    // The ROKS SCAN force runs on the dense-AFT J/K (#498,
-    // periodic_kroks_mgga_derivs.rs); on RS-GDF the energy refusal fires
-    // first, so optimize is refused at plan time too.
-    let tag = "roks-opt-SCAN-rsgdf";
-    let mut i = input(tag, Method::Roks, "SCAN", "optimize");
-    i.jk = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
-    let e = refused(&run(&i), tag);
-    assert!(e.contains("dense-AFT") && e.contains("SCAN"), "{tag}: {e}");
-    // ROKS wB97X has an energy here but no validated force: optimize is
-    // refused by the derivative allowlist, before any integral (the ROKS and
-    // UKS HSE06 / CAM-B3LYP forces run: periodic_rsh_open_mgga_derivs.rs).
-    let tag = "roks-opt-wB97X";
-    let wb = "HYB_GGA_XC_WB97X";
-    let e = refused(&run(&input(tag, Method::Roks, wb, "optimize")), tag);
     assert!(
-        e.contains("method.task = \"optimize\" with [cell] kmesh")
-            && e.contains(
-                "HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are validated \
-                 for HSE06 / CAM-B3LYP (HYB_GGA_XC_CAM_B3LYP) only"
-            ),
+        e.contains("[cell] kmesh with functional \"MGGA_X_TPSS\"")
+            && e.contains("k-point ROKS supports only the pure SCAN / r2SCAN"),
         "{tag}: {e}"
-    );
-    // The UKS meta-GGA force runs on RS-GDF (#498: periodic_rsh_open_mgga_derivs.rs);
-    // the ROKS meta-GGA runs on the dense-AFT J/K only, refused by the energy gate.
-    let mut i = input("roks-scan-rsgdf", Method::Roks, "SCAN", "optimize");
-    i.jk = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
-    let e = refused(&run(&i), "roks-scan-rsgdf");
-    assert!(
-        e.contains("energy is validated on the dense-AFT J/K only"),
-        "{e}"
     );
     // Gamma-point UKS / ROKS meta-GGA: the energy runs (#498); the force is
     // refused by name, pointing at the 1x1x1 mesh that has it.

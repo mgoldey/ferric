@@ -673,21 +673,28 @@ def test_gamma_rsh_derivatives_equal_the_one_point_mesh(sto3g):
 
 
 def test_unvalidated_rsh_derivatives_are_refused_by_name(sto3g):
-    # wB97X runs as an energy; its force / stress are not validated.
+    # wB97X runs as an energy at the Gamma point; its force / stress are
+    # validated at a k-mesh only (#492, test_pbc_kopen_functionals.py), so a
+    # 1x1x1 mesh is the way to differentiate it there.
     msg = (
         r"HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are "
         r"validated for HSE06 / CAM-B3LYP \(HYB_GGA_XC_CAM_B3LYP\) only"
     )
     wb = "HYB_GGA_XC_WB97X"
     for kw in ("with_gradient", "with_stress"):
-        with pytest.raises(ValueError, match=rf"^run_rks_kpts: {kw}: .*{msg}"):
-            ferric.run_rks_kpts(
-                _mol(H2), _lat(A), sto3g, wb, (1, 1, 2), **_kw(**{kw: True})
-            )
         with pytest.raises(
             ValueError, match=rf'^run_rks_gamma: functional "{wb}": .*{msg}'
         ):
             ferric.run_rks_gamma(_mol(H2), _lat(A), sto3g, wb, **_kw(**{kw: True}))
+    k = ferric.run_rks_kpts(
+        _mol(H2),
+        _lat(A),
+        sto3g,
+        wb,
+        (1, 1, 1),
+        **_kw(with_gradient=True, with_stress=True),
+    )
+    assert np.abs(k.gradient()).max() > 1e-3 and np.abs(k.stress()).max() > 1e-6
 
 
 @pytest.mark.parametrize("functional", ["SCAN", "r2SCAN"])
@@ -820,17 +827,18 @@ def test_open_shell_rsh_derivatives_that_stay_refused(sto3g):
         r"Gamma ROKS force is available",
     ):
         ferric.run_roks_gamma(mol3, lat, sto3g, "HSE06", **_kw(with_stress=True))
-    # wB97X: energy only, every open-shell derivative refused by name.
+    # wB97X: the k-point open-shell derivatives run (#492); the Gamma ones stay
+    # refused by name (only HSE06 / CAM-B3LYP are validated there).
     wb = "HYB_GGA_XC_WB97X"
     msg = rf"{wb}: the range-separated hybrid force and stress are validated"
     for kw in ("with_gradient", "with_stress"):
-        for fn in (ferric.run_uks_kpts, ferric.run_roks_kpts):
-            with pytest.raises(ValueError, match=rf"^{fn.__name__}: {kw}: .*{msg}"):
-                fn(mol3, lat, sto3g, wb, (1, 1, 2), **_kw(**{kw: True}))
         with pytest.raises(ValueError, match=rf"^run_uks_gamma: .*{msg}"):
             ferric.run_uks_gamma(mol3, lat, sto3g, wb, **_kw(**{kw: True}))
     with pytest.raises(ValueError, match=rf"^run_roks_gamma: .*{msg}"):
         ferric.run_roks_gamma(mol3, lat, sto3g, wb, **_kw(with_gradient=True))
+    for fn in (ferric.run_uks_kpts, ferric.run_roks_kpts):
+        r = fn(mol3, lat, sto3g, wb, (1, 1, 2), **_kw(with_gradient=True))
+        assert np.abs(r.gradient()).max() > 1e-3
 
 
 def _uks_gdf(functional, atoms, lat=None, **kw):

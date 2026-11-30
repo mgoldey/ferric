@@ -343,7 +343,8 @@ fn open_shell_mgga_derivatives_and_other_meta_ggas_refuse() {
     use ferric_pbc::stress::{gamma_roks_stress, gamma_uks_stress, GammaStressConfig};
     let su = setup(h3_doublet());
     let gcfg = grid_cfg(20, 50);
-    for f in ["TPSS", "MGGA_X_TPSS"] {
+    let f = "MGGA_X_TPSS";
+    {
         let e = gamma_uks(
             &su.cell,
             &su.prep,
@@ -446,13 +447,14 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
     }
     use ferric_pbc::dft::{check_gamma_roks_request, check_gamma_uks_request};
     for (route, e) in [
-        ("UKS", check_gamma_uks_request("TPSS", &[])),
-        ("ROKS", check_gamma_roks_request("TPSS", &[])),
+        ("UKS", check_gamma_uks_request("MGGA_X_TPSS", &[])),
+        ("ROKS", check_gamma_roks_request("MGGA_X_TPSS", &[])),
     ] {
-        let e = e.expect_err("TPSS").to_string();
+        let e = e.expect_err("raw TPSS").to_string();
         assert!(
-            e.contains(&format!("TPSS: unsupported at the Gamma-point {route}"))
-                && !e.contains("validated in the library"),
+            e.contains(&format!(
+                "MGGA_X_TPSS: unsupported at the Gamma-point {route}"
+            )) && !e.contains("validated in the library"),
             "{route}: {e}"
         );
     }
@@ -460,7 +462,8 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
     // stress, and the RS-GDF J/K, refuse by name before any integral.
     use ferric_pbc::dft::check_gamma_open_mgga_jk;
     use ferric_pbc::kxcgrad::Deriv;
-    for f in FUNCTIONALS {
+    // TPSS joins SCAN / r2SCAN here since #492 (its energy: pbc_kopen_tpss.rs).
+    for f in ["SCAN", "R2SCAN", "TPSS"] {
         check_gamma_uks_request(f, &[]).expect("UKS energy");
         check_gamma_roks_request(f, &[]).expect("ROKS energy");
         for (route, d) in [("UKS", Deriv::Force), ("ROKS", Deriv::Stress)] {

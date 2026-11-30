@@ -252,12 +252,12 @@ pub struct Fx {
     built: BuiltJk,
 }
 
-enum BuiltJk {
+pub enum BuiltJk {
     Dense(KDenseAftEri),
     Gdf(KRsGdf),
 }
 
-fn build_jk(
+pub fn build_jk(
     jk: Jk,
     cell: &Cell,
     prep: &PreparedBasis,
@@ -336,15 +336,20 @@ pub fn energy_like(fx: &Fx, cell: &Cell) -> f64 {
 
 /// Run `body` with the fixture's J/K as both a gradient and a stress source.
 fn with_jk<T>(fx: &Fx, body: impl FnOnce(KGradJk<'_>, KStressJk<'_>) -> T) -> T {
-    match &fx.built {
+    with_built(&fx.built, &fx.aux, body)
+}
+
+/// [`with_jk`] on a J/K built by [`build_jk`] (the k-ROKS fixtures share it).
+pub fn with_built<T>(
+    built: &BuiltJk,
+    aux: &PreparedBasis,
+    body: impl FnOnce(KGradJk<'_>, KStressJk<'_>) -> T,
+) -> T {
+    match built {
         BuiltJk::Dense(eri) => body(KGradJk::Dense(eri), KStressJk::Dense(eri)),
         BuiltJk::Gdf(gdf) => {
             let kc = rsgdf_cfg();
-            let src = || KRsGdfGradSource {
-                gdf,
-                cfg: &kc,
-                aux: &fx.aux,
-            };
+            let src = || KRsGdfGradSource { gdf, cfg: &kc, aux };
             body(KGradJk::RsGdf(src()), KStressJk::RsGdf(src()))
         }
     }

@@ -29,6 +29,7 @@ Anchors, each an independent construction or an external number:
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 ferric = pytest.importorskip("ferric", reason="the compiled extension is not built")
@@ -200,13 +201,22 @@ def test_rsgdf_energy_runs_and_open_tpss_derivatives_stay_refused(basis):
     print(f"SCAN 1x1x2 RS-GDF - dense: {s.energy - sd.energy:.2e}")
     assert s.converged and s.jk == "rsgdf" and abs(s.energy - sd.energy) < 1e-3
     assert abs(s.energy - sd.energy) > 1e-8
-    # Open-shell TPSS stays refused (by the energy gate, before any derivative).
+    # Open-shell TPSS runs on RS-GDF since #492 (test_pbc_kopen_functionals.py);
+    # a raw meta-GGA component stays refused by the energy gate.
     with pytest.raises(
         ValueError,
-        match=r'^run_uks_kpts: functional "TPSS": .*k-point UKS supports only the '
-        r"pure SCAN / r2SCAN",
+        match=r'^run_uks_kpts: functional "MGGA_X_TPSS": .*k-point UKS supports only the '
+        r"pure SCAN / r2SCAN / TPSS",
     ):
-        _uks(H3D_ATOMS, _tri(), basis, "TPSS", (1, 1, 2), with_gradient=True, **rs)
+        _uks(
+            H3D_ATOMS,
+            _tri(),
+            basis,
+            "MGGA_X_TPSS",
+            (1, 1, 2),
+            with_gradient=True,
+            **rs,
+        )
     g = ferric.run_uks_gamma(
         _mol(H3D_ATOMS, 2),
         _tri(),
@@ -220,33 +230,25 @@ def test_rsgdf_energy_runs_and_open_tpss_derivatives_stay_refused(basis):
     assert g.converged and g.jk == "rsgdf"
 
 
-def test_derivatives_roks_and_gamma_meta_gga_stay_refused(basis):
+def test_derivatives_gamma_meta_gga_and_wb97x_stay_refused(basis):
     lat = _lat(4.0)
     wb = "HYB_GGA_XC_WB97X"
-    with pytest.raises(
-        ValueError,
-        match=rf"^run_uks_kpts: with_stress: .*{wb}: the range-separated hybrid "
-        r"force and stress are validated for HSE06 / CAM-B3LYP",
-    ):
-        _uks(H3_SCAN_ATOMS, lat, basis, wb, (1, 1, 2), with_stress=True)
-    # The k-point ROKS SCAN force runs on the dense J/K (#498,
-    # test_pbc_kroks_mgga_derivs.py); on RS-GDF the energy gate refuses it.
-    with pytest.raises(
-        ValueError,
-        match=r'^run_roks_kpts: functional "SCAN": the k-point ROKS SCAN / r2SCAN '
-        r"energy is validated on the dense-AFT J/K only",
-    ):
-        ferric.run_roks_kpts(
-            _mol(H3_SCAN_ATOMS, 2),
-            lat,
-            basis,
-            "SCAN",
-            (1, 1, 2),
-            omega=OMEGA,
-            with_gradient=True,
-            jk="rsgdf",
-            auxbasis="cc-pvdz-ri",
-        )
+    # k-point wB97X stress and ROKS SCAN force on RS-GDF run since #492
+    # (test_pbc_kopen_functionals.py); only the Gamma point keeps them refused.
+    r = _uks(H3_SCAN_ATOMS, lat, basis, wb, (1, 1, 2), with_stress=True)
+    assert np.abs(r.stress()).max() > 1e-6
+    r = ferric.run_roks_kpts(
+        _mol(H3_SCAN_ATOMS, 2),
+        lat,
+        basis,
+        "SCAN",
+        (1, 1, 2),
+        omega=OMEGA,
+        with_gradient=True,
+        jk="rsgdf",
+        auxbasis="cc-pvdz-ri",
+    )
+    assert np.abs(r.gradient()).max() > 1e-3
     with pytest.raises(ValueError, match="validated for HSE06 / CAM-B3LYP"):
         ferric.run_uks_gamma(
             _mol(H3_SCAN_ATOMS, 2), lat, basis, wb, omega=OMEGA, with_stress=True

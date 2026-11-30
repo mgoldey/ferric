@@ -464,12 +464,9 @@ fn empty_beta_channel_is_finite_or_refused() {
 }
 
 /// Everything outside the validated envelope is refused BY NAME: other
-/// meta-GGAs (raw TPSS), and (the library gate the Python / CLI bindings
-/// share) the open-shell meta-GGA forces and stress outside the wired UKS
-/// SCAN / r2SCAN on the dense-AFT J/K: the UKS force and stress on RS-GDF
-/// (validated in the library, `pbc_kuks_mgga_rsgdf.rs`; only the RS-GDF
-/// ENERGY is wired, #498) and the ROKS one on RS-GDF (its SCF refuses it).
-/// The ROKS SCAN / r2SCAN force and stress on the dense-AFT J/K pass (#498).
+/// meta-GGAs (raw TPSS components), while the library derivative gate the
+/// Python / CLI bindings share takes SCAN, r2SCAN and TPSS on UKS and ROKS,
+/// on either J/K (#492).
 #[test]
 fn unvalidated_meta_gga_requests_are_refused() {
     let cell = h3_doublet();
@@ -483,38 +480,28 @@ fn unvalidated_meta_gga_requests_are_refused() {
             solve_kuks_on_grid(&cell, &prep, None, &mesh, &grid, &kuks_cfg(&cell, f)).expect_err(f);
         assert!(e.to_string().contains("meta-GGA"), "{f}: {e}");
     }
-    // Forces / stress: the Python / CLI derivative gate takes the UKS
-    // meta-GGA on either J/K and the ROKS meta-GGA on the dense-AFT J/K only
-    // (the ROKS library force and stress exist since #492; wired to the
-    // bindings by #498).
+    // Forces / stress: the Python / CLI derivative gate takes SCAN, r2SCAN and
+    // TPSS on UKS and ROKS, on either J/K (the ROKS library force and stress
+    // exist since #492, wired by #498; ROKS on RS-GDF and open-shell TPSS
+    // validated in `pbc_kroks_mgga_rsgdf.rs` / `pbc_kopen_tpss.rs`).
     use ferric_pbc::kxcgrad::{check_kpoint_deriv_functional, DerivSpin};
-    for f in ["SCAN", "R2SCAN"] {
+    for f in ["SCAN", "R2SCAN", "TPSS"] {
         for (spin, label) in [
             (DerivSpin::Unrestricted, "UKS"),
             (DerivSpin::RestrictedOpen, "ROKS"),
         ] {
             for what in ["with_gradient", "with_stress"] {
-                check_kpoint_deriv_functional(spin, false, f, what)
-                    .unwrap_or_else(|e| panic!("{f} {label} {what}: {e}"));
-                let r = check_kpoint_deriv_functional(spin, true, f, what);
-                if spin == DerivSpin::Unrestricted {
-                    r.unwrap_or_else(|e| panic!("{f} {label} {what} rsgdf: {e}"));
-                    continue;
+                for rsgdf in [false, true] {
+                    check_kpoint_deriv_functional(spin, rsgdf, f, what)
+                        .unwrap_or_else(|e| panic!("{f} {label} {what} rsgdf {rsgdf}: {e}"));
                 }
-                let e = r.expect_err(f);
-                assert!(
-                    e.starts_with(&format!("{what}: "))
-                        && e.contains(&format!("{f}: the open-shell ({label}) meta-GGA"))
-                        && e.contains("run on the dense-AFT J/K only"),
-                    "{f} {label}: {e}"
-                );
             }
         }
     }
-    // TPSS stays closed-shell only, on every open-shell route.
+    // Raw meta-GGA components are refused on every open-shell route.
     for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
-        let e =
-            check_kpoint_deriv_functional(spin, false, "TPSS", "with_gradient").expect_err("TPSS");
-        assert!(e.contains("TPSS is closed-shell only"), "{e}");
+        let e = check_kpoint_deriv_functional(spin, false, "MGGA_X_TPSS", "with_gradient")
+            .expect_err("raw TPSS");
+        assert!(e.starts_with("with_gradient: "), "{e}");
     }
 }

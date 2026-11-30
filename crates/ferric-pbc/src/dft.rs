@@ -89,7 +89,7 @@
 //!
 //! Refused by name: range-separated hybrids in every entry but closed-shell
 //! [`gamma_rks_rsh`] (the attenuated K is the k = 0 of the 1x1x1 k-point machinery, [`crate::gamma_rsh`]; open-shell [`gamma_uks_rsh`] and [`crate::rohf::gamma_roks_rsh`] take the same exchange per spin; the closed-shell dense-AFT force and stress are [`crate::gamma_rsh::gamma_rks_rsh_gradient`] and [`crate::gamma_rsh::gamma_rks_rsh_stress`], the open-shell UKS dense-AFT force is [`crate::gamma_rsh::gamma_uks_rsh_gradient`] (wired to the bindings and the CLI through [`check_gamma_uks_request`]) and the ROKS one [`crate::gamma_rsh::gamma_roks_rsh_gradient`] (wired to the bindings and the CLI through [`check_gamma_roks_request`]; its stress is refused by name); the open-shell UKS stress is [`crate::gamma_rsh::gamma_uks_rsh_stress`] (wired to the bindings and the CLI through [`check_gamma_uks_request`])),
-//! meta-GGA except the validated SCAN / r2SCAN / TPSS in closed-shell [`gamma_rks`] (tau from D and ∇χ^Γ, energy anchored to the 1x1x1 k-mesh and PySCF; the force and stress are the 1x1x1 k-point route [`crate::gamma_mgga`] on the dense-AFT J, the native Gamma XC derivatives refuse it; open-shell [`gamma_uks`] and [`crate::rohf::gamma_roks`] take SCAN / r2SCAN only, ENERGY only, with per-spin tau from `D_σ` ([`PeriodicXc::eval_polarized`], anchored to the 1x1x1 k-point UKS and to PySCF `pbc.dft.UKS` / `ROKS`; their force and stress refuse it; the bindings run the energy and refuse the derivatives through [`check_gamma_uks_request`] / [`check_gamma_roks_request`], #498), VV10 / double hybrids, grid pruning, Newton /
+//! meta-GGA except the validated SCAN / r2SCAN / TPSS in closed-shell [`gamma_rks`] (tau from D and ∇χ^Γ, energy anchored to the 1x1x1 k-mesh and PySCF; the force and stress are the 1x1x1 k-point route [`crate::gamma_mgga`] on the dense-AFT J, the native Gamma XC derivatives refuse it; open-shell [`gamma_uks`] and [`crate::rohf::gamma_roks`] take SCAN / r2SCAN / TPSS (TPSS since #492: anchored to the 1x1x1 k-point UKS / ROKS and PySCF), ENERGY only, with per-spin tau from `D_σ` ([`PeriodicXc::eval_polarized`], anchored to the 1x1x1 k-point UKS and to PySCF `pbc.dft.UKS` / `ROKS`; their force and stress refuse it; the bindings run the energy and refuse the derivatives through [`check_gamma_uks_request`] / [`check_gamma_roks_request`], #498), VV10 / double hybrids, grid pruning, Newton /
 //! TRAH / stability (they rebuild molecular J/K and the f_xc kernel on the
 //! molecular grid — rejected by `validate_injected`), the molecular grid knobs
 //! `RhfConfig.{xc, xc_omega, dft_grid, nlc_grid}`. Nuclear gradients (with
@@ -1721,17 +1721,17 @@ pub fn check_gamma_rks_request(
 
 /// The functional gate of the open-shell Gamma-point KS energies ([`gamma_uks`],
 /// [`crate::rohf::gamma_roks`]): everything [`resolve_periodic_functional`]
-/// accepts, plus ONLY the pure SCAN / r2SCAN meta-GGAs
-/// ([`crate::kxcgrad::is_validated_mgga`]; the per-spin tau term of
+/// accepts, plus ONLY the pure SCAN / r2SCAN / TPSS meta-GGAs
+/// ([`crate::kxcgrad::is_validated_mgga_open_shell`]; the per-spin tau term of
 /// [`PeriodicXc::eval_polarized`] is validated for those alone). Any other
-/// meta-GGA (TPSS, raw `MGGA_*` names) is refused by name.
+/// meta-GGA (raw `MGGA_*` names) is refused by name.
 pub fn resolve_gamma_open_shell_functional(name: &str) -> Result<(XcDef, f64), FerricError> {
-    let validated = crate::kxcgrad::is_validated_mgga(name);
+    let validated = crate::kxcgrad::is_validated_mgga_open_shell(name);
     if is_meta_gga_name(name) && !validated {
         return Err(PeriodicDftError::Unsupported {
             feature: "meta-GGA",
             reason: format!(
-                "{name}: the Gamma-point UKS / ROKS support only the pure SCAN / r2SCAN \
+                "{name}: the Gamma-point UKS / ROKS support only the pure SCAN / r2SCAN / TPSS \
                  meta-GGAs"
             ),
         }
@@ -1794,9 +1794,9 @@ fn refuse_gamma_open_shell_mgga(
     if !is_meta_gga_name(name) {
         return Ok(());
     }
-    let reason = if !crate::kxcgrad::is_validated_mgga(name) {
+    let reason = if !crate::kxcgrad::is_validated_mgga_open_shell(name) {
         format!(
-            "{name}: unsupported at the Gamma-point {route}; only the pure SCAN / r2SCAN \
+            "{name}: unsupported at the Gamma-point {route}; only the pure SCAN / r2SCAN / TPSS \
              meta-GGAs have an open-shell periodic energy"
         )
     } else if !derivs.is_empty() {
@@ -2269,15 +2269,15 @@ impl PeriodicXc {
         out
     }
 
-    /// The spin-resolved tau term is validated for SCAN / r2SCAN only: error on
-    /// any other meta-GGA (e.g. TPSS built through [`PeriodicXc::new_closed_mgga`]).
+    /// The spin-resolved tau term is validated for SCAN / r2SCAN / TPSS only: error on
+    /// any other meta-GGA (e.g. a raw `MGGA_*` name built through [`PeriodicXc::new_closed_mgga`]).
     fn refuse_unvalidated_polarized_mgga(&self) -> Result<(), FerricError> {
-        if self.mgga && !crate::kxcgrad::is_validated_mgga(&self.name) {
+        if self.mgga && !crate::kxcgrad::is_validated_mgga_open_shell(&self.name) {
             return Err(PeriodicDftError::Unsupported {
                 feature: "meta-GGA",
                 reason: format!(
                     "{}: the Gamma-point spin-resolved periodic XC supports only the pure \
-                     SCAN / r2SCAN meta-GGAs",
+                     SCAN / r2SCAN / TPSS meta-GGAs",
                     self.name
                 ),
             }
@@ -2783,7 +2783,7 @@ pub(crate) fn open_shell_grid_and_xc(
         functional,
         GridSource::config(grid_cfg),
         xc_cfg,
-        crate::kxcgrad::is_validated_mgga(functional),
+        crate::kxcgrad::is_validated_mgga_open_shell(functional),
         false,
     )
 }

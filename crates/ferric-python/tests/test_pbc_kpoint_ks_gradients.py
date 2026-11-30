@@ -216,30 +216,30 @@ def test_refusals_have_exact_wording(basis):
     # TPSS has a validated closed-shell force and stress (issue #492).
     t = _krks(H2_ATOMS, basis, "TPSS", with_gradient=True, with_stress=True)
     assert np.isfinite(t.gradient()).all() and np.isfinite(t.stress()).all()
-    # ... on the dense J only: RS-GDF is refused by name before the SCF.
-    for kw in ("with_gradient", "with_stress"):
-        with pytest.raises(
-            ValueError,
-            match=r"^run_rks_kpts: .*TPSS: the k-point TPSS force and "
-            r"stress are validated on the dense-AFT J only",
-        ):
-            _krks(
-                H2_ATOMS, basis, "TPSS", jk="rsgdf", auxbasis="cc-pvdz-ri", **{kw: True}
-            )
-    # Range-separated hybrids: the HSE06 / CAM-B3LYP force runs on either J/K
-    # (test_pbc_rsh_open_mgga_derivs.py); the force/stress allowlist is
-    # independent of the energy gate and refuses the unvalidated ones by name.
-    with pytest.raises(
-        ValueError,
-        match=r"^run_rks_kpts: with_gradient: General error: HYB_GGA_XC_WB97X: the "
-        r"range-separated hybrid force and stress are validated for HSE06 / CAM-B3LYP "
-        r"\(HYB_GGA_XC_CAM_B3LYP\) only; HYB_GGA_XC_WB97X runs as an energy$",
-    ):
-        _krks(
-            H2_ATOMS,
-            basis,
-            "HYB_GGA_XC_WB97X",
-            jk="rsgdf",
-            auxbasis="cc-pvdz-ri",
-            with_gradient=True,
-        )
+    # ... and on the RS-GDF J since #492 (singlet UKS == RKS, FD of the RS-GDF
+    # SCF energy: crates/ferric-pbc/tests/pbc_kopen_tpss.rs).
+    t = _krks(
+        H2_ATOMS,
+        basis,
+        "TPSS",
+        jk="rsgdf",
+        auxbasis="cc-pvdz-ri",
+        with_gradient=True,
+        with_stress=True,
+    )
+    assert np.isfinite(t.gradient()).all() and np.isfinite(t.stress()).all()
+    # Range-separated hybrids: the force runs on either J/K for every libxc
+    # range-separated GGA hybrid (wB97X since #492, test_pbc_kopen_functionals.py);
+    # the force/stress allowlist is independent of the energy gate and still
+    # refuses VV10 hybrids by name.
+    w = _krks(
+        H2_ATOMS,
+        basis,
+        "HYB_GGA_XC_WB97X",
+        jk="rsgdf",
+        auxbasis="cc-pvdz-ri",
+        with_gradient=True,
+    )
+    assert np.isfinite(w.gradient()).all()
+    with pytest.raises(ValueError, match="VV10"):
+        _krks(H2_ATOMS, basis, "wB97X-V", with_gradient=True)
