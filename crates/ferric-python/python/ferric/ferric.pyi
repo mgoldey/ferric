@@ -4392,7 +4392,8 @@ def run_rhf_kpts(
     range_split: the Gamma bindings' opt-in RS-GDF range split (jk="rsgdf").
     with_gradient / with_stress (default False) add the analytic forces and
     stress of the converged SCF (result.gradient() / result.stress(), units as
-    the Gamma bindings); range_split with either is a ValueError. The hcore and
+    the Gamma bindings), range_split included for lambda <= 1 (lambda > 1 is a
+    ValueError). The hcore and
     J/K the SCF built stay in memory for the derivative and are charged
     against memory_budget_gb (jk="rsgdf"), so a derivative run needs the
     energy's tensors plus the derivative's own working set."""
@@ -4458,8 +4459,9 @@ def run_rks_kpts(
     ValueError naming the unsupported feature; ECP cells are supported,
     derivatives included. with_gradient=True gives result.gradient() (the
     analytic force, Hartree/Bohr per cell) and with_stress=True result.stress()
-    (Hartree/Bohr^3), with either jk (TPSS: jk="dense" only); range_split with either is a
-    ValueError. Set neighbour_cutoff (Angstrom)
+    (Hartree/Bohr^3), with either jk (TPSS: jk="dense" only); range_split with
+    either runs for PBE0 at lambda <= 1 and is a ValueError for other
+    functionals or lambda > 1. Set neighbour_cutoff (Angstrom)
     explicitly with with_gradient / with_stress or finite differences: the
     default depends on the atom positions in a large sparse cell and the
     derivative omits that."""
