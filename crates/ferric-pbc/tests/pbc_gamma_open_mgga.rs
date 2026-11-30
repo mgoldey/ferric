@@ -19,8 +19,11 @@
 //!   singlet anchors only say "no gross break"; every mutant must fail a
 //!   POLARIZED check (the 1x1x1 anchor, the PySCF pin or the FD of `E_xc`).
 //!
-//! The force and stress of the Gamma open-shell meta-GGA are NOT implemented
-//! (they refuse, `open_shell_mgga_derivatives_and_other_meta_ggas_refuse`).
+//! The force and stress of the Gamma open-shell meta-GGA are the routed 1x1x1
+//! k-point UKS / ROKS ones (`ferric_pbc::gamma_mgga::gamma_{uks,roks}_mgga_*`,
+//! `pbc_gamma_open_mgga_derivs.rs`); the NATIVE Gamma entries (no tau term)
+//! refuse them by name and point there
+//! (`open_shell_mgga_derivatives_and_other_meta_ggas_refuse`).
 //! The full PySCF table (UKS / ROKS x SCAN / r2SCAN) and every tau mutant
 //! against those pins are in `validation_pbc_gamma_open_mgga.rs` (weekly).
 
@@ -335,8 +338,9 @@ fn h3_gamma_roks_scan_matches_pinned_pyscf() {
 // --------------------------------------------------------------- refusals
 
 /// Outside the validated envelope everything refuses BY NAME: TPSS (and raw
-/// meta-GGA names) on both open-shell entries, and the Gamma open-shell
-/// meta-GGA force and stress (UKS and ROKS), which are not implemented.
+/// meta-GGA names) on both open-shell entries, and the NATIVE Gamma open-shell
+/// force and stress (UKS and ROKS), which have no tau term and point at the
+/// routed `gamma_mgga` entries.
 #[test]
 fn open_shell_mgga_derivatives_and_other_meta_ggas_refuse() {
     use ferric_pbc::grad::{gamma_roks_gradient, gamma_uks_gradient};
@@ -370,7 +374,9 @@ fn open_shell_mgga_derivatives_and_other_meta_ggas_refuse() {
     let open_shell = |e: FerricError| {
         let e = e.to_string();
         assert!(
-            e.contains("meta-GGA") && e.contains("open shell (UKS / ROKS)"),
+            e.contains("meta-GGA")
+                && e.contains("open shell (UKS / ROKS SCAN / r2SCAN)")
+                && e.contains("gamma_mgga::gamma_{uks,roks}_mgga_gradient"),
             "{e}"
         );
     };
@@ -458,8 +464,9 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
             "{route}: {e}"
         );
     }
-    // The bindings' gate: SCAN / r2SCAN energy passes (#498); a force or
-    // stress, and the RS-GDF J/K, refuse by name before any integral.
+    // The bindings' gate: SCAN / r2SCAN energy, force and stress pass (#498,
+    // #492: the force and stress are the routed 1x1x1 derivative); the RS-GDF
+    // J/K refuses by name before any integral.
     use ferric_pbc::dft::check_gamma_open_mgga_jk;
     use ferric_pbc::kxcgrad::Deriv;
     // TPSS joins SCAN / r2SCAN here since #492 (its energy: pbc_kopen_tpss.rs).
@@ -467,19 +474,12 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
         check_gamma_uks_request(f, &[]).expect("UKS energy");
         check_gamma_roks_request(f, &[]).expect("ROKS energy");
         for (route, d) in [("UKS", Deriv::Force), ("ROKS", Deriv::Stress)] {
-            let e = if route == "UKS" {
+            if route == "UKS" {
                 check_gamma_uks_request(f, &[d])
             } else {
                 check_gamma_roks_request(f, &[d])
             }
-            .expect_err("Gamma open-shell meta-GGA derivative")
-            .to_string();
-            assert!(
-                e.contains(&format!(
-                    "the Gamma-point {route} SCAN / r2SCAN force and stress are not implemented"
-                )),
-                "{route} {f}: {e}"
-            );
+            .expect("Gamma open-shell meta-GGA derivative");
             check_gamma_open_mgga_jk(f, route, false).expect("dense");
             let e = check_gamma_open_mgga_jk(f, route, true)
                 .expect_err("RS-GDF")

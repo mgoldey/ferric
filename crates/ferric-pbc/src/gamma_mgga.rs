@@ -1,5 +1,6 @@
-//! Closed-shell Gamma-point meta-GGA nuclear forces and stress
-//! (mgoldey/ferric#492), routed through the 1x1x1 k-point machinery.
+//! Gamma-point meta-GGA nuclear forces and stress (closed shell, and the
+//! open-shell UKS / ROKS SCAN / r2SCAN; mgoldey/ferric#492), routed through
+//! the 1x1x1 k-point machinery.
 //!
 //! # Route
 //!
@@ -13,6 +14,26 @@
 //! on 1x1x1, fed the Gamma result, with plain (not range-separated) dense-AFT
 //! kernels built here, exactly as [`crate::gamma_rsh`] routes the
 //! range-separated hybrids.
+//!
+//! The open-shell Gamma SCF ([`crate::dft::gamma_uks`],
+//! [`crate::rohf::gamma_roks`]; pure SCAN / r2SCAN, dense-AFT J) is routed
+//! the same way into [`crate::kuxcgrad::kpoint_uks_gradient`] /
+//! [`crate::kuxcgrad::kpoint_roks_gradient`] and the stress twins
+//! ([`gamma_uks_mgga_gradient`], [`gamma_uks_mgga_stress`],
+//! [`gamma_roks_mgga_gradient`], [`gamma_roks_mgga_stress`]): the Gamma spin
+//! densities and spin Focks are the `k = 0` ones. TPSS and every other
+//! meta-GGA stay closed-shell only (the k-point open-shell gates refuse them).
+//!
+//! # RS-GDF J
+//!
+//! The closed-shell route also runs on an RS-GDF Gamma SCF
+//! ([`GammaMggaJk::RsGdf`]): the routed derivative builds the `k = 0`
+//! [`crate::rsgdf::kpoint::KRsGdf`] fit with the SAME aux basis and
+//! [`crate::rsgdf::kpoint::KRsGdfConfig`] the Gamma J was built with (the plain,
+//! not attenuated, fit: no exact exchange enters a pure meta-GGA), and
+//! differentiates THAT as the J. The Fock guard compares the rebuilt
+//! `h + J + V_xc` (this J) with the Gamma SCF's stored Fock, so a Gamma J
+//! from another aux, omega or split is refused, not differentiated.
 //!
 //! The k-point Fock guard rebuilds `h + J + V_xc` (meta-GGA: with `V^tau`)
 //! from the Gamma density and compares it with the Gamma SCF's stored Fock
@@ -30,16 +51,24 @@
 //! [`GammaMggaDerivConfig::kdense`]`.max_bytes`. A pure meta-GGA needs only
 //! the J kernel, but [`KDenseAftEri::build`] always builds both J and K
 //! (there is no J-only mode), so half of it is unused here; adding one is a
-//! change to `kdense_aft`, left out.
+//! change to `kdense_aft`, left out. Every routed J/K object (and the 1x1x1
+//! hcore) stays resident through the derivative, so the force / stress
+//! budget is `budget_bytes` minus those bytes
+//! ([`crate::budget::derivative_budget`]); the caller deducts what ITS Gamma
+//! J/K holds, as [`crate::gamma_rsh::derivative_budget`] does.
 
-use crate::dft::GammaRksConfig;
+use crate::dft::{GammaRksConfig, GammaUksConfig};
 use crate::hcore::PeriodicHcoreConfig;
 use crate::kdense_aft::{KDenseAftConfig, KDenseAftEri};
-use crate::kgrad::{KGradConfig, KGradJk};
+use crate::kgrad::{KGradConfig, KGradJk, KRsGdfGradSource};
 use crate::kstress::{KStressConfig, KStressJk};
+use crate::kuxcgrad::{KUksGradConfig, KUksGradient};
+use crate::kuxcstress::{KUksStress, KUksStressConfig};
 use crate::kxcgrad::{KRksGradConfig, KRksGradient, KXcGrid, KXcMutation};
 use crate::kxcstress::{KRksStress, KRksStressConfig, KXcStressMutation};
 use crate::lattice::Cell;
+use crate::rohf::GammaRoksConfig;
+use crate::rsgdf::kpoint::{KRsGdf, KRsGdfConfig};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_scf::result::ScfResult;
@@ -89,6 +118,25 @@ impl GammaMggaDerivConfig {
     }
 }
 
+/// The J source of a routed closed-shell Gamma meta-GGA derivative: the one
+/// the Gamma SCF's own J was built on.
+#[derive(Clone, Copy)]
+pub enum GammaMggaJk<'a> {
+    /// The dense-AFT J (the 1x1x1 [`KDenseAftEri`] kernels, built here).
+    Dense,
+    /// The RS-GDF J: `aux` and `cfg` are the aux basis and the config
+    /// (`cfg.gdf` the [`crate::rsgdf::RsGdfConfig`]: omega, `range_split`,
+    /// `sr_column_rotation`, budget) the Gamma [`crate::RsGdf`] was built
+    /// with. The `k = 0` fit is rebuilt from them and differentiated; a
+    /// config that is not the SCF's fails the Fock guard.
+    RsGdf {
+        /// The Gamma J's aux basis (re-prepared on the cell's atoms).
+        aux: &'a PreparedBasis,
+        /// The Gamma J's RS-GDF config.
+        cfg: KRsGdfConfig,
+    },
+}
+
 /// Closed-shell Gamma RKS nuclear gradient of a meta-GGA (SCAN, r2SCAN,
 /// TPSS; any functional [`crate::kxcgrad::kpoint_rks_gradient`] accepts
 /// except a range-separated hybrid), `scf` from [`crate::dft::gamma_rks`] on
@@ -112,10 +160,29 @@ pub fn gamma_rks_mgga_gradient(
     dft: &GammaRksConfig,
     cfg: &GammaMggaDerivConfig,
 ) -> Result<KRksGradient, FerricError> {
+    gamma_rks_mgga_gradient_jk(cell, prep, hcore_cfg, scf, dft, GammaMggaJk::Dense, cfg)
+}
+
+/// [`gamma_rks_mgga_gradient`] on the J of `jk` ([`GammaMggaJk`]: the
+/// dense-AFT kernels or the RS-GDF fit the Gamma SCF's J was built on).
+pub fn gamma_rks_mgga_gradient_jk(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaRksConfig,
+    jk: GammaMggaJk<'_>,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KRksGradient, FerricError> {
     let who = "gamma_rks_mgga_gradient";
-    let r = route(who, cell, prep, hcore_cfg, scf, dft, &cfg.kdense)?;
+    let req = RouteReq {
+        who,
+        jk,
+        kdense: &cfg.kdense,
+    };
+    let r = route(req, cell, prep, hcore_cfg, scf, dft)?;
     let kcfg = KRksGradConfig {
-        grad: cfg.grad,
+        grad: r.grad_cfg(cfg.grad),
         grid: KXcGrid::Atom(dft.grid.clone()),
         ao_threshold: dft.xc.ao_threshold,
         exxdiv: Some(dft.exxdiv),
@@ -128,7 +195,7 @@ pub fn gamma_rks_mgga_gradient(
         &r.mesh,
         hcore_cfg,
         &r.hk,
-        KGradJk::Dense(&r.eri),
+        r.jk.grad_jk(),
         &r.kscf,
         &dft.functional,
         &kcfg,
@@ -147,10 +214,28 @@ pub fn gamma_rks_mgga_stress(
     dft: &GammaRksConfig,
     cfg: &GammaMggaDerivConfig,
 ) -> Result<KRksStress, FerricError> {
+    gamma_rks_mgga_stress_jk(cell, prep, hcore_cfg, scf, dft, GammaMggaJk::Dense, cfg)
+}
+
+/// [`gamma_rks_mgga_stress`] on the J of `jk` ([`GammaMggaJk`]).
+pub fn gamma_rks_mgga_stress_jk(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaRksConfig,
+    jk: GammaMggaJk<'_>,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KRksStress, FerricError> {
     let who = "gamma_rks_mgga_stress";
-    let r = route(who, cell, prep, hcore_cfg, scf, dft, &cfg.kdense)?;
+    let req = RouteReq {
+        who,
+        jk,
+        kdense: &cfg.kdense,
+    };
+    let r = route(req, cell, prep, hcore_cfg, scf, dft)?;
     let kcfg = KRksStressConfig {
-        stress: cfg.stress,
+        stress: r.stress_cfg(cfg.stress),
         grid: KXcGrid::Atom(dft.grid.clone()),
         ao_threshold: dft.xc.ao_threshold,
         exxdiv: Some(dft.exxdiv),
@@ -163,67 +248,405 @@ pub fn gamma_rks_mgga_stress(
         &r.mesh,
         hcore_cfg,
         &r.hk,
-        KStressJk::Dense(&r.eri),
+        r.jk.stress_jk(),
         &r.kscf,
         &dft.functional,
         &kcfg,
     )
 }
 
-/// The 1x1x1 inputs of the routed derivative.
+/// Open-shell Gamma UKS nuclear gradient of the pure SCAN / r2SCAN (`scf`
+/// from [`crate::dft::gamma_uks`] on the dense-AFT J), routed through the
+/// 1x1x1 k-point UKS force ([`crate::kuxcgrad::kpoint_uks_gradient`]) as
+/// [`gamma_rks_mgga_gradient`] routes the closed shell: the Gamma spin
+/// densities and spin Focks are the `k = 0` ones, with plain dense-AFT
+/// kernels built here at the Gamma J's precision.
+///
+/// Arguments as [`gamma_rks_mgga_gradient`] with `dft` the
+/// [`GammaUksConfig`] of the SCF (functional, `grid` rebuilt as an
+/// atom-centred grid, `xc.ao_threshold`, `exxdiv`). Both spin Focks pass the
+/// routed Fock guard and the UKS stationarity gate. Refuses a restricted or
+/// restricted-open-shell result, a range-separated functional or kernel (see
+/// [`crate::gamma_rsh::gamma_uks_rsh_gradient`]) and any meta-GGA but SCAN /
+/// r2SCAN (the k-point open-shell gate).
+pub fn gamma_uks_mgga_gradient(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaUksConfig,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksGradient, FerricError> {
+    let who = "gamma_uks_mgga_gradient";
+    let r = open_route(who, cell, prep, hcore_cfg, scf, dft, &cfg.kdense)?;
+    crate::kuxcgrad::kpoint_uks_gradient(
+        cell,
+        prep,
+        &r.mesh,
+        hcore_cfg,
+        &r.hk,
+        r.jk.grad_jk(),
+        &r.kscf,
+        &dft.functional,
+        &open_grad_cfg(
+            r.resident(),
+            dft.grid.clone(),
+            dft.xc.ao_threshold,
+            dft.exxdiv,
+            cfg,
+        ),
+    )
+}
+
+/// Open-shell Gamma UKS STRESS of the pure SCAN / r2SCAN, routed through the
+/// 1x1x1 k-point UKS stress ([`crate::kuxcstress::kpoint_uks_stress`]) as
+/// [`gamma_uks_mgga_gradient`] routes the force: same arguments, same
+/// refusals. `sigma` is unsymmetrised.
+pub fn gamma_uks_mgga_stress(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaUksConfig,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksStress, FerricError> {
+    let who = "gamma_uks_mgga_stress";
+    let r = open_route(who, cell, prep, hcore_cfg, scf, dft, &cfg.kdense)?;
+    crate::kuxcstress::kpoint_uks_stress(
+        cell,
+        prep,
+        &r.mesh,
+        hcore_cfg,
+        &r.hk,
+        r.jk.stress_jk(),
+        &r.kscf,
+        &dft.functional,
+        &open_stress_cfg(
+            r.resident(),
+            dft.grid.clone(),
+            dft.xc.ao_threshold,
+            dft.exxdiv,
+            cfg,
+        ),
+    )
+}
+
+/// Restricted-open-shell Gamma ROKS nuclear gradient of the pure SCAN /
+/// r2SCAN (`scf` from [`crate::rohf::gamma_roks`] on the dense-AFT J, DIIS
+/// solver), routed through the 1x1x1 k-point ROKS force
+/// ([`crate::kuxcgrad::kpoint_roks_gradient`]) as
+/// [`gamma_uks_mgga_gradient`] routes UKS: the Gamma ROHF spin densities and
+/// the one MO set are the `k = 0` ones, `W = W_RO`, and the ROHF
+/// orbital-gradient gate applies. The routed Fock guard compares the rebuilt
+/// spin Focks with `ScfResult::rohf_spin_focks` (a hand-built result without
+/// them falls back to the Roothaan `F_eff`, see
+/// [`crate::gamma_rsh::gamma_roks_rsh_gradient`]). Refuses a restricted or
+/// unrestricted result.
+pub fn gamma_roks_mgga_gradient(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaRoksConfig,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksGradient, FerricError> {
+    let who = "gamma_roks_mgga_gradient";
+    let o = crate::gamma_rsh::RoOnePoint::new(who, cell, prep, hcore_cfg, scf)?;
+    refuse_rsh(who, &dft.functional, &cfg.kdense)?;
+    let jk = dense_for(cell, prep, &o.mesh, &o.hk, dft.exxdiv, &cfg.kdense)?;
+    let parts = crate::kuxcgrad::RoParts {
+        cell,
+        prep,
+        mesh: &o.mesh,
+        hcore_cfg,
+        hk: &o.hk,
+    };
+    let resident = jk.resident_bytes() + o.hk.resident_bytes();
+    parts.roks_gradient(
+        who,
+        jk.grad_jk(),
+        &o.grad_input(),
+        &dft.functional,
+        &open_grad_cfg(
+            resident,
+            dft.grid.clone(),
+            dft.xc.ao_threshold,
+            dft.exxdiv,
+            cfg,
+        ),
+    )
+}
+
+/// Restricted-open-shell Gamma ROKS STRESS of the pure SCAN / r2SCAN, routed
+/// through the 1x1x1 k-point ROKS stress
+/// ([`crate::kuxcstress::kpoint_roks_stress`]) as [`gamma_roks_mgga_gradient`]
+/// routes the force. Needs the SCF's spin Focks (`rohf_spin_focks`, which
+/// [`crate::rohf::gamma_roks`] always stores). `sigma` is unsymmetrised.
+pub fn gamma_roks_mgga_stress(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaRoksConfig,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksStress, FerricError> {
+    let who = "gamma_roks_mgga_stress";
+    let o = crate::gamma_rsh::RoOnePoint::new(who, cell, prep, hcore_cfg, scf)?;
+    refuse_rsh(who, &dft.functional, &cfg.kdense)?;
+    let jk = dense_for(cell, prep, &o.mesh, &o.hk, dft.exxdiv, &cfg.kdense)?;
+    let parts = crate::kuxcstress::RoStressParts {
+        cell,
+        prep,
+        mesh: &o.mesh,
+        hcore_cfg,
+        hk: &o.hk,
+    };
+    let resident = jk.resident_bytes() + o.hk.resident_bytes();
+    parts.roks_stress(
+        who,
+        jk.stress_jk(),
+        &o.stress_input(who)?,
+        &dft.functional,
+        &open_stress_cfg(
+            resident,
+            dft.grid.clone(),
+            dft.xc.ao_threshold,
+            dft.exxdiv,
+            cfg,
+        ),
+    )
+}
+
+/// The 1x1x1 J/K a routed derivative differentiates, kept resident.
+enum RouteJk {
+    Dense(KDenseAftEri),
+    RsGdf(Box<RsGdfJk>),
+}
+
+/// The rebuilt `k = 0` RS-GDF fit with the config and aux it was built from.
+struct RsGdfJk {
+    gdf: KRsGdf,
+    cfg: KRsGdfConfig,
+    aux: PreparedBasis,
+}
+
+impl RouteJk {
+    fn resident_bytes(&self) -> usize {
+        match self {
+            Self::Dense(e) => e.resident_bytes(),
+            Self::RsGdf(r) => r.gdf.resident_bytes(),
+        }
+    }
+
+    fn grad_jk(&self) -> KGradJk<'_> {
+        match self {
+            Self::Dense(e) => KGradJk::Dense(e),
+            Self::RsGdf(r) => KGradJk::RsGdf(KRsGdfGradSource {
+                gdf: &r.gdf,
+                cfg: &r.cfg,
+                aux: &r.aux,
+            }),
+        }
+    }
+
+    fn stress_jk(&self) -> KStressJk<'_> {
+        match self.grad_jk() {
+            KGradJk::Dense(e) => KStressJk::Dense(e),
+            KGradJk::RsGdf(s) => KStressJk::RsGdf(s),
+        }
+    }
+}
+
+/// The routed J/K and 1x1x1 hcore stay resident through the derivative:
+/// charge them against the force / stress budget (`explicit` = the caller's,
+/// already net of ITS Gamma J/K; `None` = the unified budget).
+fn net_budget(explicit: Option<usize>, resident: usize) -> Option<usize> {
+    Some(crate::budget::derivative_budget(explicit, resident))
+}
+
+/// The 1x1x1 inputs of the routed closed-shell derivative.
 struct Route {
-    eri: KDenseAftEri,
+    jk: RouteJk,
     mesh: crate::kpts::KPointMesh,
     hk: crate::hcore::kpoint::PeriodicHcoreK,
     kscf: crate::kscf::KScfResult,
 }
 
-fn route(
+impl Route {
+    fn resident(&self) -> usize {
+        self.jk.resident_bytes() + self.hk.resident_bytes()
+    }
+
+    fn grad_cfg(&self, g: KGradConfig) -> KGradConfig {
+        KGradConfig {
+            budget_bytes: net_budget(g.budget_bytes, self.resident()),
+            ..g
+        }
+    }
+
+    fn stress_cfg(&self, s: KStressConfig) -> KStressConfig {
+        KStressConfig {
+            budget_bytes: net_budget(s.budget_bytes, self.resident()),
+            ..s
+        }
+    }
+}
+
+/// The 1x1x1 inputs of the routed UKS derivative (dense-AFT J).
+struct OpenRoute {
+    jk: RouteJk,
+    mesh: crate::kpts::KPointMesh,
+    hk: crate::hcore::kpoint::PeriodicHcoreK,
+    kscf: crate::kuscf::KUScfResult,
+}
+
+impl OpenRoute {
+    fn resident(&self) -> usize {
+        self.jk.resident_bytes() + self.hk.resident_bytes()
+    }
+}
+
+fn open_grad_cfg(
+    resident: usize,
+    grid: crate::dft::PeriodicGridConfig,
+    ao_threshold: f64,
+    exxdiv: crate::dense_aft::ExxDiv,
+    cfg: &GammaMggaDerivConfig,
+) -> KUksGradConfig {
+    KUksGradConfig {
+        base: KRksGradConfig {
+            grad: KGradConfig {
+                budget_bytes: net_budget(cfg.grad.budget_bytes, resident),
+                ..cfg.grad
+            },
+            grid: KXcGrid::Atom(grid),
+            ao_threshold,
+            exxdiv: Some(exxdiv),
+            mutation: cfg.xc_grad_mutation,
+            ..Default::default()
+        },
+        spin_mutation: None,
+    }
+}
+
+fn open_stress_cfg(
+    resident: usize,
+    grid: crate::dft::PeriodicGridConfig,
+    ao_threshold: f64,
+    exxdiv: crate::dense_aft::ExxDiv,
+    cfg: &GammaMggaDerivConfig,
+) -> KUksStressConfig {
+    KUksStressConfig {
+        base: KRksStressConfig {
+            stress: KStressConfig {
+                budget_bytes: net_budget(cfg.stress.budget_bytes, resident),
+                ..cfg.stress
+            },
+            grid: KXcGrid::Atom(grid),
+            ao_threshold,
+            exxdiv: Some(exxdiv),
+            mutation: cfg.xc_stress_mutation,
+            ..Default::default()
+        },
+        spin_mutation: None,
+    }
+}
+
+/// The plain (not range-separated) dense kernels of an open-shell routed
+/// derivative; refuses a range-separated functional or kernel.
+fn dense_for(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    mesh: &crate::kpts::KPointMesh,
+    hk: &crate::hcore::kpoint::PeriodicHcoreK,
+    exxdiv: crate::dense_aft::ExxDiv,
+    kdense: &KDenseAftConfig,
+) -> Result<RouteJk, FerricError> {
+    Ok(RouteJk::Dense(KDenseAftEri::build(
+        cell, prep, mesh, &hk.s, exxdiv, kdense,
+    )?))
+}
+
+fn refuse_rsh(who: &str, functional: &str, kdense: &KDenseAftConfig) -> Result<(), FerricError> {
+    if kdense.rsh.is_some() || crate::rsh::is_range_separated(functional) {
+        return Err(FerricError::General(format!(
+            "{who}: {functional:?} / range-separated kernels: route range-separated hybrids \
+             through gamma_rsh::gamma_{{rks,uks,roks}}_rsh_gradient / _stress"
+        )));
+    }
+    Ok(())
+}
+
+fn open_route(
     who: &str,
     cell: &Cell,
     prep: &PreparedBasis,
     hcore_cfg: &PeriodicHcoreConfig,
     scf: &ScfResult,
-    dft: &GammaRksConfig,
+    dft: &GammaUksConfig,
     kdense: &KDenseAftConfig,
+) -> Result<OpenRoute, FerricError> {
+    refuse_rsh(who, &dft.functional, kdense)?;
+    let (mesh, hk, kscf) = crate::gamma_rsh::uks_one_point_inputs(who, cell, prep, hcore_cfg, scf)?;
+    let jk = dense_for(cell, prep, &mesh, &hk, dft.exxdiv, kdense)?;
+    Ok(OpenRoute { jk, mesh, hk, kscf })
+}
+
+/// What the closed-shell route is asked for: the entry's name (for refusals),
+/// the J source and the dense-kernel settings.
+struct RouteReq<'a> {
+    who: &'a str,
+    jk: GammaMggaJk<'a>,
+    kdense: &'a KDenseAftConfig,
+}
+
+fn route(
+    req: RouteReq<'_>,
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaRksConfig,
 ) -> Result<Route, FerricError> {
-    if kdense.rsh.is_some() || crate::rsh::is_range_separated(&dft.functional) {
-        return Err(FerricError::General(format!(
-            "{who}: {:?} / range-separated kernels: route range-separated hybrids through \
-             gamma_rsh::gamma_rks_rsh_gradient / gamma_rks_rsh_stress",
-            dft.functional
-        )));
-    }
+    let RouteReq { who, jk, kdense } = req;
+    refuse_rsh(who, &dft.functional, kdense)?;
     let (mesh, hk, kscf) = crate::gamma_rsh::one_point_inputs(
         who,
-        "open-shell meta-GGA derivatives are not implemented",
+        "an unrestricted result takes gamma_uks_mgga_gradient / gamma_uks_mgga_stress, a \
+         restricted-open-shell one gamma_roks_mgga_gradient / gamma_roks_mgga_stress",
         cell,
         prep,
         hcore_cfg,
         scf,
     )?;
-    let eri = KDenseAftEri::build(cell, prep, &mesh, &hk.s, dft.exxdiv, kdense)?;
-    Ok(Route {
-        eri,
-        mesh,
-        hk,
-        kscf,
-    })
+    let jk = match jk {
+        GammaMggaJk::Dense => RouteJk::Dense(KDenseAftEri::build(
+            cell, prep, &mesh, &hk.s, dft.exxdiv, kdense,
+        )?),
+        GammaMggaJk::RsGdf { aux, cfg } => {
+            // The SCF's own fit (module doc "RS-GDF J"): the plain `k = 0` fit
+            // on the Gamma J's aux and config. The aux is re-prepared on the
+            // cell's atoms, as the range-separated route does.
+            let aux = PreparedBasis::new(cell.mol(), aux.basis_set())?;
+            let gdf = KRsGdf::build(cell, prep, &aux, &mesh, &hk.s, &cfg)?.with_exxdiv(dft.exxdiv);
+            RouteJk::RsGdf(Box::new(RsGdfJk { gdf, cfg, aux }))
+        }
+    };
+    Ok(Route { jk, mesh, hk, kscf })
 }
 
 /// The refusal of the NATIVE Gamma force / stress entries ([`crate::grad`],
 /// [`crate::stress`]) for a meta-GGA, pointing at this module for closed
-/// shell (the native XC derivatives have no tau term) and at the 1x1x1
-/// k-point UKS / ROKS for open shell (the Gamma UKS / ROKS
-/// meta-GGA is energy only).
+/// shell (the native XC derivatives have no tau term) and at the routed
+/// open-shell entries ([`gamma_uks_mgga_gradient`] / [`gamma_roks_mgga_gradient`]).
 pub(crate) fn refuse_native_mgga(who: &str, functional: &str) -> Result<(), FerricError> {
     if crate::dft::is_meta_gga_name(functional) {
         return Err(FerricError::General(format!(
             "{who}: {functional} is a meta-GGA; the Gamma XC derivatives here have no tau \
              term: closed shell, use gamma_mgga::gamma_rks_mgga_gradient / \
-             gamma_rks_mgga_stress (the 1x1x1 k-point route, dense-AFT J); open shell (UKS / \
-             ROKS), the Gamma meta-GGA is energy only and the k-point UKS / ROKS on a \
-             1x1x1 mesh has the SCAN / r2SCAN force and stress (dense-AFT J/K)"
+             gamma_rks_mgga_stress; open shell (UKS / ROKS SCAN / r2SCAN), \
+             gamma_mgga::gamma_{{uks,roks}}_mgga_gradient / _stress (the 1x1x1 k-point \
+             route, dense-AFT J)"
         )));
     }
     Ok(())

@@ -4247,11 +4247,12 @@ def run_uks_gamma(
     """Gamma-point periodic UKS (LDA/GGA/global hybrids, and range-separated
     (CAM) GGA hybrids as an energy: any libxc one is accepted, "HSE06" and
     "HYB_GGA_XC_CAM_B3LYP" are pinned (open-shell "HYB_GGA_XC_WB97X": accepted,
-    not pinned); dense or RS-GDF. Their with_gradient runs for HSE06 and
-    CAM-B3LYP on jk="dense" (the 1x1x1 k-point UKS force on the SCF's
-    exchange); with_stress, with_gradient on jk="rsgdf" or for wB97X, and
-    range_split raise). Meta-GGA raises (use run_uks_kpts with mesh
-    (1, 1, 1)); VV10 raises. neighbour_cutoff in Angstrom (None = max(10
+    not pinned); dense or RS-GDF. Their with_gradient and with_stress run for
+    HSE06 and CAM-B3LYP on either J/K (the 1x1x1 k-point UKS force and stress
+    on the SCF's own exchange); either for wB97X, and range_split, raise).
+    The pure meta-GGAs SCAN / r2SCAN run as an energy, with_gradient and
+    with_stress on jk="dense" (the 1x1x1 k-point UKS force and stress on the
+    Gamma SCF); jk="rsgdf" and any other meta-GGA (TPSS) raise; VV10 raises. neighbour_cutoff in Angstrom (None = max(10
     Bohr, covering bound)). neighbour_switch W in Angstrom (default 0.0 = the
     hard cutoff): W > 0 tapers each image atom's presence in the grid
     partition to zero over the last W before the cutoff, so the energy is
@@ -4287,8 +4288,13 @@ def run_roks_gamma(
     neighbour_switch: float = 0.0,
 ) -> GammaOpenShellResult:
     """Gamma-point periodic ROKS (functional/grid contract of run_uks_gamma:
-    range-separated hybrids run as an energy, dense or RS-GDF, and raise with
-    with_gradient / with_stress / range_split; meta-GGA raises). max_iter=None:
+    range-separated hybrids run as an energy, dense or RS-GDF, with
+    with_gradient and with_stress for HSE06 and CAM-B3LYP on either J/K (the
+    1x1x1 k-point ROKS force and stress on the SCF's own exchange); range_split
+    and the derivatives of other range-separated hybrids raise. SCAN / r2SCAN
+    run as an energy, with_gradient and with_stress on jk="dense"; jk="rsgdf"
+    and any other meta-GGA raise. The plain ROKS stress with jk="rsgdf" raises).
+    max_iter=None:
     600 with a 0.05 Ha ramped level shift for a hybrid (a > 0 or range-separated),
     else 200 and no shift."""
     ...
@@ -4318,12 +4324,13 @@ def run_rks_gamma(
 ) -> GammaRksResult:
     """Closed-shell Gamma-point periodic RKS; open shells raise ValueError.
     Meta-GGA: only SCAN / r2SCAN / TPSS; with_gradient / with_stress route the
-    Gamma SCF through the 1x1x1 k-point force / stress (jk="dense" only).
+    Gamma SCF through the 1x1x1 k-point force / stress on the SCF's own J
+    (SCAN / r2SCAN on jk="dense" or jk="rsgdf"; TPSS on jk="dense" only).
     Range-separated hybrids (HSE06, CAM-B3LYP, wB97X): attenuated K via the
     k = 0 point of the k-point RSH exchange (dense or RS-GDF); with_gradient /
-    with_stress run for HSE06 and CAM-B3LYP on jk="dense" (the 1x1x1 k-point
-    force and stress on the SCF's exchange) and raise with jk="rsgdf" or any
-    other range-separated hybrid (wB97X: energy only)."""
+    with_stress run for HSE06 and CAM-B3LYP on either J/K (the 1x1x1 k-point
+    force and stress on the SCF's exchange) and raise for any other
+    range-separated hybrid (wB97X: energy only)."""
     ...
 
 def run_mp2_gamma(

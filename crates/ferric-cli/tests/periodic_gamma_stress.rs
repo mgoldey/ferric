@@ -11,8 +11,8 @@
 //! * RHF, UHF, ROHF (`gamma_{rhf,uhf,rohf}_stress`);
 //! * RKS, UKS, ROKS PBE (`gamma_{rks,uks,roks}_stress`);
 //! * RKS SCAN (`gamma_rks_mgga_stress`, the routed 1x1x1 path);
-//! * RKS and UKS HSE06 (`gamma_{rks,uks}_rsh_stress` on the SCF's kept
-//!   exchange).
+//! * RKS, UKS and ROKS HSE06 (`gamma_{rks,uks,roks}_rsh_stress` on the SCF's
+//!   kept exchange; the ROKS one dense AFT and RS-GDF, #492).
 //!
 //! Each anchor also asserts a SIBLING run through the same CLI differs in the
 //! bits (a different functional or SCF family), so a mis-route that sends two
@@ -342,6 +342,31 @@ fn gamma_uks_hse06_stress_equals_the_library() {
     hse06_anchor("g-uks-hse-s", "g-uks-hse-s-sib", Spin::Uks);
 }
 
+/// ROKS HSE06 (H3 doublet, dense AFT): `gamma_roks_rsh_stress` on the SCF's
+/// kept exchange, CLI == library bit for bit (#492).
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_roks_hse06_stress_equals_the_library() {
+    hse06_anchor("g-roks-hse-s", "g-roks-hse-s-sib", Spin::Roks);
+}
+
+/// ROKS HSE06 on RS-GDF J/K (the exchange is the `k = 0` attenuated fit): the
+/// CLI equals the library bit for bit and the dense-AFT run of the same cell
+/// is another tensor. The plain ROKS stress on RS-GDF stays refused
+/// (`gamma_stress_keeps_the_library_refusals`): only the routed range-separated
+/// entry has an RS-GDF ROKS stress.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_roks_hse06_rsgdf_stress_equals_the_library() {
+    let r = Run {
+        rsgdf: true,
+        ..gamma("g-roks-hse-gdf-s", Spin::Roks, "HSE06")
+    };
+    let (_, sigma) = stress_anchor(&r);
+    let d = cli_stress(&gamma("g-roks-hse-gdf-s-sib", Spin::Roks, "HSE06"));
+    assert_ne!(bits(&sigma), bits(&d.1), "dense sibling must differ");
+}
+
 /// The routed Gamma range-separated-hybrid stress charges what stays resident
 /// beside its workspace (issue #498 review): the kept exchange
 /// (`GammaRshExchange::resident_bytes`) and the SCF's own J/K, which the
@@ -381,13 +406,11 @@ fn gamma_rsh_stress_charges_the_kept_exchange() {
 #[test]
 fn gamma_stress_keeps_the_library_refusals() {
     let pre = "[cell] stress = true: ";
-    // Gamma ROKS range-separated stress: no library entry.
-    let e = refused(&gamma("r-roks-hse", Spin::Roks, "HSE06"));
+    // An unvalidated range-separated hybrid on ROKS: the validated-functional
+    // gate (the Gamma ROKS HSE06 / CAM-B3LYP stress is wired, #492).
+    let e = refused(&gamma("r-roks-wb97x", Spin::Roks, "HYB_GGA_XC_WB97X"));
     assert!(
-        e.contains(pre)
-            && e.contains(
-                "the Gamma-point ROKS range-separated hybrid stress has no library entry"
-            ),
+        e.contains(pre) && e.contains("validated for HSE06 / CAM-B3LYP"),
         "{e}"
     );
     // ROHF / ROKS stress on RS-GDF J/K: no Rust entry point.
@@ -400,19 +423,18 @@ fn gamma_stress_keeps_the_library_refusals() {
         });
         assert!(e.contains(&format!("{pre}{ro}")), "{tag}: {e}");
     }
-    // Closed-shell Gamma meta-GGA on RS-GDF: dense-AFT J only.
+    // Closed-shell Gamma TPSS on RS-GDF: dense-AFT J only (SCAN / r2SCAN run,
+    // `periodic_gamma_mgga_derivs.rs`).
     let e = refused(&Run {
         rsgdf: true,
-        ..gamma("r-scan-gdf", Spin::Rks, "SCAN")
+        ..gamma("r-tpss-gdf", Spin::Rks, "TPSS")
     });
-    assert!(e.contains(pre) && e.contains("RS-GDF"), "{e}");
-    // Open-shell Gamma meta-GGA derivatives: not implemented.
-    for (tag, spin) in [("r-uks-scan", Spin::Uks), ("r-roks-scan", Spin::Roks)] {
-        let e = refused(&gamma(tag, spin, "SCAN"));
-        assert!(
-            e.contains(pre) && e.contains("SCAN / r2SCAN force and stress are not implemented"),
-            "{tag}: {e}"
-        );
+    assert!(e.contains(pre) && e.contains("dense-AFT J only"), "{e}");
+    // Open-shell Gamma TPSS: unsupported (open-shell SCAN / r2SCAN run); the
+    // functional gate fires at plan time, before the stress key is read.
+    for (tag, spin) in [("r-uks-tpss", Spin::Uks), ("r-roks-tpss", Spin::Roks)] {
+        let e = refused(&gamma(tag, spin, "TPSS"));
+        assert!(e.contains("unsupported at the Gamma-point"), "{tag}: {e}");
     }
     // An unvalidated range-separated hybrid (wB97X) runs as an energy only.
     let e = refused(&gamma("r-wb97x", Spin::Rks, "HYB_GGA_XC_WB97X"));

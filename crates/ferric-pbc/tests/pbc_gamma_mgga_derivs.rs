@@ -34,9 +34,11 @@
 //! MUTATION LEDGER: in the test docs below (each mutant must miss the FD of the
 //! Gamma energy by more than `MUTANT_BAR`).
 //!
-//! NOT covered: Gamma UKS / ROKS meta-GGA (no Gamma tau SCF), RS-GDF J
-//! (refused before the SCF by the binding gate and by the Fock guard after
-//! it), a caller-supplied grid (`gamma_rks_on_grid`; the Fock guard refuses a
+//! NOT covered here: Gamma UKS / ROKS SCAN / r2SCAN
+//! (`pbc_gamma_open_mgga_derivs.rs`), the RS-GDF J (`GammaMggaJk::RsGdf`,
+//! `pbc_gamma_mgga_rsgdf_derivs.rs`; this file's `gamma_mgga_*` entries are
+//! the dense-AFT J and refuse an RS-GDF Gamma SCF by the Fock guard), a
+//! caller-supplied grid (`gamma_rks_on_grid`; the Fock guard refuses a
 //! mismatched grid), p/d shells, the (75, 302) production grid.
 //!
 //! The shared helpers are `pbc_gamma_mgga_derivs_support/mod.rs`.
@@ -279,8 +281,10 @@ fn refusals_and_the_fock_guard() {
     assert!(e.contains("gamma_rks_mgga_stress"), "{e}");
 }
 
-/// An RS-GDF Gamma SCF: the routed derivative rebuilds the dense J, so the
-/// Fock guard refuses it (the fit error is far above the guard bar).
+/// An RS-GDF Gamma SCF handed the DENSE routed derivative: it rebuilds the
+/// dense J, so the Fock guard refuses it (the fit error is far above the guard
+/// bar). The RS-GDF route (`GammaMggaJk::RsGdf`) is
+/// `pbc_gamma_mgga_rsgdf_derivs.rs`.
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn an_rsgdf_gamma_scf_is_refused_by_the_fock_guard() {
@@ -344,7 +348,8 @@ fn r2scan_and_scan_are_distinguished_on_the_two_orbital_cell() {
 
 /// The binding gates (shared by Python and the CLI): SCAN / r2SCAN / TPSS
 /// pass the Gamma derivative gate, raw meta-GGA names do not, and an RS-GDF
-/// J is refused for a meta-GGA derivative before any SCF.
+/// J is accepted for SCAN / r2SCAN (the routed RS-GDF derivative) and refused
+/// for TPSS (the k-point RKS TPSS derivative is dense-AFT only) before any SCF.
 #[test]
 fn binding_gates() {
     use ferric_pbc::dft::{
@@ -364,12 +369,17 @@ fn binding_gates() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("dense-AFT J only"), "{e}");
-    // The request gate the bindings call carries the same J/K refusal.
+    // The request gate the bindings call carries the same J/K gate.
+    for f in ["SCAN", "r2SCAN"] {
+        check_gamma_mgga_deriv_jk(f, true).unwrap_or_else(|e| panic!("{f}: {e}"));
+        check_gamma_rks_request(f, &[ferric_pbc::kxcgrad::Deriv::Stress], true)
+            .unwrap_or_else(|e| panic!("{f}: {e}"));
+    }
+    let e = check_gamma_rks_request("TPSS", &[ferric_pbc::kxcgrad::Deriv::Stress], true)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("dense-AFT J only"), "TPSS: {e}");
     for f in ["SCAN", "r2SCAN", "TPSS"] {
-        let e = check_gamma_rks_request(f, &[ferric_pbc::kxcgrad::Deriv::Stress], true)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("dense-AFT J only"), "{f}: {e}");
         check_gamma_rks_request(f, &[], true).unwrap_or_else(|e| panic!("{f}: {e}"));
     }
     check_gamma_mgga_deriv_jk("PBE", true).unwrap();

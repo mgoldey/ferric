@@ -203,14 +203,16 @@ def test_gamma_meta_gga_refusals_are_early_and_exact(h2, basis):
     ):
         ferric.run_rks_gamma(h2, lat, basis, "MGGA_X_TPSS", omega=OMEGA, **GRID)
     # Forces / stress with a meta-GGA at Gamma are the 1x1x1 route on the
-    # dense-AFT J (issue #492); on RS-GDF they are refused before any SCF.
+    # SCF's own J (issue #492): SCAN / r2SCAN on dense-AFT or RS-GDF (the
+    # RS-GDF anchors are test_pbc_gamma_mgga_derivs.py), TPSS on dense-AFT
+    # only, so TPSS on RS-GDF is refused before any SCF.
     for kw in ("with_gradient", "with_stress"):
         with pytest.raises(
             ValueError,
-            match=r"^run_rks_gamma: functional \"SCAN\": .*dense-AFT J only",
+            match=r"^run_rks_gamma: functional \"TPSS\": .*dense-AFT J only",
         ):
             ferric.run_rks_gamma(
-                h2, lat, basis, "SCAN", omega=OMEGA, **{kw: True}, **GRID, **RSGDF
+                h2, lat, basis, "TPSS", omega=OMEGA, **{kw: True}, **GRID, **RSGDF
             )
 
 
@@ -242,8 +244,8 @@ def test_gamma_range_separated_hybrid_refusals(h2, h_atom, basis):
     lat = _cubic()
     # The closed- and open-shell force and stress run on either J/K for
     # HSE06 / CAM-B3LYP (#498, test_pbc_rsh_open_mgga_derivs.py); wB97X
-    # derivatives, the Gamma ROKS stress (no library entry) and VV10 stay
-    # refused by name.
+    # derivatives and VV10 stay refused by name (the Gamma ROKS stress is
+    # wired for the validated hybrids, #492).
     for kw in ({"with_gradient": True}, {"with_stress": True}):
         with pytest.raises(
             ValueError,
@@ -255,11 +257,17 @@ def test_gamma_range_separated_hybrid_refusals(h2, h_atom, basis):
             )
     with pytest.raises(
         ValueError,
-        match=r"restricted-open-shell range-separated hybrid stress.*Gamma-point ROKS "
-        r"range-separated hybrid stress has no library entry",
+        match=r"^run_roks_gamma: functional \"HYB_GGA_XC_WB97X\": .*validated for "
+        r"HSE06 / CAM-B3LYP",
     ):
         ferric.run_roks_gamma(
-            h_atom, lat, basis, "HSE06", omega=OMEGA, with_stress=True, **GRID
+            h_atom,
+            lat,
+            basis,
+            "HYB_GGA_XC_WB97X",
+            omega=OMEGA,
+            with_stress=True,
+            **GRID,
         )
     with pytest.raises(ValueError, match="VV10"):
         ferric.run_rks_gamma(h2, lat, basis, "wB97X-V", omega=OMEGA, **GRID)

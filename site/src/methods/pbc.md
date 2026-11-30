@@ -81,9 +81,9 @@ print(res.energy, res.stress())
 - No lattice-vector relaxation: `task = "optimize"` moves atoms at a fixed
   lattice. `task = "frequencies"` is an error.
 - The CLI `stress = true` runs at the Gamma point as well as with `kmesh`,
-  through the same library gates as Python `with_stress=True` (the Gamma ROKS
-  range-separated hybrid stress and ROHF / ROKS stress on RS-GDF J/K stay
-  refused by name).
+  through the same library gates as Python `with_stress=True` (ROHF and
+  non-range-separated ROKS stress on RS-GDF J/K, and closed-shell TPSS on
+  RS-GDF, stay refused by name).
 - The dense AFT builder is toy-scale by construction (memory `8 nao⁴` bytes,
   G count growing as `Ω p_max^{3/2}`); production-size cells need
   `jk = "rsgdf"`.
@@ -92,13 +92,17 @@ print(res.energy, res.stress())
   [the input reference](../reference/input.md#cell) and
   [Capabilities and validation](../reference/validation.md).
 - Open-shell SCAN / r2SCAN / TPSS forces and stress (UKS and ROKS) run at a
-  k-mesh on either `jk`; a 1×1×1 mesh is the Gamma point. The Gamma-point UKS
-  / ROKS meta-GGA is energy only, and the Gamma-point ROKS range-separated
-  stress has no entry point (its force runs; the Gamma ROHF / ROKS stress
-  entries exist for the dense-AFT J/K only, while the k-point ones cover
-  RS-GDF); both errors name the 1×1×1 mesh. At a k-mesh every libxc
-  range-separated GGA hybrid (wB97X included) has a force and stress; at the
-  Gamma point only HSE06 and CAM-B3LYP do.
+  k-mesh on either `jk`. At the Gamma point the open-shell SCAN / r2SCAN
+  forces and stress run on `jk = "dense"` (the 1×1×1 k-point derivative on the
+  Gamma SCF, `gamma_mgga::gamma_{uks,roks}_mgga_*`); the open-shell TPSS is
+  energy only there and the RS-GDF open-shell meta-GGA is refused by name. The
+  closed-shell Gamma SCAN / r2SCAN / TPSS force and stress run on either `jk`.
+  The Gamma-point ROKS range-separated stress (HSE06 / CAM-B3LYP) runs on
+  either `jk` (`gamma_rsh::gamma_roks_rsh_stress`, the 1×1×1 k-point ROKS
+  stress on the SCF's own exchange); the plain Gamma ROHF / ROKS stress has no
+  RS-GDF entry. At a k-mesh every libxc range-separated GGA hybrid (wB97X
+  included) has a force and stress; at the Gamma point only HSE06 and
+  CAM-B3LYP do.
 - Open-shell forces and stress refuse a non-stationary SCF state rather than
   return a number: ROHF/ROKS orbital gradient above 1e-5 Ha, UKS spin
   commutator above 1e-5 Ha (k-point), a stored Fock that differs from the

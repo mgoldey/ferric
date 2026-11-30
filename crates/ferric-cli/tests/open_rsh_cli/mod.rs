@@ -27,8 +27,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_pbc::dense_aft::{DEFAULT_DENSE_AFT_MAX_BYTES, DEFAULT_DENSE_AFT_PRECISION};
 use ferric_pbc::gamma_rsh::{
     gamma_rks_any_keep, gamma_rks_rsh_gradient, gamma_rks_rsh_stress, gamma_roks_any,
-    gamma_roks_any_keep, gamma_roks_rsh_gradient, gamma_uks_any, gamma_uks_any_keep,
-    gamma_uks_rsh_gradient, gamma_uks_rsh_stress, GammaRshExchange, GammaRshSizing,
+    gamma_roks_any_keep, gamma_roks_rsh_gradient, gamma_roks_rsh_stress, gamma_uks_any,
+    gamma_uks_any_keep, gamma_uks_rsh_gradient, gamma_uks_rsh_stress, GammaRshExchange,
+    GammaRshSizing,
 };
 use ferric_pbc::kroks::{KRoScfResult, KRohfConfig, KRoksConfig};
 use ferric_pbc::kstress::KStressConfig;
@@ -769,7 +770,7 @@ fn lib_gamma_force(r: &Run, x: Option<&[f64]>) -> (f64, Vec<f64>) {
     })
 }
 
-/// Library Gamma RKS / UKS `(E, sigma row-major)` of a range-separated
+/// Library Gamma RKS / UKS / ROKS `(E, sigma row-major)` of a range-separated
 /// hybrid at the fixture geometry (`gamma_*_rsh_stress` on the kept
 /// exchange): the library side of the CLI `[cell] stress = true` Gamma
 /// anchors and of the Python `run_rks_gamma` / `run_uks_gamma(with_stress=
@@ -785,7 +786,9 @@ fn lib_gamma_stress(r: &Run) -> (f64, Vec<f64>) {
             GammaCfg::Uks(c) => {
                 gamma_uks_rsh_stress(cell, prep, hcfg, scf, c, ex, &sc).map(|s| s.sigma)
             }
-            GammaCfg::Roks(_) => panic!("no Gamma ROKS range-separated stress"),
+            GammaCfg::Roks(c) => {
+                gamma_roks_rsh_stress(cell, prep, hcfg, scf, c, ex, &sc).map(|s| s.sigma)
+            }
         };
         (
             scf.energy,
