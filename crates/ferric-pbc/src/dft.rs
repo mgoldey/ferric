@@ -1688,7 +1688,8 @@ pub fn resolve_gamma_rks_functional(name: &str) -> Result<(XcDef, f64), FerricEr
 /// The whole Gamma RKS request gate, one call for the bindings: the
 /// [`resolve_gamma_rks_functional`] allowlist for a meta-GGA, plus
 /// [`check_gamma_derivs_functional`] and [`check_gamma_mgga_deriv_jk`] (a
-/// meta-GGA force / stress is the 1x1x1 route, dense-AFT J only) when a
+/// meta-GGA force / stress is the 1x1x1 route, on the dense-AFT J or, for
+/// SCAN / r2SCAN, the RS-GDF J) when a
 /// gradient, stress or optimization is requested (`derivs` lists the
 /// requested derivatives, empty = energy only; `rsgdf` = the RS-GDF fit). A range-separated hybrid runs as an energy on either J/K and
 /// with derivatives, for the validated functionals
@@ -1781,36 +1782,23 @@ pub(crate) fn refuse_unvalidated_open_shell_mgga(
 }
 
 /// The bindings' gate of a Gamma-point open-shell meta-GGA (`route` is
-/// `"UKS"` or `"ROKS"`, `derivs` the requested derivatives): the pure SCAN /
-/// r2SCAN ENERGY runs ([`gamma_uks`], [`crate::rohf::gamma_roks`], #492,
-/// wired #498); its force and stress are not implemented and any other
-/// meta-GGA is unsupported, both refused by name. The J/K half of the gate is
-/// [`check_gamma_open_mgga_jk`].
-fn refuse_gamma_open_shell_mgga(
-    name: &str,
-    route: &str,
-    derivs: &[crate::kxcgrad::Deriv],
-) -> Result<(), FerricError> {
-    if !is_meta_gga_name(name) {
+/// `"UKS"` or `"ROKS"`): the pure SCAN / r2SCAN run as an ENERGY
+/// ([`gamma_uks`], [`crate::rohf::gamma_roks`], #492, wired #498) and, with
+/// the force and stress, through the 1x1x1 k-point derivative
+/// ([`crate::gamma_mgga::gamma_uks_mgga_gradient`] and the three twins, #492,
+/// dense-AFT J only: the J/K half of the gate is [`check_gamma_open_mgga_jk`]).
+/// Any other meta-GGA (TPSS included: the k-point open-shell derivative gate
+/// refuses it) is unsupported, refused by name.
+fn refuse_gamma_open_shell_mgga(name: &str, route: &str) -> Result<(), FerricError> {
+    if !is_meta_gga_name(name) || crate::kxcgrad::is_validated_mgga(name) {
         return Ok(());
     }
-    let reason = if !crate::kxcgrad::is_validated_mgga(name) {
-        format!(
-            "{name}: unsupported at the Gamma-point {route}; only the pure SCAN / r2SCAN \
-             meta-GGAs have an open-shell periodic energy"
-        )
-    } else if !derivs.is_empty() {
-        format!(
-            "{name}: the Gamma-point {route} SCAN / r2SCAN force and stress are not \
-             implemented (its energy is); the k-point {route} on a 1x1x1 mesh (the Gamma \
-             point) has SCAN / r2SCAN forces and stress (dense-AFT J/K)"
-        )
-    } else {
-        return Ok(());
-    };
     Err(PeriodicDftError::Unsupported {
         feature: "meta-GGA",
-        reason,
+        reason: format!(
+            "{name}: unsupported at the Gamma-point {route}; only the pure SCAN / r2SCAN \
+             meta-GGAs have an open-shell periodic energy, force and stress"
+        ),
     }
     .into())
 }
@@ -1832,11 +1820,12 @@ pub fn check_gamma_open_mgga_jk(name: &str, route: &str, rsgdf: bool) -> Result<
 /// ([`crate::gamma_rsh::gamma_uks_rsh_gradient`],
 /// [`crate::gamma_rsh::gamma_uks_rsh_stress`],
 /// [`crate::kxcgrad::check_validated_rsh_deriv`]). The pure SCAN / r2SCAN
-/// run as an energy ([`gamma_uks`]); their force and stress, and every other
-/// meta-GGA, are refused by name (the message points at the k-point UKS on a
-/// 1x1x1 mesh, which is the Gamma point and has the SCAN / r2SCAN
-/// derivatives). Everything else passes to [`gamma_uks`]'s own functional
-/// check.
+/// run as an energy ([`gamma_uks`]) and with a force and stress through the
+/// 1x1x1 k-point UKS ([`crate::gamma_mgga::gamma_uks_mgga_gradient`] /
+/// [`crate::gamma_mgga::gamma_uks_mgga_stress`], dense-AFT J: the J/K half of
+/// the gate is [`check_gamma_open_mgga_jk`]); every other meta-GGA is
+/// refused by name. Everything else passes to [`gamma_uks`]'s own
+/// functional check.
 pub fn check_gamma_uks_request(
     name: &str,
     derivs: &[crate::kxcgrad::Deriv],
@@ -1844,38 +1833,29 @@ pub fn check_gamma_uks_request(
     if crate::rsh::is_range_separated(name) && !derivs.is_empty() {
         crate::kxcgrad::check_validated_rsh_deriv(name)?;
     }
-    refuse_gamma_open_shell_mgga(name, "UKS", derivs)
+    refuse_gamma_open_shell_mgga(name, "UKS")
 }
 
 /// The Gamma ROKS request gate (Python, CLI). `derivs` lists the requested
 /// derivatives (empty = energy only). A range-separated hybrid runs as an
 /// energy ([`crate::gamma_rsh::gamma_roks_any`]) and, for the validated
-/// functionals, with a FORCE on either J/K
-/// ([`crate::gamma_rsh::gamma_roks_rsh_gradient`]); its STRESS is refused by
-/// name (no Gamma library entry; the k-point ROKS stress on a 1x1x1 mesh,
-/// which is the Gamma point, differentiates it). The pure SCAN / r2SCAN
-/// run as an energy ([`crate::rohf::gamma_roks`]); their force and stress,
-/// and every other meta-GGA, are refused by name as in
-/// [`check_gamma_uks_request`].
+/// functionals, with a FORCE and a STRESS on either J/K
+/// ([`crate::gamma_rsh::gamma_roks_rsh_gradient`] /
+/// [`crate::gamma_rsh::gamma_roks_rsh_stress`]; the plain ROHF / ROKS stress
+/// on RS-GDF J/K stays refused, [`crate::stress::RO_RSGDF_STRESS_MSG`], by
+/// the bindings). The pure SCAN / r2SCAN
+/// run as an energy ([`crate::rohf::gamma_roks`]) and with a force and
+/// stress ([`crate::gamma_mgga::gamma_roks_mgga_gradient`] /
+/// [`crate::gamma_mgga::gamma_roks_mgga_stress`], dense-AFT J); every other
+/// meta-GGA is refused by name as in [`check_gamma_uks_request`].
 /// Everything else passes to [`crate::rohf::gamma_roks`]'s own functional check.
 pub fn check_gamma_roks_request(
     name: &str,
     derivs: &[crate::kxcgrad::Deriv],
 ) -> Result<(), FerricError> {
-    refuse_gamma_open_shell_mgga(name, "ROKS", derivs)?;
+    refuse_gamma_open_shell_mgga(name, "ROKS")?;
     if derivs.is_empty() || !crate::rsh::is_range_separated(name) {
         return Ok(());
-    }
-    if derivs.contains(&crate::kxcgrad::Deriv::Stress) {
-        return Err(PeriodicDftError::Unsupported {
-            feature: "restricted-open-shell range-separated hybrid stress",
-            reason: format!(
-                "{name}: the Gamma-point ROKS range-separated hybrid stress has no library \
-                 entry; the k-point ROKS stress on a 1x1x1 mesh (the Gamma point) \
-                 differentiates it, and the Gamma ROKS force is available"
-            ),
-        }
-        .into());
     }
     crate::kxcgrad::check_validated_rsh_deriv(name)
 }
@@ -1899,20 +1879,23 @@ pub fn check_gamma_derivs_functional(name: &str) -> Result<(), FerricError> {
     Ok(())
 }
 
-/// The J/K gate of a Gamma-point meta-GGA gradient, stress or optimization:
-/// the routed derivative ([`crate::gamma_mgga`]) rebuilds the Fock with the
-/// dense-AFT J, so an RS-GDF Gamma SCF (`rsgdf = true`) is refused before
-/// any SCF instead of by the Fock guard after it. Plain functionals pass.
+/// The J/K gate of a Gamma-point closed-shell meta-GGA gradient, stress or
+/// optimization: the routed derivative ([`crate::gamma_mgga`]) rebuilds the
+/// Fock with the SCF's own J, the dense-AFT kernels or the RS-GDF fit
+/// ([`crate::gamma_mgga::GammaMggaJk`]). It is validated on RS-GDF for the
+/// functionals the k-point RKS RS-GDF derivative covers (SCAN / r2SCAN, the
+/// k-point gate [`crate::kxcgrad::check_deriv_functional`], whose refusal of
+/// TPSS on RS-GDF this repeats), so TPSS on an RS-GDF Gamma SCF is refused
+/// before any SCF. Plain functionals pass.
 pub fn check_gamma_mgga_deriv_jk(name: &str, rsgdf: bool) -> Result<(), FerricError> {
     if rsgdf && is_meta_gga_name(name) {
-        return Err(PeriodicDftError::Unsupported {
-            feature: "meta-GGA gradient / stress on RS-GDF",
-            reason: format!(
-                "{name}: the Gamma-point meta-GGA gradient and stress run on the dense-AFT J \
-                 only (jk = \"dense\"); the RS-GDF route is not wired"
-            ),
-        }
-        .into());
+        crate::kxcgrad::check_deriv_functional(crate::kxcgrad::DerivSpin::Restricted, true, name)
+            .map_err(|e| {
+            FerricError::from(PeriodicDftError::Unsupported {
+                feature: "meta-GGA gradient / stress on RS-GDF",
+                reason: format!("the Gamma-point route: {e}"),
+            })
+        })?;
     }
     Ok(())
 }
@@ -2470,8 +2453,8 @@ pub struct GammaRksConfig {
     /// LDA / GGA / global-hybrid name (ferric-dft friendly names or libxc
     /// identifiers), e.g. `"LDA"` (= PySCF `"LDA,VWN"`), `"PBE"`, `"PBE0"`, or
     /// the pure meta-GGAs `"SCAN"` / `"r2SCAN"` / `"TPSS"` (their force and stress
-    /// are [`crate::gamma_mgga`], dense-AFT J only; other meta-GGAs are refused
-    /// by name).
+    /// are [`crate::gamma_mgga`], on the SCF's own dense-AFT or (SCAN / r2SCAN)
+    /// RS-GDF J; other meta-GGAs are refused by name).
     pub functional: String,
     /// The periodic grid.
     pub grid: PeriodicGridConfig,
@@ -2876,7 +2859,8 @@ pub(crate) fn refuse_molecular_grid_knobs(scf: &RhfConfig) -> Result<(), FerricE
 ///
 /// `prep` must be the basis `hc`/`ints` were built in, from `cell.mol()`.
 /// Errors (by name) on refused functionals / grid knobs / SCF features, a
-/// meta-GGA (SCAN / r2SCAN: energy only, dense-AFT J/K only) on
+/// meta-GGA (SCAN / r2SCAN: dense-AFT J/K only; its force and stress are
+/// [`crate::gamma_mgga::gamma_uks_mgga_gradient`]) on
 /// `GammaUhfIntegrals::RsGdf`, a neighbour cutoff below the covering bound,
 /// budget overruns, and a non-converged SCF stage. Warns on stderr when the
 /// occupation-aware per-spin gap is below `a·v_M` (possible Ewald trap).

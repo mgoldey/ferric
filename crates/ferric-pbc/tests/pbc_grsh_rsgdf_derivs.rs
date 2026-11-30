@@ -136,6 +136,69 @@ fn gamma_rsgdf_rsh_uks_stress_is_the_one_point_mesh_stress() {
     assert!(big > 1e-2);
 }
 
+/// (1c) GAMMA == 1x1x1 (open-shell ROKS stress, `gamma_roks_rsh_stress` handed
+/// the exchange of either source), H3 doublet, exxdiv ewald, all nine
+/// components. Same physics / artifact hypothesis as the force anchor; the
+/// spin Focks and the ROHF `W_RO` enter only here (a Roothaan `F_eff`-only
+/// hand-over, or a UKS-form `W`, would show as O(1e-2)).
+fn roks_stress_anchor(jk: Jk) {
+    let x = ExxDiv::Ewald;
+    let g = gamma_run(cell_at(&H3D), Sp::Roks, CAM, x, jk);
+    let gs = gamma_stress(&g).unwrap_or_else(|e| panic!("{jk:?}: {e}"));
+    let k = k1_run_on(cell_at(&H3D), Sp::Roks, CAM, x, jk == Jk::RsGdf);
+    let ks = k1_stress(&k, CAM, x);
+    let d = mdiff(&gs.de_deps, &ks.de_deps);
+    let big = gs
+        .de_deps
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, v| m.max(v.abs()));
+    eprintln!(
+        "ROKS {jk:?}: Gamma vs 1x1x1 dE/deps {d:.2e} (max {big:.2e}, Fock guard {:.1e})",
+        gs.hf.fock_mismatch
+    );
+    assert!(d < ANCHOR_TOL, "{jk:?}: {d:e}");
+    assert!(big > 1e-2);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rsgdf_rsh_roks_stress_is_the_one_point_mesh_stress() {
+    roks_stress_anchor(Jk::RsGdf);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_dense_rsh_roks_stress_is_the_one_point_mesh_stress() {
+    roks_stress_anchor(Jk::Dense);
+}
+
+/// FD of the Gamma ROKS CAM-B3LYP energy under strain (`gamma_roks_rsh_stress`),
+/// dense AFT and RS-GDF, `eps_zz` at h = 2e-4 (the UKS row's step and bar,
+/// `validation_grsh_rsgdf_derivs.rs`: this cell's |dE/deps_zz| ~ 1.3 makes the
+/// h^2 truncation ~1e-7). The Gamma ROKS energy is a construction the
+/// k-point ROKS stress does not share (real lattice-summed AOs, the Gamma J).
+/// Artifact: a missing or UKS-form `W_RO`, or an unscaled spin Fock, misses by
+/// >= 1e-3.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rsh_roks_stress_matches_fd() {
+    let x = ExxDiv::Ewald;
+    for jk in [Jk::Dense, Jk::RsGdf] {
+        let g = gamma_run(cell_at(&H3D), Sp::Roks, CAM, x, jk);
+        let st = gamma_stress(&g).unwrap();
+        let (i, j) = (2, 2);
+        let fd = fd_strain_on(Sp::Roks, CAM, x, (i, j, 2e-4), jk);
+        let a = st.de_deps[i][j];
+        eprintln!(
+            "ROKS {jk:?} eps_{i}{j}: analytic {a:+.10e} FD {fd:+.10e} |diff| {:.2e}",
+            (a - fd).abs()
+        );
+        assert!(a.abs() > 1e-3, "a non-zero component");
+        assert!((a - fd).abs() < 2e-7, "{jk:?}: {:e}", (a - fd).abs());
+    }
+}
+
 /// (2) A J THAT IS NOT THE EXCHANGE'S FIT IS REFUSED. The routed force
 /// rebuilds `h + J + V_xc − K` from the exchange's source; an SCF that ran
 /// its Gamma J on the other source (dense J with an RS-GDF exchange, RS-GDF

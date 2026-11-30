@@ -328,7 +328,7 @@ pub fn gamma_force(g: &G) -> Result<KRksGradient, FerricError> {
     }
 }
 
-/// The routed Gamma RKS stress of `g`.
+/// The routed Gamma stress of `g` (`gamma_{rks,uks,roks}_rsh_stress`).
 pub fn gamma_stress(g: &G) -> Result<KRksStress, FerricError> {
     match &g.cfg {
         GCfg::R(d) => gamma_rks_rsh_stress(
@@ -349,7 +349,15 @@ pub fn gamma_stress(g: &G) -> Result<KRksStress, FerricError> {
             &g.ex,
             &kstress_cfg(),
         ),
-        GCfg::Ro(_) => panic!("the Gamma ROKS RSH stress has no routed entry"),
+        GCfg::Ro(d) => ferric_pbc::gamma_rsh::gamma_roks_rsh_stress(
+            &g.cell,
+            &g.prep,
+            &hcore_cfg(),
+            &g.scf,
+            d,
+            &g.ex,
+            &kstress_cfg(),
+        ),
     }
 }
 
@@ -481,7 +489,7 @@ pub fn k1_force(k: &K1, f: &str, exxdiv: ExxDiv) -> KRksGradient {
     .unwrap()
 }
 
-/// The 1x1x1 k-point RKS stress of `k`.
+/// The 1x1x1 k-point stress of `k` (RKS, UKS or ROKS).
 pub fn k1_stress(k: &K1, f: &str, exxdiv: ExxDiv) -> KRksStress {
     let jk = k
         .kept
@@ -510,7 +518,20 @@ pub fn k1_stress(k: &K1, f: &str, exxdiv: ExxDiv) -> KRksStress {
                 spin_mutation: None,
             },
         ),
-        KScf::Ro(_) => panic!("the Gamma ROKS RSH stress has no routed entry"),
+        KScf::Ro(r) => ferric_pbc::kuxcstress::kpoint_roks_stress(
+            c,
+            p,
+            m,
+            h,
+            &k.hk,
+            jk,
+            r,
+            f,
+            &ferric_pbc::kuxcstress::KUksStressConfig {
+                base: cfg,
+                spin_mutation: None,
+            },
+        ),
     }
     .unwrap()
 }
@@ -543,7 +564,18 @@ pub fn eps_at(i: usize, j: usize, h: f64) -> Mat3 {
 
 /// Central FD of the Gamma RS-GDF RSH energy under strain `(i, j)`.
 pub fn fd_strain(sp: Sp, f: &str, exxdiv: ExxDiv, (i, j, h): (usize, usize, f64)) -> f64 {
+    fd_strain_on(sp, f, exxdiv, (i, j, h), Jk::RsGdf)
+}
+
+/// [`fd_strain`] of the energy on the J/K `jk`.
+pub fn fd_strain_on(
+    sp: Sp,
+    f: &str,
+    exxdiv: ExxDiv,
+    (i, j, h): (usize, usize, f64),
+    jk: Jk,
+) -> f64 {
     let cell = cell_at(sp.atoms());
-    let e = |s: f64| gamma_energy(cell.strained(&eps_at(i, j, s)).unwrap(), sp, f, exxdiv);
+    let e = |s: f64| gamma_energy_on(cell.strained(&eps_at(i, j, s)).unwrap(), sp, f, exxdiv, jk);
     (e(h) - e(-h)) / (2.0 * h)
 }

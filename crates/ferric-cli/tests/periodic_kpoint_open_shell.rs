@@ -405,21 +405,21 @@ fn open_shell_refusals_have_exact_messages() {
         e.contains("energy is validated on the dense-AFT J/K only"),
         "{e}"
     );
-    // Gamma-point UKS / ROKS meta-GGA: the energy runs (#498); the force is
-    // refused by name, pointing at the 1x1x1 mesh that has it.
+    // Gamma-point UKS / ROKS meta-GGA: the energy runs (#498) and so do the
+    // force and stress (#492, the routed 1x1x1 derivative:
+    // periodic_gamma_mgga_derivs.rs), on the dense-AFT J only; TPSS stays
+    // refused by name (open-shell TPSS has no derivative).
     for (tag, method) in [
-        ("gam-uks-scan-opt", Method::Uks),
-        ("gam-roks-scan-opt", Method::Roks),
+        ("gam-uks-tpss-opt", Method::Uks),
+        ("gam-roks-tpss-opt", Method::Roks),
     ] {
         let i = Input {
             kmesh: "",
-            ..input(tag, method, "SCAN", "optimize")
+            ..input(tag, method, "TPSS", "optimize")
         };
         let e = refused(&run(&i), tag);
         assert!(
-            e.contains("method.task = \"optimize\" with [cell]: ")
-                && e.contains("SCAN / r2SCAN force and stress are not implemented")
-                && e.contains("1x1x1 mesh"),
+            e.contains("TPSS: unsupported at the Gamma-point"),
             "{tag}: {e}"
         )
     }

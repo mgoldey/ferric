@@ -120,9 +120,9 @@ fn gamma_roks_cam_b3lyp_force_equals_the_library_bit_for_bit() {
 }
 
 /// What stays refused, by name, before any integral: the derivatives of an
-/// unvalidated range-separated hybrid (wB97X) on the newly wired routes. The
-/// Gamma ROKS range-separated stress has no library entry and stays refused
-/// (the Gamma stress anchors are `periodic_gamma_stress.rs`).
+/// unvalidated range-separated hybrid (wB97X) on the newly wired routes,
+/// including the Gamma ROKS stress (wired for HSE06 / CAM-B3LYP, #492: the
+/// Gamma stress anchors are `periodic_gamma_stress.rs`).
 #[test]
 fn unvalidated_open_shell_rsh_derivatives_are_refused_by_name() {
     let wb = "HYB_GGA_XC_WB97X";
@@ -172,13 +172,10 @@ fn unvalidated_open_shell_rsh_derivatives_are_refused_by_name() {
     }
     let e = refused(&Run {
         kpoints: false,
-        ..Run::new("g-stress", Spin::Roks, "HSE06", "stress")
+        ..Run::new("g-stress", Spin::Roks, wb, "stress")
     });
     assert!(
-        e.contains("[cell] stress = true: ")
-            && e.contains(
-                "the Gamma-point ROKS range-separated hybrid stress has no library entry"
-            ),
+        e.contains("[cell] stress = true: ") && e.contains(msg),
         "{e}"
     );
 }

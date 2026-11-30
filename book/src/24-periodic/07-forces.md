@@ -327,8 +327,9 @@ density) belongs to the Gamma range-separated energy. The memory pre-flights
 Scope gates have no tolerance. They are functional and route allow-lists,
 each with a named-refusal test: VV10 and double hybrids on every derivative
 path; meta-GGA derivatives only for pure SCAN/r2SCAN (TPSS closed-shell dense
-only; ROKS meta-GGA on RS-GDF refused); range-separated hybrids only for the
-validated HSE06/CAM-B3LYP set; Gamma ROKS range-separated stress.
+only; open-shell meta-GGA, Gamma or k-point, on RS-GDF refused); range-separated
+hybrids only for the validated HSE06/CAM-B3LYP set; ROHF and non-range-separated
+ROKS stress on RS-GDF.
 
 The tests: `crates/ferric-pbc/tests/pbc_gate_tolerances.rs` brackets each
 Gamma occupation and count tolerance; `kuxcgrad.rs`

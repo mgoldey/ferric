@@ -1001,7 +1001,7 @@ pub fn kpoint_null_xc_roks_stress_rsh(
 
 /// The converged spin state a stress differentiates (from a [`KUScfResult`]
 /// or a [`KRoScfResult`]).
-struct SpinInput<'a> {
+pub(crate) struct SpinInput<'a> {
     da: &'a [Array2<C64>],
     db: &'a [Array2<C64>],
     fa: &'a [Array2<C64>],
@@ -1010,6 +1010,71 @@ struct SpinInput<'a> {
     kpts: &'a [[f64; 3]],
     /// ROHF/ROKS: the one orthonormal MO set per k.
     mos: Option<&'a [Array2<C64>]>,
+}
+
+impl<'a> SpinInput<'a> {
+    /// A restricted-open-shell state (the Gamma ROKS result as the 1x1x1
+    /// one): spin densities, spin Focks and the one MO set.
+    pub(crate) fn restricted_open(
+        (da, db): (&'a [Array2<C64>], &'a [Array2<C64>]),
+        (fa, fb): (&'a [Array2<C64>], &'a [Array2<C64>]),
+        mos: &'a [Array2<C64>],
+        converged: bool,
+        kpts: &'a [[f64; 3]],
+    ) -> Self {
+        Self {
+            da,
+            db,
+            fa,
+            fb,
+            converged,
+            kpts,
+            mos: Some(mos),
+        }
+    }
+}
+
+/// The cell, basis, mesh and hcore of a ROKS stress (the arguments
+/// [`kpoint_roks_stress`] and the routed Gamma ROKS stress share).
+pub(crate) struct RoStressParts<'a> {
+    pub(crate) cell: &'a Cell,
+    pub(crate) prep: &'a PreparedBasis,
+    pub(crate) mesh: &'a KPointMesh,
+    pub(crate) hcore_cfg: &'a PeriodicHcoreConfig,
+    pub(crate) hk: &'a PeriodicHcoreK,
+}
+
+impl RoStressParts<'_> {
+    /// The ROKS stress of the spin state `inp` (as [`kpoint_roks_stress`]).
+    pub(crate) fn roks_stress(
+        &self,
+        who: &str,
+        jk: KStressJk<'_>,
+        inp: &SpinInput<'_>,
+        functional: &str,
+        cfg: &KUksStressConfig,
+    ) -> Result<KUksStress, FerricError> {
+        crate::kuxcgrad::refuse_roks_mgga_on_rsgdf(
+            who,
+            functional,
+            matches!(jk, KStressJk::RsGdf(_)),
+        )?;
+        let (resp, exch, rsh) =
+            grid_response(self.cell, self.prep, self.mesh, functional, cfg, who)?;
+        uks_stress_with(
+            who,
+            self.cell,
+            self.prep,
+            self.mesh,
+            self.hcore_cfg,
+            self.hk,
+            jk,
+            inp,
+            &resp,
+            (exch, rsh),
+            cfg,
+        )
+    }
 }
 
 fn uks_input(scf: &KUScfResult) -> SpinInput<'_> {

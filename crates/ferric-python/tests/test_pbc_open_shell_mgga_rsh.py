@@ -251,19 +251,20 @@ def test_derivatives_roks_and_gamma_meta_gga_stay_refused(basis):
         ferric.run_uks_gamma(
             _mol(H3_SCAN_ATOMS, 2), lat, basis, wb, omega=OMEGA, with_stress=True
         )
-    # Gamma UKS / ROKS meta-GGA: the energy runs (#498,
-    # test_pbc_open_shell_mgga_energy.py); the force and stress do not.
+    # Gamma UKS / ROKS meta-GGA: the SCAN / r2SCAN energy runs (#498,
+    # test_pbc_open_shell_mgga_energy.py) and so do their force and stress
+    # (#492, the routed 1x1x1 derivative, test_pbc_gamma_mgga_derivs.py);
+    # TPSS stays unsupported open shell.
     for fn, route in ((ferric.run_uks_gamma, "UKS"), (ferric.run_roks_gamma, "ROKS")):
         with pytest.raises(
             ValueError,
-            match=rf"Gamma-point {route} SCAN / r2SCAN force and stress are not "
-            r"implemented.*1x1x1",
+            match=rf"TPSS: unsupported at the Gamma-point {route}",
         ):
             fn(
                 _mol(H3_SCAN_ATOMS, 2),
                 lat,
                 basis,
-                "SCAN",
+                "TPSS",
                 omega=OMEGA,
                 with_gradient=True,
             )
@@ -278,10 +279,9 @@ def test_derivatives_roks_and_gamma_meta_gga_stay_refused(basis):
             auxbasis="cc-pvdz-ri",
             range_split=True,
         )
-    with pytest.raises(
-        ValueError,
-        match="Gamma-point ROKS range-separated hybrid stress has no library entry",
-    ):
+    # The Gamma ROKS range-separated stress is wired for the validated hybrids
+    # (#492); another range-separated hybrid is refused by name.
+    with pytest.raises(ValueError, match="validated for HSE06 / CAM-B3LYP"):
         ferric.run_roks_gamma(
-            _mol(H3_SCAN_ATOMS, 2), lat, basis, "HSE06", omega=OMEGA, with_stress=True
+            _mol(H3_SCAN_ATOMS, 2), lat, basis, wb, omega=OMEGA, with_stress=True
         )
