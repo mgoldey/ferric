@@ -231,7 +231,7 @@ fn library_gamma_uks_energy(functional: &str) -> f64 {
         rsgdf_omega: DEFAULT_RSGDF_OMEGA,
         budget_bytes: None,
         max_eri_bytes: cli_max_eri_bytes(),
-        range_split: false,
+        range_split: None,
     };
     gamma_uks_any(
         &cell,

@@ -11,21 +11,71 @@
 //! | route                      | Gamma point                    | k-point mesh |
 //! |----------------------------|--------------------------------|--------------|
 //! | RHF, UHF                   | force + stress                 | force + stress |
-//! | ROHF                       | refused (no anchor)            | force + stress |
-//! | RKS / ROKS, `PBE0`         | refused (no anchor)            | force + stress |
-//! | RKS / ROKS, other          | refused                        | refused (no anchor) |
-//! | UKS                        | refused (no anchor)            | refused (no anchor) |
+//! | ROHF                       | force (no RS-GDF stress entry) | force + stress |
+//! | RKS, UKS (non-meta-GGA)    | force + stress                 | force + stress |
+//! | ROKS (non-meta-GGA)        | force (no RS-GDF stress entry) | force + stress |
+//! | any meta-GGA               | refused (no split anchor)      | refused (no split anchor) |
 //!
-//! Anchors: `tests/pbc_grad_rsgdf_split.rs` (Gamma RHF / UHF force and stress;
-//! its doc says "NOT covered: KS/XC with a split"), `tests/pbc_krsgdf_split.rs`
-//! and `tests/pbc_kstress.rs` (k RHF / UHF force and stress),
-//! `tests/pbc_kuxcstress_ro_rsgdf.rs` (k ROHF and ROKS PBE0 force and stress),
-//! `tests/pbc_kxcgrad_hybrid.rs` and `tests/pbc_kxcstress_hybrid.rs` (k RKS
-//! PBE0 force and stress). A split above `lambda = 1` is refused for every
-//! derivative (the k stress refuses it by itself, `kstress`; no force or
-//! Gamma anchor exists above 1). A range-separated hybrid with a split is
-//! refused before this gate (`gamma_rsh::check_range_split`; the energy
-//! bindings refuse it at the k-point too).
+//! "No RS-GDF stress entry" is [`crate::stress::RO_RSGDF_STRESS_MSG`]: the
+//! Gamma ROHF / ROKS stress exists on the dense-AFT J/K only, split or not,
+//! and its own gate refuses it after this one.
+//!
+//! The functional is not a rule here beyond the meta-GGA exclusion. The split
+//! enters the derivative only through the fit pass (the kept SR walks, the
+//! moved G-space blocks with `v_SR`, the smooth-piece overlap, the split
+//! G = 0 term), which sees the functional only through the exact-exchange
+//! fraction `a` that scales the fit's K pieces; the XC term is the unsplit
+//! one. The anchors cover `a = 0` (LDA, PBE), `a = 0.25` (PBE0) and
+//! `a = 0.2` (B3LYP); what a functional beyond the global GGAs and hybrids is
+//! allowed to do is the functional gate's decision
+//! (`kxcgrad::check_deriv_functional`, `dft::check_gamma_*_request`), run
+//! beside this one.
+//!
+//! A range-separated hybrid (HSE06, CAM-B3LYP) with a split is a supported
+//! pair: the split partitions the SHORT-RANGE real-space sums of the
+//! full-Coulomb fit of the exchange (and of the Gamma J); the erf-attenuated
+//! fit is a pure G-space fit with no short-range sum, so it has nothing to
+//! move and stays as it is (`GammaRshSizing::range_split`,
+//! `KRsGdf::build_rsh`). The energy equals the unsplit one to the fit's
+//! truncation (4e-14 Ha on the anchored cells) and the force and stress,
+//! routed at the Gamma point through the 1x1x1 k-point derivative, are the
+//! derivatives of the split energy (anchors `tests/pbc_grsh_split.rs`,
+//! `tests/pbc_krsh_split.rs`, `tests/pbc_kuks_rsh_split.rs`). Before 2026-11-30
+//! the pair was refused ("range_split would shape only the Gamma J, never the
+//! attenuated K"): that described the missing wiring of the split into the
+//! exchange's own fit, not a property of the attenuated kernel.
+//!
+//! # `lambda` is not a rule
+//!
+//! An earlier version refused `lambda > 1` ("a larger split moves blocks whose
+//! Fourier transform need not converge in the sphere"). That is a statement
+//! about the ACCURACY of the split energy against the unsplit one, not about
+//! the derivative: the force and stress are the exact derivatives of the split
+//! energy that was built, whatever `lambda`. MEASURED
+//! (`tests/pbc_grad_rsgdf_split_ks.rs`, `tests/pbc_kuks_split.rs`): the Gamma
+//! RKS PBE0 force matches a central FD of the split energy to 7.4e-10 at
+//! `lambda` = 1, 2, 5, 7 and 12 (even-tempered aux whose widest exponents move
+//! only at the larger lambda), the Gamma stress to 7.7e-10 at `lambda` = 2, 5
+//! and 12, and the k-point UKS PBE0 force and stress (1x1x3) to 3.6e-10 and
+//! 1.3e-9 at `lambda` = 2 and 5. What grows with `lambda` is the distance of
+//! the split result from the unsplit one: the Gamma energy by 5.6e-9
+//! (`lambda` 5) to 8.7e-9 (12) and the force by 1.5e-8 to 1.2e-7, the k-point
+//! UKS stress by 3e-7 between `lambda` 1 and 5. The energy path accepts every
+//! `lambda > 0` (its metric guard rejects a split that has broken the fit), so
+//! a derivative request is no more permissive than the energy it
+//! differentiates. The k-point energy is piecewise in the strain where a moved
+//! block still has weight at the edge of the sphere (the sphere is filtered in
+//! the strained frame): the analytic stress is the derivative inside the
+//! piece, and a finite difference that straddles a jump is not an error of it.
+//!
+//! Anchors: `tests/pbc_grad_rsgdf_split.rs` (Gamma RHF / UHF force and stress),
+//! `tests/pbc_grad_rsgdf_split_ks.rs` (Gamma RKS, UKS, ROHF, ROKS force; RKS
+//! and UKS stress), `tests/pbc_krsgdf_split.rs` and `tests/pbc_kstress.rs` (k
+//! RHF / UHF), `tests/pbc_kuxcstress_ro_rsgdf.rs` (k ROHF, ROKS PBE0, LDA, PBE,
+//! B3LYP), `tests/pbc_kxcgrad_hybrid.rs` and `tests/pbc_kxcstress_hybrid.rs`
+//! (k RKS PBE0, LDA, PBE, B3LYP), `tests/pbc_kuks_split.rs` (k UKS, all four
+//! functionals, `lambda` 1, 2, 5), and for the range-separated hybrids the
+//! three files named above.
 
 use crate::kxcgrad::Deriv;
 use ferric_core::FerricError;
@@ -75,12 +125,6 @@ pub struct SplitDerivRequest<'a> {
     pub gamma_point: bool,
 }
 
-/// The only Kohn-Sham functional whose split derivative has a library anchor
-/// (RKS and ROKS k-point force and stress).
-fn is_anchored_functional(functional: &str) -> bool {
-    functional.eq_ignore_ascii_case("PBE0")
-}
-
 /// Refuse a range-split force or stress no anchored library entry serves.
 /// `derivs` lists the requested derivatives (empty = energy only: passes).
 /// Force and stress share the table in the module doc.
@@ -102,39 +146,21 @@ pub fn check_range_split_deriv(
             req.route.label()
         )))
     };
-    if req.lambda > 1.0 {
+    if !req.lambda.is_finite() || req.lambda < 0.0 {
         return unsupported(format!(
-            "the split derivatives are validated for lambda <= 1 (got {}); a larger split moves \
-             blocks whose Fourier transform need not converge in the sphere",
+            "the split's lambda must be finite and >= 0 (got {})",
             req.lambda
         ));
     }
     use SplitDerivRoute as R;
-    match (req.route, req.gamma_point) {
-        (R::Rhf | R::Uhf, _) | (R::Rohf, false) => Ok(()),
-        (R::Rohf, true) => unsupported(
-            "the Gamma-point range-split RS-GDF force and stress are validated for RHF and UHF \
-             only; use a k-point mesh (1x1x1 is the Gamma point)"
-                .into(),
-        ),
-        (R::Uks, _) => unsupported(
-            "the range-split RS-GDF force and stress are validated for RHF, UHF, ROHF, and the \
-             RKS / ROKS PBE0 (k-point) routes; UKS has no split anchor"
-                .into(),
-        ),
-        (R::Rks | R::Roks, true) => unsupported(
-            "the Gamma-point range-split RS-GDF force and stress are validated for RHF and UHF \
-             only (no Kohn-Sham split anchor); use a k-point mesh (1x1x1 is the Gamma point)"
-                .into(),
-        ),
-        (R::Rks | R::Roks, false) => match req.functional {
-            Some(f) if is_anchored_functional(f) => Ok(()),
-            f => unsupported(format!(
-                "{}: the k-point range-split RS-GDF {} force and stress are validated for PBE0 \
-                 only",
-                f.unwrap_or("LDA"),
-                req.route.label()
+    match req.route {
+        R::Rhf | R::Uhf | R::Rohf => Ok(()),
+        R::Rks | R::Uks | R::Roks => match req.functional {
+            Some(f) if crate::dft::is_meta_gga_name(f) => unsupported(format!(
+                "{f}: the range-split derivatives are anchored for LDA, GGA and global-hybrid \
+                 functionals; a meta-GGA with a split has no anchor"
             )),
+            _ => Ok(()),
         },
     }
 }
@@ -162,56 +188,57 @@ mod tests {
     #[test]
     fn energy_only_always_passes() {
         for r in [SplitDerivRoute::Uks, SplitDerivRoute::Roks] {
-            assert!(check_range_split_deriv(&req(r, Some("PBE"), 9.0, true), &[]).is_ok());
+            assert!(check_range_split_deriv(&req(r, Some("SCAN"), 9.0, true), &[]).is_ok());
         }
     }
 
     #[test]
-    fn anchored_routes_pass_for_both_derivatives() {
+    fn every_route_and_anchored_functional_passes_for_both_derivatives() {
         use SplitDerivRoute as R;
-        for (r, f, gamma) in [
-            (R::Rhf, None, true),
-            (R::Uhf, None, true),
-            (R::Rhf, None, false),
-            (R::Uhf, None, false),
-            (R::Rohf, None, false),
-            (R::Rks, Some("pbe0"), false),
-            (R::Roks, Some("PBE0"), false),
-        ] {
-            for d in BOTH {
-                check_range_split_deriv(&req(r, f, 1.0, gamma), &[d])
-                    .unwrap_or_else(|e| panic!("{r:?} gamma={gamma} {d:?}: {e}"));
+        for r in [R::Rhf, R::Uhf, R::Rohf, R::Rks, R::Uks, R::Roks] {
+            for f in [None, Some("LDA"), Some("PBE"), Some("pbe0"), Some("B3LYP")] {
+                for gamma in [true, false] {
+                    for lambda in [1.0, 2.0, 5.0] {
+                        for d in BOTH {
+                            check_range_split_deriv(&req(r, f, lambda, gamma), &[d])
+                                .unwrap_or_else(|e| panic!("{r:?} {f:?} gamma={gamma}: {e}"));
+                        }
+                    }
+                }
             }
         }
     }
 
     #[test]
-    fn unanchored_routes_are_refused_with_their_route_named() {
+    fn a_meta_gga_with_a_split_is_refused_with_its_route_named() {
         use SplitDerivRoute as R;
-        for (r, f, gamma, needle) in [
-            (R::Rohf, None, true, "Gamma-point ROHF"),
-            (R::Rks, Some("PBE0"), true, "Gamma-point RKS"),
-            (R::Roks, Some("PBE0"), true, "Gamma-point ROKS"),
-            (R::Uks, Some("PBE0"), false, "k-point UKS"),
-            (R::Uks, Some("PBE0"), true, "Gamma-point UKS"),
-            (R::Rks, Some("B3LYP"), false, "validated for PBE0 only"),
-            (R::Roks, Some("PBE"), false, "validated for PBE0 only"),
+        for (r, gamma, needle) in [
+            (R::Rks, true, "Gamma-point RKS"),
+            (R::Uks, false, "k-point UKS"),
+            (R::Roks, false, "k-point ROKS"),
         ] {
-            let e = check_range_split_deriv(&req(r, f, 1.0, gamma), &BOTH)
+            let e = check_range_split_deriv(&req(r, Some("SCAN"), 1.0, gamma), &BOTH)
                 .expect_err("must refuse")
                 .to_string();
-            assert!(e.contains(needle), "{r:?}: {e}");
+            assert!(e.contains(needle) && e.contains("meta-GGA"), "{r:?}: {e}");
         }
     }
 
     #[test]
-    fn a_split_above_one_is_refused_everywhere() {
-        let e = check_range_split_deriv(
+    fn a_split_above_one_is_not_a_rule_but_a_bad_lambda_is_refused() {
+        let ok = check_range_split_deriv(
             &req(SplitDerivRoute::Rhf, None, 1.5, false),
             &[Deriv::Force],
-        )
-        .expect_err("lambda 1.5")
-        .to_string();
-        assert!(e.contains("lambda <= 1"), "{e}");
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            let e = check_range_split_deriv(
+                &req(SplitDerivRoute::Rhf, None, bad, false),
+                &[Deriv::Force],
+            )
+            .expect_err("bad lambda")
+            .to_string();
+            assert!(e.contains("finite and >= 0"), "{e}");
+        }
     }
 }

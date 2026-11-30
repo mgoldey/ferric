@@ -819,10 +819,13 @@ pub struct GammaRshSizing {
     pub budget_bytes: Option<usize>,
     /// Dense-AFT hard cap in bytes.
     pub max_eri_bytes: usize,
-    /// The caller asked for the opt-in RS-GDF `range_split` on the Gamma J.
-    /// The attenuated K is never split, so [`gamma_rks_any`] REFUSES this
-    /// together with a range-separated functional instead of half-applying it.
-    pub range_split: bool,
+    /// The opt-in RS-GDF `range_split` of the run (`None` = the unsplit build).
+    /// It partitions the full-Coulomb fit of the exchange the way it does the
+    /// Gamma J (`ints`); the attenuated (erf) fit has no short-range sum to
+    /// move and stays as it is. Pass the SAME split the Gamma J was built with:
+    /// the routed derivative differentiates this exchange's own fit (and its J,
+    /// which its Fock guard compares with the SCF's).
+    pub range_split: Option<crate::rsgdf::RangeSplit>,
 }
 
 impl GammaRshExchange {
@@ -839,6 +842,15 @@ impl GammaRshExchange {
     ) -> Result<Self, FerricError> {
         match aux {
             None => {
+                if sizing.range_split.is_some() {
+                    return Err(crate::dft::PeriodicDftError::Unsupported {
+                        feature: "range_split with the dense-AFT exchange",
+                        reason: "the dense AFT tensors have no short-range sum to partition; \
+                                 range_split needs the RS-GDF exchange (an auxiliary basis)"
+                            .into(),
+                    }
+                    .into());
+                }
                 check_dense_budget(prep.nbasis(), sizing.max_eri_bytes)?;
                 let cfg = KDenseAftConfig {
                     max_bytes: sizing.max_eri_bytes,
@@ -853,6 +865,7 @@ impl GammaRshExchange {
                         omega: sizing.rsgdf_omega,
                         exxdiv,
                         budget_bytes: sizing.budget_bytes,
+                        range_split: sizing.range_split,
                         ..Default::default()
                     },
                     mutation: None,
@@ -892,7 +905,6 @@ pub fn gamma_rks_any_keep(
     sizing: GammaRshSizing,
     cfg: &crate::dft::GammaRksConfig,
 ) -> Result<(crate::dft::GammaRksResult, Option<GammaRshExchange>), FerricError> {
-    check_range_split(&cfg.functional, sizing.range_split)?;
     match crate::rsh::resolve_periodic_functional_rsh(&cfg.functional)?.2 {
         Some(rsh) => {
             let ex = GammaRshExchange::build_for_binding(
@@ -939,7 +951,6 @@ pub fn gamma_uks_any_keep(
     sizing: GammaRshSizing,
     cfg: &crate::dft::GammaUksConfig,
 ) -> Result<(crate::dft::GammaUksResult, Option<GammaRshExchange>), FerricError> {
-    check_range_split(&cfg.functional, sizing.range_split)?;
     match crate::rsh::resolve_periodic_functional_rsh(&cfg.functional)?.2 {
         Some(rsh) => {
             let ex = GammaRshExchange::build_for_binding(
@@ -984,7 +995,6 @@ pub fn gamma_roks_any_keep(
     sizing: GammaRshSizing,
     cfg: &crate::rohf::GammaRoksConfig,
 ) -> Result<(crate::rohf::GammaRoksResult, Option<GammaRshExchange>), FerricError> {
-    check_range_split(&cfg.functional, sizing.range_split)?;
     match crate::rsh::resolve_periodic_functional_rsh(&cfg.functional)?.2 {
         Some(rsh) => {
             let ex = GammaRshExchange::build_for_binding(
@@ -995,24 +1005,6 @@ pub fn gamma_roks_any_keep(
         }
         None => Ok((crate::rohf::gamma_roks(cell, prep, hc, ints, cfg)?, None)),
     }
-}
-
-/// Refuse `range_split` with a range-separated functional at Gamma: the split
-/// shapes only the Gamma J, never the attenuated K, so honouring it would be a
-/// silent partial behaviour. Called at plan / preflight time by the bindings
-/// and again by [`gamma_rks_any`]. Any other functional, or no split, is fine.
-pub fn check_range_split(functional: &str, range_split: bool) -> Result<(), FerricError> {
-    if range_split && is_range_separated(functional) {
-        return Err(crate::dft::PeriodicDftError::Unsupported {
-            feature: "range_split with a range-separated hybrid",
-            reason: format!(
-                "{functional}: range_split would shape only the Gamma J, never the attenuated \
-                 K; drop range_split for a range-separated functional"
-            ),
-        }
-        .into());
-    }
-    Ok(())
 }
 
 /// Bytes of dense-AFT tensors a Gamma run holds: the `8 nao^4` Gamma ERI, plus

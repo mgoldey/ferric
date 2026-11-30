@@ -126,8 +126,11 @@ pub struct Run<'a> {
     pub sp: bool,
     /// BFGS steps of an optimize run.
     pub steps: usize,
-    /// `[cell] range_split = true` (the RS-GDF split at the default lambda).
+    /// `[cell] range_split = true` (the RS-GDF split at the default lambda, or at
+    /// `split_lambda` when that is set).
     pub range_split: bool,
+    /// `[cell] range_split = <lambda>` instead of `true` (`range_split` must be set).
+    pub split_lambda: Option<f64>,
     /// `[memory] budget_gb` as BYTES (`None` = no `[memory]` table).
     pub budget_bytes: Option<usize>,
 }
@@ -146,8 +149,18 @@ impl<'a> Run<'a> {
             sp: false,
             steps: 0,
             range_split: false,
+            split_lambda: None,
             budget_bytes: None,
         }
+    }
+    /// The run's range split as the library config carries it.
+    pub fn split(&self) -> Option<RangeSplit> {
+        self.range_split.then(|| {
+            RangeSplit::new(
+                self.split_lambda
+                    .unwrap_or(ferric_pbc::rsgdf::DEFAULT_RANGE_SPLIT_LAMBDA),
+            )
+        })
     }
     fn atoms(&self) -> Vec<[f64; 3]> {
         let s = 1.0 + self.strain_zz;
@@ -238,7 +251,10 @@ pub fn write(r: &Run) -> PathBuf {
         ""
     };
     let jk = match (r.rsgdf, r.range_split) {
-        (true, true) => format!("{RSGDF_KEYS}\nrange_split = true"),
+        (true, true) => match r.split_lambda {
+            Some(l) => format!("{RSGDF_KEYS}\nrange_split = {l:?}"),
+            None => format!("{RSGDF_KEYS}\nrange_split = true"),
+        },
         (true, false) => RSGDF_KEYS.to_string(),
         _ => String::new(),
     };
@@ -555,9 +571,7 @@ fn with_kscf<T>(r: &Run, x: Option<&[f64]>, f: impl FnOnce(&KOpen<'_>) -> T) -> 
             (c.kuhf.scf, c.kuhf.hcore, c.kuhf.dense, c.grid) =
                 (kscf(), hcore_cfg(rsgdf), kdense(), grid());
             (c.kuhf.jk, c.kuhf.rsgdf) = (jk_kind(rsgdf), krsgdf(rsgdf));
-            c.kuhf.rsgdf.gdf.range_split = r
-                .range_split
-                .then(|| RangeSplit::new(ferric_pbc::rsgdf::DEFAULT_RANGE_SPLIT_LAMBDA));
+            c.kuhf.rsgdf.gdf.range_split = r.split();
             let (s, kept) = solve_kuks_keep(&cell, &prep, aux.as_ref(), &mesh, &c).expect("scf");
             let (ao, scf) = (c.xc.ao_threshold, KOpenScf::Uks(&s.scf));
             f(&open(&kept, &c.kuhf.rsgdf, &c.kuhf.hcore, ao, scf))
@@ -567,6 +581,7 @@ fn with_kscf<T>(r: &Run, x: Option<&[f64]>, f: impl FnOnce(&KOpen<'_>) -> T) -> 
             let mut ro = KRohfConfig::for_cell(&cell, ExxDiv::Ewald);
             (ro.scf, ro.hcore, ro.dense) = (kscf(), hcore_cfg(rsgdf), kdense());
             (ro.jk, ro.rsgdf) = (jk_kind(rsgdf), krsgdf(rsgdf));
+            ro.rsgdf.gdf.range_split = r.split();
             (c.rohf, c.grid) = (ro, grid());
             let (s, kept) = solve_kroks_keep(&cell, &prep, aux.as_ref(), &mesh, &c).expect("scf");
             let (ao, scf) = (c.xc.ao_threshold, KOpenScf::Roks(&s.scf));
@@ -641,7 +656,7 @@ pub fn sizing(rsgdf: bool) -> GammaRshSizing {
         } else {
             ferric_core::memory::gib_to_bytes(0.5)
         },
-        range_split: false,
+        range_split: None,
     }
 }
 
@@ -690,13 +705,18 @@ fn with_gamma<T>(
         Some(a) => {
             let cfg = RsGdfConfig {
                 exxdiv: ExxDiv::Ewald,
+                range_split: r.split(),
                 ..rsgdf_cfg(true)
             };
             fit = RsGdf::build_for_gradient(&cell, &prep, a, &hc.s, &cfg).unwrap();
             GammaUhfIntegrals::RsGdf(&fit)
         }
     };
-    let (sz, func) = (sizing(r.rsgdf), r.functional);
+    let sz = GammaRshSizing {
+        range_split: r.split(),
+        ..sizing(r.rsgdf)
+    };
+    let func = r.functional;
     let (cl, pr, hcr, aux) = (&cell, &prep, &hc, aux.as_ref());
     let keep = "a range-separated hybrid keeps its exchange";
     match r.spin {

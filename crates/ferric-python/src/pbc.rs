@@ -424,7 +424,7 @@ impl PbcSetup {
             rsgdf_omega: self.rsgdf_omega(),
             budget_bytes: self.budget_bytes,
             max_eri_bytes: self.max_eri_bytes,
-            range_split: self.range_split.is_some(),
+            range_split: self.range_split,
         }
     }
 
@@ -837,14 +837,13 @@ impl GammaSystem {
 /// Refuse an oversize dense cell before any lattice sum (the Rust builder
 /// re-checks the same bound after hcore).
 /// Pre-integral checks of `run_rks_gamma` / `run_uks_gamma` beyond the
-/// functional gate:
-/// `range_split` with a range-separated hybrid (it would shape only the Gamma
-/// J) and the dense tensor budget, which counts the attenuated tensors (and
-/// the 1x1x1 kernels of a meta-GGA force / stress; the RS-GDF refusal of
-/// that force is `check_gamma_rks_request`'s).
+/// functional gate: the dense tensor budget, which counts the attenuated
+/// tensors (and the 1x1x1 kernels of a meta-GGA force / stress; the RS-GDF
+/// refusal of that force is `check_gamma_rks_request`'s). `range_split` with a
+/// range-separated hybrid needs no check: it partitions the exchange's
+/// full-Coulomb fit (`GammaRshSizing::range_split`), and `jk="dense"` with a
+/// split is refused by `parse_range_split`.
 fn gamma_rks_preflight(s: &PbcSetup, functional: &str) -> PyResult<()> {
-    ferric_pbc::gamma_rsh::check_range_split(functional, s.range_split.is_some())
-        .map_err(|e| val_err(format!("{}: {e}", s.fname)))?;
     // A routed meta-GGA derivative builds the same 1x1x1 complex kernels as
     // the attenuated exchange (32 nao^4 bytes on top of the Gamma ERI).
     let extra = ferric_pbc::rsh::is_range_separated(functional)
@@ -1786,12 +1785,13 @@ fn gamma_open_entry(
 /// auxbasis/memory_budget_gb only with rsgdf, max_eri_gb only with dense,
 /// `range_split` = the opt-in RS-GDF range split on an rsgdf run:
 /// None/False off, True lambda 1, a number > 0 = lambda; a ValueError with
-/// jk="dense". With `with_gradient` / `with_stress` it is accepted for
-/// `run_rhf_gamma` and `run_uhf_gamma` (lambda <= 1; the split forces and
-/// stress are differentiated along the split partition); every other Gamma
-/// route is a ValueError with a derivative request (no split anchor in the
-/// library; `run_*_kpts` on a (1, 1, 1) mesh is the Gamma point). Every Gamma
-/// binding below shares the `range_split` contract.
+/// jk="dense". With `with_gradient` / `with_stress` it is differentiated
+/// along the split partition on every Gamma route (RHF, UHF, RKS, UKS: force
+/// and stress; ROHF, ROKS: force, the Gamma RS-GDF ROHF / ROKS stress entry
+/// does not exist) for any lambda and any non-meta-GGA functional (a
+/// meta-GGA with a split is a ValueError: no anchor; the library gate is
+/// `ferric_pbc::rsgdf::split_gate`). Every Gamma binding below shares the
+/// `range_split` contract.
 ///
 /// `ewald_start` ("staged" | "direct"; exxdiv="ewald" only — passing it with
 /// "none" is a ValueError). Default "staged": converge with exxdiv="none",
@@ -1954,7 +1954,8 @@ fn check_gamma_open_ks(s: &PbcSetup, functional: &str, restricted_open: bool) ->
 /// `with_gradient` / `with_stress` run for HSE06 / CAM-B3LYP on either J/K
 /// (`ferric_pbc::gamma_rsh::gamma_uks_rsh_gradient` / `_stress`, the 1x1x1
 /// k-point UKS force and stress on the SCF's own exchange); either for
-/// another range-separated hybrid, and `range_split`, are ValueErrors;
+/// another range-separated hybrid is a ValueError (`range_split` partitions
+/// the exchange's full-Coulomb fit, as it does the Gamma J);
 /// `exact_exchange_fraction` is the short-range `c_sr`,
 /// `madelung` the mixed constant). The pure meta-GGAs SCAN / r2SCAN run as an
 /// ENERGY on `jk="dense"` (`ferric_pbc::dft::gamma_uks`, per-spin tau); their
@@ -2305,8 +2306,8 @@ fn gamma_rsh_derivatives(
 /// (`ferric_pbc::gamma_rsh::gamma_rks_rsh_gradient` / `_stress`: the 1x1x1
 /// k-point force and stress on the SCF's own exchange; another
 /// range-separated hybrid is a ValueError). `range_split` with an RSH
-/// functional
-/// is a ValueError (it would shape the Gamma J only), and the
+/// functional partitions the full-Coulomb fit of the exchange as it does the
+/// Gamma J (the attenuated erf fit has no short-range sum), and the
 /// result's `exact_exchange_fraction` is the short-range `c_sr`, `madelung`
 /// the mixed `c_sr v_M + (c_lr - c_sr) v_M^LR(omega)` constant. wB97X-V stays
 /// refused (VV10).
@@ -3218,8 +3219,8 @@ fn krhf_driver(
 /// `range_split` (jk="rsgdf" only): the opt-in RS-GDF range split, the
 /// Gamma bindings' contract (None/False off, True lambda 1, a number > 0 =
 /// lambda; ValueError with jk="dense"). With `with_gradient` / `with_stress`
-/// it is differentiated (lambda <= 1; RHF / UHF, ROHF and RKS / ROKS PBE0 at a
-/// k-point mesh).
+/// it is differentiated at any lambda (every k-point route, any
+/// non-meta-GGA functional).
 ///
 /// Validated vs crates/ferric-pbc/tests/pbc_krhf.rs (PySCF 2.13 KRHF,
 /// AFTDF): H2 / STO-3G (PySCF digits), a = 4 Bohr, Gamma-centred 1x1x2:
@@ -3608,7 +3609,8 @@ fn krks_driver(
 /// per cell, the force on ONE copy of each atom of the mesh's supercell; XC on
 /// the energy's own grid; a hybrid uses the SCF's exxdiv) on the J/K the SCF
 /// ran on; `range_split` with a range-separated hybrid is a ValueError, and
-/// with a derivative it is accepted for PBE0 only (lambda <= 1). With `with_gradient` (and
+/// with a derivative it is accepted for any non-meta-GGA functional at any
+/// lambda. With `with_gradient` (and
 /// for finite-difference checks) set `neighbour_cutoff` (Å) explicitly: the
 /// default depends on the atom positions in a large sparse cell and the force
 /// omits that dependence. ECP cells are supported, derivatives included. A 1x1x1 Gamma mesh equals
@@ -3848,7 +3850,7 @@ fn kroks_driver(
 /// HSE06 / CAM-B3LYP (wB97X), a meta-GGA force or stress with `jk="rsgdf"`
 /// (the RS-GDF energy runs, `ferric_pbc::kuks::solve_kuks`), other
 /// meta-GGAs, VV10 / double
-/// hybrids, and `range_split` with derivatives (UKS has no split anchor). ECP cells are
+/// hybrids, and `range_split` with a meta-GGA derivative (no split anchor). ECP cells are
 /// supported, derivatives included. For a range-separated hybrid
 /// `exact_exchange_fraction` is the short-range `c_sr` and `madelung` the
 /// mixed constant.

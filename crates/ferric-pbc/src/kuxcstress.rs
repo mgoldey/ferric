@@ -161,7 +161,7 @@
 //! remedy off stationarity (comparable error at the same state).
 //!
 //! The ROHF/ROKS stress takes the dense-AFT or the RS-GDF J/K (unsplit, or
-//! range-split at `lambda <= 1` as for every k stress): the
+//! range-split, any `lambda`, as for every k stress): the
 //! fit pass of [`crate::kstress`] is generic over `KSpins` (`Unrestricted` and
 //! `RestrictedOpen` pair `D_alpha`, `D_beta` identically) and `W_RO` enters only
 //! as the overlap weight (including the fit's `M_g0 dS` term). Anchors

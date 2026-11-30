@@ -193,9 +193,9 @@
 //! short set is a typed error). ROHF/ROKS take the dense-AFT or the
 //! RS-GDF J/K, unsplit or range-split: the fit pass is generic over `KSpins`
 //! and `W_RO` enters only as the overlap weight; anchors in
-//! `tests/pbc_kuxcstress_ro_rsgdf.rs` (the range split at `lambda = 1` only;
-//! like the RHF/UKS force, no `lambda` is refused here; the `lambda > 1`
-//! refusal of the stress is strain-specific).
+//! `tests/pbc_kuxcstress_ro_rsgdf.rs` (the range split at `lambda = 1`; the
+//! UKS split force and stress, `lambda` 1, 2 and 5, are anchored in
+//! `tests/pbc_kuks_split.rs`; no `lambda` is refused, force or stress).
 //!
 //! # Stationarity of UKS
 //!

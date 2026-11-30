@@ -580,10 +580,16 @@ pub(crate) fn parse_gamma_options(
 ///                default), a number > 0 = lambda. Moves the SR blocks whose
 ///                FT converges in the LR sphere (orbital primitive exponent
 ///                <= lambda*omega_gdf^2/2, aux <= lambda*omega_gdf^2) to G
-///                space; lambda <= 1 adds no G vectors. The split's
-///                primitive counters appear in `timings["counters"]`
-///                ("rsgdf split ..."). rsgdf ENERGY only: with jk="dense" or
-///                with_gradient/with_stress it is a ValueError.
+///                space; lambda <= 1 adds no G vectors (a larger lambda
+///                moves blocks whose FT need not converge in the sphere: the
+///                split energy drifts from the unsplit one, measured 5.6e-9
+///                at lambda 5, but forces and stress stay the exact
+///                derivatives of it). The split's primitive counters appear
+///                in `timings["counters"]` ("rsgdf split ..."). With
+///                jk="dense" it is a ValueError; with_gradient /
+///                with_stress differentiate it on the routes the library
+///                gate (`ferric_pbc::rsgdf::split_gate`) lists (the Gamma
+///                ROHF / ROKS stress has no RS-GDF entry, split or not).
 ///   gdf_omega    (default None) the RS-GDF Ewald split omega_gdf in **Å⁻¹**
 ///                (like `omega`; finite, > 0). None = 1 Bohr⁻¹
 ///                (`ferric_pbc::rsgdf::DEFAULT_RSGDF_OMEGA`), the default

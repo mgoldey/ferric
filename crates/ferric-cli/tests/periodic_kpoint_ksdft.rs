@@ -382,7 +382,9 @@ fn cli_gamma_rsh_equals_the_one_point_mesh_and_keeps_derivatives_refused() {
         e.contains("method.task = \"optimize\"") && e.contains(WB97X_DERIV),
         "gam-roks-opt: {e}"
     );
-    // range_split would shape only the Gamma J, never the attenuated K.
+    // range_split with a range-separated hybrid runs: it partitions the
+    // exchange's full-Coulomb fit as it does the Gamma J (anchored in
+    // `pbc_grsh_split.rs` and `periodic_range_split_derivs.rs`).
     let toml = input(
         "gam-split",
         "ksdft",
@@ -395,11 +397,10 @@ fn cli_gamma_rsh_equals_the_one_point_mesh_and_keeps_derivatives_refused() {
         .replace("kmesh = [1, 1, 2]\n", "");
     std::fs::write(&toml, src).unwrap();
     let out = run(&toml);
-    assert!(!out.status.success(), "gam-split must be refused");
-    let e = String::from_utf8_lossy(&out.stderr);
     assert!(
-        e.contains("range_split") && e.contains("attenuated K"),
-        "gam-split: {e}"
+        out.status.success(),
+        "gam-split must run: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
     // ROKS (kind = "rohf" with a functional, triplet) with RSH at Gamma runs
     // (bit anchor vs the library: periodic_rsh_open_mgga_derivs.rs) and equals

@@ -363,8 +363,11 @@ a NaN is refused.
   `task = "frequencies"` is an error for a cell.
 - VV10 is refused on every periodic derivative path.
 - `range_split` with `task = "optimize"` or `stress = true` follows the library gate
-  (`ferric_pbc::rsgdf::split_gate`): Gamma-point RHF and UHF, and at a `kmesh` RHF, UHF,
-  ROHF and RKS / ROKS with PBE0, for $\lambda \le 1$; every other route is refused.
+  (`ferric_pbc::rsgdf::split_gate`): every SCF route at the Gamma point and at a `kmesh`, for
+  LDA, GGA and global-hybrid functionals, at any $\lambda$ (the force and stress are the exact
+  derivatives of the split energy; a larger $\lambda$ costs accuracy of that energy against the
+  unsplit one, not of the derivative). Refused by name: a meta-GGA with a split, and the
+  Gamma-point ROHF / ROKS stress on RS-GDF (no entry, split or not).
 
 ## Sources {#forces-sources}
 

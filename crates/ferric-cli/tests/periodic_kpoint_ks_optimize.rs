@@ -192,17 +192,20 @@ fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
     i.mult = 2;
     let e = refused(&run(&i), "uks-tpss");
     assert!(e.contains("TPSS"), "{e}");
-    // The range split forces are the library gate's (PBE0 only for RKS /
-    // ROKS: its anchors are PBE0), the automatic RS-GDF omega is energy-only.
+    // The range split forces are the library gate's (every non-meta-GGA
+    // functional; a meta-GGA has no split anchor), the automatic RS-GDF omega
+    // is energy-only.
     let split = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nrange_split = true";
     let e = refused(
-        &run(&loose_input("split", "PBE", "[1, 1, 2]", split)),
+        &run(&loose_input("split", "SCAN", "[1, 1, 2]", split)),
         "split",
     );
     assert!(
         e.contains("method.task = \"optimize\" with [cell] range_split: ")
             && e.contains("range_split with a force or stress is not supported on the k-point RKS")
-            && e.contains("PBE: the k-point range-split RS-GDF RKS force and stress are validated for PBE0 only"),
+            && e.contains(
+                "SCAN: the range-split derivatives are anchored for LDA, GGA and global-hybrid"
+            ),
         "{e}"
     );
     let auto = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\ngdf_omega = \"auto\"";

@@ -175,8 +175,18 @@ pub struct G {
     pub scf: ferric_scf::result::ScfResult,
 }
 
+thread_local! {
+    /// `Some(lambda)`: every RS-GDF build of this test thread (the Gamma J and the exchange's
+    /// full-Coulomb fit) runs the range split at `lambda`; unset is the unsplit build.
+    pub static SPLIT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
 fn kcfg(exxdiv: ExxDiv) -> KRsGdfConfig {
-    gdf_cfg(LINDEP, exxdiv)
+    let mut c = gdf_cfg(LINDEP, exxdiv);
+    c.gdf.range_split = SPLIT
+        .with(|s| s.get())
+        .map(ferric_pbc::rsgdf::RangeSplit::new);
+    c
 }
 
 fn dense_k(

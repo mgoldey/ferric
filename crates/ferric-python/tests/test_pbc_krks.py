@@ -254,12 +254,19 @@ def test_gamma_range_separated_hybrid_refusals(h2, h_atom, basis):
         ferric.run_rks_gamma(h2, lat, basis, "wB97X-V", omega=OMEGA, **GRID)
 
 
-def test_gamma_range_separated_hybrid_refuses_range_split(h2, basis):
-    # range_split would shape only the Gamma J, never the attenuated K.
-    with pytest.raises(ValueError, match=r"range_split.*attenuated K"):
-        ferric.run_rks_gamma(
-            h2, _cubic(), basis, "HSE06", omega=OMEGA, range_split=True, **RSGDF, **GRID
-        )
+def test_gamma_range_separated_hybrid_takes_range_split(h2, basis):
+    # range_split partitions the exchange's full-Coulomb fit as it does the
+    # Gamma J: the energy is the unsplit one to the fit's truncation (the
+    # derivatives are anchored in test_pbc_range_split_derivs.py).
+    off = ferric.run_rks_gamma(
+        h2, _cubic(), basis, "HSE06", omega=OMEGA, **RSGDF, **GRID
+    )
+    on = ferric.run_rks_gamma(
+        h2, _cubic(), basis, "HSE06", omega=OMEGA, range_split=True, **RSGDF, **GRID
+    )
+    assert on.converged and abs(on.energy - off.energy) < 1e-9
+    c = on.timings["counters"]
+    assert c.get("rsgdf split orbital prims smooth", 0) > 0, c
 
 
 def test_gamma_dense_budget_counts_rsh(h2, basis):

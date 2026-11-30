@@ -193,12 +193,13 @@ def test_refusals_have_exact_wording(basis):
     # Stress is wired for the closed-shell KS route (test_pbc_kpoint_open_shell_and_stress.py).
     assert _krks(H2_ATOMS, basis, "PBE", with_stress=True).stress().shape == (3, 3)
     with pytest.raises(
-        ValueError, match="PBE: the k-point range-split RS-GDF RKS .*PBE0 only"
+        ValueError,
+        match="SCAN: the range-split derivatives are anchored for LDA, GGA and global-hybrid",
     ):
         _krks(
             H2_ATOMS,
             basis,
-            "PBE",
+            "SCAN",
             jk="rsgdf",
             auxbasis="cc-pvdz-ri",
             range_split=True,
