@@ -423,17 +423,17 @@ fn gamma_stress_keeps_the_library_refusals() {
         });
         assert!(e.contains(&format!("{pre}{ro}")), "{tag}: {e}");
     }
-    // Closed-shell Gamma TPSS on RS-GDF: dense-AFT J only (SCAN / r2SCAN run,
-    // `periodic_gamma_mgga_derivs.rs`).
+    // Closed-shell Gamma TPSS on RS-GDF runs (SCAN / r2SCAN / TPSS,
+    // `periodic_gamma_mgga_derivs.rs`); a raw component name is refused.
     let e = refused(&Run {
         rsgdf: true,
-        ..gamma("r-tpss-gdf", Spin::Rks, "TPSS")
+        ..gamma("r-rawtpss-gdf", Spin::Rks, "MGGA_X_TPSS")
     });
-    assert!(e.contains(pre) && e.contains("dense-AFT J only"), "{e}");
-    // Open-shell Gamma TPSS: unsupported (open-shell SCAN / r2SCAN run); the
-    // functional gate fires at plan time, before the stress key is read.
-    for (tag, spin) in [("r-uks-tpss", Spin::Uks), ("r-roks-tpss", Spin::Roks)] {
-        let e = refused(&gamma(tag, spin, "TPSS"));
+    assert!(e.contains("MGGA_X_TPSS"), "{e}");
+    // Open-shell Gamma raw TPSS: unsupported (open-shell SCAN / r2SCAN / TPSS
+    // run); the functional gate fires at plan time, before the stress key is read.
+    for (tag, spin) in [("r-uks-rawtpss", Spin::Uks), ("r-roks-rawtpss", Spin::Roks)] {
+        let e = refused(&gamma(tag, spin, "MGGA_X_TPSS"));
         assert!(e.contains("unsupported at the Gamma-point"), "{tag}: {e}");
     }
     // An unvalidated range-separated hybrid (wB97X) runs as an energy only.

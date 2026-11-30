@@ -1,5 +1,5 @@
 //! Gamma-point meta-GGA nuclear forces and stress (closed shell, and the
-//! open-shell UKS / ROKS SCAN / r2SCAN; mgoldey/ferric#492), routed through
+//! open-shell UKS / ROKS SCAN / r2SCAN / TPSS; mgoldey/ferric#492), routed through
 //! the 1x1x1 k-point machinery.
 //!
 //! # Route
@@ -16,13 +16,15 @@
 //! range-separated hybrids.
 //!
 //! The open-shell Gamma SCF ([`crate::dft::gamma_uks`],
-//! [`crate::rohf::gamma_roks`]; pure SCAN / r2SCAN, dense-AFT J) is routed
+//! [`crate::rohf::gamma_roks`]; pure SCAN / r2SCAN / TPSS, dense-AFT J) is routed
 //! the same way into [`crate::kuxcgrad::kpoint_uks_gradient`] /
 //! [`crate::kuxcgrad::kpoint_roks_gradient`] and the stress twins
 //! ([`gamma_uks_mgga_gradient`], [`gamma_uks_mgga_stress`],
 //! [`gamma_roks_mgga_gradient`], [`gamma_roks_mgga_stress`]): the Gamma spin
-//! densities and spin Focks are the `k = 0` ones. TPSS and every other
-//! meta-GGA stay closed-shell only (the k-point open-shell gates refuse them).
+//! densities and spin Focks are the `k = 0` ones. TPSS has the same anchors
+//! as SCAN (FD of the Gamma energy, Gamma == an independent 1x1x1 SCF and
+//! derivative: `tests/pbc_gamma_open_mgga_derivs.rs`); every other meta-GGA
+//! (a raw component name, a hybrid meta-GGA) is refused by the k-point gates.
 //!
 //! # RS-GDF J
 //!
@@ -255,7 +257,7 @@ pub fn gamma_rks_mgga_stress_jk(
     )
 }
 
-/// Open-shell Gamma UKS nuclear gradient of the pure SCAN / r2SCAN (`scf`
+/// Open-shell Gamma UKS nuclear gradient of the pure SCAN / r2SCAN / TPSS (`scf`
 /// from [`crate::dft::gamma_uks`] on the dense-AFT J), routed through the
 /// 1x1x1 k-point UKS force ([`crate::kuxcgrad::kpoint_uks_gradient`]) as
 /// [`gamma_rks_mgga_gradient`] routes the closed shell: the Gamma spin
@@ -268,7 +270,7 @@ pub fn gamma_rks_mgga_stress_jk(
 /// routed Fock guard and the UKS stationarity gate. Refuses a restricted or
 /// restricted-open-shell result, a range-separated functional or kernel (see
 /// [`crate::gamma_rsh::gamma_uks_rsh_gradient`]) and any meta-GGA but SCAN /
-/// r2SCAN (the k-point open-shell gate).
+/// r2SCAN / TPSS (the k-point open-shell gate).
 pub fn gamma_uks_mgga_gradient(
     cell: &Cell,
     prep: &PreparedBasis,
@@ -298,7 +300,7 @@ pub fn gamma_uks_mgga_gradient(
     )
 }
 
-/// Open-shell Gamma UKS STRESS of the pure SCAN / r2SCAN, routed through the
+/// Open-shell Gamma UKS STRESS of the pure SCAN / r2SCAN / TPSS, routed through the
 /// 1x1x1 k-point UKS stress ([`crate::kuxcstress::kpoint_uks_stress`]) as
 /// [`gamma_uks_mgga_gradient`] routes the force: same arguments, same
 /// refusals. `sigma` is unsymmetrised.
@@ -332,7 +334,7 @@ pub fn gamma_uks_mgga_stress(
 }
 
 /// Restricted-open-shell Gamma ROKS nuclear gradient of the pure SCAN /
-/// r2SCAN (`scf` from [`crate::rohf::gamma_roks`] on the dense-AFT J, DIIS
+/// r2SCAN / TPSS (`scf` from [`crate::rohf::gamma_roks`] on the dense-AFT J, DIIS
 /// solver), routed through the 1x1x1 k-point ROKS force
 /// ([`crate::kuxcgrad::kpoint_roks_gradient`]) as
 /// [`gamma_uks_mgga_gradient`] routes UKS: the Gamma ROHF spin densities and
@@ -377,7 +379,7 @@ pub fn gamma_roks_mgga_gradient(
     )
 }
 
-/// Restricted-open-shell Gamma ROKS STRESS of the pure SCAN / r2SCAN, routed
+/// Restricted-open-shell Gamma ROKS STRESS of the pure SCAN / r2SCAN / TPSS, routed
 /// through the 1x1x1 k-point ROKS stress
 /// ([`crate::kuxcstress::kpoint_roks_stress`]) as [`gamma_roks_mgga_gradient`]
 /// routes the force. Needs the SCF's spin Focks (`rohf_spin_focks`, which
@@ -644,7 +646,7 @@ pub(crate) fn refuse_native_mgga(who: &str, functional: &str) -> Result<(), Ferr
         return Err(FerricError::General(format!(
             "{who}: {functional} is a meta-GGA; the Gamma XC derivatives here have no tau \
              term: closed shell, use gamma_mgga::gamma_rks_mgga_gradient / \
-             gamma_rks_mgga_stress; open shell (UKS / ROKS SCAN / r2SCAN), \
+             gamma_rks_mgga_stress; open shell (UKS / ROKS SCAN / r2SCAN / TPSS), \
              gamma_mgga::gamma_{{uks,roks}}_mgga_gradient / _stress (the 1x1x1 k-point \
              route, dense-AFT J)"
         )));

@@ -203,16 +203,36 @@ def test_gamma_meta_gga_refusals_are_early_and_exact(h2, basis):
     ):
         ferric.run_rks_gamma(h2, lat, basis, "MGGA_X_TPSS", omega=OMEGA, **GRID)
     # Forces / stress with a meta-GGA at Gamma are the 1x1x1 route on the
-    # SCF's own J (issue #492): SCAN / r2SCAN on dense-AFT or RS-GDF (the
-    # RS-GDF anchors are test_pbc_gamma_mgga_derivs.py), TPSS on dense-AFT
-    # only, so TPSS on RS-GDF is refused before any SCF.
+    # SCF's own J (issue #492): SCAN / r2SCAN / TPSS on dense-AFT or RS-GDF
+    # (the RS-GDF anchors, TPSS included, are test_pbc_gamma_mgga_derivs.py),
+    # so TPSS on RS-GDF runs; the raw component name stays refused before any
+    # SCF (above) on every J.
+    r = ferric.run_rks_gamma(
+        h2,
+        lat,
+        basis,
+        "TPSS",
+        omega=OMEGA,
+        with_gradient=True,
+        with_stress=True,
+        **GRID,
+        **RSGDF,
+    )
+    assert r.converged and r.gradient().shape == (2, 3) and r.stress().shape == (3, 3)
     for kw in ("with_gradient", "with_stress"):
         with pytest.raises(
             ValueError,
-            match=r"^run_rks_gamma: functional \"TPSS\": .*dense-AFT J only",
+            match=r"^run_rks_gamma: functional \"MGGA_X_TPSS\": ",
         ):
             ferric.run_rks_gamma(
-                h2, lat, basis, "TPSS", omega=OMEGA, **{kw: True}, **GRID, **RSGDF
+                h2,
+                lat,
+                basis,
+                "MGGA_X_TPSS",
+                omega=OMEGA,
+                **{kw: True},
+                **GRID,
+                **RSGDF,
             )
 
 

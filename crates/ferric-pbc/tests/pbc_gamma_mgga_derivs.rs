@@ -347,9 +347,9 @@ fn r2scan_and_scan_are_distinguished_on_the_two_orbital_cell() {
 }
 
 /// The binding gates (shared by Python and the CLI): SCAN / r2SCAN / TPSS
-/// pass the Gamma derivative gate, raw meta-GGA names do not, and an RS-GDF
-/// J is accepted for SCAN / r2SCAN (the routed RS-GDF derivative) and refused
-/// for TPSS (the k-point RKS TPSS derivative is dense-AFT only) before any SCF.
+/// pass the Gamma derivative gate on either J (the routed RS-GDF derivative
+/// is FD-anchored for all three, `pbc_gamma_mgga_rsgdf_derivs.rs`), raw
+/// meta-GGA names do not, before any SCF.
 #[test]
 fn binding_gates() {
     use ferric_pbc::dft::{
@@ -365,22 +365,21 @@ fn binding_gates() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("SCAN / r2SCAN / TPSS"), "{e}");
-    let e = check_gamma_mgga_deriv_jk("TPSS", true)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("dense-AFT J only"), "{e}");
+    assert!(check_gamma_mgga_deriv_jk("MGGA_X_TPSS", true).is_err());
     // The request gate the bindings call carries the same J/K gate.
-    for f in ["SCAN", "r2SCAN"] {
-        check_gamma_mgga_deriv_jk(f, true).unwrap_or_else(|e| panic!("{f}: {e}"));
-        check_gamma_rks_request(f, &[ferric_pbc::kxcgrad::Deriv::Stress], true)
-            .unwrap_or_else(|e| panic!("{f}: {e}"));
-    }
-    let e = check_gamma_rks_request("TPSS", &[ferric_pbc::kxcgrad::Deriv::Stress], true)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("dense-AFT J only"), "TPSS: {e}");
     for f in ["SCAN", "r2SCAN", "TPSS"] {
+        check_gamma_mgga_deriv_jk(f, true).unwrap_or_else(|e| panic!("{f}: {e}"));
+        for d in [
+            ferric_pbc::kxcgrad::Deriv::Force,
+            ferric_pbc::kxcgrad::Deriv::Stress,
+        ] {
+            check_gamma_rks_request(f, &[d], true).unwrap_or_else(|e| panic!("{f}: {e}"));
+        }
         check_gamma_rks_request(f, &[], true).unwrap_or_else(|e| panic!("{f}: {e}"));
     }
+    let e = check_gamma_rks_request("MGGA_X_TPSS", &[ferric_pbc::kxcgrad::Deriv::Stress], true)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("MGGA_X_TPSS"), "{e}");
     check_gamma_mgga_deriv_jk("PBE", true).unwrap();
 }

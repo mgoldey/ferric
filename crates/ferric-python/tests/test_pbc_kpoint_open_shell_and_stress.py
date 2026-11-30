@@ -589,18 +589,39 @@ def test_restricted_open_shell_derivatives_run_on_rsgdf(basis):
     assert r.converged and np.isfinite(r.stress()).all()
 
 
-def test_range_split_with_derivatives_is_refused(basis):
-    with pytest.raises(
-        ValueError, match="range_split with a force or stress.*k-point UKS"
-    ):
+def test_range_split_with_derivatives_is_refused_for_a_meta_gga(basis):
+    # The library gate (`check_range_split_deriv`) serves every non-meta-GGA
+    # route at any lambda (test_pbc_range_split_derivs.py owns the physics): a
+    # meta-GGA with a split has no anchor and is refused by name, before any SCF.
+    kw = dict(jk="rsgdf", auxbasis="cc-pvdz-ri", range_split=True)
+    for deriv in ("with_gradient", "with_stress"):
+        with pytest.raises(
+            ValueError,
+            match="range_split with a force or stress.*k-point UKS.*SCAN.*meta-GGA",
+        ):
+            _uks(H3_ATOMS, basis, "SCAN", **kw, **{deriv: True})
+    # A non-finite lambda is refused too.
+    with pytest.raises(ValueError, match="range_split"):
         _uks(
             H3_ATOMS,
             basis,
             jk="rsgdf",
             auxbasis="cc-pvdz-ri",
-            range_split=True,
+            range_split=float("nan"),
             with_stress=True,
         )
+
+
+def test_range_split_with_derivatives_runs_for_the_lifted_k_uks_route(basis):
+    r = _uks(
+        H3_ATOMS,
+        basis,
+        jk="rsgdf",
+        auxbasis="cc-pvdz-ri",
+        range_split=True,
+        with_stress=True,
+    )
+    assert r.converged and np.isfinite(r.stress()).all()
 
 
 # ──────────────────────────────────────────────────── ECP cells ──

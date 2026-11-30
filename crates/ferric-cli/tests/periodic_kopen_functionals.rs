@@ -261,7 +261,8 @@ fn kpoint_roks_wb97x_rsgdf_stress_equals_the_library_and_matches_fd() {
 
 /// What stays refused, by name, before any integral: VV10 range-separated
 /// hybrids, the Gamma-point wB97X derivatives (only HSE06 / CAM-B3LYP are
-/// validated there) and the Gamma open-shell meta-GGA derivatives.
+/// validated there) and a raw meta-GGA component at the Gamma-point open shell
+/// (the pure SCAN / r2SCAN / TPSS have a Gamma force and stress since #492).
 #[test]
 fn what_stays_refused_is_refused_by_name() {
     let e = refused(&Run::new("wbv-opt", Spin::Rks, "wB97X-V", "optimize"));
@@ -280,7 +281,15 @@ fn what_stays_refused_is_refused_by_name() {
     );
     let e = refused(&Run {
         kpoints: false,
-        ..Run::new("tpss-gamma-uks-opt", Spin::Uks, "TPSS", "optimize")
+        ..Run::new(
+            "rawtpss-gamma-uks-opt",
+            Spin::Uks,
+            "MGGA_X_TPSS",
+            "optimize",
+        )
     });
-    assert!(e.contains("force and stress are not implemented"), "{e}");
+    assert!(
+        e.contains("MGGA_X_TPSS: unsupported at the Gamma-point UKS"),
+        "{e}"
+    );
 }

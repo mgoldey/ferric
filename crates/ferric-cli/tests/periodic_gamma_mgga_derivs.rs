@@ -278,19 +278,85 @@ fn gamma_rks_scan_rsgdf_stress_equals_the_library_bit_for_bit() {
     );
 }
 
+// TPSS (since #492): the same routes, anchored by the FD of the Gamma TPSS energy
+// (`pbc_gamma_open_mgga_derivs.rs`, `pbc_gamma_mgga_rsgdf_derivs.rs`). The
+// sibling is the SCAN run of the same SCF family.
+
+/// Gamma UKS TPSS force (H3 doublet, dense AFT).
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_uks_tpss_force_equals_the_library_bit_for_bit() {
+    force_anchor_mgga(
+        &force_run("g-uks-tpss-f", Spin::Uks, "TPSS", false),
+        &force_run("g-uks-tpss-f-sib", Spin::Uks, "SCAN", false),
+    );
+}
+
+/// Gamma ROKS TPSS force (H3 doublet, dense AFT).
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_roks_tpss_force_equals_the_library_bit_for_bit() {
+    force_anchor_mgga(
+        &force_run("g-roks-tpss-f", Spin::Roks, "TPSS", false),
+        &force_run("g-roks-tpss-f-sib", Spin::Roks, "SCAN", false),
+    );
+}
+
+/// Gamma UKS TPSS stress (H3 doublet, dense AFT).
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_uks_tpss_stress_equals_the_library_bit_for_bit() {
+    stress_anchor_mgga(
+        &stress_run("g-uks-tpss-s", Spin::Uks, "TPSS", false),
+        &stress_run("g-uks-tpss-s-sib", Spin::Uks, "SCAN", false),
+    );
+}
+
+/// Gamma ROKS TPSS stress (H3 doublet, dense AFT).
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_roks_tpss_stress_equals_the_library_bit_for_bit() {
+    stress_anchor_mgga(
+        &stress_run("g-roks-tpss-s", Spin::Roks, "TPSS", false),
+        &stress_run("g-roks-tpss-s-sib", Spin::Roks, "SCAN", false),
+    );
+}
+
+/// Gamma RKS TPSS force on the RS-GDF J: the sibling is the dense-AFT J.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rks_tpss_rsgdf_force_equals_the_library_bit_for_bit() {
+    force_anchor_mgga(
+        &force_run("g-tpss-gdf-f", Spin::Rks, "TPSS", true),
+        &force_run("g-tpss-gdf-f-sib", Spin::Rks, "TPSS", false),
+    );
+}
+
+/// Gamma RKS TPSS stress on the RS-GDF J: the sibling is the dense-AFT J.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rks_tpss_rsgdf_stress_equals_the_library_bit_for_bit() {
+    stress_anchor_mgga(
+        &stress_run("g-tpss-gdf-s", Spin::Rks, "TPSS", true),
+        &stress_run("g-tpss-gdf-s-sib", Spin::Rks, "TPSS", false),
+    );
+}
+
 /// What stays refused, by name, through the CLI before any integral: the
-/// open-shell meta-GGA on RS-GDF (its energy is dense-AFT only) and TPSS on
-/// open shell and on RS-GDF.
+/// open-shell meta-GGA on RS-GDF (its energy is dense-AFT only), a raw TPSS
+/// component name (open shell and RS-GDF closed shell) and a hybrid meta-GGA.
 #[test]
 fn the_meta_gga_derivatives_that_stay_refused() {
     for (tag, spin, task) in [
         ("r-uks-scan-gdf-f", Spin::Uks, "optimize"),
         ("r-roks-scan-gdf-s", Spin::Roks, "stress"),
+        ("r-uks-tpss-gdf-f", Spin::Uks, "optimize"),
     ] {
+        let functional = if tag.contains("tpss") { "TPSS" } else { "SCAN" };
         let e = refused(&Run {
             kpoints: false,
             rsgdf: true,
-            ..Run::new(tag, spin, "SCAN", task)
+            ..Run::new(tag, spin, functional, task)
         });
         assert!(
             e.contains("meta-GGA energy is validated on the dense-AFT J/K only"),
@@ -299,38 +365,31 @@ fn the_meta_gga_derivatives_that_stay_refused() {
     }
     for (tag, spin, rsgdf, task, want) in [
         (
-            "r-uks-tpss-f",
+            "r-uks-rawtpss-f",
             Spin::Uks,
             false,
             "optimize",
-            "TPSS: unsupported at the Gamma-point UKS",
+            "MGGA_X_TPSS: unsupported at the Gamma-point UKS",
         ),
         (
-            "r-roks-tpss-s",
+            "r-roks-rawtpss-s",
             Spin::Roks,
             false,
             "stress",
-            "TPSS: unsupported at the Gamma-point ROKS",
+            "MGGA_X_TPSS: unsupported at the Gamma-point ROKS",
         ),
         (
-            "r-rks-tpss-gdf-f",
+            "r-rks-rawtpss-gdf-f",
             Spin::Rks,
             true,
             "optimize",
-            "dense-AFT J only",
-        ),
-        (
-            "r-rks-tpss-gdf-s",
-            Spin::Rks,
-            true,
-            "stress",
-            "dense-AFT J only",
+            "MGGA_X_TPSS",
         ),
     ] {
         let e = refused(&Run {
             kpoints: false,
             rsgdf,
-            ..Run::new(tag, spin, "TPSS", task)
+            ..Run::new(tag, spin, "MGGA_X_TPSS", task)
         });
         assert!(e.contains(want), "{tag}: {e}");
     }

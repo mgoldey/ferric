@@ -8808,10 +8808,10 @@ fn check_optimize_gate(
 /// The Gamma-point stress gates, the library's own (the ones the Python
 /// `run_*_gamma(with_stress=True)` runs, so the two cannot diverge): the
 /// closed-shell request gate (`check_gamma_rks_request`: validated
-/// range-separated hybrids on either J/K, SCAN / r2SCAN / TPSS on the dense-AFT
-/// J, SCAN / r2SCAN on either J, TPSS on the dense-AFT J only), the open-shell
-/// ones (`check_gamma_uks_request`, `check_gamma_roks_request`: SCAN / r2SCAN
-/// and the validated range-separated hybrids; no other open-shell meta-GGA)
+/// range-separated hybrids on either J/K, SCAN / r2SCAN / TPSS on either J), the
+/// open-shell ones (`check_gamma_uks_request`, `check_gamma_roks_request`:
+/// SCAN / r2SCAN / TPSS on the dense-AFT J and the validated range-separated
+/// hybrids; no other open-shell meta-GGA)
 /// and, for ROHF and a non-range-separated ROKS, the missing RS-GDF entry
 /// point (a range-separated ROKS stress is the 1x1x1 k-point stress on either
 /// J/K). Every refusal names the key.
@@ -9057,7 +9057,7 @@ fn resolve_kmesh(
 }
 
 /// Gamma-point meta-GGA: closed-shell RKS, SCAN / r2SCAN / TPSS; the UKS and
-/// ROKS routes, the SCAN / r2SCAN energy on the dense-AFT J/K (the library
+/// ROKS routes, the SCAN / r2SCAN / TPSS energy on the dense-AFT J/K (the library
 /// request gates; the RS-GDF J/K and any other meta-GGA are refused by name,
 /// the force by `check_optimize_gate`). Plan time.
 fn check_gamma_meta_gga(
@@ -9575,6 +9575,7 @@ kind = "ccsd"
     const SCAN: &str = "[dft]\nfunctional = \"SCAN\"";
     const HSE: &str = "[dft]\nfunctional = \"HSE06\"";
     const TPSS: &str = "[dft]\nfunctional = \"TPSS\"";
+    const RAW_TPSS: &str = "[dft]\nfunctional = \"MGGA_X_TPSS\"";
     const KMESH_REFUSALS: &[KmeshRefusal] = &[
         // Other meta-GGAs stay refused on the UKS route.
         (
@@ -9805,10 +9806,8 @@ kind = "ccsd"
 
     /// Gamma-point meta-GGA (issues #355, #492): SCAN / r2SCAN / TPSS energies
     /// resolve and optimize passes the plan on the dense J (the force is the
-    /// 1x1x1 route), optimize with `jk = "rsgdf"` passes for SCAN / r2SCAN (the
-    /// routed RS-GDF force) and is refused before any SCF for TPSS (the
-    /// k-point RKS TPSS force is dense-AFT only), and any other meta-GGA is
-    /// refused at plan time.
+    /// 1x1x1 route) and with `jk = "rsgdf"` (the routed RS-GDF force), and any
+    /// other meta-GGA is refused at plan time.
     #[test]
     fn gamma_meta_gga_gates() {
         let rsgdf = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
@@ -9816,17 +9815,7 @@ kind = "ccsd"
             let dft = format!("[dft]\nfunctional = \"{f}\"");
             assert_eq!(ok(&h2("ksdft", "", &dft)).route, PeriodicRoute::Rks, "{f}");
             assert!(ok(&opt("ksdft", "", &dft)).optimize, "{f}");
-            if f == "TPSS" {
-                let e = err(&opt("ksdft", rsgdf, &dft));
-                assert!(
-                    e.contains("method.task = \"optimize\" with [cell]: ")
-                        && e.contains("dense-AFT J only")
-                        && e.contains(f),
-                    "{f}: {e}"
-                );
-            } else {
-                assert!(ok(&opt("ksdft", rsgdf, &dft)).optimize, "{f} rsgdf");
-            }
+            assert!(ok(&opt("ksdft", rsgdf, &dft)).optimize, "{f} rsgdf");
         }
         let e = err(&h2("ksdft", "", "[dft]\nfunctional = \"MGGA_X_TPSS\""));
         assert!(
@@ -10204,6 +10193,9 @@ kind = "ccsd"
             // Gamma open-shell SCAN / r2SCAN stress (routed 1x1x1 UKS / ROKS).
             ("uhf", SCAN),
             ("rohf", SCAN),
+            // ... and TPSS (FD-anchored since #492).
+            ("uhf", TPSS),
+            ("rohf", TPSS),
         ] {
             assert!(
                 ok(&h2(kind, "stress = true", extra)).stress,
@@ -10214,15 +10206,21 @@ kind = "ccsd"
             // Unvalidated range-separated hybrid.
             ("ksdft", wb, "validated for HSE06 / CAM-B3LYP"),
             ("rohf", wb, "validated for HSE06 / CAM-B3LYP"),
-            // Another open-shell meta-GGA (TPSS is closed-shell only).
-            ("uhf", TPSS, "unsupported at the Gamma-point UKS"),
-            ("rohf", TPSS, "unsupported at the Gamma-point ROKS"),
         ] {
             let e = err(&h2(kind, "stress = true", extra));
             assert!(
                 e.starts_with("[cell] stress = true: ") && e.contains(want),
                 "{kind} {extra}: {e}"
             );
+        }
+        // Another open-shell meta-GGA (a raw component name): the energy gate
+        // fires first, at plan time, before the stress key is read.
+        for (kind, want) in [
+            ("uhf", "unsupported at the Gamma-point UKS"),
+            ("rohf", "unsupported at the Gamma-point ROKS"),
+        ] {
+            let e = err(&h2(kind, "stress = true", RAW_TPSS));
+            assert!(e.contains("MGGA_X_TPSS") && e.contains(want), "{kind}: {e}");
         }
         // ROHF / ROKS stress on RS-GDF J/K: no library entry point.
         for (kind, extra) in [("rohf", ""), ("rohf", pbe)] {
@@ -10239,15 +10237,11 @@ kind = "ccsd"
         // A range-separated ROKS stress is the 1x1x1 k-point stress on either
         // J/K, so the RS-GDF refusal above does not apply to it.
         assert!(ok(&h2("rohf", &format!("{rs}\nstress = true"), HSE)).stress);
-        // A closed-shell Gamma SCAN / r2SCAN stress runs on RS-GDF (the routed
-        // RS-GDF J), TPSS stays dense-AFT J only; the open-shell Gamma
-        // meta-GGA is dense-AFT only.
-        assert!(ok(&h2("ksdft", &format!("{rs}\nstress = true"), SCAN)).stress);
-        let e = err(&h2("ksdft", &format!("{rs}\nstress = true"), TPSS));
-        assert!(
-            e.starts_with("[cell] stress = true: ") && e.contains("dense-AFT J only"),
-            "{e}"
-        );
+        // A closed-shell Gamma SCAN / r2SCAN / TPSS stress runs on RS-GDF (the
+        // routed RS-GDF J); the open-shell Gamma meta-GGA is dense-AFT only.
+        for f in [SCAN, TPSS] {
+            assert!(ok(&h2("ksdft", &format!("{rs}\nstress = true"), f)).stress);
+        }
         for kind in ["uhf", "rohf"] {
             let e = err(&h2(kind, &format!("{rs}\nstress = true"), SCAN));
             assert!(

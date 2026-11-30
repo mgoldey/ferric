@@ -20,8 +20,9 @@
 //!    under a dense derivative, another metric cut) is refused by the routed
 //!    Fock guard;
 //! 4. the routed J and 1x1x1 hcore are CHARGED to the derivative budget;
-//! 5. the library gate: SCAN / r2SCAN pass on RS-GDF, TPSS stays refused (the
-//!    k-point RKS TPSS derivative is validated on the dense-AFT J only).
+//! 5. the library gate: SCAN / r2SCAN / TPSS pass on RS-GDF (TPSS since #492:
+//!    anchored here by the FD of the Gamma RS-GDF TPSS energy and by Gamma ==
+//!    the independent 1x1x1 RS-GDF derivative); another meta-GGA is refused.
 
 mod common;
 #[path = "grsh_rsgdf_support/mod.rs"]
@@ -181,7 +182,7 @@ fn strained(cell: &Cell, i: usize, j: usize, h: f64) -> Cell {
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn gamma_rsgdf_mgga_derivatives_are_the_one_point_mesh_ones() {
-    for f in ["SCAN", "r2SCAN"] {
+    for f in ["SCAN", "r2SCAN", "TPSS"] {
         let g = gamma(cell_at(&H2), f);
         let k = k1_run(cell_at(&H2), Sp::Rks, f, X);
         let kf = k1_force(&k, f, X);
@@ -212,7 +213,19 @@ fn gamma_rsgdf_mgga_derivatives_are_the_one_point_mesh_ones() {
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn gamma_rsgdf_scan_derivatives_match_fd_of_the_gamma_energy() {
-    let f = "SCAN";
+    fd_case("SCAN");
+}
+
+/// (2b) The same FD anchor for TPSS, which is why the gate admits TPSS on the
+/// RS-GDF J (the closed-shell Gamma TPSS force / stress had only the dense-AFT
+/// anchor, `pbc_gamma_mgga_derivs.rs`).
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rsgdf_tpss_derivatives_match_fd_of_the_gamma_energy() {
+    fd_case("TPSS");
+}
+
+fn fd_case(f: &str) {
     let g = gamma(cell_at(&H2), f);
     let gf = force(&g);
     for (a, x) in [(0, 2), (1, 0)] {
@@ -220,7 +233,7 @@ fn gamma_rsgdf_scan_derivatives_match_fd_of_the_gamma_energy() {
         let fd = (e(FD_H) - e(-FD_H)) / (2.0 * FD_H);
         let r = (gf.grad[(a, x)] - fd).abs();
         eprintln!(
-            "SCAN RS-GDF F({a},{x}): analytic {:+.10e} FD {fd:+.10e} diff {r:.2e}",
+            "{f} RS-GDF F({a},{x}): analytic {:+.10e} FD {fd:+.10e} diff {r:.2e}",
             gf.grad[(a, x)]
         );
         assert!(r < FD_BAR, "({a},{x}): {r:e}");
@@ -232,7 +245,7 @@ fn gamma_rsgdf_scan_derivatives_match_fd_of_the_gamma_energy() {
         let fd = (e(FD_H) - e(-FD_H)) / (2.0 * FD_H);
         let r = (st.de_deps[i][j] - fd).abs();
         eprintln!(
-            "SCAN RS-GDF dE/de({i},{j}): analytic {:+.10e} FD {fd:+.10e} diff {r:.2e}",
+            "{f} RS-GDF dE/de({i},{j}): analytic {:+.10e} FD {fd:+.10e} diff {r:.2e}",
             st.de_deps[i][j]
         );
         assert!(r < STRESS_FD_BAR, "({i},{j}): {r:e}");
@@ -361,29 +374,25 @@ fn routed_rsgdf_derivative_charges_the_resident_fit() {
     assert_eq!(a, b);
 }
 
-/// (5) THE LIBRARY GATE. SCAN / r2SCAN derivatives are accepted on either J,
-/// TPSS only on the dense-AFT J (the k-point gate it repeats), plain
-/// functionals untouched, and the request gate the bindings call carries it.
+/// (5) THE LIBRARY GATE. SCAN / r2SCAN / TPSS derivatives are accepted on
+/// either J (TPSS RS-GDF anchored above), plain functionals untouched, any
+/// other meta-GGA refused, and the request gate the bindings call carries it.
 #[test]
-fn gate_lifts_scan_and_r2scan_on_rsgdf_and_keeps_tpss_refused() {
+fn gate_admits_the_validated_mggas_on_rsgdf_and_refuses_the_rest() {
     use ferric_pbc::dft::{check_gamma_mgga_deriv_jk, check_gamma_rks_request};
     use ferric_pbc::kxcgrad::Deriv;
-    for f in ["SCAN", "r2SCAN", "scan"] {
+    for f in ["SCAN", "r2SCAN", "scan", "TPSS"] {
         check_gamma_mgga_deriv_jk(f, true).unwrap_or_else(|e| panic!("{f}: {e}"));
-        for d in [Deriv::Force, Deriv::Stress] {
-            check_gamma_rks_request(f, &[d], true).unwrap_or_else(|e| panic!("{f}: {e}"));
+        for rsgdf in [true, false] {
+            for d in [Deriv::Force, Deriv::Stress] {
+                check_gamma_rks_request(f, &[d], rsgdf).unwrap_or_else(|e| panic!("{f}: {e}"));
+            }
         }
     }
-    let e = check_gamma_mgga_deriv_jk("TPSS", true)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("dense-AFT J only"), "{e}");
-    for d in [Deriv::Force, Deriv::Stress] {
-        let e = check_gamma_rks_request("TPSS", &[d], true)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("dense-AFT J only"), "{e}");
-        check_gamma_rks_request("TPSS", &[d], false).unwrap();
+    for f in ["MGGA_X_TPSS", "TPSSh"] {
+        for d in [Deriv::Force, Deriv::Stress] {
+            check_gamma_rks_request(f, &[d], true).unwrap_err();
+        }
     }
     check_gamma_mgga_deriv_jk("PBE", true).unwrap();
 }

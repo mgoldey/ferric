@@ -256,31 +256,31 @@ def test_derivatives_gamma_meta_gga_and_wb97x_stay_refused(basis):
     # Gamma UKS / ROKS meta-GGA: the SCAN / r2SCAN energy runs (#498,
     # test_pbc_open_shell_mgga_energy.py) and so do their force and stress
     # (#492, the routed 1x1x1 derivative, test_pbc_gamma_mgga_derivs.py);
-    # TPSS stays unsupported open shell.
+    # TPSS joins them (test_pbc_gamma_mgga_derivs.py); a raw component name
+    # stays unsupported open shell.
     for fn, route in ((ferric.run_uks_gamma, "UKS"), (ferric.run_roks_gamma, "ROKS")):
         with pytest.raises(
             ValueError,
-            match=rf"TPSS: unsupported at the Gamma-point {route}",
+            match=rf"MGGA_X_TPSS: unsupported at the Gamma-point {route}",
         ):
             fn(
                 _mol(H3_SCAN_ATOMS, 2),
                 lat,
                 basis,
-                "TPSS",
+                "MGGA_X_TPSS",
                 omega=OMEGA,
                 with_gradient=True,
             )
-    with pytest.raises(ValueError, match="range_split"):
-        ferric.run_uks_gamma(
-            _mol(H3_SCAN_ATOMS, 2),
-            lat,
-            basis,
-            "HSE06",
-            omega=OMEGA,
-            jk="rsgdf",
-            auxbasis="cc-pvdz-ri",
-            range_split=True,
-        )
+    # `range_split` with a range-separated hybrid runs since the split reaches
+    # the exchange's own full-Coulomb fit (anchored in test_pbc_range_split.py
+    # and the library); its energy matches the unsplit one to the fit's
+    # truncation.
+    kw = dict(omega=OMEGA, jk="rsgdf", auxbasis="cc-pvdz-ri", density_conv=1e-10)
+    split = ferric.run_uks_gamma(
+        _mol(H3_SCAN_ATOMS, 2), lat, basis, "HSE06", range_split=True, **kw
+    )
+    plain = ferric.run_uks_gamma(_mol(H3_SCAN_ATOMS, 2), lat, basis, "HSE06", **kw)
+    assert split.converged and abs(split.energy - plain.energy) < 1e-7
     # The Gamma ROKS range-separated stress is wired for the validated hybrids
     # (#492); another range-separated hybrid is refused by name.
     with pytest.raises(ValueError, match="validated for HSE06 / CAM-B3LYP"):

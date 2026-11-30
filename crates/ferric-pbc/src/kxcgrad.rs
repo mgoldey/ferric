@@ -179,7 +179,10 @@
 //! (TPSS: FD of the TPSS SCF energy and the 1x1x1 = Gamma-route anchor, plus
 //! the fixed-`D` finite difference on its raw components `MGGA_X_TPSS` /
 //! `MGGA_C_TPSS`) and, since #492, for the k-point UKS and ROKS on either J/K
-//! (`tests/pbc_kopen_tpss.rs`, `tests/validation_pbc_kopen_derivs.rs`). Hybrid
+//! (`tests/pbc_kopen_tpss.rs`, `tests/validation_pbc_kopen_derivs.rs`) and,
+//! routed through the 1x1x1 mesh, for the Gamma-point UKS / ROKS TPSS (dense-AFT
+//! J: `tests/pbc_gamma_open_mgga_derivs.rs`) and the Gamma RKS TPSS on the
+//! RS-GDF J (`tests/pbc_gamma_mgga_rsgdf_derivs.rs`). Hybrid
 //! meta-GGAs (TPSSh, M06-2X, ...) resolve for molecules but every periodic
 //! route refuses them ([`crate::dft::resolve_periodic_functional_mgga`]), so
 //! there is nothing here for an exchange fraction to compose with.
@@ -1662,12 +1665,12 @@ mod force_allowlist_tests {
         assert!(super::is_validated_rsh_deriv_k(wb) && !super::is_validated_rsh_deriv(wb));
     }
 
-    /// The Gamma-point open-shell request gates: the UKS range-separated
-    /// force and stress and the ROKS range-separated force, on either J/K, for
-    /// the validated functionals; the ROKS stress (no library entry) and
-    /// wB97X are refused by name; energies (no derivative) always pass.
-    /// Mutation-tested: dropping the ROKS stress check, or the validated
-    /// check, fails a row below.
+    /// The Gamma-point open-shell request gates: the UKS and ROKS
+    /// range-separated force and stress on either J/K for the validated
+    /// functionals (HSE06, CAM-B3LYP; the ROKS stress is the 1x1x1 k-point
+    /// stress on the SCF's own exchange since #492); wB97X is refused by name;
+    /// energies (no derivative) always pass. Mutation-tested: dropping the
+    /// validated check fails a row below.
     #[test]
     fn gamma_open_shell_gates_split_force_from_stress() {
         use crate::dft::{check_gamma_roks_request as roks, check_gamma_uks_request as uks};
@@ -1677,17 +1680,10 @@ mod force_allowlist_tests {
             for d in [&[][..], &[F], &[S], &[F, S]] {
                 uks(f, d).unwrap_or_else(|e| panic!("{f} {d:?}: {e}"));
             }
-            roks(f, &[]).unwrap();
-            roks(f, &[F]).unwrap_or_else(|e| panic!("{f}: {e}"));
-            for d in [&[S][..], &[F, S]] {
-                let e = roks(f, d).expect_err(f).to_string();
-                assert!(
-                    e.contains(&format!(
-                        "{f}: the Gamma-point ROKS range-separated hybrid stress has no library \
-                         entry"
-                    )),
-                    "{f} {d:?}: {e}"
-                );
+            // The ROKS force and stress (the 1x1x1 k-point ROKS stress on the
+            // SCF's own exchange, `gamma_rsh::gamma_roks_rsh_stress`, #492).
+            for d in [&[][..], &[F], &[S], &[F, S]] {
+                roks(f, d).unwrap_or_else(|e| panic!("ROKS {f} {d:?}: {e}"));
             }
         }
         for d in [&[F][..], &[S]] {
@@ -1698,32 +1694,19 @@ mod force_allowlist_tests {
             .expect_err("wB97X")
             .to_string();
         assert!(e.contains("validated for HSE06 / CAM-B3LYP"), "{e}");
-        // Non-RSH names keep their own gates: PBE0 passes; the SCAN / r2SCAN
-        // energy passes on both routes (#498) while its force and stress are
-        // refused by name; any other meta-GGA (TPSS) is refused, energy
-        // included.
+        // Non-RSH names keep their own gates: PBE0 passes; the pure SCAN /
+        // r2SCAN / TPSS pass with an energy, a force and a stress on both
+        // routes (#498, #492: the routed 1x1x1 derivative, anchored in
+        // tests/pbc_gamma_open_mgga_derivs.rs); any other meta-GGA (a raw
+        // component name) is refused by name, energy included.
         uks("PBE0", &[F, S]).unwrap();
         roks("PBE0", &[F, S]).unwrap();
-        for f in ["SCAN", "r2SCAN"] {
-            uks(f, &[]).unwrap_or_else(|e| panic!("UKS {f}: {e}"));
-            roks(f, &[]).unwrap_or_else(|e| panic!("ROKS {f}: {e}"));
-            for d in [&[F][..], &[S]] {
-                for (route, e) in [("UKS", uks(f, d)), ("ROKS", roks(f, d))] {
-                    let e = e.expect_err(f).to_string();
-                    assert!(
-                        e.contains(&format!(
-                            "{f}: the Gamma-point {route} SCAN / r2SCAN force and stress are \
-                             not implemented (its energy is)"
-                        )),
-                        "{route} {f} {d:?}: {e}"
-                    );
-                }
+        for f in ["SCAN", "r2SCAN", "TPSS"] {
+            for d in [&[][..], &[F][..], &[S]] {
+                uks(f, d).unwrap_or_else(|e| panic!("UKS {f} {d:?}: {e}"));
+                roks(f, d).unwrap_or_else(|e| panic!("ROKS {f} {d:?}: {e}"));
             }
         }
-        // Open-shell TPSS has a Gamma ENERGY (#492; its derivatives stay
-        // refused like SCAN's); a raw component name is unsupported.
-        uks("TPSS", &[]).unwrap();
-        roks("TPSS", &[]).unwrap();
         for (route, e) in [
             ("UKS", uks("MGGA_X_TPSS", &[])),
             ("ROKS", roks("MGGA_X_TPSS", &[])),

@@ -1,19 +1,19 @@
 """Issue #492: the Gamma-point meta-GGA derivatives wired to the Python bindings.
 
-* Open-shell Gamma SCAN / r2SCAN force and stress, UKS and ROKS
+* Open-shell Gamma SCAN / r2SCAN / TPSS force and stress, UKS and ROKS
   (`run_uks_gamma` / `run_roks_gamma` `with_gradient` / `with_stress`,
   `jk="dense"`): the library routes
   `gamma_mgga::gamma_{uks,roks}_mgga_{gradient,stress}`, the 1x1x1 k-point
   UKS / ROKS derivative on the Gamma SCF.
-* Closed-shell Gamma SCAN / r2SCAN force and stress on the RS-GDF J
+* Closed-shell Gamma SCAN / r2SCAN / TPSS force and stress on the RS-GDF J
   (`run_rks_gamma(jk="rsgdf", with_gradient / with_stress)`,
   `gamma_mgga::gamma_rks_mgga_{gradient,stress}_jk` with `GammaMggaJk::RsGdf`:
   the `k = 0` fit is rebuilt from the Gamma J's aux basis and config).
 * The Gamma ROKS range-separated stress (`run_roks_gamma(HSE06,
   with_stress=True)`, `gamma_rsh::gamma_roks_rsh_stress`), dense AFT and
   RS-GDF.
-* What stays refused, by name: open-shell TPSS, the open-shell meta-GGA on
-  RS-GDF, TPSS on RS-GDF.
+* What stays refused, by name: a raw meta-GGA component (MGGA_X_TPSS), the
+  open-shell meta-GGA on RS-GDF.
 
 Anchors:
 
@@ -159,6 +159,82 @@ GRKS_SCAN_GDF_S = [
     0.0001840009521452938,
     0.0029282562232401943,
 ]
+# g-uks-tpss-f
+GUKS_TPSS_E = -1.5369659783373968
+GUKS_TPSS_G = [
+    -8.321199585960629e-05,
+    0.0656943202111665,
+    0.12897363949025714,
+    -0.011004604204432819,
+    0.10567579826587035,
+    -0.30480938998504703,
+    0.01108781620029232,
+    -0.17137011847703842,
+    0.17583575049477518,
+]
+# g-roks-tpss-f
+GROKS_TPSS_E = -1.535524102912906
+GROKS_TPSS_G = [
+    -0.00022260559870607285,
+    0.06718252200449124,
+    0.12777850321076625,
+    -0.010840912890383437,
+    0.10514805023807641,
+    -0.30220842491625366,
+    0.011063518489089666,
+    -0.1723305722425696,
+    0.1744299217054579,
+]
+# g-uks-tpss-s
+GUKS_TPSS_S_E = -1.5369659783373968
+GUKS_TPSS_S = [
+    0.009869212960857512,
+    -7.644992088675457e-05,
+    -7.495288823138979e-05,
+    3.5895083334933546e-05,
+    -0.01858316895658522,
+    0.0009330503152559106,
+    -0.00017455810868112368,
+    0.000583844666648352,
+    -0.0017021273151675807,
+]
+# g-roks-tpss-s
+GROKS_TPSS_S_E = -1.535524102912906
+GROKS_TPSS_S = [
+    0.009870292145257012,
+    -7.672764302066552e-05,
+    -7.36820767750738e-05,
+    3.561418359913011e-05,
+    -0.01875098692602937,
+    0.000923057955896246,
+    -0.00017321658093081036,
+    0.0005754325317751485,
+    -0.0015056753779147114,
+]
+# g-tpss-gdf-f (the CLI geometry is the SCAN one)
+GRKS_TPSS_GDF_X = GRKS_SCAN_GDF_X
+GRKS_TPSS_GDF_E = -1.5605018263491213
+GRKS_TPSS_GDF_G = [
+    0.007904443781654814,
+    -0.012751296274917855,
+    0.17081479900694346,
+    -0.007904443781654898,
+    0.012751296274917749,
+    -0.17081479900694393,
+]
+# g-tpss-gdf-s
+GRKS_TPSS_GDF_S_E = -1.5605018263491213
+GRKS_TPSS_GDF_S = [
+    0.006643781085260822,
+    1.0432817976190709e-05,
+    -6.062292913498765e-06,
+    1.0732057330566936e-05,
+    0.006628865353017245,
+    1.3452002800352567e-05,
+    -0.00011577221673003305,
+    0.0001857543470541952,
+    0.0029619794320460864,
+]
 # g-roks-hse-s
 GROKS_HSE_S_E = -1.5499131063596898
 GROKS_HSE_S = [
@@ -220,33 +296,39 @@ PINS = {
     "uks": (GUKS_SCAN_E, GUKS_SCAN_X, GUKS_SCAN_G, GUKS_SCAN_S_E, GUKS_SCAN_S),
     "roks": (GROKS_SCAN_E, GROKS_SCAN_X, GROKS_SCAN_G, GROKS_SCAN_S_E, GROKS_SCAN_S),
 }
+# TPSS: the CLI geometry is the SCAN one (the same fixture, GUKS_SCAN_X).
+TPSS_PINS = {
+    "uks": (GUKS_TPSS_E, GUKS_SCAN_X, GUKS_TPSS_G, GUKS_TPSS_S_E, GUKS_TPSS_S),
+    "roks": (GROKS_TPSS_E, GROKS_SCAN_X, GROKS_TPSS_G, GROKS_TPSS_S_E, GROKS_TPSS_S),
+}
 
 
+@pytest.mark.parametrize("functional", ["SCAN", "TPSS"])
 @pytest.mark.parametrize("route", ["uks", "roks"])
-def test_gamma_open_shell_scan_derivatives_equal_the_library(sto3g, route):
+def test_gamma_open_shell_derivatives_equal_the_library(sto3g, route, functional):
     gamma_fn, _ = OPEN[route]
-    e_f, x, g_lib, e_s, s_lib = PINS[route]
-    f = _run(gamma_fn, _rows(x), 2, sto3g, "SCAN", with_gradient=True)
-    s = _run(gamma_fn, H3, 2, sto3g, "SCAN", with_stress=True)
+    e_f, x, g_lib, e_s, s_lib = (PINS if functional == "SCAN" else TPSS_PINS)[route]
+    f = _run(gamma_fn, _rows(x), 2, sto3g, functional, with_gradient=True)
+    s = _run(gamma_fn, H3, 2, sto3g, functional, with_stress=True)
     assert f.converged and s.converged
     de = max(abs(f.energy - e_f), abs(s.energy - e_s))
     dg = float(np.abs(f.gradient().ravel() - np.array(g_lib)).max())
     ds = float(np.abs(s.stress().ravel() - np.array(s_lib)).max())
     print(
-        f"{route} SCAN: binding - library energy {de:.2e}, force {dg:.2e}, stress {ds:.2e}"
+        f"{route} {functional}: binding - library energy {de:.2e}, force {dg:.2e}, "
+        f"stress {ds:.2e}"
     )
     assert np.abs(f.gradient()).max() > 1e-2 and np.abs(s.stress()).max() > 1e-3
     assert de < E_BAR and dg < G_BAR and ds < G_BAR
-    # The native PBE route is another force and stress: the pins tell routes apart.
-    p = _run(gamma_fn, _rows(x), 2, sto3g, "PBE", with_gradient=True, with_stress=True)
-    assert np.abs(p.gradient() - f.gradient()).max() > 5e-4
-    assert (
-        np.abs(
-            p.stress()
-            - _run(gamma_fn, _rows(x), 2, sto3g, "SCAN", with_stress=True).stress()
-        ).max()
-        > 1e-5
-    )
+    # Another route is another force and stress: the pins tell routes apart
+    # (the native PBE route; for TPSS also SCAN, the sibling functional).
+    sibs = ["PBE"] if functional == "SCAN" else ["PBE", "SCAN"]
+    for sib in sibs:
+        p = _run(
+            gamma_fn, _rows(x), 2, sto3g, sib, with_gradient=True, with_stress=True
+        )
+        assert np.abs(p.gradient() - f.gradient()).max() > 5e-4
+        assert np.abs(p.stress() - s.stress()).max() > 1e-5
 
 
 @pytest.mark.parametrize("route", ["uks", "roks"])
@@ -254,7 +336,7 @@ def test_gamma_open_shell_scan_derivatives_are_the_one_point_mesh_ones(sto3g, ro
     # An independent construction inside the binding: the (1, 1, 1) k-point
     # UKS / ROKS SCF and derivative (complex Bloch AOs, its own hcore / grid).
     gamma_fn, kpts_fn = OPEN[route]
-    for functional in ("SCAN", "r2SCAN"):
+    for functional in ("SCAN", "r2SCAN", "TPSS"):
         g = _run(
             gamma_fn,
             H3,
@@ -285,25 +367,30 @@ def test_gamma_open_shell_scan_derivatives_are_the_one_point_mesh_ones(sto3g, ro
     assert np.abs(scan - r2).max() > 1e-4
 
 
+@pytest.mark.parametrize("functional", ["SCAN", "TPSS"])
 @pytest.mark.parametrize("route", ["uks", "roks"])
-def test_gamma_open_shell_scan_derivatives_match_fd_of_the_binding_energy(sto3g, route):
+def test_gamma_open_shell_derivatives_match_fd_of_the_binding_energy(
+    sto3g, route, functional
+):
     gamma_fn, _ = OPEN[route]
-    r = _run(gamma_fn, H3, 2, sto3g, "SCAN", with_gradient=True, with_stress=True)
+    r = _run(gamma_fn, H3, 2, sto3g, functional, with_gradient=True, with_stress=True)
     comps = [(0, 2), (2, 1)]
-    fd = _fd(lambda at: _run(gamma_fn, at, 2, sto3g, "SCAN").energy, H3, comps, FD_H)
+    fd = _fd(
+        lambda at: _run(gamma_fn, at, 2, sto3g, functional).energy, H3, comps, FD_H
+    )
     worst = max(abs(r.gradient()[i, x] - v) for (i, x), v in fd.items())
-    print(f"{route} SCAN force vs FD of the binding energy {worst:.2e}")
+    print(f"{route} {functional} force vs FD of the binding energy {worst:.2e}")
     assert worst < FD_BAR
 
     def strained(h):
         atoms = [(x, y, z * (1.0 + h)) for x, y, z in H3]
         mol = _mol(atoms, 2)
         lat = _lat(A, A * (1.0 + h))
-        return gamma_fn(mol, lat, sto3g, "SCAN", **_kw()).energy
+        return gamma_fn(mol, lat, sto3g, functional, **_kw()).energy
 
     de = (strained(FD_H) - strained(-FD_H)) / (2.0 * FD_H)
     analytic = r.stress()[2, 2] * VOLUME
-    print(f"{route} SCAN dE/deps_zz: analytic {analytic:.10e} FD {de:.10e}")
+    print(f"{route} {functional} dE/deps_zz: analytic {analytic:.10e} FD {de:.10e}")
     assert abs(analytic) > 1e-2 and abs(analytic - de) < STRESS_FD_BAR
 
 
@@ -339,10 +426,42 @@ def test_gamma_rks_scan_rsgdf_derivatives_equal_the_library(sto3g):
     assert np.abs(d.gradient() - f.gradient()).max() > 1e-6
 
 
+def test_gamma_rks_tpss_rsgdf_derivatives_equal_the_library(sto3g):
+    f = _run(
+        ferric.run_rks_gamma,
+        _rows(GRKS_TPSS_GDF_X),
+        1,
+        sto3g,
+        "TPSS",
+        with_gradient=True,
+        **RSGDF,
+    )
+    s = _run(ferric.run_rks_gamma, H2, 1, sto3g, "TPSS", with_stress=True, **RSGDF)
+    assert f.converged and s.converged
+    de = max(abs(f.energy - GRKS_TPSS_GDF_E), abs(s.energy - GRKS_TPSS_GDF_S_E))
+    dg = float(np.abs(f.gradient().ravel() - np.array(GRKS_TPSS_GDF_G)).max())
+    ds = float(np.abs(s.stress().ravel() - np.array(GRKS_TPSS_GDF_S)).max())
+    print(
+        f"RKS TPSS RS-GDF: binding - library energy {de:.2e}, force {dg:.2e}, stress {ds:.2e}"
+    )
+    assert np.abs(f.gradient()).max() > 1e-2 and np.abs(s.stress()).max() > 1e-3
+    assert de < E_BAR and dg < G_BAR and ds < G_BAR
+    # The dense-AFT J is another force: the route follows the SCF's own J.
+    d = _run(
+        ferric.run_rks_gamma,
+        _rows(GRKS_TPSS_GDF_X),
+        1,
+        sto3g,
+        "TPSS",
+        with_gradient=True,
+    )
+    assert np.abs(d.gradient() - f.gradient()).max() > 1e-6
+
+
 def test_gamma_rks_scan_rsgdf_derivatives_are_independent_of_the_route(sto3g):
     # Gamma vs the binding's own (1, 1, 1) RS-GDF k-point derivative, and FD
     # of the binding's own Gamma RS-GDF energy.
-    for functional in ("SCAN", "r2SCAN"):
+    for functional in ("SCAN", "r2SCAN", "TPSS"):
         g = _run(
             ferric.run_rks_gamma,
             H2,
@@ -367,17 +486,22 @@ def test_gamma_rks_scan_rsgdf_derivatives_are_independent_of_the_route(sto3g):
             f"RKS {functional} RS-GDF: Gamma vs 1x1x1 force {dg:.2e}, stress {ds:.2e}"
         )
         assert dg < 1e-8 and ds < 1e-8
-    g = _run(ferric.run_rks_gamma, H2, 1, sto3g, "SCAN", with_gradient=True, **RSGDF)
-    comps = [(0, 2), (1, 0)]
-    fd = _fd(
-        lambda at: _run(ferric.run_rks_gamma, at, 1, sto3g, "SCAN", **RSGDF).energy,
-        H2,
-        comps,
-        FD_H,
-    )
-    worst = max(abs(g.gradient()[i, x] - v) for (i, x), v in fd.items())
-    print(f"RKS SCAN RS-GDF force vs FD of the binding energy {worst:.2e}")
-    assert worst < FD_BAR
+    for functional in ("SCAN", "TPSS"):
+        g = _run(
+            ferric.run_rks_gamma, H2, 1, sto3g, functional, with_gradient=True, **RSGDF
+        )
+        comps = [(0, 2), (1, 0)]
+        fd = _fd(
+            lambda at: (
+                _run(ferric.run_rks_gamma, at, 1, sto3g, functional, **RSGDF).energy
+            ),
+            H2,
+            comps,
+            FD_H,
+        )
+        worst = max(abs(g.gradient()[i, x] - v) for (i, x), v in fd.items())
+        print(f"RKS {functional} RS-GDF force vs FD of the binding energy {worst:.2e}")
+        assert worst < FD_BAR
 
 
 @pytest.mark.parametrize("gdf", [False, True], ids=["dense", "rsgdf"])
@@ -432,15 +556,21 @@ def test_gamma_meta_gga_derivatives_that_stay_refused(sto3g):
     for fn, route in ((ferric.run_uks_gamma, "UKS"), (ferric.run_roks_gamma, "ROKS")):
         for kw in ("with_gradient", "with_stress"):
             with pytest.raises(
-                ValueError, match=rf"TPSS: unsupported at the Gamma-point {route}"
+                ValueError,
+                match=rf"MGGA_X_TPSS: unsupported at the Gamma-point {route}",
             ):
-                fn(mol3, _lat(A), sto3g, "TPSS", **_kw(**{kw: True}))
-            with pytest.raises(
-                ValueError, match=r"validated on the dense-AFT J/K only"
-            ):
-                fn(mol3, _lat(A), sto3g, "SCAN", **_kw(**{kw: True}, **RSGDF))
+                fn(mol3, _lat(A), sto3g, "MGGA_X_TPSS", **_kw(**{kw: True}))
+            for f in ("SCAN", "TPSS"):
+                with pytest.raises(
+                    ValueError, match=r"validated on the dense-AFT J/K only"
+                ):
+                    fn(mol3, _lat(A), sto3g, f, **_kw(**{kw: True}, **RSGDF))
     for kw in ("with_gradient", "with_stress"):
-        with pytest.raises(ValueError, match=r"TPSS.*dense-AFT J only"):
+        with pytest.raises(ValueError, match=r"MGGA_X_TPSS"):
             ferric.run_rks_gamma(
-                _mol(H2, 1), _lat(A), sto3g, "TPSS", **_kw(**{kw: True}, **RSGDF)
+                _mol(H2, 1),
+                _lat(A),
+                sto3g,
+                "MGGA_X_TPSS",
+                **_kw(**{kw: True}, **RSGDF),
             )

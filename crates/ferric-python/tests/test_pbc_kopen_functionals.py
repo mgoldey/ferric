@@ -330,8 +330,11 @@ def test_open_shell_tpss_and_roks_rsgdf_energies_run(sto3g):
     g = ferric.run_uks_gamma(_mol(h3, 2), _lat(A), sto3g, "TPSS", **_kw())
     print(f"UKS TPSS 1x1x1 - Gamma: {k.energy - g.energy:.2e}")
     assert abs(k.energy - g.energy) < 1e-9
-    # The Gamma open-shell meta-GGA force stays refused by name.
-    with pytest.raises(ValueError, match="SCAN / r2SCAN force and stress are not"):
+    # The Gamma open-shell TPSS force runs (#492, anchored in
+    # test_pbc_gamma_mgga_derivs.py); a raw component stays refused by name.
+    with pytest.raises(
+        ValueError, match="MGGA_X_TPSS: unsupported at the Gamma-point UKS"
+    ):
         ferric.run_uks_gamma(
-            _mol(h3, 2), _lat(A), sto3g, "TPSS", **_kw(with_gradient=True)
+            _mol(h3, 2), _lat(A), sto3g, "MGGA_X_TPSS", **_kw(with_gradient=True)
         )

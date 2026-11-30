@@ -375,7 +375,7 @@ fn open_shell_mgga_derivatives_and_other_meta_ggas_refuse() {
         let e = e.to_string();
         assert!(
             e.contains("meta-GGA")
-                && e.contains("open shell (UKS / ROKS SCAN / r2SCAN)")
+                && e.contains("open shell (UKS / ROKS SCAN / r2SCAN / TPSS)")
                 && e.contains("gamma_mgga::gamma_{uks,roks}_mgga_gradient"),
             "{e}"
         );

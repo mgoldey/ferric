@@ -1048,11 +1048,6 @@ impl RoStressParts<'_> {
         functional: &str,
         cfg: &KUksStressConfig,
     ) -> Result<KUksStress, FerricError> {
-        crate::kuxcgrad::refuse_roks_mgga_on_rsgdf(
-            who,
-            functional,
-            matches!(jk, KStressJk::RsGdf(_)),
-        )?;
         let (resp, exch, rsh) =
             grid_response(self.cell, self.prep, self.mesh, functional, cfg, who)?;
         uks_stress_with(

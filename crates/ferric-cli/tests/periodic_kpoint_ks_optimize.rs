@@ -313,8 +313,8 @@ fn gamma_library_gradient(atoms_bohr: &[[f64; 3]], functional: &str) -> Vec<f64>
 
 /// Gamma-point TPSS optimize (issue #492): the printed final force equals the
 /// routed library force at the printed geometry (bar as the k-point rows);
-/// MUTANT: the SCAN force at the same geometry misses it. A meta-GGA optimize
-/// on RS-GDF is refused before any SCF.
+/// MUTANT: the SCAN force at the same geometry misses it. On RS-GDF the
+/// optimize runs on the SCF's own J.
 #[test]
 fn gamma_printed_force_equals_the_routed_library_force_for_tpss() {
     let out = ok(&run_gamma("gamma-tpss", "TPSS", DENSE), "gamma-tpss");
@@ -329,13 +329,17 @@ fn gamma_printed_force_equals_the_routed_library_force_for_tpss() {
     assert!(d < BAR, "{d:e}");
     let bad = gamma_library_gradient(&at, "SCAN");
     assert!(max_diff(&g, &bad) > 1e-4, "functional mutant not detected");
-    let e = refused(
+    // TPSS on RS-GDF runs too (the routed RS-GDF force, bit for bit against the
+    // library in periodic_gamma_mgga_derivs.rs); it is another J, so another force.
+    let gdf = ok(
         &run_gamma("gamma-tpss-gdf", "TPSS", RSGDF),
         "gamma-tpss-gdf",
     );
+    let gg = printed_gradient(&gdf, 2);
+    assert!(gg.iter().fold(0.0_f64, |m, v| m.max(v.abs())) > 1e-3);
     assert!(
-        e.contains("method.task = \"optimize\" with [cell]") && e.contains("dense-AFT J only"),
-        "{e}"
+        max_diff(&g, &gg) > 1e-6,
+        "RS-GDF force equals the dense one"
     );
 }
 

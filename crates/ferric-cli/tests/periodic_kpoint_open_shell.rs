@@ -377,20 +377,20 @@ fn open_shell_refusals_have_exact_messages() {
         "{tag}: {e}"
     );
     // Gamma-point UKS / ROKS meta-GGA: the energy runs (#498), SCAN / r2SCAN
-    // also with the force and stress (#492, the routed 1x1x1 derivative:
-    // periodic_gamma_mgga_derivs.rs, dense-AFT J only); the TPSS energy runs
-    // (#492) but its Gamma force is refused by name.
+    // also with the force and stress, TPSS included (#492, the routed 1x1x1
+    // derivative: periodic_gamma_mgga_derivs.rs, dense-AFT J only); a raw
+    // component name is refused by name.
     for (tag, method) in [
-        ("gam-uks-tpss-opt", Method::Uks),
-        ("gam-roks-tpss-opt", Method::Roks),
+        ("gam-uks-rawtpss-opt", Method::Uks),
+        ("gam-roks-rawtpss-opt", Method::Roks),
     ] {
         let i = Input {
             kmesh: "",
-            ..input(tag, method, "TPSS", "optimize")
+            ..input(tag, method, "MGGA_X_TPSS", "optimize")
         };
         let e = refused(&run(&i), tag);
         assert!(
-            e.contains("TPSS: the Gamma-point") && e.contains("force and stress are not validated"),
+            e.contains("MGGA_X_TPSS: unsupported at the Gamma-point"),
             "{tag}: {e}"
         )
     }

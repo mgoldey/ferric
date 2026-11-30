@@ -4250,9 +4250,9 @@ def run_uks_gamma(
     not pinned); dense or RS-GDF. Their with_gradient and with_stress run for
     HSE06 and CAM-B3LYP on either J/K (the 1x1x1 k-point UKS force and stress
     on the SCF's own exchange); either for wB97X, and range_split, raise).
-    The pure meta-GGAs SCAN / r2SCAN run as an energy, with_gradient and
+    The pure meta-GGAs SCAN / r2SCAN / TPSS run as an energy, with_gradient and
     with_stress on jk="dense" (the 1x1x1 k-point UKS force and stress on the
-    Gamma SCF); jk="rsgdf" and any other meta-GGA (TPSS) raise; VV10 raises. neighbour_cutoff in Angstrom (None = max(10
+    Gamma SCF); jk="rsgdf" and any other meta-GGA (a raw component such as MGGA_X_TPSS) raise; VV10 raises. neighbour_cutoff in Angstrom (None = max(10
     Bohr, covering bound)). neighbour_switch W in Angstrom (default 0.0 = the
     hard cutoff): W > 0 tapers each image atom's presence in the grid
     partition to zero over the last W before the cutoff, so the energy is
@@ -4325,7 +4325,7 @@ def run_rks_gamma(
     """Closed-shell Gamma-point periodic RKS; open shells raise ValueError.
     Meta-GGA: only SCAN / r2SCAN / TPSS; with_gradient / with_stress route the
     Gamma SCF through the 1x1x1 k-point force / stress on the SCF's own J
-    (SCAN / r2SCAN on jk="dense" or jk="rsgdf"; TPSS on jk="dense" only).
+    (SCAN / r2SCAN / TPSS on jk="dense" or jk="rsgdf").
     Range-separated hybrids (HSE06, CAM-B3LYP, wB97X): attenuated K via the
     k = 0 point of the k-point RSH exchange (dense or RS-GDF); with_gradient /
     with_stress run for HSE06 and CAM-B3LYP on either J/K (the 1x1x1 k-point

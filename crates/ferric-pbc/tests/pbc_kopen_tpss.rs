@@ -353,7 +353,8 @@ fn polarized_roks_tpss_dense_force_and_stress_canary_on_the_one_point_mesh() {
 /// the k-point one on a 1x1x1 mesh (an independent construction: real
 /// lattice-summed AOs and ferric-dft's `eval_tau_uks` against complex Bloch
 /// AOs and `chunk_tau`), on the same atom-centred grid; each Gamma tau defect
-/// must miss. The Gamma open-shell meta-GGA FORCE and STRESS stay refused.
+/// must miss. The Gamma open-shell TPSS FORCE and STRESS (the routed 1x1x1
+/// derivative) are anchored in `pbc_gamma_open_mgga_derivs.rs`.
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn gamma_open_shell_tpss_is_the_one_point_mesh() {

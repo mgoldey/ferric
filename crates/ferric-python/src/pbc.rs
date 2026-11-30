@@ -1123,7 +1123,7 @@ pub(crate) fn gamma_derivatives(
     };
     let (cell, prep, hcfg, hc, scf) = (c.cell, c.prep, c.hcfg, c.hc, c.scf);
     // A meta-GGA force / stress is the 1x1x1 k-point route (closed shell on
-    // either J, open-shell SCAN / r2SCAN on the dense-AFT J).
+    // either J, open-shell SCAN / r2SCAN / TPSS on the dense-AFT J).
     let is_mgga = |f: &str| ferric_pbc::dft::is_meta_gga_name(f);
     match m {
         M::Rks(d) if is_mgga(&d.functional) => return gamma_mgga_derivatives(c, d, want, left),
@@ -1232,7 +1232,7 @@ fn gamma_mgga_derivatives(
     Ok(out)
 }
 
-/// The open-shell Gamma SCAN / r2SCAN force / stress (UKS or ROKS, `m`): the
+/// The open-shell Gamma SCAN / r2SCAN / TPSS force / stress (UKS or ROKS, `m`): the
 /// SCF routed through the 1x1x1 k-point UKS / ROKS derivatives on the
 /// dense-AFT J (`ferric_pbc::gamma_mgga::gamma_{uks,roks}_mgga_*`; the
 /// request gate refuses RS-GDF before the SCF). `budget_bytes` as
@@ -2056,12 +2056,12 @@ fn check_gamma_open_ks(s: &PbcSetup, functional: &str, restricted_open: bool) ->
 /// another range-separated hybrid is a ValueError (`range_split` partitions
 /// the exchange's full-Coulomb fit, as it does the Gamma J);
 /// `exact_exchange_fraction` is the short-range `c_sr`,
-/// `madelung` the mixed constant). The pure meta-GGAs SCAN / r2SCAN run as an
+/// `madelung` the mixed constant). The pure meta-GGAs SCAN / r2SCAN / TPSS run as an
 /// ENERGY on `jk="dense"` (`ferric_pbc::dft::gamma_uks`, per-spin tau) and with
 /// `with_gradient` / `with_stress` (`ferric_pbc::gamma_mgga::gamma_uks_mgga_
 /// {gradient,stress}`, the 1x1x1 k-point UKS force and stress on the Gamma SCF,
-/// dense-AFT J); the RS-GDF J/K and any other meta-GGA (TPSS) are
-/// ValueErrors; VV10 and double hybrids are refused. Grid: Treutler-Ahlrichs `n_radial` x
+/// dense-AFT J); the RS-GDF J/K and any other meta-GGA (a raw component such
+/// as MGGA_X_TPSS) are ValueErrors; VV10 and double hybrids are refused. Grid: Treutler-Ahlrichs `n_radial` x
 /// Lebedev `n_angular` per atom with SSF partitioning over periodic images
 /// within `neighbour_cutoff` (Å; None = max(10 Bohr, covering-radius
 /// bound)). `neighbour_switch` W (Å, default 0.0 = the hard cutoff, issue
@@ -2157,11 +2157,11 @@ fn run_uks_gamma(
 /// Validated: for one electron ROKS == UKS (H atom, a = 4 Bohr, SSF 75x302,
 /// LDA -0.667583328116).
 ///
-/// The pure meta-GGAs SCAN / r2SCAN run as an ENERGY on `jk="dense"`
+/// The pure meta-GGAs SCAN / r2SCAN / TPSS run as an ENERGY on `jk="dense"`
 /// (`ferric_pbc::rohf::gamma_roks`, DIIS solver) and with `with_gradient` /
 /// `with_stress` (`ferric_pbc::gamma_mgga::gamma_roks_mgga_{gradient,stress}`,
 /// the 1x1x1 k-point ROKS force and stress on the Gamma SCF); the RS-GDF J/K
-/// and any other meta-GGA (TPSS) are ValueErrors.
+/// and any other meta-GGA (a raw component such as MGGA_X_TPSS) are ValueErrors.
 ///
 /// `max_iter=None` takes the `GammaRoksConfig::new` default: 600 with a
 /// 0.05 Ha ramped level shift for a hybrid (a > 0, a DIIS robustness default
@@ -2399,8 +2399,8 @@ fn gamma_rsh_derivatives(
 /// Meta-GGA: only the pure SCAN / r2SCAN / TPSS. Their with_gradient /
 /// with_stress route the Gamma SCF through the 1x1x1 k-point force / stress
 /// (`ferric_pbc::gamma_mgga`) on the J the SCF ran on: the dense-AFT J, or
-/// (jk="rsgdf", SCAN / r2SCAN) the `k = 0` RS-GDF fit rebuilt from the Gamma
-/// J's aux basis and config; TPSS with jk="rsgdf" is a ValueError. On
+/// (jk="rsgdf", SCAN / r2SCAN / TPSS) the `k = 0` RS-GDF fit rebuilt from the Gamma
+/// J's aux basis and config. On
 /// jk="dense" the extra 1x1x1 kernels (32 nao^4 bytes) count against
 /// `max_eri_gb`; the routed J/K and hcore stay resident and are charged to the
 /// derivative memory budget.

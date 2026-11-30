@@ -1,7 +1,7 @@
-//! Gamma-point open-shell meta-GGA forces and stress (issue #492),
+//! Gamma-point open-shell meta-GGA (SCAN / r2SCAN / TPSS) forces and stress (issue #492),
 //! `ferric_pbc::gamma_mgga::{gamma_uks_mgga_gradient, gamma_uks_mgga_stress,
-//! gamma_roks_mgga_gradient, gamma_roks_mgga_stress}`: the pure SCAN / r2SCAN
-//! Gamma SCF (`gamma_uks`, `gamma_roks`: real lattice-summed AOs, the Gamma J
+//! gamma_roks_mgga_gradient, gamma_roks_mgga_stress}`: the pure SCAN / r2SCAN /
+//! TPSS Gamma SCF (`gamma_uks`, `gamma_roks`: real lattice-summed AOs, the Gamma J
 //! and the polarized XC with per-spin tau) routed into the 1x1x1 k-point UKS /
 //! ROKS force and stress.
 //!
@@ -20,7 +20,7 @@
 //!   shared.
 //! * refusals and the Fock guard: a restricted result, a range-separated
 //!   functional, a config that is not the SCF's, a ROKS result without spin
-//!   Focks (stress), TPSS.
+//!   Focks (stress), a raw meta-GGA component name.
 //!
 //! MUTATION LEDGER (per-spin tau, production-wired `KXcMutation` /
 //! `KXcStressMutation` through the Gamma route; each must miss the FD of the
@@ -28,6 +28,9 @@
 //! 2026-11-30, SCAN): force `TauNoAo` 1.48e-2 (UKS, ROKS), `TauDoubled`
 //! 1.48e-2, `NoWeightDeriv` 1.44e-1; stress `NoTauStrain` 2.17e-2 (UKS) /
 //! 2.32e-2 (ROKS), `TauDoubled` 2.17e-2 / 2.32e-2, `NoWeightDeriv` 5.89e-1.
+//! TPSS (measured 2026-11-30, same cell): force vs FD 4.7e-10 (UKS) / 5.3e-10
+//! (ROKS), dE/deps vs FD 7.1e-8 / 7.0e-8; routed vs separately converged 1x1x1
+//! force 2.6e-11 / 1.6e-12, dE/deps 1.1e-10 / 8.5e-12, energy 9e-16 / 2e-16.
 //! Routed vs separately converged 1x1x1: force 3.6e-13 (UKS SCAN) / 2.6e-13
 //! (ROKS SCAN) / 1.6e-11 (UKS r2SCAN) / 3.2e-13 (ROKS r2SCAN), UKS stress
 //! 2.0e-12 (SCAN) / 7.7e-11 (r2SCAN), energy 1e-15.
@@ -36,7 +39,8 @@
 //! mutant list are weekly (`validation_pbc_gamma_open_mgga_derivs.rs`).
 //!
 //! NOT covered: RS-GDF J (the open-shell Gamma meta-GGA SCF refuses it),
-//! TPSS (open-shell TPSS stays refused), a caller-supplied grid, p/d shells.
+//! a caller-supplied grid, p/d shells. TPSS has no mutation ledger of its own
+//! (the ledger hooks are functional-blind and are exercised on SCAN).
 
 mod common;
 #[path = "gamma_open_mgga_derivs_support/mod.rs"]
@@ -93,6 +97,30 @@ fn roks_r2scan_gamma_force_matches_fd_of_the_gamma_energy() {
     force_case(Spin::Roks, "r2SCAN", &[]);
 }
 
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn uks_tpss_gamma_force_matches_fd_of_the_gamma_energy() {
+    force_case(Spin::Uks, "TPSS", &[]);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn uks_tpss_gamma_stress_matches_fd_of_the_gamma_energy() {
+    stress_case(Spin::Uks, "TPSS", &[]);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn roks_tpss_gamma_force_matches_fd_of_the_gamma_energy() {
+    force_case(Spin::Roks, "TPSS", &[]);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn roks_tpss_gamma_stress_matches_fd_of_the_gamma_energy() {
+    stress_case(Spin::Roks, "TPSS", &[]);
+}
+
 /// GLUE: the routed Gamma force and stress equal the k-point derivative of a
 /// SEPARATELY converged 1x1x1 SCF on the same grid and hcore (the Gamma point
 /// IS that mesh).
@@ -120,7 +148,7 @@ fn routed_gamma_derivatives_are_the_one_point_mesh_ones() {
         },
         ..Default::default()
     };
-    for f in ["SCAN", "r2SCAN"] {
+    for f in ["SCAN", "r2SCAN", "TPSS"] {
         // UKS force and stress.
         let g = gamma(cell.clone(), f, Spin::Uks);
         let mut kc = KUksConfig::new(&cell, ExxDiv::Ewald, f);
@@ -203,7 +231,7 @@ fn routed_gamma_derivatives_are_the_one_point_mesh_ones() {
 /// The route refuses what it cannot differentiate, by name: the wrong spin
 /// result, a range-separated functional or kernel, a config that is not the
 /// SCF's (Fock guard), a ROKS stress without spin Focks; and the library
-/// request gates flip for SCAN / r2SCAN while TPSS and the other meta-GGAs stay
+/// request gates pass SCAN / r2SCAN / TPSS while a raw component name stays
 /// refused.
 #[test]
 fn refusals_and_the_request_gates() {
@@ -247,14 +275,14 @@ fn refusals_and_the_request_gates() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("spin Focks"), "{e}");
-    // Request gates: SCAN / r2SCAN derivatives pass, TPSS and raw names do not.
-    for f in ["SCAN", "r2SCAN"] {
+    // Request gates: SCAN / r2SCAN / TPSS derivatives pass, raw names do not.
+    for f in ["SCAN", "r2SCAN", "TPSS"] {
         for d in [&[Deriv::Force][..], &[Deriv::Stress][..], &[][..]] {
             check_gamma_uks_request(f, d).unwrap_or_else(|e| panic!("UKS {f}: {e}"));
             check_gamma_roks_request(f, d).unwrap_or_else(|e| panic!("ROKS {f}: {e}"));
         }
     }
-    for f in ["TPSS", "MGGA_X_TPSS"] {
+    for f in ["MGGA_X_TPSS", "TPSSh"] {
         for gate in [check_gamma_uks_request, check_gamma_roks_request] {
             let e = gate(f, &[Deriv::Force]).unwrap_err().to_string();
             assert!(e.contains("unsupported at the Gamma-point"), "{f}: {e}");

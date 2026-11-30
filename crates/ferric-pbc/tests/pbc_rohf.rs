@@ -692,7 +692,7 @@ fn gamma_rohf_and_roks_refuse_unsupported_features_by_name() {
         }),
         ("VV10", &|c| c.functional = "wB97X-V".into()),
         ("range-separated hybrid", &|c| c.functional = "HSE06".into()),
-        ("TPSS", &|c| c.functional = "TPSS".into()),
+        ("MGGA_X_TPSS", &|c| c.functional = "MGGA_X_TPSS".into()),
     ];
     for (word, edit) in roks_cases {
         let mut cfg = GammaRoksConfig::new("PBE");
