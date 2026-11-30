@@ -983,9 +983,11 @@ impl DerivSpin {
 
 /// Which analytic derivative a binding requests (the Gamma request gates of
 /// [`crate::dft`] take a list of them). The k-point allowlist of
-/// [`check_deriv_functional`] is the same for both; the Gamma ROKS gate
-/// ([`crate::dft::check_gamma_roks_request`]) refuses the range-separated
-/// stress (no library entry).
+/// [`check_deriv_functional`] is the same for both. The Gamma ROKS gate
+/// ([`crate::dft::check_gamma_roks_request`]) admits the validated
+/// range-separated stress ([`crate::gamma_rsh::gamma_roks_rsh_stress`], either
+/// J/K); the plain ROHF / ROKS stress on RS-GDF is refused by the bindings
+/// ([`crate::stress::RO_RSGDF_STRESS_MSG`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deriv {
     /// Nuclear gradient (`with_gradient`, `task = "optimize"`).
@@ -1218,9 +1220,13 @@ pub fn is_validated_open_mgga_energy(functional: &str) -> bool {
     is_validated_mgga_open_shell(functional) || functional.eq_ignore_ascii_case("SCAN0")
 }
 
-/// The meta-GGAs whose OPEN-SHELL (UKS, ROKS) k-point SCF, force and stress and
-/// Gamma-point force and stress are validated: [`is_validated_mgga`] plus TPSS
-/// (#492). The open-shell hybrid meta-GGAs (SCAN0, TPSSh) are NOT here: SCAN0
+/// The meta-GGAs whose OPEN-SHELL (UKS, ROKS) k-point SCF, force and stress
+/// (either J/K) and Gamma-point force and stress are validated:
+/// [`is_validated_mgga`] plus TPSS (#492). The Gamma-point derivatives run on
+/// the dense-AFT J only ([`crate::gamma_mgga::gamma_uks_mgga_gradient`] and its
+/// twins, the 1x1x1 k-point derivative on the Gamma SCF; an open-shell Gamma
+/// meta-GGA on RS-GDF is refused by [`crate::dft::check_gamma_open_mgga_jk`]).
+/// The open-shell hybrid meta-GGAs (SCAN0, TPSSh) are NOT here: SCAN0
 /// has an open-shell ENERGY ([`is_validated_open_mgga_energy`]) and no
 /// derivative, TPSSh neither.
 pub fn is_validated_mgga_open_shell(functional: &str) -> bool {
