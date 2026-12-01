@@ -221,8 +221,10 @@ pub fn is_range_separated(name: &str) -> bool {
 /// hybrids: `(XcDef, global exact-exchange fraction, Some(RshParams) for a
 /// CAM functional)`. For a CAM functional the global fraction is `0.0` (the
 /// exchange is described by the returned [`RshParams`]). A meta-GGA without
-/// range separation (SCAN, r2SCAN) is accepted; a range-separated meta-GGA,
-/// VV10 and double hybrids are still refused.
+/// range separation (SCAN, r2SCAN) is accepted; a range-separated meta-GGA
+/// other than the validated LC-TMLYP energy
+/// ([`crate::kxcgrad::is_validated_rsh_mgga`]), VV10 and double hybrids are
+/// still refused.
 pub fn resolve_periodic_functional_rsh(
     name: &str,
 ) -> Result<(XcDef, f64, Option<RshParams>), FerricError> {

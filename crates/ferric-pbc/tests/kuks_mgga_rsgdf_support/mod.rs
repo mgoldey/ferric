@@ -553,18 +553,29 @@ pub fn fd_scf_stress(fx: &Fx, h: f64, comps: &[(usize, usize)]) -> Vec<f64> {
 
 /// Largest `|g[c] - fd[c]|` over the listed force components.
 pub fn force_miss(g: &Array2<f64>, fd: &[f64], comps: &[(usize, usize)]) -> f64 {
-    comps
-        .iter()
-        .zip(fd)
-        .fold(0.0_f64, |m, (&(a, x), f)| m.max((g[(a, x)] - f).abs()))
+    finite_max(
+        comps
+            .iter()
+            .zip(fd)
+            .map(|(&(a, x), f)| (g[(a, x)] - f).abs()),
+    )
+}
+
+/// `max` over `d`, but INFINITY if any residual is not finite (`f64::max`
+/// drops a NaN, which would let a NaN derivative pass a bar).
+pub fn finite_max(d: impl IntoIterator<Item = f64>) -> f64 {
+    d.into_iter().fold(0.0_f64, |m, x| {
+        if x.is_finite() {
+            m.max(x)
+        } else {
+            f64::INFINITY
+        }
+    })
 }
 
 /// Largest `|s[c] - fd[c]|` over the listed strain components.
 pub fn stress_miss(s: &Mat3, fd: &[f64], comps: &[(usize, usize)]) -> f64 {
-    comps
-        .iter()
-        .zip(fd)
-        .fold(0.0_f64, |m, (&(i, j), f)| m.max((s[i][j] - f).abs()))
+    finite_max(comps.iter().zip(fd).map(|(&(i, j), f)| (s[i][j] - f).abs()))
 }
 
 /// `Σ_k Σ |D_α − D_β|`: proof that a fixture is genuinely polarized.

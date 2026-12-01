@@ -4490,8 +4490,9 @@ def run_rks_kpts(
     derivatives included. with_gradient=True gives result.gradient() (the
     analytic force, Hartree/Bohr per cell) and with_stress=True result.stress()
     (Hartree/Bohr^3), with either jk (SCAN0, TPSSh: jk="dense" only); range_split with
-    either runs for any non-meta-GGA functional at any lambda (a meta-GGA with
-    a split is a ValueError). Set neighbour_cutoff (Angstrom)
+    either runs for any non-meta-GGA functional and for the pure meta-GGAs
+    SCAN / r2SCAN / TPSS at any lambda (a hybrid meta-GGA with a split is a
+    ValueError). Set neighbour_cutoff (Angstrom)
     explicitly with with_gradient / with_stress or finite differences: the
     default depends on the atom positions in a large sparse cell and the
     derivative omits that."""

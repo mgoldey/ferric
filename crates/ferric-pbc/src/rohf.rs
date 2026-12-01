@@ -42,9 +42,8 @@
 
 use crate::dense_aft::ExxDiv;
 use crate::dft::{
-    gated_grid_and_xc, refuse_molecular_grid_knobs, resolve_periodic_functional, DynXcRef,
-    GammaUksConfig, GammaUksGridInfo, GridSource, PeriodicDftError, PeriodicGrid,
-    PeriodicGridConfig, PeriodicXcConfig,
+    gated_grid_and_xc, refuse_molecular_grid_knobs, DynXcRef, GammaUksConfig, GammaUksGridInfo,
+    GridSource, PeriodicDftError, PeriodicGrid, PeriodicGridConfig, PeriodicXcConfig,
 };
 use crate::ewald::madelung_constant;
 use crate::gamma_rsh::GammaRshExchange;
@@ -244,8 +243,11 @@ impl GammaRoksConfig {
     pub fn new(functional: &str) -> Self {
         let u = GammaUksConfig::new(functional);
         let mut scf = u.scf;
+        // The open-shell resolver also accepts the validated SCAN0 / TPSSh
+        // hybrids (`resolve_periodic_functional` refuses every meta-GGA, which
+        // classified them as non-hybrid).
         let hybrid = crate::rsh::is_range_separated(functional)
-            || resolve_periodic_functional(functional)
+            || crate::dft::resolve_gamma_open_shell_functional(functional)
                 .map(|(_, a)| a > 0.0)
                 .unwrap_or(false);
         if hybrid {

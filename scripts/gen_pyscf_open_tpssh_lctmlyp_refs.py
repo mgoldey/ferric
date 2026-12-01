@@ -83,7 +83,17 @@ if __name__ == "__main__":
         rows = dict(p.map(run_row, jobs))
     if out and os.path.exists(out):
         with open(out) as f:
-            rows = {**json.load(f)["rows"], **rows}
+            old = json.load(f)
+        # The versions are recorded once per file, so a partial run may only
+        # merge into rows generated with the same PySCF and NumPy.
+        have = (old.get("pyscf_version"), old.get("numpy_version"))
+        if have != (pyscf.__version__, np.__version__):
+            sys.exit(
+                f"refusing to merge into {out}: its rows were generated with "
+                f"PySCF/NumPy {have}, this run uses "
+                f"{(pyscf.__version__, np.__version__)}; regenerate every row"
+            )
+        rows = {**old["rows"], **rows}
     doc = {
         "pyscf_version": pyscf.__version__,
         "numpy_version": np.__version__,

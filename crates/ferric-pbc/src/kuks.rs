@@ -125,9 +125,10 @@ pub fn resolve_kuks_functional(name: &str) -> Result<(), FerricError> {
 /// The functional gate shared by the k-point UKS and ROKS SCFs (both run on
 /// [`KPeriodicXcPolarized`]); `route` names the SCF in the refusal.
 pub(crate) fn resolve_open_shell_k_functional(name: &str, route: &str) -> Result<(), FerricError> {
-    // A range-separated hybrid goes through the RSH resolver (it refuses
-    // range-separated meta-GGA, VV10 and double hybrids); the meta-GGA gate
-    // below is for the global functionals only.
+    // A range-separated hybrid goes through the RSH resolver (it refuses a
+    // range-separated meta-GGA other than the validated LC-TMLYP energy, VV10
+    // and double hybrids); the meta-GGA gate below is for the global
+    // functionals only.
     let range_separated = ferric_dft::libxc::xc_def_from_name(name)
         .map(|d| d.cam.is_some())
         .unwrap_or(false);

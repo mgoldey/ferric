@@ -592,11 +592,17 @@ fn force_miss(r: &R, jk: GammaMggaJk<'_>, c: &GammaMggaDerivConfig, fo: &[f64; 2
             return f64::INFINITY;
         }
     };
+    // INFINITY for a non-finite residual: `f64::max` would drop a NaN.
     [(0, 2), (1, 0)]
         .iter()
         .zip(fo)
-        .fold(0.0_f64, |m, (&(a, x), fd)| {
-            m.max((g.grad[(a, x)] - fd).abs())
+        .map(|(&(a, x), fd)| (g.grad[(a, x)] - fd).abs())
+        .fold(0.0_f64, |m, d| {
+            if d.is_finite() {
+                m.max(d)
+            } else {
+                f64::INFINITY
+            }
         })
 }
 

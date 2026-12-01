@@ -195,13 +195,21 @@ fn rks_split_hybrid_meta_gga_is_refused_and_unsplit_is_not() {
             f,
             &s.grad_cfg(),
         );
-        // r2SCAN / TPSS differ from the SCAN SCF, so only the gate is the point:
-        // an error, if any, is the Fock guard's, never the split gate's.
-        if let Err(e) = g {
-            assert!(
-                !e.to_string().contains("range_split with a force"),
-                "{f}: {e}"
-            );
+        // The SCF is SCAN's, so SCAN must give a finite force. r2SCAN / TPSS
+        // differ from that SCF: the only error allowed is the Fock guard's
+        // (never the split gate's or any other failure).
+        match g {
+            Ok(g) => assert!(
+                g.grad.iter().all(|v| v.is_finite()),
+                "{f}: non-finite force"
+            ),
+            Err(e) => {
+                let e = e.to_string();
+                assert!(
+                    f != "SCAN" && e.contains("Fock") && !e.contains("range_split with a force"),
+                    "{f}: {e}"
+                );
+            }
         }
     }
     // Control 2: the same functional on an unsplit build is differentiated.

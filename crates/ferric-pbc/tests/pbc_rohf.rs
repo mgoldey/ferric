@@ -362,6 +362,11 @@ fn roks_config_new_shifts_hybrids_only() {
     let uks = GammaUksConfig::new("PBE0").scf;
     for (name, shift, cap) in [
         ("PBE0", ROKS_HYBRID_LEVEL_SHIFT, ROKS_HYBRID_MAX_ITER),
+        // The hybrid meta-GGAs with a Gamma ROKS energy (#492) are hybrids too;
+        // the pure SCAN is not.
+        ("SCAN0", ROKS_HYBRID_LEVEL_SHIFT, ROKS_HYBRID_MAX_ITER),
+        ("TPSSh", ROKS_HYBRID_LEVEL_SHIFT, ROKS_HYBRID_MAX_ITER),
+        ("SCAN", uks.level_shift, uks.max_iter),
         ("LDA", uks.level_shift, uks.max_iter),
         ("PBE", uks.level_shift, uks.max_iter),
         ("unused", uks.level_shift, uks.max_iter),

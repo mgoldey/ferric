@@ -177,7 +177,11 @@ fn mdiff(a: &Mat3, b: &Mat3) -> f64 {
     let mut m = 0.0_f64;
     for i in 0..3 {
         for j in 0..3 {
-            m = m.max((a[i][j] - b[i][j]).abs());
+            let d = (a[i][j] - b[i][j]).abs();
+            if !d.is_finite() {
+                return f64::INFINITY;
+            }
+            m = m.max(d);
         }
     }
     m
