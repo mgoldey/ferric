@@ -206,7 +206,11 @@ fn rks_split_hybrid_meta_gga_is_refused_and_unsplit_is_not() {
             Err(e) => {
                 let e = e.to_string();
                 assert!(
-                    f != "SCAN" && e.contains("Fock") && !e.contains("range_split with a force"),
+                    f != "SCAN"
+                        && e.contains(
+                            "the Fock matrix rebuilt from the density and the J/K source differs"
+                        )
+                        && !e.contains("range_split with a force"),
                     "{f}: {e}"
                 );
             }
