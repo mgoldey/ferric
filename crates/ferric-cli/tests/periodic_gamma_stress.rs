@@ -404,11 +404,16 @@ fn gamma_rsh_stress_charges_the_kept_exchange_and_the_scf_jk() {
             ..Run { tag, ..base }
         });
         eprintln!("{tag}: refused at {budget} B: {e}");
-        // The ledger's typed error, at whichever stress stage first lacks the
-        // bytes (the stage names differ with the remaining budget).
+        // The ledger's typed error, and at a STRESS-stage quantity: the
+        // exchange and SCF J/K builds run on the full plan budget and fit
+        // these budgets (measured: both cases fail at the strain-residue
+        // chunk of the stress, the first quantity the stress charges), so a
+        // refusal that named a build-stage quantity would be a failure before
+        // the stress started and must not satisfy this test.
         assert!(
-            e.contains("ferric-pbc") && e.contains("byte budget left"),
-            "{tag}: budget {budget} B must fail the stress ledger: {e}"
+            e.contains("ferric-pbc pair_ft_strain_residues chunk")
+                && e.contains("byte budget left"),
+            "{tag}: budget {budget} B must fail at the stress ledger's strain-residue stage: {e}"
         );
     };
     // Fits workspace + SCF J/K, not the exchange: the exchange charge.
