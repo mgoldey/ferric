@@ -177,18 +177,21 @@ fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
     // TPSS (closed and open shell) and SCAN / r2SCAN derivatives run on either
     // J/K (#492; periodic_kopen_functionals.rs).
     // The range split forces are the library gate's (every non-meta-GGA
-    // functional; a meta-GGA has no split anchor), the automatic RS-GDF omega
-    // is energy-only.
+    // functional and the pure SCAN / r2SCAN / TPSS; a hybrid meta-GGA has no
+    // split anchor, #731), the automatic RS-GDF omega is energy-only.
     let split = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nrange_split = true";
     let e = refused(
-        &run(&loose_input("split", "SCAN", "[1, 1, 2]", split)),
+        &run(&loose_input("split", "SCAN0", "[1, 1, 2]", split)),
         "split",
     );
+    // On RS-GDF the hybrid meta-GGA's own functional gate answers before the
+    // split gate (whose wording is pinned in ferric-pbc's
+    // pbc_split_meta_gga_refusal.rs and in periodic_range_split_derivs.rs).
     assert!(
-        e.contains("method.task = \"optimize\" with [cell] range_split: ")
-            && e.contains("range_split with a force or stress is not supported on the k-point RKS")
+        e.contains("method.task = \"optimize\" with [cell] kmesh: ")
             && e.contains(
-                "SCAN: the range-split derivatives are anchored for LDA, GGA and global-hybrid"
+                "SCAN0: the k-point hybrid meta-GGA force and stress are validated on the \
+                 dense-AFT J/K only"
             ),
         "{e}"
     );

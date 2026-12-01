@@ -239,7 +239,8 @@ fn kpoint_rhf_split_force_and_stress_equal_the_library() {
 /// native Gamma route the CLI runs for a non-range-separated functional
 /// (`crate::periodic::gamma_energy_and_gradient`, `gamma_stress`; configs `rks_config`,
 /// `uks_config`, `roks_config`, `rohf_config`). `Spin::Roks` with no functional is ROHF.
-/// The stress is `None` for ROHF / ROKS (no Gamma RS-GDF stress entry).
+/// The stress is `None` for ROHF / ROKS: their Gamma RS-GDF stress is the routed 1x1x1 one
+/// (`gamma_mgga::gamma_{rohf,roks}_stress_jk`, anchored in `periodic_gamma_ro_rsgdf_stress.rs`).
 fn lib_gamma_ks(r: &Run, split: bool, x: Option<&[f64]>) -> (f64, Vec<f64>, Option<Vec<f64>>) {
     let (cell, prep) = cell_at(r, x);
     let hcfg = hcore_cfg(true);

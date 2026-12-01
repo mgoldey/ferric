@@ -192,14 +192,16 @@ def test_memory_budget_smaller_than_the_retained_objects_is_a_typed_error(basis)
 def test_refusals_have_exact_wording(basis):
     # Stress is wired for the closed-shell KS route (test_pbc_kpoint_open_shell_and_stress.py).
     assert _krks(H2_ATOMS, basis, "PBE", with_stress=True).stress().shape == (3, 3)
+    # A HYBRID meta-GGA with a split has no anchor (#731); on RS-GDF its own
+    # functional gate answers first. The pure SCAN split is anchored.
     with pytest.raises(
         ValueError,
-        match="SCAN: the range-split derivatives are anchored for LDA, GGA and global-hybrid",
+        match="SCAN0: the k-point hybrid meta-GGA force and stress are validated on the dense-AFT",
     ):
         _krks(
             H2_ATOMS,
             basis,
-            "SCAN",
+            "SCAN0",
             jk="rsgdf",
             auxbasis="cc-pvdz-ri",
             range_split=True,
