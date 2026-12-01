@@ -89,7 +89,7 @@
 //!
 //! Refused by name: range-separated hybrids in every entry but closed-shell
 //! [`gamma_rks_rsh`] (the attenuated K is the k = 0 of the 1x1x1 k-point machinery, [`crate::gamma_rsh`]; open-shell [`gamma_uks_rsh`] and [`crate::rohf::gamma_roks_rsh`] take the same exchange per spin; the closed-shell dense-AFT force and stress are [`crate::gamma_rsh::gamma_rks_rsh_gradient`] and [`crate::gamma_rsh::gamma_rks_rsh_stress`], the open-shell UKS dense-AFT force is [`crate::gamma_rsh::gamma_uks_rsh_gradient`] (wired to the bindings and the CLI through [`check_gamma_uks_request`]) and the ROKS one [`crate::gamma_rsh::gamma_roks_rsh_gradient`] (wired to the bindings and the CLI through [`check_gamma_roks_request`]; its stress is [`crate::gamma_rsh::gamma_roks_rsh_stress`], on either J/K for the validated functionals, the plain ROHF and non-range-separated, non-meta-GGA ROKS stress on RS-GDF J/K being the routed [`crate::gamma_mgga::gamma_rohf_stress_jk`] / [`crate::gamma_mgga::gamma_roks_stress_jk`]); the open-shell UKS stress is [`crate::gamma_rsh::gamma_uks_rsh_stress`] (wired to the bindings and the CLI through [`check_gamma_uks_request`])),
-//! meta-GGA except the validated SCAN / r2SCAN / TPSS, the SCAN0 / TPSSh global hybrids and, as closed-shell ENERGIES, M06-2X and r2SCAN0 (issues #492, #731; the hybrid energies are pinned to PySCF `pbc.dft.RKS`, force and stress by FD of the energy on either J) in closed-shell [`gamma_rks`] (tau from D and ∇χ^Γ, energy anchored to the 1x1x1 k-mesh and PySCF; the force and stress are the 1x1x1 k-point route [`crate::gamma_mgga`] on the dense-AFT or the RS-GDF J, the native Gamma XC derivatives refuse it; open-shell [`gamma_uks`] and [`crate::rohf::gamma_roks`] take SCAN / r2SCAN / TPSS (TPSS since #492: anchored to the 1x1x1 k-point UKS / ROKS and PySCF) and, ENERGY only, the SCAN0 / TPSSh hybrids and the range-separated LC-TMLYP (PySCF `pbc.dft.UKS` / `ROKS` pins), with per-spin tau from `D_σ` ([`PeriodicXc::eval_polarized`], anchored to the 1x1x1 k-point UKS and to PySCF `pbc.dft.UKS` / `ROKS`; the native Gamma XC derivatives refuse it, the force and stress of SCAN / r2SCAN / TPSS are the routed 1x1x1 k-point derivative [`crate::gamma_mgga`] on the dense-AFT J or the RS-GDF J (`_jk` entries, #492), FD-anchored, and every open-shell hybrid meta-GGA force and stress is refused, the SCAN0 / TPSSh / LC-TMLYP energies being dense-AFT only; the bindings gate through [`check_gamma_uks_request`] / [`check_gamma_roks_request`], #498, #492), VV10 / double hybrids, grid pruning, Newton /
+//! meta-GGA except the validated SCAN / r2SCAN / TPSS, the SCAN0 / TPSSh global hybrids and, as closed-shell ENERGIES, M06-2X and r2SCAN0 (issues #492, #731; the hybrid energies are pinned to PySCF `pbc.dft.RKS`, force and stress by FD of the energy on either J) in closed-shell [`gamma_rks`] (tau from D and ∇χ^Γ, energy anchored to the 1x1x1 k-mesh and PySCF; the force and stress are the 1x1x1 k-point route [`crate::gamma_mgga`] on the dense-AFT or the RS-GDF J, the native Gamma XC derivatives refuse it; open-shell [`gamma_uks`] and [`crate::rohf::gamma_roks`] take SCAN / r2SCAN / TPSS (TPSS since #492: anchored to the 1x1x1 k-point UKS / ROKS and PySCF) and the SCAN0 / TPSSh hybrids and the range-separated LC-TMLYP (energies pinned to PySCF `pbc.dft.UKS` / `ROKS`), with per-spin tau from `D_σ` ([`PeriodicXc::eval_polarized`], anchored to the 1x1x1 k-point UKS and to PySCF `pbc.dft.UKS` / `ROKS`; the native Gamma XC derivatives refuse it, the force and stress of SCAN / r2SCAN / TPSS are the routed 1x1x1 k-point derivative [`crate::gamma_mgga`] on the dense-AFT J or the RS-GDF J (`_jk` entries, #492), FD-anchored, and the open-shell SCAN0 / TPSSh / LC-TMLYP force and stress run too (#731: the same routed 1x1x1 derivative, SCAN0 / TPSSh on either J, LC-TMLYP through [`crate::gamma_rsh`] on the dense-AFT J/K; the open-shell LC-TMLYP energy is dense-AFT only); the bindings gate through [`check_gamma_uks_request`] / [`check_gamma_roks_request`], #498, #492), VV10 / double hybrids, grid pruning, Newton /
 //! TRAH / stability (they rebuild molecular J/K and the f_xc kernel on the
 //! molecular grid — rejected by `validate_injected`), the molecular grid knobs
 //! `RhfConfig.{xc, xc_omega, dft_grid, nlc_grid}`. Nuclear gradients (with
@@ -1765,14 +1765,16 @@ pub(crate) fn refuse_unvalidated_open_shell_mgga(
     if !is_meta_gga_name(functional) {
         return Ok(());
     }
-    let (feature, reason) = if rsgdf && !crate::kxcgrad::is_validated_mgga_open_shell(functional) {
+    let on_rsgdf = crate::kxcgrad::is_validated_mgga_open_shell(functional)
+        || crate::kxcgrad::is_validated_hybrid_mgga(functional);
+    let (feature, reason) = if rsgdf && !on_rsgdf {
         (
             "meta-GGA on RS-GDF J/K",
             format!(
                 "{functional}: the Gamma-point {route} meta-GGA energy is validated on the \
-                 dense-AFT J/K only (GammaUhfIntegrals::DenseAft) for the SCAN0 / TPSSh / \
-                 LC-TMLYP hybrids; the pure SCAN / r2SCAN / TPSS run on RS-GDF, a hybrid \
-                 meta-GGA does not"
+                 dense-AFT J/K only (GammaUhfIntegrals::DenseAft) for the range-separated \
+                 LC-TMLYP; the pure SCAN / r2SCAN / TPSS and the SCAN0 / TPSSh global \
+                 hybrids run on RS-GDF, LC-TMLYP does not"
             ),
         )
     } else if second_order {
@@ -1792,47 +1794,34 @@ pub(crate) fn refuse_unvalidated_open_shell_mgga(
 }
 
 /// The bindings' gate of a Gamma-point open-shell meta-GGA: the pure SCAN /
-/// r2SCAN / TPSS run as an ENERGY ([`gamma_uks`], [`crate::rohf::gamma_roks`],
-/// #492, wired #498) and with the force and stress through the 1x1x1 k-point
+/// r2SCAN / TPSS, the SCAN0 / TPSSh global hybrids and the range-separated
+/// LC-TMLYP run as an ENERGY ([`gamma_uks`], [`crate::rohf::gamma_roks`], #492,
+/// wired #498) and with the force and stress through the 1x1x1 k-point
 /// derivative ([`crate::gamma_mgga::gamma_uks_mgga_gradient`] and the three
-/// twins, #492, and their `_jk` twins on the RS-GDF J: the J/K half of the gate
-/// is [`check_gamma_open_mgga_jk`]). TPSS has the same anchors as SCAN (FD of
-/// the Gamma energy and Gamma == the independent 1x1x1 derivative,
-/// `tests/pbc_gamma_open_mgga_derivs.rs`, `tests/pbc_gamma_open_mgga_rsgdf.rs`). Any other meta-GGA (a raw
-/// component name, another hybrid meta-GGA) is unsupported, by name;
-/// the SCAN0 / TPSSh / LC-TMLYP hybrids have an open-shell ENERGY only (PySCF pins), so it passes
-/// with `derivs` empty and is refused, naming the missing force and stress,
-/// when a derivative is requested. The J/K half of the gate is
-/// [`check_gamma_open_mgga_jk`] (the hybrids on RS-GDF refused; the pure ones pass).
+/// twins, #492 / #731, and their `_jk` twins on the RS-GDF J: the J/K half of
+/// the gate is [`check_gamma_open_mgga_jk`]; LC-TMLYP routes through
+/// [`crate::gamma_rsh`]). Their anchors: FD of the Gamma energy and Gamma ==
+/// the independent 1x1x1 derivative (`tests/pbc_gamma_open_mgga_derivs.rs`,
+/// `tests/pbc_gamma_open_hybrid_mgga_derivs.rs`,
+/// `tests/pbc_gamma_open_mgga_rsgdf.rs`). Any other meta-GGA (a raw component
+/// name, another hybrid meta-GGA) is unsupported, by name. `derivs` is
+/// accepted for the validated names; the J/K half of the gate is
+/// [`check_gamma_open_mgga_jk`].
 fn refuse_gamma_open_shell_mgga(
     name: &str,
     route: &str,
-    derivs: &[crate::kxcgrad::Deriv],
+    _derivs: &[crate::kxcgrad::Deriv],
 ) -> Result<(), FerricError> {
-    if !is_meta_gga_name(name) || crate::kxcgrad::is_validated_mgga(name) {
+    if !is_meta_gga_name(name) || crate::kxcgrad::is_validated_open_mgga_energy(name) {
         return Ok(());
     }
-    if crate::kxcgrad::is_validated_mgga_open_shell(name) {
-        return Ok(());
-    }
-    let reason = if !crate::kxcgrad::is_validated_open_mgga_energy(name) {
-        format!(
-            "{name}: unsupported at the Gamma-point {route}; only the pure SCAN / r2SCAN / \
-             TPSS meta-GGAs, the SCAN0 / TPSSh hybrids and LC-TMLYP have an open-shell \
-             periodic energy"
-        )
-    } else if !derivs.is_empty() {
-        format!(
-            "{name}: the Gamma-point {route} hybrid meta-GGA force and stress are not \
-             implemented (its energy is); the open-shell hybrid meta-GGAs have no periodic \
-             force or stress"
-        )
-    } else {
-        return Ok(());
-    };
     Err(PeriodicDftError::Unsupported {
         feature: "meta-GGA",
-        reason,
+        reason: format!(
+            "{name}: unsupported at the Gamma-point {route}; only the pure SCAN / r2SCAN / \
+             TPSS meta-GGAs, the SCAN0 / TPSSh hybrids and LC-TMLYP have an open-shell \
+             periodic energy, force and stress"
+        ),
     }
     .into())
 }
@@ -1866,7 +1855,10 @@ pub fn check_gamma_uks_request(
     name: &str,
     derivs: &[crate::kxcgrad::Deriv],
 ) -> Result<(), FerricError> {
-    if crate::rsh::is_range_separated(name) && !derivs.is_empty() {
+    if crate::rsh::is_range_separated(name)
+        && !derivs.is_empty()
+        && !crate::kxcgrad::is_validated_rsh_mgga(name)
+    {
         crate::kxcgrad::check_validated_rsh_deriv(name)?;
     }
     refuse_gamma_open_shell_mgga(name, "UKS", derivs)
@@ -1890,7 +1882,10 @@ pub fn check_gamma_roks_request(
     derivs: &[crate::kxcgrad::Deriv],
 ) -> Result<(), FerricError> {
     refuse_gamma_open_shell_mgga(name, "ROKS", derivs)?;
-    if derivs.is_empty() || !crate::rsh::is_range_separated(name) {
+    if derivs.is_empty()
+        || !crate::rsh::is_range_separated(name)
+        || crate::kxcgrad::is_validated_rsh_mgga(name)
+    {
         return Ok(());
     }
     crate::kxcgrad::check_validated_rsh_deriv(name)

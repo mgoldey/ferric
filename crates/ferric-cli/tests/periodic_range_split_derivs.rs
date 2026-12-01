@@ -566,10 +566,12 @@ fn split_derivatives_keep_the_library_refusals() {
         "optimize",
         true,
     ));
-    // The open-shell hybrid meta-GGA has no derivative at all (its functional gate answers
-    // before the split gate): still refused by name.
+    // The open-shell hybrid meta-GGA derivative is validated unsplit since #731, so the
+    // split gate answers: no split anchor, refused by name.
     assert!(
-        e.contains("SCAN0") && e.contains("hybrid meta-GGA force and stress are not implemented"),
+        e.contains("range_split with a force or stress is not supported on the k-point UKS")
+            && e.contains("SCAN0")
+            && e.contains("a hybrid or other meta-GGA with a split has no anchor"),
         "{e}"
     );
 }

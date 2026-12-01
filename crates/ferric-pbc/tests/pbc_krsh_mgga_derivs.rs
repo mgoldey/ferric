@@ -348,23 +348,19 @@ fn lc_tmlyp_stress_mutants_miss_the_fd() {
     }
 }
 
-/// The library gate (the one both bindings call): the closed-shell pair is
-/// admitted on either J/K, the open-shell routes and every other
-/// range-separated meta-GGA stay refused with the specific diagnostic.
+/// The library gate (the one both bindings call): LC-TMLYP is admitted on
+/// every spin and either J/K (#731; open shell: `pbc_kopen_hybrid_mgga_derivs.rs`).
 #[test]
-fn closed_shell_lc_tmlyp_gate_admits_both_jk_and_keeps_the_rest_refused() {
+fn lc_tmlyp_gate_admits_every_spin_and_both_jk() {
     use ferric_pbc::kxcgrad::{check_deriv_functional, DerivSpin};
     for rsgdf in [false, true] {
-        check_deriv_functional(DerivSpin::Restricted, rsgdf, NAME)
-            .unwrap_or_else(|e| panic!("rsgdf={rsgdf}: {e}"));
-        for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
-            let e = check_deriv_functional(spin, rsgdf, NAME)
-                .expect_err("open shell")
-                .to_string();
-            assert!(
-                e.contains("open-shell") && e.contains("LC-TMLYP"),
-                "{spin:?}: {e}"
-            );
+        for spin in [
+            DerivSpin::Restricted,
+            DerivSpin::Unrestricted,
+            DerivSpin::RestrictedOpen,
+        ] {
+            check_deriv_functional(spin, rsgdf, NAME)
+                .unwrap_or_else(|e| panic!("{spin:?} rsgdf={rsgdf}: {e}"));
         }
     }
 }

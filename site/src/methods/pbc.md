@@ -103,13 +103,17 @@ print(res.energy, res.stress())
   hybrids are differentiated on a split too (#731), any other hybrid meta-GGA
   and the range-separated LC-TMLYP with a split are refused by name (no anchor). The
   closed-shell Gamma SCAN / r2SCAN / TPSS force and stress run on either `jk`.
-  The SCAN0 / TPSSh hybrid meta-GGAs and the range-separated meta-GGA LC-TMLYP
-  have a closed-shell force and stress on either `jk` (k-point and Gamma, #731:
-  finite-difference anchored, with the exchange-derivative and tau mutants); every
-  open-shell derivative of them is refused by name (open-shell SCAN0, TPSSh and
-  LC-TMLYP are energies only, on the dense-AFT J/K only at the Gamma point), and
-  M06-2X and r2SCAN0 are closed-shell energies only (PySCF-pinned, #731: no
-  derivative, no open-shell energy).
+  The SCAN0 / TPSSh hybrid meta-GGAs have a force and stress on every spin
+  (RKS, UKS, ROKS) and either `jk`, at a k-mesh and at the Gamma point (#731:
+  finite-difference anchored, with the exchange-derivative and tau mutants; open
+  shell the per-spin `a K[D_sigma]` exchange derivative of the global hybrid with
+  the per-spin tau terms of the pure meta-GGA). With a `range_split` they are
+  anchored closed shell only (open shell they are refused: no split anchor). The
+  range-separated meta-GGA LC-TMLYP has a force and stress on either `jk`, closed
+  and open shell, k-point and Gamma, except the open-shell Gamma route on RS-GDF
+  (its open-shell Gamma energy is dense-AFT only). M06-2X and r2SCAN0 are
+  closed-shell energies only (PySCF-pinned, #731: no derivative, no open-shell
+  energy).
   The Gamma-point ROKS range-separated stress (HSE06 / CAM-B3LYP) runs on
   either `jk` (`gamma_rsh::gamma_roks_rsh_stress`, the 1×1×1 k-point ROKS
   stress on the SCF's own exchange), and so does the Gamma ROKS meta-GGA stress

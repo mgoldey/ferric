@@ -108,7 +108,7 @@ pub struct RFx {
     pub grid: KXcGrid,
     pub f: String,
     pub jk: Jk,
-    built: BuiltJk,
+    pub built: BuiltJk,
 }
 
 pub fn rfixture(cell: Cell, n: [usize; 3], f: &str, jk: Jk, grid: KXcGrid) -> RFx {
@@ -134,7 +134,7 @@ pub fn rfixture(cell: Cell, n: [usize; 3], f: &str, jk: Jk, grid: KXcGrid) -> RF
         &PeriodicHcoreConfig::with_omega(OMEGA_HCORE),
     )
     .unwrap();
-    let built = build_jk(jk, &cell, &prep, &aux, &mesh, &hk.s);
+    let built = build_jk(jk, &cell, &prep, &aux, &mesh, &hk.s, f);
     RFx {
         cell,
         prep,
@@ -181,6 +181,7 @@ pub fn try_rforce(
             },
             grid: fx.grid.clone(),
             mutation: xm,
+            exxdiv: Some(ExxDiv::Ewald),
             ..Default::default()
         },
         spin_mutation: sm,
@@ -218,6 +219,7 @@ pub fn try_rstress(
             },
             grid: fx.grid.clone(),
             mutation: xm,
+            exxdiv: Some(ExxDiv::Ewald),
             ..Default::default()
         },
         spin_mutation: sm,
@@ -275,6 +277,7 @@ pub fn rks_twin_of(
             ..Default::default()
         },
         grid: fx.grid.clone(),
+        exxdiv: Some(ExxDiv::Ewald),
         ..Default::default()
     };
     let scfg = KRksStressConfig {
@@ -283,6 +286,7 @@ pub fn rks_twin_of(
             ..Default::default()
         },
         grid: fx.grid.clone(),
+        exxdiv: Some(ExxDiv::Ewald),
         ..Default::default()
     };
     let (g, s) = with_built(&fx.built, &fx.aux, |gj, sj| {

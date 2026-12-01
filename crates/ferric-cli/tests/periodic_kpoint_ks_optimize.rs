@@ -169,12 +169,8 @@ fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
             );
         }
     }
-    // Open-shell TPSSh has an energy (#492) and no force: the optimize gate refuses it.
-    let mut i = loose_input("uks-tpssh", "TPSSh", "[1, 1, 2]", DENSE);
-    i.xyz = xyz(&[[0.0, 0.0, 0.0]]);
-    i.mult = 2;
-    let e = refused(&run(&i), "uks-tpssh");
-    assert!(e.contains("TPSSh"), "{e}");
+    // Open-shell SCAN0 / TPSSh forces run since #731
+    // (`periodic_open_mgga_hybrid_derivs.rs`).
     // TPSS (closed and open shell) and SCAN / r2SCAN derivatives run on either
     // J/K (#492; periodic_kopen_functionals.rs).
     // The range split forces are the library gate's (every non-meta-GGA

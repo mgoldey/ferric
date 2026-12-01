@@ -144,28 +144,36 @@ energy_route!(
     CAM
 );
 
-/// Every open-shell hybrid meta-GGA derivative (SCAN0, TPSSh, LC-TMLYP) and the
-/// other range-separated meta-GGAs refuse, before any SCF, on the library gates
-/// the bindings share.
+/// What stays refused open shell, before any SCF, on the library gates the
+/// bindings share: the other range-separated meta-GGAs (VV10), the LC-TMLYP
+/// Gamma energy and derivatives on RS-GDF (dense-AFT only), and a range split
+/// with a hybrid meta-GGA (no split anchor). The SCAN0 / TPSSh / LC-TMLYP
+/// force and stress themselves are #731
+/// (`periodic_open_mgga_hybrid_derivs.rs`, `periodic_gamma_mgga_derivs.rs`).
 #[test]
-fn open_shell_hybrid_meta_gga_derivatives_stay_refused() {
-    for (tag, spin, kp, f, task) in [
-        ("ref-tpssh-guks-opt", Spin::Uks, false, "TPSSh", "optimize"),
-        ("ref-tpssh-kroks-opt", Spin::Roks, true, "TPSSh", "optimize"),
-        ("ref-lc-guks-opt", Spin::Uks, false, LC, "optimize"),
-        ("ref-lc-kuks-opt", Spin::Uks, true, LC, "optimize"),
-        ("ref-scan0-guks-opt", Spin::Uks, false, "SCAN0", "optimize"),
-        ("ref-scan0-kuks-opt", Spin::Uks, true, "SCAN0", "optimize"),
-        ("ref-wb97mv-guks", Spin::Uks, false, "wB97M-V", "energy"),
+fn open_shell_hybrid_meta_gga_what_stays_refused() {
+    for (tag, spin, f, task, want) in [
+        (
+            "ref-wb97mv-guks",
+            Spin::Uks,
+            "wB97M-V",
+            "energy",
+            "wB97M-V: unsupported at the Gamma-point UKS",
+        ),
+        (
+            "ref-lc-guks-gdf-opt",
+            Spin::Uks,
+            LC,
+            "optimize",
+            "validated on the dense-AFT J/K only",
+        ),
     ] {
         let r = Run {
-            kpoints: kp,
+            kpoints: false,
+            rsgdf: tag.contains("gdf"),
             ..Run::new(tag, spin, f, task)
         };
         let e = refused(&r);
-        assert!(
-            e.contains("meta-GGA") || e.contains("VV10") || e.contains("force and stress"),
-            "{tag}: {e}"
-        );
+        assert!(e.contains(want), "{tag}: {e}");
     }
 }

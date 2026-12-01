@@ -16,8 +16,9 @@
 //!   strain, uniform grid (the same fixture family as `pbc_kxcstress_mgga.rs`);
 //! * the pure parent is the sibling that must differ (a derivative that
 //!   dropped the exact exchange would match the parent, not the FD);
-//! * the open-shell hybrid derivatives stay refused by name (the RS-GDF RKS
-//!   ones are anchored in `pbc_kxcgrad_mgga_hybrid_rsgdf.rs`, #731).
+//! * the other hybrid meta-GGAs stay refused by name (the RS-GDF RKS ones are
+//!   anchored in `pbc_kxcgrad_mgga_hybrid_rsgdf.rs`, the open-shell ones in
+//!   `pbc_kopen_hybrid_mgga_derivs.rs`, #731).
 //!
 //! H2 (one occupied orbital per k) reaches SCAN's alpha ~ 0 only; the energy
 //! pins on the four-hydrogen triclinic cell are in `pbc_mgga_hybrid.rs`.
@@ -198,20 +199,19 @@ fn hybrid_mgga_stress_matches_fd_of_the_scf_energy() {
 }
 
 /// What stays refused, on the library gates the bindings share: the
-/// open-shell hybrid derivatives and the other hybrid meta-GGAs. (The RKS
-/// RS-GDF hybrid derivative was refused here until #731; it is anchored in
-/// `pbc_kxcgrad_mgga_hybrid_rsgdf.rs` and admitted below.)
+/// other hybrid meta-GGAs; SCAN0 / TPSSh pass every spin on either J/K since
+/// #731 (RKS RS-GDF: `pbc_kxcgrad_mgga_hybrid_rsgdf.rs`; open shell:
+/// `pbc_kopen_hybrid_mgga_derivs.rs`).
 #[test]
-fn open_shell_hybrid_mgga_derivatives_and_other_hybrids_stay_refused() {
+fn hybrid_mgga_derivatives_pass_every_route_and_other_hybrids_stay_refused() {
     use ferric_pbc::kxcgrad::{check_deriv_functional, DerivSpin};
     for f in ["SCAN0", "TPSSh"] {
         check_deriv_functional(DerivSpin::Restricted, false, f).expect(f);
         check_deriv_functional(DerivSpin::Restricted, true, f).expect(f);
         for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
-            let e = check_deriv_functional(spin, false, f)
-                .expect_err(f)
-                .to_string();
-            assert!(e.contains("hybrid meta-GGA force and stress"), "{f}: {e}");
+            for rsgdf in [false, true] {
+                check_deriv_functional(spin, rsgdf, f).expect(f);
+            }
         }
     }
     for f in ["M06-2X", "r2SCAN0"] {

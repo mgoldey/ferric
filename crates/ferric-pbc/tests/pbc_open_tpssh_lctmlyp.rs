@@ -25,7 +25,7 @@
 //! * siblings that MUST differ: the pure parent (TPSS) and another
 //!   range-separated functional (CAM-B3LYP).
 //!
-//! Derivatives stay refused (`derivatives_stay_refused`).
+//! The derivatives are validated since #731 (`derivatives_are_admitted_open_shell_and_the_rest_stay_refused`).
 
 mod common;
 #[path = "kuks_mgga_rsgdf_support/mod.rs"]
@@ -333,28 +333,34 @@ fn singlet_uks_and_roks_are_rks() {
     }
 }
 
-/// Every derivative of these functionals stays refused open shell, on the
-/// library gates the bindings call, and the energy request is accepted; the
-/// other range-separated meta-GGAs (VV10, raw names) stay refused.
+/// The open-shell force and stress of these functionals are validated since
+/// #731 (`pbc_kopen_hybrid_mgga_derivs.rs`, `pbc_gamma_open_hybrid_mgga_derivs.rs`),
+/// so the library gates the bindings call ADMIT them: TPSSh on either J/K,
+/// LC-TMLYP open shell on either J/K at a k-mesh and on the dense-AFT J/K at the
+/// Gamma point; closed-shell LC-TMLYP too (#731). What stays refused: the other
+/// range-separated meta-GGAs (VV10, raw names).
 #[test]
-fn derivatives_stay_refused() {
+fn derivatives_are_admitted_open_shell_and_the_rest_stay_refused() {
     use ferric_pbc::dft::{check_gamma_roks_request, check_gamma_uks_request};
     use ferric_pbc::kxcgrad::{check_deriv_functional, Deriv, DerivSpin};
     for f in [TPSSH, LC] {
         check_gamma_uks_request(f, &[]).expect(f);
         check_gamma_roks_request(f, &[]).expect(f);
         for d in [Deriv::Force, Deriv::Stress] {
-            assert!(check_gamma_uks_request(f, &[d]).is_err(), "{f} uks {d:?}");
-            assert!(check_gamma_roks_request(f, &[d]).is_err(), "{f} roks {d:?}");
+            check_gamma_uks_request(f, &[d]).unwrap_or_else(|e| panic!("{f} uks {d:?}: {e}"));
+            check_gamma_roks_request(f, &[d]).unwrap_or_else(|e| panic!("{f} roks {d:?}: {e}"));
         }
         for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
             for rsgdf in [false, true] {
-                assert!(
-                    check_deriv_functional(spin, rsgdf, f).is_err(),
-                    "{f} {spin:?}"
-                );
+                check_deriv_functional(spin, rsgdf, f)
+                    .unwrap_or_else(|e| panic!("{f} {spin:?} rsgdf={rsgdf}: {e}"));
             }
         }
+    }
+    // Closed-shell LC-TMLYP passes too (#731, anchored in `pbc_krsh_mgga_derivs.rs`).
+    for rsgdf in [false, true] {
+        check_deriv_functional(DerivSpin::Restricted, rsgdf, LC)
+            .unwrap_or_else(|e| panic!("closed-shell LC-TMLYP rsgdf={rsgdf}: {e}"));
     }
     for f in ["wB97M-V", "HYB_MGGA_XC_GAS22", "HYB_MGGA_X_M11"] {
         assert!(check_gamma_uks_request(f, &[]).is_err(), "{f}");

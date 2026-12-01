@@ -358,19 +358,21 @@ fn roks_split_hybrid_meta_gga_is_refused_and_unsplit_is_not() {
 
 /// The library entries run the FUNCTIONAL gate the bindings run
 /// (`check_deriv_functional`, with the actual J/K kind), not only the split
-/// gate: an UNSPLIT RS-GDF build handed any open-shell hybrid meta-GGA used to
-/// pass (no split, so the split gate is silent) and returned an unanchored tau +
-/// exact-exchange derivative (#492 review). The SCF is a converged SCAN one: the
-/// gate is by name and precedes the Fock guard. The closed-shell SCAN0 / TPSSh
-/// RS-GDF derivative is anchored since #731
-/// (`pbc_kxcgrad_mgga_hybrid_rsgdf.rs`); the dense-AFT SCAN0 RKS force still
-/// running is `pbc_kxcgrad_mgga_hybrid.rs::dense_scan0_rks_force_still_runs`; the
-/// pure meta-GGA controls above (unsplit RS-GDF SCAN force, RKS and ROKS) are
-/// unchanged.
+/// gate: an UNSPLIT RS-GDF build handed a hybrid meta-GGA used to pass (no
+/// split, so the split gate is silent) and returned an unanchored tau +
+/// exact-exchange derivative (#492 review). Since #731 SCAN0 / TPSSh are
+/// anchored on RS-GDF for every spin (RKS `pbc_kxcgrad_mgga_hybrid_rsgdf.rs`,
+/// UKS / ROKS `pbc_kopen_hybrid_mgga_derivs.rs`), so M06-2X / r2SCAN0 (closed-shell
+/// energies only) play the refused role on every entry. The SCF is a converged
+/// SCAN one: the gate is by name and precedes the Fock guard. The pure meta-GGA
+/// controls above (unsplit RS-GDF SCAN force, RKS and ROKS) are unchanged.
 #[test]
-fn unsplit_rsgdf_open_shell_hybrid_meta_gga_is_refused_by_every_library_entry() {
+fn unsplit_rsgdf_unanchored_hybrid_meta_gga_is_refused_by_every_library_entry() {
     let u = fx(false);
     let grid = atom_grid();
+    let mut rcfg = krks_cfg(&u.cell, "SCAN", Jk::Gdf, &grid);
+    rcfg.krhf.rsgdf = split_cfg(false);
+    let r = solve_krks(&u.cell, &u.prep, Some(&u.aux), &u.mesh, &rcfg).unwrap();
     let mut ucfg = kuks_cfg(&u.cell, "SCAN", Jk::Gdf, &grid);
     ucfg.kuhf.rsgdf = split_cfg(false);
     let ur = solve_kuks(&u.cell, &u.prep, Some(&u.aux), &u.mesh, &ucfg).unwrap();
@@ -385,11 +387,43 @@ fn unsplit_rsgdf_open_shell_hybrid_meta_gga_is_refused_by_every_library_entry() 
         base: u.stress_cfg(),
         ..Default::default()
     };
-    let dense = |e: ferric_core::FerricError, f: &str, what: &str| {
+    let gate = |e: ferric_core::FerricError, f: &str, spin: &str| {
         let s = e.to_string();
-        assert!(s.contains(f) && s.contains(what), "{f}: {s}");
+        assert!(
+            s.contains(&format!(
+                "{f}: the k-point {spin} force and stress cover LDA, GGA, global-hybrid, \
+                 SCAN / r2SCAN / TPSS, SCAN0 / TPSSh and range-separated hybrid functionals"
+            )),
+            "{f} {spin}: {s}"
+        );
     };
-    for f in ["SCAN0", "TPSSh"] {
+    for f in ["M06-2X", "r2SCAN0"] {
+        let e = kpoint_rks_gradient(
+            &u.cell,
+            &u.prep,
+            &u.mesh,
+            &hcfg(),
+            &u.hk,
+            u.gjk(),
+            &r.scf,
+            f,
+            &u.grad_cfg(),
+        )
+        .expect_err("RS-GDF M06-2X / r2SCAN0 force has no anchor");
+        gate(e, f, "RKS");
+        let e = kpoint_rks_stress(
+            &u.cell,
+            &u.prep,
+            &u.mesh,
+            &hcfg(),
+            &u.hk,
+            u.sjk(),
+            &r.scf,
+            f,
+            &u.stress_cfg(),
+        )
+        .expect_err("RS-GDF M06-2X / r2SCAN0 stress has no anchor");
+        gate(e, f, "RKS");
         let e = kpoint_uks_gradient(
             &u.cell,
             &u.prep,
@@ -401,8 +435,8 @@ fn unsplit_rsgdf_open_shell_hybrid_meta_gga_is_refused_by_every_library_entry() 
             f,
             &gcfg,
         )
-        .expect_err("open-shell hybrid meta-GGA force has no anchor");
-        dense(e, f, "open-shell (UKS)");
+        .expect_err("open-shell M06-2X / r2SCAN0 force has no anchor");
+        gate(e, f, "UKS");
         let e = kpoint_uks_stress(
             &u.cell,
             &u.prep,
@@ -414,8 +448,8 @@ fn unsplit_rsgdf_open_shell_hybrid_meta_gga_is_refused_by_every_library_entry() 
             f,
             &scfg,
         )
-        .expect_err("open-shell hybrid meta-GGA stress has no anchor");
-        dense(e, f, "open-shell (UKS)");
+        .expect_err("open-shell M06-2X / r2SCAN0 stress has no anchor");
+        gate(e, f, "UKS");
         let e = kpoint_roks_gradient(
             &u.cell,
             &u.prep,
@@ -427,8 +461,8 @@ fn unsplit_rsgdf_open_shell_hybrid_meta_gga_is_refused_by_every_library_entry() 
             f,
             &gcfg,
         )
-        .expect_err("open-shell hybrid meta-GGA force has no anchor");
-        dense(e, f, "open-shell (ROKS)");
+        .expect_err("open-shell M06-2X / r2SCAN0 force has no anchor");
+        gate(e, f, "ROKS");
         let e = kpoint_roks_stress(
             &u.cell,
             &u.prep,
@@ -440,8 +474,19 @@ fn unsplit_rsgdf_open_shell_hybrid_meta_gga_is_refused_by_every_library_entry() 
             f,
             &scfg,
         )
-        .expect_err("open-shell hybrid meta-GGA stress has no anchor");
-        dense(e, f, "open-shell (ROKS)");
+        .expect_err("open-shell M06-2X / r2SCAN0 stress has no anchor");
+        gate(e, f, "ROKS");
+    }
+    // SCAN0 / TPSSh pass the functional gate on every spin on the RS-GDF J (#731).
+    for f in ["SCAN0", "TPSSh"] {
+        for spin in [
+            ferric_pbc::kxcgrad::DerivSpin::Restricted,
+            ferric_pbc::kxcgrad::DerivSpin::Unrestricted,
+            ferric_pbc::kxcgrad::DerivSpin::RestrictedOpen,
+        ] {
+            ferric_pbc::kxcgrad::check_deriv_functional(spin, true, f)
+                .unwrap_or_else(|e| panic!("{f} {spin:?}: {e}"));
+        }
     }
 }
 

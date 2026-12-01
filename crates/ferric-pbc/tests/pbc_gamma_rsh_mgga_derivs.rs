@@ -121,10 +121,11 @@ fn gamma_lc_tmlyp_route_refuses_a_j_that_is_not_the_exchanges() {
 }
 
 /// The library request gate both bindings call: the closed-shell LC-TMLYP
-/// force and stress are admitted on either J/K at the Gamma point; the open
-/// shell routes keep their refusal.
+/// force and stress are admitted on either J/K at the Gamma point, and the
+/// open-shell ones (on the dense-AFT J/K, #731:
+/// `pbc_gamma_open_lc_tmlyp_derivs.rs`) too.
 #[test]
-fn gamma_gates_admit_closed_shell_lc_tmlyp_only() {
+fn gamma_gates_admit_lc_tmlyp_on_every_spin() {
     use ferric_pbc::dft::{
         check_gamma_rks_request, check_gamma_roks_request, check_gamma_uks_request,
     };
@@ -135,10 +136,7 @@ fn gamma_gates_admit_closed_shell_lc_tmlyp_only() {
                 .unwrap_or_else(|e| panic!("{d:?} rsgdf={rsgdf}: {e}"));
         }
         for gate in [check_gamma_uks_request, check_gamma_roks_request] {
-            let e = gate(NAME, &[d]).expect_err("open shell").to_string();
-            // Open shell is the open-shell routes' own refusal (their wording is
-            // pinned with them); here it must still be an error naming the functional.
-            assert!(e.contains(NAME), "{d:?}: {e}");
+            gate(NAME, &[d]).unwrap_or_else(|e| panic!("open shell {d:?}: {e}"));
         }
     }
 }

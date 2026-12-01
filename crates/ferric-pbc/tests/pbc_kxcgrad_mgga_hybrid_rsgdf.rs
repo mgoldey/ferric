@@ -116,24 +116,40 @@ fn hybrid_mgga_rsgdf_force_mutants_miss_the_fd() {
     assert_eq!(d0, 0.0, "the guard-skip control must not change the force");
 }
 
-/// The library gate (the one both bindings call): the RKS pair is admitted on
-/// either J/K, the open-shell pair and the other hybrid meta-GGAs are still
-/// refused with the specific diagnostic.
+/// The library gate (the one both bindings call): the SCAN0 / TPSSh pair is
+/// admitted on every spin and either J/K since #731 (open shell:
+/// `pbc_kopen_hybrid_mgga_derivs.rs`); the hybrid meta-GGAs without a derivative
+/// anchor (M06-2X, r2SCAN0) stay refused with the specific diagnostic.
 #[test]
-fn rks_hybrid_mgga_gate_admits_rsgdf_and_keeps_the_rest_refused() {
+fn hybrid_mgga_gate_admits_rsgdf_and_keeps_the_rest_refused() {
     use ferric_pbc::kxcgrad::{check_deriv_functional, DerivSpin};
+    let spins = [
+        DerivSpin::Restricted,
+        DerivSpin::Unrestricted,
+        DerivSpin::RestrictedOpen,
+    ];
     for f in ["SCAN0", "TPSSh", "scan0"] {
-        for rsgdf in [false, true] {
-            check_deriv_functional(DerivSpin::Restricted, rsgdf, f)
-                .unwrap_or_else(|e| panic!("{f} rsgdf={rsgdf}: {e}"));
+        for spin in spins {
+            for rsgdf in [false, true] {
+                check_deriv_functional(spin, rsgdf, f)
+                    .unwrap_or_else(|e| panic!("{f} {spin:?} rsgdf={rsgdf}: {e}"));
+            }
         }
-        for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
+    }
+    for f in ["M06-2X", "r2SCAN0"] {
+        for (spin, label) in [
+            (DerivSpin::Restricted, "RKS"),
+            (DerivSpin::Unrestricted, "UKS"),
+            (DerivSpin::RestrictedOpen, "ROKS"),
+        ] {
             for rsgdf in [false, true] {
                 let e = check_deriv_functional(spin, rsgdf, f)
                     .expect_err(f)
                     .to_string();
                 assert!(
-                    e.contains("hybrid meta-GGA force and stress are not implemented"),
+                    e.contains(&format!(
+                        "{f}: the k-point {label} force and stress cover LDA, GGA"
+                    )),
                     "{f}: {e}"
                 );
             }

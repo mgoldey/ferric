@@ -2875,7 +2875,9 @@ fn gamma_uks_energy_and_gradient(
     )?;
     require_converged(plan, &r.scf)?;
     let scf = &r.scf;
-    if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
+    // A range-separated meta-GGA (LC-TMLYP) keeps its attenuated exchange: it
+    // takes the range-separated route below, not the global-hybrid one.
+    if rsh_k.is_none() && ferric_pbc::dft::is_meta_gga_name(&c.functional) {
         let mcfg = open_mgga_config(plan, jk);
         let mjk = jk.mgga_jk(plan);
         let g = ferric_pbc::gamma_mgga::gamma_uks_mgga_gradient_jk(
@@ -2926,7 +2928,9 @@ fn gamma_roks_energy_and_gradient(
     )?;
     require_converged(plan, &r.scf)?;
     let scf = &r.scf;
-    if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
+    // A range-separated meta-GGA (LC-TMLYP) keeps its attenuated exchange: it
+    // takes the range-separated route below, not the global-hybrid one.
+    if rsh_k.is_none() && ferric_pbc::dft::is_meta_gga_name(&c.functional) {
         let mcfg = open_mgga_config(plan, jk);
         let mjk = jk.mgga_jk(plan);
         let g = ferric_pbc::gamma_mgga::gamma_roks_mgga_gradient_jk(
@@ -3114,7 +3118,7 @@ fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricErro
                 &c,
             )?;
             gamma_stress_report(plan, &r.scf, || {
-                if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
+                if rsh_k.is_none() && ferric_pbc::dft::is_meta_gga_name(&c.functional) {
                     let mcfg = open_mgga_config(plan, &jk);
                     let mjk = jk.mgga_jk(plan);
                     let st = ferric_pbc::gamma_mgga::gamma_uks_mgga_stress_jk(
@@ -3161,7 +3165,7 @@ fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricErro
                 &c,
             )?;
             gamma_stress_report(plan, &r.scf, || {
-                if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
+                if rsh_k.is_none() && ferric_pbc::dft::is_meta_gga_name(&c.functional) {
                     let mcfg = open_mgga_config(plan, &jk);
                     let mjk = jk.mgga_jk(plan);
                     let st = ferric_pbc::gamma_mgga::gamma_roks_mgga_stress_jk(

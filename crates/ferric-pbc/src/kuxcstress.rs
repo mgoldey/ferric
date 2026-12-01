@@ -2,7 +2,8 @@
 //! ([`crate::kuks::solve_kuks`]) for LDA, GGA and GLOBAL hybrid functionals
 //! (exact-exchange fraction `a`), dense-AFT and RS-GDF J/K, range-separated
 //! (CAM) GGA hybrids on either J/K ("Range-separated hybrids" below), and
-//! the pure meta-GGAs SCAN / r2SCAN (UKS, dense-AFT and RS-GDF J/K): the
+//! the pure meta-GGAs SCAN / r2SCAN / TPSS, the SCAN0 / TPSSh global hybrids and
+//! the range-separated LC-TMLYP (UKS and ROKS, #731; dense-AFT and RS-GDF J/K): the
 //! spin-resolved twin of [`crate::kxcstress`] and the strain twin of
 //! [`crate::kuxcgrad`].
 //!
@@ -204,7 +205,7 @@
 //! LDA, GGA, global and range-separated (CAM GGA) hybrids on either J/K (the
 //! range-separated stress validated for HSE06 and CAM-B3LYP; other CAM GGA
 //! hybrids such as wB97X are FD-tested since #492, `tests/validation_wb97x_derivs.rs`);
-//! SCAN / r2SCAN / TPSS for UKS and ROKS on either J/K (#492). Any other meta-GGA, range-separated meta-GGA, VV10 and
+//! SCAN / r2SCAN / TPSS, SCAN0 / TPSSh and LC-TMLYP for UKS and ROKS on either J/K (#492, #731). Any other meta-GGA, VV10 and
 //! double hybrids are refused with typed errors (the ROHF entry has no
 //! functional). A ROKS state cannot
 //! be handed to [`kpoint_uks_stress`] (its SCF type is
@@ -779,7 +780,13 @@ fn grid_response<'a>(
         None => None,
     };
     let (exch, is_mgga) = if rsh.is_some() {
-        (1.0, false)
+        // A range-separated meta-GGA (LC-TMLYP) keeps its tau terms.
+        let meta = resolve_global_mgga_stress(functional)?
+            .0
+            .funcs
+            .iter()
+            .any(|f| matches!(f.family(), FunctionalFamily::MetaGga));
+        (1.0, meta)
     } else {
         resolve_open_shell(who, functional, &resolve_open_stress)?
     };
@@ -1412,6 +1419,7 @@ fn uks_stress_with(
     let a_asm = match cfg.base.mutation {
         Some(KXcStressMutation::ExchUnscaled) if exch != 0.0 => 1.0,
         Some(KXcStressMutation::ExchScaledTwice) => exch * exch,
+        Some(KXcStressMutation::ExchDropped) => 0.0,
         _ => exch,
     };
     let spmut = cfg.spin_mutation;

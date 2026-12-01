@@ -126,11 +126,12 @@ def test_kpoint_uks_scan_on_rsgdf_reaches_the_library(sto3g):
     _check("kuks-scan-rsgdf", r, 3)
 
 
-@pytest.mark.parametrize("functional", ["SCAN0", "TPSSh", "HYB_MGGA_XC_LC_TMLYP"])
+@pytest.mark.parametrize("functional", ["HYB_MGGA_XC_LC_TMLYP"])
 def test_gamma_open_shell_hybrid_meta_gga_on_rsgdf_is_refused(sto3g, functional):
     # The pure SCAN / r2SCAN / TPSS run on RS-GDF since #492
-    # (test_pbc_gamma_mgga_derivs.py); the SCAN0 / TPSSh / LC-TMLYP hybrid
-    # energies are dense-AFT only at the Gamma point.
+    # (test_pbc_gamma_mgga_derivs.py) and the SCAN0 / TPSSh hybrids since #731
+    # (test_pbc_open_mgga_hybrid_derivs.py); the LC-TMLYP hybrid energy is
+    # dense-AFT only at the Gamma point.
     for fn, route in ((ferric.run_uks_gamma, "UKS"), (ferric.run_roks_gamma, "ROKS")):
         with pytest.raises(
             ValueError,

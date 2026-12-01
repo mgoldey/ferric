@@ -241,6 +241,10 @@ pub enum KGradMutation {
     ExchJScaled,
     /// Hybrid scale: the exchange coefficients scaled by `a` twice (`a²`).
     ExchScaledTwice,
+    /// Hybrid scale: the whole exact-exchange derivative (dense K walks, the
+    /// fit's exchange pieces, the Madelung M-term) dropped, `a → 0` in the
+    /// assembly while the Fock the Pulay term uses keeps its `K`.
+    ExchDropped,
     /// Hybrid scale: a closed-shell spin-factor slip on the exchange
     /// coefficients (`D_s X D_s` weight 1 instead of ½).
     ExchSpinFactor,
@@ -1212,6 +1216,7 @@ impl ExchScales {
         let coeff = match mutation {
             Some(M::ExchScaledTwice) => a * a,
             Some(M::ExchSpinFactor) => 2.0 * a,
+            Some(M::ExchDropped) => 0.0,
             _ => a,
         };
         // An unscaled piece is only meaningful when exchange exists at all.
@@ -1225,10 +1230,10 @@ impl ExchScales {
         Self {
             dense: pick(M::ExchDenseUnscaled),
             fit: pick(M::ExchFitUnscaled),
-            madelung: if mutation == Some(M::ExchMadelungUnscaled) {
-                1.0
-            } else {
-                a
+            madelung: match mutation {
+                Some(M::ExchMadelungUnscaled) => 1.0,
+                Some(M::ExchDropped) => 0.0,
+                _ => a,
             },
             coulomb: if mutation == Some(M::ExchJScaled) {
                 a

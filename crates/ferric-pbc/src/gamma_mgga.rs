@@ -25,14 +25,17 @@
 //! the `k = 0` ones. TPSS has the same anchors
 //! as SCAN (FD of the Gamma energy, Gamma == an independent 1x1x1 SCF and
 //! derivative: `tests/pbc_gamma_open_mgga_derivs.rs`); every other meta-GGA
-//! (a raw component name, an open-shell hybrid meta-GGA such as SCAN0, TPSSh or
-//! LC-TMLYP: energies only) is refused by the k-point gates; the closed-shell
+//! (a raw component name) is refused by the k-point gates. The closed-shell
 //! SCAN0 / TPSSh hybrids run on the dense-AFT J
 //! (`tests/pbc_gamma_mgga_hybrid_derivs.rs`) and, since #731, on the RS-GDF J
 //! (`tests/pbc_gamma_mgga_hybrid_rsgdf_derivs.rs`: the rebuilt `k = 0` fit is
 //! the J AND the exchange `a * K` of the SCF, the Fock guard compares `h + J - (a/2) K +
 //! V_xc`, FD of the Gamma RS-GDF energy, Gamma == 1x1x1, the K and tau mutants,
-//! the budget charge, and a range-split J). The range-separated meta-GGA
+//! the budget charge, and a range-split J). They run open shell too (#731: the
+//! `a * K` exchange per spin is the k-point derivative's own; FD of the Gamma
+//! energy and Gamma == the independent 1x1x1 derivative,
+//! `tests/pbc_gamma_open_hybrid_mgga_derivs.rs`, and on the RS-GDF J
+//! `tests/pbc_gamma_open_mgga_rsgdf.rs`). The range-separated meta-GGA
 //! LC-TMLYP routes through [`crate::gamma_rsh`], not here.
 //!
 //! # Plain ROHF / ROKS stress on the RS-GDF J
@@ -52,8 +55,9 @@
 //! Gamma SCF ([`GammaMggaJk::RsGdf`]; the open-shell `_jk` entries since #492,
 //! anchored by `tests/pbc_gamma_open_mgga_rsgdf.rs`: central FD of the Gamma
 //! RS-GDF energy, Gamma == the independent 1x1x1 RS-GDF derivative, the Fock
-//! guard, the resident-fit budget charge; the open-shell hybrids have no RS-GDF
-//! energy and stay refused): the routed derivative builds the `k = 0`
+//! guard, the resident-fit budget charge; the SCAN0 / TPSSh hybrids have the
+//! same anchors since #731, LC-TMLYP has no open-shell RS-GDF energy and stays
+//! refused): the routed derivative builds the `k = 0`
 //! [`crate::rsgdf::kpoint::KRsGdf`] fit with the SAME aux basis and
 //! [`crate::rsgdf::kpoint::KRsGdfConfig`] the Gamma J was built with (the plain,
 //! not attenuated, fit: a pure meta-GGA uses it for J alone, a global hybrid

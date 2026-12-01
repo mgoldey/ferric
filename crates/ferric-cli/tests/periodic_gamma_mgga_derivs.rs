@@ -325,6 +325,80 @@ fn gamma_rks_tpssh_rsgdf_force_equals_the_library_bit_for_bit() {
         &force_run("g-tpssh-gdf-f-sib", Spin::Rks, "TPSSh", false),
     );
 }
+// Open-shell SCAN0 / TPSSh hybrids (#731): the routed 1x1x1 derivative with the
+// `a * K` exchange, anchored by the FD of the Gamma SCF energy and by the
+// separately converged 1x1x1 derivative (`pbc_gamma_open_hybrid_mgga_derivs.rs`).
+// The sibling is the pure parent through the same CLI (a run that dropped the
+// exact exchange would reproduce it).
+
+macro_rules! hybrid_force {
+    ($name:ident, $tag:literal, $spin:expr, $f:literal, $sib:literal) => {
+        #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+        #[test]
+        fn $name() {
+            force_anchor_mgga(
+                &force_run($tag, $spin, $f, false),
+                &force_run(concat!($tag, "-sib"), $spin, $sib, false),
+            );
+        }
+    };
+}
+
+macro_rules! hybrid_stress {
+    ($name:ident, $tag:literal, $spin:expr, $f:literal, $sib:literal) => {
+        #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+        #[test]
+        fn $name() {
+            stress_anchor_mgga(
+                &stress_run($tag, $spin, $f, false),
+                &stress_run(concat!($tag, "-sib"), $spin, $sib, false),
+            );
+        }
+    };
+}
+
+hybrid_force!(
+    gamma_uks_scan0_force_equals_the_library_bit_for_bit,
+    "g-uks-scan0-f",
+    Spin::Uks,
+    "SCAN0",
+    "SCAN"
+);
+hybrid_stress!(
+    gamma_uks_scan0_stress_equals_the_library_bit_for_bit,
+    "g-uks-scan0-s",
+    Spin::Uks,
+    "SCAN0",
+    "SCAN"
+);
+hybrid_force!(
+    gamma_roks_scan0_force_equals_the_library_bit_for_bit,
+    "g-roks-scan0-f",
+    Spin::Roks,
+    "SCAN0",
+    "SCAN"
+);
+hybrid_stress!(
+    gamma_roks_scan0_stress_equals_the_library_bit_for_bit,
+    "g-roks-scan0-s",
+    Spin::Roks,
+    "SCAN0",
+    "SCAN"
+);
+hybrid_force!(
+    gamma_uks_tpssh_force_equals_the_library_bit_for_bit,
+    "g-uks-tpssh-f",
+    Spin::Uks,
+    "TPSSh",
+    "TPSS"
+);
+hybrid_stress!(
+    gamma_roks_tpssh_stress_equals_the_library_bit_for_bit,
+    "g-roks-tpssh-s",
+    Spin::Roks,
+    "TPSSh",
+    "TPSS"
+);
 
 // TPSS (since #492): the same routes, anchored by the FD of the Gamma TPSS energy
 // (`pbc_gamma_open_mgga_derivs.rs`, `pbc_gamma_mgga_rsgdf_derivs.rs`). The
@@ -548,7 +622,7 @@ split_anchor!(
 );
 
 /// What stays refused, by name, through the CLI before any integral: the
-/// open-shell SCAN0 hybrid meta-GGA on RS-GDF (its energy is dense-AFT only),
+/// open-shell LC-TMLYP meta-GGA on RS-GDF (its energy is dense-AFT only),
 /// a raw TPSS component name (open shell and RS-GDF closed shell), M06-2X, and
 /// a range-separated meta-GGA with a range split.
 #[test]
@@ -582,13 +656,13 @@ fn the_meta_gga_derivatives_that_stay_refused() {
         "split LC-TMLYP: {e}"
     );
     for (tag, spin, task) in [
-        ("r-uks-scan0-gdf-f", Spin::Uks, "optimize"),
-        ("r-roks-scan0-gdf-s", Spin::Roks, "stress"),
+        ("r-uks-lc-gdf-f", Spin::Uks, "optimize"),
+        ("r-roks-lc-gdf-s", Spin::Roks, "stress"),
     ] {
         let e = refused(&Run {
             kpoints: false,
             rsgdf: true,
-            ..Run::new(tag, spin, "SCAN0", task)
+            ..Run::new(tag, spin, "HYB_MGGA_XC_LC_TMLYP", task)
         });
         assert!(
             e.contains("meta-GGA energy is validated on the dense-AFT J/K only"),
