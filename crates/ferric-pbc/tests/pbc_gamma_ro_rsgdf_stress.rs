@@ -381,8 +381,10 @@ fn split_stress_matches_fd_of_the_split_gamma_energy() {
 }
 
 /// (6) The library gates: a range-separated hybrid is refused by the plain
-/// route (its own entry is `gamma_rsh::gamma_roks_rsh_stress`), a meta-GGA split
-/// is refused by the split gate before the fit is built, and a restricted /
+/// route (its own entry is `gamma_rsh::gamma_roks_rsh_stress`), a HYBRID
+/// meta-GGA split (SCAN0: no anchor, mgoldey/ferric#731; the pure SCAN / r2SCAN /
+/// TPSS split is anchored) is refused by the split gate before the fit is
+/// built, and a restricted /
 /// unrestricted result is refused.
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
@@ -405,7 +407,7 @@ fn routed_entries_refuse_what_they_do_not_serve() {
     .to_string();
     assert!(e.contains("range-separated"), "{e}");
     let mut meta = g.rcfg.clone();
-    meta.functional = "SCAN".into();
+    meta.functional = "SCAN0".into();
     let mut split = kgdf_cfg();
     split.gdf.range_split = Some(ferric_pbc::rsgdf::RangeSplit::new(1.0));
     let e = gamma_roks_stress_jk(
