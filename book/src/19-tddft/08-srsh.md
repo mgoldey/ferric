@@ -134,10 +134,76 @@ Source mutations (applied and reverted, 2026-11-28), each failing
 | the libxc handle at stock parameters, CAM coefficients kept (SCF and kernel semilocal part) | SCF energy off by 5.7 Ha |
 | `resolve_response_xc` resolves the stock functional (response only) | SCF unchanged (6.3e-10 Ha), roots off by 1.3 eV |
 
+## Validation matrix {#srsh-validation}
+
+The 6-31G anchor above fixes one parameter point. The matrix
+(`srsh_matrix_*` in `crates/ferric-tddft/tests/validation_tddft_pcm.rs`,
+references from `scripts/validation/gen_tddft_srsh_refs.py`, pre-registered
+2026-11-29) widens it in basis, charge and spin, element and size, and over
+the parameter box, at the same bars (2e-5 eV per root, 1e-6 Ha, oscillator
+strengths 1e-4 + 1e-3 f on isolated roots). Each point runs the SCF energy,
+TDA and Casida singlets, RKS triplets and UKS roots, in vacuum and in IEF-PCM
+(water; nonequilibrium and equilibrium) on PySCF's injected cavity.
+
+| Points | α | α + β | ω |
+|---|---|---|---|
+| A (anchor) | 0.35 | 1/37.5 | 0.192 |
+| C1 to C8 (corners) | 0, 0.5 | 1, 1/78.4 | 0.1, 0.4 |
+| E1, E2, E3 | 0.2, 0.35, 0.2 | 0.5, 0.5, 1/37.5 | 0.2, 0.1, 0.4 |
+| B0 (global-hybrid limit) | 0.35 | 0.35 | 0.2 |
+| S0 (no long-range exchange) | 0.25 | 0 | 0.11 |
+| P (production-like) | 0.35 | 1/37.22 | 0.18 |
+
+| Molecule | Basis | Points | Worst root (eV) |
+|---|---|---|---|
+| formaldehyde | aug-cc-pVDZ | A, C1-C8, E1-E3, B0, S0 | 8.4e-6 (C2) |
+| methaniminium (cation) | aug-cc-pVDZ | A, C2, C7 | 2.2e-7 |
+| O2 (UKS triplet) | aug-cc-pVDZ | A, C1, C8 | 5.9e-8 |
+| thiophene | def2-TZVP | A, C4, C5 | 4.8e-7 |
+| chlorobenzene | def2-SVPD | A, C3, C6 | 4.8e-7 |
+| thiophene•+ (UKS doublet) | def2-SVPD | A, E1 | 3.9e-7 |
+| CH3Br | def2-TZVP | A, E3 | 3.0e-7 (libxc 7.1.2; see below) |
+| trans-azobenzene | def2-SVPD | A | 7.2e-8 |
+| 4-amino-4'-nitroazobenzene | def2-SVPD | P | 2.5e-7 |
+
+The small molecules use the dense reference (PySCF `get_ab` with ferric's
+RI over cc-pvdz-ri). The azo dyes use PySCF's own Davidson
+(`TDSCFWithSolvent`) on the density-fitted reference with
+def2-universal-jkfit as the response aux on both sides; that route is checked
+against ferric on formaldehyde/def2-SVPD first (2.3e-7 eV). The chromophores
+run a reduced path set for cost: singlet TDA and Casida in vacuum and
+nonequilibrium PCM, equilibrium TDA, triplet TDA. The certificate grades
+`SRSH-PBE(...)` Proven (narrow) inside α ∈ [0, 0.5], α + β ∈ [0, 1],
+ω ∈ [0.1, 0.4] (`SRSH_VALIDATED_ALPHA`, `SRSH_VALIDATED_OMEGA` in
+`ferric-tddft/src/certificate.rs`) and Smoke outside.
+
+Two findings. **libxc version.** `GGA_X_HJS_PBE` switches to a small-s
+expansion below a reduced-gradient threshold, and the threshold moved between
+libxc 7.0 (s ≈ 4.8e-3, ferric's pinned build) and 7.1 (s ≈ 6.9e-3, PySCF
+2.15's): in the band between them f_xc differs by up to 1e-4 relative. On
+CH3Br/def2-TZVP in vacuum this moves one triplet root by 1.5e-4 eV (point A)
+and others by 1e-5 eV (E3), against the 2e-5 bar. With libxc 7.1.2 loaded into
+ferric the same points agree to 4.6e-8 and 3.0e-7 eV. Every other point
+passes with either build. The bar is not loosened: the reference records its
+libxc version and the test names the mismatch when it fails. Anyone
+comparing SRSH-PBE across codes at the 1e-5 eV level must match the libxc
+release. **HJS-PBE is not the α + β = 0 limit.** libxc's
+`HYB_GGA_XC_HJS_PBE` has the SRSH coefficients at α = 0.25, β = −0.25, but
+builds its full-range semilocal exchange from HJS at ω = 0 instead of PBE;
+the two differ by 3.4e-5 Ha on formaldehyde/6-31G
+(`hjs_pbe_is_not_the_alpha_plus_beta_zero_limit` pins it). Point S0 anchors
+that edge to PySCF instead. The ε = 1 limits do equal LRC-ωPBEh and LRC-ωPBE
+by name, and β = 0 equals PBE0, to zero difference in roots
+(`tests/srsh_limits.rs`).
+
 ### Limits
 
 - PBE form only. Another base functional needs its own verified
   complement.
+- Validated envelope: the bases, charge and spin states and the parameter
+  box of [the matrix](#srsh-validation). Larger ω, α > 0.5, ECP elements
+  (no case beyond Br), and the full Casida/triplet path set on the
+  chromophores have no reference.
 - The dielectric in the name is a number the user chooses. ferric does not
   derive it from the PCM settings and does not tune $\omega$ in solvent on
   its own; `tune_omega` tunes the IP condition only.
