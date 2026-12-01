@@ -22,8 +22,8 @@ The method list is DERIVED from the code, never hand-listed:
   ``with_stress`` (the molecular gradients are their ``optimize:`` routes);
 * ``cell:<route>`` for every ``PeriodicRoute`` of the CLI ``[cell]`` section
   (``crates/ferric-cli/src/config.rs``), and ``cell-optimize:<route>`` and
-  ``cell-stress:<route>`` for every route with a ``k_force_*`` or
-  ``k_stress_*`` arm in ``crates/ferric-cli/src/periodic.rs``.
+  ``cell-stress:<route>`` for every route with a ``k_derivs_*`` arm (one SCF
+  serving both the force and the stress) in ``crates/ferric-cli/src/periodic.rs``.
 
 Every derived route must appear under ``routes``, mapping to one or more method
 ids. Each method id is either in ``methods`` (both pieces present: the book
@@ -91,11 +91,13 @@ def _cell_routes():
     enum = re.search(r"pub enum PeriodicRoute \{(.*?)\}", CLI_CONFIG.read_text(), re.S)
     routes = {f"cell:{v.lower()}" for v in re.findall(r"(\w+),", enum.group(1))}
     src = CLI_PERIODIC.read_text()
-    for prefix, kind in (("k_force_", "cell-optimize"), ("k_stress_", "cell-stress")):
-        arm = re.compile(rf"((?:PeriodicRoute::\w+\s*\|?\s*)+)=>\s*{prefix}")
-        for m in arm.finditer(src):
-            for v in re.findall(r"PeriodicRoute::(\w+)", m.group(1)):
-                routes.add(f"{kind}:{v.lower()}")
+    # One `k_derivs_*` arm per route serves both the force (optimize) and the
+    # stress from one retained SCF.
+    arm = re.compile(r"((?:PeriodicRoute::\w+\s*\|?\s*)+)=>\s*k_derivs_")
+    for m in arm.finditer(src):
+        for v in re.findall(r"PeriodicRoute::(\w+)", m.group(1)):
+            routes.add(f"cell-optimize:{v.lower()}")
+            routes.add(f"cell-stress:{v.lower()}")
     return routes
 
 

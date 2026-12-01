@@ -129,8 +129,7 @@ fn lib_gamma_rhf(r: &Run, split: bool, x: Option<&[f64]>) -> (f64, Vec<f64>, Vec
 }
 
 /// Library k-point RHF `(E, force, sigma)` on the RS-GDF build of the 1x1x2
-/// mesh, split or not (`crate::periodic::krhf_config`, `k_force_rhf`,
-/// `k_stress_rhf`).
+/// mesh, split or not (`crate::periodic::krhf_config`, `k_derivs_rhf`).
 fn lib_k_rhf(r: &Run, split: bool, x: Option<&[f64]>) -> (f64, Vec<f64>, Vec<f64>) {
     let (cell, prep) = cell_at(r, x);
     let mesh = KPointMesh::new(&cell, KMESH, MeshCentring::Gamma).unwrap();

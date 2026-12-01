@@ -38,15 +38,15 @@
 //!
 //! Mutation ledger (CLI source mutated, rebuilt, this file run, reverted),
 //! all KILLED:
-//! * `k_force_ro` hands the ROKS force a state whose beta density (and beta
+//! * `k_derivs_ro` hands the ROKS force a state whose beta density (and beta
 //!   / effective Fock) is the alpha one: the ROKS force test fails (the
 //!   library's Fock guard refuses it, mismatch 1.27e-1).
-//! * `k_force_ro` returns the force times (1 + 1e-6): the anchor fails on the
+//! * `k_derivs_ro` returns the force times (1 + 1e-6): the anchor fails on the
 //!   bits (run separately before the fold, the FD alone missed by 3.7e-7,
 //!   bar 1e-7).
-//! * `k_stress_uks` returns the transposed tensor: the anchor fails on the
+//! * `k_derivs_uks` returns the transposed tensor: the anchor fails on the
 //!   bits (the tensor is unsymmetrised); the zz FD alone is blind to it.
-//! * `k_stress_uks` drops the stress (`sigma: None`): the test fails (no
+//! * `k_derivs_uks` drops the stress (`sigma: None`): the test fails (no
 //!   tensor in `run_end`).
 //! * the Gamma ROKS route ignores the kept exchange (native
 //!   `gamma_roks_gradient_rsgdf`): the Gamma anchors fail (the native force
