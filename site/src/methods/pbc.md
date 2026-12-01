@@ -90,9 +90,9 @@ following the analytic stress, optionally at an external pressure
   times `L = Ω0^(1/3)`: a length, so `trust_radius`, `g_max_thresh` and
   `g_rms_thresh` read cell and atoms alike.
 - Objective and gradient: the enthalpy `H = E + P Ω`, `dH/dF = Ω (σ + P I) F⁻ᵀ`,
-  `dH/dr~ = Fᵀ dE/dr`. At the end of a `full` relaxation `sym(σ) = −P I`; an
-  `isotropic` one only reaches the pressure, `tr(σ)/3 = −P` (a fixed shape cannot
-  relieve deviatoric stress).
+  `dH/dr~ = Fᵀ dE/dr`. At the end of a `full` relaxation `sym(σ) ≈ −P I`; an
+  `isotropic` one only reaches the pressure, `tr(σ)/3 ≈ −P` (a fixed shape cannot
+  relieve deviatoric stress), each to within `stress_thresh`.
 - One SCF per step: the force and the stress come from the same retained J/K.
 - Convergence: the energy, `g_max` and `g_rms` of the enthalpy gradient, and a
   stress residual below `stress_thresh` (default 0.1 GPa): `max |sym(σ) + P I|`
