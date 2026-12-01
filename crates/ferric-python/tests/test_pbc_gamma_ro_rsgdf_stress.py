@@ -157,7 +157,8 @@ def test_gamma_rsgdf_stress_is_the_one_point_k_stress_and_matches_fd(sto3g, f):
 
 
 def test_the_rsgdf_stress_of_other_functionals_keeps_its_own_gates(sto3g):
-    # A meta-GGA with a range split has no anchor; the routed entry applies the
-    # library split gate before any integral.
-    with pytest.raises(ValueError, match="range_split"):
-        _run(sto3g, "SCAN", with_stress=True, range_split=True, **RSGDF)
+    # A HYBRID meta-GGA with a range split has no anchor (mgoldey/ferric#731);
+    # on the open-shell RS-GDF route the functional gate refuses it by name before
+    # the split gate (the pure SCAN / r2SCAN / TPSS split is anchored).
+    with pytest.raises(ValueError, match="SCAN0"):
+        _run(sto3g, "SCAN0", with_stress=True, range_split=True, **RSGDF)
