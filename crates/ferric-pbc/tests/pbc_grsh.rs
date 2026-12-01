@@ -430,10 +430,12 @@ fn gamma_rsh_refusals_are_typed() {
     assert!(e.contains("exxdiv") && e.contains("differs"), "{e}");
 }
 
-/// `range_split` would shape only the Gamma J, so with an RSH functional it is
-/// a typed refusal (not a silent partial behaviour); a global hybrid is fine.
+/// `range_split` partitions an RS-GDF exchange's full-Coulomb fit; the dense-AFT exchange has no
+/// short-range sum to partition, so the pair is a typed refusal (not a silent partial behaviour).
+/// A global hybrid with a split on the Gamma J is fine. (The RS-GDF pair is anchored in
+/// `pbc_grsh_split.rs`.)
 #[test]
-fn gamma_rsh_refuses_range_split() {
+fn gamma_rsh_refuses_range_split_on_the_dense_exchange() {
     use ferric_pbc::gamma_rsh::{gamma_rks_any, GammaRshSizing};
     let cell = cell_of(Lat::Triclinic);
     let bs = pyscf_sto3g_h();
@@ -452,7 +454,7 @@ fn gamma_rsh_refuses_range_split() {
         rsgdf_omega: OMEGA,
         budget_bytes: None,
         max_eri_bytes: DEFAULT_DENSE_AFT_MAX_BYTES,
-        range_split: true,
+        range_split: Some(ferric_pbc::rsgdf::RangeSplit::new(1.0)),
     };
     let go = |f: &str| {
         let cfg = GammaRksConfig::new(f);
@@ -468,8 +470,11 @@ fn gamma_rsh_refuses_range_split() {
         .map(|_| ())
     };
     let e = go("HSE06").unwrap_err();
-    assert!(format!("{e}").contains("range_split"), "{e}");
-    // A global hybrid with range_split is fine (the split shapes the Gamma J).
+    assert!(
+        format!("{e}").contains("range_split") && format!("{e}").contains("dense-AFT"),
+        "{e}"
+    );
+    // A global hybrid with range_split is fine (no attenuated exchange is built).
     let mut cfg = GammaRksConfig::new("PBE0");
     cfg.grid = ferric_pbc::dft::PeriodicGridConfig::with_size(20, 50);
     let r = gamma_rks_any(
@@ -541,7 +546,7 @@ fn gamma_global_hybrid_open_shell_entries_and_rsh_derivatives_refuse_by_name() {
             rsgdf_omega: OMEGA,
             budget_bytes: None,
             max_eri_bytes: DEFAULT_DENSE_AFT_MAX_BYTES,
-            range_split: false,
+            range_split: None,
         },
         &cfg,
     )

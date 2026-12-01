@@ -139,10 +139,9 @@
 //!
 //! # Scope
 //!
-//! LDA, GGA, meta-GGA (SCAN, r2SCAN on the dense-AFT and RS-GDF J routes;
-//! TPSS on the dense-AFT route, pinned to PySCF `krks_stress` and FD of its
-//! SCF energy; the bindings refuse TPSS on RS-GDF J, which shares the grid
-//! XC strain response and is exercised with SCAN / r2SCAN), global hybrids,
+//! LDA, GGA, meta-GGA (SCAN, r2SCAN and TPSS on the dense-AFT and RS-GDF J
+//! routes; TPSS pinned to PySCF `krks_stress` on the dense route and FD of its
+//! SCF energy on both, #492), global hybrids,
 //! and range-separated (CAM) GGA hybrids on the dense-AFT or RS-GDF J/K
 //! (below); VV10/double hybrids keep typed errors.
 //!
@@ -803,11 +802,10 @@ pub(crate) fn resolve_global_mgga_stress(
 /// * `scf` — `KRksResult::scf`.
 /// * `cfg.grid`/`cfg.ao_threshold` — the grid and AO truncation of the energy.
 ///
-/// Also meta-GGA (SCAN and r2SCAN on either J route; TPSS is validated on the
-/// dense-AFT J only, and the bindings refuse it on RS-GDF. The tau strain term is
-/// part of the grid XC response, which does not see the J route), and range-separated
-/// hybrids (HSE06 and CAM-B3LYP stress-tested; other CAM GGA hybrids such as
-/// wB97X accepted, not exercised) on the dense-AFT or RS-GDF J/K built with
+/// Also meta-GGA (SCAN, r2SCAN and TPSS on either J route: the tau strain term
+/// is part of the grid XC response, which does not see the J route), and
+/// range-separated hybrids (HSE06, CAM-B3LYP, wB97X, LRC-wPBE and wB97
+/// stress-tested, `tests/validation_wb97x_derivs.rs`) on the dense-AFT or RS-GDF J/K built with
 /// the functional's [`RshParams`] (as [`crate::kdft::solve_krks`] builds them):
 /// the exact exchange enters with fraction 1 (the fractions are inside the
 /// kernel), the exchange walks strain `4π f(K²)/K²` (module doc of
@@ -815,7 +813,9 @@ pub(crate) fn resolve_global_mgga_stress(
 /// mixed constant's.
 /// This library entry also accepts other pure meta-GGAs (e.g. raw `MGGA_*`
 /// component names) UNVALIDATED; the Python and CLI bindings refuse them
-/// through [`crate::kxcgrad::check_deriv_functional`].
+/// through [`crate::kxcgrad::check_deriv_functional`]. A meta-GGA on a
+/// range-split RS-GDF build is refused here too
+/// ([`crate::rsgdf::split_gate::check_range_split_deriv`]).
 ///
 /// Refuses (typed errors) VV10/double hybrids, a hybrid without `cfg.exxdiv`,
 /// J/K whose range separation is not the functional's, and an SCF whose
@@ -832,6 +832,17 @@ pub fn kpoint_rks_stress(
     functional: &str,
     cfg: &KRksStressConfig,
 ) -> Result<KRksStress, FerricError> {
+    crate::rsgdf::split_gate::check_library_split(
+        crate::rsgdf::split_gate::SplitDerivRoute::Rks,
+        functional,
+        crate::kstress::grad_jk(&jk).range_split(),
+        false,
+    )?;
+    crate::kxcgrad::check_entry_functional(
+        crate::kxcgrad::DerivSpin::Restricted,
+        &crate::kstress::grad_jk(&jk),
+        functional,
+    )?;
     let (xc, exx, rsh) = resolve_global_mgga_stress(functional)?;
     // A range-separated K carries its fractions inside the kernel: scale 1.
     let exch = if rsh.is_some() { 1.0 } else { exx };

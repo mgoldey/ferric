@@ -84,6 +84,13 @@ pub fn hcore_cfg() -> PeriodicHcoreConfig {
     PeriodicHcoreConfig::with_omega(OMEGA_HCORE)
 }
 
+thread_local! {
+    /// `Some(lambda)`: every RS-GDF config of this test thread runs the range split at `lambda`
+    /// (the full-Coulomb fit of a range-separated hybrid; the attenuated fit has no short-range
+    /// sum). Unset is the unsplit build every other test uses.
+    pub static SPLIT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn gdf_cfg(lindep: f64, exxdiv: ExxDiv) -> KRsGdfConfig {
     KRsGdfConfig {
         gdf: RsGdfConfig {
@@ -91,6 +98,9 @@ pub fn gdf_cfg(lindep: f64, exxdiv: ExxDiv) -> KRsGdfConfig {
             lindep,
             exxdiv,
             budget_bytes: Some(AMPLE),
+            range_split: SPLIT
+                .with(|s| s.get())
+                .map(ferric_pbc::rsgdf::RangeSplit::new),
             ..Default::default()
         },
         mutation: None,
@@ -277,6 +287,32 @@ pub struct Ks {
 /// dense AFT for `None`).
 pub fn ks_run(cell: Cell, f: &str, lindep: Option<f64>, exxdiv: ExxDiv) -> Ks {
     let s = sys(cell);
+    let cfg = krks_cfg(&s.cell, f, lindep, exxdiv);
+    let aux = lindep.map(|_| &s.aux);
+    let (res, kept) = solve_krks_keep(&s.cell, &s.prep, aux, &s.mesh, &cfg).unwrap();
+    assert!(res.scf.converged, "{f}: SCF not converged");
+    Ks {
+        sys: s,
+        cfg,
+        res,
+        kept,
+        f: f.into(),
+        exxdiv,
+        rsgdf: lindep.is_some(),
+    }
+}
+
+/// [`ks_run`] on the Gamma-centred `mesh` instead of the support's 1x1x2.
+pub fn ks_run_mesh(
+    cell: Cell,
+    f: &str,
+    lindep: Option<f64>,
+    exxdiv: ExxDiv,
+    mesh: [usize; 3],
+) -> Ks {
+    let mut s = sys(cell);
+    s.mesh = KPointMesh::gamma_centred(&s.cell, mesh).unwrap();
+    s.hk = periodic_hcore_kpts(&s.cell, &s.prep, &s.mesh, &hcore_cfg()).unwrap();
     let cfg = krks_cfg(&s.cell, f, lindep, exxdiv);
     let aux = lindep.map(|_| &s.aux);
     let (res, kept) = solve_krks_keep(&s.cell, &s.prep, aux, &s.mesh, &cfg).unwrap();

@@ -11,15 +11,16 @@
 //! * RHF, UHF, ROHF (`gamma_{rhf,uhf,rohf}_stress`);
 //! * RKS, UKS, ROKS PBE (`gamma_{rks,uks,roks}_stress`);
 //! * RKS SCAN (`gamma_rks_mgga_stress`, the routed 1x1x1 path);
-//! * RKS and UKS HSE06 (`gamma_{rks,uks}_rsh_stress` on the SCF's kept
-//!   exchange).
+//! * RKS, UKS and ROKS HSE06 (`gamma_{rks,uks,roks}_rsh_stress` on the SCF's
+//!   kept exchange; the ROKS one dense AFT and RS-GDF, #492).
 //!
 //! Each anchor also asserts a SIBLING run through the same CLI differs in the
 //! bits (a different functional or SCF family), so a mis-route that sends two
 //! methods to one stress entry cannot pass by comparing a number with itself.
 //! The refusals the library keeps are exact-substring tests at the end; the
-//! policy lives in the library gates (`check_gamma_{rks,uks,roks}_request`,
-//! `RO_RSGDF_STRESS_MSG`), which the CLI reuses.
+//! policy lives in the library gates (`check_gamma_{rks,uks,roks}_request`),
+//! which the CLI reuses. The ROHF / ROKS stress on RS-GDF J/K is no longer
+//! refused: it is the routed 1x1x1 stress (`periodic_gamma_ro_rsgdf_stress.rs`).
 
 mod open_rsh_cli;
 use open_rsh_cli::*;
@@ -342,38 +343,100 @@ fn gamma_uks_hse06_stress_equals_the_library() {
     hse06_anchor("g-uks-hse-s", "g-uks-hse-s-sib", Spin::Uks);
 }
 
+/// ROKS HSE06 (H3 doublet, dense AFT): `gamma_roks_rsh_stress` on the SCF's
+/// kept exchange, CLI == library bit for bit (#492).
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_roks_hse06_stress_equals_the_library() {
+    hse06_anchor("g-roks-hse-s", "g-roks-hse-s-sib", Spin::Roks);
+}
+
+/// ROKS HSE06 on RS-GDF J/K (the exchange is the `k = 0` attenuated fit): the
+/// CLI equals the library bit for bit and the dense-AFT run of the same cell
+/// is another tensor. The plain ROKS stress on RS-GDF stays refused
+/// (`gamma_stress_keeps_the_library_refusals`): only the routed range-separated
+/// entry has an RS-GDF ROKS stress.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_roks_hse06_rsgdf_stress_equals_the_library() {
+    let r = Run {
+        rsgdf: true,
+        ..gamma("g-roks-hse-gdf-s", Spin::Roks, "HSE06")
+    };
+    let (_, sigma) = stress_anchor(&r);
+    let d = cli_stress(&gamma("g-roks-hse-gdf-s-sib", Spin::Roks, "HSE06"));
+    assert_ne!(bits(&sigma), bits(&d.1), "dense sibling must differ");
+}
+
 /// The routed Gamma range-separated-hybrid stress charges what stays resident
 /// beside its workspace (issue #498 review): the kept exchange
 /// (`GammaRshExchange::resident_bytes`) and the SCF's own J/K, which the
-/// k-point stress ledger does not count. A `[memory] budget_gb` that fits the
-/// workspace ALONE but not workspace + exchange used to run (the full budget
-/// was handed to the stress); it must now fail with the ledger's typed error.
-/// The thresholds come from the library's own ledger (bisection), not
-/// hard-coded bytes.
+/// k-point stress ledger does not count. Each charge is pinned on its own, so
+/// dropping either one fails a budget that only the other one rejects:
+///
+/// * workspace + SCF J/K + half the exchange: fits everything but the
+///   exchange, so it fails ONLY if the exchange is charged;
+/// * workspace + exchange + half the SCF J/K: fits everything but the SCF
+///   J/K, so it fails ONLY if the retained J/K is charged;
+/// * workspace + exchange + SCF J/K: the three together run, and the stress
+///   equals the library's bit for bit (the charge changes no bit).
+///
+/// The workspace is measured exactly (one byte less is refused), so each
+/// half-object margin clears it. The thresholds come from the
+/// library's own ledger, not hard-coded bytes.
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
-fn gamma_rsh_stress_charges_the_kept_exchange() {
+fn gamma_rsh_stress_charges_the_kept_exchange_and_the_scf_jk() {
     let base = Run {
         rsgdf: true,
         ..gamma("g-rsh-budget", Spin::Rks, "HSE06")
     };
-    let (workspace, exchange) = rsh_stress_memory(&base);
-    eprintln!("workspace {workspace} B, kept exchange {exchange} B");
-    assert!(exchange > 1024, "the kept exchange must be a real cost");
-    // Fits the workspace alone, not workspace + exchange (+ the SCF's J/K).
-    let between = workspace + exchange / 2;
-    let e = refused(&Run {
-        budget_bytes: Some(between),
+    let m = rsh_stress_memory(&base);
+    eprintln!("{m:?}");
+    assert!(m.exchange > 1024, "the kept exchange must be a real cost");
+    assert!(m.scf_jk > 1024, "the SCF's J/K must be a real cost");
+    assert!(
+        m.exchange / 2 > m.tol && m.scf_jk / 2 > m.tol,
+        "the half-object margins must clear the bisection: {m:?}"
+    );
+    let under = |tag: &'static str, budget: usize| {
+        let e = refused(&Run {
+            budget_bytes: Some(budget),
+            ..Run { tag, ..base }
+        });
+        eprintln!("{tag}: refused at {budget} B: {e}");
+        // The ledger's typed error, and at a STRESS-stage quantity: the
+        // exchange and SCF J/K builds run on the full plan budget and fit
+        // these budgets (measured: both cases fail at the strain-residue
+        // chunk of the stress, the first quantity the stress charges), so a
+        // refusal that named a build-stage quantity would be a failure before
+        // the stress started and must not satisfy this test.
+        assert!(
+            e.contains("ferric-pbc pair_ft_strain_residues chunk")
+                && e.contains("byte budget left"),
+            "{tag}: budget {budget} B must fail at the stress ledger's strain-residue stage: {e}"
+        );
+    };
+    // Fits workspace + SCF J/K, not the exchange: the exchange charge.
+    under(
+        "g-rsh-budget-no-exchange",
+        m.workspace + m.scf_jk + m.exchange / 2,
+    );
+    // Fits workspace + exchange, not the SCF J/K: the retained J/K charge.
+    under(
+        "g-rsh-budget-no-jk",
+        m.workspace + m.exchange + m.scf_jk / 2,
+    );
+    // All three charged: the stress runs and is the library's.
+    let all = m.workspace + m.exchange + m.scf_jk;
+    let ok = cli_stress(&Run {
+        budget_bytes: Some(all),
         ..Run {
-            tag: "g-rsh-budget-tight",
+            tag: "g-rsh-budget-all",
             ..base
         }
     });
-    eprintln!("refused at {between} B: {e}");
-    assert!(
-        e.contains("ferric-pbc k stress") && e.contains("byte budget left"),
-        "budget {between} B must fail the stress ledger: {e}"
-    );
+    assert_stress_bit_equal("g-rsh-budget-all", &ok, lib_stress(&base));
 }
 
 /// What the library keeps refusing, by name, through the CLI (the gates are
@@ -381,38 +444,25 @@ fn gamma_rsh_stress_charges_the_kept_exchange() {
 #[test]
 fn gamma_stress_keeps_the_library_refusals() {
     let pre = "[cell] stress = true: ";
-    // Gamma ROKS range-separated stress: no library entry.
-    let e = refused(&gamma("r-roks-hse", Spin::Roks, "HSE06"));
+    // An unvalidated range-separated hybrid on ROKS: the validated-functional
+    // gate (the Gamma ROKS HSE06 / CAM-B3LYP stress is wired, #492).
+    let e = refused(&gamma("r-roks-wb97x", Spin::Roks, "HYB_GGA_XC_WB97X"));
     assert!(
-        e.contains(pre)
-            && e.contains(
-                "the Gamma-point ROKS range-separated hybrid stress has no library entry"
-            ),
+        e.contains(pre) && e.contains("validated for HSE06 / CAM-B3LYP"),
         "{e}"
     );
-    // ROHF / ROKS stress on RS-GDF J/K: no Rust entry point.
-    let ro = "the ROHF/ROKS stress is implemented on the dense-AFT J/K only (no RS-GDF \
-              ROHF/ROKS stress entry point exists); use jk=\"dense\" or drop the stress request";
-    for (tag, f) in [("r-rohf-gdf", ""), ("r-roks-gdf", "PBE")] {
-        let e = refused(&Run {
-            rsgdf: true,
-            ..gamma(tag, Spin::Roks, f)
-        });
-        assert!(e.contains(&format!("{pre}{ro}")), "{tag}: {e}");
-    }
-    // Closed-shell Gamma meta-GGA on RS-GDF: dense-AFT J only.
+    // Closed-shell Gamma TPSS on RS-GDF runs (SCAN / r2SCAN / TPSS,
+    // `periodic_gamma_mgga_derivs.rs`); a raw component name is refused.
     let e = refused(&Run {
         rsgdf: true,
-        ..gamma("r-scan-gdf", Spin::Rks, "SCAN")
+        ..gamma("r-rawtpss-gdf", Spin::Rks, "MGGA_X_TPSS")
     });
-    assert!(e.contains(pre) && e.contains("RS-GDF"), "{e}");
-    // Open-shell Gamma meta-GGA derivatives: not implemented.
-    for (tag, spin) in [("r-uks-scan", Spin::Uks), ("r-roks-scan", Spin::Roks)] {
-        let e = refused(&gamma(tag, spin, "SCAN"));
-        assert!(
-            e.contains(pre) && e.contains("SCAN / r2SCAN force and stress are not implemented"),
-            "{tag}: {e}"
-        );
+    assert!(e.contains("MGGA_X_TPSS"), "{e}");
+    // Open-shell Gamma raw TPSS: unsupported (open-shell SCAN / r2SCAN / TPSS
+    // run); the functional gate fires at plan time, before the stress key is read.
+    for (tag, spin) in [("r-uks-rawtpss", Spin::Uks), ("r-roks-rawtpss", Spin::Roks)] {
+        let e = refused(&gamma(tag, spin, "MGGA_X_TPSS"));
+        assert!(e.contains("unsupported at the Gamma-point"), "{tag}: {e}");
     }
     // An unvalidated range-separated hybrid (wB97X) runs as an energy only.
     let e = refused(&gamma("r-wb97x", Spin::Rks, "HYB_GGA_XC_WB97X"));

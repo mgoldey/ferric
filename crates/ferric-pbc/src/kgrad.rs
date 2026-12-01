@@ -378,6 +378,17 @@ pub enum KGradJk<'a> {
     RsGdf(KRsGdfGradSource<'a>),
 }
 
+impl KGradJk<'_> {
+    /// The range split of the RS-GDF config the force differentiates (`None`:
+    /// the dense-AFT oracle or an unsplit build).
+    pub(crate) fn range_split(&self) -> Option<crate::rsgdf::RangeSplit> {
+        match self {
+            KGradJk::Dense(_) => None,
+            KGradJk::RsGdf(s) => s.cfg.gdf.range_split,
+        }
+    }
+}
+
 /// Per-term breakdown (each `natoms × 3`, Hartree/Bohr per cell).
 #[derive(Debug, Clone)]
 pub struct KGradParts {
@@ -765,6 +776,34 @@ pub fn kpoint_uhf_gradient(
     Ok(out)
 }
 
+/// Range-split consistency of an RS-GDF source: the config must say "split"
+/// exactly when the build ran the split path. The strain differentiates the
+/// build's own partition from the CONFIG's, so a config that disagrees with the
+/// build in lambda, omega or precision changes the result only at the split
+/// tolerance (~1e-11 measured for lambda <= 1; lambda = 2 is ~1e-8, at the
+/// Fock-guard bar), but split vs unsplit would differentiate a different
+/// partition. No `lambda` is refused (module doc, "Range split").
+pub(crate) fn refuse_split_mismatch(
+    who: &str,
+    src: &KRsGdfGradSource<'_>,
+) -> Result<(), FerricError> {
+    let built = !src.gdf.stats().split_counters.is_empty();
+    let cfg_split = src.cfg.gdf.range_split;
+    if built != cfg_split.is_some() {
+        return Err(FerricError::General(format!(
+            "{who}: the RS-GDF build {} the range split but the config {}; pass the config the \
+             build used",
+            if built { "ran" } else { "did not run" },
+            if cfg_split.is_some() {
+                "requests one"
+            } else {
+                "does not"
+            }
+        )));
+    }
+    Ok(())
+}
+
 /// Shape and consistency guard: converged SCF, matching `omega`, no ECP, `S`/`h`/`D` shapes
 /// `(nbasis, nbasis)` for all `N_k`, SCF k-points equal to the mesh's, and J/K source k-count.
 #[allow(clippy::too_many_arguments)]
@@ -856,6 +895,9 @@ pub(crate) fn check_inputs_rsh(
         }
         KGradJk::RsGdf(s) => {
             check_rsgdf_rsh(who, s.gdf.rsh(), rsh)?;
+            // Forces and stresses alike: the build's range split must be the
+            // config's, in both directions.
+            refuse_split_mismatch(who, s)?;
             if s.gdf.nk() != nk {
                 return Err(FerricError::General(format!(
                     "{who}: KRsGdf has {} k-points, the mesh {nk}",

@@ -396,7 +396,7 @@ fn sizing() -> GammaRshSizing {
         rsgdf_omega: DEFAULT_RSGDF_OMEGA,
         budget_bytes: None,
         max_eri_bytes: cli_max_eri_bytes(),
-        range_split: false,
+        range_split: None,
     }
 }
 

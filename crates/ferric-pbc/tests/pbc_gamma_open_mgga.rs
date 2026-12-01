@@ -19,8 +19,11 @@
 //!   singlet anchors only say "no gross break"; every mutant must fail a
 //!   POLARIZED check (the 1x1x1 anchor, the PySCF pin or the FD of `E_xc`).
 //!
-//! The force and stress of the Gamma open-shell meta-GGA are NOT implemented
-//! (they refuse, `open_shell_mgga_derivatives_and_other_meta_ggas_refuse`).
+//! The force and stress of the Gamma open-shell meta-GGA are the routed 1x1x1
+//! k-point UKS / ROKS ones (`ferric_pbc::gamma_mgga::gamma_{uks,roks}_mgga_*`,
+//! `pbc_gamma_open_mgga_derivs.rs`); the NATIVE Gamma entries (no tau term)
+//! refuse them by name and point there
+//! (`open_shell_mgga_derivatives_and_other_meta_ggas_refuse`).
 //! The full PySCF table (UKS / ROKS x SCAN / r2SCAN) and every tau mutant
 //! against those pins are in `validation_pbc_gamma_open_mgga.rs` (weekly).
 
@@ -335,15 +338,17 @@ fn h3_gamma_roks_scan_matches_pinned_pyscf() {
 // --------------------------------------------------------------- refusals
 
 /// Outside the validated envelope everything refuses BY NAME: TPSS (and raw
-/// meta-GGA names) on both open-shell entries, and the Gamma open-shell
-/// meta-GGA force and stress (UKS and ROKS), which are not implemented.
+/// meta-GGA names) on both open-shell entries, and the NATIVE Gamma open-shell
+/// force and stress (UKS and ROKS), which have no tau term and point at the
+/// routed `gamma_mgga` entries.
 #[test]
 fn open_shell_mgga_derivatives_and_other_meta_ggas_refuse() {
     use ferric_pbc::grad::{gamma_roks_gradient, gamma_uks_gradient};
     use ferric_pbc::stress::{gamma_roks_stress, gamma_uks_stress, GammaStressConfig};
     let su = setup(h3_doublet());
     let gcfg = grid_cfg(20, 50);
-    for f in ["TPSS", "MGGA_X_TPSS"] {
+    let f = "MGGA_X_TPSS";
+    {
         let e = gamma_uks(
             &su.cell,
             &su.prep,
@@ -369,7 +374,9 @@ fn open_shell_mgga_derivatives_and_other_meta_ggas_refuse() {
     let open_shell = |e: FerricError| {
         let e = e.to_string();
         assert!(
-            e.contains("meta-GGA") && e.contains("open shell (UKS / ROKS)"),
+            e.contains("meta-GGA")
+                && e.contains("open shell (UKS / ROKS SCAN / r2SCAN / TPSS)")
+                && e.contains("gamma_mgga::gamma_{uks,roks}_mgga_gradient"),
             "{e}"
         );
     };
@@ -399,9 +406,11 @@ fn open_shell_mgga_derivatives_and_other_meta_ggas_refuse() {
 }
 
 /// The open-shell Gamma meta-GGA routes that are NOT validated refuse BY
-/// NAME before any SCF: RS-GDF J/K (UKS and ROKS), and the second-order ROKS
-/// solver, whose XC Hessian is a finite difference of the polarized XC along
-/// an arbitrary `ΔD` (the iso-orbital kink of `polarized_vxc_is_the_derivative_of_exc`).
+/// NAME before any SCF: the SCAN0 hybrid on RS-GDF J/K (UKS and ROKS; the pure
+/// SCAN / r2SCAN / TPSS run on RS-GDF since #492, `pbc_gamma_open_mgga_rsgdf.rs`),
+/// and the second-order ROKS solver, whose XC Hessian is a finite difference of
+/// the polarized XC along an arbitrary `ΔD` (the iso-orbital kink of
+/// `polarized_vxc_is_the_derivative_of_exc`).
 /// The bindings' message names an unsupported meta-GGA (TPSS) as unsupported,
 /// not as a validated SCAN / r2SCAN energy.
 #[test]
@@ -422,21 +431,34 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
     let gdf = RsGdf::build(&su.cell, &su.prep, &aux, &su.hc.s, &gcfg).unwrap();
     let rs = GammaUhfIntegrals::RsGdf(&gdf);
     let grid = grid_cfg(20, 50);
+    // The SCAN0 hybrid: an open-shell energy on the dense-AFT J/K only.
+    let e = gamma_uks(
+        &su.cell,
+        &su.prep,
+        &su.hc,
+        rs,
+        &uks_cfg("SCAN0", grid.clone()),
+    )
+    .expect_err("UKS SCAN0 on RS-GDF")
+    .to_string();
+    assert!(
+        e.contains("validated on the dense-AFT J/K only"),
+        "UKS SCAN0: {e}"
+    );
+    let e = gamma_roks(
+        &su.cell,
+        &su.prep,
+        &su.hc,
+        rs,
+        &roks_cfg("SCAN0", grid.clone()),
+    )
+    .expect_err("ROKS SCAN0 on RS-GDF")
+    .to_string();
+    assert!(
+        e.contains("validated on the dense-AFT J/K only"),
+        "ROKS SCAN0: {e}"
+    );
     for f in FUNCTIONALS {
-        let e = gamma_uks(&su.cell, &su.prep, &su.hc, rs, &uks_cfg(f, grid.clone()))
-            .expect_err("UKS meta-GGA on RS-GDF")
-            .to_string();
-        assert!(
-            e.contains("validated on the dense-AFT J/K only"),
-            "UKS {f}: {e}"
-        );
-        let e = gamma_roks(&su.cell, &su.prep, &su.hc, rs, &roks_cfg(f, grid.clone()))
-            .expect_err("ROKS meta-GGA on RS-GDF")
-            .to_string();
-        assert!(
-            e.contains("validated on the dense-AFT J/K only"),
-            "ROKS {f}: {e}"
-        );
         let mut cfg = roks_cfg(f, grid.clone());
         cfg.solver = RohfSolver::second_order();
         let e = gamma_roks(&su.cell, &su.prep, &su.hc, ints(&su), &cfg)
@@ -446,46 +468,47 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
     }
     use ferric_pbc::dft::{check_gamma_roks_request, check_gamma_uks_request};
     for (route, e) in [
-        ("UKS", check_gamma_uks_request("TPSS", &[])),
-        ("ROKS", check_gamma_roks_request("TPSS", &[])),
+        ("UKS", check_gamma_uks_request("MGGA_X_TPSS", &[])),
+        ("ROKS", check_gamma_roks_request("MGGA_X_TPSS", &[])),
     ] {
-        let e = e.expect_err("TPSS").to_string();
+        let e = e.expect_err("raw TPSS").to_string();
         assert!(
-            e.contains(&format!("TPSS: unsupported at the Gamma-point {route}"))
-                && !e.contains("validated in the library"),
+            e.contains(&format!(
+                "MGGA_X_TPSS: unsupported at the Gamma-point {route}"
+            )) && !e.contains("validated in the library"),
             "{route}: {e}"
         );
     }
-    // The bindings' gate: SCAN / r2SCAN energy passes (#498); a force or
-    // stress, and the RS-GDF J/K, refuse by name before any integral.
+    // The bindings' gate: SCAN / r2SCAN / TPSS energy, force and stress pass
+    // (#498, #492: the force and stress are the routed 1x1x1 derivative) on
+    // either J/K; the SCAN0 hybrid on RS-GDF refuses by name before any
+    // integral.
     use ferric_pbc::dft::check_gamma_open_mgga_jk;
     use ferric_pbc::kxcgrad::Deriv;
-    for f in FUNCTIONALS {
+    // TPSS joins SCAN / r2SCAN here since #492 (its energy: pbc_kopen_tpss.rs).
+    for f in ["SCAN", "R2SCAN", "TPSS"] {
         check_gamma_uks_request(f, &[]).expect("UKS energy");
         check_gamma_roks_request(f, &[]).expect("ROKS energy");
         for (route, d) in [("UKS", Deriv::Force), ("ROKS", Deriv::Stress)] {
-            let e = if route == "UKS" {
+            if route == "UKS" {
                 check_gamma_uks_request(f, &[d])
             } else {
                 check_gamma_roks_request(f, &[d])
             }
-            .expect_err("Gamma open-shell meta-GGA derivative")
-            .to_string();
-            assert!(
-                e.contains(&format!(
-                    "the Gamma-point {route} SCAN / r2SCAN force and stress are not implemented"
-                )),
-                "{route} {f}: {e}"
-            );
+            .expect("Gamma open-shell meta-GGA derivative");
             check_gamma_open_mgga_jk(f, route, false).expect("dense");
-            let e = check_gamma_open_mgga_jk(f, route, true)
-                .expect_err("RS-GDF")
-                .to_string();
-            assert!(
-                e.contains("validated on the dense-AFT J/K only"),
-                "{route} {f}: {e}"
-            );
+            check_gamma_open_mgga_jk(f, route, true).expect("RS-GDF since #492");
         }
+    }
+    for route in ["UKS", "ROKS"] {
+        check_gamma_open_mgga_jk("SCAN0", route, false).expect("dense");
+        let e = check_gamma_open_mgga_jk("SCAN0", route, true)
+            .expect_err("RS-GDF SCAN0")
+            .to_string();
+        assert!(
+            e.contains("validated on the dense-AFT J/K only"),
+            "{route} SCAN0: {e}"
+        );
     }
     check_gamma_open_mgga_jk("PBE", "UKS", true).expect("not a meta-GGA");
 }

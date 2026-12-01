@@ -424,7 +424,7 @@ impl PbcSetup {
             rsgdf_omega: self.rsgdf_omega(),
             budget_bytes: self.budget_bytes,
             max_eri_bytes: self.max_eri_bytes,
-            range_split: self.range_split.is_some(),
+            range_split: self.range_split,
         }
     }
 
@@ -837,14 +837,13 @@ impl GammaSystem {
 /// Refuse an oversize dense cell before any lattice sum (the Rust builder
 /// re-checks the same bound after hcore).
 /// Pre-integral checks of `run_rks_gamma` / `run_uks_gamma` beyond the
-/// functional gate:
-/// `range_split` with a range-separated hybrid (it would shape only the Gamma
-/// J) and the dense tensor budget, which counts the attenuated tensors (and
-/// the 1x1x1 kernels of a meta-GGA force / stress; the RS-GDF refusal of
-/// that force is `check_gamma_rks_request`'s).
+/// functional gate: the dense tensor budget, which counts the attenuated
+/// tensors (and the 1x1x1 kernels of a meta-GGA force / stress; the RS-GDF
+/// refusal of that force is `check_gamma_rks_request`'s). `range_split` with a
+/// range-separated hybrid needs no check: it partitions the exchange's
+/// full-Coulomb fit (`GammaRshSizing::range_split`), and `jk="dense"` with a
+/// split is refused by `parse_range_split`.
 fn gamma_rks_preflight(s: &PbcSetup, functional: &str) -> PyResult<()> {
-    ferric_pbc::gamma_rsh::check_range_split(functional, s.range_split.is_some())
-        .map_err(|e| val_err(format!("{}: {e}", s.fname)))?;
     // A routed meta-GGA derivative builds the same 1x1x1 complex kernels as
     // the attenuated exchange (32 nao^4 bytes on top of the Gamma ERI).
     let extra = ferric_pbc::rsh::is_range_separated(functional)
@@ -967,6 +966,19 @@ pub(crate) fn parse_sr_column_rotation(
     Ok(SrColumnRotation::on())
 }
 
+/// The config of the Gamma RS-GDF J (also what a routed meta-GGA derivative
+/// rebuilds its `k = 0` fit from, so the two are the same fit).
+fn gamma_rsgdf_config(s: &PbcSetup) -> RsGdfConfig {
+    RsGdfConfig {
+        omega: s.rsgdf_omega(),
+        exxdiv: s.exx,
+        budget_bytes: s.budget_bytes,
+        range_split: s.range_split,
+        sr_column_rotation: s.sr_column_rotation,
+        ..Default::default()
+    }
+}
+
 fn gamma_system(s: &PbcSetup) -> Result<GammaSystem, FerricError> {
     let hcfg = PeriodicHcoreConfig {
         sr_column_rotation: s.sr_column_rotation,
@@ -983,14 +995,7 @@ fn gamma_system(s: &PbcSetup) -> Result<GammaSystem, FerricError> {
             s.max_eri_bytes,
         )?)),
         Some(aux) => {
-            let cfg = RsGdfConfig {
-                omega: s.rsgdf_omega(),
-                exxdiv: s.exx,
-                budget_bytes: s.budget_bytes,
-                range_split: s.range_split,
-                sr_column_rotation: s.sr_column_rotation,
-                ..Default::default()
-            };
+            let cfg = gamma_rsgdf_config(s);
             // The gradient build is bitwise the energy's B plus the metric
             // pieces the RS-GDF forces/stress need.
             let gdf = if s.derivs.any() {
@@ -1073,6 +1078,9 @@ pub(crate) struct DerivCtx<'a> {
     /// Dense-AFT cap (`max_eri_gb`) of the extra 1x1x1 kernels a routed
     /// meta-GGA derivative builds (`ferric_pbc::gamma_mgga`).
     pub(crate) max_eri_bytes: usize,
+    /// The config the Gamma RS-GDF J was built with (`None` for dense AFT):
+    /// a routed meta-GGA derivative rebuilds the `k = 0` fit from it.
+    pub(crate) rsgdf_cfg: Option<RsGdfConfig>,
 }
 
 /// `dE/dR` (natoms x 3, Hartree/Bohr per cell) and `σ = (1/Ω) dE/dε`
@@ -1082,8 +1090,6 @@ pub(crate) struct Derivs {
     pub(crate) gradient: Option<Array2<f64>>,
     pub(crate) stress: Option<Array2<f64>>,
 }
-
-pub(crate) use ferric_pbc::stress::RO_RSGDF_STRESS_MSG;
 
 /// Analytic Gamma-point forces / stress of a converged SCF (`ferric_pbc::grad`,
 /// `ferric_pbc::stress`). The Rust side refuses a non-converged or
@@ -1114,10 +1120,18 @@ pub(crate) fn gamma_derivatives(
         ..Default::default()
     };
     let (cell, prep, hcfg, hc, scf) = (c.cell, c.prep, c.hcfg, c.hc, c.scf);
-    if let M::Rks(d) = m {
-        if ferric_pbc::dft::is_meta_gga_name(&d.functional) {
-            return gamma_mgga_derivatives(c, d, want, left);
+    // A meta-GGA force / stress is the 1x1x1 k-point route (closed shell on
+    // either J, open-shell SCAN / r2SCAN / TPSS on either J).
+    let is_mgga = |f: &str| ferric_pbc::dft::is_meta_gga_name(f);
+    match m {
+        M::Rks(d) if is_mgga(&d.functional) => return gamma_mgga_derivatives(c, d, want, left),
+        M::Uks(d) if is_mgga(&d.functional) => {
+            return gamma_open_mgga_derivatives(c, m, want, left)
         }
+        M::Roks(d) if is_mgga(&d.functional) => {
+            return gamma_open_mgga_derivatives(c, m, want, left)
+        }
+        _ => {}
     }
     let mut out = Derivs::default();
     if want.gradient {
@@ -1142,54 +1156,172 @@ pub(crate) fn gamma_derivatives(
         out.gradient = Some(g.grad);
     }
     if want.stress {
-        let st = match c.jk {
+        let sigma = match c.jk {
             DerivJk::Dense(eri) => match m {
-                M::Rhf(x) => gamma_rhf_stress(cell, prep, hcfg, hc, eri, scf, x, &scfg)?,
-                M::Uhf(x) => gamma_uhf_stress(cell, prep, hcfg, hc, eri, scf, x, &scfg)?,
-                M::Rohf(x) => gamma_rohf_stress(cell, prep, hcfg, hc, eri, scf, x, &scfg)?,
-                M::Rks(d) => gamma_rks_stress(cell, prep, hcfg, hc, eri, scf, d, &scfg)?,
-                M::Uks(d) => gamma_uks_stress(cell, prep, hcfg, hc, eri, scf, d, &scfg)?,
-                M::Roks(d) => gamma_roks_stress(cell, prep, hcfg, hc, eri, scf, d, &scfg)?,
+                M::Rhf(x) => gamma_rhf_stress(cell, prep, hcfg, hc, eri, scf, x, &scfg)?.sigma,
+                M::Uhf(x) => gamma_uhf_stress(cell, prep, hcfg, hc, eri, scf, x, &scfg)?.sigma,
+                M::Rohf(x) => gamma_rohf_stress(cell, prep, hcfg, hc, eri, scf, x, &scfg)?.sigma,
+                M::Rks(d) => gamma_rks_stress(cell, prep, hcfg, hc, eri, scf, d, &scfg)?.sigma,
+                M::Uks(d) => gamma_uks_stress(cell, prep, hcfg, hc, eri, scf, d, &scfg)?.sigma,
+                M::Roks(d) => gamma_roks_stress(cell, prep, hcfg, hc, eri, scf, d, &scfg)?.sigma,
             },
             DerivJk::Fit(ref f) => match m {
-                M::Rhf(x) => gamma_rhf_stress_rsgdf(cell, prep, hcfg, hc, f, scf, x, &scfg)?,
-                M::Uhf(x) => gamma_uhf_stress_rsgdf(cell, prep, hcfg, hc, f, scf, x, &scfg)?,
-                M::Rks(d) => gamma_rks_stress_rsgdf(cell, prep, hcfg, hc, f, scf, d, &scfg)?,
-                M::Uks(d) => gamma_uks_stress_rsgdf(cell, prep, hcfg, hc, f, scf, d, &scfg)?,
-                M::Rohf(_) | M::Roks(_) => {
-                    return Err(FerricError::General(RO_RSGDF_STRESS_MSG.into()))
-                }
+                M::Rhf(x) => gamma_rhf_stress_rsgdf(cell, prep, hcfg, hc, f, scf, x, &scfg)?.sigma,
+                M::Uhf(x) => gamma_uhf_stress_rsgdf(cell, prep, hcfg, hc, f, scf, x, &scfg)?.sigma,
+                M::Rks(d) => gamma_rks_stress_rsgdf(cell, prep, hcfg, hc, f, scf, d, &scfg)?.sigma,
+                M::Uks(d) => gamma_uks_stress_rsgdf(cell, prep, hcfg, hc, f, scf, d, &scfg)?.sigma,
+                // No native RS-GDF ROHF/ROKS stress entry: the 1x1x1 k-point
+                // stress on the SCF's own fit (`ferric_pbc::gamma_mgga`).
+                M::Rohf(_) | M::Roks(_) => gamma_ro_rsgdf_stress(c, m, left)?,
             },
         };
-        out.stress = Some(Array2::from_shape_fn((3, 3), |(a, b)| st.sigma[a][b]));
+        out.stress = Some(Array2::from_shape_fn((3, 3), |(a, b)| sigma[a][b]));
     }
     Ok(out)
 }
 
+/// The J the routed 1x1x1 derivative of a Gamma SCF differentiates
+/// (`ferric_pbc::gamma_mgga::GammaMggaJk`): the dense-AFT kernels, or the
+/// `k = 0` RS-GDF fit rebuilt from the Gamma J's aux basis and config.
+fn routed_jk<'a>(
+    c: &DerivCtx<'a>,
+    budget_bytes: Option<usize>,
+) -> Result<ferric_pbc::gamma_mgga::GammaMggaJk<'a>, FerricError> {
+    use ferric_pbc::gamma_mgga::GammaMggaJk;
+    Ok(match &c.jk {
+        DerivJk::Dense(_) => GammaMggaJk::Dense,
+        DerivJk::Fit(f) => {
+            let gdf = c.rsgdf_cfg.ok_or_else(|| {
+                FerricError::General("internal: RS-GDF J without its config".into())
+            })?;
+            GammaMggaJk::RsGdf {
+                aux: f.aux,
+                cfg: KRsGdfConfig {
+                    gdf: RsGdfConfig {
+                        budget_bytes,
+                        ..gdf
+                    },
+                    ..Default::default()
+                },
+            }
+        }
+    })
+}
+
+/// The Gamma ROHF / ROKS stress on the RS-GDF J: the 1x1x1 k-point stress on
+/// the SCF's own fit (`ferric_pbc::gamma_mgga::gamma_rohf_stress_jk` /
+/// `gamma_roks_stress_jk`; a range-separated or meta-GGA ROKS never reaches
+/// here, it has its own routed entry). `budget_bytes` as
+/// [`gamma_mgga_derivatives`].
+fn gamma_ro_rsgdf_stress(
+    c: &DerivCtx<'_>,
+    m: DerivMethod<'_>,
+    budget_bytes: Option<usize>,
+) -> Result<[[f64; 3]; 3], FerricError> {
+    let jk = routed_jk(c, budget_bytes)?;
+    let cfg =
+        ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(c.max_eri_bytes, budget_bytes);
+    let (cell, prep, hcfg, scf) = (c.cell, c.prep, c.hcfg, c.scf);
+    let st = match m {
+        DerivMethod::Rohf(x) => {
+            ferric_pbc::gamma_mgga::gamma_rohf_stress_jk(cell, prep, hcfg, scf, x, jk, &cfg)?
+        }
+        DerivMethod::Roks(d) => {
+            ferric_pbc::gamma_mgga::gamma_roks_stress_jk(cell, prep, hcfg, scf, d, jk, &cfg)?
+        }
+        _ => unreachable!("only ROHF / ROKS have no native RS-GDF stress"),
+    };
+    Ok(st.sigma)
+}
+
 /// The closed-shell Gamma meta-GGA force / stress: the Gamma SCF routed
-/// through the 1x1x1 k-point derivatives (`ferric_pbc::gamma_mgga`, dense-AFT
-/// J only; the request gate refuses RS-GDF before the SCF and the routed Fock
-/// guard refuses it after).
-/// `budget_bytes`: the derivative allowance left after the SCF J/K that stays
-/// resident (`budget::derivative_budget`, as the other Gamma branches).
+/// through the 1x1x1 k-point derivatives (`ferric_pbc::gamma_mgga`) on the
+/// J the SCF ran on: the dense-AFT kernels, or (jk="rsgdf") the `k = 0` fit
+/// rebuilt from the Gamma J's aux basis and config
+/// (`ferric_pbc::gamma_mgga::GammaMggaJk`; the routed Fock guard refuses a J
+/// that is not the SCF's). `budget_bytes`: the derivative allowance left after
+/// the SCF J/K that stays resident (`budget::derivative_budget`, as the other
+/// Gamma branches); the library charges its own routed J/K on top.
 fn gamma_mgga_derivatives(
     c: &DerivCtx<'_>,
     d: &GammaRksConfig,
     want: DerivRequest,
     budget_bytes: Option<usize>,
 ) -> Result<Derivs, FerricError> {
-    use ferric_pbc::gamma_mgga::{gamma_rks_mgga_gradient, gamma_rks_mgga_stress};
-    if let DerivJk::Fit(_) = c.jk {
-        ferric_pbc::dft::check_gamma_mgga_deriv_jk(&d.functional, true)?;
-    }
+    use ferric_pbc::gamma_mgga::{
+        gamma_rks_mgga_gradient_jk, gamma_rks_mgga_stress_jk, GammaMggaJk,
+    };
+    let jk = match &c.jk {
+        DerivJk::Dense(_) => GammaMggaJk::Dense,
+        DerivJk::Fit(f) => {
+            ferric_pbc::dft::check_gamma_mgga_deriv_jk(&d.functional, true)?;
+            let gdf = c.rsgdf_cfg.ok_or_else(|| {
+                FerricError::General("internal: RS-GDF J without its config".into())
+            })?;
+            GammaMggaJk::RsGdf {
+                aux: f.aux,
+                cfg: KRsGdfConfig {
+                    gdf: RsGdfConfig {
+                        budget_bytes,
+                        ..gdf
+                    },
+                    ..Default::default()
+                },
+            }
+        }
+    };
     let cfg =
         ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(c.max_eri_bytes, budget_bytes);
     let mut out = Derivs::default();
     if want.gradient {
-        out.gradient = Some(gamma_rks_mgga_gradient(c.cell, c.prep, c.hcfg, c.scf, d, &cfg)?.grad);
+        out.gradient =
+            Some(gamma_rks_mgga_gradient_jk(c.cell, c.prep, c.hcfg, c.scf, d, jk, &cfg)?.grad);
     }
     if want.stress {
-        let st = gamma_rks_mgga_stress(c.cell, c.prep, c.hcfg, c.scf, d, &cfg)?;
+        let st = gamma_rks_mgga_stress_jk(c.cell, c.prep, c.hcfg, c.scf, d, jk, &cfg)?;
+        out.stress = Some(Array2::from_shape_fn((3, 3), |(a, b)| st.sigma[a][b]));
+    }
+    Ok(out)
+}
+
+/// The open-shell Gamma SCAN / r2SCAN / TPSS force / stress (UKS or ROKS, `m`): the
+/// SCF routed through the 1x1x1 k-point UKS / ROKS derivatives on the J the SCF
+/// ran on, the dense-AFT kernels or the `k = 0` RS-GDF fit rebuilt from the
+/// Gamma J's aux basis and config
+/// (`ferric_pbc::gamma_mgga::gamma_{uks,roks}_mgga_{gradient,stress}_jk`; the
+/// routed Fock guard refuses a J that is not the SCF's). `budget_bytes` as
+/// [`gamma_mgga_derivatives`].
+fn gamma_open_mgga_derivatives(
+    c: &DerivCtx<'_>,
+    m: DerivMethod<'_>,
+    want: DerivRequest,
+    budget_bytes: Option<usize>,
+) -> Result<Derivs, FerricError> {
+    use ferric_pbc::gamma_mgga::{
+        gamma_roks_mgga_gradient_jk, gamma_roks_mgga_stress_jk, gamma_uks_mgga_gradient_jk,
+        gamma_uks_mgga_stress_jk,
+    };
+    let jk = routed_jk(c, budget_bytes)?;
+    let cfg =
+        ferric_pbc::gamma_mgga::GammaMggaDerivConfig::for_binding(c.max_eri_bytes, budget_bytes);
+    let (cell, prep, hcfg, scf) = (c.cell, c.prep, c.hcfg, c.scf);
+    let mut out = Derivs::default();
+    if want.gradient {
+        let g = match m {
+            DerivMethod::Uks(d) => gamma_uks_mgga_gradient_jk(cell, prep, hcfg, scf, d, jk, &cfg)?,
+            DerivMethod::Roks(d) => {
+                gamma_roks_mgga_gradient_jk(cell, prep, hcfg, scf, d, jk, &cfg)?
+            }
+            _ => unreachable!("open-shell meta-GGA derivatives are routed for UKS / ROKS only"),
+        };
+        out.gradient = Some(g.grad);
+    }
+    if want.stress {
+        let st = match m {
+            DerivMethod::Uks(d) => gamma_uks_mgga_stress_jk(cell, prep, hcfg, scf, d, jk, &cfg)?,
+            DerivMethod::Roks(d) => gamma_roks_mgga_stress_jk(cell, prep, hcfg, scf, d, jk, &cfg)?,
+            _ => unreachable!("open-shell meta-GGA derivatives are routed for UKS / ROKS only"),
+        };
         out.stress = Some(Array2::from_shape_fn((3, 3), |(a, b)| st.sigma[a][b]));
     }
     Ok(out)
@@ -1224,17 +1356,9 @@ fn system_derivatives(
         scf,
         budget_bytes: s.budget_bytes,
         max_eri_bytes: s.max_eri_bytes,
+        rsgdf_cfg: s.aux.is_some().then(|| gamma_rsgdf_config(s)),
     };
     gamma_derivatives(&ctx, m, s.derivs)
-}
-
-/// Refuse, before any integral work, a derivative request no entry point
-/// serves (ROHF/ROKS stress on RS-GDF).
-fn check_deriv_request(s: &PbcSetup, restricted_open: bool) -> PyResult<()> {
-    if restricted_open && s.derivs.stress && s.aux.is_some() {
-        return Err(val_err(format!("{}: {RO_RSGDF_STRESS_MSG}", s.fname)));
-    }
-    Ok(())
 }
 
 /// numpy view of an optional derivative.
@@ -1509,8 +1633,8 @@ macro_rules! ks_open_parts {
 /// (`gamma_rsh::gamma_uks_any_keep` / `gamma_roks_any_keep`): a
 /// range-separated hybrid takes the attenuated K of the k = 0 exchange (dense
 /// AFT or RS-GDF); its derivatives are [`gamma_uks_rsh_derivs`] /
-/// [`gamma_roks_rsh_force`] on that exchange (the ROKS stress and the
-/// unvalidated functionals were refused up front).
+/// [`gamma_roks_rsh_derivs`] on that exchange (the unvalidated functionals
+/// were refused up front).
 fn run_open_ks(s: &PbcSetup, sys: &GammaSystem, o: &OpenOpts) -> Result<OpenParts, FerricError> {
     match &o.method {
         OpenMethod::Uks(f) => run_open_uks(s, sys, o, f),
@@ -1554,7 +1678,7 @@ fn run_open_roks(
         &s.cell, &s.prep, &sys.hc, ints, aux, sizing, &cfg,
     )?;
     let derivs = match &rsh_k {
-        Some(ex) => gamma_roks_rsh_force(s, sys, &r.scf, &cfg, ex)?,
+        Some(ex) => gamma_roks_rsh_derivs(s, sys, &r.scf, &cfg, ex)?,
         None => system_derivatives(s, sys, &r.scf, DerivMethod::Roks(&cfg))?,
     };
     Ok(ks_open_parts!(r, derivs))
@@ -1624,21 +1748,17 @@ fn gamma_uks_rsh_derivs(
     Ok(out)
 }
 
-/// Restricted-open-shell Gamma ROKS force of a range-separated hybrid
-/// (`ferric_pbc::gamma_rsh::gamma_roks_rsh_gradient`): the 1x1x1 k-point
-/// ROKS force on the exchange the SCF ran on (dense AFT or RS-GDF).
-/// `run_roks_gamma` refused the stress (no library entry) before any
-/// integral.
-fn gamma_roks_rsh_force(
+/// Restricted-open-shell Gamma ROKS force / stress of a range-separated
+/// hybrid (`ferric_pbc::gamma_rsh::gamma_roks_rsh_gradient` / `_stress`): the
+/// 1x1x1 k-point ROKS derivative on the exchange the SCF ran on (dense AFT or
+/// RS-GDF; the library's routed Fock guard re-checks the Gamma J).
+fn gamma_roks_rsh_derivs(
     s: &PbcSetup,
     sys: &GammaSystem,
     scf: &ScfResult,
     cfg: &GammaRoksConfig,
     ex: &ferric_pbc::gamma_rsh::GammaRshExchange,
 ) -> Result<Derivs, FerricError> {
-    // `run_roks_gamma` refused the stress before any integral; refuse it
-    // again here rather than silently returning none.
-    ferric_pbc::dft::check_gamma_roks_request(&cfg.functional, &s.derivs.kinds())?;
     let mut out = Derivs::default();
     if s.derivs.gradient {
         let g = ferric_pbc::gamma_rsh::gamma_roks_rsh_gradient(
@@ -1651,6 +1771,16 @@ fn gamma_roks_rsh_force(
             &routed_kgrad(s, sys, ex),
         )?;
         out.gradient = Some(g.grad);
+    }
+    if s.derivs.stress {
+        let scfg = KStressConfig {
+            budget_bytes: routed_budget(s, sys, ex),
+            ..Default::default()
+        };
+        let st = ferric_pbc::gamma_rsh::gamma_roks_rsh_stress(
+            &s.cell, &s.prep, &sys.hcfg, scf, cfg, ex, &scfg,
+        )?;
+        out.stress = Some(Array2::from_shape_fn((3, 3), |(a, b)| st.sigma[a][b]));
     }
     Ok(out)
 }
@@ -1722,10 +1852,6 @@ fn run_open_shell(
         OpenMethod::Uks(f) | OpenMethod::Roks(f) => gamma_rks_preflight(&s, f)?,
         _ => gamma_dense_preflight(&s, false)?,
     }
-    check_deriv_request(
-        &s,
-        matches!(o.method, OpenMethod::Rohf | OpenMethod::Roks(_)),
-    )?;
     let (p, e_nuc, timings_data) = py
         .allow_threads(|| open_shell_driver(&s, &o))
         .map_err(pbc_err(s.fname))?;
@@ -1786,12 +1912,14 @@ fn gamma_open_entry(
 /// auxbasis/memory_budget_gb only with rsgdf, max_eri_gb only with dense,
 /// `range_split` = the opt-in RS-GDF range split on an rsgdf run:
 /// None/False off, True lambda 1, a number > 0 = lambda; a ValueError with
-/// jk="dense". With `with_gradient` / `with_stress` it is accepted for
-/// `run_rhf_gamma` and `run_uhf_gamma` (lambda <= 1; the split forces and
-/// stress are differentiated along the split partition); every other Gamma
-/// route is a ValueError with a derivative request (no split anchor in the
-/// library; `run_*_kpts` on a (1, 1, 1) mesh is the Gamma point). Every Gamma
-/// binding below shares the `range_split` contract.
+/// jk="dense". With `with_gradient` / `with_stress` it is differentiated
+/// along the split partition on every Gamma route (RHF, UHF, RKS, UKS: force
+/// and stress; ROHF, ROKS: force and stress, the latter the routed 1x1x1
+/// k-point stress on the SCF's own fit) for any lambda and any non-meta-GGA
+/// functional and the pure meta-GGAs SCAN / r2SCAN / TPSS (a hybrid meta-GGA
+/// with a split is a ValueError: no anchor; the library gate is
+/// `ferric_pbc::rsgdf::split_gate`). Every Gamma binding below shares the
+/// `range_split` contract.
 ///
 /// `ewald_start` ("staged" | "direct"; exxdiv="ewald" only — passing it with
 /// "none" is a ValueError). Default "staged": converge with exxdiv="none",
@@ -1866,9 +1994,10 @@ fn run_uhf_gamma(
 
 /// Gamma-point periodic **ROHF** (Guest-Saunders Roothaan coupling on one
 /// MO set). Same contract as `run_uhf_gamma` (ewald_start, jk, units,
-/// strictness, with_gradient/with_stress), except that `with_stress=True`
-/// with jk="rsgdf" is a ValueError (the ROHF/ROKS stress exists on the dense
-/// AFT J/K only).
+/// strictness, with_gradient/with_stress); `with_stress=True` with jk="rsgdf"
+/// is the routed 1x1x1 k-point ROHF stress on the SCF's own fit
+/// (`ferric_pbc::gamma_mgga::gamma_rohf_stress_jk`; the native ROHF stress
+/// exists on the dense AFT J/K only).
 ///
 /// KNOWN LIMITATION: ferric's DIIS ROHF does not converge on the periodic
 /// triclinic 4H s+p triplet (the Rust suite's `pbc_rohf.rs` case is
@@ -1930,8 +2059,9 @@ fn run_rohf_gamma(
 
 /// The Gamma UKS / ROKS (`restricted_open`) request gate, before any integral
 /// is built (`pbc_setup` builds none): the library request gate (the
-/// validated RSH force and stress, the SCAN / r2SCAN energy without
-/// derivatives) and the meta-GGA J/K gate (dense-AFT only).
+/// validated RSH force and stress, the SCAN / r2SCAN / TPSS energy, force and
+/// stress on either J) and the meta-GGA J/K gate (the SCAN0 hybrid energy is
+/// dense-AFT only).
 fn check_gamma_open_ks(s: &PbcSetup, functional: &str, restricted_open: bool) -> PyResult<()> {
     use ferric_pbc::dft::check_gamma_uks_request;
     use ferric_pbc::dft::{check_gamma_open_mgga_jk, check_gamma_roks_request};
@@ -1954,13 +2084,19 @@ fn check_gamma_open_ks(s: &PbcSetup, functional: &str, restricted_open: bool) ->
 /// `with_gradient` / `with_stress` run for HSE06 / CAM-B3LYP on either J/K
 /// (`ferric_pbc::gamma_rsh::gamma_uks_rsh_gradient` / `_stress`, the 1x1x1
 /// k-point UKS force and stress on the SCF's own exchange); either for
-/// another range-separated hybrid, and `range_split`, are ValueErrors;
+/// another range-separated hybrid is a ValueError (`range_split` partitions
+/// the exchange's full-Coulomb fit, as it does the Gamma J);
 /// `exact_exchange_fraction` is the short-range `c_sr`,
-/// `madelung` the mixed constant). The pure meta-GGAs SCAN / r2SCAN run as an
-/// ENERGY on `jk="dense"` (`ferric_pbc::dft::gamma_uks`, per-spin tau); their
-/// `with_gradient` / `with_stress`, the RS-GDF J/K and any other meta-GGA are
-/// ValueErrors (`run_uks_kpts` on a (1, 1, 1) mesh, the Gamma point, has the
-/// SCAN / r2SCAN forces and stress); VV10 and double hybrids are refused. Grid: Treutler-Ahlrichs `n_radial` x
+/// `madelung` the mixed constant). The pure meta-GGAs SCAN / r2SCAN / TPSS run as an
+/// ENERGY on either `jk` (`ferric_pbc::dft::gamma_uks`, per-spin tau) and with
+/// `with_gradient` / `with_stress` (`ferric_pbc::gamma_mgga::gamma_uks_mgga_
+/// {gradient,stress}_jk`, the 1x1x1 k-point UKS force and stress on the Gamma
+/// SCF, on the dense-AFT J or, with `jk="rsgdf"`, the `k = 0` RS-GDF fit
+/// rebuilt from the Gamma J's aux basis and config); the SCAN0 hybrid runs as an
+/// ENERGY on `jk="dense"` only, as do TPSSh and the range-separated LC-TMLYP
+/// (their `with_gradient` / `with_stress` and `jk="rsgdf"` are ValueErrors);
+/// any other meta-GGA (a raw component such as MGGA_X_TPSS) is a ValueError;
+/// VV10 and double hybrids are refused. Grid: Treutler-Ahlrichs `n_radial` x
 /// Lebedev `n_angular` per atom with SSF partitioning over periodic images
 /// within `neighbour_cutoff` (Å; None = max(10 Bohr, covering-radius
 /// bound)). `neighbour_switch` W (Å, default 0.0 = the hard cutoff, issue
@@ -2043,10 +2179,13 @@ fn run_uks_gamma(
 /// separated hybrids included (`ferric_pbc::gamma_rsh::gamma_roks_any_keep`):
 /// their `with_gradient` runs for HSE06 / CAM-B3LYP on either J/K
 /// (`ferric_pbc::gamma_rsh::gamma_roks_rsh_gradient`, the 1x1x1 k-point ROKS
-/// force on the SCF's own exchange); their `with_stress` is a ValueError (no
-/// Gamma library entry; `run_roks_kpts` on a (1, 1, 1) mesh, the Gamma
-/// point, has it). `with_stress=True` with jk="rsgdf" is a ValueError, as
-/// for ROHF.
+/// force on the SCF's own exchange), and so does their `with_stress`
+/// (`ferric_pbc::gamma_rsh::gamma_roks_rsh_stress`, the 1x1x1 k-point ROKS
+/// stress on the SCF's own exchange, dense AFT or RS-GDF), and SCAN / r2SCAN /
+/// TPSS's (the routed 1x1x1 k-point ROKS stress); so does the plain
+/// (LDA / GGA / global-hybrid) ROKS `with_stress=True` with jk="rsgdf"
+/// (`ferric_pbc::gamma_mgga::gamma_roks_stress_jk`, as for ROHF: the native
+/// stress has no RS-GDF entry, the routed one rebuilds the `k = 0` fit).
 ///
 /// KNOWN LIMITATION (shared with `run_rohf_gamma`): the zero-XC ROHF limit
 /// does not converge on the triclinic 4H s+p triplet; ROKS with a real
@@ -2055,9 +2194,14 @@ fn run_uks_gamma(
 /// Validated: for one electron ROKS == UKS (H atom, a = 4 Bohr, SSF 75x302,
 /// LDA -0.667583328116).
 ///
-/// The pure meta-GGAs SCAN / r2SCAN run as an ENERGY on `jk="dense"`
-/// (`ferric_pbc::rohf::gamma_roks`, DIIS solver); their `with_gradient` /
-/// `with_stress`, the RS-GDF J/K and any other meta-GGA are ValueErrors.
+/// The pure meta-GGAs SCAN / r2SCAN / TPSS run as an ENERGY on either `jk`
+/// (`ferric_pbc::rohf::gamma_roks`, DIIS solver) and with `with_gradient` /
+/// `with_stress` (`ferric_pbc::gamma_mgga::gamma_roks_mgga_{gradient,stress}_jk`,
+/// the 1x1x1 k-point ROKS force and stress on the Gamma SCF, on the SCF's own
+/// J: the dense-AFT kernels or the rebuilt `k = 0` RS-GDF fit); the SCAN0 hybrid
+/// runs as an ENERGY on `jk="dense"` only (its `with_gradient` / `with_stress`
+/// and `jk="rsgdf"` are ValueErrors), as do TPSSh and LC-TMLYP; any other
+/// meta-GGA (a raw component such as MGGA_X_TPSS) is a ValueError.
 ///
 /// `max_iter=None` takes the `GammaRoksConfig::new` default: 600 with a
 /// 0.05 Ha ramped level shift for a hybrid (a > 0, a DIIS robustness default
@@ -2292,11 +2436,17 @@ fn gamma_rsh_derivatives(
 /// built with its gradient pieces). Each is `None` when not requested. The
 /// SCF must converge (a derivative at a non-stationary density is refused).
 ///
-/// Meta-GGA: only the pure SCAN / r2SCAN / TPSS. Their with_gradient /
-/// with_stress route the Gamma SCF through the 1x1x1 k-point force / stress
-/// (`ferric_pbc::gamma_mgga`) on the dense-AFT J; with jk="rsgdf" they are a
-/// ValueError. The extra 1x1x1 kernels (32 nao^4 bytes) count against
-/// `max_eri_gb`.
+/// Meta-GGA: only the pure SCAN / r2SCAN / TPSS and the global hybrids
+/// SCAN0 / TPSSh (energy, with_gradient and with_stress), and the
+/// range-separated LC-TMLYP (ENERGY only). The derivatives route
+/// the Gamma SCF through the 1x1x1 k-point force / stress
+/// (`ferric_pbc::gamma_mgga`) on the J the SCF ran on: the dense-AFT J, or
+/// (jk="rsgdf", SCAN / r2SCAN / TPSS only) the `k = 0` RS-GDF fit rebuilt from
+/// the Gamma J's aux basis and config; the SCAN0 / TPSSh derivatives with
+/// jk="rsgdf" are a ValueError. On
+/// jk="dense" the extra 1x1x1 kernels (32 nao^4 bytes) count against
+/// `max_eri_gb`; the routed J/K and hcore stay resident and are charged to the
+/// derivative memory budget.
 ///
 /// Range-separated hybrids (HSE06, CAM-B3LYP, wB97X): J from the Gamma J/K,
 /// the attenuated K from the k = 0 point of the k-point range-separated
@@ -2305,8 +2455,8 @@ fn gamma_rsh_derivatives(
 /// (`ferric_pbc::gamma_rsh::gamma_rks_rsh_gradient` / `_stress`: the 1x1x1
 /// k-point force and stress on the SCF's own exchange; another
 /// range-separated hybrid is a ValueError). `range_split` with an RSH
-/// functional
-/// is a ValueError (it would shape the Gamma J only), and the
+/// functional partitions the full-Coulomb fit of the exchange as it does the
+/// Gamma J (the attenuated erf fit has no short-range sum), and the
 /// result's `exact_exchange_fraction` is the short-range `c_sr`, `madelung`
 /// the mixed `c_sr v_M + (c_lr - c_sr) v_M^LR(omega)` constant. wB97X-V stays
 /// refused (VV10).
@@ -3218,8 +3368,8 @@ fn krhf_driver(
 /// `range_split` (jk="rsgdf" only): the opt-in RS-GDF range split, the
 /// Gamma bindings' contract (None/False off, True lambda 1, a number > 0 =
 /// lambda; ValueError with jk="dense"). With `with_gradient` / `with_stress`
-/// it is differentiated (lambda <= 1; RHF / UHF, ROHF and RKS / ROKS PBE0 at a
-/// k-point mesh).
+/// it is differentiated at any lambda (every k-point route, any
+/// non-meta-GGA functional).
 ///
 /// Validated vs crates/ferric-pbc/tests/pbc_krhf.rs (PySCF 2.13 KRHF,
 /// AFTDF): H2 / STO-3G (PySCF digits), a = 4 Bohr, Gamma-centred 1x1x2:
@@ -3366,7 +3516,7 @@ fn run_uhf_kpts(
 
 /// Which k-point Kohn-Sham driver a binding runs: the functional families
 /// each supports differ (RKS, UKS and ROKS take the pure meta-GGAs SCAN /
-/// r2SCAN and range-separated hybrids; TPSS is RKS only).
+/// r2SCAN / TPSS and range-separated hybrids).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KKsKind {
     Closed,
@@ -3398,10 +3548,10 @@ impl KKsKind {
 /// derivative gate sees the J/K (`s.aux`) and the request (`s.derivs`).
 ///
 /// Energy gate: LDA, GGA, global hybrids and range-separated hybrids
-/// everywhere; the pure meta-GGAs SCAN / r2SCAN on RKS, UKS and ROKS (the
-/// open-shell ones through the library `resolve_kuks_functional` /
-/// `resolve_kroks_functional`; the ROKS meta-GGA runs on the dense-AFT J/K
-/// only, which `solve_kroks` checks); TPSS on RKS only. The force and stress
+/// everywhere; the pure meta-GGAs SCAN / r2SCAN / TPSS on RKS, UKS and ROKS,
+/// the SCAN0 / TPSSh hybrids and the range-separated LC-TMLYP on RKS, UKS and
+/// ROKS (energy; the open-shell ones through the library `resolve_kuks_functional` /
+/// `resolve_kroks_functional`, either J/K). The force and stress
 /// gate is the library allowlist `ferric_pbc::kxcgrad::check_deriv_functional`,
 /// independent of the energy gate, so widening the energy path cannot
 /// silently enable a derivative.
@@ -3425,11 +3575,11 @@ fn check_kpoint_ks_support(
         let what = match kind {
             KKsKind::Closed => {
                 "LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals (plus \
-                 range-separated hybrids) only"
+                 the SCAN0 / TPSSh hybrids and range-separated hybrids) only"
             }
             KKsKind::Unrestricted | KKsKind::RestrictedOpen => {
-                "LDA, GGA, global-hybrid and SCAN / r2SCAN meta-GGA functionals (plus \
-                 range-separated hybrids) only"
+                "LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals (plus \
+                 the SCAN0 / TPSSh hybrids, LC-TMLYP and range-separated hybrids) only"
             }
         };
         val_err(format!(
@@ -3437,15 +3587,6 @@ fn check_kpoint_ks_support(
             kind.label()
         ))
     })?;
-    if kind == KKsKind::RestrictedOpen
-        && s.aux.is_some()
-        && ferric_pbc::dft::is_meta_gga_name(functional)
-    {
-        return Err(val_err(format!(
-            "{fname}: functional {functional:?}: the k-point ROKS SCAN / r2SCAN energy is \
-             validated on the dense-AFT J/K only; use jk=\"dense\""
-        )));
-    }
     for (_, what) in s.derivs.named() {
         ferric_pbc::kxcgrad::check_kpoint_deriv_functional(
             kind.deriv_spin(),
@@ -3593,22 +3734,27 @@ fn krks_driver(
 }
 
 /// Closed-shell **k-point RKS** (LDA / GGA / global hybrids, the pure
-/// meta-GGAs SCAN / r2SCAN / TPSS and range-separated
-/// hybrids) on a `mesh = (n1, n2, n3)` k-mesh. Mesh/centring/jk/SCF-threshold
+/// meta-GGAs SCAN / r2SCAN / TPSS, the hybrid meta-GGAs SCAN0 / TPSSh and
+/// range-separated hybrids) on a `mesh = (n1, n2, n3)` k-mesh. Mesh/centring/jk/SCF-threshold
 /// contract as `run_rhf_kpts`; functional and grid (`n_radial`, `n_angular`,
 /// `neighbour_cutoff` in Å) as `run_rks_gamma`. Refused with a ValueError
 /// naming the gap: an open shell (use `run_uks_kpts` / `run_roks_kpts`),
-/// other meta-GGAs, VV10, TPSS derivatives on `jk="rsgdf"`. Range-separated hybrids (HSE06,
+/// other meta-GGAs (M06-2X, r2SCAN0, ...), VV10, the SCAN0 / TPSSh derivatives
+/// on `jk="rsgdf"`. Range-separated hybrids (HSE06,
 /// CAM-B3LYP, wB97X; `ferric_pbc::rsh`) run on either J/K; their
-/// `with_gradient` / `with_stress` (HSE06, CAM-B3LYP; other range-separated
-/// hybrids are ValueErrors) run on either J/K (on `jk="rsgdf"` through the
-/// attenuated fit of the SCF's own RS-GDF build). `with_stress=True` computes the analytic
+/// `with_gradient` / `with_stress` (every libxc range-separated GGA hybrid:
+/// HSE06, CAM-B3LYP, wB97X, LRC-wPBE and wB97 are finite-difference tested)
+/// run on either J/K (on `jk="rsgdf"` through the
+/// attenuated fit of the SCF's own RS-GDF build). SCAN / r2SCAN / TPSS
+/// `with_gradient` / `with_stress` run on either J/K. `with_stress=True` computes the analytic
 /// stress (`result.stress()`, Hartree/Bohr³), `with_gradient=True` the analytic
 /// nuclear gradient (`result.gradient()`, natoms x 3, dE/dR in Hartree/Bohr
 /// per cell, the force on ONE copy of each atom of the mesh's supercell; XC on
 /// the energy's own grid; a hybrid uses the SCF's exxdiv) on the J/K the SCF
-/// ran on; `range_split` with a range-separated hybrid is a ValueError, and
-/// with a derivative it is accepted for PBE0 only (lambda <= 1). With `with_gradient` (and
+/// ran on; `range_split` (jk="rsgdf") also partitions the full-Coulomb fit of
+/// a range-separated hybrid's exchange, and with a derivative it is accepted
+/// for any non-meta-GGA functional and SCAN / r2SCAN / TPSS at any lambda (a
+/// hybrid meta-GGA with a split is a ValueError, the library gate). With `with_gradient` (and
 /// for finite-difference checks) set `neighbour_cutoff` (Å) explicitly: the
 /// default depends on the atom positions in a large sparse cell and the force
 /// omits that dependence. ECP cells are supported, derivatives included. A 1x1x1 Gamma mesh equals
@@ -3827,8 +3973,9 @@ fn kroks_driver(
     Ok((r, derivs))
 }
 
-/// **k-point UKS** (LDA / GGA / global hybrids, plus SCAN / r2SCAN (energy
-/// on either J/K, force and stress on `jk="dense"`) and range-separated (CAM) GGA
+/// **k-point UKS** (LDA / GGA / global hybrids, plus SCAN / r2SCAN / TPSS (energy,
+/// force and stress on either J/K), the SCAN0 / TPSSh hybrid meta-GGAs and
+/// the range-separated LC-TMLYP (energy only) and range-separated (CAM) GGA
 /// hybrids as an energy on either J/K (any libxc one is accepted; "HSE06" and
 /// "HYB_GGA_XC_CAM_B3LYP" are pinned, open-shell "HYB_GGA_XC_WB97X" is
 /// accepted, not pinned) with `with_gradient` / `with_stress` for HSE06 /
@@ -3844,11 +3991,12 @@ fn kroks_driver(
 /// (`result.stress()`, 3 x 3, Hartree/Bohr³) of the converged SCF on the J/K
 /// it ran on, XC on the energy's own grid; set `neighbour_cutoff` explicitly
 /// for finite-difference checks. Refused with a ValueError naming the gap:
-/// `with_gradient` / `with_stress` for a range-separated hybrid other than
-/// HSE06 / CAM-B3LYP (wB97X), a meta-GGA force or stress with `jk="rsgdf"`
-/// (the RS-GDF energy runs, `ferric_pbc::kuks::solve_kuks`), other
-/// meta-GGAs, VV10 / double
-/// hybrids, and `range_split` with derivatives (UKS has no split anchor). ECP cells are
+/// other meta-GGAs, TPSSh and the open-shell hybrid meta-GGA derivatives
+/// (SCAN0 has an open-shell energy only), VV10 / double hybrids, and
+/// `range_split` with a meta-GGA derivative (no split anchor). The pure
+/// meta-GGAs SCAN / r2SCAN / TPSS run with force and stress on either J/K
+/// (#492), as does every libxc
+/// range-separated GGA hybrid (wB97X included). ECP cells are
 /// supported, derivatives included. For a range-separated hybrid
 /// `exact_exchange_fraction` is the short-range `c_sr` and `madelung` the
 /// mixed constant.
@@ -4014,15 +4162,16 @@ fn kpoint_open_entry(
 
 /// **k-point ROKS** (restricted open-shell Kohn-Sham; LDA / GGA / global
 /// hybrids, and range-separated (CAM) GGA hybrids on either J/K
-/// (`ferric_pbc::kroks::solve_kroks`), and the pure meta-GGAs SCAN / r2SCAN
-/// on `jk="dense"` with their force and stress (the RS-GDF J/K and TPSS are
-/// ValueErrors); Roothaan effective Fock) on a k-mesh. Arguments and result as
+/// (`ferric_pbc::kroks::solve_kroks`), and the pure meta-GGAs SCAN / r2SCAN /
+/// TPSS on either J/K with their force and stress (#492), and the SCAN0 / TPSSh
+/// hybrids and LC-TMLYP as an energy (no force or stress); Roothaan effective
+/// Fock) on a k-mesh. Arguments and result as
 /// `run_uks_kpts`; `mo_energy` / `mo_energy_beta` are `c† F_σ c` per k in the
 /// Roothaan orbital order. The derivatives run on the dense-AFT and the
-/// unsplit RS-GDF J/K, range-separated hybrids included for HSE06 /
-/// CAM-B3LYP, and on the dense-AFT J/K for SCAN / r2SCAN
+/// unsplit RS-GDF J/K, range-separated hybrids included (every libxc
+/// range-separated GGA hybrid), and for SCAN / r2SCAN / TPSS
 /// (`ferric_pbc::kuxcgrad::kpoint_roks_gradient`,
-/// `ferric_pbc::kuxcstress::kpoint_roks_stress`; wB97X is a ValueError). The
+/// `ferric_pbc::kuxcstress::kpoint_roks_stress`). The
 /// stress gate is the ROHF orbital gradient (converge `grad_conv` well below
 /// 1e-5). `level_shift=None` (default) is the solver's automatic virtual
 /// shift: 0.05 Ha (ramped out at convergence) for a hybrid, 0 otherwise; a

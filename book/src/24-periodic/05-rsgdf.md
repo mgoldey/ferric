@@ -301,7 +301,9 @@ compact-auxiliary blocks of non-smooth pairs in real space, and moves the rest
 to $\mathbf G$ space with the full kernel. For $\lambda \le 1$ every moved
 product has $1/p + 1/\alpha \ge 1/\eta^2$, so its transform decays at least as
 fast as $e^{-G^2/4\eta^2}$ and needs no $\mathbf G$ beyond the existing
-sphere. The $\mathbf G = 0$ subtraction then takes the kept charges,
+sphere. (For $\lambda > 1$ they may not, so the split energy drifts from the unsplit one; the
+force and stress stay the exact derivatives of the split energy, checked against a finite
+difference of it up to $\lambda = 12$.) The $\mathbf G = 0$ subtraction then takes the kept charges,
 $J3 \mathrel{-}= c_0(S - S_{ss})q_c^{\mathsf T}$ and
 $J2 \mathrel{-}= c_0q_cq_c^{\mathsf T}$
 (`crates/ferric-pbc/src/rsgdf/split.rs`, module documentation).
@@ -414,7 +416,7 @@ the $\mathbf G = 0$-dropped kernel, and the build stops with that message.
 | `[cell] jk`, `jk=` | `"dense"`, `"rsgdf"` | `"dense"` | the J/K builder |
 | `[cell] auxbasis`, `auxbasis=` | basis name, e.g. `"cc-pvdz-ri"` | none (required for `rsgdf`) | the fitting basis |
 | `[cell] gdf_omega`, `gdf_omega=` | positive, in `unit`$^{-1}$, or `"auto"` | 1 Bohr$^{-1}$ | the fit's $\eta$; any value gives the same energy to the fitting precision, and moves work between the real-space and reciprocal sums |
-| `[cell] range_split` | `false`, `true` ($\lambda = 1$), or $\lambda > 0$ | `false` | moves the short-range blocks whose transform converges in the long-range sphere into $\mathbf G$ space; Gamma point or `kmesh`; forces and stress for the routes `ferric_pbc::rsgdf::split_gate` anchors ($\lambda \le 1$: Gamma RHF / UHF; `kmesh` RHF, UHF, ROHF, RKS / ROKS PBE0); refused with a range-separated hybrid |
+| `[cell] range_split` | `false`, `true` ($\lambda = 1$), or $\lambda > 0$ | `false` | moves the short-range blocks whose transform converges in the long-range sphere into $\mathbf G$ space; Gamma point or `kmesh`; forces and stress on every route `ferric_pbc::rsgdf::split_gate` anchors (all SCF routes, LDA / GGA / global hybrids, any $\lambda$; not a meta-GGA, not the Gamma stress of plain, non-range-separated ROHF / ROKS); with a range-separated hybrid it partitions the full-Coulomb fit of the exchange (the erf-attenuated fit has no short-range sum) |
 | `[cell] sr_column_rotation` | `true`, `false` | on with `rsgdf` | evaluates the SR walk on column-rotated general contractions, back-transformed exactly |
 | `[memory] budget_gb`, `memory_budget_gb=` | GB | auto | the ledger |
 

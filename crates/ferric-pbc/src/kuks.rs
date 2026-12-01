@@ -1,5 +1,6 @@
 //! k-point open-shell Kohn-Sham DFT (`solve_kuks`: LDA, GGA, global hybrids,
-//! and the pure SCAN / r2SCAN meta-GGAs, energy only):
+//! the pure SCAN / r2SCAN / TPSS meta-GGAs and the SCAN0 / TPSSh / LC-TMLYP
+//! hybrids, energy only):
 //! the spin-polarized generalization of [`crate::kdft`] on the SCF skeleton
 //! of [`crate::kuscf`] (k-point UHF).
 //!
@@ -25,9 +26,14 @@
 //! ewald from that density) and the per-spin gaps are checked against
 //! `a·v_M`.
 //!
-//! Meta-GGA (issue #355): ONLY the pure SCAN / r2SCAN, on the dense-AFT or
-//! the RS-GDF J/K (any other meta-GGA and a meta-GGA hybrid are refused by
-//! name; a pure meta-GGA has no exact exchange, so the J/K route enters only
+//! Meta-GGA (issue #355): ONLY the pure SCAN / r2SCAN / TPSS (TPSS since #492:
+//! PySCF `KUKS` / `KROKS` pins, `tests/pbc_kopen_tpss.rs`) and (issue #492) the
+//! SCAN0 / TPSSh global hybrids and the range-separated LC-TMLYP, on the
+//! dense-AFT or the RS-GDF J/K (any other meta-GGA and hybrid meta-GGA are
+//! refused by name; the hybrids add only the unchanged hybrid K (`a K`, or the
+//! attenuated K), anchored in `tests/pbc_mgga_hybrid_open.rs` and
+//! `tests/pbc_open_tpssh_lctmlyp.rs`, and have no force or stress; a pure
+//! meta-GGA has no exact exchange, so the J/K route enters only
 //! through `J`, and the tau path is the same object on both routes,
 //! `tests/pbc_kuks_mgga_rsgdf.rs`, issue #492). The
 //! per-spin kinetic-energy density is
@@ -110,8 +116,8 @@ pub enum KUksMggaMutation {
 }
 
 /// The functional gate of [`solve_kuks`]: everything
-/// [`resolve_periodic_functional`] accepts, plus ONLY the pure SCAN / r2SCAN
-/// meta-GGAs (the spin-resolved tau term is validated for those alone).
+/// [`resolve_periodic_functional`] accepts, plus ONLY the pure SCAN / r2SCAN /
+/// TPSS meta-GGAs (the spin-resolved tau term is validated for those alone).
 pub fn resolve_kuks_functional(name: &str) -> Result<(), FerricError> {
     resolve_open_shell_k_functional(name, "UKS")
 }
@@ -119,19 +125,37 @@ pub fn resolve_kuks_functional(name: &str) -> Result<(), FerricError> {
 /// The functional gate shared by the k-point UKS and ROKS SCFs (both run on
 /// [`KPeriodicXcPolarized`]); `route` names the SCF in the refusal.
 pub(crate) fn resolve_open_shell_k_functional(name: &str, route: &str) -> Result<(), FerricError> {
-    // A range-separated hybrid goes through the RSH resolver (it refuses
-    // range-separated meta-GGA, VV10 and double hybrids); the meta-GGA gate
-    // below is for the global functionals only.
+    // A range-separated hybrid goes through the RSH resolver (it refuses a
+    // range-separated meta-GGA other than the validated LC-TMLYP energy, VV10
+    // and double hybrids); the meta-GGA gate below is for the global
+    // functionals only.
     let range_separated = ferric_dft::libxc::xc_def_from_name(name)
         .map(|d| d.cam.is_some())
         .unwrap_or(false);
     if range_separated {
+        if crate::dft::is_meta_gga_name(name)
+            && !crate::kxcgrad::is_validated_open_mgga_energy(name)
+        {
+            // Only the LC-TMLYP energy is validated open shell; any other
+            // range-separated meta-GGA (VV10, raw names) stays refused.
+            return Err(PeriodicDftError::Unsupported {
+                feature: "range-separated meta-GGA",
+                reason: format!(
+                    "{name}: the range-separated meta-GGA energy is validated for \
+                     HYB_MGGA_XC_LC_TMLYP only (k-point {route})"
+                ),
+            }
+            .into());
+        }
         crate::rsh::resolve_periodic_functional_rsh(name)?;
     } else if crate::dft::is_meta_gga_name(name) {
-        if !crate::kxcgrad::is_validated_mgga(name) {
+        if !crate::kxcgrad::is_validated_open_mgga_energy(name) {
             return Err(PeriodicDftError::Unsupported {
                 feature: "meta-GGA",
-                reason: format!("{name}: k-point {route} supports only the pure SCAN / r2SCAN"),
+                reason: format!(
+                    "{name}: k-point {route} supports only the pure SCAN / r2SCAN / TPSS, the \
+                     SCAN0 / TPSSh hybrids and LC-TMLYP"
+                ),
             }
             .into());
         }

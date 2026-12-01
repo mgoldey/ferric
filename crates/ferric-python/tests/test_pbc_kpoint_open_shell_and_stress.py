@@ -183,7 +183,9 @@ def _scaled(atoms, a, s):
 # ───────────────────────────────────────────────────── closed-shell RKS ──
 
 
-@pytest.mark.parametrize("functional", ["LDA", "PBE", "PBE0", "SCAN", "r2SCAN"])
+@pytest.mark.parametrize(
+    "functional", ["LDA", "PBE", "PBE0", "SCAN", "r2SCAN", "SCAN0", "TPSSh"]
+)
 def test_rks_stress_trace_matches_isotropic_strain(basis, functional):
     r = _rks(H2_ATOMS, basis, functional, with_stress=True)
     assert r.converged
@@ -211,7 +213,9 @@ def test_rks_stress_trace_matches_isotropic_strain(basis, functional):
 # through the 1x1x1 k-point derivatives, so the 1x1x1 binding is their glue
 # comparator here (independent anchors: FD of the Gamma energy in
 # crates/ferric-pbc/tests/pbc_gamma_mgga_derivs.rs).
-@pytest.mark.parametrize("functional", ["PBE", "PBE0", "SCAN", "TPSS"])
+@pytest.mark.parametrize(
+    "functional", ["PBE", "PBE0", "SCAN", "TPSS", "SCAN0", "TPSSh"]
+)
 def test_rks_one_point_mesh_equals_the_gamma_binding_force_and_stress(
     basis, functional
 ):
@@ -241,7 +245,7 @@ def test_rks_one_point_mesh_equals_the_gamma_binding_force_and_stress(
     assert dg < GAMMA_BAR and ds < GAMMA_BAR
 
 
-@pytest.mark.parametrize("functional", ["SCAN", "r2SCAN", "TPSS"])
+@pytest.mark.parametrize("functional", ["SCAN", "r2SCAN", "TPSS", "SCAN0", "TPSSh"])
 def test_meta_gga_force_matches_fd_of_own_energy(basis, functional):
     r = _rks(H2_ATOMS, basis, functional, with_gradient=True)
     assert r.converged and r.functional == functional
@@ -546,70 +550,37 @@ def test_monkhorst_pack_full_stress_tensor_matches_fd(basis, route):
 
 
 def test_open_shell_refusals_have_exact_wording(basis):
-    # k-point ROKS SCAN / r2SCAN: the energy, force and stress run on the
-    # dense J/K (#498, test_pbc_open_shell_mgga_energy.py,
-    # test_pbc_kroks_mgga_derivs.py); the RS-GDF J/K is refused by name.
-    for f in ("SCAN", "r2SCAN"):
-        with pytest.raises(
-            ValueError,
-            match=rf'^run_roks_kpts: functional "{f}": the k-point ROKS SCAN / r2SCAN '
-            r'energy is validated on the dense-AFT J/K only; use jk="dense"$',
-        ):
-            _roks(H3_ATOMS, basis, f, jk="rsgdf", auxbasis="cc-pvdz-ri")
-    # Any other meta-GGA is refused by the library gate itself.
+    # k-point ROKS SCAN / r2SCAN / TPSS run on either J/K since #492
+    # (test_pbc_kopen_functionals.py); a raw meta-GGA component name is
+    # refused by the library gate itself.
     with pytest.raises(
         ValueError,
-        match=r'^run_roks_kpts: functional "TPSS": .*k-point ROKS supports only the '
-        r"pure SCAN / r2SCAN.*k-point ROKS supports LDA, GGA, global-hybrid and "
-        r"SCAN / r2SCAN meta-GGA functionals",
+        match=r'^run_roks_kpts: functional "MGGA_X_TPSS": .*k-point ROKS supports only the '
+        r"pure SCAN / r2SCAN / TPSS.*k-point ROKS supports LDA, GGA, global-hybrid and "
+        r"SCAN / r2SCAN / TPSS meta-GGA functionals",
     ):
-        _roks(H3_ATOMS, basis, "TPSS")
-    # Open-shell range-separated hybrids: the HSE06 / CAM-B3LYP force and
-    # stress run on either J/K (#498, test_pbc_rsh_open_mgga_derivs.py); an
-    # unvalidated one (wB97X) is refused by name, per requested derivative.
-    wb = "HYB_GGA_XC_WB97X"
-    msg = (
-        rf"General error: {wb}: the range-separated hybrid force and stress are "
-        r"validated for HSE06 / CAM-B3LYP \(HYB_GGA_XC_CAM_B3LYP\) only; "
-        rf"{wb} runs as an energy$"
-    )
-    for run, kw, want in (
-        (_uks, {"with_stress": True}, rf"^run_uks_kpts: with_stress: {msg}"),
-        (
-            _uks,
-            {"with_gradient": True, "jk": "rsgdf", "auxbasis": "cc-pvdz-ri"},
-            rf"^run_uks_kpts: with_gradient: {msg}",
-        ),
-        (_roks, {"with_gradient": True}, rf"^run_roks_kpts: with_gradient: {msg}"),
-        (_roks, {"with_stress": True}, rf"^run_roks_kpts: with_stress: {msg}"),
-    ):
-        with pytest.raises(ValueError, match=want):
-            run(H3_ATOMS, basis, wb, **kw)
-    # Open-shell TPSS stays refused by the energy gate (SCAN / r2SCAN derivatives
-    # run on either J/K).
+        _roks(H3_ATOMS, basis, "MGGA_X_TPSS")
     with pytest.raises(
         ValueError,
-        match=r'^run_uks_kpts: functional "TPSS": .*k-point UKS supports only the '
-        r"pure SCAN / r2SCAN",
+        match=r'^run_uks_kpts: functional "MGGA_X_TPSS": .*k-point UKS supports only the '
+        r"pure SCAN / r2SCAN / TPSS",
     ):
         _uks(
-            H3_ATOMS, basis, "TPSS", with_stress=True, jk="rsgdf", auxbasis="cc-pvdz-ri"
-        )
-    # Closed-shell range-separated hybrid derivatives: validated functionals
-    # only (on either J/K).
-    with pytest.raises(
-        ValueError,
-        match=r"^run_rks_kpts: with_stress: General error: HYB_GGA_XC_WB97X: the "
-        r"range-separated hybrid force and stress are validated for HSE06 / CAM-B3LYP",
-    ):
-        _rks(
-            H2_ATOMS,
+            H3_ATOMS,
             basis,
-            "HYB_GGA_XC_WB97X",
+            "MGGA_X_TPSS",
             with_stress=True,
             jk="rsgdf",
             auxbasis="cc-pvdz-ri",
         )
+    # Range-separated hybrids with a VV10 term stay refused (the derivative
+    # allowlist is every libxc range-separated GGA hybrid since #492).
+    with pytest.raises(ValueError, match="VV10"):
+        _uks(H3_ATOMS, basis, "wB97X-V", with_stress=True)
+    with pytest.raises(ValueError, match="VV10"):
+        _roks(H3_ATOMS, basis, "wB97X-V", with_gradient=True)
+    with pytest.raises(ValueError, match="VV10"):
+        _rks(H2_ATOMS, basis, "wB97X-V", with_stress=True)
 
 
 def test_restricted_open_shell_derivatives_run_on_rsgdf(basis):
@@ -622,18 +593,39 @@ def test_restricted_open_shell_derivatives_run_on_rsgdf(basis):
     assert r.converged and np.isfinite(r.stress()).all()
 
 
-def test_range_split_with_derivatives_is_refused(basis):
-    with pytest.raises(
-        ValueError, match="range_split with a force or stress.*k-point UKS"
-    ):
+def test_range_split_with_derivatives_is_refused_for_a_hybrid_meta_gga(basis):
+    # The library gate (`check_range_split_deriv`) serves every non-meta-GGA
+    # route at any lambda (test_pbc_range_split_derivs.py owns the physics): a
+    # hybrid meta-GGA with a split has no anchor and is refused by name, before any SCF.
+    kw = dict(jk="rsgdf", auxbasis="cc-pvdz-ri", range_split=True)
+    for deriv in ("with_gradient", "with_stress"):
+        with pytest.raises(
+            ValueError,
+            match="SCAN0.*hybrid meta-GGA",
+        ):
+            _uks(H3_ATOMS, basis, "SCAN0", **kw, **{deriv: True})
+    # A non-finite lambda is refused too.
+    with pytest.raises(ValueError, match="range_split"):
         _uks(
             H3_ATOMS,
             basis,
             jk="rsgdf",
             auxbasis="cc-pvdz-ri",
-            range_split=True,
+            range_split=float("nan"),
             with_stress=True,
         )
+
+
+def test_range_split_with_derivatives_runs_for_the_lifted_k_uks_route(basis):
+    r = _uks(
+        H3_ATOMS,
+        basis,
+        jk="rsgdf",
+        auxbasis="cc-pvdz-ri",
+        range_split=True,
+        with_stress=True,
+    )
+    assert r.converged and np.isfinite(r.stress()).all()
 
 
 # ──────────────────────────────────────────────────── ECP cells ──

@@ -91,18 +91,29 @@ pub fn rsh_of(f: &str) -> RshParams {
     resolve_periodic_functional_rsh(f).unwrap().2.unwrap()
 }
 
+/// Max absolute residual; a non-finite one is `INFINITY` (`f64::max` would
+/// drop a NaN and let a tolerance assertion pass).
 pub fn diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    (a - b).iter().fold(0.0_f64, |m, x| m.max(x.abs()))
+    (a - b).iter().fold(0.0_f64, |m, x| worst(m, *x))
 }
 
+/// [`diff`] for 3x3 strain derivatives.
 pub fn mdiff(a: &Mat3, b: &Mat3) -> f64 {
     let mut m = 0.0_f64;
     for i in 0..3 {
         for j in 0..3 {
-            m = m.max((a[i][j] - b[i][j]).abs());
+            m = worst(m, a[i][j] - b[i][j]);
         }
     }
     m
+}
+
+fn worst(m: f64, r: f64) -> f64 {
+    if r.is_finite() {
+        m.max(r.abs())
+    } else {
+        f64::INFINITY
+    }
 }
 
 // ------------------------------------------------------------------ Gamma
@@ -175,8 +186,18 @@ pub struct G {
     pub scf: ferric_scf::result::ScfResult,
 }
 
+thread_local! {
+    /// `Some(lambda)`: every RS-GDF build of this test thread (the Gamma J and the exchange's
+    /// full-Coulomb fit) runs the range split at `lambda`; unset is the unsplit build.
+    pub static SPLIT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
 fn kcfg(exxdiv: ExxDiv) -> KRsGdfConfig {
-    gdf_cfg(LINDEP, exxdiv)
+    let mut c = gdf_cfg(LINDEP, exxdiv);
+    c.gdf.range_split = SPLIT
+        .with(|s| s.get())
+        .map(ferric_pbc::rsgdf::RangeSplit::new);
+    c
 }
 
 fn dense_k(
@@ -328,7 +349,7 @@ pub fn gamma_force(g: &G) -> Result<KRksGradient, FerricError> {
     }
 }
 
-/// The routed Gamma RKS stress of `g`.
+/// The routed Gamma stress of `g` (`gamma_{rks,uks,roks}_rsh_stress`).
 pub fn gamma_stress(g: &G) -> Result<KRksStress, FerricError> {
     match &g.cfg {
         GCfg::R(d) => gamma_rks_rsh_stress(
@@ -349,7 +370,15 @@ pub fn gamma_stress(g: &G) -> Result<KRksStress, FerricError> {
             &g.ex,
             &kstress_cfg(),
         ),
-        GCfg::Ro(_) => panic!("the Gamma ROKS RSH stress has no routed entry"),
+        GCfg::Ro(d) => ferric_pbc::gamma_rsh::gamma_roks_rsh_stress(
+            &g.cell,
+            &g.prep,
+            &hcore_cfg(),
+            &g.scf,
+            d,
+            &g.ex,
+            &kstress_cfg(),
+        ),
     }
 }
 
@@ -481,7 +510,7 @@ pub fn k1_force(k: &K1, f: &str, exxdiv: ExxDiv) -> KRksGradient {
     .unwrap()
 }
 
-/// The 1x1x1 k-point RKS stress of `k`.
+/// The 1x1x1 k-point stress of `k` (RKS, UKS or ROKS).
 pub fn k1_stress(k: &K1, f: &str, exxdiv: ExxDiv) -> KRksStress {
     let jk = k
         .kept
@@ -510,7 +539,20 @@ pub fn k1_stress(k: &K1, f: &str, exxdiv: ExxDiv) -> KRksStress {
                 spin_mutation: None,
             },
         ),
-        KScf::Ro(_) => panic!("the Gamma ROKS RSH stress has no routed entry"),
+        KScf::Ro(r) => ferric_pbc::kuxcstress::kpoint_roks_stress(
+            c,
+            p,
+            m,
+            h,
+            &k.hk,
+            jk,
+            r,
+            f,
+            &ferric_pbc::kuxcstress::KUksStressConfig {
+                base: cfg,
+                spin_mutation: None,
+            },
+        ),
     }
     .unwrap()
 }
@@ -543,7 +585,18 @@ pub fn eps_at(i: usize, j: usize, h: f64) -> Mat3 {
 
 /// Central FD of the Gamma RS-GDF RSH energy under strain `(i, j)`.
 pub fn fd_strain(sp: Sp, f: &str, exxdiv: ExxDiv, (i, j, h): (usize, usize, f64)) -> f64 {
+    fd_strain_on(sp, f, exxdiv, (i, j, h), Jk::RsGdf)
+}
+
+/// [`fd_strain`] of the energy on the J/K `jk`.
+pub fn fd_strain_on(
+    sp: Sp,
+    f: &str,
+    exxdiv: ExxDiv,
+    (i, j, h): (usize, usize, f64),
+    jk: Jk,
+) -> f64 {
     let cell = cell_at(sp.atoms());
-    let e = |s: f64| gamma_energy(cell.strained(&eps_at(i, j, s)).unwrap(), sp, f, exxdiv);
+    let e = |s: f64| gamma_energy_on(cell.strained(&eps_at(i, j, s)).unwrap(), sp, f, exxdiv, jk);
     (e(h) - e(-h)) / (2.0 * h)
 }

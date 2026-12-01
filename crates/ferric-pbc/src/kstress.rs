@@ -103,9 +103,16 @@
 //! so an SCF run without the ECP is refused by the guard.
 //!
 //! Range split: the config must agree with the build about whether a split ran
-//! (typed refusal otherwise) and `lambda > 1` is refused (moved blocks whose FT
-//! need not converge in the sphere, and a K set filtered in the strained frame
-//! makes the energy piecewise). A config whose `lambda`, `omega` or `precision`
+//! (typed refusal otherwise). Any `lambda` is differentiated: above `lambda = 1`
+//! the moved blocks' FT need not converge in the sphere, which costs ACCURACY of
+//! the split energy against the unsplit one (it grows with `lambda`:
+//! `tests/pbc_kuks_split.rs` measured the H3 1x1x3 UKS stress moving by 3e-7
+//! between `lambda = 1` and `lambda = 5`), not consistency: the stress is the
+//! derivative of the split energy that was built, and FD of that energy agrees
+//! to 1.3e-9 at `lambda = 2` and 5 (the same file). The sphere is filtered in
+//! the strained frame, so the energy is piecewise in the strain where a moved
+//! block still has weight at the sphere's edge; the analytic stress is the
+//! derivative within the piece. A config whose `lambda`, `omega` or `precision`
 //! differs from the build's changes the stress only at the split tolerance
 //! (~1e-11 for `lambda <= 1`; `lambda = 2` is ~1e-8, at the Fock-guard bar).
 //! Tested: single-primitive aux shells (a contracted aux shell split partway,
@@ -903,9 +910,8 @@ pub enum KStressJk<'a> {
     /// Dense pure-AFT oracle (bare `4π/K²` kernels; the KS stresses, RKS,
     /// UKS and ROKS, also take kernels built with a range-separated exchange).
     Dense(&'a KDenseAftEri),
-    /// k-point RS-GDF, unsplit or range-split with `lambda <= 1` (a split with
-    /// `lambda > 1`, or a config that disagrees with the build about the split,
-    /// is refused with a typed error).
+    /// k-point RS-GDF, unsplit or range-split (a config that disagrees with the
+    /// build about the split is refused with a typed error).
     RsGdf(KRsGdfGradSource<'a>),
 }
 
@@ -1125,42 +1131,7 @@ pub(crate) fn grad_jk<'a>(jk: &KStressJk<'a>) -> KGradJk<'a> {
 /// only the KS stresses (RKS, UKS, ROKS) accept one.
 pub(crate) fn refuse_unsupported(who: &str, jk: &KStressJk<'_>) -> Result<(), FerricError> {
     if let KStressJk::RsGdf(src) = jk {
-        refuse_split_mismatch(who, src)?;
-    }
-    Ok(())
-}
-
-/// Range-split consistency of an RS-GDF source: the config must say "split"
-/// exactly when the build ran the split path, and a split above `lambda = 1`
-/// is refused for the stress. The strain differentiates the build's own
-/// partition from the CONFIG's, so a config that disagrees with the build in
-/// lambda, omega or precision changes the result only at the split tolerance
-/// (~1e-11 measured for lambda <= 1; lambda = 2 is ~1e-8, at the Fock-guard
-/// bar), but split vs unsplit would differentiate a different partition.
-fn refuse_split_mismatch(who: &str, src: &KRsGdfGradSource<'_>) -> Result<(), FerricError> {
-    let built = !src.gdf.stats().split_counters.is_empty();
-    let cfg_split = src.cfg.gdf.range_split;
-    if built != cfg_split.is_some() {
-        return Err(FerricError::General(format!(
-            "{who}: the RS-GDF build {} the range split but the config {}; pass the config the \
-             build used",
-            if built { "ran" } else { "did not run" },
-            if cfg_split.is_some() {
-                "requests one"
-            } else {
-                "does not"
-            }
-        )));
-    }
-    if let Some(rs) = cfg_split {
-        if rs.lambda > 1.0 {
-            return Err(FerricError::General(format!(
-                "{who}: range split lambda = {} > 1 is not supported by the k stress (it moves \
-                 blocks whose FT need not converge in the sphere, and the K set is filtered in \
-                 the strained frame, so the energy is piecewise under strain)",
-                rs.lambda
-            )));
-        }
+        crate::kgrad::refuse_split_mismatch(who, src)?;
     }
     Ok(())
 }

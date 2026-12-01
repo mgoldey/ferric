@@ -15,9 +15,10 @@
   `run_roks_kpts`), the Gamma UKS force and stress (`run_uks_gamma`) and the
   Gamma ROKS force (`run_roks_gamma`); and the Gamma RKS range-separated
   force and stress on RS-GDF (`run_rks_gamma`).
-* What stays refused, by name: the Gamma ROKS range-separated stress (no
-  library entry; the (1, 1, 1) k-point ROKS stress has it) and wB97X
-  derivatives.
+* The Gamma ROKS range-separated stress (`run_roks_gamma(with_stress=True)`,
+  `gamma_rsh::gamma_roks_rsh_stress`, #492: the (1, 1, 1) k-point ROKS stress
+  on the SCF's own exchange), dense AFT and RS-GDF.
+* What stays refused, by name: wB97X derivatives.
 
 Anchors:
 
@@ -673,21 +674,28 @@ def test_gamma_rsh_derivatives_equal_the_one_point_mesh(sto3g):
 
 
 def test_unvalidated_rsh_derivatives_are_refused_by_name(sto3g):
-    # wB97X runs as an energy; its force / stress are not validated.
+    # wB97X runs as an energy at the Gamma point; its force / stress are
+    # validated at a k-mesh only (#492, test_pbc_kopen_functionals.py), so a
+    # 1x1x1 mesh is the way to differentiate it there.
     msg = (
         r"HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are "
         r"validated for HSE06 / CAM-B3LYP \(HYB_GGA_XC_CAM_B3LYP\) only"
     )
     wb = "HYB_GGA_XC_WB97X"
     for kw in ("with_gradient", "with_stress"):
-        with pytest.raises(ValueError, match=rf"^run_rks_kpts: {kw}: .*{msg}"):
-            ferric.run_rks_kpts(
-                _mol(H2), _lat(A), sto3g, wb, (1, 1, 2), **_kw(**{kw: True})
-            )
         with pytest.raises(
             ValueError, match=rf'^run_rks_gamma: functional "{wb}": .*{msg}'
         ):
             ferric.run_rks_gamma(_mol(H2), _lat(A), sto3g, wb, **_kw(**{kw: True}))
+    k = ferric.run_rks_kpts(
+        _mol(H2),
+        _lat(A),
+        sto3g,
+        wb,
+        (1, 1, 1),
+        **_kw(with_gradient=True, with_stress=True),
+    )
+    assert np.abs(k.gradient()).max() > 1e-3 and np.abs(k.stress()).max() > 1e-6
 
 
 @pytest.mark.parametrize("functional", ["SCAN", "r2SCAN"])
@@ -794,11 +802,16 @@ def test_gamma_open_shell_rsh_derivatives_equal_the_one_point_mesh(sto3g):
     # Gamma ROKS force and Gamma UKS stress vs the binding's own (1, 1, 1)
     # k-point ROKS / UKS derivative (dense AFT): an independent construction.
     mol, lat = _mol(H3, 2), _lat(A)
-    g = ferric.run_roks_gamma(mol, lat, sto3g, "HSE06", **_kw(with_gradient=True))
+    g = ferric.run_roks_gamma(
+        mol, lat, sto3g, "HSE06", **_kw(with_gradient=True, with_stress=True)
+    )
     k = ferric.run_roks_kpts(
-        mol, lat, sto3g, "HSE06", (1, 1, 1), **_kw(with_gradient=True)
+        mol, lat, sto3g, "HSE06", (1, 1, 1), **_kw(with_gradient=True, with_stress=True)
     )
     dg = float(np.abs(g.gradient() - k.gradient()).max())
+    dgs = float(np.abs(g.stress() - k.stress()).max())
+    print(f"Gamma vs 1x1x1: ROKS HSE06 stress {dgs:.2e}")
+    assert np.abs(g.stress()).max() > 1e-6 and dgs < GAMMA_BAR
     gs = ferric.run_uks_gamma(mol, lat, sto3g, "HSE06", **_kw(with_stress=True))
     ks = ferric.run_uks_kpts(
         mol, lat, sto3g, "HSE06", (1, 1, 1), **_kw(with_stress=True)
@@ -811,26 +824,19 @@ def test_gamma_open_shell_rsh_derivatives_equal_the_one_point_mesh(sto3g):
 
 def test_open_shell_rsh_derivatives_that_stay_refused(sto3g):
     mol3, lat = _mol(H3, 2), _lat(A)
-    # The Gamma ROKS range-separated stress has no library entry.
-    with pytest.raises(
-        ValueError,
-        match=r'^run_roks_gamma: functional "HSE06": .*HSE06: the Gamma-point ROKS '
-        r"range-separated hybrid stress has no library entry; the k-point ROKS "
-        r"stress on a 1x1x1 mesh \(the Gamma point\) differentiates it, and the "
-        r"Gamma ROKS force is available",
-    ):
-        ferric.run_roks_gamma(mol3, lat, sto3g, "HSE06", **_kw(with_stress=True))
-    # wB97X: energy only, every open-shell derivative refused by name.
+    # wB97X: the k-point open-shell derivatives run (#492); the Gamma ones stay
+    # refused by name (only HSE06 / CAM-B3LYP are validated there; the Gamma
+    # ROKS HSE06 stress runs since #492, test_pbc_gamma_mgga_derivs.py).
     wb = "HYB_GGA_XC_WB97X"
     msg = rf"{wb}: the range-separated hybrid force and stress are validated"
     for kw in ("with_gradient", "with_stress"):
-        for fn in (ferric.run_uks_kpts, ferric.run_roks_kpts):
-            with pytest.raises(ValueError, match=rf"^{fn.__name__}: {kw}: .*{msg}"):
-                fn(mol3, lat, sto3g, wb, (1, 1, 2), **_kw(**{kw: True}))
         with pytest.raises(ValueError, match=rf"^run_uks_gamma: .*{msg}"):
             ferric.run_uks_gamma(mol3, lat, sto3g, wb, **_kw(**{kw: True}))
     with pytest.raises(ValueError, match=rf"^run_roks_gamma: .*{msg}"):
         ferric.run_roks_gamma(mol3, lat, sto3g, wb, **_kw(with_gradient=True))
+    for fn in (ferric.run_uks_kpts, ferric.run_roks_kpts):
+        r = fn(mol3, lat, sto3g, wb, (1, 1, 2), **_kw(with_gradient=True))
+        assert np.abs(r.gradient()).max() > 1e-3
 
 
 def _uks_gdf(functional, atoms, lat=None, **kw):

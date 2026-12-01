@@ -5,10 +5,11 @@
 //! with the CLI's configs restated).
 //!
 //! WHAT THE LIBRARY SUPPORTS (the gate is the library's, the CLI reuses it:
-//! `ferric_pbc::rsgdf::split_gate::check_range_split_deriv`): the Gamma-point
-//! RHF / UHF force and stress, and at a k-point mesh RHF / UHF / ROHF and the
-//! RKS / ROKS PBE0 force and stress, for lambda <= 1. Everything else is
-//! refused, by name, before any integral.
+//! `ferric_pbc::rsgdf::split_gate::check_range_split_deriv`): the force and
+//! stress of every SCF route, at the Gamma point (RHF, UHF, RKS, UKS: force and
+//! stress; ROHF, ROKS: force, and stress through the routed 1x1x1 k-point stress)
+//! and at a k-point mesh, for any non-meta-GGA functional, the pure SCAN / r2SCAN / TPSS and
+//! any lambda. A hybrid meta-GGA with a split is refused, by name, before any integral.
 //!
 //! EXACTNESS ANCHOR (CLI vs library, BIT FOR BIT): the CLI energy, force
 //! (`final_gradient_hartree_per_bohr`, `max_steps = 0`: the gradient of the
@@ -31,6 +32,15 @@ use ferric_pbc::{
     KRhfConfig, KRsGdfConfig, MeshCentring, RangeSplit, RsGdf, RsGdfConfig, RsGdfGradSource,
 };
 use ferric_scf::rhf::PeriodicInjection;
+
+use ferric_pbc::dft::{gamma_rks, gamma_uks, GammaRksConfig, GammaUksConfig};
+use ferric_pbc::grad::{
+    gamma_rks_gradient_rsgdf, gamma_rohf_gradient_rsgdf, gamma_roks_gradient_rsgdf,
+    gamma_uks_gradient_rsgdf,
+};
+use ferric_pbc::rohf::{gamma_rohf, gamma_roks, GammaRohfConfig, GammaRoksConfig};
+use ferric_pbc::stress::{gamma_rks_stress_rsgdf, gamma_uks_stress_rsgdf};
+use ferric_pbc::uhf::GammaUhfIntegrals;
 
 /// A closed-shell H2 run: Gamma point (`kpoints = false`) or the 1x1x2 mesh.
 fn h2(tag: &'static str, task: &'static str, kpoints: bool, split: bool) -> Run<'static> {
@@ -225,35 +235,381 @@ fn kpoint_rhf_split_force_and_stress_equal_the_library() {
     anchor("k-rhf-split", true, 1e-6);
 }
 
-/// What the library gate refuses, by name, through the CLI (the gate is the
-/// library's; this pins the wording and that the request is named).
+/// Library Gamma KS / RO `(E, force, sigma)` on the (split or unsplit) RS-GDF build, the
+/// native Gamma route the CLI runs for a non-range-separated functional
+/// (`crate::periodic::gamma_energy_and_gradient`, `gamma_stress`; configs `rks_config`,
+/// `uks_config`, `roks_config`, `rohf_config`). `Spin::Roks` with no functional is ROHF.
+/// The stress is `None` for ROHF / ROKS: their Gamma RS-GDF stress is the routed 1x1x1 one
+/// (`gamma_mgga::gamma_{rohf,roks}_stress_jk`, anchored in `periodic_gamma_ro_rsgdf_stress.rs`).
+fn lib_gamma_ks(r: &Run, split: bool, x: Option<&[f64]>) -> (f64, Vec<f64>, Option<Vec<f64>>) {
+    let (cell, prep) = cell_at(r, x);
+    let hcfg = hcore_cfg(true);
+    let hc = periodic_hcore(&cell, &prep, &hcfg).unwrap();
+    let aux = aux_of(&cell, true).unwrap();
+    let cfg = RsGdfConfig {
+        exxdiv: ExxDiv::Ewald,
+        range_split: if split { r.split() } else { None },
+        ..rsgdf_cfg(true)
+    };
+    let fit = RsGdf::build_for_gradient(&cell, &prep, &aux, &hc.s, &cfg).unwrap();
+    let src = RsGdfGradSource {
+        gdf: &fit,
+        aux: &aux,
+        aux_jac: None,
+    };
+    let ints = GammaUhfIntegrals::RsGdf(&fit);
+    let (gc, sc) = (GammaGradConfig::default(), GammaStressConfig::default());
+    let f = r.functional;
+    let flat = |a: &ndarray::Array2<f64>| a.iter().copied().collect::<Vec<f64>>();
+    let sig = |m: &[[f64; 3]; 3]| m.iter().flatten().copied().collect::<Vec<f64>>();
+    match r.spin {
+        Spin::Rks => {
+            let mut c = GammaRksConfig::new(f);
+            (c.grid, c.exxdiv, c.scf) = (grid(), ExxDiv::Ewald, gamma_scf());
+            let scf = gamma_rks(&cell, &prep, &hc, ints, &c).expect("scf").scf;
+            let g = gamma_rks_gradient_rsgdf(&cell, &prep, &hcfg, &hc, &src, &scf, &c, &gc)
+                .expect("force");
+            let s = gamma_rks_stress_rsgdf(&cell, &prep, &hcfg, &hc, &src, &scf, &c, &sc)
+                .expect("stress");
+            (scf.energy, flat(&g.grad), Some(sig(&s.sigma)))
+        }
+        Spin::Uks => {
+            let mut c = GammaUksConfig::new(f);
+            (c.grid, c.exxdiv, c.ewald_start) =
+                (grid(), ExxDiv::Ewald, ferric_pbc::EwaldStart::Staged);
+            c.scf = gamma_scf();
+            let scf = gamma_uks(&cell, &prep, &hc, ints, &c).expect("scf").scf;
+            let g = gamma_uks_gradient_rsgdf(&cell, &prep, &hcfg, &hc, &src, &scf, &c, &gc)
+                .expect("force");
+            let s = gamma_uks_stress_rsgdf(&cell, &prep, &hcfg, &hc, &src, &scf, &c, &sc)
+                .expect("stress");
+            (scf.energy, flat(&g.grad), Some(sig(&s.sigma)))
+        }
+        Spin::Roks if f.is_empty() => {
+            let c = GammaRohfConfig {
+                exxdiv: ExxDiv::Ewald,
+                ewald_start: ferric_pbc::EwaldStart::Staged,
+                scf: gamma_scf(),
+                initial_mos: None,
+                solver: Default::default(),
+            };
+            let scf = gamma_rohf(&cell, &prep, &hc, ints, &c).expect("scf").scf;
+            let g =
+                gamma_rohf_gradient_rsgdf(&cell, &prep, &hcfg, &hc, &src, &scf, ExxDiv::Ewald, &gc)
+                    .expect("force");
+            (scf.energy, flat(&g.grad), None)
+        }
+        Spin::Roks => {
+            let mut c = GammaRoksConfig::new(f);
+            (c.grid, c.exxdiv, c.ewald_start) =
+                (grid(), ExxDiv::Ewald, ferric_pbc::EwaldStart::Staged);
+            c.scf = gamma_scf()
+                .with_level_shift(c.scf.level_shift)
+                .with_max_iter(c.scf.max_iter);
+            let scf = gamma_roks(&cell, &prep, &hc, ints, &c).expect("scf").scf;
+            let g = gamma_roks_gradient_rsgdf(&cell, &prep, &hcfg, &hc, &src, &scf, &c, &gc)
+                .expect("force");
+            (scf.energy, flat(&g.grad), None)
+        }
+    }
+}
+
+/// The split run of `spin` / `functional` through the CLI: the force (`max_steps = 0`) and, with
+/// `stress`, the stress, each EQUAL TO THE LIBRARY BIT FOR BIT, and the unsplit library is another
+/// set of bits within `tol` of them (the split changed something and is the same energy's
+/// derivative).
+fn gamma_ks_anchor(tag: &'static str, spin: Spin, f: &'static str, stress: bool, tol: f64) {
+    let base = Run {
+        kpoints: false,
+        rsgdf: true,
+        range_split: true,
+        ..Run::new(tag, spin, f, "optimize")
+    };
+    let rf = Run { steps: 0, ..base };
+    let (e, x, g) = cli_force(&rf);
+    let (el, gl, _) = lib_gamma_ks(&rf, true, Some(&x));
+    assert_force_bit_equal(tag, &(e, x.clone(), g.clone()), (el, gl));
+    let (_, gu, _) = lib_gamma_ks(&rf, false, Some(&x));
+    let d = max_diff(&g, &gu);
+    eprintln!("{tag}: split vs unsplit force differs by {d:.2e}");
+    assert_ne!(bits(&g), bits(&gu), "{tag}: the split changed no bit");
+    assert!(d < tol, "{tag}: split force is not the unsplit one: {d:e}");
+    if !stress {
+        return;
+    }
+    let rs = Run {
+        task: "stress",
+        ..base
+    };
+    let c = cli_stress(&rs);
+    let (el, _, sl) = lib_gamma_ks(&rs, true, None);
+    assert_stress_bit_equal(tag, &c, (el, sl.expect("stress")));
+    let (_, _, su) = lib_gamma_ks(&rs, false, None);
+    let su = su.expect("stress");
+    let d = max_diff(&c.1, &su);
+    eprintln!("{tag}: split vs unsplit stress differs by {d:.2e}");
+    assert_ne!(bits(&c.1), bits(&su), "{tag}: the split changed no bit");
+    assert!(d < tol, "{tag}: split stress is not the unsplit one: {d:e}");
+}
+
+/// Gamma-point RKS B3LYP (H2): `gamma_rks_{gradient,stress}_rsgdf` on the split build.
+#[test]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn gamma_rks_b3lyp_split_force_and_stress_equal_the_library() {
+    gamma_ks_anchor("g-rks-split", Spin::Rks, "B3LYP", true, 1e-6);
+}
+
+/// Gamma-point UKS PBE0 (H3 doublet): `gamma_uks_{gradient,stress}_rsgdf` on the split build.
+#[test]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn gamma_uks_pbe0_split_force_and_stress_equal_the_library() {
+    gamma_ks_anchor("g-uks-split", Spin::Uks, "PBE0", true, 1e-6);
+}
+
+/// Gamma-point ROHF and ROKS PBE (H3 doublet): the force on the split build (their stress is
+/// the routed 1x1x1 k-point stress; its split FD is in
+/// `ferric-pbc/tests/pbc_gamma_ro_rsgdf_stress.rs`).
+#[test]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn gamma_rohf_and_roks_split_forces_equal_the_library() {
+    gamma_ks_anchor("g-rohf-split", Spin::Roks, "", false, 1e-6);
+    gamma_ks_anchor("g-roks-split", Spin::Roks, "PBE", false, 1e-6);
+}
+
+/// k-point UKS PBE0 and ROKS B3LYP (H3 doublet, 1x1x2): force and stress through the CLI equal
+/// the library's `kpoint_{uks,roks}_{gradient,stress}` on the split fit bit for bit.
+fn k_open_anchor(tag: &'static str, spin: Spin, f: &'static str, lambda: Option<f64>) {
+    let base = Run {
+        kpoints: true,
+        rsgdf: true,
+        range_split: true,
+        split_lambda: lambda,
+        ..Run::new(tag, spin, f, "optimize")
+    };
+    let rf = Run { steps: 0, ..base };
+    let (e, x, g) = cli_force(&rf);
+    let lib = lib_force(&rf, Some(&x));
+    assert_force_bit_equal(tag, &(e, x.clone(), g.clone()), lib);
+    let unsplit = Run {
+        range_split: false,
+        split_lambda: None,
+        ..rf
+    };
+    let (_, gu) = lib_force(&unsplit, Some(&x));
+    let d = max_diff(&g, &gu);
+    eprintln!("{tag}: split vs unsplit force differs by {d:.2e}");
+    assert_ne!(bits(&g), bits(&gu), "{tag}: the split changed no bit");
+    assert!(d < 1e-5, "{tag}: split force is not the unsplit one: {d:e}");
+
+    let rs = Run {
+        task: "stress",
+        ..base
+    };
+    let c = cli_stress(&rs);
+    assert_stress_bit_equal(tag, &c, lib_stress(&rs));
+    let (_, su) = lib_stress(&Run {
+        range_split: false,
+        split_lambda: None,
+        ..rs
+    });
+    let d = max_diff(&c.1, &su);
+    eprintln!("{tag}: split vs unsplit stress differs by {d:.2e}");
+    assert_ne!(bits(&c.1), bits(&su), "{tag}: the split changed no bit");
+    assert!(
+        d < 1e-5,
+        "{tag}: split stress is not the unsplit one: {d:e}"
+    );
+}
+
+#[test]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn kpoint_uks_pbe0_split_force_and_stress_equal_the_library() {
+    k_open_anchor("k-uks-split", Spin::Uks, "PBE0", None);
+}
+
+#[test]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn kpoint_roks_b3lyp_split_force_and_stress_equal_the_library() {
+    k_open_anchor("k-roks-split", Spin::Roks, "B3LYP", None);
+}
+
+/// `range_split = 2.0` (the gate used to refuse lambda > 1): the CLI force and stress equal the
+/// library at lambda 2 bit for bit and are not the lambda 1 run's bits.
+#[test]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn kpoint_uks_split_at_lambda_two_equals_the_library() {
+    k_open_anchor("k-uks-split-l2", Spin::Uks, "PBE0", Some(2.0));
+}
+
+/// k-point RKS PBE (a functional the gate used to refuse; no a-fraction): the split run takes the
+/// gate, differs from the unsplit one and stays within the split's truncation of it.
+#[test]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn kpoint_rks_pbe_split_derivatives_run_and_differ_from_the_unsplit_ones() {
+    let mk = |tag: &'static str, task: &'static str, split: bool| Run {
+        kpoints: true,
+        rsgdf: true,
+        range_split: split,
+        steps: 0,
+        ..Run::new(tag, Spin::Rks, "PBE", task)
+    };
+    let (_, _, gs) = cli_force(&mk("k-rks-pbe-split", "optimize", true));
+    let (_, _, gu) = cli_force(&mk("k-rks-pbe-unsplit", "optimize", false));
+    let d = max_diff(&gs, &gu);
+    eprintln!("k RKS PBE: split vs unsplit force differs by {d:.2e}");
+    assert_ne!(bits(&gs), bits(&gu), "the split changed no bit");
+    assert!(d < 1e-5, "{d:e}");
+    let (_, ss) = cli_stress(&mk("k-rks-pbe-split-s", "stress", true));
+    let (_, su) = cli_stress(&mk("k-rks-pbe-unsplit-s", "stress", false));
+    let d = max_diff(&ss, &su);
+    eprintln!("k RKS PBE: split vs unsplit stress differs by {d:.2e}");
+    assert_ne!(bits(&ss), bits(&su), "the split changed no bit");
+    assert!(d < 1e-5, "{d:e}");
+}
+
+/// The pure meta-GGA SCAN / TPSS with a split on the k-point mesh (UKS, ROKS; the gate used to
+/// refuse them): the CLI force and stress equal the library on the SPLIT build bit for bit, and
+/// the same run UNSPLIT is another set of bits (so `range_split` took effect). The physics is
+/// `pbc_kmgga_split.rs` (central FD of the split energy, split-only mutants). One test per route:
+/// both in one test (eight CLI runs, four library runs) passed the CI shard's 480 s cap.
+fn kpoint_open_shell_meta_gga_split_anchor(
+    spin: Spin,
+    f: &'static str,
+    tag: &'static str,
+    unsplit_tags: [&'static str; 2],
+) {
+    {
+        let mk = |tag: &'static str, task: &'static str, split: bool| Run {
+            kpoints: true,
+            rsgdf: true,
+            range_split: split,
+            ..Run::new(tag, spin, f, task)
+        };
+        let fr = Run {
+            steps: 0,
+            ..mk(tag, "optimize", true)
+        };
+        let (e, _, g) = force_anchor(&fr);
+        // The numbers the Python pins (`test_pbc_range_split_derivs.py`) copy.
+        eprintln!("PIN {tag} E {e:?} force {g:?}");
+        let (_, _, gu) = cli_force(&Run {
+            steps: 0,
+            ..mk(unsplit_tags[0], "optimize", false)
+        });
+        assert_ne!(bits(&g), bits(&gu), "{tag}: the split changed no bit");
+        assert!(max_diff(&g, &gu) < 1e-5, "{tag}: {:e}", max_diff(&g, &gu));
+        let (_, s) = stress_anchor(&mk(tag, "stress", true));
+        eprintln!("PIN {tag} stress {s:?}");
+        let (_, su) = cli_stress(&mk(unsplit_tags[1], "stress", false));
+        assert_ne!(
+            bits(&s),
+            bits(&su),
+            "{tag}: the split changed no stress bit"
+        );
+        assert!(max_diff(&s, &su) < 1e-5, "{tag}: {:e}", max_diff(&s, &su));
+    }
+}
+
+#[test]
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn kpoint_uks_scan_split_derivatives_equal_the_library() {
+    // Distinct scratch tags per test: the two run concurrently.
+    kpoint_open_shell_meta_gga_split_anchor(
+        Spin::Uks,
+        "SCAN",
+        "k-uks-scan-split",
+        ["k-uks-scan-unsplit-f", "k-uks-scan-unsplit-s"],
+    );
+}
+
+#[test]
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn kpoint_roks_tpss_split_derivatives_equal_the_library() {
+    kpoint_open_shell_meta_gga_split_anchor(
+        Spin::Roks,
+        "TPSS",
+        "k-roks-tpss-split",
+        ["k-roks-tpss-unsplit-f", "k-roks-tpss-unsplit-s"],
+    );
+}
+
+/// What the library gate still refuses, by name, through the CLI (the gate is the library's;
+/// this pins the wording and that the request is named).
 #[test]
 fn split_derivatives_keep_the_library_refusals() {
-    let lib = "range_split with a force or stress is not supported on the";
     let split = |tag: &'static str, spin: Spin, f: &'static str, task: &'static str, k: bool| Run {
         kpoints: k,
         rsgdf: true,
         range_split: true,
         ..Run::new(tag, spin, f, task)
     };
-    // Gamma ROHF: no Gamma anchor (the k-point ROHF on 1x1x1 is the route).
-    let e = refused(&split("s-g-rohf", Spin::Roks, "", "optimize", false));
+    // A HYBRID meta-GGA with a split: no anchor (k-point RKS stress, k-point UKS force).
+    let e = refused(&split("s-k-rks-scan0", Spin::Rks, "SCAN0", "stress", true));
     assert!(
-        e.contains("method.task = \"optimize\" with [cell] range_split")
-            && e.contains(&format!("{lib} Gamma-point ROHF")),
+        e.contains("[cell] stress = true:")
+            && e.contains("range_split with a force or stress is not supported on the k-point RKS")
+            && e.contains("meta-GGA"),
         "{e}"
     );
-    // Gamma Kohn-Sham, stress and force.
-    for task in ["optimize", "stress"] {
-        let e = refused(&split("s-g-rks", Spin::Rks, "PBE0", task, false));
-        assert!(e.contains(&format!("{lib} Gamma-point RKS")), "{task}: {e}");
+    let e = refused(&split(
+        "s-k-uks-scan0",
+        Spin::Uks,
+        "SCAN0",
+        "optimize",
+        true,
+    ));
+    // The open-shell hybrid meta-GGA has no derivative at all (its functional gate answers
+    // before the split gate): still refused by name.
+    assert!(
+        e.contains("SCAN0") && e.contains("hybrid meta-GGA force and stress are not implemented"),
+        "{e}"
+    );
+}
+
+/// Gamma-point RKS and UKS CAM-B3LYP on the SPLIT RS-GDF build (the pair the library used to
+/// refuse): the CLI force and stress equal the routed library entries
+/// (`gamma_{rks,uks}_rsh_{gradient,stress}` on the kept exchange, whose full-Coulomb fit runs the
+/// split) bit for bit, and the unsplit library is another set of bits within the split's
+/// truncation.
+#[test]
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn gamma_rsh_split_force_and_stress_equal_the_library() {
+    for (tag, spin) in [
+        ("g-rsh-rks-split", Spin::Rks),
+        ("g-rsh-uks-split", Spin::Uks),
+    ] {
+        let base = Run {
+            kpoints: false,
+            rsgdf: true,
+            range_split: true,
+            ..Run::new(tag, spin, CAM, "optimize")
+        };
+        let rf = Run { steps: 0, ..base };
+        let (e, x, g) = cli_force(&rf);
+        let lib = lib_force(&rf, Some(&x));
+        assert_force_bit_equal(tag, &(e, x.clone(), g.clone()), lib);
+        let unsplit = Run {
+            range_split: false,
+            ..rf
+        };
+        let (_, gu) = lib_force(&unsplit, Some(&x));
+        let d = max_diff(&g, &gu);
+        eprintln!("{tag}: split vs unsplit force differs by {d:.2e}");
+        assert_ne!(bits(&g), bits(&gu), "{tag}: the split changed no bit");
+        assert!(d < 1e-6, "{tag}: {d:e}");
+        let rs = Run {
+            task: "stress",
+            ..base
+        };
+        let c = cli_stress(&rs);
+        assert_stress_bit_equal(tag, &c, lib_stress(&rs));
+        let (_, su) = lib_stress(&Run {
+            range_split: false,
+            ..rs
+        });
+        let d = max_diff(&c.1, &su);
+        eprintln!("{tag}: split vs unsplit stress differs by {d:.2e}");
+        assert_ne!(bits(&c.1), bits(&su), "{tag}: the split changed no bit");
+        assert!(d < 1e-6, "{tag}: {d:e}");
     }
-    let e = refused(&split("s-k-rks-b3", Spin::Rks, "B3LYP", "stress", true));
-    assert!(
-        e.contains("[cell] stress = true:") && e.contains("validated for PBE0 only"),
-        "{e}"
-    );
-    // k-point UKS: no split anchor.
-    let e = refused(&split("s-k-uks", Spin::Uks, "PBE0", "optimize", true));
-    assert!(e.contains(&format!("{lib} k-point UKS")), "{e}");
 }

@@ -124,3 +124,63 @@ fn kpoint_uks_scan_on_range_split_rsgdf_energy_equals_the_library_bit_for_bit() 
         r.tag
     );
 }
+
+// ------------------------------------------------------------ issue #492
+// Open-shell TPSS energy (k-point UKS / ROKS on either J/K, Gamma UKS / ROKS)
+// and the k-point ROKS meta-GGA energy on RS-GDF.
+
+#[test]
+fn gamma_uks_tpss_energy_equals_the_library_bit_for_bit() {
+    let r = Run {
+        kpoints: false,
+        ..Run::new("guks-tpss", Spin::Uks, "TPSS", "energy")
+    };
+    let e = energy_anchor(&r);
+    distinct(r.tag, "SCAN", e, lib_energy(&r.with("SCAN", false)));
+}
+
+#[test]
+fn gamma_roks_tpss_energy_equals_the_library_bit_for_bit() {
+    let r = Run {
+        kpoints: false,
+        ..Run::new("groks-tpss", Spin::Roks, "TPSS", "energy")
+    };
+    let e = energy_anchor(&r);
+    distinct(r.tag, "SCAN", e, lib_energy(&r.with("SCAN", false)));
+}
+
+#[test]
+fn kpoint_uks_tpss_energy_equals_the_library_bit_for_bit() {
+    let r = Run::new("kuks-tpss", Spin::Uks, "TPSS", "energy");
+    let e = energy_anchor(&r);
+    distinct(r.tag, "SCAN", e, lib_energy(&r.with("SCAN", false)));
+}
+
+#[test]
+fn kpoint_roks_tpss_rsgdf_energy_equals_the_library_bit_for_bit() {
+    let r = Run {
+        rsgdf: true,
+        ..Run::new("kroks-tpss-rsgdf", Spin::Roks, "TPSS", "energy")
+    };
+    let e = energy_anchor(&r);
+    let dense = lib_energy(&r.with("TPSS", false));
+    distinct(r.tag, "dense J/K", e, dense);
+    assert!((e - dense).abs() < 1e-3, "{}: RS-GDF vs dense", r.tag);
+}
+
+#[test]
+fn kpoint_roks_scan_rsgdf_energy_equals_the_library_bit_for_bit() {
+    let r = Run {
+        rsgdf: true,
+        ..Run::new("kroks-scan-rsgdf", Spin::Roks, "SCAN", "energy")
+    };
+    let e = energy_anchor(&r);
+    let dense = lib_energy(&r.with("SCAN", false));
+    distinct(r.tag, "dense J/K", e, dense);
+    assert!((e - dense).abs() < 1e-3, "{}: RS-GDF vs dense", r.tag);
+    let uks = Run {
+        spin: Spin::Uks,
+        ..r
+    };
+    distinct(r.tag, "UKS", e, lib_energy(&uks));
+}

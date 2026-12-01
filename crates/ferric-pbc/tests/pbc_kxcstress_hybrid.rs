@@ -1648,3 +1648,26 @@ fn scaling_mutants_are_identities_at_a_zero_and_a_one() {
         assert_eq!(mdiff(&m.de_deps, &b.de_deps), 0.0, "{xm:?} at a = 1");
     }
 }
+
+/// The range-split RS-GDF stress for the functionals the split gate used to refuse (PBE0 only):
+/// LDA and PBE (no exact exchange) and B3LYP, against FD of the strained split energy.
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn lda_pbe_b3lyp_stress_with_the_range_split_fit_matches_fd() {
+    for (f, exxdiv) in [
+        ("LDA", ExxDiv::None),
+        ("PBE", ExxDiv::None),
+        ("B3LYP", ExxDiv::Ewald),
+    ] {
+        let fx = fixture(G113, f, Jk::GdfSplit, exxdiv);
+        let s = stress(&fx);
+        let comps = [(2, 2), (0, 2)];
+        let fd = fd_components(&fx.cell, G113, f, Jk::GdfSplit, exxdiv, FD_H, &comps);
+        let mut worst = 0.0_f64;
+        for (&(i, j), d) in comps.iter().zip(&fd) {
+            worst = worst.max((d - s.de_deps[i][j]).abs());
+        }
+        eprintln!("{f} GdfSplit {exxdiv:?}: FD miss {worst:.2e}");
+        assert!(worst < FD_BAR, "{f}: {worst:e}");
+    }
+}

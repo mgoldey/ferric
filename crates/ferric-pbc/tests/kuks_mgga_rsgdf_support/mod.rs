@@ -132,12 +132,22 @@ pub fn midpoint_aux(cell: &Cell, exact: bool) -> PreparedBasis {
         .prep
 }
 
+thread_local! {
+    /// The range split's `lambda` of every RS-GDF build on this thread
+    /// (`None` = unsplit, the default). `pbc_kmgga_split.rs` sets it; every
+    /// SCF, derivative source and FD displacement then runs on the same split.
+    pub static SPLIT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn rsgdf_cfg() -> KRsGdfConfig {
     KRsGdfConfig {
         gdf: RsGdfConfig {
             omega: 0.8,
             exxdiv: ExxDiv::Ewald,
             budget_bytes: Some(AMPLE),
+            range_split: SPLIT
+                .with(|s| s.get())
+                .map(ferric_pbc::rsgdf::RangeSplit::new),
             ..Default::default()
         },
         mutation: None,
@@ -252,12 +262,12 @@ pub struct Fx {
     built: BuiltJk,
 }
 
-enum BuiltJk {
+pub enum BuiltJk {
     Dense(KDenseAftEri),
     Gdf(KRsGdf),
 }
 
-fn build_jk(
+pub fn build_jk(
     jk: Jk,
     cell: &Cell,
     prep: &PreparedBasis,
@@ -335,16 +345,21 @@ pub fn energy_like(fx: &Fx, cell: &Cell) -> f64 {
 }
 
 /// Run `body` with the fixture's J/K as both a gradient and a stress source.
-fn with_jk<T>(fx: &Fx, body: impl FnOnce(KGradJk<'_>, KStressJk<'_>) -> T) -> T {
-    match &fx.built {
+pub fn with_jk<T>(fx: &Fx, body: impl FnOnce(KGradJk<'_>, KStressJk<'_>) -> T) -> T {
+    with_built(&fx.built, &fx.aux, body)
+}
+
+/// [`with_jk`] on a J/K built by [`build_jk`] (the k-ROKS fixtures share it).
+pub fn with_built<T>(
+    built: &BuiltJk,
+    aux: &PreparedBasis,
+    body: impl FnOnce(KGradJk<'_>, KStressJk<'_>) -> T,
+) -> T {
+    match built {
         BuiltJk::Dense(eri) => body(KGradJk::Dense(eri), KStressJk::Dense(eri)),
         BuiltJk::Gdf(gdf) => {
             let kc = rsgdf_cfg();
-            let src = || KRsGdfGradSource {
-                gdf,
-                cfg: &kc,
-                aux: &fx.aux,
-            };
+            let src = || KRsGdfGradSource { gdf, cfg: &kc, aux };
             body(KGradJk::RsGdf(src()), KStressJk::RsGdf(src()))
         }
     }
@@ -538,18 +553,29 @@ pub fn fd_scf_stress(fx: &Fx, h: f64, comps: &[(usize, usize)]) -> Vec<f64> {
 
 /// Largest `|g[c] - fd[c]|` over the listed force components.
 pub fn force_miss(g: &Array2<f64>, fd: &[f64], comps: &[(usize, usize)]) -> f64 {
-    comps
-        .iter()
-        .zip(fd)
-        .fold(0.0_f64, |m, (&(a, x), f)| m.max((g[(a, x)] - f).abs()))
+    finite_max(
+        comps
+            .iter()
+            .zip(fd)
+            .map(|(&(a, x), f)| (g[(a, x)] - f).abs()),
+    )
+}
+
+/// `max` over `d`, but INFINITY if any residual is not finite (`f64::max`
+/// drops a NaN, which would let a NaN derivative pass a bar).
+pub fn finite_max(d: impl IntoIterator<Item = f64>) -> f64 {
+    d.into_iter().fold(0.0_f64, |m, x| {
+        if x.is_finite() {
+            m.max(x)
+        } else {
+            f64::INFINITY
+        }
+    })
 }
 
 /// Largest `|s[c] - fd[c]|` over the listed strain components.
 pub fn stress_miss(s: &Mat3, fd: &[f64], comps: &[(usize, usize)]) -> f64 {
-    comps
-        .iter()
-        .zip(fd)
-        .fold(0.0_f64, |m, (&(i, j), f)| m.max((s[i][j] - f).abs()))
+    finite_max(comps.iter().zip(fd).map(|(&(i, j), f)| (s[i][j] - f).abs()))
 }
 
 /// `Σ_k Σ |D_α − D_β|`: proof that a fixture is genuinely polarized.

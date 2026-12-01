@@ -15,10 +15,10 @@ the sibling distances (>= 6e-5 Ha: PBE for SCAN, SCAN for r2SCAN, UKS for
 ROKS, dense for RS-GDF).
 
 The k-point ROKS SCAN / r2SCAN force and stress (dense-AFT J/K) are wired:
-test_pbc_kroks_mgga_derivs.py. The other derivatives of these routes stay
-refused by name (the Gamma open-shell meta-GGA ones do not exist; the UKS
-RS-GDF ones are not wired): test_pbc_open_shell_mgga_rsh.py,
-test_pbc_kpoint_open_shell_and_stress.py.
+test_pbc_kroks_mgga_derivs.py, and the Gamma open-shell meta-GGA energy, force
+and stress on either J (#492): test_pbc_gamma_mgga_derivs.py. The other
+derivatives of these routes stay refused by name:
+test_pbc_open_shell_mgga_rsh.py, test_pbc_kpoint_open_shell_and_stress.py.
 """
 
 from __future__ import annotations
@@ -126,7 +126,11 @@ def test_kpoint_uks_scan_on_rsgdf_reaches_the_library(sto3g):
     _check("kuks-scan-rsgdf", r, 3)
 
 
-def test_gamma_open_shell_meta_gga_on_rsgdf_is_refused(sto3g):
+@pytest.mark.parametrize("functional", ["SCAN0", "TPSSh", "HYB_MGGA_XC_LC_TMLYP"])
+def test_gamma_open_shell_hybrid_meta_gga_on_rsgdf_is_refused(sto3g, functional):
+    # The pure SCAN / r2SCAN / TPSS run on RS-GDF since #492
+    # (test_pbc_gamma_mgga_derivs.py); the SCAN0 / TPSSh / LC-TMLYP hybrid
+    # energies are dense-AFT only at the Gamma point.
     for fn, route in ((ferric.run_uks_gamma, "UKS"), (ferric.run_roks_gamma, "ROKS")):
         with pytest.raises(
             ValueError,
@@ -137,7 +141,7 @@ def test_gamma_open_shell_meta_gga_on_rsgdf_is_refused(sto3g):
                 _mol(H3, 2),
                 _lat(4.0),
                 sto3g,
-                "SCAN",
+                functional,
                 omega=OMEGA,
                 jk="rsgdf",
                 auxbasis="cc-pvdz-ri",

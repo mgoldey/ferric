@@ -145,64 +145,54 @@ fn printed_force_equals_the_library_force_with_rsgdf_jk() {
 
 #[test]
 fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
-    // Range-separated hybrids: the HSE06 / CAM-B3LYP force runs on either
-    // J/K (periodic_rsh_open_mgga_derivs.rs); the force allowlist names the
-    // unvalidated ones.
-    let e = refused(
-        &run(&loose_input(
-            "wb97x",
-            "HYB_GGA_XC_WB97X",
-            "[1, 1, 2]",
-            RSGDF,
-        )),
-        "wb97x",
-    );
-    assert!(
-        e.contains(
-            "HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are validated for \
-             HSE06 / CAM-B3LYP (HYB_GGA_XC_CAM_B3LYP) only"
-        ),
-        "{e}"
-    );
-    // Hybrid meta-GGA and the raw TPSS component names stay refused by the
-    // energy gate (TPSS itself has a force: `printed_force_equals_the_library_force_for_meta_gga`).
-    for f in ["TPSSh", "MGGA_X_TPSS", "wB97X-V"] {
+    // Range-separated hybrids: every libxc range-separated GGA hybrid runs
+    // with a force on either J/K at a mesh (wB97X: periodic_kopen_functionals.rs);
+    // VV10 ones stay refused by the energy gate below.
+    // Hybrid meta-GGAs other than SCAN0 / TPSSh and the raw TPSS component
+    // names stay refused by the energy gate (TPSS itself has a force:
+    // `printed_force_equals_the_library_force_for_meta_gga`; SCAN0 / TPSSh have
+    // one too, `periodic_mgga_hybrid_derivs.rs`).
+    for f in ["M06-2X", "MGGA_X_TPSS", "wB97X-V"] {
         let e = refused(&run(&loose_input("mgga-ref", f, "[1, 1, 2]", DENSE)), f);
         assert!(e.contains("[cell] kmesh with functional"), "{f}: {e}");
     }
-    // TPSS derivatives are validated on the dense J only: RS-GDF is refused
-    // by name (SCAN / r2SCAN on RS-GDF stay accepted: the meta-GGA test).
+    // The SCAN0 / TPSSh hybrid force is validated on the dense J/K only.
     let e = refused(
-        &run(&loose_input("tpss-gdf", "TPSS", "[1, 1, 2]", RSGDF)),
-        "tpss-gdf",
+        &run(&loose_input("tpssh-gdf", "TPSSh", "[1, 1, 2]", RSGDF)),
+        "tpssh-gdf",
     );
     assert!(
-        e.contains("method.task = \"optimize\" with [cell] kmesh")
-            && e.contains(
-                "TPSS: the k-point TPSS force and stress are validated on the \
-                 dense-AFT J only"
-            ),
+        e.contains(
+            "the k-point hybrid meta-GGA force and stress are validated on the dense-AFT J/K \
+             only"
+        ),
         "{e}"
     );
-    // Open-shell Kohn-Sham with SCAN / r2SCAN (ksdft with multiplicity > 1 is
-    // UKS): the force runs on either J/K (periodic_rsh_open_mgga_derivs.rs);
-    // open-shell TPSS is refused by the energy gate on RS-GDF.
-    let mut i = loose_input("uks-tpss", "TPSS", "[1, 1, 2]", RSGDF);
+    // Open-shell TPSSh has an energy (#492) and no force: the optimize gate refuses it.
+    let mut i = loose_input("uks-tpssh", "TPSSh", "[1, 1, 2]", DENSE);
     i.xyz = xyz(&[[0.0, 0.0, 0.0]]);
     i.mult = 2;
-    let e = refused(&run(&i), "uks-tpss");
-    assert!(e.contains("TPSS"), "{e}");
-    // The range split forces are the library gate's (PBE0 only for RKS /
-    // ROKS: its anchors are PBE0), the automatic RS-GDF omega is energy-only.
+    let e = refused(&run(&i), "uks-tpssh");
+    assert!(e.contains("TPSSh"), "{e}");
+    // TPSS (closed and open shell) and SCAN / r2SCAN derivatives run on either
+    // J/K (#492; periodic_kopen_functionals.rs).
+    // The range split forces are the library gate's (every non-meta-GGA
+    // functional and the pure SCAN / r2SCAN / TPSS; a hybrid meta-GGA has no
+    // split anchor, #731), the automatic RS-GDF omega is energy-only.
     let split = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nrange_split = true";
     let e = refused(
-        &run(&loose_input("split", "PBE", "[1, 1, 2]", split)),
+        &run(&loose_input("split", "SCAN0", "[1, 1, 2]", split)),
         "split",
     );
+    // On RS-GDF the hybrid meta-GGA's own functional gate answers before the
+    // split gate (whose wording is pinned in ferric-pbc's
+    // pbc_split_meta_gga_refusal.rs and in periodic_range_split_derivs.rs).
     assert!(
-        e.contains("method.task = \"optimize\" with [cell] range_split: ")
-            && e.contains("range_split with a force or stress is not supported on the k-point RKS")
-            && e.contains("PBE: the k-point range-split RS-GDF RKS force and stress are validated for PBE0 only"),
+        e.contains("method.task = \"optimize\" with [cell] kmesh: ")
+            && e.contains(
+                "SCAN0: the k-point hybrid meta-GGA force and stress are validated on the \
+                 dense-AFT J/K only"
+            ),
         "{e}"
     );
     let auto = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\ngdf_omega = \"auto\"";
@@ -346,8 +336,8 @@ fn gamma_library_gradient(atoms_bohr: &[[f64; 3]], functional: &str) -> Vec<f64>
 
 /// Gamma-point TPSS optimize (issue #492): the printed final force equals the
 /// routed library force at the printed geometry (bar as the k-point rows);
-/// MUTANT: the SCAN force at the same geometry misses it. A meta-GGA optimize
-/// on RS-GDF is refused before any SCF.
+/// MUTANT: the SCAN force at the same geometry misses it. On RS-GDF the
+/// optimize runs on the SCF's own J.
 #[test]
 fn gamma_printed_force_equals_the_routed_library_force_for_tpss() {
     let out = ok(&run_gamma("gamma-tpss", "TPSS", DENSE), "gamma-tpss");
@@ -362,13 +352,17 @@ fn gamma_printed_force_equals_the_routed_library_force_for_tpss() {
     assert!(d < BAR, "{d:e}");
     let bad = gamma_library_gradient(&at, "SCAN");
     assert!(max_diff(&g, &bad) > 1e-4, "functional mutant not detected");
-    let e = refused(
+    // TPSS on RS-GDF runs too (the routed RS-GDF force, bit for bit against the
+    // library in periodic_gamma_mgga_derivs.rs); it is another J, so another force.
+    let gdf = ok(
         &run_gamma("gamma-tpss-gdf", "TPSS", RSGDF),
         "gamma-tpss-gdf",
     );
+    let gg = printed_gradient(&gdf, 2);
+    assert!(gg.iter().fold(0.0_f64, |m, v| m.max(v.abs())) > 1e-3);
     assert!(
-        e.contains("method.task = \"optimize\" with [cell]") && e.contains("dense-AFT J only"),
-        "{e}"
+        max_diff(&g, &gg) > 1e-6,
+        "RS-GDF force equals the dense one"
     );
 }
 

@@ -1,7 +1,8 @@
 //! k-point restricted open-shell HF / Kohn-Sham (`solve_krohf`,
 //! `solve_kroks`): the k-mesh analogue of [`crate::rohf::gamma_roks`], with
 //! LDA, GGA, global-hybrid and range-separated-hybrid functionals, and the
-//! pure SCAN / r2SCAN meta-GGAs (energy, force and stress on the dense-AFT J/K).
+//! pure SCAN / r2SCAN / TPSS meta-GGAs (energy, force and stress on the dense-AFT
+//! and the RS-GDF J/K) and the SCAN0 hybrid (energy only, issue #492).
 //!
 //! One spatial orbital set per k with closed (2), open (1) and virtual (0)
 //! levels; the per-spin Focks of the k-point UHF/UKS,
@@ -50,27 +51,30 @@
 //!
 //! # Meta-GGA
 //!
-//! The pure SCAN / r2SCAN (issue #492): the same evaluator gives each spin its
+//! The pure SCAN / r2SCAN / TPSS (issue #492): the same evaluator gives each spin its
 //! own `τ_σ = (1/N_k) Σ_k ½ Σ_ax Re Σ D_σ(k)_{μν} ∂φ_μ (∂φ_ν)*` and its own
 //! `V^τ_σ(k) = Σ_g ½ w v_τσ Σ_ax (∂φ_μ)* ∂φ_ν` inside `F_σ`, which the Roothaan
 //! combination above then couples exactly as it couples the LDA / GGA `V_σ`.
 //! Wiring only (no new formula): pinned to PySCF `pbc.dft.KROKS` (whose veff is
-//! its KUKS one) in `tests/pbc_kroks_mgga.rs`, on the dense-AFT J/K only (the
-//! RS-GDF J/K is refused by name for a ROKS meta-GGA: nothing pins it). Any other meta-GGA (TPSS, raw
-//! `MGGA_*` names) and a meta-GGA hybrid are refused by name. The SCAN /
+//! its KUKS one) in `tests/pbc_kroks_mgga.rs` (SCAN / r2SCAN) and
+//! `tests/pbc_kopen_tpss.rs` (TPSS), on the dense-AFT J/K, and on the RS-GDF J/K
+//! at the exact-aux limit against the same pins and the dense energy
+//! (`tests/pbc_kroks_mgga_rsgdf.rs`: a pure meta-GGA enters the J/K route only
+//! through `J`). Any other meta-GGA (raw `MGGA_*` names) and a meta-GGA hybrid
+//! are refused by name. The SCAN /
 //! r2SCAN force and stress are [`crate::kuxcgrad::kpoint_roks_gradient`] /
 //! [`crate::kuxcstress::kpoint_roks_stress`]: the k-UKS per-spin tau terms on
 //! the ROHF spin densities, with `W_RO` from the spin Focks that carry
 //! `V^τ_σ` (no ROKS-specific algebra; anchored and finite-differenced in
-//! `tests/pbc_kroks_mgga.rs`). The ENERGY is wired to Python
-//! (`run_roks_kpts`) and the CLI ROKS kmesh route on the dense-AFT J/K
-//! (#498; RS-GDF is refused by name at plan time). The force and stress stay
-//! library-only: [`crate::kxcgrad::check_deriv_functional`] refuses them.
+//! `tests/pbc_kroks_mgga.rs`, `tests/validation_pbc_kopen_derivs.rs`). The
+//! energy, force and stress are wired to Python (`run_roks_kpts`) and the CLI
+//! ROKS kmesh route on either J/K (#498, #492).
 //!
 //! # Range-separated hybrids
 //!
-//! HSE06 and CAM-B3LYP (validated against PySCF `pbc.dft.KROKS`; wB97X is
-//! accepted but not exercised by any test), mgoldey/ferric#354: the per-spin Focks take the
+//! HSE06 and CAM-B3LYP (validated against PySCF `pbc.dft.KROKS`; wB97X against
+//! PySCF and, with its force and stress, FD since #492,
+//! `tests/validation_wb97x_derivs.rs`), mgoldey/ferric#354: the per-spin Focks take the
 //! closed-shell attenuated K unchanged ([`crate::rsh`] dense AFT, or
 //! `KRsGdf::build_rsh`), `K_σ = K[D_σ]` scaled by 1 (`a = 1`; the fractions
 //! and the MIXED Madelung constant `c_sr v_M + (c_lr − c_sr) v_M(ω)` are
@@ -81,7 +85,8 @@
 //! [`crate::kuxcstress::kpoint_roks_stress`] (at Gamma the force only,
 //! [`crate::gamma_rsh::gamma_roks_rsh_gradient`]), accepted for HSE06 /
 //! CAM-B3LYP by the binding gate ([`crate::kxcgrad::check_deriv_functional`]).
-//! Range-separated meta-GGAs, VV10 and double hybrids are refused.
+//! Range-separated meta-GGAs other than the LC-TMLYP energy, VV10 and double
+//! hybrids are refused.
 //!
 //! Units: Bohr and Hartree.
 
@@ -404,7 +409,6 @@ pub fn solve_kroks_keep(
     cfg: &KRoksConfig,
 ) -> Result<(KRoksResult, KRetained), FerricError> {
     resolve_kroks_functional(&cfg.functional)?;
-    refuse_mgga_on_rsgdf(cfg, aux)?;
     let grid = PeriodicGrid::build(cell, &cfg.grid)?;
     solve_kroks_on_grid_keep(cell, prep, aux, mesh, &grid, cfg)
 }
@@ -414,32 +418,11 @@ pub fn solve_kroks_keep(
 /// evaluator): LDA, GGA, global hybrids
 /// ([`crate::dft::resolve_periodic_functional`]), range-separated hybrids
 /// ([`crate::rsh::resolve_periodic_functional_rsh`]: no range-separated
-/// meta-GGA, VV10 or double hybrid) and the pure SCAN / r2SCAN meta-GGAs
-/// (with the library force and stress, dense-AFT J/K). Any other meta-GGA is
-/// refused by name.
+/// meta-GGA other than LC-TMLYP (energy), VV10 or double hybrid), the
+/// pure SCAN / r2SCAN / TPSS meta-GGAs (with the library force and stress, either
+/// J/K) and the SCAN0 / TPSSh hybrids (energy). Any other meta-GGA is refused by name.
 pub fn resolve_kroks_functional(name: &str) -> Result<(), FerricError> {
     crate::kuks::resolve_open_shell_k_functional(name, "ROKS")
-}
-
-/// The k-point ROKS meta-GGA is validated on the dense-AFT J/K only
-/// (`tests/pbc_kroks_mgga.rs`); on the RS-GDF J/K nothing pins it, so it is
-/// refused by name there (the Gamma open-shell meta-GGA refuses RS-GDF too;
-/// the k-UKS one is validated on RS-GDF, `tests/pbc_kuks_mgga_rsgdf.rs`).
-fn refuse_mgga_on_rsgdf(cfg: &KRoksConfig, aux: Option<&PreparedBasis>) -> Result<(), FerricError> {
-    let rsgdf = aux.is_some() || matches!(cfg.rohf.jk, KJkKind::RsGdf);
-    if rsgdf && crate::dft::is_meta_gga_name(&cfg.functional) {
-        return Err(crate::dft::PeriodicDftError::Unsupported {
-            feature: "meta-GGA on RS-GDF",
-            reason: format!(
-                "{}: the k-point ROKS SCAN / r2SCAN energy is validated on the dense-AFT J/K \
-                 only (jk = dense); k-point ROKS meta-GGA on the RS-GDF J/K is not validated \
-                 (#492)",
-                cfg.functional
-            ),
-        }
-        .into());
-    }
-    Ok(())
 }
 
 /// [`solve_kroks`] on a caller-supplied grid (`cfg.grid` is ignored).
@@ -463,11 +446,10 @@ pub fn solve_kroks_on_grid_keep(
     grid: &PeriodicGrid,
     cfg: &KRoksConfig,
 ) -> Result<(KRoksResult, KRetained), FerricError> {
-    // KPeriodicXc accepts TPSS for the closed-shell solver; the open-shell
-    // gate is narrower: check it on this entry point too, not only in
-    // `solve_kroks`.
+    // KPeriodicXc accepts raw meta-GGA components for the closed-shell solver;
+    // the open-shell gate is narrower: check it on this entry point too, not
+    // only in `solve_kroks`.
     resolve_kroks_functional(&cfg.functional)?;
-    refuse_mgga_on_rsgdf(cfg, aux)?;
     let mut pxc =
         KPeriodicXcPolarized::new(cell, prep.basis_set(), &cfg.functional, grid, mesh, &cfg.xc)?;
     if let Some(m) = cfg.mgga_mutation {

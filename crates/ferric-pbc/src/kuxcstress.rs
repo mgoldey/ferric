@@ -161,7 +161,7 @@
 //! remedy off stationarity (comparable error at the same state).
 //!
 //! The ROHF/ROKS stress takes the dense-AFT or the RS-GDF J/K (unsplit, or
-//! range-split at `lambda <= 1` as for every k stress): the
+//! range-split, any `lambda`, as for every k stress): the
 //! fit pass of [`crate::kstress`] is generic over `KSpins` (`Unrestricted` and
 //! `RestrictedOpen` pair `D_alpha`, `D_beta` identically) and `W_RO` enters only
 //! as the overlap weight (including the fit's `M_g0 dS` term). Anchors
@@ -203,9 +203,8 @@
 //!
 //! LDA, GGA, global and range-separated (CAM GGA) hybrids on either J/K (the
 //! range-separated stress validated for HSE06 and CAM-B3LYP; other CAM GGA
-//! hybrids such as wB97X are accepted, not exercised); SCAN / r2SCAN for UKS
-//! on either J/K and for ROKS on the dense-AFT J/K (the k-ROKS meta-GGA SCF
-//! refuses RS-GDF). Any other meta-GGA, range-separated meta-GGA, VV10 and
+//! hybrids such as wB97X are FD-tested since #492, `tests/validation_wb97x_derivs.rs`);
+//! SCAN / r2SCAN / TPSS for UKS and ROKS on either J/K (#492). Any other meta-GGA, range-separated meta-GGA, VV10 and
 //! double hybrids are refused with typed errors (the ROHF entry has no
 //! functional). A ROKS state cannot
 //! be handed to [`kpoint_uks_stress`] (its SCF type is
@@ -826,7 +825,8 @@ fn grid_response<'a>(
 /// hybrids").
 ///
 /// Refuses (typed errors) J/K whose range separation is not the
-/// functional's, any other meta-GGA, VV10/double
+/// functional's, any other meta-GGA, a hybrid meta-GGA on a range-split RS-GDF build
+/// ([`crate::rsgdf::split_gate::check_range_split_deriv`]: no split anchor), VV10/double
 /// hybrids, a hybrid without `cfg.base.exxdiv`, an SCF whose spin Focks the
 /// rebuilt `h + J − a K_σ + V_xc,σ` do not reproduce, an unconverged SCF and a
 /// non-stationary state (`max |F_σ D_σ S − S D_σ F_σ|` above
@@ -843,6 +843,17 @@ pub fn kpoint_uks_stress(
     functional: &str,
     cfg: &KUksStressConfig,
 ) -> Result<KUksStress, FerricError> {
+    crate::rsgdf::split_gate::check_library_split(
+        crate::rsgdf::split_gate::SplitDerivRoute::Uks,
+        functional,
+        crate::kstress::grad_jk(&jk).range_split(),
+        false,
+    )?;
+    crate::kxcgrad::check_entry_functional(
+        crate::kxcgrad::DerivSpin::Unrestricted,
+        &crate::kstress::grad_jk(&jk),
+        functional,
+    )?;
     let (resp, exch, rsh) = grid_response(cell, prep, mesh, functional, cfg, "kpoint_uks_stress")?;
     uks_stress_with(
         "kpoint_uks_stress",
@@ -863,9 +874,9 @@ pub fn kpoint_uks_stress(
 /// (`KRoksResult::scf`): the open-shell assembly of [`kpoint_uks_stress`] on
 /// the ROHF spin densities and spin Focks with the orthonormality Lagrangian
 /// `W_RO = sym(D_α F_α D_α + D_α F_β D_β)` at each k (module doc "ROHF /
-/// ROKS"). Arguments and refusals as [`kpoint_uks_stress`] (SCAN / r2SCAN
-/// included, on the dense-AFT J/K: the k-ROKS meta-GGA SCF refuses RS-GDF;
-/// #492, `tests/pbc_kroks_mgga.rs`), except that the stationarity gate is the ROHF orbital gradient (a state whose closed-open
+/// ROKS"). Arguments and refusals as [`kpoint_uks_stress`] (SCAN / r2SCAN /
+/// TPSS included, on either J/K; #492, `tests/pbc_kroks_mgga.rs`,
+/// `tests/pbc_kroks_mgga_rsgdf.rs`), except that the stationarity gate is the ROHF orbital gradient (a state whose closed-open
 /// `f_β`, open-virtual `f_α` or closed-virtual `f_α + f_β` block, at any k,
 /// exceeds [`crate::grad::RO_ORBITAL_GRADIENT_TOL`] is refused), the MO set
 /// must be one per k-point.
@@ -890,10 +901,16 @@ pub fn kpoint_roks_stress(
     functional: &str,
     cfg: &KUksStressConfig,
 ) -> Result<KUksStress, FerricError> {
-    crate::kuxcgrad::refuse_roks_mgga_on_rsgdf(
-        "kpoint_roks_stress",
+    crate::rsgdf::split_gate::check_library_split(
+        crate::rsgdf::split_gate::SplitDerivRoute::Roks,
         functional,
-        matches!(jk, KStressJk::RsGdf(_)),
+        crate::kstress::grad_jk(&jk).range_split(),
+        false,
+    )?;
+    crate::kxcgrad::check_entry_functional(
+        crate::kxcgrad::DerivSpin::RestrictedOpen,
+        &crate::kstress::grad_jk(&jk),
+        functional,
     )?;
     let (resp, exch, rsh) = grid_response(cell, prep, mesh, functional, cfg, "kpoint_roks_stress")?;
     uks_stress_with(
@@ -1001,7 +1018,7 @@ pub fn kpoint_null_xc_roks_stress_rsh(
 
 /// The converged spin state a stress differentiates (from a [`KUScfResult`]
 /// or a [`KRoScfResult`]).
-struct SpinInput<'a> {
+pub(crate) struct SpinInput<'a> {
     da: &'a [Array2<C64>],
     db: &'a [Array2<C64>],
     fa: &'a [Array2<C64>],
@@ -1010,6 +1027,95 @@ struct SpinInput<'a> {
     kpts: &'a [[f64; 3]],
     /// ROHF/ROKS: the one orthonormal MO set per k.
     mos: Option<&'a [Array2<C64>]>,
+}
+
+impl<'a> SpinInput<'a> {
+    /// A restricted-open-shell state (the Gamma ROKS result as the 1x1x1
+    /// one): spin densities, spin Focks and the one MO set.
+    pub(crate) fn restricted_open(
+        (da, db): (&'a [Array2<C64>], &'a [Array2<C64>]),
+        (fa, fb): (&'a [Array2<C64>], &'a [Array2<C64>]),
+        mos: &'a [Array2<C64>],
+        converged: bool,
+        kpts: &'a [[f64; 3]],
+    ) -> Self {
+        Self {
+            da,
+            db,
+            fa,
+            fb,
+            converged,
+            kpts,
+            mos: Some(mos),
+        }
+    }
+}
+
+/// The cell, basis, mesh and hcore of a ROKS stress (the arguments
+/// [`kpoint_roks_stress`] and the routed Gamma ROKS stress share).
+pub(crate) struct RoStressParts<'a> {
+    pub(crate) cell: &'a Cell,
+    pub(crate) prep: &'a PreparedBasis,
+    pub(crate) mesh: &'a KPointMesh,
+    pub(crate) hcore_cfg: &'a PeriodicHcoreConfig,
+    pub(crate) hk: &'a PeriodicHcoreK,
+}
+
+impl RoStressParts<'_> {
+    /// The ROKS stress of the spin state `inp` (as [`kpoint_roks_stress`]).
+    pub(crate) fn roks_stress(
+        &self,
+        who: &str,
+        jk: KStressJk<'_>,
+        inp: &SpinInput<'_>,
+        functional: &str,
+        cfg: &KUksStressConfig,
+    ) -> Result<KUksStress, FerricError> {
+        let (resp, exch, rsh) =
+            grid_response(self.cell, self.prep, self.mesh, functional, cfg, who)?;
+        uks_stress_with(
+            who,
+            self.cell,
+            self.prep,
+            self.mesh,
+            self.hcore_cfg,
+            self.hk,
+            jk,
+            inp,
+            &resp,
+            (exch, rsh),
+            cfg,
+        )
+    }
+}
+
+impl RoStressParts<'_> {
+    /// The plain ROHF stress of the spin state `inp` (as [`kpoint_rohf_stress`]:
+    /// a zero XC, `a = 1`, `exxdiv` the SCF's, replacing `cfg.base.exxdiv`).
+    pub(crate) fn rohf_stress(
+        &self,
+        who: &str,
+        jk: KStressJk<'_>,
+        inp: &SpinInput<'_>,
+        exxdiv: ExxDiv,
+        cfg: &KUksStressConfig,
+    ) -> Result<KUksStress, FerricError> {
+        let mut c = cfg.clone();
+        c.base.exxdiv = Some(exxdiv);
+        uks_stress_with(
+            who,
+            self.cell,
+            self.prep,
+            self.mesh,
+            self.hcore_cfg,
+            self.hk,
+            jk,
+            inp,
+            &NullXcPol,
+            (1.0, None),
+            &c,
+        )
+    }
 }
 
 fn uks_input(scf: &KUScfResult) -> SpinInput<'_> {

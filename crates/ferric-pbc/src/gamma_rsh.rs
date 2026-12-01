@@ -465,8 +465,7 @@ pub fn gamma_rks_rsh_stress(
 /// The open-shell tail of the routed RSH derivatives' restricted-only refusal.
 const RSH_OPEN_SHELL_NOTE: &str = "an unrestricted result takes \
      gamma_uks_rsh_gradient / gamma_uks_rsh_stress, a restricted-open-shell one \
-     gamma_roks_rsh_gradient (the Gamma ROKS range-separated stress has no routed entry; \
-     kpoint_roks_stress on a 1x1x1 mesh differentiates it)";
+     gamma_roks_rsh_gradient / gamma_roks_rsh_stress";
 
 /// The shared checks and 1x1x1 inputs of the routed Gamma RSH derivatives:
 /// the dense kernels, the mesh, its hcore and the Gamma result as the 1x1x1
@@ -623,11 +622,33 @@ fn uks_route(
     FerricError,
 > {
     rsh_k.check_for(who, &dft.functional, dft.exxdiv)?;
+    uks_one_point_inputs(who, cell, prep, hcore_cfg, scf)
+}
+
+/// The 1x1x1 inputs of a routed open-shell UKS derivative (range-separated,
+/// [`uks_route`], or meta-GGA, [`crate::gamma_mgga`]): the mesh, its hcore and
+/// the unrestricted Gamma result as the 1x1x1 k-point result. Refuses a
+/// restricted or restricted-open-shell result.
+pub(crate) fn uks_one_point_inputs(
+    who: &str,
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &crate::hcore::PeriodicHcoreConfig,
+    scf: &ferric_scf::result::ScfResult,
+) -> Result<
+    (
+        KPointMesh,
+        crate::hcore::kpoint::PeriodicHcoreK,
+        crate::kuscf::KUScfResult,
+    ),
+    FerricError,
+> {
     if scf.spin != ferric_scf::result::Spin::Unrestricted {
         return Err(FerricError::General(format!(
             "{who}: unrestricted (UKS) results only, got {:?} (restricted: \
-             gamma_rks_rsh_gradient / gamma_rks_rsh_stress; restricted-open-shell: \
-             gamma_roks_rsh_gradient)",
+             gamma_rks_rsh_gradient / gamma_rks_rsh_stress / gamma_rks_mgga_gradient; \
+             restricted-open-shell: gamma_roks_rsh_gradient / gamma_roks_rsh_stress / \
+             gamma_roks_mgga_gradient)",
             scf.spin
         )));
     }
@@ -732,46 +753,164 @@ pub fn gamma_roks_rsh_gradient(
 ) -> Result<crate::kuxcgrad::KUksGradient, FerricError> {
     let who = "gamma_roks_rsh_gradient";
     rsh_k.check_for(who, &dft.functional, dft.exxdiv)?;
-    let db = match (&scf.spin, &scf.density_beta) {
-        (ferric_scf::result::Spin::RestrictedOpen, Some(db)) => db,
-        _ => {
-            return Err(FerricError::General(format!(
-                "{who}: restricted-open-shell (ROKS) results with a beta density only, got {:?} \
-                 (restricted: gamma_rks_rsh_gradient; unrestricted: gamma_uks_rsh_gradient)",
-                scf.spin
-            )))
-        }
-    };
-    let mesh = KPointMesh::gamma_centred(cell, [1, 1, 1])?;
-    let hk = crate::hcore::kpoint::periodic_hcore_kpts(cell, prep, &mesh, hcore_cfg)?;
-    let (da, db) = ([to_complex(&scf.density_alpha)], [to_complex(db)]);
-    let mos = [to_complex(&scf.mos_alpha)];
-    let feff = [to_complex(&scf.fock_alpha)];
-    let spin = scf
-        .rohf_spin_focks
-        .as_ref()
-        .map(|(fa, fb)| ([to_complex(fa)], [to_complex(fb)]));
-    let fock = match &spin {
-        Some((fa, fb)) => crate::kuxcgrad::StoredFock::Spin(fa, fb),
-        None => crate::kuxcgrad::StoredFock::Roothaan(&feff),
-    };
-    let kpts = mesh.kpts().to_vec();
-    let inp =
-        crate::kuxcgrad::SpinInput::restricted_open((&da, &db), fock, &mos, scf.converged, &kpts);
+    let o = RoOnePoint::new(who, cell, prep, hcore_cfg, scf)?;
     let parts = crate::kuxcgrad::RoParts {
         cell,
         prep,
-        mesh: &mesh,
+        mesh: &o.mesh,
         hcore_cfg,
-        hk: &hk,
+        hk: &o.hk,
     };
     parts.roks_gradient(
         who,
         rsh_k.force_jk(),
-        &inp,
+        &o.grad_input(),
         &dft.functional,
         &open_shell_kcfg(&dft.grid, dft.xc.ao_threshold, dft.exxdiv, cfg),
     )
+}
+
+/// Restricted-open-shell Gamma ROKS STRESS of a range-separated hybrid,
+/// routed through the 1x1x1 k-point ROKS stress
+/// ([`crate::kuxcstress::kpoint_roks_stress`]) exactly as
+/// [`gamma_roks_rsh_gradient`] routes the force: same arguments (`cfg` the
+/// HF-part stress settings; dense-AFT or RS-GDF `rsh_k`), same refusals (a
+/// restricted or unrestricted result, a config or Gamma J that is not the
+/// SCF's, caught by the routed per-spin Fock guard) and the ROHF
+/// orbital-gradient gate. The stress needs the SCF's spin Focks
+/// (`ScfResult::rohf_spin_focks`, which `gamma_roks_rsh` always stores): the
+/// Roothaan `F_eff` fallback of the force is not enough for the spin-resolved
+/// stress assembly, so a hand-built result without them is refused. `σ` is
+/// returned unsymmetrised (see [`crate::kxcstress`]).
+pub fn gamma_roks_rsh_stress(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &crate::hcore::PeriodicHcoreConfig,
+    scf: &ferric_scf::result::ScfResult,
+    dft: &crate::rohf::GammaRoksConfig,
+    rsh_k: &GammaRshExchange,
+    cfg: &crate::kstress::KStressConfig,
+) -> Result<crate::kuxcstress::KUksStress, FerricError> {
+    let who = "gamma_roks_rsh_stress";
+    rsh_k.check_for(who, &dft.functional, dft.exxdiv)?;
+    let o = RoOnePoint::new(who, cell, prep, hcore_cfg, scf)?;
+    let parts = crate::kuxcstress::RoStressParts {
+        cell,
+        prep,
+        mesh: &o.mesh,
+        hcore_cfg,
+        hk: &o.hk,
+    };
+    let kcfg = crate::kuxcstress::KUksStressConfig {
+        base: crate::kxcstress::KRksStressConfig {
+            stress: *cfg,
+            grid: crate::kxcgrad::KXcGrid::Atom(dft.grid.clone()),
+            ao_threshold: dft.xc.ao_threshold,
+            exxdiv: Some(dft.exxdiv),
+            ..Default::default()
+        },
+        spin_mutation: None,
+    };
+    parts.roks_stress(
+        who,
+        rsh_k.stress_jk(),
+        &o.stress_input(who)?,
+        &dft.functional,
+        &kcfg,
+    )
+}
+
+/// A restricted-open-shell Gamma result as the 1x1x1 k-point state (`k = 0`,
+/// complex copies of the real matrices): the spin densities, the one MO set,
+/// the stored Roothaan `F_eff` and, when present, the spin Focks.
+pub(crate) struct RoOnePoint {
+    pub(crate) mesh: KPointMesh,
+    pub(crate) hk: crate::hcore::kpoint::PeriodicHcoreK,
+    da: [Array2<C64>; 1],
+    db: [Array2<C64>; 1],
+    mos: [Array2<C64>; 1],
+    feff: [Array2<C64>; 1],
+    spin: Option<([Array2<C64>; 1], [Array2<C64>; 1])>,
+    converged: bool,
+    kpts: Vec<[f64; 3]>,
+}
+
+impl RoOnePoint {
+    /// The 1x1x1 state of the restricted-open-shell result `scf`; refuses a
+    /// restricted or unrestricted one.
+    pub(crate) fn new(
+        who: &str,
+        cell: &Cell,
+        prep: &PreparedBasis,
+        hcore_cfg: &crate::hcore::PeriodicHcoreConfig,
+        scf: &ferric_scf::result::ScfResult,
+    ) -> Result<Self, FerricError> {
+        let db = match (&scf.spin, &scf.density_beta) {
+            (ferric_scf::result::Spin::RestrictedOpen, Some(db)) => db,
+            _ => {
+                return Err(FerricError::General(format!(
+                    "{who}: restricted-open-shell (ROKS) results with a beta density only, got \
+                     {:?} (restricted: gamma_rks_rsh_gradient / gamma_rks_mgga_gradient; \
+                     unrestricted: gamma_uks_rsh_gradient / gamma_uks_mgga_gradient)",
+                    scf.spin
+                )))
+            }
+        };
+        let mesh = KPointMesh::gamma_centred(cell, [1, 1, 1])?;
+        let hk = crate::hcore::kpoint::periodic_hcore_kpts(cell, prep, &mesh, hcore_cfg)?;
+        let kpts = mesh.kpts().to_vec();
+        Ok(Self {
+            da: [to_complex(&scf.density_alpha)],
+            db: [to_complex(db)],
+            mos: [to_complex(&scf.mos_alpha)],
+            feff: [to_complex(&scf.fock_alpha)],
+            spin: scf
+                .rohf_spin_focks
+                .as_ref()
+                .map(|(fa, fb)| ([to_complex(fa)], [to_complex(fb)])),
+            converged: scf.converged,
+            kpts,
+            mesh,
+            hk,
+        })
+    }
+
+    /// The force's input: spin Focks when stored, else the Roothaan `F_eff`
+    /// fallback (see [`gamma_roks_rsh_gradient`]).
+    pub(crate) fn grad_input(&self) -> crate::kuxcgrad::SpinInput<'_> {
+        let fock = match &self.spin {
+            Some((fa, fb)) => crate::kuxcgrad::StoredFock::Spin(fa, fb),
+            None => crate::kuxcgrad::StoredFock::Roothaan(&self.feff),
+        };
+        crate::kuxcgrad::SpinInput::restricted_open(
+            (&self.da, &self.db),
+            fock,
+            &self.mos,
+            self.converged,
+            &self.kpts,
+        )
+    }
+
+    /// The stress's input: the spin Focks are required.
+    pub(crate) fn stress_input(
+        &self,
+        who: &str,
+    ) -> Result<crate::kuxcstress::SpinInput<'_>, FerricError> {
+        let (fa, fb) = self.spin.as_ref().ok_or_else(|| {
+            FerricError::General(format!(
+                "{who}: the restricted-open-shell result carries no spin Focks \
+                 (ScfResult::rohf_spin_focks); the spin-resolved stress cannot be rebuilt \
+                 from the Roothaan F_eff alone"
+            ))
+        })?;
+        Ok(crate::kuxcstress::SpinInput::restricted_open(
+            (&self.da, &self.db),
+            (fa, fb),
+            &self.mos,
+            self.converged,
+            &self.kpts,
+        ))
+    }
 }
 
 /// A restricted Gamma result as the 1x1x1 k-point result (`k = 0`, complex
@@ -819,10 +958,13 @@ pub struct GammaRshSizing {
     pub budget_bytes: Option<usize>,
     /// Dense-AFT hard cap in bytes.
     pub max_eri_bytes: usize,
-    /// The caller asked for the opt-in RS-GDF `range_split` on the Gamma J.
-    /// The attenuated K is never split, so [`gamma_rks_any`] REFUSES this
-    /// together with a range-separated functional instead of half-applying it.
-    pub range_split: bool,
+    /// The opt-in RS-GDF `range_split` of the run (`None` = the unsplit build).
+    /// It partitions the full-Coulomb fit of the exchange the way it does the
+    /// Gamma J (`ints`); the attenuated (erf) fit has no short-range sum to
+    /// move and stays as it is. Pass the SAME split the Gamma J was built with:
+    /// the routed derivative differentiates this exchange's own fit (and its J,
+    /// which its Fock guard compares with the SCF's).
+    pub range_split: Option<crate::rsgdf::RangeSplit>,
 }
 
 impl GammaRshExchange {
@@ -839,6 +981,15 @@ impl GammaRshExchange {
     ) -> Result<Self, FerricError> {
         match aux {
             None => {
+                if sizing.range_split.is_some() {
+                    return Err(crate::dft::PeriodicDftError::Unsupported {
+                        feature: "range_split with the dense-AFT exchange",
+                        reason: "the dense AFT tensors have no short-range sum to partition; \
+                                 range_split needs the RS-GDF exchange (an auxiliary basis)"
+                            .into(),
+                    }
+                    .into());
+                }
                 check_dense_budget(prep.nbasis(), sizing.max_eri_bytes)?;
                 let cfg = KDenseAftConfig {
                     max_bytes: sizing.max_eri_bytes,
@@ -853,6 +1004,7 @@ impl GammaRshExchange {
                         omega: sizing.rsgdf_omega,
                         exxdiv,
                         budget_bytes: sizing.budget_bytes,
+                        range_split: sizing.range_split,
                         ..Default::default()
                     },
                     mutation: None,
@@ -892,7 +1044,6 @@ pub fn gamma_rks_any_keep(
     sizing: GammaRshSizing,
     cfg: &crate::dft::GammaRksConfig,
 ) -> Result<(crate::dft::GammaRksResult, Option<GammaRshExchange>), FerricError> {
-    check_range_split(&cfg.functional, sizing.range_split)?;
     match crate::rsh::resolve_periodic_functional_rsh(&cfg.functional)?.2 {
         Some(rsh) => {
             let ex = GammaRshExchange::build_for_binding(
@@ -939,7 +1090,6 @@ pub fn gamma_uks_any_keep(
     sizing: GammaRshSizing,
     cfg: &crate::dft::GammaUksConfig,
 ) -> Result<(crate::dft::GammaUksResult, Option<GammaRshExchange>), FerricError> {
-    check_range_split(&cfg.functional, sizing.range_split)?;
     match crate::rsh::resolve_periodic_functional_rsh(&cfg.functional)?.2 {
         Some(rsh) => {
             let ex = GammaRshExchange::build_for_binding(
@@ -984,7 +1134,6 @@ pub fn gamma_roks_any_keep(
     sizing: GammaRshSizing,
     cfg: &crate::rohf::GammaRoksConfig,
 ) -> Result<(crate::rohf::GammaRoksResult, Option<GammaRshExchange>), FerricError> {
-    check_range_split(&cfg.functional, sizing.range_split)?;
     match crate::rsh::resolve_periodic_functional_rsh(&cfg.functional)?.2 {
         Some(rsh) => {
             let ex = GammaRshExchange::build_for_binding(
@@ -995,24 +1144,6 @@ pub fn gamma_roks_any_keep(
         }
         None => Ok((crate::rohf::gamma_roks(cell, prep, hc, ints, cfg)?, None)),
     }
-}
-
-/// Refuse `range_split` with a range-separated functional at Gamma: the split
-/// shapes only the Gamma J, never the attenuated K, so honouring it would be a
-/// silent partial behaviour. Called at plan / preflight time by the bindings
-/// and again by [`gamma_rks_any`]. Any other functional, or no split, is fine.
-pub fn check_range_split(functional: &str, range_split: bool) -> Result<(), FerricError> {
-    if range_split && is_range_separated(functional) {
-        return Err(crate::dft::PeriodicDftError::Unsupported {
-            feature: "range_split with a range-separated hybrid",
-            reason: format!(
-                "{functional}: range_split would shape only the Gamma J, never the attenuated \
-                 K; drop range_split for a range-separated functional"
-            ),
-        }
-        .into());
-    }
-    Ok(())
 }
 
 /// Bytes of dense-AFT tensors a Gamma run holds: the `8 nao^4` Gamma ERI, plus
