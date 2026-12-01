@@ -289,6 +289,117 @@ fn gamma_rks_scan_rsgdf_stress_equals_the_library_bit_for_bit() {
     );
 }
 
+// SCAN0 / TPSSh on the RS-GDF J (#731): the closed-shell hybrid meta-GGA through
+// `gamma_mgga::gamma_rks_mgga_{gradient,stress}_jk` (the `k = 0` fit rebuilt from the
+// Gamma J's aux and config also carries the exact exchange). Physics:
+// `pbc_gamma_mgga_hybrid_rsgdf_derivs.rs` (FD of the Gamma RS-GDF energy, Gamma ==
+// 1x1x1). The sibling is the same hybrid on the dense-AFT J (another J, other bits).
+
+/// Gamma RKS SCAN0 force on the RS-GDF J: the sibling is the dense-AFT J.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rks_scan0_rsgdf_force_equals_the_library_bit_for_bit() {
+    force_anchor_mgga(
+        &force_run("g-scan0-gdf-f", Spin::Rks, "SCAN0", true),
+        &force_run("g-scan0-gdf-f-sib", Spin::Rks, "SCAN0", false),
+    );
+}
+
+/// Gamma RKS SCAN0 stress on the RS-GDF J: the sibling is the dense-AFT J.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rks_scan0_rsgdf_stress_equals_the_library_bit_for_bit() {
+    stress_anchor_mgga(
+        &stress_run("g-scan0-gdf-s", Spin::Rks, "SCAN0", true),
+        &stress_run("g-scan0-gdf-s-sib", Spin::Rks, "SCAN0", false),
+    );
+}
+
+/// Gamma RKS TPSSh force on the RS-GDF J (the TPSS-based hybrid): the sibling
+/// is the dense-AFT J.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rks_tpssh_rsgdf_force_equals_the_library_bit_for_bit() {
+    force_anchor_mgga(
+        &force_run("g-tpssh-gdf-f", Spin::Rks, "TPSSh", true),
+        &force_run("g-tpssh-gdf-f-sib", Spin::Rks, "TPSSh", false),
+    );
+}
+// Open-shell SCAN0 / TPSSh hybrids (#731): the routed 1x1x1 derivative with the
+// `a * K` exchange, anchored by the FD of the Gamma SCF energy and by the
+// separately converged 1x1x1 derivative (`pbc_gamma_open_hybrid_mgga_derivs.rs`).
+// The sibling is the pure parent through the same CLI (a run that dropped the
+// exact exchange would reproduce it).
+
+macro_rules! hybrid_force {
+    ($name:ident, $tag:literal, $spin:expr, $f:literal, $sib:literal) => {
+        #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+        #[test]
+        fn $name() {
+            force_anchor_mgga(
+                &force_run($tag, $spin, $f, false),
+                &force_run(concat!($tag, "-sib"), $spin, $sib, false),
+            );
+        }
+    };
+}
+
+macro_rules! hybrid_stress {
+    ($name:ident, $tag:literal, $spin:expr, $f:literal, $sib:literal) => {
+        #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+        #[test]
+        fn $name() {
+            stress_anchor_mgga(
+                &stress_run($tag, $spin, $f, false),
+                &stress_run(concat!($tag, "-sib"), $spin, $sib, false),
+            );
+        }
+    };
+}
+
+hybrid_force!(
+    gamma_uks_scan0_force_equals_the_library_bit_for_bit,
+    "g-uks-scan0-f",
+    Spin::Uks,
+    "SCAN0",
+    "SCAN"
+);
+hybrid_stress!(
+    gamma_uks_scan0_stress_equals_the_library_bit_for_bit,
+    "g-uks-scan0-s",
+    Spin::Uks,
+    "SCAN0",
+    "SCAN"
+);
+hybrid_force!(
+    gamma_roks_scan0_force_equals_the_library_bit_for_bit,
+    "g-roks-scan0-f",
+    Spin::Roks,
+    "SCAN0",
+    "SCAN"
+);
+hybrid_stress!(
+    gamma_roks_scan0_stress_equals_the_library_bit_for_bit,
+    "g-roks-scan0-s",
+    Spin::Roks,
+    "SCAN0",
+    "SCAN"
+);
+hybrid_force!(
+    gamma_uks_tpssh_force_equals_the_library_bit_for_bit,
+    "g-uks-tpssh-f",
+    Spin::Uks,
+    "TPSSh",
+    "TPSS"
+);
+hybrid_stress!(
+    gamma_roks_tpssh_stress_equals_the_library_bit_for_bit,
+    "g-roks-tpssh-s",
+    Spin::Roks,
+    "TPSSh",
+    "TPSS"
+);
+
 // TPSS (since #492): the same routes, anchored by the FD of the Gamma TPSS energy
 // (`pbc_gamma_open_mgga_derivs.rs`, `pbc_gamma_mgga_rsgdf_derivs.rs`). The
 // sibling is the SCAN run of the same SCF family.
@@ -491,33 +602,67 @@ split_anchor!(
     "Gamma UKS SCAN stress on the split RS-GDF J; sibling: the unsplit RS-GDF J."
 );
 
+split_anchor!(
+    gamma_rks_scan0_split_force_equals_the_library_bit_for_bit,
+    "g-rks-scan0-split-f",
+    Spin::Rks,
+    "SCAN0",
+    force_anchor_mgga,
+    force_run,
+    "Gamma RKS SCAN0 force on the split RS-GDF J (#731); sibling: the unsplit RS-GDF J."
+);
+split_anchor!(
+    gamma_rks_scan0_split_stress_equals_the_library_bit_for_bit,
+    "g-rks-scan0-split-s",
+    Spin::Rks,
+    "SCAN0",
+    stress_anchor_mgga,
+    stress_run,
+    "Gamma RKS SCAN0 stress on the split RS-GDF J (#731); sibling: the unsplit RS-GDF J."
+);
+
 /// What stays refused, by name, through the CLI before any integral: the
-/// open-shell SCAN0 hybrid meta-GGA on RS-GDF (its energy is dense-AFT only),
-/// a raw TPSS component name (open shell and RS-GDF closed shell) and a hybrid
-/// meta-GGA, and a HYBRID meta-GGA with a range split.
+/// open-shell LC-TMLYP meta-GGA on RS-GDF (its energy is dense-AFT only),
+/// a raw TPSS component name (open shell and RS-GDF closed shell), M06-2X, and
+/// a range-separated meta-GGA with a range split.
 #[test]
 fn the_meta_gga_derivatives_that_stay_refused() {
+    // At the Gamma point M06-2X (a closed-shell ENERGY since #731) keeps the
+    // functional refusal, and the range-separated meta-GGA with a split has no
+    // anchor (the split gate names the route).
+    let e = refused(&Run {
+        kpoints: false,
+        rsgdf: true,
+        ..Run::new("r-rks-m062x-gdf-f", Spin::Rks, "M06-2X", "optimize")
+    });
+    assert!(
+        e.contains("M06-2X") && e.contains("gradient and stress cover the pure SCAN / r2SCAN"),
+        "M06-2X: {e}"
+    );
     let e = refused(&Run {
         kpoints: false,
         rsgdf: true,
         range_split: true,
-        ..Run::new("r-rks-scan0-split-f", Spin::Rks, "SCAN0", "optimize")
+        ..Run::new(
+            "r-rks-lctm-split-f",
+            Spin::Rks,
+            "HYB_MGGA_XC_LC_TMLYP",
+            "optimize",
+        )
     });
-    // At the Gamma point the functional gate answers first (the hybrid meta-GGA
-    // derivative is dense-AFT only), and on a k-mesh the split gate does
-    // (`periodic_range_split_derivs.rs`): either way it is refused.
     assert!(
-        e.contains("SCAN0") && e.contains("validated on the dense-AFT J/K only"),
-        "split SCAN0: {e}"
+        e.contains("range_split with a force or stress is not supported on the Gamma-point RKS")
+            && e.contains("meta-GGA"),
+        "split LC-TMLYP: {e}"
     );
     for (tag, spin, task) in [
-        ("r-uks-scan0-gdf-f", Spin::Uks, "optimize"),
-        ("r-roks-scan0-gdf-s", Spin::Roks, "stress"),
+        ("r-uks-lc-gdf-f", Spin::Uks, "optimize"),
+        ("r-roks-lc-gdf-s", Spin::Roks, "stress"),
     ] {
         let e = refused(&Run {
             kpoints: false,
             rsgdf: true,
-            ..Run::new(tag, spin, "SCAN0", task)
+            ..Run::new(tag, spin, "HYB_MGGA_XC_LC_TMLYP", task)
         });
         assert!(
             e.contains("meta-GGA energy is validated on the dense-AFT J/K only"),

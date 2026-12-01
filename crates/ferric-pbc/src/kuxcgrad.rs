@@ -1,8 +1,12 @@
 //! Analytic nuclear forces of the k-point open-shell KS-DFT energy
 //! ([`crate::kuks::solve_kuks`]) for LDA, GGA and GLOBAL HYBRID functionals
 //! (exact-exchange fraction `a`, `0 ≤ a ≤ 1`), dense-AFT and RS-GDF J/K, for
-//! the pure meta-GGAs SCAN / r2SCAN (UKS, dense-AFT and RS-GDF J/K), and for
-//! RANGE-SEPARATED hybrids (UKS and ROKS, dense-AFT and RS-GDF J/K).
+//! the pure meta-GGAs SCAN / r2SCAN / TPSS (UKS and ROKS, dense-AFT and RS-GDF
+//! J/K), the global hybrid meta-GGAs SCAN0 / TPSSh (UKS and ROKS, either J/K:
+//! the per-spin `a K[D_σ]` derivative with the per-spin tau terms, #731), and for
+//! RANGE-SEPARATED hybrids (UKS and ROKS, dense-AFT and RS-GDF J/K), the
+//! range-separated meta-GGA LC-TMLYP included (the attenuated `K_σ` with the
+//! per-spin tau terms, #731).
 //!
 //! The closed-shell derivation ([`crate::kxcgrad`]: AO motion X1, grid-point
 //! motion X3, weight response X4, the Madelung and exchange-fraction
@@ -1147,7 +1151,10 @@ pub(crate) fn resolve_open_shell(
         .funcs
         .iter()
         .any(|f| matches!(f.family(), FunctionalFamily::MetaGga));
-    if mgga && !crate::kxcgrad::is_validated_mgga_open_shell(functional) {
+    if mgga
+        && !(crate::kxcgrad::is_validated_mgga_open_shell(functional)
+            || crate::kxcgrad::is_validated_hybrid_mgga(functional))
+    {
         return Err(PeriodicDftError::Unsupported {
             feature: "open-shell meta-GGA derivative at k",
             reason: format!(
@@ -1181,9 +1188,14 @@ fn grid_response<'a>(
     cfg: &'a KUksGradConfig,
     who: &str,
 ) -> Result<(GridXcPol<'a>, f64, Option<RshParams>), FerricError> {
-    let rsh = resolve_global_or_rsh(functional)?.2;
+    let (rxc, _, rsh) = resolve_global_or_rsh(functional)?;
     let (exch, is_mgga) = if rsh.is_some() {
-        (1.0, false)
+        // A range-separated meta-GGA (LC-TMLYP) keeps its tau terms.
+        let meta = rxc
+            .funcs
+            .iter()
+            .any(|f| matches!(f.family(), FunctionalFamily::MetaGga));
+        (1.0, meta)
     } else {
         resolve_open_shell(who, functional, &resolve_global_mgga)?
     };
@@ -1253,7 +1265,8 @@ fn grid_response<'a>(
 /// `solve_kuks` builds them): `K_σ` with scale 1 and the mixed Madelung
 /// constant (module doc, "Range-separated hybrids (UKS, ROKS)").
 ///
-/// Refuses (typed errors) any other meta-GGA, a hybrid meta-GGA on a range-split
+/// Refuses (typed errors) any other meta-GGA than SCAN / r2SCAN / TPSS / SCAN0 /
+/// TPSSh / LC-TMLYP, a hybrid meta-GGA on a range-split
 /// RS-GDF build ([`crate::rsgdf::split_gate::check_range_split_deriv`]: no
 /// split anchor), VV10/double hybrids, a hybrid without
 /// `cfg.base.exxdiv`, and an SCF whose spin Focks the rebuilt

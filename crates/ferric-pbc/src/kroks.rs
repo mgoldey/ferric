@@ -2,7 +2,7 @@
 //! `solve_kroks`): the k-mesh analogue of [`crate::rohf::gamma_roks`], with
 //! LDA, GGA, global-hybrid and range-separated-hybrid functionals, and the
 //! pure SCAN / r2SCAN / TPSS meta-GGAs (energy, force and stress on the dense-AFT
-//! and the RS-GDF J/K) and the SCAN0 hybrid (energy only, issue #492).
+//! and the RS-GDF J/K) and the SCAN0 / TPSSh hybrids (energy, issue #492; force and stress, #731).
 //!
 //! One spatial orbital set per k with closed (2), open (1) and virtual (0)
 //! levels; the per-spin Focks of the k-point UHF/UKS,

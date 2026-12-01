@@ -24,7 +24,7 @@
 //! 3. Gamma routed force and stress == the independent 1x1x1 RS-GDF derivative
 //!    (a GLUE check: the derivative code is the k-point one);
 //! 4. a J that is not the SCF's (dense J under RS-GDF, RS-GDF J under dense,
-//!    another metric cut) is refused by the Fock guard; a hybrid meta-GGA stays refused on a split; the SCAN0 hybrid stays refused on RS-GDF;
+//!    another metric cut) is refused by the Fock guard; a hybrid meta-GGA stays refused on a split; the SCAN0 / TPSSh hybrids run on RS-GDF since #731 (LC-TMLYP stays refused);
 //! 5. the routed J and 1x1x1 hcore are CHARGED to the derivative budget;
 //! 6. the MUTATION LEDGER: tau / spin / weight / guard / routed-fit / hcore
 //!    charge defects of the route each miss the FD (rows below).
@@ -295,6 +295,64 @@ fn gamma_rsgdf_open_mgga_derivatives_are_the_one_point_mesh_ones() {
     }
 }
 
+/// (1b) THE HYBRID ENERGY (#731): the open-shell SCAN0 / TPSSh global hybrids
+/// on the Gamma RS-GDF J/K (the shared fit gives J and `a K`) == the
+/// independent 1x1x1 RS-GDF k-point SCF. Siblings that must differ: the
+/// dense-AFT Gamma energy (the fit error) and the pure parent (SCAN / TPSS:
+/// the whole exact-exchange term).
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rsgdf_open_hybrid_energy_is_the_one_point_rsgdf_energy() {
+    for sp in [Sp::Uks, Sp::Roks] {
+        for (f, parent) in [("SCAN0", "SCAN"), ("TPSSh", "TPSS")] {
+            let g = gamma(cell_at(&H3N), f, sp);
+            let k = k1_run(cell_at(&H3N), sp, f, X);
+            let de = g.scf.energy - k_energy(&k);
+            let dense = gamma_dense(cell_at(&H3N), f, sp).scf.energy - g.scf.energy;
+            let pure = gamma(cell_at(&H3N), parent, sp).scf.energy - g.scf.energy;
+            eprintln!(
+                "{sp:?} {f}: E {:.12} Gamma - 1x1x1 {de:.2e}; sibling dense-J {dense:.2e}; \
+                 sibling {parent} {pure:.2e}",
+                g.scf.energy
+            );
+            assert!(de.abs() < E_TOL, "{sp:?} {f}: {de:e}");
+            assert!(dense.abs() > SIBLING_MIN, "dense J sibling: {dense:e}");
+            assert!(pure.abs() > 1e-4, "pure parent sibling: {pure:e}");
+        }
+    }
+}
+
+/// (2b) GAMMA == 1x1x1 hybrid derivatives on the RS-GDF J (force and stress),
+/// with the pure parent's force the sibling that must differ and the
+/// exchange-dropped defect the mutant that must miss.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rsgdf_open_hybrid_derivatives_are_the_one_point_mesh_ones() {
+    for sp in [Sp::Uks, Sp::Roks] {
+        for (f, parent) in [("SCAN0", "SCAN"), ("TPSSh", "TPSS")] {
+            let g = gamma(cell_at(&H3N), f, sp);
+            let k = k1_run(cell_at(&H3N), sp, f, X);
+            let kf = k1_force(&k, f, X);
+            let gf = force(&g);
+            let d = diff(&gf.grad, &kf.grad);
+            let (gs_, ks_) = (stress(&g), k1_stress(&k, f, X));
+            let ds = mdiff(&gs_.de_deps, &ks_.de_deps);
+            let sib = diff(&gf.grad, &force(&gamma(cell_at(&H3N), parent, sp)).grad);
+            eprintln!(
+                "{sp:?} {f}: Gamma RS-GDF vs 1x1x1 force {d:.2e} dE/deps {ds:.2e}; \
+                 vs {parent} force {sib:.2e}"
+            );
+            assert!(d < ANCHOR_TOL, "{sp:?} {f}: force {d:e}");
+            assert!(ds < ANCHOR_TOL, "{sp:?} {f}: stress {ds:e}");
+            assert!(max_abs(&gf.grad) > 1e-2, "a non-trivial force");
+            assert!(
+                sib > 1e-4,
+                "{sp:?} {f}: the force equals {parent}'s ({sib:e})"
+            );
+        }
+    }
+}
+
 /// (3) FD of the Gamma RS-GDF energy: two force components and two strain
 /// components. Physics: the h^2 truncation floor; artifact: a J differentiated
 /// from another fit than the SCF's, or a dropped per-spin tau term, misses by
@@ -321,6 +379,77 @@ fn uks_tpss_rsgdf_derivatives_match_fd_of_the_gamma_energy() {
 #[test]
 fn roks_tpss_rsgdf_derivatives_match_fd_of_the_gamma_energy() {
     fd_case(Sp::Roks, "TPSS");
+}
+
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn uks_scan0_rsgdf_derivatives_match_fd_of_the_gamma_energy() {
+    fd_case(Sp::Uks, "SCAN0");
+}
+
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn roks_scan0_rsgdf_derivatives_match_fd_of_the_gamma_energy() {
+    fd_case(Sp::Roks, "SCAN0");
+}
+
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn uks_tpssh_rsgdf_derivatives_match_fd_of_the_gamma_energy() {
+    fd_case(Sp::Uks, "TPSSh");
+}
+
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn roks_tpssh_rsgdf_derivatives_match_fd_of_the_gamma_energy() {
+    fd_case(Sp::Roks, "TPSSh");
+}
+
+/// The exchange-side mutation ledger of the hybrid on the routed RS-GDF fit:
+/// the exchange derivative dropped, scaled twice, or its fit pieces unscaled
+/// misses the FD of the Gamma RS-GDF energy.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_hybrid_exchange_defects_miss_the_fd() {
+    use ferric_pbc::kgrad::KGradMutation as G;
+    for sp in [Sp::Uks, Sp::Roks] {
+        let f = "SCAN0";
+        let g = gamma(cell_at(&H3N), f, sp);
+        let (a, x) = (0, 2);
+        let e = |h: f64| energy(cell_at(&moved(&H3N, a, x, h)), f, sp);
+        let fd = (e(FD_H) - e(-FD_H)) / (2.0 * FD_H);
+        let ok = (force(&g).grad[(a, x)] - fd).abs();
+        assert!(ok < FD_BAR, "{sp:?}: {ok:e}");
+        for m in [G::ExchDropped, G::ExchScaledTwice, G::ExchFitUnscaled] {
+            let mut c = dcfg(Some(rs::AMPLE));
+            c.grad.mutation = Some(m);
+            let h = hcore_cfg();
+            let bad = match sp {
+                Sp::Uks => gamma_uks_mgga_gradient_jk(
+                    &g.cell,
+                    &g.prep,
+                    &h,
+                    &g.scf,
+                    &g.ucfg,
+                    rsgdf_jk(&g),
+                    &c,
+                ),
+                _ => gamma_roks_mgga_gradient_jk(
+                    &g.cell,
+                    &g.prep,
+                    &h,
+                    &g.scf,
+                    &g.rcfg,
+                    rsgdf_jk(&g),
+                    &c,
+                ),
+            }
+            .map(|v| (v.grad[(a, x)] - fd).abs())
+            .unwrap_or(f64::INFINITY);
+            eprintln!("{sp:?} SCAN0 RS-GDF {m:?}: miss {bad:.2e}");
+            assert!(bad > 1e-5, "{sp:?} {m:?} survives: {bad:e}");
+        }
+    }
 }
 
 fn fd_case(sp: Sp, f: &str) {
@@ -811,11 +940,12 @@ fn routed_open_rsgdf_fit_build_charges_the_hcore() {
 
 /// (7) THE LIBRARY GATE. SCAN / r2SCAN / TPSS pass on RS-GDF for the energy
 /// and the derivatives (UKS and ROKS, the request gates and the J/K gate the
-/// bindings call), the SCAN0 hybrid stays refused on RS-GDF by name (its
-/// open-shell energy is dense-AFT only), plain functionals are untouched and a
-/// raw component name stays refused. The SCF entries carry the same refusal.
+/// bindings call), the SCAN0 / TPSSh global hybrids pass too (#731), LC-TMLYP
+/// stays refused on RS-GDF by name (its open-shell energy is dense-AFT only),
+/// plain functionals are untouched and a raw component name stays refused. The
+/// SCF entries carry the same refusal.
 #[test]
-fn gate_admits_the_pure_open_mggas_on_rsgdf_and_refuses_the_hybrid() {
+fn gate_admits_the_open_mggas_on_rsgdf_and_refuses_lc_tmlyp() {
     use ferric_pbc::dft::{
         check_gamma_open_mgga_jk, check_gamma_roks_request, check_gamma_uks_request,
     };
@@ -832,18 +962,21 @@ fn gate_admits_the_pure_open_mggas_on_rsgdf_and_refuses_the_hybrid() {
             check_gamma_roks_request(f, d).unwrap_or_else(|e| panic!("ROKS {f}: {e}"));
         }
     }
-    // SCAN0, TPSSh and LC-TMLYP: dense-AFT energy only.
+    // SCAN0 and TPSSh run on RS-GDF since #731 (validated against the 1x1x1
+    // RS-GDF k-point energy and derivative); LC-TMLYP is dense-AFT only.
     for route in ["UKS", "ROKS"] {
-        for f in ["SCAN0", "TPSSh", "HYB_MGGA_XC_LC_TMLYP"] {
-            check_gamma_open_mgga_jk(f, route, false).unwrap();
-            let e = check_gamma_open_mgga_jk(f, route, true)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                e.contains("validated on the dense-AFT J/K only"),
-                "{f}: {e}"
-            );
+        for f in ["SCAN0", "TPSSh"] {
+            check_gamma_open_mgga_jk(f, route, true).unwrap_or_else(|e| panic!("{route} {f}: {e}"));
         }
+        let f = "HYB_MGGA_XC_LC_TMLYP";
+        check_gamma_open_mgga_jk(f, route, false).unwrap();
+        let e = check_gamma_open_mgga_jk(f, route, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("validated on the dense-AFT J/K only"),
+            "{f}: {e}"
+        );
     }
     for gate in [check_gamma_uks_request, check_gamma_roks_request] {
         let f = "MGGA_X_TPSS";
@@ -851,26 +984,4 @@ fn gate_admits_the_pure_open_mggas_on_rsgdf_and_refuses_the_hybrid() {
         assert!(e.contains("unsupported at the Gamma-point"), "{f}: {e}");
     }
     check_gamma_open_mgga_jk("PBE", "UKS", true).unwrap();
-}
-
-/// The SCF entries themselves refuse the SCAN0 hybrid on the RS-GDF J before
-/// any grid is built (the library gate is not the bindings' alone).
-#[test]
-fn scf_entries_refuse_the_open_scan0_hybrid_on_rsgdf() {
-    let cell = cell_at(&H3N);
-    let prep = prep_for(&cell, &pyscf_sto3g_h());
-    let hc = periodic_hcore(&cell, &prep, &hcore_cfg()).unwrap();
-    let aux = PreparedBasis::new(cell.mol(), &rs::et_sp_aux()).unwrap();
-    let gdf = RsGdf::build(&cell, &prep, &aux, &hc.s, &jcfg().gdf).unwrap();
-    let ints = GammaUhfIntegrals::RsGdf(&gdf);
-    let e = gamma_uks(&cell, &prep, &hc, ints, &uks_cfg("SCAN0"))
-        .map(|_| ())
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("validated on the dense-AFT J/K only"), "{e}");
-    let e = gamma_roks(&cell, &prep, &hc, ints, &roks_cfg("SCAN0"))
-        .map(|_| ())
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("validated on the dense-AFT J/K only"), "{e}");
 }

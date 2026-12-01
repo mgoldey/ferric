@@ -15,7 +15,8 @@
 //! | RKS, UKS (non-meta-GGA)    | force + stress                 | force + stress |
 //! | ROKS (non-meta-GGA)        | force + stress                 | force + stress |
 //! | pure SCAN / r2SCAN / TPSS  | force + stress (RKS, UKS, ROKS) | force + stress (RKS, UKS, ROKS) |
-//! | hybrid / other meta-GGA    | refused (no split anchor)      | refused (no split anchor) |
+//! | SCAN0 / TPSSh (RKS)        | force + stress                 | force + stress |
+//! | other hybrid meta-GGA      | refused (no split anchor)      | refused (no split anchor) |
 //!
 //! The Gamma ROHF / ROKS stress on a split RS-GDF J has no native entry; it is
 //! the 1x1x1 k-point stress on the SCF's own fit
@@ -23,8 +24,12 @@
 //! [`crate::gamma_mgga::gamma_roks_stress_jk`]), which runs this gate with
 //! `gamma_point = true` before the fit is rebuilt.
 //!
-//! The functional is not a rule here beyond the hybrid / unvalidated meta-GGA
-//! exclusion. The pure meta-GGAs are anchored (`tests/pbc_kmgga_split.rs`: a
+//! The functional is not a rule here beyond the other-hybrid / unvalidated
+//! meta-GGA exclusion. The SCAN0 / TPSSh hybrids are anchored closed shell too
+//! (`tests/pbc_kmgga_hybrid_split.rs`, #731: FD of the split energy and the
+//! split-only mutants, `SplitGammaKernel` included, which only the exchange K
+//! at `q != 0` makes visible); their open-shell derivatives are refused by the
+//! functional gate. The pure meta-GGAs are anchored (`tests/pbc_kmgga_split.rs`: a
 //! central FD of the split energy at lambda 1 and 2, force and strain, plus
 //! the split-only mutants): tau enters only `V_xc` on the grid and the per-spin
 //! tau Pulay / strain terms, none of which touches the J fit the split reshapes. The split
@@ -135,10 +140,17 @@ pub struct SplitDerivRequest<'a> {
 }
 
 /// The meta-GGAs whose split derivative is anchored: the pure SCAN / r2SCAN /
-/// TPSS. The hybrids (SCAN0, TPSSh) are refused: their RS-GDF derivative is
-/// refused by the functional gate anyway (`check_deriv_functional`).
-fn split_meta_gga_anchored(f: &str) -> bool {
-    crate::kxcgrad::is_validated_mgga_deriv(f) && !crate::kxcgrad::is_validated_hybrid_mgga(f)
+/// TPSS (`tests/pbc_kmgga_split.rs`) and, closed shell, the SCAN0 / TPSSh
+/// hybrids (`tests/pbc_kmgga_hybrid_split.rs`, #731: FD of the split energy and
+/// the split-only force and stress mutants on the K fit too). Their open-shell
+/// derivatives are refused by the functional gate (`check_deriv_functional`),
+/// which every entry runs. The range-separated LC-TMLYP and every other hybrid
+/// meta-GGA with a split stay refused (no anchor).
+fn split_meta_gga_anchored(route: SplitDerivRoute, f: &str) -> bool {
+    if crate::kxcgrad::is_validated_hybrid_mgga(f) {
+        return route == SplitDerivRoute::Rks;
+    }
+    crate::kxcgrad::is_validated_mgga_deriv(f)
 }
 
 /// Refuse a range-split force or stress no anchored library entry serves.
@@ -172,7 +184,9 @@ pub fn check_range_split_deriv(
     match req.route {
         R::Rhf | R::Uhf | R::Rohf => Ok(()),
         R::Rks | R::Uks | R::Roks => match req.functional {
-            Some(f) if crate::dft::is_meta_gga_name(f) && !split_meta_gga_anchored(f) => {
+            Some(f)
+                if crate::dft::is_meta_gga_name(f) && !split_meta_gga_anchored(req.route, f) =>
+            {
                 unsupported(format!(
                     "{f}: the range-split derivatives are anchored for LDA, GGA, global-hybrid \
                      functionals and the pure meta-GGAs SCAN / r2SCAN / TPSS; a hybrid or other \
@@ -262,6 +276,25 @@ mod tests {
         }
     }
 
+    /// SCAN0 / TPSSh with a split are anchored closed shell only: the open-shell
+    /// routes name themselves in the refusal.
+    #[test]
+    fn the_hybrid_meta_ggas_with_a_split_are_anchored_for_rks_only() {
+        use SplitDerivRoute as R;
+        for f in ["SCAN0", "TPSSh"] {
+            for gamma in [true, false] {
+                check_range_split_deriv(&req(R::Rks, Some(f), 1.0, gamma), &BOTH)
+                    .unwrap_or_else(|e| panic!("{f} gamma={gamma}: {e}"));
+                for (r, needle) in [(R::Uks, "UKS"), (R::Roks, "ROKS")] {
+                    let e = check_range_split_deriv(&req(r, Some(f), 1.0, gamma), &BOTH)
+                        .expect_err("open shell")
+                        .to_string();
+                    assert!(e.contains(needle) && e.contains("meta-GGA"), "{f}: {e}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_hybrid_or_unvalidated_meta_gga_with_a_split_is_refused_with_its_route_named() {
         use SplitDerivRoute as R;
@@ -270,7 +303,7 @@ mod tests {
             (R::Uks, false, "k-point UKS"),
             (R::Roks, false, "k-point ROKS"),
         ] {
-            for f in ["SCAN0", "TPSSh", "MGGA_X_TPSS"] {
+            for f in ["M06-2X", "r2SCAN0", "HYB_MGGA_XC_LC_TMLYP", "MGGA_X_TPSS"] {
                 let e = check_range_split_deriv(&req(r, Some(f), 1.0, gamma), &BOTH)
                     .expect_err("must refuse")
                     .to_string();
@@ -286,7 +319,7 @@ mod tests {
     fn the_library_form_refuses_a_split_hybrid_meta_gga_and_passes_the_rest() {
         use SplitDerivRoute as R;
         let split = Some(RangeSplit::new(2.0));
-        for f in ["SCAN0", "TPSSh"] {
+        for f in ["M06-2X", "r2SCAN0"] {
             let e = check_library_split(R::Rks, f, split, false)
                 .expect_err("a split meta-GGA has no anchor")
                 .to_string();

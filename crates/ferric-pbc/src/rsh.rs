@@ -211,8 +211,8 @@ pub fn kpoint_madelung(
 
 /// `true` iff `name` resolves to a range-separated (CAM) hybrid that the
 /// k-point path accepts (no VV10 or double hybrid; a meta-GGA only for the
-/// LC-TMLYP energy, closed and open shell,
-/// [`crate::kxcgrad::is_validated_rsh_mgga`]).
+/// LC-TMLYP, whose energy (closed and open shell) and closed-shell force and
+/// stress are validated, [`crate::kxcgrad::is_validated_rsh_mgga`]).
 pub fn is_range_separated(name: &str) -> bool {
     matches!(resolve_periodic_functional_rsh(name), Ok((_, _, Some(_))))
 }
@@ -222,7 +222,7 @@ pub fn is_range_separated(name: &str) -> bool {
 /// CAM functional)`. For a CAM functional the global fraction is `0.0` (the
 /// exchange is described by the returned [`RshParams`]). A meta-GGA without
 /// range separation (SCAN, r2SCAN) is accepted; a range-separated meta-GGA
-/// other than the validated LC-TMLYP energy
+/// other than the validated LC-TMLYP
 /// ([`crate::kxcgrad::is_validated_rsh_mgga`]), VV10 and double hybrids are
 /// still refused.
 pub fn resolve_periodic_functional_rsh(
@@ -246,7 +246,7 @@ pub fn resolve_periodic_functional_rsh(
             feature: "range-separated meta-GGA",
             reason: format!(
                 "{name}: the periodic range-separated meta-GGA energy is validated for \
-                 HYB_MGGA_XC_LC_TMLYP only (energy); wB97M-V also needs VV10"
+                 HYB_MGGA_XC_LC_TMLYP only (energy; closed-shell force and stress); wB97M-V also needs VV10"
             ),
         }
         .into());

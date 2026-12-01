@@ -327,9 +327,9 @@ density) belongs to the Gamma range-separated energy. The memory pre-flights
 Scope gates have no tolerance. They are functional and route allow-lists,
 each with a named-refusal test: VV10 and double hybrids on every derivative
 path; meta-GGA derivatives only for the pure SCAN/r2SCAN/TPSS (k-point RKS, UKS and
-ROKS, either J/K; Gamma closed shell, UKS and ROKS, either J/K) and, closed shell on the dense J/K only, the SCAN0/TPSSh global
-hybrids (k-point and Gamma; their RS-GDF and every open-shell hybrid meta-GGA
-derivative is refused, and so is open-shell SCAN0 on the Gamma RS-GDF J/K; range-separated meta-GGAs are energy only); range-separated
+ROKS, either J/K; Gamma closed shell, UKS and ROKS, either J/K) and, on every spin, the SCAN0/TPSSh global
+hybrids (either J/K) and the range-separated meta-GGA LC-TMLYP (either J/K, except its open-shell Gamma
+route on RS-GDF, whose energy is dense-AFT only), k-point and Gamma, #731; M06-2X and r2SCAN0 are closed-shell energies only; range-separated
 hybrids: every libxc CAM GGA hybrid at a k-mesh, HSE06/CAM-B3LYP only at the
 Gamma point. (The Gamma ROHF and ROKS stress on RS-GDF has no native entry and is
 the routed 1x1x1 k-point stress on the SCF's own fit, for every functional the

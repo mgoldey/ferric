@@ -437,6 +437,7 @@ fn routed_split_meta_gga_derivative_matches_fd_of_the_split_energy() {
 /// (5) THE LIBRARY GATE. SCAN / r2SCAN / TPSS derivatives are accepted on
 /// either J (TPSS RS-GDF anchored above), plain functionals untouched, any
 /// other meta-GGA refused, and the request gate the bindings call carries it.
+/// SCAN0 / TPSSh join them on RS-GDF in `pbc_gamma_mgga_hybrid_rsgdf_derivs.rs`.
 #[test]
 fn gate_admits_the_validated_mggas_on_rsgdf_and_refuses_the_rest() {
     use ferric_pbc::dft::{check_gamma_mgga_deriv_jk, check_gamma_rks_request};
@@ -454,19 +455,14 @@ fn gate_admits_the_validated_mggas_on_rsgdf_and_refuses_the_rest() {
             check_gamma_rks_request(f, &[d], true).unwrap_err();
         }
     }
-    // The SCAN0 / TPSSh hybrids have a dense-AFT Gamma derivative
-    // (`pbc_gamma_mgga_hybrid_derivs.rs`) and NO RS-GDF one: the merged gate
-    // runs them on dense and refuses them on RS-GDF by name.
+    // The SCAN0 / TPSSh hybrids run on RS-GDF too since #731
+    // (`pbc_gamma_mgga_hybrid_rsgdf_derivs.rs` holds their anchors).
     for f in ["SCAN0", "TPSSh"] {
         for d in [Deriv::Force, Deriv::Stress] {
-            check_gamma_rks_request(f, &[d], false).unwrap_or_else(|e| panic!("{f}: {e}"));
-            let e = check_gamma_rks_request(f, &[d], true)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                e.contains("validated on the dense-AFT J/K only"),
-                "{f}: {e}"
-            );
+            for rsgdf in [false, true] {
+                check_gamma_rks_request(f, &[d], rsgdf)
+                    .unwrap_or_else(|e| panic!("{f} rsgdf={rsgdf}: {e}"));
+            }
         }
         check_gamma_rks_request(f, &[], true).unwrap();
     }

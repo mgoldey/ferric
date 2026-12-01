@@ -253,6 +253,10 @@ pub enum KXcStressMutation {
     /// Hybrid: the exchange fraction applied twice (`a²`; identity for
     /// `a = 0, 1`).
     ExchScaledTwice,
+    /// Hybrid: the exact-exchange stress (K walks, fit exchange pieces,
+    /// Madelung) dropped, `a → 0` in the assembly while the Pulay Fock keeps
+    /// its `K`.
+    ExchDropped,
     /// Hybrid: the K of the Pulay Fock built from the density of the NEXT
     /// k-point (cyclic). The Fock guard is skipped for this defect. Identity
     /// at one k-point.
@@ -1072,6 +1076,7 @@ fn rks_stress_with(
     let a_asm = match cfg.mutation {
         Some(KXcStressMutation::ExchUnscaled) if exch != 0.0 => 1.0,
         Some(KXcStressMutation::ExchScaledTwice) => exch * exch,
+        Some(KXcStressMutation::ExchDropped) => 0.0,
         _ => exch,
     };
     let mut hf = assemble(

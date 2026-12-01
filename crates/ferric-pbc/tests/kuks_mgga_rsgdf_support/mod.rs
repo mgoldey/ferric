@@ -274,15 +274,35 @@ pub fn build_jk(
     aux: &PreparedBasis,
     mesh: &KPointMesh,
     s: &[Array2<num_complex::Complex64>],
+    functional: &str,
 ) -> BuiltJk {
+    // A range-separated functional's J/K carry its own kernel (the force
+    // refuses the bare Coulomb exchange); every other functional has none.
+    let rsh = ferric_pbc::rsh::resolve_periodic_functional_rsh(functional)
+        .unwrap()
+        .2;
     match jk {
         Jk::Dense => BuiltJk::Dense(
-            KDenseAftEri::build(cell, prep, mesh, s, ExxDiv::Ewald, &Default::default()).unwrap(),
+            KDenseAftEri::build(
+                cell,
+                prep,
+                mesh,
+                s,
+                ExxDiv::Ewald,
+                &ferric_pbc::kdense_aft::KDenseAftConfig {
+                    rsh,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
         ),
         Jk::Gdf => BuiltJk::Gdf(
-            KRsGdf::build(cell, prep, aux, mesh, s, &rsgdf_cfg())
-                .unwrap()
-                .with_exxdiv(ExxDiv::Ewald),
+            match rsh {
+                Some(p) => KRsGdf::build_rsh(cell, prep, aux, mesh, s, &rsgdf_cfg(), p),
+                None => KRsGdf::build(cell, prep, aux, mesh, s, &rsgdf_cfg()),
+            }
+            .unwrap()
+            .with_exxdiv(ExxDiv::Ewald),
         ),
     }
 }
@@ -310,7 +330,7 @@ pub fn fixture(cell: Cell, n: [usize; 3], f: &str, jk: Jk, grid: KXcGrid) -> Fx 
         &PeriodicHcoreConfig::with_omega(OMEGA_HCORE),
     )
     .unwrap();
-    let built = build_jk(jk, &cell, &prep, &aux, &mesh, &hk.s);
+    let built = build_jk(jk, &cell, &prep, &aux, &mesh, &hk.s, f);
     Fx {
         cell,
         prep,
@@ -378,6 +398,7 @@ pub fn try_force(
             },
             grid: fx.grid.clone(),
             mutation: xm,
+            exxdiv: Some(ExxDiv::Ewald),
             ..Default::default()
         },
         spin_mutation: sm,
@@ -415,6 +436,7 @@ pub fn try_stress(
             },
             grid: fx.grid.clone(),
             mutation: xm,
+            exxdiv: Some(ExxDiv::Ewald),
             ..Default::default()
         },
         spin_mutation: sm,
@@ -451,6 +473,7 @@ pub fn rks_twin(fx: &Fx) -> (f64, KRksGradient, KRksStress) {
             ..Default::default()
         },
         grid: fx.grid.clone(),
+        exxdiv: Some(ExxDiv::Ewald),
         ..Default::default()
     };
     let scfg = KRksStressConfig {
@@ -459,6 +482,7 @@ pub fn rks_twin(fx: &Fx) -> (f64, KRksGradient, KRksStress) {
             ..Default::default()
         },
         grid: fx.grid.clone(),
+        exxdiv: Some(ExxDiv::Ewald),
         ..Default::default()
     };
     let (g, s) = with_jk(fx, |gj, sj| {

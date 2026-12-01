@@ -741,19 +741,30 @@ def _refusal(fn, tail, *args, **kw):
 
 @pytest.mark.parametrize("kw", [{"with_gradient": True}, {"with_stress": True}])
 def test_a_hybrid_meta_gga_with_a_split_is_refused(basis, kw):
-    """The pure SCAN / r2SCAN / TPSS are anchored with a split; a hybrid one never
-    reaches the split gate through a binding (its derivative is dense-AFT only, so
-    the functional gate answers first, and the open-shell one has none): still a
+    """The pure SCAN / r2SCAN / TPSS and the closed-shell SCAN0 / TPSSh are
+    anchored with a split (#731); M06-2X (a closed-shell energy only) never reaches
+    the split gate through a binding (the functional gate answers first), and the
+    open-shell SCAN0 reaches the split gate and has no anchor there: still a
     ValueError naming the functional. The split gate's own wording is pinned on
     the library entries (`pbc_split_meta_gga_refusal.rs`)."""
     lat = _lat(H2_A)
     gdf = dict(jk="rsgdf", auxbasis=AUX, range_split=True)
-    for fn, mol in (
-        ("run_rks_kpts", _mol(H2_ATOMS)),
-        ("run_uks_kpts", _mol(H3_ATOMS, 2)),
+    for fn, mol, f, pat in (
+        (
+            "run_rks_kpts",
+            _mol(H2_ATOMS),
+            "M06-2X",
+            r"M06-2X: the k-point RKS force and stress cover",
+        ),
+        (
+            "run_uks_kpts",
+            _mol(H3_ATOMS, 2),
+            "SCAN0",
+            r"SCAN0.*a hybrid or other meta-GGA with a split has no anchor",
+        ),
     ):
-        with pytest.raises(ValueError, match=r"SCAN0.*hybrid meta-GGA") as e:
-            getattr(ferric, fn)(mol, lat, basis, "SCAN0", KMESH, **gdf, **kw)
+        with pytest.raises(ValueError, match=pat) as e:
+            getattr(ferric, fn)(mol, lat, basis, f, KMESH, **gdf, **kw)
         assert str(e.value).startswith(f"{fn}: ")
 
 

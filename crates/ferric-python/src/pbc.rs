@@ -2060,8 +2060,8 @@ fn run_rohf_gamma(
 /// The Gamma UKS / ROKS (`restricted_open`) request gate, before any integral
 /// is built (`pbc_setup` builds none): the library request gate (the
 /// validated RSH force and stress, the SCAN / r2SCAN / TPSS energy, force and
-/// stress on either J) and the meta-GGA J/K gate (the SCAN0 hybrid energy is
-/// dense-AFT only).
+/// stress on either J, and the SCAN0 / TPSSh / LC-TMLYP hybrids since #731) and
+/// the meta-GGA J/K gate (the LC-TMLYP hybrid is dense-AFT only).
 fn check_gamma_open_ks(s: &PbcSetup, functional: &str, restricted_open: bool) -> PyResult<()> {
     use ferric_pbc::dft::check_gamma_uks_request;
     use ferric_pbc::dft::{check_gamma_open_mgga_jk, check_gamma_roks_request};
@@ -2092,10 +2092,13 @@ fn check_gamma_open_ks(s: &PbcSetup, functional: &str, restricted_open: bool) ->
 /// `with_gradient` / `with_stress` (`ferric_pbc::gamma_mgga::gamma_uks_mgga_
 /// {gradient,stress}_jk`, the 1x1x1 k-point UKS force and stress on the Gamma
 /// SCF, on the dense-AFT J or, with `jk="rsgdf"`, the `k = 0` RS-GDF fit
-/// rebuilt from the Gamma J's aux basis and config); the SCAN0 hybrid runs as an
-/// ENERGY on `jk="dense"` only, as do TPSSh and the range-separated LC-TMLYP
-/// (their `with_gradient` / `with_stress` and `jk="rsgdf"` are ValueErrors);
-/// any other meta-GGA (a raw component such as MGGA_X_TPSS) is a ValueError;
+/// rebuilt from the Gamma J's aux basis and config); the SCAN0 / TPSSh hybrids
+/// run with the same energy, `with_gradient` and `with_stress` on either J
+/// (#731: the per-spin `a K[D_sigma]` exchange derivative of the global hybrid
+/// with the per-spin tau terms); the range-separated LC-TMLYP runs with energy,
+/// `with_gradient` and `with_stress` on `jk="dense"` only (`jk="rsgdf"` is a
+/// ValueError); any other meta-GGA (a raw component such as MGGA_X_TPSS) is a
+/// ValueError;
 /// VV10 and double hybrids are refused. Grid: Treutler-Ahlrichs `n_radial` x
 /// Lebedev `n_angular` per atom with SSF partitioning over periodic images
 /// within `neighbour_cutoff` (Å; None = max(10 Bohr, covering-radius
@@ -2198,10 +2201,10 @@ fn run_uks_gamma(
 /// (`ferric_pbc::rohf::gamma_roks`, DIIS solver) and with `with_gradient` /
 /// `with_stress` (`ferric_pbc::gamma_mgga::gamma_roks_mgga_{gradient,stress}_jk`,
 /// the 1x1x1 k-point ROKS force and stress on the Gamma SCF, on the SCF's own
-/// J: the dense-AFT kernels or the rebuilt `k = 0` RS-GDF fit); the SCAN0 hybrid
-/// runs as an ENERGY on `jk="dense"` only (its `with_gradient` / `with_stress`
-/// and `jk="rsgdf"` are ValueErrors), as do TPSSh and LC-TMLYP; any other
-/// meta-GGA (a raw component such as MGGA_X_TPSS) is a ValueError.
+/// J: the dense-AFT kernels or the rebuilt `k = 0` RS-GDF fit); the SCAN0 / TPSSh
+/// hybrids run with the same energy, `with_gradient` and `with_stress` on either
+/// J (#731) and LC-TMLYP on `jk="dense"` only (`jk="rsgdf"` is a ValueError);
+/// any other meta-GGA (a raw component such as MGGA_X_TPSS) is a ValueError.
 ///
 /// `max_iter=None` takes the `GammaRoksConfig::new` default: 600 with a
 /// 0.05 Ha ramped level shift for a hybrid (a > 0, a DIIS robustness default
@@ -2437,13 +2440,16 @@ fn gamma_rsh_derivatives(
 /// SCF must converge (a derivative at a non-stationary density is refused).
 ///
 /// Meta-GGA: only the pure SCAN / r2SCAN / TPSS and the global hybrids
-/// SCAN0 / TPSSh (energy, with_gradient and with_stress), and the
-/// range-separated LC-TMLYP (ENERGY only). The derivatives route
+/// SCAN0 / TPSSh (energy, with_gradient and with_stress), the
+/// range-separated LC-TMLYP (energy, with_gradient and with_stress, #731, through
+/// `ferric_pbc::gamma_rsh`; open shell through `run_uks_gamma` /
+/// `run_roks_gamma` on the dense-AFT J/K) and, as ENERGIES only, M06-2X and
+/// r2SCAN0 (PySCF-pinned, #731). The derivatives route
 /// the Gamma SCF through the 1x1x1 k-point force / stress
 /// (`ferric_pbc::gamma_mgga`) on the J the SCF ran on: the dense-AFT J, or
-/// (jk="rsgdf", SCAN / r2SCAN / TPSS only) the `k = 0` RS-GDF fit rebuilt from
-/// the Gamma J's aux basis and config; the SCAN0 / TPSSh derivatives with
-/// jk="rsgdf" are a ValueError. On
+/// (jk="rsgdf") the `k = 0` RS-GDF fit rebuilt from
+/// the Gamma J's aux basis and config (the SCAN0 / TPSSh `a * K` is that fit's
+/// K, closed and open shell, #731). On
 /// jk="dense" the extra 1x1x1 kernels (32 nao^4 bytes) count against
 /// `max_eri_gb`; the routed J/K and hcore stay resident and are charged to the
 /// derivative memory budget.
@@ -3575,7 +3581,8 @@ fn check_kpoint_ks_support(
         let what = match kind {
             KKsKind::Closed => {
                 "LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals (plus \
-                 the SCAN0 / TPSSh hybrids and range-separated hybrids) only"
+                 the SCAN0 / TPSSh hybrids, LC-TMLYP, range-separated hybrids and the \
+                 M06-2X / r2SCAN0 energies) only"
             }
             KKsKind::Unrestricted | KKsKind::RestrictedOpen => {
                 "LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals (plus \
@@ -3734,13 +3741,15 @@ fn krks_driver(
 }
 
 /// Closed-shell **k-point RKS** (LDA / GGA / global hybrids, the pure
-/// meta-GGAs SCAN / r2SCAN / TPSS, the hybrid meta-GGAs SCAN0 / TPSSh and
-/// range-separated hybrids) on a `mesh = (n1, n2, n3)` k-mesh. Mesh/centring/jk/SCF-threshold
+/// meta-GGAs SCAN / r2SCAN / TPSS, the hybrid meta-GGAs SCAN0 / TPSSh (energy,
+/// force and stress on either J/K, #731), M06-2X and r2SCAN0 (ENERGIES only,
+/// PySCF-pinned, #731) and range-separated hybrids, the range-separated
+/// meta-GGA LC-TMLYP included) on a `mesh = (n1, n2, n3)` k-mesh.
+/// Mesh/centring/jk/SCF-threshold
 /// contract as `run_rhf_kpts`; functional and grid (`n_radial`, `n_angular`,
 /// `neighbour_cutoff` in Å) as `run_rks_gamma`. Refused with a ValueError
 /// naming the gap: an open shell (use `run_uks_kpts` / `run_roks_kpts`),
-/// other meta-GGAs (M06-2X, r2SCAN0, ...), VV10, the SCAN0 / TPSSh derivatives
-/// on `jk="rsgdf"`. Range-separated hybrids (HSE06,
+/// other meta-GGAs, VV10, the M06-2X / r2SCAN0 derivatives. Range-separated hybrids (HSE06,
 /// CAM-B3LYP, wB97X; `ferric_pbc::rsh`) run on either J/K; their
 /// `with_gradient` / `with_stress` (every libxc range-separated GGA hybrid:
 /// HSE06, CAM-B3LYP, wB97X, LRC-wPBE and wB97 are finite-difference tested)
@@ -3753,8 +3762,9 @@ fn krks_driver(
 /// the energy's own grid; a hybrid uses the SCF's exxdiv) on the J/K the SCF
 /// ran on; `range_split` (jk="rsgdf") also partitions the full-Coulomb fit of
 /// a range-separated hybrid's exchange, and with a derivative it is accepted
-/// for any non-meta-GGA functional and SCAN / r2SCAN / TPSS at any lambda (a
-/// hybrid meta-GGA with a split is a ValueError, the library gate). With `with_gradient` (and
+/// for any non-meta-GGA functional and SCAN / r2SCAN / TPSS / SCAN0 / TPSSh at
+/// any lambda (another hybrid or range-separated meta-GGA with a split is a
+/// ValueError, the library gate). With `with_gradient` (and
 /// for finite-difference checks) set `neighbour_cutoff` (Å) explicitly: the
 /// default depends on the atom positions in a large sparse cell and the force
 /// omits that dependence. ECP cells are supported, derivatives included. A 1x1x1 Gamma mesh equals
@@ -3975,7 +3985,8 @@ fn kroks_driver(
 
 /// **k-point UKS** (LDA / GGA / global hybrids, plus SCAN / r2SCAN / TPSS (energy,
 /// force and stress on either J/K), the SCAN0 / TPSSh hybrid meta-GGAs and
-/// the range-separated LC-TMLYP (energy only) and range-separated (CAM) GGA
+/// the range-separated LC-TMLYP (energy, force and stress on either J/K,
+/// #731) and range-separated (CAM) GGA
 /// hybrids as an energy on either J/K (any libxc one is accepted; "HSE06" and
 /// "HYB_GGA_XC_CAM_B3LYP" are pinned, open-shell "HYB_GGA_XC_WB97X" is
 /// accepted, not pinned) with `with_gradient` / `with_stress` for HSE06 /
@@ -3991,8 +4002,7 @@ fn kroks_driver(
 /// (`result.stress()`, 3 x 3, Hartree/Bohr³) of the converged SCF on the J/K
 /// it ran on, XC on the energy's own grid; set `neighbour_cutoff` explicitly
 /// for finite-difference checks. Refused with a ValueError naming the gap:
-/// other meta-GGAs, TPSSh and the open-shell hybrid meta-GGA derivatives
-/// (SCAN0 has an open-shell energy only), VV10 / double hybrids, and
+/// other meta-GGAs, VV10 / double hybrids, and
 /// `range_split` with a meta-GGA derivative (no split anchor). The pure
 /// meta-GGAs SCAN / r2SCAN / TPSS run with force and stress on either J/K
 /// (#492), as does every libxc
@@ -4164,7 +4174,8 @@ fn kpoint_open_entry(
 /// hybrids, and range-separated (CAM) GGA hybrids on either J/K
 /// (`ferric_pbc::kroks::solve_kroks`), and the pure meta-GGAs SCAN / r2SCAN /
 /// TPSS on either J/K with their force and stress (#492), and the SCAN0 / TPSSh
-/// hybrids and LC-TMLYP as an energy (no force or stress); Roothaan effective
+/// hybrids and LC-TMLYP with energy, force and stress on either J/K (#731;
+/// not with a `range_split`); Roothaan effective
 /// Fock) on a k-mesh. Arguments and result as
 /// `run_uks_kpts`; `mo_energy` / `mo_energy_beta` are `c† F_σ c` per k in the
 /// Roothaan orbital order. The derivatives run on the dense-AFT and the

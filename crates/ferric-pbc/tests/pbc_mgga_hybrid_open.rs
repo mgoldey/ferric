@@ -8,8 +8,8 @@
 //! semilocal part is SCAN's spin-resolved tau path
 //! (`PeriodicXc::eval_polarized`), validated for SCAN / r2SCAN in
 //! `pbc_gamma_open_mgga.rs`. TPSSh and LC-TMLYP open shell (energies) are
-//! pinned in `pbc_open_tpssh_lctmlyp.rs`; the force and stress of every
-//! open-shell hybrid meta-GGA stay refused (`open_hybrid_derivatives_refuse`).
+//! pinned in `pbc_open_tpssh_lctmlyp.rs`; the force and stress of the open-shell
+//! hybrid meta-GGAs are validated since #731 (`open_hybrid_derivatives_are_admitted`).
 //!
 //! Anchors: PySCF `pbc.dft.UKS` / `ROKS` (H3 doublet, 61^3, bar 1e-9,
 //! `scripts/gen_pyscf_gamma_open_mgga_hybrid_refs.py`); Gamma == the 1x1x1
@@ -150,32 +150,26 @@ fn singlet_scan0_uks_and_roks_are_rks() {
     assert!(u.s2.abs() < 1e-8);
 }
 
-/// An open-shell hybrid meta-GGA's force and stress stay refused on every
-/// library gate (the bindings call these); the energy request passes.
+/// An open-shell hybrid meta-GGA's force and stress pass every library gate
+/// since #731 (anchors: `pbc_kopen_hybrid_mgga_derivs.rs`,
+/// `pbc_gamma_open_hybrid_mgga_derivs.rs`), on either J/K, and so does the
+/// energy request; the closed-shell ones are unchanged.
 #[test]
-fn open_hybrid_derivatives_refuse() {
+fn open_hybrid_derivatives_are_admitted() {
     use ferric_pbc::dft::{check_gamma_roks_request, check_gamma_uks_request};
     use ferric_pbc::kxcgrad::{check_deriv_functional, Deriv, DerivSpin};
     for f in ["SCAN0", "TPSSh"] {
-        // Closed shell has the force and stress (pbc_kxcgrad_mgga_hybrid.rs);
-        // both open-shell spin states refuse by name.
         check_deriv_functional(DerivSpin::Restricted, false, f).expect(f);
         for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
-            let e = check_deriv_functional(spin, false, f)
-                .expect_err(f)
-                .to_string();
-            assert!(
-                e.contains("hybrid meta-GGA force and stress"),
-                "{f} {spin:?}: {e}"
-            );
+            for rsgdf in [false, true] {
+                check_deriv_functional(spin, rsgdf, f)
+                    .unwrap_or_else(|e| panic!("{f} {spin:?} rsgdf={rsgdf}: {e}"));
+            }
         }
         for d in [Deriv::Force, Deriv::Stress] {
-            assert!(check_gamma_uks_request(f, &[d]).is_err(), "{f} uks");
-            assert!(check_gamma_roks_request(f, &[d]).is_err(), "{f} roks");
+            check_gamma_uks_request(f, &[d]).unwrap_or_else(|e| panic!("{f} uks: {e}"));
+            check_gamma_roks_request(f, &[d]).unwrap_or_else(|e| panic!("{f} roks: {e}"));
         }
-    }
-    // The energy request is accepted for every open-shell hybrid meta-GGA.
-    for f in ["SCAN0", "TPSSh"] {
         assert!(check_gamma_uks_request(f, &[]).is_ok(), "{f}");
         assert!(check_gamma_roks_request(f, &[]).is_ok(), "{f}");
     }

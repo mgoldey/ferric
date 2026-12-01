@@ -336,6 +336,20 @@ fn gamma_rks_hse06_stress_equals_the_library() {
     hse06_anchor("g-rks-hse-s", "g-rks-hse-s-sib", Spin::Rks);
 }
 
+/// RKS range-separated meta-GGA `HYB_MGGA_XC_LC_TMLYP` (H2, #731): the same
+/// routed `gamma_rks_rsh_stress` with the tau terms of the 1x1x1 stress on the
+/// SCF's kept exchange; the sibling is CAM-B3LYP (the GGA hybrid).
+#[test]
+fn gamma_rks_lc_tmlyp_stress_equals_the_library() {
+    let (_, sigma) = stress_anchor(&gamma("g-rks-lctm-s", Spin::Rks, "HYB_MGGA_XC_LC_TMLYP"));
+    let s = cli_stress(&gamma("g-rks-lctm-s-sib", Spin::Rks, CAM));
+    assert_ne!(
+        bits(&sigma),
+        bits(&s.1),
+        "g-rks-lctm-s: CAM-B3LYP must differ"
+    );
+}
+
 /// UKS HSE06 (H3 doublet): two H3 SCF runs plus the library one, ~45 s.
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]

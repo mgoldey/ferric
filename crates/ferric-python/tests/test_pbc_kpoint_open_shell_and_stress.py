@@ -601,7 +601,7 @@ def test_range_split_with_derivatives_is_refused_for_a_hybrid_meta_gga(basis):
     for deriv in ("with_gradient", "with_stress"):
         with pytest.raises(
             ValueError,
-            match="SCAN0.*hybrid meta-GGA",
+            match="SCAN0.*a hybrid or other meta-GGA with a split has no anchor",
         ):
             _uks(H3_ATOMS, basis, "SCAN0", **kw, **{deriv: True})
     # A non-finite lambda is refused too.

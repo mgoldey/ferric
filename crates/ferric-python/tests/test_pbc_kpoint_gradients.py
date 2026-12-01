@@ -260,7 +260,9 @@ def test_refusals(basis):
     # A split with forces is the library gate's: RHF and a non-meta-GGA UKS
     # (PBE0, anchored in test_pbc_range_split_derivs.py) pass; a hybrid meta-GGA
     # with a split has no anchor and is refused naming the route.
-    with pytest.raises(ValueError, match="SCAN0.*hybrid meta-GGA"):
+    with pytest.raises(
+        ValueError, match="SCAN0.*a hybrid or other meta-GGA with a split has no anchor"
+    ):
         ferric.run_uks_kpts(
             _mol(H3_ATOMS, 2),
             _lat(H3_A),

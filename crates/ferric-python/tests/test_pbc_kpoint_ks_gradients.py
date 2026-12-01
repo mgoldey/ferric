@@ -192,16 +192,17 @@ def test_memory_budget_smaller_than_the_retained_objects_is_a_typed_error(basis)
 def test_refusals_have_exact_wording(basis):
     # Stress is wired for the closed-shell KS route (test_pbc_kpoint_open_shell_and_stress.py).
     assert _krks(H2_ATOMS, basis, "PBE", with_stress=True).stress().shape == (3, 3)
-    # A HYBRID meta-GGA with a split has no anchor (#731); on RS-GDF its own
-    # functional gate answers first. The pure SCAN split is anchored.
+    # A hybrid meta-GGA without a derivative anchor (M06-2X: a closed-shell energy
+    # only, #731) is refused by its functional gate before the split gate. The pure
+    # SCAN split and the closed-shell SCAN0 / TPSSh split are anchored (#731).
     with pytest.raises(
         ValueError,
-        match="SCAN0: the k-point hybrid meta-GGA force and stress are validated on the dense-AFT",
+        match="M06-2X: the k-point RKS force and stress cover LDA, GGA, global-hybrid",
     ):
         _krks(
             H2_ATOMS,
             basis,
-            "SCAN0",
+            "M06-2X",
             jk="rsgdf",
             auxbasis="cc-pvdz-ri",
             range_split=True,
@@ -212,7 +213,8 @@ def test_refusals_have_exact_wording(basis):
     with pytest.raises(
         ValueError,
         match=r'^run_rks_kpts: functional "MGGA_X_TPSS": .*meta-GGA.*\. k-point RKS supports '
-        r"LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals \(plus the SCAN0 / TPSSh hybrids and range-separated hybrids\) only$",
+        r"LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals \(plus the SCAN0 / TPSSh "
+        r"hybrids, LC-TMLYP, range-separated hybrids and the M06-2X / r2SCAN0 energies\) only$",
     ):
         _krks(H2_ATOMS, basis, "MGGA_X_TPSS", with_gradient=True)
     # TPSS has a validated closed-shell force and stress (issue #492).

@@ -406,8 +406,9 @@ fn open_shell_mgga_derivatives_and_other_meta_ggas_refuse() {
 }
 
 /// The open-shell Gamma meta-GGA routes that are NOT validated refuse BY
-/// NAME before any SCF: the SCAN0 hybrid on RS-GDF J/K (UKS and ROKS; the pure
-/// SCAN / r2SCAN / TPSS run on RS-GDF since #492, `pbc_gamma_open_mgga_rsgdf.rs`),
+/// NAME before any SCF: the LC-TMLYP hybrid on RS-GDF J/K (UKS and ROKS; the pure
+/// SCAN / r2SCAN / TPSS run on RS-GDF since #492 and the SCAN0 / TPSSh hybrids
+/// since #731, `pbc_gamma_open_mgga_rsgdf.rs`),
 /// and the second-order ROKS solver, whose XC Hessian is a finite difference of
 /// the polarized XC along an arbitrary `ΔD` (the iso-orbital kink of
 /// `polarized_vxc_is_the_derivative_of_exc`).
@@ -416,48 +417,8 @@ fn open_shell_mgga_derivatives_and_other_meta_ggas_refuse() {
 #[test]
 fn unvalidated_open_shell_mgga_routes_refuse() {
     use ferric_pbc::rohf::RohfSolver;
-    use ferric_pbc::rsgdf::{RsGdf, RsGdfConfig};
-    use ferric_pbc::uhf::GammaUhfIntegrals;
     let su = setup(h3_doublet());
-    let aux = ferric_integrals::basis_bridge::PreparedBasis::new(
-        su.cell.mol(),
-        &ferric_core::basis::bundled("cc-pvdz-ri").unwrap(),
-    )
-    .unwrap();
-    let gcfg = RsGdfConfig {
-        exxdiv: ExxDiv::None,
-        ..Default::default()
-    };
-    let gdf = RsGdf::build(&su.cell, &su.prep, &aux, &su.hc.s, &gcfg).unwrap();
-    let rs = GammaUhfIntegrals::RsGdf(&gdf);
     let grid = grid_cfg(20, 50);
-    // The SCAN0 hybrid: an open-shell energy on the dense-AFT J/K only.
-    let e = gamma_uks(
-        &su.cell,
-        &su.prep,
-        &su.hc,
-        rs,
-        &uks_cfg("SCAN0", grid.clone()),
-    )
-    .expect_err("UKS SCAN0 on RS-GDF")
-    .to_string();
-    assert!(
-        e.contains("validated on the dense-AFT J/K only"),
-        "UKS SCAN0: {e}"
-    );
-    let e = gamma_roks(
-        &su.cell,
-        &su.prep,
-        &su.hc,
-        rs,
-        &roks_cfg("SCAN0", grid.clone()),
-    )
-    .expect_err("ROKS SCAN0 on RS-GDF")
-    .to_string();
-    assert!(
-        e.contains("validated on the dense-AFT J/K only"),
-        "ROKS SCAN0: {e}"
-    );
     for f in FUNCTIONALS {
         let mut cfg = roks_cfg(f, grid.clone());
         cfg.solver = RohfSolver::second_order();
@@ -481,8 +442,8 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
     }
     // The bindings' gate: SCAN / r2SCAN / TPSS energy, force and stress pass
     // (#498, #492: the force and stress are the routed 1x1x1 derivative) on
-    // either J/K; the SCAN0 hybrid on RS-GDF refuses by name before any
-    // integral.
+    // either J/K; the SCAN0 / TPSSh hybrids too (#731); LC-TMLYP on RS-GDF
+    // refuses by name before any integral.
     use ferric_pbc::dft::check_gamma_open_mgga_jk;
     use ferric_pbc::kxcgrad::Deriv;
     // TPSS joins SCAN / r2SCAN here since #492 (its energy: pbc_kopen_tpss.rs).
@@ -501,13 +462,18 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
         }
     }
     for route in ["UKS", "ROKS"] {
-        check_gamma_open_mgga_jk("SCAN0", route, false).expect("dense");
-        let e = check_gamma_open_mgga_jk("SCAN0", route, true)
-            .expect_err("RS-GDF SCAN0")
+        for f in ["SCAN0", "TPSSh"] {
+            check_gamma_open_mgga_jk(f, route, false).expect("dense");
+            check_gamma_open_mgga_jk(f, route, true).expect("RS-GDF since #731");
+        }
+        let lc = "HYB_MGGA_XC_LC_TMLYP";
+        check_gamma_open_mgga_jk(lc, route, false).expect("dense");
+        let e = check_gamma_open_mgga_jk(lc, route, true)
+            .expect_err("RS-GDF LC-TMLYP")
             .to_string();
         assert!(
             e.contains("validated on the dense-AFT J/K only"),
-            "{route} SCAN0: {e}"
+            "{route} LC-TMLYP: {e}"
         );
     }
     check_gamma_open_mgga_jk("PBE", "UKS", true).expect("not a meta-GGA");

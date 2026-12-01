@@ -365,11 +365,12 @@ files of `crates/ferric-pbc/tests/`.
   range-separated and the SCAN / r2SCAN / TPSS ROKS), which rebuilds the fit
   from the SCF's aux basis and config, refuses an SCF whose J is not that fit
   and charges the fit to the budget. It refuses, by name and keeping the
-  library's wording, the closed-shell SCAN0 / TPSSh hybrid stress on
-  RS-GDF J/K (they run on dense-AFT J/K), every open-shell Gamma hybrid
-  meta-GGA (SCAN0 included, on either J/K), and any open-shell Gamma
-  meta-GGA but SCAN / r2SCAN / TPSS (open-shell and closed-shell SCAN / r2SCAN /
-  TPSS run on either J/K).
+  library's wording, the closed-shell M06-2X / r2SCAN0 stress (they are
+  energies only; the SCAN0 / TPSSh stress runs on every spin and either J/K,
+  and LC-TMLYP's closed shell on either J/K and open shell on the dense-AFT
+  J/K), and any open-shell Gamma meta-GGA but SCAN / r2SCAN / TPSS, SCAN0 /
+  TPSSh and LC-TMLYP (open-shell and closed-shell SCAN / r2SCAN / TPSS run on
+  either J/K).
 - VV10 is refused. Per-functional support is listed in the `stress` row of
   the `[cell]` table in `site/src/reference/input.md`.
 - The XC, ECP and RS-GDF strain terms are not derived on this page.

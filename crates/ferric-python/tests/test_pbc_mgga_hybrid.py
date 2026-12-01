@@ -16,8 +16,10 @@ the bindings with no binding change; this file checks the BINDING:
   and Gamma routes against a central FD of the binding's OWN energy
   (the oracle the pins above cannot be), and the 1x1x1 mesh against the Gamma
   route.
-* The refusals that stay: any open-shell hybrid meta-GGA (SCAN0, TPSSh,
-  LC-TMLYP) derivative, the RS-GDF hybrid derivatives, the other hybrid meta-GGAs.
+* The refusals that stay: the other hybrid meta-GGAs, a split with an
+  open-shell hybrid meta-GGA, open-shell LC-TMLYP at the Gamma point on RS-GDF
+  (the closed-shell RS-GDF derivatives are test_pbc_mgga_hybrid_rsgdf_derivs.py,
+  the open-shell ones test_pbc_open_mgga_hybrid_derivs.py, #731).
 """
 
 from __future__ import annotations
@@ -77,6 +79,14 @@ LIB = {
     # HYB_MGGA_XC_LC_TMLYP, the range-separated meta-GGA (energy only).
     "krks-lctmlyp": -1.3537761421451653,
     "grks-lctmlyp": -1.5826612677995917,
+    # M06-2X and r2SCAN0 (#731, closed-shell energies, PySCF-pinned in
+    # pbc_mgga_hybrid_more.rs; CLI == library bit for bit in
+    # periodic_mgga_hybrid_energy.rs). The H2 cube has alpha = 0 everywhere, so
+    # r2SCAN0 equals SCAN0 here (the triclinic PySCF rows separate them).
+    "krks-m062x": -1.359449189315567,
+    "krks-r2scan0": -1.361101153553595,
+    "grks-m062x": -1.6013311518473048,
+    "grks-r2scan0": -1.5951679355133377,
 }
 # The pure parents on the same inputs (siblings that must differ).
 SIB = {
@@ -87,6 +97,11 @@ SIB = {
     # CAM-B3LYP on the same inputs (the range-separated sibling).
     "krks-lctmlyp": -1.3571073223562133,
     "grks-lctmlyp": -1.5933761057195712,
+    # M06-2X: SCAN0 (another hybrid meta-GGA); r2SCAN0: the pure parent r2SCAN.
+    "krks-m062x": -1.361495381351234,
+    "krks-r2scan0": -1.3483381646072052,
+    "grks-m062x": -1.5951679355133377,
+    "grks-r2scan0": -1.5604555476784934,
 }
 
 
@@ -123,6 +138,20 @@ def test_kpoint_rks_energy_reaches_the_library(basis, f, tag):
 
 @pytest.mark.parametrize("f, tag", [("SCAN0", "grks-scan0"), ("TPSSh", "grks-tpssh")])
 def test_gamma_rks_energy_reaches_the_library(basis, f, tag):
+    _check(tag, _rks_g(basis, f))
+
+
+@pytest.mark.parametrize(
+    "f, tag", [("M06-2X", "krks-m062x"), ("r2SCAN0", "krks-r2scan0")]
+)
+def test_other_hybrid_meta_gga_kpoint_energy_reaches_the_library(basis, f, tag):
+    _check(tag, _rks_k(basis, f))
+
+
+@pytest.mark.parametrize(
+    "f, tag", [("M06-2X", "grks-m062x"), ("r2SCAN0", "grks-r2scan0")]
+)
+def test_other_hybrid_meta_gga_gamma_energy_reaches_the_library(basis, f, tag):
     _check(tag, _rks_g(basis, f))
 
 
@@ -205,12 +234,12 @@ def test_range_separated_meta_gga_energy_reaches_the_library(basis):
     _check("grks-lctmlyp", _rks_g(basis, LC))
 
 
-def test_range_separated_meta_gga_derivatives_wb97mv_and_open_shell_refuse(basis):
+def test_range_separated_meta_gga_derivatives_run_and_wb97mv_refuses(basis):
+    # The closed-shell LC-TMLYP force and stress run since #731 (anchored in
+    # test_pbc_mgga_hybrid_rsgdf_derivs.py).
     for d in ("with_gradient", "with_stress"):
-        with pytest.raises(ValueError, match="runs as an energy"):
-            _rks_g(basis, LC, **{d: True})
-        with pytest.raises(ValueError, match="runs as an energy"):
-            _rks_k(basis, LC, **{d: True})
+        assert _rks_g(basis, LC, **{d: True}).converged
+        assert _rks_k(basis, LC, **{d: True}).converged
     # wB97M-V and GAS22 carry VV10 (no periodic NLC grid); another
     # range-separated meta-GGA (M11 exchange) is refused by name.
     for f, why in (
@@ -220,21 +249,8 @@ def test_range_separated_meta_gga_derivatives_wb97mv_and_open_shell_refuse(basis
     ):
         with pytest.raises(ValueError, match=why):
             _rks_k(basis, f)
-    # Open shell: the LC-TMLYP energy runs (test below), its force and stress
-    # are refused by name.
-    for fn in (ferric.run_uks_gamma, ferric.run_roks_gamma):
-        for d in ("with_gradient", "with_stress"):
-            with pytest.raises(ValueError, match="runs as an energy|force and stress"):
-                fn(
-                    _mol(H3, 2),
-                    _lat(4.0),
-                    basis,
-                    LC,
-                    omega=OMEGA,
-                    **GRID,
-                    **GSCF,
-                    **{d: True},
-                )
+    # Open shell: the LC-TMLYP energy, force and stress run since #731
+    # (test_pbc_open_mgga_hybrid_derivs.py).
 
 
 # -------------------------------------------------- force / stress vs FD
@@ -353,35 +369,66 @@ def test_stress_trace_matches_isotropic_strain(basis):
 # ------------------------------------------------------------ refusals
 
 
-def test_every_open_shell_hybrid_meta_gga_derivative_refuses(basis):
-    # SCAN0, TPSSh and LC-TMLYP have open-shell ENERGIES (#492), no force or
-    # stress: every derivative request is a ValueError naming the gap.
-    for fn, k in (
-        (ferric.run_uks_gamma, False),
-        (ferric.run_roks_gamma, False),
-        (ferric.run_uks_kpts, True),
-        (ferric.run_roks_kpts, True),
-    ):
+def test_open_shell_hybrid_meta_gga_derivatives_that_stay_refused(basis):
+    # The open-shell SCAN0 / TPSSh / LC-TMLYP force and stress run since #731
+    # (test_pbc_open_mgga_hybrid_derivs.py); what stays refused: LC-TMLYP at the
+    # Gamma point on the RS-GDF J/K (its energy is dense-AFT only) and any
+    # open-shell hybrid meta-GGA with a range split (no split anchor).
+    for fn in (ferric.run_uks_gamma, ferric.run_roks_gamma):
+        with pytest.raises(ValueError, match="validated on the dense-AFT J/K only"):
+            fn(
+                _mol(H3, 2),
+                _lat(4.0),
+                basis,
+                LC_NAME,
+                omega=OMEGA,
+                **GRID,
+                **GSCF,
+                jk="rsgdf",
+                auxbasis="cc-pvdz-ri",
+                with_gradient=True,
+            )
+    for fn in (ferric.run_uks_kpts, ferric.run_roks_kpts):
         for f in ("SCAN0", "TPSSh", LC_NAME):
-            args = (_mol(H3, 2), _lat(4.0), basis, f) + (((1, 1, 2),) if k else ())
-            with pytest.raises(ValueError, match="meta-GGA|force and stress"):
+            with pytest.raises(
+                ValueError,
+                match="a hybrid or other meta-GGA with a split has no anchor",
+            ):
                 fn(
-                    *args,
+                    _mol(H3, 2),
+                    _lat(4.0),
+                    basis,
+                    f,
+                    (1, 1, 2),
                     omega=OMEGA,
                     **GRID,
-                    **(KSCF if k else GSCF),
+                    **KSCF,
+                    jk="rsgdf",
+                    auxbasis="cc-pvdz-ri",
+                    range_split=True,
                     with_gradient=True,
                 )
 
 
-def test_rsgdf_hybrid_meta_gga_derivatives_and_other_hybrids_refuse(basis):
+def test_other_hybrid_meta_ggas_are_closed_shell_energies_only(basis):
+    # SCAN0 / TPSSh force and stress on RS-GDF run since #731
+    # (test_pbc_mgga_hybrid_rsgdf_derivs.py). M06-2X and r2SCAN0 are
+    # closed-shell ENERGIES (PySCF-pinned, #731) with no derivative anchor.
     kw = dict(jk="rsgdf", auxbasis="cc-pvdz-ri")
-    for d in ("with_gradient", "with_stress"):
-        with pytest.raises(ValueError, match="dense-AFT"):
-            _rks_k(basis, "SCAN0", **kw, **{d: True})
-        with pytest.raises(ValueError, match="dense-AFT J/K only"):
-            _rks_g(basis, "SCAN0", **kw, **{d: True})
-    with pytest.raises(ValueError, match="only the validated SCAN / r2SCAN"):
-        _rks_g(basis, "M06-2X")
-    with pytest.raises(ValueError, match="meta-GGA is not supported"):
-        _rks_k(basis, "M06-2X")
+    for f in ("M06-2X", "r2SCAN0"):
+        for d in ("with_gradient", "with_stress"):
+            with pytest.raises(
+                ValueError, match=rf"{f}: the Gamma-point meta-GGA gradient and stress"
+            ):
+                _rks_g(basis, f, **{d: True})
+            with pytest.raises(ValueError, match=rf"{f}: .*force and stress cover"):
+                _rks_k(basis, f, **{d: True})
+            with pytest.raises(ValueError, match=rf"{f}: .*force and stress cover"):
+                _rks_k(basis, f, **kw, **{d: True})
+        # ... and the open-shell energies stay refused by name.
+        with pytest.raises(
+            ValueError, match=rf"{f}: unsupported at the Gamma-point UKS"
+        ):
+            _open(ferric.run_uks_gamma, basis, f, False)
+        with pytest.raises(ValueError, match="meta-GGA is not supported"):
+            _open(ferric.run_uks_kpts, basis, f, True)

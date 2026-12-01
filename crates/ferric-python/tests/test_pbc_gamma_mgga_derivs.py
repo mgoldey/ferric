@@ -645,16 +645,22 @@ def test_gamma_meta_gga_derivatives_that_stay_refused(sto3g):
                 match=rf"MGGA_X_TPSS: unsupported at the Gamma-point {route}",
             ):
                 fn(mol3, _lat(A), sto3g, "MGGA_X_TPSS", **_kw(**{kw: True}))
-            # The SCAN0 hybrid has an open-shell energy (dense-AFT only) and no
-            # force or stress, on either J/K.
-            for extra in ({}, RSGDF):
-                with pytest.raises(
-                    ValueError, match=r"hybrid meta-GGA force and stress"
-                ):
-                    fn(mol3, _lat(A), sto3g, "SCAN0", **_kw(**{kw: True}, **extra))
-        # ... and the RS-GDF SCAN0 energy is refused by name.
+            # The range-separated LC-TMLYP hybrid has an open-shell energy and
+            # force / stress on the dense-AFT J/K only (#731); the SCAN0 / TPSSh
+            # hybrids run on either J/K (test_pbc_open_mgga_hybrid_derivs.py).
+            with pytest.raises(
+                ValueError, match=r"validated on the dense-AFT J/K only"
+            ):
+                fn(
+                    mol3,
+                    _lat(A),
+                    sto3g,
+                    "HYB_MGGA_XC_LC_TMLYP",
+                    **_kw(**{kw: True}, **RSGDF),
+                )
+        # ... and the RS-GDF LC-TMLYP energy is refused by name.
         with pytest.raises(ValueError, match=r"validated on the dense-AFT J/K only"):
-            fn(mol3, _lat(A), sto3g, "SCAN0", **_kw(**RSGDF))
+            fn(mol3, _lat(A), sto3g, "HYB_MGGA_XC_LC_TMLYP", **_kw(**RSGDF))
     for kw in ("with_gradient", "with_stress"):
         with pytest.raises(ValueError, match=r"MGGA_X_TPSS"):
             ferric.run_rks_gamma(

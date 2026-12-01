@@ -248,3 +248,37 @@ fn mgga_rsgdf_gap_is_the_fixed_density_coulomb_fit_error() {
         }
     }
 }
+
+// #731: the exactness anchor for the global hybrid meta-GGAs (M06-2X and
+// r2SCAN0, whose energy is pinned to PySCF in `pbc_mgga_hybrid_more.rs`, included), whose exact
+// exchange runs through the SAME fit as the Coulomb matrix. With the exact aux
+// set of the anchor above the RS-GDF fit reproduces every pair density, so the
+// K of SCAN0 / TPSSh (and its Ewald Madelung shift) equals the dense-AFT one
+// and the SCF energies agree to SCF noise; the on-site-only aux (an incomplete
+// fit) must miss. This is the oracle of the RS-GDF hybrid meta-GGA force and
+// stress (`pbc_kxcgrad_mgga_hybrid_rsgdf.rs`, `pbc_kxcstress_mgga_hybrid_rsgdf.rs`):
+// those derivatives differentiate this energy.
+#[test]
+fn hybrid_mgga_rsgdf_equals_dense_in_the_trivial_aux_limit() {
+    let cell = h2_cell(4.0);
+    let bs = single_s_h(ANCHOR_ALPHA);
+    let mesh = KPointMesh::gamma_centred(&cell, [1, 1, 3]).unwrap();
+    let all: Vec<usize> = (0..8).collect();
+    let full = SiteBasis::new(&anchor_sites(&cell, &all), 0).unwrap();
+    let partial = SiteBasis::new(&anchor_sites(&cell, &[0]), 0).unwrap();
+    for f in ["SCAN0", "TPSSh", "M06-2X", "r2SCAN0"] {
+        let d = energy(&cell, &bs, None, &mesh, f);
+        let g = energy(&cell, &bs, Some(&full.prep), &mesh, f);
+        let p = energy(&cell, &bs, Some(&partial.prep), &mesh, f);
+        eprintln!(
+            "hybrid anchor {f}: E_dense {d:.12} E_rsgdf {g:.12} dE {:.2e}; incomplete aux dE {:.2e}",
+            g - d,
+            p - d
+        );
+        assert!((g - d).abs() < 1e-10, "{f}: {g} vs {d}");
+        assert!(
+            (p - d).abs() > 1e-5,
+            "{f}: incomplete aux left the anchor green"
+        );
+    }
+}
