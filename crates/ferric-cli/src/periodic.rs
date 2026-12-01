@@ -2609,7 +2609,7 @@ impl GradJk<'_> {
         ))
     }
 
-    /// The J a routed closed-shell meta-GGA derivative differentiates
+    /// The J a routed meta-GGA derivative (closed or open shell) differentiates
     /// (`ferric_pbc::gamma_mgga::GammaMggaJk`): the dense kernels, or the
     /// `k = 0` RS-GDF fit rebuilt from the Gamma J's aux basis and config
     /// (the same [`rsgdf_config`] plus `exxdiv` the Gamma build used; its
@@ -2726,8 +2726,9 @@ fn routed_rks_gradient(
     Ok(None)
 }
 
-/// The derivative config of a routed open-shell Gamma SCAN / r2SCAN force or
-/// stress (dense-AFT J, `ferric_pbc::gamma_mgga`).
+/// The derivative config of a routed open-shell Gamma SCAN / r2SCAN / TPSS
+/// force or stress (`ferric_pbc::gamma_mgga`, on the SCF's own dense-AFT or
+/// RS-GDF J: [`GradJk::mgga_jk`]).
 fn open_mgga_config(
     plan: &PeriodicPlan,
     jk: &GradJk<'_>,
@@ -2876,7 +2877,10 @@ fn gamma_uks_energy_and_gradient(
     let scf = &r.scf;
     if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
         let mcfg = open_mgga_config(plan, jk);
-        let g = ferric_pbc::gamma_mgga::gamma_uks_mgga_gradient(cell, prep, hcfg, scf, &c, &mcfg)?;
+        let mjk = jk.mgga_jk(plan);
+        let g = ferric_pbc::gamma_mgga::gamma_uks_mgga_gradient_jk(
+            cell, prep, hcfg, scf, &c, mjk, &mcfg,
+        )?;
         return Ok((scf.energy, g.grad));
     }
     let g = match (rsh_k.as_ref(), jk) {
@@ -2924,7 +2928,10 @@ fn gamma_roks_energy_and_gradient(
     let scf = &r.scf;
     if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
         let mcfg = open_mgga_config(plan, jk);
-        let g = ferric_pbc::gamma_mgga::gamma_roks_mgga_gradient(cell, prep, hcfg, scf, &c, &mcfg)?;
+        let mjk = jk.mgga_jk(plan);
+        let g = ferric_pbc::gamma_mgga::gamma_roks_mgga_gradient_jk(
+            cell, prep, hcfg, scf, &c, mjk, &mcfg,
+        )?;
         return Ok((scf.energy, g.grad));
     }
     let g = match (rsh_k.as_ref(), jk) {
@@ -3104,8 +3111,9 @@ fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricErro
             gamma_stress_report(plan, &r.scf, || {
                 if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
                     let mcfg = open_mgga_config(plan, &jk);
-                    let st = ferric_pbc::gamma_mgga::gamma_uks_mgga_stress(
-                        cell, prep, hcfg, &r.scf, &c, &mcfg,
+                    let mjk = jk.mgga_jk(plan);
+                    let st = ferric_pbc::gamma_mgga::gamma_uks_mgga_stress_jk(
+                        cell, prep, hcfg, &r.scf, &c, mjk, &mcfg,
                     )?;
                     return Ok(st.sigma);
                 }
@@ -3150,8 +3158,9 @@ fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricErro
             gamma_stress_report(plan, &r.scf, || {
                 if ferric_pbc::dft::is_meta_gga_name(&c.functional) {
                     let mcfg = open_mgga_config(plan, &jk);
-                    let st = ferric_pbc::gamma_mgga::gamma_roks_mgga_stress(
-                        cell, prep, hcfg, &r.scf, &c, &mcfg,
+                    let mjk = jk.mgga_jk(plan);
+                    let st = ferric_pbc::gamma_mgga::gamma_roks_mgga_stress_jk(
+                        cell, prep, hcfg, &r.scf, &c, mjk, &mcfg,
                     )?;
                     return Ok(st.sigma);
                 }

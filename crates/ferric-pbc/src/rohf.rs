@@ -574,11 +574,13 @@ pub fn gamma_rohf(
 /// Gamma-point ROKS with [`crate::dft::PeriodicXc`] built from `cfg.functional` on
 /// `cfg.grid` (spin-polarized evaluation, as [`crate::dft::gamma_uks`]).
 ///
-/// SCAN / r2SCAN run (ENERGY only: per-spin tau from `D_σ` in
+/// SCAN / r2SCAN / TPSS run (per-spin tau from `D_σ` in
 /// [`crate::dft::PeriodicXc::eval_polarized`], pinned to PySCF `pbc.dft.ROKS`;
-/// the ROKS force and stress refuse a meta-GGA), on the dense-AFT J/K with
-/// [`RohfSolver::Diis`] only: RS-GDF and [`RohfSolver::SecondOrder`] refuse a
-/// meta-GGA by name. Errors (by name) on refused
+/// the native ROKS force and stress refuse a meta-GGA, the routed ones are
+/// [`crate::gamma_mgga::gamma_roks_mgga_gradient`] and its siblings), on the
+/// dense-AFT or RS-GDF J/K with [`RohfSolver::Diis`] only:
+/// [`RohfSolver::SecondOrder`] refuses a meta-GGA by name, and so does the SCAN0
+/// hybrid on RS-GDF. Errors (by name) on refused
 /// functionals (range-separated hybrids, which take [`gamma_roks_rsh`]; any
 /// other meta-GGA, VV10 / double hybrids), molecular-grid knobs (`scf.xc_omega`, `scf.dft_grid`,
 /// `scf.nlc_grid`), SCF features `validate_injected_rohf` refuses, a
@@ -621,9 +623,9 @@ pub fn gamma_roks(
 /// [`gamma_roks`] with a caller-supplied spin-polarized [`XcBuilder`]
 /// (`cfg.functional`, `cfg.grid`, `cfg.xc` ignored). A builder with `a = 1`
 /// and zero `E_xc`/`V_σ` is exactly [`gamma_rohf`]. The builder is opaque, so
-/// the meta-GGA route refusals of [`gamma_roks`] (RS-GDF J/K, the
-/// second-order solver) are NOT applied here: a meta-GGA builder is validated
-/// on `GammaUhfIntegrals::DenseAft` with [`RohfSolver::Diis`] only.
+/// the meta-GGA route refusals of [`gamma_roks`] (the SCAN0 hybrid on RS-GDF
+/// J/K, the second-order solver) are NOT applied here: a meta-GGA builder is
+/// validated with [`RohfSolver::Diis`] only.
 pub fn gamma_roks_with_xc(
     cell: &Cell,
     prep: &PreparedBasis,

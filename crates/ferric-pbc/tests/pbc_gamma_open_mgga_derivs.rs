@@ -38,7 +38,7 @@
 //! The h sweeps, r2SCAN stress, the third strain component and the wider
 //! mutant list are weekly (`validation_pbc_gamma_open_mgga_derivs.rs`).
 //!
-//! NOT covered: RS-GDF J (the open-shell Gamma meta-GGA SCF refuses it),
+//! NOT covered: the RS-GDF J (its own anchors: `pbc_gamma_open_mgga_rsgdf.rs`),
 //! a caller-supplied grid, p/d shells. TPSS has no mutation ledger of its own
 //! (the ledger hooks are functional-blind and are exercised on SCAN).
 
@@ -301,8 +301,10 @@ fn refusals_and_the_request_gates() {
         let e = gate("TPSSh", &[]).unwrap_err().to_string();
         assert!(e.contains("unsupported at the Gamma-point"), "TPSSh: {e}");
     }
-    // The J/K half: the open-shell meta-GGA runs on the dense-AFT J only.
-    let e = ferric_pbc::dft::check_gamma_open_mgga_jk("SCAN", "UKS", true)
+    // The J/K half: the pure open-shell meta-GGAs run on either J since #492
+    // (`pbc_gamma_open_mgga_rsgdf.rs`); the SCAN0 hybrid on RS-GDF stays refused.
+    ferric_pbc::dft::check_gamma_open_mgga_jk("SCAN", "UKS", true).unwrap();
+    let e = ferric_pbc::dft::check_gamma_open_mgga_jk("SCAN0", "UKS", true)
         .unwrap_err()
         .to_string();
     assert!(e.contains("dense-AFT"), "{e}");

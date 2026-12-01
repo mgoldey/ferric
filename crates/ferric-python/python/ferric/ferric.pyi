@@ -4254,10 +4254,12 @@ def run_uks_gamma(
     with_gradient / with_stress is differentiated at any lambda for any
     non-meta-GGA functional (jk="rsgdf"; a meta-GGA with a split raises).
     The pure meta-GGAs SCAN / r2SCAN / TPSS run as an energy, with_gradient and
-    with_stress on jk="dense" (the 1x1x1 k-point UKS force and stress on the
-    Gamma SCF); the SCAN0 hybrid runs as an energy on jk="dense" only (its
-    with_gradient and with_stress raise); jk="rsgdf" (any meta-GGA, SCAN0
-    included) and every other meta-GGA (TPSSh, a raw component such as MGGA_X_TPSS) raise; VV10 raises. neighbour_cutoff in Angstrom (None = max(10
+    with_stress on jk="dense" or jk="rsgdf" (the 1x1x1 k-point UKS force and
+    stress on the Gamma SCF; on jk="rsgdf" the k = 0 RS-GDF fit is rebuilt from
+    the Gamma J's aux basis and config); the SCAN0 hybrid runs as an energy on
+    jk="dense" only (its with_gradient and with_stress raise); jk="rsgdf" with
+    SCAN0 and every other meta-GGA (TPSSh, a raw component such as MGGA_X_TPSS)
+    raise; VV10 raises. neighbour_cutoff in Angstrom (None = max(10
     Bohr, covering bound)). neighbour_switch W in Angstrom (default 0.0 = the
     hard cutoff): W > 0 tapers each image atom's presence in the grid
     partition to zero over the last W before the cutoff, so the energy is
@@ -4299,11 +4301,13 @@ def run_roks_gamma(
     derivatives of other range-separated hybrids raise. range_split with
     with_gradient is differentiated at any lambda for any non-meta-GGA
     functional (jk="rsgdf"; a meta-GGA with a split raises). SCAN / r2SCAN /
-    TPSS run as an energy, with_gradient and with_stress on jk="dense"; the
-    SCAN0 hybrid runs as an energy on jk="dense" only (its with_gradient and
-    with_stress raise); jk="rsgdf" (any meta-GGA, SCAN0 included) and every
-    other meta-GGA (TPSSh, a raw component) raise. The plain (non-range-separated)
-    ROKS stress with jk="rsgdf" raises, split or not).
+    TPSS run as an energy, with_gradient and with_stress on jk="dense" or
+    jk="rsgdf" (the 1x1x1 k-point ROKS force and stress on the Gamma SCF, the
+    k = 0 RS-GDF fit rebuilt on jk="rsgdf"); the SCAN0 hybrid runs as an energy
+    on jk="dense" only (its with_gradient and with_stress raise); jk="rsgdf"
+    with SCAN0 and every other meta-GGA (TPSSh, a raw component) raise. The
+    plain (non-range-separated, non-meta-GGA) ROKS stress with jk="rsgdf"
+    raises, split or not).
     max_iter=None:
     600 with a 0.05 Ha ramped level shift for a hybrid (a > 0 or range-separated),
     else 200 and no shift."""

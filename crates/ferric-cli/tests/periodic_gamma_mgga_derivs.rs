@@ -3,9 +3,11 @@
 //! through `method.task = "optimize"` (the force at the input geometry) and
 //! `[cell] stress = true` without `kmesh`:
 //!
-//! * open-shell UKS / ROKS SCAN on the dense-AFT J
+//! * open-shell UKS / ROKS SCAN / TPSS on the dense-AFT J
 //!   (`gamma_mgga::gamma_{uks,roks}_mgga_{gradient,stress}`, the 1x1x1 k-point
-//!   UKS / ROKS derivative);
+//!   UKS / ROKS derivative) and on the RS-GDF J
+//!   (`gamma_mgga::gamma_{uks,roks}_mgga_{gradient,stress}_jk` handed
+//!   `GammaMggaJk::RsGdf`);
 //! * closed-shell RKS SCAN on the RS-GDF J
 //!   (`gamma_mgga::gamma_rks_mgga_{gradient,stress}_jk` handed
 //!   `GammaMggaJk::RsGdf`, the `k = 0` fit rebuilt from the Gamma J's aux and
@@ -21,16 +23,16 @@
 //! one entry cannot pass by comparing a number with itself. The harness is
 //! `open_rsh_cli/mod.rs`; the physics (FD of the Gamma energy, 1x1x1) is
 //! `crates/ferric-pbc/tests/pbc_gamma_open_mgga_derivs.rs` and
-//! `pbc_gamma_mgga_rsgdf_derivs.rs`.
+//! `pbc_gamma_mgga_rsgdf_derivs.rs`, `pbc_gamma_open_mgga_rsgdf.rs`.
 
 mod open_rsh_cli;
 use open_rsh_cli::*;
 
 use ferric_pbc::dense_aft::DEFAULT_DENSE_AFT_PRECISION;
 use ferric_pbc::gamma_mgga::{
-    gamma_rks_mgga_gradient_jk, gamma_rks_mgga_stress_jk, gamma_roks_mgga_gradient,
-    gamma_roks_mgga_stress, gamma_uks_mgga_gradient, gamma_uks_mgga_stress, GammaMggaDerivConfig,
-    GammaMggaJk,
+    gamma_rks_mgga_gradient_jk, gamma_rks_mgga_stress_jk, gamma_roks_mgga_gradient_jk,
+    gamma_roks_mgga_stress_jk, gamma_uks_mgga_gradient_jk, gamma_uks_mgga_stress_jk,
+    GammaMggaDerivConfig, GammaMggaJk,
 };
 use ferric_pbc::rohf::GammaRoksConfig;
 use ferric_pbc::{
@@ -124,11 +126,13 @@ fn lib_mgga(r: &Run, at: Option<&[f64]>, want: Want) -> (f64, Vec<f64>) {
             (c.grid, c.exxdiv, c.ewald_start, c.scf) = (grid(), ExxDiv::Ewald, staged, gamma_scf());
             let s = ferric_pbc::gamma_uks(&cell, &prep, &hc, ints, &c).expect("scf");
             let v = match want {
-                Want::Force => one(gamma_uks_mgga_gradient(&cell, &prep, &hcfg, &s.scf, &c, &m)
-                    .expect("force")
-                    .grad),
+                Want::Force => one(gamma_uks_mgga_gradient_jk(
+                    &cell, &prep, &hcfg, &s.scf, &c, mjk, &m,
+                )
+                .expect("force")
+                .grad),
                 Want::Stress => flat(
-                    gamma_uks_mgga_stress(&cell, &prep, &hcfg, &s.scf, &c, &m)
+                    gamma_uks_mgga_stress_jk(&cell, &prep, &hcfg, &s.scf, &c, mjk, &m)
                         .expect("stress")
                         .sigma,
                 ),
@@ -143,13 +147,13 @@ fn lib_mgga(r: &Run, at: Option<&[f64]>, want: Want) -> (f64, Vec<f64>) {
                 .with_max_iter(c.scf.max_iter);
             let s = ferric_pbc::gamma_roks(&cell, &prep, &hc, ints, &c).expect("scf");
             let v = match want {
-                Want::Force => one(
-                    gamma_roks_mgga_gradient(&cell, &prep, &hcfg, &s.scf, &c, &m)
-                        .expect("force")
-                        .grad,
-                ),
+                Want::Force => one(gamma_roks_mgga_gradient_jk(
+                    &cell, &prep, &hcfg, &s.scf, &c, mjk, &m,
+                )
+                .expect("force")
+                .grad),
                 Want::Stress => flat(
-                    gamma_roks_mgga_stress(&cell, &prep, &hcfg, &s.scf, &c, &m)
+                    gamma_roks_mgga_stress_jk(&cell, &prep, &hcfg, &s.scf, &c, mjk, &m)
                         .expect("stress")
                         .sigma,
                 ),
@@ -346,21 +350,95 @@ fn gamma_rks_tpss_rsgdf_stress_equals_the_library_bit_for_bit() {
     );
 }
 
+// Open-shell on the RS-GDF J (#492): the sibling is the same run on the
+// dense-AFT J (another J, other bits); the physics is
+// `pbc_gamma_open_mgga_rsgdf.rs` (FD of the Gamma RS-GDF energy, 1x1x1 RS-GDF).
+
+macro_rules! open_gdf_force {
+    ($name:ident, $tag:literal, $spin:expr, $f:literal, $doc:literal) => {
+        #[doc = $doc]
+        #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+        #[test]
+        fn $name() {
+            force_anchor_mgga(
+                &force_run($tag, $spin, $f, true),
+                &force_run(concat!($tag, "-sib"), $spin, $f, false),
+            );
+        }
+    };
+}
+
+macro_rules! open_gdf_stress {
+    ($name:ident, $tag:literal, $spin:expr, $f:literal, $doc:literal) => {
+        #[doc = $doc]
+        #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+        #[test]
+        fn $name() {
+            stress_anchor_mgga(
+                &stress_run($tag, $spin, $f, true),
+                &stress_run(concat!($tag, "-sib"), $spin, $f, false),
+            );
+        }
+    };
+}
+
+open_gdf_force!(
+    gamma_uks_scan_rsgdf_force_equals_the_library_bit_for_bit,
+    "g-uks-scan-gdf-f",
+    Spin::Uks,
+    "SCAN",
+    "Gamma UKS SCAN force on the RS-GDF J (H3 doublet); sibling: dense-AFT J."
+);
+open_gdf_force!(
+    gamma_roks_scan_rsgdf_force_equals_the_library_bit_for_bit,
+    "g-roks-scan-gdf-f",
+    Spin::Roks,
+    "SCAN",
+    "Gamma ROKS SCAN force on the RS-GDF J (H3 doublet); sibling: dense-AFT J."
+);
+open_gdf_stress!(
+    gamma_uks_scan_rsgdf_stress_equals_the_library_bit_for_bit,
+    "g-uks-scan-gdf-s",
+    Spin::Uks,
+    "SCAN",
+    "Gamma UKS SCAN stress on the RS-GDF J (H3 doublet); sibling: dense-AFT J."
+);
+open_gdf_stress!(
+    gamma_roks_scan_rsgdf_stress_equals_the_library_bit_for_bit,
+    "g-roks-scan-gdf-s",
+    Spin::Roks,
+    "SCAN",
+    "Gamma ROKS SCAN stress on the RS-GDF J (H3 doublet); sibling: dense-AFT J."
+);
+open_gdf_force!(
+    gamma_roks_tpss_rsgdf_force_equals_the_library_bit_for_bit,
+    "g-roks-tpss-gdf-f",
+    Spin::Roks,
+    "TPSS",
+    "Gamma ROKS TPSS force on the RS-GDF J (H3 doublet); sibling: dense-AFT J."
+);
+open_gdf_stress!(
+    gamma_uks_tpss_rsgdf_stress_equals_the_library_bit_for_bit,
+    "g-uks-tpss-gdf-s",
+    Spin::Uks,
+    "TPSS",
+    "Gamma UKS TPSS stress on the RS-GDF J (H3 doublet); sibling: dense-AFT J."
+);
+
 /// What stays refused, by name, through the CLI before any integral: the
-/// open-shell meta-GGA on RS-GDF (its energy is dense-AFT only), a raw TPSS
-/// component name (open shell and RS-GDF closed shell) and a hybrid meta-GGA.
+/// open-shell SCAN0 hybrid meta-GGA on RS-GDF (its energy is dense-AFT only),
+/// a raw TPSS component name (open shell and RS-GDF closed shell) and a hybrid
+/// meta-GGA.
 #[test]
 fn the_meta_gga_derivatives_that_stay_refused() {
     for (tag, spin, task) in [
-        ("r-uks-scan-gdf-f", Spin::Uks, "optimize"),
-        ("r-roks-scan-gdf-s", Spin::Roks, "stress"),
-        ("r-uks-tpss-gdf-f", Spin::Uks, "optimize"),
+        ("r-uks-scan0-gdf-f", Spin::Uks, "optimize"),
+        ("r-roks-scan0-gdf-s", Spin::Roks, "stress"),
     ] {
-        let functional = if tag.contains("tpss") { "TPSS" } else { "SCAN" };
         let e = refused(&Run {
             kpoints: false,
             rsgdf: true,
-            ..Run::new(tag, spin, functional, task)
+            ..Run::new(tag, spin, "SCAN0", task)
         });
         assert!(
             e.contains("meta-GGA energy is validated on the dense-AFT J/K only"),

@@ -378,7 +378,7 @@ fn open_shell_refusals_have_exact_messages() {
     );
     // Gamma-point UKS / ROKS meta-GGA: the energy runs (#498), SCAN / r2SCAN
     // also with the force and stress, TPSS included (#492, the routed 1x1x1
-    // derivative: periodic_gamma_mgga_derivs.rs, dense-AFT J only); a raw
+    // derivative: periodic_gamma_mgga_derivs.rs, dense-AFT or RS-GDF J); a raw
     // component name is refused by name.
     for (tag, method) in [
         ("gam-uks-rawtpss-opt", Method::Uks),

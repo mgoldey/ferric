@@ -1256,9 +1256,10 @@ pub fn is_validated_open_mgga_energy(functional: &str) -> bool {
 /// The meta-GGAs whose OPEN-SHELL (UKS, ROKS) k-point SCF, force and stress
 /// (either J/K) and Gamma-point force and stress are validated:
 /// [`is_validated_mgga`] plus TPSS (#492). The Gamma-point derivatives run on
-/// the dense-AFT J only ([`crate::gamma_mgga::gamma_uks_mgga_gradient`] and its
-/// twins, the 1x1x1 k-point derivative on the Gamma SCF; an open-shell Gamma
-/// meta-GGA on RS-GDF is refused by [`crate::dft::check_gamma_open_mgga_jk`]).
+/// either J ([`crate::gamma_mgga::gamma_uks_mgga_gradient`] and its twins on the
+/// dense-AFT J, their `_jk` twins on the RS-GDF J: the 1x1x1 k-point derivative
+/// on the Gamma SCF; [`crate::dft::check_gamma_open_mgga_jk`] refuses only the
+/// SCAN0 hybrid on RS-GDF).
 /// The open-shell hybrid meta-GGAs (SCAN0, TPSSh) are NOT here: SCAN0
 /// has an open-shell ENERGY ([`is_validated_open_mgga_energy`]) and no
 /// derivative, TPSSh neither.

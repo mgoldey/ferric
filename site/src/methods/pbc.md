@@ -93,19 +93,23 @@ print(res.energy, res.stress())
   [Capabilities and validation](../reference/validation.md).
 - Open-shell SCAN / r2SCAN / TPSS forces and stress (UKS and ROKS) run at a
   k-mesh on either `jk`. At the Gamma point the open-shell SCAN / r2SCAN / TPSS
-  forces and stress run on `jk = "dense"` (the 1×1×1 k-point derivative on the
-  Gamma SCF, `gamma_mgga::gamma_{uks,roks}_mgga_*`); the RS-GDF open-shell
-  meta-GGA is refused by name. The
+  energy, forces and stress run on either `jk` (the 1×1×1 k-point derivative on
+  the Gamma SCF, `gamma_mgga::gamma_{uks,roks}_mgga_*`; on `jk = "rsgdf"` the
+  `_jk` entries rebuild the `k = 0` RS-GDF fit from the SCF's own aux basis and
+  config and differentiate it as the J, and the Fock guard refuses an SCF whose
+  J is not that fit); a range-split RS-GDF J with a meta-GGA is refused by name
+  (no anchor). The
   closed-shell Gamma SCAN / r2SCAN / TPSS force and stress run on either `jk`.
   The SCAN0 / TPSSh hybrid meta-GGAs have a closed-shell force and stress on
   `jk = "dense"` only (k-point and Gamma); their RS-GDF and every open-shell
-  derivative is refused by name (open-shell SCAN0 is an energy only, open-shell
-  TPSSh is refused), and the range-separated meta-GGA LC-TMLYP is a
+  derivative is refused by name (open-shell SCAN0 is an energy only, on the
+  dense-AFT J/K only at the Gamma point; open-shell TPSSh is refused), and the range-separated meta-GGA LC-TMLYP is a
   closed-shell energy only.
   The Gamma-point ROKS range-separated stress (HSE06 / CAM-B3LYP) runs on
   either `jk` (`gamma_rsh::gamma_roks_rsh_stress`, the 1×1×1 k-point ROKS
-  stress on the SCF's own exchange); the plain Gamma ROHF / ROKS stress has no
-  RS-GDF entry. At a k-mesh every libxc range-separated GGA hybrid (wB97X
+  stress on the SCF's own exchange), and so does the Gamma ROKS meta-GGA stress
+  (`gamma_mgga::gamma_roks_mgga_stress_jk`); the plain Gamma ROHF / ROKS stress
+  has no RS-GDF entry. At a k-mesh every libxc range-separated GGA hybrid (wB97X
   included) has a force and stress; at the Gamma point only HSE06 and
   CAM-B3LYP do.
 - Open-shell forces and stress refuse a non-stationary SCF state rather than

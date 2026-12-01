@@ -406,9 +406,11 @@ fn open_shell_mgga_derivatives_and_other_meta_ggas_refuse() {
 }
 
 /// The open-shell Gamma meta-GGA routes that are NOT validated refuse BY
-/// NAME before any SCF: RS-GDF J/K (UKS and ROKS), and the second-order ROKS
-/// solver, whose XC Hessian is a finite difference of the polarized XC along
-/// an arbitrary `ΔD` (the iso-orbital kink of `polarized_vxc_is_the_derivative_of_exc`).
+/// NAME before any SCF: the SCAN0 hybrid on RS-GDF J/K (UKS and ROKS; the pure
+/// SCAN / r2SCAN / TPSS run on RS-GDF since #492, `pbc_gamma_open_mgga_rsgdf.rs`),
+/// and the second-order ROKS solver, whose XC Hessian is a finite difference of
+/// the polarized XC along an arbitrary `ΔD` (the iso-orbital kink of
+/// `polarized_vxc_is_the_derivative_of_exc`).
 /// The bindings' message names an unsupported meta-GGA (TPSS) as unsupported,
 /// not as a validated SCAN / r2SCAN energy.
 #[test]
@@ -429,21 +431,34 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
     let gdf = RsGdf::build(&su.cell, &su.prep, &aux, &su.hc.s, &gcfg).unwrap();
     let rs = GammaUhfIntegrals::RsGdf(&gdf);
     let grid = grid_cfg(20, 50);
+    // The SCAN0 hybrid: an open-shell energy on the dense-AFT J/K only.
+    let e = gamma_uks(
+        &su.cell,
+        &su.prep,
+        &su.hc,
+        rs,
+        &uks_cfg("SCAN0", grid.clone()),
+    )
+    .expect_err("UKS SCAN0 on RS-GDF")
+    .to_string();
+    assert!(
+        e.contains("validated on the dense-AFT J/K only"),
+        "UKS SCAN0: {e}"
+    );
+    let e = gamma_roks(
+        &su.cell,
+        &su.prep,
+        &su.hc,
+        rs,
+        &roks_cfg("SCAN0", grid.clone()),
+    )
+    .expect_err("ROKS SCAN0 on RS-GDF")
+    .to_string();
+    assert!(
+        e.contains("validated on the dense-AFT J/K only"),
+        "ROKS SCAN0: {e}"
+    );
     for f in FUNCTIONALS {
-        let e = gamma_uks(&su.cell, &su.prep, &su.hc, rs, &uks_cfg(f, grid.clone()))
-            .expect_err("UKS meta-GGA on RS-GDF")
-            .to_string();
-        assert!(
-            e.contains("validated on the dense-AFT J/K only"),
-            "UKS {f}: {e}"
-        );
-        let e = gamma_roks(&su.cell, &su.prep, &su.hc, rs, &roks_cfg(f, grid.clone()))
-            .expect_err("ROKS meta-GGA on RS-GDF")
-            .to_string();
-        assert!(
-            e.contains("validated on the dense-AFT J/K only"),
-            "ROKS {f}: {e}"
-        );
         let mut cfg = roks_cfg(f, grid.clone());
         cfg.solver = RohfSolver::second_order();
         let e = gamma_roks(&su.cell, &su.prep, &su.hc, ints(&su), &cfg)
@@ -464,9 +479,10 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
             "{route}: {e}"
         );
     }
-    // The bindings' gate: SCAN / r2SCAN energy, force and stress pass (#498,
-    // #492: the force and stress are the routed 1x1x1 derivative); the RS-GDF
-    // J/K refuses by name before any integral.
+    // The bindings' gate: SCAN / r2SCAN / TPSS energy, force and stress pass
+    // (#498, #492: the force and stress are the routed 1x1x1 derivative) on
+    // either J/K; the SCAN0 hybrid on RS-GDF refuses by name before any
+    // integral.
     use ferric_pbc::dft::check_gamma_open_mgga_jk;
     use ferric_pbc::kxcgrad::Deriv;
     // TPSS joins SCAN / r2SCAN here since #492 (its energy: pbc_kopen_tpss.rs).
@@ -481,14 +497,18 @@ fn unvalidated_open_shell_mgga_routes_refuse() {
             }
             .expect("Gamma open-shell meta-GGA derivative");
             check_gamma_open_mgga_jk(f, route, false).expect("dense");
-            let e = check_gamma_open_mgga_jk(f, route, true)
-                .expect_err("RS-GDF")
-                .to_string();
-            assert!(
-                e.contains("validated on the dense-AFT J/K only"),
-                "{route} {f}: {e}"
-            );
+            check_gamma_open_mgga_jk(f, route, true).expect("RS-GDF since #492");
         }
+    }
+    for route in ["UKS", "ROKS"] {
+        check_gamma_open_mgga_jk("SCAN0", route, false).expect("dense");
+        let e = check_gamma_open_mgga_jk("SCAN0", route, true)
+            .expect_err("RS-GDF SCAN0")
+            .to_string();
+        assert!(
+            e.contains("validated on the dense-AFT J/K only"),
+            "{route} SCAN0: {e}"
+        );
     }
     check_gamma_open_mgga_jk("PBE", "UKS", true).expect("not a meta-GGA");
 }

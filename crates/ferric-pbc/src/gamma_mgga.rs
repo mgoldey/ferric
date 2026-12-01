@@ -16,12 +16,13 @@
 //! range-separated hybrids.
 //!
 //! The open-shell Gamma SCF ([`crate::dft::gamma_uks`],
-//! [`crate::rohf::gamma_roks`]; pure SCAN / r2SCAN / TPSS, dense-AFT J) is routed
-//! the same way into [`crate::kuxcgrad::kpoint_uks_gradient`] /
+//! [`crate::rohf::gamma_roks`]; pure SCAN / r2SCAN / TPSS, dense-AFT or RS-GDF J)
+//! is routed the same way into [`crate::kuxcgrad::kpoint_uks_gradient`] /
 //! [`crate::kuxcgrad::kpoint_roks_gradient`] and the stress twins
 //! ([`gamma_uks_mgga_gradient`], [`gamma_uks_mgga_stress`],
-//! [`gamma_roks_mgga_gradient`], [`gamma_roks_mgga_stress`]): the Gamma spin
-//! densities and spin Focks are the `k = 0` ones. TPSS has the same anchors
+//! [`gamma_roks_mgga_gradient`], [`gamma_roks_mgga_stress`] on the dense-AFT J,
+//! their `_jk` twins on either J): the Gamma spin densities and spin Focks are
+//! the `k = 0` ones. TPSS has the same anchors
 //! as SCAN (FD of the Gamma energy, Gamma == an independent 1x1x1 SCF and
 //! derivative: `tests/pbc_gamma_open_mgga_derivs.rs`); every other meta-GGA
 //! (a raw component name, an open-shell hybrid meta-GGA such as SCAN0 or TPSSh)
@@ -30,8 +31,12 @@
 //!
 //! # RS-GDF J
 //!
-//! The closed-shell route also runs on an RS-GDF Gamma SCF
-//! ([`GammaMggaJk::RsGdf`]): the routed derivative builds the `k = 0`
+//! The closed-shell and open-shell (UKS, ROKS) routes also run on an RS-GDF
+//! Gamma SCF ([`GammaMggaJk::RsGdf`]; the open-shell `_jk` entries since #492,
+//! anchored by `tests/pbc_gamma_open_mgga_rsgdf.rs`: central FD of the Gamma
+//! RS-GDF energy, Gamma == the independent 1x1x1 RS-GDF derivative, the Fock
+//! guard, the resident-fit budget charge; the SCAN0 hybrid has no open-shell
+//! RS-GDF energy and stays refused): the routed derivative builds the `k = 0`
 //! [`crate::rsgdf::kpoint::KRsGdf`] fit with the SAME aux basis and
 //! [`crate::rsgdf::kpoint::KRsGdfConfig`] the Gamma J was built with (the plain,
 //! not attenuated, fit: no exact exchange enters a pure meta-GGA), and
@@ -122,8 +127,8 @@ impl GammaMggaDerivConfig {
     }
 }
 
-/// The J source of a routed closed-shell Gamma meta-GGA derivative: the one
-/// the Gamma SCF's own J was built on.
+/// The J source of a routed Gamma meta-GGA derivative (closed shell, UKS or
+/// ROKS): the one the Gamma SCF's own J was built on.
 #[derive(Clone, Copy)]
 pub enum GammaMggaJk<'a> {
     /// The dense-AFT J (the 1x1x1 [`KDenseAftEri`] kernels, built here).
@@ -260,7 +265,8 @@ pub fn gamma_rks_mgga_stress_jk(
 }
 
 /// Open-shell Gamma UKS nuclear gradient of the pure SCAN / r2SCAN / TPSS (`scf`
-/// from [`crate::dft::gamma_uks`] on the dense-AFT J), routed through the
+/// from [`crate::dft::gamma_uks`] on the dense-AFT J; RS-GDF is
+/// [`gamma_uks_mgga_gradient_jk`]), routed through the
 /// 1x1x1 k-point UKS force ([`crate::kuxcgrad::kpoint_uks_gradient`]) as
 /// [`gamma_rks_mgga_gradient`] routes the closed shell: the Gamma spin
 /// densities and spin Focks are the `k = 0` ones, with plain dense-AFT
@@ -281,8 +287,29 @@ pub fn gamma_uks_mgga_gradient(
     dft: &GammaUksConfig,
     cfg: &GammaMggaDerivConfig,
 ) -> Result<KUksGradient, FerricError> {
+    gamma_uks_mgga_gradient_jk(cell, prep, hcore_cfg, scf, dft, GammaMggaJk::Dense, cfg)
+}
+
+/// [`gamma_uks_mgga_gradient`] on the J of `jk` ([`GammaMggaJk`]: the dense-AFT
+/// kernels or the RS-GDF fit the Gamma UKS SCF's J was built on). On RS-GDF the
+/// rebuilt `k = 0` fit is differentiated as the J and the routed Fock guard
+/// refuses an SCF whose J is not that fit (module doc "RS-GDF J").
+pub fn gamma_uks_mgga_gradient_jk(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaUksConfig,
+    jk: GammaMggaJk<'_>,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksGradient, FerricError> {
     let who = "gamma_uks_mgga_gradient";
-    let r = open_route(who, cell, prep, hcore_cfg, scf, dft, &cfg.kdense)?;
+    let req = RouteReq {
+        who,
+        jk,
+        kdense: &cfg.kdense,
+    };
+    let r = open_route(req, cell, prep, hcore_cfg, scf, dft)?;
     crate::kuxcgrad::kpoint_uks_gradient(
         cell,
         prep,
@@ -314,8 +341,27 @@ pub fn gamma_uks_mgga_stress(
     dft: &GammaUksConfig,
     cfg: &GammaMggaDerivConfig,
 ) -> Result<KUksStress, FerricError> {
+    gamma_uks_mgga_stress_jk(cell, prep, hcore_cfg, scf, dft, GammaMggaJk::Dense, cfg)
+}
+
+/// [`gamma_uks_mgga_stress`] on the J of `jk` ([`GammaMggaJk`]), as
+/// [`gamma_uks_mgga_gradient_jk`].
+pub fn gamma_uks_mgga_stress_jk(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaUksConfig,
+    jk: GammaMggaJk<'_>,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksStress, FerricError> {
     let who = "gamma_uks_mgga_stress";
-    let r = open_route(who, cell, prep, hcore_cfg, scf, dft, &cfg.kdense)?;
+    let req = RouteReq {
+        who,
+        jk,
+        kdense: &cfg.kdense,
+    };
+    let r = open_route(req, cell, prep, hcore_cfg, scf, dft)?;
     crate::kuxcstress::kpoint_uks_stress(
         cell,
         prep,
@@ -337,7 +383,7 @@ pub fn gamma_uks_mgga_stress(
 
 /// Restricted-open-shell Gamma ROKS nuclear gradient of the pure SCAN /
 /// r2SCAN / TPSS (`scf` from [`crate::rohf::gamma_roks`] on the dense-AFT J, DIIS
-/// solver), routed through the 1x1x1 k-point ROKS force
+/// solver; RS-GDF is [`gamma_roks_mgga_gradient_jk`]), routed through the 1x1x1 k-point ROKS force
 /// ([`crate::kuxcgrad::kpoint_roks_gradient`]) as
 /// [`gamma_uks_mgga_gradient`] routes UKS: the Gamma ROHF spin densities and
 /// the one MO set are the `k = 0` ones, `W = W_RO`, and the ROHF
@@ -354,10 +400,24 @@ pub fn gamma_roks_mgga_gradient(
     dft: &GammaRoksConfig,
     cfg: &GammaMggaDerivConfig,
 ) -> Result<KUksGradient, FerricError> {
+    gamma_roks_mgga_gradient_jk(cell, prep, hcore_cfg, scf, dft, GammaMggaJk::Dense, cfg)
+}
+
+/// [`gamma_roks_mgga_gradient`] on the J of `jk` ([`GammaMggaJk`]), as
+/// [`gamma_uks_mgga_gradient_jk`].
+pub fn gamma_roks_mgga_gradient_jk(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaRoksConfig,
+    jk: GammaMggaJk<'_>,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksGradient, FerricError> {
     let who = "gamma_roks_mgga_gradient";
     let o = crate::gamma_rsh::RoOnePoint::new(who, cell, prep, hcore_cfg, scf)?;
     refuse_rsh(who, &dft.functional, &cfg.kdense)?;
-    let jk = dense_for(cell, prep, &o.mesh, &o.hk, dft.exxdiv, &cfg.kdense)?;
+    let jk = route_jk(jk, &ro_build(cell, prep, &o, dft, cfg))?;
     let parts = crate::kuxcgrad::RoParts {
         cell,
         prep,
@@ -394,10 +454,24 @@ pub fn gamma_roks_mgga_stress(
     dft: &GammaRoksConfig,
     cfg: &GammaMggaDerivConfig,
 ) -> Result<KUksStress, FerricError> {
+    gamma_roks_mgga_stress_jk(cell, prep, hcore_cfg, scf, dft, GammaMggaJk::Dense, cfg)
+}
+
+/// [`gamma_roks_mgga_stress`] on the J of `jk` ([`GammaMggaJk`]), as
+/// [`gamma_uks_mgga_gradient_jk`].
+pub fn gamma_roks_mgga_stress_jk(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaRoksConfig,
+    jk: GammaMggaJk<'_>,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksStress, FerricError> {
     let who = "gamma_roks_mgga_stress";
     let o = crate::gamma_rsh::RoOnePoint::new(who, cell, prep, hcore_cfg, scf)?;
     refuse_rsh(who, &dft.functional, &cfg.kdense)?;
-    let jk = dense_for(cell, prep, &o.mesh, &o.hk, dft.exxdiv, &cfg.kdense)?;
+    let jk = route_jk(jk, &ro_build(cell, prep, &o, dft, cfg))?;
     let parts = crate::kuxcstress::RoStressParts {
         cell,
         prep,
@@ -496,7 +570,7 @@ impl Route {
     }
 }
 
-/// The 1x1x1 inputs of the routed UKS derivative (dense-AFT J).
+/// The 1x1x1 inputs of the routed UKS derivative (either J).
 struct OpenRoute {
     jk: RouteJk,
     mesh: crate::kpts::KPointMesh,
@@ -556,19 +630,75 @@ fn open_stress_cfg(
     }
 }
 
-/// The plain (not range-separated) dense kernels of an open-shell routed
-/// derivative; refuses a range-separated functional or kernel.
-fn dense_for(
-    cell: &Cell,
-    prep: &PreparedBasis,
-    mesh: &crate::kpts::KPointMesh,
-    hk: &crate::hcore::kpoint::PeriodicHcoreK,
+/// The [`JkBuild`] of a routed ROKS derivative (`o` = its 1x1x1 inputs).
+fn ro_build<'a>(
+    cell: &'a Cell,
+    prep: &'a PreparedBasis,
+    o: &'a crate::gamma_rsh::RoOnePoint,
+    dft: &'a GammaRoksConfig,
+    cfg: &'a GammaMggaDerivConfig,
+) -> JkBuild<'a> {
+    JkBuild {
+        cell,
+        prep,
+        mesh: &o.mesh,
+        hk: &o.hk,
+        exxdiv: dft.exxdiv,
+        kdense: &cfg.kdense,
+        split_route: crate::rsgdf::split_gate::SplitDerivRoute::Roks,
+        functional: &dft.functional,
+    }
+}
+
+/// What [`route_jk`] builds the routed 1x1x1 J/K from.
+struct JkBuild<'a> {
+    cell: &'a Cell,
+    prep: &'a PreparedBasis,
+    mesh: &'a crate::kpts::KPointMesh,
+    hk: &'a crate::hcore::kpoint::PeriodicHcoreK,
     exxdiv: crate::dense_aft::ExxDiv,
-    kdense: &KDenseAftConfig,
-) -> Result<RouteJk, FerricError> {
-    Ok(RouteJk::Dense(KDenseAftEri::build(
-        cell, prep, mesh, &hk.s, exxdiv, kdense,
-    )?))
+    kdense: &'a KDenseAftConfig,
+    /// The Gamma route (RKS / UKS / ROKS) the split gate names in a refusal.
+    split_route: crate::rsgdf::split_gate::SplitDerivRoute,
+    functional: &'a str,
+}
+
+/// The 1x1x1 J/K a routed derivative differentiates: the plain (not
+/// range-separated) dense-AFT kernels, or the `k = 0` RS-GDF fit of the Gamma
+/// SCF's own aux and config (module doc "RS-GDF J"). Shared by the closed- and
+/// open-shell routes.
+fn route_jk(jk: GammaMggaJk<'_>, b: &JkBuild<'_>) -> Result<RouteJk, FerricError> {
+    let JkBuild {
+        cell,
+        prep,
+        mesh,
+        hk,
+        exxdiv,
+        kdense,
+        split_route,
+        functional,
+    } = *b;
+    Ok(match jk {
+        GammaMggaJk::Dense => RouteJk::Dense(KDenseAftEri::build(
+            cell, prep, mesh, &hk.s, exxdiv, kdense,
+        )?),
+        GammaMggaJk::RsGdf { aux, cfg } => {
+            // A split meta-GGA derivative has no anchor: the same gate the
+            // bindings run, so a direct library caller cannot reach it.
+            crate::rsgdf::split_gate::check_library_split(
+                split_route,
+                functional,
+                cfg.gdf.range_split,
+                true,
+            )?;
+            // The SCF's own fit (module doc "RS-GDF J"): the plain `k = 0` fit
+            // on the Gamma J's aux and config. The aux is re-prepared on the
+            // cell's atoms, as the range-separated route does.
+            let aux = PreparedBasis::new(cell.mol(), aux.basis_set())?;
+            let gdf = KRsGdf::build(cell, prep, &aux, mesh, &hk.s, &cfg)?.with_exxdiv(exxdiv);
+            RouteJk::RsGdf(Box::new(RsGdfJk { gdf, cfg, aux }))
+        }
+    })
 }
 
 fn refuse_rsh(who: &str, functional: &str, kdense: &KDenseAftConfig) -> Result<(), FerricError> {
@@ -582,17 +712,29 @@ fn refuse_rsh(who: &str, functional: &str, kdense: &KDenseAftConfig) -> Result<(
 }
 
 fn open_route(
-    who: &str,
+    req: RouteReq<'_>,
     cell: &Cell,
     prep: &PreparedBasis,
     hcore_cfg: &PeriodicHcoreConfig,
     scf: &ScfResult,
     dft: &GammaUksConfig,
-    kdense: &KDenseAftConfig,
 ) -> Result<OpenRoute, FerricError> {
+    let RouteReq { who, jk, kdense } = req;
     refuse_rsh(who, &dft.functional, kdense)?;
     let (mesh, hk, kscf) = crate::gamma_rsh::uks_one_point_inputs(who, cell, prep, hcore_cfg, scf)?;
-    let jk = dense_for(cell, prep, &mesh, &hk, dft.exxdiv, kdense)?;
+    let jk = route_jk(
+        jk,
+        &JkBuild {
+            cell,
+            prep,
+            mesh: &mesh,
+            hk: &hk,
+            exxdiv: dft.exxdiv,
+            kdense,
+            split_route: crate::rsgdf::split_gate::SplitDerivRoute::Uks,
+            functional: &dft.functional,
+        },
+    )?;
     Ok(OpenRoute { jk, mesh, hk, kscf })
 }
 
@@ -623,27 +765,19 @@ fn route(
         hcore_cfg,
         scf,
     )?;
-    let jk = match jk {
-        GammaMggaJk::Dense => RouteJk::Dense(KDenseAftEri::build(
-            cell, prep, &mesh, &hk.s, dft.exxdiv, kdense,
-        )?),
-        GammaMggaJk::RsGdf { aux, cfg } => {
-            // A split meta-GGA derivative has no anchor: the same gate the
-            // bindings run, so a direct library caller cannot reach it.
-            crate::rsgdf::split_gate::check_library_split(
-                crate::rsgdf::split_gate::SplitDerivRoute::Rks,
-                &dft.functional,
-                cfg.gdf.range_split,
-                true,
-            )?;
-            // The SCF's own fit (module doc "RS-GDF J"): the plain `k = 0` fit
-            // on the Gamma J's aux and config. The aux is re-prepared on the
-            // cell's atoms, as the range-separated route does.
-            let aux = PreparedBasis::new(cell.mol(), aux.basis_set())?;
-            let gdf = KRsGdf::build(cell, prep, &aux, &mesh, &hk.s, &cfg)?.with_exxdiv(dft.exxdiv);
-            RouteJk::RsGdf(Box::new(RsGdfJk { gdf, cfg, aux }))
-        }
-    };
+    let jk = route_jk(
+        jk,
+        &JkBuild {
+            cell,
+            prep,
+            mesh: &mesh,
+            hk: &hk,
+            exxdiv: dft.exxdiv,
+            kdense,
+            split_route: crate::rsgdf::split_gate::SplitDerivRoute::Rks,
+            functional: &dft.functional,
+        },
+    )?;
     Ok(Route { jk, mesh, hk, kscf })
 }
 
@@ -657,8 +791,8 @@ pub(crate) fn refuse_native_mgga(who: &str, functional: &str) -> Result<(), Ferr
             "{who}: {functional} is a meta-GGA; the Gamma XC derivatives here have no tau \
              term: closed shell, use gamma_mgga::gamma_rks_mgga_gradient / \
              gamma_rks_mgga_stress; open shell (UKS / ROKS SCAN / r2SCAN / TPSS), \
-             gamma_mgga::gamma_{{uks,roks}}_mgga_gradient / _stress (the 1x1x1 k-point \
-             route, dense-AFT J)"
+             gamma_mgga::gamma_{{uks,roks}}_mgga_gradient / _stress and their _jk twins \
+             (the 1x1x1 k-point route, dense-AFT or RS-GDF J)"
         )));
     }
     Ok(())

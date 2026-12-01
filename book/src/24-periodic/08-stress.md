@@ -360,14 +360,14 @@ files of `crates/ferric-pbc/tests/`.
 - No lattice-vector relaxation.
 - The CLI Gamma-point stress runs the same library entries as Python
   `with_stress=True` and the same gates. It refuses, by name and keeping the
-  library's wording, ROHF and non-range-separated ROKS stress on RS-GDF J/K
-  (the range-separated ROKS stress runs on either J/K: it is the 1x1x1
+  library's wording, ROHF and ROKS stress on RS-GDF J/K for a functional that
+  is neither range-separated nor a validated meta-GGA (the range-separated and
+  the SCAN / r2SCAN / TPSS ROKS stress run on either J/K: each is the 1x1x1
   $k$-point ROKS stress), the closed-shell SCAN0 / TPSSh hybrid stress on
   RS-GDF J/K (they run on dense-AFT J/K), every open-shell Gamma hybrid
-  meta-GGA, any open-shell Gamma meta-GGA but SCAN / r2SCAN / TPSS, and
-  every open-shell Gamma meta-GGA on RS-GDF J/K (open-shell SCAN / r2SCAN /
-  TPSS run on dense-AFT J/K only; closed-shell SCAN / r2SCAN / TPSS run on
-  either).
+  meta-GGA (SCAN0 included, on either J/K), and any open-shell Gamma
+  meta-GGA but SCAN / r2SCAN / TPSS (open-shell and closed-shell SCAN / r2SCAN /
+  TPSS run on either J/K).
 - VV10 is refused. Per-functional support is listed in the `stress` row of
   the `[cell]` table in `site/src/reference/input.md`.
 - The XC, ECP and RS-GDF strain terms are not derived on this page.
