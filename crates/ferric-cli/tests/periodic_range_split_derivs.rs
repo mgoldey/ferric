@@ -470,14 +470,15 @@ fn kpoint_rks_pbe_split_derivatives_run_and_differ_from_the_unsplit_ones() {
 /// The pure meta-GGA SCAN / TPSS with a split on the k-point mesh (UKS, ROKS; the gate used to
 /// refuse them): the CLI force and stress equal the library on the SPLIT build bit for bit, and
 /// the same run UNSPLIT is another set of bits (so `range_split` took effect). The physics is
-/// `pbc_kmgga_split.rs` (central FD of the split energy, split-only mutants).
-#[test]
-#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
-fn kpoint_open_shell_meta_gga_split_derivatives_equal_the_library() {
-    for (spin, f, tag) in [
-        (Spin::Uks, "SCAN", "k-uks-scan-split"),
-        (Spin::Roks, "TPSS", "k-roks-tpss-split"),
-    ] {
+/// `pbc_kmgga_split.rs` (central FD of the split energy, split-only mutants). One test per route:
+/// both in one test (eight CLI runs, four library runs) passed the CI shard's 480 s cap.
+fn kpoint_open_shell_meta_gga_split_anchor(
+    spin: Spin,
+    f: &'static str,
+    tag: &'static str,
+    unsplit_tags: [&'static str; 2],
+) {
+    {
         let mk = |tag: &'static str, task: &'static str, split: bool| Run {
             kpoints: true,
             rsgdf: true,
@@ -493,13 +494,13 @@ fn kpoint_open_shell_meta_gga_split_derivatives_equal_the_library() {
         eprintln!("PIN {tag} E {e:?} force {g:?}");
         let (_, _, gu) = cli_force(&Run {
             steps: 0,
-            ..mk("k-open-mgga-unsplit-f", "optimize", false)
+            ..mk(unsplit_tags[0], "optimize", false)
         });
         assert_ne!(bits(&g), bits(&gu), "{tag}: the split changed no bit");
         assert!(max_diff(&g, &gu) < 1e-5, "{tag}: {:e}", max_diff(&g, &gu));
         let (_, s) = stress_anchor(&mk(tag, "stress", true));
         eprintln!("PIN {tag} stress {s:?}");
-        let (_, su) = cli_stress(&mk("k-open-mgga-unsplit-s", "stress", false));
+        let (_, su) = cli_stress(&mk(unsplit_tags[1], "stress", false));
         assert_ne!(
             bits(&s),
             bits(&su),
@@ -507,6 +508,29 @@ fn kpoint_open_shell_meta_gga_split_derivatives_equal_the_library() {
         );
         assert!(max_diff(&s, &su) < 1e-5, "{tag}: {:e}", max_diff(&s, &su));
     }
+}
+
+#[test]
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn kpoint_uks_scan_split_derivatives_equal_the_library() {
+    // Distinct scratch tags per test: the two run concurrently.
+    kpoint_open_shell_meta_gga_split_anchor(
+        Spin::Uks,
+        "SCAN",
+        "k-uks-scan-split",
+        ["k-uks-scan-unsplit-f", "k-uks-scan-unsplit-s"],
+    );
+}
+
+#[test]
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn kpoint_roks_tpss_split_derivatives_equal_the_library() {
+    kpoint_open_shell_meta_gga_split_anchor(
+        Spin::Roks,
+        "TPSS",
+        "k-roks-tpss-split",
+        ["k-roks-tpss-unsplit-f", "k-roks-tpss-unsplit-s"],
+    );
 }
 
 /// What the library gate still refuses, by name, through the CLI (the gate is the library's;
