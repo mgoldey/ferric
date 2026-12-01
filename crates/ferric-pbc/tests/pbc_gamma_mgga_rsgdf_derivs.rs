@@ -374,45 +374,64 @@ fn routed_rsgdf_derivative_charges_the_resident_fit() {
     assert_eq!(a, b);
 }
 
-/// (4b) A META-GGA ON A RANGE-SPLIT GAMMA RS-GDF J IS REFUSED BY THE LIBRARY
-/// ENTRIES. The split meta-GGA derivative has no anchor
-/// (`rsgdf::split_gate::check_range_split_deriv`, which only the bindings
-/// called before this): the routed force and stress run the gate before the
-/// fit is rebuilt. The SCF is a real split Gamma SCF and the derivative is
-/// handed its own split config, so this is the gate, not the Fock guard.
-/// Controls: the same split J with PBE0 (non-meta) is not refused by the gate
-/// (the derivative itself is anchored in `pbc_grad_rsgdf_split_ks.rs`).
+/// (4b) A PURE META-GGA ON A RANGE-SPLIT GAMMA RS-GDF J (closed shell): the
+/// routed force and stress equal the central FD of the SPLIT Gamma SCF energy
+/// (lambda 2: more primitives move than at 1), and the split energy differs
+/// from the unsplit one (so the FD is of the split build) by the fit
+/// truncation only. The split gate used to refuse the pair; the k-point route
+/// it delegates to has the split-only mutants (`pbc_kmgga_split.rs`).
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
-fn routed_split_meta_gga_derivative_is_refused_in_the_library() {
+fn routed_split_meta_gga_derivative_matches_fd_of_the_split_energy() {
     let mut split = jcfg();
-    split.gdf.range_split = Some(ferric_pbc::rsgdf::RangeSplit::new(1.0));
-    let r = gamma_on(cell_at(&H2), "SCAN", split.gdf);
+    split.gdf.range_split = Some(ferric_pbc::rsgdf::RangeSplit::new(2.0));
+    let f = "SCAN";
+    let r = gamma_on(cell_at(&H2), f, split.gdf);
+    let de = (r.scf.energy - energy(cell_at(&H2), f)).abs();
+    eprintln!("closed SCAN lambda 2: |E_split - E_unsplit| = {de:.2e}");
+    assert!(de < 1e-7, "{de:e}");
     let jk = GammaMggaJk::RsGdf {
         aux: &r.aux,
         cfg: split,
     };
-    let want = |e: FerricError| {
-        let s = e.to_string();
-        assert!(
-            s.contains("range_split with a force or stress is not supported")
-                && s.contains("Gamma-point RKS")
-                && s.contains("meta-GGA"),
-            "{s}"
+    let g = force_with(&r, jk, Some(rs::AMPLE))
+        .expect("split force")
+        .grad;
+    let e = |c: Cell| gamma_on(c, f, split.gdf).scf.energy;
+    for (a, x) in [(0, 2), (1, 1)] {
+        let ev = |h: f64| e(cell_at(&moved(&H2, a, x, h)));
+        let fd = (ev(FD_H) - ev(-FD_H)) / (2.0 * FD_H);
+        let m = (g[(a, x)] - fd).abs();
+        eprintln!(
+            "closed split F({a},{x}): {:+.10e} FD {fd:+.10e} diff {m:.2e}",
+            g[(a, x)]
         );
-    };
-    want(force_with(&r, jk, Some(rs::AMPLE)).expect_err("a split meta-GGA force"));
-    want(
-        gamma_rks_mgga_stress_jk(
-            &r.cell,
-            &r.prep,
-            &hcore_cfg(),
-            &r.scf,
-            &r.cfg,
-            jk,
-            &dcfg(Some(rs::AMPLE)),
-        )
-        .expect_err("a split meta-GGA stress"),
-    );
+        assert!(m < FD_BAR && g[(a, x)].abs() > 1e-3, "({a},{x}): {m:e}");
+    }
+    let st = gamma_rks_mgga_stress_jk(
+        &r.cell,
+        &r.prep,
+        &hcore_cfg(),
+        &r.scf,
+        &r.cfg,
+        jk,
+        &dcfg(Some(rs::AMPLE)),
+    )
+    .expect("split stress");
+    let cell = cell_at(&H2);
+    for (i, j) in [(0, 0), (2, 2)] {
+        let ev = |h: f64| e(strained(&cell, i, j, h));
+        let fd = (ev(FD_H) - ev(-FD_H)) / (2.0 * FD_H);
+        let m = (st.de_deps[i][j] - fd).abs();
+        eprintln!(
+            "closed split dE/de({i},{j}): {:+.10e} FD {fd:+.10e} diff {m:.2e}",
+            st.de_deps[i][j]
+        );
+        assert!(
+            m < STRESS_FD_BAR && st.de_deps[i][j].abs() > 1e-3,
+            "({i},{j}): {m:e}"
+        );
+    }
 }
 
 /// (5) THE LIBRARY GATE. SCAN / r2SCAN / TPSS derivatives are accepted on

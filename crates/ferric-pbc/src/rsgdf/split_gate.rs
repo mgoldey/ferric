@@ -14,13 +14,18 @@
 //! | ROHF                       | force (no RS-GDF stress entry) | force + stress |
 //! | RKS, UKS (non-meta-GGA)    | force + stress                 | force + stress |
 //! | ROKS (non-meta-GGA)        | force (no RS-GDF stress entry) | force + stress |
-//! | any meta-GGA               | refused (no split anchor)      | refused (no split anchor) |
+//! | pure SCAN / r2SCAN / TPSS  | force + stress (RKS, UKS, ROKS) | force + stress (RKS, UKS, ROKS) |
+//! | hybrid / other meta-GGA    | refused (no split anchor)      | refused (no split anchor) |
 //!
 //! "No RS-GDF stress entry" is [`crate::stress::RO_RSGDF_STRESS_MSG`]: the
 //! Gamma ROHF / ROKS stress exists on the dense-AFT J/K only, split or not,
 //! and its own gate refuses it after this one.
 //!
-//! The functional is not a rule here beyond the meta-GGA exclusion. The split
+//! The functional is not a rule here beyond the hybrid / unvalidated meta-GGA
+//! exclusion. The pure meta-GGAs are anchored (`tests/pbc_kmgga_split.rs`: a
+//! central FD of the split energy at lambda 1 and 2, force and strain, plus
+//! the split-only mutants): tau enters only `V_xc` on the grid and the per-spin
+//! tau Pulay / strain terms, none of which touches the J fit the split reshapes. The split
 //! enters the derivative only through the fit pass (the kept SR walks, the
 //! moved G-space blocks with `v_SR`, the smooth-piece overlap, the split
 //! G = 0 term), which sees the functional only through the exact-exchange
@@ -126,6 +131,13 @@ pub struct SplitDerivRequest<'a> {
     pub gamma_point: bool,
 }
 
+/// The meta-GGAs whose split derivative is anchored: the pure SCAN / r2SCAN /
+/// TPSS. The hybrids (SCAN0, TPSSh) are refused: their RS-GDF derivative is
+/// refused by the functional gate anyway (`check_deriv_functional`).
+fn split_meta_gga_anchored(f: &str) -> bool {
+    crate::kxcgrad::is_validated_mgga_deriv(f) && !crate::kxcgrad::is_validated_hybrid_mgga(f)
+}
+
 /// Refuse a range-split force or stress no anchored library entry serves.
 /// `derivs` lists the requested derivatives (empty = energy only: passes).
 /// Force and stress share the table in the module doc.
@@ -157,10 +169,13 @@ pub fn check_range_split_deriv(
     match req.route {
         R::Rhf | R::Uhf | R::Rohf => Ok(()),
         R::Rks | R::Uks | R::Roks => match req.functional {
-            Some(f) if crate::dft::is_meta_gga_name(f) => unsupported(format!(
-                "{f}: the range-split derivatives are anchored for LDA, GGA and global-hybrid \
-                 functionals; a meta-GGA with a split has no anchor"
-            )),
+            Some(f) if crate::dft::is_meta_gga_name(f) && !split_meta_gga_anchored(f) => {
+                unsupported(format!(
+                    "{f}: the range-split derivatives are anchored for LDA, GGA, global-hybrid \
+                     functionals and the pure meta-GGAs SCAN / r2SCAN / TPSS; a hybrid or other \
+                     meta-GGA with a split has no anchor"
+                ))
+            }
             _ => Ok(()),
         },
     }
@@ -214,7 +229,7 @@ mod tests {
     #[test]
     fn energy_only_always_passes() {
         for r in [SplitDerivRoute::Uks, SplitDerivRoute::Roks] {
-            assert!(check_range_split_deriv(&req(r, Some("SCAN"), 9.0, true), &[]).is_ok());
+            assert!(check_range_split_deriv(&req(r, Some("SCAN0"), 9.0, true), &[]).is_ok());
         }
     }
 
@@ -222,7 +237,16 @@ mod tests {
     fn every_route_and_anchored_functional_passes_for_both_derivatives() {
         use SplitDerivRoute as R;
         for r in [R::Rhf, R::Uhf, R::Rohf, R::Rks, R::Uks, R::Roks] {
-            for f in [None, Some("LDA"), Some("PBE"), Some("pbe0"), Some("B3LYP")] {
+            for f in [
+                None,
+                Some("LDA"),
+                Some("PBE"),
+                Some("pbe0"),
+                Some("B3LYP"),
+                Some("SCAN"),
+                Some("r2SCAN"),
+                Some("TPSS"),
+            ] {
                 for gamma in [true, false] {
                     for lambda in [1.0, 2.0, 5.0] {
                         for d in BOTH {
@@ -236,25 +260,30 @@ mod tests {
     }
 
     #[test]
-    fn a_meta_gga_with_a_split_is_refused_with_its_route_named() {
+    fn a_hybrid_or_unvalidated_meta_gga_with_a_split_is_refused_with_its_route_named() {
         use SplitDerivRoute as R;
         for (r, gamma, needle) in [
             (R::Rks, true, "Gamma-point RKS"),
             (R::Uks, false, "k-point UKS"),
             (R::Roks, false, "k-point ROKS"),
         ] {
-            let e = check_range_split_deriv(&req(r, Some("SCAN"), 1.0, gamma), &BOTH)
-                .expect_err("must refuse")
-                .to_string();
-            assert!(e.contains(needle) && e.contains("meta-GGA"), "{r:?}: {e}");
+            for f in ["SCAN0", "TPSSh", "MGGA_X_TPSS"] {
+                let e = check_range_split_deriv(&req(r, Some(f), 1.0, gamma), &BOTH)
+                    .expect_err("must refuse")
+                    .to_string();
+                assert!(
+                    e.contains(needle) && e.contains("meta-GGA"),
+                    "{r:?} {f}: {e}"
+                );
+            }
         }
     }
 
     #[test]
-    fn the_library_form_refuses_a_split_meta_gga_and_passes_the_rest() {
+    fn the_library_form_refuses_a_split_hybrid_meta_gga_and_passes_the_rest() {
         use SplitDerivRoute as R;
         let split = Some(RangeSplit::new(2.0));
-        for f in ["SCAN", "r2SCAN", "TPSS", "SCAN0", "TPSSh"] {
+        for f in ["SCAN0", "TPSSh"] {
             let e = check_library_split(R::Rks, f, split, false)
                 .expect_err("a split meta-GGA has no anchor")
                 .to_string();
@@ -264,7 +293,10 @@ mod tests {
             );
         }
         // No split (or a non-meta functional) is not this gate's business.
-        assert!(check_library_split(R::Roks, "SCAN", None, true).is_ok());
+        assert!(check_library_split(R::Roks, "SCAN0", None, true).is_ok());
+        for f in ["SCAN", "r2SCAN", "TPSS"] {
+            assert!(check_library_split(R::Roks, f, split, true).is_ok(), "{f}");
+        }
         assert!(check_library_split(R::Uks, "PBE0", split, false).is_ok());
     }
 

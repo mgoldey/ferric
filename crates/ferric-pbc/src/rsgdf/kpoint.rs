@@ -207,6 +207,12 @@ pub enum KRsGdfMutation {
     /// A defect of the range-separated exchange build (`klr` module doc;
     /// `tests/pbc_krsh_rsgdf.rs`).
     Rsh(KRshMutant),
+    /// Gamma meta-GGA route (`gamma_mgga::route_jk`): the 1x1x1 hcore resident
+    /// beside the rebuilt fit is NOT charged to the fit build's budget (the fit
+    /// build then sees the SCF's whole budget). Changes no number; only a
+    /// budget the netted build cannot meet is met
+    /// (`tests/pbc_gamma_open_mgga_rsgdf.rs`).
+    RoutedHcoreUncharged,
 }
 
 /// TEST-ONLY defects of the k-point s2 SR 3-centre walk (module doc

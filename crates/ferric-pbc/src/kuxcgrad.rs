@@ -1253,7 +1253,7 @@ fn grid_response<'a>(
 /// `solve_kuks` builds them): `K_σ` with scale 1 and the mixed Madelung
 /// constant (module doc, "Range-separated hybrids (UKS, ROKS)").
 ///
-/// Refuses (typed errors) any other meta-GGA, a meta-GGA on a range-split
+/// Refuses (typed errors) any other meta-GGA, a hybrid meta-GGA on a range-split
 /// RS-GDF build ([`crate::rsgdf::split_gate::check_range_split_deriv`]: no
 /// split anchor), VV10/double hybrids, a hybrid without
 /// `cfg.base.exxdiv`, and an SCF whose spin Focks the rebuilt

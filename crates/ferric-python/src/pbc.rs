@@ -1897,8 +1897,9 @@ fn gamma_open_entry(
 /// jk="dense". With `with_gradient` / `with_stress` it is differentiated
 /// along the split partition on every Gamma route (RHF, UHF, RKS, UKS: force
 /// and stress; ROHF, ROKS: force, the Gamma RS-GDF ROHF / ROKS stress entry
-/// does not exist) for any lambda and any non-meta-GGA functional (a
-/// meta-GGA with a split is a ValueError: no anchor; the library gate is
+/// does not exist) for any lambda and any non-meta-GGA functional and the
+/// pure meta-GGAs SCAN / r2SCAN / TPSS (a hybrid meta-GGA with a split is a
+/// ValueError: no anchor; the library gate is
 /// `ferric_pbc::rsgdf::split_gate`). Every Gamma binding below shares the
 /// `range_split` contract.
 ///
@@ -3732,8 +3733,8 @@ fn krks_driver(
 /// the energy's own grid; a hybrid uses the SCF's exxdiv) on the J/K the SCF
 /// ran on; `range_split` (jk="rsgdf") also partitions the full-Coulomb fit of
 /// a range-separated hybrid's exchange, and with a derivative it is accepted
-/// for any non-meta-GGA functional at any lambda (a meta-GGA with a split is
-/// a ValueError, the library gate). With `with_gradient` (and
+/// for any non-meta-GGA functional and SCAN / r2SCAN / TPSS at any lambda (a
+/// hybrid meta-GGA with a split is a ValueError, the library gate). With `with_gradient` (and
 /// for finite-difference checks) set `neighbour_cutoff` (Å) explicitly: the
 /// default depends on the atom positions in a large sparse cell and the force
 /// omits that dependence. ECP cells are supported, derivatives included. A 1x1x1 Gamma mesh equals

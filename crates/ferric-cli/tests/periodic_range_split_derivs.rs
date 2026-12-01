@@ -8,8 +8,8 @@
 //! `ferric_pbc::rsgdf::split_gate::check_range_split_deriv`): the force and
 //! stress of every SCF route, at the Gamma point (RHF, UHF, RKS, UKS: force and
 //! stress; ROHF, ROKS: force, the Gamma RO RS-GDF stress entry does not exist)
-//! and at a k-point mesh, for any non-meta-GGA functional and any lambda.
-//! A meta-GGA with a split is refused, by name, before any integral.
+//! and at a k-point mesh, for any non-meta-GGA functional, the pure SCAN / r2SCAN / TPSS and
+//! any lambda. A hybrid meta-GGA with a split is refused, by name, before any integral.
 //!
 //! EXACTNESS ANCHOR (CLI vs library, BIT FOR BIT): the CLI energy, force
 //! (`final_gradient_hartree_per_bohr`, `max_steps = 0`: the gradient of the
@@ -465,6 +465,48 @@ fn kpoint_rks_pbe_split_derivatives_run_and_differ_from_the_unsplit_ones() {
     assert!(d < 1e-5, "{d:e}");
 }
 
+/// The pure meta-GGA SCAN / TPSS with a split on the k-point mesh (UKS, ROKS; the gate used to
+/// refuse them): the CLI force and stress equal the library on the SPLIT build bit for bit, and
+/// the same run UNSPLIT is another set of bits (so `range_split` took effect). The physics is
+/// `pbc_kmgga_split.rs` (central FD of the split energy, split-only mutants).
+#[test]
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn kpoint_open_shell_meta_gga_split_derivatives_equal_the_library() {
+    for (spin, f, tag) in [
+        (Spin::Uks, "SCAN", "k-uks-scan-split"),
+        (Spin::Roks, "TPSS", "k-roks-tpss-split"),
+    ] {
+        let mk = |tag: &'static str, task: &'static str, split: bool| Run {
+            kpoints: true,
+            rsgdf: true,
+            range_split: split,
+            ..Run::new(tag, spin, f, task)
+        };
+        let fr = Run {
+            steps: 0,
+            ..mk(tag, "optimize", true)
+        };
+        let (e, _, g) = force_anchor(&fr);
+        // The numbers the Python pins (`test_pbc_range_split_derivs.py`) copy.
+        eprintln!("PIN {tag} E {e:?} force {g:?}");
+        let (_, _, gu) = cli_force(&Run {
+            steps: 0,
+            ..mk("k-open-mgga-unsplit-f", "optimize", false)
+        });
+        assert_ne!(bits(&g), bits(&gu), "{tag}: the split changed no bit");
+        assert!(max_diff(&g, &gu) < 1e-5, "{tag}: {:e}", max_diff(&g, &gu));
+        let (_, s) = stress_anchor(&mk(tag, "stress", true));
+        eprintln!("PIN {tag} stress {s:?}");
+        let (_, su) = cli_stress(&mk("k-open-mgga-unsplit-s", "stress", false));
+        assert_ne!(
+            bits(&s),
+            bits(&su),
+            "{tag}: the split changed no stress bit"
+        );
+        assert!(max_diff(&s, &su) < 1e-5, "{tag}: {:e}", max_diff(&s, &su));
+    }
+}
+
 /// What the library gate still refuses, by name, through the CLI (the gate is the library's;
 /// this pins the wording and that the request is named).
 #[test]
@@ -475,19 +517,25 @@ fn split_derivatives_keep_the_library_refusals() {
         range_split: true,
         ..Run::new(tag, spin, f, task)
     };
-    // A meta-GGA with a split: no anchor (k-point RKS stress, k-point UKS force).
-    let e = refused(&split("s-k-rks-scan", Spin::Rks, "SCAN", "stress", true));
+    // A HYBRID meta-GGA with a split: no anchor (k-point RKS stress, k-point UKS force).
+    let e = refused(&split("s-k-rks-scan0", Spin::Rks, "SCAN0", "stress", true));
     assert!(
         e.contains("[cell] stress = true:")
             && e.contains("range_split with a force or stress is not supported on the k-point RKS")
             && e.contains("meta-GGA"),
         "{e}"
     );
-    let e = refused(&split("s-k-uks-scan", Spin::Uks, "SCAN", "optimize", true));
+    let e = refused(&split(
+        "s-k-uks-scan0",
+        Spin::Uks,
+        "SCAN0",
+        "optimize",
+        true,
+    ));
+    // The open-shell hybrid meta-GGA has no derivative at all (its functional gate answers
+    // before the split gate): still refused by name.
     assert!(
-        e.contains("method.task = \"optimize\" with [cell] range_split")
-            && e.contains("k-point UKS")
-            && e.contains("meta-GGA"),
+        e.contains("SCAN0") && e.contains("hybrid meta-GGA force and stress are not implemented"),
         "{e}"
     );
     // The Gamma ROHF stress has no RS-GDF entry, split or not: the RO gate's own refusal.

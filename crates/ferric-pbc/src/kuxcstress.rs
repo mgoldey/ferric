@@ -825,7 +825,7 @@ fn grid_response<'a>(
 /// hybrids").
 ///
 /// Refuses (typed errors) J/K whose range separation is not the
-/// functional's, any other meta-GGA, a meta-GGA on a range-split RS-GDF build
+/// functional's, any other meta-GGA, a hybrid meta-GGA on a range-split RS-GDF build
 /// ([`crate::rsgdf::split_gate::check_range_split_deriv`]: no split anchor), VV10/double
 /// hybrids, a hybrid without `cfg.base.exxdiv`, an SCF whose spin Focks the
 /// rebuilt `h + J − a K_σ + V_xc,σ` do not reproduce, an unconverged SCF and a

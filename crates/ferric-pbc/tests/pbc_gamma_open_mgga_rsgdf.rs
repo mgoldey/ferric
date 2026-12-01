@@ -24,9 +24,10 @@
 //! 3. Gamma routed force and stress == the independent 1x1x1 RS-GDF derivative
 //!    (a GLUE check: the derivative code is the k-point one);
 //! 4. a J that is not the SCF's (dense J under RS-GDF, RS-GDF J under dense,
-//!    another metric cut) is refused by the Fock guard; a split meta-GGA is
-//!    refused by the split gate; the SCAN0 hybrid stays refused on RS-GDF;
-//! 5. the routed J and 1x1x1 hcore are CHARGED to the derivative budget.
+//!    another metric cut) is refused by the Fock guard; a hybrid meta-GGA stays refused on a split; the SCAN0 hybrid stays refused on RS-GDF;
+//! 5. the routed J and 1x1x1 hcore are CHARGED to the derivative budget;
+//! 6. the MUTATION LEDGER: tau / spin / weight / guard / routed-fit / hcore
+//!    charge defects of the route each miss the FD (rows below).
 
 mod common;
 #[path = "grsh_rsgdf_support/mod.rs"]
@@ -485,37 +486,321 @@ fn routed_open_rsgdf_derivative_charges_the_resident_fit() {
     }
 }
 
-/// (6) A META-GGA ON A RANGE-SPLIT GAMMA RS-GDF J IS REFUSED BY THE LIBRARY
-/// ENTRIES, UKS and ROKS: the split meta-GGA derivative has no anchor
-/// (`rsgdf::split_gate`), checked before the fit is rebuilt. The SCF is a real
-/// split Gamma SCF and the derivative is handed its own split config, so this
-/// is the gate, not the Fock guard.
-#[test]
-fn routed_open_split_meta_gga_derivative_is_refused_in_the_library() {
-    let mut split = jcfg();
-    split.gdf.range_split = Some(ferric_pbc::rsgdf::RangeSplit::new(1.0));
-    for (sp, route) in [(Sp::Uks, "UKS"), (Sp::Roks, "ROKS")] {
-        let r = gamma_on(cell_at(&H3N), "SCAN", sp, split.gdf);
-        let jk = GammaMggaJk::RsGdf {
-            aux: &r.aux,
-            cfg: split,
-        };
-        let want = |e: FerricError| {
-            let s = e.to_string();
-            assert!(
-                s.contains("range_split with a force or stress is not supported")
-                    && s.contains(&format!("Gamma-point {route}"))
-                    && s.contains("meta-GGA"),
-                "{route}: {s}"
-            );
-        };
-        want(force_with(&r, jk, Some(rs::AMPLE)).expect_err("a split meta-GGA force"));
-        want(
-            stress_with(&r, jk, Some(rs::AMPLE))
-                .map(|_| ())
-                .unwrap_err(),
+/// (6) A PURE META-GGA ON A RANGE-SPLIT GAMMA RS-GDF J, UKS and ROKS: the
+/// routed force and stress are the derivatives of the SPLIT Gamma energy
+/// (central FD of the split SCF, a fresh split fit per displaced atom / strained
+/// cell), at lambda = 1 and 2; the split energy differs from the unsplit one
+/// (so the FD is of the split build) by the fit truncation only. The split
+/// gate used to refuse the pair ("no anchor"); the k-point route it delegates
+/// to is anchored in `pbc_kmgga_split.rs` (with the split-only mutants). The
+/// hybrid SCAN0 / TPSSh stay refused (`rsgdf::split_gate`'s unit tests and
+/// `pbc_split_meta_gga_refusal.rs`). The SCF is a real split Gamma SCF and
+/// the derivative is handed its own split config, so the Fock guard would
+/// refuse any mismatch.
+fn split_gamma_cfg(lambda: f64) -> ferric_pbc::rsgdf::RsGdfConfig {
+    let mut c = jcfg().gdf;
+    c.range_split = Some(ferric_pbc::rsgdf::RangeSplit::new(lambda));
+    c
+}
+
+fn split_case(sp: Sp, f: &str, lambda: f64) {
+    let gc = split_gamma_cfg(lambda);
+    let split_e = |cell: Cell| gamma_on(cell, f, sp, gc).scf.energy;
+    let r = gamma_on(cell_at(&H3N), f, sp, gc);
+    let jk = GammaMggaJk::RsGdf {
+        aux: &r.aux,
+        cfg: KRsGdfConfig { gdf: gc, ..jcfg() },
+    };
+    let de = (r.scf.energy - energy(cell_at(&H3N), f, sp)).abs();
+    eprintln!("{sp:?} {f} lambda {lambda}: |E_split - E_unsplit| = {de:.2e}");
+    assert!(de < 1e-7, "split energy leaves the fit truncation: {de:e}");
+    let g = force_with(&r, jk, Some(rs::AMPLE)).expect("split force");
+    for (a, x) in [(0, 2), (1, 0)] {
+        let e = |h: f64| split_e(cell_at(&moved(&H3N, a, x, h)));
+        let fd = (e(FD_H) - e(-FD_H)) / (2.0 * FD_H);
+        let m = (g.grad[(a, x)] - fd).abs();
+        eprintln!(
+            "{sp:?} {f} split F({a},{x}): analytic {:+.10e} FD {fd:+.10e} diff {m:.2e}",
+            g.grad[(a, x)]
+        );
+        assert!(
+            m < FD_BAR && g.grad[(a, x)].abs() > 1e-3,
+            "({a},{x}): {m:e}"
         );
     }
+    let st = stress_with(&r, jk, Some(rs::AMPLE)).expect("split stress");
+    let cell = cell_at(&H3N);
+    for (i, j) in [(0, 0), (2, 2)] {
+        let e = |h: f64| split_e(strained(&cell, i, j, h));
+        let fd = (e(FD_H) - e(-FD_H)) / (2.0 * FD_H);
+        let m = (st.de_deps[i][j] - fd).abs();
+        eprintln!(
+            "{sp:?} {f} split dE/de({i},{j}): analytic {:+.10e} FD {fd:+.10e} diff {m:.2e}",
+            st.de_deps[i][j]
+        );
+        assert!(
+            m < STRESS_FD_BAR && st.de_deps[i][j].abs() > 1e-3,
+            "({i},{j}): {m:e}"
+        );
+    }
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_split_meta_gga_matches_fd_of_the_split_gamma_energy() {
+    for (sp, f, lambda) in [
+        (Sp::Uks, "SCAN", 1.0),
+        (Sp::Uks, "SCAN", 2.0),
+        (Sp::Roks, "TPSS", 2.0),
+    ] {
+        split_case(sp, f, lambda);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MUTATION LEDGER of the routed RS-GDF open-shell meta-GGA derivative (#492).
+// Each row is a deliberate defect of the production route; each must MISS the
+// central FD of the Gamma RS-GDF SCF energy by more than `MUTANT_BAR` (the
+// route's own anchors pass at <= 1e-7 / 5e-7), and the controls show the
+// hooks are neutral when they should be. FD reference: force (0,2), (1,0) and
+// dE/de (2,2), one per route. Measured 2026-12-01 (misses printed by the test):
+// see the table in the test's doc.
+// ---------------------------------------------------------------------------
+
+const MUTANT_BAR: f64 = 1e-5;
+
+/// FD of the Gamma RS-GDF SCAN energy: forces (0,2), (1,0) and dE/de (2,2).
+fn fd_reference(sp: Sp, f: &str) -> ([f64; 2], f64) {
+    let fd = |e: &dyn Fn(f64) -> f64| (e(FD_H) - e(-FD_H)) / (2.0 * FD_H);
+    let cell = cell_at(&H3N);
+    let fo = [(0, 2), (1, 0)].map(|(a, x)| fd(&|h| energy(cell_at(&moved(&H3N, a, x, h)), f, sp)));
+    let st = fd(&|h| energy(strained(&cell, 2, 2, h), f, sp));
+    (fo, st)
+}
+
+/// A defect a guard refuses is CAUGHT: reported as an infinite miss.
+fn force_miss(r: &R, jk: GammaMggaJk<'_>, c: &GammaMggaDerivConfig, fo: &[f64; 2]) -> f64 {
+    let h = hcore_cfg();
+    let g = match r.sp {
+        Sp::Uks => gamma_uks_mgga_gradient_jk(&r.cell, &r.prep, &h, &r.scf, &r.ucfg, jk, c),
+        _ => gamma_roks_mgga_gradient_jk(&r.cell, &r.prep, &h, &r.scf, &r.rcfg, jk, c),
+    };
+    let g = match g {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("  (force refused by a guard: {e})");
+            return f64::INFINITY;
+        }
+    };
+    [(0, 2), (1, 0)]
+        .iter()
+        .zip(fo)
+        .fold(0.0_f64, |m, (&(a, x), fd)| {
+            m.max((g.grad[(a, x)] - fd).abs())
+        })
+}
+
+fn stress_miss(r: &R, jk: GammaMggaJk<'_>, c: &GammaMggaDerivConfig, fd: f64) -> f64 {
+    let h = hcore_cfg();
+    let s = match r.sp {
+        Sp::Uks => gamma_uks_mgga_stress_jk(&r.cell, &r.prep, &h, &r.scf, &r.ucfg, jk, c),
+        _ => gamma_roks_mgga_stress_jk(&r.cell, &r.prep, &h, &r.scf, &r.rcfg, jk, c),
+    };
+    match s {
+        Ok(s) => (s.de_deps[2][2] - fd).abs(),
+        Err(e) => {
+            eprintln!("  (stress refused by a guard: {e})");
+            f64::INFINITY
+        }
+    }
+}
+
+/// The defects of the routed derivative, UKS and ROKS: the tau / weight XC
+/// defects (`KXcMutation`, `KXcStressMutation`), the per-spin tau and Coulomb
+/// defects (`KUSpinMutation`, `KUStressMutation`: swapped, dropped, one spin
+/// only on the routed J), and the Fock-guard bypass control. Rows measured
+/// separately in `routed_open_rsgdf_wrong_fit_bypassing_the_guard_misses_fd`
+/// (a fit from another aux / metric) and `..._hcore_uncharged_..._budget`.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_mutation_ledger_every_defect_misses_the_fd() {
+    use ferric_pbc::kuxcgrad::KUSpinMutation as U;
+    use ferric_pbc::kuxcstress::KUStressMutation as V;
+    use ferric_pbc::kxcgrad::KXcMutation as X;
+    use ferric_pbc::kxcstress::KXcStressMutation as Y;
+    let f = "SCAN";
+    for sp in [Sp::Uks, Sp::Roks] {
+        let g = gamma(cell_at(&H3N), f, sp);
+        let (fo, fs) = fd_reference(sp, f);
+        let base = dcfg(Some(rs::AMPLE));
+        let jk = rsgdf_jk(&g);
+        // Control: the unmutated route and the guard-skipped-only hook pass.
+        let ok = force_miss(&g, jk, &base, &fo);
+        let ok_s = stress_miss(&g, jk, &base, fs);
+        eprintln!("{sp:?} unmutated: force {ok:.2e} stress {ok_s:.2e}");
+        assert!(ok < FD_BAR && ok_s < STRESS_FD_BAR);
+        let skip = GammaMggaDerivConfig {
+            xc_grad_mutation: Some(X::GuardSkippedOnly),
+            xc_stress_mutation: Some(Y::GuardSkippedOnly),
+            ..base
+        };
+        let (a, b) = (
+            force_miss(&g, jk, &skip, &fo),
+            stress_miss(&g, jk, &skip, fs),
+        );
+        eprintln!("{sp:?} guard skipped only: force {a:.2e} stress {b:.2e}");
+        assert!(
+            a < FD_BAR && b < STRESS_FD_BAR,
+            "the guard-skip hook is not neutral"
+        );
+        let mut rows: Vec<(String, f64)> = Vec::new();
+        for m in [
+            X::TauNoAo,
+            X::TauDoubled,
+            X::NoWeightDeriv,
+            X::TauNoVxcUnguarded,
+        ] {
+            let c = GammaMggaDerivConfig {
+                xc_grad_mutation: Some(m),
+                ..base
+            };
+            rows.push((format!("force {m:?}"), force_miss(&g, jk, &c, &fo)));
+        }
+        for m in [Y::NoTauStrain, Y::TauDoubled, Y::NoWeightDeriv] {
+            let c = GammaMggaDerivConfig {
+                xc_stress_mutation: Some(m),
+                ..base
+            };
+            rows.push((format!("stress {m:?}"), stress_miss(&g, jk, &c, fs)));
+        }
+        for m in [
+            U::TauSpinSwap,
+            U::TauDropBeta,
+            U::TauTotalBothChannels,
+            U::TauNoVxcBeta,
+            U::PulayJOneSpin,
+        ] {
+            let c = GammaMggaDerivConfig {
+                spin_grad_mutation: Some(m),
+                ..base
+            };
+            rows.push((format!("force {m:?}"), force_miss(&g, jk, &c, &fo)));
+        }
+        for m in [
+            V::TauSpinSwap,
+            V::TauDropBeta,
+            V::TauTotalBothChannels,
+            V::TauNoVxcBeta,
+            V::PulayJOneSpin,
+        ] {
+            let c = GammaMggaDerivConfig {
+                spin_stress_mutation: Some(m),
+                ..base
+            };
+            rows.push((format!("stress {m:?}"), stress_miss(&g, jk, &c, fs)));
+        }
+        for (name, miss) in &rows {
+            eprintln!("LEDGER {sp:?} {name:<28} |analytic - FD| {miss:.2e}");
+        }
+        for (name, miss) in rows {
+            assert!(miss > MUTANT_BAR, "{sp:?} {name} survives: {miss:e}");
+        }
+    }
+}
+
+/// A routed fit that is NOT the SCF's, with the Fock guard bypassed
+/// (`GuardSkippedOnly`): a looser metric cut, and an aux without the p shells.
+/// The guard refuses each (`routed_open_rsgdf_derivative_refuses_a_j_that_is_
+/// not_the_scf_s`); bypassed, the force and stress must miss the FD of the
+/// SCF's own energy.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_wrong_fit_bypassing_the_guard_misses_fd() {
+    use ferric_pbc::kxcgrad::KXcMutation as X;
+    use ferric_pbc::kxcstress::KXcStressMutation as Y;
+    let f = "SCAN";
+    for sp in [Sp::Uks, Sp::Roks] {
+        let g = gamma(cell_at(&H3N), f, sp);
+        let (fo, fs) = fd_reference(sp, f);
+        let bypass = GammaMggaDerivConfig {
+            xc_grad_mutation: Some(X::GuardSkippedOnly),
+            xc_stress_mutation: Some(Y::GuardSkippedOnly),
+            ..dcfg(Some(rs::AMPLE))
+        };
+        // (a) another metric cut.
+        let mut loose = jcfg();
+        loose.gdf.lindep = 1e-2;
+        let jk_loose = GammaMggaJk::RsGdf {
+            aux: &g.aux,
+            cfg: loose,
+        };
+        // (b) another aux: the s shells only.
+        let mut s_only = rs::et_sp_aux();
+        for shells in s_only.shells.values_mut() {
+            shells.retain(|sh| sh.l == 0);
+        }
+        let aux_s = PreparedBasis::new(g.cell.mol(), &s_only).unwrap();
+        let jk_s = GammaMggaJk::RsGdf {
+            aux: &aux_s,
+            cfg: jcfg(),
+        };
+        for (what, jk) in [("metric cut 1e-2", jk_loose), ("s-only aux", jk_s)] {
+            let (a, b) = (
+                force_miss(&g, jk, &bypass, &fo),
+                stress_miss(&g, jk, &bypass, fs),
+            );
+            eprintln!(
+                "LEDGER {sp:?} wrong fit ({what}), guard bypassed: force {a:.2e} stress {b:.2e}"
+            );
+            // The route's own anchor bars: a wrong fit the anchors do not fail is
+            // not caught (the metric cut changes the fit by ~1e-5 only).
+            assert!(
+                a > FD_BAR && b > STRESS_FD_BAR,
+                "{sp:?} {what}: {a:e} {b:e}"
+            );
+        }
+    }
+}
+
+/// The 1x1x1 hcore is charged to the routed fit BUILD (`route_jk`: the review
+/// fix of 1361233d2). Defect `RoutedHcoreUncharged`: the build sees the SCF's
+/// whole budget. No number changes, so the anchor is the smallest SCF-config
+/// budget the route passes at, bisected to ONE byte on the correct route; the
+/// defect then passes one byte below it (the hcore bytes are far more than 1).
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_fit_build_charges_the_hcore() {
+    use ferric_pbc::rsgdf::kpoint::KRsGdfMutation;
+    let g = gamma(cell_at(&H3N), "SCAN", Sp::Uks);
+    let passes = |budget: usize, m: Option<KRsGdfMutation>| {
+        let mut c = jcfg();
+        c.gdf.budget_bytes = Some(budget);
+        c.mutation = m;
+        let jk = GammaMggaJk::RsGdf {
+            aux: &g.aux,
+            cfg: c,
+        };
+        force_with(&g, jk, Some(rs::AMPLE)).is_ok()
+    };
+    let (mut lo, mut hi) = (1usize, 1usize << 26);
+    assert!(!passes(lo, None) && passes(hi, None), "bracket");
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if passes(mid, None) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let u = Some(KRsGdfMutation::RoutedHcoreUncharged);
+    eprintln!("smallest passing fit-build budget {hi} B (fails at {lo} B)");
+    assert!(!passes(lo, None));
+    assert!(
+        passes(lo, u),
+        "an uncharged hcore is not seen: the defect fails at {lo} B too"
+    );
+    // The defect is a pure budget defect: it passes at the full budget as well.
+    assert!(passes(hi, u));
 }
 
 /// (7) THE LIBRARY GATE. SCAN / r2SCAN / TPSS pass on RS-GDF for the energy

@@ -100,6 +100,13 @@ pub struct GammaMggaDerivConfig {
     /// TEST ONLY: a deliberate XC stress defect.
     #[doc(hidden)]
     pub xc_stress_mutation: Option<KXcStressMutation>,
+    /// TEST ONLY: a deliberate per-spin force defect of the open-shell routes
+    /// (the k-point UKS / ROKS `spin_mutation`).
+    #[doc(hidden)]
+    pub spin_grad_mutation: Option<crate::kuxcgrad::KUSpinMutation>,
+    /// TEST ONLY: a deliberate per-spin stress defect of the open-shell routes.
+    #[doc(hidden)]
+    pub spin_stress_mutation: Option<crate::kuxcstress::KUStressMutation>,
 }
 
 impl GammaMggaDerivConfig {
@@ -603,7 +610,7 @@ fn open_grad_cfg(
             mutation: cfg.xc_grad_mutation,
             ..Default::default()
         },
-        spin_mutation: None,
+        spin_mutation: cfg.spin_grad_mutation,
     }
 }
 
@@ -626,7 +633,7 @@ fn open_stress_cfg(
             mutation: cfg.xc_stress_mutation,
             ..Default::default()
         },
-        spin_mutation: None,
+        spin_mutation: cfg.spin_stress_mutation,
     }
 }
 
@@ -683,7 +690,7 @@ fn route_jk(jk: GammaMggaJk<'_>, b: &JkBuild<'_>) -> Result<RouteJk, FerricError
             cell, prep, mesh, &hk.s, exxdiv, kdense,
         )?),
         GammaMggaJk::RsGdf { aux, cfg } => {
-            // A split meta-GGA derivative has no anchor: the same gate the
+            // A split HYBRID meta-GGA derivative has no anchor: the same gate the
             // bindings run, so a direct library caller cannot reach it.
             crate::rsgdf::split_gate::check_library_split(
                 split_route,
@@ -699,10 +706,23 @@ fn route_jk(jk: GammaMggaJk<'_>, b: &JkBuild<'_>) -> Result<RouteJk, FerricError
             // charge it to the fit's ledger. Only the build sees the netted
             // budget; the kept `cfg` is the SCF's, which the Fock guard and
             // the derivative read.
+            let uncharged =
+                cfg.mutation == Some(crate::rsgdf::kpoint::KRsGdfMutation::RoutedHcoreUncharged);
+            // The hook is read here and not carried on: the derivative refuses
+            // a fit mutation it does not know.
+            let cfg = KRsGdfConfig {
+                mutation: cfg.mutation.filter(|_| !uncharged),
+                ..cfg
+            };
+            let hcore_charge = if uncharged {
+                0 // TEST ONLY defect: the hcore left uncharged.
+            } else {
+                hk.resident_bytes()
+            };
             let mut fit_cfg = cfg;
             fit_cfg.gdf.budget_bytes = Some(crate::budget::derivative_budget(
                 cfg.gdf.budget_bytes,
-                hk.resident_bytes(),
+                hcore_charge,
             ));
             let gdf = KRsGdf::build(cell, prep, &aux, mesh, &hk.s, &fit_cfg)?.with_exxdiv(exxdiv);
             RouteJk::RsGdf(Box::new(RsGdfJk { gdf, cfg, aux }))

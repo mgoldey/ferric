@@ -3610,7 +3610,8 @@ def run_rhf_gamma(
     (RHF, UHF, RKS, UKS: force and stress; ROHF, ROKS: force, the stress of
     plain ROHF and of non-range-separated, non-meta-GGA ROKS has no RS-GDF
     entry; the range-separated and the SCAN / r2SCAN / TPSS ROKS stress have one) and every k-point route, for any lambda and
-    any non-meta-GGA functional; a meta-GGA with a split is a ValueError (the
+    any non-meta-GGA functional and for SCAN / r2SCAN / TPSS; a hybrid meta-GGA
+    with a split is a ValueError (the
     library gate ferric_pbc::rsgdf::split_gate).
     Every Gamma binding below takes the same range_split.
 
@@ -4252,7 +4253,7 @@ def run_uks_gamma(
     HSE06 and CAM-B3LYP on either J/K (the 1x1x1 k-point UKS force and stress
     on the SCF's own exchange); either for wB97X raises. range_split with
     with_gradient / with_stress is differentiated at any lambda for any
-    non-meta-GGA functional (jk="rsgdf"; a meta-GGA with a split raises).
+    non-meta-GGA functional and SCAN / r2SCAN / TPSS (jk="rsgdf"; a hybrid meta-GGA with a split raises).
     The pure meta-GGAs SCAN / r2SCAN / TPSS run as an energy, with_gradient and
     with_stress on jk="dense" or jk="rsgdf" (the 1x1x1 k-point UKS force and
     stress on the Gamma SCF; on jk="rsgdf" the k = 0 RS-GDF fit is rebuilt from
@@ -4300,7 +4301,7 @@ def run_roks_gamma(
     1x1x1 k-point ROKS force and stress on the SCF's own exchange); the
     derivatives of other range-separated hybrids raise. range_split with
     with_gradient is differentiated at any lambda for any non-meta-GGA
-    functional (jk="rsgdf"; a meta-GGA with a split raises). SCAN / r2SCAN /
+    functional or SCAN / r2SCAN / TPSS (jk="rsgdf"; a hybrid meta-GGA with a split raises). SCAN / r2SCAN /
     TPSS run as an energy, with_gradient and with_stress on jk="dense" or
     jk="rsgdf" (the 1x1x1 k-point ROKS force and stress on the Gamma SCF, the
     k = 0 RS-GDF fit rebuilt on jk="rsgdf"); the SCAN0 hybrid runs as an energy
@@ -4528,8 +4529,8 @@ def run_uks_kpts(
     accepted, "HSE06" and "HYB_GGA_XC_CAM_B3LYP" are pinned against PySCF,
     "HYB_GGA_XC_WB97X" too; with_gradient and with_stress for every libxc
     range-separated GGA hybrid on either J/K; range_split is differentiated at
-    any lambda for any non-meta-GGA functional, a meta-GGA with a split
-    raises). Derivatives of other meta-GGAs, and VV10 raise ValueError. with_gradient / with_stress as run_rks_kpts (dense
+    any lambda for any non-meta-GGA functional and SCAN / r2SCAN / TPSS, a hybrid
+    meta-GGA with a split raises). Derivatives of other meta-GGAs, and VV10 raise ValueError. with_gradient / with_stress as run_rks_kpts (dense
     or RS-GDF J/K) for LDA / GGA / global hybrids."""
     ...
 
@@ -4567,7 +4568,7 @@ def run_roks_kpts(
     with_gradient / with_stress run
     with jk="dense" or jk="rsgdf" (every libxc range-separated GGA hybrid,
     SCAN / r2SCAN / TPSS; range_split is differentiated at any lambda for any
-    non-meta-GGA functional, a meta-GGA with a split raises); converge grad_conv well below 1e-5 for the
+    non-meta-GGA functional and SCAN / r2SCAN / TPSS, a hybrid meta-GGA with a split raises); converge grad_conv well below 1e-5 for the
     stress (the ROHF orbital-gradient gate). level_shift=None: a 0.05 Ha ramped level shift for a hybrid
     (a > 0 or range-separated), else no shift; max_iter stays 200 either way.
     A float >= 0 overrides it (0.0 disables it); negative or non-finite

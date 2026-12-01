@@ -33,7 +33,7 @@ mesh that of the `diag(N)` supercell.
   conventions). Requires an auxiliary basis (`auxbasis`, e.g.
   `"cc-pvdz-ri"`) and is bounded by the unified memory budget
   (`[memory] budget_gb` / `memory_budget_gb`). Options: `gdf_omega` (the fit's
-  Ewald split), `range_split` (forces and stress on every Gamma and k-point route for LDA, GGA and global-hybrid functionals at any lambda; the Gamma stress of plain ROHF and of non-range-separated, non-meta-GGA ROKS has no RS-GDF entry; a meta-GGA with a split is refused), `sr_column_rotation`.
+  Ewald split), `range_split` (forces and stress on every Gamma and k-point route for LDA, GGA, global-hybrid functionals and the pure meta-GGAs SCAN / r2SCAN / TPSS at any lambda; the Gamma stress of plain ROHF and of non-range-separated, non-meta-GGA ROKS has no RS-GDF entry; a hybrid meta-GGA with a split is refused), `sr_column_rotation`.
 
 The nuclear attraction is split at its own `omega` (default
 `min(2.5 √π/Ω^{1/3}, ω_cap)`); any value gives the same energy up to
@@ -98,8 +98,9 @@ print(res.energy, res.stress())
   the Gamma SCF, `gamma_mgga::gamma_{uks,roks}_mgga_*`; on `jk = "rsgdf"` the
   `_jk` entries rebuild the `k = 0` RS-GDF fit from the SCF's own aux basis and
   config and differentiate it as the J, and the Fock guard refuses an SCF whose
-  J is not that fit); a range-split RS-GDF J with a meta-GGA is refused by name
-  (no anchor). The
+  J is not that fit); a range-split RS-GDF J is differentiated for the pure meta-GGAs too
+  (finite-difference anchored, lambda 1 and 2); a hybrid meta-GGA on a split is
+  refused by name (no anchor). The
   closed-shell Gamma SCAN / r2SCAN / TPSS force and stress run on either `jk`.
   The SCAN0 / TPSSh hybrid meta-GGAs have a closed-shell force and stress on
   `jk = "dense"` only (k-point and Gamma); their RS-GDF and every open-shell

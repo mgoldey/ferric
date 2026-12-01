@@ -80,6 +80,7 @@ fn lib_mgga(r: &Run, at: Option<&[f64]>, want: Want) -> (f64, Vec<f64>) {
         Some(a) => {
             let cfg = RsGdfConfig {
                 exxdiv: ExxDiv::Ewald,
+                range_split: r.split(),
                 ..rsgdf_cfg(true)
             };
             fit = RsGdf::build_for_gradient(&cell, &prep, a, &hc.s, &cfg).unwrap();
@@ -184,6 +185,7 @@ fn stress_run<'a>(tag: &'a str, spin: Spin, functional: &'a str, rsgdf: bool) ->
 /// same CLI) differs in the bits.
 fn force_anchor_mgga(r: &Run, sibling: &Run) {
     let c = cli_force(r);
+    eprintln!("PIN {} E {:?} force {:?}", r.tag, c.0, c.2);
     // Zero steps: the force is AT the input geometry, so the library's and the
     // sibling's evaluations are at one and the same geometry.
     assert_at_input_geometry(r, &c.1);
@@ -201,6 +203,7 @@ fn force_anchor_mgga(r: &Run, sibling: &Run) {
 
 fn stress_anchor_mgga(r: &Run, sibling: &Run) {
     let c = cli_stress(r);
+    eprintln!("PIN {} E {:?} stress {:?}", r.tag, c.0, c.1);
     assert_stress_bit_equal(r.tag, &c, lib_mgga(r, None, Want::Stress));
     let s = cli_stress(sibling);
     assert_ne!(
@@ -425,12 +428,88 @@ open_gdf_stress!(
     "Gamma UKS TPSS stress on the RS-GDF J (H3 doublet); sibling: dense-AFT J."
 );
 
+// A pure meta-GGA on the SPLIT RS-GDF J (`range_split`, lambda 1): the CLI
+// equals the library bit for bit (the library restates the split J and its fit)
+// and the sibling is the same run UNSPLIT (the split changed bits). The physics
+// is `pbc_kmgga_split.rs` / `pbc_gamma_*_mgga_rsgdf*.rs` (FD of the split energy).
+
+fn split_run<'a>(r: Run<'a>) -> Run<'a> {
+    Run {
+        range_split: true,
+        ..r
+    }
+}
+
+macro_rules! split_anchor {
+    ($name:ident, $tag:literal, $spin:expr, $f:literal, $anchor:ident, $mk:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+        #[test]
+        fn $name() {
+            $anchor(
+                &split_run($mk($tag, $spin, $f, true)),
+                &$mk(concat!($tag, "-sib"), $spin, $f, true),
+            );
+        }
+    };
+}
+
+split_anchor!(
+    gamma_rks_scan_split_force_equals_the_library_bit_for_bit,
+    "g-rks-scan-split-f",
+    Spin::Rks,
+    "SCAN",
+    force_anchor_mgga,
+    force_run,
+    "Gamma RKS SCAN force on the split RS-GDF J; sibling: the unsplit RS-GDF J."
+);
+split_anchor!(
+    gamma_uks_scan_split_force_equals_the_library_bit_for_bit,
+    "g-uks-scan-split-f",
+    Spin::Uks,
+    "SCAN",
+    force_anchor_mgga,
+    force_run,
+    "Gamma UKS SCAN force on the split RS-GDF J; sibling: the unsplit RS-GDF J."
+);
+split_anchor!(
+    gamma_roks_tpss_split_stress_equals_the_library_bit_for_bit,
+    "g-roks-tpss-split-s",
+    Spin::Roks,
+    "TPSS",
+    stress_anchor_mgga,
+    stress_run,
+    "Gamma ROKS TPSS stress on the split RS-GDF J; sibling: the unsplit RS-GDF J."
+);
+split_anchor!(
+    gamma_uks_scan_split_stress_equals_the_library_bit_for_bit,
+    "g-uks-scan-split-s",
+    Spin::Uks,
+    "SCAN",
+    stress_anchor_mgga,
+    stress_run,
+    "Gamma UKS SCAN stress on the split RS-GDF J; sibling: the unsplit RS-GDF J."
+);
+
 /// What stays refused, by name, through the CLI before any integral: the
 /// open-shell SCAN0 hybrid meta-GGA on RS-GDF (its energy is dense-AFT only),
 /// a raw TPSS component name (open shell and RS-GDF closed shell) and a hybrid
-/// meta-GGA.
+/// meta-GGA, and a HYBRID meta-GGA with a range split.
 #[test]
 fn the_meta_gga_derivatives_that_stay_refused() {
+    let e = refused(&Run {
+        kpoints: false,
+        rsgdf: true,
+        range_split: true,
+        ..Run::new("r-rks-scan0-split-f", Spin::Rks, "SCAN0", "optimize")
+    });
+    // At the Gamma point the functional gate answers first (the hybrid meta-GGA
+    // derivative is dense-AFT only), and on a k-mesh the split gate does
+    // (`periodic_range_split_derivs.rs`): either way it is refused.
+    assert!(
+        e.contains("SCAN0") && e.contains("validated on the dense-AFT J/K only"),
+        "split SCAN0: {e}"
+    );
     for (tag, spin, task) in [
         ("r-uks-scan0-gdf-f", Spin::Uks, "optimize"),
         ("r-roks-scan0-gdf-s", Spin::Roks, "stress"),

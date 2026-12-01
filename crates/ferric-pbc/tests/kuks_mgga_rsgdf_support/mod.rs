@@ -132,12 +132,22 @@ pub fn midpoint_aux(cell: &Cell, exact: bool) -> PreparedBasis {
         .prep
 }
 
+thread_local! {
+    /// The range split's `lambda` of every RS-GDF build on this thread
+    /// (`None` = unsplit, the default). `pbc_kmgga_split.rs` sets it; every
+    /// SCF, derivative source and FD displacement then runs on the same split.
+    pub static SPLIT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn rsgdf_cfg() -> KRsGdfConfig {
     KRsGdfConfig {
         gdf: RsGdfConfig {
             omega: 0.8,
             exxdiv: ExxDiv::Ewald,
             budget_bytes: Some(AMPLE),
+            range_split: SPLIT
+                .with(|s| s.get())
+                .map(ferric_pbc::rsgdf::RangeSplit::new),
             ..Default::default()
         },
         mutation: None,
@@ -335,7 +345,7 @@ pub fn energy_like(fx: &Fx, cell: &Cell) -> f64 {
 }
 
 /// Run `body` with the fixture's J/K as both a gradient and a stress source.
-fn with_jk<T>(fx: &Fx, body: impl FnOnce(KGradJk<'_>, KStressJk<'_>) -> T) -> T {
+pub fn with_jk<T>(fx: &Fx, body: impl FnOnce(KGradJk<'_>, KStressJk<'_>) -> T) -> T {
     with_built(&fx.built, &fx.aux, body)
 }
 

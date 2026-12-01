@@ -1,8 +1,10 @@
-//! A meta-GGA on a range-split RS-GDF build is refused by every LIBRARY
-//! derivative entry, not only by the Python / CLI request gate (#492 review).
+//! A HYBRID meta-GGA (SCAN0, TPSSh) on a range-split RS-GDF build is refused by
+//! every LIBRARY derivative entry, not only by the Python / CLI request gate
+//! (#492 review). The pure SCAN / r2SCAN / TPSS are anchored on a split build
+//! (`pbc_kmgga_split.rs`) and no longer refused.
 //!
 //! `ferric_pbc::rsgdf::split_gate::check_range_split_deriv` refuses the pair
-//! because a split meta-GGA derivative has no anchor, but only the bindings
+//! because a split hybrid meta-GGA derivative has no anchor, but only the bindings
 //! called it, so a direct library caller handed `kpoint_{rks,uks,roks}_{gradient,
 //! stress}` a split build and a SCAN / r2SCAN / TPSS functional received an
 //! unanchored force or stress. The entries now run the same gate before any
@@ -138,11 +140,12 @@ fn refused(e: ferric_core::FerricError, route: &str, f: &str) {
     );
 }
 
-/// RKS: SCAN, r2SCAN, TPSS and the SCAN0 / TPSSh hybrids on a split build are
-/// refused by force and by stress; the same functional on an UNSPLIT build
-/// still gives a force (control).
+/// RKS: the SCAN0 / TPSSh hybrids on a split build are refused by force and
+/// by stress (the pure SCAN / r2SCAN / TPSS are anchored, `pbc_kmgga_split.rs`;
+/// the control below shows a split SCAN force is computed); the same
+/// functional on an UNSPLIT build still gives a force (control).
 #[test]
-fn rks_split_meta_gga_is_refused_and_unsplit_is_not() {
+fn rks_split_hybrid_meta_gga_is_refused_and_unsplit_is_not() {
     let s = fx(true);
     let grid = atom_grid();
     // One SCAN SCF on the split fit is enough: the gate precedes the Fock guard
@@ -151,7 +154,7 @@ fn rks_split_meta_gga_is_refused_and_unsplit_is_not() {
     cfg.krhf.rsgdf = split_cfg(true);
     let r = solve_krks(&s.cell, &s.prep, Some(&s.aux), &s.mesh, &cfg).unwrap();
     assert!(r.scf.converged);
-    for f in ["SCAN", "r2SCAN", "TPSS", "SCAN0", "TPSSh"] {
+    for f in ["SCAN0", "TPSSh"] {
         let e = kpoint_rks_gradient(
             &s.cell,
             &s.prep,
@@ -163,7 +166,7 @@ fn rks_split_meta_gga_is_refused_and_unsplit_is_not() {
             f,
             &s.grad_cfg(),
         )
-        .expect_err("a split meta-GGA force has no anchor");
+        .expect_err("a split hybrid meta-GGA force has no anchor");
         refused(e, "RKS", f);
         let e = kpoint_rks_stress(
             &s.cell,
@@ -176,10 +179,32 @@ fn rks_split_meta_gga_is_refused_and_unsplit_is_not() {
             f,
             &s.stress_cfg(),
         )
-        .expect_err("a split meta-GGA stress has no anchor");
+        .expect_err("a split hybrid meta-GGA stress has no anchor");
         refused(e, "RKS", f);
     }
-    // Control: the same functional on an unsplit build is differentiated.
+    // Control 1: the PURE meta-GGA on the same split build is differentiated.
+    for f in ["SCAN", "r2SCAN", "TPSS"] {
+        let g = kpoint_rks_gradient(
+            &s.cell,
+            &s.prep,
+            &s.mesh,
+            &hcfg(),
+            &s.hk,
+            s.gjk(),
+            &r.scf,
+            f,
+            &s.grad_cfg(),
+        );
+        // r2SCAN / TPSS differ from the SCAN SCF, so only the gate is the point:
+        // an error, if any, is the Fock guard's, never the split gate's.
+        if let Err(e) = g {
+            assert!(
+                !e.to_string().contains("range_split with a force"),
+                "{f}: {e}"
+            );
+        }
+    }
+    // Control 2: the same functional on an unsplit build is differentiated.
     let u = fx(false);
     let mut ucfg = krks_cfg(&u.cell, "SCAN", Jk::Gdf, &grid);
     ucfg.krhf.rsgdf = split_cfg(false);
@@ -201,7 +226,7 @@ fn rks_split_meta_gga_is_refused_and_unsplit_is_not() {
 
 /// UKS: the same refusals on the open-shell entries (force and stress).
 #[test]
-fn uks_split_meta_gga_is_refused() {
+fn uks_split_hybrid_meta_gga_is_refused() {
     let s = fx(true);
     let grid = atom_grid();
     let mut cfg = kuks_cfg(&s.cell, "SCAN", Jk::Gdf, &grid);
@@ -216,7 +241,7 @@ fn uks_split_meta_gga_is_refused() {
         base: s.stress_cfg(),
         ..Default::default()
     };
-    for f in ["SCAN", "r2SCAN", "TPSS"] {
+    for f in ["SCAN0", "TPSSh"] {
         let e = kpoint_uks_gradient(
             &s.cell,
             &s.prep,
@@ -228,7 +253,7 @@ fn uks_split_meta_gga_is_refused() {
             f,
             &gcfg,
         )
-        .expect_err("a split meta-GGA force has no anchor");
+        .expect_err("a split hybrid meta-GGA force has no anchor");
         refused(e, "UKS", f);
         let e = kpoint_uks_stress(
             &s.cell,
@@ -241,7 +266,7 @@ fn uks_split_meta_gga_is_refused() {
             f,
             &scfg,
         )
-        .expect_err("a split meta-GGA stress has no anchor");
+        .expect_err("a split hybrid meta-GGA stress has no anchor");
         refused(e, "UKS", f);
     }
 }
@@ -249,7 +274,7 @@ fn uks_split_meta_gga_is_refused() {
 /// ROKS: the refusal the removed RS-GDF meta-GGA guard used to give, now the
 /// split gate's, on both entries; the unsplit RS-GDF force is still computed.
 #[test]
-fn roks_split_meta_gga_is_refused_and_unsplit_is_not() {
+fn roks_split_hybrid_meta_gga_is_refused_and_unsplit_is_not() {
     let s = fx(true);
     let grid = atom_grid();
     let mut cfg = ro::kroks_cfg(&s.cell, "SCAN", Jk::Gdf, &grid);
@@ -264,7 +289,7 @@ fn roks_split_meta_gga_is_refused_and_unsplit_is_not() {
         base: s.stress_cfg(),
         ..Default::default()
     };
-    for f in ["SCAN", "r2SCAN", "TPSS"] {
+    for f in ["SCAN0", "TPSSh"] {
         let e = kpoint_roks_gradient(
             &s.cell,
             &s.prep,
@@ -276,7 +301,7 @@ fn roks_split_meta_gga_is_refused_and_unsplit_is_not() {
             f,
             &gcfg,
         )
-        .expect_err("a split meta-GGA force has no anchor");
+        .expect_err("a split hybrid meta-GGA force has no anchor");
         refused(e, "ROKS", f);
         let e = kpoint_roks_stress(
             &s.cell,
@@ -289,7 +314,7 @@ fn roks_split_meta_gga_is_refused_and_unsplit_is_not() {
             f,
             &scfg,
         )
-        .expect_err("a split meta-GGA stress has no anchor");
+        .expect_err("a split hybrid meta-GGA stress has no anchor");
         refused(e, "ROKS", f);
     }
     let u = fx(false);

@@ -9585,6 +9585,7 @@ kind = "ccsd"
     type KmeshRefusal = (&'static str, &'static str, bool, &'static [&'static str]);
     const PBE: &str = "[dft]\nfunctional = \"PBE\"";
     const SCAN: &str = "[dft]\nfunctional = \"SCAN\"";
+    const SCAN0: &str = "[dft]\nfunctional = \"SCAN0\"";
     const HSE: &str = "[dft]\nfunctional = \"HSE06\"";
     const TPSS: &str = "[dft]\nfunctional = \"TPSS\"";
     const RAW_TPSS: &str = "[dft]\nfunctional = \"MGGA_X_TPSS\"";
@@ -10106,18 +10107,15 @@ kind = "ccsd"
         assert!(ok(&opt("rohf", rsgdf, "")).optimize);
         assert!(ok(&opt("uhf", rsgdf, "[dft]\nfunctional = \"PBE\"")).optimize);
         // A range split with optimize at a mesh goes through the library
-        // gate: RHF and UKS pass, a meta-GGA has no split anchor (the gate's
-        // wording).
+        // gate: RHF and UKS pass, the pure meta-GGA is anchored, a hybrid one
+        // is refused by name (the open-shell hybrid has no derivative at all).
         let rs = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nkmesh = [1, 1, 2]\nrange_split = true";
         assert!(ok(&opt("rhf", rs, "")).optimize);
         assert!(ok(&opt("uhf", rs, "[dft]\nfunctional = \"PBE0\"")).optimize);
-        let e = err(&opt("uhf", rs, "[dft]\nfunctional = \"SCAN\""));
+        assert!(ok(&opt("uhf", rs, "[dft]\nfunctional = \"SCAN\"")).optimize);
+        let e = err(&opt("uhf", rs, "[dft]\nfunctional = \"SCAN0\""));
         assert!(
-            e.contains("optimize")
-                && e.contains(
-                    "range_split with a force or stress is not supported on the k-point UKS"
-                )
-                && e.contains("meta-GGA"),
+            e.contains("optimize") && e.contains("SCAN0") && e.contains("meta-GGA"),
             "{e}"
         );
     }
@@ -10192,11 +10190,15 @@ kind = "ccsd"
         ] {
             assert!(ok(&h2(kind, &split, extra)).stress, "{kind} {extra}");
         }
-        // A meta-GGA with a split has no anchor; the route is named.
-        for (kind, route) in [("rhf", "k-point RKS"), ("uhf", "k-point UKS")] {
-            let e = err(&h2(kind, &split, SCAN));
+        // The pure meta-GGA is anchored with a split; a hybrid one has no anchor and
+        // the route is named.
+        for kind in ["rhf", "uhf"] {
+            assert!(ok(&h2(kind, &split, SCAN)).stress, "{kind} SCAN");
+        }
+        for kind in ["rhf", "uhf"] {
+            let e = err(&h2(kind, &split, SCAN0));
             assert!(
-                e.contains("[cell] stress = true") && e.contains(route) && e.contains("meta-GGA"),
+                e.contains("[cell] stress = true") && e.contains("SCAN0") && e.contains("meta-GGA"),
                 "{kind}: {e}"
             );
         }
@@ -10457,7 +10459,7 @@ kind = "ccsd"
         let e = err(&h2("rhf", "kmesh = [1, 1, 2]\nrange_split = true", ""));
         assert!(e.contains("range_split") && e.contains("rsgdf"), "{e}");
         // The Gamma-point split force is the library's for every SCF route
-        // (`check_range_split_deriv`), at any lambda; only a meta-GGA with a
+        // (`check_range_split_deriv`), at any lambda; only a hybrid meta-GGA with a
         // split is refused, naming the route.
         for kind in ["rhf", "uhf", "rohf", "ksdft"] {
             let p = ok(&opt(kind, &format!("{RSGDF}\nrange_split = true"), ""));
@@ -10465,15 +10467,11 @@ kind = "ccsd"
         }
         let p = ok(&opt("rhf", &format!("{RSGDF}\nrange_split = 2.0"), ""));
         assert_eq!(split_of(&p), Some(2.0));
-        let e = err(&opt(
-            "ksdft",
-            &format!("{RSGDF}\nkmesh = [1, 1, 2]\nrange_split = true"),
-            SCAN,
-        ));
-        assert!(
-            e.contains("range_split") && e.contains("optimize") && e.contains("k-point RKS"),
-            "{e}"
-        );
+        let km_split = format!("{RSGDF}\nkmesh = [1, 1, 2]\nrange_split = true");
+        assert!(ok(&opt("ksdft", &km_split, SCAN)).optimize);
+        // A hybrid meta-GGA is refused (its functional gate answers before the split gate).
+        let e = err(&opt("ksdft", &km_split, SCAN0));
+        assert!(e.contains("SCAN0") && e.contains("hybrid meta-GGA"), "{e}");
         // `false` is the construction every route runs: accepted anywhere.
         let p = ok(&h2("rhf", "range_split = false", ""));
         assert!(matches!(p.jk, PeriodicJk::Dense { .. }));

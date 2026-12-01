@@ -8,8 +8,8 @@ pbc_kuxcstress_ro_rsgdf.rs, pbc_kxcgrad_hybrid.rs). The gate lists the routes
 with an anchor there: every SCF route, at the Gamma point (RHF, UHF, RKS, UKS:
 force and stress; ROHF, ROKS: force, the Gamma RS-GDF ROHF / ROKS stress has no
 entry, split or not) and at a k-point mesh, for LDA, GGA and global-hybrid
-functionals at any lambda; a meta-GGA with a split is refused with the
-library's wording. This file checks the BINDING:
+functionals and the pure SCAN / r2SCAN / TPSS at any lambda; a hybrid meta-GGA
+with a split is refused with the library's wording. This file checks the BINDING:
 
 * PHYSICS: the analytic force and the full stress tensor against a central
   finite difference of the binding's OWN split energy (so a derivative of the
@@ -292,7 +292,7 @@ def test_gamma_rks_b3lyp_split_force_and_stress_match_fd_of_own_energy(basis):
     print(f"Gamma RKS B3LYP split stress vs FD (six components): {miss:.2e}")
 
 
-@pytest.mark.parametrize("functional", ["PBE0", "PBE"])
+@pytest.mark.parametrize("functional", ["PBE0", "PBE", "SCAN"])
 def test_gamma_uks_split_force_and_stress_match_fd_of_own_energy(basis, functional):
     kw = dict(mult=2, a=H3_A)
     r = _gamma(
@@ -377,7 +377,7 @@ def test_gamma_rohf_and_roks_split_forces_match_fd_of_own_energy(basis):
     )
 
 
-@pytest.mark.parametrize("functional", ["PBE0", "LDA"])
+@pytest.mark.parametrize("functional", ["PBE0", "LDA", "SCAN"])
 def test_kpoint_uks_split_force_and_stress_match_fd_of_own_energy(basis, functional):
     kw = dict(mult=2, a=H3_A)
     r = _k(
@@ -651,19 +651,73 @@ CLI_KS = {
             -0.010428826188419435,
         ],
     ),
+    "g-uks-scan": (
+        -1.5380635655771058,
+        [
+            -6.272204965900204e-05,
+            0.06656234695561909,
+            0.12839745197315972,
+            -0.011308295987378477,
+            0.10315792476866029,
+            -0.3044538721302352,
+            0.011371018037037417,
+            -0.16972027172427712,
+            0.1760564201570635,
+        ],
+        [
+            0.009813609230065506,
+            -6.883403277571136e-05,
+            -7.778611067892348e-05,
+            2.075061167138824e-05,
+            -0.018844978842294552,
+            0.0008676687264518254,
+            -0.00017118405230992924,
+            0.0005288638782905313,
+            -0.001677273405860014,
+        ],
+    ),
+    "k-uks-scan": (
+        -1.6228455326685056,
+        [
+            0.00019046888556434024,
+            0.0423812045018502,
+            0.21171544918136423,
+            -0.005770800287806456,
+            0.06086454118488903,
+            -0.35622986147637026,
+            0.005580331402241725,
+            -0.10324574568674509,
+            0.14451441229500947,
+        ],
+        [
+            0.01052167132927453,
+            -7.612096334744321e-05,
+            -5.396271465639535e-05,
+            1.7952319717886897e-05,
+            -0.0032395346098778744,
+            0.0006231292337342794,
+            -0.00015033480510843686,
+            0.0004347079054100601,
+            -0.010367133427286311,
+        ],
+    ),
 }
 
 
-@pytest.mark.parametrize("route", ["g-rks-b3lyp", "g-uks-pbe0", "k-uks-pbe0"])
+@pytest.mark.parametrize(
+    "route", ["g-rks-b3lyp", "g-uks-pbe0", "g-uks-scan", "k-uks-pbe0", "k-uks-scan"]
+)
 def test_ks_split_force_and_stress_equal_the_cli(basis, route):
     e, g, sg = CLI_KS[route]
     kw = dict(with_gradient=True, with_stress=True, **KS, **SPLIT)
     if route == "g-rks-b3lyp":
         r = _gamma("run_rks_gamma", H2_ATOMS, basis, "B3LYP", a=4.0, **kw)
-    elif route == "g-uks-pbe0":
-        r = _gamma("run_uks_gamma", CLI_H3, basis, "PBE0", a=4.0, mult=2, **kw)
+    elif route in ("g-uks-pbe0", "g-uks-scan"):
+        f = "SCAN" if route == "g-uks-scan" else "PBE0"
+        r = _gamma("run_uks_gamma", CLI_H3, basis, f, a=4.0, mult=2, **kw)
     else:
-        r = _k("run_uks_kpts", CLI_H3, basis, "PBE0", a=4.0, mult=2, **kw)
+        f = "SCAN" if route == "k-uks-scan" else "PBE0"
+        r = _k("run_uks_kpts", CLI_H3, basis, f, a=4.0, mult=2, **kw)
     de = abs(r.energy - e)
     dg = float(np.abs(r.gradient().ravel() - np.array(g)).max())
     ds = float(np.abs(r.stress().ravel() - np.array(sg)).max())
@@ -686,35 +740,21 @@ def _refusal(fn, tail, *args, **kw):
 
 
 @pytest.mark.parametrize("kw", [{"with_gradient": True}, {"with_stress": True}])
-def test_a_meta_gga_with_a_split_is_refused_with_the_library_wording(basis, kw):
+def test_a_hybrid_meta_gga_with_a_split_is_refused(basis, kw):
+    """The pure SCAN / r2SCAN / TPSS are anchored with a split; a hybrid one never
+    reaches the split gate through a binding (its derivative is dense-AFT only, so
+    the functional gate answers first, and the open-shell one has none): still a
+    ValueError naming the functional. The split gate's own wording is pinned on
+    the library entries (`pbc_split_meta_gga_refusal.rs`)."""
     lat = _lat(H2_A)
     gdf = dict(jk="rsgdf", auxbasis=AUX, range_split=True)
-    tail = (
-        "SCAN: the range-split derivatives are anchored for LDA, GGA and "
-        "global-hybrid functionals; a meta-GGA with a split has no anchor"
-    )
-    _refusal(
-        "run_rks_kpts",
-        f"on the k-point RKS: {tail}",
-        _mol(H2_ATOMS),
-        lat,
-        basis,
-        "SCAN",
-        KMESH,
-        **gdf,
-        **kw,
-    )
-    _refusal(
-        "run_uks_kpts",
-        f"on the k-point UKS: {tail}",
-        _mol(H3_ATOMS, 2),
-        lat,
-        basis,
-        "SCAN",
-        KMESH,
-        **gdf,
-        **kw,
-    )
+    for fn, mol in (
+        ("run_rks_kpts", _mol(H2_ATOMS)),
+        ("run_uks_kpts", _mol(H3_ATOMS, 2)),
+    ):
+        with pytest.raises(ValueError, match=r"SCAN0.*hybrid meta-GGA") as e:
+            getattr(ferric, fn)(mol, lat, basis, "SCAN0", KMESH, **gdf, **kw)
+        assert str(e.value).startswith(f"{fn}: ")
 
 
 def test_the_gamma_rohf_stress_on_rs_gdf_keeps_its_own_refusal(basis):

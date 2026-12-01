@@ -368,9 +368,9 @@ a NaN is refused.
 - VV10 is refused on every periodic derivative path.
 - `range_split` with `task = "optimize"` or `stress = true` follows the library gate
   (`ferric_pbc::rsgdf::split_gate`): every SCF route at the Gamma point and at a `kmesh`, for
-  LDA, GGA and global-hybrid functionals, at any $\lambda$ (the force and stress are the exact
+  LDA, GGA, global-hybrid functionals and the pure meta-GGAs SCAN / r2SCAN / TPSS, at any $\lambda$ (the force and stress are the exact
   derivatives of the split energy; a larger $\lambda$ costs accuracy of that energy against the
-  unsplit one, not of the derivative). Refused by name: a meta-GGA with a split, and the
+  unsplit one, not of the derivative). Refused by name: a hybrid meta-GGA with a split, and the
   Gamma-point stress of plain ROHF and of non-range-separated, non-meta-GGA ROKS on RS-GDF (no
   entry, split or not; the range-separated and the SCAN / r2SCAN / TPSS ROKS stress have one).
 
