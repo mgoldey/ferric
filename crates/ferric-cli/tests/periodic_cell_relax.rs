@@ -545,7 +545,7 @@ fn assert_relaxed(fix: &Fix, tag: &str, r: &Relaxed, p_gpa: f64, thresh_gpa: f64
     );
 }
 
-#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn relaxed_he_cell_under_pressure_is_stationary_and_shrinks() {
     let fix = Fix::he(1.0);
@@ -560,7 +560,7 @@ fn relaxed_he_cell_under_pressure_is_stationary_and_shrinks() {
     );
 }
 
-#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn isotropic_he_cell_keeps_its_shape_and_balances_the_pressure() {
     let fix = Fix::he(0.8);
@@ -605,7 +605,7 @@ fn isotropic_he_cell_keeps_its_shape_and_balances_the_pressure() {
     assert!(c > 0.0, "{c:e}");
 }
 
-#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn zero_pressure_he_cell_relaxes_to_zero_stress() {
     let fix = Fix::he(0.62);

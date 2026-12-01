@@ -18,7 +18,8 @@
 # volume). neighbour_switch makes the XC grid's image cutoff smooth so the energy
 # is a smooth function of the cell (a hard cutoff jumps where an image crosses it).
 #
-# Minutes to run (about 45 evaluated cells; a few seconds each):
+# Half a minute to run (17 evaluated cells; it ends on the fcc primitive cell, a = 2.12 A,
+# alpha = beta = gamma = 60 deg, V = 45.5 Bohr^3, pressure 20.01 GPa):
 #   OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/he-cell-kpts-relax.toml
 
 [molecule]
