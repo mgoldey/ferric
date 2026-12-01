@@ -69,10 +69,11 @@ fn workspace_root() -> PathBuf {
 }
 
 fn scratch(tag: &str) -> PathBuf {
+    // Per process, so two invocations of this binary never share a run log.
     let d = workspace_root()
         .join("target")
         .join("periodic_cell_relax")
-        .join(tag);
+        .join(format!("{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&d).expect("scratch dir");
     d
 }
@@ -682,16 +683,33 @@ fn sign_and_pressure_mutants_do_not_reach_the_relaxed_cell() {
         );
         let o = run(&toml, &[("FERRIC_TEST_CELL_GRAD_MUTATION", name)]);
         let out = String::from_utf8_lossy(&o.stdout);
+        // The defect must have run: the hook announces itself and the search
+        // evaluated at least one cell (an unrelated early CLI error is not a
+        // caught mutant).
+        assert!(
+            out.contains("TEST HOOK"),
+            "{name}: the mutation did not run\n{out}"
+        );
+        assert!(
+            out.contains("eval   0:"),
+            "{name}: no cell was evaluated\n{out}"
+        );
         if !o.status.success() {
-            eprintln!(
-                "{name}: the run failed ({})",
-                String::from_utf8_lossy(&o.stderr).trim()
+            // A defective gradient may also drive the search into a failure;
+            // only the numerical ones it can cause count.
+            let err = String::from_utf8_lossy(&o.stderr);
+            eprintln!("{name}: the run failed ({})", err.trim());
+            assert!(
+                err.contains("collapsed the cell")
+                    || err.contains("did not converge")
+                    || err.contains("outside the XC grid's held image cutoff"),
+                "{name}: an unrelated failure: {err}"
             );
             continue;
         }
         let end = run_end(&toml, &o);
         let resid = extra(&end, "final_stress_residual_gpa").as_f64().unwrap();
-        let conv = end["status"].as_str() == Some("converged");
+        let conv = end["converged"].as_bool() == Some(true);
         eprintln!("{name}: converged {conv}, max|sigma + P| = {resid:.3} GPa\n{out}");
         assert!(!(conv && resid < 0.1), "{name} reached the relaxed cell");
         assert!(resid > 0.1, "{name}: residual {resid}");

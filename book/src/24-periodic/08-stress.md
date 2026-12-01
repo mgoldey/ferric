@@ -396,7 +396,7 @@ $$ \frac{dH}{dF} = \Omega\,(\sigma + P\,\mathbb 1)F^{-\mathsf T},\qquad
 
 The second is the chain rule of $\mathbf r = F\tilde{\mathbf r}$: the force is in
 the deformed frame. $F^{-\mathsf T}$ and $F^{\mathsf T}$ are invertible, so the
-stationary point is $\sigma = -P\mathbb 1$ and $dE/d\mathbf r = 0$ whatever $F$ is;
+full-cell stationary point is $\operatorname{sym}\sigma = -P\mathbb 1$ and $dE/d\mathbf r = 0$ whatever $F$ is;
 they set the metric of the path, and the tests below show the optimizer's
 gradient is the true gradient of $H$, not only that it vanishes in the right
 place. A symmetric $e$ sends the matrix $G = dH/dF$ onto the degrees of
@@ -406,15 +406,21 @@ one degree of freedom with the trace
 
 $$ \frac{dH}{de} = \sum_a \frac{dH}{dF_{aa}} = \frac{\Omega\,\operatorname{tr}(\sigma + P\mathbb 1)}{1 + e}, $$
 
-because $F^{-\mathsf T} = \mathbb 1/(1 + e)$.
+because $F^{-\mathsf T} = \mathbb 1/(1 + e)$. Its stationary point is only the
+pressure, $\operatorname{tr}\sigma/3 = -P$: a fixed shape cannot relieve
+deviatoric stress, so an isotropic relaxation does not establish
+$\sigma = -P\mathbb 1$ (at 20 GPa, $\sigma = \operatorname{diag}(-19, -20, -21)$ GPa
+is converged).
 
 **One SCF per step.** The force and the stress both start from the same
 retained SCF (the J/K object `KRetained`, or the Gamma `GradJk`), so a step runs
 one SCF at the deformed cell (`Cell::new` with the new lattice) and asks it for
 $E$, $dE/d\mathbf r$ and $\sigma$ together. The BFGS driver is the one atoms
-use; the stress adds one more convergence test, $\max|\sigma + P\mathbb 1| <$
-`stress_thresh` (GPa, default 0.1), after the energy and gradient tests have
-passed.
+use; the stress adds one more convergence test after the energy and gradient
+tests have passed, below `stress_thresh` (GPa, default 0.1): the full mode tests
+$\max|\operatorname{sym}\sigma + P\mathbb 1|$, the isotropic mode
+$|\operatorname{tr}\sigma/3 + P|$ (each mode tests the residual it can drive
+to zero).
 
 **Smoothness.** The surface the stress differentiates is the energy at FROZEN
 index sets (section @sec:stress-assembling-electronic-stress). A cell
@@ -459,9 +465,12 @@ it.
 
 **Limits.** The initial cell Hessian assumes a stiffness (above), and a soft shear
 mode can leave `stress_thresh` unmet for many steps after the gradient thresholds
-are. A Gamma-point cell of a molecular crystal has no minimum to find (one
-$k$ point samples the band bottom, which lowers the energy at every volume), so
-use a mesh. Atoms cannot be frozen while the cell moves. There is no Python
+are. In the small cells tried here, Gamma-point relaxations of molecular
+crystals (H$_2$, LiH) found no minimum: one $k$ point of a small cell samples
+only the band bottom, which lowered the energy at every volume. A large enough
+supercell folds the primitive cell's $k$ points onto $\Gamma$, so this is a
+statement about sampling, not about the Gamma point: check $k$-point (or
+supercell) convergence of the relaxed cell. Atoms cannot be frozen while the cell moves. There is no Python
 driver: `with_stress=True` is the stress.
 
 ## Limits {#stress-limits}

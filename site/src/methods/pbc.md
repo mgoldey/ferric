@@ -90,10 +90,13 @@ following the analytic stress, optionally at an external pressure
   times `L = Ω0^(1/3)`: a length, so `trust_radius`, `g_max_thresh` and
   `g_rms_thresh` read cell and atoms alike.
 - Objective and gradient: the enthalpy `H = E + P Ω`, `dH/dF = Ω (σ + P I) F⁻ᵀ`,
-  `dH/dr~ = Fᵀ dE/dr`. At the end `σ = −P I`.
+  `dH/dr~ = Fᵀ dE/dr`. At the end of a `full` relaxation `sym(σ) = −P I`; an
+  `isotropic` one only reaches the pressure, `tr(σ)/3 = −P` (a fixed shape cannot
+  relieve deviatoric stress).
 - One SCF per step: the force and the stress come from the same retained J/K.
-- Convergence: the energy, `g_max` and `g_rms` of the enthalpy gradient, and
-  `max |σ + P I| < stress_thresh` (default 0.1 GPa).
+- Convergence: the energy, `g_max` and `g_rms` of the enthalpy gradient, and a
+  stress residual below `stress_thresh` (default 0.1 GPa): `max |sym(σ) + P I|`
+  for `full`, `|tr(σ)/3 + P|` for `isotropic`.
 - Reported: per evaluated cell the lattice parameters, volume and stress
   residual; at the end the lattice, volume, stress (Hartree/Bohr³ and GPa),
   pressure and enthalpy, in the printout and the run log. A run that does not
@@ -101,17 +104,22 @@ following the analytic stress, optionally at an external pressure
 - Smoothness. The energy the stress differentiates must not jump between steps.
   Held at the initial cell: the nuclear-attraction split `omega`, the RS-GDF
   `gdf_omega` (also `"auto"`, resolved once), the basis and aux basis, the XC
-  grid settings, and the k mesh (fractional, so it follows the cell). Selected
+  grid settings, and the k mesh (fractional, so it follows the cell). The XC
+  grid's image cutoff is held too; its automatic value covers cell lengths up to
+  1.5× the initial ones, and a step outside that coverage stops with an error
+  naming `[cell] neighbour_cutoff`. Selected
   per deformed cell by the library: the image lists and G spheres of the
   lattice sums (precision targets 1e-8 to 1e-14, far below the optimizer's
   thresholds; a measured strain path shows no step), and the Ewald parameter of
   `E_nn` (the Ewald energy does not depend on it beyond its own truncation).
 - Limits. The initial inverse Hessian is 1 for an atom and `1/(C L)` for a cell
   coordinate, an assumed stiffness `C` of 100 GPa: a much softer crystal (a few GPa,
-  a molecular solid) converges in more steps. A Gamma-point cell of a small molecular
-  crystal has no minimum to find (the single k point samples the band bottom,
-  which attracts at every volume): use a k mesh. Atoms cannot be frozen while
-  the cell moves.
+  a molecular solid) converges in more steps. In the small cells tried, a
+  Gamma-point relaxation of a molecular crystal (H₂, LiH) found no minimum: one k
+  point of a small cell samples only the band bottom, which lowered the energy at
+  every volume. A large enough supercell folds the k points onto Γ, so check
+  k-point (or supercell) convergence. Atoms cannot be frozen while the cell
+  moves.
 
 ## Limits
 

@@ -497,7 +497,7 @@ fn keys() -> Vec<Key> {
         key!("optimize", "scf_warm_start", "start each SCF from the previous geometry's orbitals", |_| n("true")),
         key!("optimize", "cell", "fixed | full | isotropic", |_| Off("periodic [cell] runs only (default \"fixed\")")),
         key!("optimize", "pressure", "external pressure, GPa", |_| Off("only with cell = \"full\" or \"isotropic\" (default 0)")),
-        key!("optimize", "stress_thresh", "max |sigma + P|, GPa", |_| Off("only with cell = \"full\" or \"isotropic\" (default 0.1)")),
+        key!("optimize", "stress_thresh", "stress residual, GPa: max |sym(sigma) + P| (full) or |tr(sigma)/3 + P| (isotropic)", |_| Off("only with cell = \"full\" or \"isotropic\" (default 0.1)")),
         key!("frequencies", "hessian", "auto | analytic | analytic-moving-grid | fd", |_| s("auto")),
         key!("frequencies", "delta", "central-difference step, Bohr", |c| if c.scf_kind() { Off("finite-difference Hessians only; auto is analytic here (default 5e-3)") } else { n("5e-3") }),
         key!("frequencies", "scf_warm_start", "warm-start the displaced SCFs", |c| if c.scf_kind() { Off("finite-difference Hessians only") } else { n("false") }),

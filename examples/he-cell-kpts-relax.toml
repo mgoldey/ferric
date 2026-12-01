@@ -13,9 +13,10 @@
 # stress (Hartree/Bohr^3 and GPa), pressure and geometry; the run log carries the
 # same in `run_end`.
 #
-# A k mesh because a Gamma-point cell of a molecular or atomic crystal has no
-# minimum to find (one k point samples the band bottom, which attracts at every
-# volume). neighbour_switch makes the XC grid's image cutoff smooth so the energy
+# A k mesh: in small cells like this one a single Gamma point samples only the
+# band bottom, and Gamma-point relaxations of small molecular crystals (H2, LiH)
+# found no minimum (a large enough supercell folds the k points onto Gamma;
+# check k-point convergence either way). neighbour_switch makes the XC grid's image cutoff smooth so the energy
 # is a smooth function of the cell (a hard cutoff jumps where an image crosses it).
 #
 # Half a minute to run (17 evaluated cells; it ends on the fcc primitive cell, a = 2.12 A,

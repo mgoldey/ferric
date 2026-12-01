@@ -3460,6 +3460,11 @@ fn print_lattice_angstrom(l: &Mat3) {
     }
 }
 
+/// The automatic XC image cutoff of a variable-cell run covers cell lengths up
+/// to this factor of the initial cell's (the covering-radius bound scales with
+/// them).
+const CELL_CUTOFF_MARGIN: f64 = 1.5;
+
 /// The stiffness (GPa) the initial Hessian of the cell coordinates assumes: the
 /// order of the bulk modulus of an ionic or covalent solid. Too stiff an
 /// assumption only shortens the first steps (the trust radius and the BFGS update
@@ -3547,17 +3552,26 @@ fn run_periodic_cell_relax(
     let cc = CellCoords::new(cr.mode, plan.lattice_bohr, n_atoms).map_err(CliError::msg)?;
     let pos0: Vec<f64> = base.atoms.iter().flat_map(|a| [a.x, a.y, a.zpos]).collect();
     let x0 = cc.initial(&pos0).map_err(CliError::msg)?;
-    // The XC grid's image cutoff D is resolved ONCE, at the initial cell, and
-    // held (its automatic value is a function of the cell; a step in D is a
-    // step in the energy).
+    // The XC grid's image cutoff D is resolved ONCE and held (its automatic
+    // value is a function of the cell; a step in D is a step in the energy).
+    // The grid needs D >= (covering-radius bound of the cell) + switch width,
+    // and the bound grows with the cell, so an automatic D is chosen to cover
+    // the cell lengths growing by `CELL_CUTOFF_MARGIN` (it is the fixed-lattice
+    // automatic D whenever that already covers them); an explicit `[cell]
+    // neighbour_cutoff` is taken as given. Each trial cell is checked against
+    // the held D below.
     let grid_cutoff = if plan.route.kohn_sham() {
-        let (d0, _) = ferric_pbc::dft::resolve_neighbour_cutoff_switched(
+        let width = plan.neighbour_switch_bohr;
+        let (d_auto, bound0) = ferric_pbc::dft::resolve_neighbour_cutoff_switched(
             &s.cell,
             plan.neighbour_cutoff_bohr,
-            plan.neighbour_switch_bohr,
+            width,
         )
         .map_err(|e| CliError::msg(format!("[cell]: {e}")))?;
-        Some(d0)
+        Some(match plan.neighbour_cutoff_bohr {
+            Some(_) => d_auto,
+            None => d_auto.max(CELL_CUTOFF_MARGIN * bound0 + width),
+        })
     } else {
         None
     };
@@ -3578,6 +3592,24 @@ fn run_periodic_cell_relax(
             plan_x.neighbour_cutoff_bohr = grid_cutoff;
         }
         let st = setup_at(&plan_x, s, mol)?;
+        if let Some(d) = grid_cutoff {
+            // A trial cell outside the held cutoff's coverage is named here,
+            // with the remedy, rather than failing inside the grid build.
+            ferric_pbc::dft::resolve_neighbour_cutoff_switched(
+                &st.cell,
+                Some(d),
+                plan.neighbour_switch_bohr,
+            )
+            .map_err(|e| {
+                FerricError::General(format!(
+                    "variable-cell step: the trial cell (volume {:.4} Bohr^3) is outside the XC \
+                     grid's held image cutoff ({e}); set [cell] neighbour_cutoff to at least the \
+                     required value for the cells the relaxation reaches, or lower [optimize] \
+                     trust_radius",
+                    at.volume
+                ))
+            })?;
+        }
         let run = if plan.kmesh.is_some() {
             k_derivs(&plan_x, &st, Want::BOTH)?
         } else {
