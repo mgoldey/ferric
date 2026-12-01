@@ -543,8 +543,16 @@ fn split_derivatives_keep_the_library_refusals() {
         range_split: true,
         ..Run::new(tag, spin, f, task)
     };
-    // A HYBRID meta-GGA with a split: no anchor (k-point RKS stress, k-point UKS force).
-    let e = refused(&split("s-k-rks-scan0", Spin::Rks, "SCAN0", "stress", true));
+    // The closed-shell SCAN0 / TPSSh with a split are anchored since #731
+    // (`pbc_kmgga_hybrid_split.rs`); the range-separated meta-GGA with a split has no
+    // anchor (k-point RKS stress), nor does the open-shell hybrid (k-point UKS force).
+    let e = refused(&split(
+        "s-k-rks-lctm",
+        Spin::Rks,
+        "HYB_MGGA_XC_LC_TMLYP",
+        "stress",
+        true,
+    ));
     assert!(
         e.contains("[cell] stress = true:")
             && e.contains("range_split with a force or stress is not supported on the k-point RKS")

@@ -20,8 +20,10 @@
 //!
 //! wB97M-V (the other range-separated meta-GGA ferric resolves) needs VV10,
 //! which has no periodic NLC grid: it stays refused, with the evidence below.
-//! Force and stress stay refused (`refusals_stay`); the open-shell energy is
-//! pinned in `pbc_open_tpssh_lctmlyp.rs`.
+//! The closed-shell force and stress are anchored in `pbc_krsh_mgga_derivs.rs` and
+//! `pbc_gamma_rsh_mgga_derivs.rs` (#731); the open-shell ones stay refused
+//! (`refusals_stay`); the open-shell energy is pinned in
+//! `pbc_open_tpssh_lctmlyp.rs`.
 
 mod common;
 #[path = "pbc_krks_support/mod.rs"]
@@ -124,30 +126,32 @@ fn rsh_mgga_one_point_mesh_is_gamma_rks() {
     assert!((n.scf.energy - k.scf.energy).abs() > 1e-3, "exxdiv sibling");
 }
 
-/// What stays refused, by name and on the shared library gates: the force and
-/// stress (not an HSE06 / CAM-B3LYP), the open shell, wB97M-V (VV10) and the
-/// other range-separated meta-GGAs.
+/// What stays refused, by name and on the shared library gates: the open-shell
+/// force and stress, wB97M-V (VV10) and the other range-separated meta-GGAs
+/// (the closed-shell force and stress run since #731).
 #[test]
 fn refusals_stay() {
     use ferric_pbc::dft::{check_gamma_rks_request, check_gamma_uks_request};
     use ferric_pbc::kxcgrad::{check_deriv_functional, Deriv, DerivSpin};
-    // The Gamma energy request passes; a derivative is refused.
+    // The Gamma energy request passes; the closed-shell derivative passes too
+    // since #731 (`pbc_krsh_mgga_derivs.rs`, `pbc_gamma_rsh_mgga_derivs.rs`).
     check_gamma_rks_request(NAME, &[], false).unwrap();
     for d in [Deriv::Force, Deriv::Stress] {
-        let e = check_gamma_rks_request(NAME, &[d], false)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("runs as an energy"), "{e}");
+        for rsgdf in [false, true] {
+            check_gamma_rks_request(NAME, &[d], rsgdf).unwrap();
+        }
     }
-    for spin in [
-        DerivSpin::Restricted,
-        DerivSpin::Unrestricted,
-        DerivSpin::RestrictedOpen,
-    ] {
+    check_deriv_functional(DerivSpin::Restricted, false, NAME).unwrap();
+    check_deriv_functional(DerivSpin::Restricted, true, NAME).unwrap();
+    // The open-shell k-point force and stress stay refused by name.
+    for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
         let e = check_deriv_functional(spin, false, NAME)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("range-separated hybrid force and stress"), "{e}");
+        assert!(
+            e.contains("range-separated meta-GGA force and stress"),
+            "{e}"
+        );
     }
     // Open shell: the energy runs (`pbc_open_tpssh_lctmlyp.rs`), the force and
     // stress are refused by name.

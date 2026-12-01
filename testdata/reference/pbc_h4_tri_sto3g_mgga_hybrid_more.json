@@ -1,0 +1,32 @@
+{
+  "pyscf_version": "2.15.1",
+  "numpy_version": "2.4.4",
+  "cell": "4 H in the triclinic cell A = [[4.6,0,0],[0.9,4.3,0],[0.5,0.7,4.8]] Bohr, atoms (0.1,0.2,0.3),(0.1,0.2,1.7),(2.4,2.5,2.2),(3.6,2.9,2.6), STO-3G H (crates/ferric-pbc/tests/common TRI_A / TRI_ATOMS)",
+  "settings": "pbc.dft.RKS (Gamma) and KRKS (gamma-centred 1x1x1, 1x1x2), AFTDF + UniformGrids 61^3, exxdiv ewald, conv_tol 1e-12, cell.precision 1e-13",
+  "exact_exchange_fraction": {
+    "M06_2X": 0.54,
+    "r2SCAN0": 0.25
+  },
+  "generator": "scripts/gen_pyscf_pbc_mgga_hybrid_more_refs.py",
+  "unit": "Hartree",
+  "rows": {
+    "Gamma RKS M06_2X": {
+      "e_tot": -2.3378360340971422
+    },
+    "Gamma RKS r2SCAN0": {
+      "e_tot": -2.2883194890758647
+    },
+    "K111 KRKS M06_2X": {
+      "e_tot": -2.337836034097135
+    },
+    "K111 KRKS r2SCAN0": {
+      "e_tot": -2.288319489075861
+    },
+    "K112 KRKS M06_2X": {
+      "e_tot": -2.3714318152452005
+    },
+    "K112 KRKS r2SCAN0": {
+      "e_tot": -2.3548811946090558
+    }
+  }
+}

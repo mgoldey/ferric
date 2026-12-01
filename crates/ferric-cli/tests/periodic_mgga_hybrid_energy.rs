@@ -108,62 +108,95 @@ fn gamma_tpssh_energy_equals_the_library_bit_for_bit() {
 /// library gate `resolve_periodic_functional_rsh` is the only refusal it
 /// lifted, so the CLI k-point and Gamma runs equal the library bit for bit;
 /// the sibling a mis-route would produce is another range-separated functional
-/// (CAM-B3LYP). Its force and stress stay refused by `check_validated_rsh_deriv`.
+/// (CAM-B3LYP). Its closed-shell force and stress are anchored in
+/// `periodic_rsh_mgga_derivs.rs` (#731).
 #[test]
 fn rsh_mgga_energy_equals_the_library_bit_for_bit() {
     const LC: &str = "HYB_MGGA_XC_LC_TMLYP";
     const CAM: &str = "HYB_GGA_XC_CAM_B3LYP";
     anchor("krks-lctmlyp", LC, CAM, "[1, 1, 2]", lib_krks_energy);
     anchor("grks-lctmlyp", LC, CAM, "", lib_gamma_rks_energy);
-    for kmesh in ["", "[1, 1, 2]"] {
-        let tag = format!("refuse-lctmlyp-force-{}", kmesh.len());
-        let e = refused(&Input {
-            tag: &tag,
-            kind: "rhf",
-            functional: LC,
-            task: "optimize",
-            kmesh,
-            cell_extra: "",
-            steps: 1,
-        });
-        assert!(e.contains("runs as an energy"), "{e}");
-    }
 }
 
-/// The other hybrid meta-GGAs stay refused at the Gamma point and on a
-/// k-mesh (the SCAN0 / TPSSh force and stress are anchored in
-/// `periodic_mgga_hybrid_derivs.rs`), and `r2SCAN0`, which has no validation
-/// anchor, is refused by name.
+/// M06-2X (a = 0.54) and r2SCAN0 (a = 0.25), closed-shell ENERGIES (#731): the
+/// library gate `resolve_periodic_functional_mgga` was the only refusal, so the
+/// CLI k-point and Gamma runs equal the library bit for bit; the siblings a
+/// mis-route would produce are r2SCAN (the pure parent of r2SCAN0) and SCAN0
+/// (another hybrid meta-GGA, for M06-2X). The physics anchor is PySCF
+/// (`ferric-pbc/tests/pbc_mgga_hybrid_more.rs`).
 #[test]
-fn other_hybrid_mgga_stay_refused() {
-    let e = refused(&Input {
-        tag: "refuse-r2scan0",
-        kind: "rhf",
-        functional: "r2SCAN0",
-        task: "energy",
-        kmesh: "[1, 1, 2]",
-        cell_extra: "",
-        steps: 0,
-    });
-    assert!(e.contains("meta-GGA is not supported"), "{e}");
-    let e = refused(&Input {
-        tag: "refuse-m06-2x",
-        kind: "rhf",
-        functional: "M06-2X",
-        task: "energy",
-        kmesh: "[1, 1, 2]",
-        cell_extra: "",
-        steps: 0,
-    });
-    assert!(e.contains("meta-GGA is not supported"), "{e}");
-    let e = refused(&Input {
-        tag: "refuse-m06-2x-gamma",
-        kind: "rhf",
-        functional: "M06-2X",
-        task: "energy",
-        kmesh: "",
-        cell_extra: "",
-        steps: 0,
-    });
-    assert!(e.contains("only the validated SCAN / r2SCAN"), "{e}");
+fn kpoint_m06_2x_energy_equals_the_library_bit_for_bit() {
+    anchor(
+        "krks-m062x",
+        "M06-2X",
+        "SCAN0",
+        "[1, 1, 2]",
+        lib_krks_energy,
+    );
+}
+
+#[test]
+fn kpoint_r2scan0_energy_equals_the_library_bit_for_bit() {
+    anchor(
+        "krks-r2scan0",
+        "r2SCAN0",
+        "r2SCAN",
+        "[1, 1, 2]",
+        lib_krks_energy,
+    );
+}
+
+#[test]
+fn gamma_m06_2x_energy_equals_the_library_bit_for_bit() {
+    anchor("grks-m062x", "M06-2X", "SCAN0", "", lib_gamma_rks_energy);
+}
+
+#[test]
+fn gamma_r2scan0_energy_equals_the_library_bit_for_bit() {
+    anchor(
+        "grks-r2scan0",
+        "r2SCAN0",
+        "r2SCAN",
+        "",
+        lib_gamma_rks_energy,
+    );
+}
+
+/// What stays refused for M06-2X and r2SCAN0, at the Gamma point and on a
+/// k-mesh: their force and stress (no anchor) and their open-shell energies
+/// (no open-shell PySCF pin), by the library's own wording.
+#[test]
+fn m06_2x_and_r2scan0_derivatives_and_open_shell_stay_refused() {
+    for f in ["M06-2X", "r2SCAN0"] {
+        for (kmesh, kind, task, want) in [
+            (
+                "[1, 1, 2]",
+                "rhf",
+                "optimize",
+                "the k-point RKS force and stress cover",
+            ),
+            (
+                "",
+                "rhf",
+                "optimize",
+                "the Gamma-point meta-GGA gradient and stress cover the pure SCAN / r2SCAN / TPSS",
+            ),
+            ("[1, 1, 2]", "uhf", "energy", "meta-GGA is not supported"),
+            ("", "uhf", "energy", "only the pure SCAN / r2SCAN / TPSS"),
+        ] {
+            let e = refused(&Input {
+                tag: &format!("refuse-{f}-{kind}-{task}-{}", kmesh.len()),
+                kind,
+                functional: f,
+                task,
+                kmesh,
+                cell_extra: "",
+                steps: 1,
+            });
+            assert!(
+                e.contains(f) && e.contains(want),
+                "{f} {kind} {task} {kmesh:?}: {e}"
+            );
+        }
+    }
 }

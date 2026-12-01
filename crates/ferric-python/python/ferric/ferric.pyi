@@ -4341,11 +4341,11 @@ def run_rks_gamma(
     neighbour_switch: float = 0.0,
 ) -> GammaRksResult:
     """Closed-shell Gamma-point periodic RKS; open shells raise ValueError.
-    Meta-GGA: only SCAN / r2SCAN / TPSS and the hybrids SCAN0 / TPSSh (and the
-    range-separated LC-TMLYP, energy only); with_gradient /
+    Meta-GGA: only SCAN / r2SCAN / TPSS, the hybrids SCAN0 / TPSSh, the
+    range-separated LC-TMLYP and, energy only, M06-2X and r2SCAN0; with_gradient /
     with_stress route the Gamma SCF through the 1x1x1 k-point force / stress on
-    the SCF's own J (SCAN / r2SCAN / TPSS on jk="dense" or jk="rsgdf"; SCAN0 /
-    TPSSh on jk="dense" only).
+    the SCF's own J (SCAN / r2SCAN / TPSS / SCAN0 / TPSSh on jk="dense" or
+    jk="rsgdf"; LC-TMLYP on its own attenuated exchange, either J/K).
     Range-separated hybrids (HSE06, CAM-B3LYP, wB97X): attenuated K via the
     k = 0 point of the k-point RSH exchange (dense or RS-GDF); with_gradient /
     with_stress run for HSE06 and CAM-B3LYP on either J/K (the 1x1x1 k-point
@@ -4481,17 +4481,20 @@ def run_rks_kpts(
     neighbour_switch: float = 0.0,
 ) -> KpointRksResult:
     """Closed-shell k-point RKS (LDA / GGA / global hybrids and the pure
-    meta-GGAs SCAN / r2SCAN / TPSS, the hybrid meta-GGAs SCAN0 / TPSSh, and the range-separated
+    meta-GGAs SCAN / r2SCAN / TPSS, the hybrid meta-GGAs SCAN0 / TPSSh (force and
+    stress on either J/K, #731) and M06-2X / r2SCAN0 (energies only, #731), the
+    range-separated meta-GGA LC-TMLYP (force and stress, #731), and the range-separated
     hybrids HSE06, CAM-B3LYP and wB97X with either J/K; with_gradient /
     with_stress run for every libxc range-separated GGA hybrid on either J/K
-    (wB97X included, #492)). VV10, other hybrid meta-GGAs (M06-2X, r2SCAN0) and
-    the SCAN0 / TPSSh derivatives on jk="rsgdf" raise
+    (wB97X included, #492)). VV10, other meta-GGAs and
+    the M06-2X / r2SCAN0 derivatives raise
     ValueError naming the unsupported feature; ECP cells are supported,
     derivatives included. with_gradient=True gives result.gradient() (the
     analytic force, Hartree/Bohr per cell) and with_stress=True result.stress()
-    (Hartree/Bohr^3), with either jk (SCAN0, TPSSh: jk="dense" only); range_split with
+    (Hartree/Bohr^3), with either jk; range_split with
     either runs for any non-meta-GGA functional and for the pure meta-GGAs
-    SCAN / r2SCAN / TPSS at any lambda (a hybrid meta-GGA with a split is a
+    SCAN / r2SCAN / TPSS and the SCAN0 / TPSSh hybrids at any lambda (another
+    hybrid or range-separated meta-GGA with a split is a
     ValueError). Set neighbour_cutoff (Angstrom)
     explicitly with with_gradient / with_stress or finite differences: the
     default depends on the atom positions in a large sparse cell and the

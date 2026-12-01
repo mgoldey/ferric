@@ -365,8 +365,9 @@ files of `crates/ferric-pbc/tests/`.
   range-separated and the SCAN / r2SCAN / TPSS ROKS), which rebuilds the fit
   from the SCF's aux basis and config, refuses an SCF whose J is not that fit
   and charges the fit to the budget. It refuses, by name and keeping the
-  library's wording, the closed-shell SCAN0 / TPSSh hybrid stress on
-  RS-GDF J/K (they run on dense-AFT J/K), every open-shell Gamma hybrid
+  library's wording, the closed-shell M06-2X / r2SCAN0 stress (they are
+  energies only; the closed-shell SCAN0 / TPSSh and LC-TMLYP stress runs on
+  either J/K), every open-shell Gamma hybrid
   meta-GGA (SCAN0 included, on either J/K), and any open-shell Gamma
   meta-GGA but SCAN / r2SCAN / TPSS (open-shell and closed-shell SCAN / r2SCAN /
   TPSS run on either J/K).

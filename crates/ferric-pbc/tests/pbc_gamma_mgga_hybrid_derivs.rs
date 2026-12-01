@@ -53,9 +53,9 @@ fn hybrid_gamma_stress_matches_fd_of_the_gamma_energy() {
     }
 }
 
-/// The request gate the bindings call: a hybrid meta-GGA passes on the dense
-/// J (energy, force, stress), is refused on RS-GDF for a derivative (and
-/// passes there for the energy), and M06-2X keeps its refusal.
+/// The request gate the bindings call: a hybrid meta-GGA passes on either J
+/// for the energy, force and stress (RS-GDF since #731, anchored in
+/// `pbc_gamma_mgga_hybrid_rsgdf_derivs.rs`), and M06-2X / r2SCAN0 are energies only.
 #[test]
 fn hybrid_binding_gates() {
     use ferric_pbc::dft::{check_gamma_derivs_functional, check_gamma_rks_request};
@@ -63,18 +63,28 @@ fn hybrid_binding_gates() {
     for f in ["SCAN0", "TPSSh"] {
         check_gamma_derivs_functional(f).unwrap_or_else(|e| panic!("{f}: {e}"));
         for d in [Deriv::Force, Deriv::Stress] {
-            check_gamma_rks_request(f, &[d], false).unwrap_or_else(|e| panic!("{f}: {e}"));
-            let e = check_gamma_rks_request(f, &[d], true)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                e.contains("validated on the dense-AFT J/K only"),
-                "{f}: {e}"
-            );
+            for rsgdf in [false, true] {
+                check_gamma_rks_request(f, &[d], rsgdf)
+                    .unwrap_or_else(|e| panic!("{f} rsgdf={rsgdf}: {e}"));
+            }
         }
         check_gamma_rks_request(f, &[], true).unwrap_or_else(|e| panic!("{f}: {e}"));
     }
-    let e = check_gamma_rks_request("M06-2X", &[], false)
+    // M06-2X and r2SCAN0 are closed-shell ENERGIES (#731, `pbc_mgga_hybrid_more.rs`):
+    // their force and stress keep the refusal; a raw component has no energy.
+    for f in ["M06-2X", "r2SCAN0"] {
+        check_gamma_rks_request(f, &[], false).unwrap_or_else(|e| panic!("{f}: {e}"));
+        for d in [Deriv::Force, Deriv::Stress] {
+            let e = check_gamma_rks_request(f, &[d], false)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains(f) && e.contains("gradient and stress cover the pure SCAN / r2SCAN"),
+                "{f}: {e}"
+            );
+        }
+    }
+    let e = check_gamma_rks_request("MGGA_X_TPSS", &[], false)
         .unwrap_err()
         .to_string();
     assert!(e.contains("only the validated SCAN / r2SCAN"), "{e}");

@@ -7,7 +7,10 @@
 //! [`gamma_uks_rsh_stress`]), on the dense-AFT or the RS-GDF exchange
 //! (mgoldey/ferric#492): the route hands the 1x1x1 derivative the source the
 //! SCF's exchange ran on, the dense `k = 0` kernels or the `k = 0`
-//! `KRsGdf::build_rsh` fit with its config and aux.
+//! `KRsGdf::build_rsh` fit with its config and aux. The closed-shell
+//! range-separated meta-GGA `HYB_MGGA_XC_LC_TMLYP` takes the same route (#731:
+//! the tau terms of the 1x1x1 derivative compose with the attenuated exchange,
+//! `tests/pbc_gamma_rsh_mgga_derivs.rs`).
 //!
 //! # Route
 //!
