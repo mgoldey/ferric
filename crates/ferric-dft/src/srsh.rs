@@ -358,6 +358,128 @@ mod tests {
         );
     }
 
+    /// Per-point (e·ρ, vrho, vsigma) of `def` (unpolarised GGA).
+    fn exc_v(def: &XcDef, rho: &[f64], sigma: &[f64]) -> [Vec<f64>; 3] {
+        let f = &def.funcs[0];
+        let n = rho.len();
+        let (mut e, mut vr, mut vs) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        f.eval_gga_unpolarized(rho, sigma, &mut e, &mut vr, &mut vs);
+        let er = e.iter().zip(rho).map(|(e, r)| e * r).collect();
+        [er, vr, vs]
+    }
+
+    /// Limits of the family that libxc ships under their own names, with the
+    /// same semilocal model (HJS ωPBE, PBE correlation):
+    ///
+    /// * ε = 1 (α + β = 1): LRC-ωPBEh (α = 0.2, ω = 0.2) and LRC-ωPBE
+    ///   (α = 0, ω = 0.3);
+    /// * β = 0: PBE0 at any ω (the HJS term carries weight β = 0).
+    ///
+    /// The α + β = 0 edge has no exact named twin:
+    /// [`hjs_pbe_is_not_the_alpha_plus_beta_zero_limit`].
+    ///
+    /// The exact-exchange coefficients and exc, vrho, vsigma agree
+    /// pointwise. (The SCF/TDDFT level is `tests/srsh_limits.rs`.)
+    #[test]
+    fn named_limits_of_the_family() {
+        let (rho, sigma) = probe_points();
+        for (srsh, named, sr, lr, omega) in [
+            (
+                "SRSH-PBE(alpha=0.2, eps=1, omega=0.2)",
+                "HYB_GGA_XC_LRC_WPBEH",
+                0.2,
+                1.0,
+                0.2,
+            ),
+            (
+                "SRSH-PBE(alpha=0, eps=1, omega=0.3)",
+                "HYB_GGA_XC_LRC_WPBE",
+                0.0,
+                1.0,
+                0.3,
+            ),
+            (
+                "SRSH-PBE(alpha=0.25, beta=0, omega=0.2)",
+                "PBE0",
+                0.25,
+                0.25,
+                0.2,
+            ),
+        ] {
+            for nspin in [1, 2] {
+                let a = xc_def_from_name_nspin(srsh, nspin).unwrap();
+                let b = xc_def_from_name_nspin(named, nspin).unwrap();
+                let (ka, kb) = (
+                    crate::libxc::k_mix_from_xc_def(&a),
+                    crate::libxc::k_mix_from_xc_def(&b),
+                );
+                assert!(
+                    (ka.sr - sr).abs() < 1e-15 && (ka.lr - lr).abs() < 1e-15,
+                    "{srsh}: {ka:?}"
+                );
+                assert!((ka.omega - omega).abs() < 1e-15, "{srsh}: {ka:?}");
+                assert!(
+                    (kb.sr - sr).abs() < 1e-15 && (kb.lr - lr).abs() < 1e-15,
+                    "{named}: {kb:?}"
+                );
+                // A global hybrid has no ω; the β = 0 SRSH keeps its ω, with
+                // zero weight on the long-range increment.
+                if named != "PBE0" {
+                    assert!((kb.omega - omega).abs() < 1e-15, "{named}: {kb:?}");
+                }
+            }
+            let a = exc_v(&xc_def_from_name_nspin(srsh, 1).unwrap(), &rho, &sigma);
+            let b = exc_v(&xc_def_from_name_nspin(named, 1).unwrap(), &rho, &sigma);
+            for (what, x, y) in [
+                ("exc", &a[0], &b[0]),
+                ("vrho", &a[1], &b[1]),
+                ("vsigma", &a[2], &b[2]),
+            ] {
+                for i in 0..rho.len() {
+                    assert!(
+                        (x[i] - y[i]).abs() <= 1e-12 * y[i].abs().max(1e-10),
+                        "{srsh} vs {named}, {what} point {i}: {} vs {}",
+                        x[i],
+                        y[i]
+                    );
+                }
+            }
+        }
+    }
+
+    /// libxc's HSE-type `HYB_GGA_XC_HJS_PBE` (SR exact exchange 0.25, none at
+    /// long range, ω = 0.11) has the SRSH coefficients at α = 0.25,
+    /// β = −0.25, but builds its full-range semilocal exchange from the HJS
+    /// model at ω = 0 instead of `GGA_X_PBE`. The HJS fit reproduces PBE
+    /// exchange only to ~1e-7 to 4e-5 relative, so the two differ by that
+    /// much (SCF: 3.4e-5 Ha on formaldehyde/6-31G). SRSH-PBE keeps
+    /// `GGA_X_PBE` (the CAM_PBEH complement, PySCF-anchored); this pins the
+    /// difference so a libxc change shows up.
+    #[test]
+    fn hjs_pbe_is_not_the_alpha_plus_beta_zero_limit() {
+        let (rho, sigma) = probe_points();
+        let srsh = "SRSH-PBE(alpha=0.25, beta=-0.25, omega=0.11)";
+        let a = xc_def_from_name_nspin(srsh, 1).unwrap();
+        let b = xc_def_from_name_nspin("HYB_GGA_XC_HJS_PBE", 1).unwrap();
+        let (ka, kb) = (
+            crate::libxc::k_mix_from_xc_def(&a),
+            crate::libxc::k_mix_from_xc_def(&b),
+        );
+        assert!((ka.sr - kb.sr).abs() < 1e-15 && (ka.lr - kb.lr).abs() < 1e-15);
+        assert!((ka.omega - kb.omega).abs() < 1e-15 && ka.lr == 0.0);
+        let ea = exc(&a, &rho, &sigma);
+        let eb = exc(&b, &rho, &sigma);
+        let worst = ea
+            .iter()
+            .zip(&eb)
+            .map(|(x, y)| (x - y).abs() / y.abs())
+            .fold(0.0, f64::max);
+        assert!(
+            worst > 1e-8 && worst < 1e-3,
+            "SRSH(alpha+beta=0) vs HJS-PBE: max relative exc difference {worst:e}; revisit"
+        );
+    }
+
     /// The response side reads the same three numbers: the exchange mixing
     /// of TDA/TDDFT and the f_xc kernel's libxc handle.
     #[test]

@@ -106,6 +106,22 @@ fn load_ref(mol: &str) -> Value {
     serde_json::from_str(&txt).unwrap()
 }
 
+/// A reference of the SRSH matrix: `tddft_srsh/<stem>.json`
+/// (`scripts/validation/gen_tddft_srsh_refs.py`).
+fn load_srsh(stem: &str) -> Value {
+    let path = format!(
+        "{}/../../testdata/reference/validation/tddft_srsh/{stem}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let txt = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "missing reference {path}: {e}\n  generate it with `OPENBLAS_NUM_THREADS=1 python \
+             scripts/validation/gen_tddft_srsh_refs.py {stem}`"
+        )
+    });
+    serde_json::from_str(&txt).unwrap()
+}
+
 fn f64s(v: &Value) -> Vec<f64> {
     v.as_array()
         .unwrap_or_else(|| panic!("expected an array, got {v}"))
@@ -189,9 +205,9 @@ fn setup(refj: &Value, xc: Option<&str>, pcm: Option<PcmConfig>) -> Setup {
     let mult = refj["multiplicity"].as_u64().unwrap() as usize;
     let charge = refj["charge"].as_i64().unwrap() as i32;
     let mol = Molecule::load_xyz_with_charge(&xyz, charge, mult).unwrap();
-    assert_eq!(refj["basis"].as_str().unwrap(), BASIS);
     assert_eq!(refj["scf_jk_aux"].as_str().unwrap(), SCF_JK_AUX);
-    let obs = PreparedBasis::new(&mol, &basis::bundled(BASIS).unwrap()).unwrap();
+    let obs_name = refj["basis"].as_str().unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled(obs_name).unwrap()).unwrap();
     let aux = refj["response_aux"].as_str().unwrap();
     let dfbs = PreparedBasis::new(&mol, &basis::bundled(aux).unwrap()).unwrap();
     let op = Operator::coulomb();
@@ -284,12 +300,14 @@ fn compare(label: &str, r: &TddftResult, refm: &Value, triplet: bool) -> f64 {
         dev < TOL_EV,
         "{label}: max |dOmega| {dev:.3e} eV exceeds the {TOL_EV:.0e} eV bar"
     );
+    let mut df_max = 0.0_f64;
     for k in 0..n {
         let Some(gap) = isolated(&w_ref, k) else {
             continue;
         };
         if !triplet {
             let df = (r.oscillator_strengths[k] - f_ref[k]).abs();
+            df_max = df_max.max(df);
             assert!(
                 df < OSC_ABS + OSC_REL * f_ref[k].abs(),
                 "{label} state {k}: f {} vs PySCF {} (|df| {df:.2e})",
@@ -308,6 +326,9 @@ fn compare(label: &str, r: &TddftResult, refm: &Value, triplet: bool) -> f64 {
             );
         }
     }
+    if !triplet {
+        println!("  {label}: max |df| = {df_max:.2e} (isolated roots)");
+    }
     dev
 }
 
@@ -317,6 +338,12 @@ fn compare_casida(
     rec: &Value,
     triplet: bool,
 ) -> f64 {
+    if rec.is_null() {
+        // The native-route chromophore references store no Casida record
+        // on some paths (gen_tddft_srsh_refs.py, cost).
+        println!("  {label} Casida: no reference stored; skipped");
+        return 0.0;
+    }
     if rec["unstable"].as_bool().unwrap() {
         let err = cas.expect_err("an unstable Casida problem must be refused");
         println!("  {label} Casida: reference unstable; ferric refuses: {err}");
@@ -353,21 +380,30 @@ fn check_control_gap(label: &str, truth: &[f64], ctrl: &[f64], ferric: &[f64]) {
 
 fn check_case(mol: &str, key: &str, xc: Option<&str>, solvers: &[TddftSolver]) {
     let refj = load_ref(mol);
+    check_case_ref(&refj, &format!("{mol}/{BASIS}"), key, xc, solvers);
+}
+
+/// [`check_case`] on a loaded reference. A case without stored `controls`
+/// (the SRSH matrix stores them at its first point only) skips the two
+/// control reproductions; the nonequilibrium-vs-equilibrium gap is always
+/// checked.
+fn check_case_ref(refj: &Value, tag: &str, key: &str, xc: Option<&str>, solvers: &[TddftSolver]) {
     let case = &refj["cases"][key];
-    assert!(case.is_object(), "{mol}: reference has no case {key}");
+    assert!(case.is_object(), "{tag}: reference has no case {key}");
     let unrestricted = refj["multiplicity"].as_u64().unwrap() > 1;
     let p = &refj["pcm"];
     let (eps, eps_inf) = (
         p["eps"].as_f64().unwrap(),
         p["eps_optical"].as_f64().unwrap(),
     );
-    let tess = pyscf_cavity(&refj);
+    let tess = pyscf_cavity(refj);
     assert_eq!(tess.len(), case["n_tesserae"].as_u64().unwrap() as usize);
     let ground = injected(eps, &tess);
     let neq = TddftPcm::nonequilibrium(ground.clone(), eps_inf).unwrap();
     let eq = TddftPcm::equilibrium(ground.clone());
-    let s = setup(&refj, xc, Some(ground.clone()));
-    let base = format!("{mol}/{BASIS}/{key}");
+    let s = setup(refj, xc, Some(ground.clone()));
+    let base = format!("{tag}/{key}");
+    let controls = case.get("controls").is_some();
 
     // Reference SCF energy, with E_pcm in it.
     let e_ref = case["e_scf_pcm"].as_f64().unwrap();
@@ -415,7 +451,7 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>, solvers: &[TddftSolver]) {
                     &eq_ref,
                     &ev(&tda),
                 );
-                for c in ["no_response", "swapped"] {
+                for c in ["no_response", "swapped"].iter().filter(|_| controls) {
                     let ctrl = f64s(&case["controls"][c]["omega_ev"]);
                     check_control_gap(&format!("{label} vs {c}"), &truth, &ctrl, &ev(&tda));
                 }
@@ -436,18 +472,26 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>, solvers: &[TddftSolver]) {
                         "a triplet has no PCM kernel term"
                     );
                     worst = worst.max(compare(&format!("{lt} TDA"), &t, &trec["tda"], true));
-                    let tc = run(
-                        &s,
-                        xc,
-                        TddftMethod::Casida,
-                        ResponseSpin::Triplet,
-                        solver,
-                        Some(cfg.clone()),
-                    );
-                    worst = worst.max(compare_casida(&lt, tc, &trec["casida"], true));
+                    if trec.get("casida").is_some() {
+                        let tc = run(
+                            &s,
+                            xc,
+                            TddftMethod::Casida,
+                            ResponseSpin::Triplet,
+                            solver,
+                            Some(cfg.clone()),
+                        );
+                        worst = worst.max(compare_casida(&lt, tc, &trec["casida"], true));
+                    }
                 }
             }
         }
+    }
+    if !controls {
+        println!(
+            "\n{base}: worst |dOmega| = {worst:.3e} eV (bar {TOL_EV:.0e}; no stored controls)"
+        );
+        return;
     }
     // ferric reproduces the controls themselves: the kernel term dropped on
     // the PCM SCF, and the dielectrics swapped.
@@ -465,7 +509,7 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>, solvers: &[TddftSolver]) {
     let d = max_dev(&ev(&no), &want, N_CHECK);
     println!("{base}: no_response control |dOmega| {d:.2e} eV");
     assert!(d < TOL_EV, "{base}: no_response control off by {d:e} eV");
-    let sw = setup(&refj, xc, Some(injected(eps_inf, &tess)));
+    let sw = setup(refj, xc, Some(injected(eps_inf, &tess)));
     let swapped = TddftPcm::nonequilibrium(injected(eps_inf, &tess), eps).unwrap();
     let r = run(
         &sw,
@@ -488,6 +532,10 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>, solvers: &[TddftSolver]) {
 /// shift of each code against its own vacuum (nonequilibrium TDA singlets).
 fn native_cavity_shift(mol: &str, key: &str, xc: Option<&str>) {
     let refj = load_ref(mol);
+    native_cavity_shift_ref(&refj, &format!("{mol}/{BASIS}"), key, xc);
+}
+
+fn native_cavity_shift_ref(refj: &Value, tag: &str, key: &str, xc: Option<&str>) {
     let case = &refj["cases"][key];
     let unrestricted = refj["multiplicity"].as_u64().unwrap() > 1;
     let p = &refj["pcm"];
@@ -496,8 +544,8 @@ fn native_cavity_shift(mol: &str, key: &str, xc: Option<&str>) {
         p["eps_optical"].as_f64().unwrap(),
     );
     let ground = PcmConfig::with_epsilon(eps).unwrap();
-    let vac = setup(&refj, xc, None);
-    let sol = setup(&refj, xc, Some(ground.clone()));
+    let vac = setup(refj, xc, None);
+    let sol = setup(refj, xc, Some(ground.clone()));
     let solver = TddftSolver::Davidson;
     let r0 = run(
         &vac,
@@ -520,7 +568,7 @@ fn native_cavity_shift(mol: &str, key: &str, xc: Option<&str>) {
     .unwrap();
     let w_vac = f64s(&singlets(&case["vacuum"], unrestricted)["tda"]["omega_ev"]);
     let w_sol = f64s(&singlets(&case["nonequilibrium"], unrestricted)["tda"]["omega_ev"]);
-    let label = format!("{mol}/{BASIS}/{key} native cavity");
+    let label = format!("{tag}/{key} native cavity");
     let mut worst = 0.0_f64;
     for k in 0..N_CHECK {
         let sf = (r1.excitation_energies[k] - r0.excitation_energies[k]) * HARTREE_TO_EV;
@@ -632,10 +680,16 @@ const SRSH: &str = "SRSH-PBE(alpha=0.35, eps=37.5, omega=0.192)";
 /// and the lowest roots, TDA and Casida.
 fn check_vacuum(mol: &str, key: &str, xc: Option<&str>, solver: TddftSolver) {
     let refj = load_ref(mol);
+    check_vacuum_ref(&refj, &format!("{mol}/{BASIS}"), key, xc, solver);
+}
+
+/// [`check_vacuum`] on a loaded reference; RKS triplets too when the
+/// reference stores them (the SRSH matrix does).
+fn check_vacuum_ref(refj: &Value, tag: &str, key: &str, xc: Option<&str>, solver: TddftSolver) {
     let case = &refj["cases"][key];
     let unrestricted = refj["multiplicity"].as_u64().unwrap() > 1;
-    let s = setup(&refj, xc, None);
-    let base = format!("{mol}/{BASIS}/{key} vacuum");
+    let s = setup(refj, xc, None);
+    let base = format!("{tag}/{key} vacuum");
     let e_ref = case["e_scf_vacuum"].as_f64().unwrap();
     let de = (s.scf.energy - e_ref).abs();
     println!(
@@ -666,6 +720,30 @@ fn check_vacuum(mol: &str, key: &str, xc: Option<&str>, solver: TddftSolver) {
         None,
     );
     compare_casida(&base, cas, &rec["casida"], false);
+    if let Some(trec) = case["vacuum"].get("triplet").filter(|_| !unrestricted) {
+        let lt = format!("{base} triplet");
+        let t = run(
+            &s,
+            xc,
+            TddftMethod::Tda,
+            ResponseSpin::Triplet,
+            solver,
+            None,
+        )
+        .unwrap();
+        compare(&format!("{lt} TDA"), &t, &trec["tda"], true);
+        if trec.get("casida").is_some() {
+            let tc = run(
+                &s,
+                xc,
+                TddftMethod::Casida,
+                ResponseSpin::Triplet,
+                solver,
+                None,
+            );
+            compare_casida(&lt, tc, &trec["casida"], true);
+        }
+    }
 }
 
 /// The β override reaches every path and moves it.
@@ -832,4 +910,152 @@ srsh!(
     nh2_srsh_beta_shift,
     "nh2",
     TddftSolver::Dense
+);
+
+// ---------------------------------------------------------------------------
+// The SRSH matrix (`tddft_srsh/<stem>.json`, gen_tddft_srsh_refs.py): bases
+// with diffuse and triple-zeta functions, a cation, UKS triplet and doublet
+// radical cation, S / Cl / Br, two azo chromophores, and the corners of the
+// α ∈ [0, 0.5] × ε ∈ [1, 78.4] × ω ∈ [0.1, 0.4] box
+// (`book/src/19-tddft/08-srsh.md#srsh-validation`). Same bars as above.
+//
+// Every point of a reference runs in vacuum (SCF energy; TDA and Casida
+// singlets; RKS triplets) and in IEF-PCM (`check_case_ref`). A failing point
+// does not stop the others; the test fails at the end listing them.
+// `FERRIC_SRSH_POINTS=A,C1` restricts the points (matched against the
+// stored point keys). The dense-route molecules run their first point with
+// the dense ferric solver as well as Davidson, the rest with Davidson only.
+// ---------------------------------------------------------------------------
+
+fn srsh_matrix(stem: &str, first: &[TddftSolver], native_shift: bool) {
+    let refj = load_srsh(stem);
+    let only: Option<Vec<String>> = std::env::var("FERRIC_SRSH_POINTS")
+        .ok()
+        .map(|v| v.split(',').map(|s| s.trim().to_string()).collect());
+    let keys: Vec<(String, String)> = refj["cases"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), v["point"].as_str().unwrap().to_string()))
+        .filter(|(_, p)| only.as_ref().is_none_or(|o| o.contains(p)))
+        .collect();
+    assert!(!keys.is_empty(), "{stem}: no points selected");
+    // The point that carries the stored controls (dense route), else A, else
+    // the only one, also gets `first` and the native-cavity check.
+    let cases = refj["cases"].as_object().unwrap();
+    let point_of = |v: &Value| v["point"].as_str().unwrap().to_string();
+    let first_point = cases
+        .values()
+        .find(|v| v.get("controls").is_some())
+        .map(point_of)
+        .or_else(|| cases.values().map(point_of).find(|p| p == "A"))
+        .unwrap_or_else(|| point_of(cases.values().next().unwrap()));
+    let mut failed = Vec::new();
+    for (key, point) in &keys {
+        let tag = format!("{stem}[{point}]");
+        let t0 = std::time::Instant::now();
+        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let solvers = if *point == first_point {
+                first
+            } else {
+                DAVIDSON
+            };
+            for &solver in solvers {
+                check_vacuum_ref(&refj, &tag, key, Some(key), solver);
+            }
+            check_case_ref(&refj, &tag, key, Some(key), solvers);
+            if native_shift && *point == first_point {
+                native_cavity_shift_ref(&refj, &tag, key, Some(key));
+            }
+        }));
+        println!(
+            "SRSH-MATRIX {tag} {key}: {} ({:.0} s)",
+            if ok.is_ok() { "PASS" } else { "FAIL" },
+            t0.elapsed().as_secs_f64()
+        );
+        if ok.is_err() {
+            failed.push(tag);
+        }
+    }
+    let (ma, mi, pa) = ferric_dft::libxc::libxc_version();
+    let linked = format!("{ma}.{mi}.{pa}");
+    let reference = refj["libxc_version"].as_str().unwrap_or("unknown");
+    println!("{stem}: libxc linked {linked}, reference {reference}");
+    assert!(
+        failed.is_empty(),
+        "{stem}: failing points {failed:?} (libxc linked {linked}, reference {reference}; \
+         GGA_X_HJS_PBE differs between libxc 7.0 and 7.1 at small reduced gradient, \
+         book/src/19-tddft/08-srsh.md#srsh-validation)"
+    );
+}
+
+macro_rules! srsh_matrix {
+    ($name:ident, $stem:literal, $first:expr, $shift:expr) => {
+        #[test]
+        #[ignore = "validation: SRSH-PBE matrix vs PySCF (bases, charge/spin, parameter box)"]
+        fn $name() {
+            srsh_matrix($stem, $first, $shift);
+        }
+    };
+}
+
+srsh_matrix!(
+    srsh_matrix_formaldehyde_aug_cc_pvdz,
+    "formaldehyde_aug-cc-pvdz",
+    &SOLVERS,
+    true
+);
+srsh_matrix!(
+    srsh_matrix_methaniminium_aug_cc_pvdz,
+    "methaniminium_aug-cc-pvdz",
+    &SOLVERS,
+    false
+);
+srsh_matrix!(
+    srsh_matrix_o2_aug_cc_pvdz,
+    "o2_aug-cc-pvdz",
+    &SOLVERS,
+    false
+);
+srsh_matrix!(
+    srsh_matrix_thiophene_def2_tzvp,
+    "thiophene_def2-tzvp",
+    DAVIDSON,
+    false
+);
+srsh_matrix!(
+    srsh_matrix_chlorobenzene_def2_svpd,
+    "chlorobenzene_def2-svpd",
+    DAVIDSON,
+    true
+);
+srsh_matrix!(
+    srsh_matrix_thiophene_cation_def2_svpd,
+    "thiophene_cation_def2-svpd",
+    DAVIDSON,
+    false
+);
+srsh_matrix!(
+    srsh_matrix_ch3br_def2_tzvp,
+    "ch3br_def2-tzvp",
+    DAVIDSON,
+    false
+);
+srsh_matrix!(
+    srsh_matrix_formaldehyde_native_def2_svpd,
+    "formaldehyde_native_def2-svpd",
+    DAVIDSON,
+    false
+);
+srsh_matrix!(
+    srsh_matrix_azobenzene_def2_svpd,
+    "azobenzene_def2-svpd",
+    DAVIDSON,
+    true
+);
+srsh_matrix!(
+    srsh_matrix_aminonitroazobenzene_def2_svpd,
+    "aminonitroazobenzene_def2-svpd",
+    DAVIDSON,
+    false
 );
