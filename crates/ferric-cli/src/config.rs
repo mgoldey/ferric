@@ -1031,6 +1031,20 @@ pub struct OptimizeCfg {
     /// displaced RHFs of its finite-difference gradient, each started from
     /// that step's reference RHF).
     pub scf_warm_start: Option<bool>,
+    /// Periodic (`[cell]`) optimization only: `"fixed"` (the default: atoms move
+    /// at a fixed lattice), `"full"` (lattice shape and volume relax with the
+    /// atoms, driven by the analytic stress) or `"isotropic"` (volume only,
+    /// shape fixed). Strict: [`resolve_cell_relax`].
+    pub cell: Option<String>,
+    /// External pressure `P` in GPa of a variable-cell optimization (default
+    /// 0): the optimizer minimizes the enthalpy `E + P Omega`. Needs
+    /// `cell = "full" | "isotropic"`.
+    pub pressure: Option<f64>,
+    /// Stress convergence threshold in GPa of a variable-cell optimization:
+    /// `max |sigma + P I|` must fall below it, besides the energy and gradient
+    /// thresholds (default [`DEFAULT_STRESS_THRESH_GPA`]). Needs
+    /// `cell = "full" | "isotropic"`.
+    pub stress_thresh: Option<f64>,
 }
 
 /// `[md]` -- Born-Oppenheimer molecular dynamics (`method.task = "md"`) on
@@ -8123,6 +8137,19 @@ fn validate_loaded(cfg: &mut Config, text: &str) -> Result<(), String> {
     if cfg.cell.is_some() {
         let raw: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
         cfg.periodic = periodic_plan(cfg, &raw)?;
+    } else {
+        for (key, set) in [
+            ("cell", cfg.optimize.cell.is_some()),
+            ("pressure", cfg.optimize.pressure.is_some()),
+            ("stress_thresh", cfg.optimize.stress_thresh.is_some()),
+        ] {
+            if set {
+                return Err(format!(
+                    "[optimize] {key} relaxes the lattice of a periodic cell and needs a [cell] \
+                     section; a molecule has no lattice"
+                ));
+            }
+        }
     }
     resolve_kind_plans(cfg, text)
 }
@@ -8449,6 +8476,25 @@ pub enum PeriodicJk {
     },
 }
 
+/// Default `[optimize] stress_thresh` (GPa). Read against the force thresholds
+/// it accompanies (`g_max` 4.5e-4 Hartree/Bohr is 0.023 eV/Angstrom): 0.1 GPa
+/// is CASTEP's default stress tolerance and the same order as Quantum ESPRESSO's
+/// `press_conv_thr` (0.05 GPa); it is 100x the ferric stress's agreement with
+/// finite differences of its own energy (1e-7 Hartree/Bohr^3 = 0.003 GPa, the
+/// anchors of `tests/pbc_stress.rs`), so the test is not decided by noise.
+pub const DEFAULT_STRESS_THRESH_GPA: f64 = 0.1;
+
+/// The resolved `[optimize] cell` of a periodic optimization (`cell` is not
+/// `"fixed"`).
+#[derive(Debug, Clone)]
+pub struct CellRelaxPlan {
+    pub mode: ferric_pbc::cellopt::CellMode,
+    /// External pressure, GPa.
+    pub pressure_gpa: f64,
+    /// `max |sigma + P I|` below which the stress counts as converged, GPa.
+    pub stress_thresh_gpa: f64,
+}
+
 /// A fully validated periodic run: what `crate::periodic` executes. Every
 /// field is resolved (units converted to Bohr, strings parsed, the Python
 /// bindings' defaults filled in where a key was not written).
@@ -8499,8 +8545,12 @@ pub struct PeriodicPlan {
     /// e.g. `"on (default)"` or `"off (default: kmesh ...)"`.
     pub sr_column_rotation_note: &'static str,
     /// `method.task = "optimize"`: Gamma-point SCF routes (RHF/UHF/ROHF/RKS/
-    /// UKS/ROKS) and k-point RHF/UHF, either J/K, atoms only at a fixed lattice.
+    /// UKS/ROKS) and k-point RHF/UHF, either J/K; atoms at a fixed lattice unless
+    /// `cell_relax` (`[optimize] cell`) relaxes the lattice with them.
     pub optimize: bool,
+    /// `[optimize] cell = "full" | "isotropic"`: the lattice relaxes with the
+    /// atoms (`None` = fixed lattice, today's optimize bit for bit).
+    pub cell_relax: Option<CellRelaxPlan>,
     /// `[cell] stress = true`: a `task = "energy"` run (Gamma point or k-point
     /// mesh) also computes and prints the analytic stress tensor (the gates of
     /// the Python `with_stress` path: `ferric_pbc::kxcgrad::
@@ -8861,6 +8911,7 @@ fn resolve_stress(
     functional: Option<&str>,
     kpoints: bool,
     optimize: bool,
+    cell_relax: bool,
     jk: &PeriodicJk,
 ) -> Result<bool, String> {
     if key != Some(true) {
@@ -8875,11 +8926,33 @@ fn resolve_stress(
         ));
     }
     if optimize {
-        return Err(format!(
-            "{what} is not available with method.task = \"optimize\" (fixed lattice, no \
-             stress relaxation); use task = \"energy\""
-        ));
+        // The stress of an optimization is computed (and printed) only to
+        // relax the lattice, `[optimize] cell`; at a fixed lattice it would be
+        // reported by nothing.
+        if !cell_relax {
+            return Err(format!(
+                "{what} is not available with method.task = \"optimize\" at a fixed lattice \
+                 (the stress would not be used); set [optimize] cell = \"full\" or \
+                 \"isotropic\" to relax the lattice with it (the final stress is printed), or \
+                 use task = \"energy\""
+            ));
+        }
     }
+    check_stress_gates(route, functional, kpoints, jk, what)?;
+    Ok(true)
+}
+
+/// The analytic-STRESS gates of a periodic route: the range-split request,
+/// then the Gamma request gate or the k-point functional gate (the library's
+/// own, the ones the Python `with_stress` path runs). Shared by `[cell] stress`
+/// and the variable-cell optimization, which needs the force AND the stress.
+fn check_stress_gates(
+    route: PeriodicRoute,
+    functional: Option<&str>,
+    kpoints: bool,
+    jk: &PeriodicJk,
+    what: &str,
+) -> Result<(), String> {
     check_split_deriv_request(
         route,
         functional,
@@ -8890,13 +8963,77 @@ fn resolve_stress(
     )?;
     let rsgdf = matches!(jk, PeriodicJk::RsGdf { .. });
     if !kpoints {
-        return check_gamma_stress_request(route, functional, rsgdf, what).map(|()| true);
+        return check_gamma_stress_request(route, functional, rsgdf, what);
     }
     if route.kohn_sham() {
         let f = functional.unwrap_or("LDA");
         ferric_pbc::kxcgrad::check_kpoint_deriv_functional(deriv_spin(route), rsgdf, f, what)?;
     }
-    Ok(true)
+    Ok(())
+}
+
+/// `[optimize] cell` / `pressure` / `stress_thresh` of a periodic optimization.
+/// `None` = a fixed lattice (the default, or `cell = "fixed"`). A variable cell
+/// needs BOTH the analytic force and the analytic stress of its route: the
+/// force gates already ran (`check_optimize_gate`,
+/// `check_split_deriv_request(Force)`); the stress gates run here, and a route
+/// with a force but no stress is refused by name with the library's message.
+fn resolve_cell_relax(
+    cfg: &Config,
+    route: PeriodicRoute,
+    functional: Option<&str>,
+    kpoints: bool,
+    jk: &PeriodicJk,
+) -> Result<Option<CellRelaxPlan>, String> {
+    use ferric_pbc::cellopt::CellMode;
+    let o = &cfg.optimize;
+    let mode = match o.cell.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        None | Some("fixed") => None,
+        Some("full") => Some(CellMode::Full),
+        Some("isotropic") => Some(CellMode::Isotropic),
+        Some(other) => {
+            return Err(format!(
+                "[optimize] cell must be \"fixed\", \"full\" or \"isotropic\", got {other:?}"
+            ))
+        }
+    };
+    let Some(mode) = mode else {
+        for (key, set) in [
+            ("pressure", o.pressure.is_some()),
+            ("stress_thresh", o.stress_thresh.is_some()),
+        ] {
+            if set {
+                return Err(format!(
+                    "[optimize] {key} is read only by a variable-cell optimization; set \
+                     [optimize] cell = \"full\" or \"isotropic\" (the default \"fixed\" moves \
+                     the atoms at a fixed lattice and would ignore it)"
+                ));
+            }
+        }
+        return Ok(None);
+    };
+    let what = format!(
+        "[optimize] cell = \"{}\" (the variable-cell optimization follows the analytic stress)",
+        o.cell.as_deref().unwrap_or_default().to_ascii_lowercase()
+    );
+    check_stress_gates(route, functional, kpoints, jk, &what)?;
+    let pressure_gpa = o.pressure.unwrap_or(0.0);
+    if !pressure_gpa.is_finite() {
+        return Err(format!(
+            "[optimize] pressure must be finite, got {pressure_gpa}"
+        ));
+    }
+    let stress_thresh_gpa = o.stress_thresh.unwrap_or(DEFAULT_STRESS_THRESH_GPA);
+    if !(stress_thresh_gpa.is_finite() && stress_thresh_gpa > 0.0) {
+        return Err(format!(
+            "[optimize] stress_thresh must be finite and > 0 (GPa), got {stress_thresh_gpa}"
+        ));
+    }
+    Ok(Some(CellRelaxPlan {
+        mode,
+        pressure_gpa,
+        stress_thresh_gpa,
+    }))
 }
 
 /// Refuse every section and key the periodic path would not read. The
@@ -9415,12 +9552,14 @@ pub fn periodic_plan(cfg: &Config, raw: &toml::Value) -> Result<Option<PeriodicP
         )?;
     }
     periodic_raw_key_check(raw, route, kpoints, rsgdf, optimize)?;
+    let cell_relax = resolve_cell_relax(cfg, route, functional.as_deref(), kpoints, &jk)?;
     let stress = resolve_stress(
         c.stress,
         route,
         functional.as_deref(),
         kpoints,
         optimize,
+        cell_relax.is_some(),
         &jk,
     )?;
     let PeriodicScfKnobs {
@@ -9458,6 +9597,7 @@ pub fn periodic_plan(cfg: &Config, raw: &toml::Value) -> Result<Option<PeriodicP
         sr_column_rotation,
         sr_column_rotation_note,
         optimize,
+        cell_relax,
         stress,
     }))
 }
@@ -9814,6 +9954,192 @@ kind = "ccsd"
     /// `h2` with `task = "optimize"`.
     fn opt(kind: &str, cell: &str, extra: &str) -> String {
         h2(kind, cell, extra).replace("kind = ", "task = \"optimize\"\nkind = ")
+    }
+
+    /// `[optimize] cell` text appended to an optimize input.
+    fn vc(kind: &str, cell: &str, extra: &str, optimize: &str) -> String {
+        format!("{}\n[optimize]\n{optimize}\n", opt(kind, cell, extra))
+    }
+
+    /// The `[optimize] cell` / `pressure` / `stress_thresh` keys are strict:
+    /// every value is resolved or refused by name, never ignored.
+    #[test]
+    fn variable_cell_keys_are_strict() {
+        use ferric_pbc::cellopt::CellMode;
+        let p = ok(&vc("rhf", "", "", "cell = \"full\""));
+        let cr = p.cell_relax.as_ref().expect("variable cell");
+        assert_eq!(cr.mode, CellMode::Full);
+        assert_eq!(
+            (cr.pressure_gpa, cr.stress_thresh_gpa),
+            (0.0, DEFAULT_STRESS_THRESH_GPA)
+        );
+        let p = ok(&vc(
+            "rhf",
+            "",
+            "",
+            "cell = \"Isotropic\"\npressure = -2.5\nstress_thresh = 0.01",
+        ));
+        let cr = p.cell_relax.as_ref().expect("variable cell");
+        assert_eq!(cr.mode, CellMode::Isotropic);
+        assert_eq!((cr.pressure_gpa, cr.stress_thresh_gpa), (-2.5, 0.01));
+        // "fixed" and absent are the fixed-lattice optimize.
+        assert!(ok(&vc("rhf", "", "", "cell = \"fixed\""))
+            .cell_relax
+            .is_none());
+        assert!(ok(&opt("rhf", "", "")).cell_relax.is_none());
+        // The knobs the fixed lattice would ignore are refused.
+        for key in ["pressure = 5", "stress_thresh = 0.2"] {
+            for cell in ["", "cell = \"fixed\"\n"] {
+                let e = err(&vc("rhf", "", "", &format!("{cell}{key}")));
+                assert!(
+                    e.starts_with("[optimize] ")
+                        && e.contains("is read only by a variable-cell optimization"),
+                    "{key}: {e}"
+                );
+            }
+        }
+        let e = err(&vc("rhf", "", "", "cell = \"shear\""));
+        assert_eq!(
+            e,
+            "[optimize] cell must be \"fixed\", \"full\" or \"isotropic\", got \"shear\""
+        );
+        for bad in ["0.0", "-1.0", "nan", "inf"] {
+            let e = err(&vc(
+                "rhf",
+                "",
+                "",
+                &format!("cell = \"full\"\nstress_thresh = {bad}"),
+            ));
+            assert!(
+                e.contains("stress_thresh must be finite and > 0"),
+                "{bad}: {e}"
+            );
+        }
+        for bad in ["nan", "inf"] {
+            let e = err(&vc(
+                "rhf",
+                "",
+                "",
+                &format!("cell = \"full\"\npressure = {bad}"),
+            ));
+            assert!(
+                e.contains("[optimize] pressure must be finite"),
+                "{bad}: {e}"
+            );
+        }
+        // Not an optimization: the whole [optimize] section is not read.
+        let e = err(&format!(
+            "{}\n[optimize]\ncell = \"full\"\n",
+            h2("rhf", "", "")
+        ));
+        assert!(e.contains("[optimize] is not read by the periodic"), "{e}");
+        // A molecule has no lattice: each key needs [cell].
+        for key in [
+            "cell = \"full\"",
+            "cell = \"fixed\"",
+            "pressure = 1.0",
+            "stress_thresh = 0.1",
+        ] {
+            let src = format!(
+                "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"sto-3g\"\n\
+                 [method]\nkind = \"rhf\"\ntask = \"optimize\"\n[optimize]\n{key}\n"
+            );
+            let mut cfg: Config = toml::from_str(&src).unwrap();
+            let e = validate_loaded(&mut cfg, &src).unwrap_err();
+            assert!(
+                e.contains("relaxes the lattice of a periodic cell and needs a [cell] section"),
+                "{key}: {e}"
+            );
+        }
+        // The stress of an optimization is used (and printed) only with a
+        // variable cell: at a fixed lattice `[cell] stress = true` is refused,
+        // naming the key that does what it was probably after.
+        let e = err(&opt("rhf", "stress = true", ""));
+        assert!(
+            e.starts_with("[cell] stress = true is not available with method.task = \"optimize\" at a fixed lattice")
+                && e.contains("[optimize] cell = \"full\" or \"isotropic\""),
+            "{e}"
+        );
+        let p = ok(&vc("rhf", "stress = true", "", "cell = \"full\""));
+        assert!(p.stress && p.optimize && p.cell_relax.is_some());
+    }
+
+    /// A variable-cell optimization needs BOTH the analytic force and the
+    /// analytic stress of its route, through the library's own gates: over every
+    /// route, J/K, mesh and a range of functionals it resolves exactly when the
+    /// fixed-lattice optimize AND the `[cell] stress = true` energy run both do,
+    /// and a route with a force but no stress is refused with the stress gate's
+    /// own sentence.
+    #[test]
+    fn variable_cell_needs_force_and_stress_over_every_route() {
+        let rs = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
+        let split = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nrange_split = true";
+        let mut force_without_stress = Vec::new();
+        let mut n_ok = 0;
+        for (kind, f) in [
+            ("rhf", ""),
+            ("uhf", ""),
+            ("rohf", ""),
+            ("ksdft", "LDA"),
+            ("ksdft", "PBE"),
+            ("ksdft", "PBE0"),
+            ("ksdft", "SCAN"),
+            ("ksdft", "r2SCAN"),
+            ("ksdft", "TPSS"),
+            ("ksdft", "SCAN0"),
+            ("ksdft", "TPSSh"),
+            ("ksdft", "HSE06"),
+            ("ksdft", "HYB_GGA_XC_CAM_B3LYP"),
+            ("ksdft", "HYB_GGA_XC_WB97X"),
+            ("ksdft", "LC-TMLYP"),
+            ("uhf", "PBE"),
+            ("uhf", "SCAN"),
+            ("uhf", "SCAN0"),
+            ("uhf", "HSE06"),
+            ("rohf", "PBE"),
+            ("rohf", "SCAN"),
+            ("rohf", "SCAN0"),
+            ("rohf", "HSE06"),
+        ] {
+            let dft = if f.is_empty() {
+                String::new()
+            } else {
+                format!("[dft]\nfunctional = \"{f}\"")
+            };
+            for jk in ["", rs, split] {
+                for km in ["", "kmesh = [1, 1, 2]"] {
+                    let cell = format!("{jk}\n{km}");
+                    let force = plan(&opt(kind, &cell, &dft)).is_ok();
+                    let stress = plan(&h2(kind, &format!("{cell}\nstress = true"), &dft)).is_ok();
+                    let both = plan(&vc(kind, &cell, &dft, "cell = \"full\""));
+                    let iso = plan(&vc(kind, &cell, &dft, "cell = \"isotropic\"\npressure = 5"));
+                    assert_eq!(
+                        both.is_ok(),
+                        force && stress,
+                        "{kind} {f:?} [{cell}]: force {force}, stress {stress}, variable cell {both:?}"
+                    );
+                    assert_eq!(both.is_ok(), iso.is_ok(), "{kind} {f:?} [{cell}] isotropic");
+                    if let Ok(Some(p)) = &both {
+                        assert!(p.optimize && p.cell_relax.is_some(), "{kind} {f:?}");
+                        n_ok += 1;
+                    }
+                    if force && !stress {
+                        let e = err(&vc(kind, &cell, &dft, "cell = \"full\""));
+                        assert!(
+                            e.starts_with("[optimize] cell = \"full\" (the variable-cell"),
+                            "{e}"
+                        );
+                        force_without_stress.push(format!("{kind} {f:?} [{cell}]: {e}"));
+                    }
+                }
+            }
+        }
+        eprintln!("{n_ok} variable-cell routes resolved");
+        eprintln!("force without stress ({}):", force_without_stress.len());
+        for l in &force_without_stress {
+            eprintln!("  {l}");
+        }
+        assert!(n_ok > 20);
     }
 
     /// Gamma-point meta-GGA (issues #355, #492): SCAN / r2SCAN / TPSS energies
@@ -10323,7 +10649,10 @@ kind = "ccsd"
         }
         let e = err(&opt("rhf", km, ""));
         assert!(
-            e.contains("[cell] stress = true") && e.contains("optimize"),
+            e.starts_with(
+                "[cell] stress = true is not available with method.task = \"optimize\" at a \
+                 fixed lattice"
+            ) && e.contains("[optimize] cell = \"full\" or \"isotropic\""),
             "{e}"
         );
         let e = err(&h2(

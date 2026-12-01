@@ -16,8 +16,9 @@ checked by `scripts/pbc_ewald_pairft_stress_sympy.py`.
 | SCF | RHF, UHF, ROHF | RHF, UHF, ROHF |
 | Kohn-Sham | RKS, UKS, ROKS: LDA, GGA, global hybrids; range-separated (CAM) GGA hybrids; SCAN / r2SCAN / TPSS, the SCAN0 / TPSSh / M06-2X / r2SCAN0 hybrid meta-GGAs and the range-separated meta-GGA `HYB_MGGA_XC_LC_TMLYP` on the routes listed in [the input reference](../reference/input.md#cell) | RKS, UKS, ROKS with the same families (per-route functional limits in the input reference) |
 | Correlation | MP2, dRPA on the RHF reference (open-shell UMP2 / URPA library-only) | MP2, dRPA on the RHF reference |
-| Nuclear forces | analytic, every SCF route; CLI `task = "optimize"` (atoms move, lattice fixed) | analytic; CLI `task = "optimize"` |
-| Stress | analytic, Python `with_stress=True` | analytic, Python `with_stress=True` and CLI `[cell] stress = true` |
+| Nuclear forces | analytic, every SCF route; CLI `task = "optimize"` (atoms move, lattice fixed unless `[optimize] cell` is set) | analytic; CLI `task = "optimize"` |
+| Stress | analytic, Python `with_stress=True` and CLI `[cell] stress = true` | analytic, Python `with_stress=True` and CLI `[cell] stress = true` |
+| Lattice relaxation | CLI `[optimize] cell = "full" \| "isotropic"` with `pressure` (every route with both a force and a stress) | the same |
 | ECPs | yes | yes |
 
 Meshes are Gamma-centred (`centring = "gamma"`) or shifted Monkhorst-Pack
@@ -74,12 +75,52 @@ res = ferric.run_rhf_gamma(
 print(res.energy, res.stress())
 ```
 
+## Variable-cell optimization
+
+`task = "optimize"` with `[optimize] cell = "full"` (shape and volume) or
+`"isotropic"` (volume only) relaxes the lattice together with the atoms,
+following the analytic stress, optionally at an external pressure
+`[optimize] pressure` (GPa). The derivation is in the book, chapter
+"The stress tensor", section "Lattice relaxation"; the working summary:
+
+- Coordinates. The cell is `F = I + e`, a symmetric strain of the initial
+  lattice (`a_i = F a0_i`), the atoms are `r = F r~` with `r~` the
+  reference-frame position (fractional coordinates stay those of the input
+  cell), so the optimizer vector is `[r~, cell DOFs]`. A cell DOF is the strain
+  times `L = Ω0^(1/3)`: a length, so `trust_radius`, `g_max_thresh` and
+  `g_rms_thresh` read cell and atoms alike.
+- Objective and gradient: the enthalpy `H = E + P Ω`, `dH/dF = Ω (σ + P I) F⁻ᵀ`,
+  `dH/dr~ = Fᵀ dE/dr`. At the end `σ = −P I`.
+- One SCF per step: the force and the stress come from the same retained J/K.
+- Convergence: the energy, `g_max` and `g_rms` of the enthalpy gradient, and
+  `max |σ + P I| < stress_thresh` (default 0.1 GPa).
+- Reported: per evaluated cell the lattice parameters, volume and stress
+  residual; at the end the lattice, volume, stress (Hartree/Bohr³ and GPa),
+  pressure and enthalpy, in the printout and the run log. A run that does not
+  converge says so with a `warning:`.
+- Smoothness. The energy the stress differentiates must not jump between steps.
+  Held at the initial cell: the nuclear-attraction split `omega`, the RS-GDF
+  `gdf_omega` (also `"auto"`, resolved once), the basis and aux basis, the XC
+  grid settings, and the k mesh (fractional, so it follows the cell). Selected
+  per deformed cell by the library: the image lists and G spheres of the
+  lattice sums (precision targets 1e-8 to 1e-14, far below the optimizer's
+  thresholds; a measured strain path shows no step), and the Ewald parameter of
+  `E_nn` (the Ewald energy does not depend on it beyond its own truncation).
+- Limits. The initial inverse Hessian is 1 for an atom and `1/(C L)` for a cell
+  coordinate, an assumed stiffness `C` of 100 GPa: a much softer crystal (a few GPa,
+  a molecular solid) converges in more steps. A Gamma-point cell of a small molecular
+  crystal has no minimum to find (the single k point samples the band bottom,
+  which attracts at every volume): use a k mesh. Atoms cannot be frozen while
+  the cell moves.
+
 ## Limits
 
 - 3-D periodicity only; no slabs, wires or 2-D Coulomb truncation.
 - Charged cells are an error.
-- No lattice-vector relaxation: `task = "optimize"` moves atoms at a fixed
-  lattice. `task = "frequencies"` is an error.
+- Lattice relaxation is a CLI feature, `[optimize] cell = "full" | "isotropic"`
+  (below). Python has no variable-cell driver: `with_stress=True` returns the
+  stress and an optimizer around it is the caller's. `task = "frequencies"` is
+  an error.
 - The CLI `stress = true` runs at the Gamma point as well as with `kmesh`,
   through the same library gates as Python `with_stress=True` (at the
   Gamma point the plain ROHF and the non-range-separated, non-meta-GGA ROKS

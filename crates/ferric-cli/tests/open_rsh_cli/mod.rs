@@ -7,7 +7,7 @@
 //! `run_end` record (serde_json parses floats correctly rounded, #489). The
 //! `lib_*` functions restate the CLI's config builders field by field
 //! (`crate::periodic::{kuks,kroks,uks,roks,rks}_config`, `gamma_system`,
-//! `rsh_sizing`, `KForceCtx::xc_cfg`, `KStressCtx`) and call the library on
+//! `rsh_sizing`, `KDerivCtx::xc_cfg`, `KDerivCtx`) and call the library on
 //! the SAME cell, so the anchors can compare bit for bit.
 //!
 //! Fixtures: H2 (closed shell) and an H3 doublet in a 4 Bohr cubic cell,
@@ -592,7 +592,7 @@ fn with_kscf<T>(r: &Run, x: Option<&[f64]>, f: impl FnOnce(&KOpen<'_>) -> T) -> 
     }
 }
 
-/// Library k-point UKS / ROKS `(E, dE/dR)` at `x` (`KForceCtx::xc_cfg`).
+/// Library k-point UKS / ROKS `(E, dE/dR)` at `x` (`KDerivCtx::xc_cfg`).
 fn lib_k_force(r: &Run, x: Option<&[f64]>) -> (f64, Vec<f64>) {
     with_kscf(r, x, |k| {
         let gc = KUksGradConfig {
@@ -620,7 +620,7 @@ fn lib_k_force(r: &Run, x: Option<&[f64]>) -> (f64, Vec<f64>) {
 }
 
 /// Library k-point UKS / ROKS `(E, sigma row-major)` at the fixture geometry
-/// (`KStressCtx`'s stress settings).
+/// (`KDerivCtx`'s stress settings).
 fn lib_k_stress(r: &Run) -> (f64, Vec<f64>) {
     with_kscf(r, None, |k| {
         let sc = KUksStressConfig {

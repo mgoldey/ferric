@@ -730,7 +730,8 @@ fn stress_refusals_name_the_toml_key() {
     );
     let e = refused(rhf, "opt", "rhf", km, "task = \"optimize\"");
     assert!(
-        e.contains("[cell] stress = true") && e.contains("optimize"),
+        e.contains("[cell] stress = true is not available with method.task = \"optimize\" at a fixed lattice")
+            && e.contains("[optimize] cell = \"full\" or \"isotropic\""),
         "{e}"
     );
     let e = refused(

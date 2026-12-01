@@ -364,7 +364,8 @@ a NaN is refused.
 
 ## Limits {#forces-limits}
 
-- The lattice is fixed; there is no lattice-vector relaxation.
+- `task = "optimize"` moves the atoms at a fixed lattice unless `[optimize] cell`
+  relaxes the lattice with the stress (section @sec:stress-lattice-relaxation).
   `task = "frequencies"` is an error for a cell.
 - VV10 is refused on every periodic derivative path.
 - `range_split` with `task = "optimize"` or `stress = true` follows the library gate

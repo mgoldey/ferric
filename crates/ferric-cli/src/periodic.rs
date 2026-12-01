@@ -230,7 +230,9 @@ fn periodic_certificate(
 /// tensor (rows/columns Cartesian x, y, z of the lattice frame) in
 /// Hartree/Bohr^3 and GPa; a `task = "optimize"` run adds the returned
 /// geometry (Bohr) and the analytic gradient evaluated there (Hartree/Bohr
-/// per cell), full precision.
+/// per cell), full precision; with `[optimize] cell` also the final lattice
+/// (Bohr), volume, stress (Hartree/Bohr^3 and GPa), pressure and enthalpy, and
+/// one record per evaluated cell.
 fn run_end_extra(
     cfg: &Config,
     out: &Outcome,
@@ -256,6 +258,24 @@ fn run_end_extra(
     if let Some(o) = opt {
         extra["final_geometry_bohr"] = serde_json::json!(o.geometry_bohr);
         extra["final_gradient_hartree_per_bohr"] = serde_json::json!(o.gradient);
+        if let Some(c) = &o.cell {
+            extra["optimize_cell"] = serde_json::json!(c.mode);
+            extra["external_pressure_gpa"] = serde_json::json!(c.pressure_gpa);
+            extra["final_lattice_bohr"] = serde_json::json!(c.lattice_bohr);
+            extra["final_volume_bohr3"] = serde_json::json!(c.volume_bohr3);
+            extra["final_stress_hartree_per_bohr3"] = serde_json::json!(c.sigma);
+            extra["final_stress_gpa"] = serde_json::json!(stress_gpa(&c.sigma));
+            extra["final_pressure_gpa"] = serde_json::json!(pressure_gpa(&c.sigma));
+            extra["final_stress_asymmetry_gpa"] = serde_json::json!(
+                ferric_pbc::cellopt::antisymmetric_max(&c.sigma)
+                    * ferric_core::units::HARTREE_PER_BOHR3_TO_GPA
+            );
+            extra["final_enthalpy_hartree"] = serde_json::json!(c.enthalpy);
+            extra["final_stress_residual_gpa"] = serde_json::json!(c.stress_residual_gpa);
+            extra["final_optimizer_vector"] = serde_json::json!(c.optimizer_vector);
+            extra["final_enthalpy_gradient"] = serde_json::json!(c.enthalpy_gradient);
+            extra["cell_evaluations"] = serde_json::json!(c.evaluations);
+        }
     }
     extra
 }
@@ -266,6 +286,26 @@ fn run_end_extra(
 struct OptimizeInfo {
     geometry_bohr: Vec<f64>,
     gradient: Vec<f64>,
+    /// A variable-cell run's final cell (`[optimize] cell`); `None` at a
+    /// fixed lattice.
+    cell: Option<CellInfo>,
+}
+
+/// What a variable-cell optimization adds to the run log: the final lattice,
+/// its stress and enthalpy, and every evaluated cell.
+struct CellInfo {
+    mode: &'static str,
+    pressure_gpa: f64,
+    lattice_bohr: Mat3,
+    volume_bohr3: f64,
+    sigma: Mat3,
+    enthalpy: f64,
+    stress_residual_gpa: f64,
+    /// The optimizer vector `[r~, cell DOFs]` and the gradient of the enthalpy
+    /// with respect to it at the returned cell (`ferric_pbc::cellopt`).
+    optimizer_vector: Vec<f64>,
+    enthalpy_gradient: Vec<f64>,
+    evaluations: Vec<serde_json::Value>,
 }
 
 // ───────────────────────────────────────────────────────────────── setup ──
@@ -1555,7 +1595,39 @@ fn stress_gpa(sigma: &Mat3) -> Mat3 {
     sigma.map(|row| row.map(|v| v * ferric_core::units::HARTREE_PER_BOHR3_TO_GPA))
 }
 
-/// What a k-point stress run reports: the SCF it differentiated and sigma.
+/// The pressure `-tr(sigma)/3` of a stress, in GPa.
+fn pressure_gpa(sigma: &Mat3) -> f64 {
+    -(sigma[0][0] + sigma[1][1] + sigma[2][2]) / 3.0 * ferric_core::units::HARTREE_PER_BOHR3_TO_GPA
+}
+
+/// Which derivatives a caller asks of ONE converged SCF. A force wants a
+/// converged SCF (a non-converged one is an error naming the optimization); a
+/// stress-only call reports the non-convergence as a `not_converged` run.
+#[derive(Clone, Copy)]
+struct Want {
+    force: bool,
+    stress: bool,
+}
+
+impl Want {
+    const FORCE: Want = Want {
+        force: true,
+        stress: false,
+    };
+    const STRESS: Want = Want {
+        force: false,
+        stress: true,
+    };
+    /// A variable-cell optimization step: the force AND the stress of the same
+    /// retained SCF (one SCF per step).
+    const BOTH: Want = Want {
+        force: true,
+        stress: true,
+    };
+}
+
+/// What a derivative run reports: the SCF it differentiated, and the nuclear
+/// gradient and/or the stress asked of it ([`Want`]).
 struct KStressRun {
     label: &'static str,
     energy: f64,
@@ -1563,8 +1635,12 @@ struct KStressRun {
     /// (the Kohn-Sham and open-shell retained solvers), which carries no count.
     iterations: Option<usize>,
     converged: bool,
+    /// `dE/dR` (natoms x 3, Hartree/Bohr per cell) when a force was asked of a
+    /// converged SCF.
+    grad: Option<ndarray::Array2<f64>>,
     /// `None` when the SCF did not converge (no stress at a non-stationary
-    /// density; the run still reports iterations and `not_converged`).
+    /// density; the run still reports iterations and `not_converged`) or no
+    /// stress was asked.
     sigma: Option<Mat3>,
 }
 
@@ -1575,20 +1651,47 @@ impl KStressRun {
             energy,
             iterations: Some(iterations),
             converged: false,
+            grad: None,
             sigma: None,
+        }
+    }
+
+    fn converged(
+        label: &'static str,
+        energy: f64,
+        iterations: usize,
+        grad: Option<ndarray::Array2<f64>>,
+        sigma: Option<Mat3>,
+    ) -> Self {
+        KStressRun {
+            label,
+            energy,
+            iterations: Some(iterations),
+            converged: true,
+            grad,
+            sigma,
         }
     }
 }
 
-/// The k-point mesh, plan and stress budget of one stress evaluation.
-struct KStressCtx<'a> {
+/// The k-point mesh, plan and derivative budgets of one force and/or stress
+/// evaluation.
+struct KDerivCtx<'a> {
     plan: &'a PeriodicPlan,
     s: &'a Setup,
     mesh: KPointMesh,
 }
 
-impl KStressCtx<'_> {
+impl KDerivCtx<'_> {
     /// The retained hcore and J/K are charged against the same budget.
+    fn gcfg(&self, kept: &KRetained) -> KGradConfig {
+        KGradConfig {
+            budget_bytes: Some(kept.derivative_budget(budget_bytes(self.plan))),
+            ..Default::default()
+        }
+    }
+
+    /// The stress budget (the retained hcore and J/K charged, as [`Self::gcfg`]).
     fn scfg(&self, kept: &KRetained) -> KStressConfig {
         KStressConfig {
             budget_bytes: Some(kept.derivative_budget(budget_bytes(self.plan))),
@@ -1596,7 +1699,25 @@ impl KStressCtx<'_> {
         }
     }
 
-    fn xc_cfg(&self, kept: &KRetained, grid: &PeriodicGridConfig, ao: f64) -> KRksStressConfig {
+    /// The XC force settings: the energy's own grid and AO truncation, and
+    /// the SCF's exxdiv (a hybrid's exact exchange feels the Madelung shift).
+    fn xc_cfg(&self, kept: &KRetained, grid: &PeriodicGridConfig, ao: f64) -> KRksGradConfig {
+        KRksGradConfig {
+            grad: self.gcfg(kept),
+            grid: KXcGrid::Atom(grid.clone()),
+            ao_threshold: ao,
+            exxdiv: Some(self.plan.exxdiv),
+            ..Default::default()
+        }
+    }
+
+    /// The XC stress settings (the same grid, AO truncation and exxdiv).
+    fn stress_xc_cfg(
+        &self,
+        kept: &KRetained,
+        grid: &PeriodicGridConfig,
+        ao: f64,
+    ) -> KRksStressConfig {
         KRksStressConfig {
             stress: self.scfg(kept),
             grid: KXcGrid::Atom(grid.clone()),
@@ -1608,244 +1729,431 @@ impl KStressCtx<'_> {
 
     fn open_cfg(&self, kept: &KRetained, grid: &PeriodicGridConfig, ao: f64) -> KUksStressConfig {
         KUksStressConfig {
-            base: self.xc_cfg(kept, grid, ao),
+            base: self.stress_xc_cfg(kept, grid, ao),
             ..Default::default()
         }
+    }
+
+    /// The binding force allowlist of this route on its J/K.
+    fn check_functional(&self, spin: DerivSpin) -> Result<(), FerricError> {
+        ferric_pbc::kxcgrad::check_deriv_functional(spin, self.s.aux.is_some(), self.functional())
+    }
+
+    fn not_converged(&self, it: usize, e: f64) -> FerricError {
+        FerricError::Convergence(format!(
+            "the k-point {} SCF did not converge in {it} iterations during the optimization \
+             (last E = {e}); a gradient at a non-stationary density is meaningless",
+            self.plan.route.label()
+        ))
     }
 
     fn functional(&self) -> &str {
         self.plan.functional.as_deref().unwrap_or("LDA")
     }
+
+    /// A non-converged SCF: an error when a force was asked (a gradient at a
+    /// non-stationary density is meaningless), else the `not_converged` report.
+    fn unconverged(
+        &self,
+        want: Want,
+        label: &'static str,
+        energy: f64,
+        iterations: usize,
+    ) -> Result<KStressRun, FerricError> {
+        if want.force {
+            return Err(self.not_converged(iterations, energy));
+        }
+        Ok(KStressRun::unconverged(label, energy, iterations))
+    }
 }
 
-fn k_stress_rhf(x: &KStressCtx<'_>) -> Result<KStressRun, FerricError> {
+fn k_derivs_rhf(x: &KDerivCtx<'_>, want: Want) -> Result<KStressRun, FerricError> {
     let (plan, s) = (x.plan, x.s);
     let c = krhf_config(plan, s);
     let (r, kept) = solve_krhf_keep(&s.cell, &s.prep, s.aux.as_ref(), &x.mesh, &c)?;
     if !r.converged {
-        return Ok(KStressRun::unconverged(
-            "k-point RHF",
-            r.energy,
-            r.iterations,
-        ));
+        return x.unconverged(want, "k-point RHF", r.energy, r.iterations);
     }
-    let jk = kept.stress_jk(s.aux.as_ref(), &c.rsgdf)?;
-    let sigma = kpoint_rhf_stress(
-        &s.cell,
-        &s.prep,
-        &x.mesh,
-        &c.hcore,
-        &kept.hk,
-        jk,
-        &r,
-        plan.exxdiv,
-        &x.scfg(&kept),
-    )?
-    .sigma;
-    Ok(KStressRun {
-        label: "k-point RHF",
-        energy: r.energy,
-        iterations: Some(r.iterations),
-        converged: r.converged,
-        sigma: Some(sigma),
-    })
+    let grad = if want.force {
+        Some(
+            kpoint_rhf_gradient(
+                &s.cell,
+                &s.prep,
+                &x.mesh,
+                &c.hcore,
+                &kept.hk,
+                kept.grad_jk(s.aux.as_ref(), &c.rsgdf)?,
+                &r,
+                plan.exxdiv,
+                &x.gcfg(&kept),
+            )?
+            .grad,
+        )
+    } else {
+        None
+    };
+    let sigma = if want.stress {
+        let jk = kept.stress_jk(s.aux.as_ref(), &c.rsgdf)?;
+        Some(
+            kpoint_rhf_stress(
+                &s.cell,
+                &s.prep,
+                &x.mesh,
+                &c.hcore,
+                &kept.hk,
+                jk,
+                &r,
+                plan.exxdiv,
+                &x.scfg(&kept),
+            )?
+            .sigma,
+        )
+    } else {
+        None
+    };
+    Ok(KStressRun::converged(
+        "k-point RHF",
+        r.energy,
+        r.iterations,
+        grad,
+        sigma,
+    ))
 }
 
-fn k_stress_uhf(x: &KStressCtx<'_>) -> Result<KStressRun, FerricError> {
+fn k_derivs_uhf(x: &KDerivCtx<'_>, want: Want) -> Result<KStressRun, FerricError> {
     let (plan, s) = (x.plan, x.s);
     let c = kuhf_config(plan, s);
     let (r, kept) = solve_kuhf_keep(&s.cell, &s.prep, s.aux.as_ref(), &x.mesh, &c)?;
     if !r.scf.converged {
-        return Ok(KStressRun::unconverged(
-            "k-point UHF",
-            r.scf.energy,
-            r.scf.iterations,
-        ));
+        return x.unconverged(want, "k-point UHF", r.scf.energy, r.scf.iterations);
     }
-    let jk = kept.stress_jk(s.aux.as_ref(), &c.rsgdf)?;
-    let sigma = kpoint_uhf_stress(
-        &s.cell,
-        &s.prep,
-        &x.mesh,
-        &c.hcore,
-        &kept.hk,
-        jk,
-        &r.scf,
-        plan.exxdiv,
-        &x.scfg(&kept),
-    )?
-    .sigma;
-    Ok(KStressRun {
-        label: "k-point UHF",
-        energy: r.scf.energy,
-        iterations: Some(r.scf.iterations),
-        converged: r.scf.converged,
-        sigma: Some(sigma),
-    })
+    let grad = if want.force {
+        Some(
+            kpoint_uhf_gradient(
+                &s.cell,
+                &s.prep,
+                &x.mesh,
+                &c.hcore,
+                &kept.hk,
+                kept.grad_jk(s.aux.as_ref(), &c.rsgdf)?,
+                &r.scf,
+                plan.exxdiv,
+                &x.gcfg(&kept),
+            )?
+            .grad,
+        )
+    } else {
+        None
+    };
+    let sigma = if want.stress {
+        let jk = kept.stress_jk(s.aux.as_ref(), &c.rsgdf)?;
+        Some(
+            kpoint_uhf_stress(
+                &s.cell,
+                &s.prep,
+                &x.mesh,
+                &c.hcore,
+                &kept.hk,
+                jk,
+                &r.scf,
+                plan.exxdiv,
+                &x.scfg(&kept),
+            )?
+            .sigma,
+        )
+    } else {
+        None
+    };
+    Ok(KStressRun::converged(
+        "k-point UHF",
+        r.scf.energy,
+        r.scf.iterations,
+        grad,
+        sigma,
+    ))
 }
 
-fn k_stress_rks(x: &KStressCtx<'_>) -> Result<KStressRun, FerricError> {
+fn k_derivs_rks(x: &KDerivCtx<'_>, want: Want) -> Result<KStressRun, FerricError> {
     let (plan, s) = (x.plan, x.s);
     let c = krks_config(plan, s);
+    if want.force {
+        // The force's own allowlist (LDA / GGA / global hybrid / SCAN, r2SCAN,
+        // TPSS / range-separated hybrid on dense J/K), independent of the
+        // energy gate in `check_kpoint_support`.
+        x.check_functional(DerivSpin::Restricted)?;
+    }
+    // `solve_krks_keep` itself errors on a non-converged SCF.
     let (r, kept) = solve_krks_keep(&s.cell, &s.prep, s.aux.as_ref(), &x.mesh, &c)?;
     if !r.scf.converged {
-        return Ok(KStressRun::unconverged(
-            "k-point RKS",
-            r.scf.energy,
-            r.scf.iterations,
-        ));
+        return x.unconverged(want, "k-point RKS", r.scf.energy, r.scf.iterations);
     }
-    let jk = kept.stress_jk(s.aux.as_ref(), &c.krhf.rsgdf)?;
-    let sigma = kpoint_rks_stress(
-        &s.cell,
-        &s.prep,
-        &x.mesh,
-        &c.krhf.hcore,
-        &kept.hk,
-        jk,
-        &r.scf,
-        x.functional(),
-        &x.xc_cfg(&kept, &c.grid, c.xc.ao_threshold),
-    )?
-    .sigma;
-    Ok(KStressRun {
-        label: "k-point RKS",
-        energy: r.scf.energy,
-        iterations: Some(r.scf.iterations),
-        converged: r.scf.converged,
-        sigma: Some(sigma),
-    })
+    let grad = if want.force {
+        let rcfg = x.xc_cfg(&kept, &c.grid, c.xc.ao_threshold);
+        Some(
+            kpoint_rks_gradient(
+                &s.cell,
+                &s.prep,
+                &x.mesh,
+                &c.krhf.hcore,
+                &kept.hk,
+                kept.grad_jk(s.aux.as_ref(), &c.krhf.rsgdf)?,
+                &r.scf,
+                x.functional(),
+                &rcfg,
+            )?
+            .grad,
+        )
+    } else {
+        None
+    };
+    let sigma = if want.stress {
+        let jk = kept.stress_jk(s.aux.as_ref(), &c.krhf.rsgdf)?;
+        Some(
+            kpoint_rks_stress(
+                &s.cell,
+                &s.prep,
+                &x.mesh,
+                &c.krhf.hcore,
+                &kept.hk,
+                jk,
+                &r.scf,
+                x.functional(),
+                &x.stress_xc_cfg(&kept, &c.grid, c.xc.ao_threshold),
+            )?
+            .sigma,
+        )
+    } else {
+        None
+    };
+    Ok(KStressRun::converged(
+        "k-point RKS",
+        r.scf.energy,
+        r.scf.iterations,
+        grad,
+        sigma,
+    ))
 }
 
-fn k_stress_uks(x: &KStressCtx<'_>) -> Result<KStressRun, FerricError> {
+fn k_derivs_uks(x: &KDerivCtx<'_>, want: Want) -> Result<KStressRun, FerricError> {
     let (plan, s) = (x.plan, x.s);
     let c = kuks_config(plan, s);
+    if want.force {
+        x.check_functional(DerivSpin::Unrestricted)?;
+    }
+    // `solve_kuks_keep` itself errors on a non-converged SCF.
     let (r, kept) = solve_kuks_keep(&s.cell, &s.prep, s.aux.as_ref(), &x.mesh, &c)?;
     if !r.scf.converged {
-        return Ok(KStressRun::unconverged(
-            "k-point UKS",
-            r.scf.energy,
-            r.scf.iterations,
-        ));
+        return x.unconverged(want, "k-point UKS", r.scf.energy, r.scf.iterations);
     }
-    let jk = kept.stress_jk(s.aux.as_ref(), &c.kuhf.rsgdf)?;
-    let sigma = kpoint_uks_stress(
-        &s.cell,
-        &s.prep,
-        &x.mesh,
-        &c.kuhf.hcore,
-        &kept.hk,
-        jk,
-        &r.scf,
-        x.functional(),
-        &x.open_cfg(&kept, &c.grid, c.xc.ao_threshold),
-    )?
-    .sigma;
-    Ok(KStressRun {
-        label: "k-point UKS",
-        energy: r.scf.energy,
-        iterations: Some(r.scf.iterations),
-        converged: r.scf.converged,
-        sigma: Some(sigma),
-    })
+    let grad = if want.force {
+        let gc = KUksGradConfig {
+            base: x.xc_cfg(&kept, &c.grid, c.xc.ao_threshold),
+            ..Default::default()
+        };
+        Some(
+            kpoint_uks_gradient(
+                &s.cell,
+                &s.prep,
+                &x.mesh,
+                &c.kuhf.hcore,
+                &kept.hk,
+                kept.grad_jk(s.aux.as_ref(), &c.kuhf.rsgdf)?,
+                &r.scf,
+                x.functional(),
+                &gc,
+            )?
+            .grad,
+        )
+    } else {
+        None
+    };
+    let sigma = if want.stress {
+        let jk = kept.stress_jk(s.aux.as_ref(), &c.kuhf.rsgdf)?;
+        Some(
+            kpoint_uks_stress(
+                &s.cell,
+                &s.prep,
+                &x.mesh,
+                &c.kuhf.hcore,
+                &kept.hk,
+                jk,
+                &r.scf,
+                x.functional(),
+                &x.open_cfg(&kept, &c.grid, c.xc.ao_threshold),
+            )?
+            .sigma,
+        )
+    } else {
+        None
+    };
+    Ok(KStressRun::converged(
+        "k-point UKS",
+        r.scf.energy,
+        r.scf.iterations,
+        grad,
+        sigma,
+    ))
 }
 
-/// ROKS (`plan.route == Roks`) and ROHF stress.
-fn k_stress_ro(x: &KStressCtx<'_>) -> Result<KStressRun, FerricError> {
+/// ROKS (`plan.route == Roks`) and ROHF forces and stress (dense-AFT and
+/// RS-GDF J/K).
+fn k_derivs_ro(x: &KDerivCtx<'_>, want: Want) -> Result<KStressRun, FerricError> {
     let (plan, s) = (x.plan, x.s);
     let aux = s.aux.as_ref();
     if plan.route == PeriodicRoute::Roks {
+        if want.force {
+            x.check_functional(DerivSpin::RestrictedOpen)?;
+        }
         let c = kroks_config(plan, s);
         let (r, kept) = solve_kroks_keep(&s.cell, &s.prep, aux, &x.mesh, &c)?;
         if !r.scf.converged {
-            return Ok(KStressRun::unconverged(
-                "k-point ROKS",
-                r.scf.energy,
-                r.scf.iterations,
-            ));
+            return x.unconverged(want, "k-point ROKS", r.scf.energy, r.scf.iterations);
         }
-        let jk = kept.stress_jk(aux, &c.rohf.rsgdf)?;
-        let sigma = kpoint_roks_stress(
-            &s.cell,
-            &s.prep,
-            &x.mesh,
-            &c.rohf.hcore,
-            &kept.hk,
-            jk,
-            &r.scf,
-            x.functional(),
-            &x.open_cfg(&kept, &c.grid, c.xc.ao_threshold),
-        )?
-        .sigma;
-        return Ok(KStressRun {
-            label: "k-point ROKS",
-            energy: r.scf.energy,
-            iterations: Some(r.scf.iterations),
-            converged: r.scf.converged,
-            sigma: Some(sigma),
-        });
+        let grad = if want.force {
+            let gc = KUksGradConfig {
+                base: x.xc_cfg(&kept, &c.grid, c.xc.ao_threshold),
+                ..Default::default()
+            };
+            let jk = kept.grad_jk(aux, &c.rohf.rsgdf)?;
+            Some(
+                kpoint_roks_gradient(
+                    &s.cell,
+                    &s.prep,
+                    &x.mesh,
+                    &c.rohf.hcore,
+                    &kept.hk,
+                    jk,
+                    &r.scf,
+                    x.functional(),
+                    &gc,
+                )?
+                .grad,
+            )
+        } else {
+            None
+        };
+        let sigma = if want.stress {
+            let jk = kept.stress_jk(aux, &c.rohf.rsgdf)?;
+            Some(
+                kpoint_roks_stress(
+                    &s.cell,
+                    &s.prep,
+                    &x.mesh,
+                    &c.rohf.hcore,
+                    &kept.hk,
+                    jk,
+                    &r.scf,
+                    x.functional(),
+                    &x.open_cfg(&kept, &c.grid, c.xc.ao_threshold),
+                )?
+                .sigma,
+            )
+        } else {
+            None
+        };
+        return Ok(KStressRun::converged(
+            "k-point ROKS",
+            r.scf.energy,
+            r.scf.iterations,
+            grad,
+            sigma,
+        ));
     }
     let c = krohf_config(plan, s);
     let (r, kept) = solve_krohf_keep(&s.cell, &s.prep, aux, &x.mesh, &c)?;
     if !r.scf.converged {
-        return Ok(KStressRun::unconverged(
-            "k-point ROHF",
-            r.scf.energy,
-            r.scf.iterations,
-        ));
+        return x.unconverged(want, "k-point ROHF", r.scf.energy, r.scf.iterations);
     }
-    let jk = kept.stress_jk(aux, &c.rsgdf)?;
-    let gc = KUksStressConfig {
-        base: KRksStressConfig {
-            stress: x.scfg(&kept),
+    let grad = if want.force {
+        let gc = KUksGradConfig {
+            base: KRksGradConfig {
+                grad: x.gcfg(&kept),
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
+        };
+        let jk = kept.grad_jk(aux, &c.rsgdf)?;
+        Some(
+            kpoint_rohf_gradient(
+                &s.cell,
+                &s.prep,
+                &x.mesh,
+                &c.hcore,
+                &kept.hk,
+                jk,
+                &r.scf,
+                plan.exxdiv,
+                &gc,
+            )?
+            .grad,
+        )
+    } else {
+        None
     };
-    let sigma = kpoint_rohf_stress(
-        &s.cell,
-        &s.prep,
-        &x.mesh,
-        &c.hcore,
-        &kept.hk,
-        jk,
-        &r.scf,
-        plan.exxdiv,
-        &gc,
-    )?
-    .sigma;
-    Ok(KStressRun {
-        label: "k-point ROHF",
-        energy: r.scf.energy,
-        iterations: Some(r.scf.iterations),
-        converged: r.scf.converged,
-        sigma: Some(sigma),
-    })
+    let sigma = if want.stress {
+        let jk = kept.stress_jk(aux, &c.rsgdf)?;
+        let gc = KUksStressConfig {
+            base: KRksStressConfig {
+                stress: x.scfg(&kept),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        Some(
+            kpoint_rohf_stress(
+                &s.cell,
+                &s.prep,
+                &x.mesh,
+                &c.hcore,
+                &kept.hk,
+                jk,
+                &r.scf,
+                plan.exxdiv,
+                &gc,
+            )?
+            .sigma,
+        )
+    } else {
+        None
+    };
+    Ok(KStressRun::converged(
+        "k-point ROHF",
+        r.scf.energy,
+        r.scf.iterations,
+        grad,
+        sigma,
+    ))
 }
 
-fn k_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricError> {
+/// The k-point SCF of the route (through the retained hcore and J/K) and the
+/// force and/or stress `want` asks of it: ONE SCF however many are asked.
+fn k_derivs(plan: &PeriodicPlan, s: &Setup, want: Want) -> Result<KStressRun, FerricError> {
     let Some((n, c)) = plan.kmesh else {
         return Err(FerricError::General(
-            "internal: k-point stress without kmesh".into(),
+            "internal: k-point derivatives without kmesh".into(),
         ));
     };
-    let x = KStressCtx {
+    let x = KDerivCtx {
         plan,
         s,
         mesh: KPointMesh::new(&s.cell, n, c)?,
     };
-    let run = match plan.route {
-        PeriodicRoute::Rhf => k_stress_rhf(&x),
-        PeriodicRoute::Uhf => k_stress_uhf(&x),
-        PeriodicRoute::Rks => k_stress_rks(&x),
-        PeriodicRoute::Uks => k_stress_uks(&x),
-        PeriodicRoute::Roks | PeriodicRoute::Rohf => k_stress_ro(&x),
+    match plan.route {
+        PeriodicRoute::Rhf => k_derivs_rhf(&x, want),
+        PeriodicRoute::Uhf => k_derivs_uhf(&x, want),
+        PeriodicRoute::Rks => k_derivs_rks(&x, want),
+        PeriodicRoute::Uks => k_derivs_uks(&x, want),
+        PeriodicRoute::Roks | PeriodicRoute::Rohf => k_derivs_ro(&x, want),
         other => Err(FerricError::General(format!(
-            "internal: k-point {} has no analytic stress",
-            other.label()
+            "internal: k-point {} has no analytic {}",
+            other.label(),
+            if want.force { "force" } else { "stress" }
         ))),
-    };
-    soft_convergence(plan, run)
+    }
+}
+
+fn k_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricError> {
+    soft_convergence(plan, k_derivs(plan, s, Want::STRESS))
 }
 
 /// The Kohn-Sham and open-shell solvers report a non-converged SCF as
@@ -1863,6 +2171,7 @@ fn soft_convergence(
                 energy: f64::NAN,
                 iterations: None,
                 converged: false,
+                grad: None,
                 sigma: None,
             })
         }
@@ -1875,12 +2184,12 @@ fn stress_run(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricError>
     if plan.kmesh.is_some() {
         k_stress(plan, s)
     } else {
-        soft_convergence(plan, gamma_stress(plan, s))
+        soft_convergence(plan, gamma_derivs(plan, s, Want::STRESS))
     }
 }
 
 /// `[cell] stress = true`: the SCF (k-point: through the retained hcore /
-/// J/K; Gamma point: [`gamma_stress`]) and its analytic stress tensor,
+/// J/K; Gamma point: [`gamma_derivs`]) and its analytic stress tensor,
 /// printed in Hartree/Bohr^3 and GPa. The SCF must converge (the library
 /// refuses a non-converged state).
 fn run_kstress(
@@ -1948,194 +2257,6 @@ fn run_kstress(
     ))
 }
 
-/// The k-point mesh and derivative budget of one force evaluation.
-struct KForceCtx<'a> {
-    plan: &'a PeriodicPlan,
-    s: &'a Setup,
-    mesh: KPointMesh,
-}
-
-impl KForceCtx<'_> {
-    /// The retained hcore and J/K are charged against the same budget.
-    fn gcfg(&self, kept: &KRetained) -> KGradConfig {
-        KGradConfig {
-            budget_bytes: Some(kept.derivative_budget(budget_bytes(self.plan))),
-            ..Default::default()
-        }
-    }
-
-    /// The XC force settings: the energy's own grid and AO truncation, and
-    /// the SCF's exxdiv (a hybrid's exact exchange feels the Madelung shift).
-    fn xc_cfg(&self, kept: &KRetained, grid: &PeriodicGridConfig, ao: f64) -> KRksGradConfig {
-        KRksGradConfig {
-            grad: self.gcfg(kept),
-            grid: KXcGrid::Atom(grid.clone()),
-            ao_threshold: ao,
-            exxdiv: Some(self.plan.exxdiv),
-            ..Default::default()
-        }
-    }
-
-    /// The binding force allowlist of this route on its J/K.
-    fn check_functional(&self, spin: DerivSpin) -> Result<(), FerricError> {
-        ferric_pbc::kxcgrad::check_deriv_functional(spin, self.s.aux.is_some(), self.functional())
-    }
-
-    fn not_converged(&self, it: usize, e: f64) -> FerricError {
-        FerricError::Convergence(format!(
-            "the k-point {} SCF did not converge in {it} iterations during the optimization \
-             (last E = {e}); a gradient at a non-stationary density is meaningless",
-            self.plan.route.label()
-        ))
-    }
-
-    fn functional(&self) -> &str {
-        self.plan.functional.as_deref().unwrap_or("LDA")
-    }
-}
-
-fn k_force_rhf(x: &KForceCtx<'_>) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
-    let (plan, s) = (x.plan, x.s);
-    let c = krhf_config(plan, s);
-    let (r, kept) = solve_krhf_keep(&s.cell, &s.prep, s.aux.as_ref(), &x.mesh, &c)?;
-    if !r.converged {
-        return Err(x.not_converged(r.iterations, r.energy));
-    }
-    let g = kpoint_rhf_gradient(
-        &s.cell,
-        &s.prep,
-        &x.mesh,
-        &c.hcore,
-        &kept.hk,
-        kept.grad_jk(s.aux.as_ref(), &c.rsgdf)?,
-        &r,
-        plan.exxdiv,
-        &x.gcfg(&kept),
-    )?;
-    Ok((r.energy, g.grad))
-}
-
-fn k_force_uhf(x: &KForceCtx<'_>) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
-    let (plan, s) = (x.plan, x.s);
-    let c = kuhf_config(plan, s);
-    let (r, kept) = solve_kuhf_keep(&s.cell, &s.prep, s.aux.as_ref(), &x.mesh, &c)?;
-    if !r.scf.converged {
-        return Err(x.not_converged(r.scf.iterations, r.scf.energy));
-    }
-    let g = kpoint_uhf_gradient(
-        &s.cell,
-        &s.prep,
-        &x.mesh,
-        &c.hcore,
-        &kept.hk,
-        kept.grad_jk(s.aux.as_ref(), &c.rsgdf)?,
-        &r.scf,
-        plan.exxdiv,
-        &x.gcfg(&kept),
-    )?;
-    Ok((r.scf.energy, g.grad))
-}
-
-fn k_force_rks(x: &KForceCtx<'_>) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
-    let (plan, s) = (x.plan, x.s);
-    let c = krks_config(plan, s);
-    // The force's own allowlist (LDA / GGA / global hybrid / SCAN, r2SCAN,
-    // TPSS / range-separated hybrid on dense J/K), independent of the energy gate in
-    // `check_kpoint_support`.
-    x.check_functional(DerivSpin::Restricted)?;
-    let (r, kept) = solve_krks_keep(&s.cell, &s.prep, s.aux.as_ref(), &x.mesh, &c)?;
-    // `solve_krks_keep` itself errors on a non-converged SCF.
-    let rcfg = x.xc_cfg(&kept, &c.grid, c.xc.ao_threshold);
-    let g = kpoint_rks_gradient(
-        &s.cell,
-        &s.prep,
-        &x.mesh,
-        &c.krhf.hcore,
-        &kept.hk,
-        kept.grad_jk(s.aux.as_ref(), &c.krhf.rsgdf)?,
-        &r.scf,
-        x.functional(),
-        &rcfg,
-    )?;
-    Ok((r.scf.energy, g.grad))
-}
-
-fn k_force_uks(x: &KForceCtx<'_>) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
-    let (plan, s) = (x.plan, x.s);
-    let c = kuks_config(plan, s);
-    x.check_functional(DerivSpin::Unrestricted)?;
-    let (r, kept) = solve_kuks_keep(&s.cell, &s.prep, s.aux.as_ref(), &x.mesh, &c)?;
-    // `solve_kuks_keep` itself errors on a non-converged SCF.
-    let gc = KUksGradConfig {
-        base: x.xc_cfg(&kept, &c.grid, c.xc.ao_threshold),
-        ..Default::default()
-    };
-    let g = kpoint_uks_gradient(
-        &s.cell,
-        &s.prep,
-        &x.mesh,
-        &c.kuhf.hcore,
-        &kept.hk,
-        kept.grad_jk(s.aux.as_ref(), &c.kuhf.rsgdf)?,
-        &r.scf,
-        x.functional(),
-        &gc,
-    )?;
-    Ok((r.scf.energy, g.grad))
-}
-
-/// ROKS (`plan.functional` set) and ROHF forces (dense-AFT and RS-GDF J/K).
-fn k_force_ro(x: &KForceCtx<'_>) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
-    let (plan, s) = (x.plan, x.s);
-    let aux = s.aux.as_ref();
-    let (energy, grad) = if plan.route == PeriodicRoute::Roks {
-        x.check_functional(DerivSpin::RestrictedOpen)?;
-        let c = kroks_config(plan, s);
-        let (r, kept) = solve_kroks_keep(&s.cell, &s.prep, aux, &x.mesh, &c)?;
-        let gc = KUksGradConfig {
-            base: x.xc_cfg(&kept, &c.grid, c.xc.ao_threshold),
-            ..Default::default()
-        };
-        let jk = kept.grad_jk(aux, &c.rohf.rsgdf)?;
-        let g = kpoint_roks_gradient(
-            &s.cell,
-            &s.prep,
-            &x.mesh,
-            &c.rohf.hcore,
-            &kept.hk,
-            jk,
-            &r.scf,
-            x.functional(),
-            &gc,
-        )?;
-        (r.scf.energy, g.grad)
-    } else {
-        let c = krohf_config(plan, s);
-        let (r, kept) = solve_krohf_keep(&s.cell, &s.prep, aux, &x.mesh, &c)?;
-        let gc = KUksGradConfig {
-            base: KRksGradConfig {
-                grad: x.gcfg(&kept),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let jk = kept.grad_jk(aux, &c.rsgdf)?;
-        let g = kpoint_rohf_gradient(
-            &s.cell,
-            &s.prep,
-            &x.mesh,
-            &c.hcore,
-            &kept.hk,
-            jk,
-            &r.scf,
-            plan.exxdiv,
-            &gc,
-        )?;
-        (r.scf.energy, g.grad)
-    };
-    Ok((energy, grad))
-}
-
 /// k-point energy and analytic force of one geometry, through the hcore
 /// output and J/K object the SCF ran on (`solve_k*_keep`). The SCF must
 /// converge: a force at a non-stationary density is meaningless.
@@ -2143,27 +2264,7 @@ fn k_energy_and_gradient(
     plan: &PeriodicPlan,
     s: &Setup,
 ) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
-    let Some((n, c)) = plan.kmesh else {
-        return Err(FerricError::General(
-            "internal: k-point gradient without kmesh".into(),
-        ));
-    };
-    let x = KForceCtx {
-        plan,
-        s,
-        mesh: KPointMesh::new(&s.cell, n, c)?,
-    };
-    match plan.route {
-        PeriodicRoute::Rhf => k_force_rhf(&x),
-        PeriodicRoute::Uhf => k_force_uhf(&x),
-        PeriodicRoute::Rks => k_force_rks(&x),
-        PeriodicRoute::Uks => k_force_uks(&x),
-        PeriodicRoute::Roks | PeriodicRoute::Rohf => k_force_ro(&x),
-        other => Err(FerricError::General(format!(
-            "internal: k-point {} has no analytic force",
-            other.label()
-        ))),
-    }
+    force_of(k_derivs(plan, s, Want::FORCE)?)
 }
 
 // ───────────────────────────────────── k-point open-shell KS / ROHF ──
@@ -2753,207 +2854,432 @@ fn grad_jk<'a>(s: &'a Setup, sys: &'a GammaSystem) -> Result<GradJk<'a>, FerricE
     })
 }
 
-/// The route's Gamma SCF on `sys` (built with `for_gradient = true`) and its
-/// analytic nuclear gradient (`ferric_pbc::grad`, dense AFT or RS-GDF J/K):
-/// `(E per cell, dE/dR natoms x 3 in Hartree/Bohr)`. The driver configs are
-/// the energy path's own ([`rks_config`] etc.), so the gradient is the
-/// derivative of the energy `task = "energy"` reports.
-fn gamma_energy_and_gradient(
-    plan: &PeriodicPlan,
-    s: &Setup,
-    sys: &GammaSystem,
-) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
-    let jk = grad_jk(s, sys)?;
-    let gcfg = GammaGradConfig {
-        budget_bytes: jk.derivative_budget(plan),
-        ..Default::default()
-    };
-    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &sys.hcfg, &sys.hc);
-    let ints = sys.ints.scf();
-    let x = plan.exxdiv;
-    let (energy, g) = match plan.route {
-        PeriodicRoute::Rhf => {
-            let scf = gamma_rhf_scf(s, sys, &gamma_scf_config(plan))?;
-            require_converged(plan, &scf)?;
-            let g = match &jk {
-                GradJk::Dense(e) => {
-                    gamma_rhf_gradient_with(cell, prep, hcfg, hc, e, &scf, x, &gcfg)?
-                }
-                GradJk::Fit(f) => {
-                    gamma_rhf_gradient_rsgdf(cell, prep, hcfg, hc, f, &scf, x, &gcfg)?
-                }
-            };
-            (scf.energy, g)
-        }
-        PeriodicRoute::Uhf => {
-            let r = gamma_uhf(cell, prep, hc, ints, &uhf_config(plan))?;
-            require_converged(plan, &r.scf)?;
-            let scf = &r.scf;
-            let g = match &jk {
-                GradJk::Dense(e) => {
-                    gamma_uhf_gradient_with(cell, prep, hcfg, hc, e, scf, x, &gcfg)?
-                }
-                GradJk::Fit(f) => gamma_uhf_gradient_rsgdf(cell, prep, hcfg, hc, f, scf, x, &gcfg)?,
-            };
-            (scf.energy, g)
-        }
-        PeriodicRoute::Rohf => {
-            let r = gamma_rohf(cell, prep, hc, ints, &rohf_config(plan))?;
-            require_converged(plan, &r.scf)?;
-            let scf = &r.scf;
-            let g = match &jk {
-                GradJk::Dense(e) => {
-                    gamma_rohf_gradient_with(cell, prep, hcfg, hc, e, scf, x, &gcfg)?
-                }
-                GradJk::Fit(f) => {
-                    gamma_rohf_gradient_rsgdf(cell, prep, hcfg, hc, f, scf, x, &gcfg)?
-                }
-            };
-            (scf.energy, g)
-        }
-        PeriodicRoute::Rks => {
-            let c = rks_config(plan);
-            let (r, rsh_k) = ferric_pbc::gamma_rsh::gamma_rks_any_keep(
-                cell,
-                prep,
-                hc,
-                ints,
-                s.aux.as_ref(),
-                rsh_sizing(plan),
-                &c,
-            )?;
-            require_converged(plan, &r.scf)?;
-            let scf = &r.scf;
-            if let Some(g) = routed_rks_gradient(plan, s, sys, &jk, scf, &c, rsh_k.as_ref())? {
-                return Ok((scf.energy, g));
-            }
-            let g = match &jk {
-                GradJk::Dense(e) => {
-                    gamma_rks_gradient_with(cell, prep, hcfg, hc, e, scf, &c, &gcfg)?
-                }
-                GradJk::Fit(f) => {
-                    gamma_rks_gradient_rsgdf(cell, prep, hcfg, hc, f, scf, &c, &gcfg)?
-                }
-            };
-            (scf.energy, g)
-        }
-        PeriodicRoute::Uks => return gamma_uks_energy_and_gradient(plan, s, sys, &jk, &gcfg),
-        PeriodicRoute::Roks => return gamma_roks_energy_and_gradient(plan, s, sys, &jk, &gcfg),
-        // Refused by `periodic_plan`.
-        PeriodicRoute::Mp2 | PeriodicRoute::Drpa => {
-            return Err(FerricError::General(format!(
-                "internal: periodic {} has no analytic gradient",
-                plan.route.label()
-            )))
-        }
-    };
-    Ok((energy, g.grad))
+/// What one Gamma derivative evaluation needs besides the SCF itself: the
+/// plan, the setup, the J/K the SCF ran on and the two derivative budgets.
+struct GammaDerivCtx<'a> {
+    plan: &'a PeriodicPlan,
+    s: &'a Setup,
+    sys: &'a GammaSystem,
+    jk: &'a GradJk<'a>,
+    gcfg: GammaGradConfig,
+    scfg: GammaStressConfig,
+    want: Want,
 }
 
-/// The Gamma UKS SCF of [`gamma_energy_and_gradient`] through the bindings'
-/// shared entry (`gamma_uks_any_keep`) and its force: a range-separated
-/// hybrid routed through the 1x1x1 k-point UKS force on the SCF's own
-/// exchange (`gamma_uks_rsh_gradient`, dense AFT or RS-GDF), anything else
-/// the native Gamma UKS force on `jk`.
-fn gamma_uks_energy_and_gradient(
-    plan: &PeriodicPlan,
-    s: &Setup,
-    sys: &GammaSystem,
-    jk: &GradJk<'_>,
-    gcfg: &GammaGradConfig,
-) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
-    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &sys.hcfg, &sys.hc);
+impl GammaDerivCtx<'_> {
+    /// The report of a converged SCF with the force and/or stress asked of it;
+    /// a non-converged one is an error when a force was asked (a gradient at a
+    /// non-stationary density is meaningless: [`require_converged`]), else the
+    /// `not_converged` report (no stress at a non-stationary density).
+    fn finish(
+        &self,
+        scf: &ScfResult,
+        grad: impl FnOnce() -> Result<ndarray::Array2<f64>, FerricError>,
+        sigma: impl FnOnce() -> Result<Mat3, FerricError>,
+    ) -> Result<KStressRun, FerricError> {
+        if !scf.converged {
+            if self.want.force {
+                require_converged(self.plan, scf)?;
+            }
+            return Ok(KStressRun::unconverged(
+                self.plan.route.label(),
+                scf.energy,
+                scf.iterations,
+            ));
+        }
+        let g = if self.want.force { Some(grad()?) } else { None };
+        let sg = if self.want.stress {
+            Some(sigma()?)
+        } else {
+            None
+        };
+        Ok(KStressRun::converged(
+            self.plan.route.label(),
+            scf.energy,
+            scf.iterations,
+            g,
+            sg,
+        ))
+    }
+}
+
+/// The route's Gamma SCF (`gamma_system(.., for_gradient = true)`, the energy
+/// path's own driver configs: [`rks_config`] etc.) and the analytic force
+/// (`ferric_pbc::grad`, dense AFT or RS-GDF J/K) and/or stress
+/// (`ferric_pbc::stress`) `want` asks of it: ONE SCF however many are asked,
+/// routed as the Python `run_*_gamma(with_stress=True)` does
+/// (`gamma_derivatives`, `gamma_rsh_derivatives`): the native Gamma entries on
+/// dense-AFT or RS-GDF J/K, a range-separated hybrid and a meta-GGA through
+/// the 1x1x1 k-point entries. The request gates (`config::check_optimize_gate`,
+/// `config::check_gamma_stress_request`) run at plan time.
+fn gamma_derivs(plan: &PeriodicPlan, s: &Setup, want: Want) -> Result<KStressRun, FerricError> {
+    let sys = gamma_system(plan, s, true)?;
+    let jk = grad_jk(s, &sys)?;
+    let budget = jk.derivative_budget(plan);
+    let x = GammaDerivCtx {
+        plan,
+        s,
+        sys: &sys,
+        jk: &jk,
+        gcfg: GammaGradConfig {
+            budget_bytes: budget,
+            ..Default::default()
+        },
+        scfg: GammaStressConfig {
+            budget_bytes: budget,
+            ..Default::default()
+        },
+        want,
+    };
+    match plan.route {
+        PeriodicRoute::Rhf => gamma_rhf_derivs(&x),
+        PeriodicRoute::Uhf => gamma_uhf_derivs(&x),
+        PeriodicRoute::Rohf => gamma_rohf_derivs(&x),
+        PeriodicRoute::Rks => gamma_rks_derivs(&x),
+        PeriodicRoute::Uks => gamma_uks_derivs(&x),
+        PeriodicRoute::Roks => gamma_roks_derivs(&x),
+        // Refused by `periodic_plan`.
+        PeriodicRoute::Mp2 | PeriodicRoute::Drpa => Err(FerricError::General(format!(
+            "internal: Gamma {} has no analytic {}",
+            plan.route.label(),
+            if want.force { "gradient" } else { "stress" }
+        ))),
+    }
+}
+
+fn gamma_rhf_derivs(x: &GammaDerivCtx<'_>) -> Result<KStressRun, FerricError> {
+    let (plan, s) = (x.plan, x.s);
+    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &x.sys.hcfg, &x.sys.hc);
+    let (xd, gcfg, scfg) = (plan.exxdiv, &x.gcfg, &x.scfg);
+    let scf = gamma_rhf_scf(s, x.sys, &gamma_scf_config(plan))?;
+    x.finish(
+        &scf,
+        || {
+            Ok(match x.jk {
+                GradJk::Dense(e) => {
+                    gamma_rhf_gradient_with(cell, prep, hcfg, hc, e, &scf, xd, gcfg)?
+                }
+                GradJk::Fit(f) => {
+                    gamma_rhf_gradient_rsgdf(cell, prep, hcfg, hc, f, &scf, xd, gcfg)?
+                }
+            }
+            .grad)
+        },
+        || {
+            Ok(match x.jk {
+                GradJk::Dense(e) => gamma_rhf_stress(cell, prep, hcfg, hc, e, &scf, xd, scfg)?,
+                GradJk::Fit(f) => gamma_rhf_stress_rsgdf(cell, prep, hcfg, hc, f, &scf, xd, scfg)?,
+            }
+            .sigma)
+        },
+    )
+}
+
+fn gamma_uhf_derivs(x: &GammaDerivCtx<'_>) -> Result<KStressRun, FerricError> {
+    let (plan, s) = (x.plan, x.s);
+    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &x.sys.hcfg, &x.sys.hc);
+    let (xd, gcfg, scfg) = (plan.exxdiv, &x.gcfg, &x.scfg);
+    let r = gamma_uhf(cell, prep, hc, x.sys.ints.scf(), &uhf_config(plan))?;
+    x.finish(
+        &r.scf,
+        || {
+            Ok(match x.jk {
+                GradJk::Dense(e) => {
+                    gamma_uhf_gradient_with(cell, prep, hcfg, hc, e, &r.scf, xd, gcfg)?
+                }
+                GradJk::Fit(f) => {
+                    gamma_uhf_gradient_rsgdf(cell, prep, hcfg, hc, f, &r.scf, xd, gcfg)?
+                }
+            }
+            .grad)
+        },
+        || {
+            Ok(match x.jk {
+                GradJk::Dense(e) => gamma_uhf_stress(cell, prep, hcfg, hc, e, &r.scf, xd, scfg)?,
+                GradJk::Fit(f) => {
+                    gamma_uhf_stress_rsgdf(cell, prep, hcfg, hc, f, &r.scf, xd, scfg)?
+                }
+            }
+            .sigma)
+        },
+    )
+}
+
+fn gamma_rohf_derivs(x: &GammaDerivCtx<'_>) -> Result<KStressRun, FerricError> {
+    let (plan, s) = (x.plan, x.s);
+    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &x.sys.hcfg, &x.sys.hc);
+    let (xd, gcfg, scfg) = (plan.exxdiv, &x.gcfg, &x.scfg);
+    let r = gamma_rohf(cell, prep, hc, x.sys.ints.scf(), &rohf_config(plan))?;
+    x.finish(
+        &r.scf,
+        || {
+            Ok(match x.jk {
+                GradJk::Dense(e) => {
+                    gamma_rohf_gradient_with(cell, prep, hcfg, hc, e, &r.scf, xd, gcfg)?
+                }
+                GradJk::Fit(f) => {
+                    gamma_rohf_gradient_rsgdf(cell, prep, hcfg, hc, f, &r.scf, xd, gcfg)?
+                }
+            }
+            .grad)
+        },
+        || match x.jk {
+            GradJk::Dense(e) => {
+                Ok(gamma_rohf_stress(cell, prep, hcfg, hc, e, &r.scf, xd, scfg)?.sigma)
+            }
+            // No native RS-GDF ROHF stress entry: the 1x1x1 k-point stress on
+            // the SCF's own fit.
+            GradJk::Fit(_) => Ok(ferric_pbc::gamma_mgga::gamma_rohf_stress_jk(
+                cell,
+                prep,
+                hcfg,
+                &r.scf,
+                xd,
+                x.jk.mgga_jk(plan),
+                &open_mgga_config(plan, x.jk),
+            )?
+            .sigma),
+        },
+    )
+}
+
+fn gamma_rks_derivs(x: &GammaDerivCtx<'_>) -> Result<KStressRun, FerricError> {
+    let (plan, s) = (x.plan, x.s);
+    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &x.sys.hcfg, &x.sys.hc);
+    let (gcfg, scfg) = (&x.gcfg, &x.scfg);
+    let c = rks_config(plan);
+    let (r, rsh_k) = ferric_pbc::gamma_rsh::gamma_rks_any_keep(
+        cell,
+        prep,
+        hc,
+        x.sys.ints.scf(),
+        s.aux.as_ref(),
+        rsh_sizing(plan),
+        &c,
+    )?;
+    x.finish(
+        &r.scf,
+        || {
+            if let Some(g) = routed_rks_gradient(plan, s, x.sys, x.jk, &r.scf, &c, rsh_k.as_ref())?
+            {
+                return Ok(g);
+            }
+            Ok(match x.jk {
+                GradJk::Dense(e) => {
+                    gamma_rks_gradient_with(cell, prep, hcfg, hc, e, &r.scf, &c, gcfg)?
+                }
+                GradJk::Fit(f) => {
+                    gamma_rks_gradient_rsgdf(cell, prep, hcfg, hc, f, &r.scf, &c, gcfg)?
+                }
+            }
+            .grad)
+        },
+        || {
+            if let Some(sigma) =
+                routed_rks_stress(plan, s, x.sys, x.jk, &r.scf, &c, rsh_k.as_ref())?
+            {
+                return Ok(sigma);
+            }
+            Ok(match x.jk {
+                GradJk::Dense(e) => gamma_rks_stress(cell, prep, hcfg, hc, e, &r.scf, &c, scfg)?,
+                GradJk::Fit(f) => {
+                    gamma_rks_stress_rsgdf(cell, prep, hcfg, hc, f, &r.scf, &c, scfg)?
+                }
+            }
+            .sigma)
+        },
+    )
+}
+
+fn gamma_uks_derivs(x: &GammaDerivCtx<'_>) -> Result<KStressRun, FerricError> {
+    let (plan, s) = (x.plan, x.s);
+    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &x.sys.hcfg, &x.sys.hc);
+    let (gcfg, scfg) = (&x.gcfg, &x.scfg);
     let c = uks_config(plan);
     let (r, rsh_k) = ferric_pbc::gamma_rsh::gamma_uks_any_keep(
         cell,
         prep,
         hc,
-        sys.ints.scf(),
+        x.sys.ints.scf(),
         s.aux.as_ref(),
         rsh_sizing(plan),
         &c,
     )?;
-    require_converged(plan, &r.scf)?;
-    let scf = &r.scf;
     // A range-separated meta-GGA (LC-TMLYP) keeps its attenuated exchange: it
-    // takes the range-separated route below, not the global-hybrid one.
-    if rsh_k.is_none() && ferric_pbc::dft::is_meta_gga_name(&c.functional) {
-        let mcfg = open_mgga_config(plan, jk);
-        let mjk = jk.mgga_jk(plan);
-        let g = ferric_pbc::gamma_mgga::gamma_uks_mgga_gradient_jk(
-            cell, prep, hcfg, scf, &c, mjk, &mcfg,
-        )?;
-        return Ok((scf.energy, g.grad));
-    }
-    let g = match (rsh_k.as_ref(), jk) {
-        (Some(ex), _) => {
-            let kg = KGradConfig {
-                budget_bytes: jk.rsh_derivative_budget(plan, ex),
-                ..Default::default()
-            };
-            ferric_pbc::gamma_rsh::gamma_uks_rsh_gradient(cell, prep, hcfg, scf, &c, ex, &kg)?.grad
-        }
-        (None, GradJk::Dense(e)) => {
-            gamma_uks_gradient_with(cell, prep, hcfg, hc, e, scf, &c, gcfg)?.grad
-        }
-        (None, GradJk::Fit(f)) => {
-            gamma_uks_gradient_rsgdf(cell, prep, hcfg, hc, f, scf, &c, gcfg)?.grad
-        }
-    };
-    Ok((scf.energy, g))
+    // takes the range-separated route, not the global-hybrid meta-GGA one (#731).
+    let meta = rsh_k.is_none() && ferric_pbc::dft::is_meta_gga_name(&c.functional);
+    x.finish(
+        &r.scf,
+        || {
+            if meta {
+                let mcfg = open_mgga_config(plan, x.jk);
+                let mjk = x.jk.mgga_jk(plan);
+                return Ok(ferric_pbc::gamma_mgga::gamma_uks_mgga_gradient_jk(
+                    cell, prep, hcfg, &r.scf, &c, mjk, &mcfg,
+                )?
+                .grad);
+            }
+            Ok(match (rsh_k.as_ref(), x.jk) {
+                (Some(ex), _) => {
+                    let kg = KGradConfig {
+                        budget_bytes: x.jk.rsh_derivative_budget(plan, ex),
+                        ..Default::default()
+                    };
+                    ferric_pbc::gamma_rsh::gamma_uks_rsh_gradient(
+                        cell, prep, hcfg, &r.scf, &c, ex, &kg,
+                    )?
+                    .grad
+                }
+                (None, GradJk::Dense(e)) => {
+                    gamma_uks_gradient_with(cell, prep, hcfg, hc, e, &r.scf, &c, gcfg)?.grad
+                }
+                (None, GradJk::Fit(f)) => {
+                    gamma_uks_gradient_rsgdf(cell, prep, hcfg, hc, f, &r.scf, &c, gcfg)?.grad
+                }
+            })
+        },
+        || {
+            if meta {
+                let mcfg = open_mgga_config(plan, x.jk);
+                let mjk = x.jk.mgga_jk(plan);
+                return Ok(ferric_pbc::gamma_mgga::gamma_uks_mgga_stress_jk(
+                    cell, prep, hcfg, &r.scf, &c, mjk, &mcfg,
+                )?
+                .sigma);
+            }
+            if let Some(ex) = rsh_k.as_ref() {
+                let kc = KStressConfig {
+                    budget_bytes: x.jk.rsh_derivative_budget(plan, ex),
+                    ..Default::default()
+                };
+                return Ok(ferric_pbc::gamma_rsh::gamma_uks_rsh_stress(
+                    cell, prep, hcfg, &r.scf, &c, ex, &kc,
+                )?
+                .sigma);
+            }
+            Ok(match x.jk {
+                GradJk::Dense(e) => gamma_uks_stress(cell, prep, hcfg, hc, e, &r.scf, &c, scfg)?,
+                GradJk::Fit(f) => {
+                    gamma_uks_stress_rsgdf(cell, prep, hcfg, hc, f, &r.scf, &c, scfg)?
+                }
+            }
+            .sigma)
+        },
+    )
 }
 
-/// The Gamma ROKS SCF of [`gamma_energy_and_gradient`] through the bindings'
-/// shared entry (`gamma_roks_any_keep`) and its force: a range-separated
-/// hybrid routed through the 1x1x1 k-point ROKS force on the SCF's own
-/// exchange (`gamma_roks_rsh_gradient`, dense AFT or RS-GDF), anything else
-/// the native Gamma ROKS force on `jk`.
-fn gamma_roks_energy_and_gradient(
-    plan: &PeriodicPlan,
-    s: &Setup,
-    sys: &GammaSystem,
-    jk: &GradJk<'_>,
-    gcfg: &GammaGradConfig,
-) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
-    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &sys.hcfg, &sys.hc);
+fn gamma_roks_derivs(x: &GammaDerivCtx<'_>) -> Result<KStressRun, FerricError> {
+    let (plan, s) = (x.plan, x.s);
+    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &x.sys.hcfg, &x.sys.hc);
+    let (gcfg, scfg) = (&x.gcfg, &x.scfg);
+    if x.want.stress {
+        // The library gate: validated range-separated hybrids and the pure
+        // SCAN / r2SCAN run; everything else is refused by name before any
+        // integral work.
+        ferric_pbc::dft::check_gamma_roks_request(
+            plan.functional.as_deref().unwrap_or("LDA"),
+            &[ferric_pbc::kxcgrad::Deriv::Stress],
+        )?;
+    }
     let c = roks_config(plan);
     let (r, rsh_k) = ferric_pbc::gamma_rsh::gamma_roks_any_keep(
         cell,
         prep,
         hc,
-        sys.ints.scf(),
+        x.sys.ints.scf(),
         s.aux.as_ref(),
         rsh_sizing(plan),
         &c,
     )?;
-    require_converged(plan, &r.scf)?;
-    let scf = &r.scf;
     // A range-separated meta-GGA (LC-TMLYP) keeps its attenuated exchange: it
-    // takes the range-separated route below, not the global-hybrid one.
-    if rsh_k.is_none() && ferric_pbc::dft::is_meta_gga_name(&c.functional) {
-        let mcfg = open_mgga_config(plan, jk);
-        let mjk = jk.mgga_jk(plan);
-        let g = ferric_pbc::gamma_mgga::gamma_roks_mgga_gradient_jk(
-            cell, prep, hcfg, scf, &c, mjk, &mcfg,
-        )?;
-        return Ok((scf.energy, g.grad));
-    }
-    let g = match (rsh_k.as_ref(), jk) {
-        (Some(ex), _) => {
-            let kg = KGradConfig {
-                budget_bytes: jk.rsh_derivative_budget(plan, ex),
-                ..Default::default()
-            };
-            ferric_pbc::gamma_rsh::gamma_roks_rsh_gradient(cell, prep, hcfg, scf, &c, ex, &kg)?.grad
-        }
-        (None, GradJk::Dense(e)) => {
-            gamma_roks_gradient_with(cell, prep, hcfg, hc, e, scf, &c, gcfg)?.grad
-        }
-        (None, GradJk::Fit(f)) => {
-            gamma_roks_gradient_rsgdf(cell, prep, hcfg, hc, f, scf, &c, gcfg)?.grad
-        }
-    };
-    Ok((scf.energy, g))
+    // takes the range-separated route, not the global-hybrid meta-GGA one (#731).
+    let meta = rsh_k.is_none() && ferric_pbc::dft::is_meta_gga_name(&c.functional);
+    x.finish(
+        &r.scf,
+        || {
+            if meta {
+                let mcfg = open_mgga_config(plan, x.jk);
+                let mjk = x.jk.mgga_jk(plan);
+                return Ok(ferric_pbc::gamma_mgga::gamma_roks_mgga_gradient_jk(
+                    cell, prep, hcfg, &r.scf, &c, mjk, &mcfg,
+                )?
+                .grad);
+            }
+            Ok(match (rsh_k.as_ref(), x.jk) {
+                (Some(ex), _) => {
+                    let kg = KGradConfig {
+                        budget_bytes: x.jk.rsh_derivative_budget(plan, ex),
+                        ..Default::default()
+                    };
+                    ferric_pbc::gamma_rsh::gamma_roks_rsh_gradient(
+                        cell, prep, hcfg, &r.scf, &c, ex, &kg,
+                    )?
+                    .grad
+                }
+                (None, GradJk::Dense(e)) => {
+                    gamma_roks_gradient_with(cell, prep, hcfg, hc, e, &r.scf, &c, gcfg)?.grad
+                }
+                (None, GradJk::Fit(f)) => {
+                    gamma_roks_gradient_rsgdf(cell, prep, hcfg, hc, f, &r.scf, &c, gcfg)?.grad
+                }
+            })
+        },
+        || {
+            if meta {
+                let mcfg = open_mgga_config(plan, x.jk);
+                let mjk = x.jk.mgga_jk(plan);
+                return Ok(ferric_pbc::gamma_mgga::gamma_roks_mgga_stress_jk(
+                    cell, prep, hcfg, &r.scf, &c, mjk, &mcfg,
+                )?
+                .sigma);
+            }
+            // A range-separated ROKS stress is the 1x1x1 k-point ROKS stress
+            // on the SCF's own exchange, dense AFT or RS-GDF.
+            if let Some(ex) = rsh_k.as_ref() {
+                let kc = KStressConfig {
+                    budget_bytes: x.jk.rsh_derivative_budget(plan, ex),
+                    ..Default::default()
+                };
+                return Ok(ferric_pbc::gamma_rsh::gamma_roks_rsh_stress(
+                    cell, prep, hcfg, &r.scf, &c, ex, &kc,
+                )?
+                .sigma);
+            }
+            match x.jk {
+                GradJk::Dense(e) => {
+                    Ok(gamma_roks_stress(cell, prep, hcfg, hc, e, &r.scf, &c, scfg)?.sigma)
+                }
+                // No native RS-GDF ROKS stress entry: the 1x1x1 k-point stress
+                // on the SCF's own fit.
+                GradJk::Fit(_) => Ok(ferric_pbc::gamma_mgga::gamma_roks_stress_jk(
+                    cell,
+                    prep,
+                    hcfg,
+                    &r.scf,
+                    &c,
+                    x.jk.mgga_jk(plan),
+                    &open_mgga_config(plan, x.jk),
+                )?
+                .sigma),
+            }
+        },
+    )
+}
+
+/// `(E per cell, dE/dR natoms x 3 in Hartree/Bohr)` of one Gamma geometry.
+fn gamma_energy_and_gradient(
+    plan: &PeriodicPlan,
+    s: &Setup,
+) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
+    force_of(gamma_derivs(plan, s, Want::FORCE)?)
+}
+
+/// `(E, dE/dR)` of a converged derivative run asked for its force.
+fn force_of(run: KStressRun) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
+    let g = run.grad.ok_or_else(|| {
+        FerricError::General("internal: a converged derivative run carries no gradient".into())
+    })?;
+    Ok((run.energy, g))
 }
 
 /// The Gamma RKS stress routed through the 1x1x1 k-point stress: a
@@ -2991,231 +3317,12 @@ fn routed_rks_stress(
     Ok(None)
 }
 
-/// A stress report of a converged Gamma SCF, or the not-converged report (no
-/// stress at a non-stationary density).
-fn gamma_stress_report(
-    plan: &PeriodicPlan,
-    scf: &ScfResult,
-    sigma: impl FnOnce() -> Result<Mat3, FerricError>,
-) -> Result<KStressRun, FerricError> {
-    if !scf.converged {
-        return Ok(KStressRun::unconverged(
-            plan.route.label(),
-            scf.energy,
-            scf.iterations,
-        ));
-    }
-    Ok(KStressRun {
-        label: plan.route.label(),
-        energy: scf.energy,
-        iterations: Some(scf.iterations),
-        converged: true,
-        sigma: Some(sigma()?),
-    })
-}
-
-/// `[cell] stress = true` at the Gamma point: the route's Gamma SCF (the
-/// energy path's own configs) and its analytic stress, routed as the Python
-/// `run_*_gamma(with_stress=True)` does (`gamma_derivatives`,
-/// `gamma_rsh_derivatives`): the native Gamma stress on dense-AFT or RS-GDF
-/// J/K, a range-separated hybrid and a meta-GGA (closed shell on either J;
-/// open-shell SCAN / r2SCAN on the dense-AFT J) through the 1x1x1 k-point
-/// stress. The request gates (`config::check_gamma_stress_request`)
-/// run at plan time.
-fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricError> {
-    let sys = gamma_system(plan, s, true)?;
-    let jk = grad_jk(s, &sys)?;
-    let scfg = GammaStressConfig {
-        budget_bytes: jk.derivative_budget(plan),
-        ..Default::default()
-    };
-    let (cell, prep, hcfg, hc) = (&s.cell, &s.prep, &sys.hcfg, &sys.hc);
-    let ints = sys.ints.scf();
-    let x = plan.exxdiv;
-    let sizing = rsh_sizing(plan);
-    let sig = |st: ferric_pbc::GammaStress| st.sigma;
-    match plan.route {
-        PeriodicRoute::Rhf => {
-            let scf = gamma_rhf_scf(s, &sys, &gamma_scf_config(plan))?;
-            gamma_stress_report(plan, &scf, || {
-                Ok(sig(match &jk {
-                    GradJk::Dense(e) => gamma_rhf_stress(cell, prep, hcfg, hc, e, &scf, x, &scfg)?,
-                    GradJk::Fit(f) => {
-                        gamma_rhf_stress_rsgdf(cell, prep, hcfg, hc, f, &scf, x, &scfg)?
-                    }
-                }))
-            })
-        }
-        PeriodicRoute::Uhf => {
-            let r = gamma_uhf(cell, prep, hc, ints, &uhf_config(plan))?;
-            gamma_stress_report(plan, &r.scf, || {
-                Ok(sig(match &jk {
-                    GradJk::Dense(e) => {
-                        gamma_uhf_stress(cell, prep, hcfg, hc, e, &r.scf, x, &scfg)?
-                    }
-                    GradJk::Fit(f) => {
-                        gamma_uhf_stress_rsgdf(cell, prep, hcfg, hc, f, &r.scf, x, &scfg)?
-                    }
-                }))
-            })
-        }
-        PeriodicRoute::Rohf => {
-            let r = gamma_rohf(cell, prep, hc, ints, &rohf_config(plan))?;
-            gamma_stress_report(plan, &r.scf, || match &jk {
-                GradJk::Dense(e) => Ok(sig(gamma_rohf_stress(
-                    cell, prep, hcfg, hc, e, &r.scf, x, &scfg,
-                )?)),
-                // No native RS-GDF ROHF stress entry: the 1x1x1 k-point
-                // stress on the SCF's own fit.
-                GradJk::Fit(_) => Ok(ferric_pbc::gamma_mgga::gamma_rohf_stress_jk(
-                    cell,
-                    prep,
-                    hcfg,
-                    &r.scf,
-                    x,
-                    jk.mgga_jk(plan),
-                    &open_mgga_config(plan, &jk),
-                )?
-                .sigma),
-            })
-        }
-        PeriodicRoute::Rks => {
-            let c = rks_config(plan);
-            let (r, rsh_k) = ferric_pbc::gamma_rsh::gamma_rks_any_keep(
-                cell,
-                prep,
-                hc,
-                ints,
-                s.aux.as_ref(),
-                sizing,
-                &c,
-            )?;
-            gamma_stress_report(plan, &r.scf, || {
-                if let Some(sigma) =
-                    routed_rks_stress(plan, s, &sys, &jk, &r.scf, &c, rsh_k.as_ref())?
-                {
-                    return Ok(sigma);
-                }
-                Ok(sig(match &jk {
-                    GradJk::Dense(e) => {
-                        gamma_rks_stress(cell, prep, hcfg, hc, e, &r.scf, &c, &scfg)?
-                    }
-                    GradJk::Fit(f) => {
-                        gamma_rks_stress_rsgdf(cell, prep, hcfg, hc, f, &r.scf, &c, &scfg)?
-                    }
-                }))
-            })
-        }
-        PeriodicRoute::Uks => {
-            let c = uks_config(plan);
-            let (r, rsh_k) = ferric_pbc::gamma_rsh::gamma_uks_any_keep(
-                cell,
-                prep,
-                hc,
-                ints,
-                s.aux.as_ref(),
-                sizing,
-                &c,
-            )?;
-            gamma_stress_report(plan, &r.scf, || {
-                if rsh_k.is_none() && ferric_pbc::dft::is_meta_gga_name(&c.functional) {
-                    let mcfg = open_mgga_config(plan, &jk);
-                    let mjk = jk.mgga_jk(plan);
-                    let st = ferric_pbc::gamma_mgga::gamma_uks_mgga_stress_jk(
-                        cell, prep, hcfg, &r.scf, &c, mjk, &mcfg,
-                    )?;
-                    return Ok(st.sigma);
-                }
-                if let Some(ex) = rsh_k.as_ref() {
-                    let kc = KStressConfig {
-                        budget_bytes: jk.rsh_derivative_budget(plan, ex),
-                        ..Default::default()
-                    };
-                    let st = ferric_pbc::gamma_rsh::gamma_uks_rsh_stress(
-                        cell, prep, hcfg, &r.scf, &c, ex, &kc,
-                    )?;
-                    return Ok(st.sigma);
-                }
-                Ok(sig(match &jk {
-                    GradJk::Dense(e) => {
-                        gamma_uks_stress(cell, prep, hcfg, hc, e, &r.scf, &c, &scfg)?
-                    }
-                    GradJk::Fit(f) => {
-                        gamma_uks_stress_rsgdf(cell, prep, hcfg, hc, f, &r.scf, &c, &scfg)?
-                    }
-                }))
-            })
-        }
-        PeriodicRoute::Roks => {
-            // The library gate: validated range-separated hybrids and the
-            // pure SCAN / r2SCAN run; everything else is refused by name
-            // before any integral work.
-            ferric_pbc::dft::check_gamma_roks_request(
-                plan.functional.as_deref().unwrap_or("LDA"),
-                &[ferric_pbc::kxcgrad::Deriv::Stress],
-            )?;
-            let c = roks_config(plan);
-            let (r, rsh_k) = ferric_pbc::gamma_rsh::gamma_roks_any_keep(
-                cell,
-                prep,
-                hc,
-                ints,
-                s.aux.as_ref(),
-                sizing,
-                &c,
-            )?;
-            gamma_stress_report(plan, &r.scf, || {
-                if rsh_k.is_none() && ferric_pbc::dft::is_meta_gga_name(&c.functional) {
-                    let mcfg = open_mgga_config(plan, &jk);
-                    let mjk = jk.mgga_jk(plan);
-                    let st = ferric_pbc::gamma_mgga::gamma_roks_mgga_stress_jk(
-                        cell, prep, hcfg, &r.scf, &c, mjk, &mcfg,
-                    )?;
-                    return Ok(st.sigma);
-                }
-                // A range-separated ROKS stress is the 1x1x1 k-point ROKS
-                // stress on the SCF's own exchange, dense AFT or RS-GDF.
-                if let Some(ex) = rsh_k.as_ref() {
-                    let kc = KStressConfig {
-                        budget_bytes: jk.rsh_derivative_budget(plan, ex),
-                        ..Default::default()
-                    };
-                    let st = ferric_pbc::gamma_rsh::gamma_roks_rsh_stress(
-                        cell, prep, hcfg, &r.scf, &c, ex, &kc,
-                    )?;
-                    return Ok(st.sigma);
-                }
-                match &jk {
-                    GradJk::Dense(e) => Ok(sig(gamma_roks_stress(
-                        cell, prep, hcfg, hc, e, &r.scf, &c, &scfg,
-                    )?)),
-                    // No native RS-GDF ROKS stress entry: the 1x1x1 k-point
-                    // stress on the SCF's own fit.
-                    GradJk::Fit(_) => Ok(ferric_pbc::gamma_mgga::gamma_roks_stress_jk(
-                        cell,
-                        prep,
-                        hcfg,
-                        &r.scf,
-                        &c,
-                        jk.mgga_jk(plan),
-                        &open_mgga_config(plan, &jk),
-                    )?
-                    .sigma),
-                }
-            })
-        }
-        PeriodicRoute::Mp2 | PeriodicRoute::Drpa => Err(FerricError::General(format!(
-            "internal: Gamma {} has no analytic stress",
-            plan.route.label()
-        ))),
-    }
-}
-
 /// `task = "optimize"`: at the Gamma point the analytic periodic force of the
 /// route (`ferric_pbc::grad`: RHF/UHF/ROHF/RKS/UKS/ROKS on dense-AFT or
 /// RS-GDF J/K); with `kmesh` the k-point RHF/UHF/RKS/UKS/ROKS/ROHF force
 /// (`k_energy_and_gradient`: `ferric_pbc::kgrad`, `::kxcgrad`) fed to ferric's
-/// Cartesian BFGS (`optimize_coordinates`) at a FIXED lattice (atoms only; no stress / lattice relaxation). Each step
+/// Cartesian BFGS (`optimize_coordinates`) at a FIXED lattice (atoms only; the
+/// lattice relaxes only with `[optimize] cell`: [`run_periodic_cell_relax`]). Each step
 /// rebuilds the cell, basis, hcore and J/K at the new positions and runs a
 /// fresh SCF, which must converge. `periodic_plan` refuses every route without
 /// an analytic force at the requested point (correlation, and any functional outside the library force gates).
@@ -3225,6 +3332,9 @@ fn run_periodic_optimize(
     s: &Setup,
 ) -> Result<(Outcome, Option<OptimizeInfo>), CliError> {
     use ferric_scf::optimize::{optimize_coordinates, CoordSystem, OptimizeConfig};
+    if let Some(cr) = plan.cell_relax.as_ref() {
+        return run_periodic_cell_relax(cfg, plan, s, cr);
+    }
     // An explicit initial_hessian = "lindh" is refused by optimize_coordinates
     // (a periodic cell has no molecular model Hessian here).
     let (initial_hessian, trust_update) = cfg.optimize.search_options()?;
@@ -3258,8 +3368,7 @@ fn run_periodic_optimize(
         let (e, g) = if plan.kmesh.is_some() {
             k_energy_and_gradient(plan, &st)?
         } else {
-            let sys = gamma_system(plan, &st, true)?;
-            gamma_energy_and_gradient(plan, &st, &sys)?
+            gamma_energy_and_gradient(plan, &st)?
         };
         let g: Vec<f64> = g.iter().copied().collect();
         evaluated.push((x.to_vec(), g.clone()));
@@ -3308,6 +3417,7 @@ fn run_periodic_optimize(
     let info = at_x.map(|(xe, g)| OptimizeInfo {
         geometry_bohr: xe.clone(),
         gradient: g.clone(),
+        cell: None,
     });
     Ok((
         Outcome {
@@ -3317,5 +3427,379 @@ fn run_periodic_optimize(
             iterations: None,
         },
         info,
+    ))
+}
+
+// ───────────────────────────────────────────── variable-cell optimization ──
+
+/// `a, b, c` (Angstrom) and `alpha, beta, gamma` (degrees) of lattice rows in Bohr.
+fn cell_parameters(l: &Mat3) -> [f64; 6] {
+    let len = |v: &[f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let ang = |u: &[f64; 3], v: &[f64; 3]| {
+        let c = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (len(u) * len(v));
+        c.clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    [
+        len(&l[0]) / ANGSTROM_TO_BOHR,
+        len(&l[1]) / ANGSTROM_TO_BOHR,
+        len(&l[2]) / ANGSTROM_TO_BOHR,
+        ang(&l[1], &l[2]),
+        ang(&l[0], &l[2]),
+        ang(&l[0], &l[1]),
+    ]
+}
+
+fn print_lattice_angstrom(l: &Mat3) {
+    for r in l {
+        println!(
+            "               [{:14.8} {:14.8} {:14.8}]",
+            r[0] / ANGSTROM_TO_BOHR,
+            r[1] / ANGSTROM_TO_BOHR,
+            r[2] / ANGSTROM_TO_BOHR
+        );
+    }
+}
+
+/// The stiffness (GPa) the initial Hessian of the cell coordinates assumes: the
+/// order of the bulk modulus of an ionic or covalent solid. Too stiff an
+/// assumption only shortens the first steps (the trust radius and the BFGS update
+/// repair it); too soft overshoots, which the ratio trust rule rejects.
+const CELL_STIFFNESS_GPA: f64 = 100.0;
+
+/// One evaluated cell of a variable-cell optimization.
+struct CellEval {
+    x: Vec<f64>,
+    energy: f64,
+    enthalpy: f64,
+    cell: ferric_pbc::cellopt::DeformedCell,
+    /// `dE/dr` in the deformed frame, flat (Hartree/Bohr per cell).
+    grad: Vec<f64>,
+    sigma: Mat3,
+    /// The stress residual the cell mode can relax, in GPa
+    /// (`CellMode::stress_residual`: `max |sym(sigma) + P I|`, or `|p - P|` for
+    /// the isotropic mode).
+    residual_gpa: f64,
+    /// `dH/dx` at `x` (the gradient the optimizer followed).
+    h_grad: Vec<f64>,
+}
+
+/// The TEST-ONLY gradient defect named by `FERRIC_TEST_CELL_GRAD_MUTATION`
+/// (the mutation anchors of `tests/periodic_cell_relax.rs`; the library twin
+/// is `ferric_pbc::cellopt::CellGradMutation`). Unset = no defect; an unknown
+/// name is an error, never a silent no-op.
+fn cell_grad_mutation() -> Result<Option<ferric_pbc::cellopt::CellGradMutation>, CliError> {
+    use ferric_pbc::cellopt::CellGradMutation as M;
+    match std::env::var("FERRIC_TEST_CELL_GRAD_MUTATION") {
+        Err(_) => Ok(None),
+        Ok(v) => match v.as_str() {
+            "" => Ok(None),
+            "sigma-sign" => Ok(Some(M::SigmaSign)),
+            "no-finvt" => Ok(Some(M::NoFInvT)),
+            "no-pressure" => Ok(Some(M::NoPressure)),
+            "atoms-unmapped" => Ok(Some(M::AtomsUnmapped)),
+            other => Err(CliError::msg(format!(
+                "FERRIC_TEST_CELL_GRAD_MUTATION = {other:?} is not a known test defect"
+            ))),
+        },
+    }
+}
+
+/// `[optimize] cell = "full" | "isotropic"`: the lattice relaxes together with
+/// the atoms, driven by the analytic stress (`ferric_pbc::cellopt`: symmetric
+/// strain of the INITIAL cell, reference-frame atoms, enthalpy
+/// `H = E + P Omega`). Each evaluation is ONE SCF at the deformed cell
+/// ([`setup_at`] with the new lattice), whose retained J/K gives both the
+/// force and the stress ([`Want::BOTH`]).
+///
+/// Smoothness: everything the setup sizes from the cell is held at the
+/// initial cell (the nuclear-attraction split `omega_bohr`, the RS-GDF
+/// `gdf_omega`, the k mesh in fractional coordinates, the basis and aux
+/// basis, the plan's grids); the truncation sets the library selects by
+/// distance (image lists, G spheres, the Ewald split of `E_nn`) are re-selected
+/// per cell at precision targets far below the optimizer's thresholds
+/// (measured: `tests/periodic_cell_relax.rs`, the strain-path continuity test).
+fn run_periodic_cell_relax(
+    cfg: &Config,
+    plan: &PeriodicPlan,
+    s: &Setup,
+    cr: &crate::config::CellRelaxPlan,
+) -> Result<(Outcome, Option<OptimizeInfo>), CliError> {
+    use ferric_pbc::cellopt::{antisymmetric_max, CellCoords};
+    use ferric_scf::optimize::{optimize_coordinates_until, CoordSystem, OptimizeConfig};
+    use std::cell::RefCell;
+    let (initial_hessian, trust_update) = cfg.optimize.search_options()?;
+    let opt_config = OptimizeConfig {
+        initial_hessian,
+        trust_update,
+        max_steps: cfg.optimize.max_steps.unwrap_or(100),
+        g_max_thresh: cfg.optimize.g_max_thresh.unwrap_or(4.5e-4),
+        g_rms_thresh: cfg.optimize.g_rms_thresh.unwrap_or(3.0e-4),
+        e_conv: cfg.optimize.e_conv.unwrap_or(1e-6),
+        trust_radius: cfg.optimize.trust_radius.unwrap_or(0.1),
+        coord_system: CoordSystem::Cartesian,
+        scf_warm_start: false,
+    };
+    let gpa = ferric_core::units::HARTREE_PER_BOHR3_TO_GPA;
+    let p_au = cr.pressure_gpa / gpa;
+    let mutation = cell_grad_mutation()?;
+    let base = s.cell.mol().clone();
+    let n_atoms = base.atoms.len();
+    let cc = CellCoords::new(cr.mode, plan.lattice_bohr, n_atoms).map_err(CliError::msg)?;
+    let pos0: Vec<f64> = base.atoms.iter().flat_map(|a| [a.x, a.y, a.zpos]).collect();
+    let x0 = cc.initial(&pos0).map_err(CliError::msg)?;
+    // The XC grid's image cutoff D is resolved ONCE, at the initial cell, and
+    // held (its automatic value is a function of the cell; a step in D is a
+    // step in the energy).
+    let grid_cutoff = if plan.route.kohn_sham() {
+        let (d0, _) = ferric_pbc::dft::resolve_neighbour_cutoff_switched(
+            &s.cell,
+            plan.neighbour_cutoff_bohr,
+            plan.neighbour_switch_bohr,
+        )
+        .map_err(|e| CliError::msg(format!("[cell]: {e}")))?;
+        Some(d0)
+    } else {
+        None
+    };
+    let evaluated: RefCell<Vec<CellEval>> = RefCell::new(Vec::new());
+    let energy_and_gradient = |x: &[f64]| -> Result<(f64, Vec<f64>), FerricError> {
+        let at = cc.physical(x)?;
+        let mut mol = base.clone();
+        for (i, a) in mol.atoms.iter_mut().enumerate() {
+            (a.x, a.y, a.zpos) = (
+                at.positions[3 * i],
+                at.positions[3 * i + 1],
+                at.positions[3 * i + 2],
+            );
+        }
+        let mut plan_x = plan.clone();
+        plan_x.lattice_bohr = at.lattice;
+        if grid_cutoff.is_some() {
+            plan_x.neighbour_cutoff_bohr = grid_cutoff;
+        }
+        let st = setup_at(&plan_x, s, mol)?;
+        let run = if plan.kmesh.is_some() {
+            k_derivs(&plan_x, &st, Want::BOTH)?
+        } else {
+            gamma_derivs(&plan_x, &st, Want::BOTH)?
+        };
+        let (Some(grad), Some(sigma)) = (run.grad, run.sigma) else {
+            return Err(FerricError::General(
+                "internal: a converged variable-cell step carries no force or stress".into(),
+            ));
+        };
+        let grad: Vec<f64> = grad.iter().copied().collect();
+        let h = CellCoords::enthalpy(run.energy, p_au, at.volume);
+        let g = cc.gradient_with(&at, &grad, &sigma, p_au, mutation)?;
+        let residual_gpa = cr.mode.stress_residual(&sigma, p_au) * gpa;
+        let [a, b, c, al, be, ga] = cell_parameters(&at.lattice);
+        println!(
+            "  eval {:3}: E = {:.10}  H = {:.10}  V = {:.5} Bohr^3  a,b,c = {a:.5} {b:.5} {c:.5} A  \
+             alpha,beta,gamma = {al:.3} {be:.3} {ga:.3}  residual = {residual_gpa:.4e} GPa",
+            evaluated.borrow().len(),
+            run.energy,
+            h,
+            at.volume,
+        );
+        evaluated.borrow_mut().push(CellEval {
+            x: x.to_vec(),
+            energy: run.energy,
+            enthalpy: h,
+            cell: at,
+            grad,
+            sigma,
+            residual_gpa,
+            h_grad: g.clone(),
+        });
+        Ok((h, g))
+    };
+    let stress_thresh = cr.stress_thresh_gpa;
+    let mut stress_ok = |x: &[f64]| -> bool {
+        evaluated
+            .borrow()
+            .iter()
+            .rev()
+            .find(|e| e.x == x)
+            .is_some_and(|e| e.residual_gpa < stress_thresh)
+    };
+    // Initial inverse Hessian: 1 for an atom (as the fixed-lattice optimizer),
+    // and for a cell coordinate the Newton value for an assumed stiffness
+    // `CELL_STIFFNESS_GPA`: `H'' = Omega0 C / L^2 = C L` for a strain times L, so
+    // `1 / (C L)` (the identity would take a solid to be 1 Hartree/Bohr^2 stiff
+    // in strain, two orders too hard, and creep).
+    let cell_h = 1.0 / (CELL_STIFFNESS_GPA / gpa * cc.length());
+    let mut inv_h = vec![1.0; 3 * n_atoms];
+    inv_h.extend(std::iter::repeat_n(cell_h, cr.mode.n_dof()));
+    print_header(cfg, plan, s);
+    let mode_name = match cr.mode {
+        ferric_pbc::cellopt::CellMode::Full => "full",
+        ferric_pbc::cellopt::CellMode::Isotropic => "isotropic",
+    };
+    println!(
+        "  task       = optimize (Cartesian BFGS, variable cell \"{mode_name}\" at P = {} GPa, \
+         analytic {} {} gradient and stress, one SCF per step)",
+        cr.pressure_gpa,
+        if plan.kmesh.is_some() {
+            "k-point"
+        } else {
+            "Gamma"
+        },
+        plan.route.label()
+    );
+    println!(
+        "  cell coordinates = strain of the initial cell times L = Omega0^(1/3) = {:.6} Bohr \
+         (initial inverse Hessian {:.3e} Bohr^2/Hartree, a {} GPa stiffness); converged on E, \
+         g_max, g_rms of the enthalpy gradient AND the stress residual (max|sigma + P| for \
+         \"full\", |pressure - P| for \"isotropic\") < {} GPa",
+        cc.length(),
+        cell_h,
+        CELL_STIFFNESS_GPA,
+        stress_thresh
+    );
+    if let Some(d) = grid_cutoff {
+        println!(
+            "  XC grid    = image cutoff D = {d:.4} Bohr held at the initial cell{}",
+            if plan.neighbour_switch_bohr > 0.0 {
+                format!(
+                    " (smooth taper of width {} Bohr)",
+                    plan.neighbour_switch_bohr
+                )
+            } else {
+                String::new()
+            }
+        );
+        if plan.neighbour_switch_bohr == 0.0 {
+            println!(
+                "  note       = [cell] neighbour_switch = 0 is a HARD grid cutoff: the energy \
+                 jumps wherever an image crosses D (measured up to 4e-5 Hartree) and the analytic \
+                 force and stress do not see the jumps; set neighbour_switch (e.g. 2 Bohr in a \
+                 unit of the cell) for a smooth surface"
+            );
+        }
+    }
+    if let Some(m) = mutation {
+        println!("  TEST HOOK  = FERRIC_TEST_CELL_GRAD_MUTATION active ({m:?}); the gradient is deliberately wrong");
+    }
+    let (x, _h, steps, converged) = optimize_coordinates_until(
+        &x0,
+        &opt_config,
+        Some(&inv_h),
+        &mut stress_ok,
+        energy_and_gradient,
+    )
+    .map_err(CliError::msg)?;
+    let evals = evaluated.into_inner();
+    let Some(fin) = evals.iter().rev().find(|e| e.x == x) else {
+        return Err(CliError::msg(
+            "internal: the returned cell was never evaluated",
+        ));
+    };
+    println!("  steps      = {steps}");
+    println!("  converged  = {converged}");
+    println!("  energy     = {:.10} Hartree/cell", fin.energy);
+    println!(
+        "  enthalpy   = {:.10} Hartree/cell (E + P Omega, P = {} GPa)",
+        fin.enthalpy, cr.pressure_gpa
+    );
+    println!("  final lattice (Angstrom, rows):");
+    print_lattice_angstrom(&fin.cell.lattice);
+    let [a, b, c, al, be, ga] = cell_parameters(&fin.cell.lattice);
+    println!("  final cell  a, b, c = {a:.6} {b:.6} {c:.6} Angstrom; alpha, beta, gamma = {al:.4} {be:.4} {ga:.4} deg");
+    println!(
+        "  final volume = {:.6} Bohr^3 = {:.6} Angstrom^3 (initial {:.6} Bohr^3)",
+        fin.cell.volume,
+        fin.cell.volume / ANGSTROM_TO_BOHR.powi(3),
+        cc.reference_volume()
+    );
+    println!("  final stress sigma = (1/Omega) dE/d(strain), Hartree/Bohr^3 (rows x, y, z):");
+    for row in &fin.sigma {
+        println!("    {:+.12e} {:+.12e} {:+.12e}", row[0], row[1], row[2]);
+    }
+    println!("  final stress (GPa):");
+    for row in &stress_gpa(&fin.sigma) {
+        println!("    {:+.8e} {:+.8e} {:+.8e}", row[0], row[1], row[2]);
+    }
+    println!(
+        "  stress asymmetry = max|sigma - sigma^T|/2 = {:.3e} GPa (a rotation torque, zero for a \
+         rotation-invariant energy; the XC grid's orientation noise otherwise; only the symmetric \
+         part drives the optimizer)",
+        antisymmetric_max(&fin.sigma) * gpa
+    );
+    println!(
+        "  final pressure = {:.6} GPa (external {} GPa); stress residual = {:.4e} GPa",
+        pressure_gpa(&fin.sigma),
+        cr.pressure_gpa,
+        fin.residual_gpa
+    );
+    let mut mol_fin = base.clone();
+    for (i, a) in mol_fin.atoms.iter_mut().enumerate() {
+        (a.x, a.y, a.zpos) = (
+            fin.cell.positions[3 * i],
+            fin.cell.positions[3 * i + 1],
+            fin.cell.positions[3 * i + 2],
+        );
+    }
+    println!("  final geometry (Angstrom, Cartesian; atoms may sit outside the reference cell):");
+    for a in &mol_fin.atoms {
+        println!(
+            "    {:<3} {:14.8} {:14.8} {:14.8}",
+            a.symbol,
+            a.x / ANGSTROM_TO_BOHR,
+            a.y / ANGSTROM_TO_BOHR,
+            a.zpos / ANGSTROM_TO_BOHR
+        );
+    }
+    let gmax = fin.grad.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    println!("  final gradient dE/dR (Hartree/Bohr per cell), max |g| = {gmax:.3e}:");
+    for (a, row) in mol_fin.atoms.iter().zip(fin.grad.chunks(3)) {
+        println!(
+            "    {:<3} {:14.8} {:14.8} {:14.8}",
+            a.symbol, row[0], row[1], row[2]
+        );
+    }
+    if !converged {
+        eprintln!(
+            "warning: the periodic variable-cell optimization did not converge in {steps} steps \
+             (stress residual = {:.3e} GPa against {} GPa; the cell and geometry above are the \
+             last accepted point)",
+            fin.residual_gpa, cr.stress_thresh_gpa
+        );
+    }
+    let evaluations = evals
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "energy": e.energy,
+                "enthalpy": e.enthalpy,
+                "volume_bohr3": e.cell.volume,
+                "lattice_bohr": e.cell.lattice,
+                "stress_residual_gpa": e.residual_gpa,
+            })
+        })
+        .collect();
+    let info = OptimizeInfo {
+        geometry_bohr: fin.cell.positions.clone(),
+        gradient: fin.grad.clone(),
+        cell: Some(CellInfo {
+            mode: mode_name,
+            pressure_gpa: cr.pressure_gpa,
+            lattice_bohr: fin.cell.lattice,
+            volume_bohr3: fin.cell.volume,
+            sigma: fin.sigma,
+            enthalpy: fin.enthalpy,
+            stress_residual_gpa: fin.residual_gpa,
+            optimizer_vector: fin.x.clone(),
+            enthalpy_gradient: fin.h_grad.clone(),
+            evaluations,
+        }),
+    };
+    Ok((
+        Outcome {
+            energy: fin.energy,
+            converged,
+            energy_is: "total",
+            iterations: None,
+        },
+        Some(info),
     ))
 }
