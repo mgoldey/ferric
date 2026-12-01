@@ -10500,11 +10500,16 @@ kind = "ccsd"
         let km_split = format!("{RSGDF}\nkmesh = [1, 1, 2]\nrange_split = true");
         assert!(ok(&opt("ksdft", &km_split, SCAN)).optimize);
         // The closed-shell SCAN0 is anchored with a split (#731); the open-shell
-        // hybrid is refused (its functional gate answers before the split gate) and
-        // the range-separated meta-GGA has no split anchor.
+        // hybrid passes its functional gate (#731) and the split gate refuses it,
+        // naming the route; the range-separated meta-GGA has no split anchor.
         assert!(ok(&opt("ksdft", &km_split, SCAN0)).optimize);
         let e = err(&opt("uhf", &km_split, SCAN0));
-        assert!(e.contains("SCAN0") && e.contains("hybrid meta-GGA"), "{e}");
+        assert!(
+            e.contains(
+                "range_split with a force or stress is not supported on the k-point UKS: SCAN0"
+            ) && e.contains("a hybrid or other meta-GGA with a split has no anchor"),
+            "{e}"
+        );
         let e = err(&opt(
             "ksdft",
             &km_split,
