@@ -2,8 +2,11 @@
 
 An [Avogadro 2](https://avogadro.cc) package plugin that runs the
 [ferric](https://github.com/mgoldey/ferric) quantum-chemistry engine from
-inside Avogadro. It needs Avogadro 2.1.0 or later and Linux x86_64, because
-ferric ships wheels for that platform only.
+inside Avogadro. It needs Avogadro 2.1.0 or later on Linux x86_64, macOS
+arm64 (Apple Silicon) or Windows x86_64, the platforms ferric ships wheels for
+(ferric 0.1.0rc12 or newer). Linux aarch64 and Intel macOS have no wheel. The
+x86_64 wheels (Linux and Windows) need a CPU with AVX2 and FMA: Intel Haswell,
+AMD Zen or later.
 
 | Avogadro feature | Where | What it does |
 |---|---|---|
@@ -33,7 +36,8 @@ The plugin is developed in the ferric repository at `plugins/avogadro-ferric`
 and mirrored, on its own, at
 [github.com/mgoldey/avogadro-ferric](https://github.com/mgoldey/avogadro-ferric).
 Either way, `pixi install` in the plugin directory installs `ferric` from PyPI
-(wheels for CPython 3.10 to 3.13, manylinux x86_64).
+(wheels for CPython 3.10 to 3.13 on manylinux x86_64, macOS arm64 and Windows
+x86_64; pixi resolves the one for your platform).
 
 **From Avogadro's online catalog.** A listing in Avogadro's plugin index has
 been submitted. Once it is listed, open Extensions > Manage Plugins… and
@@ -52,8 +56,19 @@ flatpak run --command=pixi org.openchemistry.Avogadro2 install \
 ```
 
 On a native (non-Flatpak) Avogadro the plugin directory is
-`~/.local/share/OpenChemistry/Avogadro/plugins/`, and `pixi install
---manifest-path …` runs with your own pixi.
+`~/.local/share/OpenChemistry/Avogadro/plugins/` on Linux,
+`~/Library/Application Support/OpenChemistry/Avogadro/plugins/` on macOS (quote
+it in a shell: it contains a space) and
+`%LOCALAPPDATA%\OpenChemistry\Avogadro\plugins\` on Windows (in PowerShell,
+`$env:LOCALAPPDATA\OpenChemistry\Avogadro\plugins`), and `pixi install
+--manifest-path …` runs with your own pixi. Avogadro's Extensions > Manage
+Plugins… also has an "Install from Directory" action that works on any
+platform. It links the directory when it can and copies it otherwise, so keep
+the source directory in place after installing: deleting a linked checkout
+removes the plugin. The standalone mirror is synced from this
+directory and can lag behind it; if its `pyproject.toml` does not yet list your
+platform under `[tool.pixi.workspace] platforms`, copy `plugins/avogadro-ferric`
+from a ferric checkout instead.
 
 **Using a local ferric build instead of PyPI.** Avogadro runs
 `pixi run --as-is avogadro-ferric …` in the plugin directory. Any `ferric`
@@ -69,9 +84,11 @@ pixi run --manifest-path <plugin>/pyproject.toml python -m pip install --force-r
 plugin directory.) `python -c "import ferric; print(ferric.__build__)"`
 inside the environment tells you which build is loaded.
 
-**ferric version.** The plugin requires ferric 0.1.0rc11 or newer, the first
-PyPI release with `BasisSet.shells()` and `DftResult.mo_coefficients()`, which
-Molecular Orbitals needs. With ferric 0.1.0rc10 loaded (for example an older
+**ferric version.** The plugin declares ferric 0.1.0rc12 or newer, the first
+release with macOS arm64 and Windows x86_64 wheels. The API it calls dates from
+0.1.0rc11, the first PyPI release with `BasisSet.shells()` and
+`DftResult.mo_coefficients()`, which Molecular Orbitals needs, so on Linux a
+local rc11 build also works. With ferric 0.1.0rc10 loaded (for example an older
 local build), every other command works, and Molecular Orbitals says what is
 missing and does nothing. Releases before rc10 lack other calls the plugin
 makes, such as `FrequencyResult.normal_modes`, and are not supported.
