@@ -205,8 +205,8 @@ impl GammaRoksConfig {
     ///
     /// # Level shift for `a > 0` (DIIS robustness, not a different answer)
     ///
-    /// When `functional` resolves ([`resolve_periodic_functional`], the same
-    /// name check [`gamma_roks`] runs) to an exact-exchange fraction
+    /// When `functional` resolves ([`crate::dft::resolve_gamma_open_shell_functional`], which
+    /// also accepts the SCAN0 / TPSSh hybrids) to an exact-exchange fraction
     /// `a > 0`, or is a range-separated hybrid ([`gamma_roks_rsh`]), `scf.level_shift` = [`ROKS_HYBRID_LEVEL_SHIFT`] (0.05 Ha) and
     /// `scf.max_iter` = [`ROKS_HYBRID_MAX_ITER`] (600). `a = 0` (LDA/GGA)
     /// keeps the [`GammaUksConfig::new`] SCF defaults (shift 0, 200
