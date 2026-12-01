@@ -1153,6 +1153,39 @@ pub fn check_validated_rsh_deriv(functional: &str) -> Result<(), FerricError> {
     )))
 }
 
+/// The functional gate the k-point KS derivative LIBRARY entries run
+/// themselves, so a direct library caller cannot reach a hybrid meta-GGA
+/// derivative the bindings refuse. Every entry's resolver accepts a hybrid
+/// meta-GGA (its tau terms compose with the `a * K` exchange), but only SCAN0
+/// and TPSSh on the RKS dense-AFT J/K have an anchor
+/// (`tests/pbc_kxcgrad_mgga_hybrid.rs`): SCAN0 / TPSSh on RS-GDF, SCAN0 /
+/// TPSSh on UKS / ROKS, and every other hybrid meta-GGA (M06-2X, r2SCAN0, the
+/// range-separated LC-TMLYP) are refused here by [`check_deriv_functional`]
+/// with the actual J/K kind, the same call the bindings make.
+///
+/// Scope, deliberately narrow: a functional that is NOT a hybrid meta-GGA keeps
+/// its entry's own guards (the UKS / ROKS entries refuse every unvalidated
+/// meta-GGA themselves; the RKS entries still take a raw pure `MGGA_*`
+/// component, the documented unvalidated hook the XC-only FD tests
+/// `tpss_components_xc_{force,stress}_matches_fd_of_exc` use). The Gamma routed
+/// entries ([`crate::gamma_mgga`], [`crate::gamma_rsh`]) call these entries, so
+/// they inherit the gate.
+pub(crate) fn check_entry_functional(
+    spin: DerivSpin,
+    jk: &KGradJk<'_>,
+    functional: &str,
+) -> Result<(), FerricError> {
+    let (xc, exx, rsh) = resolve_periodic_functional_rsh(functional)?;
+    let meta = xc
+        .funcs
+        .iter()
+        .any(|f| matches!(f.family(), FunctionalFamily::MetaGga));
+    if meta && (exx > 0.0 || rsh.is_some()) {
+        check_deriv_functional(spin, matches!(jk, KGradJk::RsGdf(_)), functional)?;
+    }
+    Ok(())
+}
+
 /// The k-point derivative request gate shared by the Python bindings and the
 /// CLI (so the two cannot diverge), run before any integral is built:
 /// [`check_deriv_functional`] with the request named in the caller's
@@ -1330,6 +1363,7 @@ pub fn kpoint_rks_gradient(
         jk.range_split(),
         false,
     )?;
+    check_entry_functional(DerivSpin::Restricted, &jk, functional)?;
     let (mut xc, exx, rsh) = resolve_global_or_rsh(functional)?;
     // A range-separated K carries its fractions inside the kernel: scale 1.
     let exch = if rsh.is_some() { 1.0 } else { exx };

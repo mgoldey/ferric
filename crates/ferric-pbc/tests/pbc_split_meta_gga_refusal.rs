@@ -314,3 +314,221 @@ fn roks_split_meta_gga_is_refused_and_unsplit_is_not() {
     .expect("an unsplit RS-GDF ROKS meta-GGA force stays supported");
     assert!(g.grad.iter().all(|v| v.is_finite()));
 }
+
+/// The library entries run the FUNCTIONAL gate the bindings run
+/// (`check_deriv_functional`, with the actual J/K kind), not only the split
+/// gate: an UNSPLIT RS-GDF build handed SCAN0 / TPSSh (RKS) or any open-shell
+/// hybrid meta-GGA used to pass (no split, so the split gate is silent) and
+/// returned an unanchored tau + exact-exchange derivative (#492 review). The
+/// SCF is a converged SCAN one: the gate is by name and precedes the Fock guard.
+/// The dense-AFT SCAN0 RKS force still running is
+/// `pbc_kxcgrad_mgga_hybrid.rs::dense_scan0_rks_force_still_runs`; the pure
+/// meta-GGA controls above (unsplit RS-GDF SCAN force, RKS and ROKS) are
+/// unchanged.
+#[test]
+fn unsplit_rsgdf_hybrid_meta_gga_is_refused_by_every_library_entry() {
+    let u = fx(false);
+    let grid = atom_grid();
+    let mut rcfg = krks_cfg(&u.cell, "SCAN", Jk::Gdf, &grid);
+    rcfg.krhf.rsgdf = split_cfg(false);
+    let r = solve_krks(&u.cell, &u.prep, Some(&u.aux), &u.mesh, &rcfg).unwrap();
+    let mut ucfg = kuks_cfg(&u.cell, "SCAN", Jk::Gdf, &grid);
+    ucfg.kuhf.rsgdf = split_cfg(false);
+    let ur = solve_kuks(&u.cell, &u.prep, Some(&u.aux), &u.mesh, &ucfg).unwrap();
+    let mut ocfg = ro::kroks_cfg(&u.cell, "SCAN", Jk::Gdf, &grid);
+    ocfg.rohf.rsgdf = split_cfg(false);
+    let or = solve_kroks(&u.cell, &u.prep, Some(&u.aux), &u.mesh, &ocfg).unwrap();
+    let gcfg = KUksGradConfig {
+        base: u.grad_cfg(),
+        ..Default::default()
+    };
+    let scfg = KUksStressConfig {
+        base: u.stress_cfg(),
+        ..Default::default()
+    };
+    let dense = |e: ferric_core::FerricError, f: &str, what: &str| {
+        let s = e.to_string();
+        assert!(s.contains(f) && s.contains(what), "{f}: {s}");
+    };
+    for f in ["SCAN0", "TPSSh"] {
+        let e = kpoint_rks_gradient(
+            &u.cell,
+            &u.prep,
+            &u.mesh,
+            &hcfg(),
+            &u.hk,
+            u.gjk(),
+            &r.scf,
+            f,
+            &u.grad_cfg(),
+        )
+        .expect_err("RS-GDF hybrid meta-GGA force has no anchor");
+        dense(e, f, "dense-AFT");
+        let e = kpoint_rks_stress(
+            &u.cell,
+            &u.prep,
+            &u.mesh,
+            &hcfg(),
+            &u.hk,
+            u.sjk(),
+            &r.scf,
+            f,
+            &u.stress_cfg(),
+        )
+        .expect_err("RS-GDF hybrid meta-GGA stress has no anchor");
+        dense(e, f, "dense-AFT");
+        let e = kpoint_uks_gradient(
+            &u.cell,
+            &u.prep,
+            &u.mesh,
+            &hcfg(),
+            &u.hk,
+            u.gjk(),
+            &ur.scf,
+            f,
+            &gcfg,
+        )
+        .expect_err("open-shell hybrid meta-GGA force has no anchor");
+        dense(e, f, "open-shell (UKS)");
+        let e = kpoint_uks_stress(
+            &u.cell,
+            &u.prep,
+            &u.mesh,
+            &hcfg(),
+            &u.hk,
+            u.sjk(),
+            &ur.scf,
+            f,
+            &scfg,
+        )
+        .expect_err("open-shell hybrid meta-GGA stress has no anchor");
+        dense(e, f, "open-shell (UKS)");
+        let e = kpoint_roks_gradient(
+            &u.cell,
+            &u.prep,
+            &u.mesh,
+            &hcfg(),
+            &u.hk,
+            u.gjk(),
+            &or.scf,
+            f,
+            &gcfg,
+        )
+        .expect_err("open-shell hybrid meta-GGA force has no anchor");
+        dense(e, f, "open-shell (ROKS)");
+        let e = kpoint_roks_stress(
+            &u.cell,
+            &u.prep,
+            &u.mesh,
+            &hcfg(),
+            &u.hk,
+            u.sjk(),
+            &or.scf,
+            f,
+            &scfg,
+        )
+        .expect_err("open-shell hybrid meta-GGA stress has no anchor");
+        dense(e, f, "open-shell (ROKS)");
+    }
+}
+
+/// One rule for forces and stresses: the build's range split must be the
+/// config's, in both directions. A split-BUILT source with an unsplit config
+/// used to slip past the force entries' meta-GGA split gate (it read the
+/// config's split state), while the stresses refused it (#492 review).
+#[test]
+fn a_build_config_split_mismatch_is_refused_by_forces_and_stresses() {
+    let grid = atom_grid();
+    let needle = |e: ferric_core::FerricError, built: &str| {
+        let s = e.to_string();
+        assert!(
+            s.contains(&format!("the RS-GDF build {built} the range split")),
+            "{s}"
+        );
+    };
+    // Split build, unsplit config, SCAN (passes the split gate, which reads
+    // the config): RKS and UKS force and stress.
+    let s = fx(true);
+    let mut rcfg = krks_cfg(&s.cell, "SCAN", Jk::Gdf, &grid);
+    rcfg.krhf.rsgdf = split_cfg(true);
+    let r = solve_krks(&s.cell, &s.prep, Some(&s.aux), &s.mesh, &rcfg).unwrap();
+    let mut ucfg = kuks_cfg(&s.cell, "SCAN", Jk::Gdf, &grid);
+    ucfg.kuhf.rsgdf = split_cfg(true);
+    let ur = solve_kuks(&s.cell, &s.prep, Some(&s.aux), &s.mesh, &ucfg).unwrap();
+    let unsplit_cfg = split_cfg(false);
+    let src = KRsGdfGradSource {
+        gdf: &s.gdf,
+        cfg: &unsplit_cfg,
+        aux: &s.aux,
+    };
+    let e = kpoint_rks_gradient(
+        &s.cell,
+        &s.prep,
+        &s.mesh,
+        &hcfg(),
+        &s.hk,
+        KGradJk::RsGdf(src),
+        &r.scf,
+        "SCAN",
+        &s.grad_cfg(),
+    )
+    .expect_err("a split build with an unsplit config must be refused");
+    needle(e, "ran");
+    let e = kpoint_rks_stress(
+        &s.cell,
+        &s.prep,
+        &s.mesh,
+        &hcfg(),
+        &s.hk,
+        KStressJk::RsGdf(src),
+        &r.scf,
+        "SCAN",
+        &s.stress_cfg(),
+    )
+    .expect_err("the stress refuses the same mismatch");
+    needle(e, "ran");
+    let gcfg = KUksGradConfig {
+        base: s.grad_cfg(),
+        ..Default::default()
+    };
+    let e = kpoint_uks_gradient(
+        &s.cell,
+        &s.prep,
+        &s.mesh,
+        &hcfg(),
+        &s.hk,
+        KGradJk::RsGdf(src),
+        &ur.scf,
+        "SCAN",
+        &gcfg,
+    )
+    .expect_err("a split build with an unsplit config must be refused");
+    needle(e, "ran");
+    // The reverse direction, on a global hybrid (a split meta-GGA config is
+    // the split gate's own refusal): an UNSPLIT build with a split config.
+    let u = fx(false);
+    let mut pcfg = krks_cfg(&u.cell, "PBE0", Jk::Gdf, &grid);
+    pcfg.krhf.rsgdf = split_cfg(false);
+    let pr = solve_krks(&u.cell, &u.prep, Some(&u.aux), &u.mesh, &pcfg).unwrap();
+    let split_c = split_cfg(true);
+    let src = KRsGdfGradSource {
+        gdf: &u.gdf,
+        cfg: &split_c,
+        aux: &u.aux,
+    };
+    let e = kpoint_rks_gradient(
+        &u.cell,
+        &u.prep,
+        &u.mesh,
+        &hcfg(),
+        &u.hk,
+        KGradJk::RsGdf(src),
+        &pr.scf,
+        "PBE0",
+        &u.grad_cfg(),
+    )
+    .expect_err("an unsplit build with a split config must be refused");
+    needle(e, "did not run");
+    // Control: the matching unsplit build and config still differentiate a
+    // meta-GGA (`rks_split_meta_gga_is_refused_and_unsplit_is_not`).
+}

@@ -1131,32 +1131,7 @@ pub(crate) fn grad_jk<'a>(jk: &KStressJk<'a>) -> KGradJk<'a> {
 /// only the KS stresses (RKS, UKS, ROKS) accept one.
 pub(crate) fn refuse_unsupported(who: &str, jk: &KStressJk<'_>) -> Result<(), FerricError> {
     if let KStressJk::RsGdf(src) = jk {
-        refuse_split_mismatch(who, src)?;
-    }
-    Ok(())
-}
-
-/// Range-split consistency of an RS-GDF source: the config must say "split"
-/// exactly when the build ran the split path. The strain differentiates the
-/// build's own partition from the CONFIG's, so a config that disagrees with the
-/// build in lambda, omega or precision changes the result only at the split
-/// tolerance (~1e-11 measured for lambda <= 1; lambda = 2 is ~1e-8, at the
-/// Fock-guard bar), but split vs unsplit would differentiate a different
-/// partition. No `lambda` is refused (module doc, "Range split").
-fn refuse_split_mismatch(who: &str, src: &KRsGdfGradSource<'_>) -> Result<(), FerricError> {
-    let built = !src.gdf.stats().split_counters.is_empty();
-    let cfg_split = src.cfg.gdf.range_split;
-    if built != cfg_split.is_some() {
-        return Err(FerricError::General(format!(
-            "{who}: the RS-GDF build {} the range split but the config {}; pass the config the \
-             build used",
-            if built { "ran" } else { "did not run" },
-            if cfg_split.is_some() {
-                "requests one"
-            } else {
-                "does not"
-            }
-        )));
+        crate::kgrad::refuse_split_mismatch(who, src)?;
     }
     Ok(())
 }

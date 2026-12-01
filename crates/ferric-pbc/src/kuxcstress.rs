@@ -849,6 +849,11 @@ pub fn kpoint_uks_stress(
         crate::kstress::grad_jk(&jk).range_split(),
         false,
     )?;
+    crate::kxcgrad::check_entry_functional(
+        crate::kxcgrad::DerivSpin::Unrestricted,
+        &crate::kstress::grad_jk(&jk),
+        functional,
+    )?;
     let (resp, exch, rsh) = grid_response(cell, prep, mesh, functional, cfg, "kpoint_uks_stress")?;
     uks_stress_with(
         "kpoint_uks_stress",
@@ -901,6 +906,11 @@ pub fn kpoint_roks_stress(
         functional,
         crate::kstress::grad_jk(&jk).range_split(),
         false,
+    )?;
+    crate::kxcgrad::check_entry_functional(
+        crate::kxcgrad::DerivSpin::RestrictedOpen,
+        &crate::kstress::grad_jk(&jk),
+        functional,
     )?;
     let (resp, exch, rsh) = grid_response(cell, prep, mesh, functional, cfg, "kpoint_roks_stress")?;
     uks_stress_with(

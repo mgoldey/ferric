@@ -104,7 +104,9 @@ fn hybrid_mgga_force_matches_fd_of_the_scf_energy() {
                 .energy
             };
             let fd = (e(1.0) - e(-1.0)) / (2.0 * h);
-            worst = worst.max((g[(a, x)] - fd).abs());
+            let resid = (g[(a, x)] - fd).abs();
+            assert!(resid.is_finite(), "{f}: non-finite residual {resid}");
+            worst = worst.max(resid);
         }
         eprintln!("{f}: analytic vs FD of the SCF energy worst {worst:.2e}");
         assert!(worst < FD_BAR, "{f}: {worst:e}");
@@ -121,6 +123,30 @@ fn hybrid_mgga_force_matches_fd_of_the_scf_energy() {
             .fold(0.0_f64, |m, x| m.max(x.abs()));
         eprintln!("{f}: force vs {parent} differs by {sib:.2e}");
         assert!(sib > 1e-4, "{f}: parent sibling too close");
+    }
+}
+
+/// The library entry's own functional gate (`check_deriv_functional`, the
+/// bindings' gate) must not newly refuse the validated dense-AFT SCAN0 / TPSSh
+/// RKS force (#492 review): it still runs, finite and nonzero. The FD anchor
+/// is `hybrid_mgga_force_matches_fd_of_the_scf_energy`.
+#[test]
+fn dense_scan0_rks_force_still_runs() {
+    let grid = atom_grid(20, 50, None);
+    for f in ["SCAN0", "TPSSh"] {
+        let fx = fixture_exx(
+            cell_of(&H2),
+            [1, 1, 1],
+            f,
+            Jk::Dense,
+            grid.clone(),
+            ExxDiv::Ewald,
+        );
+        let g = force(&fx);
+        assert!(
+            g.iter().all(|v| v.is_finite()) && g.iter().any(|v| v.abs() > 1e-4),
+            "{f}: {g:?}"
+        );
     }
 }
 
@@ -150,7 +176,9 @@ fn hybrid_mgga_stress_matches_fd_of_the_scf_energy() {
                 .energy
             };
             let fd = (e(1.0) - e(-1.0)) / (2.0 * h);
-            worst = worst.max((s.de_deps[i][j] - fd).abs());
+            let resid = (s.de_deps[i][j] - fd).abs();
+            assert!(resid.is_finite(), "{f}: non-finite residual {resid}");
+            worst = worst.max(resid);
         }
         eprintln!("{f}: stress vs FD of the SCF energy worst {worst:.2e}");
         assert!(worst < 5e-7, "{f}: {worst:e}");

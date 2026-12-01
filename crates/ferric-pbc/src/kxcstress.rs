@@ -838,6 +838,11 @@ pub fn kpoint_rks_stress(
         crate::kstress::grad_jk(&jk).range_split(),
         false,
     )?;
+    crate::kxcgrad::check_entry_functional(
+        crate::kxcgrad::DerivSpin::Restricted,
+        &crate::kstress::grad_jk(&jk),
+        functional,
+    )?;
     let (xc, exx, rsh) = resolve_global_mgga_stress(functional)?;
     // A range-separated K carries its fractions inside the kernel: scale 1.
     let exch = if rsh.is_some() { 1.0 } else { exx };

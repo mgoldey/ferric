@@ -1276,6 +1276,11 @@ pub fn kpoint_uks_gradient(
         jk.range_split(),
         false,
     )?;
+    crate::kxcgrad::check_entry_functional(
+        crate::kxcgrad::DerivSpin::Unrestricted,
+        &jk,
+        functional,
+    )?;
     let (resp, exch, rsh) =
         grid_response(cell, prep, mesh, functional, cfg, "kpoint_uks_gradient")?;
     uks_gradient_with(
@@ -1355,6 +1360,11 @@ impl RoParts<'_> {
             functional,
             jk.range_split(),
             false,
+        )?;
+        crate::kxcgrad::check_entry_functional(
+            crate::kxcgrad::DerivSpin::RestrictedOpen,
+            &jk,
+            functional,
         )?;
         let (resp, exch, rsh) =
             grid_response(self.cell, self.prep, self.mesh, functional, cfg, who)?;
