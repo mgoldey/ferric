@@ -1,5 +1,6 @@
 //! k-point open-shell Kohn-Sham DFT (`solve_kuks`: LDA, GGA, global hybrids,
-//! the pure SCAN / r2SCAN / TPSS meta-GGAs and the SCAN0 hybrid, energy only):
+//! the pure SCAN / r2SCAN / TPSS meta-GGAs and the SCAN0 / TPSSh / LC-TMLYP
+//! hybrids, energy only):
 //! the spin-polarized generalization of [`crate::kdft`] on the SCF skeleton
 //! of [`crate::kuscf`] (k-point UHF).
 //!
@@ -27,10 +28,11 @@
 //!
 //! Meta-GGA (issue #355): ONLY the pure SCAN / r2SCAN / TPSS (TPSS since #492:
 //! PySCF `KUKS` / `KROKS` pins, `tests/pbc_kopen_tpss.rs`) and (issue #492) the
-//! SCAN0 global hybrid, on the dense-AFT or the RS-GDF J/K (any other
-//! meta-GGA and hybrid meta-GGA, TPSSh included, are refused by name; SCAN0
-//! adds only the unchanged hybrid K scaled by a, anchored in
-//! `tests/pbc_mgga_hybrid_open.rs`, and has no force or stress; a pure
+//! SCAN0 / TPSSh global hybrids and the range-separated LC-TMLYP, on the
+//! dense-AFT or the RS-GDF J/K (any other meta-GGA and hybrid meta-GGA are
+//! refused by name; the hybrids add only the unchanged hybrid K (`a K`, or the
+//! attenuated K), anchored in `tests/pbc_mgga_hybrid_open.rs` and
+//! `tests/pbc_open_tpssh_lctmlyp.rs`, and have no force or stress; a pure
 //! meta-GGA has no exact exchange, so the J/K route enters only
 //! through `J`, and the tau path is the same object on both routes,
 //! `tests/pbc_kuks_mgga_rsgdf.rs`, issue #492). The
@@ -130,14 +132,16 @@ pub(crate) fn resolve_open_shell_k_functional(name: &str, route: &str) -> Result
         .map(|d| d.cam.is_some())
         .unwrap_or(false);
     if range_separated {
-        if crate::dft::is_meta_gga_name(name) {
-            // The range-separated meta-GGA (LC-TMLYP) energy is closed shell
-            // only (spin-resolved tau of the attenuated exchange is unvalidated).
+        if crate::dft::is_meta_gga_name(name)
+            && !crate::kxcgrad::is_validated_open_mgga_energy(name)
+        {
+            // Only the LC-TMLYP energy is validated open shell; any other
+            // range-separated meta-GGA (VV10, raw names) stays refused.
             return Err(PeriodicDftError::Unsupported {
                 feature: "range-separated meta-GGA",
                 reason: format!(
-                    "{name}: the range-separated meta-GGA energy is closed shell only \
-                     (k-point {route} is not supported)"
+                    "{name}: the range-separated meta-GGA energy is validated for \
+                     HYB_MGGA_XC_LC_TMLYP only (k-point {route})"
                 ),
             }
             .into());
@@ -148,8 +152,8 @@ pub(crate) fn resolve_open_shell_k_functional(name: &str, route: &str) -> Result
             return Err(PeriodicDftError::Unsupported {
                 feature: "meta-GGA",
                 reason: format!(
-                    "{name}: k-point {route} supports only the pure SCAN / r2SCAN / TPSS and the \
-                     SCAN0 hybrid"
+                    "{name}: k-point {route} supports only the pure SCAN / r2SCAN / TPSS, the \
+                     SCAN0 / TPSSh hybrids and LC-TMLYP"
                 ),
             }
             .into());

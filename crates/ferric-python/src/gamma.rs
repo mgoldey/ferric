@@ -589,9 +589,9 @@ pub(crate) fn parse_gamma_options(
 ///                in `timings["counters"]` ("rsgdf split ..."). With
 ///                jk="dense" it is a ValueError; with_gradient /
 ///                with_stress differentiate it on the routes the library
-///                gate (`ferric_pbc::rsgdf::split_gate`) lists (the stress of
-///                plain ROHF and of non-range-separated, non-meta-GGA Gamma
-///                ROKS has no RS-GDF entry, split or not).
+///                gate (`ferric_pbc::rsgdf::split_gate`) lists (the Gamma
+///                ROHF / ROKS stress is the routed 1x1x1 k-point stress on
+///                the SCF's own fit, `gamma_mgga::gamma_{rohf,roks}_stress_jk`).
 ///   gdf_omega    (default None) the RS-GDF Ewald split omega_gdf in **Å⁻¹**
 ///                (like `omega`; finite, > 0). None = 1 Bohr⁻¹
 ///                (`ferric_pbc::rsgdf::DEFAULT_RSGDF_OMEGA`), the default

@@ -25,9 +25,21 @@
 //! the `k = 0` ones. TPSS has the same anchors
 //! as SCAN (FD of the Gamma energy, Gamma == an independent 1x1x1 SCF and
 //! derivative: `tests/pbc_gamma_open_mgga_derivs.rs`); every other meta-GGA
-//! (a raw component name, an open-shell hybrid meta-GGA such as SCAN0 or TPSSh)
-//! is refused by the k-point gates; the closed-shell SCAN0 / TPSSh hybrids run
-//! on the dense-AFT J only (`tests/pbc_gamma_mgga_hybrid_derivs.rs`).
+//! (a raw component name, an open-shell hybrid meta-GGA such as SCAN0, TPSSh or
+//! LC-TMLYP: energies only) is refused by the k-point gates; the closed-shell
+//! SCAN0 / TPSSh hybrids run on the dense-AFT J only
+//! (`tests/pbc_gamma_mgga_hybrid_derivs.rs`).
+//!
+//! # Plain ROHF / ROKS stress on the RS-GDF J
+//!
+//! The native Gamma ROHF / ROKS stress ([`crate::stress`]) is dense-AFT only. On
+//! the RS-GDF J the stress of plain ROHF and of LDA / GGA / global-hybrid ROKS is
+//! this module's [`gamma_rohf_stress_jk`] / [`gamma_roks_stress_jk`], the same
+//! route as the meta-GGA ROKS stress (and as
+//! [`crate::gamma_rsh::gamma_roks_rsh_stress`] for a range-separated hybrid):
+//! the 1x1x1 k-point stress on the `k = 0` fit rebuilt from the SCF's own aux
+//! basis and config, with the Fock guard, the split gate and the derivative
+//! budget below. Anchors: `tests/pbc_gamma_ro_rsgdf_stress.rs`.
 //!
 //! # RS-GDF J
 //!
@@ -475,7 +487,42 @@ pub fn gamma_roks_mgga_stress_jk(
     jk: GammaMggaJk<'_>,
     cfg: &GammaMggaDerivConfig,
 ) -> Result<KUksStress, FerricError> {
-    let who = "gamma_roks_mgga_stress";
+    let io = RoStressIo {
+        cell,
+        prep,
+        hcore_cfg,
+        scf,
+    };
+    roks_stress_routed("gamma_roks_mgga_stress", &io, dft, jk, cfg)
+}
+
+/// The Gamma ROKS / ROHF result a routed stress differentiates: the cell,
+/// basis, hcore config and the converged SCF.
+#[derive(Clone, Copy)]
+struct RoStressIo<'a> {
+    cell: &'a Cell,
+    prep: &'a PreparedBasis,
+    hcore_cfg: &'a PeriodicHcoreConfig,
+    scf: &'a ScfResult,
+}
+
+/// The routed Gamma ROKS stress shared by [`gamma_roks_mgga_stress_jk`] (any
+/// meta-GGA) and [`gamma_roks_stress_jk`] (LDA, GGA, global hybrid): the 1x1x1
+/// k-point ROKS stress on the J of `jk`, `who` the entry's name in a refusal.
+/// Range-separated hybrids are refused here ([`refuse_rsh`]).
+fn roks_stress_routed(
+    who: &str,
+    io: &RoStressIo<'_>,
+    dft: &GammaRoksConfig,
+    jk: GammaMggaJk<'_>,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksStress, FerricError> {
+    let RoStressIo {
+        cell,
+        prep,
+        hcore_cfg,
+        scf,
+    } = *io;
     let o = crate::gamma_rsh::RoOnePoint::new(who, cell, prep, hcore_cfg, scf)?;
     refuse_rsh(who, &dft.functional, &cfg.kdense)?;
     let jk = route_jk(jk, &ro_build(cell, prep, &o, dft, cfg))?;
@@ -497,6 +544,88 @@ pub fn gamma_roks_mgga_stress_jk(
             dft.grid.clone(),
             dft.xc.ao_threshold,
             dft.exxdiv,
+            cfg,
+        ),
+    )
+}
+
+/// Restricted-open-shell Gamma ROKS STRESS of an LDA, GGA or global-hybrid
+/// functional (the same code as [`gamma_roks_mgga_stress_jk`], which names the
+/// meta-GGA use) on the J of `jk` ([`GammaMggaJk`]), `scf` from
+/// [`crate::rohf::gamma_roks`]: the 1x1x1 k-point ROKS stress
+/// ([`crate::kuxcstress::kpoint_roks_stress`]) on the SCF's own J, exactly as
+/// [`gamma_roks_mgga_stress_jk`] routes a meta-GGA (same `Fock` guard, same
+/// split gate, same budget charge: the routed fit and the 1x1x1 hcore are
+/// subtracted from `cfg.stress.budget_bytes`). It exists for the RS-GDF J, where
+/// the native Gamma ROKS stress ([`crate::stress::gamma_roks_stress`]) has no
+/// entry; on the dense-AFT J the native entry is the reference. A
+/// range-separated hybrid is refused (route it through
+/// [`crate::gamma_rsh::gamma_roks_rsh_stress`]).
+pub fn gamma_roks_stress_jk(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    dft: &GammaRoksConfig,
+    jk: GammaMggaJk<'_>,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksStress, FerricError> {
+    let io = RoStressIo {
+        cell,
+        prep,
+        hcore_cfg,
+        scf,
+    };
+    roks_stress_routed("gamma_roks_stress", &io, dft, jk, cfg)
+}
+
+/// Restricted-open-shell Gamma ROHF STRESS on the J of `jk`, `scf` from
+/// [`crate::rohf::gamma_rohf`] with `exxdiv` its `GammaRohfConfig::exxdiv`: the
+/// 1x1x1 k-point ROHF stress ([`crate::kuxcstress::kpoint_rohf_stress`]) on the
+/// SCF's own J, as [`gamma_roks_stress_jk`] routes ROKS (a zero XC, `a = 1`).
+/// The split gate is the ROHF row of [`crate::rsgdf::split_gate`].
+pub fn gamma_rohf_stress_jk(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    hcore_cfg: &PeriodicHcoreConfig,
+    scf: &ScfResult,
+    exxdiv: crate::dense_aft::ExxDiv,
+    jk: GammaMggaJk<'_>,
+    cfg: &GammaMggaDerivConfig,
+) -> Result<KUksStress, FerricError> {
+    let who = "gamma_rohf_stress";
+    let o = crate::gamma_rsh::RoOnePoint::new(who, cell, prep, hcore_cfg, scf)?;
+    let jk = route_jk(
+        jk,
+        &JkBuild {
+            cell,
+            prep,
+            mesh: &o.mesh,
+            hk: &o.hk,
+            exxdiv,
+            kdense: &cfg.kdense,
+            split_route: crate::rsgdf::split_gate::SplitDerivRoute::Rohf,
+            functional: "HF",
+        },
+    )?;
+    let parts = crate::kuxcstress::RoStressParts {
+        cell,
+        prep,
+        mesh: &o.mesh,
+        hcore_cfg,
+        hk: &o.hk,
+    };
+    let resident = jk.resident_bytes() + o.hk.resident_bytes();
+    parts.rohf_stress(
+        who,
+        jk.stress_jk(),
+        &o.stress_input(who)?,
+        exxdiv,
+        &open_stress_cfg(
+            resident,
+            crate::dft::PeriodicGridConfig::default(),
+            crate::dft::PeriodicXcConfig::default().ao_threshold,
+            exxdiv,
             cfg,
         ),
     )

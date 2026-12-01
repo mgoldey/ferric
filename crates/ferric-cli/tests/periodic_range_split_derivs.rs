@@ -7,7 +7,7 @@
 //! WHAT THE LIBRARY SUPPORTS (the gate is the library's, the CLI reuses it:
 //! `ferric_pbc::rsgdf::split_gate::check_range_split_deriv`): the force and
 //! stress of every SCF route, at the Gamma point (RHF, UHF, RKS, UKS: force and
-//! stress; ROHF, ROKS: force, the Gamma RO RS-GDF stress entry does not exist)
+//! stress; ROHF, ROKS: force, and stress through the routed 1x1x1 k-point stress)
 //! and at a k-point mesh, for any non-meta-GGA functional, the pure SCAN / r2SCAN / TPSS and
 //! any lambda. A hybrid meta-GGA with a split is refused, by name, before any integral.
 //!
@@ -365,8 +365,9 @@ fn gamma_uks_pbe0_split_force_and_stress_equal_the_library() {
     gamma_ks_anchor("g-uks-split", Spin::Uks, "PBE0", true, 1e-6);
 }
 
-/// Gamma-point ROHF and ROKS PBE (H3 doublet): the force on the split build (the Gamma RO
-/// RS-GDF stress entry does not exist, split or not).
+/// Gamma-point ROHF and ROKS PBE (H3 doublet): the force on the split build (their stress is
+/// the routed 1x1x1 k-point stress; its split FD is in
+/// `ferric-pbc/tests/pbc_gamma_ro_rsgdf_stress.rs`).
 #[test]
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 fn gamma_rohf_and_roks_split_forces_equal_the_library() {
@@ -536,13 +537,6 @@ fn split_derivatives_keep_the_library_refusals() {
     // before the split gate): still refused by name.
     assert!(
         e.contains("SCAN0") && e.contains("hybrid meta-GGA force and stress are not implemented"),
-        "{e}"
-    );
-    // The Gamma ROHF stress has no RS-GDF entry, split or not: the RO gate's own refusal.
-    let e = refused(&split("s-g-rohf-stress", Spin::Roks, "", "stress", false));
-    assert!(
-        e.contains("[cell] stress = true:")
-            && e.contains("ROHF/ROKS stress is implemented on the dense-AFT J/K only"),
         "{e}"
     );
 }

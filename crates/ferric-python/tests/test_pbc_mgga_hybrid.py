@@ -16,8 +16,8 @@ the bindings with no binding change; this file checks the BINDING:
   and Gamma routes against a central FD of the binding's OWN energy
   (the oracle the pins above cannot be), and the 1x1x1 mesh against the Gamma
   route.
-* The refusals that stay: TPSSh open shell, any open-shell hybrid meta-GGA
-  derivative, the RS-GDF hybrid derivatives, the other hybrid meta-GGAs.
+* The refusals that stay: any open-shell hybrid meta-GGA (SCAN0, TPSSh,
+  LC-TMLYP) derivative, the RS-GDF hybrid derivatives, the other hybrid meta-GGAs.
 """
 
 from __future__ import annotations
@@ -34,6 +34,10 @@ from test_pbc_kpoint_gradients import (  # noqa: E402,F401  (fixtures re-exporte
     _lat,
     _mol,
 )
+
+
+LC_NAME = "HYB_MGGA_XC_LC_TMLYP"
+CAM_NAME = "HYB_GGA_XC_CAM_B3LYP"
 
 
 @pytest.fixture(scope="module")
@@ -60,6 +64,16 @@ LIB = {
     "kroks-scan0": -1.6391518780541203,
     "guks-scan0": -1.5783330213721003,
     "groks-scan0": -1.576581727341162,
+    # Open-shell TPSSh and LC-TMLYP (#492): CLI == library bit for bit in
+    # periodic_mgga_hybrid_open_energy.rs.
+    "kuks-tpssh": -1.6316870248462028,
+    "kroks-tpssh": -1.6308309156765062,
+    "guks-tpssh": -1.5539255183286722,
+    "groks-tpssh": -1.5524639423038635,
+    "kuks-lctmlyp": -1.6231893437796487,
+    "kroks-lctmlyp": -1.6225409313040937,
+    "guks-lctmlyp": -1.5573791320843304,
+    "groks-lctmlyp": -1.5561958191606364,
     # HYB_MGGA_XC_LC_TMLYP, the range-separated meta-GGA (energy only).
     "krks-lctmlyp": -1.3537761421451653,
     "grks-lctmlyp": -1.5826612677995917,
@@ -125,6 +139,29 @@ def test_open_shell_scan0_energy_reaches_the_library(basis, name, fn, k):
     _check(name, _open(getattr(ferric, fn), basis, "SCAN0", k))
 
 
+@pytest.mark.parametrize(
+    "f, parent, stem", [("TPSSh", "TPSS", "tpssh"), (LC_NAME, CAM_NAME, "lctmlyp")]
+)
+@pytest.mark.parametrize(
+    "prefix, fn, k",
+    [
+        ("kuks", "run_uks_kpts", True),
+        ("kroks", "run_roks_kpts", True),
+        ("guks", "run_uks_gamma", False),
+        ("groks", "run_roks_gamma", False),
+    ],
+)
+def test_open_shell_tpssh_and_lc_tmlyp_energy_reaches_the_library(
+    basis, f, parent, stem, prefix, fn, k
+):
+    # TPSSh and LC-TMLYP open-shell ENERGIES (#492): the binding reaches the CLI
+    # == library numbers, and the pure parent / CAM-B3LYP is another energy.
+    r = _open(getattr(ferric, fn), basis, f, k)
+    _check(f"{prefix}-{stem}", r)
+    sib = _open(getattr(ferric, fn), basis, parent, k)
+    assert abs(r.energy - sib.energy) > 1e-3, f"{prefix} {f}: sibling too close"
+
+
 def test_rsgdf_fit_error_of_scan0_transfers_from_pbe0(basis):
     # SCAN0 on the RS-GDF J/K runs (closed shell, k-point UKS) with no change;
     # its anchor is the transfer one: the RS-GDF - dense-AFT gap is the J/K fit
@@ -183,8 +220,21 @@ def test_range_separated_meta_gga_derivatives_wb97mv_and_open_shell_refuse(basis
     ):
         with pytest.raises(ValueError, match=why):
             _rks_k(basis, f)
-    with pytest.raises(ValueError, match="meta-GGA"):
-        _open(ferric.run_uks_gamma, basis, LC, False)
+    # Open shell: the LC-TMLYP energy runs (test below), its force and stress
+    # are refused by name.
+    for fn in (ferric.run_uks_gamma, ferric.run_roks_gamma):
+        for d in ("with_gradient", "with_stress"):
+            with pytest.raises(ValueError, match="runs as an energy|force and stress"):
+                fn(
+                    _mol(H3, 2),
+                    _lat(4.0),
+                    basis,
+                    LC,
+                    omega=OMEGA,
+                    **GRID,
+                    **GSCF,
+                    **{d: True},
+                )
 
 
 # -------------------------------------------------- force / stress vs FD
@@ -303,37 +353,23 @@ def test_stress_trace_matches_isotropic_strain(basis):
 # ------------------------------------------------------------ refusals
 
 
-def test_open_shell_tpssh_and_every_open_shell_hybrid_derivative_refuse(basis):
+def test_every_open_shell_hybrid_meta_gga_derivative_refuses(basis):
+    # SCAN0, TPSSh and LC-TMLYP have open-shell ENERGIES (#492), no force or
+    # stress: every derivative request is a ValueError naming the gap.
     for fn, k in (
         (ferric.run_uks_gamma, False),
         (ferric.run_roks_gamma, False),
         (ferric.run_uks_kpts, True),
         (ferric.run_roks_kpts, True),
     ):
-        with pytest.raises(ValueError, match=r"only the pure SCAN / r2SCAN"):
-            _open(fn, basis, "TPSSh", k)
-        with pytest.raises(ValueError, match="meta-GGA"):
-            if k:
+        for f in ("SCAN0", "TPSSh", LC_NAME):
+            args = (_mol(H3, 2), _lat(4.0), basis, f) + (((1, 1, 2),) if k else ())
+            with pytest.raises(ValueError, match="meta-GGA|force and stress"):
                 fn(
-                    _mol(H3, 2),
-                    _lat(4.0),
-                    basis,
-                    "SCAN0",
-                    (1, 1, 2),
+                    *args,
                     omega=OMEGA,
                     **GRID,
-                    **KSCF,
-                    with_gradient=True,
-                )
-            else:
-                fn(
-                    _mol(H3, 2),
-                    _lat(4.0),
-                    basis,
-                    "SCAN0",
-                    omega=OMEGA,
-                    **GRID,
-                    **GSCF,
+                    **(KSCF if k else GSCF),
                     with_gradient=True,
                 )
 

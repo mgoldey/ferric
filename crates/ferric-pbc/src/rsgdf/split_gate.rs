@@ -11,15 +11,17 @@
 //! | route                      | Gamma point                    | k-point mesh |
 //! |----------------------------|--------------------------------|--------------|
 //! | RHF, UHF                   | force + stress                 | force + stress |
-//! | ROHF                       | force (no RS-GDF stress entry) | force + stress |
+//! | ROHF                       | force + stress                 | force + stress |
 //! | RKS, UKS (non-meta-GGA)    | force + stress                 | force + stress |
-//! | ROKS (non-meta-GGA)        | force (no RS-GDF stress entry) | force + stress |
+//! | ROKS (non-meta-GGA)        | force + stress                 | force + stress |
 //! | pure SCAN / r2SCAN / TPSS  | force + stress (RKS, UKS, ROKS) | force + stress (RKS, UKS, ROKS) |
 //! | hybrid / other meta-GGA    | refused (no split anchor)      | refused (no split anchor) |
 //!
-//! "No RS-GDF stress entry" is [`crate::stress::RO_RSGDF_STRESS_MSG`]: the
-//! Gamma ROHF / ROKS stress exists on the dense-AFT J/K only, split or not,
-//! and its own gate refuses it after this one.
+//! The Gamma ROHF / ROKS stress on a split RS-GDF J has no native entry; it is
+//! the 1x1x1 k-point stress on the SCF's own fit
+//! ([`crate::gamma_mgga::gamma_rohf_stress_jk`] /
+//! [`crate::gamma_mgga::gamma_roks_stress_jk`]), which runs this gate with
+//! `gamma_point = true` before the fit is rebuilt.
 //!
 //! The functional is not a rule here beyond the hybrid / unvalidated meta-GGA
 //! exclusion. The pure meta-GGAs are anchored (`tests/pbc_kmgga_split.rs`: a
@@ -75,7 +77,8 @@
 //!
 //! Anchors: `tests/pbc_grad_rsgdf_split.rs` (Gamma RHF / UHF force and stress),
 //! `tests/pbc_grad_rsgdf_split_ks.rs` (Gamma RKS, UKS, ROHF, ROKS force; RKS
-//! and UKS stress), `tests/pbc_krsgdf_split.rs` and `tests/pbc_kstress.rs` (k
+//! and UKS stress), `tests/pbc_gamma_ro_rsgdf_stress.rs` (Gamma ROHF, ROKS PBE0
+//! stress on the split fit, vs FD of the split Gamma energy), `tests/pbc_krsgdf_split.rs` and `tests/pbc_kstress.rs` (k
 //! RHF / UHF), `tests/pbc_kuxcstress_ro_rsgdf.rs` (k ROHF, ROKS PBE0, LDA, PBE,
 //! B3LYP), `tests/pbc_kxcgrad_hybrid.rs` and `tests/pbc_kxcstress_hybrid.rs`
 //! (k RKS PBE0, LDA, PBE, B3LYP), `tests/pbc_kuks_split.rs` (k UKS, all four

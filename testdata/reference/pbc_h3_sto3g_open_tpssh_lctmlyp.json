@@ -1,0 +1,41 @@
+{
+  "pyscf_version": "2.15.1",
+  "numpy_version": "2.4.6",
+  "cell": "H3 doublet (N_a=2, N_b=1) in the a = 4 Bohr cube, atoms (0.3,0.2,0.1),(0.3,0.2,1.5),(0.3,1.9,0.4), STO-3G H",
+  "settings": "pbc.dft.UKS / ROKS (Gamma) and KUKS / KROKS (gamma-centred 1x1x1 and 1x1x2), AFTDF + UniformGrids 61^3, exxdiv ewald, conv_tol 1e-12, cell.precision 1e-12",
+  "generator": "scripts/gen_pyscf_open_tpssh_lctmlyp_refs.py",
+  "unit": "Hartree",
+  "note": "TPSSh rows carry the 12 digits the generator printed; the LC_TMLYP rows are full precision",
+  "rows": {
+    "Gamma ROKS LC_TMLYP": {
+      "e_tot": -1.5449917692366668
+    },
+    "Gamma ROKS TPSSh": {
+      "e_tot": -1.539180950352
+    },
+    "Gamma UKS LC_TMLYP": {
+      "e_tot": -1.5461525931829412
+    },
+    "Gamma UKS TPSSh": {
+      "e_tot": -1.540608954951
+    },
+    "K111 ROKS LC_TMLYP": {
+      "e_tot": -1.5449917692366675
+    },
+    "K111 UKS LC_TMLYP": {
+      "e_tot": -1.546152593182942
+    },
+    "K112 ROKS LC_TMLYP": {
+      "e_tot": -1.6155617486056382
+    },
+    "K112 ROKS TPSSh": {
+      "e_tot": -1.621840530429
+    },
+    "K112 UKS LC_TMLYP": {
+      "e_tot": -1.6162120650727225
+    },
+    "K112 UKS TPSSh": {
+      "e_tot": -1.622706232632
+    }
+  }
+}

@@ -85,7 +85,8 @@
 //! [`crate::kuxcstress::kpoint_roks_stress`] (at Gamma the force only,
 //! [`crate::gamma_rsh::gamma_roks_rsh_gradient`]), accepted for HSE06 /
 //! CAM-B3LYP by the binding gate ([`crate::kxcgrad::check_deriv_functional`]).
-//! Range-separated meta-GGAs, VV10 and double hybrids are refused.
+//! Range-separated meta-GGAs other than the LC-TMLYP energy, VV10 and double
+//! hybrids are refused.
 //!
 //! Units: Bohr and Hartree.
 
@@ -417,9 +418,9 @@ pub fn solve_kroks_keep(
 /// evaluator): LDA, GGA, global hybrids
 /// ([`crate::dft::resolve_periodic_functional`]), range-separated hybrids
 /// ([`crate::rsh::resolve_periodic_functional_rsh`]: no range-separated
-/// meta-GGA other than the closed-shell LC-TMLYP, VV10 or double hybrid), the
+/// meta-GGA other than LC-TMLYP (energy), VV10 or double hybrid), the
 /// pure SCAN / r2SCAN / TPSS meta-GGAs (with the library force and stress, either
-/// J/K) and the SCAN0 hybrid (energy). Any other meta-GGA is refused by name.
+/// J/K) and the SCAN0 / TPSSh hybrids (energy). Any other meta-GGA is refused by name.
 pub fn resolve_kroks_functional(name: &str) -> Result<(), FerricError> {
     crate::kuks::resolve_open_shell_k_functional(name, "ROKS")
 }

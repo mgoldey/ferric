@@ -450,13 +450,6 @@ pub(crate) fn scaled(m: &Mat3, f: f64) -> Mat3 {
     o
 }
 
-/// The refusal for the one missing entry point: ROHF/ROKS stress on RS-GDF
-/// J/K (this module has dense-AFT ROHF/ROKS only). The bindings (Python, CLI)
-/// raise it before any integral work.
-pub const RO_RSGDF_STRESS_MSG: &str =
-    "the ROHF/ROKS stress is implemented on the dense-AFT J/K only (no RS-GDF \
-     ROHF/ROKS stress entry point exists); use jk=\"dense\" or drop the stress request";
-
 // ------------------------------------------------------------------ entries
 
 /// Gamma-point RHF stress on the dense-AFT J/K. Arguments as

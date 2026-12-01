@@ -3010,12 +3010,6 @@ fn gamma_stress_report(
     })
 }
 
-/// The refusal of a stress on a Gamma entry the library does not have (ROHF /
-/// ROKS on RS-GDF J/K; `resolve_stress` refuses it at plan time first).
-fn ro_rsgdf_stress_refusal() -> FerricError {
-    FerricError::General(ferric_pbc::stress::RO_RSGDF_STRESS_MSG.into())
-}
-
 /// `[cell] stress = true` at the Gamma point: the route's Gamma SCF (the
 /// energy path's own configs) and its analytic stress, routed as the Python
 /// `run_*_gamma(with_stress=True)` does (`gamma_derivatives`,
@@ -3067,7 +3061,18 @@ fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricErro
                 GradJk::Dense(e) => Ok(sig(gamma_rohf_stress(
                     cell, prep, hcfg, hc, e, &r.scf, x, &scfg,
                 )?)),
-                GradJk::Fit(_) => Err(ro_rsgdf_stress_refusal()),
+                // No native RS-GDF ROHF stress entry: the 1x1x1 k-point
+                // stress on the SCF's own fit.
+                GradJk::Fit(_) => Ok(ferric_pbc::gamma_mgga::gamma_rohf_stress_jk(
+                    cell,
+                    prep,
+                    hcfg,
+                    &r.scf,
+                    x,
+                    jk.mgga_jk(plan),
+                    &open_mgga_config(plan, &jk),
+                )?
+                .sigma),
             })
         }
         PeriodicRoute::Rks => {
@@ -3180,7 +3185,18 @@ fn gamma_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricErro
                     GradJk::Dense(e) => Ok(sig(gamma_roks_stress(
                         cell, prep, hcfg, hc, e, &r.scf, &c, &scfg,
                     )?)),
-                    GradJk::Fit(_) => Err(ro_rsgdf_stress_refusal()),
+                    // No native RS-GDF ROKS stress entry: the 1x1x1 k-point
+                    // stress on the SCF's own fit.
+                    GradJk::Fit(_) => Ok(ferric_pbc::gamma_mgga::gamma_roks_stress_jk(
+                        cell,
+                        prep,
+                        hcfg,
+                        &r.scf,
+                        &c,
+                        jk.mgga_jk(plan),
+                        &open_mgga_config(plan, &jk),
+                    )?
+                    .sigma),
                 }
             })
         }

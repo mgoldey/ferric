@@ -33,7 +33,7 @@ mesh that of the `diag(N)` supercell.
   conventions). Requires an auxiliary basis (`auxbasis`, e.g.
   `"cc-pvdz-ri"`) and is bounded by the unified memory budget
   (`[memory] budget_gb` / `memory_budget_gb`). Options: `gdf_omega` (the fit's
-  Ewald split), `range_split` (forces and stress on every Gamma and k-point route for LDA, GGA, global-hybrid functionals and the pure meta-GGAs SCAN / r2SCAN / TPSS at any lambda; the Gamma stress of plain ROHF and of non-range-separated, non-meta-GGA ROKS has no RS-GDF entry; a hybrid meta-GGA with a split is refused), `sr_column_rotation`.
+  Ewald split), `range_split` (forces and stress on every Gamma and k-point route for LDA, GGA, global-hybrid functionals and the pure meta-GGAs SCAN / r2SCAN / TPSS at any lambda; the Gamma stress of plain ROHF and of non-range-separated, non-meta-GGA ROKS is the routed 1×1×1 k-point stress on the SCF's own fit; a hybrid meta-GGA with a split is refused), `sr_column_rotation`.
 
 The nuclear attraction is split at its own `omega` (default
 `min(2.5 √π/Ω^{1/3}, ω_cap)`); any value gives the same energy up to
@@ -83,8 +83,8 @@ print(res.energy, res.stress())
 - The CLI `stress = true` runs at the Gamma point as well as with `kmesh`,
   through the same library gates as Python `with_stress=True` (at the
   Gamma point the plain ROHF and the non-range-separated, non-meta-GGA ROKS
-  stress on RS-GDF J/K stays refused by name; the ROKS SCAN / r2SCAN / TPSS
-  stress runs; the k-mesh stress runs).
+  stress on RS-GDF J/K runs as the 1×1×1 k-point stress on the SCF's own fit,
+  like the ROKS SCAN / r2SCAN / TPSS stress; the k-mesh stress runs).
 - The dense AFT builder is toy-scale by construction (memory `8 nao⁴` bytes,
   G count growing as `Ω p_max^{3/2}`); production-size cells need
   `jk = "rsgdf"`.
@@ -104,14 +104,17 @@ print(res.energy, res.stress())
   closed-shell Gamma SCAN / r2SCAN / TPSS force and stress run on either `jk`.
   The SCAN0 / TPSSh hybrid meta-GGAs have a closed-shell force and stress on
   `jk = "dense"` only (k-point and Gamma); their RS-GDF and every open-shell
-  derivative is refused by name (open-shell SCAN0 is an energy only, on the
-  dense-AFT J/K only at the Gamma point; open-shell TPSSh is refused), and the range-separated meta-GGA LC-TMLYP is a
-  closed-shell energy only.
+  derivative is refused by name (open-shell SCAN0 and TPSSh are energies only,
+  on the dense-AFT J/K only at the Gamma point), and the range-separated
+  meta-GGA LC-TMLYP is an energy only (closed shell, and open shell UKS / ROKS
+  at the Gamma point on the dense-AFT J/K and at a k-mesh).
   The Gamma-point ROKS range-separated stress (HSE06 / CAM-B3LYP) runs on
   either `jk` (`gamma_rsh::gamma_roks_rsh_stress`, the 1×1×1 k-point ROKS
   stress on the SCF's own exchange), and so does the Gamma ROKS meta-GGA stress
-  (`gamma_mgga::gamma_roks_mgga_stress_jk`); the plain Gamma ROHF / ROKS stress
-  has no RS-GDF entry. At a k-mesh every libxc range-separated GGA hybrid (wB97X
+  (`gamma_mgga::gamma_roks_mgga_stress_jk`); the plain Gamma ROHF and the
+  LDA / GGA / global-hybrid ROKS stress on RS-GDF is the same route
+  (`gamma_mgga::gamma_rohf_stress_jk` / `gamma_roks_stress_jk`; on the dense-AFT
+  J the native Gamma entry runs). At a k-mesh every libxc range-separated GGA hybrid (wB97X
   included) has a force and stress; at the Gamma point only HSE06 and
   CAM-B3LYP do.
 - Open-shell forces and stress refuse a non-stationary SCF state rather than
