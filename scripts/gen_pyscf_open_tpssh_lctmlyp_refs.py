@@ -81,17 +81,18 @@ if __name__ == "__main__":
     jobs = [j for j in jobs if only in key_of(j)]
     with Pool(4) as p:
         rows = dict(p.map(run_row, jobs))
-    if out and os.path.exists(out):
+    if only and out and os.path.exists(out):
         with open(out) as f:
             old = json.load(f)
-        # The versions are recorded once per file, so a partial run may only
-        # merge into rows generated with the same PySCF and NumPy.
+        # Only a partial run (--only) keeps old rows; the versions are recorded
+        # once per file, so it may only merge into rows generated with the same
+        # PySCF and NumPy. A full run replaces the file.
         have = (old.get("pyscf_version"), old.get("numpy_version"))
         if have != (pyscf.__version__, np.__version__):
             sys.exit(
                 f"refusing to merge into {out}: its rows were generated with "
                 f"PySCF/NumPy {have}, this run uses "
-                f"{(pyscf.__version__, np.__version__)}; regenerate every row"
+                f"{(pyscf.__version__, np.__version__)}; regenerate every row (no --only)"
             )
         rows = {**old["rows"], **rows}
     doc = {
