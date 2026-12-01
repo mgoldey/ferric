@@ -1089,6 +1089,35 @@ impl RoStressParts<'_> {
     }
 }
 
+impl RoStressParts<'_> {
+    /// The plain ROHF stress of the spin state `inp` (as [`kpoint_rohf_stress`]:
+    /// a zero XC, `a = 1`, `exxdiv` the SCF's, replacing `cfg.base.exxdiv`).
+    pub(crate) fn rohf_stress(
+        &self,
+        who: &str,
+        jk: KStressJk<'_>,
+        inp: &SpinInput<'_>,
+        exxdiv: ExxDiv,
+        cfg: &KUksStressConfig,
+    ) -> Result<KUksStress, FerricError> {
+        let mut c = cfg.clone();
+        c.base.exxdiv = Some(exxdiv);
+        uks_stress_with(
+            who,
+            self.cell,
+            self.prep,
+            self.mesh,
+            self.hcore_cfg,
+            self.hk,
+            jk,
+            inp,
+            &NullXcPol,
+            (1.0, None),
+            &c,
+        )
+    }
+}
+
 fn uks_input(scf: &KUScfResult) -> SpinInput<'_> {
     SpinInput {
         da: &scf.density_alpha,

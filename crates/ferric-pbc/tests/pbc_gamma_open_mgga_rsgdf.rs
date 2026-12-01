@@ -541,19 +541,23 @@ fn gate_admits_the_pure_open_mggas_on_rsgdf_and_refuses_the_hybrid() {
             check_gamma_roks_request(f, d).unwrap_or_else(|e| panic!("ROKS {f}: {e}"));
         }
     }
-    // SCAN0: dense-AFT energy only.
+    // SCAN0, TPSSh and LC-TMLYP: dense-AFT energy only.
     for route in ["UKS", "ROKS"] {
-        check_gamma_open_mgga_jk("SCAN0", route, false).unwrap();
-        let e = check_gamma_open_mgga_jk("SCAN0", route, true)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("validated on the dense-AFT J/K only"), "{e}");
+        for f in ["SCAN0", "TPSSh", "HYB_MGGA_XC_LC_TMLYP"] {
+            check_gamma_open_mgga_jk(f, route, false).unwrap();
+            let e = check_gamma_open_mgga_jk(f, route, true)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("validated on the dense-AFT J/K only"),
+                "{f}: {e}"
+            );
+        }
     }
     for gate in [check_gamma_uks_request, check_gamma_roks_request] {
-        for f in ["MGGA_X_TPSS", "TPSSh"] {
-            let e = gate(f, &[]).unwrap_err().to_string();
-            assert!(e.contains("unsupported at the Gamma-point"), "{f}: {e}");
-        }
+        let f = "MGGA_X_TPSS";
+        let e = gate(f, &[]).unwrap_err().to_string();
+        assert!(e.contains("unsupported at the Gamma-point"), "{f}: {e}");
     }
     check_gamma_open_mgga_jk("PBE", "UKS", true).unwrap();
 }

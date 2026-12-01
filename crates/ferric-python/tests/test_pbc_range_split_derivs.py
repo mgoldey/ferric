@@ -717,21 +717,28 @@ def test_a_meta_gga_with_a_split_is_refused_with_the_library_wording(basis, kw):
     )
 
 
-def test_the_gamma_rohf_stress_on_rs_gdf_keeps_its_own_refusal(basis):
-    """No Gamma RS-GDF ROHF stress entry exists, split or not: the split gate
-    passes the request and the RO gate refuses it (one wording for both)."""
-    with pytest.raises(
-        ValueError, match="ROHF/ROKS stress is implemented on the dense-AFT"
-    ):
-        _gamma(
-            "run_rohf_gamma",
-            H3_ATOMS,
-            basis,
-            mult=2,
-            a=H3_A,
-            with_stress=True,
-            **SPLIT,
-        )
+def test_the_gamma_rohf_stress_on_a_split_rs_gdf_is_the_one_point_k_stress(basis):
+    """The Gamma ROHF stress on RS-GDF has no native entry; it is the routed
+    1x1x1 k-point stress on the SCF's own (split) fit, so with the split on it
+    equals the binding's own (1, 1, 1) split k-point ROHF stress, and it is the
+    split gate (not a missing entry) that admits it."""
+    g = _gamma(
+        "run_rohf_gamma", H3_ATOMS, basis, mult=2, a=H3_A, with_stress=True, **SPLIT
+    )
+    k = _k(
+        "run_rohf_kpts",
+        H3_ATOMS,
+        basis,
+        mult=2,
+        a=H3_A,
+        mesh=(1, 1, 1),
+        with_stress=True,
+        **SPLIT,
+    )
+    d = float(np.abs(g.stress() - k.stress()).max())
+    print(f"split Gamma ROHF vs (1, 1, 1) k-point stress: {d:.2e}")
+    assert np.abs(g.stress()).max() > 1e-3
+    assert d < 1e-7
 
 
 def test_a_split_with_no_derivative_request_is_unchanged(basis):

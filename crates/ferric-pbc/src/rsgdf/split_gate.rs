@@ -11,25 +11,16 @@
 //! | route                      | Gamma point                    | k-point mesh |
 //! |----------------------------|--------------------------------|--------------|
 //! | RHF, UHF                   | force + stress                 | force + stress |
-//! | ROHF                       | force (no RS-GDF stress entry) | force + stress |
+//! | ROHF                       | force + stress                 | force + stress |
 //! | RKS, UKS (non-meta-GGA)    | force + stress                 | force + stress |
-//! | ROKS (non-meta-GGA)        | force (no RS-GDF stress entry) | force + stress |
+//! | ROKS (non-meta-GGA)        | force + stress                 | force + stress |
 //! | any meta-GGA               | refused (no split anchor)      | refused (no split anchor) |
 //!
-//! "No RS-GDF stress entry" is [`crate::stress::RO_RSGDF_STRESS_MSG`]: the
-//! Gamma ROHF / ROKS stress exists on the dense-AFT J/K only, split or not,
-//! and its own gate refuses it after this one.
-//!
-//! The functional is not a rule here beyond the meta-GGA exclusion. The split
-//! enters the derivative only through the fit pass (the kept SR walks, the
-//! moved G-space blocks with `v_SR`, the smooth-piece overlap, the split
-//! G = 0 term), which sees the functional only through the exact-exchange
-//! fraction `a` that scales the fit's K pieces; the XC term is the unsplit
-//! one. The anchors cover `a = 0` (LDA, PBE), `a = 0.25` (PBE0) and
-//! `a = 0.2` (B3LYP); what a functional beyond the global GGAs and hybrids is
-//! allowed to do is the functional gate's decision
-//! (`kxcgrad::check_deriv_functional`, `dft::check_gamma_*_request`), run
-//! beside this one.
+//! The Gamma ROHF / ROKS stress on a split RS-GDF J has no native entry; it is
+//! the 1x1x1 k-point stress on the SCF's own fit
+//! ([`crate::gamma_mgga::gamma_rohf_stress_jk`] /
+//! [`crate::gamma_mgga::gamma_roks_stress_jk`]), which runs this gate with
+//! `gamma_point = true` before the fit is rebuilt.
 //!
 //! A range-separated hybrid (HSE06, CAM-B3LYP) with a split is a supported
 //! pair: the split partitions the SHORT-RANGE real-space sums of the
@@ -70,7 +61,8 @@
 //!
 //! Anchors: `tests/pbc_grad_rsgdf_split.rs` (Gamma RHF / UHF force and stress),
 //! `tests/pbc_grad_rsgdf_split_ks.rs` (Gamma RKS, UKS, ROHF, ROKS force; RKS
-//! and UKS stress), `tests/pbc_krsgdf_split.rs` and `tests/pbc_kstress.rs` (k
+//! and UKS stress), `tests/pbc_gamma_ro_rsgdf_stress.rs` (Gamma ROHF, ROKS PBE0
+//! stress on the split fit, vs FD of the split Gamma energy), `tests/pbc_krsgdf_split.rs` and `tests/pbc_kstress.rs` (k
 //! RHF / UHF), `tests/pbc_kuxcstress_ro_rsgdf.rs` (k ROHF, ROKS PBE0, LDA, PBE,
 //! B3LYP), `tests/pbc_kxcgrad_hybrid.rs` and `tests/pbc_kxcstress_hybrid.rs`
 //! (k RKS PBE0, LDA, PBE, B3LYP), `tests/pbc_kuks_split.rs` (k UKS, all four

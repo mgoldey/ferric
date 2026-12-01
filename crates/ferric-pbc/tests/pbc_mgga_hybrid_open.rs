@@ -7,8 +7,9 @@
 //! exchange is the unchanged open-shell hybrid K (`a * K[D_sigma]`), the
 //! semilocal part is SCAN's spin-resolved tau path
 //! (`PeriodicXc::eval_polarized`), validated for SCAN / r2SCAN in
-//! `pbc_gamma_open_mgga.rs`. TPSSh needs TPSS's polarized tau (unvalidated)
-//! and stays refused open-shell (`tpssh_open_shell_and_hybrid_derivatives_refuse`).
+//! `pbc_gamma_open_mgga.rs`. TPSSh and LC-TMLYP open shell (energies) are
+//! pinned in `pbc_open_tpssh_lctmlyp.rs`; the force and stress of every
+//! open-shell hybrid meta-GGA stay refused (`open_hybrid_derivatives_refuse`).
 //!
 //! Anchors: PySCF `pbc.dft.UKS` / `ROKS` (H3 doublet, 61^3, bar 1e-9,
 //! `scripts/gen_pyscf_gamma_open_mgga_hybrid_refs.py`); Gamma == the 1x1x1
@@ -149,35 +150,12 @@ fn singlet_scan0_uks_and_roks_are_rks() {
     assert!(u.s2.abs() < 1e-8);
 }
 
-/// TPSSh stays closed-shell only (TPSS's spin-resolved tau is unvalidated),
-/// and an open-shell hybrid meta-GGA's force and stress stay refused on every
-/// library gate (the bindings call these).
+/// An open-shell hybrid meta-GGA's force and stress stay refused on every
+/// library gate (the bindings call these); the energy request passes.
 #[test]
-fn tpssh_open_shell_and_hybrid_derivatives_refuse() {
+fn open_hybrid_derivatives_refuse() {
     use ferric_pbc::dft::{check_gamma_roks_request, check_gamma_uks_request};
     use ferric_pbc::kxcgrad::{check_deriv_functional, Deriv, DerivSpin};
-    let su = setup(h3_doublet());
-    let gcfg = grid_cfg(20, 50);
-    let e = gamma_uks(
-        &su.cell,
-        &su.prep,
-        &su.hc,
-        ints(&su),
-        &uks_cfg("TPSSh", gcfg.clone()),
-    )
-    .expect_err("TPSSh UKS")
-    .to_string();
-    assert!(e.contains("only the pure SCAN / r2SCAN"), "UKS TPSSh: {e}");
-    let e = gamma_roks(
-        &su.cell,
-        &su.prep,
-        &su.hc,
-        ints(&su),
-        &roks_cfg("TPSSh", gcfg),
-    )
-    .expect_err("TPSSh ROKS")
-    .to_string();
-    assert!(e.contains("only the pure SCAN / r2SCAN"), "ROKS TPSSh: {e}");
     for f in ["SCAN0", "TPSSh"] {
         // Closed shell has the force and stress (pbc_kxcgrad_mgga_hybrid.rs);
         // both open-shell spin states refuse by name.
@@ -196,9 +174,9 @@ fn tpssh_open_shell_and_hybrid_derivatives_refuse() {
             assert!(check_gamma_roks_request(f, &[d]).is_err(), "{f} roks");
         }
     }
-    // The energy request is accepted for SCAN0 open shell, refused for TPSSh.
-    assert!(check_gamma_uks_request("SCAN0", &[]).is_ok());
-    assert!(check_gamma_roks_request("SCAN0", &[]).is_ok());
-    assert!(check_gamma_uks_request("TPSSh", &[]).is_err());
-    assert!(check_gamma_roks_request("TPSSh", &[]).is_err());
+    // The energy request is accepted for every open-shell hybrid meta-GGA.
+    for f in ["SCAN0", "TPSSh"] {
+        assert!(check_gamma_uks_request(f, &[]).is_ok(), "{f}");
+        assert!(check_gamma_roks_request(f, &[]).is_ok(), "{f}");
+    }
 }

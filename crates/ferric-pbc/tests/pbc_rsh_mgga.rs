@@ -20,7 +20,8 @@
 //!
 //! wB97M-V (the other range-separated meta-GGA ferric resolves) needs VV10,
 //! which has no periodic NLC grid: it stays refused, with the evidence below.
-//! Force, stress and open shell stay refused (`refusals_stay`).
+//! Force and stress stay refused (`refusals_stay`); the open-shell energy is
+//! pinned in `pbc_open_tpssh_lctmlyp.rs`.
 
 mod common;
 #[path = "pbc_krks_support/mod.rs"]
@@ -148,12 +149,13 @@ fn refusals_stay() {
             .to_string();
         assert!(e.contains("range-separated hybrid force and stress"), "{e}");
     }
-    // Open shell: the polarized tau term is unvalidated for this functional.
-    let e = check_gamma_uks_request(NAME, &[]).unwrap_err().to_string();
-    assert!(
-        e.contains("range-separated") || e.contains("meta-GGA"),
-        "{e}"
-    );
+    // Open shell: the energy runs (`pbc_open_tpssh_lctmlyp.rs`), the force and
+    // stress are refused by name.
+    check_gamma_uks_request(NAME, &[]).unwrap();
+    for d in [Deriv::Force, Deriv::Stress] {
+        let e = check_gamma_uks_request(NAME, &[d]).unwrap_err().to_string();
+        assert!(e.contains("range-separated hybrid force and stress"), "{e}");
+    }
     // wB97M-V: VV10, no periodic NLC grid. Other range-separated meta-GGAs
     // (raw GAS22, M11 names) are refused by name.
     for f in ["wB97M-V", "HYB_MGGA_XC_GAS22", "HYB_MGGA_X_M11"] {

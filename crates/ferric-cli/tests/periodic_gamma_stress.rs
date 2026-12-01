@@ -18,8 +18,9 @@
 //! bits (a different functional or SCF family), so a mis-route that sends two
 //! methods to one stress entry cannot pass by comparing a number with itself.
 //! The refusals the library keeps are exact-substring tests at the end; the
-//! policy lives in the library gates (`check_gamma_{rks,uks,roks}_request`,
-//! `RO_RSGDF_STRESS_MSG`), which the CLI reuses.
+//! policy lives in the library gates (`check_gamma_{rks,uks,roks}_request`),
+//! which the CLI reuses. The ROHF / ROKS stress on RS-GDF J/K is no longer
+//! refused: it is the routed 1x1x1 stress (`periodic_gamma_ro_rsgdf_stress.rs`).
 
 mod open_rsh_cli;
 use open_rsh_cli::*;
@@ -450,16 +451,6 @@ fn gamma_stress_keeps_the_library_refusals() {
         e.contains(pre) && e.contains("validated for HSE06 / CAM-B3LYP"),
         "{e}"
     );
-    // ROHF / ROKS stress on RS-GDF J/K: no Rust entry point.
-    let ro = "the ROHF/ROKS stress is implemented on the dense-AFT J/K only (no RS-GDF \
-              ROHF/ROKS stress entry point exists); use jk=\"dense\" or drop the stress request";
-    for (tag, f) in [("r-rohf-gdf", ""), ("r-roks-gdf", "PBE")] {
-        let e = refused(&Run {
-            rsgdf: true,
-            ..gamma(tag, Spin::Roks, f)
-        });
-        assert!(e.contains(&format!("{pre}{ro}")), "{tag}: {e}");
-    }
     // Closed-shell Gamma TPSS on RS-GDF runs (SCAN / r2SCAN / TPSS,
     // `periodic_gamma_mgga_derivs.rs`); a raw component name is refused.
     let e = refused(&Run {

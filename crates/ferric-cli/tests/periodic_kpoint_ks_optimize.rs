@@ -168,7 +168,7 @@ fn unsupported_kohn_sham_routes_are_refused_with_exact_messages() {
         ),
         "{e}"
     );
-    // Open-shell TPSSh has no energy (open-shell SCAN0 has an energy, no force).
+    // Open-shell TPSSh has an energy (#492) and no force: the optimize gate refuses it.
     let mut i = loose_input("uks-tpssh", "TPSSh", "[1, 1, 2]", DENSE);
     i.xyz = xyz(&[[0.0, 0.0, 0.0]]);
     i.mult = 2;

@@ -490,13 +490,6 @@ fn split_derivatives_keep_the_library_refusals() {
             && e.contains("meta-GGA"),
         "{e}"
     );
-    // The Gamma ROHF stress has no RS-GDF entry, split or not: the RO gate's own refusal.
-    let e = refused(&split("s-g-rohf-stress", Spin::Roks, "", "stress", false));
-    assert!(
-        e.contains("[cell] stress = true:")
-            && e.contains("ROHF/ROKS stress is implemented on the dense-AFT J/K only"),
-        "{e}"
-    );
 }
 
 /// Gamma-point RKS and UKS CAM-B3LYP on the SPLIT RS-GDF build (the pair the library used to

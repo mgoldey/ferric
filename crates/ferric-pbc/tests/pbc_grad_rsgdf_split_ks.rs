@@ -490,7 +490,8 @@ fn uks_split_force_mutants_miss_the_fd_anchored_force() {
 // ------------------------------------------------------------------- Gamma stress
 //
 // The Gamma stress has RKS and UKS RS-GDF entries (`stress::gamma_{rks,uks}_stress_rsgdf`);
-// there is NO ROHF / ROKS RS-GDF stress entry, split or not (`stress::RO_RSGDF_STRESS_MSG`).
+// there is NO native ROHF / ROKS RS-GDF stress entry; the routed 1x1x1 k-point stress
+// (`gamma_mgga::gamma_{rohf,roks}_stress_jk`) is anchored in `pbc_gamma_ro_rsgdf_stress.rs`.
 
 /// Smaller strain step of the KS energies (`pbc_stress.rs` FD_H_KS).
 const FD_H_STRAIN: f64 = 2.5e-5;

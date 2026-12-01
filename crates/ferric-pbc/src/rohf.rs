@@ -685,6 +685,12 @@ fn gamma_roks_rsh_impl(
     nocc_ab(cell.mol())?;
     // Cheap name checks before the grid is built.
     rsh_k.check_for("gamma_roks_rsh", &cfg.functional, cfg.exxdiv)?;
+    crate::dft::refuse_unvalidated_open_shell_mgga(
+        "ROKS",
+        &cfg.functional,
+        matches!(ints, GammaUhfIntegrals::RsGdf(_)),
+        matches!(cfg.solver, RohfSolver::SecondOrder(_)),
+    )?;
     let total = crate::timing::StageClock::start();
     let (grid, mut pxc, mut timings) = gated_grid_and_xc(
         cell,
