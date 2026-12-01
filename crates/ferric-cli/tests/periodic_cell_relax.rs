@@ -673,6 +673,26 @@ fn sign_and_pressure_mutants_do_not_reach_the_relaxed_cell() {
     // with the two defects that move the stationary point: neither ends at
     // sigma = -P I within the threshold.
     let fix = Fix::he(0.62);
+    // Clean control: the same start, pressure and step budget without a defect.
+    // It must complete (no error), so a failure of a mutant below is the
+    // mutation's, and it sets the residual the mutants must not reach.
+    let clean_toml = fix.toml(
+        "he-mut-clean",
+        &fix.lattice,
+        &fix.positions(),
+        "optimize",
+        &he_opts("full", P_GPA, 25),
+    );
+    let clean = run(&clean_toml, &[]);
+    assert!(
+        clean.status.success(),
+        "clean control failed: {}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+    let clean_resid = extra(&run_end(&clean_toml, &clean), "final_stress_residual_gpa")
+        .as_f64()
+        .unwrap();
+    eprintln!("clean control: max|sigma + P| = {clean_resid:.3} GPa");
     for name in ["sigma-sign", "no-pressure"] {
         let toml = fix.toml(
             &format!("he-mut-{name}"),
@@ -701,7 +721,7 @@ fn sign_and_pressure_mutants_do_not_reach_the_relaxed_cell() {
             eprintln!("{name}: the run failed ({})", err.trim());
             assert!(
                 err.contains("collapsed the cell")
-                    || err.contains("did not converge")
+                    || err.contains("SCF did not converge")
                     || err.contains("outside the XC grid's held image cutoff"),
                 "{name}: an unrelated failure: {err}"
             );
@@ -713,6 +733,10 @@ fn sign_and_pressure_mutants_do_not_reach_the_relaxed_cell() {
         eprintln!("{name}: converged {conv}, max|sigma + P| = {resid:.3} GPa\n{out}");
         assert!(!(conv && resid < 0.1), "{name} reached the relaxed cell");
         assert!(resid > 0.1, "{name}: residual {resid}");
+        assert!(
+            resid > clean_resid,
+            "{name}: residual {resid} not above the clean control's {clean_resid}"
+        );
     }
 }
 
