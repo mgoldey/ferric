@@ -284,22 +284,25 @@ fn refusals_and_the_request_gates() {
             check_gamma_roks_request(f, d).unwrap_or_else(|e| panic!("ROKS {f}: {e}"));
         }
     }
-    for f in ["MGGA_X_TPSS", "TPSSh"] {
-        for gate in [check_gamma_uks_request, check_gamma_roks_request] {
-            let e = gate(f, &[Deriv::Force]).unwrap_err().to_string();
-            assert!(e.contains("unsupported at the Gamma-point"), "{f}: {e}");
-        }
-    }
-    // The SCAN0 hybrid has an open-shell ENERGY (PySCF pins) and no force or
-    // stress; TPSSh has neither.
     for gate in [check_gamma_uks_request, check_gamma_roks_request] {
-        gate("SCAN0", &[]).unwrap();
-        for d in [Deriv::Force, Deriv::Stress] {
-            let e = gate("SCAN0", &[d]).unwrap_err().to_string();
-            assert!(e.contains("hybrid meta-GGA force and stress"), "SCAN0: {e}");
+        let e = gate("MGGA_X_TPSS", &[Deriv::Force])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("unsupported at the Gamma-point"),
+            "MGGA_X_TPSS: {e}"
+        );
+    }
+    // The SCAN0 and TPSSh hybrids have an open-shell ENERGY (PySCF pins,
+    // #492) and no force or stress (#731).
+    for gate in [check_gamma_uks_request, check_gamma_roks_request] {
+        for f in ["SCAN0", "TPSSh"] {
+            gate(f, &[]).unwrap_or_else(|e| panic!("{f}: {e}"));
+            for d in [Deriv::Force, Deriv::Stress] {
+                let e = gate(f, &[d]).unwrap_err().to_string();
+                assert!(e.contains("hybrid meta-GGA force and stress"), "{f}: {e}");
+            }
         }
-        let e = gate("TPSSh", &[]).unwrap_err().to_string();
-        assert!(e.contains("unsupported at the Gamma-point"), "TPSSh: {e}");
     }
     // The J/K half: the pure open-shell meta-GGAs run on either J since #492
     // (`pbc_gamma_open_mgga_rsgdf.rs`); the SCAN0 hybrid on RS-GDF stays refused.
