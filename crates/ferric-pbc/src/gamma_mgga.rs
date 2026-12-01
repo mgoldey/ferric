@@ -695,7 +695,16 @@ fn route_jk(jk: GammaMggaJk<'_>, b: &JkBuild<'_>) -> Result<RouteJk, FerricError
             // on the Gamma J's aux and config. The aux is re-prepared on the
             // cell's atoms, as the range-separated route does.
             let aux = PreparedBasis::new(cell.mol(), aux.basis_set())?;
-            let gdf = KRsGdf::build(cell, prep, &aux, mesh, &hk.s, &cfg)?.with_exxdiv(exxdiv);
+            // The 1x1x1 hcore is already resident while the fit is built:
+            // charge it to the fit's ledger. Only the build sees the netted
+            // budget; the kept `cfg` is the SCF's, which the Fock guard and
+            // the derivative read.
+            let mut fit_cfg = cfg;
+            fit_cfg.gdf.budget_bytes = Some(crate::budget::derivative_budget(
+                cfg.gdf.budget_bytes,
+                hk.resident_bytes(),
+            ));
+            let gdf = KRsGdf::build(cell, prep, &aux, mesh, &hk.s, &fit_cfg)?.with_exxdiv(exxdiv);
             RouteJk::RsGdf(Box::new(RsGdfJk { gdf, cfg, aux }))
         }
     })

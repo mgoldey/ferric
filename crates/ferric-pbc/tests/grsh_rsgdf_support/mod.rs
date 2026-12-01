@@ -91,18 +91,29 @@ pub fn rsh_of(f: &str) -> RshParams {
     resolve_periodic_functional_rsh(f).unwrap().2.unwrap()
 }
 
+/// Max absolute residual; a non-finite one is `INFINITY` (`f64::max` would
+/// drop a NaN and let a tolerance assertion pass).
 pub fn diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    (a - b).iter().fold(0.0_f64, |m, x| m.max(x.abs()))
+    (a - b).iter().fold(0.0_f64, |m, x| worst(m, *x))
 }
 
+/// [`diff`] for 3x3 strain derivatives.
 pub fn mdiff(a: &Mat3, b: &Mat3) -> f64 {
     let mut m = 0.0_f64;
     for i in 0..3 {
         for j in 0..3 {
-            m = m.max((a[i][j] - b[i][j]).abs());
+            m = worst(m, a[i][j] - b[i][j]);
         }
     }
     m
+}
+
+fn worst(m: f64, r: f64) -> f64 {
+    if r.is_finite() {
+        m.max(r.abs())
+    } else {
+        f64::INFINITY
+    }
 }
 
 // ------------------------------------------------------------------ Gamma

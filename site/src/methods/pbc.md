@@ -82,8 +82,9 @@ print(res.energy, res.stress())
   lattice. `task = "frequencies"` is an error.
 - The CLI `stress = true` runs at the Gamma point as well as with `kmesh`,
   through the same library gates as Python `with_stress=True` (at the
-  Gamma point the plain ROHF and non-range-separated ROKS stress on RS-GDF J/K
-  stays refused by name; the k-mesh stress runs).
+  Gamma point the plain ROHF and the non-range-separated, non-meta-GGA ROKS
+  stress on RS-GDF J/K stays refused by name; the ROKS SCAN / r2SCAN / TPSS
+  stress runs; the k-mesh stress runs).
 - The dense AFT builder is toy-scale by construction (memory `8 nao⁴` bytes,
   G count growing as `Ω p_max^{3/2}`); production-size cells need
   `jk = "rsgdf"`.

@@ -3608,8 +3608,8 @@ def run_rhf_gamma(
     derivatives of it). rsgdf only: ValueError with jk="dense".
     with_gradient / with_stress differentiate the split on every Gamma route
     (RHF, UHF, RKS, UKS: force and stress; ROHF, ROKS: force, the stress of
-    plain, non-range-separated Gamma ROHF / ROKS has no RS-GDF entry; the
-    range-separated ROKS stress has one) and every k-point route, for any lambda and
+    plain ROHF and of non-range-separated, non-meta-GGA ROKS has no RS-GDF
+    entry; the range-separated and the SCAN / r2SCAN / TPSS ROKS stress have one) and every k-point route, for any lambda and
     any non-meta-GGA functional; a meta-GGA with a split is a ValueError (the
     library gate ferric_pbc::rsgdf::split_gate).
     Every Gamma binding below takes the same range_split.

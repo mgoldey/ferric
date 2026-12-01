@@ -364,38 +364,49 @@ fn fd_case(sp: Sp, f: &str) {
 fn routed_open_rsgdf_derivative_refuses_a_j_that_is_not_the_scf_s() {
     let f = "SCAN";
     for sp in [Sp::Uks, Sp::Roks] {
-        let guard = |e: FerricError| e.to_string();
+        // Each refusal must be the Fock guard's: any other error (a failed
+        // fit build, say) would pass a bare `expect_err`.
+        let fock = |what: &str, e: FerricError| {
+            let s = e.to_string();
+            eprintln!("{sp:?} {what}: {s}");
+            assert!(s.contains("Fock"), "{sp:?} {what}: {s}");
+        };
         // RS-GDF SCF, dense derivative.
         let g = gamma(cell_at(&H3N), f, sp);
-        let e = force_with(&g, GammaMggaJk::Dense, Some(rs::AMPLE)).expect_err("dense force");
-        eprintln!("{sp:?} RS-GDF SCF, dense derivative: {}", guard(e));
-        stress_with(&g, GammaMggaJk::Dense, Some(rs::AMPLE)).expect_err("dense stress");
+        fock(
+            "RS-GDF SCF, dense force",
+            force_with(&g, GammaMggaJk::Dense, Some(rs::AMPLE)).expect_err("dense force"),
+        );
+        fock(
+            "RS-GDF SCF, dense stress",
+            stress_with(&g, GammaMggaJk::Dense, Some(rs::AMPLE)).expect_err("dense stress"),
+        );
         // Dense SCF, RS-GDF derivative.
         let dense_scf = gamma_dense(cell_at(&H3N), f, sp);
-        let e = force_with(&dense_scf, rsgdf_jk(&dense_scf), Some(rs::AMPLE))
-            .expect_err("RS-GDF derivative under a dense SCF");
-        eprintln!("{sp:?} dense SCF, RS-GDF derivative: {}", guard(e));
-        stress_with(&dense_scf, rsgdf_jk(&dense_scf), Some(rs::AMPLE))
-            .expect_err("RS-GDF stress under a dense SCF");
+        fock(
+            "dense SCF, RS-GDF force",
+            force_with(&dense_scf, rsgdf_jk(&dense_scf), Some(rs::AMPLE))
+                .expect_err("RS-GDF derivative under a dense SCF"),
+        );
+        fock(
+            "dense SCF, RS-GDF stress",
+            stress_with(&dense_scf, rsgdf_jk(&dense_scf), Some(rs::AMPLE))
+                .expect_err("RS-GDF stress under a dense SCF"),
+        );
         // Another metric cut.
         let mut loose = jcfg().gdf;
         loose.lindep = 1e-2;
         let other = gamma_on(cell_at(&H3N), f, sp, loose);
-        let e = force_with(&other, rsgdf_jk(&other), Some(rs::AMPLE))
-            .expect_err("a differently configured RS-GDF J");
-        eprintln!("{sp:?} RS-GDF J with another metric cut: {}", guard(e));
-        stress_with(&other, rsgdf_jk(&other), Some(rs::AMPLE))
-            .expect_err("a differently configured RS-GDF J (stress)");
-        // The refusals are the Fock guard's.
-        for m in [
-            force_with(&g, GammaMggaJk::Dense, Some(rs::AMPLE)).map(|_| ()),
-            force_with(&other, rsgdf_jk(&other), Some(rs::AMPLE)).map(|_| ()),
-            stress_with(&g, GammaMggaJk::Dense, Some(rs::AMPLE)).map(|_| ()),
-            stress_with(&other, rsgdf_jk(&other), Some(rs::AMPLE)).map(|_| ()),
-        ] {
-            let s = m.unwrap_err().to_string();
-            assert!(s.contains("Fock"), "{sp:?}: {s}");
-        }
+        fock(
+            "RS-GDF J with another metric cut, force",
+            force_with(&other, rsgdf_jk(&other), Some(rs::AMPLE))
+                .expect_err("a differently configured RS-GDF J"),
+        );
+        fock(
+            "RS-GDF J with another metric cut, stress",
+            stress_with(&other, rsgdf_jk(&other), Some(rs::AMPLE))
+                .expect_err("a differently configured RS-GDF J (stress)"),
+        );
     }
 }
 

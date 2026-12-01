@@ -2161,9 +2161,10 @@ fn run_uks_gamma(
 /// (`ferric_pbc::gamma_rsh::gamma_roks_rsh_gradient`, the 1x1x1 k-point ROKS
 /// force on the SCF's own exchange), and so does their `with_stress`
 /// (`ferric_pbc::gamma_rsh::gamma_roks_rsh_stress`, the 1x1x1 k-point ROKS
-/// stress on the SCF's own exchange, dense AFT or RS-GDF). The plain
-/// (non-range-separated) `with_stress=True` with jk="rsgdf" is a ValueError,
-/// as for ROHF (the native ROKS stress has no RS-GDF entry).
+/// stress on the SCF's own exchange, dense AFT or RS-GDF), and SCAN / r2SCAN /
+/// TPSS's (the routed 1x1x1 k-point ROKS stress). Any other `with_stress=True`
+/// with jk="rsgdf" is a ValueError, as for ROHF (the native ROKS stress has
+/// no RS-GDF entry).
 ///
 /// KNOWN LIMITATION (shared with `run_rohf_gamma`): the zero-XC ROHF limit
 /// does not converge on the triclinic 4H s+p triplet; ROKS with a real

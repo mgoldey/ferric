@@ -331,7 +331,8 @@ ROKS, either J/K; Gamma closed shell, UKS and ROKS, either J/K) and, closed shel
 hybrids (k-point and Gamma; their RS-GDF and every open-shell hybrid meta-GGA
 derivative is refused, and so is open-shell SCAN0 on the Gamma RS-GDF J/K; range-separated meta-GGAs are energy only); range-separated
 hybrids: every libxc CAM GGA hybrid at a k-mesh, HSE06/CAM-B3LYP only at the
-Gamma point; ROHF and non-range-separated ROKS Gamma stress on RS-GDF.
+Gamma point; ROHF and non-range-separated, non-meta-GGA ROKS Gamma stress on RS-GDF
+(the ROKS SCAN / r2SCAN / TPSS Gamma stress runs on RS-GDF).
 
 The tests: `crates/ferric-pbc/tests/pbc_gate_tolerances.rs` brackets each
 Gamma occupation and count tolerance; `kuxcgrad.rs`
@@ -370,8 +371,8 @@ a NaN is refused.
   LDA, GGA and global-hybrid functionals, at any $\lambda$ (the force and stress are the exact
   derivatives of the split energy; a larger $\lambda$ costs accuracy of that energy against the
   unsplit one, not of the derivative). Refused by name: a meta-GGA with a split, and the
-  Gamma-point stress of plain (non-range-separated) ROHF / ROKS on RS-GDF (no entry, split or
-  not; the range-separated ROKS stress has one).
+  Gamma-point stress of plain ROHF and of non-range-separated, non-meta-GGA ROKS on RS-GDF (no
+  entry, split or not; the range-separated and the SCAN / r2SCAN / TPSS ROKS stress have one).
 
 ## Sources {#forces-sources}
 
