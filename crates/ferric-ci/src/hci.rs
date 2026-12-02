@@ -1067,14 +1067,15 @@ fn line_fit(x: &[f64], y: &[f64]) -> Option<(f64, f64, f64)> {
     Some((a, b, rms))
 }
 
-/// Fit the points `(E_PT2, E_var)` of `results` (all with a PT2) by least
+/// Fit the points `(E_PT2, E_var)` of `results` (those with a nonzero PT2: a
+/// zero one means the series reached its limit and carries no slope) by least
 /// squares and report the `E_PT2 = 0` intercepts. Uses the `n_last` points
 /// with the smallest `|E_PT2|` (at least 2). `None` when fewer than two
 /// results have a PT2 or their PT2 values coincide.
 pub fn extrapolate(results: &[HciResult], n_last: usize) -> Option<Extrapolation> {
     let mut pts: Vec<(f64, f64)> = results
         .iter()
-        .filter_map(|r| r.e_pt2.map(|p| (p, r.e_var)))
+        .filter_map(|r| r.e_pt2.filter(|p| *p != 0.0).map(|p| (p, r.e_var)))
         .collect();
     if pts.len() < 2 {
         return None;
