@@ -5966,6 +5966,7 @@ def run_rimp2(
     f12_cabs: BasisSet | None = None,
     f12_gamma: float | None = None,
     f12_df_aux: BasisSet | None = None,
+    f12_geminal: Literal["slater", "stg-6g"] | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     `f12_cabs` (a BasisSet, e.g. ``ferric.basis("cc-pvdz-f12-optri")``) adds the
@@ -5975,13 +5976,17 @@ def run_rimp2(
     exponent (default: the published 0.9 / 1.0 / 1.1 of cc-pvdz-f12 /
     cc-pvtz-f12 / cc-pvqz-f12; any other orbital basis needs it), and
     ``f12_df_aux`` (a BasisSet) density-fits the geminal integrals (robust
-    fit); absent they are exact four-index integrals. The correction is
+    fit); absent they are exact four-index integrals. ``f12_geminal`` is
+    ``"slater"`` (default, the exact Slater geminal) or ``"stg-6g"`` (Tew and
+    Klopper's six-Gaussian fit of it, the geminal of Psi4 and MPQC; exact
+    four-index integrals only, so not with ``f12_df_aux``). The correction is
     included in ``total_energy`` and reported as ``f12_correction`` (doubles
     ``f12_doubles`` plus CABS singles ``f12_singles``);
     ``mp2_corr`` stays the conventional RI-MP2 correlation energy. Closed-shell
     energies on the four-centre reference only: an open shell, ``with_gradient``,
     ``kappa``, ``local=``, a fitted ``scf_jk`` or an ECP basis raise ValueError.
-    The certificate grade is capped at Smoke.
+    The certificate grade is capped at Smoke, or at Proven (narrow) for
+    ``f12_geminal="stg-6g"`` with exact integrals (water matches Psi4 to 1e-8 Ha).
 
     with_gradient=True adds the analytic gradient of total_energy
     (result.gradient(), natoms x 3, Hartree/Bohr; Z-vector relaxed density

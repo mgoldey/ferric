@@ -348,6 +348,7 @@ pub(crate) fn rimp2_energies(
                 gamma: req.gamma,
                 frozen_core: mp2_config.frozen_core,
                 fit_aux: req.fit.clone(),
+                geminal: req.geminal,
                 ..Default::default()
             };
             Some(ferric_mp2::f12_mp2::mp2_f12_correction(
@@ -401,8 +402,9 @@ pub(crate) fn rimp2_energies(
             .with_approximation(
                 "f12",
                 format!(
-                    "MP2-F12 3C, SP fixed amplitudes, exact Slater geminal, gamma {}, CABS {}, \
+                    "MP2-F12 3C, SP fixed amplitudes, {} geminal, gamma {}, CABS {}, \
                      geminal integrals {}",
+                    req.geminal.as_str(),
                     r.gamma,
                     req.cabs.name,
                     req.fit
@@ -411,10 +413,8 @@ pub(crate) fn rimp2_energies(
                 ),
             )
             .cap_grade(
-                ferric_core::certificate::Grade::Smoke,
-                "MP2-F12 correction: the CABS singles match Psi4 mp2f12-1 to 2e-10 Ha and \
-                 the doubles to 0.6 percent (exact Slater geminal against Psi4's STG-6G fit), \
-                 not a tight match",
+                ferric_mp2::f12_mp2::certificate_grade(req.geminal, req.fit.is_some()).0,
+                ferric_mp2::f12_mp2::certificate_grade(req.geminal, req.fit.is_some()).1,
             ),
         _ => certificate,
     };
@@ -444,6 +444,7 @@ pub(crate) struct F12Request {
     pub(crate) cabs: basis::BasisSet,
     pub(crate) gamma: f64,
     pub(crate) fit: Option<basis::BasisSet>,
+    pub(crate) geminal: ferric_mp2::f12_mp2::Geminal,
 }
 
 /// The raw `f12_*` keywords of `run_rimp2`.
@@ -451,6 +452,8 @@ pub(crate) struct F12Kwargs<'a> {
     pub(crate) cabs: Option<&'a PyBasisSet>,
     pub(crate) gamma: Option<f64>,
     pub(crate) df_aux: Option<&'a PyBasisSet>,
+    /// `f12_geminal`: `"slater"` (default) or `"stg-6g"`.
+    pub(crate) geminal: Option<&'a str>,
     /// `k_builder`: `"cosx"` is a seminumerical exchange, not the exact reference.
     pub(crate) k_builder: Option<&'a str>,
 }
@@ -462,9 +465,9 @@ pub(crate) fn f12_request(
     (mol, kappa, with_gradient, jk): (&Molecule, Option<f64>, bool, &ferric_scf::scf_jk::ScfJk),
 ) -> PyResult<Option<F12Request>> {
     let Some(cabs) = kw.cabs else {
-        if kw.gamma.is_some() || kw.df_aux.is_some() {
+        if kw.gamma.is_some() || kw.df_aux.is_some() || kw.geminal.is_some() {
             return Err(crate::errors::input_err(
-                "run_rimp2: f12_gamma / f12_df_aux belong to the MP2-F12 correction; pass \
+                "run_rimp2: f12_gamma / f12_df_aux / f12_geminal belong to the MP2-F12 correction; pass \
                  f12_cabs to turn it on",
             ));
         }
@@ -509,10 +512,22 @@ pub(crate) fn f12_request(
             "run_rimp2: f12_gamma must be finite and > 0 (got {gamma})"
         )));
     }
+    let geminal = kw
+        .geminal
+        .map(ferric_mp2::f12_mp2::Geminal::parse)
+        .transpose()
+        .map_err(|e| crate::errors::input_err(format!("run_rimp2: f12_geminal: {e}")))?
+        .unwrap_or_default();
+    if geminal == ferric_mp2::f12_mp2::Geminal::Stg6g && kw.df_aux.is_some() {
+        return refuse(
+            "with f12_geminal=\"stg-6g\" has exact four-index integrals only: drop f12_df_aux",
+        );
+    }
     Ok(Some(F12Request {
         cabs: cabs.inner.clone(),
         gamma,
         fit: kw.df_aux.map(|b| b.inner.clone()),
+        geminal,
     }))
 }
 
@@ -686,7 +701,7 @@ pub(crate) fn local_correlation_operator(
 /// `[scf] relativistic` for this kind). Energies only (`with_gradient=True`
 /// raises); an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, f12_cabs=None, f12_gamma=None, f12_df_aux=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, f12_cabs=None, f12_gamma=None, f12_df_aux=None, f12_geminal=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rimp2(
     py: Python<'_>,
@@ -738,6 +753,7 @@ pub(crate) fn run_rimp2(
     f12_cabs: Option<&PyBasisSet>,
     f12_gamma: Option<f64>,
     f12_df_aux: Option<&PyBasisSet>,
+    f12_geminal: Option<&str>,
 ) -> PyResult<PyRiMp2Result> {
     let cg_energy_target = parse_cg_energy_target(cg_energy_target)?;
     let reference_file = ReferenceFile::new(
@@ -807,7 +823,12 @@ pub(crate) fn run_rimp2(
         ));
     }
     let df_guess = crate::scf::reference_plan("run_rimp2", scf_df_guess, &rhf_config, &mol.inner)?;
-    if model.is_some() && (f12_cabs.is_some() || f12_gamma.is_some() || f12_df_aux.is_some()) {
+    if model.is_some()
+        && (f12_cabs.is_some()
+            || f12_gamma.is_some()
+            || f12_df_aux.is_some()
+            || f12_geminal.is_some())
+    {
         return Err(crate::errors::input_err(
             "run_rimp2: f12_cabs / f12_gamma / f12_df_aux cannot be combined with local=: the \
              F12 correction is formed for the canonical pair energies",
@@ -836,6 +857,7 @@ pub(crate) fn run_rimp2(
             cabs: f12_cabs,
             gamma: f12_gamma,
             df_aux: f12_df_aux,
+            geminal: f12_geminal,
             k_builder,
         },
         basis_set,

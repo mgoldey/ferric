@@ -1,82 +1,82 @@
 {
  "exact": {
-  "doubles": -0.0549984015,
+  "doubles": -0.0553698926,
   "singles": -0.0032481492,
   "mp2": -0.2411265524,
-  "wall": 6.6,
-  "cpu": 11.3,
+  "wall": 2.8,
+  "cpu": 8.9,
   "rc": 0,
   "err": ""
  },
  "aug-cc-pvdz-ri": {
-  "doubles": -0.0549473636,
+  "doubles": -0.0553141814,
   "singles": -0.0032378639,
   "mp2": -0.2411265524,
-  "wall": 2.2,
+  "wall": 1.5,
   "cpu": 1.7,
   "rc": 0,
   "err": ""
  },
  "cc-pvtz-rifit": {
-  "doubles": -0.0550000013,
+  "doubles": -0.0553712957,
   "singles": -0.0032455487,
   "mp2": -0.2411265524,
-  "wall": 2.3,
-  "cpu": 1.8,
+  "wall": 1.5,
+  "cpu": 1.7,
   "rc": 0,
   "err": ""
  },
  "aug-cc-pvtz-rifit": {
-  "doubles": -0.054989083,
+  "doubles": -0.0553602612,
   "singles": -0.0032470532,
   "mp2": -0.2411265524,
-  "wall": 2.5,
-  "cpu": 2.2,
+  "wall": 1.7,
+  "cpu": 2.1,
   "rc": 0,
   "err": ""
  },
  "cc-pvqz-rifit": {
-  "doubles": -0.0549981713,
+  "doubles": -0.0553698887,
   "singles": -0.003247308,
   "mp2": -0.2411265524,
-  "wall": 3.3,
-  "cpu": 2.5,
+  "wall": 1.9,
+  "cpu": 2.3,
   "rc": 0,
   "err": ""
  },
  "aug-cc-pvqz-rifit": {
-  "doubles": -0.0549952177,
+  "doubles": -0.0553667956,
   "singles": -0.0032488475,
   "mp2": -0.2411265524,
-  "wall": 3.5,
-  "cpu": 2.9,
+  "wall": 2.3,
+  "cpu": 2.8,
   "rc": 0,
   "err": ""
  },
  "def2-universal-jkfit": {
-  "doubles": -0.0549944887,
+  "doubles": -0.0553679992,
   "singles": -0.0032432342,
   "mp2": -0.2411265524,
-  "wall": 2.2,
-  "cpu": 1.8,
+  "wall": 1.5,
+  "cpu": 1.6,
   "rc": 0,
   "err": ""
  },
  "cc-pvtz-jkfit": {
-  "doubles": -0.0549618168,
+  "doubles": -0.0553340575,
   "singles": -0.0032416517,
   "mp2": -0.2411265524,
-  "wall": 2.5,
-  "cpu": 1.9,
+  "wall": 1.6,
+  "cpu": 1.8,
   "rc": 0,
   "err": ""
  },
  "cc-pvqz-jkfit": {
-  "doubles": -0.0550060947,
+  "doubles": -0.0553785019,
   "singles": -0.0032468734,
   "mp2": -0.2411265524,
-  "wall": 2.4,
-  "cpu": 2.2,
+  "wall": 2.1,
+  "cpu": 2.3,
   "rc": 0,
   "err": ""
  }

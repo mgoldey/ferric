@@ -93,8 +93,11 @@ pub struct F12Result {
     /// The fixed-amplitude pair functional (V, X, B; Hartree, negative).
     pub e_f12: f64,
     /// The coupling of the F12 pair functions to the conventional doubles
-    /// (the `C` intermediate, first order in the MP2 amplitudes), Hartree.
+    /// (the `C` intermediate): the first-order term and the second-order
+    /// `-C D^-1 C` that eliminating the conventional amplitudes adds, Hartree.
     pub e_coupling: f64,
+    /// The part of `e_coupling` that is second order in `C`.
+    pub e_coupling_second: f64,
     /// The CABS singles correction (Hartree, negative): the response of the
     /// occupied orbitals to the Fock-matrix elements to the virtual space
     /// (OBS virtuals and CABS) that the finite orbital basis leaves nonzero.
@@ -1159,9 +1162,7 @@ pub fn conventional_coupling(
     coupling_pairs(t, eps, gamma, nocc, frozen).sum()
 }
 
-/// The contribution of every ordered active pair `(i, j)` to
-/// [`conventional_coupling`] (zero for frozen orbitals), laid out like
-/// [`pair_energies`]: the unordered pair `i < j` is `E[i,j] + E[j,i]`.
+/// [`coupling_parts`] summed: the first- plus the second-order coupling per ordered pair.
 pub fn coupling_pairs(
     t: &F12Tensors,
     eps: &[f64],
@@ -1169,6 +1170,21 @@ pub fn coupling_pairs(
     nocc: usize,
     frozen: usize,
 ) -> Array2<f64> {
+    let (first, second) = coupling_parts(t, eps, gamma, nocc, frozen);
+    first + second
+}
+
+/// The contribution of every ordered active pair `(i, j)` to
+/// [`conventional_coupling`] (zero for frozen orbitals), laid out like
+/// [`pair_energies`] (the unordered pair `i < j` is `E[i,j] + E[j,i]`), split into the
+/// first-order term and the second-order `-C D^-1 C` term.
+pub fn coupling_parts(
+    t: &F12Tensors,
+    eps: &[f64],
+    gamma: f64,
+    nocc: usize,
+    frozen: usize,
+) -> (Array2<f64>, Array2<f64>) {
     let (no, nmo) = (nocc, t.nmo);
     let f = -1.0 / gamma;
     // C[a,b] for the pair (k,l): sum_c f_ca (c k|F|b l) + f_cb (a k|F|c l)
@@ -1181,6 +1197,7 @@ pub fn coupling_pairs(
         x
     };
     let mut e = Array2::<f64>::zeros((no, no));
+    let mut e2 = Array2::<f64>::zeros((no, no));
     for i in frozen..no {
         for j in frozen..no {
             for a in no..nmo {
@@ -1235,14 +1252,14 @@ pub fn coupling_pairs(
                             }
                             let (ckl, cij) = (&cmat[&(k, l)], &cmat[&(i, j)]);
                             let q: f64 = (ckl * cij * &dinv).sum();
-                            e[(m, n)] -= cs * tk * q;
+                            e2[(m, n)] -= cs * tk * q;
                         }
                     }
                 }
             }
         }
     }
-    e
+    (e, e2)
 }
 
 /// The CABS singles correction: for each occupied orbital `i`, the first-order
@@ -1296,19 +1313,52 @@ pub fn mp2_f12_correction(
     if std::env::var("F12_TIMING").is_ok() {
         eprintln!("[f12] intermediates: {:.2}s", t1.elapsed().as_secs_f64());
     }
-    let e_coupling = conventional_coupling(&t, mo_energy, cfg.gamma, nocc, cfg.frozen_core);
+    let (c1, c2) = coupling_parts(&t, mo_energy, cfg.gamma, nocc, cfg.frozen_core);
+    let (e_coupling, e_coupling_second) = (c1.sum() + c2.sum(), c2.sum());
     let e = energy_from_intermediates(&im, mo_energy, cfg.gamma, nocc, cfg.frozen_core);
     let e_singles = cabs_singles(&t, mo_energy)?;
     let nri = t.nri;
     Ok(F12Result {
         e_f12: e,
         e_coupling,
+        e_coupling_second,
         e_singles,
         gamma: cfg.gamma,
         ncabs: t.ncabs,
         nri,
         n_active: nocc - cfg.frozen_core,
     })
+}
+
+/// The certificate grade ceiling of an MP2-F12 run and the reason for it.
+///
+/// Rule: Proven (narrow) needs the exact configuration asserted against an independent code to
+/// a tight tolerance in a committed test. That is the STG-6G geminal with exact four-index
+/// integrals (water against Psi4 `mp2f12-1`, 1e-8 Ha). The exact Slater geminal and the
+/// density-fitted integrals are the same code with other integrals and stay at Smoke.
+pub fn certificate_grade(
+    geminal: Geminal,
+    density_fitted: bool,
+) -> (ferric_core::certificate::Grade, &'static str) {
+    use ferric_core::certificate::Grade;
+    match (geminal, density_fitted) {
+        (Geminal::Stg6g, false) => (
+            Grade::ProvenNarrow,
+            "MP2-F12 with the STG-6G geminal and exact integrals: water (cc-pVDZ-F12, one frozen \
+             core, gamma 1) matches Psi4 mp2f12-1 in every pair to 1e-9 Ha and in the doubles \
+             and singles to 1e-8 Ha; one molecule and basis, so narrow",
+        ),
+        (Geminal::Slater, false) => (
+            Grade::Smoke,
+            "MP2-F12 with the exact Slater geminal: it differs from Psi4's STG-6G by 4e-5 Ha, the \
+             size of the fit, but no independent code is tied to that value to a tight tolerance",
+        ),
+        (_, true) => (
+            Grade::Smoke,
+            "MP2-F12 with density-fitted geminal integrals: the robust fit is measured against \
+             ferric's exact path, not against an independent code",
+        ),
+    }
 }
 
 /// The published Slater exponent `γ` (Bohr⁻¹) of an F12 orbital basis:
@@ -1695,6 +1745,66 @@ mod tests {
             z.fock[(0, c)] = 0.0;
         }
         assert!(cabs_singles(&z, h.rhf.eps_r()).unwrap().abs() < 1e-12);
+    }
+
+    /// One occupied orbital: the coupling to the conventional doubles equals the energy change of
+    /// minimising the Hylleraas functional over the conventional amplitudes directly,
+    /// `-sum (g + tC)^2 / D + sum g^2 / D` with `g = (ia|jb)`. Dropping the second-order
+    /// `-C D^-1 C` term misses it by far more than the tolerance.
+    #[test]
+    fn coupling_equals_direct_minimisation_over_the_conventional_amplitudes() {
+        let h = he();
+        let gamma = 0.9;
+        let t = tensors(&h, "cc-pvtz-rifit", gamma);
+        let eps = h.rhf.eps_r();
+        let (no, nmo) = (1, t.nmo);
+        let amp = -1.0 / gamma * 0.5; // t^{11}_{11} = -(3/8 + 1/8)/gamma
+        let (mut direct, mut mp2) = (0.0, 0.0);
+        for a in no..nmo {
+            for b in no..nmo {
+                let d = eps[a] + eps[b] - 2.0 * eps[0];
+                let g = t.coul[(a, 0, b, 0)];
+                let mut c = 0.0;
+                for k in nmo..t.np() {
+                    c += t.fock[(k, a)] * t.stg[(k, 0, b, 0)];
+                    c += t.fock[(k, b)] * t.stg[(a, 0, k, 0)];
+                }
+                let x = g + amp * c;
+                direct -= x * x / d;
+                mp2 -= g * g / d;
+            }
+        }
+        let (first, second) = coupling_parts(&t, eps, gamma, no, 0);
+        let (first, second) = (first.sum(), second.sum());
+        assert!(
+            (direct - mp2 - (first + second)).abs() < 1e-12,
+            "{direct} {mp2} {first} {second}"
+        );
+        assert!(second < -1e-7, "second-order term {second}");
+        assert!(
+            (direct - mp2 - first).abs() > 1e-7,
+            "the mutation must be visible"
+        );
+    }
+
+    /// The six-Gaussian fit is a few tenths of a percent from the Slater geminal in the pair
+    /// functional, and the 4-index Gaussian-geminal path runs end to end.
+    #[test]
+    fn stg6g_pair_functional_is_close_to_the_slater_one() {
+        let h = he();
+        let aux = basis::bundled("cc-pvtz-rifit").unwrap();
+        let build = |geminal| {
+            let cfg = F12Config {
+                gamma: 0.9,
+                geminal,
+                ..Default::default()
+            };
+            let t = build_tensors(&h.mol, &h.obs, &aux, h.rhf.mos_r(), 1, &cfg).unwrap();
+            energy(&t, h.rhf.eps_r(), 0.9, Omit::Nothing)
+        };
+        let (slater, fit) = (build(Geminal::Slater), build(Geminal::Stg6g));
+        assert!(slater != fit);
+        assert!(((fit - slater) / slater).abs() < 0.02, "{slater} {fit}");
     }
 
     #[test]

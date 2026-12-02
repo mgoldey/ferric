@@ -10055,6 +10055,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "f12_df_aux"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "f12_geminal"
    }
   ],
   "run_rks_gamma": [

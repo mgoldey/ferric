@@ -42,6 +42,18 @@ Checks (each label carries "[name]"):
                  exactly, so the fit error of the robust form is the product of the two
                  residual densities (second order), while the plain fit error is first
                  order.
+  [coupling2]    eliminating the conventional doubles amplitudes from the Hylleraas functional
+                 E(T) = sum D T(2T - T^T) + 2 sum (2T - T^T)(g + f c) (g the integrals, c the
+                 F12-conventional coupling C of the fixed amplitudes) leaves the stationary
+                 value -sum x(2x - x^T)/D, x = g + f c: first order 2 f sum c(2T0 - T0^T)
+                 with T0 = -g/D (the coupling), second order -f^2 sum c(2c - c^T)/D, the
+                 `-C D^-1 C` lowering of B~ (random nonsymmetric g, c; exact quadratic).
+  [cgtg]         the Gaussian-geminal kernels: the 1D Gaussian integral of two Gaussian
+                 charge densities with exp(-z (x1-x2)^2) is pi/sqrt(Delta) exp(-lam R^2),
+                 Delta = pq + (p+q) z, lam = pq z/Delta (sympy); |grad F|^2 and F^2 of a sum
+                 of Gaussians have the weights 4 a_i a_j r^2 and 1; and the STG-6G fit
+                 moments against the Slater ones (int r F dr -10.9, int r^2 F^2 dr -4.4,
+                 int r^2 F'^2 dr +2.9 percent) -- why the fit is not the Slater geminal.
   [b-identity]   the kinetic energy of B is removed by the Fock equation:
                  <mn|F f F|ij> - 1/2 (e_m+e_n+e_i+e_j) <F^2> - (F')^2 =
                  1/2 <{K,F^2}> - <F K F>  (check on the operator level with random
@@ -57,6 +69,8 @@ Mutations (each turns the script red; exact one-occurrence substitutions):
   B_TAU_COEFF = 1.0  ->  0.5                                       ([b-identity] fails)
   SINGLES_FACTOR = 2.0  ->  1.0                                    ([singles] fails)
   ROBUST_LAST = 1.0  ->  0.0                                       ([df-robust] fails)
+  COUPLING2_SIGN = -1.0  ->  1.0                                   ([coupling2] fails)
+  GAUSS_DELTA_ZETA = 1  ->  2                                      ([cgtg] fails)
 Exits nonzero on any failed check; prints "FAIL [name]".
 """
 
@@ -87,6 +101,8 @@ REMOVE_OCC_CABS = True  # Q12 also removes occupied x CABS and CABS x occupied
 B_IV_SIGN = 1.0  # B = U - (ii) - (ii)^T + B_IV_SIGN * (iv)
 SINGLES_FACTOR = 2.0  # two electrons per occupied orbital
 ROBUST_LAST = 1.0  # weight of the -D^T W D term of the robust fit
+COUPLING2_SIGN = -1.0  # elimination: B~ = B + COUPLING2_SIGN * C D^-1 C, E2 = t^2 (..) of it
+GAUSS_DELTA_ZETA = 1  # Delta = p q + GAUSS_DELTA_ZETA (p + q) z in the Gaussian-geminal kernel
 B_TAU_COEFF = 1.0  # tau = B_TAU_COEFF * g^2 <F^2> in U
 
 
@@ -311,6 +327,120 @@ def claim_gamma_limit():
     )
 
 
+# --- [coupling2] ------------------------------------------------------------------
+
+
+def claim_coupling2():
+    rng = np.random.default_rng(7)
+    nv = 3
+    g = rng.normal(size=(nv, nv))
+    c = rng.normal(size=(nv, nv))
+    d = rng.uniform(0.5, 2.0, size=(nv, nv))
+    d = d + d.T  # D_ab = D_ba (e_a + e_b - e_i - e_j)
+    f = -0.8
+    n = nv * nv
+    perm = np.zeros((n, n))
+    for a in range(nv):
+        for b in range(nv):
+            perm[a * nv + b, b * nv + a] = 1.0
+    q = 2.0 * np.eye(n) - perm  # (2T - T^T) on vec(T)
+    s_d = np.diag(d.reshape(-1))
+
+    def e_min(tau):
+        x = (g + tau * f * c).reshape(-1)
+        # E(T) = T^T S Q T + 2 T^T Q x, stationary at 2 S Q T = -2 Q x
+        t = np.linalg.solve(s_d @ q, -(q @ x))
+        return t @ s_d @ q @ t + 2.0 * t @ q @ x
+
+    e0, e1, e2 = e_min(0.0), e_min(1.0), e_min(-1.0)
+    lin, quad = (e1 - e2) / 2.0, (e1 + e2) / 2.0 - e0  # E(tau) is exactly quadratic in tau
+    t0 = -g / d
+    first = 2.0 * f * np.sum(c * (2.0 * t0 - t0.T))
+    second = COUPLING2_SIGN * f * f * np.sum(c * (2.0 * c - c.T) / d)
+    ok = abs(lin - first) < 1e-10 and abs(quad - second) < 1e-10
+    ok = ok and abs(e0 + np.sum(g * (2.0 * g - g.T) / d)) < 1e-10  # tau = 0 is plain MP2
+    check(
+        "coupling2",
+        bool(ok),
+        f"first {lin:.6f} vs {first:.6f}, second {quad:.6f} vs {second:.6f}",
+    )
+
+
+# --- [cgtg] -----------------------------------------------------------------------
+
+STG6G_COEFFS = [
+    -0.31442480597241274,
+    -0.30369575353387201,
+    -0.16806968430232927,
+    -0.098115812152857612,
+    -0.060246640234342785,
+    -0.037263541968504843,
+]
+STG6G_EXPS = [
+    0.22085085450735284,
+    1.0040191632019282,
+    3.6212173098378728,
+    12.162483236221904,
+    45.855332448029337,
+    254.23460688554644,
+]
+
+
+def claim_cgtg():
+    p, q, z = sp.symbols("p q z", positive=True)
+    pa, qb = sp.symbols("P Q", real=True)
+    x1, x2 = sp.symbols("x1 x2", real=True)
+    expr = sp.exp(-p * (x1 - pa) ** 2 - q * (x2 - qb) ** 2 - z * (x1 - x2) ** 2)
+    inner = sp.integrate(expr, (x1, -sp.oo, sp.oo))
+    full = sp.simplify(sp.integrate(sp.simplify(inner), (x2, -sp.oo, sp.oo)))
+    delta = p * q + GAUSS_DELTA_ZETA * (p + q) * z
+    lam = p * q * z / delta
+    closed = sp.pi / sp.sqrt(delta) * sp.exp(-lam * (pa - qb) ** 2)
+    # sympy does not simplify the ratio to 1 symbolically; compare at exact rational points
+    ok = True
+    for vals in (
+        (1.3, 0.7, 0.4, 0.3, -0.5),
+        (0.2, 2.5, 3.0, -1.0, 0.8),
+        (4.0, 0.9, 0.05, 0.0, 1.7),
+    ):
+        sub = dict(zip((p, q, z, pa, qb), vals))
+        want, got = complex(sp.N(full.subs(sub))), complex(sp.N(closed.subs(sub)))
+        ok = ok and abs(want - got) < 1e-10 * abs(want)
+
+    # weights: F = sum d_i exp(-a_i r^2): F^2 -> d_i d_j exp(-(a_i+a_j) r^2),
+    # |grad F|^2 -> 4 a_i a_j d_i d_j r^2 exp(-(a_i+a_j) r^2)
+    r = sp.symbols("r", positive=True)
+    d1, d2, a1, a2 = sp.symbols("d1 d2 a1 a2", positive=True)
+    fg = d1 * sp.exp(-a1 * r**2) + d2 * sp.exp(-a2 * r**2)
+    grad2 = sp.diff(fg, r) ** 2
+    terms = sum(
+        4 * da * db * aa * ab * r**2 * sp.exp(-(aa + ab) * r**2)
+        for da, aa in ((d1, a1), (d2, a2))
+        for db, ab in ((d1, a1), (d2, a2))
+    )
+    ok = ok and sp.simplify(grad2 - terms) == 0
+
+    # the fit moments against the Slater F = exp(-r)
+    cf = np.array(STG6G_COEFFS)
+    af = np.array(STG6G_EXPS)
+    s = af[:, None] + af[None, :]
+    m_v = np.sum(-cf / (2.0 * af))  # int r F dr, exact 1
+    m_x = np.sum(np.outer(cf, cf) * np.sqrt(np.pi) / 4.0 * s**-1.5) / 0.25 - 1.0
+    m_t = (
+        np.sum(np.outer(cf, cf) * 4.0 * np.outer(af, af) * 3.0 * np.sqrt(np.pi) / 8.0 * s**-2.5)
+        / 0.25
+        - 1.0
+    )
+    ok = ok and abs((m_v - 1.0) + 0.109) < 2e-3 and abs(m_x + 0.044) < 2e-3
+    ok = ok and abs(m_t - 0.029) < 2e-3
+    check(
+        "cgtg",
+        bool(ok),
+        f"Gaussian kernel closed form, |grad F|^2 weights; fit moments "
+        f"{100 * (m_v - 1):.1f}%, {100 * m_x:.1f}%, {100 * m_t:+.1f}%",
+    )
+
+
 # --- [b-identity] -----------------------------------------------------------------
 
 
@@ -427,6 +557,8 @@ def main():
     claim_q_projector()
     claim_3c_vs_dense()
     claim_gamma_limit()
+    claim_coupling2()
+    claim_cgtg()
     claim_b_identity()
     claim_singles()
     claim_df_robust()

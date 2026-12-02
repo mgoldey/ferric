@@ -7,7 +7,7 @@ use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::f12_mp2::{
-    build_tensors, coupling_pairs, intermediates, pair_energies, F12Config, Geminal,
+    build_tensors, coupling_parts, intermediates, pair_energies, F12Config, Geminal,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -49,7 +49,8 @@ fn print_pair_table_when_asked() {
     let eps = rhf.eps_r();
     let im = intermediates(&t, eps, gamma);
     let pf = pair_energies(&im, eps, gamma, nocc, frozen);
-    let cp = coupling_pairs(&t, eps, gamma, nocc, frozen);
+    let (c1, c2) = coupling_parts(&t, eps, gamma, nocc, frozen);
+    let cp = &c1 + &c2;
     println!("pair  functional  coupling  total");
     let (mut sf, mut sc) = (0.0, 0.0);
     for m in frozen..nocc {

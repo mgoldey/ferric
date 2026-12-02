@@ -1,5 +1,5 @@
 """``run_rimp2(f12_cabs=...)``: the MP2-F12 correction (approximation 3C, fixed SP
-amplitudes, exact Slater geminal), the Python twin of the CLI ``[f12]`` section.
+amplitudes, exact Slater geminal or the STG-6G fit of it), the Python twin of the CLI ``[f12]`` section.
 
 Helium / cc-pVDZ with the cc-pVQZ-RIFIT set as CABS, gamma 0.9: the correction
 matches the independent numpy implementation in ``reference/mp2-f12/numpy_port``
@@ -151,3 +151,43 @@ def test_an_open_shell_is_refused(parts):
             f12_cabs=parts["cabs"],
             f12_gamma=0.9,
         )
+
+
+def test_the_stg6g_geminal_is_close_to_slater_and_has_its_own_grade(he, parts, exact):
+    fit = ferric.run_rimp2(
+        he,
+        parts["basis"],
+        parts["aux"],
+        f12_cabs=parts["cabs"],
+        f12_gamma=0.9,
+        f12_geminal="stg-6g",
+        **TIGHT,
+    )
+    assert fit.f12_doubles != exact.f12_doubles
+    assert fit.f12_doubles == pytest.approx(exact.f12_doubles, rel=0.02)
+    # the singles do not depend on the geminal
+    assert fit.f12_singles == pytest.approx(exact.f12_singles, abs=1e-12)
+    # the STG-6G route with exact integrals is the configuration tied to Psi4 mp2f12-1
+    assert fit.certificate["grade"] == "proven_narrow"
+    cert = {a["name"]: a for a in fit.certificate["approximations"]}
+    assert "stg-6g" in str(cert["f12"])
+
+
+@pytest.mark.parametrize(
+    "kw, msg",
+    [
+        ({"f12_geminal": "gauss"}, "f12_geminal"),
+        ({"f12_geminal": "stg-6g", "f12_df_aux": "fit"}, "exact four-index"),
+    ],
+)
+def test_geminal_refusals(he, parts, kw, msg):
+    kw = {k: (parts["fit"] if v == "fit" else v) for k, v in kw.items()}
+    with pytest.raises(ValueError, match=msg):
+        ferric.run_rimp2(
+            he, parts["basis"], parts["aux"], f12_cabs=parts["cabs"], f12_gamma=0.9, **kw
+        )
+
+
+def test_the_geminal_keyword_needs_f12_cabs(he, parts):
+    with pytest.raises(ValueError, match="f12_cabs"):
+        ferric.run_rimp2(he, parts["basis"], parts["aux"], f12_geminal="stg-6g")

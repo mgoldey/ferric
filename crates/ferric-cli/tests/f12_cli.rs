@@ -164,21 +164,17 @@ fn refusals_name_the_reason() {
 
 /// Psi4 `tests/mp2f12-1` (MP2-F12/3C(FIX), SP fixed amplitudes, H2O, bohr geometry in
 /// `testdata/molecules/water_psi4_mp2f12.xyz`, cc-pVDZ-F12, cc-pVDZ-F12-OptRI CABS,
-/// 1 frozen core, beta = 1.0): reference values from its `output.ref`.
-///
-/// * the CABS singles agree to a few 1e-9 Ha (the test's own tolerance is 2e-9);
-/// * the F12 doubles differ by 0.3 mEh (0.6 percent): Psi4 fits the Slater geminal by
-///   six Gaussians (`f12_cgtg`) and ferric uses the exact Slater kernels, and RI-MP2
-///   differs from Psi4's conventional MP2 by 4e-5 Ha.
-#[test]
-#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
-fn water_matches_psi4_mp2f12_1() {
+/// 1 frozen core, beta = 1.0): reference values from its `output.ref`. Psi4 fits the Slater
+/// geminal by six Gaussians (`f12_cgtg`), which is `geminal = "stg-6g"` here.
+fn water_run(tag: &str, geminal: &str) -> Run {
     let r = run(
-        "water_psi4",
+        tag,
         "water_psi4_mp2f12.xyz",
         "cc-pvdz-f12",
         "rimp2",
-        "[scf]\ndensity_conv = 1e-10\nenergy_conv = 1e-11\n\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\nfrozen_core = 1\n\n[f12]\ncabs = \"cc-pvdz-f12-optri\"\ngamma = 1.0\n",
+        &format!(
+            "[scf]\ndensity_conv = 1e-10\nenergy_conv = 1e-11\n\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\nfrozen_core = 1\n\n[f12]\ncabs = \"cc-pvdz-f12-optri\"\ngamma = 1.0\ngeminal = \"{geminal}\"\n"
+        ),
     );
     assert!(r.ok, "stdout:\n{}\nstderr:\n{}", r.stdout, r.stderr);
     let scf = printed(&r.stdout, "RHF energy");
@@ -188,16 +184,47 @@ fn water_matches_psi4_mp2f12_1() {
         (singles - (-0.003_248_149_381)).abs() < 5e-9,
         "singles {singles}"
     );
+    let mp2 = printed(&r.stdout, "MP2 corr");
+    // RI-MP2 against Psi4's conventional MP2
+    assert!((mp2 - (-0.241_169_492_132)).abs() < 1e-4, "RI-MP2 {mp2}");
+    r
+}
+
+/// With the STG-6G geminal the doubles are Psi4's to 1e-8 Ha (Psi4's own tolerance is 2e-9
+/// on its doubles), and without the second-order `-C D^-1 C` coupling they would be off by
+/// 2.5e-4: the mutation is asserted here, not only argued.
+#[test]
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn water_stg6g_matches_psi4_mp2f12_1() {
+    let r = water_run("water_psi4_stg", "stg-6g");
     let doubles = printed(&r.stdout, "F12 corr");
     assert!(
-        (doubles - (-0.055_329_485_400)).abs() < 5e-4,
+        (doubles - (-0.055_329_485_400)).abs() < 1e-8,
         "doubles {doubles}"
     );
-    // regression pin of the exact-Slater value
+    let second = printed(&r.stdout, "second-order coupling");
+    let without = doubles - second;
     assert!(
-        (doubles - (-0.054_998_40)).abs() < 5e-6,
+        (without - (-0.055_329_485_400)).abs() > 1e-6,
+        "the mutation (no -C D^-1 C term) must miss Psi4: {without}"
+    );
+    let res = r.result.expect("result record");
+    assert_eq!(res["components"]["f12"]["geminal"], "stg-6g");
+}
+
+/// The exact Slater geminal (the default) differs from the STG-6G fit by 4.0e-5 Ha in the
+/// doubles (0.07 percent): a regression pin, with Psi4's value as the bound.
+#[test]
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn water_slater_is_within_the_fit_error_of_psi4_mp2f12_1() {
+    let r = water_run("water_psi4", "slater");
+    let doubles = printed(&r.stdout, "F12 corr");
+    assert!(
+        (doubles - (-0.055_369_892_6)).abs() < 5e-8,
         "doubles {doubles}"
     );
-    let mp2 = printed(&r.stdout, "MP2 corr");
-    assert!((mp2 - (-0.241_169_492_132)).abs() < 1e-4, "RI-MP2 {mp2}");
+    assert!(
+        (doubles - (-0.055_329_485_400)).abs() < 1e-4,
+        "doubles {doubles}"
+    );
 }

@@ -1948,6 +1948,8 @@ CASES = [
             ("B_TAU_COEFF = 1.0  #", "B_TAU_COEFF = 0.5  #", "FAIL [b-identity]"),
             ("SINGLES_FACTOR = 2.0  #", "SINGLES_FACTOR = 1.0  #", "FAIL [singles]"),
             ("ROBUST_LAST = 1.0  #", "ROBUST_LAST = 0.0  #", "FAIL [df-robust]"),
+            ("COUPLING2_SIGN = -1.0  #", "COUPLING2_SIGN = 1.0  #", "FAIL [coupling2]"),
+            ("GAUSS_DELTA_ZETA = 1  #", "GAUSS_DELTA_ZETA = 2  #", "FAIL [cgtg]"),
         ],
     ),
     (

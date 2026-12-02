@@ -3397,6 +3397,10 @@ fn run_rimp2(
         println!("  CABS size  = {} functions (RIBS {})", r.ncabs, r.nri);
         println!("  F12 pair functional = {:.10} Hartree", r.e_f12);
         println!("  conventional coupling = {:.10} Hartree", r.e_coupling);
+        println!(
+            "  second-order coupling = {:.10} Hartree (-C D^-1 C, included above)",
+            r.e_coupling_second
+        );
         println!("  F12 corr   = {:.10} Hartree (doubles)", r.doubles());
         println!("  CABS singles = {:.10} Hartree", r.e_singles);
         println!(
@@ -3444,10 +3448,8 @@ fn run_rimp2(
                 ),
             )
             .cap_grade(
-                ferric_core::certificate::Grade::Smoke,
-                "MP2-F12 correction: the CABS singles match Psi4 mp2f12-1 to 2e-10 Ha and the \
-                 doubles to 0.6 percent (exact Slater geminal against Psi4's STG-6G fit), not a \
-                 tight match",
+                ferric_mp2::f12_mp2::certificate_grade(o.geminal, o.df_aux.is_some()).0,
+                ferric_mp2::f12_mp2::certificate_grade(o.geminal, o.df_aux.is_some()).1,
             ),
         None => cert,
     };
@@ -3467,6 +3469,7 @@ fn run_rimp2(
                 "f12": f12_out.as_ref().map(|o| serde_json::json!({
                     "e_f12": o.result.e_f12,
                     "e_coupling": o.result.e_coupling,
+                    "e_coupling_second": o.result.e_coupling_second,
                     "e_doubles": o.result.doubles(),
                     "e_singles": o.result.e_singles,
                     "gamma": o.result.gamma,
