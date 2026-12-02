@@ -127,6 +127,28 @@ also narrows the parallelism. The RI route still holds the n<sub>o</sub>·n<sub>
 `(ia|bc)` block in core, so it lowers the n<sub>v</sub>⁴ ceiling but does
 not remove every large tensor.
 
+## Frozen natural orbitals with a ΔMP2 correction
+
+`[cc] fno_retained = f` (or `fno_threshold = t`; Python `run_ccsd(fno_retained=)`, `run_ccsd_t(fno_retained=)`) is an opt-in truncation of the closed-shell CCSD and
+CCSD(T) virtual space. ferric builds the MP2 virtual density, diagonalizes it, keeps the natural orbitals that hold the fraction `f` of the total virtual occupation
+(or whose occupation is at least `t`), semicanonicalizes them, runs CCSD and (T) in that space, and adds the second-order correction
+ΔMP2 = E<sub>MP2</sub>(all virtuals) − E<sub>MP2</sub>(kept) to the CCSD correlation energy. The (T) energy is the one from the kept space. It is not an exact method:
+`f = 1` (or `t = 0`) reproduces the canonical energy to round-off and anything else is an approximation, which the run prints, logs and writes into its certificate
+(`fno`, with no CCSD anchor).
+
+Measured against ferric's own canonical CCSD(T) at cc-pVTZ over nine molecules (H₂, HF, H₂O, N₂, NH₃, H₂CO, CH₃OH, C₂H₄, C₂H₆; frozen core; full table in `reference/fno/`):
+
+| `fno_retained` | virtuals kept | mean / max abs total-energy error | CCSD+(T) stage time, C₂H₆ |
+|---|---|---|---|
+| `0.999` | 83% to 89% | 0.21 / 0.39 mHa | 1.9× faster |
+| `0.995` | 64% to 75% | 0.78 / 1.85 mHa | 4.8× faster |
+| `0.99` | 53% to 64% | 1.21 / 2.90 mHa | 9.1× faster |
+
+ΔMP2 cuts the error of the plain truncated CCSD(T) by a factor of 4 to 8 (mean 0.94, 4.76 and 9.67 mHa without it). The hydrogenation energy of C₂H₄ + H₂ → C₂H₆ changes by
+0.02 to 0.08 kcal/mol for these three fractions. The error grows with molecule size, and at cc-pVDZ the saving is small (1.2× to 2.2× on benzene and furan) because few
+virtuals can be dropped. Scaling the (T) energy by an MP2 or CCSD ratio was tested and made the error larger. The derivation and the sympy proof are in the
+[book section](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/09-fno.md) and `scripts/fno_mp2_sympy.py`.
+
 ## EOM-CCSD excitation energies
 
 **What it is.** Equation-of-motion CCSD for excited states (EE-EOM-CCSD):

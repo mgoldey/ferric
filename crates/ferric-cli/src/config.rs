@@ -2082,9 +2082,38 @@ pub struct CcCfg {
     /// memory plan fits the budget, RI otherwise), `"dense"` or `"ri"`.
     /// See `ferric_cc::CcsdLadder`.
     pub ladder: Option<String>,
+    /// Frozen-natural-orbital truncation of the virtual space (`ccsd`,
+    /// `ccsd(t)`): keep the MP2 natural virtuals whose spin-summed
+    /// occupation is at least this, run CC in that space and add the
+    /// ΔMP2 correction. Absent = no truncation (the canonical method).
+    /// `0` keeps every virtual (the exact limit). See `ferric_cc::fno`.
+    pub fno_threshold: Option<f64>,
+    /// FNO truncation by retained occupation: keep the fewest natural
+    /// virtuals holding at least this fraction of the total virtual MP2
+    /// occupation (`0 < f <= 1`; `1` keeps every virtual). Exclusive with
+    /// `fno_threshold`.
+    pub fno_retained: Option<f64>,
 }
 
 impl CcCfg {
+    /// The FNO criterion; a negative, NaN or infinite value, or both keys at
+    /// once, is an error, never a clamp.
+    pub fn fno(&self) -> Result<Option<ferric_cc::fno::FnoCriterion>, String> {
+        use ferric_cc::fno::FnoCriterion;
+        match (self.fno_threshold, self.fno_retained) {
+            (Some(_), Some(_)) => Err("[cc] fno_threshold and fno_retained are exclusive".into()),
+            (Some(t), None) if !(t.is_finite() && t >= 0.0) => Err(format!(
+                "[cc] fno_threshold must be a finite number >= 0, got {t}"
+            )),
+            (None, Some(f)) if !(f.is_finite() && f > 0.0 && f <= 1.0) => {
+                Err(format!("[cc] fno_retained must be in (0, 1], got {f}"))
+            }
+            (Some(t), None) => Ok(Some(FnoCriterion::Occupation(t))),
+            (None, Some(f)) => Ok(Some(FnoCriterion::Retained(f))),
+            (None, None) => Ok(None),
+        }
+    }
+
     /// The parsed ladder; an unknown spelling is an error, never a default.
     pub fn ladder(&self) -> Result<ferric_cc::CcsdLadder, String> {
         match &self.ladder {
@@ -5515,6 +5544,7 @@ impl Config {
         self.validate_guess_basis_keys()?;
         self.mp2.linlccd_variant()?;
         self.cc_ladder()?;
+        self.cc_fno()?;
         self.local_model()?;
         self.external_potential.validate()?;
         match &self.pcm {
@@ -5607,6 +5637,12 @@ impl Config {
             .map_or(Ok(ferric_cc::CcsdLadder::Auto), CcCfg::ladder)
     }
 
+    /// The `[cc] fno_threshold` / `fno_retained` criterion (`None` when the
+    /// section or keys are absent).
+    pub fn cc_fno(&self) -> Result<Option<ferric_cc::fno::FnoCriterion>, String> {
+        self.cc.as_ref().map_or(Ok(None), CcCfg::fno)
+    }
+
     /// `[eom]` is read by `eom-ccsd` only, and its values are checked here.
     fn validate_eom_section(&self, kind: &str) -> Result<(), String> {
         let Some(eom) = &self.eom else {
@@ -5642,6 +5678,14 @@ impl Config {
                 "[cc] is read by method.kind = \"ccsd\", \"ccsd(t)\" and \"eom-ccsd\" only; \
                  kind = \"{kind}\" would silently ignore it"
             ));
+        }
+        if kind == "eom-ccsd" && self.cc_fno()?.is_some() {
+            return Err(
+                "[cc] fno_threshold / fno_retained are read by kind = \"ccsd\" and \"ccsd(t)\" only: the \
+                 ΔMP2 correction restores a ground-state correlation energy and says nothing \
+                 about an excitation energy"
+                    .into(),
+            );
         }
         if mult > 1 {
             return Err(format!(
@@ -6656,6 +6700,59 @@ mod compat_guard_tests {
             cfg("uhf", "energy", "").scf_xc_and_aux_defaults(),
             (None, None, None)
         );
+    }
+
+    /// `[cc] fno_threshold` / `fno_retained`: ranges, exclusivity, kind and
+    /// reference scope, all errors rather than clamps.
+    #[test]
+    fn cc_fno_keys_are_strict_and_scoped() {
+        use ferric_cc::fno::FnoCriterion;
+        let with = |kind: &str, mult: usize, body: &str| {
+            let text = format!(
+                "[molecule]\nxyz = \"w.xyz\"\nmultiplicity = {mult}\n[basis]\nname = \"sto-3g\"\n\
+                 [method]\nkind = \"{kind}\"\n{body}"
+            );
+            let cfg: Config = toml::from_str(&text).unwrap();
+            cfg.validate_loaded_values()
+                .and_then(|_| cfg.validate_cli_wired_keys())
+                .and_then(|_| cfg.cc_fno())
+        };
+        for kind in ["ccsd", "ccsd(t)"] {
+            assert_eq!(with(kind, 1, ""), Ok(None));
+            assert_eq!(
+                with(kind, 1, "[cc]\nfno_threshold = 1e-4\n"),
+                Ok(Some(FnoCriterion::Occupation(1e-4)))
+            );
+            assert_eq!(
+                with(kind, 1, "[cc]\nfno_threshold = 0\n"),
+                Ok(Some(FnoCriterion::Occupation(0.0)))
+            );
+            assert_eq!(
+                with(kind, 1, "[cc]\nfno_retained = 0.995\n"),
+                Ok(Some(FnoCriterion::Retained(0.995)))
+            );
+            for bad in [
+                "fno_threshold = -1e-4",
+                "fno_retained = 0",
+                "fno_retained = 1.5",
+                "fno_retained = nan",
+                "fno_threshold = inf",
+            ] {
+                let e = with(kind, 1, &format!("[cc]\n{bad}\n")).unwrap_err();
+                assert!(e.contains("[cc] fno_"), "{bad}: {e}");
+            }
+            let e = with(kind, 1, "[cc]\nfno_threshold = 1e-4\nfno_retained = 0.99\n").unwrap_err();
+            assert!(e.contains("exclusive"), "{e}");
+            let e = with(kind, 3, "[cc]\nfno_retained = 0.99\n").unwrap_err();
+            assert!(e.contains("[cc]"), "{e}");
+        }
+        let e = with("eom-ccsd", 1, "[cc]\nfno_retained = 0.99\n").unwrap_err();
+        assert!(
+            e.contains("fno_threshold / fno_retained") && e.contains("excitation"),
+            "{e}"
+        );
+        let e = with("rimp2", 1, "[cc]\nfno_retained = 0.99\n").unwrap_err();
+        assert!(e.contains("[cc]") && e.contains("rimp2"), "{e}");
     }
 
     /// `[cc]` is read by `ccsd`/`ccsd(t)` only, and its `ladder` is strict.

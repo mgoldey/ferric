@@ -44,6 +44,43 @@ pub fn cc_certificate(
     }
 }
 
+/// [`cc_certificate`] for a run whose virtual space was truncated to frozen
+/// natural orbitals (`fno`): the energy anchor does not cover it, so none is
+/// attached, and the truncation is listed as an approximation with what it kept
+/// and the ΔMP2 it added back. `None` is exactly [`cc_certificate`].
+pub fn cc_certificate_fno(
+    kind: &str,
+    reference: &Certificate,
+    aux: &str,
+    cfg: &CcConfig,
+    r: &CcResult,
+    fno: Option<&crate::fno::FnoResult>,
+) -> Certificate {
+    let Some(f) = fno else {
+        return cc_certificate(kind, reference, aux, cfg, r);
+    };
+    let c = Certificate::for_post_scf(kind, reference)
+        .with_ri(aux)
+        .with_frozen_core(cfg.frozen_core);
+    let c = match r.ladder_route {
+        Some(LadderRoute::Ri { block }) => c.with_approximation(
+            "ri-ladder",
+            format!("integral-direct VVVV ladder, block {block}"),
+        ),
+        Some(LadderRoute::Dense) | None => c,
+    };
+    c.with_approximation(
+        "fno",
+        format!(
+            "{} of {} virtuals kept ({:.4}% of the virtual occupation); DeltaMP2 {:.3e} Hartree added",
+            f.nv_kept,
+            f.nv_full,
+            100.0 * f.retained_fraction,
+            f.delta_mp2
+        ),
+    )
+}
+
 /// Spin-blocked UCCSD / UCCSD(T) (`kind` = `ccsd` or `ccsd(t)`) on a UHF
 /// `reference`, run with `cfg`. The CCSD energy anchor covers the RHF route
 /// only, so this certificate is outside it.
