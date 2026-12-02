@@ -338,10 +338,10 @@ On a kind outside the four above the section is an error.
 ## `[f12]`
 
 The explicitly correlated MP2-F12 correction to `method.kind = "rimp2"`
-(approximation 3C, fixed SP amplitudes, exact Slater geminal; derivation in
+(approximation 3C, fixed SP amplitudes, exact Slater geminal or its STG-6G fit; derivation in
 book section `book/src/10-mp2/12-mp2-f12.md#mp2-f12`). The run prints the
 RI-MP2 energy, then the F12 pair functional, the coupling to the conventional doubles,
-`F12 corr` (their sum, the F12 doubles), `CABS singles`, `MP2-F12 corr` and
+`second-order coupling` (included in the coupling), `F12 corr` (the pair functional plus the coupling, the F12 doubles), `CABS singles`, `MP2-F12 corr` and
 `Total (RI-MP2-F12)`, and logs the parts under `components.f12` in the run-log
 `result` (its `energy` is the F12 total). Without the section the run is the
 plain RI-MP2 energy, unchanged.
@@ -351,10 +351,12 @@ basis, and cannot be combined with `[local]` or `[ri]`. The reference SCF uses
 `[scf] jk = "exact"` when `jk` is omitted; any other value is an error. The
 frozen core of `[mp2] frozen_core` applies to the correlated pairs and leaves
 the core orbitals in the projector and in the singles. The conventional part of the
-run still reads `[mp2] auxbasis`. The certificate grade is capped at Smoke. The Slater
-exponent is the only geminal parameter (the exact Slater kernels, not a Gaussian fit,
-are used, so Psi4's `F12_BETA` maps to `gamma`; on the one case compared (water, gamma = 1.0)
-the doubles differ from Psi4's by 0.6 percent, a difference not yet attributed).
+run still reads `[mp2] auxbasis`. The certificate grade is capped at Smoke, except for
+`geminal = "stg-6g"` with exact integrals, which is capped at Proven (narrow): water in
+cc-pVDZ-F12 (gamma = 1.0, one frozen core) equals Psi4's `tests/mp2f12-1` in every pair to 1e-9 Ha
+and in the doubles to 1e-8 (one molecule and basis). Psi4's `F12_BETA` maps to `gamma`, and Psi4's six-Gaussian
+correlation factor is `geminal = "stg-6g"`; the default exact Slater factor is 4e-5 Ha (0.07 percent)
+from it on that water.
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|

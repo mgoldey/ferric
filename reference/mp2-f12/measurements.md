@@ -119,3 +119,20 @@ Correction (review fix): in `sweep_rimp2_f12_vs_conventional.json` the `tot` of 
 records was the SCF plus the conventional MP2 and left the F12 doubles out; it is now
 `hf + mp2 + f12` (water -76.3503048154, the pair-functional total before the coupling and the
 singles). The `|mp2` records are unchanged.
+
+## Round 3: the second-order coupling and the Gaussian geminal
+
+- `psi4_comparison.md` holds the water comparison: with `geminal = "stg-6g"` the doubles equal Psi4's
+  to 1e-10 Ha and every pair of its table to 1e-9. The missing term behind the old 0.6 percent gap was
+  the second-order `-C D^-1 C` lowering of B (Psi4's `B_Tilde`), not the geminal fit; the exact Slater
+  doubles are 4.0e-5 Ha below the STG-6G ones.
+- Re-run with the term (4 threads, ferric-cli of the commit that added it): `sweep_f12_total_vs_cbs.json`
+  (five molecules, exact and density-fitted), `cabs_scan_*.json`, `df_fit_scan_water_dzf12.json`,
+  `df_sizes_*.json`. Against the X^-3 CBS(TQ) extrapolation of RI-MP2 the MP2-F12/cc-pVDZ-F12 error is now
+  water -0.66, NH3 -0.68, HF +0.03, CH4 -0.48, N2 -6.39 mEh (it was -0.24, -0.27, +0.42, -0.16, -5.63
+  before the term: it lowers every molecule by 0.2 to 0.8 mEh). `sweep_rimp2_f12_vs_conventional.json`
+  keeps the first-round pair-functional-only f12 records (its `tot` now includes them, see above).
+- `cgtg_reference.py` (numpy only): the independent quadrature behind the Gaussian-geminal kernel tests.
+- Not done: the published-paper tables (Peterson/Adler/Werner 2008, Hill/Peterson/Knizia/Werner 2009,
+  psicode.org, Molpro) could not be fetched from the build environment, so the N2 overshoot is not
+  compared with a published value.
