@@ -456,6 +456,8 @@ pub(crate) struct F12Kwargs<'a> {
     pub(crate) geminal: Option<&'a str>,
     /// `k_builder`: `"cosx"` is a seminumerical exchange, not the exact reference.
     pub(crate) k_builder: Option<&'a str>,
+    /// `relativistic=`: refused with F12 (the F12 Fock matrix is nonrelativistic).
+    pub(crate) relativistic: Option<&'a str>,
 }
 
 /// Validate the `f12_*` keywords: the same rules as the CLI `[f12]` section.
@@ -492,6 +494,12 @@ pub(crate) fn f12_request(
     if kw.k_builder.is_some_and(|k| k.eq_ignore_ascii_case("cosx")) {
         return refuse(
             "needs the four-centre reference: k_builder=\"cosx\" is a seminumerical exchange",
+        );
+    }
+    if kw.relativistic.is_some() {
+        return refuse(
+            "is nonrelativistic: the F12 Fock matrix is built from the nonrelativistic core \
+             Hamiltonian, so an X2C reference (relativistic=\"x2c1e\") would mix two Hamiltonians",
         );
     }
     if !basis_set.inner.ecps.is_empty() {
@@ -859,6 +867,7 @@ pub(crate) fn run_rimp2(
             df_aux: f12_df_aux,
             geminal: f12_geminal,
             k_builder,
+            relativistic,
         },
         basis_set,
         (&mol.inner, kappa, with_gradient, &jk),

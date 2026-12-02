@@ -121,6 +121,12 @@ pub fn validate(cfg: &Config, kind: &str, mult: usize) -> Result<(), String> {
                 .into(),
         );
     }
+    if let Some(r) = cfg.scf.relativistic.as_deref() {
+        return Err(format!(
+            "[f12] is nonrelativistic: the F12 Fock matrix is built from the nonrelativistic core \
+             Hamiltonian, so [scf] relativistic = \"{r}\" would mix two Hamiltonians. Remove one"
+        ));
+    }
     if let Some(k) = cfg.mp2.kappa {
         return Err(format!(
             "[f12] and [mp2] kappa = {k} cannot be combined: the F12 correction is added to the \
@@ -319,6 +325,7 @@ mod tests {
                 "df_j_aux / df_k_aux",
             ),
             ("[mp2]\nkappa = 1.1\n", "kappa"),
+            ("[scf]\nrelativistic = \"x2c1e\"\n", "nonrelativistic"),
             (
                 "[[external_potential.point_charges]]\nq = 0.1\nx = 0.0\ny = 0.0\nz = 5.0\n",
                 "external_potential",

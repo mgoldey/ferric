@@ -101,12 +101,10 @@ REMOVE_OCC_CABS = True  # Q12 also removes occupied x CABS and CABS x occupied
 B_IV_SIGN = 1.0  # B = U - (ii) - (ii)^T + B_IV_SIGN * (iv)
 SINGLES_FACTOR = 2.0  # two electrons per occupied orbital
 ROBUST_LAST = 1.0  # weight of the -D^T W D term of the robust fit
-COUPLING2_SIGN = (
-    -1.0
-)  # elimination: B~ = B + COUPLING2_SIGN * C D^-1 C, E2 = t^2 (..) of it
-GAUSS_DELTA_ZETA = (
-    1  # Delta = p q + GAUSS_DELTA_ZETA (p + q) z in the Gaussian-geminal kernel
-)
+# elimination: B~ = B + COUPLING2_SIGN * C D^-1 C, E2 = t^2 (..) of it
+COUPLING2_SIGN = -1.0  # sign of the second-order term
+# Delta = p q + GAUSS_DELTA_ZETA (p + q) z in the Gaussian-geminal kernel
+GAUSS_DELTA_ZETA = 1  # Gaussian-geminal Delta
 B_TAU_COEFF = 1.0  # tau = B_TAU_COEFF * g^2 <F^2> in U
 
 

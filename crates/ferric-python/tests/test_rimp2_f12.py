@@ -119,6 +119,7 @@ def test_the_published_gamma_is_the_default_of_an_f12_basis(he):
         ({"kappa": 0.1}, "energy"),
         ({"scf_jk": "rijk"}, "four-centre"),
         ({"k_builder": "cosx"}, "cosx"),
+        ({"relativistic": "x2c1e"}, "nonrelativistic"),
         ({"local": "amplitude-threshold", "eps": 1e-4}, "local"),
     ],
 )
