@@ -432,7 +432,7 @@ fn kuks(cell: &Cell, f: &str) -> KUksConfig {
 }
 
 /// Library k-point RKS `(E, dE/dR)` at `x` (`crate::periodic::krks_config`
-/// and `KForceCtx::xc_cfg`) on the dense-AFT J/K.
+/// and `KDerivCtx::xc_cfg`) on the dense-AFT J/K.
 pub fn lib_krks_force(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64>) {
     let (cell, prep) = cell_at(s, Some(x));
     let mesh = mesh(&cell);
@@ -828,7 +828,7 @@ fn kroks_scf(
     (r.scf, kept, c)
 }
 
-/// Library k-point ROKS `(E, dE/dR)` at `x` (`KForceCtx::xc_cfg`, dense-AFT
+/// Library k-point ROKS `(E, dE/dR)` at `x` (`KDerivCtx::xc_cfg`, dense-AFT
 /// J/K), the ROKS twin of [`lib_kuks_force`].
 pub fn lib_kroks_force(s: &System, f: &str, x: &[f64]) -> (f64, Vec<f64>) {
     let (cell, prep) = cell_at(s, Some(x));

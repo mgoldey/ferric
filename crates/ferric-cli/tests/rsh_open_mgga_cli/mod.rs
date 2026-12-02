@@ -385,7 +385,7 @@ pub fn optimize_steps(
 }
 
 /// Library k-point RKS `(E, dE/dR)` at `x` (`crate::periodic::krks_config`
-/// and `KForceCtx::xc_cfg`) on the dense-AFT J/K.
+/// and `KDerivCtx::xc_cfg`) on the dense-AFT J/K.
 pub fn lib_krks_force(f: &str, x: &[f64]) -> (f64, Vec<f64>) {
     lib_krks_force_jk(f, x, false)
 }

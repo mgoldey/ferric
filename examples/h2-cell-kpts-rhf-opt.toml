@@ -8,8 +8,8 @@
 # SCF, which must converge. The run prints the final geometry and the final
 # gradient dE/dR (Hartree/Bohr per cell). Closed-shell k-point Kohn-Sham has its
 # own example (h2-cell-kpts-rks-opt.toml); open-shell Kohn-Sham, ROHF and the
-# correlated routes have no k-point force and are refused; there is no lattice
-# relaxation.
+# correlated routes have no k-point force and are refused; the lattice relaxes
+# too with [optimize] cell (he-cell-kpts-relax.toml).
 #
 # Seconds to run:
 #   OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/h2-cell-kpts-rhf-opt.toml

@@ -7,7 +7,7 @@
 //!
 //! EXACTNESS ANCHOR (CLI vs library, BIT FOR BIT): the CLI energy and 3x3
 //! stress of the run log's `run_end` equal the library entry restated field by
-//! field (`crate::periodic::gamma_stress`: the Gamma SCF on
+//! field (`crate::periodic::gamma_derivs`: the Gamma SCF on
 //! `RsGdf::build_for_gradient`, the routed entry on the SCF's aux and config,
 //! the resident-charged budget). Each anchor also asserts a SIBLING CLI run
 //! differs in the bits (the same SCF on the dense-AFT J, whose stress is the
@@ -26,7 +26,7 @@ use ferric_pbc::rohf::{GammaRohfConfig, GammaRoksConfig};
 use ferric_pbc::{periodic_hcore, ExxDiv, GammaUhfIntegrals, KRsGdfConfig, RsGdf, RsGdfConfig};
 
 /// Library Gamma ROHF / ROKS `(E, sigma row-major)` on the RS-GDF J, restating
-/// `crate::periodic::gamma_stress`.
+/// `crate::periodic::gamma_derivs`.
 fn lib_ro_rsgdf_stress(r: &Run) -> (f64, Vec<f64>) {
     assert!(r.rsgdf && !r.kpoints && r.spin == Spin::Roks);
     let (cell, prep) = cell_at(r, None);

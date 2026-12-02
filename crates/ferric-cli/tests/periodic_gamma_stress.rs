@@ -58,7 +58,7 @@ fn lib_rhf_scf(
 }
 
 /// Library Gamma stress `(E, sigma row-major)` on the dense-AFT J/K of a
-/// non-range-separated run, restating `crate::periodic::gamma_stress`.
+/// non-range-separated run, restating `crate::periodic::gamma_derivs`.
 fn lib_gamma_stress_dense(r: &Run) -> (f64, Vec<f64>) {
     assert!(!r.rsgdf && !r.kpoints);
     let (cell, prep) = cell_at(r, None);

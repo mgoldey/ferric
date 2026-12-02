@@ -39,8 +39,9 @@ molecule) and then shows the code and the tests. The user guide is
 
 **Known limits (2026-11-15).** Three-dimensional periodicity only: no slabs,
 wires or two-dimensional Coulomb truncation. A charged cell is an error. The
-lattice is never relaxed: `task = "optimize"` moves atoms at a fixed lattice,
-and `task = "frequencies"` is an error. No metals or fractional occupation:
+lattice relaxes only in the CLI, with `[optimize] cell` (chapter section
+@sec:stress-lattice-relaxation); `task = "optimize"` otherwise moves atoms at a
+fixed lattice, and `task = "frequencies"` is an error. No metals or fractional occupation:
 a closed HOMO–LUMO gap on the mesh is an error.
 
 What each route computes (2026-11-19; the per-functional limits are in the

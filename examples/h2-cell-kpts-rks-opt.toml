@@ -12,8 +12,8 @@
 # final geometry and the final gradient dE/dR (Hartree/Bohr per cell).
 # The pure meta-GGAs SCAN and r2SCAN also have the closed-shell force; UKS/ROKS
 # and ROHF have it too (see h-cell-kpts-uks.toml). Range-separated hybrids and
-# VV10 functionals have no k-point force and are refused; there is no lattice
-# relaxation.
+# VV10 functionals have no k-point force and are refused; the lattice relaxes
+# too with [optimize] cell (he-cell-kpts-relax.toml).
 #
 # Seconds to minutes to run:
 #   OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/h2-cell-kpts-rks-opt.toml

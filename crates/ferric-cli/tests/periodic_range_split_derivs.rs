@@ -129,8 +129,7 @@ fn lib_gamma_rhf(r: &Run, split: bool, x: Option<&[f64]>) -> (f64, Vec<f64>, Vec
 }
 
 /// Library k-point RHF `(E, force, sigma)` on the RS-GDF build of the 1x1x2
-/// mesh, split or not (`crate::periodic::krhf_config`, `k_force_rhf`,
-/// `k_stress_rhf`).
+/// mesh, split or not (`crate::periodic::krhf_config`, `k_derivs_rhf`).
 fn lib_k_rhf(r: &Run, split: bool, x: Option<&[f64]>) -> (f64, Vec<f64>, Vec<f64>) {
     let (cell, prep) = cell_at(r, x);
     let mesh = KPointMesh::new(&cell, KMESH, MeshCentring::Gamma).unwrap();
@@ -237,7 +236,7 @@ fn kpoint_rhf_split_force_and_stress_equal_the_library() {
 
 /// Library Gamma KS / RO `(E, force, sigma)` on the (split or unsplit) RS-GDF build, the
 /// native Gamma route the CLI runs for a non-range-separated functional
-/// (`crate::periodic::gamma_energy_and_gradient`, `gamma_stress`; configs `rks_config`,
+/// (`crate::periodic::gamma_energy_and_gradient`, `gamma_derivs`; configs `rks_config`,
 /// `uks_config`, `roks_config`, `rohf_config`). `Spin::Roks` with no functional is ROHF.
 /// The stress is `None` for ROHF / ROKS: their Gamma RS-GDF stress is the routed 1x1x1 one
 /// (`gamma_mgga::gamma_{rohf,roks}_stress_jk`, anchored in `periodic_gamma_ro_rsgdf_stress.rs`).

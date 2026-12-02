@@ -768,7 +768,7 @@ fn run_bfgs_cartesian(
             }
         }
     };
-    let out = bfgs_cartesian(&x0, opt_config, &seed, |x| {
+    let out = bfgs_cartesian(&x0, opt_config, &seed, &mut |_| true, |x| {
         let mut m = mol_template.clone();
         set_molecule_coords(&mut m, x);
         let (e, grad_arr) = energy_and_gradient(&m)?;
@@ -1580,7 +1580,69 @@ pub(crate) fn optimize_coordinates_seeded(
     seed: &dyn Fn(&[f64]) -> Result<Array2<f64>, FerricError>,
     f: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), FerricError>,
 ) -> Result<(Vec<f64>, f64, usize, bool), FerricError> {
-    let out = bfgs_cartesian(x0, opt_config, seed, f)?;
+    optimize_coordinates_seeded_until(x0, opt_config, seed, &mut |_| true, f)
+}
+
+/// [`optimize_coordinates`] with one more convergence condition and an optional
+/// diagonal initial inverse Hessian.
+///
+/// `also_converged(x)` is asked at a freshly accepted point `x` only after the
+/// energy, `g_max` and `g_rms` tests of `opt_config` all passed, and the run
+/// stops only when it also returns `true`. It is how a caller whose surface
+/// carries a quantity the flat gradient does not (the periodic cell relaxation
+/// follows its stress in GPa) adds that test without a second optimizer.
+/// `inverse_hessian_diag` is the diagonal of the initial inverse Hessian (and of
+/// the reset on a degenerate update pair): the coordinates of one kind may have a
+/// curvature far from 1 Hartree/Bohr^2 (a cell coordinate of a solid is
+/// two orders softer than an atom's); `None` is the identity. With `None` and
+/// `|_| true` this IS [`optimize_coordinates`], bit for bit (the extra call is
+/// the last operand of a short-circuit `&&`).
+///
+/// # Errors
+///
+/// As [`optimize_coordinates`]; also a diagonal of the wrong length or with a
+/// non-finite or non-positive entry.
+pub fn optimize_coordinates_until(
+    x0: &[f64],
+    opt_config: &OptimizeConfig,
+    inverse_hessian_diag: Option<&[f64]>,
+    also_converged: &mut dyn FnMut(&[f64]) -> bool,
+    f: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), FerricError>,
+) -> Result<(Vec<f64>, f64, usize, bool), FerricError> {
+    if opt_config.initial_hessian == Some(InitialHessian::Lindh) {
+        return Err(FerricError::General(
+            "initial_hessian = \"lindh\" needs a molecule; this optimizer (periodic \
+             cells) has none, so only \"simple\" is available"
+                .to_string(),
+        ));
+    }
+    if let Some(d) = inverse_hessian_diag {
+        if d.len() != x0.len() || d.iter().any(|v| !(v.is_finite() && *v > 0.0)) {
+            return Err(FerricError::General(format!(
+                "optimize_coordinates_until: the inverse-Hessian diagonal must have {} \
+                 finite positive entries",
+                x0.len()
+            )));
+        }
+    }
+    let diag = inverse_hessian_diag.map(<[f64]>::to_vec);
+    let seed = move |x: &[f64]| -> Result<Array2<f64>, FerricError> {
+        Ok(match &diag {
+            Some(d) => Array2::from_diag(&Array1::from_vec(d.clone())),
+            None => Array2::eye(x.len()),
+        })
+    };
+    optimize_coordinates_seeded_until(x0, opt_config, &seed, also_converged, f)
+}
+
+fn optimize_coordinates_seeded_until(
+    x0: &[f64],
+    opt_config: &OptimizeConfig,
+    seed: &dyn Fn(&[f64]) -> Result<Array2<f64>, FerricError>,
+    also_converged: &mut dyn FnMut(&[f64]) -> bool,
+    f: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), FerricError>,
+) -> Result<(Vec<f64>, f64, usize, bool), FerricError> {
+    let out = bfgs_cartesian(x0, opt_config, seed, also_converged, f)?;
     if out.rejected > 0 {
         println!("{} step(s) rejected by the trust-radius rule", out.rejected);
     }
@@ -1629,6 +1691,7 @@ fn bfgs_cartesian(
     x0: &[f64],
     opt_config: &OptimizeConfig,
     seed: &dyn Fn(&[f64]) -> Result<Array2<f64>, FerricError>,
+    also_converged: &mut dyn FnMut(&[f64]) -> bool,
     mut f: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), FerricError>,
 ) -> Result<CartesianOutcome, FerricError> {
     let n_coord = x0.len();
@@ -1663,6 +1726,7 @@ fn bfgs_cartesian(
                 && e_diff < opt_config.e_conv
                 && g_max < opt_config.g_max_thresh
                 && g_rms < opt_config.g_rms_thresh
+                && also_converged(x.as_slice().expect("x is contiguous"))
             {
                 converged = true;
                 break;
@@ -2383,6 +2447,88 @@ mod tests {
             "must reach the minimum x0 = 1, E = 0; got x0 = {}, E = {e}",
             x[0]
         );
+    }
+
+    /// `optimize_coordinates_until` with an always-true predicate is
+    /// `optimize_coordinates` bit for bit (same trace, same result), and a
+    /// predicate that refuses keeps the search going past the standard tests
+    /// until it accepts; it is only asked once those tests pass.
+    #[test]
+    fn extra_convergence_predicate_is_inert_when_true_and_binding_when_false() {
+        let quad = |x: &[f64]| -> Result<(f64, Vec<f64>), FerricError> {
+            let e = 0.5 * (x[0] * x[0] + 3.0 * x[1] * x[1]);
+            Ok((e, vec![x[0], 3.0 * x[1]]))
+        };
+        let cfg = OptimizeConfig {
+            trust_update: TrustUpdate::Fixed,
+            ..Default::default()
+        };
+        let x0 = [1.3, -0.7];
+        let (mut t_plain, mut t_until) = (Vec::new(), Vec::new());
+        let plain = optimize_coordinates(&x0, &cfg, |x| {
+            let r = quad(x)?;
+            t_plain.push((x.to_vec(), r.0));
+            Ok(r)
+        })
+        .expect("plain");
+        let until = optimize_coordinates_until(&x0, &cfg, None, &mut |_| true, |x| {
+            let r = quad(x)?;
+            t_until.push((x.to_vec(), r.0));
+            Ok(r)
+        })
+        .expect("until");
+        assert_eq!(plain.0, until.0);
+        assert_eq!((plain.1, plain.2, plain.3), (until.1, until.2, until.3));
+        assert_eq!(t_plain, t_until, "the evaluated points are identical");
+        assert!(plain.3, "the plain run converges");
+
+        // A predicate that refuses the first three times it is asked keeps the
+        // search going past the standard tests; it is asked only at points that
+        // already pass them.
+        let mut asks = 0;
+        let mut asked_at_loose = 0;
+        let late = optimize_coordinates_until(
+            &x0,
+            &cfg,
+            None,
+            &mut |x| {
+                let g_max = x[0].abs().max(3.0 * x[1].abs());
+                if g_max >= cfg.g_max_thresh {
+                    asked_at_loose += 1;
+                }
+                asks += 1;
+                asks > 3
+            },
+            quad,
+        )
+        .expect("late");
+        assert_eq!(asked_at_loose, 0, "asked before the standard tests passed");
+        assert!(late.3, "converges once the predicate accepts");
+        assert_eq!(asks, 4, "asked exactly until it accepted");
+        assert!(late.2 > plain.2, "{} vs {}", late.2, plain.2);
+
+        // The exact inverse Hessian diag(1, 1/3) of the quadratic as the seed
+        // is a Newton step: converged in fewer steps than the identity seed,
+        // and a malformed diagonal is refused.
+        let fast_cfg = OptimizeConfig {
+            trust_radius: 10.0,
+            ..cfg.clone()
+        };
+        let seeded = optimize_coordinates_until(
+            &x0,
+            &fast_cfg,
+            Some(&[1.0, 1.0 / 3.0]),
+            &mut |_| true,
+            quad,
+        )
+        .expect("seeded");
+        assert!(seeded.3 && seeded.2 <= 2, "{} steps", seeded.2);
+        for bad in [&[1.0][..], &[1.0, 0.0][..], &[1.0, f64::NAN][..]] {
+            let e = optimize_coordinates_until(&x0, &cfg, Some(bad), &mut |_| true, quad)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("inverse-Hessian diagonal"), "{e}");
+        }
     }
 
     /// The guard itself: a positive-definite `H` with a `y.s < 0` pair is left

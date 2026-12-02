@@ -9,7 +9,7 @@
 //! CLI energy and the force (`task = "optimize"`, `max_steps = 0`: the
 //! gradient at the input geometry) or the 3x3 stress tensor (`[cell] stress =
 //! true`) of the run log's `run_end` equal the library entry restated field
-//! by field (`KForceCtx::xc_cfg`, `KStressCtx`, `exxdiv = ewald`). Each anchor
+//! by field (`KDerivCtx::xc_cfg` / `stress_xc_cfg`, `exxdiv = ewald`). Each anchor
 //! also runs a SIBLING through the same CLI that must differ in the bits: the
 //! pure parent (SCAN for SCAN0, TPSS for TPSSh), which a CLI that dropped the
 //! exact exchange (or resolved the hybrid as its parent) would reproduce, and,

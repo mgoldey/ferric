@@ -277,6 +277,14 @@ impl RunLog {
                 m
             }
         };
+        // `seq` and `t` are assigned UNDER the file lock: taken before it, two
+        // threads emitting at once could draw seq n and n+1 and then write them
+        // in the other order (seen as `0, 1, 2, 4, 3` in an `-np 3` run log),
+        // breaking the "seq is the line order" contract readers rely on.
+        let mut f = match sink.file.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         let seq = sink.seq.fetch_add(1, Ordering::SeqCst);
         obj.insert("record".into(), serde_json::Value::from(kind));
         obj.insert("seq".into(), serde_json::Value::from(seq));
@@ -284,15 +292,12 @@ impl RunLog {
         let mut line = match serde_json::to_string(&serde_json::Value::Object(obj)) {
             Ok(s) => s,
             Err(e) => {
+                drop(f);
                 self.warn_once(sink, &format!("could not serialize a {kind} record: {e}"));
                 return;
             }
         };
         line.push('\n');
-        let mut f = match sink.file.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
         // write_all + flush, per record. `flush` on a `File` is a no-op at the
         // std level (there is no user-space buffer to drain — `write_all`
         // already issued the `write(2)`), so this costs nothing beyond the
