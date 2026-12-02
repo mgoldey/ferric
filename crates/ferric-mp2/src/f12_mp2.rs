@@ -1156,6 +1156,19 @@ pub fn conventional_coupling(
     nocc: usize,
     frozen: usize,
 ) -> f64 {
+    coupling_pairs(t, eps, gamma, nocc, frozen).sum()
+}
+
+/// The contribution of every ordered active pair `(i, j)` to
+/// [`conventional_coupling`] (zero for frozen orbitals), laid out like
+/// [`pair_energies`]: the unordered pair `i < j` is `E[i,j] + E[j,i]`.
+pub fn coupling_pairs(
+    t: &F12Tensors,
+    eps: &[f64],
+    gamma: f64,
+    nocc: usize,
+    frozen: usize,
+) -> Array2<f64> {
     let (no, nmo) = (nocc, t.nmo);
     let f = -1.0 / gamma;
     // C[a,b] for the pair (k,l): sum_c f_ca (c k|F|b l) + f_cb (a k|F|c l)
@@ -1167,20 +1180,16 @@ pub fn conventional_coupling(
         }
         x
     };
-    let mut e = 0.0;
+    let mut e = Array2::<f64>::zeros((no, no));
     for i in frozen..no {
         for j in frozen..no {
             for a in no..nmo {
                 for b in no..nmo {
                     let d = eps[a] + eps[b] - eps[i] - eps[j];
                     let amp = |x: usize, y: usize| -t.coul[(x, i, y, j)] / d;
-                    let dabs = eps[a] + eps[b] - eps[i] - eps[j];
-                    let _ = dabs;
-                    let t_ab = amp(a, b);
-                    let t_ba = amp(b, a);
-                    let singlet = 2.0 * t_ab - t_ba;
+                    let singlet = 2.0 * amp(a, b) - amp(b, a);
                     let ct = f * (0.375 * c_of(i, j, a, b) + 0.125 * c_of(j, i, a, b));
-                    e += 2.0 * singlet * ct;
+                    e[(i, j)] += 2.0 * singlet * ct;
                 }
             }
         }
