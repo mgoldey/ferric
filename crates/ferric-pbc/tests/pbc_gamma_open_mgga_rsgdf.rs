@@ -271,28 +271,36 @@ fn gamma_rsgdf_open_mgga_energy_is_the_one_point_rsgdf_energy() {
 /// Physics: the same density to the SCF floor and the same J. Artifact: a J
 /// differentiated from another fit than the SCF's, a spin density or Fock
 /// handed over swapped, fails the Fock guard or misses by >= 1e-5.
+fn gamma_rsgdf_open_mgga_derivatives_are_the_one_point_mesh_ones_case(sp: Sp) {
+    for f in ["SCAN", "r2SCAN", "TPSS"] {
+        let g = gamma(cell_at(&H3N), f, sp);
+        let k = k1_run(cell_at(&H3N), sp, f, X);
+        let kf = k1_force(&k, f, X);
+        let gf = force(&g);
+        let d = diff(&gf.grad, &kf.grad);
+        eprintln!(
+            "{sp:?} {f}: Gamma RS-GDF vs 1x1x1 force {d:.2e} (|F| {:.2e})",
+            max_abs(&gf.grad)
+        );
+        assert!(d < ANCHOR_TOL, "{sp:?} {f}: force {d:e}");
+        assert!(max_abs(&gf.grad) > 1e-2, "a non-trivial force");
+        let (gs_, ks_) = (stress(&g), k1_stress(&k, f, X));
+        let ds = mdiff(&gs_.de_deps, &ks_.de_deps);
+        eprintln!("{sp:?} {f}: Gamma RS-GDF vs 1x1x1 dE/deps {ds:.2e}");
+        assert!(ds < ANCHOR_TOL, "{sp:?} {f}: stress {ds:e}");
+    }
+}
+
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
-fn gamma_rsgdf_open_mgga_derivatives_are_the_one_point_mesh_ones() {
-    for sp in [Sp::Uks, Sp::Roks] {
-        for f in ["SCAN", "r2SCAN", "TPSS"] {
-            let g = gamma(cell_at(&H3N), f, sp);
-            let k = k1_run(cell_at(&H3N), sp, f, X);
-            let kf = k1_force(&k, f, X);
-            let gf = force(&g);
-            let d = diff(&gf.grad, &kf.grad);
-            eprintln!(
-                "{sp:?} {f}: Gamma RS-GDF vs 1x1x1 force {d:.2e} (|F| {:.2e})",
-                max_abs(&gf.grad)
-            );
-            assert!(d < ANCHOR_TOL, "{sp:?} {f}: force {d:e}");
-            assert!(max_abs(&gf.grad) > 1e-2, "a non-trivial force");
-            let (gs_, ks_) = (stress(&g), k1_stress(&k, f, X));
-            let ds = mdiff(&gs_.de_deps, &ks_.de_deps);
-            eprintln!("{sp:?} {f}: Gamma RS-GDF vs 1x1x1 dE/deps {ds:.2e}");
-            assert!(ds < ANCHOR_TOL, "{sp:?} {f}: stress {ds:e}");
-        }
-    }
+fn gamma_rsgdf_open_mgga_derivatives_are_the_one_point_mesh_ones_uks() {
+    gamma_rsgdf_open_mgga_derivatives_are_the_one_point_mesh_ones_case(Sp::Uks);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rsgdf_open_mgga_derivatives_are_the_one_point_mesh_ones_roks() {
+    gamma_rsgdf_open_mgga_derivatives_are_the_one_point_mesh_ones_case(Sp::Roks);
 }
 
 /// (1b) THE HYBRID ENERGY (#731): the open-shell SCAN0 / TPSSh global hybrids
@@ -325,32 +333,40 @@ fn gamma_rsgdf_open_hybrid_energy_is_the_one_point_rsgdf_energy() {
 /// (2b) GAMMA == 1x1x1 hybrid derivatives on the RS-GDF J (force and stress),
 /// with the pure parent's force the sibling that must differ and the
 /// exchange-dropped defect the mutant that must miss.
+fn gamma_rsgdf_open_hybrid_derivatives_are_the_one_point_mesh_ones_case(sp: Sp) {
+    for (f, parent) in [("SCAN0", "SCAN"), ("TPSSh", "TPSS")] {
+        let g = gamma(cell_at(&H3N), f, sp);
+        let k = k1_run(cell_at(&H3N), sp, f, X);
+        let kf = k1_force(&k, f, X);
+        let gf = force(&g);
+        let d = diff(&gf.grad, &kf.grad);
+        let (gs_, ks_) = (stress(&g), k1_stress(&k, f, X));
+        let ds = mdiff(&gs_.de_deps, &ks_.de_deps);
+        let sib = diff(&gf.grad, &force(&gamma(cell_at(&H3N), parent, sp)).grad);
+        eprintln!(
+            "{sp:?} {f}: Gamma RS-GDF vs 1x1x1 force {d:.2e} dE/deps {ds:.2e}; \
+             vs {parent} force {sib:.2e}"
+        );
+        assert!(d < ANCHOR_TOL, "{sp:?} {f}: force {d:e}");
+        assert!(ds < ANCHOR_TOL, "{sp:?} {f}: stress {ds:e}");
+        assert!(max_abs(&gf.grad) > 1e-2, "a non-trivial force");
+        assert!(
+            sib > 1e-4,
+            "{sp:?} {f}: the force equals {parent}'s ({sib:e})"
+        );
+    }
+}
+
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
-fn gamma_rsgdf_open_hybrid_derivatives_are_the_one_point_mesh_ones() {
-    for sp in [Sp::Uks, Sp::Roks] {
-        for (f, parent) in [("SCAN0", "SCAN"), ("TPSSh", "TPSS")] {
-            let g = gamma(cell_at(&H3N), f, sp);
-            let k = k1_run(cell_at(&H3N), sp, f, X);
-            let kf = k1_force(&k, f, X);
-            let gf = force(&g);
-            let d = diff(&gf.grad, &kf.grad);
-            let (gs_, ks_) = (stress(&g), k1_stress(&k, f, X));
-            let ds = mdiff(&gs_.de_deps, &ks_.de_deps);
-            let sib = diff(&gf.grad, &force(&gamma(cell_at(&H3N), parent, sp)).grad);
-            eprintln!(
-                "{sp:?} {f}: Gamma RS-GDF vs 1x1x1 force {d:.2e} dE/deps {ds:.2e}; \
-                 vs {parent} force {sib:.2e}"
-            );
-            assert!(d < ANCHOR_TOL, "{sp:?} {f}: force {d:e}");
-            assert!(ds < ANCHOR_TOL, "{sp:?} {f}: stress {ds:e}");
-            assert!(max_abs(&gf.grad) > 1e-2, "a non-trivial force");
-            assert!(
-                sib > 1e-4,
-                "{sp:?} {f}: the force equals {parent}'s ({sib:e})"
-            );
-        }
-    }
+fn gamma_rsgdf_open_hybrid_derivatives_are_the_one_point_mesh_ones_uks() {
+    gamma_rsgdf_open_hybrid_derivatives_are_the_one_point_mesh_ones_case(Sp::Uks);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_rsgdf_open_hybrid_derivatives_are_the_one_point_mesh_ones_roks() {
+    gamma_rsgdf_open_hybrid_derivatives_are_the_one_point_mesh_ones_case(Sp::Roks);
 }
 
 /// (3) FD of the Gamma RS-GDF energy: two force components and two strain
@@ -408,48 +424,44 @@ fn roks_tpssh_rsgdf_derivatives_match_fd_of_the_gamma_energy() {
 /// The exchange-side mutation ledger of the hybrid on the routed RS-GDF fit:
 /// the exchange derivative dropped, scaled twice, or its fit pieces unscaled
 /// misses the FD of the Gamma RS-GDF energy.
+fn routed_open_rsgdf_hybrid_exchange_defects_miss_the_fd_case(sp: Sp) {
+    use ferric_pbc::kgrad::KGradMutation as G;
+    let f = "SCAN0";
+    let g = gamma(cell_at(&H3N), f, sp);
+    let (a, x) = (0, 2);
+    let e = |h: f64| energy(cell_at(&moved(&H3N, a, x, h)), f, sp);
+    let fd = (e(FD_H) - e(-FD_H)) / (2.0 * FD_H);
+    let ok = (force(&g).grad[(a, x)] - fd).abs();
+    assert!(ok < FD_BAR, "{sp:?}: {ok:e}");
+    for m in [G::ExchDropped, G::ExchScaledTwice, G::ExchFitUnscaled] {
+        let mut c = dcfg(Some(rs::AMPLE));
+        c.grad.mutation = Some(m);
+        let h = hcore_cfg();
+        let bad = match sp {
+            Sp::Uks => {
+                gamma_uks_mgga_gradient_jk(&g.cell, &g.prep, &h, &g.scf, &g.ucfg, rsgdf_jk(&g), &c)
+            }
+            _ => {
+                gamma_roks_mgga_gradient_jk(&g.cell, &g.prep, &h, &g.scf, &g.rcfg, rsgdf_jk(&g), &c)
+            }
+        }
+        .map(|v| (v.grad[(a, x)] - fd).abs())
+        .unwrap_or(f64::INFINITY);
+        eprintln!("{sp:?} SCAN0 RS-GDF {m:?}: miss {bad:.2e}");
+        assert!(bad > 1e-5, "{sp:?} {m:?} survives: {bad:e}");
+    }
+}
+
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
-fn routed_open_rsgdf_hybrid_exchange_defects_miss_the_fd() {
-    use ferric_pbc::kgrad::KGradMutation as G;
-    for sp in [Sp::Uks, Sp::Roks] {
-        let f = "SCAN0";
-        let g = gamma(cell_at(&H3N), f, sp);
-        let (a, x) = (0, 2);
-        let e = |h: f64| energy(cell_at(&moved(&H3N, a, x, h)), f, sp);
-        let fd = (e(FD_H) - e(-FD_H)) / (2.0 * FD_H);
-        let ok = (force(&g).grad[(a, x)] - fd).abs();
-        assert!(ok < FD_BAR, "{sp:?}: {ok:e}");
-        for m in [G::ExchDropped, G::ExchScaledTwice, G::ExchFitUnscaled] {
-            let mut c = dcfg(Some(rs::AMPLE));
-            c.grad.mutation = Some(m);
-            let h = hcore_cfg();
-            let bad = match sp {
-                Sp::Uks => gamma_uks_mgga_gradient_jk(
-                    &g.cell,
-                    &g.prep,
-                    &h,
-                    &g.scf,
-                    &g.ucfg,
-                    rsgdf_jk(&g),
-                    &c,
-                ),
-                _ => gamma_roks_mgga_gradient_jk(
-                    &g.cell,
-                    &g.prep,
-                    &h,
-                    &g.scf,
-                    &g.rcfg,
-                    rsgdf_jk(&g),
-                    &c,
-                ),
-            }
-            .map(|v| (v.grad[(a, x)] - fd).abs())
-            .unwrap_or(f64::INFINITY);
-            eprintln!("{sp:?} SCAN0 RS-GDF {m:?}: miss {bad:.2e}");
-            assert!(bad > 1e-5, "{sp:?} {m:?} survives: {bad:e}");
-        }
-    }
+fn routed_open_rsgdf_hybrid_exchange_defects_miss_the_fd_uks() {
+    routed_open_rsgdf_hybrid_exchange_defects_miss_the_fd_case(Sp::Uks);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_hybrid_exchange_defects_miss_the_fd_roks() {
+    routed_open_rsgdf_hybrid_exchange_defects_miss_the_fd_case(Sp::Roks);
 }
 
 fn fd_case(sp: Sp, f: &str) {
@@ -546,73 +558,81 @@ fn routed_open_rsgdf_derivative_refuses_a_j_that_is_not_the_scf_s() {
 /// on an independent 1x1x1 run, whose retained fit is the same object) plus
 /// those bytes (to the 256 B bisection grain). Artifact: an uncharged route
 /// passes at the workspace alone.
-#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
-#[test]
-fn routed_open_rsgdf_derivative_charges_the_resident_fit() {
+fn routed_open_rsgdf_derivative_charges_the_resident_fit_case(sp: Sp) {
     let f = "SCAN";
-    for sp in [Sp::Uks, Sp::Roks] {
-        let g = gamma(cell_at(&H3N), f, sp);
-        let k = k1_run(cell_at(&H3N), sp, f, X);
-        let resident = k.kept.resident_bytes();
-        assert!(resident > 1024, "the kept fit is a real cost: {resident}");
-        let kjk = k.kept.grad_jk(Some(&k.aux), &k.rcfg).unwrap();
-        let kcfg = |b: usize| KUksGradConfig {
-            base: KRksGradConfig {
-                grad: KGradConfig {
-                    budget_bytes: Some(b),
-                    ..Default::default()
-                },
-                grid: KXcGrid::Atom(grid_cfg()),
-                exxdiv: Some(X),
+    let g = gamma(cell_at(&H3N), f, sp);
+    let k = k1_run(cell_at(&H3N), sp, f, X);
+    let resident = k.kept.resident_bytes();
+    assert!(resident > 1024, "the kept fit is a real cost: {resident}");
+    let kjk = k.kept.grad_jk(Some(&k.aux), &k.rcfg).unwrap();
+    let kcfg = |b: usize| KUksGradConfig {
+        base: KRksGradConfig {
+            grad: KGradConfig {
+                budget_bytes: Some(b),
                 ..Default::default()
             },
-            spin_mutation: None,
-        };
-        // Bisect the plain k-point force's smallest passing budget `w` to within
-        // `GRAIN` bytes: (lo fails, hi passes, hi - lo <= GRAIN). The workspace
-        // is ~3.6 MB (8 MiB brackets it); the resident fit and hcore are 5 kB,
-        // far above the grain. A budget near the workspace chunks the force
-        // heavily, so each passing probe is slow: the routed route is probed
-        // at the two budgets that bracket `w + resident`, not bisected.
-        const GRAIN: usize = 1024;
-        let (c, p, m, h) = (&k.cell, &k.prep, &k.mesh, &hcore_cfg());
-        let kforce = |b: usize| match &k.scf {
-            KScf::U(r) => kpoint_uks_gradient(c, p, m, h, &k.hk, kjk, r, f, &kcfg(b)).is_ok(),
-            KScf::Ro(r) => kpoint_roks_gradient(c, p, m, h, &k.hk, kjk, r, f, &kcfg(b)).is_ok(),
-            KScf::R(_) => unreachable!(),
-        };
-        let (mut lo, mut hi) = (1usize, 1usize << 23);
-        assert!(!kforce(lo) && kforce(hi));
-        while hi - lo > GRAIN {
-            let mid = lo + (hi - lo) / 2;
-            if kforce(mid) {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
+            grid: KXcGrid::Atom(grid_cfg()),
+            exxdiv: Some(X),
+            ..Default::default()
+        },
+        spin_mutation: None,
+    };
+    // Bisect the plain k-point force's smallest passing budget `w` to within
+    // `GRAIN` bytes: (lo fails, hi passes, hi - lo <= GRAIN). The workspace
+    // is ~3.6 MB (8 MiB brackets it); the resident fit and hcore are 5 kB,
+    // far above the grain. A budget near the workspace chunks the force
+    // heavily, so each passing probe is slow: the routed route is probed
+    // at the two budgets that bracket `w + resident`, not bisected.
+    const GRAIN: usize = 1024;
+    let (c, p, m, h) = (&k.cell, &k.prep, &k.mesh, &hcore_cfg());
+    let kforce = |b: usize| match &k.scf {
+        KScf::U(r) => kpoint_uks_gradient(c, p, m, h, &k.hk, kjk, r, f, &kcfg(b)).is_ok(),
+        KScf::Ro(r) => kpoint_roks_gradient(c, p, m, h, &k.hk, kjk, r, f, &kcfg(b)).is_ok(),
+        KScf::R(_) => unreachable!(),
+    };
+    let (mut lo, mut hi) = (1usize, 1usize << 23);
+    assert!(!kforce(lo) && kforce(hi));
+    while hi - lo > GRAIN {
+        let mid = lo + (hi - lo) / 2;
+        if kforce(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
         }
-        eprintln!("{sp:?}: workspace in ({lo}, {hi}] B, resident {resident} B");
-        // The smallest passing routed budget is the workspace plus the resident
-        // bytes: the route fails at `lo + resident` (< w + resident) and passes
-        // at `hi + resident` (>= w + resident). An uncharged route needs only
-        // `w <= hi < lo + resident` and would pass at `lo + resident`; a
-        // double charge would fail at `hi + resident`.
-        let routed_ok = |b: usize| force_with(&g, rsgdf_jk(&g), Some(b)).is_ok();
-        assert!(
-            !routed_ok(lo + resident),
-            "{sp:?}: the route passes at {lo} + {resident}: the fit is not charged"
-        );
-        assert!(
-            routed_ok(hi + resident),
-            "{sp:?}: the route fails at {hi} + {resident}: charged twice"
-        );
-        // An ample budget: the charge changes no bit.
-        let a = force_with(&g, rsgdf_jk(&g), Some(rs::AMPLE)).unwrap().grad;
-        let b = force_with(&g, rsgdf_jk(&g), Some(rs::AMPLE / 2))
-            .unwrap()
-            .grad;
-        assert_eq!(a, b);
     }
+    eprintln!("{sp:?}: workspace in ({lo}, {hi}] B, resident {resident} B");
+    // The smallest passing routed budget is the workspace plus the resident
+    // bytes: the route fails at `lo + resident` (< w + resident) and passes
+    // at `hi + resident` (>= w + resident). An uncharged route needs only
+    // `w <= hi < lo + resident` and would pass at `lo + resident`; a
+    // double charge would fail at `hi + resident`.
+    let routed_ok = |b: usize| force_with(&g, rsgdf_jk(&g), Some(b)).is_ok();
+    assert!(
+        !routed_ok(lo + resident),
+        "{sp:?}: the route passes at {lo} + {resident}: the fit is not charged"
+    );
+    assert!(
+        routed_ok(hi + resident),
+        "{sp:?}: the route fails at {hi} + {resident}: charged twice"
+    );
+    // An ample budget: the charge changes no bit.
+    let a = force_with(&g, rsgdf_jk(&g), Some(rs::AMPLE)).unwrap().grad;
+    let b = force_with(&g, rsgdf_jk(&g), Some(rs::AMPLE / 2))
+        .unwrap()
+        .grad;
+    assert_eq!(a, b);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_derivative_charges_the_resident_fit_uks() {
+    routed_open_rsgdf_derivative_charges_the_resident_fit_case(Sp::Uks);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_derivative_charges_the_resident_fit_roks() {
+    routed_open_rsgdf_derivative_charges_the_resident_fit_case(Sp::Roks);
 }
 
 /// (6) A PURE META-GGA ON A RANGE-SPLIT GAMMA RS-GDF J, UKS and ROKS: the
@@ -756,91 +776,99 @@ fn stress_miss(r: &R, jk: GammaMggaJk<'_>, c: &GammaMggaDerivConfig, fd: f64) ->
 /// only on the routed J), and the Fock-guard bypass control. Rows measured
 /// separately in `routed_open_rsgdf_wrong_fit_bypassing_the_guard_misses_fd`
 /// (a fit from another aux / metric) and `..._hcore_uncharged_..._budget`.
-#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
-#[test]
-fn routed_open_rsgdf_mutation_ledger_every_defect_misses_the_fd() {
+fn routed_open_rsgdf_mutation_ledger_every_defect_misses_the_fd_case(sp: Sp) {
     use ferric_pbc::kuxcgrad::KUSpinMutation as U;
     use ferric_pbc::kuxcstress::KUStressMutation as V;
     use ferric_pbc::kxcgrad::KXcMutation as X;
     use ferric_pbc::kxcstress::KXcStressMutation as Y;
     let f = "SCAN";
-    for sp in [Sp::Uks, Sp::Roks] {
-        let g = gamma(cell_at(&H3N), f, sp);
-        let (fo, fs) = fd_reference(sp, f);
-        let base = dcfg(Some(rs::AMPLE));
-        let jk = rsgdf_jk(&g);
-        // Control: the unmutated route and the guard-skipped-only hook pass.
-        let ok = force_miss(&g, jk, &base, &fo);
-        let ok_s = stress_miss(&g, jk, &base, fs);
-        eprintln!("{sp:?} unmutated: force {ok:.2e} stress {ok_s:.2e}");
-        assert!(ok < FD_BAR && ok_s < STRESS_FD_BAR);
-        let skip = GammaMggaDerivConfig {
-            xc_grad_mutation: Some(X::GuardSkippedOnly),
-            xc_stress_mutation: Some(Y::GuardSkippedOnly),
+    let g = gamma(cell_at(&H3N), f, sp);
+    let (fo, fs) = fd_reference(sp, f);
+    let base = dcfg(Some(rs::AMPLE));
+    let jk = rsgdf_jk(&g);
+    // Control: the unmutated route and the guard-skipped-only hook pass.
+    let ok = force_miss(&g, jk, &base, &fo);
+    let ok_s = stress_miss(&g, jk, &base, fs);
+    eprintln!("{sp:?} unmutated: force {ok:.2e} stress {ok_s:.2e}");
+    assert!(ok < FD_BAR && ok_s < STRESS_FD_BAR);
+    let skip = GammaMggaDerivConfig {
+        xc_grad_mutation: Some(X::GuardSkippedOnly),
+        xc_stress_mutation: Some(Y::GuardSkippedOnly),
+        ..base
+    };
+    let (a, b) = (
+        force_miss(&g, jk, &skip, &fo),
+        stress_miss(&g, jk, &skip, fs),
+    );
+    eprintln!("{sp:?} guard skipped only: force {a:.2e} stress {b:.2e}");
+    assert!(
+        a < FD_BAR && b < STRESS_FD_BAR,
+        "the guard-skip hook is not neutral"
+    );
+    let mut rows: Vec<(String, f64)> = Vec::new();
+    for m in [
+        X::TauNoAo,
+        X::TauDoubled,
+        X::NoWeightDeriv,
+        X::TauNoVxcUnguarded,
+    ] {
+        let c = GammaMggaDerivConfig {
+            xc_grad_mutation: Some(m),
             ..base
         };
-        let (a, b) = (
-            force_miss(&g, jk, &skip, &fo),
-            stress_miss(&g, jk, &skip, fs),
-        );
-        eprintln!("{sp:?} guard skipped only: force {a:.2e} stress {b:.2e}");
-        assert!(
-            a < FD_BAR && b < STRESS_FD_BAR,
-            "the guard-skip hook is not neutral"
-        );
-        let mut rows: Vec<(String, f64)> = Vec::new();
-        for m in [
-            X::TauNoAo,
-            X::TauDoubled,
-            X::NoWeightDeriv,
-            X::TauNoVxcUnguarded,
-        ] {
-            let c = GammaMggaDerivConfig {
-                xc_grad_mutation: Some(m),
-                ..base
-            };
-            rows.push((format!("force {m:?}"), force_miss(&g, jk, &c, &fo)));
-        }
-        for m in [Y::NoTauStrain, Y::TauDoubled, Y::NoWeightDeriv] {
-            let c = GammaMggaDerivConfig {
-                xc_stress_mutation: Some(m),
-                ..base
-            };
-            rows.push((format!("stress {m:?}"), stress_miss(&g, jk, &c, fs)));
-        }
-        for m in [
-            U::TauSpinSwap,
-            U::TauDropBeta,
-            U::TauTotalBothChannels,
-            U::TauNoVxcBeta,
-            U::PulayJOneSpin,
-        ] {
-            let c = GammaMggaDerivConfig {
-                spin_grad_mutation: Some(m),
-                ..base
-            };
-            rows.push((format!("force {m:?}"), force_miss(&g, jk, &c, &fo)));
-        }
-        for m in [
-            V::TauSpinSwap,
-            V::TauDropBeta,
-            V::TauTotalBothChannels,
-            V::TauNoVxcBeta,
-            V::PulayJOneSpin,
-        ] {
-            let c = GammaMggaDerivConfig {
-                spin_stress_mutation: Some(m),
-                ..base
-            };
-            rows.push((format!("stress {m:?}"), stress_miss(&g, jk, &c, fs)));
-        }
-        for (name, miss) in &rows {
-            eprintln!("LEDGER {sp:?} {name:<28} |analytic - FD| {miss:.2e}");
-        }
-        for (name, miss) in rows {
-            assert!(miss > MUTANT_BAR, "{sp:?} {name} survives: {miss:e}");
-        }
+        rows.push((format!("force {m:?}"), force_miss(&g, jk, &c, &fo)));
     }
+    for m in [Y::NoTauStrain, Y::TauDoubled, Y::NoWeightDeriv] {
+        let c = GammaMggaDerivConfig {
+            xc_stress_mutation: Some(m),
+            ..base
+        };
+        rows.push((format!("stress {m:?}"), stress_miss(&g, jk, &c, fs)));
+    }
+    for m in [
+        U::TauSpinSwap,
+        U::TauDropBeta,
+        U::TauTotalBothChannels,
+        U::TauNoVxcBeta,
+        U::PulayJOneSpin,
+    ] {
+        let c = GammaMggaDerivConfig {
+            spin_grad_mutation: Some(m),
+            ..base
+        };
+        rows.push((format!("force {m:?}"), force_miss(&g, jk, &c, &fo)));
+    }
+    for m in [
+        V::TauSpinSwap,
+        V::TauDropBeta,
+        V::TauTotalBothChannels,
+        V::TauNoVxcBeta,
+        V::PulayJOneSpin,
+    ] {
+        let c = GammaMggaDerivConfig {
+            spin_stress_mutation: Some(m),
+            ..base
+        };
+        rows.push((format!("stress {m:?}"), stress_miss(&g, jk, &c, fs)));
+    }
+    for (name, miss) in &rows {
+        eprintln!("LEDGER {sp:?} {name:<28} |analytic - FD| {miss:.2e}");
+    }
+    for (name, miss) in rows {
+        assert!(miss > MUTANT_BAR, "{sp:?} {name} survives: {miss:e}");
+    }
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_mutation_ledger_every_defect_misses_the_fd_uks() {
+    routed_open_rsgdf_mutation_ledger_every_defect_misses_the_fd_case(Sp::Uks);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_mutation_ledger_every_defect_misses_the_fd_roks() {
+    routed_open_rsgdf_mutation_ledger_every_defect_misses_the_fd_case(Sp::Roks);
 }
 
 /// A routed fit that is NOT the SCF's, with the Fock guard bypassed
@@ -848,53 +876,59 @@ fn routed_open_rsgdf_mutation_ledger_every_defect_misses_the_fd() {
 /// The guard refuses each (`routed_open_rsgdf_derivative_refuses_a_j_that_is_
 /// not_the_scf_s`); bypassed, the force and stress must miss the FD of the
 /// SCF's own energy.
-#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
-#[test]
-fn routed_open_rsgdf_wrong_fit_bypassing_the_guard_misses_fd() {
+fn routed_open_rsgdf_wrong_fit_bypassing_the_guard_misses_fd_case(sp: Sp) {
     use ferric_pbc::kxcgrad::KXcMutation as X;
     use ferric_pbc::kxcstress::KXcStressMutation as Y;
     let f = "SCAN";
-    for sp in [Sp::Uks, Sp::Roks] {
-        let g = gamma(cell_at(&H3N), f, sp);
-        let (fo, fs) = fd_reference(sp, f);
-        let bypass = GammaMggaDerivConfig {
-            xc_grad_mutation: Some(X::GuardSkippedOnly),
-            xc_stress_mutation: Some(Y::GuardSkippedOnly),
-            ..dcfg(Some(rs::AMPLE))
-        };
-        // (a) another metric cut.
-        let mut loose = jcfg();
-        loose.gdf.lindep = 1e-2;
-        let jk_loose = GammaMggaJk::RsGdf {
-            aux: &g.aux,
-            cfg: loose,
-        };
-        // (b) another aux: the s shells only.
-        let mut s_only = rs::et_sp_aux();
-        for shells in s_only.shells.values_mut() {
-            shells.retain(|sh| sh.l == 0);
-        }
-        let aux_s = PreparedBasis::new(g.cell.mol(), &s_only).unwrap();
-        let jk_s = GammaMggaJk::RsGdf {
-            aux: &aux_s,
-            cfg: jcfg(),
-        };
-        for (what, jk) in [("metric cut 1e-2", jk_loose), ("s-only aux", jk_s)] {
-            let (a, b) = (
-                force_miss(&g, jk, &bypass, &fo),
-                stress_miss(&g, jk, &bypass, fs),
-            );
-            eprintln!(
-                "LEDGER {sp:?} wrong fit ({what}), guard bypassed: force {a:.2e} stress {b:.2e}"
-            );
-            // The route's own anchor bars: a wrong fit the anchors do not fail is
-            // not caught (the metric cut changes the fit by ~1e-5 only).
-            assert!(
-                a > FD_BAR && b > STRESS_FD_BAR,
-                "{sp:?} {what}: {a:e} {b:e}"
-            );
-        }
+    let g = gamma(cell_at(&H3N), f, sp);
+    let (fo, fs) = fd_reference(sp, f);
+    let bypass = GammaMggaDerivConfig {
+        xc_grad_mutation: Some(X::GuardSkippedOnly),
+        xc_stress_mutation: Some(Y::GuardSkippedOnly),
+        ..dcfg(Some(rs::AMPLE))
+    };
+    // (a) another metric cut.
+    let mut loose = jcfg();
+    loose.gdf.lindep = 1e-2;
+    let jk_loose = GammaMggaJk::RsGdf {
+        aux: &g.aux,
+        cfg: loose,
+    };
+    // (b) another aux: the s shells only.
+    let mut s_only = rs::et_sp_aux();
+    for shells in s_only.shells.values_mut() {
+        shells.retain(|sh| sh.l == 0);
     }
+    let aux_s = PreparedBasis::new(g.cell.mol(), &s_only).unwrap();
+    let jk_s = GammaMggaJk::RsGdf {
+        aux: &aux_s,
+        cfg: jcfg(),
+    };
+    for (what, jk) in [("metric cut 1e-2", jk_loose), ("s-only aux", jk_s)] {
+        let (a, b) = (
+            force_miss(&g, jk, &bypass, &fo),
+            stress_miss(&g, jk, &bypass, fs),
+        );
+        eprintln!("LEDGER {sp:?} wrong fit ({what}), guard bypassed: force {a:.2e} stress {b:.2e}");
+        // The route's own anchor bars: a wrong fit the anchors do not fail is
+        // not caught (the metric cut changes the fit by ~1e-5 only).
+        assert!(
+            a > FD_BAR && b > STRESS_FD_BAR,
+            "{sp:?} {what}: {a:e} {b:e}"
+        );
+    }
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_wrong_fit_bypassing_the_guard_misses_fd_uks() {
+    routed_open_rsgdf_wrong_fit_bypassing_the_guard_misses_fd_case(Sp::Uks);
+}
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn routed_open_rsgdf_wrong_fit_bypassing_the_guard_misses_fd_roks() {
+    routed_open_rsgdf_wrong_fit_bypassing_the_guard_misses_fd_case(Sp::Roks);
 }
 
 /// The 1x1x1 hcore is charged to the routed fit BUILD (`route_jk`: the review
