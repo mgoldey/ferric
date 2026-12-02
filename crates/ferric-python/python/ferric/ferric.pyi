@@ -5981,7 +5981,7 @@ def run_rimp2(
     ``mp2_corr`` stays the conventional RI-MP2 correlation energy. Closed-shell
     energies on the four-centre reference only: an open shell, ``with_gradient``,
     ``kappa``, ``local=``, a fitted ``scf_jk`` or an ECP basis raise ValueError.
-    The certificate grade is capped at Spike.
+    The certificate grade is capped at Smoke.
 
     with_gradient=True adds the analytic gradient of total_energy
     (result.gradient(), natoms x 3, Hartree/Bohr; Z-vector relaxed density

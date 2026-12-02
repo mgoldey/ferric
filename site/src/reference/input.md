@@ -353,13 +353,14 @@ frozen core of `[mp2] frozen_core` applies to the correlated pairs and leaves
 the core orbitals in the projector and in the singles. The conventional part of the
 run still reads `[mp2] auxbasis`. The certificate grade is capped at Smoke. The Slater
 exponent is the only geminal parameter (the exact Slater kernels, not a Gaussian fit,
-are used, so Psi4's `F12_BETA` maps to `gamma` with a difference of about 0.6 percent
-of the doubles).
+are used, so Psi4's `F12_BETA` maps to `gamma`; on the one case compared (water, gamma = 1.0)
+the doubles differ from Psi4's by 0.6 percent, a difference not yet attributed).
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
 | `cabs` | string | **required** | a bundled name | The auxiliary basis the complementary basis is built from, e.g. `cc-pvdz-f12-optri` (the matching OptRI set: `cc-pvdz-f12-optri`, `cc-pvtz-f12-optri`, `cc-pvqz-f12-optri`). A RIFIT set is accepted and makes the singles larger. |
 | `gamma` | float | the published value of `[basis] name` | Bohr⁻¹, > 0 | Slater exponent of the geminal `-exp(-gamma r12)/gamma`. The default is 0.9, 1.0 and 1.1 for `cc-pvdz-f12`, `cc-pvtz-f12` and `cc-pvqz-f12` (Peterson, Adler and Werner, JCP 128, 084102 (2008)); any other basis needs it written. |
+| `geminal` | string | `"slater"` | `slater`, `stg-6g` | The correlation factor: the exact Slater geminal, or Tew and Klopper's six-Gaussian fit of it with the coefficients and exponents Psi4 uses (exponents scaled by gamma squared). `stg-6g` has exact four-index integrals only, so it cannot be combined with `df_aux`. |
 | `df_aux` | string | none (exact four-index integrals) | a bundled name | Density-fit the geminal integrals with a robust fit in this auxiliary basis. `cc-pvtz-rifit` and `cc-pvqz-rifit` reproduce the exact doubles to a few microhartree for water and methanol in cc-pVDZ-F12 (5 to 20 times less CPU); a small set such as `cc-pvdz-ri` does not represent the CABS products. |
 
 ## `[local]`

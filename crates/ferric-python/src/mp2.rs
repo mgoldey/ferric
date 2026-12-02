@@ -451,6 +451,8 @@ pub(crate) struct F12Kwargs<'a> {
     pub(crate) cabs: Option<&'a PyBasisSet>,
     pub(crate) gamma: Option<f64>,
     pub(crate) df_aux: Option<&'a PyBasisSet>,
+    /// `k_builder`: `"cosx"` is a seminumerical exchange, not the exact reference.
+    pub(crate) k_builder: Option<&'a str>,
 }
 
 /// Validate the `f12_*` keywords: the same rules as the CLI `[f12]` section.
@@ -483,6 +485,11 @@ pub(crate) fn f12_request(
     }
     if jk.mode != ferric_scf::scf_jk::ScfJkMode::Exact {
         return refuse("needs the four-centre reference (scf_jk=\"exact\", the default)");
+    }
+    if kw.k_builder.is_some_and(|k| k.eq_ignore_ascii_case("cosx")) {
+        return refuse(
+            "needs the four-centre reference: k_builder=\"cosx\" is a seminumerical exchange",
+        );
     }
     if !basis_set.inner.ecps.is_empty() {
         return refuse("does not support effective core potentials");
@@ -800,6 +807,12 @@ pub(crate) fn run_rimp2(
         ));
     }
     let df_guess = crate::scf::reference_plan("run_rimp2", scf_df_guess, &rhf_config, &mol.inner)?;
+    if model.is_some() && (f12_cabs.is_some() || f12_gamma.is_some() || f12_df_aux.is_some()) {
+        return Err(crate::errors::input_err(
+            "run_rimp2: f12_cabs / f12_gamma / f12_df_aux cannot be combined with local=: the \
+             F12 correction is formed for the canonical pair energies",
+        ));
+    }
     if let Some(model) = model {
         return run_rimp2_local(
             py,
@@ -823,6 +836,7 @@ pub(crate) fn run_rimp2(
             cabs: f12_cabs,
             gamma: f12_gamma,
             df_aux: f12_df_aux,
+            k_builder,
         },
         basis_set,
         (&mol.inner, kappa, with_gradient, &jk),

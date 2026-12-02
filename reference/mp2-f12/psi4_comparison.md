@@ -27,7 +27,8 @@ ferric, robust fit with aug-cc-pVDZ-RI against ferric's exact path: doubles +5.1
 +1.03e-5 (singles -0.0032378639 against Psi4's -0.0032377589, 1.0e-7 apart, although ferric's
 SCF there is four-centre and Psi4's is density-fitted).
 
-Interpretation: the SCF and singles match to roundoff, the doubles to 0.6 percent. The
+Interpretation (water, gamma = 1.0, the one case compared): the SCF and singles match to
+roundoff, the doubles to 0.6 percent. The
 Gaussian fit's moments differ from the Slater's (int r f dr: -11 percent, int r^2 f^2 dr:
 -4 percent, int r^2 f'^2 dr: +3 percent), which is the expected size of the difference but
 not demonstrated: the Gaussian-geminal integrals need libint2's G12 class, absent here.

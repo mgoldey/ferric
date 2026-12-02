@@ -114,3 +114,8 @@ section `book/src/10-mp2/12-mp2-f12.md#mp2-f12-measured`. Raw data of the new ru
   density-fitted (`cc-pvqz-rifit`), CPU and wall seconds.
 - `df_fit_scan_water_dzf12.json`, `df_sizes_*.json`: density-fitting accuracy and cost.
 - `cabs_scan_*.json`: the CABS source scan.
+
+Correction (review fix): in `sweep_rimp2_f12_vs_conventional.json` the `tot` of the `|f12`
+records was the SCF plus the conventional MP2 and left the F12 doubles out; it is now
+`hf + mp2 + f12` (water -76.3503048154, the pair-functional total before the coupling and the
+singles). The `|mp2` records are unchanged.

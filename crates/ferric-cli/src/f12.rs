@@ -95,6 +95,46 @@ pub fn validate(cfg: &Config, kind: &str, mult: usize) -> Result<(), String> {
             ));
         }
     }
+    // The reference must be the plain exact-four-centre RHF: a fitted J/K (explicit
+    // df_j_aux / df_k_aux, which bypass `jk`) or a seminumerical exchange (k_builder = "cosx")
+    // makes the orbitals eigenfunctions of a different Fock operator than the exact one the
+    // F12 intermediates form over the CABS.
+    let named = |a: &Option<String>| a.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if named(&cfg.scf.df_j_aux) || named(&cfg.scf.df_k_aux) {
+        return Err("[f12] needs the four-centre reference: [scf] df_j_aux / df_k_aux fit J/K,                     so the orbitals are not eigenfunctions of the exact Fock matrix the F12                     intermediates use. Remove them"
+            .into());
+    }
+    if cfg
+        .scf
+        .k_builder
+        .as_deref()
+        .is_some_and(|k| k.eq_ignore_ascii_case("cosx"))
+    {
+        return Err(
+            "[f12] needs the four-centre reference: [scf] k_builder = \"cosx\" is a \
+                    seminumerical exchange. Remove it"
+                .into(),
+        );
+    }
+    if let Some(k) = cfg.mp2.kappa {
+        return Err(format!(
+            "[f12] and [mp2] kappa = {k} cannot be combined: the F12 correction is added to the \
+             unregularized MP2 energy, so the printed total would not be kappa-MP2-F12"
+        ));
+    }
+    if !cfg.external_potential.point_charges.is_empty()
+        || cfg.external_potential.field.is_some()
+        || cfg.qmmm.is_some()
+        || cfg.cosmo.is_some()
+        || cfg.pcm.is_some()
+    {
+        return Err(
+            "[f12] cannot be combined with [external_potential], [qmmm], [cosmo] or \
+                    [pcm]: the F12 intermediates form their Fock matrix from the bare molecule, \
+                    which would silently drop the embedding or solvent"
+                .into(),
+        );
+    }
     let geminal = f
         .geminal
         .as_deref()
@@ -102,9 +142,11 @@ pub fn validate(cfg: &Config, kind: &str, mult: usize) -> Result<(), String> {
         .transpose()?
         .unwrap_or_default();
     if geminal == ferric_mp2::f12_mp2::Geminal::Stg6g && f.df_aux.is_some() {
-        return Err("[f12] geminal = \"stg-6g\" has exact four-index integrals only; remove \
+        return Err(
+            "[f12] geminal = \"stg-6g\" has exact four-index integrals only; remove \
                     df_aux"
-            .into());
+                .into(),
+        );
     }
     if f.df_aux.as_deref().is_some_and(|a| a.trim().is_empty()) {
         return Err("[f12] df_aux must name an auxiliary basis".into());
@@ -254,6 +296,20 @@ mod tests {
             1,
         );
         assert!(validate(&c, "rimp2", 1).unwrap_err().contains("[local]"));
+        // A reference that is not the exact four-centre RHF, or an embedding, is refused.
+        for (toml, needle) in [
+            ("[scf]\ndf_j_aux = \"def2-universal-jkfit\"\n", "df_j_aux"),
+            ("[scf]\nk_builder = \"cosx\"\n", "cosx"),
+            ("[mp2]\nkappa = 1.1\n", "kappa"),
+            (
+                "[[external_potential.point_charges]]\nq = 0.1\nx = 0.0\ny = 0.0\nz = 5.0\n",
+                "external_potential",
+            ),
+        ] {
+            let c = cfg(&format!("{toml}{ok}"), "rimp2", 1);
+            let err = validate(&c, "rimp2", 1).unwrap_err();
+            assert!(err.contains(needle), "{toml}: {err}");
+        }
     }
 
     #[test]

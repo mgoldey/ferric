@@ -50,7 +50,9 @@ impl Geminal {
         match s.to_ascii_lowercase().as_str() {
             "slater" => Ok(Geminal::Slater),
             "stg-6g" | "stg6g" => Ok(Geminal::Stg6g),
-            other => Err(format!("unknown geminal {other:?}: expected \"slater\" or \"stg-6g\"")),
+            other => Err(format!(
+                "unknown geminal {other:?}: expected \"slater\" or \"stg-6g\""
+            )),
         }
     }
 }
@@ -149,6 +151,8 @@ pub struct F12Tensors {
     pub nmo: usize,
     /// Number of CABS orbitals.
     pub ncabs: usize,
+    /// Number of RIBS (OBS ∪ auxiliary) AO functions, the union basis the integrals ran over.
+    pub nri: usize,
 }
 
 impl F12Tensors {
@@ -191,11 +195,7 @@ impl Kernel {
 }
 
 impl QEngine {
-    fn quartet(
-        &mut self,
-        prep: &PreparedBasis,
-        s: [usize; 4],
-    ) -> Option<&[f64]> {
+    fn quartet(&mut self, prep: &PreparedBasis, s: [usize; 4]) -> Option<&[f64]> {
         match self {
             QEngine::Libint(e) => e.compute_quartet(prep, s[0], s[1], s[2], s[3]),
             QEngine::Geminal(e) => e.compute_quartet(s[0], s[1], s[2], s[3]),
@@ -471,7 +471,15 @@ fn exact_families(
         }
     };
     let k_coul = Kernel::Libint(Operator::coulomb());
-    let h_coul = half_transform(&k_coul, prep, obs_shells, c_occ, Lambda::All, false, precision)?;
+    let h_coul = half_transform(
+        &k_coul,
+        prep,
+        obs_shells,
+        c_occ,
+        Lambda::All,
+        false,
+        precision,
+    )?;
     let h_stg = half_transform(&k_f, prep, obs_shells, c_occ, Lambda::All, false, precision)?;
     if timing {
         eprintln!(
@@ -479,7 +487,15 @@ fn exact_families(
             t0.elapsed().as_secs_f64()
         );
     }
-    let h_stg2 = half_transform(&k_f2, prep, obs_shells, c_occ, Lambda::Obs, false, precision)?;
+    let h_stg2 = half_transform(
+        &k_f2,
+        prep,
+        obs_shells,
+        c_occ,
+        Lambda::Obs,
+        false,
+        precision,
+    )?;
     let h_yuk = half_transform(&k_y, prep, obs_shells, c_occ, Lambda::Obs, true, precision)?;
     let coul = to_orbitals(&h_coul, c_p, c_p, nocc);
     let stg = to_orbitals(&h_stg, c_p, c_p, nocc);
@@ -905,6 +921,7 @@ pub fn build_tensors(
         nocc,
         nmo,
         ncabs,
+        nri,
     })
 }
 
@@ -966,7 +983,8 @@ pub(crate) enum Omit {
     CabsFock,
 }
 
-fn intermediates_impl(t: &F12Tensors, eps: &[f64], gamma: f64, omit: Omit) -> F12Intermediates {
+// `_gamma` is kept for the public signature: the geminal already sits in the tensors.
+fn intermediates_impl(t: &F12Tensors, eps: &[f64], _gamma: f64, omit: Omit) -> F12Intermediates {
     let (no, nmo, np) = (t.nocc, t.nmo, t.np());
     let npair = no * no;
     // Rfull[(m,n),(P,Q)] = <mn|F|PQ> = (m P|F|n Q) = stg[P,m,Q,n]
@@ -1175,7 +1193,7 @@ pub fn conventional_coupling(
 /// plus CABS, and `E = 2 sum_i f_iv t_v`. The Brillouin condition makes `f_ai`
 /// vanish in the orbital basis; `f_ci` does not, because `f|i>` leaves the span
 /// of the orbital basis.
-pub fn cabs_singles(t: &F12Tensors, eps: &[f64]) -> f64 {
+pub fn cabs_singles(t: &F12Tensors, eps: &[f64]) -> Result<f64, FerricError> {
     let (no, np) = (t.nocc, t.np());
     let nv = np - no;
     let fvv = t.fock.slice(s![no.., no..]).to_owned();
@@ -1186,10 +1204,16 @@ pub fn cabs_singles(t: &F12Tensors, eps: &[f64]) -> f64 {
         for k in 0..nv {
             m[(k, k)] -= eps[i];
         }
-        let Ok(x) = m.solve(&rhs) else { continue };
+        let x = m.solve(&rhs).map_err(|err| {
+            FerricError::General(format!(
+                "CABS singles: the virtual-space Fock matrix shifted by the orbital energy of \
+                 occupied orbital {i} is singular ({err}); the singles correction cannot be \
+                 formed"
+            ))
+        })?;
         e -= 2.0 * rhs.dot(&x);
     }
-    e
+    Ok(e)
 }
 
 /// MP2-F12 correction for an RHF reference (see [`build_tensors`] for the
@@ -1217,8 +1241,8 @@ pub fn mp2_f12_correction(
     }
     let e_coupling = conventional_coupling(&t, mo_energy, cfg.gamma, nocc, cfg.frozen_core);
     let e = energy_from_intermediates(&im, mo_energy, cfg.gamma, nocc, cfg.frozen_core);
-    let e_singles = cabs_singles(&t, mo_energy);
-    let nri = t.np() - t.nmo + obs_function_count(mo_coeff);
+    let e_singles = cabs_singles(&t, mo_energy)?;
+    let nri = t.nri;
     Ok(F12Result {
         e_f12: e,
         e_coupling,
@@ -1228,10 +1252,6 @@ pub fn mp2_f12_correction(
         nri,
         n_active: nocc - cfg.frozen_core,
     })
-}
-
-fn obs_function_count(mo_coeff: &Array2<f64>) -> usize {
-    mo_coeff.nrows()
 }
 
 /// The published Slater exponent `γ` (Bohr⁻¹) of an F12 orbital basis:
@@ -1610,14 +1630,14 @@ mod tests {
             },
         )
         .unwrap();
-        let e = cabs_singles(&t, h.rhf.eps_r());
+        let e = cabs_singles(&t, h.rhf.eps_r()).unwrap();
         assert!(e < -1e-6 && e > -1e-2, "singles {e}");
         let mut z = t.clone();
         for c in z.nmo..z.np() {
             z.fock[(c, 0)] = 0.0;
             z.fock[(0, c)] = 0.0;
         }
-        assert!(cabs_singles(&z, h.rhf.eps_r()).abs() < 1e-12);
+        assert!(cabs_singles(&z, h.rhf.eps_r()).unwrap().abs() < 1e-12);
     }
 
     #[test]

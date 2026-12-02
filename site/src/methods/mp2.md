@@ -33,7 +33,7 @@ the published value of the F12 orbital basis (0.9, 1.0, 1.1 for DZ, TZ, QZ), and
 energy, the `F12 corr` (doubles), the `CABS singles`, the `MP2-F12 corr` and
 `Total (RI-MP2-F12)`. For water at the geometry of Psi4's `tests/mp2f12-1` the CABS
 singles agree with Psi4 to 2e-10 Ha and the doubles to 0.6 percent (Psi4 fits the geminal by
-six Gaussians); MP2-F12/cc-pVDZ-F12 lands within 0.4 mEh of the cc-pVTZ/cc-pVQZ
+six Gaussians; whether that explains the gap is not established); MP2-F12/cc-pVDZ-F12 lands within 0.4 mEh of the cc-pVTZ/cc-pVQZ
 $X^{-3}$ extrapolation of RI-MP2 for H2O, NH3, HF and CH4 (frozen core), against 9 to 19
 mEh for RI-MP2/cc-pVQZ, and 5.6 mEh beyond it for N2. Water in cc-pVDZ-F12 costs 11.3 s of
 CPU with exact integrals and 1.8 s with `df_aux = "cc-pvtz-rifit"` (RI-MP2/cc-pVQZ: 2.4 s);
