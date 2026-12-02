@@ -63,7 +63,8 @@ times are for the whole oo-pCCD protocol (all starts), not one run.
   spacing 0.8 ... 3.0 A (7 points).
 * oo-pCCD / oo-DOCI: start from RHF orbitals and from the previous (forward) and next
   (backward) geometry's converged orbitals+amplitudes (Lowdin-reorthonormalised with the new
-  overlap). The lowest converged result of the starts is reported ("start" column).
+  overlap). The lowest result of the starts is reported ("start" column), whether it
+  ended on the gradient bar or on the energy-stability exit (`*` below).
   pCCD has several stationary points; the lowest is NOT guaranteed to be the global one.
 * Convergence: `|g|max < 1e-6`. `*` = stopped by the energy-stability exit (dE < 1e-9 for 3
   iterations with |g| < 1e-2), i.e. a flat valley, `|g|` of order 1e-6..1e-5.
@@ -126,7 +127,7 @@ NPE (max-min of error over R, mEh): rhf 684.0, ccsd 112.7, pccd_rhf 90.4, oopccd
 ## Reading the numbers
 
 * oo-pCCD gives NPE 65-84 mEh (H8/H10) vs 900-1150 mEh for pCCD at RHF orbitals; it is nearly exact at dissociation
-  (1-5 mEh at 3.0 / 2.6 A) but poor at the intermediate 1.0-1.8 A region (40-85 mEh),
+  (1-7 mEh at 2.6-3.0 A) but poor at the intermediate 1.0-1.8 A region (40-85 mEh),
   where seniority-zero is the limit, not the optimiser (oo-DOCI agrees to < 1 mEh at
   the points where both found the same branch).
 * oo-pCCD tracks oo-DOCI within 0.5 mEh on H8; on H10 at R=1.8 and 2.2 oo-DOCI landed on
@@ -136,7 +137,7 @@ NPE (max-min of error over R, mEh): rhf 684.0, ccsd 112.7, pccd_rhf 90.4, oopccd
   the best-of-three-starts here. Reported energies are therefore upper-bounded "best found".
 * N2/cc-pVDZ: oo-pCCD (all electrons, core included, no dynamic correlation) is 150-245 mEh
   above NEVPT2(10,8), and above CASSCF(6,6) by 0-100 mEh: it does not beat a small CAS
-  here. NPE 93 mEh vs 113 for RI-CCSD (which turns over and fails beyond 2.0 A) and
+  here. NPE 93 mEh vs 113 for RI-CCSD (which converges at every geometry but turns over beyond 2.0 A) and
   6 mEh for NEVPT2(6,6). The CASSCF/NEVPT2 curves look sane (smooth, NEVPT2 within 6 mEh
   of each other across the curve) but the active-space orbital choice at stretched R was not
   inspected orbital by orbital.
