@@ -130,6 +130,8 @@ frozen_core = 0          # frozen occupied orbitals: integer, "auto", true (= au
 
 [cc]
 ladder = "auto"  # particle-particle ladder: auto | dense | ri
+# fno_threshold: frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all); unset by default: the canonical virtual space; exclusive with fno_retained
+# fno_retained: frozen natural orbitals: keep the fewest MP2 natural virtuals holding this fraction of the virtual occupation, add DeltaMP2 (1 = all); unset by default: the canonical virtual space; exclusive with fno_threshold
 
 [memory]
 # budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
