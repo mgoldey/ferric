@@ -99,10 +99,15 @@ pub fn validate(cfg: &Config, kind: &str, mult: usize) -> Result<(), String> {
     // df_j_aux / df_k_aux, which bypass `jk`) or a seminumerical exchange (k_builder = "cosx")
     // makes the orbitals eigenfunctions of a different Fock operator than the exact one the
     // F12 intermediates form over the CABS.
-    let named = |a: &Option<String>| a.as_deref().is_some_and(|s| !s.trim().is_empty());
-    if named(&cfg.scf.df_j_aux) || named(&cfg.scf.df_k_aux) {
-        return Err("[f12] needs the four-centre reference: [scf] df_j_aux / df_k_aux fit J/K,                     so the orbitals are not eigenfunctions of the exact Fock matrix the F12                     intermediates use. Remove them"
-            .into());
+    // `df_*_aux_resolved` maps the exact opt-out spellings ("exact", "none", "off", ...) to "".
+    let fitted = |a: Option<String>| a.is_some_and(|s| !s.trim().is_empty());
+    if fitted(cfg.scf.df_j_aux_resolved()) || fitted(cfg.scf.df_k_aux_resolved()) {
+        return Err(
+            "[f12] needs the four-centre reference: [scf] df_j_aux / df_k_aux fit J/K, \
+                    so the orbitals are not eigenfunctions of the exact Fock matrix the F12 \
+                    intermediates use. Remove them (or spell them \"exact\")"
+                .into(),
+        );
     }
     if cfg
         .scf
@@ -296,10 +301,23 @@ mod tests {
             1,
         );
         assert!(validate(&c, "rimp2", 1).unwrap_err().contains("[local]"));
+        // The exact opt-out spellings select the four-centre reference and are accepted.
+        for spelling in ["exact", "none", "off", "conventional"] {
+            let c = cfg(
+                &format!("[scf]\ndf_j_aux = \"{spelling}\"\ndf_k_aux = \"{spelling}\"\n{ok}"),
+                "rimp2",
+                1,
+            );
+            assert!(validate(&c, "rimp2", 1).is_ok(), "{spelling}");
+        }
         // A reference that is not the exact four-centre RHF, or an embedding, is refused.
         for (toml, needle) in [
             ("[scf]\ndf_j_aux = \"def2-universal-jkfit\"\n", "df_j_aux"),
             ("[scf]\nk_builder = \"cosx\"\n", "cosx"),
+            (
+                "[scf]\ndf_k_aux = \"def2-universal-jkfit\"\n",
+                "df_j_aux / df_k_aux",
+            ),
             ("[mp2]\nkappa = 1.1\n", "kappa"),
             (
                 "[[external_potential.point_charges]]\nq = 0.1\nx = 0.0\ny = 0.0\nz = 5.0\n",
