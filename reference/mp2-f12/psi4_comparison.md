@@ -40,6 +40,16 @@ gap was not the geminal. Reading Psi4's `B_Tilde` (psi4/src/psi4/f12/mp2.cc) sho
 by sum_ab C_kl^ab C_mn^ab / D_ij^ab, the second-order term of eliminating the conventional amplitudes.
 Adding it gives the table above. The exact Slater doubles are 4.0e-5 Ha (0.07 percent) below the STG-6G ones.
 
+Psi4 manual example (TZ, DF; `testdata/molecules/water_psi4_manual_tz.xyz`, cc-pVTZ-F12, OptRI CABS, 1 frozen core,
+beta 1, mp2_type df, df_basis_f12 aug-cc-pVTZ-RI; all Psi4 numbers DF, non-robust):
+| | ferric exact STG-6G | exact Slater | robust DF Slater | Psi4 |
+| SCF | -76.0590449584 | same | same | -76.059038661557 |
+| MP2 corr | -0.2764453279 | same | same | -0.276433879145 |
+| F12 doubles | -0.0259981124 | -0.0260228365 | -0.0260583031 | -0.026029803210 |
+| CABS singles | -0.0009397862 | same | -0.0009382636 | -0.000938283352 |
+| total | -76.3624281848 | -76.3624529090 | -76.3624868530 | -76.362440627264 |
+Agreement at 1e-5 (totals), 3e-5 (doubles); not tight because Psi4 is DF in SCF, MP2 and F12 integrals.
+
 Density-fitted `dfmp2f12-1` (aug-cc-pVDZ-RI as the fit, non-robust, MPQC4-compatible):
 Psi4 doubles -0.055279195 (+5.03e-5 against its conventional), singles -0.003237759 (+1.04e-5).
 ferric, robust fit with aug-cc-pVDZ-RI against ferric's exact Slater path (second-order term included):
