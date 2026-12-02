@@ -15,7 +15,7 @@
 //!    excitation from some `D_i` in `V` with `|H_ai c_i| > eps1`. For doubles
 //!    `|H_ai| = |(ri|sj) - (rj|si)|` (same spin) or `|(ri|sj)|` (opposite
 //!    spin) does not depend on the determinant, so the integrals of each
-//!    occupied pair `(i, j)` are pre-sorted by magnitude ([`HeatBath`]) and
+//!    occupied pair `(i, j)` are pre-sorted by magnitude ([`HeatBath`](crate::hci::HeatBath)) and
 //!    the loop over `(r, s)` stops at the first element below
 //!    `eps1 / |c_i|`; the cost per determinant is the number of
 //!    determinants it actually selects, not the number of excitations.
@@ -32,11 +32,11 @@
 //!
 //! evaluated exactly (no sampling) from the same sorted lists. With
 //! `eps2 = 0` it is the full second-order correction of the space.
-//! `E_var + E_PT2` is extrapolated against `E_PT2 -> 0` by [`extrapolate`].
+//! `E_var + E_PT2` is extrapolated against `E_PT2 -> 0` by [`extrapolate`](crate::hci::extrapolate).
 //!
 //! ## Conventions
 //!
-//! * A determinant is an α/β pair of `u64` strings ([`Det`], bit `p` =
+//! * A determinant is an α/β pair of `u64` strings ([`Det`](crate::hci::Det), bit `p` =
 //!   active orbital `p`), the same strings as [`crate::strings`], so an
 //!   active space holds at most [`crate::strings::MAX_ACTIVE_ORBITALS`]
 //!   orbitals. Phases and matrix elements are those of
@@ -46,7 +46,7 @@
 //!   window is [`crate::CasCiResult::e_total`].
 //! * Selection is by `Ms = (n_alpha - n_beta) / 2` only. Heat-bath
 //!   selection is not spin-adapted, so a singlet's space is generally not
-//!   spin-complete and `<S^2>` is not 0; [`HciConfig::spin_complete`] adds,
+//!   spin-complete and `<S^2>` is not 0; [`HciConfig::spin_complete`](crate::hci::HciConfig::spin_complete) adds,
 //!   for each selected determinant, every determinant with the same
 //!   spatial occupation pattern (which makes `P S^2 P = S^2`, so a
 //!   singlet root is exactly a singlet), at the price of a larger space.
@@ -56,10 +56,10 @@
 //! * Point-group symmetry, excited states, RDMs, and use as a CASSCF
 //!   solver (no 1-/2-RDM from the selected wavefunction yet).
 //! * Stochastic or semistochastic PT2 (the deterministic PT2 holds the
-//!   whole set `{D_a}` in memory; [`HciConfig::pt2_batches`] bounds that at
+//!   whole set `{D_a}` in memory; [`HciConfig::pt2_batches`](crate::hci::HciConfig::pt2_batches) bounds that at
 //!   the price of repeating the enumeration).
 //! * Distributed memory. The Hamiltonian is stored sparse in memory
-//!   ([`HciConfig::max_h_nnz`] refuses a build past the cap).
+//!   ([`HciConfig::max_h_nnz`](crate::hci::HciConfig::max_h_nnz) refuses a build past the cap).
 
 use crate::davidson::davidson_lowest_from;
 use crate::hamiltonian::diagonal_element;
