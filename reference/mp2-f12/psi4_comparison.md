@@ -42,6 +42,7 @@ Adding it gives the table above. The exact Slater doubles are 4.0e-5 Ha (0.07 pe
 
 Density-fitted `dfmp2f12-1` (aug-cc-pVDZ-RI as the fit, non-robust, MPQC4-compatible):
 Psi4 doubles -0.055279195 (+5.03e-5 against its conventional), singles -0.003237759 (+1.04e-5).
-ferric, robust fit with aug-cc-pVDZ-RI against ferric's exact path: doubles +5.10e-5, singles
-+1.03e-5 (singles -0.0032378639 against Psi4's -0.0032377589, 1.0e-7 apart, although ferric's
-SCF there is four-centre and Psi4's is density-fitted).
+ferric, robust fit with aug-cc-pVDZ-RI against ferric's exact Slater path (second-order term included):
+doubles +5.57e-5, singles +1.03e-5 (singles -0.0032378639 against Psi4's -0.0032377589, 1.0e-7 apart,
+although ferric's SCF there is four-centre and Psi4's is density-fitted). The doubles shift differs from
+Psi4's +5.03e-5 by 5e-6 (the fit is robust here and not in Psi4, and the geminal differs).
