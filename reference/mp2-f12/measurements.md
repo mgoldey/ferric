@@ -88,3 +88,16 @@ CABS sets above match a separate numpy contraction of the same equations
 - A converged complete-basis dense reference: the bundled auxiliary sets stop
   at g functions, so the dense and 3C values differ by the remaining RI error.
 - Quiet-node timings.
+
+## Reproducing the numpy port
+
+```bash
+mkdir /tmp/he && F12_DUMP=/tmp/he F12_XYZ=testdata/molecules/he_atom.xyz F12_OBS=cc-pvdz \
+  F12_AUX=cc-pvqz-rifit F12_GAMMA=0.9 \
+  cargo test --release -p ferric-mp2 --test f12_tensor_dump
+cd reference/mp2-f12/numpy_port && python3 proto.py /tmp/he && python3 protoB.py /tmp/he
+```
+
+`proto.py` forms the dense reference and the 3C V and X in numpy; `protoB.py`
+adds the 3C B and prints `E(V3,X3,B_der)`, the number the Rust unit test pins
+(-0.011324526780 Ha for cc-pVQZ-RIFIT, gamma 0.9). Both need only numpy.
