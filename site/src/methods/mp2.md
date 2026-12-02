@@ -19,6 +19,26 @@ the identities it relies on are checked by
 for an open shell, below) with 3-centre/2-centre density fitting. Canonical (non-RI) MP2 is also implemented,
 for cross-validation, not production.
 
+**MP2-F12 (`[f12]`).** `kind = "rimp2"` with a `[f12]` section adds the
+explicitly correlated correction: approximation 3C, fixed SP amplitudes, the
+exact Slater geminal (libint2 `stg` and `stg_x_coulomb`, no Gaussian fit) and
+the complementary basis of `ferric-mp2/src/f12.rs::build_cabs`. It is closed
+shell, all-electron and energy only; the reference SCF is the four-centre
+`jk = "exact"` and `[f12] cabs` names the auxiliary set, for example
+`cc-pvdz-f12-optri` with the orbital basis `cc-pvdz-f12`. The exponent
+`gamma` defaults to the published value of the F12 orbital basis (0.9, 1.0,
+1.1 for DZ, TZ, QZ). The run prints the RI-MP2 energy, the `F12 corr`, the
+`MP2-F12 corr` and `Total (RI-MP2-F12)`. Measured against the cc-pVTZ/cc-pVQZ
+$X^{-3}$ extrapolation of RI-MP2, MP2-F12/cc-pVDZ-F12 recovers 97.5 to 98.2
+percent of the correlation energy for H2O, NH3, HF, CH4 and N2 (frozen core),
+with errors 2.0 to 2.5 times smaller than RI-MP2/cc-pVQZ; the cost is not yet
+lower (water: 9.3 s against 2.4 s of CPU for RI-MP2/cc-pVQZ), because the geminal
+integrals are dense and not density-fitted. The certificate grade is capped at
+Spike: the correction is pinned to an independent numpy implementation on
+helium and to a dense RI-limit reference, and no published value is asserted.
+Derivation and proof: `book/src/10-mp2/12-mp2-f12.md#mp2-f12`.
+Measurements: `reference/mp2-f12/`.
+
 **Open shells.** `rimp2` and `oo-rimp2` accept an open-shell molecule
 (`multiplicity > 1`) from the CLI for `task = "energy"`, and `rimp2` also for
 `task = "optimize"`: they solve the same plain UHF that `kind = "uhf"` runs,

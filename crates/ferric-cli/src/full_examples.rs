@@ -551,8 +551,15 @@ const RS_RPA: &str = "rs-mp2-rpa reads only trunc_thresh from [rpa]";
 
 /// Sections that switch a feature on: their absence is the default, so no
 /// full file writes them.
-pub(super) const FEATURE_SECTIONS: &[&str] =
-    &["cosmo", "pcm", "external_potential", "qmmm", "cell", "cdft"];
+pub(super) const FEATURE_SECTIONS: &[&str] = &[
+    "cosmo",
+    "pcm",
+    "external_potential",
+    "qmmm",
+    "cell",
+    "cdft",
+    "f12",
+];
 
 /// The sections a run reads, in file order.
 fn sections(c: &Ctx) -> Vec<&'static str> {

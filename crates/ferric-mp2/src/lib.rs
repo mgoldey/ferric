@@ -48,6 +48,7 @@ pub mod cpks_polar;
 pub mod double_hybrid;
 /// F12 explicitly-correlated MP2 with CABS singles.
 pub mod f12;
+pub mod f12_mp2;
 /// Finite-field static polarizability from MP2 energy derivatives.
 pub mod ff_polar;
 /// RI-MP2 nuclear gradient via Z-vector response.

@@ -335,6 +335,28 @@ On a kind outside the four above the section is an error.
 | `metric` | string | `"coulomb"` | `coulomb` `erfc` | Any other value is an error. |
 | `omega_bohr` | float | none | Bohr⁻¹, > 0 | Required by `erfc` and refused with `coulomb`. The papers recommend `0.1`. ω → 0 recovers the Coulomb fit. |
 
+## `[f12]`
+
+The explicitly correlated MP2-F12 correction to `method.kind = "rimp2"`
+(approximation 3C, fixed SP amplitudes, exact Slater geminal; derivation in
+book section `book/src/10-mp2/12-mp2-f12.md#mp2-f12`). The run prints the
+RI-MP2 energy, then the F12 correction, `MP2-F12 corr` and
+`Total (RI-MP2-F12)`, and logs the correction under `components.f12` in the run-log
+`result` (its `energy` is the F12 total). Without the section the run is the
+plain RI-MP2 energy, unchanged.
+
+The section is closed shell and `task = "energy"` only, needs an all-electron
+basis, and cannot be combined with `[local]` or `[ri]`. The reference SCF uses
+`[scf] jk = "exact"` when `jk` is omitted; any other value is an error. The
+frozen core of `[mp2] frozen_core` applies to the correlated pairs and leaves
+the core orbitals in the projector. The conventional part of the run still
+reads `[mp2] auxbasis`.
+
+| Key | Type | Default | Allowed values | Notes |
+|---|---|---|---|---|
+| `cabs` | string | **required** | a bundled name | The auxiliary basis the complementary basis is built from, e.g. `cc-pvdz-f12-optri`. |
+| `gamma` | float | the published value of `[basis] name` | Bohr⁻¹, > 0 | Slater exponent of the geminal `-exp(-gamma r12)/gamma`. The default is 0.9, 1.0 and 1.1 for `cc-pvdz-f12`, `cc-pvtz-f12` and `cc-pvqz-f12` (Peterson, Adler and Werner, JCP 128, 084102 (2008)); any other basis needs it written. |
+
 ## `[local]`
 
 The local approximation of a correlated method. `method.kind` names the

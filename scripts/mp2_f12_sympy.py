@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""MP2-F12 (3C, SP fixed amplitudes, exact Slater geminal): kernels, cusp, commutator,
+spin adaptation, the Q12 projector and the 3C removal algebra.
+
+Derivation: `book/src/10-mp2/12-mp2-f12.md#mp2-f12`. Code:
+crates/ferric-mp2/src/f12_mp2.rs (build_tensors, intermediates,
+energy_from_intermediates, dense_intermediates, default_gamma).
+
+Working equations (geminal F = exp(-g r12), correlation factor f = -F/g, closed shell,
+occupied i,j,k,l,m,n; P,Q over the RIBS orbitals = OBS orbitals p (occupied o, virtual a)
+plus CABS c):
+
+  V_mn,ij = <mn|F Q r12^-1|ij>, X_mn,ij = <mn|F Q F|ij>, B_mn,ij = <mn|F Q (f1+f2) Q F|ij>
+  Q12 = 1 - P1P2 - O1C2 - C1O2   (P = OBS projector, O occupied, C CABS)
+  t_mn,kl = -(3/8 d_mk d_nl + 1/8 d_ml d_nk)/g,   c = 2 t - t(k<->l)
+  E_F12 = sum 2 c V + t B c - (e_m + e_n) t X c
+
+Checks (each label carries "[name]"):
+  [kernels]      f/r12, f^2 and |grad f|^2 are the libint2 yukawa/stg kernels:
+                 f/r = -yukawa(g)/g, f^2 = stg(2g)/g^2, |grad f|^2 = stg(2g); f'(0) = 1.
+  [cusp]         the Kato conditions (singlet 1/2, triplet 1/4) fix the fixed-amplitude
+                 pair function: direct 3/8, exchange 1/8.
+  [commutator]   F (T1+T2) F = 1/2 {T1+T2, F^2} + (F')^2 for any psi (sympy, 6 variables);
+                 a local potential commutes with F.
+  [spin]         the closed-shell Hylleraas functional 2 sum c K + sum c D t, c = 2t - t^T,
+                 equals the spin-orbital MP2 energy at its stationary point (tiny random
+                 model, brute force over spin orbitals).
+  [Q-projector]  (1-O1)(1-O2) - V1V2 = 1 - P1P2 - O1C2 - C1O2 as matrices on the pair space
+                 of a random orthonormal partition O+V+C; idempotent.
+  [3C-vs-dense]  the 3C removal algebra (V = Y - sum_W R v, X = X0 - sum_W R R,
+                 B = U - (ii) - (ii)^T + (iv)) equals the dense Q-projector sums when the
+                 exact integrals Y, X0, U are replaced by their all-RI contractions
+                 (random Hermitian data in a finite orthonormal pair space).
+  [gamma-limit]  as g -> oo the three intermediates and E_F12 vanish as g^-3: symbolic
+                 coalescence integrals; E = 0 at g = oo recovers MP2.
+  [b-identity]   the kinetic energy of B is removed by the Fock equation:
+                 <mn|F f F|ij> - 1/2 (e_m+e_n+e_i+e_j) <F^2> - (F')^2 =
+                 1/2 <{K,F^2}> - <F K F>  (check on the operator level with random
+                 symmetric matrices standing for K and f = t + u - K with u local).
+
+Mutations (each turns the script red; exact one-occurrence substitutions):
+  C_SINGLET = sp.Rational(1, 2)  ->  sp.Rational(1, 4)            ([cusp] fails)
+  KERNEL_F2_EXPONENT = 2  ->  1                                    ([kernels] fails)
+  COMMUTATOR_COEFF = sp.Rational(1, 2)  ->  sp.Rational(1, 4)      ([commutator] fails)
+  SPIN_FACTOR = 2.0  ->  1.0                                       ([spin] fails)
+  REMOVE_OCC_CABS = True  ->  False                                ([Q-projector] fails)
+  B_IV_SIGN = 1.0  ->  -1.0                                        ([3C-vs-dense] fails)
+  B_TAU_COEFF = 1.0  ->  0.5                                       ([b-identity] fails)
+Exits nonzero on any failed check; prints "FAIL [name]".
+"""
+
+import itertools
+import sys
+
+import numpy as np
+import sympy as sp
+
+failures = []
+
+
+def check(label, ok, detail=""):
+    print(f"{'ok  ' if ok else 'FAIL'} [{label}] {detail}")
+    if not ok:
+        failures.append(label)
+
+
+# --- transcriptions of the code ---------------------------------------------------
+
+C_SINGLET = sp.Rational(1, 2)  # Kato: singlet pair, d psi/d r12 = 1/2 psi at r12 = 0
+C_TRIPLET = sp.Rational(1, 4)  # Kato: triplet pair, 1/4
+KERNEL_F2_EXPONENT = 2  # f^2 and |grad f|^2 are exp(-2 g r12): stg(2g)
+# F T F - 1/2 {T,F^2} = COEFF * (|grad_1 F|^2 + |grad_2 F|^2)
+COMMUTATOR_COEFF = sp.Rational(1, 2)  # commutator
+SPIN_FACTOR = 2.0  # E = SPIN_FACTOR * sum c K + sum c D t  (closed-shell Hylleraas)
+REMOVE_OCC_CABS = True  # Q12 also removes occupied x CABS and CABS x occupied
+B_IV_SIGN = 1.0  # B = U - (ii) - (ii)^T + B_IV_SIGN * (iv)
+B_TAU_COEFF = 1.0  # tau = B_TAU_COEFF * g^2 <F^2> in U
+
+
+# --- [kernels] --------------------------------------------------------------------
+
+
+def claim_kernels():
+    g, r = sp.symbols("g r", positive=True)
+    f = -sp.exp(-g * r) / g
+    stg = lambda z: sp.exp(-z * r)
+    yuk = lambda z: sp.exp(-z * r) / r
+    ok = sp.simplify(f / r + yuk(g) / g) == 0
+    ok &= sp.simplify(f**2 - stg(KERNEL_F2_EXPONENT * g) / g**2) == 0
+    ok &= sp.simplify(sp.diff(f, r) ** 2 - stg(KERNEL_F2_EXPONENT * g)) == 0
+    ok &= sp.simplify(sp.diff(f, r).subs(r, 0) - 1) == 0
+    check(
+        "kernels",
+        bool(ok),
+        "f/r = -yukawa/g, f^2 = stg(2g)/g^2, |f'|^2 = stg(2g), f'(0) = 1",
+    )
+
+
+# --- [cusp] -----------------------------------------------------------------------
+
+
+def claim_cusp():
+    # The F12 part of a pair function with spatial symmetry s = +1 (singlet) or -1
+    # (triplet), at coalescence: psi_F12 ~ f'(0) r12 * a_s * phi_i phi_j with the
+    # coefficient a_s of the symmetrized product; Kato demands a_s = 1/2 / 1/4 times
+    # the value of the (pair-symmetrized) HF pair function. The fixed amplitudes
+    # t_direct d_ik d_jl + t_exch d_il d_jk act on (phi_i phi_j + s phi_j phi_i)/2:
+    td, te = sp.symbols("td te")
+    sol = sp.solve([td + te - C_SINGLET, td - te - C_TRIPLET], [td, te], dict=True)[0]
+    check(
+        "cusp",
+        sol[td] == sp.Rational(3, 8) and sol[te] == sp.Rational(1, 8),
+        f"direct {sol[td]}, exchange {sol[te]} (singlet {C_SINGLET}, triplet {C_TRIPLET})",
+    )
+
+
+# --- [commutator] -----------------------------------------------------------------
+
+
+def claim_commutator():
+    x1, y1, z1, x2, y2, z2, g = sp.symbols("x1 y1 z1 x2 y2 z2 g", positive=True)
+    q1, q2 = (x1, y1, z1), (x2, y2, z2)
+    r12 = sp.sqrt(sum((a - b) ** 2 for a, b in zip(q1, q2)))
+    psi = sp.Function("psi")(*q1, *q2)
+    F = sp.exp(-g * r12)
+
+    def T(u):
+        return -sp.Rational(1, 2) * sum(sp.diff(u, v, 2) for v in (*q1, *q2))
+
+    lhs = F * T(F * psi)
+    rhs = sp.Rational(1, 2) * (T(F**2 * psi) + F**2 * T(psi))
+    grad2 = sum(sp.diff(F, v) ** 2 for v in (*q1, *q2))  # |grad_1 F|^2 + |grad_2 F|^2
+    resid = sp.simplify(sp.expand(lhs - rhs - COMMUTATOR_COEFF * grad2 * psi))
+    # (F')^2 = g^2 F^2 and |grad_1 F|^2 + |grad_2 F|^2 = 2 (F')^2
+    resid2 = sp.simplify(grad2 - 2 * g**2 * F**2)
+    # a local potential u(r1) + w(r2) commutes with F
+    u, w = sp.Function("u")(*q1), sp.Function("w")(*q2)
+    resid3 = sp.simplify(F * ((u + w) * F * psi) - ((u + w) * F**2 * psi))
+    check(
+        "commutator",
+        resid == 0 and resid2 == 0 and resid3 == 0,
+        "F T F = 1/2 {T,F^2} + (F')^2, |grad F|^2 = 2 g^2 F^2, [u, F] = 0",
+    )
+
+
+# --- [spin] -----------------------------------------------------------------------
+
+
+def claim_spin():
+    rng = np.random.default_rng(3)
+    no, nv = 2, 3
+    # random "integrals" (ia|jb) with the real-orbital symmetries
+    k = rng.normal(size=(no, nv, no, nv))
+    k = k + k.transpose(2, 3, 0, 1)  # (ia|jb) = (jb|ia)
+    eo = -rng.random(no) - 0.5
+    ev = rng.random(nv) + 0.5
+    kab = k.transpose(0, 2, 1, 3)  # K[i,j,a,b] = (ia|jb)
+    d = (ev[None, None, :, None] + ev[None, None, None, :]) - (
+        eo[:, None, None, None] + eo[None, :, None, None]
+    )
+    # spin-orbital MP2: 1/4 sum |<ij||ab>|^2 / D
+    n2o, n2v = 2 * no, 2 * nv
+    so_k = np.zeros((n2o, n2o, n2v, n2v))
+    for i, j, a, b in itertools.product(range(n2o), range(n2o), range(n2v), range(n2v)):
+        ii, si = i % no, i // no
+        jj, sj = j % no, j // no
+        aa, sa = a % nv, a // nv
+        bb, sb = b % nv, b // nv
+        v = 0.0
+        if si == sa and sj == sb:
+            v += kab[ii, jj, aa, bb]
+        if si == sb and sj == sa:
+            v -= kab[ii, jj, bb, aa]
+        so_k[i, j, a, b] = v
+    dso = np.zeros_like(so_k)
+    for i, j, a, b in itertools.product(range(n2o), range(n2o), range(n2v), range(n2v)):
+        dso[i, j, a, b] = ev[a % nv] + ev[b % nv] - eo[i % no] - eo[j % no]
+    e_so = -0.25 * np.sum(so_k**2 / dso)
+
+    # closed-shell Hylleraas functional with c = 2t - t^T, stationary at t = -K/D
+    def functional(t):
+        c = 2 * t - t.transpose(0, 1, 3, 2)
+        return SPIN_FACTOR * np.sum(c * kab) + np.sum(c * d * t)
+
+    t_star = -kab / d
+    e_cs = functional(t_star)
+    # stationarity by finite difference along a random direction
+    dt = rng.normal(size=t_star.shape)
+    h = 1e-6
+    grad = (functional(t_star + h * dt) - functional(t_star - h * dt)) / (2 * h)
+    check(
+        "spin",
+        abs(e_cs - e_so) < 1e-10 and abs(grad) < 1e-6,
+        f"closed-shell Hylleraas {e_cs:.10f} vs spin-orbital MP2 {e_so:.10f}, dJ/dt = {grad:.1e}",
+    )
+
+
+# --- [Q-projector] ----------------------------------------------------------------
+
+
+def claim_q_projector():
+    no, nv, nc = 2, 3, 4
+    n = no + nv + nc
+    sl_o, sl_v, sl_c = slice(0, no), slice(no, no + nv), slice(no + nv, n)
+
+    def proj(sl):
+        p = np.zeros((n, n))
+        idx = np.arange(n)[sl]
+        p[idx, idx] = 1.0
+        return p
+
+    O, Vv, C = proj(sl_o), proj(sl_v), proj(sl_c)
+    P = O + Vv
+    I = np.eye(n)
+    kron = np.kron
+    q_def = kron(I - O, I - O) - kron(Vv, Vv)
+    if REMOVE_OCC_CABS:
+        q_code = np.eye(n * n) - kron(P, P) - kron(O, C) - kron(C, O)
+    else:
+        q_code = np.eye(n * n) - kron(P, P)
+    ok = np.allclose(q_def, q_code) and np.allclose(q_code @ q_code, q_code)
+    check(
+        "Q-projector", bool(ok), "(1-O1)(1-O2) - V1V2 = 1 - P1P2 - O1C2 - C1O2, Q^2 = Q"
+    )
+
+
+# --- [3C-vs-dense] ----------------------------------------------------------------
+
+
+def claim_3c_vs_dense():
+    rng = np.random.default_rng(11)
+    no, nv, nc = 2, 3, 4
+    n = no + nv + nc
+    pairs = list(itertools.product(range(n), repeat=2))
+    removed = np.array(
+        [
+            (p < no + nv and q < no + nv)
+            or (p < no and q >= no + nv)
+            or (p >= no + nv and q < no)
+            for p, q in pairs
+        ]
+    )
+    npair = no * no
+    # R[(mn),(PQ)] = <mn|F|PQ>, v[(ij),(PQ)] = <ij|1/r|PQ>: random; f one-electron Fock, hermitian
+    R = rng.normal(size=(npair, n * n))
+    v = rng.normal(size=(npair, n * n))
+    f = rng.normal(size=(n, n))
+    f = f + f.T
+    kron_f = np.kron(f, np.eye(n)) + np.kron(np.eye(n), f)  # f1 + f2 on the pair space
+    keep = ~removed
+    # dense (RI in the pair space, Q applied as the diagonal projector)
+    Rk, vk = R * keep, v * keep
+    V_d = Rk @ vk.T
+    X_d = Rk @ Rk.T
+    B_d = Rk @ kron_f @ Rk.T
+    # 3C: exact parts replaced by their all-RI contractions Y = R v^T, X0 = R R^T, U = R (f1+f2) R^T
+    Rw, vw = R * removed, v * removed
+    Y = R @ v.T
+    X0 = R @ R.T
+    U = R @ kron_f @ R.T
+    V_c = Y - Rw @ vw.T
+    X_c = X0 - Rw @ Rw.T
+    ii = Rw @ kron_f @ R.T
+    iv = Rw @ kron_f @ Rw.T
+    B_c = U - ii - ii.T + B_IV_SIGN * iv
+    ok = np.allclose(V_d, V_c) and np.allclose(X_d, X_c) and np.allclose(B_d, B_c)
+    err = max(abs(V_d - V_c).max(), abs(X_d - X_c).max(), abs(B_d - B_c).max())
+    check("3C-vs-dense", bool(ok), f"V, X, B max deviation {err:.1e}")
+
+
+# --- [gamma-limit] ----------------------------------------------------------------
+
+
+def claim_gamma_limit():
+    g, r = sp.symbols("g r", positive=True)
+    f = -sp.exp(-g * r) / g
+    # leading coalescence integrals int d^3r12 (kernel) = 4 pi int r^2 (kernel) dr
+    ang = 4 * sp.pi
+    v_int = sp.integrate(ang * r**2 * f / r, (r, 0, sp.oo))  # f/r12
+    x_int = sp.integrate(ang * r**2 * f**2, (r, 0, sp.oo))  # f^2
+    tau_int = sp.integrate(ang * r**2 * sp.diff(f, r) ** 2, (r, 0, sp.oo))  # (f')^2
+    # amplitudes of the fixed ansatz carry 1/g in the F-normalization; in the f
+    # normalization used here t = 1/2 (the cusp coefficient), so
+    # E ~ 2 t V + t^2 (tau-part) ~ g^-3
+    e_lead = sp.simplify(2 * sp.Rational(1, 2) * v_int + sp.Rational(1, 4) * tau_int)
+    p_v = sp.limit(sp.log(abs(v_int)) / sp.log(g), g, sp.oo)
+    p_x = sp.limit(sp.log(abs(x_int)) / sp.log(g), g, sp.oo)
+    p_t = sp.limit(sp.log(abs(tau_int)) / sp.log(g), g, sp.oo)
+    ok = (p_v, p_x, p_t) == (-3, -5, -3) or (p_v, p_x, p_t) == (
+        sp.Integer(-3),
+        sp.Integer(-5),
+        sp.Integer(-3),
+    )
+    check(
+        "gamma-limit",
+        bool(ok) and sp.limit(e_lead, g, sp.oo) == 0,
+        f"V ~ g^{p_v}, X ~ g^{p_x}, tau ~ g^{p_t}; E_F12 -> 0",
+    )
+
+
+# --- [b-identity] -----------------------------------------------------------------
+
+
+def claim_b_identity():
+    # Operator level, with matrices on a finite pair space standing for the one-electron
+    # operators: f = t + u - K with [u, F] = 0 and F t F = 1/2 {t, F^2} + tau (the
+    # [commutator] check), F (u - K) F = 1/2 {u, F^2} - F K F + ... Verify the
+    # bookkeeping: <F f F> = 1/2<{f,F^2}> + tau + (1/2<{K,F^2}> - <F K F>) where
+    # <{f,F^2}>/2 reduces to (e_m+e_n+e_i+e_j)/2 <F^2> for eigenfunctions of f.
+    rng = np.random.default_rng(5)
+    n = 6
+    Fm = rng.normal(size=(n, n))
+    Fm = (
+        Fm + Fm.T
+    )  # F as a symmetric matrix (stands for exp(-g r12) in the model space)
+    f1 = rng.normal(size=(n, n))
+    f1 = f1 + f1.T
+    kmat = rng.normal(size=(n, n))
+    kmat = kmat + kmat.T
+    # model "t" and "local u" chosen so that [u, F] = 0: take u diagonal in F's eigenbasis
+    _, vec = np.linalg.eigh(Fm)
+    u_loc = vec @ np.diag(rng.normal(size=n)) @ vec.T
+    t_op = f1 - u_loc + kmat
+    tau = rng.normal(size=(n, n))
+    tau = tau + tau.T
+    # model commutator identity: F t F = 1/2 {t, F^2} + tau  defines tau here
+    tau = Fm @ t_op @ Fm - 0.5 * (t_op @ Fm @ Fm + Fm @ Fm @ t_op)
+    lhs = Fm @ f1 @ Fm
+    rhs = (
+        0.5 * (f1 @ Fm @ Fm + Fm @ Fm @ f1)
+        + B_TAU_COEFF * tau
+        + 0.5 * (kmat @ Fm @ Fm + Fm @ Fm @ kmat)
+        - Fm @ kmat @ Fm
+    )
+    # f1 = t + u_loc - K: F f F = F t F + F u F - F K F; F u F = 1/2 {u,F^2} since [u,F]=0
+    ok = np.allclose(lhs, rhs)
+    check("b-identity", bool(ok), "F f F = 1/2 {f,F^2} + (F')^2 + 1/2 {K,F^2} - F K F")
+
+
+def main():
+    claim_kernels()
+    claim_cusp()
+    claim_commutator()
+    claim_spin()
+    claim_q_projector()
+    claim_3c_vs_dense()
+    claim_gamma_limit()
+    claim_b_identity()
+    if failures:
+        print("FAILED:", ", ".join(failures))
+        sys.exit(1)
+    print("all MP2-F12 identities hold")
+
+
+if __name__ == "__main__":
+    main()

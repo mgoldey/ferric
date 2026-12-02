@@ -13,6 +13,7 @@ mod cas;
 mod cdft;
 mod config;
 pub mod error;
+mod f12;
 mod gpu_flag;
 mod info_text;
 mod md;
@@ -3370,7 +3371,30 @@ fn run_rimp2(
     );
     println!("  MP2 corr   = {:.10} Hartree", mp2_result.mp2_corr);
     println!("  Total      = {:.10} Hartree", mp2_result.total_energy);
-    let cert = print_certificate(&ferric_mp2::certificate::with_rimp2_envelope(
+    let f12_out = if cfg.f12.is_some() {
+        Some(f12::run(cfg, mol, bs, result, mp2_config.frozen_core)?)
+    } else {
+        None
+    };
+    if let Some(o) = &f12_out {
+        let r = &o.result;
+        println!(
+            "MP2-F12 correction (3C, SP fixed amplitudes, exact Slater geminal) with CABS {}",
+            o.cabs
+        );
+        println!("  gamma      = {} Bohr^-1", r.gamma);
+        println!("  CABS size  = {} functions (RIBS {})", r.ncabs, r.nri);
+        println!("  F12 corr   = {:.10} Hartree", r.e_f12);
+        println!(
+            "  MP2-F12 corr = {:.10} Hartree",
+            mp2_result.mp2_corr + r.e_f12
+        );
+        println!(
+            "  Total (RI-MP2-F12) = {:.10} Hartree",
+            mp2_result.total_energy + r.e_f12
+        );
+    }
+    let cert = ferric_mp2::certificate::with_rimp2_envelope(
         {
             let c = ferric_mp2::certificate::rimp2_certificate(
                 scf_cert,
@@ -3389,17 +3413,44 @@ fn run_rimp2(
         mol,
         bs,
         &aux_bs,
-    ));
+    );
+    let cert = match &f12_out {
+        Some(o) => cert
+            .with_approximation(
+                "f12",
+                format!(
+                    "MP2-F12 3C, SP fixed amplitudes, exact Slater geminal, gamma {}, CABS {}",
+                    o.result.gamma, o.cabs
+                ),
+            )
+            .cap_grade(
+                ferric_core::certificate::Grade::Spike,
+                "MP2-F12 correction: pinned to an independent numpy implementation and a dense \
+                 RI-limit reference, not yet to a published value",
+            ),
+        None => cert,
+    };
+    let cert = print_certificate(&cert);
     if let Some(rl) = ferric_scf::runlog::log() {
         // The ANSWER, not the SCF reference `run_end` carries. `scf_converged`
         // travels with it because an MP2 number built on an unconverged
         // reference must not be quoted -- the warning below says so on stderr,
         // and a machine reading the log needs the same signal.
+        let f12_e = f12_out.as_ref().map_or(0.0, |o| o.result.e_f12);
         rl.result(
             "rimp2",
-            mp2_result.total_energy,
+            mp2_result.total_energy + f12_e,
             serde_json::json!({
-                "e_corr": mp2_result.mp2_corr,
+                "e_corr": mp2_result.mp2_corr + f12_e,
+                "e_mp2_corr": mp2_result.mp2_corr,
+                "f12": f12_out.as_ref().map(|o| serde_json::json!({
+                    "e_f12": o.result.e_f12,
+                    "gamma": o.result.gamma,
+                    "cabs": o.cabs,
+                    "ncabs": o.result.ncabs,
+                    "nri": o.result.nri,
+                    "ansatz": "3C, SP fixed amplitudes, exact Slater geminal",
+                })),
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "local": local_json(None),

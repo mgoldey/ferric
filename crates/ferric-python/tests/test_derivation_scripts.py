@@ -1920,6 +1920,35 @@ CASES = [
         ],
     ),
     (
+        "mp2_f12_sympy.py",
+        15,
+        [
+            (
+                "C_SINGLET = sp.Rational(1, 2)  # Kato",
+                "C_SINGLET = sp.Rational(1, 4)  # Kato",
+                "FAIL [cusp]",
+            ),
+            (
+                "KERNEL_F2_EXPONENT = 2  #",
+                "KERNEL_F2_EXPONENT = 1  #",
+                "FAIL [kernels]",
+            ),
+            (
+                "COMMUTATOR_COEFF = sp.Rational(1, 2)  # commutator",
+                "COMMUTATOR_COEFF = sp.Rational(1, 4)  # commutator",
+                "FAIL [commutator]",
+            ),
+            ("SPIN_FACTOR = 2.0  #", "SPIN_FACTOR = 1.0  #", "FAIL [spin]"),
+            (
+                "REMOVE_OCC_CABS = True  #",
+                "REMOVE_OCC_CABS = False  #",
+                "FAIL [Q-projector]",
+            ),
+            ("B_IV_SIGN = 1.0  #", "B_IV_SIGN = -1.0  #", "FAIL [3C-vs-dense]"),
+            ("B_TAU_COEFF = 1.0  #", "B_TAU_COEFF = 0.5  #", "FAIL [b-identity]"),
+        ],
+    ),
+    (
         "external_potential_sympy.py",
         20,
         [

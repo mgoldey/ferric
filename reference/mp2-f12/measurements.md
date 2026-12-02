@@ -1,0 +1,90 @@
+# MP2-F12 (`[f12]` on `rimp2`): measurements
+
+Written 2026-12-02 on commit `f3ec3e21a` plus the MP2-F12 change (branch
+`approx-b`, uncommitted base `f3ec3e21a`). A shared 4-core node whose load
+average was 13 to 17 during the timing runs, so wall times are inflated and
+only the CPU seconds (user time of one process, 4 rayon threads) are
+comparable.
+
+Method: `method.kind = "rimp2"`, `[scf] jk = "exact"`, frozen core (1 orbital;
+2 for N2), RI-MP2 auxiliary cc-pVDZ-RI / cc-pVTZ-RIFIT / cc-pVQZ-RIFIT,
+`[f12] cabs = "cc-pvdz-f12-optri"`, gamma 0.9 (published value of
+cc-pVDZ-F12). Geometries are the `testdata/molecules` files. Raw output:
+`sweep_rimp2_f12_vs_conventional.json` (wall seconds in it are the loaded ones).
+
+## Accuracy against the X^-3 extrapolation of conventional MP2
+
+CBS(TQ) = (64 E_QZ - 27 E_TZ) / 37 on the RI-MP2 correlation energies. It is an
+estimate, so each error below is against that estimate and not against an exact
+limit.
+
+| Molecule | MP2/DZ-F12 | F12 corr | MP2-F12/DZ-F12 | MP2/cc-pVDZ | MP2/cc-pVTZ | MP2/cc-pVQZ | CBS(TQ) | err F12 (mEh) | err QZ (mEh) | err TZ (mEh) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| H2O | -0.24116 | -0.05069 | -0.29185 | -0.20170 | -0.26152 | -0.28286 | -0.29844 | 6.59 | 15.57 | 36.91 |
+| NH3 | -0.21826 | -0.03993 | -0.25819 | -0.18663 | -0.23537 | -0.25181 | -0.26382 | 5.63 | 12.00 | 28.45 |
+| HF | -0.24991 | -0.05859 | -0.30850 | -0.20163 | -0.27176 | -0.29751 | -0.31629 | 7.80 | 18.79 | 44.54 |
+| CH4 | -0.18318 | -0.03113 | -0.21431 | -0.16116 | -0.19827 | -0.21008 | -0.21870 | 4.39 | 8.62 | 20.43 |
+| N2 | -0.35253 | -0.05717 | -0.40970 | -0.30642 | -0.37368 | -0.39873 | -0.41700 | 7.30 | 18.27 | 43.32 |
+
+MP2-F12/DZ-F12 recovers 97.5 to 98.2 percent of CBS(TQ), and its error is 2.0
+to 2.5 times smaller than conventional quadruple zeta. A F12 error of 4 to 8 mEh
+is measured here against the CBS(TQ) estimate; how much of it belongs to the
+estimate and how much to the double-zeta orbital basis is not separated.
+
+## Cost (water, cc-pVDZ-F12, frozen core)
+
+| Run | CPU s (user) | Notes |
+|---|---|---|
+| RI-MP2/cc-pVQZ | 2.4 | wall 4.3 s on the loaded node |
+| RI-MP2-F12/cc-pVDZ-F12, first version (per-element occupied contraction) | 21.3 | wall 45 s loaded |
+| RI-MP2-F12/cc-pVDZ-F12, current (two-step contraction of the occupied indices, symmetry of the Coulomb and F families, occupied-only F^2 and Yukawa) | 9.3 | wall 15 s loaded; same energy to all printed digits |
+
+The F12 run is about four times more expensive in CPU than conventional
+quadruple zeta, because the geminal integrals (libint2 Slater kernels over all
+RIBS pairs with two occupied indices) are dense and not density-fitted: the
+time is in the integral stage (the intermediates take 0.1 s). The accuracy is
+better than QZ, the cost is not, so as it stands the method pays only where
+quadruple zeta is out of reach for another reason (memory, a method beyond
+MP2 that has no quadruple-zeta run). A density-fitted geminal-integral stage is
+the route to a wall-time win and is not built.
+
+## Helium: 3C against the dense RI-limit reference (gamma 0.9, cc-pVDZ)
+
+Maximum absolute gap between the 3C intermediates and the dense Q-projector
+reference (`dense_intermediates`, all quantities by RI in the same RIBS):
+
+| CABS source | CABS functions | max abs V gap | X gap | B gap | E_F12 3C (Ha) | E_F12 dense (Ha) |
+|---|---|---|---|---|---|---|
+| cc-pVDZ-RI | 9 | 1.09e-2 | 1.60e-3 | 1.65e-2 | -0.011646 | -0.005576 |
+| cc-pVTZ-RIFIT | 27 | 4.53e-3 | 5.73e-4 | 5.96e-3 | -0.011476 | -0.008607 |
+| cc-pVQZ-RIFIT | 46 | 2.28e-3 | 2.62e-4 | 2.72e-3 | -0.011325 | -0.009775 |
+| even-tempered s..g, 12 per l (not bundled) | 300 | 8.0e-4 | 2.6e-5 | 1.75e-3 | -0.011240 | -0.010901 |
+
+The 3C energy moves by 0.4 mEh across these sets; the dense reference by 5 mEh:
+3C is the RI-insensitive form, and the dense reference is the slow-converging
+one. The gaps shrink monotonically with the angular momentum of the CABS.
+Helium MP2/cc-pVDZ is -0.025824 Ha; with the 3C correction -0.037149 Ha
+(cc-pVQZ-RIFIT CABS), near the second-order limit of helium (about -0.0374 Ha,
+quoted from memory, not asserted).
+
+## Independent numpy implementation
+
+`scripts/mp2_f12_sympy.py` checks the algebra. The Rust energies for the three
+CABS sets above match a separate numpy contraction of the same equations
+(fed with the same integral tensors) to 1e-11 Ha.
+
+## What could not be measured
+
+- Published MP2-F12 values: no network route to the literature (arxiv.org and
+  psicode.org do not resolve in this session), and none is quoted from
+  memory.
+- PySCF `mp2f12_slow` (2.15.1, "under testing"): its libcint has no
+  `int2e_stg` / `int2e_yp`, so it cannot run.
+- cc-pVTZ-F12 and cc-pVQZ-F12 orbital bases and their OptRI sets are not
+  bundled (only DZ-F12). The BSE site is blocked by the session proxy; the
+  `basis_set_exchange` Python package has the orbital sets for H, He, B-Ne
+  and the OptRI sets for the elements of DZ-F12 offline. They were not added:
+  the bundle needs frozen fingerprints and provenance entries for each file.
+- A converged complete-basis dense reference: the bundled auxiliary sets stop
+  at g functions, so the dense and 3C values differ by the remaining RI error.
+- Quiet-node timings.
