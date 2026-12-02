@@ -92,10 +92,14 @@ def test_a_large_gamma_gives_a_vanishing_correction(he, parts, exact):
         parts["basis"],
         parts["aux"],
         f12_cabs=parts["cabs"],
-        f12_gamma=20.0,
+        f12_gamma=15.0,
         **TIGHT,
     )
-    # the doubles scale away (gamma^-3 for the pair functional, gamma^-1 for the coupling)
+    # The doubles scale away (gamma^-3 for the pair functional, gamma^-1 for the coupling):
+    # 4.0 percent of the gamma = 0.9 value at gamma = 15. gamma stays <= 15 because libint's
+    # Slater-geminal interpolation needs zeta^2/(4 rho) <= 1000 (2 gamma = zeta for F^2, and the
+    # most diffuse helium pair has rho ~ 0.34): libint 2.7.2 (the Windows CI build) throws
+    # beyond it, and 2.13 silently switches to a Gaussian fit of the kernel.
     assert abs(r.f12_doubles) < 0.05 * abs(exact.f12_doubles)
 
 
