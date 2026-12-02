@@ -150,7 +150,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "CcResult": _s(
         (
-            "certificate correlation_energy ladder_block ladder_route reference "
+            "certificate correlation_energy fno ladder_block ladder_route reference "
             "spin_components t_correction"
         ),
     ),

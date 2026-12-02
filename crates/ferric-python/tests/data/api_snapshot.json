@@ -1162,6 +1162,9 @@
     "correlation_energy": {
      "kind": "attribute"
     },
+    "fno": {
+     "kind": "attribute"
+    },
     "ladder_block": {
      "kind": "attribute"
     },
@@ -6193,6 +6196,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fno_threshold"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fno_retained"
    }
   ],
   "run_ccsd_t": [
@@ -6267,6 +6280,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fno_threshold"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fno_retained"
    }
   ],
   "run_cdft": [
