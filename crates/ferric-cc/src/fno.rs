@@ -215,21 +215,27 @@ pub fn fno_reference_raw(
 
 /// Peak bytes of [`fno_reference`] for `nbas` AO functions, `naux` auxiliary
 /// functions, `no` active occupied and `nv` virtual orbitals, with `threads`
-/// rayon workers. The largest of three phases:
-/// - the AO three-index tensor with its occupied half- and full transforms and
-///   the metric and its inverse square root;
+/// rayon workers.
+///
+/// Live for the whole call: the metric and its inverse square root, the MO
+/// coefficient blocks, and the output reference (a clone of the SCF result,
+/// counted as six `nbas²` matrices plus the new MO matrix). On top of that,
+/// the largest of three phases:
+/// - the AO three-index tensor with its occupied half- and full transforms;
 /// - the undressed and dressed (transposed) `B` factors together;
-/// - `B` during the pair passes: each worker holds `K`, `t`, `X`, its density
-///   accumulator and the rotated pair block, plus the summed density, its
-///   eigenvectors and the kept-space rotation.
+/// - `B` with everything the pair passes and the density step hold: per
+///   worker `K`, `t`, `X`, a density accumulator and a rotated pair block
+///   (five `nv²`), and, once, the summed density, its symmetrized copy and
+///   transpose, the eigenvectors, the eigensolver workspace (three), the kept
+///   projector, the kept Fock matrix and its transpose, the semicanonical
+///   rotation and the composed rotation, with two spare (fourteen `nv²`).
 fn fno_peak_bytes(nbas: usize, naux: usize, no: usize, nv: usize, threads: usize) -> usize {
-    let metric = 2 * naux * naux;
-    let ao = naux * nbas * nbas + naux * no * nbas + naux * no * nv + metric;
-    let dress = 2 * naux * no * nv + metric;
-    let pairs = naux * no * nv + (5 * threads + 4) * nv * nv;
-    ao.max(dress)
-        .max(pairs)
-        .saturating_mul(std::mem::size_of::<f64>())
+    let nmo = no + nv;
+    let persistent = 2 * naux * naux + nbas * (no + 2 * nv) + nbas * nmo + 6 * nbas * nbas;
+    let ao = naux * nbas * nbas + naux * no * nbas + naux * no * nv;
+    let dress = 2 * naux * no * nv;
+    let pairs = naux * no * nv + (5 * threads + 14) * nv * nv;
+    (persistent + ao.max(dress).max(pairs)).saturating_mul(std::mem::size_of::<f64>())
 }
 
 /// Refuse a run whose peak ([`fno_peak_bytes`]) exceeds the resolved memory
@@ -768,6 +774,11 @@ mod tests {
         // The estimate grows with the AO tensor, which dominates small systems.
         let (nbas, naux) = (c.obs.nbasis(), c.dfbs.nbasis());
         assert!(fno_peak_bytes(nbas, naux, 4, 19, 1) >= naux * nbas * nbas * 8);
+        // The density and eigensolver phase dominates when the auxiliary
+        // basis is tiny: there the matrices alive at the second
+        // eigendecomposition alone (seven nv² plus a three-nv² workspace and
+        // the dressed factors) take more than 804 kB.
+        assert!(fno_peak_bytes(101, 5, 1, 100, 1) >= 10 * 100 * 100 * 8 + 5 * 100 * 8);
         // The default budget admits the water case (the other tests run it).
         assert!(check_fno_memory(nbas, naux, 4, 19, None).is_ok());
     }
