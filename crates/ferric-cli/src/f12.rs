@@ -20,6 +20,10 @@ pub struct F12Cfg {
     /// published value of the orbital basis (0.9, 1.0, 1.1 for cc-pVDZ/TZ/QZ-F12);
     /// any other basis needs it written.
     pub gamma: Option<f64>,
+    /// The correlation factor: `"slater"` (default, the exact Slater geminal) or `"stg-6g"`
+    /// (Tew and Klopper's six-Gaussian fit of it, the geminal of Psi4 and MPQC; exact
+    /// four-index integrals only, so not with `df_aux`).
+    pub geminal: Option<String>,
     /// Density-fit the geminal integrals with this bundled auxiliary basis (robust
     /// fit, Coulomb-metric densities; see the book section). Absent: the exact
     /// four-index integrals.
@@ -91,6 +95,17 @@ pub fn validate(cfg: &Config, kind: &str, mult: usize) -> Result<(), String> {
             ));
         }
     }
+    let geminal = f
+        .geminal
+        .as_deref()
+        .map(ferric_mp2::f12_mp2::Geminal::parse)
+        .transpose()?
+        .unwrap_or_default();
+    if geminal == ferric_mp2::f12_mp2::Geminal::Stg6g && f.df_aux.is_some() {
+        return Err("[f12] geminal = \"stg-6g\" has exact four-index integrals only; remove \
+                    df_aux"
+            .into());
+    }
     if f.df_aux.as_deref().is_some_and(|a| a.trim().is_empty()) {
         return Err("[f12] df_aux must name an auxiliary basis".into());
     }
@@ -108,6 +123,8 @@ pub struct F12Outcome {
     pub cabs: String,
     /// The fitting basis of the geminal integrals, `None` for the exact ones.
     pub df_aux: Option<String>,
+    /// The correlation factor used.
+    pub geminal: ferric_mp2::f12_mp2::Geminal,
 }
 
 /// Run the correction for the converged RHF `result`.
@@ -135,6 +152,13 @@ pub fn run(
         gamma,
         frozen_core,
         precision: 1e-14,
+        geminal: f
+            .geminal
+            .as_deref()
+            .map(ferric_mp2::f12_mp2::Geminal::parse)
+            .transpose()
+            .map_err(CliError::msg)?
+            .unwrap_or_default(),
         fit_aux: f
             .df_aux
             .as_deref()
@@ -142,11 +166,13 @@ pub fn run(
             .transpose()
             .map_err(CliError::msg)?,
     };
+    let fcfg_geminal = fcfg.geminal;
     let r = mp2_f12_correction(mol, obs, &cabs, result.mos_r(), result.eps_r(), nocc, &fcfg)?;
     Ok(F12Outcome {
         result: r,
         cabs: f.cabs.clone(),
         df_aux: f.df_aux.clone(),
+        geminal: fcfg_geminal,
     })
 }
 

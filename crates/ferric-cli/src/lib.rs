@@ -3379,7 +3379,11 @@ fn run_rimp2(
     if let Some(o) = &f12_out {
         let r = &o.result;
         println!(
-            "MP2-F12 correction (3C, SP fixed amplitudes, exact Slater geminal) with CABS {}",
+            "MP2-F12 correction (3C, SP fixed amplitudes, {} geminal) with CABS {}",
+            match o.geminal {
+                ferric_mp2::f12_mp2::Geminal::Slater => "exact Slater",
+                ferric_mp2::f12_mp2::Geminal::Stg6g => "STG-6G fitted",
+            },
             o.cabs
         );
         println!("  gamma      = {} Bohr^-1", r.gamma);
@@ -3429,8 +3433,9 @@ fn run_rimp2(
             .with_approximation(
                 "f12",
                 format!(
-                    "MP2-F12 3C, SP fixed amplitudes, exact Slater geminal, gamma {}, CABS {}, \
+                    "MP2-F12 3C, SP fixed amplitudes, {} geminal, gamma {}, CABS {}, \
                      geminal integrals {}",
+                    o.geminal.as_str(),
                     o.result.gamma,
                     o.cabs,
                     o.df_aux
@@ -3469,7 +3474,8 @@ fn run_rimp2(
                     "df_aux": o.df_aux,
                     "ncabs": o.result.ncabs,
                     "nri": o.result.nri,
-                    "ansatz": "3C, SP fixed amplitudes, exact Slater geminal",
+                    "geminal": o.geminal.as_str(),
+                    "ansatz": "3C, SP fixed amplitudes",
                 })),
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,

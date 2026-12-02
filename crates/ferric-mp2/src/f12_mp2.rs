@@ -18,11 +18,42 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
+use ferric_integrals::gaussian_geminal::{stg6g_terms, GeminalEngine, GeminalTerm};
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ndarray::{s, Array2, Array3, Array4};
 use ndarray_linalg::{Eigh, Solve, UPLO};
 use rayon::prelude::*;
+
+/// The correlation factor of the F12 pair functions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Geminal {
+    /// The exact Slater geminal `-exp(-γ r)/γ` (libint2 `stg`, `stg_x_coulomb`).
+    #[default]
+    Slater,
+    /// Tew and Klopper's six-Gaussian fit of the Slater geminal, scaled to `γ` (the
+    /// geminal of Psi4 and MPQC): `-exp(-γ r)/γ ≈ Σ c_i exp(-γ² a_i r²)/γ`.
+    Stg6g,
+}
+
+impl Geminal {
+    /// The input spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Geminal::Slater => "slater",
+            Geminal::Stg6g => "stg-6g",
+        }
+    }
+
+    /// Parse the input spelling (case-insensitive).
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "slater" => Ok(Geminal::Slater),
+            "stg-6g" | "stg6g" => Ok(Geminal::Stg6g),
+            other => Err(format!("unknown geminal {other:?}: expected \"slater\" or \"stg-6g\"")),
+        }
+    }
+}
 
 /// Settings of an MP2-F12 correction.
 #[derive(Debug, Clone)]
@@ -33,6 +64,8 @@ pub struct F12Config {
     pub frozen_core: usize,
     /// libint2 integral precision.
     pub precision: f64,
+    /// The correlation factor: the exact Slater geminal or its six-Gaussian fit.
+    pub geminal: Geminal,
     /// Density-fit the geminal integrals with this auxiliary basis (robust fit:
     /// the Coulomb-metric fit of every orbital product, the operator's own
     /// 3- and 2-index integrals; see the book section). `None` evaluates the
@@ -46,6 +79,7 @@ impl Default for F12Config {
             gamma: 1.0,
             frozen_core: 0,
             precision: 1e-14,
+            geminal: Geminal::Slater,
             fit_aux: None,
         }
     }
@@ -98,6 +132,9 @@ pub struct F12Tensors {
     /// `(P i|n j)` with `exp(-2γ r12)`: shape `(np, nocc, nocc, nocc)` (the second pair
     /// is occupied-only, which is all the intermediates need).
     pub stg2: Array4<f64>,
+    /// `(m i|n j)` with `(dF/dr12)²`, the double commutator: shape `(nocc, nocc, nocc, nocc)`.
+    /// `γ² (m i|F²|n j)` for the Slater geminal.
+    pub tau: Array4<f64>,
     /// `(m i|n j)` with `exp(-γ r12)/r12`: shape `(nocc, nocc, nocc, nocc)`.
     pub yuk: Array4<f64>,
     /// Fock matrix over the RIBS orbitals.
@@ -129,6 +166,43 @@ fn shells_where(prep: &PreparedBasis, mask: &[bool], want: bool) -> Vec<usize> {
         .collect()
 }
 
+/// A two-electron operator evaluated shell quartet by shell quartet.
+#[derive(Clone)]
+enum Kernel {
+    /// A libint2 operator.
+    Libint(Operator),
+    /// A weighted sum of Gaussian-geminal kernels.
+    Geminal(Vec<GeminalTerm>),
+}
+
+/// The per-thread evaluator of a [`Kernel`].
+enum QEngine {
+    Libint(Engine),
+    Geminal(GeminalEngine),
+}
+
+impl Kernel {
+    fn engine(&self, prep: &PreparedBasis, precision: f64) -> Result<QEngine, FerricError> {
+        Ok(match self {
+            Kernel::Libint(op) => QEngine::Libint(Engine::new_2e(*op, prep, precision)?),
+            Kernel::Geminal(terms) => QEngine::Geminal(GeminalEngine::new(prep, terms.clone())?),
+        })
+    }
+}
+
+impl QEngine {
+    fn quartet(
+        &mut self,
+        prep: &PreparedBasis,
+        s: [usize; 4],
+    ) -> Option<&[f64]> {
+        match self {
+            QEngine::Libint(e) => e.compute_quartet(prep, s[0], s[1], s[2], s[3]),
+            QEngine::Geminal(e) => e.compute_quartet(s[0], s[1], s[2], s[3]),
+        }
+    }
+}
+
 /// Which shells the third index `λ` of [`half_transform`] runs over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lambda {
@@ -146,7 +220,7 @@ enum Lambda {
 /// [`Lambda::All`] and the number of OBS functions for [`Lambda::Obs`]
 /// (`λ` then indexes the OBS functions in union order).
 fn half_transform(
-    op: Operator,
+    kernel: &Kernel,
     prep: &PreparedBasis,
     obs_shells: &[usize],
     c_occ: &Array2<f64>,
@@ -178,7 +252,7 @@ fn half_transform(
     let parts: Result<Vec<(usize, usize, Vec<f64>)>, FerricError> = s1_list
         .into_par_iter()
         .map_init(
-            || Engine::new_2e(op, prep, precision),
+            || kernel.engine(prep, precision),
             |eng, s1| {
                 let eng = eng
                     .as_mut()
@@ -193,7 +267,7 @@ fn half_transform(
                 for &s2 in obs_shells {
                     for &s3 in &s3_list {
                         for &s4 in obs_shells {
-                            let Some(blk) = eng.compute_quartet(prep, s1, s2, s3, s4) else {
+                            let Some(blk) = eng.quartet(prep, [s1, s2, s3, s4]) else {
                                 continue;
                             };
                             let (d2, d3, d4) = (dims[s2], dims[s3], dims[s4]);
@@ -340,7 +414,9 @@ fn to_orbitals(h: &[f64], c_p: &Array2<f64>, c_q: &Array2<f64>, nocc: usize) -> 
     g
 }
 
+/// `(coulomb, F, F^2, F/r12, (F')^2, J)` over the RIBS orbitals.
 type Families = (
+    Array4<f64>,
     Array4<f64>,
     Array4<f64>,
     Array4<f64>,
@@ -356,6 +432,7 @@ struct ExactInputs<'a> {
     c_occ: &'a Array2<f64>,
     c_q_occ: &'a Array2<f64>,
     gamma: f64,
+    geminal: Geminal,
     precision: f64,
 }
 
@@ -372,58 +449,57 @@ fn exact_families(
         c_occ,
         c_q_occ,
         gamma: g,
+        geminal,
         precision,
     } = *inp;
     let nocc = c_occ.ncols();
-    let h_coul = half_transform(
-        Operator::coulomb(),
-        prep,
-        obs_shells,
-        c_occ,
-        Lambda::All,
-        false,
-        precision,
-    )?;
-    let h_stg = half_transform(
-        Operator::slater_geminal(g),
-        prep,
-        obs_shells,
-        c_occ,
-        Lambda::All,
-        false,
-        precision,
-    )?;
+    let (k_f, k_f2, k_y, k_tau) = match geminal {
+        Geminal::Slater => (
+            Kernel::Libint(Operator::slater_geminal(g)),
+            Kernel::Libint(Operator::slater_geminal(2.0 * g)),
+            Kernel::Libint(Operator::yukawa(g)),
+            None,
+        ),
+        Geminal::Stg6g => {
+            let t = stg6g_terms(g);
+            (
+                Kernel::Geminal(t.f),
+                Kernel::Geminal(t.f_squared),
+                Kernel::Geminal(t.f_over_r),
+                Some(Kernel::Geminal(t.grad_squared)),
+            )
+        }
+    };
+    let k_coul = Kernel::Libint(Operator::coulomb());
+    let h_coul = half_transform(&k_coul, prep, obs_shells, c_occ, Lambda::All, false, precision)?;
+    let h_stg = half_transform(&k_f, prep, obs_shells, c_occ, Lambda::All, false, precision)?;
     if timing {
         eprintln!(
             "[f12] coulomb + F half-transforms: {:.2}s",
             t0.elapsed().as_secs_f64()
         );
     }
-    let h_stg2 = half_transform(
-        Operator::slater_geminal(2.0 * g),
-        prep,
-        obs_shells,
-        c_occ,
-        Lambda::Obs,
-        false,
-        precision,
-    )?;
-    let h_yuk = half_transform(
-        Operator::yukawa(g),
-        prep,
-        obs_shells,
-        c_occ,
-        Lambda::Obs,
-        true,
-        precision,
-    )?;
+    let h_stg2 = half_transform(&k_f2, prep, obs_shells, c_occ, Lambda::Obs, false, precision)?;
+    let h_yuk = half_transform(&k_y, prep, obs_shells, c_occ, Lambda::Obs, true, precision)?;
     let coul = to_orbitals(&h_coul, c_p, c_p, nocc);
     let stg = to_orbitals(&h_stg, c_p, c_p, nocc);
     let stg2 = to_orbitals(&h_stg2, c_p, c_q_occ, nocc);
     let yuk = to_orbitals(&h_yuk, c_q_occ, c_q_occ, nocc);
+    let tau = match k_tau {
+        Some(k) => {
+            let h = half_transform(&k, prep, obs_shells, c_occ, Lambda::Obs, true, precision)?;
+            to_orbitals(&h, c_q_occ, c_q_occ, nocc)
+        }
+        None => slater_tau(&stg2, g, nocc),
+    };
     let dens = c_occ.dot(&c_occ.t());
     let jao = coulomb_matrix(prep, obs_shells, &dens, precision)?;
-    Ok((coul, stg, stg2, yuk, jao))
+    Ok((coul, stg, stg2, yuk, tau, jao))
+}
+
+/// `(F')² = γ² F²` for the Slater geminal, over the occupied orbitals.
+fn slater_tau(stg2: &Array4<f64>, gamma: f64, nocc: usize) -> Array4<f64> {
+    stg2.slice(s![..nocc, .., .., ..]).to_owned() * (gamma * gamma)
 }
 
 /// Inputs of the density-fitted families.
@@ -694,11 +770,14 @@ fn df_families(inp: &DfInputs<'_>) -> Result<Families, FerricError> {
         m.into_shape_with_order((np1, nocc, np2, nocc))
             .expect("contiguous")
     };
+    let stg2 = shape(stg2_flat, np, nocc);
+    let tau = slater_tau(&stg2, g, nocc);
     Ok((
         shape(coul_flat, np, np),
         shape(stg_flat, np, np),
-        shape(stg2_flat, np, nocc),
+        stg2,
         shape(yuk_flat, nocc, nocc),
+        tau,
         jao,
     ))
 }
@@ -729,6 +808,13 @@ pub fn build_tensors(
              {nobs} functions: linear dependencies were removed); the CABS is the complement of \
              the full OBS span"
         )));
+    }
+    if cfg.geminal == Geminal::Stg6g && cfg.fit_aux.is_some() {
+        return Err(FerricError::General(
+            "the Gaussian-fitted geminal (stg-6g) has exact four-index integrals only: \
+             leave the density-fitting set out"
+                .into(),
+        ));
     }
     let cabs = build_cabs(mol, obs, cabs_aux)?;
     let ribs = union_basis_sets(obs, cabs_aux);
@@ -762,7 +848,7 @@ pub fn build_tensors(
     // Occupied orbitals of the second pair live on the OBS functions only.
     let c_occ_obs = c_occ.select(ndarray::Axis(0), &obs_idx);
     let all_shells: Vec<usize> = (0..prep.nshells()).collect();
-    let (coul, stg, stg2, yuk, jao) = if let Some(fit) = cfg.fit_aux.as_ref() {
+    let (coul, stg, stg2, yuk, tau, jao) = if let Some(fit) = cfg.fit_aux.as_ref() {
         let fitp = PreparedBasis::new(mol, fit)?;
         let inp = DfInputs {
             prep: &prep,
@@ -784,6 +870,7 @@ pub fn build_tensors(
             c_occ: &c_occ,
             c_q_occ: &c_occ_obs,
             gamma: g,
+            geminal: cfg.geminal,
             precision: cfg.precision,
         };
         exact_families(&inp, timing, t0)?
@@ -811,6 +898,7 @@ pub fn build_tensors(
         stg,
         stg2,
         yuk,
+        tau,
         fock,
         kmat,
         kin,
@@ -930,9 +1018,9 @@ fn intermediates_impl(t: &F12Tensors, eps: &[f64], gamma: f64, omit: Omit) -> F1
                     let tau = if omit == Omit::Commutator {
                         0.0
                     } else {
-                        gamma * gamma
+                        t.tau[(m, i, n, j)]
                     };
-                    u[(r, c)] = (0.5 * e4 + tau) * x0[(r, c)];
+                    u[(r, c)] = 0.5 * e4 * x0[(r, c)] + tau;
                     // 1/2 {K, F^2}: K on each of the four orbital slots
                     let mut kf = 0.0;
                     for p in 0..np {
