@@ -184,7 +184,12 @@ def test_geminal_refusals(he, parts, kw, msg):
     kw = {k: (parts["fit"] if v == "fit" else v) for k, v in kw.items()}
     with pytest.raises(ValueError, match=msg):
         ferric.run_rimp2(
-            he, parts["basis"], parts["aux"], f12_cabs=parts["cabs"], f12_gamma=0.9, **kw
+            he,
+            parts["basis"],
+            parts["aux"],
+            f12_cabs=parts["cabs"],
+            f12_gamma=0.9,
+            **kw,
         )
 
 

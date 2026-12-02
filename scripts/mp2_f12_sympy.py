@@ -101,8 +101,12 @@ REMOVE_OCC_CABS = True  # Q12 also removes occupied x CABS and CABS x occupied
 B_IV_SIGN = 1.0  # B = U - (ii) - (ii)^T + B_IV_SIGN * (iv)
 SINGLES_FACTOR = 2.0  # two electrons per occupied orbital
 ROBUST_LAST = 1.0  # weight of the -D^T W D term of the robust fit
-COUPLING2_SIGN = -1.0  # elimination: B~ = B + COUPLING2_SIGN * C D^-1 C, E2 = t^2 (..) of it
-GAUSS_DELTA_ZETA = 1  # Delta = p q + GAUSS_DELTA_ZETA (p + q) z in the Gaussian-geminal kernel
+COUPLING2_SIGN = (
+    -1.0
+)  # elimination: B~ = B + COUPLING2_SIGN * C D^-1 C, E2 = t^2 (..) of it
+GAUSS_DELTA_ZETA = (
+    1  # Delta = p q + GAUSS_DELTA_ZETA (p + q) z in the Gaussian-geminal kernel
+)
 B_TAU_COEFF = 1.0  # tau = B_TAU_COEFF * g^2 <F^2> in U
 
 
@@ -353,12 +357,17 @@ def claim_coupling2():
         return t @ s_d @ q @ t + 2.0 * t @ q @ x
 
     e0, e1, e2 = e_min(0.0), e_min(1.0), e_min(-1.0)
-    lin, quad = (e1 - e2) / 2.0, (e1 + e2) / 2.0 - e0  # E(tau) is exactly quadratic in tau
+    lin, quad = (
+        (e1 - e2) / 2.0,
+        (e1 + e2) / 2.0 - e0,
+    )  # E(tau) is exactly quadratic in tau
     t0 = -g / d
     first = 2.0 * f * np.sum(c * (2.0 * t0 - t0.T))
     second = COUPLING2_SIGN * f * f * np.sum(c * (2.0 * c - c.T) / d)
     ok = abs(lin - first) < 1e-10 and abs(quad - second) < 1e-10
-    ok = ok and abs(e0 + np.sum(g * (2.0 * g - g.T) / d)) < 1e-10  # tau = 0 is plain MP2
+    ok = (
+        ok and abs(e0 + np.sum(g * (2.0 * g - g.T) / d)) < 1e-10
+    )  # tau = 0 is plain MP2
     check(
         "coupling2",
         bool(ok),
@@ -427,7 +436,15 @@ def claim_cgtg():
     m_v = np.sum(-cf / (2.0 * af))  # int r F dr, exact 1
     m_x = np.sum(np.outer(cf, cf) * np.sqrt(np.pi) / 4.0 * s**-1.5) / 0.25 - 1.0
     m_t = (
-        np.sum(np.outer(cf, cf) * 4.0 * np.outer(af, af) * 3.0 * np.sqrt(np.pi) / 8.0 * s**-2.5)
+        np.sum(
+            np.outer(cf, cf)
+            * 4.0
+            * np.outer(af, af)
+            * 3.0
+            * np.sqrt(np.pi)
+            / 8.0
+            * s**-2.5
+        )
         / 0.25
         - 1.0
     )
