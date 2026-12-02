@@ -19,5 +19,8 @@ ndarray-linalg = { workspace = true }
 rayon = { workspace = true }
 
 [dev-dependencies]
+# The pCCD measurement example runs ferric's CCSD beside oo-pCCD; ferric-cc does
+# not depend on ferric-ci, so there is no cycle.
+ferric-cc = { path = "../ferric-cc" }
 ferric-testkit = { path = "../ferric-testkit" }
 serde_json = { workspace = true }

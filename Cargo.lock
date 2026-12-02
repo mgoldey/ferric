@@ -446,6 +446,7 @@ dependencies = [
 name = "ferric-ci"
 version = "0.1.0"
 dependencies = [
+ "ferric-cc",
  "ferric-core",
  "ferric-integrals",
  "ferric-mp2",

@@ -78,6 +78,8 @@ pub mod hamiltonian;
 pub mod integrals;
 /// Strongly contracted NEVPT2 on a CAS-CI or CASSCF reference.
 pub mod nevpt2;
+/// pCCD (AP1roG), orbital-optimised pCCD and the DOCI reference.
+pub mod pccd;
 /// Spin-summed 1- and 2-particle reduced density matrices.
 pub mod rdm;
 /// 3-RDM, contracted 4-RDM intermediates and hole RDMs (NEVPT2 inputs).
