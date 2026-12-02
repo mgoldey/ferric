@@ -21,23 +21,25 @@ for cross-validation, not production.
 
 **MP2-F12 (`[f12]`).** `kind = "rimp2"` with a `[f12]` section adds the
 explicitly correlated correction: approximation 3C, fixed SP amplitudes, the
-exact Slater geminal (libint2 `stg` and `stg_x_coulomb`, no Gaussian fit) and
-the complementary basis of `ferric-mp2/src/f12.rs::build_cabs`. It is closed
-shell, all-electron and energy only; the reference SCF is the four-centre
+exact Slater geminal (libint2 `stg` and `stg_x_coulomb`, no Gaussian fit), the
+coupling of the F12 pair functions to the conventional doubles, the CABS singles
+correction, and the complementary basis of `ferric-mp2/src/f12.rs::build_cabs`. It is
+closed shell, all-electron and energy only; the reference SCF is the four-centre
 `jk = "exact"` and `[f12] cabs` names the auxiliary set, for example
-`cc-pvdz-f12-optri` with the orbital basis `cc-pvdz-f12`. The exponent
-`gamma` defaults to the published value of the F12 orbital basis (0.9, 1.0,
-1.1 for DZ, TZ, QZ). The run prints the RI-MP2 energy, the `F12 corr`, the
-`MP2-F12 corr` and `Total (RI-MP2-F12)`. Measured against the cc-pVTZ/cc-pVQZ
-$X^{-3}$ extrapolation of RI-MP2, MP2-F12/cc-pVDZ-F12 recovers 97.5 to 98.2
-percent of the correlation energy for H2O, NH3, HF, CH4 and N2 (frozen core),
-with errors 2.0 to 2.5 times smaller than RI-MP2/cc-pVQZ; the cost is not yet
-lower (water: 9.3 s against 2.4 s of CPU for RI-MP2/cc-pVQZ), because the geminal
-integrals are dense and not density-fitted. The certificate grade is capped at
-Spike: the correction is pinned to an independent numpy implementation on
-helium and to a dense RI-limit reference, and no published value is asserted.
-Derivation and proof: `book/src/10-mp2/12-mp2-f12.md#mp2-f12`.
-Measurements: `reference/mp2-f12/`.
+`cc-pvdz-f12-optri` with the orbital basis `cc-pvdz-f12` (the `cc-pvtz-f12` and
+`cc-pvqz-f12` sets and their OptRI sets are bundled too). The exponent `gamma` defaults to
+the published value of the F12 orbital basis (0.9, 1.0, 1.1 for DZ, TZ, QZ), and
+`df_aux` density-fits the geminal integrals (robust fit). The run prints the RI-MP2
+energy, the `F12 corr` (doubles), the `CABS singles`, the `MP2-F12 corr` and
+`Total (RI-MP2-F12)`. For water at the geometry of Psi4's `tests/mp2f12-1` the CABS
+singles agree with Psi4 to 2e-10 Ha and the doubles to 0.6 percent (Psi4 fits the geminal by
+six Gaussians); MP2-F12/cc-pVDZ-F12 lands within 0.4 mEh of the cc-pVTZ/cc-pVQZ
+$X^{-3}$ extrapolation of RI-MP2 for H2O, NH3, HF and CH4 (frozen core), against 9 to 19
+mEh for RI-MP2/cc-pVQZ, and 5.6 mEh beyond it for N2. Water in cc-pVDZ-F12 costs 11.3 s of
+CPU with exact integrals and 1.8 s with `df_aux = "cc-pvtz-rifit"` (RI-MP2/cc-pVQZ: 2.4 s);
+dimethyl ether 782 s against 38 s. The certificate grade is capped at Smoke.
+Derivation and proof: `book/src/10-mp2/12-mp2-f12.md#mp2-f12`. Measurements:
+`reference/mp2-f12/`. Python: `run_rimp2(f12_cabs=, f12_gamma=, f12_df_aux=)`.
 
 **Open shells.** `rimp2` and `oo-rimp2` accept an open-shell molecule
 (`multiplicity > 1`) from the CLI for `task = "energy"`, and `rimp2` also for

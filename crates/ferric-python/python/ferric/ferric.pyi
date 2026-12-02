@@ -2109,6 +2109,34 @@ class ConformerEnsemble:
 class RiMp2Result:
     """Result of a run_rimp2 calculation."""
 
+    @property
+    def f12_correction(self) -> float | None:
+        """The MP2-F12 correction (Hartree, negative: doubles plus CABS
+        singles) included in ``total_energy`` when ``run_rimp2`` got
+        ``f12_cabs``, else None."""
+        ...
+
+    @property
+    def f12_doubles(self) -> float | None:
+        """The F12 doubles part of ``f12_correction``, else None."""
+        ...
+
+    @property
+    def f12_coupling(self) -> float | None:
+        """The part of ``f12_doubles`` that couples the F12 pair functions to
+        the conventional doubles (first order in the MP2 amplitudes), else None."""
+        ...
+
+    @property
+    def f12_singles(self) -> float | None:
+        """The CABS singles part of ``f12_correction``, else None."""
+        ...
+
+    @property
+    def f12_gamma(self) -> float | None:
+        """The Slater exponent (Bohr^-1) of the F12 correction, else None."""
+        ...
+
     def gradient(self) -> NDArray[np.float64] | None:
         """Analytic nuclear gradient of total_energy (natoms, 3; Hartree/Bohr;
         the Molecule's atom order) if run_rimp2 had with_gradient=True, else
@@ -5935,8 +5963,26 @@ def run_rimp2(
     relativistic: Literal["x2c1e"] | None = None,
     cg_energy_target: float | str | None = None,
     scf_df_guess: bool | None = None,
+    f12_cabs: BasisSet | None = None,
+    f12_gamma: float | None = None,
+    f12_df_aux: BasisSet | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
+    `f12_cabs` (a BasisSet, e.g. ``ferric.basis("cc-pvdz-f12-optri")``) adds the
+    explicitly correlated MP2-F12 correction (approximation 3C, fixed SP
+    amplitudes, exact Slater geminal; the CLI's ``[f12]`` section): the
+    complementary basis is built from it, ``f12_gamma`` (Bohr^-1) is the Slater
+    exponent (default: the published 0.9 / 1.0 / 1.1 of cc-pvdz-f12 /
+    cc-pvtz-f12 / cc-pvqz-f12; any other orbital basis needs it), and
+    ``f12_df_aux`` (a BasisSet) density-fits the geminal integrals (robust
+    fit); absent they are exact four-index integrals. The correction is
+    included in ``total_energy`` and reported as ``f12_correction`` (doubles
+    ``f12_doubles`` plus CABS singles ``f12_singles``);
+    ``mp2_corr`` stays the conventional RI-MP2 correlation energy. Closed-shell
+    energies on the four-centre reference only: an open shell, ``with_gradient``,
+    ``kappa``, ``local=``, a fitted ``scf_jk`` or an ECP basis raise ValueError.
+    The certificate grade is capped at Spike.
+
     with_gradient=True adds the analytic gradient of total_energy
     (result.gradient(), natoms x 3, Hartree/Bohr; Z-vector relaxed density
     plus the RI 3c/2c response), point charges included. Closed-shell exact

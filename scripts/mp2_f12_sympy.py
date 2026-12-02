@@ -33,6 +33,15 @@ Checks (each label carries "[name]"):
                  (random Hermitian data in a finite orthonormal pair space).
   [gamma-limit]  as g -> oo the three intermediates and E_F12 vanish as g^-3: symbolic
                  coalescence integrals; E = 0 at g = oo recovers MP2.
+  [singles]      the CABS singles energy 2 f_v^T t, t = -(F_vv - e)^-1 f_v, is the
+                 second-order energy of a closed-shell (two-electron) single-excitation
+                 block, checked against the lowest eigenvalue shift of the block matrix
+                 [[e, f^T], [f, F_vv]] scaled to second order.
+  [df-robust]    the robust density-fitting form (Manby): with Coulomb-metric fit
+                 coefficients d, (ab|O|cd) = d_ab^T E_cd + E_ab^T d_cd - d_ab^T W d_cd + e_ab^T O e_cd
+                 exactly, so the fit error of the robust form is the product of the two
+                 residual densities (second order), while the plain fit error is first
+                 order.
   [b-identity]   the kinetic energy of B is removed by the Fock equation:
                  <mn|F f F|ij> - 1/2 (e_m+e_n+e_i+e_j) <F^2> - (F')^2 =
                  1/2 <{K,F^2}> - <F K F>  (check on the operator level with random
@@ -46,6 +55,8 @@ Mutations (each turns the script red; exact one-occurrence substitutions):
   REMOVE_OCC_CABS = True  ->  False                                ([Q-projector] fails)
   B_IV_SIGN = 1.0  ->  -1.0                                        ([3C-vs-dense] fails)
   B_TAU_COEFF = 1.0  ->  0.5                                       ([b-identity] fails)
+  SINGLES_FACTOR = 2.0  ->  1.0                                    ([singles] fails)
+  ROBUST_LAST = 1.0  ->  0.0                                       ([df-robust] fails)
 Exits nonzero on any failed check; prints "FAIL [name]".
 """
 
@@ -74,6 +85,8 @@ COMMUTATOR_COEFF = sp.Rational(1, 2)  # commutator
 SPIN_FACTOR = 2.0  # E = SPIN_FACTOR * sum c K + sum c D t  (closed-shell Hylleraas)
 REMOVE_OCC_CABS = True  # Q12 also removes occupied x CABS and CABS x occupied
 B_IV_SIGN = 1.0  # B = U - (ii) - (ii)^T + B_IV_SIGN * (iv)
+SINGLES_FACTOR = 2.0  # two electrons per occupied orbital
+ROBUST_LAST = 1.0  # weight of the -D^T W D term of the robust fit
 B_TAU_COEFF = 1.0  # tau = B_TAU_COEFF * g^2 <F^2> in U
 
 
@@ -337,6 +350,75 @@ def claim_b_identity():
     check("b-identity", bool(ok), "F f F = 1/2 {f,F^2} + (F')^2 + 1/2 {K,F^2} - F K F")
 
 
+def claim_singles():
+    rng = np.random.default_rng(21)
+    nv = 6
+    fvv = rng.normal(size=(nv, nv))
+    fvv = fvv + fvv.T + 8.0 * np.eye(nv)
+    fv = rng.normal(size=nv)
+    e = -1.0
+    t = -np.linalg.solve(fvv - e * np.eye(nv), fv)
+    e_code = SINGLES_FACTOR * fv @ t
+
+    # one electron in orbital i with energy e, coupling f to the virtual space: the
+    # lowest eigenvalue of [[e, lam f^T], [lam f, F_vv]] shifts by -lam^2 f^T (F-e)^-1 f
+    def shift(lam):
+        m = np.block([[np.array([[e]]), lam * fv[None, :]], [lam * fv[:, None], fvv]])
+        return np.linalg.eigvalsh(m)[0] - e
+
+    lam = 1e-3
+    second = shift(lam) / lam**2
+    one_electron = fv @ t
+    ok = (
+        abs(second - one_electron) < 1e-4 * abs(one_electron)
+        and abs(e_code - 2 * one_electron) < 1e-12
+    )
+    check(
+        "singles",
+        bool(ok),
+        f"2nd-order shift {second:.6f} vs f.t {one_electron:.6f}; E_code {e_code:.6f}",
+    )
+
+
+def claim_df_robust():
+    rng = np.random.default_rng(8)
+    n, naux = 12, 5
+    basis = rng.normal(size=(n, naux))  # fitting functions in a model function space
+    metric = np.eye(n) + 0.1 * np.ones((n, n))  # Coulomb-like SPD metric
+    o_mat = rng.normal(size=(n, n))
+    o_mat = o_mat + o_mat.T  # another operator
+    rho1, rho2 = rng.normal(size=n), rng.normal(size=n)
+    v = basis.T @ metric @ basis  # (A|B)
+    d = lambda rho: np.linalg.solve(v, basis.T @ metric @ rho)  # Coulomb-metric fit
+    w = basis.T @ o_mat @ basis
+    e_ = lambda rho: basis.T @ o_mat @ rho  # (A|O|rho)
+    d1, d2 = d(rho1), d(rho2)
+    robust = d1 @ e_(rho2) + e_(rho1) @ d2 - ROBUST_LAST * d1 @ w @ d2
+    exact = rho1 @ o_mat @ rho2
+    r1, r2 = rho1 - basis @ d1, rho2 - basis @ d2
+    plain = d1 @ e_(rho2)
+    ok = abs((exact - robust) - r1 @ o_mat @ r2) < 1e-10 * max(1.0, abs(exact))
+
+    # the fit residual is metric-orthogonal to the fitting space, so scaling the residuals
+    # by 0.1 scales the robust error by 0.01 and the plain error by 0.1
+    def err(scale):
+        a, b = basis @ d1 + scale * r1, basis @ d2 + scale * r2
+        ex = a @ o_mat @ b
+        da, db = d(a), d(b)
+        rb = da @ e_(b) + e_(a) @ db - ROBUST_LAST * da @ w @ db
+        return abs(ex - rb), abs(ex - da @ e_(b))
+
+    r_big, p_big = err(1.0)
+    r_small, p_small = err(0.1)
+    ok = ok and r_small < 0.02 * r_big and p_small > 0.05 * p_big
+    check(
+        "df-robust",
+        bool(ok),
+        f"robust error {r_big:.2e} -> {r_small:.2e}, plain {p_big:.2e} -> {p_small:.2e}",
+    )
+    _ = plain
+
+
 def main():
     claim_kernels()
     claim_cusp()
@@ -346,6 +428,8 @@ def main():
     claim_3c_vs_dense()
     claim_gamma_limit()
     claim_b_identity()
+    claim_singles()
+    claim_df_robust()
     if failures:
         print("FAILED:", ", ".join(failures))
         sys.exit(1)

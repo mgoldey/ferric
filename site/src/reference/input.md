@@ -340,8 +340,9 @@ On a kind outside the four above the section is an error.
 The explicitly correlated MP2-F12 correction to `method.kind = "rimp2"`
 (approximation 3C, fixed SP amplitudes, exact Slater geminal; derivation in
 book section `book/src/10-mp2/12-mp2-f12.md#mp2-f12`). The run prints the
-RI-MP2 energy, then the F12 correction, `MP2-F12 corr` and
-`Total (RI-MP2-F12)`, and logs the correction under `components.f12` in the run-log
+RI-MP2 energy, then the F12 pair functional, the coupling to the conventional doubles,
+`F12 corr` (their sum, the F12 doubles), `CABS singles`, `MP2-F12 corr` and
+`Total (RI-MP2-F12)`, and logs the parts under `components.f12` in the run-log
 `result` (its `energy` is the F12 total). Without the section the run is the
 plain RI-MP2 energy, unchanged.
 
@@ -349,13 +350,17 @@ The section is closed shell and `task = "energy"` only, needs an all-electron
 basis, and cannot be combined with `[local]` or `[ri]`. The reference SCF uses
 `[scf] jk = "exact"` when `jk` is omitted; any other value is an error. The
 frozen core of `[mp2] frozen_core` applies to the correlated pairs and leaves
-the core orbitals in the projector. The conventional part of the run still
-reads `[mp2] auxbasis`.
+the core orbitals in the projector and in the singles. The conventional part of the
+run still reads `[mp2] auxbasis`. The certificate grade is capped at Smoke. The Slater
+exponent is the only geminal parameter (the exact Slater kernels, not a Gaussian fit,
+are used, so Psi4's `F12_BETA` maps to `gamma` with a difference of about 0.6 percent
+of the doubles).
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
-| `cabs` | string | **required** | a bundled name | The auxiliary basis the complementary basis is built from, e.g. `cc-pvdz-f12-optri`. |
+| `cabs` | string | **required** | a bundled name | The auxiliary basis the complementary basis is built from, e.g. `cc-pvdz-f12-optri` (the matching OptRI set: `cc-pvdz-f12-optri`, `cc-pvtz-f12-optri`, `cc-pvqz-f12-optri`). A RIFIT set is accepted and makes the singles larger. |
 | `gamma` | float | the published value of `[basis] name` | Bohr⁻¹, > 0 | Slater exponent of the geminal `-exp(-gamma r12)/gamma`. The default is 0.9, 1.0 and 1.1 for `cc-pvdz-f12`, `cc-pvtz-f12` and `cc-pvqz-f12` (Peterson, Adler and Werner, JCP 128, 084102 (2008)); any other basis needs it written. |
+| `df_aux` | string | none (exact four-index integrals) | a bundled name | Density-fit the geminal integrals with a robust fit in this auxiliary basis. `cc-pvtz-rifit` and `cc-pvqz-rifit` reproduce the exact doubles to a few microhartree for water and methanol in cc-pVDZ-F12 (5 to 20 times less CPU); a small set such as `cc-pvdz-ri` does not represent the CABS products. |
 
 ## `[local]`
 

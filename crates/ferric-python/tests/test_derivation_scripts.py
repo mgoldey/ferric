@@ -1946,6 +1946,8 @@ CASES = [
             ),
             ("B_IV_SIGN = 1.0  #", "B_IV_SIGN = -1.0  #", "FAIL [3C-vs-dense]"),
             ("B_TAU_COEFF = 1.0  #", "B_TAU_COEFF = 0.5  #", "FAIL [b-identity]"),
+            ("SINGLES_FACTOR = 2.0  #", "SINGLES_FACTOR = 1.0  #", "FAIL [singles]"),
+            ("ROBUST_LAST = 1.0  #", "ROBUST_LAST = 0.0  #", "FAIL [df-robust]"),
         ],
     ),
     (

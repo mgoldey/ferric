@@ -3383,15 +3383,25 @@ fn run_rimp2(
             o.cabs
         );
         println!("  gamma      = {} Bohr^-1", r.gamma);
+        println!(
+            "  geminal integrals = {}",
+            match &o.df_aux {
+                Some(a) => format!("density-fitted, robust fit with {a}"),
+                None => "exact four-index".to_string(),
+            }
+        );
         println!("  CABS size  = {} functions (RIBS {})", r.ncabs, r.nri);
-        println!("  F12 corr   = {:.10} Hartree", r.e_f12);
+        println!("  F12 pair functional = {:.10} Hartree", r.e_f12);
+        println!("  conventional coupling = {:.10} Hartree", r.e_coupling);
+        println!("  F12 corr   = {:.10} Hartree (doubles)", r.doubles());
+        println!("  CABS singles = {:.10} Hartree", r.e_singles);
         println!(
             "  MP2-F12 corr = {:.10} Hartree",
-            mp2_result.mp2_corr + r.e_f12
+            mp2_result.mp2_corr + r.total()
         );
         println!(
             "  Total (RI-MP2-F12) = {:.10} Hartree",
-            mp2_result.total_energy + r.e_f12
+            mp2_result.total_energy + r.total()
         );
     }
     let cert = ferric_mp2::certificate::with_rimp2_envelope(
@@ -3419,14 +3429,20 @@ fn run_rimp2(
             .with_approximation(
                 "f12",
                 format!(
-                    "MP2-F12 3C, SP fixed amplitudes, exact Slater geminal, gamma {}, CABS {}",
-                    o.result.gamma, o.cabs
+                    "MP2-F12 3C, SP fixed amplitudes, exact Slater geminal, gamma {}, CABS {}, \
+                     geminal integrals {}",
+                    o.result.gamma,
+                    o.cabs,
+                    o.df_aux
+                        .as_deref()
+                        .map_or("exact".to_string(), |a| format!("robust DF {a}"))
                 ),
             )
             .cap_grade(
-                ferric_core::certificate::Grade::Spike,
-                "MP2-F12 correction: pinned to an independent numpy implementation and a dense \
-                 RI-limit reference, not yet to a published value",
+                ferric_core::certificate::Grade::Smoke,
+                "MP2-F12 correction: the CABS singles match Psi4 mp2f12-1 to 2e-10 Ha and the \
+                 doubles to 0.6 percent (exact Slater geminal against Psi4's STG-6G fit), not a \
+                 tight match",
             ),
         None => cert,
     };
@@ -3436,7 +3452,7 @@ fn run_rimp2(
         // travels with it because an MP2 number built on an unconverged
         // reference must not be quoted -- the warning below says so on stderr,
         // and a machine reading the log needs the same signal.
-        let f12_e = f12_out.as_ref().map_or(0.0, |o| o.result.e_f12);
+        let f12_e = f12_out.as_ref().map_or(0.0, |o| o.result.total());
         rl.result(
             "rimp2",
             mp2_result.total_energy + f12_e,
@@ -3445,8 +3461,12 @@ fn run_rimp2(
                 "e_mp2_corr": mp2_result.mp2_corr,
                 "f12": f12_out.as_ref().map(|o| serde_json::json!({
                     "e_f12": o.result.e_f12,
+                    "e_coupling": o.result.e_coupling,
+                    "e_doubles": o.result.doubles(),
+                    "e_singles": o.result.e_singles,
                     "gamma": o.result.gamma,
                     "cabs": o.cabs,
+                    "df_aux": o.df_aux,
                     "ncabs": o.result.ncabs,
                     "nri": o.result.nri,
                     "ansatz": "3C, SP fixed amplitudes, exact Slater geminal",

@@ -20,6 +20,10 @@ pub struct F12Cfg {
     /// published value of the orbital basis (0.9, 1.0, 1.1 for cc-pVDZ/TZ/QZ-F12);
     /// any other basis needs it written.
     pub gamma: Option<f64>,
+    /// Density-fit the geminal integrals with this bundled auxiliary basis (robust
+    /// fit, Coulomb-metric densities; see the book section). Absent: the exact
+    /// four-index integrals.
+    pub df_aux: Option<String>,
 }
 
 impl F12Cfg {
@@ -87,6 +91,9 @@ pub fn validate(cfg: &Config, kind: &str, mult: usize) -> Result<(), String> {
             ));
         }
     }
+    if f.df_aux.as_deref().is_some_and(|a| a.trim().is_empty()) {
+        return Err("[f12] df_aux must name an auxiliary basis".into());
+    }
     if f.cabs.trim().is_empty() {
         return Err("[f12] cabs must name an auxiliary basis".into());
     }
@@ -99,6 +106,8 @@ pub struct F12Outcome {
     pub result: F12Result,
     /// The CABS auxiliary basis name.
     pub cabs: String,
+    /// The fitting basis of the geminal integrals, `None` for the exact ones.
+    pub df_aux: Option<String>,
 }
 
 /// Run the correction for the converged RHF `result`.
@@ -126,11 +135,18 @@ pub fn run(
         gamma,
         frozen_core,
         precision: 1e-14,
+        fit_aux: f
+            .df_aux
+            .as_deref()
+            .map(basis::bundled)
+            .transpose()
+            .map_err(CliError::msg)?,
     };
     let r = mp2_f12_correction(mol, obs, &cabs, result.mos_r(), result.eps_r(), nocc, &fcfg)?;
     Ok(F12Outcome {
         result: r,
         cabs: f.cabs.clone(),
+        df_aux: f.df_aux.clone(),
     })
 }
 

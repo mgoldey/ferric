@@ -106,20 +106,26 @@ fn helium_matches_the_numpy_anchor_and_logs_the_correction() {
         "[scf]\ndensity_conv = 1e-10\nenergy_conv = 1e-12\n\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\n\n[f12]\ncabs = \"cc-pvqz-rifit\"\ngamma = 0.9\n",
     );
     assert!(r.ok, "stdout:\n{}\nstderr:\n{}", r.stdout, r.stderr);
-    let f12 = printed(&r.stdout, "F12 corr");
+    let f12 = printed(&r.stdout, "F12 pair functional");
     // numpy-port value for He/cc-pVDZ/cc-pVQZ-RIFIT, gamma 0.9 (see the library test)
-    assert!((f12 - (-0.011_324_526_78)).abs() < 1e-7, "F12 corr = {f12}");
+    assert!(
+        (f12 - (-0.011_382_845_954)).abs() < 1e-7,
+        "F12 corr = {f12}"
+    );
     let mp2 = printed(&r.stdout, "MP2 corr");
     let tot = printed(&r.stdout, "MP2-F12 corr");
-    assert!((tot - (mp2 + f12)).abs() < 1e-9);
+    let coupling = printed(&r.stdout, "conventional coupling");
+    let singles = printed(&r.stdout, "CABS singles");
+    assert!((tot - (mp2 + f12 + coupling + singles)).abs() < 1e-9);
     let res = r.result.expect("result record");
     assert_eq!(res["kind"], "rimp2");
     let log_f12 = res["components"]["f12"]["e_f12"]
         .as_f64()
         .expect("f12.e_f12 in the log");
     assert!((log_f12 - f12).abs() < 1e-9);
+    assert!(res["components"]["f12"]["e_singles"].as_f64().unwrap() < 0.0);
     assert_eq!(res["components"]["f12"]["gamma"], 0.9);
-    assert!(r.stdout.contains("grade       = Spike"), "{}", r.stdout);
+    assert!(r.stdout.contains("grade       = Smoke"), "{}", r.stdout);
 }
 
 #[test]
@@ -156,25 +162,42 @@ fn refusals_name_the_reason() {
     );
 }
 
+/// Psi4 `tests/mp2f12-1` (MP2-F12/3C(FIX), SP fixed amplitudes, H2O, bohr geometry in
+/// `testdata/molecules/water_psi4_mp2f12.xyz`, cc-pVDZ-F12, cc-pVDZ-F12-OptRI CABS,
+/// 1 frozen core, beta = 1.0): reference values from its `output.ref`.
+///
+/// * the CABS singles agree to a few 1e-9 Ha (the test's own tolerance is 2e-9);
+/// * the F12 doubles differ by 0.3 mEh (0.6 percent): Psi4 fits the Slater geminal by
+///   six Gaussians (`f12_cgtg`) and ferric uses the exact Slater kernels, and RI-MP2
+///   differs from Psi4's conventional MP2 by 4e-5 Ha.
 #[test]
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
-fn water_cc_pvdz_f12_regression_pin() {
+fn water_matches_psi4_mp2f12_1() {
     let r = run(
-        "water",
-        "water.xyz",
+        "water_psi4",
+        "water_psi4_mp2f12.xyz",
         "cc-pvdz-f12",
         "rimp2",
-        "[mp2]\nauxbasis = \"cc-pvdz-ri\"\nfrozen_core = 1\n\n[f12]\ncabs = \"cc-pvdz-f12-optri\"\n",
+        "[scf]\ndensity_conv = 1e-10\nenergy_conv = 1e-11\n\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\nfrozen_core = 1\n\n[f12]\ncabs = \"cc-pvdz-f12-optri\"\ngamma = 1.0\n",
     );
     assert!(r.ok, "stdout:\n{}\nstderr:\n{}", r.stdout, r.stderr);
-    assert!(r.stdout.contains("gamma      = 0.9"), "{}", r.stdout);
-    let f12 = printed(&r.stdout, "F12 corr");
-    let mp2 = printed(&r.stdout, "MP2 corr");
-    // pin of the current implementation (frozen core, gamma 0.9): not an
-    // independent value, a guard against silent change
-    assert!((f12 - (-0.050_688_69)).abs() < 5e-6, "F12 corr = {f12}");
+    let scf = printed(&r.stdout, "RHF energy");
+    assert!((scf - (-76.058_488_530_572)).abs() < 2e-8, "RHF {scf}");
+    let singles = printed(&r.stdout, "CABS singles");
     assert!(
-        f12 < 0.2 * mp2,
-        "the correction is a fifth of the MP2 correlation or more"
+        (singles - (-0.003_248_149_381)).abs() < 5e-9,
+        "singles {singles}"
     );
+    let doubles = printed(&r.stdout, "F12 corr");
+    assert!(
+        (doubles - (-0.055_329_485_400)).abs() < 5e-4,
+        "doubles {doubles}"
+    );
+    // regression pin of the exact-Slater value
+    assert!(
+        (doubles - (-0.054_998_40)).abs() < 5e-6,
+        "doubles {doubles}"
+    );
+    let mp2 = printed(&r.stdout, "MP2 corr");
+    assert!((mp2 - (-0.241_169_492_132)).abs() < 1e-4, "RI-MP2 {mp2}");
 }

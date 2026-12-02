@@ -95,9 +95,22 @@ CABS sets above match a separate numpy contraction of the same equations
 mkdir /tmp/he && F12_DUMP=/tmp/he F12_XYZ=testdata/molecules/he_atom.xyz F12_OBS=cc-pvdz \
   F12_AUX=cc-pvqz-rifit F12_GAMMA=0.9 \
   cargo test --release -p ferric-mp2 --test f12_tensor_dump
-cd reference/mp2-f12/numpy_port && python3 proto.py /tmp/he && python3 protoB.py /tmp/he
+python3 reference/mp2-f12/numpy_port/numpy_port.py /tmp/he
 ```
 
-`proto.py` forms the dense reference and the 3C V and X in numpy; `protoB.py`
-adds the 3C B and prints `E(V3,X3,B_der)`, the number the Rust unit test pins
-(-0.011324526780 Ha for cc-pVQZ-RIFIT, gamma 0.9). Both need only numpy.
+`numpy_port.py` forms the dense reference and the 3C V, X, B with einsum and prints the
+pair-functional energy, the number the Rust unit test pins (-0.011382845954 Ha for
+cc-pVQZ-RIFIT, gamma 0.9). It needs only numpy.
+
+## Update 2026-12-02: singles, coupling, density fitting, Psi4 comparison
+
+Everything above this heading was measured before the CABS singles and the coupling to the
+conventional doubles were added; the numbers of the first three sections (accuracy table,
+cost table, helium table) describe the pair functional only and are superseded by the book
+section `book/src/10-mp2/12-mp2-f12.md#mp2-f12-measured`. Raw data of the new runs:
+
+- `psi4_comparison.md`: water at the geometry of Psi4 `tests/mp2f12-1`, component by component.
+- `sweep_f12_total_vs_cbs.json`: the five molecules with singles and coupling, exact and
+  density-fitted (`cc-pvqz-rifit`), CPU and wall seconds.
+- `df_fit_scan_water_dzf12.json`, `df_sizes_*.json`: density-fitting accuracy and cost.
+- `cabs_scan_*.json`: the CABS source scan.

@@ -20,7 +20,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
-use ndarray::{s, Array2, Array4};
+use ndarray::{s, Array2, Array3, Array4};
+use ndarray_linalg::{Eigh, Solve, UPLO};
 use rayon::prelude::*;
 
 /// Settings of an MP2-F12 correction.
@@ -32,6 +33,11 @@ pub struct F12Config {
     pub frozen_core: usize,
     /// libint2 integral precision.
     pub precision: f64,
+    /// Density-fit the geminal integrals with this auxiliary basis (robust fit:
+    /// the Coulomb-metric fit of every orbital product, the operator's own
+    /// 3- and 2-index integrals; see the book section). `None` evaluates the
+    /// exact four-index integrals, the anchor of the fitted path.
+    pub fit_aux: Option<BasisSet>,
 }
 
 impl Default for F12Config {
@@ -40,6 +46,7 @@ impl Default for F12Config {
             gamma: 1.0,
             frozen_core: 0,
             precision: 1e-14,
+            fit_aux: None,
         }
     }
 }
@@ -47,8 +54,15 @@ impl Default for F12Config {
 /// The MP2-F12 correction and what it was built from.
 #[derive(Debug, Clone)]
 pub struct F12Result {
-    /// The F12 correction to the correlation energy (Hartree, negative).
+    /// The fixed-amplitude pair functional (V, X, B; Hartree, negative).
     pub e_f12: f64,
+    /// The coupling of the F12 pair functions to the conventional doubles
+    /// (the `C` intermediate, first order in the MP2 amplitudes), Hartree.
+    pub e_coupling: f64,
+    /// The CABS singles correction (Hartree, negative): the response of the
+    /// occupied orbitals to the Fock-matrix elements to the virtual space
+    /// (OBS virtuals and CABS) that the finite orbital basis leaves nonzero.
+    pub e_singles: f64,
     /// Slater exponent used.
     pub gamma: f64,
     /// Number of CABS functions.
@@ -57,6 +71,20 @@ pub struct F12Result {
     pub nri: usize,
     /// Correlated occupied orbitals.
     pub n_active: usize,
+}
+
+impl F12Result {
+    /// The F12 doubles correction: pair functional plus the coupling to the
+    /// conventional doubles.
+    pub fn doubles(&self) -> f64 {
+        self.e_f12 + self.e_coupling
+    }
+
+    /// The whole correction added to the conventional MP2 energy: doubles plus
+    /// the CABS singles.
+    pub fn total(&self) -> f64 {
+        self.doubles() + self.e_singles
+    }
 }
 
 /// The integral families of the F12 intermediates (chemists' notation,
@@ -312,6 +340,369 @@ fn to_orbitals(h: &[f64], c_p: &Array2<f64>, c_q: &Array2<f64>, nocc: usize) -> 
     g
 }
 
+type Families = (
+    Array4<f64>,
+    Array4<f64>,
+    Array4<f64>,
+    Array4<f64>,
+    Array2<f64>,
+);
+
+/// Inputs of the exact four-index families.
+struct ExactInputs<'a> {
+    prep: &'a PreparedBasis,
+    obs_shells: &'a [usize],
+    c_p: &'a Array2<f64>,
+    c_occ: &'a Array2<f64>,
+    c_q_occ: &'a Array2<f64>,
+    gamma: f64,
+    precision: f64,
+}
+
+/// The exact four-index families and the exact Coulomb matrix.
+fn exact_families(
+    inp: &ExactInputs<'_>,
+    timing: bool,
+    t0: std::time::Instant,
+) -> Result<Families, FerricError> {
+    let ExactInputs {
+        prep,
+        obs_shells,
+        c_p,
+        c_occ,
+        c_q_occ,
+        gamma: g,
+        precision,
+    } = *inp;
+    let nocc = c_occ.ncols();
+    let h_coul = half_transform(
+        Operator::coulomb(),
+        prep,
+        obs_shells,
+        c_occ,
+        Lambda::All,
+        false,
+        precision,
+    )?;
+    let h_stg = half_transform(
+        Operator::slater_geminal(g),
+        prep,
+        obs_shells,
+        c_occ,
+        Lambda::All,
+        false,
+        precision,
+    )?;
+    if timing {
+        eprintln!(
+            "[f12] coulomb + F half-transforms: {:.2}s",
+            t0.elapsed().as_secs_f64()
+        );
+    }
+    let h_stg2 = half_transform(
+        Operator::slater_geminal(2.0 * g),
+        prep,
+        obs_shells,
+        c_occ,
+        Lambda::Obs,
+        false,
+        precision,
+    )?;
+    let h_yuk = half_transform(
+        Operator::yukawa(g),
+        prep,
+        obs_shells,
+        c_occ,
+        Lambda::Obs,
+        true,
+        precision,
+    )?;
+    let coul = to_orbitals(&h_coul, c_p, c_p, nocc);
+    let stg = to_orbitals(&h_stg, c_p, c_p, nocc);
+    let stg2 = to_orbitals(&h_stg2, c_p, c_q_occ, nocc);
+    let yuk = to_orbitals(&h_yuk, c_q_occ, c_q_occ, nocc);
+    let dens = c_occ.dot(&c_occ.t());
+    let jao = coulomb_matrix(prep, obs_shells, &dens, precision)?;
+    Ok((coul, stg, stg2, yuk, jao))
+}
+
+/// Inputs of the density-fitted families.
+struct DfInputs<'a> {
+    prep: &'a PreparedBasis,
+    fitp: &'a PreparedBasis,
+    all_shells: &'a [usize],
+    obs_shells: &'a [usize],
+    c_p: &'a Array2<f64>,
+    c_occ: &'a Array2<f64>,
+    c_occ_obs: &'a Array2<f64>,
+    gamma: f64,
+    precision: f64,
+}
+
+/// `(A|op|P Q)` 2-index matrix over the fitting basis.
+fn two_index(
+    op: Operator,
+    fitp: &PreparedBasis,
+    precision: f64,
+) -> Result<Array2<f64>, FerricError> {
+    let n = fitp.nbasis();
+    let nsh = fitp.nshells();
+    let dims = fitp.shell_dims().to_vec();
+    let offs = fitp.shell_offsets().to_vec();
+    let mut eng = Engine::new_2center(op, fitp, precision)?;
+    let mut m = Array2::<f64>::zeros((n, n));
+    for p in 0..nsh {
+        for q in 0..nsh {
+            let blk = eng.compute_eri2(fitp, p, q);
+            for a in 0..dims[p] {
+                for b in 0..dims[q] {
+                    m[(offs[p] + a, offs[q] + b)] = blk[a * dims[q] + b];
+                }
+            }
+        }
+    }
+    Ok(m)
+}
+
+/// `E[A, mu, i] = sum_nu (A|op|mu nu) C[nu, i]` with `nu` over the OBS shells and
+/// `mu` over every union shell. Flat `[naux][nri][nocc]`.
+fn three_index_occ(
+    op: Operator,
+    inp: &DfInputs<'_>,
+    c_occ: &Array2<f64>,
+) -> Result<Array3<f64>, FerricError> {
+    let (prep, fitp) = (inp.prep, inp.fitp);
+    let (nri, naux, nocc) = (prep.nbasis(), fitp.nbasis(), c_occ.ncols());
+    let dims = prep.shell_dims().to_vec();
+    let offs = prep.shell_offsets().to_vec();
+    let fdims = fitp.shell_dims().to_vec();
+    let foffs = fitp.shell_offsets().to_vec();
+    let parts: Result<Vec<(usize, Vec<f64>)>, FerricError> = (0..fitp.nshells())
+        .into_par_iter()
+        .map_init(
+            || Engine::new_3center(op, prep, fitp, inp.precision),
+            |eng, sa| {
+                let eng = eng
+                    .as_mut()
+                    .map_err(|e| FerricError::General(e.to_string()))?;
+                let da = fdims[sa];
+                let mut out = vec![0.0; da * nri * nocc];
+                for &s1 in inp.all_shells {
+                    for &s2 in inp.obs_shells {
+                        let Some(blk) = eng.compute_eri3(prep, fitp, sa, s1, s2) else {
+                            continue;
+                        };
+                        let (d1, d2) = (dims[s1], dims[s2]);
+                        for a in 0..da {
+                            for m in 0..d1 {
+                                for n in 0..d2 {
+                                    let v = blk[(a * d1 + m) * d2 + n];
+                                    let base = (a * nri + offs[s1] + m) * nocc;
+                                    for i in 0..nocc {
+                                        out[base + i] += v * c_occ[(offs[s2] + n, i)];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok((foffs[sa], out))
+            },
+        )
+        .collect();
+    let mut e = Array3::<f64>::zeros((naux, nri, nocc));
+    for (oa, part) in parts? {
+        for (k, v) in part.iter().enumerate() {
+            let a = oa + k / (nri * nocc);
+            let r = k % (nri * nocc);
+            e[(a, r / nocc, r % nocc)] = *v;
+        }
+    }
+    Ok(e)
+}
+
+/// `J[mu, lambda] = sum_A x_A (A|mu lambda)` over every union pair.
+fn coulomb_from_vector(inp: &DfInputs<'_>, x: &[f64]) -> Result<Array2<f64>, FerricError> {
+    let (prep, fitp) = (inp.prep, inp.fitp);
+    let nri = prep.nbasis();
+    let nsh = prep.nshells();
+    let dims = prep.shell_dims().to_vec();
+    let offs = prep.shell_offsets().to_vec();
+    let fdims = fitp.shell_dims().to_vec();
+    let foffs = fitp.shell_offsets().to_vec();
+    let parts: Result<Vec<Array2<f64>>, FerricError> = (0..fitp.nshells())
+        .into_par_iter()
+        .map_init(
+            || Engine::new_3center(Operator::coulomb(), prep, fitp, inp.precision),
+            |eng, sa| {
+                let eng = eng
+                    .as_mut()
+                    .map_err(|e| FerricError::General(e.to_string()))?;
+                let mut j = Array2::<f64>::zeros((nri, nri));
+                for s1 in 0..nsh {
+                    for s2 in 0..=s1 {
+                        let Some(blk) = eng.compute_eri3(prep, fitp, sa, s1, s2) else {
+                            continue;
+                        };
+                        let (d1, d2) = (dims[s1], dims[s2]);
+                        for m in 0..d1 {
+                            for n in 0..d2 {
+                                let mut acc = 0.0;
+                                for a in 0..fdims[sa] {
+                                    acc += x[foffs[sa] + a] * blk[(a * d1 + m) * d2 + n];
+                                }
+                                j[(offs[s1] + m, offs[s2] + n)] += acc;
+                                if s1 != s2 {
+                                    j[(offs[s2] + n, offs[s1] + m)] += acc;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(j)
+            },
+        )
+        .collect();
+    let mut j = Array2::<f64>::zeros((nri, nri));
+    for p in parts? {
+        j += &p;
+    }
+    Ok(j)
+}
+
+/// Pseudo-inverse of a symmetric matrix, eigenvalues below `1e-10 * max` dropped.
+fn sym_pinv(a: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
+    let (w, v) = a
+        .eigh(UPLO::Upper)
+        .map_err(|e| FerricError::General(format!("fitting metric eigh failed: {e}")))?;
+    let wmax = w.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
+    let mut scaled = v.clone();
+    for (k, &wk) in w.iter().enumerate() {
+        let f = if wk > 1e-10 * wmax { 1.0 / wk } else { 0.0 };
+        for r in 0..v.nrows() {
+            scaled[(r, k)] *= f;
+        }
+    }
+    Ok(scaled.dot(&v.t()))
+}
+
+/// `E[A, P, i] = sum_mu C_P[mu, P] E[A, mu, i]`, flat `(naux, np*nocc)`.
+fn to_orbital_rows(e: &Array3<f64>, c_p: &Array2<f64>) -> Array2<f64> {
+    let (naux, _, nocc) = e.dim();
+    let np = c_p.ncols();
+    let mut out = Array2::<f64>::zeros((naux, np * nocc));
+    for a in 0..naux {
+        let m = c_p.t().dot(&e.slice(s![a, .., ..]));
+        out.row_mut(a)
+            .assign(&m.into_shape_with_order(np * nocc).expect("contiguous"));
+    }
+    out
+}
+
+/// Robust-fit matrix `G = D^T E + E^T D - D^T W D` with the pair index `(P,i)` on
+/// the rows and `(Q,j)` on the columns (`dq`, `eq` already restricted in `Q`).
+fn robust(
+    d: &Array2<f64>,
+    e: &Array2<f64>,
+    dq: &Array2<f64>,
+    eq: &Array2<f64>,
+    w: &Array2<f64>,
+) -> Array2<f64> {
+    d.t().dot(eq) + e.t().dot(dq) - d.t().dot(&w.dot(dq))
+}
+
+/// Restrict the orbital index of a `(naux, np*nocc)` matrix to its first `nq` values.
+fn first_orbitals(m: &Array2<f64>, np: usize, nocc: usize, nq: usize) -> Array2<f64> {
+    let naux = m.nrows();
+    let mut out = Array2::<f64>::zeros((naux, nq * nocc));
+    for a in 0..naux {
+        for q in 0..nq {
+            for i in 0..nocc {
+                out[(a, q * nocc + i)] = m[(a, q * nocc + i)];
+            }
+        }
+    }
+    let _ = np;
+    out
+}
+
+/// The density-fitted families (robust fit with the Coulomb-metric densities).
+fn df_families(inp: &DfInputs<'_>) -> Result<Families, FerricError> {
+    let g = inp.gamma;
+    let (np, nocc) = (inp.c_p.ncols(), inp.c_occ.ncols());
+    let v2 = two_index(Operator::coulomb(), inp.fitp, inp.precision)?;
+    let vinv = sym_pinv(&v2)?;
+    let e_c = three_index_occ(Operator::coulomb(), inp, inp.c_occ)?;
+    // fit coefficients d[A, mu, i] = sum_B Vinv[A,B] (B|mu nu) C[nu,i]
+    let naux = vinv.nrows();
+    let (nri, _) = (e_c.dim().1, 0);
+    let d3 = {
+        let flat = e_c
+            .view()
+            .into_shape_with_order((naux, nri * nocc))
+            .expect("contiguous");
+        vinv.dot(&flat)
+            .into_shape_with_order((naux, nri, nocc))
+            .expect("contiguous")
+    };
+    let d = to_orbital_rows(&d3, inp.c_p);
+    let e_cp = to_orbital_rows(&e_c, inp.c_p);
+    // Coulomb family: G = D^T V D (robust fit reduces to the plain fit)
+    let coul_flat = robust(&d, &e_cp, &d, &e_cp, &v2);
+    // Slater F family, both pair indices over the RIBS
+    let w_f = two_index(Operator::slater_geminal(g), inp.fitp, inp.precision)?;
+    let e_f = three_index_occ(Operator::slater_geminal(g), inp, inp.c_occ)?;
+    let e_fp = to_orbital_rows(&e_f, inp.c_p);
+    let stg_flat = robust(&d, &e_fp, &d, &e_fp, &w_f);
+    // F^2: second pair occupied only
+    let w_f2 = two_index(Operator::slater_geminal(2.0 * g), inp.fitp, inp.precision)?;
+    let e_f2 = three_index_occ(Operator::slater_geminal(2.0 * g), inp, inp.c_occ)?;
+    let e_f2p = to_orbital_rows(&e_f2, inp.c_p);
+    let dq = first_orbitals(&d, np, nocc, nocc);
+    let stg2_flat = robust(
+        &d,
+        &e_f2p,
+        &dq,
+        &first_orbitals(&e_f2p, np, nocc, nocc),
+        &w_f2,
+    );
+    // F/r12: both pairs occupied only
+    let w_y = two_index(Operator::yukawa(g), inp.fitp, inp.precision)?;
+    let e_y = three_index_occ(Operator::yukawa(g), inp, inp.c_occ)?;
+    let e_yp = to_orbital_rows(&e_y, inp.c_p);
+    let dp = first_orbitals(&d, np, nocc, nocc);
+    let yuk_flat = robust(
+        &dp,
+        &first_orbitals(&e_yp, np, nocc, nocc),
+        &dq,
+        &first_orbitals(&e_yp, np, nocc, nocc),
+        &w_y,
+    );
+    // Coulomb matrix: J = sum_A x_A (A|mu lambda), x = Vinv (A|D)
+    let mut x0 = vec![0.0; naux];
+    for (a, xa) in x0.iter_mut().enumerate() {
+        for mu in 0..nri {
+            for i in 0..nocc {
+                *xa += inp.c_occ[(mu, i)] * e_c[(a, mu, i)];
+            }
+        }
+    }
+    let x = vinv.dot(&ndarray::Array1::from(x0));
+    let jao = coulomb_from_vector(inp, x.as_slice().expect("contiguous"))?;
+    let _ = inp.c_occ_obs;
+    let shape = |m: Array2<f64>, np1: usize, np2: usize| {
+        m.into_shape_with_order((np1, nocc, np2, nocc))
+            .expect("contiguous")
+    };
+    Ok((
+        shape(coul_flat, np, np),
+        shape(stg_flat, np, np),
+        shape(stg2_flat, np, nocc),
+        shape(yuk_flat, nocc, nocc),
+        jao,
+    ))
+}
+
 /// Build the integral families for an RHF reference.
 ///
 /// `mo_coeff` is `nobs × nmo` in the OBS AO order of `PreparedBasis::new(mol, obs)`
@@ -370,64 +761,40 @@ pub fn build_tensors(
     let timing = std::env::var("F12_TIMING").is_ok();
     // Occupied orbitals of the second pair live on the OBS functions only.
     let c_occ_obs = c_occ.select(ndarray::Axis(0), &obs_idx);
-    let h_coul = half_transform(
-        Operator::coulomb(),
-        &prep,
-        &obs_shells,
-        &c_occ,
-        Lambda::All,
-        false,
-        cfg.precision,
-    )?;
-    let h_stg = half_transform(
-        Operator::slater_geminal(g),
-        &prep,
-        &obs_shells,
-        &c_occ,
-        Lambda::All,
-        false,
-        cfg.precision,
-    )?;
+    let all_shells: Vec<usize> = (0..prep.nshells()).collect();
+    let (coul, stg, stg2, yuk, jao) = if let Some(fit) = cfg.fit_aux.as_ref() {
+        let fitp = PreparedBasis::new(mol, fit)?;
+        let inp = DfInputs {
+            prep: &prep,
+            fitp: &fitp,
+            all_shells: &all_shells,
+            obs_shells: &obs_shells,
+            c_p: &c_p,
+            c_occ: &c_occ,
+            c_occ_obs: &c_occ_obs,
+            gamma: g,
+            precision: cfg.precision,
+        };
+        df_families(&inp)?
+    } else {
+        let inp = ExactInputs {
+            prep: &prep,
+            obs_shells: &obs_shells,
+            c_p: &c_p,
+            c_occ: &c_occ,
+            c_q_occ: &c_occ_obs,
+            gamma: g,
+            precision: cfg.precision,
+        };
+        exact_families(&inp, timing, t0)?
+    };
     if timing {
         eprintln!(
-            "[f12] coulomb + F half-transforms: {:.2}s (nri {nri}, nobs shells {})",
-            t0.elapsed().as_secs_f64(),
-            obs_shells.len()
-        );
-    }
-    let h_stg2 = half_transform(
-        Operator::slater_geminal(2.0 * g),
-        &prep,
-        &obs_shells,
-        &c_occ,
-        Lambda::Obs,
-        false,
-        cfg.precision,
-    )?;
-    let h_yuk = half_transform(
-        Operator::yukawa(g),
-        &prep,
-        &obs_shells,
-        &c_occ,
-        Lambda::Obs,
-        true,
-        cfg.precision,
-    )?;
-    if timing {
-        eprintln!(
-            "[f12] F^2 and F/r12 half-transforms: {:.2}s",
+            "[f12] integral families done: {:.2}s",
             t0.elapsed().as_secs_f64()
         );
     }
-    let c_q_occ = c_occ_obs.clone(); // (nobs x nocc): the occupied orbitals on the OBS functions
-    let coul = to_orbitals(&h_coul, &c_p, &c_p, nocc);
-    let stg = to_orbitals(&h_stg, &c_p, &c_p, nocc);
-    let stg2 = to_orbitals(&h_stg2, &c_p, &c_q_occ, nocc);
-    let yuk = to_orbitals(&h_yuk, &c_q_occ, &c_q_occ, nocc);
-
     // Fock matrix over the RIBS orbitals: h + 2J - K from the occupied density.
-    let dens = c_occ.dot(&c_occ.t());
-    let jao = coulomb_matrix(&prep, &obs_shells, &dens, cfg.precision)?;
     let kin_ao = oneelectron::kinetic(&prep);
     let hcore = &kin_ao + &oneelectron::nuclear(&prep);
     let j_mo = c_p.t().dot(&jao).dot(&c_p);
@@ -507,6 +874,8 @@ pub(crate) enum Omit {
     Commutator,
     /// The occupied x CABS projector terms of `V` and `X`.
     OccCabsProjector,
+    /// The CABS components `f_ci` of `f|i>` in the unprojected term of `B`.
+    CabsFock,
 }
 
 fn intermediates_impl(t: &F12Tensors, eps: &[f64], gamma: f64, omit: Omit) -> F12Intermediates {
@@ -575,6 +944,18 @@ fn intermediates_impl(t: &F12Tensors, eps: &[f64], gamma: f64, omit: Omit) -> F1
                     if omit != Omit::ExchangeTerms {
                         u[(r, c)] += 0.5 * kf;
                     }
+                    // Brillouin violation of the finite orbital basis: f|i> has the
+                    // CABS components f_ci that the Fock equation f|i> = e_i|i> drops.
+                    let mut fc = 0.0;
+                    for cc in t.nmo..np {
+                        fc += t.fock[(cc, i)] * t.stg2[(cc, m, n, j)];
+                        fc += t.fock[(cc, j)] * t.stg2[(cc, n, m, i)];
+                        fc += t.fock[(cc, m)] * t.stg2[(cc, i, n, j)];
+                        fc += t.fock[(cc, n)] * t.stg2[(cc, j, m, i)];
+                    }
+                    if omit != Omit::CabsFock {
+                        u[(r, c)] += 0.5 * fc;
+                    }
                 }
             }
         }
@@ -609,6 +990,19 @@ pub fn energy_from_intermediates(
     nocc: usize,
     frozen: usize,
 ) -> f64 {
+    pair_energies(im, eps, gamma, nocc, frozen).sum()
+}
+
+/// The contribution of every ordered active pair `(m, n)` to
+/// [`energy_from_intermediates`] (rows `m`, columns `n`; zero for frozen
+/// orbitals). The energy of the unordered pair `m < n` is `E[m,n] + E[n,m]`.
+pub fn pair_energies(
+    im: &F12Intermediates,
+    eps: &[f64],
+    gamma: f64,
+    nocc: usize,
+    frozen: usize,
+) -> Array2<f64> {
     let no = nocc;
     let f = -1.0 / gamma;
     let idx = |a: usize, b: usize| a * no + b;
@@ -616,7 +1010,7 @@ pub fn energy_from_intermediates(
     let t_el = |m: usize, n: usize, k: usize, l: usize| -> f64 {
         f * (0.375 * f64::from(m == k && n == l) + 0.125 * f64::from(m == l && n == k))
     };
-    let mut e = 0.0;
+    let mut e = Array2::<f64>::zeros((no, no));
     for m in frozen..no {
         for n in frozen..no {
             for i in frozen..no {
@@ -636,10 +1030,76 @@ pub fn energy_from_intermediates(
                             }
                         }
                     }
-                    e += cs * (2.0 * im.v[(idx(m, n), idx(i, j))] + tb - (eps[m] + eps[n]) * tx);
+                    e[(m, n)] +=
+                        cs * (2.0 * im.v[(idx(m, n), idx(i, j))] + tb - (eps[m] + eps[n]) * tx);
                 }
             }
         }
+    }
+    e
+}
+
+/// The coupling of the F12 pair functions to the conventional doubles, first
+/// order in the MP2 amplitudes: `2 sum_ij sum_ab (2T - T^T)^ab_ij sum_kl t^kl_ij C^ab_kl`
+/// with `C^ab_kl = <ab| (f1+f2) Q F12 |kl> = sum_c f_ca (kc|F|lb) + f_cb (ka|F|lc)`
+/// (the `e_a` parts vanish because `Q` removes virtual pairs) and `T^ab_ij = -(ia|jb)/D`.
+pub fn conventional_coupling(
+    t: &F12Tensors,
+    eps: &[f64],
+    gamma: f64,
+    nocc: usize,
+    frozen: usize,
+) -> f64 {
+    let (no, nmo) = (nocc, t.nmo);
+    let f = -1.0 / gamma;
+    // C[a,b] for the pair (k,l): sum_c f_ca (c k|F|b l) + f_cb (a k|F|c l)
+    let c_of = |k: usize, l: usize, a: usize, b: usize| -> f64 {
+        let mut x = 0.0;
+        for c in nmo..t.np() {
+            x += t.fock[(c, a)] * t.stg[(c, k, b, l)];
+            x += t.fock[(c, b)] * t.stg[(a, k, c, l)];
+        }
+        x
+    };
+    let mut e = 0.0;
+    for i in frozen..no {
+        for j in frozen..no {
+            for a in no..nmo {
+                for b in no..nmo {
+                    let d = eps[a] + eps[b] - eps[i] - eps[j];
+                    let amp = |x: usize, y: usize| -t.coul[(x, i, y, j)] / d;
+                    let dabs = eps[a] + eps[b] - eps[i] - eps[j];
+                    let _ = dabs;
+                    let t_ab = amp(a, b);
+                    let t_ba = amp(b, a);
+                    let singlet = 2.0 * t_ab - t_ba;
+                    let ct = f * (0.375 * c_of(i, j, a, b) + 0.125 * c_of(j, i, a, b));
+                    e += 2.0 * singlet * ct;
+                }
+            }
+        }
+    }
+    e
+}
+
+/// The CABS singles correction: for each occupied orbital `i`, the first-order
+/// response `t = -(F_vv - e_i)^-1 f_vi` in the virtual space `v` = OBS virtuals
+/// plus CABS, and `E = 2 sum_i f_iv t_v`. The Brillouin condition makes `f_ai`
+/// vanish in the orbital basis; `f_ci` does not, because `f|i>` leaves the span
+/// of the orbital basis.
+pub fn cabs_singles(t: &F12Tensors, eps: &[f64]) -> f64 {
+    let (no, np) = (t.nocc, t.np());
+    let nv = np - no;
+    let fvv = t.fock.slice(s![no.., no..]).to_owned();
+    let mut e = 0.0;
+    for i in 0..no {
+        let rhs = t.fock.slice(s![no.., i]).to_owned();
+        let mut m = fvv.clone();
+        for k in 0..nv {
+            m[(k, k)] -= eps[i];
+        }
+        let Ok(x) = m.solve(&rhs) else { continue };
+        e -= 2.0 * rhs.dot(&x);
     }
     e
 }
@@ -667,10 +1127,14 @@ pub fn mp2_f12_correction(
     if std::env::var("F12_TIMING").is_ok() {
         eprintln!("[f12] intermediates: {:.2}s", t1.elapsed().as_secs_f64());
     }
+    let e_coupling = conventional_coupling(&t, mo_energy, cfg.gamma, nocc, cfg.frozen_core);
     let e = energy_from_intermediates(&im, mo_energy, cfg.gamma, nocc, cfg.frozen_core);
+    let e_singles = cabs_singles(&t, mo_energy);
     let nri = t.np() - t.nmo + obs_function_count(mo_coeff);
     Ok(F12Result {
         e_f12: e,
+        e_coupling,
+        e_singles,
         gamma: cfg.gamma,
         ncabs: t.ncabs,
         nri,
@@ -798,9 +1262,9 @@ mod tests {
 
     /// (aux set, numpy-port E_F12) for gamma = 0.9 on He/cc-pVDZ.
     const NUMPY_PORT: [(&str, f64); 3] = [
-        ("cc-pvdz-ri", -0.011_645_867_970_5),
-        ("cc-pvtz-rifit", -0.011_475_792_764_0),
-        ("cc-pvqz-rifit", -0.011_324_526_780_0),
+        ("cc-pvdz-ri", -0.011_746_755_136_7),
+        ("cc-pvtz-rifit", -0.011_463_188_997_6),
+        ("cc-pvqz-rifit", -0.011_382_845_954_0),
     ];
 
     #[test]
@@ -940,6 +1404,132 @@ mod tests {
         };
         let r = mp2_f12_correction(&h.mol, &h.obs, &aux, h.rhf.mos_r(), h.rhf.eps_r(), 1, &cfg);
         assert!(r.is_err());
+    }
+
+    fn et_aux(sym: &str, lmax: usize) -> BasisSet {
+        let mut text = String::from("****\n");
+        text += &format!("{sym} 0\n");
+        for (l, ch) in "SPDFG".chars().enumerate().take(lmax + 1) {
+            let _ = l;
+            for k in 0..12 {
+                text += &format!("{ch} 1 1.00\n   {:.8} 1.0\n", 0.05 * 2.2f64.powi(k));
+            }
+        }
+        text += "****\n";
+        let path = std::env::temp_dir().join(format!("f12_et_{sym}_{lmax}.g94"));
+        std::fs::write(&path, text).unwrap();
+        basis::load_g94(path.to_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn multi_orbital_3c_approaches_the_dense_ri_limit() {
+        // Beryllium has two occupied orbitals, so the exchange couplings between
+        // orbitals and the pair indices are exercised (helium has one). An
+        // even-tempered CABS source of growing angular momentum (s..d, s..f, s..g,
+        // 12 functions per l) closes the gap to the dense reference at each step.
+        let mol = Molecule::load_xyz("../../testdata/molecules/be_atom.xyz").unwrap();
+        let obs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &obs).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let rhf = solve_rhf(
+            &ferric_core::parallel::ParallelContext::default(),
+            &mol,
+            &prep,
+            op,
+            &bounds,
+            &RhfConfig::default()
+                .with_energy_conv(1e-12)
+                .with_density_conv(1e-10),
+        )
+        .unwrap();
+        let eps = rhf.eps_r().to_vec();
+        let gap =
+            |p: &Array2<f64>, q: &Array2<f64>| (p - q).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let mut prev = [f64::INFINITY; 3];
+        for lmax in [2usize, 3, 4] {
+            let aux = et_aux("BE", lmax);
+            let cfg = F12Config {
+                gamma: 1.0,
+                ..Default::default()
+            };
+            let t = build_tensors(&mol, &obs, &aux, rhf.mos_r(), 2, &cfg).unwrap();
+            let a = intermediates(&t, &eps, 1.0);
+            let d = dense_intermediates(&t);
+            let now = [gap(&a.v, &d.v), gap(&a.x, &d.x), gap(&a.b, &d.b)];
+            for k in 0..3 {
+                assert!(
+                    now[k] < prev[k],
+                    "lmax {lmax}: gap {k}: {now:?} after {prev:?}"
+                );
+            }
+            prev = now;
+        }
+        // measured at lmax 4: V 1.0e-3, X 1.8e-4, B 1.5e-3
+        assert!(prev[2] < 2.5e-3, "B gap {}", prev[2]);
+    }
+
+    #[test]
+    fn density_fitted_families_approach_the_exact_ones() {
+        // The robust fit error is second order in the fit residuals: for helium the
+        // F12 pair functional moves by under 3e-5 Ha (of 1.1e-2) with a triple-zeta
+        // or quadruple-zeta RIFIT, and by about 5e-4 with the cc-pVDZ-RI set that
+        // cannot represent the CABS products.
+        let h = he();
+        let aux = basis::bundled("cc-pvqz-rifit").unwrap();
+        let eps = h.rhf.eps_r().to_vec();
+        let exact = build_tensors(
+            &h.mol,
+            &h.obs,
+            &aux,
+            h.rhf.mos_r(),
+            1,
+            &F12Config {
+                gamma: 0.9,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let e_exact = energy_from_intermediates(&intermediates(&exact, &eps, 0.9), &eps, 0.9, 1, 0);
+        let mut errs = Vec::new();
+        for fit in ["cc-pvdz-ri", "cc-pvtz-rifit", "cc-pvqz-rifit"] {
+            let cfg = F12Config {
+                gamma: 0.9,
+                fit_aux: Some(basis::bundled(fit).unwrap()),
+                ..Default::default()
+            };
+            let t = build_tensors(&h.mol, &h.obs, &aux, h.rhf.mos_r(), 1, &cfg).unwrap();
+            let e = energy_from_intermediates(&intermediates(&t, &eps, 0.9), &eps, 0.9, 1, 0);
+            errs.push((e - e_exact).abs());
+        }
+        assert!(errs[0] > 1e-4 && errs[0] < 1e-3, "{errs:?}");
+        assert!(errs[1] < 3e-5 && errs[2] < 3e-5, "{errs:?}");
+    }
+
+    #[test]
+    fn singles_are_negative_and_vanish_without_the_cabs_fock_couplings() {
+        let h = he();
+        let aux = basis::bundled("cc-pvqz-rifit").unwrap();
+        let t = build_tensors(
+            &h.mol,
+            &h.obs,
+            &aux,
+            h.rhf.mos_r(),
+            1,
+            &F12Config {
+                gamma: 0.9,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let e = cabs_singles(&t, h.rhf.eps_r());
+        assert!(e < -1e-6 && e > -1e-2, "singles {e}");
+        let mut z = t.clone();
+        for c in z.nmo..z.np() {
+            z.fock[(c, 0)] = 0.0;
+            z.fock[(0, c)] = 0.0;
+        }
+        assert!(cabs_singles(&z, h.rhf.eps_r()).abs() < 1e-12);
     }
 
     #[test]
