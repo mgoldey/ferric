@@ -1194,6 +1194,54 @@ pub fn coupling_pairs(
             }
         }
     }
+    // Second order in C: eliminating the relaxation of the conventional doubles amplitudes
+    // lowers B by `sum_ab C^ab_kl C^ab_ij / D^ab_mn` (the pair `(m, n)` owns the
+    // denominator), contracted with the fixed amplitudes like B itself.
+    let nv = nmo - no;
+    let mut cmat = std::collections::HashMap::new();
+    for k in frozen..no {
+        for l in frozen..no {
+            let mut c = Array2::<f64>::zeros((nv, nv));
+            for a in 0..nv {
+                for b in 0..nv {
+                    c[(a, b)] = c_of(k, l, no + a, no + b);
+                }
+            }
+            cmat.insert((k, l), c);
+        }
+    }
+    let t_el = |m: usize, n: usize, k: usize, l: usize| -> f64 {
+        f * (0.375 * f64::from(m == k && n == l) + 0.125 * f64::from(m == l && n == k))
+    };
+    for m in frozen..no {
+        for n in frozen..no {
+            let mut dinv = Array2::<f64>::zeros((nv, nv));
+            for a in 0..nv {
+                for b in 0..nv {
+                    dinv[(a, b)] = 1.0 / (eps[no + a] + eps[no + b] - eps[m] - eps[n]);
+                }
+            }
+            for i in frozen..no {
+                for j in frozen..no {
+                    let cs = 2.0 * t_el(m, n, i, j) - t_el(n, m, i, j);
+                    if cs == 0.0 {
+                        continue;
+                    }
+                    for k in frozen..no {
+                        for l in frozen..no {
+                            let tk = t_el(m, n, k, l);
+                            if tk == 0.0 {
+                                continue;
+                            }
+                            let (ckl, cij) = (&cmat[&(k, l)], &cmat[&(i, j)]);
+                            let q: f64 = (ckl * cij * &dinv).sum();
+                            e[(m, n)] -= cs * tk * q;
+                        }
+                    }
+                }
+            }
+        }
+    }
     e
 }
 
