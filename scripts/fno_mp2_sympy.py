@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Identities of the frozen-natural-orbital (FNO) truncation with a DeltaMP2 correction.
 
-Theory and notation: book/src/16-coupled-cluster/08-fno.md. Code: ferric-cc
+Theory and notation: book/src/16-coupled-cluster/09-fno.md. Code: ferric-cc
 crates/ferric-cc/src/fno.rs (`fno_reference`, `pair_energy`). Every claim
 asserts; the script exits nonzero on any mismatch.
 

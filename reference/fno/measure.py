@@ -75,6 +75,11 @@ def run_ferric(toml, log, extra_env=None):
         cwd=ROOT,
         check=False,
     )
+    if proc.returncode != 0:
+        sys.exit(
+            f"ferric failed on {toml} (exit {proc.returncode}); no measurement written\n"
+            f"{proc.stderr}"
+        )
     return proc, time.time() - start
 
 
@@ -83,7 +88,7 @@ def accuracy(systems):
     out.mkdir(exist_ok=True)
     for xyz in systems or TZ_SYSTEMS:
         for crit in CRITERIA:
-            tag = f"{xyz}_cc-pvtz_{tag_of(crit)}"
+            tag = f"{xyz.replace('/', '_')}_cc-pvtz_{tag_of(crit)}"
             toml, log = out / f"{tag}.toml", out / f"{tag}.jsonl"
             write_input(toml, xyz, "cc-pvtz", crit)
             _, sec = run_ferric(toml, log)
@@ -92,6 +97,8 @@ def accuracy(systems):
                 rec = json.loads(line)
                 if rec["record"] == "result":
                     result = rec["components"]
+            if result is None:
+                sys.exit(f"{log} has no result record; no measurement written")
             row = {
                 "tag": tag,
                 "sys": xyz,
@@ -143,7 +150,7 @@ def load(paths):
         for line in Path(path).read_text().splitlines():
             if line.startswith("{"):
                 row = json.loads(line)
-                by[row["sys"]][row["tag"].split("_", 2)[2]] = row
+                by[row["sys"]][row["tag"].rsplit("_", 1)[1]] = row
     return by
 
 

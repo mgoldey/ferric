@@ -283,7 +283,7 @@ the anchor under these conditions, all on a certificate of the stated reference:
 | `rs-mp2-rpa` (RS-MP2-RPA) | RHF with exact J and K (no approximation on the reference certificate) | erf attenuator at the default omega (0.420 Å⁻¹), either formulation, frozen core 0, `trunc_thresh` 0 or below, Lanczos eigensolver, dense chi0 backend and sparsity, Gauss-Legendre quadrature with `u0 = 0.5` and 20 or 40 points |
 | `b2plyp` (B2PLYP) | Kohn-Sham reference with RI-J and RI-K over def2-universal-jkfit (J tensor stored in f64) on the flat (75, 110) grid, and no other approximation | the Grimme 2006 scaling (0.27, 0.27), frozen core 0 or 1 |
 | `dsd-pbep86` (DSD-PBEP86) | as `b2plyp`, on the DSD-PBEP86 functional | the Kozuch and Martin 2013 no-dispersion scaling (0.51, 0.36), frozen core 0 or 1 |
-| `ccsd` (CCSD) | RHF | frozen core 0; `ccd` and `ccsd(t)` carry no anchor |
+| `ccsd` (CCSD) | RHF | frozen core 0, no FNO truncation (`fno_threshold` and `fno_retained` unset); `ccd` and `ccsd(t)` carry no anchor |
 | `casscf` (CASSCF) | converged CASSCF that the stability check does not report as a saddle | `grad_tol` no larger than 1e-7 and `energy_tol` no larger than 1e-12 |
 | `nevpt2` (SC-NEVPT2) | CASSCF reference (a CAS-CI reference carries no anchor) | `n_alpha = n_beta` in the active space; the CASSCF tolerances above |
 

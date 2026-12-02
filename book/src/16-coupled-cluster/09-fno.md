@@ -38,7 +38,7 @@ semicanonical rotation (@sec:fno-truncation), the ΔMP2 correction and its sign 
 
 Indices $i,j$ run over the active occupied orbitals and $a,b,c$ over the active virtuals. Orbitals are spatial, the reference is closed-shell canonical
 Hartree–Fock, and integrals are the RI integrals $(ia|jb)=\sum_P B^P_{ia}B^P_{jb}$ of section @sec:closed-shell-ri-mp2. The closed-shell
-MP2 energy is the spin-adapted form of the spin-orbital sum $\tfrac14\sum |\langle IJ\Vert AB\rangle|^2/\Delta$:
+MP2 energy is the spin-adapted form of the spin-orbital sum $-\tfrac14\sum |\langle IJ\Vert AB\rangle|^2/\Delta$:
 
 $$ E^{(2)} = -\sum_{ij}\sum_{ab} \frac{K^{ij}_{ab}\,\big(2K^{ij}_{ab} - K^{ij}_{ba}\big)}{\Delta^{ij}_{ab}} . \label{eq:fno-mp2-energy} $$
 
@@ -202,7 +202,7 @@ Every number comes from `reference/fno/` (scripts, raw results and the full tabl
 RI integrals and frozen core; PySCF was not used. Errors are $E_{\mathrm{FNO}}-E_{\mathrm{canonical}}$ in the total correlation energy including ΔMP2, in mHa
 (1 mHa = 0.63 kcal/mol). The frozen-core water, ammonia, methanol, formaldehyde, ethylene, ethane, HF, N₂ and H₂ are all cc-pVTZ.
 
-**Which criterion.** The retained fraction fixes how much of the virtual space is kept; the absolute threshold does not.
+**Which criterion.** The retained fraction fixes the share of the MP2 virtual occupation that is kept, not the share of virtual orbitals: at $f=0.99$ the kept orbital fraction still ranges from 0.53 to 0.64, so $f$ does not guarantee a given cost. It varies far less across molecules than with the absolute threshold, whose kept fraction at $10^{-4}$ ranges from 0.33 to 0.87.
 
 | criterion | mean abs error | max abs error | virtuals kept: mean (min to max) |
 |---|---|---|---|
@@ -231,7 +231,7 @@ is the criterion to use because its kept fraction, and so its cost, is predictab
 | C₂H₆ | 135 | -0.39 | -1.85 | -2.90 |
 
 The error is extensive: it grows with the size of the molecule. Without ΔMP2 the mean absolute error is 0.94, 4.76 and 9.67 mHa for the three fractions, so the
-correction removes 78% to 88% of it. At cc-pVTZ the corrected energy is over-correlated, because CCSD recovers less of the dropped space than MP2 does.
+correction removes 78% to 88% of it. At cc-pVTZ the corrected energy is mostly over-correlated, because CCSD recovers less of the dropped space than MP2 does; the exceptions are HF and N₂ at retained 0.99 (+0.22 and +0.65 mHa).
 At cc-pVDZ the sign reverses: benzene gives +0.13, +0.96 and +2.68 mHa and furan +0.17, +1.02 and +2.28 mHa for the three fractions.
 
 **Relative energies.** The hydrogenation C₂H₄ + H₂ → C₂H₆ at cc-pVTZ is $-39.667$ kcal/mol canonical. The error is $+0.024$, $-0.065$ and $-0.077$ kcal/mol for retained 0.999, 0.995 and 0.99,

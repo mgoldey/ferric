@@ -193,6 +193,15 @@ pub fn fno_reference_raw(
     cfg: &CcConfig,
     fno: &FnoConfig,
 ) -> Result<FnoResult, FerricError> {
+    // The orbital accessors panic on a non-restricted result, so refuse it
+    // here as `fno_reference` does through the prepared system.
+    if rhf.spin != ferric_scf::result::Spin::Restricted {
+        return Err(FerricError::General(format!(
+            "FNO needs a closed-shell restricted (RHF or RKS) reference, but the reference \
+             SCF result is {:?}",
+            rhf.spin
+        )));
+    }
     let inputs = Inputs {
         mol,
         obs,
@@ -202,6 +211,42 @@ pub fn fno_reference_raw(
         cfg,
     };
     fno_reference_impl(&inputs, fno, Fault::None)
+}
+
+/// Peak bytes of [`fno_reference`] for `nbas` AO functions, `naux` auxiliary
+/// functions, `no` active occupied and `nv` virtual orbitals, with `threads`
+/// rayon workers. The largest of three phases:
+/// - the AO three-index tensor with its occupied half- and full transforms and
+///   the metric and its inverse square root;
+/// - the undressed and dressed (transposed) `B` factors together;
+/// - `B` during the pair passes: each worker holds `K`, `t`, `X`, its density
+///   accumulator and the rotated pair block, plus the summed density, its
+///   eigenvectors and the kept-space rotation.
+fn fno_peak_bytes(nbas: usize, naux: usize, no: usize, nv: usize, threads: usize) -> usize {
+    let metric = 2 * naux * naux;
+    let ao = naux * nbas * nbas + naux * no * nbas + naux * no * nv + metric;
+    let dress = 2 * naux * no * nv + metric;
+    let pairs = naux * no * nv + (5 * threads + 4) * nv * nv;
+    ao.max(dress)
+        .max(pairs)
+        .saturating_mul(std::mem::size_of::<f64>())
+}
+
+/// Refuse a run whose peak ([`fno_peak_bytes`]) exceeds the resolved memory
+/// budget, before anything large is allocated.
+fn check_fno_memory(
+    nbas: usize,
+    naux: usize,
+    no: usize,
+    nv: usize,
+    budget: Option<usize>,
+) -> Result<(), FerricError> {
+    let bytes = fno_peak_bytes(nbas, naux, no, nv, rayon::current_num_threads());
+    ferric_core::memory::check_alloc(
+        &format!("FNO MP2 virtual density (nbas={nbas}, naux={naux}, no={no}, nv={nv})"),
+        bytes,
+        ferric_core::memory::resolve_budget_bytes(budget),
+    )
 }
 
 /// The system the truncation runs on, bundled so the worker takes few arguments.
@@ -242,6 +287,8 @@ fn fno_reference_impl(
             "FNO needs at least one active occupied and one virtual orbital".into(),
         ));
     }
+
+    check_fno_memory(nbas, dfbs.nbasis(), no, nv, cfg.memory_budget_bytes)?;
 
     // Dressed RI factors B^P_ia, laid out [i][P][a] so each i is a matrix.
     let c_occ = c.slice(s![.., first_occ..nocc_total]).to_owned();
@@ -676,6 +723,53 @@ mod tests {
             },
         );
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn open_shell_reference_is_an_error_not_a_panic() {
+        let c = case();
+        let mut uhf = c.rhf.clone();
+        uhf.spin = ferric_scf::result::Spin::Unrestricted;
+        let r = fno_reference_raw(
+            &c.mol,
+            &c.obs,
+            &c.dfbs,
+            Operator::coulomb(),
+            &uhf,
+            &cc_cfg(),
+            &FnoConfig {
+                criterion: FnoCriterion::Retained(0.99),
+            },
+        );
+        let msg = format!("{}", r.expect_err("an open-shell reference was accepted"));
+        assert!(msg.contains("restricted"), "{msg}");
+    }
+
+    #[test]
+    fn memory_budget_is_checked_before_allocation() {
+        let c = case();
+        let cfg = CcConfig {
+            memory_budget_bytes: Some(1024),
+            ..cc_cfg()
+        };
+        let r = fno_reference_raw(
+            &c.mol,
+            &c.obs,
+            &c.dfbs,
+            Operator::coulomb(),
+            &c.rhf,
+            &cfg,
+            &FnoConfig {
+                criterion: FnoCriterion::Retained(0.99),
+            },
+        );
+        let msg = format!("{}", r.expect_err("a 1 KiB budget was accepted"));
+        assert!(msg.contains("FNO") && msg.contains("budget"), "{msg}");
+        // The estimate grows with the AO tensor, which dominates small systems.
+        let (nbas, naux) = (c.obs.nbasis(), c.dfbs.nbasis());
+        assert!(fno_peak_bytes(nbas, naux, 4, 19, 1) >= naux * nbas * nbas * 8);
+        // The default budget admits the water case (the other tests run it).
+        assert!(check_fno_memory(nbas, naux, 4, 19, None).is_ok());
     }
 
     /// Mutation tests: each injected fault must fail at least one anchor.
