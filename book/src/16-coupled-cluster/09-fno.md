@@ -214,7 +214,7 @@ RI integrals and frozen core; PySCF was not used. Errors are $E_{\mathrm{FNO}}-E
 | retained 0.99 | 1.210 | 2.900 | 0.57 (0.53 to 0.64) |
 
 At a matched kept fraction the two are equally accurate (occupation $10^{-4}$ keeps 0.60 with mean 1.12 mHa; retained 0.99 keeps 0.57 with 1.21 mHa). The retained fraction
-is the criterion to use because its kept fraction, and so its cost, is predictable across molecules. ferric has no default: the key is opt-in.
+is the criterion to use because, over these nine molecules, its kept fraction (and so its cost) varied far less than the threshold's: a spread of 0.11 against 0.54. That is a measured spread on this set, not a guarantee for other molecules or bases. ferric has no default: the key is opt-in.
 
 **Error per system** (retained fraction, cc-pVTZ, mHa):
 
