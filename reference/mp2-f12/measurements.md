@@ -133,6 +133,7 @@ singles). The `|mp2` records are unchanged.
   before the term: it lowers every molecule by 0.2 to 0.8 mEh). `sweep_rimp2_f12_vs_conventional.json`
   keeps the first-round pair-functional-only f12 records (its `tot` now includes them, see above).
 - `cgtg_reference.py` (numpy only): the independent quadrature behind the Gaussian-geminal kernel tests.
-- Not done: the published-paper tables (Peterson/Adler/Werner 2008, Hill/Peterson/Knizia/Werner 2009,
-  psicode.org, Molpro) could not be fetched from the build environment, so the N2 overshoot is not
-  compared with a published value.
+- Psi4's manual example (TZ, DF) is compared in `psi4_comparison.md` at the 1e-5 level.
+- Not done: the published-paper tables (Peterson/Adler/Werner 2008, Hill/Peterson/Knizia/Werner 2009) are
+  paywalled (the publisher refuses automated clients), and Molpro's manual prints no energies, so the N2
+  overshoot is not compared with a published value and stays open.
