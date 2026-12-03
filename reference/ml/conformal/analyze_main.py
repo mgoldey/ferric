@@ -7,7 +7,7 @@ from cp_lib import cp_ci, boot_mean_ci
 import mol_level as ML
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
-splits = pickle.load(open(f"{OUT}/fits_main.pkl", "rb"))
+splits = pickle.load(open(f"{OUT}/fits_main.pkl", "rb"))  # nosec B301 (our own git-ignored fit cache)
 R = len(splits)
 METHODS = ["naive", "abs", "norm", "rel", "npair", "cqr"]
 res = {}

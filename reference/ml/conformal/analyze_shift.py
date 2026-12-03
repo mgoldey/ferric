@@ -8,7 +8,7 @@ import mol_level as ML
 import run_fits
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
-S = pickle.load(open(f"{OUT}/fits_shift.pkl", "rb"))
+S = pickle.load(open(f"{OUT}/fits_shift.pkl", "rb"))  # nosec B301 (our own git-ignored fit cache)
 DESC = {
     "element": "shift T = molecules with Li/B/F (LiH, LiF, BH3, HF, F2, CH3F); source never has them",
     "size": "shift T = the 7 largest molecules (>=36 valence pairs); source <=28",

@@ -14,7 +14,7 @@ sys.argv = [
     "--cache",
     os.path.join(PCB, "results", "cache"),
     "--out",
-    os.environ.get("CONF_SCRATCH", "/tmp/conf_scratch"),
+    os.environ.get("CONF_SCRATCH", "/tmp/conf_scratch"),  # nosec B108 (overridable scratch)
     "--cbs",
     "tq",
 ]

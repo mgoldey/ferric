@@ -7,7 +7,7 @@ from cp_lib import cp_ci, cq, boot_mean_ci
 import base, geoms
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
-J = pickle.load(open(f"{OUT}/fits_jack.pkl", "rb"))
+J = pickle.load(open(f"{OUT}/fits_jack.pkl", "rb"))  # nosec B301 (our own git-ignored fit cache)
 MOLS = base.MOLS
 MODEL = "ours_full"
 ALPHA = 0.10
