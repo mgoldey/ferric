@@ -46,11 +46,12 @@ def t_basis(tols=(1e-4, 1e-5)):
     return "\n".join(L)
 
 
-def t_ccd(tols=(1e-4, 1e-5, 1e-6)):
+def t_ccd(tols=(1e-4, 1e-5, 1e-6), systems=(("h2o", "cc-pvdz"), ("nh3", "cc-pvdz"))):
     L = []
-    for n in ("h2o", "nh3"):
-        r = json.load(open(f"results/exp2_{n}_cc-pvdz.json"))
-        L += [f"**{n} cc-pVDZ** (naux {r['naux']}, CCD corr {r['ref_cc']:.6f}): smallest M with |dE_CCD| <= tol at every larger scanned M (MP2 alongside, same projector on the ov block).", "",
+    for n, bas in systems:
+        try: r = json.load(open(f"results/exp2_{n}_{bas}.json"))
+        except FileNotFoundError: continue
+        L += [f"**{n} {bas}** (naux {r['naux']}, CCD corr {r['ref_cc']:.6f}): smallest M with |dE_CCD| <= tol at every larger scanned M (MP2 alongside, same projector on the ov block).", "",
               "| projected blocks (aux basis) | CCD " + " / ".join(f"{t:.0e}" for t in tols) + " | MP2 " + " / ".join(f"{t:.0e}" for t in tols) + " |", "|---|---|---|"]
         labs = []
         for x in r["rows"]:
@@ -100,17 +101,19 @@ def t_combo(name="water4", basis="cc-pvdz"):
     return "\n".join(L)
 
 
-def t_cc_compare(tols=(1e-3, 1e-4)):
+def t_cc_compare(tols=(1e-3, 1e-4), systems=(("h2o", "cc-pvdz"), ("nh3", "cc-pvdz"))):
     L = []
-    for n in ("h2o", "nh3"):
-        r = json.load(open(f"results/exp4_{n}_cc-pvdz.json")); r2 = json.load(open(f"results/exp2_{n}_cc-pvdz.json"))
+    for n, bas in systems:
+        try: r = json.load(open(f"results/exp4_{n}_{bas}.json")); r2 = json.load(open(f"results/exp2_{n}_{bas}.json"))
+        except FileNotFoundError: continue
         v = r["v"]; naux = r["naux"]
-        L += [f"**{n} cc-pVDZ CCD** (v={v}, naux={naux}): matched-accuracy compression, |E - E_DF-CCD| <= tol.", "",
+        L += [f"**{n} {bas} CCD** (v={v}, naux={naux}): matched-accuracy compression, |E - E_DF-CCD| <= tol.", "",
               "| tol | PDEP ov-only M/naux | PDEP ov + own-SVD oo,vv M/naux | FNO nv/v | FNO + dMP2 nv/v | PNO-CCD mean n/v | PNO-CCD + pair corr. mean n/v |", "|---|---|---|---|---|---|---|"]
         pno = sorted(r["pno"], key=lambda x: -x["tcut"])
         for t in tols:
             def kk(label, scope):
                 rows = [x for x in r2["rows"] if x["basis"] == label and x["scope"] == scope]
+                if not rows: return "n/a"
                 m = kept([x["M"] for x in rows], [x["d_cc"] for x in rows], t); return "-" if m is None else f"{m / naux:.2f}"
             fno = first_ok(r["fno"], "err", t); fnod = first_ok(r["fno"], "err_dmp2", t)
             p = first_ok(pno, "err", t); pc = first_ok(pno, "err_corr", t)
@@ -176,4 +179,4 @@ def binding_ratio():
         for x in r["rows"]:
             if x["basis"] == "pdep_static" and (x["mode"] == "threshold" or x["param"] >= 0.6):
                 rat.append(abs(x["d_bind_mp2"]) / abs(x["d_tot_mp2"]))
-    return len(rat), float(np.median(rat)), [float(v) for v in np.percentile(rat, [25, 75])], float(np.max(rat))
+    return len(rat), float(np.median(rat)), [float(v) for v in np.percentile(rat, [25, 75])], float(np.max(rat)), float(np.min(rat))
