@@ -1,0 +1,23 @@
+# reference/hci/geometries/n2_2.20.xyz cc-pvdz (5a,5b) electrons in 12 orbitals (active_start 2); E_RHF -108.23268620; setup 0.2s
+# FCI (ferric CAS-CI): -108.79298207 Ha, 627264 dets, 27.5s, converged true
+     eps1      n_det            E_var          E_PT2      E_var+E_PT2        S2  t_total   t_diag    t_pt2    n_pt2
+   1.0e-3       8316    -108.79092702   -1.918980e-3    -108.79284600   1.61e-3     0.4s     0.2s     0.0s    81608
+                             2.055e-3                        1.361e-4   (error vs FCI)
+   3.0e-4      16394    -108.79250858   -4.517543e-4    -108.79296034   1.69e-4     1.0s     0.5s     0.1s   101328
+                             4.735e-4                        2.173e-5   (error vs FCI)
+   1.0e-4      36477    -108.79289067   -8.642260e-5    -108.79297709   2.71e-5     2.4s     1.2s     0.2s   104910
+                             9.139e-5                        4.972e-6   (error vs FCI)
+   3.0e-5      70582    -108.79297082   -1.086170e-5    -108.79298168   3.13e-6     7.1s     4.5s     0.3s    83530
+                             1.125e-5                        3.836e-7   (error vs FCI)
+   1.0e-5     100596    -108.79298064   -1.403644e-6    -108.79298204   3.30e-7     9.7s     6.2s     0.4s    55996
+                             1.429e-6                        2.493e-8   (error vs FCI)
+   3.0e-6     127798    -108.79298196   -1.056493e-7    -108.79298206   2.55e-8    10.8s     6.5s     0.3s    29190
+                             1.061e-7                       4.999e-10   (error vs FCI)
+   1.0e-6     147218    -108.79298206   -4.248807e-9    -108.79298207   1.09e-9    11.7s     6.9s     0.5s     9798
+                             4.239e-9                      -1.008e-11   (error vs FCI)
+# extrapolation to E_PT2 -> 0 (last 3 points): E = -108.79298207 (slope -0.018, rms 5.5e-10); from E_var alone: -108.79298207
+# extrapolation error vs FCI: -7.327e-10; best E_var+E_PT2 error: -1.008e-11
+
+real	1m10.901s
+user	2m56.487s
+sys	0m37.706s

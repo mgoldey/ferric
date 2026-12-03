@@ -55,6 +55,35 @@ pub fn davidson_lowest<F>(
 where
     F: Fn(&[f64]) -> Vec<f64>,
 {
+    davidson_lowest_from(
+        ndet,
+        matvec,
+        diag,
+        None,
+        conv_thresh,
+        max_subspace,
+        max_iter,
+    )
+}
+
+/// [`davidson_lowest`] started from `guess` (length `ndet`, need not be
+/// normalized) instead of the unit vector on the lowest diagonal element.
+/// `None` is exactly [`davidson_lowest`]. A selected-CI loop that grows its
+/// space by a few determinants per macro-iteration passes the previous root
+/// padded with first-order amplitudes, which saves most of the matvecs. A
+/// zero, non-finite or wrong-length guess falls back to the default start.
+pub fn davidson_lowest_from<F>(
+    ndet: usize,
+    matvec: F,
+    diag: &[f64],
+    guess: Option<&[f64]>,
+    conv_thresh: f64,
+    max_subspace: usize,
+    max_iter: usize,
+) -> Result<CiDavidsonResult, FerricError>
+where
+    F: Fn(&[f64]) -> Vec<f64>,
+{
     if ndet == 0 {
         return Err(FerricError::General(
             "CI Davidson: empty determinant space".to_string(),
@@ -85,16 +114,25 @@ where
     let mut v_basis: Vec<Array1<f64>> = Vec::new();
     let mut hv_basis: Vec<Array1<f64>> = Vec::new();
 
-    let mut guess = Array1::<f64>::zeros(ndet);
-    guess[lowest] = 1.0;
-    v_basis.push(guess);
+    let start: Vec<f64> = match guess {
+        Some(g)
+            if g.len() == ndet
+                && g.iter().all(|x| x.is_finite())
+                && g.iter().any(|&x| x != 0.0) =>
+        {
+            let nrm = g.iter().map(|x| x * x).sum::<f64>().sqrt();
+            g.iter().map(|x| x / nrm).collect()
+        }
+        _ => {
+            let mut v = vec![0.0f64; ndet];
+            v[lowest] = 1.0;
+            v
+        }
+    };
+    v_basis.push(Array1::from(start.clone()));
 
     let mut theta = diag[lowest];
-    let mut best_vec = {
-        let mut v = vec![0.0f64; ndet];
-        v[lowest] = 1.0;
-        v
-    };
+    let mut best_vec = start;
     let mut converged = false;
     let mut iters = 0usize;
 

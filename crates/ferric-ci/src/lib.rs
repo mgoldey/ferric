@@ -74,6 +74,8 @@ pub mod davidson;
 pub mod driver;
 /// Slater-Condon matrix elements and sigma-vector build.
 pub mod hamiltonian;
+/// Heat-bath selected CI with a deterministic Epstein-Nesbet PT2 (prototype).
+pub mod hci;
 /// Active-space MO integral transform.
 pub mod integrals;
 /// Strongly contracted NEVPT2 on a CAS-CI or CASSCF reference.

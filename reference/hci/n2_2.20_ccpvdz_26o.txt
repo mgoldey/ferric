@@ -1,0 +1,5 @@
+# reference/hci/geometries/n2_2.20.xyz cc-pvdz (5a,5b) electrons in 26 orbitals (active_start 2); E_RHF -108.23268620; setup 0.2s
+     eps1      n_det            E_var          E_PT2      E_var+E_PT2        S2  t_total   t_diag    t_pt2    n_pt2
+   1.0e-3      40792    -108.94790055   -1.720392e-2    -108.96510447   9.19e-2     7.8s     2.1s     2.0s  5324490
+   3.0e-4     159424    -108.95854690   -8.272009e-3    -108.96681891   1.32e-2    41.1s    17.5s     8.3s 13560469
+   1.0e-4     662027    -108.96408707   -3.434331e-3    -108.96752140   8.86e-3   282.3s   121.6s    59.8s 35646778
