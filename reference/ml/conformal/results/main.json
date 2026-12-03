@@ -1,0 +1,426 @@
+{
+ "ours_full": {
+  "mae_mEh": 3.5968219051412436,
+  "n_test": 4000,
+  "naive": {
+   "coverage": 0.8715,
+   "coverage_noclip": 0.8715,
+   "ci_mol_bootstrap": [
+    0.7727136032672134,
+    0.9420755320664198
+   ],
+   "ci_cp_pooled_naive": [
+    0.8607325870209057,
+    0.8817214504262114
+   ],
+   "median_width_mEh": 14.059003963734058,
+   "median_width_noclip_mEh": 14.075158401234084,
+   "halfwidth_over_mae": 1.954364760684749,
+   "width_over_mae": 3.908729521369498,
+   "width_over_mae_noclip": 3.9132208300653595,
+   "frac_clipped": 0.031,
+   "per_mol_cov_min": 0.0,
+   "per_mol_cov_p10": 0.7083333333333334,
+   "per_split_cov_sd": 0.1516171164479789,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "abs": {
+   "coverage": 0.89775,
+   "coverage_noclip": 0.89775,
+   "ci_mol_bootstrap": [
+    0.8106069236578828,
+    0.9608532289311952
+   ],
+   "ci_cp_pooled_naive": [
+    0.8879433880816134,
+    0.9069711243138656
+   ],
+   "median_width_mEh": 16.745310705540195,
+   "median_width_noclip_mEh": 16.83242622402023,
+   "halfwidth_over_mae": 2.327792582891677,
+   "width_over_mae": 4.655585165783354,
+   "width_over_mae_noclip": 4.6798053025534045,
+   "frac_clipped": 0.04025,
+   "per_mol_cov_min": 0.0,
+   "per_mol_cov_p10": 0.7698412698412699,
+   "per_split_cov_sd": 0.13856834956078534,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "norm": {
+   "coverage": 0.898,
+   "coverage_noclip": 0.898,
+   "ci_mol_bootstrap": [
+    0.8047966466535865,
+    0.9634537410770508
+   ],
+   "ci_cp_pooled_naive": [
+    0.8882033690251337,
+    0.9072107645045268
+   ],
+   "median_width_mEh": 17.018698209205873,
+   "median_width_noclip_mEh": 17.018698209205873,
+   "halfwidth_over_mae": 2.3657966196324036,
+   "width_over_mae": 4.731593239264807,
+   "width_over_mae_noclip": 4.731593239264807,
+   "frac_clipped": 0.0,
+   "per_mol_cov_min": 0.0,
+   "per_mol_cov_p10": 0.6825396825396826,
+   "per_split_cov_sd": 0.13796195127642985,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "rel": {
+   "coverage": 0.8955,
+   "coverage_noclip": 0.8955,
+   "ci_mol_bootstrap": [
+    0.8101026307848277,
+    0.9580109906197352
+   ],
+   "ci_cp_pooled_naive": [
+    0.8856043340034885,
+    0.9048135857281935
+   ],
+   "median_width_mEh": 17.724059905764978,
+   "median_width_noclip_mEh": 17.724059905764978,
+   "halfwidth_over_mae": 2.463850083935275,
+   "width_over_mae": 4.92770016787055,
+   "width_over_mae_noclip": 4.92770016787055,
+   "frac_clipped": 0.0,
+   "per_mol_cov_min": 0.008849557522123894,
+   "per_mol_cov_p10": 0.6984126984126984,
+   "per_split_cov_sd": 0.1388065200197743,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "npair": {
+   "coverage": 0.892,
+   "coverage_noclip": 0.892,
+   "ci_mol_bootstrap": [
+    0.805958893952691,
+    0.9564761914835943
+   ],
+   "ci_cp_pooled_naive": [
+    0.8819685068776374,
+    0.901454704770277
+   ],
+   "median_width_mEh": 19.260131246582656,
+   "median_width_noclip_mEh": 19.260131246582656,
+   "halfwidth_over_mae": 2.677381832424412,
+   "width_over_mae": 5.354763664848824,
+   "width_over_mae_noclip": 5.354763664848824,
+   "frac_clipped": 0.0,
+   "per_mol_cov_min": 0.05309734513274336,
+   "per_mol_cov_p10": 0.6885245901639344,
+   "per_split_cov_sd": 0.13815209010362456,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "cqr": {
+   "coverage": 0.9015,
+   "coverage_noclip": 0.9015,
+   "ci_mol_bootstrap": [
+    0.8207255829202335,
+    0.9582541018087417
+   ],
+   "ci_cp_pooled_naive": [
+    0.8918449569960603,
+    0.9105638663964442
+   ],
+   "median_width_mEh": 19.799154641057193,
+   "median_width_noclip_mEh": 19.799154641057193,
+   "halfwidth_over_mae": 2.7523123417309843,
+   "width_over_mae": 5.5046246834619685,
+   "width_over_mae_noclip": 5.5046246834619685,
+   "frac_clipped": 0.01025,
+   "per_mol_cov_min": 0.05426356589147287,
+   "per_mol_cov_p10": 0.7619047619047619,
+   "per_split_cov_sd": 0.13387587534727832,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "_per_mol_cov_norm": {
+   "BH3": 0.0,
+   "C2H2": 0.5,
+   "C2H4": 0.8421052631578947,
+   "C2H6": 1.0,
+   "C3H6": 0.9857142857142858,
+   "CH2CO": 0.9915254237288136,
+   "CH2NH": 1.0,
+   "CH3CN": 0.9782608695652174,
+   "CH3F": 0.9923076923076923,
+   "CH3NH2": 0.9296875,
+   "CH3OCH3": 0.9917355371900827,
+   "CH3OH": 0.9927007299270073,
+   "CH4": 1.0,
+   "CO": 1.0,
+   "CO2": 0.6825396825396826,
+   "F2": 0.8809523809523809,
+   "H2": 1.0,
+   "H2CO": 1.0,
+   "H2O": 1.0,
+   "H2O2": 0.9083333333333333,
+   "HCN": 0.976,
+   "HCOOH": 0.9831932773109243,
+   "HF": 0.9920634920634921,
+   "HNC": 1.0,
+   "HNO": 0.9927007299270073,
+   "LiF": 0.9926470588235294,
+   "LiH": 0.9683544303797469,
+   "N2": 1.0,
+   "N2H4": 0.8048780487804879,
+   "N2O": 0.3023255813953488,
+   "NH3": 0.9855072463768116
+  }
+ },
+ "B1_global_scale": {
+  "mae_mEh": 14.053277656877396,
+  "n_test": 4000,
+  "naive": {
+   "coverage": 0.8695,
+   "coverage_noclip": 0.8695,
+   "ci_mol_bootstrap": [
+    0.7651463156674755,
+    0.9563199318671515
+   ],
+   "ci_cp_pooled_naive": [
+    0.8586657460972525,
+    0.8797912858100906
+   ],
+   "median_width_mEh": 55.32789099905083,
+   "median_width_noclip_mEh": 56.71557873754074,
+   "halfwidth_over_mae": 1.9685048694663219,
+   "width_over_mae": 3.9370097389326437,
+   "width_over_mae_noclip": 4.035754513808048,
+   "frac_clipped": 0.0715,
+   "per_mol_cov_min": 0.0,
+   "per_mol_cov_p10": 0.5076923076923077,
+   "per_split_cov_sd": 0.13886054155158695,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "abs": {
+   "coverage": 0.89775,
+   "coverage_noclip": 0.89775,
+   "ci_mol_bootstrap": [
+    0.8122583290385805,
+    0.9658194753087143
+   ],
+   "ci_cp_pooled_naive": [
+    0.8879433880816134,
+    0.9069711243138656
+   ],
+   "median_width_mEh": 65.57685140815228,
+   "median_width_noclip_mEh": 66.52867406258756,
+   "halfwidth_over_mae": 2.333151489967903,
+   "width_over_mae": 4.666302979935806,
+   "width_over_mae_noclip": 4.734032564284371,
+   "frac_clipped": 0.0805,
+   "per_mol_cov_min": 0.0,
+   "per_mol_cov_p10": 0.6785714285714286,
+   "per_split_cov_sd": 0.14409610508268433,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "norm": {
+   "coverage": 0.90275,
+   "coverage_noclip": 0.90275,
+   "ci_mol_bootstrap": [
+    0.8156758941987611,
+    0.9697239461137791
+   ],
+   "ci_cp_pooled_naive": [
+    0.8931463820229212,
+    0.9117605420564572
+   ],
+   "median_width_mEh": 77.17481571479712,
+   "median_width_noclip_mEh": 77.17481571479712,
+   "halfwidth_over_mae": 2.745794169840133,
+   "width_over_mae": 5.491588339680266,
+   "width_over_mae_noclip": 5.491588339680266,
+   "frac_clipped": 0.0005,
+   "per_mol_cov_min": 0.0,
+   "per_mol_cov_p10": 0.7692307692307693,
+   "per_split_cov_sd": 0.13810752151856176,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "rel": {
+   "coverage": 0.9015,
+   "coverage_noclip": 0.9015,
+   "ci_mol_bootstrap": [
+    0.8082521788902941,
+    0.9700013167116026
+   ],
+   "ci_cp_pooled_naive": [
+    0.8918449569960603,
+    0.9105638663964442
+   ],
+   "median_width_mEh": 80.69521007675829,
+   "median_width_noclip_mEh": 80.69521007675829,
+   "halfwidth_over_mae": 2.8710458886175796,
+   "width_over_mae": 5.742091777235159,
+   "width_over_mae_noclip": 5.742091777235159,
+   "frac_clipped": 0.0,
+   "per_mol_cov_min": 0.0,
+   "per_mol_cov_p10": 0.6535433070866141,
+   "per_split_cov_sd": 0.1402595807779276,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "npair": {
+   "coverage": 0.89725,
+   "coverage_noclip": 0.89725,
+   "ci_mol_bootstrap": [
+    0.8075040323848504,
+    0.9669463137399698
+   ],
+   "ci_cp_pooled_naive": [
+    0.8874234782102569,
+    0.9064917917508277
+   ],
+   "median_width_mEh": 100.11245470542701,
+   "median_width_noclip_mEh": 100.11245470542701,
+   "halfwidth_over_mae": 3.561889871877468,
+   "width_over_mae": 7.123779743754936,
+   "width_over_mae_noclip": 7.123779743754936,
+   "frac_clipped": 0.0015,
+   "per_mol_cov_min": 0.058823529411764705,
+   "per_mol_cov_p10": 0.6984126984126984,
+   "per_split_cov_sd": 0.14330452714412062,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "cqr": {
+   "coverage": 0.889,
+   "coverage_noclip": 0.889,
+   "ci_mol_bootstrap": [
+    0.8073025396493679,
+    0.952744627749594
+   ],
+   "ci_cp_pooled_naive": [
+    0.8788546083221949,
+    0.8985731316591941
+   ],
+   "median_width_mEh": 71.52128877721294,
+   "median_width_noclip_mEh": 71.9716883028182,
+   "halfwidth_over_mae": 2.5446479648187927,
+   "width_over_mae": 5.0892959296375855,
+   "width_over_mae_noclip": 5.121345358717557,
+   "frac_clipped": 0.05275,
+   "per_mol_cov_min": 0.023809523809523808,
+   "per_mol_cov_p10": 0.7295081967213115,
+   "per_split_cov_sd": 0.15549598065544973,
+   "binom_sd_if_indep": 0.10606601717798213
+  },
+  "_per_mol_cov_norm": {
+   "BH3": 1.0,
+   "C2H2": 0.8360655737704918,
+   "C2H4": 0.9924812030075187,
+   "C2H6": 0.9925925925925926,
+   "C3H6": 0.85,
+   "CH2CO": 1.0,
+   "CH2NH": 1.0,
+   "CH3CN": 0.9565217391304348,
+   "CH3F": 0.7692307692307693,
+   "CH3NH2": 1.0,
+   "CH3OCH3": 1.0,
+   "CH3OH": 1.0,
+   "CH4": 1.0,
+   "CO": 1.0,
+   "CO2": 1.0,
+   "F2": 0.5634920634920635,
+   "H2": 0.968503937007874,
+   "H2CO": 1.0,
+   "H2O": 0.864,
+   "H2O2": 0.9666666666666667,
+   "HCN": 0.952,
+   "HCOOH": 1.0,
+   "HF": 0.0,
+   "HNC": 0.9925925925925926,
+   "HNO": 1.0,
+   "LiF": 0.3014705882352941,
+   "LiH": 1.0,
+   "N2": 0.993006993006993,
+   "N2H4": 1.0,
+   "N2O": 0.9922480620155039,
+   "NH3": 1.0
+  }
+ },
+ "pair_ours_full": {
+  "abs": {
+   "pair_coverage": 0.8964800088972918,
+   "ci_mol_bootstrap": [
+    0.8289201728566009,
+    0.9179339107813095
+   ],
+   "ci_cp_pooled_naive": [
+    0.8944704433217581,
+    0.8984639555437781
+   ],
+   "median_width_mEh": 1.6105454869813383,
+   "pair_mae_mEh": 0.3559461887665524,
+   "width_over_mae": 4.524688106823967,
+   "frac_mols_cov_lt_80": 0.2335,
+   "frac_mols_cov_lt_50": 0.02825,
+   "mol_cov_sd": 0.1803163179441852,
+   "summed_halfwidth_mol_coverage": 0.9825,
+   "summed_halfwidth_mol_width_mEh": 36.11422697012482,
+   "rss_halfwidth_mol_coverage": 0.681,
+   "rss_halfwidth_mol_width_mEh": 7.6559713978822455
+  },
+  "norm": {
+   "pair_coverage": 0.8966245898904521,
+   "ci_mol_bootstrap": [
+    0.8738338293878692,
+    0.9560917940027841
+   ],
+   "ci_cp_pooled_naive": [
+    0.8946162501045457,
+    0.898607301346731
+   ],
+   "median_width_mEh": 2.711698823954306,
+   "pair_mae_mEh": 0.3559461887665524,
+   "width_over_mae": 7.618283070682845,
+   "frac_mols_cov_lt_80": 0.212,
+   "frac_mols_cov_lt_50": 0.0005,
+   "mol_cov_sd": 0.12798541346659514,
+   "summed_halfwidth_mol_coverage": 0.99925,
+   "summed_halfwidth_mol_width_mEh": 58.302415758526664,
+   "rss_halfwidth_mol_coverage": 0.887,
+   "rss_halfwidth_mol_width_mEh": 14.540207551053554
+  },
+  "mond_diag": {
+   "pair_coverage": 0.8958015903909248,
+   "ci_mol_bootstrap": [
+    0.8307896746730629,
+    0.9199328023745014
+   ],
+   "ci_cp_pooled_naive": [
+    0.8937862891303266,
+    0.897791316830607
+   ],
+   "median_width_mEh": 1.4529544500957379,
+   "pair_mae_mEh": 0.3559461887665524,
+   "width_over_mae": 4.081949732712714,
+   "frac_mols_cov_lt_80": 0.225,
+   "frac_mols_cov_lt_50": 0.0165,
+   "mol_cov_sd": 0.16316058374154832,
+   "summed_halfwidth_mol_coverage": 0.992,
+   "summed_halfwidth_mol_width_mEh": 34.57131647152955,
+   "rss_halfwidth_mol_coverage": 0.68325,
+   "rss_halfwidth_mol_width_mEh": 7.5624897440768875
+  },
+  "mond_het": {
+   "pair_coverage": 0.8986264805649781,
+   "ci_mol_bootstrap": [
+    0.8153899300978957,
+    0.9138324811218267
+   ],
+   "ci_cp_pooled_naive": [
+    0.8966352386475435,
+    0.9005919639729475
+   ],
+   "median_width_mEh": 1.611766838201717,
+   "pair_mae_mEh": 0.3559461887665524,
+   "width_over_mae": 4.5281193873346846,
+   "frac_mols_cov_lt_80": 0.218,
+   "frac_mols_cov_lt_50": 0.03725,
+   "mol_cov_sd": 0.1980050563316581,
+   "summed_halfwidth_mol_coverage": 0.9725,
+   "summed_halfwidth_mol_width_mEh": 36.76128618773368,
+   "rss_halfwidth_mol_coverage": 0.6885,
+   "rss_halfwidth_mol_width_mEh": 7.942939866118161
+  }
+ }
+}

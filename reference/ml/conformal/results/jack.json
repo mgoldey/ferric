@@ -1,0 +1,169 @@
+{
+ "lomo_mae_mEh": 3.5218656926883933,
+ "molecule_jackknife": {
+  "jackplus_abs": {
+   "covered": 28,
+   "n": 31,
+   "coverage": 0.9032258064516129,
+   "cp_ci": [
+    0.7424609353722645,
+    0.9795801373122078
+   ],
+   "median_width_mEh": 11.806200885062012,
+   "width_over_mae": 3.352257557570239,
+   "halfwidth_over_mae": 1.6761287787851196,
+   "n_clipped": 0,
+   "uncovered": [
+    "CO2",
+    "N2O",
+    "HCOOH"
+   ]
+  },
+  "jackplus_norm": {
+   "covered": 28,
+   "n": 31,
+   "coverage": 0.9032258064516129,
+   "cp_ci": [
+    0.7424609353722645,
+    0.9795801373122078
+   ],
+   "median_width_mEh": 15.140058311015391,
+   "width_over_mae": 4.298874412629383,
+   "halfwidth_over_mae": 2.1494372063146914,
+   "n_clipped": 0,
+   "uncovered": [
+    "BH3",
+    "C2H2",
+    "N2O"
+   ]
+  },
+  "lomo_abs_naive": {
+   "covered": 28,
+   "n": 31,
+   "coverage": 0.9032258064516129,
+   "cp_ci": [
+    0.7424609353722645,
+    0.9795801373122078
+   ],
+   "median_width_mEh": 11.460740491157306,
+   "width_over_mae": 3.2541673905823547,
+   "halfwidth_over_mae": 1.6270836952911774,
+   "uncovered": [
+    "CO2",
+    "N2O",
+    "HCOOH"
+   ]
+  }
+ },
+ "n_enumerated_reactions": 1353,
+ "reaction_split_enumerated": {
+  "abs": {
+   "n_splits": 497,
+   "coverage_mean": 0.8609312039172534,
+   "coverage_sd_over_splits": 0.1518714712738349,
+   "coverage_p05_p95": [
+    0.566926406926407,
+    1.0
+   ],
+   "median_width_mEh": 42.96183657947034,
+   "mae_mEh": 9.22852540563215,
+   "width_over_mae": 4.655330585453102,
+   "mean_n_cal_test": [
+    63.563380281690144,
+    87.4486921529175
+   ]
+  },
+  "norm": {
+   "n_splits": 497,
+   "coverage_mean": 0.8567497697020595,
+   "coverage_sd_over_splits": 0.15793361499070366,
+   "coverage_p05_p95": [
+    0.5337086558761436,
+    1.0
+   ],
+   "median_width_mEh": 33.6021176392345,
+   "mae_mEh": 9.22852540563215,
+   "width_over_mae": 3.6411144968758715,
+   "mean_n_cal_test": [
+    63.563380281690144,
+    87.4486921529175
+   ]
+  }
+ },
+ "documented_reactions": {
+  "n": 11,
+  "lomo_mae_mEh": 2.618191344565532,
+  "raw_dz_mae_mEh": 6.017949149810123,
+  "loo_reaction_covered": 10,
+  "loo_reaction_cp_ci": [
+   0.5872200830116174,
+   0.9977010277861857
+  ],
+  "loo_reaction_median_width_mEh": 23.121485845809197,
+  "loo_reaction_width_over_mae": 8.831090933747634,
+  "propagated_covered": 11,
+  "propagated_cp_ci": [
+   0.7150858470818456,
+   1.0
+  ],
+  "propagated_median_width_mEh": 34.382221473471915,
+  "propagated_width_over_mae": 13.132050697836744,
+  "per_reaction": [
+   {
+    "name": "C2H4+H2->C2H6",
+    "err_mEh": 1.5631305006924001,
+    "prop_halfwidth_mEh": 17.191110736735958
+   },
+   {
+    "name": "CO+H2->H2CO",
+    "err_mEh": 0.6722761602563354,
+    "prop_halfwidth_mEh": 17.191110736735958
+   },
+   {
+    "name": "H2CO+H2->CH3OH",
+    "err_mEh": 4.188246979874077,
+    "prop_halfwidth_mEh": 17.191110736735958
+   },
+   {
+    "name": "CH3OH+H2->CH4+H2O",
+    "err_mEh": 0.7397519568010658,
+    "prop_halfwidth_mEh": 22.921480982314613
+   },
+   {
+    "name": "CO+3H2->CH4+H2O",
+    "err_mEh": 4.120771183329347,
+    "prop_halfwidth_mEh": 34.382221473471915
+   },
+   {
+    "name": "HCN->HNC",
+    "err_mEh": 0.6993555945330465,
+    "prop_halfwidth_mEh": 11.460740491157306
+   },
+   {
+    "name": "HCN+3H2->CH4+NH3",
+    "err_mEh": 1.462751644878163,
+    "prop_halfwidth_mEh": 34.382221473471915
+   },
+   {
+    "name": "C2H4+2H2->2CH4",
+    "err_mEh": 1.5705267077608664,
+    "prop_halfwidth_mEh": 28.651851227893268
+   },
+   {
+    "name": "CO+H2O->CO2+H2",
+    "err_mEh": 11.560742922904598,
+    "prop_halfwidth_mEh": 22.921480982314613
+   },
+   {
+    "name": "C2H2+H2->C2H4 (C2H2 train)",
+    "err_mEh": 1.5502749789346182,
+    "prop_halfwidth_mEh": 17.191110736735958
+   },
+   {
+    "name": "H2CO->CO+H2 (reverse of R2)",
+    "err_mEh": 0.6722761602563354,
+    "prop_halfwidth_mEh": 17.191110736735958
+   }
+  ]
+ }
+}
