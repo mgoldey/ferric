@@ -166,11 +166,12 @@ class Problem:
         return Problem(sp, e_core, K, sp.gem_from_full(K))
 
 
-def adjoint_matrix(prob: Problem, YQ, YG):
+def adjoint_matrix(prob: Problem, YQ, YG, _mut=(1.0, 1.0, 1.0, 1.0)):
     """Geminal matrix M with  tr(K D) - <YQ,Q(D)> - <YG,G(D)> = const + tr(M D).
 
     YQ: (ng,ng) symmetric PSD (geminal basis); YG: (n^2,n^2) symmetric PSD (ordered-pair basis).
-    Returns (M, const)."""
+    Returns (M, const).  `_mut` scales the four adjoint terms (gamma_Q, D_Q, gamma_G, D_G): test-only
+    hook for the negative-control mutation test; leave at 1."""
     sp = prob.sp
     n, N = sp.n, sp.N
     C = prob.K.copy()
@@ -179,7 +180,7 @@ def adjoint_matrix(prob: Problem, YQ, YG):
         Yf = sp.full_from_gem(YQ)
         # coefficient of gamma[r,p] is -sum_q Y[p,q,r,q]  (w[r,p] in C_from_gamma_coeff)
         wQ = -np.einsum("pqrq->rp", Yf)
-        C = C - C_from_gamma_coeff(wQ, N) - Yf.transpose(2, 3, 0, 1)
+        C = C - _mut[0] * C_from_gamma_coeff(wQ, N) - _mut[1] * Yf.transpose(2, 3, 0, 1)
         const -= np.trace(YQ)
     if YG is not None:
         Y4 = YG.reshape(n, n, n, n)  # [p,q,r,s]
@@ -190,14 +191,14 @@ def adjoint_matrix(prob: Problem, YQ, YG):
             - np.einsum("acdb->abcd", Y4)
             + np.einsum("bcda->abcd", Y4)
         )
-        C = C - C_from_gamma_coeff(wG, N) - CD
+        C = C - _mut[2] * C_from_gamma_coeff(wG, N) - _mut[3] * CD
     return sp.gem_from_full(C), const
 
 
-def bound(prob: Problem, YQ, YG, want_vecs=False):
+def bound(prob: Problem, YQ, YG, want_vecs=False, _mut=(1.0, 1.0, 1.0, 1.0)):
     """Certified lower bound on E_FCI (total energy incl. e_core)."""
     sp = prob.sp
-    M, const = adjoint_matrix(prob, YQ, YG)
+    M, const = adjoint_matrix(prob, YQ, YG, _mut)
     val = prob.e_core + const
     vecs = []
     for b, idx in enumerate(sp.gblocks):

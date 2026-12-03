@@ -1,0 +1,4 @@
+LiH x=1.3: start bound loss 56.13 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 55 / 131 ; cold 908 / None ; (warm end 0.145, cold end 0.510 mEh after 319 / 1422 evals)
+LiH x=1.7: start bound loss 0.84 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 1 / 57 ; cold 936 / None ; (warm end 0.088, cold end 0.469 mEh after 182 / 1372 evals)
+LiH x=2.1: start bound loss 0.70 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 1 / 159 ; cold 1271 / None ; (warm end 0.062, cold end 0.541 mEh after 236 / 1357 evals)
+LiH x=2.5: start bound loss 55.81 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 97 / 365 ; cold 1296 / None ; (warm end 0.076, cold end 0.622 mEh after 419 / 1376 evals)

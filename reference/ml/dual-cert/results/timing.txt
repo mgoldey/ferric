@@ -1,0 +1,6 @@
+system  n_spin_orb  geminals  one-shot bound (ms, 1 thread)   reference SDP (Clarabel, s; loaded 4-core box)
+H4           8         28                  0.3                              1
+H6          12         66                  0.9                            125
+LiH         12         66                  0.9                            108
+H2O         14         91                  1.5                            426
+N2          20        190                 19.9                            n/a

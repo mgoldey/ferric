@@ -1,0 +1,3 @@
+mo        transfer 1.0 -> 1.05: bound -4.208098  E_DQG -2.155902  loss 2052.2 mEh
+mo+signs  transfer 1.0 -> 1.05: bound -2.386183  E_DQG -2.155902  loss 230.3 mEh
+lowdin    transfer 1.0 -> 1.05: bound -2.379776  E_DQG -2.155902  loss 223.9 mEh

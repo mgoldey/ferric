@@ -34,6 +34,14 @@ def to_lowdin(mol, bs, h, eri, C):
     return hL, eL
 
 
+def mo_in_lowdin(mol, bs, C):
+    """Active RHF MOs expressed in the Loewdin AO basis (columns); used to sign-align MO frames."""
+    from ferric import AoIntegrals
+    S = AoIntegrals(mol, bs).overlap()
+    w, v = np.linalg.eigh(S)
+    return ((v * np.sqrt(w)) @ v.T) @ C
+
+
 def system(name, x, with_rdm=True, frame="mo"):
     el, xyz = geometry(name, x)
     mol = Molecule.from_arrays(el, xyz)
@@ -49,7 +57,7 @@ def system(name, x, with_rdm=True, frame="mo"):
     if frame == "lowdin":
         h, eri = to_lowdin(mol, bs, h, eri, r.mo_coeff_active)
     return dict(h=h, eri=eri, e_core=r.e_core, na=ne//2, nb=ne//2,
-                e_fci=r.e_total, e_hf=r.rhf_energy, res=r, name=name, x=x)
+                e_fci=r.e_total, e_hf=r.rhf_energy, res=r, T=mo_in_lowdin(mol, bs, r.mo_coeff_active), name=name, x=x)
 
 def problem(s):
     return dc.Problem.build(s["h"], s["eri"], s["e_core"], s["na"], s["nb"])

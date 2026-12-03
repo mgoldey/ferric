@@ -2,12 +2,6 @@
 import sys, time, numpy as np
 import dualcert as dc, systems as S
 
-def fock_fci(prob, na, nb):
-    """Independent FCI: Jordan-Wigner dense H in the (na,nb) sector (n<=10 spin orbitals)."""
-    sp = prob.sp; n = sp.n
-    h_so, V = None, None
-    return None
-
 sysname = sys.argv[1] if len(sys.argv) > 1 else "H4"
 ntr = int(sys.argv[2]) if len(sys.argv) > 2 else 3000
 s = S.system(sysname, 1.0 if sysname.startswith("H") else 1.6)

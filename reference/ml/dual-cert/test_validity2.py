@@ -6,8 +6,11 @@ import dualcert as dc, systems as S, opt
 from gen_labels import label
 
 name, x = sys.argv[1], float(sys.argv[2]); ntr = int(sys.argv[3]) if len(sys.argv) > 3 else 3000
-d = label(name, x); s = S.system(name, x, with_rdm=False, frame="lowdin"); prob = S.problem(s); sp = prob.sp
-assert abs(d["e_fci"] - s["e_fci"]) < 1e-10
+s = S.system(name, x, with_rdm=False, frame="lowdin"); prob = S.problem(s); sp = prob.sp
+if name == "N2":   # no reference SDP at this size: perturb the own-optimiser dual instead
+    d = dict(np.load(f"/home/user/ferric-ml/ms-dual-cert/labels/bigopt_N2_{x:.3f}.npz")); d["e_dqg"] = float(d["bound"])
+else:
+    d = label(name, x); assert abs(d["e_fci"] - s["e_fci"]) < 1e-10
 rng = np.random.default_rng(7)
 YQ0, YG0 = dc.psd_project(sp, d["YQ"], d["YG"])
 base = dc.bound(prob, YQ0, YG0)
