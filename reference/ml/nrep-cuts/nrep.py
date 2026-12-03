@@ -308,6 +308,7 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
     for idx in sp.hblocks:
         E = Gm[idx][:, idx]; cons.append((E + E.T) / 2 >> 0)
     cons.append(T2.contraction(spin_resolved) @ z == 0)
+    fullcons = {}
     for kc in full:
         kind, only = (kc, None) if isinstance(kc, str) else kc
         for ci, idx in enumerate(T2.classes):
@@ -317,7 +318,8 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
             Mx = cp.reshape(A @ z + c, (d, d), order="C")
             Wc = T2.W[ci]
             Mr = Wc.T @ ((Mx + Mx.T) / 2) @ Wc
-            cons.append((Mr + Mr.T) / 2 >> 0)
+            cfull = (Mr + Mr.T) / 2 >> 0
+            cons.append(cfull); fullcons[(kind, ci)] = cfull
     if cuts:
         rows, ks = [], []
         by = {}
@@ -339,7 +341,8 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
     pr = cp.Problem(cp.Minimize(obj), cons)
     pr.solve(solver=solver, verbose=verbose, **(dict(tol_gap_abs=tol, tol_gap_rel=tol, tol_feas=tol, max_iter=max_iter) if solver == "CLARABEL" else dict(eps=tol, max_iters=200000)), **kw)
     zval = np.asarray(z.value) if z.value is not None else None
-    return dict(e=prob.e_core + pr.value if pr.value is not None else None, z=zval, status=pr.status, time=time.time() - t0)
+    duals = {k: np.asarray(c.dual_value) for k, c in fullcons.items()} if fullcons else {}
+    return dict(e=prob.e_core + pr.value if pr.value is not None else None, z=zval, status=pr.status, time=time.time() - t0, duals=duals)
 
 
 def min_eigs(T2, z):
