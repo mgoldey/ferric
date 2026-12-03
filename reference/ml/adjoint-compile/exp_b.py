@@ -48,7 +48,7 @@ def bases(case, bbar=None, eps_w=None):
     # MP2-denominator weighted: only for the ov block
     eo = case.eps[: case.no]
     ev = case.eps[case.no :]
-    dl = (ev[None, :] - eo[:, None])  # (no, nv)
+    dl = ev[None, :] - eo[:, None]  # (no, nv)
     Bw = ov / np.sqrt(dl)[None]
     out["naf_d"] = order_eig(Bw.reshape(P, -1) @ Bw.reshape(P, -1).T)
     if bbar is not None:
@@ -65,7 +65,10 @@ def direction_contribs(case, U, bbar, second_order=True, oracle=False):
     pred, exact = np.zeros(P), np.zeros(P)
     for p in range(P):
         u = U[:, p]
-        dd = {n: -np.einsum("P,Q,Qxy->Pxy", u, u, case.base[i]) for n, i in case.bidx.items()}
+        dd = {
+            n: -np.einsum("P,Q,Qxy->Pxy", u, u, case.base[i])
+            for n, i in case.bidx.items()
+        }
         first = sum(float((bbar[n] * dd[n]).sum()) for n in dd)
         sec = 0.0
         if second_order and case.method in ("mp2", "mp3"):
@@ -114,17 +117,33 @@ def main():
     res = {}
     for name, (w, U) in B.items():
         errs = scan(case, U, ks)
-        res[name] = dict(errs=errs.tolist(), **{f"k_{t:g}": k_at(ks, errs, t) for t in TOLS})
-        print(f"{mol} {meth} {name:6s}", {t: res[name][f"k_{t:g}"] for t in TOLS}, f"{time.time()-t0:.0f}s", flush=True)
+        res[name] = dict(
+            errs=errs.tolist(), **{f"k_{t:g}": k_at(ks, errs, t) for t in TOLS}
+        )
+        print(
+            f"{mol} {meth} {name:6s}",
+            {t: res[name][f"k_{t:g}"] for t in TOLS},
+            f"{time.time() - t0:.0f}s",
+            flush=True,
+        )
     # per-direction contributions in the Frobenius eigenbasis: adjoint (1st + 2nd order) vs exact
-    if meth in ("mp2", "mp3") and (meth == "mp2" or P <= 100):  # C2H4 mp3: jvp-of-vjp OOMs
+    if meth in ("mp2", "mp3") and (
+        meth == "mp2" or P <= 100
+    ):  # C2H4 mp3: jvp-of-vjp OOMs
         Ug = B["frob"][1]
         pred, exact = direction_contribs(case, Ug, bbar, True, oracle=True)
         for name, score in (("adj2", pred), ("oracle", exact)):
             o = np.argsort(-np.abs(score))
             errs = scan(case, Ug[:, o], ks)
-            res[name] = dict(errs=errs.tolist(), **{f"k_{t:g}": k_at(ks, errs, t) for t in TOLS})
-            print(f"{mol} {meth} {name:6s}", {t: res[name][f"k_{t:g}"] for t in TOLS}, f"{time.time()-t0:.0f}s", flush=True)
+            res[name] = dict(
+                errs=errs.tolist(), **{f"k_{t:g}": k_at(ks, errs, t) for t in TOLS}
+            )
+            print(
+                f"{mol} {meth} {name:6s}",
+                {t: res[name][f"k_{t:g}"] for t in TOLS},
+                f"{time.time() - t0:.0f}s",
+                flush=True,
+            )
         res["_dir"] = dict(pred=pred.tolist(), exact=exact.tolist())
     # second pass for the adjoint ordering: adjoints at the compressed point
     for k0 in (res["adj"]["k_1e-05"] or P // 2,):
@@ -136,14 +155,31 @@ def main():
         Mmid = sum(b @ bb2[n].reshape(P, -1).T for n, b in blocks_mat(case))
         w, U = order_eig(Mmid, by_abs=True)
         errs = scan(case, U, ks)
-        res["adjmid"] = dict(errs=errs.tolist(), k0=k0, **{f"k_{t:g}": k_at(ks, errs, t) for t in TOLS})
-        print(f"{mol} {meth} adjmid", {t: res["adjmid"][f"k_{t:g}"] for t in TOLS}, flush=True)
+        res["adjmid"] = dict(
+            errs=errs.tolist(), k0=k0, **{f"k_{t:g}": k_at(ks, errs, t) for t in TOLS}
+        )
+        print(
+            f"{mol} {meth} adjmid",
+            {t: res["adjmid"][f"k_{t:g}"] for t in TOLS},
+            flush=True,
+        )
     # first-order predicted error curve for adj ordering (certificate vs realised)
     w = B["adj"][0]
     pred = [float(-w[k:].sum()) for k in ks]
-    out = dict(mol=mol, method=meth, e0=case.e0, ref=case.ref, naux=P, ks=ks, naux_total=P, res=res, adj_pred=pred, seconds=time.time() - t0)
+    out = dict(
+        mol=mol,
+        method=meth,
+        e0=case.e0,
+        ref=case.ref,
+        naux=P,
+        ks=ks,
+        naux_total=P,
+        res=res,
+        adj_pred=pred,
+        seconds=time.time() - t0,
+    )
     json.dump(out, open(f"results/exp_b_{mol}_{meth}.json", "w"))
-    print("done", mol, meth, f"{time.time()-t0:.0f}s")
+    print("done", mol, meth, f"{time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":

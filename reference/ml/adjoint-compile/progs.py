@@ -75,7 +75,11 @@ class Method:
     def adjoints(self, base, deltas=None):
         """(E, {site: Xbar}, [dE/dbase_k]) at the given perturbation point."""
         if self._adj is None:
-            self._adj = ta.vjp(self.prog, wrt=range(len(self.base_shapes) + len(self.sites)), primal=True)
+            self._adj = ta.vjp(
+                self.prog,
+                wrt=range(len(self.base_shapes) + len(self.sites)),
+                primal=True,
+            )
         d = self.zeros() if deltas is None else deltas
         res = self._adj(*base, *d, 1.0)
         e = float(np.asarray(res[0]).reshape(-1)[0])
@@ -94,12 +98,22 @@ def delta_so(eps, no):
     """Delta_ijab = e_a + e_b - e_i - e_j over spin orbitals ordered [alpha..., beta...]."""
     eo = np.concatenate([eps[:no], eps[:no]])
     ev = np.concatenate([eps[no:], eps[no:]])
-    return ev[None, None, :, None] + ev[None, None, None, :] - eo[:, None, None, None] - eo[None, :, None, None]
+    return (
+        ev[None, None, :, None]
+        + ev[None, None, None, :]
+        - eo[:, None, None, None]
+        - eo[None, :, None, None]
+    )
 
 
 def delta_sp(eps, no):
     eo, ev = eps[:no], eps[no:]
-    return ev[None, None, :, None] + ev[None, None, None, :] - eo[:, None, None, None] - eo[None, :, None, None]
+    return (
+        ev[None, None, :, None]
+        + ev[None, None, None, :]
+        - eo[:, None, None, None]
+        - eo[None, :, None, None]
+    )
 
 
 def spin_expanders(n):
@@ -109,7 +123,9 @@ def spin_expanders(n):
 
 
 def _anti(t):
-    return 0.25 * (t - t.transpose(0, 1, 3, 2) - t.transpose(1, 0, 2, 3) + t.transpose(1, 0, 3, 2))
+    return 0.25 * (
+        t - t.transpose(0, 1, 3, 2) - t.transpose(1, 0, 2, 3) + t.transpose(1, 0, 3, 2)
+    )
 
 
 def _p_ij(x):
@@ -121,7 +137,9 @@ def _p_ab(x):
 
 
 def _p_both(x):
-    return x - x.transpose(1, 0, 2, 3) - x.transpose(0, 1, 3, 2) + x.transpose(1, 0, 3, 2)
+    return (
+        x - x.transpose(1, 0, 2, 3) - x.transpose(0, 1, 3, 2) + x.transpose(1, 0, 3, 2)
+    )
 
 
 # --------------------------------------------------------------------------
@@ -153,9 +171,15 @@ def mp2_base(d):
 
 def _expand(Eoa, Eob, Eva, Evb, Boo, Bov, Bvv):
     def two(L1, L2, B, R1, R2):
-        return contract("ix,Pij,jy->Pxy", L1, B, R1) + contract("ix,Pij,jy->Pxy", L2, B, R2)
+        return contract("ix,Pij,jy->Pxy", L1, B, R1) + contract(
+            "ix,Pij,jy->Pxy", L2, B, R2
+        )
 
-    return two(Eoa, Eob, Boo, Eoa, Eob), two(Eoa, Eob, Bov, Eva, Evb), two(Eva, Evb, Bvv, Eva, Evb)
+    return (
+        two(Eoa, Eob, Boo, Eoa, Eob),
+        two(Eoa, Eob, Bov, Eva, Evb),
+        two(Eva, Evb, Bvv, Eva, Evb),
+    )
 
 
 def _terms(inj, Poo, Pov, Pvv, t):
@@ -186,7 +210,16 @@ def mp3_fn(inj, Boo, Bov, Bvv, Dl, Eoa, Eob, Eva, Evb):
 
 def mp3_method(no, nv, naux):
     n, v = 2 * no, 2 * nv
-    sh = [(naux, no, no), (naux, no, nv), (naux, nv, nv), (n, n, v, v), (no, n), (no, n), (nv, v), (nv, v)]
+    sh = [
+        (naux, no, no),
+        (naux, no, nv),
+        (naux, nv, nv),
+        (n, n, v, v),
+        (no, n),
+        (no, n),
+        (nv, v),
+        (nv, v),
+    ]
     return Method(mp3_fn, sh, "mp3")
 
 
@@ -235,7 +268,17 @@ def cc_methods(no, nv, naux, quadratic):
     """(residual Method, energy Method). Sites of the energy method are only the
     B blocks and K (the residual's own intermediates enter through lambda)."""
     n, v = 2 * no, 2 * nv
-    sh = [(n, n, v, v), (naux, no, no), (naux, no, nv), (naux, nv, nv), (n, n, v, v), (no, n), (no, n), (nv, v), (nv, v)]
+    sh = [
+        (n, n, v, v),
+        (naux, no, no),
+        (naux, no, nv),
+        (naux, nv, nv),
+        (n, n, v, v),
+        (no, n),
+        (no, n),
+        (nv, v),
+        (nv, v),
+    ]
     res = Method(cc_residual_fn(quadratic), sh, "ccd_res" if quadratic else "lccd_res")
     en = Method(cc_energy_fn, sh, "cc_energy", sites=res.sites)
     return res, en
@@ -294,7 +337,9 @@ def solve_cc(res: Method, base, d=None, tol=1e-12):
 
 
 def _anti_np(t):
-    return 0.25 * (t - t.transpose(0, 1, 3, 2) - t.transpose(1, 0, 2, 3) + t.transpose(1, 0, 3, 2))
+    return 0.25 * (
+        t - t.transpose(0, 1, 3, 2) - t.transpose(1, 0, 2, 3) + t.transpose(1, 0, 3, 2)
+    )
 
 
 class Implicit:
@@ -318,7 +363,14 @@ class Implicit:
         dl = base[3]
 
         def F(lam):
-            return np.asarray(self._rt(t, *x, lam)[0] if isinstance(self._rt(t, *x, lam), (tuple, list)) else self._rt(t, *x, lam)) + gt
+            return (
+                np.asarray(
+                    self._rt(t, *x, lam)[0]
+                    if isinstance(self._rt(t, *x, lam), (tuple, list))
+                    else self._rt(t, *x, lam)
+                )
+                + gt
+            )
 
         lam = diis_fixed_point(F, -gt / dl, dl, tol)
         full = self._ra(t, *x, lam)

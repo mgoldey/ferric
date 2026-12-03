@@ -45,7 +45,9 @@ class Case:
         if self.method in ("mp2", "mp3"):
             return self.m.energy(base)
         t = progs.solve_cc(self.res, base)
-        return float(np.asarray(self.en.prog(t, *base, *self.en.zeros())).reshape(-1)[0])
+        return float(
+            np.asarray(self.en.prog(t, *base, *self.en.zeros())).reshape(-1)[0]
+        )
 
     def adjoints(self):
         """E and {block: dE/dB} (total derivative)."""

@@ -68,7 +68,10 @@ def summarize(rows, label=""):
     for k in ("fp", "rank", "screen", "slab"):
         rs = [r for r in rows if r["kind"] == k and 1e-8 <= abs(r["actual"]) < 1e-4]
         if len(rs) >= 3:
-            kinds[k] = dict(first=_stats(rs, "pred1"), **({"second": _stats(rs, "pred2")} if "pred2" in rs[0] else {}))
+            kinds[k] = dict(
+                first=_stats(rs, "pred1"),
+                **({"second": _stats(rs, "pred2")} if "pred2" in rs[0] else {}),
+            )
     out["by kind, actual in [1e-8,1e-4)"] = kinds
     return out
 
@@ -96,8 +99,20 @@ def run_explicit(mol, meth, n, seed):
         actual = m.energy(base, ds) - e0
         pred1 = float((gs[site] * dx).sum())
         pred2 = pred1 + 0.5 * m.hessian_form(base, site, dx)
-        rows.append(dict(site=site, kind=kind, params={a: (b if not isinstance(b, np.generic) else b.item()) for a, b in params.items()},
-                         rel=float(np.linalg.norm(dx) / np.linalg.norm(x)), pred1=pred1, pred2=pred2, actual=actual))
+        rows.append(
+            dict(
+                site=site,
+                kind=kind,
+                params={
+                    a: (b if not isinstance(b, np.generic) else b.item())
+                    for a, b in params.items()
+                },
+                rel=float(np.linalg.norm(dx) / np.linalg.norm(x)),
+                pred1=pred1,
+                pred2=pred2,
+                actual=actual,
+            )
+        )
     return e0, rows, time.time() - t0
 
 
@@ -126,13 +141,36 @@ def run_implicit(mol, meth, n, seed):
         try:
             t2 = progs.solve_cc_hooked(res, base, hooks)
         except RuntimeError:  # the approximated residual has no converged solution
-            rows.append(dict(site=site, kind=kind, diverged=True, pred1=0.0, naive=0.0, actual=float("nan"), rel=0.0, params={}))
+            rows.append(
+                dict(
+                    site=site,
+                    kind=kind,
+                    diverged=True,
+                    pred1=0.0,
+                    naive=0.0,
+                    actual=float("nan"),
+                    rel=0.0,
+                    params={},
+                )
+            )
             continue
         actual = progs.eager(en, t2, *base, hooks=hooks) - val
         pred1 = float((gtot[nb + j] * dx).sum())
         naive = float((gnaive[nb + j] * dx).sum())
-        rows.append(dict(site=site, kind=kind, params={a: (b if not isinstance(b, np.generic) else b.item()) for a, b in params.items()},
-                         rel=float(np.linalg.norm(dx) / np.linalg.norm(x)), pred1=pred1, naive=naive, actual=actual))
+        rows.append(
+            dict(
+                site=site,
+                kind=kind,
+                params={
+                    a: (b if not isinstance(b, np.generic) else b.item())
+                    for a, b in params.items()
+                },
+                rel=float(np.linalg.norm(dx) / np.linalg.norm(x)),
+                pred1=pred1,
+                naive=naive,
+                actual=actual,
+            )
+        )
     return val, rows, time.time() - t0
 
 
@@ -149,7 +187,20 @@ def main():
         nv_rows = [dict(r, pred1=r["naive"]) for r in rows]
         s["naive_fixed_t_all"] = summarize(nv_rows)
     f = f"results/exp_a_{mol}_{meth}.json"
-    json.dump(dict(mol=mol, method=meth, e0=e0, n=n, seed=seed, seconds=dt, summary=s, rows=rows), open(f, "w"), indent=1)
+    json.dump(
+        dict(
+            mol=mol,
+            method=meth,
+            e0=e0,
+            n=n,
+            seed=seed,
+            seconds=dt,
+            summary=s,
+            rows=rows,
+        ),
+        open(f, "w"),
+        indent=1,
+    )
     print(f"{mol} {meth} E={e0:.8f} n={n} {dt:.0f}s -> {f}")
     print(json.dumps(s, indent=1))
 

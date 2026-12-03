@@ -11,10 +11,14 @@ import numpy as np
 
 import ferric
 
-CACHE = Path(os.environ.get("ADJC_CACHE", "/home/user/ferric-ml/ms-adjoint-compile/cache"))
+CACHE = Path(
+    os.environ.get("ADJC_CACHE", "/home/user/ferric-ml/ms-adjoint-compile/cache")
+)
 
 WATER = "3\n\nO 0 0 0.117\nH 0 0.757 -0.467\nH 0 -0.757 -0.467\n"
-AMMONIA = "4\n\nN 0.0 0.0 0.12\nH 0.0 0.94 -0.28\nH 0.81 -0.47 -0.28\nH -0.81 -0.47 -0.28\n"
+AMMONIA = (
+    "4\n\nN 0.0 0.0 0.12\nH 0.0 0.94 -0.28\nH 0.81 -0.47 -0.28\nH -0.81 -0.47 -0.28\n"
+)
 ETHYLENE = (
     "6\n\nC 0.6695 0 0\nC -0.6695 0 0\n"
     "H 1.2323 0.9289 0\nH 1.2323 -0.9289 0\nH -1.2323 0.9289 0\nH -1.2323 -0.9289 0\n"
@@ -30,7 +34,10 @@ def load(name: str, with_cc: bool = False):
     if f.exists():
         d = dict(np.load(f))
         if not with_cc or "e_ccd" in d:
-            return {k: (np.asarray(v).item() if np.ndim(v) == 0 else v) for k, v in d.items()}
+            return {
+                k: (np.asarray(v).item() if np.ndim(v) == 0 else v)
+                for k, v in d.items()
+            }
     mol = ferric.Molecule.from_xyz_string(MOLECULES[name])
     bs = ferric.BasisSet.bundled("cc-pvdz")
     aux = ferric.BasisSet.bundled("cc-pvdz-ri")
@@ -63,5 +70,5 @@ def load(name: str, with_cc: bool = False):
         rc = ferric.run_ccd(mol, bs, aux, **kw)
         d["e_ccd"] = rc.correlation_energy
     np.savez(f, **d)
-    print(f"[{name}] cached {f} in {time.time()-t0:.1f}s", flush=True)
+    print(f"[{name}] cached {f} in {time.time() - t0:.1f}s", flush=True)
     return {k: (np.asarray(v).item() if np.ndim(v) == 0 else v) for k, v in d.items()}

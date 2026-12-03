@@ -54,7 +54,9 @@ class Setup:
         self.e0 = progs.eager(c.m, *c.base, record=self.rec)
         e, self.gs, _ = c.m.adjoints(c.base)
         assert abs(e - self.e0) < 1e-10
-        self.ks = sorted({max(2, int(round(f * self.P))) for f in AUX_FRAC}, reverse=True)
+        self.ks = sorted(
+            {max(2, int(round(f * self.P))) for f in AUX_FRAC}, reverse=True
+        )
         self.t1 = self.rec["t1"]
         self.nnz0 = int((np.abs(self.t1) > 1e-14).sum())
         self._flop_cache = {}
@@ -70,7 +72,12 @@ class Setup:
     def stage_flops(self, s, kdims):
         n, v = self.n, self.v
         kov, koo, kvv = kdims
-        key = (s, kov if s in ("K", "Ring1") else None, koo if s in ("Oooo", "Ring2") else None, kvv if s in ("Lad", "Ring2") else None)
+        key = (
+            s,
+            kov if s in ("K", "Ring1") else None,
+            koo if s in ("Oooo", "Ring2") else None,
+            kvv if s in ("Lad", "Ring2") else None,
+        )
         if key in self._flop_cache:
             return self._flop_cache[key]
         shp = {
@@ -115,7 +122,9 @@ class Setup:
         kind, val = opt
         if kind == "screen":
             tau = val * np.abs(self.t1).max()
-            return (lambda t, tau=tau: np.where(np.abs(t) < tau, 0.0, t)), float((np.abs(self.t1) >= tau).sum()) / self.nnz0
+            return (lambda t, tau=tau: np.where(np.abs(t) < tau, 0.0, t)), float(
+                (np.abs(self.t1) >= tau).sum()
+            ) / self.nnz0
         rows, frac = (0, 1), val
         fn = lambda t, frac=frac: approx.low_rank(t, rows, frac)[0]
         m = self.n * self.n
@@ -179,9 +188,18 @@ def plan_search(S, T, tol, order=1, allow_f32=True):
         kd = (ks[b], ks[a], ks[c])
         for s in STAGES:
             fl[s][a, b, c] = S.stage_flops(s, kd)
-    e_aux = ea["Boo"][:, None, None] + ea["Bov"][None, :, None] + ea["Bvv"][None, None, :]
+    e_aux = (
+        ea["Boo"][:, None, None] + ea["Bov"][None, :, None] + ea["Bvv"][None, None, :]
+    )
     best = None
-    subsets = [()] if not allow_f32 else [tuple(s for s, on in zip(STAGES, bits) if on) for bits in itertools.product((0, 1), repeat=5)]
+    subsets = (
+        [()]
+        if not allow_f32
+        else [
+            tuple(s for s, on in zip(STAGES, bits) if on)
+            for bits in itertools.product((0, 1), repeat=5)
+        ]
+    )
     for fs in subsets:
         efs = sum(ef[s] for s in fs)
         cost = np.zeros((nk, nk, nk, len(tm)))
@@ -193,7 +211,13 @@ def plan_search(S, T, tol, order=1, allow_f32=True):
         idx = np.unravel_index(np.argmin(cost), cost.shape)
         if np.isfinite(cost[idx]) and (best is None or cost[idx] < best[0]):
             a, b, c, j = idx
-            best = (float(cost[idx]), (ks[a], ks[b], ks[c]), fs, T["t1"][j][0], float(err[idx]))
+            best = (
+                float(cost[idx]),
+                (ks[a], ks[b], ks[c]),
+                fs,
+                T["t1"][j][0],
+                float(err[idx]),
+            )
     return best
 
 
@@ -202,10 +226,16 @@ def uniform_search(S, tol, coarse=False):
     k directions for all blocks, one t1 screening threshold, float32 on all stages or off."""
     c = S.case
     P = S.P
-    G = sum(c.base[c.bidx[b]].reshape(P, -1) @ c.base[c.bidx[b]].reshape(P, -1).T for b in BLK)
+    G = sum(
+        c.base[c.bidx[b]].reshape(P, -1) @ c.base[c.bidx[b]].reshape(P, -1).T
+        for b in BLK
+    )
     ov = c.base[c.bidx["Bov"]].reshape(P, -1)
     Wm = ov @ ov.T
-    bases = {"frob": np.linalg.eigh(G)[1][:, ::-1], "naf": np.linalg.eigh(Wm)[1][:, ::-1]}
+    bases = {
+        "frob": np.linalg.eigh(G)[1][:, ::-1],
+        "naf": np.linalg.eigh(Wm)[1][:, ::-1],
+    }
     t1opts = [None] + [("screen", x) for x in SCREEN]
     res = []
     for bn, U in bases.items():
@@ -214,12 +244,18 @@ def uniform_search(S, tol, coarse=False):
                 for f32 in ((), STAGES):
                     err = S.realise((k, k, k), f32, o, common=U)
                     cost = S.cost((k, k, k), f32, S.t1_fn(o)[1])
-                    res.append(dict(basis=bn, k=k, t1=o, f32=bool(f32), err=err, cost=cost))
+                    res.append(
+                        dict(basis=bn, k=k, t1=o, f32=bool(f32), err=err, cost=cost)
+                    )
     return res
 
 
 def best_of(res, tol, **filt):
-    cand = [r for r in res if abs(r["err"]) <= tol and all(r[a] == b for a, b in filt.items())]
+    cand = [
+        r
+        for r in res
+        if abs(r["err"]) <= tol and all(r[a] == b for a, b in filt.items())
+    ]
     return min(cand, key=lambda r: r["cost"]) if cand else None
 
 
@@ -227,13 +263,29 @@ def main():
     mol = sys.argv[1]
     t0 = time.time()
     S = Setup(mol)
-    print(f"setup {time.time()-t0:.0f}s", flush=True)
+    print(f"setup {time.time() - t0:.0f}s", flush=True)
     T = S.tables()
-    print(f"tables {time.time()-t0:.0f}s", flush=True)
+    print(f"tables {time.time() - t0:.0f}s", flush=True)
     full = S.cost((S.P, S.P, S.P), (), 1.0)
-    out = dict(mol=mol, e0=S.e0, naux=S.P, ks=S.ks, full_flops=full, tables={"aux": T["aux"], "f32": T["f32"], "t1": [(str(r[0]), r[1], r[2], r[3]) for r in T["t1"]]}, plans={})
-    print(f"{mol}: modelled FLOPs of the exact program {full:.3e}; tables {time.time()-t0:.0f}s", flush=True)
+    out = dict(
+        mol=mol,
+        e0=S.e0,
+        naux=S.P,
+        ks=S.ks,
+        full_flops=full,
+        tables={
+            "aux": T["aux"],
+            "f32": T["f32"],
+            "t1": [(str(r[0]), r[1], r[2], r[3]) for r in T["t1"]],
+        },
+        plans={},
+    )
+    print(
+        f"{mol}: modelled FLOPs of the exact program {full:.3e}; tables {time.time() - t0:.0f}s",
+        flush=True,
+    )
     import os
+
     uf = f"results/knap_uniform_{mol}.json"
     if os.path.exists(uf):
         uni = json.load(open(uf))
@@ -242,7 +294,7 @@ def main():
     else:
         uni = uniform_search(S, 1e-4)
         json.dump(uni, open(uf, "w"))
-    print(f"uniform grid {len(uni)} evaluated {time.time()-t0:.0f}s", flush=True)
+    print(f"uniform grid {len(uni)} evaluated {time.time() - t0:.0f}s", flush=True)
     out["uniform_grid_n"] = len(uni)
     for tol in (1e-6, 1e-5):
         row = {}
@@ -250,21 +302,50 @@ def main():
             allow = kw.get("f32", True)
             for order in (1, 2):
                 pl = plan_search(S, T, tol, order, allow_f32=allow)
-                print(f"  search tol={tol:g} order={order} {label} {time.time()-t0:.0f}s", flush=True)
+                print(
+                    f"  search tol={tol:g} order={order} {label} {time.time() - t0:.0f}s",
+                    flush=True,
+                )
                 if pl is None:
                     continue
                 c, ks, fs, t1o, cert = pl
                 real = S.realise(ks, fs, t1o)
-                row[f"knapsack order{order} [{label}]"] = dict(cost=c, rel_cost=c / full, ks=ks, f32=fs, t1=str(t1o), certificate=cert, realised=real)
+                row[f"knapsack order{order} [{label}]"] = dict(
+                    cost=c,
+                    rel_cost=c / full,
+                    ks=ks,
+                    f32=fs,
+                    t1=str(t1o),
+                    certificate=cert,
+                    realised=real,
+                )
             bu = best_of(uni, tol, **kw)
             if bu:
-                row[f"uniform [{label}]"] = dict(cost=bu["cost"], rel_cost=bu["cost"] / full, basis=bu["basis"], k=bu["k"], t1=str(bu["t1"]), f32=bu["f32"], realised=bu["err"])
+                row[f"uniform [{label}]"] = dict(
+                    cost=bu["cost"],
+                    rel_cost=bu["cost"] / full,
+                    basis=bu["basis"],
+                    k=bu["k"],
+                    t1=str(bu["t1"]),
+                    f32=bu["f32"],
+                    realised=bu["err"],
+                )
         out["plans"][f"{tol:g}"] = row
         print(f"tol {tol:g} Eh", flush=True)
         for k, v in row.items():
-            print("  ", k, json.dumps({a: (round(b, 4) if isinstance(b, float) else b) for a, b in v.items()}), flush=True)
+            print(
+                "  ",
+                k,
+                json.dumps(
+                    {
+                        a: (round(b, 4) if isinstance(b, float) else b)
+                        for a, b in v.items()
+                    }
+                ),
+                flush=True,
+            )
     json.dump(out, open(f"results/knapsack_{mol}.json", "w"), indent=1, default=str)
-    print(f"done {time.time()-t0:.0f}s")
+    print(f"done {time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":

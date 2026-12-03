@@ -65,7 +65,11 @@ def random_approx(rng, x):
             if 0 < len(rows) < nd:
                 break
         frac = float(10 ** rng.uniform(-1.3, -0.01))
-        return "rank", {"rows": rows, "frac": frac}, lambda v: low_rank(v, rows, frac)[0]
+        return (
+            "rank",
+            {"rows": rows, "frac": frac},
+            lambda v: low_rank(v, rows, frac)[0],
+        )
     if kind == "slab" and x.ndim >= 2:
         axis = int(rng.integers(0, x.ndim))
         frac = float(rng.uniform(0.02, 0.6))
