@@ -371,8 +371,10 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
     for kind, ci, V in subspaces:
         A, c = T2.map(kind, ci); d = len(T2.classes[ci]); m = V.shape[1]
         Ssub, csub = sub_map(A, c, V)
-        Mx = cp.reshape(Ssub @ z + csub, (m, m), order="C")
-        cons.append((Mx + Mx.T) / 2 >> 0)
+        iu = np.triu_indices(m)
+        sel = iu[0] * m + iu[1]
+        P = cp.Variable((m, m), PSD=True)
+        cons.append(P[iu[0], iu[1]] == Ssub[sel] @ z + csub[sel])
     obj = 0
     for b, idx in enumerate(sp.gblocks):
         obj = obj + cp.sum(cp.multiply(prob.Kg[np.ix_(idx, idx)], Dvars[b]))
