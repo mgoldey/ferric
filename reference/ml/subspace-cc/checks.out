@@ -1,0 +1,12 @@
+no,nv 8 16 setup 0.1s
+numpy residual 0.011s
+1. AD residual vs lcc.residuals: 3.568326190084292e-15 2.949029909160572e-17 1.1102230246251565e-16
+AD gradient 0.094s
+2. directional derivative AD vs FD: -0.9860894346477698 -0.986089435213444 5.656742851911645e-10
+CCSD E_corr -0.1344138985488404 iters 16 conv True
+Lambda: iters 12 res 2.2273723056936978e-10 0.9s
+3. lam=0.001 dE/dlam: FD of converged CCSD 0.1773892815 | Lagrangian(T,Lambda) 0.1774175961 (diff 2.83e-05) | Lambda=0 0.1083040996 (diff 6.91e-02)
+3. lam=0.0001 dE/dlam: FD of converged CCSD 0.1774173130 | Lagrangian(T,Lambda) 0.1774175961 (diff 2.83e-07) | Lambda=0 0.1083040996 (diff 6.91e-02)
+4. |dL/dT|max at solution: 2.2273723056936978e-10
+5. transport: |T_snap - T_new| rms before/after Procrustes:  0.004250174638619805 5.310405310217687e-05
+   E(transported T) - E_ccsd_new (mEh): 0.7923 ; E(untransported) 120.6814
