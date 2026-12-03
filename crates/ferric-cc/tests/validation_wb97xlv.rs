@@ -690,6 +690,20 @@ fn wb97xlv_oh_def2svp_components_vs_pyscf() {
         .unwrap_or_else(|e| panic!("{ctx}: ROKS ({name}) failed: {e:?}"));
         runs.push((name, res));
     }
+    // The reference-density start must itself converge AT the reference
+    // energy, not merely leave select_lowest a generic start that does.
+    let (_, rd) = runs.last().expect("reference-density run");
+    assert!(
+        rd.converged,
+        "{ctx}: ROKS (reference density) not converged"
+    );
+    assert!(
+        (rd.energy - e_ks_ref).abs() < TOL_E_KS,
+        "{ctx}: ROKS (reference density) {:.12} is not the reference {e_ks_ref:.12} \
+         (|dE| {:.2e} >= {TOL_E_KS:.1e})",
+        rd.energy,
+        (rd.energy - e_ks_ref).abs()
+    );
     let candidates: Vec<(&str, f64, bool)> = runs
         .iter()
         .map(|(n, r)| (*n, r.energy, r.converged))
