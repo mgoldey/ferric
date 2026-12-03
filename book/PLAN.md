@@ -189,6 +189,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `mp3` | MP3, restricted and spin-blocked unrestricted | S `oomp2_mp3_identities_sympy.py`, `ump3_spin_blocks_sympy.py`; R mp3. W §2b is superseded by the scripts: its ring prefactor was wrong. | `ferric-mp2/src/mp3.rs::{mp3_energy,mp3_energy_from_spin_orbital_blocks}`, `ferric-mp2/src/u_mp3.rs::u_mp3` | ready |
 | `double-hybrids` | MP2-based double hybrids | R double-hybrid *gap* (owned by another branch); M cc "MP2-based double hybrids" | `ferric-mp2/src/double_hybrid.rs::mp2_double_hybrid` | ready |
 | `opmp3` | Orbital-partitioned Padé MP3 | S `opmp3_identities_sympy.py`; R opmp3 | `ferric-mp2/src/opmp3.rs::{w_channels,pade,op_mp3,sop_mp3,ssd_opmp3}`, `ferric-mp2/src/opmp3_driver.rs::run_opmp3` | ready |
+| `mp2-f12` | MP2-F12: explicitly correlated corrections | S `mp2_f12_sympy.py`; R mp2-f12 | `ferric-mp2/src/f12_mp2.rs::{build_tensors,intermediates,energy_from_intermediates,mp2_f12_correction,dense_intermediates,default_gamma}` | edit |
 
 **RI-MP2 algorithms and memory** (chapter `rimp2-algorithms`; dissertation chapter 4)
 
@@ -453,7 +454,7 @@ registry row and are the largest block of `gap` sections.
 | II. Integrals, screening and density fitting | 1 | 15 | 1 | 1 | 18 |
 | III. Self-consistent field | 8 | 3 | 0 | 0 | 11 |
 | IV. Density functional theory | 7 | 0 | 0 | 0 | 7 |
-| V. The MP2 family | 20 | 3 | 1 | 6 | 30 |
+| V. The MP2 family | 20 | 4 | 1 | 6 | 31 |
 | VI. Derivatives | 12 | 3 | 0 | 0 | 15 |
 | VII. Coupled cluster | 7 | 1 | 0 | 0 | 8 |
 | VIII. Multireference | 6 | 0 | 0 | 0 | 6 |
@@ -466,9 +467,9 @@ registry row and are the largest block of `gap` sections.
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 3 | 0 | 1 | 0 | 4 |
-| **Total** | **101** | **51** | **8** | **8** | **168** |
+| **Total** | **101** | **52** | **8** | **8** | **169** |
 
-168 sections: 60% `ready`, 30% `edit`, 5% `gap` and 5% `verify`.
+169 sections: 60% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

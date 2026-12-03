@@ -360,7 +360,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "RiMp2Result": _s(
         (
-            "certificate jk_auxbasis jk_label local mp2_corr precision reference "
+            "certificate f12_correction f12_coupling f12_doubles f12_gamma f12_singles "
+            "jk_auxbasis jk_label local mp2_corr precision reference "
             "rhf_energy scf_jk scf_precision total_energy"
         ),
         "gradient",

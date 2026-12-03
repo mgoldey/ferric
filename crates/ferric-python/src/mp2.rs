@@ -49,6 +49,24 @@ pub(crate) struct PyRiMp2Result {
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
     /// `dE_total/dR` (natoms x 3, Hartree/Bohr) when solved with `with_gradient=True`.
     pub(crate) gradient_data: Option<Array2<f64>>,
+    /// The MP2-F12 correction to the correlation energy, Hartree, when
+    /// `run_rimp2` was given `f12_cabs` (doubles plus CABS singles; it is
+    /// included in `total_energy`); `None` otherwise.
+    #[pyo3(get)]
+    pub(crate) f12_correction: Option<f64>,
+    /// The F12 doubles part of `f12_correction`.
+    #[pyo3(get)]
+    pub(crate) f12_doubles: Option<f64>,
+    /// The CABS singles part of `f12_correction`.
+    #[pyo3(get)]
+    pub(crate) f12_singles: Option<f64>,
+    /// The part of `f12_doubles` that couples the F12 pair functions to the
+    /// conventional doubles.
+    #[pyo3(get)]
+    pub(crate) f12_coupling: Option<f64>,
+    /// The Slater exponent the F12 correction used, Bohr^-1 (`None` without F12).
+    #[pyo3(get)]
+    pub(crate) f12_gamma: Option<f64>,
 }
 
 stored_method_result!(PyRiMp2Result, total_energy: total_energy, certificate: certificate_data);
@@ -293,9 +311,13 @@ pub(crate) fn rimp2_energies(
     auxbasis: &basis::BasisSet,
     (rhf_config, df_guess): (&RhfConfig, &ferric_scf::ladder::DfGuessPlan),
     mp2_config: &RiMp2Config,
-    with_gradient: bool,
-    reference_file: Option<&ReferenceFile>,
+    extras: Rimp2Extras<'_>,
 ) -> Result<Rimp2Energies, DriverError> {
+    let Rimp2Extras {
+        with_gradient,
+        reference_file,
+        f12,
+    } = extras;
     // `FERRIC_TIMING` table of the whole call: with a read reference, the
     // `reference` row is the file read and its Tr[D h] check, not an SCF.
     let mut acc = ferric_core::timing::PhaseAccumulator::new().report_on_drop("run_rimp2 driver");
@@ -318,6 +340,34 @@ pub(crate) fn rimp2_energies(
         (mp2.mp2_corr, mp2.total_energy, mp2.precision)
     };
     acc.stop(tok);
+    let tok = acc.begin("MP2-F12 correction");
+    let f12_result = match f12 {
+        Some(req) => {
+            let nocc = (mol.nelec() / 2) as usize;
+            let cfg = ferric_mp2::f12_mp2::F12Config {
+                gamma: req.gamma,
+                frozen_core: mp2_config.frozen_core,
+                fit_aux: req.fit.clone(),
+                geminal: req.geminal,
+                ..Default::default()
+            };
+            Some(ferric_mp2::f12_mp2::mp2_f12_correction(
+                mol,
+                basis_set,
+                &req.cabs,
+                scf.mos_r(),
+                scf.eps_r(),
+                nocc,
+                &cfg,
+            )?)
+        }
+        None => None,
+    };
+    acc.stop(tok);
+    let (mp2_corr, total_energy) = match &f12_result {
+        Some(f) => (mp2_corr, total_energy + f.total()),
+        None => (mp2_corr, total_energy),
+    };
     let tok = acc.begin("gradient + certificate");
     // Closed shell only: `run_rimp2` refuses an open-shell gradient first.
     let gradient = with_gradient
@@ -347,8 +397,30 @@ pub(crate) fn rimp2_energies(
         basis_set,
         auxbasis,
     );
+    let certificate = match (&f12_result, f12) {
+        (Some(r), Some(req)) => certificate
+            .with_approximation(
+                "f12",
+                format!(
+                    "MP2-F12 3C, SP fixed amplitudes, {} geminal, gamma {}, CABS {}, \
+                     geminal integrals {}",
+                    req.geminal.as_str(),
+                    r.gamma,
+                    req.cabs.name,
+                    req.fit
+                        .as_ref()
+                        .map_or("exact".to_string(), |b| format!("robust DF {}", b.name))
+                ),
+            )
+            .cap_grade(
+                ferric_mp2::f12_mp2::certificate_grade(req.geminal, req.fit.is_some()).0,
+                ferric_mp2::f12_mp2::certificate_grade(req.geminal, req.fit.is_some()).1,
+            ),
+        _ => certificate,
+    };
     acc.stop(tok);
     Ok(Rimp2Energies {
+        f12: f12_result,
         certificate,
         gradient,
         scf_energy: scf.energy,
@@ -359,8 +431,118 @@ pub(crate) fn rimp2_energies(
     })
 }
 
+/// The optional parts of a [`rimp2_energies`] call.
+pub(crate) struct Rimp2Extras<'a> {
+    pub(crate) with_gradient: bool,
+    pub(crate) reference_file: Option<&'a ReferenceFile>,
+    pub(crate) f12: Option<&'a F12Request>,
+}
+
+/// A validated `run_rimp2(f12_cabs=...)` request.
+#[derive(Clone)]
+pub(crate) struct F12Request {
+    pub(crate) cabs: basis::BasisSet,
+    pub(crate) gamma: f64,
+    pub(crate) fit: Option<basis::BasisSet>,
+    pub(crate) geminal: ferric_mp2::f12_mp2::Geminal,
+}
+
+/// The raw `f12_*` keywords of `run_rimp2`.
+pub(crate) struct F12Kwargs<'a> {
+    pub(crate) cabs: Option<&'a PyBasisSet>,
+    pub(crate) gamma: Option<f64>,
+    pub(crate) df_aux: Option<&'a PyBasisSet>,
+    /// `f12_geminal`: `"slater"` (default) or `"stg-6g"`.
+    pub(crate) geminal: Option<&'a str>,
+    /// `k_builder`: `"cosx"` is a seminumerical exchange, not the exact reference.
+    pub(crate) k_builder: Option<&'a str>,
+    /// `relativistic=`: refused with F12 (the F12 Fock matrix is nonrelativistic).
+    pub(crate) relativistic: Option<&'a str>,
+}
+
+/// Validate the `f12_*` keywords: the same rules as the CLI `[f12]` section.
+pub(crate) fn f12_request(
+    kw: &F12Kwargs<'_>,
+    basis_set: &PyBasisSet,
+    (mol, kappa, with_gradient, jk): (&Molecule, Option<f64>, bool, &ferric_scf::scf_jk::ScfJk),
+) -> PyResult<Option<F12Request>> {
+    let Some(cabs) = kw.cabs else {
+        if kw.gamma.is_some() || kw.df_aux.is_some() || kw.geminal.is_some() {
+            return Err(crate::errors::input_err(
+                "run_rimp2: f12_gamma / f12_df_aux / f12_geminal belong to the MP2-F12 correction; pass \
+                 f12_cabs to turn it on",
+            ));
+        }
+        return Ok(None);
+    };
+    let refuse = |why: &str| {
+        Err(crate::errors::input_err(format!(
+            "run_rimp2: f12_cabs {why}"
+        )))
+    };
+    if mol.multiplicity > 1 {
+        return refuse(
+            "is closed-shell only: the F12 intermediates are spin-adapted for an RHF reference",
+        );
+    }
+    if with_gradient || kappa.is_some() {
+        return refuse("is an energy: it cannot be combined with with_gradient=True or kappa");
+    }
+    if jk.mode != ferric_scf::scf_jk::ScfJkMode::Exact {
+        return refuse("needs the four-centre reference (scf_jk=\"exact\", the default)");
+    }
+    if kw.k_builder.is_some_and(|k| k.eq_ignore_ascii_case("cosx")) {
+        return refuse(
+            "needs the four-centre reference: k_builder=\"cosx\" is a seminumerical exchange",
+        );
+    }
+    if kw.relativistic.is_some() {
+        return refuse(
+            "is nonrelativistic: the F12 Fock matrix is built from the nonrelativistic core \
+             Hamiltonian, so an X2C reference (relativistic=\"x2c1e\") would mix two Hamiltonians",
+        );
+    }
+    if !basis_set.inner.ecps.is_empty() {
+        return refuse("does not support effective core potentials");
+    }
+    let gamma = match kw.gamma {
+        Some(g) => g,
+        None => ferric_mp2::f12_mp2::default_gamma(&basis_set.inner.name).ok_or_else(|| {
+            crate::errors::input_err(format!(
+                "run_rimp2: f12_gamma is required for basis \"{}\": the published exponents \
+                 exist for cc-pvdz-f12 (0.9), cc-pvtz-f12 (1.0) and cc-pvqz-f12 (1.1) only",
+                basis_set.inner.name
+            ))
+        })?,
+    };
+    if !(gamma.is_finite() && gamma > 0.0) {
+        return Err(crate::errors::input_err(format!(
+            "run_rimp2: f12_gamma must be finite and > 0 (got {gamma})"
+        )));
+    }
+    let geminal = kw
+        .geminal
+        .map(ferric_mp2::f12_mp2::Geminal::parse)
+        .transpose()
+        .map_err(|e| crate::errors::input_err(format!("run_rimp2: f12_geminal: {e}")))?
+        .unwrap_or_default();
+    if geminal == ferric_mp2::f12_mp2::Geminal::Stg6g && kw.df_aux.is_some() {
+        return refuse(
+            "with f12_geminal=\"stg-6g\" has exact four-index integrals only: drop f12_df_aux",
+        );
+    }
+    Ok(Some(F12Request {
+        cabs: cabs.inner.clone(),
+        gamma,
+        fit: kw.df_aux.map(|b| b.inner.clone()),
+        geminal,
+    }))
+}
+
 /// What [`rimp2_energies`] returns: the energies and both precision records.
 pub(crate) struct Rimp2Energies {
+    /// The MP2-F12 correction when requested (already added to `total_energy`).
+    pub(crate) f12: Option<ferric_mp2::f12_mp2::F12Result>,
     pub(crate) scf_energy: f64,
     pub(crate) mp2_corr: f64,
     pub(crate) total_energy: f64,
@@ -527,7 +709,7 @@ pub(crate) fn local_correlation_operator(
 /// `[scf] relativistic` for this kind). Energies only (`with_gradient=True`
 /// raises); an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, f12_cabs=None, f12_gamma=None, f12_df_aux=None, f12_geminal=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rimp2(
     py: Python<'_>,
@@ -576,6 +758,10 @@ pub(crate) fn run_rimp2(
     relativistic: Option<&str>,
     cg_energy_target: Option<&Bound<'_, PyAny>>,
     scf_df_guess: Option<bool>,
+    f12_cabs: Option<&PyBasisSet>,
+    f12_gamma: Option<f64>,
+    f12_df_aux: Option<&PyBasisSet>,
+    f12_geminal: Option<&str>,
 ) -> PyResult<PyRiMp2Result> {
     let cg_energy_target = parse_cg_energy_target(cg_energy_target)?;
     let reference_file = ReferenceFile::new(
@@ -645,6 +831,17 @@ pub(crate) fn run_rimp2(
         ));
     }
     let df_guess = crate::scf::reference_plan("run_rimp2", scf_df_guess, &rhf_config, &mol.inner)?;
+    if model.is_some()
+        && (f12_cabs.is_some()
+            || f12_gamma.is_some()
+            || f12_df_aux.is_some()
+            || f12_geminal.is_some())
+    {
+        return Err(crate::errors::input_err(
+            "run_rimp2: f12_cabs / f12_gamma / f12_df_aux cannot be combined with local=: the \
+             F12 correction is formed for the canonical pair energies",
+        ));
+    }
     if let Some(model) = model {
         return run_rimp2_local(
             py,
@@ -663,6 +860,18 @@ pub(crate) fn run_rimp2(
     if sets_att {
         return Err(att_keys_on_exact_error());
     }
+    let f12 = f12_request(
+        &F12Kwargs {
+            cabs: f12_cabs,
+            gamma: f12_gamma,
+            df_aux: f12_df_aux,
+            geminal: f12_geminal,
+            k_builder,
+            relativistic,
+        },
+        basis_set,
+        (&mol.inner, kappa, with_gradient, &jk),
+    )?;
     run_rimp2_exact(
         py,
         mol,
@@ -675,6 +884,7 @@ pub(crate) fn run_rimp2(
         with_gradient,
         reference_file,
         df_guess,
+        f12,
     )
 }
 
@@ -742,6 +952,7 @@ pub(crate) fn run_rimp2_exact(
     with_gradient: bool,
     reference_file: Option<ReferenceFile>,
     df_guess: ferric_scf::ladder::DfGuessPlan,
+    f12: Option<F12Request>,
 ) -> PyResult<PyRiMp2Result> {
     let raw_mol = mol.inner.clone();
     let ebasis = basis_set.inner.clone();
@@ -780,8 +991,11 @@ pub(crate) fn run_rimp2_exact(
                 &eaux,
                 (&rhf_config, &df_guess),
                 &mp2_config,
-                with_gradient,
-                reference_file.as_ref(),
+                Rimp2Extras {
+                    with_gradient,
+                    reference_file: reference_file.as_ref(),
+                    f12: f12.as_ref(),
+                },
             )
         })
         .map_err(PyErr::from)?;
@@ -798,6 +1012,11 @@ pub(crate) fn run_rimp2_exact(
         scf_precision_rec: r.scf_precision,
         certificate_data: r.certificate,
         gradient_data: r.gradient,
+        f12_correction: r.f12.as_ref().map(|f| f.total()),
+        f12_doubles: r.f12.as_ref().map(|f| f.doubles()),
+        f12_coupling: r.f12.as_ref().map(|f| f.e_coupling),
+        f12_singles: r.f12.as_ref().map(|f| f.e_singles),
+        f12_gamma: r.f12.as_ref().map(|f| f.gamma),
     })
 }
 
@@ -1048,6 +1267,11 @@ pub(crate) fn run_rimp2_local(
         scf_precision_rec: rhf.precision.clone(),
         certificate_data,
         gradient_data: None,
+        f12_correction: None,
+        f12_doubles: None,
+        f12_singles: None,
+        f12_coupling: None,
+        f12_gamma: None,
     })
 }
 
@@ -2549,6 +2773,11 @@ pub(crate) fn run_terfc_rimp2(
         scf_precision_rec: rhf.precision.clone(),
         certificate_data,
         gradient_data: None,
+        f12_correction: None,
+        f12_doubles: None,
+        f12_singles: None,
+        f12_coupling: None,
+        f12_gamma: None,
     })
 }
 

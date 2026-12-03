@@ -13,6 +13,7 @@ mod cas;
 mod cdft;
 mod config;
 pub mod error;
+mod f12;
 mod gpu_flag;
 mod info_text;
 mod md;
@@ -3370,7 +3371,48 @@ fn run_rimp2(
     );
     println!("  MP2 corr   = {:.10} Hartree", mp2_result.mp2_corr);
     println!("  Total      = {:.10} Hartree", mp2_result.total_energy);
-    let cert = print_certificate(&ferric_mp2::certificate::with_rimp2_envelope(
+    let f12_out = if cfg.f12.is_some() {
+        Some(f12::run(cfg, mol, bs, result, mp2_config.frozen_core)?)
+    } else {
+        None
+    };
+    if let Some(o) = &f12_out {
+        let r = &o.result;
+        println!(
+            "MP2-F12 correction (3C, SP fixed amplitudes, {} geminal) with CABS {}",
+            match o.geminal {
+                ferric_mp2::f12_mp2::Geminal::Slater => "exact Slater",
+                ferric_mp2::f12_mp2::Geminal::Stg6g => "STG-6G fitted",
+            },
+            o.cabs
+        );
+        println!("  gamma      = {} Bohr^-1", r.gamma);
+        println!(
+            "  geminal integrals = {}",
+            match &o.df_aux {
+                Some(a) => format!("density-fitted, robust fit with {a}"),
+                None => "exact four-index".to_string(),
+            }
+        );
+        println!("  CABS size  = {} functions (RIBS {})", r.ncabs, r.nri);
+        println!("  F12 pair functional = {:.10} Hartree", r.e_f12);
+        println!("  conventional coupling = {:.10} Hartree", r.e_coupling);
+        println!(
+            "  second-order coupling = {:.10} Hartree (-C D^-1 C, included above)",
+            r.e_coupling_second
+        );
+        println!("  F12 corr   = {:.10} Hartree (doubles)", r.doubles());
+        println!("  CABS singles = {:.10} Hartree", r.e_singles);
+        println!(
+            "  MP2-F12 corr = {:.10} Hartree",
+            mp2_result.mp2_corr + r.total()
+        );
+        println!(
+            "  Total (RI-MP2-F12) = {:.10} Hartree",
+            mp2_result.total_energy + r.total()
+        );
+    }
+    let cert = ferric_mp2::certificate::with_rimp2_envelope(
         {
             let c = ferric_mp2::certificate::rimp2_certificate(
                 scf_cert,
@@ -3389,17 +3431,55 @@ fn run_rimp2(
         mol,
         bs,
         &aux_bs,
-    ));
+    );
+    let cert = match &f12_out {
+        Some(o) => cert
+            .with_approximation(
+                "f12",
+                format!(
+                    "MP2-F12 3C, SP fixed amplitudes, {} geminal, gamma {}, CABS {}, \
+                     geminal integrals {}",
+                    o.geminal.as_str(),
+                    o.result.gamma,
+                    o.cabs,
+                    o.df_aux
+                        .as_deref()
+                        .map_or("exact".to_string(), |a| format!("robust DF {a}"))
+                ),
+            )
+            .cap_grade(
+                ferric_mp2::f12_mp2::certificate_grade(o.geminal, o.df_aux.is_some()).0,
+                ferric_mp2::f12_mp2::certificate_grade(o.geminal, o.df_aux.is_some()).1,
+            ),
+        None => cert,
+    };
+    let cert = print_certificate(&cert);
     if let Some(rl) = ferric_scf::runlog::log() {
         // The ANSWER, not the SCF reference `run_end` carries. `scf_converged`
         // travels with it because an MP2 number built on an unconverged
         // reference must not be quoted -- the warning below says so on stderr,
         // and a machine reading the log needs the same signal.
+        let f12_e = f12_out.as_ref().map_or(0.0, |o| o.result.total());
         rl.result(
             "rimp2",
-            mp2_result.total_energy,
+            mp2_result.total_energy + f12_e,
             serde_json::json!({
-                "e_corr": mp2_result.mp2_corr,
+                "e_corr": mp2_result.mp2_corr + f12_e,
+                "e_mp2_corr": mp2_result.mp2_corr,
+                "f12": f12_out.as_ref().map(|o| serde_json::json!({
+                    "e_f12": o.result.e_f12,
+                    "e_coupling": o.result.e_coupling,
+                    "e_coupling_second": o.result.e_coupling_second,
+                    "e_doubles": o.result.doubles(),
+                    "e_singles": o.result.e_singles,
+                    "gamma": o.result.gamma,
+                    "cabs": o.cabs,
+                    "df_aux": o.df_aux,
+                    "ncabs": o.result.ncabs,
+                    "nri": o.result.nri,
+                    "geminal": o.geminal.as_str(),
+                    "ansatz": "3C, SP fixed amplitudes",
+                })),
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "local": local_json(None),

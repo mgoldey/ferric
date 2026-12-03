@@ -19,6 +19,32 @@ the identities it relies on are checked by
 for an open shell, below) with 3-centre/2-centre density fitting. Canonical (non-RI) MP2 is also implemented,
 for cross-validation, not production.
 
+**MP2-F12 (`[f12]`).** `kind = "rimp2"` with a `[f12]` section adds the
+explicitly correlated correction: approximation 3C, fixed SP amplitudes, the
+exact Slater geminal (libint2 `stg` and `stg_x_coulomb`, no Gaussian fit), the
+coupling of the F12 pair functions to the conventional doubles, the CABS singles
+correction, and the complementary basis of `ferric-mp2/src/f12.rs::build_cabs`. It is
+closed shell, all-electron and energy only; the reference SCF is the four-centre
+`jk = "exact"` and `[f12] cabs` names the auxiliary set, for example
+`cc-pvdz-f12-optri` with the orbital basis `cc-pvdz-f12` (the `cc-pvtz-f12` and
+`cc-pvqz-f12` sets and their OptRI sets are bundled too). The exponent `gamma` defaults to
+the published value of the F12 orbital basis (0.9, 1.0, 1.1 for DZ, TZ, QZ), and
+`df_aux` density-fits the geminal integrals (robust fit). The run prints the RI-MP2
+energy, the `F12 corr` (doubles), the `CABS singles`, the `MP2-F12 corr` and
+`Total (RI-MP2-F12)`. For water at the geometry of Psi4's `tests/mp2f12-1` the CABS
+singles agree with Psi4 to 2e-10 Ha, and with `geminal = "stg-6g"` (Psi4's six-Gaussian
+correlation factor) the doubles agree to 1e-10 Ha and every pair of its table to 1e-9; the default exact
+Slater geminal is 4e-5 Ha (0.07 percent) from that. The MP2-F12/cc-pVDZ-F12 correlation energy (gamma 0.9,
+the matching cc-pVDZ-F12-OptRI CABS, frozen core) lands within 0.7 mEh of the cc-pVTZ/cc-pVQZ $X^{-3}$
+extrapolation of the RI-MP2 correlation energy for H2O, NH3, HF and CH4, against 9 to 19 mEh for RI-MP2/cc-pVQZ;
+another CABS changes this (a RIFIT CABS moves the water singles by about 3 mEh), and 6.4 mEh beyond it for N2 (no published N2 value was available to check it
+against). Water in cc-pVDZ-F12 costs 8.9 s of CPU with exact integrals and 1.7 s with
+`df_aux = "cc-pvtz-rifit"` (RI-MP2/cc-pVQZ: 2.4 s); dimethyl ether 760 s against 36 s. The
+STG-6G geminal has exact four-index integrals only (about 52 s for the water above). The certificate grade
+is capped at Smoke, or at Proven (narrow) for the STG-6G geminal with exact integrals.
+Derivation and proof: `book/src/10-mp2/12-mp2-f12.md#mp2-f12`. Measurements:
+`reference/mp2-f12/`. Python: `run_rimp2(f12_cabs=, f12_gamma=, f12_df_aux=, f12_geminal=)`.
+
 **Open shells.** `rimp2` and `oo-rimp2` accept an open-shell molecule
 (`multiplicity > 1`) from the CLI for `task = "energy"`, and `rimp2` also for
 `task = "optimize"`: they solve the same plain UHF that `kind = "uhf"` runs,

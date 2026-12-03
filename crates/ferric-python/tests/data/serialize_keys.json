@@ -367,6 +367,11 @@
  "rimp2/arrays=False": [
   "type",
   "certificate",
+  "f12_correction",
+  "f12_coupling",
+  "f12_doubles",
+  "f12_gamma",
+  "f12_singles",
   "jk_auxbasis",
   "jk_label",
   "local",
@@ -381,6 +386,11 @@
  "rimp2/arrays=True": [
   "type",
   "certificate",
+  "f12_correction",
+  "f12_coupling",
+  "f12_doubles",
+  "f12_gamma",
+  "f12_singles",
   "jk_auxbasis",
   "jk_label",
   "local",

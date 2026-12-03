@@ -89,6 +89,10 @@ pub struct Config {
     /// `method.kind` is computed exactly.
     #[serde(default)]
     pub local: Option<LocalCfg>,
+    /// Optional `[f12]` section: the MP2-F12 correction of `method.kind = "rimp2"`
+    /// (see [`crate::f12::F12Cfg`]). Absent means the plain RI-MP2 energy.
+    #[serde(default)]
+    pub f12: Option<crate::f12::F12Cfg>,
     /// Optional `[ri]` section: the RI fitting metric (see [`RiCfg`]).
     /// Absent means the Coulomb-metric fit, byte-identical to before.
     #[serde(default)]
@@ -5010,6 +5014,13 @@ impl Config {
                 why: "the rs-mp2-rpa default".into(),
             };
         }
+        if self.f12.is_some() {
+            return OmittedJk::exact(
+                "[f12] needs an exact Fock matrix over the CABS, so orbitals that are its \
+                 eigenfunctions"
+                    .into(),
+            );
+        }
         // The open-shell rimp2, att-rimp2 and scs-mp2-2terfc gradient tasks
         // are the open-shell runs with a fitted default: their UHF, Z-vector
         // and two-electron derivative all share the RI-JK route, as the
@@ -5961,6 +5972,7 @@ impl Config {
 
         self.validate_local()?;
         self.validate_ri(kind, mult)?;
+        crate::f12::validate(self, kind, mult)?;
         self.validate_cc_section(kind, mult)?;
         self.validate_eom_section(kind)?;
 

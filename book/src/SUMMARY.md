@@ -67,6 +67,7 @@
   - [10.9 MP3](10-mp2/09-mp3.md)
   - [10.10 MP2-based double hybrids](10-mp2/10-double-hybrids.md)
   - [10.11 Orbital-partitioned Padé MP3](10-mp2/11-opmp3.md)
+  - [10.12 MP2-F12: explicitly correlated corrections](10-mp2/12-mp2-f12.md)
 - [11. RI-MP2 algorithms and memory](11-rimp2-algorithms/00-chapter.md)
   - [11.1 The four-step algorithm, 2014 and now](11-rimp2-algorithms/01-four-step-algorithm.md)
   - [11.2 Streaming the MO transform and the dressing](11-rimp2-algorithms/02-streaming-transform.md)

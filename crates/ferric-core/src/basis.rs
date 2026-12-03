@@ -475,6 +475,10 @@ const REGISTRY: &[(&str, &[&str])] = &[
     ("aug-cc-pvqz", &["aug-cc-pvqz"]),
     ("cc-pvdz-f12", &["cc-pvdz-f12"]),
     ("cc-pvdz-f12-optri", &["cc-pvdz-f12-optri"]),
+    ("cc-pvtz-f12", &["cc-pvtz-f12"]),
+    ("cc-pvtz-f12-optri", &["cc-pvtz-f12-optri"]),
+    ("cc-pvqz-f12", &["cc-pvqz-f12"]),
+    ("cc-pvqz-f12-optri", &["cc-pvqz-f12-optri"]),
     // Dunning, small-core pseudopotential (ECP inline) for Z >= 29; the
     // light elements are the matching all-electron set (Psi4 convention).
     ("cc-pvdz-pp", &["cc-pvdz-pp"]),

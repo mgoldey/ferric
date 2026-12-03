@@ -50,7 +50,7 @@ pub struct Cabs {
 
 /// Form the union basis OBS ∪ aux: per element, OBS shells followed by aux
 /// shells. Used to build the OBS-inclusive F12 RIBS.
-fn union_basis_sets(obs: &BasisSet, aux: &BasisSet) -> BasisSet {
+pub(crate) fn union_basis_sets(obs: &BasisSet, aux: &BasisSet) -> BasisSet {
     use std::collections::HashMap;
     let mut shells: HashMap<i32, Vec<_>> = HashMap::new();
     for (&z, obs_sh) in &obs.shells {
@@ -198,7 +198,7 @@ fn take_block(a: &Array2<f64>, rows: &[usize], cols: &[usize]) -> Array2<f64> {
 /// Provenance mask over the union RIBS (OBS∪aux): true if the global union
 /// basis function originates from OBS, false if from aux. Atom-major: per atom,
 /// OBS shells (true) then aux shells (false).
-fn union_obs_mask(mol: &Molecule, obs: &BasisSet, aux: &BasisSet) -> Vec<bool> {
+pub(crate) fn union_obs_mask(mol: &Molecule, obs: &BasisSet, aux: &BasisSet) -> Vec<bool> {
     use ferric_core::basis::num_functions;
     let mut mask = Vec::new();
     for atom in &mol.atoms {
