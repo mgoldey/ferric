@@ -1,0 +1,67 @@
+{
+ "n": 258,
+ "max_J_minus_rimp2": 1.3766765505351941e-14,
+ "max_E_minus_rimp2": 7.66053886991358e-15,
+ "max_resid": 3.191891195797325e-16,
+ "contain": {
+  "dmin": [
+   774,
+   774
+  ],
+  "lanczos": [
+   774,
+   774
+  ],
+  "gersh": [
+   774,
+   774
+  ]
+ },
+ "scan": {
+  "ethane_held_10000": {
+   "slope": 1.99999999994764,
+   "min_err": 1.2500917401792044e-06,
+   "all_pos": true
+  },
+  "ethane_held_10001": {
+   "slope": 2.0000000000342095,
+   "min_err": 1.5763913919775163e-06,
+   "all_pos": true
+  },
+  "ethane_held_10002": {
+   "slope": 2.0000000000331046,
+   "min_err": 1.3650808131648873e-06,
+   "all_pos": true
+  },
+  "ethane_held_10003": {
+   "slope": 2.0000000000084563,
+   "min_err": 9.339750061121421e-07,
+   "all_pos": true
+  },
+  "ethane_held_10004": {
+   "slope": 1.9999999998734939,
+   "min_err": 1.1039365888643182e-06,
+   "all_pos": true
+  },
+  "ethane_held_10005": {
+   "slope": 2.000000000085363,
+   "min_err": 1.6154596799156096e-06,
+   "all_pos": true
+  },
+  "propane_ood_20019": {
+   "slope": 1.9999999999871527,
+   "min_err": 1.929124148591921e-06,
+   "all_pos": true
+  },
+  "water3_ood_20001": {
+   "slope": 1.9999999999829683,
+   "min_err": 4.190229018763425e-06,
+   "all_pos": true
+  },
+  "water3_ood_20021": {
+   "slope": 1.9999999999435223,
+   "min_err": 3.936680394223124e-06,
+   "all_pos": true
+  }
+ }
+}
