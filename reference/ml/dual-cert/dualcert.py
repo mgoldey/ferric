@@ -41,7 +41,12 @@ def spin_orbital_hamiltonian(h, eri):
     W = np.zeros((n, n, n, n))
     for sp in (0, 1):
         for sq in (0, 1):
-            W[sp * r : (sp + 1) * r, sq * r : (sq + 1) * r, sp * r : (sp + 1) * r, sq * r : (sq + 1) * r] = phys
+            W[
+                sp * r : (sp + 1) * r,
+                sq * r : (sq + 1) * r,
+                sp * r : (sp + 1) * r,
+                sq * r : (sq + 1) * r,
+            ] = phys
     V = W - W.transpose(0, 1, 3, 2)
     return h_so, V
 
@@ -75,7 +80,11 @@ class Space:
         tot = spin[self.pp] + spin[self.pq]
         self.gblocks = [np.where(tot == t)[0] for t in (0, 1, 2)]
         self.tau = np.array(
-            [self.na * (self.na - 1) / 2, self.na * self.nb, self.nb * (self.nb - 1) / 2]
+            [
+                self.na * (self.na - 1) / 2,
+                self.na * self.nb,
+                self.nb * (self.nb - 1) / 2,
+            ]
         )
         # ordered pairs (p,q) for G: block by (spin p, spin q): same-spin pairs form one block
         # (Delta Sz = 0); (a,b) and (b,a) are the Delta Sz = +-1 blocks.
@@ -93,7 +102,9 @@ class Space:
         """Antisymmetric 4-tensor T[p,q,r,s] = Y[(pq),(rs)] (with signs)."""
         gi, sg = self.gi, self.sg
         return (
-            sg[:, :, None, None] * sg[None, None, :, :] * Y[gi[:, :, None, None], gi[None, None, :, :]]
+            sg[:, :, None, None]
+            * sg[None, None, :, :]
+            * Y[gi[:, :, None, None], gi[None, None, :, :]]
         )
 
     def gem_from_full(self, T):
@@ -257,6 +268,7 @@ def random_psd_blocks(sp, rng, rankfrac=1.0, scale=1.0, block=True):
 def psd_project(sp, YQ, YG):
     """Nearest PSD (per Sz block, symmetrised): any external Y (SDP solver output, regression,
     interpolation) goes through this before being used, so validity never depends on the producer."""
+
     def proj(Y, blocks):
         out = np.zeros_like(Y)
         for idx in blocks:
@@ -266,6 +278,7 @@ def psd_project(sp, YQ, YG):
             w, v = np.linalg.eigh((B + B.T) / 2)
             out[np.ix_(idx, idx)] = (v * np.clip(w, 0, None)) @ v.T
         return out
+
     return proj(YQ, sp.gblocks), proj(YG, sp.hblocks)
 
 
