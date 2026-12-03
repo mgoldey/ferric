@@ -86,8 +86,9 @@ singlet); **spin** = orb plus a second rank-r Jastrow on `m_p = n_p,alpha - n_p,
 
 {{GATE}}
 
-Cells are lowest-found; a few cells are not monotone in rank (e.g. H6 2Re orb r=3 < r=2.. it is a local-minimum
-artefact of L-BFGS multistart, not physics); a larger family cannot be worse, so read them as lower bounds.
+Cells are lowest-found; a few cells are not monotone in rank (e.g. H6 2Re orb r=3 = r=2, N2 rot 2Re r=3..6 flat); these are local-minimum
+artefacts of the L-BFGS multistart, not physics. A larger family cannot be worse, so read each cell as a lower bound
+on what the ansatz can do (H2O/6-31G r=2 = 0.5 % is such a stuck run).
 
 ### Gate summary, rank <= 4, vs CISD / CCSD / CCSD(T) (same systems)
 
@@ -101,8 +102,8 @@ overshoot FCI; the Jastrow-Slater numbers are strict upper bounds. CISD is exact
 
 H6/STO-3G, Phi free, 10 starts with large orbital noise: canonical-MO J basis 0.0 % (r=2), 0.0 % (r=3), 13.9 %
 (full) vs Boys 62.6 / 91.1 / 98.8 %, Lowdin 63.0 / 91.4 / 99.0 %. H2O/STO-3G: MO basis 0.0 / 0.0 / 0.0 %, Boys
-90.0 / 94.6 / 98.9 %. (`t5`-style script inline in the session; same numbers in `data/gate2_basis_mo.jsonl`,
-`data/gate2_basis_lowdin.jsonl` for the default-noise runs.) Caveat: "0.0" means HF is an exact stationary point
+90.0 / 94.6 / 98.9 %. (`basis_control.py`, output in `data/basis_control.txt`; default-noise runs in `data/gate2_basis_mo.jsonl`,
+`data/gate2_basis_lowdin.jsonl`.) Caveat: "0.0" means HF is an exact stationary point
 the optimiser never left in 10 starts, not a proof that no better point exists.
 
 ### Spin-resolved Jastrow and <S^2>
