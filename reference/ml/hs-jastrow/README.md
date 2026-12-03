@@ -96,9 +96,9 @@ singlet); **spin** = orb plus a second rank-r Jastrow on `m_p = n_p,alpha - n_p,
 | H2O | sto-3g | 2 | rot | 91.6 | 99.7 | 99.8 | 99.8 | 99.8 | 99.8 | 99.8 |
 | H2O | sto-3g | 2 | spin | 97.8 | 98.2 | 98.2 | 98.3 |  |  | 98.3 |
 | H6 | 6-31g | 1 | orb | 27.2 | 51.9 | 75.7 | 82.2 |  | 93.1 | 97.2 |
-| H6 | 6-31g | 1 | rot |  | 57.9 |  |  |  |  |  |
+| H6 | 6-31g | 1 | rot |  | 57.9 |  | 85.5 |  |  |  |
 | H6 | 6-31g | 2 | orb | 31.8 | 61.7 | 93.5 | 95.0 |  | 97.2 | 98.0 |
-| H6 | 6-31g | 2 | rot |  | 89.3 |  |  |  |  |  |
+| H6 | 6-31g | 2 | rot |  | 89.3 |  | 97.3 |  |  |  |
 | H6 | sto-3g | 1 | hf | 31.5 | 62.1 | 90.5 | 92.0 | 93.2 | 93.2 | 93.2 |
 | H6 | sto-3g | 1 | orb | 31.8 | 62.6 | 91.1 | 94.9 | 98.8 | 98.8 | 98.8 |
 | H6 | sto-3g | 1 | rot | 67.2 | 81.5 | 94.9 | 97.7 | 99.7 | 99.7 | 99.7 |
@@ -129,8 +129,8 @@ on what the ansatz can do (H2O/6-31G r=2 = 0.5 % is such a stuck run).
 | H2O | 6-31g | 2 | - | - | - | - | 81.8 | 96.6 | 101.7 |
 | H2O | sto-3g | 1 | 97.1 | 97.3 | 98.9 | 99.2 | 98.6 | 99.8 | 99.9 |
 | H2O | sto-3g | 2 | 96.7 | 99.8 | 96.8 | 99.8 | 83.3 | 102.9 | 103.4 |
-| H6 | 6-31g | 1 | 82.2 | - | 97.2 | - | 95.9 | 98.9 | 99.8 |
-| H6 | 6-31g | 2 | 95.0 | - | 98.0 | - | 78.7 | 103.3 | 105.0 |
+| H6 | 6-31g | 1 | 82.2 | 85.5 | 97.2 | - | 95.9 | 98.9 | 99.8 |
+| H6 | 6-31g | 2 | 95.0 | 97.3 | 98.0 | - | 78.7 | 103.3 | 105.0 |
 | H6 | sto-3g | 1 | 94.9 | 97.7 | 98.8 | 99.7 | 96.7 | 99.6 | 99.9 |
 | H6 | sto-3g | 2 | 99.1 | 99.9 | 99.9 | 100.0 | 74.7 | 113.2 | 114.1 |
 | N2 | sto-3g | 1 | 76.5 | 92.2 | 78.4 | 94.1 | 92.1 | 97.5 | 98.6 |
@@ -202,7 +202,7 @@ Against the brief's literal gate (rank <= 4: >= 90 % at Re and >= 80 % at 2 Re f
 | H2O / STO-3G | 97.1 % (Re), 96.7 % (2 Re) | yes |
 | N2 / STO-3G, spin-summed J, free Phi | **76.5 % (Re), 74.4 % (2 Re)**; even full-rank J reaches only 78.4 / 76.0 % | **no** (ceiling, not rank) |
 | N2 / STO-3G with post-Jastrow rotation `e^K` | 92.2 % (Re), 96.7 % (2 Re) at r = 4 | yes (the larger ansatz) |
-| H6 / 6-31G (n = 12) | **82.2 % (Re)**, 95.0 % (2 Re) at r = 4; r = 6: 93.1 / 97.2 | Re fails the 90 % line |
+| H6 / 6-31G (n = 12) | **82.2 % (Re)**, 95.0 % (2 Re) at r = 4; with `e^K`: 85.5 / 97.3 (one start each, MAXITER 1200); r = 6: 93.1 / 97.2 | Re fails the 90 % line, with or without `e^K` |
 | H2O / 6-31G | 87.2 % at r = 4, Re only, one under-converged start | no (inconclusive) |
 | NO-GO line (< 75 % at Re) | not crossed (N2 r = 4: 76.5 %, margin 1.5 points) | |
 | q <= 8 | 1e-6 Eh agreement with the brute-force ansatz at Re needs q = 5-8; **1e-8 needs q = 9-12**; N2 2 Re r = 3 not converged at q = 12 | partly |
@@ -214,7 +214,7 @@ Why this is not a GO even where the gate passes:
   is needed for > 93 %. The required rank grows with n, so "r <= 4, ~100 parameters" is not supported.
 * Not competitive with the standard methods on the same systems at equilibrium: CCSD recovers 99.6 / 99.8 / 97.5 %
   (H6 / H2O / N2 STO-3G) and 98.9 % (H6, H2O 6-31G) vs rank-4 J-S 94.9 / 97.1 / 76.5 and 82.2 / 87.2 %; CISD is also
-  above J-S for H6 and N2. The one regime where it wins is 2 Re, but only against CISD (strict bound) and against
+  above J-S for all three. The one regime where it wins is 2 Re, but only against CISD (strict bound) and against
   CCSD/CCSD(T) that overshoot FCI by 3-14 % (so are not energies one can use) or fail to converge (N2).
 * The Jastrow does nothing in the orbital basis of `Phi`; it works only in a localised basis and the result is
   basis dependent (canonical MOs: 0 %). Spin-summed number Jastrows cannot reach N2's pi-system correlation.
@@ -243,5 +243,5 @@ the HS sum), an optional orbital-rotation gradient from transition RDMs, and a `
 are answered; the cost is only worthwhile if rank stays <= 4 at n >> 12, which the H6/6-31G data argue against.
 
 Reproduce the headline numbers: `cd reference/ml/hs-jastrow; source /home/user/ferric-ml/env.sh; $PY run_gate2.py data/x.jsonl H6:sto-3g H2O:sto-3g N2:sto-3g` (VARIANTS=hf,orb,rot), `$PY run_refs.py H6:sto-3g H2O:sto-3g N2:sto-3g`, `$PY run_hs.py data/hs.jsonl H6:sto-3g:1.0:3`, `python3 summarize.py; python3 make_tables.py; python3 build_readme.py`.
-Caveats: results are lowest-found of L-BFGS local minima (lower bounds on what the ansatz can do); one geometry per system; CCSD uses density-fitted reference integrals; STO-3G/6-31G only; box was shared and loaded.
+Caveats: the container restarted twice; the H6/6-31G `rot` rows are single-start and the H2O/6-31G row single-start 600 iterations. Results are lowest-found of L-BFGS local minima (lower bounds on what the ansatz can do); one geometry per system; CCSD uses density-fitted reference integrals; STO-3G/6-31G only; box was shared and loaded.
 

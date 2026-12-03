@@ -8,7 +8,7 @@ Against the brief's literal gate (rank <= 4: >= 90 % at Re and >= 80 % at 2 Re f
 | H2O / STO-3G | 97.1 % (Re), 96.7 % (2 Re) | yes |
 | N2 / STO-3G, spin-summed J, free Phi | **76.5 % (Re), 74.4 % (2 Re)**; even full-rank J reaches only 78.4 / 76.0 % | **no** (ceiling, not rank) |
 | N2 / STO-3G with post-Jastrow rotation `e^K` | 92.2 % (Re), 96.7 % (2 Re) at r = 4 | yes (the larger ansatz) |
-| H6 / 6-31G (n = 12) | **82.2 % (Re)**, 95.0 % (2 Re) at r = 4; r = 6: 93.1 / 97.2 | Re fails the 90 % line |
+| H6 / 6-31G (n = 12) | **82.2 % (Re)**, 95.0 % (2 Re) at r = 4; with `e^K`: 85.5 / 97.3 (one start each, MAXITER 1200); r = 6: 93.1 / 97.2 | Re fails the 90 % line, with or without `e^K` |
 | H2O / 6-31G | 87.2 % at r = 4, Re only, one under-converged start | no (inconclusive) |
 | NO-GO line (< 75 % at Re) | not crossed (N2 r = 4: 76.5 %, margin 1.5 points) | |
 | q <= 8 | 1e-6 Eh agreement with the brute-force ansatz at Re needs q = 5-8; **1e-8 needs q = 9-12**; N2 2 Re r = 3 not converged at q = 12 | partly |
@@ -49,4 +49,4 @@ the HS sum), an optional orbital-rotation gradient from transition RDMs, and a `
 are answered; the cost is only worthwhile if rank stays <= 4 at n >> 12, which the H6/6-31G data argue against.
 
 Reproduce the headline numbers: `cd reference/ml/hs-jastrow; source /home/user/ferric-ml/env.sh; $PY run_gate2.py data/x.jsonl H6:sto-3g H2O:sto-3g N2:sto-3g` (VARIANTS=hf,orb,rot), `$PY run_refs.py H6:sto-3g H2O:sto-3g N2:sto-3g`, `$PY run_hs.py data/hs.jsonl H6:sto-3g:1.0:3`, `python3 summarize.py; python3 make_tables.py; python3 build_readme.py`.
-Caveats: results are lowest-found of L-BFGS local minima (lower bounds on what the ansatz can do); one geometry per system; CCSD uses density-fitted reference integrals; STO-3G/6-31G only; box was shared and loaded.
+Caveats: the container restarted twice; the H6/6-31G `rot` rows are single-start and the H2O/6-31G row single-start 600 iterations. Results are lowest-found of L-BFGS local minima (lower bounds on what the ansatz can do); one geometry per system; CCSD uses density-fitted reference integrals; STO-3G/6-31G only; box was shared and loaded.
