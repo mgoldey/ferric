@@ -11,6 +11,7 @@ Gamma3[pqr,stu] = <a+_p a+_q a+_r a_u a_t a_s>  (real symmetric; antisymmetric i
 The map from (D, Gamma3) to M1/M2 is built by a symbolic normal ordering of the 6-operator word
 (index-independent), then evaluated as sparse gathers.
 """
+
 import sys, time
 import numpy as np, scipy.sparse as sps
 from itertools import combinations
@@ -29,11 +30,18 @@ def normal_order(word):
     def rec(ops, coef, deltas):
         for i in range(len(ops) - 1):
             if ops[i][0] == "A" and ops[i + 1][0] == "C":
-                swapped = ops[:i] + [ops[i + 1], ops[i]] + ops[i + 2:]
+                swapped = ops[:i] + [ops[i + 1], ops[i]] + ops[i + 2 :]
                 rec(swapped, -coef, deltas)
-                rec(ops[:i] + ops[i + 2:], coef, deltas + [(ops[i][1], ops[i + 1][1])])
+                rec(ops[:i] + ops[i + 2 :], coef, deltas + [(ops[i][1], ops[i + 1][1])])
                 return
-        out.append((coef, deltas, [s for t, s in ops if t == "C"], [s for t, s in ops if t == "A"]))
+        out.append(
+            (
+                coef,
+                deltas,
+                [s for t, s in ops if t == "C"],
+                [s for t, s in ops if t == "A"],
+            )
+        )
 
     rec([(t, s) for s, t in enumerate(word)], 1, [])
     return out
@@ -51,6 +59,7 @@ TERMS = {k: normal_order(v["word"]) for k, v in SPEC.items()}
 class T2Space:
     def __init__(self, sp, reduce=None):
         import os
+
         self.reduce = reduce or os.environ.get("NREP_REDUCE", "orth")
         self.sp = sp
         n, r = sp.n, sp.r
@@ -60,7 +69,11 @@ class T2Space:
         # --- operator index space B[p<q, r]
         ops = [(p, q, rr) for p, q in sp.pairs for rr in range(n)]
         self.ops = np.array(ops)
-        dNa = (spin[self.ops[:, 0]] == 0).astype(int) + (spin[self.ops[:, 1]] == 0) - (spin[self.ops[:, 2]] == 0)
+        dNa = (
+            (spin[self.ops[:, 0]] == 0).astype(int)
+            + (spin[self.ops[:, 1]] == 0)
+            - (spin[self.ops[:, 2]] == 0)
+        )
         self.classes = [np.where(dNa == t)[0] for t in sorted(set(dNa))]
         self.class_dna = sorted(set(dNa))
         # --- D variable layout (upper triangle of each geminal block)
@@ -99,6 +112,7 @@ class T2Space:
         sum_{k in s} a+_p a+_k a_k = a+_p n_s -> N_s a+_p, so  Nb*sum_{k in alpha} B[p,k,k] - Na*sum_{k in beta} B[p,k,k] = 0.
         Without removing them the PSD cones have no interior and the interior-point solver stalls."""
         from scipy.linalg import null_space
+
         sp, n = self.sp, self.n
         pos = {tuple(o): i for i, o in enumerate(self.ops)}
         self.W = []
@@ -121,11 +135,14 @@ class T2Space:
             if vs and self.reduce == "pivot":
                 # keep the principal submatrix on all coordinates but one pivot per null vector (sparse, memory-light;
                 # M >= 0 and M v = 0 imply the submatrix >= 0 and conversely)
-                V = np.array(vs); piv = []
+                V = np.array(vs)
+                piv = []
                 Vw = V.copy()
                 for row in range(len(Vw)):
                     cand = np.argsort(-np.abs(Vw[row]))
-                    j = next(c for c in cand if c not in piv and abs(Vw[row, c]) > 1e-12)
+                    j = next(
+                        c for c in cand if c not in piv and abs(Vw[row, c]) > 1e-12
+                    )
                     piv.append(j)
                     for r2 in range(row + 1, len(Vw)):
                         Vw[r2] -= Vw[r2, j] / Vw[row, j] * Vw[row]
@@ -150,7 +167,9 @@ class T2Space:
 
     def _sort3(self, c):
         ok = (c[:, 0] != c[:, 1]) & (c[:, 0] != c[:, 2]) & (c[:, 1] != c[:, 2])
-        inv = (c[:, 0] > c[:, 1]).astype(int) + (c[:, 0] > c[:, 2]) + (c[:, 1] > c[:, 2])
+        inv = (
+            (c[:, 0] > c[:, 1]).astype(int) + (c[:, 0] > c[:, 2]) + (c[:, 1] > c[:, 2])
+        )
         s = 1.0 - 2.0 * (inv % 2)
         cs = np.sort(c, axis=1)
         t = np.where(ok, self.tri_id[cs[:, 0], cs[:, 1], cs[:, 2]], 0)
@@ -168,7 +187,11 @@ class T2Space:
         """sum_{k in s} Gamma3[pqk,rsk] = (N_s - n_s(pq)) D[pq,rs] for s = alpha, beta (their sum is the total-N
         contraction; the spin-resolved pair is valid for a fixed (Na,Nb) sector and strictly stronger)."""
         sp, n = self.sp, self.n
-        groups = [(0, range(0, sp.r), sp.na), (1, range(sp.r, n), sp.nb)] if spin_resolved else [(None, range(n), sp.N - 2)]
+        groups = (
+            [(0, range(0, sp.r), sp.na), (1, range(sp.r, n), sp.nb)]
+            if spin_resolved
+            else [(None, range(n), sp.N - 2)]
+        )
         pairs = []
         for idx in sp.gblocks:
             for a, i in enumerate(idx):
@@ -180,19 +203,37 @@ class T2Space:
         for sgrp, ks, Ns in groups:
             rows, cols, vals = [], [], []
             for k in ks:
-                c = np.stack([sp.pp[pairs[:, 0]], sp.pq[pairs[:, 0]], np.full(P, k)], axis=1)
-                b = np.stack([sp.pp[pairs[:, 1]], sp.pq[pairs[:, 1]], np.full(P, k)], axis=1)
+                c = np.stack(
+                    [sp.pp[pairs[:, 0]], sp.pq[pairs[:, 0]], np.full(P, k)], axis=1
+                )
+                b = np.stack(
+                    [sp.pp[pairs[:, 1]], sp.pq[pairs[:, 1]], np.full(P, k)], axis=1
+                )
                 v, s = self.look3(c, b)
                 m = v >= 0
-                rows.append(np.where(m)[0]); cols.append(v[m]); vals.append(s[m])
+                rows.append(np.where(m)[0])
+                cols.append(v[m])
+                vals.append(s[m])
             v = self.dvar[pairs[:, 0], pairs[:, 1]]
             if sgrp is None:
                 coef = np.full(P, -(self.N - 2.0))
             else:
-                nsp = (sp.spin[sp.pp[pairs[:, 0]]] == sgrp).astype(int) + (sp.spin[sp.pq[pairs[:, 0]]] == sgrp)
+                nsp = (sp.spin[sp.pp[pairs[:, 0]]] == sgrp).astype(int) + (
+                    sp.spin[sp.pq[pairs[:, 0]]] == sgrp
+                )
                 coef = -(Ns - nsp).astype(float)
-            rows.append(np.arange(P)); cols.append(v); vals.append(coef)
-            blocks.append(sps.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(P, self.nz)).tocsr())
+            rows.append(np.arange(P))
+            cols.append(v)
+            vals.append(coef)
+            blocks.append(
+                sps.coo_matrix(
+                    (
+                        np.concatenate(vals),
+                        (np.concatenate(rows), np.concatenate(cols)),
+                    ),
+                    shape=(P, self.nz),
+                ).tocsr()
+            )
         return sps.vstack(blocks).tocsr()
 
     # ---- the M1 / M2 affine maps per class:  vec(M) = A z + c
@@ -207,8 +248,10 @@ class T2Space:
         ri, cj = np.meshgrid(np.arange(d), np.arange(d), indexing="ij")
         ri, cj = ri.ravel(), cj.ravel()
         S = {}
-        for a, s in enumerate(spec["row"]): S[s] = o[ri, a]
-        for a, s in enumerate(spec["col"]): S[s] = o[cj, a]
+        for a, s in enumerate(spec["row"]):
+            S[s] = o[ri, a]
+        for a, s in enumerate(spec["col"]):
+            S[s] = o[cj, a]
         flat = ri * d + cj
         const = np.zeros(d * d)
         R, C, V = [], [], []
@@ -231,20 +274,29 @@ class T2Space:
                     b = np.stack([Sm[ann[0]], kk], axis=1)
                     v, s = self.look2(c, b)
                     ok = v >= 0
-                    R.append(f[ok]); C.append(v[ok]); V.append(coef * s[ok] / (self.N - 1))
+                    R.append(f[ok])
+                    C.append(v[ok])
+                    V.append(coef * s[ok] / (self.N - 1))
             elif m == 2:
                 c = np.stack([Sm[x] for x in cre], axis=1)
                 b = np.stack([Sm[x] for x in ann[::-1]], axis=1)
                 v, s = self.look2(c, b)
                 ok = v >= 0
-                R.append(f[ok]); C.append(v[ok]); V.append(coef * s[ok])
+                R.append(f[ok])
+                C.append(v[ok])
+                V.append(coef * s[ok])
             else:
                 c = np.stack([Sm[x] for x in cre], axis=1)
                 b = np.stack([Sm[x] for x in ann[::-1]], axis=1)
                 v, s = self.look3(c, b)
                 ok = v >= 0
-                R.append(f[ok]); C.append(v[ok]); V.append(coef * s[ok])
-        A = sps.coo_matrix((np.concatenate(V), (np.concatenate(R), np.concatenate(C))), shape=(d * d, self.nz)).tocsr()
+                R.append(f[ok])
+                C.append(v[ok])
+                V.append(coef * s[ok])
+        A = sps.coo_matrix(
+            (np.concatenate(V), (np.concatenate(R), np.concatenate(C))),
+            shape=(d * d, self.nz),
+        ).tocsr()
         self._maps[key] = (A, const)
         return A, const
 
@@ -259,7 +311,9 @@ class T2Space:
             for t2 in range(self.NT):
                 v = self.v3[t1, t2]
                 if v >= 0:
-                    z[self.nD + v] = Gam3[tuple(self.triples[t1]) + tuple(self.triples[t2])]
+                    z[self.nD + v] = Gam3[
+                        tuple(self.triples[t1]) + tuple(self.triples[t2])
+                    ]
         return z
 
     def M_blocks(self, z):
@@ -284,6 +338,7 @@ _probe_cache = {}
 
 def _qg_maps(prob):
     import refsdp
+
     key = id(prob)
     if key not in _probe_cache:
         _probe_cache.clear()
@@ -299,8 +354,10 @@ def sub_map(A, c, V):
     S = np.zeros((m, m, nz))
     A3 = A.tocsr()
     for j in range(m):
-        P = sps.kron(sps.identity(d), sps.csr_matrix(V[:, j][None, :]), format="csr")  # (d, d*d)
-        PA = P @ A3                                   # (d, nz): sum_b A[(a,b),k] v_j[b]
+        P = sps.kron(
+            sps.identity(d), sps.csr_matrix(V[:, j][None, :]), format="csr"
+        )  # (d, d*d)
+        PA = P @ A3  # (d, nz): sum_b A[(a,b),k] v_j[b]
         S[:, j, :] = V.T @ PA.toarray() if sps.issparse(PA) else V.T @ PA
     C = c.reshape(d, d)
     return S.reshape(m * m, nz), (V.T @ C @ V).reshape(-1)
@@ -310,26 +367,51 @@ def cut_rows(T2, kind, ci, vecs):
     """Rows R (m x nz) and constants k (m,) with  <O_i^+ O_i> = R_i z + k_i  for unit vectors vecs (m x d)."""
     A, c = T2.map(kind, ci)
     V = np.atleast_2d(vecs)
-    W = np.einsum("ia,ib->iab", V, V).reshape(len(V), -1)  # vec(v v^T), row-major like (d,d).ravel()
+    W = np.einsum("ia,ib->iab", V, V).reshape(
+        len(V), -1
+    )  # vec(v v^T), row-major like (d,d).ravel()
     R = (sps.csr_matrix(W) @ A) if False else (A.T @ W.T).T
     return np.asarray(R), W @ c
 
 
-def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, solver=None, verbose=False, tol=None, max_iter=500, **kw):
+def solve_master(
+    prob,
+    T2,
+    cuts=(),
+    subspaces=(),
+    full=(),
+    spin_resolved=True,
+    solver=None,
+    verbose=False,
+    tol=None,
+    max_iter=500,
+    **kw,
+):
     import os
+
     solver = solver or os.environ.get("NREP_SOLVER", "CLARABEL")
-    tol = tol or float(os.environ.get("NREP_TOL", "1e-9" if solver == "CLARABEL" else "1e-5"))
+    tol = tol or float(
+        os.environ.get("NREP_TOL", "1e-9" if solver == "CLARABEL" else "1e-5")
+    )
     """min tr(K D) s.t. DQG cone, Gamma3 contraction, plus
        cuts:      list of (kind, ci, vec)       scalar  vec^T M vec >= 0
        subspaces: list of (kind, ci, Vmat d x m)  PSD   V^T M V >> 0
        full:      iterable of 'M1'/'M2' : whole matrix PSD (every class)."""
     import cvxpy as cp
-    sp = prob.sp; n = sp.n
+
+    sp = prob.sp
+    n = sp.n
     t0 = time.time()
     Q0, G0, cQ, cG = _qg_maps(prob)
-    TQ = sps.hstack(cQ, format="csc"); TG = sps.hstack(cG, format="csc")
+    TQ = sps.hstack(cQ, format="csc")
+    TG = sps.hstack(cG, format="csc")
     Dvars = [cp.Variable((len(idx), len(idx)), PSD=True) for idx in sp.gblocks]
-    x = cp.hstack([Dv[np.triu_indices(len(idx))[0], np.triu_indices(len(idx))[1]] for Dv, idx in zip(Dvars, sp.gblocks)])
+    x = cp.hstack(
+        [
+            Dv[np.triu_indices(len(idx))[0], np.triu_indices(len(idx))[1]]
+            for Dv, idx in zip(Dvars, sp.gblocks)
+        ]
+    )
     v3 = cp.Variable(T2.n3)
     z = cp.hstack([x, v3])
     cons = [cp.trace(Dvars[b]) == sp.tau[b] for b in range(3)]
@@ -338,9 +420,11 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
     Gm = cp.reshape(G0.ravel() + TG @ x, (n * n, n * n), order="C")
     for idx in sp.gblocks:
         if len(idx):
-            E = Qm[idx][:, idx]; cons.append((E + E.T) / 2 >> 0)
+            E = Qm[idx][:, idx]
+            cons.append((E + E.T) / 2 >> 0)
     for idx in sp.hblocks:
-        E = Gm[idx][:, idx]; cons.append((E + E.T) / 2 >> 0)
+        E = Gm[idx][:, idx]
+        cons.append((E + E.T) / 2 >> 0)
     cons.append(T2.contraction(spin_resolved) @ z == 0)
     fullcons = {}
     for kc in full:
@@ -348,7 +432,8 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
         for ci, idx in enumerate(T2.classes):
             if only is not None and ci != only:
                 continue
-            A, c = T2.map(kind, ci); d = len(idx)
+            A, c = T2.map(kind, ci)
+            d = len(idx)
             Mx = cp.reshape(A @ z + c, (d, d), order="C")
             Wc = T2.W[ci]
             if T2.reduce == "pivot":
@@ -357,7 +442,8 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
             else:
                 Mr = Wc.T @ ((Mx + Mx.T) / 2) @ Wc
             cfull = (Mr + Mr.T) / 2 >> 0
-            cons.append(cfull); fullcons[(kind, ci)] = cfull
+            cons.append(cfull)
+            fullcons[(kind, ci)] = cfull
     if cuts:
         rows, ks = [], []
         by = {}
@@ -365,11 +451,15 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
             by.setdefault((kind, ci), []).append(vec)
         for (kind, ci), vs in by.items():
             R, k = cut_rows(T2, kind, ci, np.array(vs))
-            rows.append(R); ks.append(k)
-        R = np.vstack(rows); k = np.concatenate(ks)
+            rows.append(R)
+            ks.append(k)
+        R = np.vstack(rows)
+        k = np.concatenate(ks)
         cons.append(R @ z + k >= 0)
     for kind, ci, V in subspaces:
-        A, c = T2.map(kind, ci); d = len(T2.classes[ci]); m = V.shape[1]
+        A, c = T2.map(kind, ci)
+        d = len(T2.classes[ci])
+        m = V.shape[1]
         Ssub, csub = sub_map(A, c, V)
         iu = np.triu_indices(m)
         sel = iu[0] * m + iu[1]
@@ -379,10 +469,27 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
     for b, idx in enumerate(sp.gblocks):
         obj = obj + cp.sum(cp.multiply(prob.Kg[np.ix_(idx, idx)], Dvars[b]))
     pr = cp.Problem(cp.Minimize(obj), cons)
-    pr.solve(solver=solver, verbose=verbose, **(dict(tol_gap_abs=tol, tol_gap_rel=tol, tol_feas=tol, max_iter=max_iter) if solver == "CLARABEL" else dict(eps=tol, max_iters=200000)), **kw)
+    pr.solve(
+        solver=solver,
+        verbose=verbose,
+        **(
+            dict(tol_gap_abs=tol, tol_gap_rel=tol, tol_feas=tol, max_iter=max_iter)
+            if solver == "CLARABEL"
+            else dict(eps=tol, max_iters=200000)
+        ),
+        **kw,
+    )
     zval = np.asarray(z.value) if z.value is not None else None
-    duals = {k: np.asarray(c.dual_value) for k, c in fullcons.items()} if fullcons else {}
-    return dict(e=prob.e_core + pr.value if pr.value is not None else None, z=zval, status=pr.status, time=time.time() - t0, duals=duals)
+    duals = (
+        {k: np.asarray(c.dual_value) for k, c in fullcons.items()} if fullcons else {}
+    )
+    return dict(
+        e=prob.e_core + pr.value if pr.value is not None else None,
+        z=zval,
+        status=pr.status,
+        time=time.time() - t0,
+        duals=duals,
+    )
 
 
 def min_eigs(T2, z):
