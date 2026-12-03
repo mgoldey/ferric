@@ -45,6 +45,9 @@ def water_stack(n, dz=3.4):
 def alkane(n):
     """all-trans CnH(2n+2), C-C 1.53, CCC 112 deg, C-H 1.09, idealised."""
     th = np.deg2rad(112.0); cc = 1.53; ch = 1.09
+    if n == 1:
+        a = ch / np.sqrt(3)
+        return [("C", 0, 0, 0), ("H", a, a, a), ("H", a, -a, -a), ("H", -a, a, -a), ("H", -a, -a, a)]
     C = []
     for i in range(n):
         x = i * cc * np.sin(th / 2)

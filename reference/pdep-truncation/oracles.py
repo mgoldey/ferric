@@ -1,4 +1,4 @@
-import sys; sys.path.insert(0,'/home/user/ferric/.claude/worktrees/pdep-trunc/reference/pdep-truncation')
+import sys; sys.path.insert(0, __import__('os').path.dirname(__import__('os').path.abspath(__file__)))
 from lib import *
 import ferric, time
 d=prepare(WATER,tag='h2o'); b=blocks(d)
