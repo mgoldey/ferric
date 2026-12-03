@@ -45,7 +45,7 @@ def main():
     best = None
     cv = {}
     for s0 in (0.05, 0.2):
-        for lam in (1.0, 10.0):
+        for lam in (3.0,):
             err = []
             for m in mols:
                 tr = [p for p in train if p.name != m]; va = [p for p in train if p.name == m]
