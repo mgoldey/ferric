@@ -1,0 +1,10 @@
+== H2O  nao=24 occ=5 aux=84  |grad| max 1.480e-02
+  [stationary] dE vs run_rimp2 +1.4e-14  max|grad - run_rimp2 analytic| 4.26e-09  max|grad - FD(E)| 4.82e-11  (without the Z-vector term: 2.6e-02)  [adjoint+solve 0.30s]
+  [implicit  ] dE vs run_rimp2 +1.4e-14  max|grad - run_rimp2 analytic| 4.26e-09  max|grad - FD(E)| 5.00e-11  (without the Z-vector term: 2.6e-02)  [adjoint+solve 0.21s]
+  analytic vs FD(E): 4.31e-09
+  sum over atoms (translational invariance): 4.7e-12
+== NH3  nao=29 occ=5 aux=98  |grad| max 6.478e-03
+  [stationary] dE vs run_rimp2 -8.5e-14  max|grad - run_rimp2 analytic| 1.12e-09  max|grad - FD(E)| 6.82e-11  (without the Z-vector term: 1.5e-02)  [adjoint+solve 0.40s]
+  [implicit  ] dE vs run_rimp2 -8.5e-14  max|grad - run_rimp2 analytic| 1.11e-09  max|grad - FD(E)| 7.06e-11  (without the Z-vector term: 1.5e-02)  [adjoint+solve 0.79s]
+  analytic vs FD(E): 1.08e-09
+  sum over atoms (translational invariance): 4.1e-12

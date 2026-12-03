@@ -14,9 +14,9 @@ import numpy as np
 import pytest
 
 pytest.importorskip("ferric")
-from ferric import tensor_adjoint as ta  # noqa: E402
-from ferric import tensor_program as tp  # noqa: E402
-from ferric.tensor_program import Program, contract  # noqa: E402
+from ferric import tensor_adjoint as ta
+from ferric import tensor_program as tp
+from ferric.tensor_program import Program, contract
 
 
 def _rand(rng, shapes):
@@ -41,7 +41,9 @@ def _dot_test(prog, rng, rtol=1e-12):
     t = (t,) if not isinstance(t, tuple) else t
     lhs = sum(_dot(a, b) for a, b in zip(g, dxs))
     rhs = sum(_dot(a, b) for a, b in zip(cts, t))
-    scale = sum(abs(np.asarray(a)).sum() * abs(b).max() for a, b in zip(g, dxs)) + 1e-300
+    scale = (
+        sum(abs(np.asarray(a)).sum() * abs(b).max() for a, b in zip(g, dxs)) + 1e-300
+    )
     assert abs(lhs - rhs) <= rtol * scale, (lhs, rhs)
     return lhs, rhs
 
@@ -135,7 +137,10 @@ def _random_program(rng):
     """A random op sequence over every op kind; returns (fn, shapes)."""
     dims = [2, 3, 4]
     n_in = int(rng.integers(2, 4))
-    shapes = [tuple(int(rng.choice(dims)) for _ in range(int(rng.integers(1, 4)))) for _ in range(n_in)]
+    shapes = [
+        tuple(int(rng.choice(dims)) for _ in range(int(rng.integers(1, 4))))
+        for _ in range(n_in)
+    ]
     steps = []
     for _ in range(int(rng.integers(4, 8))):
         steps.append((int(rng.integers(0, 6)), int(rng.integers(0, 10**6))))
@@ -147,7 +152,12 @@ def _random_program(rng):
             a = pool[int(r.integers(len(pool)))]
             b = pool[int(r.integers(len(pool)))]
             if kind == 0:  # contract along shared dims, optional batch axis
-                pairs = [(i, j) for i in range(a.ndim) for j in range(b.ndim) if a.shape[i] == b.shape[j]]
+                pairs = [
+                    (i, j)
+                    for i in range(a.ndim)
+                    for j in range(b.ndim)
+                    if a.shape[i] == b.shape[j]
+                ]
                 if not pairs:
                     continue
                 r.shuffle(pairs)
@@ -175,7 +185,9 @@ def _random_program(rng):
                 if len(free) > 4:
                     continue
                 spec = f"{''.join(la)},{''.join(lb)}->{''.join(free)}"
-                pool.append(contract(spec, a, b, scale=float(r.choice([1.0, -0.5, 2.0]))))
+                pool.append(
+                    contract(spec, a, b, scale=float(r.choice([1.0, -0.5, 2.0])))
+                )
             elif kind == 1 and a.shape == b.shape:
                 pool.append(a * float(r.choice([1.0, 0.5])) - b * 0.3 + a)
             elif kind == 2 and a.shape == b.shape:
@@ -213,7 +225,9 @@ def test_dot_product_random_programs():
 
 
 def test_primal_wrt_and_zero_gradient():
-    prog = Program.trace(lambda a, b, c: contract("ij,jk->ik", a, b), (2, 3), (3, 2), (2, 2))
+    prog = Program.trace(
+        lambda a, b, c: contract("ij,jk->ik", a, b), (2, 3), (3, 2), (2, 2)
+    )
     rng = np.random.default_rng(3)
     a, b, c = _rand(rng, [(2, 3), (3, 2), (2, 2)])
     ct = rng.normal(size=(2, 2))
@@ -250,8 +264,15 @@ def test_fixed_point_linear_symmetric():
     n = 5
     m = rng.normal(size=(n, n))
     A = m @ m.T + n * np.eye(n)
-    res = Program.trace(lambda t, A, b: contract("ij,j->i", A, t) + b, (n,), (n, n), (n,))
-    obj = Program.trace(lambda t, A, b: contract("i,i->", t, t) * 0.5 + contract("i,i->", t, b), (n,), (n, n), (n,))
+    res = Program.trace(
+        lambda t, A, b: contract("ij,j->i", A, t) + b, (n,), (n, n), (n,)
+    )
+    obj = Program.trace(
+        lambda t, A, b: contract("i,i->", t, t) * 0.5 + contract("i,i->", t, b),
+        (n,),
+        (n, n),
+        (n,),
+    )
     b = rng.normal(size=n)
     fp = ta.FixedPoint(res, obj)
     t = ta.solve_linear_residual(res, A, b, tol=1e-13)
@@ -281,8 +302,15 @@ def test_fixed_point_nonsymmetric_normal_equations():
     n = 4
     A = rng.normal(size=(n, n)) + 4 * np.eye(n)
     b = rng.normal(size=n)
-    res = Program.trace(lambda t, A, b: contract("ij,j->i", A, t) - b, (n,), (n, n), (n,))
-    obj = Program.trace(lambda t, A, b: contract("i,i->", t, t) + contract("i,i->", t, b), (n,), (n, n), (n,))
+    res = Program.trace(
+        lambda t, A, b: contract("ij,j->i", A, t) - b, (n,), (n, n), (n,)
+    )
+    obj = Program.trace(
+        lambda t, A, b: contract("i,i->", t, t) + contract("i,i->", t, b),
+        (n,),
+        (n, n),
+        (n,),
+    )
     fp = ta.FixedPoint(res, obj, symmetric=False)
     t = np.linalg.solve(A, b)
     _, (gA, gb), _ = fp.gradient(t, A, b, tol=1e-13, max_iter=500)

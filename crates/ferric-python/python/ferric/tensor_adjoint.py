@@ -112,7 +112,9 @@ def _bin_adjoint(g: Sym, out: str, other: Sym, ot: str, tgt: str, c: float) -> S
     x, lx = (other, ot) if out == "" else (g, out)
     s = g if out == "" else other
     if sorted(lx) != sorted(tgt):
-        raise ProgramError(f"cannot differentiate a contraction with a scalar side ({out!r},{ot!r}->{tgt!r})")
+        raise ProgramError(
+            f"cannot differentiate a contraction with a scalar side ({out!r},{ot!r}->{tgt!r})"
+        )
     if lx != tgt:
         x = x.transpose(tuple(lx.index(ch) for ch in tgt))
     return _ewop("mul", s, x, c)
@@ -207,7 +209,9 @@ def _replay(prog: Program, ins: list) -> list:
     """Re-record every op of ``prog`` on traced ``ins``; returns all values."""
     vals = list(ins)
     for op in prog._ops:
-        vals.append(_eval_op(op, [_apply_steps(vals[r.id], r.steps) for r in op.operands]))
+        vals.append(
+            _eval_op(op, [_apply_steps(vals[r.id], r.steps) for r in op.operands])
+        )
     return vals
 
 
@@ -260,7 +264,11 @@ def vjp(prog: Program, wrt=None, *, primal: bool = False) -> Adjoint:
         acc: dict = {}
 
         def push(ref: _Ref, g: Sym, coef: float = 1.0):
-            base = prog._input_shapes[ref.id] if ref.id < n_in else prog._ops[ref.id - n_in].shape
+            base = (
+                prog._input_shapes[ref.id]
+                if ref.id < n_in
+                else prog._ops[ref.id - n_in].shape
+            )
             acc.setdefault(ref.id, []).append((_invert_steps(g, base, ref.steps), coef))
 
         def take(i: int):
@@ -291,11 +299,23 @@ def vjp(prog: Program, wrt=None, *, primal: bool = False) -> Adjoint:
                     push(r, _sum_to(g, r.shape, ones), c)
             elif op.kind == "mul":
                 c = op.coefs[0]
-                push(op.operands[0], _sum_to(_ewop("mul", g, ops_v[1]), op.operands[0].shape, ones), c)
-                push(op.operands[1], _sum_to(_ewop("mul", g, ops_v[0]), op.operands[1].shape, ones), c)
+                push(
+                    op.operands[0],
+                    _sum_to(_ewop("mul", g, ops_v[1]), op.operands[0].shape, ones),
+                    c,
+                )
+                push(
+                    op.operands[1],
+                    _sum_to(_ewop("mul", g, ops_v[0]), op.operands[1].shape, ones),
+                    c,
+                )
             else:  # div: out = c * a / b
                 c = op.coefs[0]
-                push(op.operands[0], _sum_to(_ewop("div", g, ops_v[1]), op.operands[0].shape, ones), c)
+                push(
+                    op.operands[0],
+                    _sum_to(_ewop("div", g, ops_v[1]), op.operands[0].shape, ones),
+                    c,
+                )
                 t = _ewop("div", _ewop("mul", g, vals[vid]), ops_v[1])
                 push(op.operands[1], _sum_to(t, op.operands[1].shape, ones), -1.0)
         grads = []
@@ -304,7 +324,9 @@ def vjp(prog: Program, wrt=None, *, primal: bool = False) -> Adjoint:
             if gi is None:
                 gi = _linear([(xs[i], 0.0)])
             grads.append(gi)
-        outs = ([_apply_steps(vals[r.id], r.steps) for r in prog._outs] if primal else []) + grads
+        outs = (
+            [_apply_steps(vals[r.id], r.steps) for r in prog._outs] if primal else []
+        ) + grads
         return tuple(outs)
 
     traced = Program.trace(build, *shapes, name=f"{prog.name}_vjp")
@@ -362,9 +384,15 @@ def jvp(prog: Program, wrt=None) -> Adjoint:
                 if ts[0] is not None:
                     terms.append((_ewop("div", ts[0], ops_v[1]), c))
                 if ts[1] is not None:
-                    terms.append((_ewop("div", _ewop("mul", vals[vid], ts[1]), ops_v[1]), -1.0))
+                    terms.append(
+                        (_ewop("div", _ewop("mul", vals[vid], ts[1]), ops_v[1]), -1.0)
+                    )
             if terms:
-                tang[vid] = terms[0][0] if len(terms) == 1 and terms[0][1] == 1.0 else _linear(terms)
+                tang[vid] = (
+                    terms[0][0]
+                    if len(terms) == 1 and terms[0][1] == 1.0
+                    else _linear(terms)
+                )
         outs = []
         for r in prog._outs:
             t = tview(r)
@@ -444,16 +472,20 @@ def solve_linear_residual(residual: Program, *x, precond=None, tol=1e-12, max_it
     from . import solvers
 
     shape = residual._input_shapes[0]
-    n = math.prod(shape)
     tj = jvp(residual, wrt=0)
     zero = np.zeros(shape)
     r0 = _one(residual(zero, *x))
 
     def mv(v):
-        cols = [_one(tj(zero, *x, v[:, c].reshape(shape))).reshape(-1) for c in range(v.shape[1])]
+        cols = [
+            _one(tj(zero, *x, v[:, c].reshape(shape))).reshape(-1)
+            for c in range(v.shape[1])
+        ]
         return np.stack(cols, axis=1)
 
-    res = solvers.solve_linear(mv, -r0.reshape(-1), precond=precond, tol=tol, max_iter=max_iter)
+    res = solvers.solve_linear(
+        mv, -r0.reshape(-1), precond=precond, tol=tol, max_iter=max_iter
+    )
     return res.x.reshape(shape)
 
 
@@ -474,7 +506,9 @@ class FixedPoint:
     program and the JVP program as the two matrix-vector products.
     """
 
-    def __init__(self, residual: Program, objective: Program, *, symmetric: bool = True):
+    def __init__(
+        self, residual: Program, objective: Program, *, symmetric: bool = True
+    ):
         if residual._input_shapes != objective._input_shapes:
             raise ValueError("residual and objective must take the same inputs")
         if tuple(r.shape for r in residual._outs) != (residual._input_shapes[0],):
@@ -496,7 +530,6 @@ class FixedPoint:
         shape = t.shape
         val, *g = self._obj(t, *x, 1.0)
         gt, gx = g[0], g[1:]
-        zero = np.zeros(shape)
 
         def vjp_t(v):
             return _one(self._res_t(t, *x, v.reshape(shape))).reshape(-1)
@@ -506,9 +539,10 @@ class FixedPoint:
 
         rhs = -np.asarray(gt).reshape(-1)
         if self.symmetric:
-            sol = solvers.solve_linear(mv, rhs, precond=precond, tol=tol, max_iter=max_iter)
+            sol = solvers.solve_linear(
+                mv, rhs, precond=precond, tol=tol, max_iter=max_iter
+            )
         else:
-
             # A = J^T: A lam = rhs; normal equations A^T A lam = A^T rhs, A^T = J.
             def a_t_rhs(v):
                 return _one(self._res_fwd(t, *x, v.reshape(shape))).reshape(-1)
@@ -520,7 +554,9 @@ class FixedPoint:
                     cols.append(a_t_rhs(av))
                 return np.stack(cols, axis=1)
 
-            sol = solvers.solve_linear(mv_aat, a_t_rhs(rhs), precond=precond, tol=tol, max_iter=max_iter)
+            sol = solvers.solve_linear(
+                mv_aat, a_t_rhs(rhs), precond=precond, tol=tol, max_iter=max_iter
+            )
         lam = sol.x.reshape(shape)
         full = self._res_all(t, *x, lam)
         gx_tot = tuple(np.asarray(a) + np.asarray(b) for a, b in zip(gx, full[1:]))
