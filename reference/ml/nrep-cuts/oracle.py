@@ -13,6 +13,11 @@ def dual_dirs(name, x):
         z = np.load(f, allow_pickle=True)
         return s, prob, T2, list(z["items"]), float(z["e_t2"])
     r = nrep.solve_master(prob, T2, full=("M1", "M2"))
+    rf = f"{cutgen.CACHE}/ref_{name}_{x:.3f}.json"
+    if not os.path.exists(rf):
+        r0 = nrep.solve_master(prob, T2)
+        json.dump(dict(system=name, x=x, e_fci=s["e_fci"], e_dqg=r0["e"], e_t2=r["e"], st_dqg=r0["status"], st_t2=r["status"],
+                       t_t2=r["time"], dims=T2.dims(), nnull=T2.nnull), open(rf, "w"))
     items = []   # (mu, kind, ci, lifted vector)
     for (kind, ci), Y in r["duals"].items():
         Y = 0.5 * (Y + Y.T)

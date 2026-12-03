@@ -49,7 +49,9 @@ TERMS = {k: normal_order(v["word"]) for k, v in SPEC.items()}
 
 # ---------------------------------------------------------------------------------------------
 class T2Space:
-    def __init__(self, sp):
+    def __init__(self, sp, reduce=None):
+        import os
+        self.reduce = reduce or os.environ.get("NREP_REDUCE", "orth")
         self.sp = sp
         n, r = sp.n, sp.r
         self.n = n
@@ -116,7 +118,21 @@ class T2Space:
                         v[loc[g]] += w * sgn
                 if np.abs(v).max() > 0:
                     vs.append(v)
-            if vs:
+            if vs and self.reduce == "pivot":
+                # keep the principal submatrix on all coordinates but one pivot per null vector (sparse, memory-light;
+                # M >= 0 and M v = 0 imply the submatrix >= 0 and conversely)
+                V = np.array(vs); piv = []
+                Vw = V.copy()
+                for row in range(len(Vw)):
+                    cand = np.argsort(-np.abs(Vw[row]))
+                    j = next(c for c in cand if c not in piv and abs(Vw[row, c]) > 1e-12)
+                    piv.append(j)
+                    for r2 in range(row + 1, len(Vw)):
+                        Vw[r2] -= Vw[r2, j] / Vw[row, j] * Vw[row]
+                keep = np.array([i for i in range(len(idx)) if i not in set(piv)])
+                W = np.eye(len(idx))[:, keep]
+                self.nnull += len(piv)
+            elif vs:
                 W = null_space(np.array(vs))
                 self.nnull += len(idx) - W.shape[1]
             else:
@@ -317,7 +333,11 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
             A, c = T2.map(kind, ci); d = len(idx)
             Mx = cp.reshape(A @ z + c, (d, d), order="C")
             Wc = T2.W[ci]
-            Mr = Wc.T @ ((Mx + Mx.T) / 2) @ Wc
+            if T2.reduce == "pivot":
+                kp = np.where(np.abs(Wc).sum(1) > 0)[0]
+                Mr = ((Mx + Mx.T) / 2)[kp][:, kp]
+            else:
+                Mr = Wc.T @ ((Mx + Mx.T) / 2) @ Wc
             cfull = (Mr + Mr.T) / 2 >> 0
             cons.append(cfull); fullcons[(kind, ci)] = cfull
     if cuts:
