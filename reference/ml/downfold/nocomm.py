@@ -9,6 +9,7 @@ Contractions: <p^+ q> = gamma_pq (A creator, B annihilator), <q r^+> = eta_qr
 (A annihilator, B creator).  Verified against dense Fock-space matrices in
 test_nocomm.py.
 """
+
 from __future__ import annotations
 import itertools, math
 import numpy as np
@@ -57,8 +58,12 @@ def product(A, B, gamma, maxrank=2):
     for k, Ak in A.items():
         for l, Bl in B.items():
             kk, ll = k, l
-            for ng in range(0, min(kk, ll) + 1):       # gamma contractions: A creator - B annihilator
-                for ne in range(0, min(kk, ll) + 1):   # eta contractions: A annihilator - B creator
+            for ng in range(
+                0, min(kk, ll) + 1
+            ):  # gamma contractions: A creator - B annihilator
+                for ne in range(
+                    0, min(kk, ll) + 1
+                ):  # eta contractions: A annihilator - B creator
                     r = kk + ll - ng - ne
                     if r > maxrank:
                         continue
@@ -67,70 +72,114 @@ def product(A, B, gamma, maxrank=2):
                         continue
                     # slots: A: creators c0..c(k-1) (tensor axes 0..k-1), annihilators axes k..2k-1
                     # string order of A: cre c0..c(k-1), then ann a(k-1)..a0 ; same for B
-                    Aops = [('c', i) for i in range(kk)] + [('a', i) for i in reversed(range(kk))]
-                    Bops = [('c', i) for i in range(ll)] + [('a', i) for i in reversed(range(ll))]
+                    Aops = [("c", i) for i in range(kk)] + [
+                        ("a", i) for i in reversed(range(kk))
+                    ]
+                    Bops = [("c", i) for i in range(ll)] + [
+                        ("a", i) for i in reversed(range(ll))
+                    ]
                     # canonical contraction set
-                    pairs = []   # (Aop, Bop, kind)
+                    pairs = []  # (Aop, Bop, kind)
                     for m in range(ng):
-                        pairs.append((('c', m), ('a', m), 'g'))
+                        pairs.append((("c", m), ("a", m), "g"))
                     for m in range(ne):
-                        pairs.append((('a', m), ('c', m), 'e'))
-                    mult = (math.comb(kk, ng) * math.comb(ll, ng) * math.factorial(ng) *
-                            math.comb(kk, ne) * math.comb(ll, ne) * math.factorial(ne))
+                        pairs.append((("a", m), ("c", m), "e"))
+                    mult = (
+                        math.comb(kk, ng)
+                        * math.comb(ll, ng)
+                        * math.factorial(ng)
+                        * math.comb(kk, ne)
+                        * math.comb(ll, ne)
+                        * math.factorial(ne)
+                    )
                     # sign: permutation bringing contracted pairs adjacent (in order) to the front
-                    allops = [('A',) + o for o in Aops] + [('B',) + o for o in Bops]
+                    allops = [("A",) + o for o in Aops] + [("B",) + o for o in Bops]
                     target = []
                     used = set()
-                    for (ao, bo, _) in pairs:
-                        x = ('A',) + ao
-                        y = ('B',) + bo
+                    for ao, bo, _ in pairs:
+                        x = ("A",) + ao
+                        y = ("B",) + bo
                         target += [x, y]
-                        used.add(x); used.add(y)
+                        used.add(x)
+                        used.add(y)
                     rest = [o for o in allops if o not in used]
                     target += rest
                     pos = {o: i for i, o in enumerate(target)}
                     sign = _perm_parity([pos[o] for o in allops])
                     # remaining ops reorder: A_cre A_ann B_cre B_ann -> A_cre B_cre A_ann B_ann
-                    rem_Aann = [o for o in rest if o[0] == 'A' and o[1] == 'a']
-                    rem_Bcre = [o for o in rest if o[0] == 'B' and o[1] == 'c']
+                    rem_Aann = [o for o in rest if o[0] == "A" and o[1] == "a"]
+                    rem_Bcre = [o for o in rest if o[0] == "B" and o[1] == "c"]
                     sign *= (-1) ** (len(rem_Aann) * len(rem_Bcre))
                     # output index ordering
-                    rem_Acre = [o for o in rest if o[0] == 'A' and o[1] == 'c']
-                    rem_Bann = [o for o in rest if o[0] == 'B' and o[1] == 'a']
+                    rem_Acre = [o for o in rest if o[0] == "A" and o[1] == "c"]
+                    rem_Bann = [o for o in rest if o[0] == "B" and o[1] == "a"]
                     outcre = rem_Acre + rem_Bcre
-                    outann_str = rem_Aann + rem_Bann          # string order
-                    outann = list(reversed(outann_str))       # tensor axis order q'1..q'r
+                    outann_str = rem_Aann + rem_Bann  # string order
+                    outann = list(reversed(outann_str))  # tensor axis order q'1..q'r
                     # letters
                     lab = {}
                     it = iter(LET)
                     for o in allops:
                         lab[o] = next(it)
-                    aidx = ''.join([lab[('A', 'c', i)] for i in range(kk)] + [lab[('A', 'a', i)] for i in range(kk)])
-                    bidx = ''.join([lab[('B', 'c', i)] for i in range(ll)] + [lab[('B', 'a', i)] for i in range(ll)])
+                    aidx = "".join(
+                        [lab[("A", "c", i)] for i in range(kk)]
+                        + [lab[("A", "a", i)] for i in range(kk)]
+                    )
+                    bidx = "".join(
+                        [lab[("B", "c", i)] for i in range(ll)]
+                        + [lab[("B", "a", i)] for i in range(ll)]
+                    )
                     terms, ops = [aidx, bidx], [Ak, Bl]
-                    for (ao, bo, kd) in pairs:
-                        terms.append(lab[('A',) + ao] + lab[('B',) + bo])
-                        ops.append(G if kd == 'g' else E)
-                    oidx = ''.join(lab[o] for o in outcre) + ''.join(lab[o] for o in outann)
-                    spec = ','.join(terms) + '->' + oidx
+                    for ao, bo, kd in pairs:
+                        terms.append(lab[("A",) + ao] + lab[("B",) + bo])
+                        ops.append(G if kd == "g" else E)
+                    oidx = "".join(lab[o] for o in outcre) + "".join(
+                        lab[o] for o in outann
+                    )
+                    spec = ",".join(terms) + "->" + oidx
                     if kk == 0:
-                        spec = spec.replace(',,', ',')
+                        spec = spec.replace(",,", ",")
                     # handle scalar operands
                     if kk == 0 or ll == 0:
                         pass
                     if kk == 0:
-                        terms = terms[1:]; ops = ops[1:]
-                        T = Ak * np.einsum(','.join(terms) + '->' + oidx, *ops, optimize=True) if terms else Ak * Bl
+                        terms = terms[1:]
+                        ops = ops[1:]
+                        T = (
+                            Ak
+                            * np.einsum(
+                                ",".join(terms) + "->" + oidx, *ops, optimize=True
+                            )
+                            if terms
+                            else Ak * Bl
+                        )
                     elif ll == 0:
-                        terms = [terms[0]] + terms[2:]; ops = [ops[0]] + ops[2:]
-                        T = Bl * np.einsum(','.join(terms) + '->' + oidx, *ops, optimize=True)
+                        terms = [terms[0]] + terms[2:]
+                        ops = [ops[0]] + ops[2:]
+                        T = Bl * np.einsum(
+                            ",".join(terms) + "->" + oidx, *ops, optimize=True
+                        )
                     else:
                         T = np.einsum(spec, *ops, optimize=True)
                     if r == 0:
-                        add(0, float(T) * sign * mult / (math.factorial(kk) ** 2 * math.factorial(ll) ** 2))
+                        add(
+                            0,
+                            float(T)
+                            * sign
+                            * mult
+                            / (math.factorial(kk) ** 2 * math.factorial(ll) ** 2),
+                        )
                     else:
                         R = antisym(np.asarray(T), r)
-                        add(r, R * (sign * mult / (math.factorial(kk) ** 2 * math.factorial(ll) ** 2)))
+                        add(
+                            r,
+                            R
+                            * (
+                                sign
+                                * mult
+                                / (math.factorial(kk) ** 2 * math.factorial(ll) ** 2)
+                            ),
+                        )
     return out
 
 
@@ -144,7 +193,9 @@ def lin(*pairs):
 
 
 def comm(A, B, gamma, maxrank=2):
-    return lin((1.0, product(A, B, gamma, maxrank)), (-1.0, product(B, A, gamma, maxrank)))
+    return lin(
+        (1.0, product(A, B, gamma, maxrank)), (-1.0, product(B, A, gamma, maxrank))
+    )
 
 
 def dagger(A):
