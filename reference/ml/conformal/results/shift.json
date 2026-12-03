@@ -1,0 +1,345 @@
+{
+ "element": {
+  "desc": "shift T = molecules with Li/B/F (LiH, LiF, BH3, HF, F2, CH3F); source never has them",
+  "n_train": 12,
+  "n_cal": 9,
+  "n_shifted": 6,
+  "n_id_test": 4,
+  "id": {
+   "mae_mEh": 3.965093419431614,
+   "abs": {
+    "coverage": 0.9008333333333334,
+    "ci_mol_bootstrap": [
+     0.8005701203932439,
+     0.9727888551380953
+    ],
+    "median_width_mEh": 20.25473397026567,
+    "width_over_mae": 5.1082614777760105,
+    "halfwidth_over_mae": 2.5541307388880052
+   },
+   "norm": {
+    "coverage": 0.9,
+    "ci_mol_bootstrap": [
+     0.8085857786069657,
+     0.9718034800838574
+    ],
+    "median_width_mEh": 15.698780216658381,
+    "width_over_mae": 3.9592459889403466,
+    "halfwidth_over_mae": 1.9796229944701733
+   },
+   "rel": {
+    "coverage": 0.8958333333333334,
+    "ci_mol_bootstrap": [
+     0.8063430115057182,
+     0.9671235820598195
+    ],
+    "median_width_mEh": 15.909188754062997,
+    "width_over_mae": 4.012311204597934,
+    "halfwidth_over_mae": 2.006155602298967
+   },
+   "npair": {
+    "coverage": 0.89,
+    "ci_mol_bootstrap": [
+     0.801927556112299,
+     0.9639745815440882
+    ],
+    "median_width_mEh": 16.64007601488626,
+    "width_over_mae": 4.1966416058039755,
+    "halfwidth_over_mae": 2.0983208029019877
+   },
+   "cqr": {
+    "coverage": 0.9108333333333334,
+    "ci_mol_bootstrap": [
+     0.8179004602944226,
+     0.9793377748804867
+    ],
+    "median_width_mEh": 23.00818867103266,
+    "width_over_mae": 5.802685141862515,
+    "halfwidth_over_mae": 2.9013425709312575
+   },
+   "pair_abs_coverage": 0.8848035714285715,
+   "pair_abs_ci_mol_bootstrap": [
+    0.8382636899517412,
+    0.9335940721651765
+   ]
+  },
+  "shift": {
+   "mae_mEh": 3.4195070685381355,
+   "abs": {
+    "coverage": 0.9238888888888889,
+    "ci_mol_bootstrap": [
+     0.8350000000000001,
+     0.9927777777777776
+    ],
+    "median_width_mEh": 19.88631653910547,
+    "width_over_mae": 5.815550645317723,
+    "halfwidth_over_mae": 2.9077753226588614
+   },
+   "norm": {
+    "coverage": 0.7577777777777778,
+    "ci_mol_bootstrap": [
+     0.4511111111111111,
+     0.9433333333333334
+    ],
+    "median_width_mEh": 13.13623728542418,
+    "width_over_mae": 3.8415587457873035,
+    "halfwidth_over_mae": 1.9207793728936517
+   },
+   "rel": {
+    "coverage": 0.6477777777777778,
+    "ci_mol_bootstrap": [
+     0.37777777777777777,
+     0.8250138888888888
+    ],
+    "median_width_mEh": 9.740981844356678,
+    "width_over_mae": 2.8486508871353258,
+    "halfwidth_over_mae": 1.4243254435676629
+   },
+   "npair": {
+    "coverage": 0.6211111111111111,
+    "ci_mol_bootstrap": [
+     0.3527777777777778,
+     0.8244444444444445
+    ],
+    "median_width_mEh": 7.995611740918562,
+    "width_over_mae": 2.3382351843877736,
+    "halfwidth_over_mae": 1.1691175921938868
+   },
+   "cqr": {
+    "coverage": 0.8833333333333333,
+    "ci_mol_bootstrap": [
+     0.8177777777777778,
+     0.9488888888888889
+    ],
+    "median_width_mEh": 21.449783742535367,
+    "width_over_mae": 6.272770698411016,
+    "halfwidth_over_mae": 3.136385349205508
+   },
+   "pair_abs_coverage": 0.7839603174603175,
+   "pair_abs_ci_mol_bootstrap": [
+    0.6834365079365079,
+    0.8758015873015873
+   ]
+  },
+  "per_shifted_mol_cov_abs": {
+   "BH3": 0.98,
+   "CH3F": 0.8533333333333334,
+   "F2": 0.7266666666666667,
+   "HF": 0.9866666666666667,
+   "LiF": 0.9966666666666667,
+   "LiH": 1.0
+  }
+ },
+ "size": {
+  "desc": "shift T = the 7 largest molecules (>=36 valence pairs); source <=28",
+  "n_train": 12,
+  "n_cal": 9,
+  "n_shifted": 7,
+  "n_id_test": 3,
+  "id": {
+   "mae_mEh": 2.032358156245345,
+   "abs": {
+    "coverage": 0.8966666666666666,
+    "ci_mol_bootstrap": [
+     0.8308361823045656,
+     0.9614134140343819
+    ],
+    "median_width_mEh": 8.78971720306626,
+    "width_over_mae": 4.3248859341331425,
+    "halfwidth_over_mae": 2.1624429670665712
+   },
+   "norm": {
+    "coverage": 0.9011111111111111,
+    "ci_mol_bootstrap": [
+     0.7963043169743683,
+     0.9720039647260043
+    ],
+    "median_width_mEh": 11.324864372495275,
+    "width_over_mae": 5.572277867311171,
+    "halfwidth_over_mae": 2.7861389336555855
+   },
+   "rel": {
+    "coverage": 0.9066666666666666,
+    "ci_mol_bootstrap": [
+     0.8045909060115296,
+     0.9765900690975777
+    ],
+    "median_width_mEh": 13.584489501586194,
+    "width_over_mae": 6.68410214008868,
+    "halfwidth_over_mae": 3.34205107004434
+   },
+   "npair": {
+    "coverage": 0.9111111111111111,
+    "ci_mol_bootstrap": [
+     0.8204139229121189,
+     0.9781666215728716
+    ],
+    "median_width_mEh": 15.54222187621801,
+    "width_over_mae": 7.647383325846118,
+    "halfwidth_over_mae": 3.823691662923059
+   },
+   "cqr": {
+    "coverage": 0.9188888888888889,
+    "ci_mol_bootstrap": [
+     0.8630707246223044,
+     0.9639103065841481
+    ],
+    "median_width_mEh": 10.49661998656326,
+    "width_over_mae": 5.1647491138840955,
+    "halfwidth_over_mae": 2.5823745569420478
+   },
+   "pair_abs_coverage": 0.8903650793650794,
+   "pair_abs_ci_mol_bootstrap": [
+    0.8426186593665487,
+    0.9329952355417982
+   ]
+  },
+  "shift": {
+   "mae_mEh": 8.993486251194845,
+   "abs": {
+    "coverage": 0.310952380952381,
+    "ci_mol_bootstrap": [
+     0.027142857142857142,
+     0.713345238095238
+    ],
+    "median_width_mEh": 8.789717203066317,
+    "width_over_mae": 0.9773425963595089,
+    "halfwidth_over_mae": 0.48867129817975447
+   },
+   "norm": {
+    "coverage": 0.6638095238095238,
+    "ci_mol_bootstrap": [
+     0.4938095238095238,
+     0.8519047619047618
+    ],
+    "median_width_mEh": 19.526833985246128,
+    "width_over_mae": 2.1712196405094697,
+    "halfwidth_over_mae": 1.0856098202547348
+   },
+   "rel": {
+    "coverage": 0.7133333333333334,
+    "ci_mol_bootstrap": [
+     0.5447619047619048,
+     0.8795238095238095
+    ],
+    "median_width_mEh": 28.167466999358346,
+    "width_over_mae": 3.131985329450647,
+    "halfwidth_over_mae": 1.5659926647253235
+   },
+   "npair": {
+    "coverage": 0.8580952380952381,
+    "ci_mol_bootstrap": [
+     0.7085714285714287,
+     0.9823809523809525
+    ],
+    "median_width_mEh": 46.45947169073072,
+    "width_over_mae": 5.165902342326734,
+    "halfwidth_over_mae": 2.582951171163367
+   },
+   "cqr": {
+    "coverage": 0.47904761904761906,
+    "ci_mol_bootstrap": [
+     0.2138095238095238,
+     0.7690476190476191
+    ],
+    "median_width_mEh": 12.088562717901208,
+    "width_over_mae": 1.3441464611451606,
+    "halfwidth_over_mae": 0.6720732305725803
+   },
+   "pair_abs_coverage": 0.9276777296777295,
+   "pair_abs_ci_mol_bootstrap": [
+    0.8632592592592593,
+    0.9757861952861953
+   ]
+  },
+  "per_shifted_mol_cov_abs": {
+   "C3H6": 1.0,
+   "CH2CO": 0.08,
+   "CH3CN": 0.9966666666666667,
+   "CH3OCH3": 0.09,
+   "CO2": 0.0,
+   "HCOOH": 0.01,
+   "N2O": 0.0
+  }
+ },
+ "unsat": {
+  "desc": "shift T = 13 molecules with multiple bonds; source = saturated/lone-pair molecules only",
+  "n_train": 9,
+  "n_cal": 9,
+  "n_shifted": 13,
+  "n_id_test": 0,
+  "shift": {
+   "mae_mEh": 5.48214514152529,
+   "abs": {
+    "coverage": 0.8164102564102564,
+    "ci_mol_bootstrap": [
+     0.608448717948718,
+     0.9756410256410256
+    ],
+    "median_width_mEh": 16.772742493373126,
+    "width_over_mae": 3.059521785792499,
+    "halfwidth_over_mae": 1.5297608928962494
+   },
+   "norm": {
+    "coverage": 0.8925641025641026,
+    "ci_mol_bootstrap": [
+     0.7879358974358974,
+     0.9769294871794872
+    ],
+    "median_width_mEh": 23.59421616056945,
+    "width_over_mae": 4.303829167500819,
+    "halfwidth_over_mae": 2.1519145837504094
+   },
+   "rel": {
+    "coverage": 0.9415384615384615,
+    "ci_mol_bootstrap": [
+     0.8763717948717951,
+     0.9930769230769231
+    ],
+    "median_width_mEh": 30.342361197855496,
+    "width_over_mae": 5.534760648349667,
+    "halfwidth_over_mae": 2.7673803241748334
+   },
+   "npair": {
+    "coverage": 0.9528205128205128,
+    "ci_mol_bootstrap": [
+     0.9084551282051281,
+     0.9876923076923075
+    ],
+    "median_width_mEh": 33.341484877667305,
+    "width_over_mae": 6.081831840809444,
+    "halfwidth_over_mae": 3.040915920404722
+   },
+   "cqr": {
+    "coverage": 0.8325641025641025,
+    "ci_mol_bootstrap": [
+     0.6192307692307693,
+     0.9869230769230769
+    ],
+    "median_width_mEh": 16.153236519170612,
+    "width_over_mae": 2.9465174857950434,
+    "halfwidth_over_mae": 1.4732587428975217
+   },
+   "pair_abs_coverage": 0.901065934065934,
+   "pair_abs_ci_mol_bootstrap": [
+    0.8579350223850222,
+    0.9368246591371593
+   ]
+  },
+  "per_shifted_mol_cov_abs": {
+   "C2H2": 0.79,
+   "C2H4": 0.96,
+   "CH2CO": 0.85,
+   "CH2NH": 1.0,
+   "CH3CN": 0.9733333333333334,
+   "CO": 1.0,
+   "CO2": 0.04,
+   "H2CO": 1.0,
+   "HCN": 1.0,
+   "HNC": 1.0,
+   "HNO": 1.0,
+   "N2": 1.0,
+   "N2O": 0.0
+  }
+ }
+}
