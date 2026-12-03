@@ -17,7 +17,7 @@ def ratio_stats(recs, key):
 
 
 def main():
-    for scan in ("h2o_stretch", "h2o_bend", "h2o_2d", "n2_stretch"):
+    for scan in ("h2o_stretch", "h2o_bend", "h2o_2d", "n2_stretch", "h2o_wide", "h2o_stretch_ccpvdz"):
         f = os.path.join(R, scan + ".json")
         if not os.path.exists(f):
             continue
@@ -43,6 +43,34 @@ def main():
                 print("| %s | 0 | all errors < 1 nEh | |" % K); continue
             print("| %s | %d | %.2f, %.2f..%.2f, %.0f%% | %.2f, %.2f..%.2f, %.0f%% |" % (
                 K, a[0], a[1], a[2], a[3], 100 * a[4], b[1], b[2], b[3], 100 * b[4]))
+    print("\n### orbital-alignment ablation (K=4; max |err| mEh over 30 test points: interp c0 / Galerkin(Lambda))")
+    print("| scan | Procrustes (polar) | localized (Boys + pairing) | sign flips only | none |")
+    print("|---|---|---|---|---|")
+    for scan in ("h2o_stretch", "n2_stretch"):
+        row = []
+        for suf in ("", "_loc", "_sign", "_none"):
+            f = os.path.join(R, scan + suf + ".json")
+            if not os.path.exists(f):
+                row.append("n/a"); continue
+            d = json.load(open(f))["K"].get("4")
+            if d is None:
+                row.append("n/a"); continue
+            row.append("%.3f / %.4f" % (1e3 * max(abs(r["err_c0"]) for r in d), 1e3 * max(abs(r["err_gal"]) for r in d)))
+        print("| %s | %s |" % (scan, " | ".join(row)))
+    print("\n### one-build bivariational energy: E(T(c0)) + <Lambda(c0)|R(T(c0))> (no Galerkin solve)")
+    print("| scan | K | max err of E(T(c0)) mEh | max err after adding the certificate mEh | cert/true error median (range), points with |err|>1 uEh within 3x |")
+    print("|---|---|---|---|---|")
+    for scan in ("h2o_stretch", "h2o_bend", "h2o_2d", "n2_stretch", "h2o_stretch_ccpvdz"):
+        f = os.path.join(R, "cert_c0_%s.json" % scan)
+        if not os.path.exists(f):
+            continue
+        for K, rows in json.load(open(f)).items():
+            t = np.array([r["truth"] for r in rows]); c = np.array([r["cert"] for r in rows])
+            m = np.abs(t) > 1e-6
+            q = c[m] / t[m] if m.any() else np.array([np.nan])
+            print("| %s | %s | %.4f | %.5f | %.2f (%.2f..%.2f), %d/%d |" % (
+                scan, K, 1e3 * np.abs(t).max(), 1e3 * np.abs(t - c).max(), np.median(q), np.nanmin(q), np.nanmax(q),
+                int(np.sum((q > 1 / 3) & (q < 3))), int(m.sum())))
     f = os.path.join(R, "alch.json")
     if os.path.exists(f):
         d = json.load(open(f))
