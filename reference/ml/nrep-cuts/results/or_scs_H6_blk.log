@@ -1,0 +1,7 @@
+H6 1.0 dual eigenvalue mass: total 2.848; top-1 0.136; #>1e-6*max: 78; #>1e-3*max: 78; of 300
+H6 1.0 m=8 scalar frac -0.001  PSD-slice frac 0.001 optimal optimal
+H6 1.0 m=16 scalar frac 0.000  PSD-slice frac 0.004 optimal optimal
+H6 1.0 m=24 scalar frac 0.001  PSD-slice frac 0.005 optimal optimal
+H6 1.0 m=32 scalar frac 0.001  PSD-slice frac 0.004 optimal optimal
+H6 1.0 m=48 scalar frac 0.002  PSD-slice frac -0.000 optimal optimal
+H6 1.0 m=64 scalar frac 0.003  PSD-slice frac -0.003 optimal optimal

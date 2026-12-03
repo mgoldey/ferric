@@ -1,0 +1,14 @@
+H4 1.0 dual eigenvalue mass: total 10.66; top-1 0.117; #>1e-6*max: 348; #>1e-3*max: 320; of 432
+H4 1.0 m=1 scalar frac 0.000  PSD-slice frac 0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=2 scalar frac 0.000  PSD-slice frac 0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=4 scalar frac 0.000  PSD-slice frac 0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=8 scalar frac 0.000  PSD-slice frac 0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=12 scalar frac 0.000  PSD-slice frac 0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=16 scalar frac 0.000  PSD-slice frac -0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=24 scalar frac -0.000  PSD-slice frac -0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=32 scalar frac -0.000  PSD-slice frac 0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=48 scalar frac 0.000  PSD-slice frac 0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=64 scalar frac -0.000  PSD-slice frac 0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=96 scalar frac 0.000  PSD-slice frac -0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=128 scalar frac -0.000  PSD-slice frac 0.830 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=192 scalar frac 0.000  PSD-slice frac 0.978 optimal_inaccurate optimal_inaccurate

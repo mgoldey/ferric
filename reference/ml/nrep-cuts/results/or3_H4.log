@@ -1,0 +1,22 @@
+H4 1.0 dual eigenvalue mass: total 10.66; top-1 8.02e-07; #>1e-6*max: 432; #>1e-3*max: 432; of 432
+H4 1.0 m=32 scalar frac 0.000  PSD-slice frac 0.000 optimal_inaccurate optimal_inaccurate
+H4 1.0 m=64 scalar frac 0.000  PSD-slice frac -0.000 optimal_inaccurate optimal_inaccurate
+Traceback (most recent call last):
+  File "/home/user/ferric/.claude/worktrees/ms-nrep-cuts/reference/ml/nrep-cuts/oracle.py", line 57, in <module>
+    sweep(sys.argv[1], float(sys.argv[2]), ms, order, "" if order == "dual" and len(sys.argv) <= 3 else f"_{order}_{ms[0]}_{ms[-1]}")
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/ferric/.claude/worktrees/ms-nrep-cuts/reference/ml/nrep-cuts/oracle.py", line 46, in sweep
+    r2 = nrep.solve_master(prob, T2, subspaces=sl)
+  File "/home/user/ferric/.claude/worktrees/ms-nrep-cuts/reference/ml/nrep-cuts/nrep.py", line 342, in solve_master
+    pr.solve(solver=solver, verbose=verbose, **(dict(tol_gap_abs=tol, tol_gap_rel=tol, tol_feas=tol, max_iter=max_iter) if solver == "CLARABEL" else dict(eps=tol, max_iters=200000)), **kw)
+    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/ferric-ml/ms-dual-cert/deps/cvxpy/problems/problem.py", line 687, in solve
+    return solve_func(self, *args, **kwargs)
+  File "/home/user/ferric-ml/ms-dual-cert/deps/cvxpy/problems/problem.py", line 1148, in _solve
+    self.unpack_results(solution, solving_chain, inverse_data)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/ferric-ml/ms-dual-cert/deps/cvxpy/problems/problem.py", line 1453, in unpack_results
+    raise error.SolverError(
+    ...<2 lines>...
+            "information.")
+cvxpy.error.SolverError: Solver 'CLARABEL' failed. Try another solver, or solve with verbose=True for more information.
