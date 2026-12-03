@@ -27,6 +27,11 @@ def main(name):
                "Temple L-E_FCI | width | width/err | PT2 pos |")
     out.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for r in rows:
+        if r["E"] >= lam[1]:
+            out.append(f"| {r['tag']} | {r['nS']} | {100 * r['nS'] / N:.2f} | {100 * r['nS'] / neff:.2f} | "
+                       f"{100 * r['n_first_order'] / N:.1f} | {f(r['err'] * m)} | {r['var']:.2e} | "
+                       f"{f(r['err_pt2'] * m)} | invalid (E >= E1) | - | - | - |")
+            continue
         L = r["temple_oracle"]
         w = r["E"] - L
         pos = (r["E"] + r["pt2"] - L) / w if w > 0 else None
