@@ -15,7 +15,15 @@ def so_block(B):
 
 
 class CCD:
-    def __init__(self, Boo, Bov, Bvv, eo, ev, verbose=False):
+    def __init__(self, Boo, Bov, Bvv, eo, ev, foo=None, pno=None):
+        """foo: optional occupied Fock block (spatial, o x o) for a non-canonical (local) occupied
+        basis; eo is then ignored for the denominators (its diagonal is used).
+        pno: optional dict {(i<=j): (X, eps)} pair virtual spaces (semicanonical) -> Galerkin PNO-CCD."""
+        if foo is None:
+            foo = np.diag(eo)
+        self.foo_off = np.kron(foo - np.diag(np.diag(foo)), np.eye(2))
+        eo = np.diag(foo)
+        self.pno = pno
         self.eo = np.repeat(eo, 2); self.ev = np.repeat(ev, 2)
         o, v = 2 * len(eo), 2 * len(ev)
         Soo, Sov, Svv = so_block(Boo), so_block(Bov), so_block(Bvv)
@@ -41,7 +49,7 @@ class CCD:
     def residual_t(self, t):
         oovv, oooo, vvvv, ovvo = self.oovv, self.oooo, self.vvvv, self.ovvo
         Fae = -0.5 * np.einsum("mnef,mnaf->ae", oovv, t, optimize=True)
-        Fmi = 0.5 * np.einsum("mnef,inef->mi", oovv, t, optimize=True)
+        Fmi = 0.5 * np.einsum("mnef,inef->mi", oovv, t, optimize=True) + self.foo_off
         Wmnij = oooo + 0.25 * np.einsum("mnef,ijef->mnij", oovv, t, optimize=True)
         o, v = self.o, self.v
         Wabef = vvvv + 0.25 * np.einsum("mnef,mnab->abef", oovv, t, optimize=True)
@@ -57,12 +65,29 @@ class CCD:
         X += T3 - T3.transpose(1, 0, 2, 3) - T3.transpose(0, 1, 3, 2) + T3.transpose(1, 0, 3, 2)
         return X
 
+    def divide(self, X):
+        if self.pno is None:
+            return X / self.D
+        o2, v2 = self.o // 2, self.v // 2
+        X8 = X.reshape(o2, 2, o2, 2, v2, 2, v2, 2)
+        T8 = np.zeros_like(X8)
+        fo = self.eo[::2]
+        for i in range(o2):
+            for j in range(o2):
+                Xp, eps = self.pno[(min(i, j), max(i, j))]
+                S = np.einsum("aA,bB,xyAsBt->xyasbt", Xp.T, Xp.T, X8[i, :, j], optimize=True)
+                # S axes: x y p s q t ; den over (p, q)
+                den = fo[i] + fo[j] - eps[:, None] - eps[None, :]
+                S = S / den[None, None, :, None, :, None]
+                T8[i, :, j] = np.einsum("aA,bB,xyAsBt->xyasbt", Xp, Xp, S, optimize=True)
+        return T8.reshape(X.shape)
+
     def solve(self, tol=1e-10, maxit=100, diis=8, verbose=False):
-        t = self.oovv / self.D
+        t = self.divide(self.oovv)
         e_old = self.energy(t)
         hist = []
         for it in range(maxit):
-            tn = self.residual_t(t) / self.D
+            tn = self.divide(self.residual_t(t))
             err = tn - t
             hist.append((tn.copy(), err.copy()))
             hist = hist[-diis:]
