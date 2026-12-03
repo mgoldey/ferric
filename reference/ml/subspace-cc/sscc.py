@@ -201,7 +201,9 @@ def localized_rotations(snap, new):
     Cn, Un = loc(new)
     M = Cs.T @ new.S @ Cn  # snapshot-localized x new-localized
     ri, ci = linear_sum_assignment(-np.abs(M))
-    Pm = np.zeros((new.nocc, new.nocc))  # Pm[j, i]: new localized j <- snapshot localized i
+    Pm = np.zeros(
+        (new.nocc, new.nocc)
+    )  # Pm[j, i]: new localized j <- snapshot localized i
     for i, j in zip(ri, ci):
         Pm[j, i] = np.sign(M[i, j])
     Wo = Un @ Pm @ Us.T
@@ -243,7 +245,16 @@ def combine(c, Ts):
 
 
 def galerkin(
-    H, Ts, Ls, c0, tol=1e-9, maxit=20, fd=1e-5, cnt=None, mode="lambda", jac0=None,
+    H,
+    Ts,
+    Ls,
+    c0,
+    tol=1e-9,
+    maxit=20,
+    fd=1e-5,
+    cnt=None,
+    mode="lambda",
+    jac0=None,
     broyden=False,
 ):
     """Newton on F_j(c) = <P_j|R(sum_k c_k T_k)> = 0.  mode 'lambda' -> P_j = Lambda_j (the
@@ -297,7 +308,19 @@ def galerkin(
         hist.append(np.abs(F).max())
         trace.append((cnt.builds, e))
     t1, t2 = combine(c, Ts)
-    return dict(c=c, e=e, t=(t1, t2), F=F, J=J, trace=trace, Jlast=Jlast, hist=hist, R=R, iters=it, builds=cnt.builds)
+    return dict(
+        c=c,
+        e=e,
+        t=(t1, t2),
+        F=F,
+        J=J,
+        trace=trace,
+        Jlast=Jlast,
+        hist=hist,
+        R=R,
+        iters=it,
+        builds=cnt.builds,
+    )
 
 
 def cardinal(x, xs):
