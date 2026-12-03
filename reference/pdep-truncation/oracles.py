@@ -13,3 +13,7 @@ rm=ferric.response_modes(mol,bs,aux,r,n_modes=84,omega=0.0)
 X0=X_omega(b['Bov'],b['eo'],b['ev'],0.0); w,U=leading_eigvecs(X0)
 print(abs((rm.eigenvalues-1)-w).max())
 c=rm.coefficients; V=d['Vh']@d['Vh']; print(abs(c.T@V@c-np.eye(84)).max(), 'overlap', np.abs(np.diag(U.T@d['Vh']@c)).min())
+m2 = ferric.run_rimp2(mol, bs, aux).mp2_corr; m3 = ferric.run_mp3(mol, bs, aux).e_mp2
+print("ORACLE MP2: mine", ed + ex, "run_rimp2", m2, "diff", ed + ex - m2, "| run_mp3 e_mp2 diff", ed + ex - m3)
+cc = RpaCache(b["Bov"], b["eo"], b["ev"], 48)
+print("ORACLE dRPA: mine", cc.rpa(), "run_drpa", dr["e_corr"], "diff", cc.rpa() - dr["e_corr"])

@@ -126,7 +126,7 @@ def t_binding():
         r = json.load(open(f"results/exp5_water_{b}.json"))
         L += [f"**water dimer {b}** (correlation part of the interaction energy, monomers in the dimer geometry, no CP): MP2 {r['ref_bind']['mp2']:.3f}, "
               f"direct {r['ref_bind']['dir']:.3f}, exchange {r['ref_bind']['exch']:.3f}, dRPA {r['ref_bind']['rpa']:.3f} kcal/mol. Errors in kcal/mol; total = dimer correlation energy error in uEh.", "",
-              "| basis | selection | M (AB/A/B) | dE_total MP2 (uEh) | dBind MP2 | dBind dRPA | |dBind|/|dE_total| MP2 (kcal per kcal-equiv.) |", "|---|---|---|---|---|---|---|"]
+              "| basis | selection | M (AB/A/B) | dE_total MP2 (uEh) | dBind MP2 | dBind dRPA | dBind/dE_total MP2 (abs. ratio, Eh/Eh) |", "|---|---|---|---|---|---|---|"]
         for x in r["rows"]:
             tot = x["d_tot_mp2"] * 1e6; kc = 627.5094740631
             ratio = abs(x["d_bind_mp2"]) / abs(x["d_tot_mp2"]) if x["d_tot_mp2"] else float("nan")
@@ -143,3 +143,37 @@ def t_binding():
 if __name__ == "__main__":
     for f in (t_h2o_kept, t_size, t_basis, t_ccd, lambda: t_matched("water4"), lambda: t_matched("h2o", "cc-pvtz"), t_combo, t_cc_compare, t_binding):
         print(f() if callable(f) else f); print()
+
+
+def t_pno_size(tcuts=(1e-7, 1e-8)):
+    L = ["| system | o | v | naux | " + " | ".join(f"tcut {t:.0e}: mean n (max), error/occ (uEh)" for t in tcuts) + " | static-PDEP M at 20 uEh/occ |", "|---|---|---|---|" + "---|" * len(tcuts) + "---|"]
+    ks = {r["sys"]: r for r in size_run(labs=("pdep_static",), per_occ=(2e-5,), comp="mp2")}
+    for s in ("h2o", "water2", "water3", "water4", "alk2", "alk4"):
+        r = json.load(open(f"results/exp3_{s}_cc-pvdz.json"))
+        cells = []
+        for t in tcuts:
+            x = [y for y in r["pno"] if abs(y["tcut"] - t) < 1e-15][0]
+            cells.append(f"{x['n_mean']:.1f} ({x['n_max']}), {abs(x['err']) / r['o'] * 1e6:.0f}")
+        L.append(f"| {s} | {r['o']} | {r['v']} | {r['naux']} | " + " | ".join(cells) + f" | {ks[s][('pdep_static', 2e-5)]} |")
+    return "\n".join(L)
+
+
+def t_locality():
+    d = json.load(open("results/locality.json"))
+    L = ["| system | basis | share of ||Pi||^2 on atom pairs > 4 / 6 A | rms radius of a mode, mean / max (A) | rms element of Pi block at 1.3-2.2 / 3.5-5 / 5-7 A (on-site 1.6e-1) |", "|---|---|---|---|---|"]
+    for s, v in d.items():
+        for lab, o in v.items():
+            rr = {(lo, hi): x for lo, hi, x, _ in o["rows"]}
+            L.append(f"| {s} | {lab} | {o['far']['4.0']:.4f} / {o['far']['6.0']:.4f} | {o['mode_rms_radius_mean']:.2f} / {o['mode_rms_radius_max']:.2f} | "
+                     f"{rr.get((1.3, 2.2), float('nan')):.1e} / {rr.get((3.5, 5.0), float('nan')):.1e} / {rr.get((5.0, 7.0), float('nan')):.1e} |")
+    return "\n".join(L)
+
+
+def binding_ratio():
+    rat = []
+    for b in ("cc-pvdz", "cc-pvtz"):
+        r = json.load(open(f"results/exp5_water_{b}.json"))
+        for x in r["rows"]:
+            if x["basis"] == "pdep_static" and (x["mode"] == "threshold" or x["param"] >= 0.6):
+                rat.append(abs(x["d_bind_mp2"]) / abs(x["d_tot_mp2"]))
+    return len(rat), float(np.median(rat)), [float(v) for v in np.percentile(rat, [25, 75])], float(np.max(rat))

@@ -16,7 +16,7 @@ def block_basis(B):
     return leading_eigvecs(Bf @ Bf.T)[1]
 
 
-def run(name, basis="cc-pvdz", nM=11):
+def run(name, basis="cc-pvdz", nM=int(__import__('os').environ.get('PDEP_NM', 11))):
     from exp1_mp2 import SYS
     atoms = SYS[name]
     d = prepare(atoms, basis, tag=f"{name}_{basis}")
@@ -38,6 +38,9 @@ def run(name, basis="cc-pvdz", nM=11):
                 ("frobenius(all blocks)", U_frob, U_frob, U_frob),
                 ("pdep_static|common(oo,vv)", U_pdep, U_pdep, U_pdep),
                 ("exact-ov|own-oo", None, U_oo, None), ("exact-ov|own-vv", None, None, U_vv)]
+    if __import__('os').environ.get('PDEP_SMALL'):
+        variants = [v for v in variants if v[0] in ('pdep_static', 'naf', 'exact-ov|own-vv') and not v[0].endswith('common(oo,vv)')]
+        variants = [v for v in variants if v[0] != 'naf']
     for lab, Uov, Uoo, Uvv in variants:
         for M in Ms:
             t = time.time()
