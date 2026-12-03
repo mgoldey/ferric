@@ -22,7 +22,7 @@ def main():
         if not os.path.exists(f):
             continue
         d = json.load(open(f))
-        print("\n### %s (30 test points; errors are E_method - E_CCSD(converged), mEh)" % scan)
+        print("\n### %s (%d test points; errors are E_method - E_CCSD(converged), mEh)" % (scan, len(d["test"])))
         print("| K | max err: nearest | interp c0 (1 build) | Galerkin, Lambda | Galerkin, no Lambda | builds Newton-FD (full conv) | builds to <0.1 mEh | builds Broyden-warm (full) | CCSD(DIIS) builds to <0.1 mEh, nearest guess / MP2 guess | \\|F\\|<1e-5 stop: builds, max err |")
         print("|---|---|---|---|---|---|---|---|---|---|")
         for K, recs in d["K"].items():

@@ -81,6 +81,20 @@ Certificate / true error (converged Galerkin solution; points with |true| > 1 nE
 | 5 | 28 | 1.00, 1.00..1.00, 100% | 0.78, 0.68..0.83, 100% |
 | 6 | 23 | 1.00, 0.98..1.00, 100% | 0.77, 0.72..0.81, 100% |
 
+### h2o_stretch_ccpvdz (10 test points; errors are E_method - E_CCSD(converged), mEh)
+| K | max err: nearest | interp c0 (1 build) | Galerkin, Lambda | Galerkin, no Lambda | builds Newton-FD (full conv) | builds to <0.1 mEh | builds Broyden-warm (full) | CCSD(DIIS) builds to <0.1 mEh, nearest guess / MP2 guess | \|F\|<1e-5 stop: builds, max err |
+|---|---|---|---|---|---|---|---|---|---|
+| 3 | 12.563 | 0.7662 | 0.02931 | 0.02810 | 8.2 | 3.8 | 5.9 | 4.2 / 4.0 | 3.3, 0.03097 |
+| 4 | 7.117 | 0.1737 | 0.00076 | 0.00084 | 6.0 | 4.0 | 9.0 | 3.7 / 4.0 | 6.7, 0.00758 |
+| 5 | 4.337 | 0.0473 | 0.00001 | 0.00005 | 5.8 | 1.0 | 13.2 | 3.3 / 4.0 | 5.1, 0.00614 |
+
+Certificate / true error (converged Galerkin solution; points with |true| > 1 nEh):
+| K | n | exact-Lambda: median, min..max, frac within 3x | cheap (1 Jacobi step on interpolated Lambda): median, min..max, frac within 3x |
+|---|---|---|---|
+| 3 | 10 | 1.00, 1.00..1.00, 100% | 0.88, 0.87..0.88, 100% |
+| 4 | 10 | 1.00, 1.00..1.00, 100% | 0.86, 0.85..0.88, 100% |
+| 5 | 6 | 1.00, 1.00..1.00, 100% | 0.87, 0.86..0.88, 100% |
+
 ### orbital-alignment ablation (K=4; max |err| mEh over 30 test points: interp c0 / Galerkin(Lambda))
 | scan | Procrustes (polar) | localized (Boys + pairing) | sign flips only | none |
 |---|---|---|---|---|
@@ -104,6 +118,9 @@ Certificate / true error (converged Galerkin solution; points with |true| > 1 nE
 | n2_stretch | 3 | 0.0493 | 0.00134 | 1.00 (0.98..1.16), 29/29 |
 | n2_stretch | 4 | 0.0069 | 0.00001 | 1.00 (1.00..1.00), 15/15 |
 | n2_stretch | 5 | 0.0027 | 0.00000 | 1.00 (1.00..1.00), 11/11 |
+| h2o_stretch_ccpvdz | 3 | 0.7662 | 0.08724 | 0.88 (0.55..1.67), 10/10 |
+| h2o_stretch_ccpvdz | 4 | 0.1737 | 0.00459 | 1.01 (0.99..1.05), 10/10 |
+| h2o_stretch_ccpvdz | 5 | 0.0473 | 0.00017 | 1.00 (1.00..1.01), 8/8 |
 
 ### alchemical N2->CO, interp (mEh)
 | K | max err nearest | c0 | Galerkin(Lambda) | Galerkin(no Lambda) | error at last point (lam=0.98) c0 / Galerkin | builds | cert exact-L frac within 3x | cheap |
