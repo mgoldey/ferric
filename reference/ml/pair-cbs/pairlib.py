@@ -4,6 +4,7 @@ All-electron canonical (DF) MP2, occupied index rotated to Boys-localized
 orbitals (core block and valence block localized SEPARATELY, so the frozen-core
 energy is exactly the valence-valence sum of the same calculation).
 """
+
 import time
 import numpy as np
 import ferric
@@ -67,7 +68,9 @@ def eval_occ(mol, bs, res, nocc, pts, chunk=40000):
     out = []
     idx = list(range(nocc))
     for s in range(0, len(pts), chunk):
-        out.append(np.asarray(ferric.eval_mo_on_points(mol, bs, res, idx, pts[s : s + chunk])))
+        out.append(
+            np.asarray(ferric.eval_mo_on_points(mol, bs, res, idx, pts[s : s + chunk]))
+        )
     return np.concatenate(out)
 
 
@@ -82,9 +85,24 @@ def scf_mp2(mol, basis):
     g = ThreeIndex.density_fitted(ints, aux, ref).ovov()  # g[i,a,j,b]
     o = ref.nocc
     e = ref.mo_energy
-    D = e[:o, None, None, None] - e[None, o:, None, None] + e[None, None, :o, None] - e[None, None, None, o:]
+    D = (
+        e[:o, None, None, None]
+        - e[None, o:, None, None]
+        + e[None, None, :o, None]
+        - e[None, None, None, o:]
+    )
     t = g / D
-    return dict(bs=bs, res=res, ints=ints, ref=ref, g=g, t=t, e_scf=res.energy, S=ints.overlap(), nocc=o)
+    return dict(
+        bs=bs,
+        res=res,
+        ints=ints,
+        ref=ref,
+        g=g,
+        t=t,
+        e_scf=res.energy,
+        S=ints.overlap(),
+        nocc=o,
+    )
 
 
 def pair_energies(t, g, U):
@@ -130,9 +148,15 @@ def localize(mol, bs, S, C, nocc, ncore):
     Cl = C[:, :nocc].copy()
     for sl in occ_blocks(nocc, ncore):
         if sl.stop - sl.start > 1:
-            r = ferric.boys_localize(mol, bs, np.ascontiguousarray(C[:, sl]), max_iter=3000)
-            if not r.converged:  # flat (cylindrical lone-pair) directions: any rotation is as good
-                print(f"  WARNING boys_localize not converged in {r.iterations} its (block {sl})")
+            r = ferric.boys_localize(
+                mol, bs, np.ascontiguousarray(C[:, sl]), max_iter=3000
+            )
+            if (
+                not r.converged
+            ):  # flat (cylindrical lone-pair) directions: any rotation is as good
+                print(
+                    f"  WARNING boys_localize not converged in {r.iterations} its (block {sl})"
+                )
             Cl[:, sl] = r.c_loc()
     U = C[:, :nocc].T @ S @ Cl
     return Cl, U
@@ -143,11 +167,24 @@ def orbital_props(F, w, pts):
     rho = F**2
     P = rho.T @ (w[:, None] * rho)
     cen = (rho * w[:, None]).T @ pts
-    sig2 = np.array([np.sum(w * rho[:, i] * np.sum((pts - cen[i]) ** 2, 1)) for i in range(F.shape[1])])
+    sig2 = np.array(
+        [
+            np.sum(w * rho[:, i] * np.sum((pts - cen[i]) ** 2, 1))
+            for i in range(F.shape[1])
+        ]
+    )
     return P, cen, sig2
 
 
-def analyze(mol, zs, coords_bohr, bases=("cc-pvdz", "cc-pvtz", "cc-pvqz"), nrad=75, nleb=29, log=print):
+def analyze(
+    mol,
+    zs,
+    coords_bohr,
+    bases=("cc-pvdz", "cc-pvtz", "cc-pvqz"),
+    nrad=75,
+    nleb=29,
+    log=print,
+):
     """Full pipeline for one molecule. Returns dict of per-pair arrays and totals."""
     t0 = time.time()
     ncore = ncore_of(zs)
@@ -176,21 +213,41 @@ def analyze(mol, zs, coords_bohr, bases=("cc-pvdz", "cc-pvtz", "cc-pvqz"), nrad=
         P, cen, sig2 = orbital_props(Floc, w, pts)
         norm_err = float(np.abs(np.einsum("pi,p,pi->i", Floc, w, Floc) - 1).max())
         key = ["dz", "tz", "qz"][bi]
-        out.update({
-            f"e_{key}": tot, f"eos_{key}": os_, f"ess_{key}": ss, f"P_{key}": P[iu],
-            f"Ecan_{key}": Ecan, f"Escf_{key}": float(d["e_scf"]), f"match_{key}": ov,
-            f"normerr_{key}": norm_err, f"sum_err_{key}": float(tot.sum() - Ecan),
-            f"nbf_{key}": d["ref"].nao,
-        })
+        out.update(
+            {
+                f"e_{key}": tot,
+                f"eos_{key}": os_,
+                f"ess_{key}": ss,
+                f"P_{key}": P[iu],
+                f"Ecan_{key}": Ecan,
+                f"Escf_{key}": float(d["e_scf"]),
+                f"match_{key}": ov,
+                f"normerr_{key}": norm_err,
+                f"sum_err_{key}": float(tot.sum() - Ecan),
+                f"nbf_{key}": d["ref"].nao,
+            }
+        )
         if bi == 0:
-            out.update(iu_i=iu[0], iu_j=iu[1], cen=cen, sig2=sig2, nocc=o, ncore=ncore,
-                       dist=np.linalg.norm(cen[iu[0]] - cen[iu[1]], axis=1),
-                       sig2_i=sig2[iu[0]], sig2_j=sig2[iu[1]])
-        log(f"  {basis}: nbf={d['ref'].nao} Ecorr(AE)={Ecan:.8f} sumerr={tot.sum()-Ecan:.1e} "
-            f"minmatch={ov.min():.4f} normerr={norm_err:.1e} t={time.time()-t0:.0f}s")
+            out.update(
+                iu_i=iu[0],
+                iu_j=iu[1],
+                cen=cen,
+                sig2=sig2,
+                nocc=o,
+                ncore=ncore,
+                dist=np.linalg.norm(cen[iu[0]] - cen[iu[1]], axis=1),
+                sig2_i=sig2[iu[0]],
+                sig2_j=sig2[iu[1]],
+            )
+        log(
+            f"  {basis}: nbf={d['ref'].nao} Ecorr(AE)={Ecan:.8f} sumerr={tot.sum() - Ecan:.1e} "
+            f"minmatch={ov.min():.4f} normerr={norm_err:.1e} t={time.time() - t0:.0f}s"
+        )
         del d
     ic, jc = out["iu_i"], out["iu_j"]
-    typ = np.where((ic < ncore) & (jc < ncore), 0, np.where((ic < ncore) | (jc < ncore), 1, 2))
+    typ = np.where(
+        (ic < ncore) & (jc < ncore), 0, np.where((ic < ncore) | (jc < ncore), 1, 2)
+    )
     out["ptype"] = typ  # 0 core-core, 1 core-valence, 2 valence-valence
     return out
 

@@ -2,6 +2,7 @@
 
 usage: fit.py [--cache DIR] [--out results] [--cbs tq|dt]
 """
+
 import argparse, json, os
 import numpy as np
 from scipy.optimize import least_squares, lsq_linear
@@ -10,7 +11,9 @@ import geoms, pairlib as pl
 ap = argparse.ArgumentParser()
 ap.add_argument("--cache", default="results/cache")
 ap.add_argument("--out", default="results")
-ap.add_argument("--cbs", default="tq", help="tq: pair-level TZ/QZ X^-3 (default); dt: DZ/TZ")
+ap.add_argument(
+    "--cbs", default="tq", help="tq: pair-level TZ/QZ X^-3 (default); dt: DZ/TZ"
+)
 args = ap.parse_args()
 os.makedirs(args.out, exist_ok=True)
 TYPES = {0: "cc", 1: "cv", 2: "vv"}
@@ -33,10 +36,19 @@ def feats(d):
     si, sj = np.sqrt(d["sig2_i"]), np.sqrt(d["sig2_j"])
     zo = orbital_Z(d)
     zi, zj = zo[d["iu_i"]], zo[d["iu_j"]]
-    return dict(P=np.maximum(d["P_dz"], 0.0), e=d["e_dz"], eos=d["eos_dz"], ess=d["ess_dz"],
-                dist=d["dist"], smax=np.maximum(si, sj), smin=np.minimum(si, sj),
-                zmax=np.maximum(zi, zj), zmin=np.minimum(zi, zj),
-                diag=(d["iu_i"] == d["iu_j"]).astype(float), ptype=d["ptype"])
+    return dict(
+        P=np.maximum(d["P_dz"], 0.0),
+        e=d["e_dz"],
+        eos=d["eos_dz"],
+        ess=d["ess_dz"],
+        dist=d["dist"],
+        smax=np.maximum(si, sj),
+        smin=np.minimum(si, sj),
+        zmax=np.maximum(zi, zj),
+        zmin=np.minimum(zi, zj),
+        diag=(d["iu_i"] == d["iu_j"]).astype(float),
+        ptype=d["ptype"],
+    )
 
 
 def stack(names, sel=None):
@@ -63,13 +75,17 @@ def orbital_Z(d):
     Za = np.array([ZS[x] for x in d["symbols"]], float)
     R = d["coords"] / pl.BOHR
     dA = np.linalg.norm(d["cen"][:, None] - R[None], axis=-1)
-    w = np.exp(-dA**2 / 1.0)
+    w = np.exp(-(dA**2) / 1.0)
     w /= w.sum(1, keepdims=True)
     return (w * Za[None]).sum(1)
 
 
 def X_of(f, keys):
-    return np.stack([(f[k] - MU[k]) / SC[k] for k in keys], 1) if keys else np.zeros((len(f["P"]), 0))
+    return (
+        np.stack([(f[k] - MU[k]) / SC[k] for k in keys], 1)
+        if keys
+        else np.zeros((len(f["P"]), 0))
+    )
 
 
 class Cusp:
@@ -92,7 +108,12 @@ class Cusp:
         w = th[4:]
         P = f["P"]
         peff = P * (P + P0) ** (al - 1.0) if self.use_P else np.where(P > 0, 1.0, 0.0)
-        out = -c * peff * np.maximum(np.abs(f["e"]), 1e-300) ** be * np.exp(np.clip(X_of(f, self.keys) @ w, -8, 8))
+        out = (
+            -c
+            * peff
+            * np.maximum(np.abs(f["e"]), 1e-300) ** be
+            * np.exp(np.clip(X_of(f, self.keys) @ w, -8, 8))
+        )
         return np.where(P > 0, out, 0.0)
 
     def fit(self, f):
@@ -101,8 +122,19 @@ class Cusp:
         P, le = f["P"][ok], np.log(-f["e"][ok])
         Xg = X_of(f, self.keys)[ok]
         wt = np.sqrt(-y[ok])
-        lo = np.array([-40, 0.05 if self.use_P else -1e-9, 0.0 if self.use_e else -1e-9, np.log(1e-5)] + [-4] * len(self.keys))
-        hi = np.array([40, 1.5 if self.use_P else 1e-9, 1.5 if self.use_e else 1e-9, np.log(1e-1)] + [4] * len(self.keys))
+        lo = np.array(
+            [
+                -40,
+                0.05 if self.use_P else -1e-9,
+                0.0 if self.use_e else -1e-9,
+                np.log(1e-5),
+            ]
+            + [-4] * len(self.keys)
+        )
+        hi = np.array(
+            [40, 1.5 if self.use_P else 1e-9, 1.5 if self.use_e else 1e-9, np.log(1e-1)]
+            + [4] * len(self.keys)
+        )
         scale = np.abs(y).mean()
         best = None
         for lp0 in np.log([1e-4, 1e-3, 1e-2]):
@@ -203,7 +235,9 @@ class Global:
     def fit_mols(self, fs):
         # fs: list of per-molecule feature dicts with 'target' (pair-level); fit on molecule sums
         tot = np.array([f["target"][f["ptype"] == 2].sum() for f in fs])
-        Ptot = np.array([np.sum(mult(f)[f["ptype"] == 2] * f["P"][f["ptype"] == 2]) for f in fs])
+        Ptot = np.array(
+            [np.sum(mult(f)[f["ptype"] == 2] * f["P"][f["ptype"] == 2]) for f in fs]
+        )
         self.c = float(-(Ptot @ tot) / (Ptot @ Ptot))  # delta = -c * Ptot  (positive c)
         return self
 
@@ -220,8 +254,13 @@ def mol_totals(names, delta_fn, fc=True):
         s = d["ptype"] == 2 if fc else np.ones(len(d["e_dz"]), bool)
         f = feats(d)
         dl = delta_fn(n, f)
-        out[n] = dict(dz=d["e_dz"][s].sum(), cbs=d["e_cbs"][s].sum(), model=(d["e_dz"] + dl)[s].sum(),
-                      tz=d["e_tz"][s].sum(), qz=d["e_qz"][s].sum())
+        out[n] = dict(
+            dz=d["e_dz"][s].sum(),
+            cbs=d["e_cbs"][s].sum(),
+            model=(d["e_dz"] + dl)[s].sum(),
+            tz=d["e_tz"][s].sum(),
+            qz=d["e_qz"][s].sum(),
+        )
     return out
 
 
@@ -238,15 +277,20 @@ def evaluate(models, names, fc=True):
         for n in names:
             e = T[n]["model"] - T[n]["cbs"]
             res["mols"].setdefault(n, {})[m] = float(e)
-            err.append(abs(e)); inc.append(abs(T[n]["cbs"] - T[n]["dz"]))
+            err.append(abs(e))
+            inc.append(abs(T[n]["cbs"] - T[n]["dz"]))
         res["mols"].setdefault("_summary", {})[m] = dict(
             mae_mEh=1e3 * float(np.mean(err)),
             pct_of_increment=100 * float(np.sum(err) / np.sum(inc)),
-            mean_pct_of_increment=100 * float(np.mean(np.array(err) / np.array(inc))))
+            mean_pct_of_increment=100 * float(np.mean(np.array(err) / np.array(inc))),
+        )
     raw = {n: tots["raw"][n] for n in tots["raw"]} if "raw" in tots else None
     for rn, st in geoms.REACTIONS:
         ref = rxn_energy(tots["raw"], st, "cbs")
-        res["rxn"][rn] = {"cbs_mEh": 1e3 * ref, "dz_mEh": 1e3 * rxn_energy(tots["raw"], st, "dz")}
+        res["rxn"][rn] = {
+            "cbs_mEh": 1e3 * ref,
+            "dz_mEh": 1e3 * rxn_energy(tots["raw"], st, "dz"),
+        }
         for m, T in tots.items():
             res["rxn"][rn][m] = 1e3 * (rxn_energy(T, st, "model") - ref)
     return res, tots
@@ -262,11 +306,15 @@ def summarize_rxn(res, models, subset=None):
 
 FULL = ["smax", "smin", "diag", "zmax", "zmin"]
 VARIANTS = {  # name -> (keys, use_P, use_e)
-    "ours_full": (FULL, True, True),            # on-top P + e_DZ + orbital size/charge/diag features
-    "ours_cusp_only": (FULL, True, False),      # no e_DZ in the form
+    "ours_full": (
+        FULL,
+        True,
+        True,
+    ),  # on-top P + e_DZ + orbital size/charge/diag features
+    "ours_cusp_only": (FULL, True, False),  # no e_DZ in the form
     "ours_noZ": (["smax", "smin", "diag"], True, True),
-    "ours_noP": (FULL, False, True),            # CONTROL: same form, on-top information removed
-    "ours_P_only": ([], True, False),           # P^alpha only (per pair type)
+    "ours_noP": (FULL, False, True),  # CONTROL: same form, on-top information removed
+    "ours_P_only": ([], True, False),  # P^alpha only (per pair type)
     "ours_full_dist": (FULL + ["dist"], True, True),
 }
 HEADLINE = "ours_full"
@@ -281,8 +329,16 @@ def fit_baselines(names):
     """returns (delta_fn dict, parameters) fit on molecules `names`."""
     ft = stack(names)
     B = {k: ScaleE(k).fit(ft) for k in ("type", "ostype")}
-    glob = Global().fit_mols([{k: v[ft["mol"] == i] for k, v in ft.items()} for i in range(len(names))])
-    fc = [(D[n]["e_dz"][D[n]["ptype"] == 2].sum(), D[n]["e_cbs"][D[n]["ptype"] == 2].sum()) for n in names]
+    glob = Global().fit_mols(
+        [{k: v[ft["mol"] == i] for k, v in ft.items()} for i in range(len(names))]
+    )
+    fc = [
+        (
+            D[n]["e_dz"][D[n]["ptype"] == 2].sum(),
+            D[n]["e_cbs"][D[n]["ptype"] == 2].sum(),
+        )
+        for n in names
+    ]
     s_fc = float(sum(e * (c - e) for e, c in fc) / sum(e * e for e, c in fc))
     ae = [(D[n]["e_dz"].sum(), D[n]["e_cbs"].sum()) for n in names]
     s_ae = float(sum(e * (c - e) for e, c in ae) / sum(e * e for e, c in ae))
@@ -298,13 +354,17 @@ def delta_fns(names, variants=tuple(VARIANTS), lam=1e-3):
     B, glob, s_fc, s_ae = fit_baselines(names)
     M = {
         "raw": lambda n, f: np.zeros(len(f["P"])),
-        "B1_global_scale": lambda n, f: np.where(f["ptype"] == 2, s_fc * f["e"], s_ae * f["e"]),
+        "B1_global_scale": lambda n, f: np.where(
+            f["ptype"] == 2, s_fc * f["e"], s_ae * f["e"]
+        ),
         "B2_type_scale": lambda n, f: B["type"].delta(f),
         "B2b_type_os_ss_scale": lambda n, f: B["ostype"].delta(f),
-        "B3_global_ontop": lambda n, f: np.where(f["ptype"] == 2, -glob.c * mult(f) * f["P"], 0.0),
+        "B3_global_ontop": lambda n, f: np.where(
+            f["ptype"] == 2, -glob.c * mult(f) * f["P"], 0.0
+        ),
     }
     for v in variants:
-        M[v] = (lambda m: (lambda n, f: m.delta(f)))(mods[v])
+        M[v] = (lambda m: lambda n, f: m.delta(f))(mods[v])
     return M, dict(mods=mods, B=B, glob=glob, s_fc=s_fc, s_ae=s_ae)
 
 
@@ -328,31 +388,55 @@ def summarize_lomo(pred, names):
         e, inc = [], []
         tot = {}
         for n in names:
-            d = D[n]; s = d["ptype"] == 2
-            m = (d["e_dz"] + P[n])[s].sum(); tot[n] = (d["e_dz"][s].sum(), d["e_cbs"][s].sum(), m)
-            e.append(m - tot[n][1]); inc.append(tot[n][1] - tot[n][0])
+            d = D[n]
+            s = d["ptype"] == 2
+            m = (d["e_dz"] + P[n])[s].sum()
+            tot[n] = (d["e_dz"][s].sum(), d["e_cbs"][s].sum(), m)
+            e.append(m - tot[n][1])
+            inc.append(tot[n][1] - tot[n][0])
         rx = []
         for rn, st in geoms.REACTIONS:
             if all(x in tot for x in st):
                 ref = sum(c * tot[x][1] for x, c in st.items())
-                rx.append((rn, 1e3 * (sum(c * tot[x][2] for x, c in st.items()) - ref),
-                           1e3 * (sum(c * tot[x][0] for x, c in st.items()) - ref)))
-        res[w] = dict(mae_mEh=1e3 * float(np.mean(np.abs(e))), pct_of_increment=100 * float(np.sum(np.abs(e)) / np.sum(np.abs(inc))),
-                      per_mol_mEh={n: 1e3 * float(x) for n, x in zip(names, e)},
-                      rxn_mae_mEh=float(np.mean([abs(r[1]) for r in rx])) if rx else None,
-                      rxn_raw_mae_mEh=float(np.mean([abs(r[2]) for r in rx])) if rx else None,
-                      rxn={r[0]: r[1] for r in rx})
+                rx.append(
+                    (
+                        rn,
+                        1e3 * (sum(c * tot[x][2] for x, c in st.items()) - ref),
+                        1e3 * (sum(c * tot[x][0] for x, c in st.items()) - ref),
+                    )
+                )
+        res[w] = dict(
+            mae_mEh=1e3 * float(np.mean(np.abs(e))),
+            pct_of_increment=100 * float(np.sum(np.abs(e)) / np.sum(np.abs(inc))),
+            per_mol_mEh={n: 1e3 * float(x) for n, x in zip(names, e)},
+            rxn_mae_mEh=float(np.mean([abs(r[1]) for r in rx])) if rx else None,
+            rxn_raw_mae_mEh=float(np.mean([abs(r[2]) for r in rx])) if rx else None,
+            rxn={r[0]: r[1] for r in rx},
+        )
     return res
 
 
 def main(lomo_runs=True):
     train, test = geoms.TRAIN, geoms.TEST
     M, info = delta_fns(train)
-    outj = {"cbs_level": args.cbs, "s_global_fc": info["s_fc"], "s_global_ae": info["s_ae"], "B3_c": info["glob"].c,
-            "feature_norm": {k: [MU[k], SC[k]] for k in ALLX}, "params": {}}
+    outj = {
+        "cbs_level": args.cbs,
+        "s_global_fc": info["s_fc"],
+        "s_global_ae": info["s_ae"],
+        "B3_c": info["glob"].c,
+        "feature_norm": {k: [MU[k], SC[k]] for k in ALLX},
+        "params": {},
+    }
     for v, m in info["mods"].items():
-        outj["params"][v] = {TYPES[t]: dict(zip(["logc", "alpha", "beta", "logP0"] + m.m[t].keys, map(float, m.m[t].th)))
-                             for t in m.m}
+        outj["params"][v] = {
+            TYPES[t]: dict(
+                zip(
+                    ["logc", "alpha", "beta", "logP0"] + m.m[t].keys,
+                    map(float, m.m[t].th),
+                )
+            )
+            for t in m.m
+        }
     outj["params"]["scale_type_coef"] = info["B"]["type"].coef.tolist()
     outj["params"]["scale_ostype_coef"] = info["B"]["ostype"].coef.tolist()
     for fc in (True, False):
@@ -360,43 +444,66 @@ def main(lomo_runs=True):
         res_te, tots = evaluate(M, test, fc)
         res_tr, _ = evaluate(M, train, fc)
         outj[f"test_{lab}"], outj[f"train_{lab}"] = res_te, res_tr
-        outj[f"tot_{lab}"] = {m: {n: {kk: float(vv) for kk, vv in T[n].items()} for n in T} for m, T in tots.items()}
+        outj[f"tot_{lab}"] = {
+            m: {n: {kk: float(vv) for kk, vv in T[n].items()} for n in T}
+            for m, T in tots.items()
+        }
     if lomo_runs:
         which = ["B1_global_scale", "B2_type_scale", "B3_global_ontop"] + list(VARIANTS)
         outj["lomo_train_FC"] = summarize_lomo(lomo(train, which), train)
-        outj["lomo_all_FC"] = summarize_lomo(lomo(list(geoms.GEOMS), which), list(geoms.GEOMS))
-    outj["oracle_pairsum_max_abs"] = float(max(max(abs(D[n][f"sum_err_{b}"]) for b in ("dz", "tz", "qz")) for n in D))
-    outj["min_match"] = float(min(D[n][f"match_{b}"].min() for n in D for b in ("dz", "tz", "qz")))
+        outj["lomo_all_FC"] = summarize_lomo(
+            lomo(list(geoms.GEOMS), which), list(geoms.GEOMS)
+        )
+    outj["oracle_pairsum_max_abs"] = float(
+        max(max(abs(D[n][f"sum_err_{b}"]) for b in ("dz", "tz", "qz")) for n in D)
+    )
+    outj["min_match"] = float(
+        min(D[n][f"match_{b}"].min() for n in D for b in ("dz", "tz", "qz"))
+    )
     bias = []
     for n in D:
         s = (D[n]["ptype"] == 2) & (D[n]["P_qz"] > 1e-3)
         bias += list(D[n]["P_dz"][s] / D[n]["P_qz"][s])
-    outj["P_dz_over_P_qz_vv"] = dict(mean=float(np.mean(bias)), min=float(np.min(bias)), max=float(np.max(bias)))
+    outj["P_dz_over_P_qz_vv"] = dict(
+        mean=float(np.mean(bias)), min=float(np.min(bias)), max=float(np.max(bias))
+    )
     if lomo_runs:  # the oracle script calls main(lomo_runs=False) and must not overwrite the full result
         json.dump(outj, open(f"{args.out}/fit_{args.cbs}.json", "w"), indent=1)
     return outj, M, info["mods"], info["glob"], D
 
 
 def fmt(x):
-    return 'n/a' if x is None else f'{x:.2f}'
+    return "n/a" if x is None else f"{x:.2f}"
 
 
 def report(o):
     for lab in ("FC", "AE"):
         print(f"=== TEST {lab}: total-corr-energy error (8 held-out molecules) ===")
         for m, v in o[f"test_{lab}"]["mols"]["_summary"].items():
-            print(f"  {m:24s} MAE {v['mae_mEh']:8.3f} mEh   pooled {v['pct_of_increment']:7.2f}% of CBS increment remaining")
+            print(
+                f"  {m:24s} MAE {v['mae_mEh']:8.3f} mEh   pooled {v['pct_of_increment']:7.2f}% of CBS increment remaining"
+            )
     rx = o["test_FC"]["rxn"]
     ms = [m for m in next(iter(rx.values())) if m not in ("cbs_mEh", "dz_mEh")]
     print("=== TEST reactions (FC), error vs CBS in mEh; mean |err| last ===")
     for rn, v in rx.items():
-        print(f"{rn:30s} cbs {v['cbs_mEh']:8.3f} " + " ".join(f"{m[:11]}={v[m]:7.2f}" for m in ms))
-    print("MAE: " + " ".join(f"{m[:11]}={np.mean([abs(v[m]) for v in rx.values()]):.2f}" for m in ms))
+        print(
+            f"{rn:30s} cbs {v['cbs_mEh']:8.3f} "
+            + " ".join(f"{m[:11]}={v[m]:7.2f}" for m in ms)
+        )
+    print(
+        "MAE: "
+        + " ".join(
+            f"{m[:11]}={np.mean([abs(v[m]) for v in rx.values()]):.2f}" for m in ms
+        )
+    )
     for key in ("lomo_train_FC", "lomo_all_FC"):
         if key in o:
             print("===", key)
             for m, v in o[key].items():
-                print(f"  {m:20s} mol MAE {v['mae_mEh']:7.2f} mEh  {v['pct_of_increment']:6.2f}%   rxn MAE {fmt(v['rxn_mae_mEh'])} (raw {fmt(v['rxn_raw_mae_mEh'])}, n={len(v['rxn'])})")
+                print(
+                    f"  {m:20s} mol MAE {v['mae_mEh']:7.2f} mEh  {v['pct_of_increment']:6.2f}%   rxn MAE {fmt(v['rxn_mae_mEh'])} (raw {fmt(v['rxn_raw_mae_mEh'])}, n={len(v['rxn'])})"
+                )
 
 
 if __name__ == "__main__":

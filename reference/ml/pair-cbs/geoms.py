@@ -7,6 +7,7 @@ across basis sets matters here (every basis uses the same structure), and the
 parameters are listed explicitly so they can be audited. Some methyl-rotor
 angles are idealized (uniform HCX angle, staggered).
 """
+
 import numpy as np
 
 D2R = np.pi / 180.0
@@ -24,7 +25,9 @@ def attach(pos, axis, r, ang, phi):
     e1 = _unit(t - a * (a @ t))
     e2 = np.cross(a, e1)
     s, c = np.sin(ang * D2R), np.cos(ang * D2R)
-    return np.asarray(pos, float) + r * (c * a + s * (np.cos(phi * D2R) * e1 + np.sin(phi * D2R) * e2))
+    return np.asarray(pos, float) + r * (
+        c * a + s * (np.cos(phi * D2R) * e1 + np.sin(phi * D2R) * e2)
+    )
 
 
 def methyl(cpos, axis, rch, ang, phi0=0.0):
@@ -50,7 +53,11 @@ def linear(syms, dists):
 def tri_planar_bent(c, x, rx, ang):
     """c at origin, two x atoms at bond rx and X-c-X angle."""
     h = ang / 2 * D2R
-    return [c, x, x], [[0, 0, 0], [rx * np.sin(h), 0, rx * np.cos(h)], [-rx * np.sin(h), 0, rx * np.cos(h)]]
+    return [c, x, x], [
+        [0, 0, 0],
+        [rx * np.sin(h), 0, rx * np.cos(h)],
+        [-rx * np.sin(h), 0, rx * np.cos(h)],
+    ]
 
 
 def h2o():
@@ -60,14 +67,22 @@ def h2o():
 def nh3():
     th = 106.7
     ca2 = (2 * np.cos(th * D2R) + 1) / 3
-    al = np.arccos(np.sqrt(ca2)) / D2R  # angle between NH and the C3 axis (pointing to -z)
+    al = (
+        np.arccos(np.sqrt(ca2)) / D2R
+    )  # angle between NH and the C3 axis (pointing to -z)
     pos = [[0, 0, 0]] + [attach([0, 0, 0], -Z, 1.0124, al, k * 120.0) for k in range(3)]
     return ["N", "H", "H", "H"], pos
 
 
 def ch4():
     r = 1.087 / np.sqrt(3)
-    return ["C"] + ["H"] * 4, [[0, 0, 0], [r, r, r], [r, -r, -r], [-r, r, -r], [-r, -r, r]]
+    return ["C"] + ["H"] * 4, [
+        [0, 0, 0],
+        [r, r, r],
+        [r, -r, -r],
+        [-r, r, -r],
+        [-r, -r, r],
+    ]
 
 
 def c2h4():
@@ -90,8 +105,12 @@ def c2h6():
 def h2co():
     r, th = 1.111, 116.2
     ang = 180 - th / 2
-    return ["C", "O", "H", "H"], [[0, 0, 0], [0, 0, 1.205],
-            [r * np.sin(ang * D2R), 0, r * np.cos(ang * D2R)], [-r * np.sin(ang * D2R), 0, r * np.cos(ang * D2R)]]
+    return ["C", "O", "H", "H"], [
+        [0, 0, 0],
+        [0, 0, 1.205],
+        [r * np.sin(ang * D2R), 0, r * np.cos(ang * D2R)],
+        [-r * np.sin(ang * D2R), 0, r * np.cos(ang * D2R)],
+    ]
 
 
 def ch3x(xsym, rcx, rch, ang_hcx):
@@ -137,6 +156,7 @@ def ch3och3():
 def hcooh():
     def pol(r, deg):
         return np.array([r * np.cos(deg * D2R), r * np.sin(deg * D2R), 0.0])
+
     c = np.zeros(3)
     o1 = pol(1.202, 0.0)
     o2 = pol(1.343, 124.9)
@@ -145,7 +165,9 @@ def hcooh():
     best = None
     for s in (1, -1):
         ang = s * (180 - 106.3) * 0 + s * 106.3 * D2R
-        rot = np.array([[np.cos(ang), -np.sin(ang), 0], [np.sin(ang), np.cos(ang), 0], [0, 0, 1]])
+        rot = np.array(
+            [[np.cos(ang), -np.sin(ang), 0], [np.sin(ang), np.cos(ang), 0], [0, 0, 1]]
+        )
         ho = o2 + 0.972 * (rot @ u)
         d = np.linalg.norm(ho - o1)
         if best is None or d < best[0]:
@@ -193,7 +215,10 @@ def ch2nh():
 
 def bh3():
     r = 1.190
-    return ["B", "H", "H", "H"], [[0, 0, 0]] + [[r * np.cos(k * 2 * np.pi / 3), r * np.sin(k * 2 * np.pi / 3), 0] for k in range(3)]
+    return ["B", "H", "H", "H"], [[0, 0, 0]] + [
+        [r * np.cos(k * 2 * np.pi / 3), r * np.sin(k * 2 * np.pi / 3), 0]
+        for k in range(3)
+    ]
 
 
 def ch2co():
@@ -207,7 +232,10 @@ def ch2co():
 
 def c3h6():
     rc = 1.510 / np.sqrt(3)
-    cs = [np.array([rc * np.cos(k * 2 * np.pi / 3), rc * np.sin(k * 2 * np.pi / 3), 0]) for k in range(3)]
+    cs = [
+        np.array([rc * np.cos(k * 2 * np.pi / 3), rc * np.sin(k * 2 * np.pi / 3), 0])
+        for k in range(3)
+    ]
     hs = []
     h = 114.0 / 2 * D2R
     for c in cs:
