@@ -5,8 +5,9 @@
 - PDEP modes are a *valid* and reasonably efficient truncation of one index, the fluctuation (auxiliary)
   index of the occupied-virtual block `B_ia^P`. For MP2 (direct, exchange and total) and dRPA they
   keep the energy to 10 µEh (H2O/cc-pVDZ: 55 of 84 modes, 0.65) and to ~100 µEh with about half the modes.
-- They are **not better than NAF**, because NAF *is* the frequency-integrated PDEP operator (exact identity,
-  checked to 1e-15). Static PDEP, PDEP at imaginary frequency, and NAF agree within one grid point.
+- They are **not meaningfully better than NAF**, because NAF *is* the frequency-integrated PDEP operator (exact
+  identity, checked to 1e-15). Over 15 system/basis cases the error ratio NAF/PDEP at fixed M is within ±0.4 decades
+  with no consistent sign (section 3); PDEP at imaginary frequency is the same story.
 - The premise "PDEP acts naturally on the ring diagrams, so the exchange part and CCD ladders escape it" is
   half right. Exchange does **not** escape: MP2 exchange is a quadratic form in the same `(ia|jb)` tensor
   and needs the same M as the direct part. The **ladder does escape**: in CCD the error of an ov-only
@@ -83,12 +84,22 @@ cc-pVDZ-RI. `exp1_mp2.py`, `kept.py`; figure `fig1_mp2_components.png`.
 
 - Direct, exchange, total and dRPA errors need the same M for the same tolerance, within one grid point.
   There is no sign that the exchange part is harder (or easier) than the ring part.
-- PDEP static ≈ PDEP at other imaginary frequencies ≈ NAF. Weight `ε^-2` is worse; the Frobenius SVD of the whole
+- PDEP static ≈ PDEP at other imaginary frequencies ≈ NAF (head-to-head table below). Weight `ε^-2` is worse; the Frobenius SVD of the whole
   DF tensor (oo+ov+vv) wastes modes on blocks MP2 does not use (64/84/84 instead of 42/55/64).
 - Negative result: a union of M/3 leading modes at ω = 0, 0.5, 2 (orthonormalised) is *worse* than any single
   basis (54/72/72), so multi-frequency PDEP bases buy nothing here.
 - The total-MP2 error is not monotone in M (direct and exchange errors have opposite signs and partly cancel),
   hence the "all larger M" rule for `kept`.
+
+PDEP (static, weight ε⁻¹) against NAF (weight 1) over all 15 system/basis cases of exp1, at fixed M/naux
+(`pdep_vs_naf.py`):
+
+{{pdep_vs_naf}}
+
+The sign flips with component and fraction, and the largest median gap is 0.4 decades in the *total* MP2 (a
+cancellation-dominated quantity). For the quantities the ring series actually controls (direct part, dRPA) PDEP is
+marginally better at M/naux ≥ 0.7 (+0.07 to +0.20 decades, 1.2-1.6x in error, about 2-3% in M). That is the whole
+advantage of the ε⁻¹ weighting over the frequency-integrated one.
 
 ## 4. Size and basis dependence
 
@@ -109,7 +120,8 @@ Basis dependence (MP2 total, fixed absolute tolerance; `{{n_basis}}`):
 {{basis}}
 
 The kept fraction does not fall with basis size (0.5-0.6 at 100 µEh, 0.6-0.7 at 10 µEh for DZ, TZ and QZ water);
-the absolute number of modes grows with naux. For larger bases the dielectric spectrum does not become
+the absolute number of modes grows with naux. (The apparent PDEP advantage at 10 µEh in cc-pVTZ, 0.61-0.69 against
+NAF's 0.83-0.85, is one grid point of a non-monotone curve; the head-to-head table above is the fair comparison.) For larger bases the dielectric spectrum does not become
 more compressible within the aux basis.
 
 Locality of the PDEP subspace (`locality.py`, 60% of the modes). The eigenmodes themselves are delocalised
@@ -141,8 +153,8 @@ additionally to `B_oo`/`B_vv` with their own SVD bases, or one basis for all blo
 - Compressing the **vv** block alone (own SVD basis) costs 78 of 84 modes at 10 µEh in H2O (91 of 98 in NH3).
   That is the ladder `<ab||ef>` and it is **not** controlled by the ov-built PDEP operator. The vv Gram matrix is
   full rank (v² ≫ naux).
-- The **oo** block alone needs 25 = o² modes in H2O and then is exact: an artefact of its rank bound o² (the
-  block has only o² independent columns), not a compression property; at o² > naux there is nothing to gain.
+- The **oo** block alone shows no error at any scanned M (the scan floor is 0.3·naux = 25 = o² in H2O): the block has
+  only o² independent columns, so this is a rank bound, not a compression property, and gives nothing once o² > naux.
 - Using the ov PDEP basis for the oo/vv blocks too gives 0.0254 Eh error that survives until all naux modes are
   kept: the last modes carry no ov response but a lot of oo/vv density. A common basis must be built from
   the sum of all blocks (the Frobenius row: 60/78/84).
@@ -174,7 +186,8 @@ PNO basis is charged, with no locality in this study); *lad* = `o²v⁴` ladder 
   against 0.35 of the aux functions for PDEP. Its ladder-cost model is 0.4% against PDEP's 1.0. The formation-cost model
   for PNO (0.36) shows why PNO-MP2 without locality is no faster than PDEP for MP2 energies; PNO's win is in the
   iterative, ladder-dominated methods.
-- At 10-100 µEh, PNO in this threshold grid never reaches 10 µEh in (H2O)4 (tcut ≥ 1e-11), and in the
+- At 100 µEh the dimensions are comparable (C4H10: PNO 0.56 vs PDEP 0.55; (H2O)4: 0.33 vs 0.55), with the ladder model
+  still 0.25 / 0.03 for PNO against 1.0. At 10 µEh PNO in this threshold grid never reaches the tolerance in (H2O)4 or C4H10 (tcut ≥ 1e-11), and in the
   small molecules (H2O/TZ) it needs almost the full virtual space (0.87-0.96). PDEP/NAF reach 10 µEh with 0.6-0.8 of the
   aux functions. So *at tight accuracy and for small systems the aux axis compresses more than the virtual axis*.
   That is the one place PDEP is competitive on its own, at the price of being a constant factor.

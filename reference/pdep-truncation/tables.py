@@ -62,7 +62,8 @@ def t_ccd(tols=(1e-4, 1e-5, 1e-6), systems=(("h2o", "cc-pvdz"), ("nh3", "cc-pvdz
         for lab in labs:
             rows = [x for x in r["rows"] if (x["basis"], x["scope"]) == lab]
             Ms = [x["M"] for x in rows]
-            c = [kept(Ms, [x["d_cc"] for x in rows], t) for t in tols]; m = [kept(Ms, [x["d_mp2"] for x in rows], t) for t in tols]
+            kf = lambda errs, t: (lambda k: "<=%d (scan floor)" % Ms[0] if k == Ms[0] else k)(kept(Ms, errs, t))
+            c = [kf([x["d_cc"] for x in rows], t) for t in tols]; m = [kf([x["d_mp2"] for x in rows], t) for t in tols]
             L.append(f"| {desc[lab[0]]} | " + " / ".join(map(str, c)) + " | " + " / ".join(map(str, m)) + " |")
         L.append("")
     return "\n".join(L)
