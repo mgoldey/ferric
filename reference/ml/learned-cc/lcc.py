@@ -117,7 +117,7 @@ def residuals(H, t1, t2, w, extra=None, want_classes=False):
     for k in range(NC):
         R2 += w[k] * Q[k]
     if extra is not None:
-        R2 += extra(Q, t2)
+        R2 += extra(Q, t2)  # nosec B610 (callable, not Django)
     if want_classes:
         return ecorr, R1, R2, Q
     return ecorr, R1, R2
