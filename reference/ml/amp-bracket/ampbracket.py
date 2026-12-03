@@ -9,6 +9,7 @@ Amplitudes t[i,j,a,b] (spatial, pair-symmetric), occupied orbitals LOCALIZED
     J[t]  = <t,F t> + 2 <g,t>     (Hylleraas; min = E2 at F t = -g)
     J - E2 = <R, F^-1 R>      =>   J - <R,R>/Dmin <= E2 <= J
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -19,7 +20,9 @@ from ferric.mo import Reference, ThreeIndex
 EXACT_JK = {"df_j_aux": "exact", "df_k_aux": "exact"}
 TIGHT = {"energy_conv": 1e-11, "density_conv": 1e-9}
 BASIS, AUX = "cc-pvdz", "cc-pvdz-ri"
-CORE_CUT = -5.0  # Eh: separates 1s cores (C -11, O -20) from valence in cc-pVDZ organics
+CORE_CUT = (
+    -5.0
+)  # Eh: separates 1s cores (C -11, O -20) from valence in cc-pVDZ organics
 
 
 def mdot(x, y):
@@ -46,7 +49,9 @@ def foff_couple(t, foo):
 def pdiag(foo, ev):
     """Diagonal of F in the localized basis: ev_a + ev_b - f_ii - f_jj (>0)."""
     d = np.diag(foo)
-    return (ev[:, None] + ev[None, :])[None, None] - (d[:, None] + d[None, :])[:, :, None, None]
+    return (ev[:, None] + ev[None, :])[None, None] - (d[:, None] + d[None, :])[
+        :, :, None, None
+    ]
 
 
 def hylleraas(t, g, foo, ev):
@@ -93,21 +98,32 @@ class System:
         self.e_occ = ref.e_occ.copy()
         refl = Reference(np.hstack([cl, ref.c_vir]), ref.mo_energy, o)
         f3 = ThreeIndex.density_fitted(ints, aux, refl)
-        self.g = np.ascontiguousarray(f3.ovov().transpose(0, 2, 1, 3))  # (ia|jb)->[i,j,a,b]
+        self.g = np.ascontiguousarray(
+            f3.ovov().transpose(0, 2, 1, 3)
+        )  # (ia|jb)->[i,j,a,b]
         self.centers = centers
         self.no, self.nv = o, ref.nvir
         self.dmin = 2.0 * (self.ev.min() - self.e_occ.max())  # smallest eigenvalue of F
         self.e_scf = scf.energy
         self.e_rimp2 = None
         if with_rimp2:
-            r = ferric.run_rimp2(mol, bs, aux, frozen_core=0, scf_energy_conv=1e-11, scf_density_conv=1e-9)
+            r = ferric.run_rimp2(
+                mol,
+                bs,
+                aux,
+                frozen_core=0,
+                scf_energy_conv=1e-11,
+                scf_density_conv=1e-9,
+            )
             self.e_rimp2 = r.mp2_corr
 
     # exact amplitudes: rotate to the semicanonical basis, divide, rotate back (O(o^3 v^2) extra)
     def exact_amplitudes(self):
         w, v = np.linalg.eigh(self.foo)  # foo = v diag(w) v^T ; w = canonical e_occ
         gt = np.einsum("ip,jq,ijab->pqab", v, v, self.g, optimize=True)
-        d = (w[:, None] + w[None, :])[:, :, None, None] - (self.ev[:, None] + self.ev[None, :])[None, None]
+        d = (w[:, None] + w[None, :])[:, :, None, None] - (
+            self.ev[:, None] + self.ev[None, :]
+        )[None, None]
         tt = gt / d
         return np.einsum("ip,jq,pqab->ijab", v, v, tt, optimize=True)
 

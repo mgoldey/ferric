@@ -1,4 +1,5 @@
 """Bracket evaluation, Lanczos/Gershgorin spectral bounds and the PCG trust-or-iterate gate."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -20,7 +21,13 @@ def lam_lanczos(S):
         return (fop(t, S.foo, S.ev) * ip).reshape(-1)
 
     n = o * o * v * v
-    w = eigsh(LinearOperator((n, n), matvec=mv, dtype=float), k=1, which="SA", tol=1e-8, ncv=24)[0]
+    w = eigsh(
+        LinearOperator((n, n), matvec=mv, dtype=float),
+        k=1,
+        which="SA",
+        tol=1e-8,
+        ncv=24,
+    )[0]
     return float(w[0])
 
 

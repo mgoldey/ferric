@@ -1,4 +1,5 @@
 """Geometry sets: water, methanol, ethane, (H2O)2 for training; propane, (H2O)3 out of distribution."""
+
 from pathlib import Path
 
 import numpy as np

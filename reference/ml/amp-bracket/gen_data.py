@@ -2,6 +2,7 @@
 
 usage: gen_data.py OUTDIR [--ntrain 200] [--nheld 20] [--nood 30]
 """
+
 import argparse, sys, time
 from pathlib import Path
 
@@ -33,7 +34,20 @@ for n, (m, split, seed) in enumerate(jobs):
     el, xyz = distort(m, seed)
     S = System(el, xyz)
     assert S.localized_converged
-    np.savez(f, g=S.g, foo=S.foo, ev=S.ev, e_occ=S.e_occ, centers=S.centers, n_core=S.n_core,
-             e_rimp2=S.e_rimp2, dmin=S.dmin, xyz=xyz, el=np.array(el), mol=m, split=split)
+    np.savez(
+        f,
+        g=S.g,
+        foo=S.foo,
+        ev=S.ev,
+        e_occ=S.e_occ,
+        centers=S.centers,
+        n_core=S.n_core,
+        e_rimp2=S.e_rimp2,
+        dmin=S.dmin,
+        xyz=xyz,
+        el=np.array(el),
+        mol=m,
+        split=split,
+    )
     if n % 25 == 0:
-        print(n, len(jobs), m, split, f"{time.time()-t0:.0f}s", flush=True)
+        print(n, len(jobs), m, split, f"{time.time() - t0:.0f}s", flush=True)

@@ -6,6 +6,7 @@ B_m = Jacobi series of the semicanonical first-order guess (B_0 = t1 = -g/P, B_m
 nb=3 lets the model also weight the first two Jacobi corrections.  Training minimises the P-weighted
 M-norm of the amplitude error, which is the diagonal part of the exact functional error <d,F d>_M.
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -98,10 +99,14 @@ def accumulate(S, nb, A, b):
     for m in range(nb):
         for k in range(m, nb):
             Q[m, k] = Q[k, m] = np.einsum("ijab,ijab->ij", bas[m], Mb[k])
-    h = np.stack([np.einsum("ijab,ijab->ij", Mb[m], r) for m in range(nb)])  # <B_m,P M r>
+    h = np.stack(
+        [np.einsum("ijab,ijab->ij", Mb[m], r) for m in range(nb)]
+    )  # <B_m,P M r>
     for m in range(nb):
         for k in range(nb):
-            A[m * nf : (m + 1) * nf, k * nf : (k + 1) * nf] += np.einsum("ijf,ijg,ij->fg", phi, phi, Q[m, k])
+            A[m * nf : (m + 1) * nf, k * nf : (k + 1) * nf] += np.einsum(
+                "ijf,ijg,ij->fg", phi, phi, Q[m, k]
+            )
         b[m * nf : (m + 1) * nf] += np.einsum("ijf,ij->f", phi, h[m])
 
 

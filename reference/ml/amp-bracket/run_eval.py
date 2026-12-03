@@ -2,6 +2,7 @@
 
 usage: run_eval.py DATADIR OUT.json
 """
+
 import json, sys, time
 from collections import defaultdict
 from pathlib import Path
@@ -26,7 +27,13 @@ print({k: len(v) for k, v in by.items()}, flush=True)
 # ---- training: normal equations, validation = last 20 train seeds of each molecule
 val_ids = {f for f in by["train"] if int(f.stem.split("_")[-1]) >= 180}
 nf = features(np.zeros((1, 1, 9))).shape[-1]
-acc = {nb: dict(fit=[np.zeros((nb * nf, nb * nf)), np.zeros(nb * nf)], val=[np.zeros((nb * nf, nb * nf)), np.zeros(nb * nf)]) for nb in NBS}
+acc = {
+    nb: dict(
+        fit=[np.zeros((nb * nf, nb * nf)), np.zeros(nb * nf)],
+        val=[np.zeros((nb * nf, nb * nf)), np.zeros(nb * nf)],
+    )
+    for nb in NBS
+}
 valgeos = []
 t0 = time.time()
 for n, f in enumerate(by["train"]):
@@ -37,18 +44,20 @@ for n, f in enumerate(by["train"]):
     if f in val_ids:
         valgeos.append(G)
     if n % 100 == 0:
-        print("acc", n, f"{time.time()-t0:.0f}s", flush=True)
+        print("acc", n, f"{time.time() - t0:.0f}s", flush=True)
 
-def val_err(nb, th):
+
+def val_err(nb, th, geos):
     e = []
-    for G in valgeos:
+    for G in geos:
         e.append(abs(G.jr(predict(G, nb, th))[0] - G.e_rimp2))
     return float(np.mean(e))
+
 
 theta, chosen = {}, {}
 for nb in NBS:
     A, b = acc[nb]["fit"]
-    best = min(((val_err(nb, solve(A, b, l)), l) for l in LAMS))
+    best = min(((val_err(nb, solve(A, b, l), valgeos), l) for l in LAMS))
     chosen[nb] = dict(lam=best[1], val_mean_abs_err_uEh=best[0] * UEH)
     A2 = A + acc[nb]["val"][0]
     b2 = b + acc[nb]["val"][1]
@@ -56,14 +65,20 @@ for nb in NBS:
     print("nb", nb, chosen[nb], flush=True)
 del valgeos
 
+
 # ---- evaluation
 def row_for(S, t, lam_l, lam_g, te):
     J, _, R = S.bracket(t)
     p = S.pdiag()
     rr, rz = mdot(R, R), mdot(R, R / p)
-    return dict(err=(J - S.e_rimp2) * UEH, w_dmin=rr / S.dmin * UEH,
-                w_lanczos=rz / lam_l * UEH, w_gersh=(rz / lam_g * UEH if lam_g > 0 else None),
-                relamp=float(np.sqrt(mdot(t - te, t - te) / mdot(te, te))))
+    return dict(
+        err=(J - S.e_rimp2) * UEH,
+        w_dmin=rr / S.dmin * UEH,
+        w_lanczos=rz / lam_l * UEH,
+        w_gersh=(rz / lam_g * UEH if lam_g > 0 else None),
+        relamp=float(np.sqrt(mdot(t - te, t - te) / mdot(te, te))),
+    )
+
 
 results = []
 for split in ("held", "ood"):
@@ -77,17 +92,40 @@ for split in ("held", "ood"):
         starts["jacobi2"] = b[0] + b[1] + b[2]
         for nb in NBS:
             starts[f"ml{nb}"] = predict(S, nb, theta[nb])
-        rec = dict(mol=S.mol, split=split, file=f.stem, e_rimp2=S.e_rimp2, no=S.no, nv=S.nv, lam_lanczos=lam_l, lam_gersh=lam_g, dmin=S.dmin, starts={}, gate={})
+        rec = dict(
+            mol=S.mol,
+            split=split,
+            file=f.stem,
+            e_rimp2=S.e_rimp2,
+            no=S.no,
+            nv=S.nv,
+            lam_lanczos=lam_l,
+            lam_gersh=lam_g,
+            dmin=S.dmin,
+            starts={},
+            gate={},
+        )
         for name, t in starts.items():
             rec["starts"][name] = row_for(S, t, lam_l, lam_g, te)
             rows = pcg(S, t, 40, S.e_rimp2, lam_p=lam_l)
             g = {}
             for tol in TOLS:
-                tag = f"{int(tol*UEH)}"
-                g["w_dmin" + tag] = next((r["k"] for r in rows if (r["J"] - r["L_dmin"]) <= tol), None)
-                g["w_P" + tag] = next((r["k"] for r in rows if (r["J"] - r["L_P"]) <= tol), None)
-                g["true" + tag] = next((r["k"] for r in rows if abs(r["err"]) <= tol), None)
+                tag = f"{int(tol * UEH)}"
+                g["w_dmin" + tag] = next(
+                    (r["k"] for r in rows if (r["J"] - r["L_dmin"]) <= tol), None
+                )
+                g["w_P" + tag] = next(
+                    (r["k"] for r in rows if (r["J"] - r["L_P"]) <= tol), None
+                )
+                g["true" + tag] = next(
+                    (r["k"] for r in rows if abs(r["err"]) <= tol), None
+                )
             rec["gate"][name] = g
         results.append(rec)
-        print(split, f.stem, {k: round(v["err"], 1) for k, v in rec["starts"].items()}, flush=True)
+        print(
+            split,
+            f.stem,
+            {k: round(v["err"], 1) for k, v in rec["starts"].items()},
+            flush=True,
+        )
 outp.write_text(json.dumps(dict(chosen=chosen, results=results), indent=1))
