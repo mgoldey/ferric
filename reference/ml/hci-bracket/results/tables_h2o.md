@@ -10,6 +10,12 @@
 | 0.0001 | 192 | 0.08 | 0.31 | 5.1 | 13.167 | 5.38e-02 | 0.127 | -184.728 | 197.895 | 15.0 | 0.93 |
 | 3e-05 | 286 | 0.12 | 0.47 | 5.8 | 7.661 | 4.04e-02 | -0.401 | -138.113 | 145.774 | 19.0 | 0.94 |
 | 1e-05 | 443 | 0.18 | 0.72 | 8.9 | 5.215 | 2.89e-02 | -0.218 | -98.058 | 103.274 | 19.8 | 0.95 |
+| 3e-06 | 982 | 0.40 | 1.60 | 13.9 | 2.748 | 1.50e-02 | -0.015 | -50.564 | 53.312 | 19.4 | 0.95 |
+| 1e-06 | 1839 | 0.75 | 2.99 | 16.8 | 1.394 | 7.69e-03 | 0.030 | -25.735 | 27.129 | 19.5 | 0.95 |
+| 3e-07 | 3322 | 1.36 | 5.41 | 19.7 | 0.633 | 3.70e-03 | 0.024 | -12.386 | 13.019 | 20.6 | 0.95 |
+| 1e-07 | 5507 | 2.25 | 8.97 | 22.1 | 0.276 | 1.73e-03 | 0.009 | -5.817 | 6.093 | 22.1 | 0.96 |
+| 3e-08 | 8746 | 3.57 | 14.24 | 23.5 | 0.101 | 6.82e-04 | 0.003 | -2.293 | 2.394 | 23.7 | 0.96 |
+| 1e-08 | 12387 | 5.06 | 20.17 | 24.2 | 0.039 | 2.80e-04 | 0.001 | -0.943 | 0.983 | 24.9 | 0.96 |
 
 PT2 pos = (E_var + PT2 - L)/(E_var - L): 0 = on the lower bound, 1 = on E_var, >1 above E_var (wrong sign), <0 below the lower bound.
 
@@ -23,7 +29,13 @@ PT2 pos = (E_var + PT2 - L)/(E_var - L): 0 = on the lower bound, 1 = on E_var, >
 | 0.0001 | 192 | -36.640 / 39.747 (x12.8) | -9.921 / 10.817 (x12.1) | -2.894 / 3.252 (x9.1) | -1.431 / 1.598 (x9.6) | -0.638 / 0.718 (x8.9) |
 | 3e-05 | 286 | -16.104 / 17.273 (x14.8) | -3.925 / 4.220 (x14.3) | -0.977 / 1.066 (x11.9) | -0.367 / 0.401 (x11.6) | -0.151 / 0.165 (x11.7) |
 | 1e-05 | 443 | -9.054 / 9.670 (x15.7) | -1.889 / 2.039 (x13.5) | -0.510 / 0.561 (x11.1) | -0.202 / 0.223 (x10.9) | -0.084 / 0.093 (x10.3) |
-| support % (last row) | | 8.7 | 24.2 | 25.1 | 25.1 | 25.1 |
+| 3e-06 | 982 | -3.849 / 4.104 (x16.1) | -0.723 / 0.780 (x13.7) | -0.202 / 0.222 (x11.2) | -0.078 / 0.087 (x10.3) | -0.033 / 0.037 (x9.5) |
+| 1e-06 | 1839 | -2.107 / 2.231 (x18.1) | -0.384 / 0.412 (x15.0) | -0.093 / 0.101 (x11.9) | -0.034 / 0.038 (x11.1) | -0.014 / 0.016 (x10.6) |
+| 3e-07 | 3322 | -1.270 / 1.333 (x21.0) | -0.180 / 0.192 (x16.4) | -0.041 / 0.044 (x14.3) | -0.012 / 0.014 (x12.1) | -0.005 / 0.005 (x11.3) |
+| 1e-07 | 5507 | -0.586 / 0.615 (x21.3) | -0.077 / 0.081 (x17.4) | -0.016 / 0.018 (x15.0) | -0.005 / 0.005 (x12.2) | -0.002 / 0.002 (x11.2) |
+| 3e-08 | 8746 | -0.183 / 0.192 (x22.1) | -0.024 / 0.025 (x19.5) | -0.005 / 0.005 (x16.4) | -0.001 / 0.001 (x13.4) | -0.000 / 0.000 (x11.3) |
+| 1e-08 | 12387 | -0.064 / 0.066 (x22.8) | -0.008 / 0.008 (x20.2) | -0.001 / 0.001 (x16.9) | -0.000 / 0.000 (x13.9) | -0.000 / 0.000 (x11.0) |
+| support % (last row) | | 19.2 | 25.1 | 25.1 | 25.1 | 25.1 |
 
 **T2.2. Lehmann j=2 (two lowest Ritz vectors), seed rho = oracle E2 (third root).** Entry: L - E_FCI (mEh) / bracket width theta1(k) - L (mEh) (x ratio to the true error theta1(k) - E_FCI); n/a = condition theta_j < rho not met. Cost row: % of FCI space in the k-th Krylov vector.
 
@@ -35,7 +47,13 @@ PT2 pos = (E_var + PT2 - L)/(E_var - L): 0 = on the lower bound, 1 = on E_var, >
 | 0.0001 | 192 | n/a | n/a | n/a | n/a | n/a |
 | 3e-05 | 286 | n/a | n/a | n/a | n/a | n/a |
 | 1e-05 | 443 | n/a | n/a | n/a | n/a | n/a |
-| support % (last row) | | 8.7 | 24.2 | 25.1 | 25.1 | 25.1 |
+| 3e-06 | 982 | n/a | n/a | n/a | n/a | n/a |
+| 1e-06 | 1839 | n/a | n/a | n/a | n/a | n/a |
+| 3e-07 | 3322 | n/a | n/a | n/a | n/a | n/a |
+| 1e-07 | 5507 | n/a | n/a | n/a | n/a | n/a |
+| 3e-08 | 8746 | n/a | n/a | n/a | n/a | n/a |
+| 1e-08 | 12387 | n/a | n/a | n/a | n/a | n/a |
+| support % (last row) | | 19.2 | 25.1 | 25.1 | 25.1 | 25.1 |
 
 **T2.3. Lehmann j=3, seed rho = oracle E3 (fourth root).** Entry: L - E_FCI (mEh) / bracket width theta1(k) - L (mEh) (x ratio to the true error theta1(k) - E_FCI); n/a = condition theta_j < rho not met. Cost row: % of FCI space in the k-th Krylov vector.
 
@@ -47,7 +65,13 @@ PT2 pos = (E_var + PT2 - L)/(E_var - L): 0 = on the lower bound, 1 = on E_var, >
 | 0.0001 | 192 | n/a | n/a | n/a | n/a | n/a |
 | 3e-05 | 286 | n/a | n/a | n/a | n/a | n/a |
 | 1e-05 | 443 | n/a | n/a | n/a | n/a | n/a |
-| support % (last row) | | 8.7 | 24.2 | 25.1 | 25.1 | 25.1 |
+| 3e-06 | 982 | n/a | n/a | n/a | n/a | n/a |
+| 1e-06 | 1839 | n/a | n/a | n/a | n/a | n/a |
+| 3e-07 | 3322 | n/a | n/a | n/a | n/a | n/a |
+| 1e-07 | 5507 | n/a | n/a | n/a | n/a | n/a |
+| 3e-08 | 8746 | n/a | n/a | n/a | n/a | n/a |
+| 1e-08 | 12387 | n/a | n/a | n/a | n/a | n/a |
+| support % (last row) | | 19.2 | 25.1 | 25.1 | 25.1 | 25.1 |
 
 **T3. PM-style self-consistent chain (seed at oracle E_{m+1}, chain down to level 1).** L - E_FCI (mEh).
 
@@ -59,6 +83,12 @@ PT2 pos = (E_var + PT2 - L)/(E_var - L): 0 = on the lower bound, 1 = on E_var, >
 | 0.0001 | 192 | n/a | n/a | n/a | n/a | n/a | n/a |
 | 3e-05 | 286 | n/a | n/a | n/a | n/a | n/a | n/a |
 | 1e-05 | 443 | n/a | n/a | n/a | n/a | n/a | n/a |
+| 3e-06 | 982 | n/a | n/a | n/a | n/a | n/a | n/a |
+| 1e-06 | 1839 | n/a | n/a | n/a | n/a | n/a | n/a |
+| 3e-07 | 3322 | n/a | n/a | n/a | n/a | n/a | n/a |
+| 1e-07 | 5507 | n/a | n/a | n/a | n/a | n/a | n/a |
+| 3e-08 | 8746 | n/a | n/a | n/a | n/a | n/a | n/a |
+| 1e-08 | 12387 | n/a | n/a | n/a | n/a | n/a | n/a |
 
 **T4. Non-oracle seeds (NOT rigorous).** L - E_FCI (mEh); a positive entry = bound VIOLATED. S-seed: rho = 2nd root of H restricted to the selected space (an upper bound of E1). Ritz-seed: rho = 2nd Ritz value of the same k-step Krylov space.
 
@@ -70,7 +100,13 @@ PT2 pos = (E_var + PT2 - L)/(E_var - L): 0 = on the lower bound, 1 = on E_var, >
 | 0.0001 | 192 | -34.871 | -1.818 | -0.100 | -0.036 | -0.048 | 847.9 |
 | 3e-05 | 286 | -82.029 | -2.327 | -0.089 | 0.005 | -0.010 | 173.4 |
 | 1e-05 | 443 | -59.185 | -1.129 | -0.049 | 0.021 | -0.005 | 168.9 |
+| 3e-06 | 982 | -31.284 | -0.442 | -0.020 | 0.008 | -0.001 | 159.9 |
+| 1e-06 | 1839 | -16.473 | -0.244 | -0.009 | 0.003 | -0.001 | 147.0 |
+| 3e-07 | 3322 | -8.369 | -0.121 | -0.003 | 0.001 | -0.000 | 126.9 |
+| 1e-07 | 5507 | -4.100 | -0.054 | -0.001 | 0.000 | -0.000 | 111.7 |
+| 3e-08 | 8746 | -1.686 | -0.018 | -0.000 | 0.000 | -0.000 | 96.9 |
+| 1e-08 | 12387 | -0.705 | -0.006 | -0.000 | 0.000 | -0.000 | 91.2 |
 
-violations among the 30 non-oracle entries above: 2
+violations among the 60 non-oracle entries above: 8
 
-Oracle-seeded bounds checked: 36, violations: 0.
+Oracle-seeded bounds checked: 72, violations: 0.
