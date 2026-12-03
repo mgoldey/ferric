@@ -17,7 +17,7 @@ from scipy.linalg import eigh
 from fci_core import Space, integrals, lowest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DELTAS = [3e-3, 1e-3, 3e-4, 1e-4, 3e-5, 1e-5, 3e-6, 1e-6, 3e-7, 1e-7]
+DELTAS = [3e-3, 1e-3, 3e-4, 1e-4, 3e-5, 1e-5, 3e-6, 1e-6, 3e-7, 1e-7, 3e-8, 1e-8]
 KMAX = 6
 NROOT = 4
 
@@ -37,7 +37,7 @@ def oracle(space, name):
     return w, v[:, 0]
 
 
-def solve_restricted(space, mask, v0, tol):
+def solve_restricted(space, mask, v0, tol, k=2):
     idx = np.flatnonzero(mask)
     n = len(idx)
     if n < 12:
@@ -49,7 +49,7 @@ def solve_restricted(space, mask, v0, tol):
             Hm[:, i] = space.sigma(buf.reshape(space.ns, space.ns)).ravel()[idx]
         w, v = eigh(0.5 * (Hm + Hm.T))
         return w[:2], v[:, :2], idx
-    w, v = lowest(space, 2, v0=None if v0 is None else v0[idx] + 1e-8, tol=tol, mask=mask)
+    w, v = lowest(space, k, v0=None if v0 is None else v0[idx] + 1e-8, tol=tol, mask=mask)
     return w, v, idx
 
 
@@ -85,7 +85,7 @@ def krylov(space, psi, hpsi):
     T = V @ W.T
     T = 0.5 * (T + T.T)
     G = W @ W.T
-    return T, G
+    return T, G, V
 
 
 def row_for(space, mask, e_var, psi, hpsi, lam, theta2_S, tag):
@@ -101,11 +101,13 @@ def row_for(space, mask, e_var, psi, hpsi, lam, theta2_S, tag):
     # Temple with oracle E1 (rigorous GIVEN the oracle input)
     r["temple_oracle"] = float(e_var - sig2 / (lam[1] - e_var))
     r["temple_S2"] = float(e_var - sig2 / (theta2_S - e_var)) if theta2_S > e_var else None
-    T, G = krylov(space, psi, hpsi)
+    T, G, V = krylov(space, psi, hpsi)
+    r['n_first_order'] = int(np.count_nonzero(np.abs(hpsi) > 1e-13))
     r["lanczos_k"] = {}
     for k in range(2, KMAX + 1):
         th, S = np.linalg.eigh(T[:k, :k])
-        d = {"theta1_err": float(th[0] - efci)}
+        d = {"theta1_err": float(th[0] - efci), "theta2_err": float(th[1] - lam[1]),
+             "support": int(np.count_nonzero(np.abs(V[k - 1]) > 1e-12))}
         # variance of lowest Ritz vector
         d["var1"] = float(S[:, 0] @ G[:k, :k] @ S[:, 0] - th[0] ** 2)
         for j in (1, 2, 3):
@@ -170,7 +172,7 @@ def main():
         if tag in done:
             continue
         for it in range(8):
-            w, v, idx = solve_restricted(space, mask, psi_full, 1e-9)
+            w, v, idx = solve_restricted(space, mask, psi_full, 1e-6, k=1)
             psi_full = np.zeros(space.N)
             psi_full[idx] = v[:, 0]
             hpsi = space.sigma(psi_full.reshape(ns, ns)).ravel()
@@ -183,7 +185,7 @@ def main():
                 break
             mask |= new
         # final tight solve for the row
-        w, v, idx = solve_restricted(space, mask, psi_full, 1e-12)
+        w, v, idx = solve_restricted(space, mask, psi_full, 1e-12, k=2)
         psi_full = np.zeros(space.N)
         psi_full[idx] = v[:, 0]
         hpsi = space.sigma(psi_full.reshape(ns, ns)).ravel()
