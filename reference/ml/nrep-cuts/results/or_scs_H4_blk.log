@@ -1,0 +1,10 @@
+H4 1.0 dual eigenvalue mass: total 1.588; top-1 0.102; #>1e-6*max: 60; #>1e-3*max: 58; of 84
+H4 1.0 m=4 scalar frac 0.019  PSD-slice frac 0.021 optimal optimal
+H4 1.0 m=8 scalar frac 0.021  PSD-slice frac 0.008 optimal optimal
+H4 1.0 m=12 scalar frac -0.006  PSD-slice frac 0.009 optimal optimal
+H4 1.0 m=16 scalar frac 0.002  PSD-slice frac 0.022 optimal optimal
+H4 1.0 m=20 scalar frac 0.022  PSD-slice frac -0.022 optimal optimal
+H4 1.0 m=24 scalar frac 0.024  PSD-slice frac 0.064 optimal optimal
+H4 1.0 m=28 scalar frac -0.016  PSD-slice frac -0.004 optimal optimal
+H4 1.0 m=32 scalar frac 0.000  PSD-slice frac 0.872 optimal optimal
+H4 1.0 m=40 scalar frac 0.020  PSD-slice frac 0.997 optimal optimal

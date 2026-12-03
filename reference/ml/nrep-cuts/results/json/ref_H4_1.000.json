@@ -1,0 +1,1 @@
+{"system": "H4", "x": 1.0, "e_fci": -2.1663874508623877, "e_dqg": -2.1686026072955302, "e_t2": -2.166386937987779, "st_dqg": "optimal_inaccurate", "st_t2": "optimal_inaccurate", "t_t2": 221.99877548217773, "dims": [24, 88, 88, 24], "nnull": 8}
