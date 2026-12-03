@@ -1,0 +1,280 @@
+dropped: [('HF/sto3g', 2.5, 'RHF not converged'), ('CO/sto3g', 2.0, 'overlap 0.093'), ('F2/sto3g', 2.0, 'overlap 0.000'), ('HCN/sto3g', 2.0, 'overlap 0.144')]
+
+== held-out, E3/E2>0 (same-sign) (n=35)  MAE/median/RMS/max in mEh
+  MP2                                                                54.34     36.46     72.18    190.27
+  MP2.5                                                              40.72     29.61     53.77    141.68
+  MP3                                                                28.57     18.38     39.45    106.74
+  Pade[0/1](E2,E3)                                                   34.05      8.62    102.46    581.91
+  kMP2(k=1.1)                                                       100.19     85.75    133.89    353.64
+  kMP2(k=6.00 fit)                                                   57.47     40.94     75.53    193.17
+  MP4                                                                12.65      8.15     26.31    139.46
+  Pade[1/1](E2-E4)                                                   28.98      3.24     70.56    351.34
+  QuadApprox(E0-E4)                                                 752.04      4.02   2775.98  13958.35
+  series-pole rho (MP3, from 20 orders)                              88.44     17.02    229.05   1018.26
+  LEARNED pole-removal MP3 (end-to-end)                              15.96      3.27     29.57    115.94
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))           230.69     18.23   1101.12   6494.99
+  LEARNED pole-removal MP4 (end-to-end)                              10.19      3.84     21.97    113.11
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))            76.42     10.75    316.44   1852.58
+  ABL scaled MP2 (global c)                                          22.21     14.29     32.54     94.13
+  ABL scaled MP3 (global w, no descriptors)                          16.74      7.57     34.79    172.31
+  ABL pole-removal MP3, only E3/E2                                   20.15      7.61     42.80    216.54
+  ABL pole-removal MP3, only gap+t2 (no series ratio)                11.26      4.36     18.18     60.81
+  ABL scaled MP4 (global rho, no descriptors)                        17.56     11.51     28.41    127.96
+  CV ABL scaled MP2 (global c)                                       46.10     30.55     63.36    175.14
+  CV ABL scaled MP3 (global w, no descriptors)                       44.50     30.43     59.25    153.30
+  CV ABL pole-removal MP3, only E3/E2                                22.27     10.51     47.18    240.97
+  CV ABL pole-removal MP3, only gap+t2 (no series ratio)             19.51     10.43     28.75     87.16
+  CV ABL scaled MP4 (global rho, no descriptors)                     22.37     14.53     32.45    117.65
+  CV pole-removal MP3                                                12.86      5.27     21.68     77.70
+  CV pole-removal MP4                                                10.76      4.20     24.23    129.04
+  CV two-stage MP3                                                  209.01     10.94   1098.63   6494.99
+  CV two-stage MP4                                                   68.64      6.02    314.90   1852.58
+  CV kMP2 (k refit per fold)                                         57.47     40.94     75.53    193.17
+
+== held-out, E3/E2<0 (oscillating) (n=10)  MAE/median/RMS/max in mEh
+  MP2                                                                99.98     29.07    179.45    484.67
+  MP2.5                                                             105.28     37.40    211.61    623.28
+  MP3                                                               297.59     60.58    598.51   1731.22
+  Pade[0/1](E2,E3)                                                   77.74     47.62    115.03    283.32
+  kMP2(k=1.1)                                                       136.73     98.10    182.17    385.60
+  kMP2(k=6.00 fit)                                                   89.55     25.10    160.06    424.08
+  MP4                                                               408.03      9.84   1012.17   3113.50
+  Pade[1/1](E2-E4)                                                   63.39     35.92     91.50    210.76
+  QuadApprox(E0-E4)                                                  61.35     34.82     88.34    201.97
+  series-pole rho (MP3, from 20 orders)                              50.11     39.26     65.18    142.13
+  LEARNED pole-removal MP3 (end-to-end)                              89.84     23.96    163.84    444.08
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))            52.76     17.78     92.96    256.38
+  LEARNED pole-removal MP4 (end-to-end)                             203.68     27.51    437.77   1302.38
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           215.54     43.76    427.77   1233.51
+  ABL scaled MP2 (global c)                                         290.25    137.89    431.31   1076.70
+  ABL scaled MP3 (global w, no descriptors)                         497.58     94.36   1001.64   2883.40
+  ABL pole-removal MP3, only E3/E2                                   80.90     56.04    109.86    211.57
+  ABL pole-removal MP3, only gap+t2 (no series ratio)               232.97     90.08    407.60   1080.36
+  ABL scaled MP4 (global rho, no descriptors)                       199.25     15.81    489.34   1520.58
+  CV ABL scaled MP2 (global c)                                      223.52     71.17    383.20    981.26
+  CV ABL scaled MP3 (global w, no descriptors)                      483.96     41.44   1024.23   2956.77
+  CV ABL pole-removal MP3, only E3/E2                               118.79     57.80    185.90    443.32
+  CV ABL pole-removal MP3, only gap+t2 (no series ratio)            216.18     64.47    384.32   1012.27
+  CV ABL scaled MP4 (global rho, no descriptors)                    357.70     35.33    872.53   2688.46
+  CV pole-removal MP3                                                82.36     28.39    150.21    429.30
+  CV pole-removal MP4                                               203.03     22.32    440.21   1311.86
+  CV two-stage MP3                                                   35.60     20.24     51.90    133.45
+  CV two-stage MP4                                                  171.49     31.61    337.71    969.86
+  CV kMP2 (k refit per fold)                                         89.55     25.10    160.06    424.08
+
+== ALL LOMO, E3/E2>0 (n=70)  MAE/median/RMS/max in mEh
+  MP2                                                                57.90     40.87     76.76    253.74
+  MP2.5                                                              41.91     31.25     55.74    181.14
+  MP3                                                                27.78     18.77     38.94    136.74
+  Pade[0/1](E2,E3)                                                   35.56      6.90     96.84    581.91
+  kMP2(k=1.1)                                                       103.26     75.11    139.43    408.91
+  kMP2(k=6.00 fit)                                                   60.14     42.93     79.44    257.83
+  MP4                                                                13.08      7.13     24.82    139.46
+  Pade[1/1](E2-E4)                                                   30.86      3.32     68.39    351.34
+  QuadApprox(E0-E4)                                                 785.69      4.24   3115.55  18022.10
+  series-pole rho (MP3, from 20 orders)                              82.11     18.43    199.76   1018.26
+  LEARNED pole-removal MP3 (end-to-end)                              14.44      3.62     29.35    149.21
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))           287.67     16.91   1277.90   7911.63
+  LEARNED pole-removal MP4 (end-to-end)                              10.29      4.05     20.94    113.11
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           145.47      9.29    651.17   4624.44
+  ABL scaled MP2 (global c)                                          22.17     13.90     33.02    127.43
+  ABL scaled MP3 (global w, no descriptors)                          16.84      7.58     33.58    172.31
+  ABL pole-removal MP3, only E3/E2                                   20.03      7.58     40.95    216.54
+  ABL pole-removal MP3, only gap+t2 (no series ratio)                11.20      4.96     20.98    123.58
+  ABL scaled MP4 (global rho, no descriptors)                        17.10     10.05     26.51    127.96
+  CV ABL scaled MP2 (global c)                                       49.98     35.72     67.84    232.54
+  CV ABL scaled MP3 (global w, no descriptors)                       46.73     34.96     62.17    204.00
+  CV ABL pole-removal MP3, only E3/E2                                22.12      8.88     45.09    240.97
+  CV ABL pole-removal MP3, only gap+t2 (no series ratio)             21.06     10.34     32.68    136.46
+  CV ABL scaled MP4 (global rho, no descriptors)                     21.57     13.72     30.94    117.65
+  CV pole-removal MP3                                                13.64      3.92     25.59    132.71
+  CV pole-removal MP4                                                12.97      5.01     27.11    129.04
+  CV two-stage MP3                                                  236.25     10.53   1225.29   7911.63
+  CV two-stage MP4                                                  114.91      5.47    597.88   4624.44
+  CV kMP2 (k refit per fold)                                         60.14     42.93     79.44    257.83
+
+== ALL LOMO, E3/E2<0 (n=15)  MAE/median/RMS/max in mEh
+  MP2                                                                74.42     24.59    148.15    484.67
+  MP2.5                                                              85.31     25.55    176.46    623.28
+  MP3                                                               220.88     46.35    491.70   1731.22
+  Pade[0/1](E2,E3)                                                   70.46     28.99    103.76    283.32
+  kMP2(k=1.1)                                                       120.72     70.85    163.83    385.60
+  kMP2(k=6.00 fit)                                                   67.68     12.64    132.55    424.08
+  MP4                                                               288.19     12.67    827.40   3113.50
+  Pade[1/1](E2-E4)                                                   54.46     24.76     80.16    210.76
+  QuadApprox(E0-E4)                                                  52.86     23.53     77.58    201.97
+  series-pole rho (MP3, from 20 orders)                              46.19     30.04     61.23    142.13
+  LEARNED pole-removal MP3 (end-to-end)                              71.71     22.29    136.90    444.08
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))            47.46     16.57     81.17    256.38
+  LEARNED pole-removal MP4 (end-to-end)                             139.60     16.99    357.52   1302.38
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           156.10     32.19    350.41   1233.51
+  ABL scaled MP2 (global c)                                         214.51     74.44    355.66   1076.70
+  ABL scaled MP3 (global w, no descriptors)                         361.86     87.84    821.26   2883.40
+  ABL pole-removal MP3, only E3/E2                                   74.43     39.39    102.11    211.57
+  ABL pole-removal MP3, only gap+t2 (no series ratio)               184.35     80.24    340.02   1080.36
+  ABL scaled MP4 (global rho, no descriptors)                       136.60     13.42    399.65   1520.58
+  CV ABL scaled MP2 (global c)                                      156.56     30.14    313.43    981.26
+  CV ABL scaled MP3 (global w, no descriptors)                      336.25     37.58    836.91   2956.77
+  CV ABL pole-removal MP3, only E3/E2                                97.89     48.26    158.10    443.32
+  CV ABL pole-removal MP3, only gap+t2 (no series ratio)            169.24     48.68    319.12   1012.27
+  CV ABL scaled MP4 (global rho, no descriptors)                    246.58     19.17    712.68   2688.46
+  CV pole-removal MP3                                                75.77     30.14    131.99    429.30
+  CV pole-removal MP4                                               145.71     25.64    360.24   1311.86
+  CV two-stage MP3                                                   40.08     22.60     56.89    133.45
+  CV two-stage MP4                                                  119.93     10.42    276.02    969.86
+  CV kMP2 (k refit per fold)                                         67.68     12.64    132.55    424.08
+
+== held-out all (n=45)  MAE/median/RMS/max in mEh
+  MP2                                                                64.48     34.10    105.87    484.67
+  MP2.5                                                              55.06     29.61    110.45    623.28
+  MP3                                                                88.35     21.54    284.28   1731.22
+  Pade[0/1](E2,E3)                                                   43.76     12.17    105.39    581.91
+  kMP2(k=1.1)                                                       108.31     85.75    146.00    385.60
+  kMP2(k=6.00 fit)                                                   64.60     35.15    100.65    424.08
+  MP4                                                               100.52      8.15    477.71   3113.50
+  Pade[1/1](E2-E4)                                                   36.63      7.10     75.72    351.34
+  QuadApprox(E0-E4)                                                 598.55      8.90   2448.54  13958.35
+  series-pole rho (MP3, from 20 orders)                              79.92     20.15    204.33   1018.26
+  LEARNED pole-removal MP3 (end-to-end)                              32.38      6.54     81.52    444.08
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))           191.15     18.23    972.08   6494.99
+  LEARNED pole-removal MP4 (end-to-end)                              53.19      4.17    207.28   1302.38
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           107.33     13.36    344.31   1852.58
+  ABL scaled MP2 (global c)                                          81.78     26.22    205.33   1076.70
+  ABL scaled MP3 (global w, no descriptors)                         123.60     12.23    473.17   2883.40
+  ABL pole-removal MP3, only E3/E2                                   33.65     11.98     64.08    216.54
+  ABL pole-removal MP3, only gap+t2 (no series ratio)                60.53      8.36    192.81   1080.36
+  ABL scaled MP4 (global rho, no descriptors)                        57.94     13.27    232.03   1520.58
+  CV ABL scaled MP2 (global c)                                       85.53     35.43    189.09    981.26
+  CV ABL scaled MP3 (global w, no descriptors)                      142.15     32.87    485.65   2956.77
+  CV ABL pole-removal MP3, only E3/E2                                43.72     12.92     97.01    443.32
+  CV ABL pole-removal MP3, only gap+t2 (no series ratio)             63.21     12.58    182.93   1012.27
+  CV ABL scaled MP4 (global rho, no descriptors)                     96.89     14.59    412.31   2688.46
+  CV pole-removal MP3                                                28.31      7.89     73.34    429.30
+  CV pole-removal MP4                                                53.49      4.85    208.61   1311.86
+  CV two-stage MP3                                                  170.48     11.39    969.21   6494.99
+  CV two-stage MP4                                                   91.50      7.38    320.11   1852.58
+  CV kMP2 (k refit per fold)                                         64.60     35.15    100.65    424.08
+
+== held-out equilibrium (n=13)  MAE/median/RMS/max in mEh
+  MP2                                                                14.25     11.86     16.69     29.29
+  MP2.5                                                              12.66      8.07     17.36     49.76
+  MP3                                                                11.07      4.93     21.64     74.81
+  Pade[0/1](E2,E3)                                                    7.33      2.14     18.64     66.25
+  kMP2(k=1.1)                                                        29.24     17.66     41.74    125.34
+  kMP2(k=6.00 fit)                                                   14.29     11.86     16.75     29.30
+  MP4                                                                 2.87      1.66      4.21     12.67
+  Pade[1/1](E2-E4)                                                    4.84      0.42     13.24     47.07
+  QuadApprox(E0-E4)                                                   4.70      0.36     12.97     46.12
+  series-pole rho (MP3, from 20 orders)                              10.45      5.96     16.82     54.51
+  LEARNED pole-removal MP3 (end-to-end)                               5.68      2.39     12.17     42.43
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))            35.58      5.92     94.54    336.48
+  LEARNED pole-removal MP4 (end-to-end)                               4.01      1.17     10.13     36.08
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))            15.60      2.11     35.13    113.06
+  ABL scaled MP2 (global c)                                          21.76      3.82     38.98     97.71
+  ABL scaled MP3 (global w, no descriptors)                           9.55      0.78     28.20    100.87
+  ABL pole-removal MP3, only E3/E2                                    8.45      2.92     20.49     72.69
+  ABL pole-removal MP3, only gap+t2 (no series ratio)                10.75      2.62     28.03     99.92
+  ABL scaled MP4 (global rho, no descriptors)                         5.56      2.52      9.85     33.10
+  CV ABL scaled MP2 (global c)                                       14.86      9.66     21.23     61.96
+  CV ABL scaled MP3 (global w, no descriptors)                       13.89     10.69     17.60     45.30
+  CV ABL pole-removal MP3, only E3/E2                                 8.62      3.58     19.16     67.33
+  CV ABL pole-removal MP3, only gap+t2 (no series ratio)             11.63      5.53     25.38     88.94
+  CV ABL scaled MP4 (global rho, no descriptors)                      7.79      3.31     14.97     51.49
+  CV pole-removal MP3                                                 8.19      1.96     21.04     74.94
+  CV pole-removal MP4                                                 2.99      0.64      7.25     25.64
+  CV two-stage MP3                                                    8.21      4.13     16.02     54.72
+  CV two-stage MP4                                                    4.32      1.61     10.40     36.75
+  CV kMP2 (k refit per fold)                                         14.29     11.86     16.75     29.30
+
+== held-out stretched (n=32)  MAE/median/RMS/max in mEh
+  MP2                                                                84.89     53.39    125.09    484.67
+  MP2.5                                                              72.29     45.23    130.51    623.28
+  MP3                                                               119.75     36.44    336.83   1731.22
+  Pade[0/1](E2,E3)                                                   58.55     23.47    124.41    581.91
+  kMP2(k=1.1)                                                       140.43    124.53    171.08    385.60
+  kMP2(k=6.00 fit)                                                   85.03     58.88    118.88    424.08
+  MP4                                                               140.19     10.94    566.48   3113.50
+  Pade[1/1](E2-E4)                                                   49.54     18.86     89.39    351.34
+  QuadApprox(E0-E4)                                                 839.81     21.16   2903.60  13958.35
+  series-pole rho (MP3, from 20 orders)                             108.15     33.24    242.07   1018.26
+  LEARNED pole-removal MP3 (end-to-end)                              43.22     13.09     96.36    444.08
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))           254.35     31.45   1151.17   6494.99
+  LEARNED pole-removal MP4 (end-to-end)                              73.16     10.91    245.71   1302.38
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           144.60     19.45    407.68   1852.58
+  ABL scaled MP2 (global c)                                         106.15     35.44    242.23   1076.70
+  ABL scaled MP3 (global w, no descriptors)                         169.93     15.53    560.83   2883.40
+  ABL pole-removal MP3, only E3/E2                                   43.89     18.29     74.86    216.54
+  ABL pole-removal MP3, only gap+t2 (no series ratio)                80.76     12.61    227.95   1080.36
+  ABL scaled MP4 (global rho, no descriptors)                        79.21     18.59    275.09   1520.58
+  CV ABL scaled MP2 (global c)                                      114.24     51.52    223.82    981.26
+  CV ABL scaled MP3 (global w, no descriptors)                      194.26     48.87    575.80   2956.77
+  CV ABL pole-removal MP3, only E3/E2                                57.97     20.27    114.39    443.32
+  CV ABL pole-removal MP3, only gap+t2 (no series ratio)             84.17     21.60    216.33   1012.27
+  CV ABL scaled MP4 (global rho, no descriptors)                    133.09     25.27    488.84   2688.46
+  CV pole-removal MP3                                                36.48     14.09     85.94    429.30
+  CV pole-removal MP4                                                74.00     11.44    247.34   1311.86
+  CV two-stage MP3                                                  236.40     23.18   1149.30   6494.99
+  CV two-stage MP4                                                  126.91     15.25    379.55   1852.58
+  CV kMP2 (k refit per fold)                                         85.03     58.88    118.88    424.08
+
+== train (in-sample) (n=40)  MAE/median/RMS/max in mEh
+  MP2                                                                56.68     40.53     77.01    253.74
+  MP2.5                                                              43.38     31.25     58.22    181.14
+  MP3                                                                32.05     20.28     49.01    161.99
+  Pade[0/1](E2,E3)                                                   39.42      7.42     89.19    402.68
+  kMP2(k=1.1)                                                       104.12     69.24    141.79    408.91
+  kMP2(k=6.00 fit)                                                   57.96     40.93     78.96    257.83
+  MP4                                                                17.89      7.13     32.73    120.07
+  Pade[1/1](E2-E4)                                                   33.21      4.67     64.38    205.92
+  QuadApprox(E0-E4)                                                 721.41      8.19   3200.64  18022.10
+  series-pole rho (MP3, from 20 orders)                              71.10     23.29    155.78    734.61
+  LEARNED pole-removal MP3 (end-to-end)                              15.73      3.86     32.56    149.21
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))           306.18     16.38   1340.60   7911.63
+  LEARNED pole-removal MP4 (end-to-end)                              10.52      5.06     19.17     84.46
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           192.36      8.91    809.14   4624.44
+  ABL scaled MP2 (global c)                                          27.25     16.55     43.73    175.33
+  ABL scaled MP3 (global w, no descriptors)                          26.12      8.83     54.96    241.58
+  ABL pole-removal MP3, only E3/E2                                   25.11      8.64     47.17    136.09
+  ABL pole-removal MP3, only gap+t2 (no series ratio)                20.63      6.13     47.96    207.98
+  ABL scaled MP4 (global rho, no descriptors)                        15.97      9.36     23.53     72.30
+  CV ABL scaled MP2 (global c)                                       49.97     35.70     68.33    232.54
+  CV ABL scaled MP3 (global w, no descriptors)                       47.95     37.54     63.93    204.00
+  CV ABL pole-removal MP3, only E3/E2                                26.24      9.28     48.42    148.11
+  CV ABL pole-removal MP3, only gap+t2 (no series ratio)             29.21     12.28     49.09    160.15
+  CV ABL scaled MP4 (global rho, no descriptors)                     21.21     12.32     29.89    100.76
+  CV pole-removal MP3                                                20.44      4.16     40.34    137.84
+  CV pole-removal MP4                                                17.17      7.08     31.48    119.41
+  CV two-stage MP3                                                  236.68     10.77   1253.69   7911.63
+  CV two-stage MP4                                                  143.14      8.14    734.07   4624.44
+  CV kMP2 (k refit per fold)                                         57.96     40.93     78.96    257.83
+
+== ALL out-of-fold (LOMO) (n=85)  MAE/median/RMS/max in mEh
+  MP2                                                                60.81     36.46     93.41    484.67
+  MP2.5                                                              49.57     29.94     89.74    623.28
+  MP3                                                                61.86     20.84    209.56   1731.22
+  Pade[0/1](E2,E3)                                                   41.72     10.28     98.10    581.91
+  kMP2(k=1.1)                                                       106.34     72.94    144.04    408.91
+  kMP2(k=6.00 fit)                                                   61.47     37.79     91.09    424.08
+  MP4                                                                61.63      7.41    348.31   3113.50
+  Pade[1/1](E2-E4)                                                   35.02      5.78     70.61    351.34
+  QuadApprox(E0-E4)                                                 656.37      8.90   2827.50  18022.10
+  series-pole rho (MP3, from 20 orders)                              75.77     20.15    183.09   1018.26
+  LEARNED pole-removal MP3 (end-to-end)                              24.54      4.91     63.38    444.08
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))           245.28     16.57   1160.18   7911.63
+  LEARNED pole-removal MP4 (end-to-end)                              33.11      4.99    151.39   1302.38
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           147.34     10.75    608.98   4624.44
+  ABL scaled MP2 (global c)                                          56.11     17.60    152.38   1076.70
+  ABL scaled MP3 (global w, no descriptors)                          77.72      9.11    346.34   2883.40
+  ABL pole-removal MP3, only E3/E2                                   29.63     11.06     56.76    216.54
+  ABL pole-removal MP3, only gap+t2 (no series ratio)                41.76      6.97    144.10   1080.36
+  ABL scaled MP4 (global rho, no descriptors)                        38.19     11.51    169.60   1520.58
+  CV ABL scaled MP2 (global c)                                       68.79     35.43    145.35    981.26
+  CV ABL scaled MP3 (global w, no descriptors)                       97.82     36.28    356.07   2956.77
+  CV ABL pole-removal MP3, only E3/E2                                35.49     11.19     78.01    443.32
+  CV ABL pole-removal MP3, only gap+t2 (no series ratio)             47.21     12.58    137.30   1012.27
+  CV ABL scaled MP4 (global rho, no descriptors)                     61.28     14.53    300.70   2688.46
+  CV pole-removal MP3                                                24.61      6.79     60.11    429.30
+  CV pole-removal MP4                                                36.40      5.86    153.32   1311.86
+  CV two-stage MP3                                                  201.63     11.06   1112.19   7911.63
+  CV two-stage MP4                                                  115.80      7.51    554.82   4624.44
+  CV kMP2 (k refit per fold)                                         61.47     37.79     91.09    424.08

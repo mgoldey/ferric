@@ -1,0 +1,106 @@
+dropped: [('HF/sto3g', 2.5, 'RHF not converged'), ('CO/sto3g', 2.0, 'overlap 0.093'), ('F2/sto3g', 2.0, 'overlap 0.000'), ('HCN/sto3g', 2.0, 'overlap 0.144')]
+
+== held-out all (n=45)  MAE/median/RMS/max in mEh
+  MP2                                                                64.48     34.10    105.87    484.67
+  MP2.5                                                              55.06     29.61    110.45    623.28
+  MP3                                                                88.35     21.54    284.28   1731.22
+  Pade[0/1](E2,E3)                                                   43.76     12.17    105.39    581.91
+  kMP2(k=1.1)                                                       108.31     85.75    146.00    385.60
+  kMP2(k=6.00 fit)                                                   64.60     35.15    100.65    424.08
+  MP4                                                               100.52      8.15    477.71   3113.50
+  Pade[1/1](E2-E4)                                                   36.63      7.10     75.72    351.34
+  QuadApprox(E0-E4)                                                 598.55      8.90   2448.54  13958.35
+  series-pole rho (MP3, from 20 orders)                              79.92     20.15    204.33   1018.26
+  LEARNED pole-removal MP3 (end-to-end)                              32.38      6.54     81.52    444.08
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))           191.15     18.23    972.08   6494.99
+  LEARNED pole-removal MP4 (end-to-end)                              53.19      4.17    207.28   1302.38
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           107.33     13.36    344.31   1852.58
+  CV pole-removal MP3                                                28.31      7.89     73.34    429.30
+  CV pole-removal MP4                                                53.49      4.85    208.61   1311.86
+  CV two-stage MP3                                                  170.48     11.39    969.21   6494.99
+  CV two-stage MP4                                                   91.50      7.38    320.11   1852.58
+  CV kMP2 (k refit per fold)                                         64.60     35.15    100.65    424.08
+
+== held-out equilibrium (n=13)  MAE/median/RMS/max in mEh
+  MP2                                                                14.25     11.86     16.69     29.29
+  MP2.5                                                              12.66      8.07     17.36     49.76
+  MP3                                                                11.07      4.93     21.64     74.81
+  Pade[0/1](E2,E3)                                                    7.33      2.14     18.64     66.25
+  kMP2(k=1.1)                                                        29.24     17.66     41.74    125.34
+  kMP2(k=6.00 fit)                                                   14.29     11.86     16.75     29.30
+  MP4                                                                 2.87      1.66      4.21     12.67
+  Pade[1/1](E2-E4)                                                    4.84      0.42     13.24     47.07
+  QuadApprox(E0-E4)                                                   4.70      0.36     12.97     46.12
+  series-pole rho (MP3, from 20 orders)                              10.45      5.96     16.82     54.51
+  LEARNED pole-removal MP3 (end-to-end)                               5.68      2.39     12.17     42.43
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))            35.58      5.92     94.54    336.48
+  LEARNED pole-removal MP4 (end-to-end)                               4.01      1.17     10.13     36.08
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))            15.60      2.11     35.13    113.06
+  CV pole-removal MP3                                                 8.19      1.96     21.04     74.94
+  CV pole-removal MP4                                                 2.99      0.64      7.25     25.64
+  CV two-stage MP3                                                    8.21      4.13     16.02     54.72
+  CV two-stage MP4                                                    4.32      1.61     10.40     36.75
+  CV kMP2 (k refit per fold)                                         14.29     11.86     16.75     29.30
+
+== held-out stretched (n=32)  MAE/median/RMS/max in mEh
+  MP2                                                                84.89     53.39    125.09    484.67
+  MP2.5                                                              72.29     45.23    130.51    623.28
+  MP3                                                               119.75     36.44    336.83   1731.22
+  Pade[0/1](E2,E3)                                                   58.55     23.47    124.41    581.91
+  kMP2(k=1.1)                                                       140.43    124.53    171.08    385.60
+  kMP2(k=6.00 fit)                                                   85.03     58.88    118.88    424.08
+  MP4                                                               140.19     10.94    566.48   3113.50
+  Pade[1/1](E2-E4)                                                   49.54     18.86     89.39    351.34
+  QuadApprox(E0-E4)                                                 839.81     21.16   2903.60  13958.35
+  series-pole rho (MP3, from 20 orders)                             108.15     33.24    242.07   1018.26
+  LEARNED pole-removal MP3 (end-to-end)                              43.22     13.09     96.36    444.08
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))           254.35     31.45   1151.17   6494.99
+  LEARNED pole-removal MP4 (end-to-end)                              73.16     10.91    245.71   1302.38
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           144.60     19.45    407.68   1852.58
+  CV pole-removal MP3                                                36.48     14.09     85.94    429.30
+  CV pole-removal MP4                                                74.00     11.44    247.34   1311.86
+  CV two-stage MP3                                                  236.40     23.18   1149.30   6494.99
+  CV two-stage MP4                                                  126.91     15.25    379.55   1852.58
+  CV kMP2 (k refit per fold)                                         85.03     58.88    118.88    424.08
+
+== train (in-sample) (n=40)  MAE/median/RMS/max in mEh
+  MP2                                                                56.68     40.53     77.01    253.74
+  MP2.5                                                              43.38     31.25     58.22    181.14
+  MP3                                                                32.05     20.28     49.01    161.99
+  Pade[0/1](E2,E3)                                                   39.42      7.42     89.19    402.68
+  kMP2(k=1.1)                                                       104.12     69.24    141.79    408.91
+  kMP2(k=6.00 fit)                                                   57.96     40.93     78.96    257.83
+  MP4                                                                17.89      7.13     32.73    120.07
+  Pade[1/1](E2-E4)                                                   33.21      4.67     64.38    205.92
+  QuadApprox(E0-E4)                                                 721.41      8.19   3200.64  18022.10
+  series-pole rho (MP3, from 20 orders)                              71.10     23.29    155.78    734.61
+  LEARNED pole-removal MP3 (end-to-end)                              15.73      3.86     32.56    149.21
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))           306.18     16.38   1340.60   7911.63
+  LEARNED pole-removal MP4 (end-to-end)                              10.52      5.06     19.17     84.46
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           192.36      8.91    809.14   4624.44
+  CV pole-removal MP3                                                20.44      4.16     40.34    137.84
+  CV pole-removal MP4                                                17.17      7.08     31.48    119.41
+  CV two-stage MP3                                                  236.68     10.77   1253.69   7911.63
+  CV two-stage MP4                                                  143.14      8.14    734.07   4624.44
+  CV kMP2 (k refit per fold)                                         57.96     40.93     78.96    257.83
+
+== ALL out-of-fold (LOMO) (n=85)  MAE/median/RMS/max in mEh
+  MP2                                                                60.81     36.46     93.41    484.67
+  MP2.5                                                              49.57     29.94     89.74    623.28
+  MP3                                                                61.86     20.84    209.56   1731.22
+  Pade[0/1](E2,E3)                                                   41.72     10.28     98.10    581.91
+  kMP2(k=1.1)                                                       106.34     72.94    144.04    408.91
+  kMP2(k=6.00 fit)                                                   61.47     37.79     91.09    424.08
+  MP4                                                                61.63      7.41    348.31   3113.50
+  Pade[1/1](E2-E4)                                                   35.02      5.78     70.61    351.34
+  QuadApprox(E0-E4)                                                 656.37      8.90   2827.50  18022.10
+  series-pole rho (MP3, from 20 orders)                              75.77     20.15    183.09   1018.26
+  LEARNED pole-removal MP3 (end-to-end)                              24.54      4.91     63.38    444.08
+  LEARNED pole-removal MP3 (two-stage: predicted Re(1/s))           245.28     16.57   1160.18   7911.63
+  LEARNED pole-removal MP4 (end-to-end)                              33.11      4.99    151.39   1302.38
+  LEARNED pole-removal MP4 (two-stage: predicted Re(1/s))           147.34     10.75    608.98   4624.44
+  CV pole-removal MP3                                                24.61      6.79     60.11    429.30
+  CV pole-removal MP4                                                36.40      5.86    153.32   1311.86
+  CV two-stage MP3                                                  201.63     11.06   1112.19   7911.63
+  CV two-stage MP4                                                  115.80      7.51    554.82   4624.44
+  CV kMP2 (k refit per fold)                                         61.47     37.79     91.09    424.08

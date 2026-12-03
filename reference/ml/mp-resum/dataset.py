@@ -118,3 +118,22 @@ def load(label, f, nmax=NMAX, verbose=True):
 
 def all_points():
     return [(lab, f) for lab in ORDER for f in SPECS[lab][4]]
+
+
+def load_aux(label, f):
+    """Closed-shell MP2 numerators/denominators (for kappa-MP2) and descriptors; cached separately."""
+    import mpseries as M
+    path = os.path.join(CACHE, "aux_" + key(label, f) + ".npz")
+    if os.path.exists(path):
+        z = np.load(path)
+        return {k: z[k] for k in z.files}
+    builder, bs, nfc, nact, _ = SPECS[label]
+    s = M.build_ints(builder(f), bs, nfc, nact)
+    n, no, e, g = s["nact"], s["nocc"], s["eps"], s["eri"]
+    iajb = g[:no, no:, :no, no:]
+    ibja = np.transpose(iajb, (0, 3, 2, 1))
+    num = iajb * (2 * iajb - ibja)
+    den = (e[no:, None] + e[None, no:])[None, :, None, :] - (e[:no, None] + e[None, :no])[:, None, :, None]
+    out = dict(num=num.ravel(), den=den.ravel(), homo=e[no - 1], lumo=e[no], eps=e)
+    np.savez(path, **out)
+    return out
