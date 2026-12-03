@@ -237,6 +237,8 @@ def galerkin(
     F, e, R = Fv(c)
     J = None if jac0 is None else jac0.copy()
     hist = [np.abs(F).max()]
+    Jlast = J
+    trace = [(cnt.builds, e)]  # (cumulative builds, energy at the accepted point)
     for it in range(maxit):
         if np.abs(F).max() < tol:
             break
@@ -247,6 +249,7 @@ def galerkin(
                 ck[k] += fd
                 Fk, _, _ = Fv(ck)
                 J[:, k] = (Fk - F) / fd
+            Jlast = J.copy()
         dc = np.linalg.lstsq(J, -F, rcond=1e-12)[0]
         # damped step (guard against wild Newton steps far from the solution)
         step = 1.0
@@ -259,10 +262,37 @@ def galerkin(
             s = step * dc
             y = Fn - F
             J = J + np.outer(y - J @ s, s) / (s @ s)
+            Jlast = J.copy()
         else:
-            J = None if not broyden else J
+            J = None
         c = c + step * dc
         F, e, R = Fn, en, Rn
         hist.append(np.abs(F).max())
+        trace.append((cnt.builds, e))
     t1, t2 = combine(c, Ts)
-    return dict(c=c, e=e, t=(t1, t2), F=F, J=J, hist=hist, R=R, iters=it, builds=cnt.builds)
+    return dict(c=c, e=e, t=(t1, t2), F=F, J=J, trace=trace, Jlast=Jlast, hist=hist, R=R, iters=it, builds=cnt.builds)
+
+
+def cardinal(x, xs):
+    """Interpolation weights c0(x) with c0(x_k) = e_k: Lagrange polynomial in 1D, cubic-RBF with
+    linear polynomial augmentation otherwise (exact for constants/linears).  Sums to 1."""
+    x, xs = np.atleast_1d(x), np.atleast_2d(xs)
+    K, dim = xs.shape
+    if dim == 1:
+        w = np.ones(K)
+        for k in range(K):
+            for m in range(K):
+                if m != k:
+                    w[k] *= (x[0] - xs[m, 0]) / (xs[k, 0] - xs[m, 0])
+        return w
+    sc = xs.max(0) - xs.min(0)
+    X, x_ = xs / sc, x / sc
+    d = np.linalg.norm(X[:, None] - X[None], axis=2)
+    A = np.zeros((K + dim + 1, K + dim + 1))
+    A[:K, :K] = d**3
+    A[:K, K] = 1
+    A[:K, K + 1 :] = X
+    A[K, :K] = 1
+    A[K + 1 :, :K] = X.T
+    b = np.concatenate([np.linalg.norm(X - x_, axis=1) ** 3, [1], x_])
+    return np.linalg.lstsq(A, b, rcond=None)[0][:K]
