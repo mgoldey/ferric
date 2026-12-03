@@ -128,7 +128,9 @@ def xyz(atoms):
 def prepare(atoms, basis="cc-pvdz", auxname=None, tag=None, need_mo_full=True):
     """RHF (all electrons) + orthonormalised DF tensor in the MO basis. Cached to npz."""
     auxname = auxname or (basis + "-ri")
-    key = hashlib.md5((xyz(atoms) + basis + auxname).encode()).hexdigest()[:12]
+    key = hashlib.md5(
+        (xyz(atoms) + basis + auxname).encode(), usedforsecurity=False
+    ).hexdigest()[:12]
     path = f"{CACHE}/{tag or 'sys'}_{key}.npz"
     if os.path.exists(path):
         z = np.load(path)
