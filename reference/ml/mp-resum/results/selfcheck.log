@@ -1,0 +1,4 @@
+max |E0+E1+ecore - E_RHF| = 4.21e-12 Eh;  max |closed-form MP2 - E2 from recursion| = 2.87e-12 Eh
+29 points with |s|>1.6: max |sum_(n<=20) E_n - E_FCI| = 1.35e-06 Eh
+synthetic pole 1.4*exp(0.7i) + branch cut at -3: found front-door complex-pair (convergent, |s|=1.40, arg=40deg) (1.0707790601741167+0.9019047615999266j)
+selfcheck OK

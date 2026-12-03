@@ -1,0 +1,9 @@
+ridge   0.01: held-out MAE   32.76 mEh, ratio to MP2.5 0.59
+ridge   0.10: held-out MAE   32.62 mEh, ratio to MP2.5 0.59
+ridge   0.30: held-out MAE   32.38 mEh, ratio to MP2.5 0.59
+ridge   1.00: held-out MAE   31.69 mEh, ratio to MP2.5 0.58
+ridge   3.00: held-out MAE   30.48 mEh, ratio to MP2.5 0.55
+ridge  10.00: held-out MAE   28.17 mEh, ratio to MP2.5 0.51
+random 1/3-molecule splits (n=40): MAE ratio learned/MP2.5  p10/p50/p90 = [0.32 0.55 0.68]  fraction <= 1/3: 0.15 ; median-error ratio p10/p50/p90 = [0.11 0.22 0.37]  fraction <= 1/3: 0.825
+stage 1 (Re(1/s) from descriptors), held-out: R2=-3.20, MAE=1.01, n=45
+series Re(1/s) vs energy-optimal rho*: corr 0.41, median |diff| 0.22, n=73

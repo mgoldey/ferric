@@ -1,0 +1,10 @@
+NH3/sto3g  x1    ferric MP2 -0.046942 MP3 -0.059150 | recursion MP2 -0.046955 MP3 -0.059162 | diff +0.013 / +0.012 mEh
+NH3/sto3g  x1.5  ferric MP2 -0.129984 MP3 -0.161493 | recursion MP2 -0.130052 MP3 -0.161566 | diff +0.068 / +0.072 mEh
+CH4/sto3g  x1    ferric MP2 -0.055762 MP3 -0.070767 | recursion MP2 -0.055791 MP3 -0.070794 | diff +0.028 / +0.027 mEh
+HF/6-31g   x1    ferric MP2 -0.127655 MP3 -0.126451 | recursion MP2 -0.127664 MP3 -0.126456 | diff +0.009 / +0.005 mEh
+HF/6-31g   x1.5  ferric MP2 -0.151362 MP3 -0.148436 | recursion MP2 -0.151376 MP3 -0.148425 | diff +0.013 / -0.011 mEh
+BH/6-31g   x1    ferric MP2 -0.037783 MP3 -0.051174 | recursion MP2 -0.037819 MP3 -0.051193 | diff +0.036 / +0.019 mEh
+Ne/6-31g   x1    ferric MP2 -0.113360 MP3 -0.112001 | recursion MP2 -0.113355 MP3 -0.111998 | diff -0.005 / -0.003 mEh
+H4/6-31g   x1    ferric MP2 -0.041042 MP3 -0.052875 | recursion MP2 -0.041112 MP3 -0.052884 | diff +0.071 / +0.009 mEh
+H2O/sto3g  x1    run_opmp3 refused: General error: pade: A - B is singular (eigenvalue 0.000e0 against max
+N2/sto3g   x1    run_opmp3 refused: General error: pade: A - B is singular (eigenvalue -4.037e-19 against 
