@@ -659,7 +659,7 @@ fn wb97xlv_oh_def2svp_components_vs_pyscf() {
     // state at the reference energy; the three generic starts still check
     // that ferric finds nothing below it.
     let nelec = sys.mol.nelec() as usize;
-    let n_open = sys.mol.multiplicity as usize - 1;
+    let n_open = sys.mol.multiplicity - 1;
     let (na, nb) = ((nelec + n_open) / 2, (nelec - n_open) / 2);
     let ca = mat_at(r, "/ks/semicanonical/mo_coeff_alpha", ctx);
     let cb = mat_at(r, "/ks/semicanonical/mo_coeff_beta", ctx);
