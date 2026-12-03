@@ -1,0 +1,21 @@
+== features degree 1, ridge alpha 1e-06, 10 train geometries
+ te0 (held-out, r=0.91, th=103.0): learned-vs-true H_eff +0.093 mEh | learned vs full CCSD +0.196 | true H_eff vs full +0.103 | bare P vs full +205.7 | dH rel err 0.002
+ te1 (held-out, r=0.98, th=108.0): learned-vs-true H_eff +0.534 mEh | learned vs full CCSD +0.909 | true H_eff vs full +0.375 | bare P vs full +207.9 | dH rel err 0.006
+ te2 (held-out, r=1.04, th=104.0): learned-vs-true H_eff -0.152 mEh | learned vs full CCSD +0.532 | true H_eff vs full +0.684 | bare P vs full +209.4 | dH rel err 0.002
+ te3 (held-out, r=0.9, th=111.0): learned-vs-true H_eff -0.267 mEh | learned vs full CCSD -0.194 | true H_eff vs full +0.073 | bare P vs full +205.0 | dH rel err 0.007
+ ex0 (extrap, r=1.15, th=105.0): learned-vs-true H_eff -4.199 mEh | learned vs full CCSD -2.742 | true H_eff vs full +1.457 | bare P vs full +209.2 | dH rel err 0.037
+ ex1 (extrap, r=0.82, th=104.0): learned-vs-true H_eff -2.013 mEh | learned vs full CCSD -2.145 | true H_eff vs full -0.132 | bare P vs full +201.6 | dH rel err 0.028
+== features degree 2, ridge alpha 1e-06, 10 train geometries
+ te0 (held-out, r=0.91, th=103.0): learned-vs-true H_eff -0.009 mEh | learned vs full CCSD +0.095 | true H_eff vs full +0.103 | bare P vs full +205.7 | dH rel err 0.001
+ te1 (held-out, r=0.98, th=108.0): learned-vs-true H_eff +0.001 mEh | learned vs full CCSD +0.376 | true H_eff vs full +0.375 | bare P vs full +207.9 | dH rel err 0.000
+ te2 (held-out, r=1.04, th=104.0): learned-vs-true H_eff +0.011 mEh | learned vs full CCSD +0.695 | true H_eff vs full +0.684 | bare P vs full +209.4 | dH rel err 0.001
+ te3 (held-out, r=0.9, th=111.0): learned-vs-true H_eff -0.009 mEh | learned vs full CCSD +0.065 | true H_eff vs full +0.073 | bare P vs full +205.0 | dH rel err 0.001
+ ex0 (extrap, r=1.15, th=105.0): learned-vs-true H_eff -0.234 mEh | learned vs full CCSD +1.223 | true H_eff vs full +1.457 | bare P vs full +209.2 | dH rel err 0.013
+ ex1 (extrap, r=0.82, th=104.0): learned-vs-true H_eff +0.047 mEh | learned vs full CCSD -0.085 | true H_eff vs full -0.132 | bare P vs full +201.6 | dH rel err 0.009
+== features degree 2, ridge alpha 0.001, 10 train geometries
+ te0 (held-out, r=0.91, th=103.0): learned-vs-true H_eff +0.047 mEh | learned vs full CCSD +0.151 | true H_eff vs full +0.103 | bare P vs full +205.7 | dH rel err 0.001
+ te1 (held-out, r=0.98, th=108.0): learned-vs-true H_eff +0.072 mEh | learned vs full CCSD +0.447 | true H_eff vs full +0.375 | bare P vs full +207.9 | dH rel err 0.000
+ te2 (held-out, r=1.04, th=104.0): learned-vs-true H_eff +0.057 mEh | learned vs full CCSD +0.742 | true H_eff vs full +0.684 | bare P vs full +209.4 | dH rel err 0.001
+ te3 (held-out, r=0.9, th=111.0): learned-vs-true H_eff -0.021 mEh | learned vs full CCSD +0.053 | true H_eff vs full +0.073 | bare P vs full +205.0 | dH rel err 0.001
+ ex0 (extrap, r=1.15, th=105.0): learned-vs-true H_eff -0.383 mEh | learned vs full CCSD +1.074 | true H_eff vs full +1.457 | bare P vs full +209.2 | dH rel err 0.013
+ ex1 (extrap, r=0.82, th=104.0): learned-vs-true H_eff -0.026 mEh | learned vs full CCSD -0.157 | true H_eff vs full -0.132 | bare P vs full +201.6 | dH rel err 0.009
