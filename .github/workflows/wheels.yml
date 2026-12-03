@@ -1626,7 +1626,13 @@ jobs:
           # fails here rather than in a user's first DFT run. Water/cc-pVDZ
           # at testdata/molecules/water.xyz. References: the wheel-profile
           # extension linked against libxc 7.0.0 built with this workflow's
-          # exact configure line (2026-11-25, local gcc 13). OpenBLAS kernel
+          # exact configure line (2026-11-25, local gcc 13); the B3LYP energy
+          # and TDA root re-taken from this workflow's own wheel on 2026-12-03,
+          # after the pair-major RI-JK default (f64 RI-J where the old default
+          # stored f32) moved them by 6.7e-7 and 1.3e-7. The new B3LYP energy
+          # matches PySCF's density-fitted B3LYP on the same fit and geometry
+          # to 1.3e-9 (testdata/reference/validation/b2plyp_pyscf/
+          # h2o_cc-pvdz.json, b3lyp_control). OpenBLAS kernel
           # changes (OPENBLAS_CORETYPE Haswell/SkylakeX/Prescott) and libxc
           # 5.2 vs 7.0 moved them by at most 2e-13; 1e-8 is that margin with
           # room for compiler differences, and still far below any change of
@@ -1650,7 +1656,7 @@ jobs:
           td = ferric.run_tddft(
               water_ref, dz, ferric.BasisSet.bundled("cc-pvdz-ri"), functional="b3lyp", n_roots=1
           )
-          root, ref = float(td.excitation_energies[0]), 0.279961936169
+          root, ref = float(td.excitation_energies[0]), 0.279961808641
           print(f"B3LYP TDA first root: {root:.12f} Ha (reference {ref:.12f})")
           checks.append(("TDA root", root, ref, "the bundled libxc's fxc"))
           bad = [
