@@ -20,7 +20,7 @@ Why this is not a GO even where the gate passes:
   is needed for > 93 %. The required rank grows with n, so "r <= 4, ~100 parameters" is not supported.
 * Not competitive with the standard methods on the same systems at equilibrium: CCSD recovers 99.6 / 99.8 / 97.5 %
   (H6 / H2O / N2 STO-3G) and 98.9 % (H6, H2O 6-31G) vs rank-4 J-S 94.9 / 97.1 / 76.5 and 82.2 / 87.2 %; CISD is also
-  above J-S for H6 and N2. The one regime where it wins is 2 Re, but only against CISD (strict bound) and against
+  above J-S for all three. The one regime where it wins is 2 Re, but only against CISD (strict bound) and against
   CCSD/CCSD(T) that overshoot FCI by 3-14 % (so are not energies one can use) or fail to converge (N2).
 * The Jastrow does nothing in the orbital basis of `Phi`; it works only in a localised basis and the result is
   basis dependent (canonical MOs: 0 %). Spin-summed number Jastrows cannot reach N2's pi-system correlation.
