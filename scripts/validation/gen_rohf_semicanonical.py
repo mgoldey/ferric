@@ -355,7 +355,101 @@ def gen(system):
     )
 
 
+def gen_u_g0w0_exact_only(system):
+    """Add `semicanonical/u_g0w0/{alpha,beta}/exact`: the grid-free U-G0W0
+    reference ferric's product-rule Sigma_c reproduces (eb143ecc), built as
+    gen_gw.gen_uhf_exact_only builds the U-G0W0@UHF row's: exact U-dRPA
+    pole-sum Sigma_c at the 18 Pade nodes (per-spin mid-gap ef), textbook
+    Thiele, ferric_qp_rule, no static shift (stored static_shift_max_abs is
+    ~1e-14 here). The ROHF is re-solved and semi-canonicalized and must
+    reproduce the stored energy and orbital energies; every other block stays
+    byte-for-byte."""
+    import json
+
+    np = _np()
+    from pyscf.gw.utils.ac_grid import _get_ac_idx
+
+    xyz_rel, mult = SYSTEMS[system]
+    xyz = common.MOL_DIR / xyz_rel
+    path = common.reference_path(ROW, system, BASIS)
+    payload = json.loads(path.read_text())
+    symbols, _coords = common.read_xyz(xyz)
+    mol = common.build_pyscf_mol(xyz, BASIS, multiplicity=mult)
+    aux = gen_urpa.aux_dict(AUX, symbols)
+    _rohf, mf = common.run_open_shell(
+        mol, "rohf", conv_tol=CONV_TOL, conv_tol_grad=CONV_TOL_GRAD, return_mf=True
+    )
+    e_ref = payload["rohf"]["energy"]
+    assert abs(mf.e_tot - e_ref) < 1e-9, f"ROHF {mf.e_tot} is not the stored {e_ref}"
+    sc, _diag = semicanonicalize(mol, mf)
+    (ca, ea, _fa), (cb, eb, _fb) = sc
+    blk = payload["semicanonical"]
+    for e, key in ((ea, "eps_alpha"), (eb, "eps_beta")):
+        d = float(np.max(np.abs(np.asarray(e) - np.asarray(blk[key]))))
+        assert d < 1e-8, f"{key} moved by {d:.2e}"
+    semi = uhf_object(mol, mf, ca, cb, ea, eb)
+    gwb = blk["u_g0w0"]
+    orbs = gwb["orbs"]
+    na, nb = mol.nelec
+    efs = (0.5 * (ea[na - 1] + ea[na]), 0.5 * (eb[nb - 1] + eb[nb]))
+    exact = None
+    for s, name in ((0, "alpha"), (1, "beta")):
+        gw = gen_gw.run_ugwac(semi, aux, orbs, ef_override=float(efs[s]))
+        if exact is None:
+            exact = gen_gw.exact_u_drpa(gw.Lpq, semi.mo_energy, (na, nb))
+        om, rho = exact
+        eval_f = np.concatenate(([0.0], gw.freqs))
+        idx = _get_ac_idx(
+            len(eval_f), npts=gen_gw.PADE_NPTS, step_ratio=gen_gw.PADE_STEP_RATIO
+        )
+        zn = efs[s] + 1j * eval_f[idx]
+        out = {
+            "construction": "U-dRPA Casida pole sum at the Pade nodes, textbook "
+            "Thiele, ferric_qp_rule, no static shift "
+            "(gen_rohf_semicanonical.py --u-g0w0-exact-only)",
+            "eps_qp": [],
+            "sigma_c_at_qp": [],
+            "root_rule": [],
+        }
+        e_s = np.asarray(semi.mo_energy[s])
+        for p in orbs:
+            f, _poles, _w = gen_gw.exact_sigma_c(
+                gw.Lpq[s], e_s, (na, nb)[s], om, rho, p
+            )
+            a = gen_gw.thiele_coeffs(f(zn)[:, None], zn)[:, 0]
+
+            def sc_re(w, a=a):
+                return gen_gw.thiele_eval(w + 0.0j, zn, a).real
+
+            root, rule = gen_gw.ferric_qp_rule(sc_re, float(e_s[p]), 0.0)
+            out["eps_qp"].append(root)
+            out["sigma_c_at_qp"].append(float(sc_re(root)))
+            out["root_rule"].append(rule)
+        out["pyscf_nw100_eps_qp_minus_exact_max"] = float(
+            max(abs(x - y) for x, y in zip(out["eps_qp"], gwb[name]["eps_qp"]))
+        )
+        gwb[name]["exact"] = out
+        print(
+            f"{system} {name}: exact eps_qp {out['eps_qp']}, |PySCF nw100 - exact| "
+            f"max {out['pyscf_nw100_eps_qp_minus_exact_max']:.2e} Ha, "
+            f"rule {out['root_rule']}",
+            flush=True,
+        )
+    prov = payload.pop("provenance")
+    prov["u_g0w0_exact_generated"] = {
+        "git_head": common.git_head(),
+        "mode": "gen_rohf_semicanonical.py --u-g0w0-exact-only (other blocks untouched)",
+    }
+    payload["provenance"] = prov
+    common.write_reference(ROW, system, BASIS, payload)
+
+
 def main(argv):
+    if "--u-g0w0-exact-only" in argv:
+        rest = [a for a in argv if a != "--u-g0w0-exact-only"]
+        for s in rest or list(SYSTEMS):
+            gen_u_g0w0_exact_only(s)
+        return
     want = set(argv) or set(SYSTEMS)
     unknown = want - set(SYSTEMS)
     if unknown:
