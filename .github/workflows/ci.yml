@@ -2839,7 +2839,10 @@ jobs:
     name: coverage (nightly, non-blocking)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
-    timeout-minutes: 170
+    # 170 until 2026-12-03, when the job hit it two nights running: the Rust
+    # lib-coverage step alone grew from 52-82 min (2026-11-28..30) to 120 min,
+    # and the Python coverage step takes 33-54 min after it.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
