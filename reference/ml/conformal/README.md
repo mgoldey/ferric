@@ -170,20 +170,20 @@ Conformal intervals around the weaker B1 baseline (global scaling) are 3.9x wide
 read-out of model quality, which is what one wants from it.
 
 **Marginal is not conditional.** Per-molecule coverage under `norm` (n of times covered when in the test set): BH3 0%, N2O 30%, C2H2 50%, CO2 68%,
-N2H4 80%, C2H4 84%, while 24 molecules sit at >= 97%. The split-to-split sd of the 8-molecule coverage is 13.9 points (binomial-only 10.6; the
+N2H4 80%, C2H4 84%, while 22 molecules sit at >= 97%. The split-to-split sd of the 8-molecule coverage is 13.9 points (binomial-only 10.6; the
 rest is the Beta spread of the calibration quantile at n_cal = 9). The 90% is a promise about a *random* molecule, and the hard ones are
 exactly the ones one most wants an interval for.
 
 **Pair level.** Pooled pair coverage is also ~89.7% for all four variants, but it is not a molecule-level guarantee: 21-23% of test molecules have
 < 80% pair coverage (an iid-pair reference would give almost none: binomial sd of coverage for ~20 pairs is 6.7 points; observed per-molecule sd 12.8),
 i.e. pairs within a molecule fail together. Aggregating pair intervals to a molecule: summing half-widths is valid (98-99.9% coverage) but 36-58 mEh
-wide (10-16x MAE); root-sum-square assuming independent pairs is 4x narrower and covers only 68-89%. So errors are positively correlated within a molecule,
+wide (10-16x MAE); root-sum-square assuming independent pairs is 4-5x narrower and covers only 68-89%. So errors are positively correlated within a molecule,
 and calibrating on the molecule total directly (16.8 mEh) is the right unit. `norm` fixes the worst pair-level clustering (molecules below 50% coverage: 0.1% vs 2.8%)
 but is 1.7x wider.
 
 **Jackknife+ with ~30 calibration molecules.** 28/31 covered (90.3%, CP CI [74, 98] — only 31 test molecules), uncovered CO2, N2O, HCOOH
 (the doubly-multiple-bonded molecules pair-cbs already flagged). Median full width 11.8 mEh = 3.35x MAE, half-width 1.68x MAE: with a large
-enough calibration set (n=30 rather than 9, where the max of 9 draws costs ~40% extra width) the *half-width* GO reading is met on the point
+enough calibration set (n=30 rather than 9, where the max of 9 draws costs roughly 40% extra width, comparing different methods) the *half-width* GO reading is met on the point
 estimate, but the evidence is 28/31 molecules and the CI on coverage is wide.
 
 **Reactions.** Median interval full width is 3.6-4.7x the MAE of the enumerated reactions (coverage 86%, split-to-split sd 15 points; many
@@ -212,7 +212,7 @@ No scenario gives 88-92% with width <= 2x MAE. A weighted-conformal (covariate-s
 | ... median width <= 2x MAE, literal full-width reading | 4.66x (`abs`), 3.35x (jackknife+) | FAIL (essentially unattainable) |
 | reaction energies cover 88-92% | enumerated 86.1% (sd 15 pts over splits); documented 10/11 (LORO) | FAIL / inconclusive |
 | ... width <= 2x MAE | 3.6-4.7x (enumerated), 8.8x (documented, LORO), 13x (propagated) | FAIL |
-| conformal (not naive) needed | naive 87.2% (and 0% for BH3) vs conformal 89.8% | confirmed |
+| conformal (not naive) needed | naive 87.2% (and at least one molecule never covered) vs conformal 89.8% | confirmed |
 | coverage under chemical-space shift | size 31%, element 62-92% by score, unsat 82-95% | degrades; no score is reliable |
 | physical one-sided bound | valid on 702/702 pairs, 31/31 molecules; clips 4% of intervals; gain negligible | PASS (empirical) |
 
