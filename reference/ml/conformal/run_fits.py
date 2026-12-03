@@ -4,6 +4,7 @@ Each fit re-trains the pair-cbs model (ours_full + global-scale baseline) on a s
 stores the vv-pair predictions for ALL 31 molecules (analysis decides which are train/cal/test).
 usage: python run_fits.py [main|shift|jack]   (default all)
 """
+
 import os, sys, pickle, itertools
 import numpy as np
 from multiprocessing import Pool
@@ -13,12 +14,44 @@ OUT = os.path.join(base.HERE, "results")
 os.makedirs(OUT, exist_ok=True)
 MOLS = base.MOLS
 R_MAIN, R_SHIFT = 500, 300
-N_TR, N_CAL = 14, 9            # n_cal = 9 gives exactly 90% finite-sample coverage: ceil(10*0.9)/10
+N_TR, N_CAL = (
+    14,
+    9,
+)  # n_cal = 9 gives exactly 90% finite-sample coverage: ceil(10*0.9)/10
 
 SHIFT = {
-    "element": ["LiH", "LiF", "BH3", "HF", "F2", "CH3F"],            # contain Li / B / F (never in the source's bulk)
-    "size": ["CO2", "N2O", "HCOOH", "CH3CN", "CH2CO", "C3H6", "CH3OCH3"],  # >=36 valence pairs
-    "unsat": ["N2", "CO", "HCN", "HNC", "C2H2", "CO2", "N2O", "C2H4", "H2CO", "HNO", "CH3CN", "CH2NH", "CH2CO"],
+    "element": [
+        "LiH",
+        "LiF",
+        "BH3",
+        "HF",
+        "F2",
+        "CH3F",
+    ],  # contain Li / B / F (never in the source's bulk)
+    "size": [
+        "CO2",
+        "N2O",
+        "HCOOH",
+        "CH3CN",
+        "CH2CO",
+        "C3H6",
+        "CH3OCH3",
+    ],  # >=36 valence pairs
+    "unsat": [
+        "N2",
+        "CO",
+        "HCN",
+        "HNC",
+        "C2H2",
+        "CO2",
+        "N2O",
+        "C2H4",
+        "H2CO",
+        "HNO",
+        "CH3CN",
+        "CH2NH",
+        "CH2CO",
+    ],
 }
 
 
@@ -32,7 +65,9 @@ def main(which):
         splits = []
         for r in range(R_MAIN):
             p = [MOLS[i] for i in rng.permutation(len(MOLS))]
-            splits.append(dict(train=p[:N_TR], cal=p[N_TR:N_TR + N_CAL], test=p[N_TR + N_CAL:]))
+            splits.append(
+                dict(train=p[:N_TR], cal=p[N_TR : N_TR + N_CAL], test=p[N_TR + N_CAL :])
+            )
         with Pool(2) as pool:
             preds = pool.map(work, [s["train"] for s in splits], chunksize=8)
         for s, p in zip(splits, preds):
@@ -47,7 +82,14 @@ def main(which):
             splits = []
             for r in range(R_SHIFT):
                 p = [S[i] for i in rng.permutation(len(S))]
-                splits.append(dict(train=p[:ntr], cal=p[ntr:ntr + N_CAL], idtest=p[ntr + N_CAL:], shifted=T))
+                splits.append(
+                    dict(
+                        train=p[:ntr],
+                        cal=p[ntr : ntr + N_CAL],
+                        idtest=p[ntr + N_CAL :],
+                        shifted=T,
+                    )
+                )
             with Pool(2) as pool:
                 preds = pool.map(work, [s["train"] for s in splits], chunksize=8)
             for s, p in zip(splits, preds):

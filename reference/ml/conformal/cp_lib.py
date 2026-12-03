@@ -1,4 +1,5 @@
 """Conformal helpers (numpy/scipy only)."""
+
 import math
 import numpy as np
 from scipy.optimize import linprog
@@ -28,8 +29,16 @@ def qreg(x, y, tau):
     n = len(x)
     # vars: a, b, u(n)>=0, v(n)>=0 ; y - a - b x = u - v
     c = np.concatenate([[0, 0], tau * np.ones(n), (1 - tau) * np.ones(n)])
-    A = np.concatenate([np.ones((n, 1)), np.asarray(x, float)[:, None], np.eye(n), -np.eye(n)], 1)
-    r = linprog(c, A_eq=A, b_eq=y, bounds=[(None, None)] * 2 + [(0, None)] * (2 * n), method="highs")
+    A = np.concatenate(
+        [np.ones((n, 1)), np.asarray(x, float)[:, None], np.eye(n), -np.eye(n)], 1
+    )
+    r = linprog(
+        c,
+        A_eq=A,
+        b_eq=y,
+        bounds=[(None, None)] * 2 + [(0, None)] * (2 * n),
+        method="highs",
+    )
     return r.x[0], r.x[1]
 
 
