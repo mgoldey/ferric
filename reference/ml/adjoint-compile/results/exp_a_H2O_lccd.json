@@ -1,0 +1,1857 @@
+{
+ "mol": "H2O",
+ "method": "lccd",
+ "e0": -0.2156437253239344,
+ "n": 150,
+ "seed": 0,
+ "seconds": 2525.9558148384094,
+ "summary": {
+  "n_diverged": 65,
+  "actual in [1e-8,1e-4)": {
+   "first": {
+    "n": 28,
+    "R2": -64.56595923341423,
+    "under3x": 0.10714285714285714,
+    "over3x": 0.17857142857142858,
+    "max_under": 15.791956834910506,
+    "median_ratio": 0.9994759255296717,
+    "sign_ok": 0.9285714285714286
+   }
+  },
+  "pred1 in [1e-8,1e-4)": {
+   "first": {
+    "n": 29,
+    "R2": 0.8166140122262514,
+    "under3x": 0.10344827586206896,
+    "over3x": 0.13793103448275862,
+    "max_under": 15.791956834910506,
+    "median_ratio": 0.9999160065408794,
+    "sign_ok": 0.9310344827586207
+   }
+  },
+  "rel<1e-2 & actual>=1e-8": {
+   "first": {
+    "n": 20,
+    "R2": 0.9925843227377551,
+    "under3x": 0.1,
+    "over3x": 0.15,
+    "max_under": 15.791956834910506,
+    "median_ratio": 0.9994759255296717,
+    "sign_ok": 0.9
+   }
+  },
+  "rel>=1e-2 & actual>=1e-8": {
+   "first": {
+    "n": 39,
+    "R2": -1.72643707060057,
+    "under3x": 0.07692307692307693,
+    "over3x": 0.05128205128205128,
+    "max_under": 6.758671406494558,
+    "median_ratio": 0.9831802816837817,
+    "sign_ok": 1.0
+   }
+  },
+  "all actual>=1e-8": {
+   "first": {
+    "n": 59,
+    "R2": -1.6080595273632148,
+    "under3x": 0.0847457627118644,
+    "over3x": 0.0847457627118644,
+    "max_under": 15.791956834910506,
+    "median_ratio": 0.9990358445184641,
+    "sign_ok": 0.9661016949152542
+   }
+  },
+  "by kind, actual in [1e-8,1e-4)": {
+   "fp": {
+    "first": {
+     "n": 16,
+     "R2": 0.9181916060348634,
+     "under3x": 0.125,
+     "over3x": 0.1875,
+     "max_under": 15.791956834910506,
+     "median_ratio": 0.9999221040437507,
+     "sign_ok": 0.875
+    }
+   },
+   "rank": {
+    "first": {
+     "n": 3,
+     "R2": -0.48436548394622125,
+     "under3x": 0.0,
+     "over3x": 0.3333333333333333,
+     "max_under": 0.8529211621881302,
+     "median_ratio": 0.5789194760271938,
+     "sign_ok": 1.0
+    }
+   },
+   "screen": {
+    "first": {
+     "n": 7,
+     "R2": -403.90799594413244,
+     "under3x": 0.14285714285714285,
+     "over3x": 0.14285714285714285,
+     "max_under": 6.758671406494558,
+     "median_ratio": 0.9847176989927845,
+     "sign_ok": 1.0
+    }
+   }
+  },
+  "naive_fixed_t_all": {
+   "n_diverged": 65,
+   "actual in [1e-8,1e-4)": {
+    "first": {
+     "n": 28,
+     "R2": -14.572804106658385,
+     "under3x": 0.7142857142857143,
+     "over3x": 0.03571428571428571,
+     "max_under": 96073146.78808376,
+     "median_ratio": 249429.90940746147,
+     "sign_ok": 0.2857142857142857
+    }
+   },
+   "pred1 in [1e-8,1e-4)": {
+    "first": {
+     "n": 5,
+     "R2": 0.8524014679789129,
+     "under3x": 0.0,
+     "over3x": 0.0,
+     "max_under": 2.0006827735613126,
+     "median_ratio": 1.7659534782557524,
+     "sign_ok": 1.0
+    }
+   },
+   "rel<1e-2 & actual>=1e-8": {
+    "first": {
+     "n": 20,
+     "R2": 0.8307535409050785,
+     "under3x": 0.65,
+     "over3x": 0.0,
+     "max_under": 41335029.0303649,
+     "median_ratio": 35706.773357513375,
+     "sign_ok": 0.35
+    }
+   },
+   "rel>=1e-2 & actual>=1e-8": {
+    "first": {
+     "n": 39,
+     "R2": 0.474474038498632,
+     "under3x": 0.8461538461538461,
+     "over3x": 0.02564102564102564,
+     "max_under": 57755202469.41449,
+     "median_ratio": 258779048.65351242,
+     "sign_ok": 0.15384615384615385
+    }
+   },
+   "all actual>=1e-8": {
+    "first": {
+     "n": 59,
+     "R2": 0.49729068502960394,
+     "under3x": 0.7796610169491526,
+     "over3x": 0.01694915254237288,
+     "max_under": 57755202469.41449,
+     "median_ratio": 49319559.57543366,
+     "sign_ok": 0.22033898305084745
+    }
+   },
+   "by kind, actual in [1e-8,1e-4)": {
+    "fp": {
+     "first": {
+      "n": 16,
+      "R2": -0.06054631039724101,
+      "under3x": 0.6875,
+      "over3x": 0.0,
+      "max_under": 93586403.34891644,
+      "median_ratio": 58554.41294333463,
+      "sign_ok": 0.3125
+     }
+    },
+    "rank": {
+     "first": {
+      "n": 3,
+      "R2": 0.6134069518597938,
+      "under3x": 0.6666666666666666,
+      "over3x": 0.0,
+      "max_under": 21952033.834204964,
+      "median_ratio": 17678499.480172638,
+      "sign_ok": 0.3333333333333333
+     }
+    },
+    "screen": {
+     "first": {
+      "n": 7,
+      "R2": -91.01030961321354,
+      "under3x": 0.7142857142857143,
+      "over3x": 0.14285714285714285,
+      "max_under": 33083240.480541453,
+      "median_ratio": 410426.52598743956,
+      "sign_ok": 0.2857142857142857
+     }
+    }
+   }
+  }
+ },
+ "rows": [
+  {
+   "site": "Ring1",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bvv",
+   "kind": "fp",
+   "params": {
+    "bits": 4
+   },
+   "rel": 0.027944069134027773,
+   "pred1": 8.674186523412522e-05,
+   "naive": 0.0,
+   "actual": 9.358640334891644e-05
+  },
+  {
+   "site": "Boo",
+   "kind": "fp",
+   "params": {
+    "bits": 20
+   },
+   "rel": 4.518578321363173e-07,
+   "pred1": 3.229217486469074e-09,
+   "naive": 0.0,
+   "actual": 3.228303707691893e-09
+  },
+  {
+   "site": "Oooo",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "fp",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Boo",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 3.876796635138294e-05
+   },
+   "rel": 2.1287144437673164e-05,
+   "pred1": 5.754827888162993e-10,
+   "naive": 0.0,
+   "actual": 5.804995095726184e-10
+  },
+  {
+   "site": "K",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     0,
+     1
+    ],
+    "frac": 0.31177895265643063
+   },
+   "rel": 0.5056208121856953,
+   "pred1": 0.15897399747012325,
+   "naive": 0.07948699873528695,
+   "actual": 0.059435748990937204
+  },
+  {
+   "site": "Ring1",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "K",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bvv",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     1,
+     2
+    ],
+    "frac": 0.7054299821499707
+   },
+   "rel": 0.07630169992907422,
+   "pred1": -6.732734764729455e-05,
+   "naive": 0.0,
+   "actual": -2.1952033834204965e-05
+  },
+  {
+   "site": "Bvv",
+   "kind": "fp",
+   "params": {
+    "bits": 18
+   },
+   "rel": 1.6183137951246278e-06,
+   "pred1": 6.453230230609063e-09,
+   "naive": 0.0,
+   "actual": 6.452333445317038e-09
+  },
+  {
+   "site": "Lad",
+   "kind": "fp",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "K",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "slab",
+   "params": {
+    "axis": 3,
+    "frac": 0.05396946018701272
+   },
+   "rel": 0.025496324528594808,
+   "pred1": -9.425560070040217e-05,
+   "naive": 0.0,
+   "actual": -9.607314678808376e-05
+  },
+  {
+   "site": "Oooo",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring2",
+   "kind": "fp",
+   "params": {
+    "bits": 19
+   },
+   "rel": 8.197949778479537e-07,
+   "pred1": -3.245800545300289e-09,
+   "naive": 0.0,
+   "actual": -4.784734553009429e-09
+  },
+  {
+   "site": "Ring2",
+   "kind": "fp",
+   "params": {
+    "bits": 11
+   },
+   "rel": 0.0002060710995312622,
+   "pred1": 1.6853900030685597e-07,
+   "naive": 0.0,
+   "actual": 2.661560617844838e-06
+  },
+  {
+   "site": "Oooo",
+   "kind": "fp",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Oooo",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "K",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "K",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "K",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "K",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bov",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.08228995440853282
+   },
+   "rel": 0.16845560415429403,
+   "pred1": 0.017199502572000206,
+   "naive": 0.010203681215847898,
+   "actual": 0.011900151514300822
+  },
+  {
+   "site": "Oooo",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Boo",
+   "kind": "fp",
+   "params": {
+    "bits": 24
+   },
+   "rel": 2.4517501558759387e-08,
+   "pred1": 2.316662313057249e-10,
+   "naive": 0.0,
+   "actual": 2.3074875343809254e-10
+  },
+  {
+   "site": "Ring1",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bov",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     1,
+     2
+    ],
+    "frac": 0.5425327338098894
+   },
+   "rel": 0.06046687714135947,
+   "pred1": -8.462037177650852e-05,
+   "naive": -4.03339107030489e-05,
+   "actual": -4.898838129008265e-05
+  },
+  {
+   "site": "Ring2",
+   "kind": "fp",
+   "params": {
+    "bits": 23
+   },
+   "rel": 5.081010516555822e-08,
+   "pred1": -6.434102251118987e-10,
+   "naive": 0.0,
+   "actual": -9.440115356085244e-12
+  },
+  {
+   "site": "Ring2",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     1,
+     3
+    ],
+    "frac": 0.4408471042172329
+   },
+   "rel": 0.03225413297975206,
+   "pred1": 0.0002667744120181533,
+   "naive": 0.0,
+   "actual": 0.00022646785571606154
+  },
+  {
+   "site": "Bov",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 1.4136322196693328e-06
+   },
+   "rel": 1.2116866037412317e-13,
+   "pred1": 3.208881378298718e-27,
+   "naive": 1.8554774094794907e-27,
+   "actual": -9.173772852477668e-13
+  },
+  {
+   "site": "Ring2",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 1.2155033677789163e-06
+   },
+   "rel": 3.0438712230473633e-07,
+   "pred1": 6.772225058285165e-12,
+   "naive": 0.0,
+   "actual": 5.736383590360106e-12
+  },
+  {
+   "site": "Boo",
+   "kind": "slab",
+   "params": {
+    "axis": 0,
+    "frac": 0.5588804480622636
+   },
+   "rel": 0.1696658842446085,
+   "pred1": 0.002976429955254272,
+   "naive": 0.0,
+   "actual": 0.003753991432663112
+  },
+  {
+   "site": "Lad",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Boo",
+   "kind": "fp",
+   "params": {
+    "bits": 15
+   },
+   "rel": 1.2183035915829794e-05,
+   "pred1": 4.314862650519851e-07,
+   "naive": 0.0,
+   "actual": 4.314880521494313e-07
+  },
+  {
+   "site": "Ring1",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "slab",
+   "params": {
+    "axis": 0,
+    "frac": 0.18728430437010207
+   },
+   "rel": 0.02316891722182418,
+   "pred1": -4.789348853869901e-05,
+   "naive": 0.0,
+   "actual": -4.931955957543366e-05
+  },
+  {
+   "site": "Lad",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "K",
+   "kind": "fp",
+   "params": {
+    "bits": 16
+   },
+   "rel": 5.936361755360315e-06,
+   "pred1": -2.4647004038099203e-07,
+   "naive": -1.2323502018859757e-07,
+   "actual": -2.464810602287315e-07
+  },
+  {
+   "site": "Boo",
+   "kind": "slab",
+   "params": {
+    "axis": 2,
+    "frac": 0.25577599531391343
+   },
+   "rel": 0.3180354967253741,
+   "pred1": 0.02663140568889085,
+   "naive": 0.0,
+   "actual": 0.02267658789152352
+  },
+  {
+   "site": "Bov",
+   "kind": "fp",
+   "params": {
+    "bits": 23
+   },
+   "rel": 5.1291649570363106e-08,
+   "pred1": 3.954951878452514e-10,
+   "naive": 1.1082775802967307e-10,
+   "actual": 3.945774540436986e-10
+  },
+  {
+   "site": "Ring2",
+   "kind": "fp",
+   "params": {
+    "bits": 16
+   },
+   "rel": 6.5543093657459235e-06,
+   "pred1": 3.928892061114764e-08,
+   "naive": 0.0,
+   "actual": -1.7893326875739746e-08
+  },
+  {
+   "site": "Ring1",
+   "kind": "slab",
+   "params": {
+    "axis": 1,
+    "frac": 0.5012863114612995
+   },
+   "rel": 0.5748617702981369,
+   "pred1": -0.019207739230192075,
+   "naive": 0.0,
+   "actual": -0.02182375157552069
+  },
+  {
+   "site": "Boo",
+   "kind": "fp",
+   "params": {
+    "bits": 5
+   },
+   "rel": 0.012176793793808361,
+   "pred1": 0.0002547073731715754,
+   "naive": 0.0,
+   "actual": 0.0002587790486535124
+  },
+  {
+   "site": "Bvv",
+   "kind": "fp",
+   "params": {
+    "bits": 4
+   },
+   "rel": 0.027944069134027773,
+   "pred1": 8.674186523412522e-05,
+   "naive": 0.0,
+   "actual": 9.358640334891644e-05
+  },
+  {
+   "site": "Bvv",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 2.8274844331662746e-05
+   },
+   "rel": 5.675910820936946e-06,
+   "pred1": 6.816966709238089e-10,
+   "naive": 0.0,
+   "actual": 6.809881825109443e-10
+  },
+  {
+   "site": "Ring2",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.10049571924971003
+   },
+   "rel": 0.40695741885279507,
+   "pred1": 0.027544349704236283,
+   "naive": 0.0,
+   "actual": 0.02508231949593681
+  },
+  {
+   "site": "Ring1",
+   "kind": "fp",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     0,
+     1,
+     2
+    ],
+    "frac": 0.5019282418047485
+   },
+   "rel": 0.07813859267614738,
+   "pred1": -0.0010944088146298567,
+   "naive": 0.0,
+   "actual": -0.0011401556833850468
+  },
+  {
+   "site": "Boo",
+   "kind": "fp",
+   "params": {
+    "bits": 9
+   },
+   "rel": 0.0007683985352124979,
+   "pred1": -6.479294339830754e-06,
+   "naive": 0.0,
+   "actual": -6.470538245095803e-06
+  },
+  {
+   "site": "Ring2",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     3
+    ],
+    "frac": 0.9625945071331682
+   },
+   "rel": 0.008239414663951082,
+   "pred1": 2.0727002991483126e-05,
+   "naive": 0.0,
+   "actual": 1.7678499480172638e-05
+  },
+  {
+   "site": "Oooo",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Oooo",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Boo",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.006130250822452104
+   },
+   "rel": 0.01781464053865303,
+   "pred1": 1.1328160712266948e-06,
+   "naive": 0.0,
+   "actual": 7.656331589417364e-06
+  },
+  {
+   "site": "Ring1",
+   "kind": "fp",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "K",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Oooo",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.0005945714550375516
+   },
+   "rel": 0.0010747968590355682,
+   "pred1": -4.0621978434472447e-07,
+   "naive": 0.0,
+   "actual": -4.1042652598743956e-07
+  },
+  {
+   "site": "Bvv",
+   "kind": "fp",
+   "params": {
+    "bits": 14
+   },
+   "rel": 2.7214801504823507e-05,
+   "pred1": -8.565329018135822e-08,
+   "naive": 0.0,
+   "actual": -8.564714040759647e-08
+  },
+  {
+   "site": "Ring2",
+   "kind": "fp",
+   "params": {
+    "bits": 15
+   },
+   "rel": 1.3146939083484934e-05,
+   "pred1": -9.5422236310858e-08,
+   "naive": 0.0,
+   "actual": -3.14616854790728e-08
+  },
+  {
+   "site": "K",
+   "kind": "fp",
+   "params": {
+    "bits": 14
+   },
+   "rel": 2.507409624816724e-05,
+   "pred1": -5.39823894458657e-07,
+   "naive": -2.6991194722799415e-07,
+   "actual": -5.400081831974379e-07
+  },
+  {
+   "site": "Ring1",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring2",
+   "kind": "slab",
+   "params": {
+    "axis": 1,
+    "frac": 0.12875447512211524
+   },
+   "rel": 0.04018350571353659,
+   "pred1": 0.00012112388003044992,
+   "naive": 0.0,
+   "actual": 0.00011156803275222393
+  },
+  {
+   "site": "Bvv",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 1.0816063089508355e-05
+   },
+   "rel": 5.502240427376064e-07,
+   "pred1": -1.3769530621641213e-10,
+   "naive": 0.0,
+   "actual": -1.3860962377876263e-10
+  },
+  {
+   "site": "Oooo",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring2",
+   "kind": "slab",
+   "params": {
+    "axis": 0,
+    "frac": 0.30998423772199873
+   },
+   "rel": 0.2894596292571365,
+   "pred1": 0.013831837108809647,
+   "naive": 0.0,
+   "actual": 0.00968698933604778
+  },
+  {
+   "site": "Boo",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 8.695643461522137e-06
+   },
+   "rel": 6.570297527854739e-06,
+   "pred1": 1.3823220198644684e-10,
+   "naive": 0.0,
+   "actual": 1.3734985371272046e-10
+  },
+  {
+   "site": "Oooo",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 2.1544982308721204e-06
+   },
+   "rel": 8.410345537863215e-14,
+   "pred1": -3.269150845364673e-28,
+   "naive": 0.0,
+   "actual": -9.173772852477668e-13
+  },
+  {
+   "site": "K",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 2.918567888388743e-06
+   },
+   "rel": 8.357069182633981e-14,
+   "pred1": 3.292568240497373e-27,
+   "naive": 1.6463082509054303e-27,
+   "actual": -9.173772852477668e-13
+  },
+  {
+   "site": "Oooo",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "K",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bov",
+   "kind": "fp",
+   "params": {
+    "bits": 6
+   },
+   "rel": 0.007092328260315424,
+   "pred1": -0.0004632893956823022,
+   "naive": -0.0002887474591719908,
+   "actual": -0.00047828319202872227
+  },
+  {
+   "site": "Bvv",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 4.84721357295701e-05
+   },
+   "rel": 7.2616216624143635e-06,
+   "pred1": 4.757147987837385e-10,
+   "naive": 0.0,
+   "actual": 4.750839721623379e-10
+  },
+  {
+   "site": "Boo",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.0002753488347933959
+   },
+   "rel": 0.00045922487082315707,
+   "pred1": -4.135268405249803e-08,
+   "naive": 0.0,
+   "actual": -3.9951861235953956e-08
+  },
+  {
+   "site": "Oooo",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bov",
+   "kind": "fp",
+   "params": {
+    "bits": 4
+   },
+   "rel": 0.025230118896661193,
+   "pred1": -0.0007627112396841866,
+   "naive": -0.0005519386632499759,
+   "actual": -0.0008985355545682583
+  },
+  {
+   "site": "Lad",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bov",
+   "kind": "fp",
+   "params": {
+    "bits": 20
+   },
+   "rel": 4.09429959828592e-07,
+   "pred1": 1.1361142746033851e-08,
+   "naive": 8.557776874925449e-09,
+   "actual": 1.136018848435505e-08
+  },
+  {
+   "site": "Oooo",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     0,
+     2,
+     3
+    ],
+    "frac": 0.9600515096311831
+   },
+   "rel": 2.3596292511283048e-15,
+   "pred1": -2.516803199509653e-19,
+   "naive": 0.0,
+   "actual": -9.173495296721512e-13
+  },
+  {
+   "site": "Bvv",
+   "kind": "slab",
+   "params": {
+    "axis": 0,
+    "frac": 0.2651244699263731
+   },
+   "rel": 0.12702246971536568,
+   "pred1": 0.0001489963486577414,
+   "naive": 0.0,
+   "actual": 0.0005080810665524793
+  },
+  {
+   "site": "K",
+   "kind": "fp",
+   "params": {
+    "bits": 22
+   },
+   "rel": 9.69816326858405e-08,
+   "pred1": -5.728760494599136e-09,
+   "naive": -2.8643802472873117e-09,
+   "actual": -5.729680729871234e-09
+  },
+  {
+   "site": "Ring2",
+   "kind": "fp",
+   "params": {
+    "bits": 20
+   },
+   "rel": 4.230711471603253e-07,
+   "pred1": -6.444431916218376e-09,
+   "naive": 0.0,
+   "actual": 1.2552262840248574e-09
+  },
+  {
+   "site": "Oooo",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "K",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.0001434905642536111
+   },
+   "rel": 4.937028526683744e-05,
+   "pred1": -1.06735281119089e-08,
+   "naive": -5.336764055981028e-09,
+   "actual": -1.0820441431746985e-08
+  },
+  {
+   "site": "Boo",
+   "kind": "fp",
+   "params": {
+    "bits": 3
+   },
+   "rel": 0.05096320717792546,
+   "pred1": -0.0019222153860237777,
+   "naive": 0.0,
+   "actual": -0.0018716100676030856
+  },
+  {
+   "site": "K",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.032729723381567113
+   },
+   "rel": 0.09601528621343569,
+   "pred1": 0.0018414953657721683,
+   "naive": 0.0009207476828904454,
+   "actual": 8.331601791999876e-05
+  },
+  {
+   "site": "Bov",
+   "kind": "fp",
+   "params": {
+    "bits": 11
+   },
+   "rel": 0.0002084630136782037,
+   "pred1": 1.0170832466061777e-05,
+   "naive": 6.4757806133748356e-06,
+   "actual": 1.016102620218784e-05
+  },
+  {
+   "site": "Oooo",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 3.1432528152178493e-06
+   },
+   "rel": 9.311014505857082e-07,
+   "pred1": -4.575711264884202e-12,
+   "naive": 0.0,
+   "actual": -5.587863505240875e-12
+  },
+  {
+   "site": "Bvv",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     0,
+     2
+    ],
+    "frac": 0.8027159524620187
+   },
+   "rel": 0.2763636788965374,
+   "pred1": 0.0020281590208604226,
+   "naive": 0.0,
+   "actual": 0.001932495775915144
+  },
+  {
+   "site": "Bvv",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.02322957153960847
+   },
+   "rel": 0.08092050764404952,
+   "pred1": 6.760804882895846e-05,
+   "naive": 0.0,
+   "actual": 0.00014634999948490157
+  },
+  {
+   "site": "Lad",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "fp",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Oooo",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bvv",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     1
+    ],
+    "frac": 0.07316315560264343
+   },
+   "rel": 0.9153913569633813,
+   "pred1": 0.04548263543719635,
+   "naive": 0.0,
+   "actual": 0.044717630320863455
+  },
+  {
+   "site": "K",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Oooo",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 2.8567083954872783e-06
+   },
+   "rel": 8.410345537863215e-14,
+   "pred1": -3.269150845364673e-28,
+   "naive": 0.0,
+   "actual": -9.173772852477668e-13
+  },
+  {
+   "site": "Ring2",
+   "kind": "fp",
+   "params": {
+    "bits": 18
+   },
+   "rel": 1.5961636461365249e-06,
+   "pred1": 1.890460949132632e-08,
+   "naive": 0.0,
+   "actual": 7.050896450033761e-09
+  },
+  {
+   "site": "Bov",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     0,
+     2
+    ],
+    "frac": 0.1335259338218956
+   },
+   "rel": 0.8644787303110397,
+   "pred1": 0.5187335368453624,
+   "naive": 0.3052244403960581,
+   "actual": 0.19066415646834614
+  },
+  {
+   "site": "Lad",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bov",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 7.342617127910151e-06
+   },
+   "rel": 2.826335612667448e-07,
+   "pred1": 9.140516243399662e-12,
+   "naive": 4.575823262305558e-12,
+   "actual": 8.222672542856913e-12
+  },
+  {
+   "site": "Boo",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.015240948856537574
+   },
+   "rel": 0.041624282567397045,
+   "pred1": 0.00012214666751744345,
+   "naive": 0.0,
+   "actual": 0.00017256340901541933
+  },
+  {
+   "site": "Ring2",
+   "kind": "fp",
+   "params": {
+    "bits": 15
+   },
+   "rel": 1.3146939083484934e-05,
+   "pred1": -9.5422236310858e-08,
+   "naive": 0.0,
+   "actual": -3.14616854790728e-08
+  },
+  {
+   "site": "Oooo",
+   "kind": "fp",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Boo",
+   "kind": "slab",
+   "params": {
+    "axis": 2,
+    "frac": 0.10816458346307148
+   },
+   "rel": 0.3180354967253741,
+   "pred1": 0.02663140568889085,
+   "naive": 0.0,
+   "actual": 0.02267658789152352
+  },
+  {
+   "site": "Bvv",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.004897112289019649
+   },
+   "rel": 0.010136770466621453,
+   "pred1": -3.41422570923372e-05,
+   "naive": 0.0,
+   "actual": -3.3083240480541454e-05
+  },
+  {
+   "site": "Ring2",
+   "kind": "fp",
+   "params": {
+    "bits": 6
+   },
+   "rel": 0.006399448360446718,
+   "pred1": 2.998738301985523e-06,
+   "naive": 0.0,
+   "actual": 4.13350290303649e-05
+  },
+  {
+   "site": "Bvv",
+   "kind": "fp",
+   "params": {
+    "bits": 18
+   },
+   "rel": 1.6183137951246278e-06,
+   "pred1": 6.453230230609063e-09,
+   "naive": 0.0,
+   "actual": 6.452333445317038e-09
+  },
+  {
+   "site": "K",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bvv",
+   "kind": "slab",
+   "params": {
+    "axis": 2,
+    "frac": 0.3592899545308934
+   },
+   "rel": 0.5612422029010402,
+   "pred1": 0.03503498446443519,
+   "naive": 0.0,
+   "actual": 0.030668379426050885
+  },
+  {
+   "site": "Ring2",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     0,
+     1,
+     2
+    ],
+    "frac": 0.08841628288782817
+   },
+   "rel": 0.7167163645259716,
+   "pred1": 0.09169694336810397,
+   "naive": 0.0,
+   "actual": 0.057755202469414485
+  },
+  {
+   "site": "Lad",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Boo",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     0
+    ],
+    "frac": 0.43274037164052803
+   },
+   "rel": 0.10033238643945071,
+   "pred1": 0.0001893030142612288,
+   "naive": 0.0,
+   "actual": 0.00021794327787533208
+  },
+  {
+   "site": "K",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Boo",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     0
+    ],
+    "frac": 0.1602392658862551
+   },
+   "rel": 0.23031167664053795,
+   "pred1": 0.0073578808601150875,
+   "naive": 0.0,
+   "actual": 0.007774215679311525
+  },
+  {
+   "site": "Ring2",
+   "kind": "fp",
+   "params": {
+    "bits": 13
+   },
+   "rel": 5.2816223849059084e-05,
+   "pred1": -4.5525556413959417e-07,
+   "naive": 0.0,
+   "actual": 8.843329282748336e-08
+  },
+  {
+   "site": "Oooo",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Oooo",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     1,
+     3
+    ],
+    "frac": 0.1775638487745304
+   },
+   "rel": 6.112684355521218e-08,
+   "pred1": -4.5909819498592167e-11,
+   "naive": 0.0,
+   "actual": -4.682701448821547e-11
+  },
+  {
+   "site": "Ring2",
+   "kind": "slab",
+   "params": {
+    "axis": 1,
+    "frac": 0.13725749450578106
+   },
+   "rel": 0.04018350571353659,
+   "pred1": 0.00012112388003044992,
+   "naive": 0.0,
+   "actual": 0.00011156803275222393
+  },
+  {
+   "site": "Bvv",
+   "kind": "slab",
+   "params": {
+    "axis": 2,
+    "frac": 0.022841660693373848
+   },
+   "rel": 0.0,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": -9.173495296721512e-13
+  },
+  {
+   "site": "Boo",
+   "kind": "slab",
+   "params": {
+    "axis": 0,
+    "frac": 0.5946319365799088
+   },
+   "rel": 0.1886032775447052,
+   "pred1": 0.003720666587151342,
+   "naive": 0.0,
+   "actual": 0.004617664692356166
+  },
+  {
+   "site": "Ring1",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "slab",
+   "params": {
+    "axis": 2,
+    "frac": 0.5903341298009843
+   },
+   "rel": 0.38757946624505024,
+   "pred1": -0.013062264083947412,
+   "naive": 0.0,
+   "actual": -0.01583426656178119
+  },
+  {
+   "site": "Lad",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "slab",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bov",
+   "kind": "fp",
+   "params": {
+    "bits": 7
+   },
+   "rel": 0.003261459507746269,
+   "pred1": 7.888974618348906e-05,
+   "naive": 4.356205346945178e-05,
+   "actual": 7.692855984434144e-05
+  },
+  {
+   "site": "Lad",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "rank",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Lad",
+   "kind": "screen",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Oooo",
+   "kind": "fp",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Bvv",
+   "kind": "slab",
+   "params": {
+    "axis": 0,
+    "frac": 0.3281053514616992
+   },
+   "rel": 0.162787208221603,
+   "pred1": 0.0002323677353935775,
+   "naive": 0.0,
+   "actual": 0.0007276340631686695
+  },
+  {
+   "site": "Oooo",
+   "kind": "fp",
+   "diverged": true,
+   "pred1": 0.0,
+   "naive": 0.0,
+   "actual": NaN,
+   "rel": 0.0,
+   "params": {}
+  },
+  {
+   "site": "Ring1",
+   "kind": "rank",
+   "params": {
+    "rows": [
+     0,
+     1,
+     2
+    ],
+    "frac": 0.6150396988857101
+   },
+   "rel": 0.053085570658718086,
+   "pred1": -0.0005688947035060106,
+   "naive": 0.0,
+   "actual": -0.0005794695242493653
+  },
+  {
+   "site": "Bov",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 9.01060679779481e-05
+   },
+   "rel": 2.234773773190232e-05,
+   "pred1": 1.4966898152275624e-09,
+   "naive": 5.152920056564267e-10,
+   "actual": 1.4853061558461889e-09
+  },
+  {
+   "site": "Bvv",
+   "kind": "screen",
+   "params": {
+    "tau_rel": 0.0009684698622236444
+   },
+   "rel": 0.001174021868587081,
+   "pred1": -6.416855012157543e-07,
+   "naive": 0.0,
+   "actual": -6.318790702342092e-07
+  },
+  {
+   "site": "Boo",
+   "kind": "slab",
+   "params": {
+    "axis": 2,
+    "frac": 0.11557393819828203
+   },
+   "rel": 0.3180354967253741,
+   "pred1": 0.02663140568889085,
+   "naive": 0.0,
+   "actual": 0.02267658789152352
+  }
+ ]
+}

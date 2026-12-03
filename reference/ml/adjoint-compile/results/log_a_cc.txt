@@ -12,3 +12,18 @@ Traceback (most recent call last):
   File "/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py", line 280, in diis_fixed_point
     raise RuntimeError(f"fixed point did not converge (|F|={err:.2e})")
 RuntimeError: fixed point did not converge (|F|=7.54e-07)
+Traceback (most recent call last):
+  File "/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/exp_a.py", line 153, in <module>
+    print(f"{mol} {meth} E={e0:.8f} n={n} {dt:.0f}s -> {f}")
+    ^^^^^^
+  File "/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/exp_a.py", line 141, in main
+    n = int(sys.argv[3]) if len(sys.argv) > 3 else 300
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/exp_a.py", line 125, in run_implicit
+    hooks = {site: fn}
+         ^^^^^^^^^^^^^
+  File "/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py", line 375, in solve_cc_hooked
+    return diis_fixed_point(R, _anti_np(t0), dl, tol)
+  File "/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py", line 280, in diis_fixed_point
+    raise RuntimeError(f"fixed point did not converge (|F|={err:.2e})")
+RuntimeError: fixed point did not converge (|F|=6.87e-03)
