@@ -75,6 +75,8 @@ pub mod double_hybrid;
 pub mod eom_ccsd;
 /// Non-symmetric block Davidson for the EOM-CCSD eigenproblem.
 pub mod eom_davidson;
+/// Frozen natural orbitals with a second-order (ΔMP2) correction.
+pub mod fno;
 /// Shared CC helpers: MO integrals, amplitude utilities.
 pub mod helpers;
 /// Linearized LCCD (LinLCCD) from RI intermediates.

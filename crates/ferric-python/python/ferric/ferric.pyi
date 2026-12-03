@@ -2832,6 +2832,13 @@ class CcResult:
         """The reference the CC ran on: "rhf", or "uhf" for an open-shell molecule."""
         ...
     @property
+    def fno(self) -> dict[str, float] | None:
+        """What an FNO truncation did (``fno_threshold=`` / ``fno_retained=``):
+        ``nv_full``, ``nv_kept``, ``retained_fraction``, ``e_mp2_full``,
+        ``e_mp2_kept``, ``delta_mp2`` (already in ``correlation_energy``) and
+        ``max_dropped_occupation``. None without a truncation."""
+        ...
+    @property
     def spin_components(self) -> dict[str, float] | None:
         """UHF reference only (None on RHF): ``e_aa``, ``e_ab``, ``e_bb`` (CCSD)
         and, from ``run_ccsd_t``, ``t_aaa``, ``t_aab``, ``t_abb``, ``t_bbb``
@@ -7127,6 +7134,8 @@ def run_ccsd(
     read_reference_other_build: bool = False,
     relativistic: Literal["x2c1e"] | None = None,
     scf_df_guess: bool | None = None,
+    fno_threshold: float | None = None,
+    fno_retained: float | None = None,
 ) -> CcResult:
     """Coupled-cluster singles and doubles (CCSD).
 
@@ -7144,6 +7153,19 @@ def run_ccsd(
     1.3-1.5x slower per iteration). The route taken is on
     ``CcResult.ladder_route``. Any other value raises ValueError. An
     open-shell molecule accepts ``ladder="auto"`` only.
+
+    ``fno_threshold`` / ``fno_retained`` (closed shell only, at most one):
+    truncate the virtual space to the frozen natural orbitals of the MP2
+    density and add back the second-order correction DeltaMP2 =
+    E_MP2(all virtuals) - E_MP2(kept). ``fno_threshold=t`` keeps the natural
+    virtuals with spin-summed occupation >= t (``0`` keeps all);
+    ``fno_retained=f`` keeps the fewest holding a fraction ``f`` in (0, 1] of
+    the total virtual occupation (``1`` keeps all). ``correlation_energy``
+    includes DeltaMP2 and ``CcResult.fno`` reports what was truncated. The
+    exact limit reproduces the canonical energy; any truncation is an
+    approximation (not covered by the CCSD energy anchor) and the (T) of
+    ``run_ccsd_t`` is evaluated in the kept space without a correction.
+    A ValueError for an open-shell molecule or an out-of-range value.
 
     relativistic="x2c1e" (default None, nonrelativistic): the reference SCF
     uses the spin-free X2C-1e core Hamiltonian, as in run_rhf, and the
@@ -7226,6 +7248,8 @@ def run_ccsd_t(
     read_reference_other_build: bool = False,
     relativistic: Literal["x2c1e"] | None = None,
     scf_df_guess: bool | None = None,
+    fno_threshold: float | None = None,
+    fno_retained: float | None = None,
 ) -> CcResult:
     """CCSD(T): CCSD plus perturbative triples correction.
 
@@ -7242,6 +7266,19 @@ def run_ccsd_t(
     1.3-1.5x slower per iteration). The route taken is on
     ``CcResult.ladder_route``. Any other value raises ValueError. An
     open-shell molecule accepts ``ladder="auto"`` only.
+
+    ``fno_threshold`` / ``fno_retained`` (closed shell only, at most one):
+    truncate the virtual space to the frozen natural orbitals of the MP2
+    density and add back the second-order correction DeltaMP2 =
+    E_MP2(all virtuals) - E_MP2(kept). ``fno_threshold=t`` keeps the natural
+    virtuals with spin-summed occupation >= t (``0`` keeps all);
+    ``fno_retained=f`` keeps the fewest holding a fraction ``f`` in (0, 1] of
+    the total virtual occupation (``1`` keeps all). ``correlation_energy``
+    includes DeltaMP2 and ``CcResult.fno`` reports what was truncated. The
+    exact limit reproduces the canonical energy; any truncation is an
+    approximation (not covered by the CCSD energy anchor) and the (T) of
+    ``run_ccsd_t`` is evaluated in the kept space without a correction.
+    A ValueError for an open-shell molecule or an out-of-range value.
 
     relativistic="x2c1e" (default None, nonrelativistic): the reference SCF
     uses the spin-free X2C-1e core Hamiltonian, as in run_rhf, and the

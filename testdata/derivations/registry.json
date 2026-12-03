@@ -25,11 +25,13 @@
     ],
     "cli:ccsd": [
       "ccsd",
-      "u-ccsd"
+      "u-ccsd",
+      "fno-ccsd"
     ],
     "cli:ccsd(t)": [
       "ccsd-t",
-      "u-ccsd-t"
+      "u-ccsd-t",
+      "fno-ccsd"
     ],
     "cli:drpa": [
       "drpa",
@@ -265,11 +267,13 @@
     ],
     "py:run_ccsd": [
       "ccsd",
-      "u-ccsd"
+      "u-ccsd",
+      "fno-ccsd"
     ],
     "py:run_ccsd_t": [
       "ccsd-t",
-      "u-ccsd-t"
+      "u-ccsd-t",
+      "fno-ccsd"
     ],
     "py:run_cdft": [
       "cdft"
@@ -1834,6 +1838,14 @@
       ],
       "scripts": [
         "scripts/omega_ri_sympy.py"
+      ]
+    },
+    "fno-ccsd": {
+      "book": [
+        "book/src/16-coupled-cluster/09-fno.md#fno"
+      ],
+      "scripts": [
+        "scripts/fno_mp2_sympy.py"
       ]
     }
   },

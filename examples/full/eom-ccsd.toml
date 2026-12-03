@@ -130,6 +130,8 @@ frozen_core = 0          # frozen occupied orbitals: integer, "auto", true (= au
 
 [cc]
 ladder = "auto"  # particle-particle ladder: auto | dense | ri
+# fno_threshold: frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all); not read here: ccsd and ccsd(t) only
+# fno_retained: frozen natural orbitals: keep the fewest MP2 natural virtuals holding this fraction of the virtual occupation, add DeltaMP2 (1 = all); not read here: ccsd and ccsd(t) only
 
 [eom]
 n_roots = 5      # lowest singlet excitations

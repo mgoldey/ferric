@@ -4810,7 +4810,10 @@ fn run_ccsd(
     // A UHF reference went to `run_u_ccsd` above and any other open-shell
     // reference was refused, so this is always the spin-adapted solver.
     let solver = "spin-adapted";
-    let cc_result = ccsd_closed_shell_on(&dfbs, result, &cc_config)?;
+    let fno = fno_truncate(cfg, &dfbs, result, &cc_config)?;
+    let cc_ref = fno.as_ref().map_or(result, |f| &f.reference);
+    let delta_mp2 = fno.as_ref().map_or(0.0, |f| f.delta_mp2);
+    let cc_result = ccsd_closed_shell_on(&dfbs, cc_ref, &cc_config)?;
     let ladder = ladder_label(&cc_result, &cc_config);
     println!(
         "CCSD/{} (aux: {}, {solver}) on {}",
@@ -4821,27 +4824,44 @@ fn run_ccsd(
         println!("  ladder     = {l}");
     }
     println!("  RHF energy = {:.10} Hartree", result.energy);
-    println!(
-        "  CCSD corr  = {:.10} Hartree",
-        cc_result.correlation_energy
-    );
-    println!(
-        "  Total      = {:.10} Hartree",
-        result.energy + cc_result.correlation_energy
-    );
-    let cert = print_certificate(&ferric_mp2::certificate::with_anchor_envelope(
-        ferric_cc::certificate::cc_certificate("ccsd", scf_cert, aux_name, &cc_config, &cc_result),
-        "CCSD",
-        mol,
-        bs,
-        Some(&aux_bs),
-    ));
+    if let Some(f) = &fno {
+        println!("  {}", f.summary());
+        println!(
+            "  CCSD corr (FNO space) = {:.10} Hartree",
+            cc_result.correlation_energy
+        );
+    }
+    let e_ccsd = cc_result.correlation_energy + delta_mp2;
+    println!("  CCSD corr  = {e_ccsd:.10} Hartree");
+    println!("  Total      = {:.10} Hartree", result.energy + e_ccsd);
+    let cert = if fno.is_some() {
+        // The CCSD energy anchor does not cover a truncated virtual space.
+        print_certificate(&ferric_cc::certificate::cc_certificate_fno(
+            "ccsd",
+            scf_cert,
+            aux_name,
+            &cc_config,
+            &cc_result,
+            fno.as_ref(),
+        ))
+    } else {
+        print_certificate(&ferric_mp2::certificate::with_anchor_envelope(
+            ferric_cc::certificate::cc_certificate(
+                "ccsd", scf_cert, aux_name, &cc_config, &cc_result,
+            ),
+            "CCSD",
+            mol,
+            bs,
+            Some(&aux_bs),
+        ))
+    };
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.result(
             "ccsd",
-            result.energy + cc_result.correlation_energy,
+            result.energy + e_ccsd,
             serde_json::json!({
-                "e_corr": cc_result.correlation_energy,
+                "e_corr": e_ccsd,
+                "fno": fno_log(fno.as_ref()),
                 "ladder": ladder,
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
@@ -5102,9 +5122,12 @@ fn run_ccsd_t(
     require_restricted(result, "ccsd(t)")?;
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
     let cc_config = closed_shell_cc_config(cfg, mol, budget_bytes)?;
-    let cc_result = ccsd_closed_shell_on(&dfbs, result, &cc_config)?;
-    let e_t = ccsd_t_closed_shell_on(&dfbs, result, &cc_result, &cc_config)?;
-    let e_ccsd = cc_result.correlation_energy;
+    let fno = fno_truncate(cfg, &dfbs, result, &cc_config)?;
+    let cc_ref = fno.as_ref().map_or(result, |f| &f.reference);
+    let delta_mp2 = fno.as_ref().map_or(0.0, |f| f.delta_mp2);
+    let cc_result = ccsd_closed_shell_on(&dfbs, cc_ref, &cc_config)?;
+    let e_t = ccsd_t_closed_shell_on(&dfbs, cc_ref, &cc_result, &cc_config)?;
+    let e_ccsd = cc_result.correlation_energy + delta_mp2;
     let ladder = ladder_label(&cc_result, &cc_config).unwrap_or_default();
     let total = result.energy + e_ccsd + e_t;
     println!(
@@ -5114,11 +5137,23 @@ fn run_ccsd_t(
     println!("  nbasis     = {}", prep.nbasis());
     println!("  ladder     = {ladder}");
     println!("  RHF energy = {:.10} Hartree", result.energy);
+    if let Some(f) = &fno {
+        println!("  {}", f.summary());
+        println!(
+            "  CCSD corr (FNO space) = {:.10} Hartree",
+            cc_result.correlation_energy
+        );
+    }
     println!("  CCSD corr  = {e_ccsd:.10} Hartree");
     println!("  (T) corr   = {e_t:.10} Hartree");
     println!("  Total      = {total:.10} Hartree");
-    let cert = print_certificate(&ferric_cc::certificate::cc_certificate(
-        "ccsd(t)", scf_cert, &aux_name, &cc_config, &cc_result,
+    let cert = print_certificate(&ferric_cc::certificate::cc_certificate_fno(
+        "ccsd(t)",
+        scf_cert,
+        &aux_name,
+        &cc_config,
+        &cc_result,
+        fno.as_ref(),
     ));
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.result(
@@ -5128,6 +5163,7 @@ fn run_ccsd_t(
                 "e_corr": e_ccsd + e_t,
                 "e_ccsd_corr": e_ccsd,
                 "e_t": e_t,
+                "fno": fno_log(fno.as_ref()),
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "certificate": cert,
@@ -5135,6 +5171,43 @@ fn run_ccsd_t(
         );
     }
     Ok(())
+}
+
+/// The `[cc] fno_threshold` truncation for a closed-shell `ccsd`/`ccsd(t)`
+/// run, or `None` when the key is absent (the canonical method, untouched).
+fn fno_truncate(
+    cfg: &Config,
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    result: &ferric_scf::result::ScfResult,
+    cc_config: &CcConfig,
+) -> Result<Option<ferric_cc::fno::FnoResult>, CliError> {
+    let Some(criterion) = cfg.cc_fno().map_err(CliError::msg)? else {
+        return Ok(None);
+    };
+    let f = ferric_cc::fno::fno_reference(
+        dfbs,
+        result,
+        cc_config,
+        &ferric_cc::fno::FnoConfig { criterion },
+    )?;
+    eprintln!("{}", f.summary());
+    Ok(Some(f))
+}
+
+/// What the run log records about an FNO truncation (`null` without one).
+fn fno_log(f: Option<&ferric_cc::fno::FnoResult>) -> serde_json::Value {
+    f.map_or(serde_json::Value::Null, |f| {
+        serde_json::json!({
+            "nv_full": f.nv_full,
+            "nv_kept": f.nv_kept,
+            "e_mp2_full": f.e_mp2_full,
+            "e_mp2_kept": f.e_mp2_kept,
+            "delta_mp2": f.delta_mp2,
+            "max_dropped_occupation": f.max_dropped_occupation,
+            "retained_fraction": f.retained_fraction,
+            "sum_dropped_occupation": f.sum_dropped_occupation,
+        })
+    })
 }
 
 /// `method.kind = "ccsd"` / `"ccsd(t)"` on a UHF reference (multiplicity

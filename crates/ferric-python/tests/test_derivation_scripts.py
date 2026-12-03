@@ -29,7 +29,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 import sympy  # noqa: F401  (a missing sympy must fail, not skip)
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
@@ -1751,6 +1750,23 @@ CASES = [
                 "iajb * (T - T.transpose(0, 3, 2, 1))",
                 "[FAIL] claim 6",
             ),
+        ],
+    ),
+    (
+        "fno_mp2_sympy.py",
+        15,
+        [
+            (
+                "EXCHANGE = 1.0  # density",
+                "EXCHANGE = 0.0  # density",
+                "FAIL [claim 2 density]",
+            ),
+            (
+                "SEMICANONICAL = True",
+                "SEMICANONICAL = False",
+                "FAIL [claim 3 exact limit]",
+            ),
+            ("ENERGY_EXCHANGE = 1.0", "ENERGY_EXCHANGE = 0.0", "FAIL [claim 2 energy]"),
         ],
     ),
     (
