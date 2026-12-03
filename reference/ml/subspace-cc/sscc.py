@@ -37,6 +37,7 @@ class Problem:
         J, K = ints.jk(Cc @ Cc.T)
         heff = hc + 2 * J - K
         Ca = C[:, nfc:]
+        self.mol, self.bs = mol, bs
         self.C, self.S = Ca, np.asarray(ints.overlap())
         self.h = Ca.T @ heff @ Ca
         self.eri = ints.ao2mo(Ca, Ca, Ca, Ca)
@@ -179,6 +180,32 @@ def procrustes_rotations(snap, new):
     no = new.nocc
     Wo = _polar(M[:no, :no])
     Wv = _polar(M[no:, no:])
+    return Wo, Wv
+
+
+def localized_rotations(snap, new):
+    """Localized-orbital alignment: Boys-localize the active occupied orbitals at both geometries,
+    pair each new localized orbital with the snapshot's by largest overlap (Hungarian, with sign),
+    and express that pairing as an occupied rotation of the new canonical frame; virtuals use the
+    block Procrustes (they are not localized)."""
+    from scipy.optimize import linear_sum_assignment
+    import ferric
+
+    def loc(P):
+        r = ferric.boys_localize(P.mol, P.bs, P.C[:, : P.nocc])
+        Cl = np.asarray(r.c_loc())
+        U = P.C[:, : P.nocc].T @ P.S @ Cl  # canonical-occ -> localized rotation
+        return Cl, U
+
+    Cs, Us = loc(snap)
+    Cn, Un = loc(new)
+    M = Cs.T @ new.S @ Cn  # snapshot-localized x new-localized
+    ri, ci = linear_sum_assignment(-np.abs(M))
+    Pm = np.zeros((new.nocc, new.nocc))  # Pm[j, i]: new localized j <- snapshot localized i
+    for i, j in zip(ri, ci):
+        Pm[j, i] = np.sign(M[i, j])
+    Wo = Un @ Pm @ Us.T
+    _, Wv = procrustes_rotations(snap, new)
     return Wo, Wv
 
 

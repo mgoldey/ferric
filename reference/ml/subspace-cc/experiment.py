@@ -42,9 +42,13 @@ def ccsd_hist(H, t0, eref, maxit=60, tol=1e-9):
     return dict(builds_conv=len(es_), b_1mEh=first_below(1e-3), b_01mEh=first_below(1e-4))
 
 
+NFC = 1
+BASIS = "6-31g"
+
+
 def get_snapshot(tag, mol):
-    f = os.path.join(CACHE, tag + ".npz")
-    P = Problem(mol)
+    f = os.path.join(CACHE, tag + "_fc%d_%s.npz" % (NFC, BASIS))
+    P = Problem(mol, bs_name=BASIS, nfc=NFC)
     if os.path.exists(f):
         z = np.load(f)
         return P, (z["t1"], z["t2"]), (z["L1"], z["L2"]), float(z["e"])
@@ -89,6 +93,21 @@ def scan_n2_stretch():
     return "n2_stretch", (lambda x: geoms.n2(x[0])), test, train, (lo, hi)
 
 
+def scan_h2o_wide():
+    # beyond the brief's range: out to ~1.9 Re, where CCSD is no longer benign
+    lo, hi = 0.80, 1.80
+    test = np.linspace(lo + 0.0167, hi - 0.0167, 30)[:, None]
+    train = lambda K: np.linspace(lo, hi, K)[:, None]
+    return "h2o_wide", (lambda x: geoms.h2o(x[0], 104.52)), test, train, (lo, hi)
+
+
+def scan_h2o_stretch_ccpvdz():
+    lo, hi = 0.85, 1.25
+    test = np.linspace(lo + 0.02, hi - 0.02, 10)[:, None]
+    train = lambda K: np.linspace(lo, hi, K)[:, None]
+    return "h2o_stretch_ccpvdz", (lambda x: geoms.h2o(x[0], 104.52)), test, train, (lo, hi)
+
+
 def scan_h2o_2d():
     r_lo, r_hi, a_lo, a_hi = 0.88, 1.12, 95.0, 115.0
     rs = np.linspace(r_lo + 0.01, r_hi - 0.01, 6)
@@ -107,11 +126,14 @@ def scan_h2o_2d():
     return "h2o_2d", (lambda x: geoms.h2o(x[0], x[1])), test, train, None
 
 
-SCANS = dict(h2o_stretch=scan_h2o_stretch, h2o_bend=scan_h2o_bend, h2o_2d=scan_h2o_2d,
+SCANS = dict(h2o_stretch_ccpvdz=scan_h2o_stretch_ccpvdz, h2o_wide=scan_h2o_wide, h2o_stretch=scan_h2o_stretch, h2o_bend=scan_h2o_bend, h2o_2d=scan_h2o_2d,
              n2_stretch=scan_n2_stretch)
 
 
 def run(scan, Ks, align="polar"):
+    global NFC, BASIS
+    NFC = 2 if scan.startswith("n2") else 1
+    BASIS = "cc-pvdz" if scan.endswith("ccpvdz") else "6-31g"
     name, builder, test, train, _ = SCANS[scan]()
     scale = test.max(0) - test.min(0)
     out = dict(scan=scan, test=test.tolist(), K={}, align=align)
@@ -119,7 +141,7 @@ def run(scan, Ks, align="polar"):
     t0 = time.time()
     tp = []
     for i, x in enumerate(test):
-        P = Problem(builder(x))
+        P = Problem(builder(x), bs_name=BASIS, nfc=NFC)
         r = solve_ccsd(P.H, tol=1e-10)
         assert r["converged"], (scan, x)
         tp.append((P, r))
@@ -137,6 +159,8 @@ def run(scan, Ks, align="polar"):
             for (Ps, T, L, _e) in snaps:
                 if align == "polar":
                     Wo, Wv = procrustes_rotations(Ps, P)
+                elif align == "loc":
+                    Wo, Wv = localized_rotations(Ps, P)
                 elif align == "sign":  # sign-only alignment of canonical orbitals (no rotation)
                     M = Ps.C.T @ P.S @ P.C
                     Wo = np.diag(np.sign(np.diag(M)[: P.nocc]))
@@ -232,6 +256,6 @@ if __name__ == "__main__":
     Ks = [int(a) for a in sys.argv[2:] if a.isdigit()] or [3, 4, 5, 6]
     align = "polar"
     for a in sys.argv[2:]:
-        if a in ("sign", "none"):
+        if a in ("sign", "none", "loc"):
             align = a
     run(scan, Ks, align)
