@@ -1,0 +1,18 @@
+H4 x=0.7: E_FCI -2.10699692  E_DQG(SDP) -2.10789784  bound at solver Y* -2.10789783
+  3000 trials in 3s: max(bound - E_FCI) = -1.557e-03 Eh (must be <= 0), max(bound - E_DQG) = -6.556e-04
+H4 x=1.0: E_FCI -2.16638745  E_DQG(SDP) -2.16860268  bound at solver Y* -2.16860269
+  3000 trials in 3s: max(bound - E_FCI) = -2.878e-03 Eh (must be <= 0), max(bound - E_DQG) = -6.626e-04
+H4 x=1.6: E_FCI -1.96756031  E_DQG(SDP) -1.97245544  bound at solver Y* -1.97245544
+  3000 trials in 3s: max(bound - E_FCI) = -5.592e-03 Eh (must be <= 0), max(bound - E_DQG) = -6.973e-04
+H6 x=1.0: E_FCI -3.23606628  E_DQG(SDP) -3.24419231  bound at solver Y* -3.24419264
+  3000 trials in 12s: max(bound - E_FCI) = -1.212e-02 Eh (must be <= 0), max(bound - E_DQG) = -3.999e-03
+H6 x=1.8: E_FCI -2.88756938  E_DQG(SDP) -2.90055536  bound at solver Y* -2.90055599
+  3000 trials in 11s: max(bound - E_FCI) = -1.689e-02 Eh (must be <= 0), max(bound - E_DQG) = -3.899e-03
+LiH x=1.6: E_FCI -7.88232439  E_DQG(SDP) -7.88236005  bound at solver Y* -7.88236025
+  3000 trials in 12s: max(bound - E_FCI) = -2.489e-03 Eh (must be <= 0), max(bound - E_DQG) = -2.454e-03
+LiH x=2.6: E_FCI -7.81739996  E_DQG(SDP) -7.81743479  bound at solver Y* -7.81743721
+  3000 trials in 13s: max(bound - E_FCI) = -2.438e-03 Eh (must be <= 0), max(bound - E_DQG) = -2.403e-03
+H2O x=1.0: E_FCI -75.01985482  E_DQG(SDP) -75.02217842  bound at solver Y* -75.02223696
+  3000 trials in 20s: max(bound - E_FCI) = -1.318e-02 Eh (must be <= 0), max(bound - E_DQG) = -1.085e-02
+N2 x=1.1: E_FCI -107.65412250  E_DQG(SDP) -107.67345421  bound at solver Y* -107.67345421
+  3000 trials in 81s: max(bound - E_FCI) = -6.471e-02 Eh (must be <= 0), max(bound - E_DQG) = -4.538e-02

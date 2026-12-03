@@ -1,0 +1,4 @@
+H4 x=0.75: start bound loss 27.48 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 22 / 461 ; cold 1290 / None ; (warm end 0.136, cold end 0.499 mEh after 673 / 1946 evals)
+H4 x=1.0: start bound loss 1.24 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 9 / 160 ; cold 1282 / None ; (warm end 0.116, cold end 0.335 mEh after 367 / 1714 evals)
+H4 x=1.25: start bound loss 0.25 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 1 / 304 ; cold 1267 / 1677 ; (warm end 0.112, cold end 0.131 mEh after 430 / 1795 evals)
+H4 x=1.55: start bound loss 24.39 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 56 / 656 ; cold 1670 / None ; (warm end 0.131, cold end 0.301 mEh after 805 / 2496 evals)
