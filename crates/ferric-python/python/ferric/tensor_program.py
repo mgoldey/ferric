@@ -775,6 +775,20 @@ class Program:
         """
         return _emit_rust(self, name)
 
+    # ---- derivatives (see ferric.tensor_adjoint) ------------------------------
+
+    def vjp(self, wrt=None, *, primal: bool = False):
+        """Reverse-mode derivative program: ``ferric.tensor_adjoint.vjp``."""
+        from . import tensor_adjoint
+
+        return tensor_adjoint.vjp(self, wrt, primal=primal)
+
+    def jvp(self, wrt=None):
+        """Forward-mode derivative program: ``ferric.tensor_adjoint.jvp``."""
+        from . import tensor_adjoint
+
+        return tensor_adjoint.jvp(self, wrt)
+
 
 def _coefs(op: _Op):
     return op.coefs if op.kind == "lin" else [None] * len(op.operands)
