@@ -109,7 +109,9 @@ lanes, load average ~18 so these are inflated) took 1 s, 125 s, 108 s, 426 s (H4
 3. **The bound is a kink, not a smooth function of Y.** Even the smooth canonical `Y` is first-order
    sensitive: `Y*(1.00 A)` evaluated at H4 1.01 A loses 46.7 mEh and at 1.02 A 92.3 mEh (linear in dR; the DQG gap is
    2.3 mEh), `results/fine_H4.txt`. A Y that is ~1% off in norm (the relative change of the canonical Y per 0.01 A) costs ~50 mEh. Interpolating the two outer
-   points (1.00, 1.02) to 1.01 A, a second-order effect, loses 0.62 mEh. A bound within 1 mEh needs Y to roughly 0.02-0.03%.
+   points (1.00, 1.02) to 1.01 A, a second-order effect, loses 0.62 mEh. H2O is 4x steeper: `Y*(1.00 A)` at 1.01 / 1.02 A
+   loses 176 / 348 mEh (gap 2.4), and interpolating 1.00 and 1.02 to 1.01 still loses 2.25 mEh (`results/fine_H2O.txt`).
+   So the training grid needed for a mEh-level prediction is ~0.01-0.02 A in a 1-D path, i.e. dozens of SDP solves per Angstrom per degree of freedom. A bound within 1 mEh needs Y to roughly 0.02-0.03%.
 
 ## 5. Transfer, prediction and polishing (canonical duals, Loewdin frame)
 
@@ -133,8 +135,8 @@ Verdict for (b): NO-GO at the GO thresholds. The 0.1 A requirement of the brief 
 
 **(c) Held-out geometry prediction** (`predict.py`; `results/predict_*.txt`). Models: kernel ridge (RBF) with length picked by
 inner leave-one-out on the training set (`loo-gp`; the honest variant), Chebyshev polynomial regression, linear interpolation
-of the two neighbours (`interp`), and kernel ridge with a fixed length of 4 grid steps (`gp4`, chosen *before* seeing
-test results but one of two fixed values tried, 2 and 4; only `gp4` and `gp2` appear in `transfer.py`). Every prediction is PSD-projected.
+of the two neighbours (`interp`), and kernel ridge with a fixed length of 4 grid steps (`gp4`; NOT chosen a priori: 2 and 4 grid steps were both tried and
+reported, 4 is the better of the two on H4 and the same value was then reused everywhere, so `gp4` is optimistic; `gp2`/`gp4` live in `transfer.py`). Every prediction is PSD-projected.
 Leave-one-out over interior geometries, all other geometries as training (H4: 18 points at 0.05 A; H6: 10 at
 0.1 A; LiH: 14 at 0.1 A; H2O: 5 at 0.1 A):
 
@@ -204,7 +206,7 @@ baseline reviewers will ask for is an interior-point SDP warm-started from a nei
 * Everything is minimal basis, small molecules, 1-D geometry paths; no held-out *molecules* (the brief's reviewers' item iii).
 * The reference SDP was solved to Clarabel's 1e-7 tolerances; `E_DQG` and the dual at the solver's Y* differ by up to 0.08 mEh.
   The canonical duals lose 0.01-0.1 mEh to the `1e-5 ||Y||^2` penalty, a floor in every "loss" above.
-* `gp4`/`gp2` use a fixed kernel length chosen a priori; `loo-gp` chooses it by inner LOO. I report both and headline `loo-gp`.
+* `gp4`/`gp2` use a fixed kernel length (4 / 2 grid steps, picked by looking at H4); `loo-gp` chooses it by inner LOO. I report both and headline `loo-gp`; `warmstart.py` also uses `gp4`.
   The nearest-neighbour loss is dominated by the kink slope, not by how the canonical dual is chosen.
 * `loo-poly4` and `loo-poly5` coincide on H2O (5 training points cannot fit degree 5).
 * H2O has only 6 geometries at 0.1 A spacing, too coarse for its curvature.

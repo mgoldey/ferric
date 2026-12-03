@@ -21,3 +21,9 @@ for s in H4 H6 LiH H2O; do
   $PY predict.py  $s | tee results/predict_$s.txt
   $PY warmstart.py $s 4 | tee results/warmstart_$s.txt
 done
+# small-dR check (separate label dir so the main grids are untouched)
+export LABELS=/home/user/ferric-ml/ms-dual-cert/labels_fine; mkdir -p $LABELS
+cp /home/user/ferric-ml/ms-dual-cert/labels/{H4,H2O}_lowdin_1.000.npz /home/user/ferric-ml/ms-dual-cert/labels/canon_{H4,H2O}_1.000.npz $LABELS/
+$PY gen_labels.py H4 1.01 1.02 0.01; $PY gen_canon.py H4 1e-5; $PY fine.py H4 1.0 1.01 1.02 | tee results/fine_H4.txt
+$PY gen_labels.py H2O 1.01 1.02 0.01; $PY gen_canon.py H2O 1e-5; $PY fine.py H2O 1.0 1.01 1.02 | tee results/fine_H2O.txt
+$PY test_mutation.py | tee results/mutation.txt; $PY frame_ablation.py | tee results/frame_ablation.txt
