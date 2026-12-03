@@ -4,6 +4,7 @@ All aux-space objects live in the Coulomb-orthonormalised auxiliary basis
 B^P_pq = sum_Q V^{-1/2}_PQ (Q|pq) (symmetric orthogonalisation), so a projector on the
 fluctuation index is an ordinary orthogonal projector and PDEP mode u = V^{1/2} c.
 """
+
 import os, hashlib, json
 import numpy as np
 import ferric
@@ -14,17 +15,34 @@ os.makedirs(CACHE, exist_ok=True)
 ANG = 1.0
 
 # ----------------------------------------------------------------- geometries
-WATER = [("O", 0.0, 0.0, 0.1173), ("H", 0.0, 0.7572, -0.4692), ("H", 0.0, -0.7572, -0.4692)]
+WATER = [
+    ("O", 0.0, 0.0, 0.1173),
+    ("H", 0.0, 0.7572, -0.4692),
+    ("H", 0.0, -0.7572, -0.4692),
+]
 # water dimer (S22 #2 geometry, Angstrom)
-WATER_DIMER = [("O", -1.551007, -0.114520, 0.0), ("H", -1.934259, 0.762503, 0.0),
-               ("H", -0.599677, 0.040712, 0.0), ("O", 1.350625, 0.111469, 0.0),
-               ("H", 1.680398, -0.373741, -0.758561), ("H", 1.680398, -0.373741, 0.758561)]
-NH3 = [("N", 0.0, 0.0, 0.1128), ("H", 0.0, 0.9377, -0.2632), ("H", 0.8121, -0.4689, -0.2632),
-       ("H", -0.8121, -0.4689, -0.2632)]
+WATER_DIMER = [
+    ("O", -1.551007, -0.114520, 0.0),
+    ("H", -1.934259, 0.762503, 0.0),
+    ("H", -0.599677, 0.040712, 0.0),
+    ("O", 1.350625, 0.111469, 0.0),
+    ("H", 1.680398, -0.373741, -0.758561),
+    ("H", 1.680398, -0.373741, 0.758561),
+]
+NH3 = [
+    ("N", 0.0, 0.0, 0.1128),
+    ("H", 0.0, 0.9377, -0.2632),
+    ("H", 0.8121, -0.4689, -0.2632),
+    ("H", -0.8121, -0.4689, -0.2632),
+]
 HF = [("F", 0.0, 0.0, 0.0), ("H", 0.0, 0.0, 0.917)]
 # HF dimer, linear-ish hydrogen-bonded (F-F 2.74 A, bent 120 deg at the acceptor), model geometry
-HF_DIMER = [("F", 0.0, 0.0, 0.0), ("H", 0.0, 0.0, 0.917), ("F", 0.0, 0.0, 2.74),
-            ("H", 0.7940, 0.0, 3.1970)]
+HF_DIMER = [
+    ("F", 0.0, 0.0, 0.0),
+    ("H", 0.0, 0.0, 0.917),
+    ("F", 0.0, 0.0, 2.74),
+    ("H", 0.7940, 0.0, 3.1970),
+]
 
 
 def shift(atoms, d):
@@ -36,7 +54,9 @@ def water_stack(n, dz=3.4):
     (the donor-side water of the dimer unit)."""
     atoms, k = [], 0
     while n >= 2:
-        atoms += shift(WATER_DIMER, (0, 0, k * dz)); n -= 2; k += 1
+        atoms += shift(WATER_DIMER, (0, 0, k * dz))
+        n -= 2
+        k += 1
     if n == 1:
         atoms += shift(WATER_DIMER[:3], (0, 0, k * dz))
     return atoms
@@ -44,10 +64,18 @@ def water_stack(n, dz=3.4):
 
 def alkane(n):
     """all-trans CnH(2n+2), C-C 1.53, CCC 112 deg, C-H 1.09, idealised."""
-    th = np.deg2rad(112.0); cc = 1.53; ch = 1.09
+    th = np.deg2rad(112.0)
+    cc = 1.53
+    ch = 1.09
     if n == 1:
         a = ch / np.sqrt(3)
-        return [("C", 0, 0, 0), ("H", a, a, a), ("H", a, -a, -a), ("H", -a, a, -a), ("H", -a, -a, a)]
+        return [
+            ("C", 0, 0, 0),
+            ("H", a, a, a),
+            ("H", a, -a, -a),
+            ("H", -a, a, -a),
+            ("H", -a, -a, a),
+        ]
     C = []
     for i in range(n):
         x = i * cc * np.sin(th / 2)
@@ -55,12 +83,15 @@ def alkane(n):
         C.append(np.array([x, y, 0.0]))
     atoms = [("C",) + tuple(c) for c in C]
     for i, c in enumerate(C):
-        sgn = 1 if i % 2 == 0 else -1          # this carbon sits up (+y) -> H's point +y... mirror
+        sgn = (
+            1 if i % 2 == 0 else -1
+        )  # this carbon sits up (+y) -> H's point +y... mirror
         nb = [C[j] for j in (i - 1, i + 1) if 0 <= j < n]
         # two H out of plane: bisector pointing away from neighbours, +-z
         v = sum((c - b) / np.linalg.norm(c - b) for b in nb)
-        if len(nb) == 1:                       # terminal: add a third, in-plane-ish direction
-            v = (c - nb[0]); v = v / np.linalg.norm(v)
+        if len(nb) == 1:  # terminal: add a third, in-plane-ish direction
+            v = c - nb[0]
+            v = v / np.linalg.norm(v)
         v = v / np.linalg.norm(v)
         perp = np.array([0.0, 0.0, 1.0])
         nH = 3 if len(nb) == 1 else 2
@@ -71,17 +102,26 @@ def alkane(n):
                 atoms.append(("H",) + tuple(c + ch * d))
         else:
             # terminal CH3: v is C-C extension; build tetrahedral cone around v
-            axis = v; a = np.cross(axis, perp); a /= np.linalg.norm(a); b = np.cross(axis, a)
+            axis = v
+            a = np.cross(axis, perp)
+            a /= np.linalg.norm(a)
+            b = np.cross(axis, a)
             cone = np.deg2rad(180 - 109.5)
             for k in range(3):
                 phi = 2 * np.pi * k / 3 + np.pi / 2
-                d = axis * np.cos(cone) + np.sin(cone) * (np.cos(phi) * a + np.sin(phi) * b)
+                d = axis * np.cos(cone) + np.sin(cone) * (
+                    np.cos(phi) * a + np.sin(phi) * b
+                )
                 atoms.append(("H",) + tuple(c + ch * d))
     return atoms
 
 
 def xyz(atoms):
-    return f"{len(atoms)}\n\n" + "\n".join(f"{s} {x:.8f} {y:.8f} {z:.8f}" for s, x, y, z in atoms) + "\n"
+    return (
+        f"{len(atoms)}\n\n"
+        + "\n".join(f"{s} {x:.8f} {y:.8f} {z:.8f}" for s, x, y, z in atoms)
+        + "\n"
+    )
 
 
 # --------------------------------------------------------------------- SCF/DF
@@ -94,27 +134,47 @@ def prepare(atoms, basis="cc-pvdz", auxname=None, tag=None, need_mo_full=True):
         z = np.load(path)
         return {k: (z[k] if z[k].ndim else z[k].item()) for k in z.files}
     mol = Molecule.from_xyz_string(xyz(atoms))
-    bs = BasisSet.bundled(basis); aux = BasisSet.bundled(auxname)
+    bs = BasisSet.bundled(basis)
+    aux = BasisSet.bundled(auxname)
     r = run_rhf(mol, bs)
-    C = r.mo_coefficients(); e = r.orbital_energies(); no = mol.nelec() // 2
+    C = r.mo_coefficients()
+    e = r.orbital_energies()
+    no = mol.nelec() // 2
     ao = AoIntegrals(mol, bs)
-    E3 = ao.eri3(aux); V = ao.eri2(aux)
+    E3 = ao.eri3(aux)
+    V = ao.eri2(aux)
     w, U = np.linalg.eigh(V)
     Vmh = (U / np.sqrt(w)) @ U.T
     naux, nao = E3.shape[0], E3.shape[1]
     Bq = np.einsum("PQ,Qmn->Pmn", Vmh, E3, optimize=True)
-    Bmo = np.einsum("Pmn,mp,nq->Ppq", Bq, C, C, optimize=True) if False else \
-        np.tensordot(np.tensordot(Bq, C, axes=([2], [0])), C, axes=([1], [0])).transpose(0, 2, 1)
-    d = dict(e=e, no=np.int64(no), Bmo=Bmo, Vh=(U * np.sqrt(w)) @ U.T, Vmh=Vmh, e_scf=r.energy,
-             e_nuc=mol.nuclear_repulsion() if hasattr(mol, "nuclear_repulsion") else 0.0)
+    Bmo = (
+        np.einsum("Pmn,mp,nq->Ppq", Bq, C, C, optimize=True)
+        if False
+        else np.tensordot(
+            np.tensordot(Bq, C, axes=([2], [0])), C, axes=([1], [0])
+        ).transpose(0, 2, 1)
+    )
+    d = dict(
+        e=e,
+        no=np.int64(no),
+        Bmo=Bmo,
+        Vh=(U * np.sqrt(w)) @ U.T,
+        Vmh=Vmh,
+        e_scf=r.energy,
+        e_nuc=mol.nuclear_repulsion() if hasattr(mol, "nuclear_repulsion") else 0.0,
+    )
     np.savez(path, **d)
     d["no"] = int(no)
     return d
 
 
 def blocks(sysd):
-    no = int(sysd["no"]); B = sysd["Bmo"]; e = sysd["e"]
-    return dict(Bov=B[:, :no, no:], Boo=B[:, :no, :no], Bvv=B[:, no:, no:], eo=e[:no], ev=e[no:])
+    no = int(sysd["no"])
+    B = sysd["Bmo"]
+    e = sysd["e"]
+    return dict(
+        Bov=B[:, :no, no:], Boo=B[:, :no, :no], Bvv=B[:, no:, no:], eo=e[:no], ev=e[no:]
+    )
 
 
 # ---------------------------------------------------------------- bases (aux)
@@ -136,7 +196,7 @@ def X_omega(Bov, eo, ev, omega):
     naux = Bov.shape[0]
     eps = eps_ia(eo, ev).ravel()
     B = Bov.reshape(naux, -1)
-    return (B * (4 * eps / (eps ** 2 + omega ** 2))) @ B.T
+    return (B * (4 * eps / (eps**2 + omega**2))) @ B.T
 
 
 def leading_eigvecs(G):
@@ -173,8 +233,10 @@ def mp2_parts(Bp, eo, ev):
 
 def quadrature(n=48, scale=1.0):
     t, w = np.polynomial.legendre.leggauss(n)
-    t = 0.5 * (t + 1); w = 0.5 * w
-    om = scale * t / (1 - t); wt = w * scale / (1 - t) ** 2
+    t = 0.5 * (t + 1)
+    w = 0.5 * w
+    om = scale * t / (1 - t)
+    wt = w * scale / (1 - t) ** 2
     return om, wt
 
 
