@@ -481,9 +481,7 @@ def gen_one(system, basis_name):
     gw_ref_path = common.reference_path("gw", system, basis_name)
     if gw_ref_path.is_file():
         blk = json.loads(gw_ref_path.read_text())["g0w0_hf"]
-        d = max(
-            abs(eps_qp[p] - q) for p, q in zip(blk["orbs"], blk["exact"]["eps_qp"])
-        )
+        d = max(abs(eps_qp[p] - q) for p, q in zip(blk["orbs"], blk["exact"]["eps_qp"]))
         window_check["gw_reference"] = (
             str(gw_ref_path.relative_to(common.ROOT)) + " g0w0_hf/exact"
         )

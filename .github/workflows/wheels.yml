@@ -1662,7 +1662,8 @@ jobs:
           bad = [
               f"{name} {got:.12f} differs from {ref:.12f} by {abs(got - ref):.1e} -- suspect {who}"
               for name, got, ref, who in checks
-              if abs(got - ref) >= 1e-8
+              # `not <`, not `>=`: a NaN fails every comparison and must fail here.
+              if not abs(got - ref) < 1e-8
           ]
           assert not bad, "\n".join(bad)
 
