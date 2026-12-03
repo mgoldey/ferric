@@ -178,9 +178,10 @@ for p in pts:
 for lab, ps in byl.items():
     if len(ps) < 2:
         continue
-    w(
-        f"| {lab} | {', '.join(f'{p['f']:g}' for p in ps)} | {', '.join(f'{p['s_mod']:.2f}' for p in ps)} | {', '.join(f'{np.degrees(p['s_arg']):.0f}' for p in ps)} |"
-    )
+    fs = ", ".join("%g" % p["f"] for p in ps)
+    mods = ", ".join("%.2f" % p["s_mod"] for p in ps)
+    args = ", ".join("%.0f" % np.degrees(p["s_arg"]) for p in ps)
+    w(f"| {lab} | {fs} | {mods} | {args} |")
 w("")
 # per-system table
 w("### T6. Per-system errors vs FCI (pred - FCI, mEh) -- every point\n")
