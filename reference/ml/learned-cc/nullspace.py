@@ -6,6 +6,7 @@ spin-orbital Hamiltonians and physical H2/HeH+/He ones, take the SVD of the Q_d 
 null space is the set of weight directions that never change a two-electron answer.
 Run: python nullspace.py
 """
+
 import numpy as np, sys
 import lcc
 from lcc import Ham, residuals, solve, NC
@@ -17,13 +18,15 @@ def random_ham(rng, n=8, no=2, gap=1.0, scale=0.25):
     B = rng.normal(size=(6, n, n)) * scale
     B = B + B.transpose(0, 2, 1)
     chem = np.einsum("Ppr,Pqs->prqs", B, B)  # (pr|qs)
-    d = chem.transpose(0, 2, 1, 3).copy()    # <pq|rs>=(pr|qs)
-    d = np.einsum("prqs->pqrs", chem)        # d[p,q,r,s]=(pr|qs)
+    d = chem.transpose(0, 2, 1, 3).copy()  # <pq|rs>=(pr|qs)
+    d = np.einsum("prqs->pqrs", chem)  # d[p,q,r,s]=(pr|qs)
     return Ham(h, d, no)
 
 
 def pieces(H, out):
-    ecorr, R1, R2, Q = residuals(H, out["t1"], out["t2"], np.zeros(NC), None, want_classes=True)
+    ecorr, R1, R2, Q = residuals(
+        H, out["t1"], out["t2"], np.zeros(NC), None, want_classes=True
+    )
     return R2, Q, R1
 
 
@@ -50,10 +53,14 @@ def fci2(H):
     for a, (p, q) in enumerate(pairs):
         for b, (r, s) in enumerate(pairs):
             v = g[p, q, r, s]
-            if q == s: v += H.h[p, r]
-            if q == r: v -= H.h[p, s]
-            if p == s: v -= H.h[q, r]
-            if p == r: v += H.h[q, s]
+            if q == s:
+                v += H.h[p, r]
+            if q == r:
+                v -= H.h[p, s]
+            if p == s:
+                v -= H.h[q, r]
+            if p == r:
+                v += H.h[q, s]
             M[a, b] = v
     return np.linalg.eigvalsh(0.5 * (M + M.T))[0]
 
@@ -64,7 +71,8 @@ if __name__ == "__main__":
     # CCSD(w=1) vs exact 2e energy
     for H in hams[:6]:
         out = solve(H, tol=1e-13, maxit=500)
-        if not out['converged']: continue
+        if not out["converged"]:
+            continue
         print("2e check: E_cc - E_fci =", out["e"] + H.e0 - fci2(H))
     A, b = stack(hams)
     print("rows", A.shape)
@@ -73,5 +81,6 @@ if __name__ == "__main__":
     w, res, rk, sv = np.linalg.lstsq(A, b, rcond=1e-10)
     print("rank", rk, " lstsq w =", w, " resid", np.linalg.norm(A @ w - b))
     null = Vt[S < 1e-8 * S[0]]
-    print("null space dim", len(null)); print(np.round(null, 6))
+    print("null space dim", len(null))
+    print(np.round(null, 6))
     np.save("nullspace_basis.npy", null)

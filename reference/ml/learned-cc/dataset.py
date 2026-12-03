@@ -4,6 +4,7 @@ Every system is a frozen-core 6-31G calculation, optionally with the highest vir
 that the determinant FCI (ferric run_casci on canonical RHF orbitals) stays <= ~16M determinants.
 FCI, CCSD, weighted CC and CCSD(T) all see the SAME active space, so the comparison is exact.
 """
+
 import os, json, time
 import numpy as np
 from ferric import Molecule
@@ -24,14 +25,27 @@ def diatomic(a, b, r):
 
 def triatomic_bent(a, r, ang):  # AH2, C2v
     t = ang * D2R / 2
-    return _mol([a, "H", "H"], [[0, 0, 0], [r * np.sin(t), 0, r * np.cos(t)], [-r * np.sin(t), 0, r * np.cos(t)]])
+    return _mol(
+        [a, "H", "H"],
+        [
+            [0, 0, 0],
+            [r * np.sin(t), 0, r * np.cos(t)],
+            [-r * np.sin(t), 0, r * np.cos(t)],
+        ],
+    )
 
 
 def nh3(r, ang=106.7):
     c2 = (2 * np.cos(ang * D2R) + 1) / 3
     phi = np.arccos(np.sqrt(c2))
-    xyz = [[0, 0, 0]] + [[r * np.sin(phi) * np.cos(k * 2 * np.pi / 3), r * np.sin(phi) * np.sin(k * 2 * np.pi / 3),
-                          r * np.cos(phi)] for k in range(3)]
+    xyz = [[0, 0, 0]] + [
+        [
+            r * np.sin(phi) * np.cos(k * 2 * np.pi / 3),
+            r * np.sin(phi) * np.sin(k * 2 * np.pi / 3),
+            r * np.cos(phi),
+        ]
+        for k in range(3)
+    ]
     return _mol(["N", "H", "H", "H"], xyz)
 
 
@@ -56,8 +70,8 @@ SPECS = {
 TRAIN_F = (1.0, 1.5, 2.0)
 TRAIN = {m: TRAIN_F for m in ("H2O", "HF", "BH", "N2", "H4", "H6")}
 TEST = {
-    "H2O": (1.25, 1.75, 2.25, 2.5),          # never-seen points of the stretch curve
-    "N2": (1.25, 1.75),                      # never-seen points of the N2 curve
+    "H2O": (1.25, 1.75, 2.25, 2.5),  # never-seen points of the stretch curve
+    "N2": (1.25, 1.75),  # never-seen points of the N2 curve
     "CH2": (1.0, 1.5, 2.0),
     "NH3": (1.0, 1.5, 2.0),
     "C2": (1.0, 1.5, 2.0),
@@ -82,8 +96,19 @@ def load(name, f, verbose=True):
     t = time.time()
     ef, rc = systems.fci_corr(mol, "6-31g", nfc, nact)
     if verbose:
-        print(f"  FCI {key(name, f)} ndet={rc.n_determinants} {time.time()-t:.1f}s corr={ef:.6f}", flush=True)
-    out = dict(h=s["h"], eri=s["eri"], nocc=s["nocc"], nact=s["nact"], fci=ef, eps=s["eps"], ehf=s["ehf"])
+        print(
+            f"  FCI {key(name, f)} ndet={rc.n_determinants} {time.time() - t:.1f}s corr={ef:.6f}",
+            flush=True,
+        )
+    out = dict(
+        h=s["h"],
+        eri=s["eri"],
+        nocc=s["nocc"],
+        nact=s["nact"],
+        fci=ef,
+        eps=s["eps"],
+        ehf=s["ehf"],
+    )
     np.savez(path, **out)
     return out
 

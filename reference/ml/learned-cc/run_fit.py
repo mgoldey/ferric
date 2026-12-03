@@ -3,13 +3,14 @@
 Usage: python run_fit.py [--exclude H2O,N2] [--tag name]
 Writes results/<tag>.json with every per-point energy error (mEh) and the fitted parameters.
 """
+
 import sys, json, os, argparse, time
 import numpy as np
 from scipy.optimize import least_squares
 import family as F, dataset, lcc
 
 MEH = 1e3
-PEN = 40.0   # residual (mEh) charged to a non-converged training solve
+PEN = 40.0  # residual (mEh) charged to a non-converged training solve
 
 
 def load_points(split, exclude=()):
@@ -24,8 +25,19 @@ def residuals_for(points, beta, gamma, s0, side):
     return np.array(r)
 
 
-def fit(points, x0, mode, s0=0.1, side="both", lam=0.0, prior=None, f_scale=3.0, verbose=True):
+def fit(
+    points,
+    x0,
+    mode,
+    s0=0.1,
+    side="both",
+    lam=0.0,
+    prior=None,
+    f_scale=3.0,
+    verbose=True,
+):
     """mode 'global': x = beta(3); 'func': x = beta(3)+gamma(3)."""
+
     def unpack(x):
         return x[:3], (x[3:6] if mode == "func" else None)
 
@@ -35,10 +47,16 @@ def fit(points, x0, mode, s0=0.1, side="both", lam=0.0, prior=None, f_scale=3.0,
         if lam and mode == "func":
             r = np.concatenate([r, np.sqrt(lam) * x[3:6]])
         return r
+
     t = time.time()
-    sol = least_squares(fun, x0, loss="soft_l1", f_scale=f_scale, diff_step=1e-3, max_nfev=60)
+    sol = least_squares(
+        fun, x0, loss="soft_l1", f_scale=f_scale, diff_step=1e-3, max_nfev=60
+    )
     if verbose:
-        print(f"  fit[{mode}] x={np.round(sol.x,4)} cost={sol.cost:.3f} nfev={sol.nfev} {time.time()-t:.0f}s", flush=True)
+        print(
+            f"  fit[{mode}] x={np.round(sol.x, 4)} cost={sol.cost:.3f} nfev={sol.nfev} {time.time() - t:.0f}s",
+            flush=True,
+        )
     return sol.x
 
 
@@ -59,7 +77,9 @@ def summarize(rows, methods, label):
     for m in methods:
         v = [abs(r[m]) for r in rows if r[m] is not None]
         nc = sum(r[m] is None for r in rows)
-        print(f"   {m:14s} MAE {np.mean(v):8.3f}   max {np.max(v):8.3f}   nonconv {nc}/{len(rows)}")
+        print(
+            f"   {m:14s} MAE {np.mean(v):8.3f}   max {np.max(v):8.3f}   nonconv {nc}/{len(rows)}"
+        )
 
 
 def npe(rows, methods):

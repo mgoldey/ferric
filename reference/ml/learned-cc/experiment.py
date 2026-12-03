@@ -2,6 +2,7 @@
 Run: cd reference/ml/learned-cc && OPENBLAS_NUM_THREADS=1 python experiment.py
 Needs the FCI cache (dataset.load computes it on first use; slow for N2/C2/H8).
 """
+
 import json, os, sys, time
 import numpy as np
 import family as F, dataset
@@ -16,13 +17,17 @@ def method_table(points, beta_g, gam, s0, extra_methods=None):
         def fn(p):
             o = p.run(beta, g, s, warm=False, maxit=200)
             return (o["e"], True) if o["converged"] else (np.nan, False)
+
         return fn
 
     def ccsd(p):
-        e, et, c = p.ccsd_t(); return (e, c)
+        e, et, c = p.ccsd_t()
+        return (e, c)
 
     def ccsd_t(p):
-        e, et, c = p.ccsd_t(); return (e + et, c)
+        e, et, c = p.ccsd_t()
+        return (e + et, c)
+
     m = {"CCSD": ccsd, "CCSD(T)": ccsd_t, "DCSD": cold(F.BETA_DCSD)}
     if beta_g is not None:
         m["global"] = cold(beta_g)
@@ -35,7 +40,10 @@ def main():
     t0 = time.time()
     train = load_points("train")
     test = load_points("test")
-    print(f"{len(train)} train, {len(test)} test points; load {time.time()-t0:.0f}s", flush=True)
+    print(
+        f"{len(train)} train, {len(test)} test points; load {time.time() - t0:.0f}s",
+        flush=True,
+    )
     res = {}
     # ---- global fit on all train
     bg = fit(train, F.BETA_DCSD.copy(), "global")
@@ -48,12 +56,23 @@ def main():
         for lam in (3.0,):
             err = []
             for m in mols:
-                tr = [p for p in train if p.name != m]; va = [p for p in train if p.name == m]
-                x = fit(tr, np.concatenate([bg, np.zeros(3)]), "func", s0=s0, lam=lam, verbose=False)
+                tr = [p for p in train if p.name != m]
+                va = [p for p in train if p.name == m]
+                x = fit(
+                    tr,
+                    np.concatenate([bg, np.zeros(3)]),
+                    "func",
+                    s0=s0,
+                    lam=lam,
+                    verbose=False,
+                )
                 r = residuals_for(va, x[:3], x[3:], s0, "both")
                 err.append(np.mean(np.abs(r)))
             cv[f"{s0}/{lam}"] = float(np.mean(err))
-            print(f"  LOMO-CV functional s0={s0} lam={lam}: MAE {cv[f'{s0}/{lam}']:.3f}", flush=True)
+            print(
+                f"  LOMO-CV functional s0={s0} lam={lam}: MAE {cv[f'{s0}/{lam}']:.3f}",
+                flush=True,
+            )
             if best is None or cv[f"{s0}/{lam}"] < best[0]:
                 best = (cv[f"{s0}/{lam}"], s0, lam)
     res["cv_functional"] = cv
@@ -73,13 +92,28 @@ def main():
         tr = [p for p in train if p.name != m]
         curve = [p for p in allp if p.name == m]
         b_m = fit(tr, F.BETA_DCSD.copy(), "global", verbose=False)
-        x_m = fit(tr, np.concatenate([b_m, np.zeros(3)]), "func", s0=s0, lam=lam, verbose=False)
+        x_m = fit(
+            tr,
+            np.concatenate([b_m, np.zeros(3)]),
+            "func",
+            s0=s0,
+            lam=lam,
+            verbose=False,
+        )
         meths = method_table(curve, b_m, (x_m[:3], x_m[3:]), s0)
         rr = table(curve, meths)
-        res["lomo"][m] = dict(beta=b_m.tolist(), x=x_m.tolist(), rows=rr, npe=npe(rr, meths)[m])
-        print(f"--- LOMO {m}: beta {np.round(b_m,3)} func {np.round(x_m,3)}")
+        res["lomo"][m] = dict(
+            beta=b_m.tolist(), x=x_m.tolist(), rows=rr, npe=npe(rr, meths)[m]
+        )
+        print(f"--- LOMO {m}: beta {np.round(b_m, 3)} func {np.round(x_m, 3)}")
         summarize(rr, meths, f"{m} curve, fit WITHOUT {m}")
-        print("    NPE (mEh):", {k: (None if v is None else round(v, 3)) for k, v in res["lomo"][m]["npe"].items()})
+        print(
+            "    NPE (mEh):",
+            {
+                k: (None if v is None else round(v, 3))
+                for k, v in res["lomo"][m]["npe"].items()
+            },
+        )
     json.dump(res, open(os.path.join(OUT, "main.json"), "w"), indent=1)
     print("saved; total", round(time.time() - t0), "s")
 

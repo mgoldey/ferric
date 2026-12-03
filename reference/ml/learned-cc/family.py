@@ -6,15 +6,22 @@ Free coordinates: beta = (w_occ, w_rd, w_rx).  CCSD = (1,1,1), DCSD = (1/2,1,0).
 Functional weights replace each free direction's scalar by an orbital-invariant operator
 (see make_extra) built from the occupied/virtual amplitude-density matrices.
 """
+
 import numpy as np
 import lcc, dataset
 from lcc import NC
 
 # direction in the 5-class weight space of each free coordinate (w_occ, w_rd, w_rx)
-DIRS = np.array([[2.0, 1.0, 0.0, 0.0, 0.0],      # w_occ  -> ladder, occ-dress
-                 [0.0, 0.0, 0.5, 1.0, 0.0],      # w_rd   -> vir-dress, ring-direct
-                 [0.0, 0.0, 0.5, 0.0, 1.0]])     # w_rx   -> vir-dress, ring-exch
-W_BASE = np.array([-1.0, 0.0, 0.0, 0.0, 0.0])     # particular solution at beta = 0 (w_occ=0 -> ladder -1)
+DIRS = np.array(
+    [
+        [2.0, 1.0, 0.0, 0.0, 0.0],  # w_occ  -> ladder, occ-dress
+        [0.0, 0.0, 0.5, 1.0, 0.0],  # w_rd   -> vir-dress, ring-direct
+        [0.0, 0.0, 0.5, 0.0, 1.0],
+    ]
+)  # w_rx   -> vir-dress, ring-exch
+W_BASE = np.array(
+    [-1.0, 0.0, 0.0, 0.0, 0.0]
+)  # particular solution at beta = 0 (w_occ=0 -> ladder -1)
 
 
 def weights(beta):
@@ -24,7 +31,9 @@ def weights(beta):
 
 BETA_CCSD = np.array([1.0, 1.0, 1.0])
 BETA_DCSD = np.array([0.5, 1.0, 0.0])
-assert np.allclose(weights(BETA_CCSD), lcc.W_CCSD) and np.allclose(weights(BETA_DCSD), lcc.W_DCSD)
+assert np.allclose(weights(BETA_CCSD), lcc.W_CCSD) and np.allclose(
+    weights(BETA_DCSD), lcc.W_DCSD
+)
 
 
 def _matfun(M, s0):
@@ -58,13 +67,24 @@ def make_extra(gamma, s0, side="both"):
             X = sum(DIRS[k, d] * Q[d] for d in range(NC) if DIRS[k, d] != 0.0)
             parts = []
             if phio is not None:
-                parts.append(0.5 * (np.einsum("ik,kjab->ijab", phio, X, optimize=True)
-                                    + np.einsum("jk,ikab->ijab", phio, X, optimize=True)))
+                parts.append(
+                    0.5
+                    * (
+                        np.einsum("ik,kjab->ijab", phio, X, optimize=True)
+                        + np.einsum("jk,ikab->ijab", phio, X, optimize=True)
+                    )
+                )
             if phiv is not None:
-                parts.append(0.5 * (np.einsum("ac,ijcb->ijab", phiv, X, optimize=True)
-                                    + np.einsum("bc,ijac->ijab", phiv, X, optimize=True)))
+                parts.append(
+                    0.5
+                    * (
+                        np.einsum("ac,ijcb->ijab", phiv, X, optimize=True)
+                        + np.einsum("bc,ijac->ijab", phiv, X, optimize=True)
+                    )
+                )
             out = out + gamma[k] * sum(parts) / len(parts)
         return out
+
     return extra
 
 
@@ -77,15 +97,20 @@ class Point:
         self.fci = float(d["fci"])
         import systems
         from lcc import Ham, spin_orbital
+
         hso, dd, no = spin_orbital(d["h"], d["eri"], int(d["nocc"]))
         self.H = Ham(hso, dd, no)
         self.t0 = None
         self.cache = {}
 
-    def run(self, beta, gamma=None, s0=0.1, side="both", tol=1e-8, maxit=120, warm=True):
+    def run(
+        self, beta, gamma=None, s0=0.1, side="both", tol=1e-8, maxit=120, warm=True
+    ):
         w = weights(beta)
         extra = make_extra(gamma if gamma is not None else np.zeros(3), s0, side)
-        out = lcc.solve(self.H, w, extra, t0=self.t0 if warm else None, tol=tol, maxit=maxit)
+        out = lcc.solve(
+            self.H, w, extra, t0=self.t0 if warm else None, tol=tol, maxit=maxit
+        )
         if not out["converged"] and warm and self.t0 is not None:  # retry cold
             out = lcc.solve(self.H, w, extra, t0=None, tol=tol, maxit=maxit * 2)
         if out["converged"] and warm:

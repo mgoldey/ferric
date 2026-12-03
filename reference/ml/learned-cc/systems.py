@@ -1,4 +1,5 @@
 """Integral builders and FCI references for the learned-CC prototype (ferric native build)."""
+
 import numpy as np
 import ferric
 from ferric import Molecule, BasisSet, AoIntegrals, run_rhf, run_casci
@@ -25,15 +26,25 @@ def build(mol, bs_name="6-31g", nfc=0, nact=None, aux=None, df_fock=False):
     else:
         heff_ao = hc
         ecore = ints.nuclear_repulsion()
-    Ca = C[:, nfc:nfc + nact]
+    Ca = C[:, nfc : nfc + nact]
     h = Ca.T @ heff_ao @ Ca
     if aux is None:
         eri = ints.ao2mo(Ca, Ca, Ca, Ca)
     else:
         B = ints.df_mo(BasisSet.bundled(aux), Ca, Ca)
         eri = np.einsum("Ppq,Prs->pqrs", B, B)
-    return dict(h=h, eri=eri, nocc=nocc - nfc, nact=nact, ecore=ecore, ehf=rh.total_energy,
-                eps=np.asarray(rh.orbital_energies())[nfc:nfc + nact], nfc=nfc, mol=mol, bs=bs)
+    return dict(
+        h=h,
+        eri=eri,
+        nocc=nocc - nfc,
+        nact=nact,
+        ecore=ecore,
+        ehf=rh.total_energy,
+        eps=np.asarray(rh.orbital_energies())[nfc : nfc + nact],
+        nfc=nfc,
+        mol=mol,
+        bs=bs,
+    )
 
 
 def ham_from(sysd):
@@ -47,8 +58,15 @@ def fci_corr(mol, bs_name, nfc, nact, conv=1e-10):
     bs = BasisSet.bundled(bs_name)
     nel = mol.nelec()
     na = nel // 2 - nfc
-    rc = run_casci(mol, bs, n_active=nact, n_elec_active=(na, na), active_start=nfc,
-                   compute_rdms=False, conv_thresh=conv)
+    rc = run_casci(
+        mol,
+        bs,
+        n_active=nact,
+        n_elec_active=(na, na),
+        active_start=nfc,
+        compute_rdms=False,
+        conv_thresh=conv,
+    )
     return rc.e_total - rc.rhf_energy, rc
 
 
