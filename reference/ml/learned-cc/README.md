@@ -78,7 +78,7 @@ beats CCSD ~3x and DCSD modestly out of sample at identical cost, and is far bet
 stretched/multi-bond curves (where (T) diverges: H8 -137, N2 -54, H2O -44 mEh). It does not reach
 (T) accuracy at equilibrium and fails on strongly multireference C2 (all methods |err| > 20 mEh).
 The amplitude-dependent functional is NOT shown to help: out-of-sample gain over the global fit is
-8% (2.5% of noise-level, 3.42 vs 3.72), its LOMO-CV error (3.2 mEh at best s0) is large, it collapsed
+8% (3.42 vs 3.72 mEh, likely within noise), its LOMO-CV error (3.2 mEh at best s0) is large, it collapsed
 to zero on leave-N2-out, and with 18 points and 6 parameters over-fit risk is real.
 
 ## Novelty position
