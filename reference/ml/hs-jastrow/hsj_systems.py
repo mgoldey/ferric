@@ -1,4 +1,5 @@
 """Systems, integrals (from ferric), local bases, references."""
+
 import os, numpy as np
 import ferric
 
@@ -13,9 +14,14 @@ def geometry(name, scale=1.0):
         atoms = [("H", (0, 0, i * r)) for i in range(6)]
     elif name == "H2O":
         import math
-        r = 0.9572 * scale; th = math.radians(104.52)
-        atoms = [("O", (0, 0, 0)), ("H", (r * math.sin(th / 2), 0, r * math.cos(th / 2))),
-                 ("H", (-r * math.sin(th / 2), 0, r * math.cos(th / 2)))]
+
+        r = 0.9572 * scale
+        th = math.radians(104.52)
+        atoms = [
+            ("O", (0, 0, 0)),
+            ("H", (r * math.sin(th / 2), 0, r * math.cos(th / 2))),
+            ("H", (-r * math.sin(th / 2), 0, r * math.cos(th / 2))),
+        ]
     elif name == "N2":
         r = 1.098 * scale
         atoms = [("N", (0, 0, 0)), ("N", (0, 0, r))]
@@ -26,7 +32,9 @@ def geometry(name, scale=1.0):
 
 def make_mol(name, scale=1.0):
     atoms = geometry(name, scale)
-    return ferric.Molecule.from_arrays([a for a, _ in atoms], [c for _, c in atoms], units="angstrom")
+    return ferric.Molecule.from_arrays(
+        [a for a, _ in atoms], [c for _, c in atoms], units="angstrom"
+    )
 
 
 N_CORE = {"H6": 0, "H2O": 1, "N2": 2}
@@ -46,9 +54,22 @@ def load(name, basis, scale=1.0, frozen_core=None, local="boys"):
     nbf = ferric.AoIntegrals(mol, bs).nao
     nact = nbf - nc
     nocc = nel // 2 - nc
-    r = ferric.run_casci(mol, bs, nact, (nocc, nocc), active_start=nc, compute_rdms=False,
-                         conv_thresh=1e-11, max_subspace=60, max_iter=500)
-    h, eri, Cact = np.array(r.h_active), np.array(r.eri_active), np.array(r.mo_coeff_active)
+    r = ferric.run_casci(
+        mol,
+        bs,
+        nact,
+        (nocc, nocc),
+        active_start=nc,
+        compute_rdms=False,
+        conv_thresh=1e-11,
+        max_subspace=60,
+        max_iter=500,
+    )
+    h, eri, Cact = (
+        np.array(r.h_active),
+        np.array(r.eri_active),
+        np.array(r.mo_coeff_active),
+    )
     ao = ferric.AoIntegrals(mol, bs)
     S = np.array(ao.overlap())
     if local == "boys":
@@ -59,15 +80,28 @@ def load(name, basis, scale=1.0, frozen_core=None, local="boys"):
     elif local == "lowdin":
         assert nc == 0
         w, v = np.linalg.eigh(S)
-        Cl = v @ np.diag(w ** -0.5) @ v.T
+        Cl = v @ np.diag(w**-0.5) @ v.T
     else:
         raise ValueError(local)
     W = Cact.T @ S @ Cl  # <MO_m | local_l>
-    assert np.allclose(W.T @ W, np.eye(W.shape[1]), atol=1e-8), "local basis not inside active space"
+    assert np.allclose(W.T @ W, np.eye(W.shape[1]), atol=1e-8), (
+        "local basis not inside active space"
+    )
     hl = W.T @ h @ W
     eril = np.einsum("abcd,ap,bq,cr,ds->pqrs", eri, W, W, W, W, optimize=True)
-    out = dict(h=hl, eri=eril, ec=r.e_core, na=nocc, nb=nocc, n=nact, E_hf=r.rhf_energy,
-               E_fci=r.e_total, W=W, h_mo=h, eri_mo=eri)
+    out = dict(
+        h=hl,
+        eri=eril,
+        ec=r.e_core,
+        na=nocc,
+        nb=nocc,
+        n=nact,
+        E_hf=r.rhf_energy,
+        E_fci=r.e_total,
+        W=W,
+        h_mo=h,
+        eri_mo=eri,
+    )
     np.savez(key, **out)
     return out
 

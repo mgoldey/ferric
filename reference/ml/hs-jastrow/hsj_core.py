@@ -10,6 +10,7 @@ Ansatz (spatial orbitals, all orbitals orthonormal, J lives in a FIXED local bas
     Phi(C) = det(C_alpha) det(C_beta), C free (n x nocc); closed-shell restricted => C_alpha=C_beta
 Energy is the Rayleigh quotient, hence a strict variational upper bound on E_FCI.
 """
+
 import itertools
 import numpy as np
 from scipy.linalg import expm
@@ -52,7 +53,10 @@ class FCISpace:
                     if not (s >> q) & 1:
                         continue
                     if p == q:
-                        src.append(i); tgt.append(i); sgn.append(1.0); continue
+                        src.append(i)
+                        tgt.append(i)
+                        sgn.append(1.0)
+                        continue
                     if (s >> p) & 1:
                         continue
                     s1 = s ^ (1 << q)
@@ -60,7 +64,9 @@ class FCISpace:
                     lo, hi = min(p, q), max(p, q)
                     mask = ((1 << hi) - 1) & ~((1 << (lo + 1)) - 1)
                     ph = bin(s & mask).count("1")
-                    src.append(i); tgt.append(idx[s1 | (1 << p)]); sgn.append(-1.0 if ph & 1 else 1.0)
+                    src.append(i)
+                    tgt.append(idx[s1 | (1 << p)])
+                    sgn.append(-1.0 if ph & 1 else 1.0)
                 tab[(p, q)] = (np.array(src), np.array(tgt), np.array(sgn))
         return tab
 
@@ -115,7 +121,8 @@ class FCISpace:
         H = np.zeros((N, N))
         sh = (len(self.sa), len(self.sb))
         for j in range(N):
-            e = np.zeros(N); e[j] = 1
+            e = np.zeros(N)
+            e[j] = 1
             H[:, j] = self.sigma(h, eri, e.reshape(sh)).reshape(-1)
         return H
 
@@ -147,12 +154,22 @@ class FCISpace:
 # =============================================================================================
 class JS:
     """Parameter vector layout: for each channel c (kind 'N'|'m', rank r or 'full'):
-         rank r:  V (n,r), lam (r)       full: Jsym packed upper-triangle
-       then C (n*nocc) if orbital_phi, then antisymmetric A packed (n(n-1)/2) if rotate.
+      rank r:  V (n,r), lam (r)       full: Jsym packed upper-triangle
+    then C (n*nocc) if orbital_phi, then antisymmetric A packed (n(n-1)/2) if rotate.
     """
 
-    def __init__(self, space, h, eri, e_core, channels, phi_opt=True, rotate=False,
-                 restricted=True, hs_basis_rot=None):
+    def __init__(
+        self,
+        space,
+        h,
+        eri,
+        e_core,
+        channels,
+        phi_opt=True,
+        rotate=False,
+        restricted=True,
+        hs_basis_rot=None,
+    ):
         self.sp, self.h, self.eri, self.ec = space, h, eri, e_core
         self.ch = channels
         self.phi_opt, self.rotate = phi_opt, rotate
@@ -167,7 +184,8 @@ class JS:
                 m = n * (n + 1) // 2
             else:
                 m = n * r + r
-            self.slices.append((o, o + m)); o += m
+            self.slices.append((o, o + m))
+            o += m
         self.oC = o
         self.nC = n * self.nocc if phi_opt else 0
         o += self.nC
@@ -176,7 +194,7 @@ class JS:
         self.size = o + self.nA
         self.iu = np.triu_indices(n)
         self.ia = np.tril_indices(n, -1)
-        self.C0 = None   # fixed Phi orbitals when phi_opt False
+        self.C0 = None  # fixed Phi orbitals when phi_opt False
         self.nev = 0
 
     # --- unpack -----------------------------------------------------------------------------
@@ -186,21 +204,26 @@ class JS:
         a, b = self.slices[ci]
         p = x[a:b]
         if r == "full":
-            J = np.zeros((n, n)); J[self.iu] = p; J = J + J.T - np.diag(np.diag(J))
+            J = np.zeros((n, n))
+            J[self.iu] = p
+            J = J + J.T - np.diag(np.diag(J))
             return J
-        V = p[: n * r].reshape(n, r); lam = p[n * r:]
+        V = p[: n * r].reshape(n, r)
+        lam = p[n * r :]
         return (V * lam) @ V.T
 
     def Cmat(self, x):
         if self.phi_opt:
-            return x[self.oC: self.oC + self.nC].reshape(self.n, self.nocc)
+            return x[self.oC : self.oC + self.nC].reshape(self.n, self.nocc)
         return self.C0
 
     def Umat(self, x):
         n = self.n
         if not self.rotate:
             return np.eye(n)
-        A = np.zeros((n, n)); A[self.ia] = x[self.oA:]; A = A - A.T
+        A = np.zeros((n, n))
+        A[self.ia] = x[self.oA :]
+        A = A - A.T
         return expm(A), A
 
     # --- energy + gradient ------------------------------------------------------------------
@@ -229,7 +252,9 @@ class JS:
         if self.rotate:
             U, A = self.Umat(x)
             h = U.T @ self.h @ U
-            eri = np.einsum("abcd,ap,bq,cr,ds->pqrs", self.eri, U, U, U, U, optimize=True)
+            eri = np.einsum(
+                "abcd,ap,bq,cr,ds->pqrs", self.eri, U, U, U, U, optimize=True
+            )
         else:
             h, eri = self.h, self.eri
         sig, D = sp.sigma(h, eri, psi, want_rdm=True)
@@ -242,36 +267,42 @@ class JS:
         # --- Jastrow gradient
         f = psi * w / nrm
         Ai, Bj = Aocc, Bocc
-        fa = f.sum(1); fb = f.sum(0)
+        fa = f.sum(1)
+        fb = f.sum(0)
         for ci, (kind, r) in enumerate(self.ch):
             s = 1.0 if kind == "N" else -1.0
             # sum_I f_I x_p x_q with x = a + s b
-            S = (Ai.T * fa) @ Ai + (Bj.T * fb) @ Bj + s * (Ai.T @ f @ Bj + Bj.T @ f.T @ Ai)
+            S = (
+                (Ai.T * fa) @ Ai
+                + (Bj.T * fb) @ Bj
+                + s * (Ai.T @ f @ Bj + Bj.T @ f.T @ Ai)
+            )
             GJ = -S  # dE/dJ_pq treating entries independent (symmetric)
             a, b = self.slices[ci]
             if r == "full":
                 gm = GJ + GJ.T - np.diag(np.diag(GJ))
                 # packed upper triangle param p_{pq}=J_pq=J_qp (p<q): dE/dp = GJ_pq+GJ_qp
-                gg = (GJ + GJ.T)
+                gg = GJ + GJ.T
                 gg[np.diag_indices(n)] = np.diag(GJ)
                 g[a:b] = gg[self.iu]
             else:
                 p = x[a:b]
-                V = p[: n * r].reshape(n, r); lam = p[n * r:]
+                V = p[: n * r].reshape(n, r)
+                lam = p[n * r :]
                 GJs = 0.5 * (GJ + GJ.T)
-                g[a:a + n * r] = (2 * GJs @ V * lam).reshape(-1)
-                g[a + n * r:b] = np.einsum("pg,pq,qg->g", V, GJs, V)
+                g[a : a + n * r] = (2 * GJs @ V * lam).reshape(-1)
+                g[a + n * r : b] = np.einsum("pg,pq,qg->g", V, GJs, V)
         # --- Phi (orbital) gradient: r = d * w / nrm ; dE/dPhi_I = 2 r_I
         if self.phi_opt:
             rr = d * w / nrm
-            ga = 2 * (rr @ pb)       # over alpha strings
-            gb = 2 * (pa @ rr)       # over beta strings (same list when restricted)
+            ga = 2 * (rr @ pb)  # over alpha strings
+            gb = 2 * (pa @ rr)  # over beta strings (same list when restricted)
             gstr = ga + gb
-            cof = sp.cofactors(Ma)   # (nstr,k,k)
+            cof = sp.cofactors(Ma)  # (nstr,k,k)
             gC = np.zeros((n, self.nocc))
             for i, l in enumerate(sp.lista):
                 gC[l, :] += gstr[i] * cof[i]
-            g[self.oC: self.oC + self.nC] = gC.reshape(-1)
+            g[self.oC : self.oC + self.nC] = gC.reshape(-1)
         # --- orbital rotation gradient
         if self.rotate:
             g1, g2 = sp.rdms(psi / np.sqrt(nrm), D / np.sqrt(nrm))
@@ -283,12 +314,17 @@ class JS:
             G2s = 0.5 * (G2s + G2s.transpose(0, 1, 3, 2))
             g1s = 0.5 * (g1 + g1.T)
             dU = 2 * (self.h @ U @ g1s)
-            T = np.einsum("abcd,bq,cr,ds,pqrs->ap", self.eri, U, U, U, G2s, optimize=True)
+            T = np.einsum(
+                "abcd,bq,cr,ds,pqrs->ap", self.eri, U, U, U, G2s, optimize=True
+            )
             dU = dU + 2 * T
-            M = np.zeros((2 * n, 2 * n)); M[:n, :n] = A.T; M[n:, n:] = A.T; M[:n, n:] = dU
+            M = np.zeros((2 * n, 2 * n))
+            M[:n, :n] = A.T
+            M[n:, n:] = A.T
+            M[:n, n:] = dU
             L = expm(M)[:n, n:]
             gA = L - L.T
-            g[self.oA:] = gA[self.ia]
+            g[self.oA :] = gA[self.ia]
         return Etot, g
 
     def fg(self, x):
