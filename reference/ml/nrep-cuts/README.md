@@ -21,7 +21,7 @@ Branch `proto/ms-nrep-cuts` (on top of `proto/ms-dual-cert`). Python/numpy/cvxpy
 * Transfer (slice found at A, imposed at B, H4, m = 40): 0.67 / 0.65 at dR = +0.1 / -0.1 A, 0.40 at +0.2, 0.31 at -0.2, 0.09 at +0.4.
   GO (>= 60 %) only for |dR| <= 0.1 A, and only with a slice that is itself above the 5 % budget. A random m-dimensional slice recovers 0.
 * Larger systems were not reachable with this stack for the full reference (Clarabel needs a dense (d(d+1)/2)^2 block per PSD cone: 6.8 GB
-  at d = 306; SCS works); see section 5. H6: a single T2 block already closes 91 % of the gap, but low-rank slices of it up to m = 64 recover nothing.
+  at d = 306; SCS works); see section 5. H6: a single T2 block already closes 91 % of the gap, but low-rank slices of it up to m = 96 (32 % of the block) recover nothing.
 
 ## 1. What was built
 
@@ -40,7 +40,7 @@ Branch `proto/ms-nrep-cuts` (on top of `proto/ms-dual-cert`). Python/numpy/cvxpy
      orthogonal complement (`NREP_REDUCE=orth`, used for H4) or by dropping one pivot coordinate each (`pivot`, sparse, used for H6). Checked numerically:
      an ensemble of 300 random sector states has nullity exactly 4 + 4 in M1/M2 and a reduced minimum eigenvalue of 0.06-0.13.
   2. With only the total-N contraction Clarabel fails on any PSD T2 block while SCS solves it; the spin-resolved contraction fixed Clarabel.
-     It does not change the DQG optimum (H4: E_DQG with and without it agree to 1e-7 Eh).
+     It does not change the DQG optimum (H4: E_DQG with and without it agree to 5e-7 Eh).
 * Scripts: `t2gap.py` (DQG / DQG+T2 reference), `cutgen.py` (greedy scalar/rank cuts from the T2 matrix at the current optimum),
   `oracle.py` (dual-direction sweeps: scalar cuts and PSD slices; `only` restricts to a block), `transfer.py` (slice from A imposed at B),
   `t2block.py` (DQG + one T2 block for bigger systems), `run.sh` / `run_scs.sh` (environment).
@@ -114,8 +114,9 @@ reduction plus SCS (tol 1e-5, so ~0.01 mEh noise) works. Results (`results/blk_H
 
 * full T2 (M1+M2): 0.080 mEh above the bound, i.e. 99 % of the 8.2 mEh DQG gap;
 * the single block M1 (dNa = 0) alone: 0.713 mEh, 91 % of the gap, in 107 s;
-* slices of that block with the top-m dual directions (dual rank 78 of 300): m = 8 .. 64 recover 0.001 .. 0.005 (nothing); scalar cuts nothing.
-H6_SLICE_PLACEHOLDER
+* slices of that block with the top-m dual directions (dual rank 78 of 300): m = 8 .. 96 recover 0.001 .. 0.009 (nothing; m = 128 was OOM-killed, so the threshold, if any, is above 32 % of the block); scalar cuts nothing.
+* so on H6 the T2 content is concentrated in one block but a rank-<=96 slice of it does nothing: the H4 "40 dimensions" do not scale as a fixed number (or as a fixed 5-10 %).
+  (The H6 sweep reuses the H4 pipeline with SCS; fractions carry ~0.01 noise.)
 
 ## 6. Novelty position (search done 2026-12-03; "verified" = I saw the title/abstract text in a search result, not that I read the paper)
 
