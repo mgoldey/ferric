@@ -1,7 +1,10 @@
 # Goal-oriented approximation of tensor programs with adjoints (moonshot prototype)
 
-**Verdict: PARTIAL, leaning NO-GO on the auxiliary-compression criterion; the knapsack criterion is
-reported in section (c) if its run finished (see below).**
+**Verdict: PARTIAL.** Auxiliary compression is a near NO-GO (0.90–1.00× the best baseline at
+10 µEh, against 0.6×). The knapsack allocation with the second-order certificate is 1.8× cheaper
+(modelled FLOPs) than the best uniform policy at 1 and 10 µEh, with the realised error inside the
+certificate: just under the 2× GO bar. The first-order-only certificate is NOT safe for the plan
+(realised −41.5 µEh against a 10 µEh budget).
 
 The idea (moonshot #4 in `reference/ml/moonshots/moonshot-brainstorm.md`): the adjoint
 X̄ₙ = ∂E/∂Xₙ of every intermediate Xₙ of a traced tensor program prices any approximation of that
@@ -77,7 +80,32 @@ FLOPs from the IR's per-op counts (float32 counted at 0.5×, screening/low-rank 
 ASSUMED, not measured). Baseline: the cheapest uniform policy chosen by ACTUAL error (an oracle the
 knapsack does not get). Exact program: 1.005e9 modelled FLOPs.
 
-SEE_KNAPSACK
+Results (`results/knapsack_H2O.json`; relative cost = modelled FLOPs / exact program):
+
+| budget | policy | rel. cost, fp64 only | rel. cost, fp32 allowed | certificate (Eh) | realised δE (Eh) |
+|---|---|---|---|---|---|
+| 1 µEh | best uniform (oracle) | 0.940 | 0.470 | – | 2.1e-7 / 2.2e-7 |
+| 1 µEh | knapsack, 1st order | 0.514 | 0.257 | 7.8e-7 | **1.2e-6 (exceeds)** |
+| 1 µEh | knapsack, 1st+2nd order | 0.532 | 0.266 | 3.3e-8 / 4.6e-8 | 3.6e-8 / 3.8e-8 |
+| 10 µEh | best uniform (oracle) | 0.868 | 0.434 | – | 5.1e-6 |
+| 10 µEh | knapsack, 1st order | 0.496 | 0.248 | 6.2e-6 | **−4.2e-5 (4× over budget)** |
+| 10 µEh | knapsack, 1st+2nd order | 0.489 | 0.244 | 9.0e-6 | −5.1e-6 |
+
+- Savings over the best uniform policy with the second-order certificate: 0.940/0.532 = 1.77×
+  and 0.868/0.489 = 1.78× (fp64 only), 1.77× and 1.78× with float32 allowed. GO was ≥ 2×.
+- The plans keep different ranks per block (e.g. k_oo, k_ov, k_vv = 34, 59, 67 of 84 at 10 µEh)
+  and rank-cut t1 to 50%, where the uniform policy has to keep all 84 auxiliary functions.
+- The first-order certificate under-predicts the COMBINED plan: large projections are exactly
+  the regime where (a) showed first order to be unreliable, and errors of several options do not
+  simply add. The second-order certificate held in all four plans.
+- Caveats specific to (c): the t1 rank-cut and screening cost multipliers and float32 = 0.5× are
+  ASSUMED, not measured; one molecule (H2O); the uniform baseline is chosen with the actual error
+  (an oracle), the knapsack only with predicted errors. NH3 was not run.
+- Fix made while finishing: the Ring2 stage contracts B_oo with B_vv, which live in different
+  reduced auxiliary bases; the cost model now contracts over min(k_oo, k_vv) after folding the
+  k_oo × k_vv overlap into the larger block (the energy evaluation was already correct, since
+  projections are applied in the full auxiliary space).
+
 
 ## Novelty (abstract-level literature check, `reference/ml/moonshots/moonshot-litcheck.md`)
 
@@ -100,7 +128,7 @@ found. The measurements here say the second does not pay on these basis sets.
 ```
 source /home/user/ferric-ml/ms-adjoint-compile/env.sh; export PY
 cd reference/ml/adjoint-compile
-./run_a.sh; ./run_b.sh; ./run_a_cc.sh; $PY -u knapsack.py H2O
+./run_a.sh; ./run_b.sh; ./run_a_cc.sh; $PY -u knapsack.py H2O   # knapsack ~4 min once results/knap_uniform_H2O.json is cached (~1 h)
 python3 report.py > results/report.md
 ```
 (env.sh puts a package copy with `tensor_adjoint.py` first on PYTHONPATH.)

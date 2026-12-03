@@ -1,5 +1,29 @@
 /home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:179: RuntimeWarning: invalid value encountered in divide
   t1 = inj("t1", v * (-1.0) / Dl)
-setup 1s
-tables 90s
-H2O: modelled FLOPs of the exact program 1.005e+09; tables 90s
+setup 0s
+tables 46s
+H2O: modelled FLOPs of the exact program 1.005e+09; tables 46s
+uniform grid 256 evaluated 46s
+  search tol=1e-06 order=1 fp64+fp32 allowed 46s
+  search tol=1e-06 order=2 fp64+fp32 allowed 94s
+  search tol=1e-06 order=1 fp64 only 139s
+  search tol=1e-06 order=2 fp64 only 139s
+tol 1e-06 Eh
+   knapsack order1 [fp64+fp32 allowed] {"cost": 258076188.8532, "rel_cost": 0.2569, "ks": [34, 67, 76], "f32": ["K", "Lad", "Oooo", "Ring1", "Ring2"], "t1": "('rank', 0.5)", "certificate": 0.0, "realised": 0.0}
+   knapsack order2 [fp64+fp32 allowed] {"cost": 267204316.8532, "rel_cost": 0.266, "ks": [34, 67, 84], "f32": ["K", "Lad", "Oooo", "Ring1", "Ring2"], "t1": "('rank', 0.5)", "certificate": 0.0, "realised": 0.0}
+   uniform [fp64+fp32 allowed] {"cost": 472036049.3903, "rel_cost": 0.4698, "basis": "frob", "k": 84, "t1": "('screen', 0.0003)", "f32": true, "realised": 0.0}
+   knapsack order1 [fp64 only] {"cost": 516152377.7064, "rel_cost": 0.5138, "ks": [34, 67, 76], "f32": [], "t1": "('rank', 0.5)", "certificate": 0.0, "realised": 0.0}
+   knapsack order2 [fp64 only] {"cost": 534408633.7064, "rel_cost": 0.5319, "ks": [34, 67, 84], "f32": [], "t1": "('rank', 0.5)", "certificate": 0.0, "realised": 0.0}
+   uniform [fp64 only] {"cost": 944072098.7805, "rel_cost": 0.9397, "basis": "frob", "k": 84, "t1": "('screen', 0.0003)", "f32": false, "realised": 0.0}
+  search tol=1e-05 order=1 fp64+fp32 allowed 139s
+  search tol=1e-05 order=2 fp64+fp32 allowed 181s
+  search tol=1e-05 order=1 fp64 only 218s
+  search tol=1e-05 order=2 fp64 only 218s
+tol 1e-05 Eh
+   knapsack order1 [fp64+fp32 allowed] {"cost": 249335224.5097, "rel_cost": 0.2482, "ks": [25, 42, 76], "f32": ["K", "Lad", "Oooo", "Ring1", "Ring2"], "t1": "('rank', 0.5)", "certificate": 0.0, "realised": -0.0}
+   knapsack order2 [fp64+fp32 allowed] {"cost": 245416644.8532, "rel_cost": 0.2443, "ks": [34, 59, 67], "f32": ["K", "Lad", "Oooo", "Ring1", "Ring2"], "t1": "('rank', 0.5)", "certificate": 0.0, "realised": -0.0}
+   uniform [fp64+fp32 allowed] {"cost": 435881723.1651, "rel_cost": 0.4339, "basis": "frob", "k": 84, "t1": "('screen', 0.001)", "f32": true, "realised": 0.0}
+   knapsack order1 [fp64 only] {"cost": 498670449.0194, "rel_cost": 0.4964, "ks": [25, 42, 76], "f32": [], "t1": "('rank', 0.5)", "certificate": 0.0, "realised": -0.0}
+   knapsack order2 [fp64 only] {"cost": 490833289.7064, "rel_cost": 0.4886, "ks": [34, 59, 67], "f32": [], "t1": "('rank', 0.5)", "certificate": 0.0, "realised": -0.0}
+   uniform [fp64 only] {"cost": 871763446.3302, "rel_cost": 0.8677, "basis": "frob", "k": 84, "t1": "('screen', 0.001)", "f32": false, "realised": 0.0}
+done 218s

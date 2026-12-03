@@ -78,9 +78,13 @@ class Setup:
             "Lad": [(kvv, v, v), (kvv, v, v), (n, n, v, v)],
             "Oooo": [(koo, n, n), (koo, n, n), (n, n, v, v)],
             "Ring1": [(kov, n, v), (kov, n, v), (n, n, v, v)],
-            "Ring2": [(koo, n, n), (kvv, v, v), (n, n, v, v)],
+            # oo and vv live in different reduced aux bases: fold the k_oo x k_vv overlap
+            # U_oo^T U_vv into the block with the larger rank, then contract over the smaller.
+            "Ring2": [(min(koo, kvv), n, n), (min(koo, kvv), v, v), (n, n, v, v)],
         }[s]
         f = float(sum(op.flops for op in Program.from_contract(SPEC[s], *shp)._ops))
+        if s == "Ring2" and koo != kvv:
+            f += 2.0 * koo * kvv * (n * n if koo > kvv else v * v)
         self._flop_cache[key] = f
         return f
 
