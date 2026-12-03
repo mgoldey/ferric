@@ -12,7 +12,7 @@
   half right. Exchange does **not** escape: MP2 exchange is a quadratic form in the same `(ia|jb)` tensor
   and needs the same M as the direct part. The **ladder does escape**: in CCD the error of an ov-only
   projection tracks the MP2 error, but the vv block (the `<ab||ef>` ladder) is not compressed by a basis
-  built from ov and needs ~93% of the aux functions for 10 µEh (H2O: 78/84 vs 54/84). Applying the ov PDEP basis to
+  built from ov and needs ~93% of the aux functions for 10 µEh (H2O/cc-pVDZ: 78/84 vs 54/84; in cc-pVTZ vv-only needs 121/141 vs 101/141 for H2O and all 111 vs 64 of 111 for HF). Applying the ov PDEP basis to
   the vv/oo blocks as well is catastrophic (25 mEh error that does not go away until all modes are kept).
 - It is a different axis from PNO/FNO and **does not scale like them**. The PDEP mode count grows linearly with
   system size (about 5-7 / 7-12 / 11-14 modes per occupied orbital at 200 / 20 / 2 µEh per orbital, water clusters
@@ -234,12 +234,20 @@ additionally to `B_oo`/`B_vv` with their own SVD bases, or one basis for all blo
 | ov only, static PDEP | 64 / 64 / 111 | 64 / 95 / 111 |
 | vv only (own SVD), ov/oo exact (the ladder block) | 79 / 111 / 111 | <=33 (scan floor) / <=33 (scan floor) / <=33 (scan floor) |
 
+**h2o cc-pvtz** (naux 141, CCD corr -0.279883): smallest M with |dE_CCD| <= tol at every larger scanned M (MP2 alongside, same projector on the ov block).
+
+| projected blocks (aux basis) | CCD 1e-04 / 1e-05 / 1e-06 | MP2 1e-04 / 1e-05 / 1e-06 |
+|---|---|---|
+| ov only, static PDEP | 81 / 101 / 121 | 81 / 101 / 141 |
+| vv only (own SVD), ov/oo exact (the ladder block) | 101 / 121 / 121 | <=42 (scan floor) / <=42 (scan floor) / <=42 (scan floor) |
+
 
 ![CCD](fig3_ccd.png)
 
 - ov-only projection: CCD error ≈ MP2 error at every M (e.g. H2O: 31/54/66 modes for 100/10/1 µEh).
   So PDEP does control the ring + exchange + source part of CCD, with the same efficiency as for MP2.
-- Compressing the **vv** block alone (own SVD basis) costs 78 of 84 modes at 10 µEh in H2O (91 of 98 in NH3).
+- Compressing the **vv** block alone (own SVD basis) costs 78 of 84 modes at 10 µEh in H2O (91 of 98 in NH3); in cc-pVTZ (run only for
+  ov-only and vv-only, `PDEP_SMALL=1`) it costs 121 of 141 (H2O) and all 111 (HF) against 101 and 64 for the ov block, and at 100 µEh 101 vs 81 (H2O) and 79 vs 64 (HF), so the gap narrows with basis but does not close.
   That is the ladder `<ab||ef>` and it is **not** controlled by the ov-built PDEP operator. The vv Gram matrix is
   full rank (v² ≫ naux).
 - The **oo** block alone shows no error at any scanned M (the scan floor is 0.3·naux = 25 = o² in H2O): the block has
@@ -399,13 +407,22 @@ aux dimension multiplies the dominant cost there (it multiplies the integral tra
 | 1e-03 | 0.43 | n/a | 0.92 | 0.38 | 0.73 | 0.73 |
 | 1e-04 | 0.58 | n/a | 1.00 | 0.92 | - | - |
 
+**h2o cc-pvtz CCD** (v=53, naux=141): matched-accuracy compression, |E - E_DF-CCD| <= tol.
+
+| tol | PDEP ov-only M/naux | PDEP ov + own-SVD oo,vv M/naux | FNO nv/v | FNO + dMP2 nv/v | PNO-CCD mean n/v | PNO-CCD + pair corr. mean n/v |
+|---|---|---|---|---|---|---|
+| 1e-03 | 0.44 | n/a | 0.85 | 0.62 | 0.66 | 0.66 |
+| 1e-04 | 0.57 | n/a | 1.00 | 0.92 | - | - |
+
 
 At 1 mEh in cc-pVDZ water/ammonia the PNO-CCD pair space is 0.28-0.68 of the virtuals (0.28 and 0.51 with the pair
 correction) and FNO+ΔMP2 0.54-0.58. At 100 µEh PDEP (ov-only) keeps 0.37-0.44 of the aux functions and per-block PDEP
 0.57-0.64, against FNO+ΔMP2 0.75-0.84 of the virtuals and PNO-CCD ≥ 0.86 (not reached in H2O). Those are dimensions
 of *different axes*: only the virtual-space truncations shrink the o²v⁴ ladder contraction, PDEP does not. I did not run
 PNO-CCD for the clusters (spin-orbital numpy CCD is too slow there), so the CCD comparison is on small molecules
-only, which is where PNO/FNO are weakest.
+only, which is where PNO/FNO are weakest. In cc-pVTZ (HF, H2O) FNO+ΔMP2 needs 0.38-0.62 of the virtuals at 1 mEh and 0.92 at
+100 µEh, PNO-CCD 0.66-0.73 at 1 mEh and does not reach 100 µEh, against 0.57-0.58 of the aux functions for ov-only PDEP: a larger
+basis helps the virtual truncations only a little here.
 
 ## 7. Interaction energies
 
