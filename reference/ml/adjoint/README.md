@@ -30,7 +30,7 @@ expose").
 Reproduce (own package copy, as COMMON.md describes):
 `source /home/user/ferric-ml/lane-c/env.sh` then
 `$PY reference/ml/adjoint/verify_lccd.py`,
-`$PY reference/ml/adjoint/rimp2_gradient.py --fd` (about 4 min, 72 SCF+MP2 runs),
+`$PY reference/ml/adjoint/rimp2_gradient.py --fd` (about 4 min, 84 SCF+MP2 runs),
 `$PY reference/ml/adjoint/cost.py`, `$PY reference/ml/adjoint/emit_rust.py`,
 `$PY -m pytest crates/ferric-python/tests/test_tensor_adjoint*.py`.
 
@@ -148,8 +148,8 @@ FD(E) by 4.3e-9 (H2O) and 1.1e-9 (NH3), independent of `scf_density_conv`
 (1e-9 .. 1e-12) and of my integral-FD step; the adjoint gradient is the closer
 of the two to FD(E).** I did not chase the cause (not in the lane's scope:
 possibly a screening threshold or Z-vector tolerance in the native path), so
-the agreement with it is quoted as measured: 4.3e-9, not the requested 1e-7
-shortfall but well inside it.
+the agreement with it is quoted as measured (4.3e-9 H2O, 1.1e-9 NH3, inside
+the 1e-7 target).
 
 ### 5. Cost (`results/cost.txt`; load average was ~11 on 4 cores, so wall times are noisy; min of 25)
 
