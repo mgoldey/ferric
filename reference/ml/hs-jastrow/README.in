@@ -1,0 +1,141 @@
+# Deterministic variational Jastrow-Slater in orbital space (HS quadrature) -- moonshot #6
+
+
+## Question
+
+Take `|Psi> = exp(-1/2 sum_pq J_pq n_p n_q) |Phi>` with `n_p = n_p,alpha + n_p,beta` the spin-summed
+occupation of a *fixed local orthonormal orbital* `p`, `Phi` a single Slater determinant, and `J`
+restricted to rank `r` (`J = sum_g lam_g v_g v_g^T`). Is it (1) expressive enough, and (2) can a rank-`r`
+factor be linearised by Hubbard-Stratonovich (HS) Gauss-Hermite quadrature into `q^r` non-orthogonal
+determinants and evaluated *deterministically* by NOCI/Wick, giving a noise-free variational energy?
+
+Brief's gate (moonshot-brainstorm.md, #6): GO = rank <= 4 recovers >= 90 % of the correlation energy at
+equilibrium and >= 80 % at 2 Re for H6, H2O and N2, with q <= 8. NO-GO = < 75 % at equilibrium.
+
+## Method (what is actually implemented, `reference/ml/hs-jastrow/`)
+
+* `hsj_systems.py`: geometry, active-space integrals and the FCI energy from `ferric.run_casci`
+  (`h_active`, `eri_active`; core frozen as ferric does: H2O 1 core, N2 2 core, H6 none), then a rotation
+  of the active MOs to a local orthonormal basis (Foster-Boys via `ferric.boys_localize` by default,
+  Lowdin-AO as a check, canonical MOs as a control).
+* `hsj_core.py`: exact determinant-space machinery (own string tables, Knowles-Handy sigma, verified against
+  ferric's FCI to 1e-14) and the model `psi = [U_K] D(J) Phi(C)` with **analytic gradients** for
+  J (rank-r `V diag(lam) V^T` or full), the free determinant orbitals `C` (cofactor formula over all
+  alpha/beta minors) and an optional post-Jastrow one-body rotation `U_K = exp(K)` (RDM-based gradient and
+  adjoint Frechet derivative of expm). All gradients checked against finite differences (<= 2e-9).
+  The energy is the Rayleigh quotient of an explicit vector, hence a strict upper bound on E_FCI.
+* `hsj_opt.py`, `run_gate.py`, `run_gate2.py`: L-BFGS with random multistart (+ rank continuation in
+  `run_gate2.py`). Because every number is a Rayleigh quotient, the reported value is the lowest found.
+* `hsj_hs.py`, `run_hs.py`: HS/Gauss-Hermite expansion and generalised-Wick NOCI energy.
+* `hsj_ref.py`, `run_refs.py`: CISD (own, same integrals), CCSD and CCSD(T) from `ferric.run_ccsd[_t]`.
+
+### What a diagonal-in-orbital-basis Jastrow can and cannot do
+
+* `D(J)` is *diagonal* in the determinant basis of the orbitals in which `n_p` is defined. If `Phi` is a
+  single determinant **of those same orbitals**, `D Phi = c Phi`: the Jastrow does nothing. So the Jastrow
+  must live in a basis *different* from `Phi`'s orbitals: here `J` is local (Boys/Lowdin) and `Phi` is a
+  delocalised determinant (HF, or optimised). It then acts as a reweighting of the
+  occupation-number patterns of the localised orbitals (charge fluctuations: a Gutzwiller/Hubbard-type
+  correlator), and it can produce *only* amplitudes that are a smooth function (`exp` of a quadratic form
+  of `n`) times a determinant. It cannot create a sign structure that `Phi` lacks.
+* Measured control (section Results, "basis dependence"): in the canonical-MO basis the optimiser finds no
+  improvement over HF for H2O at any rank, and 13.9 % for H6 only at full rank; in a local basis the same
+  full-rank J gives 98.8-99 %. The basis in which J is diagonal *is* the ansatz.
+* A one-body linear term `exp(sum mu_p n_p)` is redundant (absorbed in the non-unitary `Phi` orbitals);
+  `n_p^2 != n_p` for spatial orbitals so diagonal `J_pp` is a Gutzwiller-type on-site term.
+* `e^K e^{-J} Phi` ("rot") is a genuinely larger family: the Jastrow basis is rotated relative to the
+  Hamiltonian. It is also a determinant-preserving operation in the HS expansion, so it costs nothing extra.
+* Spin: `n_p` spin-summed keeps singlet closed-shell `Phi` a singlet. The optional "spin" ansatz adds a second
+  Jastrow on the magnetisation `m_p = n_p,alpha - n_p,beta` (equivalent to separate same-/opposite-spin J).
+
+## Prior work / novelty position
+
+Searched 2026-12-03 (web search only; abstracts and snippets read, not the full papers: marked accordingly).
+
+| work | relevance | status |
+|---|---|---|
+| Neuscamman, "The Jastrow antisymmetric geminal power in Hilbert space" (arXiv:1308.5297) and "Size consistency error in the antisymmetric geminal power wave function can be completely removed" (arXiv:1206.3556) | Jastrow factors on occupation numbers of *localised* orbitals acting on an AGP, i.e. exactly a Hilbert-space (orbital-occupation) Jastrow-Slater-type state; evaluated by VMC, not by quadrature | verified exists (abstract/snippet read); details of cost claims not independently checked |
+| Mahajan & Sharma, "Symmetry projected Jastrow mean-field wavefunction in variational Monte Carlo" (arXiv:1902.07690) | Jastrow in orbital space on a symmetry-projected mean field, VMC with sampling | verified exists (abstract read) |
+| "Auxiliary-field based trial wave functions in quantum Monte Carlo calculations" (arXiv:1604.00345) | decouples a two-body Jastrow/Gutzwiller into one-body projectors coupled to auxiliary fields => multi-determinant trial function; sampling of important determinants; one-band Hubbard | verified exists (abstract read); author list not checked |
+| "Gutzwiller wave function on a quantum computer using a discrete Hubbard-Stratonovich transformation" (arXiv:2201.11381) | same HS trick (discrete) to write Gutzwiller as a linear combination of unitaries | verified exists (title/snippet only) |
+| Levy, Morales, Zhang, "Automatic order detection and restoration through systematically improvable variational wave functions" (arXiv:2308.08594) | variational states made of optimised AFQMC-type projectors built on auxiliary fields, Hubbard model | verified exists (abstract read); energy evaluation method not confirmed |
+| Khamoshi, Dutta, Scuseria, state preparation of AGP without number projection (arXiv:2301.09586) and the earlier AGP-correlator papers (arXiv:2008.06138, 2012.02377) | "layer of unitary Jastrow acting on a single Slater determinant" on a quantum computer; there it is a unitary (phase) Jastrow, not a Hermitian-exponent damping | verified exists (snippets) |
+| Scuseria group projected HF / Hartree-Fock-Bogoliubov, NOCI, Res-HF (Fukutome) | non-orthogonal-determinant machinery and the Wick formulas used here (standard: Lowdin/Thouless) | textbook; not individually searched/verified |
+
+Position: **the HS linearisation of a number-Jastrow into non-orthogonal determinants is not new**
+(1604.00345, 2201.11381, AFQMC trial-state work). Orbital-space (Hilbert-space) Jastrow factors are not new
+(Neuscamman). What I did not find in the searches (absence of evidence from a handful of web queries, not a
+proof) is the specific combination: a *low-rank* orbital-number Jastrow, *deterministic* Gauss-Hermite
+expansion, and NOCI evaluation as a noise-free variational molecular method, with the rank/quadrature scaling
+measured. Treat "novel" as unestablished; the contribution here is the measurement, not a claimed first.
+
+## Results
+
+All percentages are `100 (E - E_HF) / (E_FCI - E_HF)` in the same active space (frozen core as ferric: H2O 1,
+N2 2, H6 none). Geometries: H6 linear chain, 0.9 A spacing (Re) and 1.8 A (2 Re); H2O r_OH 0.9572 A, 104.52 deg
+(2 Re = both bonds doubled); N2 1.098 A (Re) and 2.196 A. The Jastrow basis is Boys-localised active orbitals.
+Reproduce: `cd reference/ml/hs-jastrow; source /home/user/ferric-ml/env.sh; $PY run_gate2.py data/OUT.jsonl SYS:BASIS`
+(env `VARIANTS=hf,orb,rot,spin RANKS=1,2,3,4,6,full SCALES=1.0,2.0`), then `python3 summarize.py`.
+Raw data: `data/gate*.jsonl` (the min energy over all runs of a cell is reported; every run is a Rayleigh quotient).
+
+Ansatz names: **hf** = `Phi` fixed to the RHF determinant, only J optimised; **orb** = `Phi` orbitals free
+(restricted, closed-shell singlet); **rot** = orb plus a post-Jastrow orbital rotation `e^K` (still a restricted
+singlet); **spin** = orb plus a second rank-r Jastrow on `m_p = n_p,alpha - n_p,beta` (NOT S^2-symmetric, see caveats).
+
+### Expressivity vs rank (% of correlation energy, spin-summed number Jastrow)
+
+{{GATE}}
+
+Cells are lowest-found; a few cells are not monotone in rank (e.g. H6 2Re orb r=3 < r=2.. it is a local-minimum
+artefact of L-BFGS multistart, not physics); a larger family cannot be worse, so read them as lower bounds.
+
+### Gate summary, rank <= 4, vs CISD / CCSD / CCSD(T) (same systems)
+
+{{TABLES}}
+
+CCSD/CCSD(T) are ferric's (`run_ccsd_t`, RI reference with `def2-universal-jkfit`, so ~1e-5-1e-4 Eh density-fitting
+error vs exact integrals; N2 2Re CCSD did not converge). Values above 100 % are not variational: CCSD/CCSD(T) at 2 Re
+overshoot FCI; the Jastrow-Slater numbers are strict upper bounds. CISD is exact on the same integrals.
+
+### Basis dependence control (is "local" doing the work?)
+
+H6/STO-3G, Phi free, 10 starts with large orbital noise: canonical-MO J basis 0.0 % (r=2), 0.0 % (r=3), 13.9 %
+(full) vs Boys 62.6 / 91.1 / 98.8 %, Lowdin 63.0 / 91.4 / 99.0 %. H2O/STO-3G: MO basis 0.0 / 0.0 / 0.0 %, Boys
+90.0 / 94.6 / 98.9 %. (`t5`-style script inline in the session; same numbers in `data/gate2_basis_mo.jsonl`,
+`data/gate2_basis_lowdin.jsonl` for the default-noise runs.) Caveat: "0.0" means HF is an exact stationary point
+the optimiser never left in 10 starts, not a proof that no better point exists.
+
+### Spin-resolved Jastrow and <S^2>
+
+`data/spin_check.txt`: spin ansatz H6/Re rank 2 <S^2> = 0.003 (91.9 %), N2/Re rank 2 0.008, H2O/Re rank 2 7e-5, but
+**N2 at 2Re rank 1: <S^2> = 2.89 for the 96.9 %**: the m-channel Jastrow broke spin symmetry (UHF-like). Those
+"spin" numbers at stretched geometry are not singlet energies; I do not count them toward the gate.
+
+### HS/Gauss-Hermite quadrature and NOCI (phase 2)
+
+Implemented in `hsj_hs.py`: every factor `exp(-lam/2 (v.n)^2)` (either sign of lam) becomes `q` Gauss-Hermite nodes
+whose operators `exp(i sqrt(lam) t v.n)` / `exp(sqrt(-lam) t v.n)` are one-body and *diagonal in the local basis*,
+so each node is just a row-scaled orbital matrix `diag(d_K) C`: K = q^r non-orthogonal complex determinants and
+the energy is generalised Wick/Lowdin (`S_KL = det(X^dag Y)^2`, transition density `Y (X^dag Y)^-1 X^dag`, J and K
+builds batched). Verification (command: `python run_hs.py data/hs_sto3g.jsonl H6:sto-3g:1.0:3 ...`):
+
+1. NOCI energy equals the energy of the same quadrature state expanded in the FCI basis (`fci_amplitudes` +
+   sigma) to <= 1e-13 Eh for every case (column last: this proves the Wick/NOCI formulas, independent of q).
+2. The quadrature state converges to the exact brute-force state; q needed for the energy to agree with the
+   brute-force `D Phi` energy:
+
+{{HS}}
+
+`max sqrt|lam| range(v.n)` is the width the Gaussian has to resolve; q grows with it (N2 2Re rank 3 is not
+converged to 1e-6 at q=12). Any finite q is itself a valid variational state (E_q >= E_FCI always), so the
+"verify to 1e-8" is about reproducing the *brute-force* ansatz, not about being variational. The brief's
+"q <= 8" is met for ~1e-6 Eh agreement at equilibrium (rank 3: q = 7; H2O rank 4: q = 5) but **not** for 1e-8
+(rank 3 needs q = 9-12, H6 rank 4 q = 12) and not at 2Re for N2.
+
+Cost model: K = q^r determinants, K^2 pair evaluations at O(n^3 + n^4) each (J/K builds); measured 4.2 s for
+K = 1000 (n=6, numpy, one core). Honest note: for these toy systems K (up to 20736) is *larger than the FCI
+dimension* (400 determinants for H6/STO-3G), so the quadrature route has no advantage here; the claim is
+scaling in n at fixed (q, r), which was not measured beyond n = 12 (no case where FCI is unaffordable was run).
+No exploitation of the structure that `S_KL` depends only on node differences was attempted.
+
+{{VERDICT}}
