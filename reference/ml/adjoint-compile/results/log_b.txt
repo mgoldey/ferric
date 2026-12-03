@@ -1,0 +1,69 @@
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:135: RuntimeWarning: invalid value encountered in divide
+  t = inj("t", K / Dl)
+H2O mp2 frob   {1e-06: 62, 1e-05: 50, 0.0001: 42} 0s
+H2O mp2 naf    {1e-06: 62, 1e-05: 50, 0.0001: 42} 0s
+H2O mp2 naf_d  {1e-06: 62, 1e-05: 54, 0.0001: 38} 1s
+H2O mp2 adj    {1e-06: 58, 1e-05: 48, 0.0001: 40} 1s
+H2O mp2 adj2   {1e-06: 64, 1e-05: 60, 0.0001: 36} 3s
+H2O mp2 oracle {1e-06: 58, 1e-05: 46, 0.0001: 40} 3s
+H2O mp2 adjmid {1e-06: 62, 1e-05: 50, 0.0001: 40}
+done H2O mp2 4s
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:135: RuntimeWarning: invalid value encountered in divide
+  t = inj("t", K / Dl)
+NH3 mp2 frob   {1e-06: 64, 1e-05: 58, 0.0001: 50} 0s
+NH3 mp2 naf    {1e-06: 64, 1e-05: 58, 0.0001: 50} 1s
+NH3 mp2 naf_d  {1e-06: 74, 1e-05: 64, 0.0001: 42} 1s
+NH3 mp2 adj    {1e-06: 66, 1e-05: 52, 0.0001: 44} 1s
+NH3 mp2 adj2   {1e-06: 70, 1e-05: 58, 0.0001: 40} 6s
+NH3 mp2 oracle {1e-06: 70, 1e-05: 52, 0.0001: 40} 6s
+NH3 mp2 adjmid {1e-06: 82, 1e-05: 62, 0.0001: 44}
+done NH3 mp2 7s
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:135: RuntimeWarning: invalid value encountered in divide
+  t = inj("t", K / Dl)
+C2H4 mp2 frob   {1e-06: 118, 1e-05: 96, 0.0001: 84} 1s
+C2H4 mp2 naf    {1e-06: 118, 1e-05: 96, 0.0001: 84} 2s
+C2H4 mp2 naf_d  {1e-06: 130, 1e-05: 108, 0.0001: 76} 3s
+C2H4 mp2 adj    {1e-06: 116, 1e-05: 96, 0.0001: 80} 4s
+C2H4 mp2 adj2   {1e-06: 100, 1e-05: 90, 0.0001: 80} 14s
+C2H4 mp2 oracle {1e-06: 104, 1e-05: 98, 0.0001: 72} 14s
+C2H4 mp2 adjmid {1e-06: 134, 1e-05: 98, 0.0001: 80}
+done C2H4 mp2 15s
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:179: RuntimeWarning: invalid value encountered in divide
+  t1 = inj("t1", v * (-1.0) / Dl)
+H2O mp3 frob   {1e-06: 80, 1e-05: 80, 0.0001: 66} 3s
+H2O mp3 naf    {1e-06: 84, 1e-05: 84, 0.0001: 84} 6s
+H2O mp3 naf_d  {1e-06: 84, 1e-05: 84, 0.0001: 84} 10s
+H2O mp3 adj    {1e-06: 82, 1e-05: 74, 0.0001: 54} 13s
+H2O mp3 adj2   {1e-06: 84, 1e-05: 74, 0.0001: 74} 77s
+H2O mp3 oracle {1e-06: 78, 1e-05: 74, 0.0001: 56} 81s
+H2O mp3 adjmid {1e-06: 84, 1e-05: 74, 0.0001: 56}
+done H2O mp3 85s
+H2O ccd frob   {1e-06: 80, 1e-05: 80, 0.0001: 68} 46s
+H2O ccd naf    {1e-06: 84, 1e-05: 84, 0.0001: 84} 78s
+H2O ccd naf_d  {1e-06: 84, 1e-05: 84, 0.0001: 84} 115s
+H2O ccd adj    {1e-06: 84, 1e-05: 76, 0.0001: 60} 152s
+H2O ccd adjmid {1e-06: 84, 1e-05: 76, 0.0001: 60}
+done H2O ccd 194s
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:179: RuntimeWarning: invalid value encountered in divide
+  t1 = inj("t1", v * (-1.0) / Dl)
+NH3 mp3 frob   {1e-06: 96, 1e-05: 88, 0.0001: 78} 13s
+NH3 mp3 naf    {1e-06: 98, 1e-05: 98, 0.0001: 98} 25s
+NH3 mp3 naf_d  {1e-06: 98, 1e-05: 98, 0.0001: 98} 37s
+NH3 mp3 adj    {1e-06: 96, 1e-05: 86, 0.0001: 66} 49s
+NH3 mp3 adj2   {1e-06: 90, 1e-05: 76, 0.0001: 74} 261s
+NH3 mp3 oracle {1e-06: 86, 1e-05: 76, 0.0001: 58} 271s
+NH3 mp3 adjmid {1e-06: 98, 1e-05: 86, 0.0001: 66}
+done NH3 mp3 281s
+NH3 ccd frob   {1e-06: 96, 1e-05: 92, 0.0001: 80} 116s
+NH3 ccd naf    {1e-06: 98, 1e-05: 98, 0.0001: 98} 208s
+NH3 ccd naf_d  {1e-06: 98, 1e-05: 98, 0.0001: 98} 293s
+NH3 ccd adj    {1e-06: 96, 1e-05: 88, 0.0001: 68} 383s
+NH3 ccd adjmid {1e-06: 98, 1e-05: 88, 0.0001: 68}
+done NH3 ccd 495s
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:179: RuntimeWarning: invalid value encountered in divide
+  t1 = inj("t1", v * (-1.0) / Dl)
+C2H4 mp3 frob   {1e-06: 168, 1e-05: 152, 0.0001: 136} 56s
+C2H4 mp3 naf    {1e-06: 168, 1e-05: 168, 0.0001: 168} 101s
+C2H4 mp3 naf_d  {1e-06: 168, 1e-05: 168, 0.0001: 168} 146s
+C2H4 mp3 adj    {1e-06: 168, 1e-05: 152, 0.0001: 120} 192s
+Killed

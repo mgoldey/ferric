@@ -1,0 +1,3 @@
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:179: RuntimeWarning: invalid value encountered in divide
+  t1 = inj("t1", v * (-1.0) / Dl)
+setup 1s
