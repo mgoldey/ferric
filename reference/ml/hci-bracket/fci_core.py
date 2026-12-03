@@ -8,6 +8,7 @@ A selected space is just a boolean mask on that grid, so the variance
 whole first-order interacting space, as HCI does) and any lower bound can be
 checked against the FCI oracle.
 """
+
 from __future__ import annotations
 
 import itertools
@@ -35,7 +36,11 @@ def integrals(name):
     elif name.startswith("n2_"):  # n2_<r in A>
         r = float(name[3:])
         mol = Molecule.from_arrays(["N", "N"], [[0, 0, 0], [0, 0, r]])
-        n_core, n_act, na = 2, 12, 5  # 6-31G: 18 orbitals, 2 core frozen, top 4 virtuals dropped
+        n_core, n_act, na = (
+            2,
+            12,
+            5,
+        )  # 6-31G: 18 orbitals, 2 core frozen, top 4 virtuals dropped
     else:
         raise ValueError(name)
     bs = BasisSet.bundled("6-31g")
