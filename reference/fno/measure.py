@@ -3,8 +3,8 @@
 
     python3 reference/fno/measure.py accuracy [system ...]   # runs ferric, writes runs/
     python3 reference/fno/measure.py stages                  # CCSD and (T) stage times
-    python3 reference/fno/measure.py summary accuracy_cc-pvtz.jsonl
-    python3 reference/fno/measure.py reaction accuracy_cc-pvtz.jsonl
+    python3 reference/fno/measure.py summary reference/fno/accuracy_cc-pvtz.jsonl
+    python3 reference/fno/measure.py reaction reference/fno/accuracy_cc-pvtz.jsonl
 
 `accuracy` and `stages` need the release `ferric` binary of this checkout and print
 one JSON line per run. `summary` and `reaction` read those lines.
@@ -157,9 +157,8 @@ def load(paths):
 def summary(paths):
     by = load(paths)
     print("system  nv  " + "  ".join(TAGS) + "   (virtuals kept / error in mHa)")
-    for xyz in TZ_SYSTEMS:
-        if xyz not in by:
-            continue
+    # Committed systems first, in their order, then any extra system the input holds.
+    for xyz in [x for x in TZ_SYSTEMS if x in by] + sorted(set(by) - set(TZ_SYSTEMS)):
         ref = by[xyz]["full"]
         e_ref = ref["ccsd"] + ref["t"]
         cells = []

@@ -57,6 +57,12 @@ def test_truncation_is_reported_and_folded_in(water):
     assert corrected < raw
     assert corrected < 3e-3
     assert "fno" in "".join(a["name"] for a in r.certificate["approximations"])
+    # Serialized results keep the FNO block (and None for a canonical result).
+    from ferric import serialize
+
+    for arrays in (False, True):
+        assert serialize.to_dict(r, arrays=arrays)["fno"] == f
+        assert serialize.to_dict(full, arrays=arrays)["fno"] is None
 
 
 def test_bad_arguments_are_value_errors(water):

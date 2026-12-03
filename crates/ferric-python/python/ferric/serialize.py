@@ -78,6 +78,10 @@ _SCALARS = (bool, int, float, str, type(None))
 # list, which JSON can hold (``DfMoBatches.aux_range``).
 _PAIR_FIELDS = frozenset({"aux_range"})
 
+# Getters that return a dict (or None): written through ``_plain``. ``fno`` is
+# ``CcResult.fno``, None for a canonical result and a dict when FNO truncation ran.
+_STRUCTURED_FIELDS = frozenset({"certificate", "fno"})
+
 
 def _is_int_pair(value: Any) -> bool:
     return (
@@ -491,7 +495,7 @@ def to_dict(obj: Any, arrays: bool = False) -> dict[str, Any]:
             continue
         if isinstance(value, np.generic):
             value = value.item()
-        if name == "certificate":
+        if name in _STRUCTURED_FIELDS:
             out[name] = _plain(value)
         elif isinstance(value, _SCALARS):
             out[name] = value
