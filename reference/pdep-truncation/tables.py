@@ -181,3 +181,12 @@ def binding_ratio():
             if x["basis"] == "pdep_static" and (x["mode"] == "threshold" or x["param"] >= 0.6):
                 rat.append(abs(x["d_bind_mp2"]) / abs(x["d_tot_mp2"]))
     return len(rat), float(np.median(rat)), [float(v) for v in np.percentile(rat, [25, 75])], float(np.max(rat)), float(np.min(rat))
+
+
+def t_spectrum():
+    rows = json.load(open("results/spectrum.json"))
+    ks = [k for k in rows[0] if k.startswith("n(")]
+    L = ["| system | basis | naux | x_max | " + " | ".join(ks) + " |", "|---|---|---|---|" + "---|" * len(ks)]
+    for r in rows:
+        L.append(f"| {r['system']} | {r['basis']} | {r['naux']} | {r['x_max']:.2f} | " + " | ".join(str(r[k]) for k in ks) + " |")
+    return "\n".join(L)

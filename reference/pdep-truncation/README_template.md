@@ -17,9 +17,9 @@
 - It is a different axis from PNO/FNO and **does not scale like them**. The PDEP mode count grows linearly with
   system size (about 5-7 / 7-12 / 11-14 modes per occupied orbital at 200 / 20 / 2 µEh per orbital, water clusters
   up to 20 occupied orbitals and alkanes up to 25), and the kept fraction M/naux stays at 0.5-0.6 (100 µEh) and
-  0.6-0.7 (10 µEh) from cc-pVDZ to cc-pVQZ for water. PNO dimensions per pair *saturate* (mean n_PNO per pair falls from 14 to 7 going from H2O to
-  (H2O)4 at fixed T_cutPNO 1e-7, with the error per orbital staying at 75-98 µEh) because they exploit locality; PDEP modes (as computed here, dense
-  eigenvectors) do not.
+  0.6-0.7 (10 µEh) from cc-pVDZ to cc-pVQZ for water. PNO dimensions per pair *saturate* (mean n_PNO per pair, averaged over all pairs, falls from 14 to 7 going from H2O to
+  (H2O)4 at fixed T_cutPNO 1e-7 while the largest pair stays at 19-20 and the error per orbital stays at 75-98 µEh;
+  the signature of locality). PDEP modes (as computed here, dense eigenvectors) show no such saturation.
 - The two are complementary: PNO and PDEP errors **add** (combined error equals the sum to 3 digits), so
   a PDEP projector that costs 20-90 µEh is nearly free next to a standard PNO threshold (2 mEh in (H2O)4 at
   T_cutPNO 1e-7).
@@ -123,6 +123,16 @@ The kept fraction does not fall with basis size (0.5-0.6 at 100 µEh, 0.6-0.7 at
 the absolute number of modes grows with naux. (The apparent PDEP advantage at 10 µEh in cc-pVTZ, 0.61-0.69 against
 NAF's 0.83-0.85, is one grid point of a non-monotone curve; the head-to-head table above is the fair comparison.) For larger bases the dielectric spectrum does not become
 more compressible within the aux basis.
+
+Is there a basis-set-independent core of dielectric modes? The number of static modes with eigenvalue
+`x_k = λ_k − 1 ≥ τ` (`spectrum.py`):
+
+{{spectrum}}
+
+The count at the coarse threshold (τ = 1e-2) grows more slowly than naux (H2O: 36, 71, 91 for DZ, TZ, QZ, against naux
+84, 141, 242), which is what a basis-converging dielectric response would do, but the modes that matter for 10-100
+µEh (τ ≤ 1e-3 to 1e-4) still grow roughly like naux over this range (51, 102, 160 at 1e-3). Nothing here shows a
+basis-independent count within DZ-QZ; I did not go to larger bases.
 
 Locality of the PDEP subspace (`locality.py`, 60% of the modes). The eigenmodes themselves are delocalised
 (rms radius 2.1 Å in a 5.6 Å water stack, 2.4 Å in C6H14), but individual eigenvectors of near-degenerate
