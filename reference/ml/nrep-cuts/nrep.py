@@ -90,6 +90,38 @@ class T2Space:
         self.n3 = k
         self.nz = self.nD + self.n3
         self._maps = {}
+        self._build_nulls()
+
+    def _build_nulls(self):
+        """State-independent null vectors of M1 and M2 on a fixed-(Na,Nb) sector:
+        sum_{k in s} a+_p a+_k a_k = a+_p n_s -> N_s a+_p, so  Nb*sum_{k in alpha} B[p,k,k] - Na*sum_{k in beta} B[p,k,k] = 0.
+        Without removing them the PSD cones have no interior and the interior-point solver stalls."""
+        from scipy.linalg import null_space
+        sp, n = self.sp, self.n
+        pos = {tuple(o): i for i, o in enumerate(self.ops)}
+        self.W = []
+        self.nnull = 0
+        for ci, idx in enumerate(self.classes):
+            loc = {g: j for j, g in enumerate(idx)}
+            vs = []
+            for p in range(n):
+                v = np.zeros(len(idx))
+                for k in range(n):
+                    if k == p:
+                        continue
+                    w = sp.nb if sp.spin[k] == 0 else -sp.na
+                    key, sgn = ((p, k, k), 1.0) if p < k else ((k, p, k), -1.0)
+                    g = pos[key]
+                    if g in loc:
+                        v[loc[g]] += w * sgn
+                if np.abs(v).max() > 0:
+                    vs.append(v)
+            if vs:
+                W = null_space(np.array(vs))
+                self.nnull += len(idx) - W.shape[1]
+            else:
+                W = np.eye(len(idx))
+            self.W.append(W)
 
     # ---- vectorised element lookups -> (z index, sign); index -1 / sign 0 when the element is 0
     def look2(self, c, b):
@@ -116,9 +148,11 @@ class T2Space:
         return np.where(ok, v + self.nD, -1), np.where(ok, s1 * s2, 0.0)
 
     # ---- contraction constraint  sum_k G3[pqk,rsk] = (N-2) D[pq,rs]   (rows over unique (g1<=g2) pairs)
-    def contraction(self):
+    def contraction(self, spin_resolved=True):
+        """sum_{k in s} Gamma3[pqk,rsk] = (N_s - n_s(pq)) D[pq,rs] for s = alpha, beta (their sum is the total-N
+        contraction; the spin-resolved pair is valid for a fixed (Na,Nb) sector and strictly stronger)."""
         sp, n = self.sp, self.n
-        rows, cols, vals = [], [], []
+        groups = [(0, range(0, sp.r), sp.na), (1, range(sp.r, n), sp.nb)] if spin_resolved else [(None, range(n), sp.N - 2)]
         pairs = []
         for idx in sp.gblocks:
             for a, i in enumerate(idx):
@@ -126,17 +160,24 @@ class T2Space:
                     pairs.append((i, j))
         pairs = np.array(pairs)
         P = len(pairs)
-        for k in range(n):
-            c = np.stack([sp.pp[pairs[:, 0]], sp.pq[pairs[:, 0]], np.full(P, k)], axis=1)
-            b = np.stack([sp.pp[pairs[:, 1]], sp.pq[pairs[:, 1]], np.full(P, k)], axis=1)
-            v, s = self.look3(c, b)
-            m = v >= 0
-            rows.append(np.where(m)[0]); cols.append(v[m]); vals.append(s[m])
-        # - (N-2) D
-        v = self.dvar[pairs[:, 0], pairs[:, 1]]
-        rows.append(np.arange(P)); cols.append(v); vals.append(np.full(P, -(self.N - 2.0)))
-        A = sps.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(P, self.nz)).tocsr()
-        return A
+        blocks = []
+        for sgrp, ks, Ns in groups:
+            rows, cols, vals = [], [], []
+            for k in ks:
+                c = np.stack([sp.pp[pairs[:, 0]], sp.pq[pairs[:, 0]], np.full(P, k)], axis=1)
+                b = np.stack([sp.pp[pairs[:, 1]], sp.pq[pairs[:, 1]], np.full(P, k)], axis=1)
+                v, s = self.look3(c, b)
+                m = v >= 0
+                rows.append(np.where(m)[0]); cols.append(v[m]); vals.append(s[m])
+            v = self.dvar[pairs[:, 0], pairs[:, 1]]
+            if sgrp is None:
+                coef = np.full(P, -(self.N - 2.0))
+            else:
+                nsp = (sp.spin[sp.pp[pairs[:, 0]]] == sgrp).astype(int) + (sp.spin[sp.pq[pairs[:, 0]]] == sgrp)
+                coef = -(Ns - nsp).astype(float)
+            rows.append(np.arange(P)); cols.append(v); vals.append(coef)
+            blocks.append(sps.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(P, self.nz)).tocsr())
+        return sps.vstack(blocks).tocsr()
 
     # ---- the M1 / M2 affine maps per class:  vec(M) = A z + c
     def map(self, kind, ci):
@@ -212,7 +253,7 @@ class T2Space:
                 A, c = self.map(kind, ci)
                 d = len(idx)
                 M = (A @ z + c).reshape(d, d)
-                out[(kind, ci)] = 0.5 * (M + M.T)
+                out[(kind, ci)] = 0.5 * (M + M.T)  # full (unreduced) matrix
         return out
 
     def dims(self):
@@ -243,7 +284,7 @@ def cut_rows(T2, kind, ci, vecs):
     return np.asarray(R), W @ c
 
 
-def solve_master(prob, T2, cuts=(), subspaces=(), full=(), solver="CLARABEL", verbose=False, tol=1e-9, max_iter=500):
+def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, solver="CLARABEL", verbose=False, tol=1e-9, max_iter=500, **kw):
     """min tr(K D) s.t. DQG cone, Gamma3 contraction, plus
        cuts:      list of (kind, ci, vec)       scalar  vec^T M vec >= 0
        subspaces: list of (kind, ci, Vmat d x m)  PSD   V^T M V >> 0
@@ -266,12 +307,17 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), solver="CLARABEL", ve
             E = Qm[idx][:, idx]; cons.append((E + E.T) / 2 >> 0)
     for idx in sp.hblocks:
         E = Gm[idx][:, idx]; cons.append((E + E.T) / 2 >> 0)
-    cons.append(T2.contraction() @ z == 0)
-    for kind in full:
+    cons.append(T2.contraction(spin_resolved) @ z == 0)
+    for kc in full:
+        kind, only = (kc, None) if isinstance(kc, str) else kc
         for ci, idx in enumerate(T2.classes):
+            if only is not None and ci != only:
+                continue
             A, c = T2.map(kind, ci); d = len(idx)
             Mx = cp.reshape(A @ z + c, (d, d), order="C")
-            cons.append((Mx + Mx.T) / 2 >> 0)
+            Wc = T2.W[ci]
+            Mr = Wc.T @ ((Mx + Mx.T) / 2) @ Wc
+            cons.append((Mr + Mr.T) / 2 >> 0)
     if cuts:
         rows, ks = [], []
         by = {}
@@ -291,14 +337,16 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), solver="CLARABEL", ve
     for b, idx in enumerate(sp.gblocks):
         obj = obj + cp.sum(cp.multiply(prob.Kg[np.ix_(idx, idx)], Dvars[b]))
     pr = cp.Problem(cp.Minimize(obj), cons)
-    pr.solve(solver=solver, verbose=verbose, tol_gap_abs=tol, tol_gap_rel=tol, tol_feas=tol, max_iter=max_iter)
+    pr.solve(solver=solver, verbose=verbose, **(dict(tol_gap_abs=tol, tol_gap_rel=tol, tol_feas=tol, max_iter=max_iter) if solver == "CLARABEL" else dict(eps=tol, max_iters=200000)), **kw)
     zval = np.asarray(z.value) if z.value is not None else None
     return dict(e=prob.e_core + pr.value if pr.value is not None else None, z=zval, status=pr.status, time=time.time() - t0)
 
 
 def min_eigs(T2, z):
+    """per (kind, class): eigenvalues and eigenvectors of the null-space-reduced matrix, vectors lifted to the operator space."""
     out = {}
-    for key, M in T2.M_blocks(z).items():
-        w, U = np.linalg.eigh(M)
-        out[key] = (w, U)
+    for (kind, ci), M in T2.M_blocks(z).items():
+        W = T2.W[ci]
+        w, U = np.linalg.eigh(W.T @ M @ W)
+        out[(kind, ci)] = (w, W @ U)
     return out
