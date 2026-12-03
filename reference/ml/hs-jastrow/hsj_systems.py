@@ -54,6 +54,8 @@ def load(name, basis, scale=1.0, frozen_core=None, local="boys"):
     if local == "boys":
         loc = ferric.boys_localize(mol, bs, Cact, max_iter=500)
         Cl = np.array(loc.c_loc())
+    elif local == "mo":
+        Cl = Cact  # J diagonal in the canonical RHF MO basis (control: Jastrow cannot act on HF here)
     elif local == "lowdin":
         assert nc == 0
         w, v = np.linalg.eigh(S)
