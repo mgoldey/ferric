@@ -54,7 +54,8 @@ SELECTIONS = {
 
 
 def summarize(rows, label=""):
-    out = {}
+    out = {"n_diverged": sum(1 for r in rows if r.get("diverged"))}
+    rows = [r for r in rows if not r.get("diverged")]
     for name, sel in SELECTIONS.items():
         rs = [r for r in rows if sel(r)]
         if len(rs) < 3:
@@ -122,7 +123,11 @@ def run_implicit(mol, meth, n, seed):
         kind, params, fn = approx.random_approx(rng, x)
         dx = fn(x) - x
         hooks = {site: fn}
-        t2 = progs.solve_cc_hooked(res, base, hooks)
+        try:
+            t2 = progs.solve_cc_hooked(res, base, hooks)
+        except RuntimeError:  # the approximated residual has no converged solution
+            rows.append(dict(site=site, kind=kind, diverged=True, pred1=0.0, naive=0.0, actual=float("nan"), rel=0.0, params={}))
+            continue
         actual = progs.eager(en, t2, *base, hooks=hooks) - val
         pred1 = float((gtot[nb + j] * dx).sum())
         naive = float((gnaive[nb + j] * dx).sum())
