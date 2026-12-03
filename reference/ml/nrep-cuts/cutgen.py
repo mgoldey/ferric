@@ -4,7 +4,7 @@ Writes cache/<system>_<x>_<mode>_b<batch>.json (+ .npz with the cut operators)."
 import sys, os, json, time, numpy as np
 import systems as S, nrep
 
-CACHE = "/home/user/ferric-ml/ms-nrep-cuts/cache"
+CACHE = "/home/user/ferric-ml/ms-nrep-cuts/cache" + (("_" + os.environ["NREP_TAG"]) if os.environ.get("NREP_TAG") else "")
 os.makedirs(CACHE, exist_ok=True)
 
 def load(name, x):

@@ -291,6 +291,21 @@ def _qg_maps(prob):
     return _probe_cache[key]
 
 
+def sub_map(A, c, V):
+    """Affine map of the slice matrix V^T M V (flattened row-major) without forming kron(V, V):
+    row (i,j) = v_i^T (A z + c)_{mat} v_j."""
+    d, m = V.shape
+    nz = A.shape[1]
+    S = np.zeros((m, m, nz))
+    A3 = A.tocsr()
+    for j in range(m):
+        P = sps.kron(sps.identity(d), sps.csr_matrix(V[:, j][None, :]), format="csr")  # (d, d*d)
+        PA = P @ A3                                   # (d, nz): sum_b A[(a,b),k] v_j[b]
+        S[:, j, :] = V.T @ PA.toarray() if sps.issparse(PA) else V.T @ PA
+    C = c.reshape(d, d)
+    return S.reshape(m * m, nz), (V.T @ C @ V).reshape(-1)
+
+
 def cut_rows(T2, kind, ci, vecs):
     """Rows R (m x nz) and constants k (m,) with  <O_i^+ O_i> = R_i z + k_i  for unit vectors vecs (m x d)."""
     A, c = T2.map(kind, ci)
@@ -300,7 +315,10 @@ def cut_rows(T2, kind, ci, vecs):
     return np.asarray(R), W @ c
 
 
-def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, solver="CLARABEL", verbose=False, tol=1e-9, max_iter=500, **kw):
+def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, solver=None, verbose=False, tol=None, max_iter=500, **kw):
+    import os
+    solver = solver or os.environ.get("NREP_SOLVER", "CLARABEL")
+    tol = tol or float(os.environ.get("NREP_TOL", "1e-9" if solver == "CLARABEL" else "1e-5"))
     """min tr(K D) s.t. DQG cone, Gamma3 contraction, plus
        cuts:      list of (kind, ci, vec)       scalar  vec^T M vec >= 0
        subspaces: list of (kind, ci, Vmat d x m)  PSD   V^T M V >> 0
@@ -352,8 +370,8 @@ def solve_master(prob, T2, cuts=(), subspaces=(), full=(), spin_resolved=True, s
         cons.append(R @ z + k >= 0)
     for kind, ci, V in subspaces:
         A, c = T2.map(kind, ci); d = len(T2.classes[ci]); m = V.shape[1]
-        KV = np.kron(V, V)  # (d*d, m*m) row-major compatible with (d,d).ravel()
-        Mx = cp.reshape((KV.T @ A) @ z + KV.T @ c, (m, m), order="C")
+        Ssub, csub = sub_map(A, c, V)
+        Mx = cp.reshape(Ssub @ z + csub, (m, m), order="C")
         cons.append((Mx + Mx.T) / 2 >> 0)
     obj = 0
     for b, idx in enumerate(sp.gblocks):
