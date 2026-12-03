@@ -1,0 +1,32 @@
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:131: RuntimeWarning: invalid value encountered in divide
+  t = inj("t", K / Dl)
+H2O mp2 frob   {1e-06: 62, 1e-05: 50} 0s
+H2O mp2 naf    {1e-06: 62, 1e-05: 50} 0s
+H2O mp2 naf_d  {1e-06: 62, 1e-05: 54} 0s
+H2O mp2 adj    {1e-06: 58, 1e-05: 48} 1s
+H2O mp2 adjmid {1e-06: 62, 1e-05: 50}
+done H2O mp2 1s
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:175: RuntimeWarning: invalid value encountered in divide
+  t1 = inj("t1", v * (-1.0) / Dl)
+H2O mp3 frob   {1e-06: 80, 1e-05: 80} 3s
+H2O mp3 naf    {1e-06: 84, 1e-05: 84} 7s
+H2O mp3 naf_d  {1e-06: 84, 1e-05: 84} 11s
+H2O mp3 adj    {1e-06: 82, 1e-05: 74} 15s
+H2O mp3 adjmid {1e-06: 84, 1e-05: 74}
+done H2O mp3 19s
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:131: RuntimeWarning: invalid value encountered in divide
+  t = inj("t", K / Dl)
+NH3 mp2 frob   {1e-06: 64, 1e-05: 58} 0s
+NH3 mp2 naf    {1e-06: 64, 1e-05: 58} 1s
+NH3 mp2 naf_d  {1e-06: 74, 1e-05: 64} 1s
+NH3 mp2 adj    {1e-06: 66, 1e-05: 52} 1s
+NH3 mp2 adjmid {1e-06: 82, 1e-05: 62}
+done NH3 mp2 1s
+/home/user/ferric/.claude/worktrees/ms-adjoint-compile/reference/ml/adjoint-compile/progs.py:175: RuntimeWarning: invalid value encountered in divide
+  t1 = inj("t1", v * (-1.0) / Dl)
+NH3 mp3 frob   {1e-06: 96, 1e-05: 88} 13s
+NH3 mp3 naf    {1e-06: 98, 1e-05: 98} 24s
+NH3 mp3 naf_d  {1e-06: 98, 1e-05: 98} 36s
+NH3 mp3 adj    {1e-06: 96, 1e-05: 86} 48s
+NH3 mp3 adjmid {1e-06: 98, 1e-05: 86}
+done NH3 mp3 61s
