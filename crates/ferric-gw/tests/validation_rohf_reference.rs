@@ -20,7 +20,8 @@
 //!
 //! References: `scripts/validation/gen_rohf_semicanonical.py` →
 //! `testdata/reference/validation/rohf_semicanonical/<system>_cc-pvdz.json`
-//! (U-RPA with gen_urpa.py's recipe, U-G0W0 with gen_gw.py's, U-MP2 doubles in
+//! (U-RPA with gen_urpa.py's recipe, U-G0W0 against its grid-free `exact` block,
+//! `--u-g0w0-exact-only`; U-MP2 doubles in
 //! numpy on URPA's Cholesky ovL, cross-checked against PySCF DFUMP2 to ≤2.8e-17).
 //!
 //! # U-MP2: doubles only, NOT ROMP2
@@ -108,8 +109,13 @@ const TOL_EPS: f64 = 5e-9;
 const TOL_E_RPA: f64 = 1e-10;
 // U-MP2 E_c (doubles): 8.7e-12.
 const TOL_E_MP2: f64 = 1e-10;
-// U-G0W0 QP energies: 1.5e-5 (OH beta; OH's degenerate pi hole, as in the
-// U-G0W0@UHF row); CH3 <= 1.3e-6.
+// U-G0W0 QP energies, against the grid-free `exact` block (exact U-dRPA
+// pole-sum Sigma_c at the Pade nodes, which ferric's product-rule Sigma_c
+// reproduces since eb143ecc). Until 2026-12-03 the bar was on PySCF's plain
+// nw = 100 sum, which misses the exact Sigma_c on OH's highest beta window
+// state by 6.4e-5 Ha and failed this bar from then on. The bar is unchanged;
+// see the measurements printed by the run (2026-12-03: OH beta 1.3e-6 at the
+// LUMO+3, the rest <= 1e-8 Ha).
 const TOL_QP: f64 = 5e-5;
 const TOL_ENUC: f64 = 1e-9;
 /// A reference ferric must MISS is missed by at least this multiple of the bar.
@@ -489,14 +495,14 @@ fn semicanonical_case(system: &str) {
         &ctx,
         "U-G0W0 eps_qp alpha",
         res.eps_qp_a.as_slice().unwrap(),
-        &vec_f64(r, "/semicanonical/u_g0w0/alpha/eps_qp", &ctx),
+        &vec_f64(r, "/semicanonical/u_g0w0/alpha/exact/eps_qp", &ctx),
         TOL_QP,
     );
     check_vec(
         &ctx,
         "U-G0W0 eps_qp beta",
         res.eps_qp_b.as_slice().unwrap(),
-        &vec_f64(r, "/semicanonical/u_g0w0/beta/eps_qp", &ctx),
+        &vec_f64(r, "/semicanonical/u_g0w0/beta/exact/eps_qp", &ctx),
         TOL_QP,
     );
     assert_misses(

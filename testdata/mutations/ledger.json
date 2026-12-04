@@ -110,13 +110,13 @@
         "BASIS_COVERAGE_ONLY": "def2-svp+def2-svp-rifit/h2o"
       },
       "result": {
-        "patch_sha256": "27a7d38dd935e48c2d4279a9c45d4c7f4684fe7989d5d64959dcb01e91d4e5e6",
-        "base_commit": "ab19ac3fc3c020619c7604c5e470e7cef66a8676",
+        "patch_sha256": "f8f059ac7b1a96af1bede004e819dbc2d248191422d1f7044352e079de1780f2",
+        "base_commit": "6d095e4f13c449f1754b6ac6985ebd78f94472fa",
         "failing_test": "auxiliary_sets_match_pyscf_rimp2",
-        "assertion": "crates/ferric-mp2/tests/common/basis_coverage.rs:244",
+        "assertion": "crates/ferric-mp2/tests/common/basis_coverage.rs:243",
         "message": "1 of 1 rimp2 cases failed:",
         "baseline_run": true,
-        "date": "2026-11-11"
+        "date": "2026-12-03"
       }
     },
     {
@@ -190,13 +190,13 @@
       "evidence": "crates/ferric-mp2/tests/validation_scs_mp2.rs",
       "test": "scs_mp2_h2o_vs_numpy",
       "result": {
-        "patch_sha256": "1af546c3490db2ae677c70cee54e8e3e514646a7bd28f4b322e04132c0062334",
-        "base_commit": "3c49625213f684d0d2ae9d997b5732bc7c253ae3",
+        "patch_sha256": "3dfc518425cf21f9e1e94af14b15063a00175735ae98bd426694d0665f3dda40",
+        "base_commit": "6d095e4f13c449f1754b6ac6985ebd78f94472fa",
         "failing_test": "scs_mp2_h2o_vs_numpy",
-        "assertion": "crates/ferric-mp2/tests/validation_scs_mp2.rs:125",
+        "assertion": "crates/ferric-mp2/tests/validation_scs_mp2.rs:120",
         "message": "h2o/aug-cc-pvdz: E_OS -0.110952415878 vs reference -0.165151822534 (|d| 5.42e-2 >= 1.0e-10)",
         "baseline_run": true,
-        "date": "2026-11-13"
+        "date": "2026-12-03"
       }
     },
     {

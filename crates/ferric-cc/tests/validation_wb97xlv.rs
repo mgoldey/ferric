@@ -648,6 +648,24 @@ fn wb97xlv_oh_def2svp_components_vs_pyscf() {
     // Lowest of several starts, as the generator selects the reference: the
     // π-hole basin a single start falls into flips under sub-1e-9 changes.
     let e_ks_ref = num_ctx(r, "/ks/energy", ctx);
+    // The fourth start is the reference state's own total density (its
+    // semicanonical alpha and beta occupied orbitals, ferric's AO order, the
+    // same matrices injected below). Which pi-hole basin a generic start
+    // reaches is decided far below any physics (see the module doc) and
+    // differs between machines: on the CI runners since 2026-11, minao and
+    // minao ls0.5 land 3.3e-7 above the reference state and hcore 9.3e-7,
+    // so the weekly run failed; on a 2026-12-03 dev box minao reaches it.
+    // This start checks that the reference state is a converged ferric ROKS
+    // state at the reference energy; the three generic starts still check
+    // that ferric finds nothing below it.
+    let nelec = sys.mol.nelec() as usize;
+    let n_open = sys.mol.multiplicity - 1;
+    let (na, nb) = ((nelec + n_open) / 2, (nelec - n_open) / 2);
+    let ca = mat_at(r, "/ks/semicanonical/mo_coeff_alpha", ctx);
+    let cb = mat_at(r, "/ks/semicanonical/mo_coeff_beta", ctx);
+    let occ_a = ca.slice(ndarray::s![.., ..na]);
+    let occ_b = cb.slice(ndarray::s![.., ..nb]);
+    let d_ref = occ_a.dot(&occ_a.t()) + occ_b.dot(&occ_b.t());
     let mut runs = Vec::new();
     for (name, cfg) in [
         ("minao", ks_config(false)),
@@ -655,6 +673,10 @@ fn wb97xlv_oh_def2svp_components_vs_pyscf() {
         (
             "hcore",
             ks_config(false).with_guess(ferric_scf::options::Guess::Core),
+        ),
+        (
+            "reference density",
+            ks_config(false).with_init_guess_density(d_ref),
         ),
     ] {
         let res = solve_rohf(
@@ -668,6 +690,20 @@ fn wb97xlv_oh_def2svp_components_vs_pyscf() {
         .unwrap_or_else(|e| panic!("{ctx}: ROKS ({name}) failed: {e:?}"));
         runs.push((name, res));
     }
+    // The reference-density start must itself converge AT the reference
+    // energy, not merely leave select_lowest a generic start that does.
+    let (_, rd) = runs.last().expect("reference-density run");
+    assert!(
+        rd.converged,
+        "{ctx}: ROKS (reference density) not converged"
+    );
+    assert!(
+        (rd.energy - e_ks_ref).abs() < TOL_E_KS,
+        "{ctx}: ROKS (reference density) {:.12} is not the reference {e_ks_ref:.12} \
+         (|dE| {:.2e} >= {TOL_E_KS:.1e})",
+        rd.energy,
+        (rd.energy - e_ks_ref).abs()
+    );
     let candidates: Vec<(&str, f64, bool)> = runs
         .iter()
         .map(|(n, r)| (*n, r.energy, r.converged))

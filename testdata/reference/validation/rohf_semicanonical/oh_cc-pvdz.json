@@ -247,7 +247,35 @@
           -0.27034908523323237
         ],
         "qp_residual_max": 1.6653345369377348e-16,
-        "static_shift_max_abs": 2.581268532253489e-15
+        "static_shift_max_abs": 2.581268532253489e-15,
+        "exact": {
+          "construction": "U-dRPA Casida pole sum at the Pade nodes, textbook Thiele, ferric_qp_rule, no static shift (gen_rohf_semicanonical.py --u-g0w0-exact-only)",
+          "eps_qp": [
+            -0.642531151133153,
+            -0.5717895315006907,
+            -0.49743683291425383,
+            0.17579694394870174,
+            0.7474336470492918,
+            1.067110617852282
+          ],
+          "sigma_c_at_qp": [
+            0.023952914989173568,
+            0.0581928065451146,
+            0.044637215981192684,
+            -0.009608241963611272,
+            -0.04206723480383233,
+            -0.03723927026785658
+          ],
+          "root_rule": [
+            "newton",
+            "newton",
+            "newton",
+            "newton",
+            "newton",
+            "newton"
+          ],
+          "pyscf_nw100_eps_qp_minus_exact_max": 1.554888398147547e-06
+        }
       },
       "beta": {
         "ef": -0.1858137169222861,
@@ -292,7 +320,35 @@
           -0.18195800176075372
         ],
         "qp_residual_max": 6.938893903907228e-17,
-        "static_shift_max_abs": 1.5210055437364645e-14
+        "static_shift_max_abs": 1.5210055437364645e-14,
+        "exact": {
+          "construction": "U-dRPA Casida pole sum at the Pade nodes, textbook Thiele, ferric_qp_rule, no static shift (gen_rohf_semicanonical.py --u-g0w0-exact-only)",
+          "eps_qp": [
+            -0.604444628349016,
+            -0.46263235942207737,
+            0.061776983149079125,
+            0.18510848591420603,
+            0.7615469915144691,
+            1.1284072489584978
+          ],
+          "sigma_c_at_qp": [
+            0.019387428798034612,
+            0.04032689895703281,
+            -0.06955484154800724,
+            -0.010276470013227826,
+            -0.045949766488440506,
+            -0.039038010073121535
+          ],
+          "root_rule": [
+            "newton",
+            "newton",
+            "newton",
+            "newton",
+            "newton",
+            "newton"
+          ],
+          "pyscf_nw100_eps_qp_minus_exact_max": 6.426935405023926e-05
+        }
       }
     },
     "naux": 70,
@@ -526,6 +582,10 @@
       "rohf",
       "semicanonical",
       "legacy_effective_fock"
-    ]
+    ],
+    "u_g0w0_exact_generated": {
+      "git_head": "5343104e8db27b0517b416ec922b9b8706cb7770",
+      "mode": "gen_rohf_semicanonical.py --u-g0w0-exact-only (other blocks untouched)"
+    }
   }
 }

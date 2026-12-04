@@ -118,36 +118,6 @@ def make_mol(atoms, mult):
     return mol
 
 
-def exact_j(mf):
-    """ferric's UHF/UKS builds J from exact four-index integrals when the
-    functional is range-separated (its `df_j_aux` applies at omega = 0 only),
-    so the PySCF reference does too; K stays fitted as ferric fits it."""
-    fitted_get_jk = mf.get_jk
-
-    def get_jk(mol=None, dm=None, hermi=1, with_j=True, with_k=True, *args, **kw):
-        mol = mf.mol if mol is None else mol
-        dm = mf.make_rdm1() if dm is None else dm
-        vk = (
-            fitted_get_jk(mol, dm, hermi, False, with_k, *args, **kw)[1]
-            if with_k
-            else None
-        )
-        if (
-            with_j
-            and kw.get("omega") in (None, 0)
-            and (not args or args[0] in (None, 0))
-        ):
-            vj = scf.hf.get_jk(mol, dm, hermi, with_j=True, with_k=False)[0]
-        elif with_j:
-            vj = fitted_get_jk(mol, dm, hermi, True, False, *args, **kw)[0]
-        else:
-            vj = None
-        return vj, vk
-
-    mf.get_jk = get_jk
-    return mf
-
-
 def run_uscf(mol, xc):
     if xc is None:
         mf = scf.UHF(mol)
@@ -163,8 +133,12 @@ def run_uscf(mol, xc):
     if xc is not None:
         omega, _alpha, _hyb = mf._numint.rsh_and_hybrid_coeff(mf.xc, mol.spin)
         if omega != 0:
+            # J stays fitted: the test's UHF/UKS sets `df_j_aux`, which
+            # ferric applies to the Coulomb build for a range-separated
+            # functional too (re-taken 2026-12-03; with exact J the stored
+            # E_SCF sat 2.7e-5 / 3.9e-5 Eh off ferric for NH2 / O2, the
+            # fitted-J PySCF SCF agrees to 1e-8).
             match_rsh_scf_fit(mf, omega)
-            exact_j(mf)
     mf.conv_tol = 1e-11
     mf.conv_tol_grad = 1e-7
     mf.max_cycle = 300
