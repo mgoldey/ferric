@@ -316,6 +316,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "memory_budget_gb"
       }
      ]
     },
@@ -5148,6 +5153,11 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "result"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "compute_eri3": [
@@ -5162,6 +5172,11 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "aux_basis_set"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "compute_eri3_mo": [
@@ -5429,6 +5444,11 @@
     "default": "110",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "n_angular"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "eval_ao_on_points": [
@@ -5443,6 +5463,11 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "points"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "eval_density_on_points": [
@@ -5461,6 +5486,11 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "points"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "eval_mo_on_points": [
@@ -5483,6 +5513,11 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "points"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "gpu_status": [],
@@ -5503,6 +5538,11 @@
     "default": "'scf'",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "proatom"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "hirshfeld_polarizability": [
@@ -5602,6 +5642,11 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "result"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "response_modes": [
@@ -5754,6 +5799,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "energies_path"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_attenuated_rimp2": [
@@ -7623,6 +7673,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_j_precision"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_ksdft": [
@@ -9058,6 +9113,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "trust_update"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_optimize_uhf": [
@@ -9123,6 +9183,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "coordinates"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_pdep_rpa": [
@@ -9437,6 +9502,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "polarization_exclusions"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_rhf": [
@@ -11223,6 +11293,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_j_precision"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_scs_mp2": [
@@ -11475,6 +11550,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_tdhf_static_polarizability": [
@@ -12636,6 +12716,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_xtb_energy_gradient": [
@@ -12805,6 +12890,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "check_cation_stability"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "weighted_stats": [
@@ -12883,6 +12973,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "shape"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "write_response_mode_cube": [
@@ -12930,6 +13025,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "shape"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ]
  },
