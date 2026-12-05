@@ -988,9 +988,12 @@ fn krks_on_grid(
         a = 1.0;
     }
     let kc = &kc;
-    let hk = periodic_hcore_kpts(cell, prep, mesh, &kc.hcore)?;
     let mut timings = PbcTimings::default();
+    let clock = StageClock::start();
+    let hk = periodic_hcore_kpts(cell, prep, mesh, &kc.hcore)?;
+    timings.stop("k hcore", &clock);
     hk.record_stats(&mut timings);
+    let clock = StageClock::start();
     let retained_jk = match aux {
         None => KRetainedJk::Dense(KDenseAftEri::build(
             cell, prep, mesh, &hk.s, kc.exxdiv, &kc.dense,
@@ -1004,6 +1007,7 @@ fn krks_on_grid(
             KRetainedJk::RsGdf(gdf)
         }
     };
+    timings.stop("k J/K build", &clock);
     let jk: Box<dyn crate::kscf::KPointJk + '_> = match &retained_jk {
         KRetainedJk::Dense(e) => Box::new(e.jk_builder()),
         KRetainedJk::RsGdf(g) => Box::new(g.jk_builder()),
