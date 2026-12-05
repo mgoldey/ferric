@@ -37,6 +37,7 @@ use super::{
     jk_storage, pack_lower_triangle, packed_pair_len, pair_screen, Backend, JkStorage, Operator,
     PairScreen, PreparedBasis, ThreeIndexSource, PACKED_MIN_SCRATCH_ROWS, PACKED_SCRATCH_CAP_BYTES,
 };
+use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ndarray::{Array2, ArrayView2};
 use rayon::prelude::*;
@@ -287,22 +288,33 @@ fn f64_rows(
     (op, obs, dfbs): (Operator, &PreparedBasis, &PreparedBasis),
     (q0, q1): (usize, usize),
     screen: Option<&PairScreen>,
+    phases: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
     let nao = obs.nbasis();
     match screen {
         Some(s) => {
+            let t = phases.begin("block alloc (zeroed)");
             let mut out = Array2::<f64>::zeros((q1 - q0, s.ncols()));
+            phases.stop(t);
+            let t = phases.begin("block fill (kept pairs)");
             pair_screen::fill_eri3_pairs(op, obs, dfbs, (q0, q1), s, &mut out)?;
+            phases.stop(t);
             Ok(out)
         }
         None => {
+            let t = phases.begin("block fill (unpacked)");
             let blk = crate::threeindex::eri3_block_screened(op, obs, dfbs, q0, q1, None)?;
+            phases.stop(t);
             let pair = packed_pair_len(nao);
+            let t = phases.begin("block alloc (zeroed)");
             let mut out = Array2::<f64>::zeros((q1 - q0, pair));
+            phases.stop(t);
+            let t = phases.begin("block pack");
             let dst = out
                 .as_slice_mut()
                 .ok_or_else(|| FerricError::General("packed rows not contiguous".into()))?;
             pack_lower_triangle(&blk.view(), nao, dst);
+            phases.stop(t);
             Ok(out)
         }
     }
@@ -424,11 +436,16 @@ impl ThreeIndexSource {
                 bytes as f64 / 1e9,
             );
         }
+        // Sub-stages of the build, one table under FERRIC_TIMING.
+        let mut phases = PhaseAccumulator::new().report_on_drop("RI-J f32 tensor build");
+        let t = phases.begin("f32 tensor alloc (zeroed)");
         let mut data = Array2::<f32>::zeros((rows, cols));
+        phases.stop(t);
         let edges = shell_aligned_edges(dfbs.shell_offsets(), (band_p0, band_p1), step);
         let ranged = (|| -> Result<F32Outcome<()>, FerricError> {
             for (q0, q1) in edges {
-                let blk = f64_rows((op, obs, dfbs), (q0, q1), screen.as_deref())?;
+                let blk = f64_rows((op, obs, dfbs), (q0, q1), screen.as_deref(), &mut phases)?;
+                let t = phases.begin("round to f32");
                 let src = blk
                     .as_slice()
                     .ok_or_else(|| FerricError::General("f64 rows not contiguous".into()))?;
@@ -439,6 +456,10 @@ impl ThreeIndexSource {
                 if let Err(why) = round_rows(src, dst, cols, q0, rounding) {
                     return Ok(Err(why));
                 }
+                phases.stop(t);
+                let t = phases.begin("block free");
+                drop(blk);
+                phases.stop(t);
             }
             Ok(Ok(()))
         })();

@@ -871,9 +871,13 @@ impl PairMajor {
                 obs.nshells()
             )));
         }
+        let t = ferric_core::timing::Stage::start("dfpair:alloc");
         let mut data = ferric_core::memory::vec_zeros_huge_paged(layout.stored() * naux);
+        t.end();
         let all = (0, obs.nshells());
+        let t = ferric_core::timing::Stage::start("dfpair:fill-integrals");
         fill_lower(op, (obs, dfbs), &layout, all, &layout.sig_start, &mut data)?;
+        t.end();
         Ok(Self {
             naux,
             rows: (0, naux),
@@ -1268,10 +1272,12 @@ impl PairMajor {
         budget_bytes: usize,
     ) -> Result<Option<PairPlan<'b>>, FerricError> {
         use ferric_integrals::contraction_rotation::RotatedBasis;
+        let t = ferric_core::timing::Stage::start("dfpair:rotate");
         let rot = match level {
             Some(level) => RotatedBasis::detect_prepared(obs, level)?,
             None => None,
         };
+        t.end();
         let ints = rot.as_ref().map_or(obs, |r| &r.prep);
         let t = ferric_core::timing::Stage::start("dfpair:schwarz");
         let layout = PairLayout::schwarz(op, ints, q_aux_max, thresh)?;

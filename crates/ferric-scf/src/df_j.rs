@@ -98,6 +98,7 @@ use ferric_core::gpu::stats::{note_kernel_mixed, note_mixed_fallback, MixedFallb
 use ferric_core::gpu::{DeviceSite, MixedKernel};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
+use ferric_core::timing::Stage;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::{
@@ -766,7 +767,9 @@ impl<'a> DfJ<'a> {
             }
         }
         let screen = (pair_thresh, site);
+        let t = Stage::start("dfj:f64-tensor");
         let source = jk_source(op, mol, (obs, dfbs), budget_bytes, band, screen, &v)?;
+        t.end();
         let mut me = Self::from_source_and_metric(source, v, budget_bytes, ctx)?;
         me.route_device_by(site);
         Ok(me)
@@ -814,6 +817,7 @@ impl<'a> DfJ<'a> {
         let screen = pair_screen_with(op, obs, &v, pair_thresh, false);
         // Agreed over the ranks before anything is charged or built: one
         // short rank keeps every rank's band f64.
+        let t = Stage::start("dfj:f32-tensor");
         let built = ThreeIndexSource::build_ri_j_f32_voted(
             op,
             (obs, dfbs),
@@ -823,6 +827,7 @@ impl<'a> DfJ<'a> {
             f32_rounding(),
             &crate::rank_agree::f32_vote(ctx),
         )?;
+        t.end();
         match built {
             Ok(source) => Self::from_source_and_metric(source, v, budget_bytes, ctx).map(Ok),
             Err(why) => {
@@ -950,12 +955,14 @@ impl<'a> DfJ<'a> {
                 "RI-J set-up: injected failure (fail_ri_j_set_up_for_test)".into(),
             ));
         }
+        let t = Stage::start("dfj:metric-cholesky");
         let v_chol = v.factorizec(UPLO::Lower).map_err(|e| {
             FerricError::Lapack(format!(
                 "Cholesky of the DF-J Coulomb metric failed (V is not numerically \
                  positive definite: the auxiliary basis is linearly dependent): {e}"
             ))
         })?;
+        t.end();
         // Store ctx only when it actually implies a reduction (>1 rank); a size-1
         // ctx behaves exactly like None (full band, no all_reduce).
         let ctx = ctx.filter(|c| c.size > 1);
@@ -1088,13 +1095,16 @@ fn pair_screen_with(
     if pair_thresh <= 0.0 || device {
         return None;
     }
+    let t = Stage::start("dfj:pair-screen");
     let q_aux_max = v.diag().iter().fold(0.0_f64, |m, &x| m.max(x.abs().sqrt()));
-    PairScreen::schwarz(op, obs, q_aux_max, pair_thresh)
+    let screen = PairScreen::schwarz(op, obs, q_aux_max, pair_thresh)
         .ok()
         // Nothing dropped: keep the packed tier, whose bits every other tier
         // reproduces, rather than the same values in a different column order.
         .filter(|s| s.ncols() < s.total_pairs())
-        .map(std::sync::Arc::new)
+        .map(std::sync::Arc::new);
+    t.end();
+    screen
 }
 
 /// The pair screen [`DfJ::new_for_jk`] stores its f64 tensor under for a

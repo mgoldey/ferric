@@ -26,6 +26,16 @@ const PAR_METRIC_SHELL_THRESHOLD: usize = 64;
 /// aux-row-band scatter below. Each element is written exactly once, so the
 /// result is bit-identical to the serial loop regardless of thread count.
 pub fn coulomb_metric_2c(op: Operator, dfbs: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
+    let t = ferric_core::timing::Stage::start("eri2:metric");
+    let v = coulomb_metric_2c_untimed(op, dfbs);
+    t.end();
+    v
+}
+
+fn coulomb_metric_2c_untimed(
+    op: Operator,
+    dfbs: &PreparedBasis,
+) -> Result<Array2<f64>, FerricError> {
     let naux = dfbs.nbasis();
     let nsh = dfbs.nshells();
     let dims = dfbs.shell_dims();
