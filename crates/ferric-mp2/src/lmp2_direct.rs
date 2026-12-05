@@ -48,7 +48,7 @@
 //! DIAMETER. These predictions differ, so the sweep can distinguish them.
 
 use ferric_scf::PreparedAux;
-use ndarray::{s, Array2, Array3, ArrayView2, Axis, ShapeBuilder};
+use ndarray::{s, Array2, Array3, ArrayView2, Axis, CowArray, Ix2, ShapeBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -970,6 +970,22 @@ fn gather_vdd(
     metric_blocks: &MetricBlocks,
     ctx: &str,
 ) -> Result<Array2<f64>, FerricError> {
+    gather_vdd_tri(dsh, dims_df, metric_blocks, ctx, true)
+}
+
+/// [`gather_vdd`] with `full = false`: only the lower triangle (and the
+/// diagonal blocks whole) is written, the strict upper triangle left zero.
+/// That is all [`chol_lower`] reads (LAPACK `potrf` with `UPLO::Lower`; the
+/// factor's upper triangle is zeroed after), so the factor is the full
+/// gather's bit for bit at half the off-diagonal copies. Only for a `V_DD`
+/// that goes straight into the Cholesky.
+fn gather_vdd_tri(
+    dsh: &[usize],
+    dims_df: &[usize],
+    metric_blocks: &MetricBlocks,
+    ctx: &str,
+    full: bool,
+) -> Result<Array2<f64>, FerricError> {
     let d: usize = dsh.iter().map(|&sh| dims_df[sh]).sum();
     let mut loc_off = Vec::with_capacity(dsh.len());
     let mut acc = 0usize;
@@ -996,7 +1012,7 @@ fn gather_vdd(
                 ))
             })?;
             let at = (dims_df[sp], dims_df[sq], loc_off[bx], loc_off[by]);
-            copy_metric_block(&mut buf, d, blk, transposed, at, bx != by);
+            copy_metric_block(&mut buf, d, blk, transposed, at, full && bx != by);
         }
     }
     Ok(Array2::from_shape_vec((d, d).f(), buf).expect("d·d buffer"))
@@ -1069,6 +1085,10 @@ fn whiten(l: &Array2<f64>, a: Array2<f64>, what: &str) -> Result<Array2<f64>, Fe
         .map_err(|e| FerricError::General(format!("lmp2_direct triangular solve ({what}): {e}")))
 }
 
+/// Strip rows per tile of [`gather_strip_into`] (32 rows of a ≤ 300-column
+/// strip are ≤ 75 KB: they stay in L2 across the tile's columns).
+const GATHER_TILE: usize = 32;
+
 /// Rows `dfuncs` of occupied `k`'s strip, over the global virtuals `cols`
 /// (`None`: every strip column, in strip order), as a column-major matrix
 /// ready for [`whiten`]. See [`gather_strip_into`].
@@ -1125,9 +1145,20 @@ fn gather_strip_into(
             scs
         }
     };
-    for (mut col, &sc) in out.columns_mut().into_iter().zip(&scs) {
-        for (x, &sr) in col.iter_mut().zip(&srs) {
-            *x = st.b[(sr, sc)];
+    // The strip is row-major and `out` column-major: copy in tiles of
+    // GATHER_TILE rows, so each strip row is read once per tile (contiguous)
+    // and each output column is written in runs of the tile height.
+    let b = st.b.as_standard_layout();
+    let (bs, ncb) = (b.as_slice().expect("standard layout"), st.b.ncols());
+    for (t0, rows) in srs
+        .chunks(GATHER_TILE)
+        .enumerate()
+        .map(|(t, r)| (t * GATHER_TILE, r))
+    {
+        for (mut col, &sc) in out.columns_mut().into_iter().zip(&scs) {
+            for (x, &sr) in col.slice_mut(s![t0..t0 + rows.len()]).iter_mut().zip(rows) {
+                *x = bs[sr * ncb + sc];
+            }
         }
     }
     Ok(())
@@ -1461,6 +1492,9 @@ struct GroupCounts {
     /// selections of W, Gram GEMMs, Eq-8 mask + Fock screen + PairBlock]`
     /// (printed by the group trace, [`GROUP_TRACE_ENV`]).
     t_pair_split: [f64; 3],
+    /// Of `t[2]`: wall seconds gathering the strips into the right-hand side
+    /// (the rest is the triangular solve).
+    t_rhs_gather: f64,
     /// Columns whitened by this group's triangular solve (`Σ_k |C_k|` over
     /// the solved occupieds; the solve costs `d²` flops per column).
     solved_cols: usize,
@@ -1549,12 +1583,21 @@ struct GroupWs {
 }
 
 impl GroupWs {
-    /// `W_k` over the sorted subset `cij ⊆ C_k`.
-    fn select(&self, k: usize, cij: &[usize]) -> Array2<f64> {
+    /// `W_k` over the sorted subset `cij ⊆ C_k`: a view when `cij` is a
+    /// contiguous run of `C_k` (always when it is all of `C_k`), else the
+    /// selected columns copied. The same values either way.
+    fn select(&self, k: usize, cij: &[usize]) -> CowArray<'_, f64, Ix2> {
         let (cols, src) = &self.at[&k];
-        match src {
-            WSrc::Solved(off) => self.solved.select(Axis(1), &col_positions(cols, cij, *off)),
-            WSrc::Reused(w) => w.select(Axis(1), &col_positions(cols, cij, 0)),
+        let (w, off) = match src {
+            WSrc::Solved(off) => (&self.solved, *off),
+            WSrc::Reused(w) => (w, 0),
+        };
+        let pos = col_positions(cols, cij, off);
+        match (pos.first(), pos.last()) {
+            (Some(&p0), Some(&p1)) if p1 + 1 - p0 == pos.len() => {
+                CowArray::from(w.slice(s![.., p0..=p1]))
+            }
+            _ => CowArray::from(w.select(Axis(1), &pos)),
         }
     }
 
@@ -1632,7 +1675,8 @@ fn whiten_group_occupieds(
     }
     counts.n_trsm += to_solve.len();
     counts.solved_cols = to_solve.iter().map(|(_, c)| c.len()).sum();
-    let solved = solve_group_rhs(ctx, dfuncs, l, pxs.len(), to_solve, &mut at)?;
+    let (solved, t_rhs) = solve_group_rhs(ctx, dfuncs, l, pxs.len(), to_solve, &mut at)?;
+    counts.t_rhs_gather = t_rhs;
     #[allow(unused_mut)]
     let mut ws = GroupWs { solved, at };
     counts.scratch_bytes += ws.bytes();
@@ -1670,7 +1714,8 @@ fn solve_group_rhs(
     n_pairs: usize,
     to_solve: Vec<(usize, Vec<usize>)>,
     at: &mut HashMap<usize, (Vec<usize>, WSrc)>,
-) -> Result<Array2<f64>, FerricError> {
+) -> Result<(Array2<f64>, f64), FerricError> {
+    let t0 = Instant::now();
     let width: usize = to_solve.iter().map(|(_, c)| c.len()).sum();
     let mut rhs = Array2::<f64>::zeros((dfuncs.len(), width).f());
     let mut off = 0usize;
@@ -1682,9 +1727,13 @@ fn solve_group_rhs(
         at.insert(k, (cols, WSrc::Solved(off)));
         off += n;
     }
+    let t_gather = t0.elapsed().as_secs_f64();
     match width {
-        0 => Ok(rhs),
-        _ => whiten(l, rhs, &format!("a group of {n_pairs} pairs")),
+        0 => Ok((rhs, t_gather)),
+        _ => Ok((
+            whiten(l, rhs, &format!("a group of {n_pairs} pairs"))?,
+            t_gather,
+        )),
     }
 }
 
@@ -1728,7 +1777,7 @@ fn fit_domain_group(
     }
     let what = format!("group of pair ({i0},{j0})");
     let mut clock = Instant::now();
-    let vdd = gather_vdd(dsh, ctx.dims_df, ctx.metric_blocks, &what)?;
+    let vdd = gather_vdd_tri(dsh, ctx.dims_df, ctx.metric_blocks, &what, false)?;
     let t_gather = lap(&mut clock);
     let l = chol_lower(vdd, &what)?;
     let t_chol = lap(&mut clock);
@@ -4941,7 +4990,7 @@ fn trace_group(
     let (t, ts) = (counts.t, counts.t_pair_split);
     eprintln!(
         "[lmp2-group] d={d} n={} cv={cv} cc={cc} nocc={} wall={:.6} parts={:.6},{:.6},{:.6},{:.6} \
-         solved={} cc2={cc2} split={:.6},{:.6},{:.6}",
+         solved={} cc2={cc2} split={:.6},{:.6},{:.6} rhs={:.6}",
         pxs.len(),
         counts.n_occ,
         t.iter().sum::<f64>(),
@@ -4952,7 +5001,8 @@ fn trace_group(
         counts.solved_cols,
         ts[0],
         ts[1],
-        ts[2]
+        ts[2],
+        counts.t_rhs_gather
     );
 }
 
