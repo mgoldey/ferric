@@ -389,6 +389,7 @@ impl KPointXcPolarized for KPeriodicXcPolarized {
         let clock = StageClock::start();
         let out = self.build_polarized_untimed(da, db);
         self.inner.clocks.build.record(&clock);
+        self.inner.last_e_xc = out.as_ref().ok().map(|(e, _, _)| *e);
         out
     }
 }
@@ -845,7 +846,9 @@ fn kuks_on_grid(
         );
     }
     let electrons_on_grid = pxc.integrate_density(&scf.density_alpha, &scf.density_beta)?;
-    let (e_xc, _, _) = pxc.build_polarized(&scf.density_alpha, &scf.density_beta)?;
+    let e_xc = crate::kdft::converged_e_xc(scf.converged, pxc.inner.last_e_xc, || {
+        Ok(pxc.build_polarized(&scf.density_alpha, &scf.density_beta)?.0)
+    })?;
     timings.finish(&total);
     let kept = KRetained {
         hk,

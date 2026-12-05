@@ -113,6 +113,8 @@ pub struct KPeriodicXc {
     pub(crate) clocks: KXcClocks,
     /// Test hook ([`KPeriodicXc::set_serial_reduction`]).
     serial_reduction: bool,
+    /// `E_xc` of the latest successful build (closed or open shell).
+    pub(crate) last_e_xc: Option<f64>,
 }
 
 /// Accumulated per-phase time of the k-point XC builds (closed and open
@@ -396,6 +398,7 @@ impl KPeriodicXc {
             },
             clocks: KXcClocks::default(),
             serial_reduction: false,
+            last_e_xc: None,
             name: functional.to_string(),
             xc,
             exx,
@@ -594,8 +597,33 @@ impl KPointXc for KPeriodicXc {
         let clock = StageClock::start();
         let out = self.build_untimed(dm);
         self.clocks.build.record(&clock);
+        self.last_e_xc = out.as_ref().ok().map(|(e, _)| *e);
         out
     }
+}
+
+/// `E_xc` at the SCF's returned densities without a further XC build when
+/// it CONVERGED: a k-point SCF returns converged only from an iteration
+/// whose XC build ran on the very densities it returns, so the builder's
+/// latest `E_xc` IS that value (the build is deterministic: bitwise). Debug
+/// builds recompute it with `recompute` and assert the bits. An unconverged
+/// SCF returns the next density, which no build has seen: recomputed.
+pub(crate) fn converged_e_xc(
+    converged: bool,
+    last: Option<f64>,
+    recompute: impl FnOnce() -> Result<f64, FerricError>,
+) -> Result<f64, FerricError> {
+    if !converged {
+        return recompute();
+    }
+    let e = last.ok_or_else(|| {
+        FerricError::General("k-point KS: no XC build ran before convergence (internal)".into())
+    })?;
+    if cfg!(debug_assertions) {
+        let r = recompute()?;
+        assert_eq!(e.to_bits(), r.to_bits(), "k-point KS: latest E_xc {e} vs recomputed {r}");
+    }
+    Ok(e)
 }
 
 impl KPeriodicXc {
@@ -999,7 +1027,9 @@ fn krks_on_grid(
         )));
     }
     let electrons_on_grid = pxc.integrate_density(&scf.densities)?;
-    let (e_xc, _) = KPointXc::build(&mut pxc, &scf.densities)?;
+    let e_xc = converged_e_xc(scf.converged, pxc.last_e_xc, || {
+        Ok(KPointXc::build(&mut pxc, &scf.densities)?.0)
+    })?;
     let result = KRksResult {
         e_xc,
         exact_exchange_fraction: pxc.rsh().map_or(a, |r| r.c_sr),
