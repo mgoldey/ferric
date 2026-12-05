@@ -897,6 +897,16 @@ pub fn reset_width_collapse_warnings() {
     }
 }
 
+/// Test hook: whether [`warn_width_collapsed`] has reported a collapse of
+/// `what` since the last [`reset_width_collapse_warnings`].
+#[doc(hidden)]
+pub fn width_collapse_was_reported(what: &str) -> bool {
+    COLLAPSE_SEEN.lock().is_ok_and(|seen| {
+        seen.as_ref()
+            .is_some_and(|s| s.iter().any(|(w, _, _)| *w == what))
+    })
+}
+
 /// The `(what, full, budget)` triples [`warn_width_collapsed`] has printed.
 type CollapseKey = (&'static str, usize, usize);
 static COLLAPSE_SEEN: std::sync::Mutex<Option<std::collections::HashSet<CollapseKey>>> =

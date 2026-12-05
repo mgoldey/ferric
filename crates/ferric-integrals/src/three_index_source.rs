@@ -54,6 +54,24 @@ fn spill_block_naux_for(budget_bytes: usize, nao: usize) -> usize {
     block_naux_for(budget_bytes / 2, nao)
 }
 
+/// [`spill_block_naux_for`], for a spill or recompute source about to run at
+/// that width over `rows` aux rows: a collapse to one aux row per block is
+/// reported ([`ferric_core::memory::warn_width_collapsed`]). Probes and plans
+/// call [`spill_block_naux_for`] itself.
+fn running_spill_block_naux(budget_bytes: usize, nao: usize, rows: usize) -> usize {
+    let block = spill_block_naux_for(budget_bytes, nao);
+    if block == 1 && rows > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            "DF 3-index spill/recompute block",
+            block,
+            rows,
+            budget_bytes,
+            "one auxiliary row per block, every pass",
+        );
+    }
+    block
+}
+
 /// The tier [`ThreeIndexSource::build_band`] takes for a band of `band` aux
 /// rows under `budget_bytes`, and the most bytes that tier holds resident at
 /// once, build included.
@@ -1450,7 +1468,7 @@ impl ThreeIndexSource {
         // Over budget: one resident block, rebuilt per pass. `spill_block_naux_for`
         // is reused for the width; only ONE block is live here (versus two on the
         // spill pipeline), so that sizing is conservative for this backend.
-        let block_naux = spill_block_naux_for(budget_bytes, nao).min(naux.max(1));
+        let block_naux = running_spill_block_naux(budget_bytes, nao, naux).min(naux.max(1));
         // Charge only the ONE live block this backend holds -- not the full
         // tensor, which it never materialises.
         let _charge = charge_three_index_soft(
@@ -1652,7 +1670,7 @@ impl ThreeIndexSource {
             .saturating_mul(packed_pair_len(nao) as u64)
             .saturating_mul(8);
         preflight_spill(spill_bytes as usize, SpillKind::Raw)?;
-        let block_naux = spill_block_naux_for(budget_bytes, nao);
+        let block_naux = running_spill_block_naux(budget_bytes, nao, band);
         let mut file =
             tempfile::tempfile().map_err(|e| FerricError::General(format!("tempfile: {e}")))?;
 
@@ -4010,6 +4028,17 @@ mod tests {
         // Degenerate floor: even a budget below one row yields 1 (a single aux
         // row must always be representable) — pre-existing behavior.
         assert_eq!(spill_block_naux_for(500, 10), 1);
+    }
+
+    /// A spill or recompute source whose budget allows one aux row per block
+    /// says so; one that allows more does not change the width.
+    #[test]
+    fn a_spill_block_collapsed_to_one_row_is_reported() {
+        assert_eq!(running_spill_block_naux(4000, 10, 50), 2);
+        assert_eq!(running_spill_block_naux(500, 10, 50), 1);
+        assert!(ferric_core::memory::width_collapse_was_reported(
+            "DF 3-index spill/recompute block"
+        ));
     }
 
     #[test]

@@ -2432,7 +2432,17 @@ fn check_budget(
             .saturating_mul(8),
     );
     let fit = 1 + (budget - needed) / per_block.max(1);
-    Ok(block_group_len(rayon::current_num_threads()).min(fit))
+    let full = block_group_len(rayon::current_num_threads());
+    if fit == 1 && full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            "COSX grid-block group",
+            1,
+            full,
+            budget,
+            "one grid block per kernel region, so at most four cores busy",
+        );
+    }
+    Ok(full.min(fit))
 }
 
 /// Kernel tasks wanted per rayon thread in one region: enough that the
@@ -2969,5 +2979,31 @@ mod tests {
                 assert!(check_budget(100, b, h, usize::MAX).is_ok());
             }
         }
+    }
+
+    /// The smallest budget that admits one grid block leaves no room for a
+    /// second, so the group collapses to one block and says so.
+    #[test]
+    fn a_budget_with_room_for_one_block_reports_the_collapsed_group() {
+        let (b, h) = (CosxBackend::CosxA, CosxHalfTransform::Dense);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("pool")
+            .install(|| {
+                let (mut lo, mut hi) = (1usize, 1usize << 40);
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if check_budget(100, b, h, mid).is_ok() {
+                        hi = mid;
+                    } else {
+                        lo = mid + 1;
+                    }
+                }
+                assert_eq!(check_budget(100, b, h, lo).ok(), Some(1));
+            });
+        assert!(ferric_core::memory::width_collapse_was_reported(
+            "COSX grid-block group"
+        ));
     }
 }

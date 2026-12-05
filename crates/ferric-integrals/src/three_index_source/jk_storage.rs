@@ -18,7 +18,8 @@
 
 use super::{
     charge_three_index_soft, drop_page_cache, open_direct, pack_lower_triangle, packed_pair_len,
-    read_spill_block, spill_block_naux_for, Backend, Operator, PreparedBasis, ThreeIndexSource,
+    read_spill_block, running_spill_block_naux, spill_block_naux_for, Backend, Operator,
+    PreparedBasis, ThreeIndexSource,
 };
 use ferric_core::FerricError;
 use ndarray::Array3;
@@ -692,7 +693,7 @@ impl ThreeIndexSource {
             "invalid aux band [{band_p0},{band_p1}) for naux={naux}"
         );
         let band = band_p1 - band_p0;
-        let block_naux = spill_block_naux_for(budget_bytes, nao).min(band.max(1));
+        let block_naux = running_spill_block_naux(budget_bytes, nao, band).min(band.max(1));
         let block_bytes = block_naux
             .saturating_mul(nao)
             .saturating_mul(nao)

@@ -225,11 +225,23 @@ fn charge_f32(label: &str, bytes: usize) -> ferric_core::memory::pool::Reservati
         .unwrap_or_else(|| ferric_core::memory::pool::Reservation::inert(label))
 }
 
-/// Rows per f64 build block: the budget left after the f32 tensor, capped at
-/// `PACKED_SCRATCH_CAP_BYTES`, at least one row.
-fn block_rows(tensor: usize, scratch_row: usize, budget: usize) -> usize {
+/// Rows per f64 build block of a band of `rows`: the budget left after the
+/// f32 tensor, capped at `PACKED_SCRATCH_CAP_BYTES`, at least one row and at
+/// most `rows`. Called by the build that runs at the width; a collapse to one
+/// row is reported ([`ferric_core::memory::warn_width_collapsed`]).
+fn block_rows(tensor: usize, scratch_row: usize, budget: usize, rows: usize) -> usize {
     let head = budget.saturating_sub(tensor).min(PACKED_SCRATCH_CAP_BYTES);
-    (head / scratch_row.max(1)).max(1)
+    let step = (head / scratch_row.max(1)).max(1).min(rows.max(1));
+    if step == 1 && rows > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            "f32 RI-J build block",
+            step,
+            rows,
+            head,
+            "one auxiliary row per f64 build block",
+        );
+    }
+    step
 }
 
 /// Aux row ranges covering `[p0, p1)`, each cut at an aux shell boundary once it
@@ -402,7 +414,7 @@ impl ThreeIndexSource {
             "DF 3-index (P|mn) in-core packed, f32"
         };
         let _charge = charge_f32(label, bytes);
-        let step = block_rows(bytes, scratch_row, budget_bytes).min(rows.max(1));
+        let step = block_rows(bytes, scratch_row, budget_bytes, rows);
         if super::ooc_trace() {
             eprintln!(
                 "[OOC build] jk_storage={policy} nao={nao} band=[{band_p0},{band_p1}) budget={:.2}GB \
@@ -724,6 +736,17 @@ impl ThreeIndexSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A build block the budget allows one row of says so; the width itself
+    /// is unchanged by the report (capped at the band, floored at one row).
+    #[test]
+    fn an_f32_build_block_collapsed_to_one_row_is_reported() {
+        assert_eq!(block_rows(1000, 100, 1500, 3), 3);
+        assert_eq!(block_rows(1000, 100, 1050, 10), 1);
+        assert!(ferric_core::memory::width_collapse_was_reported(
+            "f32 RI-J build block"
+        ));
+    }
 
     /// The f32/f64 choice of a conversion reads the shapes, the budget and the
     /// figure beside it, never the tier the raw tensor happens to be in (which
