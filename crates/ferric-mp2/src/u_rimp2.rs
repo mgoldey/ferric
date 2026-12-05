@@ -936,6 +936,13 @@ pub fn same_spin_pair_kernel(ch: SpinChannel, want_amplitudes: bool) -> (f64, Op
 
     // want_amplitudes: allocate t ONCE, write each i-slab in place (1x peak,
     // not 2x). Energies still collected in i-order and summed serially.
+    //
+    // PAIR SYMMETRY, as in `same_spin_energy_only`: t[j,i,b,a] = t[i,j,a,b]
+    // (K and D are invariant under the joint swap (i,j)<->(j,i),
+    // (a,b)<->(b,a)), so pass 1 forms g_i over the j >= i tail only and
+    // fills t[i, j>=i]; pass 2 mirrors each t[i<j] slab from the t[j, i]
+    // it already holds. The energy is the energy-only path's
+    // `same_spin_block_energy` sum (fac 2 off the diagonal).
     let mut t = Array4::<f64>::zeros((nocc, nocc, nvir, nvir));
     let mut energies = vec![0.0f64; nocc];
     t.axis_iter_mut(Axis(0))
@@ -944,27 +951,37 @@ pub fn same_spin_pair_kernel(ch: SpinChannel, want_amplitudes: bool) -> (f64, Op
         .enumerate()
         .for_each(|(i, (mut t_i, energy_i_slot))| {
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
-            let g_i = b_i.t().dot(b); // (nvir, nocc*nvir); g_i[a, j*nvir+b] = (ia|jb)
+            // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
+            let b_tail = b.slice(ndarray::s![.., i * nvir..]);
+            let g_i = b_i.t().dot(&b_tail);
             let eps_i = eps[first_occ + i];
-            let mut energy_i = 0.0;
-            for j in 0..nocc {
+            for j in i..nocc {
+                let jcol = (j - i) * nvir;
                 let eps_j = eps[first_occ + j];
                 for a in 0..nvir {
                     let eps_a = eps[nocc_total + a];
                     for b_idx in 0..nvir {
                         let eps_b = eps[nocc_total + b_idx];
-                        let g_ab = g_i[(a, j * nvir + b_idx)]; // (ia|jb)
-                        let g_ba = g_i[(b_idx, j * nvir + a)]; // (ib|ja)
-                        let k = g_ab - g_ba;
-                        let denom = eps_i + eps_j - eps_a - eps_b;
-                        let t_val = k / denom;
-                        energy_i += t_val * k;
-                        t_i[(j, a, b_idx)] = t_val;
+                        let k = g_i[(a, jcol + b_idx)] - g_i[(b_idx, jcol + a)];
+                        t_i[(j, a, b_idx)] = k / (eps_i + eps_j - eps_a - eps_b);
                     }
                 }
             }
-            *energy_i_slot = 0.25 * energy_i;
+            *energy_i_slot = same_spin_block_energy(&g_i.view(), i, ch);
         });
+    // Pass 2: t[j, i, b, a] = t[i, j, a, b] for i < j. Slab j is written from
+    // the slabs before it, which pass 1 completed.
+    for j in 1..nocc {
+        let (done, mut rest) = t.view_mut().split_at(Axis(0), j);
+        let mut t_j = rest.index_axis_mut(Axis(0), 0);
+        t_j.axis_iter_mut(Axis(0))
+            .into_par_iter()
+            .take(j)
+            .enumerate()
+            .for_each(|(i, mut t_ji)| {
+                t_ji.assign(&done.slice(ndarray::s![i, j, .., ..]).t());
+            });
+    }
 
     // Ascending-i serial sum — same accumulation order as the original
     // collect-then-serial-sum (energies is already i-ordered by construction).
@@ -2427,6 +2444,58 @@ mod tests {
             diff_amp_total < 1e-12,
             "amplitude-path total disagrees with old scalar loop: diff={diff_amp_total:e}"
         );
+    }
+
+    /// The same-spin amplitude kernel (pair-symmetric: g_i over j >= i, the
+    /// i < j slabs mirrored) gives every `t[i,j,a,b] = [(ia|jb) − (ib|ja)]/D`
+    /// of the full-width definition, and the energy of the energy-only path
+    /// bit for bit (same tail GEMM, same `same_spin_block_energy`).
+    ///
+    /// Bar on `t`: the mirrored slab comes from `B_jᵀ B_i` where the oracle
+    /// forms `B_iᵀ B_j`, so the two differ by GEMM reassociation only,
+    /// `|Δ(ia|jb)| ≲ naux ε Σ|B B|`; with `|D| ≥ 0.5` that is < 1e-14 here.
+    /// MEASURED 2026-12-05: see the eprintln. Synthetic `B` (no index
+    /// symmetry), frozen core on, nvir ≠ nocc.
+    ///
+    /// Mutations seen to fail (2026-12-05): mirroring without the `.t()`
+    /// (t[j,i,a,b] = t[i,j,a,b]); pass 2 starting at j = 2.
+    #[test]
+    fn same_spin_amplitudes_match_the_full_width_definition() {
+        let (naux, nocc, nvir, first_occ) = (23usize, 5usize, 7usize, 1usize);
+        let nocc_total = first_occ + nocc;
+        let b =
+            Array2::from_shape_vec((naux, nocc * nvir), lcg_values(naux * nocc * nvir, 3)).unwrap();
+        let mut eps: Vec<f64> = (0..nocc_total).map(|i| -2.0 + 0.11 * i as f64).collect();
+        eps.extend((0..nvir).map(|a| 0.3 + 0.17 * a as f64));
+        let ch = SpinChannel {
+            b: &b,
+            eps: &eps,
+            nocc,
+            nvir,
+            first_occ,
+            nocc_total,
+        };
+        let (e, t) = same_spin_pair_kernel(ch, true);
+        let t = t.unwrap();
+        let g = b.t().dot(&b);
+        let mut max_dt = 0.0f64;
+        for i in 0..nocc {
+            for j in 0..nocc {
+                for a in 0..nvir {
+                    for bb in 0..nvir {
+                        let k = g[(i * nvir + a, j * nvir + bb)] - g[(i * nvir + bb, j * nvir + a)];
+                        let d = eps[first_occ + i] + eps[first_occ + j]
+                            - eps[nocc_total + a]
+                            - eps[nocc_total + bb];
+                        max_dt = max_dt.max((t[(i, j, a, bb)] - k / d).abs());
+                    }
+                }
+            }
+        }
+        let (e_only, _) = same_spin_pair_kernel(ch, false);
+        eprintln!("same-spin amplitudes vs full width: max |Δt| = {max_dt:.2e}");
+        assert!(max_dt < 1e-13, "max |Δt| = {max_dt:.3e}");
+        assert_eq!(e.to_bits(), e_only.to_bits(), "energy {e} vs {e_only}");
     }
 
     /// Deterministic values in `[-0.5, 0.5)` with no index symmetry.
