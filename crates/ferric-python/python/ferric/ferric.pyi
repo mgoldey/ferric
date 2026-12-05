@@ -1125,9 +1125,17 @@ class MpiWorld:
     def bcast(self, a: NDArray[np.float64]) -> None:
         """Overwrite ``a`` on every rank with rank 0's values, in place."""
         ...
-    def barrier(self) -> None: ...
+    def barrier(self) -> None:
+        """Block until every rank has arrived. A tagged vote: a rank in
+        ``barrier`` while another is in ``all_true`` is a mis-paired
+        collective, and EVERY rank raises ``ComputationError``; the ranks are
+        still in step afterwards. Paired with a vote inside a ferric call on
+        another rank, it fails there too (that call panics)."""
+        ...
     def all_true(self, local: bool) -> bool:
-        """True when ``local`` is true on every rank."""
+        """True when ``local`` is true on every rank. A tagged vote, distinct
+        from ``barrier``'s: pairing the two across ranks raises
+        ``ComputationError`` on every rank."""
         ...
     def aux_band(self, naux: int) -> tuple[int, int]:
         """This rank's contiguous band (p0, p1) of naux items: the first

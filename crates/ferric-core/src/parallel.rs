@@ -1006,6 +1006,14 @@ impl ParallelContext {
         crate::rank_agree::tagged_counts(self, [!local, false], stage)[0] == 0
     }
 
+    /// [`Self::all_true`] with a mis-paired vote returned as an error (the
+    /// same error on every rank, which stay in lockstep) instead of a panic:
+    /// for a caller that hands the mis-pairing to a user, as the Python
+    /// `MpiWorld.barrier` / `MpiWorld.all_true` do.
+    pub fn try_all_true(&self, local: bool, stage: &str) -> Result<bool, crate::FerricError> {
+        crate::rank_agree::try_tagged_counts(self, [!local, false], stage).map(|c| c[0] == 0)
+    }
+
     /// One `MPI_Alltoallv`: `send` holds, back to back in rank order, the
     /// `send_counts[r]` values for each rank `r`; the result holds, back to
     /// back in rank order, the `recv_counts[s]` values each rank `s` sent

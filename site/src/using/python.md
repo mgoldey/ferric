@@ -1301,7 +1301,13 @@ g = f.ovov(world)                        # (ia|jb): partial sums, all-reduced
 | `ThreeIndex.density_fitted(..., world=)`, `ThreeIndex.exact(..., world=)`, `stream_ov(..., world=)`, `Reference.replicated(world)`, `ferric.mo.reduce` / `replicate` | the banded factor (`ThreeIndex.band`), the banded stream (one `.rank<r>` memmap per rank) and the helpers the ports use |
 
 Collectives are called by every rank, in the same order; a rank that skips one
-leaves the others waiting. An all-reduce may round differently on different
+leaves the others waiting. `barrier` and `all_true` are tagged votes with
+different tags: if one rank reaches `barrier` while another reaches `all_true`
+(the scripts took different branches), every rank raises `ComputationError`
+naming a mis-paired collective, and the ranks are still in step afterwards.
+A Python vote that meets a vote inside a ferric call on another rank fails on
+both (the ferric call's side panics). `allreduce_sum` and `bcast` carry no tag, so pairing one of them with a
+different collective is not caught this way. An all-reduce may round differently on different
 ranks (the sum order is the library's); the ports use `identical=True` for the
 residuals and subspaces they iterate on, so every rank takes the same
 branches.

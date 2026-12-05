@@ -77,8 +77,21 @@ pub fn stage_tag(stage: &str) -> f64 {
 /// rank sent `t`, and then `Σt = n t` and `Σt² = n t²`; any other rank's tag
 /// makes both checks fail on EVERY rank, so all ranks panic together.
 pub fn tagged_counts(ctx: &ParallelContext, flags: [bool; 2], stage: &str) -> [usize; 2] {
+    try_tagged_counts(ctx, flags, stage).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`tagged_counts`] that returns the mis-pairing as an error instead of
+/// panicking, for a caller that hands it on (the Python `MpiWorld`
+/// collectives raise it as an exception). The verdict is the same on every
+/// rank, so every rank returns the error together and the ranks stay in
+/// lockstep: the all-reduce itself completed on all of them.
+pub fn try_tagged_counts(
+    ctx: &ParallelContext,
+    flags: [bool; 2],
+    stage: &str,
+) -> Result<[usize; 2], FerricError> {
     if !ctx.reduces() {
-        return flags.map(usize::from);
+        return Ok(flags.map(usize::from));
     }
     let t = stage_tag(stage);
     let mut v = [
@@ -89,13 +102,14 @@ pub fn tagged_counts(ctx: &ParallelContext, flags: [bool; 2], stage: &str) -> [u
     ];
     ctx.all_reduce_sum(&mut v);
     let n = ctx.size as f64;
-    assert!(
-        v[2] == n * t && v[3] == n * t * t,
-        "mis-paired rank collective: rank {} voted at stage \"{stage}\" while another rank \
-         voted at a different stage (a control-flow bug: the ranks left lockstep)",
-        ctx.rank
-    );
-    [v[0] as usize, v[1] as usize]
+    if v[2] != n * t || v[3] != n * t * t {
+        return Err(FerricError::General(format!(
+            "mis-paired rank collective: rank {} voted at stage \"{stage}\" while another \
+             rank voted at a different stage (a control-flow bug: the ranks left lockstep)",
+            ctx.rank
+        )));
+    }
+    Ok([v[0] as usize, v[1] as usize])
 }
 
 /// The error a healthy rank returns when another rank's step failed.
@@ -336,6 +350,8 @@ mod tests {
         assert_eq!(agree_plan(&one, Ok(None::<u8>), "x").unwrap(), None);
         assert!(one.all_true(true, "x"));
         assert!(!one.all_true(false, "x"));
+        assert_eq!(try_tagged_counts(&one, [false, true], "x").unwrap(), [0, 1]);
+        assert!(!one.try_all_true(false, "x").unwrap());
     }
 
     #[test]
