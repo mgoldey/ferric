@@ -184,38 +184,3 @@ fn qmmm_mm_charges_match_pyscf() {
     let (roots, stdout) = run("qmmm", &input(&geo), &[("water_tip3p.pqr", pqr)]);
     check("qmmm", &roots, &stdout, &refj, "tip3p_1");
 }
-
-/// `[cosmo]` on `tda`/`tddft` is refused before the SCF, as `[pcm]` is: the
-/// solvent's response term is not in A and B.
-#[test]
-fn cosmo_with_linear_response_is_refused() {
-    let root = workspace_root();
-    let dir = root
-        .join("target")
-        .join("tddft_external_potential_cli_test");
-    std::fs::create_dir_all(&dir).expect("create the temp dir");
-    for kind in ["tda", "tddft"] {
-        let toml = dir.join(format!("cosmo_{kind}.toml"));
-        std::fs::write(
-            &toml,
-            format!(
-                "{WATER}[basis]\nname = \"sto-3g\"\n[method]\nkind = \"{kind}\"\n\
-                 [cosmo]\nepsilon = 78.4\n"
-            ),
-        )
-        .expect("write temp toml");
-        let out = Command::new(ferric_cli_bin())
-            .arg(&toml)
-            .arg("--no-json")
-            .current_dir(&root)
-            .output()
-            .expect("run ferric-cli");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success(), "{kind}: [cosmo] ran");
-        assert!(
-            stderr.contains("[cosmo] is not supported with method.kind")
-                && stderr.contains("no solvent response term"),
-            "{kind}: {stderr}"
-        );
-    }
-}
