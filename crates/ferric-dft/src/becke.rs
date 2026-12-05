@@ -300,6 +300,10 @@ impl BeckeTable {
         t
     }
 
+    pub(crate) fn natoms(&self) -> usize {
+        self.n
+    }
+
     pub(crate) fn scratch(&self) -> BeckeScratch {
         BeckeScratch {
             r: vec![0.0; self.n],
@@ -2625,4 +2629,5 @@ pub(crate) mod partition_over_tests {
             );
         }
     }
+
 }
