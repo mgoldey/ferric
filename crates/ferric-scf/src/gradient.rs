@@ -68,6 +68,7 @@ const PAR_1E_PAIR_THRESHOLD: usize = 64;
 /// The former flat screened canonical quartet list (a canonical quartet is
 /// kept unless `Q12·Q34·max_d < thresh`), serial and `O(nsh⁴)`: the test
 /// oracle of [`QuartetWalk`].
+#[cfg(test)]
 pub(crate) fn screened_quartets_with(
     nsh: usize,
     bounds: &SchwarzBounds,
@@ -2024,6 +2025,7 @@ where
 /// quartet stands for (`sym12`: s1 ≠ s2, `sym34`: s3 ≠ s4, `sym1234`:
 /// (s1,s2) ≠ (s3,s4)). The addition order is fixed; the gradient and the
 /// Hessian skeleton share it.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub(crate) fn sum_equivalent_perms<G>(
@@ -2074,6 +2076,7 @@ fn accum_2e_grad(grad: &mut Array2<f64>, d: &Array2<f64>, dq: &[f64], blk: &Quar
 
 /// Two-particle density matrix element: Γ_μνλσ = 0.5*D_μν*D_λσ - 0.25*D_μλ*D_νσ
 /// (test oracle; production code uses [`Gamma::rhf`]).
+#[cfg(test)]
 #[inline]
 pub(crate) fn gamma(d: &Array2<f64>, mu: usize, nu: usize, la: usize, sg: usize) -> f64 {
     0.5 * d[(mu, nu)] * d[(la, sg)] - 0.25 * d[(mu, la)] * d[(nu, sg)]
@@ -2081,6 +2084,7 @@ pub(crate) fn gamma(d: &Array2<f64>, mu: usize, nu: usize, la: usize, sg: usize)
 
 /// UHF two-particle density: Γ_μνλσ = 0.5*D_μν D_λσ − 0.5*(D_α,μλ D_α,νσ + D_β,μλ D_β,νσ)
 /// where D = D_α + D_β (test oracle; production code uses [`Gamma::uhf`]).
+#[cfg(test)]
 #[inline]
 pub(crate) fn gamma_uhf(
     d: &Array2<f64>,

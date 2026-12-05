@@ -1076,10 +1076,10 @@ fn rks_fixed_grid_hessian_core(
     let mut two_electron = if c_j == 0.0 && c_k == 0.0 {
         Array2::<f64>::zeros((3 * natoms, 3 * natoms))
     } else {
-        let gam = |mu: usize, nu: usize, la: usize, sg: usize| {
-            c_j * d[(mu, nu)] * d[(la, sg)] + c_k * d[(mu, la)] * d[(nu, sg)]
-        };
-        skeleton_hess_2e(prep, op, bounds, natoms, max_abs(d), &gam)?
+        let gam = crate::gradient::Gamma::new()
+            .coulomb(c_j, d, d)
+            .exchange(c_k, d, d);
+        skeleton_hess_2e(prep, op, bounds, natoms, &gam)?
     };
     phases.stop_nested(sub);
     phases.stop(t);

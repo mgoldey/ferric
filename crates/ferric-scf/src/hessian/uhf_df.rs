@@ -222,32 +222,27 @@ pub(super) fn open_shell_two_electron(
         Some(if sp == 1 && nocc[0] > 0 { 1 } else { 0 })
     };
     // Four-centre skeleton: only the parts of Γ that stayed exact.
-    let max_d = max_abs(d);
     let t = phases.begin("2e skeleton (ERI 2nd derivatives)");
     let mut two_electron = match (&rij, &rik) {
         (None, None) if k_skeleton == 1.0 => {
-            let gam = |mu, nu, la, sg| gamma_uhf(d, da, db, mu, nu, la, sg);
-            skeleton_hess_2e(prep, op, bounds, natoms, max_d, &gam)?
+            skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::uhf(d, da, db))?
         }
         (None, None) => {
             let c_k = 0.5 * k_skeleton;
-            let gam = |mu: usize, nu: usize, la: usize, sg: usize| {
-                0.5 * d[(mu, nu)] * d[(la, sg)]
-                    - c_k * (da[(mu, la)] * da[(nu, sg)] + db[(mu, la)] * db[(nu, sg)])
-            };
-            skeleton_hess_2e(prep, op, bounds, natoms, max_d, &gam)?
+            let gam = Gamma::new()
+                .coulomb(0.5, d, d)
+                .exchange(-c_k, da, da)
+                .exchange(-c_k, db, db);
+            skeleton_hess_2e(prep, op, bounds, natoms, &gam)?
         }
         (Some(_), None) if k_skeleton == 0.0 => Array2::<f64>::zeros((3 * natoms, 3 * natoms)),
         (Some(_), None) => {
             let c_k = 0.5 * k_skeleton;
-            let gam_k = |mu: usize, nu: usize, la: usize, sg: usize| {
-                -c_k * (da[(mu, la)] * da[(nu, sg)] + db[(mu, la)] * db[(nu, sg)])
-            };
-            skeleton_hess_2e(prep, op, bounds, natoms, max_d, &gam_k)?
+            let gam_k = Gamma::new().exchange(-c_k, da, da).exchange(-c_k, db, db);
+            skeleton_hess_2e(prep, op, bounds, natoms, &gam_k)?
         }
         (None, Some(_)) => {
-            let gam_j = |mu, nu, la, sg| 0.5 * d[(mu, nu)] * d[(la, sg)];
-            skeleton_hess_2e(prep, op, bounds, natoms, max_d, &gam_j)?
+            skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::new().coulomb(0.5, d, d))?
         }
         (Some(_), Some(_)) => Array2::<f64>::zeros((3 * natoms, 3 * natoms)),
     };
