@@ -1206,18 +1206,26 @@ pub(crate) fn select_roots(
     )
 }
 
+/// The terms a reference adds to the orbital-energy, Coulomb and exchange
+/// parts of A and B: the f_xc kernel (`None` on an HF reference) and the
+/// IEF-PCM kernel (`None` in vacuum). `K` is the reference's f_xc type,
+/// [`SingletKernel`] restricted and `UksOvFxc` unrestricted.
+pub(crate) struct KernelTerms<'a, K> {
+    pub(crate) fxc: Option<&'a K>,
+    pub(crate) pcm: Option<&'a PcmKernel>,
+}
+
 /// The dense path: assemble A (and B), add the f_xc block, diagonalize.
-#[allow(clippy::too_many_arguments)]
 fn solve_dense(
     config: &TddftConfig,
     scf: &ScfResult,
     space: &OvSpace,
     ri: &RiTensors,
     mix: ExchangeMix,
-    kernel: Option<&SingletKernel>,
-    pcm: Option<&PcmKernel>,
+    terms: KernelTerms<'_, SingletKernel>,
     acc: &mut PhaseAccumulator,
 ) -> Result<Roots, FerricError> {
+    let (kernel, pcm) = (terms.fxc, terms.pcm);
     let (nocc, nvir) = (space.nocc, space.nvir);
     let n_roots = config.n_roots.min(space.dim());
     let eps = scf.eps_r();
@@ -1590,8 +1598,10 @@ pub fn run_tddft(
             &space,
             &ri,
             mix,
-            kernel.as_ref(),
-            pcm_kernel.as_ref(),
+            KernelTerms {
+                fxc: kernel.as_ref(),
+                pcm: pcm_kernel.as_ref(),
+            },
             &mut acc,
         )?,
     };

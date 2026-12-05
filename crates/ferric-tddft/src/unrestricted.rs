@@ -17,7 +17,8 @@ use crate::pcm::PcmKernel;
 use crate::tddft::{
     build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, reserve_davidson,
     reserve_dense_response, reserve_pcm_dense, resolve_response_xc, select_roots, solve_casida,
-    solve_tda, tda_residuals, ExchangeMix, OvSpace, PcmResponseRecord, RiTensors, Roots,
+    solve_tda, tda_residuals, ExchangeMix, KernelTerms, OvSpace, PcmResponseRecord, RiTensors,
+    Roots,
 };
 use crate::{TddftConfig, TddftMethod, TddftResult, TddftSolver};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -327,17 +328,16 @@ fn casida_x(xpy: &Array2<f64>, apb_xpy: &Array2<f64>, omega: &Array1<f64>) -> Ar
     x
 }
 
-#[allow(clippy::too_many_arguments)]
 fn solve_dense_u(
     config: &TddftConfig,
     sp: &USpace,
     scf: &ScfResult,
     ri: &[RiTensors; 2],
     mix: ExchangeMix,
-    fxc: Option<&UksOvFxc<'_>>,
-    pcm: Option<&PcmKernel>,
+    terms: KernelTerms<'_, UksOvFxc<'_>>,
     acc: &mut PhaseAccumulator,
 ) -> Result<URoots, FerricError> {
+    let (fxc, pcm) = (terms.fxc, terms.pcm);
     let n_roots = config.n_roots.min(sp.dim());
     let m = acc.time("dense: A/B assembly", || {
         dense_matrices(config.method, sp, scf, ri, mix, fxc, pcm)
@@ -632,8 +632,10 @@ pub(crate) fn run_unrestricted(
             scf,
             &ri,
             mix,
-            fxc.as_ref(),
-            pcm.as_ref(),
+            KernelTerms {
+                fxc: fxc.as_ref(),
+                pcm: pcm.as_ref(),
+            },
             &mut acc,
         )?,
     };

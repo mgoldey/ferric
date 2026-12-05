@@ -241,7 +241,6 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
         .is_empty());
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compare(
     label: &str,
     r: &TddftResult,

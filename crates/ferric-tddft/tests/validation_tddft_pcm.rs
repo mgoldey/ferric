@@ -237,7 +237,6 @@ fn setup(refj: &Value, xc: Option<&str>, pcm: Option<PcmConfig>) -> Setup {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run(
     s: &Setup,
     xc: Option<&str>,
