@@ -2359,6 +2359,27 @@ CASES = [
         ],
     ),
     (
+        "srsh_sympy.py",
+        10,
+        [
+            (
+                "    return [alpha + beta, -beta, omega]\n",
+                "    return [alpha + beta, beta, omega]\n",
+                "[FAIL] S1",
+            ),
+            (
+                "    return (1 - a) * e_pbe - b * e_sr\n",
+                "    return (1 - a) * e_pbe\n",
+                "[FAIL] S2",
+            ),
+            (
+                "    values = list(applied) if applied is not None else list(DEFAULTS)\n",
+                "    values = list(DEFAULTS)\n",
+                "[FAIL] S4",
+            ),
+        ],
+    ),
+    (
         "tddft_response_sympy.py",
         10,
         [

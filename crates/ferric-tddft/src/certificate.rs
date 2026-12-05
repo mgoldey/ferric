@@ -48,6 +48,34 @@ pub const VALIDATED_UNRESTRICTED: &[&str] = &[
     "HYB_GGA_XC_CAM_B3LYP",
 ];
 
+/// SRSH-PBE short-range exact-exchange fractions α with a PySCF reference
+/// (`tests/validation_tddft_pcm.rs`, `srsh_matrix_*`: every corner of
+/// α × (α + β) × ω, gas and IEF-PCM, RKS singlets and triplets, UKS).
+pub const SRSH_VALIDATED_ALPHA: (f64, f64) = (0.0, 0.5);
+
+/// SRSH-PBE range-separation parameters ω (Bohr⁻¹) with a PySCF reference
+/// (as [`SRSH_VALIDATED_ALPHA`]). This is the ω the response actually used,
+/// so an `xc_omega` override is graded too.
+pub const SRSH_VALIDATED_OMEGA: (f64, f64) = (0.1, 0.4);
+
+/// Why an SRSH-PBE parameter set lies outside the validated box, or `None`.
+fn srsh_outside_box(alpha: f64, omega: f64) -> Option<String> {
+    let (a0, a1) = SRSH_VALIDATED_ALPHA;
+    let (w0, w1) = SRSH_VALIDATED_OMEGA;
+    let eps = 1e-12;
+    if alpha < a0 - eps || alpha > a1 + eps {
+        Some(format!(
+            "SRSH alpha = {alpha} is outside the validated [{a0}, {a1}]"
+        ))
+    } else if omega < w0 - eps || omega > w1 + eps {
+        Some(format!(
+            "SRSH omega = {omega} is outside the validated [{w0}, {w1}] bohr^-1"
+        ))
+    } else {
+        None
+    }
+}
+
 /// A functional name as the envelope compares it: upper case, without `-`
 /// and `_` (the friendly-name normalization of `ferric_dft::libxc`).
 pub fn functional_key(name: &str) -> String {
@@ -62,7 +90,19 @@ pub fn functional_key(name: &str) -> String {
 fn outside_envelope(xc: Option<&str>, spin: Option<ResponseSpin>, omega: f64) -> Option<String> {
     let name = xc.unwrap_or("HF");
     let key = functional_key(name);
-    let listed = |list: &[&str]| list.iter().any(|f| functional_key(f) == key);
+    // SRSH-PBE(...) is listed inside the parameter box its PySCF matrix
+    // covers ([`SRSH_VALIDATED_ALPHA`], [`SRSH_VALIDATED_OMEGA`]; α + β over
+    // its whole range [0, 1]); outside the box it is Smoke with the reason.
+    let srsh = match ferric_dft::srsh::parse_srsh_name(name) {
+        Ok(Some(p)) => {
+            if let Some(why) = srsh_outside_box(p.alpha, omega) {
+                return Some(format!("{name}: {why}"));
+            }
+            true
+        }
+        _ => false,
+    };
+    let listed = |list: &[&str]| srsh || list.iter().any(|f| functional_key(f) == key);
     match spin {
         None if !listed(VALIDATED_UNRESTRICTED) => Some(format!(
             "unrestricted response on {name} has no PySCF reference (validated: {})",
@@ -455,6 +495,32 @@ mod tests {
             Grade::ProvenNarrow
         );
         assert_eq!(grade(Some("BLYP"), Triplet, 0.0), Grade::Smoke);
+        let srsh = "SRSH-PBE(alpha=0.2, eps=4, omega=0.3)";
+        assert_eq!(grade(Some(srsh), Singlet, 0.3), Grade::ProvenNarrow);
+        assert_eq!(grade(Some(srsh), Triplet, 0.3), Grade::ProvenNarrow);
+        // Corners and edges of the box are inside; beyond them, Smoke.
+        for (name, w) in [
+            ("SRSH-PBE(alpha=0, eps=1, omega=0.1)", 0.1),
+            ("SRSH-PBE(alpha=0.5, eps=78.4, omega=0.4)", 0.4),
+            ("SRSH-PBE(alpha=0.25, beta=-0.25, omega=0.11)", 0.11),
+        ] {
+            assert_eq!(grade(Some(name), Singlet, w), Grade::ProvenNarrow, "{name}");
+        }
+        for (name, w) in [
+            ("SRSH-PBE(alpha=0.6, eps=4, omega=0.3)", 0.3),
+            ("SRSH-PBE(alpha=0.2, eps=4, omega=0.05)", 0.05),
+            ("SRSH-PBE(alpha=0.2, eps=4, omega=0.5)", 0.5),
+        ] {
+            assert_eq!(grade(Some(name), Singlet, w), Grade::Smoke, "{name}");
+            assert_eq!(grade(Some(name), Triplet, w), Grade::Smoke, "{name}");
+        }
+        // The ω the response used is graded (an xc_omega override).
+        assert_eq!(grade(Some(srsh), Singlet, 0.6), Grade::Smoke);
+        // A malformed SRSH name is not the validated family.
+        assert_eq!(
+            grade(Some("SRSH-PBE(alpha=0.2)"), Singlet, 0.3),
+            Grade::Smoke
+        );
     }
 
     /// An unrestricted run is graded against [`VALIDATED_UNRESTRICTED`], not
@@ -491,6 +557,10 @@ mod tests {
         );
         assert_eq!(run(Some("BLYP"), 0.0).grade, Grade::Smoke);
         assert_eq!(run(Some("HYB_GGA_XC_WB97X"), 0.3).grade, Grade::Smoke);
+        assert_eq!(
+            run(Some("SRSH-PBE(alpha=0.35, eps=37.5, omega=0.192)"), 0.192).grade,
+            Grade::ProvenNarrow
+        );
         let c = run(Some("PBE"), 0.0);
         let spin = c
             .approximations

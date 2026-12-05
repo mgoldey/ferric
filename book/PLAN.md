@@ -320,6 +320,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `triplets` | Triplets | none | `ferric-scf/src/rhf_newton.rs::triplet_hessian_matvec` | ready |
 | `unrestricted` | Unrestricted references and $\langle S^2\rangle$ | none | `ferric-tddft/src/tddft.rs::run_tddft` | ready |
 | `td-pcm` | Implicit solvation in the response | S `tddft_pcm_sympy.py`; R tddft | `ferric-tddft/src/pcm.rs::dense` | ready |
+| `srsh` | Screened range-separated hybrids | S `srsh_sympy.py`; R tddft | `ferric-dft/src/srsh.rs::srsh_pbe_def` | ready |
 
 **Polarizabilities, charges and export** (chapter `polarizabilities`)
 
@@ -460,7 +461,7 @@ registry row and are the largest block of `gap` sections.
 | VII. Coupled cluster | 7 | 2 | 0 | 0 | 9 |
 | VIII. Multireference | 6 | 0 | 0 | 0 | 6 |
 | IX. RPA, PDEP and GW | 14 | 0 | 0 | 1 | 15 |
-| X. Response and excited states | 8 | 2 | 0 | 0 | 10 |
+| X. Response and excited states | 9 | 2 | 0 | 0 | 11 |
 | XI. Environment | 5 | 4 | 0 | 0 | 9 |
 | XII. Periodic systems | 6 | 3 | 0 | 0 | 9 |
 | XIII. Dispersion | 2 | 1 | 0 | 0 | 3 |
@@ -468,9 +469,9 @@ registry row and are the largest block of `gap` sections.
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 3 | 0 | 1 | 0 | 4 |
-| **Total** | **102** | **52** | **8** | **8** | **170** |
+| **Total** | **103** | **52** | **8** | **8** | **171** |
 
-170 sections: 60% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
+171 sections: 60% `ready`, 30% `edit`, 5% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them
