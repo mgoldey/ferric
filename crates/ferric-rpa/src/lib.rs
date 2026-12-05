@@ -1110,16 +1110,34 @@ pub(crate) fn run_pdep_rpa_eigensolve(
             // arm: with `Chi0Backend::Laplace` the static ε̃(0) being
             // diagonalized is the Laplace one, not the dense one.
             let laplace_q = laplace_for_davidson.as_ref();
-            let matvec = |v: &Array2<f64>| -> Array2<f64> {
-                dielectric_operator_apply(v, b_ov_ref, eps_occ_ref, eps_vir_ref, 0.0, laplace_q)
+            let lz = match laplace_q {
+                // Dense χ₀: one SYRK of B∘S(0) (lanczos::full_rank_dense_static_eigs).
+                None => lanczos::full_rank_dense_static_eigs(
+                    b_ov_ref,
+                    (eps_occ_ref, eps_vir_ref),
+                    naux,
+                    config.memory_budget_bytes,
+                )?,
+                Some(_) => {
+                    let matvec = |v: &Array2<f64>| -> Array2<f64> {
+                        dielectric_operator_apply(
+                            v,
+                            b_ov_ref,
+                            eps_occ_ref,
+                            eps_vir_ref,
+                            0.0,
+                            laplace_q,
+                        )
+                    };
+                    lanczos::run_lanczos_full_rank_budgeted(
+                        naux,
+                        nov,
+                        matvec,
+                        naux,
+                        config.memory_budget_bytes,
+                    )?
+                }
             };
-            let lz = lanczos::run_lanczos_full_rank_budgeted(
-                naux,
-                nov,
-                matvec,
-                naux,
-                config.memory_budget_bytes,
-            )?;
             davidson::DavidsonResult {
                 eigenvalues: lz.eigenvalues,
                 eigenvectors: lz.eigenvectors,
@@ -1541,11 +1559,9 @@ pub fn run_pdep_rpa_from_parts(
     )?;
 
     // Eigensolve: the (Lanczos, Dense) full-rank arm, verbatim.
-    let nov = nocc * nvir;
-    let lz = lanczos::run_lanczos_full_rank_budgeted(
-        naux,
-        nov,
-        |v: &Array2<f64>| sternheimer::dielectric_apply(v, b_ov, eps_occ, eps_vir, 0.0),
+    let lz = lanczos::full_rank_dense_static_eigs(
+        b_ov,
+        (eps_occ, eps_vir),
         naux,
         config.memory_budget_bytes,
     )?;

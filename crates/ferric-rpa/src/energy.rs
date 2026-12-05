@@ -637,7 +637,7 @@ pub(crate) fn eval_eigenvalues_panelled(
     // The projection y = Vᵀ·B_ov is frequency-independent — compute it ONCE
     // instead of recomputing the (m × nov) GEMM at every quadrature point. Each
     // ω then only does the cheap column scaling + DSYRK.
-    let y = eigenvectors.t().dot(b_ov);
+    let y = project_onto_modes(eigenvectors, b_ov);
 
     // Panel-width sizing happens BEFORE the parallel region (needs only
     // n_workers, not any per-frequency state), so it can be computed here and
@@ -767,7 +767,7 @@ pub(crate) fn eval_trace_log_summands_panelled(
     quad_freqs: &[f64],
     allowance: PanelAllowance,
 ) -> Result<Vec<f64>, FerricError> {
-    let y = eigenvectors.t().dot(b_ov);
+    let y = project_onto_modes(eigenvectors, b_ov);
     trace_log_summands_of_projection(&y, eps_occ, eps_vir, quad_freqs, allowance)
 }
 
@@ -1006,6 +1006,17 @@ fn trace_log_summands_of_projection(
     )
 }
 
+/// `y = Vᵀ·B_ov`, the frequency-independent projection a static-eigenbasis
+/// frequency loop forms once before its parallel region: a serial section,
+/// so it runs at the opt-in serial BLAS width
+/// ([`ferric_integrals::blas_threads::opt_in_blas_threads`], 1 on a rayon
+/// worker). `blas_threads = 1` gives the single-threaded bits; otherwise the
+/// last bits can follow the thread count, as every serial-section GEMM's do.
+pub(crate) fn project_onto_modes(eigenvectors: &Array2<f64>, b_ov: &Array2<f64>) -> Array2<f64> {
+    use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
+    with_blas_threads(opt_in_blas_threads(), || eigenvectors.t().dot(b_ov))
+}
+
 /// `out = ε̃(iω) = I + y S(iω)² yᵀ`, nov-panelled when the scratch
 /// `rhs_scaled` is narrower than `nov`: the per-frequency body of
 /// [`trace_log_summands_of_projection`] and of the keep-all certificate
@@ -1152,7 +1163,7 @@ pub fn eval_inv_dielectric_matrices(
     use ndarray_linalg::Inverse;
 
     let m = eigenvectors.ncols();
-    let y = eigenvectors.t().dot(b_ov);
+    let y = project_onto_modes(eigenvectors, b_ov);
 
     per_frequency(
         quad_freqs,

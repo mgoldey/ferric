@@ -148,16 +148,7 @@ where
     F: Fn(&Array2<f64>) -> Array2<f64>,
 {
     if n_desired == 0 || naux == 0 {
-        return Ok(LanczosResult {
-            eigenvalues: Vec::new(),
-            eigenvectors: Array2::zeros((naux, 0)),
-            converged: true,
-            max_resid: 0.0,
-            subspace_dim: 0,
-            n_desired,
-            block_iterations: 0,
-            hit_ambient_cap: false,
-        });
+        return Ok(empty_result(naux, n_desired));
     }
 
     let panel = lanczos_panel_width(naux, nov, memory_budget_bytes);
@@ -172,6 +163,75 @@ where
         );
     }
     paneled_dense_eigs(naux, panel, &matvec, n_desired)
+}
+
+fn empty_result(naux: usize, n_desired: usize) -> LanczosResult {
+    LanczosResult {
+        eigenvalues: Vec::new(),
+        eigenvectors: Array2::zeros((naux, 0)),
+        converged: true,
+        max_resid: 0.0,
+        subspace_dim: 0,
+        n_desired,
+        block_iterations: 0,
+        hit_ambient_cap: false,
+    }
+}
+
+/// The full-rank static eigensolve of the closed-shell DENSE-χ₀ dielectric
+/// `ε̃(0) = I + B S(0)² Bᵀ` (`S(0)² = 4/e_ia`), assembled by one (panelled)
+/// SYRK of `B∘S(0)` instead of applying the operator to identity panels.
+///
+/// Same matrix as [`run_lanczos_full_rank_budgeted`] with
+/// `sternheimer::dielectric_apply(.., 0.0)` (whose `Vᵀ B` with `V` an
+/// identity panel is a copy of rows of `B`), to rounding: the scaling is
+/// applied as `s` on both factors and the product is a SYRK instead of a
+/// GEMM, so `A` moves in its last bits and the eigenvalues by ~1e-14
+/// relative. Half the flops of the GEMM route, and no symmetrize pass (the
+/// SYRK output is mirrored).
+///
+/// A serial section outside any rayon region (no matvec closure), so the
+/// SYRK and the `eigh` run at the opt-in serial BLAS width
+/// ([`ferric_integrals::blas_threads::opt_in_blas_threads`]; 1 on a rayon
+/// worker, and `blas_threads = 1` gives thread-count-independent bits).
+///
+/// Memory: the `B∘S` scratch is `naux × w`, `w` chosen so its bytes equal
+/// the matvec route's `(nov + naux)·k` panel scratch at the same budget
+/// ([`lanczos_panel_width`]), so the charge `budget.rs` makes for this stage
+/// holds unchanged.
+///
+/// The Laplace χ₀ backend and the seeded/Davidson paths keep the operator
+/// route: this assembles the dense kernel only.
+pub fn full_rank_dense_static_eigs(
+    b_ov: &Array2<f64>,
+    (eps_occ, eps_vir): (&[f64], &[f64]),
+    n_desired: usize,
+    memory_budget_bytes: Option<usize>,
+) -> Result<LanczosResult, FerricError> {
+    use crate::sternheimer::{
+        build_scale_factors, dielectric_matrix_from_projection_into,
+        dielectric_matrix_from_projection_into_panelled,
+    };
+    use ferric_integrals::blas_threads::opt_in_blas_threads;
+    let (naux, nov) = b_ov.dim();
+    assert_eq!(nov, eps_occ.len() * eps_vir.len(), "b_ov width");
+    if n_desired == 0 || naux == 0 {
+        return Ok(empty_result(naux, n_desired));
+    }
+    with_blas_threads(opt_in_blas_threads(), || {
+        let k = lanczos_panel_width(naux, nov, memory_budget_bytes);
+        let w = (k.saturating_mul(nov.saturating_add(naux)) / naux).clamp(1, nov.max(1));
+        let scale = build_scale_factors(eps_occ, eps_vir, 0.0);
+        let mut a = Array2::<f64>::zeros((naux, naux));
+        let mut scratch = Array2::<f64>::zeros((naux, w));
+        if w < nov {
+            dielectric_matrix_from_projection_into_panelled(b_ov, &scale, &mut scratch, &mut a);
+        } else {
+            dielectric_matrix_from_projection_into(b_ov, &scale, &mut scratch, &mut a);
+        }
+        drop(scratch);
+        eigs_of_symmetric(a, n_desired)
+    })
 }
 
 /// Dense eigensolve of the `naux`-dim operator behind `matvec`: assemble
@@ -237,9 +297,15 @@ where
             a[(j, i)] = avg;
         }
     }
-    let a_sym = a;
+    eigs_of_symmetric(a, n_desired)
+}
 
-    let (theta, y) = a_sym
+/// One `eigh` of the symmetric `a` (upper triangle read), the top
+/// `n_desired` pairs by `|λ − 1|` descending: the tail shared by
+/// [`paneled_dense_eigs`] and [`full_rank_dense_static_eigs`].
+fn eigs_of_symmetric(a: Array2<f64>, n_desired: usize) -> Result<LanczosResult, FerricError> {
+    let naux = a.nrows();
+    let (theta, y) = a
         .eigh_into(UPLO::Upper)
         .map_err(|e| FerricError::General(format!("Full-rank PDEP eigh failed: {e}")))?;
 
@@ -1424,6 +1490,60 @@ mod tests {
     /// matching the production `sternheimer::dielectric_apply` structure, and a
     /// closure that applies it to a block. Returns (matvec, dense A) for cross-
     /// checking. `naux`×`nov` random B, positive scale factors.
+    /// ANCHOR (R1): the SYRK assembly of the dense static dielectric gives
+    /// the eigenpairs of the identity-panel operator route
+    /// (`run_lanczos_full_rank` over `sternheimer::dielectric_apply(.., 0)`),
+    /// at full width and panelled (`FERRIC_LANCZOS_PANEL` narrows both
+    /// routes' scratch). Eigenvalues to 1e-12 absolute in the same
+    /// `|λ − 1|` order, eigenvectors to 1e-9 up to sign (gaps here are
+    /// O(1e-2), so a rounding-level change in `A` moves them ~1e-13).
+    ///
+    /// Mutations seen to fail (applied, run, restored): the scale built at
+    /// ω = 1 instead of 0; the panelled branch taken with `w - 1` columns of
+    /// a `w`-column scratch (a dropped column block).
+    #[test]
+    fn syrk_static_eigensolve_matches_the_operator_route() {
+        let _env_guard = crate::TEST_BUDGET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (nocc, nvir, naux) = (5usize, 23usize, 48usize);
+        let nov = nocc * nvir;
+        let eps_occ: Vec<f64> = (0..nocc).map(|i| -1.5 + 0.2 * i as f64).collect();
+        let eps_vir: Vec<f64> = (0..nvir).map(|a| 0.1 + 0.13 * a as f64).collect();
+        let mut state = 0x1234_5678_u64;
+        let b = Array2::from_shape_fn((naux, nov), |_| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            0.4 * (((state >> 33) as f64 / u32::MAX as f64) - 0.5)
+        });
+        for panel in [None, Some(3usize)] {
+            if let Some(p) = panel {
+                std::env::set_var("FERRIC_LANCZOS_PANEL", p.to_string());
+            }
+            let want = run_lanczos_full_rank(
+                naux,
+                nov,
+                |v| crate::sternheimer::dielectric_apply(v, &b, &eps_occ, &eps_vir, 0.0),
+                naux,
+            )
+            .unwrap();
+            let got = full_rank_dense_static_eigs(&b, (&eps_occ, &eps_vir), naux, None).unwrap();
+            std::env::remove_var("FERRIC_LANCZOS_PANEL");
+            assert_eq!(got.eigenvalues.len(), want.eigenvalues.len());
+            for (k, (g, w)) in got.eigenvalues.iter().zip(&want.eigenvalues).enumerate() {
+                assert!((g - w).abs() < 1e-12, "{panel:?} λ_{k}: {g:e} vs {w:e}");
+                let (gv, wv) = (got.eigenvectors.column(k), want.eigenvectors.column(k));
+                let sign = gv.dot(&wv).signum();
+                let d = gv
+                    .iter()
+                    .zip(wv.iter())
+                    .fold(0.0_f64, |m, (x, y)| m.max((x - sign * y).abs()));
+                assert!(d < 1e-9, "{panel:?} u_{k} differs by {d:e}");
+            }
+        }
+    }
+
     fn make_dielectric_op(
         naux: usize,
         nov: usize,
