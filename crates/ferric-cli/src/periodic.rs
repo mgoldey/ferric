@@ -3351,6 +3351,9 @@ fn run_periodic_optimize(
         // Read only by the molecular SCF drivers; the closure below solves
         // each periodic SCF itself (`periodic_plan` refuses `true`).
         scf_warm_start: false,
+        // `[optimize] resume` is refused with `[cell]`; the periodic search
+        // writes per-step records only.
+        restart: Default::default(),
     };
     let base = s.cell.mol().clone();
     let x0: Vec<f64> = base.atoms.iter().flat_map(|a| [a.x, a.y, a.zpos]).collect();
@@ -3543,6 +3546,7 @@ fn run_periodic_cell_relax(
         trust_radius: cfg.optimize.trust_radius.unwrap_or(0.1),
         coord_system: CoordSystem::Cartesian,
         scf_warm_start: false,
+        restart: Default::default(),
     };
     let gpa = ferric_core::units::HARTREE_PER_BOHR3_TO_GPA;
     let p_au = cr.pressure_gpa / gpa;

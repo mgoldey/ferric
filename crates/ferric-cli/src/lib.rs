@@ -13,6 +13,7 @@ mod cas;
 mod cdft;
 mod config;
 pub mod error;
+pub mod geom_resume;
 mod gpu_flag;
 mod info_text;
 mod md;
@@ -1388,13 +1389,35 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // The runs below return before this function's `run_end`; each writes
     // the whole-run `precision` note instead.
     if task == "optimize" {
-        run_optimize(method, &cfg, ctx, mol, &bs, op, &rhf_config, budget_bytes)?;
+        let tp = std::path::Path::new(toml_path);
+        run_optimize(
+            method,
+            &cfg,
+            tp,
+            ctx,
+            mol,
+            &bs,
+            op,
+            &rhf_config,
+            budget_bytes,
+        )?;
         note_run_precision(&run_probe);
         return Ok(());
     }
 
     if task == "frequencies" {
-        run_frequencies(method, &cfg, ctx, mol, &bs, op, &rhf_config, budget_bytes)?;
+        let tp = std::path::Path::new(toml_path);
+        run_frequencies(
+            method,
+            &cfg,
+            tp,
+            ctx,
+            mol,
+            &bs,
+            op,
+            &rhf_config,
+            budget_bytes,
+        )?;
         note_run_precision(&run_probe);
         return Ok(());
     }
@@ -7267,8 +7290,9 @@ fn run_frequencies_correlated(
     op: Operator,
     rhf_config: &RhfConfig,
     budget_bytes: Option<usize>,
+    fd_resume: Option<ferric_scf::geom_restart::ResumeSpec>,
 ) -> Result<(), CliError> {
-    use ferric_scf::frequencies::{harmonic_frequencies_from_gradient, FrequencyConfig};
+    use ferric_scf::frequencies::{harmonic_frequencies_from_gradient_resumable, FrequencyConfig};
     use ferric_scf::warm_start::ScfWarmStart;
 
     if let Some(h) = cfg.frequencies.hessian.as_deref() {
@@ -7284,7 +7308,10 @@ fn run_frequencies_correlated(
             "[dft] dispersion is not applied to method.kind = \"{method}\" frequencies"
         )));
     }
-    let mut fcfg = FrequencyConfig::default();
+    let mut fcfg = FrequencyConfig {
+        fd_resume,
+        ..FrequencyConfig::default()
+    };
     if let Some(d) = cfg.frequencies.delta {
         if !(d.is_finite() && d > 0.0) {
             return Err(CliError::msg(format!(
@@ -7482,9 +7509,13 @@ fn run_frequencies_correlated(
     let mut warm = ScfWarmStart::anchored(fcfg.scf_warm_start);
     let res = surface(mol, &mut warm)
         .and_then(|(energy, _)| {
-            harmonic_frequencies_from_gradient(mol, fcfg.delta, energy, |m| {
-                surface(m, &mut warm).map(|(_, g)| g)
-            })
+            harmonic_frequencies_from_gradient_resumable(
+                mol,
+                fcfg.delta,
+                energy,
+                fcfg.fd_resume.as_ref(),
+                |m| surface(m, &mut warm).map(|(_, g)| g),
+            )
         })
         .map_err(|e| CliError::verbatim(format!("error computing frequencies: {e}")))?;
 
@@ -7529,6 +7560,7 @@ fn run_frequencies_correlated(
 fn run_frequencies(
     method: &str,
     cfg: &Config,
+    toml_path: &std::path::Path,
     ctx: &ParallelContext,
     mol: &Molecule,
     bs: &BasisSet,
@@ -7538,8 +7570,20 @@ fn run_frequencies(
 ) -> Result<(), CliError> {
     use ferric_scf::frequencies::{FrequencyConfig, FrequencyReference, HessianMethod};
 
+    let fd_resume =
+        geom_resume::frequencies_resume(cfg, toml_path, ctx, method, mol, bs, op, rhf_config)?;
     if CORRELATED_GRADIENT_KINDS.contains(&method) {
-        run_frequencies_correlated(method, cfg, ctx, mol, bs, op, rhf_config, budget_bytes)?;
+        run_frequencies_correlated(
+            method,
+            cfg,
+            ctx,
+            mol,
+            bs,
+            op,
+            rhf_config,
+            budget_bytes,
+            fd_resume,
+        )?;
         return Ok(());
     }
     let reference = match method {
@@ -7558,6 +7602,7 @@ fn run_frequencies(
 
     let mut fcfg = FrequencyConfig {
         reference,
+        fd_resume,
         ..Default::default()
     };
     if let Some(d) = cfg.frequencies.delta {
@@ -7681,6 +7726,13 @@ fn log_frequencies(
             o.extend(extras.clone());
         }
         rl.note("frequencies", record);
+        // The task's terminal record: the Hessian is complete.
+        rl.run_end(
+            res.energy,
+            true,
+            "completed",
+            serde_json::json!({"task": "frequencies"}),
+        );
     }
 }
 
@@ -7984,6 +8036,31 @@ fn certify_optimization(
     gradient: &str,
 ) -> Result<(), CliError> {
     let (converged, steps, energy) = outcome;
+    // The task's terminal record (as the periodic optimizer writes it), so a
+    // reader -- `ferric-batch --resume` -- can tell a finished optimization
+    // from one that died.
+    if let Some(rl) = ferric_scf::runlog::log() {
+        rl.run_end(
+            energy,
+            converged,
+            if converged {
+                "converged"
+            } else {
+                "not_converged"
+            },
+            serde_json::json!({
+                "method": method,
+                "task": "optimize",
+                "steps": steps,
+                "final_coords_bohr": final_mol
+                    .atoms
+                    .iter()
+                    .flat_map(|a| [a.x, a.y, a.zpos])
+                    .map(ferric_scf::runlog::json_f64)
+                    .collect::<Vec<_>>(),
+            }),
+        );
+    }
     let capability = format!("optimize:{method}");
     let reference = match final_scf {
         Some(scf) => RefCert::Stamped(Box::new(task_reference_certificate_from(
@@ -8189,6 +8266,7 @@ fn rpa_gradient_setup(
 fn run_optimize(
     method: &str,
     cfg: &Config,
+    toml_path: &std::path::Path,
     ctx: &ParallelContext,
     mol: &Molecule,
     bs: &BasisSet,
@@ -8211,6 +8289,9 @@ fn run_optimize(
                 .map_err(|e| CliError::verbatim(format!("error in [optimize]: {e}")))?,
         },
         scf_warm_start: cfg.optimize.scf_warm_start.unwrap_or(true),
+        restart: geom_resume::optimize_restart(
+            cfg, toml_path, ctx, method, mol, bs, op, rhf_config,
+        )?,
     };
     if let Err(e) = ferric_scf::optimize::refuse_internal_coordinates_in_fixed_frame(
         opt_config.coord_system,

@@ -1045,6 +1045,12 @@ pub struct OptimizeCfg {
     /// thresholds (default [`DEFAULT_STRESS_THRESH_GPA`]). Needs
     /// `cell = "full" | "isotropic"`.
     pub stress_thresh: Option<f64>,
+    /// Keep the optimizer state (geometry, gradient, inverse-Hessian
+    /// estimate, trust radius, step count) in a resume file after every step
+    /// and continue from it: `true` for `<input stem>.opt-resume.json` beside
+    /// the input, or a path. Default off. A file written for another
+    /// calculation or build is an error. See `crate::geom_resume`.
+    pub resume: Option<crate::geom_resume::ResumeKey>,
 }
 
 /// `[md]` -- Born-Oppenheimer molecular dynamics (`method.task = "md"`) on
@@ -1325,6 +1331,12 @@ pub struct FrequenciesCfg {
     /// off for the correlated kinds, where `true` is an error (their dipole
     /// derivative is not implemented).
     pub ir_intensities: Option<bool>,
+    /// Finite-difference Hessians: keep each completed displaced gradient in
+    /// a resume file and reuse the stored ones on a later run: `true` for
+    /// `<input stem>.freq-resume.jsonl` beside the input, or a path. Default
+    /// off; an error with an explicitly analytic `hessian`. See
+    /// `crate::geom_resume`.
+    pub resume: Option<crate::geom_resume::ResumeKey>,
 }
 
 /// The `frozen_core` key of a correlation section (`[mp2]`, `[rpa]`, `[gw]`):
@@ -5534,6 +5546,7 @@ impl Config {
     /// CLI-wired keys.
     fn validate_loaded_values(&self) -> Result<(), String> {
         self.validate_md()?;
+        crate::geom_resume::validate(self)?;
         self.memory.validate()?;
         self.parallel.validate()?;
         self.gpu.validate()?;

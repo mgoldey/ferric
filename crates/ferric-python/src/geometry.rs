@@ -176,7 +176,7 @@ pub(crate) fn optimize_result_certificate(
     scf_relativistic=None, fock_hook=None, fock_hook_grad=None, coordinates=None,
     rpa_gradient=None, n_quad=None, quadrature=None, trunc_thresh=None, omega=None,
     initial_hessian=None, trust_update=None, att_operator=None, r0=None,
-    r0_bonded=None, r0_nonbonded=None,
+    r0_bonded=None, r0_nonbonded=None, resume=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize(
@@ -226,6 +226,7 @@ pub(crate) fn run_optimize(
     r0: Option<f64>,
     r0_bonded: Option<f64>,
     r0_nonbonded: Option<f64>,
+    resume: Option<&str>,
 ) -> PyResult<PyOptimizeResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     // Before any setup: no method here has an X2C-1e gradient.
@@ -262,6 +263,7 @@ pub(crate) fn run_optimize(
         r0_bonded,
         r0_nonbonded,
     };
+    let method_name = method;
     let method = parse_optimize_method(method)?;
     let spin = parse_optimize_reference(reference, &mol.inner)?;
     refuse_unread_optimize_kwargs(method, spin, &k)?;
@@ -298,6 +300,25 @@ pub(crate) fn run_optimize(
     }
     ferric_scf::optimize::refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, &cfg)
         .map_err(|e| value_error(format!("run_optimize: {e}")))?;
+    if let Some(path) = resume {
+        if fock_hook.is_some() || fock_hook_grad.is_some() {
+            return Err(value_error(
+                "run_optimize: resume= cannot be used with fock_hook / fock_hook_grad: a \
+                 Python callable has no identity a resume file could check"
+                    .to_string(),
+            ));
+        }
+        // Everything the call reads besides the SCF configuration (in the
+        // SCF identity) and the search settings (added by the optimizer);
+        // max_steps and e_conv only decide when to stop.
+        let call = format!(
+            "run_optimize method={method_name:?} reference={reference:?} spin={spin:?} {k:?}"
+        );
+        opt_config.restart.resume = Some(
+            ferric_cli::geom_resume::python_resume_spec(path, &emol, &bs, spin, &cfg, call)
+                .map_err(|e| value_error(format!("run_optimize: {e}")))?,
+        );
+    }
     if fock_hook.is_some() || fock_hook_grad.is_some() {
         let hooks = check_optimize_hooks(fock_hook, fock_hook_grad, method, &k, scf_warm_start)?;
         let opt_config = OptimizeConfig {
@@ -400,6 +421,7 @@ pub(crate) fn run_optimize_uhf(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -423,6 +445,7 @@ pub(crate) enum OptimizeMethod {
 }
 
 /// `run_optimize`'s method- and reference-specific kwargs.
+#[derive(Debug)]
 pub(crate) struct OptimizeKwargs<'a> {
     xc: Option<&'a str>,
     dispersion: Option<&'a str>,
@@ -1906,7 +1929,7 @@ impl PyFrequencyResult {
     method="scf", auxbasis=None, frozen_core=None, rpa_gradient=None, n_quad=None,
     quadrature=None, trunc_thresh=None, omega=None, scf_jk=None, jk_auxbasis=None,
     memory_budget_gb=None, oo_max_iter=None, oo_grad_conv=None, c_os=None, c_ss=None,
-    att_operator=None, r0=None, r0_bonded=None, r0_nonbonded=None,
+    att_operator=None, r0=None, r0_bonded=None, r0_nonbonded=None, resume=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_frequencies(
@@ -1953,9 +1976,16 @@ pub(crate) fn run_frequencies(
     r0: Option<f64>,
     r0_bonded: Option<f64>,
     r0_nonbonded: Option<f64>,
+    resume: Option<&str>,
 ) -> PyResult<PyFrequencyResult> {
     use ferric_scf::frequencies::{FrequencyConfig, FrequencyReference, HessianMethod};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
+    if resume.is_some() && method != "scf" {
+        return Err(value_error(format!(
+            "run_frequencies: resume= is implemented for method=\"scf\" only (got \
+             {method:?}); the CLI's [frequencies] resume covers every kind"
+        )));
+    }
     // Kwargs only the RI-MP2-family methods read (`omega`, `att_operator`,
     // `r0`: att-rimp2 only; `c_os` / `c_ss`: scs-mp2 and scs-mp2-2terfc;
     // `r0_bonded` / `r0_nonbonded`: scs-mp2-2terfc only; `oo_*`: oo-rimp2
@@ -2301,6 +2331,26 @@ pub(crate) fn run_frequencies(
         fcfg.delta = d;
     }
     fcfg.scf_warm_start = scf_warm_start.unwrap_or(false);
+    if let Some(path) = resume {
+        let spin = match refr {
+            FrequencyReference::Rhf => ferric_scf::Spin::Restricted,
+            FrequencyReference::Uhf => ferric_scf::Spin::Unrestricted,
+            FrequencyReference::Rohf => ferric_scf::Spin::RestrictedOpen,
+        };
+        let bs = basis::bundled(basis_name).map_err(make_err)?;
+        let m_ecp = EcpMolecule::new(m.clone(), &bs).into_mol();
+        // The SCF configuration is in the SCF identity, the geometry and
+        // delta are added by the stencil; the rest of what the call reads:
+        let call = format!(
+            "run_frequencies reference={reference:?} xc={xc:?} hessian={hessian:?} \
+             dispersion={dispersion:?} scf_warm_start={}",
+            fcfg.scf_warm_start
+        );
+        fcfg.fd_resume = Some(
+            ferric_cli::geom_resume::python_resume_spec(path, &m_ecp, &bs, spin, &scf_cfg, call)
+                .map_err(|e| value_error(format!("run_frequencies: {e}")))?,
+        );
+    }
 
     let (r, e_dispersion) =
         frequencies_with_dispersion(&m, basis_name, &scf_cfg, &fcfg, dispersion, xc)?;

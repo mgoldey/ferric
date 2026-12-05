@@ -5330,8 +5330,18 @@ def run_optimize(
     r0: float | None = None,
     r0_bonded: float | None = None,
     r0_nonbonded: float | None = None,
+    resume: str | None = None,
 ) -> OptimizeResult:
     """Geometry optimization on any surface with an analytic or finite-difference gradient.
+
+    `resume="path"` keeps the optimizer state (geometry, gradient, inverse-Hessian
+    estimate, trust radius, step count) in that file after every step and continues
+    from it when it exists. A file written by another call (method, basis, SCF
+    settings, search settings, other kwargs, starting geometry) or another build
+    raises; `max_steps` and `e_conv` may change. With `scf_warm_start=False` the
+    resumed run repeats the uninterrupted one bit for bit; with the warm start (the
+    default) the first SCF after a resume starts from the default guess, so the path
+    agrees to the SCF convergence level. Not with `fock_hook`.
 
     `method` picks the surface:
 
@@ -5634,8 +5644,14 @@ def run_frequencies(
     r0: float | None = None,
     r0_bonded: float | None = None,
     r0_nonbonded: float | None = None,
+    resume: str | None = None,
 ) -> FrequencyResult:
     """Harmonic vibrational frequencies.
+
+    `resume="path"` (`method="scf"`, finite-difference Hessians): every completed
+    displaced gradient is appended to that file, and a later call with the same
+    arguments, geometry, `delta` and build reuses the stored ones, giving a Hessian
+    bit-identical to an uninterrupted run. Anything else in the file raises.
 
     `method="pdep-rpa"`: closed-shell RHF + RI-dRPA frequencies, central differences
     (`delta`, `scf_warm_start`) of the RPA nuclear gradient (6 N_atoms gradients,
