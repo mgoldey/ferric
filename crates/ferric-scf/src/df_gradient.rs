@@ -319,11 +319,11 @@ pub(crate) fn pass_block_bytes_upper_bound(nao: usize, naux: usize, budget_bytes
 /// beside it gets the tensor back first (dropped, so the pass recomputes and
 /// reserves its block itself, exactly as without it); otherwise this is the
 /// hard reservation it always was. Returns whether the block is covered.
-fn charge_intermediates(
+fn charge_intermediates<'s>(
     bytes: usize,
     unpack_block: usize,
-    raw: Option<KeptRaw>,
-) -> Result<(ferric_core::memory::pool::Reservation, Option<KeptRaw>), FerricError> {
+    raw: Option<RawRead<'s>>,
+) -> Result<(ferric_core::memory::pool::Reservation, Option<RawRead<'s>>), FerricError> {
     const LABEL: &str = "DF-JK gradient metric + exchange intermediates";
     if let Some(kept) = raw {
         let with_block = bytes.saturating_add(unpack_block);
@@ -332,7 +332,7 @@ fn charge_intermediates(
         }
         drop(kept);
         crate::raw_handoff::note(
-            "kept tensor dropped: the pool cannot hold the gradient intermediates beside it",
+            "kept tensor not read: the pool cannot hold the gradient intermediates beside it",
         );
     }
     Ok((
@@ -341,12 +341,32 @@ fn charge_intermediates(
     ))
 }
 
+/// The raw `(P|μν)` a gradient pass reads instead of recomputing it: a
+/// tensor the SCF kept ([`crate::raw_handoff`], owned and freed with the
+/// pass), or one a live RI-J builder holds (borrowed: the J/K response of a
+/// correlated gradient, [`crate::response_jk`]). Either holds exactly the
+/// `eri3_block` values for the pass's bases and operator.
+pub(crate) enum RawRead<'a> {
+    Kept(KeptRaw),
+    Held(&'a ThreeIndexSource),
+}
+
+impl RawRead<'_> {
+    fn source(&self) -> &ThreeIndexSource {
+        match self {
+            RawRead::Kept(k) => k.source(),
+            RawRead::Held(s) => s,
+        }
+    }
+}
+
 thread_local! {
     /// `eri3_block` calls made by `dfg:3c-pass` on this thread (test observable).
     static DFG_3C_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Metric `eigh`s computed by the DF-K gradient on this thread (test observable).
     static DFG_METRIC_EIGHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
 
 /// How many auxiliary-metric `eigh`s the DF-K gradient has computed on this
 /// thread so far (0 added by a pass that reused the SCF's). Test hook.
@@ -644,7 +664,44 @@ pub fn df_jk_gradient_with_raw(
         k_channels,
         budget_bytes,
         j_precision,
-        raw,
+        raw.map(RawRead::Kept),
+    )
+}
+
+/// [`df_jk_gradient_at_precision`] reading the raw `(P|μν)` from `held`, the
+/// f64 tensor a live RI-J builder on `obs`/`dfbs`/`op` holds (the caller
+/// vouches for the bases and operator; the shape, full aux range and f64
+/// storage are checked here and anything else is recomputed). The result
+/// equals the recomputed gradient to rounding, as for
+/// [`df_jk_gradient_with_raw`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn df_jk_gradient_reading(
+    natoms: usize,
+    (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
+    j_density: Option<&Array2<f64>>,
+    k_channels: &[DfKChannel<'_>],
+    budget_bytes: usize,
+    j_precision: RiJPrecision,
+    held: Option<&ThreeIndexSource>,
+) -> Result<Array2<f64>, FerricError> {
+    let held = held.filter(|s| {
+        let ok = s.kept_f64_bytes().is_some()
+            && s.nao() == obs.nbasis()
+            && s.naux() == dfbs.nbasis()
+            && s.band() == (0, dfbs.nbasis());
+        if !ok {
+            crate::raw_handoff::note("held RI-J tensor not read (shape or storage): recomputing");
+        }
+        ok
+    });
+    df_jk_gradient_core(
+        natoms,
+        (obs, dfbs, op),
+        j_density,
+        k_channels,
+        budget_bytes,
+        j_precision,
+        held.map(RawRead::Held),
     )
 }
 
@@ -657,7 +714,7 @@ fn df_jk_gradient_core(
     k_channels: &[DfKChannel<'_>],
     budget_bytes: usize,
     j_precision: RiJPrecision,
-    raw: Option<KeptRaw>,
+    raw: Option<RawRead<'_>>,
 ) -> Result<Array2<f64>, FerricError> {
     let naux = dfbs.nbasis();
     let mut grad = Array2::<f64>::zeros((natoms, 3));
@@ -733,7 +790,7 @@ fn df_jk_gradient_core(
         j_density.map(|d| (d, j_precision == RiJPrecision::F32)),
         &factors,
         budget_bytes,
-        raw.as_ref().map(KeptRaw::source),
+        raw.as_ref().map(RawRead::source),
     )?;
     drop(raw);
     t_st.end();

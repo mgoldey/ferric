@@ -1162,12 +1162,46 @@ pub(crate) fn total_mp2_gradient_scaled_on(
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let (rhf, obs, dfbs, bounds) = solve_rhf_reference(
+    let reference = solve_rhf_reference(
         mol, obs_basis, aux_basis, ref_op, mp2_config, ext, scf_jk, warm,
     )?;
+    reference.with_kept(|r| {
+        let RhfReference {
+            rhf,
+            obs,
+            dfbs,
+            bounds,
+            ..
+        } = r;
+        mp2_energy_and_gradient_on(
+            mol,
+            (obs, dfbs),
+            corr_op,
+            bounds,
+            rhf,
+            mp2_config,
+            scaling,
+            ext,
+        )
+    })
+}
+
+/// The energy and gradient of [`total_mp2_gradient_scaled_on`] on its
+/// converged reference.
+#[allow(clippy::too_many_arguments)]
+fn mp2_energy_and_gradient_on(
+    mol: &Molecule,
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    corr_op: Operator,
+    bounds: &SchwarzBounds,
+    rhf: &ScfResult,
+    mp2_config: &RiMp2Config,
+    scaling: SpinScaling,
+    ext: Option<&ExternalPotential>,
+) -> Result<(f64, Array2<f64>), FerricError> {
     let mut acc = PhaseAccumulator::new().report_on_drop("RI-MP2 energy + gradient");
     let inter =
-        rimp2_gradient_intermediates_timed(mol, &obs, &dfbs, corr_op, &rhf, mp2_config, &mut acc)?;
+        rimp2_gradient_intermediates_timed(mol, obs, dfbs, corr_op, rhf, mp2_config, &mut acc)?;
     let energy = if energy_is_the_intermediates(mp2_config, scaling) {
         // The intermediates hold E_os + E_ss from the same B[P,ia] as the
         // energy driver, so the 3c integrals are not built a second time.
@@ -1175,20 +1209,20 @@ pub(crate) fn total_mp2_gradient_scaled_on(
     } else {
         acc.time("ri_mp2 energy", || {
             if scaling == SpinScaling::MP2 {
-                ri_mp2(mol, &obs, &dfbs, corr_op, &rhf, mp2_config).map(|r| r.total_energy)
+                ri_mp2(mol, obs, dfbs, corr_op, rhf, mp2_config).map(|r| r.total_energy)
             } else {
-                let (sc, _) = ri_mp2_spin_components(mol, &obs, &dfbs, corr_op, &rhf, mp2_config)?;
+                let (sc, _) = ri_mp2_spin_components(mol, obs, dfbs, corr_op, rhf, mp2_config)?;
                 Ok(rhf.energy + (scaling.c_os * sc.e_os + scaling.c_ss * sc.e_ss))
             }
         })?
     };
     let grad = rimp2_gradient_from_intermediates_timed(
         mol,
-        &obs,
-        &dfbs,
+        obs,
+        dfbs,
         corr_op,
-        &bounds,
-        &rhf,
+        bounds,
+        rhf,
         mp2_config,
         scaling,
         inter,
@@ -1225,7 +1259,7 @@ pub(crate) fn solve_rhf_reference(
     ext: Option<&ExternalPotential>,
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
-) -> Result<(ScfResult, PreparedBasis, PreparedBasis, SchwarzBounds), FerricError> {
+) -> Result<RhfReference, FerricError> {
     if scf_jk.mode == ScfJkMode::RiJCosx {
         return Err(FerricError::General(
             "RI-MP2 gradient: scf_jk = \"rijcosx\" is not supported (no COSX exchange \
@@ -1265,6 +1299,12 @@ pub(crate) fn solve_rhf_reference(
         )?;
         crate::gradient_memory::preflight_fitted_gradient(shape, mp2_config.memory_budget_bytes)?;
         rhf_cfg.three_index_budget_bytes = mp2_config.memory_budget_bytes.unwrap_or(0);
+        // ... and hand the SCF's raw (P|μν) tensor (and its DF-K metric
+        // `eigh`) to the gradient's J/K response and DF-K derivative, which
+        // would otherwise rebuild them (`ferric_scf::raw_handoff`). The plan
+        // above already holds the RI-J raw tensor resident from the
+        // reference SCF to the end of the gradient.
+        rhf_cfg = ferric_scf::raw_handoff::with_fresh_handoff(&rhf_cfg);
     }
     let bounds = SchwarzBounds::compute(ref_op, &obs)?;
     let rhf = solve_rhf_warm(&ctx, mol, &obs, ref_op, &bounds, &rhf_cfg, warm)?;
@@ -1274,7 +1314,36 @@ pub(crate) fn solve_rhf_reference(
             last_energy: rhf.energy,
         });
     }
-    Ok((rhf, obs, dfbs, bounds))
+    Ok(RhfReference {
+        rhf,
+        obs,
+        dfbs,
+        bounds,
+        handoff: rhf_cfg.raw_handoff,
+    })
+}
+
+/// The converged reference of [`solve_rhf_reference`]: the RHF, its prepared
+/// orbital and correlation-aux bases, its Schwarz bounds, and the hand-off
+/// carrying what its fitted SCF kept for the gradient (`None` on the
+/// four-centre route). Run the gradient inside [`RhfReference::with_kept`]
+/// so it reads them.
+pub(crate) struct RhfReference {
+    pub(crate) rhf: ScfResult,
+    pub(crate) obs: PreparedBasis,
+    pub(crate) dfbs: PreparedBasis,
+    pub(crate) bounds: SchwarzBounds,
+    handoff: Option<ferric_scf::raw_handoff::RawHandoff>,
+}
+
+impl RhfReference {
+    /// Run `f` (the gradient on this reference) with the SCF's kept raw
+    /// tensor and metric `eigh` available to its fitted J/K set-up and DF-K
+    /// derivative ([`ferric_scf::raw_handoff::with_kept`]); whatever `f` does
+    /// not take is dropped when it returns.
+    pub(crate) fn with_kept<T>(&self, f: impl FnOnce(&Self) -> T) -> T {
+        ferric_scf::raw_handoff::with_kept(self.handoff.as_ref(), || f(self))
+    }
 }
 
 /// One correlation term of a closed-shell energy that is a sum of
@@ -1436,7 +1505,7 @@ mod tests {
                 &mut ScfWarmStart::new(false),
             )
             .unwrap();
-            let (rhf, obs, dfbs, _) = solve_rhf_reference(
+            let RhfReference { rhf, obs, dfbs, .. } = solve_rhf_reference(
                 &mol,
                 &obs_bs,
                 &aux_bs,
@@ -1479,7 +1548,7 @@ mod tests {
             frozen_core: 1,
             ..Default::default()
         };
-        let (rhf, obs, dfbs, _) = solve_rhf_reference(
+        let RhfReference { rhf, obs, dfbs, .. } = solve_rhf_reference(
             &mol,
             &obs_bs,
             &aux_bs,

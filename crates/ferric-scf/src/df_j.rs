@@ -1507,6 +1507,12 @@ impl DfJ<'_> {
         self.source
     }
 
+    /// The raw tensor, for a gradient pass that reads it in place of
+    /// recomputing it (`crate::response_jk`).
+    pub(crate) fn source(&self) -> &ThreeIndexSource {
+        &self.source
+    }
+
     /// The raw source. Test hook (tier, charged bytes, stored rows).
     #[doc(hidden)]
     pub fn source_mut_for_test(&mut self) -> &mut ThreeIndexSource {

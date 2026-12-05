@@ -115,6 +115,11 @@ impl KeptRaw {
         &self.raw
     }
 
+    /// The tensor, with its pool charge, for a builder that keeps it.
+    pub(crate) fn into_source(self) -> ThreeIndexSource {
+        self.raw
+    }
+
     /// `Ok` when this tensor holds `(P|μν)` for `aux`/`op` at `mol` in `obs`
     /// and `dfbs`; `Err(why)` otherwise (the caller recomputes).
     pub fn check(
@@ -568,12 +573,18 @@ impl Drop for ActiveGuard {
 /// Without a kept tensor the scope still shadows any outer one with `None`,
 /// so a nested gradient that has no hand-off of its own cannot consume it.
 pub(crate) fn with_kept_raw<T>(config: &RhfConfig, f: impl FnOnce() -> T) -> T {
-    let kept = config.raw_handoff.as_ref().and_then(RawHandoff::take);
-    let metrics = config
-        .raw_handoff
-        .as_ref()
-        .map(RawHandoff::take_metrics)
-        .unwrap_or_default();
+    with_kept(config.raw_handoff.as_ref(), f)
+}
+
+/// [`with_kept_raw`] for a driver that holds the hand-off itself rather than
+/// the config (a correlated gradient whose reference SCF it solved with
+/// [`with_fresh_handoff`]). The kept tensor serves the first fitted J/K
+/// set-up or pass in `f` that matches it
+/// ([`crate::response_jk::ResponseJk::for_route`], the DF-JK gradient), the
+/// kept metric `eigh` the DF-K gradient. `None` shadows any outer one.
+pub fn with_kept<T>(handoff: Option<&RawHandoff>, f: impl FnOnce() -> T) -> T {
+    let kept = handoff.and_then(RawHandoff::take);
+    let metrics = handoff.map(RawHandoff::take_metrics).unwrap_or_default();
     let _guard = ActiveGuard(ACTIVE.with(|a| a.replace(kept)));
     let _mguard = ActiveMetricsGuard(ACTIVE_METRICS.with(|a| a.replace(metrics)));
     f()

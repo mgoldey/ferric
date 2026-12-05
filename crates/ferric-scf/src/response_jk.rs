@@ -33,7 +33,7 @@
 //! exchange, J and K on different bases) is refused: nothing here builds its
 //! exchange response.
 
-use crate::df_gradient::{df_jk_gradient_at_precision, DfKChannel};
+use crate::df_gradient::{df_jk_gradient_reading, DfKChannel};
 use crate::fock::{JBuilder, KBuilder};
 use crate::result::DfJkRoute;
 use crate::screening::SchwarzBounds;
@@ -43,6 +43,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::three_index_source::ThreeIndexSource;
 use ndarray::Array2;
 use ndarray_linalg::{Eigh, UPLO};
 use std::cell::RefCell;
@@ -78,22 +79,48 @@ pub struct ResponseJk<'a> {
 ///
 /// `ctx` agrees the f32 RI-J decision over the ranks
 /// ([`crate::df_j::DfJ::new_with_precision_on`]); `None` is this rank's alone.
+///
+/// `kept`: the raw tensor the reference SCF handed over
+/// ([`crate::raw_handoff`], already checked against this aux basis, operator,
+/// geometry and orbital basis). It holds exactly the `eri3_block` values the
+/// pass would compute, so it replaces that pass; a pair-screened one (never
+/// produced beside a fitted K) or one on an f32 route is dropped and the
+/// tensor rebuilt.
 fn fitted_pair(
     ctx: Option<&ParallelContext>,
     route: &DfJkRoute,
     prep: &PreparedBasis,
     dfbs: &PreparedBasis,
+    kept: Option<crate::raw_handoff::KeptRaw>,
 ) -> Result<(crate::df_j::DfJ<'static>, crate::df_k::DfK<'static>), FerricError> {
     use crate::df_j::{DfJ, RiJPrecision};
     use crate::df_k::DfK;
     use ferric_integrals::three_index_source::ThreeIndexSource;
     let (op, budget) = (route.op, route.budget_bytes);
+    let kept = kept.filter(|k| {
+        let ok = route.ri_j_precision == RiJPrecision::F64 && k.source().pair_screened().is_none();
+        if !ok {
+            crate::raw_handoff::note(
+                "kept tensor not used by the J/K response (f32 RI-J or pair-screened): recomputing",
+            );
+        }
+        ok
+    });
     if route.ri_j_precision != RiJPrecision::F64 {
         let j = DfJ::new_with_precision_on(ctx, op, prep, dfbs, budget, route.ri_j_precision)?;
         let k = DfK::new_with_precision(op, prep, dfbs, budget, route.ri_k_precision)?;
         return Ok((j, k));
     }
-    let mut raw = ThreeIndexSource::build(op, prep, dfbs, budget)?;
+    let mut raw = match kept {
+        Some(k) => {
+            crate::raw_handoff::note(&format!(
+                "J/K response set-up reads the SCF's raw tensor ({:.2} GB)",
+                k.bytes() as f64 / 1e9
+            ));
+            k.into_source()
+        }
+        None => ThreeIndexSource::build(op, prep, dfbs, budget)?,
+    };
     let k = DfK::from_full_raw_with_precision(
         &mut raw,
         prep,
@@ -169,7 +196,10 @@ impl<'a> ResponseJk<'a> {
             }
         };
         let dfbs = crate::df_gradient::aux_basis(mol, &aux)?;
-        let (j, k) = fitted_pair(Some(ctx), route, prep, &dfbs)?;
+        // The reference SCF's raw tensor, when its driver installed a
+        // hand-off ([`crate::raw_handoff::with_kept`]) and it matches.
+        let kept = crate::raw_handoff::take_active(mol, prep, &dfbs, &aux, route.op);
+        let (j, k) = fitted_pair(Some(ctx), route, prep, &dfbs, kept)?;
         Ok(ResponseJk {
             ctx,
             prep,
@@ -299,7 +329,13 @@ impl<'a> ResponseJk<'a> {
             None => {
                 crate::gradient::twoelectron_gradient_bilinear(self.prep, op, self.bounds, d1, d2)
             }
-            Some(f) => fitted_bilinear_gradient(mol, self.prep, &f.route, d1, d2),
+            Some(f) => fitted_bilinear_gradient_reading(
+                mol,
+                self.prep,
+                &f.route,
+                (d1, d2),
+                Some(f.j.borrow().source()),
+            ),
         }
     }
 
@@ -323,7 +359,13 @@ impl<'a> ResponseJk<'a> {
             None => {
                 crate::gradient::twoelectron_gradient_bilinear_uhf(self.prep, op, self.bounds, x, y)
             }
-            Some(f) => fitted_bilinear_gradient_open(mol, self.prep, &f.route, x, y),
+            Some(f) => fitted_bilinear_gradient_open_reading(
+                mol,
+                self.prep,
+                &f.route,
+                (x, y),
+                Some(f.j.borrow().source()),
+            ),
         }
     }
 }
@@ -387,6 +429,19 @@ pub fn fitted_bilinear_gradient(
     d1: &Array2<f64>,
     d2: &Array2<f64>,
 ) -> Result<Array2<f64>, FerricError> {
+    fitted_bilinear_gradient_reading(mol, prep, route, (d1, d2), None)
+}
+
+/// [`fitted_bilinear_gradient`] with both three-centre passes reading the
+/// raw `(P|μν)` from `held` (the route's live RI-J tensor) instead of
+/// recomputing it ([`crate::df_gradient::df_jk_gradient_reading`]).
+fn fitted_bilinear_gradient_reading(
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    route: &DfJkRoute,
+    (d1, d2): (&Array2<f64>, &Array2<f64>),
+    held: Option<&ThreeIndexSource>,
+) -> Result<Array2<f64>, FerricError> {
     let aux = match (&route.j_aux, &route.k_aux, &route.rsh_k) {
         (Some(j), Some(k), None) if j == k => j,
         _ => {
@@ -408,25 +463,23 @@ pub fn fitted_bilinear_gradient(
         })
         .collect();
     let natoms = mol.atoms.len();
-    let mut grad = df_jk_gradient_at_precision(
+    let mut grad = df_jk_gradient_reading(
         natoms,
-        prep,
-        &dfbs,
-        route.op,
+        (prep, &dfbs, route.op),
         Some(&u),
         &channels,
         route.budget_bytes,
         route.ri_j_precision,
+        held,
     )?;
-    grad -= &df_jk_gradient_at_precision(
+    grad -= &df_jk_gradient_reading(
         natoms,
-        prep,
-        &dfbs,
-        route.op,
+        (prep, &dfbs, route.op),
         Some(&v),
         &[],
         route.budget_bytes,
         route.ri_j_precision,
+        held,
     )?;
     Ok(grad)
 }
@@ -460,6 +513,18 @@ pub fn fitted_bilinear_gradient_open(
     x: (&Array2<f64>, &Array2<f64>),
     y: (&Array2<f64>, &Array2<f64>),
 ) -> Result<Array2<f64>, FerricError> {
+    fitted_bilinear_gradient_open_reading(mol, prep, route, (x, y), None)
+}
+
+/// [`fitted_bilinear_gradient_open`] reading `held` as
+/// [`fitted_bilinear_gradient_reading`] does.
+fn fitted_bilinear_gradient_open_reading(
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    route: &DfJkRoute,
+    (x, y): ((&Array2<f64>, &Array2<f64>), (&Array2<f64>, &Array2<f64>)),
+    held: Option<&ThreeIndexSource>,
+) -> Result<Array2<f64>, FerricError> {
     let aux = rijk_aux(route, "fitted_bilinear_gradient_open")?;
     let dfbs = crate::df_gradient::aux_basis(mol, aux)?;
     let half = |a: &Array2<f64>, b: &Array2<f64>, s: f64| 0.5 * &(a + &(s * b));
@@ -478,25 +543,23 @@ pub fn fitted_bilinear_gradient_open(
         .collect();
     let natoms = mol.atoms.len();
     let (ut, vt) = (&ua + &ub, &va + &vb);
-    let mut grad = df_jk_gradient_at_precision(
+    let mut grad = df_jk_gradient_reading(
         natoms,
-        prep,
-        &dfbs,
-        route.op,
+        (prep, &dfbs, route.op),
         Some(&ut),
         &channels,
         route.budget_bytes,
         route.ri_j_precision,
+        held,
     )?;
-    grad -= &df_jk_gradient_at_precision(
+    grad -= &df_jk_gradient_reading(
         natoms,
-        prep,
-        &dfbs,
-        route.op,
+        (prep, &dfbs, route.op),
         Some(&vt),
         &[],
         route.budget_bytes,
         route.ri_j_precision,
+        held,
     )?;
     Ok(grad)
 }
@@ -654,7 +717,7 @@ mod tests {
         let route = scf.df_jk.clone().expect("RI-JK route");
         assert_eq!(route.ri_j_precision, crate::df_j::RiJPrecision::F64);
         let dfbs = crate::df_gradient::aux_basis(&mol, route.j_aux.as_deref().unwrap()).unwrap();
-        let (mut j_shared, mut k_shared) = fitted_pair(None, &route, &prep, &dfbs).unwrap();
+        let (mut j_shared, mut k_shared) = fitted_pair(None, &route, &prep, &dfbs, None).unwrap();
         let mut j_alone = crate::df_j::DfJ::new_with_precision(
             route.op,
             &prep,
@@ -681,6 +744,115 @@ mod tests {
             assert_eq!(bits(&out[0]), bits(&out[1]), "J");
             assert_eq!(bits(&out[2]), bits(&out[3]), "K");
         }
+    }
+
+    /// The J/K response built from the raw tensor the reference SCF handed
+    /// over ([`crate::raw_handoff::with_kept`]) is the one that rebuilds the
+    /// tensor, bit for bit, and the hand-off is consumed by it. A tensor
+    /// kept at another geometry is refused (and the result is again the
+    /// rebuilt one).
+    #[test]
+    fn response_jk_on_the_kept_raw_tensor_is_the_rebuilt_one_bitwise() {
+        let (mol, prep, bounds, _) = setup(true);
+        let ctx = ParallelContext::default();
+        let op = Operator::coulomb();
+        let mut cfg = RhfConfig {
+            density_conv: 1e-9,
+            df_j_aux: Some("def2-universal-jkfit".into()),
+            df_k_aux: Some("def2-universal-jkfit".into()),
+            ..Default::default()
+        }
+        .for_geometry_task();
+        cfg = crate::raw_handoff::with_fresh_handoff(&cfg);
+        let scf = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
+        let handoff = cfg.raw_handoff.clone().unwrap();
+        assert!(handoff.is_filled(), "the RI-JK SCF keeps its raw tensor");
+        let d = indefinite(scf.density_r());
+        let rebuilt = ResponseJk::for_scf(&ctx, &mol, &prep, &bounds, &scf)
+            .unwrap()
+            .jk(&d, 1e-12)
+            .unwrap();
+        let (on_kept, left) = crate::raw_handoff::with_kept(Some(&handoff), || {
+            let jk = ResponseJk::for_scf(&ctx, &mol, &prep, &bounds, &scf).unwrap();
+            let dfbs = crate::df_gradient::aux_basis(&mol, "def2-universal-jkfit").unwrap();
+            let left =
+                crate::raw_handoff::take_active(&mol, &prep, &dfbs, "def2-universal-jkfit", op);
+            (jk.jk(&d, 1e-12).unwrap(), left.is_some())
+        });
+        assert!(!left, "the J/K set-up consumes the kept tensor");
+        assert!(!handoff.is_filled());
+        assert_eq!(bits(&rebuilt.0), bits(&on_kept.0), "J");
+        assert_eq!(bits(&rebuilt.1), bits(&on_kept.1), "K");
+
+        // A tensor kept at a displaced geometry never serves this one.
+        let mut moved = mol.clone();
+        moved.atoms[1].zpos += 0.05;
+        let prep_m =
+            PreparedBasis::new(&moved, &ferric_core::basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let bounds_m = SchwarzBounds::compute(op, &prep_m).unwrap();
+        let cfg_m = crate::raw_handoff::with_fresh_handoff(&cfg);
+        solve_rhf(&ctx, &moved, &prep_m, op, &bounds_m, &cfg_m).unwrap();
+        let h_m = cfg_m.raw_handoff.clone().unwrap();
+        assert!(h_m.is_filled());
+        let on_stale = crate::raw_handoff::with_kept(Some(&h_m), || {
+            ResponseJk::for_scf(&ctx, &mol, &prep, &bounds, &scf)
+                .unwrap()
+                .jk(&d, 1e-12)
+                .unwrap()
+        });
+        assert_eq!(
+            bits(&rebuilt.0),
+            bits(&on_stale.0),
+            "J (stale tensor refused)"
+        );
+        assert_eq!(
+            bits(&rebuilt.1),
+            bits(&on_stale.1),
+            "K (stale tensor refused)"
+        );
+    }
+
+    /// The fitted bilinear derivative reads the response's live RI-J tensor
+    /// in both three-centre passes (no `eri3_block` recomputed) and equals
+    /// the recomputing [`fitted_bilinear_gradient`] bit for bit (the held
+    /// values are `eri3_block`'s and each aux row is contracted on its own),
+    /// closed and open shell.
+    ///
+    /// Mutation seen to fail (2026-12-05): `two_electron_gradient_bilinear`
+    /// passing `None` for the held tensor (the block counter moves).
+    #[test]
+    fn bilinear_gradient_reads_the_held_tensor_and_is_the_recomputed_one() {
+        let (mol, prep, bounds, scf) = setup(true);
+        let ctx = ParallelContext::default();
+        let jk = ResponseJk::for_scf(&ctx, &mol, &prep, &bounds, &scf).unwrap();
+        let route = jk.route().unwrap().clone();
+        let op = Operator::coulomb();
+        let hf = scf.density_r();
+        let d = indefinite(hf);
+        let blocks = crate::df_gradient::dfg_3c_blocks_computed_for_test;
+        let b0 = blocks();
+        let held = jk.two_electron_gradient_bilinear(&mol, op, hf, &d).unwrap();
+        let held_open = jk
+            .two_electron_gradient_bilinear_open(
+                &mol,
+                op,
+                (&(0.6 * hf), &(0.4 * hf)),
+                (&(0.5 * &d), &(0.5 * &d)),
+            )
+            .unwrap();
+        assert_eq!(blocks(), b0, "the held tensor was not read");
+        let recomputed = fitted_bilinear_gradient(&mol, &prep, &route, hf, &d).unwrap();
+        let recomputed_open = fitted_bilinear_gradient_open(
+            &mol,
+            &prep,
+            &route,
+            (&(0.6 * hf), &(0.4 * hf)),
+            (&(0.5 * &d), &(0.5 * &d)),
+        )
+        .unwrap();
+        assert!(blocks() > b0, "the reference recomputes");
+        assert_eq!(bits(&held), bits(&recomputed), "closed shell");
+        assert_eq!(bits(&held_open), bits(&recomputed_open), "open shell");
     }
 
     const OH: &str = "2\nOH doublet\nO 0.0 0.0 0.0\nH 0.05 0.0 0.9697\n";
