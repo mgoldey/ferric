@@ -403,9 +403,16 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "TddftResult": _s(
         (
-            "c_hf c_lr certificate excitation_energies fxc_included grid "
-            "iterations method n_roots omega oscillator_strengths reference "
-            "residuals s2 s2_reference solver spin"
+            "atom_partition atom_partitions c_hf c_lr certificate "
+            "dominant_pairs excitation_energies fxc_included grid "
+            "hole_weights hole_weights_by_partition iterations "
+            "memory_budget_explicit memory_budget_gb memory_plan "
+            "memory_projected_peak_gb method n_roots omega "
+            "oscillator_strengths particle_weights "
+            "particle_weights_by_partition pcm_epsilon pcm_epsilon_response "
+            "pcm_n_tesserae pcm_solvation reference residuals s2 "
+            "s2_reference solver spin transition_dipoles x_amplitudes "
+            "y_amplitudes"
         ),
     ),
     "TdhfStaticPolarizabilityResult": _s("certificate iso nocc nvir tensor"),
