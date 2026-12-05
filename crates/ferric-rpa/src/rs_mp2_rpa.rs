@@ -338,7 +338,12 @@ fn charge_of(
     let panels = panel_budgets(shape, cfg, panel_budget_of(cfg));
     // The Laplace-chi0 loop ignores the allowance: charge it at full width.
     let panel_width = if crate::frequency_loop_is_panelled(&cfg.drpa) {
-        crate::energy::panel_width(shape.n_keep, nov, shape.n_workers, panels.drpa)
+        crate::energy::panel_width(
+            shape.n_keep,
+            nov,
+            crate::energy::panel_sizing_workers(shape.n_workers),
+            panels.drpa,
+        )
     } else {
         nov.max(1)
     };
@@ -385,7 +390,12 @@ fn signed_drpa_bytes(
         .map(|s| s.nocc.saturating_mul(s.nvir))
         .max()
         .unwrap_or(0);
-    let width = crate::energy::panel_width(2 * first.naux, nov, first.n_workers, allowance);
+    let width = crate::energy::panel_width(
+        2 * first.naux,
+        nov,
+        crate::energy::panel_sizing_workers(first.n_workers),
+        allowance,
+    );
     crate::budget::signed_quad_scratch_bytes(first.naux, width, first.n_workers)
 }
 

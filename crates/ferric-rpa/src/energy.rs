@@ -256,7 +256,7 @@ pub(crate) fn unrestricted_frequency_loop<T: Send>(
         }
         a => a,
     };
-    let width = panel_width(m, nov, rayon::current_num_threads().max(1), allowance).max(1);
+    let width = panel_width(m, nov, live_panel_sizing_workers(), allowance).max(1);
     warn_if_panel_collapsed(width, nov, allowance);
 
     per_frequency(
@@ -390,6 +390,33 @@ pub(crate) fn quad_panel_width(
     memory_budget_bytes: Option<usize>,
 ) -> usize {
     panel_width(m, nov, n_workers, PanelAllowance::from(memory_budget_bytes))
+}
+
+/// The worker count a frequency loop's panel width is sized for, whatever
+/// the live pool's width up to it.
+///
+/// The panel width k-blocks the DSYRK accumulation of every ε̃(iω)
+/// (`dielectric_matrix_from_projection_into_panelled`), so it changes the
+/// last bits of ε̃(iω) and of everything the loops return from it. Sized
+/// from `rayon::current_num_threads()` it made a budget-bound run's results
+/// depend on `RAYON_NUM_THREADS`. Sized from
+/// [`panel_sizing_workers`] instead it is a function of the budget and the
+/// shape alone for any pool of up to this many workers (the same rule and
+/// constant as `ferric_mp2::laplace`'s `NOMINAL_TASK_WORKERS`). A pool wider
+/// than this sizes for its own width, so the per-worker scratch it charges
+/// still fits the budget: the alternative, sizing for 8 and holding the
+/// live count of scratch sets, makes a pre-flight refuse a run that fits.
+pub(crate) const NOMINAL_PANEL_WORKERS: usize = 8;
+
+/// The worker count to size a frequency panel for when `live` workers will
+/// hold scratch: `max(live, NOMINAL_PANEL_WORKERS)`.
+pub(crate) fn panel_sizing_workers(live: usize) -> usize {
+    live.max(NOMINAL_PANEL_WORKERS)
+}
+
+/// [`panel_sizing_workers`] for the live rayon pool.
+fn live_panel_sizing_workers() -> usize {
+    panel_sizing_workers(rayon::current_num_threads().max(1))
 }
 
 /// What a frequency loop's per-worker panel is sized against.
@@ -556,8 +583,7 @@ pub(crate) fn eval_eigenvalues_panelled(
     // captured by `per_frequency`'s `init` closure — so this function shares
     // `per_frequency` rather than hand-rolling its own
     // with_blas_threads/par_iter/map_init scaffold.
-    let n_workers = rayon::current_num_threads().max(1);
-    let panel_width = panel_width(m, nov, n_workers, allowance);
+    let panel_width = panel_width(m, nov, live_panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(panel_width, nov, allowance);
     let use_panelled = panel_width < nov;
 
@@ -803,8 +829,7 @@ pub(crate) fn eval_signed_summands_panelled(
         nov_max = nov_max.max(nov);
     }
     let m = n_pos + n_neg;
-    let n_workers = rayon::current_num_threads().max(1);
-    let panel_width = panel_width(m, nov_max, n_workers, allowance).max(1);
+    let panel_width = panel_width(m, nov_max, live_panel_sizing_workers(), allowance).max(1);
     warn_if_panel_collapsed(panel_width, nov_max, allowance);
 
     per_frequency(
@@ -901,8 +926,7 @@ fn trace_log_summands_of_projection(
     let nov = eps_occ.len() * eps_vir.len();
     assert_eq!(y.ncols(), nov, "projection width must be nocc * nvir");
 
-    let n_workers = rayon::current_num_threads().max(1);
-    let panel_width = panel_width(m, nov, n_workers, allowance);
+    let panel_width = panel_width(m, nov, live_panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(panel_width, nov, allowance);
     let use_panelled = panel_width < nov;
 
@@ -1708,11 +1732,89 @@ mod tests {
         let full = run(PanelAllowance::Unbudgeted);
         let m = v.ncols();
         // Room for exactly 2 columns per worker at the sizing worker count.
-        let workers = rayon::current_num_threads().max(1);
+        let workers = live_panel_sizing_workers();
         let narrow = run(PanelAllowance::Scratch(workers * (m * 2 + m * m) * 8));
         for (a, b) in full.iter().zip(&narrow) {
             let d = (a - b).iter().fold(0.0_f64, |acc, x| acc.max(x.abs()));
             assert!(d < 1e-14, "panelled vs full width: {d:e}");
         }
+    }
+
+    /// Under a budget that forces panelling, the closed-shell frequency loops
+    /// return bit-for-bit the same per-frequency eigenvalues and energy in a
+    /// 2-worker and a 6-worker pool. The fixture is non-vacuous: sized from
+    /// the LIVE worker count (the old rule) the two pools would take
+    /// different panel widths, both below full width, and those widths give
+    /// a bitwise-different dielectric. (The energy alone does not see it on
+    /// this fixture, the eigenvalues do: the old rule fails here.)
+    #[test]
+    fn budget_bound_rpa_energy_is_identical_at_2_and_6_threads() {
+        let (naux, m, nocc, nvir) = (11usize, 7usize, 4usize, 30usize);
+        let nov = nocc * nvir;
+        let eigenvectors = fill(naux, m, 21);
+        let b_ov = fill(naux, nov, 22) * 1.5;
+        let eps_occ: Vec<f64> = (0..nocc).map(|i| -0.9 + 0.1 * i as f64).collect();
+        let eps_vir: Vec<f64> = (0..nvir).map(|a| 0.05 + 0.07 * a as f64).collect();
+        let (freqs, weights) = crate::quadrature::gauss_legendre_nodes(16, 0.5);
+        // Scratch for 13 columns per worker at the nominal 8 workers.
+        let scratch = NOMINAL_PANEL_WORKERS * (m * 13 + m * m) * 8;
+        let allowance = PanelAllowance::Scratch(scratch);
+        let (k2, k6) = (
+            quad_panel_width_beside(m, nov, 2, scratch),
+            quad_panel_width_beside(m, nov, 6, scratch),
+        );
+        assert!(
+            k2 != k6 && k2 < nov && k6 < nov,
+            "vacuous fixture: live-count widths {k2} / {k6} of {nov}"
+        );
+        assert!(panel_width(m, nov, live_panel_sizing_workers(), allowance) < nov);
+        // ... and the two live-count widths change the bits of ε̃ itself, so
+        // a width that tracked the pool would change what the loop returns.
+        let y = eigenvectors.t().dot(&b_ov);
+        let eps_at_width = |k: usize| -> Vec<u64> {
+            let scale = crate::sternheimer::build_scale_factors(&eps_occ, &eps_vir, freqs[3]);
+            let mut rhs = Array2::<f64>::zeros((m, k));
+            let mut out = Array2::<f64>::zeros((m, m));
+            crate::sternheimer::dielectric_matrix_from_projection_into_panelled(
+                &y, &scale, &mut rhs, &mut out,
+            );
+            out.iter().map(|x| x.to_bits()).collect()
+        };
+        assert_ne!(
+            eps_at_width(k2),
+            eps_at_width(k6),
+            "vacuous fixture: widths {k2} and {k6} give bitwise the same dielectric"
+        );
+        let at = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let evals = eval_eigenvalues_panelled(
+                        &eigenvectors,
+                        &b_ov,
+                        (&eps_occ, &eps_vir),
+                        &freqs,
+                        allowance,
+                    )
+                    .unwrap();
+                    let s = eval_trace_log_summands_panelled(
+                        &eigenvectors,
+                        &b_ov,
+                        (&eps_occ, &eps_vir),
+                        &freqs,
+                        allowance,
+                    )
+                    .unwrap();
+                    let e = rpa_correlation_energy_from_summands(&weights, &s);
+                    let bits: Vec<u64> = evals.iter().map(|x| x.to_bits()).collect();
+                    (e, bits)
+                })
+        };
+        let ((e2, l2), (e6, l6)) = (at(2), at(6));
+        assert!(e2.abs() > 1e-4, "vacuous energy {e2}");
+        assert_eq!(e2.to_bits(), e6.to_bits(), "E(2) = {e2:.17e}, E(6) = {e6:.17e}");
+        assert_eq!(l2, l6, "per-frequency eigenvalues differ between 2 and 6 threads");
     }
 }
