@@ -567,12 +567,10 @@ fn becke_grid(mol: &Molecule) -> BeckeGrid {
     }
 }
 
-impl BeckeGrid {
-    /// `f64`-equivalent elements of the grid arrays (points, weights, home
-    /// atoms), held for the whole driver.
-    fn resident_elems(&self) -> usize {
-        self.points.len().saturating_mul(5)
-    }
+/// `f64`-equivalent elements of a Becke grid's arrays (points, weights, home
+/// atoms) at `npts` points, held for the whole driver.
+fn becke_grid_resident_elems(npts: usize) -> usize {
+    npts.saturating_mul(5)
 }
 
 /// Bytes the Becke grid accumulation holds at its peak, BEFORE the frequency
@@ -616,12 +614,34 @@ fn becke_shape<'a>(
     n_freq: usize,
     budget_bytes: usize,
 ) -> ResponseShape<'a> {
+    becke_points_shape(
+        naux,
+        nov_per_spin,
+        grid.points.len(),
+        (nbf, natoms),
+        n_freq,
+        budget_bytes,
+    )
+}
+
+/// [`becke_shape`] from the Becke grid's point count `npts` (grid arrays
+/// charged by [`becke_grid_resident_elems`]), for drivers
+/// that build the grid themselves (the PDEP-truncated α(iω),
+/// `dispersion::pdep_dynamic_polarizability_truncated`).
+pub(crate) fn becke_points_shape(
+    naux: usize,
+    nov_per_spin: &[usize],
+    npts: usize,
+    (nbf, natoms): (usize, usize),
+    n_freq: usize,
+    budget_bytes: usize,
+) -> ResponseShape<'_> {
     ResponseShape {
         naux,
         nov_per_spin,
         extra_resident_elems: bra_resident_elems(natoms, nov_per_spin)
-            .saturating_add(grid.resident_elems()),
-        prior_phase_bytes: becke_grid_phase_bytes(grid.points.len(), nbf, natoms, budget_bytes),
+            .saturating_add(becke_grid_resident_elems(npts)),
+        prior_phase_bytes: becke_grid_phase_bytes(npts, nbf, natoms, budget_bytes),
         n_freq,
     }
 }
@@ -1294,6 +1314,12 @@ pub fn pdep_polarizability_hirshfeld_dynamic(
     // the guard here (a bare `preflight_hirshfeld_path(..)?;`) credited the
     // pool before any of them existed, so a second plane could be admitted
     // against bytes this job was about to spend.
+    // Charged and run at a fixed nominal width (`map_frequencies` keeps no
+    // more than `width` frequencies in flight), so admission does not depend
+    // on the thread count and a wider pool cannot outspend the charge.
+    let width = freqs
+        .len()
+        .clamp(1, crate::properties::NOMINAL_FREQUENCY_WORKERS);
     let (_budget, _charge) = preflight_hirshfeld_path(
         &format!(
             "pdep_polarizability_hirshfeld_dynamic (natoms={natoms}, nbf={nbf}, npts={}, \
@@ -1308,7 +1334,7 @@ pub fn pdep_polarizability_hirshfeld_dynamic(
         lat.npts,
         nbf,
         natoms,
-        rayon::current_num_threads().max(1),
+        width,
     )?;
     let bra = hirshfeld_bra(
         "pdep_polarizability_hirshfeld_dynamic",
@@ -1320,14 +1346,5 @@ pub fn pdep_polarizability_hirshfeld_dynamic(
         proatom,
     )?;
     let mu = resp.molecular_dipole_flat(obs)?;
-    // The Hirshfeld preflight charged one scratch set per ambient worker, so
-    // run at that width (unchanged behaviour: no panelling).
-    closed_per_atom_dynamic(
-        &resp,
-        &bra,
-        &mu,
-        freqs,
-        natoms,
-        rayon::current_num_threads().max(1),
-    )
+    closed_per_atom_dynamic(&resp, &bra, &mu, freqs, natoms, width)
 }

@@ -84,8 +84,8 @@ pub use ferric_scf::properties::{
 };
 
 mod per_atom;
-pub(crate) use per_atom::accumulate_atom_centred_dipoles_pub;
 use per_atom::dipole_band_width;
+pub(crate) use per_atom::{accumulate_atom_centred_dipoles_pub, becke_points_shape};
 pub use per_atom::{
     charge_transfer_remainder, charge_transfer_remainder_dynamic, dipole_band_width_for_test,
     pdep_polarizability_becke, pdep_polarizability_becke_dynamic, pdep_polarizability_hirshfeld,
@@ -953,10 +953,12 @@ pub(crate) fn preflight_grid_path(
 /// | `rho_free` | `natoms · npts` | free-atom densities, one row per atom |
 /// | `rho_sum`, `ri_grid` | `4 · npts` | grid side arrays |
 ///
-/// `per_worker` covers the `_dynamic` variant's `map_init` scratch, which
-/// seeds a full `b_ov`-shaped `(naux, nov)` buffer AND forms a `(naux, naux)`
-/// `eps_mat` inside the rayon closure — the same worker-count-scaled shape as
-/// the 2026-07-13 incident. Pass 1 for the static path, which runs serially.
+/// `n_workers` covers the `_dynamic` variant's per-frequency scratch
+/// ([`response_kernel_scratch_elems`]: a `b_ov`-shaped `(naux, nov)` buffer,
+/// `eps_mat` and its Cholesky factor per in-flight frequency). Pass the width
+/// the loop RUNS at (a fixed nominal one, never the ambient thread count, so
+/// admission does not depend on `RAYON_NUM_THREADS`), or 1 for the static
+/// path, which runs serially.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn preflight_hirshfeld_path(
     label: &str,
@@ -989,6 +991,11 @@ pub(crate) fn preflight_hirshfeld_path(
         naux.saturating_mul(naux),
         Lifetime::Resident,
     );
+    plan.reserve(
+        "Cholesky factor (naux,naux)",
+        naux.saturating_mul(naux),
+        Lifetime::Resident,
+    );
 
     // Grid-side terms. `chi` and `combined` are the two that make this path
     // heavier than the Becke one, and they are co-resident by construction.
@@ -1017,9 +1024,8 @@ pub(crate) fn preflight_hirshfeld_path(
     // makes this the static path's (serial) footprint without special-casing.
     if n_workers > 1 {
         plan.reserve_per_worker(
-            "per-omega b_scaled + eps_mat",
-            naux.saturating_mul(nov)
-                .saturating_add(naux.saturating_mul(naux)),
+            "per-omega b_scaled + eps_mat + Cholesky factor",
+            response_kernel_scratch_elems(naux, &[nov]),
             n_workers,
         );
     }
@@ -1080,6 +1086,14 @@ pub(crate) fn preflight_molecular_path(
     );
     plan.reserve(
         "eps_mat (naux,naux)",
+        naux.saturating_mul(naux),
+        Lifetime::Resident,
+    );
+    // The solve's second `naux²` plane: the Cholesky factor
+    // `solve_dielectric_3` copies out of `eps_mat`, or the eigenvectors the
+    // spectrum paths' `eigh` returns beside it. Uncharged until 2026-12-05.
+    plan.reserve(
+        "dielectric factor / eigenvectors (naux,naux)",
         naux.saturating_mul(naux),
         Lifetime::Resident,
     );

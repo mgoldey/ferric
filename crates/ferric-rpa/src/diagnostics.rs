@@ -42,7 +42,10 @@ fn diag_worker_budget(
     // eigh eigenvectors + workspace: treat as ~3× the dielectric matrix.
     let footprint = bscaled.saturating_add(eps.saturating_mul(4)).max(1);
     let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
-    let by_budget = (budget / footprint).max(1);
+    // The channels' `b_ov` (one `naux·nov` plane per spin, the same size as
+    // the per-worker scaled copies) is resident for the whole loop: size the
+    // workers against what it leaves, not the whole budget.
+    let by_budget = (budget.saturating_sub(bscaled) / footprint).max(1);
     by_budget.min(nfreq.max(1))
 }
 
@@ -233,16 +236,23 @@ mod tests {
     use super::diag_worker_budget;
 
     /// The fan-out is sized from the CALLER's budget, not from the ambient
-    /// env/auto-detected one. naux = 100, nov = 1000, one spin: footprint
-    /// = 100*1000*8 + 4*100*100*8 = 1_120_000 bytes per worker.
+    /// env/auto-detected one, beside the resident `b_ov`. naux = 100,
+    /// nov = 1000, one spin: footprint = 100*1000*8 + 4*100*100*8 =
+    /// 1_120_000 bytes per worker; resident b_ov = 800_000 bytes.
     ///
-    /// Mutation: restore `resolve_budget_bytes(None)` in `diag_worker_budget`
-    /// and both asserts below fail on any box with more than ~4.5 MB of
-    /// available RAM, because the auto-detected budget admits all 16 workers.
+    /// Mutations: restore `resolve_budget_bytes(None)` in `diag_worker_budget`
+    /// and the first two asserts fail on any box with more than ~4.5 MB of
+    /// available RAM (the auto-detected budget admits all 16 workers); drop
+    /// the resident `b_ov` subtraction and the first assert gets 3, not 2.
     #[test]
     fn worker_count_follows_the_callers_budget() {
         let footprint = 100 * 1000 * 8 + 4 * 100 * 100 * 8;
-        assert_eq!(diag_worker_budget(100, 1000, 1, 16, Some(3 * footprint)), 3);
+        let b_ov = 100 * 1000 * 8;
+        assert_eq!(diag_worker_budget(100, 1000, 1, 16, Some(3 * footprint)), 2);
+        assert_eq!(
+            diag_worker_budget(100, 1000, 1, 16, Some(b_ov + 3 * footprint)),
+            3
+        );
         assert_eq!(diag_worker_budget(100, 1000, 1, 16, Some(footprint - 1)), 1);
         // Never wider than the frequency count, however ample the budget.
         assert_eq!(
