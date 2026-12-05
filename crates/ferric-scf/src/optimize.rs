@@ -5,6 +5,7 @@
 //! either Cartesian coordinates (the default) or redundant internal
 //! coordinates ([`CoordSystem`](crate::optimize::CoordSystem)).
 
+use crate::geom_restart::{GeomRestart, OptPersist, OptState, SearchSpace};
 use crate::result::ScfResult;
 use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
@@ -359,6 +360,10 @@ pub struct OptimizeConfig {
     /// SCF energies it reaches agree with a cold start to within the SCF's own
     /// convergence tolerance, not bitwise.
     pub scf_warm_start: bool,
+    /// What the molecular optimizers leave on disk: the last geometry and a
+    /// resume file ([`crate::geom_restart`]). The default writes nothing.
+    /// Every evaluated point is a `geom_step` run-log record regardless.
+    pub restart: GeomRestart,
 }
 
 impl Default for OptimizeConfig {
@@ -373,6 +378,7 @@ impl Default for OptimizeConfig {
             initial_hessian: None,
             trust_update: TrustUpdate::default(),
             scf_warm_start: true,
+            restart: GeomRestart::default(),
         }
     }
 }
@@ -707,6 +713,8 @@ fn run_bfgs(
     opt_config: &OptimizeConfig,
     energy_and_gradient: impl FnMut(&Molecule) -> Result<(f64, Array2<f64>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
+    // Read and check a resume file before the first energy is evaluated.
+    let mut persist = OptPersist::for_molecule(mol, opt_config)?;
     if opt_config.coord_system == CoordSystem::RedundantInternal {
         // Build the coordinate system ONCE, from the starting geometry, and
         // reuse it for every step. Regenerating it mid-run would silently
@@ -722,7 +730,13 @@ fn run_bfgs(
                         coords.connectivity.interfragment_bonds.len()
                     );
                 }
-                return run_bfgs_internal(mol, &coords, opt_config, energy_and_gradient);
+                return run_bfgs_internal(
+                    mol,
+                    &coords,
+                    opt_config,
+                    &mut persist,
+                    energy_and_gradient,
+                );
             }
             Err(e) => {
                 // Falling back is better than failing: the Cartesian path
@@ -737,7 +751,7 @@ fn run_bfgs(
             }
         }
     }
-    run_bfgs_cartesian(mol, opt_config, energy_and_gradient)
+    run_bfgs_cartesian(mol, opt_config, &mut persist, energy_and_gradient)
 }
 
 /// The Cartesian search of [`run_bfgs`]: the seed from
@@ -745,16 +759,12 @@ fn run_bfgs(
 fn run_bfgs_cartesian(
     mol: &Molecule,
     opt_config: &OptimizeConfig,
+    persist: &mut OptPersist,
     mut energy_and_gradient: impl FnMut(&Molecule) -> Result<(f64, Array2<f64>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
     let x0 = flatten_molecule_coords(mol);
     let mol_template = mol.clone();
 
-    // Record every evaluation as it happens. The closure is the only place
-    // that sees them all, and threading a callback through
-    // `optimize_coordinates` would change a signature two callers share for
-    // no gain over this.
-    let mut energy_trace: Vec<f64> = Vec::new();
     let initial = opt_config
         .initial_hessian
         .unwrap_or(DEFAULT_INITIAL_HESSIAN);
@@ -768,11 +778,10 @@ fn run_bfgs_cartesian(
             }
         }
     };
-    let out = bfgs_cartesian(&x0, opt_config, &seed, &mut |_| true, |x| {
+    let out = bfgs_cartesian(&x0, opt_config, &seed, &mut |_| true, persist, |x| {
         let mut m = mol_template.clone();
         set_molecule_coords(&mut m, x);
         let (e, grad_arr) = energy_and_gradient(&m)?;
-        energy_trace.push(e);
         Ok((e, flatten_gradient(&grad_arr).to_vec()))
     })?;
 
@@ -784,7 +793,7 @@ fn run_bfgs_cartesian(
         energy: out.energy,
         steps: out.steps,
         converged: out.converged,
-        energy_trace,
+        energy_trace: out.energy_trace,
         rejected_steps: out.rejected,
         search: SearchSettings {
             coord_system: CoordSystem::Cartesian,
@@ -1018,32 +1027,110 @@ fn run_bfgs_internal(
     mol: &Molecule,
     coords: &InternalCoords,
     opt_config: &OptimizeConfig,
+    persist: &mut OptPersist,
     mut energy_and_gradient: impl FnMut(&Molecule) -> Result<(f64, Array2<f64>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
     let nq = coords.len();
     let mut current = mol.clone();
-
-    let (mut energy, grad_arr) = energy_and_gradient(&current)?;
-    // Same trace the Cartesian path records -- see `OptimizeResult::energy_trace`.
-    let mut energy_trace: Vec<f64> = vec![energy];
-    let mut grad_cart = flatten_gradient(&grad_arr);
-
-    // Inverse Hessian in internals, seeded from the empirical diagonal. BFGS
-    // updates the INVERSE, so seed with 1/k.
     let initial = opt_config
         .initial_hessian
         .unwrap_or(DEFAULT_INITIAL_HESSIAN);
-    let mut h_inv = internal_inverse_seed(coords, &current, initial)?;
-    // Positive diagonal metric of the fallback step under the ratio rule.
-    let h_seed = h_inv.clone();
+    let restored = persist.take_restored(SearchSpace::Internal, 3 * mol.atoms.len(), nq)?;
 
-    let mut prev_energy = energy;
-    let mut converged = false;
-    let mut step_idx = 0;
-    let mut rejected = 0;
-    let mut fresh_point = true;
+    // Loop state; a resumed run takes it from the file (`OptState`).
+    let mut energy;
+    let mut energy_trace: Vec<f64>;
+    let mut grad_cart;
+    let mut h_inv;
+    let h_seed;
+    let mut prev_energy;
+    let mut step_idx;
+    let mut rejected;
+    let mut fresh_point;
     // Multiplies both the distance and the angular trust radius.
-    let mut trust_scale = 1.0;
+    let mut trust_scale;
+    match restored {
+        Some(s) => {
+            // The seed metric is the one the original run built from the
+            // starting geometry, which the resume identity pins bitwise.
+            h_seed = internal_inverse_seed(coords, &current, initial)?;
+            set_molecule_coords(&mut current, &s.x);
+            energy = s.energy;
+            energy_trace = s.energy_trace;
+            grad_cart = Array1::from_vec(s.grad);
+            h_inv = s.h_inv;
+            prev_energy = s.prev_energy;
+            step_idx = s.step_idx;
+            rejected = s.rejected;
+            fresh_point = s.fresh_point;
+            trust_scale = s.trust;
+        }
+        None => {
+            let (e0, grad_arr) = energy_and_gradient(&current)?;
+            energy = e0;
+            // Same trace the Cartesian path records -- see `OptimizeResult::energy_trace`.
+            energy_trace = vec![energy];
+            grad_cart = flatten_gradient(&grad_arr);
+            persist.evaluated(
+                0,
+                &flatten_molecule_coords(&current),
+                energy,
+                grad_cart.as_slice().expect("gradient is contiguous"),
+                0.0,
+                true,
+            );
+            // Inverse Hessian in internals, seeded from the empirical
+            // diagonal. BFGS updates the INVERSE, so seed with 1/k.
+            h_inv = internal_inverse_seed(coords, &current, initial)?;
+            // Positive diagonal metric of the fallback step under the ratio rule.
+            h_seed = h_inv.clone();
+            prev_energy = energy;
+            step_idx = 0;
+            rejected = 0;
+            fresh_point = true;
+            trust_scale = 1.0;
+        }
+    }
+    let mut converged = false;
+    let save = |current: &Molecule,
+                energy: f64,
+                energy_trace: &[f64],
+                grad_cart: &Array1<f64>,
+                h_inv: &Array2<f64>,
+                (prev_energy, step_idx, rejected, fresh_point, trust_scale): (
+        f64,
+        usize,
+        usize,
+        bool,
+        f64,
+    )| {
+        if !persist.saving() {
+            return Ok(());
+        }
+        persist.save(&OptState {
+            space: SearchSpace::Internal,
+            x: flatten_molecule_coords(current),
+            energy,
+            grad: grad_cart.to_vec(),
+            h_inv: h_inv.clone(),
+            prev_energy,
+            step_idx,
+            rejected,
+            fresh_point,
+            trust: trust_scale,
+            energy_trace: energy_trace.to_vec(),
+        })
+    };
+    if step_idx == 0 {
+        save(
+            &current,
+            energy,
+            &energy_trace,
+            &grad_cart,
+            &h_inv,
+            (prev_energy, step_idx, rejected, fresh_point, trust_scale),
+        )?;
+    }
 
     println!(
         "Redundant internal coordinates: {} primitives ({} bonds, {} angles, {} dihedrals) \
@@ -1132,6 +1219,13 @@ fn run_bfgs_internal(
         let (e_new, grad_arr_new) = energy_and_gradient(&trial)?;
         energy_trace.push(e_new);
         let grad_cart_new = flatten_gradient(&grad_arr_new);
+        let trial_x = flatten_molecule_coords(&trial);
+        let achieved = trial_x
+            .iter()
+            .zip(flatten_molecule_coords(&current))
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt();
 
         let b_new = coords.b_matrix(&trial)?;
         let ginv_new = generalized_inverse(&b_new)?;
@@ -1172,6 +1266,14 @@ fn run_bfgs_internal(
             }
         };
 
+        persist.evaluated(
+            step_idx + 1,
+            &trial_x,
+            e_new,
+            grad_cart_new.as_slice().expect("gradient is contiguous"),
+            achieved,
+            accept,
+        );
         let y = &g_int_new - &g_int;
         let update = guarded_inverse_bfgs_update(&mut h_inv, &s, &y);
         if accept {
@@ -1197,6 +1299,14 @@ fn run_bfgs_internal(
         }
 
         step_idx += 1;
+        save(
+            &current,
+            energy,
+            &energy_trace,
+            &grad_cart,
+            &h_inv,
+            (prev_energy, step_idx, rejected, fresh_point, trust_scale),
+        )?;
     }
 
     Ok(OptimizeResult {
@@ -1642,7 +1752,8 @@ fn optimize_coordinates_seeded_until(
     also_converged: &mut dyn FnMut(&[f64]) -> bool,
     f: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), FerricError>,
 ) -> Result<(Vec<f64>, f64, usize, bool), FerricError> {
-    let out = bfgs_cartesian(x0, opt_config, seed, also_converged, f)?;
+    let mut persist = OptPersist::records_only();
+    let out = bfgs_cartesian(x0, opt_config, seed, also_converged, &mut persist, f)?;
     if out.rejected > 0 {
         println!("{} step(s) rejected by the trust-radius rule", out.rejected);
     }
@@ -1656,6 +1767,8 @@ struct CartesianOutcome {
     steps: usize,
     converged: bool,
     rejected: usize,
+    /// Every evaluated energy, in order ([`OptimizeResult::energy_trace`]).
+    energy_trace: Vec<f64>,
 }
 
 /// Print one row of the step table.
@@ -1692,24 +1805,100 @@ fn bfgs_cartesian(
     opt_config: &OptimizeConfig,
     seed: &dyn Fn(&[f64]) -> Result<Array2<f64>, FerricError>,
     also_converged: &mut dyn FnMut(&[f64]) -> bool,
+    persist: &mut OptPersist,
     mut f: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), FerricError>,
 ) -> Result<CartesianOutcome, FerricError> {
     let n_coord = x0.len();
-    let mut x = Array1::from_vec(x0.to_vec());
+    let restored = persist.take_restored(SearchSpace::Cartesian, n_coord, n_coord)?;
 
-    // Initial energy and gradient
-    let (mut energy, grad0) = f(x.as_slice().expect("x is contiguous"))?;
-    let mut grad = Array1::from_vec(grad0);
-
-    // Approximate inverse Hessian
-    let mut h = seed(x0)?;
-
-    let mut prev_energy = energy;
+    // Loop state; a resumed run takes it from the file (`OptState`).
+    let mut x;
+    let mut energy;
+    let mut grad;
+    let mut h;
+    let mut prev_energy;
+    let mut step_idx;
+    let mut rejected;
+    let mut fresh_point;
+    let mut radius;
+    let mut energy_trace: Vec<f64>;
+    match restored {
+        Some(s) => {
+            x = Array1::from_vec(s.x);
+            energy = s.energy;
+            grad = Array1::from_vec(s.grad);
+            h = s.h_inv;
+            prev_energy = s.prev_energy;
+            step_idx = s.step_idx;
+            rejected = s.rejected;
+            fresh_point = s.fresh_point;
+            radius = s.trust;
+            energy_trace = s.energy_trace;
+        }
+        None => {
+            x = Array1::from_vec(x0.to_vec());
+            // Initial energy and gradient
+            let (e0, grad0) = f(x.as_slice().expect("x is contiguous"))?;
+            energy = e0;
+            grad = Array1::from_vec(grad0);
+            energy_trace = vec![energy];
+            persist.evaluated(
+                0,
+                x.as_slice().expect("x is contiguous"),
+                energy,
+                grad.as_slice().expect("gradient is contiguous"),
+                0.0,
+                true,
+            );
+            // Approximate inverse Hessian
+            h = seed(x0)?;
+            prev_energy = energy;
+            step_idx = 0;
+            rejected = 0;
+            fresh_point = true;
+            radius = opt_config.trust_radius;
+        }
+    }
     let mut converged = false;
-    let mut step_idx = 0;
-    let mut rejected = 0;
-    let mut fresh_point = true;
-    let mut radius = opt_config.trust_radius;
+    let save = |x: &Array1<f64>,
+                energy: f64,
+                grad: &Array1<f64>,
+                h: &Array2<f64>,
+                energy_trace: &[f64],
+                (prev_energy, step_idx, rejected, fresh_point, radius): (
+        f64,
+        usize,
+        usize,
+        bool,
+        f64,
+    )| {
+        if !persist.saving() {
+            return Ok(());
+        }
+        persist.save(&OptState {
+            space: SearchSpace::Cartesian,
+            x: x.to_vec(),
+            energy,
+            grad: grad.to_vec(),
+            h_inv: h.clone(),
+            prev_energy,
+            step_idx,
+            rejected,
+            fresh_point,
+            trust: radius,
+            energy_trace: energy_trace.to_vec(),
+        })
+    };
+    if step_idx == 0 {
+        save(
+            &x,
+            energy,
+            &grad,
+            &h,
+            &energy_trace,
+            (prev_energy, step_idx, rejected, fresh_point, radius),
+        )?;
+    }
     let r_min = TRUST_SCALE_MIN * opt_config.trust_radius;
     let r_max = CARTESIAN_TRUST_SCALE_MAX * opt_config.trust_radius;
 
@@ -1745,6 +1934,7 @@ fn bfgs_cartesian(
 
         let x_trial = &x + &step;
         let (e_new, grad_new) = f(x_trial.as_slice().expect("x is contiguous"))?;
+        energy_trace.push(e_new);
         let grad_new = Array1::from_vec(grad_new);
 
         let accept = match opt_config.trust_update {
@@ -1760,6 +1950,15 @@ fn bfgs_cartesian(
                 acc
             }
         };
+
+        persist.evaluated(
+            step_idx + 1,
+            x_trial.as_slice().expect("x is contiguous"),
+            e_new,
+            grad_new.as_slice().expect("gradient is contiguous"),
+            alpha * p_norm,
+            accept,
+        );
 
         // BFGS update for H, with the pair of this step whether or not it is
         // kept: the curvature it measured is real either way.
@@ -1785,6 +1984,14 @@ fn bfgs_cartesian(
         }
 
         step_idx += 1;
+        save(
+            &x,
+            energy,
+            &grad,
+            &h,
+            &energy_trace,
+            (prev_energy, step_idx, rejected, fresh_point, radius),
+        )?;
     }
 
     Ok(CartesianOutcome {
@@ -1793,6 +2000,7 @@ fn bfgs_cartesian(
         steps: step_idx,
         converged,
         rejected,
+        energy_trace,
     })
 }
 

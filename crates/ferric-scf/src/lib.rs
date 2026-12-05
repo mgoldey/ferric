@@ -267,6 +267,8 @@ pub mod zvector_ks;
 pub use ks_gradient::ks_gradient_closed;
 /// Harmonic vibrational frequencies from finite-difference Hessian.
 pub mod frequencies;
+/// Per-step records, last geometry, and resume files of the geometry drivers.
+pub mod geom_restart;
 /// Analytic RHF, UHF and ROHF second derivatives (Hessian); needs libint2 with
 /// second derivatives (`LIBINT2_MAX_DERIV_ORDER >= 2`) for the four-centre terms.
 pub mod hessian;
