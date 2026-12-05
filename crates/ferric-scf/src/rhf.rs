@@ -5220,10 +5220,31 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
     if jd.is_empty() && kd.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    if let Some(store) = crate::incore_jk::store_for(bounds, prep)? {
+    // The store lookup is rank-local before the build's first vote (cast in
+    // it, as the rotation is in `pooled_pre`). The store's replicated build
+    // issues no collective; it is attached on every rank or on none.
+    let store = crate::incore_jk::store_for(bounds, prep)
+        .map_err(|e| crate::direct_jk::gc_rotation::fail_first_vote(ctx, e))?;
+    if let Some(store) = store {
         return store.jk_multi(jd, kd);
     }
     let (rot, interrupted) = pooled_pre(ctx, bounds, prep, pool)?;
+    // The unrotated walk's first vote. Its only data collective is the
+    // reduction below, but a rank that failed before it knew which build
+    // it runs (the caller's set-up, the store lookup, the rotation) casts
+    // its failure in a vote tagged as every direct build's first one
+    // (`fail_first_vote`, `stage::JK_DIGEST`; the rotated build's is its
+    // charge), and must meet this build there, not in the reduction. The
+    // interrupt check is settled in the same vote.
+    let interrupted = if rot.is_none() {
+        Ok(crate::rank_agree::agree_ok(
+            ctx,
+            interrupted,
+            crate::rank_agree::stage::JK_DIGEST,
+        )?)
+    } else {
+        interrupted
+    };
     if let Some((rot, rpool)) = rot {
         // The rotated build of the same call (module `direct_jk::gc_rotation`).
         let _charge = rot.charge_collective(ctx, interrupted, 2 * (jd.len() + kd.len()))?;
@@ -5323,8 +5344,8 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
             quartets.load(std::sync::atomic::Ordering::Relaxed)
         );
     }
-    // The interrupt check is this build's only fallible step: it is
-    // settled in the build's only collective.
+    // Nothing fallible since the first vote (which settled the interrupt
+    // check); the reduction stays a settled one.
     let acc = crate::reduce::reduce_partial_across_ranks(
         ctx,
         interrupted.map(|()| acc),
@@ -5439,12 +5460,25 @@ pub fn build_multi_jk(
         .map(|d| ("jd", d.dim()))
         .chain(kd.iter().map(|d| ("kd", d.dim())))
         .collect();
-    crate::quartet_scatter::check_nbf_shapes("build_multi_jk", prep.nbasis(), &shapes)?;
-    let pool = crate::engine_pool::EnginePool::new(
-        bounds.op,
-        prep,
-        ferric_integrals::engine_pool::eri_precision(),
-    )?;
+    // Nothing to build: no pass, no collective, on any rank (the inputs are
+    // the same on every rank), and no engine pool.
+    if jd.is_empty() && kd.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    // Both steps are rank-local before the build's first vote: a failure is
+    // cast in that vote, so no rank leaves while the others wait in it.
+    let pool = crate::quartet_scatter::check_nbf_shapes("build_multi_jk", prep.nbasis(), &shapes)
+        .and_then(|()| {
+            crate::engine_pool::EnginePool::new(
+                bounds.op,
+                prep,
+                ferric_integrals::engine_pool::eri_precision(),
+            )
+        })
+        .and_then(|p| {
+            crate::rank_agree::fault_point(crate::rank_agree::stage::MULTI_JK_SETUP).map(|()| p)
+        })
+        .map_err(|e| crate::direct_jk::gc_rotation::fail_first_vote(ctx, e))?;
     build_multi_jk_with_pool_homogeneous(
         ctx,
         prep,

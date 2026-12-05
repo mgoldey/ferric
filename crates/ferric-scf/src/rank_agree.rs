@@ -59,6 +59,10 @@ pub mod stage {
     /// The J/K digest (and anything rank-local before it), agreed at the
     /// first vote of a four-centre build.
     pub const JK_DIGEST: &str = "J/K digest";
+    /// `rhf::build_multi_jk`'s shape check and engine pool, before its
+    /// build: a fault-injection site only (no vote of its own; a failure
+    /// there is cast in the build's first vote, [`JK_DIGEST`]).
+    pub const MULTI_JK_SETUP: &str = "multi J/K: the shapes and engine pool";
 }
 
 /// The RI-J f32 tier vote over `ctx` (`None`: this rank's answer alone), for

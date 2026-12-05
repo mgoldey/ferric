@@ -361,6 +361,52 @@ fn mpi_rank_faults_a_direct_jk_build_on_one_rank_fails_every_rank() {
     }
 }
 
+/// `rhf::build_multi_jk` (the Python `get_jk` path) with a rank-local
+/// failure in its set-up, before the build's first collective: the engine
+/// pool (an injected fault) and the shape check (a density of the wrong
+/// shape on the last rank only), on the unrotated build (STO-3G) and the
+/// contraction-rotated one (cc-pVDZ, `gc_rotation = auto`). The failing
+/// rank used to return while the others waited in the build's reduction
+/// (unrotated) or its rotation charge (rotated). Then a healthy build on
+/// every rank equals the one-rank build.
+#[test]
+fn mpi_rank_faults_a_multi_jk_set_up_on_one_rank_fails_every_rank() {
+    use ferric_scf::direct_jk::GcRotate;
+    use ferric_scf::rhf::build_multi_jk;
+    let world = ParallelContext::default();
+    let mol = water(0, 1);
+    let last = world.rank + 1 == world.size;
+    for (name, rotate) in [(BASIS, None), ("cc-pvdz", Some(GcRotate::Auto))] {
+        let (prep, bounds) = setup(&mol, name);
+        bounds.gc.set_request(rotate);
+        let n = prep.nbasis();
+        let d = Array2::from_shape_fn((n, n), |(i, j)| 0.01 * ((i * j + i + j) % 7) as f64);
+        let bad = Array2::<f64>::zeros((n + 1, n + 1));
+        let thresh = 1e-12;
+        every_rank_fails(&world, stage::MULTI_JK_SETUP, || {
+            build_multi_jk(&world, &prep, &bounds, thresh, &[&d], &[&d])
+        });
+        every_rank_fails(&world, "test: a wrong shape, no injected fault", || {
+            let mine = if last { &bad } else { &d };
+            build_multi_jk(&world, &prep, &bounds, thresh, &[mine], &[mine])
+        });
+        let (j, k) = build_multi_jk(&world, &prep, &bounds, thresh, &[&d], &[&d]).unwrap();
+        let one = ParallelContext::for_rank(0, 1);
+        let (j1, k1) = build_multi_jk(&one, &prep, &bounds, thresh, &[&d], &[&d]).unwrap();
+        let diff = |a: &Array2<f64>, b: &Array2<f64>| {
+            a.iter()
+                .zip(b)
+                .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()))
+        };
+        let (dj, dk) = (diff(&j[0], &j1[0]), diff(&k[0], &k1[0]));
+        eprintln!(
+            "[multi-jk] {name}: rank {}/{} |J - J1| {dj:.1e} |K - K1| {dk:.1e}",
+            world.rank, world.size
+        );
+        assert!(dj < 1e-12 && dk < 1e-12, "{name}: {dj:e} {dk:e}");
+    }
+}
+
 /// A geometry step's basis and screening set-up fails on one rank, before
 /// the step's SCF (whose first collective the others would wait in).
 #[test]
@@ -419,6 +465,18 @@ fn mpi_rank_faults_a_mis_paired_vote_is_detected_on_every_rank() {
     assert_eq!(detected, world.size > 1, "detection on this rank");
     // The ranks are still in lockstep after it.
     assert!(vote(&world, true, "stage C"));
+    // The fallible form (the Python `MpiWorld.barrier` / `all_true`): the
+    // same mis-pairing is an error on every rank, not a panic.
+    let fallible = world.try_all_true(true, stage);
+    eprintln!(
+        "[tag] rank {}/{}: fallible mis-paired vote -> {fallible:?}",
+        world.rank, world.size
+    );
+    match fallible {
+        Err(e) => assert!(world.size > 1 && e.to_string().contains("mis-paired")),
+        Ok(v) => assert!(world.size == 1 && v),
+    }
+    assert!(world.try_all_true(true, "stage C").unwrap());
 }
 
 /// No fault: the same calls succeed on every rank with one result (the
