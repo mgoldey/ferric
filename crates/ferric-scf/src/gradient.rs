@@ -9,10 +9,10 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
+use ferric_integrals::engine_pool::EnginePool;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::Operator;
 use ndarray::Array2;
-use std::sync::Mutex;
 
 // ---------------------------------------------------------------------------
 // Parallel derivative-loop infrastructure (P1)
@@ -24,76 +24,50 @@ use std::sync::Mutex;
 // cost of every RHF/UHF/KS geometry step ran on one core.
 //
 // Design (mirrors direct_jk.rs + ferric-mp2 P7):
-//  * enumerate the flat screened work list up front — a pure function of
-//    (prep, bounds, max|D|), never of the thread count;
-//  * partition it with reduce::deterministic_group_size (pure function of the
-//    list length) and reduce per-group (natoms,3) partials with
+//  * a screened bra-pair work list (`deriv_walk::QuartetWalk`) split into
+//    fixed groups — a pure function of (bounds, the density bound, the
+//    threshold), never of the thread count; each bra pair walks its kets;
+//  * per-group (natoms,3) partials reduced with
 //    reduce::grouped_deterministic_sum — fold order is ascending group index,
 //    so the gradient is bit-identical across RAYON_NUM_THREADS;
-//  * one derivative engine per rayon worker via a small pool (engine_pool.rs
-//    pattern: libint2 engine ctors are serialized behind a global mutex, so
-//    construct them O(threads) times, not O(groups));
+//  * one derivative engine per rayon worker (`EnginePool::from_fn`: libint2
+//    engine ctors are serialized behind a global mutex, so construct them
+//    O(threads) times, not O(groups));
 //  * below a small work threshold (free-atom rule) run the plain serial loop —
 //    the threshold is a pure function of the work-list length, so the
 //    serial/parallel path choice can never depend on the thread count either.
 // ---------------------------------------------------------------------------
 
-/// Below this many screened quartets the 2e-derivative loop runs serially
-/// (pool construction + rayon fan-out overhead beats the win on tiny jobs,
-/// e.g. free atoms / diatomics in minimal bases). Pure function of the
-/// screened-list length — never of the thread count.
-const PAR_2E_QUARTET_THRESHOLD: usize = 512;
+pub(crate) mod deriv_walk;
+pub(crate) use deriv_walk::{Gamma, GammaScratch, QuartetWalk, Weight};
+
+/// Below this many work-list shell pairs the 2e-derivative walk runs on one
+/// engine, serially (pool construction + rayon fan-out overhead beats the win
+/// on tiny jobs, e.g. free atoms / diatomics in minimal bases). It runs the
+/// same groups in the same order either way, so the choice changes no bit.
+const PAR_2E_PAIR_THRESHOLD: usize = 32;
+
+/// Gradient quartet screen: a quartet is skipped when `Q12·Q34·w <
+/// GRAD_2E_SCREEN · max_d`, `w` the pairwise two-particle density bound of
+/// [`Gamma::weight`] (at most `max_d²`) and `max_d` the caller's density
+/// scale.
+///
+/// Four orders below the former single-`max|D|` screen (`Q12·Q34·max_d <
+/// 1e-12`) on purpose: the Schwarz bound bounds the integral, not its
+/// derivative, and the pairwise weight drops far more quartets than the
+/// single `max|D|`, so the same nominal threshold is not the same error.
+/// Measured against an unscreened walk (2026-12-05, max |Δg| Ha/Bohr):
+/// at `1e-12` the pairwise screen errs by 4.5e-10 (benzene/cc-pVDZ RHF) to
+/// 1.2e-8 (dodecane/def2-SVP, Coulomb Γ); at `1e-16` by ≤ 9e-13 on both,
+/// against 1e-13 .. 2.7e-12 for the former flat screen.
+const GRAD_2E_SCREEN: f64 = 1e-16;
 
 /// Below this many shell pairs the 1e-derivative loops run serially.
 const PAR_1E_PAIR_THRESHOLD: usize = 64;
 
-/// One derivative engine per rayon worker (+1 spare for non-pool threads),
-/// same rationale as `engine_pool::EnginePool`: engine construction is
-/// expensive and serialized behind a global libint2 ctor mutex, so it must
-/// happen O(threads) times, not once per rayon work chunk. Generic over the
-/// constructor so the same pool serves 2e-deriv and 1e-deriv engines.
-struct GradEnginePool {
-    engines: Vec<Mutex<Engine>>,
-}
-
-impl GradEnginePool {
-    fn new(mk: &(dyn Fn() -> Result<Engine, FerricError> + Sync)) -> Result<Self, FerricError> {
-        let n = rayon::current_num_threads().max(1) + 1;
-        let mut engines = Vec::with_capacity(n);
-        for _ in 0..n {
-            engines.push(Mutex::new(mk()?));
-        }
-        Ok(GradEnginePool { engines })
-    }
-
-    /// Run `f` with this thread's engine (index by `current_thread_index()`,
-    /// spare slot for non-pool threads). The per-slot mutex is uncontended —
-    /// it only satisfies `&mut Engine` borrowing.
-    #[inline]
-    fn with<R>(&self, f: impl FnOnce(&mut Engine) -> R) -> R {
-        let idx = rayon::current_thread_index().unwrap_or(self.engines.len() - 1);
-        let slot = idx.min(self.engines.len() - 1);
-        let mut eng = self.engines[slot].lock().unwrap();
-        f(&mut eng)
-    }
-}
-
-/// Flat screened canonical quartet list — identical enumeration order and
-/// screen (`Q12·Q34·max|D| < 1e-12`) to the old serial loops, and a pure
-/// function of (nsh, bounds, max_d): group boundaries derived from it fix the
-/// floating-point association of the reduction, so it must never depend on
-/// the thread count.
-pub(crate) fn screened_quartets(
-    nsh: usize,
-    bounds: &SchwarzBounds,
-    max_d: f64,
-) -> Vec<(usize, usize, usize, usize)> {
-    screened_quartets_with(nsh, bounds, max_d, 1e-12)
-}
-
-/// [`screened_quartets`] with an explicit screen: a canonical quartet is kept
-/// unless `Q12·Q34·max_d < thresh` (`max_d` is whatever density weight the
-/// caller screens against, e.g. `max|D|²` for a second-derivative skeleton).
+/// The former flat screened canonical quartet list (a canonical quartet is
+/// kept unless `Q12·Q34·max_d < thresh`), serial and `O(nsh⁴)`: the test
+/// oracle of [`QuartetWalk`].
 pub(crate) fn screened_quartets_with(
     nsh: usize,
     bounds: &SchwarzBounds,
@@ -142,100 +116,91 @@ pub(crate) fn gradient_rotation(
 /// Shared driver for every 4-center 2e-derivative gradient contribution:
 /// `grad[atom,coord] += Σ_quartets Σ_perms Γ(μ,ν,λ,σ) · d(μν|λσ)/dR`.
 ///
-/// `gamma` is the two-particle density for one AO index permutation; the
-/// permutational symmetry sums (8-fold canonical) are handled here. All six
-/// former serial twins (RHF, UHF, KS scaled-K, K-only, UKS scaled-K, UKS
-/// K-only) are thin wrappers differing only in `gamma` and `max_d`.
-pub(crate) fn par_twoelectron_gradient<G>(
+/// `gamma` is the two-particle density; the permutational symmetry sums
+/// (8-fold canonical) are handled by [`Gamma::perm_summed`]. All six former
+/// serial twins (RHF, UHF, KS scaled-K, K-only, UKS scaled-K, UKS K-only) are
+/// thin wrappers differing only in `gamma` and `max_d`, the density scale of
+/// the screen ([`GRAD_2E_SCREEN`]).
+///
+/// The quartets come from a [`QuartetWalk`] in fixed groups of bra pairs; a
+/// group's `(natoms, 3)` partial sums its quartets in walk order and the
+/// partials are added in group order, so the gradient has the same bits at
+/// any thread count.
+pub(crate) fn par_twoelectron_gradient(
     prep: &PreparedBasis,
     op: Operator,
     bounds: &SchwarzBounds,
     max_d: f64,
-    gamma: G,
-) -> Result<Array2<f64>, FerricError>
-where
-    G: Fn(usize, usize, usize, usize) -> f64 + Sync,
-{
+    gamma: &Gamma<'_>,
+) -> Result<Array2<f64>, FerricError> {
     let natoms = prep.shell_to_atom().iter().copied().max().unwrap_or(0) + 1;
-    let nsh = prep.nshells();
+    let mut grad = Array2::zeros((natoms, 3));
+    if gamma.is_zero() {
+        return Ok(grad);
+    }
+    let stage = ferric_core::timing::Stage::start("hf-grad: four-centre 2e derivative walk");
     let dims = prep.shell_dims();
     let offs = prep.shell_offsets();
     let sh2at = prep.shell_to_atom();
 
-    let quads = screened_quartets(nsh, bounds, max_d);
-    let n_quads = quads.len();
-
-    // --- memory plane: the screened quartet list.
-    //
-    // This is the one genuinely large allocation on the HF/KS gradient path.
-    // Everything else here is `(natoms, 3)` partials, which are negligible by
-    // construction. `quads` is 4 × usize per surviving quartet and its length
-    // is O(nsh⁴) before screening bites, so on a large system it is the peak
-    // of the whole analytic-gradient call.
-    //
-    // Charged AFTER the build, not before, and deliberately so: this is an
-    // accounting of a buffer that is ALREADY resident, not an admission gate
-    // that could steer the loop. Sizing or gating on the pool BEFORE the build
-    // would let the ledger pick the serial-vs-parallel branch (the
-    // `n_quads < PAR_2E_QUARTET_THRESHOLD` test below), and those two branches
-    // have different reduction shapes -- a pool-dependent branch is exactly
-    // the nondeterminism that moved a KS-DFT energy between
-    // -390.3794282913 and -390.3794337741 Ha. `n_quads` stays a pure function
-    // of (nsh, bounds, max_d), as `screened_quartets`' own doc requires.
-    //
-    // HARD: by the time this runs the bytes are already committed, so there is
-    // no fallback to fall back TO -- the honest thing a refusal buys is a
-    // named error naming this plane instead of an OOM kill a few shells later
-    // in the derivative loop, which is where the process would otherwise die.
-    let _quads_charge = ferric_core::memory::pool::reserve_global(
-        "HF/KS gradient screened quartet list",
-        n_quads.saturating_mul(std::mem::size_of::<(usize, usize, usize, usize)>()),
+    let walk = QuartetWalk::new(
+        bounds,
+        gamma.weight(prep),
+        GRAD_2E_SCREEN * max_d,
+        crate::reduce::TARGET_GROUPS,
+    );
+    // --- memory plane: the work list (one shell pair per entry; the former
+    // flat O(nsh⁴) quartet list is gone). Charged after the build, as an
+    // accounting of a resident buffer, never an admission gate that could
+    // steer the path choice below.
+    let _pairs_charge = ferric_core::memory::pool::reserve_global(
+        "HF/KS gradient shell-pair work list",
+        walk.n_pairs()
+            .saturating_mul(std::mem::size_of::<(usize, usize)>()),
     )?;
-
-    let mut grad = Array2::zeros((natoms, 3));
-    if n_quads == 0 {
+    if walk.n_groups() == 0 {
+        stage.end();
         return Ok(grad);
     }
 
-    if n_quads < PAR_2E_QUARTET_THRESHOLD {
-        // Serial fallback (free-atom rule). Path choice is a pure function of
-        // the screened-list length, so it cannot vary with thread count.
-        let mut eng = Engine::new_2e_deriv(op, prep, 1e-14)?;
-        for &(s1, s2, s3, s4) in &quads {
+    // One group's partial, on engine `eng`.
+    let run_group = |g: usize, eng: &mut Engine| {
+        let mut local = Array2::<f64>::zeros((natoms, 3));
+        let mut gbuf = Vec::new();
+        let mut scratch = GammaScratch::default();
+        walk.for_each_in_group(g, |s1, s2, s3, s4| {
             if let Some(dq) = eng.compute_eri_deriv_quartet(prep, s1, s2, s3, s4) {
                 let blk = QuartetBlock::new(dims, offs, sh2at, s1, s2, s3, s4);
-                accum_2e_grad_gamma(&mut grad, dq, &blk, &gamma);
+                gamma.perm_summed(&blk, &mut gbuf, &mut scratch);
+                deriv_walk::add_gradient(&mut local, &gbuf, dq, &blk);
             }
+        });
+        local
+    };
+
+    if walk.n_pairs() < PAR_2E_PAIR_THRESHOLD {
+        // Serial fallback (free-atom rule): the same groups, folded in the
+        // same order as `grouped_deterministic_sum`.
+        let mut eng = Engine::new_2e_deriv(op, prep, 1e-14)?;
+        for g in 0..walk.n_groups() {
+            grad += &run_group(g, &mut eng);
         }
+        stage.end();
         return Ok(grad);
     }
 
-    let pool = GradEnginePool::new(&|| Engine::new_2e_deriv(op, prep, 1e-14))?;
-    let group_size = crate::reduce::deterministic_group_size(n_quads);
-    let n_groups = n_quads.div_ceil(group_size);
+    let pool = EnginePool::from_fn(|| Engine::new_2e_deriv(op, prep, 1e-14))?;
     // Per-group partials are (natoms,3) — tiny — so the band budget in
     // grouped_deterministic_sum is effectively unbounded here; what we use it
     // for is the ascending-group-order fold (bit-identical across threads).
     crate::reduce::grouped_deterministic_sum(
         &mut grad,
-        n_groups,
+        walk.n_groups(),
         natoms.max(2),
         crate::reduce::default_band_bytes(),
-        |g| {
-            let lo = g * group_size;
-            let hi = (lo + group_size).min(n_quads);
-            let mut local = Array2::<f64>::zeros((natoms, 3));
-            for &(s1, s2, s3, s4) in &quads[lo..hi] {
-                pool.with(|eng| {
-                    if let Some(dq) = eng.compute_eri_deriv_quartet(prep, s1, s2, s3, s4) {
-                        let blk = QuartetBlock::new(dims, offs, sh2at, s1, s2, s3, s4);
-                        accum_2e_grad_gamma(&mut local, dq, &blk, &gamma);
-                    }
-                });
-            }
-            Ok(local)
-        },
+        |g| Ok(pool.with(|eng| run_group(g, eng))),
     )?;
+    stage.end();
     Ok(grad)
 }
 
@@ -283,7 +248,7 @@ where
         return Ok(grad);
     }
 
-    let pool = GradEnginePool::new(&mk_engine)?;
+    let pool = EnginePool::from_fn(&mk_engine)?;
     let group_size = crate::reduce::deterministic_group_size(n_pairs);
     let n_groups = n_pairs.div_ceil(group_size);
     crate::reduce::grouped_deterministic_sum(
@@ -737,9 +702,7 @@ pub fn twoelectron_j_gradient(
         return twoelectron_j_gradient(&r.basis.prep, op, &r.bounds, &r.forward(d));
     }
     let max_d = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        0.5 * d[(mu, nu)] * d[(la, sg)]
-    })
+    par_twoelectron_gradient(prep, op, bounds, max_d, &Gamma::new().coulomb(0.5, d, d))
 }
 
 /// Coulomb four-centre gradient with a Z-vector response density:
@@ -765,10 +728,11 @@ pub fn twoelectron_j_gradient_with_response(
     let md = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
     let mz = z.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
     // Γ is bounded by |D|(|D| + 2|Z|) <= (max|D| + max|Z|)²: screen on that.
-    par_twoelectron_gradient(prep, op, bounds, md + mz, |mu, nu, la, sg| {
-        0.5 * d[(mu, nu)] * d[(la, sg)]
-            + 0.5 * (z[(mu, nu)] * d[(la, sg)] + d[(mu, nu)] * z[(la, sg)])
-    })
+    let gam = Gamma::new()
+        .coulomb(0.5, d, d)
+        .coulomb(0.5, z, d)
+        .coulomb(0.5, d, z);
+    par_twoelectron_gradient(prep, op, bounds, md + mz, &gam)
 }
 
 /// Refuse a COSMO SCF: `ferric_scf::cosmo` has no nuclear-gradient term (the
@@ -1848,9 +1812,7 @@ pub fn twoelectron_gradient(
     // Canonical-quartet enumeration, permutational symmetry, and the parallel
     // deterministic reduction all live in par_twoelectron_gradient.
     let max_d = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        gamma(d, mu, nu, la, sg)
-    })
+    par_twoelectron_gradient(prep, op, bounds, max_d, &Gamma::rhf(d))
 }
 
 /// Bilinear two-electron gradient: `Σ Γ(D1,D2)_μνλσ · d(μν|λσ)/dR`.
@@ -1887,10 +1849,12 @@ pub fn twoelectron_gradient_bilinear(
     // the geometric-mean-free product-safe bound sqrt(m1·m2) is too loose — pass
     // the larger so screening never drops a significant quartet.
     let max_d = m1.max(m2);
-    par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        0.25 * (d1[(mu, nu)] * d2[(la, sg)] + d2[(mu, nu)] * d1[(la, sg)])
-            - 0.125 * (d1[(mu, la)] * d2[(nu, sg)] + d2[(mu, la)] * d1[(nu, sg)])
-    })
+    let gam = Gamma::new()
+        .coulomb(0.25, d1, d2)
+        .coulomb(0.25, d2, d1)
+        .exchange(-0.125, d1, d2)
+        .exchange(-0.125, d2, d1);
+    par_twoelectron_gradient(prep, op, bounds, max_d, &gam)
 }
 
 /// Open-shell bilinear two-electron gradient: `Σ Γ(X, Y)_μνλσ · d(μν|λσ)/dR`
@@ -1940,14 +1904,14 @@ pub fn twoelectron_gradient_bilinear_uhf(
         .map(|v| v.abs())
         .fold(0.0f64, f64::max);
     let max_d = mx.max(my).max(ms);
-    par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        0.25 * (xt[(mu, nu)] * yt[(la, sg)] + yt[(mu, nu)] * xt[(la, sg)])
-            - 0.25
-                * (xa[(mu, la)] * ya[(nu, sg)]
-                    + ya[(mu, la)] * xa[(nu, sg)]
-                    + xb[(mu, la)] * yb[(nu, sg)]
-                    + yb[(mu, la)] * xb[(nu, sg)])
-    })
+    let gam = Gamma::new()
+        .coulomb(0.25, &xt, &yt)
+        .coulomb(0.25, &yt, &xt)
+        .exchange(-0.25, xa, ya)
+        .exchange(-0.25, ya, xa)
+        .exchange(-0.25, xb, yb)
+        .exchange(-0.25, yb, xb);
+    par_twoelectron_gradient(prep, op, bounds, max_d, &gam)
 }
 
 /// Geometry and permutational-symmetry bundle for one shell quartet.
@@ -2011,7 +1975,11 @@ impl QuartetBlock {
 ///
 /// The total Γ prefactor for each derivative block is the sum of Γ over all
 /// equivalent permutations.
-fn accum_2e_grad_gamma<G>(grad: &mut Array2<f64>, dq: &[f64], blk: &QuartetBlock, gamma: &G)
+///
+/// The former per-AO-quartet kernel (a closure per permutation), kept as the
+/// test oracle of [`Gamma::perm_summed`] + [`deriv_walk::add_gradient`].
+#[cfg(test)]
+pub(crate) fn accum_2e_grad_gamma<G>(grad: &mut Array2<f64>, dq: &[f64], blk: &QuartetBlock, gamma: &G)
 where
     G: Fn(usize, usize, usize, usize) -> f64,
 {
@@ -2105,13 +2073,14 @@ fn accum_2e_grad(grad: &mut Array2<f64>, d: &Array2<f64>, dq: &[f64], blk: &Quar
 }
 
 /// Two-particle density matrix element: Γ_μνλσ = 0.5*D_μν*D_λσ - 0.25*D_μλ*D_νσ
+/// (test oracle; production code uses [`Gamma::rhf`]).
 #[inline]
 pub(crate) fn gamma(d: &Array2<f64>, mu: usize, nu: usize, la: usize, sg: usize) -> f64 {
     0.5 * d[(mu, nu)] * d[(la, sg)] - 0.25 * d[(mu, la)] * d[(nu, sg)]
 }
 
 /// UHF two-particle density: Γ_μνλσ = 0.5*D_μν D_λσ − 0.5*(D_α,μλ D_α,νσ + D_β,μλ D_β,νσ)
-/// where D = D_α + D_β.
+/// where D = D_α + D_β (test oracle; production code uses [`Gamma::uhf`]).
 #[inline]
 pub(crate) fn gamma_uhf(
     d: &Array2<f64>,
@@ -2486,9 +2455,13 @@ pub fn twoelectron_gradient_uhf(
         );
     }
     let max_d = d_total.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        gamma_uhf(d_total, d_alpha, d_beta, mu, nu, la, sg)
-    })
+    par_twoelectron_gradient(
+        prep,
+        op,
+        bounds,
+        max_d,
+        &Gamma::uhf(d_total, d_alpha, d_beta),
+    )
 }
 
 #[cfg(test)]
@@ -3229,6 +3202,294 @@ mod tests {
                     diff
                 );
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Anchors of the bra-pair walk + tiled Γ contraction against the former
+    // flat quartet list + per-AO-quartet closure kernel.
+    // -----------------------------------------------------------------------
+
+    /// The former 2e gradient: every quartet of the flat list
+    /// (`Q12·Q34·max_d < 1e-12` skipped) through [`accum_2e_grad_gamma`].
+    fn flat_closure_gradient<G>(
+        prep: &PreparedBasis,
+        bounds: &SchwarzBounds,
+        max_d: f64,
+        gamma: &G,
+    ) -> Array2<f64>
+    where
+        G: Fn(usize, usize, usize, usize) -> f64 + Sync,
+    {
+        use rayon::prelude::*;
+        let natoms = prep.shell_to_atom().iter().copied().max().unwrap() + 1;
+        let quads = screened_quartets_with(prep.nshells(), bounds, max_d, 1e-12);
+        let (dims, offs, sh2at) = (prep.shell_dims(), prep.shell_offsets(), prep.shell_to_atom());
+        quads
+            .par_chunks(4096)
+            .map(|chunk| {
+                let mut eng = Engine::new_2e_deriv(Operator::coulomb(), prep, 1e-14).unwrap();
+                let mut local = Array2::<f64>::zeros((natoms, 3));
+                for &(s1, s2, s3, s4) in chunk {
+                    if let Some(dq) = eng.compute_eri_deriv_quartet(prep, s1, s2, s3, s4) {
+                        let blk = QuartetBlock::new(dims, offs, sh2at, s1, s2, s3, s4);
+                        accum_2e_grad_gamma(&mut local, dq, &blk, gamma);
+                    }
+                }
+                local
+            })
+            .reduce(|| Array2::zeros((natoms, 3)), |a, b| a + b)
+    }
+
+    fn max_abs_diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max)
+    }
+
+    fn mabs(m: &Array2<f64>) -> f64 {
+        m.iter().map(|v| v.abs()).fold(0.0, f64::max)
+    }
+
+    /// A converged-enough closed-shell density of `xyz` in `basis` (RI-JK SCF,
+    /// for speed: the anchors compare two contractions at one fixed density),
+    /// plus fresh four-centre bounds (no rotation recorded: the unrotated walk).
+    fn fixture(xyz: &str, basis: &str) -> (PreparedBasis, SchwarzBounds, Array2<f64>) {
+        let mol = Molecule::load_xyz(xyz).unwrap();
+        let bs = ferric_core::basis::bundled(basis).unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let cfg = RhfConfig::default()
+            .with_df_j_aux("def2-universal-jkfit")
+            .with_df_k_aux("def2-universal-jkfit")
+            .with_energy_conv(1e-8)
+            .with_density_conv(1e-6);
+        let res = solve_rhf(
+            &ferric_core::parallel::ParallelContext::default(),
+            &mol,
+            &prep,
+            op,
+            &bounds,
+            &cfg,
+        )
+        .unwrap();
+        let d = res.density_r().clone();
+        let fresh = SchwarzBounds::compute(op, &prep).unwrap();
+        (prep, fresh, d)
+    }
+
+    /// Every Γ form the SCF gradients contract, through the walk, against the
+    /// flat closure oracle at one density: RHF, UHF (spin densities split
+    /// unevenly), J only, J with a response density, the closed- and
+    /// open-shell bilinear forms with a NON-symmetric operand (symmetric
+    /// densities would hide a transposed tile), and the KS scaled / K-only
+    /// forms. Returns the largest difference over all forms.
+    fn gradient_forms_against_oracle(xyz: &str, basis: &str) -> f64 {
+        let (prep, bounds, d) = fixture(xyz, basis);
+        let op = Operator::coulomb();
+        let n = d.nrows();
+        // A symmetric spin split and a non-symmetric perturbation, both O(0.1·|D|).
+        let ds = d.dot(&d) * (0.05 / mabs(&d.dot(&d)));
+        let da = &d * 0.5 + &ds;
+        let db = &d * 0.5 - &ds;
+        let ns = Array2::from_shape_fn((n, n), |(i, j)| {
+            0.03 * d[(i, j)] * (1.0 + 0.5 * ((i as f64) - 0.7 * (j as f64)).sin())
+        });
+        let d2 = &d + &ns;
+        let m = mabs(&d);
+        let mut worst = 0.0f64;
+        let mut check = |name: &str, new: Array2<f64>, old: Array2<f64>| {
+            let diff = max_abs_diff(&new, &old);
+            eprintln!("{xyz} {basis} {name}: max |walk − flat| = {diff:.3e} (|g| {:.3e})", mabs(&old));
+            worst = worst.max(diff);
+        };
+        check(
+            "rhf",
+            twoelectron_gradient(&prep, op, &bounds, &d).unwrap(),
+            flat_closure_gradient(&prep, &bounds, m, &|a, b, c, e| gamma(&d, a, b, c, e)),
+        );
+        check(
+            "uhf",
+            twoelectron_gradient_uhf(&prep, op, &bounds, &d, &da, &db).unwrap(),
+            flat_closure_gradient(&prep, &bounds, m, &|a, b, c, e| gamma_uhf(&d, &da, &db, a, b, c, e)),
+        );
+        check(
+            "j-only",
+            twoelectron_j_gradient(&prep, op, &bounds, &d).unwrap(),
+            flat_closure_gradient(&prep, &bounds, m, &|a, b, c, e| 0.5 * d[(a, b)] * d[(c, e)]),
+        );
+        let z = &ns * 3.0;
+        let mz = mabs(&z);
+        check(
+            "j-response",
+            twoelectron_j_gradient_with_response(&prep, op, &bounds, &d, &z).unwrap(),
+            flat_closure_gradient(&prep, &bounds, m + mz, &|a, b, c, e| {
+                0.5 * d[(a, b)] * d[(c, e)] + 0.5 * (z[(a, b)] * d[(c, e)] + d[(a, b)] * z[(c, e)])
+            }),
+        );
+        let m2 = m.max(mabs(&d2));
+        check(
+            "bilinear",
+            twoelectron_gradient_bilinear(&prep, op, &bounds, &d, &d2).unwrap(),
+            flat_closure_gradient(&prep, &bounds, m2, &|a, b, c, e| {
+                0.25 * (d[(a, b)] * d2[(c, e)] + d2[(a, b)] * d[(c, e)])
+                    - 0.125 * (d[(a, c)] * d2[(b, e)] + d2[(a, c)] * d[(b, e)])
+            }),
+        );
+        let (ya, yb) = (&da + &ns, &db - &ns * 0.5);
+        let (xt, yt) = (&da + &db, &ya + &yb);
+        let mb = [&xt, &yt, &da, &db, &ya, &yb].iter().map(|x| mabs(x)).fold(0.0, f64::max);
+        check(
+            "bilinear-uhf",
+            twoelectron_gradient_bilinear_uhf(&prep, op, &bounds, (&da, &db), (&ya, &yb)).unwrap(),
+            flat_closure_gradient(&prep, &bounds, mb, &|a, b, c, e| {
+                0.25 * (xt[(a, b)] * yt[(c, e)] + yt[(a, b)] * xt[(c, e)])
+                    - 0.25
+                        * (da[(a, c)] * ya[(b, e)]
+                            + ya[(a, c)] * da[(b, e)]
+                            + db[(a, c)] * yb[(b, e)]
+                            + yb[(a, c)] * db[(b, e)])
+            }),
+        );
+        check(
+            "ks-scaled-k",
+            crate::ks_gradient::twoelectron_gradient_scaled_k(&prep, op, &bounds, &d, 0.25).unwrap(),
+            flat_closure_gradient(&prep, &bounds, m, &|a, b, c, e| {
+                0.5 * d[(a, b)] * d[(c, e)] - 0.0625 * d[(a, c)] * d[(b, e)]
+            }),
+        );
+        check(
+            "ks-k-only-uhf",
+            crate::ks_gradient::twoelectron_k_gradient_uhf(&prep, op, &bounds, &da, &db, 0.4).unwrap(),
+            flat_closure_gradient(&prep, &bounds, m, &|a, b, c, e| {
+                -0.2 * (da[(a, c)] * da[(b, e)] + db[(a, c)] * db[(b, e)])
+            }),
+        );
+        worst
+    }
+
+    /// Bar of the walk-vs-flat gradient anchors (Ha/Bohr).
+    const WALK_GRADIENT_BAR: f64 = 1e-11;
+
+    #[test]
+    fn walk_gradient_matches_flat_closure_gradient_water() {
+        for basis in ["cc-pvdz", "def2-svp"] {
+            let worst = gradient_forms_against_oracle("../../testdata/molecules/water.xyz", basis);
+            assert!(worst <= WALK_GRADIENT_BAR, "water/{basis}: {worst:.3e}");
+        }
+    }
+
+    /// Benzene and octane, cc-pVDZ and def2-SVP (slow: about a minute).
+    #[test]
+    #[ignore]
+    fn walk_gradient_matches_flat_closure_gradient_benzene_octane() {
+        for xyz in ["benzene.xyz", "alkane_8.xyz"] {
+            for basis in ["cc-pvdz", "def2-svp"] {
+                let path = format!("../../testdata/molecules/{xyz}");
+                let worst = gradient_forms_against_oracle(&path, basis);
+                assert!(worst <= WALK_GRADIENT_BAR, "{xyz}/{basis}: {worst:.3e}");
+            }
+        }
+    }
+
+    /// `Gamma::perm_summed` equals the closure sum over `sum_equivalent_perms`
+    /// on every canonical quartet of water/cc-pVDZ (all four symmetry cases),
+    /// for Coulomb and exchange terms of NON-symmetric operands.
+    #[test]
+    fn perm_summed_matches_the_closure_sum_on_every_quartet() {
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let bs = ferric_core::basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let n = prep.nbasis();
+        let a = Array2::from_shape_fn((n, n), |(i, j)| ((3 * i + 7 * j) as f64 * 0.37).sin());
+        let b = Array2::from_shape_fn((n, n), |(i, j)| ((5 * i + 2 * j) as f64 * 0.21).cos());
+        let gam = Gamma::new()
+            .coulomb(0.7, &a, &b)
+            .exchange(-0.3, &b, &a)
+            .exchange(0.2, &a, &a);
+        let closure = |m: usize, nu: usize, la: usize, sg: usize| gam.eval(m, nu, la, sg);
+        let (dims, offs, sh2at) = (prep.shell_dims(), prep.shell_offsets(), prep.shell_to_atom());
+        let nsh = prep.nshells();
+        let (mut got, mut scratch) = (Vec::new(), GammaScratch::default());
+        let mut worst = 0.0f64;
+        let mut cases = [0usize; 8];
+        for s1 in 0..nsh {
+            for s2 in 0..=s1 {
+                for s3 in 0..=s1 {
+                    let s4max = if s3 == s1 { s2 } else { s3 };
+                    for s4 in 0..=s4max {
+                        let blk = QuartetBlock::new(dims, offs, sh2at, s1, s2, s3, s4);
+                        cases[blk.sym12 as usize + 2 * blk.sym34 as usize + 4 * blk.sym1234 as usize] += 1;
+                        gam.perm_summed(&blk, &mut got, &mut scratch);
+                        let [n1, n2, n3, n4] = blk.n;
+                        let [o1, o2, o3, o4] = blk.o;
+                        let mut idx = 0;
+                        for p in 0..n1 {
+                            for q in 0..n2 {
+                                for r in 0..n3 {
+                                    for t in 0..n4 {
+                                        let want = sum_equivalent_perms(
+                                            &closure,
+                                            o1 + p,
+                                            o2 + q,
+                                            o3 + r,
+                                            o4 + t,
+                                            blk.sym12,
+                                            blk.sym34,
+                                            blk.sym1234,
+                                        );
+                                        worst = worst.max((got[idx] - want).abs());
+                                        idx += 1;
+                                    }
+                                }
+                            }
+                        }
+                        assert_eq!(idx, got.len());
+                    }
+                }
+            }
+        }
+        eprintln!("perm_summed vs closure: max diff {worst:.3e}, symmetry cases {cases:?}");
+        assert!(worst < 1e-13, "{worst:e}");
+    }
+
+    /// The walk gradient has the same bits at 1, 3 and 6 threads.
+    #[test]
+    fn walk_gradient_bit_identical_across_thread_counts() {
+        let (prep, bounds, d) = fixture("../../testdata/molecules/water.xyz", "def2-svp");
+        let run = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| twoelectron_gradient(&prep, Operator::coulomb(), &bounds, &d).unwrap())
+        };
+        let g1 = run(1);
+        for t in [3, 6] {
+            let g = run(t);
+            assert!(
+                g.iter().zip(&g1).all(|(a, b)| a.to_bits() == b.to_bits()),
+                "threads {t}"
+            );
+        }
+    }
+
+    /// Sum rule: each derivative quartet sums to zero over the four centres,
+    /// so the 2e gradient of any Γ sums to zero over the atoms (RHF and a
+    /// non-symmetric bilinear Γ, benzene-free water/def2-SVP).
+    #[test]
+    fn walk_gradient_is_translation_invariant() {
+        let (prep, bounds, d) = fixture("../../testdata/molecules/water.xyz", "def2-svp");
+        let n = d.nrows();
+        let d2 = Array2::from_shape_fn((n, n), |(i, j)| d[(i, j)] * (1.0 + 0.1 * ((i + 2 * j) as f64).sin()));
+        let op = Operator::coulomb();
+        for (name, g) in [
+            ("rhf", twoelectron_gradient(&prep, op, &bounds, &d).unwrap()),
+            ("bilinear", twoelectron_gradient_bilinear(&prep, op, &bounds, &d, &d2).unwrap()),
+        ] {
+            let sum = g.sum_axis(ndarray::Axis(0));
+            let worst = sum.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            eprintln!("{name}: |Σ_A g_A| = {worst:.3e} (|g| {:.3e})", mabs(&g));
+            assert!(worst <= 1e-11 * mabs(&g).max(1.0), "{name}: {worst:e}");
         }
     }
 }

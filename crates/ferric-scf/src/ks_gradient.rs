@@ -580,9 +580,8 @@ pub fn twoelectron_k_gradient(
         return twoelectron_k_gradient(&r.basis.prep, op, &r.bounds, &r.forward(d), c_k);
     }
     let max_d = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        -0.25 * c_k * d[(mu, la)] * d[(nu, sg)]
-    })
+    let gam = crate::gradient::Gamma::new().exchange(-0.25 * c_k, d, d);
+    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, &gam)
 }
 
 /// 2e gradient with hybrid K scaling. Mirrors `twoelectron_gradient` from
@@ -599,9 +598,10 @@ pub fn twoelectron_gradient_scaled_k(
         return twoelectron_gradient_scaled_k(&r.basis.prep, op, &r.bounds, &r.forward(d), c_k);
     }
     let max_d = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        0.5 * d[(mu, nu)] * d[(la, sg)] - 0.25 * c_k * d[(mu, la)] * d[(nu, sg)]
-    })
+    let gam = crate::gradient::Gamma::new()
+        .coulomb(0.5, d, d)
+        .exchange(-0.25 * c_k, d, d);
+    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, &gam)
 }
 
 /// Scaled-K UHF 2e gradient: same as `twoelectron_gradient_uhf` but the
@@ -629,12 +629,11 @@ pub fn twoelectron_gradient_uhf_scaled_k(
         );
     }
     let max_d = d_total.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        0.5 * d_total[(mu, nu)] * d_total[(la, sg)]
-            - 0.5
-                * c_k
-                * (d_alpha[(mu, la)] * d_alpha[(nu, sg)] + d_beta[(mu, la)] * d_beta[(nu, sg)])
-    })
+    let gam = crate::gradient::Gamma::new()
+        .coulomb(0.5, d_total, d_total)
+        .exchange(-0.5 * c_k, d_alpha, d_alpha)
+        .exchange(-0.5 * c_k, d_beta, d_beta);
+    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, &gam)
 }
 
 /// UHF K-only gradient with a chosen operator: Σ Γ_K · d(μν|λσ)/dR with
@@ -660,9 +659,10 @@ pub fn twoelectron_k_gradient_uhf(
     }
     let d_total: Array2<f64> = d_alpha + d_beta;
     let max_d = d_total.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        -0.5 * c_k * (d_alpha[(mu, la)] * d_alpha[(nu, sg)] + d_beta[(mu, la)] * d_beta[(nu, sg)])
-    })
+    let gam = crate::gradient::Gamma::new()
+        .exchange(-0.5 * c_k, d_alpha, d_alpha)
+        .exchange(-0.5 * c_k, d_beta, d_beta);
+    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, &gam)
 }
 
 /// The arguments every KS gradient entry point shares: the system, its
