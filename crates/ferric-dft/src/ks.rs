@@ -998,31 +998,26 @@ pub struct KsXc {
 /// reaching for, without the nondeterminism: the DF tensor's reservation is
 /// visible here precisely because it is still held.
 ///
-/// With no pool installed there is nothing better available, so the historical
-/// `available_budget_now` reading is kept -- that path is unchanged, which is
-/// what keeps the unbudgeted limit bit-identical.
+/// With no pool installed there is nothing better available, so the live
+/// reading is kept ([`ferric_core::memory::budget_left_now`]: RSS comes off a
+/// fixed budget and off the cgroup term of an auto one, not off
+/// `MemAvailable`, which already excludes it). The storage choice it moves is
+/// bit-identical either way.
 ///
-/// # Free heap is handed back first
-///
-/// Both the auto ceiling (`MemAvailable`) and the no-pool RSS subtraction read
-/// the allocator's retained free pages as in use, twice over, so an earlier
-/// SCF in the same process (a repeat, a ladder rung, a DF-guess pre-stage, a
-/// geometry step) could push the AO blocks to recompute. See
-/// [`ferric_core::memory::sys::release_free_heap`] for the measurement. The
-/// storage choice it can move is bit-identical either way. It runs only when
-/// one of those figures is read: an explicit (or env) budget answered by the
-/// pool's ledger reads neither, so the trim and its re-faults are skipped.
+/// The allocator's retained free heap is handed back inside the memory module
+/// before either OS figure is read, so an earlier SCF in the same process (a
+/// repeat, a ladder rung, a DF-guess pre-stage, a geometry step) no longer
+/// pushes the AO blocks to recompute (measurement:
+/// [`ferric_core::memory::sys::release_free_heap`]).
 fn grid_working_budget(memory_budget_bytes: Option<usize>) -> usize {
-    let pool = ferric_core::memory::pool::global();
-    if pool.is_none() || ferric_core::memory::budget_reads_os(memory_budget_bytes) {
-        ferric_core::memory::sys::release_free_heap();
-    }
-    let ceiling = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
-    match pool {
+    match ferric_core::memory::pool::global() {
         // Deterministic: capacity minus what THIS job has reserved.
-        Some(pool) => pool.available_bytes().min(ceiling),
-        // Unbudgeted: unchanged historical behaviour.
-        None => ferric_core::memory::available_budget_now(ceiling),
+        Some(pool) => pool
+            .available_bytes()
+            .min(ferric_core::memory::resolve_budget_bytes(
+                memory_budget_bytes,
+            )),
+        None => ferric_core::memory::budget_left_now(memory_budget_bytes),
     }
 }
 

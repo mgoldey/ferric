@@ -368,12 +368,66 @@ static AVAILABLE_RAM_OVERRIDE: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 /// The available RAM the budget resolution reads: the test override, else
-/// [`sys::available_ram_bytes`].
+/// [`sys::available_ram_bytes`], read after [`release_free_heap_for_gate`].
 fn available_ram_bytes() -> Option<usize> {
     match AVAILABLE_RAM_OVERRIDE.load(Ordering::Relaxed) {
-        0 => sys::available_ram_bytes(),
+        0 => {
+            release_free_heap_for_gate();
+            sys::available_ram_bytes()
+        }
         b => Some(b),
     }
+}
+
+/// Shortest wait between two [`release_free_heap_for_gate`] trims.
+const GATE_TRIM_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// A trim may take this share of wall time at most: after a trim that took
+/// `d`, the next waits `GATE_TRIM_COST_RATIO * d`. The pages a trim returns
+/// fault back in on reuse at a cost of the same order, so this bounds both.
+const GATE_TRIM_COST_RATIO: u32 = 20;
+
+/// Whether a gate trim is due, given `(time since the previous trim started,
+/// how long it took)`, `None` when none has run in this process.
+#[must_use]
+pub fn gate_trim_due(previous: Option<(std::time::Duration, std::time::Duration)>) -> bool {
+    match previous {
+        None => true,
+        Some((since_last, last_took)) => {
+            since_last >= GATE_TRIM_MIN_INTERVAL.max(last_took * GATE_TRIM_COST_RATIO)
+        }
+    }
+}
+
+/// Hand the allocator's free heap back ([`sys::release_free_heap`]) before a
+/// budget reads a figure that would count it as in use: `MemAvailable` (the
+/// auto-detected tier) or this process's RSS (a gate's residency
+/// subtraction). Every budget gate reads those through this module, so they
+/// all get it here, once.
+///
+/// # Why
+///
+/// glibc keeps freed blocks below its mmap threshold in its arenas, so a
+/// second solve in one process (a repeated Python `run_*`, the DF-guess
+/// pre-stage then the exact stage, ladder rungs, geometry steps) saw the
+/// first one's freed memory as used and could choose a slower tier.
+/// MEASURED: n-hexadecane / cc-pVDZ PBE, the repeat went 31.6 s -> 87.8 s on
+/// the XC grid budget alone (see [`sys::release_free_heap`]).
+///
+/// Throttled ([`gate_trim_due`]) so a gate in a hot loop does not trim, and
+/// re-fault, on every call; a call that finds another thread trimming skips.
+fn release_free_heap_for_gate() {
+    use std::time::{Duration, Instant};
+    static LAST: std::sync::Mutex<Option<(Instant, Duration)>> = std::sync::Mutex::new(None);
+    let Ok(mut last) = LAST.try_lock() else {
+        return;
+    };
+    let now = Instant::now();
+    if !gate_trim_due(last.map(|(at, took)| (now.duration_since(at), took))) {
+        return;
+    }
+    sys::release_free_heap();
+    *last = Some((now, now.elapsed()));
 }
 
 /// How many processes share this node's detected memory: the node-local rank
@@ -545,26 +599,6 @@ pub fn resolve_budget_bytes(explicit: Option<usize>) -> usize {
     resolve_budget(explicit).bytes
 }
 
-/// Whether [`resolve_budget`]`(explicit)` reads the OS (reaches the
-/// auto-detect tier, [`detect_available_bytes`]) rather than answering from
-/// `explicit` or an env var. Reads no OS figure itself.
-///
-/// For a gate that hands the allocator's free heap back
-/// ([`sys::release_free_heap`]) only when a figure it is about to read would
-/// count that heap: the auto ceiling (`MemAvailable`) or an RSS subtraction.
-pub fn budget_reads_os(explicit: Option<usize>) -> bool {
-    let mut reads = false;
-    let _ = resolve_budget_with(
-        explicit,
-        || {
-            reads = true;
-            None
-        },
-        |_| {},
-    );
-    reads
-}
-
 /// Named vocabulary for "what fraction of the resolved budget may a
 /// transient scratch claim on top of whatever else is already resident".
 ///
@@ -730,10 +764,45 @@ pub fn available_budget_now(budget_bytes: usize) -> usize {
     available_budget_bytes(budget_bytes, rss_for_gate())
 }
 
+/// What the budget resolved from `explicit` leaves for a new allocation
+/// beside what this process already holds, with the
+/// [`BUDGET_HEADROOM_FRACTION`] held back.
+///
+/// A fixed budget (explicit, environment, fallback) has this process's RSS
+/// taken off, as [`available_budget_now`]. An auto-detected one is
+/// `AUTO_FRACTION x min(cgroup limit, MemAvailable)`: `MemAvailable` already
+/// excludes what this process holds, so only the cgroup term has the RSS
+/// taken off. Subtracting it from the whole figure counted resident memory
+/// twice whenever `MemAvailable` was the tighter term.
+pub fn budget_left_now(explicit: Option<usize>) -> usize {
+    let res = resolve_budget(explicit);
+    budget_left_beside(res, rss_for_gate(), auto_cgroup_ceiling_bytes())
+}
+
+/// The arithmetic of [`budget_left_now`]: `res` the resolved budget,
+/// `resident` this process's RSS, `cgroup_ceiling` the auto budget's cgroup
+/// term ([`auto_cgroup_ceiling_bytes`]).
+#[must_use]
+pub fn budget_left_beside(
+    res: BudgetResolution,
+    resident: Option<usize>,
+    cgroup_ceiling: Option<usize>,
+) -> usize {
+    if res.source != BudgetSource::AutoDetected {
+        return available_budget_bytes(res.bytes, resident);
+    }
+    let left = match cgroup_ceiling {
+        Some(c) => res.bytes.min(c.saturating_sub(resident.unwrap_or(0))),
+        None => res.bytes,
+    };
+    available_budget_bytes(left, None)
+}
+
 /// [`read_own_rss_bytes`], saying once per process when it cannot be read
 /// (budget gates then cannot see resident memory).
 fn rss_for_gate() -> Option<usize> {
     static RSS_WARNED: AtomicBool = AtomicBool::new(false);
+    release_free_heap_for_gate();
     let rss = read_own_rss_bytes();
     if rss.is_some() {
         return rss;
@@ -1177,23 +1246,54 @@ mod tests {
         assert_eq!(node_sharers(), 1);
     }
 
-    /// `budget_reads_os` is false for an explicit budget, and otherwise true
-    /// exactly when the real resolver lands on an OS-derived tier.
+    /// The gate trim runs first, then waits at least the floor, and longer
+    /// after an expensive trim (20x its duration).
     #[test]
-    fn budget_reads_os_matches_the_resolver_tier() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_budget_env();
-        assert!(!budget_reads_os(Some(1 << 30)));
-        let tier = resolve_budget(None).source;
-        assert_eq!(
-            budget_reads_os(None),
-            matches!(tier, BudgetSource::AutoDetected | BudgetSource::Fallback),
-            "tier {tier:?}"
+    fn gate_trim_is_throttled_by_the_last_trims_cost() {
+        let ms = std::time::Duration::from_millis;
+        assert!(gate_trim_due(None), "the first trim always runs");
+        assert!(!gate_trim_due(Some((ms(10), ms(0)))), "inside the floor");
+        assert!(gate_trim_due(Some((ms(50), ms(1)))), "at the floor");
+        assert!(
+            !gate_trim_due(Some((ms(500), ms(30)))),
+            "20 x 30 ms = 600 ms"
         );
-        assert!(budget_reads_os(None), "no explicit value and no env var");
-        std::env::set_var(ENV_UNIFIED, "16");
-        assert!(!budget_reads_os(None), "the env var answers");
-        clear_budget_env();
+        assert!(gate_trim_due(Some((ms(600), ms(30)))));
+    }
+
+    /// An auto budget has the RSS taken off its cgroup term only: the
+    /// `MemAvailable` term already excludes it. A fixed one has it taken off.
+    #[test]
+    fn budget_left_counts_resident_memory_once() {
+        let auto = |bytes| BudgetResolution {
+            bytes,
+            source: BudgetSource::AutoDetected,
+        };
+        let h = |b: usize| (b as f64 * BUDGET_HEADROOM_FRACTION) as usize;
+        // MemAvailable binds (no cgroup, or a roomy one): RSS is not taken off.
+        assert_eq!(budget_left_beside(auto(1000), Some(400), None), h(1000));
+        assert_eq!(
+            budget_left_beside(auto(1000), Some(400), Some(5000)),
+            h(1000)
+        );
+        // The cgroup binds: what the process holds counts against it.
+        assert_eq!(
+            budget_left_beside(auto(1000), Some(400), Some(1000)),
+            h(600)
+        );
+        assert_eq!(budget_left_beside(auto(1000), Some(4000), Some(1000)), 0);
+        for source in [
+            BudgetSource::Explicit,
+            BudgetSource::UnifiedEnv,
+            BudgetSource::Fallback,
+        ] {
+            let r = BudgetResolution {
+                bytes: 1000,
+                source,
+            };
+            assert_eq!(budget_left_beside(r, Some(400), None), h(600), "{source:?}");
+            assert_eq!(budget_left_beside(r, None, None), h(1000), "{source:?}");
+        }
     }
 
     /// The allocate-and-advise helpers return exactly the zeroed buffer of

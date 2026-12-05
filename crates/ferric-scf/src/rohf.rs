@@ -162,14 +162,16 @@ pub(crate) fn note_screened_fxc_build(xc_def: &ferric_dft::libxc::XcDef) {
     }
 }
 
-/// The bytes a no-pool f_xc kernel cache may take: the resolved budget
+/// The bytes a no-pool f_xc kernel cache may take: what the resolved budget
 /// (`three_index_budget_bytes` when set, else `FERRIC_MEM_BUDGET_GB` / auto)
-/// less this process's live RSS. Read only when no global pool is installed;
-/// with a pool, the screened cache is charged to the pool instead.
+/// leaves beside this process's resident memory, counted once
+/// ([`ferric_core::memory::budget_left_now`]). Read only when no global pool
+/// is installed; with a pool, the screened cache is charged to the pool
+/// instead.
 pub(crate) fn fxc_no_pool_budget(config: &RhfConfig) -> usize {
-    ferric_core::memory::available_budget_now(ferric_core::memory::resolve_budget_bytes(
+    ferric_core::memory::budget_left_now(
         (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes),
-    ))
+    )
 }
 
 /// The restricted f_xc response for an RKS Newton step at the closed-shell
