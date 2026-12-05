@@ -1,7 +1,6 @@
 use crate::cube::ExportError;
 use ndarray::{Array1, Array2, Array3, Array4};
 use ndarray_npy::NpzWriter;
-use std::fs::File;
 
 /// Atomic partial-charge schemes for the NPZ bundle. Grouping these (rather
 /// than flat positional `Option<&[f64]>` params) mirrors `PdepRpaConfig`'s
@@ -198,8 +197,17 @@ pub struct NpzBundle<'a> {
 /// into a compressed NPZ archive. See `NpzBundle` and its nested
 /// `ChargeSchemes`/`PolarizabilityBundle`/`DispersionBundle` sub-structs for
 /// what can be written and the CONSUMER WARNINGs on the C6 fields.
+///
+/// The file is replaced atomically ([`ferric_core::atomic_write`]): a run
+/// killed mid-write leaves the previous file, or none, never a truncated NPZ.
 pub fn export_npz(path: &str, bundle: &NpzBundle) -> Result<(), ExportError> {
-    let file = File::create(path)?;
+    crate::cube::write_file_atomically(path, |file| write_npz(file, bundle))
+}
+
+fn write_npz<W: std::io::Write + std::io::Seek>(
+    file: W,
+    bundle: &NpzBundle,
+) -> Result<(), ExportError> {
     let mut writer = NpzWriter::new(file);
 
     if let Some(c) = bundle.mo_coeffs {

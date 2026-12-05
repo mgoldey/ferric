@@ -1,7 +1,6 @@
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ndarray::{Array2, Array3};
-use std::fs::File;
 use std::io::{BufWriter, Write};
 use thiserror::Error;
 
@@ -16,6 +15,31 @@ pub enum ExportError {
     /// inconsistent inputs (e.g. `esp_surface` without `esp_points`).
     #[error("Export error: {0}")]
     Other(String),
+}
+
+impl From<ferric_core::atomic_write::AtomicWriteError<ExportError>> for ExportError {
+    fn from(e: ferric_core::atomic_write::AtomicWriteError<ExportError>) -> Self {
+        use ferric_core::atomic_write::AtomicWriteError;
+        match e {
+            AtomicWriteError::Io { path, detail } => {
+                Self::Io(std::io::Error::other(format!("{path}: {detail}")))
+            }
+            AtomicWriteError::Content(e) => e,
+        }
+    }
+}
+
+/// Replace the file at `path` with what `content` writes, atomically: every
+/// export goes through here, so a killed run never leaves a truncated file
+/// under the name a consumer reads.
+pub(crate) fn write_file_atomically(
+    path: &str,
+    content: impl FnOnce(&mut ferric_core::atomic_write::StagedFile<'_>) -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
+    Ok(ferric_core::atomic_write::write_atomic(
+        std::path::Path::new(path),
+        content,
+    )?)
 }
 
 impl From<ExportError> for ferric_core::error::FerricError {
@@ -37,8 +61,22 @@ pub fn export_cube(
     data: &Array3<f64>,
     comment: &str,
 ) -> Result<(), ExportError> {
-    let file = File::create(path)?;
-    let mut writer = BufWriter::new(file);
+    write_file_atomically(path, |file| {
+        let mut writer = BufWriter::new(file);
+        write_cube(&mut writer, mol, grid, data, comment)?;
+        // Flushed here: the atomic write syncs the file once this returns.
+        writer.flush()?;
+        Ok(())
+    })
+}
+
+fn write_cube(
+    writer: &mut impl Write,
+    mol: &Molecule,
+    grid: &GridSpec,
+    data: &Array3<f64>,
+    comment: &str,
+) -> Result<(), ExportError> {
 
     // Cube header: 2 comment lines
     writeln!(writer, "Ferric generated cube file")?;

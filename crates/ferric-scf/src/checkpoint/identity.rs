@@ -547,7 +547,7 @@ pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 9] = [
 /// fails `every_scf_path_environment_variable_is_classified`.
 // Read only by the drift test; kept beside ENV_SWITCHES as the record.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 36] = [
+pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 37] = [
     // Threads: unchecked by design (blas_threads=1 is bitwise across counts;
     // otherwise last-bit drift a rerun would reproduce anyway).
     ("FERRIC_BLAS_THREADS", "thread count"),
@@ -590,6 +590,7 @@ pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 36] = [
     ("FERRIC_TEST_FORCE_NO_G12", "test harness"),
     ("FERRIC_XC_DUMP_XYZ", "developer dump harness"),
     ("FERRIC_XC_DUMP_OUT", "developer dump harness"),
+    ("FERRIC_ATOMIC_TEST_KILL", "test harness"),
     ("FERRIC_FROZEN_SRC", "test harness"),
     ("FERRIC_FROZEN_REV", "test harness"),
     // `env!` at build time: the libint version is its own field.

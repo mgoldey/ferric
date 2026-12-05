@@ -804,6 +804,10 @@ pub fn compute_pdep_properties(
 
 /// Write the NPZ feature bundle: the property arrays plus the reference's MOs
 /// and density, the PDEP eigenpotentials and the result certificate.
+///
+/// Under MPI only the artifact writer (rank 0, `writes_artifacts`) writes; the
+/// other ranks return `Ok` having written nothing, since N ranks replacing one
+/// path would race each other's renames.
 pub fn write_pdep_npz(
     path: &str,
     inp: &PropertyInputs,
@@ -811,6 +815,9 @@ pub fn write_pdep_npz(
     rpa_result: &PdepRpaResult,
     certificate_json: &str,
 ) -> Result<(), ferric_export::cube::ExportError> {
+    if !ferric_core::parallel::writes_artifacts() {
+        return Ok(());
+    }
     let result = inp.result;
     let restricted = result.spin == Spin::Restricted;
     let dm_ref = props.density_matrix.then(|| result.density_total());
@@ -887,7 +894,8 @@ impl Default for EigpotCubeSpec {
 
 /// Write the leading PDEP eigenpotentials' charge densities as cube files
 /// `{prefix}_eigpot_{NNN}.cube`. Returns the paths written; a file that cannot
-/// be written is a warning.
+/// be written is a warning. Under MPI only the artifact writer (rank 0) writes;
+/// the other ranks return an empty list.
 pub fn export_eigenpotential_cubes(
     prefix: &str,
     spec: &EigpotCubeSpec,
@@ -899,6 +907,9 @@ pub fn export_eigenpotential_cubes(
 ) -> Vec<String> {
     use ferric_export::cube::GridSpec;
     use ferric_export::export_basis_function_cube;
+    if !ferric_core::parallel::writes_artifacts() {
+        return Vec::new();
+    }
     let n_export = spec.count.min(rpa_result.n_eigenpotentials);
     let grid = GridSpec::bounding_box(mol, spec.margin, spec.spacing);
     rep.info(&format!(

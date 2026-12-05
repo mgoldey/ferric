@@ -1857,7 +1857,7 @@ fn a_compressed_member_is_refused() {
 /// `count` names this process's next writes could pick, as a restarted job with a
 /// reused PID would find them: its sequence restarts while the old files remain.
 fn planted_names(dir: &Scratch, count: u64) -> Vec<PathBuf> {
-    let start = format::TEMP_SEQ.load(Ordering::Relaxed);
+    let start = ferric_core::atomic_write::TEMP_SEQ.load(Ordering::Relaxed);
     (start..start + count)
         .map(|seq| {
             let name = format!(".state.npz.tmp.{}.{seq}", std::process::id());

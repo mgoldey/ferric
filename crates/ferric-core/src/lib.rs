@@ -10,6 +10,9 @@
 //!   property averaging (conformer *generation* is out of scope; RDKit does that)
 //! - [`FerricError`] -- unified error type for the workspace
 
+/// Crash-safe file replacement (temp file, sync, rename, directory sync),
+/// shared by the SCF checkpoint and the NPZ / cube exports.
+pub mod atomic_write;
 /// Gaussian basis sets: [`BasisSet`](basis::BasisSet), [`Shell`](basis::Shell), BSE-JSON/G94 parsers, and the bundled-set registry (64 sets plus the def2 ECP file, packed into one compressed blob).
 pub mod basis;
 mod basis_util;

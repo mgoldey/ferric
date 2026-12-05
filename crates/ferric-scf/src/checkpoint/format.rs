@@ -9,28 +9,16 @@ use ndarray::{arr1, Array1, Array2, ArrayD, Ix1, Ix2, IxDyn};
 use ndarray_npy::{NpzReader, NpzWriter};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Cursor, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs;
+use std::io::{self, Cursor, Seek, Write};
+use std::path::Path;
 
 const VERSION_MEMBER: &str = "format_version";
 const CHECKSUM_MEMBER: &str = "checksum";
 const META_MEMBER: &str = "meta";
 const HASH_DOMAIN: &[u8] = b"ferric-scf-checkpoint\0";
 
-/// Points in a write, so the kill tests can stop a real writer there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WriteStage {
-    /// Part of the temp file is on disk.
-    PartWritten,
-    /// The temp file is complete and not yet durable.
-    TempWritten,
-    /// The temp file is durable; the destination is untouched.
-    BeforeRename,
-    /// The rename happened; the directory is not yet fsynced.
-    Renamed,
-}
+pub(super) use ferric_core::atomic_write::WriteStage;
 
 /// Stored as bit patterns because a `ConvergenceReport` may
 /// legitimately hold an infinity (`dp_rms` before a second density exists) and
@@ -578,38 +566,6 @@ pub(super) fn write_members<W: Write + Seek>(
     npz.finish().map_err(npz_error)
 }
 
-/// Reports [`WriteStage::PartWritten`] once, part way through the temp file.
-struct Observed<'a> {
-    file: File,
-    written: u64,
-    observer: &'a mut dyn FnMut(WriteStage),
-    fired: bool,
-}
-
-/// Enough to be past the first members and short of the end of any real file.
-const PART_WRITTEN_BYTES: u64 = 1024;
-
-impl Write for Observed<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = self.file.write(buf)?;
-        self.written += n as u64;
-        if !self.fired && self.written >= PART_WRITTEN_BYTES {
-            self.fired = true;
-            (self.observer)(WriteStage::PartWritten);
-        }
-        Ok(n)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
-    }
-}
-
-impl Seek for Observed<'_> {
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.file.seek(pos)
-    }
-}
-
 fn io_error(path: &Path, what: &str, e: &io::Error) -> CheckpointError {
     CheckpointError::Io {
         path: path.display().to_string(),
@@ -617,154 +573,19 @@ fn io_error(path: &Path, what: &str, e: &io::Error) -> CheckpointError {
     }
 }
 
-/// Removes the temp file on any early return. A kill runs no destructor, which
-/// is why a kill can leave one behind.
-struct TempGuard(PathBuf);
-
-impl Drop for TempGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-pub(super) static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// How many taken temp names a write steps past before giving up.
-const MAX_TEMP_ATTEMPTS: usize = 4096;
-
-/// Every temp file of `path` starts with this.
-fn temp_prefix(path: &Path) -> Result<String, CheckpointError> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| CheckpointError::Io {
-            path: path.display().to_string(),
-            detail: "the path has no file name".to_string(),
-        })?
-        .to_string_lossy();
-    Ok(format!(".{name}.tmp."))
-}
-
-/// A sibling of `path` for this writer, never matching `path` itself. The PID and
-/// sequence do not make it unique: a restarted job in a container can have the
-/// PID of the job it replaced, and its sequence starts at 0 again.
-fn temp_path(path: &Path, prefix: &str) -> PathBuf {
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!("{prefix}{}.{seq}", std::process::id()))
-}
-
-/// The open file is still what `temp` names, so no cleaner removed it between its
-/// creation and its lock.
-#[cfg(unix)]
-fn still_named(file: &File, temp: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (file.metadata(), fs::symlink_metadata(temp)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
-}
-
-/// The open file is still what `temp` names, so no cleaner removed it between its
-/// creation and its lock. Windows has no (dev, ino) in stable std; its file
-/// identity is (volume serial number, file index), read from the open handle and
-/// from a second handle on `temp` opened without following a reparse point (as
-/// unix uses `symlink_metadata`). Creation times are NOT an identity there: file
-/// system tunnelling gives a file re-created under a just-deleted name the old
-/// creation time.
-#[cfg(windows)]
-fn still_named(file: &File, temp: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    };
-    let Ok(named) = OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(temp)
-    else {
-        return false;
-    };
-    match (windows_file_id(file), windows_file_id(&named)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
-}
-
-/// (volume serial number, 64-bit file index) of an open handle.
-#[cfg(windows)]
-fn windows_file_id(file: &File) -> Option<(u32, u64)> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    };
-    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
-    // SAFETY: the handle belongs to a live `File` borrowed for the whole call,
-    // and `info` is a correctly sized, aligned out-parameter the call only writes.
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
-    if ok == 0 {
-        return None;
-    }
-    // SAFETY: a nonzero return means the call filled `info`.
-    let info = unsafe { info.assume_init() };
-    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Some((info.dwVolumeSerialNumber, index))
-}
-
-/// Create and lock a new temp file. The lock is what marks a writer as alive: the
-/// kernel drops it when the process dies, however it dies.
-fn create_temp(path: &Path, prefix: &str) -> Result<(PathBuf, File), CheckpointError> {
-    for _ in 0..MAX_TEMP_ATTEMPTS {
-        let temp = temp_path(path, prefix);
-        let file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(io_error(path, "cannot create the temp file", &e)),
-        };
-        if file.try_lock().is_ok() && still_named(&file, &temp) {
-            return Ok((temp, file));
-        }
-    }
-    Err(CheckpointError::Io {
-        path: path.display().to_string(),
-        detail: format!("no free temp file name in {MAX_TEMP_ATTEMPTS} attempts"),
-    })
-}
-
-/// Remove temp files of `path` that no live writer holds. Best effort: a file that
-/// cannot be inspected is left, and failing here must not fail the write.
-fn remove_stale_temps(path: &Path, prefix: &str) {
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let is_temp = entry.file_name().to_string_lossy().starts_with(prefix);
-        let is_file = entry.file_type().is_ok_and(|t| t.is_file());
-        if !is_temp || !is_file {
-            continue;
-        }
-        let Ok(file) = File::open(entry.path()) else {
-            continue;
-        };
-        if file.try_lock().is_ok() {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// `rename` would replace a link at `path` and leave its target holding the old
-/// contents, so a later read through the target would see stale data.
-fn refuse_symlink(path: &Path) -> Result<(), CheckpointError> {
-    let is_link = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    if is_link {
-        return Err(CheckpointError::Io {
-            path: path.display().to_string(),
-            detail: "refusing to write through a symlink; name its target instead".to_string(),
-        });
-    }
-    Ok(())
+/// Anything that lands at `path` goes through here: the shared atomic write
+/// ([`ferric_core::atomic_write`]).
+pub(super) fn write_atomic(
+    path: &Path,
+    members: &Members,
+    observer: &mut dyn FnMut(WriteStage),
+) -> Result<(), CheckpointError> {
+    use ferric_core::atomic_write::{write_atomic_observed, AtomicWriteError};
+    write_atomic_observed(path, observer, |sink| write_members(sink, members).map(drop))
+        .map_err(|e| match e {
+            AtomicWriteError::Io { path, detail } => CheckpointError::Io { path, detail },
+            AtomicWriteError::Content(e) => e,
+        })
 }
 
 pub(super) fn write(
@@ -784,64 +605,6 @@ pub(super) fn write(
     };
     write_atomic(path, &members, observer)?;
     Ok(hash)
-}
-
-/// Anything that lands at `path` goes through here.
-pub(super) fn write_atomic(
-    path: &Path,
-    members: &Members,
-    observer: &mut dyn FnMut(WriteStage),
-) -> Result<(), CheckpointError> {
-    refuse_symlink(path)?;
-    let prefix = temp_prefix(path)?;
-    remove_stale_temps(path, &prefix);
-    let (temp, file) = create_temp(path, &prefix)?;
-    let guard = TempGuard(temp.clone());
-    let sink = Observed {
-        file,
-        written: 0,
-        observer: &mut *observer,
-        fired: false,
-    };
-    let sink = write_members(sink, members)?;
-    let file = sink.file;
-    observer(WriteStage::TempWritten);
-    file.sync_all()
-        .map_err(|e| io_error(path, "cannot sync the temp file", &e))?;
-    observer(WriteStage::BeforeRename);
-    fs::rename(&temp, path).map_err(|e| io_error(path, "cannot rename into place", &e))?;
-    std::mem::forget(guard);
-    // Held until here: unlocked before the rename, a cleaner could remove it.
-    drop(file);
-    observer(WriteStage::Renamed);
-    sync_parent(path)
-}
-
-/// Make the rename durable by syncing the directory entry (Unix: fsync of the
-/// parent directory).
-#[cfg(unix)]
-fn sync_parent(path: &Path) -> Result<(), CheckpointError> {
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    File::open(parent)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| io_error(path, "cannot sync the directory", &e))
-}
-
-/// Windows has no directory fsync: `File::open` on a directory fails with
-/// "Access is denied" (it needs FILE_FLAG_BACKUP_SEMANTICS), and
-/// FlushFileBuffers on a directory handle is not a supported durability call.
-/// So this branch does NOT sync the directory after the rename: the temp
-/// file's data was synced before the rename, but `fs::rename` gives no
-/// documented power-loss guarantee for the rename itself. The Windows contract
-/// is therefore weaker than Unix's (see `Checkpoint::write`): a crash right
-/// after a write can leave the previous state (the old complete file, or no
-/// file at all after a first write), never a partial file.
-#[cfg(not(unix))]
-fn sync_parent(_path: &Path) -> Result<(), CheckpointError> {
-    Ok(())
 }
 
 fn read_scalar_u64<R: io::Read + Seek>(
