@@ -86,7 +86,8 @@ symmetry = false                       # point-group-blocked closed-shell RHF/RK
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
 # save_reference: write the converged reference SCF to this file; not read here: correlated kinds with task = "energy" only
 # read_reference: read the reference SCF from a save_reference file instead of solving it; not read here: correlated kinds with task = "energy" only
-# read_reference_other_build: accept a read_reference file written by another build; not read here: only with read_reference
+# read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: only with read_reference or reference_file
+# reference_file: read the reference SCF from this file when it exists, else solve it and save it there; not read here: correlated kinds with task = "energy" only
 # ladder: [[scf.ladder]] convergence-ladder rungs; unset by default: the built-in ladder; [[scf.ladder]] rungs replace it
 
 [dft]

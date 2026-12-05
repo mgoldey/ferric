@@ -88,7 +88,8 @@ check_stability = false            # diagnostic orbital-Hessian check of the con
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
 # save_reference: write the converged reference SCF to this file; unset by default: no file is written
 # read_reference: read the reference SCF from a save_reference file instead of solving it; unset by default: the reference SCF is solved
-# read_reference_other_build: accept a read_reference file written by another build; not read here: only with read_reference
+# read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: only with read_reference or reference_file
+# reference_file: read the reference SCF from this file when it exists, else solve it and save it there; unset by default: the reference SCF is solved and not saved
 # ladder: [[scf.ladder]] convergence-ladder rungs; not read here: rhf and ksdft only
 
 [dft]

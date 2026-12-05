@@ -3896,6 +3896,14 @@ pub struct ScfCfg {
     /// `false`; the run prints and logs that the override was used.
     #[serde(default)]
     pub read_reference_other_build: bool,
+    /// Save AND reuse the reference SCF through one file: when the file
+    /// exists it is read exactly as `read_reference` reads it (a file for
+    /// another calculation is an error; it is never overwritten and the SCF
+    /// is never re-solved in its place); when it does not, the SCF is solved
+    /// and saved there, as `save_reference` does. A job killed in its
+    /// correlated stage then restarts without re-solving the SCF. Mutually
+    /// exclusive with `save_reference` and `read_reference`.
+    pub reference_file: Option<String>,
 }
 
 impl Default for ScfCfg {
@@ -3961,6 +3969,7 @@ impl Default for ScfCfg {
             save_reference: None,
             read_reference: None,
             read_reference_other_build: false,
+            reference_file: None,
         }
     }
 }
@@ -4205,6 +4214,18 @@ impl Config {
 }
 
 impl ScfCfg {
+    /// The reference-file keys (`save_reference`, `read_reference`,
+    /// `reference_file`, `read_reference_other_build`) as the shared resolver
+    /// the Python drivers use too.
+    pub fn reference_keys(&self) -> crate::reference_io::ReferenceKeys {
+        crate::reference_io::ReferenceKeys {
+            save: self.save_reference.clone(),
+            read: self.read_reference.clone(),
+            reuse: self.reference_file.clone(),
+            other_build: self.read_reference_other_build,
+        }
+    }
+
     /// The first `[scf]` key set that only the four-centre route reads
     /// (`k_builder`, `eri`, `screening`, `df_increments`, `df_guess = true`,
     /// `df_guess_aux`): with one of them an omitted `jk` stays exact, so an
@@ -5852,49 +5873,19 @@ impl Config {
         Ok(())
     }
 
-    /// `[scf] save_reference` / `read_reference` / `read_reference_other_build`:
+    /// `[scf] save_reference` / `read_reference` / `reference_file` /
+    /// `read_reference_other_build` (combinations: `ReferenceKeys::validate`):
     /// only the runs whose reference SCF is the shared one in `try_run` (the
     /// correlated kinds, `task = "energy"`) save or read it. Everything else
     /// solves its SCF elsewhere (its own driver, a convergence ladder, one SCF
     /// per geometry), so the key would be silently ignored there.
     pub fn validate_reference_io(&self) -> Result<(), String> {
         let s = &self.scf;
-        let keys = s.save_reference.is_some() || s.read_reference.is_some();
-        if !keys {
-            if s.read_reference_other_build {
-                return Err("[scf] read_reference_other_build is read only with \
-                            read_reference; it would be silently ignored"
-                    .to_string());
-            }
+        let keys = s.reference_keys();
+        keys.validate(crate::reference_io::Surface::Cli)?;
+        let Some(key) = keys.key() else {
             return Ok(());
-        }
-        let key = if s.read_reference.is_some() {
-            "read_reference"
-        } else {
-            "save_reference"
         };
-        if s.save_reference.is_some() && s.read_reference.is_some() {
-            return Err(
-                "[scf] save_reference and read_reference cannot both be set: \
-                        a read reference is already on disk"
-                    .to_string(),
-            );
-        }
-        if s.read_reference_other_build && s.read_reference.is_none() {
-            return Err("[scf] read_reference_other_build is read only with \
-                        read_reference; it would be silently ignored"
-                .to_string());
-        }
-        for (name, path) in [
-            ("save_reference", s.save_reference.as_deref()),
-            ("read_reference", s.read_reference.as_deref()),
-        ] {
-            if path.is_some_and(|p| p.trim().is_empty()) {
-                return Err(format!(
-                    "[scf] {name} must be a file path, got an empty string"
-                ));
-            }
-        }
         let task = self.method.task.as_str();
         if task != "energy" {
             return Err(format!(
@@ -5927,16 +5918,16 @@ impl Config {
                  ...) only, not kind = \"{kind}\": {why}"
             ));
         }
-        if s.read_reference.is_some() {
+        if keys.may_read() {
             for (set, name) in [
                 (s.check_stability, "check_stability"),
                 (s.stability_descent, "stability_descent"),
             ] {
                 if set {
                     return Err(format!(
-                        "[scf] read_reference cannot be combined with {name}: the stability \
-                         analysis is not stored with the reference, so this run would report \
-                         it as not run"
+                        "[scf] {key} cannot be combined with {name}: the stability \
+                         analysis is not stored with the reference, so a run that reads it \
+                         would report it as not run"
                     ));
                 }
             }
@@ -15026,6 +15017,13 @@ mod cli_wired_keys_tests {
                 "[scf]\nread_reference = \"r.npz\"\nread_reference_other_build = true\n",
             );
             reference(&read).unwrap_or_else(|e| panic!("{kind} read: {e}"));
+            let reuse = cfg(
+                kind,
+                "energy",
+                mult,
+                "[scf]\nreference_file = \"r.npz\"\nread_reference_other_build = true\n",
+            );
+            reference(&reuse).unwrap_or_else(|e| panic!("{kind} reuse: {e}"));
         }
         // Neither key: nothing to check.
         reference(&cfg("rhf", "optimize", 1, "")).unwrap();
@@ -15090,6 +15088,36 @@ mod cli_wired_keys_tests {
                 "[scf]\nread_reference = \"a\"\nstability_descent = true\n",
                 "stability_descent",
             ),
+            (
+                "rimp2",
+                "energy",
+                1,
+                "[scf]\nreference_file = \"a\"\nsave_reference = \"b\"\n",
+                "cannot both be set",
+            ),
+            (
+                "rimp2",
+                "energy",
+                1,
+                "[scf]\nreference_file = \"a\"\nread_reference = \"b\"\n",
+                "cannot both be set",
+            ),
+            (
+                "rimp2",
+                "energy",
+                1,
+                "[scf]\nreference_file = \"\"\n",
+                "empty string",
+            ),
+            (
+                "rimp2",
+                "energy",
+                1,
+                "[scf]\nreference_file = \"a\"\ncheck_stability = true\n",
+                "check_stability",
+            ),
+            ("rhf", "energy", 1, "[scf]\nreference_file = \"a\"\n", "kind = \"rhf\""),
+            ("rimp2", "optimize", 1, "[scf]\nreference_file = \"a\"\n", "task = \"energy\" only"),
         ] {
             let e = reference(&cfg(kind, task, mult, extra))
                 .expect_err(&format!("{kind}/{task}/{mult}: {extra}"));

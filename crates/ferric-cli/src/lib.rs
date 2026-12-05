@@ -1494,9 +1494,12 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     let route = ReferenceRoute::of(method, mol.multiplicity, &cfg, || {
         decide_df_guess(&cfg, &rhf_config, mol, df_guess_aux.as_deref())
     })?;
-    // `[scf] save_reference` / `read_reference`: the identity of the reference
-    // this run would solve, built only when either key is set.
-    let reference_keys = cfg.scf.save_reference.is_some() || cfg.scf.read_reference.is_some();
+    // `[scf] save_reference` / `read_reference` / `reference_file`: what this
+    // run does with its reference file (decided now: `reference_file` reads a
+    // file that exists, else solves and saves), and the identity of the
+    // reference it would solve, built only when a key is set.
+    let reference_action = cfg.scf.reference_keys().action();
+    let reference_keys = reference_action.is_some();
     let open_shell_config =
         reference_keys.then(|| open_shell_reference_config(method, &rhf_config));
     let reference_plan = if reference_keys {
@@ -1514,28 +1517,24 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     } else {
         None
     };
-    if let Some(path) = cfg.scf.save_reference.as_deref() {
-        reference_io::check_save_path(reference_io::Surface::Cli, path)?;
+    if let Some(reference_io::ReferenceAction::Save { path, key }) = &reference_action {
+        reference_io::check_save_path(reference_io::Surface::Cli, key, path)?;
     }
-    if let Some((plan, _)) = reference_plan.as_ref() {
-        let key = if cfg.scf.read_reference.is_some() {
-            "read_reference"
-        } else {
-            "save_reference"
-        };
+    if let (Some((plan, _)), Some(action)) = (reference_plan.as_ref(), &reference_action) {
         reference_io::refuse_unstorable(
             reference_io::Surface::Cli,
-            key,
+            action.key(),
             plan.config,
             jk_route.k_builder,
         )?;
     }
     let mut reference_read: Option<(serde_json::Value, String)> = None;
-    let result = if let (Some(path), Some((plan, identity))) =
-        (cfg.scf.read_reference.as_deref(), reference_plan.as_ref())
+    let result = if let (Some(reference_io::ReferenceAction::Read { path, key }), Some((plan, identity))) =
+        (&reference_action, reference_plan.as_ref())
     {
         let read = reference_io::read(
             path,
+            key,
             &sys,
             identity,
             plan,
@@ -1680,10 +1679,14 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         solve_rhf(ctx, mol, prep, op, bounds, &rhf_config)?
     };
     // Written before the correlated stage, so a failure there keeps it.
-    if let (Some(path), Some((plan, identity))) =
-        (cfg.scf.save_reference.as_deref(), reference_plan)
+    if let (Some(reference_io::ReferenceAction::Save { path, key }), Some((plan, identity))) =
+        (&reference_action, reference_plan)
     {
-        reference_io::save(path, &sys, identity, &plan, &result)?;
+        reference_io::save(path, key, &sys, identity, &plan, &result)?;
+    }
+    // The converged reference is the expensive state; make its log durable.
+    if let Some(rl) = ferric_scf::runlog::log() {
+        rl.sync();
     }
 
     // Same-basis Hirshfeld proatom: neutral free-atom SCF densities in the
@@ -2629,7 +2632,7 @@ impl ReferenceRoute {
         Ok(match self {
             // `Config::validate_reference_io` refuses the SCF kinds first.
             Self::Ladder => {
-                return Err("[scf] save_reference / read_reference: the rhf/ksdft \
+                return Err("[scf] save_reference / read_reference / reference_file: the rhf/ksdft \
                             convergence ladder is not checkpointed"
                     .to_string())
             }

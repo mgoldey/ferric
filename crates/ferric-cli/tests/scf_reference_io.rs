@@ -1,4 +1,4 @@
-//! `[scf] save_reference` / `read_reference` through the CLI binary.
+//! `[scf] save_reference` / `read_reference` / `reference_file` through the CLI binary.
 //!
 //! One run solves the reference SCF of a correlated kind and saves it; the
 //! next reads it instead of solving. Pinned here: the correlated energy of the
@@ -329,6 +329,41 @@ fn a_reference_for_another_basis_geometry_or_route_is_refused() {
         ),
     );
     assert!(e.contains("density_conv"), "{e}");
+}
+
+/// `[scf] reference_file`: the first run finds no file, solves and saves; the
+/// second (the restart of a job killed in its correlated stage) reads it,
+/// runs no SCF iteration and reproduces the correlated and reference
+/// energies bit for bit; a run for another calculation naming the same file is
+/// refused and leaves the file untouched (never overwritten, never re-solved).
+/// Mutation (seen to fail): `ReferenceKeys::action` always choosing `Save`.
+#[test]
+fn reference_file_solves_and_saves_once_then_reads_and_refuses_a_mismatch() {
+    let file = scratch().join("reuse.npz");
+    let _ = std::fs::remove_file(&file);
+    let keys = format!(
+        "{}read_reference_other_build = true\n",
+        path_key("reference_file", &file)
+    );
+    let first = ok("reuse_first", &input(WATER, "sto-3g", "rimp2", &keys));
+    assert!(first.count("scf_iter") > 0, "the first run solves its SCF");
+    assert!(first.stderr.contains("SCF reference saved to"), "{}", first.stderr);
+    let bytes = std::fs::read(&file).expect("the first run saved the file");
+    let second = ok("reuse_second", &input(WATER, "sto-3g", "rimp2", &keys));
+    assert_eq!(second.count("scf_iter"), 0, "the second run iterated");
+    assert!(second.stderr.contains("no SCF iterations run"), "{}", second.stderr);
+    assert_eq!(second.total_bits("rimp2"), first.total_bits("rimp2"));
+    assert_eq!(
+        second.run_end()["energy"].as_f64().unwrap().to_bits(),
+        first.run_end()["energy"].as_f64().unwrap().to_bits()
+    );
+    let e = refused("reuse_other", &input(WATER, "6-31g", "rimp2", &keys));
+    assert!(
+        e.contains("reference_file") && e.contains("different calculation"),
+        "{e}"
+    );
+    assert!(e.contains("never overwritten"), "{e}");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes, "the file was touched");
 }
 
 #[test]

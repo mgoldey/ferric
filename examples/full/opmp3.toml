@@ -86,7 +86,8 @@ density_conv = 1e-8  # density-change threshold, the convergence signal
 # irrep_nelec: electrons per irrep; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # save_reference: write the converged reference SCF to this file; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # read_reference: read the reference SCF from a save_reference file instead of solving it; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
-# read_reference_other_build: accept a read_reference file written by another build; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
+# read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
+# reference_file: read the reference SCF from this file when it exists, else solve it and save it there; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # ladder: [[scf.ladder]] convergence-ladder rungs; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 
 [opmp3]

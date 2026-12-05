@@ -196,7 +196,7 @@ impl Ctx {
         !self.own_start() && !self.fitted_jk() && !self.ri_default() && !self.double_hybrid()
     }
     /// The run's reference is the shared correlated one, which
-    /// `[scf] save_reference` / `read_reference` checkpoint.
+    /// `[scf] save_reference` / `read_reference` / `reference_file` checkpoint.
     fn reference_io(&self) -> bool {
         self.energy() && !self.own_start() && !self.scf_kind() && !self.double_hybrid()
     }
@@ -336,7 +336,8 @@ fn keys() -> Vec<Key> {
         key!("scf", "irrep_nelec", "electrons per irrep", |_| Off("only with symmetry = true")),
         key!("scf", "save_reference", "write the converged reference SCF to this file", |c| if c.reference_io() { Unset("no file is written") } else { Off("correlated kinds with task = \"energy\" only") }),
         key!("scf", "read_reference", "read the reference SCF from a save_reference file instead of solving it", |c| if c.reference_io() { Unset("the reference SCF is solved") } else { Off("correlated kinds with task = \"energy\" only") }),
-        key!("scf", "read_reference_other_build", "accept a read_reference file written by another build", |_| Off("only with read_reference")),
+        key!("scf", "read_reference_other_build", "accept a read_reference / reference_file file written by another build", |_| Off("only with read_reference or reference_file")),
+        key!("scf", "reference_file", "read the reference SCF from this file when it exists, else solve it and save it there", |c| if c.reference_io() { Unset("the reference SCF is solved and not saved") } else { Off("correlated kinds with task = \"energy\" only") }),
         key!("scf", "ladder", "[[scf.ladder]] convergence-ladder rungs", |c| if c.is(&["rhf", "ksdft"]) { Unset("the built-in ladder; [[scf.ladder]] rungs replace it") } else { Off("rhf and ksdft only") }),
         // ---- [dft]
         key!("dft", "functional", "XC functional name (LDA, PBE, B3LYP, ...) or libxc name", |c| {
