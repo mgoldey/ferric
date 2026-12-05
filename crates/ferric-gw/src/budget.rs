@@ -90,11 +90,12 @@ pub fn dense_ab_bytes(nov: usize, n_matrices: usize) -> usize {
 
 /// Per-worker scratch held concurrently by the QP-solve `par_iter`.
 ///
-/// `sigma::sigma_c_at_z` allocates, per call: `v_owned` and one `wv` of shape
-/// `(m_modes, n_act)`, plus `w_nk` of shape `(n_act, n_quad)`. It is called from
-/// inside the `mo_indices.par_iter()` in `run_g0w0` / `run_evgw0` / `run_evgw`
-/// (and both spin channels of the U- variants), so at the peak `n_workers`
-/// copies are live at once.
+/// Each state's QP solve builds its screened elements once
+/// (`sigma::screened_elements`): `v_owned` and one `wv` of shape
+/// `(m_modes, n_act)`, plus `w_nk` of shape `(n_act, n_quad)`, held while that
+/// state's Padé nodes are sampled. The solves run inside the QP sweep's
+/// `par_iter` in `run_g0w0` / `run_evgw0` / `run_evgw` (and both spin channels
+/// of the U- variants), so at the peak `n_workers` copies are live at once.
 ///
 /// This is the term that scales with the RAYON THREAD COUNT rather than with
 /// any budget knob -- structurally the same plane as `ferric_rpa`'s

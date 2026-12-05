@@ -36,38 +36,46 @@ use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_rpa::PdepRpaResult;
 use ferric_scf::ScfResult;
 
-/// Whether the QP sweep may fan out across rayon, and the charge for its
-/// per-worker scratch if so.
+/// How wide the QP sweep may fan out, and the charge for its per-worker
+/// scratch at that width.
 ///
 /// # What is being charged
 ///
-/// `sigma_c_at_z` allocates `v_owned` + one `wv` of `(m_modes, n_act)` and a
-/// `w_nk` of `(n_act, n_quad)` on every call, and it is called from INSIDE the
-/// `mo_indices.par_iter()` below. So the resident peak of the sweep is
-/// `n_workers ×` that, which scales with `RAYON_NUM_THREADS` and with no budget
-/// knob at all -- the same shape as the per-worker frequency scratch behind
-/// `ferric_rpa`'s 2026-07-13 over-budget incident.
+/// Each QP state's solve builds that state's screened elements once
+/// (`screened_elements`: `v_owned` + one `wv` of `(m_modes, n_act)` and a
+/// `w_nk` of `(n_act, n_quad)`), and the solves run INSIDE the sweep's
+/// `par_iter`. So the resident peak of the sweep is `width ×` that, which
+/// scales with the worker count -- the same shape as the per-worker frequency
+/// scratch behind `ferric_rpa`'s 2026-07-13 over-budget incident.
 ///
 /// # Why this one is SOFT, when `b_full` and `m_proj` are hard
 ///
 /// Because a real fallback exists and it does not touch the numerics. Every
 /// QP state's solve is independent and its row is written exactly once
-/// (`par_iter().map().collect()`, no reduction), so running the same closure in
-/// a plain serial `map` produces the SAME values in the SAME order while
-/// holding exactly ONE worker's scratch instead of `n_workers`. That is a
-/// genuine stream, not a pretend one: a soft gate whose `None` branch does not
-/// actually stream is a lie, and this one's does.
+/// (`par_iter().map().collect()`, no reduction), so running the same closure
+/// on FEWER workers produces the SAME values in the SAME order while holding
+/// only `width` workers' scratch. The gate therefore takes the WIDEST worker
+/// count whose scratch fits ([`run_qp_sweep`] runs it on a local pool of that
+/// width), down to one worker; it used to fall straight to serial whenever the
+/// full width did not fit.
+///
+/// # Why the result cannot depend on the width or on `RAYON_NUM_THREADS`
+///
+/// The width schedules rows; it never blocks a reduction. Every row runs on a
+/// rayon worker at every width (width 1 included: a one-thread local pool, not
+/// the calling thread), so `opt_in_blas_threads` pins the one GEMM per W
+/// matrix in `screened_elements` to one BLAS thread whatever the width, and a
+/// row's arithmetic is the same at any width and any pool size.
+/// `qp_sweep_rows_are_bit_identical_at_every_width` pins it.
 ///
 /// MEASURED, not assumed: `tests/mwe_gw_pool_is_inert_without_a_pool.rs`
-/// asserts the same frozen QP bits at `RAYON_NUM_THREADS` 1, 2, 4 and 12 --
-/// and 1 worker IS the serial path's width, so the fallback's numerics are
-/// pinned against the same constants the parallel path is. The gate's own
-/// decision is pinned separately by
+/// asserts the same frozen QP bits at `RAYON_NUM_THREADS` 1, 2, 4 and 12. The
+/// gate's own decision is pinned separately by
 /// `the_soft_qp_gate_panels_when_its_scratch_does_not_fit`, on the counter
 /// below rather than on completion; see that counter's doc for why completion
 /// is not an observable here.
 ///
-/// # And why it checks `available_bytes()` rather than just try-reserving
+/// # And why it sizes against `available_bytes()` rather than just try-reserving
 ///
 /// A bare `try_reserve` is GREEDY: it takes the scratch whenever it fits AT
 /// THAT INSTANT. Here there is no ferric-integrals plane left to starve --
@@ -78,12 +86,46 @@ use ferric_scf::ScfResult;
 /// gate must leave them their bytes rather than squeeze in ahead of them.
 /// `downstream_hard` is computed from the same `budget::m_proj_bytes` the hard
 /// charge uses, so the two cannot drift.
+#[derive(Debug)]
+pub struct QpSweepGate {
+    /// Workers the sweep runs on: `full` when the whole scratch fits, else the
+    /// widest count whose scratch fits, never below 1.
+    pub width: usize,
+    /// The live pool's worker count, the width the sweep would like.
+    pub full: usize,
+    /// Whether `width` workers' scratch is charged. `false` only at width 1
+    /// when not even one worker's scratch fits beside the downstream planes:
+    /// the sweep still has to run, holding one uncharged scratch set (the
+    /// pre-existing serial fallback's footprint).
+    pub charged: bool,
+    _scratch: Option<ferric_core::memory::pool::Reservation>,
+}
+
+impl QpSweepGate {
+    /// Whether the sweep runs narrower than the pool or uncharged.
+    pub fn panelled(&self) -> bool {
+        self.width < self.full || !self.charged
+    }
+
+    /// The full-width gate, charging nothing: the unbudgeted path.
+    fn unbudgeted(full: usize) -> Self {
+        Self {
+            width: full,
+            full,
+            charged: true,
+            _scratch: Some(ferric_core::memory::pool::Reservation::inert(
+                "GW QP sweep per-worker scratch (unbudgeted)",
+            )),
+        }
+    }
+}
+
 pub(crate) fn charge_qp_sweep_scratch(
     m_modes: usize,
     n_act: usize,
     n_quad: usize,
     downstream_hard: usize,
-) -> Option<ferric_core::memory::pool::Reservation> {
+) -> QpSweepGate {
     charge_qp_sweep_scratch_n(m_modes, n_act, n_quad, 1, downstream_hard)
 }
 
@@ -98,32 +140,82 @@ pub(crate) fn charge_qp_sweep_scratch_n(
     n_quad: usize,
     n_channels: usize,
     downstream_hard: usize,
-) -> Option<ferric_core::memory::pool::Reservation> {
-    let n_workers = rayon::current_num_threads().max(1);
-    let want =
-        crate::budget::qp_worker_scratch_bytes(m_modes, n_act, n_quad, n_workers, n_channels);
-    let label = format!("GW QP sweep per-worker scratch ({n_workers} workers)");
-    let taken = match ferric_core::memory::pool::global() {
-        // Unbudgeted: `Some(inert)` -- exactly the parallel path as before.
-        // This is the trivial limit and it is what makes the anchor test pass.
-        None => Some(ferric_core::memory::pool::Reservation::inert(label)),
+) -> QpSweepGate {
+    let full = rayon::current_num_threads().max(1);
+    let per_worker = crate::budget::qp_worker_scratch_bytes(m_modes, n_act, n_quad, 1, n_channels);
+    let gate = match ferric_core::memory::pool::global() {
+        // Unbudgeted: exactly the full-width parallel path as before. This is
+        // the trivial limit and it is what makes the anchor test pass.
+        None => QpSweepGate::unbudgeted(full),
         Some(pool) => {
-            // Take the scratch only if the downstream hard planes still fit.
-            if want.saturating_add(downstream_hard) <= pool.available_bytes() {
-                pool.try_reserve(&label, want)
-            } else {
-                None
+            // Size against what the downstream hard planes leave.
+            let free = pool.available_bytes().saturating_sub(downstream_hard);
+            let fits = (free / per_worker.max(1)).min(full);
+            let taken = (fits >= 1)
+                .then(|| {
+                    pool.try_reserve(
+                        &format!("GW QP sweep per-worker scratch ({fits} of {full} workers)"),
+                        per_worker.saturating_mul(fits),
+                    )
+                })
+                .flatten();
+            QpSweepGate {
+                width: if taken.is_some() { fits } else { 1 },
+                full,
+                charged: taken.is_some(),
+                _scratch: taken,
             }
         }
     };
-    if taken.is_none() {
+    if gate.panelled() {
         QP_SWEEP_PANELLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-    taken
+    gate
 }
 
-/// How many times a QP sweep has taken its SERIAL fallback since the process
-/// started.
+/// Run one QP sweep: `solve(index, item)` for every item, in item order, on
+/// `gate.width` workers (the live pool when that is the full width, else a
+/// local pool of exactly that width). Rows are independent and written once,
+/// so the result is the same at every width; reports a collapse to one worker
+/// ([`ferric_core::memory::warn_width_collapsed`]).
+pub(crate) fn run_qp_sweep<I, T, F>(
+    items: &[I],
+    gate: &QpSweepGate,
+    solve: F,
+) -> Result<Vec<T>, FerricError>
+where
+    I: Sync,
+    T: Send,
+    F: Fn(usize, &I) -> Result<T, FerricError> + Sync + Send,
+{
+    let sweep = || {
+        items
+            .par_iter()
+            .enumerate()
+            .map(|(i, item)| solve(i, item))
+            .collect::<Result<Vec<T>, FerricError>>()
+    };
+    if gate.width >= rayon::current_num_threads() {
+        return sweep();
+    }
+    if gate.width == 1 && gate.full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            "GW QP sweep",
+            gate.width,
+            gate.full,
+            ferric_core::memory::pool::global_available_bytes().unwrap_or(0),
+            "the quasiparticle states are solved one at a time (same result, slower)",
+        );
+    }
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(gate.width.max(1))
+        .build()
+        .map_err(|e| FerricError::General(format!("GW QP sweep: local thread pool: {e}")))?
+        .install(sweep)
+}
+
+/// How many times a QP sweep has run narrower than the pool (or uncharged)
+/// since the process started.
 ///
 /// # Why an observable counter and not "the run still completed"
 ///
@@ -166,7 +258,7 @@ pub fn charge_qp_sweep_scratch_for_test(
     n_act: usize,
     n_quad: usize,
     downstream_hard: usize,
-) -> Option<ferric_core::memory::pool::Reservation> {
+) -> QpSweepGate {
     charge_qp_sweep_scratch(m_modes, n_act, n_quad, downstream_hard)
 }
 
@@ -882,7 +974,7 @@ pub fn run_g0w0(
     // is a sequential FP accumulation (`inner += ...`, then `sigma += ...`)
     // feeding a Newton root-find that is fragile near Σc poles, so reordering
     // the summation would perturb eps_qp in a thread-count-dependent way.
-    let solve_one = |&mo_abs: &usize| {
+    let solve_one = |_: usize, &mo_abs: &usize| {
         if mo_abs < first_act {
             return Err(FerricError::General(format!(
                 "qp_mos index {mo_abs} is in the frozen-core block"
@@ -921,21 +1013,8 @@ pub fn run_g0w0(
     // charged and held above, and nothing else is built after this sweep), so
     // the soft gate's only job here is to decline when the scratch itself does
     // not fit. `run_evgw` passes a non-zero `downstream_hard`.
-    let qp_rows = match charge_qp_sweep_scratch(m_modes, mo_b.n_act, quad_freqs.len(), 0) {
-        Some(_scratch) => mo_indices
-            .par_iter()
-            .map(solve_one)
-            .collect::<Result<Vec<_>, FerricError>>()?,
-        // Panelled: one worker's scratch, same closure, same order, same
-        // values. `map` on a slice iterator is the serial twin of the
-        // order-preserving `par_iter().map().collect()` above -- each row is
-        // still written exactly once and nothing is reduced across rows, so
-        // this is bit-identical, not merely close.
-        None => mo_indices
-            .iter()
-            .map(solve_one)
-            .collect::<Result<Vec<_>, FerricError>>()?,
-    };
+    let gate = charge_qp_sweep_scratch(m_modes, mo_b.n_act, quad_freqs.len(), 0);
+    let qp_rows = run_qp_sweep(&mo_indices, &gate, solve_one)?;
     for (idx, &(eps_m, sx, eps_qp_m, sc_final, z_renorm, converged)) in qp_rows.iter().enumerate() {
         eps_mf[idx] = eps_m;
         sx_out[idx] = sx;
@@ -1050,8 +1129,9 @@ pub fn run_evgw0(
         }
         // eps_prop is a frozen snapshot for this iteration (Jacobi-style
         // update), so each QP state's solve is independent — parallelize.
-        let solve_one = |(&mo_abs, &shift): (&usize, &f64)| {
+        let solve_one = |idx: usize, &mo_abs: &usize| {
             let m_loc = mo_abs - first_act;
+            let shift = static_shifts[idx];
             let eps_m_mf = mo_b.eps_act[m_loc];
             solve_qp_for_mo(
                 m_loc,
@@ -1073,19 +1153,8 @@ pub fn run_evgw0(
         // taken and released PER ITERATION, which is the point of the RAII
         // guard: an 80-iteration loop must not exhaust the pool on scratch
         // that was freed at the end of iteration two.
-        let qp_new: Vec<(f64, f64, f64, bool)> =
-            match charge_qp_sweep_scratch(m_modes, mo_b.n_act, quad_freqs.len(), 0) {
-                Some(_scratch) => mo_indices
-                    .par_iter()
-                    .zip(static_shifts.par_iter())
-                    .map(solve_one)
-                    .collect::<Result<Vec<_>, FerricError>>()?,
-                None => mo_indices
-                    .iter()
-                    .zip(static_shifts.iter())
-                    .map(solve_one)
-                    .collect::<Result<Vec<_>, FerricError>>()?,
-            };
+        let gate = charge_qp_sweep_scratch(m_modes, mo_b.n_act, quad_freqs.len(), 0);
+        let qp_new: Vec<(f64, f64, f64, bool)> = run_qp_sweep(&mo_indices, &gate, solve_one)?;
         for (idx, &(eps_new, sc_new, z_new, converged)) in qp_new.iter().enumerate() {
             max_dev = max_dev.max((eps_new - eps_qp[idx]).abs());
             eps_qp[idx] = eps_new;
@@ -1235,8 +1304,9 @@ pub fn run_evgw(
         }
         let mut max_dev = 0.0_f64;
         // Frozen (m_proj, W, eps_prop) snapshot ⇒ independent per-state solves.
-        let solve_one = |(&mo_abs, &shift): (&usize, &f64)| {
+        let solve_one = |idx: usize, &mo_abs: &usize| {
             let m_loc = mo_abs - first_act;
+            let shift = static_shifts[idx];
             solve_qp_for_mo(
                 m_loc,
                 mo_b.eps_act[m_loc],
@@ -1259,23 +1329,13 @@ pub fn run_evgw(
         // reserving headroom for them here would refuse a job that fits.
         // Within THIS iteration, `m_proj` was charged above (hard) and is
         // already outstanding, so `available_bytes()` already reflects it.
-        let qp_new: Vec<(f64, f64, f64, bool)> = match charge_qp_sweep_scratch(
+        let gate = charge_qp_sweep_scratch(
             current_v_dressed.ncols(),
             mo_b.n_act,
             current_pdep.quad_freqs.len(),
             0,
-        ) {
-            Some(_scratch) => mo_indices
-                .par_iter()
-                .zip(static_shifts.par_iter())
-                .map(solve_one)
-                .collect::<Result<Vec<_>, FerricError>>()?,
-            None => mo_indices
-                .iter()
-                .zip(static_shifts.iter())
-                .map(solve_one)
-                .collect::<Result<Vec<_>, FerricError>>()?,
-        };
+        );
+        let qp_new: Vec<(f64, f64, f64, bool)> = run_qp_sweep(&mo_indices, &gate, solve_one)?;
         for (idx, &(eps_new, sc_new, z_new, converged)) in qp_new.iter().enumerate() {
             max_dev = max_dev.max((eps_new - eps_qp[idx]).abs());
             eps_qp[idx] = eps_new;
@@ -1964,8 +2024,19 @@ mod tests {
     /// every state, at the real Padé support nodes, with both the plain sum
     /// and the product rule. Multi-mode, dense, so the GEMM in
     /// `screened_elements` is a real one.
-    #[test]
-    fn hoisted_screened_elements_match_the_per_node_evaluators_bitwise() {
+    /// A dense multi-mode Σc fixture: `(m_proj, W̃(iω_k), freqs, weights,
+    /// eps_act, product rule, ef)`, 6 modes, 5 active states (3 occupied),
+    /// 12-point GL(u0 = 0.5) W grid.
+    #[allow(clippy::type_complexity)]
+    fn dense_sigma_fixture() -> (
+        ndarray::Array3<f64>,
+        Vec<Array2<f64>>,
+        Vec<f64>,
+        Vec<f64>,
+        Vec<f64>,
+        ProductQuadrature,
+        f64,
+    ) {
         let (m_modes, n_act, n_quad) = (6usize, 5usize, 12usize);
         let val = |i: usize| ((i.wrapping_mul(2654435761) % 1000) as f64) / 500.0 - 1.0;
         let mut c = 0usize;
@@ -1991,6 +2062,13 @@ mod tests {
         let pq = ProductQuadrature::from_scaled_gauss_legendre(&freqs, &weights)
             .expect("scaled Gauss-Legendre is recognised");
         let ef = fermi_level(&eps_act, 3);
+        (m_proj, w, freqs, weights, eps_act, pq, ef)
+    }
+
+    #[test]
+    fn hoisted_screened_elements_match_the_per_node_evaluators_bitwise() {
+        let (m_proj, w, freqs, weights, eps_act, pq, ef) = dense_sigma_fixture();
+        let n_act = eps_act.len();
         let z_nodes: Vec<Complex64> = pade_support_omegas(0)
             .iter()
             .map(|&im| Complex64::new(ef, im))
@@ -2023,6 +2101,57 @@ mod tests {
                     product.is_some()
                 );
             }
+        }
+    }
+
+    /// Item-2 anchor: a QP sweep's rows do not depend on the width it runs
+    /// at. Every width (1 included) runs the rows on rayon workers of a pool
+    /// of that width, so this is `to_bits()` equality, not a tolerance.
+    #[test]
+    fn qp_sweep_rows_are_bit_identical_at_every_width() {
+        let (m_proj, w, freqs, weights, eps_act, pq, ef) = dense_sigma_fixture();
+        let states: Vec<usize> = (0..eps_act.len()).collect();
+        let solve = |_: usize, &m: &usize| {
+            solve_qp_for_mo_with(
+                m,
+                eps_act[m],
+                &m_proj,
+                &w,
+                &weights,
+                &freqs,
+                &eps_act,
+                0,
+                1.0,
+                ef,
+                0.01 * m as f64,
+                Some(&pq),
+            )
+        };
+        let bits = |rows: &[(f64, f64, f64, bool)]| -> Vec<(u64, u64, u64, bool)> {
+            rows.iter()
+                .map(|r| (r.0.to_bits(), r.1.to_bits(), r.2.to_bits(), r.3))
+                .collect()
+        };
+        let at = |width: usize| {
+            let gate = QpSweepGate {
+                width,
+                full: 4,
+                charged: true,
+                _scratch: None,
+            };
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .unwrap()
+                .install(|| run_qp_sweep(&states, &gate, solve).unwrap())
+        };
+        let full = at(4);
+        assert!(
+            full.iter().all(|r| r.0.is_finite() && r.0 != 0.0),
+            "vacuous fixture: {full:?}"
+        );
+        for width in [1usize, 2, 3] {
+            assert_eq!(bits(&at(width)), bits(&full), "width {width}");
         }
     }
 }

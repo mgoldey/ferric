@@ -428,7 +428,7 @@ fn the_soft_qp_gate_panels_when_its_scratch_does_not_fit() {
     let declined = ferric_gw::sigma::qp_sweep_panelled_count() - before;
     ferric_core::memory::pool::clear_global();
     assert!(
-        taken.is_none() && declined == 1,
+        taken.panelled() && declined == 1,
         "with {} B free the {scratch} B scratch cannot fit, so the gate must DECLINE \
          (panel), not take it and not refuse the job. A `reserve` here instead of a \
          `try_reserve` would have propagated an error and killed a run that completes.",
@@ -446,7 +446,7 @@ fn the_soft_qp_gate_panels_when_its_scratch_does_not_fit() {
     let declined = ferric_gw::sigma::qp_sweep_panelled_count() - before;
     ferric_core::memory::pool::clear_global();
     assert!(
-        taken.is_some() && declined == 0,
+        !taken.panelled() && declined == 0,
         "with {} B free the {scratch} B scratch fits, so the gate must TAKE it and the \
          parallel sweep must run",
         scratch + 1
@@ -467,11 +467,51 @@ fn the_soft_qp_gate_panels_when_its_scratch_does_not_fit() {
     let declined = ferric_gw::sigma::qp_sweep_panelled_count() - before;
     ferric_core::memory::pool::clear_global();
     assert!(
-        taken.is_none() && declined == 1,
+        taken.panelled() && declined == 1,
         "the scratch fits on its own but leaves nothing for the 1 MB downstream HARD \
          plane, so an OPTIONAL allocation would starve a MANDATORY one -- the exact \
          defect ferric-rpa's 08ab4431 fixed. A bare `try_reserve` takes the bytes here."
     );
+}
+
+/// The gate takes the WIDEST worker count whose scratch fits, not all or
+/// nothing: room for exactly two workers' scratch in a six-worker pool runs
+/// the sweep two wide (charged), and room for less than one runs it one wide
+/// (uncharged, the old serial fallback's footprint).
+#[test]
+fn the_soft_qp_gate_takes_the_widest_width_that_fits() {
+    let one =
+        ferric_gw::budget::qp_worker_scratch_bytes(RI_NAUX, STO3G_NACT, n_quad_points(), 1, 1);
+    let _g = pool_lock();
+    let six = rayon::ThreadPoolBuilder::new()
+        .num_threads(6)
+        .build()
+        .unwrap();
+    for (capacity, width, charged) in [
+        (2 * one + one / 2, 2usize, true),
+        (5 * one, 5, true),
+        (6 * one, 6, true),
+        (one - 1, 1, false),
+    ] {
+        ferric_core::memory::pool::install_global(
+            ferric_core::memory::pool::MemoryPool::with_capacity_bytes(capacity),
+        );
+        let gate = six.install(|| {
+            ferric_gw::sigma::charge_qp_sweep_scratch_for_test(
+                RI_NAUX,
+                STO3G_NACT,
+                n_quad_points(),
+                0,
+            )
+        });
+        ferric_core::memory::pool::clear_global();
+        assert_eq!(
+            (gate.width, gate.full, gate.charged),
+            (width, 6, charged),
+            "capacity {capacity} B with {one} B per worker"
+        );
+        assert_eq!(gate.panelled(), width < 6 || !charged);
+    }
 }
 
 /// The whole-run counterpart: a TIGHT (binary-searched floor) pool must give

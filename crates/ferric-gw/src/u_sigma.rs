@@ -32,7 +32,6 @@ use crate::{GwConfig, UGwResult};
 use ferric_core::FerricError;
 use ferric_rpa::PdepRpaResult;
 use ndarray::Array1;
-use rayon::prelude::*;
 
 /// Per-state static shifts Σ_x − v_xc for one spin channel, aligned with
 /// `mo_indices` (absolute MO indices). `vxc_diag` is absolute-MO-indexed;
@@ -182,7 +181,7 @@ fn qp_per_spin_g0w0(
     let mut z_out = Array1::<f64>::ones(mo_indices.len());
     let mut qp_converged = vec![true; mo_indices.len()];
     // Independent per-state QP solves (scalar math only) — parallelize.
-    let solve_one = |&mo_abs: &usize| {
+    let solve_one = |_: usize, &mo_abs: &usize| {
         if mo_abs < first_act {
             return Err(FerricError::General(format!(
                 "qp_mos index {mo_abs} is in the frozen-core block"
@@ -225,21 +224,9 @@ fn qp_per_spin_g0w0(
     // (u_sigma.rs builds `m_proj_a` then `m_proj_b`, then calls this helper
     // twice), so nothing mandatory asks after this gate and reserving
     // headroom would only refuse jobs that fit.
-    let qp_rows = match crate::sigma::charge_qp_sweep_scratch(
-        m_proj.shape()[0],
-        mo_b.n_act,
-        quad_freqs.len(),
-        0,
-    ) {
-        Some(_scratch) => mo_indices
-            .par_iter()
-            .map(solve_one)
-            .collect::<Result<Vec<_>, FerricError>>()?,
-        None => mo_indices
-            .iter()
-            .map(solve_one)
-            .collect::<Result<Vec<_>, FerricError>>()?,
-    };
+    let gate =
+        crate::sigma::charge_qp_sweep_scratch(m_proj.shape()[0], mo_b.n_act, quad_freqs.len(), 0);
+    let qp_rows = crate::sigma::run_qp_sweep(&mo_indices, &gate, solve_one)?;
     for (idx, &(eps_m, sx, eps_qp_m, sc_final, z_renorm, converged)) in qp_rows.iter().enumerate() {
         eps_mf[idx] = eps_m;
         sx_out[idx] = sx;
@@ -346,7 +333,7 @@ pub fn run_u_evgw0(
         }
         let mut max_dev = 0.0_f64;
         // Frozen per-iteration eps_prop snapshots ⇒ independent per-state solves.
-        let solve_one = |(idx, &mo_abs): (usize, &usize)| {
+        let solve_one = |idx: usize, &mo_abs: &usize| {
             let mla = mo_abs - first_act_a;
             let mlb = mo_abs - first_act_b;
             let ra = solve_qp_for_mo_with(
@@ -387,24 +374,17 @@ pub fn run_u_evgw0(
         // then the wider one twice, which is the conservative direction at the
         // one place where being wrong low would OOM.
         let qp_new: Vec<((f64, f64, f64, bool), (f64, f64, f64, bool))> =
-            match crate::sigma::charge_qp_sweep_scratch_n(
-                m_proj_a.shape()[0],
-                mo_b_a.n_act.max(mo_b_b.n_act),
-                pdep.quad_freqs.len(),
-                2,
-                0,
-            ) {
-                Some(_scratch) => mo_indices
-                    .par_iter()
-                    .enumerate()
-                    .map(solve_one)
-                    .collect::<Result<Vec<_>, FerricError>>()?,
-                None => mo_indices
-                    .iter()
-                    .enumerate()
-                    .map(solve_one)
-                    .collect::<Result<Vec<_>, FerricError>>()?,
-            };
+            crate::sigma::run_qp_sweep(
+                &mo_indices,
+                &crate::sigma::charge_qp_sweep_scratch_n(
+                    m_proj_a.shape()[0],
+                    mo_b_a.n_act.max(mo_b_b.n_act),
+                    pdep.quad_freqs.len(),
+                    2,
+                    0,
+                ),
+                solve_one,
+            )?;
         for (idx, &((ena, sca, za, cona), (enb, scb, zb, conb))) in qp_new.iter().enumerate() {
             max_dev = max_dev
                 .max((ena - eps_qp_a[idx]).abs())
@@ -581,7 +561,7 @@ pub fn run_u_evgw(
         );
         let mut max_dev = 0.0_f64;
         // Frozen (m_proj, W, eps_prop) snapshot ⇒ independent per-state solves.
-        let solve_one = |(idx, &mo_abs): (usize, &usize)| {
+        let solve_one = |idx: usize, &mo_abs: &usize| {
             let mla = mo_abs - first_act_a;
             let mlb = mo_abs - first_act_b;
             let ra = solve_qp_for_mo_with(
@@ -620,24 +600,17 @@ pub fn run_u_evgw(
         // `m_proj`s and the match arm have all gone out of scope, so they never
         // co-reside with it.
         let qp_new: Vec<((f64, f64, f64, bool), (f64, f64, f64, bool))> =
-            match crate::sigma::charge_qp_sweep_scratch_n(
-                m_proj_a.shape()[0],
-                mo_b_a.n_act.max(mo_b_b.n_act),
-                current_pdep.quad_freqs.len(),
-                2,
-                0,
-            ) {
-                Some(_scratch) => mo_indices
-                    .par_iter()
-                    .enumerate()
-                    .map(solve_one)
-                    .collect::<Result<Vec<_>, FerricError>>()?,
-                None => mo_indices
-                    .iter()
-                    .enumerate()
-                    .map(solve_one)
-                    .collect::<Result<Vec<_>, FerricError>>()?,
-            };
+            crate::sigma::run_qp_sweep(
+                &mo_indices,
+                &crate::sigma::charge_qp_sweep_scratch_n(
+                    m_proj_a.shape()[0],
+                    mo_b_a.n_act.max(mo_b_b.n_act),
+                    current_pdep.quad_freqs.len(),
+                    2,
+                    0,
+                ),
+                solve_one,
+            )?;
         for (idx, &((ena, sca, za, cona), (enb, scb, zb, conb))) in qp_new.iter().enumerate() {
             max_dev = max_dev
                 .max((ena - eps_qp_a[idx]).abs())
