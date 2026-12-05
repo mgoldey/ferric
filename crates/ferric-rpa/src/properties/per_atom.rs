@@ -1242,7 +1242,14 @@ pub fn pdep_polarizability_hirshfeld_dynamic(
     // Pre-flight BEFORE chi allocates. This is the heaviest of the property
     // paths: on top of the static footprint it adds the per-frequency scratch,
     // a `(naux, nov)` buffer plus an `(naux, naux)` `eps_mat` PER RAYON WORKER.
-    preflight_hirshfeld_path(
+    //
+    // `_charge` is bound at FUNCTION scope, as in the static sibling above:
+    // the planes it covers (`chi`, `combined` inside `hirshfeld_bra`, then the
+    // per-worker frequency scratch) are allocated BELOW this line. Dropping
+    // the guard here (a bare `preflight_hirshfeld_path(..)?;`) credited the
+    // pool before any of them existed, so a second plane could be admitted
+    // against bytes this job was about to spend.
+    let (_budget, _charge) = preflight_hirshfeld_path(
         &format!(
             "pdep_polarizability_hirshfeld_dynamic (natoms={natoms}, nbf={nbf}, npts={}, \
              naux={}, nfreq={})",
