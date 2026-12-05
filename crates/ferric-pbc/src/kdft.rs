@@ -864,6 +864,7 @@ pub(crate) fn netted_fit_config(
 /// entry points with no exact exchange at all) only the q = 0 class J reads
 /// ([`KRsGdf::build_coulomb_only`]). The `_keep` entry points always build
 /// the full fit: the k-point force and stress check every q class against it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn kfit_for(
     cell: &Cell,
     prep: &PreparedBasis,
