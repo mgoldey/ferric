@@ -774,9 +774,35 @@ pub fn run_pdep_rpa_fitted(
     fit: &RiFit,
 ) -> Result<PdepRpaResult, FerricError> {
     check_fit_supported(fit, config, mol.atoms.len(), "PDEP-RPA")?;
-    // Bound at FUNCTION scope: the planes stay resident through
-    // `compute_rpa_intermediates` and the whole
+    // Bound at FUNCTION scope: the planes stay resident through the whole
     // `run_pdep_rpa_from_intermediates` solve below.
+    let (pool_charge, inter) = closed_shell_intermediates(mol, obs, dfbs, op, rhf, config, fit)?;
+    run_pdep_rpa_from_intermediates_panelled(
+        &inter,
+        mol,
+        obs,
+        dfbs,
+        op,
+        rhf,
+        (config, pool_charge.freq),
+    )
+}
+
+/// The static route's preflight ([`preflight_check_closed_shell`] on
+/// [`budget::EnergyRoutePlanes::StaticEigenbasis`]) and the closed-shell RI
+/// intermediates under `fit`: the front half of [`run_pdep_rpa_fitted`],
+/// shared with the keep-all energy route (`energy_route`), whose fallback is
+/// the static route on these same intermediates. The returned charge must be
+/// held for the whole solve.
+pub(crate) fn closed_shell_intermediates(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    config: &PdepRpaConfig,
+    fit: &RiFit,
+) -> Result<(RpaPoolCharge, ferric_mp2::rimp2::RpaIntermediates), FerricError> {
     let pool_charge = preflight_check_closed_shell(
         mol,
         obs,
@@ -796,15 +822,7 @@ pub fn run_pdep_rpa_fitted(
     let _t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
     let inter = compute_rpa_intermediates_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, fit)?;
     _t_setup.end();
-    run_pdep_rpa_from_intermediates_panelled(
-        &inter,
-        mol,
-        obs,
-        dfbs,
-        op,
-        rhf,
-        (config, pool_charge.freq),
-    )
+    Ok((pool_charge, inter))
 }
 
 /// Output of the Davidson/Lanczos eigensolve stage (Steps 1-5 of
@@ -1723,67 +1741,12 @@ pub fn run_u_pdep_rpa_fitted(
     let rhf_view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
     let rhf: &ScfResult = &rhf_view;
 
-    // Pre-flight peak-memory gate (M2-style fail-fast, see budget.rs). Cheap
-    // shape values only. Open-shell replicates compute_rpa_intermediates_spin's
-    // internal nocc_total/nocc/nvir formula for BOTH spins and estimates each
-    // spin's RpaIntermediates build additively (they are NOT built
-    // concurrently below — inter_a then inter_b, sequentially — but both
-    // b_ov's are retained afterward for the spin-summed dielectric, so the
-    // conservative sum-of-both-spins estimate matches what stays resident).
-    {
-        let nbas = obs.nbasis();
-        let naux = dfbs.nbasis();
-        let nelec_total = mol.nelec() as usize;
-        let two_s = mol.multiplicity as i32 - 1;
-        let nocc_total_a = ((nelec_total as i32 + two_s) / 2) as usize;
-        let nocc_total_b = ((nelec_total as i32 - two_s) / 2) as usize;
-        let nocc_a = ferric_mp2::rimp2::active_occ(nocc_total_a, config.frozen_core)?;
-        let nocc_b = ferric_mp2::rimp2::active_occ(nocc_total_b, config.frozen_core)?;
-        let nvir_a = nbas.saturating_sub(nocc_total_a);
-        let nvir_b = nbas.saturating_sub(nocc_total_b);
-        let n_workers = rayon::current_num_threads().max(1);
-        let n_keep = naux;
-        // The retained stack is spin-SUMMED, not per-spin: U-GW builds ONE
-        // ε̃_U = I + Π_α + Π_β and inverts it, so there is a single n_quad x m^2
-        // stack for the pair. Charge it on the alpha shape only — charging both
-        // would double-count it, which is the over-estimation direction and
-        // would refuse U-GW jobs that fit.
-        let est_a = budget::estimate_peak_bytes(budget::PeakEstimateShape {
-            naux,
-            nocc: nocc_a,
-            nvir: nvir_a,
-            n_quad: config.quadrature.n_points,
-            n_workers,
-            n_keep,
-            grid: None,
-            nao: nbas,
-            need_inv_dielectric: config.need_inv_dielectric_freq,
-        });
-        let est_b = budget::estimate_peak_bytes(budget::PeakEstimateShape {
-            naux,
-            nocc: nocc_b,
-            nvir: nvir_b,
-            n_quad: config.quadrature.n_points,
-            n_workers,
-            n_keep,
-            grid: None,
-            // The AO tensor is spin-INDEPENDENT (one (naux, nao, nao) source
-            // feeds both channels), so it is charged on the alpha shape only —
-            // charging it twice would refuse U-RPA jobs that fit.
-            nao: 0,
-            need_inv_dielectric: false,
-        });
-        let est = est_a.saturating_add(est_b);
-        let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
-        ferric_core::memory::check_alloc(
-            &format!(
-                "U-PDEP-RPA preflight (naux={naux}, nocc_a={nocc_a}, nvir_a={nvir_a}, \
-                 nocc_b={nocc_b}, nvir_b={nvir_b}, n_workers={n_workers})"
-            ),
-            est,
-            budget_bytes,
-        )?;
-    }
+    let (est, freq, label) = u_pdep_preflight(mol, obs, dfbs, config)?;
+    ferric_core::memory::check_alloc(
+        &label,
+        est,
+        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
+    )?;
 
     let mp2_cfg = RiMp2Config {
         frozen_core: config.frozen_core,
@@ -1795,7 +1758,130 @@ pub fn run_u_pdep_rpa_fitted(
     let inter_b =
         compute_rpa_intermediates_spin_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, false, fit)?;
     debug_assert_eq!(inter_a.naux, inter_b.naux);
-    u_pdep_rpa_from_intermediates(&inter_a, &inter_b, rhf, config)
+    u_pdep_rpa_from_intermediates(&inter_a, &inter_b, rhf, (config, freq))
+}
+
+/// The U-PDEP-RPA pre-flight figure, the frequency loop's panel allowance
+/// and the check's label, from cheap shape values only.
+fn u_pdep_preflight(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    config: &PdepRpaConfig,
+) -> Result<(usize, energy::PanelAllowance, String), FerricError> {
+    // Pre-flight peak-memory gate (M2-style fail-fast, see budget.rs). Cheap
+    // shape values only. Open-shell replicates compute_rpa_intermediates_spin's
+    // internal nocc_total/nocc/nvir formula for BOTH spins and estimates each
+    // spin's RpaIntermediates build additively (they are NOT built
+    // concurrently below — inter_a then inter_b, sequentially — but both
+    // b_ov's are retained afterward for the spin-summed dielectric, so the
+    // conservative sum-of-both-spins estimate matches what stays resident).
+    let nbas = obs.nbasis();
+    let naux = dfbs.nbasis();
+    let nelec_total = mol.nelec() as usize;
+    let two_s = mol.multiplicity as i32 - 1;
+    let nocc_total_a = ((nelec_total as i32 + two_s) / 2) as usize;
+    let nocc_total_b = ((nelec_total as i32 - two_s) / 2) as usize;
+    let nocc_a = ferric_mp2::rimp2::active_occ(nocc_total_a, config.frozen_core)?;
+    let nocc_b = ferric_mp2::rimp2::active_occ(nocc_total_b, config.frozen_core)?;
+    let nvir_a = nbas.saturating_sub(nocc_total_a);
+    let nvir_b = nbas.saturating_sub(nocc_total_b);
+    let n_workers = rayon::current_num_threads().max(1);
+    let n_keep = naux;
+    // The retained stack is spin-SUMMED, not per-spin: U-GW builds ONE
+    // ε̃_U = I + Π_α + Π_β and inverts it, so there is a single n_quad x m^2
+    // stack for the pair. Charge it on the alpha shape only — charging both
+    // would double-count it, which is the over-estimation direction and
+    // would refuse U-GW jobs that fit.
+    let shape_a = budget::PeakEstimateShape {
+        naux,
+        nocc: nocc_a,
+        nvir: nvir_a,
+        n_quad: config.quadrature.n_points,
+        n_workers,
+        n_keep,
+        grid: None,
+        nao: nbas,
+        need_inv_dielectric: config.need_inv_dielectric_freq,
+    };
+    let shape_b = budget::PeakEstimateShape {
+        naux,
+        nocc: nocc_b,
+        nvir: nvir_b,
+        n_quad: config.quadrature.n_points,
+        n_workers,
+        n_keep,
+        grid: None,
+        // The AO tensor is spin-INDEPENDENT (one (naux, nao, nao) source
+        // feeds both channels), so it is charged on the alpha shape only —
+        // charging it twice would refuse U-RPA jobs that fit.
+        nao: 0,
+        need_inv_dielectric: false,
+    };
+    let est_a = budget::estimate_peak_bytes(shape_a);
+    let est_b = budget::estimate_peak_bytes(shape_b);
+    let (est, freq) = u_pdep_charge((est_a, est_b), (shape_a, shape_b), config);
+    let label = format!(
+        "U-PDEP-RPA preflight (naux={naux}, nocc_a={nocc_a}, nvir_a={nvir_a}, \
+         nocc_b={nocc_b}, nvir_b={nvir_b}, n_workers={n_workers})"
+    );
+    Ok((est, freq, label))
+}
+
+/// The bytes the U-PDEP-RPA pre-flight ([`run_u_pdep_rpa`]) checks against
+/// the budget for this system and `config`.
+#[doc(hidden)]
+pub fn u_pdep_charge_bytes(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    config: &PdepRpaConfig,
+) -> Result<usize, FerricError> {
+    Ok(u_pdep_preflight(mol, obs, dfbs, config)?.0)
+}
+
+/// The U-PDEP-RPA ceiling-check figure and the frequency loop's panel
+/// allowance, from the per-spin full-width estimates `est_σ`
+/// ([`budget::estimate_peak_bytes`]) and their shapes.
+///
+/// Unbudgeted (no SET budget: config, kwarg or environment) the loop runs at
+/// full width and the figure is `est_a + est_b`, as before. Under a set budget
+/// the dense loop panels like the closed-shell one: its per-worker scratch is
+/// sized against what the budget leaves beside the resident planes (both
+/// spins' hard planes and the AO tensor, [`budget::panel_budget_beside`]) and
+/// charged at that width ([`budget::unrestricted_quad_scratch_bytes_at_width`]:
+/// one shared panel and two `naux²` planes per worker), so a panelled run fits
+/// the figure it is checked against. The Laplace-chi0 loop is not panelled:
+/// full width under any budget.
+fn u_pdep_charge(
+    (est_a, est_b): (usize, usize),
+    (shape_a, shape_b): (budget::PeakEstimateShape, budget::PeakEstimateShape),
+    config: &PdepRpaConfig,
+) -> (usize, energy::PanelAllowance) {
+    let full = (
+        est_a.saturating_add(est_b),
+        energy::PanelAllowance::Unbudgeted,
+    );
+    let explicit = ferric_core::memory::resolve_budget(config.memory_budget_bytes).explicit_bytes();
+    if explicit.is_none() || !frequency_loop_is_panelled(config) {
+        return full;
+    }
+    let hard = budget::estimate_peak_split(shape_a)
+        .0
+        .saturating_add(budget::estimate_peak_split(shape_b).0);
+    let resident = hard.saturating_add(budget::ao_tensor_bytes(shape_a));
+    let allowance = budget::panel_budget_beside(explicit, resident);
+    let nov = (shape_a.nocc.saturating_mul(shape_a.nvir))
+        .max(shape_b.nocc.saturating_mul(shape_b.nvir))
+        .max(1);
+    let width = energy::unrestricted_panel_width(
+        shape_a.n_keep.min(shape_a.naux),
+        nov,
+        energy::panel_sizing_workers(shape_a.n_workers),
+        allowance,
+    );
+    let scratch = budget::unrestricted_quad_scratch_bytes_at_width((shape_a, shape_b), width);
+    (resident.saturating_add(scratch), allowance)
 }
 
 /// The part of [`run_u_pdep_rpa`] after the two spin intermediates are built:
@@ -1810,7 +1896,7 @@ pub(crate) fn u_pdep_rpa_from_intermediates(
     inter_a: &ferric_mp2::rimp2::RpaIntermediates,
     inter_b: &ferric_mp2::rimp2::RpaIntermediates,
     rhf: &ScfResult,
-    config: &PdepRpaConfig,
+    (config, freq): (&PdepRpaConfig, energy::PanelAllowance),
 ) -> Result<PdepRpaResult, FerricError> {
     let eps_occ_a: Vec<f64> =
         rhf.eps_a()[inter_a.first_occ..inter_a.first_occ + inter_a.nocc].to_vec();
@@ -1852,7 +1938,11 @@ pub(crate) fn u_pdep_rpa_from_intermediates(
     // slices and `config` (no mol/obs/dfbs/rhf), so it is shared verbatim with
     // `run_u_pdep_rpa_from_parts` — bit-identical by construction.
     u_pdep_rpa_core(
-        inter_a, inter_b, &eps_occ_a, &eps_vir_a, &eps_occ_b, &eps_vir_b, config,
+        inter_a,
+        inter_b,
+        (&eps_occ_a, &eps_vir_a),
+        (&eps_occ_b, &eps_vir_b),
+        (config, freq),
     )
 }
 
@@ -2017,8 +2107,13 @@ pub fn run_u_pdep_rpa_from_parts(
         ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
     )?;
 
+    // Charged at full width above, so the loop runs at full width.
     let r = u_pdep_rpa_core(
-        inter_a, inter_b, eps_occ_a, eps_vir_a, eps_occ_b, eps_vir_b, config,
+        inter_a,
+        inter_b,
+        (eps_occ_a, eps_vir_a),
+        (eps_occ_b, eps_vir_b),
+        (config, energy::PanelAllowance::Unbudgeted),
     )?;
     if !r.e_rpa.is_finite() {
         return err(format!("non-finite dRPA energy {}", r.e_rpa));
@@ -2031,11 +2126,9 @@ pub fn run_u_pdep_rpa_from_parts(
 fn u_pdep_rpa_core(
     inter_a: &ferric_mp2::rimp2::RpaIntermediates,
     inter_b: &ferric_mp2::rimp2::RpaIntermediates,
-    eps_occ_a: &[f64],
-    eps_vir_a: &[f64],
-    eps_occ_b: &[f64],
-    eps_vir_b: &[f64],
-    config: &PdepRpaConfig,
+    (eps_occ_a, eps_vir_a): (&[f64], &[f64]),
+    (eps_occ_b, eps_vir_b): (&[f64], &[f64]),
+    (config, freq): (&PdepRpaConfig, energy::PanelAllowance),
 ) -> Result<PdepRpaResult, FerricError> {
     let naux = inter_a.naux;
 
@@ -2191,11 +2284,11 @@ fn u_pdep_rpa_core(
     let freq_chan_a = channel::RpaChannel::new(&inter_a.b_ov, eps_occ_a, eps_vir_a);
     let freq_chan_b = channel::RpaChannel::new(&inter_b.b_ov, eps_occ_b, eps_vir_b);
     let eigenvalues_freq = match laplace_pair.as_ref() {
-        None => energy::eval_eigenvalues_at_frequencies_unrestricted(
+        None => energy::eval_eigenvalues_unrestricted_panelled(
             &eigenvectors,
-            &freq_chan_a,
-            &freq_chan_b,
+            (&freq_chan_a, &freq_chan_b),
             &quad_freqs,
+            freq,
         )?,
         Some((qa, qb)) => energy::eval_eigenvalues_at_frequencies_laplace_unrestricted(
             &eigenvectors,

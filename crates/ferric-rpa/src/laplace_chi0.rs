@@ -154,6 +154,36 @@ pub fn dielectric_matrix_laplace_into(
     assert_eq!(rhs_scaled.shape(), &[m, nov], "rhs_scaled scratch shape");
     assert_eq!(out.shape(), &[m, m], "out shape");
 
+    let mut y = Array2::<f64>::zeros((m, nov));
+    general_mat_mul(1.0, &v_mat.t(), b_ov, 0.0, &mut y);
+    dielectric_matrix_laplace_from_projection_into(
+        &y,
+        (eps_occ, eps_vir),
+        omega,
+        laplace,
+        rhs_scaled,
+        out,
+    );
+}
+
+/// [`dielectric_matrix_laplace_into`] from the projection `y = Vᵀ·B_ov`
+/// (`(m, nov)`), which does not depend on `ω`: a frequency loop forms it once
+/// and passes it to every node ([`crate::energy::eval_eigenvalues_at_frequencies_laplace`]).
+/// Same arithmetic as forming `y` inside, node by node.
+pub(crate) fn dielectric_matrix_laplace_from_projection_into(
+    y: &Array2<f64>,
+    (eps_occ, eps_vir): (&[f64], &[f64]),
+    omega: f64,
+    laplace: &LaplaceQuadrature,
+    rhs_scaled: &mut Array2<f64>,
+    out: &mut Array2<f64>,
+) {
+    let m = y.nrows();
+    let nov = eps_occ.len() * eps_vir.len();
+    assert_eq!(y.shape()[1], nov);
+    assert_eq!(rhs_scaled.shape(), &[m, nov], "rhs_scaled scratch shape");
+    assert_eq!(out.shape(), &[m, m], "out shape");
+
     // The Laplace identity e/(ω²+e²) = ∫ cos(ωt) exp(-et) dt becomes
     // ill-conditioned for the standard 1/x-tuned minimax quadrature when
     // ω · t_max ≳ π/2 — the cosine modulation oscillates across the
@@ -172,20 +202,10 @@ pub fn dielectric_matrix_laplace_into(
     if omega * t_max > std::f64::consts::FRAC_PI_2 {
         // Dense fallback — exact e/(ω²+e²) instead of the broken Laplace
         // approximation. Same closed-shell prefactor 4.
-        let dense = crate::sternheimer::dielectric_matrix(v_mat, b_ov, eps_occ, eps_vir, omega);
-        out.assign(&dense);
-        let _ = rhs_scaled; // scratch unused in fallback
+        let scale = crate::sternheimer::build_scale_factors(eps_occ, eps_vir, omega);
+        crate::sternheimer::dielectric_matrix_from_projection_into(y, &scale, rhs_scaled, out);
         return;
     }
-
-    // Y = v_mat^T @ b_ov, shape (m, nov). We *don't* scale this in place;
-    // we'll need it for every quadrature point. Stash into rhs_scaled as a
-    // base, then for each l copy → reuse-buffer for scaling and matmul.
-    general_mat_mul(1.0, &v_mat.t(), b_ov, 0.0, rhs_scaled);
-
-    // Save a clone of the unscaled Y. (One alloc per dielectric build — the
-    // hot loop is the dgemm inside the quadrature, not this 8m·nov copy.)
-    let y_base = rhs_scaled.clone();
 
     let e_ia = build_e_ia(eps_occ, eps_vir);
 
@@ -195,7 +215,7 @@ pub fn dielectric_matrix_laplace_into(
     // it per l by accumulating directly via general_mat_mul with beta=1.
     for (&t_l, &w_l) in laplace.points.iter().zip(laplace.weights.iter()) {
         // X^l_α,ia = Y_α,ia · exp(-t_l · e_ia / 2)
-        rhs_scaled.assign(&y_base);
+        rhs_scaled.assign(y);
         // Precompute the per-(ia) factor.
         let factor: Array1<f64> = e_ia.iter().map(|&e| (-0.5 * t_l * e).exp()).collect();
         let factor_row = factor.view().insert_axis(Axis(0));

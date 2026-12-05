@@ -160,11 +160,18 @@ pub fn eval_eigenvalues_at_frequencies_laplace(
     quad_freqs: &[f64],
     laplace: &ferric_quadrature::LaplaceQuadrature,
 ) -> Result<Array2<f64>, FerricError> {
-    use crate::laplace_chi0::dielectric_matrix_laplace_into;
+    use crate::laplace_chi0::dielectric_matrix_laplace_from_projection_into;
 
     let n_quad = quad_freqs.len();
     let m = eigenvectors.ncols();
     let nov = eps_occ.len() * eps_vir.len();
+
+    // The projection y = Vᵀ·B_ov is frequency-independent: formed ONCE here
+    // (it used to be re-formed at every ω, with a per-ω copy of it), held for
+    // the loop. Same GEMM call at the same (baseline) BLAS thread count as
+    // the per-ω form, so every node is bit-for-bit unchanged.
+    let mut y = Array2::<f64>::zeros((m, nov));
+    ndarray::linalg::general_mat_mul(1.0, &eigenvectors.t(), b_ov, 0.0, &mut y);
 
     // Per-worker (rhs_scaled, out) scratch reused across the frequencies that
     // worker processes, instead of allocating an (m×nov) and (m×m) buffer per
@@ -173,11 +180,9 @@ pub fn eval_eigenvalues_at_frequencies_laplace(
         quad_freqs,
         || (Array2::<f64>::zeros((m, nov)), Array2::<f64>::zeros((m, m))),
         |(rhs_scaled, out), omega| {
-            dielectric_matrix_laplace_into(
-                eigenvectors,
-                b_ov,
-                eps_occ,
-                eps_vir,
+            dielectric_matrix_laplace_from_projection_into(
+                &y,
+                (eps_occ, eps_vir),
                 omega,
                 laplace,
                 rhs_scaled,
@@ -202,11 +207,27 @@ pub fn eval_eigenvalues_at_frequencies_unrestricted(
     chan_b: &RpaChannel,
     quad_freqs: &[f64],
 ) -> Result<Array2<f64>, FerricError> {
-    let rows = unrestricted_frequency_loop(
+    eval_eigenvalues_unrestricted_panelled(
         eigenvectors,
         (chan_a, chan_b),
         quad_freqs,
         PanelAllowance::Unbudgeted,
+    )
+}
+
+/// [`eval_eigenvalues_at_frequencies_unrestricted`] with the panel sized by
+/// `allowance` (the U-PDEP-RPA and open-shell rs-mp2-rpa pre-flights').
+pub(crate) fn eval_eigenvalues_unrestricted_panelled(
+    eigenvectors: &Array2<f64>,
+    (chan_a, chan_b): (&RpaChannel, &RpaChannel),
+    quad_freqs: &[f64],
+    allowance: PanelAllowance,
+) -> Result<Array2<f64>, FerricError> {
+    let rows = unrestricted_frequency_loop(
+        eigenvectors,
+        (chan_a, chan_b),
+        quad_freqs,
+        allowance,
         |eps_proj| {
             ferric_core::linalg::eigvalsh_dc(eps_proj, ferric_core::linalg::Uplo::Upper)
                 .map_err(|e| dielectric_lapack_err("unrestricted dielectric eigh failed", e))
@@ -228,8 +249,8 @@ pub fn eval_eigenvalues_at_frequencies_unrestricted(
 /// scaling + DSYRK through the closed-shell panel loop
 /// ([`crate::sternheimer::dielectric_matrix_unrestricted_from_projections_into`]).
 /// Per-worker scratch is `(m, k)` + two `(m, m)`, `k` the panel width under
-/// `allowance` (`max nov_σ` unbudgeted). `Total(b)` is sized beside both
-/// held projections.
+/// `allowance` (`max nov_σ` unbudgeted; [`unrestricted_panel_width`]).
+/// `Total(b)` is sized beside both held projections.
 pub(crate) fn unrestricted_frequency_loop<T: Send>(
     eigenvectors: &Array2<f64>,
     (chan_a, chan_b): (&RpaChannel, &RpaChannel),
@@ -256,7 +277,7 @@ pub(crate) fn unrestricted_frequency_loop<T: Send>(
         }
         a => a,
     };
-    let width = panel_width(m, nov, live_panel_sizing_workers(), allowance).max(1);
+    let width = unrestricted_panel_width(m, nov, live_panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(width, nov, allowance);
 
     per_frequency(
@@ -280,6 +301,34 @@ pub(crate) fn unrestricted_frequency_loop<T: Send>(
             finish(out)
         },
     )
+}
+
+/// The panel width of the open-shell frequency loop
+/// ([`unrestricted_frequency_loop`]) over projections of `m` rows and at most
+/// `nov` columns. Each of `n_workers` holds an `(m, k)` panel and TWO `(m, m)`
+/// planes (the spin-summed ε̃ and the β accumulator), one `m²` more than the
+/// closed-shell loop [`panel_width`] sizes for, so a [`PanelAllowance::Scratch`]
+/// is reduced by that plane first. Never below 1.
+pub(crate) fn unrestricted_panel_width(
+    m: usize,
+    nov: usize,
+    n_workers: usize,
+    allowance: PanelAllowance,
+) -> usize {
+    let allowance = match allowance {
+        PanelAllowance::Scratch(s) => {
+            let chi = n_workers
+                .max(1)
+                .saturating_mul(m.saturating_mul(m))
+                .saturating_mul(8);
+            match s.checked_sub(chi) {
+                Some(rest) => PanelAllowance::Scratch(rest),
+                None => PanelAllowance::NoRoom,
+            }
+        }
+        a => a,
+    };
+    panel_width(m, nov, n_workers, allowance).max(1)
 }
 
 /// Laplace + unrestricted variant of [`eval_eigenvalues_at_frequencies`].
@@ -579,10 +628,6 @@ pub(crate) fn eval_eigenvalues_panelled(
     quad_freqs: &[f64],
     allowance: PanelAllowance,
 ) -> Result<Array2<f64>, FerricError> {
-    use crate::sternheimer::{
-        build_scale_factors, dielectric_matrix_from_projection_into,
-        dielectric_matrix_from_projection_into_panelled,
-    };
     use ndarray::Array2;
 
     let n_quad = quad_freqs.len();
@@ -601,7 +646,6 @@ pub(crate) fn eval_eigenvalues_panelled(
     // with_blas_threads/par_iter/map_init scaffold.
     let panel_width = panel_width(m, nov, live_panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(panel_width, nov, allowance);
-    let use_panelled = panel_width < nov;
 
     // map_init (not map): each rayon WORKER allocates its own (rhs_scaled, out)
     // scratch ONCE and reuses it across every frequency that worker processes,
@@ -613,7 +657,7 @@ pub(crate) fn eval_eigenvalues_panelled(
     // (found 2026-07-21 tracing a benzene aQZ OOM). map_init caps this at one
     // (rhs_scaled, out) pair per THREAD, not per frequency.
     //
-    // When `use_panelled` is false (no budget configured, or the full-width
+    // When the panel is the full `nov` (no budget configured, or the full-width
     // footprint already fits — see `quad_panel_width`), this is the EXACT
     // pre-existing full-width path (`rhs_scaled` sized (m, nov)), so every
     // existing bit-for-bit regression test is unaffected. Only when panelling
@@ -627,12 +671,7 @@ pub(crate) fn eval_eigenvalues_panelled(
             )
         },
         |(rhs_scaled, out), omega| {
-            let scale = build_scale_factors(eps_occ, eps_vir, omega);
-            if use_panelled {
-                dielectric_matrix_from_projection_into_panelled(&y, &scale, rhs_scaled, out);
-            } else {
-                dielectric_matrix_from_projection_into(&y, &scale, rhs_scaled, out);
-            }
+            assemble_projected_dielectric(&y, (eps_occ, eps_vir), omega, rhs_scaled, out);
             // Diagonalize at each frequency — eigenvectors at ω=0 don't diagonalize ε̃(iω).
             // Divide-and-conquer eigenvalue-only solver (dsyevd_): same eigenvalues
             // as `.eigh()` (validated bit-close in ferric_core::linalg tests), faster.
@@ -945,18 +984,12 @@ fn trace_log_summands_of_projection(
     quad_freqs: &[f64],
     allowance: PanelAllowance,
 ) -> Result<Vec<f64>, FerricError> {
-    use crate::sternheimer::{
-        build_scale_factors, dielectric_matrix_from_projection_into,
-        dielectric_matrix_from_projection_into_panelled,
-    };
-
     let m = y.nrows();
     let nov = eps_occ.len() * eps_vir.len();
     assert_eq!(y.ncols(), nov, "projection width must be nocc * nvir");
 
     let panel_width = panel_width(m, nov, live_panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(panel_width, nov, allowance);
-    let use_panelled = panel_width < nov;
 
     per_frequency(
         quad_freqs,
@@ -967,15 +1000,133 @@ fn trace_log_summands_of_projection(
             )
         },
         |(rhs_scaled, out), omega| {
-            let scale = build_scale_factors(eps_occ, eps_vir, omega);
-            if use_panelled {
-                dielectric_matrix_from_projection_into_panelled(y, &scale, rhs_scaled, out);
-            } else {
-                dielectric_matrix_from_projection_into(y, &scale, rhs_scaled, out);
-            }
+            assemble_projected_dielectric(y, (eps_occ, eps_vir), omega, rhs_scaled, out);
             dielectric_trace_log_summand(out, "dielectric log-det failed")
         },
     )
+}
+
+/// `out = ε̃(iω) = I + y S(iω)² yᵀ`, nov-panelled when the scratch
+/// `rhs_scaled` is narrower than `nov`: the per-frequency body of
+/// [`trace_log_summands_of_projection`] and of the keep-all certificate
+/// ([`eval_trace_log_summands_aux_certified`]).
+fn assemble_projected_dielectric(
+    y: &Array2<f64>,
+    (eps_occ, eps_vir): (&[f64], &[f64]),
+    omega: f64,
+    rhs_scaled: &mut Array2<f64>,
+    out: &mut Array2<f64>,
+) {
+    use crate::sternheimer::{
+        build_scale_factors, dielectric_matrix_from_projection_into,
+        dielectric_matrix_from_projection_into_panelled,
+    };
+    let scale = build_scale_factors(eps_occ, eps_vir, omega);
+    if rhs_scaled.ncols() < scale.len() {
+        dielectric_matrix_from_projection_into_panelled(y, &scale, rhs_scaled, out);
+    } else {
+        dielectric_matrix_from_projection_into(y, &scale, rhs_scaled, out);
+    }
+}
+
+/// Whether every eigenvalue `λ` of the static dielectric `ε̃(0) = I + Π(0)`
+/// satisfies `λ − 1 > trunc_thresh`, certified from `eps = ε̃(iω)` assembled
+/// at some `ω ≥ 0` in the auxiliary basis (`nov` occupied-virtual columns).
+///
+/// # Why one frequency certifies the static modes
+///
+/// `Π(iω) = Σ_ia g_ia(ω) b_ia b_iaᵀ` with `g_ia(ω) = 4 e_ia / (ω² + e_ia²)`,
+/// and `g_ia(ω) ≤ g_ia(0)` for every pair, so `Π(iω) ⪯ Π(0)` (Loewner order)
+/// and `λ_min(Π(0)) ≥ λ_min(Π(iω))`. A Cholesky factorization of
+/// `Π(iω) − (trunc_thresh + margin)·I` exists iff that matrix is positive
+/// definite, so its success proves `λ_min(Π(0)) > trunc_thresh`: then the
+/// PDEP filter `|λ − 1| > trunc_thresh` drops nothing and the static route
+/// would keep every mode. Evaluated at the smallest quadrature node, the bound
+/// is nearly tight (`g(ω)/g(0) = e²/(ω² + e²) → 1`).
+///
+/// # The margin (rounding, never relaxing the test)
+///
+/// `margin = 4u·((M + 1)²·‖ε̃‖_∞ + N·tr Π)`, `u = 2⁻⁵³`, `M = naux`,
+/// `N = nov`: the normwise Cholesky backward error bound
+/// (`γ_{M+1}·M·‖A‖₂`, Higham, *Accuracy and Stability*, Thm 10.5, with
+/// `‖A‖₂ ≤ ‖A‖_∞` for symmetric `A`) plus the assembly error of a length-`N`
+/// sum on each side (this assembly and the static route's own, each
+/// `≤ γ_N·tr Π` in 2-norm by Cauchy-Schwarz on the entries). A borderline
+/// system therefore fails the certificate and keeps the static route; the
+/// certificate can only err towards the route that is used today.
+///
+/// Non-finite entries fail the certificate.
+fn every_static_mode_clears(eps: Array2<f64>, trunc_thresh: f64, nov: usize) -> bool {
+    use ndarray_linalg::{CholeskyInto, UPLO};
+    let m = eps.nrows();
+    if m == 0 || !eps.iter().all(|x| x.is_finite()) {
+        return false;
+    }
+    let u = f64::EPSILON / 2.0;
+    let norm_inf = eps
+        .rows()
+        .into_iter()
+        .map(|r| r.iter().map(|x| x.abs()).sum::<f64>())
+        .fold(0.0, f64::max);
+    let tr_pi: f64 = (0..m).map(|i| eps[(i, i)] - 1.0).sum::<f64>().max(0.0);
+    let mf = m as f64;
+    let margin = 4.0 * u * ((mf + 1.0) * (mf + 1.0) * norm_inf + nov as f64 * tr_pi);
+    let shift = 1.0 + trunc_thresh + margin;
+    let mut a = eps;
+    for i in 0..m {
+        a[(i, i)] -= shift;
+    }
+    a.cholesky_into(UPLO::Lower).is_ok()
+}
+
+/// The aux-basis trace-log summands for an energy run with a positive
+/// `trunc_thresh`, or `None` when the static route must run instead.
+///
+/// First the smallest quadrature node alone (serial-section BLAS threads):
+/// its `ε̃(iω_min)` gives that node's summand and the keep-all certificate
+/// ([`every_static_mode_clears`]). Certified, the other nodes run through the
+/// same loop as [`eval_trace_log_summands_aux_panelled`] and the node's
+/// summand is put back in its place; `S(iω_k)` is a per-node quantity, so the
+/// energy is that of the aux-basis route. Not certified, the one assembly is
+/// all that was spent.
+///
+/// `None` also for an empty grid (nothing to certify on).
+pub(crate) fn eval_trace_log_summands_aux_certified(
+    b_ov: &Array2<f64>,
+    (eps_occ, eps_vir): (&[f64], &[f64]),
+    quad_freqs: &[f64],
+    allowance: PanelAllowance,
+    trunc_thresh: f64,
+) -> Result<Option<Vec<f64>>, FerricError> {
+    use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
+    let Some(k0) = (0..quad_freqs.len()).min_by(|&a, &b| quad_freqs[a].total_cmp(&quad_freqs[b]))
+    else {
+        return Ok(None);
+    };
+    let m = b_ov.nrows();
+    let nov = eps_occ.len() * eps_vir.len();
+    assert_eq!(b_ov.ncols(), nov, "projection width must be nocc * nvir");
+    let width = panel_width(m, nov, live_panel_sizing_workers(), allowance).max(1);
+    let (s0, clears) = with_blas_threads(opt_in_blas_threads(), || {
+        let mut rhs = Array2::<f64>::zeros((m, width));
+        let mut out = Array2::<f64>::zeros((m, m));
+        assemble_projected_dielectric(b_ov, (eps_occ, eps_vir), quad_freqs[k0], &mut rhs, &mut out);
+        drop(rhs);
+        let s0 = dielectric_trace_log_summand(&out, "dielectric log-det failed")?;
+        Ok::<_, FerricError>((s0, every_static_mode_clears(out, trunc_thresh, nov)))
+    })?;
+    if !clears {
+        return Ok(None);
+    }
+    let rest: Vec<f64> = quad_freqs
+        .iter()
+        .enumerate()
+        .filter(|&(k, _)| k != k0)
+        .map(|(_, &w)| w)
+        .collect();
+    let mut summands = trace_log_summands_of_projection(b_ov, eps_occ, eps_vir, &rest, allowance)?;
+    summands.insert(k0, s0);
+    Ok(Some(summands))
 }
 
 /// Per-frequency *dynamic inverse-dielectric* matrices in the PDEP basis.
@@ -1052,6 +1203,59 @@ pub fn eval_inv_dielectric_matrices_unrestricted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXACTNESS ANCHOR (y hoisted out of the closed-shell Laplace loop).
+    /// Every node of [`eval_eigenvalues_at_frequencies_laplace`], which forms
+    /// `y = Vᵀ B` once for the loop, equals BIT FOR BIT the eigenvalues of the
+    /// per-node allocating kernel `dielectric_matrix_laplace`, which forms `y`
+    /// itself at that node. The grid spans both the Laplace nodes and the
+    /// dense `ω·t_max > π/2` fallback (asserted, so neither branch is vacuous);
+    /// the fallback is also pinned bit for bit to the dense
+    /// `sternheimer::dielectric_matrix`, the form it replaced.
+    ///
+    /// Mutations seen to fail (applied, run, restored): the hoisted GEMM at
+    /// `alpha = 1 + ε` instead of `1` (a last-bit change in `y`) — the
+    /// Laplace nodes differ; the dense fallback dropping its `+1` diagonal —
+    /// the fallback nodes differ.
+    #[test]
+    fn hoisted_laplace_projection_is_bitwise_the_per_node_kernel() {
+        use crate::laplace_chi0::{build_laplace_for_gaps, dielectric_matrix_laplace};
+        let eps_occ = [-1.3, -0.9, -0.55];
+        let eps_vir = [0.2, 0.45, 0.8, 1.6];
+        let (naux, m) = (9, 6);
+        let b_ov = fill(naux, eps_occ.len() * eps_vir.len(), 11) * 0.3;
+        let v = fill(naux, m, 12);
+        let laplace = build_laplace_for_gaps(&eps_occ, &eps_vir, 7).unwrap();
+        let t_max = laplace.points.iter().cloned().fold(0.0_f64, f64::max);
+        let freqs = [
+            0.01 / t_max,
+            0.5 / t_max,
+            1.5 / t_max,
+            2.0 / t_max,
+            10.0 / t_max,
+            300.0 / t_max,
+        ];
+        let fb = |w: f64| w * t_max > std::f64::consts::FRAC_PI_2;
+        assert!(freqs.iter().any(|&w| fb(w)) && freqs.iter().any(|&w| !fb(w)));
+        let got = eval_eigenvalues_at_frequencies_laplace(
+            &v, &b_ov, &eps_occ, &eps_vir, &freqs, &laplace,
+        )
+        .unwrap();
+        for (k, &w) in freqs.iter().enumerate() {
+            let node = dielectric_matrix_laplace(&v, &b_ov, &eps_occ, &eps_vir, w, &laplace);
+            if fb(w) {
+                let dense = crate::sternheimer::dielectric_matrix(&v, &b_ov, &eps_occ, &eps_vir, w);
+                for (a, b) in node.iter().zip(dense.iter()) {
+                    assert_eq!(a.to_bits(), b.to_bits(), "fallback node {k}");
+                }
+            }
+            let want =
+                ferric_core::linalg::eigvalsh_dc(&node, ferric_core::linalg::Uplo::Upper).unwrap();
+            for (a, b) in got.row(k).iter().zip(want.iter()) {
+                assert_eq!(a.to_bits(), b.to_bits(), "node {k}: {a:e} vs {b:e}");
+            }
+        }
+    }
 
     /// Deterministic fill in [-1, 1).
     fn fill(rows: usize, cols: usize, seed: u64) -> Array2<f64> {
@@ -1759,9 +1963,12 @@ mod tests {
         };
         let full = run(PanelAllowance::Unbudgeted);
         let m = v.ncols();
-        // Room for exactly 2 columns per worker at the sizing worker count.
+        // Room for exactly 2 columns per worker at the sizing worker count,
+        // beside the worker's two (m, m) planes.
         let workers = live_panel_sizing_workers();
-        let narrow = run(PanelAllowance::Scratch(workers * (m * 2 + m * m) * 8));
+        let allowance = PanelAllowance::Scratch(workers * (m * 2 + 2 * m * m) * 8);
+        assert_eq!(unrestricted_panel_width(m, 12, workers, allowance), 2);
+        let narrow = run(allowance);
         for (a, b) in full.iter().zip(&narrow) {
             let d = (a - b).iter().fold(0.0_f64, |acc, x| acc.max(x.abs()));
             assert!(d < 1e-14, "panelled vs full width: {d:e}");
@@ -1842,7 +2049,14 @@ mod tests {
         };
         let ((e2, l2), (e6, l6)) = (at(2), at(6));
         assert!(e2.abs() > 1e-4, "vacuous energy {e2}");
-        assert_eq!(e2.to_bits(), e6.to_bits(), "E(2) = {e2:.17e}, E(6) = {e6:.17e}");
-        assert_eq!(l2, l6, "per-frequency eigenvalues differ between 2 and 6 threads");
+        assert_eq!(
+            e2.to_bits(),
+            e6.to_bits(),
+            "E(2) = {e2:.17e}, E(6) = {e6:.17e}"
+        );
+        assert_eq!(
+            l2, l6,
+            "per-frequency eigenvalues differ between 2 and 6 threads"
+        );
     }
 }

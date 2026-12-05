@@ -410,6 +410,26 @@ pub fn quad_scratch_bytes_at_width(shape: PeakEstimateShape, width: usize) -> us
         .saturating_mul(shape.n_workers.max(1))
 }
 
+/// The open-shell frequency loop's per-worker scratch
+/// (`energy::unrestricted_frequency_loop`) at the nov-panel `width` it
+/// allocates: one `(naux, width)` panel shared by both spins and two
+/// `naux x naux` planes per worker (the spin-summed ε̃ and the β accumulator),
+/// `width` clamped to the wider spin's `nocc·nvir`. The projections
+/// `y_σ = Vᵀ B_σ` are in each spin's [`static_eigensolve_bytes`].
+pub fn unrestricted_quad_scratch_bytes_at_width(
+    (shape_a, shape_b): (PeakEstimateShape, PeakEstimateShape),
+    width: usize,
+) -> usize {
+    let rows = shape_a.naux.max(1);
+    let nov = (shape_a.nocc.saturating_mul(shape_a.nvir))
+        .max(shape_b.nocc.saturating_mul(shape_b.nvir))
+        .max(1);
+    rows.saturating_mul(width.min(nov))
+        .saturating_add(rows.saturating_mul(rows).saturating_mul(2))
+        .saturating_mul(F64_BYTES)
+        .saturating_mul(shape_a.n_workers.max(1))
+}
+
 /// The planes only the static-eigenbasis route allocates: the assembled
 /// `naux x naux` ε̃(0) and its eigenvectors (`2 naux²`), the projection
 /// `y = Vᵀ·B_ov` (`m·nov`), and the eigenvector outputs (eigenvectors and
@@ -621,8 +641,9 @@ pub fn scan_charge(
 ///   build       AO tensor at its tier (once: `shape_b.nao` is 0) + stream
 ///   spin        the larger spin's n_workers · nocc · nvir² (the U-MP2 and
 ///               D_σσ kernels run one spin at a time)
-///   drpa        static_eigensolve_bytes and the frequency scratch of each
-///               spin, summed
+///   drpa        static_eigensolve_bytes of each spin, summed, and the
+///               spin-summed loop's scratch at `panel`
+///               (unrestricted_quad_scratch_bytes_at_width)
 /// ```
 ///
 /// The two eigensolve terms each count the `2 naux²` ε̃(0) planes, which the
@@ -634,7 +655,7 @@ pub fn scan_charge(
 pub fn scan_charge_unrestricted(
     (shape_a, shape_b): (PeakEstimateShape, PeakEstimateShape),
     budget_bytes: usize,
-    (panel_a, panel_b): (usize, usize),
+    panel: usize,
     stream_scratch: usize,
 ) -> ScanCharge {
     let persistent = scan_persistent_bytes(shape_a).saturating_add(scan_persistent_bytes(shape_b));
@@ -654,8 +675,7 @@ pub fn scan_charge_unrestricted(
     let spin_scratch = spin(shape_a).max(spin(shape_b));
     let drpa_hard =
         static_eigensolve_bytes(shape_a).saturating_add(static_eigensolve_bytes(shape_b));
-    let drpa_soft = quad_scratch_bytes_at_width(shape_a, panel_a)
-        .saturating_add(quad_scratch_bytes_at_width(shape_b, panel_b));
+    let drpa_soft = unrestricted_quad_scratch_bytes_at_width((shape_a, shape_b), panel);
     let build = ao_resident.saturating_add(stream_scratch);
     let drpa = drpa_hard.saturating_add(drpa_soft);
     ScanCharge {
@@ -1258,17 +1278,23 @@ mod tests {
         let budget = 64usize << 30;
         let nov = a.nocc * a.nvir;
         let cs = scan_charge(a, budget, nov, 1 << 20);
-        let u = scan_charge_unrestricted((a, b), budget, (nov, nov), 1 << 20);
+        let u = scan_charge_unrestricted((a, b), budget, nov, 1 << 20);
         assert_eq!(u.persistent, 2 * cs.persistent);
         assert_eq!(u.drpa_hard, 2 * cs.drpa_hard);
-        assert_eq!(u.drpa_soft, 2 * cs.drpa_soft);
+        // One shared panel and two naux² planes per worker, not a second
+        // closed-shell loop: one naux² more than the closed-shell scratch.
+        let workers = a.n_workers.max(1);
+        assert_eq!(
+            u.drpa_soft,
+            cs.drpa_soft + workers * a.naux * a.naux * F64_BYTES
+        );
         assert_eq!(u.spin_scratch, cs.spin_scratch);
         assert!(u.total > cs.total);
         let bigger = PeakEstimateShape {
             nocc: a.nocc + 5,
             ..b
         };
-        let u2 = scan_charge_unrestricted((a, bigger), budget, (nov, nov), 1 << 20);
+        let u2 = scan_charge_unrestricted((a, bigger), budget, nov, 1 << 20);
         assert!(u2.total > u.total && u2.persistent > u.persistent);
     }
 }
