@@ -176,7 +176,7 @@
 
 use crate::engine_pool::EnginePool;
 use crate::result::{ScfResult, Spin};
-use crate::rhf::{build_jk_with_pool, RhfConfig};
+use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -407,41 +407,57 @@ impl<'a> ResponseFock<'a> {
         ctx: &ParallelContext,
         dd: &Array2<f64>,
     ) -> Result<Array2<f64>, FerricError> {
-        let n = dd.nrows();
-        let mut j = Array2::<f64>::zeros((n, n));
-        let mut k = Array2::<f64>::zeros((n, n));
-        build_jk_with_pool(
-            ctx,
-            self.prep,
-            &self.coul.0,
-            self.thresh,
-            dd,
-            &mut j,
-            &mut k,
-            &self.coul.1,
-            self.band_bytes,
-        )?;
-        let mut df = &j - &(0.5 * self.k_coul * &k);
-        for (bounds, pool, c) in &self.exch {
-            let mut jx = Array2::<f64>::zeros((n, n));
-            let mut kx = Array2::<f64>::zeros((n, n));
-            build_jk_with_pool(
-                ctx,
-                self.prep,
-                bounds,
-                self.thresh,
-                dd,
-                &mut jx,
-                &mut kx,
-                pool,
-                self.band_bytes,
-            )?;
-            df = &df - &(0.5 * *c * &kx);
+        let (j, mut kw) = self.potentials(ctx, &[dd])?;
+        let mut df = j;
+        if let Some(k) = kw.pop() {
+            df.scaled_add(-0.5, &k);
         }
         // Per-spin perturbation of a restricted point: δD_α = δD_β = ½ δD.
         let half = 0.5 * dd;
         let (dvxc, _) = (self.fxc.response())(&half, &half);
         Ok(&df + &dvxc)
+    }
+
+    /// `J[Σ d]` and, per density, the weighted exchange
+    /// `c_coul·K[d_i] + Σ_x c_x·K_x[d_i]` (empty when no exchange is mixed
+    /// in), each operator in ONE quartet pass over all of `d`
+    /// ([`crate::rhf::build_response_jk_with_pool_homogeneous`]): the Coulomb
+    /// operator builds J (and K when `k_coul != 0`), each range-separated
+    /// operator builds K only.
+    fn potentials(
+        &self,
+        ctx: &ParallelContext,
+        d: &[&Array2<f64>],
+    ) -> Result<(Array2<f64>, Vec<Array2<f64>>), FerricError> {
+        let build = |bounds: &SchwarzBounds, pool: &EnginePool, want_j: bool, want_k: bool| {
+            crate::rhf::build_response_jk_with_pool_homogeneous(
+                ctx,
+                self.prep,
+                bounds,
+                self.thresh,
+                d,
+                want_j,
+                want_k,
+                pool,
+                self.band_bytes,
+            )
+        };
+        let (j, k) = build(&self.coul.0, &self.coul.1, true, self.k_coul != 0.0)?;
+        let mut kw: Vec<Array2<f64>> = k
+            .map(|ks| ks.into_iter().map(|k| self.k_coul * k).collect())
+            .unwrap_or_default();
+        for (bounds, pool, c) in &self.exch {
+            let (_, kx) = build(bounds, pool, false, true)?;
+            let kx = kx.expect("a K-only build returns K");
+            if kw.is_empty() {
+                kw = kx.into_iter().map(|k| *c * k).collect();
+            } else {
+                for (w, k) in kw.iter_mut().zip(&kx) {
+                    w.scaled_add(*c, k);
+                }
+            }
+        }
+        Ok((j.expect("J was requested"), kw))
     }
 
     /// Unrestricted response Fock for spin-density perturbations
@@ -469,36 +485,11 @@ impl<'a> ResponseFock<'a> {
         dd_a: &Array2<f64>,
         dd_b: &Array2<f64>,
     ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
-        let n = dd_a.nrows();
-        let jk = |bounds: &SchwarzBounds,
-                  pool: &EnginePool,
-                  dd: &Array2<f64>|
-         -> Result<(Array2<f64>, Array2<f64>), FerricError> {
-            let mut j = Array2::<f64>::zeros((n, n));
-            let mut k = Array2::<f64>::zeros((n, n));
-            build_jk_with_pool(
-                ctx,
-                self.prep,
-                bounds,
-                self.thresh,
-                dd,
-                &mut j,
-                &mut k,
-                pool,
-                self.band_bytes,
-            )?;
-            Ok((j, k))
-        };
-        let (j_a, k_a) = jk(&self.coul.0, &self.coul.1, dd_a)?;
-        let (j_b, k_b) = jk(&self.coul.0, &self.coul.1, dd_b)?;
-        let dj = &j_a + &j_b;
-        let mut df_a = &dj - &(self.k_coul * &k_a);
-        let mut df_b = &dj - &(self.k_coul * &k_b);
-        for (bounds, pool, c) in &self.exch {
-            let (_, kx_a) = jk(bounds, pool, dd_a)?;
-            let (_, kx_b) = jk(bounds, pool, dd_b)?;
-            df_a = &df_a - &(*c * &kx_a);
-            df_b = &df_b - &(*c * &kx_b);
+        let (dj, kw) = self.potentials(ctx, &[dd_a, dd_b])?;
+        let (mut df_a, mut df_b) = (dj.clone(), dj);
+        if let [k_a, k_b] = &kw[..] {
+            df_a -= k_a;
+            df_b -= k_b;
         }
         let (dv_a, dv_b) = (self.fxc.response())(dd_a, dd_b);
         Ok((&df_a + &dv_a, &df_b + &dv_b))
