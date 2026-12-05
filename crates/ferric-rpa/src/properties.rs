@@ -1136,6 +1136,266 @@ pub(crate) fn preflight_molecular_path(
     Ok((budget, charge))
 }
 
+/// Frequency workers a per-frequency response loop is ADMITTED at.
+///
+/// A fixed nominal count, never `rayon::current_num_threads()`: whether a job
+/// is admitted is part of its configuration and must not change with
+/// `RAYON_NUM_THREADS` (the rule `ferric-mp2`'s `NOMINAL_TASK_WORKERS` states;
+/// see the memory note "budget-derived widths must not read the thread
+/// count"). The loop then RUNS at most the admitted width concurrently
+/// ([`map_frequencies`]), so a wider pool cannot spend more than was charged.
+pub const NOMINAL_FREQUENCY_WORKERS: usize = 8;
+
+/// `f64` elements one in-flight frequency of the SMW dielectric kernels holds
+/// (the closed- and open-shell molecular and per-atom α(iω) loops):
+///
+/// | term | shape |
+/// |---|---|
+/// | `b_scaled` per spin channel (column-scaled copy of `b_ov`) | `naux · nov_σ` each |
+/// | `eps_mat` | `naux²` |
+/// | the Cholesky factor `solve_dielectric_3` copies out of `eps_mat`, or (open shell, earlier in the same frequency) the per-spin `b_scaled·b_scaledᵀ` product added into it | `naux²` |
+///
+/// O(nov) vectors (`g`, `μ⊙g`, right-hand sides) are left out: they are
+/// below the precision of the terms above at any shape this gate matters for.
+pub fn response_kernel_scratch_elems(naux: usize, nov_per_spin: &[usize]) -> usize {
+    let b_scaled = nov_per_spin.iter().fold(0usize, |acc, &nov| {
+        acc.saturating_add(naux.saturating_mul(nov))
+    });
+    b_scaled.saturating_add(naux.saturating_mul(naux).saturating_mul(2))
+}
+
+/// The shapes a per-frequency response loop is admitted on. See
+/// [`frequency_response_plan`].
+#[derive(Debug, Clone, Copy)]
+pub struct ResponseShape<'a> {
+    /// Auxiliary basis size.
+    pub naux: usize,
+    /// `nocc·nvir` of each spin channel whose `RpaIntermediates` is resident
+    /// (one entry closed shell, two open shell).
+    pub nov_per_spin: &'a [usize],
+    /// Further resident `f64` elements the caller holds through the loop
+    /// (the per-atom bra vectors), beyond the RI intermediates.
+    pub extra_resident_elems: usize,
+    /// Bytes of a phase that runs BEFORE the loop and is gone when it starts
+    /// (the Becke grid accumulation): charged as a transient that competes
+    /// with the loop scratch, never added to it. `0` if none.
+    pub prior_phase_bytes: usize,
+    /// Number of frequencies the loop evaluates (`1` for a static, serial
+    /// kernel).
+    pub n_freq: usize,
+}
+
+/// A planned per-frequency response loop: the plan, the admitted width (the
+/// most frequencies that may be in flight at once) and the width that a
+/// budget-unconstrained run would use.
+#[derive(Debug, Clone)]
+pub struct FrequencyResponsePlan {
+    /// Every plane of the loop, declared against the budget.
+    pub plan: ferric_core::memory::plan::MemoryPlan,
+    /// Frequencies admitted in flight at once, `1..=full_width`.
+    pub width: usize,
+    /// `min(n_freq, NOMINAL_FREQUENCY_WORKERS)`, at least 1.
+    pub full_width: usize,
+}
+
+/// Plan a per-frequency response loop against `budget_bytes`. Pure: no pool,
+/// no thread count.
+///
+/// Resident for the whole loop: each spin's `RpaIntermediates` (`b_ov`,
+/// `naux·nov_σ`, and `v_inv_sqrt`, `naux²`) plus `extra_resident_elems`.
+/// The loop scratch is [`response_kernel_scratch_elems`] per in-flight
+/// frequency. The width is the largest `w <= full_width` whose scratch fits
+/// beside the residents, floored at 1; a job whose width-1 loop (or prior
+/// phase) does not fit fails [`MemoryPlan::check`] on the returned plan.
+///
+/// [`MemoryPlan::check`]: ferric_core::memory::plan::MemoryPlan::check
+pub fn frequency_response_plan(
+    label: &str,
+    budget_bytes: usize,
+    shape: ResponseShape<'_>,
+) -> FrequencyResponsePlan {
+    use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
+    let ResponseShape {
+        naux,
+        nov_per_spin,
+        extra_resident_elems,
+        prior_phase_bytes,
+        n_freq,
+    } = shape;
+    let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, label);
+    let b_ov = nov_per_spin.iter().fold(0usize, |acc, &nov| {
+        acc.saturating_add(naux.saturating_mul(nov))
+    });
+    let v_inv_sqrt = naux
+        .saturating_mul(naux)
+        .saturating_mul(nov_per_spin.len().max(1));
+    plan.reserve("b_ov (naux,nov) per spin", b_ov, Lifetime::Resident)
+        .reserve(
+            "v_inv_sqrt (naux,naux) per spin",
+            v_inv_sqrt,
+            Lifetime::Resident,
+        );
+    if extra_resident_elems > 0 {
+        plan.reserve(
+            "per-atom bra + molecular dipole vectors",
+            extra_resident_elems,
+            Lifetime::Resident,
+        );
+    }
+
+    let unit = response_kernel_scratch_elems(naux, nov_per_spin);
+    let full_width = n_freq.clamp(1, NOMINAL_FREQUENCY_WORKERS);
+    let unit_bytes = unit.saturating_mul(F64_BYTES).max(1);
+    let width = (plan.remaining() / unit_bytes).clamp(1, full_width);
+    plan.reserve_sized(
+        "per-frequency scratch: b_scaled per spin + eps_mat + Cholesky factor",
+        unit,
+        F64_BYTES,
+        Lifetime::Transient,
+        width,
+    );
+    if prior_phase_bytes > 0 {
+        plan.reserve_sized(
+            "grid accumulation (before the frequency loop)",
+            prior_phase_bytes,
+            1,
+            Lifetime::Transient,
+            1,
+        );
+    }
+    FrequencyResponsePlan {
+        plan,
+        width,
+        full_width,
+    }
+}
+
+/// An admitted per-frequency response loop: the width to run it at and the
+/// pool debit, which the caller holds for as long as the loop's planes live.
+pub(crate) struct FrequencyAdmission {
+    pub(crate) width: usize,
+    pub(crate) full_width: usize,
+    /// The resolved budget (before any pool narrowing), for callers that band
+    /// other work against it.
+    pub(crate) budget: usize,
+    pub(crate) _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// [`frequency_response_plan`] against the caller's resolved budget, narrowed
+/// to the global pool's free bytes when one is installed, then checked and
+/// debited (HARD: a loop that does not fit at width 1 has no narrower form).
+pub(crate) fn admit_frequency_loop(
+    label: &str,
+    memory_budget_bytes: Option<usize>,
+    shape: ResponseShape<'_>,
+) -> Result<FrequencyAdmission, FerricError> {
+    let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
+    let pool = ferric_core::memory::pool::global();
+    let effective = match &pool {
+        Some(p) => budget.min(p.available_bytes()),
+        None => budget,
+    };
+    let FrequencyResponsePlan {
+        plan,
+        width,
+        full_width,
+    } = frequency_response_plan(label, effective, shape);
+    let plan = match &pool {
+        Some(p) => plan.with_pool(p),
+        None => plan,
+    };
+    let charge = plan.commit()?;
+    Ok(FrequencyAdmission {
+        width,
+        full_width,
+        budget,
+        _charge: charge,
+    })
+}
+
+/// `f` over `freqs` in parallel, with no more than `width` frequencies in
+/// flight at once, one `init()` scratch per in-flight frequency, BLAS pinned
+/// to one thread. Results come back in `freqs` order.
+///
+/// When the pool has more workers than `width`, the frequencies are run in
+/// panels of `width`: each panel's `map_init` creates at most `width` scratch
+/// states, so the per-worker planes stay within what admission charged.
+/// Every frequency is computed independently and serially (BLAS 1 thread),
+/// so the panel width changes the schedule only, never a result.
+pub(crate) fn map_frequencies<S, T, I, F>(freqs: &[f64], width: usize, init: I, f: F) -> Vec<T>
+where
+    I: Fn() -> S + Sync + Send,
+    F: Fn(&mut S, f64) -> T + Sync + Send,
+    T: Send,
+{
+    use ferric_integrals::blas_threads::with_blas_threads;
+    use rayon::prelude::*;
+    let width = width.max(1);
+    with_blas_threads(1, || {
+        if rayon::current_num_threads() <= width {
+            return freqs
+                .par_iter()
+                .map_init(&init, |s, &omega| f(s, omega))
+                .collect();
+        }
+        let mut out = Vec::with_capacity(freqs.len());
+        for panel in freqs.chunks(width) {
+            out.extend(
+                panel
+                    .par_iter()
+                    .map_init(&init, |s, &omega| f(s, omega))
+                    .collect::<Vec<T>>(),
+            );
+        }
+        out
+    })
+}
+
+impl FrequencyAdmission {
+    /// Say so when the budget admitted fewer in-flight frequencies than an
+    /// unconstrained run would use. Called by the code that runs the loop.
+    pub(crate) fn warn_if_narrowed(&self) {
+        if self.width < self.full_width {
+            ferric_core::memory::warn_width_collapsed(
+                "per-frequency polarizability response",
+                self.width,
+                self.full_width,
+                self.budget,
+                "fewer frequencies run concurrently; results are unchanged",
+            );
+        }
+    }
+}
+
+/// [`map_frequencies`] at an admission's width, reporting a narrowed width.
+pub(crate) fn map_admitted_frequencies<S, T, I, F>(
+    adm: &FrequencyAdmission,
+    freqs: &[f64],
+    init: I,
+    f: F,
+) -> Vec<T>
+where
+    I: Fn() -> S + Sync + Send,
+    F: Fn(&mut S, f64) -> T + Sync + Send,
+    T: Send,
+{
+    adm.warn_if_narrowed();
+    map_frequencies(freqs, adm.width, init, f)
+}
+
+#[doc(hidden)]
+/// Test hook for [`map_frequencies`]: the scheduler's concurrency bound is a
+/// contract no end-to-end result can see (every width gives the same
+/// numbers), so it is asserted directly.
+pub fn map_frequencies_for_test<S, T, I, F>(freqs: &[f64], width: usize, init: I, f: F) -> Vec<T>
+where
+    I: Fn() -> S + Sync + Send,
+    F: Fn(&mut S, f64) -> T + Sync + Send,
+    T: Send,
+{
+    map_frequencies(freqs, width, init, f)
+}
+
 /// Molecular (whole-system) dynamic polarizability α_{ij}(iω_k) for the
 /// closed-shell PDEP-RPA response, partition-independent.
 ///
@@ -1153,9 +1413,6 @@ pub fn molecular_dynamic_polarizability(
     cfg: &PdepRpaConfig,
     freqs: &[f64],
 ) -> Result<Vec<[[f64; 3]; 3]>, FerricError> {
-    use ferric_integrals::blas_threads::with_blas_threads;
-    use rayon::prelude::*;
-
     // Open-shell: spin-summed dielectric ε̃ = I + 2 B̃_α diag(g_α) B̃_αᵀ
     // + 2 B̃_β diag(g_β) B̃_βᵀ, lab-frame molecular dipole per spin. Mirrors the
     // (U) branch of pdep_polarizability_becke_dynamic exactly; the only
@@ -1183,35 +1440,27 @@ pub fn molecular_dynamic_polarizability(
         let inter_b = compute_rpa_intermediates_spin(mol, obs, dfbs, op, rhf, &mp2_cfg, false)?;
         let naux = inter_a.naux;
 
-        // Pre-flight: this open-shell branch had NO gate at all (unlike its
-        // per-atom sibling `pdep_polarizability_becke_dynamic`, which at
-        // least had a single-spin `preflight_grid_path` call). It holds both
-        // spins' `b_ov` resident plus, per rayon worker, both `b_scaled_{a,b}`
-        // (naux·nov_σ each) and TWO live naux² buffers (`eps_mat` and the
-        // `b_scaled.dot(&b_scaled.t())` temporary added into it via `+=` a few
-        // lines below) — the same two-spin/two-naux² shape documented on
-        // `open_shell_dynamic_extra_bytes`. `preflight_molecular_path`'s
-        // `n_spin` multiplies both the b_ov and b_scaled terms uniformly, so
-        // pass the LARGER spin's `nov` (conservative, over- not
-        // under-estimating for asymmetric α/β spaces) and add the second
-        // naux² buffer the helper does not model.
+        // Pre-flight before any per-frequency scratch exists. Resident: both
+        // spins' intermediates. Per in-flight frequency: both `b_scaled_σ`
+        // and two `naux²` planes (`eps_mat` plus the `b_scaled·b_scaledᵀ`
+        // product added into it, later the Cholesky factor). The width is
+        // admitted at a fixed nominal worker count and the loop runs no wider.
         let nov_a = inter_a.nocc.saturating_mul(inter_a.nvir);
         let nov_b = inter_b.nocc.saturating_mul(inter_b.nvir);
-        let (mol_budget, _charge) = preflight_molecular_path(
+        let adm = admit_frequency_loop(
             &format!(
-                "molecular_dynamic_polarizability (U) (naux={naux}, nov_a={nov_a}, nov_b={nov_b})"
+                "molecular_dynamic_polarizability (U) (naux={naux}, nov_a={nov_a}, nov_b={nov_b}, \
+                 nfreq={})",
+                freqs.len()
             ),
             cfg.memory_budget_bytes,
-            naux,
-            nov_a.max(nov_b),
-            2,
-        )?;
-        ferric_core::memory::check_alloc(
-            &format!(
-                "molecular_dynamic_polarizability (U) second naux² dielectric buffer (naux={naux})"
-            ),
-            naux.saturating_mul(naux).saturating_mul(8),
-            mol_budget,
+            ResponseShape {
+                naux,
+                nov_per_spin: &[nov_a, nov_b],
+                extra_resident_elems: 0,
+                prior_phase_bytes: 0,
+                n_freq: freqs.len(),
+            },
         )?;
 
         // Orbital-energy slices per spin.
@@ -1266,94 +1515,90 @@ pub fn molecular_dynamic_polarizability(
         let mu_a = mk_mu(&inter_a, c_a);
         let mu_b = mk_mu(&inter_b, c_b);
 
-        // Each ω is independent — parallelize over frequencies. Per-spin
-        // (naux × nov_σ) column-scaled B̃_σ scratch becomes per-thread via
-        // map_init (one (b_scaled_a, b_scaled_b) pair per rayon worker).
-        // BLAS pinned to 1 inside the rayon region.
-        let rows: Vec<Result<[[f64; 3]; 3], FerricError>> = with_blas_threads(1, || {
-            freqs
-                .par_iter()
-                .map_init(
-                    // Zeros, not `.clone()`: the closure overwrites this
-                    // buffer with `assign(b_ov)` before reading it, so cloning
-                    // copies naux*nov doubles per worker PER SPIN that are then
-                    // discarded (~23.5 GB at naux=2976/nov=61740 across 8
-                    // workers). Same resident footprint, without the copy.
-                    || {
-                        (
-                            Array2::<f64>::zeros(inter_a.b_ov.raw_dim()),
-                            Array2::<f64>::zeros(inter_b.b_ov.raw_dim()),
-                        )
-                    },
-                    |(b_scaled_a, b_scaled_b), &omega| -> Result<[[f64; 3]; 3], FerricError> {
-                        let omega2 = omega * omega;
-                        let g_of = |e_ia: &ndarray::Array1<f64>| {
-                            let mut v = ndarray::Array1::<f64>::zeros(e_ia.len().max(1));
-                            for ia in 0..e_ia.len() {
-                                let e = e_ia[ia];
-                                v[ia] = e / (omega2 + e * e);
-                            }
-                            v
-                        };
-                        let g_a = g_of(&e_ia_a);
-                        let g_b = g_of(&e_ia_b);
-
-                        // ε̃(ω) = I + 2 B̃_α diag(g_α) B̃_αᵀ + 2 B̃_β diag(g_β) B̃_βᵀ.
-                        let mut eps_mat = Array2::<f64>::zeros((naux, naux));
-                        for p in 0..naux {
-                            eps_mat[(p, p)] = 1.0;
-                        }
-                        for (b_ov, g, nocc, b_scaled) in [
-                            (&inter_a.b_ov, &g_a, inter_a.nocc, &mut *b_scaled_a),
-                            (&inter_b.b_ov, &g_b, inter_b.nocc, &mut *b_scaled_b),
-                        ] {
-                            if nocc == 0 {
-                                continue;
-                            }
-                            let nov = b_ov.shape()[1];
-                            b_scaled.assign(b_ov);
-                            for ia in 0..nov {
-                                let s = (2.0 * g[ia]).sqrt();
-                                b_scaled.column_mut(ia).mapv_inplace(|x| x * s);
-                            }
-                            eps_mat += &b_scaled.dot(&b_scaled.t());
-                        }
-
-                        // w_total^d = B̃_α (μ_α^d ⊙ g_α) + B̃_β (μ_β^d ⊙ g_β).
-                        let w_total: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| {
-                            let wa = inter_a.b_ov.dot(&(&mu_a[d] * &g_a));
-                            if inter_b.nocc == 0 {
-                                return wa;
-                            }
-                            wa + inter_b.b_ov.dot(&(&mu_b[d] * &g_b))
-                        });
-                        let y_total = solve_dielectric_3(&eps_mat, &w_total)?;
-
-                        let mut t = [[0.0_f64; 3]; 3];
-                        for d in 0..3 {
-                            for j in 0..3 {
-                                let bare_a = 2.0 * mu_a[d].dot(&(&mu_a[j] * &g_a));
-                                let bare_b = if inter_b.nocc > 0 {
-                                    2.0 * mu_b[d].dot(&(&mu_b[j] * &g_b))
-                                } else {
-                                    0.0
-                                };
-                                let coupled = w_total[d].dot(&y_total[j]);
-                                t[d][j] = bare_a + bare_b - 4.0 * coupled;
-                            }
-                        }
-                        for i in 0..3 {
-                            for j in (i + 1)..3 {
-                                let avg = 0.5 * (t[i][j] + t[j][i]);
-                                t[i][j] = avg;
-                                t[j][i] = avg;
-                            }
-                        }
-                        Ok(t)
-                    },
+        // Each ω is independent — parallelize over frequencies, at most
+        // `adm.width` in flight. Per-spin (naux × nov_σ) column-scaled B̃_σ
+        // scratch is one (b_scaled_a, b_scaled_b) pair per in-flight ω.
+        let rows: Vec<Result<[[f64; 3]; 3], FerricError>> = map_admitted_frequencies(
+            &adm,
+            freqs,
+            // Zeros, not `.clone()`: the closure overwrites this
+            // buffer with `assign(b_ov)` before reading it, so cloning
+            // copies naux*nov doubles per worker PER SPIN that are then
+            // discarded (~23.5 GB at naux=2976/nov=61740 across 8
+            // workers). Same resident footprint, without the copy.
+            || {
+                (
+                    Array2::<f64>::zeros(inter_a.b_ov.raw_dim()),
+                    Array2::<f64>::zeros(inter_b.b_ov.raw_dim()),
                 )
-                .collect::<Vec<Result<[[f64; 3]; 3], FerricError>>>()
-        });
+            },
+            |(b_scaled_a, b_scaled_b), omega| -> Result<[[f64; 3]; 3], FerricError> {
+                let omega2 = omega * omega;
+                let g_of = |e_ia: &ndarray::Array1<f64>| {
+                    let mut v = ndarray::Array1::<f64>::zeros(e_ia.len().max(1));
+                    for ia in 0..e_ia.len() {
+                        let e = e_ia[ia];
+                        v[ia] = e / (omega2 + e * e);
+                    }
+                    v
+                };
+                let g_a = g_of(&e_ia_a);
+                let g_b = g_of(&e_ia_b);
+
+                // ε̃(ω) = I + 2 B̃_α diag(g_α) B̃_αᵀ + 2 B̃_β diag(g_β) B̃_βᵀ.
+                let mut eps_mat = Array2::<f64>::zeros((naux, naux));
+                for p in 0..naux {
+                    eps_mat[(p, p)] = 1.0;
+                }
+                for (b_ov, g, nocc, b_scaled) in [
+                    (&inter_a.b_ov, &g_a, inter_a.nocc, &mut *b_scaled_a),
+                    (&inter_b.b_ov, &g_b, inter_b.nocc, &mut *b_scaled_b),
+                ] {
+                    if nocc == 0 {
+                        continue;
+                    }
+                    let nov = b_ov.shape()[1];
+                    b_scaled.assign(b_ov);
+                    for ia in 0..nov {
+                        let s = (2.0 * g[ia]).sqrt();
+                        b_scaled.column_mut(ia).mapv_inplace(|x| x * s);
+                    }
+                    eps_mat += &b_scaled.dot(&b_scaled.t());
+                }
+
+                // w_total^d = B̃_α (μ_α^d ⊙ g_α) + B̃_β (μ_β^d ⊙ g_β).
+                let w_total: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| {
+                    let wa = inter_a.b_ov.dot(&(&mu_a[d] * &g_a));
+                    if inter_b.nocc == 0 {
+                        return wa;
+                    }
+                    wa + inter_b.b_ov.dot(&(&mu_b[d] * &g_b))
+                });
+                let y_total = solve_dielectric_3(&eps_mat, &w_total)?;
+
+                let mut t = [[0.0_f64; 3]; 3];
+                for d in 0..3 {
+                    for j in 0..3 {
+                        let bare_a = 2.0 * mu_a[d].dot(&(&mu_a[j] * &g_a));
+                        let bare_b = if inter_b.nocc > 0 {
+                            2.0 * mu_b[d].dot(&(&mu_b[j] * &g_b))
+                        } else {
+                            0.0
+                        };
+                        let coupled = w_total[d].dot(&y_total[j]);
+                        t[d][j] = bare_a + bare_b - 4.0 * coupled;
+                    }
+                }
+                for i in 0..3 {
+                    for j in (i + 1)..3 {
+                        let avg = 0.5 * (t[i][j] + t[j][i]);
+                        t[i][j] = avg;
+                        t[j][i] = avg;
+                    }
+                }
+                Ok(t)
+            },
+        );
 
         let out: Vec<[[f64; 3]; 3]> = rows.into_iter().collect::<Result<Vec<_>, FerricError>>()?;
         return Ok(out);
@@ -1379,17 +1624,25 @@ pub fn molecular_dynamic_polarizability(
     let naux = inter.naux;
     let nov = nocc * nvir;
 
-    // Pre-flight: same shape as `pdep_polarizability_static` (resident b_ov +
-    // per-worker b_scaled + eps_mat), but this closed-shell branch had no gate
-    // of any kind until now — it is not a grid path, so the 2026-07-13 sweep
-    // (which only covered `properties.rs`'s grid-based per-atom paths) missed
-    // it, same as its open-shell sibling above.
-    let (_budget, _charge) = preflight_molecular_path(
-        &format!("molecular_dynamic_polarizability (naux={naux}, nocc={nocc}, nvir={nvir})"),
+    // Pre-flight before any per-frequency scratch exists: resident b_ov +
+    // v_inv_sqrt, and per in-flight frequency a `b_scaled` copy plus two
+    // `naux²` planes (`eps_mat` and its Cholesky factor). This charged the
+    // scratch ONCE (`preflight_molecular_path`) while the loop below held one
+    // set per rayon worker; it is now admitted at a fixed nominal width and
+    // the loop runs no wider.
+    let adm = admit_frequency_loop(
+        &format!(
+            "molecular_dynamic_polarizability (naux={naux}, nocc={nocc}, nvir={nvir}, nfreq={})",
+            freqs.len()
+        ),
         cfg.memory_budget_bytes,
-        naux,
-        nov,
-        1,
+        ResponseShape {
+            naux,
+            nov_per_spin: &[nov],
+            extra_resident_elems: 0,
+            prior_phase_bytes: 0,
+            n_freq: freqs.len(),
+        },
     )?;
 
     let eps = rhf.eps_r();
@@ -1422,60 +1675,56 @@ pub fn molecular_dynamic_polarizability(
         v
     });
 
-    // Each ω is independent — parallelize over frequencies. The (naux × nov)
-    // column-scaled B̃ scratch becomes per-thread via map_init. BLAS pinned
-    // to 1 inside the rayon region.
-    let rows: Vec<Result<[[f64; 3]; 3], FerricError>> = with_blas_threads(1, || {
-        freqs
-            .par_iter()
-            .map_init(
-                // Zeros, not `.clone()`: overwritten by `assign(b_ov)` before
-                // it is read, so the cloned contents are discarded (see the
-                // two-spin site and tests/mwe_per_worker_scratch.rs).
-                || Array2::<f64>::zeros(b_ov.raw_dim()),
-                |b_scaled, &omega| -> Result<[[f64; 3]; 3], FerricError> {
-                    let omega2 = omega * omega;
-                    let mut g = ndarray::Array1::<f64>::zeros(nov);
-                    for ia in 0..nov {
-                        let e = e_ia[ia];
-                        g[ia] = e / (omega2 + e * e);
-                    }
-                    // ε̃(ω) = I + 4 B̃ diag(g) B̃^T
-                    b_scaled.assign(b_ov);
-                    for ia in 0..nov {
-                        b_scaled
-                            .column_mut(ia)
-                            .mapv_inplace(|x| x * (4.0 * g[ia]).sqrt());
-                    }
-                    let mut eps_mat: Array2<f64> = b_scaled.dot(&b_scaled.t());
-                    for p in 0..naux {
-                        eps_mat[(p, p)] += 1.0;
-                    }
-                    let mu_g: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| &mu_flat[d] * &g);
-                    let w: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| b_ov.dot(&mu_g[d]));
-                    let y = solve_dielectric_3(&eps_mat, &w)?;
+    // Each ω is independent — parallelize over frequencies, at most
+    // `adm.width` in flight, one (naux × nov) column-scaled B̃ scratch each.
+    let rows: Vec<Result<[[f64; 3]; 3], FerricError>> = map_admitted_frequencies(
+        &adm,
+        freqs,
+        // Zeros, not `.clone()`: overwritten by `assign(b_ov)` before
+        // it is read, so the cloned contents are discarded (see the
+        // two-spin site and tests/mwe_per_worker_scratch.rs).
+        || Array2::<f64>::zeros(b_ov.raw_dim()),
+        |b_scaled, omega| -> Result<[[f64; 3]; 3], FerricError> {
+            let omega2 = omega * omega;
+            let mut g = ndarray::Array1::<f64>::zeros(nov);
+            for ia in 0..nov {
+                let e = e_ia[ia];
+                g[ia] = e / (omega2 + e * e);
+            }
+            // ε̃(ω) = I + 4 B̃ diag(g) B̃^T
+            b_scaled.assign(b_ov);
+            for ia in 0..nov {
+                b_scaled
+                    .column_mut(ia)
+                    .mapv_inplace(|x| x * (4.0 * g[ia]).sqrt());
+            }
+            let mut eps_mat: Array2<f64> = b_scaled.dot(&b_scaled.t());
+            for p in 0..naux {
+                eps_mat[(p, p)] += 1.0;
+            }
+            let mu_g: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| &mu_flat[d] * &g);
+            let w: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| b_ov.dot(&mu_g[d]));
+            let y = solve_dielectric_3(&eps_mat, &w)?;
 
-                    let mut t = [[0.0_f64; 3]; 3];
-                    for d in 0..3 {
-                        let w_d = b_ov.dot(&mu_g[d]);
-                        for j in 0..3 {
-                            let bare = mu_flat[d].dot(&mu_g[j]);
-                            let coupled = w_d.dot(&y[j]);
-                            t[d][j] = 4.0 * bare - 16.0 * coupled;
-                        }
-                    }
-                    for i in 0..3 {
-                        for j in (i + 1)..3 {
-                            let avg = 0.5 * (t[i][j] + t[j][i]);
-                            t[i][j] = avg;
-                            t[j][i] = avg;
-                        }
-                    }
-                    Ok(t)
-                },
-            )
-            .collect::<Vec<Result<[[f64; 3]; 3], FerricError>>>()
-    });
+            let mut t = [[0.0_f64; 3]; 3];
+            for d in 0..3 {
+                let w_d = b_ov.dot(&mu_g[d]);
+                for j in 0..3 {
+                    let bare = mu_flat[d].dot(&mu_g[j]);
+                    let coupled = w_d.dot(&y[j]);
+                    t[d][j] = 4.0 * bare - 16.0 * coupled;
+                }
+            }
+            for i in 0..3 {
+                for j in (i + 1)..3 {
+                    let avg = 0.5 * (t[i][j] + t[j][i]);
+                    t[i][j] = avg;
+                    t[j][i] = avg;
+                }
+            }
+            Ok(t)
+        },
+    );
 
     let out: Vec<[[f64; 3]; 3]> = rows.into_iter().collect::<Result<Vec<_>, FerricError>>()?;
     Ok(out)
