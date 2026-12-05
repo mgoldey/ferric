@@ -1602,6 +1602,45 @@ impl ThreeIndexSource {
         band_p1: usize,
         screen: Option<(&crate::qqr3::QqrBounds3, f64)>,
     ) -> Result<Self, FerricError> {
+        Self::build_band_beside(op, (obs, dfbs), budget_bytes, (band_p0, band_p1), screen, 0)
+    }
+
+    /// [`Self::build`] for a raw tensor that DF-K dresses into a band of
+    /// `dressed_beside` bytes held in core beside it (0: exactly
+    /// [`Self::build`]). The unpacked in-core tier is taken only when the raw
+    /// tensor AND that band fit the budget and the pool; otherwise the raw
+    /// tensor is held packed when that fits, so a dressed band that fits
+    /// beside a packed raw tensor is not pushed to disk by an unpacked one
+    /// twice its size. Every value is the unpacked tier's (`eri3_block` is
+    /// pure, and the dressing reads both layouts bitwise alike).
+    pub fn build_beside(
+        op: Operator,
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        budget_bytes: usize,
+        dressed_beside: usize,
+    ) -> Result<Self, FerricError> {
+        let naux = dfbs.nbasis();
+        Self::build_band_beside(
+            op,
+            (obs, dfbs),
+            budget_bytes,
+            (0, naux),
+            None,
+            dressed_beside,
+        )
+    }
+
+    /// [`Self::build_band_screened`] with the tier chosen beside a dressed
+    /// band of `dressed_beside` bytes ([`Self::build_beside`]).
+    fn build_band_beside(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        budget_bytes: usize,
+        (band_p0, band_p1): (usize, usize),
+        screen: Option<(&crate::qqr3::QqrBounds3, f64)>,
+        dressed_beside: usize,
+    ) -> Result<Self, FerricError> {
         let naux = dfbs.nbasis();
         let nao = obs.nbasis();
         assert!(
@@ -1615,6 +1654,7 @@ impl ThreeIndexSource {
             .saturating_mul(8);
         let packed_bytes = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
         let (tier, _) = planned_residency(nao, band, budget_bytes);
+        let tier = jk_storage::tier_beside(tier, (nao, band), budget_bytes, dressed_beside);
         if tier == jk_storage::Tier::Spill {
             let budget_alone = jk_storage::memory_tier_within(nao, band, budget_bytes, usize::MAX);
             report_tier_drop(TierDrop {
@@ -1622,7 +1662,11 @@ impl ThreeIndexSource {
                 tier: tier.name(),
                 bytes: packed_bytes,
                 budget_bytes,
-                reason: if budget_alone.is_some() { "pool" } else { "budget" },
+                reason: if budget_alone.is_some() {
+                    "pool"
+                } else {
+                    "budget"
+                },
             });
         }
         if ooc_trace() {

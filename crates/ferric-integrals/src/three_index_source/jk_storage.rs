@@ -203,7 +203,7 @@ pub fn memory_tier_within(
 /// core beside it: the unpacked tier stands only when the raw tensor AND that
 /// band fit the budget and the pool; otherwise packed when that fits. Any
 /// other tier, or `dressed_beside == 0`, is returned unchanged.
-fn tier_beside(
+pub(super) fn tier_beside(
     tier: Tier,
     (nao, band): (usize, usize),
     budget_bytes: usize,

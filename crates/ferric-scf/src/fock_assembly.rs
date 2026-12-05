@@ -476,20 +476,22 @@ fn build_df_jk_impl<'a>(
                 // Leave room for the packed dressed band DF-K will hold beside
                 // the raw tensor (`DfK::packed_band_bytes`).
                 let beside = DfK::packed_band_bytes(naux, prep.nbasis(), k_precision);
-                let mut raw = if dress_first(op, (prep, &dfbs), ooc_budget, beside, k_precision) {
-                    ThreeIndexSource::build_dress_stream(op, mol, prep, &dfbs, ooc_budget)?
-                } else {
-                    ThreeIndexSource::build_for_jk_beside(
-                        op,
-                        mol,
-                        prep,
-                        &dfbs,
-                        ooc_budget,
-                        (0, naux),
-                        true,
-                        beside,
-                    )?
-                };
+                let mut raw =
+                    if dress_first(op, (prep, &dfbs), ooc_budget, beside, k_precision, true) {
+                        DRESS_FIRST_TAKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        ThreeIndexSource::build_dress_stream(op, mol, prep, &dfbs, ooc_budget)?
+                    } else {
+                        ThreeIndexSource::build_for_jk_beside(
+                            op,
+                            mol,
+                            prep,
+                            &dfbs,
+                            ooc_budget,
+                            (0, naux),
+                            true,
+                            beside,
+                        )?
+                    };
                 let df_k = Some(DfK::from_full_raw_with_metric(
                     &mut raw,
                     &dfbs,
@@ -724,10 +726,12 @@ fn budget_placed_band_bytes(band_bytes: usize, budget: usize) -> usize {
 /// Split-RI-J. The run this reroutes held raw and spilled the dressed band,
 /// re-reading it every iteration.
 ///
-/// `auto` and `split` only (the others name raw's placement), single rank, a
-/// DF-K that dresses a streamed raw into its packed f64 band
-/// ([`DfK::dresses_streamed_raw_packed`]), and an operator and bases Split-RI-J
-/// supports (so J never falls back to recomputing raw every pass).
+/// `auto` and `split` only (the others name raw's placement), a DF-K that
+/// dresses a streamed raw into its packed f64 band
+/// ([`DfK::dresses_streamed_raw_packed`]), and, when RI-J shares the raw
+/// tensor (`shared_with_j`: the shared route, single rank), an operator and
+/// bases Split-RI-J supports (so J never falls back to recomputing raw every
+/// pass). A raw tensor only DF-K reads (an RSH fitter) has no J to place.
 ///
 /// [`ThreeIndexSource::dress_first_wanted`]: ferric_integrals::three_index_source::ThreeIndexSource::dress_first_wanted
 fn dress_first(
@@ -736,15 +740,15 @@ fn dress_first(
     budget: usize,
     dressed: usize,
     k_precision: crate::df_k::RiKPrecision,
+    shared_with_j: bool,
 ) -> bool {
     use ferric_integrals::three_index_source::ThreeIndexSource;
     let (nao, naux) = (prep.nbasis(), dfbs.nbasis());
     let taken = matches!(jk_storage(), JkStorage::Auto | JkStorage::Split)
         && DfK::dresses_streamed_raw_packed(k_precision, nao)
         && ThreeIndexSource::dress_first_wanted(nao, naux, budget, dressed)
-        && crate::split_rij::SplitRiJ::supports(op, prep, dfbs);
+        && (!shared_with_j || crate::split_rij::SplitRiJ::supports(op, prep, dfbs));
     if taken {
-        DRESS_FIRST_TAKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let packed = naux * nao * (nao + 1) / 2 * 8;
         eprintln!(
             "[jk_storage] {}: the raw 3-index tensor ({:.2} GB packed) and DF-K's dressed \
@@ -919,24 +923,65 @@ pub fn build_rsh_dfk_pair<'a>(
     let aux_name = rsh_pair_aux(df_k_aux);
     let dfbs_set = ferric_core::basis::bundled(aux_name)?;
     let dfbs_prep = PreparedBasis::new(mol, &dfbs_set)?;
-    Ok((
-        DfK::new_banded_with_precision(
-            Operator::erfc(omega),
-            prep,
-            &dfbs_prep,
-            ooc_budget,
-            Some(ctx),
-            k_precision,
-        )?,
-        DfK::new_banded_with_precision(
-            Operator::erf(omega),
-            prep,
-            &dfbs_prep,
-            ooc_budget,
-            Some(ctx),
-            k_precision,
-        )?,
-    ))
+    let bases = (prep, &dfbs_prep);
+    let sr = rsh_fitter(
+        ctx,
+        mol,
+        bases,
+        Operator::erfc(omega),
+        ooc_budget,
+        k_precision,
+    )?;
+    // The SR band stays resident for the whole SCF, so the LR fitter is built
+    // against what it leaves: the pair never holds more than the budget
+    // between them. With a pool the pool already says so for the tiers it
+    // gates, but the LR raw tensor's placement and the dress-first choice
+    // read the budget, and against the full budget the LR band was spilled
+    // (C24/def2-SVP CAM-B3LYP: both bands on disk, 417 s of Fock assembly).
+    let lr_budget = budget_beside(ooc_budget, sr.resident_tensor_bytes());
+    let lr = rsh_fitter(
+        ctx,
+        mol,
+        bases,
+        Operator::erf(omega),
+        lr_budget,
+        k_precision,
+    )?;
+    Ok((sr, lr))
+}
+
+/// One fitter of the RSH pair ([`build_rsh_dfk_pair`]): the raw tensor placed
+/// beside the band it is dressed into ([`DfK::new_banded_with_precision`]),
+/// or, when raw and band do not fit `budget` together but the band and the
+/// dressing's stream do, raw recomputed in one streamed pass to dress the
+/// band and never held ([`dress_first`]; bitwise the resident dressing).
+fn rsh_fitter<'a>(
+    ctx: &'a ParallelContext,
+    mol: &Molecule,
+    (prep, dfbs): (&PreparedBasis, &PreparedBasis),
+    op: Operator,
+    budget: usize,
+    k_precision: crate::df_k::RiKPrecision,
+) -> Result<DfK<'a>, FerricError> {
+    use ferric_integrals::three_index_source::ThreeIndexSource;
+    let (p0, p1) = ctx.aux_band(dfbs.nbasis());
+    let beside = DfK::packed_band_bytes(p1 - p0, prep.nbasis(), k_precision);
+    if !dress_first(op, (prep, dfbs), budget, beside, k_precision, false) {
+        return DfK::new_banded_with_precision(op, prep, dfbs, budget, Some(ctx), k_precision);
+    }
+    RSH_DRESS_FIRST_TAKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let mut raw = ThreeIndexSource::build_dress_stream(op, mol, prep, dfbs, budget)?;
+    DfK::from_full_raw_with_precision(&mut raw, prep, dfbs, op, budget, Some(ctx), k_precision)
+}
+
+static RSH_DRESS_FIRST_TAKEN: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// How many RSH fitters in this process were dressed first ([`rsh_fitter`]).
+/// Test hook.
+#[doc(hidden)]
+pub fn rsh_dress_first_count_for_test() -> usize {
+    RSH_DRESS_FIRST_TAKEN.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Write every 3-index storage tier drop (a band spilled beside what is
@@ -960,8 +1005,9 @@ fn install_tier_drop_note() {
     });
 }
 
-/// The budget DF-K is built against beside RI-J's resident tensor: `budget`
-/// less what that keeps resident. At least one byte, so a fully spent budget still
+/// The budget a second resident fitter is built against (DF-K beside RI-J's
+/// tensor, the RSH LR fitter beside the SR band): `budget` less what the first
+/// keeps resident. At least one byte, so a fully spent budget still
 /// selects the smallest (blocked) tiers rather than meaning "unset".
 fn budget_beside(budget: usize, resident: usize) -> usize {
     budget.saturating_sub(resident).max(1)

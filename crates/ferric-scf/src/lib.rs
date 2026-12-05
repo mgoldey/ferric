@@ -137,7 +137,7 @@ pub use driver::{closed_shell_level_shift_ramp, open_shell_level_shift_ramp};
 pub mod fock;
 pub(crate) mod fock_assembly;
 #[doc(hidden)]
-pub use fock_assembly::dress_first_count_for_test;
+pub use fock_assembly::{dress_first_count_for_test, rsh_dress_first_count_for_test};
 #[doc(hidden)]
 pub use fock_assembly::build_rsh_dfk_pair;
 pub use fock_assembly::{resolve_jk_route, JkExchange, JkRoute};

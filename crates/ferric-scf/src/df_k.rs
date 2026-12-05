@@ -1239,8 +1239,13 @@ impl<'a> DfK<'a> {
         // Build the FULL raw source (dressing a band sums over all Q). The raw is
         // budget-bounded / spillable, so its full footprint need not be resident;
         // only this rank's dressed BAND is retained. Before the metric, because a
-        // spilling build already uses the whole budget.
-        let mut raw = ThreeIndexSource::build(op, obs, dfbs, budget_bytes)?;
+        // spilling build already uses the whole budget. Placed beside the band
+        // it is dressed into: an unpacked raw that leaves no room for the band
+        // is held packed instead, so the band is not spilled for it (the
+        // square band of a device mode reserves nothing, as on the shared
+        // RI-JK route).
+        let beside = Self::packed_band_bytes(p1 - p0, obs.nbasis(), precision);
+        let mut raw = ThreeIndexSource::build_beside(op, obs, dfbs, budget_bytes, beside)?;
         let v = coulomb_metric_2c(op, dfbs)?;
         let (factor, route) = dfk_metric_factor(op, dfbs, &v, None, ctx)?;
         Self::from_raw(
