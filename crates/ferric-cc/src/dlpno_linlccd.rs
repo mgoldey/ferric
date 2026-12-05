@@ -979,23 +979,11 @@ mod tests {
         let c_occ = c.slice(ndarray::s![.., ..no]).to_owned();
         let c_vir = c.slice(ndarray::s![.., no..]).to_owned();
 
-        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(s.op, &s.dfbs).unwrap();
-        let v_inv_sqrt = cholesky_inverse_sqrt(&v2c).unwrap();
-        let eri3 = ferric_integrals::threeindex::eri3_tensor(s.op, &s.obs, &s.dfbs).unwrap();
-        let b_ov = build_b(
-            &transform_3center_ov(&eri3, &c_occ, &c_vir),
-            &v_inv_sqrt,
-            Axis::O,
-            Axis::V,
-        );
+        let ri = DressedRi::new(s.op, &s.obs, &s.dfbs).unwrap();
+        let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
         let g_iajb: ArrayD<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov);
         let v_oovv = asym_oovv(&g_iajb, no, nv);
-        let b_oo = build_b(
-            &transform_3center_oo(&eri3, &c_occ),
-            &v_inv_sqrt,
-            Axis::O,
-            Axis::O,
-        );
+        let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
         let g_ijkl: ArrayD<f64> = einsum!("Pij,Pkl->ijkl", &b_oo, &b_oo);
         let oooo = asym_same(&g_ijkl, no);
 

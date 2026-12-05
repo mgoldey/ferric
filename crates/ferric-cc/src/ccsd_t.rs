@@ -1104,27 +1104,10 @@ mod tests {
         let c = rhf.mos_r();
         let c_occ = c.slice(ndarray::s![.., first_occ..nocc_total]).to_owned();
         let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
-        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
-        let v_inv_sqrt = cholesky_inverse_sqrt(&v2c).unwrap();
-        let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, &obs, &dfbs).unwrap();
-        let b_ov = build_b(
-            &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-            &v_inv_sqrt,
-            Axis::O,
-            Axis::V,
-        );
-        let b_oo = build_b(
-            &transform_3center_oo(&eri3_ao, &c_occ),
-            &v_inv_sqrt,
-            Axis::O,
-            Axis::O,
-        );
-        let b_vv = build_b(
-            &transform_3center_vv(&eri3_ao, &c_vir),
-            &v_inv_sqrt,
-            Axis::V,
-            Axis::V,
-        );
+        let ri = DressedRi::new(op, &obs, &dfbs).unwrap();
+        let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
+        let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
+        let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
         let b_vo = transpose_b(&b_ov);
         use Axis::{O, V};
 

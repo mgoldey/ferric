@@ -22,8 +22,10 @@
 //! at a time with the canonical streamer's kernels, so the undressed block and
 //! a second full-size dressed copy are never co-resident (the old
 //! `transform_3center` + `dress_3index` pair peaked at `2 x naux*d1*d2*8`).
-//! Every metric dressing in this crate's dense paths goes through
-//! [`dress_flat`] / [`DressedRi`]: one triangle-skipping, rayon-parallel product.
+//! [`dress_3index`] goes through the same [`dress_flat`]. The Laplace AO/MO
+//! dressings and the QQR-screened attenuated MP2 keep their own GEMMs: routing
+//! them here was measured (C12/cc-pVDZ Laplace MP2 and SOS-MP2, 2026-12-05) to
+//! change nothing outside noise, so they were left alone.
 
 use crate::rimp2::{DressRows, MO_STREAM_CHUNK};
 use ndarray::{Array2, Array3, ArrayView2, Axis, CowArray, Ix2};
@@ -172,7 +174,7 @@ pub fn dress_flat(m: &Array2<f64>, x: ArrayView2<'_, f64>) -> Array2<f64> {
     let rows = DressRows::of(m);
     let width = x.ncols();
     dress_rows(m, &rows, width, |q0, q1| {
-        CowArray::from(x.clone().slice_move(ndarray::s![q0..q1, ..]))
+        CowArray::from(x.slice_move(ndarray::s![q0..q1, ..]))
     })
 }
 

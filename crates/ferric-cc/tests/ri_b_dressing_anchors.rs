@@ -1,13 +1,15 @@
 //! Exactness anchors for the shared RI `B^P_pq` dressing (2026-12-05).
 //!
 //! Every dense-AO correlation family (CC, EOM, FNO, LinLCCD closed and open
-//! shell, U-CCSD, DLPNO-LinLCCD(hh), MP3, LCCD/CEPA(0), the QQR-screened
-//! attenuated MP2, Laplace MP2/SOS-MP2, and `whitened_oo_vv`) builds its
-//! density-fitted MO blocks `B = M (Q|pq)` with `MᵀM = V⁻¹`. The dressing was
-//! moved from a dense `L⁻¹ · X` GEMM to one shared, aux-chunked,
-//! triangle-skipping product. That is the same contraction in a different
-//! summation order, so `BᵀB = (pq|P) V⁻¹ (Q|rs)` and every energy below can
-//! move only at rounding.
+//! shell, U-CCSD, DLPNO-LinLCCD(hh), MP3, LCCD/CEPA(0) and `whitened_oo_vv`)
+//! builds its density-fitted MO blocks `B = M (Q|pq)` with `MᵀM = V⁻¹`. The
+//! dressing was moved from a dense `L⁻¹ · X` GEMM to one shared, aux-chunked,
+//! triangle-skipping product (`mo_transform::DressedRi`). That is the same
+//! contraction in a different summation order, so `BᵀB = (pq|P) V⁻¹ (Q|rs)`
+//! and every energy below can move only at rounding. The QQR-screened
+//! attenuated MP2 and the Laplace MP2/SOS-MP2 dressings were tried on the same
+//! route, measured no faster, and kept their own GEMMs; they stay anchored
+//! here as regression guards.
 //!
 //! The recorded values were printed by THIS test at origin/main 37c375c42,
 //! before the change (`RI_B_ANCHORS_PRINT=1` prints the current values).

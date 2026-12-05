@@ -547,9 +547,16 @@ mod tests {
         let c_vir = cm.slice(s![.., no_t..no_t + nv]).to_owned();
         let op = Operator::coulomb();
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &c.dfbs).unwrap();
-        let vis = cholesky_inverse_sqrt(&v2c).unwrap();
+        let vis = ferric_mp2::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
         let e3 = ferric_integrals::threeindex::eri3_tensor(op, &c.obs, &c.dfbs).unwrap();
-        let b = dress_3index(&transform_3center_ov(&e3, &c_occ, &c_vir), &vis);
+        // The dense transform + GEMM, independent of the production DressedRi.
+        let b = {
+            let mo = ferric_mp2::mo_transform::transform_3center_ov(&e3, &c_occ, &c_vir);
+            let (naux, d1, d2) = mo.dim();
+            vis.dot(&mo.into_shape_with_order((naux, d1 * d2)).unwrap())
+                .into_shape_with_order((naux, d1, d2))
+                .unwrap()
+        };
         let no = no_t - first;
         let mut n1 = 0.0;
         for i in 0..no {
