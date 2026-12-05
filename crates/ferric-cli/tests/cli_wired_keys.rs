@@ -293,13 +293,7 @@ fn cosmo_is_refused_under_linear_response() {
     for kind in ["tda", "tddft"] {
         assert_refused(
             &format!("cosmo_{kind}"),
-            &body(
-                "water.xyz",
-                1,
-                "sto-3g",
-                kind,
-                "[cosmo]\nepsilon = 78.4\n",
-            ),
+            &body("water.xyz", 1, "sto-3g", kind, "[cosmo]\nepsilon = 78.4\n"),
             &[
                 "[cosmo] is not supported with method.kind",
                 "no solvent response term",
