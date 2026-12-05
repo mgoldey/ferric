@@ -1096,8 +1096,106 @@ where
     }
 }
 
+/// The spin-summed density an open-shell (UHF/ROHF) guess starts from: an
+/// explicit `init_guess_density` wins, else the MINAO projection when
+/// `use_sad_guess`, else `None` (use hcore). A failed MINAO is reported and
+/// gives `None`, never an error; a wrongly shaped explicit density is an
+/// error. `solver` names the caller in messages.
+pub(crate) fn open_shell_guess_density(
+    solver: &str,
+    mol: &ferric_core::mol::Molecule,
+    prep: &ferric_integrals::basis_bridge::PreparedBasis,
+    config: &crate::rhf::RhfConfig,
+) -> Result<Option<Array2<f64>>, FerricError> {
+    let n = prep.nbasis();
+    if let Some(d0) = config.init_guess_density.as_ref() {
+        if d0.dim() != (n, n) {
+            return Err(FerricError::General(format!(
+                "{solver}: init_guess_density shape {:?} != ({n},{n})",
+                d0.dim()
+            )));
+        }
+        return Ok(Some(d0.clone()));
+    }
+    if !config.use_sad_guess {
+        return Ok(None);
+    }
+    Ok(crate::driver::minao_or_report(solver, mol, prep))
+}
+
+/// `(J[D], K[D])` at a spin-summed guess density from ONE four-centre pass on
+/// the guess bounds ([`SchwarzBounds::for_guess`](crate::screening::SchwarzBounds::for_guess)):
+/// unrotated, legacy digest, the in-core store when one is attached.
+///
+/// The open-shell guess needs `J[D]` and the per-spin `K[D_σ]` with
+/// `D_σ = w_σ·D` (UHF `w_σ = 1/2`, ROHF `w_σ = n_σ/N`). K is linear in D, so
+/// `K[D_σ] = w_σ·K[D]` and one pass serves every spin: the callers scale
+/// this K. For `w = 1/2` the scaling is exact in floating point; the only
+/// possible difference from a build AT `D/2` is density screening, which
+/// keeps every quartet the half-density build keeps and possibly a few more
+/// near the threshold (none on the `half_density_k_is_half_the_full_k`
+/// anchor, where the two agree bit for bit).
+pub(crate) fn four_centre_guess_jk(
+    ctx: &ferric_core::parallel::ParallelContext,
+    prep: &ferric_integrals::basis_bridge::PreparedBasis,
+    bounds: &crate::screening::SchwarzBounds,
+    thresh: f64,
+    d: &Array2<f64>,
+) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+    let n = prep.nbasis();
+    let mut j = Array2::<f64>::zeros((n, n));
+    let mut k = Array2::<f64>::zeros((n, n));
+    crate::rhf::build_jk(ctx, prep, &bounds.for_guess(), thresh, d, &mut j, &mut k)?;
+    Ok((j, k))
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// Anchor for the one-build open-shell guess (`uhf_guess_mos`,
+    /// `rohf_guess_mos`): K at a scaled guess density equals the scaled K,
+    /// so one J/K pass at `D` serves every spin. CH3 / cc-pVDZ (9 electrons,
+    /// ROHF weights 5/9 and 4/9), MINAO density, the guess bounds.
+    ///
+    /// With and without screening (`thresh = 0` and the default 1e-12) the
+    /// scaled-density K must equal the scaled K to 1e-14: exact for the half
+    /// (every term is halved), one rounding per term for the ROHF weights.
+    /// MEASURED 2026-12-05: 0 for w = 1/2, 1.3e-15 and 4.4e-16 for 5/9 and
+    /// 4/9, at both thresholds (no quartet sits between the two screening
+    /// cuts here). Mutation: a coarse screen in `four_centre_guess_jk`
+    /// (`thresh.max(1e-6)`) drops different quartets at D and wD and fails.
+    #[test]
+    fn half_density_k_is_half_the_full_k() {
+        let mol = ferric_core::mol::Molecule::parse_xyz(
+            "4\nCH3\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.934441 0\nH -0.5395 -0.934441 0\n",
+            0,
+            2,
+        )
+        .unwrap();
+        let bs = ferric_core::basis::bundled("cc-pvdz").unwrap();
+        let prep = ferric_integrals::basis_bridge::PreparedBasis::new(&mol, &bs).unwrap();
+        let bounds = crate::screening::SchwarzBounds::compute(
+            ferric_integrals::operator::Operator::coulomb(),
+            &prep,
+        )
+        .unwrap();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let d = minao_projection_guess(&mol, &prep, &bs).unwrap();
+        let max_abs = |a: &Array2<f64>| a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        for (thresh, tol) in [(0.0, 1e-14), (crate::options::DEFAULT_INTEGRAL_THRESH, 1e-14)] {
+            let (_, k) = four_centre_guess_jk(&ctx, &prep, &bounds, thresh, &d).unwrap();
+            assert!(max_abs(&k) > 1.0, "K at the guess density is not trivial");
+            for w in [0.5, 5.0 / 9.0, 4.0 / 9.0] {
+                let (_, kw) = four_centre_guess_jk(&ctx, &prep, &bounds, thresh, &(&d * w)).unwrap();
+                let diff = max_abs(&(&kw - &(&k * w)));
+                eprintln!("thresh {thresh:e} w {w:.6}: max|K[wD] - wK[D]| = {diff:.3e}");
+                assert!(
+                    diff <= tol,
+                    "thresh {thresh:e}, w {w}: max|K[wD] - wK[D]| = {diff:e} > {tol:e}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn initial_guess_parse_is_strict() {

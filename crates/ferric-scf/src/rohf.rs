@@ -1300,16 +1300,15 @@ fn rohf_initial_mos(
         }
     } else {
         match rohf_guess_mos(
-            ctx,
             mol,
             prep,
-            bounds,
             config,
             h,
             s,
             diag,
             nocc_double,
             nocc_open,
+            |d| crate::guess::four_centre_guess_jk(ctx, prep, bounds, config.integral_thresh, d),
         )? {
             Some(c_guess) => c_guess,
             None => {
@@ -2299,43 +2298,32 @@ pub(crate) fn build_rohf_densities(
 ///
 /// # Why the guess Fock is built with plain Coulomb J/K even under RSH/DFT
 ///
-/// This is a GUESS. `build_jk` uses `bounds.op`, the operator the whole SCF was
-/// set up with, and adds no XC. Under a range-separated or DFT reference the
-/// guess Fock is therefore not the converged Fock — which is fine and is what
-/// every SAD-style guess in every code does — but it means this function must
-/// never be mistaken for a converged-Fock builder.
+/// This is a GUESS. `guess_jk` returns `J[D]` and `K[D]` of `bounds.op`, the
+/// operator the whole SCF was set up with, and no XC. Under a range-separated
+/// or DFT reference the guess Fock is therefore not the converged Fock — which
+/// is fine and is what every SAD-style guess in every code does — but it means
+/// this function must never be mistaken for a converged-Fock builder.
+///
+/// # One J/K build
+///
+/// `guess_jk` is called once, at `D_total`. K is linear in D, so
+/// `K[D_σ] = (nocc_σ/N)·K[D_total]`. Until 2026-12-05 this ran three J/K
+/// builds (at `D_total`, `D_α` and `D_β`); the scaled K differs from a build
+/// at `D_σ` by one rounding per element (the factor is not a power of two)
+/// plus the density-screening caveat of [`crate::guess::four_centre_guess_jk`].
 #[allow(clippy::too_many_arguments)]
 fn rohf_guess_mos(
-    ctx: &ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
-    bounds: &SchwarzBounds,
     config: &RohfConfig,
     h: &Array2<f64>,
     s: &Array2<f64>,
     diag: &crate::symmetric::FockDiag<'_>,
     nocc_double: usize,
     nocc_open: usize,
+    guess_jk: impl FnOnce(&Array2<f64>) -> Result<(Array2<f64>, Array2<f64>), FerricError>,
 ) -> Result<Option<Array2<f64>>, FerricError> {
-    let n = prep.nbasis();
-
-    // Which density? An explicit one wins; otherwise the MINAO projection,
-    // which is exactly what `rhf.rs` and `uhf.rs` resolve for the same two
-    // config fields.
-    let d_total = if let Some(d0) = config.init_guess_density.as_ref() {
-        if d0.dim() != (n, n) {
-            return Err(FerricError::General(format!(
-                "ROHF: init_guess_density shape {:?} != ({n},{n})",
-                d0.dim()
-            )));
-        }
-        d0.clone()
-    } else if config.use_sad_guess {
-        match crate::driver::minao_or_report("ROHF", mol, prep) {
-            Some(d) => d,
-            None => return Ok(None),
-        }
-    } else {
+    let Some(d_total) = crate::guess::open_shell_guess_density("ROHF", mol, prep, config)? else {
         return Ok(None);
     };
 
@@ -2346,59 +2334,22 @@ fn rohf_guess_mos(
     if nelec == 0 {
         return Ok(None);
     }
-    let d_a = &d_total * (nocc_a as f64 / nelec as f64);
-    let d_b = &d_total * (nocc_b as f64 / nelec as f64);
+    let (w_a, w_b) = (nocc_a as f64 / nelec as f64, nocc_b as f64 / nelec as f64);
+    let d_a = &d_total * w_a;
+    let d_b = &d_total * w_b;
 
     // F_σ = h + J[D_α + D_β] − K[D_σ], matching this file's own assembly.
-    // The guess's own builds (`SchwarzBounds::for_guess`): unrotated and on
-    // the legacy digest, whatever the SCF's contraction rotation and digest.
-    let bounds = &bounds.for_guess();
-    let mut j = Array2::<f64>::zeros((n, n));
-    let mut k_scratch = Array2::<f64>::zeros((n, n));
-    if let Err(e) = crate::rhf::build_jk(
-        ctx,
-        prep,
-        bounds,
-        config.integral_thresh,
-        &d_total,
-        &mut j,
-        &mut k_scratch,
-    ) {
-        if crate::rhf::scf_trace() {
-            eprintln!("ROHF guess: J build at the guess density failed ({e:?}); using hcore");
+    let (j, k) = match guess_jk(&d_total) {
+        Ok(jk) => jk,
+        Err(e) => {
+            if crate::rhf::scf_trace() {
+                eprintln!("ROHF guess: J/K build at the guess density failed ({e:?}); using hcore");
+            }
+            return Ok(None);
         }
-        return Ok(None);
-    }
-    let mut k_a = Array2::<f64>::zeros((n, n));
-    if let Err(e) = crate::rhf::build_jk(
-        ctx,
-        prep,
-        bounds,
-        config.integral_thresh,
-        &d_a,
-        &mut j.clone(),
-        &mut k_a,
-    ) {
-        if crate::rhf::scf_trace() {
-            eprintln!("ROHF guess: K_alpha build failed ({e:?}); using hcore");
-        }
-        return Ok(None);
-    }
-    let mut k_b = Array2::<f64>::zeros((n, n));
-    if let Err(e) = crate::rhf::build_jk(
-        ctx,
-        prep,
-        bounds,
-        config.integral_thresh,
-        &d_b,
-        &mut j.clone(),
-        &mut k_b,
-    ) {
-        if crate::rhf::scf_trace() {
-            eprintln!("ROHF guess: K_beta build failed ({e:?}); using hcore");
-        }
-        return Ok(None);
-    }
+    };
+    let k_a = &k * w_a;
+    let k_b = &k * w_b;
     let f_a = h + &j - &k_a;
     let f_b = h + &j - &k_b;
 
@@ -2594,6 +2545,82 @@ pub(crate) fn diagonalize(
 mod tests {
     use super::*;
     use ferric_core::basis;
+
+    /// Anchor for the one-build ROHF guess: the guess MOs from ONE J/K pass
+    /// at D with `K[D_σ] = (nocc_σ/N)·K[D]` give the same α/β densities as
+    /// the pre-2026-12-05 three-pass guess (J/K at D, D_α and D_β), built
+    /// here independently. CH3 / cc-pVDZ doublet and O2 / STO-3G triplet.
+    /// Asserted to 1e-12 (one rounding per K element, plus near-threshold
+    /// density screening); MEASURED 2026-12-05: 1.0e-14 (CH3), 0 (O2). Mutation: swapping the weights (`K_α` scaled by
+    /// `nocc_β/N`) fails both systems.
+    #[test]
+    fn one_build_rohf_guess_matches_the_three_build_guess() {
+        let cases = [
+            (
+                "4\nCH3\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.934441 0\nH -0.5395 -0.934441 0\n",
+                "cc-pvdz",
+                2,
+            ),
+            ("2\nO2\nO 0 0 0\nO 0 0 1.21\n", "sto-3g", 3),
+        ];
+        for (xyz, basis_name, mult) in cases {
+            let mol = Molecule::parse_xyz(xyz, 0, mult).unwrap();
+            let bs = basis::bundled(basis_name).unwrap();
+            let prep = PreparedBasis::new(&mol, &bs).unwrap();
+            let bounds =
+                SchwarzBounds::compute(ferric_integrals::operator::Operator::coulomb(), &prep)
+                    .unwrap();
+            let s = ferric_integrals::oneelectron::overlap(&prep);
+            let h = ferric_integrals::oneelectron::hcore(&prep);
+            let x = rohf_orthogonalizer(&s).unwrap();
+            let diag =
+                crate::symmetric::FockDiag::new(None, &s, crate::symmetric::PlainDiag::InvSqrt(&x))
+                    .unwrap();
+            let config = RohfConfig::default();
+            let ctx = ParallelContext::default();
+            let thresh = config.integral_thresh;
+            let (nd, no) = rohf_nocc(&mol).unwrap();
+            let c = rohf_guess_mos(&mol, &prep, &config, &h, &s, &diag, nd, no, |d| {
+                crate::guess::four_centre_guess_jk(&ctx, &prep, &bounds, thresh, d)
+            })
+            .unwrap()
+            .expect("MINAO guess");
+
+            // The three-pass reference, as the guess was built before.
+            let d = crate::guess::minao_projection_guess(&mol, &prep, &bs).unwrap();
+            let n = prep.nbasis();
+            let gb = bounds.for_guess();
+            let nelec = (2 * nd + no) as f64;
+            let d_a = &d * ((nd + no) as f64 / nelec);
+            let d_b = &d * (nd as f64 / nelec);
+            let build = |dd: &Array2<f64>| {
+                let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+                crate::rhf::build_jk(&ctx, &prep, &gb, thresh, dd, &mut j, &mut k).unwrap();
+                (j, k)
+            };
+            let (j, _) = build(&d);
+            let (_, k_a) = build(&d_a);
+            let (_, k_b) = build(&d_b);
+            let f_a = &h + &j - &k_a;
+            let f_b = &h + &j - &k_b;
+            let r = diag
+                .run(&roothaan_fock(&f_a, &f_b, &d_a, &d_b, &s))
+                .unwrap()
+                .1;
+
+            let max_abs = |a: &Array2<f64>| a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let (na_new, nb_new) = build_rohf_densities(&c, nd, no);
+            let (na_ref, nb_ref) = build_rohf_densities(&r, nd, no);
+            let da_diff = max_abs(&(&na_new - &na_ref));
+            let db_diff = max_abs(&(&nb_new - &nb_ref));
+            eprintln!("{basis_name}: max|ΔD_α| = {da_diff:.3e}, max|ΔD_β| = {db_diff:.3e}");
+            assert!(
+                da_diff <= 1e-12 && db_diff <= 1e-12,
+                "{basis_name}: one-build ROHF guess differs from the three-build guess: \
+                 max|ΔD_α| = {da_diff:e}, max|ΔD_β| = {db_diff:e}"
+            );
+        }
+    }
 
     /// Overlap of rank 2 on 3 functions: one doubly occupied orbital fits,
     /// but 3 alpha-occupied orbitals (1 closed + 2 open) do not, so the
