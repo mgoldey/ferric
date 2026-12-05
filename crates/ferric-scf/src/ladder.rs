@@ -720,8 +720,12 @@ pub const DF_GUESS_CLOSED_SHELL: &str =
 /// something and changes nothing else the caller asked for:
 ///
 /// - some J or K build is four-centre (exact J, or exact HF/global-hybrid
-///   exchange including LinK), so a fitted iteration is cheaper than an exact
-///   one; a fully fitted or COSX-only SCF has nothing to save;
+///   exchange including LinK) or seminumerical (COSX K), so a fitted
+///   iteration is cheaper than one of the SCF's own; a fully fitted SCF has
+///   nothing to save. COSX counts: MEASURED 2026-12-05, n-dodecane/cc-pVDZ
+///   RHF, one COSX build ~25 s against ~3 s for the whole fitted pre-stage,
+///   and RIJCOSX from the MINAO guess took 13 COSX builds plus the final-grid
+///   pass (past a 360 s timeout);
 /// - the pre-stage aux (`df_aux`, default [`DF_GUESS_DEFAULT_AUX`]) is bundled
 ///   and covers every element of `mol`;
 /// - no starting point of the caller's own: no `init_guess_density` (`dm0`),
@@ -762,8 +766,9 @@ pub fn df_guess_blocker(base: &RhfConfig, mol: &Molecule, df_aux: Option<&str>) 
         Err(e) => return Some(format!("the J/K route does not resolve: {e}")),
     };
     let exact_k = route.k_consumed && route.omega == 0.0 && !route.cosx_k && !route.k_df_routed;
-    if route.j_aux.is_some() && !exact_k {
-        return Some("no four-centre J or K build (J/K are density-fitted or COSX)".into());
+    let cosx_k = route.k_consumed && route.cosx_k;
+    if route.j_aux.is_some() && !exact_k && !cosx_k {
+        return Some("no four-centre J or K build and no COSX K (J/K are density-fitted)".into());
     }
     let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
     let aux_set = match ferric_core::basis::bundled(aux) {
