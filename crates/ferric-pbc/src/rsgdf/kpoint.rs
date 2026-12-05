@@ -155,6 +155,7 @@ use crate::dense_aft::ExxDiv;
 use crate::hcore::{gvector_list_bytes, half_gvectors, G_CHUNK_BYTES};
 use crate::kpts::{lattice_coords, unit_root, KPointMesh};
 use crate::kscf::{eigh_herm, KPointJk};
+use ferric_core::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use crate::lattice::Cell;
 use crate::pair_ft::residues::{pair_ft_residues_chunked, residue_coords, residue_index};
 use ferric_core::FerricError;
@@ -1520,6 +1521,21 @@ impl KRsGdf {
         )?;
         let resident_bytes = ledger.resident();
         let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+        // The per-k' fit tasks of one q class (J3, its GEMM and the
+        // transposed B; one task's worth is in the working set above): as
+        // many in flight as the remainder holds, at most N_k. Thread-count
+        // independent; a collapse to 1 only serialises the fold.
+        let fit_task_bytes = bytes_of(sat_prod(&[3, n2, naux]), 16).max(1);
+        let fold_width = (1 + ledger.remaining() / fit_task_bytes).min(nk).max(1);
+        if fold_width == 1 && nk > 1 {
+            ferric_core::memory::warn_width_collapsed(
+                "KRsGdf per-k' fit fold",
+                1,
+                nk,
+                ledger.remaining(),
+                "the per-k' J3 folds and fit GEMMs of each q class run one at a time",
+            );
+        }
 
         // --- SR, once for every q: residue bins (parallel; per-thread
         // scratch checked after `chunk_budget` is fixed).
@@ -1571,7 +1587,10 @@ impl KRsGdf {
             for (bin, ph) in j2res.iter().zip(&php) {
                 j2.zip_mut_with(bin, |z, &x| *z += *ph * x);
             }
+            // One residue r_L per task (distinct outputs, each with the serial
+            // r_T order): bitwise the serial fold at any thread count.
             let mut acc: Vec<Array2<C64>> = (0..rl)
+                .into_par_iter()
                 .map(|r_l| {
                     let mut a = Array2::<C64>::zeros((n2, naux));
                     for (r_t, ph) in php.iter().enumerate() {
@@ -1616,9 +1635,12 @@ impl KRsGdf {
                 (&j2 + &h).mapv(|z| z * 0.5)
             };
             drop(j2);
-            let (evals, evecs) = eigh_herm(&j2h).map_err(|e| {
-                FerricError::Lapack(format!("KRsGdf metric eigh at q class {iq}: {e}"))
-            })?;
+            // A serial section: the opt-in BLAS threads (rayon pool size by
+            // default; `blas_threads = 1` keeps it bitwise across thread counts).
+            let (evals, evecs) = with_blas_threads(opt_in_blas_threads(), || eigh_herm(&j2h))
+                .map_err(|e| {
+                    FerricError::Lapack(format!("KRsGdf metric eigh at q class {iq}: {e}"))
+                })?;
             drop(j2h);
             check_metric_guard(plan.is_some(), evals[0], iq)?;
             let keep: Vec<usize> = (0..naux).filter(|&k| evals[k] > g.lindep).collect();
@@ -1640,11 +1662,13 @@ impl KRsGdf {
             drop(evecs);
 
             let kof: Vec<usize> = (0..nk).map(|j| mesh.k_minus_q(j, mq)).collect();
-            let mut bq: Vec<Array2<C64>> = Vec::with_capacity(nk);
-            let mut asym_j3 = 0.0_f64;
-            for (j, ph_j) in phk.iter().enumerate() {
+            // One k' per task, `fold_width` tasks at a time (a width from the
+            // budget, never from the thread count): each task folds its own
+            // J3 with the serial per-element order and runs its own GEMM, so
+            // B is bitwise the serial loop's at any thread count and width.
+            let fit_k = |j: usize| -> Result<(Array2<C64>, f64), FerricError> {
                 let mut j3 = Array2::<C64>::zeros((n2, naux));
-                for (a, ph) in acc.iter().zip(ph_j) {
+                for (a, ph) in acc.iter().zip(&phk[j]) {
                     j3.zip_mut_with(a, |z, &x| *z += *ph * x);
                 }
                 if g0_here {
@@ -1652,14 +1676,27 @@ impl KRsGdf {
                     subtract_g0_three_index(&mut j3, &s_g0[j], &qv, c0, g.g0);
                 }
                 late_back_transform(rotation.as_ref(), cfg.mutation, &mut j3)?;
+                let mut asym = 0.0_f64;
                 if mq == [0, 0, 0] {
-                    asym_j3 = asym_j3.max(pair_herm_asym(&j3, n));
+                    asym = pair_herm_asym(&j3, n);
                     if cfg.mutation != Some(KRsGdfMutation::NoHermQ0) {
                         hermitize_pairs(&mut j3, n);
                     }
                 }
                 let bt = j3.dot(&w); // (n², kept)
-                bq.push(bt.t().as_standard_layout().into_owned());
+                Ok((bt.t().as_standard_layout().into_owned(), asym))
+            };
+            let mut bq: Vec<Array2<C64>> = Vec::with_capacity(nk);
+            let mut asym_j3 = 0.0_f64;
+            for win in (0..nk).collect::<Vec<_>>().chunks(fold_width) {
+                let outs: Vec<(Array2<C64>, f64)> = win
+                    .par_iter()
+                    .map(|&j| fit_k(j))
+                    .collect::<Result<_, _>>()?;
+                for (b, asym) in outs {
+                    asym_j3 = asym_j3.max(asym);
+                    bq.push(b);
+                }
             }
             drop(acc);
             b_elements += nk * keep.len() * n2;
