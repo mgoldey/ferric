@@ -82,24 +82,64 @@ pub(crate) enum JkMode<'d> {
 }
 
 /// The buffers of [`JkMode::Multi`].
+///
+/// The output is ONE interleaved `(nbf, nbf, mj + mk)` buffer — J lanes
+/// `[0, mj)`, then K lanes `[mj, mj + mk)` — the caller's fold slot itself
+/// (`rhf::build_multi_jk_with_pool_homogeneous` hands in the slot it folds),
+/// so a group's partial is written in place: no per-group `Array3`
+/// allocation, and no copy into the slot afterwards.
 #[derive(Debug)]
 pub(crate) struct MultiJk<'d> {
-    /// `J[μ, ν, i] = Σ (μν|λσ) jd[λ, σ, i]`.
-    pub(crate) j: Array3<f64>,
-    /// `K[μ, λ, i] = Σ (μν|λσ) kd[ν, σ, i]`.
-    pub(crate) k: Array3<f64>,
+    /// `out[(μ·nbf + ν)·ncol + i]`: `J_i[μ, ν] = Σ (μν|λσ) jd[λ, σ, i]` for
+    /// `i < mj`, `K_{i−mj}[μ, λ] = Σ (μν|λσ) kd[ν, σ, i − mj]` after.
+    out: &'d mut [f64],
+    nbf: usize,
     pub(crate) jd: &'d Array3<f64>,
     pub(crate) kd: &'d Array3<f64>,
+    /// Every `kd` density is bit for bit symmetric ([`stack_is_symmetric`]):
+    /// a transposed exchange image is then the transpose of its direct tile
+    /// (the same products in the same order), as in [`digest_k`].
+    k_sym: bool,
+    /// The lane tiles of [`digest_j_lanes`] / [`digest_k_lanes`], reused
+    /// across every quartet of the group.
+    tiles: LaneScratch,
 }
 
-/// `dst[i] += src[i] * v` over the `m` densities of one `(row, col)` lane.
+impl MultiJk<'_> {
+    #[inline(always)]
+    fn ncol(&self) -> usize {
+        self.jd.dim().2 + self.kd.dim().2
+    }
+}
+
+/// Whether every density of the `(nbf, nbf, m)` stack equals its transpose
+/// bit for bit.
+pub(crate) fn stack_is_symmetric(st: &Array3<f64>) -> bool {
+    let n = st.dim().0;
+    (0..n).all(|a| {
+        (0..a).all(|b| {
+            st.index_axis(ndarray::Axis(0), a)
+                .row(b)
+                .iter()
+                .zip(st.index_axis(ndarray::Axis(0), b).row(a).iter())
+                .all(|(x, y)| x.to_bits() == y.to_bits())
+        })
+    })
+}
+
+/// `out[(row·nbf + col)·ncol + off + i] += src[la, sg, i] · v` over the `m`
+/// densities of one `(row, col)` lane.
 ///
 /// # Safety
-/// `dst` and `src` must be standard-layout `(nbf, nbf, m)` arrays with the same
-/// `m`, and `row, col, la, sg < nbf`.
+/// `out` holds `nbf²·ncol` elements with `off + m <= ncol`; `src` is a
+/// standard-layout `(nbf, nbf, m)` stack; `row, col, la, sg < nbf`.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 unsafe fn add_lane(
-    dst: &mut Array3<f64>,
+    out: &mut [f64],
+    nbf: usize,
+    ncol: usize,
+    off: usize,
     row: usize,
     col: usize,
     src: &Array3<f64>,
@@ -107,12 +147,12 @@ unsafe fn add_lane(
     sg: usize,
     v: f64,
 ) {
-    let (n, m) = (dst.dim().1, dst.dim().2);
+    let m = src.dim().2;
     if m == 0 {
         return;
     }
-    let d = dst.as_mut_ptr().add((row * n + col) * m);
-    let s = src.as_ptr().add((la * n + sg) * m);
+    let d = out.as_mut_ptr().add((row * nbf + col) * ncol + off);
+    let s = src.as_ptr().add((la * nbf + sg) * m);
     for i in 0..m {
         *d.add(i) += *s.add(i) * v;
     }
@@ -139,13 +179,29 @@ impl<'d> JkMode<'d> {
     }
 
     /// A [`JkMode::Multi`] for the interleaved `(nbf, nbf, m)` density stacks
-    /// `jd` (Coulomb) and `kd` (exchange; `m = 0` builds none).
-    pub(crate) fn new_multi(jd: &'d Array3<f64>, kd: &'d Array3<f64>) -> Self {
+    /// `jd` (Coulomb) and `kd` (exchange; `m = 0` builds none), writing into
+    /// `out` (`nbf²·(mj + mk)` elements, zeroed here; layout in [`MultiJk`]).
+    /// `k_sym`: [`stack_is_symmetric`]`(kd)`, computed once per build.
+    pub(crate) fn new_multi(
+        jd: &'d Array3<f64>,
+        kd: &'d Array3<f64>,
+        out: &'d mut [f64],
+        k_sym: bool,
+    ) -> Self {
+        let nbf = jd.dim().0.max(kd.dim().0);
+        assert_eq!(
+            out.len(),
+            nbf * nbf * (jd.dim().2 + kd.dim().2),
+            "JkMode::Multi output must hold nbf²·(mj + mk) elements"
+        );
+        out.fill(0.0);
         JkMode::Multi(Box::new(MultiJk {
-            j: Array3::zeros(jd.dim()),
-            k: Array3::zeros(kd.dim()),
+            out,
+            nbf,
             jd,
             kd,
+            k_sym,
+            tiles: LaneScratch::default(),
         }))
     }
 
@@ -203,8 +259,8 @@ impl<'d> JkMode<'d> {
     }
 
     /// Digest one computed block with the blocked kernels ([`digest_j`],
-    /// [`digest_k`]); `false` for [`JkMode::Multi`], which keeps the
-    /// per-element scatter.
+    /// [`digest_k`]; their lane forms [`digest_j_lanes`], [`digest_k_lanes`]
+    /// for [`JkMode::Multi`]).
     #[inline]
     fn digest_blocked(
         &mut self,
@@ -225,7 +281,7 @@ impl<'d> JkMode<'d> {
                 digest_k(q, b, d_a, 0, k_a, s);
                 digest_k(q, b, d_b, 1, k_b, s);
             }
-            JkMode::Multi(_) => return false,
+            JkMode::Multi(m) => m.digest(q, b),
             JkMode::Pair(_) => unreachable!("the pair digest has its own kernel"),
         }
         true
@@ -241,7 +297,10 @@ impl<'d> JkMode<'d> {
                 *j.uget_mut((row, col)) += d.uget((la, sg)) * v;
             },
             // SAFETY: as above; both stacks are standard-layout (nbf, nbf, m).
-            JkMode::Multi(m) => unsafe { add_lane(&mut m.j, row, col, m.jd, la, sg, v) },
+            JkMode::Multi(m) => unsafe {
+                let ncol = m.ncol();
+                add_lane(m.out, m.nbf, ncol, 0, row, col, m.jd, la, sg, v)
+            },
             JkMode::Pair(_) => unreachable!("the pair digest has its own kernel"),
             JkMode::KOnly(_) => {}
         }
@@ -265,7 +324,10 @@ impl<'d> JkMode<'d> {
                 *k_b.uget_mut((row, col)) += d_b.uget((la, sg)) * v;
             },
             // SAFETY: as above; both stacks are standard-layout (nbf, nbf, m).
-            JkMode::Multi(m) => unsafe { add_lane(&mut m.k, row, col, m.kd, la, sg, v) },
+            JkMode::Multi(m) => unsafe {
+                let (ncol, mj) = (m.ncol(), m.jd.dim().2);
+                add_lane(m.out, m.nbf, ncol, mj, row, col, m.kd, la, sg, v)
+            },
             JkMode::Pair(_) => unreachable!("the pair digest has its own kernel"),
             JkMode::JOnly(_) => {}
         }
@@ -817,7 +879,7 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
                     continue;
                 }
 
-                // Larger shells: the blocked digestion (every mode but Multi).
+                // Larger shells: the blocked digestion.
                 let blk = Block {
                     s: [s1, s2, s3, s4],
                     n: [n1, n2, n3, n4],
@@ -834,7 +896,7 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
                     }
                     continue;
                 }
-                // Small blocks and Multi: the per-element 8-fold scatter.
+                // Small blocks: the per-element 8-fold scatter.
                 for a in 0..n1 {
                     for b in 0..n2 {
                         for c in 0..n3 {
@@ -1242,6 +1304,311 @@ fn digest_k(
         }
         if b.sym12 && b.sym34 {
             scatter_t(k, o2, n2, o4, n4, if own[3] { u24 } else { k24 });
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The m-density (lane) forms of the blocked digests, for `JkMode::Multi`.
+// ---------------------------------------------------------------------------
+
+/// Lane tiles of [`digest_j_lanes`] / [`digest_k_lanes`]: the tiles of
+/// [`DigestScratch`] with `m` contiguous lanes per element
+/// (`tile[(r·cols + c)·m + i]`).
+#[derive(Debug, Default)]
+struct LaneScratch {
+    dt: [Vec<f64>; 8],
+    kt: [Vec<f64>; 8],
+    e34: Vec<f64>,
+    e12: Vec<f64>,
+    s34: Vec<f64>,
+    acc: Vec<f64>,
+}
+
+impl LaneScratch {
+    /// Grow every tile to `len` elements (never shrinks).
+    fn ensure(&mut self, len: usize) {
+        for v in self.dt.iter_mut().chain(self.kt.iter_mut()).chain([
+            &mut self.e34,
+            &mut self.e12,
+            &mut self.s34,
+            &mut self.acc,
+        ]) {
+            if v.len() < len {
+                v.resize(len, 0.0);
+            }
+        }
+    }
+}
+
+/// `tile[(r·cols + c)·m + i] = st[r0 + r, c0 + c, i]`.
+#[inline(always)]
+fn gather_lanes(st: &Array3<f64>, r0: usize, rows: usize, c0: usize, cols: usize, tile: &mut [f64]) {
+    let (n, m) = (st.dim().1, st.dim().2);
+    let src = st.as_slice().expect("a standard-layout density stack");
+    for r in 0..rows {
+        let s = ((r0 + r) * n + c0) * m;
+        tile[r * cols * m..(r + 1) * cols * m].copy_from_slice(&src[s..s + cols * m]);
+    }
+}
+
+/// `tile[(r·cols + c)·m + i] = st[c0 + c, r0 + r, i]` (the transposed block).
+#[inline(always)]
+fn gather_lanes_t(
+    st: &Array3<f64>,
+    r0: usize,
+    rows: usize,
+    c0: usize,
+    cols: usize,
+    tile: &mut [f64],
+) {
+    let (n, m) = (st.dim().1, st.dim().2);
+    let src = st.as_slice().expect("a standard-layout density stack");
+    for r in 0..rows {
+        for c in 0..cols {
+            let s = ((c0 + c) * n + r0 + r) * m;
+            tile[(r * cols + c) * m..][..m].copy_from_slice(&src[s..s + m]);
+        }
+    }
+}
+
+/// Where [`scatter_lanes`] writes: the interleaved `(nbf, nbf, ncol)` output
+/// and the first lane `off` of the `m` it adds.
+struct LaneOut<'a> {
+    out: &'a mut [f64],
+    nbf: usize,
+    ncol: usize,
+    off: usize,
+    m: usize,
+}
+
+impl LaneOut<'_> {
+    /// `out[(r0 + r, c0 + c), off + i] += tile[(r·cols + c)·m + i]`, or the
+    /// transposed image `out[(c0 + c, r0 + r), …]` with `transpose`.
+    #[inline(always)]
+    fn add(&mut self, r0: usize, rows: usize, c0: usize, cols: usize, tile: &[f64], transpose: bool) {
+        let m = self.m;
+        for r in 0..rows {
+            for c in 0..cols {
+                let (row, col) = if transpose {
+                    (c0 + c, r0 + r)
+                } else {
+                    (r0 + r, c0 + c)
+                };
+                let o = (row * self.nbf + col) * self.ncol + self.off;
+                axpy(&mut self.out[o..o + m], 1.0, &tile[(r * cols + c) * m..][..m]);
+            }
+        }
+    }
+}
+
+impl MultiJk<'_> {
+    /// Digest one computed block into every J and K lane ([`digest_j_lanes`],
+    /// [`digest_k_lanes`]).
+    fn digest(&mut self, q: &[f64], b: &Block) {
+        let (mj, mk) = (self.jd.dim().2, self.kd.dim().2);
+        let nmax = b.n.iter().copied().max().unwrap_or(1);
+        self.tiles.ensure(nmax * nmax * mj.max(mk).max(1));
+        let ncol = mj + mk;
+        if mj > 0 {
+            let mut o = LaneOut {
+                out: &mut *self.out,
+                nbf: self.nbf,
+                ncol,
+                off: 0,
+                m: mj,
+            };
+            digest_j_lanes(q, b, self.jd, &mut o, &mut self.tiles);
+        }
+        if mk > 0 {
+            let mut o = LaneOut {
+                out: &mut *self.out,
+                nbf: self.nbf,
+                ncol,
+                off: mj,
+                m: mk,
+            };
+            digest_k_lanes(q, b, self.kd, self.k_sym, &mut o, &mut self.tiles);
+        }
+    }
+}
+
+/// [`digest_j`] for the `m` densities of `jd` at once: the symmetrized
+/// density tiles `E34`, `E12` and the ket output tile `S34` carry `m` lanes,
+/// and each integral is one `m`-wide axpy per image instead of one scalar
+/// update of an `nbf × nbf` matrix per density.
+#[inline]
+fn digest_j_lanes(q: &[f64], b: &Block, jd: &Array3<f64>, o: &mut LaneOut<'_>, s: &mut LaneScratch) {
+    let m = o.m;
+    let [n1, n2, n3, n4] = b.n;
+    let [o1, o2, o3, o4] = b.o;
+    let (n12, n34) = (n1 * n2, n3 * n4);
+    let e34 = &mut s.e34[..n34 * m];
+    gather_lanes(jd, o3, n3, o4, n4, e34);
+    if b.sym34 {
+        let t = &mut s.dt[0][..n34 * m];
+        gather_lanes_t(jd, o3, n3, o4, n4, t);
+        axpy(e34, 1.0, t);
+    }
+    let e12 = &mut s.e12[..n12 * m];
+    let s34 = &mut s.s34[..n34 * m];
+    if b.sym1234 {
+        gather_lanes(jd, o1, n1, o2, n2, e12);
+        if b.sym12 {
+            let t = &mut s.dt[1][..n12 * m];
+            gather_lanes_t(jd, o1, n1, o2, n2, t);
+            axpy(e12, 1.0, t);
+        }
+        s34.fill(0.0);
+    }
+    let acc = &mut s.acc[..m];
+    for ab in 0..n12 {
+        let row = &q[ab * n34..(ab + 1) * n34];
+        acc.fill(0.0);
+        let e12ab = &e12[ab * m..(ab + 1) * m];
+        for (cd, &v) in row.iter().enumerate() {
+            axpy(acc, v, &e34[cd * m..(cd + 1) * m]);
+            if b.sym1234 {
+                axpy(&mut s34[cd * m..(cd + 1) * m], v, e12ab);
+            }
+        }
+        let (a, bb) = (ab / n2, ab % n2);
+        o.add(o1 + a, 1, o2 + bb, 1, acc, false);
+        if b.sym12 {
+            o.add(o1 + a, 1, o2 + bb, 1, acc, true);
+        }
+    }
+    if b.sym1234 {
+        o.add(o3, n3, o4, n4, s34, false);
+        if b.sym34 {
+            o.add(o3, n3, o4, n4, s34, true);
+        }
+    }
+}
+
+/// [`digest_k`] for the `m` densities of `kd` at once (lane tiles as in
+/// [`digest_j_lanes`]). A transposed image is the transpose of its direct
+/// tile when every density is symmetric (`k_sym`), else contracted from its
+/// own transposed density tile — the general `K[D]` of a non-symmetric `D`.
+#[inline]
+fn digest_k_lanes(
+    q: &[f64],
+    b: &Block,
+    kd: &Array3<f64>,
+    k_sym: bool,
+    o: &mut LaneOut<'_>,
+    s: &mut LaneScratch,
+) {
+    let m = o.m;
+    let [n1, n2, n3, n4] = b.n;
+    let [o1, o2, o3, o4] = b.o;
+    let (s24, s14, s23, s13) = (n2 * n4 * m, n1 * n4 * m, n2 * n3 * m, n1 * n3 * m);
+    let present = [true, b.sym12, b.sym34, b.sym12 && b.sym34];
+    // Same tile roles as `digest_k`: D[ν σ], D[μ σ], D[ν λ], D[μ λ] in
+    // dt[0..4], their transposed reads in dt[4..8].
+    let geo = [
+        (o2, n2, o4, n4),
+        (o1, n1, o4, n4),
+        (o2, n2, o3, n3),
+        (o1, n1, o3, n3),
+    ];
+    let mut own = [false; 4];
+    for i in 0..4 {
+        if present[i] {
+            let (r0, rows, c0, cols) = geo[i];
+            gather_lanes(kd, r0, rows, c0, cols, &mut s.dt[i][..rows * cols * m]);
+            if b.sym1234 && !k_sym {
+                own[i] = true;
+                gather_lanes_t(kd, r0, rows, c0, cols, &mut s.dt[4 + i][..rows * cols * m]);
+            }
+        }
+    }
+    let dt = &s.dt;
+    let (d24, d14, d23, d13) = (&dt[0][..s24], &dt[1][..s14], &dt[2][..s23], &dt[3][..s13]);
+    let (t42, t41, t32, t31) = (&dt[4][..s24], &dt[5][..s14], &dt[6][..s23], &dt[7][..s13]);
+    let [k13, k23, k14, k24, u13, u23, u14, u24] = &mut s.kt;
+    let (k13, k23, k14, k24) = (
+        &mut k13[..s13],
+        &mut k23[..s23],
+        &mut k14[..s14],
+        &mut k24[..s24],
+    );
+    let (u13, u23, u14, u24) = (
+        &mut u13[..s13],
+        &mut u23[..s23],
+        &mut u14[..s14],
+        &mut u24[..s24],
+    );
+    for (i, t) in [&mut *k13, &mut *k23, &mut *k14, &mut *k24]
+        .into_iter()
+        .enumerate()
+    {
+        if present[i] {
+            t.fill(0.0);
+        }
+    }
+    for (i, t) in [&mut *u13, &mut *u23, &mut *u14, &mut *u24]
+        .into_iter()
+        .enumerate()
+    {
+        if own[i] {
+            t.fill(0.0);
+        }
+    }
+    let lane = |x: usize| x * m..(x + 1) * m;
+    for a in 0..n1 {
+        for bb in 0..n2 {
+            for c in 0..n3 {
+                let row = &q[((a * n2 + bb) * n3 + c) * n4..][..n4];
+                let (ac, bc) = (a * n3 + c, bb * n3 + c);
+                for (dd, &v) in row.iter().enumerate() {
+                    let (bd, ad) = (bb * n4 + dd, a * n4 + dd);
+                    axpy(&mut k13[lane(ac)], v, &d24[lane(bd)]);
+                    if own[0] {
+                        axpy(&mut u13[lane(ac)], v, &t42[lane(bd)]);
+                    }
+                    if b.sym12 {
+                        axpy(&mut k23[lane(bc)], v, &d14[lane(ad)]);
+                        if own[1] {
+                            axpy(&mut u23[lane(bc)], v, &t41[lane(ad)]);
+                        }
+                    }
+                    if b.sym34 {
+                        axpy(&mut k14[lane(ad)], v, &d23[lane(bc)]);
+                        if own[2] {
+                            axpy(&mut u14[lane(ad)], v, &t32[lane(bc)]);
+                        }
+                    }
+                    if b.sym12 && b.sym34 {
+                        axpy(&mut k24[lane(bd)], v, &d13[lane(ac)]);
+                        if own[3] {
+                            axpy(&mut u24[lane(bd)], v, &t31[lane(ac)]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    o.add(o1, n1, o3, n3, k13, false);
+    if b.sym12 {
+        o.add(o2, n2, o3, n3, k23, false);
+    }
+    if b.sym34 {
+        o.add(o1, n1, o4, n4, k14, false);
+    }
+    if b.sym12 && b.sym34 {
+        o.add(o2, n2, o4, n4, k24, false);
+    }
+    if b.sym1234 {
+        o.add(o1, n1, o3, n3, if own[0] { u13 } else { k13 }, true);
+        if b.sym12 {
+            o.add(o2, n2, o3, n3, if own[1] { u23 } else { k23 }, true);
+        }
+        if b.sym34 {
+            o.add(o1, n1, o4, n4, if own[2] { u14 } else { k14 }, true);
+        }
+        if b.sym12 && b.sym34 {
+            o.add(o2, n2, o4, n4, if own[3] { u24 } else { k24 }, true);
         }
     }
 }
@@ -1819,6 +2186,17 @@ impl<'a> PairSpec<'a> {
         sym: SymScale<'_>,
     ) -> Self {
         Self::new(nbf, dims, Some(d_total), &[d_a, d_b], sym)
+    }
+
+    /// The response build's spec (`rhf::build_response_jk_with_pool_homogeneous`):
+    /// J of `jd` (none for `None`) and K of each of `kd` (up to two).
+    pub(crate) fn response(
+        nbf: usize,
+        dims: &[usize],
+        jd: Option<&'a Array2<f64>>,
+        kd: &[&'a Array2<f64>],
+    ) -> Self {
+        Self::new(nbf, dims, jd, kd, SymScale::Own)
     }
 
     /// J of `d` only.
@@ -2553,21 +2931,25 @@ mod tests {
         let d_b = Array2::<f64>::zeros((1, 1));
         let stack = ndarray::Array3::<f64>::from_elem((1, 1, 2), 1.0);
         let none = ndarray::Array3::<f64>::zeros((1, 1, 0));
+        let (mut out_jk, mut out_k) = (vec![0.0; 4], vec![0.0; 2]);
 
         for mut mode in [
             JkMode::new_j(1),
             JkMode::new_k(1),
             JkMode::new_both(1),
             JkMode::new_uhf(1, &d_a, &d_b),
-            JkMode::new_multi(&stack, &stack),
-            JkMode::new_multi(&none, &stack),
+            JkMode::new_multi(&stack, &stack, &mut out_jk, true),
+            JkMode::new_multi(&none, &stack, &mut out_k, true),
         ] {
             let flag = mode.accumulates_j();
             let label = mode.label();
             mode.add_j(0, 0, &d, 0, 0, 1.0);
             let wrote_j = match &mode {
                 JkMode::JOnly(j) | JkMode::Both(j, _) | JkMode::Uhf(j, ..) => j[(0, 0)] != 0.0,
-                JkMode::Multi(m) => m.j.iter().any(|&x| x != 0.0),
+                JkMode::Multi(m) => {
+                    let (mj, ncol) = (m.jd.dim().2, m.ncol());
+                    m.out.chunks(ncol).any(|r| r[..mj].iter().any(|&x| x != 0.0))
+                }
                 JkMode::KOnly(_) => false,
                 JkMode::Pair(_) => unreachable!("not in this list"),
             };
