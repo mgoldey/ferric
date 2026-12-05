@@ -15,6 +15,8 @@ import os
 
 import ferric
 
+from ._util import _atomic_write
+
 __all__ = ["to_pdb", "write_pdb"]
 
 _MAX_SERIAL = 99999  # the serial field is columns 7-11
@@ -77,5 +79,4 @@ def write_pdb(path: str | os.PathLike[str], mol: ferric.Molecule) -> None:
     """Write ``mol`` to ``path`` as PDB (see ``to_pdb``). The text is built
     first, so a refused molecule leaves an existing file untouched."""
     text = to_pdb(mol)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    _atomic_write(path, text)

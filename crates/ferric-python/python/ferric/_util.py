@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -40,3 +42,30 @@ def default_multiplicity(
     zs = probe.atomic_numbers()
     total = sum(int(z) for i, z in enumerate(zs) if ghost is None or not ghost[i])
     return 1 if (total - int(charge)) % 2 == 0 else 2
+
+
+def _fsync_path(path: str | os.PathLike[str]) -> None:
+    """Flush ``path``'s data to disk (a file written through a memmap, say)."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _atomic_write(path: str | os.PathLike[str], text: str) -> None:
+    """Write ``text`` (UTF-8) to ``path`` so a kill or power-off leaves the old
+    file or the new one, never a torn one: temp file in the same directory,
+    flush + fsync, ``os.replace``. The temp name carries the pid so concurrent
+    writers never share one; a failed write removes it and keeps the old file."""
+    path = Path(path)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
