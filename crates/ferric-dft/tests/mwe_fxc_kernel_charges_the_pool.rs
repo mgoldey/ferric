@@ -40,6 +40,10 @@ fn h2o() -> Molecule {
 
 /// `(charged bytes while alive, pool outstanding while alive)` for each
 /// kernel, and the pool outstanding after it is dropped.
+///
+/// Mutation (applied and reverted, 2026-12-05): dropping the
+/// `check_ao_grid_budget_reserved` guard right after taking it (holding an
+/// inert one) leaves 0 bytes outstanding while the kernel is alive.
 #[test]
 fn dense_kernels_hold_their_ao_charge_while_alive_and_release_it_on_drop() {
     let _s = CleanSlot::acquire();
