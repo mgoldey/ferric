@@ -3,7 +3,7 @@
 //! process's writes survive in the page cache, so only power loss would differ.
 
 use super::format::{self, Members, WriteStage};
-use super::identity::ProcessSettings;
+use super::identity::{ProcessSettings, ENV_SWITCHES};
 use super::*;
 use crate::diis::DiisFlavor;
 use crate::result::{ConvergenceReport, DfJkRoute, DiisFallback, GradientVetoes, ScfExit, Spin};
@@ -82,7 +82,7 @@ fn fixed_process() -> ProcessSettings {
         gpu_mode: "Off".to_string(),
         libint_version: "2.7.2".to_string(),
         cargo_features: "mpi=false gpu=false cfmm-incomplete=false".to_string(),
-        env: vec![None; 11],
+        env: vec![None; ENV_SWITCHES.len()],
     }
 }
 
@@ -978,6 +978,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         }),
         ("FERRIC_GPU_MIXED_K_PANEL", Route, |s| {
             s.process.env[10] = Some("1000000000".to_string());
+        }),
+        ("FERRIC_DF_LAYOUT", Route, |s| {
+            s.process.env[11] = Some("aux".to_string());
         }),
         ("use_sad_guess", StateSelecting, |s| {
             s.config.use_sad_guess = false;
@@ -2013,6 +2016,7 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
             "1000000000",
             "FERRIC_GPU_MIXED_K_PANEL",
         ),
+        ("FERRIC_DF_LAYOUT", "aux", "FERRIC_DF_LAYOUT"),
         // Recorded through the resolved config field.
         ("FERRIC_JK_DIGEST", "legacy", "jk_digest"),
         ("FERRIC_GC_KERNEL", "auto", "gc_kernel"),
@@ -2049,6 +2053,15 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         key(&[("FERRIC_GC_ROTATE", "OFF")]).fields,
         key(&[("FERRIC_GC_ROTATE", "off")]).fields
     );
+    // FERRIC_DF_LAYOUT is recorded parsed: unset (`pair`) and ` PAIR ` are one
+    // identity.
+    for value in ["pair", " PAIR "] {
+        assert_eq!(
+            key(&[("FERRIC_DF_LAYOUT", value)]).fields,
+            base.fields,
+            "FERRIC_DF_LAYOUT={value:?}"
+        );
+    }
     let raw = key(&[("FERRIC_GC_ROTATE", "none")]);
     let gc = raw
         .fields
@@ -2082,6 +2095,94 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         ferric_integrals::libint_version()
     );
     assert!(field("cargo_features").value.contains("mpi="));
+}
+
+/// Every environment variable named in the source of the crates an SCF runs
+/// through: each `"FERRIC_*"` literal (that is how `ConfigVar` descriptors and
+/// `env_name` constants spell them) plus every literal passed straight to
+/// `env::var` / `env::var_os`. Variables read through a key computed at run
+/// time (the MPI launcher hints in `ferric_core::parallel`) are not seen.
+fn environment_variables_named_in_scf_path_sources() -> BTreeSet<String> {
+    let crates = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
+    let mut found = BTreeSet::new();
+    let mut stack: Vec<PathBuf> = [
+        "ferric-core",
+        "ferric-integrals",
+        "ferric-scf",
+        "ferric-dft",
+        "ferric-pcm",
+        "ferric-quadrature",
+    ]
+    .iter()
+    .map(|c| crates.join(c).join("src"))
+    .collect();
+    let is_name_char = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            // The classification itself and this module's own test harness
+            // (whose variables only these tests read) would match themselves.
+            let own = path.ends_with("checkpoint/identity.rs") || path.ends_with("checkpoint/tests.rs");
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") || own {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for prefix in ["\"FERRIC_", "var(\"", "var_os(\""] {
+                for (at, _) in text.match_indices(prefix) {
+                    let start = at + prefix.len() - if prefix == "\"FERRIC_" { 7 } else { 0 };
+                    let name: String = text[start..].chars().take_while(|&c| is_name_char(c)).collect();
+                    // Only whole literals: `"FERRIC_X"`, not a `"FERRIC_X=1"` message.
+                    if text[start + name.len()..].starts_with('"') && name.len() > 1 {
+                        found.insert(name);
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Drift guard for the identity's environment coverage: a variable the SCF
+/// path reads must be compared ([`identity::ENV_SWITCHES`] or
+/// [`identity::ENV_RECORDED_AS_FIELD`]) or excluded with a reason
+/// ([`identity::ENV_NOT_IN_IDENTITY`]); a new, unclassified one fails here
+/// instead of letting a skip reuse state computed under another setting.
+/// Mutation (seen to fail): deleting `FERRIC_DF_LAYOUT` from `ENV_SWITCHES`.
+#[test]
+fn every_scf_path_environment_variable_is_classified() {
+    use super::identity::{ENV_NOT_IN_IDENTITY, ENV_RECORDED_AS_FIELD};
+    let mut classified: Vec<&str> = ENV_SWITCHES.iter().map(|(n, _)| *n).collect();
+    classified.extend(ENV_RECORDED_AS_FIELD.iter().map(|(n, _)| *n));
+    classified.extend(ENV_NOT_IN_IDENTITY.iter().map(|(n, _)| *n));
+    let unique: BTreeSet<&str> = classified.iter().copied().collect();
+    assert_eq!(unique.len(), classified.len(), "a variable is classified twice");
+    for (name, reason) in ENV_NOT_IN_IDENTITY {
+        assert!(!reason.trim().is_empty(), "{name}: an exclusion needs a reason");
+    }
+    // A field named as the variable's record must exist in the identity.
+    let s = iodomethane();
+    let identity = ScfIdentity::new(&s.mol, &s.basis, s.spin, &s.op, &s.config).unwrap();
+    for (variable, field) in ENV_RECORDED_AS_FIELD {
+        assert!(
+            identity.fields.iter().any(|f| f.name == field),
+            "{variable} is recorded as `{field}`, which the identity lacks"
+        );
+    }
+    let read = environment_variables_named_in_scf_path_sources();
+    assert!(read.contains("FERRIC_DF_LAYOUT"), "the scan found nothing: {read:?}");
+    let unclassified: Vec<&String> = read.iter().filter(|n| !unique.contains(n.as_str())).collect();
+    assert!(
+        unclassified.is_empty(),
+        "environment variables read on the SCF path but neither in the checkpoint \
+         identity nor excluded with a reason (checkpoint/identity.rs): {unclassified:?}"
+    );
+    // And no stale entries: a classified name the code no longer reads.
+    let stale: Vec<&&str> = unique.iter().filter(|n| !read.contains(**n)).collect();
+    assert!(stale.is_empty(), "classified but no longer read: {stale:?}");
 }
 
 // ------------------------------------------------------------ identity, continued

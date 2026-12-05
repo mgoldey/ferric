@@ -494,9 +494,11 @@ const ABSENT_IN_OLDER_FILES: [(&str, &str); 2] = [("jk_digest", "legacy"), ("gc_
 /// refusal costs a rerun, and a false accept costs a wrong number. `1` and `on`
 /// count as different.
 ///
-/// Left out on purpose: thread counts and memory budgets (unchecked by design),
-/// trace toggles, MPI band sizes, and `FERRIC_TEST_*`.
-const ENV_SWITCHES: [(&str, FieldClass); 11] = [
+/// Left out on purpose: [`ENV_NOT_IN_IDENTITY`], each with its reason. Every
+/// `FERRIC_*` variable the SCF-path crates read is in exactly one of this list,
+/// [`ENV_RECORDED_AS_FIELD`] and [`ENV_NOT_IN_IDENTITY`]
+/// (`checkpoint::tests::every_scf_path_environment_variable_is_classified`).
+pub(super) const ENV_SWITCHES: [(&str, FieldClass); 12] = [
     ("FERRIC_SCF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_UHF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_COMBINED_JK", FieldClass::Route),
@@ -512,9 +514,86 @@ const ENV_SWITCHES: [(&str, FieldClass); 11] = [
     // The k-panel width of the mixed-precision GEMM: it moves the last digits
     // of a mixed result (`ferric_core::gpu::precision`).
     ("FERRIC_GPU_MIXED_K_PANEL", FieldClass::Route),
+    // Pair- vs aux-major RI-JK tensors: `|ΔE| <= 6e-11` Ha, not bitwise
+    // (`df_pair::DF_LAYOUT`). Recorded parsed (`pair`/`aux`, unset = `pair`).
+    // A file written before this entry has no value for it and is refused on
+    // a skip: the unset default was `aux` before 2026-11-27 and `pair` after,
+    // so its absence names neither.
+    ("FERRIC_DF_LAYOUT", FieldClass::Route),
     // `FERRIC_JK_DIGEST` and `FERRIC_GC_KERNEL` are not here: the config
     // fields `jk_digest` and `gc_kernel` are recorded resolved, the variable
-    // included.
+    // included ([`ENV_RECORDED_AS_FIELD`]).
+];
+
+/// Variables the SCF path reads that the identity compares through another
+/// field, with that field's name: the field records the resolved setting.
+// Read only by the drift test; kept beside ENV_SWITCHES as the record.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 9] = [
+    ("FERRIC_JK_DIGEST", "jk_digest"),
+    ("FERRIC_GC_KERNEL", "gc_kernel"),
+    ("FERRIC_ERI_PRECISION", "eri_precision"),
+    ("FERRIC_ECP_BACKEND", "ecp_backend"),
+    ("FERRIC_LINDEP_THRESH", "lindep_thresh"),
+    ("FERRIC_GPU", "gpu_mode"),
+    ("FERRIC_GPU_PRESET", "gpu_mode"),
+    ("FERRIC_GPU_PRECISION", "precision"),
+    ("FERRIC_GPU_MIXED_KERNELS", "precision"),
+];
+
+/// Variables the SCF-path crates read that are deliberately NOT part of the
+/// identity, each with the reason. Adding a variable to the code without
+/// classifying it here, in [`ENV_SWITCHES`] or in [`ENV_RECORDED_AS_FIELD`]
+/// fails `every_scf_path_environment_variable_is_classified`.
+// Read only by the drift test; kept beside ENV_SWITCHES as the record.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 36] = [
+    // Threads: unchecked by design (blas_threads=1 is bitwise across counts;
+    // otherwise last-bit drift a rerun would reproduce anyway).
+    ("FERRIC_BLAS_THREADS", "thread count"),
+    ("RAYON_NUM_THREADS", "thread count"),
+    ("OPENBLAS_NUM_THREADS", "thread count"),
+    ("RUST_MIN_STACK", "thread stack size"),
+    // Memory budgets: unchecked by design (blocking only).
+    ("FERRIC_MEM_BUDGET_GB", "memory budget"),
+    ("FERRIC_OOC_BUDGET_GB", "memory budget"),
+    ("FERRIC_ERI3_BUDGET_GB", "memory budget"),
+    // MPI: the reduction band size and launcher hints.
+    ("FERRIC_REDUCE_BAND_BYTES", "MPI reduction band size"),
+    // Which device and when: the kernels chosen are in `gpu_mode`/`precision`.
+    ("FERRIC_GPU_DEVICE", "GPU device index"),
+    ("FERRIC_GPU_MEM_GB", "GPU memory budget"),
+    ("FERRIC_GPU_MIN_FLOPS", "GPU offload size cutover"),
+    // Bitwise identical either way (its equivalence test, rhf.rs).
+    ("FERRIC_SCF_JXC_OVERLAP", "bitwise-identical J/XC overlap"),
+    // Traces and debug output: print only.
+    ("FERRIC_TIMING", "trace"),
+    ("FERRIC_SCF_TRACE", "trace"),
+    ("FERRIC_ROHF_TRACE", "trace"),
+    ("FERRIC_CDFT_TRACE", "trace"),
+    ("FERRIC_TRAH_RHO_TRACE", "trace"),
+    ("FERRIC_MEM_TRACE", "trace"),
+    ("FERRIC_OOC_TRACE", "trace"),
+    ("FERRIC_GPU_TRACE", "trace"),
+    ("FERRIC_LINK_DEBUG", "trace"),
+    ("FERRIC_HI_DEBUG", "trace"),
+    // Post-SCF properties: they never touch the stored orbitals.
+    ("FERRIC_CHELPG_MARGIN", "post-SCF property grid"),
+    ("FERRIC_CHELPG_OUTER_CUTOFF", "post-SCF property grid"),
+    ("FERRIC_CHELPG_SPACING", "post-SCF property grid"),
+    ("FERRIC_CHELPG_VDW_SCALE", "post-SCF property grid"),
+    ("FERRIC_HIRSHFELD_MARGIN", "post-SCF property grid"),
+    ("FERRIC_HIRSHFELD_SPACING", "post-SCF property grid"),
+    ("FERRIC_RESP_RESTRAINT_B", "post-SCF property fit"),
+    ("FERRIC_RESP_RESTRAINT_WEIGHT", "post-SCF property fit"),
+    // Test and developer harnesses, never set in a production run.
+    ("FERRIC_TEST_FORCE_NO_G12", "test harness"),
+    ("FERRIC_XC_DUMP_XYZ", "developer dump harness"),
+    ("FERRIC_XC_DUMP_OUT", "developer dump harness"),
+    ("FERRIC_FROZEN_SRC", "test harness"),
+    ("FERRIC_FROZEN_REV", "test harness"),
+    // `env!` at build time: the libint version is its own field.
+    ("FERRIC_LIBINT_LINKAGE", "build-time constant"),
 ];
 
 /// The recorded value of one [`ENV_SWITCHES`] entry: the raw text, except
@@ -530,6 +609,12 @@ fn env_switch_value(name: &str) -> Option<String> {
     if name == crate::direct_jk::GC_ROTATE_ENV {
         if let Ok(setting) = crate::direct_jk::GcRotate::env_setting() {
             return Some(setting.as_str().to_string());
+        }
+    }
+    if name == "FERRIC_DF_LAYOUT" {
+        // The thread's test override included: it is the layout the run uses.
+        if let Ok(pair) = crate::df_pair::pair_layout_requested() {
+            return Some(if pair { "pair" } else { "aux" }.to_string());
         }
     }
     std::env::var(name).ok()
