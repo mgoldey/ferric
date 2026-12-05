@@ -315,7 +315,7 @@ fn u_ri_drpa_diagnostic_h_atom_matches_pyscf() {
 
     let chan_a = ferric_rpa::channel::RpaChannel::new(&ia.b_ov, &eps_occ_a, &eps_vir_a);
     let chan_b = ferric_rpa::channel::RpaChannel::new(&ib.b_ov, &eps_occ_b, &eps_vir_b);
-    let e_c = u_ri_drpa_energy(&chan_a, &chan_b, &freqs, &weights).unwrap();
+    let e_c = u_ri_drpa_energy(&chan_a, &chan_b, &freqs, &weights, None).unwrap();
 
     assert!(
         (e_c - (-0.0096018190)).abs() < 1e-5,

@@ -21,7 +21,19 @@ use crate::sternheimer::build_scale_factors;
 /// Returns `max(1, min(nfreq, budget / footprint))` — never over-throttles below
 /// one worker, never spawns more than there are frequencies. `~0.9 GB × active
 /// workers` was the hidden peak this bounds (M9).
-fn diag_worker_budget(naux: usize, nov: usize, n_spin: usize, nfreq: usize) -> usize {
+///
+/// `memory_budget_bytes` is the CALLER's explicit budget (`[memory] budget_gb`
+/// via `PdepRpaConfig::memory_budget_bytes`), resolved here. This read
+/// `resolve_budget_bytes(None)` until 2026-12-05, so the diagnostic sized its
+/// fan-out against the env/auto-detected ceiling (~0.8x available RAM) while
+/// every other stage of the same run honoured the user's narrower budget.
+fn diag_worker_budget(
+    naux: usize,
+    nov: usize,
+    n_spin: usize,
+    nfreq: usize,
+    memory_budget_bytes: Option<usize>,
+) -> usize {
     let bscaled = naux
         .saturating_mul(nov)
         .saturating_mul(8)
@@ -29,7 +41,7 @@ fn diag_worker_budget(naux: usize, nov: usize, n_spin: usize, nfreq: usize) -> u
     let eps = naux.saturating_mul(naux).saturating_mul(8);
     // eigh eigenvectors + workspace: treat as ~3× the dielectric matrix.
     let footprint = bscaled.saturating_add(eps.saturating_mul(4)).max(1);
-    let budget = ferric_core::memory::resolve_budget_bytes(None);
+    let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
     let by_budget = (budget / footprint).max(1);
     by_budget.min(nfreq.max(1))
 }
@@ -136,11 +148,15 @@ pub fn ri_drpa_eigenvalues(
 /// any Davidson/PDEP machinery. Used to localize bugs in the U-RPA stack
 /// — if the eigensolver path disagrees with this diagnostic, the bug is
 /// in eigensolving, not the spin-summed dielectric formula.
+///
+/// `memory_budget_bytes` bounds the frequency fan-out (see
+/// `diag_worker_budget`); pass the run's `PdepRpaConfig::memory_budget_bytes`.
 pub fn u_ri_drpa_energy(
     chan_a: &RpaChannel,
     chan_b: &RpaChannel,
     quad_freqs: &[f64],
     quad_weights: &[f64],
+    memory_budget_bytes: Option<usize>,
 ) -> Result<f64, FerricError> {
     use crate::sternheimer::build_scale_factors_with_prefactor;
     use crate::sternheimer::syrk_aat;
@@ -148,7 +164,7 @@ pub fn u_ri_drpa_energy(
     let naux = chan_a.b_ov.nrows();
     // Two spin channels contribute a b_scaled copy each; size on the larger nov.
     let nov = chan_a.b_ov.shape()[1].max(chan_b.b_ov.shape()[1]);
-    let max_workers = diag_worker_budget(naux, nov, 2, quad_freqs.len());
+    let max_workers = diag_worker_budget(naux, nov, 2, quad_freqs.len(), memory_budget_bytes);
 
     let contribs = par_map_capped(quad_freqs, quad_weights, max_workers, |omega, wk| {
         let mut eps_mat = Array2::<f64>::zeros((naux, naux));
@@ -184,19 +200,23 @@ pub fn u_ri_drpa_energy(
 }
 
 /// Compute the RI-dRPA correlation energy via frequency integration over the dielectric.
+///
+/// `memory_budget_bytes` bounds the frequency fan-out (see
+/// `diag_worker_budget`); pass the run's `PdepRpaConfig::memory_budget_bytes`.
 pub fn ri_drpa_energy(
     b_ov: &Array2<f64>,
     eps_occ: &[f64],
     eps_vir: &[f64],
     quad_freqs: &[f64],
     quad_weights: &[f64],
+    memory_budget_bytes: Option<usize>,
 ) -> Result<f64, FerricError> {
     // Each quadrature point is fully independent — parallelize over frequencies,
     // but cap the width so nfreq × (b_scaled + eps) stays within the memory
     // budget (M9: single spin channel here).
     let naux = b_ov.nrows();
     let nov = eps_occ.len() * eps_vir.len();
-    let max_workers = diag_worker_budget(naux, nov, 1, quad_freqs.len());
+    let max_workers = diag_worker_budget(naux, nov, 1, quad_freqs.len(), memory_budget_bytes);
     let contribs = par_map_capped(quad_freqs, quad_weights, max_workers, |omega, wk| {
         let evals = ri_drpa_eigenvalues(b_ov, eps_occ, eps_vir, omega)?;
         // ln det(I + Π) − tr(Π) where Π = −χ₀ ≥ 0
@@ -206,4 +226,28 @@ pub fn ri_drpa_energy(
     })?;
     let e_c: f64 = contribs.iter().sum();
     Ok(e_c / (2.0 * std::f64::consts::PI))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::diag_worker_budget;
+
+    /// The fan-out is sized from the CALLER's budget, not from the ambient
+    /// env/auto-detected one. naux = 100, nov = 1000, one spin: footprint
+    /// = 100*1000*8 + 4*100*100*8 = 1_120_000 bytes per worker.
+    ///
+    /// Mutation: restore `resolve_budget_bytes(None)` in `diag_worker_budget`
+    /// and both asserts below fail on any box with more than ~4.5 MB of
+    /// available RAM, because the auto-detected budget admits all 16 workers.
+    #[test]
+    fn worker_count_follows_the_callers_budget() {
+        let footprint = 100 * 1000 * 8 + 4 * 100 * 100 * 8;
+        assert_eq!(diag_worker_budget(100, 1000, 1, 16, Some(3 * footprint)), 3);
+        assert_eq!(diag_worker_budget(100, 1000, 1, 16, Some(footprint - 1)), 1);
+        // Never wider than the frequency count, however ample the budget.
+        assert_eq!(
+            diag_worker_budget(100, 1000, 1, 16, Some(usize::MAX / 2)),
+            16
+        );
+    }
 }

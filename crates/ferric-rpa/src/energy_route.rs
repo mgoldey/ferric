@@ -259,6 +259,7 @@ fn aux_basis_log_det_energy(
             eps_vir,
             &quad_freqs,
             &quad_weights,
+            config.memory_budget_bytes,
         )?)
     } else {
         None

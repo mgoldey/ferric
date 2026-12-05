@@ -205,7 +205,7 @@ fn main() {
             // Canonical reference on this same ω-grid.
             let t0 = Instant::now();
             let e_canon =
-                ri_drpa_energy(&inter.b_ov, &eps_occ, &eps_vir, &quad_freqs, &quad_weights)
+                ri_drpa_energy(&inter.b_ov, &eps_occ, &eps_vir, &quad_freqs, &quad_weights, None)
                     .unwrap();
             let t_canon = t0.elapsed().as_secs_f64();
 

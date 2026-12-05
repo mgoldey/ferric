@@ -1345,6 +1345,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
             &eps_vir,
             &quad_freqs,
             &quad_weights,
+            config.memory_budget_bytes,
         )?)
     } else {
         None
@@ -1581,6 +1582,7 @@ pub fn run_pdep_rpa_from_parts(
             eps_vir,
             &quad_freqs,
             &quad_weights,
+            config.memory_budget_bytes,
         )?)
     } else {
         None
@@ -2232,6 +2234,7 @@ fn u_pdep_rpa_core(
             &freq_chan_b,
             &quad_freqs,
             &quad_weights,
+            config.memory_budget_bytes,
         )?)
     } else {
         None
