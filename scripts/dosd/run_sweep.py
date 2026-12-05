@@ -21,6 +21,9 @@ Usage:
 import json, os, re, subprocess, sys, time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from atomic_json import atomic_write_json
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 RUNS = HERE / "runs"
@@ -61,9 +64,7 @@ def load_results():
 
 
 def save_results(d):
-    tmp = RESULTS.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(d, indent=2, sort_keys=True))
-    tmp.replace(RESULTS)  # atomic; safe to Ctrl-C between jobs
+    atomic_write_json(RESULTS, d)  # per-pid tmp + fsync + replace
 
 
 def key(mol, method, basis):
