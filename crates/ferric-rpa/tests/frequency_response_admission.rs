@@ -26,8 +26,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::properties::{
     frequency_response_plan, map_frequencies_for_test, molecular_dynamic_polarizability,
-    pdep_polarizability_becke, preflight_grid_path_for_test, response_kernel_scratch_elems,
-    ResponseShape, NOMINAL_FREQUENCY_WORKERS,
+    pdep_polarizability_becke, pdep_polarizability_becke_dynamic, preflight_grid_path_for_test,
+    response_kernel_scratch_elems, ResponseShape, NOMINAL_FREQUENCY_WORKERS,
 };
 use ferric_rpa::PdepRpaConfig;
 use ferric_scf::result::ScfResult;
@@ -227,6 +227,10 @@ fn min_admitted<T>(run: impl Fn(usize) -> Result<T, ferric_core::FerricError>) -
     hi
 }
 
+fn bits(t: &[[f64; 3]; 3]) -> [[u64; 3]; 3] {
+    t.map(|row| row.map(f64::to_bits))
+}
+
 const FREQS: [f64; 5] = [0.0, 0.25, 0.5, 1.0, 2.0];
 
 /// R3: the molecular α(iω) path. The smallest admitted budget is EXACTLY the
@@ -381,4 +385,34 @@ fn static_becke_plan_sits_below_the_energy_estimator_at_mid_size() {
             assert!(plan < old, "{obs_name}: plan {plan} B vs estimator {old} B");
         });
     }
+}
+
+/// R5: open-shell dynamic Becke. A run at the smallest admitted budget (a
+/// narrowed loop on a 4-thread pool) is bit-identical to the ample run (here
+/// the grid phase sets the minimum, well above the RI build's block size). The
+/// exact both-spin charge is pinned against the pool in
+/// `becke_plans_charge_the_pool.rs`.
+#[test]
+fn open_shell_becke_dynamic_narrowing_is_inert() {
+    let f = water(1, 2);
+    let run = |b: usize| {
+        pdep_polarizability_becke_dynamic(
+            &f.mol,
+            &f.obs,
+            &f.obs_bs,
+            &f.dfbs,
+            &f.scf,
+            Operator::coulomb(),
+            &cfg(Some(b)),
+            &FREQS,
+        )
+    };
+    pool(4, || {
+        let b_min = min_admitted(run);
+        let narrow = run(b_min).unwrap();
+        let ample = run(AMPLE).unwrap();
+        for (a, b) in narrow.iter().flatten().zip(ample.iter().flatten()) {
+            assert_eq!(bits(a), bits(b));
+        }
+    });
 }

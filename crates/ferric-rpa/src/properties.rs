@@ -798,48 +798,6 @@ pub fn pdep_polarizability_static_unrestricted(
 /// 16-17 GB anon-RSS reached the systemwide OOM killer three times on
 /// 2026-07-13.
 ///
-/// Extra co-resident bytes the open-shell branch of
-/// [`pdep_polarizability_becke_dynamic`] holds beyond what
-/// `preflight_grid_path` charges when called with `(nocc, nvir)` set to the
-/// LARGER spin channel (as that call site does — see the comment there).
-///
-/// `preflight_grid_path`/`estimate_peak_bytes` charge exactly one resident
-/// `naux·nov` buffer (the b_ov term) and one per-worker `naux·nov + naux²`
-/// scratch pair. The open-shell frequency loop actually holds BOTH spins'
-/// `b_ov` resident (properties.rs builds `inter_a` and `inter_b` and never
-/// drops either before the frequency loop runs) and, inside each worker's
-/// `map_init` closure, both `b_scaled_a` (naux·nov_a) and `b_scaled_b`
-/// (naux·nov_b) simultaneously, PLUS the accumulator `eps_mat` (naux²) and the
-/// transient `chi_s` (naux²) that is added into it once per spin — so a
-/// second live `naux²` buffer, not one. A prior version of this preflight's
-/// comment claimed "the per-worker frequency scratch is sized from one
-/// channel at a time"; that is contradicted by the `map_init` seed a few
-/// lines below it, which allocates a `(b_scaled_a, b_scaled_b)` PAIR — both
-/// buffers are written and read in the same loop body, not sequentially.
-///
-/// Measured at naux=1000, nov≈20000/spin, 12 workers (8 bytes/f64): charged
-/// total ≈2.18 GB, actual resident ≈4.35 GB — almost exactly double, not a
-/// rounding term.
-///
-/// Takes the SMALLER spin's `nov` (the larger one is already counted once by
-/// `preflight_grid_path`'s own `nov_max` term), so this is additive, not a
-/// double-count: total resident b_ov = `naux*(nov_max+nov_min)`, and the
-/// per-worker scratch is `naux*(nov_max+nov_min) + 2*naux²`.
-pub fn open_shell_dynamic_extra_bytes(naux: usize, nov_min: usize, n_workers: usize) -> usize {
-    const F64_BYTES: usize = 8;
-    let n_workers = n_workers.max(1);
-    // Second spin's resident b_ov (the first is already charged by the base
-    // estimate's `nov_max` term).
-    let extra_bov = naux.saturating_mul(nov_min).saturating_mul(F64_BYTES);
-    // Per worker: second spin's b_scaled (naux*nov_min) + the second live
-    // naux² buffer (chi_s, co-resident with eps_mat during the `+=`).
-    let extra_per_worker = naux
-        .saturating_mul(nov_min)
-        .saturating_add(naux.saturating_mul(naux))
-        .saturating_mul(F64_BYTES);
-    extra_bov.saturating_add(extra_per_worker.saturating_mul(n_workers))
-}
-
 /// Test-only re-export of [`preflight_grid_path`].
 ///
 /// `pub(crate)` is right for production -- no other crate has business
