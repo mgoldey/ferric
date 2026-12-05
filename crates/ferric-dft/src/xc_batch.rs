@@ -120,7 +120,7 @@ use ferric_core::error::FerricError;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::blas_threads::with_blas_threads;
 
-use crate::ao_grid::{eval_shell_and_grad, GtoEvalError, LocatedShell};
+use crate::ao_grid::{self, eval_shell_and_grad, AoEvalPlan, GtoEvalError, LocatedShell};
 use crate::density_on_grid::{DensityGrid, UksDensityGrid};
 use crate::grid::GridPoint;
 use crate::libxc::{FunctionalFamily, XcDef};
@@ -375,108 +375,15 @@ fn bisect(xyz: &[[f64; 3]], idx: &mut [u32], max_pts: usize, out: &mut Vec<Vec<u
     bisect(xyz, right, max_pts, out);
 }
 
-/// Largest sum of `|coefficient|` over the terms of any angular polynomial `A` of
-/// `ao_grid::eval_shell_and_grad` at each `l`, pure or Cartesian. Each monomial of
-/// degree `k` is at most `r^k` in size, so `|A| <= K r^l`. Read off the code; the
-/// largest are pure `d` `m=0` (2), pure `f` `m=0` (4), pure `g` `m=-2` (8.94).
-const ANGULAR_VALUE_BOUND: [f64; 5] = [1.0, 1.0, 2.0, 4.0, 9.0];
-/// The same for each `∂A/∂x_i`, so `|∂A| <= K r^(l-1)`. The largest are Cartesian
-/// `xx` and pure `d` `m=0` (2), pure `f` `m=0` in `∂z` (6), pure `g` `m=0` in `∂z`
-/// (16).
-const ANGULAR_GRAD_BOUND: [f64; 5] = [0.0, 1.0, 2.0, 6.0, 16.0];
-/// [`shell_screen_radius`] aims this far below the threshold. It has to exceed
-/// the rounding of the evaluator against the exact bound, a relative `1e-11` at
-/// most: `exp` is within an ulp, `r²` is off by 3u, which moves `exp(-a r²)` by at
-/// most `745 * 3u` before it underflows, and a shell of fewer than a thousand
-/// primitives adds under `1e-12`.
-const SCREEN_RADIUS_MARGIN: f64 = 1e-6;
-/// Takes the rounding of the box distance and of `r²` out of the comparison.
-pub(crate) const SCREEN_DIST2_MARGIN: f64 = 1e-12;
-/// Below this a term of the evaluator can lose all its precision to underflow.
-const SCREEN_MIN_THRESH: f64 = 1e-290;
-
-/// Upper bound at distance `r` on `|χ|` and `|∂χ|` of every function of `sh`.
-///
-/// With `R = Σ|c N e^(-a r²)|` and `D = Σ|c N a e^(-a r²)|`, `χ = rad A` and
-/// `∂_iχ = 2 drad d_i A + rad ∂_iA` give `|χ| <= K_v r^l R` and
-/// `|∂_iχ| <= 2 K_v r^(l+1) D + K_g r^(l-1) R`. `e` is clamped at the smallest
-/// normal so that an underflow cannot make the bound less than the true value.
-fn shell_bound_at(sh: &OwnedShell, r: f64) -> f64 {
-    let l = sh.l as usize;
-    let pi = std::f64::consts::PI;
-    let dbl_fact: f64 = [1.0, 1.0, 3.0, 15.0, 105.0][l];
-    let (mut rad, mut drad) = (0.0_f64, 0.0_f64);
-    for (a, c) in sh.exponents.iter().zip(&sh.coefficients) {
-        let n = (2.0 * a / pi).powf(0.75) * (4.0 * a).powi(sh.l).sqrt() / dbl_fact.sqrt();
-        let t = c.abs() * n * (-a * r * r).exp().max(f64::MIN_POSITIVE);
-        rad += t;
-        drad += a * t;
-    }
-    let rl = r.powi(sh.l);
-    let value = ANGULAR_VALUE_BOUND[l] * rl * rad;
-    let lower = if l > 0 {
-        ANGULAR_GRAD_BOUND[l] * r.powi(sh.l - 1) * rad
-    } else {
-        0.0
-    };
-    value.max(2.0 * ANGULAR_VALUE_BOUND[l] * rl * r * drad + lower)
-}
-
-/// Upper bound at distance `r` on `|χ|`, `|∂χ|` AND every `|∂_i∂_jχ|` of `sh`
-/// — the AO-Hessian twin of [`shell_bound_at`], for the XC nuclear gradient,
-/// which contracts `∂²χ` and so cannot screen on value + gradient alone (a
-/// tight shell's Hessian outruns its gradient by `~2 a r` in the tail).
-///
-/// With `D2 = Σ|c N a² e^(-a r²)|`, `∂_i∂_jχ = 4 rad'' d_i d_j A + 2 rad' δ_ij A
-/// + 2 rad' (d_i ∂_jA + d_j ∂_iA) + rad ∂_i∂_jA` gives
-/// `|∂²χ| <= 4 K_v r^(l+2) D2 + 2 K_v r^l D + 4 K_g r^l D + K_h r^(l-2) R`.
-/// `K_h = l(l-1) K_v`: a degree-`l` monomial's second derivative carries a
-/// factor of at most `l(l-1)` and degree `l-2`, so `Σ|coef|` times that bounds
-/// every second derivative of the angular polynomial.
-fn shell_hess_bound_at(sh: &OwnedShell, r: f64) -> f64 {
-    let l = sh.l as usize;
-    let pi = std::f64::consts::PI;
-    let dbl_fact: f64 = [1.0, 1.0, 3.0, 15.0, 105.0][l];
-    let (mut rad, mut drad, mut d2rad) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for (a, c) in sh.exponents.iter().zip(&sh.coefficients) {
-        let n = (2.0 * a / pi).powf(0.75) * (4.0 * a).powi(sh.l).sqrt() / dbl_fact.sqrt();
-        let t = c.abs() * n * (-a * r * r).exp().max(f64::MIN_POSITIVE);
-        rad += t;
-        drad += a * t;
-        d2rad += a * a * t;
-    }
-    let kv = ANGULAR_VALUE_BOUND[l];
-    let kg = ANGULAR_GRAD_BOUND[l];
-    let kh = (l * l.saturating_sub(1)) as f64 * kv;
-    let rl = r.powi(sh.l);
-    let hess_low = if l >= 2 {
-        kh * r.powi(sh.l - 2) * rad
-    } else {
-        0.0
-    };
-    let hess =
-        4.0 * kv * rl * r * r * d2rad + 2.0 * kv * rl * drad + 4.0 * kg * rl * drad + hess_low;
-    shell_bound_at(sh, r).max(hess)
-}
-
-/// A distance beyond which no value or gradient component of `sh`, as
-/// `eval_shell_and_grad` computes it, exceeds `thresh`. `INFINITY` says nothing
-/// is known, so the shell is always evaluated.
-///
-/// Every term of [`shell_bound_at`] is `r^k e^(-a r²)` with `k <= l + 1`, which
-/// decreases for `r >= √(k / 2a)`. So from `√((l+1) / 2 a_min)` outward the bound
-/// decreases, and a radius at which it is below the target holds for all larger
-/// distances. Below that floor it may still rise, which is why the search never
-/// goes there.
+/// A distance beyond which no value or gradient component of `sh` exceeds
+/// `thresh` ([`ao_grid::shell_screen_radius`]); `INFINITY` when nothing is known.
 fn shell_screen_radius(sh: &OwnedShell, thresh: f64) -> f64 {
-    screen_radius_with(sh, thresh, 1, shell_bound_at)
+    ao_grid::shell_screen_radius(&sh.located(), thresh)
 }
 
-/// [`shell_screen_radius`] for [`shell_hess_bound_at`]: beyond it no value,
-/// gradient or Hessian component exceeds `thresh`. Its terms reach `r^(l+2)`,
-/// hence the `l + 2` monotonicity floor.
+/// The same for value, gradient AND Hessian ([`ao_grid::shell_screen_radius_hess`]).
 fn shell_screen_radius_hess(sh: &OwnedShell, thresh: f64) -> f64 {
-    screen_radius_with(sh, thresh, 2, shell_hess_bound_at)
+    ao_grid::shell_screen_radius_hess(&sh.located(), thresh)
 }
 
 /// Squared [`shell_screen_radius_hess`] of each shell: the prefilter of the XC
@@ -486,46 +393,6 @@ pub(crate) fn shell_screen_radii2_hess(shells: &[OwnedShell], thresh: f64) -> Ve
         .iter()
         .map(|sh| shell_screen_radius_hess(sh, thresh).powi(2))
         .collect()
-}
-
-/// The radius search shared by the value/gradient and Hessian bounds: `extra`
-/// is the largest power of `r` above `l` among the bound's terms.
-fn screen_radius_with(
-    sh: &OwnedShell,
-    thresh: f64,
-    extra: i32,
-    bound: fn(&OwnedShell, f64) -> f64,
-) -> f64 {
-    let valid = (0..=4).contains(&sh.l)
-        && thresh >= SCREEN_MIN_THRESH
-        && thresh.is_finite()
-        && sh.exponents.iter().all(|a| a.is_finite() && *a > 0.0)
-        && sh.coefficients.iter().all(|c| c.is_finite());
-    if !valid {
-        return f64::INFINITY;
-    }
-    let target = thresh * (1.0 - SCREEN_RADIUS_MARGIN);
-    let a_min = sh.exponents.iter().copied().fold(f64::INFINITY, f64::min);
-    let floor = (f64::from(sh.l + extra) / (2.0 * a_min)).sqrt();
-    if bound(sh, floor) <= target {
-        return floor;
-    }
-    let (mut lo, mut hi) = (floor, floor * 2.0);
-    while bound(sh, hi) > target {
-        (lo, hi) = (hi, hi * 2.0);
-        if !hi.is_finite() || hi > 1e9 {
-            return f64::INFINITY;
-        }
-    }
-    for _ in 0..60 {
-        let mid = 0.5 * (lo + hi);
-        if bound(sh, mid) <= target {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    hi
 }
 
 /// Squared [`shell_screen_radius`] of each shell, the form [`screen_batch`] reads.
@@ -574,18 +441,7 @@ fn shell_significant(sh: &OwnedShell, pts: &[[f64; 3]], thresh: f64) -> Result<b
     Ok(false)
 }
 
-/// Bounding box of `pts`. NaN coordinates are ignored, as `f64::max` ignores them
-/// in the screening value.
-pub(crate) fn points_box(pts: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in pts {
-        for a in 0..3 {
-            lo[a] = lo[a].min(p[a]);
-            hi[a] = hi[a].max(p[a]);
-        }
-    }
-    (lo, hi)
-}
+pub(crate) use ao_grid::points_box;
 
 /// Indices of the shells significant on `pts`: `max(|χ|, |∂xχ|, |∂yχ|, |∂zχ|)`
 /// over the points and the shell's functions strictly exceeds `thresh`.
@@ -620,19 +476,8 @@ pub(crate) fn screen_batch(
 /// further from the box `(lo, hi)` than its screening radius (`radius2`
 /// squared), i.e. when the shell provably fails the screen on every point
 /// inside the box.
-pub(crate) fn within_screen_radius(
-    sh: &OwnedShell,
-    radius2: f64,
-    (lo, hi): ([f64; 3], [f64; 3]),
-) -> bool {
-    let mut d2 = 0.0_f64;
-    for a in 0..3 {
-        let e = (lo[a] - sh.center[a]).max(sh.center[a] - hi[a]).max(0.0);
-        d2 += e * e;
-    }
-    // Written as `!(d2 > r)` so a NaN distance keeps the shell (it is then
-    // evaluated), as the screen always did.
-    !(d2 > radius2 * (1.0 + SCREEN_DIST2_MARGIN))
+pub(crate) fn within_screen_radius(sh: &OwnedShell, radius2: f64, bx: ([f64; 3], [f64; 3])) -> bool {
+    ao_grid::within_screen_radius(sh.center, radius2, bx)
 }
 
 /// Functions of the shells that pass the radius prefilter on `pts`: an upper
@@ -655,11 +500,12 @@ fn prefilter_funcs(shells: &[OwnedShell], radii2: &[f64], pts: &[[f64; 3]], thre
 /// active function (shells in `active` order, functions within a shell in
 /// order), column blocks `[χ | ∂xχ | ∂yχ | ∂zχ]`, each `nb` wide. Serial.
 ///
-/// Values are bit-identical to the dense
-/// [`crate::ao_grid::eval_basis_and_grad_on_points_unchecked`]: same per-shell
-/// function, same `p - center` offsets, same zeroed scratch.
+/// `plan` is [`AoEvalPlan::new`] of the grid's shells, so `active` indexes
+/// both. Values are bit-identical to the dense
+/// [`crate::ao_grid::eval_basis_and_grad_on_points_unchecked`] and to
+/// [`eval_shell_and_grad`] (see [`AoEvalPlan`]).
 pub(crate) fn eval_batch_ao(
-    shells: &[OwnedShell],
+    plan: &AoEvalPlan,
     active: &[u32],
     nact: usize,
     pts: &[[f64; 3]],
@@ -670,37 +516,23 @@ pub(crate) fn eval_batch_ao(
     let a = ao
         .as_slice_mut()
         .expect("freshly allocated Array2 is contiguous");
-    let mut buf = [0.0f64; 15];
-    let mut gbuf: [[f64; 15]; 3] = [[0.0; 15]; 3];
+    // First compact row of each active shell.
+    let mut rows = Vec::with_capacity(active.len());
     let mut row0 = 0usize;
     for &si in active {
-        let sh = &shells[si as usize];
-        let loc = sh.located();
-        let n = sh.nfunc;
-        for (g, p) in pts.iter().enumerate() {
-            buf.fill(0.0);
-            for row in gbuf.iter_mut() {
-                row.fill(0.0);
-            }
-            eval_shell_and_grad(
-                &loc,
-                p[0] - sh.center[0],
-                p[1] - sh.center[1],
-                p[2] - sh.center[2],
-                &mut buf[..n],
-                &mut gbuf,
-            )?;
-            for i in 0..n {
-                let base = (row0 + i) * ld;
-                a[base + g] = buf[i];
-                a[base + nb + g] = gbuf[0][i];
-                a[base + 2 * nb + g] = gbuf[1][i];
-                a[base + 3 * nb + g] = gbuf[2][i];
-            }
-        }
-        row0 += n;
+        rows.push(row0);
+        row0 += plan.nfunc(si as usize);
     }
     debug_assert_eq!(row0, nact);
+    plan.eval_values_and_grad(active, pts, |k, g, v, gr| {
+        for (i, &x) in v.iter().enumerate() {
+            let base = (rows[k] + i) * ld;
+            a[base + g] = x;
+            a[base + nb + g] = gr[0][i];
+            a[base + 2 * nb + g] = gr[1][i];
+            a[base + 3 * nb + g] = gr[2][i];
+        }
+    })?;
     Ok(ao)
 }
 
@@ -1356,7 +1188,12 @@ pub(crate) struct ScreenedGrid {
     /// Points this grid integrates: the whole grid on one rank, the owned
     /// points under MPI distribution (see `ranks`).
     npts: usize,
+    /// The grid's shells (read by tests; production evaluates through `plan`).
+    #[cfg_attr(not(test), allow(dead_code))]
     shells: Vec<OwnedShell>,
+    /// `shells` prepared for evaluation (same indices): every AO block is
+    /// evaluated through it.
+    plan: AoEvalPlan,
     /// The ranks the batches are distributed over (`size == 1`: not
     /// distributed) and the ONE reduction every integration ends with.
     ranks: ParallelContext,
@@ -1472,10 +1309,12 @@ impl ScreenedGrid {
                 })
             })
             .collect::<Result<Vec<_>, GtoEvalError>>()?;
+        let plan = AoEvalPlan::new(&shells.iter().map(OwnedShell::located).collect::<Vec<_>>());
         Ok(Self {
             nbf,
             npts: local.as_ref().map_or(grid.len(), Vec::len),
             shells,
+            plan,
             ranks: *ranks,
             local,
             npts_global: grid.len(),
@@ -1621,7 +1460,7 @@ impl ScreenedGrid {
     fn eval_batch(&self, bi: usize, grid: &[GridPoint]) -> Result<Array2<f64>, GtoEvalError> {
         let b = &self.batches[bi];
         let pts: Vec<[f64; 3]> = b.idx.iter().map(|&i| grid[i as usize].xyz).collect();
-        eval_batch_ao(&self.shells, &b.shells, b.funcs.len(), &pts)
+        eval_batch_ao(&self.plan, &b.shells, b.funcs.len(), &pts)
     }
 
     fn batch_ao(
@@ -3619,7 +3458,7 @@ mod tests {
                 let nb = b.idx.len();
                 let ao = &sg.ao.as_ref().unwrap()[bi];
                 let t_ao = best(&mut || {
-                    let blk = eval_batch_ao(&sg.shells, &b.shells, b.funcs.len(), &pts);
+                    let blk = eval_batch_ao(&sg.plan, &b.shells, b.funcs.len(), &pts);
                     std::hint::black_box(blk).unwrap();
                 });
                 let sub = din.gather(&b.funcs);
