@@ -1499,8 +1499,8 @@ mod tests {
     /// O(1e-2), so a rounding-level change in `A` moves them ~1e-13).
     ///
     /// Mutations seen to fail (applied, run, restored): the scale built at
-    /// ω = 1 instead of 0; the panelled branch taken with `w - 1` columns of
-    /// a `w`-column scratch (a dropped column block).
+    /// ω = 1 instead of 0; the panelled branch dropping the last `ia`
+    /// column of `B` (fails only the panelled case).
     #[test]
     fn syrk_static_eigensolve_matches_the_operator_route() {
         let _env_guard = crate::TEST_BUDGET_ENV_LOCK
