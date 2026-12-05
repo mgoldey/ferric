@@ -652,6 +652,9 @@ pub(crate) struct OpenShellJk<'a> {
     /// The ΔD schedule of the pluggable exchange builder
     /// ([`crate::fock_assembly::DeltaFock`], channels `K_α`, `K_β`).
     pub(crate) k_delta: crate::fock_assembly::DeltaFock,
+    /// The same schedule for the DirectJ beside a ΔD-fed pluggable K (one
+    /// channel, the total density): on exactly when `k_delta` is.
+    pub(crate) j_delta: crate::fock_assembly::DeltaFock,
     /// The iteration [`Self::begin_iteration`] last started.
     k_iter: usize,
     pub(crate) j_buf: Array2<f64>,
@@ -774,6 +777,7 @@ impl<'a> OpenShellJk<'a> {
             _incore: incore,
             incremental_direct,
             d_last_fock: None,
+            j_delta: crate::fock_assembly::DeltaFock::new(k_delta.enabled()),
             k_delta,
             k_iter: 0,
             j_buf: Array2::<f64>::zeros((n, n)),
@@ -883,7 +887,12 @@ impl<'a> OpenShellJk<'a> {
             dfj.build(d_total, &mut self.j_buf)?;
         } else {
             let dj = self.direct_j.as_mut().expect("DirectJ built before loop");
-            self.total_quartets += dj.build(d_total, &mut self.j_buf)?;
+            self.total_quartets += self.j_delta.build(
+                self.k_iter,
+                &[d_total],
+                &mut [&mut self.j_buf],
+                |src, out| dj.build(src, out),
+            )?;
         }
         Ok(())
     }

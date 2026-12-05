@@ -1272,6 +1272,11 @@ pub(crate) struct DeltaFock {
 }
 
 impl DeltaFock {
+    /// Whether this schedule ever builds from ΔD.
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub(crate) fn new(enabled: bool) -> Self {
         DeltaFock {
             enabled,
@@ -1660,6 +1665,20 @@ mod delta_fock_tests {
     /// iterations, plus whether iteration 9 (a full rebuild) is bitwise the
     /// fresh build.
     fn drive(kb: &mut dyn KBuilder, ds: &[Array2<f64>]) -> (f64, bool) {
+        drive_with(
+            |src, out| {
+                kb.update_density(src);
+                kb.build(src, out)
+            },
+            ds,
+        )
+    }
+
+    /// [`drive`] for any linear build (`build(D, out)` overwrites `out`).
+    fn drive_with(
+        mut b: impl FnMut(&Array2<f64>, &mut Array2<f64>) -> Result<usize, FerricError>,
+        ds: &[Array2<f64>],
+    ) -> (f64, bool) {
         let n = ds[0].nrows();
         let mut delta = DeltaFock::new(true);
         let mut worst = 0.0f64;
@@ -1668,15 +1687,9 @@ mod delta_fock_tests {
             let iter = i + 1;
             let incremental = delta.incremental(iter);
             let mut k_acc = Array2::<f64>::zeros((n, n));
-            delta
-                .build(iter, &[d], &mut [&mut k_acc], |src, out| {
-                    kb.update_density(src);
-                    kb.build(src, out)
-                })
-                .unwrap();
+            delta.build(iter, &[d], &mut [&mut k_acc], &mut b).unwrap();
             let mut k_full = Array2::<f64>::zeros((n, n));
-            kb.update_density(d);
-            kb.build(d, &mut k_full).unwrap();
+            b(d, &mut k_full).unwrap();
             let diff = (&k_acc - &k_full)
                 .iter()
                 .fold(0.0f64, |m, v| m.max(v.abs()));
@@ -1694,6 +1707,21 @@ mod delta_fock_tests {
         (2..=10)
             .map(|k| mid_scf_density(mol, prep, bounds, k))
             .collect()
+    }
+
+    /// The DirectJ beside LinK (item c): J from accumulated ΔD equals J from
+    /// the full density to round-off on the same schedule.
+    #[test]
+    fn delta_fock_direct_j_matches_full_build_at_mid_scf() {
+        use crate::fock::JBuilder;
+        let (mol, prep, bounds) = setup();
+        let ds = densities(&mol, &prep, &bounds);
+        let ctx = ParallelContext::default();
+        let mut dj = crate::direct_j::DirectJ::new(&ctx, &prep, &bounds, 1e-12, usize::MAX);
+        let (worst, bitwise) = drive_with(|s, o| dj.build(s, o), &ds);
+        eprintln!("DirectJ: max|J_acc - J_full| over incremental iterations = {worst:.3e}");
+        assert!(worst < 1e-10, "DirectJ ΔD accumulation off by {worst:.3e}");
+        assert!(bitwise);
     }
 
     #[test]

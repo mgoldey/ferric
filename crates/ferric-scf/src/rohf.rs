@@ -1103,6 +1103,7 @@ fn solve_rohf_impl(
             (st.d_a, st.d_b) = build_rohf_densities(&st.c, nocc_double, nocc_open);
             jk.d_last_fock = None;
             jk.k_delta.invalidate();
+            jk.j_delta.invalidate();
         }
         ctx.check_interrupted()?;
         let direct_incremental = jk.begin_iteration(iter);

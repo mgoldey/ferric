@@ -2829,6 +2829,9 @@ struct RhfJk<'a> {
     /// The ΔD schedule of the pluggable exchange builder (LinK, COSX):
     /// [`crate::fock_assembly::DeltaFock`], one channel.
     k_delta: crate::fock_assembly::DeltaFock,
+    /// The same schedule for the DirectJ beside a ΔD-fed pluggable K (LinK
+    /// with exact Coulomb): on exactly when `k_delta` is.
+    j_delta: crate::fock_assembly::DeltaFock,
     total_quartets: usize,
 }
 
@@ -3003,6 +3006,7 @@ impl<'a> RhfJk<'a> {
             k_buf: Array2::<f64>::zeros((n, n)),
             vxc_buf,
             d_last_fock: None,
+            j_delta: crate::fock_assembly::DeltaFock::new(k_delta.enabled()),
             k_delta,
             total_quartets: 0,
         })
@@ -3060,7 +3064,11 @@ impl<'a> RhfJk<'a> {
             e_xc_joined
         } else if self.k_builder.is_some() {
             let dj = self.direct_j.as_mut().expect("DirectJ built before loop");
-            self.total_quartets += dj.build(d, &mut self.j_buf)?;
+            self.total_quartets +=
+                self.j_delta
+                    .build(iter, &[d], &mut [&mut self.j_buf], |src, out| {
+                        dj.build(src, out)
+                    })?;
             self.build_pluggable_k(iter, d)?;
             if crate::link_k::link_debug() {
                 link_debug_check(inp, iter, d, &self.k_buf)?;
