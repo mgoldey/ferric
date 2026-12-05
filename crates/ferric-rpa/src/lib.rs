@@ -378,6 +378,16 @@ pub struct PdepRpaResult {
     pub route: RpaEnergyRoute,
 }
 
+impl PdepRpaResult {
+    /// The dimension of the static problem (the dressed auxiliary basis
+    /// size), i.e. how many eigenpotentials there were to keep:
+    /// `dressed_eigenvectors.nrows()`. `eigenvalues_static` holds only the
+    /// KEPT modes, so its length is `n_eigenpotentials`, not this.
+    pub fn n_aux_modes(&self) -> usize {
+        self.dressed_eigenvectors.nrows()
+    }
+}
+
 impl std::fmt::Display for PdepRpaResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -774,35 +784,9 @@ pub fn run_pdep_rpa_fitted(
     fit: &RiFit,
 ) -> Result<PdepRpaResult, FerricError> {
     check_fit_supported(fit, config, mol.atoms.len(), "PDEP-RPA")?;
-    // Bound at FUNCTION scope: the planes stay resident through the whole
+    // Bound at FUNCTION scope: the planes stay resident through
+    // `compute_rpa_intermediates` and the whole
     // `run_pdep_rpa_from_intermediates` solve below.
-    let (pool_charge, inter) = closed_shell_intermediates(mol, obs, dfbs, op, rhf, config, fit)?;
-    run_pdep_rpa_from_intermediates_panelled(
-        &inter,
-        mol,
-        obs,
-        dfbs,
-        op,
-        rhf,
-        (config, pool_charge.freq),
-    )
-}
-
-/// The static route's preflight ([`preflight_check_closed_shell`] on
-/// [`budget::EnergyRoutePlanes::StaticEigenbasis`]) and the closed-shell RI
-/// intermediates under `fit`: the front half of [`run_pdep_rpa_fitted`],
-/// shared with the keep-all energy route (`energy_route`), whose fallback is
-/// the static route on these same intermediates. The returned charge must be
-/// held for the whole solve.
-pub(crate) fn closed_shell_intermediates(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
-    rhf: &ScfResult,
-    config: &PdepRpaConfig,
-    fit: &RiFit,
-) -> Result<(RpaPoolCharge, ferric_mp2::rimp2::RpaIntermediates), FerricError> {
     let pool_charge = preflight_check_closed_shell(
         mol,
         obs,
@@ -822,7 +806,15 @@ pub(crate) fn closed_shell_intermediates(
     let _t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
     let inter = compute_rpa_intermediates_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, fit)?;
     _t_setup.end();
-    Ok((pool_charge, inter))
+    run_pdep_rpa_from_intermediates_panelled(
+        &inter,
+        mol,
+        obs,
+        dfbs,
+        op,
+        rhf,
+        (config, pool_charge.freq),
+    )
 }
 
 /// Output of the Davidson/Lanczos eigensolve stage (Steps 1-5 of

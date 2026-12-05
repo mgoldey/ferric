@@ -21,27 +21,19 @@
 //! [`run_pdep_rpa_energy`] takes the second route when the configuration asks
 //! for the energy only with `trunc_thresh <= 0`, and the first otherwise.
 //!
-//! # A positive threshold that drops nothing
-//!
-//! With `trunc_thresh > 0` (the PDEP default `1e-4`) and an otherwise
-//! energy-only configuration on the dense Lanczos eigensolve, the aux route
-//! still runs when it can PROVE that the threshold drops no mode: the
-//! smallest quadrature node's `ε̃(iω_min)` is assembled first and
-//! `Π(iω_min) − (trunc_thresh + margin)·I` is Cholesky-factored
-//! (`energy::eval_trace_log_summands_aux_certified`; `Π(iω) ⪯ Π(0)`, so
-//! success bounds every static mode). That node's summand is kept and the
-//! other nodes follow on the aux route. When the factorization fails, the run
-//! continues on the static route exactly as before, having spent one
-//! `ε̃(iω)` assembly.
-//!
-//! Whether a threshold drops anything depends on the system. Measured:
-//! `λ_min(0) − 1` at −3e-16 on water/cc-pVDZ with and without frozen core,
-//! 5.7e-7 on n-octane and 6.1e-7 on n-hexadecane at cc-pVDZ/cc-pVDZ-RI with
-//! frozen core (2026-11-14), so those truncate at `1e-4`; n-dodecane at
-//! cc-pVDZ/cc-pVDZ-RI all-electron keeps 848 of 848 modes at `1e-4`
-//! (2026-12-05), and there the eigensolve was 45-55% of the RPA stage.
+//! A positive threshold keeps the static route even when it would drop nothing:
+//! `Π(0)` is close to singular in practice (`λ_min(0) − 1` measured at
+//! −3e-16 on water/cc-pVDZ with and without frozen core, 5.7e-7 on n-octane
+//! and 6.1e-7 on n-hexadecane at cc-pVDZ/cc-pVDZ-RI, 2026-11-14; 9.1e-7 on
+//! n-dodecane all-electron, naux 1036 of which 848 clear `1e-4`, 2026-12-05),
+//! so a test that every mode clears the default `1e-4` would fail on every
+//! system and cost one more `ε̃` build. Built and measured 2026-12-05 as a
+//! Cholesky certificate at the smallest node: it failed at n-dodecane and
+//! cost 0.11-0.15 s per run, so it was withdrawn. (The CLI printed that run
+//! as "848 / 848" kept: the denominator was the kept list's own length;
+//! [`PdepRpaResult::n_aux_modes`] is the total now.)
 
-use crate::config::{Chi0Backend, Chi0Sparsity, Eigensolver, PdepRpaConfig};
+use crate::config::{Chi0Backend, Chi0Sparsity, PdepRpaConfig};
 use crate::{energy, quadrature, PdepRpaResult};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -142,39 +134,21 @@ impl RpaEnergyRoute {
     }
 }
 
-/// How an energy-only closed-shell run of `config` is evaluated, decided from
-/// the configuration alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RoutePlan {
-    /// The aux-basis log-det route: nothing is truncated.
-    Aux,
-    /// `trunc_thresh > 0` is the only obstacle: certify that it drops nothing
-    /// and take the aux route, else the static route.
-    CertifyKeepAll,
-    /// The static-eigenbasis route, for the reason given.
-    Static(&'static str),
-}
-
-fn route_plan(config: &PdepRpaConfig, n_atoms: usize) -> RoutePlan {
+/// Why `config` must keep the static-eigenbasis route, decided from the
+/// configuration alone; `None` when the aux-basis log-det route may run.
+fn static_route_required(config: &PdepRpaConfig, n_atoms: usize) -> Option<&'static str> {
     if config.need_eigenvalues_freq {
-        RoutePlan::Static("the caller asked for the per-frequency eigenvalues")
+        Some("the caller asked for the per-frequency eigenvalues")
     } else if config.need_inv_dielectric_freq {
-        RoutePlan::Static("the caller asked for the inverse-dielectric stack")
+        Some("the caller asked for the inverse-dielectric stack")
     } else if !matches!(config.chi0_backend, Chi0Backend::Dense) {
-        RoutePlan::Static("the Laplace chi0 backend has no aux-basis evaluator")
+        Some("the Laplace chi0 backend has no aux-basis evaluator")
     } else if !matches!(config.chi0_sparsity.resolve(n_atoms), Chi0Sparsity::Dense) {
-        RoutePlan::Static("chi0_sparsity selects the Boys-screened eigensolve")
+        Some("chi0_sparsity selects the Boys-screened eigensolve")
     } else if config.trunc_thresh > 0.0 {
-        // The certificate stands in for the dense eigh's mode count; the
-        // Davidson eigensolve converges its modes only to a tolerance, so its
-        // runs keep the route they were written for.
-        if matches!(config.eigensolver, Eigensolver::Lanczos) && config.trunc_thresh.is_finite() {
-            RoutePlan::CertifyKeepAll
-        } else {
-            RoutePlan::Static("trunc_thresh > 0 with the Davidson eigensolve")
-        }
+        Some("trunc_thresh > 0 truncates the static modes")
     } else {
-        RoutePlan::Aux
+        None
     }
 }
 
@@ -198,9 +172,7 @@ pub fn run_pdep_rpa_energy_on(
 
 /// Energy-only closed-shell PDEP-RPA: [`crate::run_pdep_rpa`]'s energy, by the
 /// aux-basis log-det route when the configuration asks for the energy only
-/// with `trunc_thresh <= 0`, the dense χ₀ backend and dense sparsity, or with
-/// `trunc_thresh > 0` on the Lanczos eigensolve when the keep-all certificate
-/// proves the threshold drops nothing (see the module doc); else by
+/// with `trunc_thresh <= 0`, the dense χ₀ backend and dense sparsity, else by
 /// [`crate::run_pdep_rpa`] itself (the reason goes to stderr).
 ///
 /// For a caller that reads `e_rpa` (and `e_rpa_dft_diag`) only: on the
@@ -214,31 +186,9 @@ pub fn run_pdep_rpa_energy(
     rhf: &ScfResult,
     config: &PdepRpaConfig,
 ) -> Result<PdepRpaResult, FerricError> {
-    match route_plan(config, mol.atoms.len()) {
-        RoutePlan::Static(reason) => {
-            note_static_route(reason);
-            return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
-        }
-        RoutePlan::CertifyKeepAll => {
-            // The static route's preflight and intermediates (a fallback must
-            // be what `run_pdep_rpa` runs), then the certificate.
-            let (pool_charge, inter) = crate::closed_shell_intermediates(
-                mol,
-                obs,
-                dfbs,
-                op,
-                rhf,
-                config,
-                &ferric_mp2::omega_ri::RiFit::Coulomb,
-            )?;
-            return keep_all_or_static(
-                &inter,
-                (mol, obs, dfbs, op, rhf),
-                (config, pool_charge.freq),
-                true,
-            );
-        }
-        RoutePlan::Aux => {}
+    if let Some(reason) = static_route_required(config, mol.atoms.len()) {
+        note_static_route(reason);
+        return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
     }
     let pool_charge = crate::preflight_check_closed_shell(
         mol,
@@ -301,27 +251,22 @@ pub(crate) fn energy_from_intermediates_panelled(
     note: bool,
 ) -> Result<PdepRpaResult, FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
-    match route_plan(config, mol.atoms.len()) {
-        RoutePlan::Static(reason) => {
-            if note {
-                note_static_route(reason);
-            }
-            crate::run_pdep_rpa_from_intermediates_panelled(
-                inter,
-                mol,
-                obs,
-                dfbs,
-                op,
-                rhf,
-                (config, freq),
-            )
+    if let Some(reason) = static_route_required(config, mol.atoms.len()) {
+        if note {
+            note_static_route(reason);
         }
-        RoutePlan::CertifyKeepAll => keep_all_or_static(inter, sys, (config, freq), note),
-        RoutePlan::Aux => {
-            let (eps_occ, eps_vir) = active_energies(inter, rhf);
-            aux_basis_log_det_energy(inter, eps_occ, eps_vir, config, freq)
-        }
+        return crate::run_pdep_rpa_from_intermediates_panelled(
+            inter,
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            (config, freq),
+        );
     }
+    let (eps_occ, eps_vir) = active_energies(inter, rhf);
+    aux_basis_log_det_energy(inter, eps_occ, eps_vir, config, freq)
 }
 
 /// The active occupied and virtual orbital energies of `inter`.
@@ -331,54 +276,6 @@ fn active_energies<'a>(inter: &RpaIntermediates, rhf: &'a ScfResult) -> (&'a [f6
         &e[inter.first_occ..inter.first_occ + inter.nocc],
         &e[inter.nocc_total..inter.nocc_total + inter.nvir],
     )
-}
-
-/// [`RoutePlan::CertifyKeepAll`]: the aux route when
-/// [`energy::eval_trace_log_summands_aux_certified`] proves `trunc_thresh`
-/// drops no static mode, else the static route on the same intermediates
-/// (what [`crate::run_pdep_rpa_from_intermediates_panelled`] runs today).
-fn keep_all_or_static(
-    inter: &RpaIntermediates,
-    sys: SystemRefs<'_>,
-    (config, freq): (&PdepRpaConfig, energy::PanelAllowance),
-    note: bool,
-) -> Result<PdepRpaResult, FerricError> {
-    let (mol, obs, dfbs, op, rhf) = sys;
-    let (eps_occ, eps_vir) = active_energies(inter, rhf);
-    let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
-    let t_quad =
-        crate::timing::Stage::start("pdep:freq_quad(aux-basis logdet, keep-all certified)");
-    let certified = energy::eval_trace_log_summands_aux_certified(
-        &inter.b_ov,
-        (eps_occ, eps_vir),
-        &quad_freqs,
-        freq,
-        config.trunc_thresh,
-    )?;
-    t_quad.end();
-    match certified {
-        Some(summands) => aux_basis_result(
-            inter,
-            (eps_occ, eps_vir),
-            config,
-            (quad_freqs, quad_weights),
-            &summands,
-        ),
-        None => {
-            if note {
-                note_static_route("a static mode lies within trunc_thresh of 1");
-            }
-            crate::run_pdep_rpa_from_intermediates_panelled(
-                inter,
-                mol,
-                obs,
-                dfbs,
-                op,
-                rhf,
-                (config, freq),
-            )
-        }
-    }
 }
 
 /// The aux-basis log-det route itself, once it is known to apply.
@@ -399,24 +296,7 @@ fn aux_basis_log_det_energy(
         freq,
     )?;
     t_quad.end();
-    aux_basis_result(
-        inter,
-        (eps_occ, eps_vir),
-        config,
-        (quad_freqs, quad_weights),
-        &summands,
-    )
-}
-
-/// The [`PdepRpaResult`] of the aux route from its per-node summands.
-fn aux_basis_result(
-    inter: &RpaIntermediates,
-    (eps_occ, eps_vir): (&[f64], &[f64]),
-    config: &PdepRpaConfig,
-    (quad_freqs, quad_weights): (Vec<f64>, Vec<f64>),
-    summands: &[f64],
-) -> Result<PdepRpaResult, FerricError> {
-    let e_rpa = energy::rpa_correlation_energy_from_summands(&quad_weights, summands);
+    let e_rpa = energy::rpa_correlation_energy_from_summands(&quad_weights, &summands);
     let e_rpa_dft_diag = if config.run_diagnostics {
         Some(crate::diagnostics::ri_drpa_energy(
             &inter.b_ov,

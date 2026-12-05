@@ -6398,7 +6398,7 @@ fn print_pdep_route_and_modes(r: &ferric_rpa::PdepRpaResult) {
         ferric_rpa::RpaEnergyRoute::StaticEigenbasis => println!(
             "Eigenpotentials kept:  {} / {}",
             r.n_eigenpotentials,
-            r.eigenvalues_static.len()
+            r.n_aux_modes()
         ),
         ferric_rpa::RpaEnergyRoute::AuxBasisLogDet => println!(
             "Eigenpotentials kept:  {n} / {n} (every mode; no static eigensolve)",

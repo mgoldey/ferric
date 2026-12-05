@@ -68,7 +68,7 @@
 //!   `tr Π` term dropped) → `water_ccpvdz_aux_route_matches_the_eigensolve_route`
 //!   FAILS on the `S_lam` comparison (both log-det routes drop the same
 //!   invariant, so only the eigenvalue route can see it).
-//! * `energy_route.rs::route_plan` without its `trunc_thresh > 0`
+//! * `energy_route.rs::static_route_required` without its `trunc_thresh > 0`
 //!   branch → `a_truncating_threshold_keeps_the_static_route` FAILS (the run
 //!   reports the aux route).
 
@@ -268,8 +268,7 @@ fn hexadecane_ccpvdz_aux_route_matches_the_eigensolve_route() {
     check_routes_agree("C16/cc-pVDZ", &system("alkane_16.xyz", 16));
 }
 
-/// A positive `trunc_thresh` that drops modes keeps the static route (the
-/// keep-all certificate fails), and there it truncates:
+/// A positive `trunc_thresh` keeps the static route, and there it truncates:
 /// `Π(0)` of water/cc-pVDZ is singular (`λ_min(0) − 1` at rounding, see
 /// [`check_routes_agree`]'s print), so the default `1e-4` drops modes (28 of
 /// 84 measured) and moves the energy.
@@ -298,152 +297,6 @@ fn a_truncating_threshold_keeps_the_static_route() {
     );
     assert!(truncated.n_eigenpotentials < s.inter.naux);
     assert!((truncated.e_rpa - full.e_rpa).abs() > 0.0);
-}
-
-/// The keep-all certificate (`energy_route` module doc): a positive
-/// `trunc_thresh` that drops no static mode runs the aux route, and one that
-/// drops a mode keeps the static route.
-///
-/// # Anchor
-///
-/// The threshold is placed on BOTH sides of the system's own smallest static
-/// mode `x = λ_min(0) − 1` (from the full-rank eigensolve):
-///
-/// * `τ = x / 4`: the static route keeps every mode (asserted), so its energy
-///   is the full-rank one; the energy entry must report the aux route and
-///   agree with the static route within the derived bar of
-///   [`check_routes_agree`] (≤ 1e-10 Eh on every system it measured), and
-///   with the uncertified aux route (`trunc_thresh = 0`) to 1e-12 (the same
-///   summands; only the certified node's BLAS thread count differs).
-/// * `τ = 4x`: the static route drops at least the smallest mode, so the
-///   entry must report the static route and return the static energy bit for
-///   bit (it IS the static route on the same intermediates).
-///
-/// Water/cc-pVDZ is singular (`x` at rounding) whatever the frozen core, so
-/// the system is the first of butane all-electron, butane with frozen core
-/// and n-octane with frozen core whose `x` exceeds 1e-9 (5.7e-7 measured for
-/// n-octane).
-///
-/// # Artifact hypothesis
-///
-/// A certificate that always passes reports the aux route at `τ = 4x`; one
-/// that never passes reports the static route at `τ = x/4`; a certified path
-/// that loses or misplaces the certifying node's summand misses the energy
-/// bar by the size of one summand (≥ 1e-6 here).
-///
-/// # Mutations (applied to `src/energy.rs`, run, restored)
-///
-/// * `every_static_mode_clears` returns `true` → FAILS at `τ = 4x` (route).
-/// * `summands.insert(k0, s0)` → `summands.insert(k0, 0.0)` → FAILS at
-///   `τ = x/4` (energy).
-#[test]
-fn the_keep_all_certificate_takes_the_aux_route_only_when_nothing_is_dropped() {
-    let op = Operator::coulomb();
-    let mut chosen = None;
-    for (file, fc) in [
-        ("alkane_4.xyz", 0),
-        ("alkane_4.xyz", 4),
-        ("alkane_8.xyz", 8),
-    ] {
-        let s = system(file, fc);
-        let eig = run_pdep_rpa_from_intermediates(
-            &s.inter,
-            &s.mol,
-            &s.obs,
-            &s.dfbs,
-            op,
-            &s.rhf,
-            &energy_cfg(fc, 0.0),
-        )
-        .unwrap();
-        let x = smallest_static_mode(&eig.eigenvalues_static) - 1.0;
-        println!(
-            "{file} fc={fc}: naux {}, lambda_min(0) - 1 = {x:.3e}",
-            s.inter.naux
-        );
-        if x > 1e-9 {
-            chosen = Some((file, s, x));
-            break;
-        }
-    }
-    let (file, s, x) = chosen.expect("no candidate system has a nonsingular Pi(0)");
-    let fc = s.frozen_core;
-    let run_static = |tau: f64| {
-        run_pdep_rpa_from_intermediates(
-            &s.inter,
-            &s.mol,
-            &s.obs,
-            &s.dfbs,
-            op,
-            &s.rhf,
-            &energy_cfg(fc, tau),
-        )
-        .unwrap()
-    };
-    let run_entry = |tau: f64| {
-        run_pdep_rpa_energy_from_intermediates(
-            &s.inter,
-            &s.mol,
-            &s.obs,
-            &s.dfbs,
-            op,
-            &s.rhf,
-            &energy_cfg(fc, tau),
-        )
-        .unwrap()
-    };
-
-    // Below the smallest mode: nothing dropped, aux route.
-    let tau = x / 4.0;
-    let stat = run_static(tau);
-    assert_eq!(stat.route, RpaEnergyRoute::StaticEigenbasis);
-    assert_eq!(
-        stat.n_eigenpotentials, s.inter.naux,
-        "{file}: tau = x/4 must keep every mode"
-    );
-    let cert = run_entry(tau);
-    let aux = run_entry(0.0);
-    assert_eq!(
-        cert.route,
-        RpaEnergyRoute::AuxBasisLogDet,
-        "{file}: tau = x/4"
-    );
-    assert_eq!(aux.route, RpaEnergyRoute::AuxBasisLogDet);
-    let d_stat = (cert.e_rpa - stat.e_rpa).abs();
-    let d_aux = (cert.e_rpa - aux.e_rpa).abs();
-    println!(
-        "{file} fc={fc} tau={tau:.3e}: certified {:.15} static {:.15} aux {:.15}: \
-         |d static| {d_stat:.2e} |d aux| {d_aux:.2e}",
-        cert.e_rpa, stat.e_rpa, aux.e_rpa
-    );
-    assert!(
-        d_stat <= 1e-10,
-        "{file}: certified vs static {d_stat:.2e} > 1e-10"
-    );
-    assert!(
-        d_aux <= 1e-12,
-        "{file}: certified vs aux {d_aux:.2e} > 1e-12"
-    );
-
-    // Above it: at least one mode dropped, static route, the static energy.
-    let tau = 4.0 * x;
-    let stat = run_static(tau);
-    assert!(
-        stat.n_eigenpotentials < s.inter.naux,
-        "{file}: tau = 4x must drop a mode"
-    );
-    let routed = run_entry(tau);
-    assert_eq!(
-        routed.route,
-        RpaEnergyRoute::StaticEigenbasis,
-        "{file}: tau = 4x"
-    );
-    assert_eq!(routed.n_eigenpotentials, stat.n_eigenpotentials);
-    assert_eq!(
-        routed.e_rpa.to_bits(),
-        stat.e_rpa.to_bits(),
-        "{file}: tau = 4x"
-    );
 }
 
 fn smallest_static_mode(eigenvalues_static: &[f64]) -> f64 {

@@ -1019,8 +1019,7 @@ pub(crate) fn project_onto_modes(eigenvectors: &Array2<f64>, b_ov: &Array2<f64>)
 
 /// `out = ε̃(iω) = I + y S(iω)² yᵀ`, nov-panelled when the scratch
 /// `rhs_scaled` is narrower than `nov`: the per-frequency body of
-/// [`trace_log_summands_of_projection`] and of the keep-all certificate
-/// ([`eval_trace_log_summands_aux_certified`]).
+/// [`trace_log_summands_of_projection`] and [`eval_eigenvalues_panelled`].
 fn assemble_projected_dielectric(
     y: &Array2<f64>,
     (eps_occ, eps_vir): (&[f64], &[f64]),
@@ -1038,106 +1037,6 @@ fn assemble_projected_dielectric(
     } else {
         dielectric_matrix_from_projection_into(y, &scale, rhs_scaled, out);
     }
-}
-
-/// Whether every eigenvalue `λ` of the static dielectric `ε̃(0) = I + Π(0)`
-/// satisfies `λ − 1 > trunc_thresh`, certified from `eps = ε̃(iω)` assembled
-/// at some `ω ≥ 0` in the auxiliary basis (`nov` occupied-virtual columns).
-///
-/// # Why one frequency certifies the static modes
-///
-/// `Π(iω) = Σ_ia g_ia(ω) b_ia b_iaᵀ` with `g_ia(ω) = 4 e_ia / (ω² + e_ia²)`,
-/// and `g_ia(ω) ≤ g_ia(0)` for every pair, so `Π(iω) ⪯ Π(0)` (Loewner order)
-/// and `λ_min(Π(0)) ≥ λ_min(Π(iω))`. A Cholesky factorization of
-/// `Π(iω) − (trunc_thresh + margin)·I` exists iff that matrix is positive
-/// definite, so its success proves `λ_min(Π(0)) > trunc_thresh`: then the
-/// PDEP filter `|λ − 1| > trunc_thresh` drops nothing and the static route
-/// would keep every mode. Evaluated at the smallest quadrature node, the bound
-/// is nearly tight (`g(ω)/g(0) = e²/(ω² + e²) → 1`).
-///
-/// # The margin (rounding, never relaxing the test)
-///
-/// `margin = 4u·((M + 1)²·‖ε̃‖_∞ + N·tr Π)`, `u = 2⁻⁵³`, `M = naux`,
-/// `N = nov`: the normwise Cholesky backward error bound
-/// (`γ_{M+1}·M·‖A‖₂`, Higham, *Accuracy and Stability*, Thm 10.5, with
-/// `‖A‖₂ ≤ ‖A‖_∞` for symmetric `A`) plus the assembly error of a length-`N`
-/// sum on each side (this assembly and the static route's own, each
-/// `≤ γ_N·tr Π` in 2-norm by Cauchy-Schwarz on the entries). A borderline
-/// system therefore fails the certificate and keeps the static route; the
-/// certificate can only err towards the route that is used today.
-///
-/// Non-finite entries fail the certificate.
-fn every_static_mode_clears(eps: Array2<f64>, trunc_thresh: f64, nov: usize) -> bool {
-    use ndarray_linalg::{CholeskyInto, UPLO};
-    let m = eps.nrows();
-    if m == 0 || !eps.iter().all(|x| x.is_finite()) {
-        return false;
-    }
-    let u = f64::EPSILON / 2.0;
-    let norm_inf = eps
-        .rows()
-        .into_iter()
-        .map(|r| r.iter().map(|x| x.abs()).sum::<f64>())
-        .fold(0.0, f64::max);
-    let tr_pi: f64 = (0..m).map(|i| eps[(i, i)] - 1.0).sum::<f64>().max(0.0);
-    let mf = m as f64;
-    let margin = 4.0 * u * ((mf + 1.0) * (mf + 1.0) * norm_inf + nov as f64 * tr_pi);
-    let shift = 1.0 + trunc_thresh + margin;
-    let mut a = eps;
-    for i in 0..m {
-        a[(i, i)] -= shift;
-    }
-    a.cholesky_into(UPLO::Lower).is_ok()
-}
-
-/// The aux-basis trace-log summands for an energy run with a positive
-/// `trunc_thresh`, or `None` when the static route must run instead.
-///
-/// First the smallest quadrature node alone (serial-section BLAS threads):
-/// its `ε̃(iω_min)` gives that node's summand and the keep-all certificate
-/// ([`every_static_mode_clears`]). Certified, the other nodes run through the
-/// same loop as [`eval_trace_log_summands_aux_panelled`] and the node's
-/// summand is put back in its place; `S(iω_k)` is a per-node quantity, so the
-/// energy is that of the aux-basis route. Not certified, the one assembly is
-/// all that was spent.
-///
-/// `None` also for an empty grid (nothing to certify on).
-pub(crate) fn eval_trace_log_summands_aux_certified(
-    b_ov: &Array2<f64>,
-    (eps_occ, eps_vir): (&[f64], &[f64]),
-    quad_freqs: &[f64],
-    allowance: PanelAllowance,
-    trunc_thresh: f64,
-) -> Result<Option<Vec<f64>>, FerricError> {
-    use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
-    let Some(k0) = (0..quad_freqs.len()).min_by(|&a, &b| quad_freqs[a].total_cmp(&quad_freqs[b]))
-    else {
-        return Ok(None);
-    };
-    let m = b_ov.nrows();
-    let nov = eps_occ.len() * eps_vir.len();
-    assert_eq!(b_ov.ncols(), nov, "projection width must be nocc * nvir");
-    let width = panel_width(m, nov, live_panel_sizing_workers(), allowance).max(1);
-    let (s0, clears) = with_blas_threads(opt_in_blas_threads(), || {
-        let mut rhs = Array2::<f64>::zeros((m, width));
-        let mut out = Array2::<f64>::zeros((m, m));
-        assemble_projected_dielectric(b_ov, (eps_occ, eps_vir), quad_freqs[k0], &mut rhs, &mut out);
-        drop(rhs);
-        let s0 = dielectric_trace_log_summand(&out, "dielectric log-det failed")?;
-        Ok::<_, FerricError>((s0, every_static_mode_clears(out, trunc_thresh, nov)))
-    })?;
-    if !clears {
-        return Ok(None);
-    }
-    let rest: Vec<f64> = quad_freqs
-        .iter()
-        .enumerate()
-        .filter(|&(k, _)| k != k0)
-        .map(|(_, &w)| w)
-        .collect();
-    let mut summands = trace_log_summands_of_projection(b_ov, eps_occ, eps_vir, &rest, allowance)?;
-    summands.insert(k0, s0);
-    Ok(Some(summands))
 }
 
 /// Per-frequency *dynamic inverse-dielectric* matrices in the PDEP basis.
