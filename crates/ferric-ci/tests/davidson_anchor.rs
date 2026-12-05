@@ -1,0 +1,225 @@
+//! Regression anchors for the CI Davidson schedule (incremental projected
+//! matrix, restart without a sigma call, fixed-order parallel reductions).
+//!
+//! The reference numbers were recorded from the serial Davidson of origin/main
+//! 37c375c42 (projected matrix rebuilt every iteration, a sigma call for the
+//! collapsed Ritz vector). The new schedule does the same arithmetic up to the
+//! summation order of the long dot products, so the energy and the CI vector
+//! must agree to 1e-12 and the iteration count exactly while no restart
+//! happens.
+//!
+//! The CI vector is compared through two fixed pseudo-random projections
+//! `|c · w|` (the overall sign of an eigenvector is arbitrary): a vector that
+//! moved by `δ` moves each projection by about `δ`.
+
+use ferric_ci::{run_cas_ci, CasCiConfig, CasCiResult};
+use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::operator::Operator;
+use ferric_scf::rhf::{solve_rhf, RhfConfig};
+use ferric_scf::screening::SchwarzBounds;
+use ferric_scf::ScfResult;
+
+const H2O: &str = "3\nH2O\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";
+
+struct Fixture {
+    mol: Molecule,
+    prep: PreparedBasis,
+    rhf: ScfResult,
+}
+
+fn fixture(basis: &str) -> Fixture {
+    let mol = Molecule::parse_xyz(H2O, 0, 1).unwrap();
+    let bs = ferric_core::basis::bundled(basis).unwrap();
+    let prep = PreparedBasis::new(&mol, &bs).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+    let rhf = solve_rhf(
+        &ParallelContext::default(),
+        &mol,
+        &prep,
+        op,
+        &bounds,
+        &RhfConfig::default()
+            .with_energy_conv(1e-12)
+            .with_density_conv(1e-10),
+    )
+    .unwrap();
+    Fixture { mol, prep, rhf }
+}
+
+fn run(f: &Fixture, n_active: usize, nel: usize, start: usize, max_sub: usize) -> CasCiResult {
+    run_cas_ci(
+        &f.mol,
+        &f.prep,
+        &f.rhf,
+        CasCiConfig {
+            n_active,
+            n_elec_active: (nel, nel),
+            active_start: start,
+            max_subspace: max_sub,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+/// Two fixed unit vectors of length `n` (xorshift), for `|c · w|`.
+fn projections(c: &[f64]) -> [f64; 2] {
+    let mut out = [0.0; 2];
+    for (k, seed) in [0x9E37_79B9_7F4A_7C15u64, 0xD1B5_4A32_D192_ED03]
+        .iter()
+        .enumerate()
+    {
+        let mut x = *seed;
+        let w: Vec<f64> = (0..c.len())
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+            })
+            .collect();
+        let nw = w.iter().map(|v| v * v).sum::<f64>().sqrt();
+        out[k] = (c.iter().zip(&w).map(|(a, b)| a * b).sum::<f64>() / nw).abs();
+    }
+    out
+}
+
+/// A recorded origin/main result: energy, iterations, the two projections.
+struct Anchor {
+    e: f64,
+    iters: usize,
+    p: [f64; 2],
+}
+
+fn check(tag: &str, r: &CasCiResult, a: &Anchor) {
+    let p = projections(&r.ci_vector);
+    println!(
+        "ANCHOR {tag}: e={:.17e} iters={} conv={} p0={:.17e} p1={:.17e}",
+        r.e_total, r.iterations, r.converged, p[0], p[1]
+    );
+    assert!(r.converged, "{tag}: not converged");
+    assert!(
+        (r.e_total - a.e).abs() < 1e-12,
+        "{tag}: e {} vs {}",
+        r.e_total,
+        a.e
+    );
+    assert_eq!(r.iterations, a.iters, "{tag}: iteration count moved");
+    for k in 0..2 {
+        assert!(
+            (p[k] - a.p[k]).abs() < 1e-12,
+            "{tag}: projection {k} {} vs {}",
+            p[k],
+            a.p[k]
+        );
+    }
+}
+
+/// Same root as the unrestarted solve: energy to 1e-10 Ha, vector to the
+/// convergence threshold (the solve stops at residual 1e-9, so the vectors
+/// of two different schedules agree only to that order).
+fn check_same_root(tag: &str, r: &CasCiResult, full: &CasCiResult) {
+    let (p, q) = (projections(&r.ci_vector), projections(&full.ci_vector));
+    println!(
+        "RESTART {tag}: e={:.17e} iters={} conv={} de={:.2e} dp=({:.2e},{:.2e})",
+        r.e_total,
+        r.iterations,
+        r.converged,
+        r.e_total - full.e_total,
+        p[0] - q[0],
+        p[1] - q[1]
+    );
+    assert!(r.converged, "{tag}: not converged");
+    assert!(
+        (r.e_total - full.e_total).abs() < 1e-10,
+        "{tag}: other root"
+    );
+    let overlap: f64 = r
+        .ci_vector
+        .iter()
+        .zip(&full.ci_vector)
+        .map(|(a, b)| a * b)
+        .sum();
+    assert!(1.0 - overlap.abs() < 1e-12, "{tag}: overlap {overlap}");
+}
+
+/// H2O/STO-3G full FCI (441 dets) and frozen-core CAS(8e,6o) (225 dets): no
+/// restart at the default subspace.
+#[test]
+fn sto3g_matches_the_serial_davidson() {
+    let f = fixture("sto-3g");
+    check(
+        "fci_sto3g",
+        &run(&f, 7, 5, 0, 50),
+        &Anchor {
+            e: -7.501_257_826_639_601_94e1,
+            iters: 13,
+            p: [6.321_547_511_354_050_35e-2, 4.347_244_218_849_273_01e-3],
+        },
+    );
+    let full = run(&f, 6, 4, 1, 50);
+    check(
+        "cas8e6o_sto3g",
+        &full,
+        &Anchor {
+            e: -7.501_250_017_925_264_05e1,
+            iters: 13,
+            p: [8.281_135_268_088_200_83e-2, 3.005_628_060_080_669_03e-2],
+        },
+    );
+    // Subspace 4 forces a collapse every few iterations (origin/main: 15
+    // iterations, same root).
+    check_same_root("cas8e6o_sto3g_sub4", &run(&f, 6, 4, 1, 4), &full);
+}
+
+/// H2O/6-31G CAS(8e,10o): 44 100 determinants, so the long-vector kernels
+/// run over many chunks.
+#[test]
+fn many_chunks_match_the_serial_davidson() {
+    let f = fixture("6-31g");
+    let full = run(&f, 10, 4, 1, 50);
+    check(
+        "cas8e10o_631g",
+        &full,
+        &Anchor {
+            e: -7.607_306_191_540_601_50e1,
+            iters: 18,
+            p: [5.701_358_584_931_836_59e-3, 5.431_652_241_344_470_81e-4],
+        },
+    );
+    // origin/main: 20 iterations at subspace 6.
+    check_same_root("cas8e10o_631g_sub6", &run(&f, 10, 4, 1, 6), &full);
+}
+
+/// The energy and the CI vector are bit-identical across rayon thread counts
+/// (with or without restarts).
+#[test]
+fn bit_identical_across_thread_counts() {
+    let f = fixture("6-31g");
+    for max_sub in [50, 6] {
+        let solve = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| run(&f, 10, 4, 1, max_sub))
+        };
+        let (a, b) = (solve(1), solve(5));
+        assert_eq!(
+            a.e_total.to_bits(),
+            b.e_total.to_bits(),
+            "max_sub {max_sub}: energy"
+        );
+        assert_eq!(a.iterations, b.iterations);
+        assert!(
+            a.ci_vector
+                .iter()
+                .zip(&b.ci_vector)
+                .all(|(x, y)| x.to_bits() == y.to_bits()),
+            "max_sub {max_sub}: CI vector differs between 1 and 5 threads"
+        );
+    }
+}
