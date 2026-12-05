@@ -112,52 +112,110 @@ def point_name(key):
     in ferric's floating-point order (beta = 1/eps - alpha)."""
     alpha, kind, val, omega = POINTS[key]
     if kind == "eps":
-        return f"SRSH-PBE(alpha={alpha!r}, eps={val!r}, omega={omega!r})", 1.0 / val - alpha
+        return (
+            f"SRSH-PBE(alpha={alpha!r}, eps={val!r}, omega={omega!r})",
+            1.0 / val - alpha,
+        )
     return f"SRSH-PBE(alpha={alpha!r}, beta={val!r}, omega={omega!r})", val
 
 
 # stem -> dict(xyz, charge, mult, basis, route, points, triplets, controls)
 CASES = {
     "formaldehyde_aug-cc-pvdz": dict(
-        xyz="h2co.xyz", charge=0, mult=1, basis="aug-cc-pvdz", route="dense",
-        points=["A", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "E1", "E2", "E3", "B0", "S0"],
+        xyz="h2co.xyz",
+        charge=0,
+        mult=1,
+        basis="aug-cc-pvdz",
+        route="dense",
+        points=[
+            "A",
+            "C1",
+            "C2",
+            "C3",
+            "C4",
+            "C5",
+            "C6",
+            "C7",
+            "C8",
+            "E1",
+            "E2",
+            "E3",
+            "B0",
+            "S0",
+        ],
     ),
     "methaniminium_aug-cc-pvdz": dict(
-        xyz="validation/methaniminium.xyz", charge=1, mult=1, basis="aug-cc-pvdz",
-        route="dense", points=["A", "C2", "C7"],
+        xyz="validation/methaniminium.xyz",
+        charge=1,
+        mult=1,
+        basis="aug-cc-pvdz",
+        route="dense",
+        points=["A", "C2", "C7"],
     ),
     "o2_aug-cc-pvdz": dict(
-        xyz="o2.xyz", charge=0, mult=3, basis="aug-cc-pvdz", route="dense",
+        xyz="o2.xyz",
+        charge=0,
+        mult=3,
+        basis="aug-cc-pvdz",
+        route="dense",
         points=["A", "C1", "C8"],
     ),
     "thiophene_def2-tzvp": dict(
-        xyz="validation/thiophene.xyz", charge=0, mult=1, basis="def2-tzvp", route="dense",
+        xyz="validation/thiophene.xyz",
+        charge=0,
+        mult=1,
+        basis="def2-tzvp",
+        route="dense",
         points=["A", "C4", "C5"],
     ),
     "chlorobenzene_def2-svpd": dict(
-        xyz="validation/chlorobenzene.xyz", charge=0, mult=1, basis="def2-svpd",
-        route="dense", points=["A", "C3", "C6"],
+        xyz="validation/chlorobenzene.xyz",
+        charge=0,
+        mult=1,
+        basis="def2-svpd",
+        route="dense",
+        points=["A", "C3", "C6"],
     ),
     "thiophene_cation_def2-svpd": dict(
-        xyz="validation/thiophene.xyz", charge=1, mult=2, basis="def2-svpd", route="dense",
+        xyz="validation/thiophene.xyz",
+        charge=1,
+        mult=2,
+        basis="def2-svpd",
+        route="dense",
         points=["A", "E1"],
     ),
     "ch3br_def2-tzvp": dict(
-        xyz="ch3br.xyz", charge=0, mult=1, basis="def2-tzvp", route="dense",
+        xyz="ch3br.xyz",
+        charge=0,
+        mult=1,
+        basis="def2-tzvp",
+        route="dense",
         points=["A", "E3"],
     ),
     # Native-route check on a small molecule (also covered by the dense route).
     "formaldehyde_native_def2-svpd": dict(
-        xyz="h2co.xyz", charge=0, mult=1, basis="def2-svpd", route="native",
+        xyz="h2co.xyz",
+        charge=0,
+        mult=1,
+        basis="def2-svpd",
+        route="native",
         points=["A"],
     ),
     "azobenzene_def2-svpd": dict(
-        xyz="validation/trans_azobenzene.xyz", charge=0, mult=1, basis="def2-svpd",
-        route="native", points=["A"],
+        xyz="validation/trans_azobenzene.xyz",
+        charge=0,
+        mult=1,
+        basis="def2-svpd",
+        route="native",
+        points=["A"],
     ),
     "aminonitroazobenzene_def2-svpd": dict(
-        xyz="validation/aminonitroazobenzene.xyz", charge=0, mult=1, basis="def2-svpd",
-        route="native", points=["P"],
+        xyz="validation/aminonitroazobenzene.xyz",
+        charge=0,
+        mult=1,
+        basis="def2-svpd",
+        route="native",
+        points=["P"],
     ),
 }
 
@@ -178,7 +236,9 @@ def unpatch_response_k(mf):
     return mf
 
 
-def native_solve(mf, kind, unrestricted, equilibrium=None, singlet=True, vacuum_kernel=False):
+def native_solve(
+    mf, kind, unrestricted, equilibrium=None, singlet=True, vacuum_kernel=False
+):
     """PySCF Davidson roots. equilibrium=None: no solvent response (a vacuum
     SCF, or with vacuum_kernel the PCM orbitals with the kernel term off)."""
     if vacuum_kernel:
@@ -200,9 +260,14 @@ def native_solve(mf, kind, unrestricted, equilibrium=None, singlet=True, vacuum_
     td.verbose = int(os.environ.get("SRSH_REF_VERBOSE", "0"))
     t0 = time.time()
     w, _ = td.kernel()
-    log(f"      native {kind} eq={equilibrium} singlet={singlet}: {time.time() - t0:.0f} s")
+    log(
+        f"      native {kind} eq={equilibrium} singlet={singlet}: {time.time() - t0:.0f} s"
+    )
     conv = np.atleast_1d(td.converged)
-    rec = {"omega_ev": [float(x * HARTREE2EV) for x in w], "omega_ha": [float(x) for x in w]}
+    rec = {
+        "omega_ev": [float(x * HARTREE2EV) for x in w],
+        "omega_ha": [float(x) for x in w],
+    }
     rec["davidson_converged_flags"] = [bool(c) for c in conv]
     if singlet or unrestricted:
         rec["osc"] = [float(x) for x in td.oscillator_strength(gauge="length")]
@@ -213,7 +278,9 @@ def native_solve(mf, kind, unrestricted, equilibrium=None, singlet=True, vacuum_
     return rec
 
 
-def native_block(mf, unrestricted, equilibrium, triplets, casida=True, triplet_casida=False):
+def native_block(
+    mf, unrestricted, equilibrium, triplets, casida=True, triplet_casida=False
+):
     """Singlet TDA (and Casida when `casida`), RKS triplet TDA (and Casida
     when `triplet_casida`). The chromophores run a reduced set for cost."""
     out = {"tda": native_solve(mf, "tda", unrestricted, equilibrium)}
@@ -223,9 +290,13 @@ def native_block(mf, unrestricted, equilibrium, triplets, casida=True, triplet_c
         return out
     blk = {"singlet": out}
     if triplets:
-        blk["triplet"] = {"tda": native_solve(mf, "tda", False, equilibrium, singlet=False)}
+        blk["triplet"] = {
+            "tda": native_solve(mf, "tda", False, equilibrium, singlet=False)
+        }
         if triplet_casida:
-            blk["triplet"]["casida"] = native_solve(mf, "casida", False, equilibrium, singlet=False)
+            blk["triplet"]["casida"] = native_solve(
+                mf, "casida", False, equilibrium, singlet=False
+            )
     return blk
 
 
@@ -259,7 +330,9 @@ def run_point(spec, mol, cav, key, b_coul, controls):
         unpatch_response_k(mf_vac)
         unpatch_response_k(mf)
         case["vacuum"] = native_block(mf_vac, unrestricted, None, triplets)
-        log(f"    vacuum TDA {[round(x, 4) for x in tda_singlet_ev(case['vacuum'], unrestricted)[:5]]}")
+        log(
+            f"    vacuum TDA {[round(x, 4) for x in tda_singlet_ev(case['vacuum'], unrestricted)[:5]]}"
+        )
         case["nonequilibrium"] = native_block(mf, unrestricted, False, triplets)
         case["equilibrium"] = native_block(mf, unrestricted, True, False, casida=False)
         log("    PCM done")
@@ -303,7 +376,9 @@ def run_stem(stem, only=None):
     if native:
         mol.max_memory = NATIVE_MAX_MEMORY_MB  # keep the DF tensors in core
     aux = NATIVE_AUX if native else DENSE_AUX
-    log(f"{stem}: nao {mol.nao}, nelec {mol.nelec}, route {spec['route']}, response aux {aux}")
+    log(
+        f"{stem}: nao {mol.nao}, nelec {mol.nelec}, route {spec['route']}, response aux {aux}"
+    )
     cav = cavity_record(solvent(mol, EPS))
     b_coul = None if native else ri_factor_op(mol, DENSE_AUX, 0.0)
     rec = {
@@ -335,7 +410,9 @@ def run_stem(stem, only=None):
         "cavity": cav,
         "cases": {},
     }
-    points = spec["points"] if only is None else [p for p in spec["points"] if p in only]
+    points = (
+        spec["points"] if only is None else [p for p in spec["points"] if p in only]
+    )
     for i, key in enumerate(points):
         t0 = time.time()
         controls = (not native) and key == spec["points"][0]
