@@ -428,7 +428,21 @@ pub fn hessian_matvec_jk(
     // δJ and δK on the total restricted density perturbation. `dk` is `None`
     // only when `jk` is lent and the Fock consumes no ω = 0 exact exchange.
     let (dj, dk) = response_jk(ctx, inp, k, pool, jk, &dd_ao)?;
+    singlet_from_response(inp, k, &dd_single_ao, &dd_ao, dj, dk)
+}
 
+/// The singlet `H·κ` given the response `δJ`, `δK` of `δD = 2·δD_single`
+/// (the rest of [`hessian_matvec_jk`], shared with [`hessian_matvecs_direct`]).
+fn singlet_from_response(
+    inp: &RhfNewtonInputs,
+    k: &Array2<f64>,
+    dd_single_ao: &Array2<f64>,
+    dd_ao: &Array2<f64>,
+    dj: Array2<f64>,
+    dk: Option<Array2<f64>>,
+) -> Result<Array2<f64>, FerricError> {
+    let n = inp.c.nrows();
+    let no = inp.nocc;
     // F = H + J − ½·K_total  ⇒  δF = δJ − ½·δK_total. For ω = 0, K_total =
     // k_mix·K[Coulomb]; for ω ≠ 0 it is c_SR·K[erfc(ω)] + c_LR·K[erf(ω)] from
     // the Fock's own fitters (`scale = 0.5` in `subtract_rsh_exchange`'s
@@ -436,7 +450,7 @@ pub fn hessian_matvec_jk(
     // the untouched pre-#314 expression (δK always built, even at k_mix = 0),
     // so a direct run is bit-identical; `dk` is unused on the RSH arm.
     let mut df: Array2<f64> = match (inp.rsh, dk) {
-        (Some(rsh), _) => &dj - &(0.5 * &rsh.exchange_response(&dd_ao)?),
+        (Some(rsh), _) => &dj - &(0.5 * &rsh.exchange_response(dd_ao)?),
         (None, Some(dk)) => &dj - &(0.5 * inp.k_mix_sr * &dk),
         (None, None) => dj,
     };
@@ -446,7 +460,7 @@ pub fn hessian_matvec_jk(
         // point δD_α = δD_β = ½·δD_total = δD_single. Both spin outputs are
         // identical here; add one spin's δV_xc (the closed-shell restricted
         // response, matching V_xc appearing once in the restricted Fock).
-        let (dvxc, _dvxc_b) = fxc(&dd_single_ao, &dd_single_ao);
+        let (dvxc, _dvxc_b) = fxc(dd_single_ao, dd_single_ao);
         df = &df + &dvxc;
     }
 
@@ -687,8 +701,15 @@ pub fn triplet_hessian_matvec_jk(
         Some(rsh) => -0.5 * &rsh.exchange_response(&dd_ao)?,
         None => -0.5 * inp.k_mix_sr * &triplet_exchange(ctx, inp, k, pool, jk, &dd_ao)?,
     };
+    Ok(triplet_from_response(inp, k, &df))
+}
 
-    let df_mo = inp.c.t().dot(&df).dot(inp.c);
+/// The triplet `H·κ` given its response Fock `δF = −½·δK_total` (the rest of
+/// [`triplet_hessian_matvec_jk`], shared with [`hessian_matvecs_direct`]).
+fn triplet_from_response(inp: &RhfNewtonInputs, k: &Array2<f64>, df: &Array2<f64>) -> Array2<f64> {
+    let n = inp.c.nrows();
+    let no = inp.nocc;
+    let df_mo = inp.c.t().dot(df).dot(inp.c);
     let mut h = occ_virt_block(&df_mo, no, n);
 
     // Diagonal orbital-energy-gap term, identical to the singlet channel: the
@@ -700,7 +721,74 @@ pub fn triplet_hessian_matvec_jk(
         }
     }
 
-    Ok(h)
+    h
+}
+
+/// `H·κ` for a block of rotations `ks` at once (the Davidson expansion of a
+/// stability analysis), singlet or `triplet`, with the DIRECT response (the
+/// `jk = None` products of [`hessian_matvec_jk`] /
+/// [`triplet_hessian_matvec_jk`]): the δJ and δK of every `κ` come from ONE
+/// multi-density quartet pass
+/// ([`crate::rhf::build_multi_jk_with_pool_homogeneous`]), so the integrals are
+/// computed once per block instead of once per vector. Each product equals
+/// its single-vector one to the summation order and the screen (the block's
+/// elementwise density max), which bounds every density of the block. An
+/// operator that needs no direct build (the RSH exchange is fitted) takes
+/// none. Counts one HVP per vector and one direct build per pass.
+///
+/// # Errors
+///
+/// Propagates a failed J/K build or exchange response.
+pub fn hessian_matvecs_direct(
+    ctx: &ParallelContext,
+    inp: &RhfNewtonInputs,
+    ks: &[Array2<f64>],
+    pool: &EnginePool,
+    triplet: bool,
+) -> Result<Vec<Array2<f64>>, FerricError> {
+    HVP_CALLS.with(|c| c.set(c.get() + ks.len()));
+    let n = inp.c.nrows();
+    let no = inp.nocc;
+    let singles: Vec<Array2<f64>> = ks.iter().map(|k| ao_from_ov(inp.c, k, no, n)).collect();
+    let dds: Vec<Array2<f64>> = singles.iter().map(|d| 2.0 * d).collect();
+    // What the direct pass builds: the singlet always needs δJ and, off the
+    // RSH arm, δK; the triplet only δK, and nothing on the RSH arm.
+    let want_j = !triplet;
+    let want_k = inp.rsh.is_none();
+    let refs: Vec<&Array2<f64>> = dds.iter().collect();
+    let (mut js, mut kks) = if want_j || want_k {
+        DIRECT_RESPONSE_BUILDS.with(|c| c.set(c.get() + 1));
+        crate::rhf::build_multi_jk_with_pool_homogeneous(
+            ctx,
+            inp.prep,
+            inp.bounds,
+            inp.thresh,
+            if want_j { &refs[..] } else { &[] },
+            if want_k { &refs[..] } else { &[] },
+            pool,
+            crate::reduce::resolve_band_bytes(inp.ooc_budget),
+        )?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    // Consumed front to back.
+    js.reverse();
+    kks.reverse();
+    let mut out = Vec::with_capacity(ks.len());
+    for (i, k) in ks.iter().enumerate() {
+        let dk = if want_k { kks.pop() } else { None };
+        out.push(if triplet {
+            let df = match inp.rsh {
+                Some(rsh) => -0.5 * &rsh.exchange_response(&dds[i])?,
+                None => -0.5 * inp.k_mix_sr * &dk.expect("the triplet direct pass builds δK"),
+            };
+            triplet_from_response(inp, k, &df)
+        } else {
+            let dj = js.pop().expect("the singlet direct pass builds δJ");
+            singlet_from_response(inp, k, &singles[i], &dds[i], dj, dk)?
+        });
+    }
+    Ok(out)
 }
 
 /// `δK[δD]` for the triplet channel: from the SCF's lent ω = 0 exchange

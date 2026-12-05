@@ -461,19 +461,27 @@ pub fn uhf_internal_stability(
         }
     }
 
-    let matvec = |v: &[f64]| -> Result<Vec<f64>, FerricError> {
-        let k_a = Array2::from_shape_vec((nva, na), v[..dim_a].to_vec())
-            .expect("alpha rotation block shape is (nvirt_a, nocc_a) by construction");
-        let k_b = Array2::from_shape_vec((nvb, nb), v[dim_a..].to_vec())
-            .expect("beta rotation block shape is (nvirt_b, nocc_b) by construction");
-        let (h_a, h_b) = crate::uhf_newton::hessian_matvec(ctx, inp, &k_a, &k_b, &pool)?;
-        let mut out = Vec::with_capacity(dim);
-        out.extend(h_a.iter().copied());
-        out.extend(h_b.iter().copied());
-        Ok(out)
+    // One block of Davidson vectors per call: their direct response J/K come
+    // from one quartet pass (`uhf_newton::hessian_matvecs`).
+    let matvecs = |vs: &[&[f64]]| -> Result<Vec<Vec<f64>>, FerricError> {
+        let ks: Vec<(Array2<f64>, Array2<f64>)> = vs
+            .iter()
+            .map(|v| {
+                (
+                    Array2::from_shape_vec((nva, na), v[..dim_a].to_vec())
+                        .expect("alpha rotation block shape is (nvirt_a, nocc_a) by construction"),
+                    Array2::from_shape_vec((nvb, nb), v[dim_a..].to_vec())
+                        .expect("beta rotation block shape is (nvirt_b, nocc_b) by construction"),
+                )
+            })
+            .collect();
+        Ok(crate::uhf_newton::hessian_matvecs(ctx, inp, &ks, &pool)?
+            .into_iter()
+            .map(|(h_a, h_b)| h_a.iter().chain(h_b.iter()).copied().collect())
+            .collect())
     };
 
-    let dav = davidson_lowest(dim, matvec, &diag, cfg)?;
+    let dav = davidson_lowest_batched(dim, matvecs, &diag, cfg)?;
     let (va, vb) = dav.eigenvector.split_at(dim_a);
     Ok(StabilityResult {
         kind: StabilityKind::UhfInternal,
@@ -559,14 +567,8 @@ pub fn rhf_internal_stability_jk(
         }
     }
 
-    let matvec = |v: &[f64]| -> Result<Vec<f64>, FerricError> {
-        let k = Array2::from_shape_vec((nv, no), v.to_vec())
-            .expect("rotation block shape is (nvirt, nocc) by construction");
-        let h = crate::rhf_newton::hessian_matvec_jk(ctx, inp, &k, &pool, jk)?;
-        Ok(h.iter().copied().collect())
-    };
-
-    let dav = davidson_lowest(dim, matvec, &diag, cfg)?;
+    let matvecs = |vs: &[&[f64]]| rhf_block_matvec(ctx, inp, jk, &pool, (nv, no), false, vs);
+    let dav = davidson_lowest_batched(dim, matvecs, &diag, cfg)?;
     Ok(StabilityResult {
         kind: StabilityKind::RhfInternal,
         lowest_eigenvalue: dav.eigenvalue,
@@ -677,14 +679,8 @@ pub fn rhf_external_stability_jk(
         }
     }
 
-    let matvec = |v: &[f64]| -> Result<Vec<f64>, FerricError> {
-        let k = Array2::from_shape_vec((nv, no), v.to_vec())
-            .expect("rotation block shape is (nvirt, nocc) by construction");
-        let h = crate::rhf_newton::triplet_hessian_matvec_jk(ctx, inp, &k, &pool, jk)?;
-        Ok(h.iter().copied().collect())
-    };
-
-    let dav = davidson_lowest(dim, matvec, &diag, cfg)?;
+    let matvecs = |vs: &[&[f64]]| rhf_block_matvec(ctx, inp, jk, &pool, (nv, no), true, vs);
+    let dav = davidson_lowest_batched(dim, matvecs, &diag, cfg)?;
     Ok(StabilityResult {
         kind: StabilityKind::RhfExternalTriplet,
         lowest_eigenvalue: dav.eigenvalue,
@@ -700,6 +696,44 @@ pub fn rhf_external_stability_jk(
         iterations: dav.iterations,
         noise_floor: noise_floor_of(cfg, dav.residual),
     })
+}
+
+/// The block operator of an RHF stability analysis, singlet or `triplet`,
+/// over `(nvirt, nocc)` rotations: with the direct response (`jk = None`) a
+/// block's J/K come from one multi-density quartet pass
+/// ([`rhf_newton::hessian_matvecs_direct`](crate::rhf_newton::hessian_matvecs_direct));
+/// with the SCF's builders lent, each vector takes its own product, as
+/// before (those builders are per density).
+fn rhf_block_matvec(
+    ctx: &ParallelContext,
+    inp: &RhfNewtonInputs,
+    jk: Option<&crate::rhf_newton::ScfJkResponse<'_, '_>>,
+    pool: &EnginePool,
+    shape: (usize, usize),
+    triplet: bool,
+    vs: &[&[f64]],
+) -> Result<Vec<Vec<f64>>, FerricError> {
+    let ks: Vec<Array2<f64>> = vs
+        .iter()
+        .map(|v| {
+            Array2::from_shape_vec(shape, v.to_vec())
+                .expect("rotation block shape is (nvirt, nocc) by construction")
+        })
+        .collect();
+    let hs = match jk {
+        None => crate::rhf_newton::hessian_matvecs_direct(ctx, inp, &ks, pool, triplet)?,
+        Some(_) => ks
+            .iter()
+            .map(|k| {
+                if triplet {
+                    crate::rhf_newton::triplet_hessian_matvec_jk(ctx, inp, k, pool, jk)
+                } else {
+                    crate::rhf_newton::hessian_matvec_jk(ctx, inp, k, pool, jk)
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    Ok(hs.into_iter().map(|h| h.iter().copied().collect()).collect())
 }
 
 /// The noise floor is the larger of the user's configured floor and the
@@ -760,6 +794,45 @@ pub fn davidson_lowest<F>(
 where
     F: Fn(&[f64]) -> Result<Vec<f64>, FerricError>,
 {
+    davidson_lowest_batched(
+        dim,
+        |vs: &[&[f64]]| vs.iter().map(|v| matvec(v)).collect(),
+        diag,
+        cfg,
+    )
+}
+
+/// [`davidson_lowest`] with the operator applied to a BLOCK of vectors at a
+/// time: `matvecs(vs)` returns `H·v` for every `v` of `vs`, in order. Each
+/// iteration hands it all the basis vectors it added (the seed block, then
+/// up to `n_block` expansion vectors), so an operator whose cost is
+/// dominated by a shared pass (the four-centre integrals of a direct J/K
+/// build) pays it once per iteration instead of once per vector. The
+/// iteration is otherwise [`davidson_lowest`]'s, step for step.
+///
+/// # Errors
+///
+/// As [`davidson_lowest`]; `matvecs` must return one image per vector.
+pub fn davidson_lowest_batched<F>(
+    dim: usize,
+    matvecs: F,
+    diag: &[f64],
+    cfg: &StabilityConfig,
+) -> Result<LowestEigenpair, FerricError>
+where
+    F: Fn(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>,
+{
+    let matvec_block = |vs: &[&[f64]]| -> Result<Vec<Vec<f64>>, FerricError> {
+        let hv = matvecs(vs)?;
+        if hv.len() != vs.len() {
+            return Err(FerricError::General(format!(
+                "Davidson: the block operator returned {} images for {} vectors",
+                hv.len(),
+                vs.len()
+            )));
+        }
+        Ok(hv)
+    };
     if dim == 0 {
         return Err(FerricError::General(
             "Davidson: empty eigenvalue problem".to_string(),
@@ -769,7 +842,7 @@ where
 
     // Exact 1x1 case: the matvec IS the eigenvalue.
     if dim == 1 {
-        let hv = matvec(&[1.0])?;
+        let hv = matvec_block(&[&[1.0]])?.remove(0);
         return Ok(LowestEigenpair {
             eigenvalue: hv[0],
             eigenvector: vec![1.0],
@@ -863,10 +936,15 @@ where
     for it in 0..cfg.max_iter {
         iters = it + 1;
 
-        // H-images for any newly added basis vectors.
-        while hv_basis.len() < v_basis.len() {
-            let v = v_basis[hv_basis.len()].to_vec();
-            hv_basis.push(Array1::from(matvec(&v)?));
+        // H-images for every newly added basis vector, as one block.
+        if hv_basis.len() < v_basis.len() {
+            let fresh: Vec<&[f64]> = v_basis[hv_basis.len()..]
+                .iter()
+                .map(|v| v.as_slice().expect("a fresh Array1 is contiguous"))
+                .collect();
+            for hv in matvec_block(&fresh)? {
+                hv_basis.push(Array1::from(hv));
+            }
         }
 
         let m = v_basis.len();
