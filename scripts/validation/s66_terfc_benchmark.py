@@ -216,18 +216,51 @@ def compute(method: str, xyz: str, nfc: int, basis: str, aux: str, mem_gb: float
     return e, rhf, time.perf_counter() - t0, extra
 
 
+def read_jsonl(path: Path) -> list[dict]:
+    """Parse a JSONL results file. A torn LAST line (power-off mid-append) is
+    dropped with a warning; a bad line anywhere else is corruption and errors."""
+    lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
+    rows = []
+    for i, ln in enumerate(lines):
+        try:
+            rows.append(json.loads(ln))
+        except json.JSONDecodeError as e:
+            if i == len(lines) - 1:
+                print(
+                    f"WARNING: {path}: dropping torn last line ({e}); it will be recomputed",
+                    file=sys.stderr,
+                )
+            else:
+                raise ValueError(f"{path}: line {i + 1} is not valid JSON: {e}") from e
+    return rows
+
+
 def load_done(path: Path, basis: str | None = None, aux: str | None = None) -> dict:
     done = {}
     if path.exists():
-        for ln in path.read_text().splitlines():
-            if ln.strip():
-                r = json.loads(ln)
-                if basis is not None and r.get("basis") != basis:
-                    continue
-                if aux is not None and r.get("aux") != aux:
-                    continue
-                done[(r["dimer"], r["calc"], r["method"])] = r
+        for r in read_jsonl(path):
+            if basis is not None and r.get("basis") != basis:
+                continue
+            if aux is not None and r.get("aux") != aux:
+                continue
+            done[(r["dimer"], r["calc"], r["method"])] = r
     return done
+
+
+def check_builds(done: dict, current, allow_mixed: bool) -> None:
+    """Refuse to resume onto rows computed by a different ferric build (energies
+    from two builds in one table are not comparable) unless explicitly allowed."""
+    stored = {r.get("ferric_build") for r in done.values()}
+    other = stored - {current}
+    if not other:
+        return
+    msg = (
+        f"stored rows come from ferric build(s) {sorted(map(str, other))}, "
+        f"current build is {current!r}"
+    )
+    if not allow_mixed:
+        sys.exit(f"ERROR: {msg}. Use a fresh --out, or pass --allow-mixed-builds to reuse them.")
+    print(f"WARNING: {msg}; reusing them (--allow-mixed-builds).", file=sys.stderr)
 
 
 def cmd_run(a) -> None:
@@ -243,6 +276,7 @@ def cmd_run(a) -> None:
     calcs = a.calcs.split(",")
     out = Path(a.out)
     done = load_done(out, a.basis, a.aux)
+    check_builds(done, getattr(ferric, "__build__", None), a.allow_mixed_builds)
     gi = git_info()
     for k in dimers:
         atoms = read_atoms(files[k])
@@ -462,6 +496,11 @@ def main() -> None:
             s.add_argument("--methods", default=",".join(METHODS))
             s.add_argument("--calcs", default=",".join(CALCS))
             s.add_argument("--mem-gb", type=float, default=6.0)
+            s.add_argument(
+                "--allow-mixed-builds",
+                action="store_true",
+                help="reuse stored rows computed by a different ferric build",
+            )
         else:
             s.add_argument("--json", required=True)
     a = p.parse_args()
