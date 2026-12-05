@@ -13,13 +13,17 @@
 //! before the change (`RI_B_ANCHORS_PRINT=1` prints the current values).
 //!
 //! * If the new dressing is the same contraction: every value agrees to
-//!   rounding, measured <= 1e-12 Ha (the bar is 1e-10 Ha).
+//!   rounding (measured: bit-identical here, because water/cc-pVDZ-RI has
+//!   naux < MO_STREAM_CHUNK = 256, so the dressing is one chunk; the
+//!   multi-chunk path is pinned by `mo_transform`'s unit tests and by the
+//!   larger systems timed in the 2026-12-05 report). The bar is 1e-10 Ha.
 //! * If it is broken (a dropped or doubled aux chunk, a misaligned skipped
 //!   row band, the wrong factor): `BᵀB` loses or gains whole aux rows and the
 //!   energies move by 1e-4 Ha or more.
 //!
 //! MUTATION (seen to fail, 2026-12-05): skipping the last aux chunk in
-//! `mo_transform::dress_rows` fails every anchor in this file.
+//! `mo_transform::dress_rows` zeroes B here and fails all three tests (each
+//! stops at its first anchor: |d| = 0.21, 6.9e-3 and 0.17 Ha).
 
 use ferric_cc::ccd::ccd;
 use ferric_cc::ccsd::ccsd;

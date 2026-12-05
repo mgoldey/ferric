@@ -9,12 +9,12 @@
 //! Validated against PySCF spin-orbital references (`testdata/reference/*_mp3.json`).
 
 use crate::rimp2::active_occ;
-use crate::spinorbital::{asym_oovv, asym_ovvo, asym_same, build_b, transpose_b};
+use crate::mo_transform::DressedRi;
+use crate::spinorbital::{asym_oovv, asym_ovvo, asym_same, ri_b, transpose_b};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::threeindex;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis, Tensor};
@@ -213,32 +213,16 @@ pub fn mp3_energy(
     let _mp3_charge = crate::rimp2::charge_mo_side(&label, peak)?;
 
     // V^{-1/2} metric and AO 3-center integrals.
-    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
 
     // Spatial RI 3-index MO blocks.
-    let b_ov = build_b(
-        &crate::mo_transform::transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-        &v_inv_sqrt,
-        Axis::O,
-        Axis::V,
-    );
-    let b_oo = build_b(
-        &crate::mo_transform::transform_3center_oo(&eri3_ao, &c_occ),
-        &v_inv_sqrt,
-        Axis::O,
-        Axis::O,
-    );
-    let b_vv = build_b(
-        &crate::mo_transform::transform_3center_vv(&eri3_ao, &c_vir),
-        &v_inv_sqrt,
-        Axis::V,
-        Axis::V,
-    );
+    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
+    let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
+    let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
 
     // The vir-occ ordered RI block B^P_{bj}, needed for the ovvo (kc|bj) integral.
     let b_vo = transpose_b(&b_ov);
+    drop(ri); // the AO tensor; every block it feeds is built
 
     // --- Spin-orbital antisymmetrized integrals ---
     // Each spatial chemist 4-index block is built via einsum!, immediately

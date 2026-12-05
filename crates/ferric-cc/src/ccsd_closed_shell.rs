@@ -74,9 +74,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
-use ferric_mp2::spinorbital::{build_b, transpose_b};
+use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::rimp2::active_occ;
+use ferric_mp2::spinorbital::{ri_b, transpose_b};
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
 use ndarray::{Array2, ArrayD, IxDyn};
@@ -148,7 +148,7 @@ pub struct LadderChoice {
 /// Lifetimes are chosen deliberately in BOTH directions (an over-estimating
 /// guard refuses jobs that would have fit, which is also a bug):
 ///
-/// * `eri3_ao` is TRANSIENT: consumed by the `build_b` transforms and dropped
+/// * `eri3_ao` is TRANSIENT: held inside the `DressedRi` the `ri_b` blocks are streamed from, and dropped
 ///   explicitly before the chemist blocks are formed.
 /// * The dressed `b_*` blocks and the chemist blocks are RESIDENT, as are the
 ///   `ovov_t`/`ovoo_t`/`ovvv_t` clones held for the whole loop. (The `ovvv`
@@ -588,22 +588,15 @@ pub fn ccsd_closed_shell(
 
     // V^{-1/2} metric and AO 3-center integrals, then dressed RI MO blocks.
     let tok = phases.begin("setup: metric + AO 3-index");
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
     phases.stop(tok);
 
     use Axis::{O, V};
     let tok = phases.begin("setup: RI B blocks");
-    let b_ov = build_b(
-        &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-        &v_inv_sqrt,
-        O,
-        V,
-    );
-    let b_oo = build_b(&transform_3center_oo(&eri3_ao, &c_occ), &v_inv_sqrt, O, O);
-    let b_vv = build_b(&transform_3center_vv(&eri3_ao, &c_vir), &v_inv_sqrt, V, V);
-    drop(eri3_ao); // charged as Transient by the plan
+    let b_ov = ri_b(&ri, &c_occ, &c_vir, O, V);
+    let b_oo = ri_b(&ri, &c_occ, &c_occ, O, O);
+    let b_vv = ri_b(&ri, &c_vir, &c_vir, V, V);
+    drop(ri); // charged as Transient by the plan
     let b_vo = transpose_b(&b_ov);
     phases.stop(tok);
 

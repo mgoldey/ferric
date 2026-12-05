@@ -94,10 +94,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov};
+use ferric_mp2::mo_transform::DressedRi;
 use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains};
-use ferric_mp2::rimp2::cholesky_inverse_sqrt;
-use ferric_mp2::spinorbital::{asym_oovv, asym_same, build_b};
+use ferric_mp2::spinorbital::{asym_oovv, asym_same, ri_b};
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis};
 use ndarray::{Array2, Array4, ArrayD};
@@ -537,31 +536,19 @@ pub fn dlpno_linlccd_hh(
         .to_owned();
     let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
 
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
 
-    let b_ov = build_b(
-        &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-        &v_inv_sqrt,
-        Axis::O,
-        Axis::V,
-    );
+    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
     let v_oovv = {
         let g_iajb: ArrayD<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov);
         asym_oovv(&g_iajb, no, nv)
     };
     let oooo = {
-        let b_oo = build_b(
-            &transform_3center_oo(&eri3_ao, &c_occ),
-            &v_inv_sqrt,
-            Axis::O,
-            Axis::O,
-        );
+        let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
         let g_ijkl: ArrayD<f64> = einsum!("Pij,Pkl->ijkl", &b_oo, &b_oo);
         asym_same(&g_ijkl, no)
     };
-    drop(eri3_ao);
+    drop(ri);
 
     // Spin-orbital energies: even = alpha, odd = beta (linlccd's convention).
     let mut eo = vec![0.0f64; no2];

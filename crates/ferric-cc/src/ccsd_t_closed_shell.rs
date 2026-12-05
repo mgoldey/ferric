@@ -150,9 +150,9 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
-use ferric_mp2::spinorbital::build_b;
+use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::rimp2::active_occ;
+use ferric_mp2::spinorbital::ri_b;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis};
@@ -625,21 +625,14 @@ pub fn ccsd_t_closed_shell(
     let mut phases =
         ferric_core::timing::PhaseAccumulator::new().report_on_drop("closed-shell (T)");
     let tok = phases.begin("setup: metric + AO 3-index");
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
     phases.stop(tok);
     use Axis::{O, V};
     let tok = phases.begin("setup: RI B blocks");
-    let b_ov = build_b(
-        &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-        &v_inv_sqrt,
-        O,
-        V,
-    );
-    let b_oo = build_b(&transform_3center_oo(&eri3_ao, &c_occ), &v_inv_sqrt, O, O);
-    let b_vv = build_b(&transform_3center_vv(&eri3_ao, &c_vir), &v_inv_sqrt, V, V);
-    drop(eri3_ao);
+    let b_ov = ri_b(&ri, &c_occ, &c_vir, O, V);
+    let b_oo = ri_b(&ri, &c_occ, &c_occ, O, O);
+    let b_vv = ri_b(&ri, &c_vir, &c_vir, V, V);
+    drop(ri);
     phases.stop(tok);
 
     // Chemist blocks (pq|rs) = Σ_P B^P_pq B^P_rs, and the GEMM-ready

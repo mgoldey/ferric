@@ -53,8 +53,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{dress_3index, transform_3center_ov};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
+use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::rimp2::active_occ;
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{s, Array2, Array3};
 use rayon::prelude::*;
@@ -299,12 +299,7 @@ fn fno_reference_impl(
     // Dressed RI factors B^P_ia, laid out [i][P][a] so each i is a matrix.
     let c_occ = c.slice(s![.., first_occ..nocc_total]).to_owned();
     let c_vir = c.slice(s![.., nocc_total..nocc_total + nv]).to_owned();
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let b_pia = {
-        let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
-        dress_3index(&transform_3center_ov(&eri3_ao, &c_occ, &c_vir), &v_inv_sqrt)
-    };
+    let b_pia = DressedRi::new(op, obs, dfbs)?.block(&c_occ, &c_vir);
     let b_ipa: Array3<f64> = b_pia
         .view()
         .permuted_axes([1, 0, 2])

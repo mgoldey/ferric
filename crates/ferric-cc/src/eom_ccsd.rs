@@ -55,9 +55,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
-use ferric_mp2::spinorbital::build_b;
+use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::rimp2::active_occ;
+use ferric_mp2::spinorbital::ri_b;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum_dyn, permute_to_owned, Axis};
@@ -374,20 +374,13 @@ fn build_blocks(
     c_vir: &Array2<f64>,
     route: LadderRoute,
 ) -> Result<Blocks, FerricError> {
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
     use Axis::{O, V};
-    let b_ov = build_b(
-        &transform_3center_ov(&eri3_ao, c_occ, c_vir),
-        &v_inv_sqrt,
-        O,
-        V,
-    )
+    let b_ov = ri_b(&ri, c_occ, c_vir, O, V)
     .into_inner();
-    let b_oo = build_b(&transform_3center_oo(&eri3_ao, c_occ), &v_inv_sqrt, O, O).into_inner();
-    let b_vv = build_b(&transform_3center_vv(&eri3_ao, c_vir), &v_inv_sqrt, V, V).into_inner();
-    drop(eri3_ao);
+    let b_oo = ri_b(&ri, c_occ, c_occ, O, O).into_inner();
+    let b_vv = ri_b(&ri, c_vir, c_vir, V, V).into_inner();
+    drop(ri);
     let b_vo = perm(&b_ov, &[0, 2, 1]);
     let ladder = match route {
         LadderRoute::Dense => Ladder::Dense(ein("Pae,Pbf->aebf", &b_vv, &b_vv)?),

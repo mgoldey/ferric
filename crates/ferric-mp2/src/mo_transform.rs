@@ -2,36 +2,31 @@
 //!
 //! # DELIBERATELY NOT POOL-CHARGED (2026-09-17 memory-pool migration)
 //!
-//! Every function here is infallible (`-> Array3<f64>`, no `Result`) and
-//! allocates a full `(naux, nleft, nright)` output while the caller's
-//! `(naux, nao, nao)` AO tensor is a live `&` borrow -- i.e. two large tensors
-//! co-resident, unbudgeted. `dress_3index` is worse: `v_inv_sqrt.dot(&flat)`
-//! materialises a SECOND full copy alongside the input, so its peak is
-//! `2 x naux*d1*d2*8`.
-//!
-//! Those are real, uncharged planes, and they were left uncharged on purpose:
+//! The `transform_3center_*` functions are infallible (`-> Array3<f64>`, no
+//! `Result`) and allocate a full `(naux, nleft, nright)` output while the
+//! caller's `(naux, nao, nao)` AO tensor is a live `&` borrow -- two large
+//! tensors co-resident, unbudgeted. They were left uncharged on purpose:
 //!
 //! 1. **Charging them means changing the signatures to `Result`**, because a
-//!    hard charge has to be able to refuse. That ripples to `ferric-cc`
-//!    (`ccsd_t.rs`, `ccsd_t_closed_shell.rs` call all three transforms), which
-//!    is outside this migration's crate scope.
+//!    hard charge has to be able to refuse.
 //! 2. **The callers that matter are already charged at a better place.** The
 //!    RI-MP2 energy lane does not come through here at all -- it uses
 //!    `rimp2::stream_dressed_mo_band_budgeted`, which streams aux-blocks and
 //!    never materialises the dense AO tensor, and whose output IS charged.
-//!    `mp3.rs` and `canonical.rs` do call these, and both now take a pool
-//!    charge at their own call sites covering the transform's output.
-//! 3. **A charge here would double-count those.** `mp3::mp3_energy` charges
-//!    `b_ov + b_oo + b_vv` as part of its peak; adding a second reservation
-//!    inside `transform_3center` for the same bytes would refuse jobs that fit.
+//!    The dense-AO families (CC, EOM, FNO, LinLCCD, MP3, LCCD) charge the AO
+//!    tensor and the dressed blocks in their own memory plans.
+//! 3. **A charge here would double-count those.**
 //!
-//! What remains genuinely uncharged is `dress_3index`'s transient second copy
-//! when it is reached from an EXTERNAL caller (ferric-cc); `mp3_energy` counts
-//! that copy in its own peak (`mp3_peak_bytes`). Closing it properly means making
-//! this module fallible in one cross-crate change, which is reported rather
-//! than made here.
+//! Since 2026-12-05 those families build their dressed blocks through
+//! [`DressedRi`], which streams each block out of the AO tensor one aux chunk
+//! at a time with the canonical streamer's kernels, so the undressed block and
+//! a second full-size dressed copy are never co-resident (the old
+//! `transform_3center` + `dress_3index` pair peaked at `2 x naux*d1*d2*8`).
+//! Every metric dressing in this crate's dense paths goes through
+//! [`dress_flat`] / [`DressedRi`]: one triangle-skipping, rayon-parallel product.
 
-use ndarray::{Array2, Array3, Axis};
+use crate::rimp2::{DressRows, MO_STREAM_CHUNK};
+use ndarray::{Array2, Array3, ArrayView2, Axis, CowArray, Ix2};
 use rayon::prelude::*;
 
 /// Transform a raw AO 3-center tensor `(P|μν)` to an MO block `(P|pq)` by
@@ -102,10 +97,10 @@ pub fn transform_3center_vv(eri3_ao: &Array3<f64>, c_vir: &Array2<f64>) -> Array
 /// factors, `B_oo = V^{-1/2} (P|ik)` as `(naux, no²)` (column `i·no + k`) and
 /// `B_vv = V^{-1/2} (P|ac)` as `(naux, nv²)` (column `a·nv + c`, only when
 /// `c_vir` is given), from the AO 3-index tensor of `op` and the RI metric
-/// `v2c`. The AO tensor is built once per block, each transient and never
-/// co-resident with the other (callers charge ONE `naux·nao²` transient).
-/// Unlike the rest of this module it is fallible: the metric inverse square
-/// root and the 3-index build can fail.
+/// `v2c`, through [`DressedRi`]: the AO tensor is built ONCE (callers charge
+/// one `naux·nao²` transient) and each block is streamed out of it without a
+/// full-size undressed copy. Unlike the rest of this module it is fallible:
+/// the metric inverse square root and the 3-index build can fail.
 pub fn whitened_oo_vv(
     op: ferric_integrals::operator::Operator,
     obs: &ferric_integrals::basis_bridge::PreparedBasis,
@@ -114,46 +109,139 @@ pub fn whitened_oo_vv(
     c_occ: &Array2<f64>,
     c_vir: Option<&Array2<f64>>,
 ) -> Result<(Array2<f64>, Option<Array2<f64>>), ferric_core::error::FerricError> {
-    use ferric_core::error::FerricError;
-    let naux = dfbs.nbasis();
     let vis = crate::rimp2::metric_inverse_sqrt(v2c, op)?;
-    let no = c_occ.ncols();
-    let boo_t = {
-        let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
-        let boo = transform_3center_oo(&eri3_ao, c_occ)
-            .into_shape_with_order((naux, no * no))
-            .map_err(|e| FerricError::General(format!("whitened_oo_vv oo reshape: {e}")))?;
-        vis.dot(&boo)
-    };
-    let bvv_t = match c_vir {
-        Some(c_vir) => {
-            let nv = c_vir.ncols();
-            let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
-            let bvv = transform_3center_vv(&eri3_ao, c_vir)
-                .into_shape_with_order((naux, nv * nv))
-                .map_err(|e| FerricError::General(format!("whitened_oo_vv vv reshape: {e}")))?;
-            Some(vis.dot(&bvv))
-        }
-        None => None,
-    };
+    let ri = DressedRi::from_parts(
+        ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?,
+        vis,
+    );
+    let boo_t = ri.flat(c_occ, c_occ);
+    let bvv_t = c_vir.map(|c_vir| ri.flat(c_vir, c_vir));
     Ok((boo_t, bvv_t))
 }
 
 /// Dress a 3-index MO block with the RI metric: `B^P_pq = (V^{-1/2})_{PQ} (Q|pq)`.
 ///
-/// `eri3_mo` is `(naux, d1, d2)` already MO-transformed; `v_inv_sqrt` is `(naux, naux)`.
+/// `eri3_mo` is `(naux, d1, d2)` already MO-transformed; `v_inv_sqrt` is
+/// `(naux, naux)`. Goes through [`dress_flat`]. Production callers that still
+/// hold the AO tensor use [`DressedRi`], which never forms the undressed block.
 pub fn dress_3index(eri3_mo: &Array3<f64>, v_inv_sqrt: &Array2<f64>) -> Array3<f64> {
-    let naux = eri3_mo.shape()[0];
-    let d1 = eri3_mo.shape()[1];
-    let d2 = eri3_mo.shape()[2];
+    let (naux, d1, d2) = eri3_mo.dim();
     let flat = eri3_mo
         .view()
         .into_shape_with_order((naux, d1 * d2))
         .unwrap();
-    v_inv_sqrt
-        .dot(&flat)
+    dress_flat(v_inv_sqrt, flat)
         .into_shape_with_order((naux, d1, d2))
         .unwrap()
+}
+
+/// `M · X` for a dressing matrix `M` (`(naux, naux)`, any factor with `MᵀM = V⁻¹`)
+/// and `X` supplied one aux-row chunk at a time by `chunk_of(q0, q1)` (rows
+/// `[q0, q1)` of `X`, `width` columns).
+///
+/// This is the dressing half of the canonical MO stream
+/// ([`crate::rimp2::stream_dressed_mo_band_budgeted`]), on an input that is
+/// already in memory: the same [`MO_STREAM_CHUNK`] k-blocking and the same
+/// [`DressRows`] product, so for the Cholesky factor `L⁻¹` each chunk skips the
+/// output rows above it (half the dense GEMM's flops) and the product runs
+/// over the rayon pool with bits that do not depend on the thread count. For
+/// the same `X` it returns the streamer's bits.
+fn dress_rows<'a>(
+    m: &Array2<f64>,
+    rows: &DressRows,
+    width: usize,
+    mut chunk_of: impl FnMut(usize, usize) -> CowArray<'a, f64, Ix2>,
+) -> Array2<f64> {
+    let (nout, naux) = m.dim();
+    let mut b: Array2<f64> = ferric_core::memory::zeros_huge_paged((nout, width));
+    let mut q0 = 0;
+    while q0 < naux {
+        let q1 = (q0 + MO_STREAM_CHUNK).min(naux);
+        let x = chunk_of(q0, q1);
+        rows.chunk(m, (0, nout), (q0, q1), &x.view(), &mut b);
+        q0 = q1;
+    }
+    b
+}
+
+/// `M · X` for a dressing matrix `M` and a flattened `(naux, width)` 3-index
+/// tensor `X` already in memory (an MO block, or the AO tensor itself). See
+/// [`dress_rows`]: triangle-skipping for the Cholesky factor, rayon-parallel,
+/// thread-count independent.
+pub fn dress_flat(m: &Array2<f64>, x: ArrayView2<'_, f64>) -> Array2<f64> {
+    let rows = DressRows::of(m);
+    let width = x.ncols();
+    dress_rows(m, &rows, width, |q0, q1| {
+        CowArray::from(x.clone().slice_move(ndarray::s![q0..q1, ..]))
+    })
+}
+
+/// Dressed RI MO blocks `B^P_pq = Σ_Q M[P,Q] (c_leftᵀ (Q|μν) c_right)[pq]` from
+/// one dense AO 3-index tensor, for every family that holds that tensor
+/// (CC, EOM, FNO, LinLCCD, U-CCSD, MP3, LCCD).
+///
+/// Each block is MO-transformed and dressed one [`MO_STREAM_CHUNK`]-row aux
+/// chunk at a time (the canonical streamer's kernels,
+/// [`crate::rimp2::mo_transform_rows`] and [`DressRows`]), so building a block
+/// holds the output plus one chunk, never a second full-size copy, and the
+/// dressing skips the zero triangle of `L⁻¹`. Drop this value to free the AO
+/// tensor.
+///
+/// Why the dense AO tensor and not a `ThreeIndexSource`: the callers' memory
+/// plans already charge this tensor as a transient, and a source hard-charges
+/// its in-core tensor in the global pool a second time, which would refuse
+/// jobs that fit under a CLI pool.
+pub struct DressedRi {
+    eri3_ao: Array3<f64>,
+    m: Array2<f64>,
+    rows: DressRows,
+}
+
+impl DressedRi {
+    /// The Coulomb-fitted (`(P|op|Q)` metric) blocks of `op`, dressed with the
+    /// inverse Cholesky factor of the metric.
+    pub fn new(
+        op: ferric_integrals::operator::Operator,
+        obs: &ferric_integrals::basis_bridge::PreparedBasis,
+        dfbs: &ferric_integrals::basis_bridge::PreparedBasis,
+    ) -> Result<Self, ferric_core::error::FerricError> {
+        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
+        let m = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
+        let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+        Ok(Self::from_parts(eri3_ao, m))
+    }
+
+    /// From a caller-built AO tensor `(naux, nao, nao)` (e.g. a screened one)
+    /// and dressing factor `m` (`MᵀM = V⁻¹`).
+    pub fn from_parts(eri3_ao: Array3<f64>, m: Array2<f64>) -> Self {
+        let rows = DressRows::of(&m);
+        Self { eri3_ao, m, rows }
+    }
+
+    /// Number of auxiliary functions.
+    pub fn naux(&self) -> usize {
+        self.eri3_ao.shape()[0]
+    }
+
+    /// The dressed block flattened to `(naux, nleft·nright)`.
+    pub fn flat(&self, c_left: &Array2<f64>, c_right: &Array2<f64>) -> Array2<f64> {
+        let width = c_left.ncols() * c_right.ncols();
+        dress_rows(&self.m, &self.rows, width, |q0, q1| {
+            CowArray::from(crate::rimp2::mo_transform_rows(
+                self.eri3_ao.slice(ndarray::s![q0..q1, .., ..]),
+                c_left,
+                c_right,
+            ))
+        })
+    }
+
+    /// The dressed block `(naux, nleft, nright)`.
+    pub fn block(&self, c_left: &Array2<f64>, c_right: &Array2<f64>) -> Array3<f64> {
+        let shape = (self.naux(), c_left.ncols(), c_right.ncols());
+        self.flat(c_left, c_right)
+            .into_shape_with_order(shape)
+            .expect("(naux, nleft*nright) is contiguous")
+    }
 }
 
 #[cfg(test)]
@@ -263,5 +351,72 @@ mod tests {
                 "square par transform not bit-identical"
             );
         }
+    }
+
+    /// Deterministic values in [-0.5, 0.5).
+    fn lcg_fill(n: usize, mut seed: u64) -> Vec<f64> {
+        (0..n)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((seed >> 11) as f64) / ((1u64 << 53) as f64) - 0.5
+            })
+            .collect()
+    }
+
+    /// `dress_flat` is `M · X`: equal to the dense GEMM to rounding for a
+    /// lower-triangular factor (the skipped triangle) AND a dense one (no
+    /// skip), with `naux` spanning two `MO_STREAM_CHUNK` chunks and an
+    /// unaligned remainder. Mutation seen to fail (2026-12-05): dropping the
+    /// last chunk in `dress_rows` misses by O(1).
+    #[test]
+    fn dress_flat_is_the_dense_product() {
+        let naux = MO_STREAM_CHUNK + 45;
+        let width = 23;
+        let x = Array2::from_shape_vec((naux, width), lcg_fill(naux * width, 7)).unwrap();
+        let dense = Array2::from_shape_vec((naux, naux), lcg_fill(naux * naux, 11)).unwrap();
+        let mut lower = dense.clone();
+        for p in 0..naux {
+            for q in p + 1..naux {
+                lower[(p, q)] = 0.0;
+            }
+        }
+        for m in [&lower, &dense] {
+            let want = m.dot(&x);
+            let got = dress_flat(m, x.view());
+            let scale = want.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+            let err = (&got - &want).iter().fold(0.0f64, |a, v| a.max(v.abs()));
+            assert!(err <= 1e-13 * scale, "dress_flat vs dot: {err:.2e} (scale {scale:.2e})");
+        }
+    }
+
+    /// `DressedRi::flat` (chunked transform + dress) returns the bits of
+    /// `dress_flat` on the full `transform_3center` output: the per-row MO
+    /// transform is the same two GEMMs, and the dressing sees the same chunks.
+    #[test]
+    fn dressed_ri_flat_matches_transform_then_dress_bit_for_bit() {
+        let (naux, nao, nl, nr) = (MO_STREAM_CHUNK + 9, 7, 3, 5);
+        let eri3 = Array3::from_shape_vec((naux, nao, nao), lcg_fill(naux * nao * nao, 3)).unwrap();
+        let mut m = Array2::from_shape_vec((naux, naux), lcg_fill(naux * naux, 5)).unwrap();
+        for p in 0..naux {
+            for q in p + 1..naux {
+                m[(p, q)] = 0.0;
+            }
+        }
+        let cl = Array2::from_shape_vec((nao, nl), lcg_fill(nao * nl, 13)).unwrap();
+        let cr = Array2::from_shape_vec((nao, nr), lcg_fill(nao * nr, 17)).unwrap();
+        let reference = dress_flat(
+            &m,
+            transform_3center(&eri3, &cl, &cr)
+                .into_shape_with_order((naux, nl * nr))
+                .unwrap()
+                .view(),
+        );
+        let got = DressedRi::from_parts(eri3, m).flat(&cl, &cr);
+        assert!(got
+            .iter()
+            .zip(reference.iter())
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
     }
 }
