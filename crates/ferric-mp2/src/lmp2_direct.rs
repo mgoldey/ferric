@@ -1457,6 +1457,13 @@ struct GroupCounts {
     t: [f64; 4],
     /// Every pair of the group was proved empty: nothing was fitted.
     skipped: bool,
+    /// The pair-product part (`t[3]`) split, wall seconds: `[column
+    /// selections of W, Gram GEMMs, Eq-8 mask + Fock screen + PairBlock]`
+    /// (printed by the group trace, [`GROUP_TRACE_ENV`]).
+    t_pair_split: [f64; 3],
+    /// Columns whitened by this group's triangular solve (`Σ_k |C_k|` over
+    /// the solved occupieds; the solve costs `d²` flops per column).
+    solved_cols: usize,
 }
 
 /// Borrowed context for [`fit_domain_group`] — everything stage 5's group
@@ -1624,6 +1631,7 @@ fn whiten_group_occupieds(
         }
     }
     counts.n_trsm += to_solve.len();
+    counts.solved_cols = to_solve.iter().map(|(_, c)| c.len()).sum();
     let solved = solve_group_rhs(ctx, dfuncs, l, pxs.len(), to_solve, &mut at)?;
     #[allow(unused_mut)]
     let mut ws = GroupWs { solved, at };
@@ -1735,16 +1743,17 @@ fn fit_domain_group(
             out_group.push((px, Vec::new()));
             continue;
         }
+        let mut split = Instant::now();
         let w_i = ws.select(i, cij);
-        let g = if i == j {
-            w_i.t().dot(&w_i)
-        } else {
-            w_i.t().dot(&ws.select(j, cij))
-        };
+        let w_j = (i != j).then(|| ws.select(j, cij));
+        counts.t_pair_split[0] += lap(&mut split);
+        let g = w_i.t().dot(w_j.as_ref().unwrap_or(&w_i));
+        counts.t_pair_split[1] += lap(&mut split);
         if let Some(audit) = ctx.audit {
             record_audit(ctx, audit, px, &g, cij);
         }
         out_group.push((px, mask_pair(ctx, i, j, g, cij)));
+        counts.t_pair_split[2] += lap(&mut split);
     }
     counts.t[3] = lap(&mut clock);
     Ok((out_group, counts))
@@ -4923,16 +4932,27 @@ fn trace_group(
         })
         .sum();
     let cc: usize = pxs.iter().map(|&px| ctx.pair_cands[px].len()).sum();
-    let t = counts.t;
+    // Σ over fitted pairs of |C_ij|² (the Gram GEMM is 2·d·|C_ij|² flops)
+    let cc2: usize = pxs
+        .iter()
+        .filter(|&&px| !ctx.skip.is_some_and(|sk| sk[px]))
+        .map(|&px| ctx.pair_cands[px].len().pow(2))
+        .sum();
+    let (t, ts) = (counts.t, counts.t_pair_split);
     eprintln!(
-        "[lmp2-group] d={d} n={} cv={cv} cc={cc} nocc={} wall={:.6} parts={:.6},{:.6},{:.6},{:.6}",
+        "[lmp2-group] d={d} n={} cv={cv} cc={cc} nocc={} wall={:.6} parts={:.6},{:.6},{:.6},{:.6} \
+         solved={} cc2={cc2} split={:.6},{:.6},{:.6}",
         pxs.len(),
         counts.n_occ,
         t.iter().sum::<f64>(),
         t[0],
         t[1],
         t[2],
-        t[3]
+        t[3],
+        counts.solved_cols,
+        ts[0],
+        ts[1],
+        ts[2]
     );
 }
 
