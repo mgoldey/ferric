@@ -408,6 +408,12 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
     fn reset(&mut self) {
         self.dp = None;
     }
+
+    /// Both screens bound the dropped `K(ΔD)` contributions at
+    /// `integral_thresh`, as they bound `K(D)`'s.
+    fn incremental_exact(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

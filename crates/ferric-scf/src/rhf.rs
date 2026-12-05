@@ -2822,6 +2822,9 @@ struct RhfJk<'a> {
     /// `None` until the first (full) build; reset to force a full rebuild on
     /// the next iteration.
     d_last_fock: Option<Array2<f64>>,
+    /// The ΔD schedule of the pluggable exchange builder (LinK, COSX):
+    /// [`crate::fock_assembly::DeltaFock`], one channel.
+    k_delta: crate::fock_assembly::DeltaFock,
     total_quartets: usize,
 }
 
@@ -2919,8 +2922,9 @@ impl<'a> RhfJk<'a> {
         // (`pyscf/scf/hf.py:1077-1083,2100-2111`) and Psi4
         // (`CompositeJK.cc:229-294`, `INCFOCK_FULL_FOCK_EVERY`) incremental-Fock
         // scheme. STRICTLY scoped to the DirectJK path (`direct_jk.is_some()`,
-        // i.e. `!df_any && k_builder.is_none()`): the DF/RI and LinkK paths keep
-        // the unconditional full rebuild (RI's fitted Fock carries a
+        // i.e. `!df_any && k_builder.is_none()`). A pluggable K (LinK, COSX)
+        // runs the same schedule through `k_delta` (`fock_assembly::DeltaFock`).
+        // The DF/RI paths keep the unconditional full rebuild (RI's fitted Fock carries a
         // naux-dependent noise floor; layering ΔD accumulation on top risks the
         // DIIS-destabilization class seen in the reverted DF-K occ-path change —
         // see df-jk-noise-floor memory). Default on, but off when
@@ -2970,6 +2974,13 @@ impl<'a> RhfJk<'a> {
                 .as_ref()
                 .is_some_and(|x| x.adds_single_potential());
         let vxc_buf = Array2::<f64>::zeros(if jxc_overlap { (n, n) } else { (0, 0) });
+        let k_delta = crate::fock_assembly::DeltaFock::new(
+            route.k_buf_consumed
+                && crate::fock_assembly::pluggable_k_incremental_enabled(
+                    config,
+                    k_builder.as_deref(),
+                ),
+        );
         Ok(RhfJk {
             xc_contrib,
             inj_jk,
@@ -2988,6 +2999,7 @@ impl<'a> RhfJk<'a> {
             k_buf: Array2::<f64>::zeros((n, n)),
             vxc_buf,
             d_last_fock: None,
+            k_delta,
             total_quartets: 0,
         })
     }
@@ -3016,10 +3028,11 @@ impl<'a> RhfJk<'a> {
         phases: &mut ferric_core::timing::PhaseAccumulator,
     ) -> Result<Option<f64>, FerricError> {
         let d = &st.d;
-        let direct_full_rebuild = self.incremental_direct
-            && (self.d_last_fock.is_none()
-                || iter % crate::driver::INCREMENTAL_FULL_REBUILD_EVERY == 1);
-        let direct_incremental = self.incremental_direct && !direct_full_rebuild;
+        let direct_incremental = crate::driver::incremental_iteration(
+            self.incremental_direct,
+            self.d_last_fock.is_some(),
+            iter,
+        );
         if !direct_incremental {
             self.j_buf.fill(0.0);
             self.k_buf.fill(0.0);
@@ -3039,13 +3052,12 @@ impl<'a> RhfJk<'a> {
             None
         } else if inp.route.df_any {
             let e_xc_joined = self.build_df_j(d, st.d_occ.as_ref(), phases)?;
-            self.build_df_route_k(d, st.d_occ.as_ref(), phases)?;
+            self.build_df_route_k(iter, d, st.d_occ.as_ref(), phases)?;
             e_xc_joined
-        } else if let Some(lk) = self.k_builder.as_mut() {
+        } else if self.k_builder.is_some() {
             let dj = self.direct_j.as_mut().expect("DirectJ built before loop");
             self.total_quartets += dj.build(d, &mut self.j_buf)?;
-            lk.update_density(d);
-            self.total_quartets += lk.build(d, &mut self.k_buf)?;
+            self.build_pluggable_k(iter, d)?;
             if crate::link_k::link_debug() {
                 link_debug_check(inp, iter, d, &self.k_buf)?;
             }
@@ -3175,20 +3187,34 @@ impl<'a> RhfJk<'a> {
         Ok(Some(e))
     }
 
+    /// K from the pluggable builder (LinK, COSX) into the zeroed `k_buf`:
+    /// `update_density(src)` + `build(src)`, with `src` the density, or ΔD on
+    /// an incremental iteration of `k_delta`.
+    fn build_pluggable_k(&mut self, iter: usize, d: &Array2<f64>) -> Result<(), FerricError> {
+        let kb = self.k_builder.as_mut().expect("pluggable K builder");
+        self.total_quartets +=
+            self.k_delta
+                .build(iter, &[d], &mut [&mut self.k_buf], |src, out| {
+                    kb.update_density(src);
+                    kb.build(src, out)
+                })?;
+        Ok(())
+    }
+
     /// K on the DF route: the pluggable builder (RIJCOSX), else DF-K, else
     /// DirectK (only when `k_buf` is consumed).
     fn build_df_route_k(
         &mut self,
+        iter: usize,
         d: &Array2<f64>,
         d_occ: Option<&Array2<f64>>,
         phases: &mut ferric_core::timing::PhaseAccumulator,
     ) -> Result<(), FerricError> {
-        if let Some(kb) = self.k_builder.as_mut() {
+        if self.k_builder.is_some() {
             // RIJCOSX: J came from DF-J above, K from the pluggable
             // builder (COSX — the only one `resolve_k_builder` admits next
-            // to an active DF-J). No density-dependent state to refresh.
-            kb.update_density(d);
-            self.total_quartets += kb.build(d, &mut self.k_buf)?;
+            // to an active DF-J).
+            self.build_pluggable_k(iter, d)?;
         } else if let Some(dfk) = self.df_k.as_mut() {
             // O(naux·n²·nocc) C_occ half-transform instead of the
             // O(naux·n³) density contraction. `d_occ` is None on iteration 1

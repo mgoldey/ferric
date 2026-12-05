@@ -601,6 +601,15 @@ pub(crate) fn jk_ladder(df_j: bool, df_k: bool, env: &ScfEnv<'_>) -> crate::jk_l
 /// drivers.
 pub(crate) const INCREMENTAL_FULL_REBUILD_EVERY: usize = 8;
 
+/// The incremental-Fock schedule shared by every ΔD build (DirectJK closed
+/// and open shell, and `fock_assembly::DeltaFock`): iteration `iter` builds
+/// from ΔD iff the scheme is `enabled`, a last-Fock density is held
+/// (`have_last`) and `iter` is not a periodic full rebuild
+/// ([`INCREMENTAL_FULL_REBUILD_EVERY`]).
+pub(crate) fn incremental_iteration(enabled: bool, have_last: bool, iter: usize) -> bool {
+    enabled && have_last && iter % INCREMENTAL_FULL_REBUILD_EVERY != 1
+}
+
 /// The J/K builders of an open-shell (UHF or ROHF) solve and the per-spin
 /// buffers they fill: J[D_α + D_β], K[D_α] and K[D_β].
 ///
@@ -640,6 +649,11 @@ pub(crate) struct OpenShellJk<'a> {
     /// The (α, β) densities that produced the CURRENT contents of the
     /// buffers. `None` until the first full build; reset to force one.
     pub(crate) d_last_fock: Option<(Array2<f64>, Array2<f64>)>,
+    /// The ΔD schedule of the pluggable exchange builder
+    /// ([`crate::fock_assembly::DeltaFock`], channels `K_α`, `K_β`).
+    pub(crate) k_delta: crate::fock_assembly::DeltaFock,
+    /// The iteration [`Self::begin_iteration`] last started.
+    k_iter: usize,
     pub(crate) j_buf: Array2<f64>,
     pub(crate) k_a_buf: Array2<f64>,
     pub(crate) k_b_buf: Array2<f64>,
@@ -678,11 +692,13 @@ impl<'a> OpenShellJk<'a> {
     /// compound). It screens on |ΔD_α| + |ΔD_β| (see
     /// `DirectJK::build_uhf_incremental`) and is opt-IN, unlike the
     /// closed-shell path: `direct_jk::open_shell_incremental_enabled` holds
-    /// the measurements (correct, ~1.00-1.05x). A pluggable K is never fed a
-    /// ΔD: the combined DirectJK requires `pluggable_k.is_none()`, so there
-    /// is no DirectJK (and no incremental path) whenever one is active. LinK
-    /// would otherwise build its density-pair list from a difference density
-    /// and COSX's overlap fit is defined against a true density.
+    /// the measurements (correct, ~1.00-1.05x). A pluggable K (LinK, COSX)
+    /// has its own ΔD schedule, `k_delta` ([`crate::fock_assembly::DeltaFock`],
+    /// gated by `fock_assembly::pluggable_k_incremental_enabled`) for a
+    /// builder exact under it (`KBuilder::incremental_exact`): LinK, whose
+    /// density-pair list and per-quartet screen bound the ΔK contributions at
+    /// `integral_thresh`. COSX is linear too but not exact under ΔD at its
+    /// default screens, so it is always fed the full density.
     pub(crate) fn new(
         (ctx, prep, bounds, config): (
             &'a ParallelContext,
@@ -738,6 +754,14 @@ impl<'a> OpenShellJk<'a> {
         let incremental_direct = direct_jk.is_some()
             && incore.is_none()
             && crate::direct_jk::open_shell_incremental_enabled();
+        let k_delta = crate::fock_assembly::DeltaFock::new(
+            need_k
+                && omega == 0.0
+                && crate::fock_assembly::pluggable_k_incremental_enabled(
+                    config,
+                    pluggable_k.as_deref(),
+                ),
+        );
         Ok(OpenShellJk {
             inj_jk,
             df_j,
@@ -750,6 +774,8 @@ impl<'a> OpenShellJk<'a> {
             _incore: incore,
             incremental_direct,
             d_last_fock: None,
+            k_delta,
+            k_iter: 0,
             j_buf: Array2::<f64>::zeros((n, n)),
             k_a_buf: Array2::<f64>::zeros((n, n)),
             k_b_buf: Array2::<f64>::zeros((n, n)),
@@ -761,9 +787,9 @@ impl<'a> OpenShellJk<'a> {
     /// incremental iteration they KEEP the previous iteration's J/K_σ (the
     /// delta is added onto them). Returns whether it is incremental.
     pub(crate) fn begin_iteration(&mut self, iter: usize) -> bool {
-        let direct_full_rebuild = self.incremental_direct
-            && (self.d_last_fock.is_none() || iter % INCREMENTAL_FULL_REBUILD_EVERY == 1);
-        let direct_incremental = self.incremental_direct && !direct_full_rebuild;
+        let direct_incremental =
+            incremental_iteration(self.incremental_direct, self.d_last_fock.is_some(), iter);
+        self.k_iter = iter;
         if !direct_incremental {
             self.j_buf.fill(0.0);
             self.k_a_buf.fill(0.0);
@@ -882,8 +908,15 @@ impl<'a> OpenShellJk<'a> {
         } else if self.direct_jk.is_some() {
             // K_α/K_β already filled by the combined single-pass build.
         } else if let Some(pk) = self.pluggable_k.as_mut() {
+            // Per spin `update_density(src)` + `build(src)` (see
+            // `fock_assembly::build_open_shell_pluggable_k`), on ΔD_σ when this
+            // iteration is incremental.
             self.total_quartets +=
-                crate::fock_assembly::build_open_shell_pluggable_k(pk.as_mut(), d_a, d_b, ka, kb)?;
+                self.k_delta
+                    .build(self.k_iter, &[d_a, d_b], &mut [ka, kb], |src, out| {
+                        pk.update_density(src);
+                        pk.build(src, out)
+                    })?;
         } else if let Some(dfk) = self.df_k.as_mut() {
             match d_occ_a {
                 Some(c) => dfk.build_from_occ(c, ka)?,

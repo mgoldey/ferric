@@ -1216,6 +1216,126 @@ pub(crate) fn build_open_shell_pluggable_k(
     Ok(q)
 }
 
+/// Whether the pluggable-K route of any of the six SCF variants builds its
+/// exchange from the density CHANGE ΔD on incremental iterations
+/// ([`DeltaFock`]): only for a builder exact under it
+/// ([`KBuilder::incremental_exact`]: LinK yes, COSX no), and then by the same gate as the closed-shell DirectJK incremental build
+/// ([`crate::direct_jk::closed_shell_incremental_enabled`]: on unless the
+/// requested convergence is tighter than the noise the ΔD screen leaves, and
+/// `FERRIC_SCF_INCREMENTAL=0`/`1` forces it), for the open-shell solvers
+/// too. The open-shell DirectJK increment stays opt-in for its own measured
+/// reason (it does not pay there); the pluggable builders' screens are a
+/// separate measurement.
+pub(crate) fn pluggable_k_incremental_enabled(
+    config: &crate::rhf::RhfConfig,
+    builder: Option<&(dyn KBuilder + '_)>,
+) -> bool {
+    builder.is_some_and(KBuilder::incremental_exact)
+        && crate::direct_jk::closed_shell_incremental_enabled(
+            config.energy_conv,
+            config.density_conv,
+            config.integral_thresh,
+        )
+}
+
+/// Incremental (ΔD) accumulation for a builder that is LINEAR in the density
+/// but has no incremental mode of its own: the LinK exchange builder (COSX
+/// is linear too, but not exact under ΔD at its default screens:
+/// [`KBuilder::incremental_exact`]).
+///
+/// On an incremental iteration ([`crate::driver::incremental_iteration`]:
+/// the shared schedule of the DirectJK path, with its periodic full rebuild)
+/// each channel `s` gets `M_s += B(D_s − D_s,last)`; on a full iteration
+/// `M_s = B(D_s)`. Exact by linearity; what changes is the screening: the
+/// builders screen on `|ΔD|`, which falls as the SCF converges, so late
+/// iterations evaluate less (same scheme and caveats as the DirectJK increment,
+/// `RhfJk::new` in `rhf.rs`).
+///
+/// The running matrices live HERE, not in the solver's buffers, so a caller
+/// keeps zeroing its buffers every iteration exactly as before and receives
+/// `M_s` by `assign`. A full iteration builds into a zeroed scratch matrix
+/// and copies it out, which is bit-for-bit the former direct build (both
+/// pluggable builders overwrite their output), so a disabled or full
+/// iteration reproduces the old route exactly.
+///
+/// Anything that changes the BUILDER rather than the density (the COSX grid
+/// switch, a ROHF witness probe's from-scratch Fock) calls
+/// [`Self::invalidate`]; the next build is then a full one.
+#[derive(Debug, Default)]
+pub(crate) struct DeltaFock {
+    enabled: bool,
+    /// The densities that produced `acc`, one per channel; `None` forces a
+    /// full build.
+    last: Option<Vec<Array2<f64>>>,
+    /// The running `M_s`, one per channel.
+    acc: Vec<Array2<f64>>,
+}
+
+impl DeltaFock {
+    pub(crate) fn new(enabled: bool) -> Self {
+        DeltaFock {
+            enabled,
+            ..Default::default()
+        }
+    }
+
+    /// Whether iteration `iter` builds from ΔD.
+    pub(crate) fn incremental(&self, iter: usize) -> bool {
+        crate::driver::incremental_iteration(self.enabled, self.last.is_some(), iter)
+    }
+
+    /// Force the next build to be a full one.
+    pub(crate) fn invalidate(&mut self) {
+        self.last = None;
+    }
+
+    /// `out[s] = M_s` after this iteration's update, for densities `ds`
+    /// (one per channel, same order every call). `build(src, scratch)`
+    /// contracts the builder with `src` into the ZEROED `scratch` and returns
+    /// its work count; it is called once per channel. Returns the summed
+    /// work count.
+    pub(crate) fn build(
+        &mut self,
+        iter: usize,
+        ds: &[&Array2<f64>],
+        out: &mut [&mut Array2<f64>],
+        mut build: impl FnMut(&Array2<f64>, &mut Array2<f64>) -> Result<usize, FerricError>,
+    ) -> Result<usize, FerricError> {
+        debug_assert_eq!(ds.len(), out.len());
+        if !self.enabled {
+            let mut q = 0;
+            for (d, o) in ds.iter().zip(out.iter_mut()) {
+                q += build(d, o)?;
+            }
+            return Ok(q);
+        }
+        let incremental = self.incremental(iter);
+        let mut q = 0;
+        let mut scratch = Array2::<f64>::zeros(ds[0].raw_dim());
+        if !incremental {
+            self.acc = ds.iter().map(|d| Array2::zeros(d.raw_dim())).collect();
+        }
+        for (s, (d, o)) in ds.iter().zip(out.iter_mut()).enumerate() {
+            scratch.fill(0.0);
+            if incremental {
+                let last = &self
+                    .last
+                    .as_ref()
+                    .expect("incremental implies a last density")[s];
+                let delta = *d - last;
+                q += build(&delta, &mut scratch)?;
+                self.acc[s] += &scratch;
+            } else {
+                q += build(d, &mut scratch)?;
+                self.acc[s].assign(&scratch);
+            }
+            o.assign(&self.acc[s]);
+        }
+        self.last = Some(ds.iter().map(|d| (*d).clone()).collect());
+        Ok(q)
+    }
+}
+
 /// `c_occ`: when `Some`, the BARE occupied MO coefficients with
 /// `D = occ_factor · c_occ·c_occᵀ`; both SR and LR exchange are then contracted
 /// via the O(naux·n²·nocc) DF-K half-transform ([`KBuilder::build_from_occ`])
@@ -1490,5 +1610,201 @@ mod tests {
             resolve_k_builder(Some(KBuilderKind::Link), false, false, false, true, 0.0),
             Some(KBuilderKind::Link)
         );
+    }
+}
+
+/// `DeltaFock`'s exactness anchors: K accumulated over ΔD builds equals the
+/// full-density build at a mid-SCF density.
+#[cfg(test)]
+mod delta_fock_tests {
+    use super::*;
+    use crate::cosx_k::{CosxConfig, CosxHalfTransform, CosxK};
+    use crate::link_k::LinkK;
+    use crate::rhf::{solve_rhf, RhfConfig};
+    use crate::screening::SchwarzBounds;
+
+    const WATER: &str =
+        "3\nwater\nO 0.0 0.0 0.117790\nH 0.0 0.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n";
+
+    fn setup() -> (Molecule, PreparedBasis, SchwarzBounds) {
+        let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+        let bs = ferric_core::basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+        (mol, prep, bounds)
+    }
+
+    /// The (unconverged) density after `iters` direct RHF iterations.
+    fn mid_scf_density(
+        mol: &Molecule,
+        prep: &PreparedBasis,
+        bounds: &SchwarzBounds,
+        iters: usize,
+    ) -> Array2<f64> {
+        let cfg = RhfConfig::default().with_max_iter(iters);
+        let r = solve_rhf(
+            &ParallelContext::default(),
+            mol,
+            prep,
+            Operator::coulomb(),
+            bounds,
+            &cfg,
+        )
+        .unwrap();
+        r.density_total
+    }
+
+    /// Drive `DeltaFock` through iterations 1..=9 on a sequence of densities
+    /// (full, seven incremental, then the periodic full rebuild), and return
+    /// the largest `max|K_acc − K_full(D_iter)|` over the incremental
+    /// iterations, plus whether iteration 9 (a full rebuild) is bitwise the
+    /// fresh build.
+    fn drive(kb: &mut dyn KBuilder, ds: &[Array2<f64>]) -> (f64, bool) {
+        let n = ds[0].nrows();
+        let mut delta = DeltaFock::new(true);
+        let mut worst = 0.0f64;
+        let mut last_bitwise = false;
+        for (i, d) in ds.iter().enumerate() {
+            let iter = i + 1;
+            let incremental = delta.incremental(iter);
+            let mut k_acc = Array2::<f64>::zeros((n, n));
+            delta
+                .build(iter, &[d], &mut [&mut k_acc], |src, out| {
+                    kb.update_density(src);
+                    kb.build(src, out)
+                })
+                .unwrap();
+            let mut k_full = Array2::<f64>::zeros((n, n));
+            kb.update_density(d);
+            kb.build(d, &mut k_full).unwrap();
+            let diff = (&k_acc - &k_full)
+                .iter()
+                .fold(0.0f64, |m, v| m.max(v.abs()));
+            if incremental {
+                worst = worst.max(diff);
+            } else {
+                last_bitwise = k_acc == k_full;
+            }
+        }
+        (worst, last_bitwise)
+    }
+
+    /// Nine distinct mid-SCF densities: iterations 2..=10 of a direct RHF.
+    fn densities(mol: &Molecule, prep: &PreparedBasis, bounds: &SchwarzBounds) -> Vec<Array2<f64>> {
+        (2..=10)
+            .map(|k| mid_scf_density(mol, prep, bounds, k))
+            .collect()
+    }
+
+    #[test]
+    fn delta_fock_link_matches_full_build_at_mid_scf() {
+        let (mol, prep, bounds) = setup();
+        let ds = densities(&mol, &prep, &bounds);
+        // The densities must actually move, or the test cannot fail.
+        let moved = (&ds[1] - &ds[0]).iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        assert!(moved > 1e-4, "mid-SCF densities barely move ({moved:.2e})");
+        let ctx = ParallelContext::default();
+        let mut link = LinkK::new(&ctx, &prep, &bounds, Operator::coulomb(), 1e-12, usize::MAX);
+        let (worst, bitwise) = drive(&mut link, &ds);
+        eprintln!("LinK: max|K_acc - K_full| over incremental iterations = {worst:.3e}");
+        assert!(worst < 1e-10, "LinK ΔD accumulation off by {worst:.3e}");
+        assert!(
+            bitwise,
+            "the periodic full rebuild must be the plain build bit for bit"
+        );
+    }
+
+    /// COSX with every density-dependent truncation off (no pair screen,
+    /// dense half transforms): linearity is exact, so the bar is round-off.
+    #[test]
+    fn delta_fock_cosx_matches_full_build_in_the_trivial_limit() {
+        let (mol, prep, bounds) = setup();
+        let ds = densities(&mol, &prep, &bounds);
+        let ctx = ParallelContext::default();
+        let cfg = CosxConfig {
+            screen_thresh: None,
+            half_transform: CosxHalfTransform::Dense,
+            ..CosxConfig::default()
+        };
+        let mut cosx = CosxK::new(&ctx, &mol, &prep, cfg, usize::MAX).unwrap();
+        let (worst, bitwise) = drive(&mut cosx, &ds);
+        eprintln!("COSX (unscreened, dense): max|K_acc - K_full| = {worst:.3e}");
+        assert!(worst < 1e-10, "COSX ΔD accumulation off by {worst:.3e}");
+        assert!(
+            bitwise,
+            "the periodic full rebuild must be the plain build bit for bit"
+        );
+    }
+
+    /// COSX at its DEFAULT screens: ΔD screening drops a different set than
+    /// D screening, so the accumulated K differs from the full build by the
+    /// screens' error (measured 1.4e-6), not by round-off. That is why
+    /// `CosxK::incremental_exact` is `false` and the SCF never feeds COSX a
+    /// ΔD. Pinned both ways: below the grid error (~1e-4), and ABOVE
+    /// round-off, so a COSX change that makes ΔD exact fails here and the
+    /// exclusion can be revisited.
+    #[test]
+    fn delta_fock_cosx_default_screens_are_not_exact_under_delta_d() {
+        let (mol, prep, bounds) = setup();
+        let ds = densities(&mol, &prep, &bounds);
+        let ctx = ParallelContext::default();
+        let mut cosx = CosxK::new(&ctx, &mol, &prep, CosxConfig::default(), usize::MAX).unwrap();
+        let (worst, bitwise) = drive(&mut cosx, &ds);
+        eprintln!("COSX (default screens): max|K_acc - K_full| = {worst:.3e}");
+        assert!(worst < 1e-4, "COSX ΔD accumulation off by {worst:.3e}");
+        assert!(
+            worst > 1e-9,
+            "COSX ΔD is now exact ({worst:.3e}): revisit incremental_exact"
+        );
+        assert!(bitwise);
+        assert!(!cosx.incremental_exact());
+    }
+
+    /// Two channels (open shell) and `invalidate`: an invalidated
+    /// accumulator's next build is a full one, bitwise.
+    #[test]
+    fn delta_fock_two_channels_and_invalidate() {
+        let (mol, prep, bounds) = setup();
+        let ds = densities(&mol, &prep, &bounds);
+        let ctx = ParallelContext::default();
+        let mut link = LinkK::new(&ctx, &prep, &bounds, Operator::coulomb(), 1e-12, usize::MAX);
+        let n = ds[0].nrows();
+        let mut delta = DeltaFock::new(true);
+        let half: Vec<Array2<f64>> = ds.iter().map(|d| d * 0.5).collect();
+        let build = |link: &mut LinkK<'_, SchwarzBounds>,
+                     delta: &mut DeltaFock,
+                     iter: usize,
+                     a: &Array2<f64>,
+                     b: &Array2<f64>| {
+            let (mut ka, mut kb) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+            delta
+                .build(iter, &[a, b], &mut [&mut ka, &mut kb], |src, out| {
+                    link.update_density(src);
+                    link.build(src, out)
+                })
+                .unwrap();
+            (ka, kb)
+        };
+        build(&mut link, &mut delta, 1, &ds[0], &half[0]);
+        let (ka, kb) = build(&mut link, &mut delta, 2, &ds[1], &half[2]);
+        let mut fa = Array2::zeros((n, n));
+        let mut fb = Array2::zeros((n, n));
+        link.update_density(&ds[1]);
+        link.build(&ds[1], &mut fa).unwrap();
+        link.update_density(&half[2]);
+        link.build(&half[2], &mut fb).unwrap();
+        let da = (&ka - &fa).iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let db = (&kb - &fb).iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        assert!(
+            da < 1e-10 && db < 1e-10,
+            "channels mixed: {da:.3e} {db:.3e}"
+        );
+        delta.invalidate();
+        assert!(!delta.incremental(3));
+        let (ka, _) = build(&mut link, &mut delta, 3, &ds[3], &half[3]);
+        let mut f3 = Array2::zeros((n, n));
+        link.update_density(&ds[3]);
+        link.build(&ds[3], &mut f3).unwrap();
+        assert_eq!(ka, f3, "build after invalidate must be the full build");
     }
 }
