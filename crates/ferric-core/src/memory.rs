@@ -1094,31 +1094,100 @@ fn detect_cgroup_limit_bytes() -> Option<usize> {
     None
 }
 
-/// cgroup v2: the effective limit is the MINIMUM `memory.max` over this
-/// process's cgroup and all its ancestors, since a child can never exceed its
-/// parent's limit. Returns `None` when every level is unlimited.
+/// cgroup v2: what this process may still hold under its cgroup and every
+/// ancestor ([`cgroup_v2_room_at`] over the real `/sys/fs/cgroup`). Returns
+/// `None` when every level is unlimited.
 fn detect_cgroup_v2_limit_bytes() -> Option<usize> {
     let rel = read_proc_self_cgroup_v2_path()?;
+    cgroup_v2_room_at(
+        std::path::Path::new("/sys/fs/cgroup"),
+        &rel,
+        read_own_rss_bytes().unwrap_or(0),
+    )
+}
+
+/// The cgroup-v2 walk of [`detect_cgroup_v2_limit_bytes`] under `root` (a
+/// synthetic tree in tests), from the cgroup `rel` up to `root` itself, for a
+/// process holding `own_rss` bytes: the minimum over the levels that set a
+/// limit of [`cgroup_level_room`]. A child can never exceed its parent.
+///
+/// # Why not just `memory.max`
+///
+/// `memory.max` alone is a static total, shared with every other process in
+/// that cgroup, and `memory.high` (where the kernel starts throttling and
+/// reclaiming) can sit below it. On this box `app.slice` has high 16 GiB, max
+/// 19 GiB, both shared: an auto budget read off `memory.max` alone could ask for
+/// more than the kernel gives before it throttles, the thrash class of
+/// `scripts/ferric-limited` jobs stalling in `mem_cgroup_handle_over_high`.
+#[doc(hidden)]
+pub fn cgroup_v2_room_at(root: &std::path::Path, rel: &str, own_rss: usize) -> Option<usize> {
+    let read = |dir: &std::path::Path, f: &str| std::fs::read_to_string(dir.join(f)).ok();
     let mut best: Option<usize> = None;
-    // Walk from the leaf up to the root, e.g.
-    //   /user.slice/user-1000.slice/.../run-r<id>.scope
-    //   /user.slice/user-1000.slice/...
-    //   ...
-    //   ""   (the root itself)
     let mut cur: &str = rel.trim_end_matches('/');
     loop {
-        let path = format!("/sys/fs/cgroup{cur}/memory.max");
-        if let Ok(s) = std::fs::read_to_string(&path) {
-            if let Some(b) = parse_cgroup_v2_max(&s) {
-                best = Some(best.map_or(b, |cur_best: usize| cur_best.min(b)));
-            }
+        let dir = root.join(cur.trim_start_matches('/'));
+        let max = read(&dir, "memory.max").and_then(|s| parse_cgroup_v2_max(&s));
+        let high = read(&dir, "memory.high").and_then(|s| parse_cgroup_v2_max(&s));
+        let current = read(&dir, "memory.current").and_then(|s| s.trim().parse::<u64>().ok());
+        let inactive_file = read(&dir, "memory.stat")
+            .and_then(|s| parse_cgroup_stat_field(&s, "inactive_file"))
+            .unwrap_or(0);
+        if let Some(room) = cgroup_level_room(
+            max,
+            high,
+            current.map(clamp_u64_to_usize),
+            inactive_file,
+            own_rss,
+        ) {
+            best = Some(best.map_or(room, |b: usize| b.min(room)));
         }
-        match cur.rfind('/') {
-            Some(0) | None => break,
-            Some(i) => cur = &cur[..i],
+        if cur.is_empty() {
+            break;
         }
+        cur = match cur.rfind('/') {
+            Some(i) => &cur[..i],
+            None => "",
+        };
     }
     best
+}
+
+/// One cgroup level's room for this process: its limit, the smaller of
+/// `memory.max` and `memory.high`, less what the level holds for OTHERS
+/// (`memory.current` less the reclaimable `inactive_file` page cache less
+/// this process's `own_rss`), at most the limit. `None` when the level sets
+/// no limit. Without a `memory.current` reading, the limit itself.
+///
+/// The figure is this process's total, its own RSS included, so it does not
+/// fall as the process allocates, as a cgroup limit did not; a gate takes the
+/// RSS off it ([`budget_left_beside`]).
+#[must_use]
+pub fn cgroup_level_room(
+    max: Option<usize>,
+    high: Option<usize>,
+    current: Option<usize>,
+    inactive_file: usize,
+    own_rss: usize,
+) -> Option<usize> {
+    let limit = match (max, high) {
+        (Some(m), Some(h)) => m.min(h),
+        (m, h) => m.or(h)?,
+    };
+    let Some(current) = current else {
+        return Some(limit);
+    };
+    let others = current
+        .saturating_sub(inactive_file)
+        .saturating_sub(own_rss);
+    Some(limit.saturating_sub(others))
+}
+
+/// A `<field> <bytes>` line of a cgroup-v2 `memory.stat`.
+fn parse_cgroup_stat_field(contents: &str, field: &str) -> Option<usize> {
+    contents.lines().find_map(|l| {
+        let (k, v) = l.split_once(' ')?;
+        (k == field).then(|| v.trim().parse::<u64>().ok().map(clamp_u64_to_usize))?
+    })
 }
 
 /// The cgroup-v2 path from `/proc/self/cgroup` (the `0::<path>` line), e.g.
@@ -1774,38 +1843,79 @@ mod tests {
         );
     }
 
-    /// REGRESSION: the effective v2 limit is the MINIMUM over the ancestry.
-    ///
-    /// This pins the arithmetic that `detect_cgroup_v2_limit_bytes` performs
-    /// while walking up. Before the 2026-07-27 fix the code read only the ROOT
-    /// `/sys/fs/cgroup/memory.max` (usually "max"), so a job confined to a 5 GB
-    /// scope by `systemd-run` budgeted itself from total system RAM and then
-    /// stalled for 46 minutes inside its own cgroup, producing nothing.
+    /// REGRESSION: the effective v2 limit is the MINIMUM over the ancestry
+    /// (before 2026-07-27 only the ROOT `memory.max` was read, and a job in a
+    /// 5 GB scope budgeted from system RAM and stalled 46 minutes), and each
+    /// level counts `memory.high` and what OTHER processes hold there.
+    /// Driven on a synthetic tree, so every branch is reached on any machine.
     #[test]
-    fn ancestry_minimum_is_the_effective_limit() {
-        // leaf 5 GiB inside a 12 GiB parent inside an unlimited root.
-        let levels = [
-            Some(5 * (1024usize * 1024 * 1024)),
-            Some(12 * (1024usize * 1024 * 1024)),
-            None,
-        ];
-        let mut best: Option<usize> = None;
-        for b in levels.into_iter().flatten() {
-            best = Some(best.map_or(b, |c: usize| c.min(b)));
-        }
-        assert_eq!(
-            best,
-            Some(5 * (1024usize * 1024 * 1024)),
-            "the tightest ancestor must win"
+    fn cgroup_room_is_the_tightest_level_net_of_other_processes() {
+        const G: usize = 1 << 30;
+        let root = std::env::temp_dir().join(format!("ferric-cgroup-{}", std::process::id()));
+        let level = |rel: &str, files: &[(&str, String)]| {
+            let d = root.join(rel);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in files {
+                std::fs::write(d.join(f), v).unwrap();
+            }
+        };
+        // app.slice: max 19 GiB, high 16 GiB, 10 GiB charged of which 2 GiB is
+        // reclaimable cache; this process holds 3 GiB of it. The others hold
+        // 5 GiB, so this process may grow to 16 - 5 = 11 GiB.
+        level(
+            "user.slice/app.slice",
+            &[
+                ("memory.max", format!("{}\n", 19 * G)),
+                ("memory.high", format!("{}\n", 16 * G)),
+                ("memory.current", format!("{}\n", 10 * G)),
+                (
+                    "memory.stat",
+                    format!("anon 1\ninactive_file {}\nfile 9\n", 2 * G),
+                ),
+            ],
         );
-
-        // An unlimited leaf under a limited parent still inherits the parent.
-        let levels = [None, Some(8 * (1024usize * 1024 * 1024)), None];
-        let mut best: Option<usize> = None;
-        for b in levels.into_iter().flatten() {
-            best = Some(best.map_or(b, |c: usize| c.min(b)));
-        }
-        assert_eq!(best, Some(8 * (1024usize * 1024 * 1024)));
+        // An unlimited leaf inherits the parent; an unlimited root adds nothing.
+        level(
+            "user.slice/app.slice/run-r1.scope",
+            &[("memory.max", "max\n".into())],
+        );
+        level("", &[("memory.max", "max\n".into())]);
+        let room = |rel: &str, rss| cgroup_v2_room_at(&root, rel, rss);
+        assert_eq!(
+            room("/user.slice/app.slice/run-r1.scope", 3 * G),
+            Some(11 * G)
+        );
+        // The same figure whatever this process holds of the charge: its own
+        // RSS is in the room, so allocating does not shrink it.
+        assert_eq!(
+            cgroup_level_room(Some(19 * G), Some(16 * G), Some(12 * G), 2 * G, 5 * G),
+            Some(11 * G)
+        );
+        // A tighter child: 5 GiB max, nothing charged.
+        level(
+            "user.slice/app.slice/run-r2.scope",
+            &[
+                ("memory.max", format!("{}", 5 * G)),
+                ("memory.current", "0".into()),
+            ],
+        );
+        assert_eq!(room("/user.slice/app.slice/run-r2.scope", 0), Some(5 * G));
+        // No limit anywhere.
+        level(
+            "free.slice",
+            &[("memory.max", "max".into()), ("memory.high", "max".into())],
+        );
+        assert_eq!(room("/free.slice", 0), None);
+        // Limit with no usage reading: the limit itself; others over the limit: 0.
+        assert_eq!(
+            cgroup_level_room(Some(8 * G), None, None, 0, 0),
+            Some(8 * G)
+        );
+        assert_eq!(
+            cgroup_level_room(None, Some(4 * G), Some(9 * G), 0, G),
+            Some(0)
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// On THIS machine, whatever cgroup the test runs in, the detector must not
