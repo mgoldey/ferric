@@ -376,6 +376,12 @@ pub fn run_u_gw(
     // regardless of what the external caller left in `pdep_cfg` (M9 gate).
     let pdep_cfg = &with_inv_dielectric(pdep_cfg);
     let pdep = run_u_pdep_rpa(mol, obs, dfbs, op, scf, pdep_cfg)?;
+    // As in `run_gw`: the stack is charged for its life, guards see the rest.
+    let stack = budget::StackCharge::of(&pdep)?;
+    let gw_cfg_beside = &GwConfig {
+        memory_budget_bytes: stack.beside(gw_cfg.memory_budget_bytes),
+        ..gw_cfg.clone()
+    };
     let (mo_b_a, mo_b_b) = mo_b::build_full_b_both_spins(
         mol,
         obs,
@@ -383,7 +389,7 @@ pub fn run_u_gw(
         op,
         scf,
         gw_cfg.frozen_core,
-        gw_cfg.memory_budget_bytes,
+        gw_cfg_beside.memory_budget_bytes,
     )?;
     let (v_dressed, dress_dev) =
         w_pdep::redress_with_check(&mo_b_a.v_inv_sqrt, &pdep.eigenpotentials)?;
@@ -391,16 +397,27 @@ pub fn run_u_gw(
 
     let result = match gw_cfg.method {
         GwMethod::G0W0 => u_sigma::run_u_g0w0(
-            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg, &v_dressed, vxc_diag,
+            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg_beside, &v_dressed, vxc_diag,
         ),
         GwMethod::Cohsex => u_cohsex::run_u_cohsex(
-            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg, &v_dressed, vxc_diag,
+            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg_beside, &v_dressed, vxc_diag,
         ),
         GwMethod::EvGw0 => u_sigma::run_u_evgw0(
-            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg, &v_dressed, vxc_diag,
+            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg_beside, &v_dressed, vxc_diag,
         ),
         GwMethod::EvGw => u_sigma::run_u_evgw(
-            mol, obs, dfbs, op, scf, pdep_cfg, &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg, vxc_diag,
+            mol,
+            obs,
+            dfbs,
+            op,
+            scf,
+            pdep_cfg,
+            &mo_b_a,
+            &mo_b_b,
+            (pdep, stack),
+            qp_range,
+            gw_cfg,
+            vxc_diag,
         ),
         GwMethod::ScCohsex => Err(FerricError::General(
             "U-sc-COHSEX not implemented; see plan P2.".into(),
@@ -519,6 +536,13 @@ pub fn run_gw(
     //    GW Σ_c needs the inverse-dielectric stack — force the flag (M9 gate).
     let pdep_cfg = &with_inv_dielectric(pdep_cfg);
     let pdep = run_pdep_rpa(mol, obs, dfbs, op, rhf, pdep_cfg)?;
+    // The stack stays resident through Σc: charge it for its life and guard
+    // every later tensor against what it leaves (`budget::StackCharge`).
+    let stack = budget::StackCharge::of(&pdep)?;
+    let gw_cfg_beside = &GwConfig {
+        memory_budget_bytes: stack.beside(gw_cfg.memory_budget_bytes),
+        ..gw_cfg.clone()
+    };
 
     // 2. Build dressed B̃ tensor over ALL (m,n) MO pairs needed for Σ.
     let mo_b = mo_b::build_full_b(
@@ -528,7 +552,7 @@ pub fn run_gw(
         op,
         rhf,
         gw_cfg.frozen_core,
-        gw_cfg.memory_budget_bytes,
+        gw_cfg_beside.memory_budget_bytes,
     )?;
 
     // 3. Re-dress the eigenpotentials from physical aux coefficients into
@@ -541,16 +565,18 @@ pub fn run_gw(
     // 4. Dispatch by method.
     let result = match gw_cfg.method {
         GwMethod::Cohsex => cohsex::run_cohsex(
-            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg, vxc_diag,
+            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg_beside, vxc_diag,
         ),
         GwMethod::G0W0 => sigma::run_g0w0(
-            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg, vxc_diag,
+            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg_beside, vxc_diag,
         ),
         GwMethod::EvGw0 => sigma::run_evgw0(
-            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg, vxc_diag,
+            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg_beside, vxc_diag,
         ),
+        // evGW rebuilds the stack: it takes the charge over and releases it
+        // with the old stack before each rebuild.
         GwMethod::EvGw => sigma::run_evgw(
-            mol, obs, dfbs, op, rhf, pdep_cfg, &mo_b, pdep, qp_range, gw_cfg, vxc_diag,
+            mol, obs, dfbs, op, rhf, pdep_cfg, &mo_b, (pdep, stack), qp_range, gw_cfg, vxc_diag,
         ),
         GwMethod::ScCohsex => Err(FerricError::General(
             "sc-COHSEX not implemented in spike P0; see plan P2.".into(),

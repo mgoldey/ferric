@@ -455,7 +455,7 @@ pub fn run_u_evgw(
     pdep_cfg: &ferric_rpa::config::PdepRpaConfig,
     mo_b_a: &MoB,
     mo_b_b: &MoB,
-    pdep0: PdepRpaResult,
+    (pdep0, stack0): (PdepRpaResult, crate::budget::StackCharge),
     qp_range: std::ops::Range<usize>,
     gw_cfg: &GwConfig,
     vxc_diag: Option<(&Array1<f64>, &Array1<f64>)>,
@@ -466,6 +466,7 @@ pub fn run_u_evgw(
     // result from its spin Focks and discard the QP overlay below.
     let mut shifted_scf = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?.into_owned();
     let mut current_pdep = pdep0;
+    let mut stack = stack0;
     let mut current_v_dressed =
         w_pdep::redress_eigenpotentials(&mo_b_a.v_inv_sqrt, &current_pdep.eigenpotentials)?;
 
@@ -528,7 +529,12 @@ pub fn run_u_evgw(
             }
         }
         if it > 0 {
+            // Free the old stack and its charge BEFORE the rebuild allocates
+            // the new one (see `sigma::run_evgw`).
+            current_pdep.inv_dielectric_freq = None;
+            drop(stack);
             current_pdep = ferric_rpa::run_u_pdep_rpa(mol, obs, dfbs, op, &shifted_scf, pdep_cfg)?;
+            stack = crate::budget::StackCharge::of(&current_pdep)?;
             current_v_dressed =
                 w_pdep::redress_eigenpotentials(&mo_b_a.v_inv_sqrt, &current_pdep.eigenpotentials)?;
         }
@@ -539,10 +545,11 @@ pub fn run_u_evgw(
             mo_b_a.n_act,
             mo_b_b.n_act,
             mo_b_a.naux,
-            gw_cfg.memory_budget_bytes,
+            stack.beside(gw_cfg.memory_budget_bytes),
         )?;
-        let m_proj_a = project_b_into_pdep(mo_b_a, &current_v_dressed, gw_cfg.memory_budget_bytes)?;
-        let m_proj_b = project_b_into_pdep(mo_b_b, &current_v_dressed, gw_cfg.memory_budget_bytes)?;
+        let beside = stack.beside(gw_cfg.memory_budget_bytes);
+        let m_proj_a = project_b_into_pdep(mo_b_a, &current_v_dressed, beside)?;
+        let m_proj_b = project_b_into_pdep(mo_b_b, &current_v_dressed, beside)?;
         let inv_diel_freq = current_pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
             FerricError::General(
                 "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),

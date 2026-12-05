@@ -1231,7 +1231,7 @@ pub fn run_evgw(
     rhf: &ScfResult,
     pdep_cfg: &ferric_rpa::config::PdepRpaConfig,
     mo_b: &MoB,
-    pdep0: PdepRpaResult,
+    (pdep0, stack0): (PdepRpaResult, crate::budget::StackCharge),
     qp_range: std::ops::Range<usize>,
     gw_cfg: &GwConfig,
     vxc_diag: Option<&Array1<f64>>,
@@ -1241,6 +1241,7 @@ pub fn run_evgw(
     // MF eigenvalues — only the PDEP χ₀ denominators see the shifted ε's.
     let mut shifted_rhf = rhf.clone();
     let mut current_pdep = pdep0;
+    let mut stack = stack0;
     let mut current_v_dressed =
         w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &current_pdep.eigenpotentials)?;
 
@@ -1284,11 +1285,20 @@ pub fn run_evgw(
         }
         // Rebuild PDEP on iterations > 0.
         if it > 0 {
+            // Free the old stack and its charge BEFORE the rebuild allocates
+            // the new one: holding both doubles the stack's peak.
+            current_pdep.inv_dielectric_freq = None;
+            drop(stack);
             current_pdep = ferric_rpa::run_pdep_rpa(mol, obs, dfbs, op, &shifted_rhf, pdep_cfg)?;
+            stack = crate::budget::StackCharge::of(&current_pdep)?;
             current_v_dressed =
                 w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &current_pdep.eigenpotentials)?;
         }
-        let m_proj = project_b_into_pdep(mo_b, &current_v_dressed, gw_cfg.memory_budget_bytes)?;
+        let m_proj = project_b_into_pdep(
+            mo_b,
+            &current_v_dressed,
+            stack.beside(gw_cfg.memory_budget_bytes),
+        )?;
         let inv_diel_freq = current_pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
             FerricError::General(
                 "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),

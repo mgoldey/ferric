@@ -156,6 +156,70 @@ pub fn fits_beside_pending(want: usize, pending_hard: usize) -> bool {
     }
 }
 
+/// Bytes of a PDEP result's retained inverse-dielectric stack
+/// (`n_quad` matrices of `m x m` f64); 0 when it carries none.
+pub fn inv_dielectric_stack_bytes(pdep: &ferric_rpa::PdepRpaResult) -> usize {
+    pdep.inv_dielectric_freq.as_ref().map_or(0, |stack| {
+        stack
+            .iter()
+            .fold(0usize, |acc, w| acc.saturating_add(w.len().saturating_mul(8)))
+    })
+}
+
+/// The budget a guard must compare against while `held` bytes are resident
+/// beside the tensor it guards: the resolved budget less `held`. `held == 0`
+/// returns `budget` unchanged (the trivial limit).
+pub fn budget_beside(budget: Option<usize>, held: usize) -> Option<usize> {
+    if held == 0 {
+        budget
+    } else {
+        Some(ferric_core::memory::resolve_budget_bytes(budget).saturating_sub(held))
+    }
+}
+
+/// The pool charge of a GW run's resident inverse-dielectric stack, held for
+/// as long as the stack is.
+///
+/// The PDEP-RPA pre-flight charges the stack only for the RPA run; it ended
+/// there, but GW keeps the stack for Σc through the whole QP sweep, beside
+/// `b_full` and `m_proj`. Holding this charge for the stack's life lets the
+/// pool see it, and [`StackCharge::beside`] lets the ceiling guards
+/// (`guard_b_full`, `guard_m_proj`) compare against what it leaves. HARD:
+/// the stack already exists, there is nothing to fall back to.
+pub struct StackCharge {
+    bytes: usize,
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+impl StackCharge {
+    /// Charge `pdep`'s stack.
+    pub fn of(pdep: &ferric_rpa::PdepRpaResult) -> Result<Self, ferric_core::FerricError> {
+        let bytes = inv_dielectric_stack_bytes(pdep);
+        let label = match pdep.inv_dielectric_freq.as_ref() {
+            Some(s) => format!(
+                "GW inverse-dielectric stack ({} x {m}x{m})",
+                s.len(),
+                m = s.first().map_or(0, |w| w.nrows())
+            ),
+            None => "GW inverse-dielectric stack (none)".to_string(),
+        };
+        Ok(Self {
+            bytes,
+            _charge: ferric_core::memory::pool::reserve_global(&label, bytes)?,
+        })
+    }
+
+    /// The charged bytes.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// [`budget_beside`] this stack.
+    pub fn beside(&self, budget: Option<usize>) -> Option<usize> {
+        budget_beside(budget, self.bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
