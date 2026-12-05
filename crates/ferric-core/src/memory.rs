@@ -269,8 +269,44 @@ pub fn resolve_budget(explicit: Option<usize>) -> BudgetResolution {
         return resolve_tiers(explicit, a.env, || a.detected(), warn);
     }
     let r = resolve_budget_with(explicit, detect_available_bytes, warn);
-    share_among_ranks(r, node_sharers())
+    let sharers = node_sharers();
+    if sharers > 1 {
+        if let Some(msg) = node_oversubscription_warning(r, sharers, sys::total_ram_bytes()) {
+            static OVERSUBSCRIBED_WARNED: AtomicBool = AtomicBool::new(false);
+            warn_once(&OVERSUBSCRIBED_WARNED, &msg, |m| eprintln!("{m}"));
+        }
+    }
+    share_among_ranks(r, sharers)
 }
+
+/// The warning for a set (explicit or environment) per-rank budget that, times
+/// the `sharers` node-local ranks, exceeds the node's `total` RAM: every rank
+/// plans to fill its budget, so together they would page or be OOM-killed. An
+/// auto-detected budget is divided among the ranks already, so never warns.
+#[must_use]
+pub fn node_oversubscription_warning(
+    r: BudgetResolution,
+    sharers: usize,
+    total: Option<usize>,
+) -> Option<String> {
+    let set = r.explicit_bytes()?;
+    let total = total?;
+    let node = set.saturating_mul(sharers);
+    (node > total).then(|| {
+        format!(
+            "ferric WARNING: the memory budget of {:.2} GiB per rank [source: {}] times the {sharers} \
+             ranks on this node is {:.2} GiB, more than the node's {:.2} GiB of RAM. The budget \
+             is per rank: set it to at most {:.2} GiB",
+            set as f64 / GIB_F,
+            r.source.label(),
+            node as f64 / GIB_F,
+            total as f64 / GIB_F,
+            (total / sharers) as f64 / GIB_F,
+        )
+    })
+}
+
+const GIB_F: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// The figures an unset budget resolves from, agreed by every rank of a
 /// multi-rank world ([`agree_unset_budget`]): each the minimum over the ranks
@@ -1323,6 +1359,34 @@ mod tests {
         assert_eq!(share_among_ranks(tiny, 6).bytes, 1, "never a zero budget");
         // A process outside an MPI world (this test binary) shares with no one.
         assert_eq!(node_sharers(), 1);
+    }
+
+    /// A set per-rank budget that the node's ranks together cannot hold
+    /// warns; one that fits, or an auto budget (already shared), does not.
+    #[test]
+    fn a_per_rank_budget_over_the_node_warns() {
+        const G: usize = 1 << 30;
+        let r = |bytes, source| BudgetResolution { bytes, source };
+        let msg = node_oversubscription_warning(r(8 * G, BudgetSource::Explicit), 4, Some(23 * G));
+        assert!(
+            msg.as_deref().is_some_and(|m| m.contains("32.00 GiB")),
+            "{msg:?}"
+        );
+        assert!(
+            node_oversubscription_warning(r(8 * G, BudgetSource::UnifiedEnv), 4, Some(23 * G))
+                .is_some()
+        );
+        assert!(
+            node_oversubscription_warning(r(5 * G, BudgetSource::Explicit), 4, Some(23 * G))
+                .is_none()
+        );
+        assert!(node_oversubscription_warning(
+            r(8 * G, BudgetSource::AutoDetected),
+            4,
+            Some(23 * G)
+        )
+        .is_none());
+        assert!(node_oversubscription_warning(r(8 * G, BudgetSource::Explicit), 4, None).is_none());
     }
 
     /// The gate trim runs first, then waits at least the floor, and longer
