@@ -3358,6 +3358,120 @@ class TddftResult:
         ...
 
     @property
+    def pcm_solvation(self) -> str | None:
+        """ "nonequilibrium" or "equilibrium" with solvent=; None in vacuum."""
+        ...
+
+    @property
+    def pcm_epsilon(self) -> float | None:
+        """Static dielectric of the reference's reaction field; None in vacuum."""
+        ...
+
+    @property
+    def pcm_epsilon_response(self) -> float | None:
+        """Dielectric of the solvent response term in A and B (the optical one
+        for nonequilibrium); None in vacuum."""
+        ...
+
+    @property
+    def pcm_n_tesserae(self) -> int | None:
+        """Cavity tesserae; None in vacuum."""
+        ...
+
+    @property
+    def transition_dipoles(self) -> NDArray[np.float64]:
+        """<0|r|n> per root, shape (n_roots, 3), a.u., origin 0; the sign of
+        each row is the arbitrary phase of the root. Matches PySCF
+        `td.transition_dipole()` up to that sign."""
+        ...
+
+    @property
+    def dominant_pairs(self) -> list[list[tuple[str | None, int, int, float]]]:
+        """Per root, up to three (spin, i, a, weight) pairs with weight
+        X_ia^2 - Y_ia^2 > 0.1, largest first. i and a are 0-based MO indices
+        (a absolute, >= nocc); spin is "alpha"/"beta" on an unrestricted
+        reference, None on a restricted one. All weights of a root sum to 1."""
+        ...
+
+    @property
+    def x_amplitudes(self) -> NDArray[np.float64] | None:
+        """X per root, (n_roots, dim), rows ia = i*nvir + a (alpha then beta on
+        an unrestricted reference), with amplitudes=True; else None."""
+        ...
+
+    @property
+    def atom_partition(self) -> str | None:
+        """The population analysis behind hole_weights / particle_weights: the
+        first scheme atom_character= asked for, else None."""
+        ...
+
+    @property
+    def atom_partitions(self) -> list[str]:
+        """Every analysis atom_character= asked for, in that order; empty
+        without it."""
+        ...
+
+    @property
+    def memory_projected_peak_gb(self) -> float:
+        """What the run's memory plan declared, in GB (10^9 B): the response's
+        resident and per-worker reservations plus its largest transient one.
+        This is the number the budget gate compared against, and a LOWER BOUND
+        on the process peak: it excludes the reference SCF, the integral
+        engine's buffers and the allocator's overhead. Measured ratios of real
+        peak RSS to this number are on the methods page."""
+        ...
+
+    @property
+    def memory_budget_gb(self) -> float:
+        """The ceiling those reservations were checked against, in GB: the
+        memory_budget_gb= argument when given (converted from GiB), else the
+        resolved default."""
+        ...
+
+    @property
+    def memory_budget_explicit(self) -> bool:
+        """True when that ceiling came from memory_budget_gb= rather than from
+        FERRIC_MEM_BUDGET_GB, a cgroup limit or total RAM."""
+        ...
+
+    @property
+    def memory_plan(self) -> str:
+        """The per-term breakdown of the plan, largest contributor first, as
+        the refusal message prints it."""
+        ...
+
+    @property
+    def hole_weights(self) -> NDArray[np.float64] | None:
+        """Per-atom weight of each root's hole density, (n_roots, n_atoms), in
+        the molecule's atom order, with atom_character=; else None. Each row
+        sums to 1. A Mulliken entry can be slightly negative in a diffuse
+        basis. With several schemes this is the first one asked for."""
+        ...
+
+    @property
+    def particle_weights(self) -> NDArray[np.float64] | None:
+        """Per-atom weight of each root's particle density, as
+        hole_weights."""
+        ...
+
+    @property
+    def hole_weights_by_partition(self) -> dict[str, NDArray[np.float64]] | None:
+        """{scheme: hole_weights} for every scheme atom_character= asked for;
+        None without it. The schemes share one response solve, so each array
+        equals a single-scheme run's bit for bit."""
+        ...
+
+    @property
+    def particle_weights_by_partition(self) -> dict[str, NDArray[np.float64]] | None:
+        """{scheme: particle_weights}, as hole_weights_by_partition."""
+        ...
+
+    @property
+    def y_amplitudes(self) -> NDArray[np.float64] | None:
+        """Y per root (Casida with amplitudes=True); else None."""
+        ...
+
+    @property
     def certificate(self) -> dict[str, Any]:
         """Validation certificate (same fields as ``RhfResult.certificate``):
         ``capability`` ``"tda"`` or ``"tddft"``, ``grade`` ``"proven_narrow"``
@@ -7578,6 +7692,15 @@ def run_tddft(
     spin: str = "singlet",
     reference: str = "auto",
     scf_df_guess: bool | None = None,
+    point_charges: list[tuple[float, float, float, float]] | None = None,
+    smeared_charges: list[tuple[float, float, float, float, float]] | None = None,
+    solvent: float | str | None = None,
+    pcm_solvation: str = "nonequilibrium",
+    pcm_eps_optical: float | None = None,
+    pcm_lebedev_order: int | None = None,
+    amplitudes: bool = False,
+    atom_character: str | Sequence[str] | None = None,
+    memory_budget_gb: float | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7627,6 +7750,61 @@ def run_tddft(
     the one `run_rhf` / `run_uhf` (`run_dft` / `run_uks` with `functional`) solves.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    point_charges / smeared_charges: fixed classical charges around the molecule,
+    the (q, x, y, z) and (q, x, y, z, width) tuples of `run_rhf` (charges in e,
+    coordinates and widths in Bohr, not Angstrom; width as in `run_rhf`). They are
+    added to the reference SCF's core Hamiltonian and reach the roots through its
+    orbitals and orbital energies; the response kernel has no core-Hamiltonian
+    term and is unchanged. This is electrostatic embedding: the electrochromic
+    shift of a chromophore in a fixed field (an aptamer pocket's or a solvent
+    snapshot's partial charges). The charges do not respond to the excitation
+    (no polarizable or PCM response). None or an empty list is the vacuum run,
+    bit for bit, and so is a list of zero charges. TDA and Casida, singlets and
+    triplets, RHF/RKS and UHF/UKS, HF, GGA, hybrid and range-separated hybrid
+    functionals match PySCF `qmmm.mm_charge` to <= 5.2e-7 eV (water, formaldehyde,
+    4-hydroxybenzaldehyde, NH2 / 6-31G, up to 96 charges; see the embedded TDDFT
+    row of the validation page). For a `QmmmSystem`, pass
+    `point_charges=sys.point_charges()` (and `smeared_charges=` for
+    Gaussian-smeared MM sites) with the QM region as `mol`.
+
+    solvent / pcm_solvation / pcm_eps_optical / pcm_lebedev_order: IEF-PCM
+    implicit solvation. `solvent` is a dielectric constant or a solvent name, as in
+    `run_dft` (None = vacuum); `pcm_lebedev_order` as in `run_dft`. The reference SCF
+    carries the static-dielectric reaction field, and the solvent polarisation
+    induced by each transition density is added to A and B (linear-response PCM).
+    pcm_solvation="nonequilibrium" (default, the convention for vertical absorption)
+    builds that term at the optical dielectric: `pcm_eps_optical`, or n^2 of a named
+    solvent (water 1.3328^2 = 1.776). A numeric `solvent` needs `pcm_eps_optical`.
+    "equilibrium" builds it at the static dielectric. Restricted triplets get no
+    kernel term (no charge displacement). No state-specific correction. Roots
+    match PySCF `TDSCFWithSolvent` on PySCF's cavity to <= 2e-5 eV (formaldehyde,
+    4-formylphenolate, the DFHBI phenolate, NH2 / 6-31G; see the TDDFT IEF-PCM
+    row of the validation page). TddftResult.pcm_* report what ran.
+
+    amplitudes: True keeps X (and Y for Casida) per root in
+    TddftResult.x_amplitudes / y_amplitudes (n_roots x dim; large). The
+    transition dipoles and the dominant i -> a pairs are always reported.
+
+    atom_character: "mulliken" or "lowdin", or a sequence of both, adds
+    TddftResult.hole_weights and particle_weights, (n_roots, n_atoms) arrays
+    whose rows sum to 1, so "is this root on atoms 0..30?" needs no second SCF.
+    A sequence reports every scheme in hole_weights_by_partition /
+    particle_weights_by_partition from one response solve, bit-identical to
+    separate single-scheme runs; hole_weights is then the first scheme asked
+    for, and a repeated scheme is ignored. Opt-in: it costs the AO overlap, one
+    S^1/2 for Loewdin, and O(nbasis * nmo^2) per root and scheme. Both
+    partitions are conventions, not observables; see the TDDFT state-character
+    section of the methods page.
+
+    memory_budget_gb: ceiling (GiB) on the response's declared allocations. A run whose
+    plan exceeds it raises MemoryBudgetError with a per-term breakdown BEFORE the first
+    large allocation, so an over-large job fails in seconds instead of climbing until it
+    is killed. It binds the dense (ia, jb) matrices or the Davidson subspace, the RI
+    3-index build and the f_xc grid values, and not the reference SCF. Omitted, the
+    ceiling is the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
+    TddftResult.memory_projected_peak_gb reports what was declared; it is a lower bound on
+    the process peak, measured at 1.5 to 3.1 times smaller (see the methods page).
     """
     ...
 

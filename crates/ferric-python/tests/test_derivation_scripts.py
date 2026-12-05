@@ -2337,6 +2337,28 @@ CASES = [
         ],
     ),
     (
+        "tddft_pcm_sympy.py",
+        10,
+        [
+            ("    return 0.5 * (q + q.T)\n", "    return q\n", "[FAIL] P4a"),
+            (
+                'return 2.0 if spin == "singlet" else 0.0',
+                'return 1.0 if spin == "singlet" else 0.0',
+                "[FAIL] P4b",
+            ),
+            (
+                'return 2.0 if spin == "singlet" else 0.0',
+                'return 2.0 if spin == "singlet" else 2.0',
+                "[FAIL] P2",
+            ),
+            (
+                "np.block([[li.T @ q @ lj for lj in ls] for li in ls])",
+                "np.block([[li.T @ q @ lj if li is lj else 0 * (li.T @ q @ lj) for lj in ls] for li in ls])",
+                "[FAIL] P5",
+            ),
+        ],
+    ),
+    (
         "tddft_response_sympy.py",
         10,
         [

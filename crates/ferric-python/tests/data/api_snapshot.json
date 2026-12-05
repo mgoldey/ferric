@@ -4509,6 +4509,12 @@
   "TddftResult": {
    "constructor": null,
    "members": {
+    "atom_partition": {
+     "kind": "attribute"
+    },
+    "atom_partitions": {
+     "kind": "attribute"
+    },
     "c_hf": {
      "kind": "attribute"
     },
@@ -4518,6 +4524,9 @@
     "certificate": {
      "kind": "attribute"
     },
+    "dominant_pairs": {
+     "kind": "attribute"
+    },
     "excitation_energies": {
      "kind": "attribute"
     },
@@ -4525,6 +4534,12 @@
      "kind": "attribute"
     },
     "grid": {
+     "kind": "attribute"
+    },
+    "hole_weights": {
+     "kind": "attribute"
+    },
+    "hole_weights_by_partition": {
      "kind": "attribute"
     },
     "iterations": {
@@ -4539,6 +4554,18 @@
       }
      ]
     },
+    "memory_budget_explicit": {
+     "kind": "attribute"
+    },
+    "memory_budget_gb": {
+     "kind": "attribute"
+    },
+    "memory_plan": {
+     "kind": "attribute"
+    },
+    "memory_projected_peak_gb": {
+     "kind": "attribute"
+    },
     "method": {
      "kind": "attribute"
     },
@@ -4549,6 +4576,24 @@
      "kind": "attribute"
     },
     "oscillator_strengths": {
+     "kind": "attribute"
+    },
+    "particle_weights": {
+     "kind": "attribute"
+    },
+    "particle_weights_by_partition": {
+     "kind": "attribute"
+    },
+    "pcm_epsilon": {
+     "kind": "attribute"
+    },
+    "pcm_epsilon_response": {
+     "kind": "attribute"
+    },
+    "pcm_n_tesserae": {
+     "kind": "attribute"
+    },
+    "pcm_solvation": {
      "kind": "attribute"
     },
     "reference": {
@@ -4567,6 +4612,15 @@
      "kind": "attribute"
     },
     "spin": {
+     "kind": "attribute"
+    },
+    "transition_dipoles": {
+     "kind": "attribute"
+    },
+    "x_amplitudes": {
+     "kind": "attribute"
+    },
+    "y_amplitudes": {
      "kind": "attribute"
     }
    }
@@ -11475,6 +11529,51 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "point_charges"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "smeared_charges"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "solvent"
+   },
+   {
+    "default": "'nonequilibrium'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_solvation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_eps_optical"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_lebedev_order"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "amplitudes"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "atom_character"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_tdhf_static_polarizability": [
@@ -13423,6 +13522,190 @@
      {
       "kind": "VAR_KEYWORD",
       "name": "json_kw"
+     }
+    ]
+   }
+  },
+  "tracking": {
+   "classes": {
+    "ReferenceState": {
+     "constructor": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "dipole"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "energy_ev"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "root"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "oscillator_strength"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "hole"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "particle"
+      }
+     ],
+     "members": {
+      "energy_ev": {
+       "kind": "attribute"
+      },
+      "hole": {
+       "kind": "attribute"
+      },
+      "mu2": {
+       "kind": "attribute"
+      },
+      "oscillator_strength": {
+       "kind": "attribute"
+      },
+      "particle": {
+       "kind": "attribute"
+      },
+      "root": {
+       "kind": "attribute"
+      }
+     }
+    },
+    "TrackedState": {
+     "constructor": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "captured"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "reason"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "roots"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "energy_ev"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "shift_ev"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "weight"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "span_ev"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "abs_cos"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "mu2_fraction"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "fragment_weight"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "thresholds"
+      }
+     ],
+     "members": {}
+    }
+   },
+   "constants": {
+    "CAPTURE_MIN": "0.4",
+    "COS_MIN": "0.7",
+    "INHERIT_MIN": "0.25",
+    "SPAN_MAX_EV": "0.5"
+   },
+   "functions": {
+    "inherit_sensitivity": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "reference"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "target"
+     },
+     {
+      "default": "(0.15, 0.25, 0.35)",
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "gates"
+     },
+     {
+      "kind": "VAR_KEYWORD",
+      "name": "kwargs"
+     }
+    ],
+    "reference_state": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "result"
+     },
+     {
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "root"
+     }
+    ],
+    "track_state": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "reference"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "target"
+     },
+     {
+      "default": "0.7",
+      "kind": "KEYWORD_ONLY",
+      "name": "cos_min"
+     },
+     {
+      "default": "0.25",
+      "kind": "KEYWORD_ONLY",
+      "name": "inherit_min"
+     },
+     {
+      "default": "0.4",
+      "kind": "KEYWORD_ONLY",
+      "name": "capture_min"
+     },
+     {
+      "default": "0.5",
+      "kind": "KEYWORD_ONLY",
+      "name": "span_max_ev"
+     },
+     {
+      "default": "None",
+      "kind": "KEYWORD_ONLY",
+      "name": "on_atoms"
+     },
+     {
+      "default": "None",
+      "kind": "KEYWORD_ONLY",
+      "name": "fragment_min"
      }
     ]
    }

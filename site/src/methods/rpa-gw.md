@@ -329,6 +329,231 @@ closed-shell molecule forced through the unrestricted route (Python
 `reference="unrestricted"`) gives the restricted singlets and triplets
 together.
 
+**Fixed external charges.** Python `run_tddft(point_charges=,
+smeared_charges=)` takes the `(q, x, y, z)` and `(q, x, y, z, width)` tuples
+of `run_rhf`, in Bohr. The CLI reads `[external_potential]` point and
+smeared charges and the MM charges of `[qmmm]`. The charges enter the
+reference SCF's core Hamiltonian; A and B have no core-Hamiltonian term, so
+the response is unchanged and the charges act through the orbitals and
+orbital energies (`book/src/19-tddft/01-response.md#response-external-charges`).
+This gives the electrochromic shift of a chromophore in a fixed field, for
+example the partial charges of a binding pocket or a solvent snapshot. The
+charges do not respond to the excitation: there is no polarizable response
+term for them. A
+`QmmmSystem` goes in as `run_tddft(sys.qm_molecule(), ...,
+point_charges=sys.point_charges(), smeared_charges=sys.smeared_charges())`;
+its Thole sites are not included. The roots match PySCF `qmmm.mm_charge` to
+the same 2e-5 eV bar as the vacuum comparisons (see
+[validation](../reference/validation.md#anchors)).
+
+**State character.** `TddftResult.transition_dipoles` gives `<0|r|n>` per
+root (a.u., origin 0; the sign is the root's arbitrary phase) and
+`dominant_pairs` up to three `(spin, i, a, weight)` pairs per root with weight
+`X_ia² − Y_ia²` above 0.1 (`spin` is `"alpha"`/`"beta"` on an unrestricted
+reference). `run_tddft(amplitudes=True)` also keeps `x_amplitudes` and
+`y_amplitudes`. The dipoles match PySCF `td.transition_dipole()` up to sign to
+9.2e-7 a.u. on formaldehyde and NH2 / 6-31G (HF, B3LYP, CAM-B3LYP, TDA and
+Casida; `validation_tddft_character.rs`); the weights of each root sum to 1.
+
+**Transition-dipole direction does not label a state.** For an elongated
+chromophore every root is polarised along the long molecular axis, so the
+angle between a root's dipole and a reference dipole carries almost no
+information.
+Measured on the push-pull dye HBC530 in a stacked RNA cluster (B3LYP/TDA/def2-SVP,
+14 roots, against the isolated dye's bright state): every one of the 14 roots
+has `|cos θ| ≥ 0.70`, and the five largest are 1.00, 1.00, 1.00, 0.99 and
+0.98. A matcher built on `|cos θ|` alone accepts every root of such a dye.
+
+The discriminator is the dipole magnitude relative to the reference. In
+the same spectrum, as a fraction of the isolated bright state's `|μ_ref|²`,
+root 1 carries 0.693 and every other root at most 0.099. Direction is still
+worth keeping as a cheap filter, since a root polarised across the molecule
+is not the same state; the decision belongs to the magnitude.
+
+**Atom-resolved character.** `run_tddft(atom_character="mulliken")` (or
+`"lowdin"`, or a list of both) adds `TddftResult.hole_weights` and
+`particle_weights`, `(n_roots, n_atoms)` arrays in the molecule's atom order.
+Row `n` of `hole_weights` is the share of root `n`'s hole density on each atom,
+and of `particle_weights` its particle density; each row sums to 1. A caller
+asks "does root 5 sit on atoms 0 to 29?" by summing a slice, with no second
+SCF. `atom_partition` reports which analysis ran, and `None` means the run was
+not asked for one.
+
+A list of schemes comes out of one response solve. The analyses read the
+converged amplitudes, so the second one is another partition pass, not a
+second solve, and each array equals a separate single-scheme run's bit for bit
+(`validation_tddft_atom_character.rs`). Use it to compare the two partitions on
+a system where the solve is the expensive part. A repeated scheme is ignored,
+and `hole_weights` is the first scheme asked for.
+
+The weights answer a question oscillator strengths cannot. On a stacked dye and
+nucleobase cluster the roots a dipole-based tracker selects can carry a large
+share of their hole on the partner: 45.8 % for HBC485 in the series below, so
+what looks like one bright state is a mixed local and charge-transfer manifold.
+Summing `hole_weights` and `particle_weights` over the dye's atoms is what
+shows it.
+
+```python
+r = ferric.run_tddft(mol, bs, aux, functional="B3LYP", n_roots=14,
+                     atom_character=["mulliken", "lowdin"])
+mulliken = r.hole_weights_by_partition["mulliken"]
+lowdin = r.hole_weights_by_partition["lowdin"]
+```
+
+| Field | Meaning |
+|---|---|
+| `hole_weights[n, A]` | share of root `n`'s hole on atom `A`, for the first scheme asked for |
+| `particle_weights[n, A]` | share of root `n`'s particle on atom `A`, same scheme |
+| `hole_weights_by_partition` | `{scheme: hole_weights}` for every scheme asked for |
+| `particle_weights_by_partition` | `{scheme: particle_weights}` |
+| `atom_partition` | the first scheme, or `None` |
+| `atom_partitions` | every scheme in the order asked for; empty without the option |
+
+The root's hole and particle one-particle matrices are
+`T^h_ij = Σ_a (X_ia X_ja − Y_ia Y_ja)` and
+`T^p_ab = Σ_i (X_ia X_ib − Y_ia Y_ib)`, whose traces are the pair weights of
+the root; each is taken to the AO basis as `D = C T Cᵀ` and divided over the
+atoms. Both partitions are conventions and not observables: an atom owns no
+part of a molecular orbital. Mulliken (`Σ_{μ∈A} (D S)_{μμ}`) splits an
+overlap density evenly between its two centres and can give a negative weight
+to an individual atom in a diffuse basis; Löwdin
+(`Σ_{μ∈A} (S^{1/2} D S^{1/2})_{μμ}`) is less basis-set-sensitive and costs one
+`S^{1/2}`. The two sum to 1 either way, so they differ only in how they share
+out the same total. The option is opt-in because it costs the AO overlap, that
+`S^{1/2}` for Löwdin, and `O(nbasis · nmo²)` per root after the roots have
+converged. Measured on the DFHBI phenolate (27 atoms, def2-SVP, 297 basis
+functions, B3LYP/TDA, 10 roots, 4 threads): 0.018 s for Mulliken and 0.043 s
+for Löwdin, against 73 s for the run. The weights match a PySCF construction
+from the same amplitudes to 4.1e-7 per atom on formaldehyde / 6-31G and on
+formaldehyde plus ethylene 8 Å apart (dense solves 6.5e-8; the Davidson runs
+carry their looser residuals)
+(see [validation](../reference/validation.md#anchors)). Roots closer than
+10 meV are excluded from that comparison: inside a degenerate subspace the
+individual roots are an arbitrary rotation, so their per-atom character is not
+defined root by root.
+
+**Following one state between calculations.** `ferric.tracking` applies the
+magnitude rule above:
+
+```python
+from ferric.tracking import reference_state, track_state
+
+ref = reference_state(isolated)  # brightest root, or root=
+hit = track_state(ref, cluster)
+if hit.captured:
+    print(hit.roots, hit.energy_ev, hit.shift_ev, hit.weight)
+```
+
+Candidates are the roots with `|cos θ| ≥ cos_min` against the reference
+dipole; the inheritors are the candidates with
+`|μ_n|² ≥ inherit_min · |μ_ref|²`. The state is captured when there is at
+least one inheritor, their intensity reaches `capture_min · |μ_ref|²`, and
+they span at most `span_max_ev`. The reported energy is the `|μ|²`-weighted
+mean over the inheritors. `TrackedState` carries the verdict, the inheritor
+indices, `reason` for a failure, and the per-root `abs_cos` and
+`mu2_fraction` arrays.
+
+| Parameter | Default | Condition |
+|---|---|---|
+| `cos_min` | 0.70 | direction filter on `\|cos θ\|` |
+| `inherit_min` | 0.25 | `\|μ_n\|² / \|μ_ref\|²` of an inheritor |
+| `capture_min` | 0.40 | summed `\|μ_n\|² / \|μ_ref\|²` of the inheritors |
+| `span_max_ev` | 0.5 | energy span of the inheritors, eV |
+| `on_atoms`, `fragment_min` | off | inheritors must also carry `fragment_min` of their mean hole-and-particle weight on `on_atoms`, which needs `atom_character=` |
+
+**The defaults are heuristics, not physics.** They were fixed on one dye family
+(the Pepper/HBC series) and they encode a tolerance for what counts as the same
+state in an absorption screen. Report the values used, and check with
+`inherit_sensitivity`, which re-runs the rule over a range of `inherit_min`,
+that the assignment does not rest on the gate.
+
+What the tracker buys, measured by the first consumer of this feature on seven
+stacked Pepper/HBC dye-plus-nucleobase clusters (B3LYP/TDA/def2-SVP, 14 roots,
+each dye also run alone at its crystal geometry): the bright state is captured
+in 7 of 7 complexes, against 3 of 7 under a brightest-root rule with an
+oscillator-strength threshold. Below that bar no ranking test over the series
+could be run at all, so the gain is a measurement that was otherwise
+unavailable.
+
+A capture does not make the state a clean one. On HBC485 the two inheritors
+carry 45.8 % of their hole weight on the nucleobases, so their `|μ|²`-weighted
+energy belongs to a mixed local and charge-transfer manifold rather than to a
+π → π* state. The brightest-root rule had been taking one arbitrary root out of
+that manifold with nothing to show it; the per-atom hole and particle weights
+of `atom_character=` are what make the mixing visible. Read them on the
+inheritors before treating a tracked energy as a chromophore excitation.
+
+**Memory.** `run_tddft(memory_budget_gb=)` (CLI `[memory] budget_gb`) caps
+the response's declared allocations. A run whose plan exceeds the ceiling is
+refused with `MemoryBudgetError` and a per-term breakdown before the first
+large allocation: `build_b_tensors` declares the RI tensors and calls the gate
+before the MO-basis transform runs, so an over-large job fails in seconds
+instead of climbing until it is killed. Without the argument the ceiling is the
+resolved default (`FERRIC_MEM_BUDGET_GB`, a cgroup limit, or total RAM), which
+on a large host is no constraint at all. The budget binds the dense
+`(ia, jb)` matrices or the Davidson subspace, the RI 3-index build and the
+f_xc grid values; it does not bind the reference SCF.
+
+`TddftResult.memory_projected_peak_gb` reports what the plan declared and
+`memory_plan` the breakdown, so a launcher can size `n_workers × peak`. The
+certificate carries the same under `memory`.
+
+**That number is a lower bound on the process peak, not a prediction of it.**
+It counts the reservations the response declares and nothing else: not the
+reference SCF's residency, not the integral engine's buffers, not allocator
+overhead. MEASURED 2026-11-27, fractal3, 16 threads, B3LYP/TDA with the
+Davidson solver, peak RSS from `VmHWM`:
+
+| system | atoms | nbf | roots | declared | peak RSS | RSS / declared | wall |
+|---|---|---|---|---|---|---|---|
+| benzene / def2-SVP | 12 | 114 | 14 | 0.247 GB | 0.746 GB | 3.0 | 1.9 s |
+| DFHBI phenolate / def2-SVP | 27 | 297 | 6 | 1.829 GB | 3.537 GB | 1.9 | 15 s |
+| DFHBI phenolate / def2-SVP | 27 | 297 | 14 | 1.863 GB | 3.879 GB | 2.1 | 24 s |
+| DFHBI phenolate / def2-SVP | 27 | 297 | 28 | 1.924 GB | 4.576 GB | 2.4 | 37 s |
+| DFHBI phenolate / def2-TZVP | 27 | 612 | 14 | 6.727 GB | 10.310 GB | 1.5 | 92 s |
+| C20H42 / def2-SVP | 62 | 490 | 14 | 6.792 GB | 12.010 GB | 1.8 | 114 s |
+
+Read three things off that table.
+
+- **Size a launcher with the declared peak times 2 to 3**, not with the
+  declared peak. The ratio is 1.5 to 3.0 over this range and falls as the
+  system grows, because the fixed cost of the SCF and the integral engine is a
+  smaller share of a larger total.
+- **The root count barely moves the declared peak and does move the real
+  one.** From 6 to 28 roots the declaration grows 5 % (1.829 to 1.924 GB) while
+  peak RSS grows 29 % (3.537 to 4.576 GB): the dominant declared terms, the RI
+  tensors and the f_xc MO values on the grid, do not depend on the root count,
+  and the Davidson subspace and its per-iteration scratch are not declared
+  term by term. Budget by basis size; expect the roots to cost extra on top.
+- **Basis size is what drives it, not atom count.** 62 atoms at def2-SVP
+  (490 basis functions) and 27 atoms at def2-TZVP (612) declare 6.79 and
+  6.73 GB, within 1 % of each other. Over this range the declared peak goes
+  roughly as `nbf²·²`, so doubling the basis is a four- to five-fold cost. A
+  job sized by atom count alone will be wrong whenever the heavy-atom fraction
+  or the basis changes: a 96-atom dye-and-nucleobase cluster at def2-SVP has
+  been measured at 63.6 GB of resident memory and still climbing, where the
+  atom count alone suggests twice the 62-atom alkane above.
+
+The practical recipe: run one representative system, read
+`memory_projected_peak_gb`, multiply by 2.5, and pass that as
+`memory_budget_gb` for the series so that an outlier fails fast rather than
+taking the host down.
+
+**Implicit solvent (IEF-PCM).** Python `run_tddft(solvent="water")` (a name or a
+dielectric constant, as in `run_dft`) converges the reference SCF with the
+static-dielectric reaction field and adds the solvent polarisation induced by
+each transition density to A and B, where the Coulomb term sits
+(`book/src/19-tddft/07-pcm.md#pcm-kernel`). `pcm_solvation="nonequilibrium"`
+(default, for vertical absorption) builds that term at the optical dielectric
+`pcm_eps_optical` (n² of a named solvent; water 1.3328² = 1.776; a numeric
+`solvent` needs it); `"equilibrium"` uses the static one. TDA and Casida,
+singlets and triplets (no kernel term), RHF/RKS and UHF/UKS, HF, GGA, hybrid
+and range-separated functionals. On PySCF's cavity the roots match PySCF
+`TDSCFWithSolvent` to the 2e-5 eV bar; on ferric's own cavity the solvent
+shift matches PySCF's to 0.6 meV on formaldehyde (see
+[validation](../reference/validation.md#anchors)). Linear response only: no
+state-specific correction. The CLI refuses `[pcm]` on `tda` and `tddft`.
+
 Grade: Proven (narrow): water, formaldehyde and NH3 at 6-31G and
 aug-cc-pVDZ with HF, LDA, PBE and B3LYP match PySCF `TDA`/`TDDFT` to at most
 8.1e-4 eV on the default pruned grid (2.8e-6 eV for B3LYP/aug-cc-pVDZ on the

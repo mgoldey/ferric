@@ -520,6 +520,55 @@ tested against the dense solve: `tda_matches_dense_eigh`,
 `crates/ferric-tddft/src/davidson.rs`. The range-separated, triplet and
 open-shell validation tests run both solvers against PySCF.
 
+## Fixed external charges {#response-external-charges}
+
+A dye bound in an RNA pocket, or a snapshot of a solvated molecule, sits in
+the electrostatic field of its surroundings. Represent the surroundings by
+fixed classical charges $q_K$ at $\mathbf R_K$. The field polarizes the
+ground-state orbitals and moves the excitation energies: the
+electrochromic shift. How much of the response problem changes?
+
+The charges add one operator to the core Hamiltonian,
+
+$$ h'_{\mu\nu} = h_{\mu\nu} + \sum_K q_K\,\langle\mu|\,\frac{-\operatorname{erf}(|\mathbf r-\mathbf R_K|/w_K)}{|\mathbf r-\mathbf R_K|}\,|\nu\rangle, \label{eq:td-external-hcore} $$
+
+with $w_K \to 0$ for a point charge ($\operatorname{erf} \to 1$) and
+$w_K > 0$ for a Gaussian-smeared charge of density
+$q_K(\pi w_K^2)^{-3/2}e^{-|\mathbf r-\mathbf R_K|^2/w_K^2}$. The reference
+SCF converges $F[D] = h' + G[D] + V_{\rm xc}[D]$ with it.
+
+$\mathbf A$ and $\mathbf B$ are the orbital-energy differences plus the
+derivative of the Fock matrix with respect to the density:
+$A_{ia,jb} = \delta_{ij}\delta_{ab}\Delta_i^a + \partial F_{ia}/\partial P_{jb}$.
+The operator in (@eq:td-external-hcore) does not depend on $D$, so its
+derivative is zero. The Coulomb, exchange and kernel terms of
+(@eq:td-matrices-spin-adaptation) keep their form. The charges reach the
+roots through two places only: $\Delta_i^a$, and the orbitals in which every
+integral of $\mathbf A$ and $\mathbf B$ is written. The transition dipoles
+$\langle i|\mathbf r|a\rangle$ stay origin-independent, since $i$ and $a$ are
+still orthogonal.
+
+The code therefore changes nothing in the response.
+`ferric-scf/src/x2c.rs::reference_hcore` folds `RhfConfig::external_potential`
+into the core Hamiltonian through
+`ferric-integrals/src/oneelectron.rs::hcore_ecp_with_external`, once, before
+the SCF loop (`ferric-scf/src/driver.rs::prepare`), for RHF, RKS, UHF and UKS
+alike. `run_tddft` reads only the converged orbitals and orbital energies.
+The XC grid stays atom-centred; the charges carry no grid points, on either
+side of the validation.
+
+Two consequences follow. First, an absent potential, an empty one and one
+of zero charges give the same roots bit for bit. Second, the model has no
+environment response: the charges do not polarize when the molecule is
+excited. A polarizable embedding or a continuum solvent adds an
+environment term to $\mathbf A$ and $\mathbf B$, and neither is built here.
+
+The Python keywords are `run_tddft(point_charges=, smeared_charges=)`, in
+Bohr, the tuples of `run_rhf`. The CLI reads the `[external_potential]`
+section or the MM charges of `[qmmm]` into the same reference SCF. The
+anchors are `crates/ferric-tddft/tests/validation_tddft_embedded.rs` against
+PySCF `qmmm.mm_charge`.
+
 ## Running it {#response-running-it}
 
 The CLI kinds are `tda` and `tddft` (Casida). The functional goes in the

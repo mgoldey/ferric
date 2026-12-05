@@ -10,12 +10,14 @@
 //! links the spins, and the f_xc kernel `(iaσ|f_στ|jbτ)` fills all four
 //! blocks ([`ferric_dft::lr_kernel::UksOvFxc`]).
 
+use crate::character::{x_minus_y, RootAmplitudes};
 use crate::davidson::{davidson_casida, davidson_tda};
 use crate::matvec::ResponseOperator;
+use crate::pcm::PcmKernel;
 use crate::tddft::{
     build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, reserve_davidson,
-    reserve_dense_response, resolve_response_xc, select_roots, solve_casida, solve_tda,
-    tda_residuals, ExchangeMix, OvSpace, RiTensors, Roots,
+    reserve_dense_response, reserve_pcm_dense, resolve_response_xc, select_roots, solve_casida,
+    solve_tda, tda_residuals, ExchangeMix, OvSpace, PcmResponseRecord, RiTensors, Roots,
 };
 use crate::{TddftConfig, TddftMethod, TddftResult, TddftSolver};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -119,6 +121,8 @@ struct UOperator<'a> {
     spins: [ResponseOperator<'a>; 2],
     b_ov: [&'a Array2<f64>; 2],
     fxc: Option<UksOvFxc<'a>>,
+    /// The PCM term of the total transition density (`None`: vacuum).
+    pcm: Option<&'a PcmKernel>,
     dims: [usize; 2],
 }
 
@@ -159,6 +163,9 @@ impl UOperator<'_> {
         let yb = self.spins[1].apply_a(&xs[1], acc)?;
         let mut y = Self::join(ya, yb);
         y += &acc.time("product: RI Coulomb", || self.coulomb(&xs));
+        if let Some(p) = self.pcm {
+            y += &acc.time("product: PCM", || p.apply(x));
+        }
         if let Some(f) = &self.fxc {
             y += &acc.time("product: f_xc", || f.apply(x));
         }
@@ -175,6 +182,9 @@ impl UOperator<'_> {
         let (pb, mb) = self.spins[1].apply_pm(&xs[1], acc)?;
         let mut p = Self::join(pa, pb);
         p.scaled_add(2.0, &acc.time("product: RI Coulomb", || self.coulomb(&xs)));
+        if let Some(pk) = self.pcm {
+            p.scaled_add(2.0, &acc.time("product: PCM", || pk.apply(x)));
+        }
         if let Some(f) = &self.fxc {
             p.scaled_add(2.0, &acc.time("product: f_xc", || f.apply(x)));
         }
@@ -202,6 +212,7 @@ fn spin_operator<'a>(
             .zip(mix.long_range())
             .map(|(lr, dc)| (lr.tensors(), dc)),
         fxc: None,
+        pcm: None,
     }
 }
 
@@ -211,6 +222,7 @@ fn u_operator<'a>(
     ri: &'a [RiTensors; 2],
     mix: ExchangeMix,
     fxc: Option<UksOvFxc<'a>>,
+    pcm: Option<&'a PcmKernel>,
 ) -> UOperator<'a> {
     UOperator {
         spins: [
@@ -219,6 +231,7 @@ fn u_operator<'a>(
         ],
         b_ov: [&ri[0].b_ov, &ri[1].b_ov],
         fxc,
+        pcm,
         dims: sp.dims(),
     }
 }
@@ -261,6 +274,7 @@ fn dense_matrices(
     ri: &[RiTensors; 2],
     mix: ExchangeMix,
     fxc: Option<&UksOvFxc<'_>>,
+    pcm: Option<&PcmKernel>,
 ) -> Result<DenseU, FerricError> {
     let (n, d) = (sp.dim(), sp.dims()[0]);
     let [oa, ob] = &sp.spins;
@@ -286,6 +300,14 @@ fn dense_matrices(
             *b += &k;
         }
     }
+    // The PCM term sits with the spin-summed Coulomb term, in A and in B.
+    if let Some(p) = pcm {
+        let m = p.dense();
+        a += &m;
+        if let Some(b) = b.as_mut() {
+            *b += &m;
+        }
+    }
     Ok(DenseU { a, b })
 }
 
@@ -305,6 +327,7 @@ fn casida_x(xpy: &Array2<f64>, apb_xpy: &Array2<f64>, omega: &Array1<f64>) -> Ar
     x
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve_dense_u(
     config: &TddftConfig,
     sp: &USpace,
@@ -312,11 +335,12 @@ fn solve_dense_u(
     ri: &[RiTensors; 2],
     mix: ExchangeMix,
     fxc: Option<&UksOvFxc<'_>>,
+    pcm: Option<&PcmKernel>,
     acc: &mut PhaseAccumulator,
 ) -> Result<URoots, FerricError> {
     let n_roots = config.n_roots.min(sp.dim());
     let m = acc.time("dense: A/B assembly", || {
-        dense_matrices(config.method, sp, scf, ri, mix, fxc)
+        dense_matrices(config.method, sp, scf, ri, mix, fxc, pcm)
     })?;
     match &m.b {
         None => {
@@ -328,6 +352,7 @@ fn solve_dense_u(
                 roots: Roots {
                     omega,
                     amplitudes,
+                    xmy: None,
                     residuals,
                     iterations: 0,
                 },
@@ -337,12 +362,15 @@ fn solve_dense_u(
             let (w, xpy) = acc.time("dense: eigh", || solve_casida(&m.a, b))?;
             let (omega, amplitudes) = select_roots(&w, &xpy, n_roots);
             let residuals = casida_residuals(&m.a, b, &omega, &amplitudes);
-            let x = casida_x(&amplitudes, &(&m.a + b).dot(&amplitudes), &omega);
+            let apb = (&m.a + b).dot(&amplitudes);
+            let x = casida_x(&amplitudes, &apb, &omega);
+            let xmy = x_minus_y(&apb, omega.as_slice().unwrap());
             Ok(URoots {
                 x,
                 roots: Roots {
                     omega,
                     amplitudes,
+                    xmy: Some(xmy),
                     residuals,
                     iterations: 0,
                 },
@@ -362,11 +390,14 @@ fn solve_davidson_u(
         TddftMethod::Tda => davidson_tda(|x| op.apply_a(x, acc), &diag, config.n_roots, s)?,
         TddftMethod::Casida => davidson_casida(|x| op.apply_pm(x, acc), &diag, config.n_roots, s)?,
     };
-    let x = match config.method {
-        TddftMethod::Tda => out.vectors.clone(),
+    let (x, xmy) = match config.method {
+        TddftMethod::Tda => (out.vectors.clone(), None),
         TddftMethod::Casida => {
             let (p, _) = op.apply_pm(&out.vectors, acc)?;
-            casida_x(&out.vectors, &p, &out.eigenvalues)
+            (
+                casida_x(&out.vectors, &p, &out.eigenvalues),
+                Some(x_minus_y(&p, out.eigenvalues.as_slice().unwrap())),
+            )
         }
     };
     Ok(URoots {
@@ -374,6 +405,7 @@ fn solve_davidson_u(
         roots: Roots {
             omega: out.eigenvalues,
             amplitudes: out.vectors,
+            xmy,
             residuals: out.residuals,
             iterations: out.iterations,
         },
@@ -577,12 +609,33 @@ pub(crate) fn run_unrestricted(
             .transpose()
     })?;
     let fxc = kernel.as_ref().map(|k| UksOvFxc::new(k, sp.orbitals()));
+    let pcm = match config.pcm.as_ref() {
+        Some(p) => {
+            if solver == TddftSolver::Dense {
+                reserve_pcm_dense(&mut plan, sp.dim());
+            }
+            let spaces = [&sp.spins[0], &sp.spins[1]];
+            Some(acc.time("PCM response setup", || {
+                PcmKernel::build(p, mol, obs, &spaces, &mut plan)
+            })?)
+        }
+        None => None,
+    };
     let ur = match solver {
         TddftSolver::Davidson => {
-            let op = u_operator(&sp, scf, &ri, mix, fxc);
+            let op = u_operator(&sp, scf, &ri, mix, fxc, pcm.as_ref());
             solve_davidson_u(config, &op, &mut acc)?
         }
-        _ => solve_dense_u(config, &sp, scf, &ri, mix, fxc.as_ref(), &mut acc)?,
+        _ => solve_dense_u(
+            config,
+            &sp,
+            scf,
+            &ri,
+            mix,
+            fxc.as_ref(),
+            pcm.as_ref(),
+            &mut acc,
+        )?,
     };
     let roots = &ur.roots;
     let (oscillator_strengths, transition_dipoles) = acc.time("oscillator strengths", || {
@@ -596,6 +649,23 @@ pub(crate) fn run_unrestricted(
         sp.n_beta,
     );
     let s2 = ur.x.columns().into_iter().map(|x| so.excited(x)).collect();
+
+    let amplitudes = RootAmplitudes::from_solver(
+        sp.spins.iter().map(|o| (o.nocc, o.nvir)).collect(),
+        &ur.roots.amplitudes,
+        ur.roots.xmy.as_ref(),
+    );
+    let mos: Vec<(&Array2<f64>, &Array2<f64>)> =
+        sp.spins.iter().map(|o| (&o.c_occ, &o.c_vir)).collect();
+    let atom_character = crate::tddft::atom_character(
+        config,
+        mol,
+        obs,
+        &amplitudes,
+        &mos,
+        ur.roots.omega.len(),
+        &mut acc,
+    )?;
 
     Ok(TddftResult {
         excitation_energies: ur.roots.omega.to_vec(),
@@ -611,8 +681,16 @@ pub(crate) fn run_unrestricted(
         s2_reference: so.reference(),
         fxc_included: kernel.is_some(),
         solver,
+        amplitudes,
         residuals: ur.roots.residuals,
         iterations: ur.roots.iterations,
+        pcm: config
+            .pcm
+            .as_ref()
+            .zip(pcm.as_ref())
+            .map(|(c, k)| PcmResponseRecord::new(c, k.n_tesserae(), true)),
+        atom_character,
+        memory: crate::tddft::ResponseMemory::from_plan(&plan, config.memory_budget_bytes),
     })
 }
 

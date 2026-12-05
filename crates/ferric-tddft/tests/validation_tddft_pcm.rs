@@ -1,0 +1,621 @@
+//! `run_tddft` with IEF-PCM implicit solvation against PySCF
+//! `TDSCFWithSolvent` (linear-response PCM, nonequilibrium and equilibrium).
+//!
+//! References: `testdata/reference/validation/tddft_pcm/<mol>_6-31g.json`,
+//! from `scripts/validation/gen_tddft_pcm_refs.py`. The PySCF cases are
+//! `#[ignore]`d:
+//!
+//! ```text
+//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-tddft --test validation_tddft_pcm \
+//!     -- --ignored --nocapture --test-threads=1
+//! ```
+//!
+//! # What is under test
+//!
+//! The reference SCF carries the static-ε reaction field; the response adds
+//! `c · L_σᵀ Q_sym L_τ` to A and B where the Coulomb term sits, with `Q_sym`
+//! at the optical `ε∞` (nonequilibrium) or the static `ε` (equilibrium)
+//! (`book/src/19-tddft/07-pcm.md#pcm-kernel`). The reference is PySCF's
+//! vacuum `get_ab` on its PCM SCF plus that block from PySCF's own `K`, `R`
+//! and tessera integrals, checked inside the generator against PySCF's
+//! `_B_dot_x` and its native `TDSCFWithSolvent` roots.
+//!
+//! # What is matched, and so what the bar is
+//!
+//! Everything `validation_tddft_embedded.rs` matches (bundled basis, RI-JK
+//! reference SCF with J in f64, RSH exchange fit, response RI over
+//! cc-pvdz-ri, flat (75, 110) grid), plus the solvent: PySCF's cavity
+//! (110 points per sphere) is injected through `PcmConfig::cavity` with
+//! Gaussian-smeared S/D and probes, so the solvent model is identical. The
+//! bar is that file's `TOL_EV = 2e-5` eV.
+//!
+//! [`native_cavity_shift`] compares ferric's own default cavity (its
+//! `solvent = "water"`: 110 points, point probes) by the solvent SHIFT, each
+//! code against its own vacuum, to `NATIVE_SHIFT_TOL_EV`.
+//!
+//! # Teeth
+//!
+//! * Stored controls (TDA singlets): `no_response` (the PCM kernel term
+//!   dropped), `swapped` (SCF at ε∞, kernel at ε) and, for the
+//!   nonequilibrium anchor, the equilibrium roots (kernel at ε). Each must sit
+//!   `NEG_CONTROL_FACTOR` bars from the reference, and ferric must reproduce
+//!   the `no_response` and `swapped` controls themselves to the bar.
+//! * The reference SCF energy (which carries `E_pcm`) to `SCF_TOL`.
+//! * `pcm_exactness.rs` (every commit): ε, ε∞ → 1 recovers vacuum; dense =
+//!   Davidson; the UKS route on a closed shell = RKS singlets + triplets.
+//!
+//! Mutations applied and reverted (2026-11-27) are recorded in
+//! `site/src/reference/validation.md` (TDDFT IEF-PCM row).
+
+use ferric_core::basis;
+use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
+use ferric_dft::grid::AtomicGridConfig;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::operator::Operator;
+use ferric_pcm::matrices::SdKind;
+use ferric_pcm::{PcmConfig, ProbeKind, Tessera};
+use ferric_scf::rhf::{solve_rhf, RhfConfig};
+use ferric_scf::screening::SchwarzBounds;
+use ferric_scf::uhf::solve_uhf;
+use ferric_scf::ScfResult;
+use ferric_tddft::{
+    run_tddft, ResponseSpin, TddftConfig, TddftMethod, TddftPcm, TddftResult, TddftSolver,
+};
+use serde_json::Value;
+
+const HARTREE_TO_EV: f64 = 27.211_386_245_988;
+/// Excitation-energy bar on the shared cavity (module docs).
+const TOL_EV: f64 = 2e-5;
+const TOL_HA: f64 = TOL_EV / HARTREE_TO_EV;
+/// Reference SCF energy agreement (Ha).
+const SCF_TOL: f64 = 1e-6;
+const N_CHECK: usize = 5;
+const ISOLATED_GAP_EV: f64 = 1e-2;
+const OSC_ABS: f64 = 1e-4;
+const OSC_REL: f64 = 1e-3;
+const NEG_CONTROL_FACTOR: f64 = 100.0;
+/// ferric's own cavity vs PySCF's: bar on the solvent shift of each of the
+/// lowest roots (eV), relative part plus a floor. Measured maxima are printed.
+const NATIVE_SHIFT_REL: f64 = 0.10;
+const NATIVE_SHIFT_ABS_EV: f64 = 5e-3;
+const SCF_JK_AUX: &str = "def2-universal-jkfit";
+const BASIS: &str = "6-31g";
+const SOLVERS: [TddftSolver; 2] = [TddftSolver::Dense, TddftSolver::Davidson];
+const DAVIDSON: &[TddftSolver] = &[TddftSolver::Davidson];
+
+fn flat_grid() -> AtomicGridConfig {
+    AtomicGridConfig {
+        n_radial: 75,
+        n_angular: 110,
+        ..Default::default()
+    }
+}
+
+fn load_ref(mol: &str) -> Value {
+    let path = format!(
+        "{}/../../testdata/reference/validation/tddft_pcm/{mol}_{BASIS}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let txt = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "missing reference {path}: {e}\n  generate it with `OPENBLAS_NUM_THREADS=1 uv run \
+             --no-sync python scripts/validation/gen_tddft_pcm_refs.py`"
+        )
+    });
+    serde_json::from_str(&txt).unwrap()
+}
+
+fn f64s(v: &Value) -> Vec<f64> {
+    v.as_array()
+        .unwrap_or_else(|| panic!("expected an array, got {v}"))
+        .iter()
+        .map(|x| x.as_f64().unwrap())
+        .collect()
+}
+
+fn vec3s(v: &Value) -> Vec<[f64; 3]> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let r = f64s(r);
+            [r[0], r[1], r[2]]
+        })
+        .collect()
+}
+
+/// PySCF's cavity as ferric tesserae (the field map of
+/// `ferric-scf/tests/validation_pcm.rs::pyscf_cavity`).
+fn pyscf_cavity(r: &Value) -> Vec<Tessera> {
+    let c = &r["cavity"];
+    let pos = vec3s(&c["position"]);
+    let nrm = vec3s(&c["normal"]);
+    let area = f64s(&c["area"]);
+    let rad = f64s(&c["sphere_radius"]);
+    let xi = f64s(&c["charge_exp"]);
+    let sw = f64s(&c["switch_fun"]);
+    let n = c["n_tesserae"].as_u64().unwrap() as usize;
+    for len in [nrm.len(), area.len(), rad.len(), xi.len(), sw.len()] {
+        assert_eq!(len, n, "cavity arrays disagree on the tessera count");
+    }
+    let mut atom_of = vec![usize::MAX; n];
+    for (a, sl) in c["atom_slices"].as_array().unwrap().iter().enumerate() {
+        let (p0, p1) = (
+            sl[0].as_u64().unwrap() as usize,
+            sl[1].as_u64().unwrap() as usize,
+        );
+        atom_of[p0..p1].iter_mut().for_each(|s| *s = a);
+    }
+    assert!(atom_of.iter().all(|&a| a != usize::MAX));
+    (0..n)
+        .map(|k| Tessera {
+            position: pos[k],
+            normal: nrm[k],
+            area: area[k],
+            sphere_radius: rad[k],
+            atom_index: atom_of[k],
+            charge_exp: xi[k],
+            switch_fun: sw[k],
+        })
+        .collect()
+}
+
+/// IEF-PCM at `eps` on PySCF's cavity, PySCF's Gaussian conventions.
+fn injected(eps: f64, tess: &[Tessera]) -> PcmConfig {
+    PcmConfig {
+        epsilon: eps,
+        sd_kind: SdKind::GaussianSmeared,
+        probe: ProbeKind::GaussianSmeared,
+        cavity: Some(tess.to_vec()),
+        ..PcmConfig::water()
+    }
+}
+
+struct Setup {
+    mol: Molecule,
+    obs: PreparedBasis,
+    dfbs: PreparedBasis,
+    scf: ScfResult,
+}
+
+/// The reference SCF of `validation_tddft_embedded.rs` with `pcm`.
+fn setup(refj: &Value, xc: Option<&str>, pcm: Option<PcmConfig>) -> Setup {
+    let xyz = format!(
+        "{}/../../{}",
+        env!("CARGO_MANIFEST_DIR"),
+        refj["xyz"].as_str().unwrap()
+    );
+    let mult = refj["multiplicity"].as_u64().unwrap() as usize;
+    let charge = refj["charge"].as_i64().unwrap() as i32;
+    let mol = Molecule::load_xyz_with_charge(&xyz, charge, mult).unwrap();
+    assert_eq!(refj["basis"].as_str().unwrap(), BASIS);
+    assert_eq!(refj["scf_jk_aux"].as_str().unwrap(), SCF_JK_AUX);
+    let obs = PreparedBasis::new(&mol, &basis::bundled(BASIS).unwrap()).unwrap();
+    let aux = refj["response_aux"].as_str().unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled(aux).unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let mut cfg = RhfConfig::default()
+        .with_dft_grid(flat_grid())
+        .with_df_j_aux(SCF_JK_AUX.to_string())
+        .with_df_k_aux(SCF_JK_AUX.to_string())
+        .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
+        .with_density_conv(1e-8)
+        .with_max_iter(300);
+    cfg.xc = xc.map(str::to_string);
+    cfg.pcm = pcm;
+    let ctx = ParallelContext::default();
+    let scf = if mult > 1 {
+        solve_uhf(&ctx, &mol, &obs, &bounds, &cfg)
+    } else {
+        solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg)
+    }
+    .unwrap();
+    assert!(scf.converged, "{xc:?}: reference SCF did not converge");
+    Setup {
+        mol,
+        obs,
+        dfbs,
+        scf,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run(
+    s: &Setup,
+    xc: Option<&str>,
+    method: TddftMethod,
+    spin: ResponseSpin,
+    solver: TddftSolver,
+    pcm: Option<TddftPcm>,
+) -> Result<TddftResult, ferric_core::error::FerricError> {
+    let cfg = TddftConfig {
+        n_roots: N_CHECK,
+        method,
+        grid: flat_grid(),
+        xc: xc.map(str::to_string),
+        solver,
+        spin,
+        pcm,
+        ..Default::default()
+    };
+    run_tddft(&s.mol, &s.obs, &s.dfbs, &s.scf, &cfg)
+}
+
+fn ev(r: &TddftResult) -> Vec<f64> {
+    r.excitation_energies
+        .iter()
+        .map(|w| w * HARTREE_TO_EV)
+        .collect()
+}
+
+fn max_dev(a: &[f64], b: &[f64], n: usize) -> f64 {
+    (0..n).map(|k| (a[k] - b[k]).abs()).fold(0.0_f64, f64::max)
+}
+
+fn isolated(w: &[f64], k: usize) -> Option<f64> {
+    let below = if k == 0 {
+        f64::INFINITY
+    } else {
+        w[k] - w[k - 1]
+    };
+    let above = if k + 1 >= w.len() {
+        f64::INFINITY
+    } else {
+        w[k + 1] - w[k]
+    };
+    (below > ISOLATED_GAP_EV && above > ISOLATED_GAP_EV).then_some(below.min(above) / HARTREE_TO_EV)
+}
+
+/// Lowest `N_CHECK` roots against `refm`; oscillator strengths and `<S²>`
+/// on isolated roots. Returns max |dΩ| (eV).
+fn compare(label: &str, r: &TddftResult, refm: &Value, triplet: bool) -> f64 {
+    let w_ref = f64s(&refm["omega_ev"]);
+    let f_ref = f64s(&refm["osc"]);
+    let s2_ref = refm.get("s2").map(f64s);
+    let n = N_CHECK.min(w_ref.len());
+    let w = ev(r);
+    let dev = max_dev(&w, &w_ref, n);
+    println!("  {label}: ferric {:?}", &w[..n]);
+    println!("  {label}: pyscf  {:?}", &w_ref[..n]);
+    println!("  {label}: max |dOmega| = {dev:.3e} eV");
+    assert!(
+        dev < TOL_EV,
+        "{label}: max |dOmega| {dev:.3e} eV exceeds the {TOL_EV:.0e} eV bar"
+    );
+    for k in 0..n {
+        let Some(gap) = isolated(&w_ref, k) else {
+            continue;
+        };
+        if !triplet {
+            let df = (r.oscillator_strengths[k] - f_ref[k]).abs();
+            assert!(
+                df < OSC_ABS + OSC_REL * f_ref[k].abs(),
+                "{label} state {k}: f {} vs PySCF {} (|df| {df:.2e})",
+                r.oscillator_strengths[k],
+                f_ref[k]
+            );
+        }
+        if let Some(s2_ref) = s2_ref.as_ref() {
+            let d = (r.s2[k] - s2_ref[k]).abs();
+            let bar = 8.0 * TOL_HA / gap;
+            assert!(
+                d <= bar,
+                "{label} state {k}: <S2> {} vs {}",
+                r.s2[k],
+                s2_ref[k]
+            );
+        }
+    }
+    dev
+}
+
+fn compare_casida(
+    label: &str,
+    cas: Result<TddftResult, ferric_core::error::FerricError>,
+    rec: &Value,
+    triplet: bool,
+) -> f64 {
+    if rec["unstable"].as_bool().unwrap() {
+        let err = cas.expect_err("an unstable Casida problem must be refused");
+        println!("  {label} Casida: reference unstable; ferric refuses: {err}");
+        0.0
+    } else {
+        compare(&format!("{label} Casida"), &cas.unwrap(), rec, triplet)
+    }
+}
+
+/// The singlet records of a solvation block: `rec["singlet"]` (restricted)
+/// or `rec` itself (unrestricted).
+fn singlets(rec: &Value, unrestricted: bool) -> &Value {
+    if unrestricted {
+        rec
+    } else {
+        &rec["singlet"]
+    }
+}
+
+fn check_control_gap(label: &str, truth: &[f64], ctrl: &[f64], ferric: &[f64]) {
+    let n = N_CHECK.min(ctrl.len());
+    let ref_gap = max_dev(truth, ctrl, n);
+    let fer_gap = max_dev(ferric, ctrl, n);
+    println!("  {label}: reference {ref_gap:.4} eV, ferric {fer_gap:.4} eV away");
+    assert!(
+        ref_gap > NEG_CONTROL_FACTOR * TOL_EV,
+        "{label}: the control moves the roots by only {ref_gap:.2e} eV"
+    );
+    assert!(
+        fer_gap > NEG_CONTROL_FACTOR * TOL_EV,
+        "{label}: ferric sits within {fer_gap:.2e} eV of the control"
+    );
+}
+
+fn check_case(mol: &str, key: &str, xc: Option<&str>, solvers: &[TddftSolver]) {
+    let refj = load_ref(mol);
+    let case = &refj["cases"][key];
+    assert!(case.is_object(), "{mol}: reference has no case {key}");
+    let unrestricted = refj["multiplicity"].as_u64().unwrap() > 1;
+    let p = &refj["pcm"];
+    let (eps, eps_inf) = (
+        p["eps"].as_f64().unwrap(),
+        p["eps_optical"].as_f64().unwrap(),
+    );
+    let tess = pyscf_cavity(&refj);
+    assert_eq!(tess.len(), case["n_tesserae"].as_u64().unwrap() as usize);
+    let ground = injected(eps, &tess);
+    let neq = TddftPcm::nonequilibrium(ground.clone(), eps_inf).unwrap();
+    let eq = TddftPcm::equilibrium(ground.clone());
+    let s = setup(&refj, xc, Some(ground.clone()));
+    let base = format!("{mol}/{BASIS}/{key}");
+
+    // Reference SCF energy, with E_pcm in it.
+    let e_ref = case["e_scf_pcm"].as_f64().unwrap();
+    let de = (s.scf.energy - e_ref).abs();
+    println!(
+        "{base}: E_SCF(PCM) ferric {:.10} PySCF {e_ref:.10} (|d| {de:.1e})",
+        s.scf.energy
+    );
+    assert!(de < SCF_TOL, "{base}: PCM SCF energy differs by {de:e} Ha");
+
+    let mut worst = 0.0_f64;
+    for &solver in solvers {
+        for (mode, cfg) in [("nonequilibrium", &neq), ("equilibrium", &eq)] {
+            let label = format!("{base} {mode} [{}]", solver.name());
+            println!("== {label} ==");
+            let rec = singlets(&case[mode], unrestricted);
+            let tda = run(
+                &s,
+                xc,
+                TddftMethod::Tda,
+                ResponseSpin::Singlet,
+                solver,
+                Some(cfg.clone()),
+            )
+            .unwrap();
+            let rec_pcm = tda.pcm.expect("a PCM run records its PCM response");
+            assert!(rec_pcm.kernel_term && rec_pcm.n_tesserae == tess.len());
+            assert_eq!(rec_pcm.epsilon_response, cfg.response_epsilon());
+            worst = worst.max(compare(&format!("{label} TDA"), &tda, &rec["tda"], false));
+            let cas = run(
+                &s,
+                xc,
+                TddftMethod::Casida,
+                ResponseSpin::Singlet,
+                solver,
+                Some(cfg.clone()),
+            );
+            worst = worst.max(compare_casida(&label, cas, &rec["casida"], false));
+            if mode == "nonequilibrium" {
+                let truth = f64s(&rec["tda"]["omega_ev"]);
+                let eq_ref = f64s(&singlets(&case["equilibrium"], unrestricted)["tda"]["omega_ev"]);
+                check_control_gap(
+                    &format!("{label} vs kernel at static eps"),
+                    &truth,
+                    &eq_ref,
+                    &ev(&tda),
+                );
+                for c in ["no_response", "swapped"] {
+                    let ctrl = f64s(&case["controls"][c]["omega_ev"]);
+                    check_control_gap(&format!("{label} vs {c}"), &truth, &ctrl, &ev(&tda));
+                }
+                if !unrestricted && case[mode].get("triplet").is_some() {
+                    let trec = &case[mode]["triplet"];
+                    let lt = format!("{label} triplet");
+                    let t = run(
+                        &s,
+                        xc,
+                        TddftMethod::Tda,
+                        ResponseSpin::Triplet,
+                        solver,
+                        Some(cfg.clone()),
+                    )
+                    .unwrap();
+                    assert!(
+                        !t.pcm.unwrap().kernel_term,
+                        "a triplet has no PCM kernel term"
+                    );
+                    worst = worst.max(compare(&format!("{lt} TDA"), &t, &trec["tda"], true));
+                    let tc = run(
+                        &s,
+                        xc,
+                        TddftMethod::Casida,
+                        ResponseSpin::Triplet,
+                        solver,
+                        Some(cfg.clone()),
+                    );
+                    worst = worst.max(compare_casida(&lt, tc, &trec["casida"], true));
+                }
+            }
+        }
+    }
+    // ferric reproduces the controls themselves: the kernel term dropped on
+    // the PCM SCF, and the dielectrics swapped.
+    let solver = solvers[solvers.len() - 1];
+    let no = run(
+        &s,
+        xc,
+        TddftMethod::Tda,
+        ResponseSpin::Singlet,
+        solver,
+        None,
+    )
+    .unwrap();
+    let want = f64s(&case["controls"]["no_response"]["omega_ev"]);
+    let d = max_dev(&ev(&no), &want, N_CHECK);
+    println!("{base}: no_response control |dOmega| {d:.2e} eV");
+    assert!(d < TOL_EV, "{base}: no_response control off by {d:e} eV");
+    let sw = setup(&refj, xc, Some(injected(eps_inf, &tess)));
+    let swapped = TddftPcm::nonequilibrium(injected(eps_inf, &tess), eps).unwrap();
+    let r = run(
+        &sw,
+        xc,
+        TddftMethod::Tda,
+        ResponseSpin::Singlet,
+        solver,
+        Some(swapped),
+    )
+    .unwrap();
+    let want = f64s(&case["controls"]["swapped"]["omega_ev"]);
+    let d = max_dev(&ev(&r), &want, N_CHECK);
+    println!("{base}: swapped control |dOmega| {d:.2e} eV");
+    assert!(d < TOL_EV, "{base}: swapped control off by {d:e} eV");
+    println!("\n{base}: worst |dOmega| = {worst:.3e} eV (bar {TOL_EV:.0e})");
+}
+
+/// ferric's own default cavity (`PcmConfig::for_solvent`-style: 110
+/// points, point probes, modified Bondi) against PySCF's, by the solvent
+/// shift of each code against its own vacuum (nonequilibrium TDA singlets).
+fn native_cavity_shift(mol: &str, key: &str, xc: Option<&str>) {
+    let refj = load_ref(mol);
+    let case = &refj["cases"][key];
+    let unrestricted = refj["multiplicity"].as_u64().unwrap() > 1;
+    let p = &refj["pcm"];
+    let (eps, eps_inf) = (
+        p["eps"].as_f64().unwrap(),
+        p["eps_optical"].as_f64().unwrap(),
+    );
+    let ground = PcmConfig::with_epsilon(eps).unwrap();
+    let vac = setup(&refj, xc, None);
+    let sol = setup(&refj, xc, Some(ground.clone()));
+    let solver = TddftSolver::Davidson;
+    let r0 = run(
+        &vac,
+        xc,
+        TddftMethod::Tda,
+        ResponseSpin::Singlet,
+        solver,
+        None,
+    )
+    .unwrap();
+    let cfg = TddftPcm::nonequilibrium(ground, eps_inf).unwrap();
+    let r1 = run(
+        &sol,
+        xc,
+        TddftMethod::Tda,
+        ResponseSpin::Singlet,
+        solver,
+        Some(cfg),
+    )
+    .unwrap();
+    let w_vac = f64s(&singlets(&case["vacuum"], unrestricted)["tda"]["omega_ev"]);
+    let w_sol = f64s(&singlets(&case["nonequilibrium"], unrestricted)["tda"]["omega_ev"]);
+    let label = format!("{mol}/{BASIS}/{key} native cavity");
+    let mut worst = 0.0_f64;
+    for k in 0..N_CHECK {
+        let sf = (r1.excitation_energies[k] - r0.excitation_energies[k]) * HARTREE_TO_EV;
+        let sp = w_sol[k] - w_vac[k];
+        let d = (sf - sp).abs();
+        worst = worst.max(d);
+        println!("  {label} root {k}: shift ferric {sf:+.5} PySCF {sp:+.5} eV (|d| {d:.1e})");
+        assert!(
+            d < NATIVE_SHIFT_ABS_EV + NATIVE_SHIFT_REL * sp.abs(),
+            "{label} root {k}: shift {sf:+.5} vs PySCF {sp:+.5} eV"
+        );
+    }
+    println!(
+        "  {label}: {} ferric tesserae vs {} PySCF; worst shift |d| {worst:.2e} eV",
+        r1.pcm.unwrap().n_tesserae,
+        case["n_tesserae"]
+    );
+}
+
+macro_rules! case {
+    ($name:ident, $mol:literal, $key:literal, $xc:expr) => {
+        case!($name, $mol, $key, $xc, &SOLVERS);
+    };
+    ($name:ident, $mol:literal, $key:literal, $xc:expr, $solvers:expr) => {
+        #[test]
+        #[ignore = "validation: TDDFT with IEF-PCM vs PySCF"]
+        fn $name() {
+            check_case($mol, $key, $xc, $solvers);
+        }
+    };
+}
+
+macro_rules! native {
+    ($name:ident, $mol:literal, $key:literal, $xc:expr) => {
+        #[test]
+        #[ignore = "validation: ferric's own PCM cavity vs PySCF's, by solvent shift"]
+        fn $name() {
+            native_cavity_shift($mol, $key, $xc);
+        }
+    };
+}
+
+const CAM: Option<&str> = Some("HYB_GGA_XC_CAM_B3LYP");
+
+case!(formaldehyde_hf, "formaldehyde", "HF", None);
+case!(formaldehyde_pbe, "formaldehyde", "PBE", Some("PBE"));
+case!(formaldehyde_b3lyp, "formaldehyde", "B3LYP", Some("B3LYP"));
+case!(
+    formaldehyde_cam_b3lyp,
+    "formaldehyde",
+    "HYB_GGA_XC_CAM_B3LYP",
+    CAM
+);
+
+// The anions: Davidson only (dense f_xc costs one kernel application per
+// column), as 4-hydroxybenzaldehyde in validation_tddft_embedded.rs.
+case!(formylphenolate_hf, "formylphenolate", "HF", None, DAVIDSON);
+case!(
+    formylphenolate_b3lyp,
+    "formylphenolate",
+    "B3LYP",
+    Some("B3LYP"),
+    DAVIDSON
+);
+case!(
+    formylphenolate_cam_b3lyp,
+    "formylphenolate",
+    "HYB_GGA_XC_CAM_B3LYP",
+    CAM,
+    DAVIDSON
+);
+case!(dfhbi_b3lyp, "dfhbi", "B3LYP", Some("B3LYP"), DAVIDSON);
+case!(
+    dfhbi_cam_b3lyp,
+    "dfhbi",
+    "HYB_GGA_XC_CAM_B3LYP",
+    CAM,
+    DAVIDSON
+);
+
+case!(nh2_hf, "nh2", "HF", None);
+case!(nh2_pbe, "nh2", "PBE", Some("PBE"));
+case!(nh2_cam_b3lyp, "nh2", "HYB_GGA_XC_CAM_B3LYP", CAM);
+
+native!(
+    native_formaldehyde_b3lyp,
+    "formaldehyde",
+    "B3LYP",
+    Some("B3LYP")
+);
+native!(
+    native_formylphenolate_cam_b3lyp,
+    "formylphenolate",
+    "HYB_GGA_XC_CAM_B3LYP",
+    CAM
+);
+native!(native_dfhbi_cam_b3lyp, "dfhbi", "HYB_GGA_XC_CAM_B3LYP", CAM);
+native!(native_nh2_pbe, "nh2", "PBE", Some("PBE"));
