@@ -13,6 +13,17 @@
 //! `RAYON_NUM_THREADS=1`; the resolved memory budget is divided among the
 //! concurrent children through `FERRIC_MEM_BUDGET_GB` and the child TOMLs'
 //! `[memory] budget_gb`. The process exits 1 if any job fails.
+//!
+//! `--resume` makes a re-run of the same batch after a crash or power loss
+//! cheap and safe: an item whose JSON run log (`<stem>.ferric.jsonl`, or the
+//! template's `[output] json` path) holds a converged `run_end` as its last
+//! `run_end` record is skipped and counts as a success, and an item that is
+//! run again first rotates its existing `<stem>.out`, `<stem>.err` and run
+//! log to `<name>.1`, `<name>.2`, ... (the lowest free number), so no log of
+//! an earlier attempt is truncated. With an `[optimize] resume` or
+//! `[frequencies] resume` key in the template, the re-run item also continues
+//! its own optimization or Hessian. Without `--resume` the behaviour is
+//! unchanged: every item runs and its logs are truncated.
 
 use std::env;
 use std::fs;
@@ -39,7 +50,8 @@ struct JobResult {
     success: bool,
 }
 
-const USAGE: &str = "Usage: ferric-batch [--jobs N] <template.toml> <xyz_dir> <output_dir>";
+const USAGE: &str =
+    "Usage: ferric-batch [--jobs N] [--resume] <template.toml> <xyz_dir> <output_dir>";
 
 /// Extract `(file_stem, full_path)` as UTF-8 strings, or `None` if either is
 /// unavailable. `file_stem()` is `None` for a path with no stem (e.g. `.xyz`);
@@ -75,11 +87,15 @@ fn try_main() -> Result<bool, String> {
     let raw_args: Vec<String> = env::args().collect();
 
     let mut jobs_n: usize = 1;
+    let mut resume = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 1;
     while i < raw_args.len() {
         let arg = &raw_args[i];
-        if arg == "--jobs" {
+        if arg == "--resume" {
+            resume = true;
+            i += 1;
+        } else if arg == "--jobs" {
             let val = raw_args
                 .get(i + 1)
                 .ok_or_else(|| format!("Error: --jobs requires a value\n{USAGE}"))?;
@@ -135,6 +151,7 @@ fn try_main() -> Result<bool, String> {
     // already done eagerly in the serial version; keeping it serial here
     // avoids concurrent writers and keeps job construction simple).
     let mut jobs: Vec<Job> = Vec::new();
+    let mut skipped = 0usize;
     for entry in entries {
         let entry = match entry {
             Ok(e) => e,
@@ -159,6 +176,19 @@ fn try_main() -> Result<bool, String> {
             let toml_path = out_dir.join(format!("{}.toml", file_stem));
             let out_log_path = out_dir.join(format!("{}.out", file_stem));
             let err_log_path = out_dir.join(format!("{}.err", file_stem));
+
+            if resume {
+                if let Some(log) = child_run_log(&toml_path, &config_content) {
+                    if run_log_finished(&log) {
+                        println!(
+                            "{file_stem}: skipped (finished: {} ends converged)",
+                            log.display()
+                        );
+                        skipped += 1;
+                        continue;
+                    }
+                }
+            }
 
             fs::write(&toml_path, config_content)
                 .map_err(|e| format!("Failed to write {}: {}", toml_path.display(), e))?;
@@ -220,6 +250,9 @@ fn try_main() -> Result<bool, String> {
                     Some(j) => j,
                     None => break,
                 };
+                if resume {
+                    rotate_job_logs(&job);
+                }
                 run_job(&ferric_bin, &job, per_child_budget_gb, &result_tx);
             });
         }
@@ -244,6 +277,9 @@ fn try_main() -> Result<bool, String> {
         }
 
         println!("\nBatch run complete.");
+        if resume {
+            println!("Skipped (already finished): {}", skipped);
+        }
         println!("Successful: {}", success_count);
         println!("Failed:     {}", fail_count);
 
@@ -252,6 +288,70 @@ fn try_main() -> Result<bool, String> {
         }
         Ok(failures.is_empty())
     })
+}
+
+/// The JSON run log a child writes for the TOML `text` at `toml_path`: its
+/// `[output] json` path, else `<stem>.ferric.jsonl` beside it (the CLI's
+/// default); `None` when the template turns the log off (`json = false`) or
+/// the text does not parse, so the item cannot be judged finished.
+fn child_run_log(toml_path: &Path, text: &str) -> Option<PathBuf> {
+    let raw: toml::Value = toml::from_str(text).ok()?;
+    match raw.get("output").and_then(|o| o.get("json")) {
+        Some(toml::Value::String(p)) => Some(PathBuf::from(p)),
+        Some(toml::Value::Boolean(false)) => None,
+        _ => Some(ferric_scf::runlog::default_path_for_input(toml_path)),
+    }
+}
+
+/// Whether the run log at `path` records a finished run: its last `run_end`
+/// record has `converged = true`. A missing or unreadable log, one with no
+/// `run_end` (the run died), and a last `run_end` that did not converge all
+/// say no. Unparsable lines (a torn last line) are skipped.
+fn run_log_finished(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    text.lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|r| r.get("record").and_then(|v| v.as_str()) == Some("run_end"))
+        .is_some_and(|r| r.get("converged").and_then(|v| v.as_bool()) == Some(true))
+}
+
+/// Move `path` aside to `<path>.<n>`, the lowest free `n >= 1`, if it exists.
+fn rotate(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let mut n = 1u32;
+    let target = loop {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{n}"));
+        let candidate = PathBuf::from(name);
+        if !candidate.exists() {
+            break candidate;
+        }
+        n += 1;
+    };
+    if let Err(e) = fs::rename(path, &target) {
+        eprintln!(
+            "ferric-batch WARNING: could not rotate {} to {}: {e}",
+            path.display(),
+            target.display()
+        );
+    }
+}
+
+/// `--resume`: keep the logs of an earlier attempt of `job` before it reruns.
+fn rotate_job_logs(job: &Job) {
+    rotate(&job.out_log_path);
+    rotate(&job.err_log_path);
+    if let Some(log) = fs::read_to_string(&job.toml_path)
+        .ok()
+        .and_then(|text| child_run_log(&job.toml_path, &text))
+    {
+        rotate(&log);
+    }
 }
 
 /// A `--jobs` value: a positive integer.
@@ -937,5 +1037,66 @@ budget_gb = 32.0
             Some(8.0),
             "4 concurrent children of a 32 GiB budget get 8 GiB each, not 32"
         );
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = env::temp_dir().join(format!("ferric-batch-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn only_a_converged_last_run_end_counts_as_finished() {
+        let d = scratch("finished");
+        let log = d.join("a.ferric.jsonl");
+        assert!(!run_log_finished(&log), "missing log");
+        let start = r#"{"record":"run_start","seq":0}"#;
+        let ok = r#"{"record":"run_end","converged":true,"seq":5}"#;
+        let bad = r#"{"record":"run_end","converged":false,"seq":5}"#;
+        let note = r#"{"record":"precision","seq":6}"#;
+        for (text, want) in [
+            (format!("{start}\n"), false),
+            (format!("{start}\n{ok}\n{note}\n"), true),
+            (format!("{start}\n{bad}\n{note}\n"), false),
+            (format!("{start}\n{ok}\n{{\"record\":\"run_e"), true),
+            (format!("{start}\n{{\"record\":\"run_e"), false),
+        ] {
+            fs::write(&log, &text).unwrap();
+            assert_eq!(run_log_finished(&log), want, "{text}");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_run_log_path_follows_the_output_key() {
+        let t = Path::new("/out/w.toml");
+        assert_eq!(
+            child_run_log(t, "[method]\nkind = \"rhf\"\n"),
+            Some(PathBuf::from("/out/w.ferric.jsonl"))
+        );
+        assert_eq!(
+            child_run_log(t, "[output]\njson = \"logs/w.jsonl\"\n"),
+            Some(PathBuf::from("logs/w.jsonl"))
+        );
+        assert_eq!(child_run_log(t, "[output]\njson = false\n"), None);
+    }
+
+    #[test]
+    fn rotation_keeps_every_earlier_log() {
+        let d = scratch("rotate");
+        let out = d.join("a.out");
+        for k in 0..3 {
+            fs::write(&out, format!("attempt {k}")).unwrap();
+            rotate(&out);
+            assert!(!out.exists());
+        }
+        for k in 0..3 {
+            let kept = fs::read_to_string(d.join(format!("a.out.{}", k + 1))).unwrap();
+            assert_eq!(kept, format!("attempt {k}"));
+        }
+        rotate(&d.join("absent.out"));
+        assert!(!d.join("absent.out.1").exists());
+        let _ = fs::remove_dir_all(&d);
     }
 }

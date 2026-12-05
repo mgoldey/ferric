@@ -208,6 +208,16 @@ finite differences of the analytic gradient.
 The workspace has three binaries (`ferric`, `ferric-cli` and `ferric-batch`),
 so `cargo run` needs to be told which one: `cargo run --release --bin ferric -- input.toml`.
 
+`ferric-batch [--jobs N] [--resume] template.toml xyz_dir out_dir` runs the
+template once per `.xyz` file in `xyz_dir` (the template's `{XYZ_FILE}` is
+replaced by its path), writing `<stem>.toml`, `<stem>.out`, `<stem>.err` and the
+run log `<stem>.ferric.jsonl` into `out_dir`. After a crash or power loss, rerun
+the same command with `--resume`: an item whose run log ends with a converged
+`run_end` record is skipped, and an item that runs again first moves its old
+`.out`, `.err` and run log to `<name>.1`, `<name>.2`, ... instead of truncating
+them. With `[optimize] resume` or `[frequencies] resume` in the template, a
+rerun item also continues its own optimization or Hessian.
+
 ### Running the test suite
 
 ```bash
