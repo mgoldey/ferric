@@ -98,7 +98,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::{PhaseAccumulator, PhaseToken};
 use ferric_core::FerricError;
 use ferric_dft::grid::{build_atomic_grid_pruned, AtomicGridConfig};
-use ferric_integrals::ao_grid::eval_basis_on_points;
+use ferric_integrals::ao_grid::AoEvalPlan;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::cosx_a::{a_matrix_at_point_with, CosxScreen, PairBounds};
 use ferric_integrals::engine::Engine;
@@ -1043,26 +1043,46 @@ impl<'a> CosxK<'a> {
     }
 
     /// `X_blk = sqrt(w) chi` for one block of points, `(nbf, B)`.
+    ///
+    /// Through [`AoEvalPlan`] (values bit-identical to `eval_basis_on_points`).
+    /// On the sparse half transform, a shell whose `|sqrt(w) chi|` provably
+    /// stays below `eps_ao` over the WHOLE block ([`AoEvalPlan::screen_values`]
+    /// on all of `pts`, scaled by the block's max `sqrt(w)`) is not evaluated
+    /// and its rows stay exactly zero: it fails the per-block
+    /// `max |X| >= eps_ao` active-shell test with either value, so the mask
+    /// and every row that survives it are bit-identical. Screening per
+    /// sub-chunk instead would zero sub-`eps_ao` rows of shells that are
+    /// active elsewhere in the block (measured: ~1e-11 Ha on C12/cc-pVDZ).
+    /// The dense transform evaluates every shell.
     fn eval_x_block(&self, pts: &[[f64; 3]], sw: &[f64]) -> Result<Array2<f64>, FerricError> {
-        let nbf = self.prep.nbasis();
-        let bs = self.prep.basis_set();
-        let chunks: Vec<Array2<f64>> = pts
-            .par_chunks(AO_EVAL_CHUNK)
-            .map(|c| {
-                eval_basis_on_points(self.mol, bs, c)
-                    .map_err(|e| FerricError::General(format!("CosxK AO eval: {e:?}")))
+        let err = |e| FerricError::General(format!("CosxK AO eval: {e:?}"));
+        let plan = AoEvalPlan::from_molecule(self.mol, self.prep.basis_set()).map_err(err)?;
+        let skip_below = match self.cfg.half_transform {
+            CosxHalfTransform::Sparse { eps_ao, .. } => eps_ao,
+            CosxHalfTransform::Dense => 0.0,
+        };
+        let npts = pts.len();
+        let mut x = Array2::<f64>::zeros((plan.nbasis(), npts));
+        let x_addr = x.as_mut_ptr() as usize;
+        let smax = sw.iter().fold(0.0_f64, |m, &s| m.max(s.abs()));
+        let active = plan.screen_values(pts, smax, skip_below);
+        pts.par_chunks(AO_EVAL_CHUNK)
+            .zip(sw.par_chunks(AO_EVAL_CHUNK))
+            .enumerate()
+            .try_for_each(|(c, (cp, cw))| {
+                plan.eval_values(&active, cp, |k, g, v| {
+                    let row0 = plan.offset(active[k] as usize);
+                    let col = c * AO_EVAL_CHUNK + g;
+                    for (i, &val) in v.iter().enumerate() {
+                        // SAFETY: `row0 + i < nbf` and `col < npts`; column
+                        // `col` belongs to this chunk alone.
+                        unsafe {
+                            *(x_addr as *mut f64).add((row0 + i) * npts + col) = val * cw[g];
+                        }
+                    }
+                })
             })
-            .collect::<Result<_, _>>()?;
-        let mut x = Array2::<f64>::zeros((nbf, pts.len()));
-        let mut col = 0usize;
-        for c in &chunks {
-            let w = c.ncols();
-            x.slice_mut(ndarray::s![.., col..col + w]).assign(c);
-            col += w;
-        }
-        for (g, &s) in sw.iter().enumerate() {
-            x.column_mut(g).mapv_inplace(|v| v * s);
-        }
+            .map_err(err)?;
         Ok(x)
     }
 
