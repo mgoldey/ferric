@@ -387,11 +387,11 @@ a system where the solve is the expensive part. A repeated scheme is ignored,
 and `hole_weights` is the first scheme asked for.
 
 The weights answer a question oscillator strengths cannot. On a stacked dye and
-nucleobase cluster the roots a dipole-based tracker selects can carry a large
-share of their hole on the partner: 45.8 % for HBC485 in the series below, so
-what looks like one bright state is a mixed local and charge-transfer manifold.
-Summing `hole_weights` and `particle_weights` over the dye's atoms is what
-shows it.
+nucleobase cluster the roots that inherit a dye's bright state can carry a
+large share of their hole on the partner: 45.8 % for the Pepper dye HBC485
+stacked on nucleobases (B3LYP/TDA/def2-SVP), so what looks like one bright
+state is a mixed local and charge-transfer manifold. Summing `hole_weights` and
+`particle_weights` over the dye's atoms is what shows it.
 
 ```python
 r = ferric.run_tddft(mol, bs, aux, functional="B3LYP", n_roots=14,
@@ -431,57 +431,6 @@ carry their looser residuals)
 10 meV are excluded from that comparison: inside a degenerate subspace the
 individual roots are an arbitrary rotation, so their per-atom character is not
 defined root by root.
-
-**Following one state between calculations.** `ferric.tracking` applies the
-magnitude rule above:
-
-```python
-from ferric.tracking import reference_state, track_state
-
-ref = reference_state(isolated)  # brightest root, or root=
-hit = track_state(ref, cluster)
-if hit.captured:
-    print(hit.roots, hit.energy_ev, hit.shift_ev, hit.weight)
-```
-
-Candidates are the roots with `|cos θ| ≥ cos_min` against the reference
-dipole; the inheritors are the candidates with
-`|μ_n|² ≥ inherit_min · |μ_ref|²`. The state is captured when there is at
-least one inheritor, their intensity reaches `capture_min · |μ_ref|²`, and
-they span at most `span_max_ev`. The reported energy is the `|μ|²`-weighted
-mean over the inheritors. `TrackedState` carries the verdict, the inheritor
-indices, `reason` for a failure, and the per-root `abs_cos` and
-`mu2_fraction` arrays.
-
-| Parameter | Default | Condition |
-|---|---|---|
-| `cos_min` | 0.70 | direction filter on `\|cos θ\|` |
-| `inherit_min` | 0.25 | `\|μ_n\|² / \|μ_ref\|²` of an inheritor |
-| `capture_min` | 0.40 | summed `\|μ_n\|² / \|μ_ref\|²` of the inheritors |
-| `span_max_ev` | 0.5 | energy span of the inheritors, eV |
-| `on_atoms`, `fragment_min` | off | inheritors must also carry `fragment_min` of their mean hole-and-particle weight on `on_atoms`, which needs `atom_character=` |
-
-**The defaults are heuristics, not physics.** They were fixed on one dye family
-(the Pepper/HBC series) and they encode a tolerance for what counts as the same
-state in an absorption screen. Report the values used, and check with
-`inherit_sensitivity`, which re-runs the rule over a range of `inherit_min`,
-that the assignment does not rest on the gate.
-
-What the tracker buys, measured by the first consumer of this feature on seven
-stacked Pepper/HBC dye-plus-nucleobase clusters (B3LYP/TDA/def2-SVP, 14 roots,
-each dye also run alone at its crystal geometry): the bright state is captured
-in 7 of 7 complexes, against 3 of 7 under a brightest-root rule with an
-oscillator-strength threshold. Below that bar no ranking test over the series
-could be run at all, so the gain is a measurement that was otherwise
-unavailable.
-
-A capture does not make the state a clean one. On HBC485 the two inheritors
-carry 45.8 % of their hole weight on the nucleobases, so their `|μ|²`-weighted
-energy belongs to a mixed local and charge-transfer manifold rather than to a
-π → π* state. The brightest-root rule had been taking one arbitrary root out of
-that manifold with nothing to show it; the per-atom hole and particle weights
-of `atom_character=` are what make the mixing visible. Read them on the
-inheritors before treating a tracked energy as a chromophore excitation.
 
 **Memory.** `run_tddft(memory_budget_gb=)` (CLI `[memory] budget_gb`) caps
 the response's declared allocations. A run whose plan exceeds the ceiling is
