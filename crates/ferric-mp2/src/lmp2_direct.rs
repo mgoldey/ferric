@@ -3319,6 +3319,16 @@ fn run_aux_tasks(
     let concurrent = (budget_bytes / task_max.max(1)).clamp(1, rayon::current_num_threads().max(1));
     stats.aux_major_task_bytes_max = task_max;
     stats.aux_major_concurrency = concurrent;
+    let workers = rayon::current_num_threads().max(1).min(tasks.len());
+    if concurrent == 1 && workers > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            "LMP2 aux-major 3-index tasks",
+            1,
+            workers,
+            budget_bytes,
+            "stage-3 aux-shell tasks ran one at a time beside the strips (same strips, serial)",
+        );
+    }
     let nsh = ctx.obs.nshells();
     let mut out: Vec<BatchOut> = Vec::with_capacity(tasks.len() + 1);
     let (in_flight, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
