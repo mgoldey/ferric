@@ -7804,7 +7804,7 @@ def run_tddft(
     3-index build and the f_xc grid values, and not the reference SCF. Omitted, the
     ceiling is the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
     TddftResult.memory_projected_peak_gb reports what was declared; it is a lower bound on
-    the process peak, measured at 1.5 to 3.1 times smaller (see the methods page).
+    the process peak, measured at 1.5 to 3.0 times smaller (see the methods page).
     """
     ...
 
