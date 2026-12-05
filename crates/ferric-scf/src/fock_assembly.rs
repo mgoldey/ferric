@@ -401,6 +401,7 @@ fn build_df_jk_impl<'a>(
     if j_aux.is_none() && k_aux.is_none() {
         return Ok((None, None));
     }
+    install_tier_drop_note();
     // Shared PreparedBasis only when both names are set AND identical —
     // otherwise each requested side builds its own (still only once per
     // side, same as before).
@@ -905,7 +906,7 @@ fn yield_device_to_k(_df_j: &mut Option<RiJ<'_>>, _df_k: &Option<DfK<'_>>) {}
 /// hybrid: `(K[erfc(ω)], K[erf(ω)])`. Called once before the SCF loop; only
 /// the D-dependent contraction (see [`subtract_rsh_exchange`]) runs per
 /// iteration. `df_k_aux = None` falls back to [`DEFAULT_JK_AUX`].
-pub(crate) fn build_rsh_dfk_pair<'a>(
+pub fn build_rsh_dfk_pair<'a>(
     ctx: &'a ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
@@ -914,6 +915,7 @@ pub(crate) fn build_rsh_dfk_pair<'a>(
     ooc_budget: usize,
     k_precision: crate::df_k::RiKPrecision,
 ) -> Result<(DfK<'a>, DfK<'a>), FerricError> {
+    install_tier_drop_note();
     let aux_name = rsh_pair_aux(df_k_aux);
     let dfbs_set = ferric_core::basis::bundled(aux_name)?;
     let dfbs_prep = PreparedBasis::new(mol, &dfbs_set)?;
@@ -935,6 +937,27 @@ pub(crate) fn build_rsh_dfk_pair<'a>(
             k_precision,
         )?,
     ))
+}
+
+/// Write every 3-index storage tier drop (a band spilled beside what is
+/// resident, a raw tensor no memory tier holds) to the run log as a
+/// `three_index_tier_drop` note, besides the stderr line. Installed once per
+/// process, by the first DF fitter set-up.
+fn install_tier_drop_note() {
+    ferric_integrals::three_index_source::set_tier_drop_hook(|d| {
+        if let Some(rl) = crate::runlog::log() {
+            rl.note(
+                "three_index_tier_drop",
+                serde_json::json!({
+                    "tensor": d.tensor,
+                    "tier": d.tier,
+                    "bytes": d.bytes,
+                    "budget_bytes": d.budget_bytes,
+                    "reason": d.reason,
+                }),
+            );
+        }
+    });
 }
 
 /// The budget DF-K is built against beside RI-J's resident tensor: `budget`

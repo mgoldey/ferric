@@ -25,6 +25,43 @@ use spill_os::{free_bytes_at, Advice};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
+/// A 3-index tensor that did not get the storage the budget alone would give
+/// it: a dressed band that fits the budget but not beside what is resident
+/// (spilled), or a raw tensor no memory tier holds (spilled or recomputed
+/// every pass). These change only cost, never a number a converged run
+/// reports beyond the reassociation floor, but a run that is slow for this
+/// reason must be able to say so after the fact, so each is handed to the
+/// [`set_tier_drop_hook`] (the SCF writes it to the run log) besides stderr.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TierDrop {
+    /// Which tensor (`"raw (P|mn)"`, `"dressed B[P,mn]"`).
+    pub tensor: &'static str,
+    /// The tier taken (`Tier::name`).
+    pub tier: &'static str,
+    /// Bytes the tensor would hold in core.
+    pub bytes: usize,
+    /// The budget it was decided against.
+    pub budget_bytes: usize,
+    /// Why (`"budget"`: no memory tier fits the budget; `"pool"`: fits the
+    /// budget, not beside what is resident).
+    pub reason: &'static str,
+}
+
+static TIER_DROP_HOOK: std::sync::OnceLock<fn(&TierDrop)> = std::sync::OnceLock::new();
+
+/// Install the process-wide receiver of [`TierDrop`]s (first call wins). The
+/// integrals crate cannot see the SCF's run log, so the SCF installs this.
+pub fn set_tier_drop_hook(hook: fn(&TierDrop)) {
+    let _ = TIER_DROP_HOOK.set(hook);
+}
+
+/// Hand a [`TierDrop`] to the hook, if one is installed.
+fn report_tier_drop(drop: TierDrop) {
+    if let Some(hook) = TIER_DROP_HOOK.get() {
+        hook(&drop);
+    }
+}
+
 /// `FERRIC_OOC_TRACE` descriptor: 3-index in-core/spill decision trace (env-only
 /// debug toggle). `=0`/`false`/`off` disable it (any other value enables it).
 static OOC_TRACE: ferric_core::config::ConfigVar<bool> = ferric_core::config::ConfigVar {
@@ -829,6 +866,13 @@ fn admit_dressed_in_core(
              already resident; spilling it to disk",
             needed as f64 / 1e9,
         );
+        report_tier_drop(TierDrop {
+            tensor: "dressed B[P,mn]",
+            tier: jk_storage::Tier::Spill.name(),
+            bytes: needed,
+            budget_bytes,
+            reason: "pool",
+        });
     }
     let refused = charge.is_none();
     (charge, refused)
@@ -1571,6 +1615,16 @@ impl ThreeIndexSource {
             .saturating_mul(8);
         let packed_bytes = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
         let (tier, _) = planned_residency(nao, band, budget_bytes);
+        if tier == jk_storage::Tier::Spill {
+            let budget_alone = jk_storage::memory_tier_within(nao, band, budget_bytes, usize::MAX);
+            report_tier_drop(TierDrop {
+                tensor: "raw (P|mn)",
+                tier: tier.name(),
+                bytes: packed_bytes,
+                budget_bytes,
+                reason: if budget_alone.is_some() { "pool" } else { "budget" },
+            });
+        }
         if ooc_trace() {
             eprintln!(
                 "[OOC build] naux={naux} band=[{band_p0},{band_p1}) nao={nao} needed={:.2}GB packed={:.2}GB budget={:.2}GB -> {}",

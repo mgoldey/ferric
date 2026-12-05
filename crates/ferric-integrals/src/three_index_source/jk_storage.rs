@@ -577,6 +577,17 @@ impl ThreeIndexSource {
                 tier.name()
             );
         }
+        if cal.is_some() {
+            // `auto` found no memory tier: the tensor is read back from disk or
+            // recomputed on every pass.
+            super::report_tier_drop(super::TierDrop {
+                tensor: "raw (P|mn)",
+                tier: tier.name(),
+                bytes: band.saturating_mul(packed_pair_len(nao)).saturating_mul(8),
+                budget_bytes,
+                reason: "budget",
+            });
+        }
         if tier == Tier::Recompute {
             let dfbs_naux = dfbs.nbasis();
             let obs = Arc::new(PreparedBasis::new(mol, obs.basis_set())?);
