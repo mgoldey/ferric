@@ -339,12 +339,17 @@ impl BeckeTable {
     /// `becke_weights_all(mol, r)[home]`, bit for bit. The one exception is the sign
     /// of a NaN result when an atom coordinate is itself NaN.
     pub(crate) fn weight(&self, r: [f64; 3], home: usize, scratch: &mut BeckeScratch) -> f64 {
+        self.weights(r, scratch).of(home)
+    }
+
+    /// Every atom's weight at `r`: `becke_weights_all(mol, r)[a]` is
+    /// `.of(a)`, bit for bit (the exception of [`Self::weight`] aside).
+    pub(crate) fn weights<'s>(&self, r: [f64; 3], scratch: &'s mut BeckeScratch) -> BeckeWeights<'s> {
         self.cells(r, scratch);
-        let total: f64 = scratch.p.iter().sum();
-        if total < 1e-30 {
-            return 0.0;
+        BeckeWeights {
+            total: scratch.p.iter().sum(),
+            p: &scratch.p,
         }
-        scratch.p[home] / total
     }
 
     /// The cell products `P_A` of every atom at `r` into `scratch.p` (and the
@@ -374,6 +379,23 @@ impl BeckeTable {
             }
             pc[a] = p;
         }
+    }
+}
+
+/// The weights of one point, from [`BeckeTable::weights`].
+pub(crate) struct BeckeWeights<'s> {
+    total: f64,
+    p: &'s [f64],
+}
+
+impl BeckeWeights<'_> {
+    /// Atom `a`'s weight: `P_a / Σ_B P_B`, or `0.0` where that sum is below `1e-30`
+    /// (as [`becke_weights_all`]).
+    pub(crate) fn of(&self, a: usize) -> f64 {
+        if self.total < 1e-30 {
+            return 0.0;
+        }
+        self.p[a] / self.total
     }
 }
 

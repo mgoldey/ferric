@@ -9,7 +9,7 @@
 //! weight is w_C(r) = Σ_{A∈C} w_A(r) with Becke fuzzy-cell weights. Because the
 //! overlap is baked into W, a population is just N_C = Tr[W^C · D].
 
-use crate::becke::becke_weights_all;
+use crate::becke::{BeckeScratch, BeckeTable};
 use crate::grid::GridPoint;
 use ferric_core::mol::Molecule;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
@@ -51,21 +51,7 @@ pub fn build_weight_matrix(
     let npts = chi.ncols();
     debug_assert_eq!(npts, grid.len());
 
-    // Per-point fragment weight times quadrature weight: scale_g = w_g · w_C(r_g).
-    // Each point's Becke evaluation is independent; order-preserving parallel
-    // map (bit-identical to the serial loop). Serial below the same
-    // point-count threshold as grid.rs to keep tiny grids rayon-free.
-    const PAR_WORK_THRESHOLD: usize = 2_000;
-    let scale_for = |gp: &GridPoint| -> f64 {
-        let w_atoms = becke_weights_all(mol, gp.xyz);
-        let w_c: f64 = fragment.iter().map(|&a| w_atoms[a]).sum();
-        gp.weight * w_c
-    };
-    let scale: Vec<f64> = if npts >= PAR_WORK_THRESHOLD {
-        grid.par_iter().map(scale_for).collect()
-    } else {
-        grid.iter().map(scale_for).collect()
-    };
+    let scale = fragment_scale(mol, grid, fragment);
 
     // Mirror vxc.rs: prescale chi columns, then chi_scaled · chiᵀ.
     let mut chi_scaled = chi.clone();
@@ -81,6 +67,31 @@ pub fn build_weight_matrix(
     let w: Array2<f64> = with_blas_threads(opt_in_blas_threads(), || chi_scaled.dot(&chi.t()));
     // Symmetrize (defends against grid asymmetry).
     0.5 * (&w + &w.t())
+}
+
+/// `w_g · w_C(r_g)` for every grid point: the quadrature weight times the
+/// fragment's Becke weight `Σ_{A∈C} becke_weights_all(mol, r_g)[A]`, bit for bit.
+///
+/// Each point's Becke evaluation is independent; order-preserving parallel
+/// map (bit-identical to the serial loop). Serial below the same point-count
+/// threshold as grid.rs to keep tiny grids rayon-free. The weights come from
+/// one `BeckeTable` (pair geometry hoisted out of the per-point work,
+/// per-thread scratch, cells stopped at an exact zero), pinned to
+/// `becke_weights_all` by `fragment_scale_is_becke_weights_all_bit_for_bit`.
+fn fragment_scale(mol: &Molecule, grid: &[GridPoint], fragment: &[usize]) -> Vec<f64> {
+    const PAR_WORK_THRESHOLD: usize = 2_000;
+    let table = BeckeTable::new(mol);
+    let scale_for = |s: &mut BeckeScratch, gp: &GridPoint| -> f64 {
+        let w_atoms = table.weights(gp.xyz, s);
+        let w_c: f64 = fragment.iter().map(|&a| w_atoms.of(a)).sum();
+        gp.weight * w_c
+    };
+    if grid.len() >= PAR_WORK_THRESHOLD {
+        grid.par_iter().map_init(|| table.scratch(), scale_for).collect()
+    } else {
+        let mut s = table.scratch();
+        grid.iter().map(|gp| scale_for(&mut s, gp)).collect()
+    }
 }
 
 /// Fragment population N_C from a UHF/UKS density pair.
@@ -110,6 +121,7 @@ pub fn population(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::becke::becke_weights_all;
     use crate::grid::{build_atomic_grid, AtomicGridConfig};
     use ferric_core::mol::{Atom, Molecule};
 
@@ -192,6 +204,110 @@ mod tests {
                     w_ser[(i, j)]
                 );
             }
+        }
+    }
+    /// The table-based fragment scale has the bits of the per-point
+    /// `becke_weights_all` reference, on an alkane (exact-zero cells), a compact
+    /// water cluster and a mixed-element molecule (Bragg-Slater adjustment at
+    /// its clamp), for one-atom and multi-atom fragments, on both the serial
+    /// and the parallel path. Mutant (by hand, fails): `w_atoms.of(a)` read
+    /// for the fragment's first atom only.
+    #[test]
+    fn fragment_scale_is_becke_weights_all_bit_for_bit() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/molecules");
+        let alkane = Molecule::load_xyz(root.join("alkane_12.xyz").to_str().unwrap()).unwrap();
+        let mixed = Molecule::parse_xyz(
+            "5\nmixed\nH 0 0 0\nK 3 0 0\nF 0 2 0\nBr 0 0 4\nH 1 1 1\n",
+            0,
+            2,
+        )
+        .unwrap();
+        for (name, mol, n_angular) in [
+            ("alkane", alkane, 14),
+            ("cluster", crate::becke::partition_over_tests::water_cluster(2, 2, 2), 26),
+            ("mixed", mixed, 110),
+        ] {
+            let grid = build_atomic_grid(
+                &mol,
+                &AtomicGridConfig {
+                    n_radial: 30,
+                    n_angular,
+                    ..Default::default()
+                },
+            );
+            let n = mol.atoms.len();
+            let frags: [Vec<usize>; 3] = [vec![0], vec![n - 1, 1], (0..n).step_by(2).collect()];
+            for frag in &frags {
+                let want: Vec<f64> = grid
+                    .iter()
+                    .map(|gp| {
+                        let w_atoms = becke_weights_all(&mol, gp.xyz);
+                        let w_c: f64 = frag.iter().map(|&a| w_atoms[a]).sum();
+                        gp.weight * w_c
+                    })
+                    .collect();
+                for sub in [&grid[..1_000.min(grid.len())], &grid[..]] {
+                    let got = fragment_scale(&mol, sub, frag);
+                    for (g, (x, y)) in got.iter().zip(&want).enumerate() {
+                        assert_eq!(x.to_bits(), y.to_bits(), "{name} {frag:?} point {g}");
+                    }
+                }
+            }
+            assert!(grid.len() >= 2_000, "{name}: the parallel path must run");
+        }
+    }
+    /// Timing, not a check: `fragment_scale` (the table) against the per-point
+    /// `becke_weights_all` loop it replaced, on the cDFT default grid (99 x 302)
+    /// of C8H18, adamantane and `(H2O)8`, one thread, best of three alternating
+    /// passes. `cargo test -p ferric-dft --lib --release -- --ignored --nocapture
+    /// time_fragment_scale`.
+    #[test]
+    #[ignore = "timing harness, run by hand"]
+    fn time_fragment_scale() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/molecules");
+        let load = |f: &str| Molecule::load_xyz(root.join(f).to_str().unwrap()).unwrap();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        for (name, mol) in [
+            ("C8H18", load("alkane_8.xyz")),
+            ("adamantane", load("scaling/adamantane.xyz")),
+            ("(H2O)8", crate::becke::partition_over_tests::water_cluster(2, 2, 2)),
+            ("(H2O)12", crate::becke::partition_over_tests::water_cluster(3, 2, 2)),
+        ] {
+            let grid = build_atomic_grid(
+                &mol,
+                &AtomicGridConfig {
+                    n_radial: 99,
+                    n_angular: 302,
+                    ..Default::default()
+                },
+            );
+            let frag = [0usize];
+            let (mut best_old, mut best_new, mut sink) = (f64::INFINITY, f64::INFINITY, 0.0);
+            pool.install(|| {
+                for _ in 0..3 {
+                    let t = std::time::Instant::now();
+                    let old: Vec<f64> = grid
+                        .iter()
+                        .map(|gp| {
+                            let w = becke_weights_all(&mol, gp.xyz);
+                            gp.weight * frag.iter().map(|&a| w[a]).sum::<f64>()
+                        })
+                        .collect();
+                    best_old = best_old.min(t.elapsed().as_secs_f64());
+                    let t = std::time::Instant::now();
+                    let new = fragment_scale(&mol, &grid, &frag);
+                    best_new = best_new.min(t.elapsed().as_secs_f64());
+                    sink += old[7] + new[7];
+                }
+            });
+            println!(
+                "{name}: {} atoms, {} points; becke_weights_all {best_old:.3} s, table {best_new:.3} s, x{:.2} ({sink:e})",
+                mol.atoms.len(),
+                grid.len(),
+                best_old / best_new
+            );
         }
     }
 }
