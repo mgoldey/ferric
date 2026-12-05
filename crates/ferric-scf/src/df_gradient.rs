@@ -365,8 +365,114 @@ thread_local! {
     static DFG_3C_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Metric `eigh`s computed by the DF-K gradient on this thread (test observable).
     static DFG_METRIC_EIGHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// DF-K gradient passes that took the full-rank Cholesky route on this
+    /// thread (test observable).
+    static DFG_CHOLESKY_ROUTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test override: build the DF-K metric weights in the eigenbasis even
+    /// when no mode is dropped (the reference the Cholesky route is checked
+    /// against).
+    static DFG_FORCE_EIGEN_ROUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// How many DF-K gradient passes took the full-rank Cholesky route on this
+/// thread so far. Test hook.
+#[doc(hidden)]
+pub fn dfg_cholesky_routes_for_test() -> usize {
+    DFG_CHOLESKY_ROUTES.with(std::cell::Cell::get)
+}
+
+/// Run `f` with every DF-K gradient pass on this thread building its metric
+/// weights in the eigenbasis (the route kept for dropped modes), whether or
+/// not a mode is dropped. Test hook: the reference of the Cholesky route.
+#[doc(hidden)]
+pub fn with_dfg_eigen_route_for_test<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DFG_FORCE_EIGEN_ROUTE.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(DFG_FORCE_EIGEN_ROUTE.with(|c| c.replace(true)));
+    f()
+}
+
+fn dfg_force_eigen_route() -> bool {
+    DFG_FORCE_EIGEN_ROUTE.with(std::cell::Cell::get)
+}
+
+/// `V⁻¹ = L⁻ᵀ L⁻¹` from the Cholesky factor `V = L Lᵀ`, or `None` when
+/// `dpotrf` refuses `V` (the caller keeps the eigenbasis route). Used only
+/// when no metric mode is dropped, so it is the inverse the eigenbasis route
+/// `U Λ⁻¹ Uᵀ` forms.
+fn metric_inverse_by_cholesky(v: &Array2<f64>) -> Option<Array2<f64>> {
+    let l_inv = with_blas_threads(opt_in_blas_threads(), || {
+        ferric_core::linalg::cholesky_inverse_lower(v)
+    })
+    .ok()?;
+    let n = v.nrows();
+    let mut v_inv = Array2::<f64>::zeros((n, n));
+    syrk_lower_accumulate(1.0, &l_inv, Syrk::ATransA, &mut v_inv);
+    drop(l_inv);
+    for k in 0..n {
+        for l in 0..k {
+            v_inv[(l, k)] = v_inv[(k, l)];
+        }
+    }
+    v_inv.iter().all(|x| x.is_finite()).then_some(v_inv)
+}
+
+/// Which product [`syrk_lower_accumulate`] forms.
+#[derive(Clone, Copy)]
+enum Syrk {
+    /// `A Aᵀ` of a row-major `(n, k)` `A`.
+    AATrans,
+    /// `Aᵀ A` of a row-major `(k, n)` `A`.
+    ATransA,
+}
+
+/// `S += α A Aᵀ` or `α Aᵀ A` (`which`) on the LOWER triangle of the row-major
+/// `(n, n)` `s` (the upper triangle is not written), by one `dsyrk` at the
+/// serial-section BLAS thread count.
+fn syrk_lower_accumulate(alpha: f64, a: &Array2<f64>, which: Syrk, s: &mut Array2<f64>) {
+    // A row-major (r, c) buffer is the column-major (c, r) matrix Aᵀ, lda = c.
+    // dsyrk 'T' on it forms (Aᵀ)ᵀ Aᵀ = A Aᵀ (n = r); 'N' forms Aᵀ A (n = c).
+    let (r, c) = a.dim();
+    let (n, k, trans) = match which {
+        Syrk::AATrans => (r, c, b"T\0"),
+        Syrk::ATransA => (c, r, b"N\0"),
+    };
+    assert_eq!(s.dim(), (n, n), "syrk_lower_accumulate: output shape");
+    if n == 0 || k == 0 {
+        return;
+    }
+    let a = a.as_standard_layout();
+    let a_slice = a.as_slice().expect("standard layout is contiguous");
+    let s_slice = s
+        .as_slice_mut()
+        .expect("syrk_lower_accumulate: output must be row-major contiguous");
+    let (n_i, k_i, lda) = (n as i32, k as i32, c as i32);
+    let beta = 1.0f64;
+    // Column-major 'U' of C is its row-major lower triangle.
+    with_blas_threads(opt_in_blas_threads(), || {
+        // SAFETY: `a_slice` holds r·c f64 (column-major c × r, lda = c);
+        // `s_slice` holds n·n (ldc = n); no aliasing; every dimension fits
+        // i32 for any auxiliary basis and exchange rank (naux, m² < 2³¹).
+        unsafe {
+            ferric_core::blas_ffi::dsyrk_(
+                b"U\0".as_ptr(),
+                trans.as_ptr(),
+                &n_i,
+                &k_i,
+                &alpha,
+                a_slice.as_ptr(),
+                &lda,
+                &beta,
+                s_slice.as_mut_ptr(),
+                &n_i,
+            );
+        }
+    });
+}
 
 /// How many auxiliary-metric `eigh`s the DF-K gradient has computed on this
 /// thread so far (0 added by a pass that reused the SCF's). Test hook.
@@ -854,36 +960,68 @@ fn df_jk_gradient_core(
         let keep_e: Vec<bool> = lam.iter().map(|&l| cut_e.keeps(l)).collect();
         let keep_g: Vec<bool> = lam.iter().map(|&l| l >= tau_g).collect();
 
-        // These four products are O(naux² m²) and O(naux³) (~76 GFLOP for a
-        // 28-atom def2-SVP hybrid) and run outside any rayon region, so they
-        // are column-blocked over the rayon pool (`par_gemm`), one-thread BLAS
-        // per block.
-        let mut y_t = Array2::<f64>::zeros((naux, naux));
-        let mut band_energy = 0.0f64;
-        for ((_, alpha), l) in factors.iter().zip(ls.drain(..)) {
-            // Lt = Uᵀ L: the fitted integrals in the metric eigenbasis.
-            let mut lt = Array2::<f64>::zeros(l.dim());
-            par_gemm(1.0, &u.t(), &l.view(), 0.0, &mut lt);
-            drop(l);
+        // No mode dropped (every w_k = 1/λ_k, every F_kl = −1/(λ_k λ_l)):
+        // the eigenbasis route below forms Γ = U Λ⁻¹ Uᵀ L = V⁻¹ L and
+        // H_K = U (F ∘ Ỹ) Uᵀ = −Σ α Γ Γᵀ. With V⁻¹ from a Cholesky factor
+        // that is one GEMM and one SYRK per channel, instead of three GEMMs
+        // per channel and two naux³ products.
+        let full_rank_inverse = if keep_g.iter().all(|&k| k) && !dfg_force_eigen_route() {
+            metric_inverse_by_cholesky(&v)
+        } else {
+            None
+        };
+        if let Some(v_inv) = full_rank_inverse {
+            DFG_CHOLESKY_ROUTES.with(|c| c.set(c.get() + 1));
+            let mut s = Array2::<f64>::zeros((naux, naux));
+            for ((_, alpha), l) in factors.iter().zip(ls.drain(..)) {
+                let mut gam = Array2::<f64>::zeros(l.dim());
+                par_gemm(1.0, &v_inv.view(), &l.view(), 0.0, &mut gam);
+                drop(l);
+                // S += α Γ Γᵀ (lower triangle).
+                syrk_lower_accumulate(*alpha, &gam, Syrk::AATrans, &mut s);
+                gammas.push(gam);
+            }
             for k in 0..naux {
-                if keep_e[k] && !keep_g[k] {
-                    band_energy += alpha * lt.row(k).iter().map(|v| v * v).sum::<f64>() / lam[k];
+                for l in 0..=k {
+                    h2[(k, l)] -= s[(k, l)];
+                    if l != k {
+                        h2[(l, k)] -= s[(k, l)];
+                    }
                 }
             }
-            // Ỹ += α Lt Ltᵀ
-            par_gemm(*alpha, &lt.view(), &lt.t(), 1.0, &mut y_t);
-            // Γ = U diag(w) Lt, w_k = 1/λ_k on gradient-kept modes, else 0.
-            let mut wlt = lt;
-            for k in 0..naux {
-                let w = if keep_g[k] { 1.0 / lam[k] } else { 0.0 };
-                wlt.row_mut(k).mapv_inplace(|v| v * w);
+            t_e.end();
+        } else {
+            // These four products are O(naux² m²) and O(naux³) (~76 GFLOP for a
+            // 28-atom def2-SVP hybrid) and run outside any rayon region, so they
+            // are column-blocked over the rayon pool (`par_gemm`), one-thread BLAS
+            // per block.
+            let mut y_t = Array2::<f64>::zeros((naux, naux));
+            let mut band_energy = 0.0f64;
+            for ((_, alpha), l) in factors.iter().zip(ls.drain(..)) {
+                // Lt = Uᵀ L: the fitted integrals in the metric eigenbasis.
+                let mut lt = Array2::<f64>::zeros(l.dim());
+                par_gemm(1.0, &u.t(), &l.view(), 0.0, &mut lt);
+                drop(l);
+                for k in 0..naux {
+                    if keep_e[k] && !keep_g[k] {
+                        band_energy +=
+                            alpha * lt.row(k).iter().map(|v| v * v).sum::<f64>() / lam[k];
+                    }
+                }
+                // Ỹ += α Lt Ltᵀ
+                par_gemm(*alpha, &lt.view(), &lt.t(), 1.0, &mut y_t);
+                // Γ = U diag(w) Lt, w_k = 1/λ_k on gradient-kept modes, else 0.
+                let mut wlt = lt;
+                for k in 0..naux {
+                    let w = if keep_g[k] { 1.0 / lam[k] } else { 0.0 };
+                    wlt.row_mut(k).mapv_inplace(|v| v * w);
+                }
+                let mut gam = Array2::<f64>::zeros(wlt.dim());
+                par_gemm(1.0, &u.view(), &wlt.view(), 0.0, &mut gam);
+                gammas.push(gam);
             }
-            let mut gam = Array2::<f64>::zeros(wlt.dim());
-            par_gemm(1.0, &u.view(), &wlt.view(), 0.0, &mut gam);
-            gammas.push(gam);
-        }
-        if band_energy.abs() > NOISE_BAND_ENERGY_WARN {
-            eprintln!(
+            if band_energy.abs() > NOISE_BAND_ENERGY_WARN {
+                eprintln!(
                 "[ferric] warning: DF-K gradient: {band_energy:.3e} Ha of fitted exchange sits in \
                  auxiliary-metric modes with eigenvalue in [{:.2e}, \
                  {DFK_GRADIENT_NOISE_FLOOR:.0e}); the gradient treats them as dropped, so it \
@@ -891,20 +1029,21 @@ fn df_jk_gradient_core(
                  band",
                 cut_e.cut
             );
-        }
-        // H_K = U (F ∘ Ỹ) Uᵀ
-        for k in 0..naux {
-            for l in 0..naux {
-                y_t[(k, l)] *=
-                    truncated_inverse_divided_difference(lam[k], keep_g[k], lam[l], keep_g[l]);
             }
+            // H_K = U (F ∘ Ỹ) Uᵀ
+            for k in 0..naux {
+                for l in 0..naux {
+                    y_t[(k, l)] *=
+                        truncated_inverse_divided_difference(lam[k], keep_g[k], lam[l], keep_g[l]);
+                }
+            }
+            let mut uy = Array2::<f64>::zeros((naux, naux));
+            par_gemm(1.0, &u.view(), &y_t.view(), 0.0, &mut uy);
+            drop(y_t);
+            // h2 += (U F̃) Uᵀ, accumulated in place.
+            par_gemm(1.0, &uy.view(), &u.t(), 1.0, &mut h2);
+            t_e.end();
         }
-        let mut uy = Array2::<f64>::zeros((naux, naux));
-        par_gemm(1.0, &u.view(), &y_t.view(), 0.0, &mut uy);
-        drop(y_t);
-        // h2 += (U F̃) Uᵀ, accumulated in place.
-        par_gemm(1.0, &uy.view(), &u.t(), 1.0, &mut h2);
-        t_e.end();
     }
 
     t_st.end();
