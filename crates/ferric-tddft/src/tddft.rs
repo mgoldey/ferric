@@ -319,6 +319,7 @@ pub(crate) fn build_b_tensors(
     c_vir: &Array2<f64>,
     plan: &mut MemoryPlan,
     memory_budget_bytes: Option<usize>,
+    tag: &str,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
     let op = Operator::coulomb();
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
@@ -332,21 +333,7 @@ pub(crate) fn build_b_tensors(
     // that matters.
     let naux = v2c_inv_sqrt.nrows();
     let (nocc, nvir) = (c_occ.ncols(), c_vir.ncols());
-    plan.reserve(
-        "B(P|ia) [b_ov]",
-        naux.saturating_mul(nocc * nvir),
-        Lifetime::Resident,
-    );
-    plan.reserve(
-        "B(P|ij) [b_oo]",
-        naux.saturating_mul(nocc * nocc),
-        Lifetime::Resident,
-    );
-    plan.reserve(
-        "B(P|ab) [b_vv]",
-        naux.saturating_mul(nvir * nvir),
-        Lifetime::Resident,
-    );
+    reserve_ri_set(plan, &COULOMB_RI_LABELS, naux, nocc, nvir, tag);
     plan.check()?;
     let b_ov = stream_dressed_mo_band(&mut src, &v2c_inv_sqrt, c_occ, c_vir, None)?;
     let b_oo = stream_dressed_mo_band(&mut src, &v2c_inv_sqrt, c_occ, c_occ, None)?;
@@ -354,11 +341,46 @@ pub(crate) fn build_b_tensors(
     Ok((b_ov, b_oo, b_vv))
 }
 
+/// Reservation labels of one operator's `(b_ov, b_oo, b_vv)`.
+pub(crate) type RiLabels = [&'static str; 3];
+
+/// The Coulomb-metric tensors' labels.
+pub(crate) const COULOMB_RI_LABELS: RiLabels = ["B(P|ia) [b_ov]", "B(P|ij) [b_oo]", "B(P|ab) [b_vv]"];
+
+/// The erf-metric tensors' labels (range-separated hybrids).
+pub(crate) const ERF_RI_LABELS: RiLabels = ["B_erf(P|ia)", "B_erf(P|ij)", "B_erf(P|ab)"];
+
+/// Declare one operator's three RI tensors, `(naux, nocc·nvir)`,
+/// `(naux, nocc²)` and `(naux, nvir²)`, all live for the whole run.
+///
+/// `tag` is appended to every label and MUST differ between the spins of an
+/// unrestricted run ([`crate::unrestricted`] passes " [alpha]" / " [beta]";
+/// a closed-shell run passes ""): [`MemoryPlan::reserve`] REPLACES a
+/// re-declared label, so the two spins under one label would charge one
+/// spin's tensors while both are resident.
+pub(crate) fn reserve_ri_set(
+    plan: &mut MemoryPlan,
+    labels: &RiLabels,
+    naux: usize,
+    nocc: usize,
+    nvir: usize,
+    tag: &str,
+) {
+    for (label, width) in labels.iter().zip([nocc * nvir, nocc * nocc, nvir * nvir]) {
+        plan.reserve(
+            &format!("{label}{tag}"),
+            naux.saturating_mul(width),
+            Lifetime::Resident,
+        );
+    }
+}
+
 /// The erf(ωr)/r tensors of a range-separated hybrid (`book/src/19-tddft/04-rsh.md#rsh-split`):
 /// `B^ω = M_ω (Q|erf|pq)` with `M_ωᵀ M_ω` the pseudo-inverse of the erf
 /// metric `(P|erf|Q)` (eigendecomposition, near-null modes dropped:
 /// [`metric_inverse_sqrt`] for the erf operator), over the same auxiliary
 /// basis and in the same `ov`, `oo`, `vv` layout as [`build_b_tensors`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_lr_tensors(
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
@@ -367,20 +389,17 @@ pub(crate) fn build_lr_tensors(
     omega: f64,
     plan: &mut MemoryPlan,
     memory_budget_bytes: Option<usize>,
+    tag: &str,
 ) -> Result<RiTensors, FerricError> {
     let op = Operator::erf(omega);
-    let naux = dfbs.nbasis();
     let (nocc, nvir) = (c_occ.ncols(), c_vir.ncols());
-    for (label, width) in [
-        ("B_erf(P|ia)", nocc * nvir),
-        ("B_erf(P|ij)", nocc * nocc),
-        ("B_erf(P|ab)", nvir * nvir),
-    ] {
-        plan.reserve(label, naux.saturating_mul(width), Lifetime::Resident);
-    }
-    plan.check()?;
+    // The metric (naux², small) first: its pseudo-inverse drops near-null
+    // modes, so the tensors have `m.nrows() <= naux` rows, and that is what
+    // is charged — before the first tensor is streamed.
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let m = metric_inverse_sqrt(&v2c, op)?;
+    reserve_ri_set(plan, &ERF_RI_LABELS, m.nrows(), nocc, nvir, tag);
+    plan.check()?;
     let mut src = ThreeIndexSource::build(op, obs, dfbs, eri3_budget_bytes(memory_budget_bytes))?;
     let std = |b: Array2<f64>| b.as_standard_layout().into_owned();
     Ok(RiTensors {
@@ -1264,7 +1283,9 @@ fn plan_response_memory(
 }
 
 /// The Coulomb-metric RI tensors, plus the erf-metric set for a
-/// range-separated hybrid (`book/src/19-tddft/04-rsh.md#rsh-split`).
+/// range-separated hybrid (`book/src/19-tddft/04-rsh.md#rsh-split`), charged
+/// to `plan` under labels suffixed with `tag` (see [`reserve_ri_set`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_response_tensors(
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
@@ -1273,15 +1294,16 @@ pub(crate) fn build_response_tensors(
     config: &TddftConfig,
     plan: &mut MemoryPlan,
     acc: &mut PhaseAccumulator,
+    tag: &str,
 ) -> Result<RiTensors, FerricError> {
     let budget = config.memory_budget_bytes;
     let (c_occ, c_vir) = (&space.c_occ, &space.c_vir);
     let (b_ov, b_oo, b_vv) = acc.time("RI B tensors", || {
-        build_b_tensors(obs, dfbs, c_occ, c_vir, plan, budget)
+        build_b_tensors(obs, dfbs, c_occ, c_vir, plan, budget, tag)
     })?;
     let lr = match mix.long_range() {
         Some(_) => Some(Box::new(acc.time("RI erf tensors", || {
-            build_lr_tensors(obs, dfbs, c_occ, c_vir, mix.omega, plan, budget)
+            build_lr_tensors(obs, dfbs, c_occ, c_vir, mix.omega, plan, budget, tag)
         })?)),
         None => None,
     };
@@ -1386,7 +1408,7 @@ pub fn run_tddft(
     let solver = config.solver.resolve(dim, config.n_roots.min(dim));
 
     let mut plan = plan_response_memory(config, solver, dim, xc_def.is_some());
-    let ri = build_response_tensors(obs, dfbs, &space, mix, config, &mut plan, &mut acc)?;
+    let ri = build_response_tensors(obs, dfbs, &space, mix, config, &mut plan, &mut acc, "")?;
     let kernel = timed_kernel(mol, obs, xc_def, &config.grid, scf, &mut acc)?;
     let roots = match solver {
         TddftSolver::Davidson => solve_davidson(
@@ -1589,7 +1611,8 @@ mod tests {
         let (nvir, dim) = (space.nvir, space.dim());
         let mut plan = MemoryPlan::resolve(None, "test");
         let (b_ov, b_oo, b_vv) =
-            build_b_tensors(&c.obs, &c.dfbs, &space.c_occ, &space.c_vir, &mut plan, None).unwrap();
+            build_b_tensors(&c.obs, &c.dfbs, &space.c_occ, &space.c_vir, &mut plan, None, "")
+                .unwrap();
         let lr = mix.long_range().map(|_| {
             Box::new(
                 build_lr_tensors(
@@ -1600,6 +1623,7 @@ mod tests {
                     mix.omega,
                     &mut plan,
                     None,
+                    "",
                 )
                 .unwrap(),
             )

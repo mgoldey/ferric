@@ -520,6 +520,29 @@ impl SpinOverlap {
     }
 }
 
+/// Label suffixes of the α and β RI tensors in the run's one memory plan.
+pub(crate) const SPIN_TAGS: [&str; 2] = [" [alpha]", " [beta]"];
+
+/// Both spins' RI tensors (Coulomb, and erf for a range-separated hybrid),
+/// each spin charged to `plan` under its own [`SPIN_TAGS`] labels: the plan
+/// replaces a re-declared label, and both spins' tensors are resident for the
+/// whole run.
+pub(crate) fn build_spin_tensors(
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    sp: &USpace,
+    mix: ExchangeMix,
+    config: &TddftConfig,
+    plan: &mut MemoryPlan,
+    acc: &mut PhaseAccumulator,
+) -> Result<[RiTensors; 2], FerricError> {
+    let [a, b] = &sp.spins;
+    Ok([
+        build_response_tensors(obs, dfbs, a, mix, config, plan, acc, SPIN_TAGS[0])?,
+        build_response_tensors(obs, dfbs, b, mix, config, plan, acc, SPIN_TAGS[1])?,
+    ])
+}
+
 /// [`crate::run_tddft`] on an unrestricted reference (already checked to be
 /// converged).
 pub(crate) fn run_unrestricted(
@@ -554,10 +577,7 @@ pub(crate) fn run_unrestricted(
         TddftSolver::Dense => reserve_dense_u(&mut plan, config.method, &sp, xc_def.is_some()),
         _ => reserve_davidson(&mut plan, config, sp.dim()),
     }
-    let ri = [
-        build_response_tensors(obs, dfbs, &sp.spins[0], mix, config, &mut plan, &mut acc)?,
-        build_response_tensors(obs, dfbs, &sp.spins[1], mix, config, &mut plan, &mut acc)?,
-    ];
+    let ri = build_spin_tensors(obs, dfbs, &sp, mix, config, &mut plan, &mut acc)?;
     let kernel = acc.time("f_xc kernel setup", || {
         xc_def
             .map(|def| {
