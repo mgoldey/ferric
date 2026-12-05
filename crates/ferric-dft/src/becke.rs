@@ -2630,4 +2630,125 @@ pub(crate) mod partition_over_tests {
         }
     }
 
+    /// Count, not a check (B6 step 0): on the production KS grid, how many
+    /// staged points a "home cell first" pass could drop before forming the
+    /// other cells, and the share of pair evaluations that would save. A point
+    /// is provably cut when its home cell is exactly zero (inside the domain of
+    /// [`BeckeTable`]) or `scale * P_home < cut * P_X / 2` for `X` the nearest
+    /// other atom (`w <= P_home / P_X` up to rounding). `cargo test -p
+    /// ferric-dft --lib --release -- --ignored --nocapture count_home_first_skips`.
+    #[test]
+    #[ignore = "count harness, run by hand"]
+    fn count_home_first_skips() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/molecules");
+        let load = |f: &str| Molecule::load_xyz(root.join(f).to_str().unwrap()).unwrap();
+        let cut = crate::grid::DEFAULT_WEIGHT_CUT;
+        for (name, mol) in [
+            ("C12H26", load("alkane_12.xyz")),
+            ("C32H66", load("alkane_32.xyz")),
+            ("(H2O)12", water_cluster(3, 2, 2)),
+            ("(H2O)36", water_cluster(4, 3, 3)),
+            ("sulfamethoxazole", load("sulfamethoxazole.xyz")),
+        ] {
+            let n = mol.atoms.len();
+            let cfg = crate::grid::AtomicGridConfig::production();
+            let pre = crate::grid::uncut_quadrature_points(&mol, &cfg);
+            let table = BeckeTable::new_for_grad(&mol);
+            let mut sc = table.scratch();
+            let (mut anti, mut pairs) = (0usize, 0usize);
+            for a in 0..n {
+                for b in a + 1..n {
+                    pairs += 1;
+                    anti += usize::from(table.a_corr[b * n + a] == -table.a_corr[a * n + b]);
+                }
+            }
+            let (mut mu_same, mut mu_all) = (0usize, 0usize);
+            // Pair evaluations of one cell, as `cells` runs it.
+            let cell = |a: usize, rd: &[f64], may_stop: bool| -> (f64, usize) {
+                let (rab, ac) = (
+                    &table.r_ab[a * n..a * n + n],
+                    &table.a_corr[a * n..a * n + n],
+                );
+                let (mut p, mut k) = (1.0_f64, 0usize);
+                for b in 0..n {
+                    if a == b || rab[b] < 1e-12 {
+                        continue;
+                    }
+                    let mu = (rd[a] - rd[b]) / rab[b];
+                    let nu = mu + ac[b] * (1.0 - mu * mu);
+                    p *= 0.5 * (1.0 - becke_smoothing(nu, 3));
+                    k += 1;
+                    if may_stop && p == 0.0 {
+                        break;
+                    }
+                }
+                (p, k)
+            };
+            let mut rd = vec![0.0; n];
+            let (mut dropped, mut home_zero, mut provable, mut wrong) =
+                (0usize, 0usize, 0usize, 0usize);
+            let (mut pairs_full, mut pairs_b6) = (0usize, 0usize);
+            for &(home, q, scale) in &pre {
+                let may_stop = table.distances(q, &mut rd);
+                let mut full = 0usize;
+                let mut pc = vec![0.0; n];
+                for a in 0..n {
+                    let (p, k) = cell(a, &rd, may_stop);
+                    pc[a] = p;
+                    full += k;
+                }
+                let w = scale * table.weight(q, home, &mut sc);
+                let is_dropped = !(w.is_nan() || w.abs() >= cut);
+                dropped += usize::from(is_dropped);
+                pairs_full += full;
+                let x = (0..n)
+                    .filter(|&b| b != home)
+                    .min_by(|&i, &j| rd[i].total_cmp(&rd[j]))
+                    .unwrap_or(home);
+                let (ph, kh) = cell(home, &rd, may_stop);
+                let (px, kx) = cell(x, &rd, may_stop);
+                assert_eq!(ph.to_bits(), pc[home].to_bits());
+                let skip = may_stop && (ph == 0.0 || scale * ph < 0.5 * cut * px);
+                if skip {
+                    provable += 1;
+                    home_zero += usize::from(ph == 0.0);
+                    wrong += usize::from(!is_dropped);
+                    pairs_b6 += kh + if ph == 0.0 { 0 } else { kx };
+                } else {
+                    pairs_b6 += full;
+                }
+                if !is_dropped {
+                    for a in 0..n {
+                        for b in 0..n {
+                            if a == b || table.r_ab[a * n + b] < 1e-12 {
+                                continue;
+                            }
+                            let d = rd[a] - rd[b];
+                            mu_all += 1;
+                            mu_same += usize::from(
+                                (d / table.r_ab[a * n + b]).to_bits()
+                                    == (d * table.inv_r_ab[a * n + b]).to_bits(),
+                            );
+                        }
+                    }
+                }
+            }
+            println!(
+                "{name}: antisymmetric a_corr pairs {anti}/{pairs}; kept-point pairs with \
+                 (ra-rb)/R == (ra-rb)*(1/R): {:.1}%",
+                100.0 * mu_same as f64 / mu_all.max(1) as f64
+            );
+            let npre = pre.len();
+            println!(
+                "{name}: {n} atoms, {npre} staged pts; cut by reference {dropped} ({:.1}%); \
+                 home-first skippable {provable} ({:.1}%, of which P_home==0 {home_zero}); \
+                 unsound {wrong}; pair evals full {pairs_full} -> {pairs_b6} ({:.1}% saved)",
+                100.0 * dropped as f64 / npre as f64,
+                100.0 * provable as f64 / npre as f64,
+                100.0 * (1.0 - pairs_b6 as f64 / pairs_full as f64),
+            );
+            assert_eq!(wrong, 0);
+        }
+    }
 }

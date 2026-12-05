@@ -412,7 +412,7 @@ fn weigh_points(mol: &Molecule, pre: &[(usize, [f64; 3], f64)]) -> Vec<GridPoint
 /// the pruned grid's points in [`build_atomic_grid_pruned`]'s order (the same
 /// per-atom radial counts and per-shell Lebedev orders); each point still
 /// rides its home atom, so the moving-grid Hessian applies as is.
-fn uncut_quadrature_points(
+pub(crate) fn uncut_quadrature_points(
     mol: &Molecule,
     cfg: &AtomicGridConfig,
 ) -> Vec<(usize, [f64; 3], f64)> {
