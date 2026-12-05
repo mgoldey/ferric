@@ -166,8 +166,10 @@ pub(crate) fn esp_at_points(
 /// **Bohr**, `esp` the potential there in Hartree/e (same sign convention as
 /// `esp_at_points`), and `n_buried` the number of sample points dropped as
 /// buried. `result` is an `RhfResult` or `DftResult` from a converged SCF.
+/// `memory_budget_gb` (GiB; None = `FERRIC_MEM_BUDGET_GB`, else 0.8 x available
+/// memory) bounds the grid and AO-value arrays and is the call's memory-pool capacity.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, result, vdw_scale=1.4, n_angular=110))]
+#[pyo3(signature = (mol, basis_set, result, vdw_scale=1.4, n_angular=110, memory_budget_gb=None))]
 pub(crate) fn esp_on_surface<'py>(
     py: Python<'py>,
     mol: &PyMolecule,
@@ -175,7 +177,9 @@ pub(crate) fn esp_on_surface<'py>(
     result: DensitySource,
     vdw_scale: f64,
     n_angular: usize,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Vec<f64>, usize)> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let (pts, esp, n_buried) =
         on_density_without_gil(py, mol, basis_set, &result, |emol, prep, d| {
             ferric_scf::properties::esp_on_surface_counted(emol, prep, d, vdw_scale, n_angular)
@@ -186,7 +190,7 @@ pub(crate) fn esp_on_surface<'py>(
             arr[(i, k)] = *v;
         }
     }
-    Ok((PyArray2::from_array(py, &arr), esp, n_buried))
+    Ok((PyArray2::from_owned_array(py, arr), esp, n_buried))
 }
 
 /// Hirshfeld partial charges (units of e). `result` is an `RhfResult` or
@@ -203,15 +207,19 @@ pub(crate) fn esp_on_surface<'py>(
 ///            radius). Qualitative: 0.23-0.72 e from "scf" on H2O, CO and
 ///            CH3OH. Prints a warning.
 /// Any other value raises ValueError.
+/// `memory_budget_gb` (GiB; None = `FERRIC_MEM_BUDGET_GB`, else 0.8 x available
+/// memory) bounds the grid and AO-value arrays and is the call's memory-pool capacity.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, result, proatom="scf"))]
+#[pyo3(signature = (mol, basis_set, result, proatom="scf", memory_budget_gb=None))]
 pub(crate) fn hirshfeld_charges(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     result: DensitySource,
     proatom: &str,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<Vec<f64>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let job = HirshfeldJob::new(mol, basis_set, &result, proatom)?;
     // Owned values only cross the GIL release: the free-atom SCFs can take
     // seconds per element.
@@ -342,15 +350,46 @@ pub(crate) fn ao_values_checked(
     mol: &ferric_core::mol::Molecule,
     bs: &ferric_core::basis::BasisSet,
     pts: &[[f64; 3]],
-) -> PyResult<Array2<f64>> {
+    per_point: AoPointCharge,
+    memory_budget_gb: Option<f64>,
+) -> PyResult<(Array2<f64>, ferric_core::memory::pool::Reservation)> {
     let nbf = ferric_integrals::ao_grid::nbasis(mol, bs).map_err(make_err)?;
-    ferric_core::memory::check_alloc(
-        &format!("AO-on-points (nbf={nbf}, npts={})", pts.len()),
-        nbf.saturating_mul(pts.len()).saturating_mul(8),
-        ferric_core::memory::resolve_budget_bytes(None),
+    let charge = charge_ao_points(nbf, pts.len(), per_point, memory_budget_gb)?;
+    let chi = ferric_integrals::ao_grid::eval_basis_on_points(mol, bs, pts).map_err(make_err)?;
+    Ok((chi, charge))
+}
+
+/// What an AO-on-points entry point holds per point beside `chi` itself
+/// (`nbf` values per point): `ao_copies` more `nbf`-long columns (a
+/// transposed copy, or `D chi` for the density) and `extra` values.
+#[derive(Clone, Copy)]
+pub(crate) struct AoPointCharge {
+    pub(crate) ao_copies: usize,
+    pub(crate) extra: usize,
+}
+
+/// Charge the co-resident peak of an AO-on-points evaluation (`nbf × npts`
+/// AO values, plus [`AoPointCharge`]) against the caller's budget and the
+/// process pool; hold the reservation until those arrays are dropped.
+pub(crate) fn charge_ao_points(
+    nbf: usize,
+    npts: usize,
+    per_point: AoPointCharge,
+    memory_budget_gb: Option<f64>,
+) -> PyResult<ferric_core::memory::pool::Reservation> {
+    let per = nbf
+        .saturating_mul(1 + per_point.ao_copies)
+        .saturating_add(per_point.extra);
+    crate::memory_scope::charge(
+        &format!(
+            "AO-on-points (nbf={nbf}, npts={npts}, {} AO copies + {} values per point)",
+            1 + per_point.ao_copies,
+            per_point.extra
+        ),
+        per.saturating_mul(npts).saturating_mul(8),
+        budget_bytes_from_gb(memory_budget_gb),
     )
-    .map_err(make_err)?;
-    ferric_integrals::ao_grid::eval_basis_on_points(mol, bs, pts).map_err(make_err)
+    .py()
 }
 
 /// rho[g] = sum_{mu nu} D[mu, nu] chi[mu, g] chi[nu, g] from AO values `chi` (nbf, npts).
@@ -366,30 +405,55 @@ pub(crate) fn density_from_ao_values(d: &Array2<f64>, chi: &Array2<f64>) -> Vec<
 /// (nbasis, N)). `points` is an (N, 3) array of Cartesian positions in
 /// **Bohr**; values are in Bohr^(-3/2). Column order is the basis-function
 /// order of the SCF (`result.mo_coefficients` rows).
+/// `memory_budget_gb` (GiB; None = `FERRIC_MEM_BUDGET_GB`, else 0.8 x available
+/// memory) bounds the grid and AO-value arrays and is the call's memory-pool capacity.
 #[pyfunction]
+#[pyo3(signature = (mol, basis_set, points, memory_budget_gb=None))]
 pub(crate) fn eval_ao_on_points<'py>(
     py: Python<'py>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     points: numpy::PyReadonlyArray2<f64>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let pts = points_to_vec(&points)?;
-    let chi = ao_values_checked(&mol.inner, &basis_set.inner, &pts)?;
-    Ok(PyArray2::from_array(py, &chi.t().to_owned()))
+    // chi and its (npts, nbf) C-ordered transpose are co-resident; the
+    // transpose is handed to numpy without a third copy.
+    let per_point = AoPointCharge {
+        ao_copies: 1,
+        extra: 0,
+    };
+    let (chi, _charge) =
+        ao_values_checked(&mol.inner, &basis_set.inner, &pts, per_point, memory_budget_gb)?;
+    let t = chi.t().as_standard_layout().into_owned();
+    drop(chi);
+    Ok(PyArray2::from_owned_array(py, t))
 }
 
 /// Electron density rho(r) = sum_{mu nu} D_{mu nu} chi_mu(r) chi_nu(r)
 /// (total, alpha + beta) at arbitrary points, in e/Bohr^3. `points` is an
 /// (N, 3) array in **Bohr**. `result` is an `RhfResult` or `DftResult`.
+/// `memory_budget_gb` (GiB; None = `FERRIC_MEM_BUDGET_GB`, else 0.8 x available
+/// memory) bounds the grid and AO-value arrays and is the call's memory-pool capacity.
 #[pyfunction]
+#[pyo3(signature = (mol, basis_set, result, points, memory_budget_gb=None))]
 pub(crate) fn eval_density_on_points(
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     result: DensitySource,
     points: numpy::PyReadonlyArray2<f64>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<Vec<f64>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let pts = points_to_vec(&points)?;
-    let chi = ao_values_checked(&mol.inner, &basis_set.inner, &pts)?;
+    // chi, D chi (`density_from_ao_values`) and rho.
+    let per_point = AoPointCharge {
+        ao_copies: 1,
+        extra: 1,
+    };
+    let (chi, _charge) =
+        ao_values_checked(&mol.inner, &basis_set.inner, &pts, per_point, memory_budget_gb)?;
     check_result_matches_basis(
         "eval_density_on_points",
         result.density().nrows(),
@@ -403,7 +467,10 @@ pub(crate) fn eval_density_on_points(
 /// `mo_indices` are 0-based columns of `result.mo_coefficients` (energy
 /// order). `points` is an (N, 3) array in **Bohr**. Restricted (RHF/RKS)
 /// results only; orbital signs are the SCF's arbitrary phase.
+/// `memory_budget_gb` (GiB; None = `FERRIC_MEM_BUDGET_GB`, else 0.8 x available
+/// memory) bounds the grid and AO-value arrays and is the call's memory-pool capacity.
 #[pyfunction]
+#[pyo3(signature = (mol, basis_set, result, mo_indices, points, memory_budget_gb=None))]
 pub(crate) fn eval_mo_on_points<'py>(
     py: Python<'py>,
     mol: &PyMolecule,
@@ -411,7 +478,9 @@ pub(crate) fn eval_mo_on_points<'py>(
     result: DensitySource,
     mo_indices: Vec<usize>,
     points: numpy::PyReadonlyArray2<f64>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let scf = result.scf();
     if scf.spin != ferric_scf::result::Spin::Restricted {
         return Err(make_err(
@@ -426,14 +495,20 @@ pub(crate) fn eval_mo_on_points<'py>(
         )));
     }
     let pts = points_to_vec(&points)?;
-    let chi = ao_values_checked(&mol.inner, &basis_set.inner, &pts)?;
+    // chi and the (npts, n_mo) output, handed to numpy without a copy.
+    let per_point = AoPointCharge {
+        ao_copies: 0,
+        extra: mo_indices.len(),
+    };
+    let (chi, _charge) =
+        ao_values_checked(&mol.inner, &basis_set.inner, &pts, per_point, memory_budget_gb)?;
     check_result_matches_basis("eval_mo_on_points", c.nrows(), chi.nrows())?;
     let mut out = Array2::<f64>::zeros((pts.len(), mo_indices.len()));
     for (k, &i) in mo_indices.iter().enumerate() {
         let psi = c.column(i).dot(&chi);
         out.column_mut(k).assign(&psi);
     }
-    Ok(PyArray2::from_array(py, &out))
+    Ok(PyArray2::from_owned_array(py, out))
 }
 
 /// Axis-aligned cube grid with isotropic `spacing` (Bohr). An omitted
@@ -497,8 +572,10 @@ pub(crate) fn cube_grid_spec(
 /// `spacing`; when `origin`/`shape` are omitted they are derived from the
 /// atoms' bounding box plus `padding`. Returns `(origin, shape)` actually
 /// used. `result` is an `RhfResult` or `DftResult`.
+/// `memory_budget_gb` (GiB; None = `FERRIC_MEM_BUDGET_GB`, else 0.8 x available
+/// memory) bounds the grid and AO-value arrays and is the call's memory-pool capacity.
 #[pyfunction]
-#[pyo3(signature = (path, mol, basis_set, result, what="density", mo_index=None, spacing=0.3, padding=4.0, origin=None, shape=None))]
+#[pyo3(signature = (path, mol, basis_set, result, what="density", mo_index=None, spacing=0.3, padding=4.0, origin=None, shape=None, memory_budget_gb=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_cube(
     py: Python<'_>,
@@ -512,7 +589,9 @@ pub(crate) fn write_cube(
     padding: f64,
     origin: Option<[f64; 3]>,
     shape: Option<[usize; 3]>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<([f64; 3], [usize; 3])> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     /// What the cube holds, validated before the GIL is released.
     enum Field {
         Density,
@@ -556,6 +635,18 @@ pub(crate) fn write_cube(
     }
     let reference = result.shared();
     let (mol, bs) = (&mol.inner, &basis_set.inner);
+    // chi on the grid, plus D chi for the density, plus the field values.
+    let per_point = AoPointCharge {
+        ao_copies: usize::from(matches!(field, Field::Density)),
+        extra: 1,
+    };
+    let nbf = ferric_integrals::ao_grid::nbasis(mol, bs).map_err(make_err)?;
+    let _charge = charge_ao_points(
+        nbf,
+        shape[0].saturating_mul(shape[1]).saturating_mul(shape[2]),
+        per_point,
+        memory_budget_gb,
+    )?;
     // The grid evaluation and the file write touch no Python object.
     py.allow_threads(|| {
         let chi = ferric_export::eval_basis_on_grid(mol, bs, &grid).map_err(Fail::Grid)?;
@@ -636,13 +727,18 @@ pub(crate) fn mulliken_charges(
 /// electrostatic potential on a grid around the molecule (Breneman & Wiberg,
 /// J. Comput. Chem. 11, 361 (1990)). Closed-shell only. `result` is an
 /// `RhfResult` or `DftResult` from a converged SCF.
+/// `memory_budget_gb` (GiB; None = `FERRIC_MEM_BUDGET_GB`, else 0.8 x available
+/// memory) bounds the grid and AO-value arrays and is the call's memory-pool capacity.
 #[pyfunction]
+#[pyo3(signature = (mol, basis_set, result, memory_budget_gb=None))]
 pub(crate) fn chelpg_charges(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     result: DensitySource,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<Vec<f64>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     on_density_without_gil(py, mol, basis_set, &result, |emol, prep, d| {
         ferric_rpa::properties::chelpg_charges(emol, prep, d)
     })
@@ -656,13 +752,18 @@ pub(crate) fn chelpg_charges(
 /// tightness parameters — NOT the full multi-stage/multi-conformer RESP
 /// averaging procedure. Closed-shell only. `result` is an `RhfResult` or
 /// `DftResult` from a converged SCF.
+/// `memory_budget_gb` (GiB; None = `FERRIC_MEM_BUDGET_GB`, else 0.8 x available
+/// memory) bounds the grid and AO-value arrays and is the call's memory-pool capacity.
 #[pyfunction]
+#[pyo3(signature = (mol, basis_set, result, memory_budget_gb=None))]
 pub(crate) fn resp_charges(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     result: DensitySource,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<Vec<f64>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     on_density_without_gil(py, mol, basis_set, &result, |emol, prep, d| {
         ferric_rpa::properties::resp_charges(emol, prep, d)
     })
@@ -690,6 +791,7 @@ pub(crate) fn hirshfeld_polarizability<'py>(
     result: DensitySource,
     memory_budget_gb: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let emol = ecp_molecule(mol, basis_set);
     let prep = PreparedBasis::new(&emol, &basis_set.inner).map_err(make_err)?;
     let dfbs = PreparedBasis::new(&emol, &auxbasis.inner).map_err(make_err)?;

@@ -197,6 +197,7 @@ pub(crate) fn run_ccd(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyCcResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let rhf_config = rhf_config_conv(
@@ -467,6 +468,7 @@ pub(crate) fn run_ccsd(
     fno_threshold: Option<f64>,
     fno_retained: Option<f64>,
 ) -> PyResult<PyCcResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let conv = ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv);
     let reference_file = ReferenceFile::new(
         "run_ccsd",
@@ -533,6 +535,7 @@ pub(crate) fn run_ccsd_t(
     fno_threshold: Option<f64>,
     fno_retained: Option<f64>,
 ) -> PyResult<PyCcResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let conv = ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv);
     let reference_file = ReferenceFile::new(
         "run_ccsd_t",
@@ -660,6 +663,7 @@ pub(crate) fn run_eom_ccsd(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyEomCcsdResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     if n_roots == 0 || max_iter == 0 || !(conv_tol.is_finite() && conv_tol > 0.0) {
         return Err(crate::errors::input_err(
             "run_eom_ccsd: n_roots and max_iter must be at least 1 and conv_tol positive",

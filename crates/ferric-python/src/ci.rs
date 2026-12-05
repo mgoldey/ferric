@@ -129,6 +129,7 @@ fn run_casci(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
 ) -> PyResult<PyCasCiResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
     let mol = sys.mol();
     let nelec = mol.nelec() as usize;
@@ -365,6 +366,7 @@ fn run_casscf(
     casscf_auxbasis: Option<&str>,
     casscf_stability: &str,
 ) -> PyResult<PyCasScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let integrals = ferric_ci::casscf::CasScfIntegrals::parse_config_str(
         casscf_integrals,
         casscf_integral_thresh,
@@ -597,6 +599,7 @@ fn run_nevpt2(
     casscf_auxbasis: Option<&str>,
     casscf_stability: &str,
 ) -> PyResult<PyNevpt2Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let integrals = ferric_ci::casscf::CasScfIntegrals::parse_config_str(
         casscf_integrals,
         casscf_integral_thresh,

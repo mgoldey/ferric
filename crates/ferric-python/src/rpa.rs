@@ -219,6 +219,7 @@ pub(crate) fn run_rs_mp2_rpa(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyObject> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     // The default differs from the other MP2 entry points: this one has
     // always used RI-JK on def2-universal-jkfit (same convention as pdep-rpa).
     let (cfg_rhf, jk) = mp2_reference_config(
@@ -908,6 +909,7 @@ pub(crate) fn run_pdep_rpa(
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyPdepRpaResult> {
     use ferric_rpa::config::{QuadratureConfig, QuadratureScheme, SternheimerConfig};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let prop_kwargs = PropertyKwargs {
         properties,
         export_npz: export_npz.is_some(),

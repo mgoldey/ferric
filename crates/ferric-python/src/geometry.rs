@@ -227,6 +227,7 @@ pub(crate) fn run_optimize(
     r0_bonded: Option<f64>,
     r0_nonbonded: Option<f64>,
 ) -> PyResult<PyOptimizeResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     // Before any setup: no method here has an X2C-1e gradient.
     refuse_relativistic_kwarg(scf_relativistic, "analytic nuclear gradient (run_optimize)")?;
     let k = OptimizeKwargs {
@@ -333,7 +334,7 @@ pub(crate) fn run_optimize(
 /// `run_uhf` -- there is no `multiplicity` kwarg here, and passing a
 /// closed-shell molecule simply runs UHF on a singlet.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_name, max_steps=None, e_conv=None, point_charges=None, external_field=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, solvent=None, pcm_lebedev_order=None, scf_warm_start=None, coordinates=None))]
+#[pyo3(signature = (mol, basis_name, max_steps=None, e_conv=None, point_charges=None, external_field=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, solvent=None, pcm_lebedev_order=None, scf_warm_start=None, coordinates=None, memory_budget_gb=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize_uhf(
     py: Python<'_>,
@@ -350,6 +351,7 @@ pub(crate) fn run_optimize_uhf(
     pcm_lebedev_order: Option<usize>,
     scf_warm_start: Option<bool>,
     coordinates: Option<&str>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<PyOptimizeResult> {
     run_optimize(
         py,
@@ -377,7 +379,7 @@ pub(crate) fn run_optimize_uhf(
         None,
         None,
         None,
-        None,
+        memory_budget_gb,
         None,
         None,
         None,
@@ -1953,6 +1955,7 @@ pub(crate) fn run_frequencies(
     r0_nonbonded: Option<f64>,
 ) -> PyResult<PyFrequencyResult> {
     use ferric_scf::frequencies::{FrequencyConfig, FrequencyReference, HessianMethod};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     // Kwargs only the RI-MP2-family methods read (`omega`, `att_operator`,
     // `r0`: att-rimp2 only; `c_os` / `c_ss`: scs-mp2 and scs-mp2-2terfc;
     // `r0_bonded` / `r0_nonbonded`: scs-mp2-2terfc only; `oo_*`: oo-rimp2

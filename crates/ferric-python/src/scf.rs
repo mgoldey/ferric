@@ -968,6 +968,7 @@ pub(crate) fn run_rhf(
     gc_kernel: Option<&str>,
     df_guess: Option<bool>,
 ) -> PyResult<PyObject> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_rhf", dm0.is_some(), guess, guess_basis)?;
     let hook = parse_fock_hook("run_rhf", fock_hook, fock_hook_grad, with_gradient)?;
     let fock_hook = hook.as_ref().map(FockHook::callable);
@@ -1893,6 +1894,7 @@ pub(crate) fn run_uhf(
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
 ) -> PyResult<PyUhfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_uhf", dm0.is_some(), guess, guess_basis)?;
     let hook = parse_fock_hook("run_uhf", fock_hook, fock_hook_grad, with_gradient)?;
     let mom_reference =
@@ -2053,6 +2055,7 @@ pub(crate) fn run_rohf(
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
 ) -> PyResult<PyUhfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_rohf", dm0.is_some(), guess, guess_basis)?;
     let hook = parse_fock_hook("run_rohf", fock_hook, fock_hook_grad, with_gradient)?;
     let guess_basis = parse_guess_basis(guess_basis, guess_projection)?;

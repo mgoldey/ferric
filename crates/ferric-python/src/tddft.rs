@@ -182,12 +182,17 @@ impl PyTddftResult {
 ///
 ///     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
 ///     the one `run_rhf` / `run_uhf` (`run_dft` / `run_uks` with `functional`) solves.
+///
+///     memory_budget_gb: memory budget in GiB, as in the other drivers: it bounds
+///     the reference SCF's RI tensors and the response's RI blocks, and is the
+///     capacity of the shared memory pool for the call. None = FERRIC_MEM_BUDGET_GB,
+///     else 0.8 x available memory.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis, functional=None, n_roots=3, method="tda",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, scf_ri_j_precision=None,
-    solver="auto", spin="singlet", reference="auto",scf_df_guess=None))]
+    solver="auto", spin="singlet", reference="auto",scf_df_guess=None, memory_budget_gb=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
     py: Python<'_>,
@@ -209,7 +214,10 @@ pub(crate) fn run_tddft(
     spin: &str,
     reference: &str,
     scf_df_guess: Option<bool>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<PyTddftResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let budget = crate::budget_bytes_from_gb(memory_budget_gb);
     use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
     let solver = TddftSolver::parse_config_str(solver)
         .map_err(|e| crate::errors::input_err_msg(&e, format!("run_tddft: {e}")))?;
@@ -276,6 +284,7 @@ pub(crate) fn run_tddft(
         ));
     }
     let mut scf_cfg = RhfConfig::default();
+    scf_cfg.three_index_budget_bytes = budget.unwrap_or(0);
     let (scf, grid) = if let Some(xc_name) = functional {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
         scf_cfg = ks_jkfit_config(scf_cfg, xc_name, parse_ri_j_precision(scf_ri_j_precision)?);
@@ -352,6 +361,7 @@ pub(crate) fn run_tddft(
         grid,
         solver,
         spin,
+        memory_budget_bytes: budget,
         ..Default::default()
     };
     // The closure borrows only Rust values (the prepared system and locals

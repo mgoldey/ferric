@@ -562,8 +562,12 @@ impl PyQmmmResult {
 /// arithmetic (half the reaction force onto each host) is implemented and
 /// follows the same convention `full_gradient` already uses for
 /// `mm_forces`, but is unverified in combination.
+///
+/// `memory_budget_gb`: memory budget in GiB, as in `run_rhf` (the SCF's RI
+/// tensors, and the capacity of the call's shared memory pool). `None` =
+/// `FERRIC_MEM_BUDGET_GB`, else 0.8 x available memory.
 #[pyfunction]
-#[pyo3(signature = (system, basis_name, method=None, xc=None, max_iter=None, energy_conv=None, density_conv=None, level_shift=None, mom_after_iter=None, guess=None, mm_topology=None, thole_a=None, ri_j_precision=None, polarization_exclusions=None))]
+#[pyo3(signature = (system, basis_name, method=None, xc=None, max_iter=None, energy_conv=None, density_conv=None, level_shift=None, mom_after_iter=None, guess=None, mm_topology=None, thole_a=None, ri_j_precision=None, polarization_exclusions=None, memory_budget_gb=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_qmmm(
     system: &PyQmmmSystem,
@@ -580,6 +584,7 @@ pub(crate) fn run_qmmm(
     thole_a: Option<f64>,
     ri_j_precision: Option<&str>,
     polarization_exclusions: Option<&str>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<PyQmmmResult> {
     use ferric_scf::gradient::{
         rhf_gradient, rhf_gradient_with_polarizable, uhf_gradient, uhf_gradient_with_polarizable,
@@ -592,6 +597,7 @@ pub(crate) fn run_qmmm(
     use ferric_scf::qmmm::{
         full_gradient_with_mm, mm_forces, qmmm_mm_terms, PolarizationExclusions,
     };
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let method = method.unwrap_or("rhf");
     let is_ks = matches!(method, "rks" | "uks");
@@ -639,6 +645,7 @@ pub(crate) fn run_qmmm(
         .with_external_potential(mm_sys.to_external_potential());
     config.use_sad_guess = parse_guess(guess)?;
     config.polarizable = polarizable;
+    config.three_index_budget_bytes = budget_bytes_from_gb(memory_budget_gb).unwrap_or(0);
     if is_ks {
         config.xc = xc.map(|s| s.to_string());
         // RI-J always on for KS-DFT (matches run_ksdft's density_fit
@@ -939,8 +946,12 @@ impl PyQmmmOptimizeResult {
 /// `initial_hessian`: `"lindh"` (default; the Lindh model of the whole
 /// structure, restricted to the free atoms) or `"simple"` (the identity);
 /// `trust_update`: `"ratio"` (default) or `"fixed"`. The search is Cartesian.
+///
+/// `memory_budget_gb`: memory budget in GiB, as in `run_rhf` (the SCF's RI
+/// tensors, and the capacity of the call's shared memory pool). `None` =
+/// `FERRIC_MEM_BUDGET_GB`, else 0.8 x available memory.
 #[pyfunction]
-#[pyo3(signature = (system, basis_name, method=None, xc=None, move_mm=None, mm_topology=None, max_steps=None, e_conv=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_warm_start=None, scf_ri_j_precision=None, initial_hessian=None, trust_update=None))]
+#[pyo3(signature = (system, basis_name, method=None, xc=None, move_mm=None, mm_topology=None, max_steps=None, e_conv=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_warm_start=None, scf_ri_j_precision=None, initial_hessian=None, trust_update=None, memory_budget_gb=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize_qmmm(
     py: Python<'_>,
@@ -959,8 +970,10 @@ pub(crate) fn run_optimize_qmmm(
     scf_ri_j_precision: Option<&str>,
     initial_hessian: Option<&str>,
     trust_update: Option<&str>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<PyQmmmOptimizeResult> {
     use ferric_scf::qmmm::{optimize_qmmm, QmmmMethod, QmmmOptimizeConfig};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let method_name = method.unwrap_or("rhf");
     let is_ks = matches!(method_name, "rks" | "uks");
@@ -989,6 +1002,7 @@ pub(crate) fn run_optimize_qmmm(
     let move_mm = parse_move_mm(py, move_mm)?;
 
     let mut scf = RhfConfig::default();
+    scf.three_index_budget_bytes = budget_bytes_from_gb(memory_budget_gb).unwrap_or(0);
     geometry_task_scf(&mut scf, scf_ri_j_precision)?;
     ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf);
     let mut opt = OptimizeConfig {

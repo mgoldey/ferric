@@ -659,6 +659,7 @@ pub(crate) fn run_rhf_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaRhfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let val_err = |m: String| crate::errors::input_err(m);
     let GammaOptions {
         exx,

@@ -577,6 +577,7 @@ pub(crate) fn run_rimp2(
     cg_energy_target: Option<&Bound<'_, PyAny>>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyRiMp2Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let cg_energy_target = parse_cg_energy_target(cg_energy_target)?;
     let reference_file = ReferenceFile::new(
         "run_rimp2",
@@ -1176,6 +1177,7 @@ pub(crate) fn run_drpa(
     scf_df_guess: Option<bool>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     use ferric_mp2::drpa_amplitude::{amplitude_drpa_on, exact_drpa_peak_bytes};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let model = local_model_from_kwargs(
         "run_drpa",
         ferric_cli::LocalCfg {
@@ -1311,6 +1313,7 @@ pub(crate) fn run_drpa_scan(
     scf_df_guess: Option<bool>,
 ) -> PyResult<Py<pyo3::types::PyList>> {
     use ferric_mp2::drpa_amplitude::amplitude_drpa_scan_timed_on;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     // The same eps_sweep rules as the CLI's [local] eps_sweep (non-empty,
     // finite, >= 0); the points are evaluated in the order given.
     local_model_from_kwargs(
@@ -1423,6 +1426,7 @@ pub(crate) fn run_linlccd(
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     use ferric_cc::linlccd::{linlccd_on, LadderVariant};
     use ferric_cc::linlccd_amplitude::{amplitude_linlccd_on, AmplitudeLinLccdConfig};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let var = match variant {
         None => LadderVariant::Hh,
         Some(v) => LadderVariant::parse_config_str(v)
@@ -1576,8 +1580,10 @@ pub(crate) fn run_linlccd(
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_dft` for the neutral molecule and `run_uks` for the cation solves.
+///
+/// `memory_budget_gb` (GiB) bounds every neutral and cation SCF as in `run_dft`.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, functional, omega_lo=None, omega_hi=None, omega_tol=None, max_evals=None, continuation=None, branch_tol=None, check_cation_stability=None))]
+#[pyo3(signature = (mol, basis_set, functional, omega_lo=None, omega_hi=None, omega_tol=None, max_evals=None, continuation=None, branch_tol=None, check_cation_stability=None, memory_budget_gb=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tune_omega(
     py: Python<'_>,
@@ -1591,10 +1597,13 @@ pub(crate) fn tune_omega(
     continuation: Option<bool>,
     branch_tol: Option<f64>,
     check_cation_stability: Option<bool>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     use ferric_scf::omega_tuning::{tune_omega as tune, OmegaTuneConfig};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
-    let defaults = OmegaTuneConfig::default();
+    let mut defaults = OmegaTuneConfig::default();
+    defaults.scf.three_index_budget_bytes = budget_bytes_from_gb(memory_budget_gb).unwrap_or(0);
     let cfg = OmegaTuneConfig {
         functional: functional.to_string(),
         omega_lo: omega_lo.unwrap_or(0.1),
@@ -1784,6 +1793,7 @@ pub(crate) fn run_oo_rimp2(
     scf_eri: Option<&str>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyOoRiMp2Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let max_iter = alias_kwarg(
         py,
         "run_oo_rimp2",
@@ -1967,6 +1977,7 @@ pub(crate) fn run_mp3(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyMp3Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let op = Operator::coulomb();
     let budget = budget_bytes_from_gb(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
@@ -2083,6 +2094,7 @@ pub(crate) fn run_laplace_mp2(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyLaplaceMp2Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_laplace_mp2",
         k_builder,
@@ -2254,6 +2266,7 @@ pub(crate) fn run_laplace_sos_mp2(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PySosMp2Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_laplace_sos_mp2",
         k_builder,
@@ -2399,6 +2412,7 @@ pub(crate) fn run_attenuated_rimp2(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyAttenuatedMp2Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_attenuated_rimp2",
         k_builder,
@@ -2486,6 +2500,7 @@ pub(crate) fn run_terfc_rimp2(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyRiMp2Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_terfc_rimp2",
         k_builder,
@@ -2668,6 +2683,7 @@ pub(crate) fn run_scs_mp2(
     relativistic: Option<&str>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyScsMp2Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let (mut rhf_config, jk) = mp2_exact_default_config(
         "run_scs_mp2",
         k_builder,
@@ -2745,6 +2761,7 @@ pub(crate) fn run_scs_mp2_2terfc(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyScsMp2Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_scs_mp2_2terfc",
         k_builder,
@@ -2907,6 +2924,7 @@ pub(crate) fn run_mp2_v(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyMp2VResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let (rhf_config, jk) = mp2_exact_default_config(
         "run_mp2_v",
         k_builder,
@@ -3042,6 +3060,7 @@ pub(crate) fn run_mp2_v_scan(
     scf_df_guess: Option<bool>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     use pyo3::types::{PyDict, PyList};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     for (r0, _) in &arms {
         if !r0.is_finite() || *r0 <= 0.0 {
             return Err(crate::errors::input_err(format!(
@@ -3133,9 +3152,9 @@ pub(crate) fn run_mp2_v_scan(
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
-/// `run_rhf` solves.
+/// `run_rhf` solves. `memory_budget_gb` (GiB) bounds the reference SCF as in `run_rhf`.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, specs, b=11.0, c=0.0089, nlc_grid=None, df_j_aux=None, df_k_aux=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, scf_df_guess=None))]
+#[pyo3(signature = (mol, basis_set, specs, b=11.0, c=0.0089, nlc_grid=None, df_j_aux=None, df_k_aux=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, scf_df_guess=None, memory_budget_gb=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_vv10_variants(
     py: Python<'_>,
@@ -3152,13 +3171,15 @@ pub(crate) fn run_vv10_variants(
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
     scf_df_guess: Option<bool>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<Vec<f64>> {
     use ferric_dft::vv10::{Vv10Damping, Vv10Weight};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
     let mol = sys.mol();
     let mut rcfg = rhf_config_conv(
         None,
-        None,
+        budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
     rcfg.df_j_aux = resolve_df_aux(df_j_aux, "def2-universal-jkfit");

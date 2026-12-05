@@ -1971,6 +1971,7 @@ fn run_uhf_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uhf_gamma", kind = PbcKind::Uhf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2036,6 +2037,7 @@ fn run_rohf_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_rohf_gamma", kind = PbcKind::Rohf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2151,6 +2153,7 @@ fn run_uks_gamma(
     sr_column_rotation: Option<bool>,
     neighbour_switch: f64,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uks_gamma", kind = PbcKind::Uks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2246,6 +2249,7 @@ fn run_roks_gamma(
     sr_column_rotation: Option<bool>,
     neighbour_switch: f64,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_roks_gamma", kind = PbcKind::Roks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2505,6 +2509,7 @@ fn run_rks_gamma(
     sr_column_rotation: Option<bool>,
     neighbour_switch: f64,
 ) -> PyResult<PyGammaRksResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rks_gamma";
     let a = pbc_args!(
         fname, kind = PbcKind::Rks(functional);
@@ -2804,6 +2809,7 @@ fn run_mp2_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaCorrelationResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_mp2_gamma";
     let mut s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -2858,6 +2864,7 @@ fn run_drpa_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaCorrelationResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_drpa_gamma";
     let mut s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -3409,6 +3416,7 @@ fn run_rhf_kpts(
     with_gradient: bool,
     with_stress: bool,
 ) -> PyResult<PyKpointScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rhf_kpts";
     let a = pbc_args!(
         fname, kind = PbcKind::Rhf;
@@ -3502,6 +3510,7 @@ fn run_uhf_kpts(
     with_gradient: bool,
     with_stress: bool,
 ) -> PyResult<PyKpointScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uhf_kpts", kind = PbcKind::Uhf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -3807,6 +3816,7 @@ fn run_rks_kpts(
     gdf_omega: Option<f64>,
     neighbour_switch: f64,
 ) -> PyResult<PyKpointRksResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rks_kpts";
     let a = pbc_args!(
         fname, kind = PbcKind::Rks(functional);
@@ -4047,6 +4057,7 @@ fn run_uks_kpts(
     gdf_omega: Option<f64>,
     neighbour_switch: f64,
 ) -> PyResult<PyKpointScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uks_kpts", kind = PbcKind::Uks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -4227,6 +4238,7 @@ fn run_roks_kpts(
     level_shift: Option<f64>,
     neighbour_switch: f64,
 ) -> PyResult<PyKpointScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_roks_kpts", kind = PbcKind::Roks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -4282,6 +4294,7 @@ fn run_rohf_kpts(
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
 ) -> PyResult<PyKpointScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_rohf_kpts", kind = PbcKind::Rohf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -4629,6 +4642,7 @@ fn run_mp2_kpts(
     frozen_core: usize,
     gdf_omega: Option<f64>,
 ) -> PyResult<PyKpointCorrelationResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_mp2_kpts";
     let s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -4686,6 +4700,7 @@ fn run_drpa_kpts(
     quad_points: Option<usize>,
     gdf_omega: Option<f64>,
 ) -> PyResult<PyKpointCorrelationResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_drpa_kpts";
     let s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -4744,6 +4759,7 @@ fn auto_gdf_omega(
     sr_column_rotation: Option<bool>,
     memory_budget_gb: Option<f64>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "auto_gdf_omega";
     let mut s = pbc_setup(&PbcArgs {
         fname,

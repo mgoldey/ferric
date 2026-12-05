@@ -230,6 +230,7 @@ pub(crate) fn run_gw(
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyGwResult> {
     use ferric_gw::{run_gw_on, vxc_mo::vxc_diagonal_mo_on_grids};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let gw_method = parse_gw_method(method)?;
 
@@ -505,6 +506,7 @@ pub(crate) fn run_u_gw(
     scf_ri_j_precision: Option<&str>,
 ) -> PyResult<PyUGwResult> {
     use ferric_gw::{run_u_gw_on, vxc_mo::vxc_diagonal_mo_on_grids};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let gw_method = parse_gw_method(method)?;
     let reference = match reference.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
@@ -792,6 +794,7 @@ pub(crate) fn run_bse_tda(
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyBseResult> {
     use ferric_gw::bse::run_bse_tda_on;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
@@ -956,6 +959,7 @@ pub(crate) fn run_tdhf_static_polarizability(
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyTdhfStaticPolarizabilityResult> {
     use ferric_gw::bse::run_rpax_static_polarizability_on;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;

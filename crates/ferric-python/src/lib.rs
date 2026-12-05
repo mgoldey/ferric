@@ -82,6 +82,7 @@ mod geometry;
 mod gw;
 mod integrals;
 mod md;
+mod memory_scope;
 mod mp2;
 mod omega_ri;
 mod opmp3;
@@ -1406,13 +1407,16 @@ fn parse_saddle_hessian(
 /// `scf_ri_j_precision` (`"f32"` or `"f64"`; RI-J runs with `xc`): unset is
 /// `"f64"`, as for every geometry task (the f32 RI-J surface jitters between
 /// nearby geometries); an explicit `"f32"` is honoured.
+///
+/// `memory_budget_gb`: memory budget in GiB for every SCF on the path, as in
+/// `run_optimize` (also the capacity of the call's shared memory pool).
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_name, xc=None, multiplicity=None,
     max_steps=None, trust_radius=None, follow_mode=None, delta=None,
     point_charges=None, external_field=None, hessian="fd",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    scf_warm_start=None, scf_ri_j_precision=None,
+    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn run_saddle(
@@ -1432,12 +1436,14 @@ fn run_saddle(
     scf_density_conv: Option<f64>,
     scf_warm_start: Option<bool>,
     scf_ri_j_precision: Option<&str>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<PySaddleResult> {
     use ferric_scf::frequencies::{harmonic_frequencies, FrequencyConfig, FrequencyReference};
     use ferric_scf::gradient::rhf_gradient;
     use ferric_scf::saddle::{find_saddle, SaddleConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::warm_start::solve_rhf_warm;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     if let Some(t) = trust_radius {
         if !(t.is_finite() && t > 0.0) {
@@ -1489,6 +1495,7 @@ fn run_saddle(
     let mut scf_cfg = ferric_scf::options::ScfOptions {
         xc: xc.map(|s| s.to_string()),
         external_potential: build_external_potential(point_charges, external_field),
+        three_index_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     }
     .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
@@ -1672,13 +1679,16 @@ fn run_saddle(
 /// `scf_ri_j_precision` (`"f32"` or `"f64"`; RI-J runs with `xc`): unset is
 /// `"f64"`, as for every geometry task (the f32 RI-J surface jitters between
 /// nearby geometries); an explicit `"f32"` is honoured.
+///
+/// `memory_budget_gb`: memory budget in GiB for every SCF on the path, as in
+/// `run_optimize` (also the capacity of the call's shared memory pool).
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_name, mode, xc=None, multiplicity=None,
     step=None, max_steps=None, g_max_thresh=None, initial_displacement=None,
     point_charges=None, external_field=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    scf_warm_start=None, scf_ri_j_precision=None,
+    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn run_irc(
@@ -1698,11 +1708,13 @@ fn run_irc(
     scf_density_conv: Option<f64>,
     scf_warm_start: Option<bool>,
     scf_ri_j_precision: Option<&str>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<PyIrcResult> {
     use ferric_scf::gradient::rhf_gradient;
     use ferric_scf::irc::{follow_irc, IrcConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::warm_start::{solve_rhf_warm, ScfWarmStart};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let mut m = mol.inner.clone();
     if let Some(mult) = multiplicity {
@@ -1732,6 +1744,7 @@ fn run_irc(
     let mut scf_cfg = ferric_scf::options::ScfOptions {
         xc: xc.map(|s| s.to_string()),
         external_potential: build_external_potential(point_charges, external_field),
+        three_index_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     }
     .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
@@ -1948,6 +1961,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     for hook in ["_raise_core_error", "_core_error_variants"] {
         m.index()?.call_method1("remove", (hook,))?;
     }
+    memory_scope::register(m)?;
     m.add_function(wrap_pyfunction!(run_rhf_gamma, m)?)?;
     m.add_class::<PyGammaRhfResult>()?;
     pbc::register(m)?;

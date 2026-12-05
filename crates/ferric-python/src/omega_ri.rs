@@ -97,6 +97,7 @@ pub(crate) fn run_omega_ri(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyOmegaRiResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fit = RiFit::omega_ri(omega_bohr).map_err(make_err)?;
     let cdd = matches!(method, "cdd-mp2" | "cdd-sos-mp2");
     refuse(

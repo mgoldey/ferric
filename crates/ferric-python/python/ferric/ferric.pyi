@@ -478,6 +478,7 @@ def run_qmmm(
     thole_a: float | None = None,
     ri_j_precision: str | None = None,
     polarization_exclusions: str | None = None,
+    memory_budget_gb: float | None = None,
 ) -> QmmmResult:
     """Embedded SCF ("rhf" default, "uhf", "rks" or "uks") energy + QM gradient + MM forces + full gradient.
 
@@ -551,6 +552,7 @@ def run_optimize_qmmm(
     scf_ri_j_precision: str | None = None,
     initial_hessian: str | None = None,
     trust_update: str | None = None,
+    memory_budget_gb: float | None = None,
 ) -> QmmmOptimizeResult:
     """Optimize a QmmmSystem's geometry. Real QM atoms always move; MM atoms move per move_mm.
 
@@ -674,6 +676,7 @@ class AoIntegrals:
         aux: BasisSet,
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
+        memory_budget_gb: float | None = None,
     ) -> NDArray[np.float64]: ...
     def eri2(
         self,
@@ -5453,6 +5456,7 @@ def run_optimize_uhf(
     pcm_lebedev_order: int | None = None,
     scf_warm_start: bool | None = None,
     coordinates: Literal["cartesian", "internal"] | None = None,
+    memory_budget_gb: float | None = None,
 ) -> OptimizeResult:
     """Geometry optimization (UHF): `run_optimize(..., reference="uhf")`.
 
@@ -5538,6 +5542,7 @@ def run_aimd(
     masses_amu: Sequence[float] | None = None,
     trajectory_path: str | None = None,
     energies_path: str | None = None,
+    memory_budget_gb: float | None = None,
 ) -> MdResult:
     """Born-Oppenheimer molecular dynamics on the SCF surface (HF, or KS with `xc`).
 
@@ -5841,6 +5846,7 @@ def run_saddle(
     scf_density_conv: float | None = None,
     scf_warm_start: bool | None = None,
     scf_ri_j_precision: str | None = None,
+    memory_budget_gb: float | None = None,
 ) -> SaddleResult:
     """Partitioned rational function optimization to a first-order saddle.
 
@@ -5880,6 +5886,7 @@ def run_irc(
     scf_density_conv: float | None = None,
     scf_warm_start: bool | None = None,
     scf_ri_j_precision: str | None = None,
+    memory_budget_gb: float | None = None,
 ) -> IrcResult:
     """Follow the intrinsic reaction coordinate both ways from a saddle.
 
@@ -6500,6 +6507,7 @@ def run_vv10_variants(
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
     scf_df_guess: bool | None = None,
+    memory_budget_gb: float | None = None,
 ) -> list[float]:
     """EXPERIMENTAL (research harness). Post-HF VV10 E_nl (Ha) for alternative
     short-range weights: each spec is `(kind, r0_angstrom, r0_times_omega_or_None,
@@ -7578,6 +7586,7 @@ def run_tddft(
     spin: str = "singlet",
     reference: str = "auto",
     scf_df_guess: bool | None = None,
+    memory_budget_gb: float | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7792,6 +7801,7 @@ def tune_omega(
     continuation: bool | None = None,
     branch_tol: float | None = None,
     check_cation_stability: bool | None = None,
+    memory_budget_gb: float | None = None,
 ) -> dict[str, object]:
     """Optimal tuning of range-separation omega for an RSH functional.
 
@@ -7882,6 +7892,7 @@ def esp_on_surface(
     result: RhfResult | DftResult,
     vdw_scale: float = 1.4,
     n_angular: int = 110,
+    memory_budget_gb: float | None = None,
 ) -> tuple[NDArray[np.float64], list[float], int]:
     """Electrostatic potential on a van der Waals surface.
 
@@ -7898,6 +7909,7 @@ def hirshfeld_charges(
     basis_set: BasisSet,
     result: RhfResult | DftResult,
     proatom: str = "scf",
+    memory_budget_gb: float | None = None,
 ) -> list[float]:
     """Hirshfeld partial charges (units of e).
 
@@ -7929,6 +7941,7 @@ def chelpg_charges(
     mol: Molecule,
     basis_set: BasisSet,
     result: RhfResult | DftResult,
+    memory_budget_gb: float | None = None,
 ) -> list[float]:
     """CHELPG (ESP-fitted) partial charges (units of e)."""
     ...
@@ -7937,6 +7950,7 @@ def resp_charges(
     mol: Molecule,
     basis_set: BasisSet,
     result: RhfResult | DftResult,
+    memory_budget_gb: float | None = None,
 ) -> list[float]:
     """RESP (restrained ESP-fitted) partial charges (units of e)."""
     ...
@@ -7971,6 +7985,7 @@ def eval_ao_on_points(
     mol: Molecule,
     basis_set: BasisSet,
     points: NDArray[np.float64],
+    memory_budget_gb: float | None = None,
 ) -> NDArray[np.float64]:
     """AO values chi_mu(r) at arbitrary points: (N, nbasis) array, Bohr^-3/2.
     `points` is (N, 3) in Bohr."""
@@ -7981,6 +7996,7 @@ def eval_density_on_points(
     basis_set: BasisSet,
     result: RhfResult | DftResult,
     points: NDArray[np.float64],
+    memory_budget_gb: float | None = None,
 ) -> list[float]:
     """Total electron density at arbitrary points (N,3) in Bohr; e/Bohr^3."""
     ...
@@ -7991,6 +8007,7 @@ def eval_mo_on_points(
     result: RhfResult | DftResult,
     mo_indices: list[int],
     points: NDArray[np.float64],
+    memory_budget_gb: float | None = None,
 ) -> NDArray[np.float64]:
     """Restricted MO values at points (N,3) in Bohr: (N, len(mo_indices)),
     Bohr^-3/2. mo_indices are 0-based columns of mo_coefficients."""
@@ -8007,6 +8024,7 @@ def write_cube(
     padding: float = 4.0,
     origin: tuple[float, float, float] | None = None,
     shape: tuple[int, int, int] | None = None,
+    memory_budget_gb: float | None = None,
 ) -> tuple[list[float], list[int]]:
     """Write a Gaussian cube file of the density (e/Bohr^3) or a restricted MO
     (what="mo", needs mo_index). All lengths in Bohr. Grid is axis-aligned with
@@ -8090,6 +8108,7 @@ def write_response_mode_cube(
     padding: float = 4.0,
     origin: tuple[float, float, float] | None = None,
     shape: tuple[int, int, int] | None = None,
+    memory_budget_gb: float | None = None,
 ) -> tuple[list[float], list[int]]:
     """Write mode `index` as a Gaussian cube file (Bohr). normalization "l2"
     scales to integral rho^2 = 1 (orbital-like isovalues); "coulomb" writes the
@@ -8128,6 +8147,7 @@ def compute_eri3(
     mol: Molecule,
     basis_set: BasisSet,
     aux_basis_set: BasisSet,
+    memory_budget_gb: float | None = None,
 ) -> NDArray[np.float64]:
     """Raw 3-center Coulomb integrals (P|mu nu), shape (naux, n_bf, n_bf)."""
     ...
