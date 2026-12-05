@@ -632,20 +632,38 @@ fn grad_batch_point_elems(nbf: usize, kind: AoGridKind, is_uks: bool) -> usize {
 ///
 /// So: when a pool is installed, the figure is the pool's ledger —
 /// `available_bytes()`, which is capacity minus what THIS job has reserved, a
-/// deterministic function of which planes are held. With no pool installed
-/// there is nothing better, and the historical `resolve_budget_bytes` ceiling
-/// is used unchanged, which is what keeps the unbudgeted limit bit-identical.
-///
-/// Note this is strictly MORE deterministic than `ks.rs`'s unpooled fallback,
-/// which still reads `available_budget_now`: there is no gradient-side
-/// behaviour to preserve here (the gradient never batched at all), so the
-/// unpooled path takes the static ceiling and batching effectively never
-/// engages on it — see [`resolve_grad_batch_size`].
+/// deterministic function of which planes are held, capped by a SET budget
+/// (explicit or environment). An auto-detected budget is a live
+/// `MemAvailable` reading, so it never sizes the width: with no pool and no
+/// set budget the ceiling is the fixed [`UNBUDGETED_GRAD_CEILING_BYTES`].
+/// Reading `0.8 x MemAvailable` there made the width, and so the gradient's
+/// last bits, follow ambient memory.
 fn grad_working_budget() -> usize {
-    let ceiling = ferric_core::memory::resolve_budget_bytes(None);
-    match ferric_core::memory::pool::global() {
-        Some(pool) => pool.available_bytes().min(ceiling),
-        None => ceiling,
+    grad_working_budget_from(
+        ferric_core::memory::resolve_budget(None),
+        ferric_core::memory::pool::global().map(|p| p.available_bytes()),
+    )
+}
+
+/// The XC-gradient batch ceiling when neither a pool nor a set budget gives
+/// one: a configuration constant. 256 MiB of planes is tens of thousands of
+/// points per batch at production basis sizes, wide enough for the GEMMs, and
+/// small enough to sit below the live budget on any machine that can run the
+/// job, so the allocation gate (which still reads the live budget) does not
+/// refuse a width this constant chose.
+const UNBUDGETED_GRAD_CEILING_BYTES: usize = 256 << 20;
+
+/// [`grad_working_budget`] for a resolved budget `res` and the pool's
+/// available bytes (`None`: no pool).
+fn grad_working_budget_from(
+    res: ferric_core::memory::BudgetResolution,
+    pool_available: Option<usize>,
+) -> usize {
+    match (pool_available, res.explicit_bytes()) {
+        (Some(free), Some(set)) => free.min(set),
+        (Some(free), None) => free,
+        (None, Some(set)) => set,
+        (None, None) => UNBUDGETED_GRAD_CEILING_BYTES,
     }
 }
 
@@ -2491,6 +2509,36 @@ mod budget_tests {
         let ao = err.find("chi + dchi + ddchi").expect("AO term present");
         let md = err.find("Mdchi").expect("m/mdchi term present");
         assert!(ao < md, "largest term must sort first:\n{err}");
+    }
+
+    /// An auto-detected budget (a live `MemAvailable` reading) never sizes
+    /// the width: two very different readings give the same fixed ceiling. A
+    /// set budget and the pool's ledger still do.
+    #[test]
+    fn an_unset_budget_never_sizes_the_gradient_width_from_live_memory() {
+        use ferric_core::memory::{BudgetResolution, BudgetSource};
+        let r = |bytes, source| BudgetResolution { bytes, source };
+        let fixed = UNBUDGETED_GRAD_CEILING_BYTES;
+        for source in [BudgetSource::AutoDetected, BudgetSource::Fallback] {
+            assert_eq!(grad_working_budget_from(r(1 << 20, source), None), fixed);
+            assert_eq!(grad_working_budget_from(r(1 << 40, source), None), fixed);
+            assert_eq!(
+                grad_working_budget_from(r(1 << 20, source), Some(5000)),
+                5000
+            );
+        }
+        assert_eq!(
+            grad_working_budget_from(r(123, BudgetSource::Explicit), None),
+            123
+        );
+        assert_eq!(
+            grad_working_budget_from(r(123, BudgetSource::UnifiedEnv), Some(100)),
+            100
+        );
+        assert_eq!(
+            grad_working_budget_from(r(123, BudgetSource::UnifiedEnv), Some(900)),
+            123
+        );
     }
 
     /// The UKS peak really is larger than the closed-shell one, and both are
