@@ -134,12 +134,26 @@ const PACKED_MIN_SCRATCH_ROWS: usize = 64;
 /// With the check it falls to the soft-charged spill/recompute tiers instead.
 /// With no pool installed there is nothing to consult.
 fn packed_in_core_fits(packed_bytes: usize, nao: usize, budget_bytes: usize) -> bool {
+    packed_in_core_fits_within(packed_bytes, nao, budget_bytes, pool_free_bytes())
+}
+
+/// What the shared pool has free right now; `usize::MAX` with no pool.
+fn pool_free_bytes() -> usize {
+    ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX)
+}
+
+/// [`packed_in_core_fits`] against an explicit `pool_free` (pure).
+fn packed_in_core_fits_within(
+    packed_bytes: usize,
+    nao: usize,
+    budget_bytes: usize,
+    pool_free: usize,
+) -> bool {
     let row = nao.saturating_mul(nao).saturating_mul(8);
     let head = row
         .saturating_mul(PACKED_MIN_SCRATCH_ROWS)
         .min(PACKED_SCRATCH_CAP_BYTES);
     let need = packed_bytes.saturating_add(head);
-    let pool_free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
     need <= budget_bytes && need <= pool_free
 }
 
@@ -2139,8 +2153,9 @@ impl ThreeIndexSource {
         })
     }
 
-    /// Bytes of the tensor itself that stay resident in this source.
-    fn tensor_resident_bytes(&self) -> usize {
+    /// Bytes of the tensor itself that stay resident in this source (0 for
+    /// the spill and recompute backends, which hold only a block).
+    pub fn tensor_resident_bytes(&self) -> usize {
         match &self.backend {
             Backend::InCore(a) => a.len().saturating_mul(8),
             Backend::InCorePacked { packed, .. } => packed.len().saturating_mul(8),

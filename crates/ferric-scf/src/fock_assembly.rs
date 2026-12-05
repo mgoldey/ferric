@@ -616,11 +616,14 @@ fn build_df_jk_impl<'a>(
     let df_k = if let Some(aux_name) = k_aux {
         let dfbs_set = ferric_core::basis::bundled(aux_name)?;
         let dfbs = PreparedBasis::new(mol, &dfbs_set)?;
+        // RI-J's tensor on its own aux basis stays resident for the whole SCF:
+        // DF-K decides against what it leaves, so the pair cannot hold more
+        // than the budget between them (with a pool, the pool already says so).
         Some(DfK::new_banded_with_precision(
             op,
             prep,
             &dfbs,
-            ooc_budget,
+            budget_beside(ooc_budget, ri_j_resident_bytes(df_j.as_ref())),
             Some(ctx),
             k_precision,
         )?)
@@ -932,6 +935,22 @@ pub(crate) fn build_rsh_dfk_pair<'a>(
             k_precision,
         )?,
     ))
+}
+
+/// The budget DF-K is built against beside RI-J's resident tensor: `budget`
+/// less what that keeps resident. At least one byte, so a fully spent budget still
+/// selects the smallest (blocked) tiers rather than meaning "unset".
+fn budget_beside(budget: usize, resident: usize) -> usize {
+    budget.saturating_sub(resident).max(1)
+}
+
+/// Bytes RI-J's stored tensor keeps resident (0 for Split-RI-J, the pair
+/// tensor, or a spilled / recomputed source).
+fn ri_j_resident_bytes(df_j: Option<&RiJ<'_>>) -> usize {
+    match df_j {
+        Some(RiJ::Stored(j)) => j.resident_tensor_bytes(),
+        _ => 0,
+    }
 }
 
 /// Contract the RSH exchange for one density and fold it into F in place:

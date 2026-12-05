@@ -1495,6 +1495,12 @@ impl DfJ<'_> {
         self.source.kept_f64_bytes()
     }
 
+    /// Bytes of the raw tensor this builder keeps resident, in whatever tier
+    /// holds it (0 when spilled or recomputed).
+    pub fn resident_tensor_bytes(&self) -> usize {
+        self.source.tensor_resident_bytes()
+    }
+
     /// Is the raw tensor the pair-screened tier?
     pub fn is_pair_screened(&self) -> bool {
         self.source.pair_screened().is_some()
