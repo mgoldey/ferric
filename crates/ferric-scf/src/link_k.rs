@@ -64,6 +64,20 @@ pub struct LinkK<'a, B: Bound> {
     // libint2 engine construction is serialized behind a global ctor mutex,
     // so constructing engines per fold-chunk (or per iteration) storms it.
     pool: Option<crate::engine_pool::EnginePool>,
+    /// The contraction rotation of generally contracted shells
+    /// ([`crate::direct_jk::gc_rotation`]), resolved at the first build from
+    /// the screening bounds' recorded request (`Bound::gc_bounds`; `None`
+    /// for a bound that carries no rotation slot: unrotated).
+    gc: crate::direct_jk::gc_rotation::BuilderGc,
+    /// The rotated-shell state: significant pairs on the rotated bounds and
+    /// their engines, built at the first rotated build.
+    rot: Option<RotatedLink>,
+}
+
+/// LinK's geometry-only state on the rotated shells.
+struct RotatedLink {
+    sp: SignificantPairs,
+    pool: crate::engine_pool::EnginePool,
 }
 
 impl<'a, B: Bound> std::fmt::Debug for LinkK<'a, B> {
@@ -117,8 +131,85 @@ impl<'a, B: Bound> LinkK<'a, B> {
             thresh,
             mem_budget,
             pool: None,
+            gc: Default::default(),
+            rot: None,
         }
     }
+
+    /// The rotation this builder runs (`None`: unrotated, also for a bound
+    /// without a rotation slot).
+    fn rotation(
+        &mut self,
+    ) -> Result<Option<std::sync::Arc<crate::direct_jk::gc_rotation::RotatedJk>>, FerricError> {
+        match self.bound.gc_bounds() {
+            Some(sb) => self.gc.resolve(self.prep, sb),
+            None => Ok(None),
+        }
+    }
+
+    /// The build on the rotated shells: `D' = Tᵀ D T`, the LinK walk on the
+    /// rotated basis (its own significant-pair list, a density-pair list
+    /// from `D'`), then `k = T K' Tᵀ`. `None`: unrotated.
+    fn build_rotated(
+        &mut self,
+        d: &Array2<f64>,
+        k: &mut Array2<f64>,
+    ) -> Result<Option<usize>, FerricError> {
+        let Some(r) = self.rotation()? else {
+            return Ok(None);
+        };
+        let _charge = r.charge_collective(self.ctx, 2)?;
+        let rprep = &r.basis.prep;
+        if self.rot.is_none() {
+            self.rot = Some(RotatedLink {
+                sp: SignificantPairs::build(
+                    &crate::screening::LinkBound::SchwarzRef(&r.bounds),
+                    rprep.nshells(),
+                    self.thresh,
+                ),
+                pool: crate::engine_pool::EnginePool::new(
+                    self.op,
+                    rprep,
+                    ferric_integrals::engine_pool::eri_precision(),
+                )?,
+            });
+        }
+        let rot = self.rot.as_ref().expect("rotated state built above");
+        // The rotated bounds carry the same refinement table (CSB / CSAM) as
+        // the parent's; `SchwarzRef` applies it, as for the parent walk.
+        let rbound = crate::screening::LinkBound::SchwarzRef(&r.bounds);
+        let dr = r.forward(d);
+        let dp = DensityPairs::build(&dr, &rbound, rprep, self.thresh);
+        let n = dr.nrows();
+        let mut kr = Array2::<f64>::zeros((n, n));
+        let walk = LinkWalk {
+            ctx: self.ctx,
+            prep: rprep,
+            bound: &rbound,
+            sp: &rot.sp,
+            dp: &dp,
+            thresh: self.thresh,
+            mem_budget: self.mem_budget,
+            pool: &rot.pool,
+        };
+        let count = walk.run(&dr, &mut kr)?;
+        k.fill(0.0);
+        r.back_add(&kr, k)?;
+        Ok(Some(count))
+    }
+}
+
+/// One LinK walk: everything [`KBuilder::build`] reads, on one shell basis
+/// (the parent's, or the rotated one of [`LinkK::build_rotated`]).
+struct LinkWalk<'w, Bw: Bound> {
+    ctx: &'w ParallelContext,
+    prep: &'w PreparedBasis,
+    bound: &'w Bw,
+    sp: &'w SignificantPairs,
+    dp: &'w DensityPairs,
+    thresh: f64,
+    mem_budget: usize,
+    pool: &'w crate::engine_pool::EnginePool,
 }
 
 impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
@@ -129,6 +220,9 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
             &[("d", d.dim()), ("k", k.dim())],
         )?;
         self.ctx.check_interrupted()?;
+        if let Some(count) = self.build_rotated(d, k)? {
+            return Ok(count);
+        }
 
         // One engine per rayon thread (see engine_pool) — the fold init below
         // runs once per work-chunk, so constructing an engine there storms the
@@ -157,7 +251,42 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
                 self.prep.nshells() * self.prep.nshells()
             );
         }
+        LinkWalk {
+            ctx: self.ctx,
+            prep: self.prep,
+            bound: self.bound,
+            sp: &self.sp,
+            dp,
+            thresh: self.thresh,
+            mem_budget: self.mem_budget,
+            pool,
+        }
+        .run(d, k)
+    }
 
+    fn update_density(&mut self, d: &Array2<f64>) {
+        // A rotated builder screens on `D'` inside `build_rotated`.
+        if self.rot.is_none() {
+            self.dp = Some(DensityPairs::build(d, self.bound, self.prep, self.thresh));
+        }
+    }
+
+    fn reset(&mut self) {
+        self.dp = None;
+    }
+
+    /// Both screens bound the dropped `K(ΔD)` contributions at
+    /// `integral_thresh`, as they bound `K(D)`'s.
+    fn incremental_exact(&self) -> bool {
+        true
+    }
+}
+
+impl<Bw: Bound> LinkWalk<'_, Bw> {
+    /// The pair-list-driven quartet walk; OVERWRITES `k`.
+    fn run(&self, d: &Array2<f64>, k: &mut Array2<f64>) -> Result<usize, FerricError> {
+        let dp = self.dp;
+        let pool = self.pool;
         let nsh = self.prep.nshells();
         let dims = self.prep.shell_dims();
         let offs = self.prep.shell_offsets();
@@ -400,20 +529,6 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
 
         Ok(count_acc.load(std::sync::atomic::Ordering::Relaxed))
     }
-
-    fn update_density(&mut self, d: &Array2<f64>) {
-        self.dp = Some(DensityPairs::build(d, self.bound, self.prep, self.thresh));
-    }
-
-    fn reset(&mut self) {
-        self.dp = None;
-    }
-
-    /// Both screens bound the dropped `K(ΔD)` contributions at
-    /// `integral_thresh`, as they bound `K(D)`'s.
-    fn incremental_exact(&self) -> bool {
-        true
-    }
 }
 
 #[cfg(test)]
@@ -515,6 +630,43 @@ mod tests {
     ) -> Array2<f64> {
         let ctx = ferric_core::parallel::ParallelContext::for_rank(rank, size);
         link_k_with_ctx(mol, basis_name, d, &ctx)
+    }
+
+    /// Contraction rotation of LinK (`LinkK::build_rotated`): exact, so the
+    /// rotated K equals the unrotated one to round-off at a converged
+    /// water/cc-pVDZ density (cc-pVDZ is generally contracted, so the
+    /// rotation is live: asserted). Seen to fail at O(1) when `back_add`
+    /// is replaced by a plain copy of the rotated K.
+    #[test]
+    fn test_link_k_rotated_matches_unrotated() {
+        use crate::direct_jk::GcRotate;
+        let water_xyz = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
+        let (d, mol) = converged_density(water_xyz, "cc-pvdz");
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let op = Operator::coulomb();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let n = prep.nbasis();
+        let build = |mode: GcRotate| {
+            let sb = SchwarzBounds::compute(op, &prep).unwrap();
+            sb.gc.set_request(Some(mode));
+            let mut link = LinkK::new(&ctx, &prep, &sb, op, 1e-12, usize::MAX);
+            let mut k = Array2::zeros((n, n));
+            link.update_density(&d);
+            link.build(&d, &mut k).unwrap();
+            (k, link.rot.is_some())
+        };
+        let (k_off, rot_off) = build(GcRotate::Off);
+        let (k_rot, rot_on) = build(GcRotate::Rot1);
+        assert!(
+            !rot_off && rot_on,
+            "rotation liveness: off={rot_off} on={rot_on}"
+        );
+        let diff = (&k_rot - &k_off)
+            .mapv(f64::abs)
+            .fold(0.0f64, |a, &b| a.max(b));
+        eprintln!("LinK rotated vs unrotated: max|dK| = {diff:.3e}");
+        assert!(diff < 1e-10, "rotated LinK K off by {diff:.3e}");
     }
 
     #[test]

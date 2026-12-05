@@ -2437,6 +2437,10 @@ fn solve_rhf_impl(
     // into LinK on the paths that reach here without a fresh bound (COSX,
     // which reads no bound at all).
     let link_schwarz = link_screen(route.pluggable_k, op, prep, config)?;
+    if let Some(ls) = &link_schwarz {
+        // LinK follows the SCF's contraction-rotation request, as DirectJ/K do.
+        ls.gc.copy_request_from(&bounds.gc);
+    }
     let link_bound =
         crate::screening::LinkBound::SchwarzRef(link_schwarz.as_ref().unwrap_or(bounds));
     // Optional COSX grid schedule (`CosxConfig::schedule`, default off): the

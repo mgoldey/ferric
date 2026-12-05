@@ -19,6 +19,13 @@ use ndarray::Array2;
 pub trait Bound: Sync + Send {
     /// Upper bound estimate for |(sh1 sh2 | sh3 sh4)|.
     fn estimate(&self, sh1: usize, sh2: usize, sh3: usize, sh4: usize) -> f64;
+
+    /// The Schwarz bounds whose contraction-rotation slot
+    /// ([`crate::direct_jk::gc_rotation`]) a builder screening on this bound
+    /// follows; `None` (the default): the builder runs unrotated.
+    fn gc_bounds(&self) -> Option<&SchwarzBounds> {
+        None
+    }
 }
 
 /// Precomputed Schwarz screening bounds for shell-pair integrals.
@@ -207,6 +214,10 @@ impl SchwarzBounds {
 impl Bound for SchwarzBounds {
     fn estimate(&self, sh1: usize, sh2: usize, sh3: usize, sh4: usize) -> f64 {
         self.q[(sh1, sh2)] * self.q[(sh3, sh4)]
+    }
+
+    fn gc_bounds(&self) -> Option<&SchwarzBounds> {
+        Some(self)
     }
 }
 
@@ -679,6 +690,14 @@ impl LinkBound<'_> {
 /// rigorous unless the borrowed value carries a `csam_x` table, which only
 /// `compute_for_screening(.., Csam)` can attach.
 impl Bound for LinkBound<'_> {
+    fn gc_bounds(&self) -> Option<&SchwarzBounds> {
+        match self {
+            LinkBound::Schwarz(b) => Some(b),
+            LinkBound::SchwarzRef(b) => Some(b),
+            LinkBound::Csb(_) | LinkBound::Csam(_) => None,
+        }
+    }
+
     #[inline]
     fn estimate(&self, sh1: usize, sh2: usize, sh3: usize, sh4: usize) -> f64 {
         match self {
