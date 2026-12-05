@@ -12,9 +12,9 @@
 //!    Before the migration the gradient path took no reservation at all, so
 //!    the peak stayed at whatever the SCF left and the gradient was invisible
 //!    to the ledger.
-//! 2. A pool too small for the gradient's NON-BATCHABLE working set (the grid
-//!    and its `weight1` response array) REFUSES, with an error naming the
-//!    plane — rather than proceeding to an OOM kill.
+//! 2. A pool too small for the gradient's NON-BATCHABLE working set (the grid;
+//!    its `weight1` rows are formed per batch) REFUSES, with an error naming
+//!    the plane — rather than proceeding to an OOM kill.
 //! 3. A charge held by one subsystem NARROWS what the gradient may take. This
 //!    is the composition property: two planes that each fit the whole ceiling
 //!    must not both be admitted when their sum does not fit. It is the entire
@@ -254,12 +254,20 @@ fn a_pool_too_small_refuses_the_ks_gradient_by_name() {
          also 'pass'). Got {ample:?}"
     );
 
-    // A pool that cannot hold the grid AO planes must refuse, not OOM.
-    install_global(MemoryPool::with_capacity_bytes(1_000_000));
+    // A pool that cannot hold the non-batchable grid must refuse, not OOM.
+    // The XC gradient forms its `weight1` rows per batch, so what it cannot
+    // shrink is the grid itself (32 B per point, plus w_r·w_l): half of the
+    // points' bytes cannot hold it.
+    let grid_cfg = ferric_dft::grid::AtomicGridConfig::production();
+    let npts = ferric_dft::grid::build_atomic_grid_pruned(&fx.mol, &grid_cfg, grid_cfg.prune)
+        .expect("grid")
+        .len();
+    let grid_bytes = npts * std::mem::size_of::<ferric_dft::grid::GridPoint>();
+    install_global(MemoryPool::with_capacity_bytes(grid_bytes / 2));
     let tight = fx.ks_gradient();
     clear_global();
 
-    let err = tight.expect_err("a 1 MB pool cannot hold the KS gradient's AO planes");
+    let err = tight.expect_err("a pool below the grid's own bytes cannot hold the KS gradient");
     let msg = err.to_string();
     assert!(
         msg.contains("XC gradient") || msg.contains("memory"),
@@ -297,9 +305,9 @@ fn a_pool_too_small_refuses_the_ks_gradient_by_name() {
 /// than `is_err()` (which one over-wide batch could also produce, for the
 /// wrong reason).
 ///
-/// What still REFUSES is the non-batchable part: the grid and its `weight1`
-/// response array are built before any AO plane exists and are indexed by
-/// absolute grid index, so batching cannot shrink them —
+/// What still REFUSES is the non-batchable part: the grid is built before any
+/// AO plane exists and is indexed by absolute grid index, so batching cannot
+/// shrink it —
 /// `a_pool_too_small_refuses_the_ks_gradient_by_name` covers that, and it is
 /// what keeps a truly hopeless pool from proceeding to an OOM kill.
 #[test]
