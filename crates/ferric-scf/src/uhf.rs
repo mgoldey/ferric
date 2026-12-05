@@ -815,7 +815,7 @@ fn solve_uhf_impl(
     // builders are driven in the iteration loop. All `None` on the molecular
     // path. `inj_xc` is the injected (periodic) spin-polarized XC; its
     // `supports_polarized()` was checked by solve_uhf_injected.
-    let (pre_env, mut inj_jk, inj_xc) = crate::driver::split_injection(inj);
+    let (pre_env, inj_jk, inj_xc) = crate::driver::split_injection(inj);
 
     // Build UKS XC contribution once. None for pure UHF.
     let mut xc_contrib = crate::driver::uks_xc_contribution(mol, prep, config, ctx)?;
@@ -867,13 +867,6 @@ fn solve_uhf_impl(
     let diag_a = crate::symmetric::FockDiag::new(sym.map(|p| p.0), &env.s, plain)?;
     let diag_b = crate::symmetric::FockDiag::new(sym.map(|p| p.1), &env.s, plain)?;
     phases.stop(orth_t);
-    let guess = uhf_initial_mos(
-        &mut phases,
-        (ctx, mol, prep, bounds, config),
-        (&env, &x, (&diag_a, &diag_b)),
-        (nocc_a, nocc_b),
-        (initial_mos, &mut inj_jk, sym.is_some()),
-    )?;
 
     // UHF extrapolates with `step_pair`, which fills the β histories as well —
     // FOUR n×n matrices per subspace entry, twice RHF's.
@@ -967,6 +960,16 @@ fn solve_uhf_impl(
             need_k,
             omega: k_mix.omega,
         },
+    )?;
+    // The guess runs on the SCF's own J/K builders (`OpenShellJk::guess_jk`),
+    // so it comes after them: the in-core store, RI-J and RI-K it uses are
+    // the ones the iterations then reuse.
+    let guess = uhf_initial_mos(
+        &mut phases,
+        (ctx, mol, prep, bounds, config),
+        (&env, &x, (&diag_a, &diag_b)),
+        (nocc_a, nocc_b),
+        (initial_mos, &mut jk, sym.is_some()),
     )?;
     // Newton and TRAH rebuild an integer density after each step; under
     // fractional occupation they stay off (see second_order_blocked_by_fractional_occ).
@@ -1137,9 +1140,9 @@ fn uhf_initial_mos(
         ),
     ),
     (nocc_a, nocc_b): (usize, usize),
-    (initial_mos, inj_jk, blocked): (
+    (initial_mos, jk, blocked): (
         Option<(&Array2<f64>, &Array2<f64>)>,
-        &mut Option<(Box<dyn JBuilder + '_>, Box<dyn KBuilder + '_>)>,
+        &mut crate::driver::OpenShellJk<'_>,
         bool,
     ),
 ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
@@ -1155,7 +1158,7 @@ fn uhf_initial_mos(
             )));
         }
         (ca0.clone(), cb0.clone())
-    } else if let Some((ij, ik)) = inj_jk.as_mut() {
+    } else if let Some((ij, ik)) = jk.inj_jk.as_mut() {
         // Injected (periodic) path: never the molecular build_jk / MINAO.
         // An explicit density builds the guess Fock from the INJECTED J/K;
         // otherwise the core guess, identical to the molecular hcore branch.
@@ -1168,7 +1171,7 @@ fn uhf_initial_mos(
             }
         }
     } else if let Some((ga, gb)) = uhf_guess_mos(mol, prep, config, h, (diag_a, diag_b), |d| {
-        crate::guess::four_centre_guess_jk(ctx, prep, bounds, config.integral_thresh, d)
+        jk.guess_jk((ctx, prep, bounds, config.integral_thresh), d)
     })? {
         (ga, gb)
     } else {

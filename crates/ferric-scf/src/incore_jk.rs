@@ -784,13 +784,12 @@ impl IncoreSlot {
     }
 }
 
-/// Detach any store from `bounds` at the start of an SCF. The guess Fock
-/// build runs before the SCF knows its J/K route (and so before
-/// [`attach_for_scf`]); a store left by an earlier SCF on the same bounds
-/// would serve it, and a repeat SCF would then differ from the first in the
-/// last bits. With the slot cleared, every SCF builds its guess the same way
-/// (direct) and builds its own store; the response solves that follow the
-/// SCF on the same bounds (CPHF, Z-vector, OO-MP2) still find it.
+/// Detach any store from `bounds` at the start of an SCF, so every SCF
+/// decides its own store ([`attach_for_scf`]) and a repeat SCF on the same
+/// bounds builds J/K exactly as the first did. The open-shell guess runs
+/// after the attach (`driver::OpenShellJk::guess_jk`) and is served by the
+/// store the iterations use; the response solves that follow the SCF on the
+/// same bounds (CPHF, Z-vector, OO-MP2) still find it.
 pub fn begin_scf(bounds: &SchwarzBounds) {
     bounds.incore.set(None);
 }

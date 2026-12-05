@@ -902,6 +902,64 @@ impl<'a> OpenShellJk<'a> {
         Ok(())
     }
 
+    /// `(J[D], K[D])` at a spin-summed guess density for the open-shell
+    /// guess Fock (`uhf_guess_mos`, `rohf_guess_mos`), on THIS solve's
+    /// builders, so the guess pays for no integrals the SCF does not
+    /// already hold:
+    ///
+    /// - an ω = 0 K builder of the SCF's own (RI-K, or DirectK beside RI-J
+    ///   or DirectJ): J from the SCF's J builder (RI-J or DirectJ) and K
+    ///   from that K builder (RI-K on the density factor of `D`, which may
+    ///   be indefinite: [`DfK::build_from_density_factor`]);
+    /// - otherwise (the combined DirectJK, a pure functional with no K, a
+    ///   range-separated K, a pluggable LinK/COSX K) one four-centre pass
+    ///   on the guess bounds ([`crate::guess::four_centre_guess_jk`]),
+    ///   served by the in-core ERI store when [`Self::new`] attached one.
+    ///   LinK and COSX are not used for the guess: LinK measured 3-6x
+    ///   slower than the direct pass per build (perf-2026-12-05), and COSX
+    ///   is an approximation the guess has no need of.
+    ///
+    /// Never called on the injected path (its guess uses the injected
+    /// builders directly); an error there.
+    pub(crate) fn guess_jk(
+        &mut self,
+        (ctx, prep, bounds, thresh): (
+            &ParallelContext,
+            &PreparedBasis,
+            &crate::screening::SchwarzBounds,
+            f64,
+        ),
+        d: &Array2<f64>,
+    ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+        if self.inj_jk.is_some() {
+            return Err(FerricError::General(
+                "OpenShellJk::guess_jk: the injected path builds its guess from the injected J/K"
+                    .into(),
+            ));
+        }
+        if self.df_k.is_none() && self.direct_k.is_none() {
+            return crate::guess::four_centre_guess_jk(ctx, prep, bounds, thresh, d);
+        }
+        let n = prep.nbasis();
+        let mut j = Array2::<f64>::zeros((n, n));
+        let mut k = Array2::<f64>::zeros((n, n));
+        if let Some(dfj) = self.df_j.as_mut() {
+            dfj.build(d, &mut j)?;
+        } else if let Some(dj) = self.direct_j.as_mut() {
+            dj.build(d, &mut j)?;
+        } else {
+            return Err(FerricError::General(
+                "OpenShellJk::guess_jk: a K builder without a J builder".into(),
+            ));
+        }
+        if let Some(dfk) = self.df_k.as_mut() {
+            dfk.build_from_density_factor(d, &mut k)?;
+        } else if let Some(dk) = self.direct_k.as_mut() {
+            <crate::direct_k::DirectK as KBuilder>::build(dk, d, &mut k)?;
+        }
+        Ok((j, k))
+    }
+
     /// The Newton/TRAH/stability matvec responses of these builders
     /// (`uhf::scf_responses`).
     pub(crate) fn responses(&mut self) -> crate::uhf_newton::ScfResponses<'_> {
@@ -1964,5 +2022,105 @@ mod level_shift_ramp_tests {
         close(open_shell_level_shift_ramp(0.5, 1e-2), 0.5 * 1e-2 / 1.1e-2);
         close(open_shell_level_shift_ramp(0.5, 1.0), 0.5 / 1.001);
         assert_eq!(open_shell_level_shift_ramp(0.5, 0.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod guess_jk_tests {
+    use super::*;
+    use ferric_core::basis;
+    use ferric_integrals::operator::Operator;
+
+    /// Anchor for routing the open-shell guess through the SCF's own
+    /// builders (`OpenShellJk::guess_jk`), CH3 / cc-pVDZ, MINAO density
+    /// (indefinite, so RI-K takes both halves of the density factor).
+    ///
+    /// RI-JK route: the guess J equals a fresh RI-J build at D to 1e-12 and
+    /// the guess K a fresh RI-K DENSITY-path build at D to 1e-10 (the
+    /// density-factor path is a reassociation of it), and both differ from
+    /// the four-centre pass by more than 1e-6 (the fitting error), so the
+    /// test can tell which route ran. In-core route (`eri = "incore"`): the
+    /// store is attached by `OpenShellJk::new`, and the guess J/K equal the
+    /// direct four-centre pass on store-free bounds to 1e-10. Mutation:
+    /// `guess_jk` always taking the four-centre pass fails the RI-JK half.
+    #[test]
+    fn guess_jk_runs_on_the_scf_builders() {
+        let mol = Molecule::parse_xyz(
+            "4\nCH3\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.934441 0\nH -0.5395 -0.934441 0\n",
+            0,
+            2,
+        )
+        .unwrap();
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let aux =
+            PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let ctx = ParallelContext::default();
+        let d = crate::guess::minao_projection_guess(&mol, &prep, &bs).unwrap();
+        let config = RhfConfig::default();
+        let thresh = config.integral_thresh;
+        let budget = 2usize << 30;
+        let max_abs = |a: &Array2<f64>| a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let n = prep.nbasis();
+
+        let plain = crate::screening::SchwarzBounds::compute(op, &prep).unwrap();
+        let (j4, k4) = crate::guess::four_centre_guess_jk(&ctx, &prep, &plain, thresh, &d).unwrap();
+
+        // RI-JK route.
+        let bounds = crate::screening::SchwarzBounds::compute(op, &prep).unwrap();
+        let mut jk = OpenShellJk::new(
+            (&ctx, &prep, &bounds, &config),
+            budget,
+            OpenShellJkSetup {
+                inj_jk: None,
+                df_j: Some(crate::split_rij::RiJ::Stored(
+                    crate::df_j::DfJ::new(op, &prep, &aux, budget).unwrap(),
+                )),
+                df_k: Some(DfK::new(op, &prep, &aux, budget).unwrap()),
+                started_k: (None, None),
+                need_k: true,
+                omega: 0.0,
+            },
+        )
+        .unwrap();
+        let (j, k) = jk.guess_jk((&ctx, &prep, &bounds, thresh), &d).unwrap();
+        let mut j_ref = Array2::<f64>::zeros((n, n));
+        crate::df_j::DfJ::new(op, &prep, &aux, budget)
+            .unwrap()
+            .build(&d, &mut j_ref)
+            .unwrap();
+        let mut k_ref = Array2::<f64>::zeros((n, n));
+        KBuilder::build(&mut DfK::new(op, &prep, &aux, budget).unwrap(), &d, &mut k_ref).unwrap();
+        let (dj, dk) = (max_abs(&(&j - &j_ref)), max_abs(&(&k - &k_ref)));
+        let (fj, fk) = (max_abs(&(&j - &j4)), max_abs(&(&k - &k4)));
+        eprintln!("RI-JK: |J - RI-J| {dj:.2e} |K - RI-K| {dk:.2e}; vs four-centre J {fj:.2e} K {fk:.2e}");
+        assert!(dj <= 1e-12 && dk <= 1e-10, "RI-JK guess J/K: {dj:e} {dk:e}");
+        assert!(fj > 1e-6 && fk > 1e-6, "RI-JK guess equals the four-centre pass: {fj:e} {fk:e}");
+
+        // In-core route.
+        let bounds = crate::screening::SchwarzBounds::compute(op, &prep).unwrap();
+        let config = RhfConfig {
+            eri: crate::incore_jk::EriMode::Incore,
+            ..RhfConfig::default()
+        };
+        let mut jk = OpenShellJk::new(
+            (&ctx, &prep, &bounds, &config),
+            budget,
+            OpenShellJkSetup {
+                inj_jk: None,
+                df_j: None,
+                df_k: None,
+                started_k: (None, None),
+                need_k: true,
+                omega: 0.0,
+            },
+        )
+        .unwrap();
+        assert!(bounds.incore.get().is_some(), "the in-core store is attached");
+        let (j, k) = jk.guess_jk((&ctx, &prep, &bounds, thresh), &d).unwrap();
+        let (dj, dk) = (max_abs(&(&j - &j4)), max_abs(&(&k - &k4)));
+        eprintln!("in-core: |J - direct| {dj:.2e} |K - direct| {dk:.2e}");
+        assert!(dj <= 1e-10 && dk <= 1e-10, "in-core guess J/K: {dj:e} {dk:e}");
     }
 }

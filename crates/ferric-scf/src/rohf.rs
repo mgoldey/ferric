@@ -925,7 +925,7 @@ fn solve_rohf_impl(
 
     // Split the injection: (S, h, V_nn) go to the shared env builder, the J/K
     // (and XC) builders are driven in the loop.
-    let (pre_env, mut inj_jk, inj_xc) = crate::driver::split_injection(inj);
+    let (pre_env, inj_jk, inj_xc) = crate::driver::split_injection(inj);
     let injected = inj_jk.is_some();
 
     // Build UKS XC contribution once. None for pure ROHF.
@@ -981,13 +981,6 @@ fn solve_rohf_impl(
         crate::symmetric::PlainDiag::InvSqrt(&s_inv_sqrt),
     )?;
     phases.stop(orth_t);
-    let c = rohf_initial_mos(
-        &mut phases,
-        (ctx, mol, prep, bounds, config),
-        (&env, &s_inv_sqrt, &diag),
-        (nocc_double, nocc_open),
-        (initial_mos, &mut inj_jk),
-    )?;
 
     // ROHF extrapolates the effective Fock with `step` (single-spin), so two
     // n×n matrices per entry despite the α/β densities it tracks internally.
@@ -1045,6 +1038,16 @@ fn solve_rohf_impl(
             need_k,
             omega: k_mix.omega,
         },
+    )?;
+    // The guess runs on the SCF's own J/K builders (`OpenShellJk::guess_jk`),
+    // so it comes after them: the in-core store, RI-J and RI-K it uses are
+    // the ones the iterations then reuse.
+    let c = rohf_initial_mos(
+        &mut phases,
+        (ctx, mol, prep, bounds, config),
+        (&env, &s_inv_sqrt, &diag),
+        (nocc_double, nocc_open),
+        (initial_mos, &mut jk),
     )?;
 
     // F6 occupation guard (see `crate::rohf_occupation` for the measured
@@ -1259,10 +1262,7 @@ fn rohf_initial_mos(
         &crate::symmetric::FockDiag<'_>,
     ),
     (nocc_double, nocc_open): (usize, usize),
-    (initial_mos, inj_jk): (
-        Option<&Array2<f64>>,
-        &mut Option<(Box<dyn JBuilder + '_>, Box<dyn KBuilder + '_>)>,
-    ),
+    (initial_mos, jk): (Option<&Array2<f64>>, &mut crate::driver::OpenShellJk<'_>),
 ) -> Result<Array2<f64>, FerricError> {
     let (s, h) = (&env.s, &env.h);
     let n = prep.nbasis();
@@ -1278,7 +1278,7 @@ fn rohf_initial_mos(
             )));
         }
         c0.clone()
-    } else if let Some((ij, ik)) = inj_jk.as_mut() {
+    } else if let Some((ij, ik)) = jk.inj_jk.as_mut() {
         // Injected (periodic) path: never the molecular build_jk / MINAO. An
         // explicit density builds the guess Fock from the INJECTED J/K;
         // otherwise the core guess, identical to the molecular hcore branch.
@@ -1308,7 +1308,7 @@ fn rohf_initial_mos(
             diag,
             nocc_double,
             nocc_open,
-            |d| crate::guess::four_centre_guess_jk(ctx, prep, bounds, config.integral_thresh, d),
+            |d| jk.guess_jk((ctx, prep, bounds, config.integral_thresh), d),
         )? {
             Some(c_guess) => c_guess,
             None => {
