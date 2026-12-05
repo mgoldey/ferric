@@ -370,15 +370,13 @@ impl<'a> ResponseFock<'a> {
         } else {
             k_mix.sr
         };
-        let grid = config
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
         // `ks_hessian_unsupported_reason` refuses an `xc_omega` run outright, so
-        // this is always `None` in practice; passed through rather than hardcoded
-        // so the two places cannot drift apart silently.
-        let fxc =
-            crate::rohf::FxcKernelStore::build(mol, prep, &grid, xc, config.xc_omega, d_a, d_b)?;
+        // the ω override is always `None` in practice; `build_gated` passes it
+        // through rather than hardcoding it so the two places cannot drift
+        // apart silently. Gated on the live headroom and charged while `self`
+        // lives; no screened tier exists here (the SCF's KS cache is gone), so
+        // a store that does not fit is a MemoryExhausted refusal.
+        let fxc = crate::rohf::FxcKernelStore::build_gated(mol, prep, config, xc, (d_a, d_b))?;
         let budget = crate::rhf::resolve_three_index_budget(config.three_index_budget_bytes);
         Ok(Self {
             prep,
@@ -2380,5 +2378,42 @@ mod degenerate_somo_investigation {
         uks(CH, 2, "sto-3g", "PBE", 302);
         uks(NH2, 2, "sto-3g", "PBE", 110);
         uks(O2, 3, "sto-3g", "PBE", 110);
+    }
+}
+
+#[cfg(test)]
+mod fxc_store_budget_tests {
+    use super::*;
+
+    /// The Z-vector's dense f_xc store is gated on the live headroom
+    /// (`rohf::dense_fxc_limit`, here `three_index_budget_bytes`, as the
+    /// screened caches are): a 1-byte budget is a `MemoryExhausted` refusal
+    /// raised before the AO planes exist, and the default budget builds.
+    /// No test in this crate's lib binary installs a global pool, so the
+    /// limit is the gate.
+    ///
+    /// Mutation (applied and reverted, 2026-12-05): `build_gated` passing
+    /// `limit: None` builds under the 1-byte budget and fails here.
+    #[test]
+    fn response_fock_refuses_a_dense_fxc_store_that_does_not_fit() {
+        assert!(ferric_core::memory::pool::global().is_none());
+        let xyz = "3\nH2O\nO 0 0 0\nH 0 0.7572 0.5868\nH 0 -0.7572 0.5868\n";
+        let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
+        let bs = ferric_core::basis::bundled("sto-3g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+        let n = prep.nbasis();
+        let d = Array2::<f64>::eye(n) * 0.5;
+        let cfg = |bytes: usize| RhfConfig {
+            xc: Some("PBE".into()),
+            three_index_budget_bytes: bytes,
+            ..Default::default()
+        };
+        let err = ResponseFock::new(&mol, &prep, &bounds, &cfg(1), "PBE", &d, &d)
+            .err()
+            .expect("a 1-byte budget must refuse the dense f_xc store");
+        assert!(matches!(err, FerricError::MemoryExhausted(_)), "{err}");
+        assert!(err.to_string().contains("GgaFxcKernel"), "{err}");
+        assert!(ResponseFock::new(&mol, &prep, &bounds, &cfg(0), "PBE", &d, &d).is_ok());
     }
 }

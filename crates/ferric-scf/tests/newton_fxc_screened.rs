@@ -890,3 +890,73 @@ fn screened_fxc_cache_is_budget_checked_without_a_pool() {
         "an ample budget must not change the polarized response"
     );
 }
+
+/// The UKS stability path's f_xc tiers
+/// (`rohf::dense_first_polarized_fxc_response`): with room, the DENSE store,
+/// bit for bit the response `FxcKernelStore::build` gives (so an ample budget
+/// leaves the stability verdict unchanged); when its AO planes exceed the
+/// limit, the SCF's SCREENED response, bit for bit `polarized_fxc_response`'s;
+/// with no screened evaluator, a `MemoryExhausted` refusal carrying the
+/// numbers. No global pool in this binary, so the limit is the gate.
+///
+/// Mutation (applied and reverted, 2026-12-05): ignoring `limit` (passing
+/// `AoCharge::GATE` in the helper) returns the dense tier under a 1-byte
+/// limit and fails "a 1-byte limit must fall to the screened tier".
+#[test]
+fn uks_stability_fxc_is_dense_when_it_fits_else_screened_else_refused() {
+    use ferric_scf::rohf::{dense_first_polarized_fxc_response, FxcKernelStore, FxcTier};
+    assert!(ferric_core::memory::pool::global().is_none());
+    let mol = water();
+    let bs = basis::bundled("6-31g").unwrap();
+    let prep = PreparedBasis::new(&mol, &bs).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+    let ctx = ParallelContext::default();
+    let hf = solve_rhf(&ctx, &mol, &prep, op, &bounds, &RhfConfig::default()).unwrap();
+    let half = 0.5 * &hf.density_total;
+    let n = half.nrows();
+    let grid = AtomicGridConfig::production();
+    let ksu = ferric_dft::ks::KsXcUks::new_with_batch_config(
+        &mol,
+        &bs,
+        "PBE",
+        &grid,
+        &grid,
+        None,
+        None,
+        XcBatchConfig::default(),
+    )
+    .unwrap();
+    let cfg = RhfConfig::default().with_xc("PBE");
+    let mut rng = Xorshift64(0x0DDB_A11C_AFE5_7A7E);
+    let dd = Array2::<f64>::from_shape_fn((n, n), |_| 0.01 * rng.next_f64());
+    let dd = &dd + &dd.t();
+    let x: &dyn ferric_dft::xc_trait::UksXcContribution = &ksu;
+    let sys = (&mol, &prep, &cfg, "PBE");
+
+    let (f, tier) =
+        dense_first_polarized_fxc_response(Some(x), sys, (&half, &half), None).unwrap();
+    assert_eq!(tier, FxcTier::Dense, "with room the dense store is used");
+    let store = FxcKernelStore::build(&mol, &prep, &grid, "PBE", None, &half, &half).unwrap();
+    assert_eq!(f(&dd, &dd), store.response()(&dd, &dd), "dense tier = the store");
+
+    let (f, tier) =
+        dense_first_polarized_fxc_response(Some(x), sys, (&half, &half), Some(1)).unwrap();
+    assert_eq!(
+        tier,
+        FxcTier::Screened,
+        "a 1-byte limit must fall to the screened tier"
+    );
+    let screened =
+        ferric_scf::rohf::polarized_fxc_response(&ksu, sys, (&half, &half), None).unwrap();
+    assert_eq!(f(&dd, &dd), screened(&dd, &dd), "screened tier = the SCF's response");
+
+    let err = dense_first_polarized_fxc_response(None, sys, (&half, &half), Some(1))
+        .err()
+        .expect("no screened evaluator: refused");
+    assert!(
+        matches!(err, ferric_core::FerricError::MemoryExhausted(_)),
+        "{err}"
+    );
+    assert!(err.to_string().contains("GB"), "carries the numbers: {err}");
+}

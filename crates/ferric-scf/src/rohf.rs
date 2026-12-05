@@ -207,12 +207,8 @@ pub fn restricted_fxc_response<'s>(
             (v.clone(), v)
         }));
     }
-    let grid = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
     let d_half = 0.5 * d;
-    let store = FxcKernelStore::build(mol, prep, &grid, name, config.xc_omega, &d_half, &d_half)?;
+    let store = FxcKernelStore::build_gated(mol, prep, config, name, (&d_half, &d_half))?;
     Ok(Box::new(move |a: &Array2<f64>, b: &Array2<f64>| {
         store.response()(a, b)
     }))
@@ -247,14 +243,82 @@ pub fn polarized_fxc_response<'s>(
         let (needed, avail) = budget();
         ferric_core::memory::check_alloc(label, needed, avail)?;
     }
-    let grid = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
-    let store = FxcKernelStore::build(mol, prep, &grid, name, config.xc_omega, d_a, d_b)?;
+    let store = FxcKernelStore::build_gated(mol, prep, config, name, (d_a, d_b))?;
     Ok(Box::new(move |a: &Array2<f64>, b: &Array2<f64>| {
         store.response()(a, b)
     }))
+}
+
+/// The ceiling a dense [`FxcKernelStore`] is checked against when no global
+/// memory pool is installed: what this process can still take now
+/// ([`fxc_no_pool_budget`], the budget less the live resident set — the KS
+/// grid cache among it, which the pool-less `check_ao_grid_budget` ceiling
+/// cannot see). `None` with a pool: the kernel's constructor debits the pool,
+/// which carries every live charge.
+pub(crate) fn dense_fxc_limit(config: &RhfConfig) -> Option<usize> {
+    ferric_core::memory::pool::global()
+        .is_none()
+        .then(|| fxc_no_pool_budget(config))
+}
+
+/// Which f_xc response [`dense_first_polarized_fxc_response`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FxcTier {
+    /// The dense [`FxcKernelStore`] on the configured grid.
+    Dense,
+    /// The SCF's screened response on its own grid and AO cache.
+    Screened,
+}
+
+/// The f_xc response at `(d_a, d_b)` for a caller whose verdict must not
+/// change when memory is ample (UKS internal stability): the dense
+/// [`FxcKernelStore`] when its AO planes fit — `limit` bytes without a pool
+/// ([`dense_fxc_limit`]), the pool with one, the charge held while the store
+/// lives — and otherwise the SCF's screened response when `x` has a screened
+/// grid (no duplicate AO cache), else the dense refusal with its numbers.
+///
+/// Dense first, so a run whose store fits is bit-identical to the dense-only
+/// path; [`polarized_fxc_response`] (Newton steps) is screened first.
+#[doc(hidden)]
+pub fn dense_first_polarized_fxc_response<'s>(
+    x: Option<&'s dyn ferric_dft::xc_trait::UksXcContribution>,
+    (mol, prep, config, name): (&Molecule, &PreparedBasis, &RhfConfig, &str),
+    (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+    limit: Option<usize>,
+) -> Result<(Box<crate::rohf_newton::FxcResponse<'s>>, FxcTier), FerricError> {
+    let charge = ferric_dft::fxc::AoCharge::Gate { limit };
+    let dense = match FxcKernelStore::build_charged(mol, prep, config, name, (d_a, d_b), charge) {
+        Ok(store) => {
+            let f = move |a: &Array2<f64>, b: &Array2<f64>| store.response()(a, b);
+            return Ok((Box::new(f), FxcTier::Dense));
+        }
+        Err(FerricError::MemoryExhausted(m)) => m,
+        Err(e) => return Err(e),
+    };
+    let xc_pol = fxc_xc_def(name, config.xc_omega)?;
+    let screened = x.and_then(|x| x.polarized_fxc(&xc_pol, d_a, d_b, &|| fxc_no_pool_budget(config)));
+    let Some(built) = screened else {
+        return Err(FerricError::MemoryExhausted(format!(
+            "{dense}\n(no smaller tier: this XC evaluator has no screened f_xc response)"
+        )));
+    };
+    let sf = built.map_err(|e| {
+        FerricError::MemoryExhausted(format!("{dense}\n(screened f_xc tier refused too: {e})"))
+    })?;
+    note_screened_fxc_build(&xc_pol);
+    let f = move |a: &Array2<f64>, b: &Array2<f64>| sf.apply_polarized(a, b);
+    Ok((Box::new(f), FxcTier::Screened))
+}
+
+/// A dense kernel construction failure from `who`: a budget refusal stays a
+/// [`FerricError::MemoryExhausted`] (callers fall to a smaller tier on it).
+fn kernel_error(who: &'static str) -> impl Fn(ferric_dft::fxc::FxcKernelError) -> FerricError {
+    move |e| match e {
+        ferric_dft::fxc::FxcKernelError::OutOfBudget(m) => {
+            FerricError::MemoryExhausted(format!("{who}: {m}"))
+        }
+        ferric_dft::fxc::FxcKernelError::Other(m) => FerricError::General(format!("{who}: {m}")),
+    }
 }
 
 /// The spin-polarized exchange-correlation kernel f_xc at a reference
@@ -308,6 +372,9 @@ impl FxcKernelStore {
     /// to 1e-9. `None` means "use the functional's published ω", which is
     /// byte-identical to the former behaviour for every caller that has no
     /// override set.
+    ///
+    /// The kernel holds its AO planes' memory charge while the store lives
+    /// ([`ferric_dft::fxc::AoCharge::GATE`]).
     pub fn build(
         mol: &Molecule,
         prep: &PreparedBasis,
@@ -317,8 +384,59 @@ impl FxcKernelStore {
         d_a: &Array2<f64>,
         d_b: &Array2<f64>,
     ) -> Result<Self, FerricError> {
+        let charge = ferric_dft::fxc::AoCharge::GATE;
+        Self::build_on(mol, prep, cfg, (xc_name, omega_override), (d_a, d_b), charge)
+    }
+
+    /// [`build`](Self::build) as an SCF-side caller builds it: on the SCF's
+    /// grid (`config.dft_grid`, else the production grid) with its ω
+    /// override, the AO planes gated on [`dense_fxc_limit`] and charged for
+    /// the store's lifetime. A store that does not fit is a
+    /// [`FerricError::MemoryExhausted`] raised before the planes exist.
+    pub(crate) fn build_gated(
+        mol: &Molecule,
+        prep: &PreparedBasis,
+        config: &RhfConfig,
+        xc_name: &str,
+        d: (&Array2<f64>, &Array2<f64>),
+    ) -> Result<Self, FerricError> {
+        let charge = ferric_dft::fxc::AoCharge::Gate {
+            limit: dense_fxc_limit(config),
+        };
+        Self::build_charged(mol, prep, config, xc_name, d, charge)
+    }
+
+    /// [`build_gated`](Self::build_gated) with an explicit `charge`.
+    fn build_charged(
+        mol: &Molecule,
+        prep: &PreparedBasis,
+        config: &RhfConfig,
+        xc_name: &str,
+        d: (&Array2<f64>, &Array2<f64>),
+        charge: ferric_dft::fxc::AoCharge,
+    ) -> Result<Self, FerricError> {
+        let grid = config
+            .dft_grid
+            .clone()
+            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+        Self::build_on(mol, prep, &grid, (xc_name, config.xc_omega), d, charge)
+    }
+
+    /// The one construction path: the kernel for `xc_name` (with ω
+    /// `omega_override`) on `cfg`'s grid at `(d_a, d_b)`, its AO planes
+    /// charged per `charge`.
+    fn build_on(
+        mol: &Molecule,
+        prep: &PreparedBasis,
+        cfg: &ferric_dft::grid::AtomicGridConfig,
+        (xc_name, omega_override): (&str, Option<f64>),
+        (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+        charge: ferric_dft::fxc::AoCharge,
+    ) -> Result<Self, FerricError> {
         DENSE_FXC_BUILDS.with(|c| c.set(c.get() + 1));
         let xc_def = fxc_xc_def(xc_name, omega_override)?;
+        let grid = ferric_dft::fxc::kernel_grid(mol, cfg)
+            .map_err(|e| FerricError::General(format!("f_xc kernel grid: {e}")))?;
         let is_lda = xc_def
             .funcs
             .iter()
@@ -328,11 +446,12 @@ impl FxcKernelStore {
             .iter()
             .any(|f| f.family() == ferric_dft::libxc::FunctionalFamily::MetaGga);
         if is_mgga {
-            return Self::build_mgga(mol, prep, cfg, xc_def, (d_a, d_b));
+            return Self::build_mgga(mol, prep, (xc_def, grid, charge), (d_a, d_b));
         }
         if is_lda {
-            let kernel = ferric_dft::fxc::LdaFxcKernel::new(mol, prep.basis_set(), xc_def, cfg)
-                .map_err(|e| FerricError::General(format!("LdaFxcKernel: {e}")))?;
+            let kernel =
+                ferric_dft::fxc::LdaFxcKernel::on_grid(mol, prep.basis_set(), xc_def, grid, charge)
+                    .map_err(kernel_error("LdaFxcKernel"))?;
             let (rho_a0, rho_b0) = kernel.reference_density(d_a, d_b);
             Ok(FxcKernelStore::Lda {
                 kernel: Box::new(kernel),
@@ -340,8 +459,9 @@ impl FxcKernelStore {
                 rho_b0,
             })
         } else {
-            let kernel = ferric_dft::fxc::GgaFxcKernel::new(mol, prep.basis_set(), xc_def, cfg)
-                .map_err(|e| FerricError::General(format!("GgaFxcKernel: {e}")))?;
+            let kernel =
+                ferric_dft::fxc::GgaFxcKernel::on_grid(mol, prep.basis_set(), xc_def, grid, charge)
+                    .map_err(kernel_error("GgaFxcKernel"))?;
             let ref_dens = kernel.reference_density(d_a, d_b);
             GGA_FXC_KERNEL_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(FxcKernelStore::Gga {
@@ -355,13 +475,17 @@ impl FxcKernelStore {
     fn build_mgga(
         mol: &Molecule,
         prep: &PreparedBasis,
-        cfg: &ferric_dft::grid::AtomicGridConfig,
-        xc_def: ferric_dft::libxc::XcDef,
+        (xc_def, grid, charge): (
+            ferric_dft::libxc::XcDef,
+            Vec<ferric_dft::grid::GridPoint>,
+            ferric_dft::fxc::AoCharge,
+        ),
         (d_a, d_b): (&Array2<f64>, &Array2<f64>),
     ) -> Result<Self, FerricError> {
         let err = |e: String| FerricError::General(format!("MggaFxcKernel: {e}"));
         let kernel =
-            ferric_dft::fxc::MggaFxcKernel::new(mol, prep.basis_set(), xc_def, cfg).map_err(err)?;
+            ferric_dft::fxc::MggaFxcKernel::on_grid(mol, prep.basis_set(), xc_def, grid, charge)
+                .map_err(kernel_error("MggaFxcKernel"))?;
         let reference = kernel.reference(d_a, d_b).map_err(err)?;
         MGGA_FXC_KERNEL_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(FxcKernelStore::Mgga {

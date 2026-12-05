@@ -1691,7 +1691,7 @@ impl UhfState {
                 &d_b,
                 nocc_a,
                 nocc_b,
-                xc.xc_contrib.is_some(),
+                xc.xc_contrib.as_deref(),
                 inp.k_mix,
                 inp.env.ooc_budget,
                 inp.fock_mod.is_some(),
@@ -2313,11 +2313,13 @@ fn uks_fxc_response<'s>(
 /// closure. Passing `None` on a KS reference does not fail; it silently
 /// analyses the **HF** orbital Hessian at the **KS** density, producing a
 /// λ_min for an operator nobody asked about, presented with the same
-/// confidence as a correct one. So for `xc.is_some()` this builds the SAME
-/// [`crate::rohf::FxcKernelStore`] the UKS Newton branch a few hundred lines
-/// above builds at the same (d_α, d_β) reference (LDA, GGA, hybrid, RSH and
-/// τ-only meta-GGA); where the reference is not analysable (VV10, a Fock
-/// modifier) it SKIPS with a printed reason.
+/// confidence as a correct one. So for `xc.is_some()` this builds the dense
+/// [`crate::rohf::FxcKernelStore`] at the same (d_α, d_β) reference (LDA,
+/// GGA, hybrid, RSH and τ-only meta-GGA), or, when it does not fit the
+/// memory budget, the SCF's screened f_xc response
+/// ([`crate::rohf::dense_first_polarized_fxc_response`]); where the reference
+/// is not analysable (VV10, a Fock modifier, neither tier fits) it SKIPS with
+/// a printed reason.
 #[allow(clippy::too_many_arguments)]
 fn stability_uhf<'r>(
     ctx: &ParallelContext,
@@ -2333,7 +2335,7 @@ fn stability_uhf<'r>(
     d_b: &Array2<f64>,
     nocc_a: usize,
     nocc_b: usize,
-    has_xc: bool,
+    xc_contrib: Option<&dyn ferric_dft::xc_trait::UksXcContribution>,
     k_mix: ferric_dft::xc_trait::KMix,
     ooc_budget: usize,
     fock_modified: bool,
@@ -2360,15 +2362,27 @@ fn stability_uhf<'r>(
         return None;
     }
 
-    let fxc_store = if has_xc {
-        let grid = config
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+    // The dense f_xc store, charged while it lives and gated on the live
+    // headroom (it sits beside the resident KS cache); when it does not fit,
+    // the SCF's screened response (no second AO cache), else a skip.
+    let has_xc = xc_contrib.is_some();
+    let fxc_storage = if has_xc {
         let name = config.xc.as_deref().expect("has_xc implies Some(xc)");
-        match crate::rohf::FxcKernelStore::build(mol, prep, &grid, name, config.xc_omega, d_a, d_b)
-        {
-            Ok(s) => Some(s),
+        match crate::rohf::dense_first_polarized_fxc_response(
+            xc_contrib,
+            (mol, prep, config, name),
+            (d_a, d_b),
+            crate::rohf::dense_fxc_limit(config),
+        ) {
+            Ok((f, tier)) => {
+                if tier == crate::rohf::FxcTier::Screened {
+                    eprintln!(
+                        "SCF stability: the dense f_xc kernel does not fit the memory budget; \
+                         using the SCF's screened f_xc response (its own grid and AO cache)."
+                    );
+                }
+                Some(f)
+            }
             Err(e) => {
                 eprintln!(
                     "SCF stability: check requested but SKIPPED — the f_xc response kernel could \
@@ -2381,7 +2395,6 @@ fn stability_uhf<'r>(
     } else {
         None
     };
-    let fxc_storage = fxc_store.as_ref().map(|s| s.response());
     let fxc_ref: Option<&crate::rohf_newton::FxcResponse<'_>> = fxc_storage.as_deref();
 
     let f_a_mo = c_a.t().dot(f_a).dot(c_a);
