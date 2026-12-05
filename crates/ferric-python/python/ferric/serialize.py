@@ -40,7 +40,9 @@ public non-callable attributes.
 ``read_run_log`` parses the CLI's JSON Lines run log (``--json`` /
 ``<input>.ferric.jsonl``): one object per line, each with ``record`` (kind),
 ``seq`` and ``t``; the first is ``run_start`` (``schema``, ``ferric_version``,
-``git_sha``, ``timestamp``, ``config``, ``molecule``).
+``git_sha``, ``timestamp``, ``config``, ``molecule``). The fixed path holds
+the newest run; earlier runs of the same input are kept as
+``<path>.1``, ``<path>.2``, ... (higher is newer).
 """
 
 from __future__ import annotations

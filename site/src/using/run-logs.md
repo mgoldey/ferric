@@ -37,13 +37,22 @@ ferric --json runs/benzene.jsonl input.toml
 The default path is the input file's name with `.ferric.jsonl` in place of its
 extension, written beside the input.
 
+A log already at the path is never truncated. Running the same input again
+(or restarting a killed job) moves the earlier log to `<path>.1`, then
+`<path>.2`, and so on (a higher number is a more recent run), so the fixed
+path always holds the newest run and every earlier record survives. Two
+runs of one input started at the same time each get their own file. Remove
+old logs yourself when you no longer need them.
+
 A log never fails a calculation. If the path cannot be opened or the disk
 fills, ferric warns once on stderr and the run continues.
 
 ## Format
 
 One JSON object per line, written and flushed as it happens rather than
-buffered to the end of the run. A job that is OOM-killed, hits a wall-clock limit, or is
+buffered to the end of the run, and synced to disk (`fsync`) when an SCF
+converges and at `run_end`, so those records also survive a power loss or a
+node crash. A job that is OOM-killed, hits a wall-clock limit, or is
 Ctrl-C'd at iteration 90 of 100 leaves those 90 iterations on disk. Only the
 final line may be truncated; everything before it parses.
 
