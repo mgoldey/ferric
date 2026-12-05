@@ -487,6 +487,7 @@ fn keys() -> Vec<Key> {
         key!("tddft", "c_hf", "exact-exchange fraction", |_| Unset("the functional's own fraction")),
         key!("tddft", "solver", "dense | davidson | auto", |_| s("auto")),
         key!("tddft", "spin", "singlet | triplet", |_| s("singlet")),
+        key!("tddft", "pcm_solvation", "solvent response: nonequilibrium | equilibrium", |_| Off("only with [pcm] (default \"nonequilibrium\")")),
         // ---- [optimize] / [frequencies]
         key!("optimize", "max_steps", "geometry steps", |_| n("100")),
         key!("optimize", "g_max_thresh", "max gradient, Hartree/Bohr", |_| n("4.5e-4")),
