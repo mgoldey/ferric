@@ -657,6 +657,12 @@ pub fn mo_stream_chunk_for_test(width: usize, budget_bytes: usize) -> usize {
     mo_stream_chunk_for(width, budget_bytes)
 }
 
+/// Whether the budget-derived `chunk` collapsed to [`MO_STREAM_CHUNK_MIN`]
+/// below the width an ample budget gives for `naux` aux rows.
+pub(crate) fn mo_stream_chunk_collapsed(chunk: usize, naux: usize) -> bool {
+    chunk <= MO_STREAM_CHUNK_MIN && chunk < MO_STREAM_CHUNK.min(naux)
+}
+
 pub(crate) fn mo_stream_chunk_for(width: usize, budget_bytes: usize) -> usize {
     // Two rows of `width` per chunk row: the MO block being filled, and an
     // allowance. The raw AO slab belongs to the source's block, not to this share.
@@ -811,6 +817,18 @@ pub fn stream_dressed_mo_band_budgeted(
         );
     }
 
+    if let Some(b) = memory_budget_bytes {
+        if mo_stream_chunk_collapsed(chunk, naux) {
+            ferric_core::memory::warn_width_collapsed(
+                "RI MO-stream aux chunk",
+                chunk,
+                MO_STREAM_CHUNK.min(naux),
+                b / 8,
+                "the V^-1/2 dressing runs in its narrowest aux chunks (less BLAS3 reuse; the \
+                 chunk k-blocks the dressing sum, so the last digits differ from an ample budget)",
+            );
+        }
+    }
     let dress = DressRows::of(v_inv_sqrt);
     let mut b_flat: Array2<f64> = ferric_core::memory::zeros_huge_paged((band, width));
     src.for_each_block(|blk| {
@@ -2942,6 +2960,24 @@ pub fn ri_mp2_einsum(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The MO-stream collapse report fires exactly when a tight budget pins
+    /// the chunk at its floor below what an ample budget gives, never when
+    /// the aux count itself is at or below the floor.
+    #[test]
+    fn mo_stream_chunk_collapse_is_reported_only_below_the_ample_width() {
+        let width = 50 * 300;
+        let tight = mo_stream_chunk_for(width, 1 << 20);
+        let ample = mo_stream_chunk_for(width, 64 << 30);
+        assert_eq!((tight, ample), (MO_STREAM_CHUNK_MIN, MO_STREAM_CHUNK));
+        assert!(mo_stream_chunk_collapsed(tight, 1000));
+        assert!(!mo_stream_chunk_collapsed(ample, 1000));
+        assert!(!mo_stream_chunk_collapsed(tight, MO_STREAM_CHUNK_MIN));
+        // an intermediate width is narrowed, not collapsed
+        let mid = mo_stream_chunk_for(width, 8 * 2 * 8 * width * 100);
+        assert!(mid > MO_STREAM_CHUNK_MIN && mid < MO_STREAM_CHUNK);
+        assert!(!mo_stream_chunk_collapsed(mid, 1000));
+    }
 
     /// A deterministic pseudo-random (rows, cols) matrix in [-1, 1).
     fn lcg_matrix(rows: usize, cols: usize, seed: u64) -> Array2<f64> {
