@@ -726,7 +726,9 @@ fn dress_lower(
             let mut at = 0usize;
             for &(mu, k, n) in &call {
                 // SAFETY: as for the gather.
-                unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr().add(at), column(mu, k), n * naux) };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(buf.as_ptr().add(at), column(mu, k), n * naux)
+                };
                 at += n * naux;
             }
         });

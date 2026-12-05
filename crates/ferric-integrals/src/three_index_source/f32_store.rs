@@ -836,7 +836,13 @@ mod tests {
     fn screened_chain() -> (PreparedBasis, PreparedBasis, PairScreen) {
         use ferric_core::{basis, mol::Molecule};
         let xyz: String = (0..8)
-            .map(|i| format!("H 0 0 {:.2}\nH 0 0.74 {:.2}\n", 4.0 * i as f64, 4.0 * i as f64))
+            .map(|i| {
+                format!(
+                    "H 0 0 {:.2}\nH 0 0.74 {:.2}\n",
+                    4.0 * i as f64,
+                    4.0 * i as f64
+                )
+            })
             .collect();
         let mol = Molecule::parse_xyz(&format!("16\n\n{xyz}"), 0, 1).unwrap();
         let obs = PreparedBasis::new(&mol, &basis::bundled("6-31g").unwrap()).unwrap();
@@ -846,7 +852,10 @@ mod tests {
         let v = crate::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
         let q = pair_screen::aux_schwarz_max(&v);
         let screen = PairScreen::schwarz(op, &obs, q, 1e-8).unwrap();
-        assert!(screen.ncols() < screen.total_pairs(), "the screen drops pairs");
+        assert!(
+            screen.ncols() < screen.total_pairs(),
+            "the screen drops pairs"
+        );
         (obs, dfbs, screen)
     }
 
@@ -897,16 +906,12 @@ mod tests {
         pair_screen::fill_eri3_pairs(op, &obs, &dfbs, band, &screen, &mut f64s).unwrap();
         let cut = f64s.iter().fold(0.0_f64, |m, x| m.max(x.abs())) * 0.5;
         let mut out = vec![0.0f64; f64s.len()];
-        let refused = pair_screen::fill_eri3_pairs_with(
-            op,
-            (&obs, &dfbs),
-            band,
-            &screen,
-            &mut out,
-            |x| (x.abs() < cut).then_some(x),
-        )
-        .unwrap()
-        .expect("a value above the cut is refused");
+        let refused =
+            pair_screen::fill_eri3_pairs_with(op, (&obs, &dfbs), band, &screen, &mut out, |x| {
+                (x.abs() < cut).then_some(x)
+            })
+            .unwrap()
+            .expect("a value above the cut is refused");
         assert!(refused.value.abs() >= cut);
         assert_eq!(refused.value, f64s[(refused.row - band.0, refused.col)]);
     }

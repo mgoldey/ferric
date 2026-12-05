@@ -97,8 +97,8 @@ use ferric_core::gpu::mixed_host::{gamma, U32, U64};
 use ferric_core::gpu::stats::{note_kernel_mixed, note_mixed_fallback, MixedFallback};
 use ferric_core::gpu::{DeviceSite, MixedKernel};
 use ferric_core::parallel::ParallelContext;
-use ferric_core::FerricError;
 use ferric_core::timing::Stage;
+use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::{
