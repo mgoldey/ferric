@@ -429,6 +429,20 @@ impl KPeriodicXc {
         self.nbf
     }
 
+    /// Bytes the Bloch AO cache keeps resident (the values, and the
+    /// gradients for GGA / meta-GGA, of every k).
+    pub fn resident_bytes(&self) -> usize {
+        let c = std::mem::size_of::<Complex64>();
+        self.chunks
+            .iter()
+            .map(|ch| {
+                ch.chi.iter().map(|m| m.len()).sum::<usize>()
+                    + ch.dchi.iter().map(|m| m.len()).sum::<usize>()
+            })
+            .sum::<usize>()
+            * c
+    }
+
     /// Stage `"k XC AO cache"` (the one-off Bloch AO evaluation) and stage
     /// `"k XC build"` (every `build` / `build_polarized` call so far), with
     /// the build's phases as sub-stages `"k XC build/<phase>"` (density GEMM,
@@ -801,6 +815,23 @@ pub fn solve_krks(
     solve_krks_on_grid(cell, prep, aux, mesh, &grid, cfg)
 }
 
+/// The RS-GDF config of a KS driver's fit with the budget NETTED of what is
+/// already resident beside it for the whole SCF (the Bloch AO cache of the
+/// XC and the k hcore): the fit's ledger then composes with theirs instead
+/// of each testing the whole budget. Floored at 1 byte (a fit that then
+/// needs memory refuses with its typed ledger error).
+pub(crate) fn netted_fit_config(
+    cfg: &crate::rsgdf::kpoint::KRsGdfConfig,
+    resident_beside: usize,
+) -> crate::rsgdf::kpoint::KRsGdfConfig {
+    let mut c = *cfg;
+    c.gdf.budget_bytes = Some(crate::budget::derivative_budget(
+        cfg.gdf.budget_bytes,
+        resident_beside,
+    ));
+    c
+}
+
 /// Which fit an RS-GDF KS driver builds: the full one, or (energy-only
 /// entry points with no exact exchange at all) only the q = 0 class J reads
 /// ([`KRsGdf::build_coulomb_only`]). The `_keep` entry points always build
@@ -938,7 +969,8 @@ fn krks_on_grid(
         )?),
         Some(aux) => {
             let coulomb_only = !keep && a == 0.0;
-            let gdf = kfit_for(cell, prep, aux, mesh, &hk.s, &kc.rsgdf, pxc.rsh(), coulomb_only)?
+            let fit_cfg = netted_fit_config(&kc.rsgdf, pxc.resident_bytes() + hk.resident_bytes());
+            let gdf = kfit_for(cell, prep, aux, mesh, &hk.s, &fit_cfg, pxc.rsh(), coulomb_only)?
                 .with_exxdiv(kc.exxdiv);
             crate::rsgdf::kpoint::record_stats(&mut timings, gdf.stats());
             KRetainedJk::RsGdf(gdf)

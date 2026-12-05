@@ -222,6 +222,11 @@ impl KPeriodicXcPolarized {
         self.inner.exact_exchange_fraction()
     }
 
+    /// Bytes of the resident Bloch AO cache ([`KPeriodicXc::resident_bytes`]).
+    pub fn resident_bytes(&self) -> usize {
+        self.inner.resident_bytes()
+    }
+
     /// Range-separation parameters if the functional is a CAM hybrid.
     pub fn rsh(&self) -> Option<crate::rsh::RshParams> {
         self.inner.rsh()
@@ -756,7 +761,7 @@ fn kuks_on_grid(
             aux,
             mesh,
             &hk.s,
-            &kc.rsgdf,
+            &crate::kdft::netted_fit_config(&kc.rsgdf, pxc.resident_bytes() + hk.resident_bytes()),
             rsh,
             !keep && a == 0.0,
         )?),

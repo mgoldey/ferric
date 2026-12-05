@@ -561,7 +561,10 @@ fn drive(
             aux,
             mesh,
             &hk.s,
-            &cfg.rsgdf,
+            &crate::kdft::netted_fit_config(
+                &cfg.rsgdf,
+                xc.as_ref().map_or(0, |(x, _)| x.resident_bytes()) + hk.resident_bytes(),
+            ),
             rsh,
             // ROHF has `a = 1`; the UnscaledExchange mutant needs the full fit.
             !keep && a == 0.0 && cfg.mutation != Some(KRohfMutation::UnscaledExchange),
