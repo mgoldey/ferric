@@ -45,19 +45,29 @@ fn the_dfk_reduction_band_is_charged_and_narrowing_moves_no_bit() {
     // Packed (default) and square dressed layouts: each has its own band site.
     for square in [false, true] {
         set_dfk_square_for_test(square);
-        check_layout();
+        check_layout(|obs, dfbs| DfK::new(Operator::coulomb(), obs, dfbs, 1 << 30).unwrap());
     }
     set_dfk_square_for_test(false);
+    // The pair-major tensor shared with RI-J: its occupied path reduces in
+    // a band of its own (`PairMajor::build_k_occ_banded`). The warm-up build
+    // below runs before the pool, so the half-transform buffer (charged when
+    // first allocated) is not what the peak sees.
+    let _pair = ferric_scf::df_pair::override_pair_layout_for_test(true);
+    check_layout(|obs, dfbs| {
+        DfK::pair_major_for_test(Operator::coulomb(), (obs, dfbs), 1e-12)
+            .unwrap()
+            .expect("the pair-major route declined")
+    });
 }
 
-fn check_layout() {
+fn check_layout(make: impl for<'b> Fn(&'b PreparedBasis, &'b PreparedBasis) -> DfK<'static>) {
     clear_global();
     let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
     let dfbs = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap()).unwrap();
     let n = obs.nbasis();
     let (d, c) = inputs(n);
-    let mut dfk = DfK::new(Operator::coulomb(), &obs, &dfbs, 1 << 30).unwrap();
+    let mut dfk = make(&obs, &dfbs);
     let k_of = |dfk: &mut DfK, occ: bool| {
         let mut k = Array2::<f64>::zeros((n, n));
         pinned(|| {

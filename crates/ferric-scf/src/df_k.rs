@@ -599,6 +599,33 @@ impl<'a> DfK<'a> {
         Ok(PairRoute::Taken(std::sync::Arc::new(tensor)))
     }
 
+    /// A one-rank DF-K on the pair-major tensor of `(op, obs, dfbs)` with the
+    /// Schwarz threshold `thresh`, when [`Self::try_pair_major`] takes the
+    /// route under an unbounded budget; `None` when it declines. Test hook.
+    #[doc(hidden)]
+    pub fn pair_major_for_test(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        thresh: f64,
+    ) -> Result<Option<Self>, FerricError> {
+        let ctx = ParallelContext::default();
+        let budget = usize::MAX / 4;
+        Ok(
+            match Self::try_pair_major(
+                &ctx,
+                op,
+                (obs, dfbs),
+                budget,
+                thresh,
+                RiKPrecision::F64,
+                None,
+            )? {
+                PairRoute::Taken(t) => Some(Self::from_pair_major(t, budget, None)),
+                PairRoute::Declined(_) => None,
+            },
+        )
+    }
+
     /// Whether this DF-K reads the pair-major tensor.
     #[cfg(test)]
     pub(crate) fn is_pair_major(&self) -> bool {
@@ -1991,8 +2018,18 @@ impl DfK<'_> {
         // The pair-major tensor: one GEMM per AO function, then the
         // triangular reduction (`crate::df_pair`).
         if let Dressed::Pair(t) = &self.dressed {
-            let band = crate::reduce::resolve_band_bytes(self.budget_bytes);
-            t.build_k_occ_banded(c_occ, k, band)?;
+            // Charged and capped by the pool as the aux-major route's band is;
+            // a worker holds no scratch beside its partial (the DSYRK's `kc`
+            // IS the collected partial), and the half-transform buffer has its
+            // own charge (`build_k_occ_stored`).
+            let band = crate::reduce::charge_band(
+                "DF-K reduction band (pair-major)",
+                crate::reduce::resolve_band_bytes(self.budget_bytes),
+                n,
+                0,
+                rayon::current_num_threads(),
+            );
+            t.build_k_occ_banded(c_occ, k, band.band_bytes)?;
             crate::df_pair::reduce_band_partial(self.ctx, k);
             return Ok(0);
         }
