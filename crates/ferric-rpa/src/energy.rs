@@ -160,18 +160,11 @@ pub fn eval_eigenvalues_at_frequencies_laplace(
     quad_freqs: &[f64],
     laplace: &ferric_quadrature::LaplaceQuadrature,
 ) -> Result<Array2<f64>, FerricError> {
-    use crate::laplace_chi0::dielectric_matrix_laplace_from_projection_into;
+    use crate::laplace_chi0::dielectric_matrix_laplace_into;
 
     let n_quad = quad_freqs.len();
     let m = eigenvectors.ncols();
     let nov = eps_occ.len() * eps_vir.len();
-
-    // The projection y = Vᵀ·B_ov is frequency-independent: formed ONCE here
-    // (it used to be re-formed at every ω, with a per-ω copy of it), held for
-    // the loop. Same GEMM call at the same (baseline) BLAS thread count as
-    // the per-ω form, so every node is bit-for-bit unchanged.
-    let mut y = Array2::<f64>::zeros((m, nov));
-    ndarray::linalg::general_mat_mul(1.0, &eigenvectors.t(), b_ov, 0.0, &mut y);
 
     // Per-worker (rhs_scaled, out) scratch reused across the frequencies that
     // worker processes, instead of allocating an (m×nov) and (m×m) buffer per
@@ -180,9 +173,11 @@ pub fn eval_eigenvalues_at_frequencies_laplace(
         quad_freqs,
         || (Array2::<f64>::zeros((m, nov)), Array2::<f64>::zeros((m, m))),
         |(rhs_scaled, out), omega| {
-            dielectric_matrix_laplace_from_projection_into(
-                &y,
-                (eps_occ, eps_vir),
+            dielectric_matrix_laplace_into(
+                eigenvectors,
+                b_ov,
+                eps_occ,
+                eps_vir,
                 omega,
                 laplace,
                 rhs_scaled,
@@ -1113,59 +1108,6 @@ pub fn eval_inv_dielectric_matrices_unrestricted(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// EXACTNESS ANCHOR (y hoisted out of the closed-shell Laplace loop).
-    /// Every node of [`eval_eigenvalues_at_frequencies_laplace`], which forms
-    /// `y = Vᵀ B` once for the loop, equals BIT FOR BIT the eigenvalues of the
-    /// per-node allocating kernel `dielectric_matrix_laplace`, which forms `y`
-    /// itself at that node. The grid spans both the Laplace nodes and the
-    /// dense `ω·t_max > π/2` fallback (asserted, so neither branch is vacuous);
-    /// the fallback is also pinned bit for bit to the dense
-    /// `sternheimer::dielectric_matrix`, the form it replaced.
-    ///
-    /// Mutations seen to fail (applied, run, restored): the hoisted GEMM at
-    /// `alpha = 1 + ε` instead of `1` (a last-bit change in `y`) — the
-    /// Laplace nodes differ; the dense fallback dropping its `+1` diagonal —
-    /// the fallback nodes differ.
-    #[test]
-    fn hoisted_laplace_projection_is_bitwise_the_per_node_kernel() {
-        use crate::laplace_chi0::{build_laplace_for_gaps, dielectric_matrix_laplace};
-        let eps_occ = [-1.3, -0.9, -0.55];
-        let eps_vir = [0.2, 0.45, 0.8, 1.6];
-        let (naux, m) = (9, 6);
-        let b_ov = fill(naux, eps_occ.len() * eps_vir.len(), 11) * 0.3;
-        let v = fill(naux, m, 12);
-        let laplace = build_laplace_for_gaps(&eps_occ, &eps_vir, 7).unwrap();
-        let t_max = laplace.points.iter().cloned().fold(0.0_f64, f64::max);
-        let freqs = [
-            0.01 / t_max,
-            0.5 / t_max,
-            1.5 / t_max,
-            2.0 / t_max,
-            10.0 / t_max,
-            300.0 / t_max,
-        ];
-        let fb = |w: f64| w * t_max > std::f64::consts::FRAC_PI_2;
-        assert!(freqs.iter().any(|&w| fb(w)) && freqs.iter().any(|&w| !fb(w)));
-        let got = eval_eigenvalues_at_frequencies_laplace(
-            &v, &b_ov, &eps_occ, &eps_vir, &freqs, &laplace,
-        )
-        .unwrap();
-        for (k, &w) in freqs.iter().enumerate() {
-            let node = dielectric_matrix_laplace(&v, &b_ov, &eps_occ, &eps_vir, w, &laplace);
-            if fb(w) {
-                let dense = crate::sternheimer::dielectric_matrix(&v, &b_ov, &eps_occ, &eps_vir, w);
-                for (a, b) in node.iter().zip(dense.iter()) {
-                    assert_eq!(a.to_bits(), b.to_bits(), "fallback node {k}");
-                }
-            }
-            let want =
-                ferric_core::linalg::eigvalsh_dc(&node, ferric_core::linalg::Uplo::Upper).unwrap();
-            for (a, b) in got.row(k).iter().zip(want.iter()) {
-                assert_eq!(a.to_bits(), b.to_bits(), "node {k}: {a:e} vs {b:e}");
-            }
-        }
-    }
 
     /// Deterministic fill in [-1, 1).
     fn fill(rows: usize, cols: usize, seed: u64) -> Array2<f64> {
