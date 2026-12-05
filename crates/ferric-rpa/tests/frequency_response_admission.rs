@@ -26,7 +26,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::properties::{
     frequency_response_plan, map_frequencies_for_test, molecular_dynamic_polarizability,
-    response_kernel_scratch_elems, ResponseShape, NOMINAL_FREQUENCY_WORKERS,
+    pdep_polarizability_becke, preflight_grid_path_for_test, response_kernel_scratch_elems,
+    ResponseShape, NOMINAL_FREQUENCY_WORKERS,
 };
 use ferric_rpa::PdepRpaConfig;
 use ferric_scf::result::ScfResult;
@@ -256,4 +257,128 @@ fn molecular_dynamic_is_admitted_on_its_real_shapes_and_narrowing_is_inert() {
     let b4 = pool(4, || min_admitted(run));
     assert_eq!(b1, width1, "smallest admitted budget vs the width-1 plan");
     assert_eq!(b4, b1, "admission moved with the pool size");
+}
+
+/// R2, end to end: the static per-atom Becke α is admitted at its plan and a
+/// run there agrees with the ample run. Not bitwise: a tight budget also
+/// reblocks the RI build (`eri3_budget_bytes`) and the dipole banding, which
+/// reorders sums upstream of this path. The exact charge is pinned against the
+/// pool in `becke_plans_charge_the_pool.rs`.
+#[test]
+fn static_becke_is_admitted_at_its_plan_and_agrees_with_ample() {
+    let f = water(0, 1);
+    let run = |b: usize| {
+        pdep_polarizability_becke(
+            &f.mol,
+            &f.obs,
+            &f.obs_bs,
+            &f.dfbs,
+            &f.scf,
+            Operator::coulomb(),
+            &cfg(Some(b)),
+        )
+    };
+    pool(4, || {
+        let b_min = min_admitted(run);
+        let tight = run(b_min).unwrap();
+        let ample = run(AMPLE).unwrap();
+        for (a, b) in tight
+            .iter()
+            .flatten()
+            .flatten()
+            .zip(ample.iter().flatten().flatten())
+        {
+            assert!((a - b).abs() <= 1e-10 * b.abs().max(1.0), "{a} vs {b}");
+        }
+    });
+}
+
+/// R2, the over-charge itself, on real mid-size shapes (no SCF): the static
+/// Becke plan (residents + max(grid phase, ONE frequency's scratch)) against
+/// the energy-path estimator it used to be gated on, which also charges
+/// eigensolve planes and per-worker quadrature scratch this path never
+/// allocates. Both evaluated in a 6-thread pool (the estimator reads it).
+#[test]
+fn static_becke_plan_sits_below_the_energy_estimator_at_mid_size() {
+    use ferric_rpa::budget::{effective_dipole_band_width, estimate_grid_bytes, GridEstimateShape};
+    use ferric_rpa::properties::dipole_band_width_for_test;
+    let benzene = "12\nbenzene\n\
+        C 0.000 1.396 0.000\nC 1.209 0.698 0.000\nC 1.209 -0.698 0.000\n\
+        C 0.000 -1.396 0.000\nC -1.209 -0.698 0.000\nC -1.209 0.698 0.000\n\
+        H 0.000 2.479 0.000\nH 2.147 1.240 0.000\nH 2.147 -1.240 0.000\n\
+        H 0.000 -2.479 0.000\nH -2.147 -1.240 0.000\nH -2.147 1.240 0.000\n";
+    for (xyz, obs_name, aux_name) in [
+        (benzene, "aug-cc-pvdz", "aug-cc-pvdz-rifit"),
+        (benzene, "cc-pvtz", "cc-pvtz-rifit"),
+    ] {
+        let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled(obs_name).unwrap()).unwrap();
+        let dfbs = PreparedBasis::new(&mol, &basis::bundled(aux_name).unwrap()).unwrap();
+        let (naux, nbf, natoms) = (dfbs.nbasis(), obs.nbasis(), mol.atoms.len());
+        let nocc = mol.nelec() as usize / 2;
+        let nov = nocc * (nbf - nocc);
+        let npts = ferric_dft::grid::build_atomic_grid(
+            &mol,
+            &ferric_dft::grid::AtomicGridConfig::default(),
+        )
+        .len();
+        pool(6, || {
+            // The grid term's dipole band width follows the budget, so each
+            // side is bisected for the smallest budget its own plan fits in.
+            let plan_at = |budget: usize| {
+                let grid = estimate_grid_bytes(GridEstimateShape {
+                    npts,
+                    nbf,
+                    natoms,
+                    dipole_band_width: effective_dipole_band_width(
+                        dipole_band_width_for_test(natoms, nbf, budget, 6),
+                        npts,
+                    ),
+                    n_workers: 6,
+                });
+                let novs = [nov];
+                frequency_response_plan(
+                    "static",
+                    budget,
+                    ResponseShape {
+                        naux,
+                        nov_per_spin: &novs,
+                        extra_resident_elems: (natoms + 1) * 3 * nov + 5 * npts,
+                        prior_phase_bytes: grid,
+                        n_freq: 1,
+                    },
+                )
+                .plan
+                .peak_bytes()
+            };
+            let plan = min_admitted(|b| {
+                if plan_at(b) <= b {
+                    Ok(())
+                } else {
+                    Err(ferric_core::FerricError::General(format!(
+                        "requires {} B, budget is {b} B",
+                        plan_at(b)
+                    )))
+                }
+            });
+            let old = min_admitted(|b| {
+                preflight_grid_path_for_test(
+                    "old",
+                    Some(b),
+                    naux,
+                    nocc,
+                    nbf - nocc,
+                    npts,
+                    nbf,
+                    natoms,
+                )
+            });
+            eprintln!(
+                "{obs_name}: naux={naux} nbf={nbf} nov={nov} npts={npts}: \
+                 static plan {plan} B, energy estimator {old} B ({:.2}x)",
+                old as f64 / plan as f64
+            );
+            assert!(plan < old, "{obs_name}: plan {plan} B vs estimator {old} B");
+        });
+    }
 }
