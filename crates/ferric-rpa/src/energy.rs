@@ -508,10 +508,26 @@ pub(crate) fn panel_width(
     }
 }
 
-/// Called by a frequency loop that runs at `width` of `nov`: warns
+/// How many frequency loops have run narrower than full width since the
+/// process started: lets an end-to-end test see that a run actually reached
+/// the panelled tier (completion alone cannot tell). Observability only.
+static PANELLED_FREQUENCY_LOOPS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Read [`PANELLED_FREQUENCY_LOOPS`].
+#[doc(hidden)]
+pub fn panelled_frequency_loop_count() -> usize {
+    PANELLED_FREQUENCY_LOOPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Called by a frequency loop that runs at `width` of `nov`: counts a
+/// panelled loop and warns
 /// ([`ferric_core::memory::warn_width_collapsed`]) when the allowance forced
 /// the narrowest panel.
 pub(crate) fn warn_if_panel_collapsed(width: usize, nov: usize, allowance: PanelAllowance) {
+    if width < nov {
+        PANELLED_FREQUENCY_LOOPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     if width == 1 && nov > 1 {
         ferric_core::memory::warn_width_collapsed(
             "RPA frequency panel",
@@ -739,6 +755,18 @@ pub fn eval_trace_log_summands_aux_budgeted(
         quad_freqs,
         memory_budget_bytes.into(),
     )
+}
+
+/// [`eval_trace_log_summands_aux_budgeted`] with the panel sized by
+/// `allowance` (the closed-shell pre-flight's, see `crate::RpaPoolCharge`).
+pub(crate) fn eval_trace_log_summands_aux_panelled(
+    b_ov: &Array2<f64>,
+    eps_occ: &[f64],
+    eps_vir: &[f64],
+    quad_freqs: &[f64],
+    allowance: PanelAllowance,
+) -> Result<Vec<f64>, FerricError> {
+    trace_log_summands_of_projection(b_ov, eps_occ, eps_vir, quad_freqs, allowance)
 }
 
 /// One χ₀ channel of a signed dielectric (see [`eval_signed_trace_log_summands`]):

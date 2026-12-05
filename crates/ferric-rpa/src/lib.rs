@@ -408,9 +408,16 @@ impl std::fmt::Display for PdepRpaResult {
 /// Both are held by the CALLER for the whole solve. Dropping them at the end
 /// of the preflight would credit the bytes back before a single plane was
 /// allocated, which makes the gate decoration.
+///
+/// `freq` is the allowance the frequency loop must size its panel against:
+/// what the budget leaves beside the hard planes and the AO tensor when the
+/// soft charge was taken, or what the pool actually had left beside the AO
+/// tensor when it was declined (a declined scratch still runs, so it must
+/// run at the width the pool can hold, not at full width).
 pub(crate) struct RpaPoolCharge {
     _hard: ferric_core::memory::pool::Reservation,
     _soft: Option<ferric_core::memory::pool::Reservation>,
+    pub(crate) freq: energy::PanelAllowance,
 }
 
 /// The closed-shell preflight charge of `planes` for this molecule, with the
@@ -424,7 +431,14 @@ pub(crate) fn closed_shell_charge(
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
     planes: budget::EnergyRoutePlanes,
-) -> Result<(budget::PeakEstimateShape, budget::RunCharge), FerricError> {
+) -> Result<
+    (
+        budget::PeakEstimateShape,
+        budget::RunCharge,
+        energy::PanelAllowance,
+    ),
+    FerricError,
+> {
     use ferric_mp2::rimp2::active_occ;
     let naux = dfbs.nbasis();
     let nbas = obs.nbasis();
@@ -451,23 +465,55 @@ pub(crate) fn closed_shell_charge(
         need_inv_dielectric: config.need_inv_dielectric_freq,
     };
     // Charge the per-worker scratch at the width the frequency loop will
-    // allocate: `quad_panel_width` narrows it under an explicit budget (an
-    // unbudgeted run keeps the full width, which the loop then allocates).
-    // The Laplace-chi0 loop is never panelled: full width.
-    let nov = nocc.saturating_mul(nvir);
-    let panel_width = if frequency_loop_is_panelled(config) {
-        energy::quad_panel_width(n_keep, nov, n_workers, config.memory_budget_bytes)
+    // allocate. Under a SET budget (config, kwarg or environment) the panel
+    // is sized against what that budget leaves BESIDE the hard planes and the
+    // AO tensor ([`budget::panel_budget_beside`], as the rs-mp2-rpa scan
+    // does), so `hard + AO + scratch <= budget` whenever the width-1 floor
+    // fits. Sizing it against `budget - y` alone and then adding the hard
+    // planes and the AO tensor on top put every panelled run over the
+    // ceiling check: the panelled tier was unreachable under an explicit
+    // budget. Unbudgeted (auto-detected) runs keep the full width. The
+    // Laplace-chi0 loop is never panelled: full width.
+    let explicit = ferric_core::memory::resolve_budget(config.memory_budget_bytes).explicit_bytes();
+    let (charge, allowance) =
+        closed_shell_charge_of(shape, planes, frequency_loop_is_panelled(config), explicit);
+    Ok((shape, charge, allowance))
+}
+
+/// [`closed_shell_charge`] of a shape: the charge at the panel width the
+/// frequency loop will take, and the allowance that width is sized against.
+/// `panelled` is [`frequency_loop_is_panelled`]; `explicit` the SET budget
+/// (`None` when auto-detected or unset: full width).
+pub(crate) fn closed_shell_charge_of(
+    shape: budget::PeakEstimateShape,
+    planes: budget::EnergyRoutePlanes,
+    panelled: bool,
+    explicit: Option<usize>,
+) -> (budget::RunCharge, energy::PanelAllowance) {
+    let nov = shape.nocc.saturating_mul(shape.nvir);
+    let resident = budget::closed_shell_run_charge(shape, planes, 1)
+        .hard
+        .saturating_add(budget::ao_tensor_bytes(shape));
+    let (allowance, panel_width) = if panelled {
+        let allowance = budget::panel_budget_beside(explicit, resident);
+        let width = energy::panel_width(
+            shape.n_keep,
+            nov,
+            energy::panel_sizing_workers(shape.n_workers),
+            allowance,
+        );
+        (allowance, width)
     } else {
-        nov.max(1)
+        (energy::PanelAllowance::Unbudgeted, nov.max(1))
     };
     let mut charge = budget::closed_shell_run_charge(shape, planes, panel_width);
-    if !frequency_loop_is_panelled(config) {
+    if !panelled {
         // The Laplace kernel's own copies of the projection.
         let extra = budget::laplace_kernel_extra_bytes(shape);
         charge.soft = charge.soft.saturating_add(extra);
         charge.total = charge.total.saturating_add(extra);
     }
-    Ok((shape, charge))
+    (charge, allowance)
 }
 
 /// Whether the closed-shell frequency loop of `config` honours a panel
@@ -491,7 +537,7 @@ pub(crate) fn preflight_check_closed_shell(
     label_prefix: &str,
     planes: budget::EnergyRoutePlanes,
 ) -> Result<RpaPoolCharge, FerricError> {
-    let (shape, charge) = closed_shell_charge(mol, obs, dfbs, config, planes)?;
+    let (shape, charge, allowance) = closed_shell_charge(mol, obs, dfbs, config, planes)?;
     let budget::PeakEstimateShape {
         naux,
         nocc,
@@ -554,19 +600,34 @@ pub(crate) fn preflight_check_closed_shell(
     // charge because ferric-integrals charges it, it also declines to spend.
     let downstream_hard = budget::ao_tensor_bytes(shape);
     let soft_label = format!("{label} [freq scratch]");
-    let _soft = match ferric_core::memory::pool::global() {
+    let (_soft, freq) = match ferric_core::memory::pool::global() {
         // Unbudgeted: `Some(inert)`, exactly as before -- the trivial limit.
-        None => Some(ferric_core::memory::pool::Reservation::inert(soft_label)),
+        None => (
+            Some(ferric_core::memory::pool::Reservation::inert(soft_label)),
+            allowance,
+        ),
         Some(pool) => {
             // Take the scratch only if the AO tensor still fits afterwards.
-            if soft.saturating_add(downstream_hard) <= pool.available_bytes() {
+            let taken = if soft.saturating_add(downstream_hard) <= pool.available_bytes() {
                 pool.try_reserve(&soft_label, soft)
             } else {
                 None
+            };
+            match taken {
+                Some(r) => (Some(r), allowance),
+                // Declined: the loop still runs, so it must panel to what the
+                // pool has left beside the AO tensor, not run at full width.
+                None => (
+                    None,
+                    match pool.available_bytes().checked_sub(downstream_hard) {
+                        Some(0) | None => energy::PanelAllowance::NoRoom,
+                        Some(rest) => energy::PanelAllowance::Scratch(rest),
+                    },
+                ),
             }
         }
     };
-    Ok(RpaPoolCharge { _hard, _soft })
+    Ok(RpaPoolCharge { _hard, _soft, freq })
 }
 
 /// Default Davidson subspace cap, derived from the memory budget.
@@ -716,7 +777,7 @@ pub fn run_pdep_rpa_fitted(
     // Bound at FUNCTION scope: the planes stay resident through
     // `compute_rpa_intermediates` and the whole
     // `run_pdep_rpa_from_intermediates` solve below.
-    let _pool_charge = preflight_check_closed_shell(
+    let pool_charge = preflight_check_closed_shell(
         mol,
         obs,
         dfbs,
@@ -735,7 +796,15 @@ pub fn run_pdep_rpa_fitted(
     let _t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
     let inter = compute_rpa_intermediates_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, fit)?;
     _t_setup.end();
-    run_pdep_rpa_from_intermediates(&inter, mol, obs, dfbs, op, rhf, config)
+    run_pdep_rpa_from_intermediates_panelled(
+        &inter,
+        mol,
+        obs,
+        dfbs,
+        op,
+        rhf,
+        (config, pool_charge.freq),
+    )
 }
 
 /// Output of the Davidson/Lanczos eigensolve stage (Steps 1-5 of

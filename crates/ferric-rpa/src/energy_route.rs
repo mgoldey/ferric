@@ -185,7 +185,7 @@ pub fn run_pdep_rpa_energy(
         note_static_route(reason);
         return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
     }
-    let _pool_charge = crate::preflight_check_closed_shell(
+    let pool_charge = crate::preflight_check_closed_shell(
         mol,
         obs,
         dfbs,
@@ -201,7 +201,9 @@ pub fn run_pdep_rpa_energy(
     let t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
     let inter = compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
     t_setup.end();
-    run_pdep_rpa_energy_from_intermediates(&inter, mol, obs, dfbs, op, rhf, config)
+    let eps_occ = &rhf.eps_r()[inter.first_occ..inter.first_occ + inter.nocc];
+    let eps_vir = &rhf.eps_r()[inter.nocc_total..inter.nocc_total + inter.nvir];
+    aux_basis_log_det_energy(&inter, eps_occ, eps_vir, config, pool_charge.freq)
 }
 
 /// [`run_pdep_rpa_energy`] from pre-built intermediates (the same contract as
@@ -222,7 +224,13 @@ pub fn run_pdep_rpa_energy_from_intermediates(
         note_static_route(reason);
         return crate::run_pdep_rpa_from_intermediates(inter, mol, obs, dfbs, op, rhf, config);
     }
-    aux_basis_log_det_energy(inter, eps_occ, eps_vir, config)
+    aux_basis_log_det_energy(
+        inter,
+        eps_occ,
+        eps_vir,
+        config,
+        config.memory_budget_bytes.into(),
+    )
 }
 
 /// The aux-basis log-det route itself, once it is known to apply.
@@ -231,15 +239,16 @@ fn aux_basis_log_det_energy(
     eps_occ: &[f64],
     eps_vir: &[f64],
     config: &PdepRpaConfig,
+    freq: energy::PanelAllowance,
 ) -> Result<PdepRpaResult, FerricError> {
     let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
     let t_quad = crate::timing::Stage::start("pdep:freq_quad(aux-basis logdet)");
-    let summands = energy::eval_trace_log_summands_aux_budgeted(
+    let summands = energy::eval_trace_log_summands_aux_panelled(
         &inter.b_ov,
         eps_occ,
         eps_vir,
         &quad_freqs,
-        config.memory_budget_bytes,
+        freq,
     )?;
     t_quad.end();
     let e_rpa = energy::rpa_correlation_energy_from_summands(&quad_weights, &summands);
