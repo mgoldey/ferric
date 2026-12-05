@@ -627,7 +627,9 @@ pub fn solve_kuks(
     mesh: &KPointMesh,
     cfg: &KUksConfig,
 ) -> Result<KUksResult, FerricError> {
-    Ok(solve_kuks_keep(cell, prep, aux, mesh, cfg)?.0)
+    resolve_kuks_functional(&cfg.functional)?;
+    let grid = PeriodicGrid::build(cell, &cfg.grid)?;
+    Ok(kuks_on_grid(cell, prep, aux, mesh, &grid, cfg, false)?.0)
 }
 
 /// [`solve_kuks`] that also returns the hcore output and J/K object the SCF ran
@@ -668,7 +670,7 @@ pub fn solve_kuks_on_grid(
     grid: &PeriodicGrid,
     cfg: &KUksConfig,
 ) -> Result<KUksResult, FerricError> {
-    Ok(solve_kuks_on_grid_keep(cell, prep, aux, mesh, grid, cfg)?.0)
+    Ok(kuks_on_grid(cell, prep, aux, mesh, grid, cfg, false)?.0)
 }
 
 /// [`solve_kuks_on_grid`] that also returns the retained hcore and J/K.
@@ -679,6 +681,21 @@ pub fn solve_kuks_on_grid_keep(
     mesh: &KPointMesh,
     grid: &PeriodicGrid,
     cfg: &KUksConfig,
+) -> Result<(KUksResult, KRetained), FerricError> {
+    kuks_on_grid(cell, prep, aux, mesh, grid, cfg, true)
+}
+
+/// The k-point UKS driver; `keep` as [`crate::kdft`]'s closed-shell driver
+/// (without it a functional with no exact exchange builds the Coulomb-only
+/// RS-GDF fit, [`crate::kdft::kfit_for`]).
+fn kuks_on_grid(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: Option<&PreparedBasis>,
+    mesh: &KPointMesh,
+    grid: &PeriodicGrid,
+    cfg: &KUksConfig,
+    keep: bool,
 ) -> Result<(KUksResult, KRetained), FerricError> {
     let kc = &cfg.kuhf;
     match (kc.jk, aux) {
@@ -733,10 +750,16 @@ pub fn solve_kuks_on_grid_keep(
                 &dense,
             )?)
         }
-        Some(aux) => KInts::RsGdf(match rsh {
-            Some(r) => KRsGdf::build_rsh(cell, prep, aux, mesh, &hk.s, &kc.rsgdf, r)?,
-            None => KRsGdf::build(cell, prep, aux, mesh, &hk.s, &kc.rsgdf)?,
-        }),
+        Some(aux) => KInts::RsGdf(crate::kdft::kfit_for(
+            cell,
+            prep,
+            aux,
+            mesh,
+            &hk.s,
+            &kc.rsgdf,
+            rsh,
+            !keep && a == 0.0,
+        )?),
     };
     // The exxdiv constant the K applies: the mesh Madelung constant, or for
     // a range-separated hybrid the mixed one the attenuated K was built with.

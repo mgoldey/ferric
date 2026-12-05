@@ -492,6 +492,9 @@ pub struct KRsGdf {
     madelung_ewald: f64,
     /// Attenuated exchange companion ([`KRsGdf::build_rsh`]); `None` = plain Coulomb.
     rsh: Option<Box<klr::RshAttached>>,
+    /// Only the q = 0 class was built ([`KRsGdf::build_coulomb_only`]): J
+    /// works, every exchange / `(k, k' ≠ k)` accessor refuses.
+    coulomb_only: bool,
     stats: KRsGdfStats,
 }
 
@@ -1356,7 +1359,36 @@ impl KRsGdf {
         s_k: &[Array2<C64>],
         cfg: &KRsGdfConfig,
     ) -> Result<Self, FerricError> {
-        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, KPairWalk::of(cfg.mutation))
+        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, KPairWalk::of(cfg.mutation), false)
+    }
+
+    /// [`KRsGdf::build`] restricted to the q = 0 class: everything the
+    /// Coulomb matrix J reads ([`KRsGdf::contract_j`]), for a functional with
+    /// no exact exchange (pure LDA / GGA / meta-GGA). The q = 0 block is
+    /// BITWISE the full build's whenever the LR chunk size is the same in
+    /// both, i.e. whenever the ledger's remainder after the reservations is at
+    /// least `G_CHUNK_BYTES` in both (the full build reserves more resident
+    /// B, so under a budget tight enough to shrink its chunks the two may
+    /// differ at rounding level). The q ≠ 0 classes, their `naux × naux`
+    /// metric eighs and their resident B (`(N_k − 1)/2`-fold of it, roughly)
+    /// are not made. Exchange ([`KRsGdf::contract`]),
+    /// [`KRsGdf::block`] at `k ≠ k'` and [`KRsGdf::fitted_kernels`] refuse;
+    /// the k-point force / stress fit passes need the full build (they check
+    /// every q class against it).
+    pub fn build_coulomb_only(
+        cell: &Cell,
+        obs: &PreparedBasis,
+        aux: &PreparedBasis,
+        mesh: &KPointMesh,
+        s_k: &[Array2<C64>],
+        cfg: &KRsGdfConfig,
+    ) -> Result<Self, FerricError> {
+        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, KPairWalk::of(cfg.mutation), true)
+    }
+
+    /// True for a [`KRsGdf::build_coulomb_only`] build (J only).
+    pub fn is_coulomb_only(&self) -> bool {
+        self.coulomb_only
     }
 
     /// TEST ORACLE (FROZEN; do not "improve"): [`KRsGdf::build`] with the
@@ -1374,12 +1406,14 @@ impl KRsGdf {
         s_k: &[Array2<C64>],
         cfg: &KRsGdfConfig,
     ) -> Result<Self, FerricError> {
-        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, KPairWalk::S1Oracle)
+        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, KPairWalk::S1Oracle, false)
     }
 
     /// Shared body of [`KRsGdf::build`] and [`KRsGdf::build_pair_s1_oracle`]; `walk` selects the
     /// production unordered-pair SR 3-centre walk or the frozen ordered one. `s_k` holds one `(nao,
-    /// nao)` overlap per mesh k-point, in mesh order.
+    /// nao)` overlap per mesh k-point, in mesh order. `coulomb_only`: build the q = 0 class alone
+    /// ([`KRsGdf::build_coulomb_only`]).
+    #[allow(clippy::too_many_arguments)]
     fn build_impl(
         cell: &Cell,
         obs: &PreparedBasis,
@@ -1388,6 +1422,7 @@ impl KRsGdf {
         s_k: &[Array2<C64>],
         cfg: &KRsGdfConfig,
         walk: KPairWalk,
+        coulomb_only: bool,
     ) -> Result<Self, FerricError> {
         let g = &cfg.gdf;
         g.validate()?;
@@ -1426,6 +1461,7 @@ impl KRsGdf {
         let use_tr = cfg.mutation != Some(KRsGdfMutation::NoTimeReversal);
         let reps: Vec<usize> = (0..nk)
             .filter(|&iq| !use_tr || mesh.q_minus(iq) >= iq)
+            .filter(|&iq| !coulomb_only || mesh.q_class(iq).1 == [0, 0, 0])
             .collect();
         let n_built = reps.len();
 
@@ -1627,7 +1663,7 @@ impl KRsGdf {
             }
             drop(acc);
             b_elements += nk * keep.len() * n2;
-            let mirror = use_tr && iqm != iq;
+            let mirror = use_tr && iqm != iq && !coulomb_only;
             let qs = KRsGdfQStats {
                 iq,
                 q,
@@ -1672,14 +1708,16 @@ impl KRsGdf {
                 }
             }
         }
-        if pair_loc.iter().any(|p| p.0 == usize::MAX) {
+        if !coulomb_only && pair_loc.iter().any(|p| p.0 == usize::MAX) {
             return Err(FerricError::General(
                 "KRsGdf: some (k, k') pair has no q block (internal error)".into(),
             ));
         }
+        // A Coulomb-only build records the q = 0 class alone.
         let per_q: Vec<KRsGdfQStats> = per_q
             .into_iter()
             .enumerate()
+            .filter(|(_, s)| !coulomb_only || s.is_some())
             .map(|(iq, s)| {
                 s.ok_or_else(|| {
                     FerricError::General(format!("KRsGdf: q class {iq} has no record (internal)"))
@@ -1721,6 +1759,7 @@ impl KRsGdf {
             madelung,
             madelung_ewald,
             rsh: None,
+            coulomb_only,
             stats,
         })
     }
@@ -1755,9 +1794,14 @@ impl KRsGdf {
     }
 
     /// `B(k, k')`, `(naux_kept(q), nao²)`, row a, column `m·nao+l`
-    /// (conjugated from the partner class when mirrored). Copies.
+    /// (conjugated from the partner class when mirrored). Copies. Panics on
+    /// a `k ≠ k'` block of a [`KRsGdf::build_coulomb_only`] build (not made).
     pub fn block(&self, k: usize, kp: usize) -> Array2<C64> {
         let (bi, j, conj) = self.pair_loc[k * self.nk + kp];
+        assert!(
+            bi != usize::MAX,
+            "KRsGdf::block({k}, {kp}): a Coulomb-only build has the q = 0 class only"
+        );
         let b = &self.blocks[bi].b[j];
         if conj {
             b.mapv(|z| z.conj())
@@ -1774,6 +1818,7 @@ impl KRsGdf {
         &self,
         max_bytes: usize,
     ) -> Result<(Vec<Array2<C64>>, Vec<Array2<C64>>), FerricError> {
+        self.refuse_coulomb_only("KRsGdf::fitted_kernels")?;
         let (nk, n2) = (self.nk, self.nao * self.nao);
         let bytes = 2u128 * (nk as u128).pow(2) * (n2 as u128).pow(2) * 16;
         if bytes > max_bytes as u128 {
@@ -1875,26 +1920,27 @@ impl KRsGdf {
         Ok(())
     }
 
-    /// `J(k)`, `K(k)` (K including `v_M S D S`) for densities `dm` (one per
-    /// mesh point). J from the q = 0 block; K one q block at a time.
-    /// Overwrites `j`, `k`.
-    pub fn contract(
-        &self,
-        dm: &[Array2<C64>],
-        madelung: f64,
-        j: &mut [Array2<C64>],
-        k: &mut [Array2<C64>],
-    ) -> Result<(), FerricError> {
-        let (n, nk) = (self.nao, self.nk);
-        if dm.len() != nk || j.len() != nk || k.len() != nk {
+    /// The typed refusal of an exchange-side use of a Coulomb-only build.
+    fn refuse_coulomb_only(&self, who: &str) -> Result<(), FerricError> {
+        if self.coulomb_only {
             return Err(FerricError::General(format!(
-                "KRsGdfJk: {} densities / {} J / {} K, expected {nk}",
-                dm.len(),
-                j.len(),
-                k.len()
+                "{who}: this KRsGdf was built Coulomb-only (q = 0 class only, for a functional \
+                 with no exact exchange); exchange needs KRsGdf::build"
             )));
         }
-        for x in dm.iter().chain(j.iter()).chain(k.iter()) {
+        Ok(())
+    }
+
+    /// Shape check of `contract` / `contract_j`: `nk` matrices of `(nao, nao)` each.
+    fn check_jk_shapes(&self, mats: &[&[Array2<C64>]]) -> Result<(), FerricError> {
+        let (n, nk) = (self.nao, self.nk);
+        if mats.iter().any(|m| m.len() != nk) {
+            return Err(FerricError::General(format!(
+                "KRsGdfJk: {:?} matrices per argument, expected {nk}",
+                mats.iter().map(|m| m.len()).collect::<Vec<_>>()
+            )));
+        }
+        for x in mats.iter().flat_map(|m| m.iter()) {
             if x.dim() != (n, n) {
                 return Err(FerricError::General(format!(
                     "KRsGdfJk: matrix of shape {:?}, expected ({n}, {n})",
@@ -1902,10 +1948,14 @@ impl KRsGdf {
                 )));
             }
         }
-        let inv = 1.0 / nk as f64;
-        let zero = C64::new(0.0, 0.0);
+        Ok(())
+    }
 
-        // J(k) = Σ_a B_a(k,k) ρ_a, ρ_a = (1/N_k) Σ_k' Σ_ls conj B_a,ls(k',k') D_ls(k').
+    /// `J(k) = Σ_a B_a(k,k) ρ_a`, `ρ_a = (1/N_k) Σ_k' Σ_ls conj B_a,ls(k',k') D_ls(k')`
+    /// (the q = 0 block; shapes already checked).
+    fn coulomb(&self, dm: &[Array2<C64>], j: &mut [Array2<C64>]) {
+        let n = self.nao;
+        let inv = 1.0 / self.nk as f64;
         let b0 = &self.blocks[self.q0];
         let mut rho = Array1::<C64>::zeros(b0.b[0].nrows());
         for (kk, d) in dm.iter().enumerate() {
@@ -1924,6 +1974,35 @@ impl KRsGdf {
                 }
             }
         }
+    }
+
+    /// `J(k)` alone for densities `dm` (one per mesh point), from the q = 0
+    /// block: BITWISE the J of [`KRsGdf::contract`] (the same code). Works on
+    /// a [`KRsGdf::build_coulomb_only`] build. Overwrites `j`.
+    pub fn contract_j(
+        &self,
+        dm: &[Array2<C64>],
+        j: &mut [Array2<C64>],
+    ) -> Result<(), FerricError> {
+        self.check_jk_shapes(&[dm, j])?;
+        self.coulomb(dm, j);
+        Ok(())
+    }
+
+    /// `J(k)`, `K(k)` (K including `v_M S D S`) for densities `dm` (one per
+    /// mesh point). J from the q = 0 block; K one q block at a time.
+    /// Overwrites `j`, `k`. A Coulomb-only build refuses (no exchange blocks).
+    pub fn contract(
+        &self,
+        dm: &[Array2<C64>],
+        madelung: f64,
+        j: &mut [Array2<C64>],
+        k: &mut [Array2<C64>],
+    ) -> Result<(), FerricError> {
+        self.refuse_coulomb_only("KRsGdfJk")?;
+        self.check_jk_shapes(&[dm, j, k])?;
+        let zero = C64::new(0.0, 0.0);
+        self.coulomb(dm, j);
 
         for kx in k.iter_mut() {
             kx.fill(zero);
@@ -2081,5 +2160,10 @@ impl KPointJk for KRsGdfJk<'_> {
         k: &mut [Array2<C64>],
     ) -> Result<(), FerricError> {
         self.gdf.contract(dm, self.madelung, j, k)
+    }
+
+    /// J alone ([`KRsGdf::contract_j`], bitwise the J of `build`).
+    fn build_j(&mut self, dm: &[Array2<C64>], j: &mut [Array2<C64>]) -> Result<(), FerricError> {
+        self.gdf.contract_j(dm, j)
     }
 }

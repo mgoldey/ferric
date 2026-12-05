@@ -66,7 +66,7 @@ use crate::hcore::kpoint::periodic_hcore_kpts;
 use crate::kdense_aft::KDenseAftEri;
 use crate::kpts::KPointMesh;
 use crate::kscf::{
-    solve_krks_injected, KJkKind, KPointInjection, KPointXc, KRetained, KRetainedJk, KRhfConfig,
+    solve_krks_injected_with_guess, KJkKind, KPointInjection, KPointXc, KRetained, KRetainedJk, KRhfConfig,
     KScfResult,
 };
 use crate::lattice::Cell;
@@ -801,6 +801,27 @@ pub fn solve_krks(
     solve_krks_on_grid(cell, prep, aux, mesh, &grid, cfg)
 }
 
+/// Which fit an RS-GDF KS driver builds: the full one, or (energy-only
+/// entry points with no exact exchange at all) only the q = 0 class J reads
+/// ([`KRsGdf::build_coulomb_only`]). The `_keep` entry points always build
+/// the full fit: the k-point force and stress check every q class against it.
+pub(crate) fn kfit_for(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: &PreparedBasis,
+    mesh: &KPointMesh,
+    s_k: &[Array2<Complex64>],
+    cfg: &crate::rsgdf::kpoint::KRsGdfConfig,
+    rsh: Option<RshParams>,
+    coulomb_only: bool,
+) -> Result<KRsGdf, FerricError> {
+    match rsh {
+        Some(r) => KRsGdf::build_rsh(cell, prep, aux, mesh, s_k, cfg, r),
+        None if coulomb_only => KRsGdf::build_coulomb_only(cell, prep, aux, mesh, s_k, cfg),
+        None => KRsGdf::build(cell, prep, aux, mesh, s_k, cfg),
+    }
+}
+
 /// [`solve_krks`] on a caller-supplied grid (e.g. [`PeriodicGrid::uniform`],
 /// the independent-reference construction). `cfg.grid` is ignored.
 pub fn solve_krks_on_grid(
@@ -811,7 +832,7 @@ pub fn solve_krks_on_grid(
     grid: &PeriodicGrid,
     cfg: &KRksConfig,
 ) -> Result<KRksResult, FerricError> {
-    Ok(solve_krks_keep_on_grid(cell, prep, aux, mesh, grid, cfg)?.0)
+    Ok(krks_on_grid(cell, prep, aux, mesh, grid, cfg, false, None)?.0)
 }
 
 /// [`solve_krks`] that also returns the hcore output and J/K object the SCF
@@ -825,9 +846,24 @@ pub fn solve_krks_keep(
     mesh: &KPointMesh,
     cfg: &KRksConfig,
 ) -> Result<(KRksResult, KRetained), FerricError> {
+    solve_krks_keep_with_guess(cell, prep, aux, mesh, cfg, None)
+}
+
+/// [`solve_krks_keep`] from a starting density `dm0` (one `D(k)` per mesh
+/// point, occupation 2, e.g. the converged densities of the previous
+/// geometry of an optimisation; [`crate::kscf::solve_krks_injected_with_guess`]).
+/// `None` is bitwise [`solve_krks_keep`].
+pub fn solve_krks_keep_with_guess(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: Option<&PreparedBasis>,
+    mesh: &KPointMesh,
+    cfg: &KRksConfig,
+    dm0: Option<&[Array2<Complex64>]>,
+) -> Result<(KRksResult, KRetained), FerricError> {
     resolve_periodic_functional_rsh(&cfg.functional)?;
     let grid = PeriodicGrid::build(cell, &cfg.grid)?;
-    solve_krks_keep_on_grid(cell, prep, aux, mesh, &grid, cfg)
+    krks_on_grid(cell, prep, aux, mesh, &grid, cfg, true, dm0)
 }
 
 /// [`solve_krks_keep`] on a caller-supplied grid.
@@ -838,6 +874,24 @@ pub fn solve_krks_keep_on_grid(
     mesh: &KPointMesh,
     grid: &PeriodicGrid,
     cfg: &KRksConfig,
+) -> Result<(KRksResult, KRetained), FerricError> {
+    krks_on_grid(cell, prep, aux, mesh, grid, cfg, true, None)
+}
+
+/// The closed-shell k-point KS driver. `keep`: the retained J/K must serve
+/// the force / stress (full RS-GDF fit); otherwise a functional with no
+/// exact exchange builds the Coulomb-only fit ([`kfit_for`]). `dm0`: the
+/// starting density (`None` = core guess).
+#[allow(clippy::too_many_arguments)]
+fn krks_on_grid(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: Option<&PreparedBasis>,
+    mesh: &KPointMesh,
+    grid: &PeriodicGrid,
+    cfg: &KRksConfig,
+    keep: bool,
+    dm0: Option<&[Array2<Complex64>]>,
 ) -> Result<(KRksResult, KRetained), FerricError> {
     let mol = cell.mol();
     if mol.nelec() % 2 != 0 || mol.multiplicity != 1 {
@@ -883,11 +937,9 @@ pub fn solve_krks_keep_on_grid(
             cell, prep, mesh, &hk.s, kc.exxdiv, &kc.dense,
         )?),
         Some(aux) => {
-            let gdf = match pxc.rsh() {
-                Some(r) => KRsGdf::build_rsh(cell, prep, aux, mesh, &hk.s, &kc.rsgdf, r)?,
-                None => KRsGdf::build(cell, prep, aux, mesh, &hk.s, &kc.rsgdf)?,
-            }
-            .with_exxdiv(kc.exxdiv);
+            let coulomb_only = !keep && a == 0.0;
+            let gdf = kfit_for(cell, prep, aux, mesh, &hk.s, &kc.rsgdf, pxc.rsh(), coulomb_only)?
+                .with_exxdiv(kc.exxdiv);
             crate::rsgdf::kpoint::record_stats(&mut timings, gdf.stats());
             KRetainedJk::RsGdf(gdf)
         }
@@ -903,7 +955,7 @@ pub fn solve_krks_keep_on_grid(
         jk,
     };
     let clock = StageClock::start();
-    let mut scf = solve_krks_injected(cell, mesh, &kc.scf, inj, &mut pxc, a)?;
+    let mut scf = solve_krks_injected_with_guess(cell, mesh, &kc.scf, inj, &mut pxc, a, dm0)?;
     timings.stop("k SCF", &clock);
     pxc.record_scf_timings(&mut timings);
     timings.finish(&total);
