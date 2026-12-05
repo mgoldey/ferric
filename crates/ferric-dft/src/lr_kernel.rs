@@ -56,7 +56,8 @@
 
 use crate::density_on_grid::{eval_density_uks, eval_tau_closed, UksDensityGrid};
 use crate::fxc::{
-    point_hessians, spin_coefficients, GgaFxcKernel, MggaFxcKernel, MggaFxcReference,
+    kernel_grid, point_hessians, spin_coefficients, AoCharge, FxcKernelError, GgaFxcKernel,
+    MggaFxcKernel, MggaFxcReference,
 };
 use crate::grid::{AtomicGridConfig, GridPoint};
 use crate::libxc::{xc_def_from_name_nspin, FunctionalFamily, XcDef};
@@ -176,19 +177,41 @@ impl SingletKernel {
         grid: &AtomicGridConfig,
         d_alpha: &Array2<f64>,
     ) -> Result<Self, String> {
+        let points = kernel_grid(mol, grid)?;
+        Ok(Self::on_grid(mol, bs, def, points, d_alpha, AoCharge::GATE)?)
+    }
+
+    /// [`new`](Self::new) on a grid from [`kernel_grid`], the AO planes
+    /// charged per `charge`: a caller that plans the kernel's memory
+    /// ([`dense_kernel_ao_elems`](crate::fxc::dense_kernel_ao_elems) on this
+    /// grid) builds the grid first.
+    pub fn on_grid(
+        mol: &Molecule,
+        bs: &BasisSet,
+        def: XcDef,
+        points: Vec<GridPoint>,
+        d_alpha: &Array2<f64>,
+        charge: AoCharge,
+    ) -> Result<Self, FxcKernelError> {
         if def
             .funcs
             .iter()
             .any(|f| f.family() == FunctionalFamily::MetaGga)
         {
-            let kernel = MggaFxcKernel::new(mol, bs, def, grid)?;
+            let kernel = MggaFxcKernel::on_grid(mol, bs, def, points, charge)?;
             let reference = Box::new(kernel.reference_restricted(d_alpha, d_alpha)?);
             Ok(Self::Mgga { kernel, reference })
         } else {
-            let kernel = GgaFxcKernel::new(mol, bs, def, grid)?;
+            let kernel = GgaFxcKernel::on_grid(mol, bs, def, points, charge)?;
             let reference = Box::new(kernel.reference_density(d_alpha, d_alpha));
             Ok(Self::Gga { kernel, reference })
         }
+    }
+
+    /// `f64` elements of the AO values and gradients this kernel holds.
+    pub fn ao_elems(&self) -> usize {
+        let (_, _, chi, dchi) = self.grid_data();
+        chi.len() + dchi.len()
     }
 
     /// The functional, grid and AO values (`(nbf, npts)`) and gradients
@@ -561,12 +584,13 @@ impl SingletOvFxc {
     /// Whether `kernel`'s functional has gradient (σ or τ) terms, i.e. the
     /// `gradients` argument of [`Self::resident_doubles`].
     pub fn kernel_has_gradients(kernel: &SingletKernel) -> bool {
-        kernel
-            .grid_data()
-            .0
-            .funcs
-            .iter()
-            .any(|f| f.family() != FunctionalFamily::Lda)
+        Self::xc_has_gradients(kernel.grid_data().0)
+    }
+
+    /// [`Self::kernel_has_gradients`] for the functional `xc`, before a
+    /// kernel exists (for a memory plan).
+    pub fn xc_has_gradients(xc: &XcDef) -> bool {
+        xc.funcs.iter().any(|f| f.family() != FunctionalFamily::Lda)
     }
 
     /// Grid size of `kernel` (for [`Self::resident_doubles`]).
@@ -682,8 +706,9 @@ impl SingletOvFxc {
             .into_par_iter()
             .map(|grp| {
                 let mut acc = Array2::<f64>::zeros((nvec * nocc, nvir));
+                let mut scratch = BlockScratch::default();
                 for b in &self.blocks[grp * nb / ngroups..(grp + 1) * nb / ngroups] {
-                    self.block_product(b, &xs, nvec, &mut acc);
+                    self.block_product(b, &xs, nvec, &mut acc, &mut scratch);
                 }
                 acc
             })
@@ -698,22 +723,37 @@ impl SingletOvFxc {
     }
 
     /// One block's contribution to `acc` (`(nvec·nocc, nvir)`, rows
-    /// `n·nocc + i`).
-    fn block_product(&self, b: &OvBlock, xs: &Array2<f64>, nvec: usize, acc: &mut Array2<f64>) {
+    /// `n·nocc + i`), its work arrays taken from `scratch`.
+    fn block_product(
+        &self,
+        b: &OvBlock,
+        xs: &Array2<f64>,
+        nvec: usize,
+        acc: &mut Array2<f64>,
+        scratch: &mut BlockScratch,
+    ) {
         let nocc = self.nocc;
         let nb = b.phi_o.ncols();
-        let psi = xs.dot(&b.phi_v);
-        let psi_d: Vec<Array2<f64>> = b.dphi_v.iter().map(|d| xs.dot(d)).collect();
-        let mut l0 = Array2::<f64>::zeros((nvec * nocc, nb));
-        let mut lax: Vec<Array2<f64>> = (0..b.dphi_o.len())
-            .map(|_| Array2::<f64>::zeros((nvec * nocc, nb)))
-            .collect();
-        let mut drho = vec![0.0; nb];
-        let mut dgrad = [vec![0.0; nb], vec![0.0; nb], vec![0.0; nb]];
-        let mut dtau = vec![0.0; nb];
-        let mut u = vec![0.0; nb];
-        let mut t = vec![0.0; nb];
-        let mut w = [vec![0.0; nb], vec![0.0; nb], vec![0.0; nb]];
+        let BlockScratch {
+            psi,
+            psi_d,
+            l0,
+            lax,
+            drho,
+            dgrad,
+            dtau,
+            u,
+            t,
+            w,
+        } = scratch.fit(nvec * nocc, nb, b.dphi_v.len());
+        // Every element below is overwritten before it is read: the two
+        // products with β = 0, l0 and lax row by row over all `nvec·nocc`
+        // rows, the point vectors per vector `n`.
+        ndarray::linalg::general_mat_mul(1.0, xs, &b.phi_v, 0.0, psi);
+        for (p, d) in psi_d.iter_mut().zip(&b.dphi_v) {
+            ndarray::linalg::general_mat_mul(1.0, xs, d, 0.0, p);
+        }
+        let (psi, l0) = (&*psi, &mut *l0);
         for n in 0..nvec {
             let rows = n * nocc..(n + 1) * nocc;
             // Perturbation density, gradient and τ at the block's points.
@@ -777,10 +817,57 @@ impl SingletOvFxc {
                 }
             }
         }
-        ndarray::linalg::general_mat_mul(1.0, &l0, &b.phi_v.t(), 1.0, acc);
+        ndarray::linalg::general_mat_mul(1.0, &*l0, &b.phi_v.t(), 1.0, acc);
         for (l, dv) in lax.iter().zip(&b.dphi_v) {
             ndarray::linalg::general_mat_mul(1.0, l, &dv.t(), 1.0, acc);
         }
+    }
+}
+
+/// Work arrays of [`SingletOvFxc::block_product`] for one reduction group of
+/// [`SingletOvFxc::apply`]: allocated on the group's first block and reused
+/// for the rest (reallocated only when the shape changes — the last, partial
+/// block of the grid), instead of eight `(nvec·nocc, nb)` arrays and eleven
+/// point vectors per block.
+#[derive(Default)]
+struct BlockScratch {
+    /// `X φ_v`, `(nvec·nocc, nb)`.
+    psi: Array2<f64>,
+    /// `X ∂_x φ_v` per axis (empty for a pure LDA).
+    psi_d: Vec<Array2<f64>>,
+    /// `L0`, `(nvec·nocc, nb)`.
+    l0: Array2<f64>,
+    /// `L_x` per axis (empty for a pure LDA).
+    lax: Vec<Array2<f64>>,
+    drho: Vec<f64>,
+    dgrad: [Vec<f64>; 3],
+    dtau: Vec<f64>,
+    u: Vec<f64>,
+    t: Vec<f64>,
+    w: [Vec<f64>; 3],
+}
+
+impl BlockScratch {
+    /// The arrays for `rows = nvec·nocc` rows, `nb` points and `naxes`
+    /// gradient components (0 or 3).
+    fn fit(&mut self, rows: usize, nb: usize, naxes: usize) -> &mut Self {
+        if self.psi.dim() != (rows, nb) || self.psi_d.len() != naxes {
+            let plane = || Array2::<f64>::zeros((rows, nb));
+            let point = || vec![0.0; nb];
+            *self = Self {
+                psi: plane(),
+                psi_d: (0..naxes).map(|_| plane()).collect(),
+                l0: plane(),
+                lax: (0..naxes).map(|_| plane()).collect(),
+                drho: point(),
+                dgrad: [point(), point(), point()],
+                dtau: point(),
+                u: point(),
+                t: point(),
+                w: [point(), point(), point()],
+            };
+        }
+        self
     }
 }
 

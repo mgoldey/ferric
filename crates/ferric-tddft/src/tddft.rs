@@ -53,7 +53,12 @@ use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
-use ferric_dft::grid::AtomicGridConfig;
+use ferric_dft::fxc::{
+    dense_kernel_ao_elems, dense_kernel_density_scratch_planes, kernel_grid, AoCharge,
+    FxcKernelError, DENSE_KERNEL_APPLY_BUFFER_PLANES,
+};
+use ferric_dft::grid::{AtomicGridConfig, GridPoint};
+use ferric_dft::libxc::XcDef;
 pub use ferric_dft::lr_kernel::ResponseSpin;
 use ferric_dft::lr_kernel::{
     fxc_ov_block, resolve_response_xc as resolve_kernel_xc, SingletKernel, SingletOvFxc,
@@ -830,22 +835,152 @@ fn closed_shell_nocc(mol: &Molecule, scf: &ScfResult) -> Result<usize, FerricErr
 
 /// The f_xc kernel for a KS reference (`None` for HF), on `grid` — which must
 /// be the reference SCF's grid — at the restricted reference D_α = D_β =
-/// `density_alpha`. Its AO-on-grid cache is budget-checked inside the kernel
-/// constructor.
+/// `density_alpha`. Its AO-on-grid cache is charged by the kernel itself
+/// ([`AoCharge::GATE`]) for its lifetime; the driver plans it instead
+/// ([`build_kernel_on`]). Test entry point.
+#[cfg(test)]
 pub(crate) fn build_kernel(
     mol: &Molecule,
     obs: &PreparedBasis,
-    xc_def: Option<ferric_dft::libxc::XcDef>,
+    xc_def: Option<XcDef>,
     grid: &AtomicGridConfig,
     scf: &ScfResult,
 ) -> Result<Option<SingletKernel>, FerricError> {
-    xc_def
-        .map(|def| {
-            SingletKernel::new(mol, obs.basis_set(), def, grid, &scf.density_alpha).map_err(|e| {
-                FerricError::General(format!("run_tddft: f_xc kernel construction: {e}"))
-            })
+    let def_points = match xc_def {
+        Some(def) => Some((def, kernel_points(mol, grid)?)),
+        None => None,
+    };
+    build_kernel_on(mol, obs, def_points, scf, AoCharge::GATE)
+}
+
+/// [`build_kernel`] on the grid points from [`kernel_points`], its AO planes
+/// charged per `charge` ([`AoCharge::Caller`] when the run's committed plan
+/// reserves them, [`reserve_fxc_kernel`]).
+pub(crate) fn build_kernel_on(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    def_points: Option<(XcDef, Vec<GridPoint>)>,
+    scf: &ScfResult,
+    charge: AoCharge,
+) -> Result<Option<SingletKernel>, FerricError> {
+    def_points
+        .map(|(def, points)| {
+            SingletKernel::on_grid(
+                mol,
+                obs.basis_set(),
+                def,
+                points,
+                &scf.density_alpha,
+                charge,
+            )
+            .map_err(kernel_error)
         })
         .transpose()
+}
+
+/// The f_xc kernel's grid (the reference SCF's, [`kernel_grid`]).
+pub(crate) fn kernel_points(
+    mol: &Molecule,
+    grid: &AtomicGridConfig,
+) -> Result<Vec<GridPoint>, FerricError> {
+    kernel_grid(mol, grid)
+        .map_err(|e| FerricError::General(format!("run_tddft: f_xc kernel grid: {e}")))
+}
+
+/// A kernel construction failure as the driver reports it: a budget refusal
+/// stays a [`FerricError::MemoryExhausted`].
+pub(crate) fn kernel_error(e: FxcKernelError) -> FerricError {
+    let what = "run_tddft: f_xc kernel construction";
+    match e {
+        FxcKernelError::OutOfBudget(m) => FerricError::MemoryExhausted(format!("{what}: {m}")),
+        FxcKernelError::Other(m) => FerricError::General(format!("{what}: {m}")),
+    }
+}
+
+/// How a run applies its dense f_xc kernel, which decides what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KernelUse {
+    /// AO-basis products (`apply`): the dense restricted `(ia)` block
+    /// ([`add_fxc_block`]) and every unrestricted product (`UksOvFxc`).
+    AoProducts,
+    /// Only to build the MO-basis Davidson operator ([`SingletOvFxc`]).
+    OvOperator,
+}
+
+/// Label of the dense kernel's resident AO data in a TDDFT plan.
+pub(crate) const FXC_KERNEL_AO_LABEL: &str = "f_xc kernel: AO values + gradients on the grid";
+
+/// Label of the AO-basis back-projection buffer in a TDDFT plan.
+pub(crate) const FXC_KERNEL_BUFFER_LABEL: &str = "f_xc kernel: back-projection buffer";
+
+/// Declare a dense f_xc kernel on `npts` points over `nbf` functions, which
+/// lives for the whole run:
+///
+/// * its AO values and gradients, `(nbf, npts)` χ + `(3, nbf, npts)` ∇χ
+///   ([`dense_kernel_ao_elems`]), resident;
+/// * for AO-basis products, the `(nbf, npts)` back-projection buffer the
+///   first `apply` allocates and the kernel keeps
+///   ([`DENSE_KERNEL_APPLY_BUFFER_PLANES`]), resident;
+/// * the density scratch of its reference and of each AO-basis product
+///   ([`dense_kernel_density_scratch_planes`]: `D·χ` for both spins, or the
+///   three `D·∂χ` of a τ functional), transient — dropped before the next
+///   stage allocates.
+pub(crate) fn reserve_fxc_kernel(
+    plan: &mut MemoryPlan,
+    def: &XcDef,
+    nbf: usize,
+    npts: usize,
+    usage: KernelUse,
+) {
+    let plane = nbf.saturating_mul(npts);
+    plan.reserve(
+        FXC_KERNEL_AO_LABEL,
+        dense_kernel_ao_elems(nbf, npts),
+        Lifetime::Resident,
+    );
+    if usage == KernelUse::AoProducts {
+        plan.reserve(
+            FXC_KERNEL_BUFFER_LABEL,
+            DENSE_KERNEL_APPLY_BUFFER_PLANES.saturating_mul(plane),
+            Lifetime::Resident,
+        );
+    }
+    plan.reserve(
+        "f_xc kernel: density scratch (D chi)",
+        dense_kernel_density_scratch_planes(def).saturating_mul(plane),
+        Lifetime::Transient,
+    );
+}
+
+/// Declare the run's RI tensors before any is built, with the auxiliary
+/// basis size as the row count (the metric pseudo-inverse keeps at most that
+/// many; [`build_b_tensors`] / [`build_lr_tensors`] re-declare the exact
+/// count under the same labels before streaming).
+pub(crate) fn reserve_response_tensors(
+    plan: &mut MemoryPlan,
+    naux: usize,
+    space: &OvSpace,
+    mix: ExchangeMix,
+    tag: &str,
+) {
+    let (nocc, nvir) = (space.nocc, space.nvir);
+    reserve_ri_set(plan, &COULOMB_RI_LABELS, naux, nocc, nvir, tag);
+    if mix.long_range().is_some() {
+        reserve_ri_set(plan, &ERF_RI_LABELS, naux, nocc, nvir, tag);
+    }
+}
+
+/// Check the whole run's plan and debit its peak from the process memory
+/// pool when one is installed (the returned guard holds it until the run
+/// ends); under `FERRIC_TIMING`, print the breakdown.
+pub(crate) fn commit_plan(
+    plan: &MemoryPlan,
+) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
+    let charge = plan.commit()?;
+    if ferric_core::timing::enabled() {
+        eprint!("{}", plan.report());
+    }
+    Ok(charge)
 }
 
 /// Add the `K_{ia,jb} = (ia|f_αα ± f_αβ|jb)` block of `spin` to every matrix in
@@ -1207,7 +1342,7 @@ fn solve_davidson(
             SingletOvFxc::kernel_npts(k),
             SingletOvFxc::kernel_has_gradients(k),
         );
-        plan.reserve("f_xc MO values on the grid", doubles, Lifetime::Resident);
+        plan.reserve(FXC_MO_VALUES_LABEL, doubles, Lifetime::Resident);
         plan.check()?;
     }
     let fxc = acc
@@ -1244,43 +1379,56 @@ fn solve_davidson(
     })
 }
 
-/// [`build_kernel`] under the "f_xc kernel setup" timer.
-fn timed_kernel(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    xc_def: Option<ferric_dft::libxc::XcDef>,
-    grid: &AtomicGridConfig,
-    scf: &ScfResult,
-    acc: &mut PhaseAccumulator,
-) -> Result<Option<SingletKernel>, FerricError> {
-    acc.time("f_xc kernel setup", || {
-        build_kernel(mol, obs, xc_def, grid, scf)
-    })
-}
-
-/// The memory plan of one `run_tddft` call: the dense matrices (and the
-/// f_xc block for a KS reference) or the Davidson working set.
+/// The memory plan of one `run_tddft` call, against the process memory
+/// pool when one is installed (and the caller's budget): the dense matrices
+/// (and the f_xc block for a KS reference) or the Davidson working set, the
+/// RI tensors, and a KS reference's f_xc kernel on `fxc` = (functional, grid
+/// points) — everything the run holds, declared before the first large
+/// allocation so the plan can be committed once.
 fn plan_response_memory(
     config: &TddftConfig,
     solver: TddftSolver,
-    dim: usize,
-    has_kernel: bool,
+    (space, mix, naux, nbf): (&OvSpace, ExchangeMix, usize, usize),
+    fxc: Option<(&XcDef, usize)>,
 ) -> MemoryPlan {
     let label = match config.method {
         TddftMethod::Tda => "TDDFT/TDA",
         TddftMethod::Casida => "TDDFT/Casida",
     };
-    let mut plan = MemoryPlan::resolve(config.memory_budget_bytes, label);
+    let dim = space.dim();
+    let mut plan = MemoryPlan::from_global_pool(config.memory_budget_bytes, label);
     if solver == TddftSolver::Dense {
         reserve_dense_response(&mut plan, config.method, dim);
-        if has_kernel {
+        if fxc.is_some() {
             reserve_fxc_block(&mut plan, config.method, dim);
         }
     } else {
         reserve_davidson(&mut plan, config, dim);
     }
+    reserve_response_tensors(&mut plan, naux, space, mix, "");
+    if let Some((def, npts)) = fxc {
+        let usage = if solver == TddftSolver::Davidson {
+            plan.reserve(
+                FXC_MO_VALUES_LABEL,
+                SingletOvFxc::resident_doubles(
+                    space.nocc,
+                    space.nvir,
+                    npts,
+                    SingletOvFxc::xc_has_gradients(def),
+                ),
+                Lifetime::Resident,
+            );
+            KernelUse::OvOperator
+        } else {
+            KernelUse::AoProducts
+        };
+        reserve_fxc_kernel(&mut plan, def, nbf, npts, usage);
+    }
     plan
 }
+
+/// Label of the Davidson f_xc operator's MO values in a TDDFT plan.
+const FXC_MO_VALUES_LABEL: &str = "f_xc MO values on the grid";
 
 /// The Coulomb-metric RI tensors, plus the erf-metric set for a
 /// range-separated hybrid (`book/src/19-tddft/04-rsh.md#rsh-split`), charged
@@ -1407,9 +1555,23 @@ pub fn run_tddft(
     let dim = space.dim();
     let solver = config.solver.resolve(dim, config.n_roots.min(dim));
 
-    let mut plan = plan_response_memory(config, solver, dim, xc_def.is_some());
+    let points = acc.time("f_xc kernel setup", || {
+        xc_def
+            .as_ref()
+            .map(|_| kernel_points(mol, &config.grid))
+            .transpose()
+    })?;
+    let mut plan = plan_response_memory(
+        config,
+        solver,
+        (&space, mix, dfbs.nbasis(), obs.nbasis()),
+        xc_def.as_ref().zip(points.as_ref().map(Vec::len)),
+    );
+    let _charge = commit_plan(&plan)?;
     let ri = build_response_tensors(obs, dfbs, &space, mix, config, &mut plan, &mut acc, "")?;
-    let kernel = timed_kernel(mol, obs, xc_def, &config.grid, scf, &mut acc)?;
+    let kernel = acc.time("f_xc kernel setup", || {
+        build_kernel_on(mol, obs, xc_def.zip(points), scf, AoCharge::Caller)
+    })?;
     let roots = match solver {
         TddftSolver::Davidson => solve_davidson(
             config,
@@ -1562,6 +1724,55 @@ mod tests {
             obs,
             dfbs,
             scf,
+        }
+    }
+
+    /// The plan's f_xc kernel charges equal the arrays a built kernel holds:
+    /// the resident AO values + gradients (`chi.len() + dchi.len()`) and, for
+    /// AO-basis products, one `(nbf, npts)` back-projection buffer; a GGA and
+    /// a τ functional. A plan run with the Davidson operator holds no buffer.
+    ///
+    /// Mutation (applied and reverted, 2026-12-05): `DENSE_KERNEL_AO_PLANES`
+    /// = 3 fails the AO equality.
+    #[test]
+    fn fxc_kernel_plan_matches_the_kernel_it_builds() {
+        let grid = AtomicGridConfig::production();
+        for xc in ["PBE", "r2SCAN"] {
+            let c = water("sto-3g", Some(xc));
+            let (_, def) = resolve_response_xc(Some(xc), None).unwrap();
+            let def = def.expect("a KS reference has a kernel");
+            let points = kernel_points(&c.mol, &grid).unwrap();
+            let npts = points.len();
+            let nbf = c.obs.nbasis();
+            let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "test");
+            reserve_fxc_kernel(&mut plan, &def, nbf, npts, KernelUse::AoProducts);
+            let mut ov = MemoryPlan::with_budget_bytes(usize::MAX, "test");
+            reserve_fxc_kernel(&mut ov, &def, nbf, npts, KernelUse::OvOperator);
+            let k = build_kernel_on(
+                &c.mol,
+                &c.obs,
+                Some((def, points)),
+                &c.scf,
+                AoCharge::Caller,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(SingletOvFxc::kernel_npts(&k), npts, "{xc}: grid");
+            let elems = |label: &str| {
+                plan.reservations()
+                    .iter()
+                    .find(|r| r.label == label)
+                    .unwrap_or_else(|| panic!("{xc}: {label} not reserved"))
+                    .elems
+            };
+            assert_eq!(elems(FXC_KERNEL_AO_LABEL), k.ao_elems(), "{xc}: AO planes");
+            assert_eq!(elems(FXC_KERNEL_BUFFER_LABEL), nbf * npts, "{xc}: buffer");
+            assert!(
+                ov.reservations()
+                    .iter()
+                    .all(|r| r.label != FXC_KERNEL_BUFFER_LABEL),
+                "{xc}: the MO-basis operator never applies the kernel in the AO basis"
+            );
         }
     }
 

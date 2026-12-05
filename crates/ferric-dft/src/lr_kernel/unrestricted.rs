@@ -18,8 +18,10 @@
 //! which screens on `ρ_α + ρ_β` as the RKS V_xc does, only at points where
 //! `ρ_σ` sits at the density floor.
 
-use crate::fxc::{GgaFxcKernel, MggaFxcKernel, MggaFxcReference};
-use crate::grid::AtomicGridConfig;
+use crate::fxc::{
+    kernel_grid, AoCharge, FxcKernelError, GgaFxcKernel, MggaFxcKernel, MggaFxcReference,
+};
+use crate::grid::{AtomicGridConfig, GridPoint};
 use crate::libxc::{FunctionalFamily, XcDef};
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
@@ -63,18 +65,40 @@ impl UksKernel {
         d_a: &Array2<f64>,
         d_b: &Array2<f64>,
     ) -> Result<Self, String> {
+        let points = kernel_grid(mol, grid)?;
+        Ok(Self::on_grid(mol, bs, def, points, (d_a, d_b), AoCharge::GATE)?)
+    }
+
+    /// [`new`](Self::new) on a grid from [`kernel_grid`], the AO planes
+    /// charged per `charge` (see [`SingletKernel::on_grid`](super::SingletKernel::on_grid)).
+    pub fn on_grid(
+        mol: &Molecule,
+        bs: &BasisSet,
+        def: XcDef,
+        points: Vec<GridPoint>,
+        (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+        charge: AoCharge,
+    ) -> Result<Self, FxcKernelError> {
         if def
             .funcs
             .iter()
             .any(|f| f.family() == FunctionalFamily::MetaGga)
         {
-            let kernel = MggaFxcKernel::new(mol, bs, def, grid)?;
+            let kernel = MggaFxcKernel::on_grid(mol, bs, def, points, charge)?;
             let reference = Box::new(kernel.reference(d_a, d_b)?);
             Ok(Self::Mgga { kernel, reference })
         } else {
-            let kernel = GgaFxcKernel::new(mol, bs, def, grid)?;
+            let kernel = GgaFxcKernel::on_grid(mol, bs, def, points, charge)?;
             let reference = Box::new(kernel.reference_density(d_a, d_b));
             Ok(Self::Gga { kernel, reference })
+        }
+    }
+
+    /// `f64` elements of the AO values and gradients this kernel holds.
+    pub fn ao_elems(&self) -> usize {
+        match self {
+            Self::Gga { kernel, .. } => kernel.chi.len() + kernel.dchi.len(),
+            Self::Mgga { kernel, .. } => kernel.chi.len() + kernel.dchi.len(),
         }
     }
 
