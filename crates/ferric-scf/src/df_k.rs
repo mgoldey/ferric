@@ -1846,11 +1846,14 @@ impl DfK<'_> {
             let b = rows.nrows();
             let n_chunks = b.div_ceil(chunk);
             let workers = rayon::current_num_threads().max(1).min(n_chunks.max(1));
-            let band_bytes = crate::reduce::band_bytes_after_worker_scratch(
+            let band = crate::reduce::charge_band(
+                "DF-K reduction band",
                 crate::reduce::resolve_band_bytes(budget_bytes),
+                n,
                 4 * chunk * n * n,
                 workers,
             );
+            let band_bytes = band.band_bytes;
             crate::reduce::grouped_deterministic_sum(k, n_chunks, n, band_bytes, |ci| {
                 let q0 = ci * chunk;
                 let q1 = (q0 + chunk).min(b);
@@ -1895,11 +1898,14 @@ impl DfK<'_> {
             // ~4.6 GB entirely outside the budget. Charge it before sizing the
             // band, so the one knob covers the whole live set.
             let workers = rayon::current_num_threads().max(1).min(n_chunks.max(1));
-            let band_bytes = crate::reduce::band_bytes_after_worker_scratch(
+            let band = crate::reduce::charge_band(
+                "DF-K reduction band",
                 crate::reduce::resolve_band_bytes(budget_bytes),
+                n,
                 3 * chunk * n * n,
                 workers,
             );
+            let band_bytes = band.band_bytes;
             crate::reduce::grouped_deterministic_sum(
                 k,
                 n_chunks,
@@ -2010,11 +2016,14 @@ impl DfK<'_> {
             let b = rows.nrows();
             let n_chunks = b.div_ceil(chunk);
             let workers = rayon::current_num_threads().max(1).min(n_chunks.max(1));
-            let band_bytes = crate::reduce::band_bytes_after_worker_scratch(
+            let band = crate::reduce::charge_band(
+                "DF-K reduction band",
                 crate::reduce::resolve_band_bytes(budget_bytes),
+                n,
                 n * chunk * nocc + n * n,
                 workers,
             );
+            let band_bytes = band.band_bytes;
             crate::reduce::grouped_deterministic_sum(k, n_chunks, n, band_bytes, |ci| {
                 let q0 = ci * chunk;
                 let q1 = (q0 + chunk).min(b);
@@ -2032,11 +2041,14 @@ impl DfK<'_> {
             // equally absent from the sizing before this. `kc` (n²) is the
             // collected partial and is already covered by `band_width`.
             let workers = rayon::current_num_threads().max(1).min(n_chunks.max(1));
-            let band_bytes = crate::reduce::band_bytes_after_worker_scratch(
+            let band = crate::reduce::charge_band(
+                "DF-K reduction band",
                 crate::reduce::resolve_band_bytes(budget_bytes),
+                n,
                 n * chunk * nocc,
                 workers,
             );
+            let band_bytes = band.band_bytes;
             crate::reduce::grouped_deterministic_sum(
                 k,
                 n_chunks,

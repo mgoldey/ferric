@@ -177,6 +177,55 @@ pub fn band_bytes_after_worker_scratch(
     band_bytes.saturating_sub(scratch)
 }
 
+/// A reduction band whose live set (the collected partials plus the workers'
+/// scratch) is charged to the shared memory pool while the caller holds it.
+pub struct ChargedBand {
+    /// Bytes for the collected partials: pass to [`grouped_deterministic_sum`].
+    pub band_bytes: usize,
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// Size a reduction band from `band_bytes` (see [`resolve_band_bytes`]) and
+/// charge what it holds to the shared pool.
+///
+/// The band and the per-worker scratch were never charged: up to the 512 MiB
+/// band plus every worker's scratch outside the ledger on each K build, so a
+/// gate deciding meanwhile saw memory that was in use. The band is first
+/// capped at what the pool has free, then the scratch comes off it
+/// ([`band_bytes_after_worker_scratch`]); the charge is the live set the width
+/// implies. A pool too full for even one partial still runs (width floors at
+/// one) with an uncharged band rather than failing.
+///
+/// Neither the pool nor the worker count can change a result: they set only
+/// the band width, and the fold order is the ascending group order whatever
+/// the width ([`grouped_deterministic_sum`]).
+pub fn charge_band(
+    label: &str,
+    band_bytes: usize,
+    nbf: usize,
+    per_worker_elems: usize,
+    workers: usize,
+) -> ChargedBand {
+    use ferric_core::memory::pool;
+    let cap = band_bytes.min(pool::global_available_bytes().unwrap_or(usize::MAX));
+    let left = band_bytes_after_worker_scratch(cap, per_worker_elems, workers);
+    let width = band_width(nbf, left);
+    let f64s = std::mem::size_of::<f64>();
+    let live = width
+        .saturating_mul(nbf * nbf * f64s)
+        .saturating_add(
+            width
+                .min(workers.max(1))
+                .saturating_mul(per_worker_elems.saturating_mul(f64s)),
+        );
+    let charge = pool::try_reserve_global(label, live)
+        .unwrap_or_else(|| pool::Reservation::inert(label));
+    ChargedBand {
+        band_bytes: left,
+        _charge: charge,
+    }
+}
+
 /// Fixed target group count for partitioning a work list ahead of
 /// [`grouped_deterministic_sum`]. The partition MUST be a pure function of the
 /// work list — never of the thread count — because group boundaries determine
