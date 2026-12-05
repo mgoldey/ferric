@@ -15,7 +15,8 @@
 //!   the same iteration count.
 //! * `hybrid_energy_is_bitwise_the_k_built_path` — the same comparison for
 //!   PBE0 (a = 0.25, exchange REQUIRED): the driver must not take the J-only
-//!   route.
+//!   route (the old-arithmetic builder counts J-only requests: 0 for PBE0,
+//!   > 0 for PBE, since every route gives the same energy through it).
 //! * `zero_density_jk_and_xc_are_exactly_zero` — the iteration-0 skip (the
 //!   core guess density is exactly zero, so its J, K, V_xc and E_xc are not
 //!   built) is exact only if building them gives exact zeros: checked on
@@ -64,13 +65,17 @@ use ferric_pbc::rsgdf::kpoint::{KRsGdf, KRsGdfConfig};
 use ferric_pbc::rsgdf::RsGdfConfig;
 use ndarray::Array2;
 use num_complex::Complex64;
+use std::cell::Cell as StdCell;
+use std::rc::Rc;
 
 const AMPLE: usize = 1 << 30;
 const GRID: usize = 20;
 
-/// The OLD arithmetic: a builder with only `build`, so `build_j` falls back
-/// to building K too (and dropping it).
-struct KBuiltAlways<'a>(ferric_pbc::rsgdf::kpoint::KRsGdfJk<'a>);
+/// The OLD arithmetic: every J request builds K too (`build_j` builds K and
+/// drops it, which is K scaled by exactly 0). It counts the J-only requests
+/// so a test can tell WHICH route the driver took: a hybrid must never ask
+/// for J alone, a pure functional always does.
+struct KBuiltAlways<'a>(ferric_pbc::rsgdf::kpoint::KRsGdfJk<'a>, Rc<StdCell<usize>>);
 
 impl KPointJk for KBuiltAlways<'_> {
     fn build(
@@ -80,6 +85,16 @@ impl KPointJk for KBuiltAlways<'_> {
         k: &mut [Array2<Complex64>],
     ) -> Result<(), ferric_core::FerricError> {
         self.0.build(dm, j, k)
+    }
+
+    fn build_j(
+        &mut self,
+        dm: &[Array2<Complex64>],
+        j: &mut [Array2<Complex64>],
+    ) -> Result<(), ferric_core::FerricError> {
+        self.1.set(self.1.get() + 1);
+        let mut k: Vec<Array2<Complex64>> = j.iter().map(|m| Array2::zeros(m.raw_dim())).collect();
+        self.0.build(dm, j, &mut k)
     }
 }
 
@@ -123,7 +138,7 @@ fn krks_old(
     mesh: &KPointMesh,
     grid: &PeriodicGrid,
     cfg: &KRksConfig,
-) -> (f64, usize) {
+) -> (f64, usize, usize) {
     let prep = prep_for(cell, bs);
     let mut pxc = KPeriodicXc::new(cell, bs, &cfg.functional, grid, mesh, &cfg.xc).unwrap();
     let a = pxc.exact_exchange_fraction();
@@ -132,15 +147,16 @@ fn krks_old(
         .unwrap()
         .with_exxdiv(cfg.krhf.exxdiv);
     assert!(!gdf.is_coulomb_only());
+    let j_only = Rc::new(StdCell::new(0));
     let inj = KPointInjection {
         s: hk.s.clone(),
         h: hk.h.clone(),
         vnn: hk.enn,
-        jk: Box::new(KBuiltAlways(gdf.jk_builder())),
+        jk: Box::new(KBuiltAlways(gdf.jk_builder(), j_only.clone())),
     };
     let r = solve_krks_injected(cell, mesh, &cfg.krhf.scf, inj, &mut pxc, a).unwrap();
     assert!(r.converged);
-    (r.energy, r.iterations)
+    (r.energy, r.iterations, j_only.get())
 }
 
 fn check_closed(functional: &str) {
@@ -153,7 +169,14 @@ fn check_closed(functional: &str) {
     let cfg = krks_cfg(&cell, functional);
     let new = solve_krks_on_grid(&cell, &prep, Some(&aux), &mesh, &grid, &cfg).unwrap();
     let (keep, kept) = solve_krks_keep_on_grid(&cell, &prep, Some(&aux), &mesh, &grid, &cfg).unwrap();
-    let (old, old_it) = krks_old(&cell, &bs, &aux, &mesh, &grid, &cfg);
+    let (old, old_it, j_only) = krks_old(&cell, &bs, &aux, &mesh, &grid, &cfg);
+    let hybrid = functional != "PBE";
+    eprintln!("RKS {functional}: {j_only} J-only requests");
+    if hybrid {
+        assert_eq!(j_only, 0, "{functional}: the driver asked for J alone (K dropped)");
+    } else {
+        assert!(j_only > 0, "{functional}: the driver never took the J-only route");
+    }
     let kept_cb = match &kept.jk {
         ferric_pbc::kscf::KRetainedJk::RsGdf(g) => g.is_coulomb_only(),
         _ => unreachable!(),
@@ -186,11 +209,12 @@ fn pure_ks_energy_is_bitwise_the_k_built_path() {
     let hk = periodic_hcore_kpts(&cell, &prep, &mesh, &hk_cfg).unwrap();
     let full = KRsGdf::build(&cell, &prep, &aux, &mesh, &hk.s, &rsgdf_cfg()).unwrap();
     let v_m = mesh.madelung(&cell).unwrap();
+    let j_only = Rc::new(StdCell::new(0));
     let inj = || KPointInjection {
         s: hk.s.clone(),
         h: hk.h.clone(),
         vnn: hk.enn,
-        jk: Box::new(KBuiltAlways(full.jk_builder_with_madelung(v_m))),
+        jk: Box::new(KBuiltAlways(full.jk_builder_with_madelung(v_m), j_only.clone())),
     };
 
     let mut ucfg = KUksConfig::new(&cell, ExxDiv::Ewald, "PBE");
@@ -211,10 +235,12 @@ fn pure_ks_energy_is_bitwise_the_k_built_path() {
         uold.iterations
     );
     assert!(uold.converged);
+    assert!(j_only.get() > 0, "UKS PBE never took the J-only route");
     assert_eq!(unew.scf.energy.to_bits(), uold.energy.to_bits());
     assert_eq!(ukeep.scf.energy.to_bits(), uold.energy.to_bits());
     assert_eq!(unew.scf.iterations, uold.iterations);
 
+    j_only.set(0);
     let mut rcfg = KRoksConfig::new(&cell, ExxDiv::Ewald, "PBE");
     rcfg.rohf.hcore = hk_cfg;
     rcfg.rohf.jk = KJkKind::RsGdf;
@@ -243,6 +269,7 @@ fn pure_ks_energy_is_bitwise_the_k_built_path() {
         rold.iterations
     );
     assert!(rold.converged);
+    assert!(j_only.get() > 0, "ROKS PBE never took the J-only route");
     assert_eq!(rnew.scf.energy.to_bits(), rold.energy.to_bits());
     assert_eq!(rkeep.scf.energy.to_bits(), rold.energy.to_bits());
     assert_eq!(rnew.scf.iterations, rold.iterations);
