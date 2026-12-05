@@ -280,9 +280,6 @@ pub fn sigma_c_at_z(
     quad_freqs: &[f64],
     eps_act: &[f64],
 ) -> Complex64 {
-    let n_quad = quad_freqs.len();
-    let n_act = eps_act.len();
-
     // The screened matrix element W_{mn}(iω_k) = Mᵀ_{mn} · W̃_d(iω_k) · M_{mn}
     // (FULL inverse-dielectric matrix in the PDEP basis; a diagonal-only
     // form is wrong — the scalar eigenvalues λ_α(iω) live in a per-ω rotated
@@ -298,6 +295,23 @@ pub fn sigma_c_at_z(
     // the two agree to machine precision, not bit-identically.
     // w_nk[(n, k)] = screened element W_{mn}(iω_k), real.
     let w_nk = screened_elements(m_idx, m_proj, inv_diel_freq);
+    sigma_c_from_screened(z, &w_nk, quad_weights, quad_freqs, eps_act)
+}
+
+/// [`sigma_c_at_z`] given the state's screened elements `w_nk`
+/// ([`screened_elements`], `(n_act, n_quad)`). Those depend on the state and
+/// W only, not on `z`, so a caller sampling Σ_c at many `z` (the Padé nodes in
+/// [`solve_qp_for_mo_with`]) builds them once. Bit-identical to
+/// [`sigma_c_at_z`], which is this function after its own `screened_elements`.
+fn sigma_c_from_screened(
+    z: Complex64,
+    w_nk: &Array2<f64>,
+    quad_weights: &[f64],
+    quad_freqs: &[f64],
+    eps_act: &[f64],
+) -> Complex64 {
+    let n_quad = quad_freqs.len();
+    let n_act = eps_act.len();
     debug_assert_eq!(w_nk.dim(), (n_act, n_quad));
 
     let mut sigma = Complex64::new(0.0, 0.0);
@@ -523,6 +537,18 @@ pub fn sigma_c_at_z_product(
     eps_act: &[f64],
 ) -> Complex64 {
     let w_nk = screened_elements(m_idx, m_proj, inv_diel_freq);
+    sigma_c_product_from_screened(z, &w_nk, pq, eps_act)
+}
+
+/// [`sigma_c_at_z_product`] given the state's screened elements `w_nk`; see
+/// [`sigma_c_from_screened`] for why they are passed in. Bit-identical to
+/// [`sigma_c_at_z_product`].
+fn sigma_c_product_from_screened(
+    z: Complex64,
+    w_nk: &Array2<f64>,
+    pq: &ProductQuadrature,
+    eps_act: &[f64],
+) -> Complex64 {
     let iu0 = Complex64::new(0.0, pq.u0);
     let half_i = Complex64::new(0.0, 0.5);
     let mut sigma = Complex64::new(0.0, 0.0);
@@ -553,6 +579,29 @@ pub(crate) fn pade_support_omegas(pade_npts: usize) -> Vec<f64> {
     pade_node_indices(eval_grid.len(), npts, STEP_RATIO, 1)
         .into_iter()
         .map(|i| eval_grid[i])
+        .collect()
+}
+
+/// Σ_c(m, z) at every `z` in `z_nodes`: [`sigma_c_at_z_product`] when
+/// `product` is `Some`, [`sigma_c_at_z`] otherwise, with the state's screened
+/// elements ([`screened_elements`], `n_quad` GEMMs) built ONCE rather than at
+/// every node. Each value is bit-identical to the per-node call.
+pub(crate) fn sigma_c_at_nodes(
+    m_loc: usize,
+    z_nodes: &[Complex64],
+    m_proj: &ndarray::Array3<f64>,
+    inv_diel_freq: &[Array2<f64>],
+    (quad_weights, quad_freqs): (&[f64], &[f64]),
+    eps_prop: &[f64],
+    product: Option<&ProductQuadrature>,
+) -> Vec<Complex64> {
+    let w_nk = screened_elements(m_loc, m_proj, inv_diel_freq);
+    z_nodes
+        .iter()
+        .map(|&z| match product {
+            None => sigma_c_from_screened(z, &w_nk, quad_weights, quad_freqs, eps_prop),
+            Some(pq) => sigma_c_product_from_screened(z, &w_nk, pq, eps_prop),
+        })
         .collect()
 }
 
@@ -646,21 +695,15 @@ pub(crate) fn solve_qp_for_mo_with(
     let omegas = pade_support_omegas(pade_npts);
     // Sample Σ_c on the Fermi-shifted imaginary axis z = ef + iω'.
     let z_nodes: Vec<Complex64> = omegas.iter().map(|&w| Complex64::new(ef, w)).collect();
-    let f_vals: Vec<Complex64> = z_nodes
-        .iter()
-        .map(|&z| match product {
-            None => sigma_c_at_z(
-                m_loc,
-                z,
-                m_proj,
-                inv_diel_freq,
-                quad_weights,
-                quad_freqs,
-                eps_prop,
-            ),
-            Some(pq) => sigma_c_at_z_product(m_loc, z, m_proj, inv_diel_freq, pq, eps_prop),
-        })
-        .collect();
+    let f_vals = sigma_c_at_nodes(
+        m_loc,
+        &z_nodes,
+        m_proj,
+        inv_diel_freq,
+        (quad_weights, quad_freqs),
+        eps_prop,
+        product,
+    );
     let pade = PadeCF::fit(z_nodes, &f_vals)?;
     let h = 0.05;
     let sc_at_ref = pade.eval(Complex64::new(eps_m_mf, 0.0)).re;
@@ -1913,5 +1956,73 @@ mod tests {
         }
         let (f, w) = ferric_rpa::quadrature::chebyshev_tan_nodes(30, 0.5);
         assert!(ProductQuadrature::from_scaled_gauss_legendre(&f, &w).is_none());
+    }
+
+    /// Anchor for hoisting the screened elements out of the Padé-node loop:
+    /// `sigma_c_at_nodes` (one `screened_elements` per state) must give, BIT
+    /// for bit, what the per-node public evaluators give (one per node), for
+    /// every state, at the real Padé support nodes, with both the plain sum
+    /// and the product rule. Multi-mode, dense, so the GEMM in
+    /// `screened_elements` is a real one.
+    #[test]
+    fn hoisted_screened_elements_match_the_per_node_evaluators_bitwise() {
+        let (m_modes, n_act, n_quad) = (6usize, 5usize, 12usize);
+        let val = |i: usize| ((i.wrapping_mul(2654435761) % 1000) as f64) / 500.0 - 1.0;
+        let mut c = 0usize;
+        let m_proj = ndarray::Array3::from_shape_fn((m_modes, n_act, n_act), |_| {
+            c += 1;
+            val(c)
+        });
+        let (freqs, weights) = ferric_rpa::quadrature::gauss_legendre_nodes(n_quad, 0.5);
+        let w: Vec<Array2<f64>> = (0..n_quad)
+            .map(|k| {
+                let mut d = Array2::<f64>::zeros((m_modes, m_modes));
+                for a in 0..m_modes {
+                    for b in a..m_modes {
+                        let x = 0.1 * val(1000 + 97 * k + 13 * a + b) / (1.0 + freqs[k]);
+                        d[(a, b)] = x;
+                        d[(b, a)] = x;
+                    }
+                }
+                d
+            })
+            .collect();
+        let eps_act = vec![-0.9_f64, -0.6, -0.3, 0.2, 0.7];
+        let pq = ProductQuadrature::from_scaled_gauss_legendre(&freqs, &weights)
+            .expect("scaled Gauss-Legendre is recognised");
+        let ef = fermi_level(&eps_act, 3);
+        let z_nodes: Vec<Complex64> = pade_support_omegas(0)
+            .iter()
+            .map(|&im| Complex64::new(ef, im))
+            .collect();
+        let bits = |v: &[Complex64]| -> Vec<(u64, u64)> {
+            v.iter().map(|z| (z.re.to_bits(), z.im.to_bits())).collect()
+        };
+        for m in 0..n_act {
+            for product in [None, Some(&pq)] {
+                let got = sigma_c_at_nodes(
+                    m,
+                    &z_nodes,
+                    &m_proj,
+                    &w,
+                    (&weights, &freqs),
+                    &eps_act,
+                    product,
+                );
+                let want: Vec<Complex64> = z_nodes
+                    .iter()
+                    .map(|&z| match product {
+                        None => sigma_c_at_z(m, z, &m_proj, &w, &weights, &freqs, &eps_act),
+                        Some(pq) => sigma_c_at_z_product(m, z, &m_proj, &w, pq, &eps_act),
+                    })
+                    .collect();
+                assert_eq!(
+                    bits(&got),
+                    bits(&want),
+                    "state {m}, product = {}",
+                    product.is_some()
+                );
+            }
+        }
     }
 }
