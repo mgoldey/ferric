@@ -339,6 +339,19 @@ impl BeckeTable {
     /// `becke_weights_all(mol, r)[home]`, bit for bit. The one exception is the sign
     /// of a NaN result when an atom coordinate is itself NaN.
     pub(crate) fn weight(&self, r: [f64; 3], home: usize, scratch: &mut BeckeScratch) -> f64 {
+        self.cells(r, scratch);
+        let total: f64 = scratch.p.iter().sum();
+        if total < 1e-30 {
+            return 0.0;
+        }
+        scratch.p[home] / total
+    }
+
+    /// The cell products `P_A` of every atom at `r` into `scratch.p` (and the
+    /// point-atom distances into `scratch.r`): the products of
+    /// [`becke_weights_all`] bit for bit, each stopped at an exact zero inside the
+    /// domain argued on [`BeckeTable`]. Read them with [`BeckeScratch::cells`].
+    pub(crate) fn cells(&self, r: [f64; 3], scratch: &mut BeckeScratch) {
         let n = self.n;
         let BeckeScratch { r: rd, p: pc } = scratch;
         let may_stop = self.distances(r, rd);
@@ -361,11 +374,13 @@ impl BeckeTable {
             }
             pc[a] = p;
         }
-        let total: f64 = pc.iter().sum();
-        if total < 1e-30 {
-            return 0.0;
-        }
-        pc[home] / total
+    }
+}
+
+impl BeckeScratch {
+    /// The cell products of the last [`BeckeTable::cells`] call.
+    pub(crate) fn cells(&self) -> &[f64] {
+        &self.p
     }
 }
 
@@ -1784,7 +1799,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod partition_over_tests {
+pub(crate) mod partition_over_tests {
     use super::*;
     use ferric_core::mol::{Atom, Molecule};
 
@@ -2422,7 +2437,7 @@ mod partition_over_tests {
 
     /// A compact 3-D cluster: `(H2O)_{nx·ny·nz}` on a 2.9 Å cubic lattice, each
     /// water turned by its own angle.
-    fn water_cluster(nx: u32, ny: u32, nz: u32) -> Molecule {
+    pub(crate) fn water_cluster(nx: u32, ny: u32, nz: u32) -> Molecule {
         let mut s = format!("{}\nwater cluster\n", 3 * nx * ny * nz);
         let mut i = 0.0_f64;
         for x in 0..nx {
