@@ -483,6 +483,33 @@ pub fn dielectric_matrix_from_projection_into_panelled(
     out: &mut Array2<f64>,
 ) {
     let m = y.shape()[0];
+    assert_eq!(out.shape(), &[m, m], "out shape");
+    out.fill(0.0);
+    accumulate_scaled_projection(y, scale, rhs_scaled_panel, out);
+    for alpha in 0..m {
+        out[(alpha, alpha)] += 1.0;
+    }
+    // Mirror upper → lower ONCE, after all panels have accumulated (each
+    // panel's dsyrk_ call only wrote/accumulated into one triangle).
+    mirror_upper_to_lower(out);
+}
+
+/// Accumulate `(y∘s)(y∘s)ᵀ` (`s` = `scale` broadcast over rows) into ONE
+/// triangle of `out` (`beta = 1`), `nov` columns at a time in panels of the
+/// scratch's width: the panel loop shared by the closed-shell
+/// ([`dielectric_matrix_from_projection_into_panelled`]) and open-shell
+/// ([`dielectric_matrix_unrestricted_from_projections_into`]) assemblies.
+/// The caller zeroes or seeds `out` and mirrors it afterwards.
+///
+/// `rhs_scaled_panel` must have exactly `m` rows and at least 1 column; its
+/// column count is read as the (fixed) panel width.
+fn accumulate_scaled_projection(
+    y: &Array2<f64>,
+    scale: &Array1<f64>,
+    rhs_scaled_panel: &mut Array2<f64>,
+    out: &mut Array2<f64>,
+) {
+    let m = y.shape()[0];
     let nov = scale.len();
     assert_eq!(y.shape()[1], nov);
     assert_eq!(out.shape(), &[m, m], "out shape");
@@ -493,7 +520,6 @@ pub fn dielectric_matrix_from_projection_into_panelled(
     );
     let panel_width = rhs_scaled_panel.shape()[1].max(1);
 
-    out.fill(0.0);
     let mut col0 = 0usize;
     while col0 < nov {
         let col1 = (col0 + panel_width).min(nov);
@@ -521,16 +547,49 @@ pub fn dielectric_matrix_from_projection_into_panelled(
 
         col0 = col1;
     }
-    for alpha in 0..m {
-        out[(alpha, alpha)] += 1.0;
-    }
-    // Mirror upper → lower ONCE, after all panels have accumulated (each
-    // panel's dsyrk_ call only wrote/accumulated into one triangle).
+}
+
+/// Copy the upper triangle of a row-major square matrix onto its lower one.
+fn mirror_upper_to_lower(out: &mut Array2<f64>) {
+    let m = out.nrows();
     for i in 0..m {
         for j in 0..i {
             out[(i, j)] = out[(j, i)];
         }
     }
+}
+
+/// Open-shell ε̃_U(iω) = I + Π_α + Π_β in the subspace whose PRECOMPUTED
+/// projections are `y_σ = Vᵀ B_σ` (each `(m, nov_σ)`), with `scale_σ` the
+/// per-spin `sqrt(2 e_ia / (ω² + e_ia²))` factors
+/// ([`build_scale_factors_with_prefactor`], prefactor 2).
+///
+/// The projections are frequency-independent, so a frequency loop forms them
+/// once and calls this per ω with only the scales (the closed-shell loop's
+/// schedule). Each spin goes through the closed-shell panel loop
+/// ([`accumulate_scaled_projection`]); `rhs_scaled_panel` is `(m, k)` for any
+/// `k ≥ 1` (`k ≥ max nov_σ` is one panel per spin) and `chi` is `(m, m)`
+/// scratch for the β block. Summed as `(I + Π_α) + Π_β`, the order of
+/// [`dielectric_matrix_unrestricted`]'s original per-ω form.
+pub fn dielectric_matrix_unrestricted_from_projections_into(
+    (y_a, scale_a): (&Array2<f64>, &Array1<f64>),
+    (y_b, scale_b): (&Array2<f64>, &Array1<f64>),
+    rhs_scaled_panel: &mut Array2<f64>,
+    chi: &mut Array2<f64>,
+    out: &mut Array2<f64>,
+) {
+    let m = y_a.nrows();
+    assert_eq!(y_b.nrows(), m, "both spins project onto the same subspace");
+    out.fill(0.0);
+    accumulate_scaled_projection(y_a, scale_a, rhs_scaled_panel, out);
+    mirror_upper_to_lower(out);
+    for alpha in 0..m {
+        out[(alpha, alpha)] += 1.0;
+    }
+    chi.fill(0.0);
+    accumulate_scaled_projection(y_b, scale_b, rhs_scaled_panel, chi);
+    mirror_upper_to_lower(chi);
+    *out += &*chi;
 }
 
 /// Apply the dielectric matrix to a block of trial vectors: returns ε̃ · V.
@@ -602,6 +661,10 @@ pub fn dielectric_apply_unrestricted(
 }
 
 /// Unrestricted ε̃ in subspace V: V^T (I + Π_α + Π_β) V.
+///
+/// Forms both projections `y_σ = Vᵀ B_σ` for this one ω; a frequency loop
+/// forms them once instead and calls
+/// [`dielectric_matrix_unrestricted_from_projections_into`] per ω.
 pub fn dielectric_matrix_unrestricted(
     v_mat: &Array2<f64>,
     chan_a: &RpaChannel,
@@ -609,26 +672,45 @@ pub fn dielectric_matrix_unrestricted(
     omega: f64,
 ) -> Array2<f64> {
     let m = v_mat.ncols();
-    let mut eps_mat = Array2::<f64>::zeros((m, m));
-    for alpha in 0..m {
-        eps_mat[(alpha, alpha)] = 1.0;
-    }
-    for chan in [chan_a, chan_b] {
-        let RpaChannel {
-            b_ov,
-            eps_occ,
-            eps_vir,
-        } = *chan;
-        let scale = build_scale_factors_with_prefactor(eps_occ, eps_vir, omega, 2.0);
-        let mut rhs_scaled = v_mat.t().dot(b_ov);
-        let scale_row = scale.view().insert_axis(Axis(0));
-        Zip::from(&mut rhs_scaled)
-            .and_broadcast(scale_row)
-            .for_each(|x, &s| *x *= s);
-        let chi_sigma = syrk_aat(&rhs_scaled);
-        eps_mat += &chi_sigma;
-    }
-    eps_mat
+    let (y_a, y_b) = unrestricted_projections(v_mat, chan_a, chan_b);
+    let (s_a, s_b) = unrestricted_scales(chan_a, chan_b, omega);
+    let width = s_a.len().max(s_b.len()).max(1);
+    let mut rhs = Array2::<f64>::zeros((m, width));
+    let mut chi = Array2::<f64>::zeros((m, m));
+    let mut out = Array2::<f64>::zeros((m, m));
+    dielectric_matrix_unrestricted_from_projections_into(
+        (&y_a, &s_a),
+        (&y_b, &s_b),
+        &mut rhs,
+        &mut chi,
+        &mut out,
+    );
+    out
+}
+
+/// The frequency-independent projections `(Vᵀ B_α, Vᵀ B_β)` of an
+/// open-shell dielectric.
+pub(crate) fn unrestricted_projections(
+    v_mat: &Array2<f64>,
+    chan_a: &RpaChannel,
+    chan_b: &RpaChannel,
+) -> (Array2<f64>, Array2<f64>) {
+    (v_mat.t().dot(chan_a.b_ov), v_mat.t().dot(chan_b.b_ov))
+}
+
+/// The per-spin χ₀ scale factors (prefactor 2) of an open-shell dielectric
+/// at `omega`.
+pub(crate) fn unrestricted_scales(
+    chan_a: &RpaChannel,
+    chan_b: &RpaChannel,
+    omega: f64,
+) -> (Array1<f64>, Array1<f64>) {
+    let scale = |c: &RpaChannel| {
+        let s = build_scale_factors_with_prefactor(c.eps_occ, c.eps_vir, omega, 2.0);
+        assert_eq!(c.b_ov.shape()[1], s.len());
+        s
+    };
+    (scale(chan_a), scale(chan_b))
 }
 
 #[cfg(test)]
