@@ -18,8 +18,79 @@
 
 use super::QuartetBlock;
 use crate::screening::SchwarzBounds;
+use ferric_core::memory::pool::{self, Reservation};
+use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ndarray::{Array2, CowArray, Ix2};
+
+// Memory planes of a derivative walk. Every buffer of a walk that grows with
+// the system is charged to the shared pool under `"{plane} <part>"`, `plane`
+// naming the contraction ("HF/KS gradient", "SCF Hessian 2e skeleton", "SCF
+// Hessian first-order Fock"):
+//
+// * `density copies` — operands the walk owns (rotated to the contracted
+//   basis, or re-laid-out from a non-standard layout): `nbf²` each
+//   ([`charge_density_copies`]);
+// * `shell-block density bound` — the `nsh²` screening tables of [`Weight`];
+// * `shell-pair work list` — the bra pairs of [`QuartetWalk`], `≤ nsh²/2`;
+// * `group partials` — one band of per-group partial results
+//   ([`charge_group_band`]).
+//
+// Charged after the build, as an accounting of a resident buffer: none of
+// them steers which quartets are computed, and the band width they set
+// changes no bit (partials are folded in group order). Per-worker scratch
+// (density tiles, the integral buffers) is bounded by the largest shell
+// quartet, not the system, and is not charged.
+
+/// Bytes of the `f64` matrices among `mats` that are owned copies (borrowed
+/// operands cost the walk nothing).
+pub(crate) fn owned_bytes<'r, 'm: 'r>(
+    mats: impl IntoIterator<Item = &'r CowArray<'m, f64, Ix2>>,
+) -> usize {
+    mats.into_iter()
+        .filter(|m| m.is_owned())
+        .map(|m| m.len() * std::mem::size_of::<f64>())
+        .sum()
+}
+
+/// Charge `bytes` of density copies a walk holds (see [`owned_bytes`]).
+pub(crate) fn charge_density_copies(plane: &str, bytes: usize) -> Result<Reservation, FerricError> {
+    pool::reserve_global(&format!("{plane} density copies"), bytes)
+}
+
+/// Width of the band of group partials a walk keeps live, and its charge.
+///
+/// `full` is the budget-derived width (never read from the thread count);
+/// the width is narrowed to what the pool has free, down to one partial,
+/// which is reserved outright: a pool that cannot hold one partial refuses
+/// by name. A width collapsed to one of `full > 1` is reported through
+/// [`ferric_core::memory::warn_width_collapsed`]. The width changes only how
+/// many partials are formed at once, never the fold order or a bit.
+pub(crate) fn charge_group_band(
+    plane: &'static str,
+    full: usize,
+    partial_bytes: usize,
+) -> Result<(usize, Reservation), FerricError> {
+    let label = format!("{plane} group partials");
+    let full = full.max(1);
+    let free = pool::global_available_bytes();
+    let want = free.map_or(full, |a| full.min(a / partial_bytes.max(1)).max(1));
+    let (width, charge) = match pool::try_reserve_global(&label, want.saturating_mul(partial_bytes))
+    {
+        Some(r) => (want, r),
+        None => (1, pool::reserve_global(&label, partial_bytes)?),
+    };
+    if width == 1 && full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            plane,
+            1,
+            full,
+            free.unwrap_or(0),
+            "its group partials are formed and folded one at a time (same result, less parallel)",
+        );
+    }
+    Ok((width, charge))
+}
 
 /// Index pairing of one product term of a [`Gamma`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +226,11 @@ impl<'a> Gamma<'a> {
     /// True when every term was dropped (Γ ≡ 0).
     pub(crate) fn is_zero(&self) -> bool {
         self.terms.is_empty()
+    }
+
+    /// Bytes of the operands this Γ holds as copies ([`owned_bytes`]).
+    pub(crate) fn owned_bytes(&self) -> usize {
+        owned_bytes(&self.mats)
     }
 
     /// The same Γ on the contraction-rotated basis of `r`: each operand `M`
@@ -423,6 +499,15 @@ pub(crate) enum Weight {
 }
 
 impl Weight {
+    /// Bytes of the shell-block tables.
+    fn bytes(&self) -> usize {
+        let n = match self {
+            Weight::Product { t, .. } => t.len(),
+            Weight::Linear { tj, tk } => tj.len() + tk.len(),
+        };
+        n * std::mem::size_of::<f64>()
+    }
+
     /// The largest `w` of any quartet.
     fn max(&self) -> f64 {
         let mx = |t: &Array2<f64>| t.iter().cloned().fold(0.0f64, f64::max);
@@ -489,17 +574,26 @@ pub(crate) struct QuartetWalk<'b> {
     cut: f64,
     pairs: Vec<(usize, usize)>,
     groups: Vec<std::ops::Range<usize>>,
+    /// The `shell-block density bound` and `shell-pair work list` planes,
+    /// held for the walk's lifetime.
+    _charges: [Reservation; 2],
 }
 
 impl<'b> QuartetWalk<'b> {
     /// The walk of `bounds` under `weight`, keeping `Q12·Q34·w ≥ cut`, in at
-    /// most `target_groups` groups.
+    /// most `target_groups` groups; its tables are charged under `plane`
+    /// (refused by name when the pool cannot hold them).
     pub(crate) fn new(
         bounds: &'b SchwarzBounds,
         weight: Weight,
         cut: f64,
         target_groups: usize,
-    ) -> Self {
+        plane: &str,
+    ) -> Result<Self, FerricError> {
+        let bound_charge = pool::reserve_global(
+            &format!("{plane} shell-block density bound"),
+            weight.bytes(),
+        )?;
         let q = &bounds.q;
         let nsh = q.nrows();
         let wmax = weight.max();
@@ -512,15 +606,22 @@ impl<'b> QuartetWalk<'b> {
                 }
             }
         }
+        let list_charge = pool::reserve_global(
+            &format!("{plane} shell-pair work list"),
+            pairs
+                .len()
+                .saturating_mul(std::mem::size_of::<(usize, usize)>()),
+        )?;
         let groups = balanced_groups(pairs.len(), target_groups);
-        QuartetWalk {
+        Ok(QuartetWalk {
             q,
             weight,
             wmax,
             cut,
             pairs,
             groups,
-        }
+            _charges: [bound_charge, list_charge],
+        })
     }
 
     /// Number of work groups.

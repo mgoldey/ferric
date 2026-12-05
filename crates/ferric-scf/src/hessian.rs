@@ -182,7 +182,7 @@
 //! functions). Against a first-derivative libint2 the engine constructors
 //! return a typed error; nothing panics.
 
-use crate::gradient::deriv_walk::{shell_block_max_into, symmetrize_max};
+use crate::gradient::deriv_walk::{self, shell_block_max_into, symmetrize_max};
 use crate::gradient::{
     build_energy_weighted_density, build_energy_weighted_density_uhf, Gamma, GammaScratch,
     QuartetBlock, QuartetWalk, Weight,
@@ -265,6 +265,10 @@ const HESS_2E_SCREEN: f64 = 1e-16;
 /// (2026-12-05, max |ΔG^x|): former single-max screen at 1e-14 9.7e-14,
 /// pairwise at 1e-14 4.8e-13, at this 1e-15 7.8e-15, at the same cost.
 const FOCK1_SCREEN: f64 = 1e-15;
+
+/// Memory-plane prefixes of the Hessian's four-centre walks (`deriv_walk`).
+const SKELETON_PLANE: &str = "SCF Hessian 2e skeleton";
+const FOCK1_PLANE: &str = "SCF Hessian first-order Fock";
 
 /// Integral threshold handed to `build_jk_with_pool` for the CPHF `G(D)` builds.
 const CPHF_JK_THRESH: f64 = 1e-14;
@@ -2161,20 +2165,27 @@ fn skeleton_hess_2e(
     if gam.is_zero() {
         return Ok(h);
     }
+    // Memory planes (`deriv_walk`): Γ's density copies (the rotated
+    // operands), the density bound, the work list and one band of
+    // `(3N, 3N)` group partials.
+    let _copies_charge = deriv_walk::charge_density_copies(SKELETON_PLANE, gam.owned_bytes())?;
     let walk = QuartetWalk::new(
         bounds,
         gam.weight(prep),
         HESS_2E_SCREEN,
         crate::reduce::TARGET_GROUPS,
-    );
-    let _pairs_charge = ferric_core::memory::pool::reserve_global(
-        "SCF Hessian 2e skeleton shell-pair work list",
-        walk.n_pairs()
-            .saturating_mul(std::mem::size_of::<(usize, usize)>()),
+        SKELETON_PLANE,
     )?;
     if walk.n_groups() == 0 {
         return Ok(h);
     }
+    let part_bytes = n3 * n3 * std::mem::size_of::<f64>();
+    let (width, _band_charge) = deriv_walk::charge_group_band(
+        SKELETON_PLANE,
+        walk.n_groups()
+            .min(crate::reduce::band_width(n3, crate::reduce::default_band_bytes())),
+        part_bytes,
+    )?;
     let (dims, offs, sh2at) = (
         prep.shell_dims(),
         prep.shell_offsets(),
@@ -2185,7 +2196,7 @@ fn skeleton_hess_2e(
         &mut h,
         walk.n_groups(),
         n3,
-        crate::reduce::default_band_bytes(),
+        width * part_bytes,
         |g| {
             let mut hp = Array2::<f64>::zeros((n3, n3));
             let (mut gbuf, mut vals) = (Vec::new(), Vec::new());
@@ -2377,6 +2388,11 @@ fn deriv1_g_matrices(
     specs: &[FockSpec<'_>],
 ) -> Result<Vec<Vec<Array2<f64>>>, FerricError> {
     if let Some(r) = crate::gradient::gradient_rotation(prep, op, bounds)? {
+        let nbf = prep.nbasis();
+        let _copies_charge = deriv_walk::charge_density_copies(
+            FOCK1_PLANE,
+            2 * specs.len() * nbf * nbf * std::mem::size_of::<f64>(),
+        )?;
         let rot: Vec<(Array2<f64>, Array2<f64>)> = specs
             .iter()
             .map(|sp| (r.forward(sp.coulomb), r.forward(sp.exchange)))
@@ -2410,18 +2426,23 @@ fn deriv1_g_matrices(
     }
     symmetrize_max(&mut tj);
     symmetrize_max(&mut tk);
+    // Memory planes (`deriv_walk`): the density bounds, the work list, the
+    // operands' layout copies and one band of stacked `(specs·3N·nbf²)` group
+    // partials. The accumulator `acc` and the returned matrices are the
+    // caller's first-order Fock plane (charged by the RI-K route's
+    // `reserve_cphf_phase`), not charged here.
     let walk = QuartetWalk::new(
         bounds,
         Weight::Linear { tj, tk },
         FOCK1_SCREEN,
         MAX_QUARTET_GROUPS,
-    );
-    let _pairs_charge = ferric_core::memory::pool::reserve_global(
-        "SCF Hessian first-order Fock shell-pair work list",
-        walk.n_pairs()
-            .saturating_mul(std::mem::size_of::<(usize, usize)>()),
+        FOCK1_PLANE,
     )?;
     let ops: Vec<FockOperands<'_>> = specs.iter().map(FockOperands::new).collect();
+    let _copies_charge = deriv_walk::charge_density_copies(
+        FOCK1_PLANE,
+        deriv_walk::owned_bytes(ops.iter().flat_map(|o| [&o.dj, &o.dk])),
+    )?;
     let (dims, offs, sh2at) = (
         prep.shell_dims(),
         prep.shell_offsets(),
@@ -2430,12 +2451,18 @@ fn deriv1_g_matrices(
     let mat_len = nbf * nbf;
     let mut acc = vec![0.0f64; nmat * mat_len];
     if walk.n_groups() > 0 {
-        let pool = EnginePool::from_fn(|| Engine::new_2e_deriv(op, prep, 1e-14))?;
         // Partials held at once: the band budget over the stacked partial size,
-        // never more than MAX_FOLD_PARTIALS (the band changes no bit).
-        let band = (crate::reduce::default_band_bytes()
-            / (nmat * mat_len * std::mem::size_of::<f64>()).max(1))
-        .clamp(1, crate::reduce::MAX_FOLD_PARTIALS);
+        // never more than MAX_FOLD_PARTIALS or the group count, narrowed to
+        // what the pool has free (the band changes no bit).
+        let part_bytes = nmat * mat_len * std::mem::size_of::<f64>();
+        let (band, _band_charge) = deriv_walk::charge_group_band(
+            FOCK1_PLANE,
+            (crate::reduce::default_band_bytes() / part_bytes.max(1))
+                .clamp(1, crate::reduce::MAX_FOLD_PARTIALS)
+                .min(walk.n_groups()),
+            part_bytes,
+        )?;
+        let pool = EnginePool::from_fn(|| Engine::new_2e_deriv(op, prep, 1e-14))?;
         let mut scratch = Vec::new();
         crate::reduce::grouped_deterministic_fold_columns(
             &mut acc,

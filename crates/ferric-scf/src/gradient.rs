@@ -62,6 +62,9 @@ const PAR_2E_PAIR_THRESHOLD: usize = 32;
 /// against 1e-13 .. 2.7e-12 for the former flat screen.
 const GRAD_2E_SCREEN: f64 = 1e-16;
 
+/// Memory-plane prefix of the four-centre gradient walk (`deriv_walk`).
+const GRAD_PLANE: &str = "HF/KS gradient";
+
 /// Below this many shell pairs the 1e-derivative loops run serially.
 const PAR_1E_PAIR_THRESHOLD: usize = 64;
 
@@ -144,25 +147,35 @@ pub(crate) fn par_twoelectron_gradient(
     let offs = prep.shell_offsets();
     let sh2at = prep.shell_to_atom();
 
+    // --- memory planes (`deriv_walk`): density copies, the shell-block
+    // density bound, the shell-pair work list (the former flat O(nsh⁴)
+    // quartet list is gone) and one band of (natoms, 3) group partials. Each
+    // is charged after its build, as an accounting of a resident buffer: none
+    // steers the serial/parallel choice below, and the band width changes no
+    // bit.
+    let _copies_charge = deriv_walk::charge_density_copies(GRAD_PLANE, gamma.owned_bytes())?;
     let walk = QuartetWalk::new(
         bounds,
         gamma.weight(prep),
         GRAD_2E_SCREEN * max_d,
         crate::reduce::TARGET_GROUPS,
-    );
-    // --- memory plane: the work list (one shell pair per entry; the former
-    // flat O(nsh⁴) quartet list is gone). Charged after the build, as an
-    // accounting of a resident buffer, never an admission gate that could
-    // steer the path choice below.
-    let _pairs_charge = ferric_core::memory::pool::reserve_global(
-        "HF/KS gradient shell-pair work list",
-        walk.n_pairs()
-            .saturating_mul(std::mem::size_of::<(usize, usize)>()),
+        GRAD_PLANE,
     )?;
     if walk.n_groups() == 0 {
         stage.end();
         return Ok(grad);
     }
+    // `grouped_deterministic_sum` sizes its band as if each partial were
+    // `nbf_r × nbf_r` (`nbf_r = natoms.max(2)`); the band handed to it below is
+    // exactly `width` of those, while the charge is the true `(natoms, 3)`.
+    let nbf_r = natoms.max(2);
+    let r_bytes = nbf_r * nbf_r * std::mem::size_of::<f64>();
+    let (width, _band_charge) = deriv_walk::charge_group_band(
+        GRAD_PLANE,
+        walk.n_groups()
+            .min(crate::reduce::band_width(nbf_r, crate::reduce::default_band_bytes())),
+        natoms * 3 * std::mem::size_of::<f64>(),
+    )?;
 
     // One group's partial, on engine `eng`.
     let run_group = |g: usize, eng: &mut Engine| {
@@ -197,8 +210,8 @@ pub(crate) fn par_twoelectron_gradient(
     crate::reduce::grouped_deterministic_sum(
         &mut grad,
         walk.n_groups(),
-        natoms.max(2),
-        crate::reduce::default_band_bytes(),
+        nbf_r,
+        width * r_bytes,
         |g| Ok(pool.with(|eng| run_group(g, eng))),
     )?;
     stage.end();
