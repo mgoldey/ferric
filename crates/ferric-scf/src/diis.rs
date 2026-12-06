@@ -376,9 +376,11 @@ fn dot(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
 fn unrolled_dot(x: &[f64], y: &[f64]) -> f64 {
     debug_assert_eq!(x.len(), y.len());
     let mut p = [0.0f64; 8];
-    let mut xc = x.chunks_exact(8);
-    let mut yc = y.chunks_exact(8);
-    for (xs, ys) in (&mut xc).zip(&mut yc) {
+    // Same lanes, same order as the `chunks_exact(8)` form: eight running
+    // partial sums over whole chunks, combined pairwise, then the tail.
+    let (xc, x_tail) = x.as_chunks::<8>();
+    let (yc, y_tail) = y.as_chunks::<8>();
+    for (xs, ys) in xc.iter().zip(yc) {
         for l in 0..8 {
             p[l] += xs[l] * ys[l];
         }
@@ -388,7 +390,7 @@ fn unrolled_dot(x: &[f64], y: &[f64]) -> f64 {
     acc += p[1] + p[5];
     acc += p[2] + p[6];
     acc += p[3] + p[7];
-    for (a, b) in xc.remainder().iter().zip(yc.remainder()) {
+    for (a, b) in x_tail.iter().zip(y_tail) {
         acc += a * b;
     }
     acc
@@ -438,7 +440,7 @@ fn linear_combination(c: &[f64], vs: &[&Array2<f64>]) -> Array2<f64> {
                     for (ci, src) in c.iter().zip(&srcs) {
                         let sc = &src[k0..k0 + oc.len()];
                         for (y, &x) in oc.iter_mut().zip(sc) {
-                            *y = *y + ci * x;
+                            *y += ci * x;
                         }
                     }
                 });
