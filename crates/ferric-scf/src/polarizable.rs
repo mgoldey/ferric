@@ -136,8 +136,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::site_basis::SiteBasis;
-use ndarray::Array2;
-use ndarray_linalg::Solve;
+use ndarray::{Array1, Array2, OwnedRepr};
+use ndarray_linalg::{FactorizeInto, LUFactorized, Solve};
 
 /// Thole damping parameter default for the exponential-density screening in
 /// `thole_screening` (Thole, Chem. Phys. 59, 341 (1981); van Duijnen &
@@ -198,7 +198,7 @@ pub struct PolarizableSite {
 
 /// Configuration for a set of Thole-damped polarizable sites. See the module
 /// doc for the full model.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PolarizableSites {
     /// The sites; `exclusions` index into this list.
     pub sites: Vec<PolarizableSite>,
@@ -385,13 +385,11 @@ fn permanent_field_at_sites(
     e_perm
 }
 
-/// Solve the dense Thole-damped induction system `B mu = e_ext` for the
-/// converged induced dipoles, given the total (QM + permanent) field at each
-/// site.
-fn solve_induction(
-    sites: &PolarizableSites,
-    e_total: &[[f64; 3]],
-) -> Result<Array2<f64>, FerricError> {
+/// LU factor of the dense Thole-damped induction matrix
+/// `B = diag(1/alpha) - T` (`(3N)x(3N)`), which depends only on the site
+/// positions, polarisabilities, exclusions and `thole_a` — never on the
+/// density. Built at the current BLAS thread count.
+fn thole_factor(sites: &PolarizableSites) -> Result<LUFactorized<OwnedRepr<f64>>, FerricError> {
     let n = sites.sites.len();
     let mut b = Array2::<f64>::zeros((3 * n, 3 * n));
     for (i, site) in sites.sites.iter().enumerate() {
@@ -426,13 +424,26 @@ fn solve_induction(
             }
         }
     }
-    let mut rhs = Array2::<f64>::zeros((3 * n, 1));
+    b.factorize_into()
+        .map_err(|e| FerricError::Lapack(format!("polarizable induction dense solve failed: {e}")))
+}
+
+/// Solve `B mu = e_total` against the factor from [`thole_factor`] for the
+/// converged induced dipoles, given the total (QM + permanent) field at each
+/// site. (`Solve::solve_into` on `B` is `factorize` + this `getrs`, so a
+/// factor reused across calls gives the bits a fresh factor would.)
+fn solve_induction(
+    lu: &LUFactorized<OwnedRepr<f64>>,
+    e_total: &[[f64; 3]],
+) -> Result<Array2<f64>, FerricError> {
+    let n = e_total.len();
+    let mut rhs = Array1::<f64>::zeros(3 * n);
     for (i, e) in e_total.iter().enumerate() {
         for a in 0..3 {
-            rhs[(3 * i + a, 0)] = e[a];
+            rhs[3 * i + a] = e[a];
         }
     }
-    let mu_flat = b.solve_into(rhs.column(0).to_owned()).map_err(|e| {
+    let mu_flat = lu.solve_into(rhs).map_err(|e| {
         FerricError::Lapack(format!("polarizable induction dense solve failed: {e}"))
     })?;
     let mut mu = Array2::<f64>::zeros((n, 3));
@@ -442,6 +453,86 @@ fn solve_induction(
         }
     }
     Ok(mu)
+}
+
+/// Geometry-only state of the Thole induction for one SCF: the p-shell site
+/// basis, the LU factor of the induction matrix and the permanent field at
+/// the sites. None of it depends on the density, so it is built once per
+/// geometry (beside the PCM/COSMO cavities in the SCF environment) and every
+/// iteration's [`induce_with`] pays only the QM field, one `getrs` and the
+/// Fock term.
+///
+/// The context keeps a copy of the `sites` and `ext` it was built from, and
+/// [`induce_with`] refuses any other pair: moving a site (an MM step of
+/// `optimize_qmmm`) or a permanent charge needs a new context, never a stale
+/// factor.
+pub struct InductionContext {
+    site_basis_p: SiteBasis,
+    sites: PolarizableSites,
+    ext: Option<ExternalPotential>,
+    lu: LUFactorized<OwnedRepr<f64>>,
+    e_perm: Vec<[f64; 3]>,
+}
+
+impl InductionContext {
+    /// Build the site basis (`l = 1` at `sites.dipole_zeta`), factor the
+    /// induction matrix (once, at the serial-section BLAS width) and
+    /// evaluate the permanent field. Errors for an empty site list (callers
+    /// skip polarizable embedding entirely then), for more than
+    /// `max_sites_dense` sites, or for a non-positive polarisability.
+    pub fn new(
+        sites: &PolarizableSites,
+        ext: Option<&ExternalPotential>,
+    ) -> Result<Self, FerricError> {
+        let n = sites.sites.len();
+        if n == 0 {
+            return Err(FerricError::General(
+                "polarizable::InductionContext: no sites (an empty site list is the \
+                 non-polarizable embedding; build no context)"
+                    .into(),
+            ));
+        }
+        check_dense_size("induce", sites)?;
+        let tuples: Vec<[f64; 4]> = sites
+            .sites
+            .iter()
+            .map(|s| [s.x, s.y, s.z, sites.dipole_zeta])
+            .collect();
+        let site_basis_p = SiteBasis::new(&tuples, 1)?;
+        let lu = {
+            let stage = ferric_core::timing::Stage::start("polarizable:factor_thole");
+            let lu = ferric_core::blas_threads::with_blas_threads(
+                ferric_core::blas_threads::opt_in_blas_threads(),
+                || thole_factor(sites),
+            );
+            stage.end();
+            lu?
+        };
+        Ok(Self {
+            site_basis_p,
+            sites: sites.clone(),
+            ext: ext.cloned(),
+            lu,
+            e_perm: permanent_field_at_sites(sites, ext),
+        })
+    }
+
+    /// The p-shell site basis the context was built with.
+    pub fn site_basis(&self) -> &SiteBasis {
+        &self.site_basis_p
+    }
+}
+
+fn check_dense_size(what: &str, sites: &PolarizableSites) -> Result<(), FerricError> {
+    let n = sites.sites.len();
+    if n > sites.max_sites_dense {
+        return Err(FerricError::General(format!(
+            "polarizable::{what}: {n} sites exceeds max_sites_dense = {} \
+             (dense (3N)x(3N) solve only in this phase — see the module doc)",
+            sites.max_sites_dense
+        )));
+    }
+    Ok(())
 }
 
 /// Fock-matrix contribution `V_ind_munu = -sum_i mu_i . field_integral_i`
@@ -545,10 +636,10 @@ fn build_v_induced(
 /// vec![], ..})` bit-identical to `None`).
 ///
 /// `site_basis_p` must be `SiteBasis::new(&sites_as_zeta_tuples, 1)` built
-/// from the SAME `sites.sites` in the SAME order (callers rebuild it once
-/// per SCF geometry, not once per iteration, since it depends only on
-/// geometry — mirrors how `ScfEnv`'s `cosmo_cavity`/`pcm_ctx` are built once
-/// outside the iteration loop).
+/// from the SAME `sites.sites` in the SAME order. This entry point factors
+/// the induction matrix on every call; a loop over densities at one geometry
+/// (the SCF) builds an [`InductionContext`] once and calls [`induce_with`],
+/// which gives the same bits at the same BLAS thread count.
 pub fn induce(
     mol: &Molecule,
     prep: &PreparedBasis,
@@ -557,33 +648,81 @@ pub fn induce(
     site_basis_p: &SiteBasis,
     d_total: &Array2<f64>,
 ) -> Result<InductionResult, FerricError> {
-    let n = sites.sites.len();
-    let nbasis = prep.nbasis();
-    if n == 0 {
-        return Ok(InductionResult {
-            dipoles: Array2::zeros((0, 3)),
-            e_pol: 0.0,
-            v_induced: Array2::zeros((nbasis, nbasis)),
-        });
+    if sites.sites.is_empty() {
+        return Ok(empty_induction(prep));
     }
-    if n > sites.max_sites_dense {
-        return Err(FerricError::General(format!(
-            "polarizable::induce: {n} sites exceeds max_sites_dense = {} \
-             (dense (3N)x(3N) solve only in this phase — see the module doc)",
-            sites.max_sites_dense
-        )));
-    }
-
-    let points: Vec<[f64; 3]> = sites.sites.iter().map(|s| [s.x, s.y, s.z]).collect();
-    let e_qm = electric_field_at_points(mol, prep, d_total, &points)?;
+    check_dense_size("induce", sites)?;
+    let lu = thole_factor(sites)?;
     let e_perm = permanent_field_at_sites(sites, ext);
+    induce_from_parts(mol, prep, sites, site_basis_p, &lu, &e_perm, d_total)
+}
+
+/// [`induce`] against a geometry-only [`InductionContext`] built for the
+/// same `sites` and `ext` (refused otherwise — see the context's doc).
+pub fn induce_with(
+    ctx: &InductionContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    ext: Option<&ExternalPotential>,
+    sites: &PolarizableSites,
+    d_total: &Array2<f64>,
+) -> Result<InductionResult, FerricError> {
+    if *sites != ctx.sites || ext != ctx.ext.as_ref() {
+        return Err(FerricError::General(
+            "polarizable::induce_with: the InductionContext was built for different sites \
+             or permanent charges (stale induction factor); build a new context"
+                .into(),
+        ));
+    }
+    induce_from_parts(
+        mol,
+        prep,
+        sites,
+        &ctx.site_basis_p,
+        &ctx.lu,
+        &ctx.e_perm,
+        d_total,
+    )
+}
+
+fn empty_induction(prep: &PreparedBasis) -> InductionResult {
+    let nbasis = prep.nbasis();
+    InductionResult {
+        dipoles: Array2::zeros((0, 3)),
+        e_pol: 0.0,
+        v_induced: Array2::zeros((nbasis, nbasis)),
+    }
+}
+
+fn induce_from_parts(
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    sites: &PolarizableSites,
+    site_basis_p: &SiteBasis,
+    lu: &LUFactorized<OwnedRepr<f64>>,
+    e_perm: &[[f64; 3]],
+    d_total: &Array2<f64>,
+) -> Result<InductionResult, FerricError> {
+    let n = sites.sites.len();
+    let points: Vec<[f64; 3]> = sites.sites.iter().map(|s| [s.x, s.y, s.z]).collect();
+    let e_qm = {
+        let stage = ferric_core::timing::Stage::start("polarizable:qm_field");
+        let e = electric_field_at_points(mol, prep, d_total, &points);
+        stage.end();
+        e?
+    };
     let e_total: Vec<[f64; 3]> = e_qm
         .iter()
         .zip(e_perm.iter())
         .map(|(a, b)| [a[0] + b[0], a[1] + b[1], a[2] + b[2]])
         .collect();
 
-    let dipoles = solve_induction(sites, &e_total)?;
+    let dipoles = {
+        let stage = ferric_core::timing::Stage::start("polarizable:induction_solve");
+        let mu = solve_induction(lu, &e_total);
+        stage.end();
+        mu?
+    };
 
     let mut e_pol = 0.0_f64;
     for i in 0..n {
@@ -593,7 +732,12 @@ pub fn induce(
                 + dipoles[(i, 2)] * e_total[i][2]);
     }
 
-    let v_induced = build_v_induced(prep, site_basis_p, sites.dipole_zeta, &dipoles)?;
+    let v_induced = {
+        let stage = ferric_core::timing::Stage::start("polarizable:fock_term");
+        let v = build_v_induced(prep, site_basis_p, sites.dipole_zeta, &dipoles);
+        stage.end();
+        v?
+    };
 
     Ok(InductionResult {
         dipoles,
@@ -615,14 +759,9 @@ pub fn mm_only_polarization_energy(
     if n == 0 {
         return Ok(0.0);
     }
-    if n > sites.max_sites_dense {
-        return Err(FerricError::General(format!(
-            "polarizable::mm_only_polarization_energy: {n} sites exceeds max_sites_dense = {}",
-            sites.max_sites_dense
-        )));
-    }
+    check_dense_size("mm_only_polarization_energy", sites)?;
     let e_perm = permanent_field_at_sites(sites, ext);
-    let dipoles = solve_induction(sites, &e_perm)?;
+    let dipoles = solve_induction(&thole_factor(sites)?, &e_perm)?;
     let mut e_pol = 0.0_f64;
     for i in 0..n {
         e_pol -= 0.5

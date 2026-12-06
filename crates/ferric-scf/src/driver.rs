@@ -68,11 +68,12 @@ pub(crate) struct ScfEnv<'a> {
     pub cosmo_cavity: Option<crate::cosmo::CosmoCavity>,
     /// IEF-PCM geometry setup; `None` when PCM is off.
     pub pcm_ctx: Option<ferric_pcm::PcmContext>,
-    /// Polarizable-embedding p-shell site basis (geometry-only; built once
-    /// from `config.polarizable.sites` at `config.polarizable.dipole_zeta`,
-    /// mirroring `cosmo_cavity`/`pcm_ctx`). `None` when polarizable
-    /// embedding is off OR configured with an empty site list.
-    pub polarizable_site_basis: Option<ferric_integrals::site_basis::SiteBasis>,
+    /// Polarizable-embedding geometry-only state (p-shell site basis at
+    /// `config.polarizable.dipole_zeta`, the factored Thole matrix and the
+    /// permanent field; built once, mirroring `cosmo_cavity`/`pcm_ctx`).
+    /// `None` when polarizable embedding is off OR configured with an empty
+    /// site list.
+    pub polarizable_site_basis: Option<crate::polarizable::InductionContext>,
     /// RSH SR/LR exchange fitters (ω > 0 only) — see `fock_assembly`.
     ///
     /// Behind a `RefCell` so the ONE pair that assembles the converged Fock can
@@ -366,14 +367,10 @@ pub(crate) fn prepare<'a>(
         .map(|pcfg| ferric_pcm::PcmContext::new(mol, pcfg))
         .transpose()?;
     let polarizable_site_basis = match config.polarizable.as_ref() {
-        Some(pol) if !pol.sites.is_empty() => {
-            let sites: Vec<[f64; 4]> = pol
-                .sites
-                .iter()
-                .map(|s| [s.x, s.y, s.z, pol.dipole_zeta])
-                .collect();
-            Some(ferric_integrals::site_basis::SiteBasis::new(&sites, 1)?)
-        }
+        Some(pol) if !pol.sites.is_empty() => Some(crate::polarizable::InductionContext::new(
+            pol,
+            config.external_potential.as_ref(),
+        )?),
         _ => None,
     };
     let ooc_budget = raw_budget(ctx, config.three_index_budget_bytes, xc_plan);
@@ -1517,7 +1514,7 @@ pub(crate) fn solvent_terms(
     config: &RhfConfig,
     cosmo_cavity: Option<&crate::cosmo::CosmoCavity>,
     pcm_ctx: Option<&ferric_pcm::PcmContext>,
-    polarizable_site_basis: Option<&ferric_integrals::site_basis::SiteBasis>,
+    polarizable_site_basis: Option<&crate::polarizable::InductionContext>,
     d_total: &Array2<f64>,
     focks: &mut [&mut Array2<f64>],
 ) -> Result<(f64, f64, f64, Option<Array2<f64>>), FerricError> {
@@ -1555,17 +1552,17 @@ pub(crate) fn solvent_terms(
     // `polarizable_none_is_bit_identical_to_plain_scf` and
     // `polarizable_empty_sites_is_bit_identical_to_plain_scf` in
     // `tests/qmmm_polarizable.rs`.
-    let (e_pol, induced_dipoles) = if let Some(site_basis_p) = polarizable_site_basis {
+    let (e_pol, induced_dipoles) = if let Some(pol_ctx) = polarizable_site_basis {
         let pol_cfg = config
             .polarizable
             .as_ref()
             .expect("polarizable_site_basis implies config.polarizable");
-        let ir = crate::polarizable::induce(
+        let ir = crate::polarizable::induce_with(
+            pol_ctx,
             mol,
             prep,
             config.external_potential.as_ref(),
             pol_cfg,
-            site_basis_p,
             d_total,
         )?;
         for f in focks.iter_mut() {
