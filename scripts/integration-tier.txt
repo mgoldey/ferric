@@ -108,5 +108,14 @@ ferric-scf        direct_split_screen
 ferric-scf        geom_restart
 ferric-cli        geom_resume_cli
 
+# ---- 7b. Analytic Hessian vs finite differences of the DF gradient -------
+# These difference the DF GRADIENT, so they are the tests that see gradient
+# noise from another lane: an explicit inverse of the fitting metric in the
+# DF-K gradient moved the gradient by 5e-11 Ha/Bohr and these by 100x (the
+# batch's Hessian regression). STO-3G with a large fitting basis is the
+# ill-conditioned case that shows it.
+ferric-scf        df_hessian_uhf  full_hessian_matches_fd_ch2_sto3g_ri_k full_hessian_matches_fd_nh2_sto3g_ri_jk
+ferric-scf        df_hessian_rik  full_hessian_matches_fd_of_df_gradient_sto3g
+
 # ---- 8. The mutation ledger matches the anchor registry ------------------
 ferric-core       lib  certificate::anchors::tests::mutation_ledger_matches_the_registry
