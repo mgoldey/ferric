@@ -228,10 +228,12 @@ let qk = s_ao.dot(&z);
 
 The two triangular solves apply $S_{\rm num}^{-1}$ without forming it.
 
-LinK's per-quartet screen uses the exchange pairings only:
+LinK's per-quartet screen, in the walk `ferric-scf/src/link_k.rs::LinkWalk::run`,
+uses the exchange pairings only:
 
-<!-- excerpt: ferric-scf/src/link_k.rs::build -->
+<!-- excerpt: ferric-scf/src/link_k.rs::LinkWalk::run -->
 ```rust
+let d_max_shell = crate::quartet_scatter::build_d_max_shell(self.prep, d);
 let screen = crate::quartet_scatter::DensityScreen::FourPairK(&d_max_shell);
 ```
 
@@ -242,6 +244,20 @@ threshold as that screen, so it drops only pairs no surviving quartet could
 need. `scatter_bra_pair_probed` debug-asserts that `FourPairK` is never paired
 with a mode that accumulates $J$, since it omits the two pairings the
 Coulomb contraction reads.
+
+The walk accumulates through the same K-only bra-pair digest as the direct
+$K$ builder, and its bra pairs are split into groups that depend on the pair
+list only, summed in group order, so $K$ has the same bits at any thread
+count. On a generally contracted basis the walk runs on the contraction-rotated
+shells of section @sec:direct-and-incremental-general-contraction:
+$K = T\,K'[T^{\mathsf T}DT]\,T^{\mathsf T}$. Inside an SCF, LinK also takes the
+incremental route of section @sec:direct-and-incremental: after the first
+iterations it builds $K[\Delta D]$ and adds it to the previous $K$. Its two
+screens bound the dropped part of $K[\Delta D]$ at the same threshold as for
+$K[D]$, so the incremental build is LinK to the threshold. COSX does not take
+the incremental route: its grid screens are not linear in the density, and
+$K[D_{\rm last}] + K[\Delta D]$ would differ from $K[D]$ by more than the SCF
+convergence threshold.
 
 ## CFMM {#link-cosx-cfmm-cfmm}
 

@@ -181,6 +181,19 @@ $B^{\mathsf T}B$. The exchange sum runs over 24 fixed auxiliary groups
 (`EXCHANGE_AUX_GROUPS`), so every bit of $K$ depends on $N_\text{aux}$ alone,
 not on the thread count.
 
+**K from a factor of the density.** The SCF hands `RsGdfK` a density, not
+orbitals. The Gamma builder factors it by an eigendecomposition,
+$D = X_+X_+^{\mathsf T} - X_-X_-^{\mathsf T}$ with $X_\pm = V\sqrt{|\lambda|}$
+over the eigenvalues of each sign above $10^{-11}\max|\lambda|$, and forms
+$K = \sum_\kappa\big[(B_\kappa X_+)(B_\kappa X_+)^{\mathsf T} - (B_\kappa X_-)(B_\kappa X_-)^{\mathsf T}\big]$
+over the same fixed groups. For $r$ kept columns this costs about
+$4N_\text{aux}n_\text{ao}^2r$ against $4N_\text{aux}n_\text{ao}^3$, and a
+density built from $n_\text{occ}$ orbitals has $r = n_\text{occ}$. The
+builder takes the density route instead when $D$ is not symmetric to
+rounding, the eigendecomposition fails, more than $3n_\text{ao}/4$ columns are
+kept, or the factor's scratch does not fit the budget. The Madelung term is
+added from $D$ on both routes.
+
 > **Verified equation {#eq:pbc-rsgdf-jk}** · J and K from one factor
 >
 > $J = B^{\mathsf T}(Bd)$ and $K = \sum_\kappa B_\kappa DB_\kappa^{\mathsf T}$ are the
@@ -320,7 +333,7 @@ proof script; both are listed as a registry gap.
 | 3 | LR on the half $\mathbf G$ sphere, chunked: aux and pair transforms, GEMMs | $n_\text{ao}^2N_\text{aux}N_{\mathbf G}$ | `aux_ft`, `pair_ft_chunked` |
 | 4 | $\mathbf G = 0$: $J2 \mathrel{-}= c_0qq^{\mathsf T}$, $J3 \mathrel{-}= c_0Sq^{\mathsf T}$ | $n_\text{ao}^2N_\text{aux}$ | `subtract_g0` |
 | 5 | $J2 = UsU^{\mathsf T}$, keep $s >$ `lindep`, $B = (J3\,W)^{\mathsf T}$ | $N_\text{aux}^3 + n_\text{ao}^2N_\text{aux}^2$ | `fit_with_metric` |
-| 6 | per SCF iteration: $J$, $K$ from $B$, plus $v_MSDS$ | $n_\text{ao}^3N_\text{aux}$ | `RsGdfJ`, `RsGdfK` |
+| 6 | per SCF iteration: $J$, $K$ from $B$, plus $v_MSDS$ | $n_\text{ao}^2N_\text{aux}r$ through the density factor ($n_\text{ao}^3N_\text{aux}$ on the density route) | `RsGdfJ`, `RsGdfK` |
 
 The $\mathbf G = 0$ bookkeeping is one function:
 
@@ -372,7 +385,7 @@ The fit is this part of `ferric-pbc/src/rsgdf.rs::fit_with_metric`:
             w[(r, c)] = evecs[(r, k)] * sc;
         }
     }
-    let bt = j3.dot(&w); // (n², nkeep)
+    let bt = with_blas_threads(opt_in_blas_threads(), || j3.dot(&w)); // (n², nkeep)
 ```
 
 | Code | Equation |
@@ -380,7 +393,7 @@ The fit is this part of `ferric-pbc/src/rsgdf.rs::fit_with_metric`:
 | `evals`, `evecs` | $s$, $U$ of $J2 = UsU^{\mathsf T}$ |
 | `keep` | the eigenvalues $s_\kappa >$ `lindep` |
 | `w` | $W = U_\text{kept}s_\text{kept}^{-1/2}$ |
-| `bt` | $J3\,W$; its transpose is $B$ |
+| `bt` | $J3\,W$; its transpose is $B$. The product runs at the serial-section BLAS thread count of section @sec:determinism-and-memory-blas-thread-counts |
 
 An auxiliary basis with no eigenvalue above `lindep` has no fitting power in
 the $\mathbf G = 0$-dropped kernel, and the build stops with that message.

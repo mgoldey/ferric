@@ -395,8 +395,14 @@ Python `jk`, `grad_jk` and `FockResponse` blocks, never rotate, and
 `FERRIC_GC_ROTATE` does not apply to them. The analytic gradient's four-centre derivative
 integrals are those of the rotated shells, contracted with the rotated
 densities: $T$ does not depend on the geometry and keeps every shell on its
-atom, so this is the same gradient. LinK, CFMM, the Hessian's
-second-derivative integrals and the periodic code use the unrotated basis.
+atom, so this is the same gradient. The analytic Hessian's four-centre
+second-derivative and first-order Fock integrals use the rotated shells in the
+same way. LinK runs its pair-list walk on the rotated shells, with its own
+significant-pair list and density pairs built from $D'$. The COSX kernel
+evaluates the three-centre potential integrals $A(g)$ on the rotated shells
+($\Phi' = T^{\mathsf T}\Phi$, $G = T\,G'$), while the grid values, the masks
+and the overlap fit stay on the parent functions. CFMM and the periodic code
+use the unrotated basis.
 `[scf] gc_rotation`
 (`RhfConfig::gc_rotation`, spelled exactly) selects the rotation, then
 `FERRIC_GC_ROTATE` when the key is unset (case and blanks ignored), then
@@ -566,7 +572,17 @@ The full rebuild every 8 iterations is
 `ferric-scf/src/driver.rs::INCREMENTAL_FULL_REBUILD_EVERY`, one value for
 the three drivers; nothing else, including a DIIS reset, forces one.
 
-Why is the open shell off by default? The doc comment of
+A pluggable $K$ builder has its own incremental schedule
+(`ferric-scf/src/fock_assembly.rs::pluggable_k_incremental_enabled`): the same
+iteration schedule and full rebuild every 8 iterations, for all six SCF
+variants, closed and open shell, and the same convergence gate as the
+closed-shell row above. It runs only for a builder whose screens bound the
+dropped part of $K[\Delta D]$ at $\tau_{\rm int}$ (`KBuilder::incremental_exact`).
+LinK qualifies. COSX does not: at its default screens
+$K[D_{n-1}] + K[\Delta D_n]$ differs from $K[D_n]$ by more than the screens
+allow, so COSX is always fed the full density.
+
+Why is the open-shell direct increment off by default? The doc comment of
 `ferric-scf/src/direct_jk.rs::open_shell_incremental_enabled` records the
 measurement: the open-shell increments reproduce a full
 rebuild, but the screen started rejecting quartets only once $\max|\Delta D|$

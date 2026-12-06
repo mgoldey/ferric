@@ -119,21 +119,20 @@ pairs that share one domain $D_{ij}$. It factors $V_{DD}$ once, whitens
 every distinct occupied of the group with one triangular solve (their
 strips side by side as the right-hand sides), and then
 forms one product per pair, with no explicit inverse. The product is the
-whole of the pair step. The excerpt is copied unchanged:
+whole of the pair step. The excerpt has the stage timers removed:
 
 <!-- excerpt: ferric-mp2/src/lmp2_direct.rs::fit_domain_group -->
 ```rust
-let g = if i == j {
-    w_i.t().dot(&w_i)
-} else {
-    w_i.t().dot(&ws.select(j, cij))
-};
+let w_i = ws.select(i, cij);
+let w_j = (i != j).then(|| ws.select(j, cij));   // no second copy for i == j
+// ...
+let g = w_i.t().dot(w_j.as_ref().unwrap_or(&w_i));
 ```
 
 | Code | Equation |
 |---|---|
 | `w_i` | $W_i$ restricted to the candidate columns $C_{ij}$ |
-| `ws.select(j, cij)` | $W_j$ on the same columns |
+| `w_j` | $W_j$ on the same columns; for $i = j$ the product reuses `w_i` |
 | `g` | $J_{ia,jb}$ over $a,b\in C_{ij}$, passed to the $\varepsilon$ mask of section @sec:amplitude-lmp2 (`mask_pair`) |
 
 Grouping by domain pays because pairs repeat domains, so one Cholesky

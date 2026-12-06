@@ -162,7 +162,14 @@ starts with the Hessian product:
 
 <!-- excerpt: ferric-mp2/src/zvector.rs::solve_zvector_with_imat -->
 ```rust
-let (az2, jz, kz) = az_product_with_jk(c, &z, jk, &zorb, pool.as_ref(), budget_bytes)?;
+let (az2, jz, kz) = az_product_with_jk(
+    c,
+    &z,
+    jk,
+    &zorb,
+    (pool.as_ref(), half.as_ref()),   // four-centre engines, or the fitted B C_o
+    budget_bytes,
+)?;
 let az = 0.5 * &az2;
 ```
 
@@ -190,13 +197,25 @@ Here `rhs` already holds $-X$. The code builds it with the minus sign so that
 the loop solves $\Delta z + Az = \mathrm{rhs}$ and returns the same $z$ as
 PySCF's CPHF driver, element for element.
 
-**Two details that change results.**
+**Three details that change results.**
 
 - The density $D^z$ is scaled by a power of two before the $J$ and $K$
   build, so that the integral screening sees a unit-scale density. A power
   of two is exact in floating point, so only the screening changes. Without
   it, the screening threshold is absolute and discards a growing share of the
   coupling as $z$ shrinks.
+- On the density-fitted route, $J[D^z]$ and $K[D^z]$ are built from a
+  factor of $D^z$, not from $D^z$ itself. The response density has rank at
+  most $n_o$: $D^z = XC_o^{\mathsf T} + C_oX^{\mathsf T}$ with
+  $X = C_v z$ (`response_factor`). The solver forms the half-transformed
+  fitted tensor $\sum_\nu B^P_{\mu\nu}C_{\nu i}$ once per solve
+  (`ResponseJk::occupied_half_transform`), and each iteration contracts it
+  with $X$ (`ResponseJk::jk_factored`). $K$ then costs
+  $O(N_{\mathrm{aux}}N^2n_o)$ per build instead of
+  $O(N_{\mathrm{aux}}N^3)$, and equals the density-path $K$ to rounding.
+  The four-centre route builds from $D^z$. The U-RI-MP2 Z-vector does the
+  same once per spin; OO-RI-MP2, whose response density has full rank, does
+  not.
 - The $J$ and $K$ of the converged $z$ are returned with the solution
   (`corr_jk`). The gradient assembly needs $J$ and $K$ of the relaxed
   correlation density, and by linearity those are the right-hand side's

@@ -577,21 +577,26 @@ exact:
 <!-- excerpt: ferric-scf/src/hessian.rs::rhf_hessian_parts_with -->
 ```rust
 let mut two_electron = match (&rij, &rik) {
-    (None, None) => {
-        let gam = |mu, nu, la, sg| gamma(d, mu, nu, la, sg);
-        skeleton_hess_2e(prep, op, bounds, natoms, max_abs(d), &gam)?
-    }
+    (None, None) => skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::rhf(d), band_bytes)?,
     (Some(_), None) => {
-        let gam_k = |mu, nu, la, sg| -0.25 * d[(mu, la)] * d[(nu, sg)];
-        skeleton_hess_2e(prep, op, bounds, natoms, max_abs(d), &gam_k)?
+        let gam_k = Gamma::new().exchange(-0.25, d, d);   // Gamma_K
+        skeleton_hess_2e(prep, op, bounds, natoms, &gam_k, band_bytes)?
     }
     (None, Some(_)) => {
-        let gam_j = |mu, nu, la, sg| 0.5 * d[(mu, nu)] * d[(la, sg)];
-        skeleton_hess_2e(prep, op, bounds, natoms, max_abs(d), &gam_j)?
+        let gam_j = Gamma::new().coulomb(0.5, d, d);      // Gamma_J
+        skeleton_hess_2e(prep, op, bounds, natoms, &gam_j, band_bytes)?
     }
     (Some(_), Some(_)) => Array2::<f64>::zeros((3 * natoms, 3 * natoms)),
 };
 ```
+
+`Gamma` (`ferric-scf/src/gradient/deriv_walk.rs::Gamma`) stores $\Gamma$ as a
+sum of products $c\,A_{\mu\nu}B_{\lambda\sigma}$ (Coulomb pairing) and
+$c\,A_{\mu\lambda}B_{\nu\sigma}$ (exchange pairing); `Gamma::rhf(d)` is
+$\tfrac12D_{\mu\nu}D_{\lambda\sigma} - \tfrac14D_{\mu\lambda}D_{\nu\sigma}$.
+`band_bytes` is the memory band of the walk's group partials, from the run's
+budget; it sets how many partials exist at once and never the order in which
+they are summed.
 
 | Arm | What stays four-centre |
 |---|---|
@@ -1136,9 +1141,14 @@ the stability analysis of section @sec:stability surfacing inside the Hessian.
 
 The coordinates run in lockstep blocks: each iteration builds $G$ for every
 still-running coordinate in one four-centre quartet pass. The block length
-is a function of the basis size alone
-(`ferric-scf/src/hessian.rs::cphf_block_len`, a 32 MiB budget of stacked
-response matrices), so the blocking is the same for every thread count. For UHF the $\alpha$ and $\beta$ rotations are one coupled
+(`ferric-scf/src/hessian.rs::cphf_block`) is the number of coordinates whose
+$N \times N$ matrices (those the $J/K$ pass returns, and an accumulator stack
+of the same size) fit the memory band of the run's budget, at most the $3N_{\mathrm{atoms}}$
+coordinates there are, narrowed to what the memory pool has free, and at least
+one. It never reads the thread count. Each coordinate runs the same conjugate
+gradient recurrence at any block length; the block's densities are screened
+together in the quartet pass, so the block length moves the response only at
+the rounding of $J$ and $K$. For UHF the $\alpha$ and $\beta$ rotations are one coupled
 system, because the Coulomb term of $G_\sigma$ carries both spins; the solver
 stacks the two blocks into one vector.
 

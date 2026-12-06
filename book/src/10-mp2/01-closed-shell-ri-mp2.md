@@ -237,7 +237,7 @@ are called $O$, $V$, $N$ and $X$.
 | 1 | $V_{PQ} = (P\vert Q)$, then $M$ | $N_{\mathrm{aux}}^3$ | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` |
 | 2 | $(P\vert ia) = \sum_{\mu\nu} C_{\mu i}\,(P\vert \mu\nu)\,C_{\nu a}$ | $N_{\mathrm{aux}} N^2 n_o + N_{\mathrm{aux}} N n_o n_v$ | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band_budgeted` |
 | 3 | $B^P_{ia} = \sum_Q M_{PQ}\,(Q\vert ia)$ | $N_{\mathrm{aux}}^2 n_o n_v$ | same function, same pass |
-| 4 | $(ia\vert jb) = \sum_P B^P_{ia}B^P_{jb}$ and the energy | $\tfrac12 n_o(n_o+1)\,n_v^2 N_{\mathrm{aux}}$ | `ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu` (the GEMM), `ferric-mp2/src/rimp2.rs::spin_components_from_blocks` (the pair loop), `ferric-mp2/src/rimp2.rs::pair_energy` |
+| 4 | $(ia\vert jb) = \sum_P B^P_{ia}B^P_{jb}$ and the energy | $\tfrac12 n_o(n_o+1)\,n_v^2 N_{\mathrm{aux}}$ | `ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width` (the GEMM), `ferric-mp2/src/rimp2.rs::pair_partial` (the pair loop), `ferric-mp2/src/rimp2.rs::pair_energy` |
 
 The driver that calls them in order is
 `ferric-mp2/src/rimp2.rs::ri_mp2_spin_components`.
@@ -277,12 +277,12 @@ needs:
 $$ G^{(i)}_{a,\,jb} = \sum_P B^P_{ia} B^P_{jb}, \qquad j \ge i . $$
 
 The GEMM is a closure in
-`ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu`; the pair
-loop that consumes it is `ferric-mp2/src/rimp2.rs::pair_partials_from_blocks`,
+`ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width`; the pair
+loop that consumes it is `ferric-mp2/src/rimp2.rs::pair_partial`,
 reached through `ferric-mp2/src/rimp2.rs::spin_components_from_blocks`.
 The closure builds $G^{(i)}$ from the $j \ge i$ tail of $B$:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width -->
 ```rust
 let b_i = b_ov.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
 let b_tail = b_ov.slice(ndarray::s![.., i * nvir..]);
@@ -292,7 +292,7 @@ b_i.t().dot(&b_tail)
 The loop calls it once per occupied $i$ (`pair_block(i)`) and weights each
 pair:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partials_from_blocks -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partial -->
 ```rust
 let g_i = pair_block(i);
 
@@ -314,7 +314,7 @@ for j in i..nocc {
 | `b_tail` | $B^P_{jb}$ for $j \ge i$ |
 | `g_i` | $G^{(i)}_{a,jb} = (ia\vert jb)$, $j \ge i$ |
 | `fac` | the weight of (@eq:mp2-cs-unique-pairs): 1 on the diagonal, 2 off it |
-| `(e_os_i, e_ss_i)` | the partial sums of one $i$ task; the $(0..n_o)$ range runs in parallel and the partials are added in order of $i$ |
+| `(e_os_i, e_ss_i)` | the partial sums of one $i$ task; the $i$ tasks run in parallel waves and the partials are added in order of $i$ |
 
 Three points about this loop:
 
@@ -325,7 +325,9 @@ Three points about this loop:
   the occupied orbitals, $O$" (chapter 4, section 4.2). A batch over a
   virtual index would give many narrow products instead.
 - **The occupied index is also the parallel index.** Each $i$ is one task,
-  and BLAS runs single-threaded inside it.
+  and BLAS runs single-threaded inside it. The tasks run in waves
+  (`ferric-mp2/src/worker_width.rs::ordered_waves`) whose length is the number
+  of $G^{(i)}$ blocks the memory budget holds, capped at the pool size.
 - **Only pairs $j \ge i$ are visited.** `b_tail` starts at column $i n_v$,
   so the block for $j < i$ is never computed. The off-diagonal pairs carry
   weight 2, which is equation (@eq:mp2-cs-unique-pairs) below.
@@ -411,7 +413,9 @@ it.
 
 - Each $i$ task returns its partial sums, and the partials are added in
   order of $i$ on one thread (the last lines of
-  `ferric-mp2/src/rimp2.rs::spin_components_from_blocks`).
+  `ferric-mp2/src/rimp2.rs::spin_components_from_blocks`). The order does not
+  depend on the wave length, so a budget that narrows the energy loop does not
+  change the bits.
 - The auxiliary chunk width of the transform is a function of the memory
   budget and the problem size only
   (`ferric-mp2/src/rimp2.rs::mo_stream_chunk_for`). The dressing step
@@ -428,14 +432,17 @@ digits, and two runs at the same budget are bit-identical.
 |---|---|---|
 | Raw AO tensor $(P\vert \mu\nu)$ | $N_{\mathrm{aux}} N^2$ in core, or one block when spilled | until the transform finishes; then dropped |
 | $B_{ov}$ | $N_{\mathrm{aux}} n_o n_v$ | whole energy evaluation |
-| $G^{(i)}$ | at most $n_o n_v^2$ per worker thread | one $i$ task |
+| $G^{(i)}$ | at most $n_o n_v^2$ per concurrent $i$ task | one $i$ task |
 | $M$, $V$ | $N_{\mathrm{aux}}^2$ each | whole energy evaluation |
 
 The raw AO tensor is the largest entry: $n_o + n_v \le N$, so
 $n_o n_v \le N^2/4$. The budget is resolved once by `ferric-mp2/src/rimp2.rs::eri3_budget_bytes`.
 `ferric-mp2/src/rimp2.rs::check_mo_side_alloc` refuses a run whose $B_{ov}$
-cannot fit, before the AO tensor and $B_{ov}$ are allocated. The
-four-index integrals are never stored.
+and one $G^{(i)}$ block cannot fit, before the AO tensor and $B_{ov}$ are
+allocated. What the budget leaves above that floor sets how many $G^{(i)}$
+blocks are alive at once. Neither the verdict nor that width reads the thread
+count, so a job admitted on one thread is admitted on six. The four-index
+integrals are never stored.
 
 ## Options that change the equation {#closed-shell-ri-mp2-options-change-equation}
 
