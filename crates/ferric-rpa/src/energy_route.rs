@@ -136,7 +136,10 @@ impl RpaEnergyRoute {
 
 /// Why `config` must keep the static-eigenbasis route, decided from the
 /// configuration alone; `None` when the aux-basis log-det route may run.
-fn static_route_required(config: &PdepRpaConfig, n_atoms: usize) -> Option<&'static str> {
+pub(crate) fn static_route_required(
+    config: &PdepRpaConfig,
+    n_atoms: usize,
+) -> Option<&'static str> {
     if config.need_eigenvalues_freq {
         Some("the caller asked for the per-frequency eigenvalues")
     } else if config.need_inv_dielectric_freq {
