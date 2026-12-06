@@ -11,6 +11,25 @@
 //! The CI vector is compared through two fixed pseudo-random projections
 //! `|c · w|` (the overall sign of an eigenvector is arbitrary): a vector that
 //! moved by `δ` moves each projection by about `δ`.
+//!
+//! The recorded numbers come from one machine and OpenBLAS build. By default
+//! the comparison uses the CROSS-MACHINE bars: energy to 1e-10 Ha,
+//! projections to 1e-8, iterations within one. Derivation: another CPU or
+//! BLAS build reorders the long sums, which can move the point where the
+//! residual crosses `conv_thresh` = 1e-9 by an iteration; two solves that
+//! both stop at residual r < 1e-9 hold eigenvectors within r/Δ of the exact
+//! one (Δ, the gap to the next root of the M_s = 0 sector, is the lowest
+//! excitation of water, singlet or triplet, about 7 eV ≈ 0.26 Ha, so
+//! r/Δ < 4e-9 ≤ 1e-8) and energies within r²/Δ ≪ 1e-10. The bar 1e-10 Ha is the
+//! same-root bar `check_same_root` already uses. A schedule defect (a dropped
+//! or stale entry of the incremental projected matrix, a wrong collapse) moves
+//! the energy by far more. Set `FERRIC_DAVIDSON_BIT_EXACT=1` for the original
+//! refactor bars (1e-12 and the exact iteration count): the check to run on
+//! the machine that recorded the anchors.
+//!
+//! Mutation (seen to fail, 2026-12-05, default bars): skipping the first row
+//! of each new projected-matrix column in `davidson::push_column`
+//! (`.enumerate().skip(1)`).
 
 use ferric_ci::{run_cas_ci, CasCiConfig, CasCiResult};
 use ferric_core::mol::Molecule;
@@ -94,24 +113,40 @@ struct Anchor {
     p: [f64; 2],
 }
 
+/// `(energy bar, projection bar, iteration slack)`: the refactor bars under
+/// `FERRIC_DAVIDSON_BIT_EXACT=1`, else the cross-machine ones (module doc).
+fn bars() -> (f64, f64, usize) {
+    if std::env::var("FERRIC_DAVIDSON_BIT_EXACT").is_ok_and(|v| v == "1") {
+        (1e-12, 1e-12, 0)
+    } else {
+        (1e-10, 1e-8, 1)
+    }
+}
+
 fn check(tag: &str, r: &CasCiResult, a: &Anchor) {
     let p = projections(&r.ci_vector);
     println!(
         "ANCHOR {tag}: e={:.17e} iters={} conv={} p0={:.17e} p1={:.17e}",
         r.e_total, r.iterations, r.converged, p[0], p[1]
     );
+    let (e_bar, p_bar, it_slack) = bars();
     assert!(r.converged, "{tag}: not converged");
     assert!(
-        (r.e_total - a.e).abs() < 1e-12,
-        "{tag}: e {} vs {}",
+        (r.e_total - a.e).abs() < e_bar,
+        "{tag}: e {} vs {} (bar {e_bar:e})",
         r.e_total,
         a.e
     );
-    assert_eq!(r.iterations, a.iters, "{tag}: iteration count moved");
+    assert!(
+        r.iterations.abs_diff(a.iters) <= it_slack,
+        "{tag}: iteration count moved: {} vs recorded {} (slack {it_slack})",
+        r.iterations,
+        a.iters
+    );
     for k in 0..2 {
         assert!(
-            (p[k] - a.p[k]).abs() < 1e-12,
-            "{tag}: projection {k} {} vs {}",
+            (p[k] - a.p[k]).abs() < p_bar,
+            "{tag}: projection {k} {} vs {} (bar {p_bar:e})",
             p[k],
             a.p[k]
         );
