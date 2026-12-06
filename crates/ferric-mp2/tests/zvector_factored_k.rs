@@ -14,8 +14,9 @@
 //! (same iteration count).
 //!
 //! Mutation seen to fail (2026-12-05): the closed-shell half transform taken
-//! of the occupied block shifted by one orbital (`c[:, 1..nocc+1]`): the
-//! closed-shell gradient moves by O(1e-2) Ha/Bohr.
+//! of the occupied block shifted by one orbital (`c[:, 1..nocc+1]`): water
+//! fc0 takes 11 coupling builds against the density path's 10 (the first
+//! assertion it reaches).
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

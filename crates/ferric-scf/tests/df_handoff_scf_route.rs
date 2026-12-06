@@ -12,14 +12,14 @@
 //!   (at least one: reachability) and converge to the same energy, density
 //!   and Fock bits. Mutation seen to fail (2026-12-05): `attempts_cholesky`
 //!   declining while a hand-off captures the metric (the old gate): the
-//!   pair-major count differs (left 0, right 1).
+//!   pair-major count differs (water RHF: 1 without, 0 with).
 //! * `certified_metric_gradient_is_the_eigh_decided_one_bitwise`: the DF-JK
 //!   gradient with the shifted-Cholesky certificate computes no `eigh` and is
 //!   bit for bit the gradient whose `eigh` decided the same full-rank route
 //!   (`FERRIC_DFK_METRIC=eigh`); both take the Cholesky route. Mutation seen
 //!   to fail (2026-12-05): a certified metric sent to the eigenbasis route
-//!   (`keeps_every_mode` false for it): the Cholesky-route counter and the
-//!   bits differ.
+//!   (`keeps_every_mode` false for it) fails on the `eigh` counter (it then
+//!   diagonalises, 1 vs 0).
 
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
