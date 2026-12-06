@@ -32,6 +32,8 @@ use ferric_scf::rohf::{
 use ferric_scf::screening::SchwarzBounds;
 use ndarray::{s, Array2, Axis};
 
+mod guess_insensitivity;
+
 const AUX: &str = "def2-universal-jkfit";
 
 struct Xorshift64(u64);
@@ -731,24 +733,43 @@ fn screened_fxc_hvp_matches_fd_oh_uks_pbe() {
     );
 }
 
+/// NH2 (²B₁): the UKS Newton-vs-DIIS system. Not OH: OH's ²Π hole can point
+/// anywhere normal to the bond, the orientations differ only by the grid's
+/// anisotropy (~3e-6 Ha on the default grid), and Newton and DIIS can land
+/// on different ones, 30x the 1e-7 bar below (fix-roksfix, fix-testfix,
+/// perf-2026-12-05). NH2 has one ground state
+/// (`open_shell_newton_reference_is_guess_insensitive`).
+const NH2: &str = "3\nNH2\nN 0.000000 0.000000 0.000000\nH 0.000000 0.803611 -0.634654\nH 0.000000 -0.803611 -0.634654\n";
+
+/// The SCF settings of `open_shell_newton_matches_diis` (DIIS).
+fn open_shell_cfg(xc: &str, hybrid: bool) -> RhfConfig {
+    let mut c = RhfConfig::default()
+        .with_xc(xc)
+        .with_energy_conv(1e-9)
+        .with_density_conv(1e-7)
+        .with_max_iter(200)
+        .with_df_j_aux(AUX);
+    c.df_k_aux = hybrid.then(|| AUX.into());
+    c
+}
+
 /// UKS / ROKS Newton with the screened polarized f_xc response: the energy
 /// equals DIIS's to 1e-7 Ha (as `open_shell_newton_fitted_response`), and
-/// every f_xc response is screened (no dense kernel built). ROKS uses H2 ³Σ
-/// (the system that `open_shell_newton_fitted_response` shows ROKS Newton
-/// converging on; NH2/OH ROKS Newton does not converge, before or after).
+/// every f_xc response is screened (no dense kernel built). UKS runs on NH2
+/// (see [`NH2`]); ROKS uses H2 ³Σ (the system that
+/// `open_shell_newton_fitted_response` shows ROKS Newton converging on;
+/// NH2/OH ROKS Newton does not converge, before or after).
+///
+/// Mutation (seen to fail, 2026-12-05): routing `polarized_fxc_response`
+/// past the screened build to the dense store (`.filter(|_| false)` on
+/// `x.polarized_fxc(..)`) fails "a dense f_xc kernel was built".
 fn open_shell_newton_matches_diis(xyz: &str, mult: usize, xc: &str, hybrid: bool, rohf: bool) {
     let mol = Molecule::parse_xyz(xyz, 0, mult).unwrap();
     let prep = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let ctx = ParallelContext::default();
-    let mut cfg_diis = RhfConfig::default()
-        .with_xc(xc)
-        .with_energy_conv(1e-9)
-        .with_density_conv(1e-7)
-        .with_max_iter(200)
-        .with_df_j_aux(AUX);
-    cfg_diis.df_k_aux = hybrid.then(|| AUX.into());
+    let cfg_diis = open_shell_cfg(xc, hybrid);
     let mut cfg_newton = cfg_diis.clone();
     cfg_newton.newton_trigger = 1e-2;
     let solve = |cfg: &RhfConfig| {
@@ -783,13 +804,40 @@ fn open_shell_newton_matches_diis(xyz: &str, mult: usize, xc: &str, hybrid: bool
 }
 
 #[test]
-fn uks_newton_screened_fxc_matches_diis_oh_pbe() {
-    open_shell_newton_matches_diis(OH, 2, "PBE", false, false);
+fn uks_newton_screened_fxc_matches_diis_nh2_pbe() {
+    open_shell_newton_matches_diis(NH2, 2, "PBE", false, false);
 }
 
 #[test]
-fn uks_newton_screened_fxc_matches_diis_oh_b3lyp() {
-    open_shell_newton_matches_diis(OH, 2, "B3LYP", true, false);
+fn uks_newton_screened_fxc_matches_diis_nh2_b3lyp() {
+    open_shell_newton_matches_diis(NH2, 2, "B3LYP", true, false);
+}
+
+/// The guard behind the 1e-7 Newton-vs-DIIS bar: UKS on NH2 with the same
+/// functional, basis and fitting reaches one energy from the MINAO guess and three 1e-6
+/// perturbations of it, to 1e-10 Ha.
+///
+/// Mutation (seen to fail, 2026-12-05): OH in place of NH2 spreads by
+/// about 1e-6 Ha and fails (fix-testfix notes).
+#[test]
+fn open_shell_newton_reference_is_guess_insensitive() {
+    let mol = Molecule::parse_xyz(NH2, 0, 2).unwrap();
+    let bs = basis::bundled("cc-pvdz").unwrap();
+    let prep = PreparedBasis::new(&mol, &bs).unwrap();
+    let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+    let ctx = ParallelContext::default();
+    let d0 = ferric_scf::guess::minao_projection_guess(&mol, &prep, &bs).unwrap();
+    guess_insensitivity::assert_guess_insensitive("UKS NH2 B3LYP", &d0, 1e-10, |d| {
+        // Converged far below the bar (energy 1e-12, density 1e-10), so the
+        // spread measures the stationary point, not where each run stopped.
+        let c = open_shell_cfg("B3LYP", true)
+            .with_energy_conv(1e-12)
+            .with_density_conv(1e-10)
+            .with_init_guess_density(d);
+        let r = ferric_scf::uhf::solve_uhf(&ctx, &mol, &prep, &bounds, &c).unwrap();
+        assert!(r.converged);
+        r.energy
+    });
 }
 
 #[test]
@@ -934,11 +982,14 @@ fn uks_stability_fxc_is_dense_when_it_fits_else_screened_else_refused() {
     let x: &dyn ferric_dft::xc_trait::UksXcContribution = &ksu;
     let sys = (&mol, &prep, &cfg, "PBE");
 
-    let (f, tier) =
-        dense_first_polarized_fxc_response(Some(x), sys, (&half, &half), None).unwrap();
+    let (f, tier) = dense_first_polarized_fxc_response(Some(x), sys, (&half, &half), None).unwrap();
     assert_eq!(tier, FxcTier::Dense, "with room the dense store is used");
     let store = FxcKernelStore::build(&mol, &prep, &grid, "PBE", None, &half, &half).unwrap();
-    assert_eq!(f(&dd, &dd), store.response()(&dd, &dd), "dense tier = the store");
+    assert_eq!(
+        f(&dd, &dd),
+        store.response()(&dd, &dd),
+        "dense tier = the store"
+    );
 
     let (f, tier) =
         dense_first_polarized_fxc_response(Some(x), sys, (&half, &half), Some(1)).unwrap();
@@ -949,7 +1000,11 @@ fn uks_stability_fxc_is_dense_when_it_fits_else_screened_else_refused() {
     );
     let screened =
         ferric_scf::rohf::polarized_fxc_response(&ksu, sys, (&half, &half), None).unwrap();
-    assert_eq!(f(&dd, &dd), screened(&dd, &dd), "screened tier = the SCF's response");
+    assert_eq!(
+        f(&dd, &dd),
+        screened(&dd, &dd),
+        "screened tier = the SCF's response"
+    );
 
     let err = dense_first_polarized_fxc_response(None, sys, (&half, &half), Some(1))
         .err()
