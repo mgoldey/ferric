@@ -194,23 +194,6 @@ fn dielectric_apply(
     }
 }
 
-/// ε̃(iω)·V (naux × m) with the χ₀ backend `laplace` selects: the operator
-/// form, not the projected m × m matrix [`dielectric_apply`] returns. The
-/// paneled Lanczos assembly needs it for any panel narrower than naux.
-fn dielectric_operator_apply(
-    v_mat: &Array2<f64>,
-    b_ov: &Array2<f64>,
-    eps_occ: &[f64],
-    eps_vir: &[f64],
-    omega: f64,
-    laplace: Option<&ferric_quadrature::LaplaceQuadrature>,
-) -> Array2<f64> {
-    match laplace {
-        None => sternheimer::dielectric_apply(v_mat, b_ov, eps_occ, eps_vir, omega),
-        Some(q) => laplace_chi0::dielectric_apply_laplace(v_mat, b_ov, eps_occ, eps_vir, omega, q),
-    }
-}
-
 /// Build an atom-localized seed for Davidson in the dressed aux basis.
 ///
 /// For each atom A, constructs:
@@ -1097,39 +1080,21 @@ pub(crate) fn run_pdep_rpa_eigensolve(
             // with the naux-wide identity seed collapses to a single dense
             // eigh of A = ε̃(0) = I + Π. Assembles A in column-panels so the
             // matvec never materializes the whole naux-wide block at once.
-            let nov = nocc * nvir;
             // Same χ₀ backend as the Davidson arm and the open-shell Lanczos
             // arm: with `Chi0Backend::Laplace` the static ε̃(0) being
-            // diagonalized is the Laplace one, not the dense one.
-            let laplace_q = laplace_for_davidson.as_ref();
-            let lz = match laplace_q {
-                // Dense χ₀: one SYRK of B∘S(0) (lanczos::full_rank_dense_static_eigs).
-                None => lanczos::full_rank_dense_static_eigs(
-                    b_ov_ref,
-                    (eps_occ_ref, eps_vir_ref),
-                    naux,
-                    config.memory_budget_bytes,
-                )?,
-                Some(_) => {
-                    let matvec = |v: &Array2<f64>| -> Array2<f64> {
-                        dielectric_operator_apply(
-                            v,
-                            b_ov_ref,
-                            eps_occ_ref,
-                            eps_vir_ref,
-                            0.0,
-                            laplace_q,
-                        )
-                    };
-                    lanczos::run_lanczos_full_rank_budgeted(
-                        naux,
-                        nov,
-                        matvec,
-                        naux,
-                        config.memory_budget_bytes,
-                    )?
-                }
-            };
+            // diagonalized is the Laplace one, not the dense one. Either way
+            // one SYRK of B∘s(0) (lanczos::full_rank_static_eigs).
+            let scale = laplace_chi0::static_scale_factors(
+                eps_occ_ref,
+                eps_vir_ref,
+                4.0,
+                laplace_for_davidson.as_ref(),
+            )?;
+            let lz = lanczos::full_rank_static_eigs(
+                &[(b_ov_ref, &scale)],
+                naux,
+                config.memory_budget_bytes,
+            )?;
             davidson::DavidsonResult {
                 eigenvalues: lz.eigenvalues,
                 eigenvectors: lz.eigenvectors,
@@ -2222,27 +2187,14 @@ fn u_pdep_rpa_core(
     let davidson_result = match (config.eigensolver, lap_for_solver) {
         (Eigensolver::Lanczos, lap_opt) => {
             // Full-rank identity seed → single dense eigh of the spin-summed
-            // ε̃_U(0) = I + Π_α + Π_β, assembled in column-panels to cap the
-            // matvec's transient footprint (see run_lanczos_full_rank; closed-
-            // shell arm for the memory rationale). Eigenpairs match the prior
-            // identity-seed Lanczos to LAPACK precision.
-            let nov = inter_a.nocc * inter_a.nvir + inter_b.nocc * inter_b.nvir;
-            let lap = lap_opt;
-            let matvec = move |v: &Array2<f64>| -> Array2<f64> {
-                let chan_a = channel::RpaChannel::new(b_a, ea_o, ea_v);
-                let chan_b = channel::RpaChannel::new(b_b, eb_o, eb_v);
-                match &lap {
-                    None => sternheimer::dielectric_apply_unrestricted(v, &chan_a, &chan_b, 0.0),
-                    // Operator form ε̃_U·V (naux × m), not the projected matrix.
-                    Some((qa, qb)) => laplace_chi0::dielectric_apply_laplace_unrestricted(
-                        v, &chan_a, qa, &chan_b, qb, 0.0,
-                    ),
-                }
-            };
-            let lz = lanczos::run_lanczos_full_rank_budgeted(
-                naux,
-                nov,
-                matvec,
+            // ε̃_U(0) = I + Π_α + Π_β, assembled by one SYRK of B_σ∘s_σ(0) per
+            // spin into one triangle (lanczos::full_rank_static_eigs), with
+            // each spin's own Laplace quadrature on that backend.
+            let lap = lap_opt.as_ref();
+            let s_a = laplace_chi0::static_scale_factors(ea_o, ea_v, 2.0, lap.map(|p| &p.0))?;
+            let s_b = laplace_chi0::static_scale_factors(eb_o, eb_v, 2.0, lap.map(|p| &p.1))?;
+            let lz = lanczos::full_rank_static_eigs(
+                &[(b_a, &s_a), (b_b, &s_b)],
                 naux,
                 config.memory_budget_bytes,
             )?;
