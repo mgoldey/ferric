@@ -5,7 +5,13 @@
 //! and that evGW frees the old stack (and its charge) before the rebuild
 //! allocates the next, instead of holding both.
 //!
-//! One process-wide pool: the tests serialize on a lock.
+//! One process-wide pool: each test takes the lock BEFORE any work that can
+//! charge it (the SCF and the standalone PDEP run included). Taking it only
+//! around the pool's installation let the other test's PDEP pre-flight land
+//! in this test's pool under the default multi-threaded harness: measured
+//! 2026-12-06, 6/20 and 3/20 runs failed "G0W0 left bytes charged" with the
+//! outstanding bytes labelled `PDEP-RPA preflight (... nvir=19 ...)` (the
+//! other test's run), 0/20 with `--test-threads=1`.
 
 use ferric_core::basis;
 use ferric_core::memory::pool::{self, MemoryPool};
@@ -27,12 +33,12 @@ fn lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-struct Installed(#[allow(dead_code)] MutexGuard<'static, ()>);
+/// A pool installed for this scope. The caller already holds [`lock`].
+struct Installed;
 impl Installed {
     fn new(capacity: usize) -> Self {
-        let g = lock();
         pool::install_global(MemoryPool::with_capacity_bytes(capacity));
-        Self(g)
+        Self
     }
     fn peak(&self) -> usize {
         pool::global().expect("installed").peak_bytes()
@@ -44,7 +50,12 @@ impl Drop for Installed {
     }
 }
 
-fn water() -> (Molecule, PreparedBasis, PreparedBasis, ferric_scf::ScfResult) {
+fn water() -> (
+    Molecule,
+    PreparedBasis,
+    PreparedBasis,
+    ferric_scf::ScfResult,
+) {
     let mol = Molecule::parse_xyz(
         "3\nH2O\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n",
         0,
@@ -94,6 +105,7 @@ const ROOMY: usize = 8 << 30;
 
 #[test]
 fn the_stack_charge_holds_its_bytes_and_the_guards_see_the_rest() {
+    let _serial = lock();
     let (mol, obs, dfbs, rhf) = water();
     let pdep = ferric_rpa::run_pdep_rpa(&mol, &obs, &dfbs, Operator::coulomb(), &rhf, &pdep_cfg())
         .unwrap();
@@ -123,6 +135,7 @@ fn the_stack_charge_holds_its_bytes_and_the_guards_see_the_rest() {
 /// a whole stack on top of the RPA peak, which already contains one.
 #[test]
 fn evgw_frees_the_old_stack_before_the_rebuild() {
+    let _serial = lock();
     let (mol, obs, dfbs, rhf) = water();
     let op = Operator::coulomb();
 
@@ -133,7 +146,17 @@ fn evgw_frees_the_old_stack_before_the_rebuild() {
     };
     let peak_of = |method| {
         let pool = Installed::new(ROOMY);
-        let _ = run_gw(&mol, &obs, &dfbs, op, &rhf, &pdep_cfg(), &gw_cfg(method), None).unwrap();
+        let _ = run_gw(
+            &mol,
+            &obs,
+            &dfbs,
+            op,
+            &rhf,
+            &pdep_cfg(),
+            &gw_cfg(method),
+            None,
+        )
+        .unwrap();
         // Evictable caches may stay behind; nothing else may.
         let p = pool::global().unwrap();
         assert_eq!(
@@ -158,5 +181,8 @@ fn evgw_frees_the_old_stack_before_the_rebuild() {
          G0W0 {g0w0_peak}, one stack {stack})"
     );
     // Non-vacuous: holding both stacks would land above the bound.
-    assert!(rpa_peak + b_full + stack > bound, "fixture cannot see a held stack");
+    assert!(
+        rpa_peak + b_full + stack > bound,
+        "fixture cannot see a held stack"
+    );
 }

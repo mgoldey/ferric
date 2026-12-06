@@ -588,58 +588,75 @@ fn the_smallest_completing_pool_gives_the_same_bits_and_is_worker_independent() 
     // floor, i.e. the minimum would track `workers`.
     // THE WORKER-DEPENDENCE ACCOUNTING.
     //
-    // MEASURED, water/STO-3G + cc-pVDZ-RI (naux = m = 84, nocc = 5, nvir = 2,
-    // nov = 10, n_quad = 8), binary-searching the smallest completing capacity:
+    // The floor is ferric-rpa's preflight HARD charge, derived below from
+    // `ferric_rpa::budget::closed_shell_run_charge` with the shape the
+    // preflight builds, not recorded: at `min - 1` the refusal is
     //
-    //   workers   this crate's QP scratch    smallest completing capacity
-    //   1          9_856                      899_808
-    //   2         19_712                      906_528   (+6_720)
-    //   4         39_424                      919_968   (+20_160)
-    //  12        118_272                      946_848   (+47_040)
-    //  24        236_544                      946_848   (+47_040, saturated)
+    //   memory pool exhausted: "PDEP-RPA preflight (naux=84, nocc=5, nvir=2,
+    //     n_workers=N) [in-core]" needs 0.001 GB ...
     //
-    // The minimum DOES move with the worker count -- and none of it is this
-    // crate's. Two facts locate it. First, the refusal at `min - 1` is
+    // i.e. the first hard plane of the run is the one that does not fit, and
+    // every later plane fits beside it or declines. MEASURED 2026-12-06
+    // (water/STO-3G + cc-pVDZ-RI, naux = m = 84, nocc = 5, nvir = 2, nov = 10,
+    // n_quad = 8): 873_600 B at 2 workers, 900_480 B at 6, each exactly that
+    // hard charge.
     //
-    //   memory pool exhausted: "DF 3-index (P|mn) in-core" ...
-    //     0.001 GB  PDEP-RPA preflight (naux=84, nocc=5, nvir=2, n_workers=N)
-    //               [in-core]
+    // History: until 8eb6856e9 the floor was that charge PLUS the in-core AO
+    // tensor (naux * nao^2 * 8 = 32_928 B): the unpacked (P|mn) tier asked
+    // only the budget, then hard-reserved the pool and refused ("DF 3-index
+    // (P|mn) in-core" was the refused plane, 899_808 B at 1 worker). Since
+    // that commit the tier is admitted only when the pool has the bytes FREE,
+    // so beside a full pool the source takes the spill/recompute tier and the
+    // run completes 32_928 B lower. That is the intended behaviour of that
+    // fix, not a lost charge: the recompute tier holds no resident tensor.
     //
-    // i.e. the incumbent is ferric-rpa's HARD half and the refused plane is
-    // ferric-integrals'. No ferric-gw label appears in the breakdown at any
-    // width, and no `[freq scratch]` label appears either -- ferric-rpa's own
-    // soft gate is declining correctly, exactly as its 08ab4431 fix intends.
-    //
-    // Second, the increments are EXACTLY ferric-rpa's `clones` term inside
+    // The worker-dependent part is ferric-rpa's `clones` term inside
     // `budget::estimate_peak_bytes`:
     //
-    //   clones = min(n_quad, n_workers) * m * nov * 8
-    //          = min(8, w) * 84 * 10 * 8 = 6_720 * min(8, w)
+    //   clones = min(n_quad, n_workers) * m * nov * 8 = 6_720 * min(8, w)
     //
-    // 6_720 / 20_160 / 47_040 are 1x / 3x / 7x that unit, and the series
-    // SATURATES at w = 8 = n_quad, which is the formula's `min` and nothing
-    // else's. That term is worker-dependent and lands in the HARD half of
-    // `estimate_peak_split` (only `quad_scratch_bytes` is split off as soft),
-    // so it is a mandatory, worker-scaling charge in ferric-rpa -- outside this
-    // crate's scope, and reported rather than patched here.
-    //
-    // What this test can assert is that ferric-gw adds nothing on top: the
-    // observed spread is fully explained by that term, with NO room for this
-    // crate's QP scratch (which at 12 workers is 118_272 B, twenty-five times
-    // larger than the whole 47_040 B spread). If the GW soft gate were greedy,
-    // the minimum would have to grow by at least its own scratch.
+    // a mandatory, worker-scaling charge in ferric-rpa's HARD half (only
+    // `quad_scratch_bytes` is split off as soft). What this test asserts is
+    // that ferric-gw adds nothing on top: the floor is exactly ferric-rpa's
+    // hard charge at this width, with NO room for this crate's QP scratch
+    // (59_136 B at 6 workers). If the GW soft gate were greedy, the minimum
+    // would have to grow by at least its own scratch.
+    let rpa_hard = |n_workers: usize| {
+        let shape = ferric_rpa::budget::PeakEstimateShape {
+            naux: RI_NAUX,
+            nocc: 5,
+            nvir: STO3G_NACT - 5,
+            n_quad: n_quad_points(),
+            n_workers,
+            n_keep: RI_NAUX,
+            grid: None,
+            nao: STO3G_NACT,
+            // run_gw forces the inverse-dielectric stack on.
+            need_inv_dielectric: true,
+        };
+        ferric_rpa::budget::closed_shell_run_charge(
+            shape,
+            ferric_rpa::budget::EnergyRoutePlanes::StaticEigenbasis,
+            1,
+        )
+        .hard
+    };
+    assert_eq!(
+        min,
+        rpa_hard(workers),
+        "the smallest completing pool at {workers} workers is not ferric-rpa's preflight \
+         hard charge. Above it: something else now hard-charges beside that plane (the AO \
+         tensor would add {} B; this crate's QP scratch, the greedy-soft-gate signature, \
+         {scratch} B). Below it: the preflight's hard plane shrank or stopped being charged.",
+        RI_NAUX * STO3G_NACT * STO3G_NACT * 8
+    );
     let rpa_clone_unit = RI_NAUX * (5 * (STO3G_NACT - 5)) * 8;
     let rpa_spread = rpa_clone_unit * (n_quad_points().min(workers) - 1);
-    let base = min - rpa_spread;
     assert_eq!(
-        base, 899_808,
-        "the worker-INDEPENDENT floor moved. Measured minimum {min} B at {workers} workers \
-         minus ferric-rpa's worker-dependent `clones` term ({rpa_spread} B) should leave the \
-         same floor at every width. A change here means either a plane's size changed or \
-         ferric-gw started contributing a worker-dependent term of its own -- the latter is \
-         the greedy-soft-gate signature the brief warns about, and this crate's QP scratch \
-         ({scratch} B at {workers} workers) would show up as a spread far larger than \
-         ferric-rpa's."
+        min - rpa_spread,
+        rpa_hard(1),
+        "the worker-INDEPENDENT floor moved: minimum {min} B at {workers} workers minus \
+         ferric-rpa's `clones` term ({rpa_spread} B) should be the one-worker floor"
     );
 }
 
@@ -668,6 +685,9 @@ fn budget_at_gate() -> usize {
 
 #[test]
 fn the_fixture_shape_constants_match_the_live_bases() {
+    // The SCF in `setup` charges whatever pool is installed: hold the lock so
+    // it cannot land in another test's binary search.
+    let _g = pool_lock();
     let (_mol, obs, dfbs, _rhf) = setup();
     assert_eq!(dfbs.nbasis(), RI_NAUX, "cc-pVDZ-RI naux on water changed");
     assert_eq!(obs.nbasis(), STO3G_NACT, "STO-3G nbf on water changed");
