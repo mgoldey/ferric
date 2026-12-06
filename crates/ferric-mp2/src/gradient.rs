@@ -241,9 +241,21 @@ fn rimp2_gradient_intermediates_timed(
     config: &RiMp2Config,
     acc: &mut PhaseAccumulator,
 ) -> Result<crate::rimp2::Mp2Intermediates, FerricError> {
+    check_frozen_core_split_closed(mol, rhf, config)?;
     acc.time("intermediates (b_ov, t2, P)", || {
         compute_mp2_intermediates_ov_only(mol, obs, dfbs, op, rhf, config)
     })
+}
+
+/// [`crate::zvector::check_frozen_core_split`] on a closed-shell reference,
+/// before any correlated work.
+fn check_frozen_core_split_closed(
+    mol: &Molecule,
+    rhf: &ScfResult,
+    config: &RiMp2Config,
+) -> Result<(), FerricError> {
+    let nocc_total = (mol.nelec() / 2) as usize;
+    crate::zvector::check_frozen_core_split(&rhf.eps_alpha, config.frozen_core, nocc_total)
 }
 
 /// [`rimp2_gradient_analytical_timed`] on intermediates already built by
@@ -1376,6 +1388,7 @@ pub(crate) fn rimp2_terms_gradient_timed(
     controls: ZvectorControls,
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
+    check_frozen_core_split_closed(mol, rhf, config)?;
     let mut sum: Option<(
         ferric_core::orbitals::OrbitalSpace,
         [Array2<f64>; 3],

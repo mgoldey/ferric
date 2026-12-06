@@ -471,30 +471,105 @@ impl Drop for CphfPhase<'_> {
 /// `D_{kI} = Imat[k, I] / (ε_k − ε_I)`, k frozen core, I active occupied
 /// (PySCF `grad/mp2.py` `dco`). The MP2 energy is not stationary under
 /// core–active rotations, and because both are occupied the response is
-/// diagonal: it needs no CPHF. Empty when nothing is frozen.
+/// diagonal: it needs no CPHF. Empty when nothing is frozen. A split
+/// [`check_frozen_core_split`] refuses is an error.
 pub(crate) fn frozen_core_block(
     imat: &Array2<f64>,
     eps: &[f64],
     orb: &OrbitalSpace,
 ) -> Result<Array2<f64>, FerricError> {
     let OrbitalSpace {
-        nocc, first_occ, ..
+        nocc,
+        first_occ,
+        nocc_total,
+        ..
     } = *orb;
+    check_frozen_core_split(eps, first_occ, nocc_total)?;
     let mut dco = Array2::<f64>::zeros((first_occ, nocc));
     for k in 0..first_occ {
         for i in 0..nocc {
             let i_mo = first_occ + i;
-            let denom = eps[k] - eps[i_mo];
-            if denom.abs() < 1e-8 {
-                return Err(FerricError::General(format!(
-                    "frozen core: core orbital {k} and active orbital {i_mo} are degenerate \
-                     (ε gap {denom:.1e}); the frozen-core gradient is undefined"
-                )));
-            }
-            dco[(k, i)] = imat[(k, i_mo)] / denom;
+            dco[(k, i)] = imat[(k, i_mo)] / (eps[k] - eps[i_mo]);
         }
     }
     Ok(dco)
+}
+
+/// Smallest orbital-energy gap (Hartree) between a frozen and an active
+/// occupied orbital for which the frozen-core gradient is computed.
+///
+/// The frozen-core energy is defined for any split, but its derivative
+/// carries the core–active response `Imat_kI / (ε_k − ε_I)`
+/// ([`frozen_core_block`]): under a displacement `δR` the canonical frozen
+/// and active orbitals mix by `x ≈ |∂F_kI/∂R| δR / Δε`, and the gradient
+/// describes the energy only while `x ≪ 1`; past that the frozen orbital
+/// changes identity (a delocalized combination of equivalent cores becomes
+/// a localized one) and the slope collapses. MEASURED 2026-12-05
+/// (RI-MP2/cc-pVDZ, central FD of ferric's own frozen-core energy, the
+/// ratio `D(h)/g ≈ 1/(1 + x²/3)` read at each step): ethane, one of two C
+/// 1s frozen, Δε = 6.0e-4, `|∂F_kI/∂R|` ≈ 7e-3 Ha/Bohr, analytic = FD to
+/// 7e-9 at h = 1e-4 and 0.4% at h = 1e-2; octane, one of eight frozen,
+/// Δε = 3.9e-7, `|∂F_kI/∂R|` ≈ 1e-2..4e-2, analytic max|g| = 15.6 Ha/Bohr,
+/// matched by FD only at h ≤ 1e-6 (h = 1e-3 gives 1.2e-3 against 4.9).
+/// Requiring `x ≤ ½` (a ≤ 8% slope change) over the finite-difference
+/// frequency step `ferric_scf::frequencies::DEFAULT_DELTA` = 5e-3 Bohr with
+/// the largest measured coupling, 4e-2 Ha/Bohr, gives
+/// `Δε ≥ 4e-2 · 5e-3 / ½ = 4e-4`. Any split between different core shells
+/// or elements, or between core and valence, is many Hartree wide.
+pub const FROZEN_CORE_MIN_GAP: f64 = 4e-4;
+
+/// Refuse a frozen core that splits a near-degenerate occupied set: the
+/// smallest `|ε_k − ε_I|` over frozen `k < first_occ` and active
+/// `first_occ ≤ I < nocc_total` must reach [`FROZEN_CORE_MIN_GAP`] (its doc
+/// has the derivation). The error names the pair, the gap and the
+/// `frozen_core` counts that keep the set whole. Nothing frozen passes.
+pub(crate) fn check_frozen_core_split(
+    eps: &[f64],
+    first_occ: usize,
+    nocc_total: usize,
+) -> Result<(), FerricError> {
+    if first_occ == 0 || first_occ >= nocc_total {
+        return Ok(());
+    }
+    let mut worst = (f64::INFINITY, 0usize, first_occ);
+    for k in 0..first_occ {
+        for i in first_occ..nocc_total {
+            let gap = (eps[k] - eps[i]).abs();
+            if gap.is_nan() || gap < worst.0 {
+                worst = (gap, k, i);
+            }
+        }
+    }
+    let (gap, k, i) = worst;
+    if gap >= FROZEN_CORE_MIN_GAP {
+        return Ok(());
+    }
+    // The run of occupied orbitals (in index order) whose neighbouring gaps
+    // are all below the bar, around the split: freezing all or none of it.
+    let close = |j: usize| (eps[j] - eps[j - 1]).abs() < FROZEN_CORE_MIN_GAP;
+    let mut lo = first_occ;
+    while lo > 0 && close(lo) {
+        lo -= 1;
+    }
+    let mut hi = first_occ;
+    while hi < nocc_total && close(hi) {
+        hi += 1;
+    }
+    let whole = if hi < nocc_total {
+        format!("frozen_core = {lo} or {hi}")
+    } else {
+        format!("frozen_core = {lo}")
+    };
+    Err(FerricError::Unsupported {
+        feature: format!("a frozen-core gradient with frozen_core = {first_occ}"),
+        reason: format!(
+            "the split cuts a near-degenerate occupied set: frozen orbital {k} \
+             (ε = {:.8}) and active orbital {i} (ε = {:.8}) are {gap:.2e} Ha apart, below \
+             {FROZEN_CORE_MIN_GAP:.0e} Ha; the core–active response ∝ 1/gap makes the \
+             gradient valid only over a vanishing displacement. Keep the set whole: {whole}",
+            eps[k], eps[i]
+        ),
+    })
 }
 
 /// Build the MP2 Lagrangian L_ai (RHS of the Z-vector equation).
@@ -1091,6 +1166,46 @@ pub fn build_relaxed_w_ao(
 mod tests {
     use super::*;
     use crate::rimp2::{compute_mp2_intermediates, RiMp2Config};
+
+    /// The octane/cc-pVDZ RHF occupied orbital energies below the valence
+    /// (the eight C 1s, MEASURED 2026-12-05) and the first valence one.
+    const OCTANE_CORE: [f64; 9] = [
+        -11.21522251,
+        -11.21522211,
+        -11.21318728,
+        -11.21318414,
+        -11.21302447,
+        -11.21289530,
+        -11.21242588,
+        -11.21194502,
+        -1.09584214,
+    ];
+
+    /// A split inside the C 1s set is refused with the pair, the gap and the
+    /// counts that keep the near-degenerate run whole; a split at a wide gap,
+    /// or no frozen core, passes. Ethane's 6.0e-4 split (FD-verified, see
+    /// [`FROZEN_CORE_MIN_GAP`]) passes.
+    #[test]
+    fn frozen_core_split_inside_a_degenerate_set_is_refused() {
+        let eps = OCTANE_CORE;
+        let n = eps.len();
+        for fc in [0, 2, 8] {
+            check_frozen_core_split(&eps, fc, n).unwrap();
+        }
+        let err = check_frozen_core_split(&eps, 1, n).unwrap_err();
+        assert!(matches!(err, FerricError::Unsupported { .. }), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("4.00e-7"), "names the gap: {msg}");
+        assert!(
+            msg.contains("frozen_core = 0 or 2"),
+            "names the whole run: {msg}"
+        );
+        // fc = 3 cuts the 3.1e-6 pair; the neighbouring gaps 1.6e-4 and
+        // 1.3e-4 are below the bar too, 2.0e-3 and 4.7e-4 are not.
+        let msg = check_frozen_core_split(&eps, 3, n).unwrap_err().to_string();
+        assert!(msg.contains("frozen_core = 2 or 6"), "{msg}");
+        check_frozen_core_split(&[-11.21846579, -11.21787024, -1.01931825], 1, 3).unwrap();
+    }
 
     /// The definition of `x_ov` as a scalar sum over `jb`, accumulated in
     /// ascending `jb` order: the oracle for [`build_x_ov`].

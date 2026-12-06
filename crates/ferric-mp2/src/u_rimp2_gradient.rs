@@ -652,6 +652,14 @@ pub(crate) fn u_terms_gradient_timed(
         overlap_deriv_contract,
     };
     let (nocc_a, nocc_b) = check_reference(mol, uhf, corr, bounds.op, obs)?;
+    for (eps, nocc) in [
+        (Some(&uhf.eps_alpha), nocc_a),
+        (uhf.eps_beta.as_ref(), nocc_b),
+    ] {
+        if let Some(eps) = eps {
+            crate::zvector::check_frozen_core_split(eps, config.frozen_core, nocc)?;
+        }
+    }
     let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
 
     let mut sum: Option<UTermParts> = None;
