@@ -22,8 +22,17 @@ error: a crate-level (`#![...]`) allow of the lint (it would hide every new
 offender), and an item- or crate-level allow of the `clippy::complexity` or
 `clippy::all` groups (they contain the lint).
 
+Where the new allows are. When a crate is over its baseline, the failure
+lists every allow site added since the merge-base with --base-ref (default
+origin/main) as file:line and function, so a lane sees its own additions
+rather than a bare per-crate count. `--diff-base REF` compares with REF
+instead of the baseline file: it lists each added site (with `--blame`, the
+commit that added it) and fails if any crate's count grew since REF. Run it in
+a lane against the merge-base; it reads git objects only and takes a second.
+
 Usage:
     python3 scripts/too_many_arguments_ratchet.py                  # check
+    python3 scripts/too_many_arguments_ratchet.py --diff-base "$(git merge-base HEAD origin/main)" --blame
     python3 scripts/too_many_arguments_ratchet.py --strict         # also fail if under
     python3 scripts/too_many_arguments_ratchet.py --update-baseline  # lower only
     python3 scripts/too_many_arguments_ratchet.py --root DIR       # other checkout
@@ -36,7 +45,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 LINT = "clippy::too_many_arguments"
@@ -49,52 +60,138 @@ ATTR = re.compile(r"#(?P<bang>!?)\[(?P<body>[^\]]*)\]", re.S)
 LINT_LIST = re.compile(r"\b(?:allow|expect)\(([^()]*)\)")
 GROUPS = ("clippy::complexity", "clippy::all")
 LINE_COMMENT = re.compile(r"//[^\n]*")
+FN_NAME = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
 
 
-def crate_of(root: Path, path: Path) -> str:
-    rel = path.relative_to(root).parts
-    if rel[0] == "crates":
-        return rel[1]
-    return rel[0]
+def crate_of(rel: str) -> str:
+    parts = rel.split("/")
+    if parts[0] == "crates":
+        return parts[1]
+    return parts[0]
+
+
+def wanted(rel: str) -> bool:
+    parts = rel.split("/")
+    # Never descend into build output kept inside the tree.
+    return parts[0] in ("crates", "benchmarks") and rel.endswith(".rs") and "target" not in parts
 
 
 def rust_files(root: Path):
+    """(repo-relative path, text) of every counted file in a checkout."""
     for top in ("crates", "benchmarks"):
         base = root / top
         if base.is_dir():
             for p in sorted(base.rglob("*.rs")):
-                # Never descend into build output kept inside the tree.
-                if "target" in p.relative_to(root).parts:
-                    continue
-                yield p
+                rel = p.relative_to(root).as_posix()
+                if wanted(rel):
+                    yield rel, p.read_text(encoding="utf-8", errors="replace")
 
 
-def count(root: Path):
-    """Return ({crate: item-level allows}, [crate-level allow locations],
-    [group-allow locations])."""
-    counts: dict[str, int] = {}
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+    ).stdout
+
+
+def rust_files_at(root: Path, ref: str):
+    """(path, text) of every counted file at commit `ref`, from git objects."""
+    listing = git(root, "ls-tree", "-r", "-z", "--format=%(objectname) %(path)", ref, "--", "crates", "benchmarks")
+    items = [x.split(" ", 1) for x in listing.split("\0") if x]
+    items = [(oid, rel) for oid, rel in items if wanted(rel)]
+    proc = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        input="".join(f"{oid}\n" for oid, _ in items).encode(),
+        check=True,
+        capture_output=True,
+    )
+    out, pos = proc.stdout, 0
+    for _, rel in items:
+        header_end = out.index(b"\n", pos)
+        size = int(out[pos:header_end].split()[2])
+        body = out[header_end + 1 : header_end + 1 + size]
+        pos = header_end + 1 + size + 1
+        yield rel, body.decode("utf-8", errors="replace")
+
+
+def scan(files):
+    """Return ([(crate, path, line, fn) of every item-level allow],
+    [crate-level allow locations], [group-allow locations])."""
+    sites: list[tuple[str, str, int, str]] = []
     crate_level: list[str] = []
     groups: list[str] = []
-    for path in rust_files(root):
-        text = LINE_COMMENT.sub("", path.read_text(encoding="utf-8", errors="replace"))
+    for rel, raw in files:
+        text = LINE_COMMENT.sub("", raw)
         for m in ATTR.finditer(text):
             lints = [
                 x.strip()
                 for lm in LINT_LIST.finditer(m.group("body"))
                 for x in lm.group(1).split(",")
             ]
-            loc = f"{path.relative_to(root)}:{text.count(chr(10), 0, m.start()) + 1}"
+            line = text.count(chr(10), 0, m.start()) + 1
+            loc = f"{rel}:{line}"
             for g in GROUPS:
                 if g in lints:
                     groups.append(f"{loc} ({g})")
             if LINT not in lints:
                 continue
-            crate = crate_of(root, path)
             if m.group("bang"):
                 crate_level.append(loc)
             else:
-                counts[crate] = counts.get(crate, 0) + 1
-    return counts, crate_level, groups
+                fn = FN_NAME.search(text, m.end())
+                sites.append((crate_of(rel), rel, line, fn.group(1) if fn else "?"))
+    return sites, crate_level, groups
+
+
+def per_crate(sites) -> dict[str, int]:
+    return dict(Counter(s[0] for s in sites))
+
+
+def count(root: Path):
+    """Return ({crate: item-level allows}, [crate-level allow locations],
+    [group-allow locations]) for a checkout."""
+    sites, crate_level, groups = scan(rust_files(root))
+    return per_crate(sites), crate_level, groups
+
+
+def added_sites(current, base):
+    """Sites in `current` with no counterpart in `base`, matched by
+    (path, function) as a multiset, so moved lines are not "added"."""
+    left = Counter((s[1], s[3]) for s in base)
+    out = []
+    for s in current:
+        k = (s[1], s[3])
+        if left[k]:
+            left[k] -= 1
+        else:
+            out.append(s)
+    return out
+
+
+def blame(root: Path, rel: str, line: int) -> str:
+    try:
+        out = git(root, "blame", "--porcelain", "-L", f"{line},{line}", "--", rel)
+    except subprocess.CalledProcessError:
+        return "?"
+    sha = out.split(None, 1)[0]
+    if set(sha) == {"0"}:
+        return "uncommitted"
+    subject = git(root, "log", "-1", "--format=%h %s", sha).strip()
+    return subject
+
+
+def describe(root: Path, sites, with_blame: bool) -> list[str]:
+    lines = []
+    for crate, rel, line, fn in sorted(sites):
+        extra = f"  ({blame(root, rel, line)})" if with_blame else ""
+        lines.append(f"  {rel}:{line} fn {fn}{extra}")
+    return lines
+
+
+def merge_base(root: Path, ref: str) -> str | None:
+    try:
+        return git(root, "merge-base", "HEAD", ref).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
 
 
 def lint_config_problems(root: Path):
@@ -140,10 +237,25 @@ def main(argv=None) -> int:
         action="store_true",
         help="also fail when a crate is under its baseline",
     )
+    ap.add_argument(
+        "--diff-base",
+        metavar="REF",
+        help="compare with commit REF instead of the baseline file and list each added allow",
+    )
+    ap.add_argument(
+        "--base-ref",
+        default="origin/main",
+        help="on failure, list allows added since the merge-base with this ref (default origin/main)",
+    )
+    ap.add_argument("--blame", action="store_true", help="name the commit that added each listed allow")
     args = ap.parse_args(argv)
     root = args.root
 
-    counts, crate_level, groups = count(root)
+    sites, crate_level, groups = scan(rust_files(root))
+    counts = per_crate(sites)
+
+    if args.diff_base:
+        return diff_base_mode(root, args.diff_base, sites, args.blame)
     base = load_baseline(root)
     errors = []
 
@@ -195,10 +307,40 @@ def main(argv=None) -> int:
     if errors:
         for e in errors:
             print("FAIL:", e)
+        over = {c for c in counts if counts[c] > base.get(c, 0)}
+        mb = merge_base(root, args.base_ref) if over else None
+        if mb:
+            base_sites, _, _ = scan(rust_files_at(root, mb))
+            new = [s for s in added_sites(sites, base_sites) if s[0] in over]
+            print(f"allows added since the merge-base with {args.base_ref} ({mb[:9]}) in the crates over baseline:")
+            print("\n".join(describe(root, new, args.blame)) or "  (none: the excess predates the merge-base)")
+        elif over:
+            print(f"(no merge-base with {args.base_ref}; run with --diff-base REF to list the new sites)")
         return 1
     print(
         f"too_many_arguments ratchet: OK ({sum(counts.values())} allows in {len(counts)} crates)"
     )
+    return 0
+
+
+def diff_base_mode(root: Path, ref: str, sites, with_blame: bool) -> int:
+    """Counts and added sites relative to commit `ref`; fail if a crate grew."""
+    base_sites, _, _ = scan(rust_files_at(root, ref))
+    now, then = per_crate(sites), per_crate(base_sites)
+    added = added_sites(sites, base_sites)
+    removed = added_sites(base_sites, sites)
+    grew = sorted(c for c in set(now) | set(then) if now.get(c, 0) > then.get(c, 0))
+    for c in sorted(set(now) | set(then)):
+        n, b = now.get(c, 0), then.get(c, 0)
+        if n != b:
+            print(f"{c}: {b} -> {n}")
+    print(f"{len(added)} allow(s) added and {len(removed)} removed since {ref}:")
+    print("\n".join(describe(root, added, with_blame)) or "  (none added)")
+    if grew:
+        print(f"FAIL: too_many_arguments allows grew since {ref} in {', '.join(grew)}. "
+              "Bundle the arguments into a struct instead of adding an allow.")
+        return 1
+    print(f"too_many_arguments ratchet vs {ref}: OK")
     return 0
 
 
