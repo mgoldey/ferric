@@ -21,12 +21,16 @@
 //! cheap and safe: an item whose JSON run log (`<stem>.ferric.jsonl`, or the
 //! template's `[output] json` path) holds a converged `run_end` as its last
 //! `run_end` record is skipped and counts as a success, and an item that is
-//! run again first rotates its existing `<stem>.out`, `<stem>.err` and run
-//! log to `<name>.1`, `<name>.2`, ... (the lowest free number), so no log of
-//! an earlier attempt is truncated. With an `[optimize] resume` or
-//! `[frequencies] resume` key in the template, the re-run item also continues
-//! its own optimization or Hessian. Without `--resume` the behaviour is
-//! unchanged: every item runs and its logs are truncated.
+//! run again first rotates its existing `<stem>.out` and `<stem>.err` to
+//! `<name>.1`, `<name>.2`, ... (one past the highest number in use,
+//! `ferric_scf::runlog::keep_earlier`), so no log of an earlier attempt is
+//! truncated. The run log is not rotated here: every ferric run rotates an
+//! existing run log itself when it opens it (`ferric_scf::runlog::init`),
+//! with the same rule, so it is moved exactly once. With an
+//! `[optimize] resume` or `[frequencies] resume` key in the template, the
+//! re-run item also continues its own optimization or Hessian. Without
+//! `--resume` every item runs and its `.out`/`.err` are truncated (its run
+//! log is still kept, by the rule above).
 
 use std::env;
 use std::fs;
@@ -345,40 +349,22 @@ fn run_log_finished(path: &Path) -> bool {
         .is_some_and(|r| r.get("converged").and_then(|v| v.as_bool()) == Some(true))
 }
 
-/// Move `path` aside to `<path>.<n>`, the lowest free `n >= 1`, if it exists.
+/// Move `path` aside to `<path>.<n>` if it exists (`runlog::keep_earlier`).
 fn rotate(path: &Path) {
-    if !path.exists() {
-        return;
-    }
-    let mut n = 1u32;
-    let target = loop {
-        let mut name = path.as_os_str().to_owned();
-        name.push(format!(".{n}"));
-        let candidate = PathBuf::from(name);
-        if !candidate.exists() {
-            break candidate;
-        }
-        n += 1;
-    };
-    if let Err(e) = fs::rename(path, &target) {
+    if let Err(e) = ferric_scf::runlog::keep_earlier(path) {
         eprintln!(
-            "ferric-batch WARNING: could not rotate {} to {}: {e}",
-            path.display(),
-            target.display()
+            "ferric-batch WARNING: could not rotate {}: {e}",
+            path.display()
         );
     }
 }
 
 /// `--resume`: keep the logs of an earlier attempt of `job` before it reruns.
+/// The run log is left to the child: `runlog::init` rotates it on open, and
+/// rotating it here too would only shift the numbering.
 fn rotate_job_logs(job: &Job) {
     rotate(&job.out_log_path);
     rotate(&job.err_log_path);
-    if let Some(log) = fs::read_to_string(&job.toml_path)
-        .ok()
-        .and_then(|text| child_run_log(&job.toml_path, &text))
-    {
-        rotate(&log);
-    }
 }
 
 /// A `--jobs` value: a positive integer.
@@ -1251,6 +1237,33 @@ budget_gb = 32.0
         }
         rotate(&d.join("absent.out"));
         assert!(!d.join("absent.out.1").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A resumed item's run log is rotated once, by the child's
+    /// `runlog::init`, never also here (which would leave an empty number gap
+    /// and a second owner of the rotation rule).
+    #[test]
+    fn a_resumed_item_leaves_its_run_log_to_the_child() {
+        let d = scratch("rotate-once");
+        let toml = d.join("w.toml");
+        fs::write(&toml, "[method]\nkind = \"rhf\"\n").unwrap();
+        let log = child_run_log(&toml, "[method]\nkind = \"rhf\"\n").unwrap();
+        fs::write(&log, "earlier attempt\n").unwrap();
+        let job = Job {
+            file_stem: "w".into(),
+            toml_path: toml.clone(),
+            out_log_path: d.join("w.out"),
+            err_log_path: d.join("w.err"),
+        };
+        fs::write(&job.out_log_path, "out").unwrap();
+        rotate_job_logs(&job);
+        assert!(d.join("w.out.1").exists(), "the .out was not kept");
+        assert_eq!(fs::read_to_string(&log).unwrap(), "earlier attempt\n");
+        assert!(
+            ferric_scf::runlog::run_logs_oldest_first(&log) == [log.clone()],
+            "the batch driver rotated the run log itself"
+        );
         let _ = fs::remove_dir_all(&d);
     }
 }

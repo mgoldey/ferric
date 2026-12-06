@@ -184,7 +184,10 @@ pub fn rotated_path(path: &Path, n: u32) -> PathBuf {
 #[must_use]
 pub fn run_logs_oldest_first(path: &Path) -> Vec<PathBuf> {
     let mut found: Vec<(u32, PathBuf)> = Vec::new();
-    let prefix = format!("{}.", path.file_name().unwrap_or_default().to_string_lossy());
+    let prefix = format!(
+        "{}.",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -192,7 +195,10 @@ pub fn run_logs_oldest_first(path: &Path) -> Vec<PathBuf> {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some(n) = name.strip_prefix(&prefix).and_then(|r| r.parse::<u32>().ok()) {
+            if let Some(n) = name
+                .strip_prefix(&prefix)
+                .and_then(|r| r.parse::<u32>().ok())
+            {
                 found.push((n, entry.path()));
             }
         }
@@ -203,6 +209,20 @@ pub fn run_logs_oldest_first(path: &Path) -> Vec<PathBuf> {
         out.push(path.to_path_buf());
     }
     out
+}
+
+/// Keep an earlier log: if anything is at `path`, move it to the next rotated
+/// name ([`rotated_path`], one past the highest number in use) and leave
+/// `path` free. The one rotation rule for run logs and the batch driver's
+/// `.out`/`.err` files, so the numbering cannot diverge.
+///
+/// # Errors
+/// The move failed; `path` is then untouched.
+pub fn keep_earlier(path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    rotate_away(path)
 }
 
 /// Move whatever is at `path` to the first free rotated name. The move is a
@@ -829,7 +849,11 @@ mod tests {
         let path = dir.join("water.ferric.jsonl");
         for run in ["first\n", "second\n", "third\n"] {
             let mut f = open_rotating(&path).unwrap();
-            assert_eq!(std::fs::read(&path).unwrap(), b"", "{run}: not a fresh file");
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                b"",
+                "{run}: not a fresh file"
+            );
             f.write_all(run.as_bytes()).unwrap();
         }
         let logs = run_logs_oldest_first(&path);
@@ -845,7 +869,10 @@ mod tests {
         // A gap (a rotated log deleted by hand) never reuses a lower number.
         std::fs::remove_file(rotated_path(&path, 1)).unwrap();
         drop(open_rotating(&path).unwrap());
-        assert_eq!(std::fs::read_to_string(rotated_path(&path, 3)).unwrap(), "third\n");
+        assert_eq!(
+            std::fs::read_to_string(rotated_path(&path, 3)).unwrap(),
+            "third\n"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
