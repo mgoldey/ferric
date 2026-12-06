@@ -419,7 +419,10 @@ fn par_assign(dst: &mut Array2<f64>, src: &Array2<f64>) {
 /// same bits at any thread count.
 fn linear_combination(c: &[f64], vs: &[&Array2<f64>]) -> Array2<f64> {
     use rayon::prelude::*;
-    debug_assert_eq!(c.len(), vs.len());
+    // `solve_diis_coeffs` returns the Lagrange multiplier as a trailing entry
+    // (length m + 1 for m vectors); only the first `vs.len()` are weights.
+    debug_assert!(c.len() >= vs.len());
+    let c = &c[..vs.len()];
     let dim = vs[0].dim();
     let mut out = Array2::<f64>::zeros(dim);
     let slices: Option<Vec<&[f64]>> = vs
