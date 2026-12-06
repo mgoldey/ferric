@@ -46,7 +46,7 @@ use ndarray_linalg::{Eigh, Solve, UPLO};
 
 use crate::cohsex::project_b_into_pdep;
 use crate::method::GwMethod;
-use crate::{mo_b, run_gw, w_pdep, GwConfig};
+use crate::{mo_b, w_pdep, GwConfig};
 
 /// Fail-fast pre-flight guard for the dense particle–hole matrices these BSE/CIS
 /// drivers build over the (ia) space of size `n = nocc·nvir`. `n_dense` is the
@@ -270,6 +270,19 @@ fn warn_suspect_qp_in_diagonal(label: &str, suspect: &[usize], n_total: usize) {
     );
 }
 
+/// BSE reads every (p, q) pair of the dressed RI tensor: refuse one that
+/// holds only some rows (its GW window must span every active MO).
+fn full_rows(label: &str, mob: &mo_b::MoB) -> Result<(), FerricError> {
+    if mob.rows == (0..mob.n_act) {
+        Ok(())
+    } else {
+        Err(FerricError::General(format!(
+            "{label}: the dressed MO tensor holds rows {:?} of {}, BSE needs all",
+            mob.rows, mob.n_act
+        )))
+    }
+}
+
 /// [`run_bse_tda`] on the system `aux` was prepared on (see [`PreparedAux`]):
 /// `rhf` is checked against that system first
 /// ([`PreparedAux::check_reference`]).
@@ -343,7 +356,7 @@ pub fn run_bse_tda(
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
         verbose: pdep_cfg.verbose,
     };
-    let mut gw = run_gw(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
+    let (mut gw, mob) = crate::run_gw_keep_b(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
     // The inverse-dielectric stack (n_quad·M² doubles) is dead from here: BSE
     // reads the static eigenvalues and the eigenpotentials only. Its charge
     // ended when `run_gw` returned, so free it rather than hold it uncharged
@@ -378,16 +391,9 @@ pub fn run_bse_tda(
     // Fail-fast on the dense TDA matrix a_mat (:162, one n×n f64 buffer).
     check_bse_dense_alloc("BSE-TDA", n, 1, pdep_cfg.memory_budget_bytes)?;
 
-    // 3. Dressed B̃^P_{pq} over all MO pairs + projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq.
-    let mob = mo_b::build_full_b(
-        mol,
-        obs,
-        dfbs,
-        op,
-        rhf,
-        frozen_core,
-        pdep_cfg.memory_budget_bytes,
-    )?;
+    // 3. Dressed B̃^P_{pq} over all MO pairs (the one GW built: its window is
+    //    every MO) + projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq.
+    full_rows("BSE-TDA", &mob)?;
     let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &gw.pdep.eigenpotentials)?;
     let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?; // (M, n_act, n_act), local MO indices
     let m_modes = m_proj.shape()[0];
@@ -786,7 +792,7 @@ pub fn run_bse_c6(
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
         verbose: pdep_cfg.verbose,
     };
-    let mut gw = run_gw(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
+    let (mut gw, mob) = crate::run_gw_keep_b(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
     // Dead from here, as in run_bse_tda: C6 reads the static modes only.
     gw.pdep.inv_dielectric_freq = None;
     // Same all-MO QP diagonal as run_bse_tda, so the same conditioning
@@ -816,16 +822,9 @@ pub fn run_bse_c6(
     // 3 co-resident n×n f64 buffers).
     check_bse_dense_alloc("BSE-C6", n, 3, pdep_cfg.memory_budget_bytes)?;
 
-    // Projected screened modes + bare integrals (same path as run_bse_tda).
-    let mob = mo_b::build_full_b(
-        mol,
-        obs,
-        dfbs,
-        op,
-        rhf,
-        frozen_core,
-        pdep_cfg.memory_budget_bytes,
-    )?;
+    // Projected screened modes + bare integrals (same path as run_bse_tda),
+    // on the dressed tensor GW built (its window is every MO).
+    full_rows("BSE-C6", &mob)?;
     let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &gw.pdep.eigenpotentials)?;
     let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
     let m_modes = m_proj.shape()[0];
@@ -2043,5 +2042,63 @@ mod tests {
             "run_rpax_static_polarizability_on",
             run_rpax_static_polarizability_on(&aux, &rhf_large, &pdep, 0, 0.0),
         );
+    }
+
+    /// BSE reuses the dressed RI tensor GW built (`run_gw_keep_b`) instead of
+    /// building it again. With the all-MO window BSE asks for, that tensor
+    /// must be `build_full_b`'s to the bit (same left orbitals, same GEMM
+    /// shapes) and the GW result must be `run_gw`'s; and a window build is
+    /// refused by `full_rows` rather than read past its rows.
+    #[test]
+    fn bse_reuses_the_full_b_gw_built_bit_for_bit() {
+        let mol = Molecule::parse_xyz(
+            "3\nH2O\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n",
+            0,
+            1,
+        )
+        .unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let rhf = solve_rhf(
+            &ParallelContext::default(),
+            &mol,
+            &obs,
+            op,
+            &bounds,
+            &RhfConfig::default(),
+        )
+        .unwrap();
+        let nmo = rhf.eps_r().len();
+        let pdep_cfg = PdepRpaConfig {
+            quadrature: ferric_rpa::config::QuadratureConfig {
+                scheme: ferric_rpa::config::QuadratureScheme::GaussLegendre,
+                n_points: 8,
+                u0: 0.5,
+            },
+            trunc_thresh: 0.0,
+            ..Default::default()
+        };
+        let gw_cfg = GwConfig {
+            method: GwMethod::G0W0,
+            qp_mos: Some(0..nmo),
+            ..Default::default()
+        };
+        let (gw, mob) =
+            crate::run_gw_keep_b(&mol, &obs, &dfbs, op, &rhf, &pdep_cfg, &gw_cfg, None).unwrap();
+        full_rows("test", &mob).unwrap();
+        let full = mo_b::build_full_b(&mol, &obs, &dfbs, op, &rhf, 0, None).unwrap();
+        assert_eq!(mob.b_full.dim(), full.b_full.dim());
+        for (x, y) in mob.b_full.iter().zip(full.b_full.iter()) {
+            assert_eq!(x.to_bits(), y.to_bits(), "reused b_full vs build_full_b");
+        }
+        let plain = crate::run_gw(&mol, &obs, &dfbs, op, &rhf, &pdep_cfg, &gw_cfg, None).unwrap();
+        for (x, y) in gw.eps_qp.iter().zip(plain.eps_qp.iter()) {
+            assert_eq!(x.to_bits(), y.to_bits(), "run_gw_keep_b vs run_gw QP energy");
+        }
+        let window =
+            mo_b::build_window_b(&mol, &obs, &dfbs, op, &rhf, 0, None, 2..8).unwrap();
+        assert!(full_rows("test", &window).is_err());
     }
 }

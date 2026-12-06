@@ -521,6 +521,23 @@ pub fn run_gw(
     gw_cfg: &GwConfig,
     vxc_diag: Option<&ndarray::Array1<f64>>,
 ) -> Result<GwResult, FerricError> {
+    run_gw_keep_b(mol, obs, dfbs, op, rhf, pdep_cfg, gw_cfg, vxc_diag).map(|(gw, _)| gw)
+}
+
+/// [`run_gw`], also handing back the dressed RI tensor it built (the
+/// quasiparticle window's rows of `b_full`, every row when `qp_mos` spans all
+/// MOs), so BSE reuses it instead of building it a second time.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_gw_keep_b(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    pdep_cfg: &PdepRpaConfig,
+    gw_cfg: &GwConfig,
+    vxc_diag: Option<&ndarray::Array1<f64>>,
+) -> Result<(GwResult, mo_b::MoB), FerricError> {
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return Err(FerricError::General(
             "ferric-gw: spike supports closed-shell (RHF) only".into(),
@@ -611,7 +628,7 @@ pub fn run_gw(
         )),
     }?;
     warn_gw_unconverged(&result, gw_cfg);
-    Ok(result)
+    Ok((result, mo_b))
 }
 
 /// [`run_gw`] on the system `aux` was prepared on; see [`PreparedAux`] for
