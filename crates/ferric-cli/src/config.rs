@@ -3627,7 +3627,7 @@ pub struct ScfCfg {
     /// `"auto"` (the `(ss|ss)` and `(ss|sp)` quartets of generally
     /// contracted groups from one pass over their union primitives) or
     /// `"off"` (libint for every quartet, bit for bit). Unset leaves it to
-    /// `FERRIC_GC_KERNEL`, then `"off"`. Effective only where the rotated
+    /// `FERRIC_GC_KERNEL`, then `"auto"`. Effective only where the rotated
     /// walk runs (`gc_rotation` not `"off"`, a generally contracted basis)
     /// with `jk_digest = "pair"`; energies move by about 1e-12 Ha. The
     /// SCF's closed- and open-shell direct builds follow it. Any other value,

@@ -431,7 +431,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // The rotated walk's shared-primitive kernel moves energies by about
         // 1e-12 Ha (other integrals for the low-l classes;
         // `direct_jk::gc_kernel`). Recorded resolved (config, then
-        // `FERRIC_GC_KERNEL`, then `off`); a file written before the field
+        // `FERRIC_GC_KERNEL`, then `auto`); a file written before the field
         // existed ran without it (`ABSENT_IN_OLDER_FILES`).
         (
             "gc_kernel",
@@ -709,9 +709,25 @@ impl std::fmt::Display for Mismatch {
     }
 }
 
+/// The refusal text. A mismatch on a key whose default changed after older
+/// files were written ([`ABSENT_IN_OLDER_FILES`]) names the setting that
+/// resumes the file, since the user changed nothing.
 pub(super) fn describe(mismatches: &[Mismatch]) -> String {
-    let lines: Vec<String> = mismatches.iter().map(Mismatch::to_string).collect();
+    let lines: Vec<String> = mismatches.iter().map(with_hint).collect();
     lines.join("; ")
+}
+
+/// The mismatch, with the setting that resumes the file on a key of
+/// [`ABSENT_IN_OLDER_FILES`].
+fn with_hint(m: &Mismatch) -> String {
+    let changed_default = ABSENT_IN_OLDER_FILES.iter().any(|(n, _)| *n == m.name);
+    match (&m.file, changed_default && m.current.is_some()) {
+        (Some(file), true) => format!(
+            "{m} (set {} = \"{file}\" to resume this file, or rerun the SCF without it)",
+            m.name
+        ),
+        _ => m.to_string(),
+    }
 }
 
 /// What a caller must print and record after an accepted read.

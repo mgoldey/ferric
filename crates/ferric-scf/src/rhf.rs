@@ -570,7 +570,7 @@ pub struct RhfConfig {
     /// record the SCF leaves on its bounds reaches the Newton, stability and
     /// response builds that follow, but those run `build_jk_with_pool`,
     /// which stays on libint. `None` (the default) leaves it to
-    /// `FERRIC_GC_KERNEL`, then `off`. Effective only where the rotated walk
+    /// `FERRIC_GC_KERNEL`, then `auto`. Effective only where the rotated walk
     /// runs with the pair digest; `Off` is that walk bit for bit, `Auto`
     /// moves energies by about 1e-12 Ha.
     pub gc_kernel: Option<crate::direct_jk::GcKernel>,

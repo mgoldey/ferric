@@ -482,8 +482,8 @@ about $10^{-14}$ relative and energies by about $10^{-12}$ Ha
 (`crates/ferric-scf/tests/gc_kernel.rs`).
 
 The kernel runs only on the rotated walk of the SCF's `DirectJK`, with the
-pair digest and the Coulomb operator; `off`, the default for this release,
-is the walk without it bit for bit. Segmented bases never enter the rotated
+pair digest and the Coulomb operator. It is on by default (`auto`, since the
+calibration below); `off` is the walk without it bit for bit. Segmented bases never enter the rotated
 walk. The pooled builds that follow the SCF (Newton, stability, CPHF), the
 in-core store, the gradients and every other operator keep libint. For the
 higher classes the hand-written recursion is slower than libint (0.3 to 0.9
@@ -526,6 +526,30 @@ its own kernel-only comparison was 1.26×. A rerun of the production build on
 a quiet box gave 1.21× with `off` at the speed of the build without the
 kernel, so the production wiring adds no measurable overhead and 1.22× is the
 gain to expect.
+
+The default became `auto` after a calibration on 6 threads (2026-12-06):
+RHF, `eri = "direct"`, the CLI's default convergence, `off` and `auto` run
+alternately three times per system with the same binary. The figure is the
+sum of the direct J/K build walls over the SCF, as min over the runs (the
+spread across runs is below 0.5 s except where noted).
+
+| System (basis) | J/K wall, off → auto (s) | Iterations | $\lvert\Delta E\rvert$ (Ha) |
+|---|---|---|---|
+| octane (def2-SVP) | 9.39 → 9.42 (kernel never runs) | 10, 10 | 0 |
+| octane (cc-pVDZ) | 15.71 → 11.89 | 10, 10 | 1.0e-12 |
+| dodecane (cc-pVDZ) | 40.84 → 31.36 | 10, 10 | 2.3e-13 |
+| octane (aug-cc-pVDZ) | 112.99 → 100.82 | 11, 11 | 1.6e-12 |
+| CCl$_4$ (cc-pVTZ) | 26.86 → 19.93 | 10, 10 | 9e-13 |
+| CH$_3$Br (cc-pVTZ) | 34.99 → 26.08 | 13, 13 | 1.6e-12 |
+| iodobenzene (cc-pVDZ-PP, ECP) | 7.81 → 6.31 | 13, 13 | 4e-13 |
+| Ag(NH$_3$)$_2^+$ (cc-pVDZ-PP, ECP) | 3.44 → 2.96 | 11, 11 | 2e-13 |
+
+No system was slower with the kernel; the def2-SVP control runs the same
+code under both settings and its runs spread by 1.1 s. Over the walk's hash
+harness (water, benzene and n-dodecane in def2-SVP and cc-pVDZ, closed and
+open shell, full and incremental builds), the unrotated walk and the
+segmented basis stay bitwise identical under `auto`, and the rotated walk's
+$J$ and $K$ move by at most $3.5 \times 10^{-15}$ of their largest element.
 
 ## When the incremental build runs {#direct-and-incremental-incremental-build-runs}
 
@@ -597,7 +621,7 @@ the in-core store off, on water, methane and hexane in cc-pVDZ
 | `[scf] eri = "incore"` / `"auto"` | stores the integrals once and builds $J$, $K$ by matrix products (`crates/ferric-scf/src/incore_jk.rs`) |
 | `[scf] gc_rotation` (or `FERRIC_GC_ROTATE`) = `auto` (default) / `rot1` / `off` | the internal contraction rotation of generally contracted bases (@sec:direct-and-incremental-general-contraction); `off` is the unrotated builder |
 | `[scf] jk_digest` (or `FERRIC_JK_DIGEST`) = `pair` (default) / `legacy` | how each computed block is contracted into $J$ and $K$ (@sec:direct-and-incremental-pair-digest); `legacy` is the 8-fold scatter bit for bit |
-| `[scf] gc_kernel` (or `FERRIC_GC_KERNEL`) = `auto` / `off` (default) | the `(ss\|ss)` and `(ss\|sp)` quartets of the rotated walk from the shared-primitive kernel (@sec:direct-and-incremental-shared-primitive-kernel); `off` is libint bit for bit |
+| `[scf] gc_kernel` (or `FERRIC_GC_KERNEL`) = `auto` (default) / `off` | the `(ss\|ss)` and `(ss\|sp)` quartets of the rotated walk from the shared-primitive kernel (@sec:direct-and-incremental-shared-primitive-kernel); `off` is libint bit for bit |
 
 ## Sources
 

@@ -1397,7 +1397,7 @@ fn a_file_without_jk_digest_compares_as_legacy() {
 }
 
 /// `gc_kernel` is recorded resolved: an unset key is the setting the run
-/// uses (`FERRIC_GC_KERNEL`, then `off`), in its canonical spelling.
+/// uses (`FERRIC_GC_KERNEL`, then `auto`), in its canonical spelling.
 #[test]
 fn gc_kernel_identity_is_the_resolved_setting() {
     use crate::direct_jk::GcKernel;
@@ -1450,6 +1450,12 @@ fn a_file_without_gc_kernel_compares_as_off() {
     assert_eq!(found[0].name, "gc_kernel");
     assert_eq!(found[0].file.as_deref(), Some("off"));
     assert_eq!(found[0].current.as_deref(), Some("auto"));
+    // The default moved to `auto` after such files were written: the
+    // refusal names the setting that resumes the file.
+    assert!(
+        err.to_string().contains("set gc_kernel = \"off\" to resume this file"),
+        "{err}"
+    );
     let guess = ck
         .check(&current(GcKernel::Auto), &build, ReadMode::Guess)
         .unwrap();

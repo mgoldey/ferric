@@ -765,7 +765,7 @@ pub(crate) fn parse_relativistic(
 ///     unaffected. Same kwarg on run_uhf, run_rohf, run_dft, run_uks and
 ///     run_roks (not run_ksdft); any other value raises ValueError.
 ///
-///     gc_kernel="auto" | "off" (default None: FERRIC_GC_KERNEL, then "off"; the
+///     gc_kernel="auto" | "off" (default None: FERRIC_GC_KERNEL, then "auto"; the
 ///     CLI's [scf] gc_kernel) lets the rotated direct J/K walk take its (ss|ss)
 ///     and (ss|sp) quartets from a shared-primitive kernel: each group of
 ///     columns sharing primitives is evaluated once per group quartet from one

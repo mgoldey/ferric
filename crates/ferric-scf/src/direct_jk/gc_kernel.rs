@@ -48,7 +48,8 @@
 //!
 //! `auto` or `off`, recorded on the bounds like the digest
 //! ([`GcKernelSlot`]): a config's value (`RhfConfig::gc_kernel`), else
-//! `FERRIC_GC_KERNEL`, else **`off`** (the default for this release). `off`
+//! `FERRIC_GC_KERNEL`, else **`auto`** (the default since 2026-12-06, measured
+//! in the book section on the kernel). `off`
 //! is today's walk bit for bit, its bra-pair order included. The setting is
 //! agreed across MPI ranks before a rotated build dispatches.
 
@@ -64,19 +65,19 @@ pub const GC_KERNEL_ENV: &str = "FERRIC_GC_KERNEL";
 /// shared-primitive kernel (module doc).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GcKernel {
-    /// The kernel for `l1 + l2 + l3 + l4 <= 1` wherever it applies.
+    /// The kernel for `l1 + l2 + l3 + l4 <= 1` wherever it applies. The
+    /// default.
+    #[default]
     Auto,
     /// libint for every quartet, bit for bit the walk without the kernel.
-    /// The default.
-    #[default]
     Off,
 }
 
 /// `FERRIC_GC_KERNEL`: `auto` or `off`, case-insensitive, blanks ignored;
-/// anything else is refused. Unset means `off`.
+/// anything else is refused. Unset means `auto`.
 static GC_KERNEL: ferric_core::config::ConfigVar<GcKernel> = ferric_core::config::ConfigVar {
     env_name: GC_KERNEL_ENV,
-    default: GcKernel::Off,
+    default: GcKernel::Auto,
     parse: |s| GcKernel::parse_str(&s.trim().to_ascii_lowercase()),
     validate: ferric_core::config::accept_any,
 };
@@ -103,7 +104,7 @@ impl GcKernel {
     }
 
     /// The setting a build runs: `explicit` (a config's) if set, else
-    /// `FERRIC_GC_KERNEL`, else [`GcKernel::Off`]. A malformed variable is an
+    /// `FERRIC_GC_KERNEL`, else [`GcKernel::Auto`]. A malformed variable is an
     /// error naming it.
     pub fn resolve(explicit: Option<GcKernel>) -> Result<Self, FerricError> {
         GC_KERNEL
@@ -122,7 +123,7 @@ impl GcKernel {
         }
     }
 
-    /// The parsed `FERRIC_GC_KERNEL` of this process (unset = `off`).
+    /// The parsed `FERRIC_GC_KERNEL` of this process (unset = `auto`).
     pub fn env_setting() -> Result<Self, FerricError> {
         Self::resolve(None)
     }
@@ -139,7 +140,7 @@ impl std::fmt::Display for GcKernel {
 /// field), shared by its clones and by the rotated bounds of its
 /// contraction rotation, like [`crate::quartet_scatter::DigestSlot`].
 /// Nothing recorded, or a config that left it unset, means
-/// `FERRIC_GC_KERNEL`, then `off`. The last writer wins.
+/// `FERRIC_GC_KERNEL`, then `auto`. The last writer wins.
 #[derive(Clone, Default)]
 pub struct GcKernelSlot(Arc<RwLock<Option<GcKernel>>>);
 
@@ -538,13 +539,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spelling_is_strict_and_default_is_off() {
+    fn spelling_is_strict_and_default_is_auto() {
         assert_eq!(GcKernel::parse_str("auto"), Ok(GcKernel::Auto));
         assert_eq!(GcKernel::parse_str("off"), Ok(GcKernel::Off));
         for bad in ["", "on", "Auto", " auto", "OFF", "pair", "1"] {
             assert!(GcKernel::parse_str(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(GcKernel::default(), GcKernel::Off);
+        // The default is `auto` (calibrated 2026-12-06: never slower than
+        // `off`, 18-26% faster per build on cc-pVDZ / cc-pVTZ / -PP bases).
+        assert_eq!(GcKernel::default(), GcKernel::Auto);
+        assert_eq!(GC_KERNEL.default, GcKernel::Auto);
         assert_eq!(
             GcKernel::resolve(Some(GcKernel::Auto)).unwrap(),
             GcKernel::Auto

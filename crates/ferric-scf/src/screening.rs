@@ -105,7 +105,7 @@ pub struct SchwarzBounds {
     /// The shared-primitive kernel setting a config recorded for the
     /// rotated direct builds on these bounds
     /// ([`crate::direct_jk::gc_kernel::GcKernelSlot`]; unrecorded:
-    /// `FERRIC_GC_KERNEL`, then `off`). Clones share it, and so do the
+    /// `FERRIC_GC_KERNEL`, then `auto`). Clones share it, and so do the
     /// rotated bounds of the contraction rotation.
     pub gc_kernel: crate::direct_jk::gc_kernel::GcKernelSlot,
 }

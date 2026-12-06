@@ -1095,7 +1095,7 @@ Done:
    the same canonical order; everything else goes to libint unchanged.
    Screening, counting and the reduction are unchanged, so thread-count
    bit-identity holds by construction. Switch: `GcKernel` (`auto` | `off`,
-   default `off` for this release), `RhfConfig::gc_kernel` /
+   default `auto` since 2026-12-06), `RhfConfig::gc_kernel` /
    `[scf] gc_kernel` / `FERRIC_GC_KERNEL`, resolved config > env > default
    from a `GcKernelSlot` on `SchwarzBounds` (field `gc_kernel`, shared by
    clones and the rotated bounds, like `digest`), agreed across MPI ranks
@@ -1432,9 +1432,10 @@ Next, each as its own PR following the patterns above:
     Each carried key wants a config-vs-variable bitwise test like the
     digest's, and the warning goes once every key is carried (or refused).
 
-17. Flip `[scf] gc_kernel` to `auto` by default (the shared-primitive
-    `(ss|ss)` / `(ss|sp)` kernel of the rotated direct walk; see "Done").
-    Prerequisites, each its own change first:
+17. `[scf] gc_kernel` defaults to `auto` since 2026-12-06 (the
+    shared-primitive `(ss|ss)` / `(ss|sp)` kernel of the rotated direct
+    walk; see "Done"; calibration table, heavy atoms and ECP bases included,
+    in the book section "Direct and incremental J/K builds"). Still open:
     - Memory: the kernel data is charged to the memory pool while cached
       (`GcKernelBasis::bytes`; a refused reservation runs libint on every
       rank), and each block-cache arena is capped at 8 MiB with a libint
@@ -1444,10 +1445,6 @@ Next, each as its own PR following the patterns above:
       `u32`s, 16 MB at 2000 s/p groups); build pair data only for group
       pairs that hold a significant shell pair (today every ordered s/p
       group pair is set up, most of them empty for a large molecule).
-    - A speed measurement on heavy atoms and pseudopotential bases (cc-pVTZ
-      Cl/Br, cc-pVDZ-PP on Ag/I), paired against `off`: the measured gains
-      are alkanes only.
-    - Re-measure the cc-pVDZ / aug-cc-pVDZ / cc-pVTZ table on a quiet box.
     Deferred with it, not blocking: the libint-layout helpers (pure-p
     order, function maps) duplicated between `gc_kernel.rs` and the
     digest's layout code could share one place; and the public surface of
