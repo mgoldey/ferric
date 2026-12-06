@@ -28,6 +28,13 @@
 //! to retain an ancestor chain a group is made a root (factored from scratch,
 //! the same blocks to rounding); `scratch_budget_bytes = 0` makes every group
 //! a root, which is the test oracle.
+//!
+//! Scheduling: a tree is one serial task (a child needs its parent's factor),
+//! so trees are split until none holds more than `1/FOREST_MIN_TREES` of the
+//! estimated work (a constant, not the thread count), and workers pull trees
+//! largest first. Measured before both (C32): stage-5 thread-seconds fell from
+//! 105 to 70 but the wall did not move, the 25 natural trees being handed out
+//! by a par_iter that gives the first thieves the small tail.
 use super::*;
 
 /// A fitted group's factor and whitened strips, retained while its children
@@ -399,6 +406,7 @@ pub(super) fn build_forest(
             .find(|&y| inp.can_parent[y] && subset(y, x));
     }
     let base = cand_unions(group_list, inp.unique, inp.pair_cands);
+    split_trees(&mut parent, &base, inp.dfuncs, &by_size);
     let mut want = fold_columns(&base, &parent, &by_size);
     // the cut: parents before children (ascending size)
     let mut anc = vec![0usize; g];
@@ -431,6 +439,55 @@ pub(super) fn build_forest(
         want,
         anc_bytes: anc,
         n_cut,
+    }
+}
+
+/// Trees at least this many to a forest: a tree runs as one serial task, so
+/// one tree must not hold more than about `1/FOREST_MIN_TREES` of the work. A
+/// constant, never the thread count, so the forest (and every block) is the
+/// same on any machine. Measured on the C20/C32 domain dumps (flop model,
+/// 6 workers): C20's 13 natural trees schedule at 1.44x the ideal makespan,
+/// 33 trees at 1.04x for +4.6% flops; C32 (25 trees) gains nothing and
+/// loses 0.3%.
+const FOREST_MIN_TREES: f64 = 24.0;
+
+/// Cut child links until no tree's estimated cost (`d²·(d/3 + Σ_k|C_k|)` per
+/// group, its from-scratch cost) exceeds `1/FOREST_MIN_TREES` of the total:
+/// children first (descending size), each group dropping its most expensive
+/// subtrees first. A cut child becomes a root (factored from scratch).
+fn split_trees(
+    parent: &mut [Option<usize>],
+    base: &[BTreeMap<usize, Vec<usize>>],
+    dfuncs: &[usize],
+    by_size: &[usize],
+) {
+    let est: Vec<f64> = (0..parent.len())
+        .map(|x| {
+            let d = dfuncs[x] as f64;
+            let n: usize = base[x].values().map(Vec::len).sum();
+            d * d * (d / 3.0 + n as f64)
+        })
+        .collect();
+    let cap = est.iter().sum::<f64>() / FOREST_MIN_TREES;
+    let mut children = vec![Vec::new(); parent.len()];
+    for (x, p) in parent.iter().enumerate() {
+        if let Some(p) = p {
+            children[*p].push(x);
+        }
+    }
+    let mut sub = est.clone();
+    for &x in by_size.iter().rev() {
+        let mut kids = std::mem::take(&mut children[x]);
+        kids.sort_by(|&a, &b| sub[b].total_cmp(&sub[a]).then(a.cmp(&b)));
+        let mut total = est[x] + kids.iter().map(|&c| sub[c]).sum::<f64>();
+        for &c in &kids {
+            if total <= cap {
+                break;
+            }
+            parent[c] = None;
+            total -= sub[c];
+        }
+        sub[x] = total;
     }
 }
 
@@ -668,14 +725,31 @@ pub(super) fn run_stage5(
         }
         (Ok((slot, counts)), node)
     };
-    let run_tree = |&root: &usize| -> Vec<(usize, GroupResult)> {
+    let run_tree = |root: usize| -> Vec<(usize, GroupResult)> {
         let mut out = Vec::new();
         visit(root, None, &forest.children, &run_node, &mut out);
         out
     };
+    // Trees in dispatch order, pulled one at a time by `workers` loops:
+    // largest first really runs first (a par_iter over the list would hand
+    // its tail, the small trees, to the first thieves). The schedule never
+    // changes a block.
+    let pull = |trees: &[usize]| -> Vec<Vec<(usize, GroupResult)>> {
+        let next = AtomicUsize::new(0);
+        (0..workers.min(trees.len()))
+            .into_par_iter()
+            .flat_map_iter(|_| {
+                std::iter::from_fn(|| {
+                    let t = next.fetch_add(1, Ordering::Relaxed);
+                    trees.get(t).map(|&r| run_tree(r))
+                })
+                .collect::<Vec<_>>()
+            })
+            .collect()
+    };
     let (mut results, concurrent, n_waves, limited) = match &charge {
         None => {
-            let r: Vec<Vec<_>> = roots.par_iter().map(&run_tree).collect();
+            let r = pull(&roots);
             (r, workers, 1, false)
         }
         Some(c) => {
@@ -689,12 +763,7 @@ pub(super) fn run_stage5(
                 concurrent = concurrent.max((wave.end - start).min(workers));
                 limited |= wave.budget_limited;
                 c.scratch.store(wave.scratch, Ordering::Relaxed);
-                out.extend(
-                    roots[start..wave.end]
-                        .par_iter()
-                        .map(&run_tree)
-                        .collect::<Vec<_>>(),
-                );
+                out.extend(pull(&roots[start..wave.end]));
                 n_waves += 1;
                 start = wave.end;
             }
