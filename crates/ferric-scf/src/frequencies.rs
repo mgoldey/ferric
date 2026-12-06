@@ -1150,8 +1150,15 @@ fn analytic_if_selected(
     } else {
         crate::hessian::MetricGate::Auto
     };
-    let available =
-        analytic_available(mol, basis_name, op, scf_config, freq_config.reference, gate);
+    let available = analytic_available(
+        ctx,
+        mol,
+        basis_name,
+        op,
+        scf_config,
+        freq_config.reference,
+        gate,
+    );
     match (available, freq_config.hessian) {
         (Ok(rik_metric), _) => match freq_config.reference {
             FrequencyReference::Uhf => {
@@ -1186,7 +1193,10 @@ fn warn_if_libint_lacks_class(e: &FerricError) {
     }
 }
 
+/// Collective: the check is agreed over `ctx` (every rank takes the same
+/// route, [`crate::hessian::analytic_hessian_check`]).
 fn analytic_available(
+    ctx: &ParallelContext,
     mol: &Molecule,
     basis_name: &str,
     op: Operator,
@@ -1196,7 +1206,7 @@ fn analytic_available(
 ) -> Result<Option<crate::hessian_df_k::RikConditioning>, FerricError> {
     let bs = ferric_core::basis::bundled(basis_name)?;
     let prep = PreparedBasis::new(mol, &bs)?;
-    crate::hessian::analytic_hessian_check(reference, mol, &prep, op, scf_config, gate)
+    crate::hessian::analytic_hessian_check(ctx, reference, mol, &prep, op, scf_config, gate)
 }
 
 /// Harmonic frequencies from the ANALYTIC RHF Hessian ([`crate::hessian`]).
@@ -1300,7 +1310,16 @@ pub fn harmonic_frequencies_analytic_rohf(
     atom_masses(mol)?;
     let bs = ferric_core::basis::bundled(basis_name)?;
     let prep = PreparedBasis::new(mol, &bs)?;
-    crate::hessian::analytic_rohf_hessian_available(mol, &prep, op, scf_config)?;
+    // Agreed over the ranks (the RI-K memory probe reads this rank's pool).
+    crate::hessian::analytic_hessian_check(
+        ctx,
+        FrequencyReference::Rohf,
+        mol,
+        &prep,
+        op,
+        scf_config,
+        crate::hessian::MetricGate::Auto,
+    )?;
     let bounds = SchwarzBounds::compute(op, &prep)?;
     let res = solve_rohf(ctx, mol, &prep, op, &bounds, scf_config)?;
     crate::hessian::analytic_frequencies_rohf(ctx, mol, &prep, op, &bounds, &res, scf_config)
@@ -1747,9 +1766,18 @@ pub(crate) fn energy_gradient_and_result(
     reference: FrequencyReference,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>, ScfResult), FerricError> {
-    let bs = ferric_core::basis::bundled(basis_name)?;
-    let prep = PreparedBasis::new(mol, &bs)?;
-    let bounds = SchwarzBounds::compute(op, &prep)?;
+    use crate::rank_agree::{agree_ok, stage};
+    // The set-up and the gradient are each rank's own (no collective; the
+    // gradient walks charge this rank's pool), and the next displaced SCF is
+    // a collective: both are agreed, so a rank where one failed does not
+    // leave the others in that SCF.
+    let setup = (|| {
+        let bs = ferric_core::basis::bundled(basis_name)?;
+        let prep = PreparedBasis::new(mol, &bs)?;
+        let bounds = SchwarzBounds::compute(op, &prep)?;
+        Ok((bs, prep, bounds))
+    })();
+    let (bs, prep, bounds) = agree_ok(ctx, setup, stage::GEOMETRY_SETUP)?;
 
     // Each arm differentiates the exchange the SCF actually built: exactly the
     // historical ks_gradient_* / *hf_gradient calls unless `k_builder = "cosx"`
@@ -1770,7 +1798,8 @@ pub(crate) fn energy_gradient_and_result(
             crate::optimize::require_converged(&res)?;
             let grad = crate::gradient::restricted_scf_gradient(
                 mol, &prep, &bs, op, &bounds, config, &res,
-            )?;
+            );
+            let grad = agree_ok(ctx, grad, stage::SCF_GRADIENT)?;
             Ok((res.energy, grad, res))
         }
         FrequencyReference::Uhf => {
@@ -1781,7 +1810,8 @@ pub(crate) fn energy_gradient_and_result(
             let res = solve_uhf_warm(ctx, mol, &prep, &bounds, config, warm)?;
             let grad = crate::gradient::unrestricted_scf_gradient(
                 mol, &prep, &bs, op, &bounds, config, &res,
-            )?;
+            );
+            let grad = agree_ok(ctx, grad, stage::SCF_GRADIENT)?;
             Ok((res.energy, grad, res))
         }
         FrequencyReference::Rohf => {
@@ -1792,7 +1822,8 @@ pub(crate) fn energy_gradient_and_result(
             let res = solve_rohf_warm(ctx, mol, &prep, op, &bounds, config, warm)?;
             let grad = crate::gradient::restricted_open_scf_gradient(
                 mol, &prep, &bs, op, &bounds, config, &res,
-            )?;
+            );
+            let grad = agree_ok(ctx, grad, stage::SCF_GRADIENT)?;
             Ok((res.energy, grad, res))
         }
     }

@@ -29,12 +29,13 @@ pub mod stage {
     pub const SCF_FOCK_BUILD: &str = "SCF Fock build";
     /// An SCF iteration's energy stage after V_xc (hook, solvent terms).
     pub const SCF_ENERGY_STAGE: &str = "SCF energy stage";
-    /// A geometry step's SCF gradient.
+    /// A geometry step's SCF gradient (also a finite-difference Hessian's
+    /// displaced gradient, `frequencies::energy_gradient_and_result`).
     pub const SCF_GRADIENT: &str = "geometry step: the SCF gradient";
     /// A geometry step's additive correction (D3, MBD, ...).
     pub const GEOMETRY_CORRECTION: &str = "geometry step: the energy correction";
     /// A geometry step's basis, prepared basis and Schwarz bounds, before
-    /// its SCF.
+    /// its SCF (also a finite-difference Hessian's displaced geometry).
     pub const GEOMETRY_SETUP: &str = "geometry step: the basis and Schwarz set-up";
     /// A DF-increments iteration's Fock diagonalization.
     pub const DF_INCREMENTS_DIAG: &str = "DF increments: the Fock diagonalization";
@@ -63,6 +64,30 @@ pub mod stage {
     /// build: a fault-injection site only (no vote of its own; a failure
     /// there is cast in the build's first vote, [`JK_DIGEST`]).
     pub const MULTI_JK_SETUP: &str = "multi J/K: the shapes and engine pool";
+    /// The Schwarz bounds `rhf::build_multi_jk_screened` computes before its
+    /// build: a fault-injection site only (cast in the build's first vote,
+    /// [`JK_DIGEST`]).
+    pub const MULTI_JK_SCHWARZ: &str = "multi J/K: the Schwarz bounds";
+    /// A pool charge of a derivative walk's planes (gradient and Hessian
+    /// skeleton / first-order Fock walks): a fault-injection site only. The
+    /// walks have no collective; their callers agree their outcome
+    /// ([`HESSIAN_LOCAL`], [`SCF_GRADIENT`]).
+    pub const WALK_PLANE: &str = "derivative walk: a plane charge";
+    /// The rank-local steps of an analytic Hessian between two of its
+    /// collectives (skeleton walks, first-order Fock walks, their pool
+    /// charges, engine pools), agreed before the next collective.
+    pub const HESSIAN_LOCAL: &str = "analytic Hessian: the rank-local steps";
+    /// The CPHF lockstep block: its width (the number of blocks, so of J/K
+    /// collectives) and its pool charge.
+    pub const CPHF_BLOCK: &str = "CPHF: the lockstep block";
+    /// Whether the analytic Hessian is available (`hessian = "auto"` falls
+    /// back to finite differences when it is not): every rank must take the
+    /// same route.
+    pub const HESSIAN_AVAILABLE: &str = "analytic Hessian: the availability check";
+    /// The RI-K Hessian memory probe of the availability check, against
+    /// this rank's own pool: a fault-injection site only (agreed in
+    /// [`HESSIAN_AVAILABLE`]).
+    pub const RIK_MEMORY_PROBE: &str = "analytic Hessian: the RI-K memory probe";
 }
 
 /// The RI-J f32 tier vote over `ctx` (`None`: this rank's answer alone), for
@@ -106,6 +131,9 @@ mod tests {
             stage::DF_INCREMENTS_DIAG,
             stage::CPHF_APPLY,
             stage::JK_DIGEST,
+            stage::HESSIAN_LOCAL,
+            stage::CPHF_BLOCK,
+            stage::HESSIAN_AVAILABLE,
             "gc kernel",
         ];
         let tags: Vec<f64> = stages.iter().map(|s| stage_tag(s)).collect();

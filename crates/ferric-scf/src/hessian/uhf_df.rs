@@ -30,7 +30,8 @@ pub(super) struct OpenShellDensities<'a> {
 pub(super) struct OpenShellTwoElectron {
     pub two_electron: Array2<f64>,
     pub first: FirstOrderAo,
-    pub df_j: Option<crate::df_j::DfJ<'static>>,
+    /// The CPHF's `DfK` (the RI-J builder is a collective, built by the
+    /// caller after its rank-local steps are agreed: [`super::fitted_coulomb`]).
     pub df_k: Option<crate::df_k::DfK<'static>>,
     /// Held until the CPHF is done (the RI-K reservation of the CPHF phase).
     pub _cphf_charge: Option<ferric_core::memory::pool::Reservation>,
@@ -51,51 +52,55 @@ pub(super) fn uhf_hessian_parts_with(
     rik_mutants: &RikMutants,
     uhf_mutants: &UhfDfMutants,
 ) -> Result<UhfHessianParts, FerricError> {
-    check_supported(Reference::Uhf, mol, prep, op, bounds, uhf, config)?;
     // Opt-in stage timing (`FERRIC_TIMING=1`), whole calls only.
     let mut phases = PhaseAccumulator::new().report_on_drop("UHF Hessian");
-    let natoms = mol.atoms.len();
     let nocc = uhf_occupations(mol);
-    let (da, db) = uhf_spin_densities(uhf)?;
-    let d = da + db;
-    let w = build_energy_weighted_density_uhf(uhf, prep, nocc[0], nocc[1])?;
-
-    let extra = extra_charges(config);
     let nuclear = nuclear_term(mol, config);
-    let t = phases.begin("1e + overlap skeleton");
-    let one_electron =
-        skeleton_hess_1e(prep, natoms, extra, &d)? + extra_skeleton(mol, prep, config, &d)?;
-    let overlap = skeleton_hess_overlap(prep, natoms, &w)?;
-    phases.stop(t);
-    let t = phases.begin("2e skeleton + J/K first-order");
-    let mut fitted = open_shell_two_electron(
-        ctx,
-        mol,
-        prep,
-        op,
-        bounds,
-        uhf,
-        OpenShellDensities {
-            alpha: da,
-            beta: db,
-            total: &d,
-            nocc,
-            k_skeleton: 1.0,
-            k_fock: 1.0,
-        },
-        config,
-        || uhf_occupied_factors(uhf, nocc, [da, db]),
-        rij_mutants,
-        rik_mutants,
-        uhf_mutants,
-        &mut phases,
-    )?;
-    add_extra_first_order(&mut fitted.first, mol, prep, config)?;
-    phases.stop(t);
+    // Everything up to the CPHF's first collective is this rank's alone.
+    let (one_electron, overlap, mut fitted, g) = rank_local(ctx, || {
+        check_supported(Reference::Uhf, mol, prep, op, bounds, uhf, config)?;
+        let natoms = mol.atoms.len();
+        let (da, db) = uhf_spin_densities(uhf)?;
+        let d = da + db;
+        let w = build_energy_weighted_density_uhf(uhf, prep, nocc[0], nocc[1])?;
+        let extra = extra_charges(config);
+        let t = phases.begin("1e + overlap skeleton");
+        let one_electron =
+            skeleton_hess_1e(prep, natoms, extra, &d)? + extra_skeleton(mol, prep, config, &d)?;
+        let overlap = skeleton_hess_overlap(prep, natoms, &w)?;
+        phases.stop(t);
+        let t = phases.begin("2e skeleton + J/K first-order");
+        let mut fitted = open_shell_two_electron(
+            mol,
+            prep,
+            op,
+            bounds,
+            uhf,
+            OpenShellDensities {
+                alpha: da,
+                beta: db,
+                total: &d,
+                nocc,
+                k_skeleton: 1.0,
+                k_fock: 1.0,
+            },
+            config,
+            || uhf_occupied_factors(uhf, nocc, [da, db]),
+            rij_mutants,
+            rik_mutants,
+            uhf_mutants,
+            &mut phases,
+        )?;
+        add_extra_first_order(&mut fitted.first, mol, prep, config)?;
+        phases.stop(t);
+        let g = TwoElectronBuilder::new(ctx, prep, bounds)?;
+        Ok((one_electron, overlap, fitted, g))
+    })?;
     let t = phases.begin("coupled UHF CPHF");
-    let g = TwoElectronBuilder::new(ctx, prep, bounds)?
+    let df_j = fitted_coulomb(ctx, mol, prep, uhf)?;
+    let g = g
         .with_band_bytes(hessian_band_bytes(config))
-        .fitted(fitted.df_j.take(), fitted.df_k.take(), false)
+        .fitted(df_j, fitted.df_k.take(), false)
         .with_uhf_mutants(*uhf_mutants);
     let resp = ucphf_response_with(&g, uhf, nocc, &fitted.first)?;
     phases.stop(t);
@@ -113,7 +118,6 @@ pub(super) fn uhf_hessian_parts_with(
 /// orbital set: the energy is the same functional of `(D_α, D_β)`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn open_shell_two_electron(
-    ctx: &ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
     op: Operator,
@@ -295,14 +299,10 @@ pub(super) fn open_shell_two_electron(
             }
         }
     }
-    let df_j = route_j
-        .map(|r| df_j_builder(ctx, mol, prep, r))
-        .transpose()?;
     let df_k = route_k.map(|r| df_k_builder(mol, prep, r)).transpose()?;
     Ok(OpenShellTwoElectron {
         two_electron,
         first,
-        df_j,
         df_k,
         _cphf_charge: cphf_charge,
     })

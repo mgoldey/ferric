@@ -291,6 +291,36 @@ fn hessian_band_bytes(config: &RhfConfig) -> usize {
     ))
 }
 
+/// `step`, rank-local steps of an analytic Hessian that sit before one of
+/// its collectives (the skeleton and first-order Fock walks and their pool
+/// charges, the RI terms, engine pools, the XC pieces), agreed over `ctx` in
+/// one vote ([`crate::rank_agree::stage::HESSIAN_LOCAL`]): every rank gets
+/// the result when every rank's step succeeded, else every rank an error, so
+/// a rank whose own pool refused a charge never leaves while the others wait
+/// in the CPHF's collectives. Every rank runs the same steps in the same
+/// order, so the votes pair. On one rank, or without `mpi`, `step()` itself.
+fn rank_local<T>(
+    ctx: &ParallelContext,
+    step: impl FnOnce() -> Result<T, FerricError>,
+) -> Result<T, FerricError> {
+    crate::rank_agree::agree_ok(ctx, step(), crate::rank_agree::stage::HESSIAN_LOCAL)
+}
+
+/// The SCF's RI-J builder for the Coulomb part of the CPHF `G` when the SCF
+/// fitted J ([`df_j_builder`]), else `None`. A collective (its f32 decision
+/// is agreed over `ctx`), so it runs after the [`rank_local`] steps before it.
+fn fitted_coulomb(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    res: &ScfResult,
+) -> Result<Option<crate::df_j::DfJ<'static>>, FerricError> {
+    crate::gradient::active_df_route(res)
+        .filter(|r| r.j_aux.is_some())
+        .map(|r| df_j_builder(ctx, mol, prep, r))
+        .transpose()
+}
+
 /// How a first-order Fock walk ([`first_order_ao`], [`deriv1_g_matrices`]) is
 /// budgeted.
 #[derive(Clone, Copy, Debug)]
@@ -454,9 +484,62 @@ fn rhf_hessian_parts_with(
     mutants: &RijMutants,
     rik_mutants: &RikMutants,
 ) -> Result<RhfHessianParts, FerricError> {
-    check_supported(Reference::Rhf, mol, prep, op, bounds, rhf, config)?;
     // Opt-in stage timing (`FERRIC_TIMING=1`), whole calls only.
     let mut phases = PhaseAccumulator::new().report_on_drop("RHF Hessian");
+    let nocc = (mol.nelec() / 2) as usize;
+    let band_bytes = hessian_band_bytes(config);
+    let nuclear = nuclear_term(mol, config);
+    // Everything up to the CPHF's first collective is this rank's alone.
+    let (one_electron, overlap, two_electron, first, _cphf_charge, df_k, g) =
+        rank_local(ctx, || {
+            rhf_skeleton_and_first_order(
+                ctx,
+                (mol, prep, op, bounds),
+                rhf,
+                config,
+                (mutants, rik_mutants),
+                &mut phases,
+            )
+        })?;
+    let t = phases.begin("CPHF");
+    let df_j = fitted_coulomb(ctx, mol, prep, rhf)?;
+    let g = g
+        .with_band_bytes(band_bytes)
+        .fitted(df_j, df_k, rik_mutants.cphf_swap_jk);
+    let resp = cpks_response_with(&g, rhf, nocc, &first)?;
+    phases.stop(t);
+    g.report_phases("RHF CPHF inner phases");
+    report_cphf_iterations("RHF", &resp);
+    Ok(parts_from_terms(
+        [nuclear, one_electron, overlap, two_electron],
+        resp,
+    ))
+}
+
+/// The rank-local part of [`rhf_hessian_parts_with`] (no collective): terms
+/// 2-4, the first-order Fock matrices, the RI-K phase charge, the CPHF's
+/// `DfK` and its unfitted two-electron builder.
+#[allow(clippy::type_complexity)]
+fn rhf_skeleton_and_first_order<'a>(
+    ctx: &'a ParallelContext,
+    (mol, prep, op, bounds): (&Molecule, &'a PreparedBasis, Operator, &'a SchwarzBounds),
+    rhf: &ScfResult,
+    config: &RhfConfig,
+    (mutants, rik_mutants): (&RijMutants, &RikMutants),
+    phases: &mut PhaseAccumulator,
+) -> Result<
+    (
+        Array2<f64>,
+        Array2<f64>,
+        Array2<f64>,
+        FirstOrderAo,
+        Option<ferric_core::memory::pool::Reservation>,
+        Option<crate::df_k::DfK<'static>>,
+        TwoElectronBuilder<'a>,
+    ),
+    FerricError,
+> {
+    check_supported(Reference::Rhf, mol, prep, op, bounds, rhf, config)?;
     let natoms = mol.atoms.len();
     let nocc = (mol.nelec() / 2) as usize;
     let d = rhf.density_r();
@@ -467,7 +550,6 @@ fn rhf_hessian_parts_with(
     let band_bytes = hessian_band_bytes(config);
 
     let extra = extra_charges(config);
-    let nuclear = nuclear_term(mol, config);
     let t = phases.begin("1e + overlap skeleton");
     let one_electron =
         skeleton_hess_1e(prep, natoms, extra, d)? + extra_skeleton(mol, prep, config, d)?;
@@ -544,25 +626,12 @@ fn rhf_hessian_parts_with(
     }
     add_extra_first_order(&mut first, mol, prep, config)?;
     phases.stop(t);
-    let t = phases.begin("CPHF");
-    let df_j = route_j
-        .map(|r| df_j_builder(ctx, mol, prep, r))
-        .transpose()?;
     let df_k = route_k
         .filter(|_| !rik_mutants.cphf_exact_k)
         .map(|r| df_k_builder(mol, prep, r))
         .transpose()?;
-    let g = TwoElectronBuilder::new(ctx, prep, bounds)?
-        .with_band_bytes(band_bytes)
-        .fitted(df_j, df_k, rik_mutants.cphf_swap_jk);
-    let resp = cpks_response_with(&g, rhf, nocc, &first)?;
-    phases.stop(t);
-    g.report_phases("RHF CPHF inner phases");
-    report_cphf_iterations("RHF", &resp);
-    Ok(parts_from_terms(
-        [nuclear, one_electron, overlap, two_electron],
-        resp,
-    ))
+    let g = TwoElectronBuilder::new(ctx, prep, bounds)?;
+    Ok((one_electron, overlap, two_electron, first, _cphf_charge, df_k, g))
 }
 
 /// The `DfJ` the SCF used (same auxiliary basis, operator and budget; the
@@ -1480,7 +1549,14 @@ pub enum MetricGate {
 /// `reference` (the checks of [`analytic_hessian_available`] and its UHF/ROHF
 /// siblings) with the conditioning gate applied as `gate` says. Returns the
 /// RI-K metric's conditioning when K is fitted, for the certificate.
+///
+/// Agreed over `ctx` ([`crate::rank_agree::stage::HESSIAN_AVAILABLE`]): the
+/// RI-K memory probe reads this rank's own pool, and `hessian = "auto"` runs
+/// finite differences when the check fails, so a rank whose probe refused
+/// alone would take another route (other collectives) than the rest. Every
+/// rank gets `Ok` only when every rank's check passed.
 pub fn analytic_hessian_check(
+    ctx: &ParallelContext,
     reference: crate::frequencies::FrequencyReference,
     mol: &Molecule,
     prep: &PreparedBasis,
@@ -1494,7 +1570,11 @@ pub fn analytic_hessian_check(
         F::Uhf => Reference::Uhf,
         F::Rohf => Reference::Rohf,
     };
-    available(r, mol, prep, op, config, true, gate)
+    crate::rank_agree::agree_ok(
+        ctx,
+        available(r, mol, prep, op, config, true, gate),
+        crate::rank_agree::stage::HESSIAN_AVAILABLE,
+    )
 }
 
 /// [`available`] as `Auto` consults it, for a Hartree-Fock reference.
@@ -1706,6 +1786,8 @@ fn rik_memory_probe(
     let nocc = noccs.iter().sum::<usize>();
     let bytes =
         crate::hessian_df_k::rik_peak_bytes_channels(mol.atoms.len(), prep.nbasis(), &noccs, naux);
+    // This rank's own pool: agreed by the caller (`analytic_hessian_check`).
+    crate::rank_agree::fault_point(crate::rank_agree::stage::RIK_MEMORY_PROBE)?;
     match ferric_core::memory::pool::try_reserve_global("RI-K Hessian memory probe", bytes) {
         Some(_inert_or_released) => Ok(()),
         None => Err(refusal(
@@ -4045,20 +4127,36 @@ struct CphfSolution {
 /// Each coordinate runs the same PCG recurrence at any width; the exact J/K
 /// pass screens the block's densities together, so the width moves the
 /// response only at J/K rounding (`*_cphf_block_matches_one_coordinate_blocks`).
+///
+/// Under MPI the width is agreed over `ctx`: it sets how many lockstep
+/// blocks, so how many J/K collectives, the CPHF runs, and each rank's budget
+/// and pool are its own. Every rank takes the narrowest rank's width, the
+/// wide charge is kept only when every rank's succeeded, else every rank
+/// falls back to one coordinate together, and a refusal of that is an error
+/// on every rank ([`crate::rank_agree::stage::CPHF_BLOCK`], also a
+/// fault-injection site). On one rank, or without `mpi`, as before.
 fn cphf_block(
+    ctx: &ParallelContext,
     nbf: usize,
     per_coord: usize,
     ncoord: usize,
     band_bytes: usize,
 ) -> Result<(usize, ferric_core::memory::pool::Reservation), FerricError> {
+    use crate::rank_agree::{agree_ok, agree_plan, fault_point, stage::CPHF_BLOCK};
     use ferric_core::memory::pool;
     let unit = (2 * per_coord * nbf * nbf * std::mem::size_of::<f64>()).max(1);
     let full = (band_bytes / unit).clamp(1, ncoord.max(1));
     let free = pool::global_available_bytes();
-    let want = free.map_or(full, |a| full.min(a / unit).max(1));
-    let (width, charge) = match pool::try_reserve_global(CPHF_BLOCK_PLANE, want * unit) {
+    let mine = free.map_or(full, |a| full.min(a / unit).max(1));
+    // The narrowest rank's width (exact in f64: at most the coordinate count).
+    let want = ctx.all_reduce_extremes(mine as f64).1 as usize;
+    let wide = fault_point(CPHF_BLOCK).map(|()| pool::try_reserve_global(CPHF_BLOCK_PLANE, want * unit));
+    let (width, charge) = match agree_plan(ctx, wide, CPHF_BLOCK)? {
         Some(r) => (want, r),
-        None => (1, pool::reserve_global(CPHF_BLOCK_PLANE, unit)?),
+        None => (
+            1,
+            agree_ok(ctx, pool::reserve_global(CPHF_BLOCK_PLANE, unit), CPHF_BLOCK)?,
+        ),
     };
     if width == 1 && full > 1 {
         ferric_core::memory::warn_width_collapsed(
@@ -4084,7 +4182,7 @@ fn solve_cphf_block(
     h1: &[Array2<f64>],
     s1: &[Array2<f64>],
 ) -> Result<Vec<CphfSolution>, FerricError> {
-    let (block, _block_charge) = cphf_block(frame.c.nrows(), 2, h1.len(), g.band_bytes)?;
+    let (block, _block_charge) = cphf_block(g.ctx, frame.c.nrows(), 2, h1.len(), g.band_bytes)?;
     solve_cphf_blocks_of(g, frame, h1, s1, block)
 }
 
@@ -4203,7 +4301,8 @@ fn solve_ucphf_block(
             FerricError::Convergence("failure forced by fail_ucphf_for_test".into()),
         ));
     }
-    let (block, _block_charge) = cphf_block(frames[0].c.nrows(), 3, h1[0].len(), g.band_bytes)?;
+    let (block, _block_charge) =
+        cphf_block(g.ctx, frames[0].c.nrows(), 3, h1[0].len(), g.band_bytes)?;
     solve_ucphf_blocks_of(g, frames, h1, s1, block)
 }
 
@@ -5466,7 +5565,8 @@ mod tests {
         let (nbf, per, ncoord) = (10, 2, 9);
         let unit = 2 * per * nbf * nbf * 8;
         clear_global();
-        let width = |band: usize| cphf_block(nbf, per, ncoord, band).map(|(w, _)| w);
+        let one = ParallelContext::for_rank(0, 1);
+        let width = |band: usize| cphf_block(&one, nbf, per, ncoord, band).map(|(w, _)| w);
         assert_eq!(width(4 * unit).unwrap(), 4, "band bytes set the width");
         assert_eq!(width(1 << 30).unwrap(), ncoord, "capped at the coordinates");
         assert_eq!(width(1).unwrap(), 1, "at least one coordinate");

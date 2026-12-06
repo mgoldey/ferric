@@ -333,73 +333,78 @@ pub fn uks_hessian_parts_with(
         )));
     }
 
-    let natoms = mol.atoms.len();
     let nocc = uhf_occupations(mol);
-    let (da, db) = uhf_spin_densities(uks)?;
-    let d = da + db;
-    let w = build_energy_weighted_density_uhf(uks, prep, nocc[0], nocc[1])?;
     let nuclear = nuclear_term(mol, &hf);
-    let t = phases.begin("1e + overlap skeleton");
-    // `extra_skeleton` is the ECP skeleton here (an external potential is refused).
-    let one_electron =
-        skeleton_hess_1e(prep, natoms, &[], &d)? + extra_skeleton(mol, prep, config, &d)?;
-    let overlap = skeleton_hess_overlap(prep, natoms, &w)?;
-    phases.stop(t);
-    let t = phases.begin("2e skeleton + J/K first-order");
-    let mut fitted = open_shell_two_electron(
-        ctx,
-        mol,
-        prep,
-        op,
-        bounds,
-        uks,
-        OpenShellDensities {
-            alpha: da,
-            beta: db,
-            total: &d,
-            nocc,
-            k_skeleton: exx * mutants.skeleton_exx,
-            k_fock: exx * mutants.fock_exx,
-        },
-        &hf,
-        || uks_occupied_factors(uks, nocc, [da, db]),
-        &mutants.rij,
-        &mutants.rik,
-        &UhfDfMutants::default(),
-        &mut phases,
-    )?;
-    add_extra_first_order(&mut fitted.first, mol, prep, config)?;
-    phases.stop(t);
-    let geo = XcGeometry::new(mol, prep)?;
-    let pol: PolarizedKs<'_> = grid.polarized()?;
-    let t = phases.begin("XC skeleton (2nd derivative)");
-    fitted.two_electron += &pol.skeleton_hessian_for(mode, &geo, [da, db], &mutants.xc)?;
-    phases.stop(t);
-    let t = phases.begin("XC first-order Fock");
-    let vx = pol.first_order_fock_for(mode, &geo, [da, db], &mutants.xc)?;
-    phases.stop(t);
-    for (f1, v1) in fitted.first.f1.iter_mut().zip(&vx) {
-        for (f, v) in f1.iter_mut().zip(v1) {
-            *f += v;
+    // The rank-local steps between the Fock check's collectives and the
+    // CPHF's.
+    let (one_electron, overlap, mut fitted, kernel, g) = rank_local(ctx, || {
+        let natoms = mol.atoms.len();
+        let (da, db) = uhf_spin_densities(uks)?;
+        let d = da + db;
+        let w = build_energy_weighted_density_uhf(uks, prep, nocc[0], nocc[1])?;
+        let t = phases.begin("1e + overlap skeleton");
+        // `extra_skeleton` is the ECP skeleton here (an external potential is refused).
+        let one_electron =
+            skeleton_hess_1e(prep, natoms, &[], &d)? + extra_skeleton(mol, prep, config, &d)?;
+        let overlap = skeleton_hess_overlap(prep, natoms, &w)?;
+        phases.stop(t);
+        let t = phases.begin("2e skeleton + J/K first-order");
+        let mut fitted = open_shell_two_electron(
+            mol,
+            prep,
+            op,
+            bounds,
+            uks,
+            OpenShellDensities {
+                alpha: da,
+                beta: db,
+                total: &d,
+                nocc,
+                k_skeleton: exx * mutants.skeleton_exx,
+                k_fock: exx * mutants.fock_exx,
+            },
+            &hf,
+            || uks_occupied_factors(uks, nocc, [da, db]),
+            &mutants.rij,
+            &mutants.rik,
+            &UhfDfMutants::default(),
+            &mut phases,
+        )?;
+        add_extra_first_order(&mut fitted.first, mol, prep, config)?;
+        phases.stop(t);
+        let geo = XcGeometry::new(mol, prep)?;
+        let pol: PolarizedKs<'_> = grid.polarized()?;
+        let t = phases.begin("XC skeleton (2nd derivative)");
+        fitted.two_electron += &pol.skeleton_hessian_for(mode, &geo, [da, db], &mutants.xc)?;
+        phases.stop(t);
+        let t = phases.begin("XC first-order Fock");
+        let vx = pol.first_order_fock_for(mode, &geo, [da, db], &mutants.xc)?;
+        phases.stop(t);
+        for (f1, v1) in fitted.first.f1.iter_mut().zip(&vx) {
+            for (f, v) in f1.iter_mut().zip(v1) {
+                *f += v;
+            }
         }
-    }
-    let kernel_mutants = XcMutants {
-        gradient_terms: mutants.response_gradient,
-        spin: mutants.xc.spin,
-        ..XcMutants::default()
-    };
-    let t = phases.begin("XC response kernel build");
-    let kernel = pol.response_mo(
-        &geo,
-        [da, db],
-        ([uks.mos_a(), uks.mos_b()], nocc),
-        mutants.response_fxc,
-        &kernel_mutants,
-    )?;
-    phases.stop(t);
-    let g = TwoElectronBuilder::new(ctx, prep, bounds)?
+        let kernel_mutants = XcMutants {
+            gradient_terms: mutants.response_gradient,
+            spin: mutants.xc.spin,
+            ..XcMutants::default()
+        };
+        let t = phases.begin("XC response kernel build");
+        let kernel = pol.response_mo(
+            &geo,
+            [da, db],
+            ([uks.mos_a(), uks.mos_b()], nocc),
+            mutants.response_fxc,
+            &kernel_mutants,
+        )?;
+        phases.stop(t);
+        let g = TwoElectronBuilder::new(ctx, prep, bounds)?;
+        Ok((one_electron, overlap, fitted, kernel, g))
+    })?;
+    let g = g
         .with_band_bytes(hessian_band_bytes(config))
-        .fitted(fitted.df_j.take(), fitted.df_k.take(), false)
+        .fitted(fitted_coulomb(ctx, mol, prep, uks)?, fitted.df_k.take(), false)
         .with_uks_xc_mo_response(&kernel, exx * mutants.response_exx)
         .with_density_path_k_if(mutants.cphf_density_path_k);
     let t = phases.begin("coupled UKS CPHF");

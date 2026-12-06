@@ -5491,6 +5491,33 @@ pub fn build_multi_jk(
     )
 }
 
+/// [`build_multi_jk`] on the Schwarz bounds of `op` it computes first (the
+/// Python `AoIntegrals.jk` stack path). The bounds are rank-local, so a
+/// failure there is cast in the build's first vote
+/// ([`crate::direct_jk::gc_rotation::fail_first_vote`]): no rank leaves while
+/// the others wait in it. The fault-injection site is
+/// [`crate::rank_agree::stage::MULTI_JK_SCHWARZ`].
+pub fn build_multi_jk_screened(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    op: Operator,
+    thresh: f64,
+    jd: &[&Array2<f64>],
+    kd: &[&Array2<f64>],
+) -> Result<(Vec<Array2<f64>>, Vec<Array2<f64>>), FerricError> {
+    // Nothing to build: no bounds, no pass and no collective on any rank, as
+    // in `build_multi_jk`.
+    if jd.is_empty() && kd.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let bounds = SchwarzBounds::compute(op, prep)
+        .and_then(|b| {
+            crate::rank_agree::fault_point(crate::rank_agree::stage::MULTI_JK_SCHWARZ).map(|()| b)
+        })
+        .map_err(|e| crate::direct_jk::gc_rotation::fail_first_vote(ctx, e))?;
+    build_multi_jk(ctx, prep, &bounds, thresh, jd, kd)
+}
+
 /// Default linear-dependence threshold for canonical orthogonalization:
 /// eigenvectors of the overlap matrix with eigenvalue below this are dropped from
 /// the variational space. PySCF's default is ~1e-6 to 1e-7; 1e-6 is conservative.

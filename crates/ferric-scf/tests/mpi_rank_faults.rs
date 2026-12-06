@@ -584,3 +584,140 @@ fn mpi_rank_faults_without_a_fault_every_rank_gets_one_result() {
         }
     }
 }
+
+/// An analytic Hessian's rank-local steps (the skeleton and first-order
+/// Fock walks, whose plane charges read this rank's own pool) fail on one
+/// rank: the healthy ranks would next wait in the CPHF's J/K collectives.
+/// RHF, UHF, ROHF (exact J/K) and the fixed-grid RKS (PBE, exact J).
+#[test]
+fn mpi_rank_faults_a_hessian_walk_charge_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let op = Operator::coulomb();
+    let (closed, open) = (water(0, 1), water(1, 2));
+    let (cp, cb) = setup(&closed, BASIS);
+    let (op_, ob) = setup(&open, BASIS);
+    let rhf = solve_rhf(&world, &closed, &cp, op, &cb, &config()).unwrap();
+    let uhf = ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &config()).unwrap();
+    let rohf = ferric_scf::rohf::solve_rohf(&world, &open, &op_, op, &ob, &config()).unwrap();
+    let pbe_cfg = config()
+        .with_xc("pbe")
+        .with_df_j_aux(String::new())
+        .with_df_k_aux(String::new());
+    let pbe = solve_rhf(&world, &closed, &cp, op, &cb, &pbe_cfg).unwrap();
+    use ferric_scf::hessian as h;
+    every_rank_fails(&world, stage::WALK_PLANE, || {
+        h::rhf_hessian(&world, &closed, &cp, op, &cb, &rhf, &config())
+    });
+    every_rank_fails(&world, stage::WALK_PLANE, || {
+        h::uhf_hessian(&world, &open, &op_, op, &ob, &uhf, &config())
+    });
+    every_rank_fails(&world, stage::WALK_PLANE, || {
+        h::rohf_hessian(&world, &open, &op_, op, &ob, &rohf, &config())
+    });
+    every_rank_fails(&world, stage::WALK_PLANE, || {
+        h::rks_fixed_grid_hessian(&world, &closed, &cp, op, &cb, &pbe, &pbe_cfg)
+    });
+}
+
+/// The CPHF lockstep block's charge fails on one rank (its width sets how
+/// many J/K collectives the CPHF runs), and, with no fault, a rank whose own
+/// budget gives a narrower block than the others': every rank must take
+/// one width, so the ranks still meet in every block and agree on H.
+#[test]
+fn mpi_rank_faults_the_cphf_block_on_one_rank_fails_or_agrees_every_rank() {
+    let world = ParallelContext::default();
+    let op = Operator::coulomb();
+    let closed = water(0, 1);
+    let (cp, cb) = setup(&closed, BASIS);
+    let rhf = solve_rhf(&world, &closed, &cp, op, &cb, &config()).unwrap();
+    use ferric_scf::hessian as h;
+    every_rank_fails(&world, stage::CPHF_BLOCK, || {
+        h::rhf_hessian(&world, &closed, &cp, op, &cb, &rhf, &config())
+    });
+    let _watchdog = Watchdog::start(LIMIT);
+    // Water/STO-3G: 7 basis functions, a 1568-byte block coordinate; a
+    // 40 kB three-index budget is a 10 kB band, 6 of the 9 coordinates.
+    let mut narrow = config();
+    if world.rank + 1 == world.size {
+        narrow.three_index_budget_bytes = 40_000;
+    }
+    let hess = h::rhf_hessian(&world, &closed, &cp, op, &cb, &rhf, &narrow).unwrap();
+    let sum = hess.iter().sum::<f64>();
+    let (hi, lo) = world.all_reduce_extremes(sum);
+    eprintln!(
+        "[cphf-block] rank {}/{}: sum(H) = {sum:.15} (spread {:.1e})",
+        world.rank,
+        world.size,
+        hi - lo
+    );
+    assert!((hi - lo).abs() <= 1e-10 * hi.abs().max(1.0), "{lo} vs {hi}");
+}
+
+/// Frequencies: the analytic Hessian's RI-K memory probe (this rank's own
+/// pool) refuses on one rank, with `hessian = "analytic"` (an error) and
+/// `"auto"` (finite differences on every rank, or on none); and a
+/// finite-difference displaced gradient fails on one rank before the next
+/// displaced SCF.
+#[test]
+fn mpi_rank_faults_a_frequency_probe_or_gradient_on_one_rank_fails_every_rank() {
+    use ferric_scf::frequencies::{FrequencyConfig, HessianMethod};
+    let world = ParallelContext::default();
+    let op = Operator::coulomb();
+    let closed = water(0, 1);
+    let freq = |hessian| FrequencyConfig {
+        hessian,
+        ..FrequencyConfig::default()
+    };
+    every_rank_fails(&world, stage::RIK_MEMORY_PROBE, || {
+        ferric_scf::harmonic_frequencies(
+            &world,
+            &closed,
+            "def2-svp",
+            op,
+            &ri_jk_config(),
+            &freq(HessianMethod::Analytic),
+        )
+    });
+    every_rank_fails(&world, stage::WALK_PLANE, || {
+        ferric_scf::harmonic_frequencies(
+            &world,
+            &closed,
+            BASIS,
+            op,
+            &config(),
+            &freq(HessianMethod::FiniteDifference),
+        )
+    });
+}
+
+/// `rhf::build_multi_jk_screened` (the Python `AoIntegrals.jk` stack path)
+/// fails computing its Schwarz bounds on one rank, before the build's
+/// collectives; then a healthy build matches the one-rank build.
+#[test]
+fn mpi_rank_faults_multi_jk_schwarz_on_one_rank_fails_every_rank() {
+    let world = ParallelContext::default();
+    let op = Operator::coulomb();
+    let closed = water(0, 1);
+    let (cp, cb) = setup(&closed, BASIS);
+    let rhf = solve_rhf(&world, &closed, &cp, op, &cb, &config()).unwrap();
+    let d = rhf.density_r().clone();
+    let build = |ctx: &ParallelContext| {
+        ferric_scf::rhf::build_multi_jk_screened(ctx, &cp, op, 1e-12, &[&d], &[&d])
+    };
+    every_rank_fails(&world, stage::MULTI_JK_SCHWARZ, || build(&world));
+    let _watchdog = Watchdog::start(LIMIT);
+    let (j, k) = build(&world).unwrap();
+    let (j1, k1) = build(&ParallelContext::for_rank(0, 1)).unwrap();
+    let diff = |a: &Array2<f64>, b: &Array2<f64>| {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f64::max)
+    };
+    let (dj, dk) = (diff(&j[0], &j1[0]), diff(&k[0], &k1[0]));
+    eprintln!(
+        "[multi-jk-schwarz] rank {}/{} |J - J1| {dj:.1e} |K - K1| {dk:.1e}",
+        world.rank, world.size
+    );
+    assert!(dj < 1e-12 && dk < 1e-12, "{dj:e} {dk:e}");
+}

@@ -54,7 +54,13 @@ pub(crate) fn owned_bytes<'r, 'm: 'r>(
 }
 
 /// Charge `bytes` of density copies a walk holds (see [`owned_bytes`]).
+///
+/// The charge is this rank's own (its pool's free bytes): under MPI the
+/// walk's caller agrees the outcome before its next collective. The first
+/// charge of every walk, so it is also the walks' fault-injection site
+/// ([`crate::rank_agree::stage::WALK_PLANE`]).
 pub(crate) fn charge_density_copies(plane: &str, bytes: usize) -> Result<Reservation, FerricError> {
+    crate::rank_agree::fault_point(crate::rank_agree::stage::WALK_PLANE)?;
     pool::reserve_global(&format!("{plane} density copies"), bytes)
 }
 
