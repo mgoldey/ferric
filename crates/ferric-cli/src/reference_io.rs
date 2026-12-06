@@ -91,8 +91,8 @@ pub enum ReferenceAction {
 impl ReferenceAction {
     /// The key that named the file, for messages.
     pub fn key(&self) -> &'static str {
-        match self {
-            Self::Save { key, .. } | Self::Read { key, .. } => *key,
+        match *self {
+            Self::Save { key, .. } | Self::Read { key, .. } => key,
         }
     }
 }

@@ -109,6 +109,7 @@ symmetry_number = 1    # rotational symmetry number
 ir_intensities = true  # IR intensities from the dipole derivative
 # delta: central-difference step, Bohr; not read here: finite-difference Hessians only; auto is analytic here (default 5e-3)
 # scf_warm_start: warm-start the displaced SCFs; not read here: finite-difference Hessians only
+# resume: keep each displaced gradient in a resume file and reuse it: true (<input stem>.freq-resume.jsonl) or a path; unset by default: no resume file is kept
 
 [memory]
 # budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written

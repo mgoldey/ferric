@@ -138,6 +138,7 @@ temperature = 298.15    # thermochemistry temperature, K
 pressure = 101325.0     # thermochemistry pressure, Pa
 symmetry_number = 1     # rotational symmetry number
 ir_intensities = false  # IR intensities from the dipole derivative
+# resume: keep each displaced gradient in a resume file and reuse it: true (<input stem>.freq-resume.jsonl) or a path; unset by default: no resume file is kept
 
 [memory]
 # budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written

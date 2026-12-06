@@ -114,6 +114,7 @@ scf_warm_start = true      # start each SCF from the previous geometry's orbital
 # cell: fixed | full | isotropic; not read here: periodic [cell] runs only (default "fixed")
 # pressure: external pressure, GPa; not read here: only with cell = "full" or "isotropic" (default 0)
 # stress_thresh: stress residual, GPa: max |sym(sigma) + P I| (full) or |tr(sigma)/3 + P| (isotropic); not read here: only with cell = "full" or "isotropic" (default 0.1)
+# resume: keep the optimizer state in a resume file and continue from it: true (<input stem>.opt-resume.json) or a path; unset by default: no resume file is kept
 
 [memory]
 # budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written

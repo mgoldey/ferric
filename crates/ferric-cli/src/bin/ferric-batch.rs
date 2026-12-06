@@ -1259,11 +1259,12 @@ budget_gb = 32.0
         fs::write(&job.out_log_path, "out").unwrap();
         rotate_job_logs(&job);
         assert!(d.join("w.out.1").exists(), "the .out was not kept");
-        assert_eq!(fs::read_to_string(&log).unwrap(), "earlier attempt\n");
-        assert!(
-            ferric_scf::runlog::run_logs_oldest_first(&log) == [log.clone()],
+        assert_eq!(
+            ferric_scf::runlog::run_logs_oldest_first(&log),
+            std::slice::from_ref(&log),
             "the batch driver rotated the run log itself"
         );
+        assert_eq!(fs::read_to_string(&log).unwrap(), "earlier attempt\n");
         let _ = fs::remove_dir_all(&d);
     }
 }
