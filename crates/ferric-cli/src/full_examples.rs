@@ -501,6 +501,7 @@ fn keys() -> Vec<Key> {
         key!("optimize", "cell", "fixed | full | isotropic", |_| Off("periodic [cell] runs only (default \"fixed\")")),
         key!("optimize", "pressure", "external pressure, GPa", |_| Off("only with cell = \"full\" or \"isotropic\" (default 0)")),
         key!("optimize", "stress_thresh", "stress residual, GPa: max |sym(sigma) + P I| (full) or |tr(sigma)/3 + P| (isotropic)", |_| Off("only with cell = \"full\" or \"isotropic\" (default 0.1)")),
+        key!("optimize", "resume", "keep the optimizer state in a resume file and continue from it: true (<input stem>.opt-resume.json) or a path", |_| Unset("no resume file is kept")),
         key!("frequencies", "hessian", "auto | analytic | analytic-moving-grid | fd", |_| s("auto")),
         key!("frequencies", "delta", "central-difference step, Bohr", |c| if c.scf_kind() { Off("finite-difference Hessians only; auto is analytic here (default 5e-3)") } else { n("5e-3") }),
         key!("frequencies", "scf_warm_start", "warm-start the displaced SCFs", |c| if c.scf_kind() { Off("finite-difference Hessians only") } else { n("false") }),
@@ -508,6 +509,7 @@ fn keys() -> Vec<Key> {
         key!("frequencies", "pressure", "thermochemistry pressure, Pa", |_| n("101325.0")),
         key!("frequencies", "symmetry_number", "rotational symmetry number", |_| n("1")),
         key!("frequencies", "ir_intensities", "IR intensities from the dipole derivative", |c| n(if c.scf_kind() { "true" } else { "false" })),
+        key!("frequencies", "resume", "keep each displaced gradient in a resume file and reuse it: true (<input stem>.freq-resume.jsonl) or a path", |_| Unset("no resume file is kept")),
         // ---- [cas] / [cas.ci] / [opmp3]
         key!("cas", "n_active", "active spatial orbitals (required)", |_| Off("required")),
         key!("cas", "n_elec_active", "[n_alpha, n_beta] active electrons (required)", |_| Off("required")),

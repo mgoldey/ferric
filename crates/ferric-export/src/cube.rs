@@ -77,7 +77,6 @@ fn write_cube(
     data: &Array3<f64>,
     comment: &str,
 ) -> Result<(), ExportError> {
-
     // Cube header: 2 comment lines
     writeln!(writer, "Ferric generated cube file")?;
     writeln!(writer, "{}", comment)?;

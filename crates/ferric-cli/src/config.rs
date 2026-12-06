@@ -15116,8 +15116,20 @@ mod cli_wired_keys_tests {
                 "[scf]\nreference_file = \"a\"\ncheck_stability = true\n",
                 "check_stability",
             ),
-            ("rhf", "energy", 1, "[scf]\nreference_file = \"a\"\n", "kind = \"rhf\""),
-            ("rimp2", "optimize", 1, "[scf]\nreference_file = \"a\"\n", "task = \"energy\" only"),
+            (
+                "rhf",
+                "energy",
+                1,
+                "[scf]\nreference_file = \"a\"\n",
+                "kind = \"rhf\"",
+            ),
+            (
+                "rimp2",
+                "optimize",
+                1,
+                "[scf]\nreference_file = \"a\"\n",
+                "task = \"energy\" only",
+            ),
         ] {
             let e = reference(&cfg(kind, task, mult, extra))
                 .expect_err(&format!("{kind}/{task}/{mult}: {extra}"));

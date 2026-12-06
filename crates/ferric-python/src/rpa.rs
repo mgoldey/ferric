@@ -1,12 +1,10 @@
 //! RPA bindings: moved verbatim from `lib.rs`.
 
 use super::*;
-use crate::reference_file::{
-    solve_reference, solve_rhf_reference, with_read_route, ReferenceFile,
-};
 use crate::pdep_properties::{
     cube_spec, flat3, nd, run_property_bundle, BundleJob, PropertyKwargs,
 };
+use crate::reference_file::{solve_reference, solve_rhf_reference, with_read_route, ReferenceFile};
 
 // ── RS-MP2-RPA (SR-MP2 + LR-dRPA, Δ-form B or coupled-rings T) ──
 
@@ -249,8 +247,7 @@ pub(crate) fn run_rs_mp2_rpa(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let df_guess = crate::scf::reference_plan("run_rs_mp2_rpa", scf_df_guess, &cfg_rhf, sys.mol())?;
-    let (rhf, read_from) =
-        solve_reference(reference_file.as_ref(), &sys, &cfg_rhf, &df_guess)?;
+    let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &cfg_rhf, &df_guess)?;
     let mol = sys.mol();
     let (forms, forms_seq) = rs_scan_axis::<String>(formulation, "formulation")?;
     let forms = forms

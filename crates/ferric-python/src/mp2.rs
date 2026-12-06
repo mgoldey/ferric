@@ -1265,15 +1265,15 @@ pub(crate) fn run_drpa(
     let certificate = ferric_mp2::certificate::drpa_certificate(
         &with_read_route(
             reference_certificate(
-            mol,
-            &rhf,
-            &rhf_config_conv(
-                k_builder,
-                budget_bytes_from_gb(memory_budget_gb),
-                ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
-            )?,
-            &basis_set.inner,
-        ),
+                mol,
+                &rhf,
+                &rhf_config_conv(
+                    k_builder,
+                    budget_bytes_from_gb(memory_budget_gb),
+                    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+                )?,
+                &basis_set.inner,
+            ),
             read_from,
         ),
         &auxbasis.inner.name,
@@ -1545,15 +1545,15 @@ pub(crate) fn run_linlccd(
     let certificate = ferric_cc::certificate::linlccd_certificate(
         &with_read_route(
             reference_certificate(
-            mol,
-            &rhf,
-            &rhf_config_conv(
-                k_builder,
-                budget,
-                ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
-            )?,
-            &basis_set.inner,
-        ),
+                mol,
+                &rhf,
+                &rhf_config_conv(
+                    k_builder,
+                    budget,
+                    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+                )?,
+                &basis_set.inner,
+            ),
             read_from,
         ),
         &auxbasis.inner.name,
@@ -2053,9 +2053,9 @@ pub(crate) fn run_mp3(
         certificate_data: ferric_mp2::certificate::with_anchor_envelope(
             ferric_mp2::certificate::mp3_certificate(
                 &with_read_route(
-                reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
-                read_from,
-            ),
+                    reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
+                    read_from,
+                ),
                 &auxbasis.inner.name,
                 frozen_core.unwrap_or(0),
                 &op,
@@ -2521,8 +2521,7 @@ pub(crate) fn run_attenuated_rimp2(
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let df_guess =
         crate::scf::reference_plan("run_attenuated_rimp2", scf_df_guess, &rhf_config, sys.mol())?;
-    let (rhf, read_from) =
-        solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
+    let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
     let mol = sys.mol();
     // omega is supplied in Å⁻¹; convert to Bohr⁻¹ for the operator.
     let cfg = AttenuatedMp2Config {
@@ -2622,8 +2621,7 @@ pub(crate) fn run_terfc_rimp2(
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let df_guess =
         crate::scf::reference_plan("run_terfc_rimp2", scf_df_guess, &rhf_config, sys.mol())?;
-    let (rhf, read_from) =
-        solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
+    let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
     let mol = sys.mol();
     // r0 supplied in Å; convert to Bohr for the operator.
     let resolved = ferric_mp2::terfc_r0::resolve_terfc_r0(&basis_set.inner.name, r0)
@@ -2653,9 +2651,9 @@ pub(crate) fn run_terfc_rimp2(
     let certificate_data = ferric_mp2::certificate::ri_correlation_certificate(
         "att-rimp2",
         &with_read_route(
-                reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
-                read_from,
-            ),
+            reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
+            read_from,
+        ),
         &auxbasis.inner.name,
         frozen_core.unwrap_or(0),
         &terfc_op,
@@ -2818,8 +2816,7 @@ pub(crate) fn run_scs_mp2(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let df_guess = crate::scf::reference_plan("run_scs_mp2", scf_df_guess, &rhf_config, sys.mol())?;
-    let (rhf, read_from) =
-        solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
+    let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
     let mol = sys.mol();
     let cfg = ScsMp2Config {
         c_os: c_os.unwrap_or(6.0 / 5.0),
@@ -2909,8 +2906,7 @@ pub(crate) fn run_scs_mp2_2terfc(
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let df_guess =
         crate::scf::reference_plan("run_scs_mp2_2terfc", scf_df_guess, &rhf_config, sys.mol())?;
-    let (rhf, read_from) =
-        solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
+    let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
     let mol = sys.mol();
     const ANG2BOHR: f64 = ANGSTROM_TO_BOHR;
     let params = ferric_mp2::terfc_r0::resolve_scs_2terfc(
@@ -2938,9 +2934,9 @@ pub(crate) fn run_scs_mp2_2terfc(
     let r = scs_mp2_2terfc_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
     let certificate_data = ferric_mp2::certificate::scs_mp2_2terfc_certificate(
         &with_read_route(
-                reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
-                read_from,
-            ),
+            reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
+            read_from,
+        ),
         &auxbasis.inner.name,
         &cfg,
     );
@@ -3147,9 +3143,9 @@ pub(crate) fn run_mp2_v(
     };
     let certificate_data = ferric_mp2::certificate::mp2_v_certificate(
         &with_read_route(
-                reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
-                read_from,
-            ),
+            reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
+            read_from,
+        ),
         &auxbasis.inner.name,
         &cfg,
     );

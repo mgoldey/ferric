@@ -318,10 +318,8 @@ mod tests {
 
     fn scratch(tag: &str) -> PathBuf {
         let n = TEMP_SEQ.load(Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "ferric-atomic-{tag}-{}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ferric-atomic-{tag}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -356,7 +354,10 @@ mod tests {
             Err("the content failed")
         })
         .unwrap_err();
-        assert!(matches!(err, AtomicWriteError::Content("the content failed")));
+        assert!(matches!(
+            err,
+            AtomicWriteError::Content("the content failed")
+        ));
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
         assert_eq!(names(&dir), ["out.bin"]);
         std::fs::remove_dir_all(dir).unwrap();

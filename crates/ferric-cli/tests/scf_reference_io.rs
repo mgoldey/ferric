@@ -347,11 +347,19 @@ fn reference_file_solves_and_saves_once_then_reads_and_refuses_a_mismatch() {
     );
     let first = ok("reuse_first", &input(WATER, "sto-3g", "rimp2", &keys));
     assert!(first.count("scf_iter") > 0, "the first run solves its SCF");
-    assert!(first.stderr.contains("SCF reference saved to"), "{}", first.stderr);
+    assert!(
+        first.stderr.contains("SCF reference saved to"),
+        "{}",
+        first.stderr
+    );
     let bytes = std::fs::read(&file).expect("the first run saved the file");
     let second = ok("reuse_second", &input(WATER, "sto-3g", "rimp2", &keys));
     assert_eq!(second.count("scf_iter"), 0, "the second run iterated");
-    assert!(second.stderr.contains("no SCF iterations run"), "{}", second.stderr);
+    assert!(
+        second.stderr.contains("no SCF iterations run"),
+        "{}",
+        second.stderr
+    );
     assert_eq!(second.total_bits("rimp2"), first.total_bits("rimp2"));
     assert_eq!(
         second.run_end()["energy"].as_f64().unwrap().to_bits(),

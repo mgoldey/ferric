@@ -1529,8 +1529,10 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         )?;
     }
     let mut reference_read: Option<(serde_json::Value, String)> = None;
-    let result = if let (Some(reference_io::ReferenceAction::Read { path, key }), Some((plan, identity))) =
-        (&reference_action, reference_plan.as_ref())
+    let result = if let (
+        Some(reference_io::ReferenceAction::Read { path, key }),
+        Some((plan, identity)),
+    ) = (&reference_action, reference_plan.as_ref())
     {
         let read = reference_io::read(
             path,
@@ -2632,9 +2634,11 @@ impl ReferenceRoute {
         Ok(match self {
             // `Config::validate_reference_io` refuses the SCF kinds first.
             Self::Ladder => {
-                return Err("[scf] save_reference / read_reference / reference_file: the rhf/ksdft \
+                return Err(
+                    "[scf] save_reference / read_reference / reference_file: the rhf/ksdft \
                             convergence ladder is not checkpointed"
-                    .to_string())
+                        .to_string(),
+                )
             }
             Self::GwOpenShell => {
                 let label = gw_open_shell_reference_label(cfg)?;

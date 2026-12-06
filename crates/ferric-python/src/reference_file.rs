@@ -124,15 +124,9 @@ impl ReferenceFile {
             .map_err(msg)?;
         match action {
             ReferenceAction::Read { path, key } => {
-                let read = reference_io::read(
-                    &path,
-                    key,
-                    sys,
-                    &identity,
-                    &plan,
-                    self.keys.other_build,
-                )
-                .map_err(msg)?;
+                let read =
+                    reference_io::read(&path, key, sys, &identity, &plan, self.keys.other_build)
+                        .map_err(msg)?;
                 Ok((read.result, Some(read.provenance)))
             }
             ReferenceAction::Save { path, key } => {
