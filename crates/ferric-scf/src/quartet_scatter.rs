@@ -226,6 +226,17 @@ impl<'d> JkMode<'d> {
         }
     }
 
+    /// The accumulator of a [`JkMode::Pair`], for a walk that drives its own
+    /// ket loop (LinK, `link_k.rs`): [`PairJk::begin`] a bra pair, digest each
+    /// computed quartet of it with [`PairJk::quartet`], then [`PairJk::end`].
+    /// Panics on any other mode.
+    pub(crate) fn pair_mut(&mut self) -> &mut PairJk<'d> {
+        match self {
+            JkMode::Pair(p) => p,
+            other => unreachable!("a pair-digest walk got JkMode::{}", other.label()),
+        }
+    }
+
     /// Whether this mode accumulates a Coulomb matrix.
     ///
     /// Single source of truth for the `FourPairK` validity invariant (see the
@@ -2547,7 +2558,7 @@ pub(crate) struct PairJk<'d> {
 
 impl PairJk<'_> {
     /// Start bra pair `(s1, s2)`: zero the bra J accumulator and form `E12`.
-    fn begin(&mut self, dims: &[usize], offs: &[usize], s1: usize, s2: usize) {
+    pub(crate) fn begin(&mut self, dims: &[usize], offs: &[usize], s1: usize, s2: usize) {
         let (n1, n2) = (dims[s1], dims[s2]);
         let (o1, o2) = (offs[s1], offs[s2]);
         let sym12 = s1 != s2;
@@ -2574,7 +2585,7 @@ impl PairJk<'_> {
 
     /// Flush the bra pair's J into `Jh` (0.5 for `s1 = s2`, whose transpose
     /// image `Jh + Jhᵀ` would otherwise double).
-    fn end(&mut self) {
+    pub(crate) fn end(&mut self) {
         if !self.spec.has_j() {
             return;
         }
@@ -2628,7 +2639,14 @@ impl PairJk<'_> {
     }
 
     /// Digest one computed block `(s1 s2|s3 s4)` of the current bra pair.
-    fn quartet(&mut self, q: &[f64], dims: &[usize], offs: &[usize], s3: usize, s4: usize) {
+    pub(crate) fn quartet(
+        &mut self,
+        q: &[f64],
+        dims: &[usize],
+        offs: &[usize],
+        s3: usize,
+        s4: usize,
+    ) {
         self.quartets += 1;
         let spec = self.spec;
         match (spec.has_j(), spec.kd.len(), spec.general) {
