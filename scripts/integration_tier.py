@@ -46,7 +46,8 @@ RESULT = re.compile(
 )
 TEST_LINE = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\s*$", re.M)
 
-TOTAL_THREADS = 6  # the box has 6 physical cores (batch rule)
+# 6 physical cores (batch rule); a shared correctness run gets half (INTEGRATION_TIER_THREADS=3).
+TOTAL_THREADS = int(os.environ.get("INTEGRATION_TIER_THREADS", "6"))
 PARALLEL_TEST_THREADS = 2
 
 
