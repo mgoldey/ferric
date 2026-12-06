@@ -2569,7 +2569,10 @@ fn fit_with_metric(
             w[(r, c)] = evecs[(r, k)] * sc;
         }
     }
-    let bt = j3.dot(&w); // (n², nkeep)
+    // A serial section (the build's caller is the main thread): opt-in BLAS
+    // threads, 1 on a rayon worker. (The metric eigh above gained nothing
+    // measurable from them at naux = 452, so it stays at the baseline.)
+    let bt = with_blas_threads(opt_in_blas_threads(), || j3.dot(&w)); // (n², nkeep)
     let grad = dropped_subspace_parts(&evals, &evecs, &keep, &j3, lindep, grad_ledger)?;
     drop(j3);
     let b = bt.t().as_standard_layout().into_owned(); // (nkeep, n²)
