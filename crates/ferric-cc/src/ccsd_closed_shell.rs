@@ -253,9 +253,9 @@ fn labelled_plan(
                 Lifetime::Transient,
             );
             plan.reserve(
-                "dense ladder t1 terms (ovvv reorder, Y, Y', X, X')",
+                "dense ladder t1 terms (ovvv reorder, Y, x1, Z)",
                 no.saturating_mul(nv3)
-                    .saturating_add(no2.saturating_mul(no).saturating_mul(nv).saturating_mul(2))
+                    .saturating_add(no2.saturating_mul(no).saturating_mul(nv))
                     .saturating_add(no2.saturating_mul(nv2).saturating_mul(2)),
                 Lifetime::Transient,
             );
@@ -638,18 +638,54 @@ impl<'a> IntLayouts<'a> {
 /// ```text
 ///   Z_ijab = Σ_cd (ac|bd) τ_ijcd
 ///          − Σ_k t1_kb Y_kaij,   Y_kaij = Σ_cd (kd|ac) τ_ijcd
-///          − Σ_k t1_ka Y'_kbij,  Y'_kbij = Σ_cd (kc|bd) τ_ijcd
+///          − Σ_k t1_ka Y_kbji
 /// ```
+///
+/// The last term is the second one with `(i,j)` and `(a,b)` swapped: the
+/// unswapped form `Y'_kbij = Σ_cd (kc|bd) τ_ijcd` equals `Y_kbji` by
+/// `τ_ijcd = τ_jidc` (rename `c↔d`), so ONE `Y` GEMM serves both, and the
+/// t1 term is `x1[a,i,j,b] + x1[b,j,i,a]` with `x1 = Σ_k Y_kaij t1_kb`.
 ///
 /// `vacbd` is the loop-invariant `(ac|bd)` block at `[a,b,c,d]`, permuted
 /// once before the iterations, so no `nv⁴` buffer is written per iteration
 /// (PySCF's `_add_vvvv` takes the same split). The t1 terms cost
-/// `2·no³·nv³` against the `no·nv⁴` of forming `W`, and `no²·nv²` memory.
+/// `no³·nv³` against the `no·nv⁴` of forming `W`, and `no²·nv²` memory.
 /// The value equals the `W`-then-contract form up to the reassociation of
-/// the `Σ_k` and `Σ_cd` sums; the RI route ([`crate::ri_ladder`]) still forms
-/// `W` (in panels) and is the independent construction the tests hold this
-/// against.
-fn dense_ladder(
+/// the `Σ_k` and `Σ_cd` sums; [`dense_ladder_reference`] (the two-`Y` form)
+/// is the test oracle, and the RI route ([`crate::ri_ladder`]) still forms
+/// `W` (in panels) as a further independent construction. Public (hidden)
+/// only so the oracle test can call it.
+#[doc(hidden)]
+pub fn dense_ladder(
+    vacbd: &Tensor<4>,
+    ovvv_0213: &ArrayD<f64>,
+    t1: &ArrayD<f64>,
+    tau: &ArrayD<f64>,
+) -> ArrayD<f64> {
+    // Σ_cd (ac|bd) τ_ijcd: left-free (a,b), right-free (i,j); read as (i,j,a,b).
+    let z: ArrayD<f64> = einsum!("abcd,ijcd->abij", vacbd, tau);
+    // ovvv_0213 holds (kd|ac) at [k,a,d,c]; Y_kaij = Σ_cd (kd|ac) τ_ijcd.
+    let y: ArrayD<f64> = einsum!("kadc,ijcd->kaij", ovvv_0213, tau);
+    // Σ_k t1_kb Y_kaij at [a,i,j,b].
+    let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
+    drop(y);
+    // out[i,j,a,b] = z[a,b,i,j] − x1[a,i,j,b] − x1[b,j,i,a].
+    combine4(
+        &[
+            PermSrc::new(&z, [2, 3, 0, 1]),
+            PermSrc::new(&x1, [1, 2, 0, 3]),
+            PermSrc::new(&x1, [2, 1, 3, 0]),
+        ],
+        |v| (v[0] - v[1]) - v[2],
+    )
+}
+
+/// The dense ladder the solver ran before 2026-12-05: as [`dense_ladder`],
+/// but with the second t1 term through its own `Y'` GEMM. NOT used by the
+/// solver: it is the oracle the production ladder is held against
+/// (`tests/cs_ccsd_packed_ladder.rs`).
+#[doc(hidden)]
+pub fn dense_ladder_reference(
     vacbd: &Tensor<4>,
     ovvv_0213: &ArrayD<f64>,
     t1: &ArrayD<f64>,
@@ -680,17 +716,37 @@ fn dense_ladder(
 /// The dense route's loop-invariant ladder operand: `(ac|bd)` at `[a,b,c,d]`,
 /// from the chemist `(ab|cd) = Σ_P B^P_ab B^P_cd` by one permute. The chemist
 /// block dies on return, so it is a setup-only `nv⁴` buffer.
-fn vacbd_block(b_vv: &ArrayD<f64>) -> Tensor<4> {
+#[doc(hidden)]
+pub fn vacbd_block(b_vv: &ArrayD<f64>) -> Tensor<4> {
     let vvvv: ArrayD<f64> = einsum!("Pab,Pcd->abcd", b_vv, b_vv);
     lbl4(perm(&vvvv, &[0, 2, 1, 3]), [Axis::V; 4])
 }
 
+/// Which dense ladder kernel a solve runs. The solver always runs
+/// [`LadderKernel::Production`]; [`LadderKernel::Reference`] is the previous
+/// ladder, kept so a test can run the whole solve through the old kernel and
+/// compare ([`ccsd_closed_shell_with_kernel`]).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LadderKernel {
+    /// The production ladder.
+    Production,
+    /// The previous dense ladder (test oracle; dense route only).
+    Reference,
+}
+
+/// The dense route's resident ladder operand, by kernel.
+enum DenseOperand {
+    Production(Tensor<4>),
+    Reference(Tensor<4>),
+}
+
 /// The particle-particle ladder `Σ_cd W_abcd τ_ij^cd`, in `[i,j,a,b]` order,
 /// by whichever route `plan_ladder` fixed: [`dense_ladder`] over the resident
-/// `(ac|bd)` block, or the blocked integral-direct RI contraction. Same value
-/// either way, up to reassociation.
+/// `(ac|bd)` block, or the blocked integral-direct RI contraction. Same
+/// value either way, up to reassociation.
 fn ladder_term(
-    vacbd: Option<&Tensor<4>>,
+    dense: Option<&DenseOperand>,
     route: LadderRoute,
     lay: &IntLayouts,
     b_vv: &ArrayD<f64>,
@@ -698,8 +754,13 @@ fn ladder_term(
     t1: &ArrayD<f64>,
     tau: &ArrayD<f64>,
 ) -> Result<ArrayD<f64>, FerricError> {
-    match (vacbd, route) {
-        (Some(v), _) => Ok(dense_ladder(v, &lay.ovvv_0213.get(), t1, tau)),
+    match (dense, route) {
+        (Some(DenseOperand::Production(v)), _) => {
+            Ok(dense_ladder(v, &lay.ovvv_0213.get(), t1, tau))
+        }
+        (Some(DenseOperand::Reference(v)), _) => {
+            Ok(dense_ladder_reference(v, &lay.ovvv_0213.get(), t1, tau))
+        }
         (None, LadderRoute::Ri { block }) => {
             crate::ri_ladder::ri_ladder_contract(b_vv, b_ov, t1, tau, block)
         }
@@ -723,6 +784,24 @@ pub fn ccsd_closed_shell(
     rhf: &ScfResult,
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
+    ccsd_closed_shell_with_kernel(mol, obs, dfbs, op, rhf, cfg, LadderKernel::Production)
+        .map(|r| r.0)
+}
+
+/// [`ccsd_closed_shell`] with the dense ladder kernel chosen explicitly, also
+/// returning the iteration count at convergence. For tests: the solver itself
+/// always runs [`LadderKernel::Production`]. [`LadderKernel::Reference`] requires
+/// the dense route.
+#[doc(hidden)]
+pub fn ccsd_closed_shell_with_kernel(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    cfg: &CcConfig,
+    kernel: LadderKernel,
+) -> Result<(CcResult, usize), FerricError> {
     let shape = cs_shape(mol, obs, dfbs, rhf, cfg)?;
     let (no, nv) = (shape.no, shape.nv); // spatial active occ / virtual
     let first_occ = cfg.frozen_core;
@@ -738,6 +817,12 @@ pub fn ccsd_closed_shell(
     // Fail-fast size guard: the plan and the route are one decision (see
     // `cs_ccsd_memory_plan`, `plan_ladder`). `_charge` lives to the end.
     let (route, plan, _charge) = commit_ladder_plan(shape, cfg)?;
+    if kernel == LadderKernel::Reference && route != LadderRoute::Dense {
+        return Err(FerricError::General(format!(
+            "closed-shell CCSD: the reference ladder kernel runs on the dense route only \
+             (this run resolved to {route:?})"
+        )));
+    }
 
     // FERRIC_TIMING phase table (inert otherwise); reports on every exit.
     let mut phases =
@@ -772,7 +857,10 @@ pub fn ccsd_closed_shell(
     // The nv⁴ block exists on the dense route only, held as (ac|bd) at
     // [a,b,c,d]: the ladder's loop-invariant operand, permuted once here.
     let tok = phases.begin("setup: (ac|bd) (dense route)");
-    let vacbd = (route == LadderRoute::Dense).then(|| vacbd_block(&b_vv));
+    let dense = (route == LadderRoute::Dense).then(|| match kernel {
+        LadderKernel::Production => DenseOperand::Production(vacbd_block(&b_vv)),
+        LadderKernel::Reference => DenseOperand::Reference(vacbd_block(&b_vv)),
+    });
     phases.stop(tok);
 
     // Every GEMM operand the iteration reads from a loop-invariant integral
@@ -1153,15 +1241,7 @@ pub fn ccsd_closed_shell(
             phases.stop(tok);
             // + einsum('abcd,ijcd->ijab', Wvvvv, tau): the pp ladder.
             let tok = phases.begin("iter: T2 pp ladder");
-            let a2 = ladder_term(
-                vacbd.as_ref(),
-                route,
-                &lay,
-                &b_vv,
-                &b_ov,
-                &t1,
-                &tau,
-            )?;
+            let a2 = ladder_term(dense.as_ref(), route, &lay, &b_vv, &b_ov, &t1, &tau)?;
             combine4_into(&mut r2, &[PermSrc::id(&a1), PermSrc::id(&a2)], |r, v| {
                 (r + v[0]) + v[1]
             });
@@ -1258,12 +1338,15 @@ pub fn ccsd_closed_shell(
                 "closed-shell CCSD converged in {} iterations. E_corr = {:.10}",
                 iter, e_corr
             );
-            return Ok(CcResult {
-                correlation_energy: e_corr,
-                t1: Some(t1_out),
-                t2: t2_out,
-                ladder_route: Some(route),
-            });
+            return Ok((
+                CcResult {
+                    correlation_energy: e_corr,
+                    t1: Some(t1_out),
+                    t2: t2_out,
+                    ladder_route: Some(route),
+                },
+                iter,
+            ));
         }
         e_old = e_corr;
     }
@@ -1738,7 +1821,7 @@ mod tests {
         let chemist_blocks = no2 * no2 + no2 * nv2 * 3 + no2 * no * nv;
         let ovov_ovoo_clones = no2 * nv2 + no2 * no * nv;
         let t2_working_set = no2 * nv2 * 8;
-        let ladder_t1_terms = no * nv3 + 2 * no2 * no * nv + 2 * no2 * nv2;
+        let ladder_t1_terms = no * nv3 + no2 * no * nv + 2 * no2 * nv2;
         let largest_transient = eri3_ao.max(nv4).max(ladder_t1_terms);
         let non_diis_elems = b_blocks
             + vacbd
@@ -2506,8 +2589,9 @@ mod tests {
     /// each t1 term exceeds that bar by many orders, so dropping either term or
     /// mis-laying `(ac|bd)` cannot pass.
     ///
-    /// Inputs are random, `τ` deliberately NOT symmetric under `(ij)(cd)`, so a
-    /// term that relied on that symmetry (or swapped `c`/`d`) would show.
+    /// Inputs are random; `τ` has the solver's pair symmetry `τ_ijcd = τ_jidc`
+    /// (which the single-`Y` t1 term relies on) and no other, so a term that
+    /// swapped `c`/`d` alone, or `i`/`j` alone, would show.
     #[test]
     fn dense_ladder_matches_w_then_contract_within_the_rounding_bar() {
         let (naux, no, nv) = (11usize, 3usize, 5usize);
@@ -2521,7 +2605,8 @@ mod tests {
         let b_vv = ArrayD::from_shape_fn(IxDyn(&[naux, nv, nv]), |_| r());
         let b_ov = ArrayD::from_shape_fn(IxDyn(&[naux, no, nv]), |_| r());
         let t1 = ArrayD::from_shape_fn(IxDyn(&[no, nv]), |_| r());
-        let tau = ArrayD::from_shape_fn(IxDyn(&[no, no, nv, nv]), |_| r());
+        let x = ArrayD::from_shape_fn(IxDyn(&[no, no, nv, nv]), |_| r());
+        let tau = &x + &x.view().permuted_axes(IxDyn(&[1, 0, 3, 2]));
 
         // Shared inputs, built exactly as the driver builds them.
         let vvvv: ArrayD<f64> = einsum!("Pab,Pcd->abcd", &b_vv, &b_vv);
