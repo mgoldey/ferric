@@ -269,6 +269,57 @@ const FOCK1_SCREEN: f64 = 1e-15;
 /// Memory-plane prefixes of the Hessian's four-centre walks (`deriv_walk`).
 const SKELETON_PLANE: &str = "SCF Hessian 2e skeleton";
 const FOCK1_PLANE: &str = "SCF Hessian first-order Fock";
+/// Memory plane of the CPHF lockstep block ([`cphf_block`]).
+const CPHF_BLOCK_PLANE: &str = "SCF Hessian CPHF lockstep block";
+
+/// Ceiling on the skeleton's band of `(3N, 3N)` group partials when the run's
+/// budget would allow more: 64 MiB, the size of the at most 96 partials the
+/// skeleton held before the bra-pair walk (a 100-atom Hessian: 93 partials of
+/// 720 KB, where the budget's 512 MiB band would hold 745). The band sets only
+/// how many partials are formed at once, never the fold order or a bit; a
+/// molecule small enough to hold every group in it is unaffected (butane:
+/// 14 KB partials).
+const SKELETON_BAND_BYTES: usize = 64 << 20;
+
+/// Bytes of one band of reduction partials of this run's Hessian walks and
+/// CPHF block: the run's memory budget (`config`, then env, then auto) through
+/// [`crate::reduce::resolve_band_bytes`].
+fn hessian_band_bytes(config: &RhfConfig) -> usize {
+    crate::reduce::resolve_band_bytes(crate::rhf::resolve_three_index_budget(
+        config.three_index_budget_bytes,
+    ))
+}
+
+/// How a first-order Fock walk ([`first_order_ao`], [`deriv1_g_matrices`]) is
+/// budgeted.
+#[derive(Clone, Copy, Debug)]
+struct Fock1Budget {
+    /// Band bytes of the walk's group partials ([`hessian_band_bytes`]).
+    band_bytes: usize,
+    /// Charge the walk's accumulator and the returned first-order matrices
+    /// here; `false` when the caller has charged that phase already (the RI-K
+    /// route's `reserve_cphf_phase`, which counts the `G^x` accumulators, the
+    /// Fock sets, `∂S/∂x` and `h1`).
+    charge_outputs: bool,
+}
+
+impl Fock1Budget {
+    /// The run's band, charging the outputs unless `charged_by_caller`.
+    fn for_run(config: &RhfConfig, charged_by_caller: bool) -> Self {
+        Fock1Budget {
+            band_bytes: hessian_band_bytes(config),
+            charge_outputs: !charged_by_caller,
+        }
+    }
+
+    /// No run in hand (piece tests): the env/auto budget, outputs charged.
+    fn unconfigured() -> Self {
+        Fock1Budget {
+            band_bytes: crate::reduce::default_band_bytes(),
+            charge_outputs: true,
+        }
+    }
+}
 
 /// Integral threshold handed to `build_jk_with_pool` for the CPHF `G(D)` builds.
 const CPHF_JK_THRESH: f64 = 1e-14;
@@ -412,6 +463,7 @@ fn rhf_hessian_parts_with(
     let route = crate::gradient::active_df_route(rhf);
     let route_j = route.filter(|r| r.j_aux.is_some());
     let route_k = route.filter(|r| r.k_aux.is_some());
+    let band_bytes = hessian_band_bytes(config);
 
     let extra = extra_charges(config);
     let nuclear = nuclear_term(mol, config);
@@ -451,16 +503,14 @@ fn rhf_hessian_parts_with(
     // with both fitted there is no four-centre term at all.
     let t = phases.begin("2e skeleton (ERI 2nd derivatives)");
     let mut two_electron = match (&rij, &rik) {
-        (None, None) => {
-            skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::rhf(d))?
-        }
+        (None, None) => skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::rhf(d), band_bytes)?,
         (Some(_), None) => {
             let gam_k = Gamma::new().exchange(-0.25, d, d);
-            skeleton_hess_2e(prep, op, bounds, natoms, &gam_k)?
+            skeleton_hess_2e(prep, op, bounds, natoms, &gam_k, band_bytes)?
         }
         (None, Some(_)) => {
             let gam_j = Gamma::new().coulomb(0.5, d, d);
-            skeleton_hess_2e(prep, op, bounds, natoms, &gam_j)?
+            skeleton_hess_2e(prep, op, bounds, natoms, &gam_j, band_bytes)?
         }
         (Some(_), Some(_)) => Array2::<f64>::zeros((3 * natoms, 3 * natoms)),
     };
@@ -479,7 +529,8 @@ fn rhf_hessian_parts_with(
         k_scale: 0.5,
     };
     let t = phases.begin("first-order Fock (1e + ERI 1st derivs)");
-    let mut first = first_order_ao(prep, op, bounds, natoms, extra, &[spec])?;
+    let fock1 = Fock1Budget::for_run(config, _cphf_charge.is_some());
+    let mut first = first_order_ao(prep, op, bounds, natoms, extra, &[spec], fock1)?;
     if let Some(rij) = &rij {
         for (f, j) in first.f1[0].iter_mut().zip(&rij.first_order_j) {
             *f += j;
@@ -500,8 +551,9 @@ fn rhf_hessian_parts_with(
         .filter(|_| !rik_mutants.cphf_exact_k)
         .map(|r| df_k_builder(mol, prep, r))
         .transpose()?;
-    let g =
-        TwoElectronBuilder::new(ctx, prep, bounds)?.fitted(df_j, df_k, rik_mutants.cphf_swap_jk);
+    let g = TwoElectronBuilder::new(ctx, prep, bounds)?
+        .with_band_bytes(band_bytes)
+        .fitted(df_j, df_k, rik_mutants.cphf_swap_jk);
     let resp = cpks_response_with(&g, rhf, nocc, &first)?;
     phases.stop(t);
     g.report_phases("RHF CPHF inner phases");
@@ -746,7 +798,14 @@ pub mod rohf_support {
         let overlap = skeleton_hess_overlap(prep, natoms, &densities.w)?;
         let (da, db) = (&densities.d_alpha, &densities.d_beta);
         let two_electron = if with_two_electron {
-            skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::uhf(d, da, db))?
+            skeleton_hess_2e(
+                prep,
+                op,
+                bounds,
+                natoms,
+                &Gamma::uhf(d, da, db),
+                hessian_band_bytes(config),
+            )?
         } else {
             Array2::zeros((3 * natoms, 3 * natoms))
         };
@@ -825,7 +884,59 @@ pub mod rij_support {
         natoms: usize,
         d: &Array2<f64>,
     ) -> Result<Array2<f64>, FerricError> {
-        skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::new().coulomb(0.5, d, d))
+        exact_j_skeleton_in_band(
+            prep,
+            op,
+            bounds,
+            natoms,
+            d,
+            crate::reduce::default_band_bytes(),
+        )
+    }
+
+    /// [`exact_j_skeleton`] with the run's band bytes `band_bytes` (what the
+    /// drivers pass from `hessian_band_bytes(config)`).
+    pub fn exact_j_skeleton_in_band(
+        prep: &PreparedBasis,
+        op: Operator,
+        bounds: &SchwarzBounds,
+        natoms: usize,
+        d: &Array2<f64>,
+        band_bytes: usize,
+    ) -> Result<Array2<f64>, FerricError> {
+        skeleton_hess_2e(
+            prep,
+            op,
+            bounds,
+            natoms,
+            &Gamma::new().coulomb(0.5, d, d),
+            band_bytes,
+        )
+    }
+
+    /// The RHF first-order `∂S/∂x` and Fock matrices at fixed `d` (exact J and
+    /// K), as the exact-route driver builds them: `charged_by_caller` = what
+    /// the RI-K route passes (its `reserve_cphf_phase` counts the outputs).
+    /// Returns the Fock matrices.
+    pub fn exact_first_order_fock(
+        prep: &PreparedBasis,
+        op: Operator,
+        bounds: &SchwarzBounds,
+        natoms: usize,
+        d: &Array2<f64>,
+        charged_by_caller: bool,
+    ) -> Result<Vec<Array2<f64>>, FerricError> {
+        let spec = FockSpec {
+            coulomb: d,
+            exchange: d,
+            k_scale: 0.5,
+        };
+        let budget = Fock1Budget {
+            band_bytes: crate::reduce::default_band_bytes(),
+            charge_outputs: !charged_by_caller,
+        };
+        let mut first = first_order_ao(prep, op, bounds, natoms, &[], &[spec], budget)?;
+        Ok(first.f1.remove(0))
     }
 
     /// Exact four-centre `J^x` (AO matrices, one per coordinate) at fixed `d`.
@@ -842,7 +953,15 @@ pub mod rij_support {
             exchange: &zero,
             k_scale: 0.0,
         };
-        Ok(deriv1_g_matrices(prep, op, bounds, natoms, &[spec])?.remove(0))
+        Ok(deriv1_g_matrices(
+            prep,
+            op,
+            bounds,
+            natoms,
+            &[spec],
+            Fock1Budget::unconfigured(),
+        )?
+        .remove(0))
     }
 
     /// [`rhf_hessian_parts`] with one of the [`RijMutants`] applied.
@@ -903,7 +1022,14 @@ pub mod rij_support {
         natoms: usize,
         d: &Array2<f64>,
     ) -> Result<Array2<f64>, FerricError> {
-        skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::new().exchange(-0.25, d, d))
+        skeleton_hess_2e(
+            prep,
+            op,
+            bounds,
+            natoms,
+            &Gamma::new().exchange(-0.25, d, d),
+            crate::reduce::default_band_bytes(),
+        )
     }
 
     /// Exact four-centre `-1/2 K^x` (the exchange part of `F^x`, AO matrices).
@@ -920,7 +1046,15 @@ pub mod rij_support {
             exchange: d,
             k_scale: 0.5,
         };
-        Ok(deriv1_g_matrices(prep, op, bounds, natoms, &[spec])?.remove(0))
+        Ok(deriv1_g_matrices(
+            prep,
+            op,
+            bounds,
+            natoms,
+            &[spec],
+            Fock1Budget::unconfigured(),
+        )?
+        .remove(0))
     }
 }
 
@@ -2156,9 +2290,17 @@ fn skeleton_hess_2e(
     bounds: &SchwarzBounds,
     natoms: usize,
     gam: &Gamma<'_>,
+    band_bytes: usize,
 ) -> Result<Array2<f64>, FerricError> {
     if let Some(r) = crate::gradient::gradient_rotation(prep, op, bounds)? {
-        return skeleton_hess_2e(&r.basis.prep, op, &r.bounds, natoms, &gam.rotated(&r));
+        return skeleton_hess_2e(
+            &r.basis.prep,
+            op,
+            &r.bounds,
+            natoms,
+            &gam.rotated(&r),
+            band_bytes,
+        );
     }
     let n3 = 3 * natoms;
     let mut h = Array2::<f64>::zeros((n3, n3));
@@ -2179,11 +2321,14 @@ fn skeleton_hess_2e(
     if walk.n_groups() == 0 {
         return Ok(h);
     }
+    // The run's band (`band_bytes`), capped at SKELETON_BAND_BYTES.
     let part_bytes = n3 * n3 * std::mem::size_of::<f64>();
     let (width, _band_charge) = deriv_walk::charge_group_band(
         SKELETON_PLANE,
-        walk.n_groups()
-            .min(crate::reduce::band_width(n3, crate::reduce::default_band_bytes())),
+        walk.n_groups().min(crate::reduce::band_width(
+            n3,
+            band_bytes.min(SKELETON_BAND_BYTES),
+        )),
         part_bytes,
     )?;
     let (dims, offs, sh2at) = (
@@ -2275,6 +2420,9 @@ struct FockSpec<'a> {
 struct FirstOrderAo {
     s1: Vec<Array2<f64>>,
     f1: Vec<Vec<Array2<f64>>>,
+    /// The pool charge of `s1`, `∂h/∂x` and `f1` (`None` when the caller's
+    /// phase charge counts them), held as long as the matrices.
+    _charge: Option<ferric_core::memory::pool::Reservation>,
 }
 
 fn first_order_ao(
@@ -2284,7 +2432,19 @@ fn first_order_ao(
     natoms: usize,
     extra: &[PointCharge],
     specs: &[FockSpec<'_>],
+    budget: Fock1Budget,
 ) -> Result<FirstOrderAo, FerricError> {
+    // `∂S/∂x`, `∂h/∂x` and the Fock sets live through the CPHF; charged here
+    // unless the caller's phase charge counts them (`Fock1Budget`).
+    let nbf = prep.nbasis();
+    let _charge = if budget.charge_outputs {
+        Some(ferric_core::memory::pool::reserve_global(
+            &format!("{FOCK1_PLANE} matrices"),
+            ((2 + specs.len()) * 3 * natoms * nbf * nbf).saturating_mul(std::mem::size_of::<f64>()),
+        )?)
+    } else {
+        None
+    };
     let s1 = deriv1_1e_matrices(prep, natoms, &[], ffi::OP_OVERLAP)?;
     let mut h1 = deriv1_1e_matrices(prep, natoms, &[], ffi::OP_KINETIC)?;
     for (h, v) in h1
@@ -2293,7 +2453,7 @@ fn first_order_ao(
     {
         *h += &v;
     }
-    let g = deriv1_g_matrices(prep, op, bounds, natoms, specs)?;
+    let g = deriv1_g_matrices(prep, op, bounds, natoms, specs, budget)?;
     let f1 = g
         .into_iter()
         .map(|gs| {
@@ -2303,7 +2463,7 @@ fn first_order_ao(
                 .collect::<Vec<_>>()
         })
         .collect();
-    Ok(FirstOrderAo { s1, f1 })
+    Ok(FirstOrderAo { s1, f1, _charge })
 }
 
 /// Full AO matrices `∂O/∂x` of a 1e operator for every nuclear coordinate,
@@ -2386,6 +2546,7 @@ fn deriv1_g_matrices(
     bounds: &SchwarzBounds,
     natoms: usize,
     specs: &[FockSpec<'_>],
+    budget: Fock1Budget,
 ) -> Result<Vec<Vec<Array2<f64>>>, FerricError> {
     if let Some(r) = crate::gradient::gradient_rotation(prep, op, bounds)? {
         let nbf = prep.nbasis();
@@ -2406,10 +2567,11 @@ fn deriv1_g_matrices(
                 k_scale: sp.k_scale,
             })
             .collect();
-        let g = deriv1_g_matrices(&r.basis.prep, op, &r.bounds, natoms, &rspecs)?;
+        let g = deriv1_g_matrices(&r.basis.prep, op, &r.bounds, natoms, &rspecs, budget)?;
+        // Each rotated matrix is dropped as its back-rotation is made.
         return g
             .into_iter()
-            .map(|gs| gs.iter().map(|x| r.back(x)).collect())
+            .map(|gs| gs.into_iter().map(|x| r.back(&x)).collect())
             .collect();
     }
     let nbf = prep.nbasis();
@@ -2427,10 +2589,10 @@ fn deriv1_g_matrices(
     symmetrize_max(&mut tj);
     symmetrize_max(&mut tk);
     // Memory planes (`deriv_walk`): the density bounds, the work list, the
-    // operands' layout copies and one band of stacked `(specs·3N·nbf²)` group
-    // partials. The accumulator `acc` and the returned matrices are the
-    // caller's first-order Fock plane (charged by the RI-K route's
-    // `reserve_cphf_phase`), not charged here.
+    // operands' layout copies, the accumulator `acc` (with `Fock1Budget::
+    // charge_outputs`; the RI-K route's `reserve_cphf_phase` counts it
+    // otherwise) and one band of stacked `(specs·3N·nbf²)` group partials. The
+    // returned matrices are charged by `first_order_ao`.
     let walk = QuartetWalk::new(
         bounds,
         Weight::Linear { tj, tk },
@@ -2449,6 +2611,14 @@ fn deriv1_g_matrices(
         prep.shell_to_atom(),
     );
     let mat_len = nbf * nbf;
+    let _acc_charge = if budget.charge_outputs {
+        Some(ferric_core::memory::pool::reserve_global(
+            &format!("{FOCK1_PLANE} accumulator"),
+            (nmat * mat_len).saturating_mul(std::mem::size_of::<f64>()),
+        )?)
+    } else {
+        None
+    };
     let mut acc = vec![0.0f64; nmat * mat_len];
     if walk.n_groups() > 0 {
         // Partials held at once: the band budget over the stacked partial size,
@@ -2457,7 +2627,7 @@ fn deriv1_g_matrices(
         let part_bytes = nmat * mat_len * std::mem::size_of::<f64>();
         let (band, _band_charge) = deriv_walk::charge_group_band(
             FOCK1_PLANE,
-            (crate::reduce::default_band_bytes() / part_bytes.max(1))
+            (budget.band_bytes / part_bytes.max(1))
                 .clamp(1, crate::reduce::MAX_FOLD_PARTIALS)
                 .min(walk.n_groups()),
             part_bytes,
@@ -2472,7 +2642,8 @@ fn deriv1_g_matrices(
             |g, y| {
                 y.fill(0.0);
                 let mut v = Vec::new();
-                let mut tiles: Vec<FockTiles> = (0..ops.len()).map(|_| FockTiles::default()).collect();
+                let mut tiles: Vec<FockTiles> =
+                    (0..ops.len()).map(|_| FockTiles::default()).collect();
                 let mut work = FockWork::default();
                 pool.with(|eng| {
                     walk.for_each_in_group(g, |s1, s2, s3, s4| {
@@ -2643,14 +2814,16 @@ impl FockTiles {
             for i in 0..n1 {
                 for l in 0..n4 {
                     let (mu, sg) = (o1 + i, o4 + l);
-                    self.kad.push([c * f12 * dk[(mu, sg)], c * f1234 * f12 * dk[(sg, mu)]]);
+                    self.kad
+                        .push([c * f12 * dk[(mu, sg)], c * f1234 * f12 * dk[(sg, mu)]]);
                 }
             }
             self.kbc.clear();
             for j in 0..n2 {
                 for k in 0..n3 {
                     let (nu, la) = (o2 + j, o3 + k);
-                    self.kbc.push([c * f34 * dk[(nu, la)], c * f1234 * f34 * dk[(la, nu)]]);
+                    self.kbc
+                        .push([c * f34 * dk[(nu, la)], c * f1234 * f34 * dk[(la, nu)]]);
                 }
             }
         }
@@ -2976,6 +3149,10 @@ struct TwoElectronBuilder<'a> {
     /// `FERRIC_TIMING` phase totals of the `G` builds (exact J/K, fitted J,
     /// fitted K, XC kernel); inert when timing is off.
     phases: std::cell::RefCell<ferric_core::timing::PhaseAccumulator>,
+    /// Band bytes of the exact J/K reductions and of the CPHF lockstep block
+    /// ([`cphf_block`]): the run's ([`hessian_band_bytes`]) when the driver
+    /// sets it, else the env/auto budget's.
+    band_bytes: usize,
 }
 
 /// The factored form `D_k = X_k C_oᵀ + C_o X_kᵀ` of a block of RHF/RKS
@@ -3055,7 +3232,15 @@ impl<'a> TwoElectronBuilder<'a> {
             uks_xc: None,
             uks_xc_mo: None,
             phases: Default::default(),
+            band_bytes: crate::reduce::default_band_bytes(),
         })
+    }
+
+    /// Size the exact J/K reduction bands and the CPHF lockstep block from
+    /// `band_bytes` (the run's, [`hessian_band_bytes`]).
+    fn with_band_bytes(mut self, band_bytes: usize) -> Self {
+        self.band_bytes = band_bytes;
+        self
     }
 
     /// Spin-polarized Kohn-Sham: add the spin-coupled XC kernel response to the
@@ -3202,7 +3387,7 @@ impl<'a> TwoElectronBuilder<'a> {
             &mut j,
             &mut k,
             &self.pool,
-            crate::reduce::default_band_bytes(),
+            self.band_bytes,
         )?;
         Ok((j, k))
     }
@@ -3223,7 +3408,7 @@ impl<'a> TwoElectronBuilder<'a> {
                 jd,
                 kd,
                 &self.pool,
-                crate::reduce::default_band_bytes(),
+                self.band_bytes,
             )
         })
     }
@@ -3598,7 +3783,7 @@ impl<'a> TwoElectronBuilder<'a> {
                     [&d[0], &d[1]],
                     exact_k,
                     &self.pool,
-                    crate::reduce::default_band_bytes(),
+                    self.band_bytes,
                 )
             })?;
             (j, k.unwrap_or_else(|| [zero(), zero()]))
@@ -3845,18 +4030,46 @@ struct CphfSolution {
     residual: f64,
 }
 
-/// Coordinates per block of [`solve_cphf_block`] / [`solve_ucphf_block`]:
-/// as many as keep the stacked response matrices of one J/K pass (`per_coord`
-/// `nbf × nbf` matrices each) within [`CPHF_BLOCK_BYTES`], at least one. A
-/// pure function of the system size, never of the thread count.
-fn cphf_block_len(nbf: usize, per_coord: usize) -> usize {
-    let bytes = (per_coord * nbf * nbf * std::mem::size_of::<f64>()).max(1);
-    (CPHF_BLOCK_BYTES / bytes).max(1)
+/// Coordinates per lockstep block of [`solve_cphf_block`] /
+/// [`solve_ucphf_block`] and its pool charge. One block J/K pass returns
+/// `per_coord` `nbf × nbf` matrices per coordinate and accumulates them in a
+/// stack of the same size, so a coordinate costs `2·per_coord·nbf²` doubles:
+/// the block holds as many as fit `band_bytes` (the run's budget through
+/// [`crate::reduce::resolve_band_bytes`], formerly a fixed 32 MiB that cut the
+/// block to 2 coordinates at 1000 basis functions), never more than the
+/// `ncoord` coordinates there are, narrowed to what the pool has free and at
+/// least one, which is reserved outright (a pool that cannot hold one refuses
+/// by name). A collapse to one of a wider budget width is reported through
+/// [`ferric_core::memory::warn_width_collapsed`]. Never reads the thread count.
+/// Each coordinate runs the same PCG recurrence at any width; the exact J/K
+/// pass screens the block's densities together, so the width moves the
+/// response only at J/K rounding (`*_cphf_block_matches_one_coordinate_blocks`).
+fn cphf_block(
+    nbf: usize,
+    per_coord: usize,
+    ncoord: usize,
+    band_bytes: usize,
+) -> Result<(usize, ferric_core::memory::pool::Reservation), FerricError> {
+    use ferric_core::memory::pool;
+    let unit = (2 * per_coord * nbf * nbf * std::mem::size_of::<f64>()).max(1);
+    let full = (band_bytes / unit).clamp(1, ncoord.max(1));
+    let free = pool::global_available_bytes();
+    let want = free.map_or(full, |a| full.min(a / unit).max(1));
+    let (width, charge) = match pool::try_reserve_global(CPHF_BLOCK_PLANE, want * unit) {
+        Some(r) => (want, r),
+        None => (1, pool::reserve_global(CPHF_BLOCK_PLANE, unit)?),
+    };
+    if width == 1 && full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            CPHF_BLOCK_PLANE,
+            1,
+            full,
+            free.unwrap_or(0),
+            "the CPHF builds one coordinate's response per integral pass",
+        );
+    }
+    Ok((width, charge))
 }
-
-/// Budget of the stacked response matrices one block J/K pass holds per
-/// partial (see [`cphf_block_len`]).
-const CPHF_BLOCK_BYTES: usize = 32 << 20;
 
 /// PySCF `cphf.solve_withs1` for every coordinate, with conjugate gradient in
 /// place of its Krylov solver (see the module doc for the equations). The
@@ -3870,7 +4083,8 @@ fn solve_cphf_block(
     h1: &[Array2<f64>],
     s1: &[Array2<f64>],
 ) -> Result<Vec<CphfSolution>, FerricError> {
-    solve_cphf_blocks_of(g, frame, h1, s1, cphf_block_len(frame.c.nrows(), 2))
+    let (block, _block_charge) = cphf_block(frame.c.nrows(), 2, h1.len(), g.band_bytes)?;
+    solve_cphf_blocks_of(g, frame, h1, s1, block)
 }
 
 /// [`solve_cphf_block`] with `block` coordinates per lockstep block. With an
@@ -3988,7 +4202,8 @@ fn solve_ucphf_block(
             FerricError::Convergence("failure forced by fail_ucphf_for_test".into()),
         ));
     }
-    solve_ucphf_blocks_of(g, frames, h1, s1, cphf_block_len(frames[0].c.nrows(), 3))
+    let (block, _block_charge) = cphf_block(frames[0].c.nrows(), 3, h1[0].len(), g.band_bytes)?;
+    solve_ucphf_blocks_of(g, frames, h1, s1, block)
 }
 
 /// [`solve_ucphf_block`] with `block` coordinates per lockstep block. With an
@@ -4551,8 +4766,22 @@ pub mod blocks {
         natoms: usize,
         d: &Array2<f64>,
     ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
-        let hj = skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::new().coulomb(0.5, d, d))?;
-        let hk = skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::new().exchange(0.5, d, d))?;
+        let hj = skeleton_hess_2e(
+            prep,
+            op,
+            bounds,
+            natoms,
+            &Gamma::new().coulomb(0.5, d, d),
+            crate::reduce::default_band_bytes(),
+        )?;
+        let hk = skeleton_hess_2e(
+            prep,
+            op,
+            bounds,
+            natoms,
+            &Gamma::new().exchange(0.5, d, d),
+            crate::reduce::default_band_bytes(),
+        )?;
         Ok((hj, hk))
     }
 
@@ -4613,7 +4842,14 @@ pub mod blocks {
                 k_scale: 1.0,
             },
         ];
-        let mut g = deriv1_g_matrices(prep, op, bounds, natoms, &specs)?;
+        let mut g = deriv1_g_matrices(
+            prep,
+            op,
+            bounds,
+            natoms,
+            &specs,
+            Fock1Budget::unconfigured(),
+        )?;
         let k = g
             .pop()
             .expect("two specs")
@@ -4834,7 +5070,10 @@ mod tests {
     }
 
     fn max_abs_diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max)
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f64::max)
     }
 
     /// Water/cc-pVDZ RHF density, uneven spin densities and a non-symmetric
@@ -4887,7 +5126,9 @@ mod tests {
             (
                 "rhf",
                 Gamma::rhf(&d),
-                flat_skeleton_reference(&prep, &bounds, natoms, m, &|a, b, c, e| gamma(&d, a, b, c, e)),
+                flat_skeleton_reference(&prep, &bounds, natoms, m, &|a, b, c, e| {
+                    gamma(&d, a, b, c, e)
+                }),
             ),
             (
                 "uhf",
@@ -4913,7 +5154,15 @@ mod tests {
         ];
         let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
         for (name, gam, want) in &cases {
-            let got = skeleton_hess_2e(&prep, op, &bounds, natoms, gam).unwrap();
+            let got = skeleton_hess_2e(
+                &prep,
+                op,
+                &bounds,
+                natoms,
+                gam,
+                crate::reduce::default_band_bytes(),
+            )
+            .unwrap();
             let diff = max_abs_diff(&got, want);
             eprintln!("skeleton {name}: max |walk − flat| = {diff:.3e}");
             assert!(diff <= 1e-11, "{name}: {diff:e}");
@@ -4922,7 +5171,17 @@ mod tests {
                     .num_threads(threads)
                     .build()
                     .unwrap()
-                    .install(|| skeleton_hess_2e(&prep, op, &bounds, natoms, gam).unwrap());
+                    .install(|| {
+                        skeleton_hess_2e(
+                            &prep,
+                            op,
+                            &bounds,
+                            natoms,
+                            gam,
+                            crate::reduce::default_band_bytes(),
+                        )
+                        .unwrap()
+                    });
                 assert_eq!(bits(&h), bits(&got), "{name}: threads {threads}");
             }
         }
@@ -4953,7 +5212,15 @@ mod tests {
                 k_scale: 0.7,
             },
         ];
-        let got = deriv1_g_matrices(&prep, Operator::coulomb(), &bounds, natoms, &specs).unwrap();
+        let got = deriv1_g_matrices(
+            &prep,
+            Operator::coulomb(),
+            &bounds,
+            natoms,
+            &specs,
+            Fock1Budget::unconfigured(),
+        )
+        .unwrap();
         let want = flat_g_reference(&prep, &bounds, natoms, &specs);
         let mut worst = 0.0f64;
         for (gs, ws) in got.iter().zip(&want) {
@@ -4975,7 +5242,15 @@ mod tests {
                 .build()
                 .unwrap()
                 .install(|| {
-                    deriv1_g_matrices(&prep, Operator::coulomb(), &bounds, natoms, &specs).unwrap()
+                    deriv1_g_matrices(
+                        &prep,
+                        Operator::coulomb(),
+                        &bounds,
+                        natoms,
+                        &specs,
+                        Fock1Budget::unconfigured(),
+                    )
+                    .unwrap()
                 });
             assert_eq!(bits(&g), bits(&got), "threads {threads}");
         }
@@ -5000,16 +5275,48 @@ mod tests {
             "fixture: water/cc-pVDZ must rotate"
         );
         let gam = Gamma::uhf(&d, &da, &db);
-        let h0 = skeleton_hess_2e(&prep, op, &bounds, natoms, &gam).unwrap();
-        let h1 = skeleton_hess_2e(&prep, op, &rotated, natoms, &gam).unwrap();
+        let h0 = skeleton_hess_2e(
+            &prep,
+            op,
+            &bounds,
+            natoms,
+            &gam,
+            crate::reduce::default_band_bytes(),
+        )
+        .unwrap();
+        let h1 = skeleton_hess_2e(
+            &prep,
+            op,
+            &rotated,
+            natoms,
+            &gam,
+            crate::reduce::default_band_bytes(),
+        )
+        .unwrap();
         let dh = max_abs_diff(&h0, &h1);
         let specs = [FockSpec {
             coulomb: &d,
             exchange: &da,
             k_scale: 1.0,
         }];
-        let g0 = deriv1_g_matrices(&prep, op, &bounds, natoms, &specs).unwrap();
-        let g1 = deriv1_g_matrices(&prep, op, &rotated, natoms, &specs).unwrap();
+        let g0 = deriv1_g_matrices(
+            &prep,
+            op,
+            &bounds,
+            natoms,
+            &specs,
+            Fock1Budget::unconfigured(),
+        )
+        .unwrap();
+        let g1 = deriv1_g_matrices(
+            &prep,
+            op,
+            &rotated,
+            natoms,
+            &specs,
+            Fock1Budget::unconfigured(),
+        )
+        .unwrap();
         let dg = g0[0]
             .iter()
             .zip(&g1[0])
@@ -5119,7 +5426,16 @@ mod tests {
             exchange: d,
             k_scale: 0.5,
         };
-        let first = first_order_ao(&prep, op, &bounds, mol.atoms.len(), &[], &[spec]).unwrap();
+        let first = first_order_ao(
+            &prep,
+            op,
+            &bounds,
+            mol.atoms.len(),
+            &[],
+            &[spec],
+            Fock1Budget::unconfigured(),
+        )
+        .unwrap();
         let frame = MoFrame::new(rhf.mos_r(), rhf.eps_r(), nocc, 2.0);
         let h1 = frame.to_mo_all(&first.f1[0]);
         let s1 = frame.to_mo_all(&first.s1);
@@ -5136,6 +5452,42 @@ mod tests {
             diff <= bar,
             "RHF CPHF block response differs by {diff:.3e} > {bar:.3e}"
         );
+    }
+
+    /// The lockstep block width comes from the band bytes it is given (the
+    /// run's budget), capped at the coordinate count, narrowed to the pool's
+    /// free bytes with a reported collapse, and refused by name below one
+    /// coordinate. The former fixed 32 MiB would give 9 at the first bar.
+    #[test]
+    fn cphf_block_width_follows_the_band_bytes_and_the_pool() {
+        use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
+        let _s = ferric_testkit::pool::CleanSlot::acquire();
+        let (nbf, per, ncoord) = (10, 2, 9);
+        let unit = 2 * per * nbf * nbf * 8;
+        clear_global();
+        let width = |band: usize| cphf_block(nbf, per, ncoord, band).map(|(w, _)| w);
+        assert_eq!(width(4 * unit).unwrap(), 4, "band bytes set the width");
+        assert_eq!(width(1 << 30).unwrap(), ncoord, "capped at the coordinates");
+        assert_eq!(width(1).unwrap(), 1, "at least one coordinate");
+        install_global(MemoryPool::with_capacity_bytes(2 * unit + 100));
+        assert_eq!(width(1 << 30).unwrap(), 2, "narrowed to the pool");
+        clear_global();
+        ferric_core::memory::reset_width_collapse_warnings();
+        install_global(MemoryPool::with_capacity_bytes(unit + 100));
+        assert_eq!(width(1 << 30).unwrap(), 1);
+        assert!(
+            ferric_core::memory::width_collapse_was_reported(CPHF_BLOCK_PLANE),
+            "a collapse to one coordinate must be reported"
+        );
+        clear_global();
+        install_global(MemoryPool::with_capacity_bytes(unit / 2));
+        match width(1 << 30) {
+            Err(FerricError::MemoryExhausted(msg)) => {
+                assert!(msg.contains(CPHF_BLOCK_PLANE), "{msg}")
+            }
+            other => panic!("expected a refusal naming the block, got {other:?}"),
+        }
+        clear_global();
     }
 
     /// [`rhf_cphf_block_matches_one_coordinate_blocks`] for the coupled UHF
@@ -5155,7 +5507,16 @@ mod tests {
             k_scale: 1.0,
         });
         let op = Operator::coulomb();
-        let first = first_order_ao(&prep, op, &bounds, mol.atoms.len(), &[], &specs).unwrap();
+        let first = first_order_ao(
+            &prep,
+            op,
+            &bounds,
+            mol.atoms.len(),
+            &[],
+            &specs,
+            Fock1Budget::unconfigured(),
+        )
+        .unwrap();
         let frames = [
             MoFrame::new(uhf.mos_a(), uhf.eps_a(), nocc[0], 1.0),
             MoFrame::new(uhf.mos_b(), uhf.eps_b(), nocc[1], 1.0),
@@ -5268,7 +5629,15 @@ mod tests {
         let (mol, prep, bounds, d, da, db, ns) = water_densities();
         let op = Operator::coulomb();
         let natoms = mol.atoms.len();
-        let h = skeleton_hess_2e(&prep, op, &bounds, natoms, &Gamma::uhf(&d, &da, &db)).unwrap();
+        let h = skeleton_hess_2e(
+            &prep,
+            op,
+            &bounds,
+            natoms,
+            &Gamma::uhf(&d, &da, &db),
+            crate::reduce::default_band_bytes(),
+        )
+        .unwrap();
         let mut worst_h = 0.0f64;
         for r in 0..3 * natoms {
             for b in 0..3 {
@@ -5282,7 +5651,15 @@ mod tests {
             exchange: &dk,
             k_scale: 0.5,
         }];
-        let g = deriv1_g_matrices(&prep, op, &bounds, natoms, &specs).unwrap();
+        let g = deriv1_g_matrices(
+            &prep,
+            op,
+            &bounds,
+            natoms,
+            &specs,
+            Fock1Budget::unconfigured(),
+        )
+        .unwrap();
         let mut worst_g = 0.0f64;
         for a in 0..3 {
             let mut s = Array2::<f64>::zeros(d.dim());
@@ -5291,8 +5668,13 @@ mod tests {
             }
             worst_g = worst_g.max(max_abs(&s));
         }
-        eprintln!("sum rules: skeleton {worst_h:.3e} (|H| {:.3e}), G {worst_g:.3e}", max_abs(&h));
-        assert!(worst_h <= 1e-10 && worst_g <= 1e-10, "skeleton {worst_h:e}, G {worst_g:e}");
+        eprintln!(
+            "sum rules: skeleton {worst_h:.3e} (|H| {:.3e}), G {worst_g:.3e}",
+            max_abs(&h)
+        );
+        assert!(
+            worst_h <= 1e-10 && worst_g <= 1e-10,
+            "skeleton {worst_h:e}, G {worst_g:e}"
+        );
     }
 }
-

@@ -398,6 +398,7 @@ pub fn uks_hessian_parts_with(
     )?;
     phases.stop(t);
     let g = TwoElectronBuilder::new(ctx, prep, bounds)?
+        .with_band_bytes(hessian_band_bytes(config))
         .fitted(fitted.df_j.take(), fitted.df_k.take(), false)
         .with_uks_xc_mo_response(&kernel, exx * mutants.response_exx)
         .with_density_path_k_if(mutants.cphf_density_path_k);

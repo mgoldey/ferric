@@ -94,6 +94,7 @@ pub(super) fn uhf_hessian_parts_with(
     phases.stop(t);
     let t = phases.begin("coupled UHF CPHF");
     let g = TwoElectronBuilder::new(ctx, prep, bounds)?
+        .with_band_bytes(hessian_band_bytes(config))
         .fitted(fitted.df_j.take(), fitted.df_k.take(), false)
         .with_uhf_mutants(*uhf_mutants);
     let resp = ucphf_response_with(&g, uhf, nocc, &fitted.first)?;
@@ -222,10 +223,11 @@ pub(super) fn open_shell_two_electron(
         Some(if sp == 1 && nocc[0] > 0 { 1 } else { 0 })
     };
     // Four-centre skeleton: only the parts of Γ that stayed exact.
+    let band_bytes = hessian_band_bytes(config);
     let t = phases.begin("2e skeleton (ERI 2nd derivatives)");
     let mut two_electron = match (&rij, &rik) {
         (None, None) if k_skeleton == 1.0 => {
-            skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::uhf(d, da, db))?
+            skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::uhf(d, da, db), band_bytes)?
         }
         (None, None) => {
             let c_k = 0.5 * k_skeleton;
@@ -233,17 +235,22 @@ pub(super) fn open_shell_two_electron(
                 .coulomb(0.5, d, d)
                 .exchange(-c_k, da, da)
                 .exchange(-c_k, db, db);
-            skeleton_hess_2e(prep, op, bounds, natoms, &gam)?
+            skeleton_hess_2e(prep, op, bounds, natoms, &gam, band_bytes)?
         }
         (Some(_), None) if k_skeleton == 0.0 => Array2::<f64>::zeros((3 * natoms, 3 * natoms)),
         (Some(_), None) => {
             let c_k = 0.5 * k_skeleton;
             let gam_k = Gamma::new().exchange(-c_k, da, da).exchange(-c_k, db, db);
-            skeleton_hess_2e(prep, op, bounds, natoms, &gam_k)?
+            skeleton_hess_2e(prep, op, bounds, natoms, &gam_k, band_bytes)?
         }
-        (None, Some(_)) => {
-            skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::new().coulomb(0.5, d, d))?
-        }
+        (None, Some(_)) => skeleton_hess_2e(
+            prep,
+            op,
+            bounds,
+            natoms,
+            &Gamma::new().coulomb(0.5, d, d),
+            band_bytes,
+        )?,
         (Some(_), Some(_)) => Array2::<f64>::zeros((3 * natoms, 3 * natoms)),
     };
     phases.stop_nested(t);
@@ -261,7 +268,8 @@ pub(super) fn open_shell_two_electron(
         k_scale: k_fock,
     });
     let t = phases.begin("first-order Fock (1e + ERI 1st derivs)");
-    let mut first = first_order_ao(prep, op, bounds, natoms, extra, &specs)?;
+    let fock1 = Fock1Budget::for_run(config, cphf_charge.is_some());
+    let mut first = first_order_ao(prep, op, bounds, natoms, extra, &specs, fock1)?;
     phases.stop_nested(t);
     if let Some(rij) = &rij {
         for f in first.f1.iter_mut() {

@@ -88,8 +88,9 @@
 
 use super::{
     add_extra_first_order, check_supported_except_functional, cpks_response_with, extra_skeleton,
-    first_order_ao, max_abs, nuclear_term, parts_from_terms, skeleton_hess_1e, skeleton_hess_2e,
-    skeleton_hess_overlap, FockSpec, Reference, RhfHessianParts, TwoElectronBuilder,
+    first_order_ao, hessian_band_bytes, max_abs, nuclear_term, parts_from_terms, skeleton_hess_1e,
+    skeleton_hess_2e, skeleton_hess_overlap, Fock1Budget, FockSpec, Reference, RhfHessianParts,
+    TwoElectronBuilder,
 };
 use crate::gradient::build_energy_weighted_density;
 use crate::hessian_df::RijMutants;
@@ -883,7 +884,7 @@ struct FittedTerms {
     first_order: Vec<Array2<f64>>,
     /// The global-pool charge of the first-order Fock / CPHF phase that
     /// follows the RI-K terms (held until the Hessian returns).
-    _cphf_charge: Option<ferric_core::memory::pool::Reservation>,
+    cphf_charge: Option<ferric_core::memory::pool::Reservation>,
 }
 
 /// RI-J (`rij_terms_with_aux`) and RI-K (`rik_channel_terms_with_aux`, the one
@@ -967,7 +968,7 @@ fn fitted_terms(
     Ok(FittedTerms {
         skeleton,
         first_order,
-        _cphf_charge: cphf_charge,
+        cphf_charge,
     })
 }
 
@@ -1079,7 +1080,7 @@ fn rks_fixed_grid_hessian_core(
         let gam = crate::gradient::Gamma::new()
             .coulomb(c_j, d, d)
             .exchange(c_k, d, d);
-        skeleton_hess_2e(prep, op, bounds, natoms, &gam)?
+        skeleton_hess_2e(prep, op, bounds, natoms, &gam, hessian_band_bytes(config))?
     };
     phases.stop_nested(sub);
     phases.stop(t);
@@ -1098,7 +1099,8 @@ fn rks_fixed_grid_hessian_core(
         k_scale: 0.5 * exx * mutants.fock_exx,
     };
     let sub = phases.begin("  first-order 1e + four-centre Fock");
-    let mut first = first_order_ao(prep, op, bounds, natoms, &[], &[spec])?;
+    let fock1 = Fock1Budget::for_run(config, fitted.cphf_charge.is_some());
+    let mut first = first_order_ao(prep, op, bounds, natoms, &[], &[spec], fock1)?;
     add_extra_first_order(&mut first, mol, prep, config)?;
     phases.stop_nested(sub);
     for (f, g) in first.f1[0].iter_mut().zip(&fitted.first_order) {
@@ -1124,6 +1126,7 @@ fn rks_fixed_grid_hessian_core(
     let (df_j, df_k) = cphf_fitters(ctx, prep, op, j_for_k(mutants.cphf_dfk_from_j_aux), mutants)?;
     phases.stop(t);
     let g = TwoElectronBuilder::new(ctx, prep, bounds)?
+        .with_band_bytes(hessian_band_bytes(config))
         .fitted(df_j, df_k, false)
         .with_xc_mo_response(&kernel, exx * mutants.response_exx)
         .with_density_path_k_if(mutants.cphf_density_path_k);

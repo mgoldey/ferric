@@ -10,8 +10,10 @@
 //!
 //! * skeleton: Γ's density copies, the shell-block density bound, the
 //!   shell-pair work list, one band of `(3N, 3N)` group partials;
-//! * first-order Fock: the density bounds (J and K), the work list, the
-//!   operands' layout copies, one band of stacked `(3N·nbf²)` group partials.
+//! * first-order Fock: (when the caller has not charged them) the returned
+//!   first-order matrices, then the density bounds (J and K), the work list,
+//!   the operands' layout copies, the `specs·3N·nbf²` accumulator, one band
+//!   of stacked `(3N·nbf²)` group partials.
 //!
 //! Each test walks the pool capacity up and records which plane refuses at
 //! each boundary (`plane_refusals::refusal_sequence`): deleting any one charge
@@ -26,7 +28,9 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::hessian::rij_support::{exact_j_skeleton, exact_k_first_order};
+use ferric_scf::hessian::rij_support::{
+    exact_first_order_fock, exact_j_skeleton, exact_j_skeleton_in_band, exact_k_first_order,
+};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_testkit::molecules::water_xyz;
@@ -145,8 +149,108 @@ fn each_first_order_fock_plane_is_charged_under_its_own_name() {
             "shell-block density bound",
             "shell-pair work list",
             "density copies",
+            "accumulator",
             "group partials",
         ],
         &run,
+    );
+}
+
+/// The whole first-order phase as the exact-route driver runs it: the
+/// returned `∂S/∂x`, `∂h/∂x` and Fock matrices (held through the CPHF) are
+/// charged first, then the walk's planes, its `3N·nbf²` accumulator among
+/// them. Before 2026-12-05 neither the matrices nor the accumulator were
+/// charged on the exact route (2.4 GB at 100 atoms, nbf 1000).
+#[test]
+fn each_first_order_phase_plane_is_charged_under_its_own_name() {
+    let _s = CleanSlot::acquire();
+    let fx = fixture();
+    let run = || {
+        exact_first_order_fock(
+            &fx.obs,
+            Operator::coulomb(),
+            &fx.bounds,
+            fx.natoms,
+            &fx.d_cols,
+            false,
+        )
+        .map(|_| ())
+    };
+    check_planes(
+        "SCF Hessian first-order Fock",
+        &[
+            "matrices",
+            "shell-block density bound",
+            "shell-pair work list",
+            "density copies",
+            "accumulator",
+            "group partials",
+        ],
+        &run,
+    );
+}
+
+/// On the RI-K route `reserve_cphf_phase` has already charged the first-order
+/// matrices and the `G^x` accumulators: the walk must not charge them again.
+#[test]
+fn first_order_outputs_the_caller_charged_are_not_charged_twice() {
+    let _s = CleanSlot::acquire();
+    let fx = fixture();
+    let run = || {
+        exact_first_order_fock(
+            &fx.obs,
+            Operator::coulomb(),
+            &fx.bounds,
+            fx.natoms,
+            &fx.d_cols,
+            true,
+        )
+        .map(|_| ())
+    };
+    check_planes(
+        "SCF Hessian first-order Fock",
+        &[
+            "shell-block density bound",
+            "shell-pair work list",
+            "density copies",
+            "group partials",
+        ],
+        &run,
+    );
+}
+
+/// The skeleton's band of group partials follows the run's band bytes (the
+/// drivers pass `hessian_band_bytes(config)`), not the env/auto budget: a
+/// band of one partial must charge less than the default band, and give the
+/// same bits (the fold order is the group order whatever the band).
+#[test]
+fn skeleton_band_follows_the_band_bytes_it_is_given() {
+    let _s = CleanSlot::acquire();
+    let fx = fixture();
+    let run = |band_bytes: usize| {
+        install_global(MemoryPool::with_capacity_bytes(8_000_000_000));
+        let h = exact_j_skeleton_in_band(
+            &fx.obs,
+            Operator::coulomb(),
+            &fx.bounds,
+            fx.natoms,
+            &fx.d_cols,
+            band_bytes,
+        )
+        .expect("ample pool");
+        let peak = global().expect("pool").peak_bytes();
+        clear_global();
+        (h, peak)
+    };
+    let (h_one, peak_one) = run(1);
+    let (h_full, peak_full) = run(ferric_scf::reduce::default_band_bytes());
+    assert!(
+        peak_one < peak_full,
+        "a one-partial band ({peak_one} B peak) must charge less than the default band \
+         ({peak_full} B): the band bytes the caller passed were ignored"
+    );
+    assert!(
+        h_one == h_full,
+        "the band width changed the skeleton's bits"
     );
 }
