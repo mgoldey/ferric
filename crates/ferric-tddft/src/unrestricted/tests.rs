@@ -7,6 +7,7 @@ use crate::tddft::{add_fxc_block, build_kernel, coulomb_factor};
 use crate::{ResponseSpin, TddftConfig};
 use ferric_core::parallel::ParallelContext;
 use ferric_dft::grid::AtomicGridConfig;
+use ferric_dft::lr_kernel::UksKernel;
 use ferric_integrals::operator::Operator;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -141,38 +142,46 @@ fn ri_bar(ri: &RiTensors, mix: ExchangeMix, c_j: f64) -> f64 {
     bar
 }
 
-/// Everything the dense and matrix-free comparisons need for one run.
+/// Everything the dense and matrix-free comparisons need for one run: the
+/// production f_xc route (`fxc_grid`, `fxc_kernel`) and the run's inputs.
 struct Built {
     sp: USpace,
     ri: [RiTensors; 2],
     mix: ExchangeMix,
-    kernel: Option<UksKernel>,
+    def: Option<XcDef>,
+    grid: Option<FxcResponseGrid>,
+    cfg: TddftConfig,
+}
+
+impl Built {
+    /// The production kernel at the case's reference.
+    fn kernel(&self, scf: &ScfResult) -> Option<ScreenedFxc<'_>> {
+        let (g, def) = (self.grid.as_ref()?, self.def.as_ref()?);
+        Some(fxc_kernel(g, def, scf, &self.cfg).unwrap())
+    }
 }
 
 fn build(c: &Case, xc: Option<&str>) -> Built {
     let (na, nb) = occupations(&c.mol, &c.scf).unwrap();
     let (mix, def) = resolve_response_xc(xc, None).unwrap();
     let sp = space(&c.scf, na, nb).unwrap();
-    let cfg = TddftConfig::default();
+    let cfg = TddftConfig {
+        grid: AtomicGridConfig::production(),
+        ..TddftConfig::default()
+    };
     let mut plan = MemoryPlan::resolve(None, "test");
     let mut acc = PhaseAccumulator::new();
     let ri = build_spin_tensors(&c.obs, &c.dfbs, &sp, mix, &cfg, &mut plan, &mut acc).unwrap();
-    let kernel = def.map(|d| {
-        UksKernel::new(
-            &c.mol,
-            c.obs.basis_set(),
-            d,
-            &AtomicGridConfig::production(),
-            &c.scf.density_alpha,
-            c.scf.density_beta.as_ref().unwrap(),
-        )
-        .unwrap()
-    });
+    let grid = def
+        .as_ref()
+        .map(|d| fxc_grid(&c.mol, &c.obs, d, &cfg).unwrap());
     Built {
         sp,
         ri,
         mix,
-        kernel,
+        def,
+        grid,
+        cfg,
     }
 }
 
@@ -324,7 +333,8 @@ fn closed_shell_through_the_unrestricted_route_is_singlets_plus_triplets() {
         let (a_t, b_t) = restricted_dense(&c, xc, ResponseSpin::Triplet);
         c.scf = as_unrestricted(&c.scf);
         let u = build(&c, xc);
-        let fxc = u.kernel.as_ref().map(|k| UksOvFxc::new(k, u.sp.orbitals()));
+        let k = u.kernel(&c.scf);
+        let fxc = k.as_ref().map(|k| UksOvFxc::screened(k, u.sp.orbitals()));
         let m = dense_matrices(
             TddftMethod::Casida,
             &u.sp,
@@ -499,7 +509,8 @@ fn matrix_free_products_equal_the_dense_matrices() {
     for xc in OPEN_CASES {
         let c = oh(xc);
         let u = build(&c, xc);
-        let fxc = || u.kernel.as_ref().map(|k| UksOvFxc::new(k, u.sp.orbitals()));
+        let k = u.kernel(&c.scf);
+        let fxc = || k.as_ref().map(|k| UksOvFxc::screened(k, u.sp.orbitals()));
         let m = dense_matrices(
             TddftMethod::Casida,
             &u.sp,
@@ -543,7 +554,8 @@ fn davidson_roots_equal_the_dense_roots() {
     for xc in OPEN_CASES {
         let c = nh2(xc);
         let u = build(&c, xc);
-        let fxc = || u.kernel.as_ref().map(|k| UksOvFxc::new(k, u.sp.orbitals()));
+        let k = u.kernel(&c.scf);
+        let fxc = || k.as_ref().map(|k| UksOvFxc::screened(k, u.sp.orbitals()));
         let m = dense_matrices(
             TddftMethod::Casida,
             &u.sp,
@@ -628,5 +640,173 @@ fn compare_s2(dense: &TddftResult, dav: &TddftResult, k: usize, scale: f64) {
             dav.s2[k],
             scale / gap
         );
+    }
+}
+
+/// Allyl/6-31G (²A₂, non-degenerate), unrestricted.
+fn allyl(xc: Option<&str>) -> Case {
+    open_shell("validation/allyl.xyz", xc)
+}
+
+/// `nvec` fixed pseudo-random columns over `dim` rows (an LCG; no orbital
+/// phase enters a comparison of two kernels applied to the same columns).
+fn probe_columns(dim: usize, nvec: usize) -> Array2<f64> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    Array2::from_shape_fn((dim, nvec), |_| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+    })
+}
+
+/// A molecule, its reference builder, how many roots to compare (`None`:
+/// all) and the functionals to run.
+type CaseRow<'a> = (
+    &'a str,
+    fn(Option<&str>) -> Case,
+    Option<usize>,
+    &'a [Option<&'a str>],
+);
+
+/// Roots and oscillator strengths of the dense two-spin problem with `fxc`.
+fn dense_roots(
+    method: TddftMethod,
+    c: &Case,
+    u: &Built,
+    fxc: &UksOvFxc<'_>,
+    n: usize,
+) -> (Array1<f64>, Vec<f64>) {
+    let cfg = TddftConfig {
+        n_roots: n,
+        method,
+        ..u.cfg.clone()
+    };
+    let mut acc = PhaseAccumulator::new();
+    let r = solve_dense_u(&cfg, &u.sp, &c.scf, &u.ri, u.mix, Some(fxc), &mut acc).unwrap();
+    let (osc, _) = transition_properties(&c.obs, &u.sp, &r.roots).unwrap();
+    (r.roots.omega, osc)
+}
+
+/// The production unrestricted f_xc route (the screened polarized kernel,
+/// `fxc_grid` + `fxc_kernel`) against the dense AO kernel it replaced
+/// (`UksKernel`) at the case's own UKS reference: NH2/6-31G with LDA, PBE,
+/// B3LYP and r2SCAN, allyl/6-31G with PBE and B3LYP (the dense kernel
+/// applied to the identity is the slow part):
+///
+/// 1. With the shell screen off (`screen_thresh = 0`) the two kernels are
+///    the same quadrature summed in a different order: `K x` agrees
+///    elementwise within `KERNEL_ROUNDING · max|K x|` on fixed probe columns.
+/// 2. At the production screen (the SCF default) the TDA and Casida roots
+///    of the dense two-spin problem agree within `ROOT_BAR` Ha and the
+///    oscillator strengths within `OSC_BAR`, all roots of NH2 and the lowest
+///    `N_ALLYL` of allyl.
+/// 3. The production product is bitwise the same on 1 and 4 rayon threads.
+///
+/// Mutations (applied and reverted, 2026-12-06): the α and β accumulators
+/// swapped in `ScreenedFxc::apply_polarized` fails part 1 (NH2/LDA,
+/// 4.6e-2 against 5.6e-13); the cross-spin term dropped from the screened
+/// branch of `UksOvFxc::apply` fails part 1 (6.9e-3).
+///
+/// Measured (2026-12-06): unscreened `|ΔKx|` ≤ 8.3e-17 (≤ 1.8e-15 relative);
+/// production-screen `|ΔKx|` ≤ 4.8e-14, roots ≤ 2.4e-13 Ha, `f` ≤ 6.3e-14.
+///
+/// This test is NH2; [`screened_kernel_equals_the_dense_kernel_allyl`]
+/// (ignored: ~9 min, the dense kernel applied to a 586-column identity)
+/// is allyl.
+#[test]
+fn screened_kernel_equals_the_dense_kernel() {
+    let all: &[Option<&str>] = &[Some("LDA"), Some("PBE"), Some("B3LYP"), Some("r2SCAN")];
+    screened_vs_dense(("NH2", nh2, None, all));
+}
+
+/// The allyl half of [`screened_kernel_equals_the_dense_kernel`].
+#[test]
+#[ignore = "slow (~9 min): the dense kernel applied to the identity of allyl/6-31G"]
+fn screened_kernel_equals_the_dense_kernel_allyl() {
+    screened_vs_dense(("allyl", allyl, Some(12), &[Some("PBE"), Some("B3LYP")]));
+}
+
+fn screened_vs_dense((name, case, nroots, xcs): CaseRow<'_>) {
+    const KERNEL_ROUNDING: f64 = 1e-11;
+    const ROOT_BAR: f64 = 1e-10;
+    const OSC_BAR: f64 = 1e-9;
+    {
+        for &xc in xcs {
+            let c = case(xc);
+            let u = build(&c, xc);
+            let def = u.def.as_ref().unwrap();
+            let db = c.scf.density_beta.as_ref().unwrap();
+            // `XcDef` is not `Clone`: the dense kernel takes its own.
+            let dense = UksKernel::new(
+                &c.mol,
+                c.obs.basis_set(),
+                resolve_response_xc(xc, None).unwrap().1.unwrap(),
+                &u.cfg.grid,
+                &c.scf.density_alpha,
+                db,
+            )
+            .unwrap();
+            let unscreened = FxcResponseGrid::new(
+                &c.mol,
+                c.obs.basis_set(),
+                def,
+                &u.cfg.grid,
+                None,
+                XcBatchConfig {
+                    screen_thresh: 0.0,
+                    ..XcBatchConfig::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(unscreened.npts(), dense.npts(), "{name} {xc:?}: grids");
+            let k0 = unscreened
+                .polarized(def, (&c.scf.density_alpha, db), &|| usize::MAX)
+                .unwrap();
+            let kp = u.kernel(&c.scf).unwrap();
+            let op_d = UksOvFxc::new(&dense, u.sp.orbitals());
+            let op_0 = UksOvFxc::screened(&k0, u.sp.orbitals());
+            let op_p = UksOvFxc::screened(&kp, u.sp.orbitals());
+
+            // 1. Unscreened: the same sum.
+            let x = probe_columns(u.sp.dim(), 6);
+            let yd = op_d.apply(&x);
+            let scale = maxabs(&yd);
+            let d0 = maxabs(&(&op_0.apply(&x) - &yd));
+            let dp = maxabs(&(&op_p.apply(&x) - &yd));
+            eprintln!(
+                "{name} {xc:?}: |Kx| {scale:.2e}, unscreened {d0:.2e}, production {dp:.2e}"
+            );
+            assert!(
+                d0 <= KERNEL_ROUNDING * scale,
+                "{name} {xc:?}: unscreened kernel differs by {d0:e} (bar {:e})",
+                KERNEL_ROUNDING * scale
+            );
+
+            // 3. Thread count.
+            let on = |n: usize| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(n)
+                    .build()
+                    .unwrap()
+                    .install(|| op_p.apply(&x))
+            };
+            assert!(on(1) == on(4), "{name} {xc:?}: product depends on the thread count");
+
+            // 2. Production screen: roots and oscillator strengths.
+            let n = nroots.unwrap_or(u.sp.dim()).min(u.sp.dim());
+            for method in [TddftMethod::Tda, TddftMethod::Casida] {
+                let (wd, fd) = dense_roots(method, &c, &u, &op_d, n);
+                let (wp, fp) = dense_roots(method, &c, &u, &op_p, n);
+                let dw = (&wp - &wd).iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+                let df = fp
+                    .iter()
+                    .zip(&fd)
+                    .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+                eprintln!("{name} {xc:?} {method:?}: {n} roots |dw| {dw:.2e}, |df| {df:.2e}");
+                assert!(dw <= ROOT_BAR, "{name} {xc:?} {method:?}: roots {dw:e}");
+                assert!(df <= OSC_BAR, "{name} {xc:?} {method:?}: f {df:e}");
+            }
+        }
     }
 }

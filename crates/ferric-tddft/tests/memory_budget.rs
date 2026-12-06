@@ -220,17 +220,22 @@ fn hybrid_reference_runs_with_the_xc_kernel_under_an_ample_budget() {
     }
 }
 
-/// The f_xc kernel's AO values and gradients — four `(nbf, npts)` planes on
-/// the whole grid, held for the whole run — are IN the plan, for a restricted
-/// and an unrestricted KS reference: a budget of exactly those planes' bytes
-/// holds everything else on the dense path (RI tensors and `dim²` matrices
-/// are kilobytes here) but not the kernel, so the run is refused BEFORE the
-/// kernel is built, naming it. Before the fix the planes were allocated
-/// outside the plan and these runs completed under that budget.
+/// The f_xc kernel's memory is charged, for a restricted and an
+/// unrestricted KS reference, under a budget of exactly the dense kernel's
+/// four `(nbf, npts)` AO planes, which holds everything else on the dense
+/// path (RI tensors and `dim²` matrices are kilobytes here):
+///
+/// * restricted: the dense kernel's planes are IN the plan, so the run is
+///   refused BEFORE the kernel is built, naming them. Before the fix the
+///   planes were allocated outside the plan and the run completed;
+/// * unrestricted: the screened polarized kernel holds no whole-grid planes;
+///   its per-point kernel data are charged by its constructor against the
+///   budget left beside the process's resident set (none here), and the
+///   refusal names that data.
 ///
 /// Mutation (applied and reverted, 2026-12-05): dropping the
-/// `reserve_fxc_kernel` call from `plan_response_memory` (restricted) or
-/// from `run_unrestricted` makes the matching run succeed and fails here.
+/// `reserve_fxc_kernel` call from `plan_response_memory` makes the
+/// restricted run succeed and fails here.
 #[test]
 fn ks_kernel_planes_are_planned_and_refused_when_they_do_not_fit() {
     use ferric_dft::grid::AtomicGridConfig;
@@ -279,9 +284,14 @@ fn ks_kernel_planes_are_planned_and_refused_when_they_do_not_fit() {
                 matches!(err, ferric_core::FerricError::MemoryExhausted(_)),
                 "{who} {method:?}: {err}"
             );
+            let names = if who == "UKS" {
+                ferric_dft::xc_batch::SCREENED_FXC_LABEL
+            } else {
+                "f_xc kernel: AO values"
+            };
             assert!(
-                err.to_string().contains("f_xc kernel: AO values"),
-                "{who} {method:?}: the breakdown must name the kernel: {err}"
+                err.to_string().contains(names),
+                "{who} {method:?}: the refusal must name the kernel: {err}"
             );
             let ample = TddftConfig {
                 memory_budget_bytes: Some(AMPLE),

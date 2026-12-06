@@ -14,8 +14,7 @@ use crate::davidson::{davidson_casida, davidson_tda};
 use crate::matvec::ResponseOperator;
 use crate::tddft::{
     build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, commit_plan,
-    kernel_error, kernel_points, reserve_davidson, reserve_dense_response, reserve_fxc_kernel,
-    reserve_response_tensors, resolve_response_xc, select_roots, solve_casida, solve_tda,
+    reserve_davidson, reserve_dense_response, reserve_response_tensors, resolve_response_xc, select_roots, solve_casida, solve_tda,
     tda_residuals, ExchangeMix, OvSpace, RiNeed, RiTensors, Roots,
 };
 use crate::{TddftConfig, TddftMethod, TddftResult, TddftSolver};
@@ -23,8 +22,10 @@ use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
-use ferric_dft::fxc::AoCharge;
-use ferric_dft::lr_kernel::{SpinOrbitals, UksKernel, UksOvFxc, FXC_BLOCK_ASYMMETRY_TOL};
+use ferric_dft::ks::FxcResponseGrid;
+use ferric_dft::libxc::XcDef;
+use ferric_dft::lr_kernel::{SpinOrbitals, UksOvFxc, FXC_BLOCK_ASYMMETRY_TOL};
+use ferric_dft::xc_batch::{ScreenedFxc, XcBatchConfig, SCREENED_FXC_LABEL};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_scf::ScfResult;
@@ -546,6 +547,78 @@ pub(crate) fn build_spin_tensors(
     ])
 }
 
+/// The shell screen of the unrestricted f_xc response's grid: the SCF's
+/// default (`xc_batch::DEFAULT_SCREEN_THRESH`), the screen the UKS reference
+/// was converged with.
+fn fxc_batch_config() -> XcBatchConfig {
+    XcBatchConfig::default()
+}
+
+/// The screened grid (`config.grid`, the reference SCF's) the unrestricted
+/// f_xc response is evaluated on; its AO storage is decided against the
+/// run's budget and charged, as the SCF's is.
+pub(crate) fn fxc_grid(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    def: &XcDef,
+    config: &TddftConfig,
+) -> Result<FxcResponseGrid, FerricError> {
+    let g = FxcResponseGrid::new(
+        mol,
+        obs.basis_set(),
+        def,
+        &config.grid,
+        config.memory_budget_bytes,
+        fxc_batch_config(),
+    )
+    .map_err(|e| e.into_ferric("run_tddft: f_xc response grid"))?;
+    if ferric_core::timing::enabled() {
+        let st = g.screening_stats();
+        eprintln!(
+            "TDDFT (unrestricted) f_xc grid: {} points in {} batches, {:.1}% of (function, \
+             point) pairs kept, AO blocks {}, {:.3} GB charged",
+            g.npts(),
+            st.nbatches,
+            100.0 * st.active_fraction,
+            if st.resident { "resident" } else { "recomputed" },
+            g.charged_bytes() as f64 / 1e9
+        );
+    }
+    Ok(g)
+}
+
+/// The polarized f_xc response at the reference `(D_α, D_β)` on `grid`:
+/// libxc's second derivatives evaluated once, here, not per product.
+pub(crate) fn fxc_kernel<'g>(
+    grid: &'g FxcResponseGrid,
+    def: &XcDef,
+    scf: &ScfResult,
+    config: &TddftConfig,
+) -> Result<ScreenedFxc<'g>, FerricError> {
+    let db = scf
+        .density_beta
+        .as_ref()
+        .ok_or_else(|| FerricError::General("run_tddft: UHF reference without D_beta".into()))?;
+    let budget = || ferric_core::memory::budget_left_now(config.memory_budget_bytes);
+    let k = grid
+        .polarized(def, (&scf.density_alpha, db), &budget)
+        .map_err(|e| {
+            let m = format!("run_tddft: f_xc kernel construction: {e}");
+            if e.contains(SCREENED_FXC_LABEL) {
+                FerricError::MemoryExhausted(m)
+            } else {
+                FerricError::General(m)
+            }
+        })?;
+    if ferric_core::timing::enabled() {
+        eprintln!(
+            "TDDFT (unrestricted) f_xc kernel data: {:.3} GB charged",
+            k.charged_bytes() as f64 / 1e9
+        );
+    }
+    Ok(k)
+}
+
 /// [`crate::run_tddft`] on an unrestricted reference (already checked to be
 /// converged).
 pub(crate) fn run_unrestricted(
@@ -575,12 +648,6 @@ pub(crate) fn run_unrestricted(
         TddftMethod::Tda => "TDDFT/TDA (unrestricted)",
         TddftMethod::Casida => "TDDFT/Casida (unrestricted)",
     };
-    let points = acc.time("f_xc kernel setup", || {
-        xc_def
-            .as_ref()
-            .map(|_| kernel_points(mol, &config.grid))
-            .transpose()
-    })?;
     let mut plan = MemoryPlan::from_global_pool(config.memory_budget_bytes, label);
     match solver {
         TddftSolver::Dense => reserve_dense_u(&mut plan, config.method, &sp, xc_def.is_some()),
@@ -596,30 +663,24 @@ pub(crate) fn run_unrestricted(
             tag,
         );
     }
-    if let (Some(def), Some(p)) = (&xc_def, &points) {
-        // Both solvers apply the kernel in the AO basis (`UksOvFxc`).
-        reserve_fxc_kernel(&mut plan, def, obs.nbasis(), p.len());
-    }
+    // The f_xc kernel ([`fxc_grid`], [`fxc_kernel`]) is not in the plan: its grid's AO storage
+    // and per-product working set, and its per-point kernel data, are
+    // charged by their own constructors (the SCF's), after this commit.
     let _charge = commit_plan(&plan)?;
     let ri = build_spin_tensors(obs, dfbs, &sp, mix, config, &mut plan, &mut acc)?;
-    let kernel = acc.time("f_xc kernel setup", || {
+    let grid = acc.time("f_xc kernel setup", || {
         xc_def
-            .zip(points)
-            .map(|(def, points)| {
-                let db = scf.density_beta.as_ref().expect("checked in occupations");
-                UksKernel::on_grid(
-                    mol,
-                    obs.basis_set(),
-                    def,
-                    points,
-                    (&scf.density_alpha, db),
-                    AoCharge::Caller,
-                )
-                .map_err(kernel_error)
-            })
+            .as_ref()
+            .map(|def| fxc_grid(mol, obs, def, config))
             .transpose()
     })?;
-    let fxc = kernel.as_ref().map(|k| UksOvFxc::new(k, sp.orbitals()));
+    let kernel = acc.time("f_xc kernel setup", || {
+        grid.as_ref()
+            .zip(xc_def.as_ref())
+            .map(|(g, def)| fxc_kernel(g, def, scf, config))
+            .transpose()
+    })?;
+    let fxc = kernel.as_ref().map(|k| UksOvFxc::screened(k, sp.orbitals()));
     let ur = match solver {
         TddftSolver::Davidson => {
             let op = u_operator(&sp, scf, &ri, mix, fxc);

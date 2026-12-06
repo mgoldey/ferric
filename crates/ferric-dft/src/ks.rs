@@ -1753,6 +1753,94 @@ impl KsXcUks {
     }
 }
 
+/// The main grid's screened batches alone, without a V_xc evaluator: the
+/// grid a [`ScreenedFxc`] borrows when the f_xc response is needed outside
+/// an SCF (linear-response TDDFT on a UKS reference). Built by the same
+/// construction as [`KsXcUks`] (grid, shell screen, and the budget-decided
+/// resident-or-recompute AO storage, charged to the pool and warned about
+/// when the budget forces recompute), so the kernel it yields is the one
+/// the SCF's Newton step uses, on the same points.
+#[derive(Debug)]
+pub struct FxcResponseGrid {
+    grid: Vec<GridPoint>,
+    screened: ScreenedGrid,
+    _charge: Reservation,
+}
+
+impl FxcResponseGrid {
+    /// The screened main grid of `main` for an f_xc response of `xc_pol`
+    /// (resolved with `nspin = 2`), the AO storage decided against
+    /// `memory_budget_bytes` as [`KsXcUks::new_with_omega_budgeted`] decides
+    /// it. `batch.screen_thresh <= 0` keeps every shell.
+    ///
+    /// # Errors
+    ///
+    /// A VV10 functional (no NLC response is built here), an invalid batch
+    /// configuration, the grid, or a storage refusal.
+    pub fn new(
+        mol: &Molecule,
+        bs: &BasisSet,
+        xc_pol: &XcDef,
+        main: &AtomicGridConfig,
+        memory_budget_bytes: Option<usize>,
+        batch: XcBatchConfig,
+    ) -> Result<Self, KsXcError> {
+        if xc_pol.vv10.is_some() {
+            return Err(KsXcError::BatchConfig(
+                "the screened f_xc response grid has no VV10 (NLC) kernel".to_string(),
+            ));
+        }
+        let b = build_grids(
+            mol,
+            bs,
+            xc_pol,
+            main,
+            main,
+            memory_budget_bytes,
+            true,
+            (&batch, &ParallelContext::for_rank(0, 1)),
+            false,
+        )?;
+        Ok(Self {
+            grid: b.grid,
+            screened: b.screened,
+            _charge: b.charge,
+        })
+    }
+
+    /// The polarized f_xc response at `(d_a, d_b)`, as
+    /// [`UksXcContribution::polarized_fxc`] builds it for the SCF.
+    ///
+    /// # Errors
+    ///
+    /// The kernel data's memory charge, or a functional without a second
+    /// derivative.
+    pub fn polarized(
+        &self,
+        xc_pol: &XcDef,
+        (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+        no_pool_budget: &dyn Fn() -> usize,
+    ) -> Result<ScreenedFxc<'_>, String> {
+        ScreenedFxc::polarized(&self.screened, &self.grid, xc_pol, (d_a, d_b), no_pool_budget)
+    }
+
+    /// Grid points.
+    pub fn npts(&self) -> usize {
+        self.grid.len()
+    }
+
+    /// Bytes charged for the AO storage (resident blocks, or the recompute
+    /// working set).
+    pub fn charged_bytes(&self) -> usize {
+        self._charge.bytes()
+    }
+
+    /// Batching and screening summary.
+    pub fn screening_stats(&self) -> XcScreeningStats {
+        self.screened.stats()
+    }
+}
+
 impl KsXcUks {
     /// Shared body of `add_xc_uks` and `add_xc_uks_occ`: semilocal XC from the
     /// per-spin `inputs`, VV10 (if any) from the dense `d_a + d_b`.

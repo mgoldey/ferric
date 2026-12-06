@@ -970,9 +970,9 @@ pub(crate) const FXC_KERNEL_AO_LABEL: &str = "f_xc kernel: AO values + gradients
 pub(crate) const FXC_KERNEL_BUFFER_LABEL: &str = "f_xc kernel: back-projection buffer";
 
 /// Declare a dense f_xc kernel applied in the AO basis (the dense restricted
-/// `(ia)` block, [`add_fxc_block`], and every unrestricted product,
-/// `UksOvFxc`) on `npts` points over `nbf` functions, which lives for the
-/// whole run:
+/// `(ia)` block, [`add_fxc_block`]) on `npts` points over `nbf` functions,
+/// which lives for the whole run (the unrestricted products use the screened
+/// kernel, which charges itself: `unrestricted::fxc_kernel`):
 ///
 /// * its AO values and gradients, `(nbf, npts)` χ + `(3, nbf, npts)` ∇χ
 ///   ([`dense_kernel_ao_elems`]), resident;

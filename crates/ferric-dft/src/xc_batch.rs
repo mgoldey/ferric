@@ -140,7 +140,7 @@ pub use gpu::xc_grid_routes_to_device;
 pub use gpu::{SeamGuard, FORCE_HOST, MIXED_VXC_HOST_TWIN, POISON_XC_STAGING, XC_GEMM_LOOP};
 pub(crate) use ranks::agree;
 pub use ranks::{balanced_owners, fault, packed_reduce_bytes, XcStage, OTHER_RANK_FAILED};
-pub use response::ScreenedFxc;
+pub use response::{ScreenedFxc, SCREENED_FXC_LABEL};
 
 /// True when this process asked for V_xc in mixed precision and could run it:
 /// `[gpu] mode = "on"`, `precision = "mixed"` with `xc-vxc` named in
