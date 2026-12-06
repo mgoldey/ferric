@@ -204,6 +204,7 @@ use crate::sr_rotation::{ColumnRotation, ColumnRotationMutant, RotatedBasis, SrC
 use crate::timing::{CallClock, PbcTimings, StageClock};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::EnginePool;
 use ferric_integrals::md3c1e::{cart_components, e_table, ferric_cart2sph, prim_norm, MAX_L};
@@ -3031,6 +3032,7 @@ impl RsGdf {
         RsGdfK {
             gdf: self,
             madelung: self.madelung,
+            density_route: false,
         }
     }
 
@@ -3041,6 +3043,7 @@ impl RsGdf {
         RsGdfK {
             gdf: self,
             madelung,
+            density_route: false,
         }
     }
 
@@ -3054,6 +3057,31 @@ impl RsGdf {
     /// plus `2 min(EXCHANGE_AUX_GROUPS, naux_kept)` scratch matrices is at
     /// most `3 naux_kept nao²` reals, within the build's J3 + B + transpose
     /// reservation.
+    /// Whether the factor route's scratch fits beside resident B: the group
+    /// partials (`n²` each) plus, per group, `B_g X` and its permuted copy
+    /// (`2 |g| n r`, summed over the groups: `2 naux n r`). `r` is the widest
+    /// factor; the gate does not read the thread count. `false` sends the
+    /// caller to the density route, which has its own gate.
+    fn factor_scratch_fits(&self, r: usize) -> bool {
+        let n = self.nao;
+        let naux = self.b.nrows();
+        let mut ledger = Ledger::new(self.stats.budget_bytes);
+        ledger
+            .reserve("RsGdfK resident B", bytes_of(self.b.len() as u64, 8))
+            .and_then(|_| {
+                ledger.check(
+                    "RsGdfK exchange factor-route scratch",
+                    exchange_group_scratch_bytes(naux, n, 1, 8).saturating_add(bytes_of(
+                        2u64.saturating_mul(naux as u64)
+                            .saturating_mul(n as u64)
+                            .saturating_mul(r as u64),
+                        8,
+                    )),
+                )
+            })
+            .is_ok()
+    }
+
     fn check_exchange_scratch(&self) -> Result<(), FerricError> {
         let n = self.nao;
         let naux = self.b.nrows();
@@ -3129,15 +3157,22 @@ impl RsGdfJ<'_> {
 /// [`KBuilder`] over an [`RsGdf`]: `K = Σ_k B_k D B_kᵀ + v_M S D S`.
 /// Overwrites `k`.
 ///
-/// Does NOT override [`KBuilder::build_from_occ`] (audited for Stage 4): the
-/// trait default reconstructs `D = C Cᵀ` and calls [`KBuilder::build`], so
-/// the Madelung term is kept. A future DfK-style half-transform override
-/// (`Σ_k (B_k C)(B_k C)ᵀ`) MUST also add `v_M S C Cᵀ S`, or it silently drops
-/// the Madelung term on the occupied path only (guarded by
+/// The SCF hands [`KBuilder::build`] a density only, so the occupied-orbital
+/// route is taken INSIDE `build`: `D` is factored (`D = X₊X₊ᵀ − X₋X₋ᵀ` by an
+/// `nao³` eigh, [`density_factor`]) and `Σ_a (B_a X)(B_a X)ᵀ` is formed
+/// ([`exchange_aux_grouped_factor`], about `nao / r` cheaper for `r` kept
+/// columns); a density with no cheap factor takes the density route. The
+/// Madelung term is added from `D` on both routes. Does NOT override
+/// [`KBuilder::build_from_occ`] (the trait default rebuilds `D` and calls
+/// `build`, so the Madelung term is kept; an override MUST also add
+/// `v_M S C Cᵀ S`, guarded by
 /// `tests/pbc_uhf.rs::k_builders_keep_madelung_on_the_occupied_path`).
 pub struct RsGdfK<'a> {
     gdf: &'a RsGdf,
     madelung: f64,
+    /// Test hook: always take the density route ([`exchange_aux_grouped`]),
+    /// never the factor route ([`exchange_aux_grouped_factor`]).
+    density_route: bool,
 }
 
 impl KBuilder for RsGdfK<'_> {
@@ -3156,9 +3191,20 @@ impl KBuilder for RsGdfK<'_> {
 }
 
 impl RsGdfK<'_> {
-    /// [`KBuilder::build`] without the clock: checks shapes and the exchange scratch budget,
-    /// accumulates over the fixed aux groups, then adds the Madelung term `madelung · S D S` when
-    /// nonzero.
+    /// Test hook: force the density route (`true`) for every build.
+    #[doc(hidden)]
+    pub fn with_density_route(mut self, density_route: bool) -> Self {
+        self.density_route = density_route;
+        self
+    }
+
+    /// [`KBuilder::build`] without the clock: checks shapes, then forms
+    /// `Σ_a B_a D B_aᵀ` over the fixed aux groups through the density factor
+    /// `D = X₊X₊ᵀ − X₋X₋ᵀ` when one exists, is cheaper and its scratch fits
+    /// ([`exchange_aux_grouped_factor`]), else through the density
+    /// ([`exchange_aux_grouped`], gated on the exchange scratch budget); then
+    /// adds the Madelung term `madelung · S D S` (from `D`, on both routes)
+    /// when nonzero.
     fn build_untimed(
         &mut self,
         d: &Array2<f64>,
@@ -3166,8 +3212,19 @@ impl RsGdfK<'_> {
     ) -> Result<usize, FerricError> {
         self.gdf.check(d, k, "RsGdfK")?;
         let n = self.gdf.nao;
-        self.gdf.check_exchange_scratch()?;
-        exchange_aux_grouped(&self.gdf.b, d, n, k)?;
+        let factor = if self.density_route {
+            None
+        } else {
+            density_factor(d)
+                .filter(|(p, m)| self.gdf.factor_scratch_fits(p.ncols().max(m.ncols())))
+        };
+        match factor {
+            Some((xp, xm)) => exchange_aux_grouped_factor(&self.gdf.b, &xp, &xm, n, k)?,
+            None => {
+                self.gdf.check_exchange_scratch()?;
+                exchange_aux_grouped(&self.gdf.b, d, n, k)?;
+            }
+        }
         if self.madelung != 0.0 {
             let sds = self.gdf.s.dot(d).dot(&self.gdf.s);
             k.scaled_add(self.madelung, &sds);
@@ -3268,6 +3325,137 @@ fn exchange_aux_grouped(
         *k += kg;
     }
     Ok(())
+}
+
+/// Relative eigenvalue cut of [`density_factor`] (the value of ferric-scf's
+/// DF-K density factor): a density's spectrum is its rank's worth of O(1)
+/// eigenvalues and a floor at the `eigh` rounding level (about
+/// `nao · u64 · max|λ|`), so 1e-11 keeps every real eigenvalue and drops the
+/// floor; a dropped `λ` changes `K` by at most `|λ| · max_a ‖B_a v‖²`.
+const DENSITY_FACTOR_REL_CUT: f64 = 1e-11;
+
+/// `(X₊, X₋)` with `D = X₊X₊ᵀ − X₋X₋ᵀ` (`X± = V √|λ|` over the eigenvalues of
+/// each sign above the cut), or `None` when `D` is not symmetric to rounding,
+/// `eigh` fails, or the kept columns exceed `3 nao / 4` (then the factor
+/// route is not cheaper: it costs about `4 naux nao² r` against the density
+/// route's `4 naux nao³`). An RHF / UHF / ROHF density from orbitals has rank
+/// `nocc`; a fractionally occupied or indefinite one falls back here or keeps
+/// its negative part in `X₋`.
+///
+/// Same rule as ferric-scf's (private) `df_k::density_factor`; kept here
+/// until that one is exported (one crate per agent in the 2026-12-05 batch).
+fn density_factor(d: &Array2<f64>) -> Option<(Array2<f64>, Array2<f64>)> {
+    let n = d.nrows();
+    if n == 0 || d.ncols() != n {
+        return None;
+    }
+    let scale = d.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let asym = (0..n)
+        .flat_map(|i| (0..i).map(move |j| (i, j)))
+        .fold(0.0f64, |m, (i, j)| m.max((d[(i, j)] - d[(j, i)]).abs()));
+    if !scale.is_finite() || asym > 1e-12 * scale.max(f64::MIN_POSITIVE) {
+        return None;
+    }
+    let (evals, evecs) = with_blas_threads(opt_in_blas_threads(), || {
+        ferric_core::linalg::eigh_dc(d, ferric_core::linalg::Uplo::Lower)
+    })
+    .ok()?;
+    let lmax = evals.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    if lmax == 0.0 {
+        return Some((Array2::zeros((n, 0)), Array2::zeros((n, 0))));
+    }
+    let cut = DENSITY_FACTOR_REL_CUT * lmax;
+    let pos: Vec<usize> = (0..n).filter(|&i| evals[i] > cut).collect();
+    let neg: Vec<usize> = (0..n).filter(|&i| evals[i] < -cut).collect();
+    if 4 * (pos.len() + neg.len()) > 3 * n {
+        return None;
+    }
+    let columns = |idx: &[usize]| {
+        let mut x = Array2::<f64>::zeros((n, idx.len()));
+        for (c, &i) in idx.iter().enumerate() {
+            let w = evals[i].abs().sqrt();
+            x.column_mut(c).assign(&evecs.column(i).mapv(|v| v * w));
+        }
+        x
+    };
+    Some((columns(&pos), columns(&neg)))
+}
+
+/// `K = Σ_a B_a (X₊X₊ᵀ − X₋X₋ᵀ) B_aᵀ`, OVERWRITING `k`: the exchange of
+/// [`exchange_aux_grouped`] through a density factor. Same fixed aux groups
+/// and the same ascending-group combination, so the result is a pure
+/// function of `naux` and the factor (bit-identical at any thread count).
+/// Per group `g`: `Y = B_g X` as ONE GEMM over the group's rows viewed as a
+/// `(|g| n, n)` matrix, then `K_g ± W Wᵀ` with `W[μ, (a, i)] = Y[(a, μ), i]`:
+/// about `4 |g| n² r` flops against the density route's `4 |g| n³`. Agrees
+/// with the density route to rounding (`exchange_factor_and_density`).
+fn exchange_aux_grouped_factor(
+    b: &Array2<f64>,
+    x_pos: &Array2<f64>,
+    x_neg: &Array2<f64>,
+    n: usize,
+    k: &mut Array2<f64>,
+) -> Result<(), FerricError> {
+    let reshape = |e: ndarray::ShapeError| FerricError::General(format!("RsGdfK factor: {e}"));
+    let partials = exchange_aux_groups(b.nrows())
+        .into_par_iter()
+        .map(|g| {
+            let len = g.len();
+            let mut kg = Array2::<f64>::zeros((n, n));
+            let bg = b
+                .slice(s![g, ..])
+                .into_shape_with_order((len * n, n))
+                .map_err(reshape)?;
+            for (x, sign) in [(x_pos, 1.0), (x_neg, -1.0)] {
+                let r = x.ncols();
+                if r == 0 {
+                    continue;
+                }
+                let y = bg.dot(x); // ((a, μ), i)
+                let w = y
+                    .into_shape_with_order((len, n, r))
+                    .map_err(reshape)?
+                    .permuted_axes([1, 0, 2])
+                    .as_standard_layout()
+                    .into_owned()
+                    .into_shape_with_order((n, len * r))
+                    .map_err(reshape)?;
+                general_mat_mul(sign, &w, &w.t(), 1.0, &mut kg);
+            }
+            Ok(kg)
+        })
+        .collect::<Result<Vec<_>, FerricError>>()?;
+    k.fill(0.0);
+    for kg in &partials {
+        *k += kg;
+    }
+    Ok(())
+}
+
+/// TEST ORACLE for the exchange factor route: `[factor, density]`
+/// `K = Σ_a B_a D B_aᵀ` for `b` `(naux, n²)` and `d` `(n, n)` (no Madelung,
+/// no budget gate), or `None` when `d` has no usable factor.
+#[doc(hidden)]
+pub fn exchange_factor_and_density(
+    b: &Array2<f64>,
+    d: &Array2<f64>,
+) -> Result<Option<[Array2<f64>; 2]>, FerricError> {
+    let n = d.nrows();
+    if d.dim() != (n, n) || b.ncols() != n * n {
+        return Err(FerricError::General(format!(
+            "exchange_factor_and_density: B {:?} / D {:?}",
+            b.dim(),
+            d.dim()
+        )));
+    }
+    let Some((xp, xm)) = density_factor(d) else {
+        return Ok(None);
+    };
+    let mut kf = Array2::<f64>::zeros((n, n));
+    let mut kd = Array2::<f64>::zeros((n, n));
+    exchange_aux_grouped_factor(b, &xp, &xm, n, &mut kf)?;
+    exchange_aux_grouped(b, d, n, &mut kd)?;
+    Ok(Some([kf, kd]))
 }
 
 /// The serial RS-GDF exchange loop: one running sum over the aux rows
