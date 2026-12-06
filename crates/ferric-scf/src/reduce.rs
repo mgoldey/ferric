@@ -194,13 +194,15 @@ pub struct ChargedBand {
 /// capped at what the pool has free, then the scratch comes off it
 /// ([`band_bytes_after_worker_scratch`]); the charge is the live set the width
 /// implies. A pool too full for even one partial still runs (width floors at
-/// one) with an uncharged band rather than failing.
+/// one) with an uncharged band rather than failing, and reports the collapse
+/// through [`ferric_core::memory::warn_width_collapsed`] when the uncapped band
+/// was wider.
 ///
 /// Neither the pool nor the worker count can change a result: they set only
 /// the band width, and the fold order is the ascending group order whatever
 /// the width ([`grouped_deterministic_sum`]).
 pub fn charge_band(
-    label: &str,
+    label: &'static str,
     band_bytes: usize,
     nbf: usize,
     per_worker_elems: usize,
@@ -210,6 +212,23 @@ pub fn charge_band(
     let cap = band_bytes.min(pool::global_available_bytes().unwrap_or(usize::MAX));
     let left = band_bytes_after_worker_scratch(cap, per_worker_elems, workers);
     let width = band_width(nbf, left);
+    // A pool too full for the workers' scratch collapses the band to one
+    // partial, so the build runs one partial at a time on one core (C12
+    // CAM-B3LYP at a 1.24 GiB budget: fock_assembly 10.7 s at busy 2.2 vs
+    // 4.6 s at 1.40 GiB). Say so, as every other collapsed width does.
+    let full = band_width(
+        nbf,
+        band_bytes_after_worker_scratch(band_bytes, per_worker_elems, workers),
+    );
+    if width == 1 && full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            label,
+            width,
+            full,
+            cap,
+            "the pool's free memory holds one reduction partial at a time, so one core busy",
+        );
+    }
     let f64s = std::mem::size_of::<f64>();
     let live = width
         .saturating_mul(nbf * nbf * f64s)
