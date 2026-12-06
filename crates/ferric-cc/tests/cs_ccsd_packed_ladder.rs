@@ -1,17 +1,30 @@
-//! Closed-shell CCSD's dense particle-particle ladder against the ladder it
-//! replaced (2026-12-05), kept as a test-only oracle (`dense_ladder_reference`,
-//! `LadderKernel::Reference`).
+//! The pair-packed particle-particle ladder of closed-shell CCSD against the
+//! unpacked ladder it replaced (2026-12-05), kept as a test-only oracle
+//! (`dense_ladder_reference`, `LadderKernel::Reference`).
 //!
-//! Audit item 2: the second t1 term's `Y'_kbij = Σ_cd (kc|bd) τ_ijcd` equals
-//! `Y_kbji` by `τ_ijcd = τ_jidc`, so the ladder computes one `Y` GEMM and reads
-//! it with the occupied and virtual pairs swapped. Bars: the kernels on random
-//! pair-symmetric inputs agree to 1e-13 of the largest element (the number of
-//! last-bit differences is printed); whole solves agree to 1e-10 Ha in the
-//! energy and 1e-10 elementwise in `t1`/`t2`, with identical iteration counts,
-//! on water/aug-cc-pVDZ (here) and propane/cc-pVDZ (`--ignored`).
+//! The packing uses `τ_ijcd = τ_jidc` and `W_abcd = W_badc` to split the
+//! ladder into a symmetric and an antisymmetric GEMM over packed pairs
+//! (derivation in the `ferric_cc::ri_ladder` module docs).
+//! It changes the summation order, so it is not bit-identical to the old
+//! ladder; the bars are:
+//!
+//! * kernels on random inputs with the solver's pair symmetry: ≤ 1e-12 of the
+//!   largest element (both routes, every RI block width);
+//! * whole solves, packed vs the old kernel: correlation energy ≤ 1e-10 Ha,
+//!   `t1`/`t2` ≤ 1e-10 elementwise, identical iteration counts, on
+//!   water/aug-cc-pVDZ (here) and propane/cc-pVDZ (`--ignored`, ~1 min);
+//! * the packed kernels are bit-identical across rayon thread counts.
+//!
+//! Item 2 of the audit (one `Y` GEMM instead of two) rests on
+//! `Y'_kbij = Y_kbji`; `y_prime_is_y_with_the_occupied_pair_swapped` pins it.
+//!
+//! What each test catches (mutation-tested 2026-12-05): a wrong diagonal
+//! weight on the packed `c = d` pairs, or the symmetric and antisymmetric
+//! parts swapped, moves the ladder by O(1) of its scale.
 use ferric_cc::ccsd_closed_shell::{
     ccsd_closed_shell_with_kernel, dense_ladder, dense_ladder_reference, vacbd_block, LadderKernel,
 };
+use ferric_cc::ri_ladder::{packed_vacbd, ri_ladder_contract};
 use ferric_cc::{CcConfig, CcsdLadder};
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -34,10 +47,11 @@ fn filler(seed: u64) -> impl FnMut() -> f64 {
     }
 }
 
-/// `(b_vv, t1, tau, ovvv_0213)` with `tau_ijcd = tau_jidc` EXACTLY
+/// `(b_vv, b_ov, t1, tau, ovvv_0213)` with `tau_ijcd = tau_jidc` EXACTLY
 /// (built as `X + X^T`) and no other symmetry.
 struct Inputs {
     b_vv: ArrayD<f64>,
+    b_ov: ArrayD<f64>,
     t1: ArrayD<f64>,
     tau: ArrayD<f64>,
     ovvv_0213: ArrayD<f64>,
@@ -55,6 +69,7 @@ fn inputs(naux: usize, no: usize, nv: usize, seed: u64) -> Inputs {
     let ovvv_0213 = permute_to_owned(ovvv.view().permuted_axes(IxDyn(&[0, 2, 1, 3])));
     Inputs {
         b_vv,
+        b_ov,
         t1,
         tau,
         ovvv_0213,
@@ -76,28 +91,104 @@ fn reference_ladder(x: &Inputs) -> ArrayD<f64> {
     dense_ladder_reference(&vacbd_block(&x.b_vv), &x.ovvv_0213, &x.t1, &x.tau)
 }
 
-/// The single-`Y` dense ladder vs the two-`Y` oracle on random inputs with
-/// the solver's pair symmetry (exact here, `τ = X + Xᵀ`).
+/// Reachability: the parts of the ladder each mutation moves must be large,
+/// or the oracle comparison cannot see them. The antisymmetric (under i<->j)
+/// part of Z is exactly the Z- GEMM's contribution.
+fn assert_both_parts_carry_signal(z: &ArrayD<f64>) {
+    let zt = z.view().permuted_axes(IxDyn(&[1, 0, 2, 3]));
+    let anti = (z - &zt).mapv(|v| 0.5 * v);
+    let sym = (z + &zt).mapv(|v| 0.5 * v);
+    let (sa, ss) = (max_abs(&anti), max_abs(&sym));
+    assert!(
+        sa > 1e-2 * max_abs(z) && ss > 1e-2 * max_abs(z),
+        "a part of the ladder is ~zero (sym {ss:.3e}, antisym {sa:.3e}): the check is vacuous"
+    );
+}
+
+/// The dense route: packed `(ac|bd)` block + one `Y` GEMM vs the unpacked
+/// `nv⁴` ladder with two `Y` GEMMs.
 #[test]
-fn single_y_dense_ladder_matches_the_two_y_oracle() {
-    for (naux, no, nv) in [(11usize, 3usize, 5usize), (13, 4, 9), (40, 6, 30)] {
+fn packed_dense_ladder_matches_the_unpacked_oracle() {
+    for (naux, no, nv) in [(11usize, 3usize, 5usize), (13, 4, 9), (9, 1, 6), (7, 3, 1)] {
         let x = inputs(naux, no, nv, 0x9e37_79b9_7f4a_7c15 ^ (nv as u64));
-        let vacbd = vacbd_block(&x.b_vv);
         let want = reference_ladder(&x);
-        let got = dense_ladder(&vacbd, &x.ovvv_0213, &x.t1, &x.tau);
-        let differ = got
-            .iter()
-            .zip(want.iter())
-            .filter(|(p, q)| p.to_bits() != q.to_bits())
-            .count();
+        let c = packed_vacbd(&x.b_vv).unwrap();
+        let got = dense_ladder(&c, &x.ovvv_0213, &x.t1, &x.tau).unwrap();
         let (d, scale) = (max_abs_diff(&want, &got), max_abs(&want));
-        println!(
-            "single-Y vs two-Y (no={no}, nv={nv}): {differ} of {} differ in bits, \
-             max|d| = {d:.3e} (scale {scale:.3e})",
-            got.len()
-        );
+        println!("dense packed vs oracle (no={no}, nv={nv}): max|d| = {d:.3e} (scale {scale:.3e})");
         assert!(scale > 1e-3, "reference is ~zero: vacuous");
-        assert!(d <= 1e-13 * scale, "single-Y ladder departs by {d:.3e}");
+        if no > 1 && nv > 1 {
+            assert_both_parts_carry_signal(&want);
+        }
+        assert!(d <= 1e-12 * scale, "packed dense ladder departs by {d:.3e}");
+    }
+}
+
+/// The RI route: packed rows of `W` for `b ≥ a` only, at every block width
+/// (ragged final blocks included), vs the unpacked dense oracle over the SAME
+/// RI blocks (an algebraic identity, so the bar is rounding).
+#[test]
+fn packed_ri_ladder_matches_the_unpacked_oracle() {
+    let (naux, no, nv) = (13usize, 3usize, 7usize);
+    let x = inputs(naux, no, nv, 0x2545_f491_4f6c_dd1d);
+    let want = reference_ladder(&x);
+    let scale = max_abs(&want);
+    assert!(scale > 1e-3, "reference is ~zero: vacuous");
+    assert_both_parts_carry_signal(&want);
+    for blk in 1..=nv {
+        let got = ri_ladder_contract(&x.b_vv, &x.b_ov, &x.t1, &x.tau, blk).unwrap();
+        let d = max_abs_diff(&want, &got);
+        println!("RI packed vs oracle (blk={blk}): max|d| = {d:.3e} (scale {scale:.3e})");
+        assert!(
+            d <= 1e-12 * scale,
+            "blk={blk}: packed RI ladder departs by {d:.3e}"
+        );
+    }
+}
+
+/// Both packed ladders at shapes large enough that the dense GEMMs take the
+/// row-banded parallel path: one bit pattern at 1, 2, 4 and 7 threads.
+#[test]
+fn packed_ladders_are_bit_identical_across_thread_counts() {
+    let (naux, no, nv) = (40usize, 6usize, 30usize);
+    let x = inputs(naux, no, nv, 0x1234_5678_9abc_def1);
+    let run = |n: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+            .install(|| {
+                let c = packed_vacbd(&x.b_vv).unwrap();
+                let d = dense_ladder(&c, &x.ovvv_0213, &x.t1, &x.tau).unwrap();
+                let r = ri_ladder_contract(&x.b_vv, &x.b_ov, &x.t1, &x.tau, 4).unwrap();
+                (c, d, r)
+            })
+    };
+    let one = run(1);
+    assert!(max_abs(&one.1) > 1e-3, "vacuous");
+    for n in [2, 4, 7] {
+        let many = run(n);
+        let differ = |a: &[f64], b: &[f64]| {
+            a.iter()
+                .zip(b)
+                .filter(|(p, q)| p.to_bits() != q.to_bits())
+                .count()
+        };
+        assert_eq!(
+            differ(one.0.as_slice().unwrap(), many.0.as_slice().unwrap()),
+            0,
+            "packed (ac|bd) differs at {n} threads"
+        );
+        assert_eq!(
+            differ(one.1.as_slice().unwrap(), many.1.as_slice().unwrap()),
+            0,
+            "dense packed ladder differs at {n} threads"
+        );
+        assert_eq!(
+            differ(one.2.as_slice().unwrap(), many.2.as_slice().unwrap()),
+            0,
+            "RI packed ladder differs at {n} threads"
+        );
     }
 }
 

@@ -37,11 +37,15 @@
 //! ## Particle-particle ladder: dense vs RI (`CcConfig::ladder`)
 //!
 //! The `Σ_cd (ac|bd) tau[ij,cd]` ladder is both the most expensive term and the
-//! reason this route is memory-bound. The dense route holds the loop-invariant
-//! `(ac|bd)` block (one `nv⁴` buffer) through the iterations, plus the chemist
-//! `(ab|cd)` block it is permuted from during setup: two `nv⁴` buffers at its
-//! peak, a *basis-size* ceiling. It never forms the t1-dressed `W_abcd`; the
-//! t1 terms are contracted with `τ` separately (see `dense_ladder`).
+//! reason this route is memory-bound. Both routes contract it pair-packed
+//! (`τ_ijcd = τ_jidc` and `W_abcd = W_badc` split it into a symmetric and an
+//! antisymmetric GEMM over packed pairs, about a quarter of the unpacked
+//! flops; see the notes in [`crate::ri_ladder`]). The dense route holds the
+//! loop-invariant packed `(ac|bd)` block (about half an `nv⁴` buffer) through
+//! the iterations, a *basis-size* ceiling; it is built from the RI blocks one
+//! `a` at a time, so no full `nv⁴` buffer exists. It never forms the
+//! t1-dressed `W_abcd`; the t1 terms are contracted with `τ` separately (see
+//! `dense_ladder`).
 //!
 //! The RI route ([`crate::ri_ladder`]) rebuilds the needed `(ac|bd)` entries
 //! from the RI 3-index blocks in `blk·nv³` panels: at most one `nv⁴`-sized
@@ -151,13 +155,15 @@ pub struct LadderChoice {
 ///   under what this one leaves (`commit_hoist`).
 /// * The `no²·nv²` working set is one aggregate reservation: same shape,
 ///   co-resident within an iteration.
-/// * Dense: the `(ac|bd)` ladder block is resident; the chemist `vvvv` it is
-///   permuted from is a second `nv⁴` buffer during setup only (transient).
-///   The ladder's t1 terms are `no·nv³`-class transients.
-/// * RI: no `nv⁴` chemist block. The ladder call's scratch is ONE transient,
+/// * Dense: the pair-packed `(ac|bd)` ladder block (`nv²·nv(nv+1)/2`, about
+///   half an `nv⁴`) is resident. It is built from `b_vv` one `a` at a time,
+///   so no `nv⁴` chemist block exists at any point. The ladder call's scratch
+///   (the `no·nv³` ovvv reorder, `Y`, `x1`, the packed `τ±`/`Z±` and the
+///   `no²·nv²` result) is one transient.
+/// * RI: no `nv⁴` block. The ladder call's scratch is ONE transient,
 ///   because its parts coexist: `Bx` and `L = B_vv + Bx` (`2·naux·nv²`), the
-///   `blk·nv³` panel (one `nv⁴`-sized buffer at full width) and the
-///   `no²·nv²` output `Z`.
+///   panel (at most `blk·nv³`), the packed `τ±`/`Z±` and the `no²·nv²`
+///   output `Z`.
 ///   The ladder reads the dressed `b_vv`/`b_ov` in place, so they are not
 ///   charged twice.
 pub fn cs_ccsd_memory_plan(
@@ -192,7 +198,6 @@ fn labelled_plan(
     } = shape;
     let nv2 = nv.saturating_pow(2);
     let nv3 = nv.saturating_pow(3);
-    let nv4 = nv.saturating_pow(4);
     let no2 = no.saturating_pow(2);
     let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, label);
     plan.reserve(
@@ -246,26 +251,29 @@ fn labelled_plan(
     );
     match route {
         LadderRoute::Dense => {
-            plan.reserve("(ac|bd) ladder block", nv4, Lifetime::Resident);
+            // Built one `a` at a time from `b_vv` (`ri_ladder::packed_vacbd`):
+            // no `nv⁴` chemist block is ever formed.
             plan.reserve(
-                "vvvv (ab|cd) before its one-time (ac|bd) permute",
-                nv4,
-                Lifetime::Transient,
+                "packed (ac|bd) ladder block (C+|C-, pairs a<=b)",
+                crate::ri_ladder::packed_w_elems(nv),
+                Lifetime::Resident,
             );
             plan.reserve(
-                "dense ladder t1 terms (ovvv reorder, Y, x1, Z)",
+                "dense ladder scratch (ovvv reorder, Y, x1, packed tau+-/Z+-, Z)",
                 no.saturating_mul(nv3)
                     .saturating_add(no2.saturating_mul(no).saturating_mul(nv))
-                    .saturating_add(no2.saturating_mul(nv2).saturating_mul(2)),
+                    .saturating_add(no2.saturating_mul(nv2).saturating_mul(2))
+                    .saturating_add(crate::ri_ladder::packed_ladder_scratch_elems(no, nv)),
                 Lifetime::Transient,
             );
         }
         LadderRoute::Ri { block } => {
             plan.reserve(
-                "RI ladder scratch (Bx + L, blk*nv^3 panel, Z)",
+                "RI ladder scratch (Bx + L, blk*nv^3 panel, packed tau+-/Z+-, Z)",
                 naux.saturating_mul(nv2)
                     .saturating_mul(2)
                     .saturating_add(block.saturating_mul(nv3))
+                    .saturating_add(crate::ri_ladder::packed_ladder_scratch_elems(no, nv))
                     .saturating_add(no2.saturating_mul(nv2)),
                 Lifetime::Transient,
             );
@@ -646,44 +654,34 @@ impl<'a> IntLayouts<'a> {
 /// `τ_ijcd = τ_jidc` (rename `c↔d`), so ONE `Y` GEMM serves both, and the
 /// t1 term is `x1[a,i,j,b] + x1[b,j,i,a]` with `x1 = Σ_k Y_kaij t1_kb`.
 ///
-/// `vacbd` is the loop-invariant `(ac|bd)` block at `[a,b,c,d]`, permuted
-/// once before the iterations, so no `nv⁴` buffer is written per iteration
-/// (PySCF's `_add_vvvv` takes the same split). The t1 terms cost
-/// `no³·nv³` against the `no·nv⁴` of forming `W`, and `no²·nv²` memory.
-/// The value equals the `W`-then-contract form up to the reassociation of
-/// the `Σ_k` and `Σ_cd` sums; [`dense_ladder_reference`] (the two-`Y` form)
-/// is the test oracle, and the RI route ([`crate::ri_ladder`]) still forms
-/// `W` (in panels) as a further independent construction. Public (hidden)
-/// only so the oracle test can call it.
+/// `c` is the loop-invariant packed `(ac|bd)` block ([`crate::ri_ladder::packed_vacbd`]),
+/// built once before the iterations; the `(ac|bd)·τ` term is the pair-packed
+/// contraction. The t1 terms cost `no³·nv³` against the `no·nv⁴` of forming
+/// `W`, and `no²·nv²` memory. The value equals the unpacked `W`-then-contract
+/// form up to rounding ([`dense_ladder_reference`] is the unpacked form, kept
+/// as the test oracle); the RI route ([`crate::ri_ladder`]) forms `W` in
+/// panels and is a further independent construction. Public (hidden) only so
+/// the oracle test can call it.
 #[doc(hidden)]
 pub fn dense_ladder(
-    vacbd: &Tensor<4>,
+    c: &Array2<f64>,
     ovvv_0213: &ArrayD<f64>,
     t1: &ArrayD<f64>,
     tau: &ArrayD<f64>,
-) -> ArrayD<f64> {
-    // Σ_cd (ac|bd) τ_ijcd: left-free (a,b), right-free (i,j); read as (i,j,a,b).
-    let z: ArrayD<f64> = einsum!("abcd,ijcd->abij", vacbd, tau);
+) -> Result<ArrayD<f64>, FerricError> {
     // ovvv_0213 holds (kd|ac) at [k,a,d,c]; Y_kaij = Σ_cd (kd|ac) τ_ijcd.
     let y: ArrayD<f64> = einsum!("kadc,ijcd->kaij", ovvv_0213, tau);
     // Σ_k t1_kb Y_kaij at [a,i,j,b].
     let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
     drop(y);
-    // out[i,j,a,b] = z[a,b,i,j] − x1[a,i,j,b] − x1[b,j,i,a].
-    combine4(
-        &[
-            PermSrc::new(&z, [2, 3, 0, 1]),
-            PermSrc::new(&x1, [1, 2, 0, 3]),
-            PermSrc::new(&x1, [2, 1, 3, 0]),
-        ],
-        |v| (v[0] - v[1]) - v[2],
-    )
+    crate::ri_ladder::packed_dense_ladder(c, tau, &x1)
 }
 
-/// The dense ladder the solver ran before 2026-12-05: as [`dense_ladder`],
-/// but with the second t1 term through its own `Y'` GEMM. NOT used by the
-/// solver: it is the oracle the production ladder is held against
-/// (`tests/cs_ccsd_packed_ladder.rs`).
+/// The unpacked dense ladder the solver ran before the pair packing
+/// (2026-12-05): `Σ_cd (ac|bd) τ_ijcd` as one full `no²·nv⁴` GEMM over the
+/// `nv⁴` `(ac|bd)` block ([`vacbd_block`]), and the two t1 terms through two
+/// `Y` GEMMs. NOT used by the solver: it is the oracle the packed ladder is
+/// held against (`tests/cs_ccsd_packed_ladder.rs`).
 #[doc(hidden)]
 pub fn dense_ladder_reference(
     vacbd: &Tensor<4>,
@@ -713,9 +711,9 @@ pub fn dense_ladder_reference(
     )
 }
 
-/// The dense route's loop-invariant ladder operand: `(ac|bd)` at `[a,b,c,d]`,
-/// from the chemist `(ab|cd) = Σ_P B^P_ab B^P_cd` by one permute. The chemist
-/// block dies on return, so it is a setup-only `nv⁴` buffer.
+/// The unpacked `(ac|bd)` block at `[a,b,c,d]` the [`dense_ladder_reference`]
+/// oracle reads, from the chemist `(ab|cd) = Σ_P B^P_ab B^P_cd` by one
+/// permute (two `nv⁴` buffers at its peak). Test oracle only.
 #[doc(hidden)]
 pub fn vacbd_block(b_vv: &ArrayD<f64>) -> Tensor<4> {
     let vvvv: ArrayD<f64> = einsum!("Pab,Pcd->abcd", b_vv, b_vv);
@@ -723,27 +721,29 @@ pub fn vacbd_block(b_vv: &ArrayD<f64>) -> Tensor<4> {
 }
 
 /// Which dense ladder kernel a solve runs. The solver always runs
-/// [`LadderKernel::Production`]; [`LadderKernel::Reference`] is the previous
-/// ladder, kept so a test can run the whole solve through the old kernel and
-/// compare ([`ccsd_closed_shell_with_kernel`]).
+/// [`LadderKernel::Production`]; [`LadderKernel::Reference`] is the pre-packing
+/// unpacked ladder, kept so a test can run the whole solve through the old
+/// kernel and compare ([`ccsd_closed_shell_with_kernel`]).
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LadderKernel {
-    /// The production ladder.
+    /// The production ladder (pair-packed).
     Production,
-    /// The previous dense ladder (test oracle; dense route only).
+    /// The unpacked dense ladder (test oracle; dense route only, and not
+    /// accounted by the memory plan: its `nv⁴` blocks are larger than the
+    /// packed block the plan charges).
     Reference,
 }
 
 /// The dense route's resident ladder operand, by kernel.
 enum DenseOperand {
-    Production(Tensor<4>),
+    Production(Array2<f64>),
     Reference(Tensor<4>),
 }
 
 /// The particle-particle ladder `Σ_cd W_abcd τ_ij^cd`, in `[i,j,a,b]` order,
 /// by whichever route `plan_ladder` fixed: [`dense_ladder`] over the resident
-/// `(ac|bd)` block, or the blocked integral-direct RI contraction. Same
+/// packed `(ac|bd)` block, or the blocked integral-direct RI contraction. Same
 /// value either way, up to reassociation.
 fn ladder_term(
     dense: Option<&DenseOperand>,
@@ -755,9 +755,7 @@ fn ladder_term(
     tau: &ArrayD<f64>,
 ) -> Result<ArrayD<f64>, FerricError> {
     match (dense, route) {
-        (Some(DenseOperand::Production(v)), _) => {
-            Ok(dense_ladder(v, &lay.ovvv_0213.get(), t1, tau))
-        }
+        (Some(DenseOperand::Production(c)), _) => dense_ladder(c, &lay.ovvv_0213.get(), t1, tau),
         (Some(DenseOperand::Reference(v)), _) => {
             Ok(dense_ladder_reference(v, &lay.ovvv_0213.get(), t1, tau))
         }
@@ -854,13 +852,18 @@ pub fn ccsd_closed_shell_with_kernel(
     let ovoo: ArrayD<f64> = einsum!("Pia,Pjk->iajk", &b_ov, &b_oo);
     let ovvv: ArrayD<f64> = einsum!("Pia,Pbc->iabc", &b_ov, &b_vv);
     phases.stop(tok);
-    // The nv⁴ block exists on the dense route only, held as (ac|bd) at
-    // [a,b,c,d]: the ladder's loop-invariant operand, permuted once here.
+    // The dense route's loop-invariant ladder operand: the pair-packed
+    // (ac|bd) block, built from b_vv one `a` at a time.
     let tok = phases.begin("setup: (ac|bd) (dense route)");
-    let dense = (route == LadderRoute::Dense).then(|| match kernel {
-        LadderKernel::Production => DenseOperand::Production(vacbd_block(&b_vv)),
-        LadderKernel::Reference => DenseOperand::Reference(vacbd_block(&b_vv)),
-    });
+    let dense = match (route, kernel) {
+        (LadderRoute::Ri { .. }, _) => None,
+        (LadderRoute::Dense, LadderKernel::Production) => Some(DenseOperand::Production(
+            crate::ri_ladder::packed_vacbd(&b_vv)?,
+        )),
+        (LadderRoute::Dense, LadderKernel::Reference) => {
+            Some(DenseOperand::Reference(vacbd_block(&b_vv)))
+        }
+    };
     phases.stop(tok);
 
     // Every GEMM operand the iteration reads from a loop-invariant integral
@@ -1624,8 +1627,8 @@ mod tests {
         assert!(msg.contains("memory plan"), "no plan breakdown: {msg}");
         assert!(msg.contains("ovvv"), "breakdown must name ovvv: {msg}");
         assert!(
-            msg.contains("vvvv (ab|cd)"),
-            "breakdown must name vvvv: {msg}"
+            msg.contains("packed (ac|bd) ladder block"),
+            "breakdown must name the packed (ac|bd) block: {msg}"
         );
     }
 
@@ -1812,17 +1815,20 @@ mod tests {
         let naux = dfbs.nbasis();
         let nocc_total = crate::helpers::closed_shell_counts(&mol, &rhf).unwrap().0;
         let (no, nv) = (nocc_total, nbas - nocc_total);
-        let (no2, nv2, nv3, nv4) = (no.pow(2), nv.pow(2), nv.pow(3), nv.pow(4));
+        let (no2, nv2, nv3) = (no.pow(2), nv.pow(2), nv.pow(3));
 
         let eri3_ao = naux * nbas * nbas;
         let b_blocks = naux * (no * nv * 2 + no2 + nv2);
-        let vacbd = nv4;
+        let vacbd = nv2 * nv * (nv + 1) / 2;
         let ovvv_pair = 2 * no * nv3;
         let chemist_blocks = no2 * no2 + no2 * nv2 * 3 + no2 * no * nv;
         let ovov_ovoo_clones = no2 * nv2 + no2 * no * nv;
         let t2_working_set = no2 * nv2 * 8;
-        let ladder_t1_terms = no * nv3 + no2 * no * nv + 2 * no2 * nv2;
-        let largest_transient = eri3_ao.max(nv4).max(ladder_t1_terms);
+        let (po, pom) = (no * (no + 1) / 2, no * (no - 1) / 2);
+        let (pv, pvm) = (nv * (nv + 1) / 2, nv * (nv - 1) / 2);
+        let packed_scratch = po * pv + pom * pvm + pv * (po + pom);
+        let ladder_scratch = no * nv3 + no2 * no * nv + 2 * no2 * nv2 + packed_scratch;
+        let largest_transient = eri3_ao.max(ladder_scratch);
         let non_diis_elems = b_blocks
             + vacbd
             + ovvv_pair
@@ -2589,9 +2595,13 @@ mod tests {
     /// each t1 term exceeds that bar by many orders, so dropping either term or
     /// mis-laying `(ac|bd)` cannot pass.
     ///
+    /// The packed ladder adds at most three roundings per product (the `c↔d`
+    /// sums of `W` and `τ` and the `½`), which the `N` above more than covers:
+    /// its GEMMs sum `nv(nv+1)/2` packed terms, not `nv²`.
+    ///
     /// Inputs are random; `τ` has the solver's pair symmetry `τ_ijcd = τ_jidc`
-    /// (which the single-`Y` t1 term relies on) and no other, so a term that
-    /// swapped `c`/`d` alone, or `i`/`j` alone, would show.
+    /// (the packing's precondition) and no other, so a term that swapped `c`/`d`
+    /// alone, or `i`/`j` alone, would show.
     #[test]
     fn dense_ladder_matches_w_then_contract_within_the_rounding_bar() {
         let (naux, no, nv) = (11usize, 3usize, 5usize);
@@ -2610,11 +2620,11 @@ mod tests {
 
         // Shared inputs, built exactly as the driver builds them.
         let vvvv: ArrayD<f64> = einsum!("Pab,Pcd->abcd", &b_vv, &b_vv);
-        let vacbd = vacbd_block(&b_vv);
+        let c = crate::ri_ladder::packed_vacbd(&b_vv).unwrap();
         let ovvv: ArrayD<f64> = einsum!("Pia,Pbc->iabc", &b_ov, &b_vv);
         let ovvv_0213 = perm(&ovvv, &[0, 2, 1, 3]);
 
-        let got = dense_ladder(&vacbd, &ovvv_0213, &t1, &tau);
+        let got = dense_ladder(&c, &ovvv_0213, &t1, &tau).unwrap();
 
         // (ac|bd) = vvvv[a,c,b,d]; (kd|ac) = ovvv[k,d,a,c]; (kc|bd) = ovvv[k,c,b,d].
         let u = f64::EPSILON / 2.0;
