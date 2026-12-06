@@ -4657,15 +4657,6 @@ pub fn build_jk_with_pool(
     // `reduce::default_band_bytes()` (env/auto-resolved), preserving the old
     // behavior byte-for-byte.
     let screen = DensityScreen::SixPair(&d_max_shell);
-    // Bra-pair prefilter: a bra pair whose every quartet the walk would skip
-    // is not walked. The walk skips `(s3, s4)` when `fl(fl(b12·b34)·dmax) <
-    // thresh` (CSB/CSAM only lower the bound); `b34 ≤ max_q`, `dmax ≤ max_d`
-    // and rounding is monotone, so `fl(fl(b12·max_q)·max_d) < thresh` implies
-    // every candidate is skipped. The pair stays in its group (the partition
-    // and fold order are unchanged) and contributes nothing either way, so
-    // the result is bit for bit the unfiltered one.
-    let max_q = bounds.q.iter().fold(0.0_f64, |m, &v| m.max(v));
-    let max_d = d_max_shell.iter().fold(0.0_f64, |m, &v| m.max(v));
     // One group's bra pairs scattered into `mode`.
     let run = |g: usize, mode: &mut JkMode<'_>| {
         let lo = g * group_size;
@@ -4673,9 +4664,6 @@ pub fn build_jk_with_pool(
         let mut local_count = 0usize;
         for &(s1, s2) in &shell_pairs[lo..hi] {
             if ferric_core::INTERRUPT.load(std::sync::atomic::Ordering::Relaxed) {
-                continue;
-            }
-            if bounds.q[(s1, s2)] * max_q * max_d < thresh {
                 continue;
             }
             pool.with(|engine| {
