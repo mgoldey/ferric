@@ -263,6 +263,11 @@ pub struct XcScreeningStats {
     pub resident: bool,
 }
 
+/// Elements of a V matrix one worker folds at a time in
+/// [`ScreenedGrid::reduce_groups_with`] (the slab width of ferric-scf's
+/// `grouped_deterministic_fold_columns`, which ferric-dft cannot reach).
+const FOLD_SLAB: usize = 4096;
+
 /// Owned copy of one located shell. [`LocatedShell`] borrows the `BasisSet`,
 /// which a long-lived `KsXc` cannot hold alongside itself.
 #[derive(Debug, Clone)]
@@ -1216,6 +1221,11 @@ pub(crate) struct ScreenedGrid {
     /// Test seam: recompute in the two-pass order even where the fused one
     /// applies. Always false outside tests.
     two_pass_recompute: bool,
+    /// The per-group V accumulators of [`Self::reduce_groups_with`], kept
+    /// between Fock builds (`ngroups · nmats` dense `nbf²` matrices, the
+    /// `accum` term of [`Self::transient_bytes`]) and zeroed in place, so a
+    /// build neither allocates nor page-faults them afresh.
+    accums: std::sync::Mutex<Vec<Array2<f64>>>,
     /// Device copy of the AO blocks and GEMM staging (feature `gpu`);
     /// `Untried` until the first integration asks for it. A `Mutex` because
     /// the integrations take `&self`; one lock per Fock build, uncontended.
@@ -1324,6 +1334,7 @@ impl ScreenedGrid {
             max_batch_pts: cfg.max_batch_pts.max(1),
             recomputed_blocks: std::sync::atomic::AtomicUsize::new(0),
             two_pass_recompute: false,
+            accums: Default::default(),
             #[cfg(feature = "gpu")]
             device: Default::default(),
         })
@@ -1706,26 +1717,68 @@ impl ScreenedGrid {
         let nbf = self.nbf;
         let ngroups = n_groups(self.batches.len(), nbf, nmats);
         let ranges = group_ranges(self.batches.len(), ngroups);
-        let partials: Vec<(Vec<Array2<f64>>, Vec<T>)> = map_indexed(serial, ranges.len(), |gi| {
+        // `group_ranges` can return fewer (non-empty) groups than asked for.
+        let ngroups = ranges.len();
+        // Retained accumulators: taken for this build, returned after it.
+        let mut pool = std::mem::take(&mut *self.accums.lock().unwrap_or_else(|e| e.into_inner()));
+        pool.truncate(ngroups * nmats);
+        pool.retain(|a| a.dim() == (nbf, nbf));
+        pool.resize_with(ngroups * nmats, || Array2::zeros((nbf, nbf)));
+        let group = |gi: usize, accs: &mut [Array2<f64>]| -> Result<Vec<T>, GtoEvalError> {
             let (b0, b1) = ranges[gi];
+            for a in accs.iter_mut() {
+                a.fill(0.0);
+            }
             let mut ctx = init();
-            let mut accs: Vec<Array2<f64>> =
-                (0..nmats).map(|_| Array2::zeros((nbf, nbf))).collect();
             let mut outs = Vec::with_capacity(b1 - b0);
             for bi in b0..b1 {
-                outs.push(body(&mut ctx, bi, &mut accs[..])?);
+                outs.push(body(&mut ctx, bi, &mut *accs)?);
             }
-            Ok((accs, outs))
-        })?;
-        // Ascending group order — the one and only cross-group summation.
-        let mut out: Vec<Array2<f64>> = (0..nmats).map(|_| Array2::zeros((nbf, nbf))).collect();
-        let mut per_batch = Vec::with_capacity(self.batches.len());
-        for (accs, outs) in partials {
-            for (o, a) in out.iter_mut().zip(&accs) {
-                *o += a;
-            }
-            per_batch.extend(outs);
-        }
+            Ok(outs)
+        };
+        // One slot per group, empty when `nmats == 0` (a per-batch-output-only
+        // caller): `chunks_mut` of the empty pool would yield no groups at all.
+        let slots: Vec<&mut [Array2<f64>]> = if nmats == 0 {
+            (0..ngroups).map(|_| <&mut [Array2<f64>]>::default()).collect()
+        } else {
+            pool.chunks_mut(nmats).collect()
+        };
+        let outs: Result<Vec<Vec<T>>, GtoEvalError> = if serial {
+            slots.into_iter().enumerate().map(|(gi, a)| group(gi, a)).collect()
+        } else {
+            slots.into_par_iter().enumerate().map(|(gi, a)| group(gi, a)).collect()
+        };
+        let out = outs.map(|outs| {
+            // Ascending group order — the one and only cross-group summation
+            // — for every element, whichever thread folds its slab: each
+            // element gets 0 + g0 + g1 + ..., the serial fold's bits.
+            let out: Vec<Array2<f64>> = (0..nmats)
+                .map(|m| {
+                    let mut o = Array2::<f64>::zeros((nbf, nbf));
+                    let parts: Vec<&[f64]> = (0..ngroups)
+                        .map(|g| pool[g * nmats + m].as_slice().expect("owned accumulator is contiguous"))
+                        .collect();
+                    let fold = |(s, slab): (usize, &mut [f64])| {
+                        let (c0, n) = (s * FOLD_SLAB, slab.len());
+                        for p in &parts {
+                            for (a, b) in slab.iter_mut().zip(&p[c0..c0 + n]) {
+                                *a += *b;
+                            }
+                        }
+                    };
+                    let o_s = o.as_slice_mut().expect("fresh Array2 is contiguous");
+                    if serial {
+                        o_s.chunks_mut(FOLD_SLAB).enumerate().for_each(fold);
+                    } else {
+                        o_s.par_chunks_mut(FOLD_SLAB).enumerate().for_each(fold);
+                    }
+                    o
+                })
+                .collect();
+            (out, outs.into_iter().flatten().collect::<Vec<T>>())
+        });
+        *self.accums.lock().unwrap_or_else(|e| e.into_inner()) = pool;
+        let (out, per_batch) = out?;
         Ok((out, per_batch))
     }
 
