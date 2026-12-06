@@ -345,11 +345,17 @@ pub fn decide(
         JkStorage::Direct => Ok((Tier::Recompute, None)),
         JkStorage::Memory => mem.map(|t| (t, None)).ok_or_else(|| {
             let packed = band * packed_pair_len(nao) * 8;
+            // Both limits are printed: the binding one is often the pool, and
+            // a budget of GBs beside a refusal hides that.
+            let pool = match super::pool_free_bytes() {
+                usize::MAX => "no shared memory pool".to_string(),
+                free => format!("{:.6} GB free in the shared memory pool", free as f64 / 1e9),
+            };
             FerricError::General(format!(
-                "jk_storage = \"memory\": the 3-index tensor needs {:.2} GB packed \
-                 ({:.2} GB unpacked) plus 64 aux rows of scratch, but the memory budget (or what the shared pool has free) is \
-                 {:.2} GB. Raise [memory] budget_gb or use jk_storage = \"auto\", \"disk\" \
-                 or \"direct\".",
+                "jk_storage = \"memory\": the DF 3-index (P|mn) tensor needs {:.6} GB packed \
+                 ({:.6} GB unpacked) plus 64 aux rows of scratch, but the memory budget is \
+                 {:.6} GB with {pool}. Raise [memory] budget_gb or use jk_storage = \"auto\", \
+                 \"disk\" or \"direct\".",
                 packed as f64 / 1e9,
                 (band * nao * nao * 8) as f64 / 1e9,
                 budget_bytes as f64 / 1e9,
