@@ -5,9 +5,8 @@
 //! a killed process stops, with the resume file holding whatever had been
 //! written by then. The resumed run must then reproduce the uninterrupted
 //! one BIT FOR BIT when nothing outside the stored state carries information
-//! between steps (SCF warm start off), and to the SCF's convergence level
-//! when the warm start is on (the first SCF after a resume starts from the
-//! default guess, because the carried orbitals are not stored).
+//! between steps; with the SCF warm start on, the carried orbitals are part
+//! of the stored state, so that holds there too.
 //!
 //! If the implementation were broken (a field not restored, a step counter
 //! off by one, a Hessian row keyed to the wrong displacement), the resumed
@@ -134,8 +133,14 @@ fn assert_same_bits(a: &OptimizeResult, b: &OptimizeResult) {
 
 /// Uninterrupted vs killed-after-`k`-evaluations-and-resumed, bitwise.
 fn killed_and_resumed_matches_uninterrupted(coords: CoordSystem, tag: &str) {
+    killed_and_resumed_matches_uninterrupted_warm(coords, false, tag);
+}
+
+/// [`killed_and_resumed_matches_uninterrupted`] with the SCF warm start
+/// `warm`.
+fn killed_and_resumed_matches_uninterrupted_warm(coords: CoordSystem, warm: bool, tag: &str) {
     let dir = scratch(tag);
-    let reference = optimize(&opt_config(coords, false, None), None).unwrap();
+    let reference = optimize(&opt_config(coords, warm, None), None).unwrap();
     assert!(
         reference.converged,
         "{tag}: the reference run must converge"
@@ -145,7 +150,7 @@ fn killed_and_resumed_matches_uninterrupted(coords: CoordSystem, tag: &str) {
         "{tag}: too few steps to interrupt"
     );
     let path = dir.join("opt.json");
-    let opt = opt_config(coords, false, Some(&path));
+    let opt = opt_config(coords, warm, Some(&path));
     // Same file, uninterrupted: the resume bookkeeping itself changes nothing.
     let fresh = optimize(&opt, None).unwrap();
     assert_same_bits(&reference, &fresh);
@@ -172,34 +177,22 @@ fn internal_coordinate_optimization_resumes_bit_identically() {
     killed_and_resumed_matches_uninterrupted(CoordSystem::RedundantInternal, "int");
 }
 
-/// With the SCF warm start on, the first SCF after a resume starts from the
-/// default guess rather than the previous step's orbitals, so the resumed
-/// path agrees to the SCF's convergence level (energy_conv 1e-10 here), not
-/// bitwise.
+/// With the SCF warm start on, the resume file also carries the orbitals the
+/// next SCF starts from, so the resumed run is bitwise the uninterrupted one
+/// too. Before they were stored, the first SCF after a resume started cold
+/// and the path agreed only to the SCF's convergence level (2.8e-14 Ha).
 #[test]
-fn warm_started_optimization_resumes_to_scf_tolerance() {
-    let dir = scratch("warm");
-    let reference = optimize(&opt_config(CoordSystem::Cartesian, true, None), None).unwrap();
-    let path = dir.join("opt.json");
-    let opt = opt_config(CoordSystem::Cartesian, true, Some(&path));
-    optimize(&opt, Some(4)).unwrap_err();
-    let resumed = optimize(&opt, None).unwrap();
-    assert!(resumed.converged);
-    let de = (resumed.energy - reference.energy).abs();
-    let dx = reference
-        .mol
-        .atoms
-        .iter()
-        .zip(&resumed.mol.atoms)
-        .flat_map(|(a, b)| [a.x - b.x, a.y - b.y, a.zpos - b.zpos])
-        .fold(0.0f64, |m, v| m.max(v.abs()));
-    eprintln!(
-        "warm-start resume: |dE| = {de:.3e} Ha, max |dx| = {dx:.3e} Bohr, steps {} vs {}",
-        resumed.steps, reference.steps
+fn warm_started_cartesian_optimization_resumes_bit_identically() {
+    killed_and_resumed_matches_uninterrupted_warm(CoordSystem::Cartesian, true, "warm-cart");
+}
+
+#[test]
+fn warm_started_internal_coordinate_optimization_resumes_bit_identically() {
+    killed_and_resumed_matches_uninterrupted_warm(
+        CoordSystem::RedundantInternal,
+        true,
+        "warm-int",
     );
-    assert!(de < 1e-8, "|dE| = {de:e}");
-    assert!(dx < 1e-4, "max |dx| = {dx:e}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Mutation of the identity: another trust radius, another starting geometry

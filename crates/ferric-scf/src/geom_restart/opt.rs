@@ -6,14 +6,21 @@ use super::{
 };
 use crate::checkpoint::{BuildStamp, CheckpointError, FieldClass, IdentityField};
 use crate::optimize::OptimizeConfig;
+use crate::result::Spin;
+use crate::warm_start::{ScfWarmStart, Snapshot};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 const FORMAT: &str = "ferric-optimize-resume";
-const VERSION: u64 = 1;
+/// 2: the SCF warm start's carried orbitals are stored (`Body::warm`).
+/// A version-1 file (no orbitals) is refused, not resumed cold: with the
+/// warm start on it would silently give a different path than the
+/// uninterrupted run, and version 1 was never in a release.
+const VERSION: u64 = 2;
 
 /// Which coordinates the stored inverse Hessian lives in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +75,21 @@ struct StateBits {
     energy_trace: Vec<String>,
 }
 
+/// [`Snapshot`] as bit patterns. Matrices are row-major.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WarmBits {
+    spin: Spin,
+    z: Vec<i32>,
+    charge: i32,
+    multiplicity: usize,
+    nbasis: usize,
+    /// Columns of the MO matrices (rows are `nbasis`).
+    ncol: usize,
+    mos_alpha: Vec<String>,
+    mos_beta: Option<Vec<String>>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Body {
@@ -76,6 +98,49 @@ struct Body {
     build: BuildStamp,
     identity: Vec<IdentityField>,
     state: StateBits,
+    /// The SCF warm start's carried solution after this step; `None` with
+    /// the warm start off, before any SCF converged, or for a driver whose
+    /// carrier is not attached ([`OptPersist::with_warm_start`]).
+    warm: Option<WarmBits>,
+}
+
+fn encode_warm(w: &Snapshot) -> WarmBits {
+    let mat = |m: &Array2<f64>| m.iter().copied().map(bits).collect::<Vec<_>>();
+    WarmBits {
+        spin: w.spin,
+        z: w.z.clone(),
+        charge: w.charge,
+        multiplicity: w.multiplicity,
+        nbasis: w.nbasis,
+        ncol: w.mos_alpha.ncols(),
+        mos_alpha: mat(&w.mos_alpha),
+        mos_beta: w.mos_beta.as_ref().map(mat),
+    }
+}
+
+fn decode_warm(w: &WarmBits) -> Result<Snapshot, CheckpointError> {
+    let mat = |v: &[String], what: &str| -> Result<Array2<f64>, CheckpointError> {
+        Array2::from_shape_vec((w.nbasis, w.ncol), unbits_vec(v, what)?).map_err(|_| {
+            CheckpointError::Shape {
+                array: what.to_string(),
+                expected: format!("{} x {}", w.nbasis, w.ncol),
+                found: format!("{} values", v.len()),
+            }
+        })
+    };
+    Ok(Snapshot {
+        spin: w.spin,
+        z: w.z.clone(),
+        charge: w.charge,
+        multiplicity: w.multiplicity,
+        nbasis: w.nbasis,
+        mos_alpha: mat(w.mos_alpha.as_slice(), "warm.mos_alpha")?,
+        mos_beta: w
+            .mos_beta
+            .as_ref()
+            .map(|b| mat(b.as_slice(), "warm.mos_beta"))
+            .transpose()?,
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -137,6 +202,7 @@ fn to_bytes(
     identity: &[IdentityField],
     build: &BuildStamp,
     state: &OptState,
+    warm: Option<&Snapshot>,
 ) -> Result<Vec<u8>, CheckpointError> {
     let body = Body {
         format: FORMAT.to_string(),
@@ -144,6 +210,7 @@ fn to_bytes(
         build: build.clone(),
         identity: identity.to_vec(),
         state: encode(state),
+        warm: warm.map(encode_warm),
     };
     let file = FileJson {
         checksum: checksum(&body)?,
@@ -159,21 +226,38 @@ fn from_bytes(
     bytes: &[u8],
     identity: &[IdentityField],
     build: &BuildStamp,
-) -> Result<OptState, CheckpointError> {
+) -> Result<(OptState, Option<Snapshot>), CheckpointError> {
+    // The version first, from the bare header: a version-1 body also fails
+    // the strict body schema (no `warm` member), and that is not the reason
+    // to report.
+    #[derive(Deserialize)]
+    struct Header {
+        body: HeaderBody,
+    }
+    #[derive(Deserialize)]
+    struct HeaderBody {
+        format: String,
+        version: u64,
+    }
+    let head: Header = serde_json::from_slice(bytes)
+        .map_err(|e| CheckpointError::Format(format!("not an optimizer resume file: {e}")))?;
+    if head.body.format != FORMAT {
+        return Err(CheckpointError::Format(format!(
+            "format {:?}, expected {FORMAT:?}",
+            head.body.format
+        )));
+    }
+    if head.body.version != VERSION {
+        return Err(CheckpointError::Format(format!(
+            "optimizer resume file version {} (this build reads version {VERSION}; \
+             version 1 did not store the SCF warm-start orbitals, so continuing it \
+             would not repeat the uninterrupted run)",
+            head.body.version
+        )));
+    }
     let file: FileJson = serde_json::from_slice(bytes)
         .map_err(|e| CheckpointError::Format(format!("not an optimizer resume file: {e}")))?;
     let body = &file.body;
-    if body.format != FORMAT {
-        return Err(CheckpointError::Format(format!(
-            "format {:?}, expected {FORMAT:?}",
-            body.format
-        )));
-    }
-    if body.version != VERSION {
-        return Err(CheckpointError::Version {
-            found: body.version,
-        });
-    }
     let computed = checksum(body)?;
     if computed != file.checksum {
         return Err(CheckpointError::Checksum {
@@ -182,7 +266,8 @@ fn from_bytes(
         });
     }
     check_identity(&body.identity, &body.build, identity, build)?;
-    decode(&body.state)
+    let warm = body.warm.as_ref().map(decode_warm).transpose()?;
+    Ok((decode(&body.state)?, warm))
 }
 
 /// The fields the optimizer adds to the caller's identity: the atoms, the
@@ -215,16 +300,20 @@ fn optimizer_fields(mol: &Molecule, opt: &OptimizeConfig) -> Vec<IdentityField> 
 
 /// What a BFGS loop does with its state: the per-step record, the last
 /// geometry, the resume file, and the state it starts from.
-pub(crate) struct OptPersist {
+pub(crate) struct OptPersist<'w> {
     /// For the XYZ file and the record's coordinates; `None` for a loop over
     /// a coordinate vector that is not a molecule (periodic cells).
     template: Option<Molecule>,
     last_geometry: Option<PathBuf>,
     resume: Option<(PathBuf, Vec<IdentityField>, BuildStamp)>,
     restored: Option<OptState>,
+    /// The driver's SCF warm start: its carried orbitals are saved with each
+    /// state and handed back on resume.
+    warm: Option<&'w RefCell<ScfWarmStart>>,
+    restored_warm: Option<Snapshot>,
 }
 
-impl OptPersist {
+impl<'w> OptPersist<'w> {
     /// The record only: no files, nothing restored.
     pub(crate) fn records_only() -> Self {
         Self {
@@ -232,7 +321,18 @@ impl OptPersist {
             last_geometry: None,
             resume: None,
             restored: None,
+            warm: None,
+            restored_warm: None,
         }
+    }
+
+    /// Save `warm`'s carried orbitals with every state, and hand a restored
+    /// file's orbitals to it (at [`OptPersist::take_restored`]), so a resumed
+    /// run with the warm start on starts its next SCF from the same orbitals
+    /// as the uninterrupted run.
+    pub(crate) fn with_warm_start(mut self, warm: &'w RefCell<ScfWarmStart>) -> Self {
+        self.warm = Some(warm);
+        self
     }
 
     /// The bookkeeping `opt.restart` asks for an optimization starting at
@@ -244,6 +344,8 @@ impl OptPersist {
             last_geometry: opt.restart.last_geometry.clone(),
             resume: None,
             restored: None,
+            warm: None,
+            restored_warm: None,
         };
         let Some(ResumeSpec {
             path,
@@ -257,8 +359,9 @@ impl OptPersist {
         identity.extend(optimizer_fields(mol, opt));
         match std::fs::read(path) {
             Ok(bytes) => {
-                let state = from_bytes(&bytes, &identity, build)
+                let (state, warm) = from_bytes(&bytes, &identity, build)
                     .map_err(|e| resume_error(path, "optimizer resume file", &e))?;
+                out.restored_warm = warm;
                 println!(
                     "Resuming the optimization from {} at step {} (E = {:.10} Ha, {} \
                      evaluations so far)",
@@ -298,6 +401,9 @@ impl OptPersist {
         let Some(state) = self.restored.take() else {
             return Ok(None);
         };
+        if let (Some(cell), Some(snap)) = (self.warm, self.restored_warm.take()) {
+            cell.borrow_mut().restore(snap);
+        }
         let path = self
             .resume
             .as_ref()
@@ -371,7 +477,9 @@ impl OptPersist {
         let Some((path, identity, build)) = &self.resume else {
             return Ok(());
         };
-        let bytes = to_bytes(identity, build, state)
+        let warm = self.warm.map(|w| w.borrow());
+        let snap = warm.as_ref().and_then(|w| w.carried());
+        let bytes = to_bytes(identity, build, state, snap)
             .map_err(|e| resume_error(path, "optimizer resume file", &e))?;
         write_atomic(path, &bytes).map_err(|e| {
             FerricError::General(format!(
@@ -416,8 +524,9 @@ mod tests {
 
     #[test]
     fn a_state_round_trips_bit_for_bit() {
-        let bytes = to_bytes(&id(), &build(), &state()).unwrap();
-        let back = from_bytes(&bytes, &id(), &build()).unwrap();
+        let bytes = to_bytes(&id(), &build(), &state(), None).unwrap();
+        let (back, warm) = from_bytes(&bytes, &id(), &build()).unwrap();
+        assert!(warm.is_none());
         let s = state();
         assert_eq!(back.x.len(), 3);
         for (a, b) in back.x.iter().zip(&s.x) {
@@ -428,7 +537,8 @@ mod tests {
 
     #[test]
     fn a_flipped_digit_fails_the_checksum() {
-        let mut text = String::from_utf8(to_bytes(&id(), &build(), &state()).unwrap()).unwrap();
+        let mut text =
+            String::from_utf8(to_bytes(&id(), &build(), &state(), None).unwrap()).unwrap();
         let at = text.find("\"energy\":\"").unwrap() + 12;
         let c = text.as_bytes()[at];
         let swapped = if c == b'0' { "1" } else { "0" };
@@ -439,7 +549,7 @@ mod tests {
 
     #[test]
     fn another_identity_or_build_is_refused() {
-        let bytes = to_bytes(&id(), &build(), &state()).unwrap();
+        let bytes = to_bytes(&id(), &build(), &state(), None).unwrap();
         let other = vec![field("method", FieldClass::Method, "uhf".into())];
         let err = from_bytes(&bytes, &other, &build()).unwrap_err();
         assert!(matches!(err, CheckpointError::Identity(_)), "{err}");
@@ -450,5 +560,50 @@ mod tests {
         };
         let err = from_bytes(&bytes, &id(), &b2).unwrap_err();
         assert!(matches!(err, CheckpointError::OtherBuild { .. }), "{err}");
+    }
+
+    fn snapshot() -> Snapshot {
+        Snapshot {
+            spin: Spin::Unrestricted,
+            z: vec![8, 1],
+            charge: 0,
+            multiplicity: 2,
+            nbasis: 3,
+            mos_alpha: Array2::from_shape_fn((3, 2), |(i, j)| (i as f64 - 1.3) * (j as f64 + 0.7)),
+            mos_beta: Some(Array2::from_shape_fn((3, 2), |(i, j)| {
+                if i == j { -0.0 } else { 1e-310 }
+            })),
+        }
+    }
+
+    #[test]
+    fn warm_orbitals_round_trip_bit_for_bit() {
+        let bytes = to_bytes(&id(), &build(), &state(), Some(&snapshot())).unwrap();
+        let (back, warm) = from_bytes(&bytes, &id(), &build()).unwrap();
+        assert_eq!(back, state());
+        let w = warm.expect("the warm orbitals were stored");
+        let bits = |m: &Array2<f64>| m.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let s = snapshot();
+        assert_eq!(bits(&w.mos_alpha), bits(&s.mos_alpha));
+        assert_eq!(
+            bits(w.mos_beta.as_ref().unwrap()),
+            bits(s.mos_beta.as_ref().unwrap())
+        );
+        assert_eq!(w, s);
+    }
+
+    /// A version-1 file (written before the warm-start orbitals were stored)
+    /// is refused with a message naming the version, never resumed.
+    #[test]
+    fn a_version_one_file_is_refused() {
+        let text = String::from_utf8(to_bytes(&id(), &build(), &state(), None).unwrap()).unwrap();
+        // The version-1 layout: no `warm` member, version 1.
+        let v1 = text
+            .replace(",\"warm\":null", "")
+            .replace("\"version\":2", "\"version\":1");
+        assert_ne!(v1, text);
+        let err = from_bytes(v1.as_bytes(), &id(), &build()).unwrap_err();
+        assert!(matches!(err, CheckpointError::Format(_)), "{err}");
+        assert!(err.to_string().contains("version 1"), "{err}");
     }
 }

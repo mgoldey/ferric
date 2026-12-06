@@ -165,15 +165,19 @@ pub struct WarmStartRecord {
     pub wasted_iterations: usize,
 }
 
-#[derive(Debug, Clone)]
-struct Snapshot {
-    spin: Spin,
-    z: Vec<i32>,
-    charge: i32,
-    multiplicity: usize,
-    nbasis: usize,
-    mos_alpha: Array2<f64>,
-    mos_beta: Option<Array2<f64>>,
+/// The converged SCF a carrier holds: what the next geometry's guess is
+/// built from, and what an optimizer resume file stores
+/// ([`crate::geom_restart`]) so a resumed run starts its next SCF from the
+/// same orbitals as the uninterrupted one.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Snapshot {
+    pub(crate) spin: Spin,
+    pub(crate) z: Vec<i32>,
+    pub(crate) charge: i32,
+    pub(crate) multiplicity: usize,
+    pub(crate) nbasis: usize,
+    pub(crate) mos_alpha: Array2<f64>,
+    pub(crate) mos_beta: Option<Array2<f64>>,
 }
 
 /// Carries the last converged SCF of a geometry driver to the next geometry.
@@ -435,6 +439,21 @@ impl ScfWarmStart {
             mos_alpha: res.mos_alpha.clone(),
             mos_beta: res.mos_beta.clone(),
         });
+    }
+
+    /// The converged SCF the next geometry would start from (`None` when
+    /// disabled or nothing has converged yet).
+    pub(crate) fn carried(&self) -> Option<&Snapshot> {
+        self.prev.as_ref().filter(|_| self.enabled)
+    }
+
+    /// Carry `snap` as if this carrier had just converged it: what an
+    /// optimizer resume hands back, so the next SCF starts where the
+    /// interrupted run's would have. Ignored when disabled.
+    pub(crate) fn restore(&mut self, snap: Snapshot) {
+        if self.enabled {
+            self.prev = Some(snap);
+        }
     }
 
     /// Append one evaluation's record.

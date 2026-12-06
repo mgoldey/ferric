@@ -21,6 +21,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, Solve, UPLO};
+use std::cell::RefCell;
 
 /// Which coordinate system the BFGS search runs in.
 ///
@@ -545,16 +546,22 @@ pub fn optimize_geometry_with_scf_correction(
     // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, rhf_config)?;
     let rhf_config = &rhf_config.for_geometry_task();
-    let mut warm = ScfWarmStart::new(opt_config.scf_warm_start);
-    let out = run_bfgs(mol, opt_config, |m| {
+    let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start));
+    let out = run_bfgs(mol, opt_config, Some(&warm), |m| {
         let t = Stage::start("opt-step:eval-total");
-        let (e, g, scf) =
-            compute_energy_gradient_and_result(ctx, m, basis_name, op, rhf_config, &mut warm)?;
+        let (e, g, scf) = compute_energy_gradient_and_result(
+            ctx,
+            m,
+            basis_name,
+            op,
+            rhf_config,
+            &mut warm.borrow_mut(),
+        )?;
         let out = corrected_step(ctx, m, (e, g, &scf), &mut correction);
         t.end();
         out
     });
-    print_warm_start_summary(&warm);
+    print_warm_start_summary(&warm.borrow());
     out
 }
 
@@ -643,13 +650,19 @@ pub fn optimize_geometry_uhf_with_scf_correction(
     // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, uhf_config)?;
     let uhf_config = &uhf_config.for_geometry_task();
-    let mut warm = ScfWarmStart::new(opt_config.scf_warm_start);
-    let out = run_bfgs(mol, opt_config, |m| {
-        let (e, g, scf) =
-            compute_energy_and_gradient_uhf(ctx, m, basis_name, op, uhf_config, &mut warm)?;
+    let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start));
+    let out = run_bfgs(mol, opt_config, Some(&warm), |m| {
+        let (e, g, scf) = compute_energy_and_gradient_uhf(
+            ctx,
+            m,
+            basis_name,
+            op,
+            uhf_config,
+            &mut warm.borrow_mut(),
+        )?;
         corrected_step(ctx, m, (e, g, &scf), &mut correction)
     });
-    print_warm_start_summary(&warm);
+    print_warm_start_summary(&warm.borrow());
     out
 }
 
@@ -692,13 +705,19 @@ pub fn optimize_geometry_rohf_with_scf_correction(
     // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, rohf_config)?;
     let rohf_config = &rohf_config.for_geometry_task();
-    let mut warm = ScfWarmStart::new(opt_config.scf_warm_start);
-    let out = run_bfgs(mol, opt_config, |m| {
-        let (e, g, scf) =
-            compute_energy_and_gradient_rohf(ctx, m, basis_name, op, rohf_config, &mut warm)?;
+    let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start));
+    let out = run_bfgs(mol, opt_config, Some(&warm), |m| {
+        let (e, g, scf) = compute_energy_and_gradient_rohf(
+            ctx,
+            m,
+            basis_name,
+            op,
+            rohf_config,
+            &mut warm.borrow_mut(),
+        )?;
         corrected_step(ctx, m, (e, g, &scf), &mut correction)
     });
-    print_warm_start_summary(&warm);
+    print_warm_start_summary(&warm.borrow());
     out
 }
 
@@ -708,13 +727,21 @@ pub fn optimize_geometry_rohf_with_scf_correction(
 /// differs, which is captured entirely in the closure. A thin wrapper over
 /// [`optimize_coordinates`] that flattens/unflattens the `Molecule` into a
 /// coordinate vector at the boundary.
+///
+/// `warm` is the SCF warm start the closure solves through, when it has one:
+/// its carried orbitals go into the resume file with every state and come
+/// back from it on resume ([`OptPersist::with_warm_start`]).
 fn run_bfgs(
     mol: &Molecule,
     opt_config: &OptimizeConfig,
+    warm: Option<&RefCell<ScfWarmStart>>,
     energy_and_gradient: impl FnMut(&Molecule) -> Result<(f64, Array2<f64>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
     // Read and check a resume file before the first energy is evaluated.
     let mut persist = OptPersist::for_molecule(mol, opt_config)?;
+    if let Some(w) = warm {
+        persist = persist.with_warm_start(w);
+    }
     if opt_config.coord_system == CoordSystem::RedundantInternal {
         // Build the coordinate system ONCE, from the starting geometry, and
         // reuse it for every step. Regenerating it mid-run would silently
@@ -2032,7 +2059,7 @@ pub fn optimize_geometry_with_energy_gradient(
     opt_config: &OptimizeConfig,
     energy_and_gradient: impl FnMut(&Molecule) -> Result<(f64, Array2<f64>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
-    run_bfgs(mol, opt_config, energy_and_gradient)
+    run_bfgs(mol, opt_config, None, energy_and_gradient)
 }
 
 /// Closed-shell SCF energy, its nuclear gradient, and the converged SCF
@@ -3062,7 +3089,7 @@ mod tests {
             ..Default::default()
         };
         let mut warm = ScfWarmStart::new(warm_on);
-        let r = run_bfgs(mol, &opt, |m| {
+        let r = run_bfgs(mol, &opt, None, |m| {
             let (e, g, _) = match spin {
                 crate::result::Spin::Restricted => {
                     compute_energy_gradient_and_result(&ctx, m, basis, op, cfg, &mut warm)?
