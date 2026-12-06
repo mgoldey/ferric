@@ -441,10 +441,89 @@ pub fn fxc_ov_block(
 /// in cache-sized GEMM panels.
 const OV_BLOCK_PTS: usize = 256;
 
-/// Most partial sums the [`SingletOvFxc::apply`] reduction keeps. The groups
-/// are contiguous block ranges fixed by the block count alone, and are summed
-/// in group order, so the product does not depend on the rayon thread count.
+/// Reduction groups of [`SingletOvFxc::apply`]. The groups are contiguous
+/// block ranges fixed by the block count alone, and their partials are summed
+/// in group order ([`fold_groups_in_bands`]), so the product depends on
+/// neither the rayon thread count nor the memory budget.
 const OV_REDUCE_GROUPS: usize = 64;
+
+/// Form the partials `make(0) … make(ngroups − 1)` in parallel and hand them
+/// to `fold` in ascending group order, holding at most one band of partials of
+/// `partial_bytes` each at a time.
+///
+/// The band width comes from the memory budget, never from the thread count:
+/// a quarter of what the process memory pool has free (of the resolved budget
+/// when none is installed), divided by `partial_bytes`, between 1 and
+/// `ngroups`. The band's partials are charged to the pool while they live.
+/// A band of one partial (the budget holds no more) still runs, serially, and
+/// is reported through [`ferric_core::memory::warn_width_collapsed`].
+///
+/// The fold order is `0, 1, …, ngroups − 1` whatever the width, so a result
+/// folded this way is bitwise the same at every width and thread count.
+pub fn fold_groups_in_bands<T, M, F>(
+    label: &'static str,
+    ngroups: usize,
+    partial_bytes: usize,
+    make: M,
+    fold: F,
+) where
+    T: Send,
+    M: Fn(usize) -> T + Sync + Send,
+    F: FnMut(T),
+{
+    let pool = ferric_core::memory::pool::global();
+    fold_groups_within(
+        label,
+        ngroups,
+        partial_bytes,
+        pool.as_ref(),
+        || ferric_core::memory::resolve_budget_bytes(None),
+        make,
+        fold,
+    );
+}
+
+/// [`fold_groups_in_bands`] against `pool` (`None`: no pool installed, the
+/// width then comes from `budget()`).
+fn fold_groups_within<T, M, F>(
+    label: &'static str,
+    ngroups: usize,
+    partial_bytes: usize,
+    pool: Option<&ferric_core::memory::pool::MemoryPool>,
+    budget: impl FnOnce() -> usize,
+    make: M,
+    mut fold: F,
+) where
+    T: Send,
+    M: Fn(usize) -> T + Sync + Send,
+    F: FnMut(T),
+{
+    use ferric_core::memory::{pool::Reservation, transient_share, Share};
+    let free = pool.map_or_else(budget, |p| p.available_bytes());
+    let share = transient_share(free, Share::Quarter);
+    let full = ngroups.max(1);
+    let width = (share / partial_bytes.max(1)).clamp(1, full);
+    if width == 1 && full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            label,
+            width,
+            full,
+            share,
+            "the reduction partials are formed one at a time (the result is unchanged)",
+        );
+    }
+    let live = width.saturating_mul(partial_bytes);
+    let _charge = pool
+        .and_then(|p| p.try_reserve(label, live))
+        .unwrap_or_else(|| Reservation::inert(label));
+    for lo in (0..ngroups).step_by(width) {
+        let hi = (lo + width).min(ngroups);
+        let band: Vec<T> = (lo..hi).into_par_iter().map(&make).collect();
+        for p in band {
+            fold(p);
+        }
+    }
+}
 
 /// One block of grid points: occupied and virtual MO values (and gradients)
 /// there, and the restricted kernel coefficients of
@@ -770,21 +849,22 @@ impl SingletOvFxc {
         });
         let nb = self.blocks.len();
         let ngroups = nb.clamp(1, OV_REDUCE_GROUPS);
-        let partials: Vec<Array2<f64>> = (0..ngroups)
-            .into_par_iter()
-            .map(|grp| {
-                let mut acc = Array2::<f64>::zeros((nvec * nocc, nvir));
+        let partial_bytes = (nvec * nocc * nvir).saturating_mul(std::mem::size_of::<f64>());
+        let mut acc = Array2::<f64>::zeros((nvec * nocc, nvir));
+        fold_groups_in_bands(
+            "TDDFT f_xc product: reduction partials",
+            ngroups,
+            partial_bytes,
+            |grp| {
+                let mut part = Array2::<f64>::zeros((nvec * nocc, nvir));
                 let mut scratch = BlockScratch::default();
                 for b in &self.blocks[grp * nb / ngroups..(grp + 1) * nb / ngroups] {
-                    self.block_product(b, &xs, nvec, &mut acc, &mut scratch);
+                    self.block_product(b, &xs, nvec, &mut part, &mut scratch);
                 }
-                acc
-            })
-            .collect();
-        let mut acc = Array2::<f64>::zeros((nvec * nocc, nvir));
-        for p in &partials {
-            acc += p;
-        }
+                part
+            },
+            |p| acc += &p,
+        );
         Array2::from_shape_fn((nocc * nvir, nvec), |(ia, n)| {
             acc[(n * nocc + ia / nvir, ia % nvir)]
         })
@@ -1143,6 +1223,49 @@ mod tests {
             ResponseSpin::Singlet
         );
         assert!(ResponseSpin::parse_config_str("quintet").is_err());
+    }
+
+    /// [`fold_groups_in_bands`]: the fold is bitwise the same at every band
+    /// width (here 1, 3 and all 8 groups) and thread count (1 and 4), the
+    /// band's partials are charged to the pool while they live (the pool's
+    /// peak is exactly one band), and a band of one is reported as a
+    /// collapse. The partials are chosen so that any change of association
+    /// changes the bits.
+    ///
+    /// Mutations (applied and reverted, 2026-12-05): dropping the charge fails
+    /// the peak check; folding each band in reverse order fails the bitwise
+    /// check.
+    #[test]
+    fn banded_fold_is_width_independent_and_charged() {
+        use ferric_core::memory::pool::MemoryPool;
+        let ngroups = 8;
+        let n = 64;
+        let make = |g: usize| {
+            Array2::from_shape_fn((n, 1), |(i, _)| {
+                (1.0 + 1e-3 * i as f64).powi(g as i32 + 1) * if g.is_multiple_of(3) { 1e8 } else { 1.0 }
+            })
+        };
+        let pb = n * 8;
+        let label = "test fold partials";
+        let run = |capacity: usize, threads: usize| {
+            let pool = MemoryPool::with_capacity_bytes(capacity);
+            let mut acc = Array2::<f64>::zeros((n, 1));
+            let tp = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            tp.install(|| {
+                fold_groups_within(label, ngroups, pb, Some(&pool), || 0, make, |p| {
+                    acc = &acc * 0.75 + &p;
+                })
+            });
+            (acc, pool.peak_bytes())
+        };
+        let (wide, peak) = run(4 * ngroups * pb, 4);
+        assert_eq!(peak, ngroups * pb, "the band of 8 partials is charged");
+        assert!(!ferric_core::memory::width_collapse_was_reported(label));
+        let (mid, peak3) = run(4 * 3 * pb, 1);
+        assert_eq!(peak3, 3 * pb, "the band of 3 partials is charged");
+        let (one, _) = run(4 * pb, 4);
+        assert!(ferric_core::memory::width_collapse_was_reported(label));
+        assert!(wide == mid && wide == one, "the fold depends on the band width");
     }
 
     /// Water/6-31G with its converged RHF, `nocc` and `nvir`.
