@@ -332,7 +332,7 @@ fn multi_chunk_dressing_matches_the_single_gemm_product() {
     let dfbs = PreparedBasis::new(&mol, &basis::bundled("aug-cc-pvqz-rifit").unwrap()).unwrap();
     let naux = dfbs.nbasis();
     assert!(
-        naux > MO_STREAM_CHUNK && naux % MO_STREAM_CHUNK != 0,
+        naux > MO_STREAM_CHUNK && !naux.is_multiple_of(MO_STREAM_CHUNK),
         "naux {naux} must span more than one dressing chunk, the last one partial"
     );
     let bounds = SchwarzBounds::compute(Operator::coulomb(), &obs).unwrap();
