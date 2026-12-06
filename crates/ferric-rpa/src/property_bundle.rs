@@ -806,17 +806,18 @@ pub fn compute_pdep_properties(
 /// and density, the PDEP eigenpotentials and the result certificate.
 ///
 /// Under MPI only the artifact writer (rank 0, `writes_artifacts`) writes; the
-/// other ranks return `Ok` having written nothing, since N ranks replacing one
-/// path would race each other's renames.
+/// other ranks return [`NpzWrite::OtherRank`] having written nothing, since N
+/// ranks replacing one path would race each other's renames. Callers report
+/// the file only on [`NpzWrite::Written`].
 pub fn write_pdep_npz(
     path: &str,
     inp: &PropertyInputs,
     props: &PdepProperties,
     rpa_result: &PdepRpaResult,
     certificate_json: &str,
-) -> Result<(), ferric_export::cube::ExportError> {
+) -> Result<NpzWrite, ferric_export::cube::ExportError> {
     if !ferric_core::parallel::writes_artifacts() {
-        return Ok(());
+        return Ok(NpzWrite::OtherRank);
     }
     let result = inp.result;
     let restricted = result.spin == Spin::Restricted;
@@ -868,7 +869,16 @@ pub fn write_pdep_npz(
         },
         certificate: Some(certificate_json),
     };
-    ferric_export::export_npz(path, &bundle)
+    ferric_export::export_npz(path, &bundle).map(|()| NpzWrite::Written)
+}
+
+/// What [`write_pdep_npz`] did on this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NpzWrite {
+    /// This process wrote the file.
+    Written,
+    /// Another MPI rank writes the file; this one wrote nothing.
+    OtherRank,
 }
 
 /// Cube-export settings for the eigenpotentials.

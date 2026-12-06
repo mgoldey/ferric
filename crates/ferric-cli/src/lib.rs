@@ -6470,7 +6470,7 @@ fn export_pdep_npz_bundle(
     npz_path: &str,
 ) -> Result<(), CliError> {
     use ferric_rpa::property_bundle::{
-        compute_pdep_properties, write_pdep_npz, PropertyBundleError, StdReporter,
+        compute_pdep_properties, write_pdep_npz, NpzWrite, PropertyBundleError, StdReporter,
     };
     // Properties that were REQUESTED and did not make it into the bundle are
     // `props.gaps`; the bundle is written regardless with the gaps as absent
@@ -6488,11 +6488,14 @@ fn export_pdep_npz_bundle(
         })?;
     let rpa_cert_json = rpa_cert.to_json().to_string();
     // A file the caller asked for and did not get is not a warning.
-    let write_error = write_pdep_npz(npz_path, inputs, &props, rpa_result, &rpa_cert_json)
+    let written = write_pdep_npz(npz_path, inputs, &props, rpa_result, &rpa_cert_json);
+    let write_error = written
+        .as_ref()
         .err()
         .map(|e| format!("error: failed to write {}: {}", npz_path, e));
     let write_failed = write_error.is_some();
-    if !write_failed {
+    // Only the rank that wrote the file says so.
+    if written.ok() == Some(NpzWrite::Written) {
         println!("Wrote NPZ feature bundle: {}", npz_path);
         if props.c6.is_some() {
             println!(
