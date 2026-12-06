@@ -7,7 +7,13 @@
 # list changes. Budget: about ten minutes on the 6-core dev box, warm target,
 # build included. Trim here before the tier grows past that.
 #
-# measured: PENDING
+# measured: 2026-12-05, dev box (6 cores), integration branch ef6b8378a, one
+#   run under the box lease: 50 entries, build 445 s (incremental: the target
+#   was last built a few commits earlier), run 314 s, total 758 s (12.6 min),
+#   peak RSS 4.3 GB. The slowest entries are df_fitter_pair_admission (76 s),
+#   pbc_kks_budget_compose (61 s), validation_cc (40 s) and
+#   mwe_three_index_pool_charges (25 s). With a fully warm target the build
+#   step is the no-op check, so expect well under ten minutes.
 #
 # Format, one test binary per line (whitespace-separated):
 #
