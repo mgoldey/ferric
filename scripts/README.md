@@ -2,17 +2,15 @@
 
 ## Correctness CI gate (`ci-gate.sh`)
 
-This repo has no hosted CI: no `.github/workflows/`, no `.gitlab-ci.yml`, and
-**no git remote at all**. `scripts/ci-gate.sh` is the local stand-in --
-a script that runs `cargo test --workspace` (the default, non-`--ignored`
-set -- ~906/1065 tests as of 2026-07-21, counted via
-`grep -rc '#\[ignore' crates/*/tests/*.rs crates/*/src/*.rs`
-(159 `#[ignore]`d, deliberately-slow dispersion/CPKS/BSE/RPA benchmarks
-excluded from routine runs on purpose) plus
-`cargo clippy --workspace --all-targets` checked against the numerical-lint
-allow-list in root `Cargo.toml`'s `[workspace.lints]` block. These counts
-drift as tests get added -- re-run the grep above rather than trusting this
-number if it matters to what you're doing.
+`scripts/ci-gate.sh` is the local push gate; hosted CI
+(`.github/workflows/ci.yml`) runs the full matrix. The gate runs
+`cargo test --workspace` (the default, non-`#[ignore]` set: no tiered and no
+`validation:` test), `cargo clippy` on the changed crates against the
+numerical-lint allow-list in root `Cargo.toml`'s `[workspace.lints]` block,
+rustfmt, rustdoc, the complexity gate and the argument ratchet. Its fast tier
+(`CI_GATE_FAST=1`, set by the pre-push hook) defers the binaries listed by
+`scripts/ci-shard-plan.sh slow-names`, the same list CI defers to its nightly
+slow-tests job.
 
 **Install it once per checkout** (git hooks aren't tracked/auto-installed):
 
@@ -155,6 +153,46 @@ The lease does not own the machine:
 
 To wait in a script, use `box-lease wait` and plain `sleep`. Never read from
 `/dev/zero` to pass time.
+
+## Integration tier (`integration-tier.sh`)
+
+A fixed list of fast cross-cutting tests (`integration-tier.txt`, format in
+its header) that every branch runs before it reports done and the integrator
+runs after every cherry-pick. It names tiered and `validation:` anchors
+explicitly, runs one `cargo test` process per test binary with
+`--no-fail-fast` and `OPENBLAS_NUM_THREADS=1`, and serialises
+(`--test-threads=1`) any binary that installs the process-wide memory pool:
+those race under `cargo test`'s threads, which CI's process-per-test nextest
+hides. One PASS/FAIL line per entry, exit 1 on any failure; `--list` checks
+the plan without building. It takes the box lease unless already inside one.
+CI runs it nightly, once with debug assertions on and once off.
+
+```
+scripts/integration-tier.sh            # build + run (about ten minutes warm)
+scripts/integration-tier.sh --list     # plan and static check only
+```
+
+## Mutation runner (`mutate.py`)
+
+`scripts/mutate.py` runs mutants (a patch, or a search/replace pair) against
+one named test each, through the same runner and classifier as
+`check_anchor_mutations.py` (imported, not copied): only an assertion failure
+in the test's own `tests/` file counts. Each mutant is applied to a reset tree,
+checked with `git diff` to change exactly its own files, and removed before the
+next. `--scratch DIR` uses a scratch worktree (cold target); `--in-place` uses
+your checkout and warm target and restores the exact paths. `--record FILE`
+appends a JSON line per mutant. `--self-test` runs a ledger row's patch (must
+be caught) and a compile-breaking control (must be rejected).
+
+## Ratchets: where the new allows are
+
+`too_many_arguments_ratchet.py` lists, on failure, every allow added since the
+merge-base with `origin/main` as `file:line fn name`.
+`--diff-base "$(git merge-base HEAD origin/main)" --blame` lists a branch's own
+additions with the commit that added each. `complexity_gate.py --diff-base REF`
+reports per-function regressions against the tree at REF, so a branch sees its
+own regressions and not the functions main grew. Neither mode writes a
+baseline.
 
 ## Mutation ledger runner (`check_anchor_mutations.py`)
 

@@ -1,0 +1,106 @@
+# Integration tier: fast cross-cutting tests every lane runs before it reports
+# done and the integrator runs after every cherry-pick. Run it with
+# scripts/integration-tier.sh (it takes the box lease itself; --list shows the
+# plan without building anything).
+#
+# MEASURED: see the "measured" line below; re-measure and update it when the
+# list changes. Budget: about ten minutes on the 6-core dev box, warm target,
+# build included. Trim here before the tier grows past that.
+#
+# measured: PENDING
+#
+# Format, one test binary per line (whitespace-separated):
+#
+#   <crate> <target> [serial|parallel] [env=KEY=VALUE ...] [test_name ...]
+#
+#   <target>   an integration-test stem (crates/<crate>/tests/<stem>.rs), or
+#              `lib` for the crate's unit tests.
+#   test names exact libtest names; when given, they run with --exact and
+#              --include-ignored, so tiered and validation-ignored tests run
+#              too, and the entry FAILS unless every name resolved to exactly
+#              one test. With no names the binary's default (non-ignored) set
+#              runs.
+#   serial     --test-threads=1. Detected automatically when the test source
+#              (or a module it declares under tests/) installs the
+#              process-wide memory pool (install_global, PoolScope, ...): at
+#              least 20 binaries do so without a lock, so under cargo test
+#              their tests race on one slot. `parallel` overrides the
+#              detection for a binary shown to serialise itself.
+#   env=K=V    extra environment for that entry only.
+#
+# Selection rule: a test belongs here if a defect in ANOTHER lane's code can
+# turn it red (shared pools, shared builders, thread counts, energy anchors),
+# and it runs in seconds on water-sized systems. Lane-specific and large-system
+# tests stay in their lane and in CI's tiers.
+
+# ---- 1. Memory planes and the process pool -------------------------------
+# The batch's memory-charge regression slipped through because no lane ran
+# another lane's pool tests. Gradient + Hessian planes in one pool, DF-K
+# bands, RSH bands beside a packed tensor, tier-drop note, the k-point fit
+# gate (tiered, so it is named explicitly).
+ferric-scf        hessian_walk_planes_in_one_pool
+ferric-scf        mwe_gradient_planes_compose_in_one_pool
+ferric-scf        rsh_pair_bands_beside
+ferric-scf        dfk_reduction_band_is_charged
+ferric-scf        reduce_band_collapse_is_reported
+ferric-scf        tier_drop_run_log_note
+ferric-scf        df_fitter_pair_admission
+ferric-scf        mwe_ksdft_planes_compose_in_one_pool
+ferric-integrals  mwe_unpacked_tier_respects_pool
+ferric-integrals  mwe_packed_tier_respects_pool
+ferric-integrals  mwe_three_index_pool_charges
+ferric-pbc        pbc_kks_budget_compose  fit_and_xc_cache_that_fit_only_alone_are_refused
+ferric-mp2        mwe_mp2_planes_compose_in_one_pool
+ferric-cc         mwe_cc_planes_compose_in_one_pool
+ferric-gw         mwe_gw_planes_compose_in_one_pool
+ferric-gw         gw_stack_is_charged_for_its_life
+ferric-rpa        mwe_rpa_planes_compose_in_one_pool
+ferric-rpa        becke_plans_charge_the_pool
+ferric-dft        mwe_fxc_kernel_charges_the_pool
+ferric-dft        mwe_xc_gradient_charges_the_pool
+ferric-ci         mwe_casci_pool
+ferric-tddft      memory_budget
+ferric-core       pool_scope
+ferric-core       release_free_heap
+ferric-core       mwe_pool_shares_one_ceiling
+ferric-core       mwe_budget_gates_compose
+
+# ---- 2. Thread-count bit identity ----------------------------------------
+ferric-scf        gradient_thread_identity
+ferric-scf        runlog_bit_identity
+ferric-cc         cs_ccsd_bits  cs_ccsd_bits_are_thread_count_independent
+ferric-mp2        mwe_laplace_width_is_thread_independent
+ferric-rpa        frequency_narrowing_is_bitwise_inert
+ferric-pbc        pbc_kpure_jonly  pure_ks_energy_is_bitwise_the_k_built_path hybrid_energy_is_bitwise_the_k_built_path zero_density_jk_and_xc_are_exactly_zero dm0_none_is_bitwise_and_a_converged_guess_reconverges
+
+# ---- 3. Davidson anchor (CAS-CI; includes its thread-count identity) ------
+ferric-ci         davidson_anchor
+
+# ---- 4. Open-shell state selection (the cheap rows) ----------------------
+ferric-scf        scf_state_selection  the_hole_classifier_separates_the_two_hene_states injecting_a_converged_solution_returns_it hene_reaches_sigma_and_is_stable_at_the_default descent_never_accepts_a_higher_state oh_reaches_the_pyscf_reference_after_the_fix
+ferric-scf        rohf_state_selection  hcore_config_reproduces_the_pre_fix_answer_bit_identically an_explicit_init_guess_density_reaches_the_rohf_solver a_misshaped_init_guess_density_is_rejected the_df_path_reaches_one_state_from_both_guesses
+
+# ---- 5. One energy anchor per method family ------------------------------
+# Mostly the evidence tests of testdata/mutations/ledger.json, which are
+# `validation:`-ignored and otherwise run only on Sundays.
+ferric-mp2        validation_basis_coverage  env=BASIS_COVERAGE_ONLY=6-31g*/h2o  orbital_sets_match_pyscf_rhf
+ferric-scf        validation_open_shell_scf  uhf_ho2_vs_pyscf rohf_ho2_vs_pyscf
+ferric-scf        validation_ks_energies  rks_h2s_pbe_vs_pyscf uks_nh2_pbe_vs_pyscf
+ferric-scf        validation_roks_energies  roks_nh2_pbe_vs_pyscf
+ferric-mp2        validation_basis_coverage  env=BASIS_COVERAGE_ONLY=def2-svp+def2-svp-rifit/h2o  auxiliary_sets_match_pyscf_rimp2
+ferric-cc         validation_cc  ccsd_spin_adapted_matches_df_reference
+ferric-rpa        pdep_rpa  h2o_cc_pvdz_pdep_rpa_matches_pyscf
+ferric-gw         g0w0_pbe_h2o
+ferric-ci         validation_casci  casci_h2o_631g_cas44_vs_pyscf
+ferric-pbc        pbc_krhf  h2_1x1x2_matches_pinned_pyscf_krhf_aftdf
+
+# ---- 6. J/K builders: multi-density J/K and DirectJ/DirectK screening -----
+ferric-scf        lib  rhf::tests::multi_jk_matches_single_density_builds_water_ccpvdz
+ferric-scf        direct_split_screen
+
+# ---- 7. Geometry and frequency restart -----------------------------------
+ferric-scf        geom_restart
+ferric-cli        geom_resume_cli
+
+# ---- 8. The mutation ledger matches the anchor registry ------------------
+ferric-core       lib  certificate::anchors::tests::mutation_ledger_matches_the_registry
