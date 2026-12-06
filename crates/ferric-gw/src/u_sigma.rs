@@ -26,7 +26,10 @@
 
 use crate::cohsex::{project_b_into_pdep, sigma_x_diag};
 use crate::mo_b::MoB;
-use crate::sigma::{fermi_level, solve_qp_for_mo_with, warn_if_unconverged, ProductQuadrature};
+use crate::sigma::{
+    fermi_level, screened_elements_timed, solve_qp_for_mo_with, solve_qp_from_screened,
+    warn_if_unconverged, ProductQuadrature, ScreenedCache,
+};
 use crate::w_pdep;
 use crate::{GwConfig, UGwResult};
 use ferric_core::FerricError;
@@ -40,15 +43,15 @@ use ndarray::Array1;
 /// unshifted QP equation.
 pub(crate) fn static_shifts(
     mo_indices: &[usize],
-    first_act: usize,
+    mo_b: &MoB,
     sigma_x_all: &Array1<f64>,
     vxc_diag: Option<&Array1<f64>>,
-) -> Vec<f64> {
+) -> Result<Vec<f64>, FerricError> {
     mo_indices
         .iter()
         .map(|&mo_abs| match vxc_diag {
-            Some(v) => sigma_x_all[mo_abs - first_act] - v[mo_abs],
-            None => 0.0,
+            Some(v) => Ok(sigma_x_all[mo_b.row_of(mo_abs - mo_b.first_act)?] - v[mo_abs]),
+            None => Ok(0.0),
         })
         .collect()
 }
@@ -74,11 +77,10 @@ pub fn run_u_g0w0(
     }
     // Spin-summed pre-flight: both projections are live together below, but
     // each project_b_into_pdep gates only against the whole budget alone.
-    crate::cohsex::guard_m_proj_both_spins(
+    crate::cohsex::guard_m_proj_both_mob(
         v_dressed.ncols(),
-        mo_b_a.n_act,
-        mo_b_b.n_act,
-        mo_b_a.naux,
+        mo_b_a,
+        mo_b_b,
         gw_cfg.memory_budget_bytes,
     )?;
     let m_proj_a = project_b_into_pdep(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
@@ -188,15 +190,16 @@ fn qp_per_spin_g0w0(
             )));
         }
         let m_loc = mo_abs - first_act;
+        let row = mo_b.row_of(m_loc)?;
         let eps_m = mo_b.eps_act[m_loc];
         // KS reference: shift = Σ_x − v_xc INSIDE the QP equation (Σ_c is then
         // evaluated at the shifted root). HF reference: exactly 0.0.
         let shift = match vxc_diag {
-            Some(v) => sigma_x_all[m_loc] - v[mo_abs],
+            Some(v) => sigma_x_all[row] - v[mo_abs],
             None => 0.0,
         };
         let (eps_qp_m, sc_final, z_renorm, converged) = solve_qp_for_mo_with(
-            m_loc,
+            row,
             eps_m,
             m_proj,
             inv_diel_freq,
@@ -211,7 +214,7 @@ fn qp_per_spin_g0w0(
         )?;
         Ok((
             eps_m,
-            sigma_x_all[m_loc],
+            sigma_x_all[row],
             eps_qp_m,
             sc_final,
             z_renorm,
@@ -259,11 +262,10 @@ pub fn run_u_evgw0(
     }
     // Spin-summed pre-flight: both projections are live together below, but
     // each project_b_into_pdep gates only against the whole budget alone.
-    crate::cohsex::guard_m_proj_both_spins(
+    crate::cohsex::guard_m_proj_both_mob(
         v_dressed.ncols(),
-        mo_b_a.n_act,
-        mo_b_b.n_act,
-        mo_b_a.naux,
+        mo_b_a,
+        mo_b_b,
         gw_cfg.memory_budget_bytes,
     )?;
     let m_proj_a = project_b_into_pdep(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
@@ -294,13 +296,22 @@ pub fn run_u_evgw0(
     let mut z_b = Array1::<f64>::ones(mo_indices.len());
     let mut conv_a = vec![true; mo_indices.len()];
     let mut conv_b = vec![true; mo_indices.len()];
+    // Each state's row in `b_full` / `m_proj` / Σ_x per spin (the window).
+    let rows_a: Vec<usize> = mo_indices
+        .iter()
+        .map(|&m| mo_b_a.row_of(m - first_act_a))
+        .collect::<Result<_, _>>()?;
+    let rows_b: Vec<usize> = mo_indices
+        .iter()
+        .map(|&m| mo_b_b.row_of(m - first_act_b))
+        .collect::<Result<_, _>>()?;
     for (idx, &mo_abs) in mo_indices.iter().enumerate() {
         let mla = mo_abs - first_act_a;
         let mlb = mo_abs - first_act_b;
         eps_mf_a[idx] = mo_b_a.eps_act[mla];
         eps_mf_b[idx] = mo_b_b.eps_act[mlb];
-        sx_a[idx] = sigma_x_a_all[mla];
-        sx_b[idx] = sigma_x_b_all[mlb];
+        sx_a[idx] = sigma_x_a_all[rows_a[idx]];
+        sx_b[idx] = sigma_x_b_all[rows_b[idx]];
         eps_qp_a[idx] = eps_mf_a[idx];
         eps_qp_b[idx] = eps_mf_b[idx];
     }
@@ -308,21 +319,43 @@ pub fn run_u_evgw0(
     // orbitals and held fixed across the outer loop (all 0.0 for HF).
     let shifts_a = static_shifts(
         &mo_indices,
-        first_act_a,
+        mo_b_a,
         &sigma_x_a_all,
         vxc_diag.map(|(a, _)| a),
-    );
+    )?;
     let shifts_b = static_shifts(
         &mo_indices,
-        first_act_b,
+        mo_b_b,
         &sigma_x_b_all,
         vxc_diag.map(|(_, b)| b),
-    );
+    )?;
 
     let ef_a = fermi_level(&mo_b_a.eps_act, mo_b_a.n_occ_act);
     let ef_b = fermi_level(&mo_b_b.eps_act, mo_b_b.n_occ_act);
     let mut eps_prop_a = mo_b_a.eps_act.clone();
     let mut eps_prop_b = mo_b_b.eps_act.clone();
+    // W is fixed for the whole loop: each state's screened elements are built
+    // once per spin (`ScreenedCache`), or every iteration when the pool
+    // declines a cache.
+    let (cache_a, cache_b) = if gw_cfg.max_ev_iter > 0 {
+        (
+            ScreenedCache::build(
+                "ugw:screened_cache(U-evGW0 alpha, built once)",
+                &rows_a,
+                &m_proj_a,
+                inv_diel_freq,
+            )?,
+            ScreenedCache::build(
+                "ugw:screened_cache(U-evGW0 beta, built once)",
+                &rows_b,
+                &m_proj_b,
+                inv_diel_freq,
+            )?,
+        )
+    } else {
+        (None, None)
+    };
+    let cached = cache_a.is_some() && cache_b.is_some();
     let mut iter_done = 0usize;
     let mut outer_converged = gw_cfg.max_ev_iter == 0;
     for it in 0..gw_cfg.max_ev_iter {
@@ -336,33 +369,52 @@ pub fn run_u_evgw0(
         let solve_one = |idx: usize, &mo_abs: &usize| {
             let mla = mo_abs - first_act_a;
             let mlb = mo_abs - first_act_b;
-            let ra = solve_qp_for_mo_with(
-                mla,
-                mo_b_a.eps_act[mla],
+            let quad = (&pdep.quad_weights[..], &pdep.quad_freqs[..]);
+            let newton = (gw_cfg.pade_npts, gw_cfg.qp_newton_damp);
+            // One spin: its cached screened elements, or built here.
+            let spin = |cache: &Option<ScreenedCache>,
+                        row: usize,
+                        m_proj: &ndarray::Array3<f64>,
+                        eps_mf: f64,
+                        eps_prop: &[f64],
+                        ef: f64,
+                        shift: f64| {
+                let built;
+                let w_nk = match cache.as_ref() {
+                    Some(c) => c.state(idx),
+                    None => {
+                        built = screened_elements_timed(row, m_proj, inv_diel_freq);
+                        &built
+                    }
+                };
+                solve_qp_from_screened(
+                    w_nk,
+                    eps_mf,
+                    quad,
+                    eps_prop,
+                    newton,
+                    ef,
+                    shift,
+                    product.as_ref(),
+                )
+            };
+            let ra = spin(
+                &cache_a,
+                rows_a[idx],
                 &m_proj_a,
-                inv_diel_freq,
-                &pdep.quad_weights,
-                &pdep.quad_freqs,
+                mo_b_a.eps_act[mla],
                 &eps_prop_a,
-                gw_cfg.pade_npts,
-                gw_cfg.qp_newton_damp,
                 ef_a,
                 shifts_a[idx],
-                product.as_ref(),
             )?;
-            let rb = solve_qp_for_mo_with(
-                mlb,
-                mo_b_b.eps_act[mlb],
+            let rb = spin(
+                &cache_b,
+                rows_b[idx],
                 &m_proj_b,
-                inv_diel_freq,
-                &pdep.quad_weights,
-                &pdep.quad_freqs,
+                mo_b_b.eps_act[mlb],
                 &eps_prop_b,
-                gw_cfg.pade_npts,
-                gw_cfg.qp_newton_damp,
                 ef_b,
                 shifts_b[idx],
-                product.as_ref(),
             )?;
             Ok((ra, rb))
         };
@@ -378,7 +430,8 @@ pub fn run_u_evgw0(
                 "ugw:qp_sweep(U-evGW0 iteration)",
                 &mo_indices,
                 &crate::sigma::charge_qp_sweep_scratch_n(
-                    m_proj_a.shape()[0],
+                    // Cached: no worker builds screened elements.
+                    if cached { 0 } else { m_proj_a.shape()[0] },
                     mo_b_a.n_act.max(mo_b_b.n_act),
                     pdep.quad_freqs.len(),
                     2,
@@ -490,13 +543,22 @@ pub fn run_u_evgw(
     let mut z_b = Array1::<f64>::ones(mo_indices.len());
     let mut conv_a = vec![true; mo_indices.len()];
     let mut conv_b = vec![true; mo_indices.len()];
+    // Each state's row in `b_full` / `m_proj` / Σ_x per spin (the window).
+    let rows_a: Vec<usize> = mo_indices
+        .iter()
+        .map(|&m| mo_b_a.row_of(m - first_act_a))
+        .collect::<Result<_, _>>()?;
+    let rows_b: Vec<usize> = mo_indices
+        .iter()
+        .map(|&m| mo_b_b.row_of(m - first_act_b))
+        .collect::<Result<_, _>>()?;
     for (idx, &mo_abs) in mo_indices.iter().enumerate() {
         let mla = mo_abs - first_act_a;
         let mlb = mo_abs - first_act_b;
         eps_mf_a[idx] = mo_b_a.eps_act[mla];
         eps_mf_b[idx] = mo_b_b.eps_act[mlb];
-        sx_a[idx] = sigma_x_a_all[mla];
-        sx_b[idx] = sigma_x_b_all[mlb];
+        sx_a[idx] = sigma_x_a_all[rows_a[idx]];
+        sx_b[idx] = sigma_x_b_all[rows_b[idx]];
         eps_qp_a[idx] = eps_mf_a[idx];
         eps_qp_b[idx] = eps_mf_b[idx];
     }
@@ -504,16 +566,16 @@ pub fn run_u_evgw(
     // orbitals and held fixed across the outer loop (all 0.0 for HF).
     let shifts_a = static_shifts(
         &mo_indices,
-        first_act_a,
+        mo_b_a,
         &sigma_x_a_all,
         vxc_diag.map(|(a, _)| a),
-    );
+    )?;
     let shifts_b = static_shifts(
         &mo_indices,
-        first_act_b,
+        mo_b_b,
         &sigma_x_b_all,
         vxc_diag.map(|(_, b)| b),
-    );
+    )?;
 
     let ef_a = fermi_level(&mo_b_a.eps_act, mo_b_a.n_occ_act);
     let ef_b = fermi_level(&mo_b_b.eps_act, mo_b_b.n_occ_act);
@@ -546,11 +608,10 @@ pub fn run_u_evgw(
         }
         // Spin-summed pre-flight, inside the evGW loop: the pair is rebuilt
         // every iteration, so this is checked every iteration too.
-        crate::cohsex::guard_m_proj_both_spins(
+        crate::cohsex::guard_m_proj_both_mob(
             current_v_dressed.ncols(),
-            mo_b_a.n_act,
-            mo_b_b.n_act,
-            mo_b_a.naux,
+            mo_b_a,
+            mo_b_b,
             stack.beside(gw_cfg.memory_budget_bytes),
         )?;
         let beside = stack.beside(gw_cfg.memory_budget_bytes);
@@ -578,7 +639,7 @@ pub fn run_u_evgw(
             let mla = mo_abs - first_act_a;
             let mlb = mo_abs - first_act_b;
             let ra = solve_qp_for_mo_with(
-                mla,
+                rows_a[idx],
                 mo_b_a.eps_act[mla],
                 &m_proj_a,
                 inv_diel_freq,
@@ -592,7 +653,7 @@ pub fn run_u_evgw(
                 product.as_ref(),
             )?;
             let rb = solve_qp_for_mo_with(
-                mlb,
+                rows_b[idx],
                 mo_b_b.eps_act[mlb],
                 &m_proj_b,
                 inv_diel_freq,

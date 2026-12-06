@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static M_PROJ_WARNED: AtomicBool = AtomicBool::new(false);
 fn guard_m_proj(
     m_modes: usize,
-    n_act: usize,
+    (n_rows, n_act): (usize, usize),
     naux: usize,
     budget: Option<usize>,
 ) -> Result<(), FerricError> {
@@ -71,21 +71,15 @@ fn guard_m_proj(
     //
     // Under truncation (`trunc_thresh > 0`) `m_modes < naux` and the two
     // differ, which is why they are summed rather than doubled.
-    let m_proj_bytes = m_modes
-        .saturating_mul(n_act)
-        .saturating_mul(n_act)
-        .saturating_mul(8);
-    let b_full_bytes = naux
-        .saturating_mul(n_act)
-        .saturating_mul(n_act)
-        .saturating_mul(8);
+    let m_proj_bytes = crate::budget::m_proj_rows_bytes(m_modes, n_rows, n_act);
+    let b_full_bytes = crate::budget::b_full_rows_bytes(naux, n_rows, n_act);
     let need = m_proj_bytes.saturating_add(b_full_bytes);
     if need <= budget {
         return Ok(());
     }
     let msg = format!(
-        "projected M tensor ({m_modes}×{n_act}×{n_act}) plus the co-resident b_full \
-         ({naux}×{n_act}×{n_act}) = {:.2} GB exceeds the memory budget ({:.2} GB), and is \
+        "projected M tensor ({m_modes}×{n_rows}×{n_act}) plus the co-resident b_full \
+         ({naux}×{n_rows}×{n_act}) = {:.2} GB exceeds the memory budget ({:.2} GB), and is \
          rebuilt every evGW iteration (×2 for U-GW). Full-rank GW at this scale needs \
          trunc_thresh > 0 (rank truncation shrinks the M half quadratically), a smaller \
          active space, or a larger budget.",
@@ -98,7 +92,9 @@ fn guard_m_proj(
     Err(FerricError::General(format!("project_b_into_pdep: {msg}")))
 }
 
-/// Σ_x(m) = −Σ_i Σ_P B̃^P_{mi}²  (closed-shell RHF exchange diagonal, MO basis).
+/// Σ_x(m) = −Σ_i Σ_P B̃^P_{mi}²  (closed-shell RHF exchange diagonal, MO basis),
+/// for every row `mo_b` holds: entry `r` is active MO `mo_b.rows.start + r`
+/// (look an MO up with [`MoB::row_of`]; for a full build, entry = active index).
 ///
 /// Elements are independent (each `sx[m]` is written exactly once by a
 /// single `m`) — parallelize over `m`, order-preserving `par_iter` +
@@ -113,7 +109,7 @@ pub fn sigma_x_diag(mo_b: &MoB) -> Array1<f64> {
 }
 
 fn sigma_x_diag_untimed(mo_b: &MoB) -> Array1<f64> {
-    let n_act = mo_b.n_act;
+    let n_act = mo_b.n_rows();
     let naux = mo_b.naux;
     let n_occ = mo_b.n_occ_act;
     let compute_one = |m: usize| -> f64 {
@@ -170,25 +166,45 @@ pub fn guard_m_proj_both_spins(
     naux: usize,
     budget: Option<usize>,
 ) -> Result<(), FerricError> {
-    let pair = |n_act: usize| -> usize {
-        let m = m_modes
-            .saturating_mul(n_act)
-            .saturating_mul(n_act)
-            .saturating_mul(8);
-        let b = naux
-            .saturating_mul(n_act)
-            .saturating_mul(n_act)
-            .saturating_mul(8);
-        m.saturating_add(b)
+    guard_m_proj_both_spins_rows(m_modes, (n_act_a, n_act_a), (n_act_b, n_act_b), naux, budget)
+}
+
+/// [`guard_m_proj_both_spins`] for the two spins' `MoB`s as built (their
+/// `b_full` may hold only the quasiparticle window's rows).
+pub(crate) fn guard_m_proj_both_mob(
+    m_modes: usize,
+    mo_b_a: &MoB,
+    mo_b_b: &MoB,
+    budget: Option<usize>,
+) -> Result<(), FerricError> {
+    guard_m_proj_both_spins_rows(
+        m_modes,
+        (mo_b_a.n_rows(), mo_b_a.n_act),
+        (mo_b_b.n_rows(), mo_b_b.n_act),
+        mo_b_a.naux,
+        budget,
+    )
+}
+
+fn guard_m_proj_both_spins_rows(
+    m_modes: usize,
+    (n_rows_a, n_act_a): (usize, usize),
+    (n_rows_b, n_act_b): (usize, usize),
+    naux: usize,
+    budget: Option<usize>,
+) -> Result<(), FerricError> {
+    let pair = |n_rows: usize, n_act: usize| -> usize {
+        crate::budget::m_proj_rows_bytes(m_modes, n_rows, n_act)
+            .saturating_add(crate::budget::b_full_rows_bytes(naux, n_rows, n_act))
     };
-    let need = pair(n_act_a).saturating_add(pair(n_act_b));
+    let need = pair(n_rows_a, n_act_a).saturating_add(pair(n_rows_b, n_act_b));
     let resolved = ferric_core::memory::resolve_budget_bytes(budget);
     if need <= resolved {
         return Ok(());
     }
     Err(FerricError::General(format!(
-        "U-GW holds BOTH spin projections at once (alpha {m_modes}x{n_act_a}x{n_act_a} + \
-         beta {m_modes}x{n_act_b}x{n_act_b}, each with its co-resident b_full) = {:.2} GB, \
+        "U-GW holds BOTH spin projections at once (alpha {m_modes}x{n_rows_a}x{n_act_a} + \
+         beta {m_modes}x{n_rows_b}x{n_act_b}, each with its co-resident b_full) = {:.2} GB, \
          exceeding the memory budget ({:.2} GB). Each spin's own guard passes because it \
          is checked against the whole budget independently. Needs trunc_thresh > 0, a \
          smaller active space, or a larger budget.",
@@ -248,10 +264,11 @@ pub fn project_b_into_pdep(
 ) -> Result<MProj, FerricError> {
     let naux = mo_b.naux;
     let n_act = mo_b.n_act;
+    let n_rows = mo_b.n_rows();
     let m_modes = v_dressed.ncols();
     // The historical ceiling check, UNCHANGED and first: it is the only gate on
     // the unbudgeted path, where the pool charge below is inert.
-    guard_m_proj(m_modes, n_act, naux, memory_budget_bytes)?;
+    guard_m_proj(m_modes, (n_rows, n_act), naux, memory_budget_bytes)?;
     // Debit the SHARED ledger for `m_proj` ALONE -- not `m_proj + b_full`,
     // which is what the ceiling check above compares.
     //
@@ -273,14 +290,14 @@ pub fn project_b_into_pdep(
     // a `None` branch here could not stream anything -- and a soft gate whose
     // `None` branch does not actually stream is a lie.
     let charge = ferric_core::memory::pool::reserve_global(
-        &format!("GW projected M tensor ({m_modes}x{n_act}x{n_act})"),
-        crate::budget::m_proj_bytes(m_modes, n_act),
+        &format!("GW projected M tensor ({m_modes}x{n_rows}x{n_act})"),
+        crate::budget::m_proj_rows_bytes(m_modes, n_rows, n_act),
     )?;
-    // Reshape b_full (naux, n_act, n_act) → (naux, n_act*n_act) for one GEMM.
+    // Reshape b_full (naux, n_rows, n_act) → (naux, n_rows*n_act) for one GEMM.
     let b_flat = mo_b
         .b_full
         .view()
-        .into_shape_with_order((naux, n_act * n_act))
+        .into_shape_with_order((naux, n_rows * n_act))
         .expect("reshape b_full");
     // M_flat[(α, mn)] = Σ_P V[(P,α)] · b_flat[(P, mn)] = V^T · b_flat.
     // This (m_modes×naux)·(naux×n_act²) product is the single largest GEMM in
@@ -309,7 +326,7 @@ pub fn project_b_into_pdep(
     t.end();
     Ok(MProj {
         tensor: m_flat
-            .into_shape_with_order((m_modes, n_act, n_act))
+            .into_shape_with_order((m_modes, n_rows, n_act))
             .expect("reshape M"),
         _charge: charge,
     })
@@ -322,6 +339,10 @@ pub fn project_b_into_pdep(
 ///   ΔΣ_SEX(m) = −Σ_{i occ} Σ_α w_α M[(α,m,i)]²   (w_α = 1/λ_α(0) − 1)
 ///   Σ_COH(m)  = +½ Σ_{p all} Σ_α w_α M[(α,m,p)]²
 ///
+/// One entry per row `mo_b` holds (entry `r` is active MO
+/// `mo_b.rows.start + r`, see [`MoB::row_of`]); the sums over `i` and `p`
+/// run over every active MO.
+///
 /// Independent per m_idx (each (delta_sex[m_idx], coh[m_idx]) pair is
 /// written exactly once) — parallelize over m_idx, order-preserving
 /// par_iter + collect (no reduction, bit-identical by construction). No
@@ -333,6 +354,7 @@ pub(crate) fn cohsex_pieces(
 ) -> (Array1<f64>, Array1<f64>) {
     let t = crate::timing::Stage::start("gw:cohsex_pieces");
     let n_act = mo_b.n_act;
+    let n_rows = mo_b.n_rows();
     let n_occ = mo_b.n_occ_act;
     let m_modes = w_static.len();
     const PAR_ROWS_THRESHOLD: usize = 8;
@@ -358,14 +380,14 @@ pub(crate) fn cohsex_pieces(
         }
         (delta_sex, coh)
     };
-    let pieces: Vec<(f64, f64)> = if n_act >= PAR_ROWS_THRESHOLD {
+    let pieces: Vec<(f64, f64)> = if n_rows >= PAR_ROWS_THRESHOLD {
         use rayon::prelude::*;
-        (0..n_act).into_par_iter().map(compute_one).collect()
+        (0..n_rows).into_par_iter().map(compute_one).collect()
     } else {
-        (0..n_act).map(compute_one).collect()
+        (0..n_rows).map(compute_one).collect()
     };
-    let mut delta_sex = Array1::<f64>::zeros(n_act);
-    let mut coh = Array1::<f64>::zeros(n_act);
+    let mut delta_sex = Array1::<f64>::zeros(n_rows);
+    let mut coh = Array1::<f64>::zeros(n_rows);
     for (m_idx, (ds, c)) in pieces.into_iter().enumerate() {
         delta_sex[m_idx] = ds;
         coh[m_idx] = c;
@@ -434,10 +456,11 @@ pub fn run_cohsex(
             )));
         }
         let m_loc = mo_abs - first_act;
+        let row = mo_b.row_of(m_loc)?;
         eps_mf[idx] = mo_b.eps_act[m_loc];
-        sx_out[idx] = sigma_x_all[m_loc];
-        let dsex = delta_sigma_sex[m_loc];
-        let scoh = sigma_coh[m_loc];
+        sx_out[idx] = sigma_x_all[row];
+        let dsex = delta_sigma_sex[row];
+        let scoh = sigma_coh[row];
         sc_out[idx] = dsex + scoh;
         eps_qp[idx] = eps_mf[idx] + sc_out[idx];
         // KS reference: static Σ_x − v_xc. Skipped entirely (not "+ 0.0") for

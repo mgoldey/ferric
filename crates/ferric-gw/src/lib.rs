@@ -105,6 +105,15 @@ pub struct GwConfig {
     pub method: GwMethod,
     /// Range of MOs (absolute indices into the full MO set) for which to
     /// compute quasiparticle energies. Defaults to {HOMO-2..LUMO+2}.
+    ///
+    /// evGW₀ and evGW update the orbital energies of THESE states only: every
+    /// other state keeps its mean-field energy in G (and, for evGW, in the χ₀
+    /// of W) at every outer iteration. A wider window therefore changes the
+    /// evGW₀/evGW energies of the states inside the default one.
+    ///
+    /// The dressed RI tensor and its projection onto W are built for these
+    /// rows only (`mo_b::build_window_b`); the sums over intermediate states
+    /// still run over every active MO.
     pub qp_mos: Option<std::ops::Range<usize>>,
     /// Max evGW outer iterations (ignored for G0W0/COHSEX).
     pub max_ev_iter: usize,
@@ -387,7 +396,7 @@ pub fn run_u_gw(
         ..gw_cfg.clone()
     };
     let t = timing::Stage::start("ugw:mo_b(both spins)");
-    let mo_b_pair = mo_b::build_full_b_both_spins(
+    let mo_b_pair = mo_b::build_window_b_both_spins(
         mol,
         obs,
         dfbs,
@@ -395,6 +404,7 @@ pub fn run_u_gw(
         scf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
+        qp_range.clone(),
     );
     t.end();
     let (mo_b_a, mo_b_b) = mo_b_pair?;
@@ -555,9 +565,10 @@ pub fn run_gw(
         ..gw_cfg.clone()
     };
 
-    // 2. Build dressed B̃ tensor over ALL (m,n) MO pairs needed for Σ.
+    // 2. Build the dressed B̃ tensor for the pairs (m, n) Σ reads: m in the
+    //    quasiparticle window, n over every active MO.
     let t = timing::Stage::start("gw:mo_b");
-    let mo_b = mo_b::build_full_b(
+    let mo_b = mo_b::build_window_b(
         mol,
         obs,
         dfbs,
@@ -565,6 +576,7 @@ pub fn run_gw(
         rhf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
+        qp_range.clone(),
     );
     t.end();
     let mo_b = mo_b?;

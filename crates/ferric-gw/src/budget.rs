@@ -26,7 +26,13 @@ const F64_BYTES: usize = 8;
 /// for the whole method (`MoB` is passed by reference into every Σ driver and
 /// every evGW outer iteration).
 pub fn b_full_bytes(naux: usize, n_act: usize) -> usize {
-    naux.saturating_mul(n_act)
+    b_full_rows_bytes(naux, n_act, n_act)
+}
+
+/// `b_full` restricted to `n_rows` rows (the quasiparticle window):
+/// `(naux, n_rows, n_act)` f64 (`mo_b::build_window_b`).
+pub fn b_full_rows_bytes(naux: usize, n_rows: usize, n_act: usize) -> usize {
+    naux.saturating_mul(n_rows)
         .saturating_mul(n_act)
         .saturating_mul(F64_BYTES)
 }
@@ -36,8 +42,14 @@ pub fn b_full_bytes(naux: usize, n_act: usize) -> usize {
 /// `m_modes == naux` at the default full rank (`trunc_thresh = 0`), so this is
 /// the same size as [`b_full_bytes`] unless truncation is on.
 pub fn m_proj_bytes(m_modes: usize, n_act: usize) -> usize {
+    m_proj_rows_bytes(m_modes, n_act, n_act)
+}
+
+/// `m_proj` projected from a `b_full` of `n_rows` rows:
+/// `(m_modes, n_rows, n_act)` f64.
+pub fn m_proj_rows_bytes(m_modes: usize, n_rows: usize, n_act: usize) -> usize {
     m_modes
-        .saturating_mul(n_act)
+        .saturating_mul(n_rows)
         .saturating_mul(n_act)
         .saturating_mul(F64_BYTES)
 }
@@ -75,6 +87,15 @@ pub fn projection_peak_bytes_both_spins(
 ) -> usize {
     projection_peak_bytes(m_modes, n_act_a, naux)
         .saturating_add(projection_peak_bytes(m_modes, n_act_b, naux))
+}
+
+/// Bytes of the evGW₀ screened-element cache: one `(n_act, n_quad)` matrix per
+/// QP state (`sigma::ScreenedCache`).
+pub fn screened_cache_bytes(n_states: usize, n_act: usize, n_quad: usize) -> usize {
+    n_states
+        .saturating_mul(n_act)
+        .saturating_mul(n_quad)
+        .saturating_mul(F64_BYTES)
 }
 
 /// The dense BSE/TDHF `A` (and, off-TDA, `B`) matrices, shape `(nov, nov)`.

@@ -29,8 +29,16 @@ use ndarray::{s, Array2, Array3};
 /// `mo_b.eps_act.clone()`), and the type is not used outside this crate.
 #[derive(Debug)]
 pub struct MoB {
-    /// Shape (naux, n_act, n_act). `b_full[(P, m, n)] = Σ_Q V^{-1/2}_{PQ} (Q|mn)`.
+    /// Shape (naux, rows.len(), n_act):
+    /// `b_full[(P, r, n)] = Σ_Q V^{-1/2}_{PQ} (Q|mn)` with `m = rows.start + r`
+    /// (active-MO indices). [`build_full_b`] keeps every row; the Σ drivers
+    /// build only the quasiparticle window's rows ([`build_window_b`]), since
+    /// Σ_x, Σ_c and COHSEX of state `m` read row `m` alone (the sums over `n`
+    /// run along the second axis, which always spans every active MO).
     pub b_full: Array3<f64>,
+    /// The active-MO rows `b_full` holds (`0..n_act` for a full build). Map an
+    /// active index to its row with [`MoB::row_of`].
+    pub rows: std::ops::Range<usize>,
     /// V^{-1/2}, shape (naux, naux). Same as `RpaIntermediates.v_inv_sqrt`.
     pub v_inv_sqrt: Array2<f64>,
     /// Number of auxiliary (RI) basis functions; leading dimension of `b_full`.
@@ -78,11 +86,12 @@ pub struct MoB {
 /// walking into the allocator.
 fn charge_b_full(
     naux: usize,
+    n_rows: usize,
     n_act: usize,
 ) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
     ferric_core::memory::pool::reserve_global(
-        &format!("GW dressed MO tensor b_full ({naux}x{n_act}x{n_act})"),
-        crate::budget::b_full_bytes(naux, n_act),
+        &format!("GW dressed MO tensor b_full ({naux}x{n_rows}x{n_act})"),
+        crate::budget::b_full_rows_bytes(naux, n_rows, n_act),
     )
 }
 
@@ -110,9 +119,10 @@ impl MoB {
         n_occ_act: usize,
         eps_act: Vec<f64>,
     ) -> Result<Self, FerricError> {
-        let _charge = charge_b_full(naux, n_act)?;
+        let _charge = charge_b_full(naux, n_act, n_act)?;
         Ok(Self {
             b_full,
+            rows: 0..n_act,
             v_inv_sqrt,
             naux,
             n_act,
@@ -124,12 +134,32 @@ impl MoB {
     }
 }
 
+impl MoB {
+    /// Number of rows `b_full` holds.
+    pub fn n_rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The `b_full` (and `m_proj`) row of active MO `m_loc`, or an error
+    /// naming it when the build did not keep that row.
+    pub fn row_of(&self, m_loc: usize) -> Result<usize, FerricError> {
+        if self.rows.contains(&m_loc) {
+            Ok(m_loc - self.rows.start)
+        } else {
+            Err(FerricError::General(format!(
+                "GW: active MO {m_loc} is outside the rows {:?} the dressed MO tensor was \
+                 built for (the quasiparticle window)",
+                self.rows
+            )))
+        }
+    }
+}
+
 /// Peak resident bytes of a dressed MO tensor `b_full` of shape
 /// (naux, n_act, n_act). Used for the pre-allocation budget guard.
+#[cfg(test)]
 fn b_full_bytes(naux: usize, n_act: usize) -> usize {
-    naux.saturating_mul(n_act)
-        .saturating_mul(n_act)
-        .saturating_mul(8)
+    crate::budget::b_full_bytes(naux, n_act)
 }
 
 /// Fail-fast if the requested `b_full` allocation exceeds the memory budget.
@@ -145,8 +175,19 @@ fn b_full_bytes(naux: usize, n_act: usize) -> usize {
 /// (~0.8× available RAM) instead, so a job pinned to 4 GB would be gated at ~18 GB
 /// on a 23 GB box and the pin would do nothing (see also
 /// `ferric_rpa::properties::pdep_polarizability_static`).
+#[cfg(test)]
 fn guard_b_full(
     naux: usize,
+    n_act: usize,
+    label: &str,
+    memory_budget_bytes: Option<usize>,
+) -> Result<(), FerricError> {
+    guard_b_full_rows(naux, n_act, n_act, label, memory_budget_bytes)
+}
+
+fn guard_b_full_rows(
+    naux: usize,
+    n_rows: usize,
     n_act: usize,
     label: &str,
     memory_budget_bytes: Option<usize>,
@@ -154,7 +195,7 @@ fn guard_b_full(
     guard_b_full_at(
         ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
         naux,
-        n_act,
+        (n_rows, n_act),
         label,
     )
 }
@@ -162,13 +203,13 @@ fn guard_b_full(
 fn guard_b_full_at(
     budget: usize,
     naux: usize,
-    n_act: usize,
+    (n_rows, n_act): (usize, usize),
     label: &str,
 ) -> Result<(), FerricError> {
-    let need = b_full_bytes(naux, n_act);
+    let need = crate::budget::b_full_rows_bytes(naux, n_rows, n_act);
     if need > budget {
         return Err(FerricError::General(format!(
-            "{label}: dressed MO tensor b_full ({naux}×{n_act}×{n_act} f64 = \
+            "{label}: dressed MO tensor b_full ({naux}×{n_rows}×{n_act} f64 = \
              {:.2} GB) exceeds the memory budget ({:.2} GB). Reduce the active \
              space (frozen_core / smaller basis) or raise the budget.",
             need as f64 / 1e9,
@@ -188,6 +229,52 @@ pub fn build_full_b(
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
 ) -> Result<MoB, FerricError> {
+    build_restricted_b(mol, obs, dfbs, op, rhf, frozen_core, memory_budget_bytes, None)
+}
+
+/// [`build_full_b`] restricted to the rows `qp_mos` (absolute MO indices, the
+/// quasiparticle window): `b_full` is `(naux, qp_mos.len(), n_act)`. Each
+/// kept element is the one [`build_full_b`] computes, by the same streamed
+/// transform with fewer left-hand orbitals.
+///
+/// What a Σ driver needs: Σ_x, Σ_c and COHSEX of state `m` read only row `m`
+/// of `b_full` (and of the projection `m_proj` built from it), with the sums
+/// over `n` along the full second axis. BSE reads every pair and keeps
+/// [`build_full_b`].
+#[allow(clippy::too_many_arguments)]
+pub fn build_window_b(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    frozen_core: usize,
+    memory_budget_bytes: Option<usize>,
+    qp_mos: std::ops::Range<usize>,
+) -> Result<MoB, FerricError> {
+    build_restricted_b(
+        mol,
+        obs,
+        dfbs,
+        op,
+        rhf,
+        frozen_core,
+        memory_budget_bytes,
+        Some(qp_mos),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_restricted_b(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    frozen_core: usize,
+    memory_budget_bytes: Option<usize>,
+    qp_mos: Option<std::ops::Range<usize>>,
+) -> Result<MoB, FerricError> {
     if !matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General(
             "build_full_b: closed-shell only — use build_full_b_spin for U/RO/UKS".into(),
@@ -204,6 +291,7 @@ pub fn build_full_b(
         nocc_total,
         frozen_core,
         memory_budget_bytes,
+        qp_mos,
     )
 }
 
@@ -253,6 +341,7 @@ pub fn build_full_b_spin(
         nocc,
         frozen_core,
         memory_budget_bytes,
+        None,
     )
 }
 
@@ -266,6 +355,7 @@ fn build_full_b_with_mos(
     nocc_total: usize,
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
+    qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<MoB, FerricError> {
     let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
@@ -291,6 +381,7 @@ fn build_full_b_with_mos(
         nocc_total,
         frozen_core,
         memory_budget_bytes,
+        qp_mos,
     )
 }
 
@@ -306,6 +397,7 @@ fn build_full_b_with_mos(
 /// to this function's former `(naux, cblk)` column-panel temp at typical
 /// scales — in both cases dwarfed by the one big buffer the guard actually
 /// accounts for) — so the documented peak-memory bound is unchanged.
+#[allow(clippy::too_many_arguments)]
 fn build_mo_b_from_source(
     ao_src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
@@ -314,6 +406,7 @@ fn build_mo_b_from_source(
     nocc_total: usize,
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
+    qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<MoB, FerricError> {
     let nbas = ao_src.nao();
     let nmo = nbas;
@@ -340,7 +433,26 @@ fn build_mo_b_from_source(
     // unbudgeted path, where the pool below is inert. Deleting it in favour of
     // the pool would RELAX the guard for every caller that does not install a
     // pool -- which today is every caller except the CLI.
-    guard_b_full(naux, n_act, "build_full_b", memory_budget_bytes)?;
+    // The kept rows, as active-MO indices (`None`: all of them).
+    let rows = match qp_mos {
+        None => 0..n_act,
+        Some(r) => {
+            if r.start < frozen_core {
+                return Err(FerricError::General(format!(
+                    "qp_mos index {} is in the frozen-core block",
+                    r.start
+                )));
+            }
+            if r.end > nmo || r.start > r.end {
+                return Err(FerricError::General(format!(
+                    "build_window_b: qp_mos {r:?} is not a range of the {nmo} MOs"
+                )));
+            }
+            (r.start - frozen_core)..(r.end - frozen_core)
+        }
+    };
+    let n_rows = rows.len();
+    guard_b_full_rows(naux, n_rows, n_act, "build_full_b", memory_budget_bytes)?;
 
     // Now debit the SHARED ledger, BEFORE the allocation below (brief rule 5:
     // answer "does this fit?" before walking into the allocator, not after).
@@ -358,23 +470,27 @@ fn build_mo_b_from_source(
     // orientation difference from the ferric-rpa starvation bug, where the
     // mandatory integrals plane asked AFTER an optional one; here it asks
     // FIRST, so the correct action is to subtract nothing.
-    let charge = charge_b_full(naux, n_act)?;
+    let charge = charge_b_full(naux, n_rows, n_act)?;
 
     let c_act = c.slice(s![.., frozen_core..nmo]).to_owned();
+    // Left-hand orbitals: the kept rows only. Each kept element is the same
+    // contraction as in the full square (`c_left` narrower, same streaming).
+    let c_rows = c_act.slice(s![.., rows.clone()]).to_owned();
 
     let t = crate::timing::Stage::start("gw:mo_b:transform+dress");
     let b_flat = with_blas_threads(opt_in_blas_threads(), || {
-        ferric_mp2::rimp2::stream_dressed_mo_band(ao_src, v_inv_sqrt, &c_act, &c_act, None)
+        ferric_mp2::rimp2::stream_dressed_mo_band(ao_src, v_inv_sqrt, &c_rows, &c_act, None)
     })?;
     t.end();
     let b_full = b_flat
-        .into_shape_with_order((naux, n_act, n_act))
+        .into_shape_with_order((naux, n_rows, n_act))
         .map_err(|e| FerricError::General(format!("build_full_b reshape: {e}")))?;
 
     let eps_act = eps_full[frozen_core..nmo].to_vec();
 
     Ok(MoB {
         b_full,
+        rows,
         v_inv_sqrt: v_inv_sqrt.clone(),
         naux,
         n_act,
@@ -395,6 +511,45 @@ pub fn build_full_b_both_spins(
     scf: &ScfResult,
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
+) -> Result<(MoB, MoB), FerricError> {
+    build_b_both_spins(mol, obs, dfbs, op, scf, frozen_core, memory_budget_bytes, None)
+}
+
+/// [`build_full_b_both_spins`] restricted to the rows `qp_mos` (absolute MO
+/// indices, shared by both spins); see [`build_window_b`].
+#[allow(clippy::too_many_arguments)]
+pub fn build_window_b_both_spins(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    scf: &ScfResult,
+    frozen_core: usize,
+    memory_budget_bytes: Option<usize>,
+    qp_mos: std::ops::Range<usize>,
+) -> Result<(MoB, MoB), FerricError> {
+    build_b_both_spins(
+        mol,
+        obs,
+        dfbs,
+        op,
+        scf,
+        frozen_core,
+        memory_budget_bytes,
+        Some(qp_mos),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_b_both_spins(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    scf: &ScfResult,
+    frozen_core: usize,
+    memory_budget_bytes: Option<usize>,
+    qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<(MoB, MoB), FerricError> {
     if matches!(scf.spin, Spin::Restricted) {
         return Err(FerricError::General(
@@ -435,6 +590,7 @@ pub fn build_full_b_both_spins(
         nocc_a,
         frozen_core,
         memory_budget_bytes,
+        qp_mos.clone(),
     )?;
     let (mos_b, eps_b_slice) = (scf.mos_b(), scf.eps_b());
     let mo_b_b = build_mo_b_from_source(
@@ -445,6 +601,7 @@ pub fn build_full_b_both_spins(
         nocc_b,
         frozen_core,
         memory_budget_bytes,
+        qp_mos,
     )?;
     Ok((mo_b_a, mo_b_b))
 }
@@ -505,6 +662,7 @@ mod tests {
             nocc_total,
             frozen_core,
             None,
+            None,
         )
         .unwrap();
 
@@ -519,6 +677,7 @@ mod tests {
             &eps,
             nocc_total,
             frozen_core,
+            None,
             None,
         )
         .unwrap();
@@ -598,8 +757,8 @@ mod tests {
         // 100 aux × 50² act × 8 B = 2 MB.
         let need = b_full_bytes(100, 50);
         assert_eq!(need, 100 * 50 * 50 * 8);
-        assert!(guard_b_full_at(need, 100, 50, "test").is_ok());
-        let err = guard_b_full_at(need - 1, 100, 50, "test").unwrap_err();
+        assert!(guard_b_full_at(need, 100, (50, 50), "test").is_ok());
+        let err = guard_b_full_at(need - 1, 100, (50, 50), "test").unwrap_err();
         let msg = format!("{err}");
         // The message says "the memory budget" rather than naming
         // `FERRIC_ERI3_BUDGET_GB`, because the ceiling is not env-only:
