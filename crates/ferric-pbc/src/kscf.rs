@@ -343,6 +343,21 @@ pub fn solve_krhf_keep(
     mesh: &KPointMesh,
     cfg: &KRhfConfig,
 ) -> Result<(KScfResult, KRetained), FerricError> {
+    solve_krhf_keep_with_guess(cell, prep, aux, mesh, cfg, None)
+}
+
+/// [`solve_krhf_keep`] from a starting density `dm0` (one `D(k)` per mesh
+/// point, occupation 2, e.g. the converged densities of the previous geometry
+/// of an optimisation; [`solve_krhf_injected_with_guess`]). `None` is bitwise
+/// [`solve_krhf_keep`].
+pub fn solve_krhf_keep_with_guess(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: Option<&PreparedBasis>,
+    mesh: &KPointMesh,
+    cfg: &KRhfConfig,
+    dm0: Option<&[Array2<Complex64>]>,
+) -> Result<(KScfResult, KRetained), FerricError> {
     match (cfg.jk, aux) {
         (KJkKind::Dense, Some(_)) => {
             return Err(FerricError::General(
@@ -376,7 +391,7 @@ pub fn solve_krhf_keep(
                 jk: Box::new(eri.jk_builder()),
             };
             let clock = StageClock::start();
-            let r = solve_krhf_injected(cell, mesh, &cfg.scf, inj)?;
+            let r = solve_krhf_injected_with_guess(cell, mesh, &cfg.scf, inj, dm0)?;
             timings.stop("k SCF", &clock);
             (r, KRetainedJk::Dense(eri))
         }
@@ -392,7 +407,7 @@ pub fn solve_krhf_keep(
                 jk: Box::new(gdf.jk_builder()),
             };
             let clock = StageClock::start();
-            let r = solve_krhf_injected(cell, mesh, &cfg.scf, inj)?;
+            let r = solve_krhf_injected_with_guess(cell, mesh, &cfg.scf, inj, dm0)?;
             timings.stop("k SCF", &clock);
             (r, KRetainedJk::RsGdf(gdf))
         }

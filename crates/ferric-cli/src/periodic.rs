@@ -56,11 +56,15 @@ use ferric_pbc::{
 use ferric_pbc::{
     kpoint_rhf_gradient, kpoint_rohf_gradient, kpoint_rohf_stress, kpoint_roks_gradient,
     kpoint_roks_stress, kpoint_uhf_gradient, kpoint_uks_gradient, kpoint_uks_stress,
-    solve_krhf_keep, solve_krks_keep, solve_krohf, solve_krohf_keep, solve_kroks, solve_kroks_keep,
+    solve_krohf, solve_krohf_keep, solve_kroks, solve_kroks_keep,
     solve_kuhf_keep, solve_kuks, solve_kuks_keep, KGradConfig, KRetained, KUksConfig,
     KUksGradConfig, KUksStressConfig,
 };
 use ferric_scf::result::ScfResult;
+use std::cell::RefCell;
+
+/// One `D(k)` of a k-point SCF.
+type KDensity = ndarray::Array2<num_complex::Complex64>;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::screening::SchwarzBounds;
 
@@ -1680,6 +1684,62 @@ struct KDerivCtx<'a> {
     plan: &'a PeriodicPlan,
     s: &'a Setup,
     mesh: KPointMesh,
+    /// The optimizer's warm start (k-point RHF / RKS), `None` = core guess.
+    warm: Option<&'a RefCell<KWarmStart>>,
+}
+
+/// What a k-point starting density must match to be reused: the route, the
+/// mesh (size and centring), the basis (function count and the atoms it sits
+/// on, in order) and the electron count and spin. The atom positions (and in
+/// a cell relaxation the lattice) are what the optimizer moves, so they are
+/// not part of it.
+#[derive(Clone, PartialEq)]
+struct KWarmKey {
+    route: PeriodicRoute,
+    kmesh: Option<([usize; 3], MeshCentring)>,
+    nao: usize,
+    symbols: Vec<String>,
+    nelec: i32,
+    multiplicity: usize,
+}
+
+impl KWarmKey {
+    fn of(plan: &PeriodicPlan, s: &Setup) -> Self {
+        let mol = s.cell.mol();
+        KWarmKey {
+            route: plan.route,
+            kmesh: plan.kmesh,
+            nao: s.prep.nbasis(),
+            symbols: mol.atoms.iter().map(|a| a.symbol.clone()).collect(),
+            nelec: mol.nelec(),
+            multiplicity: mol.multiplicity,
+        }
+    }
+}
+
+/// The converged `D(k)` of the previous step of a k-point optimization,
+/// handed to the next step's SCF as its starting density (k-point RHF and
+/// RKS: `solve_krhf_keep_with_guess` / `solve_krks_keep_with_guess`). The
+/// converged answer does not depend on the start (the SCF thresholds are
+/// unchanged); only the iteration count does. A density stored under another
+/// [`KWarmKey`] is ignored, and a warm-started SCF that fails to converge is
+/// re-run from the core guess before anything is reported.
+#[derive(Default)]
+struct KWarmStart {
+    last: Option<(KWarmKey, Vec<KDensity>)>,
+}
+
+impl KWarmStart {
+    fn guess(&self, key: &KWarmKey) -> Option<&[KDensity]> {
+        match &self.last {
+            Some((k, dm)) if k == key => Some(dm),
+            _ => None,
+        }
+    }
+
+    fn store(&mut self, key: KWarmKey, dm: Vec<KDensity>) {
+        self.last = Some((key, dm));
+    }
 }
 
 impl KDerivCtx<'_> {
@@ -1751,6 +1811,35 @@ impl KDerivCtx<'_> {
         self.plan.functional.as_deref().unwrap_or("LDA")
     }
 
+    /// Run `solve(dm0)` from the warm start's density for this problem (if
+    /// any), falling back to the core guess (`solve(None)`) when the warm run
+    /// does not converge (`converged` false or a `Convergence` error); a
+    /// converged result's densities (`densities`) are stored for the next step.
+    fn warm_solve<R>(
+        &self,
+        solve: impl Fn(Option<&[KDensity]>) -> Result<R, FerricError>,
+        converged: impl Fn(&R) -> bool,
+        densities: impl Fn(&R) -> &[KDensity],
+    ) -> Result<R, FerricError> {
+        let Some(warm) = self.warm else {
+            return solve(None);
+        };
+        let key = KWarmKey::of(self.plan, self.s);
+        let warm_run = {
+            let w = warm.borrow();
+            w.guess(&key).map(|dm0| solve(Some(dm0)))
+        };
+        let r = match warm_run {
+            Some(Ok(r)) if converged(&r) => r,
+            Some(Ok(_)) | Some(Err(FerricError::Convergence(_))) | None => solve(None)?,
+            Some(Err(e)) => return Err(e),
+        };
+        if converged(&r) {
+            warm.borrow_mut().store(key, densities(&r).to_vec());
+        }
+        Ok(r)
+    }
+
     /// A non-converged SCF: an error when a force was asked (a gradient at a
     /// non-stationary density is meaningless), else the `not_converged` report.
     fn unconverged(
@@ -1770,7 +1859,20 @@ impl KDerivCtx<'_> {
 fn k_derivs_rhf(x: &KDerivCtx<'_>, want: Want) -> Result<KStressRun, FerricError> {
     let (plan, s) = (x.plan, x.s);
     let c = krhf_config(plan, s);
-    let (r, kept) = solve_krhf_keep(&s.cell, &s.prep, s.aux.as_ref(), &x.mesh, &c)?;
+    let (r, kept) = x.warm_solve(
+        |dm0| {
+            ferric_pbc::kscf::solve_krhf_keep_with_guess(
+                &s.cell,
+                &s.prep,
+                s.aux.as_ref(),
+                &x.mesh,
+                &c,
+                dm0,
+            )
+        },
+        |(r, _)| r.converged,
+        |(r, _)| &r.densities,
+    )?;
     if !r.converged {
         return x.unconverged(want, "k-point RHF", r.energy, r.iterations);
     }
@@ -1883,7 +1985,20 @@ fn k_derivs_rks(x: &KDerivCtx<'_>, want: Want) -> Result<KStressRun, FerricError
         x.check_functional(DerivSpin::Restricted)?;
     }
     // `solve_krks_keep` itself errors on a non-converged SCF.
-    let (r, kept) = solve_krks_keep(&s.cell, &s.prep, s.aux.as_ref(), &x.mesh, &c)?;
+    let (r, kept) = x.warm_solve(
+        |dm0| {
+            ferric_pbc::kdft::solve_krks_keep_with_guess(
+                &s.cell,
+                &s.prep,
+                s.aux.as_ref(),
+                &x.mesh,
+                &c,
+                dm0,
+            )
+        },
+        |(r, _)| r.scf.converged,
+        |(r, _)| &r.scf.densities,
+    )?;
     if !r.scf.converged {
         return x.unconverged(want, "k-point RKS", r.scf.energy, r.scf.iterations);
     }
@@ -2128,6 +2243,17 @@ fn k_derivs_ro(x: &KDerivCtx<'_>, want: Want) -> Result<KStressRun, FerricError>
 /// The k-point SCF of the route (through the retained hcore and J/K) and the
 /// force and/or stress `want` asks of it: ONE SCF however many are asked.
 fn k_derivs(plan: &PeriodicPlan, s: &Setup, want: Want) -> Result<KStressRun, FerricError> {
+    k_derivs_warm(plan, s, want, None)
+}
+
+/// [`k_derivs`] with an optimizer's warm start ([`KWarmStart`]; read and
+/// refreshed by the k-point RHF and RKS routes, ignored by the others).
+fn k_derivs_warm(
+    plan: &PeriodicPlan,
+    s: &Setup,
+    want: Want,
+    warm: Option<&RefCell<KWarmStart>>,
+) -> Result<KStressRun, FerricError> {
     let Some((n, c)) = plan.kmesh else {
         return Err(FerricError::General(
             "internal: k-point derivatives without kmesh".into(),
@@ -2137,8 +2263,9 @@ fn k_derivs(plan: &PeriodicPlan, s: &Setup, want: Want) -> Result<KStressRun, Fe
         plan,
         s,
         mesh: KPointMesh::new(&s.cell, n, c)?,
+        warm,
     };
-    match plan.route {
+    let run = match plan.route {
         PeriodicRoute::Rhf => k_derivs_rhf(&x, want),
         PeriodicRoute::Uhf => k_derivs_uhf(&x, want),
         PeriodicRoute::Rks => k_derivs_rks(&x, want),
@@ -2149,7 +2276,17 @@ fn k_derivs(plan: &PeriodicPlan, s: &Setup, want: Want) -> Result<KStressRun, Fe
             other.label(),
             if want.force { "force" } else { "stress" }
         ))),
+    };
+    if let (Ok(r), true) = (&run, ferric_core::timing::enabled()) {
+        // Opt-in (FERRIC_TIMING) record of each derivative run's SCF.
+        eprintln!(
+            "[timing] k-point derivative run: {} SCF iterations = {:?} (warm start {})",
+            r.label,
+            r.iterations,
+            if warm.is_some() { "on" } else { "off" }
+        );
     }
+    run
 }
 
 fn k_stress(plan: &PeriodicPlan, s: &Setup) -> Result<KStressRun, FerricError> {
@@ -2260,11 +2397,11 @@ fn run_kstress(
 /// k-point energy and analytic force of one geometry, through the hcore
 /// output and J/K object the SCF ran on (`solve_k*_keep`). The SCF must
 /// converge: a force at a non-stationary density is meaningless.
-fn k_energy_and_gradient(
-    plan: &PeriodicPlan,
-    s: &Setup,
-) -> Result<(f64, ndarray::Array2<f64>), FerricError> {
-    force_of(k_derivs(plan, s, Want::FORCE)?)
+/// The k-point optimizer's warm start: on unless `[optimize] scf_warm_start
+/// = false` (the molecular default; `periodic_plan` refuses an explicit
+/// `true`, which therefore never reaches here).
+fn k_warm_start(cfg: &Config) -> Option<RefCell<KWarmStart>> {
+    (cfg.optimize.scf_warm_start != Some(false)).then(RefCell::default)
 }
 
 // ───────────────────────────────────── k-point open-shell KS / ROHF ──
@@ -3366,10 +3503,11 @@ fn run_periodic_optimize(
     };
     // Every evaluated (x, dE/dR), to print the gradient at the returned x.
     let mut evaluated: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
+    let warm = k_warm_start(cfg);
     let energy_and_gradient = |x: &[f64]| -> Result<(f64, Vec<f64>), FerricError> {
         let st = setup_at(plan, s, at(x))?;
         let (e, g) = if plan.kmesh.is_some() {
-            k_energy_and_gradient(plan, &st)?
+            force_of(k_derivs_warm(plan, &st, Want::FORCE, warm.as_ref())?)?
         } else {
             gamma_energy_and_gradient(plan, &st)?
         };
@@ -3534,7 +3672,6 @@ fn run_periodic_cell_relax(
 ) -> Result<(Outcome, Option<OptimizeInfo>), CliError> {
     use ferric_pbc::cellopt::{antisymmetric_max, CellCoords};
     use ferric_scf::optimize::{optimize_coordinates_until, CoordSystem, OptimizeConfig};
-    use std::cell::RefCell;
     let (initial_hessian, trust_update) = cfg.optimize.search_options()?;
     let opt_config = OptimizeConfig {
         initial_hessian,
@@ -3580,6 +3717,7 @@ fn run_periodic_cell_relax(
         None
     };
     let evaluated: RefCell<Vec<CellEval>> = RefCell::new(Vec::new());
+    let warm = k_warm_start(cfg);
     let energy_and_gradient = |x: &[f64]| -> Result<(f64, Vec<f64>), FerricError> {
         let at = cc.physical(x)?;
         let mut mol = base.clone();
@@ -3615,7 +3753,7 @@ fn run_periodic_cell_relax(
             })?;
         }
         let run = if plan.kmesh.is_some() {
-            k_derivs(&plan_x, &st, Want::BOTH)?
+            k_derivs_warm(&plan_x, &st, Want::BOTH, warm.as_ref())?
         } else {
             gamma_derivs(&plan_x, &st, Want::BOTH)?
         };
@@ -3838,4 +3976,47 @@ fn run_periodic_cell_relax(
         },
         Some(info),
     ))
+}
+
+#[cfg(test)]
+mod warm_start_tests {
+    use super::*;
+
+    fn key() -> KWarmKey {
+        KWarmKey {
+            route: PeriodicRoute::Rhf,
+            kmesh: Some(([1, 1, 3], MeshCentring::Gamma)),
+            nao: 2,
+            symbols: vec!["H".into(), "H".into()],
+            nelec: 2,
+            multiplicity: 1,
+        }
+    }
+
+    /// The stored density is handed back only for the same problem identity
+    /// (route, mesh, basis size and atoms, electrons, spin); any difference
+    /// starts from the core guess.
+    #[test]
+    fn a_warm_start_is_ignored_when_the_problem_identity_differs() {
+        let mut w = KWarmStart::default();
+        assert!(w.guess(&key()).is_none());
+        w.store(key(), vec![KDensity::zeros((2, 2)); 3]);
+        assert_eq!(w.guess(&key()).map(<[KDensity]>::len), Some(3));
+        let variants: [fn(&mut KWarmKey); 6] = [
+            |k| k.route = PeriodicRoute::Rks,
+            |k| k.kmesh = Some(([1, 1, 2], MeshCentring::Gamma)),
+            |k| k.kmesh = Some(([1, 1, 3], MeshCentring::MonkhorstPack)),
+            |k| k.nao = 4,
+            |k| k.symbols[1] = "He".into(),
+            |k| k.nelec = 4,
+        ];
+        for f in variants {
+            let mut k = key();
+            f(&mut k);
+            assert!(w.guess(&k).is_none());
+        }
+        let mut k = key();
+        k.multiplicity = 3;
+        assert!(w.guess(&k).is_none());
+    }
 }
