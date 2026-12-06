@@ -765,7 +765,7 @@ fn evaluate_point(
 /// arbitrary).
 ///
 /// The `b_full`/`t2` allocation is guarded by the CALLER, with
-/// `check_b_full_and_t2_alloc` and the pool charge.
+/// `charge_b_full_and_t2`.
 ///
 /// Also returns the Fock response's density `C W Cᵀ` with its J/K, built by
 /// difference from `previous_response` when [`OoJk`] does that.
@@ -794,16 +794,14 @@ fn orbital_gradient_solver_frame(
     if rss_probe {
         ferric_core::memory::warn_if_rss_over("OO-RI-MP2 b_full built", budget_bytes, 1.1);
     }
-    let naux = b_full.shape()[0];
-    let (t2, _eri_ov) = acc.time("gradient: t2 and (ia|jb)", || {
-        compute_t2_and_integrals(
+    let t2 = acc.time("gradient: t2 and (ia|jb)", || {
+        compute_t2(
             &point.b_ov_sc,
             &point.eps_sc,
             nocc,
             nvir,
             nocc_total,
             first_occ,
-            naux,
         )
     });
     let f_mo_sc = point.c_sc.t().dot(&point.f_ao).dot(&point.c_sc);
@@ -824,6 +822,26 @@ fn orbital_gradient_solver_frame(
     ]);
     let u_v = point.u_sc.slice(ndarray::s![nocc_total.., nocc_total..]);
     Ok((u_v.dot(&g_sc).dot(&u_o.t()), response_jk))
+}
+
+/// `c` (`nbas × nmo`) padded back to `nbas` columns with trailing zero
+/// columns: the SCF's lindep convention ([`crate::rimp2::retained_mo_count`]).
+fn pad_mo_columns(c: Array2<f64>, nbas: usize) -> Array2<f64> {
+    if c.ncols() >= nbas {
+        return c;
+    }
+    let mut out = Array2::<f64>::zeros((c.nrows(), nbas));
+    out.slice_mut(ndarray::s![.., ..c.ncols()]).assign(&c);
+    out
+}
+
+/// Orbital energies padded to `nbas` with the SCF's sentinel `1e6` for the
+/// zero columns [`pad_mo_columns`] adds.
+fn pad_orbital_energies(mut eps: Vec<f64>, nbas: usize) -> Vec<f64> {
+    if eps.len() < nbas {
+        eps.resize(nbas, 1e6);
+    }
+    eps
 }
 
 /// The antisymmetric `(nmo, nmo)` matrix with `x` (shape `(nvir, nocc)`) in
@@ -964,9 +982,9 @@ fn fock_response_gradient(
 /// `PAR_DENSITY_PAIRS_THRESHOLD` (ferric-scf/src/pairs.rs).
 const PAR_T2_ELEMENT_THRESHOLD: usize = 4096;
 
-/// Fail-fast pre-flight guard for the **full-MO** `b_full` tensor
-/// [`compute_b_full_mo_with`] builds each OO-MP2 macro-iteration, plus the
-/// co-resident `(nov, nov)` t2/eri_ov pair that follows it.
+/// Fail-fast pre-flight guard AND hard pool charge for the **full-MO**
+/// `b_full` tensor [`compute_b_full_mo_with`] builds at each orbital gradient,
+/// plus the co-resident `(nov, nov)` t2 buffer that follows it.
 ///
 /// # What it charges
 ///
@@ -977,37 +995,40 @@ const PAR_T2_ELEMENT_THRESHOLD: usize = 4096;
 /// parent tensor, which stays live alongside them for the whole gradient
 /// evaluation. This guard charges the parent.
 ///
-/// The t2 pair is two `nov²` buffers: [`compute_t2_and_integrals`] holds the
-/// `(ia|jb)` GEMM output (returned, and kept by the caller) and the `t2`
-/// buffer filled from it, and at peak nothing else of size `nov²` is live.
-/// `b_full` is built first and passed to `compute_orbital_gradient` after `t2`
-/// exists, so all three are co-resident. At nocc≈60/nvir≈900 (nov≈54,000) the
-/// pair is `nov²·8·2 ≈ 46.6 GB`. Callers invoke this BEFORE
-/// `compute_b_full_mo_with`.
+/// The t2 is ONE `nov²` buffer: [`compute_t2`] divides the `(ia|jb)` product
+/// in place. (It was a pair until 2026-12: `compute_t2_and_integrals` also
+/// returned the integrals, which the gradient dropped unread, so the gate
+/// charged and the process held `2·nov²`.) `b_full` is built first and passed
+/// to `compute_orbital_gradient` after `t2` exists, so both are co-resident.
+/// Callers invoke this BEFORE `compute_b_full_mo_with` and hold the returned
+/// reservation until the gradient returns.
+///
+/// HARD: `compute_b_full_mo_with` builds a dense (naux, nmo²) tensor with no
+/// blocked alternative on this path. The pool charge changes WHAT the bytes
+/// are measured against (the ledger, with the gradient intermediates charged
+/// on top inside `compute_orbital_gradient`), not whether the job can refuse.
 ///
 /// `budget_bytes` is the already-resolved
 /// [`ferric_core::memory::resolve_budget_bytes`] value, resolved once per
-/// `oo_ri_mp2` invocation. Pure arithmetic: never allocates.
-fn check_b_full_and_t2_alloc(
+/// `oo_ri_mp2` invocation.
+fn charge_b_full_and_t2(
     label: &str,
     nocc: usize,
     nvir: usize,
     naux: usize,
     nmo: usize,
     budget_bytes: usize,
-) -> Result<(), FerricError> {
+) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
     let nov = nocc.saturating_mul(nvir);
     let b_full = naux.saturating_mul(nmo).saturating_mul(nmo);
-    let t2_pair = nov.saturating_mul(nov).saturating_mul(2);
-    let peak = b_full.saturating_add(t2_pair).saturating_mul(8);
-    ferric_core::memory::check_alloc(
-        &format!(
-            "{label} (nocc={nocc}, nvir={nvir}, naux={naux}, nmo={nmo}; \
-             b_full (naux·nmo²) co-resident with t2+eri_ov_mat (nov={nov})²)"
-        ),
-        peak,
-        budget_bytes,
-    )
+    let t2 = nov.saturating_mul(nov);
+    let peak = b_full.saturating_add(t2).saturating_mul(8);
+    let label = format!(
+        "{label} (nocc={nocc}, nvir={nvir}, naux={naux}, nmo={nmo}; \
+         b_full (naux·nmo²) co-resident with t2 (nov={nov})²)"
+    );
+    ferric_core::memory::check_alloc(&label, peak, budget_bytes)?;
+    crate::rimp2::charge_mo_side(&label, peak)
 }
 
 /// Element count of the dense intermediates [`compute_orbital_gradient`]
@@ -1039,8 +1060,8 @@ fn gradient_intermediate_elems(nocc: usize, nvir: usize, naux: usize, nmo: usize
 /// Fail-fast pre-flight guard for the dense MO-space intermediates
 /// [`compute_orbital_gradient`] allocates unconditionally (see
 /// [`gradient_intermediate_elems`]). None of these is blocked, so the budget
-/// check has to happen up front. The co-resident t2 pair in the caller is guarded by
-/// [`check_b_full_and_t2_alloc`].
+/// check has to happen up front. The co-resident t2 in the caller is guarded by
+/// [`charge_b_full_and_t2`].
 ///
 /// `budget_bytes` is the already-resolved [`ferric_core::memory::resolve_budget_bytes`]
 /// value, threaded down from `oo_ri_mp2`'s once-per-call resolution. Pure arithmetic: never allocates.
@@ -1085,41 +1106,73 @@ pub fn compute_t2_and_integrals(
     first_occ: usize,
     _naux: usize,
 ) -> (Vec<f64>, Vec<f64>) {
-    let nov = nocc * nvir;
+    let eri_ov = eri_ov_product(b_flat);
+    let mut t2 = eri_ov.clone();
+    divide_by_mp2_denominators(&mut t2, eps, nocc, nvir, nocc_total, first_occ);
+    (t2, eri_ov)
+}
+
+/// The t2 amplitudes alone: [`compute_t2_and_integrals`]'s `t2`, bit for bit,
+/// in ONE `nov²` buffer (the `(ia|jb)` product is divided in place). For the
+/// callers that never read the integrals, which is every production caller.
+pub fn compute_t2(
+    b_flat: &Array2<f64>,
+    eps: &[f64],
+    nocc: usize,
+    nvir: usize,
+    nocc_total: usize,
+    first_occ: usize,
+) -> Vec<f64> {
+    let mut t2 = eri_ov_product(b_flat);
+    divide_by_mp2_denominators(&mut t2, eps, nocc, nvir, nocc_total, first_occ);
+    t2
+}
+
+/// `(ia|jb) = Σ_P b[P,ia] b[P,jb]` as a flat C-order `nov²` vector, through
+/// [`ferric_core::linalg::par_gemm`] (fixed column blocks: the bits do not
+/// depend on the thread count).
+fn eri_ov_product(b_flat: &Array2<f64>) -> Vec<f64> {
+    let nov = b_flat.ncols();
     let mut eri_ov_mat = Array2::<f64>::zeros((nov, nov));
     ferric_core::linalg::par_gemm(1.0, &b_flat.t(), &b_flat.view(), 0.0, &mut eri_ov_mat);
     // `zeros` is C-order, so the raw vector is `eri_ov[ia*nov + jb]`.
-    let eri_ov = eri_ov_mat.into_raw_vec_and_offset().0;
+    eri_ov_mat.into_raw_vec_and_offset().0
+}
 
-    let mut t2 = vec![0.0f64; nov * nov];
-
-    let fill_row = |ia: usize, t2_row: &mut [f64]| {
+/// `x[ia,jb] /= ε_i + ε_j − ε_a − ε_b` over a flat `nov²` buffer, in place.
+fn divide_by_mp2_denominators(
+    x: &mut [f64],
+    eps: &[f64],
+    nocc: usize,
+    nvir: usize,
+    nocc_total: usize,
+    first_occ: usize,
+) {
+    let nov = nocc * nvir;
+    let fill_row = |ia: usize, row: &mut [f64]| {
         let i = ia / nvir;
         let a = ia % nvir;
-        let base = ia * nov;
         for j in 0..nocc {
             for b in 0..nvir {
                 let jb = j * nvir + b;
                 let denom = eps[first_occ + i] + eps[first_occ + j]
                     - eps[nocc_total + a]
                     - eps[nocc_total + b];
-                t2_row[jb] = eri_ov[base + jb] / denom;
+                row[jb] /= denom;
             }
         }
     };
 
     if nov * nov < PAR_T2_ELEMENT_THRESHOLD {
         for ia in 0..nov {
-            fill_row(ia, &mut t2[ia * nov..(ia + 1) * nov]);
+            fill_row(ia, &mut x[ia * nov..(ia + 1) * nov]);
         }
     } else {
         use rayon::prelude::*;
-        t2.par_chunks_mut(nov)
+        x.par_chunks_mut(nov)
             .enumerate()
             .for_each(|(ia, row)| fill_row(ia, row));
     }
-
-    (t2, eri_ov)
 }
 
 /// Build the full relaxed 1-PDM for OO-MP2 in MO basis.
@@ -1363,7 +1416,7 @@ fn compute_orbital_gradient(
     let nmo = nocc_total + nvir;
     // Fail-fast guard on the dense intermediates the integral response and
     // the Fock response allocate unconditionally (the caller's
-    // `check_b_full_and_t2_alloc` covers b_full and the t2 pair).
+    // `charge_b_full_and_t2` covers b_full and the t2).
     check_gradient_intermediates_alloc(
         "OO-RI-MP2 gradient intermediates",
         nocc,
@@ -1377,7 +1430,7 @@ fn compute_orbital_gradient(
     // they are resident.
     //
     // This is the plane whose charge MATTERS most for composition: the caller
-    // is still holding `b_full` (naux*nmo^2) and the t2 pair when this runs,
+    // is still holding `b_full` (naux*nmo^2) and the t2 when this runs,
     // and its own guard compared THOSE against the whole ceiling. Now the two
     // sum in one ledger.
     //
@@ -1593,7 +1646,12 @@ pub fn oo_ri_mp2(
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, config.frozen_core)?;
     let first_occ = config.frozen_core;
-    let nvir = nbas - nocc_total;
+    // The SCF's retained MOs only: a lindep-filtered reference pads trailing
+    // zero columns, and carrying them made the Löwdin step (CᵀSC) singular
+    // at the first DIIS extrapolation. The optimisation runs in the
+    // `nmo`-column space and the result is padded back to `nbas` columns.
+    let nmo = crate::rimp2::retained_mo_count(rhf.mos_r())?;
+    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
     let orb = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
 
     // Resolved once per call (not per iteration): the AO-tensor budget above
@@ -1664,7 +1722,7 @@ pub fn oo_ri_mp2(
     // kept continuous across iterations (DIIS mixes successive `c`s), while
     // every energy and gradient is evaluated in the semicanonical frame of `c`
     // (see `evaluate_point` / `orbital_gradient_solver_frame`).
-    let mut c = rhf.mos_r().clone();
+    let mut c = rhf.mos_r().slice(ndarray::s![.., ..nmo]).to_owned();
     // Phase table (FERRIC_TIMING); inert otherwise.
     let mut acc = PhaseAccumulator::new().report_on_drop("OO-RI-MP2");
     let mut point = acc.time("evaluate point (HF energy + RI-MP2)", || {
@@ -1672,7 +1730,6 @@ pub fn oo_ri_mp2(
     })?;
     let mut grads = GradientState::default();
     let mut grad_norm = f64::MAX;
-    let nmo = nbas;
     let max_kappa = 0.3; // cap individual rotation angles (radians)
 
     let jk_route = jk.fitted_route().cloned();
@@ -1687,8 +1744,8 @@ pub fn oo_ri_mp2(
         converged,
         iterations,
         grad_norm,
-        mos: point.c_sc,
-        orbital_energies: point.eps_sc,
+        mos: pad_mo_columns(point.c_sc, nbas),
+        orbital_energies: pad_orbital_energies(point.eps_sc, nbas),
         jk_route: jk_route.clone(),
         hf_jk: point.hf_jk,
         response_jk,
@@ -1712,49 +1769,23 @@ pub fn oo_ri_mp2(
     };
 
     for iter in 1..=config.max_iter {
-        // Fail-fast guard BEFORE the first large allocation of the iteration.
-        //
-        // Two things are charged together because they are co-resident: the
-        // full-MO `b_full` tensor built inside the gradient helper
-        // (naux·nmo², ~16 GB at naux=2200/nmo=960) and the pair of `(nov,nov)`
-        // buffers `compute_t2_and_integrals` returns there. See
-        // `check_b_full_and_t2_alloc`.
+        // Fail-fast guard and pool charge BEFORE the first large allocation
+        // of the iteration: the full-MO `b_full` tensor built inside the
+        // gradient helper (naux·nmo², ~16 GB at naux=2200/nmo=960) and the
+        // co-resident `(nov,nov)` t2. See `charge_b_full_and_t2`. The
+        // reservation is scoped to ONE macro-iteration: `b_full` is rebuilt
+        // every iteration, so a charge that did not release would exhaust the
+        // pool on iteration two. `check_gradient_intermediates_alloc` (inside
+        // `compute_orbital_gradient`) covers the disjoint gradient
+        // intermediates and runs while these are still resident.
         let naux = dfbs.nbasis();
-        check_b_full_and_t2_alloc(
-            &format!("OO-RI-MP2 b_full/t2/eri_ov (iter {iter})"),
+        let b_full_charge = charge_b_full_and_t2(
+            &format!("OO-RI-MP2 b_full + t2 (iter {iter})"),
             nocc,
             nvir,
             naux,
             nmo,
             budget_bytes,
-        )?;
-
-        // DEBIT the shared pool for b_full + the t2 pair, before b_full
-        // allocates.
-        //
-        // The two `check_*_alloc` guards on this path cover DISJOINT subsets
-        // and their sum is never charged: this one takes `b_full + t2 +
-        // eri_ov`, and `check_gradient_intermediates_alloc` (inside
-        // `compute_orbital_gradient`) takes the gradient intermediates. The
-        // second runs while every buffer the first covers is STILL RESIDENT,
-        // so whichever asks second now sees only what the first left.
-        //
-        // The guard is scoped to ONE macro-iteration of the enclosing `loop`:
-        // `b_full` is rebuilt every iteration, so a charge that did not
-        // release would exhaust the pool on iteration two.
-        //
-        // HARD: `compute_b_full_mo_with` builds a dense (naux, nmo^2) tensor
-        // with no blocked alternative on this path, and the pre-flight
-        // immediately above already refuses the same bytes against the
-        // ceiling. This changes WHAT it is measured against, not whether it
-        // can refuse.
-        let nov_iter = nocc.saturating_mul(nvir);
-        let b_full_charge = crate::rimp2::charge_mo_side(
-            "OO-RI-MP2 b_full + t2 + eri_ov",
-            naux.saturating_mul(nmo)
-                .saturating_mul(nmo)
-                .saturating_add(nov_iter.saturating_mul(nov_iter).saturating_mul(2))
-                .saturating_mul(8),
         )?;
 
         // Orbital gradient in the solver's frame (b_full, t2 and the full 2e +
@@ -1874,19 +1905,19 @@ pub fn oo_ri_mp2(
 
         if de < config.energy_conv && iter > 1 {
             // Energy converged; recompute gradient to check convergence.
-            // Same co-resident b_full/t2/eri_ov guard as the main-loop call
-            // site above — this is a second, independent build of both, and it
-            // likewise must run BEFORE `compute_b_full_mo_with`.
-            let naux2 = dfbs.nbasis();
-            check_b_full_and_t2_alloc(
-                &format!("OO-RI-MP2 b_full/t2/eri_ov (iter {iter}, convergence recheck)"),
+            // Same co-resident b_full/t2 guard and charge as the main-loop
+            // call site above (this build used to be checked but not
+            // charged); it likewise must run BEFORE `compute_b_full_mo_with`.
+            let recheck_charge = charge_b_full_and_t2(
+                &format!("OO-RI-MP2 b_full + t2 (iter {iter}, convergence recheck)"),
                 nocc,
                 nvir,
-                naux2,
+                dfbs.nbasis(),
                 nmo,
                 budget_bytes,
             )?;
             let g2 = grads.at(&point, &ao, &jk, &orb, budget_bytes, false, &mut acc)?;
+            drop(recheck_charge);
             grad_norm = g2.iter().map(|x| x * x).sum::<f64>().sqrt();
 
             if grad_norm < config.grad_conv * 10.0 {

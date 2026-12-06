@@ -55,9 +55,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::DressedRi;
 use ferric_mp2::rimp2::active_occ;
+use ferric_mp2::worker_width::{ordered_waves, WorkerWidth};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{s, Array2, Array3};
-use rayon::prelude::*;
 
 /// How [`fno_reference`] chooses the natural virtuals to keep.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -214,8 +214,8 @@ pub fn fno_reference_raw(
 }
 
 /// Peak bytes of [`fno_reference`] for `nbas` AO functions, `naux` auxiliary
-/// functions, `no` active occupied and `nv` virtual orbitals, with `threads`
-/// rayon workers.
+/// functions, `no` active occupied and `nv` virtual orbitals, with `workers`
+/// pair-pass tasks live at once.
 ///
 /// Live for the whole call: the metric and its inverse square root, the MO
 /// coefficient blocks, and the output reference (a clone of the SCF result,
@@ -229,31 +229,55 @@ pub fn fno_reference_raw(
 ///   transpose, the eigenvectors, the eigensolver workspace (three), the kept
 ///   projector, the kept Fock matrix and its transpose, the semicanonical
 ///   rotation and the composed rotation, with two spare (fourteen `nv²`).
-fn fno_peak_bytes(nbas: usize, naux: usize, no: usize, nv: usize, threads: usize) -> usize {
+#[cfg(test)]
+fn fno_peak_bytes(nbas: usize, naux: usize, no: usize, nv: usize, workers: usize) -> usize {
+    fno_resident_bytes(nbas, naux, no, nv)
+        .saturating_add(fno_worker_bytes(nv).saturating_mul(workers.max(1).saturating_sub(1)))
+}
+
+/// The peak at one worker: everything but the extra workers' pair
+/// scratch.
+fn fno_resident_bytes(nbas: usize, naux: usize, no: usize, nv: usize) -> usize {
     let nmo = no + nv;
     let persistent = 2 * naux * naux + nbas * (no + 2 * nv) + nbas * nmo + 6 * nbas * nbas;
     let ao = naux * nbas * nbas + naux * no * nbas + naux * no * nv;
     let dress = 2 * naux * no * nv;
-    let pairs = naux * no * nv + (5 * threads + 14) * nv * nv;
+    let pairs = naux * no * nv + 19 * nv * nv;
     (persistent + ao.max(dress).max(pairs)).saturating_mul(std::mem::size_of::<f64>())
 }
 
-/// Refuse a run whose peak ([`fno_peak_bytes`]) exceeds the resolved memory
-/// budget, before anything large is allocated.
+/// One pair-pass task's scratch: `K`, `t`, `X`, its density accumulator and a
+/// rotated pair block (five `nv²`).
+fn fno_worker_bytes(nv: usize) -> usize {
+    (5 * nv * nv).saturating_mul(std::mem::size_of::<f64>())
+}
+
+/// Admit the run, or refuse it when even one pair-pass worker beside the
+/// resident planes (the peak at one worker) exceeds the resolved
+/// memory budget, before anything large is allocated. Returns the worker
+/// width the budget holds for the pair passes. Neither the verdict nor the
+/// width reads the thread count (it used to charge five `nv²` per rayon
+/// worker in this hard check, so a job admitted at one thread was refused at
+/// six).
 fn check_fno_memory(
     nbas: usize,
     naux: usize,
     no: usize,
     nv: usize,
     budget: Option<usize>,
-) -> Result<(), FerricError> {
-    let bytes = fno_peak_bytes(nbas, naux, no, nv, rayon::current_num_threads());
-    ferric_core::memory::check_alloc(
+) -> Result<WorkerWidth, FerricError> {
+    // The resident part is the one-worker peak minus that worker.
+    WorkerWidth::admit(
         &format!("FNO MP2 virtual density (nbas={nbas}, naux={naux}, no={no}, nv={nv})"),
-        bytes,
+        fno_resident_bytes(nbas, naux, no, nv).saturating_sub(fno_worker_bytes(nv)),
+        fno_worker_bytes(nv),
         ferric_core::memory::resolve_budget_bytes(budget),
     )
 }
+
+/// What [`WorkerWidth::run_width`] reports a collapse of, for the FNO pair
+/// passes.
+const FNO_PAIR_WIDTH: &str = "FNO MP2 pair-pass workers";
 
 /// The system the truncation runs on, bundled so the worker takes few arguments.
 struct Inputs<'a> {
@@ -294,7 +318,7 @@ fn fno_reference_impl(
         ));
     }
 
-    check_fno_memory(nbas, dfbs.nbasis(), no, nv, cfg.memory_budget_bytes)?;
+    let width = check_fno_memory(nbas, dfbs.nbasis(), no, nv, cfg.memory_budget_bytes)?;
 
     // Dressed RI factors B^P_ia, laid out [i][P][a] so each i is a matrix.
     let c_occ = c.slice(s![.., first_occ..nocc_total]).to_owned();
@@ -319,10 +343,26 @@ fn fno_reference_impl(
     #[cfg(not(test))]
     let exchange = 1.0;
 
-    // Pass 1: full-space MP2 energy and the virtual density.
-    let (p_sum, e_full) = (0..no)
-        .into_par_iter()
-        .map(|i| {
+    // The pair passes hold `B` and, per live task, five nv² of scratch: a
+    // soft pool charge at the width they run at (the AO tensor and the
+    // undressed factor are gone by now, and took their own charges).
+    let wave = width.run_width(FNO_PAIR_WIDTH);
+    let _pairs_charge = ferric_core::memory::pool::try_reserve_global(
+        "FNO pair passes (B + per-task scratch)",
+        (no * dfbs.nbasis() * nv)
+            .saturating_mul(std::mem::size_of::<f64>())
+            .saturating_add(fno_worker_bytes(nv).saturating_mul(wave)),
+    );
+
+    // Pass 1: full-space MP2 energy and the virtual density. At most `wave`
+    // tasks run at once; their (density, energy) partials are added in
+    // ascending i, so the result does not depend on the width or the pool.
+    let mut p_sum = Array2::<f64>::zeros((nv, nv));
+    let mut e_full = 0.0;
+    ordered_waves(
+        no,
+        wave,
+        |i| {
             let mut p = Array2::<f64>::zeros((nv, nv));
             let mut e = 0.0;
             for j in 0..no {
@@ -338,14 +378,12 @@ fn fno_reference_impl(
                 p += &x.dot(&t.t());
             }
             (p, e)
-        })
-        .reduce(
-            || (Array2::<f64>::zeros((nv, nv)), 0.0),
-            |(mut pa, ea), (pb, eb)| {
-                pa += &pb;
-                (pa, ea + eb)
-            },
-        );
+        },
+        |_, (p, e)| {
+            p_sum += &p;
+            e_full += e;
+        },
+    );
     let mut p_vv = 2.0 * &p_sum;
     // Symmetrize against accumulation order.
     let p_t = p_vv.t().to_owned();
@@ -405,18 +443,22 @@ fn fno_reference_impl(
     }
     let uw = u.dot(&w); // nv x nv_kept: canonical virtuals -> semicanonical NOs
 
-    // Pass 2: MP2 energy in the kept space.
-    let e_kept: f64 = (0..no)
-        .into_par_iter()
-        .map(|i| {
+    // Pass 2: MP2 energy in the kept space, at the same width and in the
+    // same fixed order.
+    let mut e_kept = 0.0;
+    ordered_waves(
+        no,
+        wave,
+        |i| {
             let mut e = 0.0;
             for j in 0..no {
                 let k = uw.t().dot(&pair_k(&b_ipa, i, j)).dot(&uw);
                 e += pair_energy(&k, eo[i] + eo[j], &eps_kept);
             }
             e
-        })
-        .sum();
+        },
+        |_, e| e_kept += e,
+    );
 
     // Build the truncated reference: occupied columns unchanged, then rotated
     // virtuals, then zero padding.
@@ -783,6 +825,76 @@ mod tests {
         assert!(fno_peak_bytes(101, 5, 1, 100, 1) >= 10 * 100 * 100 * 8 + 5 * 100 * 8);
         // The default budget admits the water case (the other tests run it).
         assert!(check_fno_memory(nbas, naux, 4, 19, None).is_ok());
+    }
+
+    /// The admission is a function of the shapes and the budget: the same
+    /// verdict and width on pools of 1, 3 and 6 threads, refusing exactly
+    /// below the one-worker peak. It used to charge five nv² per rayon worker
+    /// in the hard check, so a job admitted at one thread was refused at six.
+    #[test]
+    fn admission_does_not_read_the_thread_count() {
+        let (nbas, naux, no, nv) = (120usize, 400usize, 10usize, 100usize);
+        let floor = fno_peak_bytes(nbas, naux, no, nv, 1);
+        let per = fno_worker_bytes(nv);
+        for (budget, want) in [
+            (floor - 1, None),
+            (floor, Some(1)),
+            (floor + per - 1, Some(1)),
+            (floor + 5 * per, Some(6)),
+        ] {
+            for threads in [1usize, 3, 6] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                let got = pool.install(|| {
+                    check_fno_memory(nbas, naux, no, nv, Some(budget))
+                        .ok()
+                        .map(|w| w.width)
+                });
+                assert_eq!(got, want, "budget {budget} B on {threads} threads");
+            }
+        }
+        // The width-w plan is the peak at w workers.
+        assert_eq!(fno_peak_bytes(nbas, naux, no, nv, 6), floor + 5 * per);
+    }
+
+    /// A budget that admits ONE pair-pass worker gives the bits of the
+    /// unbudgeted run on a 6-thread pool: the partials are added in
+    /// ascending i at any width.
+    #[test]
+    fn a_one_worker_budget_gives_the_same_bits() {
+        let c = case();
+        let (nbas, naux) = (c.obs.nbasis(), c.dfbs.nbasis());
+        let (no, nv) = (4, nbas - 5);
+        let run = |budget: Option<usize>| {
+            let cfg = CcConfig {
+                memory_budget_bytes: budget,
+                ..cc_cfg()
+            };
+            fno_reference_raw(
+                &c.mol,
+                &c.obs,
+                &c.dfbs,
+                Operator::coulomb(),
+                &c.rhf,
+                &cfg,
+                &FnoConfig {
+                    criterion: FnoCriterion::Retained(0.99),
+                },
+            )
+            .unwrap()
+        };
+        let six = rayon::ThreadPoolBuilder::new()
+            .num_threads(6)
+            .build()
+            .unwrap();
+        let one_worker = Some(fno_peak_bytes(nbas, naux, no, nv, 1));
+        let narrow = six.install(|| run(one_worker));
+        let wide = six.install(|| run(None));
+        assert_eq!(narrow.e_mp2_full.to_bits(), wide.e_mp2_full.to_bits());
+        assert_eq!(narrow.e_mp2_kept.to_bits(), wide.e_mp2_kept.to_bits());
+        assert_eq!(narrow.nv_kept, wide.nv_kept);
     }
 
     /// Mutation tests: each injected fault must fail at least one anchor.
