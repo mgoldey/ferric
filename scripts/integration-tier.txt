@@ -60,6 +60,9 @@ ferric-mp2        mwe_mp2_planes_compose_in_one_pool
 ferric-cc         mwe_cc_planes_compose_in_one_pool
 ferric-gw         mwe_gw_planes_compose_in_one_pool
 ferric-gw         gw_stack_is_charged_for_its_life
+# Its floor moved (and the test failed unnoticed) when a DF tier-admission
+# change in another crate altered which plane refuses first.
+ferric-gw         mwe_gw_pool_is_inert_without_a_pool
 ferric-rpa        mwe_rpa_planes_compose_in_one_pool
 ferric-rpa        becke_plans_charge_the_pool
 ferric-dft        mwe_fxc_kernel_charges_the_pool
