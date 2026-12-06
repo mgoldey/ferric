@@ -46,7 +46,9 @@
 //! Under `FERRIC_TIMING` a phase table is printed to stderr (RI tensors,
 //! kernel setup, assembly / products, eigensolve, oscillator strengths).
 
-use crate::davidson::{davidson_casida, davidson_tda, DavidsonOutcome, DavidsonSettings};
+use crate::davidson::{
+    davidson_casida, davidson_casida_diagonal_amb, davidson_tda, DavidsonOutcome, DavidsonSettings,
+};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -1412,7 +1414,7 @@ fn solve_davidson(
     let out: DavidsonOutcome = match config.method {
         TddftMethod::Tda => davidson_tda(|x| op.apply_a(x, acc), &op.diag, config.n_roots, s)?,
         TddftMethod::Casida => {
-            davidson_casida(|x| op.apply_pm(x, acc), &op.diag, config.n_roots, s)?
+            casida_davidson(mix, |x| op.apply_pm(x, acc), &op.diag, config.n_roots, s)?
         }
     };
     Ok(Roots {
@@ -1456,6 +1458,27 @@ fn reserve_fxc_operator(
         blocks.saturating_mul(SingletOvFxc::block_scratch_doubles(nbf, def)),
         Lifetime::Transient,
     );
+}
+
+/// Davidson for Casida: the Hermitian `Δ^½ (A+B) Δ^½` solve
+/// ([`davidson_casida_diagonal_amb`]) when `A − B = Δ` (no exact exchange of
+/// either range: `apply_pm`'s `(A−B) x` is then `Δ x`, `diag` = Δ), else the
+/// general solve. The same eigenproblem and the same residual.
+pub(crate) fn casida_davidson<F>(
+    mix: ExchangeMix,
+    mut apply_pm: F,
+    diag: &Array1<f64>,
+    n_roots: usize,
+    settings: &DavidsonSettings,
+) -> Result<DavidsonOutcome, FerricError>
+where
+    F: FnMut(&Array2<f64>) -> Result<(Array2<f64>, Array2<f64>), FerricError>,
+{
+    if mix.c_sr == 0.0 && mix.long_range().is_none() {
+        davidson_casida_diagonal_amb(|x| apply_pm(x).map(|(p, _)| p), diag, n_roots, settings)
+    } else {
+        davidson_casida(apply_pm, diag, n_roots, settings)
+    }
 }
 
 /// The memory plan of one `run_tddft` call, against the process memory
@@ -2179,6 +2202,59 @@ mod tests {
                     == op_lean.apply_pm(&eye, &mut acc).unwrap(),
                 "{what}: (A±B) x moved"
             );
+        }
+    }
+
+    /// Pure-functional Casida through the Hermitian solve
+    /// ([`casida_davidson`]) returns the general solver's roots, water/cc-pVDZ
+    /// PBE singlet and triplet with the f_xc operator, within 1e-10 Ha at
+    /// conv_tol 1e-8 (both converged roots are within ‖r‖²/gap ≈ 1e-14 of the
+    /// operator's eigenvalues), with fewer products.
+    #[test]
+    fn hermitian_casida_equals_the_general_solve_for_pbe() {
+        let xc = Some("PBE");
+        let c = water("cc-pvdz", xc);
+        let nocc = closed_shell_nocc(&c.mol, &c.scf).unwrap();
+        let (mix, def) = resolve_response_xc(xc, None).unwrap();
+        let def = def.unwrap();
+        let space = OvSpace::new(&c.scf, nocc).unwrap();
+        let points = kernel_points(&c.mol, &AtomicGridConfig::production()).unwrap();
+        let cfg = TddftConfig::default();
+        for spin in [ResponseSpin::Singlet, ResponseSpin::Triplet] {
+            let need = RiNeed::restricted(mix, coulomb_factor(spin));
+            let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "test");
+            let mut acc = PhaseAccumulator::new();
+            let ri = build_response_tensors(
+                &c.obs, &c.dfbs, &space, mix, need, &cfg, &mut plan, &mut acc, "",
+            )
+            .unwrap();
+            let fxc = SingletOvFxc::on_points(
+                &c.mol,
+                c.obs.basis_set(),
+                &def,
+                &points,
+                spin,
+                &c.scf.density_alpha,
+                c.scf.mos_r(),
+                (0, nocc, nocc, space.nvir),
+            )
+            .unwrap();
+            let op = response_operator(&space, c.scf.eps_r(), &ri, mix, spin, Some(fxc));
+            let s = DavidsonSettings {
+                conv_tol: 1e-8,
+                ..DavidsonSettings::default()
+            };
+            let general = davidson_casida(|x| op.apply_pm(x, &mut acc), &op.diag, 5, &s).unwrap();
+            let herm = casida_davidson(mix, |x| op.apply_pm(x, &mut acc), &op.diag, 5, &s).unwrap();
+            for k in 0..5 {
+                let de = (herm.eigenvalues[k] - general.eigenvalues[k]).abs();
+                assert!(de <= 1e-10, "{spin:?} root {k}: |dW| {de:e}");
+            }
+            eprintln!(
+                "{spin:?}: products general {} hermitian {}",
+                general.products, herm.products
+            );
+            assert!(herm.products < general.products, "{spin:?}: no fewer products");
         }
     }
 

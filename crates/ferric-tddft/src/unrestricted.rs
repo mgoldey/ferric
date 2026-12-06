@@ -10,10 +10,11 @@
 //! links the spins, and the f_xc kernel `(iaσ|f_στ|jbτ)` fills all four
 //! blocks ([`ferric_dft::lr_kernel::UksOvFxc`]).
 
-use crate::davidson::{davidson_casida, davidson_tda};
+use crate::davidson::davidson_tda;
 use crate::matvec::ResponseOperator;
 use crate::tddft::{
-    build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, commit_plan,
+    build_a_matrix, build_b_matrix, build_response_tensors, casida_davidson, casida_residuals,
+    commit_plan,
     kernel_error, kernel_points, reserve_davidson, reserve_dense_response, reserve_fxc_kernel,
     reserve_response_tensors, resolve_response_xc, select_roots, solve_casida, solve_tda,
     tda_residuals, ExchangeMix, OvSpace, RiNeed, RiTensors, Roots,
@@ -356,13 +357,16 @@ fn solve_dense_u(
 fn solve_davidson_u(
     config: &TddftConfig,
     op: &UOperator<'_>,
+    mix: ExchangeMix,
     acc: &mut PhaseAccumulator,
 ) -> Result<URoots, FerricError> {
     let diag = op.diag();
     let s = &config.davidson;
     let out = match config.method {
         TddftMethod::Tda => davidson_tda(|x| op.apply_a(x, acc), &diag, config.n_roots, s)?,
-        TddftMethod::Casida => davidson_casida(|x| op.apply_pm(x, acc), &diag, config.n_roots, s)?,
+        TddftMethod::Casida => {
+            casida_davidson(mix, |x| op.apply_pm(x, acc), &diag, config.n_roots, s)?
+        }
     };
     let x = match config.method {
         TddftMethod::Tda => out.vectors.clone(),
@@ -623,7 +627,7 @@ pub(crate) fn run_unrestricted(
     let ur = match solver {
         TddftSolver::Davidson => {
             let op = u_operator(&sp, scf, &ri, mix, fxc);
-            solve_davidson_u(config, &op, &mut acc)?
+            solve_davidson_u(config, &op, mix, &mut acc)?
         }
         _ => solve_dense_u(config, &sp, scf, &ri, mix, fxc.as_ref(), &mut acc)?,
     };
