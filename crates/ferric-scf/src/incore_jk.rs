@@ -37,7 +37,10 @@
 //!   `pair(a, b) = pair(m, l)` terms the row part already has. A worker
 //!   holds at most [`K_SLAB_DOUBLES`](crate::incore_jk::K_SLAB_DOUBLES) (or `n²`) doubles. Any `D` is accepted, symmetric or not:
 //!   `K[D]_mb = Σ (m l|a b) D_la` exactly as the direct builder's 8-fold
-//!   scatter forms it.
+//!   scatter forms it. From [`PACKED_K_MIN_N`](crate::incore_jk::PACKED_K_MIN_N) functions up the same
+//!   row and column parts are summed straight from the packed row (an
+//!   `axpy` per row segment and a fixed-order dot for its mirror image),
+//!   with no slab: about four times faster at 200-280 functions.
 //!
 //! On octane / cc-pVDZ (202 functions, 12 threads, single runs) the store
 //! is 1.68 GB, half the full pair matrix; the SCF's ten J/K calls (store
@@ -106,6 +109,17 @@ pub const J_ROW_BLOCK: usize = 256;
 /// The size of one worker's K slab block, in doubles (32 KiB, an L1 data
 /// cache): a block holds [`k_l_block`]`(n)` values of `l`, `n²` doubles each.
 pub const K_SLAB_DOUBLES: usize = 4096;
+
+/// From this many functions up, K is digested straight from the packed rows
+/// ([`IncoreEri::exchange`]'s packed kernel) instead of through unpacked
+/// slabs and a GEMM. Measured on the store's `exchange` alone, 6 threads,
+/// 3 reps each, min (2026-12-05): octane / cc-pVDZ (202 functions) 0.52 s
+/// slab vs 0.133 s packed, C11 / cc-pVDZ (274) 1.85 s vs 0.433 s; the two
+/// agree to 4e-15 / 7e-15 of max|K|. Below it the slab route stays, so
+/// small-basis results (the recorded STO-3G optimizer trajectories among
+/// them) keep their bits; it is a function of `n` only, never of the
+/// machine or the thread count.
+pub const PACKED_K_MIN_N: usize = 64;
 
 /// Values of `l` per K slab block for `n` basis functions: as many as fit
 /// [`K_SLAB_DOUBLES`], at least 1 (so 1 from `n = 64` up, and the whole of
@@ -631,6 +645,9 @@ impl IncoreEri {
     }
 
     fn exchange_stored(&self, ds: &[&Array2<f64>]) -> Vec<Array2<f64>> {
+        if self.n >= PACKED_K_MIN_N {
+            return self.exchange_packed(ds);
+        }
         let (n, m) = (self.n, ds.len());
         if m == 0 {
             return Vec::new();
@@ -676,6 +693,79 @@ impl IncoreEri {
             for (i, k) in out.iter_mut().enumerate() {
                 for mm in 0..n {
                     k[(mm, t)] += kr[(mm, m + i)];
+                }
+            }
+        }
+        out
+    }
+
+    /// `K[D_i]` digested straight from the packed rows (no unpacked slab),
+    /// the route from [`PACKED_K_MIN_N`] functions up.
+    ///
+    /// Task `t` reads, for each `l`, the stored prefix of row
+    /// `r = pair(t, l)` once: an element `v = (t l|a b)`, `a ≥ b`,
+    /// `pair(a, b) ≤ r`, adds `v D[l, a]` to `K[t, b]` and (`a ≠ b`)
+    /// `v D[l, b]` to `K[t, a]` (row part), and, unless `pair(a, b) = r`
+    /// (which the row part already holds), `v D[a, l]` to `K[b, t]` and
+    /// (`a ≠ b`) `v D[b, l]` to `K[a, t]` (column part). Every sum runs in a
+    /// fixed order per task, so the result does not depend on the thread
+    /// count.
+    fn exchange_packed(&self, ds: &[&Array2<f64>]) -> Vec<Array2<f64>> {
+        let (n, m) = (self.n, ds.len());
+        if m == 0 {
+            return Vec::new();
+        }
+        // drow[i][l n + a] = D_i[l, a], dcol[i][l n + a] = D_i[a, l].
+        let drow: Vec<Vec<f64>> = ds.iter().map(|d| d.iter().copied().collect()).collect();
+        let dcol: Vec<Vec<f64>> = ds.iter().map(|d| d.t().iter().copied().collect()).collect();
+        let parts: Vec<Vec<f64>> = (0..n)
+            .into_par_iter()
+            .map(|t| {
+                // [A_0 .. A_{m-1}, B_0 .. B_{m-1}], n each.
+                let mut acc = vec![0.0f64; 2 * m * n];
+                for l in 0..n {
+                    let r = pair_index(t.max(l), t.min(l));
+                    let row = &self.eri[row_start(r)..=row_start(r) + r];
+                    for a in 0..n {
+                        let base = a * (a + 1) / 2;
+                        if base > r {
+                            break;
+                        }
+                        let bmax = a.min(r - base);
+                        let seg = &row[base..=base + bmax];
+                        // Elements with b < a (the a = b element has no
+                        // mirror image), and the column part's elements
+                        // (all but pair(a, b) = r).
+                        let off = seg.len().min(a);
+                        let ncol = if base + bmax == r { bmax } else { bmax + 1 };
+                        for i in 0..m {
+                            let dl = &drow[i][l * n..(l + 1) * n];
+                            let dtl = &dcol[i][l * n..(l + 1) * n];
+                            let (ka, kb) = acc.split_at_mut(m * n);
+                            let ka = &mut ka[i * n..(i + 1) * n];
+                            let kb = &mut kb[i * n..(i + 1) * n];
+                            axpy(&mut ka[..seg.len()], dl[a], seg);
+                            ka[a] += dot(&seg[..off], &dl[..off]);
+                            axpy(&mut kb[..ncol], dtl[a], &seg[..ncol]);
+                            kb[a] += dot(&seg[..off.min(ncol)], &dtl[..off.min(ncol)]);
+                        }
+                    }
+                }
+                acc
+            })
+            .collect();
+        let mut out = vec![Array2::<f64>::zeros((n, n)); m];
+        for (t, acc) in parts.iter().enumerate() {
+            for (i, k) in out.iter_mut().enumerate() {
+                for b in 0..n {
+                    k[(t, b)] = acc[i * n + b];
+                }
+            }
+        }
+        for (t, acc) in parts.iter().enumerate() {
+            for (i, k) in out.iter_mut().enumerate() {
+                for mm in 0..n {
+                    k[(mm, t)] += acc[(m + i) * n + mm];
                 }
             }
         }
@@ -1012,6 +1102,34 @@ pub fn attach_for_scf(
     Ok(Some(store))
 }
 
+/// `y += alpha x`.
+#[inline(always)]
+fn axpy(y: &mut [f64], alpha: f64, x: &[f64]) {
+    for (y, x) in y.iter_mut().zip(x) {
+        *y += alpha * x;
+    }
+}
+
+/// `Σ x_i y_i` in four interleaved partial sums (vectorizable; a fixed order).
+#[inline(always)]
+fn dot(x: &[f64], y: &[f64]) -> f64 {
+    let n = x.len().min(y.len());
+    let (x, y) = (&x[..n], &y[..n]);
+    let mut s = [0.0f64; 4];
+    let mut cx = x.chunks_exact(4);
+    let mut cy = y.chunks_exact(4);
+    for (a, b) in (&mut cx).zip(&mut cy) {
+        for k in 0..4 {
+            s[k] += a[k] * b[k];
+        }
+    }
+    let mut tail = 0.0;
+    for (a, b) in cx.remainder().iter().zip(cy.remainder()) {
+        tail += a * b;
+    }
+    (s[0] + s[1]) + (s[2] + s[3]) + tail
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1034,3 +1152,4 @@ mod tests {
         }
     }
 }
+
