@@ -1649,8 +1649,9 @@ mod tests {
                 static_total > b_min,
                 "vacuous: the static charge {static_total} also admits {b_min}"
             );
-            rs_mp2_lr_rpa(&mol, &obs, &dfbs, &rhf, &at(b_min))
+            let r = rs_mp2_lr_rpa(&mol, &obs, &dfbs, &rhf, &at(b_min))
                 .unwrap_or_else(|e| panic!("refused at the planned minimum {b_min}: {e}"));
+            assert!(r.e_corr.is_finite());
             match rs_mp2_lr_rpa(&mol, &obs, &dfbs, &rhf, &at(b_min - 1)) {
                 Err(e) => assert!(e.to_string().contains("budget"), "{e}"),
                 Ok(_) => panic!("admitted below the planned minimum {b_min}"),
