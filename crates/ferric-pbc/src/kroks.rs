@@ -387,7 +387,7 @@ pub fn solve_krohf_keep(
     mesh: &KPointMesh,
     cfg: &KRohfConfig,
 ) -> Result<(KRoksResult, KRetained), FerricError> {
-    drive("solve_krohf", cell, prep, aux, mesh, cfg, None, None, true)
+    drive("solve_krohf", cell, prep, aux, mesh, cfg, None, None)
 }
 
 /// k-point ROKS on the atom-centred periodic grid built from `cfg.grid`.
@@ -400,7 +400,7 @@ pub fn solve_kroks(
 ) -> Result<KRoksResult, FerricError> {
     resolve_kroks_functional(&cfg.functional)?;
     let grid = PeriodicGrid::build(cell, &cfg.grid)?;
-    Ok(kroks_on_grid(cell, prep, aux, mesh, &grid, cfg, false)?.0)
+    Ok(kroks_on_grid(cell, prep, aux, mesh, &grid, cfg)?.0)
 }
 
 /// [`solve_kroks`] that also returns the retained hcore and J/K.
@@ -437,7 +437,7 @@ pub fn solve_kroks_on_grid(
     grid: &PeriodicGrid,
     cfg: &KRoksConfig,
 ) -> Result<KRoksResult, FerricError> {
-    Ok(kroks_on_grid(cell, prep, aux, mesh, grid, cfg, false)?.0)
+    Ok(kroks_on_grid(cell, prep, aux, mesh, grid, cfg)?.0)
 }
 
 /// [`solve_kroks_on_grid`] that also returns the retained hcore and J/K.
@@ -449,12 +449,12 @@ pub fn solve_kroks_on_grid_keep(
     grid: &PeriodicGrid,
     cfg: &KRoksConfig,
 ) -> Result<(KRoksResult, KRetained), FerricError> {
-    kroks_on_grid(cell, prep, aux, mesh, grid, cfg, true)
+    kroks_on_grid(cell, prep, aux, mesh, grid, cfg)
 }
 
-/// The k-point ROKS driver; `keep` as [`crate::kdft`]'s closed-shell driver
-/// (without it a functional with no exact exchange builds the Coulomb-only
-/// RS-GDF fit, [`crate::kdft::kfit_for`]).
+/// The k-point ROKS driver (energy and `_keep` entry points alike; a
+/// functional with no exact exchange builds the Coulomb-only RS-GDF fit,
+/// [`crate::kdft::kfit_for`]).
 fn kroks_on_grid(
     cell: &Cell,
     prep: &PreparedBasis,
@@ -462,7 +462,6 @@ fn kroks_on_grid(
     mesh: &KPointMesh,
     grid: &PeriodicGrid,
     cfg: &KRoksConfig,
-    keep: bool,
 ) -> Result<(KRoksResult, KRetained), FerricError> {
     // KPeriodicXc accepts raw meta-GGA components for the closed-shell solver;
     // the open-shell gate is narrower: check it on this entry point too, not
@@ -490,7 +489,6 @@ fn kroks_on_grid(
         &cfg.rohf,
         Some((&mut pxc, a)),
         rsh,
-        keep,
     )?;
     // The AO cache was built before `drive` started its total: extend the
     // total by it so the leaf stages still sum within it.
@@ -513,7 +511,6 @@ fn drive(
     cfg: &KRohfConfig,
     mut xc: Option<(&mut KPeriodicXcPolarized, f64)>,
     rsh: Option<RshParams>,
-    keep: bool,
 ) -> Result<(KRoksResult, KRetained), FerricError> {
     match (cfg.jk, aux) {
         (KJkKind::Dense, Some(_)) => {
@@ -567,7 +564,7 @@ fn drive(
             ),
             rsh,
             // ROHF has `a = 1`; the UnscaledExchange mutant needs the full fit.
-            !keep && a == 0.0 && cfg.mutation != Some(KRohfMutation::UnscaledExchange),
+            a == 0.0 && cfg.mutation != Some(KRohfMutation::UnscaledExchange),
         )?),
     };
     timings.stop("k J/K build", &clock);

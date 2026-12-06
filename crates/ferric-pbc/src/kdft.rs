@@ -840,10 +840,12 @@ pub(crate) fn netted_fit_config(
     c
 }
 
-/// Which fit an RS-GDF KS driver builds: the full one, or (energy-only
-/// entry points with no exact exchange at all) only the q = 0 class J reads
-/// ([`KRsGdf::build_coulomb_only`]). The `_keep` entry points always build
-/// the full fit: the k-point force and stress check every q class against it.
+/// Which fit an RS-GDF KS driver builds: the full one, or (a functional with
+/// no exact exchange at all) only the q = 0 class J reads
+/// ([`KRsGdf::build_coulomb_only`]). The `_keep` entry points take the same
+/// choice: with no exchange the k-point force and stress run the q = 0 fit
+/// class alone and build a J-only Fock guard (`rsgdf::kpoint::kderiv`'s
+/// module doc, "No exchange"), so the Coulomb-only fit serves them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn kfit_for(
     cell: &Cell,
@@ -872,7 +874,7 @@ pub fn solve_krks_on_grid(
     grid: &PeriodicGrid,
     cfg: &KRksConfig,
 ) -> Result<KRksResult, FerricError> {
-    Ok(krks_on_grid(cell, prep, aux, mesh, grid, cfg, false, None)?.0)
+    Ok(krks_on_grid(cell, prep, aux, mesh, grid, cfg, None)?.0)
 }
 
 /// [`solve_krks`] that also returns the hcore output and J/K object the SCF
@@ -903,7 +905,7 @@ pub fn solve_krks_keep_with_guess(
 ) -> Result<(KRksResult, KRetained), FerricError> {
     resolve_periodic_functional_rsh(&cfg.functional)?;
     let grid = PeriodicGrid::build(cell, &cfg.grid)?;
-    krks_on_grid(cell, prep, aux, mesh, &grid, cfg, true, dm0)
+    krks_on_grid(cell, prep, aux, mesh, &grid, cfg, dm0)
 }
 
 /// [`solve_krks_keep`] on a caller-supplied grid.
@@ -915,12 +917,12 @@ pub fn solve_krks_keep_on_grid(
     grid: &PeriodicGrid,
     cfg: &KRksConfig,
 ) -> Result<(KRksResult, KRetained), FerricError> {
-    krks_on_grid(cell, prep, aux, mesh, grid, cfg, true, None)
+    krks_on_grid(cell, prep, aux, mesh, grid, cfg, None)
 }
 
-/// The closed-shell k-point KS driver. `keep`: the retained J/K must serve
-/// the force / stress (full RS-GDF fit); otherwise a functional with no
-/// exact exchange builds the Coulomb-only fit ([`kfit_for`]). `dm0`: the
+/// The closed-shell k-point KS driver (energy and `_keep` entry points
+/// alike). A functional with no exact exchange builds the Coulomb-only fit
+/// ([`kfit_for`]): the force and stress need nothing more. `dm0`: the
 /// starting density (`None` = core guess).
 #[allow(clippy::too_many_arguments)]
 fn krks_on_grid(
@@ -930,7 +932,6 @@ fn krks_on_grid(
     mesh: &KPointMesh,
     grid: &PeriodicGrid,
     cfg: &KRksConfig,
-    keep: bool,
     dm0: Option<&[Array2<Complex64>]>,
 ) -> Result<(KRksResult, KRetained), FerricError> {
     let mol = cell.mol();
@@ -980,7 +981,7 @@ fn krks_on_grid(
             cell, prep, mesh, &hk.s, kc.exxdiv, &kc.dense,
         )?),
         Some(aux) => {
-            let coulomb_only = !keep && a == 0.0;
+            let coulomb_only = a == 0.0;
             let fit_cfg = netted_fit_config(&kc.rsgdf, pxc.resident_bytes() + hk.resident_bytes());
             let gdf = kfit_for(cell, prep, aux, mesh, &hk.s, &fit_cfg, pxc.rsh(), coulomb_only)?
                 .with_exxdiv(kc.exxdiv);

@@ -179,6 +179,12 @@ pub enum KGradMutation {
     /// it as a must-fail mutant. (Unsplit RS-GDF only: the range-split walks
     /// have no serial oracle.)
     SerialDerivWalks,
+    /// NOT a defect: the RS-GDF fit derivative runs every q class even with
+    /// no exchange terms (the loop before the q ≠ 0 skip; `kderiv` module
+    /// doc "No exchange"). The force must be BIT-IDENTICAL either way
+    /// (`tests/pbc_kderiv_no_exchange.rs`); needs the full `KRsGdf::build`.
+    /// Never list it as a must-fail mutant.
+    AllQClasses,
     /// RS-GDF range split: the moved blocks' derivative weights with the
     /// Gamma kernel `v_SR(|K − q|)` (BLIND at 1×1×1; prototype 1.1e-3 at
     /// H2 1×1×3).
@@ -697,7 +703,7 @@ pub fn kpoint_rhf_gradient(
     let mut ledger = open_ledger(cell, prep, mesh, cfg, false)?;
     let vm = madelung_for(cell, mesh, exxdiv)?;
     let d = scf.densities.clone();
-    let (j, k) = jk_build(&jk, vm, &d)?;
+    let (j, k) = jk_build(&jk, vm, &d, true)?;
     let f: Vec<Array2<C64>> = (0..mesh.nk())
         .map(|q| &(&hk.h[q] + &j[q]) - &k[q].mapv(|z| z * 0.5))
         .collect();
@@ -756,8 +762,8 @@ pub fn kpoint_uhf_gradient(
     let vm = madelung_for(cell, mesh, exxdiv)?;
     let da = scf.density_alpha.clone();
     let db = scf.density_beta.clone();
-    let (ja, ka) = jk_build(&jk, vm, &da)?;
-    let (jb, kb) = jk_build(&jk, vm, &db)?;
+    let (ja, ka) = jk_build(&jk, vm, &da, true)?;
+    let (jb, kb) = jk_build(&jk, vm, &db, true)?;
     let nk = mesh.nk();
     let base: Vec<Array2<C64>> = (0..nk).map(|q| &(&hk.h[q] + &ja[q]) + &jb[q]).collect();
     let fa: Vec<Array2<C64>> = (0..nk).map(|q| &base[q] - &ka[q]).collect();
@@ -1017,14 +1023,24 @@ fn madelung_for(cell: &Cell, mesh: &KPointMesh, exxdiv: ExxDiv) -> Result<f64, F
 
 type KJk = (Vec<Array2<C64>>, Vec<Array2<C64>>);
 
-/// `J(k)`, `K(k)` (K with `v_M S D S`) of `dm` from the source.
-pub(crate) fn jk_build(jk: &KGradJk<'_>, vm: f64, dm: &[Array2<C64>]) -> Result<KJk, FerricError> {
+/// `J(k)`, `K(k)` (K with `v_M S D S`) of `dm` from the source. `with_k =
+/// false` (a Fock guard with no exact exchange, where K enters with
+/// coefficient 0): the RS-GDF source builds J alone ([`KRsGdf::contract_j`],
+/// bitwise the J of `contract`; it also serves a Coulomb-only build) and K
+/// is returned as zeros; the dense oracle still contracts both.
+pub(crate) fn jk_build(
+    jk: &KGradJk<'_>,
+    vm: f64,
+    dm: &[Array2<C64>],
+    with_k: bool,
+) -> Result<KJk, FerricError> {
     let nk = dm.len();
     let n = dm[0].nrows();
     let mut j: Vec<Array2<C64>> = (0..nk).map(|_| Array2::zeros((n, n))).collect();
     let mut k: Vec<Array2<C64>> = (0..nk).map(|_| Array2::zeros((n, n))).collect();
     match jk {
         KGradJk::Dense(e) => e.contract(dm, vm, &mut j, &mut k)?,
+        KGradJk::RsGdf(s) if !with_k => s.gdf.contract_j(dm, &mut j)?,
         KGradJk::RsGdf(s) => s.gdf.contract(dm, vm, &mut j, &mut k)?,
     }
     Ok((j, k))
@@ -1331,6 +1347,7 @@ fn rsgdf_fit_pieces(
         no_metric: mutation == Some(M::FitNoMetric),
         no_g0: mutation == Some(M::FitNoG0),
         serial_sr: mutation == Some(M::SerialDerivWalks),
+        all_q: mutation == Some(M::AllQClasses),
         split_gamma_kernel: mutation == Some(M::SplitGammaKernel),
         split_full_g0: mutation == Some(M::SplitFullG0),
         coulomb_scale: (sc.coulomb != 1.0).then_some(sc.coulomb),

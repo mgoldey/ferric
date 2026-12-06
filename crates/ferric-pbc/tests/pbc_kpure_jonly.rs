@@ -1,7 +1,8 @@
 //! k-point KS with NO exact exchange (pure LDA / GGA / meta-GGA) skips the
 //! exchange: the SCF drivers build J alone ([`KPointJk::build_j`]) and the
-//! energy-only drivers build only the q = 0 class of the RS-GDF fit
-//! ([`KRsGdf::build_coulomb_only`]). Before the change K was built every
+//! energy-only and `_keep` drivers build only the q = 0 class of the RS-GDF
+//! fit ([`KRsGdf::build_coulomb_only`]; the k force / stress need no more,
+//! `tests/pbc_kderiv_no_exchange.rs`). Before the change K was built every
 //! iteration and scaled by exactly 0, and every q class was fitted.
 //!
 //! Anchors (all BITWISE, `==` on `f64`):
@@ -9,7 +10,8 @@
 //! * `pure_ks_energy_is_bitwise_the_k_built_path` — for RKS / UKS / ROKS PBE
 //!   on a mesh WITH q ≠ 0 classes (1x1x3 closed shell: non-TRIM q; 1x1x2
 //!   open shell), the energy-only driver (Coulomb-only fit, J only), the
-//!   `_keep` driver (full fit, J only) and the OLD arithmetic (full fit,
+//!   `_keep` driver (Coulomb-only fit retained for the force / stress, J
+//!   only; a hybrid's `_keep` retains the full fit) and the OLD arithmetic (full fit,
 //!   injected through a builder that implements only `build`, so the
 //!   default `build_j` builds K and throws it away) agree bit for bit, with
 //!   the same iteration count.
@@ -185,7 +187,10 @@ fn check_closed(functional: &str) {
         "RKS {functional}: E new {:.15} keep {:.15} old {old:.15}; iters {}/{}/{old_it}",
         new.scf.energy, keep.scf.energy, new.scf.iterations, keep.scf.iterations
     );
-    assert!(!kept_cb, "the _keep driver must retain the full fit");
+    assert_eq!(
+        kept_cb, !hybrid,
+        "{functional}: the _keep driver retains the Coulomb-only fit exactly when there is no exchange"
+    );
     assert_eq!(new.scf.energy.to_bits(), old.to_bits(), "{functional}: energy-only vs old");
     assert_eq!(keep.scf.energy.to_bits(), old.to_bits(), "{functional}: keep vs old");
     assert_eq!(new.scf.iterations, old_it);

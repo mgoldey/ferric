@@ -1594,8 +1594,8 @@ fn uks_gradient_with(
         ),
         bytes_of((nk * prep.nbasis() * prep.nbasis()) as u64, 16 * 10),
     )?;
-    let (ja, ka) = jk_build(&jk, vm, &da)?;
-    let (jb, kb) = jk_build(&jk, vm, &db)?;
+    let (ja, ka) = jk_build(&jk, vm, &da, exch != 0.0)?;
+    let (jb, kb) = jk_build(&jk, vm, &db, exch != 0.0)?;
     let smut = cfg.spin_mutation;
     let mutation = cfg.base.mutation;
     let build = |s: usize| -> Vec<Array2<C64>> {

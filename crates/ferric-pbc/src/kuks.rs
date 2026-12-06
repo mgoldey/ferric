@@ -635,7 +635,7 @@ pub fn solve_kuks(
 ) -> Result<KUksResult, FerricError> {
     resolve_kuks_functional(&cfg.functional)?;
     let grid = PeriodicGrid::build(cell, &cfg.grid)?;
-    Ok(kuks_on_grid(cell, prep, aux, mesh, &grid, cfg, false)?.0)
+    Ok(kuks_on_grid(cell, prep, aux, mesh, &grid, cfg)?.0)
 }
 
 /// [`solve_kuks`] that also returns the hcore output and J/K object the SCF ran
@@ -676,7 +676,7 @@ pub fn solve_kuks_on_grid(
     grid: &PeriodicGrid,
     cfg: &KUksConfig,
 ) -> Result<KUksResult, FerricError> {
-    Ok(kuks_on_grid(cell, prep, aux, mesh, grid, cfg, false)?.0)
+    Ok(kuks_on_grid(cell, prep, aux, mesh, grid, cfg)?.0)
 }
 
 /// [`solve_kuks_on_grid`] that also returns the retained hcore and J/K.
@@ -688,12 +688,12 @@ pub fn solve_kuks_on_grid_keep(
     grid: &PeriodicGrid,
     cfg: &KUksConfig,
 ) -> Result<(KUksResult, KRetained), FerricError> {
-    kuks_on_grid(cell, prep, aux, mesh, grid, cfg, true)
+    kuks_on_grid(cell, prep, aux, mesh, grid, cfg)
 }
 
-/// The k-point UKS driver; `keep` as [`crate::kdft`]'s closed-shell driver
-/// (without it a functional with no exact exchange builds the Coulomb-only
-/// RS-GDF fit, [`crate::kdft::kfit_for`]).
+/// The k-point UKS driver (energy and `_keep` entry points alike; a
+/// functional with no exact exchange builds the Coulomb-only RS-GDF fit,
+/// [`crate::kdft::kfit_for`]).
 fn kuks_on_grid(
     cell: &Cell,
     prep: &PreparedBasis,
@@ -701,7 +701,6 @@ fn kuks_on_grid(
     mesh: &KPointMesh,
     grid: &PeriodicGrid,
     cfg: &KUksConfig,
-    keep: bool,
 ) -> Result<(KUksResult, KRetained), FerricError> {
     let kc = &cfg.kuhf;
     match (kc.jk, aux) {
@@ -764,7 +763,7 @@ fn kuks_on_grid(
             &hk.s,
             &crate::kdft::netted_fit_config(&kc.rsgdf, pxc.resident_bytes() + hk.resident_bytes()),
             rsh,
-            !keep && a == 0.0,
+            a == 0.0,
         )?),
     };
     // The exxdiv constant the K applies: the mesh Madelung constant, or for

@@ -274,8 +274,9 @@
 //!
 //! # Cost and budget notes
 //!
-//! * `jk_build` computes a full `K` and discards it for a pure functional (an
-//!   `O(N_k²)` waste on the dense AFT path); only `J` is used. For a hybrid the
+//! * For a pure functional the Fock guard builds `J` alone on RS-GDF
+//!   (`jk_build(.., with_k = false)`); the dense AFT oracle still contracts a
+//!   `K` it then discards (an `O(N_k²)` waste there). For a hybrid the
 //!   Fock-guard matrices `D, J, K, F, V_xc` (`5 · N_k n² · 16 B`) are resident
 //!   next to the assembly's arrays and are charged to the ledger after the XC
 //!   pass; the K derivative walks themselves are charged inside `assemble`
@@ -1617,7 +1618,7 @@ fn rks_gradient_with(
     // F = h + J - (a/2) K + V_xc; the stored Fock of the SCF must agree. K
     // carries the Madelung shift and is scaled as a whole (the energy's
     // convention); a = 0 contributes exactly nothing.
-    let (j, kmat) = jk_build(&jk, vm, &d)?;
+    let (j, kmat) = jk_build(&jk, vm, &d, exch != 0.0)?;
     let with_vxc = cfg.mutation != Some(KXcMutation::PulayNoVxc);
     let guard = with_vxc
         && cfg.mutation != Some(KXcMutation::TauNoVxcUnguarded)
@@ -1705,7 +1706,7 @@ pub fn kpoint_hartree_gradient(
     )?;
     let mut ledger = open_ledger(cell, prep, mesh, cfg, false)?;
     let d = scf.densities.clone();
-    let (j, _k) = jk_build(&jk, 0.0, &d)?;
+    let (j, _k) = jk_build(&jk, 0.0, &d, false)?;
     let f: Vec<Array2<C64>> = (0..mesh.nk())
         .map(|q| hermitize(&(&hk.h[q] + &j[q])))
         .collect();

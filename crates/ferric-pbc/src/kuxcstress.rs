@@ -1362,14 +1362,14 @@ fn uks_stress_with(
         ),
         guard_bytes(nk, prep.nbasis()),
     )?;
-    let (ja, mut ka) = jk_build(&gj, vm, &da)?;
-    let (jb, mut kb) = jk_build(&gj, vm, &db)?;
+    let (ja, mut ka) = jk_build(&gj, vm, &da, exch != 0.0)?;
+    let (jb, mut kb) = jk_build(&gj, vm, &db, exch != 0.0)?;
     if cfg.base.mutation == Some(KXcStressMutation::KWrongDensity) && nk > 1 {
         let shift = |d: &[Array2<C64>]| -> Vec<Array2<C64>> {
             (0..nk).map(|q| d[(q + 1) % nk].clone()).collect()
         };
-        ka = jk_build(&gj, vm, &shift(&da))?.1;
-        kb = jk_build(&gj, vm, &shift(&db))?.1;
+        ka = jk_build(&gj, vm, &shift(&da), exch != 0.0)?.1;
+        kb = jk_build(&gj, vm, &shift(&db), exch != 0.0)?.1;
     }
     let sj = SpinJk { ja, jb, ka, kb };
     let fa = rebuild_fock(0, hk, &sj, &xo, exch, cfg);
