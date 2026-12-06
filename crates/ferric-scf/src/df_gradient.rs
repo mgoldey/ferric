@@ -346,6 +346,9 @@ fn charge_intermediates<'s>(
 /// pass), or one a live RI-J builder holds (borrowed: the J/K response of a
 /// correlated gradient, [`crate::response_jk`]). Either holds exactly the
 /// `eri3_block` values for the pass's bases and operator.
+// One short-lived value per gradient pass; boxing would add an allocation
+// at every construction site for no gain.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum RawRead<'a> {
     Kept(KeptRaw),
     Held(&'a ThreeIndexSource),
@@ -459,7 +462,7 @@ fn syrk_lower_accumulate(alpha: f64, a: &Array2<f64>, which: Syrk, s: &mut Array
         // i32 for any auxiliary basis and exchange rank (naux, m² < 2³¹).
         unsafe {
             ferric_core::blas_ffi::dsyrk_(
-                b"U\0".as_ptr(),
+                c"U".as_ptr().cast::<u8>(),
                 trans.as_ptr(),
                 &n_i,
                 &k_i,

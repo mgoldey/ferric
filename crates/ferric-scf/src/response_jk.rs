@@ -796,7 +796,7 @@ mod tests {
             PreparedBasis::new(&moved, &ferric_core::basis::bundled("cc-pvdz").unwrap()).unwrap();
         let bounds_m = SchwarzBounds::compute(op, &prep_m).unwrap();
         let cfg_m = crate::raw_handoff::with_fresh_handoff(&cfg);
-        solve_rhf(&ctx, &moved, &prep_m, op, &bounds_m, &cfg_m).unwrap();
+        let _ = solve_rhf(&ctx, &moved, &prep_m, op, &bounds_m, &cfg_m).unwrap();
         let h_m = cfg_m.raw_handoff.clone().unwrap();
         assert!(h_m.is_filled());
         let on_stale = crate::raw_handoff::with_kept(Some(&h_m), || {
