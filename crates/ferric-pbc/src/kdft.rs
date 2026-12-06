@@ -300,22 +300,15 @@ pub(crate) fn conj(m: &Array2<Complex64>) -> Array2<Complex64> {
     m.mapv(|z| z.conj())
 }
 
-/// Most bytes of per-chunk results [`KPeriodicXc::fold_chunks_in_order`]
-/// holds at once (it never limits the window below one chunk).
-const FOLD_WINDOW_BYTES: usize = 256 << 20;
-
-/// Upper bound on what [`KPeriodicXc::fold_chunks_in_order`] holds at once,
-/// independent of the thread count: the window cap (or one chunk's result
-/// if larger), but never more than every chunk's. One result is the
-/// open-shell `(V_α(k), V_β(k))`, which also bounds the closed shell's.
-fn fold_window_bound(nk: usize, nbf: usize, nchunks: usize) -> usize {
-    let one = bytes_of(
+/// Bytes of one chunk's result: the open-shell `(V_α(k), V_β(k))`, which
+/// also bounds the closed shell's.
+fn fold_result_bytes(nk: usize, nbf: usize) -> usize {
+    bytes_of(
         (2 * nk as u64)
             .saturating_mul(nbf as u64)
             .saturating_mul(nbf as u64),
         std::mem::size_of::<Complex64>(),
-    );
-    one.saturating_mul(nchunks).min(FOLD_WINDOW_BYTES.max(one))
+    )
 }
 
 /// `out[g] += s · Re Σ_μ a[μ,g] b[μ,g]`. The `μ` sum of each point runs
@@ -386,7 +379,7 @@ impl KPeriodicXc {
         )?;
         ledger.reserve(
             "k-point periodic XC chunk fold window",
-            fold_window_bound(mesh.nk(), nbf, chunks.len()),
+            crate::xc_fold::fold_window_bound(fold_result_bytes(mesh.nk(), nbf), chunks.len()),
         )?;
         let (wall_s, cpu_s) = clock.elapsed();
         Ok(Self {
@@ -655,27 +648,14 @@ impl KPeriodicXc {
     /// unless the serial reduction is set) and hand the results to `fold` in
     /// ASCENDING chunk order. The reduction order is therefore fixed by the
     /// chunking alone: the result is bit-identical at any thread count.
-    /// `out_bytes` (one result's size) caps the window at [`FOLD_WINDOW_BYTES`].
+    /// `out_bytes` (one result's size) caps the window (`crate::xc_fold`).
     pub(crate) fn fold_chunks_in_order<T: Send>(
         &self,
         out_bytes: usize,
         f: impl Fn(&KAoChunk) -> T + Sync,
-        mut fold: impl FnMut(T),
+        fold: impl FnMut(T),
     ) {
-        let window = if self.serial_reduction {
-            1
-        } else {
-            let by_bytes = (FOLD_WINDOW_BYTES / out_bytes.max(1)).max(1);
-            rayon::current_num_threads().clamp(1, by_bytes)
-        };
-        for w in self.chunks.chunks(window) {
-            let outs: Vec<T> = if self.serial_reduction {
-                w.iter().map(&f).collect()
-            } else {
-                w.par_iter().map(&f).collect()
-            };
-            outs.into_iter().for_each(&mut fold);
-        }
+        crate::xc_fold::fold_in_order(&self.chunks, self.serial_reduction, out_bytes, f, fold);
     }
 
     /// Test hook: evaluate the chunks one by one on the calling thread (no

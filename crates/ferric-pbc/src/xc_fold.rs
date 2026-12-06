@@ -58,10 +58,8 @@ pub(crate) fn fold_in_order_with<C, T, S>(
     }
 }
 
-/// [`fold_in_order_with`] without per-task scratch (the k-point XC's form;
-/// `kdft.rs` switches to it in WP-A's follow-up, until then only the tests
-/// call it).
-#[allow(dead_code)]
+/// [`fold_in_order_with`] without per-task scratch (the k-point XC's form,
+/// `KPeriodicXc::fold_chunks_in_order`).
 pub(crate) fn fold_in_order<C, T>(
     items: &[C],
     serial: bool,
