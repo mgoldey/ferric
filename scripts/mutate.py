@@ -198,7 +198,14 @@ class Tree:
             self.reset()
         finally:
             if self.scratch is not None:
-                git("worktree", "remove", "--force", str(self.wt), cwd=self.repo, check=False)
+                git(
+                    "worktree",
+                    "remove",
+                    "--force",
+                    str(self.wt),
+                    cwd=self.repo,
+                    check=False,
+                )
 
 
 def row_of(m: dict) -> dict:
@@ -237,7 +244,11 @@ def run_mutants(mutants, args) -> list[dict]:
                 )
                 baseline[key] = (status, details, round(time.monotonic() - t0, 1))
         for m in mutants:
-            rep = {"name": m.get("name") or m["test"], "test": m["test"], **describe(m, repo)}
+            rep = {
+                "name": m.get("name") or m["test"],
+                "test": m["test"],
+                **describe(m, repo),
+            }
             key = (m["test"], json.dumps(m.get("env") or {}, sort_keys=True))
             b = baseline.get(key)
             if b and b[0] != "passed":
@@ -293,7 +304,12 @@ def self_test_mutants(repo: Path, anchor: str) -> list[dict]:
     fns = [m.group(0) for m in re.finditer(r"\bfn \w+\(", text)]
     old = next(f for f in fns if text.count(f) == 1)
     return [
-        {"name": f"ledger {anchor}", "test": test, "patch": row["patch"], "env": row.get("env") or {}},
+        {
+            "name": f"ledger {anchor}",
+            "test": test,
+            "patch": row["patch"],
+            "env": row.get("env") or {},
+        },
         {
             "name": f"control: {anchor} file does not compile",
             "test": test,
@@ -322,7 +338,9 @@ def main(argv=None) -> int:
     p.add_argument("--record", type=Path, help="append one JSON line per mutant")
     p.add_argument("--cargo", default="cargo")
     p.add_argument("--target-dir", type=Path)
-    p.add_argument("--timeout", type=float, default=1800.0, help="seconds per cargo run")
+    p.add_argument(
+        "--timeout", type=float, default=1800.0, help="seconds per cargo run"
+    )
     p.add_argument("--no-baseline", action="store_true")
     p.add_argument("--allow-non-production", action="store_true")
     args = p.parse_args(argv)

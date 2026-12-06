@@ -34,24 +34,33 @@ def repo(tmp_path):
     (r / "Cargo.toml").write_text("[workspace.lints.clippy]\n")
     (r / "crates/a/src/lib.rs").write_text(ALLOW + "fn f() {}\n")
     git(tmp_path, "init", "-q", "-b", "main", str(r))
-    for k, v in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+    for k, v in (
+        ("user.email", "t@example.com"),
+        ("user.name", "t"),
+        ("commit.gpgsign", "false"),
+    ):
         git(r, "config", k, v)
     subprocess.run(
-        [sys.executable, str(RATCHET), "--root", str(r), "--update-baseline"], check=True,
+        [sys.executable, str(RATCHET), "--root", str(r), "--update-baseline"],
+        check=True,
         capture_output=True,
     )
     git(r, "add", ".")
     git(r, "commit", "-q", "-m", "base")
     git(r, "checkout", "-q", "-b", "lane")
     # A lane moves f down two lines (not new) and adds g (new).
-    (r / "crates/a/src/lib.rs").write_text("\n\n" + ALLOW + "fn f() {}\n" + ALLOW + "fn g() {}\n")
+    (r / "crates/a/src/lib.rs").write_text(
+        "\n\n" + ALLOW + "fn f() {}\n" + ALLOW + "fn g() {}\n"
+    )
     git(r, "commit", "-qam", "lane: add g")
     return r
 
 
 def ratchet(repo, *args):
     return subprocess.run(
-        [sys.executable, str(RATCHET), "--root", str(repo), *args], capture_output=True, text=True
+        [sys.executable, str(RATCHET), "--root", str(repo), *args],
+        capture_output=True,
+        text=True,
     )
 
 
@@ -77,7 +86,10 @@ def test_diff_base_passes_when_nothing_grew(repo):
     assert "(none added)" in r.stdout
 
 
-@pytest.mark.skipif(shutil.which("rust-code-analysis-cli") is None, reason="needs rust-code-analysis-cli")
+@pytest.mark.skipif(
+    shutil.which("rust-code-analysis-cli") is None,
+    reason="needs rust-code-analysis-cli",
+)
 def test_complexity_diff_base_reports_the_function_that_grew(repo):
     lib = repo / "crates/a/src/lib.rs"
     branches = "".join(f"    if x == {i} {{ return {i}; }}\n" for i in range(8))
@@ -86,13 +98,15 @@ def test_complexity_diff_base_reports_the_function_that_grew(repo):
     lib.write_text(f"pub fn h(x: i32) -> i32 {{\n{branches}    x\n}}\n")
     r = subprocess.run(
         [sys.executable, str(COMPLEXITY), "--root", str(repo), "--diff-base", "HEAD"],
-        capture_output=True, text=True,
+        capture_output=True,
+        text=True,
     )
     assert r.returncode == 1, r.stdout + r.stderr
     assert "CC regression: crates/a/src/lib.rs:1 h" in r.stdout
     git(repo, "commit", "-qam", "h grew")
     r = subprocess.run(
         [sys.executable, str(COMPLEXITY), "--root", str(repo), "--diff-base", "HEAD"],
-        capture_output=True, text=True,
+        capture_output=True,
+        text=True,
     )
     assert r.returncode == 0, r.stdout + r.stderr

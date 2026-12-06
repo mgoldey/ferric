@@ -76,13 +76,23 @@ def repo(tmp_path):
 def run(repo, *args):
     log = repo.parent / "cargo.log"
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "--repo", str(repo), "--cargo", str(repo.parent / "cargo"), *args],
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--repo",
+            str(repo),
+            "--cargo",
+            str(repo.parent / "cargo"),
+            *args,
+        ],
         capture_output=True,
         text=True,
         env={**os.environ, "FAKE_LOG": str(log)},
     )
     reports = [json.loads(x) for x in proc.stdout.splitlines() if x.startswith("{")]
-    calls = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+    calls = (
+        [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+    )
     return proc, reports, calls
 
 
@@ -99,11 +109,19 @@ def replace(old, new, **kw):
 def test_assertion_failure_is_caught_in_a_scratch_worktree(repo, tmp_path):
     record = tmp_path / "rec.jsonl"
     proc, (rep,), calls = run(
-        repo, "--scratch", str(tmp_path / "s"), "--spec", spec(repo, replace("1.0", "2.0")),
-        "--record", str(record),
+        repo,
+        "--scratch",
+        str(tmp_path / "s"),
+        "--spec",
+        spec(repo, replace("1.0", "2.0")),
+        "--record",
+        str(record),
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert rep["status"] == "assertion failure" and rep["assertion"] == f"{EVIDENCE}:{ASSERT_LINE}"
+    assert (
+        rep["status"] == "assertion failure"
+        and rep["assertion"] == f"{EVIDENCE}:{ASSERT_LINE}"
+    )
     # baseline + mutant, both one binary, --no-fail-fast, the scratch target
     assert [c["argv"][:6] for c in calls] == [
         ["test", "-p", "demo", "--test", "anchor", "--no-fail-fast"]
@@ -116,7 +134,11 @@ def test_assertion_failure_is_caught_in_a_scratch_worktree(repo, tmp_path):
 
 def test_a_compile_error_is_not_caught(repo, tmp_path):
     proc, (rep,), _ = run(
-        repo, "--scratch", str(tmp_path / "s"), "--spec", spec(repo, replace("1.0", "COMPILE_ERROR"))
+        repo,
+        "--scratch",
+        str(tmp_path / "s"),
+        "--spec",
+        spec(repo, replace("1.0", "COMPILE_ERROR")),
     )
     assert rep["status"] == "compile error: not a mutation"
     assert proc.returncode == 1
@@ -124,7 +146,11 @@ def test_a_compile_error_is_not_caught(repo, tmp_path):
 
 def test_a_surviving_mutant_is_not_seen_to_fail(repo, tmp_path):
     proc, (rep,), _ = run(
-        repo, "--scratch", str(tmp_path / "s"), "--spec", spec(repo, replace("1.0", "1.00"))
+        repo,
+        "--scratch",
+        str(tmp_path / "s"),
+        "--spec",
+        spec(repo, replace("1.0", "1.00")),
     )
     assert rep["status"] == "not seen to fail" and proc.returncode == 1
 
@@ -132,8 +158,11 @@ def test_a_surviving_mutant_is_not_seen_to_fail(repo, tmp_path):
 def test_mutants_never_stack(repo, tmp_path):
     # If the first mutant were left in place, the second's `old` would be gone.
     proc, reps, _ = run(
-        repo, "--scratch", str(tmp_path / "s"),
-        "--spec", spec(repo, replace("1.0", "2.0", name="a"), replace("1.0", "2.0", name="b")),
+        repo,
+        "--scratch",
+        str(tmp_path / "s"),
+        "--spec",
+        spec(repo, replace("1.0", "2.0", name="a"), replace("1.0", "2.0", name="b")),
     )
     assert [r["status"] for r in reps] == ["assertion failure"] * 2, proc.stdout
     assert proc.returncode == 0
@@ -141,7 +170,9 @@ def test_mutants_never_stack(repo, tmp_path):
 
 def test_in_place_restores_the_exact_path_and_keeps_other_edits(repo):
     (repo / "README").write_text("my uncommitted edit\n")
-    proc, (rep,), calls = run(repo, "--in-place", "--test", TEST, "--replace", LIB, "1.0", "2.0")
+    proc, (rep,), calls = run(
+        repo, "--in-place", "--test", TEST, "--replace", LIB, "1.0", "2.0"
+    )
     assert rep["status"] == "assertion failure", proc.stdout + proc.stderr
     assert (repo / LIB).read_text() == "pub fn value() -> f64 {\n    1.0\n}\n"
     assert (repo / "README").read_text() == "my uncommitted edit\n"
@@ -152,7 +183,15 @@ def test_in_place_restores_the_exact_path_and_keeps_other_edits(repo):
 def test_in_place_refuses_a_path_with_uncommitted_changes(repo):
     (repo / LIB).write_text("pub fn value() -> f64 {\n    1.0 // edited\n}\n")
     proc, (rep,), _ = run(
-        repo, "--in-place", "--no-baseline", "--test", TEST, "--replace", LIB, "1.0", "2.0"
+        repo,
+        "--in-place",
+        "--no-baseline",
+        "--test",
+        TEST,
+        "--replace",
+        LIB,
+        "1.0",
+        "2.0",
     )
     assert rep["status"] == "not applied" and "uncommitted" in rep["reason"]
     assert "edited" in (repo / LIB).read_text()
@@ -160,14 +199,21 @@ def test_in_place_refuses_a_path_with_uncommitted_changes(repo):
 
 def test_an_ambiguous_replace_is_not_applied(repo, tmp_path):
     proc, (rep,), _ = run(
-        repo, "--scratch", str(tmp_path / "s"), "--no-baseline", "--spec", spec(repo, replace("f", "g"))
+        repo,
+        "--scratch",
+        str(tmp_path / "s"),
+        "--no-baseline",
+        "--spec",
+        spec(repo, replace("f", "g")),
     )
     assert rep["status"] == "not applied" and "occurs" in rep["reason"]
 
 
 def test_a_test_file_is_not_a_production_mutation(repo, tmp_path):
     m = {"test": TEST, "replace": {"path": EVIDENCE, "old": "== 1.0", "new": "== 2.0"}}
-    proc, (rep,), _ = run(repo, "--scratch", str(tmp_path / "s"), "--no-baseline", "--spec", spec(repo, m))
+    proc, (rep,), _ = run(
+        repo, "--scratch", str(tmp_path / "s"), "--no-baseline", "--spec", spec(repo, m)
+    )
     assert rep["status"] == "not applied" and "production" in rep["reason"]
 
 
@@ -175,6 +221,10 @@ def test_a_failing_baseline_is_reported(repo, tmp_path):
     (repo / LIB).write_text("pub fn value() -> f64 {\n    2.0\n}\n")
     git(repo, "commit", "-qam", "broken")
     proc, (rep,), _ = run(
-        repo, "--scratch", str(tmp_path / "s"), "--spec", spec(repo, replace("2.0", "3.0"))
+        repo,
+        "--scratch",
+        str(tmp_path / "s"),
+        "--spec",
+        spec(repo, replace("2.0", "3.0")),
     )
     assert rep["status"].startswith("baseline") and proc.returncode == 1

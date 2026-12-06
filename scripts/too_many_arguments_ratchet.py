@@ -73,7 +73,11 @@ def crate_of(rel: str) -> str:
 def wanted(rel: str) -> bool:
     parts = rel.split("/")
     # Never descend into build output kept inside the tree.
-    return parts[0] in ("crates", "benchmarks") and rel.endswith(".rs") and "target" not in parts
+    return (
+        parts[0] in ("crates", "benchmarks")
+        and rel.endswith(".rs")
+        and "target" not in parts
+    )
 
 
 def rust_files(root: Path):
@@ -95,7 +99,17 @@ def git(root: Path, *args: str) -> str:
 
 def rust_files_at(root: Path, ref: str):
     """(path, text) of every counted file at commit `ref`, from git objects."""
-    listing = git(root, "ls-tree", "-r", "-z", "--format=%(objectname) %(path)", ref, "--", "crates", "benchmarks")
+    listing = git(
+        root,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--format=%(objectname) %(path)",
+        ref,
+        "--",
+        "crates",
+        "benchmarks",
+    )
     items = [x.split(" ", 1) for x in listing.split("\0") if x]
     items = [(oid, rel) for oid, rel in items if wanted(rel)]
     proc = subprocess.run(
@@ -247,7 +261,11 @@ def main(argv=None) -> int:
         default="origin/main",
         help="on failure, list allows added since the merge-base with this ref (default origin/main)",
     )
-    ap.add_argument("--blame", action="store_true", help="name the commit that added each listed allow")
+    ap.add_argument(
+        "--blame",
+        action="store_true",
+        help="name the commit that added each listed allow",
+    )
     args = ap.parse_args(argv)
     root = args.root
 
@@ -312,10 +330,17 @@ def main(argv=None) -> int:
         if mb:
             base_sites, _, _ = scan(rust_files_at(root, mb))
             new = [s for s in added_sites(sites, base_sites) if s[0] in over]
-            print(f"allows added since the merge-base with {args.base_ref} ({mb[:9]}) in the crates over baseline:")
-            print("\n".join(describe(root, new, args.blame)) or "  (none: the excess predates the merge-base)")
+            print(
+                f"allows added since the merge-base with {args.base_ref} ({mb[:9]}) in the crates over baseline:"
+            )
+            print(
+                "\n".join(describe(root, new, args.blame))
+                or "  (none: the excess predates the merge-base)"
+            )
         elif over:
-            print(f"(no merge-base with {args.base_ref}; run with --diff-base REF to list the new sites)")
+            print(
+                f"(no merge-base with {args.base_ref}; run with --diff-base REF to list the new sites)"
+            )
         return 1
     print(
         f"too_many_arguments ratchet: OK ({sum(counts.values())} allows in {len(counts)} crates)"
@@ -337,8 +362,10 @@ def diff_base_mode(root: Path, ref: str, sites, with_blame: bool) -> int:
     print(f"{len(added)} allow(s) added and {len(removed)} removed since {ref}:")
     print("\n".join(describe(root, added, with_blame)) or "  (none added)")
     if grew:
-        print(f"FAIL: too_many_arguments allows grew since {ref} in {', '.join(grew)}. "
-              "Bundle the arguments into a struct instead of adding an allow.")
+        print(
+            f"FAIL: too_many_arguments allows grew since {ref} in {', '.join(grew)}. "
+            "Bundle the arguments into a struct instead of adding an allow."
+        )
         return 1
     print(f"too_many_arguments ratchet vs {ref}: OK")
     return 0
