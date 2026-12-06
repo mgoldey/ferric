@@ -253,7 +253,7 @@ pub fn canonical_mp2(
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;
-    let nvir = nbas - nocc_total;
+    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
 
@@ -292,7 +292,9 @@ pub fn canonical_mp2(
     let c_occ = c
         .slice(ndarray::s![.., first_occ..first_occ + nocc])
         .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..nbas]).to_owned();
+    let c_vir = c
+        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
+        .to_owned();
 
     // (mu, nu la sg) -> (i, nu la sg):  C_occ^T * ao
     let ao_m = ArrayView2::from_shape((nbas, nb2 * nbas), &ao)

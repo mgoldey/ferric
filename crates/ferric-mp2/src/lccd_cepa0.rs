@@ -182,14 +182,16 @@ fn build_blocks(
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first = cfg.frozen_core;
-    let nbas = obs.nbasis();
-    let nv = nbas - nocc_total;
+    let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
 
     let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();
-    let c_vir = rhf.mos_r().slice(s![.., nocc_total..]).to_owned();
+    let c_vir = rhf
+        .mos_r()
+        .slice(s![.., nocc_total..nocc_total + nv])
+        .to_owned();
     let eps = rhf.eps_r();
     let e_occ: Vec<f64> = (first..nocc_total).map(|i| eps[i]).collect();
-    let e_vir: Vec<f64> = (nocc_total..nbas).map(|a| eps[a]).collect();
+    let e_vir: Vec<f64> = eps[nocc_total..nocc_total + nv].to_vec();
 
     // Dressed B^P_{pq} = Σ_Q V^{-1/2}_{PQ} (Q|pq); the 4-index blocks are
     // then B·B contractions, so every block is symmetric-fitting consistent.
@@ -542,7 +544,7 @@ pub fn lccd(
     {
         let nocc_total = (mol.nelec() as usize) / 2;
         let no = active_occ(nocc_total, cfg.frozen_core)?;
-        let nv = obs.nbasis() - nocc_total;
+        let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
         let amp = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
         let mut plan = MemoryPlan::resolve(
             cfg.memory_budget_bytes,

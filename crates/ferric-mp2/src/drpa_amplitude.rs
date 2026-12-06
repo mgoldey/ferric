@@ -933,12 +933,14 @@ pub fn canonical_plasmon_drpa(
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first = cfg.frozen_core;
-    let nbas = obs.nbasis();
-    let nvir = nbas - nocc_total;
+    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
 
     let f_ao = rhf.fock_r();
     let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();
-    let c_vir = rhf.mos_r().slice(s![.., nocc_total..]).to_owned();
+    let c_vir = rhf
+        .mos_r()
+        .slice(s![.., nocc_total..nocc_total + nvir])
+        .to_owned();
     let semicanon = |c: &Array2<f64>| -> Result<(Array2<f64>, Vec<f64>), FerricError> {
         let f_blk = c.t().dot(&f_ao.dot(c));
         let (w, u) = f_blk
