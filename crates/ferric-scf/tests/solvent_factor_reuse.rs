@@ -162,3 +162,51 @@ fn induction_context_is_refused_for_moved_sites_or_charges() {
     let b = induce_with(&ctx, &mol, &prep, Some(&ext), &sites, &d).unwrap();
     assert_ne!(a.e_pol.to_bits(), b.e_pol.to_bits());
 }
+
+/// Batched ESP against libint2 per point. Bar: the kernel's per-integral bar
+/// against libint is `1e-12 * max(1, max|A|)` (`md3c1e_matches_cosx_a.rs`),
+/// so `|dV| <= 1e-12 * A_scale * sum|D|`, with `A_scale <= 1/r_min`-ish; the
+/// points stay >= 0.5 Bohr from every nucleus, so `A_scale <= 10` is safe.
+#[test]
+fn esp_at_points_matches_libint_per_point() {
+    let mol = water_xyz();
+    let prep = prep_for(&mol, "aug-cc-pvdz");
+    let d = test_density(prep.nbasis(), 1.0);
+    let mut pts = Vec::new();
+    for i in 0..700 {
+        let t = i as f64 * 0.37;
+        let r = 0.5 + 0.012 * i as f64;
+        pts.push([r * t.cos() * 0.9, r * t.sin(), 0.3 * r * (2.0 * t).cos()]);
+    }
+    // Keep the points off the nuclei (the nuclear sum is singular there).
+    pts.retain(|p| {
+        mol.atoms.iter().all(|a| {
+            let dx = p[0] - a.x;
+            let dy = p[1] - a.y;
+            let dz = p[2] - a.zpos;
+            (dx * dx + dy * dy + dz * dz).sqrt() > 0.5
+        })
+    });
+    assert!(pts.len() > 600, "only {} points kept", pts.len());
+
+    let got = ferric_scf::properties::esp_at_points(&mol, &prep, &d, &pts).unwrap();
+    let rep = ferric_pcm::potential::electron_potential_libint(&prep, &d, &pts).unwrap();
+    let sum_d: f64 = d.iter().map(|x| x.abs()).sum();
+    let bar = 1e-12 * 10.0 * sum_d;
+    let mut worst = 0.0_f64;
+    for (p, (&g, &r)) in pts.iter().zip(got.iter().zip(&rep)) {
+        let nuc: f64 = mol
+            .atoms
+            .iter()
+            .map(|a| {
+                let dx = p[0] - a.x;
+                let dy = p[1] - a.y;
+                let dz = p[2] - a.zpos;
+                a.effective_z() as f64 / (dx * dx + dy * dy + dz * dz).sqrt()
+            })
+            .sum();
+        worst = worst.max((g - (nuc - r)).abs());
+    }
+    eprintln!("esp batched vs libint: worst |dV| = {worst:.3e} (bar {bar:.3e})");
+    assert!(worst <= bar, "worst |dV| {worst:e} > bar {bar:e}");
+}

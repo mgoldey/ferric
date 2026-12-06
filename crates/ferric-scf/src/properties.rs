@@ -1532,7 +1532,6 @@ pub fn esp_at_points(
     points: &[[f64; 3]],
 ) -> Result<Vec<f64>, FerricError> {
     use ferric_integrals::blas_threads::with_blas_threads;
-    use rayon::prelude::*;
 
     let nbas = prep.nbasis();
     if density.shape() != [nbas, nbas] {
@@ -1542,89 +1541,33 @@ pub fn esp_at_points(
         )));
     }
 
-    let natoms = mol.atoms.len();
-    let dims = prep.shell_dims();
-    let offs = prep.shell_offsets();
-    let nsh = prep.nshells();
+    // V_elec(r) = −Σ_μν D_μν ⟨μ|1/|r−r_g||ν⟩: the shared batched point
+    // potential of the PCM crate (McMurchie-Davidson over fixed batches of
+    // points, parallel over batches; libint2 per point for a basis the
+    // kernel refuses), the same primitive behind the PCM and COSMO surface
+    // potentials.
+    let stage = ferric_core::timing::Stage::start("esp:points");
+    let rep = with_blas_threads(1, || {
+        ferric_pcm::potential::electron_potential_at_points(prep, density, points)
+    });
+    stage.end();
+    let rep = rep?;
 
-    // Same per-worker stateful-engine pattern as `esp_at_atoms`: each point
-    // is an independent probe, engine is Send-not-Sync so map_init hands
-    // one engine per rayon worker rather than sharing/cloning.
-    with_blas_threads(1, || {
-        points
-            .par_iter()
-            .map_init(
-                || Engine::new_1e(ffi::OP_NUCLEAR, prep, 1e-14),
-                |eng, &r| -> Result<f64, FerricError> {
-                    let eng = eng.as_mut().map_err(|e| {
-                        FerricError::General(format!("esp_at_points: engine init failed: {e}"))
-                    })?;
-
-                    let probe = [CAtom {
-                        atomic_number: 1.0,
-                        x: r[0],
-                        y: r[1],
-                        z: r[2],
-                    }];
-                    // SAFETY: probe is a stack-local CAtom slice; handle_mut() is the live engine
-                    // pointer; probe.len() fits in c_int. Shim catches C++ exceptions → negative rc.
-                    let rc = unsafe {
-                        ffi::scf_engine_set_point_charges(
-                            eng.handle_mut(),
-                            probe.as_ptr(),
-                            probe.len() as c_int,
-                        )
-                    };
-                    if rc < 0 {
-                        return Err(FerricError::General(format!(
-                            "esp_at_points: set_point_charges failed (rc={rc})"
-                        )));
-                    }
-
-                    // V_elec(r) = + Σ_μν D_μν ⟨μ|−1/|r−r_g||ν⟩ (see
-                    // `esp_at_atoms`'s doc comment for the sign derivation;
-                    // identical here, just at an arbitrary point rather than
-                    // a nucleus).
-                    let mut v_elec = 0.0_f64;
-                    for s1 in 0..nsh {
-                        for s2 in 0..=s1 {
-                            let block = eng.compute_1e_block(prep, s1, s2);
-                            let n1 = dims[s1];
-                            let n2 = dims[s2];
-                            let o1 = offs[s1];
-                            let o2 = offs[s2];
-                            if s1 == s2 {
-                                for i in 0..n1 {
-                                    for j in 0..n2 {
-                                        v_elec += density[(o1 + i, o2 + j)] * block[i * n2 + j];
-                                    }
-                                }
-                            } else {
-                                for i in 0..n1 {
-                                    for j in 0..n2 {
-                                        v_elec +=
-                                            2.0 * density[(o1 + i, o2 + j)] * block[i * n2 + j];
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    let mut v_nuc = 0.0_f64;
-                    for b in 0..natoms {
-                        let atom_b = &mol.atoms[b];
-                        let dx = r[0] - atom_b.x;
-                        let dy = r[1] - atom_b.y;
-                        let dz = r[2] - atom_b.zpos;
-                        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                        v_nuc += atom_b.effective_z() as f64 / dist;
-                    }
-
-                    Ok(v_nuc + v_elec)
-                },
-            )
-            .collect::<Result<Vec<f64>, FerricError>>()
-    })
+    Ok(points
+        .iter()
+        .zip(&rep)
+        .map(|(r, v_rep)| {
+            let mut v_nuc = 0.0_f64;
+            for atom_b in &mol.atoms {
+                let dx = r[0] - atom_b.x;
+                let dy = r[1] - atom_b.y;
+                let dz = r[2] - atom_b.zpos;
+                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                v_nuc += atom_b.effective_z() as f64 / dist;
+            }
+            v_nuc - v_rep
+        })
+        .collect())
 }
 
 /// Solve the CHELPG-style constrained linear least-squares fit
