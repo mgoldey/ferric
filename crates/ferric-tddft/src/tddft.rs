@@ -963,54 +963,40 @@ pub(crate) fn kernel_error(e: FxcKernelError) -> FerricError {
     }
 }
 
-/// How a run applies its dense f_xc kernel, which decides what it holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KernelUse {
-    /// AO-basis products (`apply`): the dense restricted `(ia)` block
-    /// ([`add_fxc_block`]) and every unrestricted product (`UksOvFxc`).
-    AoProducts,
-    /// Only to build the MO-basis Davidson operator ([`SingletOvFxc`]).
-    OvOperator,
-}
-
 /// Label of the dense kernel's resident AO data in a TDDFT plan.
 pub(crate) const FXC_KERNEL_AO_LABEL: &str = "f_xc kernel: AO values + gradients on the grid";
 
 /// Label of the AO-basis back-projection buffer in a TDDFT plan.
 pub(crate) const FXC_KERNEL_BUFFER_LABEL: &str = "f_xc kernel: back-projection buffer";
 
-/// Declare a dense f_xc kernel on `npts` points over `nbf` functions, which
-/// lives for the whole run:
+/// Declare a dense f_xc kernel applied in the AO basis (the dense restricted
+/// `(ia)` block, [`add_fxc_block`], and every unrestricted product,
+/// `UksOvFxc`) on `npts` points over `nbf` functions, which lives for the
+/// whole run:
 ///
 /// * its AO values and gradients, `(nbf, npts)` χ + `(3, nbf, npts)` ∇χ
 ///   ([`dense_kernel_ao_elems`]), resident;
-/// * for AO-basis products, the `(nbf, npts)` back-projection buffer the
-///   first `apply` allocates and the kernel keeps
-///   ([`DENSE_KERNEL_APPLY_BUFFER_PLANES`]), resident;
+/// * the `(nbf, npts)` back-projection buffer the first `apply` allocates
+///   and the kernel keeps ([`DENSE_KERNEL_APPLY_BUFFER_PLANES`]), resident;
 /// * the density scratch of its reference and of each AO-basis product
 ///   ([`dense_kernel_density_scratch_planes`]: `D·χ` for both spins, or the
 ///   three `D·∂χ` of a τ functional), transient — dropped before the next
 ///   stage allocates.
-pub(crate) fn reserve_fxc_kernel(
-    plan: &mut MemoryPlan,
-    def: &XcDef,
-    nbf: usize,
-    npts: usize,
-    usage: KernelUse,
-) {
+///
+/// The Davidson restricted path builds no dense kernel
+/// ([`reserve_fxc_operator`]).
+pub(crate) fn reserve_fxc_kernel(plan: &mut MemoryPlan, def: &XcDef, nbf: usize, npts: usize) {
     let plane = nbf.saturating_mul(npts);
     plan.reserve(
         FXC_KERNEL_AO_LABEL,
         dense_kernel_ao_elems(nbf, npts),
         Lifetime::Resident,
     );
-    if usage == KernelUse::AoProducts {
-        plan.reserve(
-            FXC_KERNEL_BUFFER_LABEL,
-            DENSE_KERNEL_APPLY_BUFFER_PLANES.saturating_mul(plane),
-            Lifetime::Resident,
-        );
-    }
+    plan.reserve(
+        FXC_KERNEL_BUFFER_LABEL,
+        DENSE_KERNEL_APPLY_BUFFER_PLANES.saturating_mul(plane),
+        Lifetime::Resident,
+    );
     plan.reserve(
         "f_xc kernel: density scratch (D chi)",
         dense_kernel_density_scratch_planes(def).saturating_mul(plane),
@@ -1389,45 +1375,36 @@ fn response_operator<'a>(
     }
 }
 
-/// The matrix-free path.
+/// The matrix-free path. A KS reference's f_xc operator is built straight
+/// from the grid `fxc` = (functional, points) ([`SingletOvFxc::on_points`]):
+/// no dense kernel, so no whole-grid AO planes and no kernel reference.
 #[allow(clippy::too_many_arguments)]
 fn solve_davidson(
     config: &TddftConfig,
+    (mol, obs): (&Molecule, &PreparedBasis),
     scf: &ScfResult,
     space: &OvSpace,
     ri: &RiTensors,
     mix: ExchangeMix,
-    kernel: Option<&SingletKernel>,
-    plan: &mut MemoryPlan,
+    fxc: Option<(&XcDef, &[GridPoint])>,
     acc: &mut PhaseAccumulator,
 ) -> Result<Roots, FerricError> {
     let (nocc, nvir) = (space.nocc, space.nvir);
-    if let Some(k) = kernel {
-        let doubles = SingletOvFxc::resident_doubles(
-            nocc,
-            nvir,
-            SingletOvFxc::kernel_npts(k),
-            SingletOvFxc::kernel_has_gradients(k),
-        );
-        plan.reserve(FXC_MO_VALUES_LABEL, doubles, Lifetime::Resident);
-        plan.check()?;
-    }
     let fxc = acc
         .time("davidson: f_xc MO grid setup", || {
-            kernel
-                .map(|k| {
-                    SingletOvFxc::new_with_spin(
-                        k,
-                        config.spin,
-                        &scf.density_alpha,
-                        scf.mos_r(),
-                        0,
-                        nocc,
-                        nocc,
-                        nvir,
-                    )
-                })
-                .transpose()
+            fxc.map(|(def, points)| {
+                SingletOvFxc::on_points(
+                    mol,
+                    obs.basis_set(),
+                    def,
+                    points,
+                    config.spin,
+                    &scf.density_alpha,
+                    scf.mos_r(),
+                    (0, nocc, nocc, nvir),
+                )
+            })
+            .transpose()
         })
         .map_err(|e| FerricError::General(format!("run_tddft: f_xc operator: {e}")))?;
     let op = response_operator(space, scf.eps_r(), ri, mix, config.spin, fxc);
@@ -1444,6 +1421,41 @@ fn solve_davidson(
         residuals: out.residuals,
         iterations: out.iterations,
     })
+}
+
+/// Label of the Davidson f_xc operator's per-block construction scratch.
+pub(crate) const FXC_BLOCK_SCRATCH_LABEL: &str = "f_xc operator: per-block AO values and density scratch";
+
+/// Declare the MO-basis Davidson f_xc operator ([`SingletOvFxc::on_points`])
+/// on `npts` points over `nbf` functions: its MO values, resident, and the
+/// AO values, gradients and reference-density scratch of the blocks being
+/// built ([`SingletOvFxc::block_scratch_doubles`]), transient. A block is
+/// built per rayon task; a worker waiting inside a block's nested parallel
+/// AO evaluation can steal another block, so two blocks per worker are
+/// charged. No whole-grid AO plane exists on this path.
+fn reserve_fxc_operator(
+    plan: &mut MemoryPlan,
+    def: &XcDef,
+    space: &OvSpace,
+    nbf: usize,
+    npts: usize,
+) {
+    plan.reserve(
+        FXC_MO_VALUES_LABEL,
+        SingletOvFxc::resident_doubles(
+            space.nocc,
+            space.nvir,
+            npts,
+            SingletOvFxc::xc_has_gradients(def),
+        ),
+        Lifetime::Resident,
+    );
+    let blocks = 2 * rayon::current_num_threads().max(1);
+    plan.reserve(
+        FXC_BLOCK_SCRATCH_LABEL,
+        blocks.saturating_mul(SingletOvFxc::block_scratch_doubles(nbf, def)),
+        Lifetime::Transient,
+    );
 }
 
 /// The memory plan of one `run_tddft` call, against the process memory
@@ -1475,22 +1487,11 @@ fn plan_response_memory(
     let need = RiNeed::restricted(mix, coulomb_factor(config.spin));
     reserve_response_tensors(&mut plan, naux, space, mix, need, "");
     if let Some((def, npts)) = fxc {
-        let usage = if solver == TddftSolver::Davidson {
-            plan.reserve(
-                FXC_MO_VALUES_LABEL,
-                SingletOvFxc::resident_doubles(
-                    space.nocc,
-                    space.nvir,
-                    npts,
-                    SingletOvFxc::xc_has_gradients(def),
-                ),
-                Lifetime::Resident,
-            );
-            KernelUse::OvOperator
+        if solver == TddftSolver::Davidson {
+            reserve_fxc_operator(&mut plan, def, space, nbf, npts);
         } else {
-            KernelUse::AoProducts
-        };
-        reserve_fxc_kernel(&mut plan, def, nbf, npts, usage);
+            reserve_fxc_kernel(&mut plan, def, nbf, npts);
+        }
     }
     plan
 }
@@ -1641,21 +1642,24 @@ pub fn run_tddft(
     let ri = build_response_tensors(
         obs, dfbs, &space, mix, need, config, &mut plan, &mut acc, "",
     )?;
-    let kernel = acc.time("f_xc kernel setup", || {
-        build_kernel_on(mol, obs, xc_def.zip(points), scf, AoCharge::Caller)
-    })?;
+    let fxc_included = xc_def.is_some();
     let roots = match solver {
         TddftSolver::Davidson => solve_davidson(
             config,
+            (mol, obs),
             scf,
             &space,
             &ri,
             mix,
-            kernel.as_ref(),
-            &mut plan,
+            xc_def.as_ref().zip(points.as_deref()),
             &mut acc,
         )?,
-        _ => solve_dense(config, scf, &space, &ri, mix, kernel.as_ref(), &mut acc)?,
+        _ => {
+            let kernel = acc.time("f_xc kernel setup", || {
+                build_kernel_on(mol, obs, xc_def.zip(points), scf, AoCharge::Caller)
+            })?;
+            solve_dense(config, scf, &space, &ri, mix, kernel.as_ref(), &mut acc)?
+        }
     };
 
     let (oscillator_strengths, transition_dipoles) =
@@ -1673,7 +1677,7 @@ pub fn run_tddft(
         reference: ferric_scf::Spin::Restricted,
         s2: vec![restricted_s2(config.spin); roots.omega.len()],
         s2_reference: 0.0,
-        fxc_included: kernel.is_some(),
+        fxc_included,
         solver,
         residuals: roots.residuals,
         iterations: roots.iterations,
@@ -1800,12 +1804,15 @@ mod tests {
     }
 
     /// The plan's f_xc kernel charges equal the arrays a built kernel holds:
-    /// the resident AO values + gradients (`chi.len() + dchi.len()`) and, for
-    /// AO-basis products, one `(nbf, npts)` back-projection buffer; a GGA and
-    /// a τ functional. A plan run with the Davidson operator holds no buffer.
+    /// the resident AO values + gradients (`chi.len() + dchi.len()`) and one
+    /// `(nbf, npts)` back-projection buffer; a GGA and a τ functional. A
+    /// Davidson plan holds neither: no whole-grid AO plane exists on that
+    /// path, only the operator's MO values and its per-block scratch, so its
+    /// peak is below the dense-kernel route's by at least the AO planes.
     ///
-    /// Mutation (applied and reverted, 2026-12-05): `DENSE_KERNEL_AO_PLANES`
-    /// = 3 fails the AO equality.
+    /// Mutations (applied and reverted, 2026-12-05): `DENSE_KERNEL_AO_PLANES`
+    /// = 3 fails the AO equality; planning the Davidson path with
+    /// `reserve_fxc_kernel` again fails the no-AO-planes check.
     #[test]
     fn fxc_kernel_plan_matches_the_kernel_it_builds() {
         let grid = AtomicGridConfig::production();
@@ -1817,9 +1824,16 @@ mod tests {
             let npts = points.len();
             let nbf = c.obs.nbasis();
             let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "test");
-            reserve_fxc_kernel(&mut plan, &def, nbf, npts, KernelUse::AoProducts);
-            let mut ov = MemoryPlan::with_budget_bytes(usize::MAX, "test");
-            reserve_fxc_kernel(&mut ov, &def, nbf, npts, KernelUse::OvOperator);
+            reserve_fxc_kernel(&mut plan, &def, nbf, npts);
+            let space = OvSpace::new(&c.scf, closed_shell_nocc(&c.mol, &c.scf).unwrap()).unwrap();
+            let config = TddftConfig {
+                xc: Some(xc.to_string()),
+                ..TddftConfig::default()
+            };
+            let mix = resolve_response_xc(Some(xc), None).unwrap().0;
+            let shape = (&space, mix, c.dfbs.nbasis(), nbf);
+            let dav = plan_response_memory(&config, TddftSolver::Davidson, shape, Some((&def, npts)));
+            let dense = plan_response_memory(&config, TddftSolver::Dense, shape, Some((&def, npts)));
             let k = build_kernel_on(
                 &c.mol,
                 &c.obs,
@@ -1839,12 +1853,12 @@ mod tests {
             };
             assert_eq!(elems(FXC_KERNEL_AO_LABEL), k.ao_elems(), "{xc}: AO planes");
             assert_eq!(elems(FXC_KERNEL_BUFFER_LABEL), nbf * npts, "{xc}: buffer");
-            assert!(
-                ov.reservations()
-                    .iter()
-                    .all(|r| r.label != FXC_KERNEL_BUFFER_LABEL),
-                "{xc}: the MO-basis operator never applies the kernel in the AO basis"
-            );
+            let has = |p: &MemoryPlan, label: &str| p.reservations().iter().any(|r| r.label == label);
+            for label in [FXC_KERNEL_AO_LABEL, FXC_KERNEL_BUFFER_LABEL] {
+                assert!(!has(&dav, label), "{xc}: Davidson plan holds {label}");
+                assert!(has(&dense, label), "{xc}: dense plan lacks {label}");
+            }
+            assert!(has(&dav, FXC_BLOCK_SCRATCH_LABEL), "{xc}: block scratch unplanned");
         }
     }
 

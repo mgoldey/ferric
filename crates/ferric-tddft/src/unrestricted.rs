@@ -16,7 +16,7 @@ use crate::tddft::{
     build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, commit_plan,
     kernel_error, kernel_points, reserve_davidson, reserve_dense_response, reserve_fxc_kernel,
     reserve_response_tensors, resolve_response_xc, select_roots, solve_casida, solve_tda,
-    tda_residuals, ExchangeMix, KernelUse, OvSpace, RiNeed, RiTensors, Roots,
+    tda_residuals, ExchangeMix, OvSpace, RiNeed, RiTensors, Roots,
 };
 use crate::{TddftConfig, TddftMethod, TddftResult, TddftSolver};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -598,7 +598,7 @@ pub(crate) fn run_unrestricted(
     }
     if let (Some(def), Some(p)) = (&xc_def, &points) {
         // Both solvers apply the kernel in the AO basis (`UksOvFxc`).
-        reserve_fxc_kernel(&mut plan, def, obs.nbasis(), p.len(), KernelUse::AoProducts);
+        reserve_fxc_kernel(&mut plan, def, obs.nbasis(), p.len());
     }
     let _charge = commit_plan(&plan)?;
     let ri = build_spin_tensors(obs, dfbs, &sp, mix, config, &mut plan, &mut acc)?;

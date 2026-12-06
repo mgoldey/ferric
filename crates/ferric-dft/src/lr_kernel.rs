@@ -54,6 +54,9 @@
 //! (LDA/PBE/B3LYP water, 1.0e-3 eV) and against PySCF `TDA`/`TDDFT` by
 //! `ferric-tddft/tests/validation_tddft.rs`.
 
+use crate::ao_grid::{
+    collect_shells, eval_basis_and_grad_on_points_unchecked, nbasis, LocatedShell,
+};
 use crate::density_on_grid::{eval_density_uks, eval_tau_closed, UksDensityGrid};
 use crate::fxc::{
     kernel_grid, point_hessians, spin_coefficients, AoCharge, FxcKernelError, GgaFxcKernel,
@@ -65,7 +68,7 @@ use crate::vxc::{above_density_floor, DensityFloor};
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
-use ndarray::{s, Array2, Array3};
+use ndarray::{s, Array2, Array3, ArrayView2, ArrayView3};
 use rayon::prelude::*;
 
 mod unrestricted;
@@ -645,12 +648,80 @@ impl SingletOvFxc {
         nvir: usize,
     ) -> Result<Self, String> {
         let (xc, grid, chi, dchi) = kernel.grid_data();
-        let tau = xc
-            .funcs
-            .iter()
-            .any(|f| f.family() == FunctionalFamily::MetaGga);
-        let gradients = Self::kernel_has_gradients(kernel);
-        let reference = restricted_reference(d_alpha, chi, dchi, tau);
+        let reference = restricted_reference(d_alpha, chi, dchi, has_tau(xc));
+        let ao = AoSource::Planes {
+            chi,
+            dchi,
+            reference: &reference,
+        };
+        Self::from_source(xc, grid, ao, spin, mo_coeff, first_act, nocc_total, nocc, nvir)
+    }
+
+    /// [`Self::new_with_spin`] without a dense kernel: the AO values and
+    /// gradients, and the reference density, are evaluated per block of
+    /// `grid` from `mol`'s basis `bs` and dropped once the block's MO values
+    /// exist, so the whole-grid AO planes and the kernel's own reference
+    /// (which the operator never reads) are never built. `grid` must be the
+    /// grid the kernel would use ([`kernel_grid`]).
+    ///
+    /// The same operator as [`Self::new_with_spin`] on a kernel built on
+    /// `grid`: the AO values are per-point independent (the same unchecked
+    /// evaluator), and the reference density is the same per-point sum over a
+    /// column block of the same `D χ` product
+    /// (`ov_operator_on_points_equals_the_kernel_route`).
+    ///
+    /// Live memory: the operator itself ([`Self::resident_doubles`]) plus,
+    /// per block being built, [`Self::block_scratch_doubles`].
+    ///
+    /// # Errors
+    ///
+    /// A basis the AO evaluator cannot place; as [`Self::new`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_points(
+        mol: &Molecule,
+        bs: &BasisSet,
+        xc: &XcDef,
+        grid: &[GridPoint],
+        spin: ResponseSpin,
+        d_alpha: &Array2<f64>,
+        mo_coeff: &Array2<f64>,
+        (first_act, nocc_total, nocc, nvir): (usize, usize, usize, usize),
+    ) -> Result<Self, String> {
+        let shells = collect_shells(mol, bs).map_err(|e| format!("{e:?}"))?;
+        let nbf = nbasis(mol, bs).map_err(|e| format!("{e:?}"))?;
+        let ao = AoSource::Shells {
+            shells: &shells,
+            nbf,
+            d_alpha,
+            tau: has_tau(xc),
+        };
+        Self::from_source(xc, grid, ao, spin, mo_coeff, first_act, nocc_total, nocc, nvir)
+    }
+
+    /// `f64` elements one block under construction holds in
+    /// [`Self::on_points`] beyond its own MO values: χ and ∇χ on the block
+    /// (4 planes of `(nbf, OV_BLOCK_PTS)`) and the reference's `D χ` scratch
+    /// (2 planes; 3 for a τ functional, after the first two are dropped).
+    pub fn block_scratch_doubles(nbf: usize, xc: &XcDef) -> usize {
+        let density = if has_tau(xc) { 3 } else { 2 };
+        (4 + density) * nbf.saturating_mul(OV_BLOCK_PTS)
+    }
+
+    /// The operator from the AO data `ao` on `grid`.
+    #[allow(clippy::too_many_arguments)]
+    fn from_source(
+        xc: &XcDef,
+        grid: &[GridPoint],
+        ao: AoSource<'_>,
+        spin: ResponseSpin,
+        mo_coeff: &Array2<f64>,
+        first_act: usize,
+        nocc_total: usize,
+        nocc: usize,
+        nvir: usize,
+    ) -> Result<Self, String> {
+        let tau = has_tau(xc);
+        let gradients = Self::xc_has_gradients(xc);
         let orbo = mo_coeff.slice(s![.., first_act..nocc_total]).to_owned();
         let orbv = mo_coeff
             .slice(s![.., nocc_total..(nocc_total + nvir)])
@@ -658,23 +729,20 @@ impl SingletOvFxc {
         let floor = DensityFloor::for_xc(xc);
         let npts = grid.len();
         let starts: Vec<usize> = (0..npts).step_by(OV_BLOCK_PTS).collect();
+        let ctx = BlockInputs {
+            xc,
+            grid,
+            orbo: &orbo,
+            orbv: &orbv,
+            floor,
+            gradients,
+            triplet: spin == ResponseSpin::Triplet,
+        };
         let blocks = starts
             .into_par_iter()
             .map(|lo| {
                 let hi = (lo + OV_BLOCK_PTS).min(npts);
-                let ctx = BlockInputs {
-                    xc,
-                    grid,
-                    chi,
-                    dchi,
-                    reference: &reference,
-                    orbo: &orbo,
-                    orbv: &orbv,
-                    floor,
-                    gradients,
-                    triplet: spin == ResponseSpin::Triplet,
-                };
-                ctx.block(lo, hi)
+                ao.block(&ctx, lo, hi)
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Self {
@@ -871,13 +939,68 @@ impl BlockScratch {
     }
 }
 
-/// Borrowed inputs of one [`OvBlock`] build.
+/// Whether `xc` has a τ (meta-GGA) component.
+fn has_tau(xc: &XcDef) -> bool {
+    xc.funcs
+        .iter()
+        .any(|f| f.family() == FunctionalFamily::MetaGga)
+}
+
+/// Where the AO values of a [`SingletOvFxc`] block come from.
+enum AoSource<'a> {
+    /// Column blocks of a dense kernel's whole-grid χ and ∇χ, and of the
+    /// whole-grid reference built from them.
+    Planes {
+        chi: &'a Array2<f64>,
+        dchi: &'a Array3<f64>,
+        reference: &'a RestrictedReference,
+    },
+    /// Evaluated per block from the shells, the reference from `d_alpha` on
+    /// the block alone.
+    Shells {
+        shells: &'a [LocatedShell<'a>],
+        nbf: usize,
+        d_alpha: &'a Array2<f64>,
+        tau: bool,
+    },
+}
+
+impl AoSource<'_> {
+    /// The block on points `lo..hi`.
+    fn block(&self, ctx: &BlockInputs<'_>, lo: usize, hi: usize) -> Result<OvBlock, String> {
+        match self {
+            Self::Planes {
+                chi,
+                dchi,
+                reference,
+            } => ctx.block(
+                lo,
+                hi,
+                chi.slice(s![.., lo..hi]),
+                dchi.slice(s![.., .., lo..hi]),
+                reference,
+                lo,
+            ),
+            Self::Shells {
+                shells,
+                nbf,
+                d_alpha,
+                tau,
+            } => {
+                let pts: Vec<[f64; 3]> = ctx.grid[lo..hi].iter().map(|g| g.xyz).collect();
+                let (chi, dchi) = eval_basis_and_grad_on_points_unchecked(shells, *nbf, &pts)
+                    .map_err(|e| format!("{e:?}"))?;
+                let reference = restricted_reference(d_alpha, &chi, &dchi, *tau);
+                ctx.block(lo, hi, chi.view(), dchi.view(), &reference, 0)
+            }
+        }
+    }
+}
+
+/// Borrowed inputs of one [`OvBlock`] build shared by every block.
 struct BlockInputs<'a> {
     xc: &'a XcDef,
     grid: &'a [GridPoint],
-    chi: &'a Array2<f64>,
-    dchi: &'a Array3<f64>,
-    reference: &'a RestrictedReference,
     orbo: &'a Array2<f64>,
     orbv: &'a Array2<f64>,
     floor: DensityFloor,
@@ -887,28 +1010,37 @@ struct BlockInputs<'a> {
 }
 
 impl BlockInputs<'_> {
-    /// MO values and kernel coefficients on points `lo..hi`.
-    fn block(&self, lo: usize, hi: usize) -> Result<OvBlock, String> {
-        let r = self.reference;
-        let mo = |c: &Array2<f64>, ao: ndarray::ArrayView2<f64>| c.t().dot(&ao);
-        let chi_b = self.chi.slice(s![.., lo..hi]);
+    /// MO values and kernel coefficients on points `lo..hi`, from the AO
+    /// values `chi_b` (`(nbf, hi − lo)`) and gradients `dchi_b` there and
+    /// the reference `r`, whose point `lo` sits at index `r_lo`.
+    fn block(
+        &self,
+        lo: usize,
+        hi: usize,
+        chi_b: ArrayView2<'_, f64>,
+        dchi_b: ArrayView3<'_, f64>,
+        r: &RestrictedReference,
+        r_lo: usize,
+    ) -> Result<OvBlock, String> {
+        let mo = |c: &Array2<f64>, ao: ArrayView2<f64>| c.t().dot(&ao);
         let (dphi_o, dphi_v) = if self.gradients {
             (0..3)
                 .map(|ax| {
-                    let d = self.dchi.slice(s![ax, .., lo..hi]);
+                    let d = dchi_b.index_axis(ndarray::Axis(0), ax);
                     (mo(self.orbo, d), mo(self.orbv, d))
                 })
                 .unzip()
         } else {
             (Vec::new(), Vec::new())
         };
+        let nb = hi - lo;
+        let r_hi = r_lo + nb;
         let (hess, vsigma) = point_hessians(
             self.xc,
-            &r.rho[2 * lo..2 * hi],
-            &r.sigma[3 * lo..3 * hi],
-            &r.tau[2 * lo..2 * hi],
+            &r.rho[2 * r_lo..2 * r_hi],
+            &r.sigma[3 * r_lo..3 * r_hi],
+            &r.tau[2 * r_lo..2 * r_hi],
         )?;
-        let nb = hi - lo;
         let mut blk = OvBlock {
             phi_o: mo(self.orbo, chi_b),
             phi_v: mo(self.orbv, chi_b),
@@ -921,8 +1053,8 @@ impl BlockInputs<'_> {
             grad: vec![[0.0; 3]; nb],
         };
         for k in 0..nb {
-            let g = lo + k;
-            if !above_density_floor(r.rho[2 * g] + r.rho[2 * g + 1], self.floor) {
+            let (g, rg) = (lo + k, r_lo + k);
+            if !above_density_floor(r.rho[2 * rg] + r.rho[2 * rg + 1], self.floor) {
                 continue;
             }
             let (cu, cs, ct, gam) =
@@ -931,7 +1063,7 @@ impl BlockInputs<'_> {
             blk.cs[k] = cs;
             blk.ct[k] = ct;
             blk.gam[k] = gam;
-            blk.grad[k] = [r.grad[(0, g)], r.grad[(1, g)], r.grad[(2, g)]];
+            blk.grad[k] = [r.grad[(0, rg)], r.grad[(1, rg)], r.grad[(2, rg)]];
         }
         Ok(blk)
     }
@@ -1013,6 +1145,91 @@ mod tests {
         assert!(ResponseSpin::parse_config_str("quintet").is_err());
     }
 
+    /// Water/6-31G with its converged RHF, `nocc` and `nvir`.
+    fn water_631g_hf() -> (Molecule, BasisSet, ferric_scf::ScfResult, usize, usize) {
+        use ferric_core::basis;
+        use ferric_core::parallel::ParallelContext;
+        use ferric_integrals::basis_bridge::PreparedBasis;
+        use ferric_integrals::operator::Operator;
+        let xyz = format!(
+            "{}/../../testdata/molecules/water.xyz",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mol = Molecule::load_xyz(&xyz).unwrap();
+        let bs = basis::bundled("6-31g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let op = Operator::coulomb();
+        let bounds = ferric_scf::screening::SchwarzBounds::compute(op, &prep).unwrap();
+        let scf = ferric_scf::rhf::solve_rhf(
+            &ParallelContext::default(),
+            &mol,
+            &prep,
+            op,
+            &bounds,
+            &ferric_scf::rhf::RhfConfig::default(),
+        )
+        .unwrap();
+        let nocc = (mol.nelec() / 2) as usize;
+        let nvir = scf.eps_r().len() - nocc;
+        (mol, bs, scf, nocc, nvir)
+    }
+
+    /// [`SingletOvFxc::on_points`] (AO values and reference per block, no
+    /// dense kernel) is BITWISE the operator [`SingletOvFxc::new_with_spin`]
+    /// builds from a dense kernel on the same grid: the products of a dense
+    /// random block of vectors are equal element for element, water/6-31G at
+    /// an HF density, LDA, PBE, B3LYP and r2SCAN, singlet and triplet, on the
+    /// production grid (pruned, several partial blocks) so block boundaries
+    /// fall inside atoms.
+    ///
+    /// Mutation (applied and reverted, 2026-12-05): building the per-block
+    /// reference without τ (`tau: false` in `on_points`) passes LDA, PBE and
+    /// B3LYP and fails r2SCAN.
+    #[test]
+    fn ov_operator_on_points_equals_the_kernel_route() {
+        let _env_guard = crate::TEST_BUDGET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (mol, bs, scf, nocc, nvir) = water_631g_hf();
+        let dim = nocc * nvir;
+        let x = Array2::from_shape_fn((dim, 7), |(i, n)| ((i * 31 + n * 17) % 13) as f64 - 6.0);
+        let grid = AtomicGridConfig::production();
+        let points = kernel_grid(&mol, &grid).unwrap();
+        assert!(!points.len().is_multiple_of(OV_BLOCK_PTS), "want a partial last block");
+        for (name, spin) in ["LDA", "PBE", "B3LYP", "r2SCAN"]
+            .into_iter()
+            .flat_map(|n| [ResponseSpin::Singlet, ResponseSpin::Triplet].map(|s| (n, s)))
+        {
+            let spec = resolve_singlet_response_xc(name, WHO).unwrap();
+            let lean = SingletOvFxc::on_points(
+                &mol,
+                &bs,
+                &spec.xc_kernel,
+                &points,
+                spin,
+                &scf.density_alpha,
+                scf.mos_r(),
+                (0, nocc, nocc, nvir),
+            )
+            .unwrap();
+            let kern = SingletKernel::on_grid(
+                &mol,
+                &bs,
+                spec.xc_kernel,
+                points.clone(),
+                &scf.density_alpha,
+                AoCharge::GATE,
+            )
+            .unwrap();
+            let dense =
+                SingletOvFxc::new_with_spin(&kern, spin, &scf.density_alpha, scf.mos_r(), 0, nocc, nocc, nvir)
+                    .unwrap();
+            let (a, b) = (lean.apply(&x), dense.apply(&x));
+            let diff = (&a - &b).iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
+            assert!(a == b, "{name} {spin:?}: the two routes differ by {diff:e}");
+        }
+    }
+
     /// [`SingletOvFxc`] (MO-space, batched) applied to the identity equals the
     /// dense AO-route block [`fxc_ov_block`], water/6-31G at an HF density,
     /// for an LDA, a GGA, a global hybrid and a τ-only meta-GGA, singlet and
@@ -1035,33 +1252,10 @@ mod tests {
     /// (2026-11-14) fails PBE triplet (2.1e-2 against a 7.6e-10 bar).
     #[test]
     fn ov_operator_matches_the_dense_block() {
-        use ferric_core::basis;
-        use ferric_core::parallel::ParallelContext;
-        use ferric_integrals::basis_bridge::PreparedBasis;
-        use ferric_integrals::operator::Operator;
         let _env_guard = crate::TEST_BUDGET_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let xyz = format!(
-            "{}/../../testdata/molecules/water.xyz",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let mol = Molecule::load_xyz(&xyz).unwrap();
-        let bs = basis::bundled("6-31g").unwrap();
-        let prep = PreparedBasis::new(&mol, &bs).unwrap();
-        let op = Operator::coulomb();
-        let bounds = ferric_scf::screening::SchwarzBounds::compute(op, &prep).unwrap();
-        let scf = ferric_scf::rhf::solve_rhf(
-            &ParallelContext::default(),
-            &mol,
-            &prep,
-            op,
-            &bounds,
-            &ferric_scf::rhf::RhfConfig::default(),
-        )
-        .unwrap();
-        let nocc = (mol.nelec() / 2) as usize;
-        let nvir = scf.eps_r().len() - nocc;
+        let (mol, bs, scf, nocc, nvir) = water_631g_hf();
         let dim = nocc * nvir;
         for (name, spin) in ["LDA", "PBE", "B3LYP", "r2SCAN"]
             .into_iter()
@@ -1114,33 +1308,10 @@ mod tests {
     /// (`kernel.apply(&dd, &dd)`) fails LDA by 1.9e-2 against a 1.4e-9 bar.
     #[test]
     fn singlet_plus_triplet_is_twice_the_same_spin_block() {
-        use ferric_core::basis;
-        use ferric_core::parallel::ParallelContext;
-        use ferric_integrals::basis_bridge::PreparedBasis;
-        use ferric_integrals::operator::Operator;
         let _env_guard = crate::TEST_BUDGET_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let xyz = format!(
-            "{}/../../testdata/molecules/water.xyz",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let mol = Molecule::load_xyz(&xyz).unwrap();
-        let bs = basis::bundled("6-31g").unwrap();
-        let prep = PreparedBasis::new(&mol, &bs).unwrap();
-        let op = Operator::coulomb();
-        let bounds = ferric_scf::screening::SchwarzBounds::compute(op, &prep).unwrap();
-        let scf = ferric_scf::rhf::solve_rhf(
-            &ParallelContext::default(),
-            &mol,
-            &prep,
-            op,
-            &bounds,
-            &ferric_scf::rhf::RhfConfig::default(),
-        )
-        .unwrap();
-        let nocc = (mol.nelec() / 2) as usize;
-        let nvir = scf.eps_r().len() - nocc;
+        let (mol, bs, scf, nocc, nvir) = water_631g_hf();
         let c = scf.mos_r();
         for name in ["LDA", "PBE", "r2SCAN"] {
             let spec = resolve_singlet_response_xc(name, WHO).unwrap();
