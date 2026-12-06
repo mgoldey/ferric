@@ -24,20 +24,13 @@ use ferric_integrals::site_basis::SiteBasis;
 use ndarray::Array2;
 
 use crate::cavity::Tessera;
+use crate::timed;
 
 /// Tesserae per batch of the McMurchie-Davidson route. Fixed (never derived
 /// from the thread count), so the order of every floating-point sum is the
 /// same for every pool size: potentials are independent per tessera, and the
 /// operator sums its tessera axis in chunks of this size in order.
 const TESS_CHUNK: usize = 256;
-
-/// Runs `f` under a `FERRIC_TIMING` stage named `label` (inert otherwise).
-fn timed<T>(label: &'static str, f: impl FnOnce() -> T) -> T {
-    let stage = ferric_core::timing::Stage::start(label);
-    let out = f();
-    stage.end();
-    out
-}
 
 fn check_density_shape(what: &str, density: &Array2<f64>, nbas: usize) -> Result<(), FerricError> {
     if density.shape() != [nbas, nbas] {
@@ -82,11 +75,9 @@ fn nuclear_potential_at(what: &str, mol: &Molecule, t: &Tessera) -> Result<f64, 
 /// cavity construction, so the nuclear sum has no `A == k` singularity to
 /// skip.
 ///
-/// The electronic term runs through the batched McMurchie-Davidson kernel
-/// ([`ferric_integrals::md3c1e`]) over fixed-size batches of tesserae,
-/// parallel over batches; the result is bit-identical for every pool size.
-/// A basis the kernel refuses (pure p, `l` above `MAX_L`) takes
-/// [`solute_potential_at_tesserae_libint`].
+/// The electronic term is [`electron_potential_at_points`] at the tessera
+/// positions (batched McMurchie-Davidson kernel, libint2 for a basis the
+/// kernel refuses); the result is bit-identical for every pool size.
 pub fn solute_potential_at_tesserae(
     mol: &Molecule,
     prep: &PreparedBasis,
@@ -99,6 +90,20 @@ pub fn solute_potential_at_tesserae(
     })
 }
 
+fn tessera_points(tess: &[Tessera]) -> Vec<[f64; 3]> {
+    tess.iter().map(|t| t.position).collect()
+}
+
+/// `nuc_k − rep_k` per tessera.
+fn nuclear_minus(mol: &Molecule, tess: &[Tessera], rep: &[f64]) -> Result<Vec<f64>, FerricError> {
+    const WHAT: &str = "solute_potential_at_tesserae";
+    let mut out = Vec::with_capacity(tess.len());
+    for (t, v_rep) in tess.iter().zip(rep) {
+        out.push(nuclear_potential_at(WHAT, mol, t)? - v_rep);
+    }
+    Ok(out)
+}
+
 /// [`solute_potential_at_tesserae`] through the batched kernel. The kernel
 /// returns the repulsive `+1/|r − r_k|`, so the electronic term is
 /// subtracted (libint's attraction sign is the opposite).
@@ -109,10 +114,56 @@ pub fn solute_potential_md3c1e(
     density: &Array2<f64>,
     tess: &[Tessera],
 ) -> Result<Vec<f64>, FerricError> {
+    let rep = electron_potential_md3c1e(kernel, prep, density, &tessera_points(tess))?;
+    nuclear_minus(mol, tess, &rep)
+}
+
+/// [`solute_potential_at_tesserae`] through libint2's nuclear-attraction
+/// engine, one tessera at a time (parallel over tesserae, one engine per
+/// worker). The route for a basis the batched kernel refuses, and the
+/// independent oracle the kernel is tested against.
+pub fn solute_potential_at_tesserae_libint(
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    density: &Array2<f64>,
+    tess: &[Tessera],
+) -> Result<Vec<f64>, FerricError> {
+    let rep = electron_potential_libint(prep, density, &tessera_points(tess))?;
+    nuclear_minus(mol, tess, &rep)
+}
+
+/// Electronic electrostatic repulsion `Σ_{μν} D_{μν} ⟨μ| 1/|r − p| |ν⟩` at
+/// each point `p` (Bohr), positive for a positive density — the shared
+/// primitive behind the PCM tessera potential, COSMO's segment potential and
+/// `ferric_scf::properties::esp_at_points` (each subtracts it from its own
+/// nuclear sum).
+///
+/// Runs through the batched McMurchie-Davidson kernel
+/// ([`ferric_integrals::md3c1e`]) over fixed-size batches of points, parallel
+/// over batches; the result is bit-identical for every pool size. A basis the
+/// kernel refuses (pure p, `l` above `MAX_L`) takes the libint2 route
+/// ([`electron_potential_libint`]).
+pub fn electron_potential_at_points(
+    prep: &PreparedBasis,
+    density: &Array2<f64>,
+    points: &[[f64; 3]],
+) -> Result<Vec<f64>, FerricError> {
+    match Md3c1e::new(prep) {
+        Ok(kernel) => electron_potential_md3c1e(&kernel, prep, density, points),
+        Err(_) => electron_potential_libint(prep, density, points),
+    }
+}
+
+/// [`electron_potential_at_points`] through the batched kernel (the
+/// kernel's `A` is the repulsive `+1/|r − p|`).
+pub fn electron_potential_md3c1e(
+    kernel: &Md3c1e,
+    prep: &PreparedBasis,
+    density: &Array2<f64>,
+    points: &[[f64; 3]],
+) -> Result<Vec<f64>, FerricError> {
     use rayon::prelude::*;
-    const WHAT: &str = "solute_potential_at_tesserae";
-    check_density_shape(WHAT, density, prep.nbasis())?;
-    let points: Vec<[f64; 3]> = tess.iter().map(|t| t.position).collect();
+    check_density_shape("electron_potential_at_points", density, prep.nbasis())?;
     let dims = prep.shell_dims();
     let offs = prep.shell_offsets();
     let none = CosxScreen::none();
@@ -142,43 +193,38 @@ pub fn solute_potential_md3c1e(
             },
         )
         .collect::<Result<_, _>>()?;
-
-    let mut out = Vec::with_capacity(tess.len());
-    for (t, v_rep) in tess.iter().zip(chunks.iter().flatten()) {
-        out.push(nuclear_potential_at(WHAT, mol, t)? - v_rep);
-    }
-    Ok(out)
+    Ok(chunks.into_iter().flatten().collect())
 }
 
-/// [`solute_potential_at_tesserae`] through libint2's nuclear-attraction
-/// engine, one tessera at a time (parallel over tesserae, one engine per
+/// [`electron_potential_at_points`] through libint2's nuclear-attraction
+/// engine, one point at a time (parallel over points, one engine per
 /// worker). The route for a basis the batched kernel refuses, and the
 /// independent oracle the kernel is tested against.
-pub fn solute_potential_at_tesserae_libint(
-    mol: &Molecule,
+pub fn electron_potential_libint(
     prep: &PreparedBasis,
     density: &Array2<f64>,
-    tess: &[Tessera],
+    points: &[[f64; 3]],
 ) -> Result<Vec<f64>, FerricError> {
     use rayon::prelude::*;
-    const WHAT: &str = "solute_potential_at_tesserae";
+    const WHAT: &str = "electron_potential_at_points";
     check_density_shape(WHAT, density, prep.nbasis())?;
     let dims = prep.shell_dims();
     let offs = prep.shell_offsets();
     let nsh = prep.nshells();
 
-    tess.par_iter()
+    points
+        .par_iter()
         .map_init(
             || Engine::new_1e(ffi::OP_NUCLEAR, prep, 1e-14),
-            |eng, t| -> Result<f64, FerricError> {
+            |eng, p| -> Result<f64, FerricError> {
                 let eng = eng.as_mut().map_err(|e| {
                     FerricError::General(format!("{WHAT}: engine init failed: {e}"))
                 })?;
                 let probe = [CAtom {
                     atomic_number: 1.0,
-                    x: t.position[0],
-                    y: t.position[1],
-                    z: t.position[2],
+                    x: p[0],
+                    y: p[1],
+                    z: p[2],
                 }];
                 // SAFETY: probe is a stack-local [CAtom; 1] that outlives the FFI call;
                 // eng is a valid Engine handle; len=1 matches the array.
@@ -194,6 +240,8 @@ pub fn solute_potential_at_tesserae_libint(
                         "{WHAT}: set_point_charges failed (rc={rc})"
                     )));
                 }
+                // libint's Z = +1 probe gives the attraction ⟨μ|−1/|r−p||ν⟩;
+                // the sum is negated once (exactly) into the repulsion.
                 let mut v_elec = 0.0_f64;
                 for s1 in 0..nsh {
                     for s2 in 0..=s1 {
@@ -208,7 +256,7 @@ pub fn solute_potential_at_tesserae_libint(
                         }
                     }
                 }
-                Ok(nuclear_potential_at(WHAT, mol, t)? + v_elec)
+                Ok(-v_elec)
             },
         )
         .collect()
@@ -237,17 +285,33 @@ pub fn build_reaction_field_operator(
     tess: &[Tessera],
     q: &[f64],
 ) -> Result<Array2<f64>, FerricError> {
-    timed("pcm:reaction_field_operator", || match Md3c1e::new(prep) {
-        Ok(kernel) => build_reaction_field_operator_md3c1e(&kernel, prep, tess, q),
-        Err(_) => build_reaction_field_operator_libint(prep, tess, q),
+    check_charges("build_reaction_field_operator", tess.len(), q)?;
+    timed("pcm:reaction_field_operator", || {
+        point_charge_operator(prep, &tessera_points(tess), q)
     })
 }
 
-fn check_charges(what: &str, tess: &[Tessera], q: &[f64]) -> Result<(), FerricError> {
-    if tess.len() != q.len() {
+/// The one-electron AO operator `V_{μν} = Σ_k q_k ⟨μ| −1/|r − p_k| |ν⟩` of
+/// point charges `q_k` at points `p_k` (Bohr) — the shared primitive behind
+/// the PCM and COSMO reaction-field operators. Batched kernel
+/// ([`ferric_integrals::md3c1e`]), parallel over shell pairs, bit-identical
+/// for every pool size; a basis the kernel refuses takes
+/// [`point_charge_operator_libint`].
+pub fn point_charge_operator(
+    prep: &PreparedBasis,
+    points: &[[f64; 3]],
+    q: &[f64],
+) -> Result<Array2<f64>, FerricError> {
+    match Md3c1e::new(prep) {
+        Ok(kernel) => point_charge_operator_md3c1e(&kernel, prep, points, q),
+        Err(_) => point_charge_operator_libint(prep, points, q),
+    }
+}
+
+fn check_charges(what: &str, n_points: usize, q: &[f64]) -> Result<(), FerricError> {
+    if n_points != q.len() {
         return Err(FerricError::General(format!(
-            "{what}: {} tesserae but {} charges",
-            tess.len(),
+            "{what}: {n_points} tesserae but {} charges",
             q.len()
         )));
     }
@@ -280,18 +344,28 @@ fn scatter_symmetric(prep: &PreparedBasis, blocks: &[((usize, usize), Vec<f64>)]
     out
 }
 
-/// [`build_reaction_field_operator`] through the batched kernel:
-/// `V_{μν} = −Σ_k q_k A^k_{μν}` (the kernel's `A` is the repulsive
-/// `+1/|r − r_k|`).
+/// [`build_reaction_field_operator`] through the batched kernel.
 pub fn build_reaction_field_operator_md3c1e(
     kernel: &Md3c1e,
     prep: &PreparedBasis,
     tess: &[Tessera],
     q: &[f64],
 ) -> Result<Array2<f64>, FerricError> {
+    check_charges("build_reaction_field_operator", tess.len(), q)?;
+    point_charge_operator_md3c1e(kernel, prep, &tessera_points(tess), q)
+}
+
+/// [`point_charge_operator`] through the batched kernel:
+/// `V_{μν} = −Σ_k q_k A^k_{μν}` (the kernel's `A` is the repulsive
+/// `+1/|r − p_k|`).
+pub fn point_charge_operator_md3c1e(
+    kernel: &Md3c1e,
+    prep: &PreparedBasis,
+    points: &[[f64; 3]],
+    q: &[f64],
+) -> Result<Array2<f64>, FerricError> {
     use rayon::prelude::*;
-    check_charges("build_reaction_field_operator", tess, q)?;
-    let points: Vec<[f64; 3]> = tess.iter().map(|t| t.position).collect();
+    check_charges("point_charge_operator", points.len(), q)?;
     let dims = prep.shell_dims();
     let pairs = shell_pairs(prep.nshells());
     let blocks: Vec<((usize, usize), Vec<f64>)> = pairs
@@ -321,26 +395,36 @@ pub fn build_reaction_field_operator_md3c1e(
     Ok(scatter_symmetric(prep, &blocks))
 }
 
-/// [`build_reaction_field_operator`] through libint2's nuclear-attraction
-/// engine with the tessera charges as point charges (parallel over shell
-/// pairs, one engine per worker). The route for a basis the batched kernel
-/// refuses, and the independent oracle the kernel is tested against.
+/// [`build_reaction_field_operator`] through libint2.
 pub fn build_reaction_field_operator_libint(
     prep: &PreparedBasis,
     tess: &[Tessera],
     q: &[f64],
 ) -> Result<Array2<f64>, FerricError> {
+    check_charges("build_reaction_field_operator", tess.len(), q)?;
+    point_charge_operator_libint(prep, &tessera_points(tess), q)
+}
+
+/// [`point_charge_operator`] through libint2's nuclear-attraction engine with
+/// the charges as point charges (parallel over shell pairs, one engine per
+/// worker). The route for a basis the batched kernel refuses, and the
+/// independent oracle the kernel is tested against.
+pub fn point_charge_operator_libint(
+    prep: &PreparedBasis,
+    points: &[[f64; 3]],
+    q: &[f64],
+) -> Result<Array2<f64>, FerricError> {
     use rayon::prelude::*;
-    const WHAT: &str = "build_reaction_field_operator";
-    check_charges(WHAT, tess, q)?;
-    let point_charges: Vec<PointCharge> = tess
+    const WHAT: &str = "point_charge_operator";
+    check_charges(WHAT, points.len(), q)?;
+    let point_charges: Vec<PointCharge> = points
         .iter()
         .zip(q.iter())
-        .map(|(t, &qk)| PointCharge {
+        .map(|(p, &qk)| PointCharge {
             q: qk,
-            x: t.position[0],
-            y: t.position[1],
-            z: t.position[2],
+            x: p[0],
+            y: p[1],
+            z: p[2],
         })
         .collect();
     // Real atoms zeroed (position kept, charge 0), tessera charges appended:
