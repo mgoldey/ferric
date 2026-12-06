@@ -16,6 +16,12 @@
 //! The raw-tensor half of the hand-off is emptied before each reuse gradient,
 //! so these tests compare the metric reuse alone.
 //!
+//! Every test runs under `FERRIC_DFK_METRIC=eigh` (the thread override): a
+//! certified metric now takes DF-K's Cholesky route on a geometry task too
+//! and offers no `eigh`, and the gradient certifies it full rank without one
+//! (`df_gradient::gradient_metric_full_rank`); `eigh` keeps both sides on the
+//! decomposition this reuse hands over.
+//!
 //! Reachability: the slot holds the expected number of metrics after the SCF
 //! (otherwise reuse would be a recompute equal to itself), and the
 //! `dfg:metric-eigh` counter tells reuse (0 eighs) from recompute.
@@ -51,6 +57,11 @@ use ndarray::Array2;
 
 const AUX: &str = "def2-universal-jkfit";
 const BASIS: &str = "def2-svp";
+
+/// The `eigh` metric route on this thread (module docs).
+fn eigh_route() -> ferric_scf::df_k::DfkMetricOverrideGuard {
+    ferric_scf::df_k::override_dfk_metric_for_test(ferric_scf::df_k::DfkMetricSetting::Eigh)
+}
 
 fn geometry_config(xc: &str, aux: &str) -> RhfConfig {
     RhfConfig::default()
@@ -153,6 +164,7 @@ fn reuse_vs_recompute(s: &Setup, open: bool, cfg: &RhfConfig, n_metrics: usize) 
 
 #[test]
 fn reused_metric_eigh_gradient_equals_recomputed() {
+    let _eigh = eigh_route();
     let s = setup(water_xyz());
     // ω = 0 hybrid: one Coulomb metric, shared by RI-J and RI-K.
     let d = reuse_vs_recompute(&s, false, &geometry_config("B3LYP", AUX), 1);
@@ -168,6 +180,7 @@ fn reused_metric_eigh_gradient_equals_recomputed() {
 
 #[test]
 fn reused_metric_eigh_open_shell_gradient_equals_recomputed() {
+    let _eigh = eigh_route();
     let oh = "2\nOH\nO 0.0 0.0 0.0\nH 0.0 0.0 0.97\n";
     let s = setup(Molecule::parse_xyz(oh, 0, 2).expect("OH"));
     let d = reuse_vs_recompute(&s, true, &geometry_config("B3LYP", AUX), 1);
@@ -179,6 +192,7 @@ fn reused_metric_eigh_open_shell_gradient_equals_recomputed() {
 /// recompute (the metric bits differ) and equal the plain gradient.
 #[test]
 fn mismatched_geometry_metric_is_not_used() {
+    let _eigh = eigh_route();
     let a = setup(water_xyz());
     let mut moved = water_xyz();
     moved.atoms[1].y += 0.01;
@@ -209,6 +223,7 @@ fn mismatched_geometry_metric_is_not_used() {
 /// use it (and must equal its plain gradient).
 #[test]
 fn mismatched_aux_basis_metric_is_not_used() {
+    let _eigh = eigh_route();
     let s = setup(water_xyz());
     let other = "def2-svp-rifit";
     let cfg_a = with_fresh_handoff(&geometry_config("B3LYP", other));
@@ -236,6 +251,7 @@ fn mismatched_aux_basis_metric_is_not_used() {
 /// second offer (the slot would still hold one entry, replaced by key).
 #[test]
 fn sub_solve_without_handoff_keeps_no_metric() {
+    let _eigh = eigh_route();
     let s = setup(water_xyz());
     let cfg = with_fresh_handoff(&{
         let mut c = geometry_config("B3LYP", AUX);

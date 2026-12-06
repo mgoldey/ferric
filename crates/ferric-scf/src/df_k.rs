@@ -502,7 +502,7 @@ impl<'a> DfK<'a> {
     /// not been opted out of (`FERRIC_DF_LAYOUT=aux`), the operator is the
     /// plain (not composite) Coulomb one, K is stored at f64 and not on the
     /// device, DF-K would try the Cholesky factor ([`attempts_cholesky`]:
-    /// `FERRIC_DFK_METRIC=auto` and no geometry task capturing the metric),
+    /// `FERRIC_DFK_METRIC=auto`, as on an energy run),
     /// the tensor fits `budget_bytes` and the pool, and the Cholesky route
     /// certifies the metric. `thresh` is the Schwarz threshold of the pair
     /// screen (`[scf] integral_thresh`); `gc_rotation` the configured
@@ -921,9 +921,9 @@ pub enum DfkMetricRoute {
     /// `metric_lindep_cut` (`dsyevd`): every metric the Cholesky route does
     /// not certify (near-singular ones), the erf (long-range) metric of a
     /// range-separated hybrid, which always has near-null modes and is not
-    /// tried, every DF-K built while a geometry task's gradient captures the
-    /// metric `eigh` (it reuses this decomposition), any DF-K for which one
-    /// MPI rank does not take Cholesky, and `FERRIC_DFK_METRIC=eigh`.
+    /// tried, any DF-K for which one MPI rank does not take Cholesky, and
+    /// `FERRIC_DFK_METRIC=eigh`. A geometry task's gradient reuses this
+    /// decomposition when it was taken (`raw_handoff`).
     Eigh,
 }
 
@@ -1014,16 +1014,39 @@ fn effective_metric_setting() -> Result<DfkMetricSetting, FerricError> {
 }
 
 /// Whether DF-K tries the certified Cholesky factor of `op`'s metric under
-/// `setting` (else it takes `eigh`): `auto`, no geometry task capturing the
-/// metric, and not the erf operator. A geometry task's gradient reuses this
-/// DF-K's `eigh` (raw_handoff), so there the eigendecomposition is not extra
-/// work and keeps the energy and gradient on one decomposition. The erf
+/// `setting` (else it takes `eigh`): `auto`, and not the erf operator. The erf
 /// metric of a range-separated hybrid always has near-null modes in a JK-fit
 /// basis, so the factorization would be refused: it is not tried.
+///
+/// A geometry task decides exactly as an energy run does. Until 2026-12-05 a
+/// solver capturing its metric for the gradient (`raw_handoff`) took `eigh`
+/// here so the gradient could reuse it, which also declined the pair-major
+/// route (it needs the Cholesky factor): MEASURED at n-octane/cc-pVDZ RI-MP2
+/// with cc-pVTZ-JKFIT, +0.4 s of fitter set-up and +0.3 s of J/K builds per
+/// SCF against the ~0.15 s `eigh` the gradient saved. The gradient now
+/// certifies a full-rank metric without `eigh`
+/// (`df_gradient::gradient_metric_full_rank`).
 fn attempts_cholesky(op: Operator, setting: DfkMetricSetting) -> bool {
     setting == DfkMetricSetting::Auto
-        && !crate::raw_handoff::metric_capture_active()
         && op.kind != ferric_integrals::operator::OperatorKind::ErfCoulomb
+}
+
+/// Whether the DF-K gradient may certify `op`'s metric full rank by a shifted
+/// Cholesky factorization instead of diagonalising it: the gate DF-K itself
+/// uses for the Cholesky route ([`attempts_cholesky`] under the effective
+/// `FERRIC_DFK_METRIC`), so `FERRIC_DFK_METRIC=eigh` keeps energy and
+/// gradient on `eigh`. A malformed setting answers `false` (the gradient then
+/// diagonalises; the SCF before it already reported the error).
+pub(crate) fn gradient_may_skip_metric_eigh(op: Operator) -> bool {
+    matches!(effective_metric_setting(), Ok(s) if attempts_cholesky(op, s))
+}
+
+/// The bound [`certified_cholesky_factor`] and the DF-K gradient's
+/// full-rank test put on a metric of `n` functions with `‖V‖_∞ = v_inf`:
+/// `CHOLESKY_CERT_FACTOR · (tau + (LINDEP_CUT_MARGIN_ROUNDINGS + n) · ε · v_inf)`.
+pub(crate) fn certified_eigenvalue_floor(tau: f64, n: usize, v_inf: f64) -> f64 {
+    let roundings = LINDEP_CUT_MARGIN_ROUNDINGS + n as f64;
+    CHOLESKY_CERT_FACTOR * (tau + roundings * f64::EPSILON * v_inf)
 }
 
 /// [`certified_cholesky_factor`] under the `dfk:metric-cholesky` stage.
@@ -1081,8 +1104,7 @@ pub(crate) fn certified_cholesky_factor(v: &Array2<f64>) -> Option<Array2<f64>> 
         return None;
     }
     let lambda_min_lower = 1.0 / frob2.min(norm_product);
-    let roundings = LINDEP_CUT_MARGIN_ROUNDINGS + v.nrows() as f64;
-    let need = CHOLESKY_CERT_FACTOR * (DFK_LINDEP_THRESH + roundings * f64::EPSILON * v_inf);
+    let need = certified_eigenvalue_floor(DFK_LINDEP_THRESH, v.nrows(), v_inf);
     (lambda_min_lower.is_finite() && lambda_min_lower >= need).then_some(linv)
 }
 

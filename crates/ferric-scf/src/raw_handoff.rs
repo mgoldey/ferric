@@ -31,7 +31,9 @@
 //! and drop it when the gradient returns. A driver that never asks for a
 //! gradient never installs one, so nothing is held past the SCF.
 //!
-//! Kept only when: RI-J is fitted, one rank, the tensor is held
+//! Kept only when: RI-J is fitted on the aux-major route (the default
+//! pair-major RI-JK route, `crate::df_pair`, holds only the dressed tensor, so
+//! there the gradient builds raw itself), one rank, the tensor is held
 //! in memory in f64 (unpacked, packed or pair-screened tier), and the tensor plus the
 //! gradient's metric and exchange intermediates fit the three-index budget.
 //! Otherwise the gradient recomputes exactly as before; under `FERRIC_TIMING`
@@ -42,11 +44,15 @@
 //! ## The metric `eigh`
 //!
 //! The same slot carries the `eigh(V)` DF-K computed for `V^{-1/2}` of each
-//! auxiliary metric it built ([`KeptMetric`]: the ω = 0 metric, or the erfc
-//! and erf metrics of a range-separated hybrid), so the DF-K gradient's
-//! `dfg:metric-eigh` does not diagonalise the same matrix again (MEASURED
-//! 2026-11-11: 0.18-0.30 s per evaluation at n-dodecane/def2-TZVP B3LYP,
-//! naux 1368). DF-K offers it
+//! auxiliary metric it diagonalised ([`KeptMetric`]: an uncertified ω = 0
+//! metric, or the erfc and erf metrics of a range-separated hybrid), so the
+//! DF-K gradient's `dfg:metric-eigh` does not diagonalise the same matrix
+//! again (MEASURED 2026-11-11: 0.18-0.30 s per evaluation at
+//! n-dodecane/def2-TZVP B3LYP, naux 1368). A metric DF-K factors by Cholesky
+//! offers nothing: the gradient certifies it full rank by a shifted Cholesky
+//! factorization instead (`df_gradient::gradient_metric_full_rank`), and the
+//! SCF takes exactly the route (Cholesky, pair-major) of an energy run. DF-K
+//! offers it
 //! inside `with_metric_capture`, which the solvers wrap around their DF-K
 //! construction only when a hand-off is installed; a sub-solve without one
 //! shadows the capture and keeps nothing. Its `naux²` f64 are an evictable
@@ -510,10 +516,9 @@ fn kept_raw(
         }
         Some(RiJ::Stored(_)) => return Err("the RI-J tensor is stored in f32"),
         Some(RiJ::Split(_)) => return Err("Split-RI-J holds no tensor"),
-        // Not reached by a solver that carries a hand-off: the pair-major
-        // route is declined while a hand-off captures the metric
-        // (`DfK::try_pair_major`, `metric_capture_active`), so a gradient
-        // that reuses the SCF's tensor always finds the aux-major one.
+        // The default shared RI-JK route of an energy run and a geometry
+        // task alike: it holds `L⁻¹(P|μν)` on its pair layout, never the raw
+        // tensor, so the gradient builds raw itself (one three-index pass).
         Some(RiJ::Pair(_)) => return Err("the pair-major tensor is dressed, not raw"),
         None => return Err("no RI-J builder"),
     };
@@ -653,13 +658,6 @@ impl Drop for CaptureGuard {
 pub(crate) fn with_metric_capture<T>(config: &RhfConfig, f: impl FnOnce() -> T) -> T {
     let _guard = CaptureGuard(CAPTURE.with(|c| c.replace(config.raw_handoff.clone())));
     f()
-}
-
-/// Is a hand-off capturing DF-K metric decompositions on this thread
-/// ([`with_metric_capture`] with a hand-off installed)? DF-K then factors its
-/// metric by `eigh` (whose result the gradient reuses) rather than Cholesky.
-pub(crate) fn metric_capture_active() -> bool {
-    CAPTURE.with(|c| c.borrow().is_some())
 }
 
 /// Called by DF-K with the `eigh(V) = (lam, u)` it used for `V^{-1/2}`
