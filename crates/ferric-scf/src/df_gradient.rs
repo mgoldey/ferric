@@ -420,9 +420,8 @@ fn dfg_force_eigen_route() -> bool {
 /// `[τ_g, s)` fails the test and takes `eigh` as before (only slower).
 /// MEASURED cost: one `dpotrf` (`n³/3` flops) against `dsyevd`.
 pub(crate) fn gradient_metric_full_rank(v: &Array2<f64>) -> bool {
-    debug_assert!(
-        crate::df_k::LINDEP_CUT_WINDOW * crate::df_k::DFK_LINDEP_THRESH
-            <= DFK_GRADIENT_NOISE_FLOOR
+    const _: () = assert!(
+        crate::df_k::LINDEP_CUT_WINDOW * crate::df_k::DFK_LINDEP_THRESH <= DFK_GRADIENT_NOISE_FLOOR
     );
     let n = v.nrows();
     let v_inf = v
