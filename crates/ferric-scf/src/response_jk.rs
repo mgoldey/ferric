@@ -44,9 +44,49 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView2};
 use ndarray_linalg::{Eigh, UPLO};
 use std::cell::RefCell;
+
+thread_local! {
+    /// Test override: [`ResponseJk::occupied_half_transform`] answers `None`
+    /// on this thread, so callers keep the density path.
+    static FORCE_DENSITY_PATH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `(density-path, factored)` response J/K builds of
+    /// [`ResponseJk::jk_with_pool`] / [`ResponseJk::jk_factored`] on this
+    /// thread (test observable).
+    static RESPONSE_BUILDS: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Run `f` with every [`ResponseJk::occupied_half_transform`] on this thread
+/// answering `None` (the density path the factored one is checked against).
+/// Test hook.
+#[doc(hidden)]
+pub fn with_density_path_response_k_for_test<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FORCE_DENSITY_PATH.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(FORCE_DENSITY_PATH.with(|c| c.replace(true)));
+    f()
+}
+
+/// `(density-path, factored)` response J/K builds on this thread so far
+/// ([`ResponseJk::jk_with_pool`], [`ResponseJk::jk_factored`]). Test hook.
+#[doc(hidden)]
+pub fn response_jk_builds_for_test() -> (usize, usize) {
+    RESPONSE_BUILDS.with(std::cell::Cell::get)
+}
+
+fn count_response_build(factored: bool) {
+    RESPONSE_BUILDS.with(|c| {
+        let (d, f) = c.get();
+        c.set(if factored { (d, f + 1) } else { (d + 1, f) });
+    });
+}
 
 /// The RI-J / RI-K builders of a fitted route.
 struct FittedJk {
@@ -266,6 +306,7 @@ impl<'a> ResponseJk<'a> {
         pool: Option<&crate::engine_pool::EnginePool>,
         band_bytes: usize,
     ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+        count_response_build(false);
         let n = d.nrows();
         let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
         if let (None, Some(s)) = (&self.fitted, self.store()?) {
@@ -293,6 +334,67 @@ impl<'a> ResponseJk<'a> {
             }
             (Some(f), _) => fitted_jk(f, d, &mut j, &mut k)?,
         }
+        Ok((j, k))
+    }
+
+    /// The occupied half transform `L_P = B_P C_o` of the fitted route's RI-K
+    /// tensor ([`crate::df_k::DfK::occupied_half_transform`]), built once per
+    /// response solve for [`Self::jk_factored`]. `None` on the four-centre
+    /// route, and when the global memory pool has no room for its
+    /// `naux · n · o` f64 (the caller then keeps the density path,
+    /// [`Self::jk_with_pool`], which gives the same `K` to rounding).
+    pub fn occupied_half_transform(
+        &self,
+        c_occ: ArrayView2<'_, f64>,
+    ) -> Result<Option<crate::df_k::OccHalfTransform>, FerricError> {
+        let Some(f) = &self.fitted else {
+            return Ok(None);
+        };
+        if FORCE_DENSITY_PATH.with(std::cell::Cell::get) {
+            return Ok(None);
+        }
+        let mut k = f.k.borrow_mut();
+        let bytes = k.occupied_half_transform_bytes(c_occ.ncols());
+        if ferric_core::memory::pool::global_available_bytes().is_some_and(|free| free < bytes) {
+            crate::raw_handoff::note(&format!(
+                "factored response K declined: {:.2} GB half transform does not fit the pool",
+                bytes as f64 / 1e9
+            ));
+            return Ok(None);
+        }
+        Ok(Some(k.occupied_half_transform(c_occ)?))
+    }
+
+    /// `(J[D], K[D])` of `D = X C_oᵀ + C_o Xᵀ` (`C_o = half.c_occ()`, `X`
+    /// `n × o`) on the fitted route: `J` by the RI-J density path on `D`,
+    /// `K` factored ([`crate::df_k::DfK::build_factored_many`], `4 naux n² o`
+    /// flops against the density path's `4 naux n³`). Equal to
+    /// [`Self::jk`] of the same `D` to rounding (the sums are regrouped). An
+    /// error on the four-centre route, which has no half transform.
+    pub fn jk_factored(
+        &self,
+        half: &crate::df_k::OccHalfTransform,
+        x: &Array2<f64>,
+    ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+        let f = self.fitted.as_ref().ok_or_else(|| {
+            FerricError::General("ResponseJk::jk_factored: the four-centre route has no RI-K".into())
+        })?;
+        let c_occ = half.c_occ();
+        let t = ferric_integrals::blas_threads::with_blas_threads(
+            ferric_integrals::blas_threads::opt_in_blas_threads(),
+            || x.dot(&c_occ.t()),
+        );
+        let d = &t + &t.t();
+        let n = d.nrows();
+        let mut j = Array2::zeros((n, n));
+        f.j.borrow_mut().build(&d, &mut j)?;
+        let k = f
+            .k
+            .borrow_mut()
+            .build_factored_many(half, &[x])?
+            .pop()
+            .ok_or_else(|| FerricError::General("ResponseJk::jk_factored: no K".into()))?;
+        count_response_build(true);
         Ok((j, k))
     }
 
@@ -714,6 +816,44 @@ mod tests {
         );
     }
 
+    /// The factored response J/K of `D = X C_oᵀ + C_o Xᵀ` (the Z-vector's
+    /// density) equal the density path's J/K of the same `D` to rounding, and
+    /// the four-centre route offers no half transform. FAILS if `jk_factored`
+    /// builds J of `X C_oᵀ` alone (no symmetrization; J moves by O(|J|)) or K
+    /// of another factor.
+    #[test]
+    fn factored_response_jk_is_the_density_path_to_rounding() {
+        let (mol, prep, bounds, scf) = setup(true);
+        let ctx = ParallelContext::default();
+        let jk = ResponseJk::for_scf(&ctx, &mol, &prep, &bounds, &scf).unwrap();
+        let c = scf.mos_r();
+        let nocc = (mol.nelec() / 2) as usize;
+        let c_occ = c.slice(ndarray::s![.., ..nocc]);
+        let c_vir = c.slice(ndarray::s![.., nocc..]);
+        let z = Array2::from_shape_fn((c_vir.ncols(), nocc), |(a, i)| {
+            0.01 * ((a * 7 + i * 3) % 11) as f64 - 0.05
+        });
+        let x = c_vir.dot(&z);
+        let t = x.dot(&c_occ.t());
+        let d = &t + &t.t();
+        let half = jk
+            .occupied_half_transform(c_occ)
+            .unwrap()
+            .expect("the fitted route has a half transform");
+        let (jf, kf) = jk.jk_factored(&half, &x).unwrap();
+        let (jd, kd) = jk.jk(&d, 1e-12).unwrap();
+        for (what, got, want) in [("J", &jf, &jd), ("K", &kf, &kd)] {
+            let scale = max_abs(want);
+            let diff = max_abs(&(got - want));
+            eprintln!("{what}: max|factored - density| = {diff:.3e} (max {scale:.3e})");
+            assert!(scale > 1e-3, "{what}: vacuous");
+            assert!(diff <= 1e-13 * scale, "{what}: {diff:.3e} vs max {scale:.3e}");
+        }
+        let exact = ResponseJk::exact(&ctx, &prep, &bounds);
+        assert!(exact.occupied_half_transform(c_occ).unwrap().is_none());
+        assert!(exact.jk_factored(&half, &x).is_err());
+    }
+
     /// The response builders built from one shared raw tensor
     /// ([`fitted_pair`]) give the J and K of two independent builds (the
     /// constructors `ResponseJk` called before), bit for bit.
@@ -759,6 +899,8 @@ mod tests {
     /// rebuilt one).
     #[test]
     fn response_jk_on_the_kept_raw_tensor_is_the_rebuilt_one_bitwise() {
+        // The aux-major RI-JK route: the pair-major one keeps no raw tensor.
+        let _aux = crate::df_pair::override_pair_layout_for_test(false);
         let (mol, prep, bounds, _) = setup(true);
         let ctx = ParallelContext::default();
         let op = Operator::coulomb();

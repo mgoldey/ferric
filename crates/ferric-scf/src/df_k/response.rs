@@ -86,6 +86,12 @@ fn fold_band(m: usize, n: usize, nocc: usize, chunk: usize, band_bytes: usize) -
 }
 
 impl DfK<'_> {
+    /// Bytes [`Self::occupied_half_transform`] holds for `nocc` occupied
+    /// orbitals ([`OccHalfTransform::bytes`] of this tensor's band).
+    pub fn occupied_half_transform_bytes(&self, nocc: usize) -> usize {
+        OccHalfTransform::bytes(self.dressed.band_naux(), self.dressed.nao(), nocc)
+    }
+
     /// `L_P = B_P C_o` for every auxiliary function, built once for
     /// [`Self::build_factored_many`] (charged to the global pool while it
     /// lives; a typed error when it does not fit).
@@ -103,7 +109,7 @@ impl DfK<'_> {
         let c_occ = c_occ.as_standard_layout().to_owned();
         let charge = ferric_core::memory::pool::reserve_global(
             "RI-K CPHF occupied half-transformed tensor B_P C_occ",
-            OccHalfTransform::bytes(self.dressed.band_naux(), n, c_occ.ncols()),
+            self.occupied_half_transform_bytes(c_occ.ncols()),
         )?;
         let chunk = df_chunk_width(n);
         let mut panels = Vec::new();

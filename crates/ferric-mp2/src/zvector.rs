@@ -329,6 +329,12 @@ pub(crate) fn solve_zvector_with_imat(
     // pool per call. Reduction order is unchanged, so results stay
     // bit-identical across thread counts.
     let pool = jk.engine_pool(1e-14)?;
+    // On the fitted route every `K[D^z]` is built from `L_P = B_P C_o`,
+    // transformed once here (`ResponseJk::jk_factored`): `D^z` has rank
+    // `nocc`, so each build is `4 naux n² o` flops instead of `4 naux n³`
+    // (MEASURED n-octane/cc-pVDZ, cc-pVTZ-JKFIT: 0.06 s against 0.27-0.32 s
+    // per K, 0.03 s for this transform; equal to rounding).
+    let half = jk.occupied_half_transform(c.slice(ndarray::s![.., ..nocc_total]))?;
 
     for _iter in 0..max_iter {
         // A·z Hessian coupling. `compute_az_product` returns 4J−2K (built from the
@@ -336,7 +342,14 @@ pub(crate) fn solve_zvector_with_imat(
         // fvind `2·get_veff(D^z+D^z†) = 2J−K` (verified numerically: the ratio is
         // 0.5). The MP2 Z-vector Hessian is `Δε·z + (2J−K)·z`, so the matvec must be
         // scaled by ½ here (the same ½ as `cpks_polar::solve_cphf_cg`).
-        let (az2, jz, kz) = az_product_with_jk(c, &z, jk, &zorb, pool.as_ref(), budget_bytes)?;
+        let (az2, jz, kz) = az_product_with_jk(
+            c,
+            &z,
+            jk,
+            &zorb,
+            (pool.as_ref(), half.as_ref()),
+            budget_bytes,
+        )?;
         let az = 0.5 * &az2;
 
         let mut residual = Array2::zeros((nvir, nocc_total));
@@ -939,18 +952,25 @@ fn response_density_ao(
     inv_scale: f64,
     orb: &OrbitalSpace,
 ) -> Array2<f64> {
+    let OrbitalSpace {
+        nocc, first_occ, ..
+    } = *orb;
+    let x = response_factor(c, z, inv_scale, orb);
+    let c_occ = c.slice(ndarray::s![.., first_occ..first_occ + nocc]);
+    let t = with_blas_threads(opt_in_blas_threads(), || x.dot(&c_occ.t()));
+    &t + &t.t()
+}
+
+/// The factor `X = C_vir · (inv_scale·z)` of [`response_density_ao`]'s
+/// `D^z = X C_occᵀ + C_occ Xᵀ`, for [`ResponseJk::jk_factored`].
+fn response_factor(c: &Array2<f64>, z: &Array2<f64>, inv_scale: f64, orb: &OrbitalSpace) -> Array2<f64> {
     use ndarray::s;
     let OrbitalSpace {
-        nocc,
-        nvir,
-        nocc_total,
-        first_occ,
+        nvir, nocc_total, ..
     } = *orb;
     let zs = z.mapv(|v| inv_scale * v);
     let c_vir = c.slice(s![.., nocc_total..nocc_total + nvir]);
-    let c_occ = c.slice(s![.., first_occ..first_occ + nocc]);
-    let t = with_blas_threads(opt_in_blas_threads(), || c_vir.dot(&zs).dot(&c_occ.t()));
-    &t + &t.t()
+    with_blas_threads(opt_in_blas_threads(), || c_vir.dot(&zs))
 }
 
 /// Compute the A*z product via J/K builds in the AO basis.
@@ -993,18 +1013,24 @@ pub(crate) fn compute_az_product(
 ) -> Result<Array2<f64>, FerricError> {
     let ctx = ferric_core::parallel::ParallelContext::default();
     let jk = ResponseJk::exact(&ctx, prep, bounds);
-    Ok(az_product_with_jk(c, z, &jk, orb, Some(pool), ooc_budget)?.0)
+    Ok(az_product_with_jk(c, z, &jk, orb, (Some(pool), None), ooc_budget)?.0)
 }
 
 /// [`compute_az_product`] on the J/K route `jk` (`pool` is the four-centre
 /// route's engine pool, `None` on a fitted one), and the AO `(J, K)` of the
-/// unscaled `D^z` it built them from (zero when `z` is zero).
+/// unscaled `D^z` it built them from (zero when `z` is zero). With `half`
+/// (the fitted route's `B_P C_o` of exactly the occupied block of `orb`,
+/// [`ResponseJk::occupied_half_transform`]) J/K come from
+/// [`ResponseJk::jk_factored`], else from the density path.
 fn az_product_with_jk(
     c: &Array2<f64>,
     z: &Array2<f64>,
     jk: &ResponseJk<'_>,
     orb: &OrbitalSpace,
-    pool: Option<&EnginePool>,
+    (pool, half): (
+        Option<&EnginePool>,
+        Option<&ferric_scf::df_k::OccHalfTransform>,
+    ),
     ooc_budget: usize,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
     let OrbitalSpace {
@@ -1026,11 +1052,23 @@ fn az_product_with_jk(
         ));
     };
 
-    let dz = response_density_ao(c, z, inv_scale, orb);
-
     // Build J(D^z) and K(D^z)
-    let band_bytes = ferric_scf::reduce::resolve_band_bytes(ooc_budget);
-    let (jz, kz) = jk.jk_with_pool(&dz, 1e-12, pool, band_bytes)?;
+    let (jz, kz) = match half {
+        Some(half) => {
+            if first_occ != 0 || half.c_occ().ncols() != nocc {
+                return Err(FerricError::General(
+                    "Z-vector: the half transform is not of the response's occupied block".into(),
+                ));
+            }
+            let x = response_factor(c, z, inv_scale, orb);
+            jk.jk_factored(half, &x)?
+        }
+        None => {
+            let dz = response_density_ao(c, z, inv_scale, orb);
+            let band_bytes = ferric_scf::reduce::resolve_band_bytes(ooc_budget);
+            jk.jk_with_pool(&dz, 1e-12, pool, band_bytes)?
+        }
+    };
 
     // The A*z product in AO: A_AO = 4*J(D^z) - K(D^z) - K(D^z)^T
     let az_ao = 4.0 * &jz - &kz - &kz.t();
