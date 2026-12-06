@@ -95,7 +95,21 @@
 //! `N_k²` explicit `Bvo` blocks, one ki row of `Bov`, one ki slice of `V`
 //! (`N_k² (nocc·nvir)²`, the exchange partner `V[ki,kj,kb]` lives in the same
 //! slice). dRPA: one class's `Bq`, its realified copy (or the plasmon Gram).
-//! ferric-rpa then runs its own ceiling check on the whole budget.
+//! ferric-rpa then runs its own ceiling check (which counts the realified
+//! copy it is handed) on the budget left beside the resident `Bq`. The
+//! independent `(k, k')` block half transforms run in parallel, as many at
+//! once as the budget holds their scratch (never sized by the thread count),
+//! and are stored in the serial order; the MP2 energy sum stays one serial
+//! loop, so MP2 is bit-identical at any thread count.
+//!
+//! # Time reversal (dRPA)
+//!
+//! For a time-reversal symmetric reference (`F(−k) = conj F(k)`, checked)
+//! `E(−q) = E(q)`, so each `{q, −q}` pair of classes is solved once and the
+//! energy copied (`tr_partners`): about half the eigensolves on a mesh with
+//! an odd axis (a 2x2x2 mesh has only self-partnered classes). The sum over q
+//! keeps the class order; the copied value differs from a re-solved one by
+//! rounding only.
 //!
 //! Units: Bohr and Hartree.
 
@@ -109,8 +123,10 @@ use crate::kpts::KPointMesh;
 use crate::kscf::{eigh_herm, KScfResult};
 use crate::lattice::Cell;
 use crate::mp2::{occupied_shift, Mp2Denominators};
+use crate::ordered::ordered_fixed_window;
 use crate::pair_ft::residues::{pair_ft_residues_chunked, residue_coords};
 use crate::rsgdf::kpoint::KRsGdf;
+use ferric_core::memory::warn_width_collapsed;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_mp2::rimp2::active_occ;
@@ -145,6 +161,10 @@ pub enum KCorrMutation {
     /// Both: MP2 `/N_k²` instead of `/N_k³`; `Π` without its `1/N_k`.
     /// Invisible at N_k = 1 by construction (the artifact hypothesis).
     NkNormalization,
+    /// dRPA: the time-reversal partner class `−q` contributes 0 instead of
+    /// `E(q)` (a dropped instead of a copied partner). Invisible on a mesh
+    /// whose every class is its own partner (e.g. 2x2x2).
+    TimeReversalDropsPartner,
 }
 
 // ============================================================ dense oracle
@@ -500,6 +520,92 @@ fn half_transform(
     Ok(out)
 }
 
+/// Largest `|F(−k) − conj F(k)|` (relative to `1 + max|F|`) and
+/// `|ε(−k) − ε(k)|` (relative to `1 + max|ε|`) a reference may show and
+/// still count as time-reversal symmetric for [`tr_partners`]. A real-AO
+/// closed-shell SCF from the core guess keeps the symmetry to rounding.
+const TR_TOL: f64 = 1e-10;
+
+/// True when the converged reference is time-reversal symmetric:
+/// `F(−k) = conj F(k)` and `ε(−k) = ε(k)` at every k (to [`TR_TOL`]). A
+/// reference without its Fock matrices (a caller-built `KScfResult`) is not.
+fn time_reversal_symmetric(mesh: &KPointMesh, kscf: &KScfResult) -> bool {
+    let nk = mesh.nk();
+    if kscf.fock.len() != nk || kscf.eps.len() != nk {
+        return false;
+    }
+    let max_abs = |it: &mut dyn Iterator<Item = f64>| it.fold(0.0_f64, f64::max);
+    (0..nk).all(|k| {
+        let km = mesh.minus(k);
+        let (f, fm) = (&kscf.fock[k], &kscf.fock[km]);
+        let (e, em) = (&kscf.eps[k], &kscf.eps[km]);
+        if f.dim() != fm.dim() || e.len() != em.len() {
+            return false;
+        }
+        let df = max_abs(&mut f.iter().zip(fm.iter()).map(|(a, b)| (a.conj() - b).norm()));
+        let de = max_abs(&mut e.iter().zip(em).map(|(a, b)| (a - b).abs()));
+        let (fs, es) = (
+            1.0 + max_abs(&mut f.iter().map(|z| z.norm())),
+            1.0 + max_abs(&mut e.iter().map(|x| x.abs())),
+        );
+        df <= TR_TOL * fs && de <= TR_TOL * es
+    })
+}
+
+/// For each q class, `Some(p)` when it is the time-reversal partner of an
+/// EARLIER class `p` (`q_p = −q`), whose dRPA energy it then shares:
+/// `Π(−q)` is `conj Π(q)` up to a unitary relabelling of its rows and
+/// columns when the reference is time-reversal symmetric and the fit is
+/// (the RS-GDF build fills `−q` by conjugation), so the two spectra, hence
+/// `E(−q)` and `E(q)`, agree to rounding. Every class is solved (all `None`)
+/// for a reference that is not symmetric ([`time_reversal_symmetric`]) and
+/// under any test mutation other than [`KCorrMutation::TimeReversalDropsPartner`].
+fn tr_partners(
+    mesh: &KPointMesh,
+    kscf: &KScfResult,
+    mutation: Option<KCorrMutation>,
+) -> Vec<Option<usize>> {
+    let nk = mesh.nk();
+    let allowed = matches!(
+        mutation,
+        None | Some(KCorrMutation::TimeReversalDropsPartner)
+    );
+    if !allowed || !time_reversal_symmetric(mesh, kscf) {
+        return vec![None; nk];
+    }
+    (0..nk)
+        .map(|iq| {
+            let p = mesh.q_minus(iq);
+            (p < iq).then_some(p)
+        })
+        .collect()
+}
+
+/// How many independent block half transforms (each holding a `B` block
+/// copy and its transform, `per_unit` bytes, one of which `ledger` already
+/// reserved) may run at once: the budget's width, never the thread count,
+/// capped at the `units` there are. A width the budget narrows below what
+/// the pool could run is reported once ([`warn_width_collapsed`]).
+fn transform_width(ledger: &Ledger, per_unit: usize, units: usize, what: &'static str) -> usize {
+    let units = units.max(1);
+    let width = ledger
+        .remaining()
+        .checked_div(per_unit)
+        .map_or(units, |w| w.saturating_add(1))
+        .min(units);
+    let could = units.min(rayon::current_num_threads());
+    if width < could {
+        warn_width_collapsed(
+            what,
+            width,
+            could,
+            ledger.budget(),
+            "the (k, k') block transforms run fewer at a time",
+        );
+    }
+    width
+}
+
 /// Mesh index of `k1 + s2·k2 + s3·k3` (numerators over 2N).
 fn k_combo(mesh: &KPointMesh, k1: usize, (s2, k2): (i64, usize), (s3, k3): (i64, usize)) -> usize {
     let (a, b, c) = (
@@ -759,39 +865,64 @@ pub fn kpoint_mp2(
             nov.saturating_mul(16),
         ),
     )?;
+    let per_transform = bytes_of(
+        rows.saturating_mul(nao as u64),
+        (nao + nvmax).saturating_mul(16),
+    );
     ledger.reserve(
         &format!("k-point MP2 block copy + half transform (rows <= {rows}, nao = {nao})"),
-        bytes_of(
-            rows.saturating_mul(nao as u64),
-            (nao + nvmax).saturating_mul(16),
-        ),
+        per_transform,
     )?;
+    let width = transform_width(&ledger, per_transform, nk * nk, "k-point MP2 half transforms");
 
+    // Every block below is a pure function of its (k, k') pair, evaluated
+    // `width` at a time in parallel and stored in the serial loop's order
+    // (`ordered_fixed_window`); the energy sum stays one serial loop in the
+    // serial order, so the result is bit-identical at any thread count.
     let conj_leg = cfg.mutation != Some(KCorrMutation::NoConj);
     let mut bvo: Vec<Array2<C64>> = Vec::with_capacity(nk * nk);
-    for kb in 0..nk {
-        for kj in 0..nk {
+    ordered_fixed_window(
+        nk * nk,
+        width,
+        |p| {
+            let (kb, kj) = (p / nk, p % nk);
             let b = ints.block(kb, kj, nao)?;
             let mut t = half_transform(&b, nao, r.cv[kb].view(), r.co[kj].view())?;
             if conj_leg {
                 t.mapv_inplace(|z| z.conj());
             }
+            Ok(t)
+        },
+        |_, t| {
             bvo.push(t);
-        }
-    }
+            Ok(())
+        },
+    )?;
 
     let (mut e_os, mut e_ss, mut e_dir) = (0.0_f64, 0.0_f64, 0.0_f64);
     for ki in 0..nk {
-        let bov: Vec<Array2<C64>> = (0..nk)
-            .map(|ka| {
+        let mut bov: Vec<Array2<C64>> = Vec::with_capacity(nk);
+        ordered_fixed_window(
+            nk,
+            width,
+            |ka| {
                 let b = ints.block(ki, ka, nao)?;
                 half_transform(&b, nao, r.co[ki].view(), r.cv[ka].view())
-            })
-            .collect::<Result<_, _>>()?;
+            },
+            |_, t| {
+                bov.push(t);
+                Ok(())
+            },
+        )?;
         // v[kj·N_k + ka] = (no·nv(ka)) × (nv(kb)·no), element (i·nv+a, b·no+j).
+        // Its slice is reserved whole, so every product runs at once.
         let mut v: Vec<Array2<C64>> = Vec::with_capacity(nk * nk);
-        for kj in 0..nk {
-            for (ka, bov_a) in bov.iter().enumerate() {
+        ordered_fixed_window(
+            nk * nk,
+            nk * nk,
+            |p| {
+                let (kj, ka) = (p / nk, p % nk);
+                let bov_a = &bov[ka];
                 let kb = k_combo(mesh, ki, (1, kj), (-1, ka));
                 let y = &bvo[kb * nk + kj];
                 if bov_a.nrows() != y.nrows() {
@@ -802,9 +933,13 @@ pub fn kpoint_mp2(
                         y.nrows()
                     )));
                 }
-                v.push(bov_a.t().dot(y));
-            }
-        }
+                Ok(bov_a.t().dot(y))
+            },
+            |_, m| {
+                v.push(m);
+                Ok(())
+            },
+        )?;
         for kj in 0..nk {
             for ka in 0..nk {
                 let kb_true = k_combo(mesh, ki, (1, kj), (-1, ka));
@@ -1062,9 +1197,10 @@ pub fn kpoint_drpa(
     let rows = ints.max_rows();
     let budget = crate::budget::resolve(cfg.budget_bytes);
     let mut ledger = Ledger::new(budget);
+    let bq_bytes = bytes_of(rows as u64, ncols.saturating_mul(16));
     ledger.reserve(
         &format!("k-point dRPA Bq of one class (rows <= {rows}, N_k·nocc·nvir = {ncols})"),
-        bytes_of(rows as u64, ncols.saturating_mul(16)),
+        bq_bytes,
     )?;
     match cfg.energy {
         KDrpaEnergy::Quadrature => ledger.reserve(
@@ -1080,10 +1216,19 @@ pub fn kpoint_drpa(
             bytes_of(rows as u64, ncols.saturating_add(rows).saturating_mul(16)),
         )?,
     }
+    let per_transform = bytes_of((rows * nao) as u64, (2 * nao).saturating_mul(16));
     ledger.reserve(
         &format!("k-point dRPA block copy + half transform (rows <= {rows}, nao = {nao})"),
-        bytes_of((rows * nao) as u64, (2 * nao).saturating_mul(16)),
+        per_transform,
     )?;
+    let width = transform_width(&ledger, per_transform, nk, "k-point dRPA half transforms");
+    // ferric-rpa runs its own ceiling check on what is left beside the
+    // resident complex Bq (the realified copy is handed over and counted
+    // there as its b_ov); the half-transform scratch is freed before.
+    let rpa_budget = crate::budget::derivative_budget(Some(budget), bq_bytes);
+    // Time reversal: E(−q) = E(q) when the reference is time-reversal
+    // symmetric (module doc "Time reversal"); each such pair is solved once.
+    let partner = tr_partners(mesh, kscf, cfg.mutation);
 
     let inv_sqrt_nk = if cfg.mutation == Some(KCorrMutation::NkNormalization) {
         1.0
@@ -1093,8 +1238,32 @@ pub fn kpoint_drpa(
     let mut per_q = Vec::with_capacity(nk);
     let mut naux = Vec::with_capacity(nk);
     for iq in 0..nk {
+        if let Some(p) = partner[iq] {
+            // The partner class (−q) was solved earlier in this loop.
+            let eq = if cfg.mutation == Some(KCorrMutation::TimeReversalDropsPartner) {
+                0.0
+            } else {
+                per_q[p]
+            };
+            per_q.push(eq);
+            naux.push(naux[p]);
+            continue;
+        }
         let (_, mq) = mesh.q_class(iq);
         let mut parts: Vec<Array2<C64>> = Vec::with_capacity(nk);
+        ordered_fixed_window(
+            nk,
+            width,
+            |j| {
+                let k = mesh.k_minus_q(j, mq);
+                let b = ints.block(k, j, nao)?;
+                half_transform(&b, nao, r.co[k].view(), r.cv[j].view())
+            },
+            |_, t| {
+                parts.push(t);
+                Ok(())
+            },
+        )?;
         let mut e: Vec<f64> = Vec::with_capacity(ncols);
         for j in 0..nk {
             let k = mesh.k_minus_q(j, mq);
@@ -1105,8 +1274,6 @@ pub fn kpoint_drpa(
             } else {
                 k
             };
-            let b = ints.block(k, j, nao)?;
-            parts.push(half_transform(&b, nao, r.co[k].view(), r.cv[j].view())?);
             for &ei in &r.eo[k_occ] {
                 for &ea in &r.ev[j] {
                     let d = ea - ei;
@@ -1140,7 +1307,7 @@ pub fn kpoint_drpa(
         }
         drop(parts);
         let eq = match cfg.energy {
-            KDrpaEnergy::Quadrature => drpa_q_realified(&bq, &e, cfg.quad_points, budget)?,
+            KDrpaEnergy::Quadrature => drpa_q_realified(&bq, &e, cfg.quad_points, rpa_budget)?,
             KDrpaEnergy::Plasmon => drpa_q_plasmon(&bq, &e)?,
             KDrpaEnergy::SecondOrder => drpa_q_second_order(&bq, &e, cfg.quad_points),
         };

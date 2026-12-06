@@ -752,6 +752,8 @@ fn supercell_anchor_catches_momentum_conj_madelung_occupied_k_and_normalisation_
         (KCorrMutation::MissingMadelungShift, Some(2e-3), Some(2e-3)),
         (KCorrMutation::RpaOccupiedKPlusQ, None, Some(5e-4)),
         (KCorrMutation::NkNormalization, Some(1e-3), Some(1e-3)),
+        // 1x1x3 has the partner pair q = ±1/3: a dropped partner loses E(q).
+        (KCorrMutation::TimeReversalDropsPartner, None, Some(5e-4)),
     ];
     for (mu, mmin, rmin) in cases {
         let (m, r) = run(DEN[0], mu);
@@ -775,6 +777,91 @@ fn supercell_anchor_catches_momentum_conj_madelung_occupied_k_and_normalisation_
         r - ur
     );
     assert!((m - um).abs() < 1e-11 && (r - ur).abs() < 1e-11);
+}
+
+// ============================================================== (g)
+
+/// Time reversal in k-dRPA: the `{q, −q}` pair of the 1x1x3 mesh is solved
+/// once for a symmetric reference (the supercell anchors above hold with it,
+/// and the `TimeReversalDropsPartner` mutant is caught there). A reference
+/// whose Fock is NOT time-reversal symmetric must solve every class: the
+/// mutant is then a no-op (bitwise), while on the symmetric reference it
+/// moves the energy. Also: k-MP2 and k-dRPA are bitwise the same on 1 and 4
+/// threads (ordered windows of block transforms, serial energy sum), and at
+/// a budget that leaves the transforms one at a time.
+#[test]
+fn time_reversal_skip_needs_a_symmetric_reference_and_threads_are_bitwise() {
+    let a = build_anchor(&h2_cell(4.0), &pyscf_sto3g_h(), [1, 1, 3], ANCHOR_PRECISION);
+    let ints = KCorrIntegrals::DenseAft(&a.pairs);
+    let k = &a.k[0];
+    let drpa = |kk: &KScfResult, mu: Option<KCorrMutation>| {
+        kdrpa(
+            &a.cell,
+            &a.mesh,
+            kk,
+            ints,
+            ExxDiv::None,
+            DEN[0],
+            KDrpaEnergy::Quadrature,
+            40,
+            mu,
+        )
+    };
+    let sym = drpa(k, None);
+    let sym_mut = drpa(k, Some(KCorrMutation::TimeReversalDropsPartner));
+    assert!((sym - sym_mut).abs() > 5e-4, "symmetric: TR skip not taken");
+    // Break the symmetry of the stored Fock at one non-TRIM k (the energy
+    // inputs, eps and C, are untouched): the skip must turn itself off.
+    let mut broken = k.clone();
+    let km = (0..a.mesh.nk()).find(|&x| !a.mesh.is_trim(x)).expect("a non-TRIM k");
+    broken.fock[km][(0, 0)] += Complex64::new(1e-6, 0.0);
+    let b0 = drpa(&broken, None);
+    let b1 = drpa(&broken, Some(KCorrMutation::TimeReversalDropsPartner));
+    assert_eq!(b0.to_bits(), b1.to_bits(), "TR skip taken on a broken reference");
+    eprintln!("TR: skip {sym:.15}, all classes {b0:.15}, d {:.1e}", sym - b0);
+    assert!((sym - b0).abs() <= 1e-12, "copied E(-q) vs solved {:e}", sym - b0);
+
+    let mp2 = |budget: usize| {
+        kpoint_mp2(
+            &a.cell,
+            &a.mesh,
+            k,
+            ints,
+            &KMp2Config {
+                budget_bytes: Some(budget),
+                ..mp2_cfg(ExxDiv::None, DEN[0], None)
+            },
+        )
+        .map(|m| (m.mp2_corr.to_bits(), m.e_direct.to_bits()))
+    };
+    let drpa_bits = |budget: usize| {
+        kpoint_drpa(
+            &a.cell,
+            &a.mesh,
+            k,
+            ints,
+            &KDrpaConfig {
+                budget_bytes: Some(budget),
+                ..drpa_cfg(ExxDiv::None, DEN[0], KDrpaEnergy::Quadrature, 40, None)
+            },
+        )
+        .unwrap()
+        .drpa_corr
+        .to_bits()
+    };
+    let on = |threads: usize| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+    let one = on(1).install(|| (mp2(AMPLE).unwrap(), drpa_bits(AMPLE)));
+    let four = on(4).install(|| (mp2(AMPLE).unwrap(), drpa_bits(AMPLE)));
+    assert_eq!(one, four, "1 vs 4 threads");
+    // The smallest budget (4 KiB steps) the MP2 ledger accepts leaves the
+    // transforms (nearly) one at a time: the same bits.
+    let tight = (1usize..)
+        .map(|i| i << 12)
+        .find(|&b| mp2(b).is_ok())
+        .unwrap();
+    let at_tight = on(4).install(|| mp2(tight).unwrap());
+    eprintln!("tight MP2 budget {tight} bytes");
+    assert_eq!(one.0, at_tight, "MP2 at a tight budget");
 }
 
 // ============================================================== refusals
