@@ -15,6 +15,19 @@
 //!
 //! Mutation (seen to fail, see the commit): reading every pair's square
 //! from the first partner's slice of the wide block fails both arms.
+//!
+//! Cross-machine bars. The recorded values come from one machine and
+//! OpenBLAS build. The dense-Gram arm is recomputed here, so it holds on any
+//! machine. For the recorded arms, another CPU or BLAS build reorders sums,
+//! moving each value by ~1e-15 relative, and the pattern solve (stopped at a
+//! 1e-11 residual) then moves the pattern energy by at most ~1e-11 Ha. So by
+//! default the recorded energies and Σ |J| / Σ J² sums are compared to 1e-10
+//! (absolute Ha, resp. relative). The retained counts stay EXACT: an element
+//! flips only if its screening estimate lies within ~1e-15 relative of its
+//! threshold, and with 4e4-3.5e6 elements per case the expected number of
+//! such elements is far below one; a defect changes the counts by thousands.
+//! `FERRIC_LMP2_PIN_BIT_EXACT=1` restores the refactor bars (1e-12), the check
+//! to run on the machine that recorded the values.
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -151,10 +164,21 @@ fn incore_assembly_matches_the_dense_gram_and_the_recorded_values() {
             "{label}: block values off the dense Gram by {rel:.3e}"
         );
         assert_eq!(kept, n_rec, "{label}: retained count changed");
+        let bar = recorded_bar();
         assert!(
-            (e - e_rec).abs() < 1e-12,
-            "{label}: energy {e:.17e} vs recorded {e_rec:.17e}"
+            (e - e_rec).abs() < bar,
+            "{label}: energy {e:.17e} vs recorded {e_rec:.17e} (bar {bar:e})"
         );
+    }
+}
+
+/// The recorded-value bar: 1e-12 under `FERRIC_LMP2_PIN_BIT_EXACT=1`, else
+/// the cross-machine 1e-10 (module doc).
+fn recorded_bar() -> f64 {
+    if std::env::var("FERRIC_LMP2_PIN_BIT_EXACT").is_ok_and(|v| v == "1") {
+        1e-12
+    } else {
+        1e-10
     }
 }
 
@@ -173,10 +197,19 @@ fn pattern_energy(rg: &Ragged, f_oo: &ndarray::Array2<f64>) -> f64 {
 /// pinned across the stage-5 overhead changes of 2026-12-05 (`fit_domain_group`:
 /// lower-triangle V_DD gather, no per-pair column copies). Same factorization
 /// and the same products, so per configuration the retained count must equal
-/// the recorded value exactly, the retained-element sums Σ J and Σ J² to 1e-12
-/// relative and the pattern energy to 1e-12 Ha, all recorded from the code
-/// before the change (37c375c42 + the in-core change 0149d7c51; the direct
-/// path was untouched by it). Octane, production maps: many domain groups,
+/// the recorded value exactly, the retained-element sums Σ |J| and Σ J² to the
+/// recorded bar (relative) and the pattern energy to it in Ha. Count, Σ J² and
+/// energy were recorded from the code before the change (37c375c42 + the
+/// in-core change 0149d7c51; the direct path was untouched by it).
+///
+/// Σ |J|, not the signed Σ J: an element J_ab of pair (i,j) changes sign with
+/// the arbitrary sign of any of the four localized orbitals, so the signed sum
+/// measures the orbital phase convention, not the assembly. The batch's SCF
+/// changes moved the RHF reference in the last bits, flipped some phases, and moved
+/// the signed Σ J of d-eps0-fock from 10.162 to 8.424 while count, Σ J² and
+/// energy stayed within 2e-14 (fix-testfix, 2026-12-06). Σ |J| was recorded
+/// at batch/perf-2026-12-05 32373bd82, where those three still match the
+/// 37c375c42 recording. Octane, production maps: many domain groups,
 /// pairs whose candidate set is a strict subset of an occupied's group
 /// column union, and (κ screen on, Fock screen off) the own-domain W reuse.
 ///
@@ -193,7 +226,7 @@ type DirectCase = (
     f64,
 );
 
-/// (label, eps, fock_screen, virt_schwarz_kappa, kept, Σ J, Σ J², pattern E)
+/// (label, eps, fock_screen, virt_schwarz_kappa, kept, Σ |J|, Σ J², pattern E)
 const DIRECT_CASES: &[DirectCase] = &[
     (
         "d-eps0-fock",
@@ -201,7 +234,7 @@ const DIRECT_CASES: &[DirectCase] = &[
         Some(1.0),
         None,
         3515327,
-        1.01621226052551048e1,
+        2.02735979257669300e2,
         1.65253059637002275e0,
         -7.35053331295326795e-1,
     ),
@@ -211,7 +244,7 @@ const DIRECT_CASES: &[DirectCase] = &[
         Some(1.0),
         None,
         470383,
-        1.01451346057215481e1,
+        1.80913473852766089e2,
         1.65178049003726990e0,
         -7.34052554474122765e-1,
     ),
@@ -221,7 +254,7 @@ const DIRECT_CASES: &[DirectCase] = &[
         Some(1.0),
         None,
         56434,
-        9.94958684306321928e0,
+        1.12511987089965032e2,
         1.62748669255779532e0,
         -7.12873979868353214e-1,
     ),
@@ -231,7 +264,7 @@ const DIRECT_CASES: &[DirectCase] = &[
         None,
         None,
         395539,
-        1.01735573118906295e1,
+        1.77137321371360741e2,
         1.65150009404077558e0,
         -7.33140282806041599e-1,
     ),
@@ -241,7 +274,7 @@ const DIRECT_CASES: &[DirectCase] = &[
         None,
         Some(1.0),
         395539,
-        1.01735573118906295e1,
+        1.77137321371360741e2,
         1.65150009404077558e0,
         -7.33140282806041599e-1,
     ),
@@ -298,7 +331,7 @@ fn direct_assembly_matches_the_recorded_values() {
             for (x, &on) in pb.j_blk.iter().zip(&pb.pat) {
                 if on {
                     kept += 1;
-                    s1 += x;
+                    s1 += x.abs();
                     s2 += x * x;
                 }
             }
@@ -322,17 +355,18 @@ fn direct_assembly_matches_the_recorded_values() {
             assert!(st.n_w_reused > 0, "{label}: reuse arm inert");
         }
         assert_eq!(kept, n_rec, "{label}: retained count changed");
+        let bar = recorded_bar();
         assert!(
-            (s1 - s1_rec).abs() <= 1e-12 * s1_rec.abs(),
-            "{label}: ΣJ {s1:.17e} vs {s1_rec:.17e}"
+            (s1 - s1_rec).abs() <= bar * s1_rec.abs(),
+            "{label}: Σ|J| {s1:.17e} vs {s1_rec:.17e} (bar {bar:e})"
         );
         assert!(
-            (s2 - s2_rec).abs() <= 1e-12 * s2_rec,
-            "{label}: ΣJ² {s2:.17e} vs {s2_rec:.17e}"
+            (s2 - s2_rec).abs() <= bar * s2_rec,
+            "{label}: ΣJ² {s2:.17e} vs {s2_rec:.17e} (bar {bar:e})"
         );
         assert!(
-            (e - e_rec).abs() < 1e-12,
-            "{label}: energy {e:.17e} vs recorded {e_rec:.17e}"
+            (e - e_rec).abs() < bar,
+            "{label}: energy {e:.17e} vs recorded {e_rec:.17e} (bar {bar:e})"
         );
     }
 }
