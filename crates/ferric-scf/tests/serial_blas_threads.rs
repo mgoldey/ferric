@@ -1,7 +1,12 @@
-//! The SCF's serial sections (Fock diagonalization, DIIS commutator) run at
-//! the serial BLAS thread count: by default the rayon pool size, `1` when set
-//! to 1, and 1 inside a rayon pool. Read through `ferric_scf::blas_probe`,
-//! which records `openblas_get_num_threads()` from inside those sections.
+//! The SCF's serial sections (Fock diagonalization) run at the serial BLAS
+//! thread count: by default the rayon pool size, `1` when set to 1, and 1
+//! inside a rayon pool. Read through `ferric_scf::blas_probe`, which records
+//! `openblas_get_num_threads()` from inside those sections.
+//!
+//! The DIIS commutator is NOT a serial section since 2026-12-05: it runs as
+//! fixed tiles on the rayon pool at one BLAS thread each
+//! (`diis::fds_commutator`), so it is the same bits at any thread count; its
+//! probe reads 1 whatever the serial setting.
 //!
 //! One test in its own binary: it changes process-global state (the rayon
 //! global pool, the serial setting, the OpenBLAS count).
@@ -56,8 +61,8 @@ fn scf_serial_sections_follow_the_serial_blas_setting() {
     let threaded = run();
     assert_eq!(
         probes(),
-        (POOL, POOL),
-        "default serial BLAS threads must be the rayon pool size"
+        (POOL, 1),
+        "default serial BLAS threads must be the rayon pool size (the commutator tiles run at 1)"
     );
     assert_eq!(current_blas_threads(), baseline, "baseline not restored");
 
@@ -76,7 +81,7 @@ fn scf_serial_sections_follow_the_serial_blas_setting() {
     std::env::set_var("FERRIC_BLAS_THREADS", "2");
     let _ = run();
     std::env::remove_var("FERRIC_BLAS_THREADS");
-    assert_eq!(probes(), (2, 2), "FERRIC_BLAS_THREADS must be honoured");
+    assert_eq!(probes(), (2, 1), "FERRIC_BLAS_THREADS must be honoured");
 
     // Inside a rayon pool the serial sections stay on one BLAS thread.
     rayon::ThreadPoolBuilder::new()

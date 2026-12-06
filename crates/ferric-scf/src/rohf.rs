@@ -1471,6 +1471,8 @@ struct RohfState {
     f_a: Array2<f64>,
     f_b: Array2<f64>,
     diis: Diis,
+    /// DIIS error scratch, reused across iterations.
+    comm_scratch: crate::diis::CommutatorScratch,
     /// Convergence bookkeeping (prev energy, ΔP signals, divergence streak,
     /// stall history) — shared driver::ScfMonitor.
     mon: crate::driver::ScfMonitor,
@@ -1528,6 +1530,7 @@ impl RohfState {
             f_a: Array2::zeros((0, 0)),
             f_b: Array2::zeros((0, 0)),
             diis: Diis::new(inp.config.diis_size),
+            comm_scratch: Default::default(),
             mon: crate::driver::ScfMonitor::new(),
             prev_d_total: None,
             last_induced_dipoles: None,
@@ -1643,17 +1646,25 @@ impl RohfState {
         self.spin_focks_last = Some((f_a.clone(), f_b.clone()));
         // Serial section (outside any rayon region): serial BLAS thread count.
         let commutator_t = phases.begin("diis_commutator");
-        let (f_a_mo, f_b_mo, g_mo, err): (Array2<f64>, Array2<f64>, Array2<f64>, Array2<f64>) =
+        let (f_a_mo, f_b_mo, g_mo): (Array2<f64>, Array2<f64>, Array2<f64>) =
             with_blas_threads(opt_in_blas_threads(), || {
                 crate::blas_probe::record(&crate::blas_probe::ROHF_DIIS_ERROR);
                 let f_a_mo: Array2<f64> = c.t().dot(f_a).dot(c);
                 let f_b_mo: Array2<f64> = c.t().dot(f_b).dot(c);
                 let g_mo = rohf_gradient_mo(&f_a_mo, &f_b_mo, nocc_double, nocc_open);
-                // Antisymmetrize in MO basis, then transform back to AO.
-                let g_mo_anti: Array2<f64> = &g_mo - &g_mo.t();
-                let err = s.dot(c).dot(&g_mo_anti).dot(&c.t()).dot(s);
-                (f_a_mo, f_b_mo, g_mo, err)
+                (f_a_mo, f_b_mo, g_mo)
             });
+        // Antisymmetrize in the MO basis and transform back to AO:
+        // S C (g − gᵀ) Cᵀ S, from g's occupied columns (shared helper).
+        let mut err = Array2::zeros((0, 0));
+        crate::diis::rohf_error(
+            s,
+            c,
+            &g_mo,
+            nocc_double + nocc_open,
+            &mut self.comm_scratch,
+            &mut err,
+        );
         phases.stop(commutator_t);
         let sig = self.mon.signals(energy);
         let err_max = err.iter().map(|v| v.abs()).fold(0.0f64, f64::max);

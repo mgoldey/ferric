@@ -1262,6 +1262,8 @@ struct UhfState {
     /// This iteration's per-spin AO commutators `F_σ D_σ S − S D_σ F_σ`.
     err_a: Array2<f64>,
     err_b: Array2<f64>,
+    /// Commutator scratch, reused across iterations and spins.
+    comm_scratch: crate::diis::CommutatorScratch,
     /// Coupled α/β DIIS — single subspace, joint error norm. PySCF-style.
     /// Independent per-spin DIIS desyncs α and β on cations (e.g. H2O+ took
     /// 421 iterations to converge with independent DIIS; coupled converges
@@ -1336,6 +1338,7 @@ impl UhfState {
             f_b: Array2::zeros((0, 0)),
             err_a: Array2::zeros((0, 0)),
             err_b: Array2::zeros((0, 0)),
+            comm_scratch: Default::default(),
             diis: Diis::new(config.diis_size),
             exit_gate: UhfExitGate::default(),
             mon: crate::driver::ScfMonitor::new(),
@@ -1444,18 +1447,27 @@ impl UhfState {
     ) -> (crate::rhf::ConvergenceSignals, f64) {
         let config = inp.config;
         let s = &inp.env.s;
-        let (f_a, f_b, d_a, d_b) = (&self.f_a, &self.f_b, &self.d_a, &self.d_b);
-        // DIIS errors per spin: F_σ D_σ S − S D_σ F_σ. Serial section (outside
-        // any rayon region): runs at the serial BLAS thread count.
+        // DIIS errors per spin: F_σ D_σ S − S D_σ F_σ, through the shared
+        // commutator (n²·nocc_σ from the cached C_occ,σ of D_σ = C Cᵀ; the
+        // (F D) S form when the cache is empty: fractional occupations, or no
+        // electrons of that spin). Fixed tiles: the same bits at any thread
+        // count.
         let commutator_t = phases.begin("diis_commutator");
-        (self.err_a, self.err_b) = ferric_integrals::blas_threads::with_blas_threads(
-            ferric_integrals::blas_threads::opt_in_blas_threads(),
-            || {
-                (
-                    f_a.dot(d_a).dot(s) - s.dot(d_a).dot(f_a),
-                    f_b.dot(d_b).dot(s) - s.dot(d_b).dot(f_b),
-                )
-            },
+        crate::diis::fds_commutator(
+            &self.f_a,
+            s,
+            &self.d_a,
+            self.d_occ_a.as_ref().map(|c| (c, 1.0)),
+            &mut self.comm_scratch,
+            &mut self.err_a,
+        );
+        crate::diis::fds_commutator(
+            &self.f_b,
+            s,
+            &self.d_b,
+            self.d_occ_b.as_ref().map(|c| (c, 1.0)),
+            &mut self.comm_scratch,
+            &mut self.err_b,
         );
         phases.stop(commutator_t);
         let mon = &self.mon;

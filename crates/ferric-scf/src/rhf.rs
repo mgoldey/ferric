@@ -22,7 +22,6 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
-use ndarray::linalg::general_mat_mul;
 use ndarray::Array2;
 use ndarray_linalg::Eigh;
 
@@ -3312,27 +3311,9 @@ enum RhfGate {
 struct RhfState {
     d: Array2<f64>,
     f: Array2<f64>,
-    // DIIS commutator scratch, allocated once with `f` (defect F).
-    //
-    // The loop body used to compute the commutator as
-    //     let (fds, sdf) = (f.dot(&d).dot(&s), s.dot(&d).dot(&f));
-    //     let err = &fds - &sdf;
-    // which allocates FIVE n² matrices every single iteration: the two
-    // unnamed intermediates from the inner `.dot()`s, the two named products,
-    // and the difference — none reused, while the far larger `j_buf`/`k_buf`
-    // beside them were correctly hoisted. `driver::density_change` was
-    // explicitly rewritten zero-alloc for exactly this reason, so the
-    // convention already existed; this brings the commutator in line with it.
-    //
-    // `general_mat_mul(1.0, a, b, 0.0, &mut c)` is precisely what `a.dot(&b)`
-    // performs internally for `f64` (one dgemm, alpha = 1, beta = 0) — the same
-    // call, with the destination supplied instead of freshly allocated. Nothing
-    // is reassociated: the products are formed in the identical order,
-    // `(F·D)·S` and `(S·D)·F`, so the commutator is bit-identical and the SCF
-    // trajectory is unchanged.
-    fd_tmp: Array2<f64>,
-    fds: Array2<f64>,
-    sdf: Array2<f64>,
+    /// DIIS commutator scratch, reused across iterations (zero-alloc once
+    /// the shapes settle; see [`crate::diis::fds_commutator`]).
+    comm_scratch: crate::diis::CommutatorScratch,
     err: Array2<f64>,
     /// Combined DIIS driver. With the default `diis_flavor = Pulay` this is a
     /// pure-Pulay driver whose `step` is byte-identical to `Diis::step`;
@@ -3418,9 +3399,7 @@ impl RhfState {
         RhfState {
             d,
             f: Array2::zeros((n, n)),
-            fd_tmp: Array2::<f64>::zeros((n, n)),
-            fds: Array2::<f64>::zeros((n, n)),
-            sdf: Array2::<f64>::zeros((n, n)),
+            comm_scratch: Default::default(),
             err: Array2::<f64>::zeros((n, n)),
             diis: DiisDriver::new(
                 config.diis_flavor,
@@ -3545,34 +3524,22 @@ impl RhfState {
     ) -> f64 {
         let config = inp.config;
         let s = &inp.env.s;
-        // Runs once per SCF iteration, serially (this whole loop body is
-        // outside any rayon region — the JK build is the only rayon-parallel
-        // step and has already returned), so it runs at the serial BLAS thread
-        // count (`opt_in_blas_threads`: default = the rayon pool size;
-        // `[parallel] blas_threads = 1` for results bit-identical across
-        // thread counts). On a rayon worker (the SAD/free-atom SCFs in
-        // guess.rs's one-thread pool, or a caller's `pool.install`) it
-        // resolves to 1. Zero-alloc: writes into the buffers allocated with
-        // the state. Same dgemm calls in the same association as
-        // `f.dot(&d).dot(&s)` / `s.dot(&d).dot(&f)`, so bit-identical (see
-        // the `fd_tmp` note on `RhfState`).
+        // e = FDS − SDF = G − Gᵀ (F, D, S symmetric). With the cached C_occ
+        // of the current D = 2·C_occ·C_occᵀ (`d_occ`, the same cache DF-K
+        // and the XC pass use) G = 2 (F C_occ)(S C_occ)ᵀ costs n²·nocc;
+        // without it (the guess density on iteration 1, Fermi smearing)
+        // G = (F D) S. Fixed tiles on the rayon pool: the same bits at any
+        // thread count.
         let commutator_t = phases.begin("diis_commutator");
-        let (f, d) = (&self.f, &self.d);
-        let (fd_tmp, fds, sdf) = (&mut self.fd_tmp, &mut self.fds, &mut self.sdf);
-        with_blas_threads(opt_in_blas_threads(), || {
-            crate::blas_probe::record(&crate::blas_probe::DIIS_COMMUTATOR);
-            general_mat_mul(1.0, f, d, 0.0, fd_tmp);
-            general_mat_mul(1.0, fd_tmp, s, 0.0, fds);
-            general_mat_mul(1.0, s, d, 0.0, fd_tmp);
-            general_mat_mul(1.0, fd_tmp, f, 0.0, sdf);
-        });
+        crate::diis::fds_commutator(
+            &self.f,
+            s,
+            &self.d,
+            self.d_occ.as_ref().map(|c| (c, 2.0)),
+            &mut self.comm_scratch,
+            &mut self.err,
+        );
         phases.stop(commutator_t);
-        // err = fds - sdf, in place; `Zip` visits in the same (row-major)
-        // element order `&fds - &sdf` produced.
-        ndarray::Zip::from(&mut self.err)
-            .and(&self.fds)
-            .and(&self.sdf)
-            .for_each(|e, &a, &b| *e = a - b);
 
         let err = &self.err;
         let mon = &self.mon;
@@ -4447,7 +4414,9 @@ impl RhfState {
             self.c_prev = Some(c.clone());
         }
 
+        let density_t = phases.begin("density");
         let d_new = self.occupy(inp, &c)?;
+        phases.stop(density_t);
         // Density change ΔP = D_new − D_old — the primary convergence signal
         // (consumed at the top of the next iteration by scf_converged). Unlike
         // the DIIS commutator, ΔP drains to zero at the RI fixed point even when
