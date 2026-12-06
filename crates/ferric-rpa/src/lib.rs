@@ -1761,10 +1761,13 @@ pub fn run_u_pdep_rpa_fitted(
         memory_budget_bytes: config.memory_budget_bytes,
         ..Default::default()
     };
+    let _t_setup =
+        crate::timing::Stage::start("updep:rpa_intermediates(ERI3+metric+MOtransform)");
     let inter_a =
         compute_rpa_intermediates_spin_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, true, fit)?;
     let inter_b =
         compute_rpa_intermediates_spin_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, false, fit)?;
+    _t_setup.end();
     debug_assert_eq!(inter_a.naux, inter_b.naux);
     u_pdep_rpa_from_intermediates(&inter_a, &inter_b, rhf, (config, freq))
 }
@@ -2215,6 +2218,7 @@ fn u_pdep_rpa_core(
     let eb_v = eps_vir_b;
     let lap_for_solver = laplace_pair.clone();
 
+    let _t_eig = crate::timing::Stage::start("updep:eigensolve(Davidson/Lanczos)");
     let davidson_result = match (config.eigensolver, lap_for_solver) {
         (Eigensolver::Lanczos, lap_opt) => {
             // Full-rank identity seed → single dense eigh of the spin-summed
@@ -2273,6 +2277,7 @@ fn u_pdep_rpa_core(
         }
     };
 
+    _t_eig.end();
     let n_keep = config.n_kept_modes(&davidson_result.eigenvalues);
 
     let eigenvalues_static: Vec<f64> = davidson_result.eigenvalues[..n_keep].to_vec();
@@ -2281,6 +2286,7 @@ fn u_pdep_rpa_core(
         .slice(ndarray::s![.., ..n_keep])
         .to_owned();
 
+    let _t_quad = crate::timing::Stage::start("updep:freq_quad(lambda+invdielectric)");
     // Physical aux coefficients c_α = Fᵀ · u_α (see run_pdep_rpa_eigensolve),
     // the ONE `RpaIntermediates::v_inv_sqrt` convention (#573). inter_a/inter_b
     // share the aux metric, hence the same factor F (the parts entry refuses
@@ -2326,6 +2332,7 @@ fn u_pdep_rpa_core(
         )),
         (false, _) => None,
     };
+    _t_quad.end();
 
     // Full-basis U-RI-dRPA diagnostic (spin-summed ε̃ assembled densely at
     // every ω_k; no eigensolver, no truncation).

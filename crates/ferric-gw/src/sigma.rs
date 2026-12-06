@@ -179,6 +179,24 @@ pub(crate) fn charge_qp_sweep_scratch_n(
 /// so the result is the same at every width; reports a collapse to one worker
 /// ([`ferric_core::memory::warn_width_collapsed`]).
 pub(crate) fn run_qp_sweep<I, T, F>(
+    label: &'static str,
+    items: &[I],
+    gate: &QpSweepGate,
+    solve: F,
+) -> Result<Vec<T>, FerricError>
+where
+    I: Sync,
+    T: Send,
+    F: Fn(usize, &I) -> Result<T, FerricError> + Sync + Send,
+{
+    let timer = crate::timing::SweepTimer::start(label);
+    let out = run_qp_sweep_untimed(items, gate, solve);
+    timer.end();
+    out
+}
+
+/// [`run_qp_sweep`] without its stage timer.
+fn run_qp_sweep_untimed<I, T, F>(
     items: &[I],
     gate: &QpSweepGate,
     solve: F,
@@ -687,14 +705,20 @@ pub(crate) fn sigma_c_at_nodes(
     eps_prop: &[f64],
     product: Option<&ProductQuadrature>,
 ) -> Vec<Complex64> {
+    use crate::timing::{part_end, part_start, SweepPart};
+    let t = part_start();
     let w_nk = screened_elements(m_loc, m_proj, inv_diel_freq);
-    z_nodes
+    part_end(SweepPart::Screened, t);
+    let t = part_start();
+    let vals = z_nodes
         .iter()
         .map(|&z| match product {
             None => sigma_c_from_screened(z, &w_nk, quad_weights, quad_freqs, eps_prop),
             Some(pq) => sigma_c_product_from_screened(z, &w_nk, pq, eps_prop),
         })
-        .collect()
+        .collect();
+    part_end(SweepPart::NodeSums, t);
+    vals
 }
 
 /// Per-MO QP solve given a fixed (m_proj, w_α(iω), quadrature, propagator-ε)
@@ -796,7 +820,10 @@ pub(crate) fn solve_qp_for_mo_with(
         eps_prop,
         product,
     );
+    let t_fit = crate::timing::part_start();
     let pade = PadeCF::fit(z_nodes, &f_vals)?;
+    crate::timing::part_end(crate::timing::SweepPart::PadeFit, t_fit);
+    let t_root = crate::timing::part_start();
     let h = 0.05;
     let sc_at_ref = pade.eval(Complex64::new(eps_m_mf, 0.0)).re;
     let dsig = pade.deriv_real(eps_m_mf, h).re;
@@ -842,6 +869,7 @@ pub(crate) fn solve_qp_for_mo_with(
         }
     }
     let sc_final = pade.eval(Complex64::new(eps_curr, 0.0)).re;
+    crate::timing::part_end(crate::timing::SweepPart::QpRoot, t_root);
     Ok((eps_curr, sc_final, z_renorm, newton_converged))
 }
 
@@ -1014,7 +1042,7 @@ pub fn run_g0w0(
     // the soft gate's only job here is to decline when the scratch itself does
     // not fit. `run_evgw` passes a non-zero `downstream_hard`.
     let gate = charge_qp_sweep_scratch(m_modes, mo_b.n_act, quad_freqs.len(), 0);
-    let qp_rows = run_qp_sweep(&mo_indices, &gate, solve_one)?;
+    let qp_rows = run_qp_sweep("gw:qp_sweep(G0W0)", &mo_indices, &gate, solve_one)?;
     for (idx, &(eps_m, sx, eps_qp_m, sc_final, z_renorm, converged)) in qp_rows.iter().enumerate() {
         eps_mf[idx] = eps_m;
         sx_out[idx] = sx;
@@ -1154,7 +1182,8 @@ pub fn run_evgw0(
         // guard: an 80-iteration loop must not exhaust the pool on scratch
         // that was freed at the end of iteration two.
         let gate = charge_qp_sweep_scratch(m_modes, mo_b.n_act, quad_freqs.len(), 0);
-        let qp_new: Vec<(f64, f64, f64, bool)> = run_qp_sweep(&mo_indices, &gate, solve_one)?;
+        let qp_new: Vec<(f64, f64, f64, bool)> =
+            run_qp_sweep("gw:qp_sweep(evGW0 iteration)", &mo_indices, &gate, solve_one)?;
         for (idx, &(eps_new, sc_new, z_new, converged)) in qp_new.iter().enumerate() {
             max_dev = max_dev.max((eps_new - eps_qp[idx]).abs());
             eps_qp[idx] = eps_new;
@@ -1176,6 +1205,7 @@ pub fn run_evgw0(
             break;
         }
     }
+    crate::timing::outer_iterations("gw:evGW0", iter_done, outer_converged);
     warn_if_unconverged("evGW0", &mo_indices, &qp_converged);
     if !outer_converged {
         eprintln!(
@@ -1289,10 +1319,14 @@ pub fn run_evgw(
             // the new one: holding both doubles the stack's peak.
             current_pdep.inv_dielectric_freq = None;
             drop(stack);
+            let t = crate::timing::Stage::start("gw:evGW:pdep_rebuild");
             current_pdep = ferric_rpa::run_pdep_rpa(mol, obs, dfbs, op, &shifted_rhf, pdep_cfg)?;
+            t.end();
             stack = crate::budget::StackCharge::of(&current_pdep)?;
+            let t = crate::timing::Stage::start("gw:redress");
             current_v_dressed =
                 w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &current_pdep.eigenpotentials)?;
+            t.end();
         }
         let m_proj = project_b_into_pdep(
             mo_b,
@@ -1345,7 +1379,8 @@ pub fn run_evgw(
             current_pdep.quad_freqs.len(),
             0,
         );
-        let qp_new: Vec<(f64, f64, f64, bool)> = run_qp_sweep(&mo_indices, &gate, solve_one)?;
+        let qp_new: Vec<(f64, f64, f64, bool)> =
+            run_qp_sweep("gw:qp_sweep(evGW iteration)", &mo_indices, &gate, solve_one)?;
         for (idx, &(eps_new, sc_new, z_new, converged)) in qp_new.iter().enumerate() {
             max_dev = max_dev.max((eps_new - eps_qp[idx]).abs());
             eps_qp[idx] = eps_new;
@@ -1367,6 +1402,7 @@ pub fn run_evgw(
             break;
         }
     }
+    crate::timing::outer_iterations("gw:evGW", iter_done, outer_converged);
     warn_if_unconverged("evGW", &mo_indices, &qp_converged);
     if !outer_converged {
         eprintln!(
@@ -2153,7 +2189,7 @@ mod tests {
                 .num_threads(4)
                 .build()
                 .unwrap()
-                .install(|| run_qp_sweep(&states, &gate, solve).unwrap())
+                .install(|| run_qp_sweep("test", &states, &gate, solve).unwrap())
         };
         let full = at(4);
         assert!(

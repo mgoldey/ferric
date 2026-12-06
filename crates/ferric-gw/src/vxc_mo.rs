@@ -107,6 +107,22 @@ pub fn vxc_diagonal_mo_on_grids(
     nlc_grid: &AtomicGridConfig,
     route: JkRoute,
 ) -> Result<(Array1<f64>, Array1<f64>), FerricError> {
+    let t = crate::timing::Stage::start("gw:vxc_mo(KS v_xc diagonal)");
+    let out = vxc_diagonal_mo_on_grids_untimed(mol, bs, xc_name, scf, main_grid, nlc_grid, route);
+    t.end();
+    out
+}
+
+/// [`vxc_diagonal_mo_on_grids`] without its stage timer.
+fn vxc_diagonal_mo_on_grids_untimed(
+    mol: &Molecule,
+    bs: &BasisSet,
+    xc_name: &str,
+    scf: &ScfResult,
+    main_grid: &AtomicGridConfig,
+    nlc_grid: &AtomicGridConfig,
+    route: JkRoute,
+) -> Result<(Array1<f64>, Array1<f64>), FerricError> {
     if matches!(scf.spin, Spin::Restricted) {
         // Full closed-shell density: solve_rhf stores density_alpha = 0.5·D_full,
         // so the physical density matrix is 2·density_alpha (rhf.rs).

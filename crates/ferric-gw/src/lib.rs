@@ -47,6 +47,8 @@ pub mod tddft;
 pub mod u_cohsex;
 /// Spin-unrestricted GW self-energy (U-G0W0, U-evGW0, U-evGW).
 pub mod u_sigma;
+/// `FERRIC_TIMING` stage timers of the GW drivers.
+mod timing;
 /// V_xc diagonal in MO basis (for GW@KS correction).
 pub mod vxc_mo;
 /// PDEP-as-W: screened Coulomb from dielectric eigenpotentials.
@@ -375,14 +377,17 @@ pub fn run_u_gw(
     // GW Σ_c requires the per-frequency inverse-dielectric stack; force it on
     // regardless of what the external caller left in `pdep_cfg` (M9 gate).
     let pdep_cfg = &with_inv_dielectric(pdep_cfg);
+    let t = timing::Stage::start("ugw:pdep(U-PDEP-RPA, W)");
     let pdep = run_u_pdep_rpa(mol, obs, dfbs, op, scf, pdep_cfg)?;
+    t.end();
     // As in `run_gw`: the stack is charged for its life, guards see the rest.
     let stack = budget::StackCharge::of(&pdep)?;
     let gw_cfg_beside = &GwConfig {
         memory_budget_bytes: stack.beside(gw_cfg.memory_budget_bytes),
         ..gw_cfg.clone()
     };
-    let (mo_b_a, mo_b_b) = mo_b::build_full_b_both_spins(
+    let t = timing::Stage::start("ugw:mo_b(both spins)");
+    let mo_b_pair = mo_b::build_full_b_both_spins(
         mol,
         obs,
         dfbs,
@@ -390,9 +395,13 @@ pub fn run_u_gw(
         scf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-    )?;
+    );
+    t.end();
+    let (mo_b_a, mo_b_b) = mo_b_pair?;
+    let t = timing::Stage::start("gw:redress");
     let (v_dressed, dress_dev) =
         w_pdep::redress_with_check(&mo_b_a.v_inv_sqrt, &pdep.eigenpotentials)?;
+    t.end();
     eprintln!("ferric-gw [U]: redressed eigenpotentials, max |‖V_α‖² − 1| = {dress_dev:.3e}");
 
     let result = match gw_cfg.method {
@@ -535,7 +544,9 @@ pub fn run_gw(
     // 1. Run PDEP-RPA to get {λ_α(iω_k), V_α^dressed, B̃^P_ia}.
     //    GW Σ_c needs the inverse-dielectric stack — force the flag (M9 gate).
     let pdep_cfg = &with_inv_dielectric(pdep_cfg);
+    let t = timing::Stage::start("gw:pdep(PDEP-RPA, W)");
     let pdep = run_pdep_rpa(mol, obs, dfbs, op, rhf, pdep_cfg)?;
+    t.end();
     // The stack stays resident through Σc: charge it for its life and guard
     // every later tensor against what it leaves (`budget::StackCharge`).
     let stack = budget::StackCharge::of(&pdep)?;
@@ -545,6 +556,7 @@ pub fn run_gw(
     };
 
     // 2. Build dressed B̃ tensor over ALL (m,n) MO pairs needed for Σ.
+    let t = timing::Stage::start("gw:mo_b");
     let mo_b = mo_b::build_full_b(
         mol,
         obs,
@@ -553,13 +565,17 @@ pub fn run_gw(
         rhf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-    )?;
+    );
+    t.end();
+    let mo_b = mo_b?;
 
     // 3. Re-dress the eigenpotentials from physical aux coefficients into
     //    mo_b's dressed basis: with B̃ = F·(Q|mn), F = mo_b.v_inv_sqrt, the
     //    dressed vector is V_dressed = F⁻ᵀ · eigenpotentials_phys.
+    let t = timing::Stage::start("gw:redress");
     let (v_dressed, dress_dev) =
         w_pdep::redress_with_check(&mo_b.v_inv_sqrt, &pdep.eigenpotentials)?;
+    t.end();
     eprintln!("ferric-gw: redressed eigenpotentials, max |‖V_α‖² − 1| = {dress_dev:.3e}");
 
     // 4. Dispatch by method.

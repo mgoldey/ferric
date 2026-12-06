@@ -226,7 +226,7 @@ fn qp_per_spin_g0w0(
     // headroom would only refuse jobs that fit.
     let gate =
         crate::sigma::charge_qp_sweep_scratch(m_proj.shape()[0], mo_b.n_act, quad_freqs.len(), 0);
-    let qp_rows = crate::sigma::run_qp_sweep(&mo_indices, &gate, solve_one)?;
+    let qp_rows = crate::sigma::run_qp_sweep("ugw:qp_sweep(U-G0W0, one spin)", &mo_indices, &gate, solve_one)?;
     for (idx, &(eps_m, sx, eps_qp_m, sc_final, z_renorm, converged)) in qp_rows.iter().enumerate() {
         eps_mf[idx] = eps_m;
         sx_out[idx] = sx;
@@ -375,6 +375,7 @@ pub fn run_u_evgw0(
         // one place where being wrong low would OOM.
         let qp_new: Vec<((f64, f64, f64, bool), (f64, f64, f64, bool))> =
             crate::sigma::run_qp_sweep(
+                "ugw:qp_sweep(U-evGW0 iteration)",
                 &mo_indices,
                 &crate::sigma::charge_qp_sweep_scratch_n(
                     m_proj_a.shape()[0],
@@ -412,6 +413,7 @@ pub fn run_u_evgw0(
             break;
         }
     }
+    crate::timing::outer_iterations("ugw:U-evGW0", iter_done, outer_converged);
     warn_if_unconverged("U-evGW0 (alpha)", &mo_indices, &conv_a);
     warn_if_unconverged("U-evGW0 (beta)", &mo_indices, &conv_b);
     if !outer_converged {
@@ -533,10 +535,14 @@ pub fn run_u_evgw(
             // the new one (see `sigma::run_evgw`).
             current_pdep.inv_dielectric_freq = None;
             drop(stack);
+            let t = crate::timing::Stage::start("ugw:U-evGW:pdep_rebuild");
             current_pdep = ferric_rpa::run_u_pdep_rpa(mol, obs, dfbs, op, &shifted_scf, pdep_cfg)?;
+            t.end();
             stack = crate::budget::StackCharge::of(&current_pdep)?;
+            let t = crate::timing::Stage::start("gw:redress");
             current_v_dressed =
                 w_pdep::redress_eigenpotentials(&mo_b_a.v_inv_sqrt, &current_pdep.eigenpotentials)?;
+            t.end();
         }
         // Spin-summed pre-flight, inside the evGW loop: the pair is rebuilt
         // every iteration, so this is checked every iteration too.
@@ -608,6 +614,7 @@ pub fn run_u_evgw(
         // co-reside with it.
         let qp_new: Vec<((f64, f64, f64, bool), (f64, f64, f64, bool))> =
             crate::sigma::run_qp_sweep(
+                "ugw:qp_sweep(U-evGW iteration)",
                 &mo_indices,
                 &crate::sigma::charge_qp_sweep_scratch_n(
                     m_proj_a.shape()[0],
@@ -645,6 +652,7 @@ pub fn run_u_evgw(
             break;
         }
     }
+    crate::timing::outer_iterations("ugw:U-evGW", iter_done, outer_converged);
     warn_if_unconverged("U-evGW (alpha)", &mo_indices, &conv_a);
     warn_if_unconverged("U-evGW (beta)", &mo_indices, &conv_b);
     if !outer_converged {

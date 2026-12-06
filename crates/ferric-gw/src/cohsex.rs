@@ -106,6 +106,13 @@ fn guard_m_proj(
 /// construction). No BLAS inside (scalar accumulation), so no
 /// with_blas_threads guard. Serial below PAR_ROWS_THRESHOLD.
 pub fn sigma_x_diag(mo_b: &MoB) -> Array1<f64> {
+    let t = crate::timing::Stage::start("gw:sigma_x");
+    let sx = sigma_x_diag_untimed(mo_b);
+    t.end();
+    sx
+}
+
+fn sigma_x_diag_untimed(mo_b: &MoB) -> Array1<f64> {
     let n_act = mo_b.n_act;
     let naux = mo_b.naux;
     let n_occ = mo_b.n_occ_act;
@@ -296,8 +303,10 @@ pub fn project_b_into_pdep(
     // additionally defaults to 1 (bit-identical to today) and self-guards to 1
     // from any rayon worker, so this is safe even if a future caller breaks the
     // assumption.
+    let t = crate::timing::Stage::start("gw:m_proj(projection GEMM)");
     let m_flat: Array2<f64> =
         with_blas_threads(opt_in_blas_threads(), || v_dressed.t().dot(&b_flat));
+    t.end();
     Ok(MProj {
         tensor: m_flat
             .into_shape_with_order((m_modes, n_act, n_act))
@@ -322,6 +331,7 @@ pub(crate) fn cohsex_pieces(
     m_proj: &ndarray::Array3<f64>,
     w_static: &[f64],
 ) -> (Array1<f64>, Array1<f64>) {
+    let t = crate::timing::Stage::start("gw:cohsex_pieces");
     let n_act = mo_b.n_act;
     let n_occ = mo_b.n_occ_act;
     let m_modes = w_static.len();
@@ -360,6 +370,7 @@ pub(crate) fn cohsex_pieces(
         delta_sex[m_idx] = ds;
         coh[m_idx] = c;
     }
+    t.end();
     (delta_sex, coh)
 }
 

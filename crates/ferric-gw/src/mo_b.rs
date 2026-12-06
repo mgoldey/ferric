@@ -267,18 +267,22 @@ fn build_full_b_with_mos(
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
 ) -> Result<MoB, FerricError> {
+    let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
+    t.end();
     // Stream the AO 3-index tensor aux-blocked under the SAME budget the
     // `b_full` guard uses, rather than materializing the dense (naux, nbf, nbf)
     // tensor (~37 GB at dimer/aTZ). The explicit budget is threaded in
     // (`resolve_budget_bytes(None)` would discard it).
+    let t = crate::timing::Stage::start("gw:mo_b:ao_source(ERI3)");
     let mut ao_src = ThreeIndexSource::build(
         op,
         obs,
         dfbs,
         ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
     )?;
+    t.end();
     build_mo_b_from_source(
         &mut ao_src,
         &v_inv_sqrt,
@@ -358,9 +362,11 @@ fn build_mo_b_from_source(
 
     let c_act = c.slice(s![.., frozen_core..nmo]).to_owned();
 
+    let t = crate::timing::Stage::start("gw:mo_b:transform+dress");
     let b_flat = with_blas_threads(opt_in_blas_threads(), || {
         ferric_mp2::rimp2::stream_dressed_mo_band(ao_src, v_inv_sqrt, &c_act, &c_act, None)
     })?;
+    t.end();
     let b_full = b_flat
         .into_shape_with_order((naux, n_act, n_act))
         .map_err(|e| FerricError::General(format!("build_full_b reshape: {e}")))?;
@@ -403,19 +409,23 @@ pub fn build_full_b_both_spins(
     let nocc_a = ((nelec + two_s) / 2) as usize;
     let nocc_b = ((nelec - two_s) / 2) as usize;
 
+    let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
+    t.end();
     // One aux-blocked AO source, streamed twice (α then β) instead of a dense
     // (naux, nbf, nbf) tensor shared across both channels. Each channel's MoB is
     // a single dressed (naux, n_act, n_act) buffer; α and β MoBs still co-reside
     // (the caller holds both), but no separate MO intermediate is co-resident.
     // The AO source stays budget-bounded across both passes.
+    let t = crate::timing::Stage::start("gw:mo_b:ao_source(ERI3)");
     let mut ao_src = ThreeIndexSource::build(
         op,
         obs,
         dfbs,
         ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
     )?;
+    t.end();
 
     let mo_b_a = build_mo_b_from_source(
         &mut ao_src,
