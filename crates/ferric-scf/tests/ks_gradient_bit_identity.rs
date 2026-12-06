@@ -48,7 +48,13 @@ use ferric_scf::uhf::solve_uhf;
 use ndarray::Array2;
 
 const WATER: &str = "3\nwater\nO 0.00 0.02 0.11\nH 0.03 0.76 -0.47\nH -0.02 -0.75 -0.45\n";
-const OH: &str = "2\nOH\nO 0.0 0.01 0.0\nH 0.02 0.0 0.98\n";
+/// The open-shell system. NH2 (2B1) has a non-degenerate ground state. Not
+/// OH: a diatomic's Pi hole can point anywhere in the plane normal to the
+/// bond, and only the KS grid's anisotropy (~3e-6 Ha on the default grid,
+/// 1.3e-10 on 150x974) tells the orientations apart, so which one the SCF
+/// lands on, and with it the gradient, moved with 1e-14 changes to the guess
+/// (fix-roksfix, perf-2026-12-05).
+const NH2: &str = "3\nNH2\nN 0.0 0.01 0.0\nH 0.02 0.80 0.62\nH 0.0 -0.79 0.64\n";
 
 struct Sys {
     mol: Molecule,
@@ -85,8 +91,8 @@ fn cfg(xc: &str, exact: bool, cosx_cfg: Option<CosxConfig>) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc(xc)
         .with_cosx(cosx_cfg.clone().unwrap_or_default())
-        .with_energy_conv(1e-8)
-        .with_density_conv(1e-6)
+        .with_energy_conv(1e-12)
+        .with_density_conv(1e-10)
         .with_max_iter(400)
         .with_level_shift(0.2)
         .with_mom_after_iter(5);
@@ -343,8 +349,8 @@ fn all_cases() -> Vec<(&'static str, Array2<f64>)> {
         .unwrap(),
     ));
 
-    // ---- open shell (UKS, ROKS) on OH -----------------------------------
-    let o = sys(OH, 2);
+    // ---- open shell (UKS, ROKS) on NH2 ----------------------------------
+    let o = sys(NH2, 2);
     let (m, p, b, bs) = (&o.mol, &o.prep, &o.bounds, &o.bs);
     for (r, tag) in [(Ref::Uks, "uks"), (Ref::Roks, "roks")] {
         let plain = |xc: &str, res: &ScfResult| match r {
@@ -466,422 +472,487 @@ fn all_cases() -> Vec<(&'static str, Array2<f64>)> {
     out
 }
 
-/// Bits recorded from the pre-refactor implementation.
+/// Bits recorded on origin/main 37c375c42 (the code before the
+/// perf-2026-12-05 batch) with this file's settings: NH2 for the open-shell
+/// cases and a tight SCF (energy_conv 1e-12, density_conv 1e-10), at which
+/// two recordings agree bit for bit. At the earlier 1e-8 / 1e-6 the
+/// gradients moved by up to 5e-7 with the SCF's stopping point, so the 1e-10
+/// bar measured the SCF trajectory rather than the gradient code.
 const EXPECTED: &[(&str, &[u64])] = &[
     (
         "rks_pbe_ri",
         &[
-            0x3f5d7b0b4c4313da,
-            0x3f87dd467414e398,
-            0xbfc1ca7af8c64510,
-            0xbf692791e228f6c0,
-            0xbfb1a38afd6caeb8,
-            0x3fb37e75b3754940,
-            0x3f54d418780e21d8,
-            0x3fad4fc45dd424e0,
-            0x3fb016803e173996,
+            0x3f5d7b0b36e7824c,
+            0x3f87dd4618e8bab0,
+            0xbfc1ca7af94c23e2,
+            0xbf692791da07e356,
+            0xbfb1a38af7ce6234,
+            0x3fb37e75aa85d212,
+            0x3f54d4187d27c0d8,
+            0x3fad4fc469629ca0,
+            0x3fb0168048127240,
         ],
     ),
     (
         "rks_pbe_coarse",
         &[
-            0x3f5d7e5f380bbac6,
-            0x3f87bca683583680,
-            0xbfc1e9855686d72c,
-            0xbf693e5a3dc71faa,
-            0xbfb18b8bcb80d29e,
-            0x3fb397c820af4d4c,
-            0x3f54fe5543829784,
-            0x3fad27edf62b9678,
-            0x3fb03b428c5e57d0,
+            0x3f5d7e5f22bc0762,
+            0x3f87bca62837946c,
+            0xbfc1e985570cd20c,
+            0xbf693e5a35aaac56,
+            0xbfb18b8bc5e3be72,
+            0x3fb397c817c0fbd0,
+            0x3f54fe554899c2b8,
+            0x3fad27ee01b99a94,
+            0x3fb03b4296589e3e,
         ],
     ),
     (
         "rks_pbe_polar",
         &[
-            0x3f61f3f31460b0ed,
-            0x3f878fc62808aecb,
-            0xbfc1dabc1f8e3746,
-            0xbf690ca5afad623d,
-            0xbfb1ae9a76c3b4ac,
-            0x3fb391be4993e42b,
-            0x3f540bd1835e818c,
-            0x3fad6bac2e10e669,
-            0x3fb0255828ca278c,
+            0x3f61f3f309b8a44a,
+            0x3f878fc5cd1efed7,
+            0xbfc1dabc2012eb9b,
+            0xbf690ca5a77c7833,
+            0xbfb1ae9a71296025,
+            0x3fb391be40ab99f4,
+            0x3f540bd18831ba17,
+            0x3fad6bac3998f1e7,
+            0x3fb0255832bbf6e0,
         ],
     ),
     (
         "rks_pbe_polar_coarse",
         &[
-            0x3f61f59d0a450463,
-            0x3f876f26374c01b3,
-            0xbfc1f9c67d4ec962,
-            0xbf69236e0b4b8b27,
-            0xbfb1969b44d7d892,
-            0x3fb3ab10b6cde837,
-            0x3f54360e4ed2f738,
-            0x3fad43d5c6685801,
-            0x3fb04a1a771145c6,
+            0x3f61f59cffa2e6d5,
+            0x3f876f25dc6dd893,
+            0xbfc1f9c67dd399c5,
+            0xbf69236e031f4133,
+            0xbfb1969b3f3ebc63,
+            0x3fb3ab10ade6c3b2,
+            0x3f54360e53a3bbf7,
+            0x3fad43d5d1efefdb,
+            0x3fb04a1a810222de,
         ],
     ),
     (
         "rks_pbe_for_density",
         &[
-            0x3f699170533254de,
-            0x3f9323ee091e8a3d,
-            0xbfc2d2ada2464afe,
-            0xbf6c09811428709e,
-            0xbfb3ec3efadc928a,
-            0x3fb48e85b7925c76,
-            0x3f33c08607b2eab0,
-            0x3fae4686f129e4b0,
-            0x3fb116d58cfa340a,
+            0x3f699170487dc091,
+            0x3f9323eddb665138,
+            0xbfc2d2ada2ceb8c2,
+            0xbf6c09810bf13ba6,
+            0xbfb3ec3ef53b11da,
+            0x3fb48e85ae9aaf94,
+            0x3f33c0861b98eee0,
+            0x3fae4686fcc2ffd4,
+            0x3fb116d59702b758,
         ],
     ),
     (
         "rks_pbe_xc_only",
         &[
-            0xbf64d51d03e0078b,
-            0x3f7ba5eef5a4f6c0,
-            0x3fd2dd1d2b3f2df8,
-            0x3f7f940e1966be50,
-            0x3fc88dde75b3b7fc,
-            0xbfc3360bf878c8b8,
-            0xbf75297f9776e8ba,
-            0xbfc96b0ded60dfc8,
-            0xbfc2842e5e059305,
+            0xbf64d51d0b085fe2,
+            0x3f7ba5ee75c12b71,
+            0x3fd2dd1d2b23850f,
+            0x3f7f940e1ca27b15,
+            0x3fc88dde77c5cb56,
+            0xbfc3360bfce167ef,
+            0xbf75297f971e6c5a,
+            0xbfc96b0deb73d2d8,
+            0xbfc2842e5965a0b0,
         ],
     ),
     (
         "rks_b3lyp_exact",
         &[
-            0x3f5ba639ee5a08d4,
-            0x3f887aaabf9c5862,
-            0xbfc04cb916178c31,
-            0xbf6754f080f1cc62,
-            0xbfb066476fdf7cb2,
-            0x3fb1fc00356fc2b5,
-            0x3f5303a71389854c,
-            0x3faaade42fd7ea44,
-            0x3fad3ae3ed7e99f2,
+            0x3f5ba639de10c4f4,
+            0x3f887aaacf728080,
+            0xbfc04cb90566361a,
+            0xbf6754f0767909e8,
+            0xbfb066476a4e4baa,
+            0x3fb1fc0026619b8f,
+            0x3f5303a70ee1c0c8,
+            0x3faaade420bffef8,
+            0x3fad3ae3c8d589dc,
         ],
     ),
     (
         "rks_wb97x_routed",
         &[
-            0x3f5a027b41d2562c,
-            0x3f894d28f768996e,
-            0xbfbee5b897f46ce2,
-            0xbf65596e8bee5ef2,
-            0xbfae4dd985ed6fc0,
-            0x3fb1219551898999,
-            0x3f50b061d60ae0c0,
-            0x3fa7fa8f48134bd8,
-            0x3fab88468cd5bb6e,
+            0x3f5a027e20992f54,
+            0x3f894d2f0c25faed,
+            0xbfbee5b9fb381d56,
+            0xbf65596fdb0e9a50,
+            0xbfae4ddae93c8b1c,
+            0x3fb12195c78d2a33,
+            0x3f50b061958501a8,
+            0x3fa7fa8f26331798,
+            0x3fab88486755d6d0,
         ],
     ),
     (
         "rks_wb97x_exact_rsh",
         &[
-            0x3f5a03256c6bcd2c,
-            0x3f894e521634ce9e,
-            0xbfbee64da9e2c066,
-            0xbf6559e1aae11372,
-            0xbfae4e7ee443a91c,
-            0x3fb121efb0245361,
-            0x3f50b09de956d618,
-            0x3fa7faea5eb677a0,
-            0x3fab88bbf37ccaee,
+            0x3f5a03284b2d7fcc,
+            0x3f894e582ae77708,
+            0xbfbee64f0d239a0a,
+            0xbf6559e2f9fd36c4,
+            0xbfae4e80478cbb74,
+            0x3fb121f026265b77,
+            0x3f50b09da8cdead8,
+            0x3fa7faea3cd2ea60,
+            0x3fab88bdcdfa6dec,
         ],
     ),
     (
         "rks_b3lyp_rijcosx",
         &[
-            0x3f5bd6dba8b426a8,
-            0x3f88749074a20dce,
-            0xbfc049f5969b3aeb,
-            0xbf676c0a055bfbea,
-            0xbfb067cb81db196a,
-            0x3fb1f96e9c82b170,
-            0x3f53013862024c38,
-            0x3faab272e68db240,
-            0x3fad34f921677674,
+            0x3f5bd6db987aaef0,
+            0x3f887490845956ce,
+            0xbfc049f585fae266,
+            0xbf676c09faf204e0,
+            0xbfb067cb7c4e8bb8,
+            0x3fb1f96e8d826664,
+            0x3f5301385d6888f4,
+            0x3faab272d786c428,
+            0x3fad34f8fce6aa84,
         ],
     ),
     (
         "rks_b3lyp_cosx_4c_j",
         &[
-            0x3f5bd79c30cf34e8,
-            0x3f8875db0ab72e7e,
-            0xbfc04a4b165c66fb,
-            0xbf676c97232c6f0a,
-            0xbfb068330c41aefa,
-            0x3fb1f9d5f30fdde0,
-            0x3f530192158825b8,
-            0x3faab2ef55d594c0,
-            0x3fad35807351cd34,
+            0x3f5bd79c20958960,
+            0x3f8875db1a6e481e,
+            0xbfc04a4b05bbeba6,
+            0xbf676c9718c24600,
+            0xbfb0683306b4fbc8,
+            0x3fb1f9d5e40f6cd4,
+            0x3f53019210ee32b4,
+            0x3faab2ef46ce6868,
+            0x3fad35804ed0c124,
         ],
     ),
     (
         "rks_scan",
         &[
-            0x3f5a434252318442,
-            0x3f8885cdcc4024f6,
-            0xbfbfff272def16c4,
-            0xbf64e0ec7cc55854,
-            0xbfaebc1b14937ffc,
-            0x3fb1a55d6cb23f96,
-            0x3f4efd2d4eb421a0,
-            0x3fa89aa7a1837514,
-            0x3facb3938279a244,
+            0x3f5a434532c5002a,
+            0x3f8885ce187082d8,
+            0xbfbfff2734fe8690,
+            0xbf64e0ed4b555a60,
+            0xbfaebc1b224b77fc,
+            0x3fb1a55d766b1a24,
+            0x3f4efd2ac7cb5a70,
+            0x3fa89aa79c2f5924,
+            0x3facb3937d26c978,
         ],
     ),
     (
         "rks_lda",
         &[
-            0x3f5c1effdd692260,
-            0x3f885b0353237776,
-            0xbfc08913dab6ad12,
-            0xbf680c03f1a8ee6c,
-            0xbfb0ea1b384bbafc,
-            0x3fb23a8243a53a30,
-            0x3f53f90805e92258,
-            0x3fabbd759bce8fe8,
-            0x3fadaf4ae3902818,
+            0x3f5c1effc3cbdd78,
+            0x3f885b02dc63375c,
+            0xbfc08913ddfe69e6,
+            0xbf680c03e7d8fd8c,
+            0xbfb0ea1b311f8568,
+            0x3fb23a823a91e28e,
+            0x3f53f9080be62c18,
+            0x3fabbd75ab2633b8,
+            0x3fadaf4b02d5ca6c,
         ],
     ),
     (
         "rks_wb97xv_coarse",
         &[
-            0x3f5ad22b403155da,
-            0x3f88ead457855d59,
-            0xbfbfb540bd1d7b15,
-            0xbf6632cfcf8d537e,
-            0xbfaf0e7a6ff9dcf3,
-            0x3fb188709d623d89,
-            0x3f5193745ee96127,
-            0x3fa8d3c55a188402,
-            0x3fac59a03f766db9,
+            0x3f5ad22d8504383d,
+            0x3f88eada20b3a949,
+            0xbfbfb541f8d72217,
+            0xbf6632d095dac38c,
+            0xbfaf0e7bb60497b6,
+            0x3fb18871040c1abb,
+            0x3f519373a6b21802,
+            0x3fa8d3c52dd7af54,
+            0x3fac59a1e9960453,
         ],
     ),
     (
         "uks_pbe_ri",
         &[
-            0x3f5c60db14b7e608,
-            0xbf4c6ca8e347a2e0,
-            0x3fb5396a0640f00e,
-            0xbf5c60db14b73dd8,
-            0x3f4c6ca8e348fae0,
-            0xbfb5396a0640ef12,
+            0x3f604a4c08acff52,
+            0x3f93b0017a735d64,
+            0x3fbb2e7858670534,
+            0xbf5d1a14cf5b2b88,
+            0xbfaef8b766728458,
+            0xbfaee7b5b7026180,
+            0xbf2bd41a0ff16eab,
+            0x3fa520b6a938ccd4,
+            0xbfa7753af9cba874,
         ],
     ),
     (
         "uks_pbe_coarse",
         &[
-            0x3f5b3404adad7fd8,
-            0xbf4ae24d580bb604,
-            0x3fb51fe49e715c2c,
-            0xbf5b3404adaefee0,
-            0x3f4ae24d580c4924,
-            0xbfb51fe49e715d02,
+            0x3f60246948c37eb6,
+            0x3f939e186dce54ce,
+            0x3fbb33d64f86a390,
+            0xbf5cb2568c682dbc,
+            0xbfaee8a993317d80,
+            0xbfaef992cefe578c,
+            0xbf2cb3e02900cb96,
+            0x3fa5199d5c4a504c,
+            0xbfa76e19d00eedd4,
         ],
     ),
     (
         "uks_b3lyp_exact",
         &[
-            0x3f59c7d00f84f76a,
-            0xbf49ca41f82a189e,
-            0x3fb3473cb56e25ae,
-            0xbf59c7d00f812472,
-            0x3f49ca41f822a7c8,
-            0xbfb3473cb56e5238,
+            0x3f5dcb02fdffc77a,
+            0x3f93bb39f8c82a34,
+            0x3fb87bbe08177bc0,
+            0xbf5ae4f4daa4de50,
+            0xbfad02353604b6c8,
+            0xbfac39cefdf3fa9a,
+            0xbf2730711ad53598,
+            0x3fa3249839a09fe0,
+            0xbfa4bdad123b111e,
         ],
     ),
     (
         "uks_wb97x_routed",
         &[
-            0x3f55f4b30ca7429e,
-            0xbf4640f5ec298060,
-            0x3fb1901aed800df2,
-            0xbf55f4b30ca815fc,
-            0x3f4640f5ec286d0e,
-            0xbfb1901aed801012,
+            0x3f5bf998adcad1ea,
+            0x3f940ddd54305b7a,
+            0x3fb72965831c7154,
+            0xbf5927ffc4876e46,
+            0xbfab795dada4d51c,
+            0xbfaaf85fc987326e,
+            0xbf268cc74a1c51b7,
+            0x3fa1726f038ca41c,
+            0xbfa35a6b3cb1b4b8,
         ],
     ),
     (
         "uks_wb97x_exact_rsh",
         &[
-            0x3f55f4aad716c5f6,
-            0xbf4640edb60634c0,
-            0x3fb19014a44e09d2,
-            0xbf55f4aad7179954,
-            0x3f4640edb605216a,
-            0xbfb19014a44e0bf0,
+            0x3f5bf997f3b8951a,
+            0x3f940dc7028fd24c,
+            0x3fb7296940c43a5c,
+            0xbf5927fb989bd8d2,
+            0xbfab79541c8aae28,
+            0xbfaaf85f43d8077e,
+            0xbf268ce2d8e717ef,
+            0x3fa172709b42c1d4,
+            0xbfa35a733db071a8,
         ],
     ),
     (
         "uks_b3lyp_cosx",
         &[
-            0x3f59e50a9dff87d6,
-            0xbf49e7a7eb99dc02,
-            0x3fb346ef2762b472,
-            0xbf59e50a9dfbd340,
-            0x3f49e7a7eb92d99a,
-            0xbfb346ef2762e064,
+            0x3f5de5fa20120972,
+            0x3f93bb9895aaf956,
+            0x3fb87880b3090b64,
+            0xbf5afceeda0e28b2,
+            0xbfad06633578b5b4,
+            0xbfac35ac566f216e,
+            0xbf27485a301e1ec6,
+            0x3fa32896eaa33ad8,
+            0xbfa4bb550fa307b4,
         ],
     ),
     (
         "uks_b3lyp_cosx_none",
         &[
-            0x3f59c80209844296,
-            0xbf49ca882bf15802,
-            0x3fb347231f7735f2,
-            0xbf59c80209808d60,
-            0x3f49ca882bea551a,
-            0xbfb347231f776204,
+            0x3f5dcb13fccf0f32,
+            0x3f93bb5360cba8a8,
+            0x3fb87b9d79e16804,
+            0xbf5ae50e012c88d2,
+            0xbfad01fc16498514,
+            0xbfac39afd036e92e,
+            0xbf27302fdd1350e6,
+            0x3fa3245265e3b198,
+            0xbfa4bd8b238bfc14,
         ],
     ),
     (
         "uks_pbe_for_density",
         &[
-            0xbf683ff2fc2c5fac,
-            0x3f67015c84a6894c,
-            0xbfc281f60ddeecda,
-            0x3f683ff2fc2c911e,
-            0xbf67015c84a5cdbd,
-            0x3fc281f60ddeee2b,
+            0xbf5871e4bdfcb838,
+            0x3f978aa95f052cc5,
+            0xbfc89f7f5b58503c,
+            0x3f63ebb6dfd55d0a,
+            0x3fb34dcdc683fc82,
+            0x3fb5dbd9c803a4a8,
+            0xbf4ecb12035ab18e,
+            0xbfb930781e454786,
+            0x3fbb6324eeacf84c,
         ],
     ),
     (
         "uks_pbe_polar",
         &[
-            0x3f5bee51c5a5cde2,
-            0xbf4c67d71c4d9383,
-            0x3fb54d095cc15db3,
-            0xbf5f07d48093dec4,
-            0x3f4db229a4725d84,
-            0xbfb54abc77a3c98a,
+            0x3f601c1f03aa0501,
+            0x3f939e442356dbba,
+            0x3fbb4aa2878654ee,
+            0xbf5e729c6b33d4e8,
+            0xbfaf090d299d3ebf,
+            0xbfaefc8e0f2180dc,
+            0xbf35ecb136ec8226,
+            0x3fa542773ec69d9f,
+            0xbfa7960b9bc1d5cc,
         ],
     ),
     (
         "uks_pbe_xc_only",
         &[
-            0xbf72d78e26e1aa7e,
-            0x3f62d4bc234e82d8,
-            0xbfcd1aa527d223a9,
-            0x3f72d78e26e1d462,
-            0xbf62d4bc234e2cd8,
-            0x3fcd1aa527d22467,
+            0xbf723f835e252a77,
+            0x3f4f303e5d9c3b8c,
+            0xbfd215cadf0861cb,
+            0x3f72046d56b905fe,
+            0x3fc628601e4714c2,
+            0x3fc1d56e7ab3ade8,
+            0x3f0d8b03b627093d,
+            0xbfc647905ca4b243,
+            0x3fc25627435d155b,
         ],
     ),
     (
         "uks_scan",
         &[
-            0x3f54603d8436a96c,
-            0xbf43f6f863c558e4,
-            0x3fb2168dd53614a2,
-            0xbf54603d8458788c,
-            0x3f43f6f863fdc428,
-            0xbfb2168dd536f732,
+            0x3f5f8493325da3f8,
+            0x3f93bca9d5c7bfa0,
+            0x3fb843b79d864eb0,
+            0xbf59120dddf5d9d4,
+            0xbfabce50faf2c188,
+            0xbfac04971b83441c,
+            0xbf39ca155166f1f8,
+            0x3fa1effc100e5504,
+            0xbfa482d81f8fa844,
         ],
     ),
     (
         "uks_wb97xv_coarse",
         &[
-            0x3f576c7418962dce,
-            0xbf473aa134e50fc5,
-            0x3fb204e3206cdb40,
-            0xbf576c7418959a7f,
-            0x3f473aa134e62734,
-            0xbfb204e3206cdaad,
+            0x3f5c7c524866ed9d,
+            0x3f940b1b47f92f68,
+            0x3fb7a2daec7f27d2,
+            0xbf598c42ba4a1931,
+            0xbfabd895104d42b7,
+            0xbfab7d7b17d9b0eb,
+            0xbf27807c70e7f101,
+            0x3fa1d3076c50aa1c,
+            0xbfa3c83ac124a676,
         ],
     ),
     (
         "roks_pbe_ri",
         &[
-            0x3f5c51839212b2fc,
-            0xbf4c5ec38229d298,
-            0x3fb52ed0682faadc,
-            0xbf5c518392127900,
-            0x3f4c5ec3822d2fbc,
-            0xbfb52ed0682fabca,
+            0x3f604c975a582e5e,
+            0x3f93b255dddffff9,
+            0x3fbb32e8ebc160dc,
+            0xbf5d17dfec6fa020,
+            0xbfaeeda0242f444c,
+            0xbfaeecc78412f67c,
+            0xbf2c0a7641ffdff5,
+            0x3fa51475353f40c4,
+            0xbfa7790a536fd490,
         ],
     ),
     (
         "roks_pbe_coarse",
         &[
-            0x3f5b2f7ebd0a6500,
-            0xbf4acac797c19bac,
-            0x3fb51534df9a9234,
-            0xbf5b2f7ebd0b84b8,
-            0x3f4acac797c0d5d4,
-            0xbfb51534df9a916a,
+            0x3f6026b8ff514264,
+            0x3f93a06ff83ac082,
+            0x3fbb384c54346be4,
+            0xbf5caffd8f4b1944,
+            0xbfaedd9829b2db68,
+            0xbfaefea87d67abe8,
+            0xbf2ceba37ac41721,
+            0x3fa50d602d957948,
+            0xbfa771f02b012f6c,
         ],
     ),
     (
         "roks_b3lyp_exact",
         &[
-            0x3f59b5c1f6ae59ae,
-            0xbf49bbe33e9a4074,
-            0x3fb33ae8e6afd5d8,
-            0xbf59b5c1f6aa1814,
-            0x3f49bbe33e9389fa,
-            0xbfb33ae8e6b001ae,
+            0x3f5dcf6b1d2dd9f4,
+            0x3f93be2a29e34651,
+            0x3fb880408c292d1a,
+            0xbf5ae0fb07b425fe,
+            0xbfacf3190d99e780,
+            0xbfac3f202fad3a8a,
+            0xbf277380abcfbe0c,
+            0x3fa31403f8a84814,
+            0xbfa4c160e8a53650,
         ],
     ),
     (
         "roks_wb97x_routed",
         &[
-            0x3f56137127ab9238,
-            0xbf45d4785affe72a,
-            0x3fb1794b1967b1f8,
-            0xbf56137127ac96f8,
-            0x3f45d4785aff0798,
-            0xbfb1794b1967b1e2,
+            0x3f5bfbe3b6b30780,
+            0x3f9410b3da9e63d1,
+            0x3fb721fe5ec7ff90,
+            0xbf5928ba8165fdd2,
+            0xbfab576c4568b77c,
+            0xbfaaf1fc31d7828c,
+            0xbf269949aa65751f,
+            0x3fa14f12581986b0,
+            0xbfa352008bb87dd6,
         ],
     ),
     (
         "roks_wb97x_exact_rsh",
         &[
-            0x3f56136884dafd94,
-            0xbf45d46fb7bad8c2,
-            0x3fb179447c557268,
-            0xbf56136884dc0230,
-            0x3f45d46fb7b9f930,
-            0xbfb179447c557252,
+            0x3f5bfbe2ecd8aed0,
+            0x3f94109d89cf78e6,
+            0x3fb722020c948df8,
+            0xbf5928b64b2489e2,
+            0xbfab5762af3e5060,
+            0xbfaaf1fb9c742194,
+            0xbf2699650d9e4eb3,
+            0x3fa14f13ea5694f0,
+            0xbfa352087cb4fb86,
         ],
     ),
     (
         "roks_b3lyp_cosx",
         &[
-            0x3f59d2e9e3766454,
-            0xbf49da0c6be9ea0a,
-            0x3fb33a9aa986f5f0,
-            0xbf59d2e9e3727d34,
-            0x3f49da0c6be438a4,
-            0xbfb33a9aa9872496,
+            0x3f5dea77d73a7098,
+            0x3f93be88690083c2,
+            0x3fb87d0179b6d980,
+            0xbf5af90540b4138c,
+            0xbfacf7482b3e1b9c,
+            0xbfac3afbf399ea48,
+            0xbf278b94b4302126,
+            0x3fa31803f6bddd74,
+            0xbfa4bf06ffd3d94a,
         ],
     ),
     (
         "roks_b3lyp_cosx_none",
         &[
-            0x3f59b5fe89ccabd4,
-            0xbf49bc1aed8fb80a,
-            0x3fb33acf4784ce10,
-            0xbf59b5fe89c8c474,
-            0x3f49bc1aed8a0624,
-            0xbfb33acf4784fcb6,
+            0x3f5dcf80199d1d38,
+            0x3f93be43aef713aa,
+            0x3fb8801fddf26980,
+            0xbf5ae11514572aec,
+            0xbfacf2dfccaaebbc,
+            0xbfac3f00e5d91588,
+            0xbf2773582a2cc126,
+            0x3fa313bdf52f6654,
+            0xbfa4c13ed60bcd4a,
         ],
     ),
     (
         "roks_pbe_for_density",
         &[
-            0xbf688b75ddb40d6e,
-            0x3f672b2044db4bfa,
-            0xbfc2c67511f0cac2,
-            0x3f688b75ddb3cc3a,
-            0xbf672b2044db395c,
-            0x3fc2c67511f0c927,
+            0xbf5a24ce3ff33d58,
+            0x3f975195b5982f6b,
+            0xbfc9709dfb186bfc,
+            0x3f64a559245354ea,
+            0x3fb405f0a04f1d56,
+            0x3fb6b08657729720,
+            0xbf4e4bc81165a201,
+            0xbfb9da560db52b46,
+            0x3fbc30b59ebe4066,
         ],
     ),
 ];
@@ -923,4 +994,51 @@ fn ks_gradients_match_recorded() {
             );
         }
     }
+}
+
+/// The open-shell reference must not depend on rounding in the guess: from
+/// the MINAO density and from three copies perturbed by 1e-6 (symmetric,
+/// seeded), the ROKS B3LYP exact SCF of `cfg` must reach one energy, to
+/// 1e-10 Ha (MEASURED 2026-12-05 on NH2: spread 2.8e-14 over nine starts).
+/// The recorded table only guards the gradient code if every build reaches
+/// the same SCF solution. Mutation: OH (2Pi, the system this file used
+/// before) spreads 3.0e-6 over nine such starts and 2.6e-6 between two
+/// guess builds that agree to 5e-15, and fails.
+#[test]
+fn open_shell_reference_is_guess_insensitive() {
+    let xyz = NH2;
+    let s = sys(xyz, 2);
+    let d0 = ferric_scf::guess::minao_projection_guess(&s.mol, &s.prep, &s.bs).unwrap();
+    let n = d0.nrows();
+    let mut energies = Vec::new();
+    for seed in 0u64..4 {
+        let mut state = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 11) as f64 / (1u64 << 53) as f64) - 0.5
+        };
+        let mut p = Array2::<f64>::zeros((n, n));
+        for i in 0..n {
+            for j in 0..=i {
+                let v = next();
+                p[(i, j)] = v;
+                p[(j, i)] = v;
+            }
+        }
+        let amp = if seed == 0 { 0.0 } else { 1e-6 };
+        let mut c = cfg("b3lyp", true, None);
+        c.init_guess_density = Some(&d0 + &(&p * amp));
+        energies.push(scf(&s, Ref::Roks, &c).energy);
+    }
+    let lo = energies.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = energies.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        hi - lo <= 1e-10,
+        "the open-shell reference depends on the guess: energies {energies:?} (spread {:e})",
+        hi - lo
+    );
 }
