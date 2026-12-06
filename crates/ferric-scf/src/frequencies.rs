@@ -1891,15 +1891,30 @@ mod tests {
             .zip(&rc.frequencies)
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f64, f64::max);
-        let it = |r: &FrequencyResult| r.scf_warm_start.iter().map(|x| x.iterations).sum::<usize>();
+        // SCF work, as (exact, density-fitted pre-stage) iteration counts.
+        // Every displaced SCF of BOTH runs may start with the fitted
+        // pre-stage (a cold one from MINAO, a warm one from the reference's
+        // orbitals), and both then hand the exact stage the fitted fixed
+        // point, so the warm start's saving can sit entirely in the fitted
+        // column (measured: water/6-31G exact 76 vs 76).
+        let it = |r: &FrequencyResult| {
+            r.scf_warm_start.iter().fold((0usize, 0usize), |(e, d), x| {
+                (e + x.iterations + x.wasted_iterations, d + x.df_iterations)
+            })
+        };
+        let (wa, ca) = (it(&rw), it(&rc));
         eprintln!(
             "{basis}: |H_warm - H_cold|_max {dh:.2e} (bound {bound:.2e}, K {k:.3}, n {n}); \
              max |dnu| {dnu:.2e} cm-1; asymmetry warm {:.2e} cold {:.2e}; \
-             SCF iterations warm {} cold {}",
-            rw.asymmetry,
-            rc.asymmetry,
-            it(&rw),
-            it(&rc)
+             SCF iterations (exact, fitted) warm {wa:?} cold {ca:?}",
+            rw.asymmetry, rc.asymmetry,
+        );
+        // The warm start saves work: no more iterations of either kind and
+        // strictly fewer in total. No exchange rate between a fitted and an
+        // exact iteration is needed for that to mean less work.
+        assert!(
+            wa.0 <= ca.0 && wa.1 <= ca.1 && wa.0 + wa.1 < ca.0 + ca.1,
+            "warm start saved no SCF work: (exact, fitted) warm {wa:?} cold {ca:?}"
         );
         assert!(dh <= bound, "|H_warm - H_cold| {dh:e} > bound {bound:e}");
         // Not a vacuum test: the warm run really started every displaced SCF
@@ -1923,7 +1938,6 @@ mod tests {
             .iter()
             .all(|r| r.cold == Some(crate::warm_start::ColdReason::Disabled)));
         assert!(dh > 0.0, "warm and cold Hessians are bit-identical");
-        assert!(it(&rw) < it(&rc), "warm start saved no SCF iterations");
     }
 
     #[test]

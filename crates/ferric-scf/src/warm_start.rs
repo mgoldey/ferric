@@ -163,6 +163,10 @@ pub struct WarmStartRecord {
     pub iterations: usize,
     /// Iterations spent in a failed warm attempt (0 when none).
     pub wasted_iterations: usize,
+    /// Iterations of the density-fitted pre-stage that seeded the solve that
+    /// was used (0 when it had none; see [`ScfWarmStart::with_df_guess`]).
+    /// `iterations` counts the solve's own (exact-stage) iterations only.
+    pub df_iterations: usize,
 }
 
 /// The converged SCF a carrier holds: what the next geometry's guess is
@@ -194,6 +198,9 @@ pub(crate) struct Snapshot {
 pub struct ScfWarmStart {
     enabled: bool,
     anchored: bool,
+    /// Run the DF-guess pre-stage before a cold closed-shell SCF (see
+    /// [`ScfWarmStart::with_df_guess`]).
+    no_df_guess: bool,
     prev: Option<Snapshot>,
     records: Vec<WarmStartRecord>,
 }
@@ -306,9 +313,34 @@ impl ScfWarmStart {
         Self {
             enabled,
             anchored: false,
+            no_df_guess: false,
             prev: None,
             records: Vec::new(),
         }
+    }
+
+    /// Whether a closed-shell SCF first runs the density-fitted pre-stage,
+    /// wherever [`crate::ladder::df_guess_blocker`] admits it (an exact or
+    /// COSX J/K build to save, closed shell, MINAO guess, no symmetry
+    /// blocking, ...). A COLD solve (the first geometry, a cold-guess
+    /// fallback, a retry after a failed warm start, every geometry with the
+    /// warm start off) runs it exactly as a single-point run does
+    /// ([`crate::ladder::solve_rhf_with_df_guess`]); a WARM solve runs it
+    /// from the carried orbitals ([`crate::ladder::solve_rhf_with_df_guess_from`]),
+    /// so the warm start still decides the state the SCF follows and the
+    /// fitted iterations replace exact ones. Default `true`. The fixed point is
+    /// the exact SCF's at unchanged thresholds; only the start, and so the
+    /// iteration count, differs. `false` gives the plain `solve_rhf` path
+    /// (the switch for a caller whose user turned `df_guess` off).
+    ///
+    /// MEASURED 2026-12-05, n-dodecane/cc-pVDZ RHF optimization, 5
+    /// geometries: exact builds per geometry 10, 6, 7, 7, 7 without the
+    /// pre-stage; 4 at every geometry with it (after 10, then 6-7 fitted
+    /// iterations of ~0.3 s); SCF 158.7 s -> 91.0 s over the five.
+    #[must_use]
+    pub fn with_df_guess(mut self, on: bool) -> Self {
+        self.no_df_guess = !on;
+        self
     }
 
     /// A carrier that keeps the FIRST converged SCF it sees (the reference
@@ -331,6 +363,7 @@ impl ScfWarmStart {
         Self {
             enabled: self.enabled,
             anchored: true,
+            no_df_guess: self.no_df_guess,
             prev: self.prev.clone(),
             records: Vec::new(),
         }
@@ -473,10 +506,15 @@ impl ScfWarmStart {
             .records
             .iter()
             .map(|r| {
-                if r.retried_cold {
+                let own = if r.retried_cold {
                     format!("{}+{}", r.wasted_iterations, r.iterations)
                 } else {
                     r.iterations.to_string()
+                };
+                if r.df_iterations > 0 {
+                    format!("{own} (after {} DF)", r.df_iterations)
+                } else {
+                    own
                 }
             })
             .collect();
@@ -505,23 +543,25 @@ impl ScfWarmStart {
 /// [`ScfWarmStart::prepare`] allows it, retried from the cold guess if the
 /// warm attempt errors or does not converge, then recorded.
 ///
-/// `cold()` is the driver's unchanged solve; `warm_solve(guess)` the same
-/// solve started from `guess`. Both may return an unconverged `Ok` (the
-/// caller applies its own convergence policy to the returned result, exactly
-/// as before). With warm start disabled this is `cold()` plus a record.
+/// `cold()` is the driver's cold solve; `warm_solve(guess)` the same solve
+/// started from `guess`. Each returns its result and the iterations of a
+/// density-fitted pre-stage before it (0 for none). Both may return an
+/// unconverged `Ok` (the caller applies its own convergence policy to the
+/// returned result, exactly as before). With warm start disabled this is
+/// `cold()` plus a record.
 pub(crate) fn solve_with_warm_start(
     warm: &mut ScfWarmStart,
     mol: &Molecule,
     prep: &PreparedBasis,
     spin: Spin,
     symmetry: bool,
-    cold: impl FnOnce() -> Result<ScfResult, FerricError>,
-    warm_solve: impl FnOnce(WarmGuess) -> Result<ScfResult, FerricError>,
+    cold: impl FnOnce() -> Result<(ScfResult, usize), FerricError>,
+    warm_solve: impl FnOnce(WarmGuess) -> Result<(ScfResult, usize), FerricError>,
 ) -> Result<ScfResult, FerricError> {
     let prepared = warm.prepare(mol, prep, spin, symmetry)?;
     let (res, record) = match prepared {
         Prepared::Cold(reason) => {
-            let r = cold()?;
+            let (r, df_iterations) = cold()?;
             let rec = WarmStartRecord {
                 cold: Some(reason),
                 metric_deviation: match reason {
@@ -531,6 +571,7 @@ pub(crate) fn solve_with_warm_start(
                 retried_cold: false,
                 iterations: r.iterations,
                 wasted_iterations: 0,
+                df_iterations,
             };
             (r, rec)
         }
@@ -540,13 +581,14 @@ pub(crate) fn solve_with_warm_start(
         } => {
             let attempt = warm_solve(guess);
             match attempt {
-                Ok(r) if r.converged => {
+                Ok((r, df_iterations)) if r.converged => {
                     let rec = WarmStartRecord {
                         cold: None,
                         metric_deviation: Some(metric_deviation),
                         retried_cold: false,
                         iterations: r.iterations,
                         wasted_iterations: 0,
+                        df_iterations,
                     };
                     (r, rec)
                 }
@@ -556,10 +598,10 @@ pub(crate) fn solve_with_warm_start(
                     if failed.is_err()
                         && ferric_core::INTERRUPT.load(std::sync::atomic::Ordering::Relaxed)
                     {
-                        return failed;
+                        return failed.map(|(r, _)| r);
                     }
                     let wasted = match &failed {
-                        Ok(r) => r.iterations,
+                        Ok((r, _)) => r.iterations,
                         Err(FerricError::ScfConvergence { iterations, .. }) => *iterations,
                         Err(_) => 0,
                     };
@@ -571,13 +613,14 @@ pub(crate) fn solve_with_warm_start(
                         "[ferric] warm-started SCF {why} after {wasted} iterations; \
                          retrying from the cold guess"
                     );
-                    let r = cold()?;
+                    let (r, df_iterations) = cold()?;
                     let rec = WarmStartRecord {
                         cold: None,
                         metric_deviation: Some(metric_deviation),
                         retried_cold: true,
                         iterations: r.iterations,
                         wasted_iterations: wasted,
+                        df_iterations,
                     };
                     (r, rec)
                 }
@@ -595,11 +638,44 @@ fn wrong_guess(kind: &str) -> FerricError {
     ))
 }
 
+/// Whether a closed-shell geometry's SCF starts with the fitted stage: `on`
+/// and [`crate::ladder::df_guess_blocker`] admits it for the driver's
+/// `config` (which carries no starting density of its own).
+fn fitted_stage_applies(config: &RhfConfig, mol: &Molecule, on: bool) -> bool {
+    on && crate::ladder::df_guess_blocker(config, mol, None).is_none()
+}
+
+/// The cold closed-shell solve of a geometry driver: the DF-guess pre-stage
+/// then the exact SCF, exactly as a single-point run does it, wherever
+/// [`crate::ladder::df_guess_blocker`] admits the pre-stage and `df_guess`
+/// is on; plain [`crate::rhf::solve_rhf`] otherwise. Returns the result and
+/// the pre-stage's iterations (0 when it did not run).
+fn solve_rhf_cold(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    op: Operator,
+    bounds: &SchwarzBounds,
+    config: &RhfConfig,
+    df_guess: bool,
+) -> Result<(ScfResult, usize), FerricError> {
+    if fitted_stage_applies(config, mol, df_guess) {
+        let dfg = crate::ladder::solve_rhf_with_df_guess(ctx, mol, prep, op, bounds, config, None)?;
+        let n = dfg.df_iterations;
+        return Ok((dfg.result, n));
+    }
+    Ok((
+        crate::rhf::solve_rhf(ctx, mol, prep, op, bounds, config)?,
+        0,
+    ))
+}
+
 /// [`crate::rhf::solve_rhf`] (RHF/RKS) through the warm start: the warm
-/// attempt sets `init_guess_density` to the re-orthonormalized occupied
-/// density, a failed warm attempt is retried from the cold guess, and a
-/// converged result is recorded in `warm`. Returns an unconverged `Ok`
-/// exactly when `solve_rhf` would. With `warm` disabled this IS `solve_rhf`.
+/// attempt starts from the re-orthonormalized occupied density, a failed
+/// warm attempt is retried from the cold guess, and a converged result is
+/// recorded in `warm`. Returns an unconverged `Ok` exactly when `solve_rhf`
+/// would. Both start with the fitted pre-stage where it applies
+/// ([`ScfWarmStart::with_df_guess`]).
 pub fn solve_rhf_warm(
     ctx: &ParallelContext,
     mol: &Molecule,
@@ -609,20 +685,28 @@ pub fn solve_rhf_warm(
     config: &RhfConfig,
     warm: &mut ScfWarmStart,
 ) -> Result<ScfResult, FerricError> {
+    let df_guess = !warm.no_df_guess;
     solve_with_warm_start(
         warm,
         mol,
         prep,
         Spin::Restricted,
         config.symmetry,
-        || crate::rhf::solve_rhf(ctx, mol, prep, op, bounds, config),
+        || solve_rhf_cold(ctx, mol, prep, op, bounds, config, df_guess),
         |g| {
             let WarmGuess::Restricted(d) = g else {
                 return Err(wrong_guess("restricted"));
             };
+            if fitted_stage_applies(config, mol, df_guess) {
+                let dfg = crate::ladder::solve_rhf_with_df_guess_from(
+                    ctx, mol, prep, op, bounds, config, None, &d,
+                )?;
+                let n = dfg.df_iterations;
+                return Ok((dfg.result, n));
+            }
             let mut cfg = config.clone();
             cfg.init_guess_density = Some(d);
-            crate::rhf::solve_rhf(ctx, mol, prep, op, bounds, &cfg)
+            Ok((crate::rhf::solve_rhf(ctx, mol, prep, op, bounds, &cfg)?, 0))
         },
     )
 }
@@ -644,12 +728,13 @@ pub fn solve_uhf_warm(
         prep,
         Spin::Unrestricted,
         config.symmetry,
-        || crate::uhf::solve_uhf(ctx, mol, prep, bounds, config),
+        || Ok((crate::uhf::solve_uhf(ctx, mol, prep, bounds, config)?, 0)),
         |g| {
             let WarmGuess::Unrestricted(ca, cb) = g else {
                 return Err(wrong_guess("unrestricted"));
             };
             crate::uhf::solve_uhf_best_effort(ctx, mol, prep, bounds, config, Some((&ca, &cb)))
+                .map(|r| (r, 0))
         },
     )
 }
@@ -672,12 +757,18 @@ pub fn solve_rohf_warm(
         prep,
         Spin::RestrictedOpen,
         config.symmetry,
-        || crate::rohf::solve_rohf(ctx, mol, prep, op, bounds, config),
+        || {
+            Ok((
+                crate::rohf::solve_rohf(ctx, mol, prep, op, bounds, config)?,
+                0,
+            ))
+        },
         |g| {
             let WarmGuess::RestrictedOpen(c) = g else {
                 return Err(wrong_guess("restricted-open"));
             };
             crate::rohf::solve_rohf_best_effort_with_guess(ctx, mol, prep, bounds, config, &c)
+                .map(|r| (r, 0))
         },
     )
 }
@@ -757,9 +848,11 @@ mod tests {
     fn same_geometry_warm_guess_reproduces_the_converged_density() {
         // Trivial limit: at the SAME geometry the metric is the identity, the
         // Löwdin step is a no-op and the guess IS the converged density.
+        // Without the fitted stage, which would move the start to the fitted
+        // fixed point.
         let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
         let cfg = RhfConfig::default();
-        let mut warm = ScfWarmStart::new(true);
+        let mut warm = ScfWarmStart::new(true).with_df_guess(false);
         let r0 = solve(&mol, "sto-3g", Spin::Restricted, &cfg, &mut warm);
         let (prep, _) = setup(&mol, "sto-3g");
         let Prepared::Warm {
@@ -852,11 +945,20 @@ mod tests {
             moved(&moved(&mol0, 1, 2, 0.12), 0, 1, -0.01),
             moved(&moved(&mol0, 1, 2, 0.123), 0, 1, -0.011),
         ];
-        let mut warm = ScfWarmStart::new(true);
+        // The guess alone: no fitted stage on either side.
+        let mut warm = ScfWarmStart::new(true).with_df_guess(false);
         let (mut it_warm, mut it_cold) = (0, 0);
         for (k, m) in path.iter().enumerate() {
             let rw = solve(m, basis, spin, &cfg, &mut warm);
-            let rc = solve(m, basis, spin, &cfg, &mut ScfWarmStart::new(false));
+            // The MINAO cold start (no DF pre-stage): what the warm guess
+            // replaces at a warm geometry.
+            let rc = solve(
+                m,
+                basis,
+                spin,
+                &cfg,
+                &mut ScfWarmStart::new(false).with_df_guess(false),
+            );
             if k > 0 {
                 it_warm += rw.iterations;
                 it_cold += rc.iterations;
@@ -1024,9 +1126,9 @@ mod tests {
             false,
             || {
                 cold_calls += 1;
-                Ok(cold_r.clone())
+                Ok((cold_r.clone(), 0))
             },
-            |_| Ok(failed),
+            |_| Ok((failed, 0)),
         )
         .unwrap();
         assert_eq!(cold_calls, 1);
@@ -1047,7 +1149,7 @@ mod tests {
             &prep,
             Spin::Restricted,
             false,
-            || Ok(bad),
+            || Ok((bad, 0)),
             |_| {
                 Err(FerricError::ScfConvergence {
                     iterations: 3,

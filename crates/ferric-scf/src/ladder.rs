@@ -460,7 +460,7 @@ pub fn solve_rhf_with_df_guess(
     base: &RhfConfig,
     df_aux: Option<&str>,
 ) -> Result<DfGuessResult, FerricError> {
-    with_df_pre_stage(ctx, mol, prep, op, bounds, (base, df_aux), |seed| {
+    with_df_pre_stage(ctx, mol, prep, op, bounds, (base, df_aux), None, |seed| {
         let exact_cfg = seed.map_or_else(|| base.clone(), |df| seeded_from_df(base, df));
         let result = solve_rhf(ctx, mol, prep, op, bounds, &exact_cfg)?;
         // The secondary-basis guess (if any) ran inside the DF pre-stage; the
@@ -500,6 +500,7 @@ pub fn solve_rhf_ladder_with_df_guess(
         op,
         bounds,
         (&rung0.config, df_aux),
+        None,
         |seed| {
             let Some(df) = seed else {
                 return solve_rhf_ladder(ctx, mol, prep, op, bounds, ladder);
@@ -509,6 +510,52 @@ pub fn solve_rhf_ladder_with_df_guess(
             let mut lr = solve_rhf_ladder(ctx, mol, prep, op, bounds, &seeded)?;
             lr.result = crate::basis2::carry_report(lr.result, df.guess_basis.clone());
             Ok(lr)
+        },
+    )
+}
+
+/// [`solve_rhf_with_df_guess`] whose fitted pre-stage starts from `start`
+/// (a closed-shell AO density) instead of the MINAO guess: what a geometry
+/// driver runs at a warm-started geometry
+/// ([`crate::warm_start::solve_rhf_warm`]), so the carried orbitals seed the
+/// cheap fitted iterations and the exact stage starts from the fitted fixed
+/// point. `base` must carry no starting density of its own (it is the cold
+/// config; [`df_guess_blocker`] decides on it). The exact stage, the
+/// fitted-SCF skip and the out-of-memory fallback are
+/// [`solve_rhf_with_df_guess`]'s, except that both fall back to `start`.
+///
+/// MEASURED 2026-12-05 (n-dodecane/cc-pVDZ RHF, four warm optimizer
+/// geometries): 6-7 exact builds from the carried orbitals alone, 4 after a
+/// 6-7 iteration (~2 s) fitted stage started from them; SCF 23.6-28.4 s ->
+/// 17.3-18.1 s per geometry.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_rhf_with_df_guess_from(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    op: Operator,
+    bounds: &SchwarzBounds,
+    base: &RhfConfig,
+    df_aux: Option<&str>,
+    start: &ndarray::Array2<f64>,
+) -> Result<DfGuessResult, FerricError> {
+    let mut from_start = base.clone();
+    from_start.init_guess_density = Some(start.clone());
+    with_df_pre_stage(
+        ctx,
+        mol,
+        prep,
+        op,
+        bounds,
+        (base, df_aux),
+        Some(start),
+        |seed| {
+            let exact_cfg = seed.map_or_else(|| from_start.clone(), |df| seeded_from_df(base, df));
+            let result = solve_rhf(ctx, mol, prep, op, bounds, &exact_cfg)?;
+            Ok(match seed {
+                Some(df) => crate::basis2::carry_report(result, df.guess_basis.clone()),
+                None => result,
+            })
         },
     )
 }
@@ -527,7 +574,9 @@ fn seeded_from_df(base: &RhfConfig, df: &ScfResult) -> RhfConfig {
 /// [`solve_rhf_ladder_with_df_guess`]: skip the pre-stage when it would repeat
 /// the SCF ([`df_guess_repeats_the_scf`]), else run it and call `exact` with
 /// its result; on [`FerricError::MemoryExhausted`] (single rank) warn, log and
-/// call `exact(None)`, which starts from `base`'s own guess.
+/// call `exact(None)`, which starts from `base`'s own guess. `start`, when
+/// given, is the pre-stage's starting density (else its own MINAO guess).
+#[allow(clippy::too_many_arguments)]
 fn with_df_pre_stage<T>(
     ctx: &ParallelContext,
     mol: &Molecule,
@@ -535,12 +584,23 @@ fn with_df_pre_stage<T>(
     op: Operator,
     bounds: &SchwarzBounds,
     (base, df_aux): (&RhfConfig, Option<&str>),
+    start: Option<&ndarray::Array2<f64>>,
     exact: impl FnOnce(Option<&ScfResult>) -> Result<T, FerricError>,
 ) -> Result<DfGuessed<T>, FerricError> {
     if df_guess_repeats_the_scf(base, df_aux) {
         return exact(None).map(DfGuessed::pre_stage_skipped);
     }
-    match run_df_guess_pre_stage(ctx, mol, prep, op, bounds, base, df_aux) {
+    let t = ferric_core::timing::Stage::start("scf:df-pre-stage");
+    let pre_stage = match start {
+        None => run_df_guess_pre_stage(ctx, mol, prep, op, bounds, base, df_aux),
+        Some(d) => {
+            let mut df_cfg = df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX));
+            df_cfg.init_guess_density = Some(d.clone());
+            solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
+        }
+    };
+    t.end();
+    match pre_stage {
         Ok(df) => Ok(DfGuessed {
             result: exact(Some(&df))?,
             df_iterations: df.iterations,
@@ -550,7 +610,7 @@ fn with_df_pre_stage<T>(
             skipped: false,
         }),
         Err(FerricError::MemoryExhausted(reason)) if ctx.size <= 1 => {
-            warn_df_guess_fallback(base, &reason);
+            warn_df_guess_fallback(base, start.is_some(), &reason);
             Ok(DfGuessed {
                 result: exact(None)?,
                 df_iterations: 0,
@@ -594,8 +654,8 @@ pub fn df_guess_repeats_the_scf(base: &RhfConfig, df_aux: Option<&str>) -> bool 
 
 /// Warn and log that the DF pre-stage ran out of memory and the exact stage
 /// starts from the guess `base` would otherwise use.
-fn warn_df_guess_fallback(base: &RhfConfig, reason: &str) {
-    let guess = if base.init_guess_density.is_some() {
+fn warn_df_guess_fallback(base: &RhfConfig, seeded: bool, reason: &str) {
+    let guess = if seeded || base.init_guess_density.is_some() {
         "the supplied density"
     } else if base.guess_basis.is_some() {
         "the secondary-basis guess"

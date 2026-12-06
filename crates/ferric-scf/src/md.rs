@@ -69,7 +69,9 @@ pub struct AimdResult {
     /// The SCF result of the last force evaluation (final geometry).
     pub last_scf: ScfResult,
     /// SCF iterations spent per force evaluation, in evaluation order
-    /// (including the iterations of a failed warm attempt retried cold).
+    /// (including the iterations of a failed warm attempt retried cold, and
+    /// the density-fitted pre-stage of a cold closed-shell SCF, which
+    /// `ScfWarmStart::summary` lists separately).
     pub scf_iterations: Vec<usize>,
     /// [`ScfWarmStart::summary`] of the run (`None` when warm start is off).
     pub warm_start_summary: Option<String>,
@@ -173,14 +175,15 @@ impl<'a> ScfForceProvider<'a> {
     }
 
     /// SCF iterations of the latest evaluation, counting a failed warm
-    /// attempt that was retried cold.
+    /// attempt that was retried cold and the density-fitted pre-stage of a
+    /// cold closed-shell solve.
     fn latest_iterations(&self, scf: &ScfResult) -> usize {
-        let wasted = self
+        let extra = self
             .warm
             .records()
             .last()
-            .map_or(0, |r| r.wasted_iterations);
-        scf.iterations + wasted
+            .map_or(0, |r| r.wasted_iterations + r.df_iterations);
+        scf.iterations + extra
     }
 
     fn into_result(self, md: MdResult) -> Result<AimdResult, FerricError> {

@@ -540,13 +540,57 @@ pub fn optimize_geometry_with_scf_correction(
     op: Operator,
     rhf_config: &RhfConfig,
     opt_config: &OptimizeConfig,
+    correction: impl FnMut(&Molecule, &ScfResult) -> Result<(f64, Option<Array2<f64>>), FerricError>,
+) -> Result<OptimizeResult, FerricError> {
+    optimize_rhf(
+        ctx, mol, basis_name, op, rhf_config, opt_config, true, correction,
+    )
+}
+
+/// [`optimize_geometry`] with the density-fitted pre-stage of every
+/// geometry's SCF switched by `df_guess` ([`ScfWarmStart::with_df_guess`];
+/// [`optimize_geometry`] runs it, `true`). `false` is the SCF path from before
+/// the pre-stage reached the geometry drivers: what the recorded optimizer
+/// trajectories were captured on.
+pub fn optimize_geometry_with_df_guess(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    basis_name: &str,
+    op: Operator,
+    rhf_config: &RhfConfig,
+    opt_config: &OptimizeConfig,
+    df_guess: bool,
+) -> Result<OptimizeResult, FerricError> {
+    optimize_rhf(
+        ctx,
+        mol,
+        basis_name,
+        op,
+        rhf_config,
+        opt_config,
+        df_guess,
+        |_, _| Ok((0.0, None)),
+    )
+}
+
+/// The closed-shell optimizer behind [`optimize_geometry_with_scf_correction`]
+/// and [`optimize_geometry_with_df_guess`].
+#[allow(clippy::too_many_arguments)]
+fn optimize_rhf(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    basis_name: &str,
+    op: Operator,
+    rhf_config: &RhfConfig,
+    opt_config: &OptimizeConfig,
+    df_guess: bool,
     mut correction: impl FnMut(&Molecule, &ScfResult) -> Result<(f64, Option<Array2<f64>>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
     // Geometry task: an unset `ri_j_precision` resolves to f64 (jagged f32
     // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, rhf_config)?;
     let rhf_config = &rhf_config.for_geometry_task();
-    let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start));
+    let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start).with_df_guess(df_guess));
     let out = run_bfgs(mol, opt_config, Some(&warm), |m| {
         let t = Stage::start("opt-step:eval-total");
         let (e, g, scf) = compute_energy_gradient_and_result(
@@ -3075,20 +3119,19 @@ mod tests {
 
     /// One optimization with the warm start on or off, keeping the
     /// per-evaluation warm-start records (the public drivers print them).
-    fn optimize_recorded(
+    fn optimize_recorded_with(
         mol: &Molecule,
         basis: &str,
         cfg: &RhfConfig,
         spin: crate::result::Spin,
-        warm_on: bool,
+        mut warm: ScfWarmStart,
     ) -> (OptimizeResult, Vec<crate::warm_start::WarmStartRecord>) {
         let ctx = ParallelContext::default();
         let op = Operator::coulomb();
         let opt = OptimizeConfig {
-            scf_warm_start: warm_on,
+            scf_warm_start: warm.enabled(),
             ..Default::default()
         };
-        let mut warm = ScfWarmStart::new(warm_on);
         let r = run_bfgs(mol, &opt, None, |m| {
             let (e, g, _) = match spin {
                 crate::result::Spin::Restricted => {
@@ -3124,8 +3167,11 @@ mod tests {
         spin: crate::result::Spin,
     ) {
         let mol = Molecule::parse_xyz(xyz, 0, mult).unwrap();
-        let (rw, recw) = optimize_recorded(&mol, basis, &cfg, spin, true);
-        let (rc, recc) = optimize_recorded(&mol, basis, &cfg, spin, false);
+        // Both without the cold DF pre-stage: this compares the warm guess
+        // with the MINAO guess it replaces.
+        let carrier = |on: bool| ScfWarmStart::new(on).with_df_guess(false);
+        let (rw, recw) = optimize_recorded_with(&mol, basis, &cfg, spin, carrier(true));
+        let (rc, recc) = optimize_recorded_with(&mol, basis, &cfg, spin, carrier(false));
         let it = |r: &[crate::warm_start::WarmStartRecord]| -> Vec<usize> {
             r.iter()
                 .map(|x| x.iterations + x.wasted_iterations)
@@ -3164,6 +3210,96 @@ mod tests {
     }
 
     const DISTORTED_WATER: &str = "3\nH2O\nO 0 0 0\nH 0 0.9 0\nH 0 -0.3 0.85\n";
+
+    /// Item 1 of the 2026-12-05 geometry audit: in an exact-J/K
+    /// optimization the cold first geometry takes the DF-guess pre-stage, as
+    /// a single-point run does, every warm geometry a fitted stage started
+    /// from the carried orbitals, and nothing else about the search changes.
+    ///
+    /// If a stage did not run, its `df_iterations` is 0 and the exact stage
+    /// needs as many iterations as without it; if it changed the fixed
+    /// point, the energies or the path would move. The SCF is tightened so
+    /// that the two runs' residual difference is far below the bars: each
+    /// exit is within `density_conv` = 1e-10 of the fixed point, so the
+    /// energy (second order) agrees to ~1e-18 and the gradient (first order)
+    /// to ~1e-9 Ha/Bohr, which moves a BFGS step by ~1e-9 Bohr.
+    #[test]
+    fn every_geometry_takes_the_fitted_stage_and_the_path_is_unchanged() {
+        let mol = Molecule::parse_xyz(DISTORTED_WATER, 0, 1).unwrap();
+        let cfg = RhfConfig::default()
+            .with_energy_conv(1e-12)
+            .with_density_conv(1e-10);
+        let spin = crate::result::Spin::Restricted;
+        let (on, rec_on) =
+            optimize_recorded_with(&mol, "cc-pvdz", &cfg, spin, ScfWarmStart::new(true));
+        let (off, rec_off) = optimize_recorded_with(
+            &mol,
+            "cc-pvdz",
+            &cfg,
+            spin,
+            ScfWarmStart::new(true).with_df_guess(false),
+        );
+        let first =
+            |r: &[crate::warm_start::WarmStartRecord]| (r[0].df_iterations, r[0].iterations);
+        eprintln!(
+            "first geometry (DF, exact) iterations: pre-stage {:?}, without {:?}",
+            first(&rec_on),
+            first(&rec_off)
+        );
+        assert!(rec_on[0].df_iterations > 0, "the pre-stage did not run");
+        assert_eq!(rec_off[0].df_iterations, 0);
+        assert!(
+            rec_on[0].iterations < rec_off[0].iterations,
+            "the pre-stage saved no exact iterations"
+        );
+        // Warm geometries: the fitted stage starts from the carried orbitals
+        // and replaces exact iterations.
+        assert!(rec_on[1..]
+            .iter()
+            .all(|r| r.cold.is_none() && r.df_iterations > 0));
+        assert!(rec_off[1..]
+            .iter()
+            .all(|r| r.cold.is_none() && r.df_iterations == 0));
+        let exact = |r: &[crate::warm_start::WarmStartRecord]| -> usize {
+            r[1..].iter().map(|x| x.iterations).sum()
+        };
+        eprintln!(
+            "warm geometries' exact iterations: fitted stage {:?}, without {:?}",
+            rec_on[1..]
+                .iter()
+                .map(|r| (r.df_iterations, r.iterations))
+                .collect::<Vec<_>>(),
+            rec_off[1..]
+                .iter()
+                .map(|r| r.iterations)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            exact(&rec_on) < exact(&rec_off),
+            "the warm fitted stage saved no exact iterations"
+        );
+        assert!(on.converged && off.converged);
+        assert_eq!(
+            (on.steps, on.rejected_steps),
+            (off.steps, off.rejected_steps)
+        );
+        assert_eq!(on.energy_trace.len(), off.energy_trace.len());
+        let de = on
+            .energy_trace
+            .iter()
+            .zip(&off.energy_trace)
+            .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+        let dx = on
+            .mol
+            .atoms
+            .iter()
+            .zip(&off.mol.atoms)
+            .flat_map(|(a, b)| [a.x - b.x, a.y - b.y, a.zpos - b.zpos])
+            .fold(0.0f64, |m, d| m.max(d.abs()));
+        eprintln!("max |dE| over the trace {de:.2e} Ha, final max |dx| {dx:.2e} Bohr");
+        assert!(de <= 1e-10, "|dE| {de:e}");
+        assert!(dx <= 1e-8, "|dx| {dx:e}");
+    }
 
     #[test]
     fn warm_start_rhf_optimization_matches_cold() {
