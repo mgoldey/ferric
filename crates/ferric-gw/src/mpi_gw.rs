@@ -203,8 +203,16 @@ mod inner {
             ));
         }
 
+        // The inverse-dielectric stack stays resident through the projection
+        // and the QP sweep: charge it for its life and size the later tensors
+        // beside it, as `run_gw` does (`budget::StackCharge`).
+        let stack = crate::budget::StackCharge::of(&pdep)?;
         let sigma_x_all = sigma_x_diag(mo_b);
-        let m_proj = project_b_into_pdep(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
+        let m_proj = project_b_into_pdep(
+            mo_b,
+            v_dressed,
+            stack.beside(gw_cfg.memory_budget_bytes),
+        )?;
         let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
             FerricError::General(
                 "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),
@@ -274,6 +282,8 @@ mod inner {
             qp_converged[idx] = converged;
         }
         warn_if_unconverged("G0W0 (mpi)", &mo_indices, &qp_converged);
+        drop(m_proj);
+        drop(stack);
 
         Ok(crate::GwResult {
             mo_indices,

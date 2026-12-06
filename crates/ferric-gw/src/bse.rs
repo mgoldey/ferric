@@ -343,7 +343,12 @@ pub fn run_bse_tda(
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
         verbose: pdep_cfg.verbose,
     };
-    let gw = run_gw(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
+    let mut gw = run_gw(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
+    // The inverse-dielectric stack (n_quad·M² doubles) is dead from here: BSE
+    // reads the static eigenvalues and the eigenpotentials only. Its charge
+    // ended when `run_gw` returned, so free it rather than hold it uncharged
+    // through b_full, m_proj, the dense A and its eigensolve.
+    gw.pdep.inv_dielectric_freq = None;
 
     // Conditioning diagnostic: name the MOs whose QP solve is poorly determined
     // and which are about to land on the TDA diagonal. Observability only — the
@@ -781,7 +786,9 @@ pub fn run_bse_c6(
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
         verbose: pdep_cfg.verbose,
     };
-    let gw = run_gw(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
+    let mut gw = run_gw(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
+    // Dead from here, as in run_bse_tda: C6 reads the static modes only.
+    gw.pdep.inv_dielectric_freq = None;
     // Same all-MO QP diagonal as run_bse_tda, so the same conditioning
     // diagnostic applies. C6 weights the whole α(iω) tail rather than one
     // low-lying root, so a single poorly-determined high-virtual QP energy
