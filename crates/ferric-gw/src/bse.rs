@@ -2095,10 +2095,13 @@ mod tests {
         }
         let plain = crate::run_gw(&mol, &obs, &dfbs, op, &rhf, &pdep_cfg, &gw_cfg, None).unwrap();
         for (x, y) in gw.eps_qp.iter().zip(plain.eps_qp.iter()) {
-            assert_eq!(x.to_bits(), y.to_bits(), "run_gw_keep_b vs run_gw QP energy");
+            assert_eq!(
+                x.to_bits(),
+                y.to_bits(),
+                "run_gw_keep_b vs run_gw QP energy"
+            );
         }
-        let window =
-            mo_b::build_window_b(&mol, &obs, &dfbs, op, &rhf, 0, None, 2..8).unwrap();
+        let window = mo_b::build_window_b(&mol, &obs, &dfbs, op, &rhf, 0, None, 2..8).unwrap();
         assert!(full_rows("test", &window).is_err());
     }
 }

@@ -208,11 +208,8 @@ mod inner {
         // beside it, as `run_gw` does (`budget::StackCharge`).
         let stack = crate::budget::StackCharge::of(&pdep)?;
         let sigma_x_all = sigma_x_diag(mo_b);
-        let m_proj = project_b_into_pdep(
-            mo_b,
-            v_dressed,
-            stack.beside(gw_cfg.memory_budget_bytes),
-        )?;
+        let m_proj =
+            project_b_into_pdep(mo_b, v_dressed, stack.beside(gw_cfg.memory_budget_bytes))?;
         let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
             FerricError::General(
                 "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),

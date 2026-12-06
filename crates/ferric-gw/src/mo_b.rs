@@ -229,7 +229,16 @@ pub fn build_full_b(
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
 ) -> Result<MoB, FerricError> {
-    build_restricted_b(mol, obs, dfbs, op, rhf, frozen_core, memory_budget_bytes, None)
+    build_restricted_b(
+        mol,
+        obs,
+        dfbs,
+        op,
+        rhf,
+        frozen_core,
+        memory_budget_bytes,
+        None,
+    )
 }
 
 /// [`build_full_b`] restricted to the rows `qp_mos` (absolute MO indices, the
@@ -512,7 +521,16 @@ pub fn build_full_b_both_spins(
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
 ) -> Result<(MoB, MoB), FerricError> {
-    build_b_both_spins(mol, obs, dfbs, op, scf, frozen_core, memory_budget_bytes, None)
+    build_b_both_spins(
+        mol,
+        obs,
+        dfbs,
+        op,
+        scf,
+        frozen_core,
+        memory_budget_bytes,
+        None,
+    )
 }
 
 /// [`build_full_b_both_spins`] restricted to the rows `qp_mos` (absolute MO

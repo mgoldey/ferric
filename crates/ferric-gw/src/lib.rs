@@ -43,12 +43,12 @@ pub mod sigma;
 /// Closed-shell singlet TDA-DFT excitation energies on an RKS reference (a
 /// validated spike; TDHF/RPAx polarizability is in [`bse`]).
 pub mod tddft;
+/// `FERRIC_TIMING` stage timers of the GW drivers.
+mod timing;
 /// Spin-unrestricted COHSEX.
 pub mod u_cohsex;
 /// Spin-unrestricted GW self-energy (U-G0W0, U-evGW0, U-evGW).
 pub mod u_sigma;
-/// `FERRIC_TIMING` stage timers of the GW drivers.
-mod timing;
 /// V_xc diagonal in MO basis (for GW@KS correction).
 pub mod vxc_mo;
 /// PDEP-as-W: screened Coulomb from dielectric eigenpotentials.
@@ -416,13 +416,31 @@ pub fn run_u_gw(
 
     let result = match gw_cfg.method {
         GwMethod::G0W0 => u_sigma::run_u_g0w0(
-            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg_beside, &v_dressed, vxc_diag,
+            &mo_b_a,
+            &mo_b_b,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            &v_dressed,
+            vxc_diag,
         ),
         GwMethod::Cohsex => u_cohsex::run_u_cohsex(
-            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg_beside, &v_dressed, vxc_diag,
+            &mo_b_a,
+            &mo_b_b,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            &v_dressed,
+            vxc_diag,
         ),
         GwMethod::EvGw0 => u_sigma::run_u_evgw0(
-            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg_beside, &v_dressed, vxc_diag,
+            &mo_b_a,
+            &mo_b_b,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            &v_dressed,
+            vxc_diag,
         ),
         GwMethod::EvGw => u_sigma::run_u_evgw(
             mol,
@@ -610,18 +628,49 @@ pub(crate) fn run_gw_keep_b(
     // 4. Dispatch by method.
     let result = match gw_cfg.method {
         GwMethod::Cohsex => cohsex::run_cohsex(
-            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg_beside, vxc_diag,
+            mol,
+            rhf,
+            &mo_b,
+            &v_dressed,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            vxc_diag,
         ),
         GwMethod::G0W0 => sigma::run_g0w0(
-            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg_beside, vxc_diag,
+            mol,
+            rhf,
+            &mo_b,
+            &v_dressed,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            vxc_diag,
         ),
         GwMethod::EvGw0 => sigma::run_evgw0(
-            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg_beside, vxc_diag,
+            mol,
+            rhf,
+            &mo_b,
+            &v_dressed,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            vxc_diag,
         ),
         // evGW rebuilds the stack: it takes the charge over and releases it
         // with the old stack before each rebuild.
         GwMethod::EvGw => sigma::run_evgw(
-            mol, obs, dfbs, op, rhf, pdep_cfg, &mo_b, (pdep, stack), qp_range, gw_cfg, vxc_diag,
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            pdep_cfg,
+            &mo_b,
+            (pdep, stack),
+            qp_range,
+            gw_cfg,
+            vxc_diag,
         ),
         GwMethod::ScCohsex => Err(FerricError::General(
             "sc-COHSEX not implemented in spike P0; see plan P2.".into(),

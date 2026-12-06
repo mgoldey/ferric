@@ -261,7 +261,10 @@ impl ScreenedCache {
         let (m_modes, n_act) = (m_proj.shape()[0], m_proj.shape()[2]);
         let n_quad = inv_diel_freq.len();
         let bytes = crate::budget::screened_cache_bytes(rows.len(), n_act, n_quad);
-        let what = format!("GW screened-element cache ({} x {n_act}x{n_quad})", rows.len());
+        let what = format!(
+            "GW screened-element cache ({} x {n_act}x{n_quad})",
+            rows.len()
+        );
         let charge = match ferric_core::memory::pool::global() {
             None => ferric_core::memory::pool::Reservation::inert("GW screened-element cache"),
             Some(pool) => match pool.try_reserve(&what, bytes) {
@@ -762,7 +765,13 @@ pub(crate) fn sigma_c_at_nodes(
     product: Option<&ProductQuadrature>,
 ) -> Vec<Complex64> {
     let w_nk = screened_elements_timed(m_loc, m_proj, inv_diel_freq);
-    sigma_c_at_nodes_from_screened(&w_nk, z_nodes, (quad_weights, quad_freqs), eps_prop, product)
+    sigma_c_at_nodes_from_screened(
+        &w_nk,
+        z_nodes,
+        (quad_weights, quad_freqs),
+        eps_prop,
+        product,
+    )
 }
 
 /// [`screened_elements`] under the QP sweep's `screened_elements` counter.
@@ -1339,8 +1348,12 @@ fn run_evgw0_impl(
         // worker builds no screened elements, so its scratch has no GEMM part.
         let sweep_modes = if cache.is_some() { 0 } else { m_modes };
         let gate = charge_qp_sweep_scratch(sweep_modes, mo_b.n_act, quad_freqs.len(), 0);
-        let qp_new: Vec<(f64, f64, f64, bool)> =
-            run_qp_sweep("gw:qp_sweep(evGW0 iteration)", &mo_indices, &gate, solve_one)?;
+        let qp_new: Vec<(f64, f64, f64, bool)> = run_qp_sweep(
+            "gw:qp_sweep(evGW0 iteration)",
+            &mo_indices,
+            &gate,
+            solve_one,
+        )?;
         for (idx, &(eps_new, sc_new, z_new, converged)) in qp_new.iter().enumerate() {
             max_dev = max_dev.max((eps_new - eps_qp[idx]).abs());
             eps_qp[idx] = eps_new;
@@ -2405,8 +2418,7 @@ mod tests {
             ..Default::default()
         };
         let pdep = ferric_rpa::run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
-        let mo_b =
-            crate::mo_b::build_window_b(&mol, &obs, &dfbs, op, &rhf, 0, None, 1..9).unwrap();
+        let mo_b = crate::mo_b::build_window_b(&mol, &obs, &dfbs, op, &rhf, 0, None, 1..9).unwrap();
         let v_dressed =
             w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &pdep.eigenpotentials).unwrap();
         (mol, rhf, mo_b, v_dressed, pdep)
@@ -2443,7 +2455,10 @@ mod tests {
                 .unwrap()
             };
             let (cached, rebuilt) = (run(true), run(false));
-            assert_eq!(cached.n_ev_iter, rebuilt.n_ev_iter, "iterations ({max_ev_iter})");
+            assert_eq!(
+                cached.n_ev_iter, rebuilt.n_ev_iter,
+                "iterations ({max_ev_iter})"
+            );
             assert_eq!(cached.outer_converged, rebuilt.outer_converged);
             assert_eq!(cached.qp_converged, rebuilt.qp_converged);
             for (name, a, b) in [
@@ -2462,7 +2477,11 @@ mod tests {
             }
             // Non-vacuous: the loop moved the energies off the G0W0 point.
             if max_ev_iter == 20 {
-                assert!(cached.n_ev_iter >= 2, "evGW0 converged in {} sweep(s)", cached.n_ev_iter);
+                assert!(
+                    cached.n_ev_iter >= 2,
+                    "evGW0 converged in {} sweep(s)",
+                    cached.n_ev_iter
+                );
             }
         }
     }

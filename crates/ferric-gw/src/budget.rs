@@ -181,9 +181,9 @@ pub fn fits_beside_pending(want: usize, pending_hard: usize) -> bool {
 /// (`n_quad` matrices of `m x m` f64); 0 when it carries none.
 pub fn inv_dielectric_stack_bytes(pdep: &ferric_rpa::PdepRpaResult) -> usize {
     pdep.inv_dielectric_freq.as_ref().map_or(0, |stack| {
-        stack
-            .iter()
-            .fold(0usize, |acc, w| acc.saturating_add(w.len().saturating_mul(8)))
+        stack.iter().fold(0usize, |acc, w| {
+            acc.saturating_add(w.len().saturating_mul(8))
+        })
     })
 }
 

@@ -229,7 +229,12 @@ fn qp_per_spin_g0w0(
     // headroom would only refuse jobs that fit.
     let gate =
         crate::sigma::charge_qp_sweep_scratch(m_proj.shape()[0], mo_b.n_act, quad_freqs.len(), 0);
-    let qp_rows = crate::sigma::run_qp_sweep("ugw:qp_sweep(U-G0W0, one spin)", &mo_indices, &gate, solve_one)?;
+    let qp_rows = crate::sigma::run_qp_sweep(
+        "ugw:qp_sweep(U-G0W0, one spin)",
+        &mo_indices,
+        &gate,
+        solve_one,
+    )?;
     for (idx, &(eps_m, sx, eps_qp_m, sc_final, z_renorm, converged)) in qp_rows.iter().enumerate() {
         eps_mf[idx] = eps_m;
         sx_out[idx] = sx;

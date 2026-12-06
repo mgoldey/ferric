@@ -166,7 +166,13 @@ pub fn guard_m_proj_both_spins(
     naux: usize,
     budget: Option<usize>,
 ) -> Result<(), FerricError> {
-    guard_m_proj_both_spins_rows(m_modes, (n_act_a, n_act_a), (n_act_b, n_act_b), naux, budget)
+    guard_m_proj_both_spins_rows(
+        m_modes,
+        (n_act_a, n_act_a),
+        (n_act_b, n_act_b),
+        naux,
+        budget,
+    )
 }
 
 /// [`guard_m_proj_both_spins`] for the two spins' `MoB`s as built (their
