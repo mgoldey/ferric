@@ -204,10 +204,12 @@ fn macro_batched_to_scalar() {
 /// the test then asserts that behaviour explicitly (the plain product)
 /// instead of failing with "did not panic as expected".
 ///
-/// Mutations (seen to fail, 2026-12-05): dropping the `debug_assert_eq!` on
-/// contracted labels in the macro fails the debug build ("did not panic");
-/// removing its `#[cfg(debug_assertions)]` gate fails the release build
-/// (it panics with "axis mismatch").
+/// Mutations: dropping the `debug_assert_eq!` on contracted labels in the
+/// macro fails the debug build ("did not panic"); making the check
+/// unconditional (no `#[cfg(debug_assertions)]` gate, `assert_eq!`) fails the
+/// release build (it panics with "axis mismatch"). Removing the gate alone is
+/// an equivalent mutant: `debug_assert_eq!` is itself compiled out in release
+/// (seen to pass, 2026-12-06).
 #[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "axis mismatch"))]
 fn macro_axis_mismatch_panics_in_debug() {
