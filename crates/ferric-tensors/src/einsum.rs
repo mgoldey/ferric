@@ -1782,8 +1782,15 @@ mod tests {
             (2500, 2500, 2500, "square 2500"),
             (100, 20000, 100, "k-dominated"),
             (5000, 300, 300, "very tall small k"),
+            // Closed-shell CCSD (2026-12-05): propane/cc-pVDZ (no 13, nv 69)
+            // ring/Wvoov `ldkc,ilda->kcia`, pp ladder, ladder Y term; butane
+            // (no 17, nv 89) ring.
+            (897, 897, 897, "CCSD ring propane"),
+            (4761, 4761, 169, "CCSD pp ladder propane"),
+            (897, 4761, 169, "CCSD ladder Y propane"),
+            (1513, 1513, 1513, "CCSD ring butane"),
         ];
-        let widths = [16usize, 32, 64, 128, 256, 512, 1024];
+        let widths = [16usize, 32, 38, 64, 76, 128, 150, 200, 256, 512, 1024];
         println!("rayon threads = {}", rayon::current_num_threads());
         print!("{:<34} {:>9}", "shape", "serial");
         for w in widths {
