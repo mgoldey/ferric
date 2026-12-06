@@ -197,8 +197,19 @@ fn macro_batched_to_scalar() {
     assert!((s - want).abs() < 1e-12);
 }
 
+/// The axis-label check is a `debug_assert_eq!` that `ferric-tensor-macro`
+/// emits only under `#[cfg(debug_assertions)]`. With debug assertions on, a
+/// contracted index whose labels differ panics. With them off (`--release`)
+/// the check is compiled out and the contraction runs on the shapes alone;
+/// the test then asserts that behaviour explicitly (the plain product)
+/// instead of failing with "did not panic as expected".
+///
+/// Mutations (seen to fail, 2026-12-05): dropping the `debug_assert_eq!` on
+/// contracted labels in the macro fails the debug build ("did not panic");
+/// removing its `#[cfg(debug_assertions)]` gate fails the release build
+/// (it panics with "axis mismatch").
 #[test]
-#[should_panic(expected = "axis mismatch")]
+#[cfg_attr(debug_assertions, should_panic(expected = "axis mismatch"))]
 fn macro_axis_mismatch_panics_in_debug() {
     use ndarray::Array;
     // 'k' contracted: Aux in `a` but V in `b` -> mismatch.
@@ -210,5 +221,13 @@ fn macro_axis_mismatch_panics_in_debug() {
         Array::from_shape_vec(IxDyn(&[3, 2]), (0..6).map(|x| x as f64).collect()).unwrap(),
         [Axis::V, Axis::O],
     ); // "kj", k=V -> mismatch
-    let _c: ndarray::ArrayD<f64> = einsum!("ik,kj->ij", &a, &b);
+    let c: ndarray::ArrayD<f64> = einsum!("ik,kj->ij", &a, &b);
+    // Only reached with debug assertions off.
+    let (av, bv) = (a.view(), b.view());
+    for i in 0..2 {
+        for j in 0..2 {
+            let want: f64 = (0..3).map(|k| av[[i, k]] * bv[[k, j]]).sum();
+            assert!((c[[i, j]] - want).abs() < 1e-12, "c[{i},{j}]");
+        }
+    }
 }
