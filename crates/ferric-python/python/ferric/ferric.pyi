@@ -6243,6 +6243,10 @@ def run_omega_ri(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> OmegaRiResult:
     """Correlation energy with the omega-RI fitting metric.
 
@@ -6260,6 +6264,11 @@ def run_omega_ri(
     exchange screens, default 0 = none; ``c_os`` default 1.3), or ``"rpa"``
     (full-rank PDEP-RPA, closed shell or UHF). A key the chosen method does
     not read raises ``ValueError``. The MP2 methods are closed-shell only.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF (RHF, or UHF for an
+    open shell) through a file, as on run_rimp2 (``reference_file`` reads the
+    file when it exists, else solves the SCF and saves it there).
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -7596,7 +7605,11 @@ def run_gw(
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
     run_rimp2 (``reference_file`` reads the file when it exists, else solves
-    the SCF and saves it there).
+    the SCF and saves it there), for the HF and the KS reference alike. The
+    functional and its grids are part of the file's identity, and v_xc is
+    rebuilt from the read density, so G0W0@KS on a read reference is bitwise
+    the fresh run's. A KS reference the level-shift ladder converged beyond
+    its first rung is not saved (a warning says so).
 
     Defaults: n_quad = 40 Gauss-Legendre points for W (GW's own default; the
     RPA energy paths use 20), trunc_thresh = 1e-4, ev_conv_thresh = 1e-4 Ha.
@@ -7637,10 +7650,21 @@ def run_u_gw(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> UGwResult:
-    """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF reference.
+    """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF (UKS/ROKS with
+    ``xc``) reference.
 
     Same defaults as run_gw (n_quad = 40, trunc_thresh = 1e-4).
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2. The file stores both spin blocks; its identity holds the
+    reference type (UHF or ROHF), the multiplicity and the functional, so a
+    file of another reference type is refused.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_uhf` / `run_rohf` (`run_uks` / `run_roks` with `xc`) solves.
@@ -7734,6 +7758,10 @@ def run_tddft(
     reference: str = "auto",
     scf_df_guess: bool | None = None,
     memory_budget_gb: float | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7778,6 +7806,13 @@ def run_tddft(
     meta-GGAs and hybrid meta-GGAs, reports <S^2> per root in
     TddftResult.s2, and refuses spin="triplet" with a ValueError. ROHF/ROKS
     references are not offered.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2, for each reference above. The functional, grid and
+    range-separation omega are part of the file's identity, and the f_xc
+    kernel is rebuilt from the read density. An RKS reference the level-shift
+    ladder converged beyond its first rung is not saved (a warning says so).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` / `run_uhf` (`run_dft` / `run_uks` with `functional`) solves.

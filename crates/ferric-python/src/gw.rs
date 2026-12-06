@@ -1,7 +1,10 @@
 //! GW and BSE bindings: moved verbatim from `lib.rs`.
 
 use super::*;
-use crate::reference_file::{solve_rhf_reference, with_read_route, ReferenceFile};
+use crate::reference_file::{
+    solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference, with_read_route,
+    ReferenceFile,
+};
 
 // ── GW (closed-shell: G0W0 / COHSEX / evGW0 / evGW) ──
 //
@@ -190,6 +193,12 @@ fn gw_config(
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
+/// `save_reference` / `read_reference` / `reference_file` /
+/// `read_reference_other_build`: the reference-file keywords of `run_rimp2`,
+/// on the HF reference or the KS one (v_xc is rebuilt from the read density).
+/// A KS reference the level-shift ladder converged beyond its first rung is
+/// not saved (a warning says so).
+///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_dft` with `xc`) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
@@ -261,18 +270,15 @@ pub(crate) fn run_gw(
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
     let (scf, cfg, vxc_diag, read_from) = if let Some(xc_name) = xc {
-        // The Kohn-Sham reference converges through the level-shift ladder,
-        // which the reference file does not checkpoint.
-        ReferenceFile::refuse(
-            reference_file.as_ref(),
-            "run_gw",
-            "is supported with the HF reference only (xc=None): the Kohn-Sham \
-             reference converges through the level-shift ladder, which is not checkpointed",
-        )?;
-        // KS reference through the level-shift ladder.
+        // KS reference through the level-shift ladder (a file stores a
+        // first-rung reference only).
         let cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
         let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, mol)?;
-        let (scf, cfg) = ks_ladder_reference(&sys, cfg, &df_guess)?;
+        let (scf, cfg, read_from) =
+            solve_ks_ladder_reference(reference_file.as_ref(), &sys, &cfg, &df_guess)?;
+        let scf = scf.into_converged().map_err(make_err)?;
+        // v_xc is rebuilt from the (fresh or read) density on the grids of
+        // the reference SCF.
         let (diag, _beta) = {
             // The grids this reference SCF ran on.
             let grids = ferric_scf::ks_gradient::KsGradGrids::from_config(&cfg);
@@ -287,7 +293,7 @@ pub(crate) fn run_gw(
             )
             .map_err(make_err)?
         };
-        (scf, cfg, Some(diag), None)
+        (scf, cfg, Some(diag), read_from)
     } else {
         let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, sys.mol())?;
         let (scf, read_from) =
@@ -478,12 +484,18 @@ impl PyUGwResult {
 ///
 /// `reference`: "uhf" (default) | "rohf" (case-insensitive; unknown values
 /// are a hard `ValueError`). `method`/`xc`/`qp_mos`/... mirror `run_gw`'s
-/// kwarg shape exactly; `xc` set runs the open-shell KS-DFT ladder (UKS) and
-/// passes the per-spin v_xc diagonals to `ferric_gw::run_u_gw`, which puts
-/// Σx−vxc inside each spin channel's QP equation (same contract as `run_gw`).
+/// kwarg shape exactly; `xc` set runs the open-shell Kohn-Sham SCF (UKS, or
+/// ROKS with `reference="rohf"`) and passes the per-spin v_xc diagonals to
+/// `ferric_gw::run_u_gw`, which puts Σx−vxc inside each spin channel's QP
+/// equation (same contract as `run_gw`).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+///
+/// `save_reference` / `read_reference` / `reference_file` /
+/// `read_reference_other_build`: the reference-file keywords of `run_rimp2`
+/// on this UHF/ROHF/UKS/ROKS reference (both spin blocks stored; v_xc is
+/// rebuilt from the read density).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_uhf` / `run_rohf` (`run_uks` / `run_roks` with `xc`) solves.
@@ -497,6 +509,8 @@ impl PyUGwResult {
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
+    save_reference=None, read_reference=None, reference_file=None,
+    read_reference_other_build=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_gw(
@@ -525,7 +539,18 @@ pub(crate) fn run_u_gw(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
 ) -> PyResult<PyUGwResult> {
+    let reference_file = ReferenceFile::new(
+        "run_u_gw",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
     use ferric_gw::{run_u_gw_on, vxc_mo::vxc_diagonal_mo_on_grids};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
 
@@ -560,16 +585,19 @@ pub(crate) fn run_u_gw(
     if let Some(xc_name) = xc {
         cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
     }
-    let scf = if reference == "rohf" {
-        sys.solve_rohf(&cfg)
+    let spin = if reference == "rohf" {
+        ferric_scf::Spin::RestrictedOpen
     } else {
-        sys.solve_uhf(&cfg)
+        ferric_scf::Spin::Unrestricted
     };
-    let scf = scf.and_then(ScfResult::into_converged).map_err(make_err)?;
+    let (scf, read_from) = solve_open_shell_reference(reference_file.as_ref(), &sys, &cfg, spin)?;
     let vxc_diag = if let Some(xc_name) = xc {
         // The certificate's reference is the SCF as solved (a ROKS reference
         // is graded `rohf`), before the semi-canonical conversion below.
-        let ref_cert = reference_certificate(mol, &scf, &cfg, &basis_set.inner);
+        let ref_cert = with_read_route(
+            reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+            read_from,
+        );
         // ROKS -> semi-canonical per-spin orbitals (what run_u_gw uses
         // internally), so v_xc is diagonalized in the QP equation's own basis;
         // UKS is unchanged.
@@ -592,7 +620,10 @@ pub(crate) fn run_u_gw(
         };
         (scf, Some((diag_a, diag_b)), ref_cert)
     } else {
-        let ref_cert = reference_certificate(mol, &scf, &cfg, &basis_set.inner);
+        let ref_cert = with_read_route(
+            reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+            read_from,
+        );
         (scf, None, ref_cert)
     };
     let (scf, vxc_diag, reference_cert) = vxc_diag;

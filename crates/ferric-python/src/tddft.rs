@@ -183,6 +183,13 @@ impl PyTddftResult {
 ///     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
 ///     the one `run_rhf` / `run_uhf` (`run_dft` / `run_uks` with `functional`) solves.
 ///
+///     save_reference / read_reference / reference_file / read_reference_other_build:
+///     the reference SCF through a file, as on run_rimp2, for each reference
+///     above. The functional, grid and range-separation omega are part of the
+///     file's identity, and the f_xc kernel is rebuilt from the read density.
+///     An RKS reference the level-shift ladder converged beyond its first rung
+///     is not saved (a warning says so).
+///
 ///     memory_budget_gb: memory budget in GiB, as in the other drivers: it bounds
 ///     the reference SCF's RI tensors and the response's RI blocks, and is the
 ///     capacity of the shared memory pool for the call. None = FERRIC_MEM_BUDGET_GB,
@@ -192,7 +199,9 @@ impl PyTddftResult {
     mol, basis_set, auxbasis, functional=None, n_roots=3, method="tda",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, scf_ri_j_precision=None,
-    solver="auto", spin="singlet", reference="auto",scf_df_guess=None, memory_budget_gb=None))]
+    solver="auto", spin="singlet", reference="auto",scf_df_guess=None, memory_budget_gb=None,
+    save_reference=None, read_reference=None, reference_file=None,
+    read_reference_other_build=false))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
     py: Python<'_>,
@@ -215,7 +224,22 @@ pub(crate) fn run_tddft(
     reference: &str,
     scf_df_guess: Option<bool>,
     memory_budget_gb: Option<f64>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
 ) -> PyResult<PyTddftResult> {
+    use crate::reference_file::{
+        solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference,
+        with_read_route, ReferenceFile,
+    };
+    let reference_file = ReferenceFile::new(
+        "run_tddft",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let budget = crate::budget_bytes_from_gb(memory_budget_gb);
     use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
@@ -285,7 +309,7 @@ pub(crate) fn run_tddft(
     }
     let mut scf_cfg = RhfConfig::default();
     scf_cfg.three_index_budget_bytes = budget.unwrap_or(0);
-    let (scf, grid) = if let Some(xc_name) = functional {
+    let (scf, read_from, grid) = if let Some(xc_name) = functional {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
         scf_cfg = ks_jkfit_config(scf_cfg, xc_name, parse_ri_j_precision(scf_ri_j_precision)?);
         let cfg = &mut scf_cfg;
@@ -305,12 +329,15 @@ pub(crate) fn run_tddft(
             sys.mol(),
             unrestricted,
         )?;
-        if unrestricted {
-            (sys.solve_uhf(cfg).map_err(make_err)?, grid)
+        let file = reference_file.as_ref();
+        let (scf, read_from) = if unrestricted {
+            solve_open_shell_reference(file, &sys, cfg, ferric_scf::Spin::Unrestricted)?
         } else {
-            let (lr, _) = crate::mp2::ks_ladder_planned(&sys, cfg, &df_guess)?;
-            (lr.result, grid)
-        }
+            let (scf, _rung_config, read_from) =
+                solve_ks_ladder_reference(file, &sys, cfg, &df_guess)?;
+            (scf, read_from)
+        };
+        (scf, read_from, grid)
     } else {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
         let df_guess = crate::scf::reference_plan_for(
@@ -320,13 +347,17 @@ pub(crate) fn run_tddft(
             sys.mol(),
             unrestricted,
         )?;
-        let scf = if unrestricted {
-            sys.solve_uhf(&scf_cfg)
+        let file = reference_file.as_ref();
+        let (scf, read_from) = if unrestricted {
+            solve_open_shell_reference(file, &sys, &scf_cfg, ferric_scf::Spin::Unrestricted)?
         } else {
-            sys.solve_rhf_reference(&scf_cfg, &df_guess)
-        }
-        .map_err(make_err)?;
-        (scf, ferric_dft::grid::AtomicGridConfig::default())
+            solve_rhf_reference(file, "run_tddft", &sys, &scf_cfg, &df_guess)?
+        };
+        (
+            scf,
+            read_from,
+            ferric_dft::grid::AtomicGridConfig::default(),
+        )
     };
     let scf = scf.into_converged().map_err(make_err)?;
 
@@ -371,7 +402,10 @@ pub(crate) fn run_tddft(
         .allow_threads(|| ferric_tddft::run_tddft_on(&dfbs, &scf, &config))
         .map_err(make_err)?;
     let certificate_data = ferric_tddft::certificate::tddft_certificate(
-        &reference_certificate(mol, &scf, &scf_cfg, &basis_set.inner),
+        &with_read_route(
+            reference_certificate(mol, &scf, &scf_cfg, &basis_set.inner),
+            read_from,
+        ),
         &auxbasis.inner.name,
         &config,
         &r,

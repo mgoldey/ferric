@@ -913,10 +913,16 @@ Done:
    Python drivers that solve the shared reference (`solve_reference`) or a
    closed-shell RHF one (`reference_file::solve_rhf_reference`: the
    MP2/MP3/SCS/attenuated/Laplace/MP2-V/dRPA/LinLCCD/RS-MP2+RPA/PDEP-RPA/
-   EOM-CCSD drivers and HF-reference GW). Not wired: `run_tddft` (its HF
-   branch picks UHF by a keyword, its KS branch is the ladder),
-   KS-reference GW (refused: ladder), `run_omega_ri` (a scan helper), and
-   the open-shell `run_u_gw`. Follow-ups: no file
+   EOM-CCSD drivers and HF-reference GW). Since 2026-12-06 also
+   `run_omega_ri` (`solve_reference`), `run_u_gw` and unrestricted
+   `run_tddft` (`solve_open_shell_reference`: UHF/UKS route `python
+   solve_uhf`, ROHF/ROKS `python solve_rohf`; the checkpoint already stores
+   both spin blocks and the ROHF spin Focks, so no format change), and the
+   closed-shell Kohn-Sham references of `run_gw(xc=)` and `run_tddft`
+   (`solve_ks_ladder_reference`, route `python ks_ladder`): the identity is
+   the ladder's first-rung configuration, and a reference a later rung
+   converged is returned unsaved with a warning (a read could not tell which
+   rung's settings produced it). Follow-ups: no file
    guess (a mismatched file is refused, not used to seed the SCF); the SCF
    kinds could save once the ladder's final rung is part of the identity.
 

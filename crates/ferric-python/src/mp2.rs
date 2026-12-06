@@ -896,30 +896,8 @@ pub(crate) fn ks_ladder_reference(
     cfg: RhfConfig,
     plan: &ferric_scf::ladder::DfGuessPlan,
 ) -> PyResult<(ferric_scf::result::ScfResult, RhfConfig)> {
-    let (lr, ladder) = ks_ladder_planned(sys, &cfg, plan)?;
-    let cfg = match ladder.get(lr.rung_reached) {
-        Some(r) => r.config.clone(),
-        None => cfg,
-    };
-    Ok((lr.result.into_converged().map_err(make_err)?, cfg))
-}
-
-/// The KS-DFT ladder of `cfg` (`ksdft_ladder`) behind the DF-guess
-/// pre-stage where `plan` ([`crate::scf::reference_plan`]) runs it, and the
-/// ladder that ran.
-pub(crate) fn ks_ladder_planned(
-    sys: &PreparedSystem,
-    cfg: &RhfConfig,
-    plan: &ferric_scf::ladder::DfGuessPlan,
-) -> PyResult<(
-    ferric_scf::ladder::LadderResult,
-    Vec<ferric_scf::ladder::Rung>,
-)> {
-    let ladder = ferric_scf::ladder::ksdft_ladder(cfg);
-    let (lr, _) = sys
-        .solve_rhf_ladder_planned(&ladder, plan)
-        .map_err(make_err)?;
-    Ok((lr, ladder))
+    let (result, cfg, _) = crate::reference_file::solve_ks_ladder_reference(None, sys, &cfg, plan)?;
+    Ok((result.into_converged().map_err(make_err)?, cfg))
 }
 
 /// "RHF" or "UHF": what `PreparedSystem::solve_reference` solved.

@@ -1221,10 +1221,9 @@ In Python the same keys (`save_reference`, `read_reference`,
 (exact energy), `run_ccsd`, `run_ccsd_t`, `run_eom_ccsd`, `run_scs_mp2`,
 `run_scs_mp2_2terfc`, `run_attenuated_rimp2`, `run_terfc_rimp2`, `run_mp3`,
 `run_mp2_v`, `run_laplace_mp2`, `run_laplace_sos_mp2`, `run_drpa`,
-`run_linlccd`, `run_rs_mp2_rpa`, `run_pdep_rpa` and `run_gw` (HF reference
-only: a Kohn-Sham reference converges through the level-shift ladder, which
-is not checkpointed). The drivers that solve the same reference share their
-files:
+`run_linlccd`, `run_rs_mp2_rpa`, `run_pdep_rpa`, `run_omega_ri`, `run_gw`,
+`run_u_gw` and `run_tddft`. The drivers that solve the same reference share
+their files:
 
 ```python
 ferric.run_rimp2(mol, obs, aux, save_reference="water-ref.npz")
@@ -1235,6 +1234,20 @@ ferric.run_mp3(mol, obs, aux, reference_file="water-ref.npz")
 The closed-shell-only drivers (`run_eom_ccsd`, `run_mp3`, `run_mp2_v`, the
 Laplace drivers, `run_drpa`, `run_linlccd`, `run_pdep_rpa`, `run_gw`) refuse a
 file on an open-shell molecule.
+
+Open-shell and Kohn-Sham references are stored too. `run_u_gw` stores its
+UHF, ROHF, UKS or ROKS reference with both spin blocks (and the ROHF spin
+Fock matrices), and `run_tddft` stores its UHF or UKS reference the same way.
+The file's identity holds the reference type, the charge and multiplicity,
+the functional, the DFT and VV10 grids and the range-separation omega, so a
+file solved any other way is refused. `run_gw(xc=...)` and `run_tddft` with a
+functional rebuild v_xc and the f_xc kernel from the read density, which
+gives bitwise the fresh run's quasiparticle and excitation energies. Their
+closed-shell Kohn-Sham reference converges through the level-shift ladder,
+and the file stores only a reference the ladder's first rung converged. A
+reference that needed a later rung (a level shift, ADIIS, a Newton tail or
+Fermi smearing) is used for the run but not saved, with a warning, because a
+read could not restore which rung's settings produced it.
 
 The rules are the CLI's; a refusal raises `ferric.InputError` (a
 `ValueError`). A Python file and a CLI file name different solve routes, so

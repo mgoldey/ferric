@@ -1,4 +1,8 @@
-"""`save_reference=` / `read_reference=` on `run_rimp2`, `run_ccsd`, `run_ccsd_t`.
+"""`save_reference=` / `read_reference=` / `reference_file=` on the Python drivers.
+
+Covered here: `run_rimp2`, `run_ccsd`, `run_ccsd_t`, the correlated drivers
+that share their extractor, and `run_tddft` (RHF/RKS/UHF/UKS), `run_u_gw`
+(UHF/ROHF/UKS), `run_omega_ri` and `run_gw` on a KS reference.
 
 One call solves the reference SCF and saves it; the next reads it instead of
 solving. Pinned here: the correlated energy on the read reference is bitwise
@@ -187,8 +191,205 @@ def test_reference_file_combinations_that_cannot_work_raise(tmp_path):
         (ferric.run_mp3, {"reference_file": p, "save_reference": p}, "cannot both"),
         (ferric.run_rimp2, {"reference_file": p, "read_reference": p}, "cannot both"),
         (ferric.run_drpa, {"reference_file": " "}, "empty string"),
-        (ferric.run_gw, {"reference_file": p, "xc": "PBE"}, "HF reference only"),
     ]:
         with pytest.raises(ValueError, match=needle):
             run(mol, obs, aux, **kw)
+    assert not Path(p).exists()
+
+
+# ── run_tddft, run_u_gw, run_omega_ri and run_gw on a KS reference ──
+#
+# Mutations seen to fail on an assertion (scripts/mutate.py, recorded in the
+# commit): each driver passing `None` for the file to its solve rule (no file,
+# so the save assertion fails), and run_u_gw naming every reference
+# `Spin::Unrestricted` (the ROHF read then fails the bitwise comparison).
+
+
+def _mol(name, charge=0, multiplicity=1):
+    return ferric.Molecule.from_xyz(
+        str(MOLECULES / name), charge=charge, multiplicity=multiplicity
+    )
+
+
+def _save_then_read(capfd, path, run, values, cert):
+    """`reference_file=` twice: the first call saves, the second reads with no
+    SCF iteration; both give the plain call's `values` bit for bit, and the
+    read call's certificate (when the driver has one) names the file."""
+    kw = {"reference_file": str(path), "read_reference_other_build": True}
+    plain = values(run())
+    capfd.readouterr()
+    first = run(**kw)
+    assert "SCF reference saved to" in capfd.readouterr().err
+    assert path.is_file()
+    second = run(**kw)
+    assert "no SCF iterations run" in capfd.readouterr().err
+    for r in (first, second):
+        assert [v.hex() for v in values(r)] == [v.hex() for v in plain]
+    if cert is not None:
+        assert any(
+            d.startswith(f"read from {path}") for d in _cert_routes(cert(second))
+        ), _cert_routes(cert(second))
+    return kw
+
+
+def _floats(xs):
+    return [float(x) for x in xs]
+
+
+@pytest.mark.parametrize(
+    ("name", "multiplicity", "functional"),
+    [
+        ("water.xyz", 1, "PBE"),
+        ("water.xyz", 1, "HYB_GGA_XC_CAM_B3LYP"),
+        ("water.xyz", 1, None),
+        ("nh2.xyz", 2, "PBE"),
+        ("nh2.xyz", 2, None),
+    ],
+    ids=["rks", "rks-rsh", "rhf", "uks", "uhf"],
+)
+def test_tddft_reads_its_reference_back_bit_identical(
+    tmp_path, capfd, name, multiplicity, functional
+):
+    mol = _mol(name, multiplicity=multiplicity)
+    obs, aux = ferric.BasisSet.bundled("sto-3g"), ferric.BasisSet.bundled("cc-pvdz-ri")
+    path = tmp_path / "ref.npz"
+
+    def run(**kw):
+        return ferric.run_tddft(mol, obs, aux, functional=functional, n_roots=3, **kw)
+
+    kw = _save_then_read(
+        capfd,
+        path,
+        run,
+        lambda r: _floats(r.excitation_energies) + _floats(r.oscillator_strengths),
+        lambda r: r.certificate,
+    )
+    before = path.read_bytes()
+    # Another functional, another grid, another spin treatment: refused, the
+    # file left as it was.
+    other = {"functional": "B3LYP" if functional != "B3LYP" else "PBE"}
+    if functional is not None:
+        mismatches = [other, {"functional": functional, "grid_angular": 194}]
+    else:
+        mismatches = [other]
+    if multiplicity == 1:
+        mismatches.append({"functional": functional, "reference": "unrestricted"})
+    for m in mismatches:
+        with pytest.raises(ferric.InputError, match="never overwritten"):
+            ferric.run_tddft(mol, obs, aux, n_roots=3, **m, **kw)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("reference", "xc"),
+    [("uhf", None), ("rohf", None), ("uhf", "PBE")],
+    ids=["uhf", "rohf", "uks"],
+)
+def test_u_gw_reads_its_reference_back_bit_identical(tmp_path, capfd, reference, xc):
+    mol = _mol("nh2.xyz", multiplicity=2)
+    obs, aux = ferric.BasisSet.bundled("sto-3g"), ferric.BasisSet.bundled("cc-pvdz-ri")
+    path = tmp_path / "ref.npz"
+
+    def run(**kw):
+        return ferric.run_u_gw(mol, obs, aux, reference=reference, xc=xc, **kw)
+
+    kw = _save_then_read(
+        capfd,
+        path,
+        run,
+        lambda r: [r.ref_energy]
+        + _floats(r.eps_qp_a)
+        + _floats(r.eps_qp_b)
+        + _floats(r.sigma_c_a)
+        + _floats(r.sigma_c_b),
+        lambda r: r.certificate,
+    )
+    before = path.read_bytes()
+    other_ref = "uhf" if reference == "rohf" else "rohf"
+    for args, extra in [
+        ((mol, obs, aux), {"reference": other_ref, "xc": xc}),
+        ((mol, obs, aux), {"reference": reference, "xc": "B3LYP" if xc else "PBE"}),
+        ((mol, ferric.BasisSet.bundled("6-31g"), aux), {"reference": reference, "xc": xc}),
+        (
+            (_mol("nh2.xyz", charge=1, multiplicity=3), obs, aux),
+            {"reference": reference, "xc": xc},
+        ),
+    ]:
+        with pytest.raises(ferric.InputError, match="never overwritten"):
+            ferric.run_u_gw(*args, **extra, **kw)
+    assert path.read_bytes() == before
+
+
+def test_gw_on_a_ks_reference_reads_it_back_bit_identical(tmp_path, capfd):
+    """G0W0@PBE from a read reference is G0W0@PBE from a fresh SCF bit for
+    bit: v_xc is rebuilt from the read density on the reference's grids."""
+    mol, obs, aux = _system("water.xyz", basis="sto-3g")
+    path = tmp_path / "ref.npz"
+
+    def run(**kw):
+        return ferric.run_gw(mol, obs, aux, xc="PBE", **kw)
+
+    kw = _save_then_read(
+        capfd,
+        path,
+        run,
+        lambda r: [r.ref_energy]
+        + _floats(r.eps_qp)
+        + _floats(r.sigma_x)
+        + _floats(r.sigma_c),
+        lambda r: r.certificate,
+    )
+    before = path.read_bytes()
+    for extra in [{"xc": "B3LYP"}, {"xc": None}]:
+        with pytest.raises(ferric.InputError, match="never overwritten"):
+            ferric.run_gw(mol, obs, aux, **extra, **kw)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("name", "multiplicity", "method"),
+    [("water.xyz", 1, "rimp2"), ("nh2.xyz", 2, "rpa")],
+    ids=["rhf", "uhf"],
+)
+def test_omega_ri_reads_its_reference_back_bit_identical(
+    tmp_path, capfd, name, multiplicity, method
+):
+    mol = _mol(name, multiplicity=multiplicity)
+    obs, aux = ferric.BasisSet.bundled("sto-3g"), ferric.BasisSet.bundled("cc-pvdz-ri")
+    path = tmp_path / "ref.npz"
+
+    def run(**kw):
+        return ferric.run_omega_ri(mol, obs, aux, 0.1, method=method, **kw)
+
+    kw = _save_then_read(
+        capfd, path, run, lambda r: [r.rhf_energy, r.e_corr], None
+    )
+    before = path.read_bytes()
+    with pytest.raises(ferric.InputError, match="never overwritten"):
+        ferric.run_omega_ri(mol, ferric.BasisSet.bundled("6-31g"), aux, 0.1, method=method, **kw)
+    assert path.read_bytes() == before
+
+
+def test_reference_file_combinations_that_cannot_work_raise_on_the_newly_wired_drivers(
+    tmp_path,
+):
+    mol, obs, aux = _system("water.xyz", basis="sto-3g")
+    nh2 = _mol("nh2.xyz", multiplicity=2)
+    p = str(tmp_path / "ref.npz")
+    calls = [
+        lambda **kw: ferric.run_tddft(mol, obs, aux, functional="PBE", **kw),
+        lambda **kw: ferric.run_u_gw(nh2, obs, aux, **kw),
+        lambda **kw: ferric.run_omega_ri(mol, obs, aux, 0.1, **kw),
+        lambda **kw: ferric.run_gw(mol, obs, aux, xc="PBE", **kw),
+    ]
+    for call in calls:
+        for kw, needle in [
+            ({"reference_file": p, "save_reference": p}, "cannot both"),
+            ({"read_reference": p, "save_reference": p}, "cannot both"),
+            ({"read_reference_other_build": True}, "read only with"),
+            ({"reference_file": " "}, "empty string"),
+            ({"save_reference": str(tmp_path)}, "is a directory"),
+        ]:
+            with pytest.raises(ValueError, match=needle):
+                call(**kw)
     assert not Path(p).exists()
