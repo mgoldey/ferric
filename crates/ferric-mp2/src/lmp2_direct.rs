@@ -70,7 +70,9 @@ pub use crate::lmp2_pair_skip::PairSkip;
 use crate::ragged::{pair_blocks_screened, PairBlock, Ragged};
 use crate::rimp2::{ri_mp2, RiMp2Config};
 
+mod factor_reuse;
 mod strip_owner;
+use factor_reuse::{run_stage5, stage5_forest, Stage5Plan};
 #[doc(hidden)]
 pub use strip_owner::override_strip_exchange_budget;
 
@@ -533,7 +535,9 @@ pub struct DirectStats {
     /// means the budget serialised stage 5. 0 before stage 5.
     pub group_concurrency: usize,
     /// The largest per-group scratch bound the waves are sized with
-    /// (`group_scratch_bound`; ≥ the measured `group_scratch_bytes_max`).
+    /// (`group_scratch_bound`; ≥ the measured `group_scratch_bytes_max`),
+    /// plus the factors and whitened strips that group's ancestors retain
+    /// while it is fitted from its parent (`factor_reuse`; 0 for a root).
     pub group_scratch_bound_bytes: usize,
     /// Stage-5 groups measured in flight at once (peak); 0 before stage 5.
     pub group_in_flight_peak: usize,
@@ -1500,8 +1504,14 @@ struct GroupCounts {
     /// (the rest is the triangular solve).
     t_rhs_gather: f64,
     /// Columns whitened by this group's triangular solve (`Σ_k |C_k|` over
-    /// the solved occupieds; the solve costs `d²` flops per column).
+    /// the solved occupieds; the solve costs `d²` flops per column). For a
+    /// group fitted from its parent ([`factor_reuse`]): the columns solved
+    /// against the parent's factor.
     solved_cols: usize,
+    /// Occupieds whose top rows came from the parent group's `W_k`.
+    n_from_parent: usize,
+    /// Aux functions taken from the parent's factor (0 for a root).
+    prefix_funcs: usize,
 }
 
 /// Borrowed context for [`fit_domain_group`] — everything stage 5's group
@@ -1656,13 +1666,12 @@ fn whiten_group_occupieds(
     dfuncs: &[usize],
     l: &Array2<f64>,
     pxs: &[usize],
+    want: BTreeMap<usize, Vec<usize>>,
 ) -> Result<(GroupWs, GroupCounts), FerricError> {
-    let want = group_cand_unions(pxs, ctx.unique, ctx.pair_cands);
     let mut counts = GroupCounts::default();
     let mut at = HashMap::with_capacity(want.len());
     let mut to_solve: Vec<(usize, Vec<usize>)> = Vec::new();
     for (k, cols) in want {
-        let cols: Vec<usize> = cols.into_iter().collect();
         counts.n_occ += 1;
         let reuse = match ctx.own_w {
             Some(own) if ctx.aux_dom[k] == dsh => own[k].as_ref(),
@@ -1681,11 +1690,8 @@ fn whiten_group_occupieds(
     counts.solved_cols = to_solve.iter().map(|(_, c)| c.len()).sum();
     let (solved, t_rhs) = solve_group_rhs(ctx, dfuncs, l, pxs.len(), to_solve, &mut at)?;
     counts.t_rhs_gather = t_rhs;
-    #[allow(unused_mut)]
-    let mut ws = GroupWs { solved, at };
+    let ws = GroupWs { solved, at };
     counts.scratch_bytes += ws.bytes();
-    #[cfg(test)]
-    apply_w_mutant(ctx, pxs, &mut ws);
     Ok((ws, counts))
 }
 
@@ -1762,18 +1768,21 @@ fn apply_w_mutant(ctx: &PairFitCtx<'_>, pxs: &[usize], ws: &mut GroupWs) {
 }
 
 /// One domain group's pair fits: `L = chol(V_DD)` once, `W_k = L⁻¹ A_k`
-/// once per distinct occupied, then `J_ij = W_iᵀ W_j` per pair and the
-/// Eq-8 mask. Same fit as `A_iᵀ V_DD⁻¹ A_j` without the explicit inverse
-/// (the pre-Stage-C path survives as the test oracle
-/// `fit_domain_group_inverse_oracle`).
+/// once per distinct occupied (over its columns `want[k]`), then `J_ij =
+/// W_iᵀ W_j` per pair and the Eq-8 mask. Same fit as `A_iᵀ V_DD⁻¹ A_j`
+/// without the explicit inverse (the pre-Stage-C path survives as the test
+/// oracle `fit_domain_group_inverse_oracle`). With a `parent` the factor and
+/// the shared whitenings extend the parent's ([`factor_reuse`]); with `keep`
+/// the factor and whitened strips are returned for this group's children.
 fn fit_domain_group(
     ctx: &PairFitCtx<'_>,
-    dsh: &[usize],
-    pxs: &[usize],
-) -> Result<(SlotOut, GroupCounts), FerricError> {
+    (dsh, pxs): (&[usize], &[usize]),
+    want: BTreeMap<usize, Vec<usize>>,
+    parent: Option<&factor_reuse::NodeFactor>,
+    keep: bool,
+) -> Result<(SlotOut, GroupCounts, Option<factor_reuse::NodeFactor>), FerricError> {
     let (i0, j0) = ctx.unique[pxs[0]];
-    let dfuncs = shell_funcs(ctx.dfbs, dsh);
-    if dfuncs.is_empty() {
+    if dsh.is_empty() {
         return Err(FerricError::General(format!(
             "lmp2_direct: empty aux domain for pair ({i0},{j0}) at radius {} Bohr",
             ctx.aux_radius_bohr
@@ -1781,13 +1790,65 @@ fn fit_domain_group(
     }
     let what = format!("group of pair ({i0},{j0})");
     let mut clock = Instant::now();
-    let vdd = gather_vdd_tri(dsh, ctx.dims_df, ctx.metric_blocks, &what, false)?;
+    let (ws, mut counts, node) = match parent {
+        None => factor_root(ctx, (dsh, pxs), want, keep, &what)?,
+        Some(par) => factor_reuse::factor_from_parent(ctx, par, (dsh, pxs), want, keep, &what)?,
+    };
+    lap(&mut clock);
+    #[cfg(test)]
+    let ws = {
+        let mut ws = ws;
+        apply_w_mutant(ctx, pxs, &mut ws);
+        ws
+    };
+    let out_group = fit_group_pairs(ctx, pxs, &ws, &mut counts);
+    counts.t[3] = lap(&mut clock);
+    let node = node.map(|(shells, funcs, l)| factor_reuse::NodeFactor {
+        shells,
+        funcs,
+        l,
+        ws,
+    });
+    Ok((out_group, counts, node))
+}
+
+/// A group's factor and whitened strips, plus — with `keep` — its shells,
+/// functions (factor order) and factor for [`factor_reuse::NodeFactor`].
+type Factored = (
+    GroupWs,
+    GroupCounts,
+    Option<(Vec<usize>, Vec<usize>, Array2<f64>)>,
+);
+
+/// A root group: `L = chol(V_DD)` in sorted-shell order, then the batched
+/// whitening ([`whiten_group_occupieds`]).
+fn factor_root(
+    ctx: &PairFitCtx<'_>,
+    (dsh, pxs): (&[usize], &[usize]),
+    want: BTreeMap<usize, Vec<usize>>,
+    keep: bool,
+    what: &str,
+) -> Result<Factored, FerricError> {
+    let mut clock = Instant::now();
+    let dfuncs = shell_funcs(ctx.dfbs, dsh);
+    let vdd = gather_vdd_tri(dsh, ctx.dims_df, ctx.metric_blocks, what, false)?;
     let t_gather = lap(&mut clock);
-    let l = chol_lower(vdd, &what)?;
+    let l = chol_lower(vdd, what)?;
     let t_chol = lap(&mut clock);
-    let (ws, mut counts) = whiten_group_occupieds(ctx, dsh, &dfuncs, &l, pxs)?;
+    let (ws, mut counts) = whiten_group_occupieds(ctx, dsh, &dfuncs, &l, pxs, want)?;
     counts.t = [t_gather, t_chol, lap(&mut clock), 0.0];
     counts.scratch_bytes += 8 * l.len();
+    Ok((ws, counts, keep.then(|| (dsh.to_vec(), dfuncs, l))))
+}
+
+/// `J_ij = W_iᵀ W_j` and the Eq-8 mask for each of a group's pairs (empty
+/// for a pair with no candidates or proved empty).
+fn fit_group_pairs(
+    ctx: &PairFitCtx<'_>,
+    pxs: &[usize],
+    ws: &GroupWs,
+    counts: &mut GroupCounts,
+) -> SlotOut {
     let mut out_group: SlotOut = Vec::with_capacity(pxs.len());
     for &px in pxs {
         let (i, j) = ctx.unique[px];
@@ -1808,8 +1869,7 @@ fn fit_domain_group(
         out_group.push((px, mask_pair(ctx, i, j, g, cij)));
         counts.t_pair_split[2] += lap(&mut split);
     }
-    counts.t[3] = lap(&mut clock);
-    Ok((out_group, counts))
+    out_group
 }
 
 /// [`PairSkip::Audit`]: record pair `px`'s scaled `max|g|` and the largest
@@ -4374,11 +4434,11 @@ fn pair_candidates(
 /// [`group_block_bound`] and charged at their exact bytes once built.
 fn group_scratch_bound(
     dfbs: &PreparedBasis,
-    dsh: &[usize],
-    pxs: &[usize],
-    unique: &[(usize, usize)],
+    (dsh, pxs): (&[usize], &[usize]),
+    want: &BTreeMap<usize, Vec<usize>>,
     pair_cands: &[Vec<usize>],
     screen_on: bool,
+    extended: bool,
 ) -> usize {
     let dims = dfbs.shell_dims();
     let d: usize = dsh.iter().map(|&sh| dims[sh]).sum();
@@ -4387,7 +4447,6 @@ fn group_scratch_bound(
         .map(|&px| pair_cands[px].len())
         .max()
         .unwrap_or(0);
-    let want = group_cand_unions(pxs, unique, pair_cands);
     let w: usize = want.values().map(|c| d * c.len()).sum();
     let screen = if screen_on {
         FOCK_SCREEN_SCRATCH_MATRICES * n_max * n_max
@@ -4395,7 +4454,12 @@ fn group_scratch_bound(
         0
     };
     let fits = 2 * d * n_max + 2 * n_max * n_max + screen;
-    8 * (d * d + w + fits)
+    // fitted from a parent ([`factor_reuse`]): the gathered V columns, `Y`
+    // and the Schur complement (≤ 2·d² together), the assembled factor kept
+    // for children (d²), and the top and bottom right-hand sides beside
+    // the whitened strips (≤ Σ_k d·|C_k|)
+    let ext = if extended { 3 * d * d + w } else { 0 };
+    8 * (d * d + w + fits + ext)
 }
 
 /// Upper bound on the pair blocks one domain group builds: each pair's
@@ -4557,7 +4621,6 @@ fn fit_pair_slots(
     input: PairFitInput<'_>,
     stats: &mut DirectStats,
 ) -> Result<(Vec<crate::ragged_transport::Slot>, usize), FerricError> {
-    use rayon::prelude::*;
     let PairFitInput {
         pre,
         dfbs,
@@ -4721,108 +4784,25 @@ fn fit_pair_slots(
         },
     };
     let base_bytes = stats.memory.strips_bytes + stats.memory.metric_bytes + stats.own_w_bytes_held;
-    // The screen is inert at ε = 0 (`pair_blocks_screened` skips it there).
-    let screen_on = fock_screen.is_some() && eps > 0.0;
-    let workers = rayon::current_num_threads().max(1);
-    let scratch: Vec<usize> = group_list
-        .iter()
-        .map(|(dsh, pxs)| group_scratch_bound(dfbs, dsh, pxs, &unique, &pair_cands, screen_on))
-        .collect();
-    let blocks: Vec<usize> = group_list
-        .iter()
-        .map(|(_, pxs)| group_block_bound(pxs, &unique, &pair_cands, nv))
-        .collect();
-    stats.group_scratch_bound_bytes = scratch.iter().copied().max().unwrap_or(0);
-    let charge = gate.map(|g| BlockCharge {
-        budget_bytes: g.budget_bytes,
-        base_bytes,
-        est: stats.memory,
-        scratch: AtomicUsize::new(0),
-        ragged: AtomicUsize::new(0),
-        vectors: AtomicUsize::new(0),
-        tripped: Mutex::new(None),
-    });
-    let (in_flight, in_flight_peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let trace_groups = std::env::var_os(GROUP_TRACE_ENV).is_some_and(|v| !v.is_empty());
-    let run_group = |(dsh, pxs): &(Vec<usize>, Vec<usize>)| -> GroupResult {
-        if charge.as_ref().is_some_and(BlockCharge::is_tripped) {
-            return Ok((Vec::new(), GroupCounts::default()));
-        }
-        if skip.is_some_and(|sk| pxs.iter().all(|&px| sk[px])) {
-            // every pair proved empty: no Cholesky, no whitening, no fit
-            let out = pxs.iter().map(|&px| (px, Vec::new())).collect();
-            let counts = GroupCounts {
-                skipped: true,
-                ..GroupCounts::default()
-            };
-            return Ok((out, counts));
-        }
-        let now = in_flight.fetch_add(1, Ordering::Relaxed) + 1;
-        in_flight_peak.fetch_max(now, Ordering::Relaxed);
-        let out = match path {
-            FitPath::Cholesky => fit_domain_group(&ctx, dsh, pxs),
-            #[cfg(test)]
-            FitPath::MutantW(..) => fit_domain_group(&ctx, dsh, pxs),
-            #[cfg(test)]
-            FitPath::InverseOracle => {
-                inverse_oracle::fit_domain_group_inverse_oracle(&ctx, dsh, pxs)
-                    .map(|s| (s, GroupCounts::default()))
-            }
-        };
-        in_flight.fetch_sub(1, Ordering::Relaxed);
-        let out = out?;
-        if trace_groups {
-            trace_group(&ctx, &pre.virt_dom, dsh, pxs, &out.1);
-        }
-        if let Some(c) = &charge {
-            c.charge(&out.0);
-        }
-        Ok(out)
-    };
-    // Groups run in waves sized against what the budget has left beside the
-    // resident set and the blocks built so far (exact bytes), charging the
-    // wave's own blocks at their candidate bound and `min(len, workers)`
-    // copies of its largest group scratch. The whole system's candidate
-    // bound is never reserved up front: it is loose at ε > 0 (the mask drops
-    // rows and columns), and reserving it serialised runs whose blocks fit.
-    // Groups are independent and write their own slots, so the schedule
-    // changes the order of work, never a block.
-    let (group_out, concurrent, n_waves) = match &charge {
-        None => (group_list.par_iter().map(&run_group).collect(), workers, 1),
-        Some(c) => {
-            let mut out: Vec<GroupResult> = Vec::with_capacity(group_list.len());
-            let (mut start, mut concurrent, mut n_waves) = (0usize, 0usize, 0usize);
-            let mut limited = false;
-            while start < group_list.len() && !c.is_tripped() {
-                let held = base_bytes + c.ragged.load(Ordering::Relaxed);
-                let avail = c.budget_bytes.saturating_sub(held);
-                let wave = plan_group_wave(start, &scratch, &blocks, workers, avail);
-                // the widest wave the budget let run
-                concurrent = concurrent.max((wave.end - start).min(workers));
-                limited |= wave.budget_limited;
-                c.scratch.store(wave.scratch, Ordering::Relaxed);
-                let wave_groups = &group_list[start..wave.end];
-                out.extend(wave_groups.par_iter().map(&run_group).collect::<Vec<_>>());
-                n_waves += 1;
-                start = wave.end;
-            }
-            if limited && concurrent == 1 && workers > 1 {
-                ferric_core::memory::warn_width_collapsed(
-                    "LMP2 pair-fit groups",
-                    1,
-                    workers,
-                    c.budget_bytes.saturating_sub(base_bytes),
-                    "stage-5 domain groups ran one at a time beside the pair blocks (same \
-                     blocks, serial)",
-                );
-            }
-            (out, concurrent, n_waves)
-        }
-    };
-    stats.group_concurrency = concurrent;
-    stats.n_group_waves = n_waves;
-    stats.group_in_flight_peak = in_flight_peak.into_inner();
-    if let Some(msg) = charge.and_then(|c| c.tripped.into_inner().ok().flatten()) {
+    let forest = stage5_forest(&ctx, &group_list, path, dcfg);
+    let (group_out, sched) = run_stage5(
+        &ctx,
+        Stage5Plan {
+            group_list: &group_list,
+            forest: &forest,
+            path,
+            virt_dom: &pre.virt_dom,
+            screen_on: fock_screen.is_some() && eps > 0.0,
+            gate,
+            base_bytes,
+            est: stats.memory,
+        },
+    );
+    stats.group_scratch_bound_bytes = sched.scratch_bound;
+    stats.group_concurrency = sched.concurrent;
+    stats.n_group_waves = sched.n_waves;
+    stats.group_in_flight_peak = sched.in_flight_peak;
+    if let Some(msg) = sched.tripped {
         return Err(FerricError::MemoryExhausted(msg));
     }
     let slots = slots_from_groups(unique.len(), group_out, stats)?;
@@ -4969,6 +4949,13 @@ fn fit_pairs(
 /// and its wall seconds. The data the group cost proxy is calibrated on.
 const GROUP_TRACE_ENV: &str = "FERRIC_LMP2_GROUP_TRACE";
 
+/// With [`GROUP_TRACE_ENV`]: also print each group's shells, occupieds
+/// (`k:|C_k|`) and pairs, and once every occupied's aux domain D_i and the
+/// aux shell sizes (`[lmp2-dgroup]`, `[lmp2-dom]`, `[lmp2-dims]`): the data
+/// for counting how much of a group's metric block its occupieds' own
+/// domains share.
+const DOMAIN_DUMP_ENV: &str = "FERRIC_LMP2_DOMAIN_DUMP";
+
 fn trace_group(
     ctx: &PairFitCtx<'_>,
     virt_dom: &[Vec<usize>],
@@ -4992,9 +4979,10 @@ fn trace_group(
         .map(|&px| ctx.pair_cands[px].len().pow(2))
         .sum();
     let (t, ts) = (counts.t, counts.t_pair_split);
+    dump_group_domains(ctx, dsh, pxs);
     eprintln!(
         "[lmp2-group] d={d} n={} cv={cv} cc={cc} nocc={} wall={:.6} parts={:.6},{:.6},{:.6},{:.6} \
-         solved={} cc2={cc2} split={:.6},{:.6},{:.6} rhs={:.6}",
+         solved={} cc2={cc2} split={:.6},{:.6},{:.6} rhs={:.6} prefix={} from_parent={}",
         pxs.len(),
         counts.n_occ,
         t.iter().sum::<f64>(),
@@ -5006,7 +4994,38 @@ fn trace_group(
         ts[0],
         ts[1],
         ts[2],
-        counts.t_rhs_gather
+        counts.t_rhs_gather,
+        counts.prefix_funcs,
+        counts.n_from_parent
+    );
+}
+
+/// With [`DOMAIN_DUMP_ENV`]: one `[lmp2-dgroup]` line — the group's first
+/// pair, occupieds (`k:|C_k|`), pairs (`i-j:|C_ij|:skipped`) and shells.
+fn dump_group_domains(ctx: &PairFitCtx<'_>, dsh: &[usize], pxs: &[usize]) {
+    if !std::env::var_os(DOMAIN_DUMP_ENV).is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    let want = group_cand_unions(pxs, ctx.unique, ctx.pair_cands);
+    let occ: Vec<String> = want
+        .iter()
+        .map(|(k, c)| format!("{k}:{}", c.len()))
+        .collect();
+    let prs: Vec<String> = pxs
+        .iter()
+        .map(|&px| {
+            let (i, j) = ctx.unique[px];
+            let sk = u8::from(ctx.skip.is_some_and(|sk| sk[px]));
+            format!("{i}-{j}:{}:{sk}", ctx.pair_cands[px].len())
+        })
+        .collect();
+    let sh: Vec<String> = dsh.iter().map(usize::to_string).collect();
+    eprintln!(
+        "[lmp2-dgroup] first={} occ={} pairs={} shells={}",
+        pxs[0],
+        occ.join(","),
+        prs.join(","),
+        sh.join(",")
     );
 }
 
@@ -7003,6 +7022,47 @@ mod stage_c_tests {
         (r, st)
     }
 
+    /// Factor reuse is live on octane's production maps (groups fitted from a
+    /// parent, none cut) and gives the per-group blocks to rounding on the
+    /// SAME strips; with no cache budget every group is a root and the blocks
+    /// are the per-group ones bit for bit (the oracle is literally the old
+    /// path). The integration test `lmp2_factor_reuse` holds the energy bars.
+    #[test]
+    fn factor_reuse_is_live_and_matches_the_roots_only_fit() {
+        let su = setup("alkane_8.xyz", 8);
+        let eps = 1e-4;
+        let pre = pre_of(&su, Operator::coulomb(), eps, 0.7);
+        let dcfg = production_maps(None);
+        let (prod, _) = fit(&su, &pre, eps, &dcfg, FitPath::Cholesky);
+        let (ext, cut) = factor_reuse::LAST_FOREST.with(|c| c.get());
+        let oracle_cfg = DirectConfig {
+            scratch_budget_bytes: 0,
+            ..dcfg.clone()
+        };
+        let (roots, _) = fit(&su, &pre, eps, &oracle_cfg, FitPath::Cholesky);
+        let (ext0, cut0) = factor_reuse::LAST_FOREST.with(|c| c.get());
+        let (mutant_free, _) = fit(&su, &pre, eps, &dcfg, FitPath::MutantW(usize::MAX, 0.0));
+        let errs = block_errors(&prod, &roots);
+        let (d, j) = errs
+            .iter()
+            .fold((0.0f64, 0.0f64), |(d, j), e| (d.max(e.2), j.max(e.3)));
+        let same_bits = block_errors(&roots, &mutant_free)
+            .iter()
+            .all(|e| e.2 == 0.0);
+        eprintln!(
+            "REUSE C8: extended {ext} cut {cut}; oracle extended {ext0} cut {cut0}; \
+             max|dJ| {d:.3e} of max|J| {j:.3e}; roots-only == per-group path bitwise: {same_bits}"
+        );
+        assert!(
+            ext > 0 && cut == 0,
+            "factor reuse inert: {ext} extended, {cut} cut"
+        );
+        assert_eq!(ext0, 0, "oracle still extends");
+        assert!(cut0 > 0, "oracle cut nothing");
+        assert!(same_bits, "roots-only forest is not the per-group path");
+        assert!(d <= 1e-10 * j, "reuse moved the blocks: {d:.3e} of {j:.3e}");
+    }
+
     /// The slots one simulated rank fits from its own strips (no gather: a
     /// rank-pinned context has no MPI world).
     fn rank_slots(
@@ -8400,10 +8460,19 @@ mod memory_gate_tests {
     /// 13.2 GB bound under the default budget). The waves reserve only their
     /// own groups' block bounds beside the blocks actually built, so both
     /// workers run groups, with the same blocks.
+    ///
+    /// No factor cache (`scratch_budget_bytes = 0`): every group is its own
+    /// tree, so the waves schedule groups. With the cache on, a group fitted
+    /// from its parent runs after it in the same task (`factor_reuse`), and
+    /// this hexane's groups form one tree.
     #[test]
     fn finite_eps_groups_run_concurrently_under_the_candidate_bound() {
         let c = case(6);
-        let (r0, st) = run(&c, 1e-3, AMPLE, &fixed_slab_maps()).unwrap();
+        let maps = DirectConfig {
+            scratch_budget_bytes: 0,
+            ..fixed_slab_maps()
+        };
+        let (r0, st) = run(&c, 1e-3, AMPLE, &maps).unwrap();
         assert_eq!(st.group_concurrency, 2);
         assert_eq!(st.n_group_waves, 1);
         let est = st.memory;
@@ -8413,7 +8482,7 @@ mod memory_gate_tests {
         let budget = base + est.pair_block_bytes + g;
         // what a schedule that reserves the whole bound would have left
         assert!(budget - base - est.pair_block_bytes < 2 * g);
-        let (r1, s1) = run(&c, 1e-3, budget, &fixed_slab_maps()).unwrap();
+        let (r1, s1) = run(&c, 1e-3, budget, &maps).unwrap();
         assert_eq!(r1.e_corr.to_bits(), r0.e_corr.to_bits());
         // The bound does not fit beside the scratch, so the schedule ran in
         // waves, and none of them was cut to one group.
