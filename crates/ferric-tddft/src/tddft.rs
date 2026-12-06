@@ -307,25 +307,33 @@ impl std::fmt::Display for TddftResult {
 ///   - `b_oo`: (naux, nocc*nocc)  — for exchange `(ij|ab)`
 ///   - `b_vv`: (naux, nvir*nvir)  — for exchange `(ij|ab)`
 ///
-/// All three are returned to the caller and stay live for the whole of
-/// [`run_tddft`], so all three are `Resident` in `plan`. `b_vv` is the largest
-/// (nvir ≫ nocc at any production basis), and it is the term that shows up
-/// first in the breakdown when this gate fires.
+/// Only the tensors `need` names are built ([`RiNeed`]); the others come back
+/// as `(0, 0)` arrays, which no reader of this run touches. The built ones are
+/// returned to the caller and stay live for the whole of [`run_tddft`], so
+/// they are `Resident` in `plan`. `b_vv` is the largest (nvir ≫ nocc at any
+/// production basis), and it is the term that shows up first in the breakdown
+/// when this gate fires.
 ///
 /// The `naux×nao²` AO source is streamed aux-blocked under the SAME budget
 /// (`ThreeIndexSource::build` spills to disk rather than allocating past it),
 /// so it is not charged here — but its ceiling now comes from
 /// `eri3_budget_bytes(memory_budget_bytes)` rather than the hardcoded
 /// `eri3_budget_bytes(None)` that used to discard a caller's budget outright.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_b_tensors(
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     c_occ: &Array2<f64>,
     c_vir: &Array2<f64>,
+    need: RiNeed,
     plan: &mut MemoryPlan,
     memory_budget_bytes: Option<usize>,
     tag: &str,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
+    let empty = || Array2::<f64>::zeros((0, 0));
+    if !need.ov && !need.exchange {
+        return Ok((empty(), empty(), empty()));
+    }
     let op = Operator::coulomb();
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let v2c_inv_sqrt = metric_inverse_sqrt(&v2c, op)?;
@@ -338,12 +346,61 @@ pub(crate) fn build_b_tensors(
     // that matters.
     let naux = v2c_inv_sqrt.nrows();
     let (nocc, nvir) = (c_occ.ncols(), c_vir.ncols());
-    reserve_ri_set(plan, &COULOMB_RI_LABELS, naux, nocc, nvir, tag);
+    reserve_ri_set(plan, &COULOMB_RI_LABELS, naux, nocc, nvir, need, tag);
     plan.check()?;
-    let b_ov = stream_dressed_mo_band(&mut src, &v2c_inv_sqrt, c_occ, c_vir, None)?;
-    let b_oo = stream_dressed_mo_band(&mut src, &v2c_inv_sqrt, c_occ, c_occ, None)?;
-    let b_vv = stream_dressed_mo_band(&mut src, &v2c_inv_sqrt, c_vir, c_vir, None)?;
+    let mut band = |want: bool, left: &Array2<f64>, right: &Array2<f64>| {
+        if want {
+            stream_dressed_mo_band(&mut src, &v2c_inv_sqrt, left, right, None)
+        } else {
+            Ok(empty())
+        }
+    };
+    let b_ov = band(need.ov, c_occ, c_vir)?;
+    let b_oo = band(need.exchange, c_occ, c_occ)?;
+    let b_vv = band(need.exchange, c_vir, c_vir)?;
     Ok((b_ov, b_oo, b_vv))
+}
+
+/// Which Coulomb-metric RI tensors a run reads.
+///
+/// `b_ov` is read by the Coulomb term `c_J (ia|jb)` and by the exchange
+/// `(ib|aj)` of B (and its row count is the exchange's naux); `b_oo` and
+/// `b_vv` only by the full-range exchange `c_sr (ij|ab)` (dense
+/// [`build_a_matrix`], matrix-free `ResponseOperator::exchange`). A pure
+/// functional (`c_sr = 0`) therefore never reads `b_oo`/`b_vv`, and a pure
+/// triplet (`c_J = 0` too) reads none of them. The erf set of a
+/// range-separated hybrid is always built whole (its own `Δc` term).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RiNeed {
+    /// `b_ov`.
+    pub(crate) ov: bool,
+    /// `b_oo` and `b_vv`.
+    pub(crate) exchange: bool,
+}
+
+impl RiNeed {
+    /// Every tensor (the erf set; tests).
+    pub(crate) const ALL: Self = Self {
+        ov: true,
+        exchange: true,
+    };
+
+    /// A closed-shell run with Coulomb factor `c_j` ([`coulomb_factor`]).
+    pub(crate) fn restricted(mix: ExchangeMix, c_j: f64) -> Self {
+        let exchange = mix.c_sr != 0.0;
+        Self {
+            ov: c_j != 0.0 || exchange,
+            exchange,
+        }
+    }
+
+    /// An unrestricted run: the cross-spin Coulomb term always reads `b_ov`.
+    pub(crate) fn unrestricted(mix: ExchangeMix) -> Self {
+        Self {
+            ov: true,
+            exchange: mix.c_sr != 0.0,
+        }
+    }
 }
 
 /// Reservation labels of one operator's `(b_ov, b_oo, b_vv)`.
@@ -355,8 +412,9 @@ pub(crate) const COULOMB_RI_LABELS: RiLabels = ["B(P|ia) [b_ov]", "B(P|ij) [b_oo
 /// The erf-metric tensors' labels (range-separated hybrids).
 pub(crate) const ERF_RI_LABELS: RiLabels = ["B_erf(P|ia)", "B_erf(P|ij)", "B_erf(P|ab)"];
 
-/// Declare one operator's three RI tensors, `(naux, nocc·nvir)`,
-/// `(naux, nocc²)` and `(naux, nvir²)`, all live for the whole run.
+/// Declare the RI tensors `need` names of one operator's three,
+/// `(naux, nocc·nvir)`, `(naux, nocc²)` and `(naux, nvir²)`, all live for the
+/// whole run.
 ///
 /// `tag` is appended to every label and MUST differ between the spins of an
 /// unrestricted run ([`crate::unrestricted`] passes " [alpha]" / " [beta]";
@@ -369,9 +427,17 @@ pub(crate) fn reserve_ri_set(
     naux: usize,
     nocc: usize,
     nvir: usize,
+    need: RiNeed,
     tag: &str,
 ) {
-    for (label, width) in labels.iter().zip([nocc * nvir, nocc * nocc, nvir * nvir]) {
+    let built = [need.ov, need.exchange, need.exchange];
+    let widths = [nocc * nvir, nocc * nocc, nvir * nvir];
+    for ((label, width), _) in labels
+        .iter()
+        .zip(widths)
+        .zip(built)
+        .filter(|(_, built)| *built)
+    {
         plan.reserve(
             &format!("{label}{tag}"),
             naux.saturating_mul(width),
@@ -403,7 +469,7 @@ pub(crate) fn build_lr_tensors(
     // is charged — before the first tensor is streamed.
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let m = metric_inverse_sqrt(&v2c, op)?;
-    reserve_ri_set(plan, &ERF_RI_LABELS, m.nrows(), nocc, nvir, tag);
+    reserve_ri_set(plan, &ERF_RI_LABELS, m.nrows(), nocc, nvir, RiNeed::ALL, tag);
     plan.check()?;
     let mut src = ThreeIndexSource::build(op, obs, dfbs, eri3_budget_bytes(memory_budget_bytes))?;
     let std = |b: Array2<f64>| b.as_standard_layout().into_owned();
@@ -961,12 +1027,13 @@ pub(crate) fn reserve_response_tensors(
     naux: usize,
     space: &OvSpace,
     mix: ExchangeMix,
+    need: RiNeed,
     tag: &str,
 ) {
     let (nocc, nvir) = (space.nocc, space.nvir);
-    reserve_ri_set(plan, &COULOMB_RI_LABELS, naux, nocc, nvir, tag);
+    reserve_ri_set(plan, &COULOMB_RI_LABELS, naux, nocc, nvir, need, tag);
     if mix.long_range().is_some() {
-        reserve_ri_set(plan, &ERF_RI_LABELS, naux, nocc, nvir, tag);
+        reserve_ri_set(plan, &ERF_RI_LABELS, naux, nocc, nvir, RiNeed::ALL, tag);
     }
 }
 
@@ -1405,7 +1472,8 @@ fn plan_response_memory(
     } else {
         reserve_davidson(&mut plan, config, dim);
     }
-    reserve_response_tensors(&mut plan, naux, space, mix, "");
+    let need = RiNeed::restricted(mix, coulomb_factor(config.spin));
+    reserve_response_tensors(&mut plan, naux, space, mix, need, "");
     if let Some((def, npts)) = fxc {
         let usage = if solver == TddftSolver::Davidson {
             plan.reserve(
@@ -1430,7 +1498,7 @@ fn plan_response_memory(
 /// Label of the Davidson f_xc operator's MO values in a TDDFT plan.
 const FXC_MO_VALUES_LABEL: &str = "f_xc MO values on the grid";
 
-/// The Coulomb-metric RI tensors, plus the erf-metric set for a
+/// The Coulomb-metric RI tensors `need` names, plus the erf-metric set for a
 /// range-separated hybrid (`book/src/19-tddft/04-rsh.md#rsh-split`), charged
 /// to `plan` under labels suffixed with `tag` (see [`reserve_ri_set`]).
 #[allow(clippy::too_many_arguments)]
@@ -1439,6 +1507,7 @@ pub(crate) fn build_response_tensors(
     dfbs: &PreparedBasis,
     space: &OvSpace,
     mix: ExchangeMix,
+    need: RiNeed,
     config: &TddftConfig,
     plan: &mut MemoryPlan,
     acc: &mut PhaseAccumulator,
@@ -1447,7 +1516,7 @@ pub(crate) fn build_response_tensors(
     let budget = config.memory_budget_bytes;
     let (c_occ, c_vir) = (&space.c_occ, &space.c_vir);
     let (b_ov, b_oo, b_vv) = acc.time("RI B tensors", || {
-        build_b_tensors(obs, dfbs, c_occ, c_vir, plan, budget, tag)
+        build_b_tensors(obs, dfbs, c_occ, c_vir, need, plan, budget, tag)
     })?;
     let lr = match mix.long_range() {
         Some(_) => Some(Box::new(acc.time("RI erf tensors", || {
@@ -1568,7 +1637,10 @@ pub fn run_tddft(
         xc_def.as_ref().zip(points.as_ref().map(Vec::len)),
     );
     let _charge = commit_plan(&plan)?;
-    let ri = build_response_tensors(obs, dfbs, &space, mix, config, &mut plan, &mut acc, "")?;
+    let need = RiNeed::restricted(mix, coulomb_factor(config.spin));
+    let ri = build_response_tensors(
+        obs, dfbs, &space, mix, need, config, &mut plan, &mut acc, "",
+    )?;
     let kernel = acc.time("f_xc kernel setup", || {
         build_kernel_on(mol, obs, xc_def.zip(points), scf, AoCharge::Caller)
     })?;
@@ -1821,9 +1893,17 @@ mod tests {
         let space = OvSpace::new(&c.scf, nocc).unwrap();
         let (nvir, dim) = (space.nvir, space.dim());
         let mut plan = MemoryPlan::resolve(None, "test");
-        let (b_ov, b_oo, b_vv) =
-            build_b_tensors(&c.obs, &c.dfbs, &space.c_occ, &space.c_vir, &mut plan, None, "")
-                .unwrap();
+        let (b_ov, b_oo, b_vv) = build_b_tensors(
+            &c.obs,
+            &c.dfbs,
+            &space.c_occ,
+            &space.c_vir,
+            RiNeed::ALL,
+            &mut plan,
+            None,
+            "",
+        )
+        .unwrap();
         let lr = mix.long_range().map(|_| {
             Box::new(
                 build_lr_tensors(
@@ -2014,6 +2094,76 @@ mod tests {
             assert!(
                 moved > 1e6 * rsh.ri_bar,
                 "{spin:?}: long-range term invisible"
+            );
+        }
+    }
+
+    /// The RI tensors a run does not read are neither built nor planned, and
+    /// nothing a run computes moves: water/cc-pVDZ, HF, PBE, B3LYP and
+    /// CAM-B3LYP, singlet and triplet, the dense A and B and the matrix-free
+    /// `A x`, `(A±B) x` on the identity are BITWISE equal between the tensors
+    /// [`RiNeed::restricted`] builds and the full set. A pure functional
+    /// plans and builds no `b_oo`/`b_vv`; a pure triplet no `b_ov` either; a
+    /// hybrid all three.
+    ///
+    /// Mutation (applied and reverted, 2026-12-05): `exchange: false` in
+    /// `RiNeed::restricted` (the hybrid's exchange tensors skipped) fails the
+    /// built/planned check for B3LYP.
+    #[test]
+    fn unread_ri_tensors_are_not_built_and_nothing_moves() {
+        for (xc, spin) in SPIN_CASES {
+            let c = water("cc-pvdz", xc);
+            let nocc = closed_shell_nocc(&c.mol, &c.scf).unwrap();
+            let (mix, _) = resolve_response_xc(xc, None).unwrap();
+            let space = OvSpace::new(&c.scf, nocc).unwrap();
+            let (nvir, dim) = (space.nvir, space.dim());
+            let c_j = coulomb_factor(spin);
+            let cfg = TddftConfig::default();
+            let build = |need: RiNeed| {
+                let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "test");
+                let mut acc = PhaseAccumulator::new();
+                let ri = build_response_tensors(
+                    &c.obs, &c.dfbs, &space, mix, need, &cfg, &mut plan, &mut acc, "",
+                )
+                .unwrap();
+                let planned = |label: &str| plan.reservations().iter().any(|r| r.label == label);
+                let rows = COULOMB_RI_LABELS.map(planned);
+                (ri, rows)
+            };
+            let (full, _) = build(RiNeed::ALL);
+            let (lean, rows) = build(RiNeed::restricted(mix, c_j));
+            let hybrid = mix.c_sr != 0.0;
+            let ov = hybrid || c_j != 0.0;
+            let what = format!("{xc:?} {spin:?}");
+            assert_eq!(rows, [ov, hybrid, hybrid], "{what}: planned rows");
+            assert_eq!(
+                [!lean.b_ov.is_empty(), !lean.b_oo.is_empty(), !lean.b_vv.is_empty()],
+                [ov, hybrid, hybrid],
+                "{what}: built tensors"
+            );
+            let eps = c.scf.eps_r();
+            assert!(
+                build_a_matrix(eps, nocc, nvir, &full, mix, c_j)
+                    == build_a_matrix(eps, nocc, nvir, &lean, mix, c_j),
+                "{what}: dense A moved"
+            );
+            assert!(
+                build_b_matrix(nocc, nvir, &full, mix, c_j)
+                    == build_b_matrix(nocc, nvir, &lean, mix, c_j),
+                "{what}: dense B moved"
+            );
+            let eye = Array2::<f64>::eye(dim);
+            let mut acc = PhaseAccumulator::new();
+            let op_full = response_operator(&space, eps, &full, mix, spin, None);
+            let op_lean = response_operator(&space, eps, &lean, mix, spin, None);
+            assert!(
+                op_full.apply_a(&eye, &mut acc).unwrap() == op_lean.apply_a(&eye, &mut acc).unwrap(),
+                "{what}: A x moved"
+            );
+            assert!(
+                op_full.apply_pm(&eye, &mut acc).unwrap()
+                    == op_lean.apply_pm(&eye, &mut acc).unwrap(),
+                "{what}: (A±B) x moved"
             );
         }
     }

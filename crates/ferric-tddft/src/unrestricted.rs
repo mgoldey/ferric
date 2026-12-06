@@ -16,7 +16,7 @@ use crate::tddft::{
     build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, commit_plan,
     kernel_error, kernel_points, reserve_davidson, reserve_dense_response, reserve_fxc_kernel,
     reserve_response_tensors, resolve_response_xc, select_roots, solve_casida, solve_tda,
-    tda_residuals, ExchangeMix, KernelUse, OvSpace, RiTensors, Roots,
+    tda_residuals, ExchangeMix, KernelUse, OvSpace, RiNeed, RiTensors, Roots,
 };
 use crate::{TddftConfig, TddftMethod, TddftResult, TddftSolver};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -539,9 +539,10 @@ pub(crate) fn build_spin_tensors(
     acc: &mut PhaseAccumulator,
 ) -> Result<[RiTensors; 2], FerricError> {
     let [a, b] = &sp.spins;
+    let need = RiNeed::unrestricted(mix);
     Ok([
-        build_response_tensors(obs, dfbs, a, mix, config, plan, acc, SPIN_TAGS[0])?,
-        build_response_tensors(obs, dfbs, b, mix, config, plan, acc, SPIN_TAGS[1])?,
+        build_response_tensors(obs, dfbs, a, mix, need, config, plan, acc, SPIN_TAGS[0])?,
+        build_response_tensors(obs, dfbs, b, mix, need, config, plan, acc, SPIN_TAGS[1])?,
     ])
 }
 
@@ -586,7 +587,14 @@ pub(crate) fn run_unrestricted(
         _ => reserve_davidson(&mut plan, config, sp.dim()),
     }
     for (spin, tag) in sp.spins.iter().zip(SPIN_TAGS) {
-        reserve_response_tensors(&mut plan, dfbs.nbasis(), spin, mix, tag);
+        reserve_response_tensors(
+            &mut plan,
+            dfbs.nbasis(),
+            spin,
+            mix,
+            RiNeed::unrestricted(mix),
+            tag,
+        );
     }
     if let (Some(def), Some(p)) = (&xc_def, &points) {
         // Both solvers apply the kernel in the AO basis (`UksOvFxc`).
