@@ -1,19 +1,25 @@
-//! `save_reference=` / `read_reference=` / `read_reference_other_build=` on
-//! `run_rimp2`, `run_ccsd` and `run_ccsd_t`: the CLI's `[scf]` keys of the
-//! same names (`ferric_cli::reference_io`), on the reference SCF these
-//! entry points solve (`PreparedSystem::solve_reference`: RHF, or UHF for an
-//! open-shell molecule).
+//! `save_reference=` / `read_reference=` / `reference_file=` /
+//! `read_reference_other_build=` on the correlated Python drivers: the CLI's
+//! `[scf]` keys of the same names (`ferric_cli::reference_io`, whose
+//! `ReferenceKeys` validates and resolves them for both surfaces), on the
+//! reference SCF these entry points solve. `reference_file=` reads the file
+//! when it exists and otherwise solves and saves it, so a script killed in
+//! its correlated stage re-runs without re-solving the SCF.
 //!
-//! The file is the CLI's checkpoint, with the route field naming the Python
-//! solve ("python solve_rhf", `"python df_guess aux=<aux>"` behind the DF-guess
-//! pre-stage, or "python solve_uhf"), so a Python file and a
-//! CLI file are never read as each other. A read reference replaces the
-//! solve; every refusal (another calculation, a corrupted or missing file,
-//! another build) is an `InputError` (a `ValueError`) naming why, never a
-//! fresh SCF in its place.
+//! Two solve rules: [`solve_reference`] (the shared spin rule of
+//! `PreparedSystem::solve_reference`: UHF for an open shell, else RHF) and
+//! [`solve_rhf_reference`] (the closed-shell drivers'
+//! `PreparedSystem::solve_rhf_reference`, refusing an open shell only when a
+//! file is named). Both name their route the same way for a closed shell
+//! ("python solve_rhf", or `"python df_guess aux=<aux>"` behind the DF-guess
+//! pre-stage), because both run the same SCF there; an open shell is
+//! "python solve_uhf". A Python file and a CLI file are never read as each
+//! other. A read reference replaces the solve; every refusal (another
+//! calculation, a corrupted or missing file, another build) is an
+//! `InputError` (a `ValueError`) naming why, never a fresh SCF in its place.
 
 use crate::errors::{from_core, input_err};
-use ferric_cli::reference_io::{self, ReferencePlan, Surface};
+use ferric_cli::reference_io::{self, ReferenceAction, ReferenceKeys, ReferencePlan, Surface};
 use ferric_core::certificate::Certificate;
 use ferric_core::FerricError;
 use ferric_scf::ladder::DfGuessPlan;
@@ -23,12 +29,10 @@ use ferric_scf::PreparedSystem;
 use pyo3::PyErr;
 use pyo3::PyResult;
 
-/// The three keywords, validated before any integral is computed.
+/// The reference-file keywords, validated before any integral is computed.
 #[derive(Clone, Debug)]
 pub(crate) struct ReferenceFile {
-    save: Option<String>,
-    read: Option<String>,
-    other_build: bool,
+    keys: ReferenceKeys,
 }
 
 /// A driver failure: a core error, or a reference file this call cannot use.
@@ -53,58 +57,54 @@ impl From<DriverError> for PyErr {
 }
 
 impl ReferenceFile {
-    /// `None` when neither path is given. `who` prefixes the refusals.
+    /// `None` when no path is given. `who` prefixes the refusals. Every
+    /// driver that takes the keywords builds them here, so the combinations
+    /// are refused alike everywhere (`ReferenceKeys::validate`).
     pub(crate) fn new(
         who: &str,
         save: Option<String>,
         read: Option<String>,
+        reuse: Option<String>,
         other_build: bool,
     ) -> PyResult<Option<Self>> {
-        let refuse = |why: &str| Err(input_err(format!("{who}: {why}")));
-        if other_build && read.is_none() {
-            return refuse("read_reference_other_build is read only with read_reference");
-        }
-        if save.is_some() && read.is_some() {
-            return refuse(
-                "save_reference and read_reference cannot both be given: a read reference \
-                 is already in its file",
-            );
-        }
-        for (key, path) in [("save_reference", &save), ("read_reference", &read)] {
-            if path.as_deref().is_some_and(|p| p.trim().is_empty()) {
-                return refuse(&format!("{key} is an empty string"));
-            }
-        }
-        Ok((save.is_some() || read.is_some()).then_some(ReferenceFile {
+        let keys = ReferenceKeys {
             save,
             read,
+            reuse,
             other_build,
-        }))
+        };
+        keys.validate(Surface::Python)
+            .map_err(|e| input_err(format!("{who}: {e}")))?;
+        Ok(keys.any().then_some(ReferenceFile { keys }))
+    }
+
+    /// A refusal for a call path that cannot use a file (`why`), when one
+    /// was named; nothing otherwise.
+    pub(crate) fn refuse(file: Option<&Self>, who: &str, why: &str) -> PyResult<()> {
+        match file.and_then(|f| f.keys.key()) {
+            Some(key) => Err(input_err(format!("{who}: {key} {why}"))),
+            None => Ok(()),
+        }
     }
 
     /// The reference of `sys` under `config` and its DF-guess decision
-    /// `df_guess`: read from the file, or solved by
-    /// `PreparedSystem::solve_reference` (and saved when asked). The plan is
-    /// part of the file's identity (its route), so a read file must have been
-    /// solved under the same decision. The
-    /// second value is the certificate route of a read reference
-    /// (`with_read_route`).
+    /// `df_guess`: read from the file, or solved by `solve` (and saved when
+    /// asked). `spin` and the route name the solve in the file's identity,
+    /// so a read file must have been solved the same way. The second value
+    /// is the certificate route of a read reference (`with_read_route`).
     fn solve(
         &self,
         sys: &PreparedSystem,
         config: &RhfConfig,
         df_guess: &DfGuessPlan,
+        spin: Spin,
+        solve: impl FnOnce() -> Result<ScfResult, FerricError>,
     ) -> Result<(ScfResult, Option<String>), DriverError> {
         let msg = |e: ferric_cli::error::CliError| DriverError::Reference(e.message());
-        let (spin, route) = if sys.mol().multiplicity > 1 {
-            (Spin::Unrestricted, "python solve_uhf".to_string())
-        } else if df_guess.run() {
-            (
-                Spin::Restricted,
-                format!("python df_guess aux={}", df_guess.aux),
-            )
-        } else {
-            (Spin::Restricted, "python solve_rhf".to_string())
+        let route = match spin {
+            Spin::Restricted if df_guess.run() => format!("python df_guess aux={}", df_guess.aux),
+            Spin::Restricted => "python solve_rhf".to_string(),
+            _ => "python solve_uhf".to_string(),
         };
         let plan = ReferencePlan {
             spin,
@@ -113,43 +113,85 @@ impl ReferenceFile {
             surface: Surface::Python,
         };
         let identity = reference_io::identity(sys, &plan).map_err(msg)?;
-        if let Some(path) = &self.save {
-            reference_io::check_save_path(Surface::Python, path).map_err(msg)?;
+        let action = self
+            .keys
+            .action()
+            .expect("a ReferenceFile names a path (ReferenceFile::new)");
+        if let ReferenceAction::Save { path, key } = &action {
+            reference_io::check_save_path(Surface::Python, key, path).map_err(msg)?;
         }
-        let key = if self.read.is_some() {
-            "read_reference"
-        } else {
-            "save_reference"
-        };
-        reference_io::refuse_unstorable(Surface::Python, key, config, config.k_builder)
+        reference_io::refuse_unstorable(Surface::Python, action.key(), config, config.k_builder)
             .map_err(msg)?;
-        if let Some(path) = &self.read {
-            let read =
-                reference_io::read(path, sys, &identity, &plan, self.other_build).map_err(msg)?;
-            return Ok((read.result, Some(read.provenance)));
+        match action {
+            ReferenceAction::Read { path, key } => {
+                let read = reference_io::read(
+                    &path,
+                    key,
+                    sys,
+                    &identity,
+                    &plan,
+                    self.keys.other_build,
+                )
+                .map_err(msg)?;
+                Ok((read.result, Some(read.provenance)))
+            }
+            ReferenceAction::Save { path, key } => {
+                let result = solve()?;
+                reference_io::save(&path, key, sys, identity, &plan, &result).map_err(msg)?;
+                Ok((result, None))
+            }
         }
-        let result = sys.solve_reference(config, df_guess)?;
-        if let Some(path) = &self.save {
-            reference_io::save(path, sys, identity, &plan, &result).map_err(msg)?;
-        }
-        Ok((result, None))
     }
 }
 
 /// The converged reference of a driver that takes these keywords:
 /// `PreparedSystem::solve_reference` (UHF on an open shell, else RHF behind
 /// the DF-guess pre-stage where `df_guess`, the driver's
-/// [`crate::scf::reference_plan`], runs it), through [`ReferenceFile::solve`]
-/// when a file is named.
+/// [`crate::scf::reference_plan`], runs it), through the file when one is
+/// named.
 pub(crate) fn solve_reference(
     file: Option<&ReferenceFile>,
     sys: &PreparedSystem,
     config: &RhfConfig,
     df_guess: &DfGuessPlan,
 ) -> Result<(ScfResult, Option<String>), DriverError> {
+    let solve = || sys.solve_reference(config, df_guess);
     match file {
-        Some(f) => f.solve(sys, config, df_guess),
-        None => Ok((sys.solve_reference(config, df_guess)?, None)),
+        Some(f) => {
+            let spin = if sys.mol().multiplicity > 1 {
+                Spin::Unrestricted
+            } else {
+                Spin::Restricted
+            };
+            f.solve(sys, config, df_guess, spin, solve)
+        }
+        None => Ok((solve()?, None)),
+    }
+}
+
+/// The converged closed-shell reference of a driver that solves RHF whatever
+/// the multiplicity (`PreparedSystem::solve_rhf_reference`, then
+/// `into_converged`), through the file when one is named. A named file on an
+/// open-shell molecule is refused: these drivers have no open-shell
+/// reference to store.
+pub(crate) fn solve_rhf_reference(
+    file: Option<&ReferenceFile>,
+    who: &str,
+    sys: &PreparedSystem,
+    config: &RhfConfig,
+    df_guess: &DfGuessPlan,
+) -> Result<(ScfResult, Option<String>), DriverError> {
+    let solve = || {
+        sys.solve_rhf_reference(config, df_guess)
+            .and_then(ScfResult::into_converged)
+    };
+    match file {
+        Some(_) if sys.mol().multiplicity > 1 => Err(DriverError::Reference(format!(
+            "{who}: reference-file keywords need a closed-shell molecule here (this driver \
+             solves an RHF reference)"
+        ))),
+        Some(f) => f.solve(sys, config, df_guess, Spin::Restricted, solve),
+        None => Ok((solve()?, None)),
     }
 }
 

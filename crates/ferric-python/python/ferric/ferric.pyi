@@ -5973,6 +5973,7 @@ def run_rimp2(
     relativistic: Literal["x2c1e"] | None = None,
     cg_energy_target: float | str | None = None,
     scf_df_guess: bool | None = None,
+    reference_file: str | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     with_gradient=True adds the analytic gradient of total_energy
@@ -6073,7 +6074,11 @@ def run_rimp2(
     removed its core.
     ``save_reference="ref.npz"`` writes the converged reference SCF to that
     file (the CLI's ``[scf] save_reference`` checkpoint); ``read_reference``
-    reads one instead of solving it, so no SCF iteration runs and the
+    reads one instead of solving it, and ``reference_file`` does both (reads
+    the file when it exists, else solves the SCF and saves it there; a file
+    for another calculation raises and is never overwritten), so a script
+    killed in its correlated stage re-runs without re-solving the SCF. A
+    read runs no SCF iteration and the
     correlated stage gets the stored orbitals bit for bit (its energy is the
     saving call's reference's, equal to a fresh call's at the same
     thresholds, thread count, ERI route and build). ``run_rimp2``,
@@ -6156,8 +6161,17 @@ def run_mp3(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> Mp3Result:
     """Spin-orbital MP3 via einsum.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -6266,8 +6280,17 @@ def run_laplace_mp2(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> LaplaceMp2Result:
     """Laplace-transform RI-MP2.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -6296,8 +6319,17 @@ def run_laplace_sos_mp2(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> SosMp2Result:
     """Laplace-transform SOS-MP2: E = c_os * E_OS.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -6323,8 +6355,17 @@ def run_attenuated_rimp2(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> AttenuatedMp2Result:
     """Attenuated RI-MP2 (erfc(omega*r)/r). omega in Angstrom^-1.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     RHF reference for a singlet; UHF reference + unrestricted RI-MP2 for
     multiplicity > 1 (`result.reference` says which; e_os = E_ab,
@@ -6354,8 +6395,17 @@ def run_terfc_rimp2(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> RiMp2Result:
     """MP2(terfc): RI-MP2 with exact tempered-erfc operator. r0 in Angstrom.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     RHF reference for a singlet; UHF reference + unrestricted RI-MP2 for
     multiplicity > 1 (`result.reference` says which).
@@ -6390,8 +6440,17 @@ def run_scs_mp2(
     scf_density_conv: float | None = None,
     relativistic: Literal["x2c1e"] | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> ScsMp2Result:
     """Spin-component-scaled MP2.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     RHF reference for a singlet; UHF reference for multiplicity > 1, with
     e_os = E_ab and e_ss = E_aa + E_bb (`result.reference` says which).
@@ -6429,8 +6488,17 @@ def run_scs_mp2_2terfc(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> ScsMp2Result:
     """SCS-MP2(2terfc): dual-attenuated SCS-MP2 with exact terfc. r0 in Angstrom.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     RHF reference for a singlet; UHF reference for multiplicity > 1, with
     e_os = E_ab and e_ss = E_aa + E_bb at both cutoffs.
@@ -6467,8 +6535,17 @@ def run_mp2_v(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> Mp2VResult:
     """MP2-V: attenuated MP2 + Eq-11-damped VV10. r0 in Angstrom, omega in Angstrom^-1.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -6564,8 +6641,17 @@ def run_rs_mp2_rpa(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     RHF reference for a singlet; UHF reference for multiplicity > 1, with the
     spin-summed U-MP2 and U-dRPA (eps = I + Pi_a + Pi_b) and
@@ -7168,6 +7254,7 @@ def run_ccsd(
     scf_df_guess: bool | None = None,
     fno_threshold: float | None = None,
     fno_retained: float | None = None,
+    reference_file: str | None = None,
 ) -> CcResult:
     """Coupled-cluster singles and doubles (CCSD).
 
@@ -7211,7 +7298,11 @@ def run_ccsd(
     removed its core.
     ``save_reference="ref.npz"`` writes the converged reference SCF to that
     file (the CLI's ``[scf] save_reference`` checkpoint); ``read_reference``
-    reads one instead of solving it, so no SCF iteration runs and the
+    reads one instead of solving it, and ``reference_file`` does both (reads
+    the file when it exists, else solves the SCF and saves it there; a file
+    for another calculation raises and is never overwritten), so a script
+    killed in its correlated stage re-runs without re-solving the SCF. A
+    read runs no SCF iteration and the
     correlated stage gets the stored orbitals bit for bit (its energy is the
     saving call's reference's, equal to a fresh call's at the same
     thresholds, thread count, ERI route and build). ``run_rimp2``,
@@ -7243,8 +7334,17 @@ def run_eom_ccsd(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> EomCcsdResult:
     """EE-EOM-CCSD singlet excitation energies on an RHF reference.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     Spin-adapted CCSD (amplitudes converged to |dE| < 1e-10), then the lowest
     ``n_roots`` right eigenpairs of the similarity-transformed Hamiltonian on
@@ -7282,6 +7382,7 @@ def run_ccsd_t(
     scf_df_guess: bool | None = None,
     fno_threshold: float | None = None,
     fno_retained: float | None = None,
+    reference_file: str | None = None,
 ) -> CcResult:
     """CCSD(T): CCSD plus perturbative triples correction.
 
@@ -7324,7 +7425,11 @@ def run_ccsd_t(
     removed its core.
     ``save_reference="ref.npz"`` writes the converged reference SCF to that
     file (the CLI's ``[scf] save_reference`` checkpoint); ``read_reference``
-    reads one instead of solving it, so no SCF iteration runs and the
+    reads one instead of solving it, and ``reference_file`` does both (reads
+    the file when it exists, else solves the SCF and saves it there; a file
+    for another calculation raises and is never overwritten), so a script
+    killed in its correlated stage re-runs without re-solving the SCF. A
+    read runs no SCF iteration and the
     correlated stage gets the stored orbitals bit for bit (its energy is the
     saving call's reference's, equal to a fresh call's at the same
     thresholds, thread count, ERI route and build). ``run_rimp2``,
@@ -7390,8 +7495,17 @@ def run_pdep_rpa(
     with_gradient: bool = False,
     with_inv_dielectric_freq: bool = False,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> PdepRpaResult:
     """PDEP-RPA (dielectric eigendecomposition RPA).
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     point_charges / external_field / solvent embed the REFERENCE RHF, so the
     dielectric response is that of the molecule in its environment. Units match
@@ -7472,8 +7586,17 @@ def run_gw(
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> GwResult:
     """Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     Defaults: n_quad = 40 Gauss-Legendre points for W (GW's own default; the
     RPA energy paths use 20), trunc_thresh = 1e-4, ev_conv_thresh = 1e-4 Ha.
@@ -7731,8 +7854,17 @@ def run_drpa(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     Exact by default (eps = 0, anchored to the canonical plasmon formula);
     raises MemoryError before the SCF when the exact solve cannot fit (use
@@ -7796,8 +7928,17 @@ def run_linlccd(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell. variant: "hh" (default),
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
     "drivers-only" or "full". Exact by default; local="amplitude-threshold"
     with eps (required) runs the local approximation (compute_reference adds
     the exact energy as local["e_corr_exact"]). The dict carries "local" and

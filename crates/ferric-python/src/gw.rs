@@ -1,6 +1,7 @@
 //! GW and BSE bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::reference_file::{solve_rhf_reference, with_read_route, ReferenceFile};
 
 // ── GW (closed-shell: G0W0 / COHSEX / evGW0 / evGW) ──
 //
@@ -200,7 +201,7 @@ fn gw_config(
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_gw(
     py: Python<'_>,
@@ -228,7 +229,18 @@ pub(crate) fn run_gw(
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
     scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
 ) -> PyResult<PyGwResult> {
+    let reference_file = ReferenceFile::new(
+        "run_gw",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
     use ferric_gw::{run_gw_on, vxc_mo::vxc_diagonal_mo_on_grids};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
 
@@ -248,7 +260,15 @@ pub(crate) fn run_gw(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
-    let (scf, cfg, vxc_diag) = if let Some(xc_name) = xc {
+    let (scf, cfg, vxc_diag, read_from) = if let Some(xc_name) = xc {
+        // The Kohn-Sham reference converges through the level-shift ladder,
+        // which the reference file does not checkpoint.
+        ReferenceFile::refuse(
+            reference_file.as_ref(),
+            "run_gw",
+            "is supported with the HF reference only (xc=None): the Kohn-Sham \
+             reference converges through the level-shift ladder, which is not checkpointed",
+        )?;
         // KS reference through the level-shift ladder.
         let cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
         let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, mol)?;
@@ -267,14 +287,12 @@ pub(crate) fn run_gw(
             )
             .map_err(make_err)?
         };
-        (scf, cfg, Some(diag))
+        (scf, cfg, Some(diag), None)
     } else {
         let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, sys.mol())?;
-        let scf = sys
-            .solve_rhf_reference(&cfg, &df_guess)
-            .and_then(ScfResult::into_converged)
-            .map_err(make_err)?;
-        (scf, cfg, None)
+        let (scf, read_from) =
+            solve_rhf_reference(reference_file.as_ref(), "run_gw", &sys, &cfg, &df_guess)?;
+        (scf, cfg, None, read_from)
     };
 
     let pdep_cfg = PdepArgs {
@@ -325,7 +343,10 @@ pub(crate) fn run_gw(
         );
     }
     let certificate_data = ferric_gw::certificate::gw_certificate(
-        &reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+        &with_read_route(
+            reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+            read_from,
+        ),
         &auxbasis.inner.name,
         &pdep_cfg,
         &gw_cfg,

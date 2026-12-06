@@ -1158,13 +1158,44 @@ true`. Density-fitting tensors and other integrals are rebuilt by the
 correlated stage, as in a fresh run. Keys and refusals:
 [`[scf]`](../reference/input.md#scf).
 
-In Python, `run_rimp2` (exact energy), `run_ccsd` and `run_ccsd_t` take the
-same three keys as keywords and share their files:
+To make a long correlated job restartable, name one file with
+`reference_file` instead. When the file exists it is read exactly as
+`read_reference` reads it; when it does not, the SCF is solved and saved
+there, as `save_reference` does. A job killed in its correlated stage then
+re-runs without solving the SCF again:
+
+```toml
+[scf]
+reference_file = "water-ref.npz"
+```
+
+A file at that path that is not this run's reference is an error, as with
+`read_reference`; it is never overwritten and the SCF is never solved in its
+place. Move or delete the file to start over. A run that finds no file and
+whose SCF does not converge writes nothing, so the next run solves again.
+`reference_file` cannot be combined with `save_reference` or
+`read_reference`, and, like `read_reference`, not with `check_stability` or
+`stability_descent`.
+
+In Python the same keys (`save_reference`, `read_reference`,
+`reference_file`, `read_reference_other_build`) are keywords of `run_rimp2`
+(exact energy), `run_ccsd`, `run_ccsd_t`, `run_eom_ccsd`, `run_scs_mp2`,
+`run_scs_mp2_2terfc`, `run_attenuated_rimp2`, `run_terfc_rimp2`, `run_mp3`,
+`run_mp2_v`, `run_laplace_mp2`, `run_laplace_sos_mp2`, `run_drpa`,
+`run_linlccd`, `run_rs_mp2_rpa`, `run_pdep_rpa` and `run_gw` (HF reference
+only: a Kohn-Sham reference converges through the level-shift ladder, which
+is not checkpointed). The drivers that solve the same reference share their
+files:
 
 ```python
 ferric.run_rimp2(mol, obs, aux, save_reference="water-ref.npz")
 ferric.run_ccsd(mol, obs, aux, read_reference="water-ref.npz")
+ferric.run_mp3(mol, obs, aux, reference_file="water-ref.npz")
 ```
+
+The closed-shell-only drivers (`run_eom_ccsd`, `run_mp3`, `run_mp2_v`, the
+Laplace drivers, `run_drpa`, `run_linlccd`, `run_pdep_rpa`, `run_gw`) refuse a
+file on an open-shell molecule.
 
 The rules are the CLI's; a refusal raises `ferric.InputError` (a
 `ValueError`). A Python file and a CLI file name different solve routes, so

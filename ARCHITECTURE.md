@@ -905,8 +905,18 @@ Done:
    `ferric-python/src/reference_file.rs`; the route field names the Python
    solve (`python solve_rhf` / `python solve_uhf`), so CLI and Python files
    are never read as each other, and a refusal is an `InputError`
-   (`tests/test_reference_file.py`). Follow-ups: the other Python
-   correlated drivers (each solves its reference its own way); no file
+   (`tests/test_reference_file.py`). `reference_file` (2026-12-05) is the
+   restartable key: `reference_io::ReferenceKeys` validates the four keys
+   for both front ends and `ReferenceKeys::action` resolves it to a read
+   when the file exists (a mismatch is the read error; the file is never
+   overwritten) and to a save otherwise. The same keywords now reach the
+   Python drivers that solve the shared reference (`solve_reference`) or a
+   closed-shell RHF one (`reference_file::solve_rhf_reference`: the
+   MP2/MP3/SCS/attenuated/Laplace/MP2-V/dRPA/LinLCCD/RS-MP2+RPA/PDEP-RPA/
+   EOM-CCSD drivers and HF-reference GW). Not wired: `run_tddft` (its HF
+   branch picks UHF by a keyword, its KS branch is the ladder),
+   KS-reference GW (refused: ladder), `run_omega_ri` (a scan helper), and
+   the open-shell `run_u_gw`. Follow-ups: no file
    guess (a mismatched file is refused, not used to seed the SCF); the SCF
    kinds could save once the ladder's final rung is part of the identity.
 
