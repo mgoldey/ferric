@@ -674,23 +674,12 @@ impl Walk<'_> {
         d_max_shell: &ndarray::Array2<f64>,
         kernel: Option<&ferric_integrals::gc_kernel::GcKernelBasis>,
     ) -> Result<(Vec<(usize, usize)>, gc_kernel::Partition), FerricError> {
-        let nsh = self.prep.nshells();
         let max_d = d_max_shell.iter().cloned().fold(0.0f64, f64::max);
-        let max_q: f64 = self.bounds.q.iter().cloned().fold(0.0f64, f64::max);
-        let bra_thresh = if max_q > 0.0 {
-            self.thresh / (max_q * max_d.max(1e-30))
-        } else {
-            self.thresh
-        };
-        let q_table = &self.bounds.q;
-        let mut shell_pairs: Vec<(usize, usize)> = Vec::new();
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                if q_table[(s1, s2)] > bra_thresh {
-                    shell_pairs.push((s1, s2));
-                }
-            }
-        }
+        let shell_pairs = crate::quartet_scatter::screened_canonical_bra_pairs(
+            &self.bounds.q,
+            max_d,
+            self.thresh,
+        );
         // MPI rank striping (see `ParallelContext::stripe` doc; size == 1
         // keeps the full list unchanged).
         let (shell_pairs, partition) = match kernel {

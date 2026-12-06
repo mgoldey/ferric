@@ -100,17 +100,22 @@ impl<'a> KBuilder for DirectK<'a> {
             return Ok(computed);
         }
         use crate::quartet_scatter::{
-            canonical_bra_pairs, scatter_bra_pair, DensityScreen, JkDigest, JkMode, PairSpec,
+            build_d_max_shell_symmetrized, scatter_bra_pair, screened_canonical_bra_pairs,
+            DensityScreen, JkDigest, JkMode, PairSpec,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let nsh = self.prep.nshells();
         let dims = self.prep.shell_dims();
         let offs = self.prep.shell_offsets();
-        let max_d = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
         let computed_quartets = AtomicUsize::new(0);
 
-        let shell_pairs: Vec<_> = canonical_bra_pairs(nsh);
+        // The exchange-only shell-pair screen (`DensityScreen::FourPairK`,
+        // valid here: this builder accumulates K only) on the symmetrized
+        // table (the digest reads the transposed exchange blocks too), and
+        // the combined builder's bra-pair prefilter.
+        let d_max_shell = build_d_max_shell_symmetrized(self.prep, d);
+        let max_d = d_max_shell.iter().cloned().fold(0.0f64, f64::max);
+        let shell_pairs = screened_canonical_bra_pairs(&self.bounds.q, max_d, self.thresh);
 
         // MPI rank striping (see `ParallelContext::stripe` doc).
         let pairs_for_this_rank: Vec<_> = self.ctx.stripe(shell_pairs);
@@ -148,7 +153,7 @@ impl<'a> KBuilder for DirectK<'a> {
         let nbf = self.prep.nbasis();
 
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
-        let screen = DensityScreen::Global(max_d);
+        let screen = DensityScreen::FourPairK(&d_max_shell);
         // Rank-LOCAL partial, reduced below before it reaches `k`. `k` is an
         // ACCUMULATE-onto buffer, so Allreducing `k` itself would multiply any
         // pre-existing caller contents by the world size — the bug that WAS live

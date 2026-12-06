@@ -334,10 +334,10 @@ impl<'d> JkMode<'d> {
     }
 }
 
-/// The Häser-Ahlrichs density-weighted pair screen, parameterized so
-/// `build_jk`/`DirectJK` (six-pairwise `d_max_shell` table) and
-/// `DirectJ`/`DirectK` (single global `max_d` scalar) keep their existing,
-/// distinct screening semantics exactly.
+/// The Häser-Ahlrichs density-weighted pair screen over a shell-blocked
+/// `max|D|` table: all six pairings for any build that accumulates J
+/// (`build_jk`, `DirectJK`, `DirectJ`), the four exchange pairings for a
+/// K-only build (LinK, `DirectK`).
 #[derive(Debug)]
 pub(crate) enum DensityScreen<'a> {
     /// `dmax = max(d12, d34, d13, d14, d23, d24)` from the shell-blocked
@@ -380,8 +380,6 @@ pub(crate) enum DensityScreen<'a> {
     /// density LinK serves is symmetric, making the table symmetric too:
     /// `t[(a,b)] == t[(b,a)]`.
     FourPairK(&'a Array2<f64>),
-    /// A single global `max |D_μν|` scalar (DirectJ / DirectK).
-    Global(f64),
 }
 
 impl<'a> DensityScreen<'a> {
@@ -413,7 +411,6 @@ impl<'a> DensityScreen<'a> {
                 let d24 = t[(s2, s4)];
                 d13.max(d14).max(d23).max(d24)
             }
-            DensityScreen::Global(m) => *m,
         }
     }
 }
@@ -498,6 +495,55 @@ pub(crate) fn build_d_max_shell_spin_sum(
         }
     }
     d_max_shell
+}
+
+/// [`build_d_max_shell`] made symmetric: `t[(a, b)] = max` over the blocks
+/// `(a, b)` and `(b, a)` of `|D|`. The table of the split builders
+/// (`DirectJ`, `DirectK`), whose densities need not be symmetric: their
+/// digests read `D[s3, s4]` and `D[s4, s3]` (and the transposed exchange
+/// blocks), and [`DensityScreen::SixPair`] / [`DensityScreen::FourPairK`]
+/// look up one orientation only, so the table must bound both. For a
+/// symmetric `D` it is [`build_d_max_shell`] bit for bit.
+pub(crate) fn build_d_max_shell_symmetrized(prep: &PreparedBasis, d: &Array2<f64>) -> Array2<f64> {
+    let mut t = build_d_max_shell(prep, d);
+    let nsh = t.nrows();
+    for a in 0..nsh {
+        for b in 0..a {
+            let m = t[(a, b)].max(t[(b, a)]);
+            t[(a, b)] = m;
+            t[(b, a)] = m;
+        }
+    }
+    t
+}
+
+/// The screened canonical bra pairs: `(s1, s2)`, `s2 <= s1`, with
+/// `Q(s1, s2) > thresh / (max Q · max_d)`, where `max_d` is the largest
+/// entry of the density key's table. A dropped pair has
+/// `Q12 · Q34 · dmax ≤ Q12 · max Q · max_d ≤ thresh` for every ket, so the
+/// per-candidate screen would drop all of its quartets anyway. Shared by
+/// every direct walk (`DirectJK`, `DirectJ`, `DirectK`).
+pub(crate) fn screened_canonical_bra_pairs(
+    q_table: &Array2<f64>,
+    max_d: f64,
+    thresh: f64,
+) -> Vec<(usize, usize)> {
+    let max_q: f64 = q_table.iter().cloned().fold(0.0f64, f64::max);
+    let bra_thresh = if max_q > 0.0 {
+        thresh / (max_q * max_d.max(1e-30))
+    } else {
+        thresh
+    };
+    let nsh = q_table.nrows();
+    let mut pairs = Vec::new();
+    for s1 in 0..nsh {
+        for s2 in 0..=s1 {
+            if q_table[(s1, s2)] > bra_thresh {
+                pairs.push((s1, s2));
+            }
+        }
+    }
+    pairs
 }
 
 /// The canonical (s1,s2) bra-pair work list `{(s1,s2) : 0<=s2<=s1<nsh}`,

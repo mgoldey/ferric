@@ -103,18 +103,26 @@ impl<'a> JBuilder for DirectJ<'a> {
         if let Some(computed) = self.build_rotated(d, j)? {
             return Ok(computed);
         }
-        use crate::quartet_scatter::{scatter_bra_pair, DensityScreen, JkDigest, JkMode, PairSpec};
+        use crate::quartet_scatter::{
+            build_d_max_shell_symmetrized, scatter_bra_pair, screened_canonical_bra_pairs,
+            DensityScreen, JkDigest, JkMode, PairSpec,
+        };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let nsh = self.prep.nshells();
         let dims = self.prep.shell_dims();
         let offs = self.prep.shell_offsets();
-        let max_d = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
         let thresh = self.thresh;
         let computed_quartets = AtomicUsize::new(0);
 
-        let max_q: f64 = self.bounds.q.iter().cloned().fold(0.0f64, f64::max);
-        let bra_thresh = if max_q > 0.0 { thresh / max_q } else { thresh };
+        // The shell-pair Häser-Ahlrichs screen of the combined builder
+        // (`DensityScreen::SixPair`, a valid key for J: it includes the
+        // `d12`/`d34` pairings J reads) on the symmetrized table, and the
+        // same bra-pair prefilter (`screened_canonical_bra_pairs`, which
+        // includes `max_d`; the former `thresh / max Q` omitted it and so
+        // dropped bra pairs the per-quartet screen keeps whenever
+        // `max|D| > 1`).
+        let d_max_shell = build_d_max_shell_symmetrized(self.prep, d);
+        let max_d = d_max_shell.iter().cloned().fold(0.0f64, f64::max);
         let q_table = &self.bounds.q;
         // CSB `M` table when `[scf] screening = "csb"` selected it; `None`
         // (the default) leaves the hot loop on plain Schwarz, byte-identical.
@@ -135,14 +143,7 @@ impl<'a> JBuilder for DirectJ<'a> {
         // memory; grouping ~n_pairs/1024 pairs per task amortizes ket-loop
         // load imbalance across rayon's dynamic scheduling (same structure as
         // `rhf::build_jk` / DirectJK).
-        let mut shell_pairs: Vec<(usize, usize)> = Vec::new();
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                if q_table[(s1, s2)] > bra_thresh {
-                    shell_pairs.push((s1, s2));
-                }
-            }
-        }
+        let shell_pairs = screened_canonical_bra_pairs(q_table, max_d, thresh);
         // MPI rank striping (see `ParallelContext::stripe` doc; size == 1 is a no-op).
         let shell_pairs: Vec<(usize, usize)> = self.ctx.stripe(shell_pairs);
 
@@ -174,7 +175,7 @@ impl<'a> JBuilder for DirectJ<'a> {
         let nbf = prep.nbasis();
 
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
-        let screen = DensityScreen::Global(max_d);
+        let screen = DensityScreen::SixPair(&d_max_shell);
         // Accumulate into a rank-LOCAL partial rather than straight onto `j`, so
         // the MPI reduction below acts only on this rank's contribution. `j` is
         // an ACCUMULATE-onto buffer (`grouped_deterministic_sum` adds to prior
