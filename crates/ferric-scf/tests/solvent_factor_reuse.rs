@@ -210,3 +210,41 @@ fn esp_at_points_matches_libint_per_point() {
     eprintln!("esp batched vs libint: worst |dV| = {worst:.3e} (bar {bar:.3e})");
     assert!(worst <= bar, "worst |dV| {worst:e} > bar {bar:e}");
 }
+
+/// Timing probe (not a correctness gate): `esp_at_points` (batched kernel)
+/// against the libint-per-point route it replaced, in one binary, on
+/// benzene/cc-pVDZ at 10^4 points. Run with
+/// `cargo test --release --test solvent_factor_reuse -- --ignored esp_timing --nocapture`
+/// under RAYON_NUM_THREADS=6.
+#[test]
+#[ignore = "timing probe"]
+fn esp_timing_benzene_10k_points() {
+    let mol = Molecule::load_xyz(
+        ferric_testkit::paths::workspace_root()
+            .join("testdata/molecules/benzene.xyz")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let prep = prep_for(&mol, "cc-pvdz");
+    let d = test_density(prep.nbasis(), 1.0);
+    let pts: Vec<[f64; 3]> = (0..10_000)
+        .map(|i| {
+            let t = i as f64 * 0.618_033_988_75 * std::f64::consts::TAU;
+            let z = 1.0 - 2.0 * (i as f64 + 0.5) / 10_000.0;
+            let r = 7.0 + 3.0 * ((i % 7) as f64 / 7.0);
+            let s = (1.0 - z * z).sqrt();
+            [r * s * t.cos(), r * s * t.sin(), r * z]
+        })
+        .collect();
+    for rep in 0..3 {
+        let t0 = std::time::Instant::now();
+        let a = ferric_scf::properties::esp_at_points(&mol, &prep, &d, &pts).unwrap();
+        let t_new = t0.elapsed().as_secs_f64();
+        let t0 = std::time::Instant::now();
+        let b = ferric_pcm::potential::electron_potential_libint(&prep, &d, &pts).unwrap();
+        let t_old = t0.elapsed().as_secs_f64();
+        assert_eq!(a.len(), b.len());
+        eprintln!("esp_timing rep {rep}: batched {t_new:.3} s, libint-per-point {t_old:.3} s, ratio {:.2}", t_old / t_new);
+    }
+}
