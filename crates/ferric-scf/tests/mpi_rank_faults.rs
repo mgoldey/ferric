@@ -642,10 +642,11 @@ fn mpi_rank_faults_the_cphf_block_on_one_rank_fails_or_agrees_every_rank() {
         narrow.three_index_budget_bytes = 40_000;
     }
     let hess = h::rhf_hessian(&world, &closed, &cp, op, &cb, &rhf, &narrow).unwrap();
-    let sum = hess.iter().sum::<f64>();
+    // ‖H‖² (the plain sum is ~0 by translational invariance).
+    let sum = hess.iter().map(|x| x * x).sum::<f64>();
     let (hi, lo) = world.all_reduce_extremes(sum);
     eprintln!(
-        "[cphf-block] rank {}/{}: sum(H) = {sum:.15} (spread {:.1e})",
+        "[cphf-block] rank {}/{}: |H|^2 = {sum:.15} (spread {:.1e})",
         world.rank,
         world.size,
         hi - lo
