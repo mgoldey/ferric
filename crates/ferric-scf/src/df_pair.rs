@@ -76,6 +76,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::for_each_with_engine;
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::pair_screen::keeps_shell_pair;
 use ndarray::{Array2, Array3};
@@ -559,7 +560,7 @@ fn fill_lower(
     for_each_with_engine(
         parallel,
         shells.1 - shells.0,
-        || Engine::new_3center(op, obs, dfbs, 1e-14),
+        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
         |eng, idx| -> Result<(), FerricError> {
             let s1 = shells.0 + idx;
             let (n1, m0) = (dims[s1], offs[s1]);

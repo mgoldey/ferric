@@ -36,6 +36,7 @@
 
 use crate::basis_bridge::PreparedBasis;
 use crate::engine::Engine;
+use crate::engine_pool::DF_ERI_PRECISION;
 use crate::operator::Operator;
 use ferric_core::FerricError;
 use ndarray::Array2;
@@ -246,7 +247,7 @@ pub fn fill_eri3_pairs_with<T: Copy + Send + Sync>(
     let filled = crate::engine_pool::for_each_with_engine(
         true,
         dfbs.nshells(),
-        || Engine::new_3center(op, obs, dfbs, 1e-14),
+        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
         |eng, sp| -> Result<(), FillStop> {
             let (pbase, np) = (offs_df[sp], dims_df[sp]);
             if pbase + np <= p0 || pbase >= p1 {

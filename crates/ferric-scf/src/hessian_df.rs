@@ -140,6 +140,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine::Engine;
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::coulomb_metric_2c;
@@ -713,7 +714,7 @@ fn first_derivative_3c(
     let n3 = 3 * natoms;
     let (nbf, naux) = (obs.nbasis(), fit.dfbs.nbasis());
     let dfbs = &fit.dfbs;
-    Engine::new_3center_deriv(fit.op, obs, dfbs, 1e-14)?;
+    Engine::new_3center_deriv(fit.op, obs, dfbs, DF_ERI_PRECISION)?;
     let mut dx = Array2::<f64>::zeros((n3, naux));
     let mut j1 = Array2::<f64>::zeros((n3, nbf * nbf));
     let shells: Vec<usize> = (0..dfbs.nshells()).collect();
@@ -722,7 +723,7 @@ fn first_derivative_3c(
             .par_iter()
             .map_init(
                 || {
-                    Engine::new_3center_deriv(fit.op, obs, dfbs, 1e-14)
+                    Engine::new_3center_deriv(fit.op, obs, dfbs, DF_ERI_PRECISION)
                         .expect("3-center deriv engine (pre-validated)")
                 },
                 |eng, &sp| shell_partial_3c(eng, obs, dfbs, sp, d, c, n3),
@@ -801,7 +802,7 @@ fn first_derivative_2c(
     let n3 = 3 * natoms;
     let dfbs = &fit.dfbs;
     let naux = dfbs.nbasis();
-    Engine::new_2center_deriv(fit.metric_op, dfbs, 1e-14)?;
+    Engine::new_2center_deriv(fit.metric_op, dfbs, DF_ERI_PRECISION)?;
     let mut vc = Array2::<f64>::zeros((n3, naux));
     let shells: Vec<usize> = (0..dfbs.nshells()).collect();
     for chunk in shells.chunks(MAX_CHUNK) {
@@ -809,7 +810,7 @@ fn first_derivative_2c(
             .par_iter()
             .map_init(
                 || {
-                    Engine::new_2center_deriv(fit.metric_op, dfbs, 1e-14)
+                    Engine::new_2center_deriv(fit.metric_op, dfbs, DF_ERI_PRECISION)
                         .expect("2-center deriv engine (pre-validated)")
                 },
                 |eng, &sp| shell_partial_2c(eng, dfbs, sp, c, n3),

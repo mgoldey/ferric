@@ -47,6 +47,7 @@
 //! sets), exactness will instead demand radii that track the molecular
 //! DIAMETER. These predictions differ, so the sweep can distinguish them.
 
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_scf::PreparedAux;
 use ndarray::{s, Array2, Array3, ArrayView2, Axis, CowArray, Ix2, ShapeBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -931,11 +932,14 @@ fn eval_metric_blocks(
     use rayon::prelude::*;
     let dims_df = dfbs.shell_dims();
     let nsh = dfbs.nshells();
-    Engine::new_2center(op, dfbs, 1e-14)?;
+    Engine::new_2center(op, dfbs, DF_ERI_PRECISION)?;
     let blocks: Vec<Array2<f64>> = need
         .par_iter()
         .map_init(
-            || Engine::new_2center(op, dfbs, 1e-14).expect("2-center engine (pre-validated)"),
+            || {
+                Engine::new_2center(op, dfbs, DF_ERI_PRECISION)
+                    .expect("2-center engine (pre-validated)")
+            },
             |eng, &(sp, sq)| {
                 let (np, nq) = (dims_df[sp], dims_df[sq]);
                 let vals = eng.compute_eri2(dfbs, sp, sq);
@@ -2873,8 +2877,8 @@ fn eval_batch(ctx: &BatchCtx<'_>, is: &[usize], fill: FillFn) -> BatchOut {
     let naux = dfbs.nbasis();
     let dims_df = dfbs.shell_dims();
     let offs_df = dfbs.shell_offsets();
-    let mut eng =
-        Engine::new_3center(ctx.op, obs, dfbs, 1e-14).expect("3-center engine (pre-validated)");
+    let mut eng = Engine::new_3center(ctx.op, obs, dfbs, DF_ERI_PRECISION)
+        .expect("3-center engine (pre-validated)");
     let mut tm = BatchTimers::default();
     let (mut n_triples, mut n_skipped) = (0u64, 0u64);
     let p_shells = sorted_union(is.iter().map(|&i| ctx.aux_ext[i].iter().copied()));
@@ -3402,7 +3406,7 @@ fn run_aux_tasks(
             .par_iter()
             .map_init(
                 || AuxWorker {
-                    eng: Engine::new_3center(ctx.op, ctx.obs, dfbs, 1e-14)
+                    eng: Engine::new_3center(ctx.op, ctx.obs, dfbs, DF_ERI_PRECISION)
                         .expect("3-center engine (pre-validated)"),
                     slab: Vec::new(),
                     s_start: vec![usize::MAX; nsh],
@@ -4063,7 +4067,7 @@ fn strips_and_metric(
                 dcfg.batch_merge
             )));
         }
-        Engine::new_3center(op, obs, dfbs, 1e-14)?; // surface construction errors serially
+        Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?; // surface construction errors serially
         schwarz_triple_factors(op, obs, dfbs, spaces, dcfg.schwarz_skip)
     });
     let qpair = agree_on_stripe(dcfg, "the pre-flight and the 3-index set-up", qpair)?;
@@ -5237,7 +5241,7 @@ pub fn assemble_boo_direct(
     // slab ALL aux shells under the scratch budget (full aux rows — the
     // global whitening below is exact, not domain-truncated)
     let mut boo = Array2::<f64>::zeros((naux, cols.len()));
-    let mut eng = Engine::new_3center(op, obs, dfbs, 1e-14)?;
+    let mut eng = Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?;
     let per_func = nuf.max(1) * nuf.max(1) * 8;
     let max_funcs = (dcfg.scratch_budget_bytes / per_func).max(1);
     let nsh_df = dfbs.nshells();
@@ -5328,7 +5332,7 @@ fn vdd_for_domain(
     d: usize,
 ) -> Result<Array2<f64>, FerricError> {
     let dims_df = dfbs.shell_dims();
-    let mut eng = Engine::new_2center(op, dfbs, 1e-14)?;
+    let mut eng = Engine::new_2center(op, dfbs, DF_ERI_PRECISION)?;
     let mut loc_off = Vec::with_capacity(dsh.len());
     let mut acc = 0usize;
     for &sh in dsh {
@@ -5400,7 +5404,7 @@ fn avv_for_group(
         p_loc[f] = k;
     }
     let mut avv = Array3::<f64>::zeros((d, nu, nu));
-    let mut eng = Engine::new_3center(op, obs, dfbs, 1e-14)?;
+    let mut eng = Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?;
     let per_func = nvf.max(1) * nvf.max(1) * 8;
     let max_funcs = (budget_bytes / per_func).max(1);
     let mut slab_start = 0usize;
@@ -5499,7 +5503,7 @@ pub fn assemble_pp_fitted_direct(
     }
     let mut group_list: Vec<(Vec<usize>, Vec<usize>)> = dom_groups.into_iter().collect();
     group_list.sort_unstable_by_key(|(_, pxs)| pxs[0]);
-    Engine::new_3center(op, obs, dfbs, 1e-14)?; // surface construction errors serially
+    Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?; // surface construction errors serially
     let n_workers = rayon::current_num_threads()
         .max(1)
         .min(group_list.len().max(1));
@@ -6553,7 +6557,7 @@ mod stage_b_tests {
             cv,
         } = *f;
         let (dobs, oobs) = (obs.shell_dims(), obs.shell_offsets());
-        let mut eng = Engine::new_3center(op, obs, dfbs, 1e-14).unwrap();
+        let mut eng = Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION).unwrap();
         let (mut n_dropped, mut n_looser, mut worst) = (0usize, 0usize, 0.0f64);
         for sp in 0..dfbs.nshells() {
             let np = dfbs.shell_dims()[sp];

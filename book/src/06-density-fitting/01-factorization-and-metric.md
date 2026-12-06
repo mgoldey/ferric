@@ -103,7 +103,7 @@ for any operator, Coulomb or not. Here is its serial branch, with line
 comments added (the parallel branch over shells is removed):
 
 ```rust
-let mut eng = Engine::new_2center(op, dfbs, 1e-14)?;   // (P|w|Q) engine for op
+let mut eng = Engine::new_2center(op, dfbs, DF_ERI_PRECISION)?; // (P|w|Q) engine for op
 for sp in 0..nsh {
     for sq in 0..=sp {                                 // unique shell pairs P >= Q
         let block = eng.compute_eri2(dfbs, sp, sq);

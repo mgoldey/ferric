@@ -11,6 +11,7 @@ use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
 use ferric_scf::response_jk::ResponseJk;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -752,7 +753,7 @@ pub(crate) fn ri_response_gradient_channels(
         // Surface any engine-construction error up front (serial, cheap) so the
         // per-worker rebuilds inside for_each_init cannot fail for the same args
         // (mirrors ferric_integrals::threeindex::eri3_tensor).
-        Engine::new_3center_deriv(op, obs, dfbs, 1e-14)?;
+        Engine::new_3center_deriv(op, obs, dfbs, DF_ERI_PRECISION)?;
 
         // Axis: aux shells `sp`. Each sp is independent (own g3c slab, own deriv
         // engine call) and produces a (natoms, 3) partial. Reduction must not use
@@ -769,7 +770,7 @@ pub(crate) fn ri_response_gradient_channels(
             .into_par_iter()
             .map_init(
                 || {
-                    Engine::new_3center_deriv(op, obs, dfbs, 1e-14)
+                    Engine::new_3center_deriv(op, obs, dfbs, DF_ERI_PRECISION)
                         .expect("3-center deriv engine (pre-validated)")
                 },
                 |eng3d, sp| {
@@ -914,7 +915,7 @@ pub(crate) fn ri_response_gradient_channels(
         let sh2at_df = dfbs.shell_to_atom();
         let natoms = mol.atoms.len();
 
-        Engine::new_2center_deriv(op, dfbs, 1e-14)?;
+        Engine::new_2center_deriv(op, dfbs, DF_ERI_PRECISION)?;
 
         // Axis: aux shell `sp` (outer loop of the sp>=sq triangle). Same
         // par-map + sp-ordered collect + serial fold discipline as the 3c block
@@ -924,7 +925,7 @@ pub(crate) fn ri_response_gradient_channels(
             .into_par_iter()
             .map_init(
                 || {
-                    Engine::new_2center_deriv(op, dfbs, 1e-14)
+                    Engine::new_2center_deriv(op, dfbs, DF_ERI_PRECISION)
                         .expect("2-center deriv engine (pre-validated)")
                 },
                 |eng2d, sp| {

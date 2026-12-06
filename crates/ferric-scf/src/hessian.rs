@@ -211,6 +211,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::{deriv2_pair_index, Engine};
 use ferric_integrals::engine_pool::EnginePool;
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::{Operator, OperatorKind};
 use ndarray::{s, Array1, Array2, ArrayView2};
@@ -1666,8 +1667,8 @@ fn ri_engine_check(
             ))
         };
         let dfbs = crate::df_gradient::aux_basis(mol, &name).map_err(fail)?;
-        Engine::new_3center_deriv(op, prep, &dfbs, 1e-14).map_err(fail)?;
-        Engine::new_2center_deriv(op, &dfbs, 1e-14).map_err(fail)?;
+        Engine::new_3center_deriv(op, prep, &dfbs, DF_ERI_PRECISION).map_err(fail)?;
+        Engine::new_2center_deriv(op, &dfbs, DF_ERI_PRECISION).map_err(fail)?;
         if exchange {
             conditioning = Some(match gate {
                 MetricGate::Auto => crate::hessian_df::probe_exchange_metric(&dfbs, op)?,

@@ -287,6 +287,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine::Engine;
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::coulomb_metric_2c;
@@ -1171,7 +1172,7 @@ fn first_derivative_3c(
     let (n, naux, m) = (obs.nbasis(), fit.dfbs.nbasis(), x.ncols());
     let m2 = m * m;
     let dfbs = &fit.dfbs;
-    Engine::new_3center_deriv(fit.op, obs, dfbs, 1e-14)?;
+    Engine::new_3center_deriv(fit.op, obs, dfbs, DF_ERI_PRECISION)?;
     let mut lx = Array2::<f64>::zeros((n3, naux * m2));
     let mut k1 = Array2::<f64>::zeros((n3, if with_k1 { n * n } else { 0 }));
     let shells: Vec<usize> = (0..dfbs.nshells()).collect();
@@ -1180,7 +1181,7 @@ fn first_derivative_3c(
             .par_iter()
             .map_init(
                 || {
-                    Engine::new_3center_deriv(fit.op, obs, dfbs, 1e-14)
+                    Engine::new_3center_deriv(fit.op, obs, dfbs, DF_ERI_PRECISION)
                         .expect("3-center deriv engine (pre-validated)")
                 },
                 |eng, &sp| shell_partial(eng, obs, dfbs, sp, x, chat, n3, with_k1, mutants),
@@ -1303,7 +1304,7 @@ fn first_derivative_2c(fit: &Fit, natoms: usize) -> Result<Array3<f64>, FerricEr
     let n3 = 3 * natoms;
     let dfbs = &fit.dfbs;
     let naux = dfbs.nbasis();
-    Engine::new_2center_deriv(fit.metric_op, dfbs, 1e-14)?;
+    Engine::new_2center_deriv(fit.metric_op, dfbs, DF_ERI_PRECISION)?;
     let (dims, offs, at) = (
         dfbs.shell_dims().to_vec(),
         dfbs.shell_offsets().to_vec(),
@@ -1317,7 +1318,7 @@ fn first_derivative_2c(fit: &Fit, natoms: usize) -> Result<Array3<f64>, FerricEr
             .par_iter()
             .map_init(
                 || {
-                    Engine::new_2center_deriv(fit.metric_op, dfbs, 1e-14)
+                    Engine::new_2center_deriv(fit.metric_op, dfbs, DF_ERI_PRECISION)
                         .expect("2-center deriv engine (pre-validated)")
                 },
                 |eng, &sp| {
