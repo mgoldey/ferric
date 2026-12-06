@@ -604,8 +604,11 @@ impl CholeskyFactor {
             return Ok(b);
         }
         // Row-major (k, n) Bᵀ is column-major (n, k) B, ldb = n.
+        let t_c = crate::timing::Stage::start("chol:solve-copy-in");
         let mut bt: Vec<f64> = b.t().iter().copied().collect();
         drop(b);
+        t_c.end();
+        let t_c = crate::timing::Stage::start("chol:solve-dpotrs");
         let (n_i, k_i) = (n as c_int, k as c_int);
         let uplo: c_char = b'U' as c_char;
         let mut info: c_int = 0;
@@ -626,9 +629,13 @@ impl CholeskyFactor {
                 "CholeskyFactor::solve: dpotrs_ info={info}"
             )));
         }
+        t_c.end();
+        let t_c = crate::timing::Stage::start("chol:solve-copy-out");
         let xt = Array2::from_shape_vec((k, n), bt)
             .map_err(|e| FerricError::Lapack(format!("CholeskyFactor::solve: reshape: {e}")))?;
-        Ok(xt.t().as_standard_layout().into_owned())
+        let x = xt.t().as_standard_layout().into_owned();
+        t_c.end();
+        Ok(x)
     }
 }
 

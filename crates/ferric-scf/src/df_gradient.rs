@@ -1001,6 +1001,7 @@ fn df_jk_gradient_core(
                 lam.iter().all(|&l| l >= tau_g)
             }
         };
+        let t_f = ferric_core::timing::Stage::start("dfg:metric-chol-factor");
         let full_rank_factor = if keeps_every_mode && !dfg_force_eigen_route() {
             with_blas_threads(opt_in_blas_threads(), || {
                 ferric_core::linalg::CholeskyFactor::new(&v)
@@ -1009,16 +1010,32 @@ fn df_jk_gradient_core(
         } else {
             None
         };
+        t_f.end();
         if let Some(chol) = full_rank_factor {
             DFG_CHOLESKY_ROUTES.with(|c| c.set(c.get() + 1));
             let mut s = Array2::<f64>::zeros((naux, naux));
             for ((_, alpha), l) in factors.iter().zip(ls.drain(..)) {
+                if ferric_core::timing::enabled() {
+                    eprintln!(
+                        "[timing] dfg:metric-solve dims naux {} rhs {} channels {} serial-blas {}",
+                        l.nrows(),
+                        l.ncols(),
+                        factors.len(),
+                        with_blas_threads(opt_in_blas_threads(), || {
+                            ferric_core::blas_threads::current_blas_threads()
+                        })
+                    );
+                }
+                let t_s = ferric_core::timing::Stage::start("dfg:metric-solve");
                 let gam = with_blas_threads(opt_in_blas_threads(), || chol.solve(l))
                     .map_err(|e| {
                         FerricError::Lapack(format!("DF-K gradient: metric solve failed: {e}"))
                     })?;
+                t_s.end();
                 // S += α Γ Γᵀ (lower triangle).
+                let t_s = ferric_core::timing::Stage::start("dfg:metric-syrk");
                 syrk_lower_accumulate(*alpha, &gam, &mut s);
+                t_s.end();
                 gammas.push(gam);
             }
             for k in 0..naux {
