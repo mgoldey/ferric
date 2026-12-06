@@ -73,6 +73,35 @@ pub(crate) fn fold_in_order<C, T>(
     fold_in_order_with(items, serial, out_bytes, || (), |_, c| f(c), fold);
 }
 
+/// How many chunks of an XC derivative pass are live at once: `cap` (the
+/// thread count, or a caller's lower cap), never more than `nchunks`, and
+/// never more than `remaining` holds at `per_chunk` bytes each (at least one:
+/// the caller has checked that ONE chunk fits). The budget's share never
+/// reads the thread count, so no thread count turns a fitting job into a
+/// refusal; the chunks are reduced in order, so the result does not depend on
+/// the width. A budget that admits one chunk where `min(cap, nchunks) > 1`
+/// could run is reported ([`ferric_core::memory::warn_width_collapsed`]).
+pub(crate) fn live_chunk_width(
+    what: &'static str,
+    remaining: usize,
+    per_chunk: usize,
+    nchunks: usize,
+    cap: usize,
+) -> usize {
+    let full = cap.max(1).min(nchunks.max(1));
+    let by_budget = (remaining / per_chunk.max(1)).max(1);
+    if by_budget == 1 && full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            what,
+            1,
+            full,
+            remaining,
+            "one XC-derivative chunk at a time (the result is unchanged)",
+        );
+    }
+    full.min(by_budget)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +123,28 @@ mod tests {
                 pool.install(|| fold_in_order(&items, false, out_bytes, |x| *x, |x| acc.push(x)));
                 assert_eq!(acc, reference, "threads {threads}, out_bytes {out_bytes}");
             }
+        }
+    }
+
+    /// The width follows the cap, the chunk count and the budget; a budget
+    /// that admits one chunk of several is reported, a single-thread run is
+    /// not (nothing is lost). Mutation-tested: dropping the report fails here.
+    #[test]
+    fn live_chunk_width_is_capped_by_the_budget_and_reports_a_collapse() {
+        use ferric_core::memory::width_collapse_was_reported as seen;
+        assert_eq!(live_chunk_width("xc_fold test ample", 1000, 10, 50, 6), 6);
+        assert_eq!(live_chunk_width("xc_fold test few chunks", 1000, 10, 3, 6), 3);
+        assert_eq!(live_chunk_width("xc_fold test partial", 35, 10, 50, 6), 3);
+        assert!(!seen("xc_fold test partial"));
+        assert_eq!(live_chunk_width("xc_fold test collapse", 15, 10, 50, 6), 1);
+        assert!(seen("xc_fold test collapse"));
+        assert_eq!(live_chunk_width("xc_fold test one thread", 15, 10, 50, 1), 1);
+        assert!(!seen("xc_fold test one thread"));
+        // The budget share never reads the thread count: more threads, same
+        // budget, never fewer than one chunk and never a refusal.
+        for cap in [1, 2, 6, 64] {
+            let w = live_chunk_width("xc_fold test caps", 35, 10, 50, cap);
+            assert_eq!(w, cap.min(3), "cap {cap}");
         }
     }
 

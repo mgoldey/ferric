@@ -535,10 +535,13 @@ impl KXcStressResponse for GridXc<'_> {
             ),
             per_chunk,
         )?;
-        let par = rayon::current_num_threads()
-            .max(1)
-            .min(self.max_live_chunks.unwrap_or(usize::MAX).max(1))
-            .min((led.remaining() / per_chunk.max(1)).max(1));
+        let par = crate::xc_fold::live_chunk_width(
+            "k-point XC stress chunks",
+            led.remaining(),
+            per_chunk,
+            points.len().div_ceil(chunk_points),
+            rayon::current_num_threads().min(self.max_live_chunks.unwrap_or(usize::MAX)),
+        );
         led.reserve(
             &format!("k-point XC stress chunks ({par} x {chunk_points} points)"),
             per_chunk.saturating_mul(par),
