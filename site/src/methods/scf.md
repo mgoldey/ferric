@@ -810,6 +810,23 @@ iterations: RIJCOSX takes 365 s wall (median of 3; 5.5 cores busy, 2.5 GB
 peak RSS), and RI-JK takes 31 s (7.7 GB). The two energies differ by 1.9e-4 Ha.
 The COSX kernel is 93% of the exchange build.
 
+**Generally contracted bases.** cc-pVXZ stores its contraction columns as
+separate shells over one exponent list, so the COSX kernel used to recompute
+the shared primitive pairs once per column. The kernel now runs on the
+contraction-rotated shells of `gc_rotation` (fewer primitives per column) and
+transforms back; unscreened the result is unchanged to round-off. C12H26 /
+cc-pVDZ RIJCOSX, 6 threads, one run each: the exchange kernel takes 10.3 s
+per SCF-grid build against 17.9 s unrotated, the final-grid pass 21.7 s
+against 37.9 s, and the whole run 72 s against 173 s (the rotated run also
+converged in 4 COSX iterations instead of 7; see below). On a segmented basis
+(def2) nothing changes.
+
+**Convergence plateau.** With the unrotated pair screen, C12H26 / cc-pVDZ
+RIJCOSX stalled at `dp_max` 1.5e-5, 1.4e-5, 1.0e-5 for three iterations
+before passing the 1e-5 gate; the unscreened build (`cosx_screen_thresh =
+0.0`) converged in 4, with f32 or f64 RI-J alike. The stall comes from the
+density-dependent pair screen, not from the grid or from f32 RI-J.
+
 **Energy error against exact exchange:**
 
 | Builder | System / basis | Error |

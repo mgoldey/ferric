@@ -222,7 +222,10 @@ fn boys_table() -> &'static BoysTable {
 /// table node instead of the full series.
 #[inline]
 fn boys_tabulated(tab: &BoysTable, nmax: usize, t: f64, out: &mut [f64], stride: usize) {
-    let expt = (-t).exp();
+    // `e^{-T}` enters only the recursions to and from `F_0`; at `nmax = 0`
+    // (every s-s primitive pair) neither runs, so it is not evaluated. The
+    // values are unchanged bit for bit.
+    let expt = if nmax > 0 { (-t).exp() } else { 0.0 };
     if t < BOYS_T_SWITCH {
         let k = (t * BOYS_INV_H + 0.5) as usize;
         let neg_delta = k as f64 * BOYS_H - t;
@@ -693,6 +696,22 @@ impl Md3c1e {
     /// `l = 1` shell; every shell dimension is cross-checked against
     /// `prep.shell_dims()` so the AO layout provably matches libint2's.
     pub fn new(prep: &PreparedBasis) -> Result<Self, FerricError> {
+        Self::build(prep, false)
+    }
+
+    /// [`Md3c1e::new`] for a basis whose contractions are NOT unit-normalized
+    /// (libint renormalizes every contraction it is given; the bundled basis
+    /// sets are normalized at load time, so [`Md3c1e::new`] uses their
+    /// coefficients as stored). Each contraction is scaled by `s(c)^{-1/2}`,
+    /// `s` its self-overlap over unit primitives — the function libint
+    /// evaluates. For the rotated shells of
+    /// [`crate::contraction_rotation::RotatedBasis`], whose `T` is defined
+    /// against libint-normalized functions.
+    pub fn new_renormalized(prep: &PreparedBasis) -> Result<Self, FerricError> {
+        Self::build(prep, true)
+    }
+
+    fn build(prep: &PreparedBasis, renormalize: bool) -> Result<Self, FerricError> {
         let dims = prep.shell_dims();
         let offs = prep.shell_offsets();
         let mut shells = Vec::with_capacity(prep.nshells());
@@ -723,11 +742,17 @@ impl Md3c1e {
                     "md3c1e: shell {s} exponent/coefficient length mismatch"
                 )));
             }
+            let scale = if renormalize {
+                crate::contraction_rotation::contraction_scale(sh.l, sh.exponents, sh.coefficients)
+                    .map_err(|e| FerricError::Basis(format!("md3c1e: shell {s}: {e}")))?
+            } else {
+                1.0
+            };
             let coefs = sh
                 .exponents
                 .iter()
                 .zip(sh.coefficients)
-                .map(|(&a, &c)| c * prim_norm(a, l))
+                .map(|(&a, &c)| c * scale * prim_norm(a, l))
                 .collect();
             shells.push(ShellData {
                 l,
@@ -776,6 +801,12 @@ impl Md3c1e {
     /// Angular momentum of shell `s`.
     pub fn shell_l(&self, s: usize) -> usize {
         self.shells[s].l
+    }
+    /// Primitives of shell `s` with a non-zero contraction coefficient (the
+    /// ones whose primitive pairs survive [`PRIM_SCREEN`]'s `pref = 0` test);
+    /// a diagnostic for primitive-pair work counts.
+    pub fn shell_nprim(&self, s: usize) -> usize {
+        self.shells[s].coefs.iter().filter(|&&c| c != 0.0).count()
     }
     /// Whether the AVX2+FMA code path is in use (runtime-detected).
     pub fn uses_fma(&self) -> bool {

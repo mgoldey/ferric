@@ -1246,7 +1246,15 @@ pub(crate) fn build_pluggable_k<'a, B: crate::screening::Bound + Sync>(
                     "k_builder = \"cosx\" supports the Coulomb operator only".into(),
                 ));
             }
-            let ck = crate::cosx_k::CosxK::new(ctx, mol, prep, cosx_cfg.clone(), ooc_budget)?;
+            // The kernel's contraction rotation follows the SCF's recorded
+            // `gc_rotation` (on these bounds) unless the COSX config fixes it.
+            let mut cfg = cosx_cfg.clone();
+            if cfg.gc_rotation.is_none() {
+                if let Some(b) = link_bound.gc_bounds() {
+                    cfg.gc_rotation = Some(b.gc.mode()?);
+                }
+            }
+            let ck = crate::cosx_k::CosxK::new(ctx, mol, prep, cfg, ooc_budget)?;
             Ok(Some(Box::new(ck) as Box<dyn KBuilder + 'a>))
         }
         Some(KBuilderKind::Direct) | None => Ok(None),
