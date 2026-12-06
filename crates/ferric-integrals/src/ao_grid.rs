@@ -189,8 +189,35 @@ pub struct LocatedShell<'a> {
     pub center: [f64; 3],
 }
 
+/// Highest angular momentum the grid evaluators implement (g, pure and
+/// Cartesian).
+pub const MAX_GRID_L: i32 = 4;
+
+/// Functions in the largest shell the grid evaluators fill (Cartesian g,
+/// `(l+1)(l+2)/2` at [`MAX_GRID_L`]): the size of every per-shell scratch
+/// buffer in this module.
+pub const MAX_SHELL_FUNCTIONS: usize = ((MAX_GRID_L + 1) * (MAX_GRID_L + 2) / 2) as usize;
+
+/// The first `nfunc` slots of a per-shell scratch buffer, or
+/// [`GtoEvalError::UnsupportedL`] when the shell does not fit (l above
+/// [`MAX_GRID_L`]). Never a slice-index panic.
+#[inline]
+fn shell_slot(
+    buf: &mut [f64; MAX_SHELL_FUNCTIONS],
+    l: i32,
+    nfunc: usize,
+) -> Result<&mut [f64], GtoEvalError> {
+    buf.get_mut(..nfunc).ok_or(GtoEvalError::UnsupportedL { l })
+}
+
 /// Build the flat list of basis functions in the same order as `PreparedBasis`
 /// (atom-major, shell-within-atom in basis-set order, function-within-shell).
+///
+/// Errors with [`GtoEvalError::UnsupportedL`] on a shell above
+/// [`MAX_GRID_L`]: every grid evaluator fed from this list would reject it
+/// anyway, and rejecting it here keeps callers that size per-shell buffers at
+/// [`MAX_SHELL_FUNCTIONS`] (ferric-dft, ferric-pbc) from overrunning them on a
+/// Cartesian h shell (21 functions).
 pub fn collect_shells<'a>(
     mol: &Molecule,
     bs: &'a BasisSet,
@@ -201,6 +228,9 @@ pub fn collect_shells<'a>(
             .for_element(atom.z)
             .ok_or(GtoEvalError::MissingElement { z: atom.z })?;
         for sh in shells {
+            if !(0..=MAX_GRID_L).contains(&sh.l) {
+                return Err(GtoEvalError::UnsupportedL { l: sh.l });
+            }
             out.push(LocatedShell {
                 l: sh.l,
                 pure: sh.pure,
@@ -2270,9 +2300,9 @@ impl AoEvalPlan {
         pts: &[[f64; 3]],
         mut sink: impl FnMut(usize, usize, &[f64]),
     ) -> Result<(), GtoEvalError> {
-        let mut buf = [0.0_f64; 15];
+        let mut buf = [0.0_f64; MAX_SHELL_FUNCTIONS];
         self.drive::<0>(active, pts, |k, g, sh, r, d| {
-            let v = &mut buf[..sh.nfunc];
+            let v = shell_slot(&mut buf, sh.l, sh.nfunc)?;
             shell_values(sh.l, sh.pure, r[0], d[0], d[1], d[2], v)?;
             sink(k, g, v);
             Ok(())
@@ -2287,10 +2317,10 @@ impl AoEvalPlan {
         pts: &[[f64; 3]],
         mut sink: impl FnMut(usize, usize, &[f64], &[[f64; 15]; 3]),
     ) -> Result<(), GtoEvalError> {
-        let mut buf = [0.0_f64; 15];
-        let mut gbuf = [[0.0_f64; 15]; 3];
+        let mut buf = [0.0_f64; MAX_SHELL_FUNCTIONS];
+        let mut gbuf = [[0.0_f64; MAX_SHELL_FUNCTIONS]; 3];
         self.drive::<1>(active, pts, |k, g, sh, r, d| {
-            let v = &mut buf[..sh.nfunc];
+            let v = shell_slot(&mut buf, sh.l, sh.nfunc)?;
             shell_values_and_grad(sh.l, sh.pure, r[0], r[1], d[0], d[1], d[2], v, &mut gbuf)?;
             sink(k, g, v, &gbuf);
             Ok(())
@@ -2305,11 +2335,11 @@ impl AoEvalPlan {
         pts: &[[f64; 3]],
         mut sink: impl FnMut(usize, usize, &[f64], &[[f64; 15]; 3], &[[f64; 15]; 9]),
     ) -> Result<(), GtoEvalError> {
-        let mut buf = [0.0_f64; 15];
-        let mut gbuf = [[0.0_f64; 15]; 3];
-        let mut hbuf = [[0.0_f64; 15]; 9];
+        let mut buf = [0.0_f64; MAX_SHELL_FUNCTIONS];
+        let mut gbuf = [[0.0_f64; MAX_SHELL_FUNCTIONS]; 3];
+        let mut hbuf = [[0.0_f64; MAX_SHELL_FUNCTIONS]; 9];
         self.drive::<2>(active, pts, |k, g, sh, r, d| {
-            let v = &mut buf[..sh.nfunc];
+            let v = shell_slot(&mut buf, sh.l, sh.nfunc)?;
             shell_values_grad_hess(sh.l, sh.pure, r, d, v, &mut gbuf, &mut hbuf)?;
             sink(k, g, v, &gbuf, &hbuf);
             Ok(())
@@ -2705,7 +2735,7 @@ pub fn eval_basis_on_grid(
     };
 
     if npts < PAR_GRID_POINT_THRESHOLD {
-        let mut shell_buf = [0.0f64; 10];
+        let mut shell_buf = [0.0f64; MAX_SHELL_FUNCTIONS];
         for ix in 0..grid.n_x {
             let x = grid.origin[0] + ix as f64 * hx;
             for iy in 0..grid.n_y {
@@ -2738,7 +2768,7 @@ pub fn eval_basis_on_grid(
     let (ox, oy, oz) = (grid.origin[0], grid.origin[1], grid.origin[2]);
 
     (0..npts).into_par_iter().try_for_each_init(
-        || [0.0f64; 10],
+        || [0.0f64; MAX_SHELL_FUNCTIONS],
         |shell_buf, g| -> Result<(), GtoEvalError> {
             let ix = g / (n_y * n_z);
             let rem = g % (n_y * n_z);
@@ -2767,12 +2797,11 @@ fn eval_point_into(
     x: f64,
     y: f64,
     z: f64,
-    shell_buf: &mut [f64; 10],
+    shell_buf: &mut [f64; MAX_SHELL_FUNCTIONS],
     mut write: impl FnMut(usize, f64),
 ) -> Result<(), GtoEvalError> {
     for (sh, &row_offset) in shells.iter().zip(shell_offsets) {
-        let n = num_functions(sh.l, sh.pure);
-        let buf = &mut shell_buf[..n];
+        let buf = shell_slot(shell_buf, sh.l, num_functions(sh.l, sh.pure))?;
         let dx = x - sh.center[0];
         let dy = y - sh.center[1];
         let dz = z - sh.center[2];
