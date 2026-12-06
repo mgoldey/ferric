@@ -99,8 +99,10 @@
 //! copy it is handed) on the budget left beside the resident `Bq`. The
 //! independent `(k, k')` block half transforms run in parallel, as many at
 //! once as the budget holds their scratch (never sized by the thread count),
-//! and are stored in the serial order; the MP2 energy sum stays one serial
-//! loop, so MP2 is bit-identical at any thread count.
+//! and are stored in the serial order. The MP2 energy is summed per
+//! `(ki, kj)` row in parallel and the rows folded in `(ki, kj)` order:
+//! deterministic at any thread count and width (the rounding of the fold
+//! differs from the old single running sum at the 1e-16 relative level).
 //!
 //! # Time reversal (dRPA)
 //!
@@ -940,40 +942,56 @@ pub fn kpoint_mp2(
                 Ok(())
             },
         )?;
-        for kj in 0..nk {
-            for ka in 0..nk {
-                let kb_true = k_combo(mesh, ki, (1, kj), (-1, ka));
-                let kb = if cfg.mutation == Some(KCorrMutation::KbIndex) {
-                    k_combo(mesh, ki, (-1, kj), (1, ka))
-                } else {
-                    kb_true
-                };
-                let (nva, nvb) = (nvir[ka], nvir[kb]);
-                if nvb != nvir[kb_true] {
-                    return Err(FerricError::General(
-                        "kpoint_mp2: KbIndex mutation needs a uniform nvir".into(),
-                    ));
-                }
-                let m = &v[kj * nk + ka];
-                let xm = &v[kj * nk + kb];
-                let (eoi, eoj, eva, evb) = (&r.eo[ki], &r.eo[kj], &r.ev[ka], &r.ev[kb]);
-                for i in 0..no {
-                    for a in 0..nva {
-                        for j in 0..no {
-                            for b in 0..nvb {
-                                let d = eoi[i] + eoj[j] - eva[a] - evb[b];
-                                let vv = m[(i * nva + a, b * no + j)];
-                                let xx = xm[(i * nvb + b, a * no + j)];
-                                let v2 = vv.norm_sqr();
-                                e_os += v2 / d;
-                                e_ss += (vv.conj() * (vv - xx)).re / d;
-                                e_dir += 2.0 * v2 / d;
+        // One (ki, kj) row of the energy sum per task, each summed from zero
+        // in the serial (ka, i, a, j, b) order and folded into the totals in
+        // (ki, kj) order: deterministic at any thread count (the fold order is
+        // fixed), not bitwise the single running sum it replaced (rounding).
+        ordered_fixed_window(
+            nk,
+            nk,
+            |kj| {
+                let (mut os, mut ss, mut dir) = (0.0_f64, 0.0_f64, 0.0_f64);
+                for ka in 0..nk {
+                    let kb_true = k_combo(mesh, ki, (1, kj), (-1, ka));
+                    let kb = if cfg.mutation == Some(KCorrMutation::KbIndex) {
+                        k_combo(mesh, ki, (-1, kj), (1, ka))
+                    } else {
+                        kb_true
+                    };
+                    let (nva, nvb) = (nvir[ka], nvir[kb]);
+                    if nvb != nvir[kb_true] {
+                        return Err(FerricError::General(
+                            "kpoint_mp2: KbIndex mutation needs a uniform nvir".into(),
+                        ));
+                    }
+                    let m = &v[kj * nk + ka];
+                    let xm = &v[kj * nk + kb];
+                    let (eoi, eoj, eva, evb) = (&r.eo[ki], &r.eo[kj], &r.ev[ka], &r.ev[kb]);
+                    for i in 0..no {
+                        for a in 0..nva {
+                            for j in 0..no {
+                                for b in 0..nvb {
+                                    let d = eoi[i] + eoj[j] - eva[a] - evb[b];
+                                    let vv = m[(i * nva + a, b * no + j)];
+                                    let xx = xm[(i * nvb + b, a * no + j)];
+                                    let v2 = vv.norm_sqr();
+                                    os += v2 / d;
+                                    ss += (vv.conj() * (vv - xx)).re / d;
+                                    dir += 2.0 * v2 / d;
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
+                Ok((os, ss, dir))
+            },
+            |_, (os, ss, dir)| {
+                e_os += os;
+                e_ss += ss;
+                e_dir += dir;
+                Ok(())
+            },
+        )?;
     }
     let nkf = nk as f64;
     let scale = if cfg.mutation == Some(KCorrMutation::NkNormalization) {
