@@ -267,6 +267,7 @@ pub mod stress;
 pub mod timing;
 pub mod ucorr;
 pub mod uhf;
+mod xc_fold;
 
 pub use dense_aft::{DenseAftEri, ExxDiv};
 pub use dft::{
