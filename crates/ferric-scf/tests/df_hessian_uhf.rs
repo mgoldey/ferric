@@ -786,8 +786,11 @@ fn uhf_df_gradient_seeded(
 fn fd_own_gradient(s: &Setup) -> Array2<f64> {
     let ca = s.uhf.mos_alpha.clone();
     let cb = s.uhf.mos_beta.clone().expect("β MOs");
-    fd_hessian_richardson(&s.mol, 2e-3, |m| uhf_df_gradient_seeded(m, s, &ca, &cb))
+    fd_hessian_richardson(&s.mol, H_OWN, |m| uhf_df_gradient_seeded(m, s, &ca, &cb))
 }
+
+/// Richardson step of [`fd_own_gradient`] (Bohr).
+const H_OWN: f64 = 2e-3;
 
 /// Agreement bar of the production Hessian with the Richardson FD of the own
 /// UHF DF gradient (SCF re-converged at every displaced geometry, to
@@ -848,6 +851,56 @@ fn check_full_with(
         p.response_asymmetry
     );
     miss
+}
+
+/// The FD reference above is only as smooth as the gradient it differences.
+/// Rounding noise `η` in the gradient reaches the Richardson FD as about
+/// `(4/3)·η/h_half + (1/3)·η/h ≈ 1.5 η / h` (`h` = [`H_OWN`], `h_half` = h/2),
+/// so the own-gradient tests need `η ≪ BAR_OWN · h / 1.5 ≈ 1.3e-11`; with a
+/// tenfold margin, `η ≤ 1.3e-12` Ha/Bohr. The DF-K gradient's full-rank
+/// Cholesky route (no metric mode dropped) must therefore agree with the
+/// eigenbasis route to that bar on the systems the FD tests difference.
+///
+/// MEASURED 2026-12-06 (release): with `Γ = V⁻¹ L` from an explicit Cholesky
+/// inverse, the gradient moved by 6.3e-11 (CH2 STO-3G RI-K) and 5.2e-11
+/// (NH2 STO-3G RI-JK) against origin/main, i.e. ~κ(V) ε max|g| (κ ≈ 3e7 for
+/// def2-universal-jkfit on these molecules), and the two own-gradient FD tests
+/// below missed by 5.8e-8 / 5.4e-8. Solving `V Γ = L` with the factor agrees
+/// with main to 9e-15 / 3e-15 and with the eigenbasis route alike.
+const ROUTE_NOISE_BAR: f64 = BAR_OWN * H_OWN / 1.5 / 10.0;
+
+fn check_gradient_routes(mol: &Molecule, j_aux: &str, k_aux: &str) {
+    if !has_deriv1() {
+        return;
+    }
+    let s = setup(mol, "sto-3g", j_aux, k_aux);
+    let ca = s.uhf.mos_alpha.clone();
+    let cb = s.uhf.mos_beta.clone().expect("β MOs");
+    let before = ferric_scf::df_gradient::dfg_cholesky_routes_for_test();
+    let chol = uhf_df_gradient_seeded(&s.mol, &s, &ca, &cb);
+    let mid = ferric_scf::df_gradient::dfg_cholesky_routes_for_test();
+    let eig = ferric_scf::df_gradient::with_dfg_eigen_route_for_test(|| {
+        uhf_df_gradient_seeded(&s.mol, &s, &ca, &cb)
+    });
+    let after = ferric_scf::df_gradient::dfg_cholesky_routes_for_test();
+    assert!(mid > before, "the default pass must take the Cholesky route");
+    assert_eq!(after, mid, "the forced pass must take the eigenbasis route");
+    let d = max_abs_diff(&chol, &eig);
+    eprintln!(
+        "J={j_aux:?}/K={k_aux:?}: max|g_chol - g_eigen| = {d:.2e} (max|g| {:.2e}, bar {ROUTE_NOISE_BAR:.1e})",
+        max_abs(&eig)
+    );
+    assert!(d < ROUTE_NOISE_BAR, "DF-K gradient routes differ by {d:.3e}");
+}
+
+#[test]
+fn dfk_gradient_cholesky_route_is_smooth_enough_for_the_fd_ch2_ri_k() {
+    check_gradient_routes(&ch2(), "", "def2-universal-jkfit");
+}
+
+#[test]
+fn dfk_gradient_cholesky_route_is_smooth_enough_for_the_fd_nh2_ri_jk() {
+    check_gradient_routes(&nh2(), "def2-universal-jkfit", "def2-universal-jkfit");
 }
 
 #[test]

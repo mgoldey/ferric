@@ -403,47 +403,13 @@ fn dfg_force_eigen_route() -> bool {
     DFG_FORCE_EIGEN_ROUTE.with(std::cell::Cell::get)
 }
 
-/// `V⁻¹ = L⁻ᵀ L⁻¹` from the Cholesky factor `V = L Lᵀ`, or `None` when
-/// `dpotrf` refuses `V` (the caller keeps the eigenbasis route). Used only
-/// when no metric mode is dropped, so it is the inverse the eigenbasis route
-/// `U Λ⁻¹ Uᵀ` forms.
-fn metric_inverse_by_cholesky(v: &Array2<f64>) -> Option<Array2<f64>> {
-    let l_inv = with_blas_threads(opt_in_blas_threads(), || {
-        ferric_core::linalg::cholesky_inverse_lower(v)
-    })
-    .ok()?;
-    let n = v.nrows();
-    let mut v_inv = Array2::<f64>::zeros((n, n));
-    syrk_lower_accumulate(1.0, &l_inv, Syrk::ATransA, &mut v_inv);
-    drop(l_inv);
-    for k in 0..n {
-        for l in 0..k {
-            v_inv[(l, k)] = v_inv[(k, l)];
-        }
-    }
-    v_inv.iter().all(|x| x.is_finite()).then_some(v_inv)
-}
-
-/// Which product [`syrk_lower_accumulate`] forms.
-#[derive(Clone, Copy)]
-enum Syrk {
-    /// `A Aᵀ` of a row-major `(n, k)` `A`.
-    AATrans,
-    /// `Aᵀ A` of a row-major `(k, n)` `A`.
-    ATransA,
-}
-
-/// `S += α A Aᵀ` or `α Aᵀ A` (`which`) on the LOWER triangle of the row-major
-/// `(n, n)` `s` (the upper triangle is not written), by one `dsyrk` at the
-/// serial-section BLAS thread count.
-fn syrk_lower_accumulate(alpha: f64, a: &Array2<f64>, which: Syrk, s: &mut Array2<f64>) {
-    // A row-major (r, c) buffer is the column-major (c, r) matrix Aᵀ, lda = c.
-    // dsyrk 'T' on it forms (Aᵀ)ᵀ Aᵀ = A Aᵀ (n = r); 'N' forms Aᵀ A (n = c).
-    let (r, c) = a.dim();
-    let (n, k, trans) = match which {
-        Syrk::AATrans => (r, c, b"T\0"),
-        Syrk::ATransA => (c, r, b"N\0"),
-    };
+/// `S += α A Aᵀ` for a row-major `(n, k)` `A`, on the LOWER triangle of the
+/// row-major `(n, n)` `s` (the upper triangle is not written), by one `dsyrk`
+/// at the serial-section BLAS thread count.
+fn syrk_lower_accumulate(alpha: f64, a: &Array2<f64>, s: &mut Array2<f64>) {
+    // A row-major (n, k) buffer is the column-major (k, n) matrix Aᵀ, lda = k.
+    // dsyrk 'T' on it forms (Aᵀ)ᵀ Aᵀ = A Aᵀ.
+    let (n, k) = a.dim();
     assert_eq!(s.dim(), (n, n), "syrk_lower_accumulate: output shape");
     if n == 0 || k == 0 {
         return;
@@ -453,17 +419,17 @@ fn syrk_lower_accumulate(alpha: f64, a: &Array2<f64>, which: Syrk, s: &mut Array
     let s_slice = s
         .as_slice_mut()
         .expect("syrk_lower_accumulate: output must be row-major contiguous");
-    let (n_i, k_i, lda) = (n as i32, k as i32, c as i32);
+    let (n_i, k_i, lda) = (n as i32, k as i32, k as i32);
     let beta = 1.0f64;
     // Column-major 'U' of C is its row-major lower triangle.
     with_blas_threads(opt_in_blas_threads(), || {
-        // SAFETY: `a_slice` holds r·c f64 (column-major c × r, lda = c);
+        // SAFETY: `a_slice` holds n·k f64 (column-major k × n, lda = k);
         // `s_slice` holds n·n (ldc = n); no aliasing; every dimension fits
         // i32 for any auxiliary basis and exchange rank (naux, m² < 2³¹).
         unsafe {
             ferric_core::blas_ffi::dsyrk_(
                 c"U".as_ptr().cast::<u8>(),
-                trans.as_ptr(),
+                c"T".as_ptr().cast::<u8>(),
                 &n_i,
                 &k_i,
                 &alpha,
@@ -965,23 +931,33 @@ fn df_jk_gradient_core(
 
         // No mode dropped (every w_k = 1/λ_k, every F_kl = −1/(λ_k λ_l)):
         // the eigenbasis route below forms Γ = U Λ⁻¹ Uᵀ L = V⁻¹ L and
-        // H_K = U (F ∘ Ỹ) Uᵀ = −Σ α Γ Γᵀ. With V⁻¹ from a Cholesky factor
-        // that is one GEMM and one SYRK per channel, instead of three GEMMs
-        // per channel and two naux³ products.
-        let full_rank_inverse = if keep_g.iter().all(|&k| k) && !dfg_force_eigen_route() {
-            metric_inverse_by_cholesky(&v)
+        // H_K = U (F ∘ Ỹ) Uᵀ = −Σ α Γ Γᵀ. Solving V Γ = L with a Cholesky
+        // factor is one dpotrs and one SYRK per channel, instead of three
+        // GEMMs per channel and two naux³ products. SOLVE, never multiply by
+        // an explicit V⁻¹: that rounds to ~κ(V) ε |V⁻¹| |L| (L lies in the
+        // large metric modes), noise that does not vary smoothly with the
+        // geometry. MEASURED 2026-12-06: the explicit inverse moved the CH2 /
+        // NH2 STO-3G def2-universal-jkfit UHF gradients by 6e-11 (κ ≈ 3e7)
+        // and the own-gradient FD Hessians by 5e-8 (df_hessian_uhf); the
+        // solve agrees with the eigenbasis route to 1e-14.
+        let full_rank_factor = if keep_g.iter().all(|&k| k) && !dfg_force_eigen_route() {
+            with_blas_threads(opt_in_blas_threads(), || {
+                ferric_core::linalg::CholeskyFactor::new(&v)
+            })
+            .ok()
         } else {
             None
         };
-        if let Some(v_inv) = full_rank_inverse {
+        if let Some(chol) = full_rank_factor {
             DFG_CHOLESKY_ROUTES.with(|c| c.set(c.get() + 1));
             let mut s = Array2::<f64>::zeros((naux, naux));
             for ((_, alpha), l) in factors.iter().zip(ls.drain(..)) {
-                let mut gam = Array2::<f64>::zeros(l.dim());
-                par_gemm(1.0, &v_inv.view(), &l.view(), 0.0, &mut gam);
-                drop(l);
+                let gam = with_blas_threads(opt_in_blas_threads(), || chol.solve(l))
+                    .map_err(|e| {
+                        FerricError::Lapack(format!("DF-K gradient: metric solve failed: {e}"))
+                    })?;
                 // S += α Γ Γᵀ (lower triangle).
-                syrk_lower_accumulate(*alpha, &gam, Syrk::AATrans, &mut s);
+                syrk_lower_accumulate(*alpha, &gam, &mut s);
                 gammas.push(gam);
             }
             for k in 0..naux {

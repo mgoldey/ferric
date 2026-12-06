@@ -645,8 +645,9 @@ mod tests {
     /// same RI-J/RI-K channels the fitted SCF gradient differentiates, so it is
     /// that gradient's two-electron part bit for bit. `B` is symmetric; the
     /// swapped call reorders the exchange channels of `v → −v` (its `P` and
-    /// `N` trade places), so it agrees to rounding: bar
-    /// [`fitted_rounding_bar`].
+    /// `N` trade places), so it agrees to rounding: bar `64 ε max|g|`, the
+    /// association error of a sum of a few dozen terms of size `max|g|`
+    /// (MEASURED 2026-12-06: 11.7 ε, the DF-K gradient solving `V Γ = L`).
     #[test]
     fn fitted_bilinear_reduces_to_the_scf_gradient_and_is_symmetric() {
         let (mol, prep, bounds, scf) = setup(true);
@@ -673,7 +674,7 @@ mod tests {
         let b21 = jk.two_electron_gradient_bilinear(&mol, op, &d, hf).unwrap();
         let scale = b12.iter().fold(0.0f64, |m, v| m.max(v.abs()));
         let diff = (&b12 - &b21).iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        let bar = fitted_rounding_bar(&mol, &route, &b12);
+        let bar = 64.0 * f64::EPSILON * scale;
         eprintln!(
             "B12 vs B21: spread {:.1} eps max|g|",
             diff / (f64::EPSILON * scale)
@@ -893,24 +894,6 @@ mod tests {
         256.0 * f64::EPSILON * max_abs(g)
     }
 
-    /// Rounding bar of two fitted evaluations that split the exchange
-    /// densities into different channels (signed `P`/`N` parts, spin
-    /// halves): `κ(V) ε max|g|`, `κ(V)` the condition number of the route's
-    /// auxiliary metric. With no metric mode dropped the DF-K gradient forms
-    /// `Γ = V⁻¹ L` with an explicit `V⁻¹` (`df_gradient`, Cholesky route),
-    /// whose product rounds to `ε |V⁻¹| |L| ≲ κ(V) ε |Γ|` per channel; the
-    /// channel sums are linear only to that. MEASURED 2026-12-05 (water
-    /// def2-universal-jkfit): spread ~8e3 ε max|g| (1.4e-12 Ha/Bohr) against
-    /// 13 ε on the eigenbasis route, which applies only orthogonal factors.
-    fn fitted_rounding_bar(mol: &Molecule, route: &DfJkRoute, g: &Array2<f64>) -> f64 {
-        let dfbs = crate::df_gradient::aux_basis(mol, route.j_aux.as_deref().unwrap()).unwrap();
-        let v = ferric_integrals::threeindex::coulomb_metric_2c(route.op, &dfbs).unwrap();
-        let lam = ferric_core::linalg::eigvalsh_dc(&v, ferric_core::linalg::Uplo::Upper).unwrap();
-        let kappa = lam.last().unwrap() / lam.first().unwrap();
-        eprintln!("fitted rounding bar: κ(V) = {kappa:.2e}");
-        rounding_bar(g).max(kappa * f64::EPSILON * max_abs(g))
-    }
-
     /// Open-shell bilinear at spin-symmetric operands `(X/2, X/2)`, `(Y/2,
     /// Y/2)` is the closed-shell bilinear of the totals, on both routes; the
     /// test density is indefinite so the fitted route's signed channels are
@@ -935,10 +918,7 @@ mod tests {
                 diff / (f64::EPSILON * max_abs(&closed))
             );
             assert!(max_abs(&closed) > 1e-3, "non-trivial bilinear");
-            let bar = match jk.route() {
-                Some(route) => fitted_rounding_bar(&mol, route, &closed),
-                None => rounding_bar(&closed),
-            };
+            let bar = rounding_bar(&closed);
             assert!(
                 diff <= bar,
                 "fit={fit}: |open - closed| = {diff:.3e}, bar {bar:.3e}"

@@ -546,6 +546,92 @@ pub fn cholesky_inverse_lower(v: &Array2<f64>) -> Result<Array2<f64>, FerricErro
     Ok(out)
 }
 
+/// The Cholesky factor of a symmetric positive definite matrix (LAPACK
+/// `dpotrf_`), kept to solve `V X = B` for many right-hand sides by
+/// [`CholeskyFactor::solve`] (`dpotrs_`).
+///
+/// Solving is backward stable: `X` carries a forward error of about
+/// `κ(V) ε |X|`. Multiplying by an explicit `V⁻¹` instead rounds to about
+/// `κ(V) ε |V⁻¹| |B|`, which is far larger when `B` lies mostly in the
+/// large-eigenvalue modes of `V` (a fitted RI integral against its Coulomb
+/// metric), and that rounding does not vary smoothly with the inputs.
+pub struct CholeskyFactor {
+    n: usize,
+    /// `dpotrf_('U')` output: column-major `U` with `V = Uᵀ U`.
+    buf: Vec<f64>,
+}
+
+impl CholeskyFactor {
+    /// Factor `v`. A matrix that is not positive definite is an error.
+    pub fn new(v: &Array2<f64>) -> Result<Self, FerricError> {
+        let (n, ncols) = v.dim();
+        if n != ncols {
+            return Err(FerricError::Lapack(format!(
+                "CholeskyFactor: matrix must be square, got {n}x{ncols}"
+            )));
+        }
+        // Symmetric: the row-major buffer is the column-major one.
+        let mut buf: Vec<f64> = v.as_standard_layout().iter().copied().collect();
+        if n > 0 {
+            let n_i = n as c_int;
+            let uplo: c_char = b'U' as c_char;
+            let mut info: c_int = 0;
+            unsafe {
+                lapack_sys::dpotrf_(&uplo, &n_i, buf.as_mut_ptr(), &n_i, &mut info);
+            }
+            if info != 0 {
+                return Err(FerricError::Lapack(format!(
+                    "CholeskyFactor: dpotrf_ info={info} (the leading minor of order {info} \
+                     is not positive definite)"
+                )));
+            }
+        }
+        Ok(Self { n, buf })
+    }
+
+    /// `X = V⁻¹ B` for a row-major `(n, k)` `B` (consumed), as a row-major
+    /// `(n, k)` array. Holds two `(n, k)` buffers at the peak. Threading is
+    /// whatever the caller's OpenBLAS count is.
+    pub fn solve(&self, b: Array2<f64>) -> Result<Array2<f64>, FerricError> {
+        let (n, k) = b.dim();
+        if n != self.n {
+            return Err(FerricError::Lapack(format!(
+                "CholeskyFactor::solve: right-hand side has {n} rows, factor is {}",
+                self.n
+            )));
+        }
+        if n == 0 || k == 0 {
+            return Ok(b);
+        }
+        // Row-major (k, n) Bᵀ is column-major (n, k) B, ldb = n.
+        let mut bt: Vec<f64> = b.t().iter().copied().collect();
+        drop(b);
+        let (n_i, k_i) = (n as c_int, k as c_int);
+        let uplo: c_char = b'U' as c_char;
+        let mut info: c_int = 0;
+        unsafe {
+            lapack_sys::dpotrs_(
+                &uplo,
+                &n_i,
+                &k_i,
+                self.buf.as_ptr(),
+                &n_i,
+                bt.as_mut_ptr(),
+                &n_i,
+                &mut info,
+            );
+        }
+        if info != 0 {
+            return Err(FerricError::Lapack(format!(
+                "CholeskyFactor::solve: dpotrs_ info={info}"
+            )));
+        }
+        let xt = Array2::from_shape_vec((k, n), bt)
+            .map_err(|e| FerricError::Lapack(format!("CholeskyFactor::solve: reshape: {e}")))?;
+        Ok(xt.t().as_standard_layout().into_owned())
+    }
+}
+
 /// `A^{1/2} = U diag(√λ) Uᵀ` for a symmetric positive definite `A` (the
 /// overlap `S^{1/2}` of Löwdin orthogonalization), through [`eigh_dc`]. A
 /// symmetric matrix function, so the degenerate-subspace freedom of the
@@ -642,5 +728,25 @@ mod cholesky_inverse_tests {
         let mut v = spd(6, 1);
         v[[3, 3]] = -1.0;
         assert!(cholesky_inverse_lower(&v).is_err());
+        assert!(CholeskyFactor::new(&v).is_err());
+    }
+
+    /// `CholeskyFactor::solve` of a non-square right-hand side (`n = 29`,
+    /// `k = 11`, catching a row/column-major slip) against the explicit
+    /// `L⁻ᵀ L⁻¹ B` of the independently tested [`cholesky_inverse_lower`], and
+    /// its residual `V X − B`.
+    #[test]
+    fn cholesky_factor_solve_matches_the_inverse_and_has_a_small_residual() {
+        let (n, k) = (29, 11);
+        let v = spd(n, 3);
+        let b = spd(n, 4).slice(ndarray::s![.., ..k]).to_owned();
+        let x = CholeskyFactor::new(&v).unwrap().solve(b.clone()).unwrap();
+        assert_eq!(x.dim(), (n, k));
+        let li = cholesky_inverse_lower(&v).unwrap();
+        let want = li.t().dot(&li.dot(&b));
+        let d = (&x - &want).iter().fold(0.0f64, |a, e| a.max(e.abs()));
+        let r = (&v.dot(&x) - &b).iter().fold(0.0f64, |a, e| a.max(e.abs()));
+        assert!(d < 1e-13 && r < 1e-12, "solve vs inverse {d:e}, residual {r:e}");
+        assert!(CholeskyFactor::new(&v).unwrap().solve(b.t().to_owned()).is_err());
     }
 }

@@ -1,13 +1,18 @@
-//! The DF-K gradient's full-rank Cholesky route (`dfg:metric-gemms`: Γ = V⁻¹ L
-//! and H_K = −Σ α Γ Γᵀ, taken when no metric mode is dropped) gives the
+//! The DF-K gradient's full-rank Cholesky route (`dfg:metric-gemms`: Γ solves
+//! V Γ = L with the Cholesky factor of V, and H_K = −Σ α Γ Γᵀ, taken when no
+//! metric mode is dropped) gives the
 //! gradient of the eigenbasis route it replaces (Γ = U Λ⁻¹ Uᵀ L,
 //! H_K = U (F ∘ Ỹ) Uᵀ), which is kept for metrics that drop a mode.
 //!
 //! Exactness: with every mode kept the two are the same matrices in exact
-//! arithmetic; they differ by the rounding of `V⁻¹` through Cholesky versus
-//! through `eigh`, both `O(κ(V) ε)` relative. Bar: 1e-10 Ha/Bohr, the brief's
-//! bar for this change. MEASURED (2026-12-05): see the eprintln lines of each
-//! case.
+//! arithmetic; they differ by the rounding of the Cholesky solve versus the
+//! `eigh` route. Bar: 1e-10 Ha/Bohr, the brief's bar for this change.
+//! MEASURED 2026-12-06 (solve): 9.4e-15 closed, 6.3e-15 open. The first
+//! version multiplied by an explicit `V⁻¹` and differed by ~κ(V) ε max|g|,
+//! which passed this bar but made the own-gradient FD Hessians of
+//! `df_hessian_uhf.rs` miss by 5e-8; that file's
+//! `dfk_gradient_cholesky_route_is_smooth_enough_for_the_fd_*` tests hold the
+//! tight bar (1.3e-12 Ha/Bohr) derived from the FD step.
 //!
 //! The densities are synthetic PSD matrices `C Cᵀ` with fixed pseudo-random
 //! `C` (no SCF needed: the identity holds for any channel densities), in the
@@ -20,8 +25,8 @@
 //! The octane case of the brief is the real RI-MP2 gradient
 //! (`ferric-mp2/tests/rimp2_gradient_rijk_cholesky_route.rs`): a synthetic
 //! octane density of this file's kind gives |g| ~ 18 Ha/Bohr, a hundred times
-//! a physical gradient, and the routes differ there by 2.5e-9 (1.4e-10
-//! relative, the κ(V) ε of the explicit inverse).
+//! a physical gradient, and the explicit-inverse version differed there by
+//! 2.5e-9 (1.4e-10 relative, κ(V) ε).
 //!
 //! Mutations seen to fail (2026-12-05):
 //! - `h2[(k, l)] -= s[(k, l)]` → `+=`: every case fails (O(1e-2)).
