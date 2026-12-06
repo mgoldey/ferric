@@ -40,12 +40,16 @@ const WATER: &str = "3\n\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.4
 /// Set in a child process: run every case and print its bits.
 const CHILD: &str = "CS_CCSD_BITS_CHILD";
 
-/// (case, energy bits, t1 hash, t2 hash) recorded on the base commit
-/// 9166915df (batch/perf-2026-12-05 tip), this box, OpenBLAS single-threaded.
-/// Printed by this test (`CS_CCSD_BITS_PRINT=1`, `--release`) on the base.
+/// (case, energy bits, t1 hash, t2 hash), this box, OpenBLAS single-threaded,
+/// printed by this test (`CS_CCSD_BITS_PRINT=1`, `--release`).
+///
+/// Re-recorded 2026-12-05 after the pair-packed pp ladder (33b834915), which
+/// changes the summation order and so is not bit-exact; it is held to the old
+/// ladder at <= 1e-10 by `tests/cs_ccsd_packed_ladder.rs` instead. First
+/// recorded on 9166915df (batch/perf-2026-12-05 tip).
 const RECORDED: &[(&str, u64, u64, u64)] = &[
-    ("dense", 0xbfcd62189dda7f89, 0x16d7ee6e144e615e, 0x6094c40500862d0e), // e_corr -2.295561571854672e-1
-    ("ri", 0xbfcd62189dda7f88, 0xb89ba1e0892c48ee, 0xff7f626be7b653ce), // e_corr -2.295561571854672e-1
+    ("dense", 0xbfcd62189dda7f89, 0xf0ccb5be4066c7b5, 0xe38b807bb7c15a87), // e_corr -2.295561571854672e-1
+    ("ri", 0xbfcd62189dda7f8c, 0xb20a96d04a044898, 0xf12b0c320b80fbb5), // e_corr -2.295561571854673e-1
 ];
 
 /// FNV-1a over the IEEE bit patterns, in iteration (standard) order.
