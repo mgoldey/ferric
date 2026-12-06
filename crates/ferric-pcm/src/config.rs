@@ -225,7 +225,7 @@ impl PcmConfig {
         Ok(self)
     }
 
-    pub(crate) fn cavity_config(&self) -> CavityConfig {
+    pub fn cavity_config(&self) -> CavityConfig {
         CavityConfig {
             vdw_scale: self.vdw_scale,
             lebedev_order: self.lebedev_order,

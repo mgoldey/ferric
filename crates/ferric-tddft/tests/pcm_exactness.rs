@@ -230,3 +230,34 @@ fn unrestricted_route_on_a_closed_shell_is_singlets_plus_triplets() {
         }
     }
 }
+
+/// The cavity matrices (`PCM_SETUP_MATRICES` blocks of `nt x nt`) are budgeted
+/// before they are allocated: a budget just under that peak is refused with
+/// `MemoryExhausted` naming the PCM setup, and a generous one runs.
+#[test]
+fn the_pcm_setup_peak_is_checked_against_the_memory_budget_up_front() {
+    let s = formaldehyde();
+    let pcm = water_pcm();
+    let r = scf(&s, None, Some(pcm.clone()), false);
+    let nt = ferric_pcm::build_cavity(&s.mol, &pcm.cavity_config())
+        .unwrap()
+        .len();
+    let peak = 8 * nt * nt * std::mem::size_of::<f64>();
+    let with_budget = |bytes: usize| {
+        let cfg = TddftConfig {
+            n_roots: 3,
+            solver: TddftSolver::Dense,
+            pcm: Some(TddftPcm::nonequilibrium(pcm.clone(), EPS_INF).unwrap()),
+            memory_budget_bytes: Some(bytes),
+            ..TddftConfig::new(3, TddftMethod::Tda)
+        };
+        run_tddft(&s.mol, &s.obs, &s.dfbs, &r, &cfg)
+    };
+    match with_budget(peak * 9 / 10) {
+        Err(ferric_core::FerricError::MemoryExhausted(msg)) => {
+            assert!(msg.contains("PCM"), "{msg}")
+        }
+        other => panic!("expected MemoryExhausted, got {:?}", other.map(|_| ())),
+    }
+    assert!(with_budget(peak * 40).is_ok());
+}

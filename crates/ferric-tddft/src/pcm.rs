@@ -27,6 +27,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_pcm::{tessera_mo_potentials, PcmConfig, PcmContext};
 use ndarray::{s, Array2};
 
+/// `(n_tess)^2` matrices alive at once while the response matrix is built.
+const PCM_SETUP_MATRICES: usize = 8;
+
 /// Which dielectric the solvent's response to the transition density sees.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PcmSolvation {
@@ -179,12 +182,15 @@ impl PcmKernel {
         spaces: &[&OvSpace],
         plan: &mut MemoryPlan,
     ) -> Result<Self, FerricError> {
-        let ground = PcmContext::new(mol, &cfg.pcm)?;
-        let ctx = match cfg.solvation {
-            PcmSolvation::Equilibrium => ground,
-            PcmSolvation::Nonequilibrium { eps_optical } => ground.with_epsilon(eps_optical)?,
+        // The cavity first: it costs O(n_tess) and fixes `nt`, so the setup
+        // peak below is checked against the budget BEFORE the (n_tess)^2
+        // matrices exist. The context is then built once, directly at the
+        // response dielectric (no ground-state context to derive it from).
+        let tess = match cfg.pcm.cavity.as_ref() {
+            Some(t) => t.clone(),
+            None => ferric_pcm::build_cavity(mol, &cfg.pcm.cavity_config())?,
         };
-        let nt = ctx.n_tesserae();
+        let nt = tess.len();
         let width: usize = spaces.iter().map(|o| o.dim()).sum();
         plan.reserve(
             "PCM tessera potentials L (tess, ia)",
@@ -196,12 +202,19 @@ impl PcmKernel {
             nt.saturating_mul(nt),
             Lifetime::Resident,
         );
+        // S, D, K, R, K^-1, K^-1 R and the symmetrised copy are alive together
+        // while the response matrix is formed.
         plan.reserve(
-            "PCM K inverse and K^-1 R",
-            2usize.saturating_mul(nt.saturating_mul(nt)),
+            "PCM setup (S, D, K, R, K inverse, K^-1 R)",
+            PCM_SETUP_MATRICES.saturating_mul(nt.saturating_mul(nt)),
             Lifetime::Transient,
         );
         plan.check()?;
+        let resp_cfg = PcmConfig {
+            epsilon: cfg.response_epsilon(),
+            ..cfg.pcm.clone()
+        };
+        let ctx = PcmContext::from_tesserae(tess, &resp_cfg)?;
         let q = ctx.response_matrix()?;
         let l = spaces
             .iter()

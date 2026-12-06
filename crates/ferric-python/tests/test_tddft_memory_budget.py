@@ -9,6 +9,7 @@ reported peak is consistent with the breakdown and the certificate.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -71,6 +72,10 @@ def test_the_report_and_the_certificate_agree(system):
     assert "excludes the reference SCF" in detail
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="reads VmHWM from /proc/self/status, which only Linux has",
+)
 def test_the_declared_peak_is_a_lower_bound_on_the_process_peak(system):
     """The number is the plan's own reservations, not a predicted process peak.
 
