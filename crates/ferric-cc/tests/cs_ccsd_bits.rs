@@ -41,12 +41,17 @@ const WATER: &str = "3\n\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.4
 const CHILD: &str = "CS_CCSD_BITS_CHILD";
 
 /// (case, energy bits, t1 hash, t2 hash), this box, OpenBLAS single-threaded,
-/// printed by this test (`CS_CCSD_BITS_PRINT=1`, `--release`).
+/// printed by this test (`CS_CCSD_BITS_PRINT=1`).
 ///
-/// Re-recorded 2026-12-05 after the pair-packed pp ladder (33b834915), which
-/// changes the summation order and so is not bit-exact; it is held to the old
-/// ladder at <= 1e-10 by `tests/cs_ccsd_packed_ladder.rs` instead. First
-/// recorded on 9166915df (batch/perf-2026-12-05 tip).
+/// The bits do not depend on the cargo profile: `--release` and the test
+/// profile (opt-level 2, debug assertions on) print the same four values
+/// (measured 2026-12-06), so either profile checks them. They do depend on
+/// everything upstream of CCSD (a last-bit change in the RHF reference moves
+/// e_corr by ~2e-16 Ha and every amplitude hash) and on the ladder's
+/// summation order: the pair-packed pp ladder (33b834915) is not bit-exact
+/// with the old one and is held to it at <= 1e-10 by
+/// `tests/cs_ccsd_packed_ladder.rs` instead. Re-record on the base of the
+/// next refactor this pin is meant to check.
 const RECORDED: &[(&str, u64, u64, u64)] = &[
     ("dense", 0xbfcd62189dda7f89, 0xf0ccb5be4066c7b5, 0xe38b807bb7c15a87), // e_corr -2.295561571854672e-1
     ("ri", 0xbfcd62189dda7f8c, 0xb20a96d04a044898, 0xf12b0c320b80fbb5), // e_corr -2.295561571854673e-1
