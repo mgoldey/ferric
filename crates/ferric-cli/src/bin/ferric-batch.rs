@@ -2,7 +2,7 @@
 //! in a directory.
 //!
 //! ```text
-//! ferric-batch [--jobs N] <template.toml> <xyz_dir> <output_dir>
+//! ferric-batch [--jobs N] [--threads-per-job N] [--resume] <template.toml> <xyz_dir> <output_dir>
 //! ```
 //!
 //! For each `<stem>.xyz` the template's `{XYZ_FILE}` placeholder is replaced
@@ -10,7 +10,10 @@
 //! `ferric` process (the sibling binary, else `ferric` on `PATH`) runs it with
 //! stdout and stderr captured to `<stem>.out` and `<stem>.err`. Up to `N`
 //! children (default 1) run at once, each with `OPENBLAS_NUM_THREADS=1` and
-//! `RAYON_NUM_THREADS=1`; the resolved memory budget is divided among the
+//! `RAYON_NUM_THREADS=<threads per child>`: the core budget (the parent's
+//! `RAYON_NUM_THREADS` if set, else the physical core count) divided by the
+//! number of concurrent children, floored at 1, or `--threads-per-job N`
+//! exactly (see [`resolve_thread_layout`]); the resolved memory budget is divided among the
 //! concurrent children through `FERRIC_MEM_BUDGET_GB` and the child TOMLs'
 //! `[memory] budget_gb`. The process exits 1 if any job fails.
 //!
@@ -50,8 +53,7 @@ struct JobResult {
     success: bool,
 }
 
-const USAGE: &str =
-    "Usage: ferric-batch [--jobs N] [--resume] <template.toml> <xyz_dir> <output_dir>";
+const USAGE: &str = "Usage: ferric-batch [--jobs N] [--threads-per-job N] [--resume] <template.toml> <xyz_dir> <output_dir>";
 
 /// Extract `(file_stem, full_path)` as UTF-8 strings, or `None` if either is
 /// unavailable. `file_stem()` is `None` for a path with no stem (e.g. `.xyz`);
@@ -87,6 +89,7 @@ fn try_main() -> Result<bool, String> {
     let raw_args: Vec<String> = env::args().collect();
 
     let mut jobs_n: usize = 1;
+    let mut threads_per_job: Option<usize> = None;
     let mut resume = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 1;
@@ -103,6 +106,15 @@ fn try_main() -> Result<bool, String> {
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--jobs=") {
             jobs_n = parse_jobs(val)?;
+            i += 1;
+        } else if arg == "--threads-per-job" {
+            let val = raw_args
+                .get(i + 1)
+                .ok_or_else(|| format!("Error: --threads-per-job requires a value\n{USAGE}"))?;
+            threads_per_job = Some(parse_threads_per_job(val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--threads-per-job=") {
+            threads_per_job = Some(parse_threads_per_job(val)?);
             i += 1;
         } else {
             positional.push(arg.clone());
@@ -221,6 +233,21 @@ fn try_main() -> Result<bool, String> {
     let njobs_effective = njobs.min(job_count.max(1));
     let per_child_budget_gb = resolve_per_child_budget_gib(njobs_effective);
 
+    // Threads per child: the core budget split over the concurrent children
+    // (or the explicit --threads-per-job), validated so jobs x threads never
+    // exceeds the budget. Printed once so the layout is visible in the log.
+    let layout = resolve_thread_layout(
+        njobs_effective,
+        threads_per_job,
+        env::var("RAYON_NUM_THREADS").ok().as_deref(),
+        ferric_core::parallel::physical_cores(),
+    )?;
+    println!("{}", layout.describe(njobs_effective));
+    if let Some(w) = layout.warning(njobs_effective) {
+        eprintln!("ferric-batch WARNING: {w}");
+    }
+    let child_threads = layout.threads_per_child;
+
     // The env var alone is NOT sufficient to hold a child to its share: a
     // template carrying `[memory] budget_gb` copies verbatim into every child
     // TOML, and `resolve_budget` ranks explicit config ABOVE
@@ -253,7 +280,7 @@ fn try_main() -> Result<bool, String> {
                 if resume {
                     rotate_job_logs(&job);
                 }
-                run_job(&ferric_bin, &job, per_child_budget_gb, &result_tx);
+                run_job(&ferric_bin, &job, per_child_budget_gb, child_threads, &result_tx);
             });
         }
         drop(result_tx);
@@ -365,6 +392,96 @@ fn parse_jobs(val: &str) -> Result<usize, String> {
     Ok(n)
 }
 
+/// A `--threads-per-job` value: a positive integer.
+fn parse_threads_per_job(val: &str) -> Result<usize, String> {
+    let n = val.parse::<usize>().map_err(|_| {
+        format!("Error: --threads-per-job value must be a positive integer, got '{val}'\n{USAGE}")
+    })?;
+    if n == 0 {
+        return Err("Error: --threads-per-job must be >= 1".to_string());
+    }
+    Ok(n)
+}
+
+/// How many rayon threads each child gets, and the core budget it came from.
+#[derive(Debug, PartialEq, Eq)]
+struct ThreadLayout {
+    threads_per_child: usize,
+    /// Total cores the batch may use.
+    budget: usize,
+    /// True when `--threads-per-job` set the width.
+    explicit: bool,
+}
+
+impl ThreadLayout {
+    fn describe(&self, jobs: usize) -> String {
+        format!(
+            "Thread layout: {jobs} concurrent job(s) x {} thread(s) = {} of {} cores{}; OPENBLAS_NUM_THREADS=1",
+            self.threads_per_child,
+            jobs * self.threads_per_child,
+            self.budget,
+            if self.explicit { " (--threads-per-job)" } else { "" },
+        )
+    }
+
+    /// Default mode with more concurrent jobs than cores: the floor of one
+    /// thread per child oversubscribes (as every earlier version did).
+    fn warning(&self, jobs: usize) -> Option<String> {
+        (jobs * self.threads_per_child > self.budget).then(|| {
+            format!(
+                "{jobs} concurrent jobs exceed the {} core budget; each child runs on 1 thread, \
+                 so the cores are oversubscribed. Lower --jobs.",
+                self.budget
+            )
+        })
+    }
+}
+
+/// The thread layout for `jobs` concurrent children.
+///
+/// The core budget is `env_rayon` (the parent's `RAYON_NUM_THREADS`, a
+/// positive integer, read as the TOTAL to divide; invalid values are ignored
+/// as rayon does) else `physical_cores`. Each child gets
+/// `max(1, budget / jobs)` threads (floor, so `jobs x threads <= budget`
+/// whenever `jobs <= budget`), or exactly `threads_per_job` when given, which
+/// must satisfy `jobs x threads_per_job <= budget` (error otherwise). With
+/// more jobs than cores and no explicit width the floor of 1 applies and
+/// [`ThreadLayout::warning`] reports the oversubscription; that keeps older
+/// `--jobs N` invocations running.
+fn resolve_thread_layout(
+    jobs: usize,
+    threads_per_job: Option<usize>,
+    env_rayon: Option<&str>,
+    physical_cores: usize,
+) -> Result<ThreadLayout, String> {
+    let jobs = jobs.max(1);
+    let budget = ferric_core::blas_threads::resolve_rayon_threads(env_rayon, None)
+        .unwrap_or(physical_cores)
+        .max(1);
+    match threads_per_job {
+        Some(0) => Err("Error: --threads-per-job must be >= 1".to_string()),
+        Some(t) => {
+            if jobs * t > budget {
+                return Err(format!(
+                    "Error: {jobs} concurrent job(s) x --threads-per-job {t} = {} threads exceeds \
+                     the {budget} core budget (set RAYON_NUM_THREADS to change the budget)",
+                    jobs * t
+                ));
+            }
+            Ok(ThreadLayout {
+                threads_per_child: t,
+                budget,
+                explicit: true,
+            })
+        }
+        None => Ok(ThreadLayout {
+            threads_per_child: (budget / jobs).max(1),
+            budget,
+            explicit: false,
+        }),
+    }
+}
+
 /// Run a single child `ferric` job, capturing stdout/stderr to per-job files
 /// (so concurrent children never interleave on the terminal) and reporting
 /// the outcome over `result_tx`.
@@ -372,6 +489,7 @@ fn run_job(
     ferric_bin: &Path,
     job: &Job,
     per_child_budget_gb: Option<f64>,
+    child_threads: usize,
     result_tx: &mpsc::Sender<JobResult>,
 ) {
     println!("Running {}...", job.file_stem);
@@ -402,7 +520,7 @@ fn run_job(
     let mut cmd = Command::new(ferric_bin);
     cmd.arg(&job.toml_path)
         .env("OPENBLAS_NUM_THREADS", "1")
-        .env("RAYON_NUM_THREADS", "1")
+        .env("RAYON_NUM_THREADS", child_threads.to_string())
         .stdout(stdout_file)
         .stderr(stderr_file);
 
@@ -700,6 +818,42 @@ fn split_toml_key_value(trimmed: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_layout_divides_physical_cores_floor_min_one() {
+        for (jobs, want) in [(1, 6), (2, 3), (3, 2), (6, 1), (7, 1), (4, 1)] {
+            let l = resolve_thread_layout(jobs, None, None, 6).unwrap();
+            assert_eq!(l.threads_per_child, want, "jobs={jobs}");
+            if jobs <= 6 {
+                assert!(jobs * l.threads_per_child <= 6);
+                assert!(l.warning(jobs).is_none());
+            }
+        }
+        let l = resolve_thread_layout(7, None, None, 6).unwrap();
+        assert!(l.warning(7).is_some());
+    }
+
+    #[test]
+    fn thread_layout_env_is_the_total_and_bad_env_is_ignored() {
+        let l = resolve_thread_layout(2, None, Some("4"), 6).unwrap();
+        assert_eq!((l.threads_per_child, l.budget), (2, 4));
+        assert_eq!(resolve_thread_layout(2, None, Some("0"), 6).unwrap().budget, 6);
+        assert_eq!(resolve_thread_layout(2, None, Some("x"), 6).unwrap().budget, 6);
+    }
+
+    #[test]
+    fn thread_layout_explicit_flag_wins_and_rejects_oversubscription() {
+        let l = resolve_thread_layout(2, Some(2), None, 6).unwrap();
+        assert_eq!((l.threads_per_child, l.explicit), (2, true));
+        // flag is per child; env only changes the budget it is checked against
+        assert!(resolve_thread_layout(2, Some(3), Some("6"), 12).is_ok());
+        let e = resolve_thread_layout(3, Some(3), None, 6).unwrap_err();
+        assert!(e.contains("exceeds"), "{e}");
+        assert!(resolve_thread_layout(1, Some(0), None, 6).is_err());
+        assert!(parse_threads_per_job("0").is_err());
+        assert!(parse_threads_per_job("x").is_err());
+        assert_eq!(parse_threads_per_job("3").unwrap(), 3);
+    }
 
     #[test]
     fn utf8_stem_and_path_normal_file() {

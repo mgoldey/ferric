@@ -208,7 +208,7 @@ finite differences of the analytic gradient.
 The workspace has three binaries (`ferric`, `ferric-cli` and `ferric-batch`),
 so `cargo run` needs to be told which one: `cargo run --release --bin ferric -- input.toml`.
 
-`ferric-batch [--jobs N] [--resume] template.toml xyz_dir out_dir` runs the
+`ferric-batch [--jobs N] [--threads-per-job N] [--resume] template.toml xyz_dir out_dir` runs the
 template once per `.xyz` file in `xyz_dir` (the template's `{XYZ_FILE}` is
 replaced by its path), writing `<stem>.toml`, `<stem>.out`, `<stem>.err` and the
 run log `<stem>.ferric.jsonl` into `out_dir`. After a crash or power loss, rerun
@@ -217,6 +217,13 @@ the same command with `--resume`: an item whose run log ends with a converged
 `.out`, `.err` and run log to `<name>.1`, `<name>.2`, ... instead of truncating
 them. With `[optimize] resume` or `[frequencies] resume` in the template, a
 rerun item also continues its own optimization or Hessian.
+
+Each child gets `max(1, cores / jobs)` rayon threads, where `cores` is the
+parent's `RAYON_NUM_THREADS` if set, else the physical core count (6 jobs-worth
+on a 6-core, 12-thread box), and always `OPENBLAS_NUM_THREADS=1`. The layout is
+printed at start-up. `--threads-per-job N` sets the width directly; it is an
+error if `jobs x N` exceeds the core count. More `--jobs` than cores runs one
+thread per child and warns.
 
 ### Running the test suite
 
