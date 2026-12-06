@@ -635,9 +635,9 @@ pub(crate) fn occ_pair_response_k(
 ///
 /// `build_jk_with_pool` is a combined J+K builder, so `δJ` is BUILT AND
 /// DISCARDED here: one J matrix of wasted work per matvec. The crate's K-only
-/// path (`direct_k::DirectK`) screens on a global density maximum
-/// (`DensityScreen::Global`) where `build_jk_with_pool` screens on the
-/// shell-blocked `d_max_shell` table, so swapping it in would change `δK` in
+/// path (`direct_k::DirectK`) screens with the exchange-only key
+/// (`DensityScreen::FourPairK`) where `build_jk_with_pool` screens with all
+/// six pairings (`DensityScreen::SixPair`), so swapping it in would change `δK` in
 /// the last digits and break the bit-level agreement with the UHF-at-RHF
 /// construction that the anchor rests on. The combined build is kept
 /// deliberately: the anchor is worth more than the J.

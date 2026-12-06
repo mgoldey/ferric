@@ -12,11 +12,13 @@
 //! * `DirectJ`'s J equals the combined `DirectJK`'s J bit for bit on a
 //!   symmetric density (same key, same walk, same partition).
 //!
-//! Artifact hypothesis: the exchange-only key used for J drops the
-//! `(w1 w1|w2 w2)` Coulomb quartets of two distant monomers (their exchange
-//! pairings are tiny, their `d12`/`d34` are O(1)), moving J by about
-//! `Q12·Q34` ≈ 1e-2; an unsymmetrized table under-bounds the transposed
-//! reads of a non-symmetric density. Both are many orders above `TOL`.
+//! Artifact hypothesis: the exchange-only key used for J drops Coulomb
+//! quartets whose exchange pairings are small but whose `d12`/`d34` are
+//! O(1). Measured (that mutation, 2026-12-05): max|dJ| 1.8e-11 (def2-SVP)
+//! and 2.2e-10 (cc-pVDZ) against an unscreened build, far smaller than the
+//! naive `Q12·Q34` estimate. The cc-pVDZ case clears `TOL` by only 2x, and
+//! def2-SVP does not clear it at all, so the bitwise comparison with
+//! `DirectJK` below is the anchor that catches that mutation in both bases.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

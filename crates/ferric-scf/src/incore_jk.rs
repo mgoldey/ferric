@@ -1116,15 +1116,15 @@ fn dot(x: &[f64], y: &[f64]) -> f64 {
     let n = x.len().min(y.len());
     let (x, y) = (&x[..n], &y[..n]);
     let mut s = [0.0f64; 4];
-    let mut cx = x.chunks_exact(4);
-    let mut cy = y.chunks_exact(4);
-    for (a, b) in (&mut cx).zip(&mut cy) {
+    let (cx, rx) = x.as_chunks::<4>();
+    let (cy, ry) = y.as_chunks::<4>();
+    for (a, b) in cx.iter().zip(cy) {
         for k in 0..4 {
             s[k] += a[k] * b[k];
         }
     }
     let mut tail = 0.0;
-    for (a, b) in cx.remainder().iter().zip(cy.remainder()) {
+    for (a, b) in rx.iter().zip(ry) {
         tail += a * b;
     }
     (s[0] + s[1]) + (s[2] + s[3]) + tail
@@ -1152,4 +1152,3 @@ mod tests {
         }
     }
 }
-
