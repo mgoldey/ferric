@@ -179,56 +179,93 @@ fn empty_result(naux: usize, n_desired: usize) -> LanczosResult {
 }
 
 /// The full-rank static eigensolve of the closed-shell DENSE-χ₀ dielectric
-/// `ε̃(0) = I + B S(0)² Bᵀ` (`S(0)² = 4/e_ia`), assembled by one (panelled)
-/// SYRK of `B∘S(0)` instead of applying the operator to identity panels.
+/// `ε̃(0) = I + B S(0)² Bᵀ` (`S(0)² = 4/e_ia`): [`full_rank_static_eigs`] of
+/// the one channel `(B, S(0))`.
 ///
 /// Same matrix as [`run_lanczos_full_rank_budgeted`] with
-/// `sternheimer::dielectric_apply(.., 0.0)` (whose `Vᵀ B` with `V` an
-/// identity panel is a copy of rows of `B`), to rounding: the scaling is
-/// applied as `s` on both factors and the product is a SYRK instead of a
-/// GEMM, so `A` moves in its last bits and the eigenvalues by ~1e-14
-/// relative. Half the flops of the GEMM route, and no symmetrize pass (the
-/// SYRK output is mirrored).
-///
-/// A serial section outside any rayon region (no matvec closure), so the
-/// SYRK and the `eigh` run at the opt-in serial BLAS width
-/// ([`ferric_integrals::blas_threads::opt_in_blas_threads`]; 1 on a rayon
-/// worker, and `blas_threads = 1` gives thread-count-independent bits).
-///
-/// Memory: the `B∘S` scratch is `naux × w`, `w` chosen so its bytes equal
-/// the matvec route's `(nov + naux)·k` panel scratch at the same budget
-/// ([`lanczos_panel_width`]), so the charge `budget.rs` makes for this stage
-/// holds unchanged.
-///
-/// The Laplace χ₀ backend and the seeded/Davidson paths keep the operator
-/// route: this assembles the dense kernel only.
+/// `sternheimer::dielectric_apply(.., 0.0)`, to rounding (see
+/// [`full_rank_static_eigs`]).
 pub fn full_rank_dense_static_eigs(
     b_ov: &Array2<f64>,
     (eps_occ, eps_vir): (&[f64], &[f64]),
     n_desired: usize,
     memory_budget_bytes: Option<usize>,
 ) -> Result<LanczosResult, FerricError> {
-    use crate::sternheimer::{
-        build_scale_factors, dielectric_matrix_from_projection_into,
-        dielectric_matrix_from_projection_into_panelled,
-    };
+    assert_eq!(b_ov.ncols(), eps_occ.len() * eps_vir.len(), "b_ov width");
+    let scale = crate::sternheimer::build_scale_factors(eps_occ, eps_vir, 0.0);
+    full_rank_static_eigs(&[(b_ov, &scale)], n_desired, memory_budget_bytes)
+}
+
+/// The full-rank static eigensolve of a dielectric
+/// `ε̃(0) = I + Σ_c (B_c∘s_c)(B_c∘s_c)ᵀ` given as χ₀ channels `(B_c, s_c)`
+/// (`B_c` is `naux × nov_c`, `s_c` the per-`ia` square root of the static χ₀
+/// weight), assembled by one (panelled) SYRK per channel into one triangle
+/// instead of applying the operator to identity panels.
+///
+/// The channels a caller passes, each with the operator it replaces:
+///
+/// | dielectric | channels | operator route |
+/// |---|---|---|
+/// | closed shell, dense χ₀ | `(B, √(4/e))` ([`full_rank_dense_static_eigs`]) | `sternheimer::dielectric_apply(.., 0)` |
+/// | open shell, dense χ₀ | `(B_α, √(2/e_α))`, `(B_β, √(2/e_β))` | `sternheimer::dielectric_apply_unrestricted(.., 0)` |
+/// | Laplace χ₀ (either) | `s² = p Σ_l w_l e^{−t_l e}` per spin | `laplace_chi0::dielectric_apply_laplace{,_unrestricted}(.., 0)` |
+///
+/// The scales come from [`crate::laplace_chi0::static_scale_factors`]. Same
+/// matrix as the operator route, to rounding: the scaling is applied as `s`
+/// on both factors, the Laplace node sum is taken per `ia` before the
+/// product instead of one GEMM per node, the spins are summed in one
+/// triangle, and the product is a SYRK instead of a GEMM, so `A` moves in its
+/// last bits and the eigenvalues by ~1e-14 relative. At most half the flops
+/// of the GEMM route (`1/n_quad` of it on the Laplace backend), and no
+/// symmetrize pass (the SYRK triangle is mirrored).
+///
+/// A serial section outside any rayon region (no matvec closure), so the
+/// SYRKs and the `eigh` run at the opt-in serial BLAS width
+/// ([`ferric_integrals::blas_threads::opt_in_blas_threads`]; 1 on a rayon
+/// worker). At `blas_threads = 1` the bits are thread-count independent;
+/// above it the SYRK's and `eigh`'s last bits follow the BLAS width, as
+/// every serial-section GEMM's do.
+///
+/// Memory: one `naux × w` scaled-panel scratch shared by the channels, `w`
+/// chosen so its bytes equal the matvec route's `(nov + naux)·k` panel
+/// scratch at the same budget ([`lanczos_panel_width`], `nov = Σ_c nov_c`,
+/// the width the operator routes were sized with), so the charge `budget.rs`
+/// makes for this stage holds unchanged; the operator routes' `Vᵀ B`
+/// projections (two of them per node on the Laplace backend) are not formed.
+///
+/// The seeded/Davidson paths keep the operator route.
+///
+/// # Panics
+/// No channel, channels with different row counts, or a scale whose length
+/// is not its channel's column count.
+pub fn full_rank_static_eigs(
+    channels: &[(&Array2<f64>, &ndarray::Array1<f64>)],
+    n_desired: usize,
+    memory_budget_bytes: Option<usize>,
+) -> Result<LanczosResult, FerricError> {
     use ferric_integrals::blas_threads::opt_in_blas_threads;
-    let (naux, nov) = b_ov.dim();
-    assert_eq!(nov, eps_occ.len() * eps_vir.len(), "b_ov width");
+    let naux = channels
+        .first()
+        .expect("at least one chi0 channel")
+        .0
+        .nrows();
+    let mut nov = 0usize;
+    let mut widest = 1usize;
+    for (b, s) in channels {
+        assert_eq!(b.nrows(), naux, "every channel lives on the same aux basis");
+        assert_eq!(b.ncols(), s.len(), "scale length must be the channel width");
+        nov = nov.saturating_add(b.ncols());
+        widest = widest.max(b.ncols());
+    }
     if n_desired == 0 || naux == 0 {
         return Ok(empty_result(naux, n_desired));
     }
     with_blas_threads(opt_in_blas_threads(), || {
         let k = lanczos_panel_width(naux, nov, memory_budget_bytes);
-        let w = (k.saturating_mul(nov.saturating_add(naux)) / naux).clamp(1, nov.max(1));
-        let scale = build_scale_factors(eps_occ, eps_vir, 0.0);
+        let w = (k.saturating_mul(nov.saturating_add(naux)) / naux).clamp(1, widest);
         let mut a = Array2::<f64>::zeros((naux, naux));
         let mut scratch = Array2::<f64>::zeros((naux, w));
-        if w < nov {
-            dielectric_matrix_from_projection_into_panelled(b_ov, &scale, &mut scratch, &mut a);
-        } else {
-            dielectric_matrix_from_projection_into(b_ov, &scale, &mut scratch, &mut a);
-        }
+        crate::sternheimer::dielectric_matrix_of_channels_into(channels, &mut scratch, &mut a);
         drop(scratch);
         eigs_of_symmetric(a, n_desired)
     })
@@ -1486,10 +1523,6 @@ mod tests {
         }
     }
 
-    /// Build a dielectric-shaped operator ε̃ = I + B diag(s²) Bᵀ (SPD, λ ≥ 1),
-    /// matching the production `sternheimer::dielectric_apply` structure, and a
-    /// closure that applies it to a block. Returns (matvec, dense A) for cross-
-    /// checking. `naux`×`nov` random B, positive scale factors.
     /// ANCHOR (R1): the SYRK assembly of the dense static dielectric gives
     /// the eigenpairs of the identity-panel operator route
     /// (`run_lanczos_full_rank` over `sternheimer::dielectric_apply(.., 0)`),
@@ -1506,44 +1539,286 @@ mod tests {
         let _env_guard = crate::TEST_BUDGET_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let (nocc, nvir, naux) = (5usize, 23usize, 48usize);
-        let nov = nocc * nvir;
-        let eps_occ: Vec<f64> = (0..nocc).map(|i| -1.5 + 0.2 * i as f64).collect();
-        let eps_vir: Vec<f64> = (0..nvir).map(|a| 0.1 + 0.13 * a as f64).collect();
-        let mut state = 0x1234_5678_u64;
-        let b = Array2::from_shape_fn((naux, nov), |_| {
+        let (eps_occ, eps_vir) = static_test_energies(5, 23, 0.0);
+        let (naux, nov) = (48usize, eps_occ.len() * eps_vir.len());
+        let b = static_test_b(naux, nov, 0x1234_5678);
+        for panel in [None, Some(3usize)] {
+            let (got, want) = with_panel(panel, || {
+                let want = run_lanczos_full_rank(
+                    naux,
+                    nov,
+                    |v| crate::sternheimer::dielectric_apply(v, &b, &eps_occ, &eps_vir, 0.0),
+                    naux,
+                )
+                .unwrap();
+                let got =
+                    full_rank_dense_static_eigs(&b, (&eps_occ, &eps_vir), naux, None).unwrap();
+                (got, want)
+            });
+            assert_same_static_eigs(&got, &want, &format!("{panel:?}"));
+        }
+    }
+
+    /// Orbital energies for the static-eigensolve anchors: `nocc` occupied
+    /// and `nvir` virtual levels, both ascending, shifted by `shift`.
+    fn static_test_energies(nocc: usize, nvir: usize, shift: f64) -> (Vec<f64>, Vec<f64>) {
+        (
+            (0..nocc).map(|i| -1.5 + shift + 0.2 * i as f64).collect(),
+            (0..nvir).map(|a| 0.1 + shift + 0.13 * a as f64).collect(),
+        )
+    }
+
+    /// A deterministic `naux × nov` pseudo-random `B` with entries in ±0.2.
+    fn static_test_b(naux: usize, nov: usize, seed: u64) -> Array2<f64> {
+        let mut state = seed;
+        Array2::from_shape_fn((naux, nov), |_| {
             state = state
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
             0.4 * (((state >> 33) as f64 / u32::MAX as f64) - 0.5)
-        });
-        for panel in [None, Some(3usize)] {
-            if let Some(p) = panel {
-                std::env::set_var("FERRIC_LANCZOS_PANEL", p.to_string());
-            }
-            let want = run_lanczos_full_rank(
-                naux,
-                nov,
-                |v| crate::sternheimer::dielectric_apply(v, &b, &eps_occ, &eps_vir, 0.0),
-                naux,
-            )
-            .unwrap();
-            let got = full_rank_dense_static_eigs(&b, (&eps_occ, &eps_vir), naux, None).unwrap();
-            std::env::remove_var("FERRIC_LANCZOS_PANEL");
-            assert_eq!(got.eigenvalues.len(), want.eigenvalues.len());
-            for (k, (g, w)) in got.eigenvalues.iter().zip(&want.eigenvalues).enumerate() {
-                assert!((g - w).abs() < 1e-12, "{panel:?} λ_{k}: {g:e} vs {w:e}");
-                let (gv, wv) = (got.eigenvectors.column(k), want.eigenvectors.column(k));
-                let sign = gv.dot(&wv).signum();
-                let d = gv
-                    .iter()
-                    .zip(wv.iter())
-                    .fold(0.0_f64, |m, (x, y)| m.max((x - sign * y).abs()));
-                assert!(d < 1e-9, "{panel:?} u_{k} differs by {d:e}");
-            }
+        })
+    }
+
+    /// `f()` with `FERRIC_LANCZOS_PANEL` set to `panel` (unset for `None`),
+    /// which narrows both the operator route's panel and the SYRK route's
+    /// scratch.
+    fn with_panel<T>(panel: Option<usize>, f: impl FnOnce() -> T) -> T {
+        if let Some(p) = panel {
+            std::env::set_var("FERRIC_LANCZOS_PANEL", p.to_string());
+        }
+        let out = f();
+        std::env::remove_var("FERRIC_LANCZOS_PANEL");
+        out
+    }
+
+    /// The SYRK route's eigenpairs equal the operator route's: eigenvalues to
+    /// 1e-12 absolute in the same `|λ − 1|` order, eigenvectors to 1e-9 up
+    /// to sign.
+    fn assert_same_static_eigs(got: &LanczosResult, want: &LanczosResult, tag: &str) {
+        assert_eq!(got.eigenvalues.len(), want.eigenvalues.len(), "{tag}");
+        for (k, (g, w)) in got.eigenvalues.iter().zip(&want.eigenvalues).enumerate() {
+            assert!((g - w).abs() < 1e-12, "{tag} λ_{k}: {g:e} vs {w:e}");
+            let (gv, wv) = (got.eigenvectors.column(k), want.eigenvectors.column(k));
+            let sign = gv.dot(&wv).signum();
+            let d = gv
+                .iter()
+                .zip(wv.iter())
+                .fold(0.0_f64, |m, (x, y)| m.max((x - sign * y).abs()));
+            assert!(d < 1e-9, "{tag} u_{k} differs by {d:e}");
         }
     }
 
+    /// The first `n_keep` eigenvectors of each route (a truncated PDEP basis),
+    /// handed to `energy_of`, give the same RPA correlation energy to 1e-10
+    /// Ha; the energy is not vacuous (|E| > 1e-3).
+    fn assert_same_truncated_energy(
+        got: &LanczosResult,
+        want: &LanczosResult,
+        n_keep: usize,
+        energy_of: impl Fn(&Array2<f64>) -> f64,
+        tag: &str,
+    ) {
+        let keep = |r: &LanczosResult| r.eigenvectors.slice(s![.., ..n_keep]).to_owned();
+        let (e_got, e_want) = (energy_of(&keep(got)), energy_of(&keep(want)));
+        assert!(e_want.abs() > 1e-3, "{tag}: vacuous energy {e_want:e}");
+        assert!(
+            (e_got - e_want).abs() <= 1e-10,
+            "{tag}: E = {e_got:.15} vs operator route {e_want:.15}"
+        );
+    }
+
+    /// RPA correlation energy from per-frequency eigenvalues on the default
+    /// frequency quadrature.
+    fn energy_from(eigs_at: impl Fn(&[f64]) -> Array2<f64>) -> f64 {
+        let (freqs, weights) =
+            crate::quadrature::build_quadrature(&crate::config::QuadratureConfig::default());
+        crate::energy::rpa_correlation_energy(&weights, &eigs_at(&freqs))
+    }
+
+    /// ANCHOR (open shell): the spin-summed `ε̃_U(0) = I + Π_α + Π_β` by one
+    /// SYRK per spin ([`full_rank_static_eigs`] with prefactor-2 channels)
+    /// has the eigenpairs of the operator route
+    /// (`sternheimer::dielectric_apply_unrestricted(.., 0)`), full width and
+    /// panelled; the U-PDEP energy in a truncated basis (32 of 48 modes) is
+    /// the same to 1e-10 Ha. The spins differ in `nocc`, `nvir` and levels,
+    /// so a swapped or doubled spin block cannot pass.
+    ///
+    /// Mutations seen to fail (applied, run, restored): the β channel given
+    /// the α scale (wrong spin block); the shared panel loop skipping one
+    /// `ia` column per panel (dropped column; fails the panelled case).
+    #[test]
+    fn syrk_static_eigensolve_matches_the_open_shell_operator_route() {
+        use crate::channel::RpaChannel;
+        use crate::laplace_chi0::static_scale_factors;
+        let _env_guard = crate::TEST_BUDGET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let naux = 48usize;
+        let (eo_a, ev_a) = static_test_energies(5, 23, 0.0);
+        let (eo_b, ev_b) = static_test_energies(4, 24, 0.07);
+        let b_a = static_test_b(naux, eo_a.len() * ev_a.len(), 0x1234_5678);
+        let b_b = static_test_b(naux, eo_b.len() * ev_b.len(), 0x8765_4321);
+        let (chan_a, chan_b) = (
+            RpaChannel::new(&b_a, &eo_a, &ev_a),
+            RpaChannel::new(&b_b, &eo_b, &ev_b),
+        );
+        let s_a = static_scale_factors(&eo_a, &ev_a, 2.0, None).unwrap();
+        let s_b = static_scale_factors(&eo_b, &ev_b, 2.0, None).unwrap();
+        let nov = b_a.ncols() + b_b.ncols();
+        for panel in [None, Some(3usize)] {
+            let (got, want) = with_panel(panel, || {
+                let want = run_lanczos_full_rank(
+                    naux,
+                    nov,
+                    |v| crate::sternheimer::dielectric_apply_unrestricted(v, &chan_a, &chan_b, 0.0),
+                    naux,
+                )
+                .unwrap();
+                let got = full_rank_static_eigs(&[(&b_a, &s_a), (&b_b, &s_b)], naux, None).unwrap();
+                (got, want)
+            });
+            let tag = format!("open shell {panel:?}");
+            assert_same_static_eigs(&got, &want, &tag);
+            assert_same_truncated_energy(
+                &got,
+                &want,
+                32,
+                |v| {
+                    energy_from(|f| {
+                        crate::energy::eval_eigenvalues_at_frequencies_unrestricted(
+                            v, &chan_a, &chan_b, f,
+                        )
+                        .unwrap()
+                    })
+                },
+                &tag,
+            );
+        }
+    }
+
+    /// ANCHOR (Laplace χ₀ backend): the static Laplace dielectric by one SYRK
+    /// of `B∘s`, `s² = p Σ_l w_l e^{−t_l e}`
+    /// ([`crate::laplace_chi0::static_scale_factors`]), has the eigenpairs of
+    /// the operator route (one GEMM per Laplace node,
+    /// `laplace_chi0::dielectric_apply_laplace{,_unrestricted}(.., 0)`),
+    /// closed and open shell, full width and panelled; the Laplace-backend
+    /// energy in a truncated basis (32 of 48 modes) is the same to 1e-10 Ha.
+    ///
+    /// Artifact check: the 7-node Laplace static matrix differs from the
+    /// dense one by far more than 1e-12 here (asserted), so a route that
+    /// silently took the dense scale would fail.
+    ///
+    /// Mutation seen to fail (applied, run, restored): the node sum built
+    /// with `e^{−t_l e / 2}` (the half exponent of the per-node square-root
+    /// factor the matrix kernel uses).
+    #[test]
+    fn syrk_static_eigensolve_matches_the_laplace_operator_route() {
+        use crate::channel::RpaChannel;
+        use crate::laplace_chi0::{
+            build_laplace_for_gaps, dielectric_apply_laplace,
+            dielectric_apply_laplace_unrestricted, static_scale_factors,
+        };
+        let _env_guard = crate::TEST_BUDGET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let naux = 48usize;
+        let (eo, ev) = static_test_energies(5, 23, 0.0);
+        let b = static_test_b(naux, eo.len() * ev.len(), 0x1234_5678);
+        let q = build_laplace_for_gaps(&eo, &ev, 7).unwrap();
+        let s = static_scale_factors(&eo, &ev, 4.0, Some(&q)).unwrap();
+        let dense = static_scale_factors(&eo, &ev, 4.0, None).unwrap();
+        let gap = s
+            .iter()
+            .zip(dense.iter())
+            .fold(0.0_f64, |m, (x, y)| m.max((x * x - y * y).abs()));
+        assert!(
+            gap > 1e-9,
+            "Laplace and dense static kernels coincide ({gap:e})"
+        );
+        for panel in [None, Some(3usize)] {
+            let (got, want) = with_panel(panel, || {
+                let want = run_lanczos_full_rank(
+                    naux,
+                    b.ncols(),
+                    |v| dielectric_apply_laplace(v, &b, &eo, &ev, 0.0, &q),
+                    naux,
+                )
+                .unwrap();
+                let got = full_rank_static_eigs(&[(&b, &s)], naux, None).unwrap();
+                (got, want)
+            });
+            let tag = format!("Laplace closed shell {panel:?}");
+            assert_same_static_eigs(&got, &want, &tag);
+            assert_same_truncated_energy(
+                &got,
+                &want,
+                32,
+                |v| {
+                    energy_from(|f| {
+                        crate::energy::eval_eigenvalues_at_frequencies_laplace(
+                            v, &b, &eo, &ev, f, &q,
+                        )
+                        .unwrap()
+                    })
+                },
+                &tag,
+            );
+        }
+
+        let (eo_b, ev_b) = static_test_energies(4, 24, 0.07);
+        let b_b = static_test_b(naux, eo_b.len() * ev_b.len(), 0x8765_4321);
+        let q_b = build_laplace_for_gaps(&eo_b, &ev_b, 7).unwrap();
+        let (chan_a, chan_b) = (
+            RpaChannel::new(&b, &eo, &ev),
+            RpaChannel::new(&b_b, &eo_b, &ev_b),
+        );
+        let s_a = static_scale_factors(&eo, &ev, 2.0, Some(&q)).unwrap();
+        let s_b = static_scale_factors(&eo_b, &ev_b, 2.0, Some(&q_b)).unwrap();
+        let nov = b.ncols() + b_b.ncols();
+        for panel in [None, Some(3usize)] {
+            let (got, want) = with_panel(panel, || {
+                let want = run_lanczos_full_rank(
+                    naux,
+                    nov,
+                    |v| dielectric_apply_laplace_unrestricted(v, &chan_a, &q, &chan_b, &q_b, 0.0),
+                    naux,
+                )
+                .unwrap();
+                let got = full_rank_static_eigs(&[(&b, &s_a), (&b_b, &s_b)], naux, None).unwrap();
+                (got, want)
+            });
+            let tag = format!("Laplace open shell {panel:?}");
+            assert_same_static_eigs(&got, &want, &tag);
+            assert_same_truncated_energy(
+                &got,
+                &want,
+                32,
+                |v| {
+                    energy_from(|f| {
+                        crate::energy::eval_eigenvalues_at_frequencies_laplace_unrestricted(
+                            v, &chan_a, &q, &chan_b, &q_b, f,
+                        )
+                        .unwrap()
+                    })
+                },
+                &tag,
+            );
+        }
+    }
+
+    /// A negative Laplace weight is refused, not turned into a NaN scale.
+    #[test]
+    fn static_laplace_scale_refuses_a_negative_weight() {
+        let (eo, ev) = static_test_energies(2, 3, 0.0);
+        let mut q = crate::laplace_chi0::build_laplace_for_gaps(&eo, &ev, 3).unwrap();
+        q.weights[1] = -q.weights[1];
+        assert!(crate::laplace_chi0::static_scale_factors(&eo, &ev, 4.0, Some(&q)).is_err());
+    }
+
+    /// Build a dielectric-shaped operator ε̃ = I + B diag(s²) Bᵀ (SPD, λ ≥ 1),
+    /// matching the production `sternheimer::dielectric_apply` structure, and a
+    /// closure that applies it to a block. Returns (matvec, dense A) for cross-
+    /// checking. `naux`×`nov` random B, positive scale factors.
     fn make_dielectric_op(
         naux: usize,
         nov: usize,

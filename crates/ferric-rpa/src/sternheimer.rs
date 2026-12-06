@@ -549,6 +549,29 @@ fn accumulate_scaled_projection(
     }
 }
 
+/// `out = I + Σ_c (y_c∘s_c)(y_c∘s_c)ᵀ` over χ₀ channels `(y_c, s_c)`, each
+/// accumulated through [`accumulate_scaled_projection`] into ONE triangle of
+/// `out` (so the channels are summed before the mirror), `scratch`'s width at
+/// a time: the static-eigensolve assembly of
+/// [`crate::lanczos::full_rank_static_eigs`]. With one channel and a scratch
+/// at least `nov` wide it is bitwise [`dielectric_matrix_from_projection_into`]
+/// (a `beta = 1` SYRK onto zeros is the `beta = 0` one), panelled it is
+/// [`dielectric_matrix_from_projection_into_panelled`].
+pub(crate) fn dielectric_matrix_of_channels_into(
+    channels: &[(&Array2<f64>, &Array1<f64>)],
+    scratch: &mut Array2<f64>,
+    out: &mut Array2<f64>,
+) {
+    out.fill(0.0);
+    for &(y, scale) in channels {
+        accumulate_scaled_projection(y, scale, scratch, out);
+    }
+    for alpha in 0..out.nrows() {
+        out[(alpha, alpha)] += 1.0;
+    }
+    mirror_upper_to_lower(out);
+}
+
 /// Copy the upper triangle of a row-major square matrix onto its lower one.
 fn mirror_upper_to_lower(out: &mut Array2<f64>) {
     let m = out.nrows();
