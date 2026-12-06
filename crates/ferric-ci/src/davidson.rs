@@ -9,6 +9,7 @@
 //! The driver targets a single lowest root, so this is a plain (block size 1)
 //! Davidson. Multiple roots (block Davidson) are a later phase.
 
+use crate::granularity::{self, Region};
 use ferric_core::FerricError;
 use ndarray::Array2;
 use ndarray_linalg::{Eigh, UPLO};
@@ -40,47 +41,64 @@ const NULL_DIRECTION_REL: f64 = 1e-10;
 /// so the results do not depend on the rayon thread count.
 const CHUNK: usize = 4096;
 
+/// `x /= s` elementwise (every element on its own, so any schedule).
+fn scale_down(x: &mut [f64], s: f64) {
+    granularity::run(Region::DavidsonVector, x.len(), |split| {
+        split.apply(x.par_iter_mut()).for_each(|e| *e /= s)
+    });
+}
+
 /// `a · b`: per-chunk partial sums in parallel, added in chunk order.
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     debug_assert_eq!(a.len(), b.len());
-    let partials: Vec<f64> = a
-        .par_chunks(CHUNK)
-        .zip(b.par_chunks(CHUNK))
-        .map(|(x, y)| x.iter().zip(y).map(|(p, q)| p * q).sum::<f64>())
-        .collect();
+    let partials: Vec<f64> = granularity::run(Region::DavidsonVector, a.len(), |split| {
+        split
+            .apply(a.par_chunks(CHUNK).zip(b.par_chunks(CHUNK)))
+            .map(|(x, y)| x.iter().zip(y).map(|(p, q)| p * q).sum::<f64>())
+            .collect()
+    });
     partials.iter().sum()
 }
 
 /// `y += alpha · x`, elementwise.
 fn axpy(alpha: f64, x: &[f64], y: &mut [f64]) {
-    y.par_chunks_mut(CHUNK)
-        .zip(x.par_chunks(CHUNK))
-        .for_each(|(yc, xc)| {
-            for (a, b) in yc.iter_mut().zip(xc) {
-                *a += alpha * b;
-            }
-        });
+    granularity::run(Region::DavidsonVector, y.len(), |split| {
+        split
+            .apply(y.par_chunks_mut(CHUNK).zip(x.par_chunks(CHUNK)))
+            .for_each(|(yc, xc)| {
+                for (a, b) in yc.iter_mut().zip(xc) {
+                    *a += alpha * b;
+                }
+            })
+    });
 }
 
 /// `x = Σ_i y_i v_i` and `hx = Σ_i y_i (H v_i)`, each element accumulated in
 /// basis order.
 fn ritz(y: &[f64], v: &[Vec<f64>], hv: &[Vec<f64>], x: &mut [f64], hx: &mut [f64]) {
-    x.par_chunks_mut(CHUNK)
-        .zip(hx.par_chunks_mut(CHUNK))
-        .enumerate()
-        .for_each(|(c, (xc, hxc))| {
-            let lo = c * CHUNK;
-            for (i, &yi) in y.iter().enumerate() {
-                let vi = &v[i][lo..lo + xc.len()];
-                let hvi = &hv[i][lo..lo + xc.len()];
-                for (a, b) in xc.iter_mut().zip(vi) {
-                    *a += yi * b;
+    // Gated on the vector length: parallelism is over its chunks.
+    let work = x.len();
+    granularity::run(Region::DavidsonVector, work, |split| {
+        split
+            .apply(
+                x.par_chunks_mut(CHUNK)
+                    .zip(hx.par_chunks_mut(CHUNK))
+                    .enumerate(),
+            )
+            .for_each(|(c, (xc, hxc))| {
+                let lo = c * CHUNK;
+                for (i, &yi) in y.iter().enumerate() {
+                    let vi = &v[i][lo..lo + xc.len()];
+                    let hvi = &hv[i][lo..lo + xc.len()];
+                    for (a, b) in xc.iter_mut().zip(vi) {
+                        *a += yi * b;
+                    }
+                    for (a, b) in hxc.iter_mut().zip(hvi) {
+                        *a += yi * b;
+                    }
                 }
-                for (a, b) in hxc.iter_mut().zip(hvi) {
-                    *a += yi * b;
-                }
-            }
-        });
+            })
+    });
 }
 
 /// Find the lowest eigenpair of the CI Hamiltonian defined implicitly by the
@@ -191,13 +209,18 @@ where
 
         // Residual r = Hx - theta x, built in the correction's buffer.
         let mut t = vec![0.0f64; ndet];
-        t.par_chunks_mut(CHUNK)
-            .zip(x.par_chunks(CHUNK).zip(hx.par_chunks(CHUNK)))
-            .for_each(|(tc, (xc, hc))| {
-                for ((r, a), h) in tc.iter_mut().zip(xc).zip(hc) {
-                    *r = h - theta * a;
-                }
-            });
+        granularity::run(Region::DavidsonVector, ndet, |split| {
+            split
+                .apply(
+                    t.par_chunks_mut(CHUNK)
+                        .zip(x.par_chunks(CHUNK).zip(hx.par_chunks(CHUNK))),
+                )
+                .for_each(|(tc, (xc, hc))| {
+                    for ((r, a), h) in tc.iter_mut().zip(xc).zip(hc) {
+                        *r = h - theta * a;
+                    }
+                })
+        });
         let resid_norm = dot(&t, &t).sqrt();
 
         if resid_norm < conv_thresh {
@@ -207,23 +230,25 @@ where
 
         // Diagonal (Davidson) preconditioner: t_i = r_i / (H_ii - theta),
         // guarded away from zero denominators.
-        t.par_chunks_mut(CHUNK)
-            .zip(diag.par_chunks(CHUNK))
-            .for_each(|(tc, dc)| {
-                for (r, &d) in tc.iter_mut().zip(dc) {
-                    let denom = d - theta;
-                    let denom = if denom.abs() < 1e-8 {
-                        if denom < 0.0 {
-                            -1e-8
+        granularity::run(Region::DavidsonVector, ndet, |split| {
+            split
+                .apply(t.par_chunks_mut(CHUNK).zip(diag.par_chunks(CHUNK)))
+                .for_each(|(tc, dc)| {
+                    for (r, &d) in tc.iter_mut().zip(dc) {
+                        let denom = d - theta;
+                        let denom = if denom.abs() < 1e-8 {
+                            if denom < 0.0 {
+                                -1e-8
+                            } else {
+                                1e-8
+                            }
                         } else {
-                            1e-8
-                        }
-                    } else {
-                        denom
-                    };
-                    *r /= denom;
-                }
-            });
+                            denom
+                        };
+                        *r /= denom;
+                    }
+                })
+        });
 
         // Orthogonalize t against the current subspace (modified Gram–Schmidt,
         // two passes). The correction's size follows the residual, so "already
@@ -243,15 +268,15 @@ where
             // it, so the solve stops unconverged.
             break;
         }
-        t.par_iter_mut().for_each(|e| *e /= tnorm);
+        scale_down(&mut t, tnorm);
 
         // Restart/collapse if the subspace is full: rebuild from the current
         // Ritz vector plus the new correction. The Ritz vector's H-image is
         // Hx / ‖x‖, already formed above, so the collapse costs no sigma call.
         if m + 1 > max_sub {
             let xnorm = dot(&x, &x).sqrt();
-            x.par_iter_mut().for_each(|e| *e /= xnorm);
-            hx.par_iter_mut().for_each(|e| *e /= xnorm);
+            scale_down(&mut x, xnorm);
+            scale_down(&mut hx, xnorm);
             v_basis.clear();
             hv_basis.clear();
             v_basis.push(x);
@@ -264,7 +289,7 @@ where
     // Normalize the returned eigenvector.
     let nrm = dot(&best_vec, &best_vec).sqrt();
     if nrm > 0.0 {
-        best_vec.par_iter_mut().for_each(|e| *e /= nrm);
+        scale_down(&mut best_vec, nrm);
     }
 
     Ok(CiDavidsonResult {

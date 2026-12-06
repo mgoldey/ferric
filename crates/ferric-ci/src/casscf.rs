@@ -45,6 +45,7 @@
 pub use crate::casscf_ints::CasScfIntegrals;
 use crate::casscf_ints::IntegralBackend;
 pub use crate::casscf_stability::{CasScfStability, CasScfStabilityMode};
+use crate::granularity::{self, Region};
 use crate::integrals::ActiveSpaceIntegrals;
 use crate::{run_cas_ci_on_integrals_timed, CasCiConfig, CasCiRdms, CasCiResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -779,22 +780,24 @@ pub(crate) fn dense_jk(eri: &[f64], n: usize, d: &Array2<f64>) -> (Array2<f64>, 
     let d_std = d.as_standard_layout().into_owned();
     let dvec = ndarray::ArrayView1::from_shape(n2, d_std.as_slice().expect("standard layout"))
         .expect("D is n x n");
-    let rows: Vec<(Vec<f64>, Vec<f64>)> = (0..n)
-        .into_par_iter()
-        .map(|m| {
-            let slab = &eri[m * n2 * n..(m + 1) * n2 * n];
-            let jm = ArrayView2::from_shape((n, n2), slab)
-                .expect("(m n|l s) slab is n x n²")
-                .dot(&dvec);
-            let mut km = ndarray::Array1::<f64>::zeros(n);
-            for l in 0..n {
-                let blk = ArrayView2::from_shape((n, n), &slab[l * n2..(l + 1) * n2])
-                    .expect("(m l|n s) block is n x n");
-                km += &blk.dot(&d_std.row(l));
-            }
-            (jm.to_vec(), km.to_vec())
-        })
-        .collect();
+    let rows: Vec<(Vec<f64>, Vec<f64>)> = granularity::run(Region::DenseJk, n2 * n2, |split| {
+        split
+            .apply((0..n).into_par_iter())
+            .map(|m| {
+                let slab = &eri[m * n2 * n..(m + 1) * n2 * n];
+                let jm = ArrayView2::from_shape((n, n2), slab)
+                    .expect("(m n|l s) slab is n x n²")
+                    .dot(&dvec);
+                let mut km = ndarray::Array1::<f64>::zeros(n);
+                for l in 0..n {
+                    let blk = ArrayView2::from_shape((n, n), &slab[l * n2..(l + 1) * n2])
+                        .expect("(m l|n s) block is n x n");
+                    km += &blk.dot(&d_std.row(l));
+                }
+                (jm.to_vec(), km.to_vec())
+            })
+            .collect()
+    });
     let mut j = Array2::<f64>::zeros((n, n));
     let mut k = Array2::<f64>::zeros((n, n));
     for (m, (jm, km)) in rows.into_iter().enumerate() {
@@ -825,20 +828,23 @@ pub(crate) fn dense_jk_multi(
             dmat[(l * n + b, i)] = x;
         }
     }
-    let rows: Vec<(Array2<f64>, Array2<f64>)> = (0..n)
-        .into_par_iter()
-        .map(|m| {
-            let slab = &eri[m * n2 * n..(m + 1) * n2 * n];
-            let jm = ArrayView2::from_shape((n, n2), slab)
-                .expect("(m n|l s) slab is n x n²")
-                .dot(&dmat);
-            let km = ArrayView2::from_shape((n2, n), slab)
-                .expect("(m l|b a) slab is n² x n")
-                .t()
-                .dot(&dmat);
-            (jm, km)
-        })
-        .collect();
+    let work = (n2 * n2).saturating_mul(nd);
+    let rows: Vec<(Array2<f64>, Array2<f64>)> = granularity::run(Region::DenseJk, work, |split| {
+        split
+            .apply((0..n).into_par_iter())
+            .map(|m| {
+                let slab = &eri[m * n2 * n..(m + 1) * n2 * n];
+                let jm = ArrayView2::from_shape((n, n2), slab)
+                    .expect("(m n|l s) slab is n x n²")
+                    .dot(&dmat);
+                let km = ArrayView2::from_shape((n2, n), slab)
+                    .expect("(m l|b a) slab is n² x n")
+                    .t()
+                    .dot(&dmat);
+                (jm, km)
+            })
+            .collect()
+    });
     let mut out = vec![(Array2::<f64>::zeros((n, n)), Array2::<f64>::zeros((n, n))); nd];
     for (m, (jm, km)) in rows.into_iter().enumerate() {
         for (i, (j, k)) in out.iter_mut().enumerate() {

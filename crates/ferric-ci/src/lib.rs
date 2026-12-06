@@ -72,6 +72,8 @@ pub mod davidson;
 /// Molecule-to-energy CASSCF and SC-NEVPT2 drivers (RHF start included),
 /// shared by the CLI and the Python bindings.
 pub mod driver;
+/// Serial path for parallel regions below their measured crossover.
+pub mod granularity;
 /// Slater-Condon matrix elements and sigma-vector build.
 pub mod hamiltonian;
 /// Active-space MO integral transform.
