@@ -531,6 +531,10 @@ where
 /// residual `r_H = H z − Ω² z`, so the reported `√((‖r+‖² + ‖r−‖²)/2)` is
 /// `‖Δ^½ r_H‖ / (√2 Ω^{3/2})`.
 ///
+/// Not called by the drivers: fewer products than [`davidson_casida`] on
+/// water/cc-pVDZ and benzene/octane def2-SVP PBE, but 24 iterations against
+/// 10 and a 24% slower f_xc product on octane/def2-TZVP (2026-12-06).
+///
 /// # Errors
 ///
 /// As [`davidson_casida`]; a `Δ` element that is not positive (then `A − B`

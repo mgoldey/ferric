@@ -46,9 +46,7 @@
 //! Under `FERRIC_TIMING` a phase table is printed to stderr (RI tensors,
 //! kernel setup, assembly / products, eigensolve, oscillator strengths).
 
-use crate::davidson::{
-    davidson_casida, davidson_casida_diagonal_amb, davidson_tda, DavidsonOutcome, DavidsonSettings,
-};
+use crate::davidson::{davidson_casida, davidson_tda, DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -1414,7 +1412,7 @@ fn solve_davidson(
     let out: DavidsonOutcome = match config.method {
         TddftMethod::Tda => davidson_tda(|x| op.apply_a(x, acc), &op.diag, config.n_roots, s)?,
         TddftMethod::Casida => {
-            casida_davidson(mix, |x| op.apply_pm(x, acc), &op.diag, config.n_roots, s)?
+            davidson_casida(|x| op.apply_pm(x, acc), &op.diag, config.n_roots, s)?
         }
     };
     Ok(Roots {
@@ -1458,27 +1456,6 @@ fn reserve_fxc_operator(
         blocks.saturating_mul(SingletOvFxc::block_scratch_doubles(nbf, def)),
         Lifetime::Transient,
     );
-}
-
-/// Davidson for Casida: the Hermitian `Δ^½ (A+B) Δ^½` solve
-/// ([`davidson_casida_diagonal_amb`]) when `A − B = Δ` (no exact exchange of
-/// either range: `apply_pm`'s `(A−B) x` is then `Δ x`, `diag` = Δ), else the
-/// general solve. The same eigenproblem and the same residual.
-pub(crate) fn casida_davidson<F>(
-    mix: ExchangeMix,
-    mut apply_pm: F,
-    diag: &Array1<f64>,
-    n_roots: usize,
-    settings: &DavidsonSettings,
-) -> Result<DavidsonOutcome, FerricError>
-where
-    F: FnMut(&Array2<f64>) -> Result<(Array2<f64>, Array2<f64>), FerricError>,
-{
-    if mix.c_sr == 0.0 && mix.long_range().is_none() {
-        davidson_casida_diagonal_amb(|x| apply_pm(x).map(|(p, _)| p), diag, n_roots, settings)
-    } else {
-        davidson_casida(apply_pm, diag, n_roots, settings)
-    }
 }
 
 /// The memory plan of one `run_tddft` call, against the process memory
@@ -2206,10 +2183,13 @@ mod tests {
     }
 
     /// Pure-functional Casida through the Hermitian solve
-    /// ([`casida_davidson`]) returns the general solver's roots, water/cc-pVDZ
-    /// PBE singlet and triplet with the f_xc operator, within 1e-10 Ha at
-    /// conv_tol 1e-8 (both converged roots are within ‖r‖²/gap ≈ 1e-14 of the
-    /// operator's eigenvalues), with fewer products.
+    /// ([`crate::davidson::davidson_casida_diagonal_amb`]) returns the general
+    /// solver's roots, water/cc-pVDZ PBE singlet and triplet with the f_xc
+    /// operator, within 1e-10 Ha at conv_tol 1e-8 (both converged roots are
+    /// within ‖r‖²/gap ≈ 1e-14 of the operator's eigenvalues), with fewer
+    /// products here. Not the driver's default: on octane/def2-TZVP PBE it
+    /// took 24 iterations against the general solve's 10 and a 24% slower
+    /// f_xc product (2026-12-06), so the drivers keep [`davidson_casida`].
     #[test]
     fn hermitian_casida_equals_the_general_solve_for_pbe() {
         let xc = Some("PBE");
@@ -2245,7 +2225,13 @@ mod tests {
                 ..DavidsonSettings::default()
             };
             let general = davidson_casida(|x| op.apply_pm(x, &mut acc), &op.diag, 5, &s).unwrap();
-            let herm = casida_davidson(mix, |x| op.apply_pm(x, &mut acc), &op.diag, 5, &s).unwrap();
+            let herm = crate::davidson::davidson_casida_diagonal_amb(
+                |x| op.apply_pm(x, &mut acc).map(|(p, _)| p),
+                &op.diag,
+                5,
+                &s,
+            )
+            .unwrap();
             for k in 0..5 {
                 let de = (herm.eigenvalues[k] - general.eigenvalues[k]).abs();
                 assert!(de <= 1e-10, "{spin:?} root {k}: |dW| {de:e}");
