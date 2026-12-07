@@ -453,9 +453,8 @@ pub fn gate_trim_due(previous: Option<(std::time::Duration, std::time::Duration)
 /// Throttled ([`gate_trim_due`]) so a gate in a hot loop does not trim, and
 /// re-fault, on every call; a call that finds another thread trimming skips.
 fn release_free_heap_for_gate() {
-    use std::time::{Duration, Instant};
-    static LAST: std::sync::Mutex<Option<(Instant, Duration)>> = std::sync::Mutex::new(None);
-    let Ok(mut last) = LAST.try_lock() else {
+    use std::time::Instant;
+    let Ok(mut last) = LAST_GATE_TRIM.try_lock() else {
         return;
     };
     let now = Instant::now();
@@ -464,6 +463,27 @@ fn release_free_heap_for_gate() {
     }
     sys::release_free_heap();
     *last = Some((now, now.elapsed()));
+}
+
+/// When the last gate trim started and how long it took.
+static LAST_GATE_TRIM: std::sync::Mutex<Option<(std::time::Instant, std::time::Duration)>> =
+    std::sync::Mutex::new(None);
+
+/// How long until the next gate read will trim again ([`gate_trim_due`]);
+/// zero when one is due now. The wait grows with how long the previous trim
+/// took, so a test that needs the next gate read to trim must wait this long
+/// rather than a fixed time: on a loaded box a 256 MiB trim can take tens of
+/// milliseconds and the throttle then runs to seconds.
+#[doc(hidden)]
+#[must_use]
+pub fn gate_trim_wait() -> std::time::Duration {
+    let last = LAST_GATE_TRIM.lock().unwrap_or_else(|e| e.into_inner());
+    match *last {
+        None => std::time::Duration::ZERO,
+        Some((at, took)) => GATE_TRIM_MIN_INTERVAL
+            .max(took * GATE_TRIM_COST_RATIO)
+            .saturating_sub(at.elapsed()),
+    }
 }
 
 /// How many processes share this node's detected memory: the node-local rank

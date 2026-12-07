@@ -38,10 +38,14 @@ fn retain_freed_heap() -> (Vec<u8>, usize, usize) {
     (fence, live, retained)
 }
 
-/// Past the gate trim's throttle floor (50 ms), so the gate read under test
-/// is not skipped because an earlier test trimmed a moment ago.
+/// Past the gate trim's throttle, so the gate read under test is not skipped
+/// because an earlier one trimmed a moment ago. The throttle is 20x the time
+/// the previous trim took (50 ms at least), so a fixed sleep fails on a loaded
+/// box (seen: a 200 ms sleep, the trim skipped, "left the freed heap
+/// resident"); wait what the gate itself says is left.
 fn past_trim_throttle() {
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    let margin = std::time::Duration::from_millis(20);
+    std::thread::sleep(ferric_core::memory::gate_trim_wait() + margin);
 }
 
 /// Catches: a `release_free_heap` that does not return the arenas' free pages
