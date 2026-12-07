@@ -1426,9 +1426,15 @@ fn chelpg_grid_esp(
 /// sized exactly (no growth slack), so 64 B per candidate point is a true
 /// upper bound. The old 24 B/pt counted `kept` alone.
 ///
-/// The transient inside `esp_at_points` (rayon's collect of a `Result` over
-/// an iterator of untyped length, about 48 B/pt while `kept` is alive) was
-/// checked and is below this 64 B/pt figure.
+/// The transient inside `esp_at_points` while `kept` is alive is about
+/// 16 B/pt: the batched point potential
+/// (`ferric_pcm::potential::electron_potential_at_points`) holds its
+/// per-batch results (8 B/pt) beside the flattened vector it returns
+/// (8 B/pt), and `esp_at_points` then holds that vector beside its own
+/// output (8 B/pt each); the libint fallback's rayon collect is the same
+/// two-buffer shape. Vec growth slack in the flattening can take it toward
+/// 24 B/pt; with `kept` (24 B/pt) that is at most 48 B/pt, below this 64 B/pt
+/// figure.
 fn chelpg_peak_bytes(npts_total: usize) -> usize {
     let per_point = std::mem::size_of::<[f64; 3]>()
         + std::mem::size_of::<f64>()
