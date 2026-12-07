@@ -15,8 +15,8 @@
 # INTEGRATION_TIER_WAIT_SECS (default 28800), INTEGRATION_TIER_MAX_HOLD
 # (default 900), INTEGRATION_TIER_JOBS (cargo -j, default 6).
 # INTEGRATION_TIER_SHARED=1 runs it as a shared correctness job instead: no
-# lease, 3 threads; each cargo call takes one of the cargo shim's two heavy
-# slots and waits for any timing lease. The tier asserts no wall times, so
+# lease, 3 threads; the whole run holds one of the cargo shim's two heavy
+# slots (scripts/with-heavy-slot.sh), taken after any timing lease. The tier asserts no wall times, so
 # sharing the box cannot change its result.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,7 +30,7 @@ done
 
 if [[ ${INTEGRATION_TIER_SHARED:-} == 1 ]]; then
     export INTEGRATION_TIER_THREADS=3 INTEGRATION_TIER_JOBS=3
-    exec python3 "$HERE/integration_tier.py" "$@"
+    exec "$HERE/with-heavy-slot.sh" python3 "$HERE/integration_tier.py" "$@"
 fi
 if [[ -z ${FERRIC_BOX_LEASE_PID:-} ]] && command -v box-lease >/dev/null 2>&1; then
     exec box-lease run --label "${INTEGRATION_TIER_LABEL:-integration-tier}" \
