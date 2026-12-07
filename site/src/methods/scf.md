@@ -839,11 +839,14 @@ the largest K element error and the exchange energy on every system tried
 
 The converged SCF energy moved by the same ΔE_K to three digits where both
 were measured, with unchanged iteration counts. C12H26 / cc-pVDZ RIJCOSX,
-6 threads (3 runs rotated, 2 unrotated): 81 s against 161 s, in 4 COSX
-iterations against 7, with an SCF-grid energy 3.4e-9 Ha from the unscreened
-build against −2.4e-7 for the unrotated screen; the exchange kernel took
-47 s on the SCF grid and 25 s in the final-grid pass. The final-grid pass
-follows `gc_rotation` as the iterations do. On a segmented basis (def2)
+6 threads, interleaved: 81 s (80.9–84.6 s, 3 runs) against 161 s (2 runs)
+unrotated, in 4 COSX iterations against 7, with an SCF-grid energy 3.4e-9 Ha
+from the unscreened build against −2.4e-7 for the unrotated screen; the
+exchange kernel took 47 s on the SCF grid (125 s unrotated) and 25 s in the
+final-grid pass. The unrotated runs were timed before the final-grid pass
+followed `gc_rotation`, so their final pass ran on the rotated shells too; a
+fully unrotated run is slower than 161 s. The final-grid pass now follows
+`gc_rotation` as the iterations do. On a segmented basis (def2)
 nothing changes.
 
 **Convergence plateau.** With the unrotated pair screen, C12H26 / cc-pVDZ
