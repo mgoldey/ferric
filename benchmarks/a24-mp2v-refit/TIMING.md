@@ -40,3 +40,28 @@ interruptible instances are fine. The earlier compute wall came from the
 canonical O(N^5) noise probe on a contended shared box, not from the refit
 itself; `aux_probe.py` replaces that probe with an RI-vs-larger-RI comparison
 on CP interaction energies.
+
+## RI-aux noise on CP interaction energies (`aux_probe.py`, 2026-12-07)
+
+`results/aux_probe_atz.json`. Same aug-cc-pVTZ orbitals and DF-JK SCF;
+only the correlation aux changes (aug-cc-pvtz-rifit vs aug-cc-pvqz-rifit).
+CP dE_int differences, kcal/mol:
+
+| system | RI-MP2[Coulomb] | attMP2 (linked) | MP2-V (published) |
+|---|---|---|---|
+| A24 #2 water dimer | -1.5e-4 | -1.4e-4 | -1.4e-4 |
+| A24 #8 water-methane | -1.5e-4 | -1.5e-4 | -1.5e-4 |
+
+Reading: on the quantity the verdicts rest on (a CP interaction energy, not a
+total energy), the aux-basis error is ~1.5e-4 kcal/mol: about 25x below the
+0.004 kcal/mol aTZ effect in `benchmarks/a24-subset/README.md`, and about
+100x below this pre-registration's 0.02 kcal/mol "do not interpret" line.
+The H2 probes there measured total-energy fitting error, which mostly
+cancels in the dimer-minus-monomers difference.
+
+Caveats: n = 2 small systems; aQZ-rifit is a larger aux, not an exact
+reference, so this bounds the aux error only if aQZ-rifit is near converged
+(both sets come from the same fitting family, so a shared systematic is not
+excluded). A def2-qzvpp-rifit arm would test that. This does NOT make the
+a24-subset aTZ win significant: that result is 1 of 4 systems and is
+basis-limited; it only says RI fitting is not what limits it.
