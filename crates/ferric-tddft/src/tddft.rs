@@ -61,7 +61,7 @@ use ferric_dft::grid::{AtomicGridConfig, GridPoint};
 use ferric_dft::libxc::XcDef;
 pub use ferric_dft::lr_kernel::ResponseSpin;
 use ferric_dft::lr_kernel::{
-    fxc_ov_block, resolve_response_xc as resolve_kernel_xc, SingletKernel, SingletOvFxc,
+    fxc_ov_block, resolve_response_xc as resolve_kernel_xc, OvWindow, SingletKernel, SingletOvFxc,
     FXC_BLOCK_ASYMMETRY_TOL,
 };
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -1392,16 +1392,20 @@ fn solve_davidson(
     let (nocc, nvir) = (space.nocc, space.nvir);
     let fxc = acc
         .time("davidson: f_xc MO grid setup", || {
-            fxc.map(|(def, points)| {
+            fxc.map(|fxc| {
                 SingletOvFxc::on_points(
                     mol,
                     obs.basis_set(),
-                    def,
-                    points,
+                    fxc,
                     config.spin,
                     &scf.density_alpha,
                     scf.mos_r(),
-                    (0, nocc, nocc, nvir),
+                    OvWindow {
+                        first_act: 0,
+                        nocc_total: nocc,
+                        nocc,
+                        nvir,
+                    },
                 )
             })
             .transpose()
@@ -2211,12 +2215,16 @@ mod tests {
             let fxc = SingletOvFxc::on_points(
                 &c.mol,
                 c.obs.basis_set(),
-                &def,
-                &points,
+                (&def, &points),
                 spin,
                 &c.scf.density_alpha,
                 c.scf.mos_r(),
-                (0, nocc, nocc, space.nvir),
+                OvWindow {
+                    first_act: 0,
+                    nocc_total: nocc,
+                    nocc,
+                    nvir: space.nvir,
+                },
             )
             .unwrap();
             let op = response_operator(&space, c.scf.eps_r(), &ri, mix, spin, Some(fxc));

@@ -651,6 +651,17 @@ fn restricted_reference(
     }
 }
 
+/// The occupied-virtual window of a response operator: occupied MO columns
+/// `first_act..nocc_total` (`nocc` of them), virtual columns
+/// `nocc_total..nocc_total + nvir`.
+#[derive(Clone, Copy, Debug)]
+pub struct OvWindow {
+    pub first_act: usize,
+    pub nocc_total: usize,
+    pub nocc: usize,
+    pub nvir: usize,
+}
+
 impl SingletOvFxc {
     /// Doubles held by an operator over `npts` points: the MO values (and
     /// gradients when `gradients`) plus 13 coefficients per point. For a
@@ -733,7 +744,13 @@ impl SingletOvFxc {
             dchi,
             reference: &reference,
         };
-        Self::from_source(xc, grid, ao, spin, mo_coeff, first_act, nocc_total, nocc, nvir)
+        let window = OvWindow {
+            first_act,
+            nocc_total,
+            nocc,
+            nvir,
+        };
+        Self::from_source(xc, grid, ao, spin, mo_coeff, window)
     }
 
     /// [`Self::new_with_spin`] without a dense kernel: the AO values and
@@ -755,16 +772,14 @@ impl SingletOvFxc {
     /// # Errors
     ///
     /// A basis the AO evaluator cannot place; as [`Self::new`].
-    #[allow(clippy::too_many_arguments)]
     pub fn on_points(
         mol: &Molecule,
         bs: &BasisSet,
-        xc: &XcDef,
-        grid: &[GridPoint],
+        (xc, grid): (&XcDef, &[GridPoint]),
         spin: ResponseSpin,
         d_alpha: &Array2<f64>,
         mo_coeff: &Array2<f64>,
-        (first_act, nocc_total, nocc, nvir): (usize, usize, usize, usize),
+        window: OvWindow,
     ) -> Result<Self, String> {
         let shells = collect_shells(mol, bs).map_err(|e| format!("{e:?}"))?;
         let nbf = nbasis(mol, bs).map_err(|e| format!("{e:?}"))?;
@@ -774,7 +789,7 @@ impl SingletOvFxc {
             d_alpha,
             tau: has_tau(xc),
         };
-        Self::from_source(xc, grid, ao, spin, mo_coeff, first_act, nocc_total, nocc, nvir)
+        Self::from_source(xc, grid, ao, spin, mo_coeff, window)
     }
 
     /// `f64` elements one block under construction holds in
@@ -787,18 +802,20 @@ impl SingletOvFxc {
     }
 
     /// The operator from the AO data `ao` on `grid`.
-    #[allow(clippy::too_many_arguments)]
     fn from_source(
         xc: &XcDef,
         grid: &[GridPoint],
         ao: AoSource<'_>,
         spin: ResponseSpin,
         mo_coeff: &Array2<f64>,
-        first_act: usize,
-        nocc_total: usize,
-        nocc: usize,
-        nvir: usize,
+        window: OvWindow,
     ) -> Result<Self, String> {
+        let OvWindow {
+            first_act,
+            nocc_total,
+            nocc,
+            nvir,
+        } = window;
         let tau = has_tau(xc);
         let gradients = Self::xc_has_gradients(xc);
         let orbo = mo_coeff.slice(s![.., first_act..nocc_total]).to_owned();
@@ -1327,12 +1344,16 @@ mod tests {
             let lean = SingletOvFxc::on_points(
                 &mol,
                 &bs,
-                &spec.xc_kernel,
-                &points,
+                (&spec.xc_kernel, &points),
                 spin,
                 &scf.density_alpha,
                 scf.mos_r(),
-                (0, nocc, nocc, nvir),
+                OvWindow {
+                    first_act: 0,
+                    nocc_total: nocc,
+                    nocc,
+                    nvir,
+                },
             )
             .unwrap();
             let kern = SingletKernel::on_grid(

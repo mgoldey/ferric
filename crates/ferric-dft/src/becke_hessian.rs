@@ -222,7 +222,6 @@ fn add_cell(p: f64, lg: &[f64], lh: &[f64], g_out: &mut [f64], h_out: &mut [f64]
 /// The quotient rule of the module doc: `w'` into `grad`, `w''` into `hess`
 /// from `T = t`, `P_h = ph0`, the home cell's `P_h'`, `P_h''` (`pg`, `ph`) and
 /// the other cells' sums (`tg`, `th`, which gain the home cell here).
-#[allow(clippy::too_many_arguments)]
 fn quotient(
     t: f64,
     ph0: f64,
