@@ -1365,11 +1365,13 @@
     "ri-mp2-gradient": {
       "book": [
         "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-z-vector-equation-ferric",
-        "book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-fitted-ri-jk-reference"
+        "book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-fitted-ri-jk-reference",
+        "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-factored-k"
       ],
       "scripts": [
         "scripts/mp2_gradient_sympy.py",
-        "scripts/mp2_variant_identities.py"
+        "scripts/mp2_variant_identities.py",
+        "scripts/zvector_factored_k_sympy.py"
       ]
     },
     "rohf": {
@@ -1594,10 +1596,12 @@
     },
     "u-ri-mp2-gradient": {
       "book": [
-        "book/src/15-correlated-gradients/07-u-rimp2-gradient.md#u-rimp2-gradient-energy-weights"
+        "book/src/15-correlated-gradients/07-u-rimp2-gradient.md#u-rimp2-gradient-energy-weights",
+        "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-factored-k"
       ],
       "scripts": [
-        "scripts/u_rimp2_gradient_sympy.py"
+        "scripts/u_rimp2_gradient_sympy.py",
+        "scripts/zvector_factored_k_sympy.py"
       ]
     },
     "u-att-rimp2-gradient": {
@@ -1933,12 +1937,6 @@
       "reason": "tune_omega runs the range-separated hybrid of ks-hybrid-rsh at several omega; the tuning criterion J(omega) (the ionization-potential condition) is a definition stated in book section #hybrids-tuning, and the golden-section bookkeeping (11 steps from 0.9 to 5e-3, the best evaluated point returned) is checked against PySCF there but transcribed in no sympy script",
       "book": [
         "book/src/09-kohn-sham/04-hybrids.md#hybrids-tuning"
-      ]
-    },
-    "zvector-factored-k": {
-      "reason": "the factored response K of the RI-MP2 and U-RI-MP2 Z-vectors (ResponseJk::jk_factored on the occupied half-transformed tensor, D^z = X C_o^T + C_o X^T with X = C_v z) is described in the book but has no sympy claim; it is held to the density-path K in Rust (the zvector tests and the RI-K density-path probe). scf_jk_builders_sympy.py claims N4/N5 prove only the symmetric factor D = X X^T",
-      "book": [
-        "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-solver"
       ]
     }
   }

@@ -215,12 +215,124 @@ PySCF's CPHF driver, element for element.
   $O(N_{\mathrm{aux}}N^3)$, and equals the density-path $K$ to rounding.
   The four-centre route builds from $D^z$. The U-RI-MP2 Z-vector does the
   same once per spin; OO-RI-MP2, whose response density has full rank, does
-  not.
+  not. Section @sec:lagrangian-zvector-factored-k derives the factored form.
 - The $J$ and $K$ of the converged $z$ are returned with the solution
   (`corr_jk`). The gradient assembly needs $J$ and $K$ of the relaxed
   correlation density, and by linearity those are the right-hand side's
   $J$, $K$ of the unrelaxed density plus these. No further $J$ or $K$ is
   built after the Z-vector.
+
+### The factored response exchange {#lagrangian-zvector-factored-k}
+
+Each Z-vector iteration needs $J$ and $K$ of one response density. On the
+fitted route the density path forms $\sum_PB^PDB^P$ with two $n\times n$
+products per auxiliary function. The response density has a known factor,
+so the code never forms those products.
+
+Expand the rotation density over its two halves:
+
+$$ D^z = \sum_{ai}z_{ai}\big(\mathbf C_a\mathbf C_i^{\mathsf T} + \mathbf C_i\mathbf C_a^{\mathsf T}\big) = XC_o^{\mathsf T} + C_oX^{\mathsf T}, \qquad X = C_vz . $$
+
+$X$ is $n\times n_o$ and so is $C_o$, the block of every occupied orbital,
+frozen core included. Neither is orthonormal in the AO metric and the two
+are unrelated: $D^z$ is a sum of two rank-$n_o$ products, not one symmetric
+product $YY^{\mathsf T}$.
+
+The fitted exchange is
+
+$$ K[D]_{\mu\nu} = \sum_{PQ}\sum_{\lambda\sigma}(\mu\lambda\vert P)(V^{-1})_{PQ}(Q\vert\nu\sigma)D_{\lambda\sigma} = \sum_P(B^PDB^P)_{\mu\nu}, \qquad B^P = \sum_QM_{PQ}(Q\vert\cdot\,\cdot), \quad M^{\mathsf T}M = V^{-1}, $$
+
+with $M = L^{-1}$ from $V = LL^{\mathsf T}$ or the symmetric $V^{-1/2}$;
+each $B^P$ is symmetric. Substitute the first half of $D^z$ and regroup:
+$B^PXC_o^{\mathsf T}B^P = (B^PX)(B^PC_o)^{\mathsf T}$, using
+$B^{P\,\mathsf T} = B^P$. The second half is the transpose of the first.
+Sum over $P$:
+
+$$ K[D^z] = G + G^{\mathsf T}, \qquad G = \sum_P(B^PX)(L^P)^{\mathsf T}, \qquad L^P = B^PC_o . \label{eq:zvec-factored-k} $$
+
+Section @sec:hf-hessian-factored-ri-k derives the same identity for the CPHF
+blocks of the Hessian. `ferric-scf/src/response_jk.rs::occupied_half_transform`
+builds $L^P$ once per solve. `ferric-scf/src/response_jk.rs::jk_factored`
+then forms $J$ by RI-J on $D^z$ (the solve $Vc = \gamma$) and $K$ by
+`ferric-scf/src/df_k/response.rs::build_factored_many`, which accumulates
+$G^{\mathsf T} = \sum_PL^P(B^PX)^{\mathsf T}$ and returns $G + G^{\mathsf T}$.
+
+Now contract with the MO coefficients. With
+$(pq\vert rs) = \sum_P(\mathbf C^{\mathsf T}B^P\mathbf C)_{pq}(\mathbf C^{\mathsf T}B^P\mathbf C)_{rs}$
+the fitted MO integrals, each half of $D^z$ gives one integral:
+
+$$ [\mathbf C^{\mathsf T}J[D^z]\mathbf C]_{ai} = 2\sum_{bj}(ai\vert bj)z_{bj}, \qquad [\mathbf C^{\mathsf T}K[D^z]\mathbf C]_{ai} = [\mathbf C^{\mathsf T}K[D^z]^{\mathsf T}\mathbf C]_{ai} = \sum_{bj}\big[(ab\vert ij) + (aj\vert bi)\big]z_{bj} . $$
+
+The closed-shell code forms $4J - K - K^{\mathsf T}$ and halves the vo
+block, which gives the coupling of (@eq:zvec-hessian-product):
+
+$$ \tfrac12\big[\mathbf C^{\mathsf T}(4J - K - K^{\mathsf T})[D^z]\,\mathbf C\big]_{ai} = \sum_{bj}\big[4(ai\vert bj) - (ab\vert ij) - (aj\vert bi)\big]z_{bj} . \label{eq:zvec-factored-closed} $$
+
+Both terms of (@eq:zvec-factored-k) matter here. With $G$ in place of
+$G + G^{\mathsf T}$, $K + K^{\mathsf T}$ becomes the true $K$, half the
+exchange coupling.
+
+The U-RI-MP2 solve (`ferric-mp2/src/u_rimp2_gradient.rs::solve_u_zvector`)
+builds one factor per spin, $X_\sigma = C_{\sigma,v}z^\sigma$ with
+$L^P_\sigma = B^PC_{\sigma,o}$, and
+`ferric-mp2/src/u_rimp2_gradient.rs::veff_vo` applies
+$J[D^z_\alpha] + J[D^z_\beta] - K[D^z_\sigma]$ with no factor $\tfrac12$:
+
+$$ \big[\mathbf C_\sigma^{\mathsf T}\big(J[D^z_\alpha] + J[D^z_\beta] - K[D^z_\sigma]\big)\mathbf C_\sigma\big]_{ai} = \sum_\tau\sum_{bj}2(a_\sigma i_\sigma\vert b_\tau j_\tau)z^\tau_{bj} - \sum_{bj}\big[(ab\vert ij) + (aj\vert bi)\big]_{\sigma\sigma}z^\sigma_{bj} . \label{eq:zvec-factored-open} $$
+
+Check the closed-shell limit: with $\mathbf C_\alpha = \mathbf C_\beta$ and
+$z^\alpha = z^\beta = z$ the two $J$ terms add to $4(ai\vert bj)$, and
+(@eq:zvec-factored-open) is (@eq:zvec-factored-closed).
+
+Both solves scale $z$ by $s^{-1}$, $s = 2^{\lceil\log_2\max\vert z\vert\rceil}$
+(`ferric-scf/src/rhf.rs::pow2_normalizer`, one $s$ for both spins), before
+forming $X$, and multiply the product and the returned $J$, $K$ by $s$. A
+power of two is exact in floating point, so the returned matrices are $J$
+and $K$ of the unscaled $D^z$.
+
+<!-- excerpt: ferric-mp2/src/zvector.rs::az_product_with_jk -->
+```rust
+let x = response_factor(c, z, inv_scale, orb);   // X = C_v z / s
+jk.jk_factored(half, &x)?                        // J[D^z], K = G + Gᵀ
+// ...
+let az_ao = 4.0 * &jz - &kz - &kz.t();           // 4J − K − Kᵀ
+```
+
+The per-iteration cost of $K$ is $4N_{\mathrm{aux}}n^2n_o$ flops: one
+symmetric product $B^PX$ and one product with $L^{P\,\mathsf T}$ per
+auxiliary function. $L^P$ holds $N_{\mathrm{aux}}nn_o$ doubles;
+when the pool cannot hold them, `occupied_half_transform` answers `None` and
+the solve keeps the density path.
+
+> **Verified equation @eq:zvec-factored-k** · the factored response exchange of the Z-vector
+>
+> For symmetric $B^P = \sum_QM_{PQ}(Q\vert\cdot\,\cdot)$ with $M = L^{-1}$,
+> $G + G^{\mathsf T}$ of (@eq:zvec-factored-k) equals the $V^{-1}$
+> contraction of $D^z = XC_o^{\mathsf T} + C_oX^{\mathsf T}$ for unrelated
+> $X$ and $C_o$ (claim Z1, in symbols). The closed-shell product
+> (@eq:zvec-factored-closed) and the open-shell coupling
+> (@eq:zvec-factored-open) hold in symbols for non-orthogonal orbitals (claims
+> Z2, Z3). Against the explicit four-index fitted tensor (built with
+> $V^{-1}$, never through a factor) they hold numerically for both
+> dressings, $n_o < n$ and $n_o = n$, the power-of-two scale and both spins,
+> and the open-shell coupling reduces to the closed-shell one (claims N1 to
+> N4).
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/zvector_factored_k_sympy.py`, claims Z1 to Z3 and N1 to N4 |
+> | Negative control | the runner's mutations: $G$ in place of $G + G^{\mathsf T}$ (Z1 fails), $L^P = B^PX$ in place of $B^PC_o$ (Z2 fails), the closed-shell $\tfrac12 \to 1$ (Z2 fails), $C_o$ shifted by one orbital (N2 fails), the $\beta$ exchange from the $\alpha$ occupied block (Z3 fails) |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-scf/src/response_jk.rs::jk_factored`, `ferric-scf/src/df_k/response.rs::build_factored_many`, `ferric-mp2/src/zvector.rs::az_product_with_jk`, `ferric-mp2/src/u_rimp2_gradient.rs::{solve_u_zvector,veff_vo}` |
+> | Code test | `factored_response_jk_is_the_density_path_to_rounding` in `crates/ferric-scf/src/response_jk.rs` |
+>
+> <!-- verified: id=zvec.factored-k; script=scripts/zvector_factored_k_sympy.py; claim=Z1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/response_jk.rs::jk_factored,ferric-scf/src/df_k/response.rs::build_factored_many,ferric-mp2/src/zvector.rs::az_product_with_jk,ferric-mp2/src/u_rimp2_gradient.rs::{solve_u_zvector,veff_vo}; rust_test=ferric-scf/src/response_jk.rs::factored_response_jk_is_the_density_path_to_rounding; registry=ri-mp2-gradient -->
+
+The proof works on arbitrary symmetric $B^P$. That the code's tensor is
+$\sum_QM_{PQ}(Q\vert\cdot\,\cdot)$, in every storage tier and chunk order,
+is held by the Rust tests: the response-$J$/$K$ test above, and
+`crates/ferric-mp2/tests/zvector_factored_k.rs`, which compares closed- and
+open-shell gradients on the factored and density paths.
 
 ## The relaxed density {#lagrangian-zvector-relaxed-density}
 
@@ -286,6 +398,7 @@ correlation density whose diagonal blocks are half the right ones.
 |---|---|
 | `scripts/mp2_variant_identities.py`, claim 5 | the Hessian factor |
 | `scripts/mp2_gradient_sympy.py`, part G | the relaxed density and the assembled gradient |
+| `scripts/zvector_factored_k_sympy.py`, claims Z1 to Z3, N1 to N4 | the factored response $J$ and $K$, closed and open shell |
 
 **Known limits (2026-11-15).** `solve_zvector` takes a closed-shell
 reference only. The unrestricted RI-MP2 gradients solve their own coupled
