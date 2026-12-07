@@ -979,10 +979,12 @@ Done:
    strict (`auto` | `rot1` | `off`), the variable ignores case and blanks.
    Tests: `ferric-scf/tests/gc_rotation.rs`,
    `ferric-ci/tests/casscf_direct_gc_rotation.rs`,
-   `ferric-mp2/tests/rimp2_gradient_gc_rotation.rs`. Follow-ups: LinK (its
-   generic `Bound` and pair tables would need a rotated twin), CFMM near
-   field, the Hessian's second-derivative integrals (`hessian.rs` skeleton
-   and Fock derivative walks), the Python `scf_*` keyword on the geometry
+   `ferric-mp2/tests/rimp2_gradient_gc_rotation.rs`. Since 2026-12-06 LinK
+   (`LinkWalk::run` on the rotated shells), the COSX kernel
+   (`F' = Tᵀ F`, `G = T G'`, grid and fit on the parent AOs) and the
+   Hessian's skeleton and Fock-derivative walks also rotate; see the book
+   section "Direct and incremental J/K builds". Follow-ups: CFMM near
+   field, the Python `scf_*` keyword on the geometry
    and correlated drivers (and a `gc_rotation` on the Python CASSCF
    entries), the engine pool a pooled caller hands in is unused when the
    build rotates (the rotated engines come from the cache), the rotated

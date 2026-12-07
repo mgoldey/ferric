@@ -804,11 +804,15 @@ J became fitted). `omega` tuning accepts a named `df_j_aux`.
 **Threads.** COSX splits the grid into 1024-point blocks and each block
 into four 256-point kernel tasks. It runs the tasks of several blocks in one
 parallel region (about eight tasks per thread) and adds the blocks into K
-in grid order. K is bitwise the same for every thread count. Sulfamethoxazole /
-def2-TZVP (599 basis functions), B3LYP energy, 6 threads, default grids, 14
-iterations: RIJCOSX takes 365 s wall (median of 3; 5.5 cores busy, 2.5 GB
-peak RSS), and RI-JK takes 31 s (7.7 GB). The two energies differ by 1.9e-4 Ha.
-The COSX kernel is 93% of the exchange build.
+in grid order. K is bitwise the same for every thread count. The COSX kernel
+is most of the exchange build.
+
+**Start.** A closed-shell RIJCOSX SCF starts from the density-fitted
+pre-stage (`[scf] df_guess`), as the four-centre routes do: the fitted
+iterations cost a small fraction of a COSX build, so fewer COSX builds
+follow, at the same energy (water / cc-pVDZ at the default thresholds: 4
+COSX builds after 10 fitted iterations instead of 10 COSX builds, energies
+within 2e-12 Ha).
 
 **Generally contracted bases.** cc-pVXZ stores its contraction columns as
 separate shells over one exponent list, so the COSX kernel used to recompute
@@ -863,6 +867,15 @@ is a property of the integral library, not of the digestion.
 **Need exact exchange?** Direct or LinK; both are exact to the screening
 threshold as *K builders* (butane/def2-SVP: `link` == direct to 9e-12 Ha).
 LinK's cost is being re-measured, so no LinK timing is quoted here.
+LinK runs on the contraction-rotated shells of `gc_rotation` (cc-pVXZ and
+similar; a segmented basis is unchanged), and after the first iterations it
+builds K from the density change ΔD and adds it to the previous K, on the
+same schedule as the direct builder's incremental build (a full rebuild every
+8 iterations; on when the convergence targets are at least 10⁴ and 10³ times
+`integral_thresh`, and `FERRIC_SCF_INCREMENTAL` forces it on or off). The
+direct J beside it follows the same schedule. COSX always builds from the full
+density: at its default screens K(D_last) + K(ΔD) does not reproduce K(D)
+closely enough.
 `k_builder` is honoured by UHF and ROHF as well as RHF: the open-shell solvers
 build K_α and K_β from one builder instance, refreshing its density-dependent
 state per spin. Whether LinK is the faster choice for a given system is a

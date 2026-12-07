@@ -164,12 +164,17 @@ explicitly, runs one `cargo test` process per test binary with
 (`--test-threads=1`) any binary that installs the process-wide memory pool:
 those race under `cargo test`'s threads, which CI's process-per-test nextest
 hides. One PASS/FAIL line per entry, exit 1 on any failure; `--list` checks
-the plan without building. It takes the box lease unless already inside one.
+the plan without building. It takes the box lease unless already inside one;
+`INTEGRATION_TIER_SHARED=1` runs it instead as a shared correctness job (no
+lease, 3 threads and `cargo -j 3`, each cargo call through the shim's heavy
+slots), which is safe because the tier asserts no wall times.
 CI runs it nightly, once with debug assertions on and once off.
 
 ```
-scripts/integration-tier.sh            # build + run (about ten minutes warm)
-scripts/integration-tier.sh --list     # plan and static check only
+scripts/integration-tier.sh                 # build + run (about ten minutes warm)
+scripts/integration-tier.sh --list          # plan and static check only
+scripts/integration-tier.sh --filter pbc    # a subset
+INTEGRATION_TIER_SHARED=1 scripts/integration-tier.sh   # beside other work, no lease
 ```
 
 ## Mutation runner (`mutate.py`)

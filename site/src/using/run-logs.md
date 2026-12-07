@@ -127,6 +127,16 @@ back to f64 when the f32 tensor does not fit or `jk_storage` keeps it out of
 core, and Split-RI-J reports f64). See
 [RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision).
 
+### `three_index_tier_drop`
+
+One per density-fitting tensor that no memory tier holds (a raw tensor
+spilled to disk or recomputed every pass, or a dressed band spilled beside
+what is already resident): `tensor`, `tier` (where it went), `bytes`,
+`budget_bytes` and `reason` (`"budget"`, or `"pool"` when the budget would
+have held it but the shared memory pool had no room). Such a run is slower,
+not less accurate; the record says why afterwards. Raise `[memory] budget_gb`
+or pin `[scf] jk_storage` to change it.
+
 ### `run_end`
 
 The terminal record: `energy`, `converged`, `exit`, `wall_s`, `cpu_s` and

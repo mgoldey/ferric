@@ -323,10 +323,11 @@ in the last digits, and two runs at one budget are bit-identical (section
 
 ## Known limits
 
-Checked 2026-11-19.
+Checked 2026-12-06.
 
-- A library or Python caller installs no pool, so each check there compares
-  its own allocation with the whole budget.
+- A Rust library caller that opens no `PoolScope` has no pool, so each check
+  there compares its own allocation with the whole budget. The Python entry
+  points each open a scoped pool for the call.
 - `OPENBLAS_NUM_THREADS` above 1 is honored and oversubscribes rayon regions.
 
 ## Sources
