@@ -2019,7 +2019,8 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         ("FERRIC_DF_LAYOUT", "aux", "FERRIC_DF_LAYOUT"),
         // Recorded through the resolved config field.
         ("FERRIC_JK_DIGEST", "legacy", "jk_digest"),
-        ("FERRIC_GC_KERNEL", "auto", "gc_kernel"),
+        // The default is `auto`, so the value that moves the identity is `off`.
+        ("FERRIC_GC_KERNEL", "off", "gc_kernel"),
     ] {
         let changed = key(&[(variable, value)]);
         let moved: Vec<&str> = changed
