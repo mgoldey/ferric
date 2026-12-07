@@ -122,6 +122,11 @@ references the source code itself cites.
 
 - Wilson, Gygi & Galli, *Phys. Rev. B* **78**, 113303 (2008): iterative dielectric eigenpotentials (PDEP)
 - Eshuis, Yarkony & Furche, *J. Chem. Phys.* **132**, 234114 (2010): RI-RPA and its frequency quadrature
+- Szabo & Ostlund, *J. Chem. Phys.* **67**, 4351 (1977): RPA correlation energies with exchange (SO1, SO2)
+- Ángyán, Liu, Toulouse & Jansen, *J. Chem. Theory Comput.* **7**, 3116 (2011): RPAx-I, RPAx-II and the ring-CCD connection
+- Toulouse, Zhu, Savin, Jansen & Ángyán, *J. Chem. Phys.* **135**, 084119 (2011): closed-shell singlet/triplet forms of SOSEX, RPAx and SO1/SO2
+- Heßelmann, *Phys. Rev. A* **85**, 012517 (2012): RPAX2
+- Chakravorty, Gwaltney, Davidson, Parpia & Fischer, *Phys. Rev. A* **47**, 3649 (1993): exact atomic correlation energies used in the RPA-variant comparison
 - Kaltak, Klimeš & Kresse, *J. Chem. Theory Comput.* **10**, 2498 (2014): minimax imaginary-frequency grids
 - Hedin, *Phys. Rev.* **139**, A796 (1965): the GW approximation
 - van Setten et al., *J. Chem. Theory Comput.* **11**, 5665 (2015): GW100 benchmark (the MOLGW reference values)

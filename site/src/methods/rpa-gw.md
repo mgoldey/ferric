@@ -186,6 +186,93 @@ stays about 8× faster from C4 to C16 (C16: 165.7 s local at
 `eps = 1e-4` against about 21 s PDEP), and both grow at the same rate in that
 range. **No speedup over PDEP is claimed for local dRPA.**
 
+## RPA with exchange
+
+**What it is.** `ferric_rpa::run_rpa_variants` evaluates seven RPA
+correlation energies on one SCF reference: dRPA, SOSEX, RPAx-I, RPAx-II,
+RPAX2 and the Szabo–Ostlund variants SO1 and SO2. Every one is a choice of
+the kernel that fixes the ring amplitudes and of the interaction they are
+contracted with (Ángyán et al. 2011; Toulouse et al. 2011):
+
+| Variant | Ring amplitudes from | Energy |
+|---|---|---|
+| dRPA | direct kernel `K` | ½ tr(¹K ¹T_d) |
+| SOSEX | direct kernel | ½ tr(¹B ¹T_d), with ¹B = 2(ia\|jb) − (ib\|ja) |
+| RPAx-II | exchange kernel, singlet and triplet | ¼ tr(¹B ¹T_x) + ¾ tr(³B ³T_x) (ring CCD) |
+| SO1 | exchange kernel | ½ tr(¹B (¹T_x − ³T_x)) |
+| SO2 | exchange kernel, singlet | ½ tr(¹K ¹T_x) |
+| RPAX2 | kernel ¹B in both A and B | ½ tr(¹K ¹T) (Heßelmann 2012) |
+| RPAx-I | exchange kernel, coupling-constant integrated | ½ ∫₀¹ dα tr[(¹Q_α − 1) ¹K] |
+
+Second order, dRPA gives direct MP2 and every other variant gives MP2. A
+UHF, UKS or ROHF reference uses the spin-orbital form, where the spin-flip
+excitations enter RPAx-II; SO1 is closed shell only. It is a Rust API with no
+CLI kind or Python binding yet.
+
+**What it costs.** Each channel is a dense eigenproblem of dimension
+`no·nv` (doubled for the unrestricted spin-conserving block), O(N⁶) time and
+(no·nv)² memory, and the exchange blocks (ij\|ab) come from the RI factors in
+o²v²·naux. It is a reference implementation for atoms and small molecules,
+refused before it outgrows the memory budget. The production dRPA routes
+above do not carry over: the exchange kernel is not separable in the
+auxiliary basis.
+
+**Stability.** Every result lists, per channel, the smallest eigenvalues of
+A − B and A + B. A variant whose channel has a negative one (an RPA
+instability) is reported as unavailable with that reason, not as a number.
+dRPA and SOSEX share one channel with A − B = Δ and A + B = Δ + 2K, so they
+are real whenever the orbital gaps are positive. Eigenvalues within 1e-4 Eh
+of zero are zero modes of a symmetry-broken reference (the spin rotation of
+an open-shell UHF, a rotation among degenerate open-shell orbitals); the
+amplitudes are then the Ω → 0 limit, the result carries a note, and RPAx-I's
+coupling-constant integrand is singular at α = 1, so compare
+`coupling_points`.
+
+**What is validated.** dRPA equals PySCF's plasmon value on water/6-31G
+(both frozen-core settings) to 3e-10 Eh and the in-crate plasmon formula to
+1e-11; MP2 equals RI-MP2 and U-RI-MP2 to 1e-10; a spin-symmetric UHF gives
+the restricted energies; OH/cc-pVDZ U-dRPA matches PySCF U-RI-RPA. A
+brute-force spin-orbital construction checks the open-shell index maps, and
+the λ → 0 limits check the second-order terms (`tests/rpa_exchange_variants.rs`
+and the module's unit tests). Proven (narrow) for dRPA and MP2; the exchange
+variants rest on those identities and on the literature formulas, with no
+external numeric reference.
+
+**What is measured** (2026-12-07,
+`examples/rpa_variants_compare.rs`, cc-pVQZ / cc-pVQZ-RI, all electrons;
+CCSD(T) from the CLI on the same basis; exact correlation energies are the
+complete-basis nonrelativistic values of Chakravorty et al. 1993; ionization
+energies from NIST). Correlation energies in mEh:
+
+| | dRPA | SOSEX | RPAx-I | RPAx-II | RPAX2 | SO1 | SO2 | CCSD(T) | Exact |
+|---|---|---|---|---|---|---|---|---|---|
+| He | −63.4 | −31.7 | −39.0 | −48.9 | −33.4 | −46.7 | −42.5 | −41.0 | −42.0 |
+| Be | −80.8 | −41.2 | −58.6 | unstable | −44.3 | unstable | −72.7 | −67.2 | −94.3 |
+| Ne | −409.3 | −265.0 | −304.8 | −387.8 | −274.5 | −352.2 | −325.2 | −333.5 | −390.5 |
+| He⁺ | −16.9 | 0 | 0 | 0 | 0 | | 0 | 0 | 0 |
+
+dRPA keeps a one-electron self-correlation error (He⁺) that every exchange
+variant removes. The RHF of Be has a triplet instability (min eig(A + B) =
+−9.6e-3 Eh), so RPAx-II and SO1 have no energy there. First ionization
+energies in eV:
+
+| | HF | dRPA | SOSEX | RPAx-I | RPAx-II | RPAX2 | SO2 | CCSD(T) | Expt |
+|---|---|---|---|---|---|---|---|---|---|
+| He | 23.45 | 24.72 | 24.31 | 24.51 | 24.78 | 24.36 | 24.61 | 24.56 | 24.59 |
+| Be | 8.04 | 8.94 | 8.70 | 9.11 | unstable | 8.76 | 9.47 | 9.30 | 9.32 |
+| Ne | 19.66 | 21.36 | 21.07 | 21.33 | unstable | 21.13 | 22.89 | 21.49 | 21.56 |
+
+The UHF of Ne⁺ has a spin-flip eigenvalue of −1.1e-3 Eh that tightening the
+SCF does not move, so its RPAx-II is unavailable. On H2/cc-pVTZ the RHF
+triplet channel goes unstable between 1.0 and 1.5 Å, and from there only the
+direct and singlet-exchange variants have energies; every variant then
+underbinds against FCI, SO2 least (+46 mEh at 4 Å against dRPA's +94).
+
+The same run found that the exact dRPA route above, at its 48 frequency
+points, misses the plasmon value for all-electron Ne/cc-pVQZ by 1.3e-5 Eh;
+at 96 points the two agree to 1e-9. The core excitations need more points
+than the valence validation measured.
+
 ## GW
 
 The equations and conventions of this section, the BSE-TDA and the RPAx
@@ -634,7 +721,10 @@ hits it as shipped, so set `scissor` to about 0.3–0.4 Ha.
 
 ## Cite
 
-PDEP: Wilson, Gygi & Galli 2008. RI-RPA quadrature: Eshuis, Yarkony & Furche
+RPA with exchange: Ángyán, Liu, Toulouse & Jansen 2011 (RPAx-I, RPAx-II);
+Toulouse, Zhu, Savin, Jansen & Ángyán 2011 (SOSEX, SO1, SO2); Heßelmann
+2012 (RPAX2); Szabo & Ostlund 1977; atomic correlation energies:
+Chakravorty et al. 1993. PDEP: Wilson, Gygi & Galli 2008. RI-RPA quadrature: Eshuis, Yarkony & Furche
 2010; minimax grids: Kaltak, Klimeš & Kresse 2014. GW: Hedin 1965; GW100:
 van Setten et al. 2015. TDDFT review: Dreuw & Head-Gordon 2005. TS:
 Tkatchenko & Scheffler 2009; MBD: Tkatchenko et al. 2012; MBD@rsSCS: Ambrosetti
