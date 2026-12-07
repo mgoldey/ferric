@@ -314,3 +314,45 @@ variant's TOTAL tracks table 18 across factors.
 * Table 17 operator: per-system r0_eff (linked omega) = 1.365 (#2), 1.355 (#5), 1.351 (#8), 1.354 (#19), and > 1.45 (#4, ill-conditioned:
   E saturates at ~0.002 kcal/mol per 0.05 A). H1 (r0 ~ 1.35) supported (1.35 is the paper's own non-CP optimum, not a fit here); H2 (sqrt2 = 1.414)
   not supported; H3 (r0=1.00 with a different omega) gives a system-dependent r0*omega (#19 ~0.35-0.4, #8 ~0.3, #2 below 0.25) so no single operator.
+
+# Addendum F (pre-registered 2026-12-07, before any A24 or S22 production number exists)
+
+Scope set by the user: the aDZ sweep runs on A24 AND S22. Nothing below changes
+the objective, the splits, the 0.02 kcal/mol interpretation floor or the
+falsification criteria above; the RI-aux measurement in `TIMING.md`
+(CP dE_int aux error ~1.5e-4 kcal/mol, n = 2) is NOT used to lower that floor
+here. Any change to the floor is the user's call, in its own addendum.
+
+## Runs
+* A24, aDZ, all 36 arms of `arms_primary.json`, 61-point `bgrid.json`, all five
+  fragments: `results/a24_adz.json`.
+* S22, aDZ, same arms/b grid/fragments: `results/s22_adz.json`.
+* Settings as in Parameters (frozen core rule, DF-JK def2-universal-jkfit,
+  NLC (50,50), VV10 on the HF density). Wheel ferric 0.1.0rc12,
+  `FERRIC_TERF_TABLE_DIR=terf-tables/`.
+
+## Sealing of the hold-out
+S22 raw energies are computed alongside A24 for throughput only. No S22
+interaction energy is computed, printed or read until (1) the A24 aDZ fit
+(b* per arm, RMSD table, arm selection below) is committed. S22 then scores the
+committed b* with no refit. An S22 result may not change the A24 fit or the
+arm selection.
+
+## Sharp arms
+Arms with r0*omega in {8, 16, 32} are computed but their energies are not used
+in any fit or table until the Addendum B anchors (a) integral validity and
+(b) metric conditioning pass for that arm; anchor (i) (monotone approach in
+r0*omega) is checked on the sweep data itself and reported. An arm that fails
+an anchor is excluded and reported. Arms linked, 2 and 4 are used directly.
+
+## Arm selection for aTZ (decided from A24 aDZ CP results only)
+Carried to aTZ:
+1. at every r0 in {0.85..1.10}: the linked arm and the r0*omega = 4 arm
+   (12 arms; needed for falsification criterion (a) at every r0);
+2. plus the arms (among those passing the anchors) whose A24 aDZ CP RMSD at
+   their own b* is within 0.05 kcal/mol of the best aDZ arm, up to 6 more,
+   ranked by that RMSD. Ties at the 0.02 floor are broken toward the smaller
+   r0*omega.
+An arm with b* on the grid edge at aDZ is still carried if selected by rule 1,
+and reported as NOT FITTED at aDZ. The aDZ fit itself is a screening result:
+no aDZ b* is quoted as a parameter.
