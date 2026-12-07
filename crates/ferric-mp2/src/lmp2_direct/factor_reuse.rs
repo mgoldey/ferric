@@ -451,6 +451,10 @@ pub(super) fn build_forest(
 /// loses 0.3%.
 const FOREST_MIN_TREES: f64 = 24.0;
 
+/// No tree is split below this estimated cost (flop units of
+/// [`split_trees`], ~0.5 s of one core): a small system keeps its reuse.
+const FOREST_MIN_SPLIT_COST: f64 = 2e10;
+
 /// Cut child links until no tree's estimated cost (`d²·(d/3 + Σ_k|C_k|)` per
 /// group, its from-scratch cost) exceeds `1/FOREST_MIN_TREES` of the total:
 /// children first (descending size), each group dropping its most expensive
@@ -468,7 +472,7 @@ fn split_trees(
             d * d * (d / 3.0 + n as f64)
         })
         .collect();
-    let cap = est.iter().sum::<f64>() / FOREST_MIN_TREES;
+    let cap = (est.iter().sum::<f64>() / FOREST_MIN_TREES).max(FOREST_MIN_SPLIT_COST);
     let mut children = vec![Vec::new(); parent.len()];
     for (x, p) in parent.iter().enumerate() {
         if let Some(p) = p {
@@ -514,14 +518,15 @@ fn fold_columns(
 
 /// The stage-5 forest of this rank's groups: under the production path, each
 /// group fitted from its parent where one exists ([`build_forest`]); the test
-/// oracles and mutants keep every group a root. The cache budget is
-/// [`DirectConfig::scratch_budget_bytes`] (what the ancestors of one group
-/// may retain); over it a group is factored from scratch, with a warning.
+/// oracles and mutants keep every group a root. The cache budget (what the
+/// ancestors of one group may retain) is [`DirectConfig::scratch_budget_bytes`],
+/// capped under a memory gate; over it a group is factored from scratch,
+/// with a warning (the same blocks to rounding).
 pub(super) fn stage5_forest(
     ctx: &PairFitCtx<'_>,
     group_list: &[(Vec<usize>, Vec<usize>)],
-    path: FitPath,
-    dcfg: &DirectConfig,
+    (path, dcfg): (FitPath, &DirectConfig),
+    (gate, base_bytes): (Option<SolveGate>, usize),
 ) -> GroupForest {
     if path != FitPath::Cholesky {
         return GroupForest::roots_only(group_list, ctx.unique, ctx.pair_cands);
@@ -545,12 +550,20 @@ pub(super) fn stage5_forest(
             })
         })
         .collect();
-    let can_parent: Vec<bool> = group_list
-        .iter()
-        .zip(&own_reuse)
-        .map(|((_, pxs), &o)| !o && !ctx.skip.is_some_and(|sk| pxs.iter().all(|&px| sk[px])))
-        .collect();
-    let can_child: Vec<bool> = own_reuse.iter().map(|&o| !o).collect();
+    // Independent of the pair skip, so the skip never changes a block: a
+    // group whose pairs are all proved empty is still factored when it has
+    // children ([`run_stage5`]).
+    let can_parent: Vec<bool> = own_reuse.iter().map(|&o| !o).collect();
+    let can_child = can_parent.clone();
+    // What one group's ancestors may retain: the scratch budget, and under a
+    // memory gate half of what the budget leaves beside the resident set
+    // (the rest for the pair blocks and the group scratch).
+    let cache_budget = match gate {
+        Some(g) => dcfg
+            .scratch_budget_bytes
+            .min(g.budget_bytes.saturating_sub(base_bytes) / 2),
+        None => dcfg.scratch_budget_bytes,
+    };
     let forest = build_forest(
         group_list,
         &ForestInput {
@@ -560,7 +573,7 @@ pub(super) fn stage5_forest(
             nsh: ctx.dfbs.nshells(),
             can_parent: &can_parent,
             can_child: &can_child,
-            cache_budget: dcfg.scratch_budget_bytes,
+            cache_budget,
         },
     );
     #[cfg(test)]
@@ -571,7 +584,7 @@ pub(super) fn stage5_forest(
             "LMP2 stage-5 factor cache",
             kept,
             kept + forest.n_cut,
-            dcfg.scratch_budget_bytes,
+            cache_budget,
             "domain groups whose parent's factor the scratch budget cannot hold were \
              factored from scratch (same blocks to rounding, more flops)",
         );
@@ -691,8 +704,10 @@ pub(super) fn run_stage5(
         if charge.as_ref().is_some_and(BlockCharge::is_tripped) {
             return (Ok((Vec::new(), GroupCounts::default())), None);
         }
-        if ctx.skip.is_some_and(|sk| pxs.iter().all(|&px| sk[px])) {
-            // every pair proved empty: no Cholesky, no whitening, no fit
+        let keep = !forest.children[x].is_empty();
+        if !keep && ctx.skip.is_some_and(|sk| pxs.iter().all(|&px| sk[px])) {
+            // every pair proved empty and no child needs the factor: no
+            // Cholesky, no whitening, no fit
             let out = pxs.iter().map(|&px| (px, Vec::new())).collect();
             let counts = GroupCounts {
                 skipped: true,
@@ -702,7 +717,6 @@ pub(super) fn run_stage5(
         }
         let now = in_flight.fetch_add(1, Ordering::Relaxed) + 1;
         in_flight_peak.fetch_max(now, Ordering::Relaxed);
-        let keep = !forest.children[x].is_empty();
         let want = forest.want[x].clone();
         let out = match path {
             #[cfg(test)]

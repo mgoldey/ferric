@@ -4784,7 +4784,7 @@ fn fit_pair_slots(
         },
     };
     let base_bytes = stats.memory.strips_bytes + stats.memory.metric_bytes + stats.own_w_bytes_held;
-    let forest = stage5_forest(&ctx, &group_list, path, dcfg);
+    let forest = stage5_forest(&ctx, &group_list, (path, dcfg), (gate, base_bytes));
     let (group_out, sched) = run_stage5(
         &ctx,
         Stage5Plan {
@@ -8029,8 +8029,12 @@ mod stage_c_tests {
     fn pair_skip_proof_over_the_budget_fits_every_pair() {
         let su = setup("alkane_8.xyz", 8);
         let (op, eps) = (Operator::erfc(2.0), 1e-2);
+        // no stage-5 factor cache: the tight gate below would otherwise cut
+        // it (a cache cut moves the blocks at rounding), and this test pins
+        // the proof's budget, bit for bit
         let dcfg = DirectConfig {
             aux_radius_bohr: 4.0,
+            scratch_budget_bytes: 0,
             ..production_maps(None)
         };
         let (mut pre, _) = pre_with(&su, op, eps, None, &dcfg);
