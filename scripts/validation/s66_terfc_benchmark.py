@@ -259,7 +259,9 @@ def check_builds(done: dict, current, allow_mixed: bool) -> None:
         f"current build is {current!r}"
     )
     if not allow_mixed:
-        sys.exit(f"ERROR: {msg}. Use a fresh --out, or pass --allow-mixed-builds to reuse them.")
+        sys.exit(
+            f"ERROR: {msg}. Use a fresh --out, or pass --allow-mixed-builds to reuse them."
+        )
     print(f"WARNING: {msg}; reusing them (--allow-mixed-builds).", file=sys.stderr)
 
 

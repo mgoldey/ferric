@@ -59,7 +59,11 @@ def no_foreign_pool():
 @pytest.fixture(scope="module")
 def sys_dz():
     mol = ferric.Molecule.from_xyz_string(WATER)
-    return mol, ferric.BasisSet.bundled("cc-pvdz"), ferric.BasisSet.bundled("cc-pvdz-ri")
+    return (
+        mol,
+        ferric.BasisSet.bundled("cc-pvdz"),
+        ferric.BasisSet.bundled("cc-pvdz-ri"),
+    )
 
 
 def _energy(r):
@@ -78,13 +82,21 @@ DRIVERS = {
     "run_dft": lambda m, bs, aux, b: _energy(
         ferric.run_dft(m, bs, functional="PBE", memory_budget_gb=b)
     ),
-    "run_rimp2": lambda m, bs, aux, b: _energy(ferric.run_rimp2(m, bs, aux, memory_budget_gb=b)),
+    "run_rimp2": lambda m, bs, aux, b: _energy(
+        ferric.run_rimp2(m, bs, aux, memory_budget_gb=b)
+    ),
     "run_pdep_rpa": lambda m, bs, aux, b: _energy(
         ferric.run_pdep_rpa(m, bs, aux, memory_budget_gb=b)
     ),
-    "run_tddft": lambda m, bs, aux, b: _energy(ferric.run_tddft(m, bs, aux, memory_budget_gb=b)),
-    "AoIntegrals.eri3": lambda m, bs, aux, b: ferric.AoIntegrals(m, bs).eri3(aux, memory_budget_gb=b),
-    "compute_eri3": lambda m, bs, aux, b: ferric.compute_eri3(m, bs, aux, memory_budget_gb=b),
+    "run_tddft": lambda m, bs, aux, b: _energy(
+        ferric.run_tddft(m, bs, aux, memory_budget_gb=b)
+    ),
+    "AoIntegrals.eri3": lambda m, bs, aux, b: ferric.AoIntegrals(m, bs).eri3(
+        aux, memory_budget_gb=b
+    ),
+    "compute_eri3": lambda m, bs, aux, b: ferric.compute_eri3(
+        m, bs, aux, memory_budget_gb=b
+    ),
 }
 
 
@@ -197,13 +209,17 @@ def test_ao_on_points_honours_the_callers_budget(sys_dz):
     rhf = ferric.run_rhf(mol, bs)
     pts = np.random.default_rng(0).normal(size=(2000, 3))
     rho = ferric.eval_density_on_points(mol, bs, rhf, pts)
-    assert rho == ferric.eval_density_on_points(mol, bs, rhf, pts, memory_budget_gb=AMPLE)
+    assert rho == ferric.eval_density_on_points(
+        mol, bs, rhf, pts, memory_budget_gb=AMPLE
+    )
     ao = ferric.eval_ao_on_points(mol, bs, pts)
     assert ao.flags.c_contiguous and ao.shape == (2000, 24)
     for f in (
         lambda b: ferric.eval_density_on_points(mol, bs, rhf, pts, memory_budget_gb=b),
         lambda b: ferric.eval_ao_on_points(mol, bs, pts, memory_budget_gb=b),
-        lambda b: ferric.eval_mo_on_points(mol, bs, rhf, [0, 1], pts, memory_budget_gb=b),
+        lambda b: ferric.eval_mo_on_points(
+            mol, bs, rhf, [0, 1], pts, memory_budget_gb=b
+        ),
     ):
         with pytest.raises(ferric.MemoryBudgetError):
             f(TINY)
@@ -247,7 +263,9 @@ def test_a_nested_call_joins_the_outer_pool_and_keeps_its_own_budget(sys_dz):
     assert inner["outer"]["live_scopes"] == 1
     assert inner["outer"]["capacity_bytes"] == 4 * 2**30
     assert inner["after"]["live_scopes"] == 1, "the inner scope did not close"
-    assert inner["after"]["capacity_bytes"] == 4 * 2**30, "the inner call replaced the pool"
+    assert inner["after"]["capacity_bytes"] == 4 * 2**30, (
+        "the inner call replaced the pool"
+    )
     assert inner["ample"][0] > 0
     assert e_hooked == _hooked_rhf(mol, bs, memory_budget_gb=4.0)
 
@@ -279,7 +297,9 @@ def test_two_threads_share_the_first_calls_pool(sys_dz):
 
     def run(tag, hook, budget):
         try:
-            energies[tag] = ferric.run_rhf(mol, bs, fock_hook=hook, memory_budget_gb=budget).energy
+            energies[tag] = ferric.run_rhf(
+                mol, bs, fock_hook=hook, memory_budget_gb=budget
+            ).energy
         except BaseException as e:  # surfaced below
             errors.append(e)
             b_seen.set()

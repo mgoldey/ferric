@@ -11,7 +11,14 @@ _spec = importlib.util.spec_from_file_location("s66b", _p)
 s66 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s66)
 
-BASE = {"dimer": 1, "calc": "AB", "method": "mp2", "basis": "b", "aux": "x", "ferric_build": "abc"}
+BASE = {
+    "dimer": 1,
+    "calc": "AB",
+    "method": "mp2",
+    "basis": "b",
+    "aux": "x",
+    "ferric_build": "abc",
+}
 
 
 def _write(f, rows, tail=""):

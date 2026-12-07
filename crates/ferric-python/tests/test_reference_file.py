@@ -297,11 +297,13 @@ def test_u_gw_reads_its_reference_back_bit_identical(tmp_path, capfd, reference,
         capfd,
         path,
         run,
-        lambda r: [r.ref_energy]
-        + _floats(r.eps_qp_a)
-        + _floats(r.eps_qp_b)
-        + _floats(r.sigma_c_a)
-        + _floats(r.sigma_c_b),
+        lambda r: (
+            [r.ref_energy]
+            + _floats(r.eps_qp_a)
+            + _floats(r.eps_qp_b)
+            + _floats(r.sigma_c_a)
+            + _floats(r.sigma_c_b)
+        ),
         lambda r: r.certificate,
     )
     before = path.read_bytes()
@@ -309,7 +311,10 @@ def test_u_gw_reads_its_reference_back_bit_identical(tmp_path, capfd, reference,
     for args, extra in [
         ((mol, obs, aux), {"reference": other_ref, "xc": xc}),
         ((mol, obs, aux), {"reference": reference, "xc": "B3LYP" if xc else "PBE"}),
-        ((mol, ferric.BasisSet.bundled("6-31g"), aux), {"reference": reference, "xc": xc}),
+        (
+            (mol, ferric.BasisSet.bundled("6-31g"), aux),
+            {"reference": reference, "xc": xc},
+        ),
         (
             (_mol("nh2.xyz", charge=1, multiplicity=3), obs, aux),
             {"reference": reference, "xc": xc},
@@ -333,10 +338,9 @@ def test_gw_on_a_ks_reference_reads_it_back_bit_identical(tmp_path, capfd):
         capfd,
         path,
         run,
-        lambda r: [r.ref_energy]
-        + _floats(r.eps_qp)
-        + _floats(r.sigma_x)
-        + _floats(r.sigma_c),
+        lambda r: (
+            [r.ref_energy] + _floats(r.eps_qp) + _floats(r.sigma_x) + _floats(r.sigma_c)
+        ),
         lambda r: r.certificate,
     )
     before = path.read_bytes()
@@ -361,12 +365,12 @@ def test_omega_ri_reads_its_reference_back_bit_identical(
     def run(**kw):
         return ferric.run_omega_ri(mol, obs, aux, 0.1, method=method, **kw)
 
-    kw = _save_then_read(
-        capfd, path, run, lambda r: [r.rhf_energy, r.e_corr], None
-    )
+    kw = _save_then_read(capfd, path, run, lambda r: [r.rhf_energy, r.e_corr], None)
     before = path.read_bytes()
     with pytest.raises(ferric.InputError, match="never overwritten"):
-        ferric.run_omega_ri(mol, ferric.BasisSet.bundled("6-31g"), aux, 0.1, method=method, **kw)
+        ferric.run_omega_ri(
+            mol, ferric.BasisSet.bundled("6-31g"), aux, 0.1, method=method, **kw
+        )
     assert path.read_bytes() == before
 
 
