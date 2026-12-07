@@ -59,7 +59,8 @@ use crate::kdense_aft::{KDenseAftConfig, KDenseAftEri};
 use crate::kpts::KPointMesh;
 use crate::kscf::{
     aufbau, build_jk_or_j, diagonalize_all, herm_t, occupied_projector,
-    orthogonalizers_with_report, KDiis, KJkKind, KPointInjection, KPointJk, KRetained, KRetainedJk, KScfConfig,
+    orthogonalizers_with_report, KDiis, KJkKind, KPointInjection, KPointJk, KRetained, KRetainedJk,
+    KScfConfig,
 };
 use crate::lattice::Cell;
 use crate::rsgdf::kpoint::{KRsGdf, KRsGdfConfig};

@@ -492,7 +492,11 @@ fn fixed_tile_gemm(
 ) {
     use ndarray::Axis;
     use rayon::prelude::*;
-    assert_eq!(c.dim(), (a.nrows(), b.ncols()), "fixed_tile_gemm: output shape");
+    assert_eq!(
+        c.dim(),
+        (a.nrows(), b.ncols()),
+        "fixed_tile_gemm: output shape"
+    );
     let bands: Vec<_> = c
         .axis_chunks_iter_mut(Axis(0), COMMUTATOR_ROW_BAND)
         .zip(a.axis_chunks_iter(Axis(0), COMMUTATOR_ROW_BAND))
@@ -2247,11 +2251,19 @@ mod tests {
         for len in lengths {
             let a = rect_matrix(&mut seed, len, 1);
             let b = rect_matrix(&mut seed, len, 1);
-            assert_eq!(dot(&a, &b).to_bits(), (&a * &b).sum().to_bits(), "len {len}");
+            assert_eq!(
+                dot(&a, &b).to_bits(),
+                (&a * &b).sum().to_bits(),
+                "len {len}"
+            );
         }
         let a = rect_matrix(&mut seed, 13, 7);
         let b = rect_matrix(&mut seed, 7, 13).reversed_axes();
-        assert_eq!(dot(&a, &b).to_bits(), (&a * &b).sum().to_bits(), "f-order rhs");
+        assert_eq!(
+            dot(&a, &b).to_bits(),
+            (&a * &b).sum().to_bits(),
+            "f-order rhs"
+        );
     }
 
     /// The pre-change `Diis::step`/`step_pair`, kept verbatim as the bit
@@ -2326,11 +2338,15 @@ mod tests {
             if live.len() < 2 {
                 return (fa.clone(), fb.clone());
             }
-            let solved = solve_diis_coeffs(&live, |i, j| self.gram.get(i, j) + self.gram_b.get(i, j));
+            let solved =
+                solve_diis_coeffs(&live, |i, j| self.gram.get(i, j) + self.gram_b.get(i, j));
             let Some((c, kept)) = solved else {
                 return (self.fock.last().clone(), self.fock_b.last().clone());
             };
-            (Self::combine(&c, &kept, &self.fock), Self::combine(&c, &kept, &self.fock_b))
+            (
+                Self::combine(&c, &kept, &self.fock),
+                Self::combine(&c, &kept, &self.fock_b),
+            )
         }
     }
 
@@ -2369,15 +2385,28 @@ mod tests {
                 in_pool(threads, || {
                     let mut single = Diis::new(4);
                     let mut pair = Diis::new(4);
-                    for (it, ([fa, fb, ea, eb], (w, wa, wb))) in inputs.iter().zip(&want).enumerate() {
+                    for (it, ([fa, fb, ea, eb], (w, wa, wb))) in
+                        inputs.iter().zip(&want).enumerate()
+                    {
                         let got = single.step(fa, ea);
                         let (ga, gb) = pair.step_pair(fa, fb, ea, eb);
                         let same = |x: &Array2<f64>, y: &Array2<f64>| {
-                            x.iter().zip(y.iter()).all(|(p, q)| p.to_bits() == q.to_bits())
+                            x.iter()
+                                .zip(y.iter())
+                                .all(|(p, q)| p.to_bits() == q.to_bits())
                         };
-                        assert!(same(&got, w), "{rows}x{cols} step, {threads} threads, iter {it}");
-                        assert!(same(&ga, wa), "{rows}x{cols} step_pair a, {threads} threads, iter {it}");
-                        assert!(same(&gb, wb), "{rows}x{cols} step_pair b, {threads} threads, iter {it}");
+                        assert!(
+                            same(&got, w),
+                            "{rows}x{cols} step, {threads} threads, iter {it}"
+                        );
+                        assert!(
+                            same(&ga, wa),
+                            "{rows}x{cols} step_pair a, {threads} threads, iter {it}"
+                        );
+                        assert!(
+                            same(&gb, wb),
+                            "{rows}x{cols} step_pair b, {threads} threads, iter {it}"
+                        );
                     }
                 });
             }
@@ -2394,7 +2423,9 @@ mod tests {
 
     /// `max|x - y|`.
     fn max_abs_diff(x: &Array2<f64>, y: &Array2<f64>) -> f64 {
-        x.iter().zip(y.iter()).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()))
+        x.iter()
+            .zip(y.iter())
+            .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()))
     }
 
     fn fro(x: &Array2<f64>) -> f64 {
@@ -2418,7 +2449,12 @@ mod tests {
     #[test]
     fn fds_commutator_matches_the_four_product_form() {
         let u = f64::EPSILON / 2.0;
-        for &(n, k, scale) in &[(150usize, 37usize, 2.0f64), (70, 9, 1.0), (5, 2, 2.0), (6, 0, 1.0)] {
+        for &(n, k, scale) in &[
+            (150usize, 37usize, 2.0f64),
+            (70, 9, 1.0),
+            (5, 2, 2.0),
+            (6, 0, 1.0),
+        ] {
             let mut seed = 0xC0FF_EE00u64 ^ (n * 31 + k) as u64;
             let f = sym(&mut seed, n);
             let s = &sym(&mut seed, n) * 0.05 + &Array2::<f64>::eye(n);
@@ -2433,12 +2469,21 @@ mod tests {
             fds_commutator(&f, &s, &d, Some((&c, scale)), &mut scratch, &mut factored);
             for (name, e) in [("dense", &dense), ("factored", &factored)] {
                 let dev = max_abs_diff(e, &reference);
-                assert!(dev <= bound, "n={n} k={k} {name}: max|dE| {dev:e} > bound {bound:e}");
+                assert!(
+                    dev <= bound,
+                    "n={n} k={k} {name}: max|dE| {dev:e} > bound {bound:e}"
+                );
                 let asym = e + &e.t();
-                assert!(asym.iter().all(|v| *v == 0.0), "n={n} {name}: not exactly antisymmetric");
+                assert!(
+                    asym.iter().all(|v| *v == 0.0),
+                    "n={n} {name}: not exactly antisymmetric"
+                );
             }
             if k > 0 && n > 10 {
-                assert!(max_abs_diff(&dense, &factored) > 0.0, "n={n}: factored path did not run");
+                assert!(
+                    max_abs_diff(&dense, &factored) > 0.0,
+                    "n={n}: factored path did not run"
+                );
             }
         }
     }
@@ -2466,7 +2511,9 @@ mod tests {
         for threads in 2..=6 {
             let (a, b) = run(threads);
             let same = |x: &Array2<f64>, y: &Array2<f64>| {
-                x.iter().zip(y.iter()).all(|(p, q)| p.to_bits() == q.to_bits())
+                x.iter()
+                    .zip(y.iter())
+                    .all(|(p, q)| p.to_bits() == q.to_bits())
             };
             assert!(same(&a, &a1), "dense form differs at {threads} threads");
             assert!(same(&b, &b1), "factored form differs at {threads} threads");
@@ -2501,11 +2548,16 @@ mod tests {
         let bound = 16.0 * n as f64 * u * fro(&s).powi(2) * fro(&c).powi(2) * fro(&g);
         let dev = max_abs_diff(&e1, &chain);
         assert!(dev <= bound, "max|dE| {dev:e} > bound {bound:e}");
-        assert!((&e1 + &e1.t()).iter().all(|v| *v == 0.0), "not exactly antisymmetric");
+        assert!(
+            (&e1 + &e1.t()).iter().all(|v| *v == 0.0),
+            "not exactly antisymmetric"
+        );
         for threads in 2..=6 {
             let e = run(threads);
             assert!(
-                e.iter().zip(e1.iter()).all(|(p, q)| p.to_bits() == q.to_bits()),
+                e.iter()
+                    .zip(e1.iter())
+                    .all(|(p, q)| p.to_bits() == q.to_bits()),
                 "differs at {threads} threads"
             );
         }

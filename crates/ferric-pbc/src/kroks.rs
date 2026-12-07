@@ -99,8 +99,7 @@ use crate::kdense_aft::{KDenseAftConfig, KDenseAftEri};
 use crate::kpts::KPointMesh;
 use crate::kscf::{
     build_jk_or_j, diagonalize_all, herm_t, occupied_projector, orthogonalizers_with_report, KDiis,
-    KJkKind,
-    KPointInjection, KPointJk, KRetained, KRetainedJk, KScfConfig,
+    KJkKind, KPointInjection, KPointJk, KRetained, KRetainedJk, KScfConfig,
 };
 use crate::kuks::{KPeriodicXcPolarized, KUksMggaMutation};
 use crate::kuscf::KPointXcPolarized;

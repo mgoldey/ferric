@@ -16,8 +16,8 @@
 //! which exactly preserves orthonormality.
 
 use crate::engine_pool::EnginePool;
-use crate::screening::SchwarzBounds;
 use crate::rhf::PooledPass;
+use crate::screening::SchwarzBounds;
 use crate::uhf_newton::{direct_spin_response, AoResponse, KResponse};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;

@@ -296,7 +296,8 @@ pub fn dense_first_polarized_fxc_response<'s>(
         Err(e) => return Err(e),
     };
     let xc_pol = fxc_xc_def(name, config.xc_omega)?;
-    let screened = x.and_then(|x| x.polarized_fxc(&xc_pol, d_a, d_b, &|| fxc_no_pool_budget(config)));
+    let screened =
+        x.and_then(|x| x.polarized_fxc(&xc_pol, d_a, d_b, &|| fxc_no_pool_budget(config)));
     let Some(built) = screened else {
         return Err(FerricError::MemoryExhausted(format!(
             "{dense}\n(no smaller tier: this XC evaluator has no screened f_xc response)"
@@ -385,7 +386,14 @@ impl FxcKernelStore {
         d_b: &Array2<f64>,
     ) -> Result<Self, FerricError> {
         let charge = ferric_dft::fxc::AoCharge::GATE;
-        Self::build_on(mol, prep, cfg, (xc_name, omega_override), (d_a, d_b), charge)
+        Self::build_on(
+            mol,
+            prep,
+            cfg,
+            (xc_name, omega_override),
+            (d_a, d_b),
+            charge,
+        )
     }
 
     /// [`build`](Self::build) as an SCF-side caller builds it: on the SCF's
@@ -1304,17 +1312,9 @@ fn rohf_initial_mos(
             }
         }
     } else {
-        match rohf_guess_mos(
-            mol,
-            prep,
-            config,
-            h,
-            s,
-            diag,
-            nocc_double,
-            nocc_open,
-            |d| jk.guess_jk((ctx, prep, bounds, config.integral_thresh), d),
-        )? {
+        match rohf_guess_mos(mol, prep, config, h, s, diag, nocc_double, nocc_open, |d| {
+            jk.guess_jk((ctx, prep, bounds, config.integral_thresh), d)
+        })? {
             Some(c_guess) => c_guess,
             None => {
                 // hcore guess: diagonalize bare h.

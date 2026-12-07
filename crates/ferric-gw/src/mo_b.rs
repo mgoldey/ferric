@@ -5,8 +5,8 @@
 //! excluded from the (m,n) pair list to match the PDEP intermediates that
 //! were built with the same frozen_core.
 
-use ferric_core::mol::Molecule;
 use crate::GwSystem;
+use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
@@ -255,13 +255,7 @@ pub fn build_window_b(
     memory_budget_bytes: Option<usize>,
     qp_mos: std::ops::Range<usize>,
 ) -> Result<MoB, FerricError> {
-    build_restricted_b(
-        sys,
-        rhf,
-        frozen_core,
-        memory_budget_bytes,
-        Some(qp_mos),
-    )
+    build_restricted_b(sys, rhf, frozen_core, memory_budget_bytes, Some(qp_mos))
 }
 
 fn build_restricted_b(
@@ -540,13 +534,7 @@ pub fn build_window_b_both_spins(
     memory_budget_bytes: Option<usize>,
     qp_mos: std::ops::Range<usize>,
 ) -> Result<(MoB, MoB), FerricError> {
-    build_b_both_spins(
-        sys,
-        scf,
-        frozen_core,
-        memory_budget_bytes,
-        Some(qp_mos),
-    )
+    build_b_both_spins(sys, scf, frozen_core, memory_budget_bytes, Some(qp_mos))
 }
 
 fn build_b_both_spins(

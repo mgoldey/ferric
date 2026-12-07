@@ -42,7 +42,10 @@ fn root() -> PathBuf {
 fn run(tag: &str, body: &str) -> (Output, Vec<serde_json::Value>) {
     let dir = std::env::temp_dir().join(format!("ferric_geom_df_guess_{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create scratch dir");
-    let (toml, log) = (dir.join(format!("{tag}.toml")), dir.join(format!("{tag}.jsonl")));
+    let (toml, log) = (
+        dir.join(format!("{tag}.toml")),
+        dir.join(format!("{tag}.jsonl")),
+    );
     let _ = std::fs::remove_file(&log);
     std::fs::write(
         &toml,
@@ -94,7 +97,11 @@ const RIMP2_FREQ: &str = "[method]\nkind = \"rimp2\"\ntask = \"frequencies\"\n\
 #[test]
 fn df_guess_false_reaches_the_correlated_displaced_scfs() {
     let (on, rec_on) = run("rimp2_freq_on", RIMP2_FREQ);
-    assert!(on.status.success(), "{}", String::from_utf8_lossy(&on.stderr));
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
     let (off, rec_off) = run("rimp2_freq_off", &format!("{RIMP2_FREQ}df_guess = false\n"));
     let stderr = String::from_utf8_lossy(&off.stderr);
     assert!(off.status.success(), "{stderr}");
@@ -102,9 +109,18 @@ fn df_guess_false_reaches_the_correlated_displaced_scfs() {
     // Reference plus 6N displaced SCFs.
     assert_eq!(e_on.len(), 19, "{e_on:?}");
     assert_eq!(e_off.len(), 19, "{e_off:?}");
-    assert!(e_on.iter().all(|&(_, df)| df > 0), "default: every SCF takes the pre-stage {e_on:?}");
-    assert!(e_off.iter().all(|&(_, df)| df == 0), "df_guess = false: none may {e_off:?}");
-    assert!(!stderr.contains("does not reach the per-geometry SCFs"), "{stderr}");
+    assert!(
+        e_on.iter().all(|&(_, df)| df > 0),
+        "default: every SCF takes the pre-stage {e_on:?}"
+    );
+    assert!(
+        e_off.iter().all(|&(_, df)| df == 0),
+        "df_guess = false: none may {e_off:?}"
+    );
+    assert!(
+        !stderr.contains("does not reach the per-geometry SCFs"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -118,7 +134,10 @@ fn df_guess_keys_the_geometry_driver_cannot_switch_are_named() {
     );
     let (out, _) = run("rhf_opt_default", opt);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!stderr.contains("does not reach the per-geometry SCFs"), "{stderr}");
+    assert!(
+        !stderr.contains("does not reach the per-geometry SCFs"),
+        "{stderr}"
+    );
     // The correlated frequencies carry the off switch but not the aux.
     let (out, _) = run(
         "rimp2_freq_aux",

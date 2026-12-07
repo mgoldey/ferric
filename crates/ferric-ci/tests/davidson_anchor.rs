@@ -105,7 +105,10 @@ fn fix_mo_phases(mut rhf: ScfResult) -> ScfResult {
         .collect();
     for mut col in rhf.mos_alpha.columns_mut() {
         let d: f64 = col.iter().zip(&w).map(|(c, w)| c * w).sum();
-        assert!(d.abs() > 1e-6, "gauge overlap {d:e} too small to fix a phase");
+        assert!(
+            d.abs() > 1e-6,
+            "gauge overlap {d:e} too small to fix a phase"
+        );
         if d < 0.0 {
             col.mapv_inplace(|x| -x);
         }

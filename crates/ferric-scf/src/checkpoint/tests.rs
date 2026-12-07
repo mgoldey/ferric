@@ -1456,7 +1456,8 @@ fn a_file_without_gc_kernel_compares_as_off() {
     // The default moved to `auto` after such files were written: the
     // refusal names the setting that resumes the file.
     assert!(
-        err.to_string().contains("set gc_kernel = \"off\" to resume this file"),
+        err.to_string()
+            .contains("set gc_kernel = \"off\" to resume this file"),
         "{err}"
     );
     let guess = ck
@@ -2127,7 +2128,8 @@ fn environment_variables_named_in_scf_path_sources() -> BTreeSet<String> {
             }
             // The classification itself and this module's own test harness
             // (whose variables only these tests read) would match themselves.
-            let own = path.ends_with("checkpoint/identity.rs") || path.ends_with("checkpoint/tests.rs");
+            let own =
+                path.ends_with("checkpoint/identity.rs") || path.ends_with("checkpoint/tests.rs");
             if path.extension().and_then(|e| e.to_str()) != Some("rs") || own {
                 continue;
             }
@@ -2135,7 +2137,10 @@ fn environment_variables_named_in_scf_path_sources() -> BTreeSet<String> {
             for prefix in ["\"FERRIC_", "var(\"", "var_os(\""] {
                 for (at, _) in text.match_indices(prefix) {
                     let start = at + prefix.len() - if prefix == "\"FERRIC_" { 7 } else { 0 };
-                    let name: String = text[start..].chars().take_while(|&c| is_name_char(c)).collect();
+                    let name: String = text[start..]
+                        .chars()
+                        .take_while(|&c| is_name_char(c))
+                        .collect();
                     // Only whole literals: `"FERRIC_X"`, not a `"FERRIC_X=1"` message.
                     if text[start + name.len()..].starts_with('"') && name.len() > 1 {
                         found.insert(name);
@@ -2160,9 +2165,16 @@ fn every_scf_path_environment_variable_is_classified() {
     classified.extend(ENV_RECORDED_AS_FIELD.iter().map(|(n, _)| *n));
     classified.extend(ENV_NOT_IN_IDENTITY.iter().map(|(n, _)| *n));
     let unique: BTreeSet<&str> = classified.iter().copied().collect();
-    assert_eq!(unique.len(), classified.len(), "a variable is classified twice");
+    assert_eq!(
+        unique.len(),
+        classified.len(),
+        "a variable is classified twice"
+    );
     for (name, reason) in ENV_NOT_IN_IDENTITY {
-        assert!(!reason.trim().is_empty(), "{name}: an exclusion needs a reason");
+        assert!(
+            !reason.trim().is_empty(),
+            "{name}: an exclusion needs a reason"
+        );
     }
     // A field named as the variable's record must exist in the identity.
     let s = iodomethane();
@@ -2174,8 +2186,14 @@ fn every_scf_path_environment_variable_is_classified() {
         );
     }
     let read = environment_variables_named_in_scf_path_sources();
-    assert!(read.contains("FERRIC_DF_LAYOUT"), "the scan found nothing: {read:?}");
-    let unclassified: Vec<&String> = read.iter().filter(|n| !unique.contains(n.as_str())).collect();
+    assert!(
+        read.contains("FERRIC_DF_LAYOUT"),
+        "the scan found nothing: {read:?}"
+    );
+    let unclassified: Vec<&String> = read
+        .iter()
+        .filter(|n| !unique.contains(n.as_str()))
+        .collect();
     assert!(
         unclassified.is_empty(),
         "environment variables read on the SCF path but neither in the checkpoint \

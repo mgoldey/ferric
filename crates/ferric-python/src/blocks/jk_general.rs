@@ -179,8 +179,7 @@ pub(super) fn ao_jk_multi(
     let build = |jd: &[Array2<f64>], kd: &[Array2<f64>]| {
         let jr: Vec<&Array2<f64>> = jd.iter().collect();
         let kr: Vec<&Array2<f64>> = kd.iter().collect();
-        ferric_scf::rhf::build_multi_jk_screened(&ctx, prep, op, thresh, &jr, &kr)
-            .map_err(make_err)
+        ferric_scf::rhf::build_multi_jk_screened(&ctx, prep, op, thresh, &jr, &kr).map_err(make_err)
     };
     match hermi {
         Hermi::Symmetric => build(ds, ds),

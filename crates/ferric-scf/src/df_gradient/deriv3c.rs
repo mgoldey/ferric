@@ -84,13 +84,23 @@ pub(super) fn three_center_deriv_pass(
     let check = reference::capturing();
 
     // Surface an engine-construction error serially before the fan-out.
-    Engine::new_3center_deriv(op, obs, dfbs, ferric_integrals::engine_pool::DF_ERI_PRECISION)?;
+    Engine::new_3center_deriv(
+        op,
+        obs,
+        dfbs,
+        ferric_integrals::engine_pool::DF_ERI_PRECISION,
+    )?;
     let partials: Vec<ShellOut> = (0..nsh_df)
         .into_par_iter()
         .map_init(
             || {
-                Engine::new_3center_deriv(op, obs, dfbs, ferric_integrals::engine_pool::DF_ERI_PRECISION)
-                    .expect("3-center deriv engine (pre-validated)")
+                Engine::new_3center_deriv(
+                    op,
+                    obs,
+                    dfbs,
+                    ferric_integrals::engine_pool::DF_ERI_PRECISION,
+                )
+                .expect("3-center deriv engine (pre-validated)")
             },
             |eng, sp| {
                 let slab = weight_slab(dfbs, sp, n, w);

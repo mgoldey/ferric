@@ -1182,11 +1182,15 @@ mod tests {
         let ctx = ferric_core::parallel::ParallelContext::default();
         let d = minao_projection_guess(&mol, &prep, &bs).unwrap();
         let max_abs = |a: &Array2<f64>| a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        for (thresh, tol) in [(0.0, 1e-14), (crate::options::DEFAULT_INTEGRAL_THRESH, 1e-14)] {
+        for (thresh, tol) in [
+            (0.0, 1e-14),
+            (crate::options::DEFAULT_INTEGRAL_THRESH, 1e-14),
+        ] {
             let (_, k) = four_centre_guess_jk(&ctx, &prep, &bounds, thresh, &d).unwrap();
             assert!(max_abs(&k) > 1.0, "K at the guess density is not trivial");
             for w in [0.5, 5.0 / 9.0, 4.0 / 9.0] {
-                let (_, kw) = four_centre_guess_jk(&ctx, &prep, &bounds, thresh, &(&d * w)).unwrap();
+                let (_, kw) =
+                    four_centre_guess_jk(&ctx, &prep, &bounds, thresh, &(&d * w)).unwrap();
                 let diff = max_abs(&(&kw - &(&k * w)));
                 eprintln!("thresh {thresh:e} w {w:.6}: max|K[wD] - wK[D]| = {diff:.3e}");
                 assert!(

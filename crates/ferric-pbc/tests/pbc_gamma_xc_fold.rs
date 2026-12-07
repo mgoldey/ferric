@@ -28,7 +28,10 @@ fn psd(nbf: usize, seed: f64) -> Array2<f64> {
 }
 
 fn same_bits(a: &Array2<f64>, b: &Array2<f64>) -> bool {
-    a.dim() == b.dim() && a.iter().zip(b.iter()).all(|(x, y)| x.to_bits() == y.to_bits())
+    a.dim() == b.dim()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 #[test]
@@ -62,10 +65,21 @@ fn parallel_chunk_fold_is_bitwise_the_serial_chunk_loop() {
                 .build()
                 .unwrap();
             let (e, v) = pool.install(|| xc.eval(&d)).unwrap();
-            assert_eq!(e.to_bits(), e0.to_bits(), "{f} closed E_xc, {threads} threads: {e} vs {e0}");
-            assert!(same_bits(&v, &v0), "{f} closed V_xc not bitwise, {threads} threads");
+            assert_eq!(
+                e.to_bits(),
+                e0.to_bits(),
+                "{f} closed E_xc, {threads} threads: {e} vs {e0}"
+            );
+            assert!(
+                same_bits(&v, &v0),
+                "{f} closed V_xc not bitwise, {threads} threads"
+            );
             let (p, va, vb) = pool.install(|| xc.eval_polarized(&da, &db)).unwrap();
-            assert_eq!(p.to_bits(), p0.to_bits(), "{f} polarized E_xc, {threads} threads");
+            assert_eq!(
+                p.to_bits(),
+                p0.to_bits(),
+                "{f} polarized E_xc, {threads} threads"
+            );
             assert!(
                 same_bits(&va, &va0) && same_bits(&vb, &vb0),
                 "{f} polarized V not bitwise, {threads} threads"

@@ -48,7 +48,10 @@ fn pool_scope_installs_joins_and_restores() {
             assert!(inner.pool().reserve("inner plane", 3 * GB / 2).is_err());
             assert_eq!(live_scopes(), 2);
         }
-        assert!(global().unwrap().same_pool(outer.pool()), "inner drop cleared the outer pool");
+        assert!(
+            global().unwrap().same_pool(outer.pool()),
+            "inner drop cleared the outer pool"
+        );
         assert_eq!(live_scopes(), 1);
         drop(held);
     }
@@ -71,7 +74,10 @@ fn pool_scope_installs_joins_and_restores() {
         assert!(!s.installed());
         assert!(s.pool().same_pool(&cli));
     }
-    assert!(global().unwrap().same_pool(&cli), "a scope removed a pool it did not install");
+    assert!(
+        global().unwrap().same_pool(&cli),
+        "a scope removed a pool it did not install"
+    );
     clear_global();
     assert_clean("after the foreign pool");
 

@@ -1396,7 +1396,14 @@ impl LaneScratch {
 
 /// `tile[(r·cols + c)·m + i] = st[r0 + r, c0 + c, i]`.
 #[inline(always)]
-fn gather_lanes(st: &Array3<f64>, r0: usize, rows: usize, c0: usize, cols: usize, tile: &mut [f64]) {
+fn gather_lanes(
+    st: &Array3<f64>,
+    r0: usize,
+    rows: usize,
+    c0: usize,
+    cols: usize,
+    tile: &mut [f64],
+) {
     let (n, m) = (st.dim().1, st.dim().2);
     let src = st.as_slice().expect("a standard-layout density stack");
     for r in 0..rows {
@@ -1439,7 +1446,15 @@ impl LaneOut<'_> {
     /// `out[(r0 + r, c0 + c), off + i] += tile[(r·cols + c)·m + i]`, or the
     /// transposed image `out[(c0 + c, r0 + r), …]` with `transpose`.
     #[inline(always)]
-    fn add(&mut self, r0: usize, rows: usize, c0: usize, cols: usize, tile: &[f64], transpose: bool) {
+    fn add(
+        &mut self,
+        r0: usize,
+        rows: usize,
+        c0: usize,
+        cols: usize,
+        tile: &[f64],
+        transpose: bool,
+    ) {
         let m = self.m;
         for r in 0..rows {
             for c in 0..cols {
@@ -1449,7 +1464,11 @@ impl LaneOut<'_> {
                     (r0 + r, c0 + c)
                 };
                 let o = (row * self.nbf + col) * self.ncol + self.off;
-                axpy(&mut self.out[o..o + m], 1.0, &tile[(r * cols + c) * m..][..m]);
+                axpy(
+                    &mut self.out[o..o + m],
+                    1.0,
+                    &tile[(r * cols + c) * m..][..m],
+                );
             }
         }
     }
@@ -1491,7 +1510,13 @@ impl MultiJk<'_> {
 /// and each integral is one `m`-wide axpy per image instead of one scalar
 /// update of an `nbf × nbf` matrix per density.
 #[inline]
-fn digest_j_lanes(q: &[f64], b: &Block, jd: &Array3<f64>, o: &mut LaneOut<'_>, s: &mut LaneScratch) {
+fn digest_j_lanes(
+    q: &[f64],
+    b: &Block,
+    jd: &Array3<f64>,
+    o: &mut LaneOut<'_>,
+    s: &mut LaneScratch,
+) {
     let m = o.m;
     let [n1, n2, n3, n4] = b.n;
     let [o1, o2, o3, o4] = b.o;
@@ -3018,7 +3043,9 @@ mod tests {
                 JkMode::JOnly(j) | JkMode::Both(j, _) | JkMode::Uhf(j, ..) => j[(0, 0)] != 0.0,
                 JkMode::Multi(m) => {
                     let (mj, ncol) = (m.jd.dim().2, m.ncol());
-                    m.out.chunks(ncol).any(|r| r[..mj].iter().any(|&x| x != 0.0))
+                    m.out
+                        .chunks(ncol)
+                        .any(|r| r[..mj].iter().any(|&x| x != 0.0))
                 }
                 JkMode::KOnly(_) => false,
                 JkMode::Pair(_) => unreachable!("not in this list"),

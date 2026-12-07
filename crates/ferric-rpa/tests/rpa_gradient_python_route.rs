@@ -64,8 +64,7 @@ fn python_route_equals_the_cli_optimize_gradient_bit_for_bit() {
     // DF-guess plan (`scf_df_guess=None`, `reference_plan` in
     // ferric-python), the pre-stage the CLI's cold optimize SCF also runs
     // since 6f0965045.
-    let plan =
-        ferric_scf::ladder::DfGuessPlan::decide(None, &rhf_cfg, &mol, None, None).unwrap();
+    let plan = ferric_scf::ladder::DfGuessPlan::decide(None, &rhf_cfg, &mol, None, None).unwrap();
     let rhf = sys.solve_rhf_reference(&rhf_cfg, &plan).unwrap();
     assert!(rhf.converged);
     let r = rpa_analytic_gradient_on(&aux, &rhf, &cfg, RingOrder::Full).unwrap();

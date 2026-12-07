@@ -23,8 +23,7 @@ pub(crate) const FOLD_WINDOW_BYTES: usize = 256 << 20;
 /// the window cap (or one result if larger), but never more than every
 /// chunk's.
 pub(crate) fn fold_window_bound(one: usize, nchunks: usize) -> usize {
-    one.saturating_mul(nchunks)
-        .min(FOLD_WINDOW_BYTES.max(one))
+    one.saturating_mul(nchunks).min(FOLD_WINDOW_BYTES.max(one))
 }
 
 /// Run `f` on every item of `items` (in parallel unless `serial`, at most
@@ -110,14 +109,19 @@ mod tests {
     /// ascending order whatever the thread count or window.
     #[test]
     fn fold_order_is_ascending_at_any_thread_count() {
-        let items: Vec<f64> = (0..1000).map(|i| 1.0 / (1.0 + i as f64).powi(3) * 1e16).collect();
+        let items: Vec<f64> = (0..1000)
+            .map(|i| 1.0 / (1.0 + i as f64).powi(3) * 1e16)
+            .collect();
         let reference = {
             let mut acc = Vec::new();
             fold_in_order(&items, true, 8, |x| *x, |x| acc.push(x));
             acc
         };
         for threads in [1, 2, 5] {
-            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
             for out_bytes in [8, FOLD_WINDOW_BYTES / 3, FOLD_WINDOW_BYTES * 2] {
                 let mut acc = Vec::new();
                 pool.install(|| fold_in_order(&items, false, out_bytes, |x| *x, |x| acc.push(x)));
@@ -133,12 +137,18 @@ mod tests {
     fn live_chunk_width_is_capped_by_the_budget_and_reports_a_collapse() {
         use ferric_core::memory::width_collapse_was_reported as seen;
         assert_eq!(live_chunk_width("xc_fold test ample", 1000, 10, 50, 6), 6);
-        assert_eq!(live_chunk_width("xc_fold test few chunks", 1000, 10, 3, 6), 3);
+        assert_eq!(
+            live_chunk_width("xc_fold test few chunks", 1000, 10, 3, 6),
+            3
+        );
         assert_eq!(live_chunk_width("xc_fold test partial", 35, 10, 50, 6), 3);
         assert!(!seen("xc_fold test partial"));
         assert_eq!(live_chunk_width("xc_fold test collapse", 15, 10, 50, 6), 1);
         assert!(seen("xc_fold test collapse"));
-        assert_eq!(live_chunk_width("xc_fold test one thread", 15, 10, 50, 1), 1);
+        assert_eq!(
+            live_chunk_width("xc_fold test one thread", 15, 10, 50, 1),
+            1
+        );
         assert!(!seen("xc_fold test one thread"));
         // The budget share never reads the thread count: more threads, same
         // budget, never fewer than one chunk and never a refusal.
@@ -152,6 +162,9 @@ mod tests {
     fn window_bound_never_exceeds_every_chunk_nor_the_cap() {
         assert_eq!(fold_window_bound(10, 3), 30);
         assert_eq!(fold_window_bound(FOLD_WINDOW_BYTES, 4), FOLD_WINDOW_BYTES);
-        assert_eq!(fold_window_bound(2 * FOLD_WINDOW_BYTES, 4), 2 * FOLD_WINDOW_BYTES);
+        assert_eq!(
+            fold_window_bound(2 * FOLD_WINDOW_BYTES, 4),
+            2 * FOLD_WINDOW_BYTES
+        );
     }
 }

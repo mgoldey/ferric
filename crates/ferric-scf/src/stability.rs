@@ -733,7 +733,10 @@ fn rhf_block_matvec(
             })
             .collect::<Result<Vec<_>, _>>()?,
     };
-    Ok(hs.into_iter().map(|h| h.iter().copied().collect()).collect())
+    Ok(hs
+        .into_iter()
+        .map(|h| h.iter().copied().collect())
+        .collect())
 }
 
 /// The noise floor is the larger of the user's configured floor and the

@@ -454,7 +454,12 @@ impl HomeWeightTable {
     /// `becke_weights_and_grad(mol, r).1[home]`, bit for bit: the lab-fixed
     /// derivative of the home weight with respect to every nucleus, through the
     /// exact-zero screened `BeckeTable::home_weight_grad`.
-    pub fn grad<'s>(&self, r: [f64; 3], home: usize, s: &'s mut HomeWeightScratch) -> &'s [[f64; 3]] {
+    pub fn grad<'s>(
+        &self,
+        r: [f64; 3],
+        home: usize,
+        s: &'s mut HomeWeightScratch,
+    ) -> &'s [[f64; 3]] {
         self.table
             .home_weight_grad(r, home, &mut s.grad_s, &mut s.grad_out);
         &s.grad_out
@@ -742,7 +747,10 @@ mod tests {
         let reach = [0.0, 0.05, 0.4, 1.3, 3.0, 7.0, 15.0, 1e4, 1e11];
         for (name, mol) in [
             ("alkane", alkane),
-            ("cluster", crate::becke::partition_over_tests::water_cluster(2, 2, 2)),
+            (
+                "cluster",
+                crate::becke::partition_over_tests::water_cluster(2, 2, 2),
+            ),
             ("hetero", hetero),
         ] {
             let n = mol.atoms.len();
@@ -755,15 +763,31 @@ mod tests {
                 for (ir, &rr) in reach.iter().enumerate() {
                     for (ip, p) in pts.iter().enumerate() {
                         let q = [at.x + rr * p[0], at.y + rr * p[1], at.zpos + rr * p[2]];
-                        let h = if ip % 2 == 0 { home } else { (home + 5 * ip + ir) % n };
+                        let h = if ip % 2 == 0 {
+                            home
+                        } else {
+                            (home + 5 * ip + ir) % n
+                        };
                         let want = becke_home_weight_hess(&mol, q, h);
                         let got = table.derivs(q, h, &mut s);
-                        assert_eq!(got.weight.to_bits(), want.weight.to_bits(), "{name} w at {q:?}");
+                        assert_eq!(
+                            got.weight.to_bits(),
+                            want.weight.to_bits(),
+                            "{name} w at {q:?}"
+                        );
                         for i in 0..m {
-                            assert_eq!(got.grad[i].to_bits(), want.grad[i].to_bits(), "{name} g{i} at {q:?}");
+                            assert_eq!(
+                                got.grad[i].to_bits(),
+                                want.grad[i].to_bits(),
+                                "{name} g{i} at {q:?}"
+                            );
                         }
                         for i in 0..m * m {
-                            assert_eq!(got.hess[i].to_bits(), want.hess[i].to_bits(), "{name} h{i} at {q:?} home {h}");
+                            assert_eq!(
+                                got.hess[i].to_bits(),
+                                want.hess[i].to_bits(),
+                                "{name} h{i} at {q:?} home {h}"
+                            );
                         }
                         kept += s.kept;
                         rows += n;
@@ -775,7 +799,11 @@ mod tests {
                             let g = table.grad(q, h, &mut s);
                             for c in 0..n {
                                 for k in 0..3 {
-                                    assert_eq!(g[c][k].to_bits(), dw[h][c][k].to_bits(), "{name} dw at {q:?}");
+                                    assert_eq!(
+                                        g[c][k].to_bits(),
+                                        dw[h][c][k].to_bits(),
+                                        "{name} dw at {q:?}"
+                                    );
                                 }
                             }
                         }
@@ -784,7 +812,10 @@ mod tests {
                 }
             }
             eprintln!("{name}: {checked} points, rows kept {kept} of {rows}, home screened at {home_screened}");
-            assert!(kept > 0 && kept < rows, "{name}: the row screen must skip and keep rows");
+            assert!(
+                kept > 0 && kept < rows,
+                "{name}: the row screen must skip and keep rows"
+            );
             assert!(home_screened > 0, "{name}: no point screens its home cell");
         }
     }

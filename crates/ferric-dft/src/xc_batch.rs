@@ -481,7 +481,11 @@ pub(crate) fn screen_batch(
 /// further from the box `(lo, hi)` than its screening radius (`radius2`
 /// squared), i.e. when the shell provably fails the screen on every point
 /// inside the box.
-pub(crate) fn within_screen_radius(sh: &OwnedShell, radius2: f64, bx: ([f64; 3], [f64; 3])) -> bool {
+pub(crate) fn within_screen_radius(
+    sh: &OwnedShell,
+    radius2: f64,
+    bx: ([f64; 3], [f64; 3]),
+) -> bool {
     ao_grid::within_screen_radius(sh.center, radius2, bx)
 }
 
@@ -1739,14 +1743,24 @@ impl ScreenedGrid {
         // One slot per group, empty when `nmats == 0` (a per-batch-output-only
         // caller): `chunks_mut` of the empty pool would yield no groups at all.
         let slots: Vec<&mut [Array2<f64>]> = if nmats == 0 {
-            (0..ngroups).map(|_| <&mut [Array2<f64>]>::default()).collect()
+            (0..ngroups)
+                .map(|_| <&mut [Array2<f64>]>::default())
+                .collect()
         } else {
             pool.chunks_mut(nmats).collect()
         };
         let outs: Result<Vec<Vec<T>>, GtoEvalError> = if serial {
-            slots.into_iter().enumerate().map(|(gi, a)| group(gi, a)).collect()
+            slots
+                .into_iter()
+                .enumerate()
+                .map(|(gi, a)| group(gi, a))
+                .collect()
         } else {
-            slots.into_par_iter().enumerate().map(|(gi, a)| group(gi, a)).collect()
+            slots
+                .into_par_iter()
+                .enumerate()
+                .map(|(gi, a)| group(gi, a))
+                .collect()
         };
         let out = outs.map(|outs| {
             // Ascending group order — the one and only cross-group summation
@@ -1756,7 +1770,11 @@ impl ScreenedGrid {
                 .map(|m| {
                     let mut o = Array2::<f64>::zeros((nbf, nbf));
                     let parts: Vec<&[f64]> = (0..ngroups)
-                        .map(|g| pool[g * nmats + m].as_slice().expect("owned accumulator is contiguous"))
+                        .map(|g| {
+                            pool[g * nmats + m]
+                                .as_slice()
+                                .expect("owned accumulator is contiguous")
+                        })
                         .collect();
                     let fold = |(s, slab): (usize, &mut [f64])| {
                         let (c0, n) = (s * FOLD_SLAB, slab.len());

@@ -53,8 +53,18 @@ const CHILD: &str = "CS_CCSD_BITS_CHILD";
 /// `tests/cs_ccsd_packed_ladder.rs` instead. Re-record on the base of the
 /// next refactor this pin is meant to check.
 const RECORDED: &[(&str, u64, u64, u64)] = &[
-    ("dense", 0xbfcd62189dda7f89, 0xf0ccb5be4066c7b5, 0xe38b807bb7c15a87), // e_corr -2.295561571854672e-1
-    ("ri", 0xbfcd62189dda7f8c, 0xb20a96d04a044898, 0xf12b0c320b80fbb5), // e_corr -2.295561571854673e-1
+    (
+        "dense",
+        0xbfcd62189dda7f89,
+        0xf0ccb5be4066c7b5,
+        0xe38b807bb7c15a87,
+    ), // e_corr -2.295561571854672e-1
+    (
+        "ri",
+        0xbfcd62189dda7f8c,
+        0xb20a96d04a044898,
+        0xf12b0c320b80fbb5,
+    ), // e_corr -2.295561571854673e-1
 ];
 
 /// FNV-1a over the IEEE bit patterns, in iteration (standard) order.
@@ -134,7 +144,11 @@ fn child(threads: usize) -> Vec<String> {
         .filter_map(|l| l.strip_prefix("CSBITS "))
         .map(str::to_string)
         .collect();
-    assert_eq!(lines.len(), 2, "child at {threads} threads printed {lines:?}");
+    assert_eq!(
+        lines.len(),
+        2,
+        "child at {threads} threads printed {lines:?}"
+    );
     lines
 }
 
@@ -165,7 +179,8 @@ fn cs_ccsd_bits_match_the_recorded_base() {
     assert_eq!(got.len(), RECORDED.len(), "recorded set is not this set");
     for (g, r) in got.iter().zip(RECORDED) {
         assert_eq!(
-            g, r,
+            g,
+            r,
             "{}: bits moved (e_corr {:+.15e} vs recorded {:+.15e})",
             g.0,
             f64::from_bits(g.1),

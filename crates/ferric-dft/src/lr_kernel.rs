@@ -181,7 +181,14 @@ impl SingletKernel {
         d_alpha: &Array2<f64>,
     ) -> Result<Self, String> {
         let points = kernel_grid(mol, grid)?;
-        Ok(Self::on_grid(mol, bs, def, points, d_alpha, AoCharge::GATE)?)
+        Ok(Self::on_grid(
+            mol,
+            bs,
+            def,
+            points,
+            d_alpha,
+            AoCharge::GATE,
+        )?)
     }
 
     /// [`new`](Self::new) on a grid from [`kernel_grid`], the AO planes
@@ -1259,7 +1266,8 @@ mod tests {
         let n = 64;
         let make = |g: usize| {
             Array2::from_shape_fn((n, 1), |(i, _)| {
-                (1.0 + 1e-3 * i as f64).powi(g as i32 + 1) * if g.is_multiple_of(3) { 1e8 } else { 1.0 }
+                (1.0 + 1e-3 * i as f64).powi(g as i32 + 1)
+                    * if g.is_multiple_of(3) { 1e8 } else { 1.0 }
             })
         };
         let pb = n * 8;
@@ -1267,11 +1275,22 @@ mod tests {
         let run = |capacity: usize, threads: usize| {
             let pool = MemoryPool::with_capacity_bytes(capacity);
             let mut acc = Array2::<f64>::zeros((n, 1));
-            let tp = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let tp = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
             tp.install(|| {
-                fold_groups_within(label, ngroups, pb, Some(&pool), || 0, make, |p| {
-                    acc = &acc * 0.75 + &p;
-                })
+                fold_groups_within(
+                    label,
+                    ngroups,
+                    pb,
+                    Some(&pool),
+                    || 0,
+                    make,
+                    |p| {
+                        acc = &acc * 0.75 + &p;
+                    },
+                )
             });
             (acc, pool.peak_bytes())
         };
@@ -1282,7 +1301,10 @@ mod tests {
         assert_eq!(peak3, 3 * pb, "the band of 3 partials is charged");
         let (one, _) = run(4 * pb, 4);
         assert!(ferric_core::memory::width_collapse_was_reported(label));
-        assert!(wide == mid && wide == one, "the fold depends on the band width");
+        assert!(
+            wide == mid && wide == one,
+            "the fold depends on the band width"
+        );
     }
 
     /// Water/6-31G with its converged RHF, `nocc` and `nvir`.
@@ -1335,7 +1357,10 @@ mod tests {
         let x = Array2::from_shape_fn((dim, 7), |(i, n)| ((i * 31 + n * 17) % 13) as f64 - 6.0);
         let grid = AtomicGridConfig::production();
         let points = kernel_grid(&mol, &grid).unwrap();
-        assert!(!points.len().is_multiple_of(OV_BLOCK_PTS), "want a partial last block");
+        assert!(
+            !points.len().is_multiple_of(OV_BLOCK_PTS),
+            "want a partial last block"
+        );
         for (name, spin) in ["LDA", "PBE", "B3LYP", "r2SCAN"]
             .into_iter()
             .flat_map(|n| [ResponseSpin::Singlet, ResponseSpin::Triplet].map(|s| (n, s)))
@@ -1365,9 +1390,17 @@ mod tests {
                 AoCharge::GATE,
             )
             .unwrap();
-            let dense =
-                SingletOvFxc::new_with_spin(&kern, spin, &scf.density_alpha, scf.mos_r(), 0, nocc, nocc, nvir)
-                    .unwrap();
+            let dense = SingletOvFxc::new_with_spin(
+                &kern,
+                spin,
+                &scf.density_alpha,
+                scf.mos_r(),
+                0,
+                nocc,
+                nocc,
+                nvir,
+            )
+            .unwrap();
             let (a, b) = (lean.apply(&x), dense.apply(&x));
             let diff = (&a - &b).iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
             assert!(a == b, "{name} {spin:?}: the two routes differ by {diff:e}");

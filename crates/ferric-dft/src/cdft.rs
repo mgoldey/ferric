@@ -87,7 +87,9 @@ fn fragment_scale(mol: &Molecule, grid: &[GridPoint], fragment: &[usize]) -> Vec
         gp.weight * w_c
     };
     if grid.len() >= PAR_WORK_THRESHOLD {
-        grid.par_iter().map_init(|| table.scratch(), scale_for).collect()
+        grid.par_iter()
+            .map_init(|| table.scratch(), scale_for)
+            .collect()
     } else {
         let mut s = table.scratch();
         grid.iter().map(|gp| scale_for(&mut s, gp)).collect()
@@ -225,7 +227,11 @@ mod tests {
         .unwrap();
         for (name, mol, n_angular) in [
             ("alkane", alkane, 14),
-            ("cluster", crate::becke::partition_over_tests::water_cluster(2, 2, 2), 26),
+            (
+                "cluster",
+                crate::becke::partition_over_tests::water_cluster(2, 2, 2),
+                26,
+            ),
             ("mixed", mixed, 110),
         ] {
             let grid = build_atomic_grid(
@@ -268,12 +274,21 @@ mod tests {
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/molecules");
         let load = |f: &str| Molecule::load_xyz(root.join(f).to_str().unwrap()).unwrap();
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
         for (name, mol) in [
             ("C8H18", load("alkane_8.xyz")),
             ("adamantane", load("scaling/adamantane.xyz")),
-            ("(H2O)8", crate::becke::partition_over_tests::water_cluster(2, 2, 2)),
-            ("(H2O)12", crate::becke::partition_over_tests::water_cluster(3, 2, 2)),
+            (
+                "(H2O)8",
+                crate::becke::partition_over_tests::water_cluster(2, 2, 2),
+            ),
+            (
+                "(H2O)12",
+                crate::becke::partition_over_tests::water_cluster(3, 2, 2),
+            ),
         ] {
             let grid = build_atomic_grid(
                 &mol,

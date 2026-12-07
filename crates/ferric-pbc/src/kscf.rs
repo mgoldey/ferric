@@ -817,7 +817,9 @@ pub(crate) fn initial_density(
                     g.len()
                 )));
             }
-            if g.iter().any(|m| m.iter().any(|z| !(z.re.is_finite() && z.im.is_finite()))) {
+            if g.iter()
+                .any(|m| m.iter().any(|z| !(z.re.is_finite() && z.im.is_finite())))
+            {
                 return Err(FerricError::General(format!(
                     "{who}: the starting density has a non-finite element"
                 )));

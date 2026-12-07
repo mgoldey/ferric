@@ -813,13 +813,26 @@ fn time_reversal_skip_needs_a_symmetric_reference_and_threads_are_bitwise() {
     // Break the symmetry of the stored Fock at one non-TRIM k (the energy
     // inputs, eps and C, are untouched): the skip must turn itself off.
     let mut broken = k.clone();
-    let km = (0..a.mesh.nk()).find(|&x| !a.mesh.is_trim(x)).expect("a non-TRIM k");
+    let km = (0..a.mesh.nk())
+        .find(|&x| !a.mesh.is_trim(x))
+        .expect("a non-TRIM k");
     broken.fock[km][(0, 0)] += Complex64::new(1e-6, 0.0);
     let b0 = drpa(&broken, None);
     let b1 = drpa(&broken, Some(KCorrMutation::TimeReversalDropsPartner));
-    assert_eq!(b0.to_bits(), b1.to_bits(), "TR skip taken on a broken reference");
-    eprintln!("TR: skip {sym:.15}, all classes {b0:.15}, d {:.1e}", sym - b0);
-    assert!((sym - b0).abs() <= 1e-12, "copied E(-q) vs solved {:e}", sym - b0);
+    assert_eq!(
+        b0.to_bits(),
+        b1.to_bits(),
+        "TR skip taken on a broken reference"
+    );
+    eprintln!(
+        "TR: skip {sym:.15}, all classes {b0:.15}, d {:.1e}",
+        sym - b0
+    );
+    assert!(
+        (sym - b0).abs() <= 1e-12,
+        "copied E(-q) vs solved {:e}",
+        sym - b0
+    );
 
     let mp2 = |budget: usize| {
         kpoint_mp2(
@@ -849,7 +862,12 @@ fn time_reversal_skip_needs_a_symmetric_reference_and_threads_are_bitwise() {
         .drpa_corr
         .to_bits()
     };
-    let on = |threads: usize| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+    let on = |threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+    };
     let one = on(1).install(|| (mp2(AMPLE).unwrap(), drpa_bits(AMPLE)));
     let four = on(4).install(|| (mp2(AMPLE).unwrap(), drpa_bits(AMPLE)));
     assert_eq!(one, four, "1 vs 4 threads");

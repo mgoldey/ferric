@@ -284,7 +284,13 @@ fn try_main() -> Result<bool, String> {
                 if resume {
                     rotate_job_logs(&job);
                 }
-                run_job(&ferric_bin, &job, per_child_budget_gb, child_threads, &result_tx);
+                run_job(
+                    &ferric_bin,
+                    &job,
+                    per_child_budget_gb,
+                    child_threads,
+                    &result_tx,
+                );
             });
         }
         drop(result_tx);
@@ -823,8 +829,14 @@ mod tests {
     fn thread_layout_env_is_the_total_and_bad_env_is_ignored() {
         let l = resolve_thread_layout(2, None, Some("4"), 6).unwrap();
         assert_eq!((l.threads_per_child, l.budget), (2, 4));
-        assert_eq!(resolve_thread_layout(2, None, Some("0"), 6).unwrap().budget, 6);
-        assert_eq!(resolve_thread_layout(2, None, Some("x"), 6).unwrap().budget, 6);
+        assert_eq!(
+            resolve_thread_layout(2, None, Some("0"), 6).unwrap().budget,
+            6
+        );
+        assert_eq!(
+            resolve_thread_layout(2, None, Some("x"), 6).unwrap().budget,
+            6
+        );
     }
 
     #[test]

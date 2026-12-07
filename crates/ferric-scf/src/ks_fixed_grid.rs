@@ -1377,30 +1377,31 @@ fn weight_derivatives(
         .map_init(
             || table.scratch(),
             |s, c0| {
-            let c1 = (c0 + WEIGHT_CHUNK).min(npts);
-            let mut cols = Vec::with_capacity((c1 - c0) * n3);
-            let mut hs = f.map(|_| Array2::<f64>::zeros((n3, n3)));
-            for i in c0..c1 {
-                let g = g0 + i;
-                let scale = riding.scale[g];
-                match (hs.as_mut(), f) {
-                    (Some(hs), Some(f)) => {
-                        let dw = table.derivs(pts[g], home, s);
-                        cols.extend(dw.grad.iter().map(|x| scale * x));
-                        let c = scale * f[i];
-                        if c != 0.0 {
-                            let hv = ArrayView2::from_shape((n3, n3), dw.hess).expect("n3 x n3");
-                            hs.scaled_add(c, &hv);
+                let c1 = (c0 + WEIGHT_CHUNK).min(npts);
+                let mut cols = Vec::with_capacity((c1 - c0) * n3);
+                let mut hs = f.map(|_| Array2::<f64>::zeros((n3, n3)));
+                for i in c0..c1 {
+                    let g = g0 + i;
+                    let scale = riding.scale[g];
+                    match (hs.as_mut(), f) {
+                        (Some(hs), Some(f)) => {
+                            let dw = table.derivs(pts[g], home, s);
+                            cols.extend(dw.grad.iter().map(|x| scale * x));
+                            let c = scale * f[i];
+                            if c != 0.0 {
+                                let hv =
+                                    ArrayView2::from_shape((n3, n3), dw.hess).expect("n3 x n3");
+                                hs.scaled_add(c, &hv);
+                            }
+                        }
+                        _ => {
+                            let dw = table.grad(pts[g], home, s);
+                            cols.extend(dw.iter().flatten().map(|x| scale * x));
                         }
                     }
-                    _ => {
-                        let dw = table.grad(pts[g], home, s);
-                        cols.extend(dw.iter().flatten().map(|x| scale * x));
-                    }
                 }
-            }
-            (cols, hs)
-        },
+                (cols, hs)
+            },
         )
         .collect();
     let mut grad = Array2::<f64>::zeros((n3, npts));

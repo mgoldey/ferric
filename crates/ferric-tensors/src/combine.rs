@@ -202,7 +202,10 @@ mod tests {
                 |v| (v[0] - v[1]) - 0.5 * v[2],
             );
             assert_eq!(got.shape(), want.shape());
-            assert!(got.iter().zip(&want).all(|(g, w)| g.to_bits() == w.to_bits()));
+            assert!(got
+                .iter()
+                .zip(&want)
+                .all(|(g, w)| g.to_bits() == w.to_bits()));
 
             // In place, with a composed (permute-then-transpose) source:
             // r = (r + t) + t.transpose(1,0,3,2), t = perm(e, [1,2,0,3]).
@@ -227,6 +230,8 @@ mod tests {
     fn mismatched_shapes_are_refused() {
         let a = arr([2, 3, 4, 5], 1);
         let b = arr([2, 3, 4, 5], 2);
-        let _ = combine4(&[PermSrc::id(&a), PermSrc::new(&b, [1, 0, 2, 3])], |v| v[0] + v[1]);
+        let _ = combine4(&[PermSrc::id(&a), PermSrc::new(&b, [1, 0, 2, 3])], |v| {
+            v[0] + v[1]
+        });
     }
 }

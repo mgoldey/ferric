@@ -230,15 +230,13 @@ pub fn charge_band(
         );
     }
     let f64s = std::mem::size_of::<f64>();
-    let live = width
-        .saturating_mul(nbf * nbf * f64s)
-        .saturating_add(
-            width
-                .min(workers.max(1))
-                .saturating_mul(per_worker_elems.saturating_mul(f64s)),
-        );
-    let charge = pool::try_reserve_global(label, live)
-        .unwrap_or_else(|| pool::Reservation::inert(label));
+    let live = width.saturating_mul(nbf * nbf * f64s).saturating_add(
+        width
+            .min(workers.max(1))
+            .saturating_mul(per_worker_elems.saturating_mul(f64s)),
+    );
+    let charge =
+        pool::try_reserve_global(label, live).unwrap_or_else(|| pool::Reservation::inert(label));
     ChargedBand {
         band_bytes: left,
         _charge: charge,

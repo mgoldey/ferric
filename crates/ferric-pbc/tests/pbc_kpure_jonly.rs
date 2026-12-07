@@ -58,9 +58,13 @@ use ferric_pbc::kdft::{
     KRksConfig,
 };
 use ferric_pbc::kpts::KPointMesh;
-use ferric_pbc::kroks::{solve_kroks_injected, solve_kroks_on_grid, solve_kroks_on_grid_keep, KRoksConfig};
+use ferric_pbc::kroks::{
+    solve_kroks_injected, solve_kroks_on_grid, solve_kroks_on_grid_keep, KRoksConfig,
+};
 use ferric_pbc::kscf::{solve_krks_injected, KJkKind, KPointInjection, KPointJk, KPointXc};
-use ferric_pbc::kuks::{solve_kuks_on_grid, solve_kuks_on_grid_keep, KPeriodicXcPolarized, KUksConfig};
+use ferric_pbc::kuks::{
+    solve_kuks_on_grid, solve_kuks_on_grid_keep, KPeriodicXcPolarized, KUksConfig,
+};
 use ferric_pbc::kuscf::{solve_kuks_injected, KPointXcPolarized};
 use ferric_pbc::lattice::Cell;
 use ferric_pbc::rsgdf::kpoint::{KRsGdf, KRsGdfConfig};
@@ -170,14 +174,21 @@ fn check_closed(functional: &str) {
     let grid = PeriodicGrid::uniform(&cell, [GRID; 3]).unwrap();
     let cfg = krks_cfg(&cell, functional);
     let new = solve_krks_on_grid(&cell, &prep, Some(&aux), &mesh, &grid, &cfg).unwrap();
-    let (keep, kept) = solve_krks_keep_on_grid(&cell, &prep, Some(&aux), &mesh, &grid, &cfg).unwrap();
+    let (keep, kept) =
+        solve_krks_keep_on_grid(&cell, &prep, Some(&aux), &mesh, &grid, &cfg).unwrap();
     let (old, old_it, j_only) = krks_old(&cell, &bs, &aux, &mesh, &grid, &cfg);
     let hybrid = functional != "PBE";
     eprintln!("RKS {functional}: {j_only} J-only requests");
     if hybrid {
-        assert_eq!(j_only, 0, "{functional}: the driver asked for J alone (K dropped)");
+        assert_eq!(
+            j_only, 0,
+            "{functional}: the driver asked for J alone (K dropped)"
+        );
     } else {
-        assert!(j_only > 0, "{functional}: the driver never took the J-only route");
+        assert!(
+            j_only > 0,
+            "{functional}: the driver never took the J-only route"
+        );
     }
     let kept_cb = match &kept.jk {
         ferric_pbc::kscf::KRetainedJk::RsGdf(g) => g.is_coulomb_only(),
@@ -191,8 +202,16 @@ fn check_closed(functional: &str) {
         kept_cb, !hybrid,
         "{functional}: the _keep driver retains the Coulomb-only fit exactly when there is no exchange"
     );
-    assert_eq!(new.scf.energy.to_bits(), old.to_bits(), "{functional}: energy-only vs old");
-    assert_eq!(keep.scf.energy.to_bits(), old.to_bits(), "{functional}: keep vs old");
+    assert_eq!(
+        new.scf.energy.to_bits(),
+        old.to_bits(),
+        "{functional}: energy-only vs old"
+    );
+    assert_eq!(
+        keep.scf.energy.to_bits(),
+        old.to_bits(),
+        "{functional}: keep vs old"
+    );
     assert_eq!(new.scf.iterations, old_it);
     assert_eq!(keep.scf.iterations, old_it);
     assert_eq!(new.e_xc.to_bits(), keep.e_xc.to_bits());
@@ -219,7 +238,10 @@ fn pure_ks_energy_is_bitwise_the_k_built_path() {
         s: hk.s.clone(),
         h: hk.h.clone(),
         vnn: hk.enn,
-        jk: Box::new(KBuiltAlways(full.jk_builder_with_madelung(v_m), j_only.clone())),
+        jk: Box::new(KBuiltAlways(
+            full.jk_builder_with_madelung(v_m),
+            j_only.clone(),
+        )),
     };
 
     let mut ucfg = KUksConfig::new(&cell, ExxDiv::Ewald, "PBE");
@@ -227,9 +249,11 @@ fn pure_ks_energy_is_bitwise_the_k_built_path() {
     ucfg.kuhf.jk = KJkKind::RsGdf;
     ucfg.kuhf.rsgdf = rsgdf_cfg();
     let unew = solve_kuks_on_grid(&cell, &prep, Some(&aux), &mesh, &grid, &ucfg).unwrap();
-    let (ukeep, _) = solve_kuks_on_grid_keep(&cell, &prep, Some(&aux), &mesh, &grid, &ucfg).unwrap();
+    let (ukeep, _) =
+        solve_kuks_on_grid_keep(&cell, &prep, Some(&aux), &mesh, &grid, &ucfg).unwrap();
     let mut uxc = KPeriodicXcPolarized::new(&cell, &bs, "PBE", &grid, &mesh, &ucfg.xc).unwrap();
-    let uold = solve_kuks_injected(&cell, &mesh, &ucfg.kuhf.scf, inj(), 2, 1, &mut uxc, 0.0).unwrap();
+    let uold =
+        solve_kuks_injected(&cell, &mesh, &ucfg.kuhf.scf, inj(), 2, 1, &mut uxc, 0.0).unwrap();
     eprintln!(
         "UKS PBE: E new {:.15} keep {:.15} old {:.15}; iters {}/{}/{}",
         unew.scf.energy,
@@ -251,7 +275,8 @@ fn pure_ks_energy_is_bitwise_the_k_built_path() {
     rcfg.rohf.jk = KJkKind::RsGdf;
     rcfg.rohf.rsgdf = rsgdf_cfg();
     let rnew = solve_kroks_on_grid(&cell, &prep, Some(&aux), &mesh, &grid, &rcfg).unwrap();
-    let (rkeep, _) = solve_kroks_on_grid_keep(&cell, &prep, Some(&aux), &mesh, &grid, &rcfg).unwrap();
+    let (rkeep, _) =
+        solve_kroks_on_grid_keep(&cell, &prep, Some(&aux), &mesh, &grid, &rcfg).unwrap();
     let mut rxc = KPeriodicXcPolarized::new(&cell, &bs, "PBE", &grid, &mesh, &rcfg.xc).unwrap();
     let rold = solve_kroks_injected(
         &cell,
@@ -293,7 +318,8 @@ fn zero_density_jk_and_xc_are_exactly_zero() {
     let prep = prep_for(&cell, &bs);
     let aux = aux_of(&cell);
     let mesh = KPointMesh::gamma_centred(&cell, [1, 1, 2]).unwrap();
-    let hk = periodic_hcore_kpts(&cell, &prep, &mesh, &PeriodicHcoreConfig::with_omega(0.8)).unwrap();
+    let hk =
+        periodic_hcore_kpts(&cell, &prep, &mesh, &PeriodicHcoreConfig::with_omega(0.8)).unwrap();
     let gdf = KRsGdf::build(&cell, &prep, &aux, &mesh, &hk.s, &rsgdf_cfg())
         .unwrap()
         .with_exxdiv(ExxDiv::Ewald);
@@ -304,18 +330,29 @@ fn zero_density_jk_and_xc_are_exactly_zero() {
     let mut j: Vec<Array2<Complex64>> = zero.iter().map(|m| m.mapv(|_| one)).collect();
     let mut k = j.clone();
     gdf.jk_builder().build(&zero, &mut j, &mut k).unwrap();
-    let all_zero = |v: &[Array2<Complex64>]| v.iter().all(|m| m.iter().all(|z| z.re == 0.0 && z.im == 0.0));
+    let all_zero = |v: &[Array2<Complex64>]| {
+        v.iter()
+            .all(|m| m.iter().all(|z| z.re == 0.0 && z.im == 0.0))
+    };
     assert!(all_zero(&j) && all_zero(&k), "J/K of a zero density");
 
     let grid = PeriodicGrid::uniform(&cell, [GRID; 3]).unwrap();
     for f in ["LDA", "PBE", "SCAN"] {
-        let mut x = KPeriodicXc::new(&cell, &bs, f, &grid, &mesh, &PeriodicXcConfig::default()).unwrap();
+        let mut x =
+            KPeriodicXc::new(&cell, &bs, f, &grid, &mesh, &PeriodicXcConfig::default()).unwrap();
         let (e, v) = KPointXc::build(&mut x, &zero).unwrap();
-        assert!(e == 0.0 && all_zero(&v), "{f}: closed-shell XC of a zero density");
+        assert!(
+            e == 0.0 && all_zero(&v),
+            "{f}: closed-shell XC of a zero density"
+        );
         let mut xp =
-            KPeriodicXcPolarized::new(&cell, &bs, f, &grid, &mesh, &PeriodicXcConfig::default()).unwrap();
+            KPeriodicXcPolarized::new(&cell, &bs, f, &grid, &mesh, &PeriodicXcConfig::default())
+                .unwrap();
         let (e, va, vb) = xp.build_polarized(&zero, &zero).unwrap();
-        assert!(e == 0.0 && all_zero(&va) && all_zero(&vb), "{f}: open-shell XC of a zero density");
+        assert!(
+            e == 0.0 && all_zero(&va) && all_zero(&vb),
+            "{f}: open-shell XC of a zero density"
+        );
     }
 }
 
@@ -333,14 +370,25 @@ fn dm0_none_is_bitwise_and_a_converged_guess_reconverges() {
     let (a, _) = ferric_pbc::kdft::solve_krks_keep(&cell, &prep, Some(&aux), &mesh, &cfg).unwrap();
     let (b, _) = solve_krks_keep_with_guess(&cell, &prep, Some(&aux), &mesh, &cfg, None).unwrap();
     assert_eq!(a.scf.energy.to_bits(), b.scf.energy.to_bits());
-    let (c, _) =
-        solve_krks_keep_with_guess(&cell, &prep, Some(&aux), &mesh, &cfg, Some(&a.scf.densities)).unwrap();
+    let (c, _) = solve_krks_keep_with_guess(
+        &cell,
+        &prep,
+        Some(&aux),
+        &mesh,
+        &cfg,
+        Some(&a.scf.densities),
+    )
+    .unwrap();
     eprintln!(
         "dm0: cold {:.15} ({} it), warm {:.15} ({} it)",
         a.scf.energy, a.scf.iterations, c.scf.energy, c.scf.iterations
     );
     assert!((c.scf.energy - a.scf.energy).abs() < 1e-10);
-    assert!(c.scf.iterations <= 2, "warm start took {} iterations", c.scf.iterations);
+    assert!(
+        c.scf.iterations <= 2,
+        "warm start took {} iterations",
+        c.scf.iterations
+    );
     // A malformed guess is refused.
     let bad = vec![Array2::<Complex64>::zeros((1, 1)); mesh.nk()];
     assert!(solve_krks_keep_with_guess(&cell, &prep, Some(&aux), &mesh, &cfg, Some(&bad)).is_err());

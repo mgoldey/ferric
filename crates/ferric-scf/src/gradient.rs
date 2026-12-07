@@ -172,8 +172,10 @@ pub(crate) fn par_twoelectron_gradient(
     let r_bytes = nbf_r * nbf_r * std::mem::size_of::<f64>();
     let (width, _band_charge) = deriv_walk::charge_group_band(
         GRAD_PLANE,
-        walk.n_groups()
-            .min(crate::reduce::band_width(nbf_r, crate::reduce::default_band_bytes())),
+        walk.n_groups().min(crate::reduce::band_width(
+            nbf_r,
+            crate::reduce::default_band_bytes(),
+        )),
         natoms * 3 * std::mem::size_of::<f64>(),
     )?;
 
@@ -1993,8 +1995,12 @@ impl QuartetBlock {
 /// The former per-AO-quartet kernel (a closure per permutation), kept as the
 /// test oracle of [`Gamma::perm_summed`] + [`deriv_walk::add_gradient`].
 #[cfg(test)]
-pub(crate) fn accum_2e_grad_gamma<G>(grad: &mut Array2<f64>, dq: &[f64], blk: &QuartetBlock, gamma: &G)
-where
+pub(crate) fn accum_2e_grad_gamma<G>(
+    grad: &mut Array2<f64>,
+    dq: &[f64],
+    blk: &QuartetBlock,
+    gamma: &G,
+) where
     G: Fn(usize, usize, usize, usize) -> f64,
 {
     let [n1, n2, n3, n4] = blk.n;
@@ -3241,7 +3247,11 @@ mod tests {
         use rayon::prelude::*;
         let natoms = prep.shell_to_atom().iter().copied().max().unwrap() + 1;
         let quads = screened_quartets_with(prep.nshells(), bounds, max_d, 1e-12);
-        let (dims, offs, sh2at) = (prep.shell_dims(), prep.shell_offsets(), prep.shell_to_atom());
+        let (dims, offs, sh2at) = (
+            prep.shell_dims(),
+            prep.shell_offsets(),
+            prep.shell_to_atom(),
+        );
         quads
             .par_chunks(4096)
             .map(|chunk| {
@@ -3259,7 +3269,10 @@ mod tests {
     }
 
     fn max_abs_diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max)
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f64::max)
     }
 
     fn mabs(m: &Array2<f64>) -> f64 {
@@ -3316,7 +3329,10 @@ mod tests {
         let mut worst = 0.0f64;
         let mut check = |name: &str, new: Array2<f64>, old: Array2<f64>| {
             let diff = max_abs_diff(&new, &old);
-            eprintln!("{xyz} {basis} {name}: max |walk − flat| = {diff:.3e} (|g| {:.3e})", mabs(&old));
+            eprintln!(
+                "{xyz} {basis} {name}: max |walk − flat| = {diff:.3e} (|g| {:.3e})",
+                mabs(&old)
+            );
             worst = worst.max(diff);
         };
         check(
@@ -3327,7 +3343,9 @@ mod tests {
         check(
             "uhf",
             twoelectron_gradient_uhf(&prep, op, &bounds, &d, &da, &db).unwrap(),
-            flat_closure_gradient(&prep, &bounds, m, &|a, b, c, e| gamma_uhf(&d, &da, &db, a, b, c, e)),
+            flat_closure_gradient(&prep, &bounds, m, &|a, b, c, e| {
+                gamma_uhf(&d, &da, &db, a, b, c, e)
+            }),
         );
         check(
             "j-only",
@@ -3354,7 +3372,10 @@ mod tests {
         );
         let (ya, yb) = (&da + &ns, &db - &ns * 0.5);
         let (xt, yt) = (&da + &db, &ya + &yb);
-        let mb = [&xt, &yt, &da, &db, &ya, &yb].iter().map(|x| mabs(x)).fold(0.0, f64::max);
+        let mb = [&xt, &yt, &da, &db, &ya, &yb]
+            .iter()
+            .map(|x| mabs(x))
+            .fold(0.0, f64::max);
         check(
             "bilinear-uhf",
             twoelectron_gradient_bilinear_uhf(&prep, op, &bounds, (&da, &db), (&ya, &yb)).unwrap(),
@@ -3369,14 +3390,16 @@ mod tests {
         );
         check(
             "ks-scaled-k",
-            crate::ks_gradient::twoelectron_gradient_scaled_k(&prep, op, &bounds, &d, 0.25).unwrap(),
+            crate::ks_gradient::twoelectron_gradient_scaled_k(&prep, op, &bounds, &d, 0.25)
+                .unwrap(),
             flat_closure_gradient(&prep, &bounds, m, &|a, b, c, e| {
                 0.5 * d[(a, b)] * d[(c, e)] - 0.0625 * d[(a, c)] * d[(b, e)]
             }),
         );
         check(
             "ks-k-only-uhf",
-            crate::ks_gradient::twoelectron_k_gradient_uhf(&prep, op, &bounds, &da, &db, 0.4).unwrap(),
+            crate::ks_gradient::twoelectron_k_gradient_uhf(&prep, op, &bounds, &da, &db, 0.4)
+                .unwrap(),
             flat_closure_gradient(&prep, &bounds, m, &|a, b, c, e| {
                 -0.2 * (da[(a, c)] * da[(b, e)] + db[(a, c)] * db[(b, e)])
             }),
@@ -3424,7 +3447,11 @@ mod tests {
             .exchange(-0.3, &b, &a)
             .exchange(0.2, &a, &a);
         let closure = |m: usize, nu: usize, la: usize, sg: usize| gam.eval(m, nu, la, sg);
-        let (dims, offs, sh2at) = (prep.shell_dims(), prep.shell_offsets(), prep.shell_to_atom());
+        let (dims, offs, sh2at) = (
+            prep.shell_dims(),
+            prep.shell_offsets(),
+            prep.shell_to_atom(),
+        );
         let nsh = prep.nshells();
         let (mut got, mut scratch) = (Vec::new(), GammaScratch::default());
         let mut worst = 0.0f64;
@@ -3435,7 +3462,9 @@ mod tests {
                     let s4max = if s3 == s1 { s2 } else { s3 };
                     for s4 in 0..=s4max {
                         let blk = QuartetBlock::new(dims, offs, sh2at, s1, s2, s3, s4);
-                        cases[blk.sym12 as usize + 2 * blk.sym34 as usize + 4 * blk.sym1234 as usize] += 1;
+                        cases[blk.sym12 as usize
+                            + 2 * blk.sym34 as usize
+                            + 4 * blk.sym1234 as usize] += 1;
                         gam.perm_summed(&blk, &mut got, &mut scratch);
                         let [n1, n2, n3, n4] = blk.n;
                         let [o1, o2, o3, o4] = blk.o;
@@ -3497,11 +3526,16 @@ mod tests {
     fn walk_gradient_is_translation_invariant() {
         let (prep, bounds, d) = fixture("../../testdata/molecules/water.xyz", "def2-svp");
         let n = d.nrows();
-        let d2 = Array2::from_shape_fn((n, n), |(i, j)| d[(i, j)] * (1.0 + 0.1 * ((i + 2 * j) as f64).sin()));
+        let d2 = Array2::from_shape_fn((n, n), |(i, j)| {
+            d[(i, j)] * (1.0 + 0.1 * ((i + 2 * j) as f64).sin())
+        });
         let op = Operator::coulomb();
         for (name, g) in [
             ("rhf", twoelectron_gradient(&prep, op, &bounds, &d).unwrap()),
-            ("bilinear", twoelectron_gradient_bilinear(&prep, op, &bounds, &d, &d2).unwrap()),
+            (
+                "bilinear",
+                twoelectron_gradient_bilinear(&prep, op, &bounds, &d, &d2).unwrap(),
+            ),
         ] {
             let sum = g.sum_axis(ndarray::Axis(0));
             let worst = sum.iter().fold(0.0f64, |m, v| m.max(v.abs()));

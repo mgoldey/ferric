@@ -1491,7 +1491,13 @@ mod tests {
         let (_, q) = (&a + &a.t()).eigh(UPLO::Upper).unwrap();
         let metric = |lam_min: f64| {
             let lam: Vec<f64> = (0..n)
-                .map(|k| if k == 0 { lam_min } else { 1e-3 * 1.2f64.powi(k as i32) })
+                .map(|k| {
+                    if k == 0 {
+                        lam_min
+                    } else {
+                        1e-3 * 1.2f64.powi(k as i32)
+                    }
+                })
                 .collect();
             let mut ql = q.clone();
             for (k, l) in lam.iter().enumerate() {

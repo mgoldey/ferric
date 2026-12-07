@@ -348,7 +348,11 @@ impl BeckeTable {
 
     /// Every atom's weight at `r`: `becke_weights_all(mol, r)[a]` is
     /// `.of(a)`, bit for bit (the exception of [`Self::weight`] aside).
-    pub(crate) fn weights<'s>(&self, r: [f64; 3], scratch: &'s mut BeckeScratch) -> BeckeWeights<'s> {
+    pub(crate) fn weights<'s>(
+        &self,
+        r: [f64; 3],
+        scratch: &'s mut BeckeScratch,
+    ) -> BeckeWeights<'s> {
         self.cells(r, scratch);
         BeckeWeights {
             total: scratch.p.iter().sum(),

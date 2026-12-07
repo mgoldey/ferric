@@ -138,7 +138,10 @@ fn case_with(name: &str, tweak: impl Fn(&mut CasScfConfig)) {
     };
     let mut cfg = cfg;
     tweak(&mut cfg);
-    let name = &format!("{name} [{:?} {:?} {:?}]", cfg.integrals, cfg.optimizer, cfg.stability);
+    let name = &format!(
+        "{name} [{:?} {:?} {:?}]",
+        cfg.integrals, cfg.optimizer, cfg.stability
+    );
     let res = run_casscf(&mol, &prep, &rhf, &cfg).unwrap();
     assert!(
         res.converged,
@@ -316,7 +319,11 @@ fn h2o_cas66_ccpvdz_check_flags_every_endpoint_above_the_minimum() {
             if de.abs() < 1e-8 {
                 assert_eq!(st.verdict(), StabilityVerdict::Stable, "{}", st.summary());
             } else {
-                assert!(de > 1e-3, "{integrals:?} {optimizer:?}: E {} below PySCF", res.e_total);
+                assert!(
+                    de > 1e-3,
+                    "{integrals:?} {optimizer:?}: E {} below PySCF",
+                    res.e_total
+                );
                 assert_eq!(st.verdict(), StabilityVerdict::Unstable, "{}", st.summary());
                 assert!(st.lowest_eigenvalue < -1e-3, "{}", st.summary());
                 saddles += 1;

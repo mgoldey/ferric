@@ -327,7 +327,10 @@ where
     for iter in 1..=settings.max_iter {
         let (theta, y) = symmetric_eigh(&v.t().dot(&av), kind)?;
         if problem.refuse_negative {
-            if let Some(&w2) = theta.iter().find(|&&w| w < -crate::tddft::NEGATIVE_OMEGA_SQ) {
+            if let Some(&w2) = theta
+                .iter()
+                .find(|&&w| w < -crate::tddft::NEGATIVE_OMEGA_SQ)
+            {
                 return Err(crate::tddft::negative_omega_sq_error(w2));
             }
         }
@@ -793,7 +796,11 @@ mod tests {
 
     /// Check a Casida outcome against the dense solve of `(apb, amb)`, with
     /// the bars of [`casida_matches_dense_solve`].
-    fn assert_casida_roots_match_dense(out: &DavidsonOutcome, apb: &Array2<f64>, amb: &Array2<f64>) {
+    fn assert_casida_roots_match_dense(
+        out: &DavidsonOutcome,
+        apb: &Array2<f64>,
+        amb: &Array2<f64>,
+    ) {
         let (lam, u) = amb.eigh(UPLO::Lower).unwrap();
         assert!(lam.iter().all(|&l| l > 0.0));
         let mut us = u.clone();
@@ -850,7 +857,8 @@ mod tests {
         let amb = Array2::from_diag(&d);
         for max_space in [Some(DIM), None] {
             let s = settings(max_space);
-            let general = davidson_casida(|x| Ok((apb.dot(x), amb.dot(x))), &d, N_ROOTS, &s).unwrap();
+            let general =
+                davidson_casida(|x| Ok((apb.dot(x), amb.dot(x))), &d, N_ROOTS, &s).unwrap();
             let herm = davidson_casida_diagonal_amb(|x| Ok(apb.dot(x)), &d, N_ROOTS, &s).unwrap();
             assert_casida_roots_match_dense(&general, &apb, &amb);
             assert_casida_roots_match_dense(&herm, &apb, &amb);
@@ -874,7 +882,10 @@ mod tests {
                 "max_space {max_space:?}: products general {} hermitian {}, iterations {} / {}",
                 general.products, herm.products, general.iterations, herm.iterations
             );
-            assert!(herm.products <= general.products, "more products than the general solve");
+            assert!(
+                herm.products <= general.products,
+                "more products than the general solve"
+            );
         }
         let neg = Array1::from_shape_fn(DIM, |k| if k == 3 { -0.1 } else { d[k] });
         let err = davidson_casida_diagonal_amb(|x| Ok(apb.dot(x)), &neg, N_ROOTS, &settings(None))

@@ -404,7 +404,11 @@ pub fn uks_hessian_parts_with(
     })?;
     let g = g
         .with_band_bytes(hessian_band_bytes(config))
-        .fitted(fitted_coulomb(ctx, mol, prep, uks)?, fitted.df_k.take(), false)
+        .fitted(
+            fitted_coulomb(ctx, mol, prep, uks)?,
+            fitted.df_k.take(),
+            false,
+        )
         .with_uks_xc_mo_response(&kernel, exx * mutants.response_exx)
         .with_density_path_k_if(mutants.cphf_density_path_k);
     let t = phases.begin("coupled UKS CPHF");

@@ -38,9 +38,17 @@ fn a_spilled_tensor_is_noted_in_the_run_log() {
     let tensor = aux.nbasis() * prep.nbasis() * prep.nbasis() * 8;
     let ctx = ParallelContext::default();
     let pair = |budget| {
-        ferric_scf::build_rsh_dfk_pair(&ctx, &mol, &prep, Some(AUX), 0.33, budget, RiKPrecision::F64)
-            .map(|_| ())
-            .unwrap()
+        ferric_scf::build_rsh_dfk_pair(
+            &ctx,
+            &mol,
+            &prep,
+            Some(AUX),
+            0.33,
+            budget,
+            RiKPrecision::F64,
+        )
+        .map(|_| ())
+        .unwrap()
     };
 
     pair(1 << 30);
@@ -49,8 +57,9 @@ fn a_spilled_tensor_is_noted_in_the_run_log() {
     pair(tensor / 8);
     let n = notes(&path);
     assert!(
-        n.iter()
-            .any(|v| v["tensor"] == "raw (P|mn)" && v["tier"] == "Spill" && v["reason"] == "budget"),
+        n.iter().any(|v| v["tensor"] == "raw (P|mn)"
+            && v["tier"] == "Spill"
+            && v["reason"] == "budget"),
         "the spilled raw tensor must be noted: {n:?}"
     );
     let _ = std::fs::remove_file(&path);

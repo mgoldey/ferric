@@ -79,7 +79,11 @@ fn block(width: usize, reps: usize, f: &mut dyn FnMut()) -> (f64, f64, f64) {
 fn main() {
     init_threading();
     let args: Vec<String> = std::env::args().collect();
-    let op = args.get(1).map(String::as_str).unwrap_or("both").to_string();
+    let op = args
+        .get(1)
+        .map(String::as_str)
+        .unwrap_or("both")
+        .to_string();
     let rounds: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3);
     let width = opt_in_blas_threads();
     println!("# serial width {width}; per-call microseconds, min over {rounds} rounds");
@@ -117,8 +121,16 @@ fn main() {
             for _ in 0..rounds {
                 let r = block(width, reps, &mut call);
                 let o = block(1, reps, &mut call);
-                best_r = (best_r.0.min(r.0), best_r.1.min(r.1 + r.2), best_r.2.min(r.2));
-                best_1 = (best_1.0.min(o.0), best_1.1.min(o.1 + o.2), best_1.2.min(o.2));
+                best_r = (
+                    best_r.0.min(r.0),
+                    best_r.1.min(r.1 + r.2),
+                    best_r.2.min(r.2),
+                );
+                best_1 = (
+                    best_1.0.min(o.0),
+                    best_1.1.min(o.1 + o.2),
+                    best_1.2.min(o.2),
+                );
             }
             // Does the raised call give the single-threaded bits?
             let result = || -> Vec<f64> {

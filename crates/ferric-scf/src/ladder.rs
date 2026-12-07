@@ -503,24 +503,16 @@ pub fn solve_rhf_ladder_with_df_guess(
         df_aux,
         start: None,
     };
-    with_df_pre_stage(
-        ctx,
-        mol,
-        prep,
-        op,
-        bounds,
-        stage,
-        |seed| {
-            let Some(df) = seed else {
-                return solve_rhf_ladder(ctx, mol, prep, op, bounds, ladder);
-            };
-            let mut seeded = ladder.to_vec();
-            seeded[0].config = seeded_from_df(&rung0.config, df);
-            let mut lr = solve_rhf_ladder(ctx, mol, prep, op, bounds, &seeded)?;
-            lr.result = crate::basis2::carry_report(lr.result, df.guess_basis.clone());
-            Ok(lr)
-        },
-    )
+    with_df_pre_stage(ctx, mol, prep, op, bounds, stage, |seed| {
+        let Some(df) = seed else {
+            return solve_rhf_ladder(ctx, mol, prep, op, bounds, ladder);
+        };
+        let mut seeded = ladder.to_vec();
+        seeded[0].config = seeded_from_df(&rung0.config, df);
+        let mut lr = solve_rhf_ladder(ctx, mol, prep, op, bounds, &seeded)?;
+        lr.result = crate::basis2::carry_report(lr.result, df.guess_basis.clone());
+        Ok(lr)
+    })
 }
 
 /// [`solve_rhf_with_df_guess`] whose fitted pre-stage starts from `start`
@@ -555,22 +547,14 @@ pub fn solve_rhf_with_df_guess_from(
         df_aux: None,
         start: Some(start),
     };
-    with_df_pre_stage(
-        ctx,
-        mol,
-        prep,
-        op,
-        bounds,
-        stage,
-        |seed| {
-            let exact_cfg = seed.map_or_else(|| from_start.clone(), |df| seeded_from_df(base, df));
-            let result = solve_rhf(ctx, mol, prep, op, bounds, &exact_cfg)?;
-            Ok(match seed {
-                Some(df) => crate::basis2::carry_report(result, df.guess_basis.clone()),
-                None => result,
-            })
-        },
-    )
+    with_df_pre_stage(ctx, mol, prep, op, bounds, stage, |seed| {
+        let exact_cfg = seed.map_or_else(|| from_start.clone(), |df| seeded_from_df(base, df));
+        let result = solve_rhf(ctx, mol, prep, op, bounds, &exact_cfg)?;
+        Ok(match seed {
+            Some(df) => crate::basis2::carry_report(result, df.guess_basis.clone()),
+            None => result,
+        })
+    })
 }
 
 /// `base` started from the DF pre-stage's density. `init_guess_density`

@@ -79,5 +79,10 @@ fn rimp2_gradient_cholesky_route_matches_eigen_route_octane() {
         "/../../testdata/molecules/alkane_8.xyz"
     );
     let mol = Molecule::load_xyz(path).unwrap();
-    check("octane RI-MP2/cc-pVDZ, cc-pvtz-jkfit", &mol, "cc-pvtz-jkfit", 8);
+    check(
+        "octane RI-MP2/cc-pVDZ, cc-pvtz-jkfit",
+        &mol,
+        "cc-pvtz-jkfit",
+        8,
+    );
 }

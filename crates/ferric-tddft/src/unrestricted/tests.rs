@@ -222,21 +222,20 @@ fn restricted_dense(c: &Case, xc: Option<&str>, spin: ResponseSpin) -> (Array2<f
     let mut plan = MemoryPlan::resolve(None, "test");
     let mut acc = PhaseAccumulator::new();
     let cfg = TddftConfig::default();
-    let ri =
-        build_response_tensors(
-            RiInputs {
-                obs: &c.obs,
-                dfbs: &c.dfbs,
-                memory_budget_bytes: cfg.memory_budget_bytes,
-                tag: "",
-            },
-            &space,
-            mix,
-            RiNeed::ALL,
-            &mut plan,
-            &mut acc,
-        )
-            .unwrap();
+    let ri = build_response_tensors(
+        RiInputs {
+            obs: &c.obs,
+            dfbs: &c.dfbs,
+            memory_budget_bytes: cfg.memory_budget_bytes,
+            tag: "",
+        },
+        &space,
+        mix,
+        RiNeed::ALL,
+        &mut plan,
+        &mut acc,
+    )
+    .unwrap();
     let kernel =
         build_kernel(&c.mol, &c.obs, def, &AtomicGridConfig::production(), &c.scf).unwrap();
     let c_j = coulomb_factor(spin);
@@ -786,9 +785,7 @@ fn screened_vs_dense((name, case, nroots, xcs): CaseRow<'_>) {
             let scale = maxabs(&yd);
             let d0 = maxabs(&(&op_0.apply(&x) - &yd));
             let dp = maxabs(&(&op_p.apply(&x) - &yd));
-            eprintln!(
-                "{name} {xc:?}: |Kx| {scale:.2e}, unscreened {d0:.2e}, production {dp:.2e}"
-            );
+            eprintln!("{name} {xc:?}: |Kx| {scale:.2e}, unscreened {d0:.2e}, production {dp:.2e}");
             assert!(
                 d0 <= KERNEL_ROUNDING * scale,
                 "{name} {xc:?}: unscreened kernel differs by {d0:e} (bar {:e})",
@@ -803,7 +800,10 @@ fn screened_vs_dense((name, case, nroots, xcs): CaseRow<'_>) {
                     .unwrap()
                     .install(|| op_p.apply(&x))
             };
-            assert!(on(1) == on(4), "{name} {xc:?}: product depends on the thread count");
+            assert!(
+                on(1) == on(4),
+                "{name} {xc:?}: product depends on the thread count"
+            );
 
             // 2. Production screen: roots and oscillator strengths.
             let n = nroots.unwrap_or(u.sp.dim()).min(u.sp.dim());

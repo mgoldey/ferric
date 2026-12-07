@@ -815,13 +815,19 @@ mod cholesky_inverse_tests {
         let (n, k) = (29, 11);
         let v = spd(n, 3);
         let b = spd(n, 4).slice(ndarray::s![.., ..k]).to_owned();
-        let x = CholeskyFactor::new(&v).unwrap().solve_by_dpotrs(b.clone()).unwrap();
+        let x = CholeskyFactor::new(&v)
+            .unwrap()
+            .solve_by_dpotrs(b.clone())
+            .unwrap();
         assert_eq!(x.dim(), (n, k));
         let li = cholesky_inverse_lower(&v).unwrap();
         let want = li.t().dot(&li.dot(&b));
         let d = (&x - &want).iter().fold(0.0f64, |a, e| a.max(e.abs()));
         let r = (&v.dot(&x) - &b).iter().fold(0.0f64, |a, e| a.max(e.abs()));
-        assert!(d < 1e-13 && r < 1e-12, "solve vs inverse {d:e}, residual {r:e}");
+        assert!(
+            d < 1e-13 && r < 1e-12,
+            "solve vs inverse {d:e}, residual {r:e}"
+        );
         assert!(CholeskyFactor::new(&v)
             .unwrap()
             .solve_by_dpotrs(b.t().to_owned())

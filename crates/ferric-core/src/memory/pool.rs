@@ -768,10 +768,7 @@ impl Drop for PoolScope {
 /// Number of live [`PoolScope`]s (0 when none is open). For tests and
 /// diagnostics.
 pub fn live_scopes() -> usize {
-    scope_state()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .live
+    scope_state().lock().unwrap_or_else(|e| e.into_inner()).live
 }
 
 #[cfg(test)]

@@ -591,7 +591,10 @@ pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 38] = [
     ("FERRIC_XC_DUMP_XYZ", "developer dump harness"),
     ("FERRIC_XC_DUMP_OUT", "developer dump harness"),
     ("FERRIC_ATOMIC_TEST_KILL", "test harness"),
-    ("FERRIC_MULTI_BENCH_M", "ignored timing bench (rhf.rs multi_jk_block_timing)"),
+    (
+        "FERRIC_MULTI_BENCH_M",
+        "ignored timing bench (rhf.rs multi_jk_block_timing)",
+    ),
     ("FERRIC_FROZEN_SRC", "test harness"),
     ("FERRIC_FROZEN_REV", "test harness"),
     // `env!` at build time: the libint version is its own field.

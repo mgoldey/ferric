@@ -424,8 +424,13 @@ pub(crate) fn eval_ao_on_points<'py>(
         ao_copies: 1,
         extra: 0,
     };
-    let (chi, _charge) =
-        ao_values_checked(&mol.inner, &basis_set.inner, &pts, per_point, memory_budget_gb)?;
+    let (chi, _charge) = ao_values_checked(
+        &mol.inner,
+        &basis_set.inner,
+        &pts,
+        per_point,
+        memory_budget_gb,
+    )?;
     let t = chi.t().as_standard_layout().into_owned();
     drop(chi);
     Ok(PyArray2::from_owned_array(py, t))
@@ -452,8 +457,13 @@ pub(crate) fn eval_density_on_points(
         ao_copies: 1,
         extra: 1,
     };
-    let (chi, _charge) =
-        ao_values_checked(&mol.inner, &basis_set.inner, &pts, per_point, memory_budget_gb)?;
+    let (chi, _charge) = ao_values_checked(
+        &mol.inner,
+        &basis_set.inner,
+        &pts,
+        per_point,
+        memory_budget_gb,
+    )?;
     check_result_matches_basis(
         "eval_density_on_points",
         result.density().nrows(),
@@ -500,8 +510,13 @@ pub(crate) fn eval_mo_on_points<'py>(
         ao_copies: 0,
         extra: mo_indices.len(),
     };
-    let (chi, _charge) =
-        ao_values_checked(&mol.inner, &basis_set.inner, &pts, per_point, memory_budget_gb)?;
+    let (chi, _charge) = ao_values_checked(
+        &mol.inner,
+        &basis_set.inner,
+        &pts,
+        per_point,
+        memory_budget_gb,
+    )?;
     check_result_matches_basis("eval_mo_on_points", c.nrows(), chi.nrows())?;
     let mut out = Array2::<f64>::zeros((pts.len(), mo_indices.len()));
     for (k, &i) in mo_indices.iter().enumerate() {

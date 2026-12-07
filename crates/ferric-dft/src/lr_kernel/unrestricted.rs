@@ -72,7 +72,14 @@ impl UksKernel {
         d_b: &Array2<f64>,
     ) -> Result<Self, String> {
         let points = kernel_grid(mol, grid)?;
-        Ok(Self::on_grid(mol, bs, def, points, (d_a, d_b), AoCharge::GATE)?)
+        Ok(Self::on_grid(
+            mol,
+            bs,
+            def,
+            points,
+            (d_a, d_b),
+            AoCharge::GATE,
+        )?)
     }
 
     /// [`new`](Self::new) on a grid from [`kernel_grid`], the AO planes

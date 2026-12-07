@@ -376,8 +376,7 @@ fn build_blocks(
 ) -> Result<Blocks, FerricError> {
     let ri = DressedRi::new(op, obs, dfbs)?;
     use Axis::{O, V};
-    let b_ov = ri_b(&ri, c_occ, c_vir, O, V)
-    .into_inner();
+    let b_ov = ri_b(&ri, c_occ, c_vir, O, V).into_inner();
     let b_oo = ri_b(&ri, c_occ, c_occ, O, O).into_inner();
     let b_vv = ri_b(&ri, c_vir, c_vir, V, V).into_inner();
     drop(ri);

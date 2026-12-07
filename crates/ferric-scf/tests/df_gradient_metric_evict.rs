@@ -31,9 +31,8 @@ fn an_evicted_metric_is_recomputed_and_the_gradient_is_unchanged() {
     pool::install_global(p.clone());
     // A certified metric takes Cholesky and offers no `eigh`; this test is
     // about an offered one (df_gradient_metric_reuse.rs).
-    let _eigh = ferric_scf::df_k::override_dfk_metric_for_test(
-        ferric_scf::df_k::DfkMetricSetting::Eigh,
-    );
+    let _eigh =
+        ferric_scf::df_k::override_dfk_metric_for_test(ferric_scf::df_k::DfkMetricSetting::Eigh);
 
     let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").expect("water.xyz");
     let bs = ferric_core::basis::bundled("def2-svp").unwrap();

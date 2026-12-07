@@ -13,9 +13,10 @@
 use crate::davidson::{davidson_casida, davidson_tda};
 use crate::matvec::ResponseOperator;
 use crate::tddft::{
-    build_a_matrix, build_b_matrix, build_response_tensors, RiInputs, casida_residuals, commit_plan,
-    reserve_davidson, reserve_dense_response, reserve_response_tensors, resolve_response_xc, select_roots, solve_casida, solve_tda,
-    tda_residuals, ExchangeMix, OvSpace, RiNeed, RiTensors, Roots,
+    build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, commit_plan,
+    reserve_davidson, reserve_dense_response, reserve_response_tensors, resolve_response_xc,
+    select_roots, solve_casida, solve_tda, tda_residuals, ExchangeMix, OvSpace, RiInputs, RiNeed,
+    RiTensors, Roots,
 };
 use crate::{TddftConfig, TddftMethod, TddftResult, TddftSolver};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -586,7 +587,11 @@ pub(crate) fn fxc_grid(
             g.npts(),
             st.nbatches,
             100.0 * st.active_fraction,
-            if st.resident { "resident" } else { "recomputed" },
+            if st.resident {
+                "resident"
+            } else {
+                "recomputed"
+            },
             g.charged_bytes() as f64 / 1e9
         );
     }
@@ -686,7 +691,9 @@ pub(crate) fn run_unrestricted(
             .map(|(g, def)| fxc_kernel(g, def, scf, config))
             .transpose()
     })?;
-    let fxc = kernel.as_ref().map(|k| UksOvFxc::screened(k, sp.orbitals()));
+    let fxc = kernel
+        .as_ref()
+        .map(|k| UksOvFxc::screened(k, sp.orbitals()));
     let ur = match solver {
         TddftSolver::Davidson => {
             let op = u_operator(&sp, scf, &ri, mix, fxc);

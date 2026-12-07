@@ -24,7 +24,12 @@ use ferric_rpa::energy_route::{aux_route_charge_bytes, run_pdep_rpa_energy};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
-fn water() -> (Molecule, PreparedBasis, PreparedBasis, ferric_scf::ScfResult) {
+fn water() -> (
+    Molecule,
+    PreparedBasis,
+    PreparedBasis,
+    ferric_scf::ScfResult,
+) {
     let path = format!(
         "{}/../../testdata/molecules/water.xyz",
         env!("CARGO_MANIFEST_DIR")
@@ -82,7 +87,10 @@ fn the_panelled_tier_is_reachable_and_admission_is_monotone() {
             assert!(admitted, "B = {b} >= floor {floor} but charged {total}");
         }
         if admitted_once {
-            assert!(admitted, "admitted below B = {b} but refused at it ({total})");
+            assert!(
+                admitted,
+                "admitted below B = {b} but refused at it ({total})"
+            );
         }
         if admitted && !admitted_once {
             smallest = Some(b);
@@ -90,7 +98,10 @@ fn the_panelled_tier_is_reachable_and_admission_is_monotone() {
         admitted_once |= admitted;
     }
     let b_min = smallest.expect("some budget is admitted");
-    assert!(b_min < full, "the smallest admitted budget {b_min} takes full width");
+    assert!(
+        b_min < full,
+        "the smallest admitted budget {b_min} takes full width"
+    );
 
     // Property 3: run at it; the loop must panel and the energy must not move.
     let e_ref = run_pdep_rpa_energy(&mol, &obs, &dfbs, Operator::coulomb(), &rhf, &cfg(None))

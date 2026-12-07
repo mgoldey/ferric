@@ -1197,7 +1197,10 @@ pub fn ccsd_closed_shell_with_kernel(
         let tmp_a: ArrayD<f64> = {
             let e: ArrayD<f64> = einsum!("kibc,ka->ibca", &oovv, &t1);
             let tmp2 = combine4(
-                &[PermSrc::new(&ovvv, [1, 3, 0, 2]), PermSrc::new(&e, [3, 1, 0, 2])],
+                &[
+                    PermSrc::new(&ovvv, [1, 3, 0, 2]),
+                    PermSrc::new(&e, [3, 1, 0, 2]),
+                ],
                 |v| v[0] - v[1],
             );
             drop(e);
@@ -1434,10 +1437,8 @@ fn diis_step_two<'a>(
     }
     let ext = diis.step(&val, &err);
     let ext = ext.as_slice().expect("DIIS returns a contiguous column");
-    let t1_ext = ArrayD::from_shape_vec(IxDyn(t1.shape()), ext[..dim1].to_vec())
-        .expect("t1 shape");
-    let t2_ext = ArrayD::from_shape_vec(IxDyn(t2.shape()), ext[dim1..].to_vec())
-        .expect("t2 shape");
+    let t1_ext = ArrayD::from_shape_vec(IxDyn(t1.shape()), ext[..dim1].to_vec()).expect("t1 shape");
+    let t2_ext = ArrayD::from_shape_vec(IxDyn(t2.shape()), ext[dim1..].to_vec()).expect("t2 shape");
     (t1_ext, t2_ext)
 }
 

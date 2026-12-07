@@ -188,11 +188,7 @@ fn warm_started_cartesian_optimization_resumes_bit_identically() {
 
 #[test]
 fn warm_started_internal_coordinate_optimization_resumes_bit_identically() {
-    killed_and_resumed_matches_uninterrupted_warm(
-        CoordSystem::RedundantInternal,
-        true,
-        "warm-int",
-    );
+    killed_and_resumed_matches_uninterrupted_warm(CoordSystem::RedundantInternal, true, "warm-int");
 }
 
 /// Mutation of the identity: another trust radius, another starting geometry

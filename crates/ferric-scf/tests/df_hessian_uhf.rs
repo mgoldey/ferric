@@ -883,14 +883,20 @@ fn check_gradient_routes(mol: &Molecule, j_aux: &str, k_aux: &str) {
         uhf_df_gradient_seeded(&s.mol, &s, &ca, &cb)
     });
     let after = ferric_scf::df_gradient::dfg_cholesky_routes_for_test();
-    assert!(mid > before, "the default pass must take the Cholesky route");
+    assert!(
+        mid > before,
+        "the default pass must take the Cholesky route"
+    );
     assert_eq!(after, mid, "the forced pass must take the eigenbasis route");
     let d = max_abs_diff(&chol, &eig);
     eprintln!(
         "J={j_aux:?}/K={k_aux:?}: max|g_chol - g_eigen| = {d:.2e} (max|g| {:.2e}, bar {ROUTE_NOISE_BAR:.1e})",
         max_abs(&eig)
     );
-    assert!(d < ROUTE_NOISE_BAR, "DF-K gradient routes differ by {d:.3e}");
+    assert!(
+        d < ROUTE_NOISE_BAR,
+        "DF-K gradient routes differ by {d:.3e}"
+    );
 }
 
 #[test]

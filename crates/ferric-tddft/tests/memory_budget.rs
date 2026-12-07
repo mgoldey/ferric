@@ -254,8 +254,7 @@ fn ks_kernel_planes_are_planned_and_refused_when_they_do_not_fit() {
     let nh2_obs = PreparedBasis::new(&nh2, &basis::bundled("sto-3g").unwrap()).unwrap();
     let nh2_dfbs = PreparedBasis::new(&nh2, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
     let nh2_bounds = SchwarzBounds::compute(op, &nh2_obs).unwrap();
-    let uks =
-        ferric_scf::uhf::solve_uhf(&ctx, &nh2, &nh2_obs, &nh2_bounds, &ks("PBE")).unwrap();
+    let uks = ferric_scf::uhf::solve_uhf(&ctx, &nh2, &nh2_obs, &nh2_bounds, &ks("PBE")).unwrap();
     assert!(rks.converged && uks.converged);
 
     let grid = AtomicGridConfig::production();

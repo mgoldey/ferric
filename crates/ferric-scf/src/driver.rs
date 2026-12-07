@@ -2130,12 +2130,22 @@ mod guess_jk_tests {
             .build(&d, &mut j_ref)
             .unwrap();
         let mut k_ref = Array2::<f64>::zeros((n, n));
-        KBuilder::build(&mut DfK::new(op, &prep, &aux, budget).unwrap(), &d, &mut k_ref).unwrap();
+        KBuilder::build(
+            &mut DfK::new(op, &prep, &aux, budget).unwrap(),
+            &d,
+            &mut k_ref,
+        )
+        .unwrap();
         let (dj, dk) = (max_abs(&(&j - &j_ref)), max_abs(&(&k - &k_ref)));
         let (fj, fk) = (max_abs(&(&j - &j4)), max_abs(&(&k - &k4)));
-        eprintln!("RI-JK: |J - RI-J| {dj:.2e} |K - RI-K| {dk:.2e}; vs four-centre J {fj:.2e} K {fk:.2e}");
+        eprintln!(
+            "RI-JK: |J - RI-J| {dj:.2e} |K - RI-K| {dk:.2e}; vs four-centre J {fj:.2e} K {fk:.2e}"
+        );
         assert!(dj <= 1e-12 && dk <= 1e-10, "RI-JK guess J/K: {dj:e} {dk:e}");
-        assert!(fj > 1e-6 && fk > 1e-6, "RI-JK guess equals the four-centre pass: {fj:e} {fk:e}");
+        assert!(
+            fj > 1e-6 && fk > 1e-6,
+            "RI-JK guess equals the four-centre pass: {fj:e} {fk:e}"
+        );
 
         // In-core route.
         let bounds = crate::screening::SchwarzBounds::compute(op, &prep).unwrap();
@@ -2156,10 +2166,16 @@ mod guess_jk_tests {
             },
         )
         .unwrap();
-        assert!(bounds.incore.get().is_some(), "the in-core store is attached");
+        assert!(
+            bounds.incore.get().is_some(),
+            "the in-core store is attached"
+        );
         let (j, k) = jk.guess_jk((&ctx, &prep, &bounds, thresh), &d).unwrap();
         let (dj, dk) = (max_abs(&(&j - &j4)), max_abs(&(&k - &k4)));
         eprintln!("in-core: |J - direct| {dj:.2e} |K - direct| {dk:.2e}");
-        assert!(dj <= 1e-10 && dk <= 1e-10, "in-core guess J/K: {dj:e} {dk:e}");
+        assert!(
+            dj <= 1e-10 && dk <= 1e-10,
+            "in-core guess J/K: {dj:e} {dk:e}"
+        );
     }
 }

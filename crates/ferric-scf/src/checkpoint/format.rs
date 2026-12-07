@@ -581,11 +581,13 @@ pub(super) fn write_atomic(
     observer: &mut dyn FnMut(WriteStage),
 ) -> Result<(), CheckpointError> {
     use ferric_core::atomic_write::{write_atomic_observed, AtomicWriteError};
-    write_atomic_observed(path, observer, |sink| write_members(sink, members).map(drop))
-        .map_err(|e| match e {
-            AtomicWriteError::Io { path, detail } => CheckpointError::Io { path, detail },
-            AtomicWriteError::Content(e) => e,
-        })
+    write_atomic_observed(path, observer, |sink| {
+        write_members(sink, members).map(drop)
+    })
+    .map_err(|e| match e {
+        AtomicWriteError::Io { path, detail } => CheckpointError::Io { path, detail },
+        AtomicWriteError::Content(e) => e,
+    })
 }
 
 pub(super) fn write(

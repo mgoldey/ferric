@@ -68,7 +68,8 @@ fn solve_in_place_matches_dpotrs_and_ignores_thread_count() {
 
     let (c0, c1) = (5, k - 3);
     let mut banded = b.clone();
-    chol.solve_in_place(banded.slice_mut(s![.., c0..c1])).unwrap();
+    chol.solve_in_place(banded.slice_mut(s![.., c0..c1]))
+        .unwrap();
     let d = max_abs(&(&banded.slice(s![.., c0..c1]) - &want.slice(s![.., c0..c1]))) / scale;
     assert!(d < 1e-13, "column band vs dpotrs: {d:e}");
     assert_eq!(
@@ -87,7 +88,11 @@ fn solve_in_place_matches_dpotrs_and_ignores_thread_count() {
         pool.install(|| chol.solve_in_place(x.view_mut())).unwrap();
         x
     };
-    assert_eq!(run_on(1), run_on(4), "the solve must not depend on the thread count");
+    assert_eq!(
+        run_on(1),
+        run_on(4),
+        "the solve must not depend on the thread count"
+    );
 
     assert!(chol.solve_in_place(b.t().to_owned().view_mut()).is_err());
 }

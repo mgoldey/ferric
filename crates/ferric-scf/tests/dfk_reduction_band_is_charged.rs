@@ -96,10 +96,15 @@ fn check_layout(make: impl for<'b> Fn(&'b PreparedBasis, &'b PreparedBasis) -> D
             peak >= n * n * 8,
             "occ={occ}: the K build charged {peak} B, less than one {n}x{n} partial"
         );
-        assert_eq!(after, 0, "occ={occ}: the band charge must end with the build");
+        assert_eq!(
+            after, 0,
+            "occ={occ}: the band charge must end with the build"
+        );
         let reference = if occ { &ref_occ } else { &ref_den };
         assert!(
-            k.iter().zip(reference.iter()).all(|(a, b)| a.to_bits() == b.to_bits()),
+            k.iter()
+                .zip(reference.iter())
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
             "occ={occ}: K under an ample pool differs from K with none"
         );
 
@@ -108,7 +113,9 @@ fn check_layout(make: impl for<'b> Fn(&'b PreparedBasis, &'b PreparedBasis) -> D
         let k = k_of(&mut dfk, occ);
         clear_global();
         assert!(
-            k.iter().zip(reference.iter()).all(|(a, b)| a.to_bits() == b.to_bits()),
+            k.iter()
+                .zip(reference.iter())
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
             "occ={occ}: K at the narrowest band differs from K at the default band"
         );
     }

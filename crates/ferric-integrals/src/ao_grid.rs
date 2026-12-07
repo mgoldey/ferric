@@ -2232,7 +2232,11 @@ impl AoEvalPlan {
         let tile = PLAN_TILE.min(pts.len());
         let mut exps = vec![0.0_f64; nexp * tile];
         let mut r2 = vec![0.0_f64; tile];
-        let mut rad = [vec![0.0_f64; tile], vec![0.0_f64; tile], vec![0.0_f64; tile]];
+        let mut rad = [
+            vec![0.0_f64; tile],
+            vec![0.0_f64; tile],
+            vec![0.0_f64; tile],
+        ];
         for (t, chunk) in pts.chunks(tile).enumerate() {
             let nt = chunk.len();
             for &(g, row0) in &slots {
@@ -2282,7 +2286,13 @@ impl AoEvalPlan {
                         if ORDER >= 1 { rad[1][g] } else { 0.0 },
                         if ORDER >= 2 { rad[2][g] } else { 0.0 },
                     ];
-                    f(k, t * tile + g, sh, rv, [p[0] - c[0], p[1] - c[1], p[2] - c[2]])?;
+                    f(
+                        k,
+                        t * tile + g,
+                        sh,
+                        rv,
+                        [p[0] - c[0], p[1] - c[1], p[2] - c[2]],
+                    )?;
                 }
             }
         }
@@ -2382,9 +2392,7 @@ impl AoEvalPlan {
     ) -> Result<(), GtoEvalError> {
         let npts = pts.len();
         assert_eq!(chi.dim(), (self.nbf, npts), "chi must be (nbasis, npts)");
-        let chi = chi
-            .as_slice_mut()
-            .expect("chi must be in standard layout");
+        let chi = chi.as_slice_mut().expect("chi must be in standard layout");
         let chi_addr = chi.as_mut_ptr() as usize;
         self.for_each_tile(pts, |all, g0, tile| {
             self.eval_values(all, tile, |k, g, v| {
@@ -2882,7 +2890,11 @@ mod plan_tests {
     }
 
     fn legacy(sh: &LocatedShell, p: [f64; 3]) -> Routes {
-        let d = [p[0] - sh.center[0], p[1] - sh.center[1], p[2] - sh.center[2]];
+        let d = [
+            p[0] - sh.center[0],
+            p[1] - sh.center[1],
+            p[2] - sh.center[2],
+        ];
         let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
         let r = legacy_radial(sh, r2);
         let n = num_functions(sh.l, sh.pure);
@@ -2900,7 +2912,11 @@ mod plan_tests {
 
     /// The public per-point evaluators (which now form [`PrimTerm`]s too).
     fn per_point(sh: &LocatedShell, p: [f64; 3]) -> Routes {
-        let d = [p[0] - sh.center[0], p[1] - sh.center[1], p[2] - sh.center[2]];
+        let d = [
+            p[0] - sh.center[0],
+            p[1] - sh.center[1],
+            p[2] - sh.center[2],
+        ];
         let n = num_functions(sh.l, sh.pure);
         let mut v = vec![0.0; n];
         let mut g = [[0.0; 15]; 3];
@@ -2935,8 +2951,19 @@ mod plan_tests {
             .find(|s| s.l == 2 && s.center[0] > 1.0)
             .unwrap()
             .clone();
-        for (l, pure) in [(2, false), (3, false), (4, false), (4, true), (3, true), (2, true)] {
-            shells.push(LocatedShell { l, pure, ..c_d.clone() });
+        for (l, pure) in [
+            (2, false),
+            (3, false),
+            (4, false),
+            (4, true),
+            (3, true),
+            (2, true),
+        ] {
+            shells.push(LocatedShell {
+                l,
+                pure,
+                ..c_d.clone()
+            });
         }
         shells
     }
@@ -2946,7 +2973,9 @@ mod plan_tests {
         // exactly on nuclei (r = 0).
         let mut s = 0x2545_f491_4f6c_dd1d_u64;
         let mut next = || {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (s >> 11) as f64 / (1u64 << 53) as f64
         };
         let mut pts: Vec<[f64; 3]> = (0..300)
@@ -2968,14 +2997,29 @@ mod plan_tests {
     fn plan_is_bit_identical_to_the_legacy_per_point_evaluator() {
         let (mol, bs) = fixture();
         let shells = all_kind_shells(&mol, &bs);
-        for (l, pure) in [(0, false), (1, false), (2, true), (3, true), (4, true), (2, false), (3, false), (4, false)] {
-            assert!(shells.iter().any(|s| s.l == l && s.pure == pure), "fixture lacks l={l} pure={pure}");
+        for (l, pure) in [
+            (0, false),
+            (1, false),
+            (2, true),
+            (3, true),
+            (4, true),
+            (2, false),
+            (3, false),
+            (4, false),
+        ] {
+            assert!(
+                shells.iter().any(|s| s.l == l && s.pure == pure),
+                "fixture lacks l={l} pure={pure}"
+            );
         }
         let plan = AoEvalPlan::new(&shells);
         // The general contraction is actually shared, and zero coefficients
         // exist to drop (the two things the plan changes).
         let (naive, shared) = plan.exponentials_per_point();
-        assert!(shared < naive, "no exponent list shared: {naive} vs {shared}");
+        assert!(
+            shared < naive,
+            "no exponent list shared: {naive} vs {shared}"
+        );
         assert!(shells.iter().any(|s| s.coefficients.contains(&0.0)));
 
         let pts = points();
@@ -3025,7 +3069,10 @@ mod plan_tests {
         // for several tiles.
         let mut pts = points();
         while pts.len() * nbf < 60_000 || pts.len() < 3 * PLAN_TILE {
-            let more: Vec<[f64; 3]> = pts.iter().map(|p| [p[0] + 0.37, p[1], p[2] - 0.21]).collect();
+            let more: Vec<[f64; 3]> = pts
+                .iter()
+                .map(|p| [p[0] + 0.37, p[1], p[2] - 0.21])
+                .collect();
             pts.extend(more);
         }
         for pts in [&pts[..7], &pts[..]] {
@@ -3090,12 +3137,18 @@ mod plan_tests {
                 .unwrap();
                 for (s, m) in maxv.iter().enumerate() {
                     if *m >= thresh {
-                        assert!(kept.contains(&(s as u32)), "shell {s} reaches {m} >= {thresh} but was screened");
+                        assert!(
+                            kept.contains(&(s as u32)),
+                            "shell {s} reaches {m} >= {thresh} but was screened"
+                        );
                     }
                 }
             }
         }
-        assert!(dropped_any, "the screen never dropped a shell: the test cannot fail");
+        assert!(
+            dropped_any,
+            "the screen never dropped a shell: the test cannot fail"
+        );
         // Trivial limit: thresh <= 0 keeps everything.
         assert_eq!(plan.screen_values(&pts, 1.0, 0.0), plan.all_shells());
     }

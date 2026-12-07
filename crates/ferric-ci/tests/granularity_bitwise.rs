@@ -113,12 +113,16 @@ fn kernels(n: usize, na: usize, nb: usize, depth: Depth) -> Vec<Vec<u64>> {
 /// makes every H-image dense, so the vector reductions add nonzero partials
 /// from every chunk.
 fn davidson(dim: usize) -> Vec<Vec<u64>> {
-    let diag: Vec<f64> = (0..dim).map(|i| (i % 97) as f64 + 1e-3 * i as f64).collect();
+    let diag: Vec<f64> = (0..dim)
+        .map(|i| (i % 97) as f64 + 1e-3 * i as f64)
+        .collect();
     let mut rng = Rng(0xD1B5_4A32 ^ dim as u64);
     let u: Vec<f64> = (0..dim).map(|_| rng.next()).collect();
     let mv = |x: &[f64]| -> Vec<f64> {
         let ux: f64 = u.iter().zip(x).map(|(a, b)| a * b).sum();
-        (0..dim).map(|i| diag[i] * x[i] + 0.01 * ux * u[i]).collect()
+        (0..dim)
+            .map(|i| diag[i] * x[i] + 0.01 * ux * u[i])
+            .collect()
     };
     let r = davidson_lowest(dim, mv, &diag, 1e-14, 3, 6).unwrap();
     vec![bits([r.eigenvalue]), bits(r.eigenvector)]

@@ -1515,7 +1515,9 @@ fn q_class_pass(
     let nkeep = keep.iter().filter(|&&b| b).count();
     let kept_build = build_q_record(ctx.gdf, iq)
         .ok_or_else(|| {
-            FerricError::General(format!("{who}: the given KRsGdf has no record of q class {iq}"))
+            FerricError::General(format!(
+                "{who}: the given KRsGdf has no record of q class {iq}"
+            ))
         })?
         .naux_kept;
     if nkeep == 0 {

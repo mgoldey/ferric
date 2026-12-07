@@ -61,7 +61,10 @@ fn factor_route_is_the_density_route_to_rounding() {
     let hc = periodic_hcore(&cell, &prep, &PeriodicHcoreConfig::with_omega(0.8)).unwrap();
     let gdf = RsGdf::build(&cell, &prep, &aux, &hc.s, &cfg(ExxDiv::None)).unwrap();
     assert!(n >= 8, "nao = {n}: need rank 3 < 3 nao / 4");
-    for (tag, signs) in [("psd", vec![2.0, 1.0, 0.5]), ("indefinite", vec![2.0, -1.0, 0.7])] {
+    for (tag, signs) in [
+        ("psd", vec![2.0, 1.0, 0.5]),
+        ("indefinite", vec![2.0, -1.0, 0.7]),
+    ] {
         let d = low_rank(n, &signs);
         let runs: Vec<[Array2<f64>; 2]> = [1usize, 2, 6]
             .iter()
@@ -87,7 +90,9 @@ fn factor_route_is_the_density_route_to_rounding() {
         );
         for [k, _] in &runs[1..] {
             assert!(
-                k.iter().zip(kf.iter()).all(|(a, b)| a.to_bits() == b.to_bits()),
+                k.iter()
+                    .zip(kf.iter())
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
                 "{tag}: factor route not bitwise across threads"
             );
         }
@@ -102,8 +107,14 @@ fn rhf_energy_through_the_factor_route_is_the_density_route() {
     let hc = periodic_hcore(&cell, &prep, &PeriodicHcoreConfig::with_omega(0.8)).unwrap();
     for exxdiv in [ExxDiv::None, ExxDiv::Ewald] {
         let gdf = RsGdf::build(&cell, &prep, &aux, &hc.s, &cfg(exxdiv)).unwrap();
-        let ef = gamma_rhf_jk(&cell, &prep, &hc, Box::new(gdf.j_builder()), Box::new(gdf.k_builder()))
-            .energy;
+        let ef = gamma_rhf_jk(
+            &cell,
+            &prep,
+            &hc,
+            Box::new(gdf.j_builder()),
+            Box::new(gdf.k_builder()),
+        )
+        .energy;
         let ed = gamma_rhf_jk(
             &cell,
             &prep,
@@ -112,7 +123,10 @@ fn rhf_energy_through_the_factor_route_is_the_density_route() {
             Box::new(gdf.k_builder().with_density_route(true)),
         )
         .energy;
-        eprintln!("{exxdiv:?}: factor {ef:.14} density {ed:.14} diff {:e}", ef - ed);
+        eprintln!(
+            "{exxdiv:?}: factor {ef:.14} density {ed:.14} diff {:e}",
+            ef - ed
+        );
         assert!((ef - ed).abs() < 1e-10, "{exxdiv:?}: {ef} vs {ed}");
         if exxdiv == ExxDiv::Ewald {
             assert!(gdf.madelung() != 0.0, "ewald must carry a Madelung term");

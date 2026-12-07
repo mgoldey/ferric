@@ -487,8 +487,7 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
                                 continue;
                             }
 
-                            if let Some(q) = engine.compute_quartet(self.prep, ish, jsh, cs3, cs4)
-                            {
+                            if let Some(q) = engine.compute_quartet(self.prep, ish, jsh, cs3, cs4) {
                                 count += 1;
                                 acc.quartet(q, dims, offs, cs3, cs4);
                             }
@@ -503,15 +502,16 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
         // The digest's charge vote is this walk's first collective; its fold
         // is rank-local, so its outcome is settled in the K reduction below.
-        let out = crate::quartet_scatter::PairSpec::k_only(nbf, dims, d).sum_groups(
-            self.ctx,
-            n_groups,
-            band_bytes,
-            None,
-            run,
-        );
-        let kernel = out.as_ref().map_or_else(|_| "none".to_string(), |o| o.kernel.to_string());
-        let built = out.map(|o| o.k.into_iter().next().expect("the K-only pair digest builds K"));
+        let out = crate::quartet_scatter::PairSpec::k_only(nbf, dims, d)
+            .sum_groups(self.ctx, n_groups, band_bytes, None, run);
+        let kernel = out
+            .as_ref()
+            .map_or_else(|_| "none".to_string(), |o| o.kernel.to_string());
+        let built = out.map(|o| {
+            o.k.into_iter()
+                .next()
+                .expect("the K-only pair digest builds K")
+        });
         if ferric_core::timing::enabled() {
             eprintln!(
                 "[timing] link-k build: nbf {nbf} nsh {nsh} bra pairs {n_pairs} groups {n_groups} \
@@ -829,7 +829,10 @@ mod tests {
             let (k1, rotated) = build(1);
             assert_eq!(rotated, rot != GcRotate::Off, "{stem}: rotation liveness");
             for t in [2, 5] {
-                assert!(build(t).0 == k1, "{stem}/{basis_name}: K bits differ at {t} threads");
+                assert!(
+                    build(t).0 == k1,
+                    "{stem}/{basis_name}: K bits differ at {t} threads"
+                );
             }
         }
     }

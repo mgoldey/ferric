@@ -106,11 +106,9 @@ fn property_drivers_charge_exactly_their_plans() {
     // ── PDEP-truncated α(iω). ─────────────────────────────────────────────
     let rpa = ferric_rpa::run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
     let (nfreq, m) = (rpa.quad_freqs.len(), rpa.dressed_eigenvectors.ncols());
-    let npts = ferric_dft::grid::build_atomic_grid(
-        &mol,
-        &ferric_dft::grid::AtomicGridConfig::default(),
-    )
-    .len();
+    let npts =
+        ferric_dft::grid::build_atomic_grid(&mol, &ferric_dft::grid::AtomicGridConfig::default())
+            .len();
     let grid_phase = |threads: usize| {
         estimate_grid_bytes(GridEstimateShape {
             npts,
@@ -167,7 +165,10 @@ fn property_drivers_charge_exactly_their_plans() {
         })
     };
     let (t1, t6) = (truncated(1), truncated(6));
-    assert_eq!(t1, t6, "truncated alpha(iw): admission must not read the thread count");
+    assert_eq!(
+        t1, t6,
+        "truncated alpha(iw): admission must not read the thread count"
+    );
     eprintln!(
         "fixture: ct_b = M {m} x nov {nov} x 8 = {} B resident in the truncated loop",
         m * nov * F64
@@ -193,7 +194,10 @@ fn property_drivers_charge_exactly_their_plans() {
         })
     };
     let (h1, h6) = (hirshfeld(1, &freqs8), hirshfeld(6, &freqs8));
-    assert_eq!(h1, h6, "hirshfeld alpha(iw): the width must not read the thread count");
+    assert_eq!(
+        h1, h6,
+        "hirshfeld alpha(iw): the width must not read the thread count"
+    );
     let h2 = hirshfeld(6, &freqs8[..2]);
     assert_eq!(
         h6 - h2,

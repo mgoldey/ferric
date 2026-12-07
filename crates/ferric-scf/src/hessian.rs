@@ -631,7 +631,15 @@ fn rhf_skeleton_and_first_order<'a>(
         .map(|r| df_k_builder(mol, prep, r))
         .transpose()?;
     let g = TwoElectronBuilder::new(ctx, prep, bounds)?;
-    Ok((one_electron, overlap, two_electron, first, _cphf_charge, df_k, g))
+    Ok((
+        one_electron,
+        overlap,
+        two_electron,
+        first,
+        _cphf_charge,
+        df_k,
+        g,
+    ))
 }
 
 /// The `DfJ` the SCF used (same auxiliary basis, operator and budget; the
@@ -4150,12 +4158,17 @@ fn cphf_block(
     let mine = free.map_or(full, |a| full.min(a / unit).max(1));
     // The narrowest rank's width (exact in f64: at most the coordinate count).
     let want = ctx.all_reduce_extremes(mine as f64).1 as usize;
-    let wide = fault_point(CPHF_BLOCK).map(|()| pool::try_reserve_global(CPHF_BLOCK_PLANE, want * unit));
+    let wide =
+        fault_point(CPHF_BLOCK).map(|()| pool::try_reserve_global(CPHF_BLOCK_PLANE, want * unit));
     let (width, charge) = match agree_plan(ctx, wide, CPHF_BLOCK)? {
         Some(r) => (want, r),
         None => (
             1,
-            agree_ok(ctx, pool::reserve_global(CPHF_BLOCK_PLANE, unit), CPHF_BLOCK)?,
+            agree_ok(
+                ctx,
+                pool::reserve_global(CPHF_BLOCK_PLANE, unit),
+                CPHF_BLOCK,
+            )?,
         ),
     };
     if width == 1 && full > 1 {

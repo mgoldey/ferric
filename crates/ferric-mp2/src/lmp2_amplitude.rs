@@ -2443,7 +2443,16 @@ fn pair_blocks_of(
             &g_cf, &g_fc, cand, c.f_vv, c.fo[i], c.fo[j], c.fv, kappa,
         );
         return crate::ragged::pair_blocks_with_gate(
-            i, j, &g, Some(&gate), cand, nv, c.f_vv, c.fo, c.fv, c.eps,
+            i,
+            j,
+            &g,
+            Some(&gate),
+            cand,
+            nv,
+            c.f_vv,
+            c.fo,
+            c.fv,
+            c.eps,
         );
     }
     let g = match gram {
@@ -2471,7 +2480,9 @@ fn gram_partner_block(nv: usize) -> usize {
 /// elementwise bound. Ascending.
 fn aux_tail_rows(nb: &Array2<f64>, i: usize, j: usize, budget: f64) -> Vec<usize> {
     let naux = nb.nrows();
-    let mut scored: Vec<(f64, usize)> = (0..naux).map(|pp| (nb[(pp, i)] * nb[(pp, j)], pp)).collect();
+    let mut scored: Vec<(f64, usize)> = (0..naux)
+        .map(|pp| (nb[(pp, i)] * nb[(pp, j)], pp))
+        .collect();
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).expect("NaN aux score"));
     let total: f64 = scored.iter().map(|x| x.0).sum();
     let mut kept = Vec::with_capacity(naux);
@@ -2665,8 +2676,12 @@ pub fn assemble_ragged_direct_aux(
                     return (Vec::new(), 0);
                 }
                 let rows = aux_tail_rows(nb, i, j, budget);
-                let bi = bt.slice(s![.., i * nv..(i + 1) * nv]).select(Axis(0), &rows);
-                let bj = bt.slice(s![.., j * nv..(j + 1) * nv]).select(Axis(0), &rows);
+                let bi = bt
+                    .slice(s![.., i * nv..(i + 1) * nv])
+                    .select(Axis(0), &rows);
+                let bj = bt
+                    .slice(s![.., j * nv..(j + 1) * nv])
+                    .select(Axis(0), &rows);
                 let gram = PairGram::Factors(bi.view(), bj.view());
                 (pair_blocks_of(i, j, &cand, gram, &ctx), rows.len())
             })
@@ -2695,7 +2710,10 @@ pub fn assemble_ragged_direct_aux(
                     if scale != 1.0 {
                         g.mapv_inplace(|x| scale * x);
                     }
-                    Ok((pair_blocks_of(i, j, &cand, PairGram::Square(g.view()), &ctx), 0))
+                    Ok((
+                        pair_blocks_of(i, j, &cand, PairGram::Square(g.view()), &ctx),
+                        0,
+                    ))
                 })
                 .collect();
             fitted.into_iter().collect::<Result<_, _>>()?

@@ -66,8 +66,8 @@ use crate::hcore::kpoint::periodic_hcore_kpts;
 use crate::kdense_aft::KDenseAftEri;
 use crate::kpts::KPointMesh;
 use crate::kscf::{
-    solve_krks_injected_with_guess, KJkKind, KPointInjection, KPointXc, KRetained, KRetainedJk, KRhfConfig,
-    KScfResult,
+    solve_krks_injected_with_guess, KJkKind, KPointInjection, KPointXc, KRetained, KRetainedJk,
+    KRhfConfig, KScfResult,
 };
 use crate::lattice::Cell;
 use crate::rsgdf::kpoint::KRsGdf;
@@ -614,7 +614,11 @@ pub(crate) fn converged_e_xc(
     })?;
     if cfg!(debug_assertions) {
         let r = recompute()?;
-        assert_eq!(e.to_bits(), r.to_bits(), "k-point KS: latest E_xc {e} vs recomputed {r}");
+        assert_eq!(
+            e.to_bits(),
+            r.to_bits(),
+            "k-point KS: latest E_xc {e} vs recomputed {r}"
+        );
     }
     Ok(e)
 }
@@ -994,8 +998,8 @@ fn krks_on_grid(
                 rsh: pxc.rsh(),
                 coulomb_only,
             };
-            let gdf = kfit_for(cell, prep, aux, mesh, &hk.s, &fit_cfg, exchange)?
-                .with_exxdiv(kc.exxdiv);
+            let gdf =
+                kfit_for(cell, prep, aux, mesh, &hk.s, &fit_cfg, exchange)?.with_exxdiv(kc.exxdiv);
             crate::rsgdf::kpoint::record_stats(&mut timings, gdf.stats());
             KRetainedJk::RsGdf(gdf)
         }

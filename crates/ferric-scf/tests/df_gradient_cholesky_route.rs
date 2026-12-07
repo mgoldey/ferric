@@ -187,7 +187,11 @@ fn check_solve(name: &str, mol: &Molecule, basis: &str, open_shell: bool, thread
             .unwrap();
         pool.install(|| default_and(mol, basis, open_shell, |_| Array2::zeros((0, 0))).0)
     };
-    assert_eq!(on(1), on(6), "{name}: gradient depends on the rayon thread count");
+    assert_eq!(
+        on(1),
+        on(6),
+        "{name}: gradient depends on the rayon thread count"
+    );
 }
 
 #[test]

@@ -3384,7 +3384,14 @@ fn krhf_driver(
     (cfg.jk, cfg.dense, cfg.rsgdf) = (kjk_kind(s), kdense_config(s), krsgdf_config(s));
     let (r, kept) = solve_krhf_keep(&s.cell, &s.prep, s.aux.as_ref(), mesh, &cfg)?;
     let madelung = mesh.madelung(&s.cell)?;
-    let derivs = k_derivatives(s, mesh, Some(&kept), &cfg.hcore, &cfg.rsgdf, KScfRef::Rhf(&r))?;
+    let derivs = k_derivatives(
+        s,
+        mesh,
+        Some(&kept),
+        &cfg.hcore,
+        &cfg.rsgdf,
+        KScfRef::Rhf(&r),
+    )?;
     Ok((r, madelung, derivs))
 }
 
@@ -3485,7 +3492,14 @@ fn kuhf_driver(
     (cfg.jk, cfg.dense, cfg.rsgdf) = (kjk_kind(s), kdense_config(s), krsgdf_config(s));
     cfg.budget_bytes = s.budget_bytes;
     let (r, kept) = solve_kuhf_keep(&s.cell, &s.prep, s.aux.as_ref(), mesh, &cfg)?;
-    let derivs = k_derivatives(s, mesh, Some(&kept), &cfg.hcore, &cfg.rsgdf, KScfRef::Uhf(&r.scf))?;
+    let derivs = k_derivatives(
+        s,
+        mesh,
+        Some(&kept),
+        &cfg.hcore,
+        &cfg.rsgdf,
+        KScfRef::Uhf(&r.scf),
+    )?;
     Ok((r, derivs))
 }
 

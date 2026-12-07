@@ -71,7 +71,9 @@ fn fit_and_xc_cache_that_fit_only_alone_are_refused() {
         budget_bytes: Some(b),
         ..Default::default()
     };
-    let x = smallest_ok(HI, |b| KPeriodicXc::new(&cell, &bs, "PBE", &grid, &mesh, &xcfg(b)).is_ok());
+    let x = smallest_ok(HI, |b| {
+        KPeriodicXc::new(&cell, &bs, "PBE", &grid, &mesh, &xcfg(b)).is_ok()
+    });
     let g = smallest_ok(HI, |b| {
         KRsGdf::build_coulomb_only(&cell, &prep, &aux, &mesh, &hk.s, &fit_cfg(b)).is_ok()
     });

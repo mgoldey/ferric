@@ -26,8 +26,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::df_gradient::{
-    dfg_cholesky_routes_for_test, dfg_metric_certified_for_test,
-    dfg_metric_eighs_computed_for_test,
+    dfg_cholesky_routes_for_test, dfg_metric_certified_for_test, dfg_metric_eighs_computed_for_test,
 };
 use ferric_scf::df_pair::pair_major_count_for_test;
 use ferric_scf::gradient::restricted_scf_gradient;
@@ -95,8 +94,14 @@ fn scf_with_a_handoff_is_the_scf_without_one_bitwise() {
         let base = rijk_geometry_config();
         let (plain, n_plain) = scf(&s, open, &base);
         let (handed, n_handed) = scf(&s, open, &with_fresh_handoff(&base));
-        assert!(n_plain >= 1, "the pair-major route was not taken (open {open})");
-        assert_eq!(n_plain, n_handed, "the hand-off changed the route (open {open})");
+        assert!(
+            n_plain >= 1,
+            "the pair-major route was not taken (open {open})"
+        );
+        assert_eq!(
+            n_plain, n_handed,
+            "the hand-off changed the route (open {open})"
+        );
         assert_eq!(plain.energy.to_bits(), handed.energy.to_bits(), "energy");
         assert_eq!(
             bits(plain.density_total()),
@@ -137,7 +142,11 @@ fn certified_metric_gradient_is_the_eigh_decided_one_bitwise() {
     let c1 = counters();
     assert_eq!(c1.0 - c0.0, 1, "the metric was not certified");
     assert_eq!(c1.1 - c0.1, 0, "a certified metric was diagonalised");
-    assert_eq!(c1.2 - c0.2, 1, "the certified metric missed the Cholesky route");
+    assert_eq!(
+        c1.2 - c0.2,
+        1,
+        "the certified metric missed the Cholesky route"
+    );
 
     let g_eigh = {
         let _eigh = ferric_scf::df_k::override_dfk_metric_for_test(
@@ -148,8 +157,15 @@ fn certified_metric_gradient_is_the_eigh_decided_one_bitwise() {
     let c2 = counters();
     assert_eq!(c2.0 - c1.0, 0, "certified under FERRIC_DFK_METRIC=eigh");
     assert_eq!(c2.1 - c1.1, 1, "the eigh-decided gradient computed no eigh");
-    assert_eq!(c2.2 - c1.2, 1, "the eigh-decided gradient missed the Cholesky route");
+    assert_eq!(
+        c2.2 - c1.2,
+        1,
+        "the eigh-decided gradient missed the Cholesky route"
+    );
 
-    assert!(g_cert.iter().any(|v| v.abs() > 1e-3), "vacuous: ~zero gradient");
+    assert!(
+        g_cert.iter().any(|v| v.abs() > 1e-3),
+        "vacuous: ~zero gradient"
+    );
     assert_eq!(bits(&g_cert), bits(&g_eigh));
 }

@@ -57,7 +57,10 @@ fn dense_kernels_hold_their_ao_charge_while_alive_and_release_it_on_drop() {
     let pool = global().expect("pool");
     let def = |name: &str| xc_def_from_name_nspin(name, 2).unwrap();
     let check = |who: &str, charged: usize| {
-        assert_eq!(charged, want, "{who}: the kernel holds its 4 planes' charge");
+        assert_eq!(
+            charged, want,
+            "{who}: the kernel holds its 4 planes' charge"
+        );
         assert_eq!(
             pool.outstanding_bytes(),
             want,
@@ -99,11 +102,19 @@ fn dense_kernels_refuse_a_tight_pool_or_limit() {
     let cfg = AtomicGridConfig::default();
     let def = || xc_def_from_name_nspin("PBE", 2).unwrap();
     let grid = || kernel_grid(&mol, &cfg).unwrap();
-    let want = dense_kernel_ao_elems(ferric_dft::ao_grid::nbasis(&mol, &bs).unwrap(), grid().len())
-        * 8;
+    let want = dense_kernel_ao_elems(
+        ferric_dft::ao_grid::nbasis(&mol, &bs).unwrap(),
+        grid().len(),
+    ) * 8;
 
     install_global(MemoryPool::with_capacity_bytes(8_000_000_000));
-    let ok = GgaFxcKernel::on_grid(&mol, &bs, def(), grid(), AoCharge::Gate { limit: Some(want) });
+    let ok = GgaFxcKernel::on_grid(
+        &mol,
+        &bs,
+        def(),
+        grid(),
+        AoCharge::Gate { limit: Some(want) },
+    );
     assert!(ok.is_ok(), "a limit of exactly the planes admits them");
     drop(ok);
     let e = GgaFxcKernel::on_grid(

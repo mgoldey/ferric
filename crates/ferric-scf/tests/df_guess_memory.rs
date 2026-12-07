@@ -213,7 +213,10 @@ fn admission_is_monotone_in_the_pool_size() {
             let (peak, outstanding) = (pool.peak_bytes(), pool.outstanding_bytes());
             clear_global();
             let what = if guess { "guess run" } else { "exact stage" };
-            assert_eq!(outstanding, 0, "{what} at {size} B: charges must be released");
+            assert_eq!(
+                outstanding, 0,
+                "{what} at {size} B: charges must be released"
+            );
             let ok = admitted(&got, what, size);
             let outcome = match got {
                 Ok(true) => "fell back",
@@ -241,7 +244,10 @@ fn admission_is_monotone_in_the_pool_size() {
         }
         table.push(row);
     }
-    eprintln!("pool sweep (of the unpacked DF tensor):\n{}", table.join("\n"));
+    eprintln!(
+        "pool sweep (of the unpacked DF tensor):\n{}",
+        table.join("\n")
+    );
     assert!(
         exact_refused.is_some() && exact_refused < Some(24),
         "the sweep must cross the exact stage's refusal (else it proves nothing):\n{}",

@@ -389,7 +389,10 @@ mod tests {
             let got = dress_flat(m, x.view());
             let scale = want.iter().fold(0.0f64, |a, v| a.max(v.abs()));
             let err = (&got - &want).iter().fold(0.0f64, |a, v| a.max(v.abs()));
-            assert!(err <= 1e-13 * scale, "dress_flat vs dot: {err:.2e} (scale {scale:.2e})");
+            assert!(
+                err <= 1e-13 * scale,
+                "dress_flat vs dot: {err:.2e} (scale {scale:.2e})"
+            );
         }
     }
 

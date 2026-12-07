@@ -378,8 +378,18 @@ fn cosx_screened_k_matches_unscreened_below_grid_error() {
     );
     for (s, label, rot, must_drop) in [
         (&water, "water/cc-pVDZ parent shells", GcRotate::Off, true),
-        (&water, "water/cc-pVDZ rotated shells", GcRotate::Auto, false),
-        (&acetate, "acetate(-)/cc-pVDZ rotated shells", GcRotate::Auto, true),
+        (
+            &water,
+            "water/cc-pVDZ rotated shells",
+            GcRotate::Auto,
+            false,
+        ),
+        (
+            &acetate,
+            "acetate(-)/cc-pVDZ rotated shells",
+            GcRotate::Auto,
+            true,
+        ),
     ] {
         let r = screened_vs_unscreened(s, label, Some(rot));
         assert!(

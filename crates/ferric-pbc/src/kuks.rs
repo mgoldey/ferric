@@ -848,7 +848,9 @@ fn kuks_on_grid(
     }
     let electrons_on_grid = pxc.integrate_density(&scf.density_alpha, &scf.density_beta)?;
     let e_xc = crate::kdft::converged_e_xc(scf.converged, pxc.inner.last_e_xc, || {
-        Ok(pxc.build_polarized(&scf.density_alpha, &scf.density_beta)?.0)
+        Ok(pxc
+            .build_polarized(&scf.density_alpha, &scf.density_beta)?
+            .0)
     })?;
     timings.finish(&total);
     let kept = KRetained {

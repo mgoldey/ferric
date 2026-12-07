@@ -116,7 +116,11 @@ fn pure_force_and_stress_are_bitwise_the_every_class_loop() {
             KRetainedJk::RsGdf(g) => g,
             _ => unreachable!(),
         };
-        assert_eq!(retained.is_coulomb_only(), pure, "{functional}: retained fit");
+        assert_eq!(
+            retained.is_coulomb_only(),
+            pure,
+            "{functional}: retained fit"
+        );
         // The every-class oracle needs the full build (for PBE0 it IS the
         // retained one; built again here for both, same config and S(k)).
         let full = KRsGdf::build(&cell, &prep, &aux, &mesh, &kept.hk.s, &c.krhf.rsgdf)
@@ -164,9 +168,20 @@ fn pure_force_and_stress_are_bitwise_the_every_class_loop() {
         let f_full = force(&full, None);
         let s_kept = stress(retained, None);
         eprintln!("{functional}: force {f_kept:?}\n  stress {s_kept:?}");
-        assert!(f_oracle.iter().any(|v| v.abs() > 1e-4), "{functional}: force too small");
-        assert_eq!(bits(&f_kept), bits(&f_oracle), "{functional}: force, retained fit");
-        assert_eq!(bits(&f_full), bits(&f_oracle), "{functional}: force, full fit");
+        assert!(
+            f_oracle.iter().any(|v| v.abs() > 1e-4),
+            "{functional}: force too small"
+        );
+        assert_eq!(
+            bits(&f_kept),
+            bits(&f_oracle),
+            "{functional}: force, retained fit"
+        );
+        assert_eq!(
+            bits(&f_full),
+            bits(&f_oracle),
+            "{functional}: force, full fit"
+        );
         assert_eq!(
             bits(s_kept.iter().flatten()),
             bits(s_oracle.iter().flatten()),

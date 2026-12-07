@@ -175,7 +175,10 @@ fn rotated_screen_error_stays_below_the_screen_bar() {
              (kept {}), rotated max|dK| {m_rot:.3e} dE_K {e_rot:+.3e} (kept {})",
             t_off.pairs_kept, t_rot.pairs_kept
         );
-        assert!(m_off < 1e-6 && m_rot < 1e-6, "{label}: screen error above 1e-6");
+        assert!(
+            m_off < 1e-6 && m_rot < 1e-6,
+            "{label}: screen error above 1e-6"
+        );
         assert!(
             m_rot <= m_off,
             "{label}: rotated screen looser than the parent in max|dK|: {m_rot:e} > {m_off:e}"
@@ -299,9 +302,17 @@ fn final_pass_follows_the_scf_gc_rotation() {
     let mut k_scf = Array2::zeros((n, n));
     kb.build(d, &mut k_scf).unwrap();
     let delta = |rot| {
-        final_pass_delta(&ctx, &mol, &prep, &scf_grid(rot), &fg, usize::MAX, &[(d, &k_scf, -0.25)])
-            .expect("final pass")
-            .0
+        final_pass_delta(
+            &ctx,
+            &mol,
+            &prep,
+            &scf_grid(rot),
+            &fg,
+            usize::MAX,
+            &[(d, &k_scf, -0.25)],
+        )
+        .expect("final pass")
+        .0
     };
     let (off, auto) = (delta(GcRotate::Off), delta(GcRotate::Auto));
     println!(

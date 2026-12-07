@@ -574,7 +574,11 @@ mod tests {
             nbasis: 3,
             mos_alpha: Array2::from_shape_fn((3, 2), |(i, j)| (i as f64 - 1.3) * (j as f64 + 0.7)),
             mos_beta: Some(Array2::from_shape_fn((3, 2), |(i, j)| {
-                if i == j { -0.0 } else { 1e-310 }
+                if i == j {
+                    -0.0
+                } else {
+                    1e-310
+                }
             })),
         }
     }

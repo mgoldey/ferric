@@ -9642,7 +9642,11 @@ pub fn periodic_plan(cfg: &Config, raw: &toml::Value) -> Result<Option<PeriodicP
                      this {} run ({}) solves each step's SCF from its own guess. Remove the key \
                      or set it to false",
                     route.label(),
-                    if kpoints { "k-point mesh" } else { "Gamma point" }
+                    if kpoints {
+                        "k-point mesh"
+                    } else {
+                        "Gamma point"
+                    }
                 ));
             }
             true

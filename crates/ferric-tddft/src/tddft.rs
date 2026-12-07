@@ -421,7 +421,8 @@ impl RiNeed {
 pub(crate) type RiLabels = [&'static str; 3];
 
 /// The Coulomb-metric tensors' labels.
-pub(crate) const COULOMB_RI_LABELS: RiLabels = ["B(P|ia) [b_ov]", "B(P|ij) [b_oo]", "B(P|ab) [b_vv]"];
+pub(crate) const COULOMB_RI_LABELS: RiLabels =
+    ["B(P|ia) [b_ov]", "B(P|ij) [b_oo]", "B(P|ab) [b_vv]"];
 
 /// The erf-metric tensors' labels (range-separated hybrids).
 pub(crate) const ERF_RI_LABELS: RiLabels = ["B_erf(P|ia)", "B_erf(P|ij)", "B_erf(P|ab)"];
@@ -485,7 +486,15 @@ pub(crate) fn build_lr_tensors(
     // is charged — before the first tensor is streamed.
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let m = metric_inverse_sqrt(&v2c, op)?;
-    reserve_ri_set(plan, &ERF_RI_LABELS, m.nrows(), nocc, nvir, RiNeed::ALL, tag);
+    reserve_ri_set(
+        plan,
+        &ERF_RI_LABELS,
+        m.nrows(),
+        nocc,
+        nvir,
+        RiNeed::ALL,
+        tag,
+    );
     plan.check()?;
     let mut src = ThreeIndexSource::build(op, obs, dfbs, eri3_budget_bytes(memory_budget_bytes))?;
     let std = |b: Array2<f64>| b.as_standard_layout().into_owned();
@@ -1444,7 +1453,8 @@ fn solve_davidson(
 }
 
 /// Label of the Davidson f_xc operator's per-block construction scratch.
-pub(crate) const FXC_BLOCK_SCRATCH_LABEL: &str = "f_xc operator: per-block AO values and density scratch";
+pub(crate) const FXC_BLOCK_SCRATCH_LABEL: &str =
+    "f_xc operator: per-block AO values and density scratch";
 
 /// Declare the MO-basis Davidson f_xc operator ([`SingletOvFxc::on_points`])
 /// on `npts` points over `nbf` functions: its MO values, resident, and the
@@ -1869,8 +1879,10 @@ mod tests {
             };
             let mix = resolve_response_xc(Some(xc), None).unwrap().0;
             let shape = (&space, mix, c.dfbs.nbasis(), nbf);
-            let dav = plan_response_memory(&config, TddftSolver::Davidson, shape, Some((&def, npts)));
-            let dense = plan_response_memory(&config, TddftSolver::Dense, shape, Some((&def, npts)));
+            let dav =
+                plan_response_memory(&config, TddftSolver::Davidson, shape, Some((&def, npts)));
+            let dense =
+                plan_response_memory(&config, TddftSolver::Dense, shape, Some((&def, npts)));
             let k = build_kernel_on(
                 &c.mol,
                 &c.obs,
@@ -1890,12 +1902,16 @@ mod tests {
             };
             assert_eq!(elems(FXC_KERNEL_AO_LABEL), k.ao_elems(), "{xc}: AO planes");
             assert_eq!(elems(FXC_KERNEL_BUFFER_LABEL), nbf * npts, "{xc}: buffer");
-            let has = |p: &MemoryPlan, label: &str| p.reservations().iter().any(|r| r.label == label);
+            let has =
+                |p: &MemoryPlan, label: &str| p.reservations().iter().any(|r| r.label == label);
             for label in [FXC_KERNEL_AO_LABEL, FXC_KERNEL_BUFFER_LABEL] {
                 assert!(!has(&dav, label), "{xc}: Davidson plan holds {label}");
                 assert!(has(&dense, label), "{xc}: dense plan lacks {label}");
             }
-            assert!(has(&dav, FXC_BLOCK_SCRATCH_LABEL), "{xc}: block scratch unplanned");
+            assert!(
+                has(&dav, FXC_BLOCK_SCRATCH_LABEL),
+                "{xc}: block scratch unplanned"
+            );
         }
     }
 
@@ -1954,8 +1970,7 @@ mod tests {
             build_b_tensors(inputs, &space.c_occ, &space.c_vir, RiNeed::ALL, &mut plan).unwrap();
         let lr = mix.long_range().map(|_| {
             Box::new(
-                build_lr_tensors(inputs, &space.c_occ, &space.c_vir, mix.omega, &mut plan)
-                    .unwrap(),
+                build_lr_tensors(inputs, &space.c_occ, &space.c_vir, mix.omega, &mut plan).unwrap(),
             )
         });
         let ri = RiTensors {
@@ -2161,15 +2176,8 @@ mod tests {
             let build = |need: RiNeed| {
                 let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "test");
                 let mut acc = PhaseAccumulator::new();
-                let ri = build_response_tensors(
-                    c.ri(&cfg),
-                    &space,
-                    mix,
-                    need,
-                    &mut plan,
-                    &mut acc,
-                )
-                .unwrap();
+                let ri = build_response_tensors(c.ri(&cfg), &space, mix, need, &mut plan, &mut acc)
+                    .unwrap();
                 let planned = |label: &str| plan.reservations().iter().any(|r| r.label == label);
                 let rows = COULOMB_RI_LABELS.map(planned);
                 (ri, rows)
@@ -2181,7 +2189,11 @@ mod tests {
             let what = format!("{xc:?} {spin:?}");
             assert_eq!(rows, [ov, hybrid, hybrid], "{what}: planned rows");
             assert_eq!(
-                [!lean.b_ov.is_empty(), !lean.b_oo.is_empty(), !lean.b_vv.is_empty()],
+                [
+                    !lean.b_ov.is_empty(),
+                    !lean.b_oo.is_empty(),
+                    !lean.b_vv.is_empty()
+                ],
                 [ov, hybrid, hybrid],
                 "{what}: built tensors"
             );
@@ -2201,7 +2213,8 @@ mod tests {
             let op_full = response_operator(&space, eps, &full, mix, spin, None);
             let op_lean = response_operator(&space, eps, &lean, mix, spin, None);
             assert!(
-                op_full.apply_a(&eye, &mut acc).unwrap() == op_lean.apply_a(&eye, &mut acc).unwrap(),
+                op_full.apply_a(&eye, &mut acc).unwrap()
+                    == op_lean.apply_a(&eye, &mut acc).unwrap(),
                 "{what}: A x moved"
             );
             assert!(
@@ -2234,8 +2247,8 @@ mod tests {
             let need = RiNeed::restricted(mix, coulomb_factor(spin));
             let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "test");
             let mut acc = PhaseAccumulator::new();
-            let ri = build_response_tensors(c.ri(&cfg), &space, mix, need, &mut plan, &mut acc)
-            .unwrap();
+            let ri =
+                build_response_tensors(c.ri(&cfg), &space, mix, need, &mut plan, &mut acc).unwrap();
             let fxc = SingletOvFxc::on_points(
                 &c.mol,
                 c.obs.basis_set(),
@@ -2272,7 +2285,10 @@ mod tests {
                 "{spin:?}: products general {} hermitian {}",
                 general.products, herm.products
             );
-            assert!(herm.products < general.products, "{spin:?}: no fewer products");
+            assert!(
+                herm.products < general.products,
+                "{spin:?}: no fewer products"
+            );
         }
     }
 

@@ -963,7 +963,12 @@ fn response_density_ao(
 
 /// The factor `X = C_vir · (inv_scale·z)` of [`response_density_ao`]'s
 /// `D^z = X C_occᵀ + C_occ Xᵀ`, for [`ResponseJk::jk_factored`].
-fn response_factor(c: &Array2<f64>, z: &Array2<f64>, inv_scale: f64, orb: &OrbitalSpace) -> Array2<f64> {
+fn response_factor(
+    c: &Array2<f64>,
+    z: &Array2<f64>,
+    inv_scale: f64,
+    orb: &OrbitalSpace,
+) -> Array2<f64> {
     use ndarray::s;
     let OrbitalSpace {
         nvir, nocc_total, ..

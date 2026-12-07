@@ -85,9 +85,8 @@ fn krks_warm_start_from_a_displaced_geometry_reconverges() {
     let bs = pyscf_631g_h();
     let (a, b) = (cell_at(0.05), cell_at(0.0));
     let (pa, pb) = (prep_for(&a, &bs), prep_for(&b, &bs));
-    let aux = |c: &Cell| {
-        PreparedBasis::new(c.mol(), &basis::bundled("cc-pvdz-ri").unwrap()).unwrap()
-    };
+    let aux =
+        |c: &Cell| PreparedBasis::new(c.mol(), &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
     let (xa, xb) = (aux(&a), aux(&b));
     let ma = KPointMesh::gamma_centred(&a, [1, 1, 3]).unwrap();
     let mb = KPointMesh::gamma_centred(&b, [1, 1, 3]).unwrap();

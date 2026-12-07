@@ -180,7 +180,11 @@ fn rpa_energy_routes_charge_exactly_their_plans() {
         loop_scratch > ao,
         "fixture: the dRPA phase ({loop_scratch}) must dominate the AO build ({ao})"
     );
-    assert_eq!(m.closed_scan, persistent + loop_scratch, "closed-shell scan");
+    assert_eq!(
+        m.closed_scan,
+        persistent + loop_scratch,
+        "closed-shell scan"
+    );
     assert_eq!(m.scan_charge_total, persistent + loop_scratch);
 
     // Item 2, open shell.

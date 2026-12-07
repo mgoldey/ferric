@@ -388,8 +388,8 @@ fn gc_rotation_route_warning(
     }
     // The md3c1e COSX kernel runs on the rotated shells: `gc_rotation`
     // reaches RIJCOSX (`cosx_k`, "Contraction rotation"); `gc_kernel` does not.
-    let rotates_cosx = route.cosx_k
-        && rhf_config.cosx.backend == ferric_scf::cosx_k::CosxBackend::Md3c1e;
+    let rotates_cosx =
+        route.cosx_k && rhf_config.cosx.backend == ferric_scf::cosx_k::CosxBackend::Md3c1e;
     let keys: Vec<&str> = keys
         .iter()
         .copied()
@@ -10408,8 +10408,8 @@ mod scf_config_lowering_tests {
             let w = gc_rotation_route_warning(&["gc_rotation"], c, false, run).unwrap();
             assert!(w.ends_with(want) && !w.contains(not), "{run:?}: {w}");
         }
-        let w = gc_rotation_route_warning(&["gc_kernel"], &rijcosx, false, ("rhf", "energy"))
-            .unwrap();
+        let w =
+            gc_rotation_route_warning(&["gc_kernel"], &rijcosx, false, ("rhf", "energy")).unwrap();
         assert!(w.ends_with("and drop k_builder = \"cosx\""), "{w}");
     }
 

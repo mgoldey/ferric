@@ -47,7 +47,10 @@ const GIB: f64 = (1u64 << 30) as f64;
 fn run(tag: &str, kind: &str, charge: i32, mult: usize, budget_gb: f64) -> (Output, usize) {
     let dir = std::env::temp_dir().join(format!("ferric_rimp2_preflight_{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create scratch dir");
-    let (toml, log) = (dir.join(format!("{tag}.toml")), dir.join(format!("{tag}.jsonl")));
+    let (toml, log) = (
+        dir.join(format!("{tag}.toml")),
+        dir.join(format!("{tag}.jsonl")),
+    );
     let _ = std::fs::remove_file(&log);
     std::fs::write(
         &toml,
@@ -80,8 +83,13 @@ fn run(tag: &str, kind: &str, charge: i32, mult: usize, budget_gb: f64) -> (Outp
 
 /// (nbas, naux) of water/cc-pVDZ with the CLI's default correlation aux.
 fn shapes() -> (Molecule, usize, usize) {
-    let mol = Molecule::load_xyz(root().join("testdata/molecules/water.xyz").to_str().unwrap())
-        .unwrap();
+    let mol = Molecule::load_xyz(
+        root()
+            .join("testdata/molecules/water.xyz")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
     let aux = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
     (mol, obs.nbasis(), aux.nbasis())
@@ -123,10 +131,16 @@ fn closed_shell_rimp2_that_cannot_fit_is_refused_before_the_scf() {
     let (mol, nbas, naux) = shapes();
     let need = floor(|b| ferric_mp2::rimp2::ri_mp2_preflight(&mol, nbas, None, naux, 0, b).is_ok());
     let tight = need as f64 * 0.5 / GIB;
-    assert_ran("rhf at the tight budget", &run("rhf_tight", "rhf", 0, 1, tight));
+    assert_ran(
+        "rhf at the tight budget",
+        &run("rhf_tight", "rhf", 0, 1, tight),
+    );
     assert_refused_before_scf("rimp2", &run("rimp2_tight", "rimp2", 0, 1, tight));
     assert_refused_before_scf("scs-mp2", &run("scs_tight", "scs-mp2", 0, 1, tight));
-    assert_ran("rimp2 at an ample budget", &run("rimp2_ample", "rimp2", 0, 1, 1.0));
+    assert_ran(
+        "rimp2 at an ample budget",
+        &run("rimp2_ample", "rimp2", 0, 1, 1.0),
+    );
 }
 
 #[test]
@@ -136,7 +150,16 @@ fn open_shell_rimp2_that_cannot_fit_is_refused_before_the_scf() {
     mol.multiplicity = 2;
     let need = floor(|b| ferric_mp2::u_rimp2::u_ri_mp2_preflight(&mol, nbas, naux, 0, b).is_ok());
     let tight = need as f64 * 0.5 / GIB;
-    assert_ran("uhf at the tight budget", &run("uhf_tight", "uhf", 1, 2, tight));
-    assert_refused_before_scf("open-shell rimp2", &run("urimp2_tight", "rimp2", 1, 2, tight));
-    assert_ran("open-shell rimp2 at an ample budget", &run("urimp2_ample", "rimp2", 1, 2, 1.0));
+    assert_ran(
+        "uhf at the tight budget",
+        &run("uhf_tight", "uhf", 1, 2, tight),
+    );
+    assert_refused_before_scf(
+        "open-shell rimp2",
+        &run("urimp2_tight", "rimp2", 1, 2, tight),
+    );
+    assert_ran(
+        "open-shell rimp2 at an ample budget",
+        &run("urimp2_ample", "rimp2", 1, 2, 1.0),
+    );
 }

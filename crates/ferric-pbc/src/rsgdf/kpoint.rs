@@ -155,9 +155,9 @@ use crate::dense_aft::ExxDiv;
 use crate::hcore::{gvector_list_bytes, half_gvectors, G_CHUNK_BYTES};
 use crate::kpts::{lattice_coords, unit_root, KPointMesh};
 use crate::kscf::{eigh_herm, KPointJk};
-use ferric_core::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use crate::lattice::Cell;
 use crate::pair_ft::residues::{pair_ft_residues_chunked, residue_coords, residue_index};
+use ferric_core::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ndarray::linalg::general_mat_mul;
@@ -2035,11 +2035,7 @@ impl KRsGdf {
     /// `J(k)` alone for densities `dm` (one per mesh point), from the q = 0
     /// block: BITWISE the J of [`KRsGdf::contract`] (the same code). Works on
     /// a [`KRsGdf::build_coulomb_only`] build. Overwrites `j`.
-    pub fn contract_j(
-        &self,
-        dm: &[Array2<C64>],
-        j: &mut [Array2<C64>],
-    ) -> Result<(), FerricError> {
+    pub fn contract_j(&self, dm: &[Array2<C64>], j: &mut [Array2<C64>]) -> Result<(), FerricError> {
         self.check_jk_shapes(&[dm, j])?;
         self.coulomb(dm, j);
         Ok(())

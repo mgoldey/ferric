@@ -33,8 +33,8 @@
 //! `gga_fxc_matches_finite_difference_of_vxc` test.
 
 use crate::ao_grid::{
-    check_ao_grid_budget_reserved, collect_shells, eval_basis_and_grad_on_points_unchecked,
-    nbasis, AoGridKind, GtoEvalError,
+    check_ao_grid_budget_reserved, collect_shells, eval_basis_and_grad_on_points_unchecked, nbasis,
+    AoGridKind, GtoEvalError,
 };
 use crate::density_on_grid::{eval_density_closed, eval_density_uks, eval_tau_uks};
 use crate::grid::{build_atomic_grid_pruned, AtomicGridConfig, GridPoint};
@@ -223,7 +223,8 @@ impl DenseAoData {
             AoCharge::Caller => Reservation::inert("dense f_xc kernel AO cache (caller-charged)"),
         };
         let pts: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
-        let (chi, dchi) = eval_basis_and_grad_on_points_unchecked(&shells, nbf, &pts).map_err(gto)?;
+        let (chi, dchi) =
+            eval_basis_and_grad_on_points_unchecked(&shells, nbf, &pts).map_err(gto)?;
         Ok(Self {
             grid,
             chi,
@@ -265,7 +266,13 @@ impl LdaFxcKernel {
         cfg: &AtomicGridConfig,
     ) -> Result<Self, String> {
         Self::check_xc(&xc)?;
-        Ok(Self::on_grid(mol, bs, xc, kernel_grid(mol, cfg)?, AoCharge::GATE)?)
+        Ok(Self::on_grid(
+            mol,
+            bs,
+            xc,
+            kernel_grid(mol, cfg)?,
+            AoCharge::GATE,
+        )?)
     }
 
     /// [`new`](Self::new) on a grid from [`kernel_grid`], its AO planes
@@ -489,7 +496,13 @@ impl GgaFxcKernel {
         cfg: &AtomicGridConfig,
     ) -> Result<Self, String> {
         Self::check_xc(&xc)?;
-        Ok(Self::on_grid(mol, bs, xc, kernel_grid(mol, cfg)?, AoCharge::GATE)?)
+        Ok(Self::on_grid(
+            mol,
+            bs,
+            xc,
+            kernel_grid(mol, cfg)?,
+            AoCharge::GATE,
+        )?)
     }
 
     /// [`new`](Self::new) on a grid from [`kernel_grid`], its AO planes
@@ -1240,7 +1253,13 @@ impl MggaFxcKernel {
         cfg: &AtomicGridConfig,
     ) -> Result<Self, String> {
         Self::check_xc(&xc)?;
-        Ok(Self::on_grid(mol, bs, xc, kernel_grid(mol, cfg)?, AoCharge::GATE)?)
+        Ok(Self::on_grid(
+            mol,
+            bs,
+            xc,
+            kernel_grid(mol, cfg)?,
+            AoCharge::GATE,
+        )?)
     }
 
     /// [`new`](Self::new) on a grid from [`kernel_grid`], its AO planes

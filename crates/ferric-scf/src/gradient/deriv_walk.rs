@@ -203,7 +203,11 @@ impl<'a> Gamma<'a> {
             b.dim()
         );
         if let Some(m) = self.mats.first() {
-            assert_eq!(m.dim(), a.dim(), "two-particle density operands of different sizes");
+            assert_eq!(
+                m.dim(),
+                a.dim(),
+                "two-particle density operands of different sizes"
+            );
         }
         if coef == 0.0 {
             return self;
@@ -241,10 +245,7 @@ impl<'a> Gamma<'a> {
 
     /// The same Γ on the contraction-rotated basis of `r`: each operand `M`
     /// becomes `Tᵀ M T` (`crate::gradient::gradient_rotation`).
-    pub(crate) fn rotated(
-        &self,
-        r: &crate::direct_jk::gc_rotation::RotatedJk,
-    ) -> Gamma<'static> {
+    pub(crate) fn rotated(&self, r: &crate::direct_jk::gc_rotation::RotatedJk) -> Gamma<'static> {
         Gamma {
             mats: self
                 .mats
@@ -330,7 +331,14 @@ fn coulomb_term(
     let [n1, n2, n3, n4] = blk.n;
     let (n12, n34) = (n1 * n2, n3 * n4);
     let [o1, o2, o3, o4] = blk.o;
-    let pair = |m: &[f64], oi: usize, ni: usize, oj: usize, nj: usize, both: bool, c: f64, v: &mut Vec<f64>| {
+    let pair = |m: &[f64],
+                oi: usize,
+                ni: usize,
+                oj: usize,
+                nj: usize,
+                both: bool,
+                c: f64,
+                v: &mut Vec<f64>| {
         v.clear();
         for i in 0..ni {
             for j in 0..nj {

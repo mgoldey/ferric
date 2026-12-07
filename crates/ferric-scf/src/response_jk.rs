@@ -377,7 +377,9 @@ impl<'a> ResponseJk<'a> {
         x: &Array2<f64>,
     ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
         let f = self.fitted.as_ref().ok_or_else(|| {
-            FerricError::General("ResponseJk::jk_factored: the four-centre route has no RI-K".into())
+            FerricError::General(
+                "ResponseJk::jk_factored: the four-centre route has no RI-K".into(),
+            )
         })?;
         let c_occ = half.c_occ();
         let t = ferric_integrals::blas_threads::with_blas_threads(
@@ -388,12 +390,11 @@ impl<'a> ResponseJk<'a> {
         let n = d.nrows();
         let mut j = Array2::zeros((n, n));
         f.j.borrow_mut().build(&d, &mut j)?;
-        let k = f
-            .k
-            .borrow_mut()
-            .build_factored_many(half, &[x])?
-            .pop()
-            .ok_or_else(|| FerricError::General("ResponseJk::jk_factored: no K".into()))?;
+        let k =
+            f.k.borrow_mut()
+                .build_factored_many(half, &[x])?
+                .pop()
+                .ok_or_else(|| FerricError::General("ResponseJk::jk_factored: no K".into()))?;
         count_response_build(true);
         Ok((j, k))
     }
@@ -847,7 +848,10 @@ mod tests {
             let diff = max_abs(&(got - want));
             eprintln!("{what}: max|factored - density| = {diff:.3e} (max {scale:.3e})");
             assert!(scale > 1e-3, "{what}: vacuous");
-            assert!(diff <= 1e-13 * scale, "{what}: {diff:.3e} vs max {scale:.3e}");
+            assert!(
+                diff <= 1e-13 * scale,
+                "{what}: {diff:.3e} vs max {scale:.3e}"
+            );
         }
         let exact = ResponseJk::exact(&ctx, &prep, &bounds);
         assert!(exact.occupied_half_transform(c_occ).unwrap().is_none());

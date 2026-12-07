@@ -34,8 +34,8 @@ fn an_unpacked_fit_beside_a_resident_plane_takes_a_smaller_tier_instead_of_faili
     let unpacked = naux * nao * nao * 8;
     let packed = naux * (nao * (nao + 1) / 2) * 8;
     let budget = unpacked; // the unpacked tensor fits the budget exactly
-    // Something else already holds 10% of the pool: unpacked no longer fits
-    // what is free, packed (plus its scratch headroom) still does.
+                           // Something else already holds 10% of the pool: unpacked no longer fits
+                           // what is free, packed (plus its scratch headroom) still does.
     let held = budget / 10;
     assert!(
         packed + 64 * nao * nao * 8 <= budget - held,
@@ -85,7 +85,10 @@ fn memory_tier_is_monotone_in_budget_and_pool() {
         let mut last = 0;
         for &free in &steps {
             let r = rank(memory_tier_within(nao, band, b, free));
-            assert!(r >= last, "tier fell as the pool grew (budget {b}, free {free})");
+            assert!(
+                r >= last,
+                "tier fell as the pool grew (budget {b}, free {free})"
+            );
             last = r;
         }
         assert_eq!(
@@ -98,7 +101,10 @@ fn memory_tier_is_monotone_in_budget_and_pool() {
         let mut last = 0;
         for &b in &steps {
             let r = rank(memory_tier_within(nao, band, b, free));
-            assert!(r >= last, "tier fell as the budget grew (budget {b}, free {free})");
+            assert!(
+                r >= last,
+                "tier fell as the budget grew (budget {b}, free {free})"
+            );
             last = r;
         }
     }

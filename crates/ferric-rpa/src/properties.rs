@@ -1865,7 +1865,11 @@ mod tests {
         for n_spin in [1usize, 2] {
             let want = (2 * naux * nov * n_spin + planes_sq) * 8;
             let run = |b: usize| super::preflight_molecular_path("t", Some(b), naux, nov, n_spin);
-            assert_eq!(at(want, run(want)), (want, true), "molecular n_spin={n_spin}");
+            assert_eq!(
+                at(want, run(want)),
+                (want, true),
+                "molecular n_spin={n_spin}"
+            );
             assert_eq!(
                 at(want - 1, run(want - 1)),
                 (want - 1, false),
@@ -1874,8 +1878,9 @@ mod tests {
         }
         let grid = 2 * nbf * npts + natoms * npts + 4 * npts;
         let want = (2 * naux * nov + planes_sq + grid) * 8;
-        let run =
-            |b: usize| super::preflight_hirshfeld_path("t", Some(b), naux, nov, npts, nbf, natoms, 1);
+        let run = |b: usize| {
+            super::preflight_hirshfeld_path("t", Some(b), naux, nov, npts, nbf, natoms, 1)
+        };
         assert_eq!(at(want, run(want)), (want, true), "hirshfeld static");
         assert_eq!(
             at(want - 1, run(want - 1)),

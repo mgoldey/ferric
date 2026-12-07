@@ -875,7 +875,12 @@ pub fn kpoint_mp2(
         &format!("k-point MP2 block copy + half transform (rows <= {rows}, nao = {nao})"),
         per_transform,
     )?;
-    let width = transform_width(&ledger, per_transform, nk * nk, "k-point MP2 half transforms");
+    let width = transform_width(
+        &ledger,
+        per_transform,
+        nk * nk,
+        "k-point MP2 half transforms",
+    );
 
     // Every block below is a pure function of its (k, k') pair, evaluated
     // `width` at a time in parallel and stored in the serial loop's order

@@ -1821,7 +1821,13 @@ impl FxcResponseGrid {
         (d_a, d_b): (&Array2<f64>, &Array2<f64>),
         no_pool_budget: &dyn Fn() -> usize,
     ) -> Result<ScreenedFxc<'_>, String> {
-        ScreenedFxc::polarized(&self.screened, &self.grid, xc_pol, (d_a, d_b), no_pool_budget)
+        ScreenedFxc::polarized(
+            &self.screened,
+            &self.grid,
+            xc_pol,
+            (d_a, d_b),
+            no_pool_budget,
+        )
     }
 
     /// Grid points.

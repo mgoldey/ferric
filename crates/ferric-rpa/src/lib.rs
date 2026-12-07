@@ -1726,8 +1726,7 @@ pub fn run_u_pdep_rpa_fitted(
         memory_budget_bytes: config.memory_budget_bytes,
         ..Default::default()
     };
-    let _t_setup =
-        crate::timing::Stage::start("updep:rpa_intermediates(ERI3+metric+MOtransform)");
+    let _t_setup = crate::timing::Stage::start("updep:rpa_intermediates(ERI3+metric+MOtransform)");
     let inter_a =
         compute_rpa_intermediates_spin_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, true, fit)?;
     let inter_b =

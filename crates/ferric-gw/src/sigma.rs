@@ -2428,8 +2428,14 @@ mod tests {
             ..Default::default()
         };
         let pdep = ferric_rpa::run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
-        let mo_b = crate::mo_b::build_window_b(crate::GwSystem::new(&mol, &obs, &dfbs, op), &rhf, 0, None, 1..9)
-            .unwrap();
+        let mo_b = crate::mo_b::build_window_b(
+            crate::GwSystem::new(&mol, &obs, &dfbs, op),
+            &rhf,
+            0,
+            None,
+            1..9,
+        )
+        .unwrap();
         let v_dressed =
             w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &pdep.eigenpotentials).unwrap();
         (mol, rhf, mo_b, v_dressed, pdep)
@@ -2452,16 +2458,7 @@ mod tests {
                 ..Default::default()
             };
             let run = |cache: bool| {
-                run_evgw0_impl(
-                    &mo_b,
-                    &v_dressed,
-                    pdep.clone(),
-                    1..9,
-                    &cfg,
-                    None,
-                    cache,
-                )
-                .unwrap()
+                run_evgw0_impl(&mo_b, &v_dressed, pdep.clone(), 1..9, &cfg, None, cache).unwrap()
             };
             let (cached, rebuilt) = (run(true), run(false));
             assert_eq!(
