@@ -8636,8 +8636,8 @@
     "mi": 127.59108063160195
   },
   "crates/ferric-cli/src/lib.rs::run_tddft_arm": {
-    "cc": 15.0,
-    "mi": 51.25812292539055
+    "cc": 19.0,
+    "mi": 44.77444372477659
   },
   "crates/ferric-cli/src/lib.rs::run_tddft_arm::<anonymous>": {
     "cc": 1.0,
@@ -78772,8 +78772,8 @@
     "mi": 116.39230985365344
   },
   "crates/ferric-tddft/src/certificate.rs::grade_follows_the_method_and_caps_at_the_reference": {
-    "cc": 2.0,
-    "mi": 89.51787912250465
+    "cc": 3.0,
+    "mi": 84.2564591411803
   },
   "crates/ferric-tddft/src/certificate.rs::grade_follows_the_method_and_caps_at_the_reference::<anonymous>": {
     "cc": 1.0,
@@ -78812,8 +78812,8 @@
     "mi": 155.7127700178179
   },
   "crates/ferric-tddft/src/certificate.rs::tddft_certificate": {
-    "cc": 6.0,
-    "mi": 81.41297923810012
+    "cc": 7.0,
+    "mi": 74.64053976744688
   },
   "crates/ferric-tddft/src/tddft.rs::add_fxc_block": {
     "cc": 3.0,
@@ -78912,8 +78912,8 @@
     "mi": 82.13555849620062
   },
   "crates/ferric-tddft/src/tddft.rs::run_tddft": {
-    "cc": 17.0,
-    "mi": 56.168699559976375
+    "cc": 24.0,
+    "mi": 44.584661922394886
   },
   "crates/ferric-tddft/src/tddft.rs::run_tddft::<anonymous>": {
     "cc": 1.0,

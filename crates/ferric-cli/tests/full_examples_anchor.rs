@@ -149,7 +149,22 @@ fn strip_labels(s: &str) -> String {
             out = out.replace(&format!(" (requested {prec}: {src})"), "");
         }
     }
-    out
+    strip_auto_budget(&out)
+}
+
+/// The TDDFT `memory` approximation prints the ceiling the response was
+/// checked against. Without `[memory] budget_gb` that ceiling is the auto
+/// budget (see `memory_budget_bytes` in [`VOLATILE`]), so its number goes.
+fn strip_auto_budget(s: &str) -> String {
+    const TAIL: &str = " GB [resolved default (env / cgroup / RAM)]";
+    const HEAD: &str = " GB of ";
+    let Some(end) = s.find(TAIL) else {
+        return s.to_string();
+    };
+    match s[..end].rfind(HEAD) {
+        Some(start) => format!("{}{}", &s[..start + HEAD.len()], &s[end..]),
+        None => s.to_string(),
+    }
 }
 
 /// `run_start.config` fields that echo a key as written (`null` when it was

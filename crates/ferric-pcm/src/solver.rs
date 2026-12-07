@@ -3,7 +3,7 @@
 
 use ferric_core::FerricError;
 use ndarray::{Array1, Array2, OwnedRepr};
-use ndarray_linalg::{Factorize, LUFactorized, Solve};
+use ndarray_linalg::{Factorize, Inverse, LUFactorized, Solve};
 
 /// Result of one IEF-PCM charge solve.
 #[derive(Debug, Clone)]
@@ -129,6 +129,16 @@ impl PcmFactors {
     /// Order of the factored `K` (the tessera count).
     pub fn n(&self) -> usize {
         self.n
+    }
+
+    /// `K⁻¹` from the stored factor (`getri` on `LU(K)`), for the response
+    /// matrix, which needs the operator and not one solve.
+    pub fn k_inverse(&self) -> Result<Array2<f64>, FerricError> {
+        self.k_lu.inv().map_err(|e| {
+            FerricError::Lapack(format!(
+                "IEF-PCM response matrix: K is singular (degenerate cavity): {e}"
+            ))
+        })
     }
 
     /// [`solve_pcm_charges`] against these factors: `q = ½ [K⁻¹ R v + Rᵀ

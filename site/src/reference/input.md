@@ -446,6 +446,7 @@ Read by `tda` and `tddft`. Also set `[mp2] auxbasis` (see above).
 | `c_hf` | float | the functional's exact-exchange fraction; `1.0` with no `xc` | | Requires `xc`. Refused on a range-separated functional. |
 | `solver` | string | `"auto"` | `dense` `davidson` `auto` | `dense`: full A (and B) and a full diagonalization. `davidson`: matrix-free block Davidson (RI Coulomb, RI exchange, one batched f_xc application per block of trial vectors); an unconverged root is an error. `auto`: dense for nocc·nvir ≤ 200, Davidson above. Every root prints its residual and the certificate records the solver. Python `run_tddft(solver=)`. |
 | `spin` | string | `"singlet"` | `singlet` `triplet` | `triplet`: no Coulomb term, the f_αα − f_αβ kernel, oscillator strengths 0; a triplet Casida instability (Ω² < 0) is an error. Python `run_tddft(spin=)`. |
+| `pcm_solvation` | string | `"nonequilibrium"` | `nonequilibrium` `equilibrium` | Requires `[pcm]`. The IEF-PCM response to the transition density in A and B: at `[pcm] eps_optical` (nonequilibrium, for vertical absorption) or at the static dielectric (equilibrium). The reference SCF carries the static reaction field either way. Python `run_tddft(pcm_solvation=)`. |
 
 ## `[optimize]`
 
@@ -506,7 +507,7 @@ Read when `task = "md"`, and required by it: Born-Oppenheimer molecular dynamics
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
-| `budget_gb` | float | auto | finite and > 0 | Precedence: this key, then `FERRIC_MEM_BUDGET_GB`, then the legacy `FERRIC_OOC_BUDGET_GB`/`FERRIC_ERI3_BUDGET_GB`, then 0.8 × available RAM, then 2 GiB. Available RAM is the smaller of `MemAvailable` (read after the process returns its free heap to the system, so a second solve in one process sees the same budget) and, on Linux, the tightest cgroup level's `min(memory.max, memory.high)` less what other processes hold there; under MPI the auto budget is divided among the node's ranks. A set value is per rank, and the run warns when it times the node's ranks exceeds the node's RAM. A value of 0, a negative value or NaN is an error; omit the key for auto. It bounds the ledgered allocations, not total process memory. An in-memory three-index tier is taken only when it fits both the budget and what the shared pool has free; a raw tensor or band that ends up spilled or recomputed is recorded as a `three_index_tier_drop` note in the run log. |
+| `budget_gb` | float | auto | finite and > 0 | Precedence: this key, then `FERRIC_MEM_BUDGET_GB`, then the legacy `FERRIC_OOC_BUDGET_GB`/`FERRIC_ERI3_BUDGET_GB`, then 0.8 × available RAM, then 2 GiB. Available RAM is the smaller of `MemAvailable` (read after the process returns its free heap to the system, so a second solve in one process sees the same budget) and, on Linux, the tightest cgroup level's `min(memory.max, memory.high)` less what other processes hold there; under MPI the auto budget is divided among the node's ranks. A set value is per rank, and the run warns when it times the node's ranks exceeds the node's RAM. A value of 0, a negative value or NaN is an error; omit the key for auto. It bounds the ledgered allocations, not total process memory. An in-memory three-index tier is taken only when it fits both the budget and what the shared pool has free; a raw tensor or band that ends up spilled or recomputed is recorded as a `three_index_tier_drop` note in the run log. On `tda` / `tddft` it bounds the dense `(ia, jb)` matrices or the Davidson subspace, the RI 3-index build and the f_xc grid values, and the run is refused with a per-term breakdown before the first large allocation; the printout's `declared memory peak` line reports what was ledgered, measured at 1.5 to 3.0 times below peak RSS (see [RPA/GW § TDDFT](../methods/rpa-gw.md)). |
 | `three_index_budget_gb` | float | — | | Deprecated alias. `budget_gb` wins if both are set. |
 
 ## `[parallel]`
@@ -639,8 +640,10 @@ Voorhis coupling of two diabats (`cdft_coupling`) is Python only.
 ## `[pcm]`
 
 IEF-PCM implicit solvent (`ferric-pcm`). Absent means vacuum. Honoured on
-`task = "energy"` by `rhf`, `uhf`, `rohf`, `ksdft` and `pdep-rpa` (for
-`pdep-rpa` the RPA correlation is evaluated on the solvated reference), and on
+`task = "energy"` by `rhf`, `uhf`, `rohf`, `ksdft`, `pdep-rpa` (for
+`pdep-rpa` the RPA correlation is evaluated on the solvated reference), `tda`
+and `tddft` (the solvated reference plus the linear-response PCM term in A and
+B; see `[tddft] pcm_solvation`), and on
 `task = "optimize"` by `rhf`, `uhf`, `rohf` and `ksdft` (their gradients carry
 the analytic IEF-PCM term). Any other kind, any other task (`frequencies`:
 there is no PCM Hessian), `[cosmo]` in the same file, or `pdep-rpa` with
@@ -653,13 +656,17 @@ table and checks are shared with Python `run_rhf(solvent=...)`. See
 | `epsilon` | float | — | finite and > 1 | Dielectric constant. Give exactly one of `epsilon` and `solvent`. |
 | `solvent` | string | — | `water` (78.4) `dmso` (46.7) `methanol` (32.6) `ethanol` (24.9) `acetone` (20.7) `dichloromethane`/`dcm` (8.93) `thf` (7.43) `chloroform` (4.71) `toluene` (2.38) `hexane` (1.88), case-insensitive | Dielectric constants at 298 K. An unknown name is an error. |
 | `lebedev_order` | integer | `110` | `6` `14` `26` `38` `50` `86` `110` `146` `170` `194` `302` `350` `434` `590` `770` `974` `1202` `1454` `1730` `2030` `2354` `2702` `3074` `3470` `3890` `4334` `4802` `5294` `5810` | Tesserae per atomic sphere: every `grid_angular` order except the negative-weight rules 74, 230 and 266. |
+| `eps_optical` | float | n² of a named `solvent` (water 1.3328²; capped at the static ε, so hexane 1.88) | finite, > 1, ≤ the static dielectric | Optical dielectric of the nonequilibrium TDDFT response. Read by `tda` and `tddft` only (an error on any other kind); required there with a numeric `epsilon` unless `[tddft] pcm_solvation = "equilibrium"`, and an error with it. Python `run_tddft(pcm_eps_optical=)`. |
 
 ## `[cosmo]`
 
 Conductor-like implicit solvent, applied to every SCF variant. It cannot be
 combined with `[pcm]`. `task = "energy"` only: COSMO has no analytic
 gradient, so `task = "optimize"` and `task = "frequencies"` with `[cosmo]` are
-errors. Use `[pcm]` (which has a gradient) for optimization.
+errors. Use `[pcm]` (which has a gradient) for optimization. `kind = "tda"`
+and `"tddft"` refuse it: the linear-response matrices carry no COSMO response
+term (use `[pcm]`, which has one). Fixed charges (`[external_potential]`,
+`[qmmm]`) need none and run with them.
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
@@ -678,7 +685,11 @@ charge is an error.
 | `point_charges` | array of `{ q, x, y, z, width }` | `[]` | q in e; x, y, z in **Bohr**; `width` in **Bohr**, finite and > 0 | Written as `[[external_potential.point_charges]]` tables. `width` is optional: with it the charge is Gaussian-smeared, density ∝ exp(−r²/width²) and potential q·erf(r/width)/r (the Python `smeared_charges=`); without it the charge is a point. See `examples/water-rhf-smeared-charge.toml`. The order of the list changes the one-electron potential only by summation roundoff (reordering 6458 charges: 3e-15 to 1e-14 relative) and ferric does not reorder it; a different SCF iteration count was seen only for the closed-shell direct-J/K path, on rc7 and, on main, with `FERRIC_SCF_INCREMENTAL=1` below the incremental noise floor (see Sharp bits, "`energy_conv` is a sanity bound"). |
 | `field` | `[Ex, Ey, Ez]` | none | atomic units | Uniform electric field. |
 
-With both empty, the run is identical to a vacuum run.
+With both empty, the run is identical to a vacuum run. On `kind = "tda"`
+and `"tddft"` the charges enter the reference SCF; the response matrices
+have no core-Hamiltonian term and are unchanged (PySCF `qmmm.mm_charge`
+anchors on the [validation page](./validation.md#anchors), point and smeared
+charges; the `field` is not anchored for these kinds).
 
 ## `[cell]`
 

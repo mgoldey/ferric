@@ -2364,6 +2364,49 @@ CASES = [
         ],
     ),
     (
+        "tddft_pcm_sympy.py",
+        10,
+        [
+            ("    return 0.5 * (q + q.T)\n", "    return q\n", "[FAIL] P4a"),
+            (
+                'return 2.0 if spin == "singlet" else 0.0',
+                'return 1.0 if spin == "singlet" else 0.0',
+                "[FAIL] P4b",
+            ),
+            (
+                'return 2.0 if spin == "singlet" else 0.0',
+                'return 2.0 if spin == "singlet" else 2.0',
+                "[FAIL] P2",
+            ),
+            (
+                "np.block([[li.T @ q @ lj for lj in ls] for li in ls])",
+                "np.block([[li.T @ q @ lj if li is lj else 0 * (li.T @ q @ lj) for lj in ls] for li in ls])",
+                "[FAIL] P5",
+            ),
+        ],
+    ),
+    (
+        "srsh_sympy.py",
+        10,
+        [
+            (
+                "    return [alpha + beta, -beta, omega]\n",
+                "    return [alpha + beta, beta, omega]\n",
+                "[FAIL] S1",
+            ),
+            (
+                "    return (1 - a) * e_pbe - b * e_sr\n",
+                "    return (1 - a) * e_pbe\n",
+                "[FAIL] S2",
+            ),
+            (
+                "    values = list(applied) if applied is not None else list(DEFAULTS)\n",
+                "    values = list(DEFAULTS)\n",
+                "[FAIL] S4",
+            ),
+        ],
+    ),
+    (
         "tddft_response_sympy.py",
         10,
         [

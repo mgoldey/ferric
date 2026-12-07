@@ -3807,6 +3807,7 @@ impl RhfState {
             &[nocc],
         );
         Ok(ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::Restricted,
             energy,
@@ -3850,6 +3851,7 @@ impl RhfState {
     ) -> ScfResult {
         let d = &self.d;
         ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::Restricted,
             energy,

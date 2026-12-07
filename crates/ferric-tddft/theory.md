@@ -13,3 +13,4 @@ The derivations, proofs and measurements for `ferric-tddft` are in the ferric bo
 | Range-separated hybrids | `rsh` | [`book/src/19-tddft/04-rsh.md`](../../book/src/19-tddft/04-rsh.md) | `scripts/tddft_response_sympy.py` | `td.rsh.split` |
 | Triplets | `triplets` | [`book/src/19-tddft/05-triplets.md`](../../book/src/19-tddft/05-triplets.md) | `scripts/tddft_response_sympy.py` | `td.triplet.blocks` |
 | Unrestricted references and $\langle S^2\rangle$ | `unrestricted` | [`book/src/19-tddft/06-unrestricted.md`](../../book/src/19-tddft/06-unrestricted.md) | `scripts/tddft_response_sympy.py` | `td.s2.per-root`, `td.unrestricted.matrices` |
+| Implicit solvation in the response | `td-pcm` | [`book/src/19-tddft/07-pcm.md`](../../book/src/19-tddft/07-pcm.md) | `scripts/tddft_pcm_sympy.py` | `td.pcm.kernel` |

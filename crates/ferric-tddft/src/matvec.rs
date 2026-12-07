@@ -67,6 +67,8 @@ pub(crate) struct ResponseOperator<'a> {
     pub(crate) long_range: Option<(ExchangeTensors<'a>, f64)>,
     /// `None` for an HF reference.
     pub(crate) fxc: Option<SingletOvFxc>,
+    /// The PCM response term, scaled by `c_j` like `J` (`None`: vacuum).
+    pub(crate) pcm: Option<&'a crate::pcm::PcmKernel>,
 }
 
 /// Which exchange contractions to form.
@@ -215,6 +217,9 @@ impl ResponseOperator<'_> {
                 self.c_j,
                 &acc.time("product: RI Coulomb", || self.coulomb(x)),
             );
+            if let Some(p) = self.pcm {
+                y.scaled_add(self.c_j, &acc.time("product: PCM", || p.apply(x)));
+            }
         }
         let want = Want { a: true, b: false };
         if self.c_hf != 0.0 {
@@ -245,6 +250,9 @@ impl ResponseOperator<'_> {
                 2.0 * self.c_j,
                 &acc.time("product: RI Coulomb", || self.coulomb(x)),
             );
+            if let Some(pk) = self.pcm {
+                p.scaled_add(2.0 * self.c_j, &acc.time("product: PCM", || pk.apply(x)));
+            }
         }
         let want = Want { a: true, b: true };
         if self.c_hf != 0.0 {

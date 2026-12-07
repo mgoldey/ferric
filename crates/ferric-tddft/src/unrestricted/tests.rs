@@ -348,6 +348,7 @@ fn closed_shell_through_the_unrestricted_route_is_singlets_plus_triplets() {
             &u.ri,
             u.mix,
             fxc.as_ref(),
+            None,
         )
         .unwrap();
         let b_u = m.b.as_ref().unwrap();
@@ -524,13 +525,14 @@ fn matrix_free_products_equal_the_dense_matrices() {
             &u.ri,
             u.mix,
             fxc().as_ref(),
+            None,
         )
         .unwrap();
         let b = m.b.unwrap();
         let k_max = fxc().map_or(0.0, |f| maxabs(&f.apply(&Array2::eye(f.dim()))));
         let bar = ri_bar(&u.ri[0], u.mix, 2.0).max(ri_bar(&u.ri[1], u.mix, 2.0))
             + 2.0 * ferric_dft::lr_kernel::FXC_BLOCK_ASYMMETRY_TOL * k_max;
-        let op = u_operator(&u.sp, &c.scf, &u.ri, u.mix, fxc());
+        let op = u_operator(&u.sp, &c.scf, &u.ri, u.mix, fxc(), None);
         let eye = Array2::<f64>::eye(u.sp.dim());
         let mut acc = PhaseAccumulator::new();
         let a_mf = op.apply_a(&eye, &mut acc).unwrap();
@@ -569,10 +571,11 @@ fn davidson_roots_equal_the_dense_roots() {
             &u.ri,
             u.mix,
             fxc().as_ref(),
+            None,
         )
         .unwrap();
         let b = m.b.unwrap();
-        let op = u_operator(&u.sp, &c.scf, &u.ri, u.mix, fxc());
+        let op = u_operator(&u.sp, &c.scf, &u.ri, u.mix, fxc(), None);
         let eye = Array2::<f64>::eye(u.sp.dim());
         let mut acc = PhaseAccumulator::new();
         let a_mf = op.apply_a(&eye, &mut acc).unwrap();
@@ -689,7 +692,19 @@ fn dense_roots(
         ..u.cfg.clone()
     };
     let mut acc = PhaseAccumulator::new();
-    let r = solve_dense_u(&cfg, &u.sp, &c.scf, &u.ri, u.mix, Some(fxc), &mut acc).unwrap();
+    let r = solve_dense_u(
+        &cfg,
+        &u.sp,
+        &c.scf,
+        &u.ri,
+        u.mix,
+        KernelTerms {
+            fxc: Some(fxc),
+            pcm: None,
+        },
+        &mut acc,
+    )
+    .unwrap();
     let (osc, _) = transition_properties(&c.obs, &u.sp, &r.roots).unwrap();
     (r.roots.omega, osc)
 }

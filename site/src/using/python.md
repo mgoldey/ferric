@@ -395,6 +395,17 @@ as `response-grid`. With no
 methods match PySCF `TDA`/`TDDFT` to 1e-3 eV on the systems listed in
 [Capabilities and validation](../reference/validation.md#anchors).
 
+`point_charges=[(q, x, y, z), ...]` and `smeared_charges=[(q, x, y, z, width), ...]`
+(Bohr, as in `run_rhf`) embed the molecule in fixed classical charges: they
+enter the reference SCF, and the roots carry the field's electrochromic
+shift. An empty list is the vacuum run.
+
+`solvent="water"` (or a dielectric constant) adds IEF-PCM to the reference SCF
+and to the response: the nonequilibrium term at the optical dielectric by
+default (`pcm_eps_optical`, n² for a named solvent), or
+`pcm_solvation="equilibrium"` at the static one. `TddftResult.pcm_solvation`,
+`pcm_epsilon`, `pcm_epsilon_response` and `pcm_n_tesserae` report what ran.
+
 ## Properties and charges
 
 The property functions take the molecule, the basis and a converged

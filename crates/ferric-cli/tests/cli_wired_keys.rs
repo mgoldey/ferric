@@ -285,6 +285,23 @@ fn pcm_is_refused_where_it_is_not_honoured() {
     );
 }
 
+/// `[cosmo]` on `tda`/`tddft` is refused before the SCF. The linear-response
+/// matrices carry no solvent term, so the roots would be those of a solvated
+/// reference under a gas-phase response.
+#[test]
+fn cosmo_is_refused_under_linear_response() {
+    for kind in ["tda", "tddft"] {
+        assert_refused(
+            &format!("cosmo_{kind}"),
+            &body("water.xyz", 1, "sto-3g", kind, "[cosmo]\nepsilon = 78.4\n"),
+            &[
+                "[cosmo] is not supported with method.kind",
+                "no solvent response term",
+            ],
+        );
+    }
+}
+
 /// `task = "optimize"` with `[pcm]` on `rhf` (water/STO-3G): the run
 /// converges, and at the printed geometry the library's solvated analytic
 /// gradient (`restricted_scf_gradient`, PCM term included) is below the

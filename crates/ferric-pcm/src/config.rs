@@ -26,6 +26,41 @@ pub const NAMED_SOLVENTS: &[(&str, f64)] = &[
     ("hexane", 1.88),
 ];
 
+/// Refractive indices `n_D` (20 °C) of the [`NAMED_SOLVENTS`], the source of
+/// the optical dielectric `ε∞ = n²` of a nonequilibrium response
+/// ([`solvent_eps_optical`]). Values: the Minnesota Solvent Descriptor
+/// Database (Winget, Dolney, Giesen, Cramer, Truhlar), the first column of
+/// PySCF `solvent/_solvent_data.py`'s `solvent_db`, which PySCF squares into
+/// `eps_optical` the same way. `"hexane"` is n-hexane.
+pub const NAMED_SOLVENT_REFRACTIVE_INDEX: &[(&str, f64)] = &[
+    ("water", 1.3328),
+    ("dmso", 1.4783),
+    ("methanol", 1.3288),
+    ("ethanol", 1.3611),
+    ("acetone", 1.3588),
+    ("dichloromethane", 1.4242),
+    ("dcm", 1.4242),
+    ("thf", 1.4050),
+    ("chloroform", 1.4459),
+    ("toluene", 1.4961),
+    ("hexane", 1.3749),
+];
+
+/// Optical dielectric constant `n²` of a named solvent from
+/// [`NAMED_SOLVENT_REFRACTIVE_INDEX`] (case-insensitive), or `None`, capped
+/// at the solvent's static dielectric from [`NAMED_SOLVENTS`]: the two tables
+/// come from different sources, and for hexane `n² = 1.890` exceeds the
+/// tabulated `ε = 1.88` (a nonpolar solvent has `ε ≈ n²`), so hexane's
+/// optical dielectric is 1.88.
+pub fn solvent_eps_optical(name: &str) -> Option<f64> {
+    let key = name.trim().to_ascii_lowercase();
+    let n2 = NAMED_SOLVENT_REFRACTIVE_INDEX
+        .iter()
+        .find(|(n, _)| *n == key)
+        .map(|(_, n)| n * n)?;
+    Some(solvent_epsilon(name).map_or(n2, |eps| n2.min(eps)))
+}
+
 /// Lebedev orders the PCM cavity (`cavity::build_cavity`) and the
 /// Gaussian-smeared S/D ξ table support: every
 /// [`ferric_quadrature::lebedev::SUPPORTED_ORDERS`] entry except the three
@@ -91,6 +126,31 @@ pub struct PcmConfig {
     /// Not settable from TOML.
     #[serde(skip)]
     pub cavity: Option<Vec<Tessera>>,
+}
+
+impl PcmConfig {
+    /// Whether `other` describes the same solvation model: dielectric, S/D
+    /// formulation, probe and cavity (the explicit tesserae if either has
+    /// them, else `vdw_scale` and `lebedev_order`). Used to check that a
+    /// response calculation sees the cavity its reference was converged in.
+    pub fn same_model(&self, other: &Self) -> bool {
+        let cavity = match (&self.cavity, &other.cavity) {
+            (None, None) => {
+                self.vdw_scale == other.vdw_scale && self.lebedev_order == other.lebedev_order
+            }
+            (Some(a), Some(b)) => {
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(x, y)| {
+                        x.position == y.position && x.area == y.area && x.charge_exp == y.charge_exp
+                    })
+            }
+            _ => false,
+        };
+        cavity
+            && self.epsilon == other.epsilon
+            && self.sd_kind == other.sd_kind
+            && self.probe == other.probe
+    }
 }
 
 /// How the tessera charges couple to the solute's charge density.
@@ -190,7 +250,7 @@ impl PcmConfig {
         Ok(self)
     }
 
-    pub(crate) fn cavity_config(&self) -> CavityConfig {
+    pub fn cavity_config(&self) -> CavityConfig {
         CavityConfig {
             vdw_scale: self.vdw_scale,
             lebedev_order: self.lebedev_order,
@@ -227,6 +287,23 @@ mod tests {
         assert_eq!(c.epsilon, 2.38);
         assert_eq!(c.vdw_scale, w.vdw_scale);
         assert_eq!(c.lebedev_order, w.lebedev_order);
+    }
+
+    /// Catches: a solvent added to one table and not the other, or an
+    /// optical dielectric above the static one.
+    #[test]
+    fn every_named_solvent_has_an_optical_dielectric_at_most_its_static_one() {
+        assert_eq!(NAMED_SOLVENTS.len(), NAMED_SOLVENT_REFRACTIVE_INDEX.len());
+        for (name, eps) in NAMED_SOLVENTS {
+            let opt = solvent_eps_optical(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(
+                opt > 1.0 && opt <= *eps,
+                "{name}: eps_inf {opt} vs eps {eps}"
+            );
+        }
+        assert_eq!(solvent_eps_optical("hexane"), Some(1.88));
+        assert!((solvent_eps_optical(" Water ").unwrap() - 1.776_355_84).abs() < 1e-12);
+        assert!(solvent_eps_optical("watr").is_none());
     }
 
     #[test]

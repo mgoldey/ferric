@@ -1,0 +1,141 @@
+{
+  "row": "cDFT-ET coupling (Wu-Van Voorhis), HAB11 molecular dimers",
+  "distances_A": [
+    3.5,
+    4.0,
+    4.5,
+    5.0
+  ],
+  "systems": {
+    "ethylene": {
+      "method": "MRCI+Q",
+      "hab_meV": [
+        519.2,
+        270.8,
+        137.6,
+        68.5
+      ],
+      "beta_per_A": 2.7
+    },
+    "acetylene": {
+      "method": "MRCI+Q",
+      "hab_meV": [
+        460.7,
+        231.8,
+        114.8,
+        56.6
+      ],
+      "beta_per_A": 2.8
+    },
+    "cyclopropene": {
+      "method": "MRCI+Q",
+      "hab_meV": [
+        536.6,
+        254.0,
+        118.4,
+        54.0
+      ],
+      "beta_per_A": 3.06
+    },
+    "cyclobutadiene": {
+      "method": "MRCI+Q",
+      "hab_meV": [
+        462.7,
+        239.1,
+        121.7,
+        62.2
+      ],
+      "beta_per_A": 2.68
+    },
+    "cyclopentadiene": {
+      "method": "MRCI+Q",
+      "hab_meV": [
+        465.8,
+        234.4,
+        114.3,
+        53.4
+      ],
+      "beta_per_A": 2.89
+    },
+    "furan": {
+      "method": "MRCI+Q",
+      "hab_meV": [
+        440.3,
+        214.9,
+        101.8,
+        46.0
+      ],
+      "beta_per_A": 3.01
+    },
+    "pyrrole": {
+      "method": "MRCI+Q",
+      "hab_meV": [
+        456.3,
+        228.6,
+        111.3,
+        52.2
+      ],
+      "beta_per_A": 2.89
+    },
+    "thiophene": {
+      "method": "NEVPT2",
+      "hab_meV": [
+        449.0,
+        218.9,
+        106.5,
+        54.4
+      ],
+      "beta_per_A": 2.82
+    },
+    "imidazole": {
+      "method": "NEVPT2",
+      "hab_meV": [
+        411.6,
+        202.8,
+        99.1,
+        49.7
+      ],
+      "beta_per_A": 2.82
+    },
+    "phenol": {
+      "method": "NEVPT2",
+      "hab_meV": [
+        375.0,
+        179.6,
+        85.2,
+        41.3
+      ],
+      "beta_per_A": 2.95
+    }
+  },
+  "published_cdft_statistics": {
+    "Kubas2014 (CPMD plane waves, Hirshfeld, abstract)": {
+      "PBE50": {
+        "MRUE_pct": 5.3,
+        "beta_MRUE_pct": 4.3
+      },
+      "PBE": {
+        "MRSE_pct": 38.7
+      }
+    },
+    "arXiv:1909.00093 SI Table S1 (Q-Chem 5.2, Becke, promolecule targets, 6-31+G(d))": {
+      "MURE_pct": {
+        "BLYP": 128.1,
+        "PBE": 109.6,
+        "B3LYP": 72.2,
+        "PBE0": 48.3,
+        "wB97X-D": 12.6,
+        "LRC-wPBEh": 8.5
+      }
+    }
+  },
+  "provenance": {
+    "code": "literature",
+    "source": "Kubas et al., J. Chem. Phys. 140, 104105 (2014), doi:10.1063/1.4867077; values from arXiv:1806.01808 Table I (REF column)",
+    "beta_convention": "|H_ab|(d) = A exp(-beta d / 2), least squares over the four d",
+    "transcription_check": "beta recomputed from |H_ab| equals the table's beta to 0.005/A",
+    "geometry_note": "paper SI geometries NOT used; monomers re-optimized B3LYP/def2-TZVP (ferric), cofacial stacks written by this script",
+    "generator": "scripts/validation/gen_cdft_hab11.py",
+    "git_head": "62b971c1c3eaa1041c8365d6bc6433194c489ee5"
+  }
+}

@@ -52,6 +52,9 @@ pub mod matrices;
 pub mod potential;
 /// Bondi van der Waals radii table.
 pub mod radii;
+/// Linear-response pieces: tessera potentials in an MO pair basis and the
+/// symmetrised response matrix.
+pub mod response;
 /// IEF-PCM linear solve for apparent surface charges.
 pub mod solver;
 
@@ -69,8 +72,12 @@ pub(crate) fn timed<T>(label: &'static str, f: impl FnOnce() -> T) -> T {
 }
 
 pub use cavity::{build_cavity, CavityConfig, Tessera};
-pub use config::{solvent_epsilon, PcmConfig, ProbeKind, NAMED_SOLVENTS, SUPPORTED_LEBEDEV_ORDERS};
+pub use config::{
+    solvent_eps_optical, solvent_epsilon, PcmConfig, ProbeKind, NAMED_SOLVENTS,
+    NAMED_SOLVENT_REFRACTIVE_INDEX, SUPPORTED_LEBEDEV_ORDERS,
+};
 pub use gradient::{pcm_gradient, pcm_gradient_parts, PcmGradient};
+pub use response::tessera_mo_potentials;
 pub use solver::{PcmChargeResult, PcmFactors};
 
 /// Geometry-only PCM state built ONCE before the SCF loop (cavity + S/D/K/R
@@ -93,6 +100,7 @@ pub struct PcmContext {
     r: Array2<f64>,
     factors: PcmFactors,
     probe: ProbeKind,
+    sd_kind: matrices::SdKind,
     /// `(x, y, z, ghost)` of every atom of the molecule this context was
     /// built for; `None` for [`PcmContext::from_tesserae`], which has no
     /// molecule.
@@ -174,6 +182,7 @@ impl PcmContext {
             r,
             factors,
             probe: cfg.probe,
+            sd_kind: cfg.sd_kind,
             geometry: None,
         })
     }

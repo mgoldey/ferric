@@ -959,6 +959,10 @@ pub struct PcmCfg {
     pub solvent: Option<String>,
     /// Lebedev order per atomic sphere. Default 110.
     pub lebedev_order: Option<usize>,
+    /// Optical dielectric constant (`n²`) of the nonequilibrium TDDFT
+    /// response. Read by `tda` / `tddft` only; default `n²` of a named
+    /// `solvent`, required with a numeric `epsilon`.
+    pub eps_optical: Option<f64>,
 }
 
 /// A `FerricError`'s message without the variant's "General error: " prefix.
@@ -3371,6 +3375,25 @@ pub struct TddftCfg {
     /// Spin of the excited states: `"singlet"` (default) or `"triplet"`.
     /// Parsed strictly by [`TddftCfg::spin`].
     pub spin: Option<String>,
+    /// With `[pcm]`: `"nonequilibrium"` (default; the response term at
+    /// `[pcm] eps_optical`) or `"equilibrium"` (at the static dielectric).
+    pub pcm_solvation: Option<String>,
+}
+
+impl Config {
+    /// The TDDFT response's PCM model from `[pcm]` (ground-state `pcm`,
+    /// `solvent`, `eps_optical`) and `[tddft] pcm_solvation`: the rules of
+    /// [`ferric_tddft::TddftPcm::from_settings`], shared with Python.
+    pub fn tddft_pcm(&self, pcm: ferric_pcm::PcmConfig) -> Result<ferric_tddft::TddftPcm, String> {
+        let p = self.pcm.as_ref();
+        ferric_tddft::TddftPcm::from_settings(
+            pcm,
+            p.and_then(|p| p.solvent.as_deref()),
+            p.and_then(|p| p.eps_optical),
+            self.tddft.pcm_solvation.as_deref(),
+        )
+        .map_err(|e| format!("[pcm]/[tddft]: {e}"))
+    }
 }
 
 impl TddftCfg {
@@ -3403,6 +3426,7 @@ impl Default for TddftCfg {
             c_hf: None,
             solver: None,
             spin: None,
+            pcm_solvation: None,
         }
     }
 }
@@ -5507,7 +5531,7 @@ const COSX_GRADIENT_KINDS: &[&str] = &["rhf", "ksdft", "uhf", "rohf"];
 /// RPA correlation evaluated on its orbitals (the same scope as the Python
 /// `run_pdep_rpa(solvent=)`; the correlation itself carries no reaction-field
 /// response term).
-const PCM_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft", "pdep-rpa"];
+const PCM_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft", "pdep-rpa", "tda", "tddft"];
 
 /// The kinds `[scf] relativistic` (X2C-1e) runs with: the SCF energies and
 /// the post-SCF energies that read the reference's orbitals and orbital
@@ -5950,6 +5974,35 @@ impl Config {
                  solvated energy. Use [pcm] (IEF-PCM, which has one; task = \"optimize\"), \
                  or task = \"energy\" with [cosmo]."
             ));
+        }
+
+        // A solvated reference under linear response needs the solvent's own
+        // response term; it is built for IEF-PCM (`[pcm]`), not for COSMO.
+        // Fixed charges (`[external_potential]`, `[qmmm]`) need none.
+        if self.cosmo.is_some() && matches!(kind, "tda" | "tddft") {
+            return Err(format!(
+                "[cosmo] is not supported with method.kind = \"{kind}\": the roots would come \
+                 from a solvated reference with no solvent response term in the linear-response \
+                 matrices. Use [pcm] (IEF-PCM, with its response term); fixed charges in \
+                 [external_potential] or [qmmm] are supported too."
+            ));
+        }
+        let td = matches!(kind, "tda" | "tddft");
+        if self.pcm.as_ref().is_some_and(|p| p.eps_optical.is_some()) && !td {
+            return Err(format!(
+                "[pcm] eps_optical is the optical dielectric of the TDDFT response and is read \
+                 by kind = \"tda\" / \"tddft\" only; kind = \"{kind}\" would ignore it. Remove it."
+            ));
+        }
+        if self.tddft.pcm_solvation.is_some() && !(td && self.pcm.is_some()) {
+            return Err(
+                "[tddft] pcm_solvation needs [pcm] and kind = \"tda\" or \"tddft\"".to_string(),
+            );
+        }
+        if td {
+            if let Some(p) = &self.pcm {
+                self.tddft_pcm(p.to_pcm_config()?)?;
+            }
         }
 
         self.validate_pcm(kind, task)?;

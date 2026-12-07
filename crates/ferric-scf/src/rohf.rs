@@ -1826,6 +1826,7 @@ impl RohfState {
             );
         }
         let result = ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::RestrictedOpen,
             energy,
@@ -2140,6 +2141,7 @@ impl RohfState {
         let (eps_last, c_last) = guard.exit_labels(&c, eps_last, c_last, &inp.env.s);
         let density_total = &d_a + &d_b;
         ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::RestrictedOpen,
             energy: mon.prev_e,

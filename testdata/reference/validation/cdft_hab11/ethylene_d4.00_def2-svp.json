@@ -1,0 +1,140 @@
+{
+  "system": "ethylene_d4.00",
+  "functional": "HYB_GGA_XC_PBE50",
+  "basis": "def2-svp",
+  "fragment_a_atoms": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "targets": {
+    "a": 16.0,
+    "b": 16.0
+  },
+  "state_a": {
+    "E": -156.50060251837075,
+    "lambda": -0.5681200431323973,
+    "N": 15.99999999999997
+  },
+  "state_b": {
+    "E": -156.50060318514227,
+    "lambda": -0.5681187913150898,
+    "N": 15.999999999999993
+  },
+  "s_ab": 0.03246635236059207,
+  "h_ab_hartree": -0.009232108342358124,
+  "abs_h_ab_meV": 251.21846596871492,
+  "mutant_abs_h_ab_meV": {
+    "no_lambda_W_terms": 8038.995689791302,
+    "E_in_place_of_F": 7787.777223822563,
+    "no_orthogonalization": 250.95366561865814
+  },
+  "provenance": {
+    "code": "PySCF (independent Becke cDFT + Wu-Van Voorhis, this script)",
+    "version": "2.15.1",
+    "keywords": {
+      "xc": "HYB_GGA_XC_PBE50",
+      "charge": 1,
+      "multiplicity": 2,
+      "conv_tol": 1e-11,
+      "multiplier_search": "Wu-Van Voorhis: lambda re-solved (brentq, xtol 1e-12) on every iteration's Fock by aufbau occupation of F + lambda W; CDIIS (12) on the constrained Fock; minao guess; converged |dE| < 1e-10, |dD| < 1e-7, |FDS-SDF| < 1e-6"
+    },
+    "grid": {
+      "pyscf_grid_level": 5,
+      "n_points": 360232
+    },
+    "aux_basis": "none",
+    "frozen_core": "none",
+    "scf_convergence": null,
+    "stability": null,
+    "basis": "def2-svp",
+    "basis_json": "crates/ferric-core/src/basis/bundled/def2-svp.json",
+    "basis_sha256": "559cdaf30424e50e3956d0b9defd67f4447a263c04e09c9c9d3f43d5bdd0ecdd",
+    "ecp_json": "none",
+    "ecp_sha256": "none",
+    "geometry_xyz": "testdata/molecules/validation/hab11/ethylene_d4.00.xyz",
+    "geometry_xyz_sha256": "ec7b007b4734688d0ca4672cd683bd1945e4a705d1ef7022108459dbdba3974f",
+    "geometry_bohr": [
+      [
+        "C",
+        -2.365141588729784,
+        0.00012902257215845504,
+        0.003981880123431047
+      ],
+      [
+        "C",
+        2.365141588729784,
+        -0.00012902257215845504,
+        -0.003981880123431047
+      ],
+      [
+        "H",
+        -4.398552574393841,
+        3.2917226722702364,
+        -0.0010207531698248765
+      ],
+      [
+        "H",
+        -4.402628873471269,
+        -3.28874411852028,
+        -0.0010258597925258616
+      ],
+      [
+        "H",
+        4.398547003532713,
+        -3.291733706860548,
+        0.0011185289247570241
+      ],
+      [
+        "H",
+        4.402624123955049,
+        3.288754760293461,
+        0.0011150649918759362
+      ],
+      [
+        "C",
+        -2.365141588729784,
+        0.00012902257215845504,
+        14.288241183578183
+      ],
+      [
+        "C",
+        2.365141588729784,
+        -0.00012902257215845504,
+        14.280277423331318
+      ],
+      [
+        "H",
+        -4.398552574393841,
+        3.2917226722702364,
+        14.283238550284924
+      ],
+      [
+        "H",
+        -4.402628873471269,
+        -3.28874411852028,
+        14.283233443662224
+      ],
+      [
+        "H",
+        4.398547003532713,
+        -3.291733706860548,
+        14.285377832379506
+      ],
+      [
+        "H",
+        4.402624123955049,
+        3.288754760293461,
+        14.285374368446629
+      ]
+    ],
+    "bohr_in_angstrom": 0.52917721092,
+    "generator": "scripts/validation/gen_cdft_hab11.py",
+    "git_head": "62b971c1 base; generator from branch reagents/cdft-hab-validation, run from a file mirror (no checkout) on fractal",
+    "generated_utc": "2026-11-27T10:03:03+00:00",
+    "wall_s": 214.64356565475464
+  }
+}

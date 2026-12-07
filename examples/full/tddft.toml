@@ -147,6 +147,7 @@ xc = "PBE"        # reference functional [minimal input]
 solver = "auto"   # dense | davidson | auto
 spin = "singlet"  # singlet | triplet
 # c_hf: exact-exchange fraction; unset by default: the functional's own fraction
+# pcm_solvation: solvent response: nonequilibrium | equilibrium; not read here: only with [pcm] (default "nonequilibrium")
 
 [memory]
 # budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
