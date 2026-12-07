@@ -173,20 +173,29 @@ def test_rsgdf_hybrid_force_matches_fd(basis):
 
 
 def test_memory_budget_smaller_than_the_retained_objects_is_a_typed_error(basis):
-    # The retained hcore and J/K count against memory_budget_gb; a budget that
-    # covers only them leaves ~1 byte for the derivative, which must fail its
-    # ledger with a typed error instead of running unbounded (budget 0 would
-    # mean "unset"). 1e6 bytes: the energy-only run fits at that budget (it must
-    # SUCCEED, so the failure below is the derivative's, not the SCF build's);
-    # the gradient run has 1e6 minus the retained bytes left and fails on its
-    # first allocation.
-    kw = dict(jk="rsgdf", auxbasis="cc-pvdz-ri", memory_budget_gb=1e6 / 2**30)
-    assert _krks(H2_ATOMS, basis, "PBE", **kw).converged
-    with pytest.raises(
-        (ValueError, RuntimeError),
-        match=r"byte budget\) requires|of the \d+ byte budget",
-    ):
-        _krks(H2_ATOMS, basis, "PBE", with_gradient=True, **kw)
+    # The k fit, the resident XC cache and the retained hcore and J/K count
+    # against memory_budget_gb. 1e6 bytes does not hold them, and the run fails
+    # its ledger with a typed error instead of running unbounded (budget 0 would
+    # mean "unset"), for an energy and a gradient request alike. There is no
+    # budget the energy fits and the gradient does not: the derivative's widths
+    # collapse to their minimum instead of refusing, and measured here the
+    # gradient runs at the smallest budget the energy does (3 484 375 bytes).
+    rsgdf = dict(jk="rsgdf", auxbasis="cc-pvdz-ri")
+    for with_gradient in (False, True):
+        with pytest.raises(
+            (ValueError, RuntimeError),
+            match=r"byte budget\) requires|of the \d+ byte budget",
+        ):
+            _krks(
+                H2_ATOMS,
+                basis,
+                "PBE",
+                with_gradient=with_gradient,
+                memory_budget_gb=1e6 / 2**30,
+                **rsgdf,
+            )
+    kw = dict(memory_budget_gb=8e6 / 2**30, **rsgdf)
+    assert _krks(H2_ATOMS, basis, "PBE", with_gradient=True, **kw).converged
 
 
 def test_refusals_have_exact_wording(basis):
