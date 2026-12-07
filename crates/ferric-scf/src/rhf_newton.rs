@@ -729,7 +729,7 @@ fn triplet_from_response(inp: &RhfNewtonInputs, k: &Array2<f64>, df: &Array2<f64
 /// `jk = None` products of [`hessian_matvec_jk`] /
 /// [`triplet_hessian_matvec_jk`]): the δJ and δK of every `κ` come from ONE
 /// multi-density quartet pass
-/// ([`crate::rhf::build_multi_jk_with_pool_homogeneous`]), so the integrals are
+/// (`crate::rhf::build_multi_jk_with_pool_homogeneous`), so the integrals are
 /// computed once per block instead of once per vector. Each product equals
 /// its single-vector one to the summation order and the screen (the block's
 /// elementwise density max), which bounds every density of the block. An

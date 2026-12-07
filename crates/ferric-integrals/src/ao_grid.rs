@@ -2069,7 +2069,7 @@ struct PlanShell {
 /// coefficient is zero, and evaluate the same exponentials once per column of
 /// a general contraction (`ferric_core::basis` keeps one shell per column,
 /// each with the block's full exponent list). The plan forms each
-/// primitive's coefficients once ([`PrimTerm`], zero coefficients dropped),
+/// primitive's coefficients once (`PrimTerm`, zero coefficients dropped),
 /// evaluates each distinct `(centre, exponent list)`'s exponentials once per
 /// point, and runs the radial contraction over a tile of points.
 ///
@@ -2177,7 +2177,7 @@ impl AoEvalPlan {
     /// Shells in `active` (indices into this plan) that may reach `thresh` in
     /// absolute value at some point of `pts` once scaled by at most `scale`
     /// (`|scale · χ| >= thresh`); the others provably stay below it at every
-    /// point (see [`radial_bound_sums`]). `thresh <= 0` keeps every shell.
+    /// point (see `radial_bound_sums`). `thresh <= 0` keeps every shell.
     pub fn screen_values(&self, pts: &[[f64; 3]], scale: f64, thresh: f64) -> Vec<u32> {
         let all = 0..self.shells.len() as u32;
         if !(thresh > 0.0) || pts.is_empty() {
@@ -2531,7 +2531,7 @@ fn value_bound_beyond(l: i32, terms: impl Iterator<Item = (f64, f64)> + Clone, d
 /// [`eval_shell_and_grad`] computes it, exceeds `thresh`. `INFINITY` says
 /// nothing is known, so the shell is always evaluated.
 ///
-/// Every term of [`value_grad_bound`] is `r^k e^(-a r²)` with `k <= l + 1`, which
+/// Every term of `value_grad_bound` is `r^k e^(-a r²)` with `k <= l + 1`, which
 /// decreases for `r >= √(k / 2a)`. So from `√((l+1) / 2 a_min)` outward the bound
 /// decreases, and a radius at which it is below the target holds for all larger
 /// distances. Below that floor it may still rise, which is why the search never
@@ -2540,7 +2540,7 @@ pub fn shell_screen_radius(sh: &LocatedShell, thresh: f64) -> f64 {
     screen_radius_with(sh, thresh, 1, value_grad_bound)
 }
 
-/// [`shell_screen_radius`] for [`hess_bound`]: beyond it no value, gradient
+/// [`shell_screen_radius`] for `hess_bound`: beyond it no value, gradient
 /// or Hessian component exceeds `thresh`. Its terms reach `r^(l+2)`, hence
 /// the `l + 2` monotonicity floor.
 pub fn shell_screen_radius_hess(sh: &LocatedShell, thresh: f64) -> f64 {

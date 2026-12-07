@@ -212,7 +212,7 @@ impl std::fmt::Display for RsMp2RpaResult {
 /// with the frequency scratch at full width, for the default configuration
 /// ([`RsMp2RpaConfig::default`]: erf, `trunc_thresh = 0`, dense χ₀), whose
 /// dRPA takes the aux-basis log-det route and so holds no static eigensolve
-/// planes ([`scan_drpa_planes`]). A configuration that takes the eigenbasis
+/// planes (`scan_drpa_planes`). A configuration that takes the eigenbasis
 /// route, or terf, is charged by [`scan_charge_for`].
 ///
 /// The driver builds one `RpaIntermediates` at a time and drops it before the

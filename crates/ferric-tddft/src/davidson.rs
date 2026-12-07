@@ -522,7 +522,7 @@ where
 /// argument to the columns of `(A+B) x`, and `delta` is `Δ`).
 ///
 /// Then `(A−B)^½ = Δ^½`, and the Casida problem is the symmetric
-/// `H z = Ω² z`, `H = Δ^½ (A+B) Δ^½`, solved by [`davidson_symmetric`] with
+/// `H z = Ω² z`, `H = Δ^½ (A+B) Δ^½`, solved by `davidson_symmetric` with
 /// one correction per unconverged root (PySCF's `TDDFTNoHybrid`) instead of
 /// the two of [`davidson_casida`], and the preconditioner `Δ²` (H's diagonal
 /// without the coupling). With unit `z`, `X+Y = Ω^{-½} Δ^½ z` carries

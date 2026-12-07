@@ -3162,8 +3162,8 @@ impl RsGdfJ<'_> {
 ///
 /// The SCF hands [`KBuilder::build`] a density only, so the occupied-orbital
 /// route is taken INSIDE `build`: `D` is factored (`D = X₊X₊ᵀ − X₋X₋ᵀ` by an
-/// `nao³` eigh, [`density_factor`]) and `Σ_a (B_a X)(B_a X)ᵀ` is formed
-/// ([`exchange_aux_grouped_factor`], about `nao / r` cheaper for `r` kept
+/// `nao³` eigh, `density_factor`) and `Σ_a (B_a X)(B_a X)ᵀ` is formed
+/// (`exchange_aux_grouped_factor`, about `nao / r` cheaper for `r` kept
 /// columns); a density with no cheap factor takes the density route. The
 /// Madelung term is added from `D` on both routes. Does NOT override
 /// [`KBuilder::build_from_occ`] (the trait default rebuilds `D` and calls

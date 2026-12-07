@@ -228,7 +228,7 @@ pub fn full_rank_dense_static_eigs(
 ///
 /// Memory: one `naux × w` scaled-panel scratch shared by the channels, `w`
 /// chosen so its bytes equal the matvec route's `(nov + naux)·k` panel
-/// scratch at the same budget ([`lanczos_panel_width`], `nov = Σ_c nov_c`,
+/// scratch at the same budget (`lanczos_panel_width`, `nov = Σ_c nov_c`,
 /// the width the operator routes were sized with), so the charge `budget.rs`
 /// makes for this stage holds unchanged; the operator routes' `Vᵀ B`
 /// projections (two of them per node on the Laplace backend) are not formed.

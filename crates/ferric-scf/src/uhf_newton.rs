@@ -423,7 +423,7 @@ pub fn hessian_matvec(
 /// `H·(κ_α, κ_β)` for a block of rotations at once (the Davidson expansion of
 /// a stability analysis): the direct response J/K of every pair come from ONE
 /// multi-density quartet pass
-/// ([`crate::rhf::build_multi_jk_with_pool_homogeneous`]: `J` of each total,
+/// (`crate::rhf::build_multi_jk_with_pool_homogeneous`: `J` of each total,
 /// `K` of each spin), so the integrals are computed once per block instead of
 /// once per vector; each product is otherwise [`hessian_matvec`]'s. Counts
 /// one HVP per pair and one direct build per pass.

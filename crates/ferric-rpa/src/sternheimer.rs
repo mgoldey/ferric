@@ -590,7 +590,7 @@ fn mirror_upper_to_lower(out: &mut Array2<f64>) {
 /// The projections are frequency-independent, so a frequency loop forms them
 /// once and calls this per ω with only the scales (the closed-shell loop's
 /// schedule). Each spin goes through the closed-shell panel loop
-/// ([`accumulate_scaled_projection`]); `rhs_scaled_panel` is `(m, k)` for any
+/// (`accumulate_scaled_projection`); `rhs_scaled_panel` is `(m, k)` for any
 /// `k ≥ 1` (`k ≥ max nov_σ` is one panel per spin) and `chi` is `(m, m)`
 /// scratch for the β block. Summed as `(I + Π_α) + Π_β`, the order of
 /// [`dielectric_matrix_unrestricted`]'s original per-ω form.

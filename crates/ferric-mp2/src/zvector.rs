@@ -513,7 +513,7 @@ pub(crate) fn frozen_core_block(
 ///
 /// The frozen-core energy is defined for any split, but its derivative
 /// carries the core–active response `Imat_kI / (ε_k − ε_I)`
-/// ([`frozen_core_block`]): under a displacement `δR` the canonical frozen
+/// (`frozen_core_block`): under a displacement `δR` the canonical frozen
 /// and active orbitals mix by `x ≈ |∂F_kI/∂R| δR / Δε`, and the gradient
 /// describes the energy only while `x ≪ 1`; past that the frozen orbital
 /// changes identity (a delocalized combination of equivalent cores becomes

@@ -4,7 +4,7 @@
 //! Three pieces, all opt-in from the library's side (a library caller that
 //! sets nothing gets exactly the old behaviour and no files):
 //!
-//! * **Per-step record and last geometry** ([`GeomRestart::last_geometry`],
+//! * **Per-step record and last geometry** (`GeomRestart::last_geometry`,
 //!   `SaddleConfig::last_geometry`, `IrcConfig::last_geometry`). Every point a
 //!   geometry driver evaluates is a `geom_step` record of the JSON run log
 //!   ([`crate::runlog`]; a no-op when no log is installed) carrying the
@@ -14,9 +14,9 @@
 //!   as an XYZ file (Angstrom), atomically, so a killed run always leaves a
 //!   complete, usable last geometry. The CLI sets that path on every
 //!   `task = "optimize"` run.
-//! * **Optimizer resume file** ([`GeomRestart::resume`]): the complete BFGS
+//! * **Optimizer resume file** (`GeomRestart::resume`): the complete BFGS
 //!   state after every step, atomically. A later run with the same identity
-//!   continues from it; see [`OptState`] for what is stored.
+//!   continues from it; see `OptState` for what is stored.
 //! * **Finite-difference Hessian rows**
 //!   ([`crate::frequencies::FrequencyConfig::fd_resume`]): each displaced
 //!   gradient of the `6N` stencil, appended as one checksummed line once it
@@ -26,10 +26,10 @@
 //! # Identity
 //!
 //! A resume file is used only for the calculation that wrote it. The caller
-//! supplies the identity of the surface ([`ResumeSpec::identity`]: in the CLI
+//! supplies the identity of the surface (`ResumeSpec::identity`: in the CLI
 //! the [`ScfIdentity`](crate::checkpoint::ScfIdentity) fields of the starting
 //! (or reference) geometry plus the input's sections, in Python the same plus
-//! the keyword arguments), and the build ([`ResumeSpec::build`]). The driver
+//! the keyword arguments), and the build (`ResumeSpec::build`). The driver
 //! adds what it owns: the atoms, the starting coordinates (bitwise, as a hash
 //! of their bit patterns), and the settings that decide the step sequence
 //! (trust radius, coordinates, initial Hessian, trust rule, SCF warm start) or

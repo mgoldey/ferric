@@ -1115,7 +1115,7 @@ pub(crate) fn preflight_molecular_path(
 /// `RAYON_NUM_THREADS` (the rule `ferric-mp2`'s `NOMINAL_TASK_WORKERS` states;
 /// see the memory note "budget-derived widths must not read the thread
 /// count"). The loop then RUNS at most the admitted width concurrently
-/// ([`map_frequencies`]), so a wider pool cannot spend more than was charged.
+/// (`map_frequencies`), so a wider pool cannot spend more than was charged.
 pub const NOMINAL_FREQUENCY_WORKERS: usize = 8;
 
 /// `f64` elements one in-flight frequency of the SMW dielectric kernels holds

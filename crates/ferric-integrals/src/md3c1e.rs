@@ -803,7 +803,7 @@ impl Md3c1e {
         self.shells[s].l
     }
     /// Primitives of shell `s` with a non-zero contraction coefficient (the
-    /// ones whose primitive pairs survive [`PRIM_SCREEN`]'s `pref = 0` test);
+    /// ones whose primitive pairs survive `PRIM_SCREEN`'s `pref = 0` test);
     /// a diagnostic for primitive-pair work counts.
     pub fn shell_nprim(&self, s: usize) -> usize {
         self.shells[s].coefs.iter().filter(|&&c| c != 0.0).count()

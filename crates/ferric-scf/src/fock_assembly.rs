@@ -922,8 +922,8 @@ fn yield_device_to_k(_df_j: &mut Option<RiJ<'_>>, _df_k: &Option<DfK<'_>>) {}
 
 /// Build the geometry-only SR/LR [`DfK`] fitter pair for a range-separated
 /// hybrid: `(K[erfc(ω)], K[erf(ω)])`. Called once before the SCF loop; only
-/// the D-dependent contraction (see [`subtract_rsh_exchange`]) runs per
-/// iteration. `df_k_aux = None` falls back to [`DEFAULT_JK_AUX`].
+/// the D-dependent contraction (see `subtract_rsh_exchange`) runs per
+/// iteration. `df_k_aux = None` falls back to `DEFAULT_JK_AUX`.
 pub fn build_rsh_dfk_pair<'a>(
     ctx: &'a ParallelContext,
     mol: &Molecule,

@@ -7,11 +7,11 @@
 //! admitted at one thread and refused at six. Project rule: a width or a
 //! verdict derived from the budget never reads the thread count.
 //!
-//! [`WorkerWidth::admit`] instead charges the resident planes plus ONE
+//! `WorkerWidth::admit` instead charges the resident planes plus ONE
 //! worker's scratch as the hard minimum, and derives from what the budget
 //! leaves the widest fan-out it can hold. Both are functions of the problem
 //! size and the budget only. The run then executes at
-//! `min(width, pool size)` workers through [`ordered_waves`], whose results are
+//! `min(width, pool size)` workers through `ordered_waves`, whose results are
 //! consumed in ascending index order, so the answer has the same bits at any
 //! width and any pool size.
 

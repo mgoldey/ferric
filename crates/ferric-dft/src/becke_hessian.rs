@@ -347,13 +347,13 @@ pub fn becke_home_weight_hess_screened(
 /// only the cells that pass its screen (`P_A > CELL_SCREEN · T` and `P_A ≠ 0`).
 /// [`Self::derivs`] instead
 ///
-/// - takes the cell products from [`BeckeTable::cells`]. Each factor there is
+/// - takes the cell products from `BeckeTable::cells`. Each factor there is
 ///   the same expression on the same inputs (`|r − R_X|`, `R_AB` from the same
 ///   squared components, `μ = (r_A − r_B)/R_AB`, the same `a_AB`, `ν` and
 ///   smoothing), multiplied in the same ascending order from `1.0` and with the
 ///   same skipped pairs, so every product has the reference's bits; a cell
 ///   stopped there at an exact zero is `+0.0` in the reference too (the argument
-///   on [`BeckeTable`]), and is skipped by the screen in both;
+///   on `BeckeTable`), and is skipped by the screen in both;
 /// - forms the pair derivatives of only the rows the screen keeps, from the
 ///   per-point `radial(r, R_X)` and the per-molecule `radial(R_B, R_A)`, the
 ///   values the reference recomputes per pair;

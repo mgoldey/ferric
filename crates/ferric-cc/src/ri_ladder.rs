@@ -57,7 +57,7 @@
 //!
 //! # Blocking
 //!
-//! The contraction is pair-packed (see the notes above [`packed_vacbd`]):
+//! The contraction is pair-packed (see the notes above `packed_vacbd`):
 //! `Z` splits into a part symmetric and a part antisymmetric under the pair
 //! swaps, each a GEMM over packed pairs, about a quarter of the unpacked
 //! `no²·nv⁴`. Because `W_abcd = W_badc`, only the rows of pairs `(a, b ≥ a)` of

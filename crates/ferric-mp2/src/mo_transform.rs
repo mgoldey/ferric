@@ -18,11 +18,11 @@
 //! 3. **A charge here would double-count those.**
 //!
 //! Since 2026-12-05 those families build their dressed blocks through
-//! [`DressedRi`], which streams each block out of the AO tensor one aux chunk
+//! `DressedRi`, which streams each block out of the AO tensor one aux chunk
 //! at a time with the canonical streamer's kernels, so the undressed block and
 //! a second full-size dressed copy are never co-resident (the old
 //! `transform_3center` + `dress_3index` pair peaked at `2 x naux*d1*d2*8`).
-//! [`dress_3index`] goes through the same [`dress_flat`]. The Laplace AO/MO
+//! `dress_3index` goes through the same `dress_flat`. The Laplace AO/MO
 //! dressings and the QQR-screened attenuated MP2 keep their own GEMMs: routing
 //! them here was measured (C12/cc-pVDZ Laplace MP2 and SOS-MP2, 2026-12-05) to
 //! change nothing outside noise, so they were left alone.
@@ -168,7 +168,7 @@ fn dress_rows<'a>(
 
 /// `M · X` for a dressing matrix `M` and a flattened `(naux, width)` 3-index
 /// tensor `X` already in memory (an MO block, or the AO tensor itself). See
-/// [`dress_rows`]: triangle-skipping for the Cholesky factor, rayon-parallel,
+/// `dress_rows`: triangle-skipping for the Cholesky factor, rayon-parallel,
 /// thread-count independent.
 pub fn dress_flat(m: &Array2<f64>, x: ArrayView2<'_, f64>) -> Array2<f64> {
     let rows = DressRows::of(m);
@@ -182,9 +182,9 @@ pub fn dress_flat(m: &Array2<f64>, x: ArrayView2<'_, f64>) -> Array2<f64> {
 /// one dense AO 3-index tensor, for every family that holds that tensor
 /// (CC, EOM, FNO, LinLCCD, U-CCSD, MP3, LCCD).
 ///
-/// Each block is MO-transformed and dressed one [`MO_STREAM_CHUNK`]-row aux
+/// Each block is MO-transformed and dressed one `MO_STREAM_CHUNK`-row aux
 /// chunk at a time (the canonical streamer's kernels,
-/// [`crate::rimp2::mo_transform_rows`] and [`DressRows`]), so building a block
+/// `crate::rimp2::mo_transform_rows` and `DressRows`), so building a block
 /// holds the output plus one chunk, never a second full-size copy, and the
 /// dressing skips the zero triangle of `L⁻¹`. Drop this value to free the AO
 /// tensor.

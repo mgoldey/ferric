@@ -581,7 +581,7 @@ pub(crate) fn with_kept_raw<T>(config: &RhfConfig, f: impl FnOnce() -> T) -> T {
     with_kept(config.raw_handoff.as_ref(), f)
 }
 
-/// [`with_kept_raw`] for a driver that holds the hand-off itself rather than
+/// `with_kept_raw` for a driver that holds the hand-off itself rather than
 /// the config (a correlated gradient whose reference SCF it solved with
 /// [`with_fresh_handoff`]). The kept tensor serves the first fitted J/K
 /// set-up or pass in `f` that matches it

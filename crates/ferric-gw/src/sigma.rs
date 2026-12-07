@@ -55,7 +55,7 @@ use ferric_scf::ScfResult;
 /// (`par_iter().map().collect()`, no reduction), so running the same closure
 /// on FEWER workers produces the SAME values in the SAME order while holding
 /// only `width` workers' scratch. The gate therefore takes the WIDEST worker
-/// count whose scratch fits ([`run_qp_sweep`] runs it on a local pool of that
+/// count whose scratch fits (`run_qp_sweep` runs it on a local pool of that
 /// width), down to one worker; it used to fall straight to serial whenever the
 /// full width did not fit.
 ///

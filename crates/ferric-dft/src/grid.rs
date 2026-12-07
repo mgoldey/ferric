@@ -815,7 +815,7 @@ fn count_points_surviving_cut(
 ///
 /// `weight1` is a `Vec<Vec<[f64; 3]>>`, one heap allocation per grid point,
 /// and the plan counts the headers as the real cost they are. The production
-/// KS gradient does not call this: it holds a [`ResponseGrid`] and forms each
+/// KS gradient does not call this: it holds a `ResponseGrid` and forms each
 /// batch's rows when the batch runs, so no `weight1` is resident there. This
 /// whole-grid form serves the COSX gradient and the dense reference paths.
 pub fn build_atomic_grid_with_response(

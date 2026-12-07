@@ -5519,7 +5519,7 @@ pub fn build_multi_jk(
 /// [`build_multi_jk`] on the Schwarz bounds of `op` it computes first (the
 /// Python `AoIntegrals.jk` stack path). The bounds are rank-local, so a
 /// failure there is cast in the build's first vote
-/// ([`crate::direct_jk::gc_rotation::fail_first_vote`]): no rank leaves while
+/// (`crate::direct_jk::gc_rotation::fail_first_vote`): no rank leaves while
 /// the others wait in it. The fault-injection site is
 /// [`crate::rank_agree::stage::MULTI_JK_SCHWARZ`].
 pub fn build_multi_jk_screened(

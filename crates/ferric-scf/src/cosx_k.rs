@@ -100,7 +100,7 @@
 //! The kept set differs from the parent's, so the result agrees with the
 //! parent build to the screen's precision, not bitwise; the factor makes the
 //! rotated screen no looser than the parent one on every system measured
-//! ([`COSX_ROT_SCREEN_FACTOR`]). Both transforms are fixed serial
+//! (`COSX_ROT_SCREEN_FACTOR`). Both transforms are fixed serial
 //! loops (bitwise across pool sizes); a basis with nothing to rotate keeps
 //! the parent kernel bit for bit.
 //!

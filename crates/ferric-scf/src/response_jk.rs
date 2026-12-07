@@ -521,7 +521,7 @@ fn signed_channels(d: &Array2<f64>, weight: f64) -> Result<Vec<(Array2<f64>, f64
 ///
 /// `B(d1, d2) = Q(u) − Q(v)` with `u = (d1 + d2)/2`, `v = (d1 − d2)/2`, and
 /// each `∂Q` is the RI-J / RI-K gradient of [`crate::df_gradient`]
-/// ([`df_jk_gradient_at_precision`], the route's RI-J precision). The
+/// (`df_jk_gradient_at_precision`, the route's RI-J precision). The
 /// exchange channels of `u` and `v` share one three-centre pass; the Coulomb
 /// part of `v` is a second, J-only pass. Derivation:
 /// `book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-fitted-ri-jk-reference`.

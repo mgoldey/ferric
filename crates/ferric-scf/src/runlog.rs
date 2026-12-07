@@ -28,8 +28,8 @@
 //! # Earlier runs are kept
 //!
 //! A second run with the same log path does not truncate the first one's log
-//! (a killed job's log is often its only record): [`init`] moves it to
-//! `<path>.1`, `<path>.2`, ... ([`rotated_path`], higher is newer), so the
+//! (a killed job's log is often its only record): `init` moves it to
+//! `<path>.1`, `<path>.2`, ... (`rotated_path`, higher is newer), so the
 //! fixed path always holds the newest run. Records are flushed per line and
 //! fsynced at a converged SCF ladder rung and at `run_end`.
 //!

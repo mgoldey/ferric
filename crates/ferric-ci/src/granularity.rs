@@ -10,7 +10,7 @@
 //! threads than on 1 (perf batch 2026-12-05,
 //! `scripts/queue/out/perf-2026-12-05/fix-cigran/`).
 //!
-//! [`run`] gives each region kind ([`Region`]) a minimum estimated work
+//! `run` gives each region kind (`Region`) a minimum estimated work
 //! below which the region runs on the calling thread. It caps the split
 //! length of the region's indexed iterator at its full length
 //! (`with_min_len(len)`), so rayon never splits it: no job is queued and no
@@ -25,7 +25,7 @@
 //! schedules produce identical bits at every thread count
 //! (`tests/granularity_bitwise.rs`).
 //!
-//! [`raise_blas`] is the BLAS counterpart: a raised serial-section BLAS
+//! `raise_blas` is the BLAS counterpart: a raised serial-section BLAS
 //! scope (`with_blas_threads`) restarts OpenBLAS's thread server on entry
 //! and parks it on exit, which is pure overhead for a GEMM that OpenBLAS
 //! runs on one thread whatever the count.
