@@ -463,6 +463,33 @@ CASES = [
         ],
     ),
     (
+        "zvector_factored_k_sympy.py",
+        15,
+        [
+            ("    return g + g.T", "    return g", "FAIL [Z1]"),
+            (
+                "return j_ri(bs, d), k_factored(bs, half_transform(bs, c_o), x)",
+                "return j_ri(bs, d), k_factored(bs, half_transform(bs, x), x)",
+                "FAIL [Z2]",
+            ),
+            (
+                "return az2 / 2, scale * jz, scale * kz",
+                "return az2, scale * jz, scale * kz",
+                "FAIL [Z2]",
+            ),
+            (
+                "c_o = c[:, :nocc]  # every occupied orbital (first_occ = 0)",
+                "c_o = c[:, 1 : nocc + 1]  # every occupied orbital (first_occ = 0)",
+                "FAIL [N2]",
+            ),
+            (
+                "c_o = cs[s][:, : noccs[s]]",
+                "c_o = cs[0][:, : noccs[s]]",
+                "FAIL [Z3]",
+            ),
+        ],
+    ),
+    (
         "hf_hessian_sympy.py",
         20,
         [
