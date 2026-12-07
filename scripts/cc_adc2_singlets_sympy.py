@@ -115,9 +115,7 @@ D2SO = (
 T2SO = VA[OC, OC, VI, VI] / D2SO  # MP1 amplitudes t_ij^ab
 
 # ----------------------------------------- determinants as bit strings, N = 4
-DETS = [
-    sum(1 << p for p in occ) for occ in itertools.combinations(range(NSO), NO2)
-]
+DETS = [sum(1 << p for p in occ) for occ in itertools.combinations(range(NSO), NO2)]
 INDEX = {d: k for k, d in enumerate(DETS)}
 NDET = len(DETS)
 REF_DET = (1 << NO2) - 1
@@ -221,9 +219,12 @@ BOV = B[:, :NO, NO:]
 BOO = B[:, :NO, :NO]
 BVV = B[:, NO:, NO:]
 VCS = np.einsum("Pia,Pjb->ijab", BOV, BOV)  # (ia|jb)
-D2CS = EO[:, None, None, None] + EO[None, :, None, None] - EV[None, None, :, None] - EV[
-    None, None, None, :
-]
+D2CS = (
+    EO[:, None, None, None]
+    + EO[None, :, None, None]
+    - EV[None, None, :, None]
+    - EV[None, None, None, :]
+)
 TCS = VCS / D2CS
 THETA = 2.0 * TCS - TCS.transpose(0, 1, 3, 2)  # theta_of
 
@@ -315,8 +316,7 @@ def claim_mp2_energy():
 def claim_cis_limit(u):
     m_cs = matrix_of(lambda x: adc2_m11(x, theta=np.zeros_like(THETA)), (NO, NV))
     cis = np.diag((EV[None, :] - EO[:, None]).ravel()) + (
-        2.0 * VCS.transpose(0, 2, 1, 3)
-        - np.einsum("Pij,Pab->iajb", BOO, BVV)
+        2.0 * VCS.transpose(0, 2, 1, 3) - np.einsum("Pij,Pab->iajb", BOO, BVV)
     ).reshape(NO * NV, NO * NV)
     a_so = block(HAM, S_IDX, S_IDX) - E_REF * np.eye(len(SINGLES))
     err1 = np.abs(m_cs - cis).max()
@@ -374,7 +374,9 @@ def claim_spectrum(m_cs, m_so):
     m21 = matrix_of(adc2_m21, (NO, NV))
     err, roots, _ = compare_spectra(m_cs, m21, G_PAB, m_so)
     ok = err < 1e-10 and len(roots) >= 3
-    check(ok, "spin-orbital-spectrum", f"{len(roots)} singlet roots, max |d| = {err:.1e}")
+    check(
+        ok, "spin-orbital-spectrum", f"{len(roots)} singlet roots, max |d| = {err:.1e}"
+    )
     return ok, roots, m21
 
 

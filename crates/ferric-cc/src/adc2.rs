@@ -195,6 +195,15 @@ pub fn adc2_memory_plan(shape: Adc2Shape, budget_bytes: usize) -> MemoryPlan {
     plan
 }
 
+/// What the memory plan of an [`Adc2Operator`] is charged against.
+#[derive(Debug, Clone, Copy)]
+pub struct Adc2Storage {
+    /// Davidson subspace columns the plan charges (vectors and products each).
+    pub max_space: usize,
+    /// Memory budget override in bytes; `None` takes the process default.
+    pub memory_budget_bytes: Option<usize>,
+}
+
 /// The ADC(2) singlet operator: integrals, MP1 intermediates and the
 /// singles-space products `M11 x` and `M_eff(ω) x`.
 pub struct Adc2Operator {
@@ -223,13 +232,13 @@ struct Folded {
 
 impl Adc2Operator {
     /// Build the operator over the active space `frozen_core..nocc` ×
-    /// virtuals. `max_space` is the Davidson subspace size the plan charges.
+    /// virtuals. `storage` is the Davidson subspace size the plan charges and
+    /// the budget it is checked against.
     ///
     /// # Errors
     ///
     /// A non-restricted reference, an odd electron count, a memory plan that
     /// does not fit, or an integral failure.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         mol: &Molecule,
         obs: &PreparedBasis,
@@ -237,9 +246,12 @@ impl Adc2Operator {
         op: Operator,
         rhf: &ScfResult,
         frozen_core: usize,
-        max_space: usize,
-        memory_budget_bytes: Option<usize>,
+        storage: Adc2Storage,
     ) -> Result<Self, FerricError> {
+        let Adc2Storage {
+            max_space,
+            memory_budget_bytes,
+        } = storage;
         if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
             return Err(FerricError::General(
                 "ADC(2) singlets need a closed-shell RHF reference".into(),
@@ -569,8 +581,10 @@ pub fn adc2_singlets(
         op,
         rhf,
         frozen_core,
-        space,
-        cfg.memory_budget_bytes,
+        Adc2Storage {
+            max_space: space,
+            memory_budget_bytes: cfg.memory_budget_bytes,
+        },
     )?;
     let (no, nv) = opr.sizes();
     let nov = no * nv;

@@ -39,7 +39,7 @@
 //!   term), (2) passes only if the dense side makes the same mistake (it
 //!   builds `G^½` independently), (3) fails.
 
-use ferric_cc::adc2::{adc2_singlets, Adc2Config, Adc2Operator};
+use ferric_cc::adc2::{adc2_singlets, Adc2Config, Adc2Operator, Adc2Storage};
 use ferric_cc::eom_ccsd::EomCcsdOperator;
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -92,8 +92,10 @@ fn operator(c: &Case) -> Adc2Operator {
         Operator::coulomb(),
         &c.rhf,
         0,
-        50,
-        None,
+        Adc2Storage {
+            max_space: 50,
+            memory_budget_bytes: None,
+        },
     )
     .unwrap()
 }
