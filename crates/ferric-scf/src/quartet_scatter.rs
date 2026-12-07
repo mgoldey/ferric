@@ -2344,7 +2344,7 @@ impl<'a> PairSpec<'a> {
     /// Bytes this build holds beyond the legacy digest's: the prepared
     /// density copies and the half accumulators (from the plan, so known
     /// before any is allocated).
-    fn charged_bytes(&self) -> usize {
+    pub(crate) fn charged_bytes(&self) -> usize {
         let own_j = match &self.jd {
             PairJd::Own { src, .. } => PairMat::standard_len(src),
             _ => 0,

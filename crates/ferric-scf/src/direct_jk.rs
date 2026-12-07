@@ -631,10 +631,13 @@ impl Walk<'_> {
     /// The shared-primitive kernel this build runs ([`gc_kernel`]): on a
     /// rotated walk with the pair digest and the Coulomb operator, when the
     /// bounds' setting (agreed across the MPI ranks) is `auto`; `None`
-    /// otherwise.
+    /// otherwise. `beside` is what the build still charges after this (the
+    /// pair digest's `PairSpec::charged_bytes`): the optional kernel data
+    /// is admitted only with room for it (`RotatedJk::kernel_basis`).
     fn kernel(
         &self,
         digest: JkDigest,
+        beside: usize,
     ) -> Result<Option<std::sync::Arc<ferric_integrals::gc_kernel::GcKernelBasis>>, FerricError>
     {
         let Some(r) = self.rot else {
@@ -652,7 +655,7 @@ impl Walk<'_> {
         // reservation is refused runs libint, and so does every other rank
         // (the kernel changes the work list and its striping, which the
         // ranks must share).
-        let kb = r.kernel_basis(ferric_integrals::engine_pool::eri_precision());
+        let kb = r.kernel_basis(ferric_integrals::engine_pool::eri_precision(), beside);
         if !self.ctx.all_true(kb.is_ok(), "gc kernel: the kernel data") {
             eprintln!(
                 "note: direct J/K gc kernel off for this build: {}",
@@ -759,7 +762,9 @@ impl Walk<'_> {
 
         let d_max_shell = build_d_max_shell_spin_sum(self.prep, d_a, d_b);
         let digest = self.agreed_digest()?;
-        let kernel = self.kernel(digest)?;
+        let spec = (digest == JkDigest::Pair)
+            .then(|| PairSpec::uhf(self.prep.nbasis(), dims, d_total, d_a, d_b, sym));
+        let kernel = self.kernel(digest, spec.as_ref().map_or(0, PairSpec::charged_bytes))?;
         let (shell_pairs, partition) = self.screened_bra_pairs(&d_max_shell, kernel.as_deref());
 
         let q_table = &self.bounds.q;
@@ -834,7 +839,8 @@ impl Walk<'_> {
                 .map(|()| [total_j, total_k_a, total_k_b])
             }
             JkDigest::Pair => {
-                let mut spec = PairSpec::uhf(nbf, dims, d_total, d_a, d_b, sym)
+                let mut spec = spec
+                    .expect("planned for the pair digest")
                     .with_gc_kernel(kernel.as_deref());
                 spec.sum_groups(self.ctx, n_groups, band_bytes, None, run)
                     .map(|out| {
@@ -911,7 +917,9 @@ impl Walk<'_> {
         // rayon workers. Shared verbatim with `build_uhf` via
         // `screened_bra_pairs` (which also hoists the engine pool).
         let digest = self.agreed_digest()?;
-        let kernel = self.kernel(digest)?;
+        let spec = (digest == JkDigest::Pair)
+            .then(|| PairSpec::both(self.prep.nbasis(), self.prep.shell_dims(), d, sym));
+        let kernel = self.kernel(digest, spec.as_ref().map_or(0, PairSpec::charged_bytes))?;
         let (shell_pairs, partition) = self.screened_bra_pairs(&d_max_shell, kernel.as_deref());
 
         let q_table = &self.bounds.q;
@@ -999,7 +1007,8 @@ impl Walk<'_> {
             JkDigest::Pair => {
                 // Half partials summed in group order, then `finish` (linear,
                 // so it commutes with the rank reduction below).
-                let mut spec = PairSpec::both(nbf, prep.shell_dims(), d, sym)
+                let mut spec = spec
+                    .expect("planned for the pair digest")
                     .with_gc_kernel(kernel.as_deref());
                 spec.sum_groups(
                     self.ctx,

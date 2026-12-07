@@ -16,8 +16,10 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::ladder::{solve_rhf_with_df_guess, DfGuessResult, DF_GUESS_DEFAULT_AUX};
-use ferric_scf::rhf::RhfConfig;
+use ferric_scf::ladder::{
+    solve_rhf_with_df_guess, with_df_pre_stage_refused, DfGuessResult, DF_GUESS_DEFAULT_AUX,
+};
+use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use std::sync::{Mutex, MutexGuard};
 
@@ -125,8 +127,17 @@ fn a_band_only_the_pool_refuses_runs_the_guess_on_a_spilled_tensor() {
 }
 
 /// A guess that genuinely cannot get its memory gives way, says so in the
-/// result, and reaches the same energy. Reachable through the pool: a pool too
-/// small for even the raw tensor, under a budget that admits it in core.
+/// result, and reaches the same energy.
+///
+/// Reached through `with_df_pre_stage_refused`, not a pool: since the fitted
+/// tiers are admitted against the pool's FREE bytes (8eb6856e9), a pool too
+/// small for the in-core tiers sends the pre-stage to spilled or recomputed
+/// tensors whose charges are soft, so it runs; and a pool too small for
+/// those still leaves the pre-stage running while the exact stage's pair
+/// digest is refused (`admission_is_monotone_in_the_pool_size` records the
+/// sweep). Half the tensor, this test's old pool, failed the guess only
+/// because the unpacked tier then asked the budget alone and was refused by
+/// the pool after admission.
 #[test]
 fn a_memory_failure_of_the_guess_falls_back_to_the_same_energy() {
     let _s = slot();
@@ -134,9 +145,10 @@ fn a_memory_failure_of_the_guess_falls_back_to_the_same_energy() {
     let needed = tensor_bytes(&mol, &prep);
     let ample = run(needed * 4, None).expect("ample");
 
-    let pool = MemoryPool::with_capacity_bytes(needed / 2);
+    let pool = MemoryPool::with_capacity_bytes(needed * 4);
     install_global(pool.clone());
-    let got = run(needed * 4, None).expect("a guess's memory failure must not end the run");
+    let got = with_df_pre_stage_refused(|| run(needed * 4, None))
+        .expect("a guess's memory failure must not end the run");
     assert_eq!(pool.outstanding_bytes(), 0, "the failed stage must release");
     clear_global();
 
@@ -146,6 +158,88 @@ fn a_memory_failure_of_the_guess_falls_back_to_the_same_energy() {
     assert!(!got.df_converged && got.df_energy.is_nan());
     assert!(got.result.converged);
     same_energy(got.result.energy, ample.result.energy);
+}
+
+/// Whether a run under a pool was admitted (`false`: refused for memory).
+fn admitted<T>(got: &Result<T, FerricError>, what: &str, size: usize) -> bool {
+    match got {
+        Ok(_) => true,
+        Err(FerricError::MemoryExhausted(_)) => false,
+        Err(e) => panic!("{what} at {size} B: not a memory refusal: {e}"),
+    }
+}
+
+/// A smaller pool never admits what a larger one refuses, for the exact stage
+/// alone and for the run behind the DF guess, and no admitted run's ledger
+/// peak exceeds its pool.
+///
+/// The defect this pins: the direct J/K build cached the optional
+/// shared-primitive kernel data whenever it fitted, then charged its own pair
+/// digest beside it; at a pool that held the data the digest was refused,
+/// while a smaller pool, too small for the data, ran libint and fitted.
+/// Swept in 1/64ths of the unpacked DF tensor through the band where the
+/// data and the digest compete (refused at 8/64, ran at 4/64 before the fix).
+#[test]
+fn admission_is_monotone_in_the_pool_size() {
+    let _s = slot();
+    let (mol, prep) = water();
+    let needed = tensor_bytes(&mol, &prep);
+    let op = Operator::coulomb();
+    let mut table = Vec::new();
+    let (mut exact_refused, mut guess_refused) = (None, None);
+    for sixty_fourths in (1..=24).rev() {
+        let size = needed * sixty_fourths / 64;
+        let mut row = format!("{sixty_fourths:2}/64");
+        for guess in [false, true] {
+            let pool = MemoryPool::with_capacity_bytes(size);
+            install_global(pool.clone());
+            let got = if guess {
+                run(needed * 4, None).map(|r| r.fallback.is_some())
+            } else {
+                let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+                let mut cfg = RhfConfig::default()
+                    .with_energy_conv(1e-10)
+                    .with_density_conv(1e-8);
+                cfg.three_index_budget_bytes = needed * 4;
+                solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg)
+                    .map(|_| false)
+            };
+            let (peak, outstanding) = (pool.peak_bytes(), pool.outstanding_bytes());
+            clear_global();
+            let what = if guess { "guess run" } else { "exact stage" };
+            assert_eq!(outstanding, 0, "{what} at {size} B: charges must be released");
+            let ok = admitted(&got, what, size);
+            let outcome = match got {
+                Ok(true) => "fell back",
+                Ok(false) => "ran",
+                Err(_) => "refused",
+            };
+            row.push_str(&format!("  {what}: {outcome} (peak {peak} B)"));
+            if ok {
+                assert!(peak <= size, "{what} at {size} B: ledger peak {peak} B");
+            }
+            let first_refused = if guess {
+                &mut guess_refused
+            } else {
+                &mut exact_refused
+            };
+            match (ok, *first_refused) {
+                (false, None) => *first_refused = Some(sixty_fourths),
+                (true, Some(r)) => panic!(
+                    "{what} refused at {r}/64 but ran at {sixty_fourths}/64 of the tensor\n{}",
+                    table.join("\n")
+                ),
+                _ => {}
+            }
+        }
+        table.push(row);
+    }
+    eprintln!("pool sweep (of the unpacked DF tensor):\n{}", table.join("\n"));
+    assert!(
+        exact_refused.is_some() && exact_refused < Some(24),
+        "the sweep must cross the exact stage's refusal (else it proves nothing):\n{}",
+        table.join("\n")
+    );
 }
 
 /// Any other failure of the guess is a real error: a bad aux name must not be
@@ -201,6 +295,15 @@ fn under_mpi_a_memory_failure_of_the_guess_stays_an_error() {
     assert!(
         matches!(got, Err(FerricError::MemoryExhausted(_))),
         "must not fall back alone under MPI: {:?}",
+        got.map(|r| r.fallback)
+    );
+    // The pre-stage's own refusal, wherever the pool would refuse first.
+    let got = with_df_pre_stage_refused(|| {
+        solve_rhf_with_df_guess(&ctx, &mol, &prep, op, &bounds, &cfg, None)
+    });
+    assert!(
+        matches!(got, Err(FerricError::MemoryExhausted(_))),
+        "the pre-stage's refusal must not fall back alone under MPI: {:?}",
         got.map(|r| r.fallback)
     );
 }

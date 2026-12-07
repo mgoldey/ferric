@@ -345,16 +345,41 @@ impl RotatedJk {
     /// operator. Its bytes are charged to the memory pool for as long as it
     /// is cached; a refused reservation is an error (nothing is cached), and
     /// the walk then runs libint (`Walk::kernel`).
-    pub(crate) fn kernel_basis(&self, precision: f64) -> Result<Arc<GcKernelBasis>, FerricError> {
+    ///
+    /// The kernel data is optional and the build's own charges are not, so
+    /// it is held only while `beside` (the bytes the build still charges
+    /// after this call: the pair digest's densities and accumulators) also
+    /// fits what the pool has free beside it. Otherwise the data is refused
+    /// (and a cached copy dropped, releasing its charge), so the walk runs
+    /// libint in the room the data held. Without that, a pool that held the
+    /// data refused the build itself while a SMALLER pool, too small for the
+    /// data, ran it: water/cc-pVDZ RHF, digest refused at a pool of 2/16 of
+    /// the DF tensor after running at 1/16 (`tests/df_guess_memory.rs`,
+    /// `admission_is_monotone_in_the_pool_size`).
+    pub(crate) fn kernel_basis(
+        &self,
+        precision: f64,
+        beside: usize,
+    ) -> Result<Arc<GcKernelBasis>, FerricError> {
         let key = precision.to_bits();
         let lock = || {
             self.kernel
                 .lock()
                 .map_err(|_| FerricError::General("gc kernel: cache lock poisoned".into()))
         };
-        if let Some((k, b, _)) = lock()?.as_ref() {
-            if *k == key {
-                return Ok(b.clone());
+        {
+            let mut g = lock()?;
+            if let Some((k, b, _)) = g.as_ref() {
+                if *k == key {
+                    let b = b.clone();
+                    return match room_beside_kernel(beside) {
+                        Ok(()) => Ok(b),
+                        Err(e) => {
+                            *g = None;
+                            Err(e)
+                        }
+                    };
+                }
             }
         }
         let t0 = std::time::Instant::now();
@@ -363,6 +388,9 @@ impl RotatedJk {
             &format!("direct J/K gc kernel pair data (n={})", self.basis.nbasis()),
             built.bytes(),
         )?;
+        // Checked while the data's charge is held; on refusal `charge`
+        // drops and nothing is cached.
+        room_beside_kernel(beside)?;
         let mut g = lock()?;
         if let Some((k, b, _)) = g.as_ref() {
             if *k == key {
@@ -419,6 +447,17 @@ impl RotatedJk {
             count * n * n * std::mem::size_of::<f64>(),
         )
     }
+}
+
+/// Whether the pool still has `beside` bytes free (a reservation made and
+/// released at once): the build's own charges, checked while the optional
+/// kernel data is held ([`RotatedJk::kernel_basis`]).
+fn room_beside_kernel(beside: usize) -> Result<(), FerricError> {
+    ferric_core::memory::pool::reserve_global(
+        "direct J/K pair-digest charges beside the gc kernel data",
+        beside,
+    )
+    .map(drop)
 }
 
 /// `bytes` charged to the memory pool under `label` while the guard lives,
@@ -939,7 +978,7 @@ mod tests {
             assert_eq!(kb.precision().to_bits(), want.to_bits());
             kb.clone()
         };
-        assert!(Arc::ptr_eq(&first, &r.kernel_basis(want).unwrap()));
+        assert!(Arc::ptr_eq(&first, &r.kernel_basis(want, 0).unwrap()));
     }
 
     #[test]

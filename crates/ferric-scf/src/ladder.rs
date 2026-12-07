@@ -592,6 +592,11 @@ fn with_df_pre_stage<T>(
     }
     let t = ferric_core::timing::Stage::start("scf:df-pre-stage");
     let pre_stage = match start {
+        _ if PRE_STAGE_REFUSED.with(std::cell::Cell::get) => Err(FerricError::MemoryExhausted(
+            "memory pool exhausted: the DF-guess pre-stage was refused by \
+             `with_df_pre_stage_refused` (a test seam)"
+                .into(),
+        )),
         None => run_df_guess_pre_stage(ctx, mol, prep, op, bounds, base, df_aux),
         Some(d) => {
             let mut df_cfg = df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX));
@@ -622,6 +627,36 @@ fn with_df_pre_stage<T>(
         }
         Err(e) => Err(e),
     }
+}
+
+thread_local! {
+    /// [`with_df_pre_stage_refused`]'s switch on this thread.
+    static PRE_STAGE_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with every DF-guess pre-stage started on THIS thread refused as
+/// out of memory before it builds anything, so the fallback arm of
+/// [`solve_rhf_with_df_guess`] (and its siblings) runs. A test seam, not
+/// part of the API.
+///
+/// Why a seam and not a pool: the pre-stage's fitted tensors are admitted
+/// against the pool's free bytes and fall back to spilled or recomputed
+/// tiers whose charges are soft, so a pool small enough to refuse the
+/// pre-stage refuses the exact stage's pair digest first (water/cc-pVDZ,
+/// swept in 1/64ths of the DF tensor, 2026-12-06; `tests/df_guess_memory.rs`).
+/// The arm is still reachable in production: a dressed tensor the pool
+/// refuses whose spill the disk also refuses is `MemoryExhausted`. Restored
+/// when `f` returns or unwinds.
+#[doc(hidden)]
+pub fn with_df_pre_stage_refused<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRE_STAGE_REFUSED.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(PRE_STAGE_REFUSED.with(|c| c.replace(true)));
+    f()
 }
 
 /// Whether `base` already fits both J and K on the pre-stage's auxiliary
