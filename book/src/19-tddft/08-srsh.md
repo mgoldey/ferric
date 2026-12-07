@@ -162,7 +162,7 @@ TDA and Casida singlets, RKS triplets and UKS roots, in vacuum and in IEF-PCM
 | thiophene | def2-TZVP | A, C4, C5 | 4.8e-7 |
 | chlorobenzene | def2-SVPD | A, C3, C6 | 4.8e-7 |
 | thiophene•+ (UKS doublet) | def2-SVPD | A, E1 | 3.9e-7 |
-| CH3Br | def2-TZVP | A, E3 | 3.0e-7 (libxc 7.1.2; see below) |
+| CH3Br | def2-TZVP | A, E3 | 5.4e-8 (PySCF 2.13, libxc 7.0.0; see below) |
 | trans-azobenzene | def2-SVPD | A | 7.2e-8 |
 | 4-amino-4'-nitroazobenzene | def2-SVPD | P | 2.5e-7 |
 
@@ -180,14 +180,16 @@ nonequilibrium PCM, equilibrium TDA, triplet TDA. The certificate grades
 Two findings. **libxc version.** `GGA_X_HJS_PBE` switches to a small-s
 expansion below a reduced-gradient threshold, and the threshold moved between
 libxc 7.0 (s ≈ 4.8e-3, ferric's pinned build) and 7.1 (s ≈ 6.9e-3, PySCF
-2.15's): in the band between them f_xc differs by up to 1e-4 relative. On
-CH3Br/def2-TZVP in vacuum this moves one triplet root by 1.5e-4 eV (point A)
-and others by 1e-5 eV (E3), against the 2e-5 bar. With libxc 7.1.2 loaded into
-ferric the same points agree to 4.6e-8 and 3.0e-7 eV. Every other point
-passes with either build. The bar is not loosened: the reference records its
-libxc version and the test names the mismatch when it fails. Anyone
-comparing SRSH-PBE across codes at the 1e-5 eV level must match the libxc
-release. **HJS-PBE is not the α + β = 0 limit.** libxc's
+2.15's): in the band between them f_xc differs by up to 1e-4 relative. A
+CH3Br/def2-TZVP reference generated with PySCF 2.15 (libxc 7.1.2) therefore
+missed ferric by 1.5e-4 eV on one triplet root against the 2e-5 bar. The
+reference is now generated with PySCF 2.13 (libxc 7.0.0, the release ferric
+pins) and agrees to 3.0e-8 and 5.4e-8 eV at the two points; the other
+references were not affected. The bar is not loosened: each reference
+records its libxc version and the test names the mismatch when it fails.
+Anyone comparing SRSH-PBE across codes at the 1e-5 eV level must match the
+libxc release, and bumping ferric's libxc pin needs the CH3Br reference (and
+the HSE06 SCF references) regenerated together. **HJS-PBE is not the α + β = 0 limit.** libxc's
 `HYB_GGA_XC_HJS_PBE` has the SRSH coefficients at α = 0.25, β = −0.25, but
 builds its full-range semilocal exchange from HJS at ω = 0 instead of PBE;
 the two differ by 3.4e-5 Ha on formaldehyde/6-31G

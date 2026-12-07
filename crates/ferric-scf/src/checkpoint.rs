@@ -333,6 +333,9 @@ impl Checkpoint {
             // Not stored, as `xc`: the core Hamiltonian is part of `identity`
             // (its `relativistic` key).
             relativistic: _,
+            // Not stored: a restored result reports no solvent model, so a
+            // solvent response on it is refused rather than trusted.
+            pcm: _,
             // Not stored; a skip must refuse a state that had these.
             induced_dipoles,
             cosx_final,
@@ -531,6 +534,7 @@ impl Checkpoint {
         } = self.orbitals;
         // A struct literal, so a new ScfResult field must be decided here.
         Ok(ScfResult {
+            pcm: None,
             spin,
             energy,
             density_total,

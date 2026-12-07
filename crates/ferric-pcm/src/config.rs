@@ -128,6 +128,31 @@ pub struct PcmConfig {
     pub cavity: Option<Vec<Tessera>>,
 }
 
+impl PcmConfig {
+    /// Whether `other` describes the same solvation model: dielectric, S/D
+    /// formulation, probe and cavity (the explicit tesserae if either has
+    /// them, else `vdw_scale` and `lebedev_order`). Used to check that a
+    /// response calculation sees the cavity its reference was converged in.
+    pub fn same_model(&self, other: &Self) -> bool {
+        let cavity = match (&self.cavity, &other.cavity) {
+            (None, None) => {
+                self.vdw_scale == other.vdw_scale && self.lebedev_order == other.lebedev_order
+            }
+            (Some(a), Some(b)) => {
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(x, y)| {
+                        x.position == y.position && x.area == y.area && x.charge_exp == y.charge_exp
+                    })
+            }
+            _ => false,
+        };
+        cavity
+            && self.epsilon == other.epsilon
+            && self.sd_kind == other.sd_kind
+            && self.probe == other.probe
+    }
+}
+
 /// How the tessera charges couple to the solute's charge density.
 ///
 /// * [`ProbeKind::Point`]: each tessera is a point charge. The potential at
