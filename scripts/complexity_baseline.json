@@ -33117,7 +33117,7 @@
   },
   "crates/ferric-mp2/src/optimize.rs::warm_start_rimp2_optimization_matches_cold::<anonymous>#1::<anonymous>": {
     "cc": 1.0,
-    "mi": 160.0060069647112
+    "mi": 130.8997789365702
   },
   "crates/ferric-mp2/src/optimize.rs::warm_start_rimp2_optimization_matches_cold::<anonymous>#2": {
     "cc": 1.0,
