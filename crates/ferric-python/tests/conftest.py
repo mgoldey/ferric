@@ -51,6 +51,7 @@ EXTENSION_FREE = frozenset(
         "test_book_build.py",
         "test_select_proofs.py",
         "test_shared_workflows.py",
+        "test_release_notes.py",
         "test_stack_doc.py",
         "test_derivation_scripts.py",
         "test_oomp2_mp3_identities_sympy.py",
