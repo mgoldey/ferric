@@ -120,33 +120,72 @@ fn segmented_basis_is_the_parent_build_bitwise() {
     assert!(k0 == k1, "def2-SVP: max diff {:e}", max_abs_diff(&k0, &k1));
 }
 
-/// Anchor 3: the production screens on rotated shells keep K at least as
-/// close to the unscreened K as on the parent shells, below the screen's
-/// 1e-6 bar (`COSX_DEFAULT_SCREEN_THRESH`'s doc).
+/// Anchor 3: the production screen on rotated shells is no looser than the
+/// parent screen, in `max|ΔK|` AND in the exchange energy `|ΔE_K|`, both
+/// against the unscreened build at a converged RIJCOSX density (of the
+/// parent-screened SCF, so the reference does not depend on the factor).
+/// Two rows of different character from the 2026-12-06 sweep
+/// (`COSX_ROT_SCREEN_FACTOR`'s table): butane / cc-pVDZ, the worst energy
+/// row (parent 2.0e-7 / −1.3e-9 Ha; factor 1: 3.9e-7 / +5.2e-8; 0.3:
+/// 9.1e-8 / +1.7e-8; 0.03: 6.9e-9 / +2.4e-10), and the acetate anion /
+/// cc-pVDZ, where 0.1 still fails (parent 1.1e-7 / −7.6e-10; 0.3: 4.4e-8 /
+/// +8.6e-9; 0.1: 1.2e-8 / +2.0e-9; 0.03: 3.4e-9 / −1.6e-10).
 #[test]
 fn rotated_screen_error_stays_below_the_screen_bar() {
-    let mol = butane();
-    let (k_ref, _) = build(&mol, "cc-pvdz", cfg(GcRotate::Off, false));
-    let (k_off, t_off) = build(&mol, "cc-pvdz", cfg(GcRotate::Off, true));
-    let (k_rot, t_rot) = build(&mol, "cc-pvdz", cfg(GcRotate::Auto, true));
-    let (e_off, e_rot) = (max_abs_diff(&k_off, &k_ref), max_abs_diff(&k_rot, &k_ref));
-    println!(
-        "butane/cc-pVDZ screened: parent err {e_off:.3e} (kept {}), rotated err {e_rot:.3e} (kept {}), \
-         rotated vs parent {:.3e}",
-        t_off.pairs_kept,
-        t_rot.pairs_kept,
-        max_abs_diff(&k_rot, &k_off)
-    );
-    assert!(
-        e_off < 1e-6 && e_rot < 1e-6,
-        "screen error above 1e-6: {e_off:e} / {e_rot:e}"
-    );
-    // The calibration claim of `COSX_ROT_SCREEN_FACTOR`: no looser than the
-    // parent screen (at factor 1 the rotated error was 4.6e-7 here).
-    assert!(
-        e_rot <= e_off,
-        "rotated screen looser than the parent: {e_rot:e} > {e_off:e}"
-    );
+    use ferric_integrals::operator::Operator;
+    use ferric_scf::options::KBuilderKind;
+    use ferric_scf::rhf::{solve_rhf, RhfConfig};
+    use ferric_scf::screening::SchwarzBounds;
+    let acetate = Molecule::parse_xyz(
+        &std::fs::read_to_string(testdata("testdata/molecules/validation/acetate.xyz"))
+            .expect("acetate.xyz"),
+        -1,
+        1,
+    )
+    .expect("acetate");
+    for (label, mol) in [("butane", butane()), ("acetate(-)", acetate)] {
+        let bs = bundled("cc-pvdz").expect("basis");
+        let prep = PreparedBasis::new(&mol, &bs).expect("prep");
+        let ctx = ParallelContext::default();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &prep).expect("schwarz");
+        let mut rc = RhfConfig::default()
+            .with_k_builder(KBuilderKind::Cosx)
+            .with_cosx(cfg(GcRotate::Off, true));
+        rc.df_j_aux = Some("def2-universal-jkfit".into());
+        let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &rc).expect("rhf");
+        let d = r.density_r();
+        let n = prep.nbasis();
+        let kbuild = |c: CosxConfig| {
+            let mut kb = CosxK::new(&ctx, &mol, &prep, c, usize::MAX).expect("CosxK::new");
+            let mut k = Array2::zeros((n, n));
+            kb.build(d, &mut k).expect("build");
+            (k, *kb.last_timings())
+        };
+        let (k_ref, _) = kbuild(cfg(GcRotate::Off, false));
+        let err = |k: &Array2<f64>| {
+            let dk = k - &k_ref;
+            (max_abs(&dk), -0.25 * (d * &dk).sum())
+        };
+        let (k_off, t_off) = kbuild(cfg(GcRotate::Off, true));
+        let (k_rot, t_rot) = kbuild(cfg(GcRotate::Auto, true));
+        let ((m_off, e_off), (m_rot, e_rot)) = (err(&k_off), err(&k_rot));
+        println!(
+            "{label}/cc-pVDZ at the converged density: parent max|dK| {m_off:.3e} dE_K {e_off:+.3e} \
+             (kept {}), rotated max|dK| {m_rot:.3e} dE_K {e_rot:+.3e} (kept {})",
+            t_off.pairs_kept, t_rot.pairs_kept
+        );
+        assert!(m_off < 1e-6 && m_rot < 1e-6, "{label}: screen error above 1e-6");
+        assert!(
+            m_rot <= m_off,
+            "{label}: rotated screen looser than the parent in max|dK|: {m_rot:e} > {m_off:e}"
+        );
+        assert!(
+            e_rot.abs() <= e_off.abs(),
+            "{label}: rotated screen looser than the parent in the exchange energy: \
+             {e_rot:e} vs {e_off:e} Ha"
+        );
+    }
 }
 
 /// Anchor 4: the rotated build is bitwise independent of the pool size.
@@ -330,39 +369,118 @@ fn rotated_pair_bounds_dominate_the_rotated_blocks() {
     assert_eq!(bad_good, 0, "renormalized rotated bound underestimates");
 }
 
-/// Calibration sweep (printed, not asserted): the screened K error against
-/// the unscreened K for the parent shells at the default threshold and the
-/// rotated shells at the default and tighter thresholds (butane/cc-pVDZ,
-/// alkane_6 with `COSX_ROT_SWEEP_HEXANE=1`).
+/// Validation sweep (printed, not asserted) of the rotated pair screen
+/// against the parent one, on one system per invocation:
+///
+/// * `COSX_SWEEP_XYZ` (default butane), `COSX_SWEEP_CHARGE` (default 0),
+///   `COSX_SWEEP_BASIS` (default cc-pVDZ), `COSX_SWEEP_LABEL`;
+/// * `COSX_SWEEP_FACTORS` (default `1,0.3,0.1`): the rotated kernel screens
+///   at `factor · t / ||T||_inf` (`screen_thresh = t · factor /
+///   COSX_ROT_SCREEN_FACTOR`; the screen threshold reaches nothing else);
+/// * `COSX_SWEEP_SCF=1` also runs the RIJCOSX RHF (SCF grid, no final pass)
+///   per variant and reports its energy and iterations against the
+///   unscreened SCF; otherwise the fixed density is a default RIJCOSX SCF's.
+///
+/// Builds use the converged density of the unscreened rotated SCF (or the
+/// default one) and are compared with the unscreened parent build:
+/// `max|ΔK|` and `ΔE_K = -1/4 tr(D ΔK)`.
 #[test]
-#[ignore = "calibration sweep; prints the table the rotated screen threshold is chosen from"]
-fn rotated_screen_threshold_sweep() {
+#[ignore = "validation sweep; prints the table the rotated screen factor is chosen from"]
+fn rotated_screen_validation_sweep() {
+    use ferric_integrals::operator::Operator;
+    use ferric_scf::cosx_k::COSX_ROT_SCREEN_FACTOR;
+    use ferric_scf::options::KBuilderKind;
+    use ferric_scf::rhf::{solve_rhf, RhfConfig};
+    use ferric_scf::screening::SchwarzBounds;
+    let env = |k: &str| std::env::var(k).ok();
+    let xyz = env("COSX_SWEEP_XYZ").unwrap_or_else(|| testdata("testdata/molecules/alkane_4.xyz"));
+    let charge: i32 = env("COSX_SWEEP_CHARGE").map_or(0, |c| c.parse().expect("charge"));
+    let basis = env("COSX_SWEEP_BASIS").unwrap_or_else(|| "cc-pvdz".into());
+    let label = env("COSX_SWEEP_LABEL").unwrap_or_else(|| xyz.clone());
+    let factors: Vec<f64> = env("COSX_SWEEP_FACTORS")
+        .unwrap_or_else(|| "1,0.3,0.1".into())
+        .split(',')
+        .map(|f| f.trim().parse().expect("factor"))
+        .collect();
+    let scf_too = env("COSX_SWEEP_SCF").is_some();
+    let text = std::fs::read_to_string(&xyz).expect("xyz");
+    let mol = Molecule::parse_xyz(&text, charge, 1).expect("molecule");
+    let bs = bundled(&basis).expect("basis");
+    let prep = PreparedBasis::new(&mol, &bs).expect("prep");
+    let ctx = ParallelContext::default();
+    let op = Operator::coulomb();
     let t = CosxConfig::default().screen_thresh.expect("screened");
-    let mut mols = vec![("butane", butane())];
-    if std::env::var("COSX_ROT_SWEEP_HEXANE").is_ok() {
-        mols.push((
-            "hexane",
-            Molecule::load_xyz(&testdata("testdata/molecules/alkane_6.xyz")).expect("alkane_6"),
-        ));
+    let scf = |c: CosxConfig| {
+        let bounds = SchwarzBounds::compute(op, &prep).expect("schwarz");
+        let mut rc = RhfConfig::default()
+            .with_k_builder(KBuilderKind::Cosx)
+            .with_cosx(c);
+        rc.df_j_aux = Some("def2-universal-jkfit".into());
+        rc.max_iter = 40;
+        let t0 = std::time::Instant::now();
+        let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &rc).expect("rhf");
+        (r, t0.elapsed().as_secs_f64())
+    };
+    // (name, config): unscreened reference first.
+    let mut variants = vec![
+        ("unscreened".to_string(), cfg(GcRotate::Auto, false)),
+        ("parent t".to_string(), cfg(GcRotate::Off, true)),
+    ];
+    for &f in &factors {
+        let mut c = cfg(GcRotate::Auto, true);
+        c.screen_thresh = Some(t * f / COSX_ROT_SCREEN_FACTOR);
+        variants.push((format!("rotated f={f}"), c));
     }
-    for (label, mol) in mols {
-        let (k_ref, _) = build(&mol, "cc-pvdz", cfg(GcRotate::Off, false));
-        let (k_off, t_off) = build(&mol, "cc-pvdz", cfg(GcRotate::Off, true));
+    let (r_ref, s_ref) = if scf_too {
+        scf(variants[0].1.clone())
+    } else {
+        scf(cfg(GcRotate::Auto, true))
+    };
+    let d = r_ref.density_r().clone();
+    println!(
+        "SWEEP {label} {basis} nbf {} D from {} SCF: E {:.10} ({} it, {s_ref:.1} s)",
+        prep.nbasis(),
+        if scf_too { "unscreened" } else { "default" },
+        r_ref.energy,
+        r_ref.iterations
+    );
+    let n = prep.nbasis();
+    let kbuild = |c: CosxConfig| {
+        let mut kb = CosxK::new(&ctx, &mol, &prep, c, usize::MAX).expect("CosxK::new");
+        let mut k = Array2::zeros((n, n));
+        kb.build(&d, &mut k).expect("build");
+        (k, *kb.last_timings())
+    };
+    let (k_ref, t_ref) = kbuild(cfg(GcRotate::Off, false));
+    println!(
+        "SWEEP {label} {basis} | variant | max|dK| | dE_K | kept/total | build s | E_scf | dE_scf | iters | scf s"
+    );
+    for (name, c) in variants {
+        let (k, tm) = kbuild(c.clone());
+        let dk = &k - &k_ref;
+        let de_k = -0.25 * (&d * &dk).sum();
+        let scf_cols = if scf_too {
+            let (r, s) = if name == "unscreened" {
+                (r_ref.clone(), s_ref)
+            } else {
+                scf(c)
+            };
+            format!(
+                "{:.10} | {:+.3e} | {}{} | {s:.1}",
+                r.energy,
+                r.energy - r_ref.energy,
+                r.iterations,
+                if r.converged { "" } else { " (NOT converged)" }
+            )
+        } else {
+            "- | - | - | -".into()
+        };
         println!(
-            "{label} parent t={t:.0e}: err {:.3e} kept {}",
-            max_abs_diff(&k_off, &k_ref),
-            t_off.pairs_kept
+            "SWEEP {label} {basis} | {name} | {:.3e} | {de_k:+.3e} | {}/{} | {:.2} | {scf_cols}",
+            max_abs(&dk),
+            tm.pairs_kept,
+            tm.pairs_total.max(t_ref.pairs_total),
+            tm.total_s
         );
-        for f in [1.0, 0.3, 0.1, 0.03, 0.01] {
-            let mut c = cfg(GcRotate::Auto, true);
-            c.screen_thresh = Some(t * f);
-            let (k, tm) = build(&mol, "cc-pvdz", c);
-            println!(
-                "{label} rotated t={:.1e}: err {:.3e} kept {}",
-                t * f,
-                max_abs_diff(&k, &k_ref),
-                tm.pairs_kept
-            );
-        }
     }
 }

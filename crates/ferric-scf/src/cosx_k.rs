@@ -704,22 +704,41 @@ pub const COSX_DEFAULT_SCREEN_THRESH: f64 = 1e-7;
 
 /// Extra factor on the pair-screen threshold when the kernel runs on
 /// contraction-rotated shells (module doc, "Contraction rotation"): the
-/// kernel screens at `COSX_ROT_SCREEN_FACTOR · t / ||T||_inf`. At factor 1
-/// the rotated screen was LOOSER than the parent one on butane, so the
-/// factor is the largest of the sweep (1, 0.3, 0.1, ...) that is no looser
-/// than the parent screen at `t = 1e-7` on every system measured
-/// (cc-pVDZ, 2026-12-06; `tests/cosx_gc_rotation.rs`
-/// `rotated_screen_threshold_sweep`, C12 by the CLI):
+/// kernel screens at `COSX_ROT_SCREEN_FACTOR · t / ||T||_inf`.
 ///
-/// | system | parent `t` | rotated, factor 1 | rotated, factor 0.3 |
-/// |---|---:|---:|---:|
-/// | butane, `max\|ΔK\|` | 9.8e-8 | 4.6e-7 | 4.6e-8 |
-/// | hexane, `max\|ΔK\|` | 5.1e-7 | 4.8e-7 | 1.8e-7 |
-/// | C12H26 RHF, `ΔE` (Ha) | −2.4e-7 | +3.2e-7 | +1.6e-7 |
+/// EMPIRICAL: the largest factor tested that passes, on seven systems.
+/// Why a measured factor and not a derived one: dividing by `||T||_inf`
+/// already gives each `G` element the parent's worst-case bound (`t` per
+/// dropped partner block); what differs is how tight the Hölder bound is on
+/// the rotated shells (fewer primitives), so the rotated screen drops more
+/// blocks near the threshold, and the exchange energy, a signed sum over
+/// all of them, can be looser while every `max|ΔK|` is tighter. The factor
+/// is the largest of the sweep (1, 0.3, 0.1, 0.03, 0.01) that is no looser
+/// than the parent screen at `t = 1e-7` in BOTH `max|ΔK|` and `|ΔE_K|` on
+/// every system measured (2026-12-06, `tests/cosx_gc_rotation.rs`
+/// `rotated_screen_validation_sweep`, converged RIJCOSX densities, errors
+/// against the unscreened build; `max|ΔK|` / `ΔE_K` in Ha):
 ///
-/// (errors against the unscreened build). At 0.3 the C12 kernel costs 6%
-/// more per build than at 1 and still keeps fewer pairs than the parent.
-pub const COSX_ROT_SCREEN_FACTOR: f64 = 0.3;
+/// | system / basis | parent | factor 1 | factor 0.3 | factor 0.03 |
+/// |---|---:|---:|---:|---:|
+/// | butane / cc-pVDZ | 2.0e-7 / −1.3e-9 | 3.9e-7 / +5.2e-8 | 9.1e-8 / +1.7e-8 | 6.9e-9 / +2.4e-10 |
+/// | benzene / cc-pVDZ | 5.2e-7 / −9.5e-9 | 7.1e-7 / −4.2e-8 | 1.3e-7 / −3.8e-8 | 1.1e-8 / −2.1e-10 |
+/// | naphthalene / cc-pVDZ | 1.1e-6 / −2.9e-8 | 7.2e-7 / +9.7e-8 | 3.8e-7 / −3.1e-8 | 4.1e-8 / −2.6e-9 |
+/// | (H2O)6 / cc-pVDZ | 1.1e-6 / +6.3e-9 | 7.0e-7 / +5.9e-8 | 2.3e-7 / −5.3e-9 | 1.2e-8 / −3.9e-10 |
+/// | CCl4 / cc-pVDZ | 6.2e-8 / −4.0e-9 | 9.7e-8 / −2.3e-8 | 4.0e-8 / −5.4e-10 | 8.1e-9 / +3.1e-10 |
+/// | acetate⁻ / cc-pVDZ | 1.1e-7 / −7.6e-10 | 1.4e-7 / −6.2e-10 | 4.4e-8 / +8.6e-9 | 3.4e-9 / −1.6e-10 |
+/// | acetate⁻ / aug-cc-pVDZ | 1.2e-7 / +7.7e-10 | 1.4e-7 / −6.3e-10 | 4.4e-8 / +8.9e-9 | 3.4e-9 / −7.5e-11 |
+/// | acetate⁻ / cc-pVTZ | 3.9e-7 / +3.1e-9 | 2.4e-7 / −4.5e-9 | 4.4e-8 / +6.5e-10 | 4.8e-9 / +7.9e-11 |
+/// | benzene / cc-pVTZ | 8.5e-7 / +4.3e-8 | 5.0e-7 / +1.8e-7 | 2.2e-7 / +1.0e-8 | 8.9e-9 / −4.4e-11 |
+///
+/// 0.3 (the first calibration, on alkanes only) was looser in `ΔE_K` on
+/// five cc-pVDZ rows and 0.1 still on two (butane, acetate). The SCF energy
+/// error equals `ΔE_K` to three digits where both were measured. At 0.03
+/// the rotated kernel still keeps fewer pairs than the parent on every row.
+/// Pinned on butane and acetate⁻ (cc-pVDZ) by
+/// `rotated_screen_error_stays_below_the_screen_bar`; seen to fail there at
+/// factors 1 and 0.3.
+pub const COSX_ROT_SCREEN_FACTOR: f64 = 0.03;
 
 /// Default `CosxConfig::fp64_multiplier` when the CLI enables the router
 /// (`[gpu] precision = "mixed"` with `cosx-kern` allowed). Source: Laqua,
