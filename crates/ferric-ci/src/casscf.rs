@@ -107,7 +107,8 @@ pub struct CasScfConfig {
     /// ([`AhForcing::Quadratic`] by default); unused by BFGS.
     pub ah_forcing: AhForcing,
     /// Second-order check of the converged point
-    /// ([`CasScfStabilityMode::Off`] by default; see
+    /// ([`CasScfStabilityMode::Follow`] by default: a saddle is followed
+    /// down, never returned as converged; see
     /// [`crate::casscf_stability`]).
     pub stability: CasScfStabilityMode,
     /// Contraction rotation of the [`CasScfIntegrals::Direct`] J/K builds
@@ -1099,6 +1100,12 @@ pub fn optimize(
                     }
                     continue;
                 }
+            }
+            // `Follow` never reports a saddle as converged: one still
+            // unstable after `MAX_FOLLOW` steps, or where no step along the
+            // mode lowers the energy, is returned unconverged.
+            if config.stability == CasScfStabilityMode::Follow && unstable {
+                converged = false;
             }
             stability = Some(st);
             break;

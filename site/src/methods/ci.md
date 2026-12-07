@@ -158,16 +158,29 @@ and not only the fixed-RDM orbital block:
 
 | `stability` | Effect |
 |---|---|
-| `"off"` (default) | no check |
-| `"check"` | compute $\lambda_\text{min}$ and record it on the result and in the certificate |
-| `"follow"` | as `"check"`; on a negative $\lambda_\text{min}$, step along its eigenvector (the lower of $\pm 0.3v$) and optimize again, up to 5 times |
+| `"follow"` (default) | as `"check"`; on a negative $\lambda_\text{min}$, step along its eigenvector (the lower of $\pm 0.3v$) and optimize again, up to 5 times; a point still unstable after that is reported unconverged |
+| `"check"` | compute $\lambda_\text{min}$ and record it on the result and in the certificate; a saddle is returned |
+| `"off"` | no check: the result may be a saddle |
 
-The check is off by default because it costs about as much as the CASSCF or
-more. Measured from the CLI phase timings (cc-pVDZ, 3 runs each, shared
-machine): benzene CAS(6,6), 400 determinants, 8.6 s for the check against
-19.0 s for the CASSCF (0.45 times); N2 CAS(10,10), 63,504 determinants,
-35.2 s against 11.1 s (3.2 times). Each of the 100 to 180 Hessian products
-solves one CI linear system, so the cost grows with the determinant count.
+The default follows instabilities because the RHF start is symmetric: the
+orbital gradient along every rotation that mixes irreducible representations
+is exactly zero there, so the optimizer leaves a symmetric saddle only through
+round-off. On water CAS(6,6)/cc-pVDZ the plain optimizer stops at
+$-76.0833414443$ Ha (the C2v-constrained stationary point PySCF also finds
+with symmetry on, $\lambda_\text{min} = -0.045$ Ha) or reaches the minimum
+$-76.1134898595$ Ha (PySCF without symmetry) depending on the build, the
+integral route and the optimizer. `"follow"` reaches the minimum on all four
+routes.
+
+The check costs as much as the CASSCF or more. Measured from the CLI phase
+timings (cc-pVDZ, 6 threads, 2026-12-07; 3 runs for water, 1 for the others):
+water CAS(6,6), 400 determinants, 0.07 s without the check, 0.41 s with it
+(saddle) and 0.81 s following it; water CAS(8,8), 4,900 determinants, 1.7 s
+against 7.1 to 7.6 s; benzene CAS(6,6) above 18 core, 15.7 s against 17.0 s;
+N2 CAS(10,10), 63,504 determinants, 8.3 s against 39.5 s (saddle), and 148 s
+following it (two checks and a second optimization). Each of the 90 to 180
+Hessian products solves one CI linear system, so the cost grows with the
+determinant count.
 
 The verdict is `STABLE`, `UNSTABLE` ($\lambda_\text{min} < -10^{-6}$),
 `MARGINAL` ($|\lambda_\text{min}| \le 10^{-6}$) or `INDETERMINATE` (Davidson

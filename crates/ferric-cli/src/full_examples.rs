@@ -524,7 +524,7 @@ fn keys() -> Vec<Key> {
         key!("cas", "integrals", "auto | direct | dense | ri", |_| s("auto")),
         key!("cas", "integral_thresh", "", |_| Off("only with integrals = \"direct\" (default 1e-12)")),
         key!("cas", "auxbasis", "", |_| Off("only with integrals = \"ri\", where it is required")),
-        key!("cas", "stability", "off | check | follow", |_| s("off")),
+        key!("cas", "stability", "follow | check | off", |_| s("follow")),
         key!("cas", "ci", "the [cas.ci] table below", |_| Off("written as [cas.ci]")),
         key!("cas.ci", "conv_thresh", "CI residual threshold", |_| n("1e-10")),
         key!("cas.ci", "max_subspace", "Davidson subspace before a restart", |_| n("50")),

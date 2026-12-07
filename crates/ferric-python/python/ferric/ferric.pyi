@@ -8558,7 +8558,7 @@ def run_casscf(
     casscf_integral_thresh: float | None = None,
     casscf_optimizer: str = "ah",
     casscf_auxbasis: str | None = None,
-    casscf_stability: str = "off",
+    casscf_stability: str = "follow",
 ) -> CasScfResult:
     """Two-step CASSCF from the canonical exact-J/K RHF orbitals:
     ``n_active`` active orbitals above ``n_core`` doubly occupied ones,
@@ -8585,13 +8585,15 @@ def run_casscf(
     ``"def2-universal-jkfit"``), holding ``naux * nbas^2`` doubles. RI is an
     approximation of the Hamiltonian: the energy differs from the exact one
     by the fitting error, and the certificate records it (``ri``) and is
-    capped to Proven (narrow). ``casscf_stability="check"`` computes the
-    lowest eigenvalue of the CI-relaxed orbital Hessian at the converged
-    point (Davidson, one CI linear solve per product; it costs 0.5 to 3
-    times the CASSCF itself, so the default is ``"off"``); a negative one
-    makes the point a saddle, emits a ``RuntimeWarning`` and caps the
-    certificate to ``"ungraded"``. ``"follow"`` then steps along the
-    negative mode and converges again (at most 5 times)."""
+    capped to Proven (narrow). ``casscf_stability="follow"`` (the
+    default) computes the lowest eigenvalue of the CI-relaxed orbital Hessian
+    at the converged point (Davidson, one CI linear solve per product; 0.5 to 3
+    times the CASSCF itself); at a saddle (a negative eigenvalue) the orbitals
+    step along the negative mode and converge again, and a point still
+    unstable after 5 steps is returned with ``converged=False``.
+    ``"check"`` computes the eigenvalue only: a saddle is returned, emits a
+    ``RuntimeWarning`` and caps the certificate to ``"ungraded"``. ``"off"``
+    skips the check, so the result may be a saddle."""
     ...
 
 class Nevpt2Result:
@@ -8667,7 +8669,7 @@ def run_nevpt2(
     casscf_integral_thresh: float | None = None,
     casscf_optimizer: str = "ah",
     casscf_auxbasis: str | None = None,
-    casscf_stability: str = "off",
+    casscf_stability: str = "follow",
 ) -> Nevpt2Result:
     """Strongly contracted NEVPT2 (Angeli et al., JCP 117, 9138 (2002)) on
     a CASSCF (``reference="casscf"``, the ``run_casscf`` settings) or CAS-CI
