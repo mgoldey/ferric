@@ -6,6 +6,7 @@
 //! were built with the same frozen_core.
 
 use ferric_core::mol::Molecule;
+use crate::GwSystem;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
@@ -230,10 +231,7 @@ pub fn build_full_b(
     memory_budget_bytes: Option<usize>,
 ) -> Result<MoB, FerricError> {
     build_restricted_b(
-        mol,
-        obs,
-        dfbs,
-        op,
+        GwSystem::new(mol, obs, dfbs, op),
         rhf,
         frozen_core,
         memory_budget_bytes,
@@ -250,22 +248,15 @@ pub fn build_full_b(
 /// of `b_full` (and of the projection `m_proj` built from it), with the sums
 /// over `n` along the full second axis. BSE reads every pair and keeps
 /// [`build_full_b`].
-#[allow(clippy::too_many_arguments)]
 pub fn build_window_b(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
+    sys: GwSystem<'_>,
     rhf: &ScfResult,
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
     qp_mos: std::ops::Range<usize>,
 ) -> Result<MoB, FerricError> {
     build_restricted_b(
-        mol,
-        obs,
-        dfbs,
-        op,
+        sys,
         rhf,
         frozen_core,
         memory_budget_bytes,
@@ -273,17 +264,14 @@ pub fn build_window_b(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_restricted_b(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
+    sys: GwSystem<'_>,
     rhf: &ScfResult,
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
     qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<MoB, FerricError> {
+    let GwSystem { mol, obs, dfbs, op } = sys;
     if !matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General(
             "build_full_b: closed-shell only — use build_full_b_spin for U/RO/UKS".into(),
@@ -385,13 +373,24 @@ fn build_full_b_with_mos(
     build_mo_b_from_source(
         &mut ao_src,
         &v_inv_sqrt,
-        c,
-        eps_full,
-        nocc_total,
+        SpinOrbitals {
+            c,
+            eps_full,
+            nocc_total,
+        },
         frozen_core,
         memory_budget_bytes,
         qp_mos,
     )
+}
+
+/// One spin channel's orbitals: every MO coefficient column `c`, every
+/// orbital energy `eps_full`, and the number of occupied MOs `nocc_total`.
+#[derive(Clone, Copy)]
+struct SpinOrbitals<'a> {
+    c: &'a Array2<f64>,
+    eps_full: &'a [f64],
+    nocc_total: usize,
 }
 
 /// Build MoB from an aux-blocked AO source and V^{-1/2}.
@@ -406,17 +405,19 @@ fn build_full_b_with_mos(
 /// to this function's former `(naux, cblk)` column-panel temp at typical
 /// scales — in both cases dwarfed by the one big buffer the guard actually
 /// accounts for) — so the documented peak-memory bound is unchanged.
-#[allow(clippy::too_many_arguments)]
 fn build_mo_b_from_source(
     ao_src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
-    c: &Array2<f64>,
-    eps_full: &[f64],
-    nocc_total: usize,
+    orbitals: SpinOrbitals<'_>,
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
     qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<MoB, FerricError> {
+    let SpinOrbitals {
+        c,
+        eps_full,
+        nocc_total,
+    } = orbitals;
     let nbas = ao_src.nao();
     let nmo = nbas;
     if frozen_core > nocc_total {
@@ -522,10 +523,7 @@ pub fn build_full_b_both_spins(
     memory_budget_bytes: Option<usize>,
 ) -> Result<(MoB, MoB), FerricError> {
     build_b_both_spins(
-        mol,
-        obs,
-        dfbs,
-        op,
+        GwSystem::new(mol, obs, dfbs, op),
         scf,
         frozen_core,
         memory_budget_bytes,
@@ -535,22 +533,15 @@ pub fn build_full_b_both_spins(
 
 /// [`build_full_b_both_spins`] restricted to the rows `qp_mos` (absolute MO
 /// indices, shared by both spins); see [`build_window_b`].
-#[allow(clippy::too_many_arguments)]
 pub fn build_window_b_both_spins(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
+    sys: GwSystem<'_>,
     scf: &ScfResult,
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
     qp_mos: std::ops::Range<usize>,
 ) -> Result<(MoB, MoB), FerricError> {
     build_b_both_spins(
-        mol,
-        obs,
-        dfbs,
-        op,
+        sys,
         scf,
         frozen_core,
         memory_budget_bytes,
@@ -558,17 +549,14 @@ pub fn build_window_b_both_spins(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_b_both_spins(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
+    sys: GwSystem<'_>,
     scf: &ScfResult,
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
     qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<(MoB, MoB), FerricError> {
+    let GwSystem { mol, obs, dfbs, op } = sys;
     if matches!(scf.spin, Spin::Restricted) {
         return Err(FerricError::General(
             "build_full_b_both_spins: not applicable to Restricted results".into(),
@@ -603,9 +591,11 @@ fn build_b_both_spins(
     let mo_b_a = build_mo_b_from_source(
         &mut ao_src,
         &v_inv_sqrt,
-        scf.mos_a(),
-        scf.eps_a(),
-        nocc_a,
+        SpinOrbitals {
+            c: scf.mos_a(),
+            eps_full: scf.eps_a(),
+            nocc_total: nocc_a,
+        },
         frozen_core,
         memory_budget_bytes,
         qp_mos.clone(),
@@ -614,9 +604,11 @@ fn build_b_both_spins(
     let mo_b_b = build_mo_b_from_source(
         &mut ao_src,
         &v_inv_sqrt,
-        mos_b,
-        eps_b_slice,
-        nocc_b,
+        SpinOrbitals {
+            c: mos_b,
+            eps_full: eps_b_slice,
+            nocc_total: nocc_b,
+        },
         frozen_core,
         memory_budget_bytes,
         qp_mos,
@@ -675,9 +667,11 @@ mod tests {
         let full = build_mo_b_from_source(
             &mut src_full,
             &v_inv_sqrt,
-            &c,
-            &eps,
-            nocc_total,
+            SpinOrbitals {
+                c: &c,
+                eps_full: &eps,
+                nocc_total,
+            },
             frozen_core,
             None,
             None,
@@ -691,9 +685,11 @@ mod tests {
         let blocked = build_mo_b_from_source(
             &mut src_tiny,
             &v_inv_sqrt,
-            &c,
-            &eps,
-            nocc_total,
+            SpinOrbitals {
+                c: &c,
+                eps_full: &eps,
+                nocc_total,
+            },
             frozen_core,
             None,
             None,

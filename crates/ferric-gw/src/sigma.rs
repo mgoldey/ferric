@@ -883,14 +883,25 @@ pub(crate) fn solve_qp_for_mo_with(
     let w_nk = screened_elements_timed(m_loc, m_proj, inv_diel_freq);
     solve_qp_from_screened(
         &w_nk,
-        eps_m_mf,
+        QpLevel {
+            eps_m_mf,
+            static_shift,
+        },
         (quad_weights, quad_freqs),
         eps_prop,
         (pade_npts, newton_damp),
         ef,
-        static_shift,
         product,
     )
+}
+
+/// The mean-field side of state `p`'s quasiparticle equation
+/// `E − ε_p − δ_p − Σ_c(E) = 0`: its mean-field energy `ε_p` and the static
+/// shift `δ_p` (Σ_x − v_xc for a KS reference, zero for HF).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QpLevel {
+    pub(crate) eps_m_mf: f64,
+    pub(crate) static_shift: f64,
 }
 
 /// [`solve_qp_for_mo_with`] given the state's screened elements `w_nk`
@@ -899,17 +910,19 @@ pub(crate) fn solve_qp_for_mo_with(
 /// (evGW₀) builds it once per state ([`ScreenedCache`]) and passes it here
 /// every iteration. Bit-identical to [`solve_qp_for_mo_with`], which is this
 /// function after its own `screened_elements`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_qp_from_screened(
     w_nk: &Array2<f64>,
-    eps_m_mf: f64,
+    level: QpLevel,
     (quad_weights, quad_freqs): (&[f64], &[f64]),
     eps_prop: &[f64],
     (pade_npts, newton_damp): (usize, f64),
     ef: f64,
-    static_shift: f64,
     product: Option<&ProductQuadrature>,
 ) -> Result<(f64, f64, f64, bool), FerricError> {
+    let QpLevel {
+        eps_m_mf,
+        static_shift,
+    } = level;
     // Padé analytic-continuation nodes, matching PySCF gw_ac.
     //
     // Σc(z) is analytic (closed-form ω-integral over the PDEP quadrature, see
@@ -1214,19 +1227,15 @@ pub fn run_evgw0(
     gw_cfg: &GwConfig,
     vxc_diag: Option<&Array1<f64>>,
 ) -> Result<GwResult, FerricError> {
-    run_evgw0_impl(
-        mol, rhf, mo_b, v_dressed, pdep, qp_range, gw_cfg, vxc_diag, true,
-    )
+    let _ = (mol, rhf);
+    run_evgw0_impl(mo_b, v_dressed, pdep, qp_range, gw_cfg, vxc_diag, true)
 }
 
 /// [`run_evgw0`]; `cache_screened = false` rebuilds every state's screened
 /// elements at every outer iteration (the path before [`ScreenedCache`], and
 /// the fallback when the pool declines the cache), kept so a test can hold
 /// the cached loop to it bit for bit.
-#[allow(clippy::too_many_arguments)]
 fn run_evgw0_impl(
-    mol: &Molecule,
-    rhf: &ScfResult,
     mo_b: &MoB,
     v_dressed: &Array2<f64>,
     pdep: PdepRpaResult,
@@ -1235,7 +1244,6 @@ fn run_evgw0_impl(
     vxc_diag: Option<&Array1<f64>>,
     cache_screened: bool,
 ) -> Result<GwResult, FerricError> {
-    let _ = (mol, rhf);
     let first_act = mo_b.first_act;
     let m_modes = v_dressed.ncols();
     if pdep.eigenvalues_freq.ncols() != m_modes {
@@ -1330,12 +1338,14 @@ fn run_evgw0_impl(
             };
             solve_qp_from_screened(
                 w_nk,
-                eps_m_mf,
+                QpLevel {
+                    eps_m_mf,
+                    static_shift: shift,
+                },
                 (&quad_weights, &quad_freqs),
                 &eps_prop,
                 (gw_cfg.pade_npts, gw_cfg.qp_newton_damp),
                 ef,
-                shift,
                 product.as_ref(),
             )
         };
@@ -2418,7 +2428,8 @@ mod tests {
             ..Default::default()
         };
         let pdep = ferric_rpa::run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
-        let mo_b = crate::mo_b::build_window_b(&mol, &obs, &dfbs, op, &rhf, 0, None, 1..9).unwrap();
+        let mo_b = crate::mo_b::build_window_b(crate::GwSystem::new(&mol, &obs, &dfbs, op), &rhf, 0, None, 1..9)
+            .unwrap();
         let v_dressed =
             w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &pdep.eigenpotentials).unwrap();
         (mol, rhf, mo_b, v_dressed, pdep)
@@ -2432,7 +2443,7 @@ mod tests {
     /// filled from the wrong state, frequency or row fails this.
     #[test]
     fn evgw0_screened_cache_is_bit_identical_to_the_per_iteration_rebuild() {
-        let (mol, rhf, mo_b, v_dressed, pdep) = water_evgw0_fixture();
+        let (_mol, _rhf, mo_b, v_dressed, pdep) = water_evgw0_fixture();
         for max_ev_iter in [1usize, 2, 3, 20] {
             let cfg = GwConfig {
                 method: crate::GwMethod::EvGw0,
@@ -2442,8 +2453,6 @@ mod tests {
             };
             let run = |cache: bool| {
                 run_evgw0_impl(
-                    &mol,
-                    &rhf,
                     &mo_b,
                     &v_dressed,
                     pdep.clone(),

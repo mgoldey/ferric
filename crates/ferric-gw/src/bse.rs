@@ -356,7 +356,7 @@ pub fn run_bse_tda(
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
         verbose: pdep_cfg.verbose,
     };
-    let (mut gw, mob) = crate::run_gw_keep_b(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
+    let (mut gw, mob) = crate::run_gw_keep_b(crate::GwSystem::new(mol, obs, dfbs, op), rhf, pdep_cfg, &gw_cfg, None)?;
     // The inverse-dielectric stack (n_quad·M² doubles) is dead from here: BSE
     // reads the static eigenvalues and the eigenpotentials only. Its charge
     // ended when `run_gw` returned, so free it rather than hold it uncharged
@@ -792,7 +792,7 @@ pub fn run_bse_c6(
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
         verbose: pdep_cfg.verbose,
     };
-    let (mut gw, mob) = crate::run_gw_keep_b(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
+    let (mut gw, mob) = crate::run_gw_keep_b(crate::GwSystem::new(mol, obs, dfbs, op), rhf, pdep_cfg, &gw_cfg, None)?;
     // Dead from here, as in run_bse_tda: C6 reads the static modes only.
     gw.pdep.inv_dielectric_freq = None;
     // Same all-MO QP diagonal as run_bse_tda, so the same conditioning
@@ -2086,7 +2086,8 @@ mod tests {
             ..Default::default()
         };
         let (gw, mob) =
-            crate::run_gw_keep_b(&mol, &obs, &dfbs, op, &rhf, &pdep_cfg, &gw_cfg, None).unwrap();
+            crate::run_gw_keep_b(crate::GwSystem::new(&mol, &obs, &dfbs, op), &rhf, &pdep_cfg, &gw_cfg, None)
+                .unwrap();
         full_rows("test", &mob).unwrap();
         let full = mo_b::build_full_b(&mol, &obs, &dfbs, op, &rhf, 0, None).unwrap();
         assert_eq!(mob.b_full.dim(), full.b_full.dim());
@@ -2101,7 +2102,7 @@ mod tests {
                 "run_gw_keep_b vs run_gw QP energy"
             );
         }
-        let window = mo_b::build_window_b(&mol, &obs, &dfbs, op, &rhf, 0, None, 2..8).unwrap();
+        let window = mo_b::build_window_b(crate::GwSystem::new(&mol, &obs, &dfbs, op), &rhf, 0, None, 2..8).unwrap();
         assert!(full_rows("test", &window).is_err());
     }
 }

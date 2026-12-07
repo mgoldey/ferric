@@ -98,6 +98,28 @@ fn with_inv_dielectric(cfg: &PdepRpaConfig) -> PdepRpaConfig {
 /// do the α/β frontier states (HOMO, LUMO) of U-G0W0@UKS (OH, NH2).
 pub const DEFAULT_N_QUAD: usize = 40;
 
+/// The system every GW stage reads: the molecule, the orbital and
+/// auxiliary bases, and the two-electron operator of the RI factorization.
+#[derive(Clone, Copy)]
+pub struct GwSystem<'a> {
+    pub mol: &'a Molecule,
+    pub obs: &'a PreparedBasis,
+    pub dfbs: &'a PreparedBasis,
+    pub op: Operator,
+}
+
+impl<'a> GwSystem<'a> {
+    /// The system of `mol` in the orbital basis `obs`, RI basis `dfbs`, operator `op`.
+    pub fn new(
+        mol: &'a Molecule,
+        obs: &'a PreparedBasis,
+        dfbs: &'a PreparedBasis,
+        op: Operator,
+    ) -> Self {
+        Self { mol, obs, dfbs, op }
+    }
+}
+
 /// Top-level GW configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GwConfig {
@@ -397,10 +419,7 @@ pub fn run_u_gw(
     };
     let t = timing::Stage::start("ugw:mo_b(both spins)");
     let mo_b_pair = mo_b::build_window_b_both_spins(
-        mol,
-        obs,
-        dfbs,
-        op,
+        GwSystem::new(mol, obs, dfbs, op),
         scf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
@@ -539,23 +558,21 @@ pub fn run_gw(
     gw_cfg: &GwConfig,
     vxc_diag: Option<&ndarray::Array1<f64>>,
 ) -> Result<GwResult, FerricError> {
-    run_gw_keep_b(mol, obs, dfbs, op, rhf, pdep_cfg, gw_cfg, vxc_diag).map(|(gw, _)| gw)
+    let sys = GwSystem::new(mol, obs, dfbs, op);
+    run_gw_keep_b(sys, rhf, pdep_cfg, gw_cfg, vxc_diag).map(|(gw, _)| gw)
 }
 
 /// [`run_gw`], also handing back the dressed RI tensor it built (the
 /// quasiparticle window's rows of `b_full`, every row when `qp_mos` spans all
 /// MOs), so BSE reuses it instead of building it a second time.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_gw_keep_b(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
+    sys: GwSystem<'_>,
     rhf: &ScfResult,
     pdep_cfg: &PdepRpaConfig,
     gw_cfg: &GwConfig,
     vxc_diag: Option<&ndarray::Array1<f64>>,
 ) -> Result<(GwResult, mo_b::MoB), FerricError> {
+    let GwSystem { mol, obs, dfbs, op } = sys;
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return Err(FerricError::General(
             "ferric-gw: spike supports closed-shell (RHF) only".into(),
@@ -604,10 +621,7 @@ pub(crate) fn run_gw_keep_b(
     //    quasiparticle window, n over every active MO.
     let t = timing::Stage::start("gw:mo_b");
     let mo_b = mo_b::build_window_b(
-        mol,
-        obs,
-        dfbs,
-        op,
+        sys,
         rhf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,

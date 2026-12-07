@@ -42,7 +42,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_gw::mo_b::{self, MoB};
 use ferric_gw::{
-    cohsex, sigma, u_cohsex, u_sigma, w_pdep, GwConfig, GwMethod, GwResult, UGwResult,
+    cohsex, sigma, u_cohsex, u_sigma, w_pdep, GwConfig, GwMethod, GwResult, GwSystem, UGwResult,
 };
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -324,10 +324,7 @@ fn window_rows_of_b_full_and_m_proj_are_the_full_rows() {
         let full =
             mo_b::build_full_b(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.scf, fc, None).unwrap();
         let win = mo_b::build_window_b(
-            &sys.mol,
-            &sys.obs,
-            &sys.dfbs,
-            op,
+            GwSystem::new(&sys.mol, &sys.obs, &sys.dfbs, op),
             &sys.scf,
             fc,
             None,
@@ -367,10 +364,7 @@ fn closed_shell_drivers_on_the_window_equal_the_full_build() {
         let full =
             mo_b::build_full_b(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.scf, fc, None).unwrap();
         let win = mo_b::build_window_b(
-            &sys.mol,
-            &sys.obs,
-            &sys.dfbs,
-            op,
+            GwSystem::new(&sys.mol, &sys.obs, &sys.dfbs, op),
             &sys.scf,
             fc,
             None,
@@ -445,10 +439,7 @@ fn open_shell_drivers_on_the_window_equal_the_full_build() {
         mo_b::build_full_b_both_spins(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.scf, 0, None)
             .unwrap();
     let (wa, wb) = mo_b::build_window_b_both_spins(
-        &sys.mol,
-        &sys.obs,
-        &sys.dfbs,
-        op,
+        GwSystem::new(&sys.mol, &sys.obs, &sys.dfbs, op),
         &sys.scf,
         0,
         None,

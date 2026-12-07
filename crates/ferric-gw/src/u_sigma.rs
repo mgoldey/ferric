@@ -27,7 +27,7 @@
 use crate::cohsex::{project_b_into_pdep, sigma_x_diag};
 use crate::mo_b::MoB;
 use crate::sigma::{
-    fermi_level, screened_elements_timed, solve_qp_for_mo_with, solve_qp_from_screened,
+    fermi_level, screened_elements_timed, solve_qp_for_mo_with, solve_qp_from_screened, QpLevel,
     warn_if_unconverged, ProductQuadrature, ScreenedCache,
 };
 use crate::w_pdep;
@@ -394,12 +394,14 @@ pub fn run_u_evgw0(
                 };
                 solve_qp_from_screened(
                     w_nk,
-                    eps_mf,
+                    QpLevel {
+                        eps_m_mf: eps_mf,
+                        static_shift: shift,
+                    },
                     quad,
                     eps_prop,
                     newton,
                     ef,
-                    shift,
                     product.as_ref(),
                 )
             };
