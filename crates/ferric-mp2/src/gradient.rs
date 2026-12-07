@@ -1179,39 +1179,34 @@ pub(crate) fn total_mp2_gradient_scaled_on(
         mol, obs_basis, aux_basis, ref_op, mp2_config, ext, scf_jk, warm,
     )?;
     reference.with_kept(|r| {
-        let RhfReference {
-            rhf,
-            obs,
-            dfbs,
-            bounds,
-            ..
-        } = r;
-        mp2_energy_and_gradient_on(
-            mol,
-            (obs, dfbs),
-            corr_op,
-            bounds,
-            rhf,
-            mp2_config,
+        let term = CorrelationTerm {
+            op: corr_op,
             scaling,
-            ext,
-        )
+        };
+        mp2_energy_and_gradient_on(mol, r, term, mp2_config, ext)
     })
 }
 
 /// The energy and gradient of [`total_mp2_gradient_scaled_on`] on its
 /// converged reference.
-#[allow(clippy::too_many_arguments)]
 fn mp2_energy_and_gradient_on(
     mol: &Molecule,
-    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
-    corr_op: Operator,
-    bounds: &SchwarzBounds,
-    rhf: &ScfResult,
+    reference: &RhfReference,
+    term: CorrelationTerm,
     mp2_config: &RiMp2Config,
-    scaling: SpinScaling,
     ext: Option<&ExternalPotential>,
 ) -> Result<(f64, Array2<f64>), FerricError> {
+    let RhfReference {
+        rhf,
+        obs,
+        dfbs,
+        bounds,
+        ..
+    } = reference;
+    let CorrelationTerm {
+        op: corr_op,
+        scaling,
+    } = term;
     let mut acc = PhaseAccumulator::new().report_on_drop("RI-MP2 energy + gradient");
     let inter =
         rimp2_gradient_intermediates_timed(mol, obs, dfbs, corr_op, rhf, mp2_config, &mut acc)?;
