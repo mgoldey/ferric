@@ -1119,12 +1119,14 @@ pub(crate) fn log_scf_iter(
             grad_rms,
         );
     }
-    if ferric_core::progress::is_observed() {
+    // The molecular SCF only, with this thread's rung: a free-atom guess SCF
+    // running on this thread (or another solve's ladder on another thread)
+    // must not show up in, or relabel, the caller's progress.
+    if ferric_core::progress::is_observed() && !crate::runlog::in_sub_solve_here() {
         use ferric_core::progress::{emit, ProgressEvent, ScfIteration};
         emit(&ProgressEvent::ScfIteration(ScfIteration {
             method: label,
-            rung: crate::runlog::current_rung(),
-            guess: crate::runlog::in_sub_solve(),
+            rung: crate::runlog::current_rung_here(),
             iter,
             energy,
             de,

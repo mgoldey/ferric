@@ -359,20 +359,21 @@ import time
 import ferric
 
 def beat(ev):
-    if not ev["guess"]:
-        print(f"{time.strftime('%X')} {ev['method']} iter {ev['iter']} E={ev['energy']:.10f}")
+    print(f"{time.strftime('%X')} {ev['method']} iter {ev['iter']} E={ev['energy']:.10f}")
 
 with ferric.on_progress(beat):
     res = ferric.run_dft(mol, basis, functional="PBE0")
 ```
 
 The callback gets a dict with the `scf_iter` fields above plus `event`
-(`"scf_iteration"`) and `guess` (`True` for the free-atom SCFs of the initial
-guess, which the log records as `guess_scf_iter`). It covers every entry point
-that runs its SCF on the calling thread, `run_rhf`, `run_uhf`, `run_rohf` and
+(`"scf_iteration"`). It covers the molecular SCF of every entry point that
+runs its SCF on the calling thread, `run_rhf`, `run_uhf`, `run_rohf` and
 `run_dft` among them, and only that thread, so solves running in parallel
-threads each report to their own callback. Post-SCF solvers
-(MP2, RPA, CC, GW) do not report yet.
+threads each report to their own callback. The free-atom SCFs of the initial
+guess (the log's `guess_scf_iter`) run on worker threads and are not reported.
+A solve that the callback itself starts is not reported to it either; delivery
+resumes when the callback returns. Post-SCF solvers (MP2, RPA, CC, GW) do not
+report yet.
 
 The callback runs between iterations on the solving thread, so keep it cheap.
 If it raises, the calculation carries on and the first error is shown as a

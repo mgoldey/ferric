@@ -47,15 +47,18 @@
 //! Every observer on the stack sees every event, outermost first, so a
 //! library's heartbeat and a user's own printer can both listen. While the
 //! observers run they are taken off the stack, so a solve started from inside
-//! an observer is not reported to them (and cannot re-enter them).
+//! an observer is not reported to them (and cannot re-enter them); delivery
+//! resumes when the observer returns. A scope that drops while an event is
+//! being delivered gets no further call, not even for that event.
 //!
 //! # Coverage
 //!
-//! SCF: RHF/UHF/ROHF and their KS-DFT counterparts, every ladder rung, and the
-//! free-atom SCFs of the SAD/MINAO guess (flagged
-//! [`ScfIteration::guess`](crate::progress::ScfIteration::guess)). Post-SCF
-//! solvers do not emit yet; [`ProgressEvent`](crate::progress::ProgressEvent)
-//! is `#[non_exhaustive]` so they can be added without breaking an observer.
+//! SCF: RHF/UHF/ROHF and their KS-DFT counterparts and every ladder rung, the
+//! molecular SCF only. The free-atom SCFs of the SAD/MINAO guess run on
+//! worker threads and are not reported (the run log keeps them as
+//! `guess_scf_iter`). Post-SCF solvers do not emit yet;
+//! [`ProgressEvent`](crate::progress::ProgressEvent) is `#[non_exhaustive]`
+//! so they can be added without breaking an observer.
 
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
@@ -68,9 +71,6 @@ pub struct ScfIteration<'a> {
     /// The convergence-ladder rung this iteration belongs to, if the solve
     /// runs inside the ladder. Iteration counts restart on each rung.
     pub rung: Option<usize>,
-    /// Whether this is an internal free-atom SCF of the initial guess rather
-    /// than the molecular SCF whose energy is the answer.
-    pub guess: bool,
     /// Iteration number within the current SCF (and rung).
     pub iter: usize,
     /// Total energy at this iteration, Hartree.
@@ -135,15 +135,22 @@ impl ProgressScope {
 
 impl Drop for ProgressScope {
     fn drop(&mut self) {
-        let removed = OBSERVERS.with(|o| {
+        // `try_with`: a scope owned by an observer can drop while the
+        // thread-locals themselves are being torn down at thread exit.
+        let removed = OBSERVERS.try_with(|o| {
             let mut stack = o.borrow_mut();
-            let before = stack.len();
-            stack.retain(|(id, _)| *id != self.id);
-            stack.len() != before
+            let at = stack.iter().position(|(id, _)| *id == self.id);
+            at.map(|i| stack.remove(i))
         });
-        if !removed {
+        match removed {
+            // Destroyed only now, with the stack released: the observer may
+            // own another scope, whose own drop borrows the stack.
+            Ok(Some(entry)) => drop(entry),
             // Dropped from inside an observer, while `emit` holds the stack.
-            DROPPED.with(|d| d.borrow_mut().push(self.id));
+            Ok(None) => {
+                let _ = DROPPED.try_with(|d| d.borrow_mut().push(self.id));
+            }
+            Err(_) => {}
         }
     }
 }
@@ -165,7 +172,11 @@ pub fn emit(event: &ProgressEvent<'_>) {
     // Put the observers back even if one panics, so a caught panic does not
     // silently uninstall every scope on this thread.
     let mut restore = Restore(taken);
-    for (_, observer) in restore.0.iter_mut() {
+    for (id, observer) in restore.0.iter_mut() {
+        // An earlier observer may have ended this one's scope just now.
+        if DROPPED.with(|d| d.borrow().contains(id)) {
+            continue;
+        }
         observer(event);
     }
 }
@@ -176,15 +187,30 @@ struct Restore(Vec<(u64, Observer)>);
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let dropped = DROPPED.with(|d| std::mem::take(&mut *d.borrow_mut()));
         let mut restored = std::mem::take(&mut self.0);
-        restored.retain(|(id, _)| !dropped.contains(id));
+        // Apply only this emission's pending removals. A nested emission (an
+        // observer that runs a solve) must leave the ones that belong to the
+        // emission around it, whose observers it never held.
+        let mut discarded = Vec::new();
+        DROPPED.with(|d| {
+            d.borrow_mut()
+                .retain(|id| match restored.iter().position(|(r, _)| r == id) {
+                    Some(i) => {
+                        discarded.push(restored.remove(i));
+                        false
+                    }
+                    None => true,
+                });
+        });
         OBSERVERS.with(|o| {
             let mut stack = o.borrow_mut();
             let added = std::mem::take(&mut *stack);
             *stack = restored;
             stack.extend(added);
         });
+        // Destroyed last, with both stacks released: a discarded observer may
+        // own another scope, whose drop needs them.
+        drop(discarded);
     }
 }
 
@@ -197,7 +223,6 @@ mod tests {
         ProgressEvent::ScfIteration(ScfIteration {
             method: "rhf",
             rung: None,
-            guess: false,
             iter,
             energy: -1.0,
             de: 0.0,
@@ -323,6 +348,62 @@ mod tests {
         drop(panicky);
         emit(&iteration(2));
         assert_eq!(n.get(), 2);
+    }
+
+    #[test]
+    fn an_observer_may_own_another_scope() {
+        let (n, f) = counter();
+        let a = ProgressScope::enter(f);
+        // B's observer owns A, so dropping B destroys A's scope too.
+        let b = ProgressScope::enter(move |_: &ProgressEvent<'_>| {
+            let _ = &a;
+        });
+        emit(&iteration(1));
+        drop(b);
+        assert!(!is_observed());
+        emit(&iteration(2));
+        assert_eq!(n.get(), 1);
+    }
+
+    #[test]
+    fn a_scope_dropped_by_an_earlier_observer_misses_the_current_event() {
+        let later: Rc<RefCell<Option<ProgressScope>>> = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&later);
+        let _first = ProgressScope::enter(move |_: &ProgressEvent<'_>| {
+            slot.borrow_mut().take();
+        });
+        let (n, f) = counter();
+        *later.borrow_mut() = Some(ProgressScope::enter(f));
+        emit(&iteration(1));
+        emit(&iteration(2));
+        assert_eq!(n.get(), 0);
+        OBSERVERS.with(|o| assert_eq!(o.borrow().len(), 1));
+    }
+
+    #[test]
+    fn a_nested_emission_does_not_bring_back_a_dropped_scope() {
+        // A drops B, installs C and runs a nested emission, all from inside
+        // one event; B must stay gone after both emissions restore.
+        let b_slot: Rc<RefCell<Option<ProgressScope>>> = Rc::new(RefCell::new(None));
+        let c_slot: Rc<RefCell<Option<ProgressScope>>> = Rc::new(RefCell::new(None));
+        let (slot_b, slot_c) = (Rc::clone(&b_slot), Rc::clone(&c_slot));
+        let mut first = true;
+        let _a = ProgressScope::enter(move |_: &ProgressEvent<'_>| {
+            if std::mem::take(&mut first) {
+                slot_b.borrow_mut().take();
+                *slot_c.borrow_mut() = Some(ProgressScope::enter(|_: &ProgressEvent<'_>| {}));
+                emit(&iteration(99));
+            }
+        });
+        let (n, f) = counter();
+        *b_slot.borrow_mut() = Some(ProgressScope::enter(f));
+        emit(&iteration(1));
+        emit(&iteration(2));
+        assert_eq!(n.get(), 0);
+        OBSERVERS.with(|o| assert_eq!(o.borrow().len(), 2));
+        c_slot.borrow_mut().take();
+        OBSERVERS.with(|o| assert_eq!(o.borrow().len(), 1));
+        DROPPED.with(|d| assert!(d.borrow().is_empty()));
     }
 
     #[test]

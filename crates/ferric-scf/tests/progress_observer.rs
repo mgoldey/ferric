@@ -29,7 +29,6 @@ use ferric_scf::{solve_rohf, solve_uhf};
 struct Seen {
     method: String,
     rung: Option<usize>,
-    guess: bool,
     iter: usize,
     energy: f64,
 }
@@ -50,7 +49,6 @@ fn observe(solve: impl FnOnce() -> (f64, usize, bool)) -> Run {
             sink.borrow_mut().push(Seen {
                 method: it.method.to_string(),
                 rung: it.rung,
-                guess: it.guess,
                 iter: it.iter,
                 energy: it.energy,
             });
@@ -126,7 +124,9 @@ fn progress_observer_does_not_move_the_energy_and_sees_every_iteration() {
         );
         assert!(run.converged, "{label}: reference SCF did not converge");
 
-        let molecular: Vec<&Seen> = run.seen.iter().filter(|s| !s.guess).collect();
+        // The free-atom SCFs of the guess never reach the observer, so every
+        // event is the molecular SCF's.
+        let molecular: Vec<&Seen> = run.seen.iter().collect();
         assert!(
             !molecular.is_empty(),
             "{label}: the observer saw no molecular SCF iteration"
@@ -183,4 +183,56 @@ fn no_observer_no_events_and_the_scope_ends_cleanly() {
     assert!(r.converged);
     assert_eq!(*seen.borrow(), 0);
     assert!(!ferric_core::progress::is_observed());
+}
+
+#[test]
+fn another_threads_rung_and_guess_do_not_relabel_this_threads_events() {
+    // Another thread holds a ladder rung and a guess sub-solve for the whole
+    // of this thread's solve. Neither may leak into this thread's events: the
+    // run log reads them process-wide, the progress events per thread.
+    let (hold, release) = std::sync::mpsc::channel::<()>();
+    let (ready, entered) = std::sync::mpsc::channel::<()>();
+    let other = std::thread::spawn(move || {
+        let _rung = ferric_scf::runlog::RungScope::enter(3);
+        let _sub = ferric_scf::runlog::SubSolveScope::enter();
+        ready.send(()).unwrap();
+        release.recv().unwrap();
+    });
+    entered.recv().unwrap();
+    let ctx = ParallelContext::default();
+    let (mol, bs) = water();
+    let prep = PreparedBasis::new(&mol, &bs).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+    let run = observe(|| {
+        let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &RhfConfig::default()).unwrap();
+        (r.energy, r.iterations, r.converged)
+    });
+    hold.send(()).unwrap();
+    other.join().unwrap();
+    assert!(
+        !run.seen.is_empty(),
+        "the molecular SCF was dropped as a guess"
+    );
+    assert!(
+        run.seen.iter().all(|s| s.rung.is_none()),
+        "another thread's rung relabelled this thread's events: {:?}",
+        run.seen
+    );
+}
+
+#[test]
+fn a_sub_solve_on_this_thread_is_not_reported() {
+    let ctx = ParallelContext::default();
+    let (mol, bs) = water();
+    let prep = PreparedBasis::new(&mol, &bs).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+    let run = observe(|| {
+        let _sub = ferric_scf::runlog::SubSolveScope::enter();
+        let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &RhfConfig::default()).unwrap();
+        (r.energy, r.iterations, r.converged)
+    });
+    assert!(run.converged);
+    assert!(run.seen.is_empty(), "{:?}", run.seen);
 }

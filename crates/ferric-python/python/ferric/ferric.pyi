@@ -70,7 +70,6 @@ class ScfProgressEvent(TypedDict):
     event: Literal["scf_iteration"]
     method: str
     rung: int | None
-    guess: bool
     iter: int
     energy: float
     de: float
@@ -103,13 +102,13 @@ def on_progress(callback: Callable[[ScfProgressEvent], object]) -> ProgressScope
         with ferric.on_progress(lambda ev: print(ev["iter"], ev["energy"])):
             res = ferric.run_dft(mol, basis, functional="PBE0")
 
-    Called on the solving thread after every SCF iteration (RHF/UHF/ROHF and
-    their KS counterparts, every convergence-ladder rung, and the free-atom
-    SCFs of the initial guess, flagged ``guess=True``). Covers every entry
-    point that runs an SCF on this thread. Per thread: solves on other threads
-    are not reported. Keep the callback cheap. If it raises, the calculation
-    continues and the first error is reported as a ``RuntimeWarning``.
-    Observing never changes a result."""
+    Called on the solving thread after every iteration of the molecular SCF
+    (RHF/UHF/ROHF and their KS counterparts, every convergence-ladder rung;
+    not the free-atom SCFs of the initial guess). Covers every entry point
+    that runs an SCF on this thread. Per thread: solves on other threads are
+    not reported, nor is a solve the callback itself runs. Keep the callback
+    cheap. If it raises, the calculation continues and the first error is
+    reported as a ``RuntimeWarning``. Observing never changes a result."""
 
 def set_blas_threads(n: int | None = None) -> None:
     """OpenBLAS threads for serial sections (Fock diagonalization, DIIS, dense

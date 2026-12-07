@@ -26,7 +26,6 @@ KEYS = {
     "event",
     "method",
     "rung",
-    "guess",
     "iter",
     "energy",
     "de",
@@ -52,10 +51,9 @@ def _observed(run):
 
 def _last_scf(events):
     """Molecular-SCF events of the last SCF the driver ran (counts restart at 1)."""
-    mol = [e for e in events if not e["guess"]]
-    starts = [i for i, e in enumerate(mol) if e["iter"] == 1]
+    starts = [i for i, e in enumerate(events) if e["iter"] == 1]
     assert starts, "no molecular SCF started"
-    return mol[starts[-1] :]
+    return events[starts[-1] :]
 
 
 @pytest.mark.parametrize(

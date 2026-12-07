@@ -34,7 +34,6 @@ fn event_dict<'py>(py: Python<'py>, event: &ProgressEvent<'_>) -> PyResult<Bound
             d.set_item("event", "scf_iteration")?;
             d.set_item("method", it.method)?;
             d.set_item("rung", it.rung)?;
-            d.set_item("guess", it.guess)?;
             d.set_item("iter", it.iter)?;
             d.set_item("energy", it.energy)?;
             d.set_item("de", it.de)?;
@@ -119,12 +118,12 @@ impl PyProgressScope {
 /// Report solver progress to `callback` for the duration of a `with` block.
 ///
 /// ``callback(event)`` is called on the solving thread after every SCF
-/// iteration (RHF/UHF/ROHF and their KS counterparts, every convergence-ladder
-/// rung, and the free-atom SCFs of the initial guess, flagged ``guess=True``)
-/// with a dict: ``event`` (``"scf_iteration"``), ``method``, ``rung``,
-/// ``guess``, ``iter``, ``energy``, ``de``, ``dp_rms``, ``dp_max``,
-/// ``err_max`` and ``grad_rms`` (``None`` where the solver forms none). These
-/// are the values the CLI's JSON run log records as ``scf_iter``.
+/// iteration of the molecular SCF (RHF/UHF/ROHF and their KS counterparts,
+/// every convergence-ladder rung) with a dict: ``event``
+/// (``"scf_iteration"``), ``method``, ``rung``, ``iter``, ``energy``, ``de``,
+/// ``dp_rms``, ``dp_max``, ``err_max`` and ``grad_rms`` (``None`` where the
+/// solver forms none). These are the values the CLI's JSON run log records as
+/// ``scf_iter``. The free-atom SCFs of the initial guess are not reported.
 ///
 /// The observer is per thread: it sees solves run on the thread that entered
 /// the block, not solves on other threads. Keep the callback cheap; it runs
