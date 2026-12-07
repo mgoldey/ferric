@@ -343,6 +343,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
         "orbital_energies gradient",
     ),
+    "ProgressScope": _s("active"),
     "QmmmOptimizeResult": _s("certificate converged energy steps"),
     "QmmmResult": _s("certificate converged e_pol energy iterations mm_energy"),
     "QmmmSystem": _s(""),
