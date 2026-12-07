@@ -7729,8 +7729,14 @@ fn run_frequencies(
 ) -> Result<(), CliError> {
     use ferric_scf::frequencies::{FrequencyConfig, FrequencyReference, HessianMethod};
 
-    let fd_resume =
-        geom_resume::frequencies_resume(cfg, toml_path, ctx, method, mol, bs, op, rhf_config)?;
+    let resume_scf = geom_resume::ResumeScf {
+        method,
+        mol,
+        bs,
+        op,
+        rhf_config,
+    };
+    let fd_resume = geom_resume::frequencies_resume(cfg, toml_path, ctx, resume_scf)?;
     if CORRELATED_GRADIENT_KINDS.contains(&method) {
         run_frequencies_correlated(
             method,
@@ -8462,7 +8468,16 @@ fn run_optimize(
         },
         scf_warm_start: cfg.optimize.scf_warm_start.unwrap_or(true),
         restart: geom_resume::optimize_restart(
-            cfg, toml_path, ctx, method, mol, bs, op, rhf_config,
+            cfg,
+            toml_path,
+            ctx,
+            geom_resume::ResumeScf {
+                method,
+                mol,
+                bs,
+                op,
+                rhf_config,
+            },
         )?,
     };
     if let Err(e) = ferric_scf::optimize::refuse_internal_coordinates_in_fixed_frame(

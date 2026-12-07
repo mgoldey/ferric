@@ -236,17 +236,29 @@ fn input_fields(toml_path: &Path, other_sections: &[&str]) -> Result<Vec<Identit
     Ok(out)
 }
 
+/// The reference SCF of a geometry task, as its resume identity sees it.
+#[derive(Clone, Copy)]
+pub(crate) struct ResumeScf<'a> {
+    pub method: &'a str,
+    pub mol: &'a Molecule,
+    pub bs: &'a BasisSet,
+    pub op: Operator,
+    pub rhf_config: &'a RhfConfig,
+}
+
 /// The SCF identity of `mol` plus the input's sections.
-#[allow(clippy::too_many_arguments)]
 fn identity(
     toml_path: &Path,
     other_sections: &[&str],
-    method: &str,
-    mol: &Molecule,
-    bs: &BasisSet,
-    op: Operator,
-    rhf_config: &RhfConfig,
+    scf: ResumeScf<'_>,
 ) -> Result<Vec<IdentityField>, CliError> {
+    let ResumeScf {
+        method,
+        mol,
+        bs,
+        op,
+        rhf_config,
+    } = scf;
     let spin = match method {
         "uhf" => ferric_scf::Spin::Unrestricted,
         "rohf" => ferric_scf::Spin::RestrictedOpen,
@@ -314,16 +326,11 @@ fn refuse_mpi(ctx: &ParallelContext, section: &str) -> Result<(), CliError> {
 
 /// `OptimizeConfig::restart` for this run: the last geometry beside the input
 /// (`<stem>.opt.xyz`, root rank only) and the resume file if asked for.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn optimize_restart(
     cfg: &Config,
     toml_path: &Path,
     ctx: &ParallelContext,
-    method: &str,
-    mol: &Molecule,
-    bs: &BasisSet,
-    op: Operator,
-    rhf_config: &RhfConfig,
+    scf: ResumeScf<'_>,
 ) -> Result<GeomRestart, CliError> {
     let last_geometry = ferric_core::parallel::writes_artifacts()
         .then(|| toml_path.with_extension(LAST_GEOMETRY_EXT));
@@ -336,15 +343,7 @@ pub(crate) fn optimize_restart(
             refuse_mpi(ctx, "optimize")?;
             Some(ResumeSpec {
                 path,
-                identity: identity(
-                    toml_path,
-                    &["frequencies", "md"],
-                    method,
-                    mol,
-                    bs,
-                    op,
-                    rhf_config,
-                )?,
+                identity: identity(toml_path, &["frequencies", "md"], scf)?,
                 build: build_stamp(),
             })
         }
@@ -356,16 +355,11 @@ pub(crate) fn optimize_restart(
 }
 
 /// `FrequencyConfig::fd_resume` for this run, if `[frequencies] resume` asks.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn frequencies_resume(
     cfg: &Config,
     toml_path: &Path,
     ctx: &ParallelContext,
-    method: &str,
-    mol: &Molecule,
-    bs: &BasisSet,
-    op: Operator,
-    rhf_config: &RhfConfig,
+    scf: ResumeScf<'_>,
 ) -> Result<Option<ResumeSpec>, CliError> {
     let Some(path) = resolve(cfg.frequencies.resume.as_ref(), toml_path, FREQ_RESUME_EXT) else {
         return Ok(None);
@@ -373,15 +367,7 @@ pub(crate) fn frequencies_resume(
     refuse_mpi(ctx, "frequencies")?;
     Ok(Some(ResumeSpec {
         path,
-        identity: identity(
-            toml_path,
-            &["optimize", "md"],
-            method,
-            mol,
-            bs,
-            op,
-            rhf_config,
-        )?,
+        identity: identity(toml_path, &["optimize", "md"], scf)?,
         build: build_stamp(),
     }))
 }
