@@ -223,12 +223,7 @@ fn restricted_dense(c: &Case, xc: Option<&str>, spin: ResponseSpin) -> (Array2<f
     let mut acc = PhaseAccumulator::new();
     let cfg = TddftConfig::default();
     let ri = build_response_tensors(
-        RiInputs {
-            obs: &c.obs,
-            dfbs: &c.dfbs,
-            memory_budget_bytes: cfg.memory_budget_bytes,
-            tag: "",
-        },
+        RiInputs::new(&c.obs, &c.dfbs, &cfg, ""),
         &space,
         mix,
         RiNeed::ALL,

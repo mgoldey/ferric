@@ -312,6 +312,23 @@ pub(crate) struct RiInputs<'a> {
     pub(crate) tag: &'a str,
 }
 
+impl<'a> RiInputs<'a> {
+    /// The inputs of a run under `config`'s budget, rows labelled with `tag`.
+    pub(crate) fn new(
+        obs: &'a PreparedBasis,
+        dfbs: &'a PreparedBasis,
+        config: &TddftConfig,
+        tag: &'a str,
+    ) -> Self {
+        Self {
+            obs,
+            dfbs,
+            memory_budget_bytes: config.memory_budget_bytes,
+            tag,
+        }
+    }
+}
+
 /// Build the RI-dressed 3-index tensors needed for TDDFT.
 ///
 /// Returns `(b_ov, b_oo, b_vv)`:
@@ -338,12 +355,7 @@ pub(crate) fn build_b_tensors(
     need: RiNeed,
     plan: &mut MemoryPlan,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
-    let RiInputs {
-        obs,
-        dfbs,
-        memory_budget_bytes,
-        tag,
-    } = ri;
+    let (obs, dfbs, memory_budget_bytes, tag) = (ri.obs, ri.dfbs, ri.memory_budget_bytes, ri.tag);
     let empty = || Array2::<f64>::zeros((0, 0));
     if !need.ov && !need.exchange {
         return Ok((empty(), empty(), empty()));
@@ -473,12 +485,7 @@ pub(crate) fn build_lr_tensors(
     omega: f64,
     plan: &mut MemoryPlan,
 ) -> Result<RiTensors, FerricError> {
-    let RiInputs {
-        obs,
-        dfbs,
-        memory_budget_bytes,
-        tag,
-    } = ri;
+    let (obs, dfbs, memory_budget_bytes, tag) = (ri.obs, ri.dfbs, ri.memory_budget_bytes, ri.tag);
     let op = Operator::erf(omega);
     let (nocc, nvir) = (c_occ.ncols(), c_vir.ncols());
     // The metric (naux², small) first: its pseudo-inverse drops near-null
@@ -1665,12 +1672,7 @@ pub fn run_tddft(
     let _charge = commit_plan(&plan)?;
     let need = RiNeed::restricted(mix, coulomb_factor(config.spin));
     let ri = build_response_tensors(
-        RiInputs {
-            obs,
-            dfbs,
-            memory_budget_bytes: config.memory_budget_bytes,
-            tag: "",
-        },
+        RiInputs::new(obs, dfbs, config, ""),
         &space,
         mix,
         need,
@@ -1816,12 +1818,7 @@ mod tests {
     impl Case {
         /// The RI inputs of this case under `cfg`'s budget, no label suffix.
         fn ri(&self, cfg: &TddftConfig) -> RiInputs<'_> {
-            RiInputs {
-                obs: &self.obs,
-                dfbs: &self.dfbs,
-                memory_budget_bytes: cfg.memory_budget_bytes,
-                tag: "",
-            }
+            RiInputs::new(&self.obs, &self.dfbs, cfg, "")
         }
     }
 

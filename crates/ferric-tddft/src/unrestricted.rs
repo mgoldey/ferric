@@ -542,12 +542,7 @@ pub(crate) fn build_spin_tensors(
 ) -> Result<[RiTensors; 2], FerricError> {
     let [a, b] = &sp.spins;
     let need = RiNeed::unrestricted(mix);
-    let ri = |tag: &'static str| RiInputs {
-        obs,
-        dfbs,
-        memory_budget_bytes: config.memory_budget_bytes,
-        tag,
-    };
+    let ri = |tag: &'static str| RiInputs::new(obs, dfbs, config, tag);
     Ok([
         build_response_tensors(ri(SPIN_TAGS[0]), a, mix, need, plan, acc)?,
         build_response_tensors(ri(SPIN_TAGS[1]), b, mix, need, plan, acc)?,
