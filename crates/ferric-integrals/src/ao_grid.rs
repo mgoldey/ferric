@@ -589,21 +589,19 @@ pub fn eval_shell_and_grad(
 ) -> Result<(), GtoEvalError> {
     let r2 = dx * dx + dy * dy + dz * dz;
     let (rad, drad_dr2) = radial_and_d(sh, r2);
-    shell_values_and_grad(sh.l, sh.pure, rad, drad_dr2, dx, dy, dz, out, out_grad)
+    shell_values_and_grad(sh.l, sh.pure, [rad, drad_dr2], [dx, dy, dz], out, out_grad)
 }
 
 /// The angular half of [`eval_shell_and_grad`], from the contracted radial
-/// value `rad` and its `r²`-derivative `drad_dr2`.
-#[allow(clippy::too_many_arguments)]
+/// value `rad` and its `r²`-derivative `drad_dr2`, at the offset
+/// `(dx, dy, dz)` from the shell centre (the argument layout of
+/// [`shell_values_grad_hess`]).
 #[inline]
 fn shell_values_and_grad(
     l: i32,
     pure: bool,
-    rad: f64,
-    drad_dr2: f64,
-    dx: f64,
-    dy: f64,
-    dz: f64,
+    [rad, drad_dr2]: [f64; 2],
+    [dx, dy, dz]: [f64; 3],
     out: &mut [f64],
     out_grad: &mut [[f64; 15]; 3],
 ) -> Result<(), GtoEvalError> {
@@ -2321,7 +2319,7 @@ impl AoEvalPlan {
         let mut gbuf = [[0.0_f64; MAX_SHELL_FUNCTIONS]; 3];
         self.drive::<1>(active, pts, |k, g, sh, r, d| {
             let v = shell_slot(&mut buf, sh.l, sh.nfunc)?;
-            shell_values_and_grad(sh.l, sh.pure, r[0], r[1], d[0], d[1], d[2], v, &mut gbuf)?;
+            shell_values_and_grad(sh.l, sh.pure, [r[0], r[1]], d, v, &mut gbuf)?;
             sink(k, g, v, &gbuf);
             Ok(())
         })
@@ -2893,7 +2891,7 @@ mod plan_tests {
         let mut h = [[0.0; 15]; 9];
         shell_values(sh.l, sh.pure, r[0], d[0], d[1], d[2], &mut v).unwrap();
         let value = bits(&v);
-        shell_values_and_grad(sh.l, sh.pure, r[0], r[1], d[0], d[1], d[2], &mut v, &mut g).unwrap();
+        shell_values_and_grad(sh.l, sh.pure, [r[0], r[1]], d, &mut v, &mut g).unwrap();
         let grad = pack_grad(&v, &g);
         shell_values_grad_hess(sh.l, sh.pure, r, d, &mut v, &mut g, &mut h).unwrap();
         let hess = pack_hess(&v, &g, &h);
