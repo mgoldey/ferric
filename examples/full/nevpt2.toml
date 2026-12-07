@@ -103,7 +103,7 @@ max_iter = 300          # macro iterations
 max_step = 0.2          # largest rotation-step element, rad
 optimizer = "ah"        # ah | bfgs
 integrals = "auto"      # auto | direct | dense | ri
-stability = "off"       # off | check | follow
+stability = "follow"    # follow | check | off
 # n_core: doubly occupied orbitals below the active window; unset by default: (N - n_alpha - n_beta) / 2
 # canonicalize: canonical core/virtual and natural active orbitals; not read here: casscf only
 # integral_thresh: not read here: only with integrals = "direct" (default 1e-12)
