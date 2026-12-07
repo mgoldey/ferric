@@ -301,8 +301,6 @@ impl<'a> Gamma<'a> {
     /// permutations of `(μν|λσ)` the canonical quartet stands for (the set
     /// `crate::gradient::sum_equivalent_perms` sums, factored per term).
     pub(crate) fn perm_summed(&self, blk: &QuartetBlock, out: &mut Vec<f64>, s: &mut GammaScratch) {
-        let [n1, n2, n3, n4] = blk.n;
-        let (n12, n34) = (n1 * n2, n3 * n4);
         out.clear();
         out.resize(blk.block_sz, 0.0);
         for t in &self.terms {
@@ -310,7 +308,7 @@ impl<'a> Gamma<'a> {
             let b = self.mats[t.b].as_slice().expect("standard layout");
             let nbf = self.mats[t.a].nrows();
             match t.pairing {
-                Pairing::Coulomb => coulomb_term(t.coef, a, b, nbf, blk, out, s, n12, n34),
+                Pairing::Coulomb => coulomb_term(t.coef, a, b, nbf, blk, out, s),
                 Pairing::Exchange => exchange_term(t.coef, a, b, nbf, blk, out, s),
             }
         }
@@ -319,7 +317,6 @@ impl<'a> Gamma<'a> {
 
 /// Add `coef · Σ_perms A[p] B[q]` of a Coulomb term:
 /// `(A_μν + s12 A_νμ)(B_λσ + s34 B_σλ) + s1234 (A_λσ + s34 A_σλ)(B_μν + s12 B_νμ)`.
-#[allow(clippy::too_many_arguments)]
 #[inline]
 fn coulomb_term(
     coef: f64,
@@ -329,10 +326,9 @@ fn coulomb_term(
     blk: &QuartetBlock,
     out: &mut [f64],
     s: &mut GammaScratch,
-    n12: usize,
-    n34: usize,
 ) {
     let [n1, n2, n3, n4] = blk.n;
+    let (n12, n34) = (n1 * n2, n3 * n4);
     let [o1, o2, o3, o4] = blk.o;
     let pair = |m: &[f64], oi: usize, ni: usize, oj: usize, nj: usize, both: bool, c: f64, v: &mut Vec<f64>| {
         v.clear();

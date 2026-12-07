@@ -4881,9 +4881,14 @@ pub(crate) fn build_spin_jk_with_pool_homogeneous(
     pool: &crate::engine_pool::EnginePool,
     band_bytes: usize,
 ) -> Result<(Array2<f64>, Option<[Array2<f64>; 2]>), FerricError> {
-    let (j, k) = build_response_jk_with_pool_homogeneous(
-        ctx, prep, bounds, thresh, &d, true, exchange, pool, band_bytes,
-    )?;
+    let pass = PooledPass {
+        prep,
+        bounds,
+        thresh,
+        pool,
+        band_bytes,
+    };
+    let (j, k) = build_response_jk_with_pool_homogeneous(ctx, pass, &d, true, exchange)?;
     let k = match k {
         Some(mut k) => {
             let kb = k.pop().expect("K of the beta density");
@@ -4893,6 +4898,19 @@ pub(crate) fn build_spin_jk_with_pool_homogeneous(
         None => None,
     };
     Ok((j.expect("J was requested"), k))
+}
+
+/// One pooled quartet pass of the response J/K builds: the basis `prep`, its
+/// Schwarz `bounds`, the integral threshold `thresh`, the per-thread engine
+/// `pool` and the reduction band `band_bytes`
+/// ([`crate::reduce::resolve_band_bytes`]).
+#[derive(Clone, Copy)]
+pub(crate) struct PooledPass<'a> {
+    pub(crate) prep: &'a PreparedBasis,
+    pub(crate) bounds: &'a SchwarzBounds,
+    pub(crate) thresh: f64,
+    pub(crate) pool: &'a crate::engine_pool::EnginePool,
+    pub(crate) band_bytes: usize,
 }
 
 /// The response potentials of one or two densities `d` (a closed-shell
@@ -4912,18 +4930,20 @@ pub(crate) fn build_spin_jk_with_pool_homogeneous(
 /// order is a pure function of the shell-pair list, so the result does not
 /// depend on the thread count. The in-core store and the contraction
 /// rotation are honoured as in [`build_jk`].
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_response_jk_with_pool_homogeneous(
     ctx: &ParallelContext,
-    prep: &PreparedBasis,
-    bounds: &SchwarzBounds,
-    thresh: f64,
+    pass: PooledPass<'_>,
     d: &[&Array2<f64>],
     want_j: bool,
     want_k: bool,
-    pool: &crate::engine_pool::EnginePool,
-    band_bytes: usize,
 ) -> Result<(Option<Array2<f64>>, Option<Vec<Array2<f64>>>), FerricError> {
+    let PooledPass {
+        prep,
+        bounds,
+        thresh,
+        pool,
+        band_bytes,
+    } = pass;
     use crate::quartet_scatter::{
         build_d_max_shell, build_d_max_shell_spin_sum, canonical_bra_pairs, scatter_bra_pair,
         DensityScreen, JkDigest, JkMode, PairSpec, SymScale,
@@ -4957,16 +4977,19 @@ pub(crate) fn build_response_jk_with_pool_homogeneous(
         // The rotated build of the same call (module `direct_jk::gc_rotation`).
         let _charge = rot.charge_collective(ctx, interrupted, 3 * d.len())?;
         let dr: Vec<Array2<f64>> = d.iter().map(|x| rot.forward(x)).collect();
+        let rotated = PooledPass {
+            prep: &rot.basis.prep,
+            bounds: &rot.bounds,
+            thresh,
+            pool: &rpool,
+            band_bytes,
+        };
         let (jr, kr) = build_response_jk_with_pool_homogeneous(
             ctx,
-            &rot.basis.prep,
-            &rot.bounds,
-            thresh,
+            rotated,
             &dr.iter().collect::<Vec<_>>(),
             want_j,
             want_k,
-            &rpool,
-            band_bytes,
         )?;
         let j = jr.map(|j| rot.back(&j)).transpose()?;
         let k = kr
@@ -7590,10 +7613,14 @@ mod tests {
             (j, k)
         };
         let resp = |d: &[&Array2<f64>], want_j: bool, want_k: bool| {
-            build_response_jk_with_pool_homogeneous(
-                &ctx, &prep, &bounds, thresh, d, want_j, want_k, &pool, band,
-            )
-            .unwrap()
+            let pass = PooledPass {
+                prep: &prep,
+                bounds: &bounds,
+                thresh,
+                pool: &pool,
+                band_bytes: band,
+            };
+            build_response_jk_with_pool_homogeneous(&ctx, pass, d, want_j, want_k).unwrap()
         };
         let (j_tot, _) = single(&total);
         let ((ja, ka_s), (_, kb_s)) = (single(da), single(db));

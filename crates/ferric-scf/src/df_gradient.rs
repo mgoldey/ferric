@@ -815,7 +815,6 @@ pub fn df_jk_gradient_with_raw(
 /// storage are checked here and anything else is recomputed). The result
 /// equals the recomputed gradient to rounding, as for
 /// [`df_jk_gradient_with_raw`].
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn df_jk_gradient_reading(
     natoms: usize,
     (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),

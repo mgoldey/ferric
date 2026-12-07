@@ -275,15 +275,17 @@ fn walk(
             },
             config.last_geometry.as_deref(),
             &mol,
-            steps,
-            e,
-            &g.to_vec(),
-            if steps == 1 {
-                config.initial_displacement
-            } else {
-                last_len
+            crate::geom_restart::GeomPoint {
+                step: steps,
+                energy: e,
+                gradient: &g.to_vec(),
+                step_norm: if steps == 1 {
+                    config.initial_displacement
+                } else {
+                    last_len
+                },
+                accepted: true,
             },
-            true,
         );
 
         let g_max = g.iter().fold(0.0f64, |a, v| a.max(v.abs()));

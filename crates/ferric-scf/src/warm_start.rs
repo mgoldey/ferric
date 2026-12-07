@@ -699,7 +699,7 @@ pub fn solve_rhf_warm(
             };
             if fitted_stage_applies(config, mol, df_guess) {
                 let dfg = crate::ladder::solve_rhf_with_df_guess_from(
-                    ctx, mol, prep, op, bounds, config, None, &d,
+                    ctx, mol, prep, op, bounds, config, &d,
                 )?;
                 let n = dfg.df_iterations;
                 return Ok((dfg.result, n));

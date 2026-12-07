@@ -476,11 +476,13 @@ where
             "saddle",
             config.last_geometry.as_deref(),
             m,
-            step,
-            e,
-            &g.to_vec(),
-            step_norm,
-            true,
+            crate::geom_restart::GeomPoint {
+                step,
+                energy: e,
+                gradient: &g.to_vec(),
+                step_norm,
+                accepted: true,
+            },
         );
     };
     record(&cur, 0, energy, &grad, 0.0);

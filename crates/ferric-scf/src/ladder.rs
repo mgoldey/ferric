@@ -460,7 +460,12 @@ pub fn solve_rhf_with_df_guess(
     base: &RhfConfig,
     df_aux: Option<&str>,
 ) -> Result<DfGuessResult, FerricError> {
-    with_df_pre_stage(ctx, mol, prep, op, bounds, (base, df_aux), None, |seed| {
+    let stage = DfPreStage {
+        base,
+        df_aux,
+        start: None,
+    };
+    with_df_pre_stage(ctx, mol, prep, op, bounds, stage, |seed| {
         let exact_cfg = seed.map_or_else(|| base.clone(), |df| seeded_from_df(base, df));
         let result = solve_rhf(ctx, mol, prep, op, bounds, &exact_cfg)?;
         // The secondary-basis guess (if any) ran inside the DF pre-stage; the
@@ -493,14 +498,18 @@ pub fn solve_rhf_ladder_with_df_guess(
     let Some(rung0) = ladder.first() else {
         return Err(FerricError::General("empty SCF ladder".into()));
     };
+    let stage = DfPreStage {
+        base: &rung0.config,
+        df_aux,
+        start: None,
+    };
     with_df_pre_stage(
         ctx,
         mol,
         prep,
         op,
         bounds,
-        (&rung0.config, df_aux),
-        None,
+        stage,
         |seed| {
             let Some(df) = seed else {
                 return solve_rhf_ladder(ctx, mol, prep, op, bounds, ladder);
@@ -523,12 +532,13 @@ pub fn solve_rhf_ladder_with_df_guess(
 /// config; [`df_guess_blocker`] decides on it). The exact stage, the
 /// fitted-SCF skip and the out-of-memory fallback are
 /// [`solve_rhf_with_df_guess`]'s, except that both fall back to `start`.
+/// The pre-stage fits on its default auxiliary basis
+/// ([`DF_GUESS_DEFAULT_AUX`]), as a geometry driver's does.
 ///
 /// MEASURED 2026-12-05 (n-dodecane/cc-pVDZ RHF, four warm optimizer
 /// geometries): 6-7 exact builds from the carried orbitals alone, 4 after a
 /// 6-7 iteration (~2 s) fitted stage started from them; SCF 23.6-28.4 s ->
 /// 17.3-18.1 s per geometry.
-#[allow(clippy::too_many_arguments)]
 pub fn solve_rhf_with_df_guess_from(
     ctx: &ParallelContext,
     mol: &Molecule,
@@ -536,19 +546,22 @@ pub fn solve_rhf_with_df_guess_from(
     op: Operator,
     bounds: &SchwarzBounds,
     base: &RhfConfig,
-    df_aux: Option<&str>,
     start: &ndarray::Array2<f64>,
 ) -> Result<DfGuessResult, FerricError> {
     let mut from_start = base.clone();
     from_start.init_guess_density = Some(start.clone());
+    let stage = DfPreStage {
+        base,
+        df_aux: None,
+        start: Some(start),
+    };
     with_df_pre_stage(
         ctx,
         mol,
         prep,
         op,
         bounds,
-        (base, df_aux),
-        Some(start),
+        stage,
         |seed| {
             let exact_cfg = seed.map_or_else(|| from_start.clone(), |df| seeded_from_df(base, df));
             let result = solve_rhf(ctx, mol, prep, op, bounds, &exact_cfg)?;
@@ -570,23 +583,36 @@ fn seeded_from_df(base: &RhfConfig, df: &ScfResult) -> RhfConfig {
     exact_cfg
 }
 
+/// What the DF-guess pre-stage of [`with_df_pre_stage`] runs: the cold
+/// config `base`, the auxiliary basis `df_aux` (`None`:
+/// [`DF_GUESS_DEFAULT_AUX`]) and the starting density `start` (`None`: its
+/// own MINAO guess).
+#[derive(Clone, Copy)]
+struct DfPreStage<'a> {
+    base: &'a RhfConfig,
+    df_aux: Option<&'a str>,
+    start: Option<&'a ndarray::Array2<f64>>,
+}
+
 /// The one driver behind [`solve_rhf_with_df_guess`] and
 /// [`solve_rhf_ladder_with_df_guess`]: skip the pre-stage when it would repeat
 /// the SCF ([`df_guess_repeats_the_scf`]), else run it and call `exact` with
 /// its result; on [`FerricError::MemoryExhausted`] (single rank) warn, log and
-/// call `exact(None)`, which starts from `base`'s own guess. `start`, when
-/// given, is the pre-stage's starting density (else its own MINAO guess).
-#[allow(clippy::too_many_arguments)]
+/// call `exact(None)`, which starts from `base`'s own guess.
 fn with_df_pre_stage<T>(
     ctx: &ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
     op: Operator,
     bounds: &SchwarzBounds,
-    (base, df_aux): (&RhfConfig, Option<&str>),
-    start: Option<&ndarray::Array2<f64>>,
+    stage: DfPreStage<'_>,
     exact: impl FnOnce(Option<&ScfResult>) -> Result<T, FerricError>,
 ) -> Result<DfGuessed<T>, FerricError> {
+    let DfPreStage {
+        base,
+        df_aux,
+        start,
+    } = stage;
     if df_guess_repeats_the_scf(base, df_aux) {
         return exact(None).map(DfGuessed::pre_stage_skipped);
     }

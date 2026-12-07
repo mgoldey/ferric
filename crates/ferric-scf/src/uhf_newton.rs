@@ -28,6 +28,7 @@
 //! preconditioner); C ← C·U.
 
 use crate::engine_pool::EnginePool;
+use crate::rhf::PooledPass;
 use crate::rohf_newton::FxcResponse;
 use crate::screening::SchwarzBounds;
 use ferric_core::parallel::ParallelContext;
@@ -405,11 +406,13 @@ pub fn hessian_matvec(
     let (want_j, want_k) = direct_wants(inp);
     let direct = direct_spin_response(
         ctx,
-        inp.prep,
-        inp.bounds,
-        inp.thresh,
-        inp.ooc_budget,
-        pool,
+        PooledPass {
+            prep: inp.prep,
+            bounds: inp.bounds,
+            thresh: inp.thresh,
+            pool,
+            band_bytes: crate::reduce::resolve_band_bytes(inp.ooc_budget),
+        },
         (&dd_a_ao, &dd_b_ao),
         want_j,
         want_k,
@@ -622,14 +625,9 @@ pub(crate) struct DirectSpinResponse {
 /// total when `want_j`, both spin K when `want_k`, nothing (and no pass)
 /// when neither. One pass counts as one direct build
 /// ([`direct_response_builds_on_this_thread`]).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn direct_spin_response(
     ctx: &ParallelContext,
-    prep: &PreparedBasis,
-    bounds: &SchwarzBounds,
-    thresh: f64,
-    ooc_budget: usize,
-    pool: &EnginePool,
+    pass: PooledPass<'_>,
     (dd_a, dd_b): (&Array2<f64>, &Array2<f64>),
     want_j: bool,
     want_k: bool,
@@ -640,13 +638,13 @@ pub(crate) fn direct_spin_response(
     DIRECT_RESPONSE_BUILDS.with(|c| c.set(c.get() + 1));
     let (j, k) = crate::rhf::build_spin_jk_with_pool_homogeneous(
         ctx,
-        prep,
-        bounds,
-        thresh,
+        pass.prep,
+        pass.bounds,
+        pass.thresh,
         [dd_a, dd_b],
         want_k,
-        pool,
-        crate::reduce::resolve_band_bytes(ooc_budget),
+        pass.pool,
+        pass.band_bytes,
     )?;
     Ok(DirectSpinResponse {
         j: want_j.then_some(j),

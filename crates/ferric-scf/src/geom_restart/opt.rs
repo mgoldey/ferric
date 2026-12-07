@@ -2,7 +2,7 @@
 
 use super::{
     bits, bits_vec, check_identity, field, fnv1a, molecule_at, molecule_fields, record_point,
-    resume_error, step_record, unbits, unbits_vec, write_atomic, ResumeSpec,
+    resume_error, step_record, unbits, unbits_vec, write_atomic, GeomPoint, ResumeSpec,
 };
 use crate::checkpoint::{BuildStamp, CheckpointError, FieldClass, IdentityField};
 use crate::optimize::OptimizeConfig;
@@ -450,18 +450,21 @@ impl<'w> OptPersist<'w> {
         step_norm: f64,
         accepted: bool,
     ) {
+        let point = GeomPoint {
+            step,
+            energy,
+            gradient: grad,
+            step_norm,
+            accepted,
+        };
         match &self.template {
             Some(t) => record_point(
                 "optimize",
                 self.last_geometry.as_deref(),
                 &molecule_at(t, x),
-                step,
-                energy,
-                grad,
-                step_norm,
-                accepted,
+                point,
             ),
-            None => step_record("optimize", step, energy, grad, step_norm, accepted, x),
+            None => step_record("optimize", point, x),
         }
     }
 

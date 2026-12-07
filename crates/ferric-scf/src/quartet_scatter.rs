@@ -110,6 +110,33 @@ impl MultiJk<'_> {
     fn ncol(&self) -> usize {
         self.jd.dim().2 + self.kd.dim().2
     }
+
+    /// `out[(row·nbf + col)·ncol + off + i] += src[la, sg, i] · v` over the
+    /// `m` densities of one `(row, col)` lane.
+    ///
+    /// # Safety
+    /// `off + m <= ncol`; `src` is a standard-layout `(nbf, nbf, m)` stack;
+    /// `row, col, la, sg < nbf`.
+    #[inline(always)]
+    unsafe fn add_lane(
+        &mut self,
+        off: usize,
+        src: &Array3<f64>,
+        [row, col]: [usize; 2],
+        [la, sg]: [usize; 2],
+        v: f64,
+    ) {
+        let (nbf, ncol) = (self.nbf, self.ncol());
+        let m = src.dim().2;
+        if m == 0 {
+            return;
+        }
+        let d = self.out.as_mut_ptr().add((row * nbf + col) * ncol + off);
+        let s = src.as_ptr().add((la * nbf + sg) * m);
+        for i in 0..m {
+            *d.add(i) += *s.add(i) * v;
+        }
+    }
 }
 
 /// Whether every density of the `(nbf, nbf, m)` stack equals its transpose
@@ -125,37 +152,6 @@ pub(crate) fn stack_is_symmetric(st: &Array3<f64>) -> bool {
                 .all(|(x, y)| x.to_bits() == y.to_bits())
         })
     })
-}
-
-/// `out[(row·nbf + col)·ncol + off + i] += src[la, sg, i] · v` over the `m`
-/// densities of one `(row, col)` lane.
-///
-/// # Safety
-/// `out` holds `nbf²·ncol` elements with `off + m <= ncol`; `src` is a
-/// standard-layout `(nbf, nbf, m)` stack; `row, col, la, sg < nbf`.
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-unsafe fn add_lane(
-    out: &mut [f64],
-    nbf: usize,
-    ncol: usize,
-    off: usize,
-    row: usize,
-    col: usize,
-    src: &Array3<f64>,
-    la: usize,
-    sg: usize,
-    v: f64,
-) {
-    let m = src.dim().2;
-    if m == 0 {
-        return;
-    }
-    let d = out.as_mut_ptr().add((row * nbf + col) * ncol + off);
-    let s = src.as_ptr().add((la * nbf + sg) * m);
-    for i in 0..m {
-        *d.add(i) += *s.add(i) * v;
-    }
 }
 
 impl<'d> JkMode<'d> {
@@ -309,8 +305,8 @@ impl<'d> JkMode<'d> {
             },
             // SAFETY: as above; both stacks are standard-layout (nbf, nbf, m).
             JkMode::Multi(m) => unsafe {
-                let ncol = m.ncol();
-                add_lane(m.out, m.nbf, ncol, 0, row, col, m.jd, la, sg, v)
+                let jd = m.jd;
+                m.add_lane(0, jd, [row, col], [la, sg], v)
             },
             JkMode::Pair(_) => unreachable!("the pair digest has its own kernel"),
             JkMode::KOnly(_) => {}
@@ -336,8 +332,8 @@ impl<'d> JkMode<'d> {
             },
             // SAFETY: as above; both stacks are standard-layout (nbf, nbf, m).
             JkMode::Multi(m) => unsafe {
-                let (ncol, mj) = (m.ncol(), m.jd.dim().2);
-                add_lane(m.out, m.nbf, ncol, mj, row, col, m.kd, la, sg, v)
+                let (kd, mj) = (m.kd, m.jd.dim().2);
+                m.add_lane(mj, kd, [row, col], [la, sg], v)
             },
             JkMode::Pair(_) => unreachable!("the pair digest has its own kernel"),
             JkMode::JOnly(_) => {}

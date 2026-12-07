@@ -17,6 +17,7 @@
 
 use crate::engine_pool::EnginePool;
 use crate::screening::SchwarzBounds;
+use crate::rhf::PooledPass;
 use crate::uhf_newton::{direct_spin_response, AoResponse, KResponse};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
@@ -605,11 +606,13 @@ fn response_fock(
     // The direct halves from one quartet pass (`uhf_newton::direct_spin_response`).
     let mut direct = direct_spin_response(
         ctx,
-        inp.prep,
-        inp.bounds,
-        inp.thresh,
-        inp.ooc_budget,
-        pool,
+        PooledPass {
+            prep: inp.prep,
+            bounds: inp.bounds,
+            thresh: inp.thresh,
+            pool,
+            band_bytes: crate::reduce::resolve_band_bytes(inp.ooc_budget),
+        },
         (dd_a_ao, dd_b_ao),
         inp.j_response.is_none(),
         inp.rsh.is_none() && c_k != 0.0 && inp.k_response.is_none(),

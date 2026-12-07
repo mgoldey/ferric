@@ -542,9 +542,13 @@ pub fn optimize_geometry_with_scf_correction(
     opt_config: &OptimizeConfig,
     correction: impl FnMut(&Molecule, &ScfResult) -> Result<(f64, Option<Array2<f64>>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
-    optimize_rhf(
-        ctx, mol, basis_name, op, rhf_config, opt_config, true, correction,
-    )
+    let scf = GeometryScf {
+        basis_name,
+        op,
+        rhf_config,
+        df_guess: true,
+    };
+    optimize_rhf(ctx, mol, scf, opt_config, correction)
 }
 
 /// [`optimize_geometry`] with the density-fitted pre-stage of every
@@ -561,31 +565,41 @@ pub fn optimize_geometry_with_df_guess(
     opt_config: &OptimizeConfig,
     df_guess: bool,
 ) -> Result<OptimizeResult, FerricError> {
-    optimize_rhf(
-        ctx,
-        mol,
+    let scf = GeometryScf {
         basis_name,
         op,
         rhf_config,
-        opt_config,
         df_guess,
-        |_, _| Ok((0.0, None)),
-    )
+    };
+    optimize_rhf(ctx, mol, scf, opt_config, |_, _| Ok((0.0, None)))
+}
+
+/// How [`optimize_rhf`] solves the SCF at every geometry: in the bundled
+/// basis `basis_name` with operator `op` under `rhf_config`, with the fitted
+/// pre-stage on or off (`df_guess`, [`ScfWarmStart::with_df_guess`]).
+#[derive(Clone, Copy)]
+struct GeometryScf<'a> {
+    basis_name: &'a str,
+    op: Operator,
+    rhf_config: &'a RhfConfig,
+    df_guess: bool,
 }
 
 /// The closed-shell optimizer behind [`optimize_geometry_with_scf_correction`]
 /// and [`optimize_geometry_with_df_guess`].
-#[allow(clippy::too_many_arguments)]
 fn optimize_rhf(
     ctx: &ParallelContext,
     mol: &Molecule,
-    basis_name: &str,
-    op: Operator,
-    rhf_config: &RhfConfig,
+    scf: GeometryScf<'_>,
     opt_config: &OptimizeConfig,
-    df_guess: bool,
     mut correction: impl FnMut(&Molecule, &ScfResult) -> Result<(f64, Option<Array2<f64>>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
+    let GeometryScf {
+        basis_name,
+        op,
+        rhf_config,
+        df_guess,
+    } = scf;
     // Geometry task: an unset `ri_j_precision` resolves to f64 (jagged f32
     // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, rhf_config)?;

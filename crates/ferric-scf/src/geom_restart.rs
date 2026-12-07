@@ -152,21 +152,29 @@ pub(crate) fn grad_norms(g: &[f64]) -> (f64, f64) {
     (g_max, g_rms)
 }
 
+/// One point of a geometry loop as the run log records it: `step_norm` is
+/// the length of the step that reached it (0 for the first point).
+#[derive(Clone, Copy)]
+pub(crate) struct GeomPoint<'a> {
+    pub(crate) step: usize,
+    pub(crate) energy: f64,
+    pub(crate) gradient: &'a [f64],
+    pub(crate) step_norm: f64,
+    pub(crate) accepted: bool,
+}
+
 /// One `geom_step` record of the run log (no-op without a log). `driver`
 /// names the loop (`optimize`, `saddle`, `irc-forward`, `irc-reverse`);
-/// `step_norm` is the length of the step that reached this point (0 for the
-/// first point); `x` the coordinates (Bohr for a molecule).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn step_record(
-    driver: &str,
-    step: usize,
-    energy: f64,
-    gradient: &[f64],
-    step_norm: f64,
-    accepted: bool,
-    x: &[f64],
-) {
+/// `x` the coordinates (Bohr for a molecule).
+pub(crate) fn step_record(driver: &str, point: GeomPoint<'_>, x: &[f64]) {
     use crate::runlog::json_f64;
+    let GeomPoint {
+        step,
+        energy,
+        gradient,
+        step_norm,
+        accepted,
+    } = point;
     let Some(rl) = crate::runlog::log() else {
         return;
     };
@@ -187,20 +195,16 @@ pub(crate) fn step_record(
 }
 
 /// [`step_record`] plus, for an accepted point, the last-geometry file.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_point(
     driver: &str,
     last_geometry: Option<&Path>,
     mol: &Molecule,
-    step: usize,
-    energy: f64,
-    gradient: &[f64],
-    step_norm: f64,
-    accepted: bool,
+    point: GeomPoint<'_>,
 ) {
     let x = flat_coords(mol);
-    step_record(driver, step, energy, gradient, step_norm, accepted, &x);
-    if let (true, Some(path)) = (accepted, last_geometry) {
+    step_record(driver, point, &x);
+    if let (true, Some(path)) = (point.accepted, last_geometry) {
+        let (step, energy) = (point.step, point.energy);
         let comment = format!("{driver} step {step} E = {energy:.12} Hartree (ferric)");
         write_last_geometry(path, mol, &comment);
     }

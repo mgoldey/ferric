@@ -430,17 +430,14 @@ impl<'a> ResponseFock<'a> {
         d: &[&Array2<f64>],
     ) -> Result<(Array2<f64>, Vec<Array2<f64>>), FerricError> {
         let build = |bounds: &SchwarzBounds, pool: &EnginePool, want_j: bool, want_k: bool| {
-            crate::rhf::build_response_jk_with_pool_homogeneous(
-                ctx,
-                self.prep,
+            let pass = crate::rhf::PooledPass {
+                prep: self.prep,
                 bounds,
-                self.thresh,
-                d,
-                want_j,
-                want_k,
+                thresh: self.thresh,
                 pool,
-                self.band_bytes,
-            )
+                band_bytes: self.band_bytes,
+            };
+            crate::rhf::build_response_jk_with_pool_homogeneous(ctx, pass, d, want_j, want_k)
         };
         let (j, k) = build(&self.coul.0, &self.coul.1, true, self.k_coul != 0.0)?;
         let mut kw: Vec<Array2<f64>> = k
