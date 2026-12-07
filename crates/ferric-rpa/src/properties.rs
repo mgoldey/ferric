@@ -1850,6 +1850,40 @@ pub fn molecular_dynamic_polarizability_pdep(
 #[cfg(test)]
 mod tests {
 
+    /// The static molecular and Hirshfeld plans hold exactly two `naux²`
+    /// planes beyond `eps_mat`'s inputs (`b_ov` and `b_scaled` per spin):
+    /// `eps_mat` itself and the solve's factor (the Cholesky copy, or the
+    /// spectrum paths' eigenvectors). Checked at the budget boundary with no
+    /// pool: admitted at the exact plan, refused one byte below it.
+    /// Mutation-tested: removing the factor's `plan.reserve` from either
+    /// preflight admits the job one byte below and fails.
+    #[test]
+    fn static_property_plans_hold_two_naux_squared_planes() {
+        let (naux, nov, nbf, npts, natoms) = (37usize, 11usize, 9usize, 101usize, 3usize);
+        let planes_sq = 2 * naux * naux;
+        let at = |want: usize, r: Result<_, _>| (want, r.is_ok());
+        for n_spin in [1usize, 2] {
+            let want = (2 * naux * nov * n_spin + planes_sq) * 8;
+            let run = |b: usize| super::preflight_molecular_path("t", Some(b), naux, nov, n_spin);
+            assert_eq!(at(want, run(want)), (want, true), "molecular n_spin={n_spin}");
+            assert_eq!(
+                at(want - 1, run(want - 1)),
+                (want - 1, false),
+                "molecular n_spin={n_spin}: admitted below the plan"
+            );
+        }
+        let grid = 2 * nbf * npts + natoms * npts + 4 * npts;
+        let want = (2 * naux * nov + planes_sq + grid) * 8;
+        let run =
+            |b: usize| super::preflight_hirshfeld_path("t", Some(b), naux, nov, npts, nbf, natoms, 1);
+        assert_eq!(at(want, run(want)), (want, true), "hirshfeld static");
+        assert_eq!(
+            at(want - 1, run(want - 1)),
+            (want - 1, false),
+            "hirshfeld static: admitted below the plan"
+        );
+    }
+
     /// EXACTNESS ANCHOR for the Becke–Lebedev volume quadrature of
     /// [`atomic_effective_volumes_hirshfeld`], written BEFORE any accuracy
     /// sweep was run (CLAUDE.md Experimental Protocol: "EXACTNESS ANCHOR
