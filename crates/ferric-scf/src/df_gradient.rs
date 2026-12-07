@@ -1158,12 +1158,12 @@ fn df_jk_gradient_core(
     let t_st = ferric_core::timing::Stage::start("dfg:2c-deriv-pass");
 
     // ---- two-centre metric derivative pass ----
-    Engine::new_2center_deriv(op, dfbs, 1e-14)?;
+    Engine::new_2center_deriv(op, dfbs, ferric_integrals::engine_pool::DF_ERI_PRECISION)?;
     let partials: Vec<Array2<f64>> = (0..nsh_df)
         .into_par_iter()
         .map_init(
             || {
-                Engine::new_2center_deriv(op, dfbs, 1e-14)
+                Engine::new_2center_deriv(op, dfbs, ferric_integrals::engine_pool::DF_ERI_PRECISION)
                     .expect("2-center deriv engine (pre-validated)")
             },
             |eng, sp| {
