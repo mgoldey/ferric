@@ -259,6 +259,23 @@ struct BuildWhat {
     coulomb_only: bool,
 }
 
+impl BuildWhat {
+    /// The production walk at `cfg`'s mutation; the q = 0 class alone when
+    /// `coulomb_only`.
+    fn of(cfg: &KRsGdfConfig, coulomb_only: bool) -> Self {
+        Self {
+            walk: KPairWalk::of(cfg.mutation),
+            coulomb_only,
+        }
+    }
+
+    /// The frozen ordered-pair walk ([`KRsGdf::build_pair_s1_oracle`]), every q class.
+    const S1_ORACLE: Self = Self {
+        walk: KPairWalk::S1Oracle,
+        coulomb_only: false,
+    };
+}
+
 impl KPairWalk {
     /// The walk a build at `mutation` runs.
     fn of(mutation: Option<KRsGdfMutation>) -> Self {
@@ -1368,11 +1385,7 @@ impl KRsGdf {
         s_k: &[Array2<C64>],
         cfg: &KRsGdfConfig,
     ) -> Result<Self, FerricError> {
-        let what = BuildWhat {
-            walk: KPairWalk::of(cfg.mutation),
-            coulomb_only: false,
-        };
-        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, what)
+        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, BuildWhat::of(cfg, false))
     }
 
     /// [`KRsGdf::build`] restricted to the q = 0 class: everything the
@@ -1396,11 +1409,7 @@ impl KRsGdf {
         s_k: &[Array2<C64>],
         cfg: &KRsGdfConfig,
     ) -> Result<Self, FerricError> {
-        let what = BuildWhat {
-            walk: KPairWalk::of(cfg.mutation),
-            coulomb_only: true,
-        };
-        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, what)
+        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, BuildWhat::of(cfg, true))
     }
 
     /// True for a [`KRsGdf::build_coulomb_only`] build (J only).
@@ -1423,11 +1432,7 @@ impl KRsGdf {
         s_k: &[Array2<C64>],
         cfg: &KRsGdfConfig,
     ) -> Result<Self, FerricError> {
-        let what = BuildWhat {
-            walk: KPairWalk::S1Oracle,
-            coulomb_only: false,
-        };
-        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, what)
+        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, BuildWhat::S1_ORACLE)
     }
 
     /// Shared body of [`KRsGdf::build`] and [`KRsGdf::build_pair_s1_oracle`]; `walk` selects the
