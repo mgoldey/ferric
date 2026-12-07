@@ -7612,14 +7612,14 @@ mod tests {
             .unwrap();
             (j, k)
         };
+        let pass = PooledPass {
+            prep: &prep,
+            bounds: &bounds,
+            thresh,
+            pool: &pool,
+            band_bytes: band,
+        };
         let resp = |d: &[&Array2<f64>], want_j: bool, want_k: bool| {
-            let pass = PooledPass {
-                prep: &prep,
-                bounds: &bounds,
-                thresh,
-                pool: &pool,
-                band_bytes: band,
-            };
             build_response_jk_with_pool_homogeneous(&ctx, pass, d, want_j, want_k).unwrap()
         };
         let (j_tot, _) = single(&total);

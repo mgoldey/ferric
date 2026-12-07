@@ -542,12 +542,7 @@ pub fn optimize_geometry_with_scf_correction(
     opt_config: &OptimizeConfig,
     correction: impl FnMut(&Molecule, &ScfResult) -> Result<(f64, Option<Array2<f64>>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
-    let scf = GeometryScf {
-        basis_name,
-        op,
-        rhf_config,
-        df_guess: true,
-    };
+    let scf = GeometryScf::new(basis_name, op, rhf_config, true);
     optimize_rhf(ctx, mol, scf, opt_config, correction)
 }
 
@@ -565,12 +560,7 @@ pub fn optimize_geometry_with_df_guess(
     opt_config: &OptimizeConfig,
     df_guess: bool,
 ) -> Result<OptimizeResult, FerricError> {
-    let scf = GeometryScf {
-        basis_name,
-        op,
-        rhf_config,
-        df_guess,
-    };
+    let scf = GeometryScf::new(basis_name, op, rhf_config, df_guess);
     optimize_rhf(ctx, mol, scf, opt_config, |_, _| Ok((0.0, None)))
 }
 
@@ -583,6 +573,17 @@ struct GeometryScf<'a> {
     op: Operator,
     rhf_config: &'a RhfConfig,
     df_guess: bool,
+}
+
+impl<'a> GeometryScf<'a> {
+    fn new(basis_name: &'a str, op: Operator, rhf_config: &'a RhfConfig, df_guess: bool) -> Self {
+        Self {
+            basis_name,
+            op,
+            rhf_config,
+            df_guess,
+        }
+    }
 }
 
 /// The closed-shell optimizer behind [`optimize_geometry_with_scf_correction`]
