@@ -896,7 +896,6 @@ impl RingProblem {
 
     /// Spin-orbital problem from per-spin RI factors and orbital energies,
     /// α then β (shapes as in [`RingProblem::restricted`]).
-    #[allow(clippy::too_many_arguments)]
     pub fn unrestricted(
         eps_o: [&[f64]; 2],
         eps_v: [&[f64]; 2],
