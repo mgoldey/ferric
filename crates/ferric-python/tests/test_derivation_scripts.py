@@ -1636,6 +1636,32 @@ CASES = [
         ],
     ),
     (
+        "cc_adc2_singlets_sympy.py",
+        10,
+        [
+            (
+                "def adc2_m11(x, theta=THETA, xi_scale=-0.5)",
+                "def adc2_m11(x, theta=THETA, xi_scale=-1.0)",
+                "FAIL [m11-jacobian]",
+            ),
+            (
+                "def k_prime(x, exchange=0.5)",
+                "def k_prime(x, exchange=1.0)",
+                "FAIL [m11-jacobian]",
+            ),
+            (
+                "G_PAB = 0.5  # G = 1 - G_PAB P_ab",
+                "G_PAB = 1.0  # G = 1 - G_PAB P_ab",
+                "FAIL [spin-orbital-spectrum]",
+            ),
+            (
+                "    return half + half.transpose(1, 0, 3, 2) if both_halves else half",
+                "    return half",
+                "FAIL [spin-orbital-spectrum]",
+            ),
+        ],
+    ),
+    (
         "cc_ccsd_eom_brute_force_sympy.py",
         60,
         [

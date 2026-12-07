@@ -101,6 +101,13 @@ def test_nevpt2_result(water, bs):
     assert type(r).__name__ == "Nevpt2Result"
 
 
+def test_adc2_result(water, bs, aux):
+    r = ferric.run_adc2(water, bs, aux, n_roots=1)
+    assert type(r).__name__ == "Adc2Result"
+    assert r.certificate["capability"] == "adc2"
+    assert r.x1(0).shape == (5, 2)
+
+
 def test_eom_ccsd_result(water, bs, aux):
     r = ferric.run_eom_ccsd(water, bs, aux, n_roots=1)
     assert type(r).__name__ == "EomCcsdResult"

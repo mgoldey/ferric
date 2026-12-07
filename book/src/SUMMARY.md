@@ -114,6 +114,7 @@
   - [16.7 Local coupled cluster: amplitude threshold and DLPNO](16-coupled-cluster/07-local-cc.md)
   - [16.8 Unrestricted CCSD and CCSD(T)](16-coupled-cluster/08-uccsd.md)
   - [16.9 Frozen natural orbitals with a ΔMP2 correction](16-coupled-cluster/09-fno.md)
+  - [16.10 Strict ADC(2) singlet excitation energies](16-coupled-cluster/10-adc2.md)
 - [17. CAS-CI, CASSCF and NEVPT2](17-multireference/index.md)
   - [17.1 Determinants, strings and the phase convention](17-multireference/01-determinants.md)
   - [17.2 Slater–Condon rules as implemented](17-multireference/02-slater-condon.md)

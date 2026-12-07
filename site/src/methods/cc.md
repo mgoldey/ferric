@@ -195,6 +195,48 @@ the same choice as the CCSD [ladder](#particle-particle-ladder-dense-or-ri).
 A job whose plan cannot fit is refused before the EOM step. Each product
 costs about one CCSD iteration.
 
+## Strict ADC(2) excitation energies
+
+**What it is.** The second-order algebraic diagrammatic construction of the
+polarization propagator, strict ADC(2), for singlet excitations of a
+closed-shell RHF reference with RI integrals. The singles block is CIS plus
+second-order terms built from the MP1 amplitudes (the symmetric part of the
+CC2 Jacobian at t<sub>1</sub> = 0); the doubles block is the orbital-energy
+difference, so the doubles are folded into a frequency-dependent singles
+matrix. Each root is found by Newton iteration on an eigenvalue of that
+matrix, with the symmetric Davidson solver of TDA-TDDFT inside. The matrix is
+symmetric, unlike the EOM-CCSD one.
+
+**Run it.** Python only:
+`ferric.run_adc2(mol, bs, aux, n_roots=5)`, which returns the excitation
+energies, each root's residual, singles weight and Newton step count, the
+MP2 correlation energy of the same amplitudes, and `x1(k)`. Closed shell
+only; refuses `multiplicity > 1`. There is no CLI kind.
+
+**Accuracy.** Not graded (no row in the
+[validation matrix](../reference/validation.md)). The anchors:
+
+| Quantity | System / basis | Reference | Agreement | Pinned by |
+|---|---|---|---|---|
+| Lowest four singlet ω and E<sub>MP2</sub> | H2O / cc-pVDZ (cc-pVDZ-RI) | PySCF DF-ADC(2), `adc/test/test_radc/test_ee_df_H2O.py` | ≤ 6.0e-8 Ha (ω), 1.2e-10 Ha (E<sub>MP2</sub>) | `ferric-cc/tests/adc2_anchors.rs` |
+| Singles block | H2O / 6-31G | ½(A + Aᵀ) of ferric's EOM-CCSD singles block at t<sub>1</sub> = 0, t<sub>2</sub> = MP1 | 3.6e-15 Ha | `ferric-cc/tests/adc2_anchors.rs` |
+| Folded Newton roots and singles weights | H2O / 6-31G | the whole singles+doubles matrix diagonalized by LAPACK | ≤ 1.7e-12 Ha | `ferric-cc/tests/adc2_anchors.rs` |
+| Singles block, coupling and metric | five-orbital model | spin-orbital ADC(2) matrix from second-quantized operators | round-off | `scripts/cc_adc2_singlets_sympy.py` |
+
+At water / cc-pVDZ the lowest singlet is 0.29647 Ha (8.07 eV), against
+0.29995 Ha for EOM-CCSD on the same system.
+
+**Limits.** Singlets only, closed shell only; no transition moments, so no
+oscillator strengths; no spin-component-scaled variants; no ADC(2)-x or
+ADC(3). A root whose Newton or Davidson iteration does not converge is an
+error, as is an ω within 1e-6 Ha of a doubles energy.
+
+**Memory and cost.** Each product costs O(n<sub>o</sub>²n<sub>v</sub>²n<sub>aux</sub>),
+the RI-CC2 scaling, and holds three n<sub>o</sub>²n<sub>v</sub>² arrays while it
+runs; the MP1 amplitudes (one n<sub>o</sub>²n<sub>v</sub>² array) and the RI
+factors stay resident. The memory plan is checked before the build. The
+derivation is [book section 16.10](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/10-adc2.md).
+
 ## LinLCCD and ωB97X-L-V
 
 **LinLCCD(hh)** is linearized coupled-cluster doubles with the hole–hole ladder

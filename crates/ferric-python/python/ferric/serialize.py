@@ -118,6 +118,12 @@ NOT_SERIALIZED: dict[str, frozenset[str]] = {
 # NOT_SERIALIZED, and requires an entry for every exported ferric class. List-
 # and dict-valued fields in it are filtered out by to_dict (module docstring).
 RESULT_SCHEMA: dict[str, ResultSchema] = {
+    "Adc2Result": _s(
+        (
+            "certificate excitation_energies mp2_correlation_energy "
+            "newton_iterations products residuals rhf_energy singles_weight"
+        ),
+    ),
     "AoIntegrals": _s("nao nelec"),
     "_NativeProgram": _s("buffer_allocs calls nbytes"),
     "AttenuatedMp2Result": _s(
