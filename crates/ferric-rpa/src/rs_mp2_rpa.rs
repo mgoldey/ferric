@@ -209,7 +209,11 @@ impl std::fmt::Display for RsMp2RpaResult {
 }
 
 /// Preflight estimate (bytes) for [`rs_mp2_lr_rpa_scan`] under `budget_bytes`,
-/// with the frequency scratch at full width.
+/// with the frequency scratch at full width, for the default configuration
+/// ([`RsMp2RpaConfig::default`]: erf, `trunc_thresh = 0`, dense χ₀), whose
+/// dRPA takes the aux-basis log-det route and so holds no static eigensolve
+/// planes ([`scan_drpa_planes`]). A configuration that takes the eigenbasis
+/// route, or terf, is charged by [`scan_charge_for`].
 ///
 /// The driver builds one `RpaIntermediates` at a time and drops it before the
 /// next is built: the Coulomb set (MP2 spin components, plus the Coulomb dRPA
@@ -228,7 +232,32 @@ pub fn scan_peak_bytes(
     let _ = n_omega;
     let nov = shape.nocc.saturating_mul(shape.nvir);
     let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
-    crate::budget::scan_charge(shape, budget_bytes, nov, stream).total
+    // The default selects no Boys screening at any atom count (dense
+    // sparsity), so the route does not depend on the molecule.
+    let planes = scan_drpa_planes(&RsMp2RpaConfig::default(), 0);
+    charged_on_route(
+        crate::budget::scan_charge(shape, budget_bytes, nov, stream),
+        shape,
+        planes,
+    )
+    .total
+}
+
+/// `base` (a [`crate::budget::scan_charge`], which charges the static planes)
+/// with the dRPA phase holding what `planes` allocates
+/// ([`drpa_eigensolve_bytes`]; `with_drpa_scratch` re-totals from the fields).
+fn charged_on_route(
+    base: crate::budget::ScanCharge,
+    shape: crate::budget::PeakEstimateShape,
+    planes: crate::budget::EnergyRoutePlanes,
+) -> crate::budget::ScanCharge {
+    crate::budget::with_drpa_scratch(
+        crate::budget::ScanCharge {
+            drpa_hard: drpa_eigensolve_bytes(shape, planes),
+            ..base
+        },
+        0,
+    )
 }
 
 /// The preflight shape and [`crate::budget::ScanCharge`] of an rs-mp2-rpa run
@@ -387,15 +416,10 @@ fn charge_of(
         nov.max(1)
     };
     let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
-    let mut base = crate::budget::scan_charge(shape, budget_bytes, panel_width, stream);
-    // `scan_charge` charges the static planes; the dRPA phase holds what
-    // `planes` allocates (`with_drpa_scratch` re-totals from the fields).
-    base = crate::budget::with_drpa_scratch(
-        crate::budget::ScanCharge {
-            drpa_hard: drpa_eigensolve_bytes(shape, planes),
-            ..base
-        },
-        0,
+    let mut base = charged_on_route(
+        crate::budget::scan_charge(shape, budget_bytes, panel_width, stream),
+        shape,
+        planes,
     );
     if !crate::frequency_loop_is_panelled(&cfg.drpa) {
         base = crate::budget::with_drpa_scratch(
@@ -1192,8 +1216,10 @@ fn drpa_allowance_unrestricted(
     };
     crate::budget::panel_budget_beside(
         budget,
-        crate::budget::scan_dielectric_resident_bytes(a, held)
-            .saturating_add(crate::budget::scan_dielectric_resident_bytes(b, 0)),
+        crate::budget::scan_persistent_bytes(a)
+            .saturating_add(crate::budget::scan_persistent_bytes(b))
+            .saturating_add(held)
+            .saturating_add(crate::budget::unrestricted_static_eigensolve_bytes((a, b))),
     )
 }
 
@@ -1289,8 +1315,7 @@ fn scan_impl_unrestricted(
             persistent: crate::budget::scan_persistent_bytes(sa)
                 .saturating_add(crate::budget::scan_persistent_bytes(sb)),
             held_coulomb: held,
-            eigensolve: crate::budget::static_eigensolve_bytes(sa)
-                .saturating_add(crate::budget::static_eigensolve_bytes(sb)),
+            eigensolve: crate::budget::unrestricted_static_eigensolve_bytes((sa, sb)),
         },
         resolved_budget_bytes,
     )?;
@@ -1784,8 +1809,8 @@ mod tests {
     #[test]
     fn open_shell_charge_is_panelled_and_signed_panel_is_sized_beside() {
         use crate::budget::{
-            scan_dielectric_resident_bytes, scan_persistent_bytes,
-            unrestricted_quad_scratch_bytes_at_width,
+            scan_persistent_bytes, unrestricted_quad_scratch_bytes_at_width,
+            unrestricted_static_eigensolve_bytes,
         };
         let a = panelled_shape();
         let b = crate::budget::PeakEstimateShape {
@@ -1796,7 +1821,9 @@ mod tests {
         };
         let (m, nov) = (a.naux, (a.nocc * a.nvir).max(b.nocc * b.nvir));
         let sizing = crate::energy::panel_sizing_workers(a.n_workers);
-        let resident = scan_dielectric_resident_bytes(a, 0) + scan_dielectric_resident_bytes(b, 0);
+        let resident = scan_persistent_bytes(a)
+            + scan_persistent_bytes(b)
+            + unrestricted_static_eigensolve_bytes((a, b));
         let budget = resident + sizing * (m * (nov / 2) + 2 * m * m) * 8;
         let cfg = cfg_with_budget(budget, Attenuator::Erf);
         let c = charge_of_unrestricted((a, b), &cfg, budget);

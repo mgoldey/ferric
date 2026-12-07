@@ -447,6 +447,23 @@ pub fn static_eigensolve_bytes(shape: PeakEstimateShape) -> usize {
         .saturating_mul(F64_BYTES)
 }
 
+/// The static-eigenbasis planes of the open-shell (spin-summed) eigensolve:
+/// ONE `ε̃(0) = I + Π_α + Π_β` and its eigenvectors (`2 naux²`, one call of
+/// `lanczos::full_rank_static_eigs` over both channels), ONE set of
+/// eigenvector outputs (`2 naux·m`), and BOTH projections `y_σ = Vᵀ B_σ`
+/// (`m·nov_σ` each, held together by `energy::unrestricted_frequency_loop`).
+/// That is [`static_eigensolve_bytes`] of `shape_a` plus beta's projection;
+/// summing the per-spin figure counted the shared planes twice.
+pub fn unrestricted_static_eigensolve_bytes(
+    (shape_a, shape_b): (PeakEstimateShape, PeakEstimateShape),
+) -> usize {
+    let m = shape_b.n_keep.min(shape_b.naux).max(1);
+    let y_b = m
+        .saturating_mul(shape_b.nocc.saturating_mul(shape_b.nvir))
+        .saturating_mul(F64_BYTES);
+    static_eigensolve_bytes(shape_a).saturating_add(y_b)
+}
+
 /// Which planes a closed-shell energy run allocates (see `crate::energy_route`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnergyRoutePlanes {
@@ -639,15 +656,14 @@ pub fn scan_charge(
 ///   build       AO tensor at its tier (once: `shape_b.nao` is 0) + stream
 ///   spin        the larger spin's n_workers · nocc · nvir² (the U-MP2 and
 ///               D_σσ kernels run one spin at a time)
-///   drpa        static_eigensolve_bytes of each spin, summed, and the
+///   drpa        the spin-summed eigensolve's planes
+///               (unrestricted_static_eigensolve_bytes: one ε̃(0), its
+///               eigenvectors and outputs, both projections) and the
 ///               spin-summed loop's scratch at `panel`
 ///               (unrestricted_quad_scratch_bytes_at_width)
 /// ```
 ///
-/// The two eigensolve terms each count the `2 naux²` ε̃(0) planes, which the
-/// spin-summed eigensolve allocates once, so the dRPA phase over-counts by
-/// `2 naux² + 2 naux·m` doubles. That is the over-estimating direction. On a
-/// closed-shell shape pair (`shape_a == shape_b` but for `nao`) the
+/// On a closed-shell shape pair (`shape_a == shape_b` but for `nao`) the
 /// persistent term is twice the closed-shell one, as it must be: two `b_ov`
 /// are resident where the closed-shell driver holds one.
 pub fn scan_charge_unrestricted(
@@ -671,8 +687,7 @@ pub fn scan_charge_unrestricted(
             .saturating_mul(s.n_workers.max(1))
     };
     let spin_scratch = spin(shape_a).max(spin(shape_b));
-    let drpa_hard =
-        static_eigensolve_bytes(shape_a).saturating_add(static_eigensolve_bytes(shape_b));
+    let drpa_hard = unrestricted_static_eigensolve_bytes((shape_a, shape_b));
     let drpa_soft = unrestricted_quad_scratch_bytes_at_width((shape_a, shape_b), panel);
     let build = ao_resident.saturating_add(stream_scratch);
     let drpa = drpa_hard.saturating_add(drpa_soft);
@@ -1264,8 +1279,9 @@ mod tests {
     }
 
     /// The open-shell scan charge holds two spin sets: on a singlet shape
-    /// pair (β carrying no AO tensor) every per-spin term doubles against the
-    /// closed-shell charge, the AO tier and the spin scratch do not, and a
+    /// pair (β carrying no AO tensor) the persistent planes double against
+    /// the closed-shell charge, the eigensolve planes gain only β's
+    /// projection, the AO tier and the spin scratch do not change, and a
     /// larger β spin raises the total. Charging only the α set (the closed-
     /// shell `scan_charge` on `shape_a`) fails the first and last assertions.
     #[test]
@@ -1277,7 +1293,11 @@ mod tests {
         let cs = scan_charge(a, budget, nov, 1 << 20);
         let u = scan_charge_unrestricted((a, b), budget, nov, 1 << 20);
         assert_eq!(u.persistent, 2 * cs.persistent);
-        assert_eq!(u.drpa_hard, 2 * cs.drpa_hard);
+        // One spin-summed eigensolve (ε̃(0), eigenvectors, outputs) and both
+        // projections: the closed-shell planes plus beta's `y`. Summing the
+        // per-spin `static_eigensolve_bytes` (the old double count of
+        // `2 naux² + 2 naux·m`) fails this.
+        assert_eq!(u.drpa_hard, cs.drpa_hard + a.naux * nov * F64_BYTES);
         // One shared panel and two naux² planes per worker, not a second
         // closed-shell loop: one naux² more than the closed-shell scratch.
         let workers = a.n_workers.max(1);
