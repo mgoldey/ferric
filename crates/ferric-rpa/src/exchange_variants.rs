@@ -320,12 +320,12 @@ fn dot(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
     Zip::from(a).and(b).fold(0.0, |acc, &x, &y| acc + x * y)
 }
 
-fn charge(label: &str, n: usize, matrices: usize) -> Result<(), FerricError> {
+/// Refuse `matrices` dense `n × n` matrices that do not fit in `have` bytes.
+fn charge(label: &str, n: usize, matrices: usize, have: usize) -> Result<(), FerricError> {
     let need = n
         .saturating_mul(n)
         .saturating_mul(8)
         .saturating_mul(matrices);
-    let have = ferric_core::memory::resolve_budget_bytes(None);
     if need > have {
         return Err(FerricError::General(format!(
             "rpa variants: {label} needs {matrices} dense {n}x{n} matrices ({:.2} GB) over the \
@@ -352,10 +352,11 @@ fn solve_ring(
     delta: &Array1<f64>,
     a_coup: &Array2<f64>,
     b: &Array2<f64>,
+    budget: usize,
 ) -> Result<Result<RingSolution, ChannelStability>, FerricError> {
     use ndarray_linalg::Inverse;
     let n = delta.len();
-    charge(&label, n, 10)?;
+    charge(&label, n, 10, budget)?;
     let a = with_diag(a_coup, delta);
     let (w_m, v_m) = eigh(&(&a - b))?;
     let (w_p, v_p) = eigh(&(&a + b))?;
@@ -430,9 +431,10 @@ fn ac_q(
     a_coup: &Array2<f64>,
     b: &Array2<f64>,
     alpha: f64,
+    budget: usize,
 ) -> Result<Result<Array2<f64>, ChannelStability>, FerricError> {
     let n = delta.len();
-    charge(&label, n, 8)?;
+    charge(&label, n, 8, budget)?;
     let a = with_diag(&a_coup.mapv(|x| alpha * x), delta);
     let bs = b.mapv(|x| alpha * x);
     let apb = &a + &bs;
@@ -459,6 +461,21 @@ fn ac_q(
     }
     let m_inv_half = zs.dot(&zs.t());
     Ok(Ok(s_half.dot(&m_inv_half).dot(&s_half)))
+}
+
+/// Why RPAx-I has no energy when the full-coupling channel `channel` has a
+/// negative eigenvalue of `A − B` or `A + B`, if it has one.
+fn endpoint_instability(stability: &[ChannelStability], channel: &str) -> Option<String> {
+    stability
+        .iter()
+        .find(|c| c.channel == channel)
+        .filter(|c| c.min_eig_a_minus_b.min(c.min_eig_a_plus_b) < -ZERO_MODE_TOL)
+        .map(|c| {
+            format!(
+                "the coupling-constant path crosses an instability before α = 1: {}",
+                unstable_reason(c)
+            )
+        })
 }
 
 fn unstable_reason(s: &ChannelStability) -> String {
@@ -530,12 +547,24 @@ impl RingProblem {
         (mp2, dmp2)
     }
 
-    /// Evaluate the requested variants.
+    /// Evaluate the requested variants against the process memory budget.
     pub fn energies(
         &self,
         variants: &[RpaVariant],
         coupling_points: usize,
     ) -> Result<RpaVariantsResult, FerricError> {
+        self.energies_within(variants, coupling_points, None)
+    }
+
+    /// [`RingProblem::energies`] with the dense solves checked against
+    /// `memory_budget_bytes` (`None` resolves the process budget).
+    pub fn energies_within(
+        &self,
+        variants: &[RpaVariant],
+        coupling_points: usize,
+        memory_budget_bytes: Option<usize>,
+    ) -> Result<RpaVariantsResult, FerricError> {
+        let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
         let want = |v: RpaVariant| variants.contains(&v);
         let mut stability = Vec::new();
         let mut residual = 0.0f64;
@@ -562,20 +591,21 @@ impl RingProblem {
         let need_direct = want(RpaVariant::Drpa) || want(RpaVariant::Sosex);
         let t_d = if need_direct {
             Some(record(
-                solve_ring(tag(d.name, "direct"), &d.delta, k, k)?,
+                solve_ring(tag(d.name, "direct"), &d.delta, k, k, budget)?,
                 &mut stability,
             ))
         } else {
             None
         };
-        // RPAx-I reads the full-coupling exchange channel only for its zero modes.
+        // RPAx-I reads the full-coupling exchange channel for its zero modes and
+        // for an instability at the end of its integration path.
         let need_x1 = want(RpaVariant::RpaxII)
             || want(RpaVariant::So1)
             || want(RpaVariant::So2)
             || want(RpaVariant::RpaxI);
         let t_x1 = if need_x1 {
             Some(record(
-                solve_ring(tag(d.name, "exchange"), &d.delta, &d.a_x, &d.b_x)?,
+                solve_ring(tag(d.name, "exchange"), &d.delta, &d.a_x, &d.b_x, budget)?,
                 &mut stability,
             ))
         } else {
@@ -586,7 +616,7 @@ impl RingProblem {
         let need_x3 = want(RpaVariant::RpaxII) || (want(RpaVariant::So1) && so1_ok);
         let t_x3 = if need_x3 {
             Some(record(
-                solve_ring(tag(x.name, "exchange"), &x.delta, &x.a_x, &x.b_x)?,
+                solve_ring(tag(x.name, "exchange"), &x.delta, &x.a_x, &x.b_x, budget)?,
                 &mut stability,
             ))
         } else {
@@ -594,7 +624,7 @@ impl RingProblem {
         };
         let t_2 = if want(RpaVariant::Rpax2) {
             Some(record(
-                solve_ring(tag(d.name, "rpax2"), &d.delta, &d.b_x, &d.b_x)?,
+                solve_ring(tag(d.name, "rpax2"), &d.delta, &d.b_x, &d.b_x, budget)?,
                 &mut stability,
             ))
         } else {
@@ -630,7 +660,17 @@ impl RingProblem {
                             }
                         }
                     }
-                    RpaVariant::RpaxI => self.rpax_i(coupling_points, &mut stability)?,
+                    // The path α ∈ [0, 1] ends at the full-coupling exchange
+                    // channel. A negative eigenvalue there means A ∓ B went
+                    // indefinite somewhere on the path, whether or not a
+                    // quadrature node lands past that point. A null vector
+                    // reached from the stable side still has an integral.
+                    RpaVariant::RpaxI => {
+                        match endpoint_instability(&stability, &tag(d.name, "exchange")) {
+                            Some(why) => Err(why),
+                            None => self.rpax_i(coupling_points, budget, &mut stability)?,
+                        }
+                    }
                 };
             out.push((
                 v,
@@ -676,6 +716,7 @@ impl RingProblem {
     fn rpax_i(
         &self,
         points: usize,
+        budget: usize,
         stability: &mut Vec<ChannelStability>,
     ) -> Result<Result<f64, String>, FerricError> {
         if points == 0 {
@@ -690,7 +731,7 @@ impl RingProblem {
         let mut e = 0.0;
         for (&alpha, &w) in nodes.iter().zip(&weights) {
             let label = format!("{}-exchange(alpha={alpha:.4})", d.name);
-            match ac_q(label, &d.delta, &d.a_x, &d.b_x, alpha)? {
+            match ac_q(label, &d.delta, &d.a_x, &d.b_x, alpha, budget)? {
                 Ok(q) => e += w * 0.5 * (dot(&q, k) - tr_k),
                 Err(st) => {
                     let why = unstable_reason(&st);
@@ -914,6 +955,57 @@ impl RingProblem {
     }
 }
 
+/// Peak bytes of building a [`RingProblem`] from the per-spin active
+/// occupied/virtual counts `dims` (one entry restricted, two unrestricted)
+/// and `naux` fitting functions: the whitened RI factors plus the dense
+/// channel blocks with their construction temporaries.
+///
+/// Restricted, `n = o v`: the five retained blocks, `(ia|jb)` and the two
+/// exchange reorderings, `8 n²`. Unrestricted, `n = n_α + n_β` spin-conserving
+/// and `m` spin-flip excitations: `K`, `A'`, `B`, the three Coulomb blocks
+/// (`≤ n²`) and one exchange reordering (`≤ n²`), then the two spin-flip
+/// blocks with their reorderings (`4 m²`), so `5 n² + 4 m²`.
+fn construction_bytes(dims: &[(usize, usize)], naux: usize) -> usize {
+    let sq = |n: usize| n.saturating_mul(n);
+    let factors = dims.iter().fold(0usize, |acc, &(o, v)| {
+        let pairs = (o.saturating_mul(v))
+            .saturating_add(sq(o))
+            .saturating_add(sq(v));
+        acc.saturating_add(naux.saturating_mul(pairs))
+    });
+    let blocks = match *dims {
+        [(o, v)] => sq(o.saturating_mul(v)).saturating_mul(8),
+        [(oa, va), (ob, vb)] => {
+            let n = (oa.saturating_mul(va)).saturating_add(ob.saturating_mul(vb));
+            let m = (oa.saturating_mul(vb)).saturating_add(ob.saturating_mul(va));
+            sq(n)
+                .saturating_mul(5)
+                .saturating_add(sq(m).saturating_mul(4))
+        }
+        _ => unreachable!("one spin (restricted) or two (unrestricted)"),
+    };
+    factors.saturating_add(blocks).saturating_mul(8)
+}
+
+/// Refuse a [`RingProblem`] whose construction does not fit in `budget` bytes.
+fn preflight_construction(
+    dims: &[(usize, usize)],
+    naux: usize,
+    budget: usize,
+) -> Result<(), FerricError> {
+    let need = construction_bytes(dims, naux);
+    if need > budget {
+        return Err(FerricError::General(format!(
+            "rpa variants: building the dense ring blocks for {dims:?} active (occupied, \
+             virtual) orbitals needs {:.2} GB over the memory budget ({:.2} GB); this dense \
+             reference route suits small molecules only",
+            need as f64 / 1e9,
+            budget as f64 / 1e9
+        )));
+    }
+    Ok(())
+}
+
 /// Whitened RI factors `(b_ov, b_oo, b_vv)` for one spin.
 fn spin_factors(
     src: &mut ThreeIndexSource,
@@ -980,6 +1072,22 @@ pub fn build_ring_problem(
     memory_budget_bytes: Option<usize>,
 ) -> Result<RingProblem, FerricError> {
     let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
+    // Refuse the dense blocks before any integral is formed.
+    {
+        let nmo = scf.mos_a().ncols();
+        let (na, nb) = occupations(mol, scf);
+        let dim = |nocc: usize| -> Result<(usize, usize), FerricError> {
+            Ok((
+                ferric_mp2::rimp2::active_occ(nocc, frozen_core)?,
+                nmo.saturating_sub(nocc),
+            ))
+        };
+        let dims = match scf.spin {
+            Spin::Restricted => vec![dim(na)?],
+            _ => vec![dim(na)?, dim(nb)?],
+        };
+        preflight_construction(&dims, dfbs.nbasis(), budget)?;
+    }
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let vis = ferric_mp2::rimp2::cholesky_inverse_sqrt(&v2c)?;
     let mut src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
@@ -1038,7 +1146,8 @@ pub fn run_rpa_variants(
         cfg.frozen_core,
         cfg.memory_budget_bytes,
     )?;
-    let mut res = problem.energies(&cfg.variants, cfg.coupling_points)?;
+    let mut res =
+        problem.energies_within(&cfg.variants, cfg.coupling_points, cfg.memory_budget_bytes)?;
     res.reference_energy = scf.energy;
     Ok(res)
 }
@@ -1117,7 +1226,9 @@ mod tests {
         let d = &p.direct;
         let k = d.k.as_ref().unwrap();
         for (a, b) in [(k, k), (&d.a_x, &d.b_x)] {
-            let sol = solve_ring("t".into(), &d.delta, a, b).unwrap().unwrap();
+            let sol = solve_ring("t".into(), &d.delta, a, b, usize::MAX)
+                .unwrap()
+                .unwrap();
             assert!(sol.residual < 1e-11, "residual {}", sol.residual);
             // ½ tr(B T) = ½ (Σ Ω − tr A)
             let full_a = with_diag(a, &d.delta);
@@ -1244,7 +1355,10 @@ mod tests {
             eri(i, a, j, b) - eri(i, b, j, a)
         });
         let t = |a: &Array2<f64>, b: &Array2<f64>| {
-            solve_ring("bf".into(), &delta, a, b).unwrap().unwrap().t
+            solve_ring("bf".into(), &delta, a, b, usize::MAX)
+                .unwrap()
+                .unwrap()
+                .t
         };
         let (t_d, t_x, t_2) = (t(&k, &k), t(&a_x, &b_x), t(&b_x, &b_x));
         let want = [
@@ -1266,7 +1380,9 @@ mod tests {
             .iter()
             .zip(&weights)
             .map(|(&al, &w)| {
-                let q = ac_q("bf".into(), &delta, &a_x, &b_x, al).unwrap().unwrap();
+                let q = ac_q("bf".into(), &delta, &a_x, &b_x, al, usize::MAX)
+                    .unwrap()
+                    .unwrap();
                 w * 0.5 * (dot(&q, &k) - k.diag().sum())
             })
             .sum();
@@ -1291,7 +1407,7 @@ mod tests {
                 let shift = 0.5 * (w[0] - floor);
                 let a_x = &d.a_x - &uu.mapv(|x| shift * x);
                 let b_x = &d.b_x - &uu.mapv(|x| sign * shift * x);
-                let sol = solve_ring("z".into(), &d.delta, &a_x, &b_x)
+                let sol = solve_ring("z".into(), &d.delta, &a_x, &b_x, usize::MAX)
                     .unwrap()
                     .unwrap();
                 (0.5 * dot(&b_x, &sol.t), sol)
@@ -1331,5 +1447,99 @@ mod tests {
             .stability
             .iter()
             .any(|s| !s.stable && s.channel.starts_with("triplet")));
+    }
+
+    /// One excitation with `Δ = 1`, `A' = −0.91`, `B = 0.1`: `A − B` is
+    /// `1 − 1.01 α`, positive on every node of the default 8-point rule
+    /// (largest node 0.9801) and negative from `α = 0.990` on.
+    fn crossing_problem() -> RingProblem {
+        let one = |x: f64| Array2::from_elem((1, 1), x);
+        let channel = |name, k: Option<Array2<f64>>| RingChannel {
+            name,
+            delta: Array1::from_elem(1, 1.0),
+            k,
+            a_x: one(-0.91),
+            b_x: one(0.1),
+            rpax_ii_weight: 0.25,
+        };
+        RingProblem {
+            unrestricted: false,
+            direct: channel("singlet", Some(one(0.1))),
+            exchange_only: channel("triplet", None),
+        }
+    }
+
+    #[test]
+    fn rpax_i_refuses_a_path_that_ends_in_an_instability() {
+        let p = crossing_problem();
+        // The premise: no node of the default rule sees the instability.
+        let (nodes, _) = gl_unit(DEFAULT_COUPLING_POINTS);
+        for &alpha in &nodes {
+            let d = &p.direct;
+            assert!(
+                ac_q("n".into(), &d.delta, &d.a_x, &d.b_x, alpha, usize::MAX)
+                    .unwrap()
+                    .is_ok(),
+                "node {alpha} should be stable"
+            );
+        }
+        let r = p
+            .energies(&[RpaVariant::RpaxI], DEFAULT_COUPLING_POINTS)
+            .unwrap();
+        match &r.variants[0].1 {
+            VariantOutcome::Unavailable(why) => {
+                assert!(why.contains("crosses an instability"), "{why}")
+            }
+            VariantOutcome::Energy(e) => panic!("RPAx-I returned {e} across an instability"),
+        }
+    }
+
+    #[test]
+    fn rpax_i_keeps_a_zero_mode_endpoint() {
+        // A' = −0.9 puts A − B at exactly zero at α = 1, reached from the
+        // stable side: the interior nodes still give an energy.
+        let mut p = crossing_problem();
+        p.direct.a_x[(0, 0)] = -0.9;
+        let r = p
+            .energies(&[RpaVariant::RpaxI], DEFAULT_COUPLING_POINTS)
+            .unwrap();
+        assert!(r.energy(RpaVariant::RpaxI).is_some(), "{:?}", r.variants);
+    }
+
+    #[test]
+    fn dense_solves_are_checked_against_the_explicit_budget() {
+        let p = restricted_toy();
+        let n = p.direct.delta.len();
+        // Ten n×n matrices is the ring solve's charge.
+        let fits = 10 * n * n * 8;
+        assert!(p
+            .energies_within(&[RpaVariant::Drpa], 8, Some(fits))
+            .is_ok());
+        let err = p
+            .energies_within(&[RpaVariant::Drpa], 8, Some(fits - 1))
+            .unwrap_err();
+        assert!(format!("{err}").contains("memory budget"), "{err}");
+        // The coupling-constant solves take the same budget.
+        assert!(p
+            .energies_within(&[RpaVariant::RpaxI], 8, Some(8 * n * n * 8 - 1))
+            .is_err());
+    }
+
+    #[test]
+    fn construction_preflight_counts_factors_and_blocks() {
+        // Restricted, o = 10, v = 25, naux = 0: 8 blocks of 250×250 doubles.
+        assert_eq!(construction_bytes(&[(10, 25)], 0), 8 * 250 * 250 * 8);
+        assert!(preflight_construction(&[(10, 25)], 0, 1 << 20).is_err());
+        assert!(preflight_construction(&[(10, 25)], 0, 8 * 250 * 250 * 8).is_ok());
+        // The factors: naux (ov + oo + vv) per spin.
+        assert_eq!(
+            construction_bytes(&[(2, 3)], 7) - construction_bytes(&[(2, 3)], 0),
+            7 * (6 + 4 + 9) * 8
+        );
+        // Unrestricted: 5 n² + 4 m² with n = 2·3 + 1·4, m = 2·4 + 1·3.
+        assert_eq!(
+            construction_bytes(&[(2, 3), (1, 4)], 0),
+            (5 * 10 * 10 + 4 * 11 * 11) * 8
+        );
     }
 }
