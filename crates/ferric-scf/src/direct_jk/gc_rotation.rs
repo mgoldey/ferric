@@ -353,8 +353,8 @@ impl RotatedJk {
     /// (and a cached copy dropped, releasing its charge), so the walk runs
     /// libint in the room the data held. Without that, a pool that held the
     /// data refused the build itself while a SMALLER pool, too small for the
-    /// data, ran it: water/cc-pVDZ RHF, digest refused at a pool of 2/16 of
-    /// the DF tensor after running at 1/16 (`tests/df_guess_memory.rs`,
+    /// data, ran it: water/cc-pVDZ RHF, digest refused at a pool of 9/64 of
+    /// the DF tensor while 7/64 ran (`tests/df_guess_memory.rs`,
     /// `admission_is_monotone_in_the_pool_size`).
     pub(crate) fn kernel_basis(
         &self,

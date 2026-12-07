@@ -641,12 +641,13 @@ thread_local! {
 ///
 /// Why a seam and not a pool: the pre-stage's fitted tensors are admitted
 /// against the pool's free bytes and fall back to spilled or recomputed
-/// tiers whose charges are soft, so a pool small enough to refuse the
-/// pre-stage refuses the exact stage's pair digest first (water/cc-pVDZ,
-/// swept in 1/64ths of the DF tensor, 2026-12-06; `tests/df_guess_memory.rs`).
-/// The arm is still reachable in production: a dressed tensor the pool
-/// refuses whose spill the disk also refuses is `MemoryExhausted`. Restored
-/// when `f` returns or unwinds.
+/// tiers whose charges are soft, so no pool size found makes it fall back.
+/// MEASURED 2026-12-06 (water/cc-pVDZ, pools of 1/64 to 24/64 of the DF
+/// tensor, `tests/df_guess_memory.rs`): the guess-led run and the exact stage
+/// alone run down to 4/64 and are both refused at 3/64 and below. The arm is
+/// still reachable in production: a dressed tensor the pool refuses whose
+/// spill the disk also refuses is `MemoryExhausted`. Restored when `f`
+/// returns or unwinds.
 #[doc(hidden)]
 pub fn with_df_pre_stage_refused<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(bool);
