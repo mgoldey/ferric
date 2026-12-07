@@ -1539,6 +1539,9 @@ pub fn run_tddft(
             last_energy: scf.energy,
         });
     }
+    if let Some(p) = config.pcm.as_ref() {
+        check_reference_solvent(scf, p)?;
+    }
     match scf.spin {
         ferric_scf::Spin::Unrestricted => {
             return crate::unrestricted::run_unrestricted(mol, obs, dfbs, scf, config)
@@ -1683,6 +1686,29 @@ pub(crate) fn atom_character(
         }
         Ok(out)
     })
+}
+
+/// A solvent response is only meaningful on the reference that was converged
+/// in the same solvation model: the orbitals and orbital energies carry the
+/// static reaction field, and the kernel term assumes it. Refuse a reference
+/// converged in a different cavity or dielectric, in none, or one whose
+/// solvent was not recorded (a restored checkpoint).
+pub(crate) fn check_reference_solvent(scf: &ScfResult, cfg: &TddftPcm) -> Result<(), FerricError> {
+    match scf.pcm.as_ref() {
+        Some(ref_pcm) if ref_pcm.same_model(&cfg.pcm) => Ok(()),
+        Some(ref_pcm) => Err(FerricError::General(format!(
+            "run_tddft: the PCM response model (epsilon {}) differs from the one the reference \
+             SCF was converged in (epsilon {}, or another cavity / S-D / probe setting); converge \
+             the reference with the same RhfConfig::pcm as TddftConfig::pcm.pcm",
+            cfg.pcm.epsilon, ref_pcm.epsilon
+        ))),
+        None => Err(FerricError::General(
+            "run_tddft: a PCM response needs a reference converged in the same solvent \
+             (RhfConfig::pcm = TddftConfig::pcm.pcm); this ScfResult records none (a vacuum SCF, \
+             or a restored checkpoint, which does not store its solvent)"
+                .to_string(),
+        )),
+    }
 }
 
 /// The dense PCM block (`L_σᵀ Q L_τ`, its transpose and the scaled copy)

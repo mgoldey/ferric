@@ -1731,6 +1731,7 @@ impl UhfState {
             &[nocc_a, nocc_b],
         );
         Ok(ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy,
@@ -1787,6 +1788,7 @@ impl UhfState {
         };
         let density_total = &self.d_a + &self.d_b;
         ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy: self.mon.prev_e,

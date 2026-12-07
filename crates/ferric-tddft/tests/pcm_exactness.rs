@@ -261,3 +261,34 @@ fn the_pcm_setup_peak_is_checked_against_the_memory_budget_up_front() {
     }
     assert!(with_budget(peak * 40).is_ok());
 }
+
+/// A solvent response on a reference converged in another model is refused,
+/// not silently combined: vacuum SCF, a different dielectric, and the same
+/// model (accepted).
+#[test]
+fn a_response_on_a_reference_from_another_solvent_model_is_refused() {
+    let s = formaldehyde();
+    let resp = TddftPcm::nonequilibrium(water_pcm(), EPS_INF).unwrap();
+    let cfg = TddftConfig {
+        n_roots: 2,
+        solver: TddftSolver::Dense,
+        pcm: Some(resp),
+        ..TddftConfig::new(2, TddftMethod::Tda)
+    };
+    let run = |r: &ScfResult| run_tddft(&s.mol, &s.obs, &s.dfbs, r, &cfg);
+
+    let vacuum = scf(&s, None, None, false);
+    let err = run(&vacuum).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("records none"), "{err}");
+
+    let other = scf(
+        &s,
+        None,
+        Some(PcmConfig::with_epsilon(10.0).unwrap()),
+        false,
+    );
+    let err = run(&other).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("differs"), "{err}");
+
+    assert!(run(&scf(&s, None, Some(water_pcm()), false)).is_ok());
+}

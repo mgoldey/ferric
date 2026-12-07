@@ -496,6 +496,7 @@ pub fn solve_rhf_with_df_increments(
         if let Some(exit) = conv {
             let density_alpha = 0.5 * &d_cur;
             let result = ScfResult {
+                pcm: None,
                 guess_basis: guess_basis_report.clone(),
                 spin: Spin::Restricted,
                 energy,
@@ -541,6 +542,7 @@ pub fn solve_rhf_with_df_increments(
         if exact_cleanup_iterations > DF_INCREMENTS_CLEANUP_MAX_ITER {
             let density_alpha = 0.5 * &d_new;
             let result = ScfResult {
+                pcm: None,
                 guess_basis: guess_basis_report.clone(),
                 spin: Spin::Restricted,
                 energy,
