@@ -28,6 +28,13 @@
 //! a physical gradient, and the explicit-inverse version differed there by
 //! 2.5e-9 (1.4e-10 relative, κ(V) ε).
 //!
+//! The solve itself: `CholeskyFactor::solve_in_place` (two right-side
+//! `dtrsm` on L's own buffer, fixed column blocks on the rayon pool) replaced
+//! `dpotrs` on a transposed copy at the serial BLAS count. The
+//! `in_place_solve_matches_dpotrs_*` tests hold the two schedules of the same
+//! backward-stable solve to 1e-11 Ha/Bohr (the brief's bar), and check the
+//! gradient is bit-identical on 1 and 6 rayon threads (blocks are fixed).
+//!
 //! Mutations seen to fail (2026-12-05):
 //! - `h2[(k, l)] -= s[(k, l)]` → `+=`: every case fails (O(1e-2)).
 //! - `syrk_lower_accumulate(*alpha, ..)` → `(1.0, ..)`: every case fails.
@@ -36,7 +43,8 @@ use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::df_gradient::{
-    df_jk_gradient, dfg_cholesky_routes_for_test, with_dfg_eigen_route_for_test, DfKChannel,
+    df_jk_gradient, dfg_cholesky_routes_for_test, with_dfg_dpotrs_solve_for_test,
+    with_dfg_eigen_route_for_test, DfKChannel,
 };
 use ndarray::Array2;
 
@@ -61,8 +69,15 @@ fn max_abs_diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
         .fold(0.0f64, |m, (x, y)| m.max((x - y).abs()))
 }
 
-/// Both routes on `mol` in `basis`; returns `max |Δg|` and `max |g|`.
-fn both_routes(mol: &Molecule, basis: &str, open_shell: bool) -> (f64, f64) {
+/// The DF-JK gradient of `mol` in `basis` on synthetic densities, once by
+/// default and once under `alt` (a test hook wrapping the same evaluation).
+/// Returns `(default, alt)`.
+fn default_and(
+    mol: &Molecule,
+    basis: &str,
+    open_shell: bool,
+    alt: impl FnOnce(&dyn Fn() -> Array2<f64>) -> Array2<f64>,
+) -> (Array2<f64>, Array2<f64>) {
     let obs = PreparedBasis::new(mol, &ferric_core::basis::bundled(basis).unwrap()).unwrap();
     let dfbs = PreparedBasis::new(mol, &ferric_core::basis::bundled(AUX).unwrap()).unwrap();
     let nao = obs.nbasis();
@@ -100,14 +115,21 @@ fn both_routes(mol: &Molecule, basis: &str, open_shell: bool) -> (f64, f64) {
         )
         .unwrap()
     };
+    let g = run();
+    (g, alt(&run))
+}
+
+/// Both routes on `mol` in `basis`; returns `max |Δg|` and `max |g|`.
+fn both_routes(mol: &Molecule, basis: &str, open_shell: bool) -> (f64, f64) {
     let before = dfg_cholesky_routes_for_test();
-    let chol = run();
-    assert_eq!(
-        dfg_cholesky_routes_for_test(),
-        before + 1,
-        "the default pass must take the Cholesky route (no mode dropped)"
-    );
-    let eig = with_dfg_eigen_route_for_test(run);
+    let (chol, eig) = default_and(mol, basis, open_shell, |run| {
+        assert_eq!(
+            dfg_cholesky_routes_for_test(),
+            before + 1,
+            "the default pass must take the Cholesky route (no mode dropped)"
+        );
+        with_dfg_eigen_route_for_test(run)
+    });
     assert_eq!(
         dfg_cholesky_routes_for_test(),
         before + 1,
@@ -133,4 +155,60 @@ fn cholesky_route_matches_eigen_route_water_closed_shell() {
 fn cholesky_route_matches_eigen_route_water_open_shell_channels() {
     let mol = ferric_testkit::molecules::water_xyz();
     check("water/cc-pVDZ open", &mol, "cc-pvdz", true);
+}
+
+/// The in-place blocked solve against the replaced `dpotrs` schedule
+/// (`with_dfg_dpotrs_solve_for_test`), both on the Cholesky route, to 1e-11
+/// Ha/Bohr; and the default gradient bit-identical on 1 and 6 rayon threads
+/// (the solve's blocks are fixed; the run is at one serial BLAS thread, as
+/// the harness's `OPENBLAS_NUM_THREADS=1` and the 1-thread pool give; water
+/// only, `threads`).
+fn check_solve(name: &str, mol: &Molecule, basis: &str, open_shell: bool, threads: bool) {
+    let before = dfg_cholesky_routes_for_test();
+    let (inplace, dpotrs) = default_and(mol, basis, open_shell, |run| {
+        with_dfg_dpotrs_solve_for_test(run)
+    });
+    assert_eq!(
+        dfg_cholesky_routes_for_test(),
+        before + 2,
+        "{name}: both passes must take the Cholesky route"
+    );
+    let d = max_abs_diff(&inplace, &dpotrs);
+    let gmax = dpotrs.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    eprintln!("{name}: max |g_inplace − g_dpotrs| = {d:.2e} Ha/Bohr (max |g| {gmax:.2e})");
+    assert!(d < 1e-11, "{name}: solves differ by {d:.3e} Ha/Bohr");
+    if !threads {
+        return;
+    }
+    let on = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| default_and(mol, basis, open_shell, |_| Array2::zeros((0, 0))).0)
+    };
+    assert_eq!(on(1), on(6), "{name}: gradient depends on the rayon thread count");
+}
+
+#[test]
+fn in_place_solve_matches_dpotrs_water_closed_shell() {
+    let mol = ferric_testkit::molecules::water_xyz();
+    check_solve("water/cc-pVDZ closed", &mol, "cc-pvdz", false, true);
+}
+
+#[test]
+fn in_place_solve_matches_dpotrs_water_open_shell_channels() {
+    let mol = ferric_testkit::molecules::water_xyz();
+    check_solve("water/cc-pVDZ open", &mol, "cc-pvdz", true, true);
+}
+
+#[test]
+#[ignore = "slow: octane cc-pVDZ / def2-universal-jkfit DF-JK gradient, four passes"]
+fn in_place_solve_matches_dpotrs_octane_closed_shell() {
+    let mol = Molecule::load_xyz(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/molecules/alkane_8.xyz"
+    ))
+    .unwrap();
+    check_solve("octane/cc-pVDZ closed", &mol, "cc-pvdz", false, false);
 }

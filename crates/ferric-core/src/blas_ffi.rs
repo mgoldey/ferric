@@ -90,6 +90,23 @@ extern "C" {
         ldc: *const i32,
     );
 
+    /// `B := alpha·op(A)⁻¹·B` (`side = 'L'`) or `alpha·B·op(A)⁻¹`
+    /// (`side = 'R'`) with `A` triangular, in place (a triangular solve, never
+    /// an explicit inverse).
+    pub fn dtrsm_(
+        side: *const u8,
+        uplo: *const u8,
+        transa: *const u8,
+        diag: *const u8,
+        m: *const i32,
+        n: *const i32,
+        alpha: *const f64,
+        a: *const f64,
+        lda: *const i32,
+        b: *mut f64,
+        ldb: *const i32,
+    );
+
     /// `B := alpha·op(A)·B` (`side = 'L'`) or `alpha·B·op(A)` (`side = 'R'`)
     /// with `A` triangular, in place.
     pub fn dtrmm_(

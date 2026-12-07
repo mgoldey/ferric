@@ -59,7 +59,7 @@
 use std::os::raw::{c_char, c_int};
 
 use crate::error::FerricError;
-use ndarray::{Array2, ArrayView2, Axis};
+use ndarray::{Array2, ArrayView2, ArrayViewMut2, Axis};
 
 /// Which triangle of the (symmetric) input holds the data. Mirrors
 /// `ndarray_linalg::UPLO` so call sites read the same.
@@ -546,9 +546,15 @@ pub fn cholesky_inverse_lower(v: &Array2<f64>) -> Result<Array2<f64>, FerricErro
     Ok(out)
 }
 
+/// Right-hand-side columns per task of [`CholeskyFactor::solve_in_place`].
+/// Fixed (not derived from the thread count) so the blocking, and hence every
+/// bit of the result, is the same on any number of threads.
+pub const CHOL_SOLVE_COL_BLOCK: usize = 256;
+
 /// The Cholesky factor of a symmetric positive definite matrix (LAPACK
 /// `dpotrf_`), kept to solve `V X = B` for many right-hand sides by
-/// [`CholeskyFactor::solve`] (`dpotrs_`).
+/// [`CholeskyFactor::solve_in_place`] (two `dtrsm_`, blocked over the rayon
+/// pool).
 ///
 /// Solving is backward stable: `X` carries a forward error of about
 /// `κ(V) ε |X|`. Multiplying by an explicit `V⁻¹` instead rounds to about
@@ -589,10 +595,79 @@ impl CholeskyFactor {
         Ok(Self { n, buf })
     }
 
-    /// `X = V⁻¹ B` for a row-major `(n, k)` `B` (consumed), as a row-major
-    /// `(n, k)` array. Holds two `(n, k)` buffers at the peak. Threading is
-    /// whatever the caller's OpenBLAS count is.
-    pub fn solve(&self, b: Array2<f64>) -> Result<Array2<f64>, FerricError> {
+    /// `B ← V⁻¹ B` in place, for an `(n, k)` view with unit column stride (a
+    /// row-major array or a column band of one).
+    ///
+    /// Read with leading dimension = its row stride, `B`'s buffer is the
+    /// column-major `(k, n)` matrix `Bᵀ`, and `Xᵀ = Bᵀ V⁻¹ = Bᵀ U⁻¹ U⁻ᵀ` is two
+    /// right-side triangular solves on it (`dtrsm_('R', 'U', 'N')` then
+    /// `'T'`), with the factor in the column-major layout `dpotrf_` left it in:
+    /// no copy, no transpose, no second buffer. The columns of `B` are
+    /// independent right-hand sides, so fixed blocks of
+    /// [`CHOL_SOLVE_COL_BLOCK`] columns are solved in parallel on the rayon
+    /// pool at one BLAS thread each (the [`par_gemm`] schedule); the result does
+    /// not depend on the thread count. Backward stable like `dpotrs_`.
+    pub fn solve_in_place(&self, mut b: ArrayViewMut2<'_, f64>) -> Result<(), FerricError> {
+        use rayon::prelude::*;
+        let (n, k) = b.dim();
+        if n != self.n {
+            return Err(FerricError::Lapack(format!(
+                "CholeskyFactor::solve_in_place: right-hand side has {n} rows, factor is {}",
+                self.n
+            )));
+        }
+        if n == 0 || k == 0 {
+            return Ok(());
+        }
+        let (rs, cs) = (b.strides()[0], b.strides()[1]);
+        if (k > 1 && cs != 1) || (n > 1 && (rs < 0 || (rs as usize) < k)) {
+            return Err(FerricError::Lapack(format!(
+                "CholeskyFactor::solve_in_place: needs unit column stride and row stride >= \
+                 {k}, got strides ({rs}, {cs})"
+            )));
+        }
+        let ld = if n > 1 { rs as usize } else { k };
+        let blocks: Vec<ArrayViewMut2<'_, f64>> = b
+            .axis_chunks_iter_mut(Axis(1), CHOL_SOLVE_COL_BLOCK)
+            .collect();
+        let (n_i, ld_i) = (n as c_int, ld as c_int);
+        let one = 1.0f64;
+        crate::blas_threads::with_blas_threads(1, || {
+            blocks.into_par_iter().for_each(|mut blk| {
+                let m_i = blk.ncols() as c_int;
+                let ptr = blk.as_mut_ptr();
+                for transa in [c"N", c"T"] {
+                    // SAFETY: `ptr` addresses the block's `m` columns of each
+                    // of the `n` rows (column-major m × n, ldb = ld >= m);
+                    // blocks are disjoint, the factor is n × n (lda = n) and
+                    // only read; every dimension fits i32.
+                    unsafe {
+                        crate::blas_ffi::dtrsm_(
+                            c"R".as_ptr().cast::<u8>(),
+                            c"U".as_ptr().cast::<u8>(),
+                            transa.as_ptr().cast::<u8>(),
+                            c"N".as_ptr().cast::<u8>(),
+                            &m_i,
+                            &n_i,
+                            &one,
+                            self.buf.as_ptr(),
+                            &n_i,
+                            ptr,
+                            &ld_i,
+                        );
+                    }
+                }
+            });
+        });
+        Ok(())
+    }
+
+    /// `X = V⁻¹ B` by `dpotrs_` on a transposed copy of `B`: the route
+    /// [`Self::solve_in_place`] replaced, kept as its test oracle (an
+    /// independent schedule of the same backward-stable solve). Holds two
+    /// `(n, k)` buffers at the peak; threading is the caller's OpenBLAS count.
+    #[doc(hidden)]
+    pub fn solve_by_dpotrs(&self, b: Array2<f64>) -> Result<Array2<f64>, FerricError> {
         let (n, k) = b.dim();
         if n != self.n {
             return Err(FerricError::Lapack(format!(
@@ -604,11 +679,8 @@ impl CholeskyFactor {
             return Ok(b);
         }
         // Row-major (k, n) Bᵀ is column-major (n, k) B, ldb = n.
-        let t_c = crate::timing::Stage::start("chol:solve-copy-in");
         let mut bt: Vec<f64> = b.t().iter().copied().collect();
         drop(b);
-        t_c.end();
-        let t_c = crate::timing::Stage::start("chol:solve-dpotrs");
         let (n_i, k_i) = (n as c_int, k as c_int);
         let uplo: c_char = b'U' as c_char;
         let mut info: c_int = 0;
@@ -629,13 +701,9 @@ impl CholeskyFactor {
                 "CholeskyFactor::solve: dpotrs_ info={info}"
             )));
         }
-        t_c.end();
-        let t_c = crate::timing::Stage::start("chol:solve-copy-out");
         let xt = Array2::from_shape_vec((k, n), bt)
             .map_err(|e| FerricError::Lapack(format!("CholeskyFactor::solve: reshape: {e}")))?;
-        let x = xt.t().as_standard_layout().into_owned();
-        t_c.end();
-        Ok(x)
+        Ok(xt.t().as_standard_layout().into_owned())
     }
 }
 
@@ -738,7 +806,7 @@ mod cholesky_inverse_tests {
         assert!(CholeskyFactor::new(&v).is_err());
     }
 
-    /// `CholeskyFactor::solve` of a non-square right-hand side (`n = 29`,
+    /// `CholeskyFactor::solve_by_dpotrs` of a non-square right-hand side (`n = 29`,
     /// `k = 11`, catching a row/column-major slip) against the explicit
     /// `L⁻ᵀ L⁻¹ B` of the independently tested [`cholesky_inverse_lower`], and
     /// its residual `V X − B`.
@@ -747,13 +815,16 @@ mod cholesky_inverse_tests {
         let (n, k) = (29, 11);
         let v = spd(n, 3);
         let b = spd(n, 4).slice(ndarray::s![.., ..k]).to_owned();
-        let x = CholeskyFactor::new(&v).unwrap().solve(b.clone()).unwrap();
+        let x = CholeskyFactor::new(&v).unwrap().solve_by_dpotrs(b.clone()).unwrap();
         assert_eq!(x.dim(), (n, k));
         let li = cholesky_inverse_lower(&v).unwrap();
         let want = li.t().dot(&li.dot(&b));
         let d = (&x - &want).iter().fold(0.0f64, |a, e| a.max(e.abs()));
         let r = (&v.dot(&x) - &b).iter().fold(0.0f64, |a, e| a.max(e.abs()));
         assert!(d < 1e-13 && r < 1e-12, "solve vs inverse {d:e}, residual {r:e}");
-        assert!(CholeskyFactor::new(&v).unwrap().solve(b.t().to_owned()).is_err());
+        assert!(CholeskyFactor::new(&v)
+            .unwrap()
+            .solve_by_dpotrs(b.t().to_owned())
+            .is_err());
     }
 }

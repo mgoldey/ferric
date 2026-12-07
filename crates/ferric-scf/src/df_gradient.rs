@@ -375,6 +375,10 @@ thread_local! {
     /// when no mode is dropped (the reference the Cholesky route is checked
     /// against).
     static DFG_FORCE_EIGEN_ROUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test hook: solve the full-rank route's `V Γ = L` with the replaced
+    /// `dpotrs` schedule (`CholeskyFactor::solve_by_dpotrs`), the oracle of
+    /// the in-place blocked solve.
+    static DFG_DPOTRS_SOLVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Metric `eigh`s the DF-K gradient skipped on this thread because the
     /// shifted Cholesky test certified the metric (test observable).
     static DFG_METRIC_CERTIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -404,6 +408,22 @@ pub fn with_dfg_eigen_route_for_test<T>(f: impl FnOnce() -> T) -> T {
 
 fn dfg_force_eigen_route() -> bool {
     DFG_FORCE_EIGEN_ROUTE.with(std::cell::Cell::get)
+}
+
+/// Run `f` with the full-rank route's metric solve done by the replaced
+/// `dpotrs` schedule (a transposed copy, `dpotrs_` at the serial-section BLAS
+/// count, a copy back) on this thread: the oracle the in-place blocked solve
+/// is tested against. Test hook.
+#[doc(hidden)]
+pub fn with_dfg_dpotrs_solve_for_test<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DFG_DPOTRS_SOLVE.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(DFG_DPOTRS_SOLVE.with(|c| c.replace(true)));
+    f()
 }
 
 /// Does every eigenvalue of `v` lie at or above [`DFK_GRADIENT_NOISE_FLOOR`],
@@ -986,7 +1006,7 @@ fn df_jk_gradient_core(
         // No mode dropped (every w_k = 1/λ_k, every F_kl = −1/(λ_k λ_l)):
         // the eigenbasis route below forms Γ = U Λ⁻¹ Uᵀ L = V⁻¹ L and
         // H_K = U (F ∘ Ỹ) Uᵀ = −Σ α Γ Γᵀ. Solving V Γ = L with a Cholesky
-        // factor is one dpotrs and one SYRK per channel, instead of three
+        // factor is two TRSMs and one SYRK per channel, instead of three
         // GEMMs per channel and two naux³ products. SOLVE, never multiply by
         // an explicit V⁻¹: that rounds to ~κ(V) ε |V⁻¹| |L| (L lies in the
         // large metric modes), noise that does not vary smoothly with the
@@ -1027,10 +1047,16 @@ fn df_jk_gradient_core(
                     );
                 }
                 let t_s = ferric_core::timing::Stage::start("dfg:metric-solve");
-                let gam = with_blas_threads(opt_in_blas_threads(), || chol.solve(l))
-                    .map_err(|e| {
-                        FerricError::Lapack(format!("DF-K gradient: metric solve failed: {e}"))
-                    })?;
+                // Γ = V⁻¹ L, overwriting L (blocked dtrsm on the rayon pool).
+                let gam = if DFG_DPOTRS_SOLVE.with(std::cell::Cell::get) {
+                    with_blas_threads(opt_in_blas_threads(), || chol.solve_by_dpotrs(l))
+                } else {
+                    let mut gam = l;
+                    chol.solve_in_place(gam.view_mut()).map(|()| gam)
+                }
+                .map_err(|e| {
+                    FerricError::Lapack(format!("DF-K gradient: metric solve failed: {e}"))
+                })?;
                 t_s.end();
                 // S += α Γ Γᵀ (lower triangle).
                 let t_s = ferric_core::timing::Stage::start("dfg:metric-syrk");
