@@ -36,5 +36,5 @@ while :; do
         fi
     done
     (($(date +%s) < deadline)) || { echo "with-heavy-slot: no heavy slot free" >&2; exit 75; }
-    sleep 5
+    sleep 0.5
 done
