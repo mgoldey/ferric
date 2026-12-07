@@ -204,19 +204,25 @@ fn a_pool_with_room_just_under_the_peak_refuses() {
 }
 
 /// Reachability boundary: room for exactly the CPHF charge plus the AO
-/// path's peak (they are outstanding together) admits; one byte less refuses.
+/// path's in-core peak (they are outstanding together) admits. One byte less
+/// no longer fits the AO tensor's in-core tier beside the charge; the tensor
+/// then takes a smaller tier (it is admitted against what the pool has free)
+/// and the run gives the same α. The refusal boundary is the CPHF charge
+/// itself: `a_pool_with_room_just_under_the_peak_refuses`.
 #[test]
 fn the_dynamic_path_admits_at_exactly_its_peak() {
     let _s = CleanSlot::acquire();
     let f = fixture();
     let room = f.dynamic_peak() + f.ao_path_peak();
-    with_room(room, || f.run_dynamic()).expect("room for the full peak must admit");
-    let refused = with_room(room - 1, || f.run_dynamic());
-    assert!(
-        refused.is_err(),
-        "{} B free admitted: {refused:?}",
-        room - 1
-    );
+    let full = with_room(room, || f.run_dynamic()).expect("room for the full peak must admit");
+    let lean = with_room(room - 1, || f.run_dynamic())
+        .expect("one byte under the in-core peak the AO tensor takes a smaller tier");
+    for (a, b) in full.iter().flatten().zip(lean.iter().flatten()) {
+        assert!(
+            (a - b).abs() <= 1e-10 * a.abs().max(1.0),
+            "the smaller tier moved alpha: {full:?} vs {lean:?}"
+        );
+    }
 }
 
 /// The BSE gate-0 path is guarded too: room just under its peak refuses.

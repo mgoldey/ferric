@@ -543,7 +543,7 @@ mod tests {
     /// Warm vs cold RI-MP2 optimization: the same optimization within the
     /// optimizer's own tolerances (same step count, final energies within
     /// `e_conv`, final geometries within the optimizer's step resolution),
-    /// warm start used after the first evaluation, and fewer SCF iterations.
+    /// warm start used after the first evaluation, and less SCF work.
     #[test]
     fn warm_start_rimp2_optimization_matches_cold() {
         let mol = Molecule::parse_xyz(
@@ -564,11 +564,15 @@ mod tests {
                 .unwrap()
         };
         let (w, c) = (run(true), run(false));
+        // SCF work, as (exact, density-fitted pre-stage) iteration counts.
+        // Every SCF of both runs starts with the fitted pre-stage (a cold one
+        // from the guess, a warm one from the last geometry's orbitals) and
+        // hands the exact stage the fitted fixed point, so the warm start's
+        // saving can sit entirely in the fitted column.
         let it = |r: &RiMp2OptimizeResult| {
-            r.scf_warm_start
-                .iter()
-                .map(|x| x.iterations)
-                .collect::<Vec<_>>()
+            r.scf_warm_start.iter().fold((0usize, 0usize), |(e, d), x| {
+                (e + x.iterations + x.wasted_iterations, d + x.df_iterations)
+            })
         };
         let dx = w
             .mol
@@ -585,7 +589,7 @@ mod tests {
         let de = (w.energy - c.energy).abs();
         eprintln!(
             "RI-MP2 optimize: steps warm {} cold {}; |dE| {de:.2e}; max|dx| {dx:.2e} Bohr; \
-             SCF iterations warm {:?} cold {:?}",
+             SCF iterations (exact, fitted) warm {:?} cold {:?}",
             w.steps,
             c.steps,
             it(&w),
@@ -603,6 +607,12 @@ mod tests {
             Some(ferric_scf::warm_start::ColdReason::FirstGeometry)
         );
         assert!(w.scf_warm_start[1..].iter().all(|r| r.cold.is_none()));
-        assert!(it(&w).iter().sum::<usize>() < it(&c).iter().sum::<usize>());
+        // No more iterations of either kind and strictly fewer in total, so
+        // no exchange rate between a fitted and an exact iteration is needed.
+        let (wa, ca) = (it(&w), it(&c));
+        assert!(
+            wa.0 <= ca.0 && wa.1 <= ca.1 && wa.0 + wa.1 < ca.0 + ca.1,
+            "warm start saved no SCF work: (exact, fitted) warm {wa:?} cold {ca:?}"
+        );
     }
 }
