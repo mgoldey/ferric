@@ -18,6 +18,19 @@
 //! * O2 CAS(8,6) above 4 with `(n_alpha, n_beta) = (5, 3)` (`o2.xyz`): the
 //!   lowest `M_s = 1` state, the triplet ground state (PySCF `<S²>` = 2).
 //!
+//! and, cc-pVDZ, H2O CAS(6,6) above 2 core (`water.xyz`), run with the
+//! DEFAULT second-order handling (`stability = "follow"`) on the dense and
+//! direct integral routes with both optimizers. Its RHF start is
+//! C2v-symmetric and the orbital gradient along every irrep-mixing rotation
+//! vanishes there, so an optimizer can stop at the symmetric saddle
+//! −76.0833414443 Ha (λ_min −0.045 Ha; PySCF with symmetry on reaches the
+//! same energy) instead of the minimum −76.1134898595 Ha; which one it reaches
+//! is decided by round-off (the dense AH run did one on the 2026-12-05 base and
+//! the other on the batch after it). The 6-31G systems above do not stop at a
+//! saddle from their RHF start, which is why they never exposed this. The
+//! reference is the lowest of PySCF's plain and three perturbed starts
+//! (`e_total_by_start` in the JSON).
+//!
 //! # Bar
 //!
 //! Near a minimum `E − E_min ≤ ‖g‖² / (2 λ_min)` for each code, so
@@ -82,6 +95,12 @@ fn max_diff(a: &[f64], b: &[f64]) -> f64 {
 }
 
 fn case(name: &str) {
+    case_with(name, |_| {});
+}
+
+/// [`case`] with `tweak` applied to the run's config after the reference's
+/// active space is set (`stability = "check"` unless `tweak` changes it).
+fn case_with(name: &str, tweak: impl Fn(&mut CasScfConfig)) {
     let r = pyscf_reference(name);
     assert!(
         r["converged"].as_bool() == Some(true),
@@ -117,6 +136,9 @@ fn case(name: &str) {
         stability: ferric_ci::CasScfStabilityMode::Check,
         ..Default::default()
     };
+    let mut cfg = cfg;
+    tweak(&mut cfg);
+    let name = &format!("{name} [{:?} {:?} {:?}]", cfg.integrals, cfg.optimizer, cfg.stability);
     let res = run_casscf(&mol, &prep, &rhf, &cfg).unwrap();
     assert!(
         res.converged,
@@ -229,4 +251,80 @@ fn n2_stretched_cas66_631g_matches_pyscf() {
 #[test]
 fn o2_triplet_cas86_631g_matches_pyscf() {
     case("o2_triplet_cas86_631g");
+}
+
+/// Water CAS(6,6)/cc-pVDZ reaches the PySCF minimum with the default
+/// `stability` on both exact integral routes and with both optimizers,
+/// whichever of them the round-off sends to the symmetric saddle first.
+#[test]
+fn h2o_cas66_ccpvdz_reaches_the_pyscf_minimum_on_every_route() {
+    use ferric_ci::{CasScfIntegrals, CasScfOptimizer, CasScfStabilityMode};
+    for integrals in [
+        CasScfIntegrals::Dense,
+        CasScfIntegrals::Direct {
+            thresh: ferric_ci::casscf_ints::DEFAULT_INTEGRAL_THRESH,
+        },
+    ] {
+        for optimizer in [CasScfOptimizer::AugmentedHessian, CasScfOptimizer::Bfgs] {
+            case_with("h2o_cas66_ccpvdz", |c| {
+                c.integrals = integrals;
+                c.optimizer = optimizer;
+                c.stability = CasScfStabilityMode::default();
+            });
+        }
+    }
+}
+
+/// With `stability = "check"` (no following) every route either stops at the
+/// PySCF minimum and is STABLE, or stops above it at a point the check flags
+/// UNSTABLE (λ_min < 0): a converged endpoint above the minimum is never
+/// reported as a minimum. At least one route must stop at the saddle, or the
+/// UNSTABLE branch went unexercised and the test proves nothing about it.
+#[test]
+fn h2o_cas66_ccpvdz_check_flags_every_endpoint_above_the_minimum() {
+    use ferric_ci::{CasScfIntegrals, CasScfOptimizer, CasScfStabilityMode};
+    use ferric_scf::stability::StabilityVerdict;
+    let r = pyscf_reference("h2o_cas66_ccpvdz");
+    let e_ref = num(&r, "e_total");
+    let (mol, prep, rhf) = setup_text(r["xyz"].as_str().unwrap(), "cc-pvdz");
+    let mut saddles = 0;
+    for integrals in [
+        CasScfIntegrals::Dense,
+        CasScfIntegrals::Direct {
+            thresh: ferric_ci::casscf_ints::DEFAULT_INTEGRAL_THRESH,
+        },
+    ] {
+        for optimizer in [CasScfOptimizer::AugmentedHessian, CasScfOptimizer::Bfgs] {
+            let cfg = CasScfConfig {
+                n_core: 2,
+                n_active: 6,
+                n_elec_active: (3, 3),
+                integrals,
+                optimizer,
+                stability: CasScfStabilityMode::Check,
+                ..Default::default()
+            };
+            let res = run_casscf(&mol, &prep, &rhf, &cfg).unwrap();
+            let st = res.stability.as_ref().expect("check ran");
+            let de = res.e_total - e_ref;
+            eprintln!(
+                "{integrals:?} {optimizer:?}: E {:.10} (dE {de:.2e}), {}",
+                res.e_total,
+                st.summary()
+            );
+            assert!(res.converged, "{integrals:?} {optimizer:?}: not converged");
+            if de.abs() < 1e-8 {
+                assert_eq!(st.verdict(), StabilityVerdict::Stable, "{}", st.summary());
+            } else {
+                assert!(de > 1e-3, "{integrals:?} {optimizer:?}: E {} below PySCF", res.e_total);
+                assert_eq!(st.verdict(), StabilityVerdict::Unstable, "{}", st.summary());
+                assert!(st.lowest_eigenvalue < -1e-3, "{}", st.summary());
+                saddles += 1;
+            }
+        }
+    }
+    assert!(
+        saddles >= 1,
+        "no route stopped at the symmetric saddle: the UNSTABLE branch is unexercised"
+    );
 }

@@ -433,9 +433,21 @@ fn cli_keys_reach_the_config() {
         "{rc}"
     );
 
-    // [cas] stability: the default ("off") logs no check; "check" is logged
-    // and recorded on the certificate and leaves the energy unchanged.
-    assert!(conv.result()["components"]["stability"].is_null());
+    // [cas] stability: the default ("follow") runs and logs the check (no
+    // step at this minimum); "off" logs none; "check" is logged and recorded
+    // on the certificate; none of them moves the energy.
+    let st = &conv.result()["components"]["stability"];
+    assert_eq!(st["verdict"], "STABLE", "{st}");
+    let off = run_cli_ok(
+        "keys_stability_off",
+        &xyz,
+        &toml_for("casscf", "6-31g", &format!("{base}stability = \"off\"\n")),
+    );
+    assert!(off.result()["components"]["stability"].is_null());
+    assert_eq!(
+        off.result()["total"].as_f64().unwrap().to_bits(),
+        e_conv.to_bits()
+    );
     let chk = run_cli_ok(
         "keys_stability_check",
         &xyz,
