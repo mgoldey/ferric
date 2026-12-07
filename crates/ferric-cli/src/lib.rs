@@ -296,6 +296,51 @@ fn warn_uncarried_gradient_scf_keys(cfg: &Config) {
     }
 }
 
+/// The warning for `[scf] df_guess = false` or `[scf] df_guess_aux` on a
+/// geometry task whose per-geometry SCFs the key does not reach, `None` when
+/// there is nothing to say.
+///
+/// The geometry drivers (`ferric_scf::warm_start::solve_rhf_warm`: the
+/// optimizers, a finite-difference Hessian's displaced SCFs, AIMD) run the
+/// density-fitted pre-stage at every closed-shell geometry that
+/// `ladder::df_guess_blocker` admits, always on its default aux. The CLI can
+/// switch it off only where it builds the warm-start carrier itself (the
+/// correlated kinds' finite-difference frequencies,
+/// `run_frequencies_correlated`); the library offers no off switch on the
+/// other drivers and no aux on any. Nothing to say on an open shell or a
+/// fitted J/K route, where the pre-stage never runs.
+fn geometry_df_guess_warning(
+    cfg: &Config,
+    (method, task): (&str, &str),
+    mol: &Molecule,
+    rhf_config: &RhfConfig,
+) -> Option<String> {
+    if !matches!(task, "optimize" | "frequencies" | "md") {
+        return None;
+    }
+    let off_carried = task == "frequencies" && CORRELATED_GRADIENT_KINDS.contains(&method);
+    let key = if cfg.scf.df_guess == Some(false) && !off_carried {
+        "[scf] df_guess = false"
+    } else if cfg.scf.df_guess_aux.is_some() {
+        "[scf] df_guess_aux"
+    } else {
+        return None;
+    };
+    if mol.multiplicity > 1
+        || matches!(method, "uhf" | "rohf")
+        || ferric_scf::ladder::df_guess_blocker(rhf_config, mol, None).is_some()
+    {
+        return None;
+    }
+    Some(format!(
+        "{key} does not reach the per-geometry SCFs of method.kind = \"{method}\" with task = \
+         \"{task}\": the geometry driver runs the density-fitted pre-stage on {} at every \
+         closed-shell geometry and has no switch for it yet. The converged SCF is the exact one \
+         at unchanged thresholds; only the iteration count differs",
+        ferric_scf::ladder::DF_GUESS_DEFAULT_AUX
+    ))
+}
+
 /// The warning for an explicit `[scf] gc_rotation` or `[scf] gc_kernel`
 /// (`keys`: those set; `None` when empty) on a run whose reference
 /// SCF has no four-centre direct build for it to rotate: J fitted (RI-J),
@@ -1342,7 +1387,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
                 "jk_digest_resolved": ferric_scf::quartet_scatter::JkDigest::resolved_label(rhf_config.jk_digest),
                 // `[scf] gc_kernel` likewise (the rotated direct walk's
                 // shared-primitive kernel: the key, else `FERRIC_GC_KERNEL`,
-                // else `off`).
+                // else `auto`).
                 "gc_kernel": rhf_config.gc_kernel.map(|d| d.as_str()),
                 "gc_kernel_resolved": ferric_scf::direct_jk::GcKernel::resolved_label(rhf_config.gc_kernel),
                 "level_shift": rhf_config.level_shift,
@@ -1388,6 +1433,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     let method = cfg.dispatch_kind(mol.multiplicity);
 
     check_cuest_route(&cfg, task, cfg.dispatch_kind(mol.multiplicity))?;
+    if let Some(text) = geometry_df_guess_warning(&cfg, (method, task), mol, &rhf_config) {
+        eprintln!("warning: {text}");
+    }
 
     // The DF-guess pre-stage is closed-shell only: on an open shell every
     // route (uhf/rohf, the correlated kinds' UHF reference, optimize, ...)
@@ -1485,8 +1533,10 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         return Ok(());
     }
 
-    // An exact `drpa` that cannot fit is refused here, before the SCF.
+    // An exact `drpa`, or an RI-MP2-family energy whose MO side cannot fit,
+    // is refused here, before the SCF.
     preflight_exact_drpa(&cfg, &sys, budget_bytes)?;
+    preflight_ri_mp2_mo_side(&cfg, &sys, method, budget_bytes)?;
 
     // RHF and closed-shell KS-DFT both run through `solve_rhf` (KS-DFT is
     // `solve_rhf` with `cfg.xc` set), so both take the level-shift ladder. This
@@ -3382,12 +3432,7 @@ fn run_rimp2(
         .unwrap_or(config::DEFAULT_CORRELATION_AUX);
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
-    let mp2_config = RiMp2Config {
-        frozen_core: cfg.mp2.frozen_core.resolve(mol),
-        memory_budget_bytes: budget_bytes,
-        kappa: cfg.mp2.kappa,
-        ..Default::default()
-    };
+    let mp2_config = rimp2_config(cfg, mol, budget_bytes);
     let (mp2_result, mpi_share) = rimp2_energy_stage(&dfbs, result, &fit, &mp2_config)?;
     println!("{}", model_label("RI-MP2", None));
     if !fit.is_coulomb() {
@@ -3485,10 +3530,7 @@ fn rimp2_energy_stage(
     mp2_config: &RiMp2Config,
 ) -> Result<(ferric_mp2::rimp2::RiMp2Result, serde_json::Value), CliError> {
     let ctx = ParallelContext::new();
-    if !(ctx.reduces()
-        && fit.is_coulomb()
-        && ferric_mp2::mpi_rimp2::mpi_ri_mp2_supports(mp2_config))
-    {
+    if !rimp2_runs_distributed(&ctx, fit, mp2_config) {
         let r = ferric_mp2::rimp2::ri_mp2_fitted_on(dfbs, result, fit, mp2_config)?;
         return Ok((r, serde_json::Value::Null));
     }
@@ -3517,6 +3559,29 @@ fn rimp2_energy_stage(
         },
         share,
     ))
+}
+
+/// The closed-shell `kind = "rimp2"` energy stage's [`RiMp2Config`].
+fn rimp2_config(cfg: &Config, mol: &Molecule, budget_bytes: Option<usize>) -> RiMp2Config {
+    RiMp2Config {
+        frozen_core: cfg.mp2.frozen_core.resolve(mol),
+        memory_budget_bytes: budget_bytes,
+        kappa: cfg.mp2.kappa,
+        ..Default::default()
+    }
+}
+
+/// Whether [`rimp2_energy_stage`] takes the distributed RI-MP2 (several MPI
+/// ranks, the Coulomb fit, a config it implements) rather than the serial
+/// stage. The two admit the MO side differently: the distributed stage
+/// charges each rank's panels and falls back to the serial need only when
+/// they do not fit.
+fn rimp2_runs_distributed(
+    ctx: &ParallelContext,
+    fit: &ferric_mp2::rimp2::RiFit,
+    mp2_config: &RiMp2Config,
+) -> bool {
+    ctx.reduces() && fit.is_coulomb() && ferric_mp2::mpi_rimp2::mpi_ri_mp2_supports(mp2_config)
 }
 
 /// `method.kind = "rimp2"` on an open-shell molecule: unrestricted RI-MP2
@@ -5639,6 +5704,62 @@ fn preflight_exact_drpa(
     Ok(())
 }
 
+/// Refuse, BEFORE the SCF, an energy run of a kind whose correlated stage is
+/// the canonical RI-MP2 energy lane when that lane's MO side cannot fit the
+/// memory budget: the same admission the lane makes after the SCF
+/// (`ferric_mp2::rimp2::ri_mp2_preflight` for a closed-shell reference,
+/// `ferric_mp2::u_rimp2::u_ri_mp2_preflight` for the UHF/ROHF one), from
+/// shapes alone, so the job that cannot fit does not pay for the SCF first.
+///
+/// The kinds are those whose stage IS that lane (`ri_mp2_spin_components`
+/// or `u_ri_mp2`, through `ri_mp2_spin_components_any` for the scaled and
+/// attenuated ones): `rimp2`, `scs-mp2`, `scs-mp2-2terfc` (two sequential
+/// passes of the same shapes) and `att-rimp2` (erfc, or terfc). Not
+/// preflighted here: a `[local]` model (its own maps and budget), the
+/// distributed `rimp2` over several MPI ranks (it charges per-rank panels and
+/// can run a job the serial need refuses), and every kind with another memory
+/// model (`mp3`, `mp2-v`, `rs-mp2-rpa`, the double hybrids, the CC kinds).
+/// The closed-shell check counts every basis function as a molecular
+/// orbital; a linearly dependent basis drops some, so it can refuse a job the
+/// post-SCF check would have admitted, never the reverse.
+fn preflight_ri_mp2_mo_side(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    method: &str,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    if !matches!(method, "rimp2" | "scs-mp2" | "scs-mp2-2terfc" | "att-rimp2")
+        || !matches!(cfg.local_model(), Ok(None))
+    {
+        return Ok(());
+    }
+    let mol = sys.mol();
+    let frozen_core = cfg.mp2.frozen_core.resolve(mol);
+    let (_, dfbs) = correlation_aux(cfg, sys)?;
+    let (nbas, naux) = (sys.basis().nbasis(), dfbs.basis().nbasis());
+    let bytes = ferric_core::memory::resolve_budget_bytes(budget);
+    let admitted = if mol.multiplicity > 1 {
+        ferric_mp2::u_rimp2::u_ri_mp2_preflight(mol, nbas, naux, frozen_core, bytes)
+    } else {
+        if method == "rimp2" {
+            let fit = cfg.ri_fit().map_err(CliError::msg)?;
+            let mp2_config = rimp2_config(cfg, mol, budget);
+            if rimp2_runs_distributed(&ParallelContext::new(), &fit, &mp2_config) {
+                return Ok(());
+            }
+        }
+        ferric_mp2::rimp2::ri_mp2_preflight(mol, nbas, None, naux, frozen_core, bytes)
+    };
+    admitted.map(drop).map_err(|e| {
+        CliError::verbatim(format!(
+            "error: method.kind = \"{method}\": the RI-MP2 MO side does not fit the memory \
+             budget; refused before the SCF.\n{e}\nhint: a smaller [mp2] auxbasis, more frozen \
+             core ([mp2] frozen_core), a larger [memory] budget_gb, or [local] scheme = \
+             \"amplitude-threshold\" (rimp2, att-rimp2) reduce it."
+        ))
+    })
+}
+
 /// `method.kind = "wb97x-l-v"`. The ωB97X-L-V double hybrid.
 ///
 /// Unlike every other correlated arm, this one converges its own Kohn-Sham
@@ -7536,8 +7657,11 @@ fn run_frequencies_correlated(
     // Refuse a bad thermochemistry key or an IR request before any SCF.
     thermo_ir::thermo_config(cfg)?;
     thermo_ir::ir_requested(method, cfg, None)?;
-    let mut warm = ScfWarmStart::anchored(fcfg.scf_warm_start);
-    let res = surface(mol, &mut warm)
+    // `[scf] df_guess = false` turns the displaced SCFs' density-fitted
+    // pre-stage off (`ScfWarmStart::with_df_guess`).
+    let mut warm =
+        ScfWarmStart::anchored(fcfg.scf_warm_start).with_df_guess(cfg.scf.df_guess_enabled());
+    let mut res = surface(mol, &mut warm)
         .and_then(|(energy, _)| {
             harmonic_frequencies_from_gradient_resumable(
                 mol,
@@ -7548,6 +7672,11 @@ fn run_frequencies_correlated(
             )
         })
         .map_err(|e| CliError::verbatim(format!("error computing frequencies: {e}")))?;
+    // As the SCF kinds' finite-difference Hessian does (`attach_warm_start`).
+    if let Some(line) = warm.summary() {
+        println!("{line}");
+    }
+    res.scf_warm_start = warm.records().to_vec();
 
     let cert = match task_reference_certificate(method, cfg, ctx, bs, op, rhf_config, mol)? {
         RefCert::Stamped(reference) => {
@@ -7781,6 +7910,19 @@ fn frequency_record(
             "trans_rot_frequencies_cm1": floats(&mut res.trans_rot_frequencies.iter().copied()),
             "asymmetry": json_f64(res.asymmetry),
             "n_gradient_evaluations": res.n_gradient_evaluations,
+            // One entry per SCF the finite-difference Hessian solved
+            // (reference first; empty for an analytic Hessian): its own
+            // iterations and those of the density-fitted pre-stage before it.
+            "scf_evaluations": res
+                .scf_warm_start
+                .iter()
+                .map(|r| serde_json::json!({
+                    "iterations": r.iterations,
+                    "df_iterations": r.df_iterations,
+                    "warm": r.cold.is_none(),
+                    "retried_cold": r.retried_cold,
+                }))
+                .collect::<Vec<_>>(),
             "cartesian_hessian": floats(&mut res.cartesian_hessian.iter().copied()),
             "certificate": cert.to_json(),
     })

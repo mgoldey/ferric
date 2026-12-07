@@ -1,0 +1,142 @@
+//! The RI-MP2 MO-side admission runs BEFORE the reference SCF
+//! (`preflight_ri_mp2_mo_side` in ferric-cli lib.rs).
+//!
+//! The budget is half the MO side's hard floor, found from the library's own
+//! pre-SCF admission (`ri_mp2_preflight` / `u_ri_mp2_preflight`) at this
+//! system's shapes, so the test stays in band however the basis data changes.
+//! Each refusal is paired with the plain SCF (`rhf` / `uhf`) at the SAME budget
+//! completing, so the refusal is the preflight's and not the SCF's own memory
+//! gate. HOW THIS FAILS IF BROKEN: without the preflight the SCF runs (the run
+//! log carries `scf_iter` records) and the MP2 stage refuses afterwards.
+
+use ferric_core::basis;
+use ferric_core::mol::Molecule;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+#[path = "support/cli_bin.rs"]
+mod cli_bin;
+use cli_bin::ferric_cli_bin;
+
+/// `CARGO_MANIFEST_DIR` is stale in an unpacked nextest archive as well.
+fn root() -> PathBuf {
+    let looks_like_root = |p: &std::path::Path| {
+        p.join("Cargo.toml").is_file() && p.join("examples").is_dir() && p.join("testdata").is_dir()
+    };
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut here: Option<&std::path::Path> = Some(cwd.as_path());
+        while let Some(p) = here {
+            if looks_like_root(p) {
+                return p.to_path_buf();
+            }
+            here = p.parent();
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("ferric-cli manifest dir should be workspace_root/crates/ferric-cli")
+        .to_path_buf()
+}
+
+const GIB: f64 = (1u64 << 30) as f64;
+
+/// Run `kind` on water/cc-pVDZ (charge/multiplicity as given) at `budget_gb`;
+/// returns the process output and the number of `scf_iter` run-log records.
+fn run(tag: &str, kind: &str, charge: i32, mult: usize, budget_gb: f64) -> (Output, usize) {
+    let dir = std::env::temp_dir().join(format!("ferric_rimp2_preflight_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    let (toml, log) = (dir.join(format!("{tag}.toml")), dir.join(format!("{tag}.jsonl")));
+    let _ = std::fs::remove_file(&log);
+    std::fs::write(
+        &toml,
+        format!(
+            "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\ncharge = {charge}\n\
+             multiplicity = {mult}\n\
+             [basis]\nname = \"cc-pvdz\"\n\
+             [method]\nkind = \"{kind}\"\n\
+             [memory]\nbudget_gb = {budget_gb:.12e}\n"
+        ),
+    )
+    .expect("write toml");
+    let out = Command::new(ferric_cli_bin())
+        .arg(&toml)
+        .arg("--json")
+        .arg(&log)
+        .current_dir(root())
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .env("RAYON_NUM_THREADS", "2")
+        .output()
+        .expect("run ferric-cli");
+    let iters = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|r| r["record"] == "scf_iter")
+        .count();
+    (out, iters)
+}
+
+/// (nbas, naux) of water/cc-pVDZ with the CLI's default correlation aux.
+fn shapes() -> (Molecule, usize, usize) {
+    let mol = Molecule::load_xyz(root().join("testdata/molecules/water.xyz").to_str().unwrap())
+        .unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let aux = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    (mol, obs.nbasis(), aux.nbasis())
+}
+
+/// The smallest budget `admits` accepts (it is monotone in the budget).
+fn floor(admits: impl Fn(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (1usize, 1usize << 34);
+    assert!(admits(hi) && !admits(lo));
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if admits(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+fn assert_refused_before_scf(label: &str, (out, iters): &(Output, usize)) {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{label} must be refused:\n{stderr}");
+    assert!(
+        stderr.contains("refused before the SCF") && stderr.contains("MO-side"),
+        "{label}: refusal must be the pre-SCF MO-side admission:\n{stderr}"
+    );
+    assert_eq!(*iters, 0, "{label}: no SCF iteration may run:\n{stderr}");
+}
+
+fn assert_ran(label: &str, (out, iters): &(Output, usize)) {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{label} must run:\n{stderr}");
+    assert!(*iters > 0, "{label}: the SCF must have iterated:\n{stderr}");
+}
+
+#[test]
+fn closed_shell_rimp2_that_cannot_fit_is_refused_before_the_scf() {
+    let (mol, nbas, naux) = shapes();
+    let need = floor(|b| ferric_mp2::rimp2::ri_mp2_preflight(&mol, nbas, None, naux, 0, b).is_ok());
+    let tight = need as f64 * 0.5 / GIB;
+    assert_ran("rhf at the tight budget", &run("rhf_tight", "rhf", 0, 1, tight));
+    assert_refused_before_scf("rimp2", &run("rimp2_tight", "rimp2", 0, 1, tight));
+    assert_refused_before_scf("scs-mp2", &run("scs_tight", "scs-mp2", 0, 1, tight));
+    assert_ran("rimp2 at an ample budget", &run("rimp2_ample", "rimp2", 0, 1, 1.0));
+}
+
+#[test]
+fn open_shell_rimp2_that_cannot_fit_is_refused_before_the_scf() {
+    let (mut mol, nbas, naux) = shapes();
+    mol.charge = 1;
+    mol.multiplicity = 2;
+    let need = floor(|b| ferric_mp2::u_rimp2::u_ri_mp2_preflight(&mol, nbas, naux, 0, b).is_ok());
+    let tight = need as f64 * 0.5 / GIB;
+    assert_ran("uhf at the tight budget", &run("uhf_tight", "uhf", 1, 2, tight));
+    assert_refused_before_scf("open-shell rimp2", &run("urimp2_tight", "rimp2", 1, 2, tight));
+    assert_ran("open-shell rimp2 at an ample budget", &run("urimp2_ample", "rimp2", 1, 2, 1.0));
+}
