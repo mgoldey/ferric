@@ -53,6 +53,7 @@ ferric-scf        tier_drop_run_log_note
 ferric-scf        df_fitter_pair_admission
 ferric-scf        mwe_ksdft_planes_compose_in_one_pool
 ferric-scf        df_guess_memory  a_memory_failure_of_the_guess_falls_back_to_the_same_energy admission_is_monotone_in_the_pool_size under_mpi_a_memory_failure_of_the_guess_stays_an_error
+ferric-cli        ri_j_precision  an_f32_request_that_is_not_stored_f32_is_recorded_with_the_reason
 ferric-integrals  mwe_unpacked_tier_respects_pool
 ferric-integrals  mwe_packed_tier_respects_pool
 ferric-integrals  mwe_three_index_pool_charges

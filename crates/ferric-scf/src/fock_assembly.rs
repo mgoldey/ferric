@@ -881,14 +881,28 @@ fn split_j_for_shared_raw(
 
 /// `auto` chose Split-RI-J: say so once per build (stderr and the run log,
 /// whose `ri_j_tensor` record then shows an f32 request stored as f64).
+///
+/// A free-atom SCF of the MINAO guess ([`crate::runlog::in_sub_solve`]) makes
+/// its own choice for its own tensor, and records it as
+/// `guess_ri_j_auto_split`, as its iterations are `guess_scf_iter`: a reader
+/// of `ri_j_auto_split` sees only the decision of the SCF whose answer the
+/// run reports. Since free-atom raw tensors are admitted against the pool's
+/// free bytes (8eb6856e9), a tiny budget spills them and their SCFs take
+/// Split-RI-J instead of failing, so both are logged in one run.
 fn note_auto_split() {
+    let guess = crate::runlog::in_sub_solve();
     eprintln!(
-        "[jk_storage] auto: the RI-J tensor does not fit the memory budget; \
-         J by Split-RI-J (recomputed in contracted form each build, no stored J tensor)"
+        "[jk_storage] auto{}: the RI-J tensor does not fit the memory budget; \
+         J by Split-RI-J (recomputed in contracted form each build, no stored J tensor)",
+        if guess { " (free-atom guess SCF)" } else { "" }
     );
     if let Some(rl) = crate::runlog::log() {
         rl.note(
-            "ri_j_auto_split",
+            if guess {
+                "guess_ri_j_auto_split"
+            } else {
+                "ri_j_auto_split"
+            },
             serde_json::json!({ "reason": "the RI-J tensor does not fit the memory budget" }),
         );
     }
