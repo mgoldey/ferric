@@ -818,18 +818,41 @@ within 2e-12 Ha).
 separate shells over one exponent list, so the COSX kernel used to recompute
 the shared primitive pairs once per column. The kernel now runs on the
 contraction-rotated shells of `gc_rotation` (fewer primitives per column) and
-transforms back; unscreened the result is unchanged to round-off. C12H26 /
-cc-pVDZ RIJCOSX, 6 threads, one run each: the exchange kernel takes 10.3 s
-per SCF-grid build against 17.9 s unrotated, the final-grid pass 21.7 s
-against 37.9 s, and the whole run 72 s against 173 s (the rotated run also
-converged in 4 COSX iterations instead of 7; see below). On a segmented basis
-(def2) nothing changes.
+transforms back; unscreened the result is unchanged to round-off. The pair
+screen then runs on the rotated shells at 0.03 · `cosx_screen_thresh` /
+‖T‖∞. The factor is measured, not derived: it is the largest of 1, 0.3, 0.1,
+0.03 that left the rotated screen no looser than the unrotated one in both
+the largest K element error and the exchange energy on every system tried
+(converged RIJCOSX densities, errors against the unscreened build):
+
+| System / basis | Unrotated screen, max\|ΔK\| / ΔE_K (Ha) | Rotated, 0.03 |
+|---|---:|---:|
+| butane / cc-pVDZ | 2.0e-7 / −1.3e-9 | 6.9e-9 / +2.4e-10 |
+| benzene / cc-pVDZ | 5.2e-7 / −9.5e-9 | 1.1e-8 / −2.1e-10 |
+| naphthalene / cc-pVDZ | 1.1e-6 / −2.9e-8 | 4.1e-8 / −2.6e-9 |
+| (H2O)6 / cc-pVDZ | 1.1e-6 / +6.3e-9 | 1.2e-8 / −3.9e-10 |
+| CCl4 / cc-pVDZ | 6.2e-8 / −4.0e-9 | 8.1e-9 / +3.1e-10 |
+| acetate⁻ / cc-pVDZ | 1.1e-7 / −7.6e-10 | 3.4e-9 / −1.6e-10 |
+| acetate⁻ / aug-cc-pVDZ | 1.2e-7 / +7.7e-10 | 3.4e-9 / −7.5e-11 |
+| acetate⁻ / cc-pVTZ | 3.9e-7 / +3.1e-9 | 4.8e-9 / +7.9e-11 |
+| benzene / cc-pVTZ | 8.5e-7 / +4.3e-8 | 8.9e-9 / −4.4e-11 |
+
+The converged SCF energy moved by the same ΔE_K to three digits where both
+were measured, with unchanged iteration counts. C12H26 / cc-pVDZ RIJCOSX,
+6 threads (3 runs rotated, 2 unrotated): 81 s against 161 s, in 4 COSX
+iterations against 7, with an SCF-grid energy 3.4e-9 Ha from the unscreened
+build against −2.4e-7 for the unrotated screen; the exchange kernel took
+47 s on the SCF grid and 25 s in the final-grid pass. The final-grid pass
+follows `gc_rotation` as the iterations do. On a segmented basis (def2)
+nothing changes.
 
 **Convergence plateau.** With the unrotated pair screen, C12H26 / cc-pVDZ
 RIJCOSX stalled at `dp_max` 1.5e-5, 1.4e-5, 1.0e-5 for three iterations
-before passing the 1e-5 gate; the unscreened build (`cosx_screen_thresh =
-0.0`) converged in 4, with f32 or f64 RI-J alike. The stall comes from the
-density-dependent pair screen, not from the grid or from f32 RI-J.
+before passing the 1e-5 gate and took 7 iterations; the unscreened build
+(`cosx_screen_thresh = 0.0`) and the rotated default converge in 4. The
+stall comes from the density-dependent pair screen, not from the grid or from
+f32 RI-J. It did not appear on the smaller systems above (acetate, its
+aug-cc-pVDZ variant, (H2O)6: same iteration count screened or not).
 
 **Energy error against exact exchange:**
 

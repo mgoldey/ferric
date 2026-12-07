@@ -1732,7 +1732,7 @@ impl UhfState {
                     ctx,
                     inp.mol,
                     inp.prep,
-                    &config.cosx,
+                    &crate::fock_assembly::cosx_config_for_scf(&config.cosx, inp.bounds)?,
                     fg,
                     inp.env.ooc_budget,
                     energy,

@@ -311,6 +311,8 @@ fn warn_uncarried_gradient_scf_keys(cfg: &Config) {
 /// `[scf] jk = "exact"` where `jk` is read (`config::scf_jk_governs`),
 /// else `df_j_aux = ""` / `df_k_aux = ""` (and no COSX `k_builder`).
 /// `open_shell` picks the unrestricted resolution (no auto-default fit).
+/// On RIJCOSX with the md3c1e backend `gc_rotation` is dropped from `keys`:
+/// the COSX kernel runs on the rotated shells (`gc_kernel` still warns).
 fn gc_rotation_route_warning(
     keys: &[&str],
     rhf_config: &RhfConfig,
@@ -339,6 +341,18 @@ fn gc_rotation_route_warning(
     if direct_j || direct_k {
         return None;
     }
+    // The md3c1e COSX kernel runs on the rotated shells: `gc_rotation`
+    // reaches RIJCOSX (`cosx_k`, "Contraction rotation"); `gc_kernel` does not.
+    let rotates_cosx = route.cosx_k
+        && rhf_config.cosx.backend == ferric_scf::cosx_k::CosxBackend::Md3c1e;
+    let keys: Vec<&str> = keys
+        .iter()
+        .copied()
+        .filter(|k| !(rotates_cosx && *k == "gc_rotation"))
+        .collect();
+    if keys.is_empty() {
+        return None;
+    }
     let advice = if config::scf_jk_governs(kind, task) {
         "set [scf] jk = \"exact\"".to_string()
     } else {
@@ -356,10 +370,16 @@ fn gc_rotation_route_warning(
         .join(" and ");
     Some(format!(
         "{list} {} not affect this run's reference SCF: it builds no four-centre J or K (J is \
-         density-fitted and exchange is density-fitted, COSX or not used), and the \
-         contraction rotation and its shared-primitive kernel act only on direct four-centre \
-         builds. If a four-centre reference was intended, {advice}",
-        if keys.len() == 1 { "does" } else { "do" }
+         density-fitted and exchange is density-fitted, COSX or not used), and {}. If a \
+         four-centre reference was intended, {advice}",
+        if keys.len() == 1 { "does" } else { "do" },
+        if rotates_cosx {
+            "the shared-primitive kernel acts only on direct four-centre builds (the contraction \
+             rotation also reaches the COSX kernel)"
+        } else {
+            "the contraction rotation acts only on direct four-centre builds and the md3c1e COSX \
+             kernel, its shared-primitive kernel only on direct four-centre builds"
+        }
     ))
 }
 
@@ -10143,6 +10163,11 @@ mod scf_config_lowering_tests {
         let rijcosx = RhfConfig::default()
             .with_df_j_aux("def2-universal-jkfit")
             .with_k_builder(KBuilderKind::Cosx);
+        // The cosx-a backend runs the parent shells: gc_rotation is inert there.
+        let rijcosx_a = rijcosx.clone().with_cosx(ferric_scf::cosx_k::CosxConfig {
+            backend: ferric_scf::cosx_k::CosxBackend::CosxA,
+            ..Default::default()
+        });
         let pbe = RhfConfig::default().with_xc("PBE");
         let pbe0 = RhfConfig::default().with_xc("PBE0");
         let wb97x = RhfConfig::default().with_xc("HYB_GGA_XC_WB97X");
@@ -10164,6 +10189,7 @@ mod scf_config_lowering_tests {
                 false,
             ),
             ("rijcosx", &rijcosx, false, ("rhf", "energy"), true),
+            ("rijcosx cosx-a", &rijcosx_a, false, ("rhf", "energy"), true),
             ("pbe (auto RI-J, no K)", &pbe, false, ksdft, true),
             ("pbe open (four-centre J)", &pbe, true, ksdft, false),
             ("pbe0 (auto RI-JK)", &pbe0, false, ksdft, true),
@@ -10179,8 +10205,10 @@ mod scf_config_lowering_tests {
                 true,
             ),
         ] {
+            // The md3c1e COSX kernel follows gc_rotation (not gc_kernel).
+            let rot_reaches_cosx = name == "rijcosx";
             let w = gc_rotation_route_warning(&["gc_rotation"], c, open, run);
-            assert_eq!(w.is_some(), warns, "{name}: {w:?}");
+            assert_eq!(w.is_some(), warns && !rot_reaches_cosx, "{name}: {w:?}");
             if let Some(w) = w {
                 assert!(w.contains("[scf] gc_rotation does not"), "{w}");
             }
@@ -10192,10 +10220,12 @@ mod scf_config_lowering_tests {
             }
             let w = gc_rotation_route_warning(&["gc_rotation", "gc_kernel"], c, open, run);
             if let Some(w) = w {
-                assert!(
-                    w.contains("[scf] gc_rotation and [scf] gc_kernel do not"),
-                    "{w}"
-                );
+                let want = if rot_reaches_cosx {
+                    "[scf] gc_kernel does not"
+                } else {
+                    "[scf] gc_rotation and [scf] gc_kernel do not"
+                };
+                assert!(w.contains(want), "{w}");
             }
             assert_eq!(gc_rotation_route_warning(&[], c, open, run), None, "{name}");
         }
@@ -10218,7 +10248,7 @@ mod scf_config_lowering_tests {
             let w = gc_rotation_route_warning(&["gc_rotation"], c, false, run).unwrap();
             assert!(w.ends_with(want) && !w.contains(not), "{run:?}: {w}");
         }
-        let w = gc_rotation_route_warning(&["gc_rotation"], &rijcosx, false, ("rhf", "energy"))
+        let w = gc_rotation_route_warning(&["gc_kernel"], &rijcosx, false, ("rhf", "energy"))
             .unwrap();
         assert!(w.ends_with("and drop k_builder = \"cosx\""), "{w}");
     }

@@ -1191,6 +1191,24 @@ pub(crate) fn exchange_route_when_df_active(
     }
 }
 
+/// The COSX configuration every COSX build of an SCF runs with (the
+/// iterations' builder and the final-grid pass): the kernel's contraction
+/// rotation follows the SCF's recorded `[scf] gc_rotation` (recorded on
+/// `bounds`, `GcSlot::mode`) unless `cosx_cfg.gc_rotation` fixes it.
+/// Bounds that record no rotation leave the config as it is.
+pub(crate) fn cosx_config_for_scf<B: crate::screening::Bound + ?Sized>(
+    cosx_cfg: &crate::cosx_k::CosxConfig,
+    bounds: &B,
+) -> Result<crate::cosx_k::CosxConfig, FerricError> {
+    let mut cfg = cosx_cfg.clone();
+    if cfg.gc_rotation.is_none() {
+        if let Some(b) = bounds.gc_bounds() {
+            cfg.gc_rotation = Some(b.gc.mode()?);
+        }
+    }
+    Ok(cfg)
+}
+
 /// Construct the pluggable exchange builder named by [`resolve_k_builder`].
 ///
 /// Returns `Ok(None)` for `kind == None` so a caller can pass the resolver's
@@ -1246,14 +1264,7 @@ pub(crate) fn build_pluggable_k<'a, B: crate::screening::Bound + Sync>(
                     "k_builder = \"cosx\" supports the Coulomb operator only".into(),
                 ));
             }
-            // The kernel's contraction rotation follows the SCF's recorded
-            // `gc_rotation` (on these bounds) unless the COSX config fixes it.
-            let mut cfg = cosx_cfg.clone();
-            if cfg.gc_rotation.is_none() {
-                if let Some(b) = link_bound.gc_bounds() {
-                    cfg.gc_rotation = Some(b.gc.mode()?);
-                }
-            }
+            let cfg = cosx_config_for_scf(cosx_cfg, link_bound)?;
             let ck = crate::cosx_k::CosxK::new(ctx, mol, prep, cfg, ooc_budget)?;
             Ok(Some(Box::new(ck) as Box<dyn KBuilder + 'a>))
         }

@@ -258,6 +258,68 @@ fn rotated_scf_energy_and_iterations_match_parent() {
     }
 }
 
+/// The COSX final-grid pass follows the SCF's recorded `[scf] gc_rotation`
+/// (`fock_assembly::cosx_config_for_scf`), as the SCF's own builder does: a
+/// screened butane/cc-pVDZ RIJCOSX SCF with `gc_rotation = Off` (COSX config
+/// unset) reports the final-grid correction of the parent kernel, not the
+/// rotated one (`FERRIC_GC_ROTATE`, then `auto`, before 2026-12-06). The two
+/// differ at the screen's level, which the test requires to be resolvable.
+#[test]
+fn final_pass_follows_the_scf_gc_rotation() {
+    use ferric_integrals::operator::Operator;
+    use ferric_scf::cosx_k::final_pass_delta;
+    use ferric_scf::options::KBuilderKind;
+    use ferric_scf::rhf::{solve_rhf, RhfConfig};
+    use ferric_scf::screening::SchwarzBounds;
+    let mol = butane();
+    let bs = bundled("cc-pvdz").expect("basis");
+    let prep = PreparedBasis::new(&mol, &bs).expect("prep");
+    let ctx = ParallelContext::default();
+    let op = Operator::coulomb();
+    let cosx = CosxConfig::default();
+    let fg = cosx.final_grid.clone().expect("default final grid");
+    assert!(cosx.gc_rotation.is_none() && cosx.screen_thresh.is_some());
+    let bounds = SchwarzBounds::compute(op, &prep).expect("schwarz");
+    let mut rc = RhfConfig::default()
+        .with_k_builder(KBuilderKind::Cosx)
+        .with_cosx(cosx.clone())
+        .with_gc_rotation(GcRotate::Off);
+    rc.df_j_aux = Some("def2-universal-jkfit".into());
+    let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &rc).expect("rhf");
+    let fp = r.cosx_final.expect("final pass ran");
+    let reported = fp.e_final - fp.e_scf_grid;
+    let d = r.density_r();
+    let n = prep.nbasis();
+    let scf_grid = |rot| CosxConfig {
+        final_grid: None,
+        gc_rotation: Some(rot),
+        ..cosx.clone()
+    };
+    let mut kb = CosxK::new(&ctx, &mol, &prep, scf_grid(GcRotate::Off), usize::MAX).unwrap();
+    let mut k_scf = Array2::zeros((n, n));
+    kb.build(d, &mut k_scf).unwrap();
+    let delta = |rot| {
+        final_pass_delta(&ctx, &mol, &prep, &scf_grid(rot), &fg, usize::MAX, &[(d, &k_scf, -0.25)])
+            .expect("final pass")
+            .0
+    };
+    let (off, auto) = (delta(GcRotate::Off), delta(GcRotate::Auto));
+    println!(
+        "butane/cc-pVDZ final-grid correction: reported {reported:+.6e}, parent {off:+.6e}, \
+         rotated {auto:+.6e} (parent - rotated {:+.3e})",
+        off - auto
+    );
+    assert!(
+        (off - auto).abs() > 1e-9,
+        "parent and rotated final passes agree to {:e}: the test cannot tell them apart",
+        off - auto
+    );
+    assert!(
+        (reported - off).abs() < 1e-11,
+        "final pass ignored gc_rotation = off: reported {reported:e}, parent {off:e}, rotated {auto:e}"
+    );
+}
+
 /// The rotated kernel's screen runs at `COSX_ROT_SCREEN_FACTOR · t /
 /// ||T||_inf`, `||T||_inf` from
 /// the rotation's own rows (independently recomputed here), and the parent
