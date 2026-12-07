@@ -570,11 +570,11 @@ displaced atom, axis) costs four first-derivative block evaluations.
 >
 > <!-- verified: id=scf.hess.fitted-jk-stencil; script=scripts/df_jk_hessian_sympy.py; claim=ST1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/hessian_df_stencil.rs::{eri3_deriv2_block,eri2_deriv2_block}; rust_test=ferric-scf/tests/df_hessian_stencil.rs::step_scaling_is_fourth_order; registry=hf-hessian -->
 
-**How the driver combines them.** `ferric-scf/src/hessian.rs::rhf_hessian_parts_with`
-keeps the four-centre skeleton only for the part of $\Gamma$ that stayed
-exact:
+**How the driver combines them.** `ferric-scf/src/hessian.rs::rhf_skeleton_and_first_order`,
+called by `rhf_hessian_parts_with`, keeps the four-centre skeleton only for
+the part of $\Gamma$ that stayed exact:
 
-<!-- excerpt: ferric-scf/src/hessian.rs::rhf_hessian_parts_with -->
+<!-- excerpt: ferric-scf/src/hessian.rs::rhf_skeleton_and_first_order -->
 ```rust
 let mut two_electron = match (&rij, &rik) {
     (None, None) => skeleton_hess_2e(prep, op, bounds, natoms, &Gamma::rhf(d), band_bytes)?,

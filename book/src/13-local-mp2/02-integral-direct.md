@@ -115,13 +115,15 @@ one-sided argument of @sec:amplitude-lmp2-amplitude-equations-energy does not co
 > <!-- verified: id=lmp2.aux-restriction; script=scripts/local_mp2_fit_pno_sympy.py; claim=L6; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
 
 **The code.** `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` handles all
-pairs that share one domain $D_{ij}$. It factors $V_{DD}$ once, whitens
+pairs that share one domain $D_{ij}$. It factors $V_{DD}$ once and whitens
 every distinct occupied of the group with one triangular solve (their
-strips side by side as the right-hand sides), and then
+strips side by side as the right-hand sides): `factor_root` for a group
+fitted from scratch, `factor_reuse::factor_from_parent` for a group whose
+domain extends another group's (below). `fit_group_pairs` then
 forms one product per pair, with no explicit inverse. The product is the
 whole of the pair step. The excerpt has the stage timers removed:
 
-<!-- excerpt: ferric-mp2/src/lmp2_direct.rs::fit_domain_group -->
+<!-- excerpt: ferric-mp2/src/lmp2_direct.rs::fit_group_pairs -->
 ```rust
 let w_i = ws.select(i, cij);
 let w_j = (i != j).then(|| ws.select(j, cij));   // no second copy for i == j
@@ -151,6 +153,54 @@ at cal 5.6 skips 13860 of them, with a bit-identical energy (2026-11-24,
 provisional; the table and the interaction-energy check are in section
 @sec:amplitude-lmp2-algorithm, step 5). The gate stays off by default.
 
+**Nested domains share the factor.** The domain of a group often contains
+the domain of a smaller group. On C32, 805 of the 1031 groups have such a
+subset, and on C20, 187 of 251; the largest subset holds a median 94% and
+93% of the group's auxiliary functions (same settings, measured
+2026-12-06). Such a group is fitted from its parent, the largest group whose
+domain is a strict subset of its own. Order the group's auxiliary functions
+as the parent's, $S$, followed by the new ones, $R = D\setminus S$. With
+$L_S$ the parent's factor, solve for $Y$ and factor the Schur complement:
+
+$$ Y = L_S^{-1}V_{SR}, \qquad V_{RR} - Y^{\mathsf T}Y = L_\Sigma L_\Sigma^{\mathsf T}, \qquad L = \begin{pmatrix} L_S & 0 \\ Y^{\mathsf T} & L_\Sigma \end{pmatrix} . \label{eq:lmp2-factor-extension} $$
+
+Multiply out $LL^{\mathsf T}$: the blocks are $L_SL_S^{\mathsf T} = V_{SS}$,
+$L_SY = V_{SR}$ and $Y^{\mathsf T}Y + L_\Sigma L_\Sigma^{\mathsf T} = V_{RR}$,
+so $L$ is the Cholesky factor of $V_{DD}$ in this order, and the
+$\lvert S\rvert^3/3$ part of the factorization is not repeated. The
+whitened strip $W_k = L^{-1}A_k$ splits the same way. Its top rows are
+$L_S^{-1}A_{k,S}$, which is the parent's strip when the parent whitened the
+same occupied. Its bottom rows are
+$L_\Sigma^{-1}(A_{k,R} - Y^{\mathsf T}W_{k,\mathrm{top}})$, so only the
+$\lvert R\rvert$ new rows are solved
+(`ferric-mp2/src/lmp2_direct/factor_reuse.rs::factor_from_parent`).
+
+The product $W_i^{\mathsf T}W_j = A_i^{\mathsf T}V_{DD}^{-1}A_j$ does not
+depend on the order of the auxiliary functions. The pair blocks therefore
+equal the from-scratch ones up to rounding, about $\kappa(V_{DD})$ times
+the unit roundoff, and are not bit-identical to them. The groups form a
+forest (`factor_reuse::build_forest`). A group with no parent is a root and
+is factored from scratch in sorted-shell order. A parent's factor and
+strips stay in memory while its children are fitted; when the scratch
+budget cannot hold an ancestor chain, the group becomes a root. The forest
+is a function of the groups and the scratch budget and never of the thread
+count, so a run is bit-identical across thread counts
+(`factor_reuse_is_bit_identical_across_thread_counts` in
+`crates/ferric-mp2/tests/lmp2_factor_reuse.rs`). A scratch budget of zero
+makes every group a root, and the tests compare against that fit: the
+largest difference in a $J$ element is $1.5\times10^{-14}$ of the largest
+$\lvert J\rvert$ on C20, and the energies agree to $4\times10^{-15}$ Ha
+(`factor_reuse_matches_the_per_group_oracle_c20`).
+
+A tree is one serial task, because a child needs its parent's factor. Trees
+are split until none holds more than a fixed fraction of the estimated
+work, and workers take the largest tree first. On C32, 979 of the 1031
+groups extend a parent and 52 are roots. The pair stage takes 15.20 to
+15.29 s there and 2.68 to 2.78 s on C20; the build without the forest took
+17.40 to 17.86 s and 3.41 to 3.60 s (6 threads, three interleaved runs,
+2026-12-06). The correlation stage is still 1.84 times the canonical RI-MP2
+time on C32 and 2.77 times on C20.
+
 ## The algorithm and what each map truncates {#integral-direct-algorithm-each-map-truncates}
 
 | Stage | Work | Function |
@@ -159,7 +209,7 @@ provisional; the table and the interaction-energy check are in section
 | 2 | the maps: $D_i$, $V_i$ and each orbital's AO-shell support (`ao_tail`, on the per-shell maximum $\lvert C\rvert$; truncation is exactly zeroing small coefficients) | `ferric-mp2/src/lmp2_direct.rs::build_locality_maps` |
 | 3 | occupieds grouped by nearest atom to their Boys centroid; per batch, evaluate only the $(\mu\nu\vert P)$ shell triples needed and half-transform into per-occupied strips $A_i$ over $\tilde D_i\times\tilde V_i$ | `ferric-mp2/src/lmp2_direct.rs::collect_strips`, `ferric-mp2/src/lmp2_direct.rs::eval_batch` |
 | 4 | the metric, only for $(P\vert Q)$ shell pairs inside some $\tilde D_i^2$. This is exact for the domain-local fit, which never reads a metric element outside a pair domain | `ferric-mp2/src/lmp2_direct.rs::strips_and_metric` |
-| 5 | per pair-domain group: Cholesky once, whiten each distinct occupied once, $J_{ij} = W_i^{\mathsf T}W_j$, the Eq-8 mask and the Fock-propagated screen, the `PairBlock` | `ferric-mp2/src/lmp2_direct.rs::fit_pairs` |
+| 5 | per pair-domain group: Cholesky once (extended from the parent group's factor when the domains nest), whiten each distinct occupied once, $J_{ij} = W_i^{\mathsf T}W_j$, the Eq-8 mask and the Fock-propagated screen, the `PairBlock` | `ferric-mp2/src/lmp2_direct.rs::fit_pairs` |
 | 6 | PCG, tolerance policy and Hylleraas energy, unchanged | section @sec:amplitude-lmp2 |
 
 **Strips.** A pair $(i,j)$ reads rows $D_i\cup D_j$ and columns
