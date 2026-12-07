@@ -762,8 +762,10 @@ fn kuks_on_grid(
             mesh,
             &hk.s,
             &crate::kdft::netted_fit_config(&kc.rsgdf, pxc.resident_bytes() + hk.resident_bytes()),
-            rsh,
-            a == 0.0,
+            crate::kdft::KFitExchange {
+                rsh,
+                coulomb_only: a == 0.0,
+            },
         )?),
     };
     // The exxdiv constant the K applies: the mesh Madelung constant, or for

@@ -251,6 +251,14 @@ pub(in crate::rsgdf) enum KPairWalk {
     S1Oracle,
 }
 
+/// What [`KRsGdf::build_impl`] builds: the SR 3-centre `walk`, and whether
+/// the q = 0 class alone (`coulomb_only`, [`KRsGdf::build_coulomb_only`]).
+#[derive(Debug, Clone, Copy)]
+struct BuildWhat {
+    walk: KPairWalk,
+    coulomb_only: bool,
+}
+
 impl KPairWalk {
     /// The walk a build at `mutation` runs.
     fn of(mutation: Option<KRsGdfMutation>) -> Self {
@@ -1360,7 +1368,11 @@ impl KRsGdf {
         s_k: &[Array2<C64>],
         cfg: &KRsGdfConfig,
     ) -> Result<Self, FerricError> {
-        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, KPairWalk::of(cfg.mutation), false)
+        let what = BuildWhat {
+            walk: KPairWalk::of(cfg.mutation),
+            coulomb_only: false,
+        };
+        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, what)
     }
 
     /// [`KRsGdf::build`] restricted to the q = 0 class: everything the
@@ -1384,7 +1396,11 @@ impl KRsGdf {
         s_k: &[Array2<C64>],
         cfg: &KRsGdfConfig,
     ) -> Result<Self, FerricError> {
-        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, KPairWalk::of(cfg.mutation), true)
+        let what = BuildWhat {
+            walk: KPairWalk::of(cfg.mutation),
+            coulomb_only: true,
+        };
+        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, what)
     }
 
     /// True for a [`KRsGdf::build_coulomb_only`] build (J only).
@@ -1407,14 +1423,17 @@ impl KRsGdf {
         s_k: &[Array2<C64>],
         cfg: &KRsGdfConfig,
     ) -> Result<Self, FerricError> {
-        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, KPairWalk::S1Oracle, false)
+        let what = BuildWhat {
+            walk: KPairWalk::S1Oracle,
+            coulomb_only: false,
+        };
+        Self::build_impl(cell, obs, aux, mesh, s_k, cfg, what)
     }
 
     /// Shared body of [`KRsGdf::build`] and [`KRsGdf::build_pair_s1_oracle`]; `walk` selects the
     /// production unordered-pair SR 3-centre walk or the frozen ordered one. `s_k` holds one `(nao,
     /// nao)` overlap per mesh k-point, in mesh order. `coulomb_only`: build the q = 0 class alone
     /// ([`KRsGdf::build_coulomb_only`]).
-    #[allow(clippy::too_many_arguments)]
     fn build_impl(
         cell: &Cell,
         obs: &PreparedBasis,
@@ -1422,9 +1441,9 @@ impl KRsGdf {
         mesh: &KPointMesh,
         s_k: &[Array2<C64>],
         cfg: &KRsGdfConfig,
-        walk: KPairWalk,
-        coulomb_only: bool,
+        what: BuildWhat,
     ) -> Result<Self, FerricError> {
+        let BuildWhat { walk, coulomb_only } = what;
         let g = &cfg.gdf;
         g.validate()?;
         super::require_pure_aux(aux, "KRsGdf")?;

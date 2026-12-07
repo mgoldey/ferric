@@ -562,9 +562,11 @@ fn drive(
                 &cfg.rsgdf,
                 xc.as_ref().map_or(0, |(x, _)| x.resident_bytes()) + hk.resident_bytes(),
             ),
-            rsh,
-            // ROHF has `a = 1`; the UnscaledExchange mutant needs the full fit.
-            a == 0.0 && cfg.mutation != Some(KRohfMutation::UnscaledExchange),
+            crate::kdft::KFitExchange {
+                rsh,
+                // ROHF has `a = 1`; the UnscaledExchange mutant needs the full fit.
+                coulomb_only: a == 0.0 && cfg.mutation != Some(KRohfMutation::UnscaledExchange),
+            },
         )?),
     };
     timings.stop("k J/K build", &clock);

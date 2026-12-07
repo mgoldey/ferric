@@ -840,13 +840,21 @@ pub(crate) fn netted_fit_config(
     c
 }
 
+/// The exact exchange a KS driver's RS-GDF fit serves ([`kfit_for`]): a
+/// range-separated hybrid's `rsh`, else whether the functional has none at
+/// all (`coulomb_only`, J alone reads the fit).
+#[derive(Clone, Copy)]
+pub(crate) struct KFitExchange {
+    pub(crate) rsh: Option<RshParams>,
+    pub(crate) coulomb_only: bool,
+}
+
 /// Which fit an RS-GDF KS driver builds: the full one, or (a functional with
 /// no exact exchange at all) only the q = 0 class J reads
 /// ([`KRsGdf::build_coulomb_only`]). The `_keep` entry points take the same
 /// choice: with no exchange the k-point force and stress run the q = 0 fit
 /// class alone and build a J-only Fock guard (`rsgdf::kpoint::kderiv`'s
 /// module doc, "No exchange"), so the Coulomb-only fit serves them.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn kfit_for(
     cell: &Cell,
     prep: &PreparedBasis,
@@ -854,9 +862,9 @@ pub(crate) fn kfit_for(
     mesh: &KPointMesh,
     s_k: &[Array2<Complex64>],
     cfg: &crate::rsgdf::kpoint::KRsGdfConfig,
-    rsh: Option<RshParams>,
-    coulomb_only: bool,
+    exchange: KFitExchange,
 ) -> Result<KRsGdf, FerricError> {
+    let KFitExchange { rsh, coulomb_only } = exchange;
     match rsh {
         Some(r) => KRsGdf::build_rsh(cell, prep, aux, mesh, s_k, cfg, r),
         None if coulomb_only => KRsGdf::build_coulomb_only(cell, prep, aux, mesh, s_k, cfg),
@@ -924,7 +932,6 @@ pub fn solve_krks_keep_on_grid(
 /// alike). A functional with no exact exchange builds the Coulomb-only fit
 /// ([`kfit_for`]): the force and stress need nothing more. `dm0`: the
 /// starting density (`None` = core guess).
-#[allow(clippy::too_many_arguments)]
 fn krks_on_grid(
     cell: &Cell,
     prep: &PreparedBasis,
@@ -983,7 +990,11 @@ fn krks_on_grid(
         Some(aux) => {
             let coulomb_only = a == 0.0;
             let fit_cfg = netted_fit_config(&kc.rsgdf, pxc.resident_bytes() + hk.resident_bytes());
-            let gdf = kfit_for(cell, prep, aux, mesh, &hk.s, &fit_cfg, pxc.rsh(), coulomb_only)?
+            let exchange = KFitExchange {
+                rsh: pxc.rsh(),
+                coulomb_only,
+            };
+            let gdf = kfit_for(cell, prep, aux, mesh, &hk.s, &fit_cfg, exchange)?
                 .with_exxdiv(kc.exxdiv);
             crate::rsgdf::kpoint::record_stats(&mut timings, gdf.stats());
             KRetainedJk::RsGdf(gdf)
