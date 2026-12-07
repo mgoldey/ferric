@@ -192,7 +192,10 @@ density built from $n_\text{occ}$ orbitals has $r = n_\text{occ}$. The
 builder takes the density route instead when $D$ is not symmetric to
 rounding, the eigendecomposition fails, more than $3n_\text{ao}/4$ columns are
 kept, or the factor's scratch does not fit the budget. The Madelung term is
-added from $D$ on both routes.
+added from $D$ on both routes. The two routes give the same $K$ by the
+identity of the molecular signed-factor route, claim N5 of
+`scripts/scf_jk_builders_sympy.py` (section @sec:ri-j-ri-k-split-ri-j), with
+$B_\kappa$ in place of $B^P$.
 
 > **Verified equation {#eq:pbc-rsgdf-jk}** · J and K from one factor
 >

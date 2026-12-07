@@ -1934,6 +1934,12 @@
       "book": [
         "book/src/09-kohn-sham/04-hybrids.md#hybrids-tuning"
       ]
+    },
+    "zvector-factored-k": {
+      "reason": "the factored response K of the RI-MP2 and U-RI-MP2 Z-vectors (ResponseJk::jk_factored on the occupied half-transformed tensor, D^z = X C_o^T + C_o X^T with X = C_v z) is described in the book but has no sympy claim; it is held to the density-path K in Rust (the zvector tests and the RI-K density-path probe). scf_jk_builders_sympy.py claims N4/N5 prove only the symmetric factor D = X X^T",
+      "book": [
+        "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-solver"
+      ]
     }
   }
 }

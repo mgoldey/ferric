@@ -567,6 +567,7 @@ Recorded gaps (no proof yet):
 | ts-volume-ratio | the Tkatchenko-Scheffler free-atom volume ratio that scales alpha and C6 in 25.2 and 25.3 has no sympy proof |
 | u-ccsd-update-amps | the per-spin factorization of ferric-cc/src/u_ccsd.rs::update_amps (PySCF uccsd.update_amps: per-spin F, the six W_ovvo ring blocks, the ladders) is not displayed in the book or transcribed in a script; u-ccsd proves the amplitude blocks, the energy split and the (T) classes, and the residual itself is held to the spin-orbital ccsd_uhf_spin_orbital solver amplitude by amplitude in Rust |
 | xtb | ferric adds no equations over libxtb (built with -Dtblite=disabled); appendix D describes the binding and derives nothing, and there is no sympy proof |
+| zvector-factored-k | the factored response K of the RI-MP2 and U-RI-MP2 Z-vectors (ResponseJk::jk_factored on the occupied half-transformed tensor, D^z = X C_o^T + C_o X^T with X = C_v z) is described in the book but has no sympy claim; it is held to the density-path K in Rust (the zvector tests and the RI-K density-path probe). scf_jk_builders_sympy.py claims N4/N5 prove only the symmetric factor D = X X^T |
 
 ## Unverified equations {#appendix-a-unverified}
 
