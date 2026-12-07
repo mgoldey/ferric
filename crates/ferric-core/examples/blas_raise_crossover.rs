@@ -33,11 +33,19 @@ fn matrix(n: usize, seed: u64) -> Array2<f64> {
     &b + &b.t()
 }
 
+/// (user, system) CPU seconds of this process.
+#[cfg(unix)]
 fn cpu_seconds() -> (f64, f64) {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
     let t = |tv: libc::timeval| tv.tv_sec as f64 + tv.tv_usec as f64 * 1e-6;
     (t(ru.ru_utime), t(ru.ru_stime))
+}
+
+/// No process CPU clock is read on this platform; the CPU columns show NaN.
+#[cfg(not(unix))]
+fn cpu_seconds() -> (f64, f64) {
+    (f64::NAN, f64::NAN)
 }
 
 fn gemm(a: &Array2<f64>, b: &Array2<f64>, c: &mut Array2<f64>) {
