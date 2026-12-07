@@ -88,6 +88,7 @@ mod opmp3;
 mod parallel;
 mod pbc;
 mod pdep_properties;
+mod progress;
 mod properties;
 mod qmmm;
 mod reference_file;
@@ -109,6 +110,7 @@ use md::*;
 use mp2::*;
 use omega_ri::*;
 use opmp3::*;
+use progress::*;
 use properties::*;
 use qmmm::*;
 use rpa::*;
@@ -1868,6 +1870,15 @@ fn register_mp2v_research(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// Registers `ferric.on_progress` and its `ProgressScope` context manager
+/// (in-process SCF progress events, `src/progress.rs`), kept out of `ferric()`
+/// so the module initialiser stays under its complexity baseline.
+fn register_progress(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(on_progress, m)?)?;
+    m.add_class::<PyProgressScope>()?;
+    Ok(())
+}
+
 #[pymodule]
 fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Threading model (see ferric_core::blas_threads): thread stacks large
@@ -2027,6 +2038,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compute_metric_2c, m)?)?;
     m.add_function(wrap_pyfunction!(boys_localize, m)?)?;
     register_device_and_geometry(m)?;
+    register_progress(m)?;
     // Tail call (no `?`): the module initialiser sits at its complexity baseline.
     register_mp2v_research(m)
 }

@@ -63,6 +63,54 @@ class BuildInfo(TypedDict):
 def build_info() -> BuildInfo:
     """Which build of ferric is loaded. All values are fixed at compile time."""
 
+class ScfProgressEvent(TypedDict):
+    """One SCF iteration, as ``ferric.on_progress`` hands it to the callback.
+    The same values the CLI's JSON run log records as ``scf_iter``."""
+
+    event: Literal["scf_iteration"]
+    method: str
+    rung: int | None
+    guess: bool
+    iter: int
+    energy: float
+    de: float
+    dp_rms: float
+    dp_max: float
+    err_max: float
+    grad_rms: float | None
+
+class ProgressScope:
+    """A ``with`` block during which a callable receives this thread's solver
+    progress events; made by ``ferric.on_progress``. Reusable, not
+    re-entrant, and exited on the thread that entered it."""
+
+    def __enter__(self) -> ProgressScope: ...
+    def __exit__(
+        self,
+        _exc_type: object = None,
+        _exc_value: object = None,
+        _traceback: object = None,
+    ) -> bool: ...
+    @property
+    def active(self) -> bool:
+        """Whether the scope is installed (inside its ``with`` block)."""
+        ...
+
+def on_progress(callback: Callable[[ScfProgressEvent], object]) -> ProgressScope:
+    """Report solver progress to ``callback`` for the duration of a ``with``
+    block::
+
+        with ferric.on_progress(lambda ev: print(ev["iter"], ev["energy"])):
+            res = ferric.run_dft(mol, basis, functional="PBE0")
+
+    Called on the solving thread after every SCF iteration (RHF/UHF/ROHF and
+    their KS counterparts, every convergence-ladder rung, and the free-atom
+    SCFs of the initial guess, flagged ``guess=True``). Covers every entry
+    point that runs an SCF on this thread. Per thread: solves on other threads
+    are not reported. Keep the callback cheap. If it raises, the calculation
+    continues and the first error is reported as a ``RuntimeWarning``.
+    Observing never changes a result."""
+
 def set_blas_threads(n: int | None = None) -> None:
     """OpenBLAS threads for serial sections (Fock diagonalization, DIIS, dense
     linear algebra outside parallel regions), for the rest of the process.

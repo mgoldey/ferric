@@ -1086,8 +1086,12 @@ impl<U> TrahLoop<U> {
 ///   not a warning), unlike the `FERRIC_SCF_TRACE` debug channel (stderr,
 ///   separately gated).
 ///
-/// Both are rank-0-only under MPI, so ranks > 0 never emit duplicate lines
-/// or interleave duplicate records into one file.
+/// - The in-process progress event (`ferric_core::progress`), for a caller
+///   that installed an observer on this thread (a workflow heartbeat, the
+///   Python `ferric.on_progress`). Same values as the run-log record.
+///
+/// All three are rank-0-only under MPI, so ranks > 0 never emit duplicate
+/// lines, interleave duplicate records into one file, or call an observer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn log_scf_iter(
     ctx: &ParallelContext,
@@ -1114,6 +1118,21 @@ pub(crate) fn log_scf_iter(
             err_max,
             grad_rms,
         );
+    }
+    if ferric_core::progress::is_observed() {
+        use ferric_core::progress::{emit, ProgressEvent, ScfIteration};
+        emit(&ProgressEvent::ScfIteration(ScfIteration {
+            method: label,
+            rung: crate::runlog::current_rung(),
+            guess: crate::runlog::in_sub_solve(),
+            iter,
+            energy,
+            de,
+            dp_rms: mon.dp_rms,
+            dp_max: mon.dp_max,
+            err_max,
+            grad_rms,
+        }));
     }
     if config.verbose {
         println!(

@@ -54,6 +54,10 @@ pub mod parallel;
 /// The SCF precision ladder shared by the mixed-precision Fock-build kernels
 /// (`xc-vxc`, `dfj-pack`, `dfk-occ`): mixed only while the density moves, f64 exit.
 pub mod precision_ladder;
+/// In-process progress callbacks for long solves
+/// ([`ProgressScope`](progress::ProgressScope)): per-iteration SCF events for a
+/// caller that runs the solve itself and wants a heartbeat before it returns.
+pub mod progress;
 /// Special functions: [`special::erf`], [`special::erfc`].
 pub mod special;
 /// Abelian point-group detection (D2h and subgroups), AO representation, SO bases.
