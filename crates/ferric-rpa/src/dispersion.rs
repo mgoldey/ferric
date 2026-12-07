@@ -599,8 +599,23 @@ pub fn pdep_dynamic_polarizability_truncated(
     // scratch at a fixed nominal width it then runs at
     // (`map_admitted_frequencies`), so admission does not read the thread
     // count. The loop's `(M, nov)` + `M²` scratch is charged as the full-rank
-    // kernel's `(naux, nov)` + `2·naux²` (`M <= naux`): conservative.
+    // kernel's `(naux, nov)` + `2·naux²` (`M <= naux`): conservative. The
+    // projection `ct_b = Uᵀ B̃` (`M·nov`, formed after the grid phase and read
+    // by every frequency) is resident beside the bra vectors; it was
+    // uncharged, a `b_ov`-sized plane at `M = naux`.
     let nov_per_spin = [nov];
+    let n_modes = rpa.dressed_eigenvectors.ncols();
+    let mut shape = crate::properties::becke_points_shape(
+        inter.naux,
+        &nov_per_spin,
+        npts,
+        (obs.nbasis(), natoms),
+        nfreq,
+        ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes),
+    );
+    shape.extra_resident_elems = shape
+        .extra_resident_elems
+        .saturating_add(n_modes.saturating_mul(nov));
     let adm = crate::properties::admit_frequency_loop(
         &format!(
             "pdep_dynamic_polarizability_truncated (natoms={natoms}, nbf={}, npts={npts}, \
@@ -609,14 +624,7 @@ pub fn pdep_dynamic_polarizability_truncated(
             inter.naux
         ),
         cfg.memory_budget_bytes,
-        crate::properties::becke_points_shape(
-            inter.naux,
-            &nov_per_spin,
-            npts,
-            (obs.nbasis(), natoms),
-            nfreq,
-            ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes),
-        ),
+        shape,
     )?;
 
     // nbf from the prepared basis, not a materialized chi: the shared
@@ -684,13 +692,16 @@ pub fn pdep_dynamic_polarizability_truncated(
             })
         })
         .collect();
+    // The grid-phase planes and the unflattened copies are not read again:
+    // the admission charges the frequency loop with only the flat bra/ket
+    // vectors resident (`bra_resident_elems`), so they go before it.
+    drop((d_ai_ao, mu_ai_mo, mu_mo, dip_ao_analytical));
 
     // Use the dressed (V^{-1/2}-basis) eigenvectors stored in PdepRpaResult.
     // b_ov = V^{-1/2} (P|ia) is also in the dressed basis, so:
     //   u_αᵀ B̃ = dressed_Uᵀ · b_ov   ← exact projection in the dressed basis.
     // This gives the correct PDEP rank-M approximation to the SMW solve.
     let evecs = &rpa.dressed_eigenvectors; // (naux, M) dressed
-    let n_modes = evecs.ncols();
 
     // Precompute Uᵀ B̃_ov: (M, nov)  [B̃_ov is the dressed tensor from inter]
     let ct_b: Array2<f64> = evecs.t().dot(b_ov); // (M, nov)
