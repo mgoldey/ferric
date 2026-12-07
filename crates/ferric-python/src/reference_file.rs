@@ -86,15 +86,6 @@ impl ReferenceFile {
         Ok(keys.any().then_some(ReferenceFile { keys }))
     }
 
-    /// A refusal for a call path that cannot use a file (`why`), when one
-    /// was named; nothing otherwise.
-    pub(crate) fn refuse(file: Option<&Self>, who: &str, why: &str) -> PyResult<()> {
-        match file.and_then(|f| f.keys.key()) {
-            Some(key) => Err(input_err(format!("{who}: {key} {why}"))),
-            None => Ok(()),
-        }
-    }
-
     /// The reference of `sys` under `config`: read from the file, or solved
     /// by `solve` (and saved when asked). `spin` and `route` name the solve
     /// in the file's identity, so a read file must have been solved the same
