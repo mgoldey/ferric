@@ -272,7 +272,17 @@ fn open_rotating(path: &Path) -> std::io::Result<std::fs::File> {
             .open(path)
         {
             Ok(f) => return Ok(f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => rotate_away(path)?,
+            // Only an earlier LOG is moved aside. A directory (or anything
+            // else that is not a regular file) at the path is not ours to
+            // rename: the log cannot be opened there.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+                    return Err(std::io::Error::other(
+                        "the path exists and is not a regular file",
+                    ));
+                }
+                rotate_away(path)?;
+            }
             Err(e) => return Err(e),
         }
     }
