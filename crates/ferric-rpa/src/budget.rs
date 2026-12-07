@@ -452,8 +452,11 @@ pub fn static_eigensolve_bytes(shape: PeakEstimateShape) -> usize {
 pub enum EnergyRoutePlanes {
     /// The PDEP eigensolve and the frequency loop in its eigenbasis.
     StaticEigenbasis,
-    /// The frequency loop in the aux basis: no eigensolve planes, plus one
-    /// `naux x naux` ε̃(0) for the keep-all Cholesky check.
+    /// The frequency loop in the aux basis (`energy::trace_log_summands_of_projection`
+    /// reading `b_ov` itself): no eigensolve planes and no projection, only the
+    /// per-worker scratch. (A route-level `naux x naux` ε̃(0) was charged here
+    /// for the keep-all Cholesky certificate; that certificate was withdrawn
+    /// in dbc5e9ace and nothing allocates the plane.)
     AuxBasisLogDet,
 }
 
@@ -485,14 +488,9 @@ pub fn closed_shell_run_charge(
     let (static_hard, _) = estimate_peak_split(shape);
     let hard = match planes {
         EnergyRoutePlanes::StaticEigenbasis => static_hard,
-        EnergyRoutePlanes::AuxBasisLogDet => static_hard
-            .saturating_sub(static_eigensolve_bytes(shape))
-            .saturating_add(
-                shape
-                    .naux
-                    .saturating_mul(shape.naux)
-                    .saturating_mul(F64_BYTES),
-            ),
+        EnergyRoutePlanes::AuxBasisLogDet => {
+            static_hard.saturating_sub(static_eigensolve_bytes(shape))
+        }
     };
     let soft = quad_scratch_bytes_at_width(shape, panel_width);
     RunCharge {
@@ -1058,19 +1056,18 @@ mod tests {
         assert_eq!(full.total - narrow.total, full.soft - narrow.soft);
     }
 
-    /// The aux route drops the static eigensolve planes and keeps one
-    /// `naux x naux` matrix; everything else is the static route's charge.
+    /// The aux route's charge is exactly the static route's without the
+    /// static eigensolve planes: nothing on the log-det route allocates a
+    /// route-level `naux x naux` plane (the keep-all certificate's ε̃(0) went
+    /// with dbc5e9ace). Mutation-tested: charging that plane again fails the
+    /// first assertion.
     #[test]
     fn the_aux_route_charges_no_static_eigensolve() {
         let shape = run_charge_shape();
         let nov = shape.nocc * shape.nvir;
         let stat = closed_shell_run_charge(shape, EnergyRoutePlanes::StaticEigenbasis, nov);
         let aux = closed_shell_run_charge(shape, EnergyRoutePlanes::AuxBasisLogDet, nov);
-        let square = shape.naux * shape.naux * F64_BYTES;
-        assert_eq!(
-            stat.hard - aux.hard,
-            static_eigensolve_bytes(shape) - square
-        );
+        assert_eq!(stat.hard - aux.hard, static_eigensolve_bytes(shape));
         assert_eq!(aux.soft, stat.soft);
     }
 
