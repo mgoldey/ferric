@@ -13,6 +13,7 @@ ferric-integrals = { path = "../ferric-integrals" }
 ferric-scf = { path = "../ferric-scf" }
 ferric-dft = { path = "../ferric-dft" }
 ferric-mp2 = { path = "../ferric-mp2" }
+ferric-pcm = { path = "../ferric-pcm" }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 rayon = { workspace = true }

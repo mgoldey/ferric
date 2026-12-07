@@ -779,6 +779,7 @@ dependencies = [
  "ferric-gw",
  "ferric-integrals",
  "ferric-mp2",
+ "ferric-pcm",
  "ferric-scf",
  "ndarray",
  "ndarray-linalg",

@@ -4509,6 +4509,12 @@
   "TddftResult": {
    "constructor": null,
    "members": {
+    "atom_partition": {
+     "kind": "attribute"
+    },
+    "atom_partitions": {
+     "kind": "attribute"
+    },
     "c_hf": {
      "kind": "attribute"
     },
@@ -4518,6 +4524,9 @@
     "certificate": {
      "kind": "attribute"
     },
+    "dominant_pairs": {
+     "kind": "attribute"
+    },
     "excitation_energies": {
      "kind": "attribute"
     },
@@ -4525,6 +4534,12 @@
      "kind": "attribute"
     },
     "grid": {
+     "kind": "attribute"
+    },
+    "hole_weights": {
+     "kind": "attribute"
+    },
+    "hole_weights_by_partition": {
      "kind": "attribute"
     },
     "iterations": {
@@ -4539,6 +4554,18 @@
       }
      ]
     },
+    "memory_budget_explicit": {
+     "kind": "attribute"
+    },
+    "memory_budget_gb": {
+     "kind": "attribute"
+    },
+    "memory_plan": {
+     "kind": "attribute"
+    },
+    "memory_projected_peak_gb": {
+     "kind": "attribute"
+    },
     "method": {
      "kind": "attribute"
     },
@@ -4549,6 +4576,24 @@
      "kind": "attribute"
     },
     "oscillator_strengths": {
+     "kind": "attribute"
+    },
+    "particle_weights": {
+     "kind": "attribute"
+    },
+    "particle_weights_by_partition": {
+     "kind": "attribute"
+    },
+    "pcm_epsilon": {
+     "kind": "attribute"
+    },
+    "pcm_epsilon_response": {
+     "kind": "attribute"
+    },
+    "pcm_n_tesserae": {
+     "kind": "attribute"
+    },
+    "pcm_solvation": {
      "kind": "attribute"
     },
     "reference": {
@@ -4567,6 +4612,15 @@
      "kind": "attribute"
     },
     "spin": {
+     "kind": "attribute"
+    },
+    "transition_dipoles": {
+     "kind": "attribute"
+    },
+    "x_amplitudes": {
+     "kind": "attribute"
+    },
+    "y_amplitudes": {
      "kind": "attribute"
     }
    }
@@ -11475,6 +11529,51 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "point_charges"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "smeared_charges"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "solvent"
+   },
+   {
+    "default": "'nonequilibrium'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_solvation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_eps_optical"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_lebedev_order"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "amplitudes"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "atom_character"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
    }
   ],
   "run_tdhf_static_polarizability": [

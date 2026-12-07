@@ -9117,7 +9117,27 @@ fn run_tddft_arm(
         solver: cfg.tddft.solver().map_err(CliError::msg)?,
         davidson: ferric_tddft::davidson::DavidsonSettings::default(),
         spin: cfg.tddft.spin().map_err(CliError::msg)?,
+        // `[pcm]`: the reference SCF ran with `rhf_config.pcm`; the response
+        // takes the same ground-state model plus the response dielectric.
+        pcm: rhf_config
+            .pcm
+            .clone()
+            .map(|p| cfg.tddft_pcm(p))
+            .transpose()
+            .map_err(CliError::msg)?,
+        // The atom-resolved character is a Python-side descriptor: the CLI
+        // prints energies, oscillator strengths and `<S^2>`, and has no
+        // output row for an (n_roots, n_atoms) table.
+        atom_character: Vec::new(),
     };
+    if let Some(p) = config.pcm.as_ref() {
+        println!(
+            "TDDFT IEF-PCM response: {}, ground state eps = {}, response eps = {}",
+            p.solvation.name(),
+            p.pcm.epsilon,
+            p.response_epsilon()
+        );
+    }
     if let Some(xc) = config.xc.as_deref() {
         println!(
             "{}",
@@ -9145,6 +9165,20 @@ fn run_tddft_arm(
     if r.reference == ferric_scf::Spin::Unrestricted {
         println!("  reference <S^2> = {:.6}", r.s2_reference);
     }
+    // What the response declared, so a launcher sizing several jobs has the
+    // number without parsing the plan's own stderr audit line. It is the
+    // response's own tensors only; the real process peak is larger (see the
+    // TDDFT page).
+    println!(
+        "  declared memory peak {:.3} GB of {:.3} GB budget ({})",
+        r.memory.projected_peak_gb(),
+        r.memory.budget_gb(),
+        if r.memory.budget_explicit {
+            "[memory] budget_gb"
+        } else {
+            "resolved default"
+        }
+    );
     println!(
         "  {:>5}  {:>12}  {:>10}  {:>10}  {:>8}  {:>10}",
         "Root", "Energy (Ha)", "eV", "f", "<S^2>", "residual"

@@ -46,9 +46,15 @@
 //! Under `FERRIC_TIMING` a phase table is printed to stderr (RI tensors,
 //! kernel setup, assembly / products, eigensolve, oscillator strengths).
 
+use crate::character::{ao_atoms, x_minus_y, AtomPartitioner};
+pub use crate::character::{
+    AtomCharacter, AtomCharacterSet, AtomPartition, Excitation, PairSpin, RootAmplitudes,
+};
 use crate::davidson::{davidson_casida, davidson_tda, DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
+use crate::pcm::PcmKernel;
+pub use crate::pcm::{PcmSolvation, TddftPcm};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
@@ -142,6 +148,14 @@ pub struct TddftConfig {
     /// [`ferric_core::memory::resolve_budget_bytes`] (env / cgroup / RAM
     /// auto-detect).
     ///
+    /// A run whose declared reservations exceed it is refused with
+    /// [`FerricError::MemoryExhausted`] and a per-term breakdown BEFORE the
+    /// first large allocation (`build_b_tensors` declares the RI tensors and
+    /// calls `MemoryPlan::check` before `stream_dressed_mo_band` runs), so an
+    /// over-large job fails in seconds instead of climbing until the OOM
+    /// killer or an operator stops it. What was declared comes back in
+    /// [`TddftResult::memory`].
+    ///
     /// This field did not exist before: the crate had NO budget machinery at
     /// all, so `[memory] budget_gb` and a caller-supplied ceiling were both
     /// unreachable from here, and `build_b_tensors` hardcoded
@@ -176,6 +190,22 @@ pub struct TddftConfig {
     pub davidson: DavidsonSettings,
     /// Singlet (default) or `M_S = 0` triplet excitations.
     pub spin: ResponseSpin,
+    /// IEF-PCM solvent response (`None`: vacuum kernel). The reference must
+    /// have been converged with the same ground-state model
+    /// (`RhfConfig::pcm == Some(pcm.pcm)`); see [`TddftPcm`].
+    pub pcm: Option<TddftPcm>,
+    /// Population analyses to report in [`TddftResult::atom_character`], in
+    /// the order asked for (empty, the default: not reported).
+    ///
+    /// Several schemes share the converged amplitudes, so asking for both
+    /// Mulliken and Löwdin costs one extra partition pass over the same roots
+    /// and no second response solve. Repeats are ignored.
+    ///
+    /// Opt-in because it costs work after the roots are converged: the AO
+    /// overlap, one `S^{1/2}` for Löwdin, and per root and scheme two MO-basis
+    /// contractions plus `O(nbasis · nmo²)` for the partition. That is small
+    /// next to the response solve and not free.
+    pub atom_character: Vec<AtomPartition>,
 }
 
 impl TddftConfig {
@@ -202,6 +232,8 @@ impl TddftConfig {
             solver: TddftSolver::Auto,
             davidson: DavidsonSettings::default(),
             spin: ResponseSpin::Singlet,
+            pcm: None,
+            atom_character: Vec::new(),
         }
     }
 }
@@ -265,6 +297,107 @@ pub struct TddftResult {
     pub residuals: Vec<f64>,
     /// Davidson iterations (0 for the dense solver).
     pub iterations: usize,
+    /// The PCM response that entered the kernel (`None`: vacuum kernel).
+    pub pcm: Option<PcmResponseRecord>,
+    /// `X` and `Y` of each root and their dominant `i → a` pairs
+    /// ([`RootAmplitudes::dominant_pairs`]).
+    pub amplitudes: RootAmplitudes,
+    /// Per-atom hole and particle weights of each root, one entry per
+    /// population analysis [`TddftConfig::atom_character`] asked for, in that
+    /// order; empty when it asked for none. Each root's hole and particle
+    /// weights sum to 1 over the atoms.
+    pub atom_character: Vec<AtomCharacterSet>,
+    /// What the memory plan declared, and the budget it was checked against.
+    pub memory: ResponseMemory,
+}
+
+/// What the run's memory plan declared: the projected peak of the response's
+/// own tensors and the budget it was checked against.
+///
+/// The peak is the sum of the plan's resident and per-worker reservations plus
+/// its largest transient one
+/// (`ferric_core::memory::plan::MemoryPlan::peak_bytes`), evaluated after the
+/// run, so it is what the gate in
+/// [`MemoryPlan::check`](ferric_core::memory::plan::MemoryPlan::check)
+/// compared against the budget.
+///
+/// It is a **lower bound on the process peak, not a prediction of it**: it
+/// counts the response tensors, the dense `(ia, jb)` matrices or the Davidson
+/// subspace, and the f_xc grid values, and it does not count the reference
+/// SCF's own residency, the integral engine's buffers, or the allocator's
+/// fragmentation. Measured ratios of real peak RSS to this number are on the
+/// TDDFT page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResponseMemory {
+    /// Sum of the declared reservations, in bytes, as the gate saw it.
+    pub projected_peak_bytes: usize,
+    /// The ceiling the reservations were checked against: the caller's
+    /// [`TddftConfig::memory_budget_bytes`] when set, else the resolved
+    /// default (env, cgroup or total RAM).
+    pub budget_bytes: usize,
+    /// Whether the budget came from the caller rather than the resolver.
+    pub budget_explicit: bool,
+    /// The largest single reservation, `(label, bytes)`.
+    pub largest: Option<(String, usize)>,
+    /// The breakdown, largest contributor first
+    /// (`MemoryPlan::report`).
+    pub report: String,
+}
+
+impl ResponseMemory {
+    /// Projected peak in GB (10⁹ bytes, as the plan's messages print it).
+    pub fn projected_peak_gb(&self) -> f64 {
+        self.projected_peak_bytes as f64 / 1e9
+    }
+
+    /// Budget in GB.
+    pub fn budget_gb(&self) -> f64 {
+        self.budget_bytes as f64 / 1e9
+    }
+
+    /// Read a finished plan.
+    pub(crate) fn from_plan(plan: &MemoryPlan, explicit: Option<usize>) -> Self {
+        let largest = plan
+            .reservations()
+            .iter()
+            .max_by_key(|r| r.bytes())
+            .map(|r| (r.label.clone(), r.bytes()));
+        Self {
+            projected_peak_bytes: plan.peak_bytes(),
+            budget_bytes: plan.budget_bytes(),
+            budget_explicit: explicit.is_some(),
+            largest,
+            report: plan.report(),
+        }
+    }
+}
+
+/// What the PCM response term of a run was.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PcmResponseRecord {
+    /// Equilibrium or nonequilibrium.
+    pub solvation: PcmSolvation,
+    /// Static dielectric of the ground-state reaction field.
+    pub epsilon: f64,
+    /// Dielectric of the response kernel (`ε∞` or `ε`).
+    pub epsilon_response: f64,
+    /// Cavity tesserae.
+    pub n_tesserae: usize,
+    /// Whether the term entered A and B: false for restricted triplets, whose
+    /// transition density carries no charge.
+    pub kernel_term: bool,
+}
+
+impl PcmResponseRecord {
+    pub(crate) fn new(cfg: &TddftPcm, n_tesserae: usize, kernel_term: bool) -> Self {
+        Self {
+            solvation: cfg.solvation,
+            epsilon: cfg.pcm.epsilon,
+            epsilon_response: cfg.response_epsilon(),
+            n_tesserae,
+            kernel_term,
+        }
+    }
 }
 
 impl std::fmt::Display for TddftResult {
@@ -953,6 +1086,8 @@ fn lowest_positive_roots(eigenvalues: &Array1<f64>, n_roots: usize) -> Vec<usize
 pub(crate) struct Roots {
     pub(crate) omega: Array1<f64>,
     pub(crate) amplitudes: Array2<f64>,
+    /// `X − Y = (A+B)(X+Y)/Ω` (Casida); `None` for TDA.
+    pub(crate) xmy: Option<Array2<f64>>,
     pub(crate) residuals: Vec<f64>,
     pub(crate) iterations: usize,
 }
@@ -1071,6 +1206,15 @@ pub(crate) fn select_roots(
     )
 }
 
+/// The terms a reference adds to the orbital-energy, Coulomb and exchange
+/// parts of A and B: the f_xc kernel (`None` on an HF reference) and the
+/// IEF-PCM kernel (`None` in vacuum). `K` is the reference's f_xc type,
+/// [`SingletKernel`] restricted and `UksOvFxc` unrestricted.
+pub(crate) struct KernelTerms<'a, K> {
+    pub(crate) fxc: Option<&'a K>,
+    pub(crate) pcm: Option<&'a PcmKernel>,
+}
+
 /// The dense path: assemble A (and B), add the f_xc block, diagonalize.
 fn solve_dense(
     config: &TddftConfig,
@@ -1078,9 +1222,10 @@ fn solve_dense(
     space: &OvSpace,
     ri: &RiTensors,
     mix: ExchangeMix,
-    kernel: Option<&SingletKernel>,
+    terms: KernelTerms<'_, SingletKernel>,
     acc: &mut PhaseAccumulator,
 ) -> Result<Roots, FerricError> {
+    let (kernel, pcm) = (terms.fxc, terms.pcm);
     let (nocc, nvir) = (space.nocc, space.nvir);
     let n_roots = config.n_roots.min(space.dim());
     let eps = scf.eps_r();
@@ -1088,6 +1233,13 @@ fn solve_dense(
     let mut a = acc.time("dense: A assembly", || {
         build_a_matrix(eps, nocc, nvir, ri, mix, c_j)
     });
+    // The PCM term sits where c_J (ia|jb) does, in A and in B.
+    let pcm_block = pcm
+        .filter(|_| c_j != 0.0)
+        .map(|p| acc.time("dense: PCM block", || c_j * &p.dense()));
+    if let Some(p) = &pcm_block {
+        a += p;
+    }
     match config.method {
         TddftMethod::Tda => {
             acc.time("dense: f_xc block", || {
@@ -1099,6 +1251,7 @@ fn solve_dense(
             Ok(Roots {
                 omega,
                 amplitudes,
+                xmy: None,
                 residuals,
                 iterations: 0,
             })
@@ -1107,15 +1260,20 @@ fn solve_dense(
             let mut b_mat = acc.time("dense: B assembly", || {
                 build_b_matrix(nocc, nvir, ri, mix, c_j)
             });
+            if let Some(p) = &pcm_block {
+                b_mat += p;
+            }
             acc.time("dense: f_xc block", || {
                 add_fxc_block(kernel, spin, scf, nocc, nvir, &mut [&mut a, &mut b_mat])
             })?;
             let (w, xpy) = acc.time("dense: eigh", || solve_casida(&a, &b_mat))?;
             let (omega, amplitudes) = select_roots(&w, &xpy, n_roots);
             let residuals = casida_residuals(&a, &b_mat, &omega, &amplitudes);
+            let xmy = x_minus_y(&(&a + &b_mat).dot(&amplitudes), omega.as_slice().unwrap());
             Ok(Roots {
                 omega,
                 amplitudes,
+                xmy: Some(xmy),
                 residuals,
                 iterations: 0,
             })
@@ -1151,6 +1309,7 @@ fn response_operator<'a>(
     mix: ExchangeMix,
     spin: ResponseSpin,
     fxc: Option<SingletOvFxc>,
+    pcm: Option<&'a PcmKernel>,
 ) -> ResponseOperator<'a> {
     ResponseOperator {
         diag: space.orbital_differences(eps),
@@ -1165,6 +1324,7 @@ fn response_operator<'a>(
             .zip(mix.long_range())
             .map(|(lr, dc)| (lr.tensors(), dc)),
         fxc,
+        pcm,
     }
 }
 
@@ -1177,6 +1337,7 @@ fn solve_davidson(
     ri: &RiTensors,
     mix: ExchangeMix,
     kernel: Option<&SingletKernel>,
+    pcm: Option<&PcmKernel>,
     plan: &mut MemoryPlan,
     acc: &mut PhaseAccumulator,
 ) -> Result<Roots, FerricError> {
@@ -1209,7 +1370,7 @@ fn solve_davidson(
                 .transpose()
         })
         .map_err(|e| FerricError::General(format!("run_tddft: f_xc operator: {e}")))?;
-    let op = response_operator(space, scf.eps_r(), ri, mix, config.spin, fxc);
+    let op = response_operator(space, scf.eps_r(), ri, mix, config.spin, fxc, pcm);
     let s = &config.davidson;
     let out: DavidsonOutcome = match config.method {
         TddftMethod::Tda => davidson_tda(|x| op.apply_a(x, acc), &op.diag, config.n_roots, s)?,
@@ -1217,9 +1378,17 @@ fn solve_davidson(
             davidson_casida(|x| op.apply_pm(x, acc), &op.diag, config.n_roots, s)?
         }
     };
+    let xmy = match config.method {
+        TddftMethod::Tda => None,
+        TddftMethod::Casida => {
+            let (p, _) = op.apply_pm(&out.vectors, acc)?;
+            Some(x_minus_y(&p, out.eigenvalues.as_slice().unwrap()))
+        }
+    };
     Ok(Roots {
         omega: out.eigenvalues,
         amplitudes: out.vectors,
+        xmy,
         residuals: out.residuals,
         iterations: out.iterations,
     })
@@ -1388,6 +1557,29 @@ pub fn run_tddft(
     let mut plan = plan_response_memory(config, solver, dim, xc_def.is_some());
     let ri = build_response_tensors(obs, dfbs, &space, mix, config, &mut plan, &mut acc)?;
     let kernel = timed_kernel(mol, obs, xc_def, &config.grid, scf, &mut acc)?;
+    // A triplet transition density carries no charge: no PCM term to build.
+    let pcm_kernel = match config.pcm.as_ref() {
+        Some(p) if coulomb_factor(config.spin) != 0.0 => {
+            if solver == TddftSolver::Dense {
+                reserve_pcm_dense(&mut plan, dim);
+            }
+            Some(acc.time("PCM response setup", || {
+                PcmKernel::build(p, mol, obs, &[&space], &mut plan)
+            })?)
+        }
+        _ => None,
+    };
+    let pcm_record = match config.pcm.as_ref() {
+        None => None,
+        Some(p) => {
+            let nt = match &pcm_kernel {
+                Some(k) => k.n_tesserae(),
+                // A triplet run builds no kernel; count the cavity it would use.
+                None => ferric_pcm::PcmContext::new(mol, &p.pcm)?.n_tesserae(),
+            };
+            Some(PcmResponseRecord::new(p, nt, pcm_kernel.is_some()))
+        }
+    };
     let roots = match solver {
         TddftSolver::Davidson => solve_davidson(
             config,
@@ -1396,14 +1588,41 @@ pub fn run_tddft(
             &ri,
             mix,
             kernel.as_ref(),
+            pcm_kernel.as_ref(),
             &mut plan,
             &mut acc,
         )?,
-        _ => solve_dense(config, scf, &space, &ri, mix, kernel.as_ref(), &mut acc)?,
+        _ => solve_dense(
+            config,
+            scf,
+            &space,
+            &ri,
+            mix,
+            KernelTerms {
+                fxc: kernel.as_ref(),
+                pcm: pcm_kernel.as_ref(),
+            },
+            &mut acc,
+        )?,
     };
 
     let (oscillator_strengths, transition_dipoles) =
         transition_properties(obs, &space, &roots, config.spin, &mut acc)?;
+
+    let amplitudes = RootAmplitudes::from_solver(
+        vec![(space.nocc, space.nvir)],
+        &roots.amplitudes,
+        roots.xmy.as_ref(),
+    );
+    let atom_character = atom_character(
+        config,
+        mol,
+        obs,
+        &amplitudes,
+        &[(&space.c_occ, &space.c_vir)],
+        roots.omega.len(),
+        &mut acc,
+    )?;
 
     Ok(TddftResult {
         excitation_energies: roots.omega.to_vec(),
@@ -1419,9 +1638,61 @@ pub fn run_tddft(
         s2_reference: 0.0,
         fxc_included: kernel.is_some(),
         solver,
+        amplitudes,
         residuals: roots.residuals,
         iterations: roots.iterations,
+        pcm: pcm_record,
+        atom_character,
+        memory: ResponseMemory::from_plan(&plan, config.memory_budget_bytes),
     })
+}
+
+/// [`TddftConfig::atom_character`] applied to the converged roots: the AO
+/// overlap once, then each analysis's metric and per-root hole and particle
+/// weights. Empty when the caller asked for none.
+///
+/// The schemes read the same amplitudes and the same overlap, which is what
+/// makes a second scheme a partition pass rather than a second solve. The
+/// arrays are `O(nbasis · nmo)` and are built after the response tensors and
+/// the dense matrices are gone, so they are not in the memory plan.
+pub(crate) fn atom_character(
+    config: &TddftConfig,
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    amplitudes: &RootAmplitudes,
+    mos: &[(&Array2<f64>, &Array2<f64>)],
+    n_roots: usize,
+    acc: &mut PhaseAccumulator,
+) -> Result<Vec<AtomCharacterSet>, FerricError> {
+    if config.atom_character.is_empty() {
+        return Ok(Vec::new());
+    }
+    acc.time("atom-resolved character", || {
+        let s = oneelectron::overlap(obs);
+        let aoat = ao_atoms(obs);
+        let mut out: Vec<AtomCharacterSet> = Vec::new();
+        for &partition in &config.atom_character {
+            if out.iter().any(|set| set.partition == partition) {
+                continue;
+            }
+            let p = AtomPartitioner::new(&s, aoat.clone(), mol.atoms.len(), partition)?;
+            out.push(AtomCharacterSet {
+                partition,
+                roots: p.characters(amplitudes, mos, n_roots)?,
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// The dense PCM block (`L_σᵀ Q L_τ`, its transpose and the scaled copy)
+/// built while A is live.
+pub(crate) fn reserve_pcm_dense(plan: &mut MemoryPlan, dim: usize) {
+    plan.reserve(
+        "PCM dense block",
+        3usize.saturating_mul(dim.saturating_mul(dim)),
+        Lifetime::Transient,
+    );
 }
 
 /// [`run_tddft`] on the system `aux` was prepared on; see [`PreparedAux`] for
@@ -1643,7 +1914,7 @@ mod tests {
             )
             .unwrap()
         });
-        let op = response_operator(&space, eps, &ri, mix, spin, fxc);
+        let op = response_operator(&space, eps, &ri, mix, spin, fxc, None);
         let mut acc = PhaseAccumulator::new();
         let eye = Array2::<f64>::eye(dim);
         let a_mf = op.apply_a(&eye, &mut acc).unwrap();

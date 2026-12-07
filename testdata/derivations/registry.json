@@ -512,7 +512,8 @@
       "u-attenuated-mp2"
     ],
     "py:run_tddft": [
-      "tddft"
+      "tddft",
+      "pcm"
     ],
     "py:run_tdhf_static_polarizability": [
       "tdhf-static-polarizability"
@@ -1471,11 +1472,15 @@
         "book/src/19-tddft/05-triplets.md#triplets-spin-blocks",
         "book/src/19-tddft/06-unrestricted.md#unrestricted-spin-problem",
         "book/src/19-tddft/06-unrestricted.md#unrestricted-each-root",
-        "book/src/19-tddft/01-response.md#response-matrix-free-solvers"
+        "book/src/19-tddft/01-response.md#response-matrix-free-solvers",
+        "book/src/19-tddft/07-pcm.md#pcm-kernel",
+        "book/src/19-tddft/08-srsh.md#srsh-def"
       ],
       "scripts": [
         "scripts/tddft_response_sympy.py",
-        "scripts/dft_fxc_kernel_sympy.py"
+        "scripts/dft_fxc_kernel_sympy.py",
+        "scripts/tddft_pcm_sympy.py",
+        "scripts/srsh_sympy.py"
       ]
     },
     "u-oo-rimp2": {

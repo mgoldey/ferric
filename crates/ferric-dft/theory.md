@@ -23,5 +23,6 @@ The derivations, proofs and measurements for `ferric-dft` are in the ferric book
 | The kernel and which functionals are accepted | `kernel` | [`book/src/19-tddft/03-kernel.md`](../../book/src/19-tddft/03-kernel.md) | `scripts/tddft_response_sympy.py` | `td.kernel.singlet-normalization` |
 | Range-separated hybrids | `rsh` | [`book/src/19-tddft/04-rsh.md`](../../book/src/19-tddft/04-rsh.md) | — | — |
 | Triplets | `triplets` | [`book/src/19-tddft/05-triplets.md`](../../book/src/19-tddft/05-triplets.md) | `scripts/tddft_response_sympy.py` | `td.triplet.linearization` |
+| Screened range-separated hybrids | `srsh` | [`book/src/19-tddft/08-srsh.md`](../../book/src/19-tddft/08-srsh.md) | `scripts/srsh_sympy.py` | `dft.srsh.def` |
 | RI factors and the exchange self-energy | `ri-factors-and-exchange` | [`book/src/20-gw-bse/01-ri-factors-and-exchange.md`](../../book/src/20-gw-bse/01-ri-factors-and-exchange.md) | — | — |
 | Atomic partitions: Becke, Hirshfeld, Löwdin, ESP fits | `atomic-partitions` | [`book/src/21-polarizabilities/02-atomic-partitions.md`](../../book/src/21-polarizabilities/02-atomic-partitions.md) | — | — |
