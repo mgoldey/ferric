@@ -52,9 +52,10 @@
 //! # Coverage
 //!
 //! SCF: RHF/UHF/ROHF and their KS-DFT counterparts, every ladder rung, and the
-//! free-atom SCFs of the SAD/MINAO guess (flagged [`ScfIteration::guess`]).
-//! Post-SCF solvers do not emit yet; [`ProgressEvent`] is `#[non_exhaustive]`
-//! so they can be added without breaking an observer.
+//! free-atom SCFs of the SAD/MINAO guess (flagged
+//! [`ScfIteration::guess`](crate::progress::ScfIteration::guess)). Post-SCF
+//! solvers do not emit yet; [`ProgressEvent`](crate::progress::ProgressEvent)
+//! is `#[non_exhaustive]` so they can be added without breaking an observer.
 
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
