@@ -2398,8 +2398,9 @@ fn run_kstress(
 /// output and J/K object the SCF ran on (`solve_k*_keep`). The SCF must
 /// converge: a force at a non-stationary density is meaningless.
 /// The k-point optimizer's warm start: on unless `[optimize] scf_warm_start
-/// = false` (the molecular default; `periodic_plan` refuses an explicit
-/// `true`, which therefore never reaches here).
+/// = false` (the molecular default). Only the k-point RHF and RKS routes read
+/// it (`config::periodic_warm_start`); `periodic_plan` refuses an explicit
+/// `true` on every other route.
 fn k_warm_start(cfg: &Config) -> Option<RefCell<KWarmStart>> {
     (cfg.optimize.scf_warm_start != Some(false)).then(RefCell::default)
 }

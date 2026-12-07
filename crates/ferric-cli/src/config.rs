@@ -1029,7 +1029,9 @@ pub struct OptimizeCfg {
     /// before warm start existed). Covers the SCF optimizers and the RI-MP2 /
     /// PDEP-RPA optimizers (the RHF under each step; for PDEP-RPA also the
     /// displaced RHFs of its finite-difference gradient, each started from
-    /// that step's reference RHF).
+    /// that step's reference RHF). With `[cell]`, the k-point RHF / RKS
+    /// optimizers warm-start from the previous step's `D(k)`; `true` on any
+    /// other periodic route is an error ([`periodic_warm_start`]).
     pub scf_warm_start: Option<bool>,
     /// Periodic (`[cell]`) optimization only: `"fixed"` (the default: atoms move
     /// at a fixed lattice), `"full"` (lattice shape and volume relax with the
@@ -8947,6 +8949,16 @@ fn deriv_spin(route: PeriodicRoute) -> ferric_pbc::kxcgrad::DerivSpin {
 /// `check_gamma_roks_request`: the open-shell SCAN / r2SCAN / TPSS and SCAN0 /
 /// TPSSh force on either J/K, the LC-TMLYP force on the dense-AFT J/K, and the
 /// validated range-separated hybrid force on either J/K).
+/// Whether the periodic optimizer warm-starts this route's SCF from the
+/// previous step's density: the k-point RHF and RKS derivative routes do
+/// (`periodic.rs` `KWarmStart`, read by `k_derivs_rhf` / `k_derivs_rks`);
+/// the Gamma-point routes and the k-point open-shell ones solve each step
+/// from their own guess. `[optimize] scf_warm_start = true` is admitted
+/// exactly where this is true.
+pub(crate) fn periodic_warm_start(route: PeriodicRoute, kpoints: bool) -> bool {
+    kpoints && matches!(route, PeriodicRoute::Rhf | PeriodicRoute::Rks)
+}
+
 fn check_optimize_gate(
     route: PeriodicRoute,
     functional: Option<&str>,
@@ -9623,13 +9635,15 @@ pub fn periodic_plan(cfg: &Config, raw: &toml::Value) -> Result<Option<PeriodicP
                     );
                 }
             }
-            if cfg.optimize.scf_warm_start == Some(true) {
-                return Err(
-                    "[optimize] scf_warm_start: periodic optimization solves each step's SCF \
-                     from its own guess (no warm start is implemented for [cell]); remove the \
-                     key or set it to false"
-                        .into(),
-                );
+            if cfg.optimize.scf_warm_start == Some(true) && !periodic_warm_start(route, kpoints) {
+                return Err(format!(
+                    "[optimize] scf_warm_start = true: the periodic optimizer warm-starts the \
+                     k-point RHF and RKS SCFs only (each step from the previous step's D(k)); \
+                     this {} run ({}) solves each step's SCF from its own guess. Remove the key \
+                     or set it to false",
+                    route.label(),
+                    if kpoints { "k-point mesh" } else { "Gamma point" }
+                ));
             }
             true
         }
@@ -10452,6 +10466,36 @@ kind = "ccsd"
                 assert_eq!(p.route, PeriodicRoute::Rks, "{f} {cell}");
                 assert_eq!(p.functional.as_deref(), Some(f), "{f} {cell}");
             }
+        }
+    }
+
+    /// `[optimize] scf_warm_start = true` is admitted exactly on the routes
+    /// whose periodic optimizer warm-starts (k-point RHF and RKS, fixed lattice
+    /// or variable cell) and refused, naming the route, on the others;
+    /// `false` is accepted everywhere.
+    #[test]
+    fn periodic_scf_warm_start_true_only_where_the_route_warm_starts() {
+        let k = "kmesh = [1, 1, 2]";
+        let pbe = "[dft]\nfunctional = \"PBE\"";
+        for warm in ["scf_warm_start = true", "scf_warm_start = false"] {
+            for relax in ["", "cell = \"full\"\n"] {
+                let o = format!("{relax}{warm}");
+                assert_eq!(ok(&vc("rhf", k, "", &o)).route, PeriodicRoute::Rhf);
+                assert_eq!(ok(&vc("ksdft", k, pbe, &o)).route, PeriodicRoute::Rks);
+            }
+        }
+        for (kind, cell, extra, route, mesh) in [
+            ("rhf", "", "", "RHF", "Gamma point"),
+            ("ksdft", "", pbe, "RKS", "Gamma point"),
+            ("uhf", k, "", "UHF", "k-point mesh"),
+        ] {
+            assert!(ok(&vc(kind, cell, extra, "scf_warm_start = false")).optimize);
+            let e = err(&vc(kind, cell, extra, "scf_warm_start = true"));
+            assert!(
+                e.starts_with("[optimize] scf_warm_start = true")
+                    && e.contains(&format!("this {route} run ({mesh})")),
+                "{kind} {cell}: {e}"
+            );
         }
     }
 
