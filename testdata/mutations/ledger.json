@@ -462,8 +462,8 @@
       "evidence": "crates/ferric-scf/tests/validation_rohf_hessian.rs",
       "test": "rohf_hessian_nh2_matches_pyscf_fd_of_analytic_gradient",
       "result": {
-        "patch_sha256": "5e8b8b42082ba2067d6e38e09bfee61d82f9438130f5de867d97165cb435cab8",
-        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
+        "patch_sha256": "7d0fe107c25d038a72988a2b8be30eda74a82d1da03d77cf807bc3d72335044b",
+        "base_commit": "86a8d640ba5f588057db55edfc983b47321fac26",
         "failing_test": "rohf_hessian_nh2_matches_pyscf_fd_of_analytic_gradient",
         "assertion": "crates/ferric-scf/tests/validation_rohf_hessian.rs:232",
         "message": "nh2/cc-pvdz: Hessian vs PySCF FD 1.126e0",

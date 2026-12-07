@@ -1,13 +1,12 @@
 diff --git a/crates/ferric-scf/src/hessian/rohf.rs b/crates/ferric-scf/src/hessian/rohf.rs
-index 7dae58c..3c62eb8 100644
 --- a/crates/ferric-scf/src/hessian/rohf.rs
 +++ b/crates/ferric-scf/src/hessian/rohf.rs
-@@ -850,7 +850,7 @@ pub fn rohf_hessian_parts_df_mutated(
-             let specs = [&dens.d_alpha, &dens.d_beta].map(|ds| FockSpec {
-                 coulomb: &dens.d_total,
-                 exchange: ds,
--                k_scale: 1.0,
-+                k_scale: 0.5,
-             });
-             (
-                 first_order_ao(
+@@ -854,7 +854,7 @@
+                 let specs = [&dens.d_alpha, &dens.d_beta].map(|ds| FockSpec {
+                     coulomb: &dens.d_total,
+                     exchange: ds,
+-                    k_scale: 1.0,
++                    k_scale: 0.5,
+                 });
+                 (
+                     first_order_ao(
