@@ -300,6 +300,18 @@ impl std::fmt::Display for TddftResult {
     }
 }
 
+/// What every RI tensor build of a response run reads besides the orbitals:
+/// the orbital and auxiliary bases, the 3-index streaming budget
+/// (`TddftConfig::memory_budget_bytes`), and the label suffix its rows are
+/// charged under in the run's plan ([`reserve_ri_set`]).
+#[derive(Clone, Copy)]
+pub(crate) struct RiInputs<'a> {
+    pub(crate) obs: &'a PreparedBasis,
+    pub(crate) dfbs: &'a PreparedBasis,
+    pub(crate) memory_budget_bytes: Option<usize>,
+    pub(crate) tag: &'a str,
+}
+
 /// Build the RI-dressed 3-index tensors needed for TDDFT.
 ///
 /// Returns `(b_ov, b_oo, b_vv)`:
@@ -319,17 +331,19 @@ impl std::fmt::Display for TddftResult {
 /// so it is not charged here — but its ceiling now comes from
 /// `eri3_budget_bytes(memory_budget_bytes)` rather than the hardcoded
 /// `eri3_budget_bytes(None)` that used to discard a caller's budget outright.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_b_tensors(
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
+    ri: RiInputs<'_>,
     c_occ: &Array2<f64>,
     c_vir: &Array2<f64>,
     need: RiNeed,
     plan: &mut MemoryPlan,
-    memory_budget_bytes: Option<usize>,
-    tag: &str,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
+    let RiInputs {
+        obs,
+        dfbs,
+        memory_budget_bytes,
+        tag,
+    } = ri;
     let empty = || Array2::<f64>::zeros((0, 0));
     if !need.ov && !need.exchange {
         return Ok((empty(), empty(), empty()));
@@ -451,17 +465,19 @@ pub(crate) fn reserve_ri_set(
 /// metric `(P|erf|Q)` (eigendecomposition, near-null modes dropped:
 /// [`metric_inverse_sqrt`] for the erf operator), over the same auxiliary
 /// basis and in the same `ov`, `oo`, `vv` layout as [`build_b_tensors`].
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_lr_tensors(
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
+    ri: RiInputs<'_>,
     c_occ: &Array2<f64>,
     c_vir: &Array2<f64>,
     omega: f64,
     plan: &mut MemoryPlan,
-    memory_budget_bytes: Option<usize>,
-    tag: &str,
 ) -> Result<RiTensors, FerricError> {
+    let RiInputs {
+        obs,
+        dfbs,
+        memory_budget_bytes,
+        tag,
+    } = ri;
     let op = Operator::erf(omega);
     let (nocc, nvir) = (c_occ.ncols(), c_vir.ncols());
     // The metric (naux², small) first: its pseudo-inverse drops near-null
@@ -1505,27 +1521,22 @@ const FXC_MO_VALUES_LABEL: &str = "f_xc MO values on the grid";
 
 /// The Coulomb-metric RI tensors `need` names, plus the erf-metric set for a
 /// range-separated hybrid (`book/src/19-tddft/04-rsh.md#rsh-split`), charged
-/// to `plan` under labels suffixed with `tag` (see [`reserve_ri_set`]).
-#[allow(clippy::too_many_arguments)]
+/// to `plan` under labels suffixed with `ri.tag` (see [`reserve_ri_set`]).
 pub(crate) fn build_response_tensors(
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
+    ri: RiInputs<'_>,
     space: &OvSpace,
     mix: ExchangeMix,
     need: RiNeed,
-    config: &TddftConfig,
     plan: &mut MemoryPlan,
     acc: &mut PhaseAccumulator,
-    tag: &str,
 ) -> Result<RiTensors, FerricError> {
-    let budget = config.memory_budget_bytes;
     let (c_occ, c_vir) = (&space.c_occ, &space.c_vir);
     let (b_ov, b_oo, b_vv) = acc.time("RI B tensors", || {
-        build_b_tensors(obs, dfbs, c_occ, c_vir, need, plan, budget, tag)
+        build_b_tensors(ri, c_occ, c_vir, need, plan)
     })?;
     let lr = match mix.long_range() {
         Some(_) => Some(Box::new(acc.time("RI erf tensors", || {
-            build_lr_tensors(obs, dfbs, c_occ, c_vir, mix.omega, plan, budget, tag)
+            build_lr_tensors(ri, c_occ, c_vir, mix.omega, plan)
         })?)),
         None => None,
     };
@@ -1644,7 +1655,17 @@ pub fn run_tddft(
     let _charge = commit_plan(&plan)?;
     let need = RiNeed::restricted(mix, coulomb_factor(config.spin));
     let ri = build_response_tensors(
-        obs, dfbs, &space, mix, need, config, &mut plan, &mut acc, "",
+        RiInputs {
+            obs,
+            dfbs,
+            memory_budget_bytes: config.memory_budget_bytes,
+            tag: "",
+        },
+        &space,
+        mix,
+        need,
+        &mut plan,
+        &mut acc,
     )?;
     let fxc_included = xc_def.is_some();
     let roots = match solver {
@@ -1782,6 +1803,18 @@ mod tests {
         scf: ScfResult,
     }
 
+    impl Case {
+        /// The RI inputs of this case under `cfg`'s budget, no label suffix.
+        fn ri(&self, cfg: &TddftConfig) -> RiInputs<'_> {
+            RiInputs {
+                obs: &self.obs,
+                dfbs: &self.dfbs,
+                memory_budget_bytes: cfg.memory_budget_bytes,
+                tag: "",
+            }
+        }
+    }
+
     fn water(basis: &str, xc: Option<&str>) -> Case {
         let xyz = format!(
             "{}/../../testdata/molecules/water.xyz",
@@ -1911,30 +1944,18 @@ mod tests {
         let space = OvSpace::new(&c.scf, nocc).unwrap();
         let (nvir, dim) = (space.nvir, space.dim());
         let mut plan = MemoryPlan::resolve(None, "test");
-        let (b_ov, b_oo, b_vv) = build_b_tensors(
-            &c.obs,
-            &c.dfbs,
-            &space.c_occ,
-            &space.c_vir,
-            RiNeed::ALL,
-            &mut plan,
-            None,
-            "",
-        )
-        .unwrap();
+        let inputs = RiInputs {
+            obs: &c.obs,
+            dfbs: &c.dfbs,
+            memory_budget_bytes: None,
+            tag: "",
+        };
+        let (b_ov, b_oo, b_vv) =
+            build_b_tensors(inputs, &space.c_occ, &space.c_vir, RiNeed::ALL, &mut plan).unwrap();
         let lr = mix.long_range().map(|_| {
             Box::new(
-                build_lr_tensors(
-                    &c.obs,
-                    &c.dfbs,
-                    &space.c_occ,
-                    &space.c_vir,
-                    mix.omega,
-                    &mut plan,
-                    None,
-                    "",
-                )
-                .unwrap(),
+                build_lr_tensors(inputs, &space.c_occ, &space.c_vir, mix.omega, &mut plan)
+                    .unwrap(),
             )
         });
         let ri = RiTensors {
@@ -2141,7 +2162,12 @@ mod tests {
                 let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "test");
                 let mut acc = PhaseAccumulator::new();
                 let ri = build_response_tensors(
-                    &c.obs, &c.dfbs, &space, mix, need, &cfg, &mut plan, &mut acc, "",
+                    c.ri(&cfg),
+                    &space,
+                    mix,
+                    need,
+                    &mut plan,
+                    &mut acc,
                 )
                 .unwrap();
                 let planned = |label: &str| plan.reservations().iter().any(|r| r.label == label);
@@ -2208,9 +2234,7 @@ mod tests {
             let need = RiNeed::restricted(mix, coulomb_factor(spin));
             let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "test");
             let mut acc = PhaseAccumulator::new();
-            let ri = build_response_tensors(
-                &c.obs, &c.dfbs, &space, mix, need, &cfg, &mut plan, &mut acc, "",
-            )
+            let ri = build_response_tensors(c.ri(&cfg), &space, mix, need, &mut plan, &mut acc)
             .unwrap();
             let fxc = SingletOvFxc::on_points(
                 &c.mol,

@@ -13,7 +13,7 @@
 use crate::davidson::{davidson_casida, davidson_tda};
 use crate::matvec::ResponseOperator;
 use crate::tddft::{
-    build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, commit_plan,
+    build_a_matrix, build_b_matrix, build_response_tensors, RiInputs, casida_residuals, commit_plan,
     reserve_davidson, reserve_dense_response, reserve_response_tensors, resolve_response_xc, select_roots, solve_casida, solve_tda,
     tda_residuals, ExchangeMix, OvSpace, RiNeed, RiTensors, Roots,
 };
@@ -541,9 +541,15 @@ pub(crate) fn build_spin_tensors(
 ) -> Result<[RiTensors; 2], FerricError> {
     let [a, b] = &sp.spins;
     let need = RiNeed::unrestricted(mix);
+    let ri = |tag: &'static str| RiInputs {
+        obs,
+        dfbs,
+        memory_budget_bytes: config.memory_budget_bytes,
+        tag,
+    };
     Ok([
-        build_response_tensors(obs, dfbs, a, mix, need, config, plan, acc, SPIN_TAGS[0])?,
-        build_response_tensors(obs, dfbs, b, mix, need, config, plan, acc, SPIN_TAGS[1])?,
+        build_response_tensors(ri(SPIN_TAGS[0]), a, mix, need, plan, acc)?,
+        build_response_tensors(ri(SPIN_TAGS[1]), b, mix, need, plan, acc)?,
     ])
 }
 
