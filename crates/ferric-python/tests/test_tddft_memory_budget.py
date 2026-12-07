@@ -28,8 +28,17 @@ def system():
 @pytest.mark.parametrize("solver", ["dense", "davidson"])
 def test_a_budget_below_the_requirement_is_refused(system, solver):
     mol, bs, aux = system
+    # Half the response's declared peak: the reference SCF, which shares the
+    # budget, still runs there (it takes its smaller tiers), so the refusal is
+    # the response plan's.
+    peak_gb = ferric.run_tddft(
+        mol, bs, aux, n_roots=3, solver=solver
+    ).memory_projected_peak_gb
+    budget_gib = 0.5 * peak_gb * 1e9 / 1024**3
     with pytest.raises(ferric.MemoryBudgetError) as excinfo:
-        ferric.run_tddft(mol, bs, aux, n_roots=3, solver=solver, memory_budget_gb=1e-6)
+        ferric.run_tddft(
+            mol, bs, aux, n_roots=3, solver=solver, memory_budget_gb=budget_gib
+        )
     msg = str(excinfo.value)
     # The breakdown is the point: which method, which ceiling, which term.
     assert "TDDFT/TDA" in msg

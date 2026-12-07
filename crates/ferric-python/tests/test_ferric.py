@@ -391,7 +391,9 @@ def test_oversized_ccsd_t_raises_not_oom():
         msg = str(e)
         # The CCSD stage (runs before (T)) or the (T) stage fires first —
         # either way the process survives and the message names the budget.
-        assert "budget is" in msg, msg
+        # The budget is also the memory pool, so a reference SCF charge can
+        # be the first to refuse.
+        assert "budget is" in msg or "memory pool exhausted" in msg, msg
         assert "CCSD" in msg, msg
         return
     raise AssertionError("run_ccsd_t did not raise under a tiny memory budget")
