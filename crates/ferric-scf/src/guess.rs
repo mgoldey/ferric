@@ -945,16 +945,9 @@ pub fn minao_projection_guess(
         });
     }
 
-    // Build each unique Z's target-AO density block. Density blocks are
-    // per-Z independent (each is a self-contained free-atom SCF or no-SCF
-    // GWH build, never touching another element's data), so this is safe to
-    // parallelize across elements — unlike the per-Z SCF ITSELF, which stays
-    // on `run_serial_pool`'s single-thread rayon pool internally (existing
-    // behavior, unchanged: see free_atom_density/atomic_hcore_density). The
-    // final per-atom placement loop below is untouched and still strictly
-    // serial in ascending atom order, so the result is bit-identical to the
-    // old fully-serial cache-build — only the WALL-CLOCK order of the
-    // independent per-Z builds changes, not the math or the placement.
+    // Build each unique Z's target-AO density block, one element at a time
+    // (see the note at the loop below). The per-atom placement loop after it
+    // runs in ascending atom order.
     let lost = std::sync::Mutex::new(Vec::new());
     let build_one = |z: i32| -> Array2<f64> {
         let nao = seen[&z];
@@ -997,40 +990,26 @@ pub fn minao_projection_guess(
         }
     };
 
-    // Guard: skip the parallel machinery entirely for the (very common)
-    // single-unique-Z case — nothing to parallelize, and it avoids spinning
-    // up rayon's fan-out for a single item.
+    // One element at a time, in first-appearance order. The blocks are
+    // independent mathematically but not in memory: each free-atom solve
+    // charges the process-global pool, and its DF tier is chosen from what the
+    // pool has free at that moment. Built in parallel, one element's tensor
+    // could be refused in core because another's was still charged, and the
+    // spilled tier it then took rounds differently. MEASURED 2026-12-07,
+    // water/cc-pVDZ PBE under a pool of 20 raw tensors on an oversubscribed
+    // box: 8 of 128 runs dropped hydrogen's 2160-byte tensor to the spilled
+    // tier and moved the molecular energy by one ulp; 0 of 128 before the tier
+    // read the pool. The whole guess is tens of milliseconds, so the serial
+    // loop costs nothing that matters.
     //
     // Under MPI too: `build_one` issues NO collective. Every rank builds every
-    // unique element itself, with no communication. It used to be forced
-    // serial under a multi-rank world, because `free_atom_density` ran its
-    // `solve_rhf` against the job's live MPI context, so each element's
-    // DF-J/DF-K `Allreduce` on MPI_COMM_WORLD went out from a rayon worker:
-    // two elements' collectives in flight at once, in an order no two ranks
-    // agreed on, and MPI matched rank A's H reduce (naux 18) against rank B's
-    // O reduce (naux 77) -> MPI_ERR_TRUNCATE (water/cc-pVDZ DF-B3LYP at
-    // np=2/3/4: 9/10, 8/10, 8/10 runs aborted). The atom solve now runs on a
+    // unique element itself, with no communication: the atom solve runs on a
     // LOCAL context (see `free_atom_density`), and `atomic_hcore_density` is
-    // one-electron integrals only, so there is nothing left to order across
-    // ranks; `mpi_guess_collective_ordering` pins that, including a build
-    // only rank 0 makes. Replicating the atoms rather than splitting the
-    // elements over ranks needs no exchange of the blocks afterwards, and the
-    // whole guess is tens of milliseconds. MEASURED (def2-SVP, best of 5,
-    // max over ranks, serial-under-MPI -> local+parallel): sulfamethoxazole
-    // (5 elements) 1x6 13.5 -> 12.0 ms, 2x3 37.5 -> 16.3 ms; a 9-element
-    // C/H/N/O/S/P/F/Cl/Br probe 1x6 20.8 -> 22.2 ms, 2x3 69.7 -> 25.7 ms.
-    // The guess bits now match the single-rank guess at every layout.
-    let atom_density_cache: HashMap<i32, Array2<f64>> = if unique_zs.len() <= 1 {
-        unique_zs.iter().map(|&z| (z, build_one(z))).collect()
-    } else {
-        use rayon::prelude::*;
-        unique_zs
-            .par_iter()
-            .map(|&z| (z, build_one(z)))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .collect()
-    };
+    // one-electron integrals only, so there is nothing to order across ranks;
+    // `mpi_guess_collective_ordering` pins that, including a build only rank 0
+    // makes. The guess bits match the single-rank guess at every layout.
+    let atom_density_cache: HashMap<i32, Array2<f64>> =
+        unique_zs.iter().map(|&z| (z, build_one(z))).collect();
 
     crate::driver::report_lost_guess_blocks(
         lost.into_inner().unwrap_or_else(|p| p.into_inner()),

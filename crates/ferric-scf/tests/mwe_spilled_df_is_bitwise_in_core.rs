@@ -273,9 +273,14 @@ fn a_fully_spilled_scf_stays_within_the_df_j_backend_gap() {
     assert!(de < 1e-10, "|dE| = {de:.3e}");
 }
 
-/// REVIEW F1: a hybrid's XC evaluator charges the pool `threads × worker` before
-/// DF is built, so the same pool can admit the dressed tensor at 1 thread and
-/// refuse it at 4. The bits must not care.
+/// REVIEW F1: a hybrid's XC evaluator used to charge the pool `threads × worker`
+/// before DF was built, so the same pool could admit the dressed tensor at 1
+/// thread and refuse it at 4. DF is now decided before XC takes any memory
+/// (`mwe_ks_raw_decided_before_xc.rs`), and XC fills what is left, so the old
+/// band no longer splits the routes by thread count (MEASURED 2026-12-07: the
+/// pool's peak is within 200 bytes at 1 and 4 threads at every capacity here).
+/// What must still hold across that band: the bits do not move with the thread
+/// count or with the capacity, while the pool binds.
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn hybrid_ks_energy_ignores_threads_across_the_refused_band() {
@@ -309,36 +314,31 @@ fn hybrid_ks_energy_ignores_threads_across_the_refused_band() {
             )
         })
     };
-    // The evaluator's working set is several MB and thread-scaled, so the scan
-    // has to sit where it is charged and leaves about two tensors of room.
-    // Measure each thread count's XC charge at a cap with room for everything,
-    // then a peak of XC + 2 tensors means the dressed tensor went in core.
-    let xc_charge = |threads: usize| run(needed * 22, threads).1 - 2 * needed;
-    let (xc1, xc4) = (xc_charge(1), xc_charge(4));
-    assert!(
-        xc4 > xc1,
-        "the XC charge must scale with threads: {xc1} vs {xc4}"
-    );
-    let mut routes_differed = 0;
+    let mut seen: Option<u64> = None;
     let mut both_ran = 0;
     for tenths in (120..=170).step_by(5) {
         let cap = needed * tenths / 10;
         let (one, peak1) = run(cap, 1);
         let (four, peak4) = run(cap, 4);
-        // A thread-scaled charge can also refuse the RAW tensor outright, which
-        // is an error, not a route: see the skip here.
+        // A refusal is an error, not a route: skip a capacity either run refuses.
         if let (Ok(e1), Ok(e4)) = (&one, &four) {
             both_ran += 1;
-            let split = (peak1 == xc1 + 2 * needed) != (peak4 == xc4 + 2 * needed);
-            routes_differed += usize::from(split);
-            eprintln!("cap={tenths}/10 split={split}");
+            eprintln!("cap={tenths}/10 peak1={peak1} peak4={peak4}");
             assert_eq!(e1, e4, "energy moved with threads at cap {tenths}/10");
+            assert_eq!(
+                *seen.get_or_insert(*e1),
+                *e1,
+                "energy moved with the capacity at {tenths}/10"
+            );
+            // Inertness guard: the pool binds, so a storage route was chosen.
+            for peak in [peak1, peak4] {
+                assert!(
+                    peak * 10 > cap * 9,
+                    "cap {tenths}/10 does not bind: peak {peak} of {cap}"
+                );
+            }
         }
     }
-    eprintln!("both_ran={both_ran} routes_differed={routes_differed}");
+    eprintln!("both_ran={both_ran}");
     assert!(both_ran >= 3, "too few capacities ran to prove anything");
-    assert!(
-        routes_differed >= 1,
-        "no capacity split the routes by thread count, so this proved nothing"
-    );
 }

@@ -1,14 +1,20 @@
-//! A MINAO block lost to memory must not pass silently.
+//! A tight pool must not cost the MINAO guess a block.
 //!
-//! With VV10 the NLC cache is charged at construction, so the free-atom solves
-//! behind MINAO can be refused. That element's block of the guess is then left zero:
-//! more iterations, and different energy bits in UKS and ROKS. The numbers here are
-//! the band that does it: the cache is about 1.06 `T`, and 1.15 `T` leaves too little
-//! for the oxygen atom's tensor.
+//! With VV10 the NLC cache is charged at construction. The free-atom solves
+//! behind MINAO used to be refused in the band where the cache is about 1.06 `T`
+//! and the pool 1.15 `T`, too little for the oxygen atom's in-core tensor: that
+//! element's block of the guess was left zero (more iterations, and different
+//! energy bits in UKS and ROKS), and the loss was reported on stderr and in the
+//! run log. The DF tier now reads the pool, so the atom's tensor takes the
+//! spilled tier and the block is built (MEASURED 2026-12-07, pool ratios 1.08
+//! and 1.15: no block lost; at 1.0 and below the molecular solve itself is
+//! refused with a typed error before any guess).
 //!
-//! If reporting works, the loss appears on stderr and in the run log, and an ample
-//! pool reports nothing. If the pool stopped refusing, the band would be empty and
-//! the first assertion would fail rather than pass vacuously.
+//! If that holds, the band reports no lost block and its spill warning shows the
+//! pool was binding. If the pool stopped binding, the spill warning would be
+//! absent and the guard assertion would fail rather than pass vacuously. The
+//! wording of the lost-block report is pinned by the unit tests beside
+//! `guess_block_lost_text` in `driver.rs`.
 //!
 //! Own binary: the pool and run log are process-global.
 
@@ -104,48 +110,38 @@ fn in_child(solver: &str, ratio: &str) -> (String, String) {
     (stderr, records)
 }
 
+/// `solver` at the band's pool: the pool binds (a spill is reported), and no
+/// block of the guess is lost.
+fn band_keeps_the_guess(solver: &str) {
+    let (stderr, records) = in_child(solver, "1.15");
+    assert!(
+        stderr.contains("spilled to disk"),
+        "{solver}: the pool must bind in this band:\n{stderr}"
+    );
+    for lost in ["free-atom SCF failed", "left zero", "partial MINAO"] {
+        assert!(!stderr.contains(lost), "{solver}: {lost:?} in\n{stderr}");
+    }
+    assert!(!stderr.contains("first Fock matrix is hcore"), "{stderr}");
+    assert!(
+        !records.contains("guess_block_lost"),
+        "{solver}:\n{records}"
+    );
+    let (ample, ample_records) = in_child(solver, "ample");
+    assert!(!ample.contains("spilled to disk"), "{solver}:\n{ample}");
+    assert!(!ample_records.contains("guess_block_lost"), "{solver}");
+}
+
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
-fn a_block_lost_to_memory_is_reported_by_every_solver() {
+fn the_band_that_lost_a_block_keeps_it_in_every_solver() {
     for solver in ["RHF", "UHF", "ROHF"] {
-        let (stderr, records) = in_child(solver, "1.15");
-        assert!(
-            stderr.contains("MINAO: free-atom SCF failed for O (Z=8)"),
-            "{solver}:\n{stderr}"
-        );
-        assert!(stderr.contains("left zero"), "{solver}:\n{stderr}");
-        assert!(
-            stderr.contains("partial MINAO guess, not from hcore"),
-            "{solver}:\n{stderr}"
-        );
-        assert!(stderr.contains("DF 3-index"), "names the plane:\n{stderr}");
-        let noted = records
-            .lines()
-            .find(|l| l.contains("guess_block_lost"))
-            .unwrap_or_else(|| panic!("{solver}: no record:\n{records}"));
-        assert!(noted.contains("DF 3-index"), "{noted}");
+        band_keeps_the_guess(solver);
     }
 }
 
-/// With one element there is nothing left of the guess, so "partial" would be false.
+/// One element: a lost block here used to leave no guess at all.
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
-fn a_lost_block_of_the_only_element_says_the_guess_is_empty() {
-    let (stderr, records) = in_child("ATOM", "1.15");
-    assert!(stderr.contains("failed for O (Z=8)"), "{stderr}");
-    assert!(stderr.contains("first Fock matrix is hcore"), "{stderr}");
-    assert!(!stderr.contains("partial MINAO"), "{stderr}");
-    assert!(records.contains("\"all_elements_lost\":true"), "{records}");
-}
-
-#[test]
-fn an_ample_pool_reports_no_fallback() {
-    for solver in ["RHF", "UHF", "ROHF"] {
-        let (stderr, records) = in_child(solver, "ample");
-        assert!(!stderr.contains("left zero"), "{solver}:\n{stderr}");
-        assert!(
-            !records.contains("guess_block_lost"),
-            "{solver}:\n{records}"
-        );
-    }
+fn the_band_keeps_the_guess_of_a_single_atom() {
+    band_keeps_the_guess("ATOM");
 }
