@@ -117,17 +117,28 @@ fn energies(rg: &Ragged, s: &Sys) -> (f64, std::collections::BTreeMap<(usize, us
 }
 
 /// Production (factor reuse) vs the per-group oracle on one system, at
+/// `(eps, fock screen, kappa screen)` of one comparison.
+type Case = (f64, Option<f64>, Option<f64>);
+
 /// ε ∈ {0, 1e-4, 1e-3} with the default Fock screen and with the κ screen
 /// (Fock screen off) the pin test uses.
-fn check_against_oracle(s: &Sys, label: &str) {
+const ALL_CASES: [Case; 5] = [
+    (0.0, Some(1.0), None),
+    (1e-4, Some(1.0), None),
+    (1e-3, Some(1.0), None),
+    (1e-4, None, Some(1.0)),
+    (1e-3, None, Some(1.0)),
+];
+
+/// The production ε under each screen: what a larger system adds to the
+/// octane sweep (deeper forests, and groups that extend under the κ screen).
+/// All five cases on C20 take about 415 s in a debug build on a 6-core box
+/// and were killed at the 480 s cap on a CI runner.
+const LARGE_CASES: [Case; 2] = [(1e-4, Some(1.0), None), (1e-4, None, Some(1.0))];
+
+fn check_against_oracle(s: &Sys, label: &str, cases: &[Case]) {
     let mut worst = (0.0f64, 0.0f64, 0.0f64);
-    for (eps, fock, kappa) in [
-        (0.0, Some(1.0), None),
-        (1e-4, Some(1.0), None),
-        (1e-3, Some(1.0), None),
-        (1e-4, None, Some(1.0)),
-        (1e-3, None, Some(1.0)),
-    ] {
+    for &(eps, fock, kappa) in cases {
         let prod = DirectConfig {
             virt_schwarz_kappa: kappa,
             ..DirectConfig::production()
@@ -200,13 +211,13 @@ fn check_against_oracle(s: &Sys, label: &str) {
 
 #[test]
 fn factor_reuse_matches_the_per_group_oracle_octane() {
-    check_against_oracle(&sys("alkane_8.xyz", 8), "C8");
+    check_against_oracle(&sys("alkane_8.xyz", 8), "C8", &ALL_CASES);
 }
 
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn factor_reuse_matches_the_per_group_oracle_c20() {
-    check_against_oracle(&sys("alkane_20.xyz", 20), "C20");
+    check_against_oracle(&sys("alkane_20.xyz", 20), "C20", &LARGE_CASES);
 }
 
 /// The forest, hence every block, does not depend on the thread count.
