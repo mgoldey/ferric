@@ -43,6 +43,8 @@ pub fn diis_history_elems(per_tensor_elems: usize, subspace: usize) -> usize {
         .saturating_mul(subspace.max(1))
 }
 
+/// Strict ADC(2) singlet excitation energies (closed-shell RHF, RI).
+pub mod adc2;
 /// Spin-orbital coupled-cluster doubles (CCD).
 pub mod ccd;
 /// Spin-orbital CCSD (coupled-cluster singles and doubles).

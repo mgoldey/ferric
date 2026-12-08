@@ -2845,6 +2845,42 @@ class CcResult:
         (the (T) classes by occupied spins), in Hartree."""
         ...
 
+class Adc2Result:
+    """Result of a strict ADC(2) singlet calculation (``run_adc2``)."""
+
+    @property
+    def certificate(self) -> dict[str, Any]:
+        """Validation certificate (schema of ``RhfResult.certificate``),
+        ``capability`` ``"adc2"``."""
+        ...
+
+    @property
+    def rhf_energy(self) -> float: ...
+    @property
+    def mp2_correlation_energy(self) -> float:
+        """RI-MP2 correlation energy of the MP1 amplitudes ADC(2) is built on."""
+        ...
+    @property
+    def products(self) -> int:
+        """Folded singles products ``M_eff(omega) x`` evaluated in total."""
+        ...
+    @property
+    def excitation_energies(self) -> NDArray[np.float64]:
+        """Singlet excitation energies (Hartree), ascending."""
+        ...
+    @property
+    def residuals(self) -> NDArray[np.float64]: ...
+    @property
+    def singles_weight(self) -> NDArray[np.float64]:
+        """Singles weight per root in the spin-orbital norm, ``1/(1 - theta')``."""
+        ...
+    @property
+    def newton_iterations(self) -> list[int]: ...
+    def x1(self, k: int) -> NDArray[np.float64]:
+        """Singles part ``x[i, a]`` of root ``k`` (active occupied x virtual),
+        scaled so that ``2|x|^2`` is the root's singles weight."""
+        ...
+
 class EomCcsdResult:
     """Result of an EE-EOM-CCSD singlet calculation (right eigenvectors)."""
 
@@ -7304,6 +7340,45 @@ def run_ccsd(
     ``read_reference_other_build=True``); anything else, a missing or
     corrupted file included, raises ``InputError`` naming why, never a fresh
     SCF. CLI and Python files are not interchangeable.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+    """
+    ...
+
+def run_adc2(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet,
+    n_roots: int = 5,
+    conv_tol: float = 1e-6,
+    omega_tol: float = 1e-8,
+    max_iter: int = 100,
+    max_newton: int = 30,
+    max_space: int | None = None,
+    frozen_core: int | None = None,
+    k_builder: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
+) -> Adc2Result:
+    """Strict ADC(2) singlet excitation energies on an RHF reference.
+
+    Second-order algebraic diagrammatic construction of the polarization
+    propagator, spin-adapted, with RI integrals from ``auxbasis``. The
+    doubles block is diagonal, so the doubles are folded into a
+    frequency-dependent singles matrix and each root is found by Newton
+    iteration on its eigenvalue (symmetric Davidson inside, stopping at
+    residual ``conv_tol``; Newton stops at ``|theta - omega| < omega_tol``).
+    Cost per product is ``O(no^2 nv^2 naux)``, the RI-CC2 scaling; no
+    doubles vector is stored between products. No oscillator strengths, no
+    triplets, no ADC(2)-x or ADC(3). An unconverged root raises.
+
+    With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
+    the one `run_rhf` solves.
+    `frozen_core` counts orbitals of the valence occupied space, after the ECP has
+    removed its core.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
