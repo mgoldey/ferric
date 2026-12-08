@@ -75129,19 +75129,19 @@
   },
   "crates/ferric-scf/src/runlog.rs::impl:RungScope#1::drop": {
     "cc": 1.0,
-    "mi": 131.28771108481735
+    "mi": 122.2
   },
   "crates/ferric-scf/src/runlog.rs::impl:RungScope::enter": {
     "cc": 1.0,
-    "mi": 124.264709087509
+    "mi": 117.1
   },
   "crates/ferric-scf/src/runlog.rs::impl:SubSolveScope#1::drop": {
     "cc": 1.0,
-    "mi": 131.9385594281782
+    "mi": 122.1
   },
   "crates/ferric-scf/src/runlog.rs::impl:SubSolveScope::enter": {
     "cc": 1.0,
-    "mi": 127.7849846281436
+    "mi": 119.6
   },
   "crates/ferric-scf/src/runlog.rs::in_sub_solve": {
     "cc": 1.0,
