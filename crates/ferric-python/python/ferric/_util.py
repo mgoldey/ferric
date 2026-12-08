@@ -45,8 +45,11 @@ def default_multiplicity(
 
 
 def _fsync_path(path: str | os.PathLike[str]) -> None:
-    """Flush ``path``'s data to disk (a file written through a memmap, say)."""
-    fd = os.open(path, os.O_RDONLY)
+    """Flush ``path``'s data to disk (a file written through a memmap, say).
+
+    Opened read-write: Windows refuses to flush a read-only descriptor
+    (``EBADF``)."""
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
     try:
         os.fsync(fd)
     finally:
