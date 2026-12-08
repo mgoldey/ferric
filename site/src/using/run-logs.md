@@ -346,3 +346,37 @@ The per-record cost has not yet been measured on a quiet machine. Run
 `scripts/bench-runlog-overhead.sh` to measure it; the script explains why the
 emit path must be timed directly rather than by diffing whole-process wall
 times, and what to compare the result against.
+
+## Progress from Python
+
+The Python API does not write a run log. A program that runs a solve
+in-process (a workflow engine writing a heartbeat, a notebook) gets the same
+per-iteration values through `ferric.on_progress`, a context manager that
+hands each SCF iteration to a callable while the call is still running:
+
+```python
+import time
+import ferric
+
+def beat(ev):
+    print(f"{time.strftime('%X')} {ev['method']} iter {ev['iter']} E={ev['energy']:.10f}")
+
+with ferric.on_progress(beat):
+    res = ferric.run_dft(mol, basis, functional="PBE0")
+```
+
+The callback gets a dict with the `scf_iter` fields above plus `event`
+(`"scf_iteration"`). It covers the molecular SCF of every entry point that
+runs its SCF on the calling thread, `run_rhf`, `run_uhf`, `run_rohf` and
+`run_dft` among them, and only that thread, so solves running in parallel
+threads each report to their own callback. The free-atom SCFs of the initial
+guess (the log's `guess_scf_iter`) run on worker threads and are not reported.
+A solve that the callback itself starts is not reported to it either; delivery
+resumes when the callback returns. Post-SCF solvers (MP2, RPA, CC, GW) do not
+report yet.
+
+The callback runs between iterations on the solving thread, so keep it cheap.
+If it raises, the calculation carries on and the first error is shown as a
+`RuntimeWarning`. As with the log, observing never changes a result
+(`crates/ferric-scf/tests/progress_observer.rs`). Rust callers use
+`ferric_core::progress::ProgressScope` directly.

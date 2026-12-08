@@ -3793,6 +3793,14 @@
     }
    }
   },
+  "ProgressScope": {
+   "constructor": null,
+   "members": {
+    "active": {
+     "kind": "attribute"
+    }
+   }
+  },
   "QmmmOptimizeResult": {
    "constructor": null,
    "members": {
@@ -5670,6 +5678,12 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "result"
+   }
+  ],
+  "on_progress": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "callback"
    }
   ],
   "orbital_moments": [

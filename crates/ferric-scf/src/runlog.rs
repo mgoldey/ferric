@@ -188,21 +188,48 @@ pub fn current_rung() -> Option<usize> {
 ///
 /// Constructed unconditionally and cheaply (one relaxed atomic store) whether
 /// or not a log is installed, so the ladder needs no `if logging` branch.
-pub struct RungScope(u64);
+pub struct RungScope(u64, u64);
 
 impl RungScope {
     /// Tag records with `rung` until this guard drops.
     #[must_use]
     pub fn enter(rung: usize) -> Self {
         let prev = CURRENT_RUNG.swap(rung as u64 + 1, Ordering::Relaxed);
-        Self(prev)
+        let prev_here = RUNG_HERE.with(|r| r.replace(rung as u64 + 1));
+        Self(prev, prev_here)
     }
 }
 
 impl Drop for RungScope {
     fn drop(&mut self) {
         CURRENT_RUNG.store(self.0, Ordering::Relaxed);
+        let _ = RUNG_HERE.try_with(|r| r.set(self.1));
     }
+}
+
+thread_local! {
+    /// [`CURRENT_RUNG`] for this thread alone, for the in-process progress
+    /// events (`ferric_core::progress`). Those are per thread, so two solves
+    /// on two threads must not read each other's rung, as the process-wide
+    /// value lets them.
+    static RUNG_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// [`SUB_SOLVE_DEPTH`] for this thread alone, for the same reason.
+    static SUB_SOLVE_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The ladder rung running on this thread, if any: [`current_rung`] for the
+/// per-thread progress events.
+pub(crate) fn current_rung_here() -> Option<usize> {
+    match RUNG_HERE.with(std::cell::Cell::get) {
+        0 => None,
+        n => Some((n - 1) as usize),
+    }
+}
+
+/// Whether this thread is inside an internal sub-solve: [`in_sub_solve`] for
+/// the per-thread progress events.
+pub(crate) fn in_sub_solve_here() -> bool {
+    SUB_SOLVE_HERE.with(std::cell::Cell::get) > 0
 }
 
 /// Nesting depth of [`SubSolveScope`] guards: >0 means the SCF currently
@@ -237,6 +264,7 @@ impl SubSolveScope {
     #[must_use]
     pub fn enter() -> Self {
         SUB_SOLVE_DEPTH.fetch_add(1, Ordering::Relaxed);
+        SUB_SOLVE_HERE.with(|d| d.set(d.get() + 1));
         Self
     }
 }
@@ -244,6 +272,7 @@ impl SubSolveScope {
 impl Drop for SubSolveScope {
     fn drop(&mut self) {
         SUB_SOLVE_DEPTH.fetch_sub(1, Ordering::Relaxed);
+        let _ = SUB_SOLVE_HERE.try_with(|d| d.set(d.get().saturating_sub(1)));
     }
 }
 
