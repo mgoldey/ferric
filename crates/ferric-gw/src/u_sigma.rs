@@ -25,6 +25,7 @@
 //! already in ε_mf for an HF reference).
 
 use crate::cohsex::{project_b_into_pdep, sigma_x_diag};
+use crate::contour::{ContourChannel, ContourScreen, RealFreqScreening, ScreeningChannel};
 use crate::mo_b::MoB;
 use crate::sigma::{
     fermi_level, screened_elements_timed, solve_qp_for_mo_with, solve_qp_from_screened,
@@ -35,6 +36,30 @@ use crate::{GwConfig, UGwResult};
 use ferric_core::FerricError;
 use ferric_rpa::PdepRpaResult;
 use ndarray::Array1;
+
+/// The contour screen of a U-GW sweep (`None` under Padé): the spin-summed
+/// real-frequency screening of the two projections, with W's χ₀ energies
+/// `eps_w_a`/`eps_w_b` (active blocks).
+fn u_screen<'a>(
+    gw_cfg: &GwConfig,
+    (m_proj_a, mo_b_a, eps_w_a): (&'a ndarray::Array3<f64>, &MoB, &'a [f64]),
+    (m_proj_b, mo_b_b, eps_w_b): (&'a ndarray::Array3<f64>, &MoB, &'a [f64]),
+    inv_diel_freq: &[ndarray::Array2<f64>],
+    (quad_freqs, quad_weights): (&[f64], &[f64]),
+) -> Result<Option<ContourScreen<'a>>, FerricError> {
+    ContourScreen::for_config(
+        gw_cfg,
+        || {
+            Ok(RealFreqScreening::unrestricted(
+                ScreeningChannel::of(m_proj_a, mo_b_a, eps_w_a)?,
+                ScreeningChannel::of(m_proj_b, mo_b_b, eps_w_b)?,
+            ))
+        },
+        inv_diel_freq,
+        quad_freqs,
+        quad_weights,
+    )
+}
 
 /// Per-state static shifts Σ_x − v_xc for one spin channel, aligned with
 /// `mo_indices` (absolute MO indices). `vxc_diag` is absolute-MO-indexed;
@@ -98,6 +123,13 @@ pub fn run_u_g0w0(
     // `sigma::sigma_c_at_z_product`); `None` for a non-Gauss–Legendre rule,
     // which then keeps the plain quadrature.
     let product = ProductQuadrature::from_scaled_gauss_legendre(&quad_freqs, &quad_weights);
+    let screen = u_screen(
+        gw_cfg,
+        (&m_proj_a, mo_b_a, &mo_b_a.eps_act),
+        (&m_proj_b, mo_b_b, &mo_b_b.eps_act),
+        inv_diel_freq,
+        (&quad_freqs, &quad_weights),
+    )?;
 
     let (eps_qp_a, eps_mf_a, sx_a, sc_a, z_a, conv_a) = qp_per_spin_g0w0(
         mo_b_a,
@@ -110,6 +142,7 @@ pub fn run_u_g0w0(
         gw_cfg,
         vxc_diag.map(|(a, _)| a),
         product.as_ref(),
+        screen.as_ref().map(|s| s.channel(0)),
     )?;
     let (eps_qp_b, eps_mf_b, sx_b, sc_b, z_b, conv_b) = qp_per_spin_g0w0(
         mo_b_b,
@@ -122,6 +155,7 @@ pub fn run_u_g0w0(
         gw_cfg,
         vxc_diag.map(|(_, b)| b),
         product.as_ref(),
+        screen.as_ref().map(|s| s.channel(1)),
     )?;
     let mo_indices: Vec<usize> = qp_range.collect();
     warn_if_unconverged("U-G0W0 (alpha)", &mo_indices, &conv_a);
@@ -162,6 +196,7 @@ fn qp_per_spin_g0w0(
     gw_cfg: &GwConfig,
     vxc_diag: Option<&Array1<f64>>,
     product: Option<&ProductQuadrature>,
+    contour: Option<ContourChannel<'_, '_>>,
 ) -> Result<
     (
         Array1<f64>,
@@ -211,6 +246,7 @@ fn qp_per_spin_g0w0(
             ef,
             shift,
             product,
+            contour,
         )?;
         Ok((
             eps_m,
@@ -227,8 +263,14 @@ fn qp_per_spin_g0w0(
     // (u_sigma.rs builds `m_proj_a` then `m_proj_b`, then calls this helper
     // twice), so nothing mandatory asks after this gate and reserving
     // headroom would only refuse jobs that fit.
-    let gate =
-        crate::sigma::charge_qp_sweep_scratch(m_proj.shape()[0], mo_b.n_act, quad_freqs.len(), 0);
+    let gate = crate::sigma::charge_qp_sweep_scratch_n(
+        m_proj.shape()[0],
+        mo_b.n_act,
+        quad_freqs.len(),
+        1,
+        contour.map_or(0, |c| c.worker_scratch_bytes()),
+        0,
+    );
     let qp_rows = crate::sigma::run_qp_sweep(
         "ugw:qp_sweep(U-G0W0, one spin)",
         &mo_indices,
@@ -285,6 +327,14 @@ pub fn run_u_evgw0(
 
     let product =
         ProductQuadrature::from_scaled_gauss_legendre(&pdep.quad_freqs, &pdep.quad_weights);
+    // W is frozen at the mean-field energies for U-evGW₀.
+    let screen = u_screen(
+        gw_cfg,
+        (&m_proj_a, mo_b_a, &mo_b_a.eps_act),
+        (&m_proj_b, mo_b_b, &mo_b_b.eps_act),
+        inv_diel_freq,
+        (&pdep.quad_freqs, &pdep.quad_weights),
+    )?;
 
     let mo_indices: Vec<usize> = qp_range.clone().collect();
     let first_act_a = mo_b_a.first_act;
@@ -377,7 +427,7 @@ pub fn run_u_evgw0(
             let quad = (&pdep.quad_weights[..], &pdep.quad_freqs[..]);
             let newton = (gw_cfg.pade_npts, gw_cfg.qp_newton_damp);
             // One spin: its cached screened elements, or built here.
-            let spin = |cache: &Option<ScreenedCache>,
+            let spin = |(cache, ch): (&Option<ScreenedCache>, usize),
                         row: usize,
                         m_proj: &ndarray::Array3<f64>,
                         eps_mf: f64,
@@ -403,10 +453,11 @@ pub fn run_u_evgw0(
                     newton,
                     ef,
                     product.as_ref(),
+                    screen.as_ref().map(|s| s.channel(ch).state(m_proj, row)),
                 )
             };
             let ra = spin(
-                &cache_a,
+                (&cache_a, 0),
                 rows_a[idx],
                 &m_proj_a,
                 mo_b_a.eps_act[mla],
@@ -415,7 +466,7 @@ pub fn run_u_evgw0(
                 shifts_a[idx],
             )?;
             let rb = spin(
-                &cache_b,
+                (&cache_b, 1),
                 rows_b[idx],
                 &m_proj_b,
                 mo_b_b.eps_act[mlb],
@@ -442,6 +493,7 @@ pub fn run_u_evgw0(
                     mo_b_a.n_act.max(mo_b_b.n_act),
                     pdep.quad_freqs.len(),
                     2,
+                    crate::contour::worker_scratch_of(screen.as_ref()),
                     0,
                 ),
                 solve_one,
@@ -640,6 +692,14 @@ pub fn run_u_evgw(
             &current_pdep.quad_freqs,
             &current_pdep.quad_weights,
         );
+        // W was rebuilt from the same QP-shifted energies as the propagator.
+        let screen = u_screen(
+            gw_cfg,
+            (&m_proj_a, mo_b_a, &eps_prop_a),
+            (&m_proj_b, mo_b_b, &eps_prop_b),
+            inv_diel_freq,
+            (&current_pdep.quad_freqs, &current_pdep.quad_weights),
+        )?;
         let mut max_dev = 0.0_f64;
         // Frozen (m_proj, W, eps_prop) snapshot ⇒ independent per-state solves.
         let solve_one = |idx: usize, &mo_abs: &usize| {
@@ -658,6 +718,7 @@ pub fn run_u_evgw(
                 ef_a,
                 shifts_a[idx],
                 product.as_ref(),
+                screen.as_ref().map(|s| s.channel(0)),
             )?;
             let rb = solve_qp_for_mo_with(
                 rows_b[idx],
@@ -672,6 +733,7 @@ pub fn run_u_evgw(
                 ef_b,
                 shifts_b[idx],
                 product.as_ref(),
+                screen.as_ref().map(|s| s.channel(1)),
             )?;
             Ok((ra, rb))
         };
@@ -689,6 +751,7 @@ pub fn run_u_evgw(
                     mo_b_a.n_act.max(mo_b_b.n_act),
                     current_pdep.quad_freqs.len(),
                     2,
+                    crate::contour::worker_scratch_of(screen.as_ref()),
                     0,
                 ),
                 solve_one,

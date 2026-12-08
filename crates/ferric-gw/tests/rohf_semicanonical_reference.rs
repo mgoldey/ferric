@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
-use ferric_gw::{run_u_gw, GwConfig, GwMethod, UGwResult};
+use ferric_gw::{run_u_gw, GwConfig, GwMethod, QpContinuation, UGwResult};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::RiMp2Config;
@@ -174,10 +174,15 @@ fn rpa(c: &Case, scf: &ScfResult) -> f64 {
 }
 
 fn gw(c: &Case, scf: &ScfResult) -> UGwResult {
+    gw_with(c, scf, QpContinuation::Pade)
+}
+
+fn gw_with(c: &Case, scf: &ScfResult, cont: QpContinuation) -> UGwResult {
     let gw_cfg = GwConfig {
         method: GwMethod::G0W0,
         ..Default::default()
-    };
+    }
+    .with_qp_continuation(cont);
     run_u_gw(
         &c.mol,
         &c.obs,
@@ -222,15 +227,16 @@ fn fermi(eps: &[f64], nocc: usize) -> f64 {
 
 /// `direct` vs `semi`, per state and spin. Every state's inputs to the QP solve
 /// (`ε_mf`, `Σ_x`) must agree to `tol`; the QP energy itself must agree to `tol`
-/// for the states within [`AC_CONDITIONED_HA`] of the spin's `ε_F` (the states
-/// outside it are printed as MEASURE). Returns the number of QP energies compared
-/// per spin, so the caller can require that the window was not empty.
+/// for the states within `window` Ha of the spin's `ε_F` ([`AC_CONDITIONED_HA`]
+/// under Padé, every state under contour deformation; the states outside it are
+/// printed as MEASURE). Returns the number of QP energies compared per spin, so
+/// the caller can require that the window was not empty.
 fn assert_direct_matches_semi(
     label: &str,
     d: &UGwResult,
     s: &UGwResult,
     ef: [f64; 2],
-    tol: f64,
+    (tol, window): (f64, f64),
 ) -> [usize; 2] {
     assert_eq!(d.mo_indices, s.mo_indices, "QP windows differ");
     let spins = [
@@ -270,7 +276,7 @@ fn assert_direct_matches_semi(
                 "{label} {spin} MO {mo}: QP inputs differ (d eps_mf {dmf:.2e}, d Sigma_x {dsx:.2e})"
             );
             let dist = (mf_s[k] - ef[si]).abs();
-            if dist < AC_CONDITIONED_HA {
+            if dist < window {
                 compared[si] += 1;
                 assert!(
                     dqp.abs() < tol,
@@ -343,6 +349,49 @@ fn defect_magnitude(system: &'static str) {
     );
 }
 
+/// Each spin's mid-gap `ε_F` of the semi-canonical reference (doublets:
+/// `n_α = n_β + 1`).
+fn fermi_levels(c: &Case) -> [f64; 2] {
+    let nelec = c.mol.nelec() as usize;
+    let (n_a, n_b) = (nelec.div_ceil(2), nelec / 2);
+    let eps_b = c
+        .semi
+        .eps_beta
+        .as_ref()
+        .expect("semi-canonical result is unrestricted");
+    [fermi(&c.semi.eps_alpha, n_a), fermi(eps_b, n_b)]
+}
+
+/// Under contour deformation the QP energy of EVERY state is a well-conditioned
+/// function of its inputs (no continuation), so `direct` vs `semi` holds at the
+/// same bar for every state of the default window, both spins.
+fn direct_is_semicanonical_contour(system: &'static str) {
+    let c = setup(system);
+    let (gw_d, gw_s) = (
+        gw_with(&c, &c.rohf, QpContinuation::Contour),
+        gw_with(&c, &c.semi, QpContinuation::Contour),
+    );
+    eprintln!(
+        "{}: contour direct-vs-semi max|dQP| {:.2e} Ha over {} states x 2 spins",
+        c.label,
+        qp_dev(&gw_d, &gw_s),
+        gw_d.mo_indices.len()
+    );
+    let compared = assert_direct_matches_semi(
+        c.label,
+        &gw_d,
+        &gw_s,
+        fermi_levels(&c),
+        (TOL_DIRECT_VS_SEMI_QP, f64::INFINITY),
+    );
+    assert_eq!(
+        compared,
+        [gw_d.mo_indices.len(); 2],
+        "{}: every state must be compared",
+        c.label
+    );
+}
+
 /// The fix: a raw ROHF result handed to each method gives the semi-canonical answer.
 fn direct_is_semicanonical(system: &'static str) {
     let c = setup(system);
@@ -367,16 +416,13 @@ fn direct_is_semicanonical(system: &'static str) {
         "{}: U-MP2 on raw ROHF {mp2_d:.10} is not the semi-canonical {mp2_s:.10}",
         c.label
     );
-    // Doublets: n_alpha = n_beta + 1.
-    let nelec = c.mol.nelec() as usize;
-    let (n_a, n_b) = (nelec.div_ceil(2), nelec / 2);
-    let eps_b = c
-        .semi
-        .eps_beta
-        .as_ref()
-        .expect("semi-canonical result is unrestricted");
-    let ef = [fermi(&c.semi.eps_alpha, n_a), fermi(eps_b, n_b)];
-    let compared = assert_direct_matches_semi(c.label, &gw_d, &gw_s, ef, TOL_DIRECT_VS_SEMI_QP);
+    let compared = assert_direct_matches_semi(
+        c.label,
+        &gw_d,
+        &gw_s,
+        fermi_levels(&c),
+        (TOL_DIRECT_VS_SEMI_QP, AC_CONDITIONED_HA),
+    );
     // At least 4 QP energies per spin, including each spin's HOMO and LUMO (OH and
     // CH3: MOs 2..=5 in both spins), so the conditioning filter cannot quietly
     // empty the QP check.
@@ -390,6 +436,11 @@ fn direct_is_semicanonical(system: &'static str) {
 #[test]
 fn rohf_reference_is_semicanonicalized_oh() {
     direct_is_semicanonical("oh");
+}
+
+#[test]
+fn rohf_reference_is_semicanonicalized_contour_oh() {
+    direct_is_semicanonical_contour("oh");
 }
 
 #[test]

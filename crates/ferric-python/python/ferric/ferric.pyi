@@ -7817,6 +7817,8 @@ def run_gw(
     ev_conv_thresh: float | None = None,
     pade_npts: int | None = None,
     qp_newton_damp: float | None = None,
+    qp_continuation: str | None = None,
+    contour_max_w_evals: int | None = None,
     frozen_core: int | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
@@ -7858,6 +7860,17 @@ def run_gw(
     removed its core.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    qp_continuation: "hybrid" (default), "pade" or "contour". "pade"
+    continues Sigma_c from 18 imaginary-axis nodes (Thiele-Pade) for every
+    state; "contour" evaluates it on the real axis by contour deformation
+    with the real-frequency W, exact for the given W at every state and
+    costlier far from the gap; "hybrid" keeps Thiele-Pade for a state within
+    0.6 Ha of the Fermi level whose Pade root amplifies node noise by at most
+    1e6 and uses contour deformation for the others. Any other value raises
+    ValueError. contour_max_w_evals caps the real-frequency W evaluations per
+    contour-solved state (default 20000); a state that reaches it, or has no
+    root of weight above one half, is reported unconverged.
     """
     ...
 
@@ -7873,6 +7886,8 @@ def run_u_gw(
     ev_conv_thresh: float | None = None,
     pade_npts: int | None = None,
     qp_newton_damp: float | None = None,
+    qp_continuation: str | None = None,
+    contour_max_w_evals: int | None = None,
     frozen_core: int | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
@@ -7906,6 +7921,17 @@ def run_u_gw(
     the one `run_uhf` / `run_rohf` (`run_uks` / `run_roks` with `xc`) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    qp_continuation: "hybrid" (default), "pade" or "contour". "pade"
+    continues Sigma_c from 18 imaginary-axis nodes (Thiele-Pade) for every
+    state; "contour" evaluates it on the real axis by contour deformation
+    with the real-frequency W, exact for the given W at every state and
+    costlier far from the gap; "hybrid" keeps Thiele-Pade for a state within
+    0.6 Ha of the Fermi level whose Pade root amplifies node noise by at most
+    1e6 and uses contour deformation for the others. Any other value raises
+    ValueError. contour_max_w_evals caps the real-frequency W evaluations per
+    contour-solved state (default 20000); a state that reaches it, or has no
+    root of weight above one half, is reported unconverged.
     """
     ...
 

@@ -2507,7 +2507,7 @@ jobs:
           run_ranks mpi_budget_agreement                   1 mpi_budget_agreement_ 2
           run_ranks mpi_rank_faults                        1 mpi_rank_faults_ 17
           run_ranks mpi_rpa_freq_banding                   1 _water 2
-          run_ranks mpi_gw_qp_banding                      1 _water_g0w0 2
+          run_ranks mpi_gw_qp_banding                      1 _water_g0w0 3
           run_ranks mpi_reduce_in_place                    1 '' 4
           run_ranks mpi_exchange_validation                1 '' 5
 
@@ -2536,7 +2536,7 @@ jobs:
           run_ranks mpi_budget_agreement                   2 mpi_budget_agreement_ 2
           run_ranks mpi_rank_faults                        2 mpi_rank_faults_ 17
           run_ranks mpi_rpa_freq_banding                   2 _water 2
-          run_ranks mpi_gw_qp_banding                      2 _water_g0w0 2
+          run_ranks mpi_gw_qp_banding                      2 _water_g0w0 3
           run_ranks mpi_reduce_in_place                    2 '' 4
           run_ranks mpi_exchange_validation                2 '' 5
 
@@ -2565,7 +2565,7 @@ jobs:
           run_ranks mpi_budget_agreement                   3 mpi_budget_agreement_ 2
           run_ranks mpi_rank_faults                        3 mpi_rank_faults_ 17
           run_ranks mpi_rpa_freq_banding                   3 _water 2
-          run_ranks mpi_gw_qp_banding                      3 _water_g0w0 2
+          run_ranks mpi_gw_qp_banding                      3 _water_g0w0 3
           run_ranks mpi_reduce_in_place                    3 '' 4
           run_ranks mpi_exchange_validation                3 '' 5
 

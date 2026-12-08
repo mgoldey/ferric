@@ -177,7 +177,31 @@ fn gw_config(
         frozen_core: pdep.frozen_core,
         memory_budget_bytes: pdep.memory_budget_bytes,
         verbose: false,
+        ..Default::default()
     }
+}
+
+/// `cfg` with the real-axis continuation keywords applied: `qp_continuation`
+/// is `"hybrid"` (the default), `"pade"` or `"contour"`; `contour_max_w_evals` caps the
+/// real-frequency W evaluations per state under `"contour"`.
+fn with_continuation(
+    mut cfg: ferric_gw::GwConfig,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
+) -> PyResult<ferric_gw::GwConfig> {
+    if let Some(c) = qp_continuation {
+        cfg.qp_continuation = ferric_gw::QpContinuation::parse(c)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    }
+    if let Some(n) = contour_max_w_evals {
+        if n == 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "contour_max_w_evals must be positive",
+            ));
+        }
+        cfg.contour_max_w_evals = n;
+    }
+    Ok(cfg)
 }
 
 /// Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
@@ -207,6 +231,7 @@ fn gw_config(
     mol, basis_set, auxbasis,
     method=None, xc=None, qp_mos=None,
     max_ev_iter=None, ev_conv_thresh=None, pade_npts=None, qp_newton_damp=None,
+    qp_continuation=None, contour_max_w_evals=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
@@ -224,6 +249,8 @@ pub(crate) fn run_gw(
     ev_conv_thresh: Option<f64>,
     pade_npts: Option<usize>,
     qp_newton_damp: Option<f64>,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
     frozen_core: Option<usize>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
@@ -312,15 +339,19 @@ pub(crate) fn run_gw(
         memory_budget_gb,
     }
     .config(ferric_gw::DEFAULT_N_QUAD)?;
-    let gw_cfg = gw_config(
-        gw_method,
-        qp_mos,
-        max_ev_iter,
-        ev_conv_thresh,
-        pade_npts,
-        qp_newton_damp,
-        &pdep_cfg,
-    );
+    let gw_cfg = with_continuation(
+        gw_config(
+            gw_method,
+            qp_mos,
+            max_ev_iter,
+            ev_conv_thresh,
+            pade_npts,
+            qp_newton_damp,
+            &pdep_cfg,
+        ),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
 
     // The closure borrows only Rust values (the prepared system and locals
     // built above), so nothing Python-borrowed crosses the boundary; safe to
@@ -505,6 +536,7 @@ impl PyUGwResult {
     mol, basis_set, auxbasis,
     reference=None, method=None, xc=None, qp_mos=None,
     max_ev_iter=None, ev_conv_thresh=None, pade_npts=None, qp_newton_damp=None,
+    qp_continuation=None, contour_max_w_evals=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
@@ -526,6 +558,8 @@ pub(crate) fn run_u_gw(
     ev_conv_thresh: Option<f64>,
     pade_npts: Option<usize>,
     qp_newton_damp: Option<f64>,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
     frozen_core: Option<usize>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
@@ -639,15 +673,19 @@ pub(crate) fn run_u_gw(
         memory_budget_gb,
     }
     .config(ferric_gw::DEFAULT_N_QUAD)?;
-    let gw_cfg = gw_config(
-        gw_method,
-        qp_mos,
-        max_ev_iter,
-        ev_conv_thresh,
-        pade_npts,
-        qp_newton_damp,
-        &pdep_cfg,
-    );
+    let gw_cfg = with_continuation(
+        gw_config(
+            gw_method,
+            qp_mos,
+            max_ev_iter,
+            ev_conv_thresh,
+            pade_npts,
+            qp_newton_damp,
+            &pdep_cfg,
+        ),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
 
     let r = run_u_gw_on(
         &dfbs,

@@ -84,6 +84,66 @@ impl PadeCF {
         self.coeffs[0] / acc
     }
 
+    /// `g_k = ∂C_N(x)/∂f_k`: how the continued fraction through `(z, f)`
+    /// at `x` responds to each node value. Forward-mode differentiation of
+    /// the recursion of [`PadeCF::fit`] and of the bottom-up [`PadeCF::eval`]
+    /// (`C_N` is holomorphic in every `f_k`), `O(N³)` for all `k`. A port of
+    /// `thiele_sensitivity` in `scripts/prototypes/gw_continuation_proto.py`;
+    /// claim CD5 of `scripts/gw_contour_deformation_sympy.py` checks it
+    /// against an 80-digit central difference. Non-finite entries mean the
+    /// recursion broke down (the fit itself refuses that case).
+    pub fn node_sensitivity(z: &[Complex64], f: &[Complex64], x: Complex64) -> Vec<Complex64> {
+        let n = z.len();
+        assert_eq!(f.len(), n, "Padé sensitivity: z and f length mismatch");
+        let zero = Complex64::new(0.0, 0.0);
+        let one = Complex64::new(1.0, 0.0);
+        // g[j] and dg[j][k] = ∂g[j]/∂f_k, advanced in place order by order:
+        // row p reads only g[p − 1] (final since order p − 1) and g[j].
+        let mut g = f.to_vec();
+        let mut dg: Vec<Vec<Complex64>> = (0..n)
+            .map(|j| (0..n).map(|k| if j == k { one } else { zero }).collect())
+            .collect();
+        let mut a = Vec::with_capacity(n);
+        let mut da: Vec<Vec<Complex64>> = Vec::with_capacity(n);
+        if n == 0 {
+            return Vec::new();
+        }
+        a.push(g[0]);
+        da.push(dg[0].clone());
+        for p in 1..n {
+            let (gp, dgp) = (g[p - 1], dg[p - 1].clone());
+            for j in p..n {
+                let num = gp - g[j];
+                let dz = z[j] - z[p - 1];
+                let den = dz * g[j];
+                let gnew = num / den;
+                let den2 = den * den;
+                for k in 0..n {
+                    let dnum = dgp[k] - dg[j][k];
+                    let dden = dz * dg[j][k];
+                    dg[j][k] = (dnum * den - num * dden) / den2;
+                }
+                g[j] = gnew;
+            }
+            a.push(g[p]);
+            da.push(dg[p].clone());
+        }
+        let mut acc = one;
+        let mut dacc = vec![zero; n];
+        for p in (1..n).rev() {
+            let t = x - z[p - 1];
+            let acc2 = acc * acc;
+            for k in 0..n {
+                dacc[k] = t * (da[p][k] * acc - a[p] * dacc[k]) / acc2;
+            }
+            acc = one + a[p] * t / acc;
+        }
+        let acc2 = acc * acc;
+        (0..n)
+            .map(|k| (da[0][k] * acc - a[0] * dacc[k]) / acc2)
+            .collect()
+    }
+
     /// Numerical derivative dC/dz via 4-point central differences on the
     /// imaginary axis (real z evaluations near a small offset). For Σ_c
     /// we evaluate at real ω, so use real-axis central differences.
@@ -120,6 +180,41 @@ mod tests {
             let err = (pi - *fi).norm();
             assert!(err < 1e-8, "interpolation err at z={zi:?}: {err}");
         }
+    }
+
+    /// `node_sensitivity` against a central difference of fit+eval in each
+    /// node value (`C_N` is holomorphic in `f_k`, so a real step gives
+    /// `g_k`), on a GW-like setup: 8 ef-shifted nodes, evaluation on the
+    /// real axis away from them. Measured worst relative error ~1e-9 (the
+    /// difference's own O(h²) + rounding/h); bar 1e-6.
+    #[test]
+    fn node_sensitivity_matches_finite_differences() {
+        let f = |z: Complex64| {
+            Complex64::new(1.0, 0.0) / (z - Complex64::new(0.5, 0.0))
+                + Complex64::new(0.3, 0.0) / (z + Complex64::new(1.2, 0.0))
+                + Complex64::new(0.05, 0.0) / (z - Complex64::new(0.9, 0.0))
+        };
+        let ef = -0.1_f64;
+        let n = 8;
+        let z: Vec<Complex64> = (0..n)
+            .map(|k| Complex64::new(ef, 0.05 * 1.8_f64.powi(k)))
+            .collect();
+        let fv: Vec<Complex64> = z.iter().map(|&zi| f(zi)).collect();
+        let x = Complex64::new(-0.4, 0.0);
+        let g = PadeCF::node_sensitivity(&z, &fv, x);
+        let h = 1e-6;
+        let mut worst = 0.0f64;
+        for k in 0..n {
+            let mut fp = fv.clone();
+            let mut fm = fv.clone();
+            fp[k] += Complex64::new(h * fv[k].norm(), 0.0);
+            fm[k] -= Complex64::new(h * fv[k].norm(), 0.0);
+            let cp = PadeCF::fit(z.clone(), &fp).unwrap().eval(x);
+            let cm = PadeCF::fit(z.clone(), &fm).unwrap().eval(x);
+            let fd = (cp - cm) / (2.0 * h * fv[k].norm());
+            worst = worst.max((g[k] - fd).norm() / g[k].norm().max(1e-12));
+        }
+        assert!(worst < 1e-6, "node sensitivity vs FD: worst rel {worst:.2e}");
     }
 
     /// GW-realistic regime: ef-shifted nodes (Re = ef ≠ 0), evaluate far away on

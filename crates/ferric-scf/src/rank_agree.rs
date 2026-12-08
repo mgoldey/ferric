@@ -135,6 +135,8 @@ mod tests {
             stage::CPHF_BLOCK,
             stage::HESSIAN_AVAILABLE,
             "gc kernel",
+            "GW QP sweep",
+            "GW contour screening",
         ];
         let tags: Vec<f64> = stages.iter().map(|s| stage_tag(s)).collect();
         for (i, &t) in tags.iter().enumerate() {

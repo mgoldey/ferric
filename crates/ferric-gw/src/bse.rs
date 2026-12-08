@@ -352,9 +352,17 @@ pub fn run_bse_tda(
         ev_conv_thresh: 1e-4,
         pade_npts: 0,
         qp_newton_damp: 1.0,
+        // Padé for every state, as before the continuation option: the
+        // all-MO diagonal would put every core and high virtual on contour
+        // deformation, at many real-frequency W builds per state, and the
+        // lowest Ω move by <= 1.1e-7 Ha under QP changes of these MOs
+        // (`flag_suspect_qp`). Whether BSE should take the hybrid gate is
+        // left open.
+        qp_continuation: crate::QpContinuation::Pade,
         frozen_core,
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
         verbose: pdep_cfg.verbose,
+        ..Default::default()
     };
     let (mut gw, mob) = crate::run_gw_keep_b(
         crate::GwSystem::new(mol, obs, dfbs, op),
@@ -794,9 +802,17 @@ pub fn run_bse_c6(
         ev_conv_thresh: 1e-4,
         pade_npts: 0,
         qp_newton_damp: 1.0,
+        // Padé for every state, as before the continuation option: the
+        // all-MO diagonal would put every core and high virtual on contour
+        // deformation, at many real-frequency W builds per state, and the
+        // lowest Ω move by <= 1.1e-7 Ha under QP changes of these MOs
+        // (`flag_suspect_qp`). Whether BSE should take the hybrid gate is
+        // left open.
+        qp_continuation: crate::QpContinuation::Pade,
         frozen_core,
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
         verbose: pdep_cfg.verbose,
+        ..Default::default()
     };
     let (mut gw, mob) = crate::run_gw_keep_b(
         crate::GwSystem::new(mol, obs, dfbs, op),
@@ -2095,6 +2111,7 @@ mod tests {
         let gw_cfg = GwConfig {
             method: GwMethod::G0W0,
             qp_mos: Some(0..nmo),
+            qp_continuation: crate::QpContinuation::Pade,
             ..Default::default()
         };
         let (gw, mob) = crate::run_gw_keep_b(

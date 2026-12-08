@@ -3175,6 +3175,15 @@ pub struct GwCfg {
     pub pade_npts: Option<usize>,
     /// Newton-step damping for the QP solver.
     pub qp_newton_damp: Option<f64>,
+    /// Real-axis continuation of Σ_c: `"hybrid"` (unset: Thiele–Padé within
+    /// 0.6 Ha of ε_F unless its amplification exceeds 1e6, contour
+    /// deformation otherwise), `"pade"` (Thiele–Padé for every state) or
+    /// `"contour"` (contour deformation with the real-frequency W for every
+    /// state). Unknown values are a hard error.
+    pub qp_continuation: Option<String>,
+    /// Cap on real-frequency W evaluations per QP state under
+    /// a state solved by contour deformation. Unset → 20000.
+    pub contour_max_w_evals: Option<usize>,
     /// Frozen core for the GW self-energy build: an explicit count, or
     /// `"auto"` for the standard small-core count of this molecule (see
     /// [`FrozenCore`]). Must match `[rpa] frozen_core` for self-consistency

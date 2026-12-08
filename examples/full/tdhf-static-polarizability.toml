@@ -138,6 +138,8 @@ scissor = 0.36  # scissor shift, Hartree [minimal input]
 # ev_conv_thresh: not read here: only with method = "evgw0" or "evgw" (default 1e-4)
 # pade_npts: Pade nodes; 0 = 18; not read here: gw only
 # qp_newton_damp: quasiparticle Newton damping; not read here: gw only
+# qp_continuation: real-axis Sigma_c: hybrid | pade | contour; not read here: gw only
+# contour_max_w_evals: W(nu) evaluations per contour-solved state; not read here: gw only
 # frozen_core: frozen core of W and Sigma; unset by default: follows [rpa] frozen_core
 # reference: uhf | rohf; not read here: open-shell gw only
 

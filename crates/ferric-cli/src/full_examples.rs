@@ -479,6 +479,8 @@ fn keys() -> Vec<Key> {
         key!("gw", "ev_conv_thresh", "", |_| Off("only with method = \"evgw0\" or \"evgw\" (default 1e-4)")),
         key!("gw", "pade_npts", "Pade nodes; 0 = 18", |c| if c.is(&["gw"]) { n("0") } else { Off("gw only") }),
         key!("gw", "qp_newton_damp", "quasiparticle Newton damping", |c| if c.is(&["gw"]) { n("1.0") } else { Off("gw only") }),
+        key!("gw", "qp_continuation", "real-axis Sigma_c: hybrid | pade | contour", |c| if c.is(&["gw"]) { s("hybrid") } else { Off("gw only") }),
+        key!("gw", "contour_max_w_evals", "W(nu) evaluations per contour-solved state", |c| if c.is(&["gw"]) { n("20000") } else { Off("gw only") }),
         key!("gw", "frozen_core", "frozen core of W and Sigma", |_| Unset("follows [rpa] frozen_core")),
         key!("gw", "scissor", "scissor shift, Hartree", |_| Off("tdhf-static-polarizability only")),
         key!("gw", "reference", "uhf | rohf", |_| Off("open-shell gw only")),

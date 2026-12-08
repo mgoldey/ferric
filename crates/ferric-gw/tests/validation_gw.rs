@@ -218,7 +218,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_dft::grid::AtomicGridConfig;
 use ferric_gw::vxc_mo::{vxc_diagonal_mo_on_grids, JkRoute};
-use ferric_gw::{run_gw, run_u_gw, GwConfig, GwMethod, GwResult, UGwResult};
+use ferric_gw::{run_gw, run_u_gw, GwConfig, GwMethod, GwResult, QpContinuation, UGwResult};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::config::{Eigensolver, PdepRpaConfig, QuadratureConfig, QuadratureScheme};
@@ -624,6 +624,27 @@ fn run_closed(
     frozen_core: usize,
     vxc: Option<&ndarray::Array1<f64>>,
 ) -> GwResult {
+    run_closed_cont(
+        sys,
+        scf,
+        (method, QpContinuation::Pade),
+        qp,
+        n_quad,
+        frozen_core,
+        vxc,
+    )
+}
+
+/// [`run_closed`] with the real-axis continuation chosen.
+fn run_closed_cont(
+    sys: &Sys,
+    scf: &ScfResult,
+    (method, cont): (GwMethod, QpContinuation),
+    qp: std::ops::Range<usize>,
+    n_quad: usize,
+    frozen_core: usize,
+    vxc: Option<&ndarray::Array1<f64>>,
+) -> GwResult {
     let res = run_gw(
         &sys.mol,
         &sys.obs,
@@ -631,7 +652,7 @@ fn run_closed(
         Operator::coulomb(),
         scf,
         &pdep_cfg(n_quad, frozen_core),
-        &gw_cfg(method, qp, frozen_core),
+        &gw_cfg(method, qp, frozen_core).with_qp_continuation(cont),
         vxc,
     )
     .unwrap_or_else(|e| panic!("{}: run_gw({method:?}) failed: {e:?}", sys.label));
@@ -1580,6 +1601,16 @@ fn u_gw_at_uks(
     scf: &ScfResult,
     orbs: &[usize],
 ) -> (UGwResult, ndarray::Array1<f64>, ndarray::Array1<f64>) {
+    u_gw_at_uks_cont(sys, scf, orbs, QpContinuation::Pade)
+}
+
+/// [`u_gw_at_uks`] with the real-axis continuation chosen.
+fn u_gw_at_uks_cont(
+    sys: &Sys,
+    scf: &ScfResult,
+    orbs: &[usize],
+    cont: QpContinuation,
+) -> (UGwResult, ndarray::Array1<f64>, ndarray::Array1<f64>) {
     // V_xc on the SCF's own grid (the reference's: PySCF's gw.vxc uses mf's).
     let (va, vb) = vxc_diagonal_mo_on_grids(
         &sys.mol,
@@ -1598,7 +1629,7 @@ fn u_gw_at_uks(
         Operator::coulomb(),
         scf,
         &pdep_cfg(N_QUAD, 0),
-        &gw_cfg(GwMethod::G0W0, window(orbs, &sys.label), 0),
+        &gw_cfg(GwMethod::G0W0, window(orbs, &sys.label), 0).with_qp_continuation(cont),
         Some((&va, &vb)),
     )
     .unwrap_or_else(|e| panic!("{}: run_u_gw failed: {e:?}", sys.label));
@@ -1916,6 +1947,184 @@ fn u_g0w0_uks_pbe_ch3_qp_vs_pyscf_ugw_ac() {
 #[ignore = "validation: U-G0W0"]
 fn u_g0w0_uks_pbe_nh2_qp_vs_pyscf_ugw_ac() {
     u_g0w0_uks_qp_case("nh2");
+}
+
+// ---------------------------------------------------------------------------
+// qp_continuation = "contour" vs the exact real-axis roots
+// ---------------------------------------------------------------------------
+//
+// `{block}/exact/real_axis_top_roots` (gen_gw.py `exact_real_axis_roots`):
+// per orbital, the three largest-weight roots `[ε, Z]` of the QP equation
+// with the EXACT pole-sum Σc on the real axis, no continuation. Contour
+// deformation evaluates Σc on the real axis, so for every state whose top
+// root has Z > 1/2 (the quasiparticle, unique by the sum rule) ferric's
+// `contour` QP energy must be that root, at the bar of the block's Padé
+// comparison (whose budget, SCF + W quadrature + the continuation of the
+// exact Σc, contains contour's). The Padé numbers are reported against the
+// same roots: they are what the continuation itself costs.
+
+/// Compare contour (asserted) and Padé (reported) QP energies of one block
+/// against its exact real-axis roots. Returns (worst contour |d|, worst
+/// Padé |d|).
+fn check_real_axis_roots(
+    ctx: &str,
+    r: &Value,
+    exact_ptr: &str,
+    orbs: &[usize],
+    (contour, pade): (&[f64], &[f64]),
+    tol: f64,
+) -> (f64, f64) {
+    let roots = r
+        .pointer(&format!("{exact_ptr}/real_axis_top_roots"))
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{ctx}: {exact_ptr}/real_axis_top_roots missing"));
+    assert_eq!(roots.len(), orbs.len(), "{ctx}: one root list per orbital");
+    let (mut wc, mut wp, mut n) = (0.0f64, 0.0f64, 0usize);
+    for (k, &p) in orbs.iter().enumerate() {
+        let top = &roots[k][0];
+        let (root, z) = (top[0].as_f64().unwrap(), top[1].as_f64().unwrap());
+        if z <= 0.5 {
+            eprintln!("{ctx}: MO {p} has no root of weight > 1/2 (top Z {z:.3}); skipped");
+            continue;
+        }
+        let (dc, dp) = (contour[k] - root, pade[k] - root);
+        eprintln!(
+            "{ctx}: MO {p} root {root:.10} (Z {z:.3}): contour {dc:+.3e}, pade {dp:+.3e} Ha"
+        );
+        assert!(
+            dc.abs() < tol,
+            "{ctx}: MO {p}: contour QP {:.10} misses the exact real-axis root {root:.10} by \
+             {dc:.2e} Ha (> {tol:.1e})",
+            contour[k]
+        );
+        wc = wc.max(dc.abs());
+        wp = wp.max(dp.abs());
+        n += 1;
+    }
+    assert!(n > 0, "{ctx}: no state compared");
+    eprintln!("{ctx}: {n} states: worst contour |d| {wc:.3e} Ha, worst pade |d| {wp:.3e} Ha");
+    (wc, wp)
+}
+
+/// One closed-shell block (`g0w0_hf` or `g0w0_pbe`), both continuations.
+/// Returns (worst contour, worst Padé) |d| to the exact roots.
+fn contour_roots_closed(
+    sys: &Sys,
+    scf: &ScfResult,
+    block: &str,
+    vxc: Option<&ndarray::Array1<f64>>,
+    tol: f64,
+) -> (f64, f64) {
+    let ctx = format!("{} {block}", sys.label);
+    let orbs = vec_usize(&sys.r, &format!("/{block}/orbs"), &ctx);
+    let qp = window(&orbs, &ctx);
+    let run = |cont| {
+        run_closed_cont(
+            sys,
+            scf,
+            (GwMethod::G0W0, cont),
+            qp.clone(),
+            N_QUAD,
+            0,
+            vxc,
+        )
+    };
+    let (c, pd) = (run(QpContinuation::Contour), run(QpContinuation::Pade));
+    // The contour run satisfies its own QP equation.
+    for (k, &p) in orbs.iter().enumerate() {
+        let shift = vxc.map(|v| c.sigma_x[k] - v[p]).unwrap_or(0.0);
+        let resid = c.eps_qp[k] - c.eps_mf[k] - shift - c.sigma_c[k];
+        assert!(
+            resid.abs() < TOL_RESID,
+            "{ctx} contour: QP residual {resid:.2e} Ha at MO {p}"
+        );
+    }
+    check_real_axis_roots(
+        &ctx,
+        &sys.r,
+        &format!("/{block}/exact"),
+        &orbs,
+        (c.eps_qp.as_slice().unwrap(), pd.eps_qp.as_slice().unwrap()),
+        tol,
+    )
+}
+
+#[test]
+#[ignore = "validation: G0W0 contour"]
+fn g0w0_hf_contour_vs_exact_real_axis_roots() {
+    for system in ["h2o", "nh3", "n2"] {
+        for basis_name in CLOSED_BASES {
+            let sys = load_system(system, &format!("{system}.xyz"), basis_name, false);
+            let scf = rhf(&sys, TOL_E_SCF);
+            contour_roots_closed(&sys, &scf, "g0w0_hf", None, TOL_QP);
+        }
+    }
+    for system in ["i2", "xe", "ag2"] {
+        let sys = load_system(system, &format!("ecp/{system}.xyz"), ECP_BASIS, true);
+        let scf = rhf(&sys, TOL_E_SCF_ECP);
+        contour_roots_closed(&sys, &scf, "g0w0_hf", None, TOL_QP_ECP);
+    }
+}
+
+#[test]
+#[ignore = "validation: G0W0 contour"]
+fn g0w0_pbe_contour_vs_exact_real_axis_roots() {
+    for (system, basis_name) in [
+        ("h2o", "cc-pvdz"),
+        ("h2o", "aug-cc-pvdz"),
+        ("n2", "cc-pvdz"),
+    ] {
+        let sys = load_system(system, &format!("{system}.xyz"), basis_name, false);
+        let scf = solve_rhf(
+            &sys.ctx,
+            &sys.mol,
+            &sys.obs,
+            Operator::coulomb(),
+            &sys.bounds,
+            &pbe_config(),
+        )
+        .unwrap_or_else(|e| panic!("{}: RKS failed: {e:?}", sys.label));
+        assert!(scf.converged, "{}: RKS did not converge", sys.label);
+        let (vxc, _) = vxc_diagonal_mo(&sys.mol, &sys.obs_bs, "pbe", &scf)
+            .unwrap_or_else(|e| panic!("{}: vxc_diagonal_mo: {e:?}", sys.label));
+        let (wc, wp) = contour_roots_closed(&sys, &scf, "g0w0_pbe", Some(&vxc), TOL_QP_PBE);
+        // Control: at a KS start the Padé continuation of the same Σc misses
+        // the real-axis roots by far more than the bar (H2O/cc-pVDZ HOMO−2
+        // and LUMO+1), so this comparison resolves what contour removes.
+        if (system, basis_name) == ("h2o", "cc-pvdz") {
+            assert!(
+                wp > MUST_MISS_FACTOR * TOL_QP_PBE && wc < TOL_QP_PBE,
+                "{}: Padé worst {wp:.2e} / contour worst {wc:.2e}: the control does not \
+                 resolve the continuation error",
+                sys.label
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "validation: U-G0W0 contour"]
+fn u_g0w0_uks_pbe_contour_vs_exact_real_axis_roots() {
+    for system in ["oh", "ch3", "nh2"] {
+        let sys = load_system(system, &format!("{system}.xyz"), "cc-pvdz", false);
+        let scf = uks_pbe(&sys);
+        let orbs = vec_usize(&sys.r, "/u_g0w0_uks_pbe/orbs", &sys.label);
+        let (c, _, _) = u_gw_at_uks_cont(&sys, &scf, &orbs, QpContinuation::Contour);
+        let (pd, _, _) = u_gw_at_uks_cont(&sys, &scf, &orbs, QpContinuation::Pade);
+        for (spin, ec, ep) in [
+            ("alpha", &c.eps_qp_a, &pd.eps_qp_a),
+            ("beta", &c.eps_qp_b, &pd.eps_qp_b),
+        ] {
+            check_real_axis_roots(
+                &format!("{} U-G0W0@UKS {spin}", sys.label),
+                &sys.r,
+                &format!("/u_g0w0_uks_pbe/{spin}/exact"),
+                &orbs,
+                (ec.as_slice().unwrap(), ep.as_slice().unwrap()),
+                TOL_QP_UKS,
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

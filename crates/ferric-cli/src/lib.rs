@@ -6806,11 +6806,29 @@ fn run_gw(
         ev_conv_thresh: cfg.gw.ev_conv_thresh.unwrap_or(1e-4),
         pade_npts: cfg.gw.pade_npts.unwrap_or(0),
         qp_newton_damp: cfg.gw.qp_newton_damp.unwrap_or(1.0),
+        qp_continuation: cfg
+            .gw
+            .qp_continuation
+            .as_deref()
+            .map(ferric_gw::QpContinuation::parse)
+            .transpose()
+            .map_err(|e| CliError::verbatim(format!("config error: [gw] {e}")))?
+            .unwrap_or_default(),
+        contour_max_w_evals: match cfg.gw.contour_max_w_evals {
+            Some(0) => {
+                return Err(CliError::verbatim(
+                    "config error: [gw] contour_max_w_evals must be positive".to_string(),
+                ))
+            }
+            Some(n) => n,
+            None => ferric_gw::DEFAULT_CONTOUR_MAX_W_EVALS,
+        },
         frozen_core: gw_frozen_core,
         memory_budget_bytes: budget_bytes,
         // Reuse the single CLI-wide `--verbose`/`-v` flag / `[scf]
         // verbose` TOML key rather than adding a parallel `[gw] verbose`.
         verbose: cfg.scf.verbose,
+        ..Default::default()
     };
     let ha_to_ev = 27.211_386_245_988_f64;
     if mol.multiplicity > 1 {

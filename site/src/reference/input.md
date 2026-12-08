@@ -431,6 +431,8 @@ supplies the screened interaction.
 | `ev_conv_thresh` | float | `1e-4` | Hartree | |
 | `pade_npts` | integer | `0` (= 18 nodes) | | |
 | `qp_newton_damp` | float | `1.0` | | |
+| `qp_continuation` | string | `"hybrid"` | `hybrid` `pade` `contour` (case-insensitive) | How Σ_c is taken to the real axis. `pade`: Thiele–Padé from 18 imaginary-axis nodes for every state. `contour`: contour deformation with the real-frequency W for every state, exact for the given W, slower far from the gap. `hybrid`: Thiele–Padé for a state within 0.6 Ha of the Fermi level whose Padé root amplifies node noise by at most 10⁶, contour deformation for the others. Except under `pade` the dressed RI tensor also holds every occupied row. `bse-tda` and `tdhf-static-polarizability` always use `pade`. See [GW methods](../methods/rpa-gw.md). Same as Python `qp_continuation=`. |
+| `contour_max_w_evals` | integer | `20000` | > 0 | Real-frequency W evaluations allowed per state solved by contour deformation. A state that reaches it is reported unconverged. |
 | `frozen_core` | int, string or bool | falls back to `[rpa] frozen_core` | as `[mp2]` | Also overrides the PDEP frozen core, so W and Σ agree. |
 | `scissor` | float | `0.0` | Hartree | `tdhf-static-polarizability` only. At `0.0` some molecules hit a negative α diagonal and the run errors. The remedy is about 0.3–0.4 Ha. |
 | `reference` | string | `"uhf"` | `uhf` `rohf` (case-insensitive) | `gw` on an open-shell molecule only: the reference is UHF or ROHF (UKS or ROKS with `[rpa] xc`). An error on a closed-shell molecule or another kind. Same as Python `run_u_gw(reference=)`. |
