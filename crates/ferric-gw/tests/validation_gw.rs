@@ -1988,9 +1988,7 @@ fn check_real_axis_roots(
             continue;
         }
         let (dc, dp) = (contour[k] - root, pade[k] - root);
-        eprintln!(
-            "{ctx}: MO {p} root {root:.10} (Z {z:.3}): contour {dc:+.3e}, pade {dp:+.3e} Ha"
-        );
+        eprintln!("{ctx}: MO {p} root {root:.10} (Z {z:.3}): contour {dc:+.3e}, pade {dp:+.3e} Ha");
         assert!(
             dc.abs() < tol,
             "{ctx}: MO {p}: contour QP {:.10} misses the exact real-axis root {root:.10} by \
@@ -2018,17 +2016,7 @@ fn contour_roots_closed(
     let ctx = format!("{} {block}", sys.label);
     let orbs = vec_usize(&sys.r, &format!("/{block}/orbs"), &ctx);
     let qp = window(&orbs, &ctx);
-    let run = |cont| {
-        run_closed_cont(
-            sys,
-            scf,
-            (GwMethod::G0W0, cont),
-            qp.clone(),
-            N_QUAD,
-            0,
-            vxc,
-        )
-    };
+    let run = |cont| run_closed_cont(sys, scf, (GwMethod::G0W0, cont), qp.clone(), N_QUAD, 0, vxc);
     let (c, pd) = (run(QpContinuation::Contour), run(QpContinuation::Pade));
     // The contour run satisfies its own QP equation.
     for (k, &p) in orbs.iter().enumerate() {

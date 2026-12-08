@@ -180,7 +180,8 @@ const SCREENING_CHECK_RTOL: f64 = 1e-8;
 /// from (the mean-field ones for G0W0 and evGW₀, the shifted ones for evGW).
 #[derive(Clone, Copy)]
 pub struct ScreeningChannel<'a> {
-    /// `M[(α, m, n)]`, shape `(m_modes, n_act, n_act)`.
+    /// `M[(α, r, n)]`, shape `(m_modes, n_rows, n_act)`, rows `0..n_rows`
+    /// of the active block (at least every occupied one).
     pub m_proj: &'a Array3<f64>,
     /// Active occupied orbitals of this channel.
     pub n_occ: usize,
@@ -246,7 +247,8 @@ impl<'a> RealFreqScreening<'a> {
     fn dielectric(&self, s: f64) -> Array2<f64> {
         let mut eps = Array2::<f64>::eye(self.m);
         for ch in &self.chans {
-            let n_vir = ch.m_proj.shape()[1] - ch.n_occ;
+            // Columns run over every active MO; rows may be a window from 0.
+            let n_vir = ch.m_proj.shape()[2] - ch.n_occ;
             let mut scaled = Array2::<f64>::zeros((self.m, n_vir));
             for i in 0..ch.n_occ {
                 let y = ch.m_proj.slice(s![.., i, ch.n_occ..]);
@@ -269,9 +271,11 @@ impl<'a> RealFreqScreening<'a> {
     /// `ε̃(s)⁻¹ − I` (the screening check and its tests).
     pub fn inv_dielectric_minus_identity(&self, s: f64) -> Result<Array2<f64>, FerricError> {
         use ndarray_linalg::Inverse;
-        let mut w = with_blas_threads(opt_in_blas_threads(), || self.dielectric(s).inv())
-            .map_err(|e| {
-                FerricError::Lapack(format!("contour: PDEP-basis dielectric inversion failed: {e}"))
+        let mut w =
+            with_blas_threads(opt_in_blas_threads(), || self.dielectric(s).inv()).map_err(|e| {
+                FerricError::Lapack(format!(
+                    "contour: PDEP-basis dielectric inversion failed: {e}"
+                ))
             })?;
         for d in 0..self.m {
             w[(d, d)] -= 1.0;
@@ -449,7 +453,7 @@ impl<'a> ContourScreen<'a> {
             .scr
             .chans
             .iter()
-            .map(|c| c.m_proj.shape()[1] - c.n_occ)
+            .map(|c| c.m_proj.shape()[2] - c.n_occ)
             .max()
             .unwrap_or(0);
         crate::budget::contour_worker_scratch_bytes(self.scr.m, n_vir)
@@ -506,9 +510,7 @@ impl<'s, 'a> ContourChannel<'s, 'a> {
         let st = self.state(m_proj, m_loc);
         ContourSigma::new(&w_nk, st, eps)
             .value_slope(x)
-            .map_err(|BudgetSpent| {
-                FerricError::General("contour: W-evaluation cap reached".into())
-            })
+            .map_err(|BudgetSpent| FerricError::General("contour: W-evaluation cap reached".into()))
     }
 }
 
@@ -539,19 +541,19 @@ pub(crate) struct BudgetSpent;
 /// What the contour Σ_c of one state needs: the imaginary-axis elements for
 /// `I_p`, the projected vectors `M_pn` for `R_p`, the propagator, and the
 /// evaluation budget.
-pub(crate) struct ContourSigma<'v, 's, 'a> {
-    w_nk: &'v Array2<f64>,
+pub(crate) struct ContourSigma<'w, 'v, 's, 'a> {
+    w_nk: &'w Array2<f64>,
     v: ArrayView2<'v, f64>,
-    eps: &'v [f64],
+    eps: &'w [f64],
     ch: ContourChannel<'s, 'a>,
     evals: Cell<usize>,
 }
 
-impl<'v, 's, 'a> ContourSigma<'v, 's, 'a> {
+impl<'w, 'v, 's, 'a> ContourSigma<'w, 'v, 's, 'a> {
     /// `w_nk`: the state's screened elements at the W nodes
     /// (`crate::sigma::screened_elements`), the same ones the Padé path
     /// samples from.
-    pub(crate) fn new(w_nk: &'v Array2<f64>, st: StateContour<'v, 's, 'a>, eps: &'v [f64]) -> Self {
+    pub(crate) fn new(w_nk: &'w Array2<f64>, st: StateContour<'v, 's, 'a>, eps: &'w [f64]) -> Self {
         Self {
             w_nk,
             v: st.v,
@@ -700,7 +702,10 @@ pub(crate) fn solve_qp_contour(
 }
 
 /// The root of weight above one half in `c ± 1 Ha`, with Σ_c there.
-fn contour_root_scan(cs: &ContourSigma<'_, '_, '_>, c: f64) -> Result<Option<(f64, f64)>, BudgetSpent> {
+fn contour_root_scan(
+    cs: &ContourSigma<'_, '_, '_, '_>,
+    c: f64,
+) -> Result<Option<(f64, f64)>, BudgetSpent> {
     let f = |x: f64| cs.value_slope(x).map(|(v, _)| x - c - v);
     let mut brackets = qp_root_brackets(f, c, CONTOUR_ROOT_SAMPLES)?;
     // f' = 1/Z at a root, so a root of positive weight has f rising through

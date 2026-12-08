@@ -195,9 +195,9 @@ mod tests {
                 + Complex64::new(0.05, 0.0) / (z - Complex64::new(0.9, 0.0))
         };
         let ef = -0.1_f64;
-        let n = 8;
+        let n = 8usize;
         let z: Vec<Complex64> = (0..n)
-            .map(|k| Complex64::new(ef, 0.05 * 1.8_f64.powi(k)))
+            .map(|k| Complex64::new(ef, 0.05 * 1.8_f64.powi(k as i32)))
             .collect();
         let fv: Vec<Complex64> = z.iter().map(|&zi| f(zi)).collect();
         let x = Complex64::new(-0.4, 0.0);
@@ -214,7 +214,10 @@ mod tests {
             let fd = (cp - cm) / (2.0 * h * fv[k].norm());
             worst = worst.max((g[k] - fd).norm() / g[k].norm().max(1e-12));
         }
-        assert!(worst < 1e-6, "node sensitivity vs FD: worst rel {worst:.2e}");
+        assert!(
+            worst < 1e-6,
+            "node sensitivity vs FD: worst rel {worst:.2e}"
+        );
     }
 
     /// GW-realistic regime: ef-shifted nodes (Re = ef ≠ 0), evaluate far away on

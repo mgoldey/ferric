@@ -26,7 +26,9 @@
 //! values and evaluate at real ω = ε^QP_m via Newton iteration.
 
 use crate::cohsex::{project_b_into_pdep, sigma_x_diag};
-use crate::contour::{ContourChannel, ContourScreen, RealFreqScreening, ScreeningChannel, StateContour};
+use crate::contour::{
+    ContourChannel, ContourScreen, RealFreqScreening, ScreeningChannel, StateContour,
+};
 use crate::mo_b::MoB;
 use crate::pade::PadeCF;
 use crate::w_pdep;
@@ -1172,7 +1174,8 @@ pub(crate) fn bisect_root<E>(
 /// the dominant root.
 pub(crate) fn qp_root_by_weight(pade: &PadeCF, eps_m_mf: f64, static_shift: f64) -> Option<f64> {
     let c = eps_m_mf + static_shift;
-    let f = |x: f64| Ok::<_, std::convert::Infallible>(x - c - pade.eval(Complex64::new(x, 0.0)).re);
+    let f =
+        |x: f64| Ok::<_, std::convert::Infallible>(x - c - pade.eval(Complex64::new(x, 0.0)).re);
     let Ok(brackets) = qp_root_brackets(f, c, QP_ROOT_SAMPLES);
     let mut best: Option<(f64, f64)> = None;
     for (a, b, fa, _) in brackets {
@@ -2363,7 +2366,8 @@ mod tests {
         for m in 0..eps_act.len() {
             let solve = |rule: Option<&ProductQuadrature>| {
                 solve_qp_for_mo_with(
-                    m, eps_act[m], &m_proj, &w, &weights, &freqs, &eps_act, 0, 1.0, ef, 0.0, rule, None,
+                    m, eps_act[m], &m_proj, &w, &weights, &freqs, &eps_act, 0, 1.0, ef, 0.0, rule,
+                    None,
                 )
                 .unwrap()
                 .0

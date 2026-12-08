@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Sympy proofs of the contour-deformation (CD) self-energy proposed for
-ferric-gw states far from eps_F.
+"""Sympy proofs of the contour-deformation (CD) self-energy ferric-gw uses
+for states far from eps_F (crates/ferric-gw/src/contour.rs,
+qp_continuation = "hybrid" | "contour").
 
 Theory: book/src/20-gw-bse/05-continuation-and-qp-equation.md, section
 "Contour deformation" (#continuation-and-qp-equation-contour-deformation).
@@ -17,7 +18,8 @@ Every claim asserts; the script exits nonzero on any failure.
        equals the exact G0W0 pole s/(x - e_n -+ Om) in all four cases
        (virtual/occupied, x below/above e_n). Proven symbolically.
   CD2  The real-axis W is the imaginary-axis W at w'^2 = -Omega^2, and the
-       port's route to it, W = v^T[(1 - Pi(Omega))^-1 - 1] v with
+       code's route to it (contour.rs::RealFreqScreening::screened),
+       W = v^T[(1 - Pi(Omega))^-1 - 1] v with
        Pi(Omega) = -pref sum_ia L_ia L_ia^T D_ia/(D_ia^2 - Omega^2) (pref 4
        closed shell, 2 per spin), equals the Casida pole sum
        sum_s (v.rho_s)^2 2 Om_s/(Omega^2 - Om_s^2) on a small random case
@@ -30,9 +32,11 @@ Every claim asserts; the script exits nonzero on any failure.
        residues reproduces the exact pole sum for a single-pole W at 40 nodes,
        for states 1.3 Ha and 4 Ha from e_F on both sides, and for a
        multi-pole W whose residue crosses an RPA pole.
-  CD5  The gate. The port switches a state to CD when the Thiele fit's own
-       amplification A = Z sqrt(sum_k |g_k f_k|^2 / 2), g_k = dC_N(x)/df_k,
-       exceeds A_MAX. (a) For circular complex noise the variance of the real
+  CD5  The gate. The hybrid continuation switches a state to CD when the
+       Thiele fit's own amplification A = |Z| sqrt(sum_k |g_k f_k|^2 / 2),
+       g_k = dC_N(x)/df_k, exceeds A_MAX (contour.rs::pade_amplification;
+       the Rust g_k, pade.rs::PadeCF::node_sensitivity, is checked against a
+       central difference by pade::tests::node_sensitivity_matches_finite_differences). (a) For circular complex noise the variance of the real
        part is half the squared modulus, so A is what the random 1e-13 draws
        of the prototype measure. (b) The forward-mode g_k of
        gw_continuation_proto.thiele_sensitivity equals an 80-digit central

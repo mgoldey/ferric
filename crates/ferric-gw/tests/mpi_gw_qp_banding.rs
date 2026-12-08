@@ -360,7 +360,15 @@ fn mpi_gw_contour_matches_serial_water_g0w0() {
     )
     .expect("serial contour G0W0 must run");
     let mpi_res = run_g0w0_mpi(
-        &ctx, &mol, &rhf, &mo_b, &v_dressed, pdep_mpi, 0..nmo, &gcfg, None,
+        &ctx,
+        &mol,
+        &rhf,
+        &mo_b,
+        &v_dressed,
+        pdep_mpi,
+        0..nmo,
+        &gcfg,
+        None,
     )
     .expect("MPI contour G0W0 must run");
     assert_eq!(serial.mo_indices, mpi_res.mo_indices);
@@ -376,7 +384,10 @@ fn mpi_gw_contour_matches_serial_water_g0w0() {
         // (best Z 0.18-0.37) and MO 16 a marginal 0.506, so contour reports
         // MO 16-23 unconverged here. The states around the gap must converge.
         if (nocc - 3..nocc + 3).contains(&mo) {
-            assert!(mpi_res.qp_converged[i], "MO {mo}: contour QP did not converge");
+            assert!(
+                mpi_res.qp_converged[i],
+                "MO {mo}: contour QP did not converge"
+            );
         }
         for (what, a, b) in [
             ("eps_qp", serial.eps_qp[i], mpi_res.eps_qp[i]),
@@ -384,7 +395,10 @@ fn mpi_gw_contour_matches_serial_water_g0w0() {
             ("z_factor", serial.z_factor[i], mpi_res.z_factor[i]),
         ] {
             worst = worst.max((a - b).abs());
-            assert!((a - b).abs() < 1e-12, "MO {mo} {what}: serial {a:.15} vs MPI {b:.15}");
+            assert!(
+                (a - b).abs() < 1e-12,
+                "MO {mo} {what}: serial {a:.15} vs MPI {b:.15}"
+            );
         }
         assert_all_ranks_agree(
             &ctx,
