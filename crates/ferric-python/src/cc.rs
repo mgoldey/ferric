@@ -755,13 +755,170 @@ pub(crate) fn run_eom_ccsd(
     })
 }
 
+#[pyclass(frozen)]
+#[pyo3(name = "Adc2Result")]
+pub(crate) struct PyAdc2Result {
+    #[pyo3(get)]
+    pub(crate) rhf_energy: f64,
+    #[pyo3(get)]
+    pub(crate) mp2_correlation_energy: f64,
+    #[pyo3(get)]
+    pub(crate) products: usize,
+    pub(crate) inner: ferric_cc::adc2::Adc2Result,
+    pub(crate) certificate_data: ferric_core::certificate::Certificate,
+}
+
+#[pymethods]
+impl PyAdc2Result {
+    /// Validation certificate (see `RhfResult.certificate`), capability
+    /// `"adc2"`.
+    #[getter]
+    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+        crate::certificate_dict(py, &self.certificate_data)
+    }
+    /// Singlet excitation energies ω (Hartree), ascending.
+    #[getter]
+    fn excitation_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.inner.excitation_energies)
+    }
+    /// Davidson residual norm of each root at its converged ω.
+    #[getter]
+    fn residuals<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.inner.residuals)
+    }
+    /// Singles weight of each root (spin-orbital norm), `1/(1 − θ')`.
+    #[getter]
+    fn singles_weight<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.inner.singles_weight)
+    }
+    /// Newton iterations each root took.
+    #[getter]
+    fn newton_iterations(&self) -> Vec<usize> {
+        self.inner.newton_iterations.clone()
+    }
+    /// Singles part `x[i, a]` of root `k`'s eigenvector
+    /// (`2|x|^2` = the root's singles weight).
+    fn x1<'py>(&self, py: Python<'py>, k: usize) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let r = self.inner.singles.get(k).ok_or_else(|| {
+            pyo3::exceptions::PyIndexError::new_err(format!("root {k} out of range"))
+        })?;
+        Ok(PyArray2::from_array(py, r))
+    }
+    fn __repr__(&self) -> String {
+        let lowest = self
+            .inner
+            .excitation_energies
+            .first()
+            .map_or(0.0, |w| w * 27.211_386_245_988);
+        format!(
+            "Adc2Result(n_roots={}, lowest={lowest:.4} eV)",
+            self.inner.excitation_energies.len()
+        )
+    }
+}
+
+/// Strict ADC(2) singlet excitation energies on an RHF reference.
+///
+///     Second-order algebraic diagrammatic construction of the polarization
+///     propagator, spin-adapted, with RI integrals from ``auxbasis``. The
+///     doubles block is diagonal, so the doubles are folded into a
+///     frequency-dependent singles matrix and each root is found by Newton
+///     iteration on its eigenvalue (symmetric Davidson inside, stopping at
+///     residual ``conv_tol``; Newton stops at ``|θ − ω| < omega_tol``). Cost
+///     per product is ``O(no^2 nv^2 naux)``, the RI-CC2 scaling; no doubles
+///     vector is stored between products. No oscillator strengths, no
+///     triplets, no ADC(2)-x or ADC(3). An unconverged root raises.
+///
+///     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
+///     the one `run_rhf` solves.
+///     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
+///     removed its core.
+#[pyfunction]
+#[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, omega_tol=1e-8, max_iter=100, max_newton=30, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_adc2(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: &PyBasisSet,
+    n_roots: usize,
+    conv_tol: f64,
+    omega_tol: f64,
+    max_iter: usize,
+    max_newton: usize,
+    max_space: Option<usize>,
+    frozen_core: Option<usize>,
+    k_builder: Option<&str>,
+    memory_budget_gb: Option<f64>,
+    scf_max_iter: Option<usize>,
+    scf_energy_conv: Option<f64>,
+    scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
+) -> PyResult<PyAdc2Result> {
+    if n_roots == 0
+        || max_iter == 0
+        || max_newton == 0
+        || !(conv_tol.is_finite() && conv_tol > 0.0)
+        || !(omega_tol.is_finite() && omega_tol > 0.0)
+    {
+        return Err(crate::errors::input_err(
+            "run_adc2: n_roots, max_iter and max_newton must be at least 1 and conv_tol, omega_tol positive",
+        ));
+    }
+    let raw_mol = mol.inner.clone();
+    let ebasis = basis_set.inner.clone();
+    let eaux = auxbasis.inner.clone();
+    let budget = budget_bytes_from_gb(memory_budget_gb);
+    let rhf_config = rhf_config_conv(
+        None,
+        budget,
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+    )?;
+    let frozen = frozen_core.unwrap_or(0);
+    let adc_cfg = ferric_cc::adc2::Adc2Config {
+        n_roots,
+        conv_tol,
+        omega_tol,
+        max_iter,
+        max_newton,
+        max_space,
+        memory_budget_bytes: budget,
+    };
+    let (rhf_energy, adc, reference) = py
+        .allow_threads(|| -> Result<_, DriverError> {
+            let sys = PreparedSystem::new(raw_mol, &ebasis)?;
+            let dfbs = sys.prepare_aux(&eaux)?;
+            let rhf_config = with_k_builder(&rhf_config, k_builder)?;
+            let df_guess =
+                crate::scf::reference_plan("run_adc2", scf_df_guess, &rhf_config, sys.mol())?;
+            let rhf = sys
+                .solve_rhf_reference(&rhf_config, &df_guess)?
+                .into_converged()?;
+            let mol = sys.mol();
+            let adc = ferric_cc::adc2::adc2_singlets_on(&dfbs, &rhf, frozen, &adc_cfg)?;
+            let reference = reference_certificate(mol, &rhf, &rhf_config, &ebasis);
+            Ok((rhf.energy, adc, reference))
+        })
+        .map_err(PyErr::from)?;
+    let certificate_data = ferric_cc::adc2::adc2_certificate(&reference, &eaux.name, frozen);
+    Ok(PyAdc2Result {
+        rhf_energy,
+        mp2_correlation_energy: adc.mp2_correlation_energy,
+        products: adc.products,
+        inner: adc,
+        certificate_data,
+    })
+}
+
 /// Register the closed-shell CC entry points (`run_ccd`, `run_ccsd`,
-/// `run_ccsd_t`, `run_eom_ccsd`) and their result classes.
+/// `run_ccsd_t`, `run_eom_ccsd`, `run_adc2`) and their result classes.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCcResult>()?;
     m.add_class::<PyEomCcsdResult>()?;
+    m.add_class::<PyAdc2Result>()?;
     m.add_function(wrap_pyfunction!(run_ccd, m)?)?;
     m.add_function(wrap_pyfunction!(run_ccsd, m)?)?;
     m.add_function(wrap_pyfunction!(run_ccsd_t, m)?)?;
-    m.add_function(wrap_pyfunction!(run_eom_ccsd, m)?)
+    m.add_function(wrap_pyfunction!(run_eom_ccsd, m)?)?;
+    m.add_function(wrap_pyfunction!(run_adc2, m)?)
 }

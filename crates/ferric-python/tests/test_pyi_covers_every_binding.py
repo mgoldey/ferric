@@ -39,7 +39,9 @@ PYI = CRATE / "python" / "ferric" / "ferric.pyi"
 # Top-level stub names that exist only for type checkers and are deliberately
 # NOT registered by the module (TypedDict return types, TypeAliases, Protocols,
 # TypeVars). Add a name here only if it has no runtime counterpart by design.
-STUB_ONLY: frozenset[str] = frozenset({"BuildInfo", "GpuDevice", "GpuStatus"})
+STUB_ONLY: frozenset[str] = frozenset(
+    {"BuildInfo", "GpuDevice", "GpuStatus", "ScfProgressEvent"}
+)
 
 
 def _split_top(body: str) -> list[str]:

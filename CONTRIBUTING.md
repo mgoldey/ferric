@@ -413,6 +413,19 @@ decisions, including optimizations that were tried and rejected.
   gate, and (if `pre-commit` is on your PATH) also installs the pre-commit
   hooks described in "Code quality" above. Install it after cloning.
 
+## Releasing
+
+A release is a `vX.Y.Z` tag (canonical PEP 440: `v0.1.0`, `v0.1.0rc13`); the
+wheels workflow stamps the version from it, so there is no version commit.
+Before tagging, give the version a dated section in `CHANGELOG.md`
+(`## [0.1.0rc13] - YYYY-MM-DD`) and move the Unreleased entries under it.
+The sdist and Linux wheel builds refuse a tag whose section is missing, empty
+or undated (`scripts/release_notes.py`), before anything is published. After
+PyPI accepts the files, the `github-release` job creates the tag's GitHub
+release; its notes open with that section, followed by the file list and the
+libint2 source links (`scripts/release-check.py notes`).
+`crates/ferric-python/tests/test_release_notes.py` pins this.
+
 ## Third-party licenses
 
 ferric itself is dual-licensed under MIT OR Apache-2.0. It links against

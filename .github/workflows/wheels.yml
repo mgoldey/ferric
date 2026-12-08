@@ -704,7 +704,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # RELEASING: push a `vX.Y.Z` tag; there is NOTHING TO COMMIT. main carries
+      # A tag must have a dated, non-empty section in CHANGELOG.md: it becomes
+      # the "Changes" part of the GitHub release (release-check writes it into
+      # notes.md). Same check as build-sdist's, so the long build stops too.
+      - name: The tag has a dated CHANGELOG.md section
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python3 scripts/release_notes.py "$GITHUB_REF_NAME" > /dev/null
+
+      # RELEASING: date the release's CHANGELOG.md section on main (the step
+      # above), then push a `vX.Y.Z` tag; there is NO VERSION TO COMMIT. main carries
       # a `.devN` placeholder version that release builds never ship. On a tag
       # build the version comes from the tag, and the guarantee that a release
       # wheel is never from a dirty or unidentified tree is built from gates
@@ -1349,6 +1357,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # A tag must have a dated, non-empty section in CHANGELOG.md: it becomes
+      # the "Changes" part of the GitHub release (release-check writes it into
+      # notes.md). Checked here, in the first seconds of the tag's run, so a
+      # tag without one fails before anything is built; publish needs this job.
+      - name: The tag has a dated CHANGELOG.md section
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python3 scripts/release_notes.py "$GITHUB_REF_NAME" > /dev/null
 
       # Same stamp as build-wheels' "Stamp the version from the tag" (that step
       # holds the rationale and the fuller verification; keep the two in step).
@@ -2443,7 +2459,14 @@ jobs:
             --platform-dir win_amd64=dist/windows-x86_64 \
             --sha256sums release-meta/SHA256SUMS \
             --build-tag "$LARGE_BUILD_TAG" --summary "$GITHUB_STEP_SUMMARY"
-          python3 scripts/release-check.py notes --version "$version" --build-tag "$LARGE_BUILD_TAG" > release-meta/notes.md
+          # On a tag the notes open with the tag's CHANGELOG.md section
+          # (the build jobs already refused a tag without one).
+          changes=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            python3 scripts/release_notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/changes.md"
+            changes=(--changes "$RUNNER_TEMP/changes.md")
+          fi
+          python3 scripts/release-check.py notes --version "$version" --build-tag "$LARGE_BUILD_TAG" "${changes[@]}" > release-meta/notes.md
           cp dist/licenses/* release-meta/
           {
             echo ""

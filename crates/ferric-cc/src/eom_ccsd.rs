@@ -275,7 +275,11 @@ fn choose_route(shape: EomShape, budget: usize) -> Result<(LadderRoute, MemoryPl
 /// Run-time einsum whose output may list its indices in any order: the
 /// contraction runs in the engine's (batch, left-free, right-free) order and
 /// is then permuted to `out`.
-fn ein(spec: &str, a: &ArrayD<f64>, b: &ArrayD<f64>) -> Result<ArrayD<f64>, FerricError> {
+pub(crate) fn ein(
+    spec: &str,
+    a: &ArrayD<f64>,
+    b: &ArrayD<f64>,
+) -> Result<ArrayD<f64>, FerricError> {
     let err = |m: String| FerricError::General(format!("EOM-CCSD einsum '{spec}': {m}"));
     let (ins, out) = spec.split_once("->").ok_or_else(|| err("no '->'".into()))?;
     let (l, r) = ins
@@ -298,7 +302,7 @@ fn ein(spec: &str, a: &ArrayD<f64>, b: &ArrayD<f64>) -> Result<ArrayD<f64>, Ferr
 }
 
 /// `x` with its axes permuted, standard layout.
-fn perm(x: &ArrayD<f64>, axes: &[usize]) -> ArrayD<f64> {
+pub(crate) fn perm(x: &ArrayD<f64>, axes: &[usize]) -> ArrayD<f64> {
     permute_to_owned(x.view().permuted_axes(IxDyn(axes)))
 }
 
@@ -315,7 +319,7 @@ fn make_tau(
 }
 
 /// `2 x − x` with the last two axes swapped.
-fn theta_of(x: &ArrayD<f64>) -> ArrayD<f64> {
+pub(crate) fn theta_of(x: &ArrayD<f64>) -> ArrayD<f64> {
     &(2.0 * x) - &perm(x, &[0, 1, 3, 2])
 }
 

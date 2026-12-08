@@ -282,10 +282,7 @@ pub(crate) fn gamma_rhf_driver(
     let op = Operator::coulomb();
     // Never read on the injected path; required by the signature.
     let bounds = SchwarzBounds::compute(op, prep)?;
-    let ctx = ParallelContext::default();
-    #[allow(clippy::too_many_arguments)]
     fn inject<'a>(
-        ctx: &ParallelContext,
         cell: &ferric_pbc::Cell,
         prep: &PreparedBasis,
         bounds: &SchwarzBounds,
@@ -303,7 +300,8 @@ pub(crate) fn gamma_rhf_driver(
             xc: None,
         };
         let op = Operator::coulomb();
-        ferric_scf::rhf::solve_rhf_injected(ctx, cell.mol(), prep, op, bounds, config, inj)
+        let ctx = ParallelContext::default();
+        ferric_scf::rhf::solve_rhf_injected(&ctx, cell.mol(), prep, op, bounds, config, inj)
     }
     let derivs_of = |scf: &ScfResult,
                      jk: pbc::DerivJk<'_>,
@@ -337,7 +335,7 @@ pub(crate) fn gamma_rhf_driver(
                 *max_bytes,
             )?;
             let (j, k) = (Box::new(eri.j_builder()), Box::new(eri.k_builder()));
-            let scf = inject(&ctx, cell, prep, &bounds, config, &hc, j, k)?;
+            let scf = inject(cell, prep, &bounds, config, &hc, j, k)?;
             timings.absorb(&eri.timings());
             let d = derivs_of(&scf, pbc::DerivJk::Dense(&eri), None)?;
             (scf, Some(eri.n_g_half()), None, d)
@@ -367,7 +365,7 @@ pub(crate) fn gamma_rhf_driver(
             let st = gdf.stats();
             let counts = (st.naux, st.naux_kept, st.n_dropped);
             let (j, k) = (Box::new(gdf.j_builder()), Box::new(gdf.k_builder()));
-            let scf = inject(&ctx, cell, prep, &bounds, config, &hc, j, k)?;
+            let scf = inject(cell, prep, &bounds, config, &hc, j, k)?;
             timings.absorb(&gdf.timings());
             let fit = ferric_pbc::RsGdfGradSource {
                 gdf: &gdf,

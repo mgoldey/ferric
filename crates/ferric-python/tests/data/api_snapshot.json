@@ -1,5 +1,47 @@
 {
  "classes": {
+  "Adc2Result": {
+   "constructor": null,
+   "members": {
+    "certificate": {
+     "kind": "attribute"
+    },
+    "excitation_energies": {
+     "kind": "attribute"
+    },
+    "mp2_correlation_energy": {
+     "kind": "attribute"
+    },
+    "newton_iterations": {
+     "kind": "attribute"
+    },
+    "products": {
+     "kind": "attribute"
+    },
+    "residuals": {
+     "kind": "attribute"
+    },
+    "rhf_energy": {
+     "kind": "attribute"
+    },
+    "singles_weight": {
+     "kind": "attribute"
+    },
+    "x1": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "k"
+      }
+     ]
+    }
+   }
+  },
   "AoIntegrals": {
    "constructor": [
     {
@@ -3756,6 +3798,14 @@
     }
    }
   },
+  "ProgressScope": {
+   "constructor": null,
+   "members": {
+    "active": {
+     "kind": "attribute"
+    }
+   }
+  },
   "QmmmOptimizeResult": {
    "constructor": null,
    "members": {
@@ -5670,6 +5720,12 @@
     "name": "result"
    }
   ],
+  "on_progress": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "callback"
+   }
+  ],
   "orbital_moments": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -5734,6 +5790,85 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
+   }
+  ],
+  "run_adc2": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "auxbasis"
+   },
+   {
+    "default": "5",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n_roots"
+   },
+   {
+    "default": "1e-06",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "conv_tol"
+   },
+   {
+    "default": "1e-08",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_tol"
+   },
+   {
+    "default": "100",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "max_iter"
+   },
+   {
+    "default": "30",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "max_newton"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "max_space"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "frozen_core"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "k_builder"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_max_iter"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_energy_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
    }
   ],
   "run_aimd": [

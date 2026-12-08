@@ -13,6 +13,8 @@ ferric-integrals = { path = "../ferric-integrals" }
 ferric-scf = { path = "../ferric-scf" }
 ferric-mp2 = { path = "../ferric-mp2" }
 ferric-tensors = { path = "../ferric-tensors" }
+# The symmetric block Davidson of TDA-TDDFT, reused by ADC(2).
+ferric-tddft = { path = "../ferric-tddft" }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 rayon = { workspace = true }

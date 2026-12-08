@@ -267,9 +267,11 @@ const RECORDED: &[(&str, &str, usize, &[u64])] = &[
     ),
 ];
 
-/// Energies may differ from the capture box by GEMM rounding; 1e-12 Ha is six
-/// orders below `e_conv` and about 1e3 times the measured 1.1e-15 Ha spread.
-const TRACE_BAND: f64 = 1e-12;
+/// Energies may differ from the capture box by GEMM rounding, which the
+/// optimizer amplifies step by step: 1.1e-15 Ha on the capture box, 1.25e-12 Ha
+/// at ethane's evaluation 33 on a CI runner. 1e-10 Ha is four orders below
+/// `e_conv`.
+const TRACE_BAND: f64 = 1e-10;
 
 #[test]
 fn simple_hessian_and_fixed_trust_reproduce_the_recorded_trajectories() {

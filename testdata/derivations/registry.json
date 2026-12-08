@@ -923,6 +923,9 @@
     "py:run_omega_ri": [
       "omega-ri",
       "omega-ri-cdd-mp2"
+    ],
+    "py:run_adc2": [
+      "adc2"
     ]
   },
   "methods": {
@@ -1855,6 +1858,15 @@
       ],
       "scripts": [
         "scripts/fno_mp2_sympy.py"
+      ]
+    },
+    "adc2": {
+      "book": [
+        "book/src/16-coupled-cluster/10-adc2.md#adc2-equations",
+        "book/src/16-coupled-cluster/10-adc2.md#adc2-folding"
+      ],
+      "scripts": [
+        "scripts/cc_adc2_singlets_sympy.py"
       ]
     }
   },
