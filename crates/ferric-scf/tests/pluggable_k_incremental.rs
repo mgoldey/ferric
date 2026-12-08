@@ -5,7 +5,7 @@
 //! (every iteration a full build: the pre-ΔD route bit for bit) and `=1`
 //! (ΔD on the shared schedule). K is linear in D, so the converged energy
 //! must agree within 1e-9 Ha and the iteration count within one. A liveness
-//! check (the two energies are NOT bitwise equal) guards against a gate that
+//! check (the two runs are NOT bitwise equal in energy and density) guards against a gate that
 //! silently leaves the increment off, under which both arms are the same run.
 //!
 //! COSX is never fed ΔD (`KBuilder::incremental_exact` is false for it: at
@@ -118,9 +118,16 @@ fn check(label: &str, (full, incr): (ScfResult, ScfResult)) {
         incr.iterations,
         full.iterations
     );
-    assert_ne!(
-        incr.energy.to_bits(),
-        full.energy.to_bits(),
+    // Liveness over the energy AND the density: two energies can share their
+    // last bit by chance (a CI runner returned dE = 0 for UHF LinK CH3 where
+    // this box gives 6e-14), but not every density element as well.
+    let same_density = incr
+        .density_total
+        .iter()
+        .zip(full.density_total.iter())
+        .all(|(a, b)| a.to_bits() == b.to_bits());
+    assert!(
+        incr.energy.to_bits() != full.energy.to_bits() || !same_density,
         "{label}: the two arms are bitwise equal, so the ΔD build never ran"
     );
 }
