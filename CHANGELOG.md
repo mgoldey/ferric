@@ -13,10 +13,146 @@ the files only.
 
 ## [Unreleased]
 
+## [0.1.0rc13] - 2026-12-08
+
+Everything merged since 0.1.0rc12 (2026-11-16), by pull request.
+
+### Added
+
+- **Molecular dynamics.** Ab initio (AIMD) and force-field (FFMD) dynamics
+  (#672).
+- **Excited states.** ADC(2) (#764). TDDFT in fixed point charges and in
+  IEF-PCM (linear-response PCM), state character analysis, and SRSH-PBE
+  (#756, #758).
+- **RPA with exchange.** SOSEX, RPAx-I, RPAx-II, RPAX2, SO1 and SO2 in
+  `ferric-rpa` (#763).
+- **ω-RI fits.** ω-RI-MP2, ω-RI-CDD-(SOS-)MP2 and ω-RI RPA (#688).
+- **Coupled cluster.** Opt-in frozen natural orbitals for CCSD(T) with a
+  ΔMP2 correction (#735).
+- **Local correlation.** Local OP-MP3 on the local-MP2 maps (#674). MPI for
+  the integral-direct local MP2 (#712).
+- **Attenuated MP2 gradients.** Analytic gradients, `optimize` and
+  `frequencies` for terfc-attenuated RI-MP2 (closed and open shell) and
+  SCS-MP2(2terfc) (#669).
+- **Periodic systems.** Cell relaxation driven by the analytic stress
+  (`[optimize] cell`, #733). Gamma-point stress in the CLI (#728).
+  Derivatives for range-separated hybrids, open-shell TPSS, wB97X, ROKS
+  meta-GGA and hybrid meta-GGAs (SCAN0, TPSSh), plus LC-TMLYP, and M06-2X
+  and r2SCAN0 energies (#729, #732). k-point ROKS meta-GGA force and stress,
+  and the k-MP2 q=0 head (#679).
+- **MPI.** SCF, KS-DFT, RI-MP2 and local MP2 distributed over ranks (#726).
+- **GPU.** SCF on NVIDIA cuEST: `[gpu] backend = "cuest"` for RHF, UHF, RKS
+  and UKS energies, validated on an RTX 3080 Ti (#720, #723).
+- **Python method-development layer.** Solvers, tensor contraction,
+  `ferric.mo`, streamed density fitting, general J/K, compiled tensor
+  programs and MPI (#727).
+- **Python bindings.** X2C correlated drivers, wB97X-L-V, more result
+  getters and shipped type stubs (#721). An in-process SCF progress hook,
+  `ferric.on_progress` (#761). `ferric.mlip` training-data export (#675). A
+  QCSchema properties driver, with `calcinfo_nbasis` for every method
+  (#678). An exception hierarchy rooted in the existing classes (#700).
+- **Reference files.** `[scf] save_reference` / `read_reference` for the
+  correlated reference SCF (#711), from Python too (#713). The keywords are
+  also wired on `run_tddft`, `run_u_gw`, `run_omega_ri` and `run_gw` with a
+  KS reference (#762).
+- **SCF options.** `[scf] jk_digest`, a bra-pair-local digest for the direct
+  J/K builders (#717, #718), and `[scf] gc_kernel`, a shared-primitive
+  kernel for generally contracted shells (#719).
+
 ### Changed
 
+- **CASSCF follows instabilities by default** (`[cas] stability = "follow"`;
+  `check` and `off` opt out). It costs 1.1x to 6x the unchecked time, and up
+  to 18x when a saddle is followed (#762).
+- **The memory budget is the pool.** An SCF under a budget that is too small
+  refuses first with a typed error. When the pool cannot hold a tensor's
+  in-core tier, the run takes the smaller tier (packed or spilled) and
+  proceeds (#762).
+- **Pair-major RI-JK is the default**, and exact J/K runs pre-stage a
+  density-fitted guess (#722). Geometry drivers pre-stage it too; LinK
+  builds incremental density-difference exchange; `gc_kernel` defaults to
+  `auto` (#762).
+- **Local MP2 defaults.** The in-core Fock screen and λ-Boys localization
+  are on by default (#670, #671). The integral-direct path is aux-major by
+  default, batches its pair fits and skips pairs provably for attenuated
+  operators (#716).
+- **`run_tddft(solvent=..., read_reference=...)` together is refused**
+  (#762). `[cosmo]` under `tda` / `tddft` is refused (#757). A PCM response
+  on a reference converged in a different solvent is refused; the SCF result
+  records its solvent (#759).
+- **The pure-functional k-point force builds only the q=0 fit class**
+  (#762).
+- **Wheels.** One abi3 wheel per platform and variant, smoke-tested on
+  CPython 3.10 to 3.13 (#677). The PyPI wheel is back under the 100 MiB cap
+  (#715).
+- **Result and input classes are frozen**, SCF results are shared rather
+  than copied, and serialization has an explicit schema (#697, #702).
+- **One SCF options lowering** serves the CLI and every Python SCF entry
+  point, which closes keyword drift between them (#676, #681, #690).
+- **CLI run functions return errors**; the process exits only at the top
+  (#698).
 - **A GitHub release carries the tag's changelog section.** The release
   notes gain a "Changes" part, taken from this file by
   `scripts/release_notes.py`, ahead of the file list and the libint2 source
   links. The sdist and Linux wheel builds run the same script first on a tag,
-  so a release with no dated section fails before anything is published.
+  so a release with no dated section fails before anything is published
+  (#765).
+
+### Performance
+
+Same box, before and after (#762 unless a number names another pull
+request):
+
+| Case | Before | After |
+|---|---|---|
+| UHF Newton + stability | 64.1 s | 10.7 s |
+| G0W0 | 5.43 s | 1.51 s |
+| LinK, C12/cc-pVDZ | 87.6 s | 34.7 s |
+| CAM-B3LYP at 1.24 GiB, C12 | 103 to 140 s | 18.5 s |
+| Gamma-point PBE, water | 2.4 s | 0.7 s |
+| k-point PBE cell-relax step, 2x2x2 | 147.5 s | 58.9 s |
+| COSMO, butane RHF | 48.7 to 51.5 s | 2.96 to 3.12 s |
+| Thole embedding, water + 300 sites | 3.19 to 3.38 s | 1.45 to 1.56 s |
+| Open-shell TDDFT, hexyl TDA PBE | 60.7 to 65.6 s | 7.6 to 13.1 s |
+| RI-MP2 gradient, octane | 37.3 to 45.0 s | 24.7 to 25.7 s |
+| CASSCF(8,8) water, 6 threads | 13.3 to 13.9 s | 2.18 to 2.25 s |
+
+- Direct J/K rotates generally contracted columns: 2.2x to 2.4x per build
+  on cc-pVXZ (#709), extended to response, stability, CPHF and gradients
+  (#714).
+- DF-K dresses with a certified Cholesky factor of the metric (#705).
+- A term-list kernel for the terf / terfc three-centre integrals and their
+  derivatives (#669).
+- The KS gradient screens exact zeros of the Becke weight derivative (#707).
+
+### Fixed
+
+- **Python correlated drivers did not apply the basis set's ECP**, which
+  gave wrong answers on ECP elements (#682). Hirshfeld and MBD on ECP atoms
+  are fixed too (#696).
+- **terf long-range integrals** (#670).
+- **EDIIS** -1/4 factor and the Thole same-molecule exclusion are corrected
+  (#683).
+- **A NaN in local correlation** (#674), and a Schwarz cut that was wrong
+  for diffuse basis sets in integral-direct local MP2 (#716).
+- **Property bindings panicked** on mismatched results (#696).
+- **The DF memory tier was admitted on the budget alone** and then refused
+  by the pool, which could leave a free-atom guess block zero under a tiny
+  budget. Direct J/K admission was not monotone in the pool size (#762).
+- **The DF gradient used an explicit inverse of the metric**, which made
+  finite-difference Hessians 100x worse; it is now a triangular solve
+  (#762).
+- **Grid evaluators panicked on shells above g** (#762).
+- **CASSCF from a symmetric start** returned a saddle or the minimum
+  depending on round-off (#762).
+- **Four MPI hazards** where one rank could fail before a collective call
+  (Hessian, CPHF block, frequencies, Python multi-density J/K) (#762).
+- **Run logs were truncated on rerun**, NPZ and cube exports were not
+  atomic, and `FERRIC_DF_LAYOUT` was missing from the SCF checkpoint
+  identity (#762).
+- **Memory under- and over-charges** in RPA, GW, properties, dispersion,
+  local MP2 and the RI-MP2 gradient (#706, #762), and a DFT heap-budget
+  error (#722).
+- **A fitted functional's parameters were dropped on an omega override**
+  (#757).
+- **The release PDF of the book builds** (#668).
