@@ -345,10 +345,14 @@ def stream_ov(
             store[:, i0:i1, :] = b
             bounds.append((i0, i1))
         store.flush()
+        # Windows refuses to rename a file that still has a mapping open
+        # (WinError 32), so drop the mapping, rename, and map the final file.
+        store = None
         _fsync_path(partial)
         os.replace(partial, final)
+        store = np.load(final, mmap_mode="r+")
     except BaseException:
-        del store
+        store = None
         partial.unlink(missing_ok=True)
         raise
     plan = {
