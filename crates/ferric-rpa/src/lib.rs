@@ -50,6 +50,8 @@ pub mod dlpno_rpa;
 pub mod energy;
 
 pub mod energy_route;
+/// RPA variants with exchange (SOSEX, RPAx-I/II, RPAX2, Szabo-Ostlund), dense reference route.
+pub mod exchange_variants;
 /// RPA nuclear gradient via finite-difference.
 pub mod gradient;
 /// Analytic closed-shell RI-dRPA nuclear gradient (Z-vector relaxed densities).
@@ -112,6 +114,10 @@ pub use config::{Chi0Backend, Chi0Sparsity, Eigensolver, PdepRpaConfig};
 pub use dispersion::{
     casimir_polder_c6, pdep_dynamic_polarizability, ts_dynamic_polarizability, C6Result,
     DispersionPartition, DynamicPolarizability,
+};
+pub use exchange_variants::{
+    run_rpa_variants, ChannelStability, RingProblem, RpaVariant, RpaVariantsConfig,
+    RpaVariantsResult, VariantOutcome,
 };
 pub use screen::{build_screened_bov, build_screened_bov_boys, ScreenedBov};
 
