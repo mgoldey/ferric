@@ -319,11 +319,11 @@ pub(crate) fn pass_block_bytes_upper_bound(nao: usize, naux: usize, budget_bytes
 /// beside it gets the tensor back first (dropped, so the pass recomputes and
 /// reserves its block itself, exactly as without it); otherwise this is the
 /// hard reservation it always was. Returns whether the block is covered.
-fn charge_intermediates(
+fn charge_intermediates<'s>(
     bytes: usize,
     unpack_block: usize,
-    raw: Option<KeptRaw>,
-) -> Result<(ferric_core::memory::pool::Reservation, Option<KeptRaw>), FerricError> {
+    raw: Option<RawRead<'s>>,
+) -> Result<(ferric_core::memory::pool::Reservation, Option<RawRead<'s>>), FerricError> {
     const LABEL: &str = "DF-JK gradient metric + exchange intermediates";
     if let Some(kept) = raw {
         let with_block = bytes.saturating_add(unpack_block);
@@ -332,7 +332,7 @@ fn charge_intermediates(
         }
         drop(kept);
         crate::raw_handoff::note(
-            "kept tensor dropped: the pool cannot hold the gradient intermediates beside it",
+            "kept tensor not read: the pool cannot hold the gradient intermediates beside it",
         );
     }
     Ok((
@@ -341,11 +341,172 @@ fn charge_intermediates(
     ))
 }
 
+/// The raw `(P|μν)` a gradient pass reads instead of recomputing it: a
+/// tensor the SCF kept ([`crate::raw_handoff`], owned and freed with the
+/// pass), or one a live RI-J builder holds (borrowed: the J/K response of a
+/// correlated gradient, [`crate::response_jk`]). Either holds exactly the
+/// `eri3_block` values for the pass's bases and operator.
+// One short-lived value per gradient pass; boxing would add an allocation
+// at every construction site for no gain.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum RawRead<'a> {
+    Kept(KeptRaw),
+    Held(&'a ThreeIndexSource),
+}
+
+impl RawRead<'_> {
+    fn source(&self) -> &ThreeIndexSource {
+        match self {
+            RawRead::Kept(k) => k.source(),
+            RawRead::Held(s) => s,
+        }
+    }
+}
+
 thread_local! {
     /// `eri3_block` calls made by `dfg:3c-pass` on this thread (test observable).
     static DFG_3C_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Metric `eigh`s computed by the DF-K gradient on this thread (test observable).
     static DFG_METRIC_EIGHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// DF-K gradient passes that took the full-rank Cholesky route on this
+    /// thread (test observable).
+    static DFG_CHOLESKY_ROUTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test override: build the DF-K metric weights in the eigenbasis even
+    /// when no mode is dropped (the reference the Cholesky route is checked
+    /// against).
+    static DFG_FORCE_EIGEN_ROUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test hook: solve the full-rank route's `V Γ = L` with the replaced
+    /// `dpotrs` schedule (`CholeskyFactor::solve_by_dpotrs`), the oracle of
+    /// the in-place blocked solve.
+    static DFG_DPOTRS_SOLVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Metric `eigh`s the DF-K gradient skipped on this thread because the
+    /// shifted Cholesky test certified the metric (test observable).
+    static DFG_METRIC_CERTIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many DF-K gradient passes took the full-rank Cholesky route on this
+/// thread so far. Test hook.
+#[doc(hidden)]
+pub fn dfg_cholesky_routes_for_test() -> usize {
+    DFG_CHOLESKY_ROUTES.with(std::cell::Cell::get)
+}
+
+/// Run `f` with every DF-K gradient pass on this thread building its metric
+/// weights in the eigenbasis (the route kept for dropped modes), whether or
+/// not a mode is dropped. Test hook: the reference of the Cholesky route.
+#[doc(hidden)]
+pub fn with_dfg_eigen_route_for_test<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DFG_FORCE_EIGEN_ROUTE.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(DFG_FORCE_EIGEN_ROUTE.with(|c| c.replace(true)));
+    f()
+}
+
+fn dfg_force_eigen_route() -> bool {
+    DFG_FORCE_EIGEN_ROUTE.with(std::cell::Cell::get)
+}
+
+/// Run `f` with the full-rank route's metric solve done by the replaced
+/// `dpotrs` schedule (a transposed copy, `dpotrs_` at the serial-section BLAS
+/// count, a copy back) on this thread: the oracle the in-place blocked solve
+/// is tested against. Test hook.
+#[doc(hidden)]
+pub fn with_dfg_dpotrs_solve_for_test<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DFG_DPOTRS_SOLVE.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(DFG_DPOTRS_SOLVE.with(|c| c.replace(true)));
+    f()
+}
+
+/// Does every eigenvalue of `v` lie at or above [`DFK_GRADIENT_NOISE_FLOOR`],
+/// so that the gradient drops no metric mode, decided without `eigh`?
+///
+/// The energy's cut never exceeds `LINDEP_CUT_WINDOW · DFK_LINDEP_THRESH`
+/// (1e-8, `crate::df_k::metric_lindep_cut`), so the gradient's own floor
+/// `τ_g = max(cut, 1e-7)` is always `1e-7`. By Sylvester's law of inertia
+/// `V − sI` is positive definite iff `λ_min(V) > s`; `dpotrf` succeeding on
+/// it shows that for `V − sI + E` with `‖E‖ ≲ c · n · ε · ‖V‖`. With
+/// `s = crate::df_k::certified_eigenvalue_floor(τ_g, n, ‖V‖_∞)` (the factor-2,
+/// `(100 + n) ε ‖V‖_∞` margin of DF-K's own Cholesky certificate) a success
+/// implies `λ_min ≥ τ_g` far outside that rounding. A metric with a mode in
+/// `[τ_g, s)` fails the test and takes `eigh` as before (only slower).
+/// MEASURED cost: one `dpotrf` (`n³/3` flops) against `dsyevd`.
+pub(crate) fn gradient_metric_full_rank(v: &Array2<f64>) -> bool {
+    const _: () = assert!(
+        crate::df_k::LINDEP_CUT_WINDOW * crate::df_k::DFK_LINDEP_THRESH <= DFK_GRADIENT_NOISE_FLOOR
+    );
+    let n = v.nrows();
+    let v_inf = v
+        .rows()
+        .into_iter()
+        .map(|r| r.iter().map(|x| x.abs()).sum::<f64>())
+        .fold(0.0f64, f64::max);
+    if !v_inf.is_finite() || n == 0 {
+        return false;
+    }
+    let shift = crate::df_k::certified_eigenvalue_floor(DFK_GRADIENT_NOISE_FLOOR, n, v_inf);
+    let mut shifted = v.clone();
+    for k in 0..n {
+        shifted[(k, k)] -= shift;
+    }
+    with_blas_threads(opt_in_blas_threads(), || {
+        shifted.factorizec(UPLO::Lower).is_ok()
+    })
+}
+
+/// Metric `eigh`s skipped because [`gradient_metric_full_rank`] certified
+/// the metric on this thread (test observable).
+#[doc(hidden)]
+pub fn dfg_metric_certified_for_test() -> usize {
+    DFG_METRIC_CERTIFIED.with(std::cell::Cell::get)
+}
+
+/// `S += α A Aᵀ` for a row-major `(n, k)` `A`, on the LOWER triangle of the
+/// row-major `(n, n)` `s` (the upper triangle is not written), by one `dsyrk`
+/// at the serial-section BLAS thread count.
+fn syrk_lower_accumulate(alpha: f64, a: &Array2<f64>, s: &mut Array2<f64>) {
+    // A row-major (n, k) buffer is the column-major (k, n) matrix Aᵀ, lda = k.
+    // dsyrk 'T' on it forms (Aᵀ)ᵀ Aᵀ = A Aᵀ.
+    let (n, k) = a.dim();
+    assert_eq!(s.dim(), (n, n), "syrk_lower_accumulate: output shape");
+    if n == 0 || k == 0 {
+        return;
+    }
+    let a = a.as_standard_layout();
+    let a_slice = a.as_slice().expect("standard layout is contiguous");
+    let s_slice = s
+        .as_slice_mut()
+        .expect("syrk_lower_accumulate: output must be row-major contiguous");
+    let (n_i, k_i, lda) = (n as i32, k as i32, k as i32);
+    let beta = 1.0f64;
+    // Column-major 'U' of C is its row-major lower triangle.
+    with_blas_threads(opt_in_blas_threads(), || {
+        // SAFETY: `a_slice` holds n·k f64 (column-major k × n, lda = k);
+        // `s_slice` holds n·n (ldc = n); no aliasing; every dimension fits
+        // i32 for any auxiliary basis and exchange rank (naux, m² < 2³¹).
+        unsafe {
+            ferric_core::blas_ffi::dsyrk_(
+                c"U".as_ptr().cast::<u8>(),
+                c"T".as_ptr().cast::<u8>(),
+                &n_i,
+                &k_i,
+                &alpha,
+                a_slice.as_ptr(),
+                &lda,
+                &beta,
+                s_slice.as_mut_ptr(),
+                &n_i,
+            );
+        }
+    });
 }
 
 /// How many auxiliary-metric `eigh`s the DF-K gradient has computed on this
@@ -644,7 +805,43 @@ pub fn df_jk_gradient_with_raw(
         k_channels,
         budget_bytes,
         j_precision,
-        raw,
+        raw.map(RawRead::Kept),
+    )
+}
+
+/// [`df_jk_gradient_at_precision`] reading the raw `(P|μν)` from `held`, the
+/// f64 tensor a live RI-J builder on `obs`/`dfbs`/`op` holds (the caller
+/// vouches for the bases and operator; the shape, full aux range and f64
+/// storage are checked here and anything else is recomputed). The result
+/// equals the recomputed gradient to rounding, as for
+/// [`df_jk_gradient_with_raw`].
+pub(crate) fn df_jk_gradient_reading(
+    natoms: usize,
+    (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
+    j_density: Option<&Array2<f64>>,
+    k_channels: &[DfKChannel<'_>],
+    budget_bytes: usize,
+    j_precision: RiJPrecision,
+    held: Option<&ThreeIndexSource>,
+) -> Result<Array2<f64>, FerricError> {
+    let held = held.filter(|s| {
+        let ok = s.kept_f64_bytes().is_some()
+            && s.nao() == obs.nbasis()
+            && s.naux() == dfbs.nbasis()
+            && s.band() == (0, dfbs.nbasis());
+        if !ok {
+            crate::raw_handoff::note("held RI-J tensor not read (shape or storage): recomputing");
+        }
+        ok
+    });
+    df_jk_gradient_core(
+        natoms,
+        (obs, dfbs, op),
+        j_density,
+        k_channels,
+        budget_bytes,
+        j_precision,
+        held.map(RawRead::Held),
     )
 }
 
@@ -657,7 +854,7 @@ fn df_jk_gradient_core(
     k_channels: &[DfKChannel<'_>],
     budget_bytes: usize,
     j_precision: RiJPrecision,
-    raw: Option<KeptRaw>,
+    raw: Option<RawRead<'_>>,
 ) -> Result<Array2<f64>, FerricError> {
     let naux = dfbs.nbasis();
     let mut grad = Array2::<f64>::zeros((natoms, 3));
@@ -733,7 +930,7 @@ fn df_jk_gradient_core(
         j_density.map(|d| (d, j_precision == RiJPrecision::F32)),
         &factors,
         budget_bytes,
-        raw.as_ref().map(KeptRaw::source),
+        raw.as_ref().map(RawRead::source),
     )?;
     drop(raw);
     t_st.end();
@@ -778,55 +975,147 @@ fn df_jk_gradient_core(
         // (`v_inv_sqrt_lindep`); a geometry task keeps that `eigh` for here
         // (`kept_metric` above), used only when `v` is bit-identical to the
         // matrix it decomposed.
+        //
+        // Without a kept `eigh`, a metric the shifted Cholesky test certifies
+        // full rank (`gradient_metric_full_rank`, under the same gate DF-K
+        // uses for its own Cholesky route) needs no `eigh` at all: every mode
+        // is kept by both the energy and the gradient, so the route below is
+        // the full-rank one.
         let t_e = ferric_core::timing::Stage::start("dfg:metric-eigh");
-        let (lam, u) = match kept_metric.and_then(|k| k.accept(dfbs, &v)) {
-            Some(kept) => kept,
-            None => {
-                DFG_METRIC_EIGHS.with(|c| c.set(c.get() + 1));
-                with_blas_threads(opt_in_blas_threads(), || {
-                    ferric_core::linalg::eigh_dc(&v, ferric_core::linalg::Uplo::Upper)
-                })
-                .map_err(|e| FerricError::Lapack(format!("DF-K gradient: V eigh failed: {e}")))?
+        let compute_eigh = || {
+            DFG_METRIC_EIGHS.with(|c| c.set(c.get() + 1));
+            with_blas_threads(opt_in_blas_threads(), || {
+                ferric_core::linalg::eigh_dc(&v, ferric_core::linalg::Uplo::Upper)
+            })
+            .map_err(|e| FerricError::Lapack(format!("DF-K gradient: V eigh failed: {e}")))
+        };
+        let eig = match kept_metric.and_then(|k| k.accept(dfbs, &v)) {
+            Some(kept) => Some(kept),
+            None if !dfg_force_eigen_route()
+                && crate::df_k::gradient_may_skip_metric_eigh(op)
+                && gradient_metric_full_rank(&v) =>
+            {
+                DFG_METRIC_CERTIFIED.with(|c| c.set(c.get() + 1));
+                None
             }
+            None => Some(compute_eigh()?),
         };
         t_e.end();
         let t_e = ferric_core::timing::Stage::start("dfg:metric-gemms");
-        // The energy's cut, by the rule DfK applies (`metric_lindep_cut`).
-        let cut_e = metric_lindep_cut(&lam);
-        let tau_g = cut_e.cut.max(DFK_GRADIENT_NOISE_FLOOR);
-        let keep_e: Vec<bool> = lam.iter().map(|&l| cut_e.keeps(l)).collect();
-        let keep_g: Vec<bool> = lam.iter().map(|&l| l >= tau_g).collect();
-
-        // These four products are O(naux² m²) and O(naux³) (~76 GFLOP for a
-        // 28-atom def2-SVP hybrid) and run outside any rayon region, so they
-        // are column-blocked over the rayon pool (`par_gemm`), one-thread BLAS
-        // per block.
-        let mut y_t = Array2::<f64>::zeros((naux, naux));
-        let mut band_energy = 0.0f64;
-        for ((_, alpha), l) in factors.iter().zip(ls.drain(..)) {
-            // Lt = Uᵀ L: the fitted integrals in the metric eigenbasis.
-            let mut lt = Array2::<f64>::zeros(l.dim());
-            par_gemm(1.0, &u.t(), &l.view(), 0.0, &mut lt);
-            drop(l);
+        // No mode dropped (every w_k = 1/λ_k, every F_kl = −1/(λ_k λ_l)):
+        // the eigenbasis route below forms Γ = U Λ⁻¹ Uᵀ L = V⁻¹ L and
+        // H_K = U (F ∘ Ỹ) Uᵀ = −Σ α Γ Γᵀ. Solving V Γ = L with a Cholesky
+        // factor is two TRSMs and one SYRK per channel, instead of three
+        // GEMMs per channel and two naux³ products. SOLVE, never multiply by
+        // an explicit V⁻¹: that rounds to ~κ(V) ε |V⁻¹| |L| (L lies in the
+        // large metric modes), noise that does not vary smoothly with the
+        // geometry. MEASURED 2026-12-06: the explicit inverse moved the CH2 /
+        // NH2 STO-3G def2-universal-jkfit UHF gradients by 6e-11 (κ ≈ 3e7)
+        // and the own-gradient FD Hessians by 5e-8 (df_hessian_uhf); the
+        // solve agrees with the eigenbasis route to 1e-14.
+        let keeps_every_mode = match &eig {
+            None => true,
+            Some((lam, _)) => {
+                let tau_g = metric_lindep_cut(lam).cut.max(DFK_GRADIENT_NOISE_FLOOR);
+                lam.iter().all(|&l| l >= tau_g)
+            }
+        };
+        let t_f = ferric_core::timing::Stage::start("dfg:metric-chol-factor");
+        let full_rank_factor = if keeps_every_mode && !dfg_force_eigen_route() {
+            with_blas_threads(opt_in_blas_threads(), || {
+                ferric_core::linalg::CholeskyFactor::new(&v)
+            })
+            .ok()
+        } else {
+            None
+        };
+        t_f.end();
+        if let Some(chol) = full_rank_factor {
+            DFG_CHOLESKY_ROUTES.with(|c| c.set(c.get() + 1));
+            let mut s = Array2::<f64>::zeros((naux, naux));
+            for ((_, alpha), l) in factors.iter().zip(ls.drain(..)) {
+                if ferric_core::timing::enabled() {
+                    eprintln!(
+                        "[timing] dfg:metric-solve dims naux {} rhs {} channels {} serial-blas {}",
+                        l.nrows(),
+                        l.ncols(),
+                        factors.len(),
+                        with_blas_threads(opt_in_blas_threads(), || {
+                            ferric_core::blas_threads::current_blas_threads()
+                        })
+                    );
+                }
+                let t_s = ferric_core::timing::Stage::start("dfg:metric-solve");
+                // Γ = V⁻¹ L, overwriting L (blocked dtrsm on the rayon pool).
+                let gam = if DFG_DPOTRS_SOLVE.with(std::cell::Cell::get) {
+                    with_blas_threads(opt_in_blas_threads(), || chol.solve_by_dpotrs(l))
+                } else {
+                    let mut gam = l;
+                    chol.solve_in_place(gam.view_mut()).map(|()| gam)
+                }
+                .map_err(|e| {
+                    FerricError::Lapack(format!("DF-K gradient: metric solve failed: {e}"))
+                })?;
+                t_s.end();
+                // S += α Γ Γᵀ (lower triangle).
+                let t_s = ferric_core::timing::Stage::start("dfg:metric-syrk");
+                syrk_lower_accumulate(*alpha, &gam, &mut s);
+                t_s.end();
+                gammas.push(gam);
+            }
             for k in 0..naux {
-                if keep_e[k] && !keep_g[k] {
-                    band_energy += alpha * lt.row(k).iter().map(|v| v * v).sum::<f64>() / lam[k];
+                for l in 0..=k {
+                    h2[(k, l)] -= s[(k, l)];
+                    if l != k {
+                        h2[(l, k)] -= s[(k, l)];
+                    }
                 }
             }
-            // Ỹ += α Lt Ltᵀ
-            par_gemm(*alpha, &lt.view(), &lt.t(), 1.0, &mut y_t);
-            // Γ = U diag(w) Lt, w_k = 1/λ_k on gradient-kept modes, else 0.
-            let mut wlt = lt;
-            for k in 0..naux {
-                let w = if keep_g[k] { 1.0 / lam[k] } else { 0.0 };
-                wlt.row_mut(k).mapv_inplace(|v| v * w);
+            t_e.end();
+        } else {
+            // A certified metric whose plain Cholesky `dpotrf` then failed
+            // (not reached in practice: `V` is more definite than the shifted
+            // matrix that factored) still gets its `eigh`.
+            let (lam, u) = match eig {
+                Some(e) => e,
+                None => compute_eigh()?,
+            };
+            // The energy's cut, by the rule DfK applies (`metric_lindep_cut`).
+            let cut_e = metric_lindep_cut(&lam);
+            let tau_g = cut_e.cut.max(DFK_GRADIENT_NOISE_FLOOR);
+            let keep_e: Vec<bool> = lam.iter().map(|&l| cut_e.keeps(l)).collect();
+            let keep_g: Vec<bool> = lam.iter().map(|&l| l >= tau_g).collect();
+            // These four products are O(naux² m²) and O(naux³) (~76 GFLOP for a
+            // 28-atom def2-SVP hybrid) and run outside any rayon region, so they
+            // are column-blocked over the rayon pool (`par_gemm`), one-thread BLAS
+            // per block.
+            let mut y_t = Array2::<f64>::zeros((naux, naux));
+            let mut band_energy = 0.0f64;
+            for ((_, alpha), l) in factors.iter().zip(ls.drain(..)) {
+                // Lt = Uᵀ L: the fitted integrals in the metric eigenbasis.
+                let mut lt = Array2::<f64>::zeros(l.dim());
+                par_gemm(1.0, &u.t(), &l.view(), 0.0, &mut lt);
+                drop(l);
+                for k in 0..naux {
+                    if keep_e[k] && !keep_g[k] {
+                        band_energy +=
+                            alpha * lt.row(k).iter().map(|v| v * v).sum::<f64>() / lam[k];
+                    }
+                }
+                // Ỹ += α Lt Ltᵀ
+                par_gemm(*alpha, &lt.view(), &lt.t(), 1.0, &mut y_t);
+                // Γ = U diag(w) Lt, w_k = 1/λ_k on gradient-kept modes, else 0.
+                let mut wlt = lt;
+                for k in 0..naux {
+                    let w = if keep_g[k] { 1.0 / lam[k] } else { 0.0 };
+                    wlt.row_mut(k).mapv_inplace(|v| v * w);
+                }
+                let mut gam = Array2::<f64>::zeros(wlt.dim());
+                par_gemm(1.0, &u.view(), &wlt.view(), 0.0, &mut gam);
+                gammas.push(gam);
             }
-            let mut gam = Array2::<f64>::zeros(wlt.dim());
-            par_gemm(1.0, &u.view(), &wlt.view(), 0.0, &mut gam);
-            gammas.push(gam);
-        }
-        if band_energy.abs() > NOISE_BAND_ENERGY_WARN {
-            eprintln!(
+            if band_energy.abs() > NOISE_BAND_ENERGY_WARN {
+                eprintln!(
                 "[ferric] warning: DF-K gradient: {band_energy:.3e} Ha of fitted exchange sits in \
                  auxiliary-metric modes with eigenvalue in [{:.2e}, \
                  {DFK_GRADIENT_NOISE_FLOOR:.0e}); the gradient treats them as dropped, so it \
@@ -834,20 +1123,21 @@ fn df_jk_gradient_core(
                  band",
                 cut_e.cut
             );
-        }
-        // H_K = U (F ∘ Ỹ) Uᵀ
-        for k in 0..naux {
-            for l in 0..naux {
-                y_t[(k, l)] *=
-                    truncated_inverse_divided_difference(lam[k], keep_g[k], lam[l], keep_g[l]);
             }
+            // H_K = U (F ∘ Ỹ) Uᵀ
+            for k in 0..naux {
+                for l in 0..naux {
+                    y_t[(k, l)] *=
+                        truncated_inverse_divided_difference(lam[k], keep_g[k], lam[l], keep_g[l]);
+                }
+            }
+            let mut uy = Array2::<f64>::zeros((naux, naux));
+            par_gemm(1.0, &u.view(), &y_t.view(), 0.0, &mut uy);
+            drop(y_t);
+            // h2 += (U F̃) Uᵀ, accumulated in place.
+            par_gemm(1.0, &uy.view(), &u.t(), 1.0, &mut h2);
+            t_e.end();
         }
-        let mut uy = Array2::<f64>::zeros((naux, naux));
-        par_gemm(1.0, &u.view(), &y_t.view(), 0.0, &mut uy);
-        drop(y_t);
-        // h2 += (U F̃) Uᵀ, accumulated in place.
-        par_gemm(1.0, &uy.view(), &u.t(), 1.0, &mut h2);
-        t_e.end();
     }
 
     t_st.end();
@@ -867,12 +1157,12 @@ fn df_jk_gradient_core(
     let t_st = ferric_core::timing::Stage::start("dfg:2c-deriv-pass");
 
     // ---- two-centre metric derivative pass ----
-    Engine::new_2center_deriv(op, dfbs, 1e-14)?;
+    Engine::new_2center_deriv(op, dfbs, ferric_integrals::engine_pool::DF_ERI_PRECISION)?;
     let partials: Vec<Array2<f64>> = (0..nsh_df)
         .into_par_iter()
         .map_init(
             || {
-                Engine::new_2center_deriv(op, dfbs, 1e-14)
+                Engine::new_2center_deriv(op, dfbs, ferric_integrals::engine_pool::DF_ERI_PRECISION)
                     .expect("2-center deriv engine (pre-validated)")
             },
             |eng, sp| {
@@ -1179,6 +1469,48 @@ mod tests {
     fn density_factor_rejects_indefinite_matrix() {
         let d = ndarray::array![[1.0, 0.0], [0.0, -0.5]];
         assert!(density_factor(&d).is_err());
+    }
+
+    /// The shifted Cholesky test certifies a metric full rank exactly when
+    /// its smallest eigenvalue clears the factor-2 margin over the gradient
+    /// floor: a planted mode at 1.5e-7 (above the 1e-7 floor, inside the
+    /// margin) and one at 5e-8 (below the floor) both go to `eigh`; 5e-7 and a
+    /// well-conditioned spectrum are certified. FAILS if the shift is dropped
+    /// (5e-8 and 1.5e-7 pass) or loses its factor 2 (1.5e-7 passes).
+    #[test]
+    fn full_rank_test_certifies_only_above_the_margin() {
+        let n = 60;
+        let mut seed = 11u64;
+        let mut lcg = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64 / (1u64 << 53) as f64) - 0.5
+        };
+        let a = Array2::from_shape_fn((n, n), |_| lcg());
+        let (_, q) = (&a + &a.t()).eigh(UPLO::Upper).unwrap();
+        let metric = |lam_min: f64| {
+            let lam: Vec<f64> = (0..n)
+                .map(|k| {
+                    if k == 0 {
+                        lam_min
+                    } else {
+                        1e-3 * 1.2f64.powi(k as i32)
+                    }
+                })
+                .collect();
+            let mut ql = q.clone();
+            for (k, l) in lam.iter().enumerate() {
+                ql.column_mut(k).mapv_inplace(|x| x * l);
+            }
+            let v = ql.dot(&q.t());
+            0.5 * &(&v + &v.t())
+        };
+        assert!(gradient_metric_full_rank(&metric(1e-3)));
+        assert!(gradient_metric_full_rank(&metric(5e-7)));
+        assert!(!gradient_metric_full_rank(&metric(1.5e-7)));
+        assert!(!gradient_metric_full_rank(&metric(5e-8)));
+        assert!(!gradient_metric_full_rank(&metric(-1e-3)));
     }
 
     /// With every mode kept the kernel is `−1/(λ_k λ_l)`, i.e. `∂M = −M ∂V M`.

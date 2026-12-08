@@ -26,7 +26,13 @@ const F64_BYTES: usize = 8;
 /// for the whole method (`MoB` is passed by reference into every Σ driver and
 /// every evGW outer iteration).
 pub fn b_full_bytes(naux: usize, n_act: usize) -> usize {
-    naux.saturating_mul(n_act)
+    b_full_rows_bytes(naux, n_act, n_act)
+}
+
+/// `b_full` restricted to `n_rows` rows (the quasiparticle window):
+/// `(naux, n_rows, n_act)` f64 (`mo_b::build_window_b`).
+pub fn b_full_rows_bytes(naux: usize, n_rows: usize, n_act: usize) -> usize {
+    naux.saturating_mul(n_rows)
         .saturating_mul(n_act)
         .saturating_mul(F64_BYTES)
 }
@@ -36,8 +42,14 @@ pub fn b_full_bytes(naux: usize, n_act: usize) -> usize {
 /// `m_modes == naux` at the default full rank (`trunc_thresh = 0`), so this is
 /// the same size as [`b_full_bytes`] unless truncation is on.
 pub fn m_proj_bytes(m_modes: usize, n_act: usize) -> usize {
+    m_proj_rows_bytes(m_modes, n_act, n_act)
+}
+
+/// `m_proj` projected from a `b_full` of `n_rows` rows:
+/// `(m_modes, n_rows, n_act)` f64.
+pub fn m_proj_rows_bytes(m_modes: usize, n_rows: usize, n_act: usize) -> usize {
     m_modes
-        .saturating_mul(n_act)
+        .saturating_mul(n_rows)
         .saturating_mul(n_act)
         .saturating_mul(F64_BYTES)
 }
@@ -77,6 +89,15 @@ pub fn projection_peak_bytes_both_spins(
         .saturating_add(projection_peak_bytes(m_modes, n_act_b, naux))
 }
 
+/// Bytes of the evGW₀ screened-element cache: one `(n_act, n_quad)` matrix per
+/// QP state (`sigma::ScreenedCache`).
+pub fn screened_cache_bytes(n_states: usize, n_act: usize, n_quad: usize) -> usize {
+    n_states
+        .saturating_mul(n_act)
+        .saturating_mul(n_quad)
+        .saturating_mul(F64_BYTES)
+}
+
 /// The dense BSE/TDHF `A` (and, off-TDA, `B`) matrices, shape `(nov, nov)`.
 ///
 /// `n_matrices` is how many are co-resident: 1 for TDA, 2 for the full
@@ -90,11 +111,12 @@ pub fn dense_ab_bytes(nov: usize, n_matrices: usize) -> usize {
 
 /// Per-worker scratch held concurrently by the QP-solve `par_iter`.
 ///
-/// `sigma::sigma_c_at_z` allocates, per call: `v_owned` and one `wv` of shape
-/// `(m_modes, n_act)`, plus `w_nk` of shape `(n_act, n_quad)`. It is called from
-/// inside the `mo_indices.par_iter()` in `run_g0w0` / `run_evgw0` / `run_evgw`
-/// (and both spin channels of the U- variants), so at the peak `n_workers`
-/// copies are live at once.
+/// Each state's QP solve builds its screened elements once
+/// (`sigma::screened_elements`): `v_owned` and one `wv` of shape
+/// `(m_modes, n_act)`, plus `w_nk` of shape `(n_act, n_quad)`, held while that
+/// state's Padé nodes are sampled. The solves run inside the QP sweep's
+/// `par_iter` in `run_g0w0` / `run_evgw0` / `run_evgw` (and both spin channels
+/// of the U- variants), so at the peak `n_workers` copies are live at once.
 ///
 /// This is the term that scales with the RAYON THREAD COUNT rather than with
 /// any budget knob -- structurally the same plane as `ferric_rpa`'s
@@ -152,6 +174,70 @@ pub fn fits_beside_pending(want: usize, pending_hard: usize) -> bool {
     match ferric_core::memory::pool::global_available_bytes() {
         None => true,
         Some(avail) => want.saturating_add(pending_hard) <= avail,
+    }
+}
+
+/// Bytes of a PDEP result's retained inverse-dielectric stack
+/// (`n_quad` matrices of `m x m` f64); 0 when it carries none.
+pub fn inv_dielectric_stack_bytes(pdep: &ferric_rpa::PdepRpaResult) -> usize {
+    pdep.inv_dielectric_freq.as_ref().map_or(0, |stack| {
+        stack.iter().fold(0usize, |acc, w| {
+            acc.saturating_add(w.len().saturating_mul(8))
+        })
+    })
+}
+
+/// The budget a guard must compare against while `held` bytes are resident
+/// beside the tensor it guards: the resolved budget less `held`. `held == 0`
+/// returns `budget` unchanged (the trivial limit).
+pub fn budget_beside(budget: Option<usize>, held: usize) -> Option<usize> {
+    if held == 0 {
+        budget
+    } else {
+        Some(ferric_core::memory::resolve_budget_bytes(budget).saturating_sub(held))
+    }
+}
+
+/// The pool charge of a GW run's resident inverse-dielectric stack, held for
+/// as long as the stack is.
+///
+/// The PDEP-RPA pre-flight charges the stack only for the RPA run; it ended
+/// there, but GW keeps the stack for Σc through the whole QP sweep, beside
+/// `b_full` and `m_proj`. Holding this charge for the stack's life lets the
+/// pool see it, and [`StackCharge::beside`] lets the ceiling guards
+/// (`guard_b_full`, `guard_m_proj`) compare against what it leaves. HARD:
+/// the stack already exists, there is nothing to fall back to.
+pub struct StackCharge {
+    bytes: usize,
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+impl StackCharge {
+    /// Charge `pdep`'s stack.
+    pub fn of(pdep: &ferric_rpa::PdepRpaResult) -> Result<Self, ferric_core::FerricError> {
+        let bytes = inv_dielectric_stack_bytes(pdep);
+        let label = match pdep.inv_dielectric_freq.as_ref() {
+            Some(s) => format!(
+                "GW inverse-dielectric stack ({} x {m}x{m})",
+                s.len(),
+                m = s.first().map_or(0, |w| w.nrows())
+            ),
+            None => "GW inverse-dielectric stack (none)".to_string(),
+        };
+        Ok(Self {
+            bytes,
+            _charge: ferric_core::memory::pool::reserve_global(&label, bytes)?,
+        })
+    }
+
+    /// The charged bytes.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// [`budget_beside`] this stack.
+    pub fn beside(&self, budget: Option<usize>) -> Option<usize> {
+        budget_beside(budget, self.bytes)
     }
 }
 

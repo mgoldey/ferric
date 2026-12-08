@@ -221,20 +221,28 @@ $1\times1\times1$ and $1\times1\times2$ meshes; no test pins that trap.
 
 **The code.** In the RS-GDF exchange builder the term is the last step of
 every build. These are the last lines of the method `build_untimed` of
-`ferric-pbc/src/rsgdf.rs::RsGdfK`, with the shape check, the scratch-budget
-check and the return value removed:
+`ferric-pbc/src/rsgdf.rs::RsGdfK`, with the shape check, the choice of route
+and the return value removed:
 
 <!-- excerpt: ferric-pbc/src/rsgdf.rs::RsGdfK::build_untimed -->
 ```rust
+match factor {
+    Some((xp, xm)) => exchange_aux_grouped_factor(&self.gdf.b, &xp, &xm, n, k)?,
+    None => {
+        self.gdf.check_exchange_scratch()?;
         exchange_aux_grouped(&self.gdf.b, d, n, k)?;
-        if self.madelung != 0.0 {
-            let sds = self.gdf.s.dot(d).dot(&self.gdf.s);
-            k.scaled_add(self.madelung, &sds);
-        }
+    }
+}
+if self.madelung != 0.0 {
+    let sds = self.gdf.s.dot(d).dot(&self.gdf.s);
+    k.scaled_add(self.madelung, &sds);
+}
 ```
 
-`exchange_aux_grouped` forms the fitted $\sum_\kappa B_\kappa DB_\kappa^{\mathsf T}$ of section
-@sec:rsgdf, and `madelung` is $v_M$ for `ewald` and 0 for `none`. The builder
+Both arms form the fitted $\sum_\kappa B_\kappa DB_\kappa^{\mathsf T}$ of section
+@sec:rsgdf: `exchange_aux_grouped` from $D$, `exchange_aux_grouped_factor`
+from a factor of it (section @sec:rsgdf). `madelung` is $v_M$ for `ewald`
+and 0 for `none`, and the term is added from $D$ on both routes. The builder
 does not override the trait's occupied-orbital path, which rebuilds
 $D = CC^{\mathsf T}$ and calls this function, so the term is kept there
 too; a test guards that (`k_builders_keep_madelung_on_the_occupied_path` in

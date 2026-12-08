@@ -173,6 +173,7 @@ impl RksCase {
             natoms,
             &[],
             &[spec],
+            Fock1Budget::unconfigured(),
         )
         .unwrap();
         let frame = self.frame();
@@ -443,6 +444,7 @@ impl UksCase {
             natoms,
             &[],
             &specs,
+            Fock1Budget::unconfigured(),
         )
         .unwrap();
         let frames = self.frames();

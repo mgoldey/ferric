@@ -593,14 +593,20 @@ fn uhf_newton_fitted_response_oh_hf() {
     newton_matches_diis(OH, 2, None, true, false);
 }
 
+/// The UKS rows run on NH2 (²B₁), not OH: Newton and DIIS converge separate
+/// SCFs, and OH's ²Π hole orientation is set only by the KS grid's
+/// anisotropy (~3e-6 Ha on the default grid), so the two can land on
+/// different orientations, 30x the 1e-7 bar (fix-roksfix, fix-testfix,
+/// perf-2026-12-05). The HF rows keep OH: without a grid every orientation
+/// has the same energy.
 #[test]
-fn uks_newton_fitted_response_oh_pbe() {
-    newton_matches_diis(OH, 2, Some("PBE"), false, false);
+fn uks_newton_fitted_response_nh2_pbe() {
+    newton_matches_diis(NH2, 2, Some("PBE"), false, false);
 }
 
 #[test]
-fn uks_newton_fitted_response_oh_b3lyp() {
-    newton_matches_diis(OH, 2, Some("B3LYP"), true, false);
+fn uks_newton_fitted_response_nh2_b3lyp() {
+    newton_matches_diis(NH2, 2, Some("B3LYP"), true, false);
 }
 
 #[test]

@@ -213,29 +213,63 @@ $n_v^4$ object appears. Its vertex is
 $$ W_{abcd} = (ac|bd) - \sum_k (kd|ac)\,t_k^b - \sum_k (kc|bd)\,t_k^a . \label{eq:cc-rccsd-ladder} $$
 
 It carries no $t_1^2$ term; that piece enters through $\tau$. The code never
-forms $W_{abcd}$. The dense route contracts $(ac|bd)$ with $\tau$, and the
-two $t_1$ terms with $\tau$ separately:
+forms $W_{abcd}$ in full. The dense route contracts $(ac|bd)$ with $\tau$, and
+the two $t_1$ terms with $\tau$ separately. The second $t_1$ term is the first
+with $(i,j)$ and $(a,b)$ swapped: renaming $c\leftrightarrow d$ and using
+$\tau_{ij}^{cd} = \tau_{ji}^{dc}$,
+
+$$ Y'_{kbij} = \sum_{cd}(kc|bd)\,\tau_{ij}^{cd} = Y_{kbji}, \qquad
+Y_{kaij} = \sum_{cd}(kd|ac)\,\tau_{ij}^{cd}, $$
+
+so one $Y$ serves both, and the $t_1$ part of the ladder is
+$-x_{aijb} - x_{bjia}$ with $x_{aijb} = \sum_k Y_{kaij}t_k^b$:
 
 <!-- excerpt: ferric-cc/src/ccsd_closed_shell.rs::dense_ladder -->
 ```rust
-    // Σ_cd (ac|bd) τ_ijcd: left-free (a,b), right-free (i,j); permute to (i,j,a,b).
-    let mut z = perm(&einsum!("abcd,ijcd->abij", vacbd, tau_t), &[2, 3, 0, 1]);
-    // ovvv_t holds (kd|ac) at [k,d,a,c]; Y_kaij = Σ_cd (kd|ac) τ_ijcd.
-    let y = lbl4(
-        einsum!("kdac,ijcd->kaij", ovvv_t, tau_t),
-        [Axis::O, Axis::V, Axis::O, Axis::O],
-    );
-    // −Σ_k t1_kb Y_kaij: left-free (a,i,j) -> 'aijb'; permute to (i,j,a,b).
-    let x1 = perm(&einsum!("kaij,kb->aijb", &y, t1_t), &[1, 2, 0, 3]);
+    // ovvv_0213 holds (kd|ac) at [k,a,d,c]; Y_kaij = Σ_cd (kd|ac) τ_ijcd.
+    let y: ArrayD<f64> = einsum!("kadc,ijcd->kaij", ovvv_0213, tau);
+    // Σ_k t1_kb Y_kaij at [a,i,j,b].
+    let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
+    drop(y);
+    crate::ri_ladder::packed_dense_ladder(c, tau, &x1)
 ```
 
-- The first GEMM is the $n_o^2n_v^4$ one: $\sum_{cd}(ac|bd)\tau_{ij}^{cd}$.
 - The $t_1$ terms are reassociated. $\sum_{cd}(kd|ac)\tau_{ij}^{cd}$ is
   formed first, an $n_on_v^3$ integral against $\tau$ at
   $n_o^3n_v^3$ cost, and only then multiplied by $t_k^b$. Contracting
   $t_1$ into the integral first would build the $n_v^4$ vertex.
-- The function continues with the mirror term $\sum_k (kc|bd)\,t_k^a$,
-  read from the same `ovvv_t` with relabelled axes (excerpt cut there).
+- `packed_dense_ladder` does the $n_o^2n_v^4$ contraction
+  $\sum_{cd}(ac|bd)\tau_{ij}^{cd}$ over packed pairs (below) and subtracts
+  the two $x$ terms as it unpacks.
+
+**Pair packing.** Both $\tau_{ij}^{cd} = \tau_{ji}^{dc}$ and
+$W_{abcd} = W_{badc}$ hold (the second for $(ac|bd)$ and for the $t_1$-dressed
+vertex alike), so the ladder splits into a part symmetric and a part
+antisymmetric under the pair swaps:
+
+$$
+\begin{aligned}
+C^{+}_{ab,cd} &= W_{abcd} + W_{abdc}\ (c<d), \quad C^{+}_{ab,cc} = W_{abcc}, &
+\tau^{\pm}_{ij,cd} &= \tfrac12\big(\tau_{ij}^{cd} \pm \tau_{ij}^{dc}\big), \\
+C^{-}_{ab,cd} &= W_{abcd} - W_{abdc}\ (c<d), &
+Z^{\pm}_{ab,ij} &= \textstyle\sum_{c\le d} C^{\pm}_{ab,cd}\,\tau^{\pm}_{ij,cd},
+\end{aligned}
+$$
+
+with $a\le b$, $i\le j$ for the $+$ part and $a<b$, $i<j$, $c<d$ for the $-$
+part. Then
+
+$$ \sum_{cd}W_{abcd}\tau_{ij}^{cd} = Z^{+}_{ab,ij} + s_{ij}\,s_{ab}\,Z^{-}_{ab,ij}, $$
+
+where $s_{ij} = +1$ if $i\le j$ and $-1$ otherwise (pairs are stored in
+sorted order), and the $Z^-$ term is absent when $i=j$ or $a=b$. The two
+GEMMs cost about a quarter of the unpacked $n_o^2n_v^4$ one. $C^+$ and $C^-$
+of one pair $(a,b)$ fit in one $n_v^2$ row, since
+$\tfrac12 n_v(n_v+1) + \tfrac12 n_v(n_v-1) = n_v^2$. The packing reads only
+the $i\le j$ half of $\tau$, so it is exact for a pair-symmetric $\tau$; in
+the solver $\tau$ is pair-symmetric to round-off, and the result agrees with
+the unpacked contraction to $8\times10^{-17}$ Ha in the energy
+(`tests/cs_ccsd_packed_ladder.rs`).
 
 **The RI route.** The dressed RI factors make the $t_1$ terms part of the
 integral. Define the $t_1$-dressed block
@@ -256,22 +290,25 @@ $$ W_{abcd} = \sum_P\big[(B_{vv}+B_x)^P_{ac}B^P_{vv,bd} + B^P_{vv,ac}B^P_{x,bd}\
 
 There is no $B_xB_x$ term, which would be the absent $t_1^2$ piece. This is
 an exact rewriting over the same $B$, so the two routes agree to round-off.
-`ri_ladder_contract` rebuilds $W_{abcd}$ in panels of the first index $a$
-and contracts each with $\tau$ before the next. Both routes contract the
-same algebra over the same $B$:
+`ri_ladder_contract` rebuilds the packed $C^\pm$ rows of $W_{abcd}$ in
+panels of the first index $a$ (pairs $b\ge a$ only) and contracts each with
+$\tau^\pm$ before the next. Both routes contract the same algebra over the
+same $B$:
 
 | Route | Holds | Rebuilds per iteration |
 |---|---|---|
-| `dense` | $(ac|bd)$, one $n_v^4$ buffer (two during setup) | nothing; the $t_1$ terms are contracted with $\tau$ separately |
-| `ri` | $B_{vv}$ and $B_x = -\sum_k B_{ov,kd}t_k^b$, $N_{\rm aux}n_v^2$ each | $(ac|bd)$ in $a_{\rm blk}\cdot n_v^3$ panels, one rayon job per $a$ |
+| `dense` | the packed $C^\pm$ rows of $(ac|bd)$, $\tfrac12 n_v^3(n_v+1)$ elements, built one $a$ at a time from $B_{vv}$ | nothing; the $t_1$ terms are contracted with $\tau$ separately |
+| `ri` | $B_{vv}$ and $B_x = -\sum_k B_{ov,kd}t_k^b$, $N_{\rm aux}n_v^2$ each | the packed rows of $W_{abcd}$ in panels of at most $a_{\rm blk}\cdot n_v^3$, one rayon job per $a$ |
 | `auto` (default) | dense when its `MemoryPlan` fits the budget, otherwise RI | |
 
 The term-by-term factorization is also in the module documentation of
 `ri_ladder.rs`. The route taken is printed (`ladder = dense (auto)`), logged
 and returned in `CcResult::ladder_route`.
 
-The two routes on water in cc-pVDZ, from the `589b50832` build. The
-correlation energies agree to $10^{-16}$ Ha; `ladder_block` is the panel
+The two routes on water in cc-pVDZ. The output below is from the
+`589b50832` build and has not been re-run on the pair-packed ladder; the
+packed routes agree with each other and with the unpacked contraction to
+$10^{-16}$ Ha (`tests/cs_ccsd_packed_ladder.rs`). `ladder_block` is the panel
 width the RI route chose:
 
 ```python
@@ -298,18 +335,20 @@ ri:    -0.213506189269  route=ri block=19
 difference: 1.39e-16 Ha
 ```
 
-**Why two routes.** The dense route holds an $n_v^4$ block, a ceiling set
-by the basis size. The RI route lowers that ceiling to one panel and pays
-for it in time, since it rebuilds the integrals every iteration (measured
-numbers in `site/src/methods/cc.md`). `auto` takes the faster route
-whenever it fits.
+**Why two routes.** The dense route holds the packed $(ac|bd)$ block, about
+$\tfrac12 n_v^4$ elements, a ceiling set by the basis size. The RI route
+holds one panel of at most $a_{\rm blk}n_v^3$ elements, about the same as
+the dense block at full width and smaller when the budget narrows the
+panels, and pays for it in time, since it rebuilds the integrals every
+iteration (measured numbers in `site/src/methods/cc.md`). `auto` takes the
+faster route whenever it fits.
 
 **Reproducibility.** Under `auto` the route depends on the memory budget,
 and without an explicit `[memory] budget_gb` that is 0.8 times the RAM
 available at start-up. The energy agrees to round-off either way; the time
-does not. Set `ladder` or the budget for reproducible timings. The RI ladder
-is bit-identical at any thread count: each job owns its own panel rows and
-its own slice of the result, so nothing is reduced across threads.
+does not. Set `ladder` or the budget for reproducible timings. Both ladder
+routes are bit-identical at any thread count: each job owns its own packed
+rows and its own rows of $Z^\pm$, so nothing is reduced across threads.
 
 ## Options {#closed-shell-ccsd-options}
 

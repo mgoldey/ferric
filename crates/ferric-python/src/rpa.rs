@@ -4,6 +4,7 @@ use super::*;
 use crate::pdep_properties::{
     cube_spec, flat3, nd, run_property_bundle, BundleJob, PropertyKwargs,
 };
+use crate::reference_file::{solve_reference, solve_rhf_reference, with_read_route, ReferenceFile};
 
 // ── RS-MP2-RPA (SR-MP2 + LR-dRPA, Δ-form B or coupled-rings T) ──
 
@@ -196,7 +197,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -218,7 +219,19 @@ pub(crate) fn run_rs_mp2_rpa(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
 ) -> PyResult<PyObject> {
+    let reference_file = ReferenceFile::new(
+        "run_rs_mp2_rpa",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     // The default differs from the other MP2 entry points: this one has
     // always used RI-JK on def2-universal-jkfit (same convention as pdep-rpa).
     let (cfg_rhf, jk) = mp2_reference_config(
@@ -234,7 +247,7 @@ pub(crate) fn run_rs_mp2_rpa(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let df_guess = crate::scf::reference_plan("run_rs_mp2_rpa", scf_df_guess, &cfg_rhf, sys.mol())?;
-    let rhf = sys.solve_reference(&cfg_rhf, &df_guess).map_err(make_err)?;
+    let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &cfg_rhf, &df_guess)?;
     let mol = sys.mol();
     let (forms, forms_seq) = rs_scan_axis::<String>(formulation, "formulation")?;
     let forms = forms
@@ -338,7 +351,10 @@ pub(crate) fn run_rs_mp2_rpa(
         let r = ferric_rpa::rs_mp2_lr_rpa_on(&dfbs, &rhf, &cfg).map_err(crate::make_err)?;
         points.push((cfg.clone(), r));
     }
-    let base_cert = reference_certificate(mol, &rhf, &cfg_rhf, &basis_set.inner);
+    let base_cert = with_read_route(
+        reference_certificate(mol, &rhf, &cfg_rhf, &basis_set.inner),
+        read_from,
+    );
     let mut out = Vec::with_capacity(points.len());
     for (c, r) in points {
         let certificate_data =
@@ -853,7 +869,7 @@ impl PyPdepRpaResult {
     c6_partition=None, df_j_aux=None, df_k_aux=None,
     export_eigpot_prefix=None, export_eigpot_count=None,
     cube_spacing=None, cube_margin=None, with_gradient=false,
-    with_inv_dielectric_freq=false,scf_df_guess=None))]
+    with_inv_dielectric_freq=false,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pdep_rpa(
     py: Python<'_>,
@@ -906,8 +922,20 @@ pub(crate) fn run_pdep_rpa(
     with_gradient: bool,
     with_inv_dielectric_freq: bool,
     scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
 ) -> PyResult<PyPdepRpaResult> {
+    let reference_file = ReferenceFile::new(
+        "run_pdep_rpa",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
     use ferric_rpa::config::{QuadratureConfig, QuadratureScheme, SternheimerConfig};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let prop_kwargs = PropertyKwargs {
         properties,
         export_npz: export_npz.is_some(),
@@ -981,10 +1009,13 @@ pub(crate) fn run_pdep_rpa(
     scf_config.pcm = pcm;
     let df_guess =
         crate::scf::reference_plan("run_pdep_rpa", scf_df_guess, &scf_config, sys.mol())?;
-    let rhf = sys
-        .solve_rhf_reference(&scf_config, &df_guess)
-        .and_then(ScfResult::into_converged)
-        .map_err(make_err)?;
+    let (rhf, read_from) = solve_rhf_reference(
+        reference_file.as_ref(),
+        "run_pdep_rpa",
+        &sys,
+        &scf_config,
+        &df_guess,
+    )?;
 
     // Canonical parser (shared with the CLI): unknown schemes error rather than
     // silently running Gauss-Legendre.
@@ -1037,7 +1068,10 @@ pub(crate) fn run_pdep_rpa(
     };
     let certificate_data = ferric_mp2::certificate::with_anchor_envelope(
         ferric_rpa::certificate::pdep_rpa_certificate(
-            &reference_certificate(mol, &rhf, &scf_config, &basis_set.inner),
+            &with_read_route(
+                reference_certificate(mol, &rhf, &scf_config, &basis_set.inner),
+                read_from,
+            ),
             &auxbasis.inner.name,
             &cfg,
             &r,

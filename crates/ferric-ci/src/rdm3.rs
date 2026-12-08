@@ -61,6 +61,7 @@
 //! Cost: `O(N_det · n_exc · n²)` to build the `L` blocks and
 //! `O(3 N_det n⁶)` for the GEMMs. Memory: [`nevpt_rdm_memory_elems`](crate::rdm3::nevpt_rdm_memory_elems).
 
+use crate::granularity::{self, Region};
 use crate::hamiltonian::DeterminantSpace;
 use crate::integrals::ActiveSpaceIntegrals;
 use crate::rdm::{rdm_concurrent_blocks, rdm_memory_elems, spin_summed_rdms, BATCH_CHUNKS};
@@ -258,20 +259,27 @@ pub fn nevpt_rdms(
     let low = spin_summed_rdms(&direct, c)?;
 
     // X[S, qp] = (E_qp C)(S): an entry E_pq|S⟩ = ε|T⟩ gives ⟨S|E_qp|T⟩ = ε.
+    // Replacements per determinant: the α and β single-replacement lists.
+    let n_exc = direct.alpha.first().map_or(0, Vec::len) + direct.beta.first().map_or(0, Vec::len);
     let mut x = Array2::<f64>::zeros((ndet, n2));
-    x.as_slice_mut()
-        .expect("standard layout")
-        .par_chunks_mut(nb * n2)
-        .enumerate()
-        .for_each(|(ia, rows)| {
-            for ib in 0..nb {
-                let row = &mut rows[ib * n2..(ib + 1) * n2];
-                for_each_replacement(&direct, ia, ib, |pq, t, sign| {
-                    let (p, q) = (pq / n, pq % n);
-                    row[q * n + p] += sign * c[t];
-                });
-            }
-        });
+    granularity::run(Region::Rdm3Fill, ndet.saturating_mul(n_exc), |split| {
+        split
+            .apply(
+                x.as_slice_mut()
+                    .expect("standard layout")
+                    .par_chunks_mut(nb * n2)
+                    .enumerate(),
+            )
+            .for_each(|(ia, rows)| {
+                for ib in 0..nb {
+                    let row = &mut rows[ib * n2..(ib + 1) * n2];
+                    for_each_replacement(&direct, ia, ib, |pq, t, sign| {
+                        let (p, q) = (pq / n, pq % n);
+                        row[q * n + p] += sign * c[t];
+                    });
+                }
+            })
+    });
     // W[S, fj] = Σ_ki (ki|fj) X[S, ki].
     let g = ArrayView2::from_shape((n2, n2), &ints.eri).expect("n^2 x n^2 eri");
     // `w` is read as a row-major slice below; `dot` does not promise that
@@ -281,27 +289,33 @@ pub fn nevpt_rdms(
     let mut rr = Array2::<f64>::zeros((ndet, 2 * n2));
     {
         let ws = w.as_slice().expect("standard layout");
-        rr.as_slice_mut()
-            .expect("standard layout")
-            .par_chunks_mut(nb * 2 * n2)
-            .enumerate()
-            .for_each(|(ia, rows)| {
-                for ib in 0..nb {
-                    let row = &mut rows[ib * 2 * n2..(ib + 1) * 2 * n2];
-                    for_each_replacement(&direct, ia, ib, |pq, t, sign| {
-                        let (p, q) = (pq / n, pq % n);
-                        let wt = &ws[t * n2..(t + 1) * n2];
-                        // E_qp with q = e, p = j: R[e = q, f] += ε W[f, p].
-                        for f in 0..n {
-                            row[q * n + f] += sign * wt[f * n + p];
-                        }
-                        // E_qp with q = j, p = f: R'[e, f = p] += ε W[e, q].
-                        for e in 0..n {
-                            row[n2 + e * n + p] += sign * wt[e * n + q];
-                        }
-                    });
-                }
-            });
+        let work = ndet.saturating_mul(n_exc).saturating_mul(2 * n);
+        granularity::run(Region::Rdm3Fill, work, |split| {
+            split
+                .apply(
+                    rr.as_slice_mut()
+                        .expect("standard layout")
+                        .par_chunks_mut(nb * 2 * n2)
+                        .enumerate(),
+                )
+                .for_each(|(ia, rows)| {
+                    for ib in 0..nb {
+                        let row = &mut rows[ib * 2 * n2..(ib + 1) * 2 * n2];
+                        for_each_replacement(&direct, ia, ib, |pq, t, sign| {
+                            let (p, q) = (pq / n, pq % n);
+                            let wt = &ws[t * n2..(t + 1) * n2];
+                            // E_qp with q = e, p = j: R[e = q, f] += ε W[f, p].
+                            for f in 0..n {
+                                row[q * n + f] += sign * wt[f * n + p];
+                            }
+                            // E_qp with q = j, p = f: R'[e, f = p] += ε W[e, q].
+                            for e in 0..n {
+                                row[n2 + e * n + p] += sign * wt[e * n + q];
+                            }
+                        });
+                    }
+                })
+        });
     }
     drop(w);
 
@@ -312,10 +326,19 @@ pub fn nevpt_rdms(
     let mut f3 = Array2::<f64>::zeros((n2 * n2, 2 * n2));
     let chunk_ids: Vec<usize> = (0..n_chunks).collect();
     for ids in chunk_ids.chunks(batch) {
-        let parts: Vec<(Array2<f64>, Array2<f64>)> = ids
-            .par_iter()
-            .map(|&k| l_block(&direct, &x, &rr, k * rows, ((k + 1) * rows).min(na)))
-            .collect();
+        // Per block: the n⁴ x 3n² products over its determinants.
+        let work = (ids.len() * rows)
+            .min(na)
+            .saturating_mul(nb)
+            .saturating_mul(n2 * n2)
+            .saturating_mul(3 * n2);
+        let parts: Vec<(Array2<f64>, Array2<f64>)> =
+            granularity::run(Region::Rdm3Block, work, |split| {
+                split
+                    .apply(ids.par_iter())
+                    .map(|&k| l_block(&direct, &x, &rr, k * rows, ((k + 1) * rows).min(na)))
+                    .collect()
+            });
         for (gk, fk) in parts {
             g3 += &gk;
             f3 += &fk;

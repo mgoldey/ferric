@@ -86,6 +86,12 @@ fn fold_band(m: usize, n: usize, nocc: usize, chunk: usize, band_bytes: usize) -
 }
 
 impl DfK<'_> {
+    /// Bytes [`Self::occupied_half_transform`] holds for `nocc` occupied
+    /// orbitals ([`OccHalfTransform::bytes`] of this tensor's band).
+    pub fn occupied_half_transform_bytes(&self, nocc: usize) -> usize {
+        OccHalfTransform::bytes(self.dressed.band_naux(), self.dressed.nao(), nocc)
+    }
+
     /// `L_P = B_P C_o` for every auxiliary function, built once for
     /// [`Self::build_factored_many`] (charged to the global pool while it
     /// lives; a typed error when it does not fit).
@@ -103,7 +109,7 @@ impl DfK<'_> {
         let c_occ = c_occ.as_standard_layout().to_owned();
         let charge = ferric_core::memory::pool::reserve_global(
             "RI-K CPHF occupied half-transformed tensor B_P C_occ",
-            OccHalfTransform::bytes(self.dressed.band_naux(), n, c_occ.ncols()),
+            self.occupied_half_transform_bytes(c_occ.ncols()),
         )?;
         let chunk = df_chunk_width(n);
         let mut panels = Vec::new();
@@ -171,7 +177,9 @@ impl DfK<'_> {
         let m = xs.len();
         if nocc == 0 || m == 0 {
             let mut zeros: Vec<Array2<f64>> = vec![Array2::zeros((n, n)); m];
-            zeros.iter_mut().for_each(|k| self.reduce_k_across_ranks(k));
+            zeros
+                .iter_mut()
+                .try_for_each(|k| self.settle_k(Ok(()), k))?;
             return Ok(zeros);
         }
         // Xᵀ, row-major (o, n) = the Fortran (n, o) operand of DSYMM.
@@ -183,7 +191,7 @@ impl DfK<'_> {
         let mut acc = vec![0.0f64; n * m * n];
         let mut scratch: Vec<Vec<f64>> = Vec::new();
         let mut first = 0usize;
-        self.for_each_chunk_source(chunk, |srcs| {
+        let built = self.for_each_chunk_source(chunk, |srcs| {
             let panels = half.panels.get(first..first + srcs.len()).ok_or_else(|| {
                 FerricError::General("DfK factored K: half-transform chunk mismatch".into())
             })?;
@@ -204,19 +212,25 @@ impl DfK<'_> {
                 Some(e) => Err(e),
                 None => Ok(()),
             }
-        })?;
-        if first != half.panels.len() {
-            return Err(FerricError::General(
-                "DfK factored K: the tensor's chunks changed since its half transform".into(),
-            ));
-        }
-        let gt = ArrayView2::from_shape((n, m * n), &acc)
-            .map_err(|e| FerricError::General(format!("factored K accumulator: {e}")))?;
+        });
+        // This rank's pass is settled in the first K reduction
+        // ([`DfK::settle_k`]), so a rank whose pass failed does not leave the
+        // others waiting there.
+        let mut built = built.and_then(|()| {
+            if first == half.panels.len() {
+                Ok(())
+            } else {
+                Err(FerricError::General(
+                    "DfK factored K: the tensor's chunks changed since its half transform".into(),
+                ))
+            }
+        });
+        let gt = ArrayView2::from_shape((n, m * n), &acc).expect("an n x m·n accumulator");
         let mut out = Vec::with_capacity(m);
         for k in 0..m {
             let g = gt.slice(ndarray::s![.., k * n..(k + 1) * n]);
             let mut kmat = &g + &g.t();
-            self.reduce_k_across_ranks(&mut kmat);
+            self.settle_k(std::mem::replace(&mut built, Ok(())), &mut kmat)?;
             out.push(kmat);
         }
         Ok(out)

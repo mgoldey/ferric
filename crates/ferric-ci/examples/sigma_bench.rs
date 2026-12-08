@@ -5,8 +5,11 @@
 //!
 //! ```text
 //! OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-ci --example sigma_bench -- \
-//!     <sigma-new|sigma-old|casci-new|casci-old> <n_el> <n_orb> [reps]
+//!     <sigma-new|sigma-old|casci-new|casci-old|dav-split> <n_el> <n_orb> [reps]
 //! ```
+//!
+//! `dav-split` times the Davidson solve alone and reports the share spent in
+//! sigma (`BENCH_MAX_SUBSPACE` overrides the subspace cap).
 //!
 //! `sigma-*` times `reps` sigma calls on one random vector (the direct
 //! operator's list build is timed separately). `casci-new` times
@@ -145,6 +148,51 @@ fn main() {
             println!(
                 "{tag} casci_wall_s={:.4} e_total={:.12} iters={} converged={} vmhwm_mb={:.1}",
                 t.elapsed().as_secs_f64(),
+                dav.eigenvalue,
+                dav.iterations,
+                dav.converged,
+                vm_hwm_mb()
+            );
+        }
+        "dav-split" => {
+            // The Davidson solve alone (no integral transform), with the time
+            // spent inside sigma accumulated separately: overhead = wall − sigma.
+            let ints =
+                build_active_space_integrals(&mol, &prep, &rhf, start, n_orb, None).expect("ints");
+            let space = DeterminantSpace {
+                alpha_strings: enumerate_strings(n_orb, na),
+                beta_strings: enumerate_strings(n_orb, nb),
+            };
+            let diag = hamiltonian_diagonal(&ints, &space);
+            let direct = DirectSigma::new(&ints, &space);
+            let cfg = CasCiConfig::default();
+            let max_sub = std::env::var("BENCH_MAX_SUBSPACE")
+                .map_or(cfg.max_subspace, |s| s.parse().expect("BENCH_MAX_SUBSPACE"));
+            let sigma_s = std::cell::Cell::new(0.0f64);
+            let calls = std::cell::Cell::new(0usize);
+            let t = Instant::now();
+            let dav = davidson::davidson_lowest(
+                ndet,
+                |c: &[f64]| {
+                    let ts = Instant::now();
+                    let s = direct.apply(c);
+                    sigma_s.set(sigma_s.get() + ts.elapsed().as_secs_f64());
+                    calls.set(calls.get() + 1);
+                    s
+                },
+                &diag,
+                cfg.conv_thresh,
+                max_sub,
+                cfg.max_iter,
+            )
+            .expect("davidson");
+            let wall = t.elapsed().as_secs_f64();
+            println!(
+                "{tag} max_sub={max_sub} davidson_wall_s={wall:.4} sigma_s={:.4} sigma_calls={} \
+                 overhead_s={:.4} e_total={:.12} iters={} converged={} vmhwm_mb={:.1}",
+                sigma_s.get(),
+                calls.get(),
+                wall - sigma_s.get(),
                 dav.eigenvalue,
                 dav.iterations,
                 dav.converged,

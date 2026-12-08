@@ -234,8 +234,9 @@ pub fn write(r: &Run) -> PathBuf {
         "optimize" => (
             "optimize",
             format!(
+                // A cold SCF at every step, as the library mirrors solve it.
                 "[optimize]\nmax_steps = {}\ng_max_thresh = 1e-9\ng_rms_thresh = 1e-9\n\
-                 e_conv = 1e-14",
+                 e_conv = 1e-14\nscf_warm_start = false",
                 r.steps
             ),
         ),

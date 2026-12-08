@@ -49,11 +49,12 @@ so sweep 0 is G0W0.
 
 **Jacobi, not Gauss–Seidel.** Within one sweep every state in the window is
 solved against the same frozen snapshot of the propagator energies. The
-per-state solves are therefore independent and run in parallel. The loop in
-`ferric-gw/src/sigma.rs::run_evgw0` first copies the last sweep's energies
-into the snapshot:
+per-state solves are therefore independent and run in parallel. The loop of
+`ferric-gw/src/sigma.rs::run_evgw0`, in its body
+`ferric-gw/src/sigma.rs::run_evgw0_impl`, first copies the last sweep's
+energies into the snapshot:
 
-<!-- excerpt: ferric-gw/src/sigma.rs::run_evgw0 -->
+<!-- excerpt: ferric-gw/src/sigma.rs::run_evgw0_impl -->
 ```rust
         for (idx, &mo_abs) in mo_indices.iter().enumerate() {
             let m_loc = mo_abs - first_act;
@@ -61,9 +62,16 @@ into the snapshot:
         }
 ```
 
-then maps `solve_qp_for_mo` over the window with `eps_prop` as the
+then maps the QP solve over the window with `eps_prop` as the
 propagator energies, records $\max_p|\Delta\epsilon^{\rm QP}_p|$, and stops
 when it falls below `ev_conv_thresh`.
+
+evGW$_0$ keeps $W$ fixed, and the screened elements $W_{pq}(iu_k)$ of a state
+depend only on the state and on $W$. They are built once per state before the
+first sweep (`ScreenedCache`) and every sweep passes them to
+`solve_qp_from_screened`, which is bit-identical to rebuilding them. The cache
+is charged to the memory pool without refusing: when the pool cannot hold it,
+the loop rebuilds each state's elements every sweep, as evGW does.
 
 **evGW: rebuild $W$ too.** In `ferric-gw/src/sigma.rs::run_evgw` the second and
 later sweeps copy the reference, overwrite the orbital energies of the QP
@@ -80,7 +88,7 @@ rebuilt $W$ (`it > 0`).
 | set propagator energies to the last QP energies | $O(n_{\rm act})$ | `run_evgw0`, `run_evgw` |
 | evGW only, after sweep 0: PDEP-RPA on the shifted reference | chapter @sec:rpa | `ferric_rpa::run_pdep_rpa` |
 | evGW only: redress and project $B$ | section @sec:screened-interaction | `redress_eigenpotentials`, `project_b_into_pdep` |
-| per-state QP solve against the snapshot | section @sec:continuation-and-qp-equation | `solve_qp_for_mo` |
+| per-state QP solve against the snapshot | section @sec:continuation-and-qp-equation | `solve_qp_from_screened` (evGW$_0$, cached elements), `solve_qp_for_mo` |
 | $\max_p\lvert\Delta\epsilon^{\rm QP}_p\rvert <$ `ev_conv_thresh` | $O(n_{\rm win})$ | the loop test |
 
 **Check the fixed point on one pair.** The update rule is a definition, but

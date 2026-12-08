@@ -476,6 +476,7 @@ pub(crate) fn run_double_hybrid(
     omega: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyDoubleHybridResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kind_key = kind.to_lowercase().replace(['-', '_'], "");
     if kind_key == "wb97xlv" {
         return run_wb97x_l_v_kind(
@@ -718,6 +719,7 @@ pub(crate) fn run_dft(
     gc_kernel: Option<&str>,
     df_guess: Option<bool>,
 ) -> PyResult<PyObject> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_dft", dm0.is_some(), guess, guess_basis)?;
     let hook = crate::scf::parse_fock_hook("run_dft", fock_hook, fock_hook_grad, with_gradient)?;
     let fock_hook = hook.as_ref().map(FockHook::callable);
@@ -1266,6 +1268,7 @@ pub(crate) fn run_ksdft(
     dm0: Option<numpy::PyReadonlyArray2<'_, f64>>,
     relativistic: Option<&str>,
 ) -> PyResult<PyObject> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     run_dft(
         py,
         mol,
@@ -1659,6 +1662,7 @@ pub(crate) fn run_uks<'py>(
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
 ) -> PyResult<PyUhfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kw = OpenKsKwargs {
         functional,
         k_builder,
@@ -1778,6 +1782,7 @@ pub(crate) fn run_roks<'py>(
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
 ) -> PyResult<PyUhfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kw = OpenKsKwargs {
         functional,
         k_builder,

@@ -1,7 +1,9 @@
 //! Coupled-cluster bindings: moved verbatim from `lib.rs`.
 
 use super::*;
-use crate::reference_file::{solve_reference, with_read_route, DriverError, ReferenceFile};
+use crate::reference_file::{
+    solve_reference, solve_rhf_reference, with_read_route, DriverError, ReferenceFile,
+};
 
 // ── CC (stub) ──
 
@@ -197,6 +199,7 @@ pub(crate) fn run_ccd(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyCcResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let rhf_config = rhf_config_conv(
@@ -445,7 +448,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
 /// correlation energy is evaluated on its orbitals (the CLI's
 /// `[scf] relativistic` for this kind). Energies only; an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false, relativistic=None, scf_df_guess=None, fno_threshold=None, fno_retained=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false, relativistic=None, scf_df_guess=None, fno_threshold=None, fno_retained=None, reference_file=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ccsd(
     py: Python<'_>,
@@ -466,12 +469,15 @@ pub(crate) fn run_ccsd(
     scf_df_guess: Option<bool>,
     fno_threshold: Option<f64>,
     fno_retained: Option<f64>,
+    reference_file: Option<String>,
 ) -> PyResult<PyCcResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let conv = ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv);
     let reference_file = ReferenceFile::new(
         "run_ccsd",
         save_reference,
         read_reference,
+        reference_file,
         read_reference_other_build,
     )?;
     let args = CcsdArgs {
@@ -511,7 +517,7 @@ pub(crate) fn run_ccsd(
 /// correlation energy is evaluated on its orbitals (the CLI's
 /// `[scf] relativistic` for this kind). Energies only; an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false, relativistic=None, scf_df_guess=None, fno_threshold=None, fno_retained=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false, relativistic=None, scf_df_guess=None, fno_threshold=None, fno_retained=None, reference_file=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ccsd_t(
     py: Python<'_>,
@@ -532,12 +538,15 @@ pub(crate) fn run_ccsd_t(
     scf_df_guess: Option<bool>,
     fno_threshold: Option<f64>,
     fno_retained: Option<f64>,
+    reference_file: Option<String>,
 ) -> PyResult<PyCcResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let conv = ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv);
     let reference_file = ReferenceFile::new(
         "run_ccsd_t",
         save_reference,
         read_reference,
+        reference_file,
         read_reference_other_build,
     )?;
     let args = CcsdArgs {
@@ -640,7 +649,7 @@ impl PyEomCcsdResult {
 ///     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
 ///     removed its core.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, max_iter=100, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, max_iter=100, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_eom_ccsd(
     py: Python<'_>,
@@ -659,7 +668,19 @@ pub(crate) fn run_eom_ccsd(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
 ) -> PyResult<PyEomCcsdResult> {
+    let reference_file = ReferenceFile::new(
+        "run_eom_ccsd",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     if n_roots == 0 || max_iter == 0 || !(conv_tol.is_finite() && conv_tol > 0.0) {
         return Err(crate::errors::input_err(
             "run_eom_ccsd: n_roots and max_iter must be at least 1 and conv_tol positive",
@@ -694,9 +715,13 @@ pub(crate) fn run_eom_ccsd(
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
             let df_guess =
                 crate::scf::reference_plan("run_eom_ccsd", scf_df_guess, &rhf_config, sys.mol())?;
-            let rhf = sys
-                .solve_rhf_reference(&rhf_config, &df_guess)?
-                .into_converged()?;
+            let (rhf, read_from) = solve_rhf_reference(
+                reference_file.as_ref(),
+                "run_eom_ccsd",
+                &sys,
+                &rhf_config,
+                &df_guess,
+            )?;
             let mol = sys.mol();
             let cc = ccsd_closed_shell_on(&dfbs, &rhf, &cfg)?;
             let eom = ferric_cc::eom_ccsd::eom_ccsd_singlets_on(
@@ -706,7 +731,10 @@ pub(crate) fn run_eom_ccsd(
                 cfg.frozen_core,
                 &eom_cfg,
             )?;
-            let reference = reference_certificate(mol, &rhf, &rhf_config, &ebasis);
+            let reference = with_read_route(
+                reference_certificate(mol, &rhf, &rhf_config, &ebasis),
+                read_from,
+            );
             Ok((rhf.energy, cc, eom, reference))
         })
         .map_err(PyErr::from)?;

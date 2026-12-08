@@ -433,9 +433,21 @@ fn cli_keys_reach_the_config() {
         "{rc}"
     );
 
-    // [cas] stability: the default ("off") logs no check; "check" is logged
-    // and recorded on the certificate and leaves the energy unchanged.
-    assert!(conv.result()["components"]["stability"].is_null());
+    // [cas] stability: the default ("follow") runs and logs the check (no
+    // step at this minimum); "off" logs none; "check" is logged and recorded
+    // on the certificate; none of them moves the energy.
+    let st = &conv.result()["components"]["stability"];
+    assert_eq!(st["verdict"], "STABLE", "{st}");
+    let off = run_cli_ok(
+        "keys_stability_off",
+        &xyz,
+        &toml_for("casscf", "6-31g", &format!("{base}stability = \"off\"\n")),
+    );
+    assert!(off.result()["components"]["stability"].is_null());
+    assert_eq!(
+        off.result()["total"].as_f64().unwrap().to_bits(),
+        e_conv.to_bits()
+    );
     let chk = run_cli_ok(
         "keys_stability_check",
         &xyz,
@@ -758,7 +770,7 @@ fn scf_jk_digest_is_read() {
 /// the RHF start's rotated cc-pVDZ walk, and is passed to the direct CASSCF
 /// backend, whose pooled J/K builds keep libint (so it changes nothing
 /// there). Recorded in the run log as requested and as resolved
-/// (`FERRIC_GC_KERNEL` deciding an unset key, default `off`); the two
+/// (`FERRIC_GC_KERNEL` deciding an unset key, default `auto`); the two
 /// settings agree to rounding; a value of another case is refused at load.
 #[test]
 fn scf_gc_kernel_is_read() {
@@ -774,17 +786,17 @@ fn scf_gc_kernel_is_read() {
     let e0 = base.result()["total"].as_f64().unwrap();
     let start = &base.record("run_start")["config"];
     assert!(start["gc_kernel"].is_null());
-    assert_eq!(start["gc_kernel_resolved"], "off");
+    assert_eq!(start["gc_kernel_resolved"], "auto");
     let by_env = run_cli_env(
         "gck_env",
         &xyz,
         &toml_for("casscf", "cc-pvdz", cas),
-        &[("FERRIC_GC_KERNEL", Some("auto"))],
+        &[("FERRIC_GC_KERNEL", Some("off"))],
     );
     assert!(by_env.ok, "{}", by_env.stderr);
     let start = &by_env.record("run_start")["config"];
     assert!(start["gc_kernel"].is_null());
-    assert_eq!(start["gc_kernel_resolved"], "auto");
+    assert_eq!(start["gc_kernel_resolved"], "off");
     for v in ["auto", "off"] {
         let r = run_cli_ok(
             &format!("gck_{v}"),

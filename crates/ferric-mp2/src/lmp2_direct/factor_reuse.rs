@@ -1,0 +1,864 @@
+//! Stage-5 factor reuse across nested domain groups (exact reorganisation).
+//!
+//! A domain group's fit domain `D = D_i ∪ D_j` very often CONTAINS the domain
+//! of a smaller group: measured on n-alkanes (6-31G / cc-pVDZ-RI, ε = 1e-4,
+//! production maps) 805 of 1031 groups at C32 and 187 of 251 at C20, with the
+//! largest such subset holding a median 94% / 93% of the group's aux
+//! functions. Each group is then fitted from its PARENT (the largest group
+//! whose domain is a strict subset of its own) instead of from scratch:
+//!
+//! * Factor. Order the group's aux functions as the parent's factor order
+//!   `S` followed by the new functions `R = D \ S` (sorted shells). With
+//!   `L_S` the parent's factor, `Y = L_S⁻¹ V_SR`, the Schur complement
+//!   `Σ = V_RR − Yᵀ Y` and `L_Σ = chol(Σ)`,
+//!   `L = [[L_S, 0], [Yᵀ, L_Σ]]` is the Cholesky factor of `V_DD` in that
+//!   order: `|S|³/3` of the `|D|³/3` factorisation is not redone.
+//! * Whitening. `W_k = L⁻¹ A_k` splits into `W_top = L_S⁻¹ A_k[S]` and
+//!   `W_bot = L_Σ⁻¹ (A_k[R] − Yᵀ W_top)`. For an occupied the parent also
+//!   whitened, `W_top` IS the parent's `W_k` (same factor, same rows), so only
+//!   the `|R|` new rows are solved. The parent whitens each such occupied over
+//!   the union of its own and its descendants' columns ([`GroupForest::want`]).
+//!
+//! `W_iᵀ W_j = A_iᵀ V_DD⁻¹ A_j` does not depend on the order of the aux
+//! functions, so the fitted pair blocks are the from-scratch ones up to
+//! rounding (≈ κ(V_DD)·u), not bit for bit. A group with no parent (a root)
+//! is fitted exactly as before, in sorted-shell order. The forest is a pure
+//! function of the groups and the scratch budget, never of the thread count,
+//! so a run is bit-identical across thread counts. With the budget too small
+//! to retain an ancestor chain a group is made a root (factored from scratch,
+//! the same blocks to rounding); `scratch_budget_bytes = 0` makes every group
+//! a root, which is the test oracle.
+//!
+//! Scheduling: a tree is one serial task (a child needs its parent's factor),
+//! so trees are split until none holds more than `1/FOREST_MIN_TREES` of the
+//! estimated work (a constant, not the thread count), and workers pull trees
+//! largest first. Measured before both (C32): stage-5 thread-seconds fell from
+//! 105 to 70 but the wall did not move, the 25 natural trees being handed out
+//! by a par_iter that gives the first thieves the small tail.
+use super::*;
+
+/// A fitted group's factor and whitened strips, retained while its children
+/// (in the [`GroupForest`]) are fitted from it.
+pub(super) struct NodeFactor {
+    /// Aux shells in factor order.
+    pub(super) shells: Vec<usize>,
+    /// Aux functions in factor order (the rows of `l` and of every `W_k`).
+    pub(super) funcs: Vec<usize>,
+    /// Lower Cholesky factor of `V` over `funcs`.
+    pub(super) l: Array2<f64>,
+    /// The group's whitened occupieds over `funcs`.
+    pub(super) ws: GroupWs,
+}
+
+/// A child's factor relative to its parent: the new shells and functions
+/// (`R`, after the parent's `S`), `Y = L_S⁻¹ V_SR` (`|S| × |R|`) and the
+/// Schur complement's factor `L_Σ` (`|R| × |R|`).
+pub(super) struct Extension {
+    pub(super) new_shells: Vec<usize>,
+    pub(super) new_funcs: Vec<usize>,
+    pub(super) y: Array2<f64>,
+    pub(super) ls: Array2<f64>,
+}
+
+/// `V[order, order[n_head..]]`: the columns of the new shells over every row
+/// of `order`, column-major `d × r` (the rows of the head shells are `V_SR`,
+/// the rest `V_RR`, whose strict upper triangle is left zero: only the lower
+/// triangle of the Schur complement is factored).
+fn gather_vdd_cols(
+    order: &[usize],
+    n_head: usize,
+    dims_df: &[usize],
+    metric_blocks: &MetricBlocks,
+    what: &str,
+) -> Result<Array2<f64>, FerricError> {
+    let d: usize = order.iter().map(|&sh| dims_df[sh]).sum();
+    let mut loc = Vec::with_capacity(order.len());
+    let mut acc = 0usize;
+    for &sh in order {
+        loc.push(acc);
+        acc += dims_df[sh];
+    }
+    let p = loc.get(n_head).copied().unwrap_or(d);
+    let r = d - p;
+    let mut buf = vec![0.0f64; d * r];
+    for (by, &sq) in order.iter().enumerate().skip(n_head) {
+        for (bx, &sp) in order.iter().enumerate() {
+            if bx >= n_head && bx < by {
+                continue; // strict upper triangle of V_RR
+            }
+            let (key, transposed) = if sp >= sq {
+                ((sp, sq), false)
+            } else {
+                ((sq, sp), true)
+            };
+            let blk = metric_blocks.get(key.0, key.1).ok_or_else(|| {
+                FerricError::General(format!(
+                    "lmp2_direct: metric block ({sp},{sq}) missing for {what}"
+                ))
+            })?;
+            let at = (dims_df[sp], dims_df[sq], loc[bx], loc[by] - p);
+            copy_metric_block(&mut buf, d, blk, transposed, at, false);
+        }
+    }
+    Ok(Array2::from_shape_vec((d, r).f(), buf).expect("d·r buffer"))
+}
+
+/// The child group `dsh`'s factor from its parent's: `Y` and `L_Σ`
+/// (module doc). `dsh` must contain the parent's shells.
+pub(super) fn extend_factor(
+    ctx: &PairFitCtx<'_>,
+    par: &NodeFactor,
+    dsh: &[usize],
+    what: &str,
+) -> Result<Extension, FerricError> {
+    let head: BTreeSet<usize> = par.shells.iter().copied().collect();
+    let new_shells: Vec<usize> = dsh.iter().copied().filter(|s| !head.contains(s)).collect();
+    if new_shells.len() + par.shells.len() != dsh.len() {
+        return Err(FerricError::General(format!(
+            "lmp2_direct: parent domain is not inside the domain of the {what} (construction bug)"
+        )));
+    }
+    let order: Vec<usize> = par.shells.iter().chain(&new_shells).copied().collect();
+    let c = gather_vdd_cols(
+        &order,
+        par.shells.len(),
+        ctx.dims_df,
+        ctx.metric_blocks,
+        what,
+    )?;
+    let p = par.funcs.len();
+    let mut c_s = Array2::<f64>::zeros((p, c.ncols()).f());
+    c_s.assign(&c.slice(s![..p, ..]));
+    let y = whiten(&par.l, c_s, what)?;
+    let mut schur = Array2::<f64>::zeros((c.nrows() - p, c.ncols()).f());
+    schur.assign(&c.slice(s![p.., ..]));
+    drop(c);
+    ndarray::linalg::general_mat_mul(-1.0, &y.t(), &y, 1.0, &mut schur);
+    let ls = chol_lower(schur, &format!("{what}, Schur complement"))?;
+    Ok(Extension {
+        new_funcs: shell_funcs(ctx.dfbs, &new_shells),
+        new_shells,
+        y,
+        ls,
+    })
+}
+
+/// The child's whitened occupieds over the parent's rows then the new ones
+/// (module doc): occupieds the parent did not whiten are solved against
+/// `L_S` (one batched solve), the others take the parent's `W_k` as their top
+/// rows; then every bottom block is `L_Σ⁻¹ (A_k[R] − Yᵀ W_top)` in one GEMM
+/// and one solve. Columns of each `W_k` are `want[k]`; `counts.n_trsm` counts
+/// every occupied (each runs the bottom solve), `counts.solved_cols` the
+/// columns solved against `L_S`.
+pub(super) fn whiten_extended(
+    ctx: &PairFitCtx<'_>,
+    par: &NodeFactor,
+    ext: &Extension,
+    want: BTreeMap<usize, Vec<usize>>,
+    n_pairs: usize,
+    counts: &mut GroupCounts,
+) -> Result<GroupWs, FerricError> {
+    let t0 = Instant::now();
+    let (p, r) = (par.funcs.len(), ext.new_funcs.len());
+    let (solve, take): (Vec<_>, Vec<_>) = want
+        .into_iter()
+        .partition(|(k, _)| !par.ws.at.contains_key(k));
+    let n_s: usize = solve.iter().map(|(_, c)| c.len()).sum();
+    let n: usize = n_s + take.iter().map(|(_, c)| c.len()).sum::<usize>();
+    counts.n_occ += solve.len() + take.len();
+    counts.n_trsm += solve.len() + take.len();
+    counts.n_from_parent += take.len();
+    counts.solved_cols = n_s;
+    let what = format!("a group of {n_pairs} pairs (extended)");
+    let mut top = Array2::<f64>::zeros((p, n_s).f());
+    let mut bot = Array2::<f64>::zeros((r, n).f());
+    let mut at = HashMap::with_capacity(solve.len() + take.len());
+    let mut off = 0usize;
+    for (k, cols) in solve.into_iter().chain(take) {
+        let w = cols.len();
+        if off < n_s {
+            gather_strip_into(
+                ctx.strips,
+                k,
+                &par.funcs,
+                Some(&cols),
+                &what,
+                top.slice_mut(s![.., off..off + w]),
+            )?;
+        }
+        gather_strip_into(
+            ctx.strips,
+            k,
+            &ext.new_funcs,
+            Some(&cols),
+            &what,
+            bot.slice_mut(s![.., off..off + w]),
+        )?;
+        at.insert(k, (cols, WSrc::Solved(off)));
+        off += w;
+    }
+    counts.t_rhs_gather = t0.elapsed().as_secs_f64();
+    let mut solved = Array2::<f64>::zeros((p + r, n).f());
+    if n_s > 0 {
+        let top = whiten(&par.l, top, &what)?;
+        solved.slice_mut(s![..p, ..n_s]).assign(&top);
+    }
+    for (k, (cols, src)) in &at {
+        let WSrc::Solved(o) = *src else { continue };
+        if o >= n_s {
+            let w = par.ws.select(*k, cols);
+            solved.slice_mut(s![..p, o..o + cols.len()]).assign(&w);
+        }
+    }
+    ndarray::linalg::general_mat_mul(-1.0, &ext.y.t(), &solved.slice(s![..p, ..]), 1.0, &mut bot);
+    let bot = whiten(&ext.ls, bot, &what)?;
+    solved.slice_mut(s![p.., ..]).assign(&bot);
+    Ok(GroupWs { solved, at })
+}
+
+/// A child group fitted from its parent: [`extend_factor`], then
+/// [`whiten_extended`]; with `keep`, the assembled factor for its children.
+pub(super) fn factor_from_parent(
+    ctx: &PairFitCtx<'_>,
+    par: &NodeFactor,
+    (dsh, pxs): (&[usize], &[usize]),
+    want: BTreeMap<usize, Vec<usize>>,
+    keep: bool,
+    what: &str,
+) -> Result<Factored, FerricError> {
+    let mut clock = Instant::now();
+    let ext = extend_factor(ctx, par, dsh, what)?;
+    let t_chol = lap(&mut clock);
+    let mut counts = GroupCounts {
+        prefix_funcs: par.funcs.len(),
+        ..GroupCounts::default()
+    };
+    let ws = whiten_extended(ctx, par, &ext, want, pxs.len(), &mut counts)?;
+    counts.t = [0.0, t_chol, lap(&mut clock), 0.0];
+    let d = par.funcs.len() + ext.new_funcs.len();
+    counts.scratch_bytes += ws.bytes() + 8 * (d * d + 2 * d * ext.new_funcs.len());
+    let node = keep.then(|| {
+        let l = assemble_factor(par, &ext);
+        let shells = par.shells.iter().chain(&ext.new_shells).copied().collect();
+        let funcs = par.funcs.iter().chain(&ext.new_funcs).copied().collect();
+        (shells, funcs, l)
+    });
+    Ok((ws, counts, node))
+}
+
+/// `L = [[L_S, 0], [Yᵀ, L_Σ]]` over the parent's functions then the new ones.
+pub(super) fn assemble_factor(par: &NodeFactor, ext: &Extension) -> Array2<f64> {
+    let (p, r) = (par.funcs.len(), ext.new_funcs.len());
+    let mut l = Array2::<f64>::zeros((p + r, p + r).f());
+    l.slice_mut(s![..p, ..p]).assign(&par.l);
+    l.slice_mut(s![p.., ..p]).assign(&ext.y.t());
+    l.slice_mut(s![p.., p..]).assign(&ext.ls);
+    l
+}
+
+/// The parent/child structure of a rank's domain groups (indices into its
+/// group list) and each group's whitening columns.
+pub(super) struct GroupForest {
+    pub(super) parent: Vec<Option<usize>>,
+    pub(super) children: Vec<Vec<usize>>,
+    /// Per group, per distinct occupied `k`: the sorted columns `W_k` is
+    /// whitened over — the union of its pairs' candidate sets, widened by the
+    /// columns of every child that takes `W_k` from it.
+    pub(super) want: Vec<BTreeMap<usize, Vec<usize>>>,
+    /// Bytes of the ancestors' retained [`NodeFactor`]s while a group is
+    /// fitted (0 for a root).
+    pub(super) anc_bytes: Vec<usize>,
+    /// Groups that had a parent but were made roots because the ancestor
+    /// chain did not fit the cache budget.
+    pub(super) n_cut: usize,
+}
+
+impl GroupForest {
+    /// Every group a root (the per-group factorisation; the oracle).
+    pub(super) fn roots_only(
+        group_list: &[(Vec<usize>, Vec<usize>)],
+        unique: &[(usize, usize)],
+        pair_cands: &[Vec<usize>],
+    ) -> Self {
+        let g = group_list.len();
+        Self {
+            parent: vec![None; g],
+            children: vec![Vec::new(); g],
+            want: cand_unions(group_list, unique, pair_cands),
+            anc_bytes: vec![0; g],
+            n_cut: 0,
+        }
+    }
+
+    /// Roots in the order to dispatch them: largest estimated subtree flops
+    /// first (so the longest trees start first), ties by index.
+    pub(super) fn roots_by_cost(&self, dfuncs: &[usize]) -> Vec<usize> {
+        let mut cost = vec![0.0f64; self.parent.len()];
+        for (x, c) in cost.iter_mut().enumerate() {
+            let d = dfuncs[x] as f64;
+            let n: usize = self.want[x].values().map(Vec::len).sum();
+            *c = d * d * (d / 3.0 + n as f64);
+        }
+        let mut tree = vec![0.0f64; self.parent.len()];
+        for x in 0..self.parent.len() {
+            tree[self.root_of(x)] += cost[x];
+        }
+        let mut roots: Vec<usize> = (0..self.parent.len())
+            .filter(|&x| self.parent[x].is_none())
+            .collect();
+        roots.sort_by(|&a, &b| tree[b].total_cmp(&tree[a]).then(a.cmp(&b)));
+        roots
+    }
+
+    pub(super) fn root_of(&self, mut x: usize) -> usize {
+        while let Some(p) = self.parent[x] {
+            x = p;
+        }
+        x
+    }
+
+    /// Groups in DFS order from `root` (parents before children).
+    pub(super) fn subtree(&self, root: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut stack = vec![root];
+        while let Some(x) = stack.pop() {
+            out.push(x);
+            stack.extend(self.children[x].iter().rev());
+        }
+        out
+    }
+}
+
+/// Each group's distinct occupieds → the union of its pairs' candidate sets.
+fn cand_unions(
+    group_list: &[(Vec<usize>, Vec<usize>)],
+    unique: &[(usize, usize)],
+    pair_cands: &[Vec<usize>],
+) -> Vec<BTreeMap<usize, Vec<usize>>> {
+    group_list
+        .iter()
+        .map(|(_, pxs)| {
+            group_cand_unions(pxs, unique, pair_cands)
+                .into_iter()
+                .map(|(k, c)| (k, c.into_iter().collect()))
+                .collect()
+        })
+        .collect()
+}
+
+/// Bytes a fitted group retains for its children: its factor and whitened
+/// occupieds, `8·(d² + d·Σ_k |want_k|)`.
+fn retained_bytes(d: usize, want: &BTreeMap<usize, Vec<usize>>) -> usize {
+    let n: usize = want.values().map(Vec::len).sum();
+    8 * d * (d + n)
+}
+
+/// What [`build_forest`] reads besides the groups.
+pub(super) struct ForestInput<'a> {
+    pub(super) unique: &'a [(usize, usize)],
+    pub(super) pair_cands: &'a [Vec<usize>],
+    /// Aux functions per group domain.
+    pub(super) dfuncs: &'a [usize],
+    pub(super) nsh: usize,
+    /// Per group: may be a parent (it is fitted: not every pair proved
+    /// empty, and its whitened strips cover any columns a child asks for).
+    pub(super) can_parent: &'a [bool],
+    /// Per group: may take a parent.
+    pub(super) can_child: &'a [bool],
+    /// Ancestor bytes a group may wait on (the cache budget).
+    pub(super) cache_budget: usize,
+}
+
+/// Each group's parent: the largest (most functions; ties: higher index)
+/// eligible group whose domain is a strict subset of its own; then the
+/// columns (children's columns folded into their parents') and the cache
+/// budget cut (a group whose ancestors would retain more than the budget is
+/// made a root). Deterministic: no thread count is read.
+pub(super) fn build_forest(
+    group_list: &[(Vec<usize>, Vec<usize>)],
+    inp: &ForestInput<'_>,
+) -> GroupForest {
+    let g = group_list.len();
+    let words = inp.nsh.div_ceil(64);
+    let bits: Vec<Vec<u64>> = group_list
+        .iter()
+        .map(|(dsh, _)| {
+            let mut b = vec![0u64; words];
+            for &sh in dsh {
+                b[sh / 64] |= 1 << (sh % 64);
+            }
+            b
+        })
+        .collect();
+    let subset = |a: usize, b: usize| bits[a].iter().zip(&bits[b]).all(|(x, y)| x & !y == 0);
+    let mut by_size: Vec<usize> = (0..g).collect();
+    by_size.sort_by_key(|&x| (inp.dfuncs[x], x));
+    let mut parent = vec![None; g];
+    for (pos, &x) in by_size.iter().enumerate() {
+        if !inp.can_child[x] {
+            continue;
+        }
+        parent[x] = by_size[..pos]
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&y| inp.dfuncs[y] < inp.dfuncs[x])
+            .find(|&y| inp.can_parent[y] && subset(y, x));
+    }
+    let base = cand_unions(group_list, inp.unique, inp.pair_cands);
+    split_trees(&mut parent, &base, inp.dfuncs, &by_size);
+    let mut want = fold_columns(&base, &parent, &by_size);
+    // the cut: parents before children (ascending size)
+    let mut anc = vec![0usize; g];
+    let mut n_cut = 0usize;
+    for &x in &by_size {
+        if let Some(p) = parent[x] {
+            let a = anc[p] + retained_bytes(inp.dfuncs[p], &want[p]);
+            if a > inp.cache_budget {
+                parent[x] = None;
+                n_cut += 1;
+            } else {
+                anc[x] = a;
+            }
+        }
+    }
+    if n_cut > 0 {
+        // a cut link no longer widens its former parent's columns; widths
+        // only shrink, so the retained bytes stay within the budget
+        want = fold_columns(&base, &parent, &by_size);
+    }
+    let mut children = vec![Vec::new(); g];
+    for x in 0..g {
+        if let Some(p) = parent[x] {
+            children[p].push(x);
+        }
+    }
+    GroupForest {
+        parent,
+        children,
+        want,
+        anc_bytes: anc,
+        n_cut,
+    }
+}
+
+/// Trees at least this many to a forest: a tree runs as one serial task, so
+/// one tree must not hold more than about `1/FOREST_MIN_TREES` of the work. A
+/// constant, never the thread count, so the forest (and every block) is the
+/// same on any machine. Measured on the C20/C32 domain dumps (flop model,
+/// 6 workers): C20's 13 natural trees schedule at 1.44x the ideal makespan,
+/// 33 trees at 1.04x for +4.6% flops; C32 (25 trees) gains nothing and
+/// loses 0.3%.
+const FOREST_MIN_TREES: f64 = 24.0;
+
+/// No tree is split below this estimated cost (flop units of
+/// [`split_trees`], ~0.5 s of one core): a small system keeps its reuse.
+const FOREST_MIN_SPLIT_COST: f64 = 2e10;
+
+/// Cut child links until no tree's estimated cost (`d²·(d/3 + Σ_k|C_k|)` per
+/// group, its from-scratch cost) exceeds `1/FOREST_MIN_TREES` of the total:
+/// children first (descending size), each group dropping its most expensive
+/// subtrees first. A cut child becomes a root (factored from scratch).
+fn split_trees(
+    parent: &mut [Option<usize>],
+    base: &[BTreeMap<usize, Vec<usize>>],
+    dfuncs: &[usize],
+    by_size: &[usize],
+) {
+    let est: Vec<f64> = (0..parent.len())
+        .map(|x| {
+            let d = dfuncs[x] as f64;
+            let n: usize = base[x].values().map(Vec::len).sum();
+            d * d * (d / 3.0 + n as f64)
+        })
+        .collect();
+    let cap = (est.iter().sum::<f64>() / FOREST_MIN_TREES).max(FOREST_MIN_SPLIT_COST);
+    let mut children = vec![Vec::new(); parent.len()];
+    for (x, p) in parent.iter().enumerate() {
+        if let Some(p) = p {
+            children[*p].push(x);
+        }
+    }
+    let mut sub = est.clone();
+    for &x in by_size.iter().rev() {
+        let mut kids = std::mem::take(&mut children[x]);
+        kids.sort_by(|&a, &b| sub[b].total_cmp(&sub[a]).then(a.cmp(&b)));
+        let mut total = est[x] + kids.iter().map(|&c| sub[c]).sum::<f64>();
+        for &c in &kids {
+            if total <= cap {
+                break;
+            }
+            parent[c] = None;
+            total -= sub[c];
+        }
+        sub[x] = total;
+    }
+}
+
+/// Columns per group: its own candidate unions, widened (children first:
+/// descending size) by each child's columns for the occupieds both whiten.
+fn fold_columns(
+    base: &[BTreeMap<usize, Vec<usize>>],
+    parent: &[Option<usize>],
+    by_size: &[usize],
+) -> Vec<BTreeMap<usize, Vec<usize>>> {
+    let mut want = base.to_vec();
+    for &x in by_size.iter().rev() {
+        let Some(p) = parent[x] else { continue };
+        let child = std::mem::take(&mut want[x]);
+        for (k, cols) in &child {
+            if let Some(pc) = want[p].get_mut(k) {
+                *pc = sorted_union([pc.iter().copied(), cols.iter().copied()]);
+            }
+        }
+        want[x] = child;
+    }
+    want
+}
+
+/// The stage-5 forest of this rank's groups: under the production path, each
+/// group fitted from its parent where one exists ([`build_forest`]); the test
+/// oracles and mutants keep every group a root. The cache budget (what the
+/// ancestors of one group may retain) is [`DirectConfig::scratch_budget_bytes`],
+/// capped under a memory gate; over it a group is factored from scratch,
+/// with a warning (the same blocks to rounding).
+pub(super) fn stage5_forest(
+    ctx: &PairFitCtx<'_>,
+    group_list: &[(Vec<usize>, Vec<usize>)],
+    (path, dcfg): (FitPath, &DirectConfig),
+    (gate, base_bytes): (Option<SolveGate>, usize),
+) -> GroupForest {
+    if path != FitPath::Cholesky {
+        return GroupForest::roots_only(group_list, ctx.unique, ctx.pair_cands);
+    }
+    let dfuncs: Vec<usize> = group_list
+        .iter()
+        .map(|(dsh, _)| dsh.iter().map(|&sh| ctx.dims_df[sh]).sum())
+        .collect();
+    // a group that takes the κ screen's own-domain W (domain exactly D_k)
+    // stays a root and parents nothing: that W covers only its own columns
+    let own_reuse: Vec<bool> = group_list
+        .iter()
+        .map(|(dsh, pxs)| {
+            ctx.own_w.is_some_and(|own| {
+                pxs.iter().any(|&px| {
+                    let (i, j) = ctx.unique[px];
+                    [i, j]
+                        .iter()
+                        .any(|&k| own[k].is_some() && ctx.aux_dom[k] == *dsh)
+                })
+            })
+        })
+        .collect();
+    // Independent of the pair skip, so the skip never changes a block: a
+    // group whose pairs are all proved empty is still factored when it has
+    // children ([`run_stage5`]).
+    let can_parent: Vec<bool> = own_reuse.iter().map(|&o| !o).collect();
+    let can_child = can_parent.clone();
+    // What one group's ancestors may retain: the scratch budget, and under a
+    // memory gate half of what the budget leaves beside the resident set
+    // (the rest for the pair blocks and the group scratch).
+    let cache_budget = match gate {
+        Some(g) => dcfg
+            .scratch_budget_bytes
+            .min(g.budget_bytes.saturating_sub(base_bytes) / 2),
+        None => dcfg.scratch_budget_bytes,
+    };
+    let forest = build_forest(
+        group_list,
+        &ForestInput {
+            unique: ctx.unique,
+            pair_cands: ctx.pair_cands,
+            dfuncs: &dfuncs,
+            nsh: ctx.dfbs.nshells(),
+            can_parent: &can_parent,
+            can_child: &can_child,
+            cache_budget,
+        },
+    );
+    #[cfg(test)]
+    LAST_FOREST.with(|c| c.set((forest.parent.iter().flatten().count(), forest.n_cut)));
+    if forest.n_cut > 0 {
+        let kept = forest.parent.iter().flatten().count();
+        ferric_core::memory::warn_width_collapsed(
+            "LMP2 stage-5 factor cache",
+            kept,
+            kept + forest.n_cut,
+            cache_budget,
+            "domain groups whose parent's factor the scratch budget cannot hold were \
+             factored from scratch (same blocks to rounding, more flops)",
+        );
+    }
+    forest
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The last production forest built on this thread: (groups with a
+    /// parent, groups cut by the cache budget). For the inertness check.
+    pub(super) static LAST_FOREST: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+/// What [`run_stage5`] schedules.
+pub(super) struct Stage5Plan<'a> {
+    pub(super) group_list: &'a [(Vec<usize>, Vec<usize>)],
+    pub(super) forest: &'a GroupForest,
+    pub(super) path: FitPath,
+    pub(super) virt_dom: &'a [Vec<usize>],
+    /// The Fock-propagated screen is live (inert at ε = 0).
+    pub(super) screen_on: bool,
+    pub(super) gate: Option<SolveGate>,
+    pub(super) base_bytes: usize,
+    pub(super) est: DirectMemoryEstimate,
+}
+
+/// [`run_stage5`]'s schedule counters.
+pub(super) struct Stage5Sched {
+    pub(super) scratch_bound: usize,
+    pub(super) concurrent: usize,
+    pub(super) n_waves: usize,
+    pub(super) in_flight_peak: usize,
+    pub(super) tripped: Option<String>,
+}
+
+/// Fit every group of the forest: one task per tree (roots dispatched
+/// largest first), each walking its tree parents-first and dropping a
+/// group's retained factor once its children are done. Trees run in waves
+/// sized against what the budget leaves beside the resident set and the
+/// blocks built so far, charging each tree its blocks' bound and, as
+/// scratch, its largest (retained ancestors + group scratch). A tree's
+/// groups are fitted from the same parents whatever the schedule, so the
+/// blocks do not depend on it. Returns the per-group results in group order.
+pub(super) fn run_stage5(
+    ctx: &PairFitCtx<'_>,
+    plan: Stage5Plan<'_>,
+) -> (Vec<GroupResult>, Stage5Sched) {
+    use rayon::prelude::*;
+    let Stage5Plan {
+        group_list,
+        forest,
+        path,
+        virt_dom,
+        screen_on,
+        gate,
+        base_bytes,
+        est,
+    } = plan;
+    let workers = rayon::current_num_threads().max(1);
+    let scratch: Vec<usize> = (0..group_list.len())
+        .map(|x| {
+            let (dsh, pxs) = &group_list[x];
+            let ext = forest.parent[x].is_some();
+            group_scratch_bound(
+                ctx.dfbs,
+                (dsh.as_slice(), pxs.as_slice()),
+                &forest.want[x],
+                ctx.pair_cands,
+                screen_on,
+                ext,
+            )
+        })
+        .collect();
+    let roots = {
+        let dfuncs: Vec<usize> = group_list
+            .iter()
+            .map(|(dsh, _)| dsh.iter().map(|&sh| ctx.dims_df[sh]).sum())
+            .collect();
+        forest.roots_by_cost(&dfuncs)
+    };
+    let trees: Vec<Vec<usize>> = roots.iter().map(|&r| forest.subtree(r)).collect();
+    let tree_scratch: Vec<usize> = trees
+        .iter()
+        .map(|t| {
+            t.iter()
+                .map(|&x| forest.anc_bytes[x] + scratch[x])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let tree_blocks: Vec<usize> = trees
+        .iter()
+        .map(|t| {
+            t.iter()
+                .map(|&x| group_block_bound(&group_list[x].1, ctx.unique, ctx.pair_cands, ctx.nv))
+                .sum()
+        })
+        .collect();
+    let charge = gate.map(|g| BlockCharge {
+        budget_bytes: g.budget_bytes,
+        base_bytes,
+        est,
+        scratch: AtomicUsize::new(0),
+        ragged: AtomicUsize::new(0),
+        vectors: AtomicUsize::new(0),
+        tripped: Mutex::new(None),
+    });
+    let (in_flight, in_flight_peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let trace_groups = std::env::var_os(GROUP_TRACE_ENV).is_some_and(|v| !v.is_empty());
+    if trace_groups {
+        trace_forest(ctx, forest);
+    }
+    let run_node = |x: usize, parent: Option<&NodeFactor>| -> (GroupResult, Option<NodeFactor>) {
+        let (dsh, pxs) = &group_list[x];
+        if charge.as_ref().is_some_and(BlockCharge::is_tripped) {
+            return (Ok((Vec::new(), GroupCounts::default())), None);
+        }
+        let keep = !forest.children[x].is_empty();
+        if !keep && ctx.skip.is_some_and(|sk| pxs.iter().all(|&px| sk[px])) {
+            // every pair proved empty and no child needs the factor: no
+            // Cholesky, no whitening, no fit
+            let out = pxs.iter().map(|&px| (px, Vec::new())).collect();
+            let counts = GroupCounts {
+                skipped: true,
+                ..GroupCounts::default()
+            };
+            return (Ok((out, counts)), None);
+        }
+        let now = in_flight.fetch_add(1, Ordering::Relaxed) + 1;
+        in_flight_peak.fetch_max(now, Ordering::Relaxed);
+        let want = forest.want[x].clone();
+        let out = match path {
+            #[cfg(test)]
+            FitPath::InverseOracle => {
+                inverse_oracle::fit_domain_group_inverse_oracle(ctx, dsh, pxs)
+                    .map(|s| (s, GroupCounts::default(), None))
+            }
+            _ => fit_domain_group(ctx, (dsh.as_slice(), pxs.as_slice()), want, parent, keep),
+        };
+        in_flight.fetch_sub(1, Ordering::Relaxed);
+        let (slot, counts, node) = match out {
+            Ok(o) => o,
+            Err(e) => return (Err(e), None),
+        };
+        if trace_groups {
+            trace_group(ctx, virt_dom, dsh, pxs, &counts);
+        }
+        if let Some(c) = &charge {
+            c.charge(&slot);
+        }
+        (Ok((slot, counts)), node)
+    };
+    let run_tree = |root: usize| -> Vec<(usize, GroupResult)> {
+        let mut out = Vec::new();
+        visit(root, None, &forest.children, &run_node, &mut out);
+        out
+    };
+    // Trees in dispatch order, pulled one at a time by `workers` loops:
+    // largest first really runs first (a par_iter over the list would hand
+    // its tail, the small trees, to the first thieves). The schedule never
+    // changes a block.
+    let pull = |trees: &[usize]| -> Vec<Vec<(usize, GroupResult)>> {
+        let next = AtomicUsize::new(0);
+        (0..workers.min(trees.len()))
+            .into_par_iter()
+            .flat_map_iter(|_| {
+                std::iter::from_fn(|| {
+                    let t = next.fetch_add(1, Ordering::Relaxed);
+                    trees.get(t).map(|&r| run_tree(r))
+                })
+                .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let (mut results, concurrent, n_waves, limited) = match &charge {
+        None => {
+            let r = pull(&roots);
+            (r, workers, 1, false)
+        }
+        Some(c) => {
+            let mut out: Vec<Vec<(usize, GroupResult)>> = Vec::with_capacity(roots.len());
+            let (mut start, mut concurrent, mut n_waves) = (0usize, 0usize, 0usize);
+            let mut limited = false;
+            while start < roots.len() && !c.is_tripped() {
+                let held = base_bytes + c.ragged.load(Ordering::Relaxed);
+                let avail = c.budget_bytes.saturating_sub(held);
+                let wave = plan_group_wave(start, &tree_scratch, &tree_blocks, workers, avail);
+                concurrent = concurrent.max((wave.end - start).min(workers));
+                limited |= wave.budget_limited;
+                c.scratch.store(wave.scratch, Ordering::Relaxed);
+                out.extend(pull(&roots[start..wave.end]));
+                n_waves += 1;
+                start = wave.end;
+            }
+            (out, concurrent, n_waves, limited)
+        }
+    };
+    if limited && concurrent == 1 && workers > 1 {
+        if let Some(c) = &charge {
+            ferric_core::memory::warn_width_collapsed(
+                "LMP2 pair-fit groups",
+                1,
+                workers,
+                c.budget_bytes.saturating_sub(base_bytes),
+                "stage-5 domain-group trees ran one at a time beside the pair blocks (same \
+                 blocks, serial)",
+            );
+        }
+    }
+    let mut flat: Vec<(usize, GroupResult)> = results.drain(..).flatten().collect();
+    flat.sort_by_key(|(x, _)| *x);
+    let sched = Stage5Sched {
+        scratch_bound: tree_scratch.iter().copied().max().unwrap_or(0),
+        concurrent,
+        n_waves,
+        in_flight_peak: in_flight_peak.into_inner(),
+        tripped: charge.and_then(|c| c.tripped.into_inner().ok().flatten()),
+    };
+    (flat.into_iter().map(|(_, r)| r).collect(), sched)
+}
+
+/// Fit `x` (from `parent`), then its children from its retained factor,
+/// which is dropped when they are done. A group that returns no factor (an
+/// error, or the budget gate tripped) leaves its subtree unfitted: the error
+/// or the trip is reported for the whole stage.
+fn visit<F>(
+    x: usize,
+    parent: Option<&NodeFactor>,
+    children: &[Vec<usize>],
+    run: &F,
+    out: &mut Vec<(usize, GroupResult)>,
+) where
+    F: Fn(usize, Option<&NodeFactor>) -> (GroupResult, Option<NodeFactor>),
+{
+    let (r, node) = run(x, parent);
+    out.push((x, r));
+    if let Some(node) = node {
+        for &c in &children[x] {
+            visit(c, Some(&node), children, run, out);
+        }
+    }
+}
+
+/// With [`GROUP_TRACE_ENV`]: one `[lmp2-forest]` summary line, and with
+/// [`DOMAIN_DUMP_ENV`] the aux shell sizes and every occupied's D_i.
+fn trace_forest(ctx: &PairFitCtx<'_>, forest: &GroupForest) {
+    let n = forest.parent.len();
+    let ext = forest.parent.iter().flatten().count();
+    let depth = (0..n)
+        .map(|mut x| {
+            let mut d = 0;
+            while let Some(p) = forest.parent[x] {
+                x = p;
+                d += 1;
+            }
+            d
+        })
+        .max()
+        .unwrap_or(0);
+    eprintln!(
+        "[lmp2-forest] groups={n} extended={ext} roots={} cut={} depth_max={depth} \
+         anc_bytes_max={}",
+        n - ext,
+        forest.n_cut,
+        forest.anc_bytes.iter().copied().max().unwrap_or(0)
+    );
+    if std::env::var_os(DOMAIN_DUMP_ENV).is_some_and(|v| !v.is_empty()) {
+        let dims: Vec<String> = ctx.dims_df.iter().map(usize::to_string).collect();
+        eprintln!("[lmp2-dims] {}", dims.join(","));
+        for (i, dom) in ctx.aux_dom.iter().enumerate() {
+            let sh: Vec<String> = dom.iter().map(usize::to_string).collect();
+            eprintln!("[lmp2-dom] {i} {}", sh.join(","));
+        }
+    }
+}

@@ -13,8 +13,8 @@ use ferric_scf::result::{ScfResult, Spin};
 use ndarray::{Array1, Array2};
 
 use super::{
-    open_shell_dynamic_extra_bytes, preflight_grid_path, preflight_hirshfeld_path,
-    solve_dielectric_3,
+    admit_frequency_loop, map_frequencies, preflight_hirshfeld_path, solve_dielectric_3,
+    ResponseShape,
 };
 use crate::config::PdepRpaConfig;
 
@@ -514,31 +514,27 @@ fn rows_to_atom_major(
     Ok(out)
 }
 
-/// The closed-shell kernel over a frequency list, in parallel over frequencies.
-/// One `(naux, nov)` scratch per rayon worker (never cloned per frequency),
-/// BLAS pinned to 1 inside the rayon region.
+/// The closed-shell kernel over a frequency list, in parallel over frequencies
+/// with at most `width` in flight ([`map_frequencies`]). One `(naux, nov)`
+/// scratch per in-flight frequency (never cloned per frequency), BLAS pinned
+/// to 1 inside the rayon region.
 fn closed_per_atom_dynamic(
     resp: &ClosedResponse,
     bra: &[[Array1<f64>; 3]],
     mu: &[Array1<f64>; 3],
     freqs: &[f64],
     natoms: usize,
+    width: usize,
 ) -> Result<Vec<Vec<[[f64; 3]; 3]>>, FerricError> {
-    use ferric_integrals::blas_threads::with_blas_threads;
-    use rayon::prelude::*;
-
-    let rows: Vec<Result<Vec<[[f64; 3]; 3]>, FerricError>> = with_blas_threads(1, || {
-        freqs
-            .par_iter()
-            .map_init(
-                // Zeros, not `.clone()`: overwritten before it is read.
-                || Array2::<f64>::zeros(resp.inter.b_ov.raw_dim()),
-                |b_scaled, &omega| {
-                    closed_per_atom_alpha(resp, bra, mu, Frequency::Imaginary(omega), b_scaled)
-                },
-            )
-            .collect()
-    });
+    let rows: Vec<Result<Vec<[[f64; 3]; 3]>, FerricError>> = map_frequencies(
+        freqs,
+        width,
+        // Zeros, not `.clone()`: overwritten before it is read.
+        || Array2::<f64>::zeros(resp.inter.b_ov.raw_dim()),
+        |b_scaled, omega| {
+            closed_per_atom_alpha(resp, bra, mu, Frequency::Imaginary(omega), b_scaled)
+        },
+    );
     rows_to_atom_major(rows, natoms)
 }
 
@@ -568,6 +564,85 @@ fn becke_grid(mol: &Molecule) -> BeckeGrid {
         points: grid.iter().map(|g| g.xyz).collect(),
         weights: grid.iter().map(|g| g.weight).collect(),
         home_atom: grid.iter().map(|g| g.home_atom).collect(),
+    }
+}
+
+/// `f64`-equivalent elements of a Becke grid's arrays (points, weights, home
+/// atoms) at `npts` points, held for the whole driver.
+fn becke_grid_resident_elems(npts: usize) -> usize {
+    npts.saturating_mul(5)
+}
+
+/// Bytes the Becke grid accumulation holds at its peak, BEFORE the frequency
+/// loop starts and gone when it does: the per-worker `chi` chunks, the
+/// per-atom AO dipole accumulator and one band of partials (at the band width
+/// `accumulate_atom_centred_dipoles` will use under `budget_bytes`). The
+/// shared estimator term, so the accumulator and its gate cannot drift.
+fn becke_grid_phase_bytes(npts: usize, nbf: usize, natoms: usize, budget_bytes: usize) -> usize {
+    crate::budget::estimate_grid_bytes(crate::budget::GridEstimateShape {
+        npts,
+        nbf,
+        natoms,
+        dipole_band_width: crate::budget::effective_dipole_band_width(
+            dipole_band_width(natoms, nbf, budget_bytes),
+            npts,
+        ),
+        n_workers: rayon::current_num_threads().max(1),
+    })
+}
+
+/// Elements of the per-atom bra vectors and the molecular dipole ket, in the
+/// occupied-virtual basis of every spin channel: `(natoms + 1)·3·Σ nov_σ`.
+fn bra_resident_elems(natoms: usize, nov_per_spin: &[usize]) -> usize {
+    let nov: usize = nov_per_spin.iter().sum();
+    natoms
+        .saturating_add(1)
+        .saturating_mul(3)
+        .saturating_mul(nov)
+}
+
+/// The admission shape of a Becke per-atom driver: the RI intermediates of
+/// `nov_per_spin`, the bra vectors and grid arrays resident, the grid
+/// accumulation as the phase before the loop, and `n_freq` frequencies (1 for
+/// the static, serial kernel).
+fn becke_shape<'a>(
+    naux: usize,
+    nov_per_spin: &'a [usize],
+    grid: &BeckeGrid,
+    nbf: usize,
+    natoms: usize,
+    n_freq: usize,
+    budget_bytes: usize,
+) -> ResponseShape<'a> {
+    becke_points_shape(
+        naux,
+        nov_per_spin,
+        grid.points.len(),
+        (nbf, natoms),
+        n_freq,
+        budget_bytes,
+    )
+}
+
+/// [`becke_shape`] from the Becke grid's point count `npts` (grid arrays
+/// charged by [`becke_grid_resident_elems`]), for drivers
+/// that build the grid themselves (the PDEP-truncated α(iω),
+/// `dispersion::pdep_dynamic_polarizability_truncated`).
+pub(crate) fn becke_points_shape(
+    naux: usize,
+    nov_per_spin: &[usize],
+    npts: usize,
+    (nbf, natoms): (usize, usize),
+    n_freq: usize,
+    budget_bytes: usize,
+) -> ResponseShape<'_> {
+    ResponseShape {
+        naux,
+        nov_per_spin,
+        extra_resident_elems: bra_resident_elems(natoms, nov_per_spin)
+            .saturating_add(becke_grid_resident_elems(npts)),
+        prior_phase_bytes: becke_grid_phase_bytes(npts, nbf, natoms, budget_bytes),
+        n_freq,
     }
 }
 
@@ -918,9 +993,7 @@ fn becke_dynamic_open_shell(
     cfg: &PdepRpaConfig,
     freqs: &[f64],
 ) -> Result<Vec<Vec<[[f64; 3]; 3]>>, FerricError> {
-    use ferric_integrals::blas_threads::with_blas_threads;
     use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
-    use rayon::prelude::*;
 
     let natoms = mol.atoms.len();
     let mp2_cfg = polarizability_mp2_config(cfg);
@@ -938,68 +1011,55 @@ fn becke_dynamic_open_shell(
     let grid = becke_grid(mol);
     let npts = grid.points.len();
 
-    // Pre-flight before the grid work, charged at the LARGER spin channel's
-    // (nocc, nvir): both `RpaIntermediates` are resident. The per-worker
-    // frequency scratch holds BOTH channels at once (a `(b_scaled_a,
-    // b_scaled_b)` pair per worker), which the base estimate cannot express
-    // (it takes a single (naux, nocc, nvir) shape), so a second explicit check
-    // charges the difference.
+    // Pre-flight before the grid work. BOTH spins' intermediates are
+    // resident, and each in-flight frequency holds a `(b_scaled_a,
+    // b_scaled_b)` pair plus two `naux²` planes. This was charged as the
+    // larger spin's single-channel estimate plus an `open_shell_dynamic_
+    // extra_bytes` term that was checked ALONE against the budget and never
+    // added to the checked or debited figure (~13 GB uncharged at benzene
+    // dimer / aug-cc-pVTZ, 8 workers). One plan now holds every term.
     let nov_a = inter_a.nocc.saturating_mul(inter_a.nvir);
     let nov_b = inter_b.nocc.saturating_mul(inter_b.nvir);
-    let nov_min = nov_a.min(nov_b);
-    let n_workers = rayon::current_num_threads().max(1);
-    let (grid_budget, _charge) = preflight_grid_path(
+    let nbf = obs.nbasis();
+    let budget = ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes);
+    let novs = [nov_a, nov_b];
+    let adm = admit_frequency_loop(
         &format!(
-            "pdep_polarizability_becke_dynamic (U) (natoms={natoms}, nbf={}, npts={npts}, naux={naux})",
-            obs.nbasis()
+            "pdep_polarizability_becke_dynamic (U) (natoms={natoms}, nbf={nbf}, npts={npts}, \
+             naux={naux}, nov_a={nov_a}, nov_b={nov_b}, nfreq={})",
+            freqs.len()
         ),
         cfg.memory_budget_bytes,
-        naux,
-        inter_a.nocc.max(inter_b.nocc),
-        inter_a.nvir.max(inter_b.nvir),
-        npts,
-        obs.nbasis(),
-        natoms,
-    )?;
-    ferric_core::memory::check_alloc(
-        &format!(
-            "pdep_polarizability_becke_dynamic (U) second-spin frequency scratch \
-             (naux={naux}, nov_a={nov_a}, nov_b={nov_b}, n_workers={n_workers})"
-        ),
-        open_shell_dynamic_extra_bytes(naux, nov_min, n_workers),
-        grid_budget,
+        becke_shape(naux, &novs, &grid, nbf, natoms, freqs.len(), budget),
     )?;
 
-    let d_ai_ao = becke_ao_dipoles(
-        &grid,
-        mol,
-        obs.nbasis(),
-        obs_bs,
-        ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes),
-    )?;
+    let d_ai_ao = becke_ao_dipoles(&grid, mol, nbf, obs_bs, adm.budget)?;
     // Field-side (ket) dipole per spin: the analytic lab-frame molecular
     // dipole, NOT Σ_A of the atom-centred bra pieces.
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
     let ch_a = SpinChannel::new(&inter_a, rhf.eps_a(), rhf.mos_a(), &d_ai_ao, &dip_ao);
     let ch_b = SpinChannel::new(&inter_b, rhf.eps_b(), rhf.mos_b(), &d_ai_ao, &dip_ao);
+    // The AO dipoles are reduced into the channels' bra vectors; release them
+    // before the loop, as the closed-shell driver does (they belong to the
+    // grid phase of the plan, not to the frequency loop).
+    drop(d_ai_ao);
+    drop(dip_ao);
 
-    // Each ω is independent: parallelize over frequencies with one
-    // (b_scaled_a, b_scaled_b) pair per rayon worker (zeros, never cloned),
-    // BLAS pinned to 1 inside the rayon region.
-    let rows: Vec<Result<Vec<[[f64; 3]; 3]>, FerricError>> = with_blas_threads(1, || {
-        freqs
-            .par_iter()
-            .map_init(
-                || {
-                    (
-                        Array2::<f64>::zeros(inter_a.b_ov.raw_dim()),
-                        Array2::<f64>::zeros(inter_b.b_ov.raw_dim()),
-                    )
-                },
-                |(sa, sb), &omega| open_shell_alpha([&ch_a, &ch_b], naux, omega, (sa, sb)),
+    // Each ω is independent: parallelize over frequencies, at most
+    // `adm.width` in flight, one (b_scaled_a, b_scaled_b) pair each (zeros,
+    // never cloned), BLAS pinned to 1 inside the rayon region.
+    adm.warn_if_narrowed();
+    let rows: Vec<Result<Vec<[[f64; 3]; 3]>, FerricError>> = map_frequencies(
+        freqs,
+        adm.width,
+        || {
+            (
+                Array2::<f64>::zeros(inter_a.b_ov.raw_dim()),
+                Array2::<f64>::zeros(inter_b.b_ov.raw_dim()),
             )
-            .collect()
-    });
+        },
+        |(sa, sb), omega| open_shell_alpha([&ch_a, &ch_b], naux, omega, (sa, sb)),
+    );
     rows_to_atom_major(rows, natoms)
 }
 
@@ -1048,22 +1108,26 @@ pub fn pdep_polarizability_becke(
     let resp = ClosedResponse::new(mol, obs, dfbs, rhf, op, cfg)?;
     let grid = becke_grid(mol);
     let npts = grid.points.len();
+    let nbf = obs.nbasis();
+    let naux = resp.inter.naux;
     // Pre-flight BEFORE chi allocates; npts comes from the grid just built.
-    let (budget, _charge) = preflight_grid_path(
+    // The static kernel is ONE serial frequency: one `b_scaled` and two
+    // `naux²` planes after the grid phase. This was gated by the energy
+    // path's estimator, which also charges the PDEP eigensolve planes, the
+    // `y` projection, three metric `naux²` buffers and a per-WORKER scratch
+    // pair -- none of which this path allocates (~12.6 GB phantom at benzene
+    // dimer / aug-cc-pVTZ with 8 workers), so NPZ exports that fit were
+    // refused.
+    let budget = ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes);
+    let novs = [resp.e_ia.len()];
+    let adm = admit_frequency_loop(
         &format!(
-            "pdep_polarizability_becke (natoms={natoms}, nbf={}, npts={npts}, naux={})",
-            obs.nbasis(),
-            resp.inter.naux
+            "pdep_polarizability_becke (natoms={natoms}, nbf={nbf}, npts={npts}, naux={naux})"
         ),
         cfg.memory_budget_bytes,
-        resp.inter.naux,
-        resp.inter.nocc,
-        resp.inter.nvir,
-        npts,
-        obs.nbasis(),
-        natoms,
+        becke_shape(naux, &novs, &grid, nbf, natoms, 1, budget),
     )?;
-    let bra = becke_bra(mol, obs, obs_bs, &resp, &grid, budget)?;
+    let bra = becke_bra(mol, obs, obs_bs, &resp, &grid, adm.budget)?;
     let mu = resp.molecular_dipole_flat(obs)?;
     closed_per_atom_static(&resp, &bra, &mu)
 }
@@ -1105,24 +1169,25 @@ pub fn pdep_polarizability_becke_dynamic(
     let resp = ClosedResponse::new(mol, obs, dfbs, rhf, op, cfg)?;
     let grid = becke_grid(mol);
     let npts = grid.points.len();
-    let (_budget, _charge) = preflight_grid_path(
+    let nbf = obs.nbasis();
+    let naux = resp.inter.naux;
+    // Same plan as the static driver, at `freqs.len()` frequencies admitted at
+    // a fixed nominal width (never the ambient pool size) and run no wider.
+    let budget = ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes);
+    let novs = [resp.e_ia.len()];
+    let adm = admit_frequency_loop(
         &format!(
-            "pdep_polarizability_becke_dynamic (natoms={natoms}, nbf={}, npts={npts}, naux={})",
-            obs.nbasis(),
-            resp.inter.naux
+            "pdep_polarizability_becke_dynamic (natoms={natoms}, nbf={nbf}, npts={npts}, \
+             naux={naux}, nfreq={})",
+            freqs.len()
         ),
         cfg.memory_budget_bytes,
-        resp.inter.naux,
-        resp.inter.nocc,
-        resp.inter.nvir,
-        npts,
-        obs.nbasis(),
-        natoms,
+        becke_shape(naux, &novs, &grid, nbf, natoms, freqs.len(), budget),
     )?;
-    let budget = ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes);
-    let bra = becke_bra(mol, obs, obs_bs, &resp, &grid, budget)?;
+    let bra = becke_bra(mol, obs, obs_bs, &resp, &grid, adm.budget)?;
     let mu = resp.molecular_dipole_flat(obs)?;
-    closed_per_atom_dynamic(&resp, &bra, &mu, freqs, natoms)
+    adm.warn_if_narrowed();
+    closed_per_atom_dynamic(&resp, &bra, &mu, freqs, natoms, adm.width)
 }
 
 /// Per-atom static polarizability tensors via PDEP-RPA with Hirshfeld partitioning.
@@ -1242,7 +1307,20 @@ pub fn pdep_polarizability_hirshfeld_dynamic(
     // Pre-flight BEFORE chi allocates. This is the heaviest of the property
     // paths: on top of the static footprint it adds the per-frequency scratch,
     // a `(naux, nov)` buffer plus an `(naux, naux)` `eps_mat` PER RAYON WORKER.
-    preflight_hirshfeld_path(
+    //
+    // `_charge` is bound at FUNCTION scope, as in the static sibling above:
+    // the planes it covers (`chi`, `combined` inside `hirshfeld_bra`, then the
+    // per-worker frequency scratch) are allocated BELOW this line. Dropping
+    // the guard here (a bare `preflight_hirshfeld_path(..)?;`) credited the
+    // pool before any of them existed, so a second plane could be admitted
+    // against bytes this job was about to spend.
+    // Charged and run at a fixed nominal width (`map_frequencies` keeps no
+    // more than `width` frequencies in flight), so admission does not depend
+    // on the thread count and a wider pool cannot outspend the charge.
+    let width = freqs
+        .len()
+        .clamp(1, crate::properties::NOMINAL_FREQUENCY_WORKERS);
+    let (_budget, _charge) = preflight_hirshfeld_path(
         &format!(
             "pdep_polarizability_hirshfeld_dynamic (natoms={natoms}, nbf={nbf}, npts={}, \
              naux={}, nfreq={})",
@@ -1256,7 +1334,7 @@ pub fn pdep_polarizability_hirshfeld_dynamic(
         lat.npts,
         nbf,
         natoms,
-        rayon::current_num_threads().max(1),
+        width,
     )?;
     let bra = hirshfeld_bra(
         "pdep_polarizability_hirshfeld_dynamic",
@@ -1268,5 +1346,5 @@ pub fn pdep_polarizability_hirshfeld_dynamic(
         proatom,
     )?;
     let mu = resp.molecular_dipole_flat(obs)?;
-    closed_per_atom_dynamic(&resp, &bra, &mu, freqs, natoms)
+    closed_per_atom_dynamic(&resp, &bra, &mu, freqs, natoms, width)
 }

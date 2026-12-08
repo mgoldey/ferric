@@ -60,25 +60,49 @@ fn cfg(ladder: CcsdLadder) -> CcConfig {
     }
 }
 
-/// CONTRACT 1: the dense route charges the resident `(ac|bd)` block AND the
-/// chemist `vvvv` it is permuted from during setup — two blocks at the peak.
+/// Packed `(ac|bd)` block: `nv(nv+1)/2` pair rows of `nv²` (`ri_ladder::packed_w_elems`).
+fn packed_w_bytes() -> usize {
+    NV * (NV + 1) / 2 * NV * NV * F64
+}
+
+/// The dense route's per-call ladder scratch: ovvv reorder `no·nv³`, `Y`
+/// `no³·nv`, `x1` and the result `2·no²·nv²`, and the packed `τ±`/`Z±`.
+fn dense_scratch_bytes() -> usize {
+    (NO * NV.pow(3) + NO.pow(3) * NV + 2 * NO * NO * NV * NV + packed_scratch_elems()) * F64
+}
+
+/// `τ⁺`, `τ⁻`, `Z⁺`, `Z⁻` of the pair-packed ladder (`ri_ladder::packed_ladder_scratch_elems`).
+fn packed_scratch_elems() -> usize {
+    let (po, pom) = (NO * (NO + 1) / 2, NO * (NO - 1) / 2);
+    let (pv, pvm) = (NV * (NV + 1) / 2, NV * (NV - 1) / 2);
+    po * pv + pom * pvm + pv * (po + pom)
+}
+
+/// CONTRACT 1: the dense route charges the resident packed `(ac|bd)` block
+/// (about half an `nv⁴`), and no longer a second, setup-time `nv⁴` block: the
+/// packed block is built one `a` at a time from `b_vv` (2026-12-05).
 #[test]
-fn dense_route_charges_two_nv4_blocks() {
+fn dense_route_charges_the_packed_ladder_block() {
     let t = smallest_accepted(LadderRoute::Dense, 6);
     assert!(
-        t >= 2 * nv4_bytes(),
-        "dense plan accepts {t} bytes but (ac|bd) plus the setup-time vvvv is 2 x {}",
+        t >= packed_w_bytes(),
+        "dense plan accepts {t} bytes but the packed (ac|bd) block alone is {}",
+        packed_w_bytes()
+    );
+    assert!(
+        t < nv4_bytes(),
+        "dense plan needs {t} bytes, at or above a full nv^4 block ({}): the \
+         packed block is about half of one",
         nv4_bytes()
     );
 }
 
-/// CONTRACT 2: the RI route charges NO `nv⁴` block. Even at the widest
-/// block (`blk = nv`, whose panel is exactly one `nv⁴`) it must need less
-/// than the dense route, and at `blk = 1` less than a single `nv⁴` block.
+/// CONTRACT 2: the RI route charges NO `nv⁴`-class block at narrow widths:
+/// at `blk = 1` it needs less than one `nv⁴` block and less than the dense
+/// route.
 #[test]
 fn ri_route_charges_no_nv4_block() {
     let narrow = smallest_accepted(LadderRoute::Ri { block: 1 }, 6);
-    let wide = smallest_accepted(LadderRoute::Ri { block: NV }, 6);
     let dense = smallest_accepted(LadderRoute::Dense, 6);
     assert!(
         narrow < nv4_bytes(),
@@ -86,8 +110,8 @@ fn ri_route_charges_no_nv4_block() {
         nv4_bytes()
     );
     assert!(
-        wide < dense,
-        "RI at blk=nv ({wide}) must undercut dense ({dense})"
+        narrow < dense,
+        "RI at blk=1 ({narrow}) must undercut dense ({dense})"
     );
 }
 
@@ -113,16 +137,21 @@ fn ri_panel_is_charged_per_unit_of_block_width() {
 }
 
 /// CONTRACT 3b: the block-independent RI scratch is charged in full —
-/// `Bx` and `L` (`2·naux·nv²`) and the `no²·nv²` output `Z`. Both routes share every other reservation, so the RI
+/// `Bx` and `L` (`2·naux·nv²`), the packed `τ±`/`Z±` and the `no²·nv²`
+/// output `Z`. Both routes share every other reservation, so the RI
 /// threshold minus the dense threshold's shared part (dense threshold less
-/// its two `nv⁴` blocks, which dominate `eri3_ao` here) is exactly the RI
-/// scratch. Halving or dropping any fixed term moves this difference.
+/// its packed block and its ladder scratch, which dominates `eri3_ao` here)
+/// is exactly the RI scratch. Halving or dropping any fixed term moves this
+/// difference.
 #[test]
 fn ri_fixed_scratch_terms_are_charged_exactly() {
-    let shared = smallest_accepted(LadderRoute::Dense, 6) - 2 * nv4_bytes();
+    let shared =
+        smallest_accepted(LadderRoute::Dense, 6) - packed_w_bytes() - dense_scratch_bytes();
     for blk in [1usize, 7] {
         let ri = smallest_accepted(LadderRoute::Ri { block: blk }, 6);
-        let want = (2 * NAUX * NV * NV + blk * NV.pow(3) + NO * NO * NV * NV) * F64;
+        let want =
+            (2 * NAUX * NV * NV + blk * NV.pow(3) + packed_scratch_elems() + NO * NO * NV * NV)
+                * F64;
         assert_eq!(ri - shared, want, "blk={blk}: RI scratch charge");
     }
 }
@@ -159,10 +188,12 @@ fn auto_switches_at_the_dense_threshold() {
     let auto = |b| plan_ladder(shape(6), &cfg(CcsdLadder::Auto), b).unwrap();
     assert_eq!(auto(dense).route, LadderRoute::Dense);
     let below = auto(dense - 1);
-    assert_eq!(
-        below.route,
-        LadderRoute::Ri { block: NV },
-        "ample for RI at full width"
+    // The packed dense block (about nv^4/2) undercuts the full-width RI panel
+    // (nv^4), so just below the dense threshold RI runs at a narrower width.
+    assert!(
+        matches!(below.route, LadderRoute::Ri { block } if block < NV),
+        "just below the dense threshold: {:?}",
+        below.route
     );
     assert!(below.plan.check().is_ok());
     let floor = smallest_accepted(LadderRoute::Ri { block: 1 }, 6);
@@ -220,7 +251,14 @@ fn pinned_block_width_is_validated() {
 fn ladder_terms_dominate_eri3_at_this_shape() {
     let eri3 = NAUX * NBAS * NBAS * F64;
     let ri_fixed = (2 * NAUX * NV * NV + 2 * NV.pow(3) + NO * NO * NV * NV) * F64;
-    assert!(nv4_bytes() > 5 * eri3, "nv^4 must dominate eri3_ao");
+    assert!(
+        packed_w_bytes() > 5 * eri3,
+        "the packed nv^4/2 block must dominate eri3_ao"
+    );
+    assert!(
+        dense_scratch_bytes() > eri3,
+        "the dense ladder scratch must exceed eri3_ao"
+    );
     assert!(ri_fixed > eri3, "the blk=1 RI scratch must exceed eri3_ao");
 }
 

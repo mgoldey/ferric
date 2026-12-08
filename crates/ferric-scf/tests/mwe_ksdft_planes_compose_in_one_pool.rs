@@ -20,9 +20,10 @@
 //!    credited back while the array is still resident, so the next plane is
 //!    admitted against them a second time and nothing has changed.
 //! 2. The second plane to ask sees only what the first LEFT.
-//! 3. A KS-DFT job whose planes together exceed the pool is REFUSED up front,
-//!    with a breakdown naming the dominant plane -- instead of being
-//!    OOM-killed.
+//! 3. A KS-DFT job whose hard planes exceed the pool is REFUSED up front,
+//!    with the dominant plane named -- instead of being OOM-killed. (Planes
+//!    with a fallback -- Split-RI-J, recomputed grid AO blocks -- degrade
+//!    instead; see the refusal test for which plane is hard.)
 //!
 //! # Artifact hypothesis (stated before measuring, per the protocol)
 //!
@@ -47,6 +48,7 @@ use ferric_core::memory::pool::{clear_global, global, install_global, MemoryPool
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::three_index_source::{set_jk_storage, JkStorage};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_testkit::molecules::water_xyz;
@@ -217,28 +219,93 @@ fn the_second_plane_sees_only_what_the_first_left() {
     clear_global();
 }
 
-/// End to end: a pool too small for the job REFUSES it up front, and says
-/// which plane is dominant.
+/// Sets the process-wide `jk_storage` policy and restores `auto` on drop
+/// (also on a panic). Declare it AFTER the [`CleanSlot`] so it is restored
+/// before the slot's lock is released.
+struct JkStorageGuard;
+
+impl JkStorageGuard {
+    fn set(policy: JkStorage) -> Self {
+        set_jk_storage(Some(policy));
+        Self
+    }
+}
+
+impl Drop for JkStorageGuard {
+    fn drop(&mut self) {
+        set_jk_storage(None);
+    }
+}
+
+/// End to end: one byte below the smallest pool that admits the job, the job
+/// is REFUSED up front with its plane named; at that pool it runs.
+///
+/// The capacity is bisected, not picked. A hand-picked one went stale: this
+/// test used a 200 kB pool, "below" the 0.52 MB unpacked DF tensor
+/// (113 x 24 x 24 x 8 = 520,704 B). Since the unpacked in-core tier is
+/// admitted against what the pool has FREE (8eb6856e9), an `auto` job under
+/// that pool no longer reaches the tensor's hard charge: RI-J falls to
+/// Split-RI-J and the XC grid to recomputed AO blocks, both soft planes, so
+/// under `auto` this job runs at every capacity down to one byte (measured
+/// 2026-12-06, the same energy to 1e-12 Ha). A refusal therefore needs a
+/// plane with no fallback: `jk_storage = "memory"` makes the DF 3-index
+/// tensor one (the user's instruction, never a fallback signal).
 #[test]
 fn an_undersized_pool_refuses_the_job_and_names_the_dominant_plane() {
     let _s = CleanSlot::acquire();
-    // Too small for water/cc-pVDZ's DF tensor + grid cache, but not absurd:
-    // the measured peak of this job against an ample pool is ~0.52 MB, so a
-    // 200 kB pool cannot cover the dominant plane while still being the same
-    // SHAPE of failure as the 27-atom case (planes that each "fit" a ceiling
-    // but not a shared ledger), scaled down to a test-sized system.
-    install_global(MemoryPool::with_capacity_bytes(200_000));
+    let _policy = JkStorageGuard::set(JkStorage::Memory);
+    let under = |cap: usize| {
+        install_global(MemoryPool::with_capacity_bytes(cap));
+        let r = try_ksdft("cc-pvdz");
+        clear_global();
+        r
+    };
 
-    let err = try_ksdft("cc-pvdz").expect_err("an undersized pool must REFUSE, not OOM-kill");
+    // Bracket: an empty pool refuses, an ample one admits.
+    const AMPLE: usize = 8_000_000_000;
+    under(AMPLE).expect("an ample pool must admit the job");
+    under(1).expect_err("a one-byte pool must refuse a job with a hard plane");
+    let (mut refused, mut admitted) = (1usize, AMPLE);
+    while admitted - refused > 1 {
+        let mid = refused + (admitted - refused) / 2;
+        if under(mid).is_ok() {
+            admitted = mid;
+        } else {
+            refused = mid;
+        }
+    }
+
+    // The smallest admitting pool holds at least the plane's smallest
+    // in-memory form (the packed triangle), so the refusal below it is the
+    // plane's and not something incidental.
+    let mol = water_xyz();
+    let nao = PreparedBasis::new(&mol, &ferric_core::basis::bundled("cc-pvdz").unwrap())
+        .unwrap()
+        .nbasis();
+    let naux = PreparedBasis::new(
+        &mol,
+        &ferric_core::basis::bundled("def2-universal-jkfit").unwrap(),
+    )
+    .unwrap()
+    .nbasis();
+    let packed = naux * nao * (nao + 1) / 2 * 8;
     assert!(
-        err.contains("memory pool exhausted") || err.contains("pool cannot cover"),
+        admitted >= packed,
+        "a pool of {admitted} B admitted the job, below the DF tensor's packed \
+         {packed} B: the tensor is not being charged"
+    );
+
+    let err = under(refused).expect_err("one byte below the minimum must refuse");
+    assert!(
+        err.contains("memory pool"),
         "the refusal must come from the pool, not a downstream panic:\n{err}"
     );
     assert!(
-        err.contains("DF 3-index") || err.contains("grid AO cache"),
+        err.contains("DF 3-index"),
         "the refusal must NAME the plane that could not be covered:\n{err}"
     );
-    clear_global();
+    let e = under(admitted).expect("the smallest admitting pool must run the job");
+    assert!(e.is_finite() && e < 0.0, "a sane energy, got {e}");
 }
 
 /// The gate whose over-budget answer is "batch it" must keep answering "batch

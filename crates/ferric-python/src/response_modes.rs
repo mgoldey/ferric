@@ -101,6 +101,7 @@ fn response_modes(
     omega: f64,
     memory_budget_gb: Option<f64>,
 ) -> PyResult<PyResponseModes> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     if n_modes == 0 {
         return Err(crate::errors::input_err("n_modes must be >= 1"));
     }
@@ -133,10 +134,10 @@ fn response_modes(
 /// Write mode `index` of `modes` (from `response_modes` with this `auxbasis`)
 /// as a Gaussian cube file. `normalization` is "l2" (∫ρ² dr = 1, isovalues
 /// comparable to an orbital's) or "coulomb" (the stored coefficients, unit
-/// Coulomb self-energy). Grid arguments as in `write_cube` (Bohr). Returns the
-/// (origin, shape) used.
+/// Coulomb self-energy). Grid arguments and `memory_budget_gb` as in
+/// `write_cube` (Bohr). Returns the (origin, shape) used.
 #[pyfunction]
-#[pyo3(signature = (path, mol, auxbasis, modes, index, normalization="l2", spacing=0.3, padding=4.0, origin=None, shape=None))]
+#[pyo3(signature = (path, mol, auxbasis, modes, index, normalization="l2", spacing=0.3, padding=4.0, origin=None, shape=None, memory_budget_gb=None))]
 #[allow(clippy::too_many_arguments)]
 fn write_response_mode_cube(
     path: &str,
@@ -149,7 +150,9 @@ fn write_response_mode_cube(
     padding: f64,
     origin: Option<[f64; 3]>,
     shape: Option<[usize; 3]>,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<([f64; 3], [usize; 3])> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let m = &modes.inner;
     if index >= m.eigenvalues.len() {
         return Err(pyo3::exceptions::PyIndexError::new_err(format!(
@@ -167,6 +170,16 @@ fn write_response_mode_cube(
         }
     };
     let grid = cube_grid_spec(mol, spacing, padding, origin, shape)?;
+    // chi over the aux basis, the mode values and their copy into the cube.
+    let _charge = crate::properties::charge_ao_points(
+        ferric_integrals::ao_grid::nbasis(&mol.inner, &auxbasis.inner).map_err(make_err)?,
+        grid.n_x.saturating_mul(grid.n_y).saturating_mul(grid.n_z),
+        crate::properties::AoPointCharge {
+            ao_copies: 0,
+            extra: 2,
+        },
+        memory_budget_gb,
+    )?;
     let chi =
         ferric_export::eval_basis_on_grid(&mol.inner, &auxbasis.inner, &grid).map_err(make_err)?;
     if chi.nrows() != m.naux {

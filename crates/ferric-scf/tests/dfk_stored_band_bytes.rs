@@ -63,7 +63,7 @@ fn stored_band_bytes_follow_the_built_layout() {
     // The same at an ample budget when the POOL cannot hold the packed band:
     // a pool-forced square band gives the decision the same figure as the
     // packed band built without the pool (same shapes, same budget).
-    let pool = ferric_core::memory::pool::MemoryPool::with_capacity_bytes(square + packed32 / 2);
+    let pool = ferric_core::memory::pool::MemoryPool::with_capacity_bytes(packed32 / 2);
     ferric_core::memory::pool::install_global(pool);
     let pooled = build(ample, RiKPrecision::F32);
     ferric_core::memory::pool::clear_global();

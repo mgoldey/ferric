@@ -3,6 +3,7 @@
 use crate::basis_bridge::PreparedBasis;
 use crate::engine::Engine;
 use crate::engine_pool::for_each_with_engine;
+use crate::engine_pool::DF_ERI_PRECISION;
 use crate::operator::Operator;
 use crate::qqr3::QqrBounds3;
 use crate::schwarz::{schwarz, schwarz3_aux};
@@ -26,6 +27,16 @@ const PAR_METRIC_SHELL_THRESHOLD: usize = 64;
 /// aux-row-band scatter below. Each element is written exactly once, so the
 /// result is bit-identical to the serial loop regardless of thread count.
 pub fn coulomb_metric_2c(op: Operator, dfbs: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
+    let t = ferric_core::timing::Stage::start("eri2:metric");
+    let v = coulomb_metric_2c_untimed(op, dfbs);
+    t.end();
+    v
+}
+
+fn coulomb_metric_2c_untimed(
+    op: Operator,
+    dfbs: &PreparedBasis,
+) -> Result<Array2<f64>, FerricError> {
     let naux = dfbs.nbasis();
     let nsh = dfbs.nshells();
     let dims = dfbs.shell_dims();
@@ -36,7 +47,7 @@ pub fn coulomb_metric_2c(op: Operator, dfbs: &PreparedBasis) -> Result<Array2<f6
     for_each_with_engine(
         nsh >= PAR_METRIC_SHELL_THRESHOLD,
         nsh,
-        || Engine::new_2center(op, dfbs, 1e-14),
+        || Engine::new_2center(op, dfbs, DF_ERI_PRECISION),
         |eng, sp| -> Result<(), FerricError> {
             let np = dims[sp];
             let o_p = offs[sp];
@@ -96,7 +107,7 @@ pub fn eri3_tensor(
     for_each_with_engine(
         parallel,
         nsh_df,
-        || Engine::new_3center(op, obs, dfbs, 1e-14),
+        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
         |eng, sp| -> Result<(), FerricError> {
             fill_aux_shell(eng, obs, dfbs, sp, eri_ptr);
             Ok(())
@@ -262,7 +273,7 @@ fn eri3_tensor_with_screen(
     for_each_with_engine(
         parallel,
         nsh_df,
-        || Engine::new_3center(op, obs, dfbs, 1e-14),
+        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
         |eng, sp| -> Result<(), FerricError> {
             let (kept, total) = fill_aux_shell_band(eng, obs, dfbs, sp, (0, naux), screen, eri_ptr);
             n_kept.fetch_add(kept, Ordering::Relaxed);
@@ -338,7 +349,7 @@ pub fn eri3_block_screened(
     for_each_with_engine(
         parallel,
         nsh_df,
-        || Engine::new_3center(op, obs, dfbs, 1e-14),
+        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
         |eng, sp| -> Result<(), FerricError> {
             fill_aux_shell_band(eng, obs, dfbs, sp, (p0, p1), screen, eri_ptr);
             Ok(())
@@ -438,7 +449,7 @@ mod tests {
         let q_obs = schwarz(op, obs)?;
         let q3 = schwarz3_aux(op, dfbs)?;
 
-        let mut eng = Engine::new_3center(op, obs, dfbs, 1e-14)?;
+        let mut eng = Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?;
         let mut eri = Array3::zeros((naux, nbas, nbas));
         let mut n_kept = 0usize;
         let mut n_total = 0usize;
@@ -491,7 +502,7 @@ mod tests {
         let dims_df = dfbs.shell_dims();
         let offs_df = dfbs.shell_offsets();
 
-        let mut eng = Engine::new_3center(op, obs, dfbs, 1e-14)?;
+        let mut eng = Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?;
         let mut eri = Array3::zeros((naux, nbas, nbas));
         let mut n_kept = 0usize;
         let mut n_total = 0usize;

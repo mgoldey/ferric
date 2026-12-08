@@ -804,11 +804,58 @@ J became fitted). `omega` tuning accepts a named `df_j_aux`.
 **Threads.** COSX splits the grid into 1024-point blocks and each block
 into four 256-point kernel tasks. It runs the tasks of several blocks in one
 parallel region (about eight tasks per thread) and adds the blocks into K
-in grid order. K is bitwise the same for every thread count. Sulfamethoxazole /
-def2-TZVP (599 basis functions), B3LYP energy, 6 threads, default grids, 14
-iterations: RIJCOSX takes 365 s wall (median of 3; 5.5 cores busy, 2.5 GB
-peak RSS), and RI-JK takes 31 s (7.7 GB). The two energies differ by 1.9e-4 Ha.
-The COSX kernel is 93% of the exchange build.
+in grid order. K is bitwise the same for every thread count. The COSX kernel
+is most of the exchange build.
+
+**Start.** A closed-shell RIJCOSX SCF starts from the density-fitted
+pre-stage (`[scf] df_guess`), as the four-centre routes do: the fitted
+iterations cost a small fraction of a COSX build, so fewer COSX builds
+follow, at the same energy (water / cc-pVDZ at the default thresholds: 4
+COSX builds after 10 fitted iterations instead of 10 COSX builds, energies
+within 2e-12 Ha).
+
+**Generally contracted bases.** cc-pVXZ stores its contraction columns as
+separate shells over one exponent list, so the COSX kernel used to recompute
+the shared primitive pairs once per column. The kernel now runs on the
+contraction-rotated shells of `gc_rotation` (fewer primitives per column) and
+transforms back; unscreened the result is unchanged to round-off. The pair
+screen then runs on the rotated shells at 0.03 · `cosx_screen_thresh` /
+‖T‖∞. The factor is measured, not derived: it is the largest of 1, 0.3, 0.1,
+0.03 that left the rotated screen no looser than the unrotated one in both
+the largest K element error and the exchange energy on every system tried
+(converged RIJCOSX densities, errors against the unscreened build):
+
+| System / basis | Unrotated screen, max\|ΔK\| / ΔE_K (Ha) | Rotated, 0.03 |
+|---|---:|---:|
+| butane / cc-pVDZ | 2.0e-7 / −1.3e-9 | 6.9e-9 / +2.4e-10 |
+| benzene / cc-pVDZ | 5.2e-7 / −9.5e-9 | 1.1e-8 / −2.1e-10 |
+| naphthalene / cc-pVDZ | 1.1e-6 / −2.9e-8 | 4.1e-8 / −2.6e-9 |
+| (H2O)6 / cc-pVDZ | 1.1e-6 / +6.3e-9 | 1.2e-8 / −3.9e-10 |
+| CCl4 / cc-pVDZ | 6.2e-8 / −4.0e-9 | 8.1e-9 / +3.1e-10 |
+| acetate⁻ / cc-pVDZ | 1.1e-7 / −7.6e-10 | 3.4e-9 / −1.6e-10 |
+| acetate⁻ / aug-cc-pVDZ | 1.2e-7 / +7.7e-10 | 3.4e-9 / −7.5e-11 |
+| acetate⁻ / cc-pVTZ | 3.9e-7 / +3.1e-9 | 4.8e-9 / +7.9e-11 |
+| benzene / cc-pVTZ | 8.5e-7 / +4.3e-8 | 8.9e-9 / −4.4e-11 |
+
+The converged SCF energy moved by the same ΔE_K to three digits where both
+were measured, with unchanged iteration counts. C12H26 / cc-pVDZ RIJCOSX,
+6 threads, interleaved: 81 s (80.9–84.6 s, 3 runs) against 161 s (2 runs)
+unrotated, in 4 COSX iterations against 7, with an SCF-grid energy 3.4e-9 Ha
+from the unscreened build against −2.4e-7 for the unrotated screen; the
+exchange kernel took 47 s on the SCF grid (125 s unrotated) and 25 s in the
+final-grid pass. The unrotated runs were timed before the final-grid pass
+followed `gc_rotation`, so their final pass ran on the rotated shells too; a
+fully unrotated run is slower than 161 s. The final-grid pass now follows
+`gc_rotation` as the iterations do. On a segmented basis (def2)
+nothing changes.
+
+**Convergence plateau.** With the unrotated pair screen, C12H26 / cc-pVDZ
+RIJCOSX stalled at `dp_max` 1.5e-5, 1.4e-5, 1.0e-5 for three iterations
+before passing the 1e-5 gate and took 7 iterations; the unscreened build
+(`cosx_screen_thresh = 0.0`) and the rotated default converge in 4. The
+stall comes from the density-dependent pair screen, not from the grid or from
+f32 RI-J. It did not appear on the smaller systems above (acetate, its
+aug-cc-pVDZ variant, (H2O)6: same iteration count screened or not).
 
 **Energy error against exact exchange:**
 
@@ -846,6 +893,15 @@ is a property of the integral library, not of the digestion.
 **Need exact exchange?** Direct or LinK; both are exact to the screening
 threshold as *K builders* (butane/def2-SVP: `link` == direct to 9e-12 Ha).
 LinK's cost is being re-measured, so no LinK timing is quoted here.
+LinK runs on the contraction-rotated shells of `gc_rotation` (cc-pVXZ and
+similar; a segmented basis is unchanged), and after the first iterations it
+builds K from the density change ΔD and adds it to the previous K, on the
+same schedule as the direct builder's incremental build (a full rebuild every
+8 iterations; on when the convergence targets are at least 10⁴ and 10³ times
+`integral_thresh`, and `FERRIC_SCF_INCREMENTAL` forces it on or off). The
+direct J beside it follows the same schedule. COSX always builds from the full
+density: at its default screens K(D_last) + K(ΔD) does not reproduce K(D)
+closely enough.
 `k_builder` is honoured by UHF and ROHF as well as RHF: the open-shell solvers
 build K_α and K_β from one builder instance, refreshing its density-dependent
 state per spin. Whether LinK is the faster choice for a given system is a
@@ -1141,13 +1197,57 @@ true`. Density-fitting tensors and other integrals are rebuilt by the
 correlated stage, as in a fresh run. Keys and refusals:
 [`[scf]`](../reference/input.md#scf).
 
-In Python, `run_rimp2` (exact energy), `run_ccsd` and `run_ccsd_t` take the
-same three keys as keywords and share their files:
+To make a long correlated job restartable, name one file with
+`reference_file` instead. When the file exists it is read exactly as
+`read_reference` reads it; when it does not, the SCF is solved and saved
+there, as `save_reference` does. A job killed in its correlated stage then
+re-runs without solving the SCF again:
+
+```toml
+[scf]
+reference_file = "water-ref.npz"
+```
+
+A file at that path that is not this run's reference is an error, as with
+`read_reference`; it is never overwritten and the SCF is never solved in its
+place. Move or delete the file to start over. A run that finds no file and
+whose SCF does not converge writes nothing, so the next run solves again.
+`reference_file` cannot be combined with `save_reference` or
+`read_reference`, and, like `read_reference`, not with `check_stability` or
+`stability_descent`.
+
+In Python the same keys (`save_reference`, `read_reference`,
+`reference_file`, `read_reference_other_build`) are keywords of `run_rimp2`
+(exact energy), `run_ccsd`, `run_ccsd_t`, `run_eom_ccsd`, `run_scs_mp2`,
+`run_scs_mp2_2terfc`, `run_attenuated_rimp2`, `run_terfc_rimp2`, `run_mp3`,
+`run_mp2_v`, `run_laplace_mp2`, `run_laplace_sos_mp2`, `run_drpa`,
+`run_linlccd`, `run_rs_mp2_rpa`, `run_pdep_rpa`, `run_omega_ri`, `run_gw`,
+`run_u_gw` and `run_tddft`. The drivers that solve the same reference share
+their files:
 
 ```python
 ferric.run_rimp2(mol, obs, aux, save_reference="water-ref.npz")
 ferric.run_ccsd(mol, obs, aux, read_reference="water-ref.npz")
+ferric.run_mp3(mol, obs, aux, reference_file="water-ref.npz")
 ```
+
+The closed-shell-only drivers (`run_eom_ccsd`, `run_mp3`, `run_mp2_v`, the
+Laplace drivers, `run_drpa`, `run_linlccd`, `run_pdep_rpa`, `run_gw`) refuse a
+file on an open-shell molecule.
+
+Open-shell and Kohn-Sham references are stored too. `run_u_gw` stores its
+UHF, ROHF, UKS or ROKS reference with both spin blocks (and the ROHF spin
+Fock matrices), and `run_tddft` stores its UHF or UKS reference the same way.
+The file's identity holds the reference type, the charge and multiplicity,
+the functional, the DFT and VV10 grids and the range-separation omega, so a
+file solved any other way is refused. `run_gw(xc=...)` and `run_tddft` with a
+functional rebuild v_xc and the f_xc kernel from the read density, which
+gives bitwise the fresh run's quasiparticle and excitation energies. Their
+closed-shell Kohn-Sham reference converges through the level-shift ladder,
+and the file stores only a reference the ladder's first rung converged. A
+reference that needed a later rung (a level shift, ADIIS, a Newton tail or
+Fermi smearing) is used for the run but not saved, with a warning, because a
+read could not restore which rung's settings produced it.
 
 The rules are the CLI's; a refusal raises `ferric.InputError` (a
 `ValueError`). A Python file and a CLI file name different solve routes, so

@@ -398,12 +398,18 @@ fn veff_vo(jk: &[(Array2<f64>, Array2<f64>); 2], so: [&SpinOrbitals<'_>; 2]) -> 
     })
 }
 
-/// `D^z_σ = C_v z^σ C_oᵀ + h.c.` over every occupied orbital.
+/// `D^z_σ = X C_oᵀ + h.c.` over every occupied orbital, `X` the
+/// [`response_factor`].
 fn response_density(so: &SpinOrbitals<'_>, z: &Array2<f64>) -> Array2<f64> {
-    let t = with_blas_threads(opt_in_blas_threads(), || {
-        so.c_vir().dot(z).dot(&so.c_occ_all().t())
-    });
+    let x = response_factor(so, z);
+    let t = with_blas_threads(opt_in_blas_threads(), || x.dot(&so.c_occ_all().t()));
     &t + &t.t()
+}
+
+/// `X = C_v z^σ` (`n × o`), the factor of [`response_density`] that
+/// [`ResponseJk::jk_factored`] takes.
+fn response_factor(so: &SpinOrbitals<'_>, z: &Array2<f64>) -> Array2<f64> {
+    with_blas_threads(opt_in_blas_threads(), || so.c_vir().dot(z))
 }
 
 /// Solve the coupled UHF Z-vector
@@ -439,6 +445,13 @@ fn solve_u_zvector(
     }
     let pool = jk.engine_pool(1e-14)?;
     let band = ferric_scf::reduce::resolve_band_bytes(budget_bytes);
+    // Fitted route: each spin's `K[D^z_σ]` from its `B_P C_o^σ`, transformed
+    // once per solve (`ResponseJk::jk_factored`, as the closed-shell
+    // `zvector` does); `None` keeps the density path.
+    let halves = [
+        jk.occupied_half_transform(so[0].c_occ_all().view())?,
+        jk.occupied_half_transform(so[1].c_occ_all().view())?,
+    ];
     // `H z` coupling term and the J/K of the unscaled D^z. The pair is first
     // scaled by the power of two that brings max|z| into (½, 1], so the
     // four-centre screening sees a unit-scale density (the reason
@@ -455,8 +468,14 @@ fn solve_u_zvector(
         };
         let mut jks = Vec::with_capacity(2);
         for s in 0..2 {
-            let dz = response_density(so[s], &(inv * &z[s]));
-            let (j, k) = jk.jk_with_pool(&dz, 1e-12, pool.as_ref(), band)?;
+            let zs = inv * &z[s];
+            let (j, k) = match &halves[s] {
+                Some(half) => jk.jk_factored(half, &response_factor(so[s], &zs))?,
+                None => {
+                    let dz = response_density(so[s], &zs);
+                    jk.jk_with_pool(&dz, 1e-12, pool.as_ref(), band)?
+                }
+            };
             jks.push((scale * &j, scale * &k));
         }
         let jks: [(Array2<f64>, Array2<f64>); 2] = [jks.remove(0), jks.remove(0)];
@@ -652,6 +671,14 @@ pub(crate) fn u_terms_gradient_timed(
         overlap_deriv_contract,
     };
     let (nocc_a, nocc_b) = check_reference(mol, uhf, corr, bounds.op, obs)?;
+    for (eps, nocc) in [
+        (Some(&uhf.eps_alpha), nocc_a),
+        (uhf.eps_beta.as_ref(), nocc_b),
+    ] {
+        if let Some(eps) = eps {
+            crate::zvector::check_frozen_core_split(eps, config.frozen_core, nocc)?;
+        }
+    }
     let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
 
     let mut sum: Option<UTermParts> = None;

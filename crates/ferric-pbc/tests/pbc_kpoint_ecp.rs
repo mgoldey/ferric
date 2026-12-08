@@ -956,7 +956,16 @@ struct GSys {
 fn gsys(cell: Cell, bs: &BasisSet, aprec: f64) -> GSys {
     let prep = prep_for(&cell, bs);
     let hc = periodic_hcore(&cell, &prep, &hcore_cfg()).expect("gamma hcore");
-    assert!(bs.ecps.is_empty() || hc.n_ecp_triples > 0, "no ECP triples");
+    // ECP triples exactly when the basis carries an ECP: the HI fixtures must
+    // reach the ECP lattice sum, the no-ECP control must not (a one-sided
+    // `is_empty() ||` passed vacuously if a fixture lost its ECP).
+    assert_eq!(
+        hc.n_ecp_triples > 0,
+        !bs.ecps.is_empty(),
+        "ECP triples {} for a basis with {} ECP element(s)",
+        hc.n_ecp_triples,
+        bs.ecps.len()
+    );
     let eri = DenseAftEri::build(
         &cell,
         &prep,

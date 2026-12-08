@@ -68,8 +68,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 
-use crate::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use crate::rimp2::{active_occ, cholesky_inverse_sqrt};
+use crate::rimp2::active_occ;
 
 /// Configuration for linearized CCD (LCCD / CEPA(0)) via GMRES.
 #[derive(Debug, Clone)]
@@ -183,30 +182,24 @@ fn build_blocks(
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first = cfg.frozen_core;
-    let nbas = obs.nbasis();
-    let nv = nbas - nocc_total;
+    let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
 
     let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();
-    let c_vir = rhf.mos_r().slice(s![.., nocc_total..]).to_owned();
+    let c_vir = rhf
+        .mos_r()
+        .slice(s![.., nocc_total..nocc_total + nv])
+        .to_owned();
     let eps = rhf.eps_r();
     let e_occ: Vec<f64> = (first..nocc_total).map(|i| eps[i]).collect();
-    let e_vir: Vec<f64> = (nocc_total..nbas).map(|a| eps[a]).collect();
-
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+    let e_vir: Vec<f64> = eps[nocc_total..nocc_total + nv].to_vec();
 
     // Dressed B^P_{pq} = Σ_Q V^{-1/2}_{PQ} (Q|pq); the 4-index blocks are
     // then B·B contractions, so every block is symmetric-fitting consistent.
-    let dress = |m: ndarray::Array3<f64>| -> Array2<f64> {
-        let (naux, d1, d2) = (m.shape()[0], m.shape()[1], m.shape()[2]);
-        let flat = m.into_shape_with_order((naux, d1 * d2)).unwrap();
-        v_inv_sqrt.dot(&flat)
-    };
-    let b_ov = dress(transform_3center_ov(&eri3_ao, &c_occ, &c_vir)); // (naux, no*nv)
-    let b_oo = dress(transform_3center_oo(&eri3_ao, &c_occ)); // (naux, no*no)
-    let b_vv = dress(transform_3center_vv(&eri3_ao, &c_vir)); // (naux, nv*nv)
-    drop(eri3_ao);
+    let ri = crate::mo_transform::DressedRi::new(op, obs, dfbs)?;
+    let b_ov = ri.flat(&c_occ, &c_vir); // (naux, no*nv)
+    let b_oo = ri.flat(&c_occ, &c_occ); // (naux, no*no)
+    let b_vv = ri.flat(&c_vir, &c_vir); // (naux, nv*nv)
+    drop(ri);
 
     let four = |x: &Array2<f64>, y: &Array2<f64>, d: (usize, usize, usize, usize)| -> Array4<f64> {
         x.t()
@@ -551,7 +544,7 @@ pub fn lccd(
     {
         let nocc_total = (mol.nelec() as usize) / 2;
         let no = active_occ(nocc_total, cfg.frozen_core)?;
-        let nv = obs.nbasis() - nocc_total;
+        let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
         let amp = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
         let mut plan = MemoryPlan::resolve(
             cfg.memory_budget_bytes,

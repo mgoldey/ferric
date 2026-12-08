@@ -632,20 +632,38 @@ fn grad_batch_point_elems(nbf: usize, kind: AoGridKind, is_uks: bool) -> usize {
 ///
 /// So: when a pool is installed, the figure is the pool's ledger —
 /// `available_bytes()`, which is capacity minus what THIS job has reserved, a
-/// deterministic function of which planes are held. With no pool installed
-/// there is nothing better, and the historical `resolve_budget_bytes` ceiling
-/// is used unchanged, which is what keeps the unbudgeted limit bit-identical.
-///
-/// Note this is strictly MORE deterministic than `ks.rs`'s unpooled fallback,
-/// which still reads `available_budget_now`: there is no gradient-side
-/// behaviour to preserve here (the gradient never batched at all), so the
-/// unpooled path takes the static ceiling and batching effectively never
-/// engages on it — see [`resolve_grad_batch_size`].
+/// deterministic function of which planes are held, capped by a SET budget
+/// (explicit or environment). An auto-detected budget is a live
+/// `MemAvailable` reading, so it never sizes the width: with no pool and no
+/// set budget the ceiling is the fixed [`UNBUDGETED_GRAD_CEILING_BYTES`].
+/// Reading `0.8 x MemAvailable` there made the width, and so the gradient's
+/// last bits, follow ambient memory.
 fn grad_working_budget() -> usize {
-    let ceiling = ferric_core::memory::resolve_budget_bytes(None);
-    match ferric_core::memory::pool::global() {
-        Some(pool) => pool.available_bytes().min(ceiling),
-        None => ceiling,
+    grad_working_budget_from(
+        ferric_core::memory::resolve_budget(None),
+        ferric_core::memory::pool::global().map(|p| p.available_bytes()),
+    )
+}
+
+/// The XC-gradient batch ceiling when neither a pool nor a set budget gives
+/// one: a configuration constant. 256 MiB of planes is tens of thousands of
+/// points per batch at production basis sizes, wide enough for the GEMMs, and
+/// small enough to sit below the live budget on any machine that can run the
+/// job, so the allocation gate (which still reads the live budget) does not
+/// refuse a width this constant chose.
+const UNBUDGETED_GRAD_CEILING_BYTES: usize = 256 << 20;
+
+/// [`grad_working_budget`] for a resolved budget `res` and the pool's
+/// available bytes (`None`: no pool).
+fn grad_working_budget_from(
+    res: ferric_core::memory::BudgetResolution,
+    pool_available: Option<usize>,
+) -> usize {
+    match (pool_available, res.explicit_bytes()) {
+        (Some(free), Some(set)) => free.min(set),
+        (Some(free), None) => free,
+        (None, Some(set)) => set,
+        (None, None) => UNBUDGETED_GRAD_CEILING_BYTES,
     }
 }
 
@@ -683,6 +701,33 @@ fn resolve_grad_batch_size(
     let plan = MemoryPlan::with_budget_bytes(left, "KS-DFT batched XC gradient");
     let width = plan.fit_width(grad_batch_point_elems(nbf, kind, is_uks), 1);
     width.min(npts.max(1)).max(1)
+}
+
+/// [`resolve_grad_batch_size`] for a whole-grid gradient about to run at the
+/// width (Hessian-level AO planes, grid response on) against
+/// [`grad_working_budget`]; a width collapsed to one point is reported
+/// ([`ferric_core::memory::warn_width_collapsed`]).
+fn running_grad_batch_size(nbf: usize, npts: usize, natoms: usize, is_uks: bool) -> usize {
+    let budget = grad_working_budget();
+    let width = resolve_grad_batch_size(
+        nbf,
+        npts,
+        natoms,
+        AoGridKind::ValueGradHess,
+        is_uks,
+        true,
+        budget,
+    );
+    if width == 1 && npts > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            "KS-DFT XC-gradient grid batch",
+            width,
+            npts,
+            budget,
+            "one grid point per batch",
+        );
+    }
+    width
 }
 
 /// The grid batch width the closed-shell GGA/meta-GGA XC gradient would pick
@@ -1315,17 +1360,9 @@ pub fn xc_gradient_closed_gga_from_density_batched(
     // Size the batch BEFORE charging anything: `grad_working_budget` reads the
     // pool ledger, and the whole point is to charge only one batch's planes
     // rather than the whole grid's. See `resolve_grad_batch_size`.
-    let batch_pts = batch_pts_override.map(|w| w.max(1)).unwrap_or_else(|| {
-        resolve_grad_batch_size(
-            nbf,
-            grid.len(),
-            natoms,
-            crate::ao_grid::AoGridKind::ValueGradHess,
-            false,
-            true,
-            grad_working_budget(),
-        )
-    });
+    let batch_pts = batch_pts_override
+        .map(|w| w.max(1))
+        .unwrap_or_else(|| running_grad_batch_size(nbf, grid.len(), natoms, false));
 
     // Gate the resident working set — the non-batchable grid/weight1 plus ONE
     // batch's 13 AO planes and the m/mdchi planes allocated on top of them.
@@ -1553,15 +1590,7 @@ pub fn xc_gradient_closed_mgga_from_density_dense(
     let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
 
     // Size the batch BEFORE charging anything — see `resolve_grad_batch_size`.
-    let batch_pts = resolve_grad_batch_size(
-        nbf,
-        grid.len(),
-        natoms,
-        crate::ao_grid::AoGridKind::ValueGradHess,
-        false,
-        true,
-        grad_working_budget(),
-    );
+    let batch_pts = running_grad_batch_size(nbf, grid.len(), natoms, false);
 
     // Charge the non-batchable grid/weight1 plus ONE batch's planes. Each
     // batch's tensors are freed at the end of its iteration, so one batch's
@@ -1794,15 +1823,7 @@ pub fn xc_gradient_uks_from_density_dense(
     let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
 
     // Size the batch BEFORE charging anything — see `resolve_grad_batch_size`.
-    let batch_pts = resolve_grad_batch_size(
-        nbf,
-        grid.len(),
-        natoms,
-        crate::ao_grid::AoGridKind::ValueGradHess,
-        true,
-        true,
-        grad_working_budget(),
-    );
+    let batch_pts = running_grad_batch_size(nbf, grid.len(), natoms, true);
 
     // Charge the non-batchable grid/weight1 plus ONE batch's planes. Each
     // batch's tensors are freed at the end of its iteration, so one batch's
@@ -2118,15 +2139,7 @@ pub fn xc_gradient_uks_mgga_from_density_dense(
     let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
 
     // Size the batch BEFORE charging anything — see `resolve_grad_batch_size`.
-    let batch_pts = resolve_grad_batch_size(
-        nbf,
-        grid.len(),
-        natoms,
-        crate::ao_grid::AoGridKind::ValueGradHess,
-        true,
-        true,
-        grad_working_budget(),
-    );
+    let batch_pts = running_grad_batch_size(nbf, grid.len(), natoms, true);
 
     // Charge the non-batchable grid/weight1 plus ONE batch's planes. Each
     // batch's tensors are freed at the end of its iteration, so one batch's
@@ -2491,6 +2504,49 @@ mod budget_tests {
         let ao = err.find("chi + dchi + ddchi").expect("AO term present");
         let md = err.find("Mdchi").expect("m/mdchi term present");
         assert!(ao < md, "largest term must sort first:\n{err}");
+    }
+
+    /// An auto-detected budget (a live `MemAvailable` reading) never sizes
+    /// the width: two very different readings give the same fixed ceiling. A
+    /// set budget and the pool's ledger still do.
+    #[test]
+    fn an_unset_budget_never_sizes_the_gradient_width_from_live_memory() {
+        use ferric_core::memory::{BudgetResolution, BudgetSource};
+        let r = |bytes, source| BudgetResolution { bytes, source };
+        let fixed = UNBUDGETED_GRAD_CEILING_BYTES;
+        for source in [BudgetSource::AutoDetected, BudgetSource::Fallback] {
+            assert_eq!(grad_working_budget_from(r(1 << 20, source), None), fixed);
+            assert_eq!(grad_working_budget_from(r(1 << 40, source), None), fixed);
+            assert_eq!(
+                grad_working_budget_from(r(1 << 20, source), Some(5000)),
+                5000
+            );
+        }
+        assert_eq!(
+            grad_working_budget_from(r(123, BudgetSource::Explicit), None),
+            123
+        );
+        assert_eq!(
+            grad_working_budget_from(r(123, BudgetSource::UnifiedEnv), Some(100)),
+            100
+        );
+        assert_eq!(
+            grad_working_budget_from(r(123, BudgetSource::UnifiedEnv), Some(900)),
+            123
+        );
+    }
+
+    /// A gradient whose budget forces one grid point per batch says so.
+    #[test]
+    fn a_gradient_width_collapsed_to_one_point_is_reported() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(VAR, "0.000001"); // ~1 KB: below one point's planes
+        let width = running_grad_batch_size(200, 10_000, 3, false);
+        std::env::remove_var(VAR);
+        assert_eq!(width, 1, "the fixture must force the collapse");
+        assert!(ferric_core::memory::width_collapse_was_reported(
+            "KS-DFT XC-gradient grid batch"
+        ));
     }
 
     /// The UKS peak really is larger than the closed-shell one, and both are

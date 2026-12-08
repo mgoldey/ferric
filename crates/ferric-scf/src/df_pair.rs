@@ -15,9 +15,10 @@
 //!
 //! * **Integrals** are generated pair-outer ([`PairMajor::fill`]): only kept
 //!   shell pairs, only `ν ≤ μ`.
-//! * **Dressing** is in place ([`PairMajor::dress`]): one `DTRMM` per `μ` by
-//!   the Cholesky `L⁻¹` on the columns `ν ≤ μ`, then a mirror to `ν > μ`.
-//!   `naux² · (kept lower pairs)` flops and no second tensor.
+//! * **Dressing** is in place ([`PairMajor::dress`]): the Cholesky `L⁻¹` on
+//!   the columns `ν ≤ μ`, one `DTRMM` per panel of consecutive `μ` (gathered
+//!   into a small buffer), then a mirror to `ν > μ`. `naux² · (kept lower
+//!   pairs)` flops and no second tensor.
 //! * **J** ([`PairMajor::build_j`]) is two `DGEMV` per `μ` on the dressed
 //!   tensor, `J = Σ_P B_P (B_P · D)`: the same fit as `(P|μν) V⁻¹ (Q|λσ)`
 //!   without a raw tensor or a metric solve per build.
@@ -75,6 +76,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::for_each_with_engine;
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::pair_screen::keeps_shell_pair;
 use ndarray::{Array2, Array3};
@@ -558,7 +560,7 @@ fn fill_lower(
     for_each_with_engine(
         parallel,
         shells.1 - shells.0,
-        || Engine::new_3center(op, obs, dfbs, 1e-14),
+        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
         |eng, idx| -> Result<(), FerricError> {
             let s1 = shells.0 + idx;
             let (n1, m0) = (dims[s1], offs[s1]);
@@ -609,11 +611,55 @@ fn check_factor(what: &str, m: &Array2<f64>, naux: usize) -> Result<(), FerricEr
     Ok(())
 }
 
-/// `B_μ[:, ν ≤ μ] ← L⁻¹ B_μ[:, ν ≤ μ]` in place for every `μ` in `mus`, one
-/// `DTRMM` per `μ` (columns at `starts[μ − μ_lo]`, `naux` long). `linv` is the
-/// row-major lower triangular `L⁻¹` of `V = L Lᵀ`. The call of one `μ` reads
-/// that `μ`'s block only, so its result does not depend on where else the
-/// tensor lives.
+/// Columns of every dressing `DTRMM` call (fixed: never the layout, the
+/// thread count or the rank's shells). The `ν ≤ μ` columns of consecutive
+/// `μ` are gathered, in `μ` order, into calls of exactly this many columns
+/// (the last one zero-padded). A call packs the whole `naux × naux` factor
+/// once, so the old one call per `μ` (a few hundred columns) spent about as
+/// long packing `L⁻¹` as multiplying by it at `naux` in the thousands. The
+/// fixed width is what keeps a column's bits independent of which other
+/// columns share its call: OpenBLAS forms a column's sums the same way at a
+/// fixed `n` wherever the column sits, but not across different `n`, so the
+/// shell ranges of an MPI set-up (`LowerColumns`) reproduce the single-rank
+/// tensor bit for bit.
+pub(crate) const DRESS_CALL_COLS: usize = 512;
+
+/// One `DTRMM` call of [`dress_lower`]: its pieces `(μ, first column of μ,
+/// columns)`, in order, filling at most [`DRESS_CALL_COLS`] columns.
+type DressCall = Vec<(usize, usize, usize)>;
+
+/// The calls that dress the `ν ≤ μ` columns of `mus`: their concatenation in
+/// `μ` order, cut every [`DRESS_CALL_COLS`] columns (a `μ` may span calls).
+fn dress_calls(layout: &PairLayout, mus: (usize, usize)) -> Vec<DressCall> {
+    let mut calls = Vec::new();
+    let mut call: DressCall = Vec::new();
+    let mut held = 0usize;
+    for mu in mus.0..mus.1 {
+        let n = layout.n_lower[mu] as usize;
+        let mut k = 0usize;
+        while k < n {
+            let take = (n - k).min(DRESS_CALL_COLS - held);
+            call.push((mu, k, take));
+            (k, held) = (k + take, held + take);
+            if held == DRESS_CALL_COLS {
+                calls.push(std::mem::take(&mut call));
+                held = 0;
+            }
+        }
+    }
+    if !call.is_empty() {
+        calls.push(call);
+    }
+    calls
+}
+
+/// `B_μ[:, ν ≤ μ] ← L⁻¹ B_μ[:, ν ≤ μ]` in place for every `μ` in `mus`
+/// (columns at `starts[μ − μ_lo]`, `naux` long). `linv` is the row-major
+/// lower triangular `L⁻¹` of `V = L Lᵀ`. The columns are dressed by the
+/// fixed-width calls of [`dress_calls`]: gathered into one column-major
+/// block, one `DTRMM`, scattered back. A column's result depends on its own
+/// values and `linv` only, not on where else the tensor lives or how many
+/// threads run.
 #[allow(clippy::manual_c_str_literals)] // byte literals match the *const u8 BLAS args
 fn dress_lower(
     linv: &Array2<f64>,
@@ -630,36 +676,63 @@ fn dress_lower(
             data.len()
         )));
     }
+    if naux == 0 {
+        return Ok(());
+    }
     let linv = linv.as_standard_layout();
     let lptr = linv.as_ptr() as usize;
     let base = SharedMut(data.as_mut_ptr());
-    (mus.0..mus.1).into_par_iter().for_each(|mu| {
-        let (m, n) = (naux as i32, layout.n_lower[mu] as i32);
-        if n == 0 {
-            return;
-        }
-        let one = 1.0f64;
-        // The row-major lower `L⁻¹` is the column-major UPPER `(L⁻¹)ᵀ`, so
-        // `L⁻¹ X` is `Aᵀ X` with `A` upper.
-        // SAFETY: the block of `mu` is `naux × n_lower[mu]` column-major at
-        // `starts[mu − mus.0]·naux` (checked above), disjoint from every
-        // other `mu`'s.
-        unsafe {
-            dtrmm_(
-                b"L\0".as_ptr(),
-                b"U\0".as_ptr(),
-                b"T\0".as_ptr(),
-                b"N\0".as_ptr(),
-                &m,
-                &n,
-                &one,
-                lptr as *const f64,
-                &m,
-                base.ptr().add(starts[mu - mus.0] * naux),
-                &m,
-            );
-        }
-    });
+    // Column `k` of `mu`'s block: `naux` values at `(starts[mu − mus.0] + k)·naux`,
+    // inside `data` (checked above) and in no other `mu`'s block.
+    let column = |mu: usize, k: usize| -> *mut f64 {
+        // SAFETY: see above.
+        unsafe { base.ptr().add((starts[mu - mus.0] + k) * naux) }
+    };
+    let width = DRESS_CALL_COLS;
+    dress_calls(layout, mus)
+        .into_par_iter()
+        .for_each_init(Vec::new, |buf: &mut Vec<f64>, call| {
+            buf.resize(naux * width, 0.0);
+            let mut at = 0usize;
+            for &(mu, k, n) in &call {
+                // SAFETY: each piece belongs to this call only (the calls
+                // partition the columns), `n` columns from column `k` of `mu`.
+                let src = unsafe { std::slice::from_raw_parts(column(mu, k), n * naux) };
+                buf[at..at + n * naux].copy_from_slice(src);
+                at += n * naux;
+            }
+            // The padding of a short (last) call: zero, whatever an earlier
+            // call of this worker left there.
+            buf[at..].fill(0.0);
+            let (m, n) = (naux as i32, width as i32);
+            let one = 1.0f64;
+            // The row-major lower `L⁻¹` is the column-major UPPER `(L⁻¹)ᵀ`, so
+            // `L⁻¹ X` is `Aᵀ X` with `A` upper.
+            // SAFETY: `buf` holds `naux × width` column-major values.
+            unsafe {
+                dtrmm_(
+                    b"L\0".as_ptr(),
+                    b"U\0".as_ptr(),
+                    b"T\0".as_ptr(),
+                    b"N\0".as_ptr(),
+                    &m,
+                    &n,
+                    &one,
+                    lptr as *const f64,
+                    &m,
+                    buf.as_mut_ptr(),
+                    &m,
+                );
+            }
+            let mut at = 0usize;
+            for &(mu, k, n) in &call {
+                // SAFETY: as for the gather.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(buf.as_ptr().add(at), column(mu, k), n * naux)
+                };
+                at += n * naux;
+            }
+        });
     Ok(())
 }
 
@@ -871,9 +944,13 @@ impl PairMajor {
                 obs.nshells()
             )));
         }
+        let t = ferric_core::timing::Stage::start("dfpair:alloc");
         let mut data = ferric_core::memory::vec_zeros_huge_paged(layout.stored() * naux);
+        t.end();
         let all = (0, obs.nshells());
+        let t = ferric_core::timing::Stage::start("dfpair:fill-integrals");
         fill_lower(op, (obs, dfbs), &layout, all, &layout.sig_start, &mut data)?;
+        t.end();
         Ok(Self {
             naux,
             rows: (0, naux),
@@ -1268,10 +1345,12 @@ impl PairMajor {
         budget_bytes: usize,
     ) -> Result<Option<PairPlan<'b>>, FerricError> {
         use ferric_integrals::contraction_rotation::RotatedBasis;
+        let t = ferric_core::timing::Stage::start("dfpair:rotate");
         let rot = match level {
             Some(level) => RotatedBasis::detect_prepared(obs, level)?,
             None => None,
         };
+        t.end();
         let ints = rot.as_ref().map_or(obs, |r| &r.prep);
         let t = ferric_core::timing::Stage::start("dfpair:schwarz");
         let layout = PairLayout::schwarz(op, ints, q_aux_max, thresh)?;
@@ -1627,18 +1706,27 @@ pub fn pair_major_count_for_test() -> usize {
 /// Sum a band's partial J or K over the ranks of `ctx` (a no-op on one rank
 /// or without a world), then copy its lower triangle up: the reduction may
 /// associate the two triangles' sums differently, and J and K are kept
-/// exactly symmetric, as on one rank.
-pub(crate) fn reduce_band_partial(ctx: Option<&ParallelContext>, m: &mut Array2<f64>) {
+/// exactly symmetric, as on one rank. `local` (the band's build on this
+/// rank) is settled in the same reduction
+/// ([`crate::rank_agree::settled_sum_array`]): an error on every rank, or
+/// the sum on every rank.
+pub(crate) fn settle_band_partial(
+    ctx: Option<&ParallelContext>,
+    local: Result<(), FerricError>,
+    m: &mut Array2<f64>,
+    what: &str,
+) -> Result<(), FerricError> {
     let Some(ctx) = ctx.filter(|c| c.reduces()) else {
-        return;
+        return crate::rank_agree::settled_sum_array_on(None, local, m, what);
     };
-    ctx.all_reduce_sum_array(m);
+    crate::rank_agree::settled_sum_array(ctx, local, m, what)?;
     let n = m.nrows();
     for mu in 0..n {
         for nu in 0..mu {
             m[(nu, mu)] = m[(mu, nu)];
         }
     }
+    Ok(())
 }
 
 /// RI-J on the shared pair-major tensor.
@@ -1670,8 +1758,13 @@ impl PairJ {
 
 impl crate::fock::JBuilder for PairJ {
     fn build(&mut self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<usize, FerricError> {
-        self.tensor.build_j(d, j)?;
-        reduce_band_partial(self.ctx.as_ref(), j);
+        let built = self.tensor.build_j(d, j);
+        settle_band_partial(
+            self.ctx.as_ref(),
+            built,
+            j,
+            crate::rank_agree::stage::RI_J_J,
+        )?;
         Ok(0)
     }
 

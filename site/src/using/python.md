@@ -752,13 +752,25 @@ Three pure-Python modules, none imported by `import ferric`:
 
 ## Memory, threads and MPI
 
-Most drivers accept `memory_budget_gb` (GiB). It sets the same per-allocation
+Every quantum-chemistry driver (the xTB and force-field ones excepted), and
+the other functions that allocate in proportion to the system (`compute_eri3`, `AoIntegrals.eri3`, the charge and grid-evaluation
+functions, `write_cube`), accepts `memory_budget_gb` (GiB). It sets the same
 limits as the CLI's `[memory] budget_gb`: an allocation that does not fit is
 spilled to disk, recomputed on demand (the DFT grid AO cache) or refused with
-an error naming it (for example `run_rimp2` and `run_ccsd`). Unlike the CLI,
-Python installs no shared ledger, so each check compares its own allocation
-with the whole budget rather than with what other live allocations have left.
-Two checks instead subtract the process's current resident memory (RSS) first
+a `MemoryBudgetError` naming it (for example `run_rimp2` and `run_ccsd`).
+Unset, the budget is `FERRIC_MEM_BUDGET_GB`, else 0.8 × available memory.
+
+For the duration of the call ferric also installs the process-wide ledger the
+CLI uses, with the budget as its capacity, and removes it when the call returns
+or raises. The large allocations reserve their bytes from it, so two of them
+alive at once (an RI tensor and the DFT grid's AO cache, say) cannot each claim
+the whole budget. A call made while another is running, such as a call from
+inside a `fock_hook` or from a second Python thread, shares the running call's
+ledger and does not install its own: the process never holds more than the
+first call's budget in the ledger. The inner call's own `memory_budget_gb` still
+bounds the allocations it sizes itself. To bound several concurrent calls
+together, give them the same budget or set `FERRIC_MEM_BUDGET_GB`.
+Two checks also subtract the process's current resident memory (RSS) first
 and allow 90% of the remainder: the KS-DFT decision to store or recompute the
 grid AO cache, and the UKS Newton/TRAH f<sub>xc</sub> kernel's second grid
 cache. Because RSS includes everything already resident, those two see less
@@ -1300,7 +1312,13 @@ g = f.ovov(world)                        # (ia|jb): partial sums, all-reduced
 | `ThreeIndex.density_fitted(..., world=)`, `ThreeIndex.exact(..., world=)`, `stream_ov(..., world=)`, `Reference.replicated(world)`, `ferric.mo.reduce` / `replicate` | the banded factor (`ThreeIndex.band`), the banded stream (one `.rank<r>` memmap per rank) and the helpers the ports use |
 
 Collectives are called by every rank, in the same order; a rank that skips one
-leaves the others waiting. An all-reduce may round differently on different
+leaves the others waiting. `barrier` and `all_true` are tagged votes with
+different tags: if one rank reaches `barrier` while another reaches `all_true`
+(the scripts took different branches), every rank raises `ComputationError`
+naming a mis-paired collective, and the ranks are still in step afterwards.
+A Python vote that meets a vote inside a ferric call on another rank fails on
+both (the ferric call's side panics). `allreduce_sum` and `bcast` carry no tag, so pairing one of them with a
+different collective is not caught this way. An all-reduce may round differently on different
 ranks (the sum order is the library's); the ports use `identical=True` for the
 residuals and subspaces they iterate on, so every rank takes the same
 branches.

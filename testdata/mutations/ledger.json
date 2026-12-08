@@ -12,12 +12,12 @@
       },
       "result": {
         "patch_sha256": "b488a086e3cff9f6baeee4a661448b8d6e70385f1a79c9edcec2bc1c0852bdb7",
-        "base_commit": "ef22daf7dab73341019c86ca0f1a699099ebb1d9",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "orbital_sets_match_pyscf_rhf",
-        "assertion": "crates/ferric-mp2/tests/common/basis_coverage.rs:244",
+        "assertion": "crates/ferric-mp2/tests/common/basis_coverage.rs:243",
         "message": "1 of 1 rhf cases failed:",
         "baseline_run": true,
-        "date": "2026-11-19"
+        "date": "2026-12-07"
       }
     },
     {
@@ -28,12 +28,12 @@
       "test": "uhf_ho2_vs_pyscf",
       "result": {
         "patch_sha256": "65f02c674df9a02219faff93aaf14a39e75b6ccb64c51121ba157004552f2ef3",
-        "base_commit": "ef22daf7dab73341019c86ca0f1a699099ebb1d9",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "uhf_ho2_vs_pyscf",
-        "assertion": "crates/ferric-scf/tests/validation_open_shell_scf.rs:241",
+        "assertion": "crates/ferric-scf/tests/validation_open_shell_scf.rs:231",
         "message": "ho2/6-31g/UHF: energy -150.310124650835 vs reference -150.111420160174 (|d| 1.99e-1 >= 1e-10)",
         "baseline_run": true,
-        "date": "2026-11-19"
+        "date": "2026-12-07"
       }
     },
     {
@@ -44,12 +44,12 @@
       "test": "rohf_ho2_vs_pyscf",
       "result": {
         "patch_sha256": "303037b751447f605048e23ec17694dd296e218b2a121f4d31fe38d47b3dc894",
-        "base_commit": "ef22daf7dab73341019c86ca0f1a699099ebb1d9",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "rohf_ho2_vs_pyscf",
-        "assertion": "crates/ferric-scf/tests/validation_open_shell_scf.rs:241",
+        "assertion": "crates/ferric-scf/tests/validation_open_shell_scf.rs:231",
         "message": "ho2/6-31g/ROHF: energy -150.319881238879 vs reference -150.108147407523 (|d| 2.12e-1 >= 1e-10)",
         "baseline_run": true,
-        "date": "2026-11-19"
+        "date": "2026-12-07"
       }
     },
     {
@@ -60,12 +60,12 @@
       "test": "rks_h2s_pbe_vs_pyscf",
       "result": {
         "patch_sha256": "3f1d21d3ebd341f9872efd5ca4da3c20fc4b7d6e82af49a4350779c06a9e62d7",
-        "base_commit": "afaf50376db407671d10a415eb949be9fd0ae679",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "rks_h2s_pbe_vs_pyscf",
-        "assertion": "crates/ferric-scf/tests/validation_ks_energies.rs:378",
+        "assertion": "crates/ferric-scf/tests/validation_ks_energies.rs:371",
         "message": "h2s/def2-svp/RKS-pbe: energy -399.071001022430 vs reference -399.083122163304 (|d| 1.21e-2 >= 1e-10)",
         "baseline_run": true,
-        "date": "2026-11-11"
+        "date": "2026-12-07"
       }
     },
     {
@@ -76,12 +76,12 @@
       "test": "uks_nh2_pbe_vs_pyscf",
       "result": {
         "patch_sha256": "c77e4cebe447e1f9a178e7ac0079128c6315e0cc3493f0e94a5324460d47f32d",
-        "base_commit": "ab19ac3fc3c020619c7604c5e470e7cef66a8676",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "uks_nh2_pbe_vs_pyscf",
-        "assertion": "crates/ferric-scf/tests/validation_ks_energies.rs:378",
+        "assertion": "crates/ferric-scf/tests/validation_ks_energies.rs:371",
         "message": "nh2/6-31g/UKS-pbe: lambda_min 0.075341828361 vs reference 0.078654451105 (|d| 3.31e-3 >= 5e-5)",
         "baseline_run": true,
-        "date": "2026-11-11"
+        "date": "2026-12-07"
       }
     },
     {
@@ -92,12 +92,12 @@
       "test": "roks_nh2_pbe_vs_pyscf",
       "result": {
         "patch_sha256": "efd4c52cc730c3066bef3ca742cb7e648aff9bb39424c27f939f1409e06501fe",
-        "base_commit": "ef22daf7dab73341019c86ca0f1a699099ebb1d9",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "roks_nh2_pbe_vs_pyscf",
-        "assertion": "crates/ferric-scf/tests/validation_roks_energies.rs:250",
+        "assertion": "crates/ferric-scf/tests/validation_roks_energies.rs:243",
         "message": "nh2/6-31g/ROKS-pbe: energy -56.364363774466 vs reference -55.776390555882 (|d| 5.88e-1 >= 1e-11)",
         "baseline_run": true,
-        "date": "2026-11-19"
+        "date": "2026-12-07"
       }
     },
     {
@@ -111,12 +111,12 @@
       },
       "result": {
         "patch_sha256": "f8f059ac7b1a96af1bede004e819dbc2d248191422d1f7044352e079de1780f2",
-        "base_commit": "6d095e4f13c449f1754b6ac6985ebd78f94472fa",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "auxiliary_sets_match_pyscf_rimp2",
         "assertion": "crates/ferric-mp2/tests/common/basis_coverage.rs:243",
         "message": "1 of 1 rimp2 cases failed:",
         "baseline_run": true,
-        "date": "2026-12-03"
+        "date": "2026-12-07"
       }
     },
     {
@@ -126,13 +126,13 @@
       "evidence": "crates/ferric-mp2/tests/validation_u_rimp2.rs",
       "test": "u_rimp2_oh_ccpvdz_vs_pyscf_dfump2",
       "result": {
-        "patch_sha256": "8c6b8a944f67b90051fff89cd39036117e70dd1798e7002be1bee377a829ff2c",
-        "base_commit": "afaf50376db407671d10a415eb949be9fd0ae679",
+        "patch_sha256": "47b6125bb9820c114ba5a6c4e123080e8d2ccb30ea38d7751c05cccf0eb3ef1f",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "u_rimp2_oh_ccpvdz_vs_pyscf_dfump2",
-        "assertion": "crates/ferric-mp2/tests/validation_u_rimp2.rs:173",
+        "assertion": "crates/ferric-mp2/tests/validation_u_rimp2.rs:168",
         "message": "oh/cc-pvdz ump2: E_bb -0.011675578481 vs reference -0.011814219831 (|d| 1.39e-4 >= 1e-8)",
         "baseline_run": true,
-        "date": "2026-11-11"
+        "date": "2026-12-07"
       }
     },
     {
@@ -158,13 +158,13 @@
       "evidence": "crates/ferric-cc/tests/validation_cc.rs",
       "test": "ccsd_spin_adapted_matches_df_reference",
       "result": {
-        "patch_sha256": "64ed42f75c863bc4638e879043125262e4793d97ffa799d0454aeb083a084a9a",
-        "base_commit": "ef22daf7dab73341019c86ca0f1a699099ebb1d9",
+        "patch_sha256": "c4870840bfd91cd51ed5ad2176abfe1c671476c7c47ae406983a5528f52ed68b",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "ccsd_spin_adapted_matches_df_reference",
-        "assertion": "crates/ferric-cc/tests/validation_cc.rs:301",
+        "assertion": "crates/ferric-cc/tests/validation_cc.rs:294",
         "message": "RI-CCSD spin-adapted: 25 failure(s):",
         "baseline_run": true,
-        "date": "2026-11-19"
+        "date": "2026-12-07"
       }
     },
     {
@@ -334,13 +334,13 @@
       "evidence": "crates/ferric-scf/tests/validation_geometry_optimization.rs",
       "test": "closed_shell_h2o_optimization_vs_pyscf",
       "result": {
-        "patch_sha256": "928e4d648f004ce89fd99cba1746b3a6c4844498bbd453badab14b463cd05f90",
-        "base_commit": "b6000e209ff112679199ff7ab34814998cf0806f",
+        "patch_sha256": "02532e063a4adcaf954bf69043c0b06e165fd807049b9f9194136ccf34185692",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "closed_shell_h2o_optimization_vs_pyscf",
-        "assertion": "crates/ferric-scf/tests/validation_geometry_optimization.rs:545",
+        "assertion": "crates/ferric-scf/tests/validation_geometry_optimization.rs:539",
         "message": "h2o/6-31g/rhf: the reference minimum is not stationary on ferric's surface: max|g| 4.01e-1",
         "baseline_run": true,
-        "date": "2026-11-19"
+        "date": "2026-12-07"
       }
     },
     {
@@ -430,13 +430,13 @@
       "evidence": "crates/ferric-scf/tests/validation_rhf_hessian.rs",
       "test": "h2o_ccpvdz",
       "result": {
-        "patch_sha256": "304d34bba506a0e2e6b46b6b426088b2e658f0678fed6c5191f22228f536a351",
-        "base_commit": "b6000e209ff112679199ff7ab34814998cf0806f",
+        "patch_sha256": "83ea37a8ff16ea63fecf42f16757682b8e4dc73ea28041d21270ec934e967378",
+        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
         "failing_test": "h2o_ccpvdz",
-        "assertion": "crates/ferric-scf/tests/validation_rhf_hessian.rs:206",
+        "assertion": "crates/ferric-scf/tests/validation_rhf_hessian.rs:195",
         "message": "h2o/cc-pvdz: Hessian vs analytic: max|d| 1.457e0 >= 1e-6",
         "baseline_run": true,
-        "date": "2026-11-19"
+        "date": "2026-12-07"
       }
     },
     {
@@ -462,13 +462,13 @@
       "evidence": "crates/ferric-scf/tests/validation_rohf_hessian.rs",
       "test": "rohf_hessian_nh2_matches_pyscf_fd_of_analytic_gradient",
       "result": {
-        "patch_sha256": "2ca7192525c447add8afbe62201a8933c948a35c39ce7409cbacc723c0190c6a",
-        "base_commit": "b6000e209ff112679199ff7ab34814998cf0806f",
+        "patch_sha256": "7d0fe107c25d038a72988a2b8be30eda74a82d1da03d77cf807bc3d72335044b",
+        "base_commit": "86a8d640ba5f588057db55edfc983b47321fac26",
         "failing_test": "rohf_hessian_nh2_matches_pyscf_fd_of_analytic_gradient",
-        "assertion": "crates/ferric-scf/tests/validation_rohf_hessian.rs:245",
+        "assertion": "crates/ferric-scf/tests/validation_rohf_hessian.rs:232",
         "message": "nh2/cc-pvdz: Hessian vs PySCF FD 1.126e0",
         "baseline_run": true,
-        "date": "2026-11-19"
+        "date": "2026-12-07"
       }
     },
     {

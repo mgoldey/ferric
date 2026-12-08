@@ -79,7 +79,7 @@ use ferric_mp2::gradient::scs_mp2_gradient_analytical;
 use ferric_mp2::scs::ScsMp2Config;
 use ferric_rpa::config::{PdepRpaConfig, QuadratureConfig, QuadratureScheme};
 use ferric_rpa::gradient_analytic::{
-    rpa_analytic_gradient, rpa_analytic_gradient_from_rhf, RingOrder,
+    densities_memory_plan, rpa_analytic_gradient, rpa_analytic_gradient_from_rhf, RingOrder,
 };
 use ferric_rpa::run_pdep_rpa;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -293,6 +293,54 @@ fn truncated_pdep_is_refused() {
     };
     let err = rpa_analytic_gradient(&mol, &obs, &aux, Operator::coulomb(), &cfg).unwrap_err();
     assert!(format!("{err}").contains("trunc_thresh"), "{err}");
+}
+
+/// The frequency loop's memory gate binds with no pool installed (the
+/// library/Python case, where the old bare `reserve_global` was inert): a
+/// budget one byte short of the loop's plan is refused with a message naming
+/// the loop, and an ample budget returns the gradient of the unbudgeted run
+/// bit for bit (the gate never touches the numerics).
+///
+/// Mutation: restore the `reserve_global` charge in
+/// `rpa_analytic_gradient_from_rhf` and the refusal assertion fails (the run
+/// completes under the short budget).
+#[test]
+fn frequency_loop_gate_refuses_a_short_budget_and_ample_is_bit_identical() {
+    let mol = molecule("h2o_distorted");
+    let (obs, aux) = bases();
+    let naux = PreparedBasis::new(&mol, &aux).unwrap().nbasis();
+    let nbf = PreparedBasis::new(&mol, &obs).unwrap().nbasis();
+    let nocc = mol.nelec() as usize / 2;
+    let peak = densities_memory_plan("probe", usize::MAX, naux, nocc * (nbf - nocc)).peak_bytes();
+
+    let short = PdepRpaConfig {
+        memory_budget_bytes: Some(peak - 1),
+        ..rpa_cfg(6, 0)
+    };
+    let err = rpa_analytic_gradient(&mol, &obs, &aux, Operator::coulomb(), &short)
+        .expect_err("a budget one byte below the frequency loop's plan must be refused");
+    assert!(
+        format!("{err}").contains("RPA analytic gradient frequency loop"),
+        "refused by something other than the frequency-loop gate: {err}"
+    );
+
+    let none = rpa_analytic_gradient(&mol, &obs, &aux, Operator::coulomb(), &rpa_cfg(6, 0))
+        .unwrap()
+        .gradient;
+    let ample = PdepRpaConfig {
+        memory_budget_bytes: Some(1 << 36),
+        ..rpa_cfg(6, 0)
+    };
+    let g = rpa_analytic_gradient(&mol, &obs, &aux, Operator::coulomb(), &ample)
+        .unwrap()
+        .gradient;
+    assert!(
+        g.iter()
+            .zip(none.iter())
+            .all(|(a, b)| a.to_bits() == b.to_bits()),
+        "an ample budget changed the gradient: {:e}",
+        max_abs_diff(&g, &none)
+    );
 }
 
 /// 5-point FD (h = 1e-3 Bohr) of ferric's own E_RHF + E_c (run_pdep_rpa,

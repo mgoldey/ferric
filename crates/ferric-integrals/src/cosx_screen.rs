@@ -208,6 +208,19 @@ impl PairBounds {
     /// Build the pair bounds for `prep`. Errors on `l > 4` (the shared
     /// normalization table stops there, as does the MD kernel).
     pub fn build(prep: &PreparedBasis) -> Result<Self, FerricError> {
+        Self::build_with(prep, false)
+    }
+
+    /// [`PairBounds::build`] for a basis whose contractions are NOT
+    /// unit-normalized: each is scaled by `s(c)^{-1/2}` first, as libint and
+    /// [`crate::md3c1e::Md3c1e::new_renormalized`] do. The bound must see the
+    /// coefficients the kernel uses: on raw contractions with `s(c) < 1` the
+    /// plain build would underestimate.
+    pub fn build_renormalized(prep: &PreparedBasis) -> Result<Self, FerricError> {
+        Self::build_with(prep, true)
+    }
+
+    fn build_with(prep: &PreparedBasis, renormalize: bool) -> Result<Self, FerricError> {
         let nsh = prep.nshells();
         let shells = prep.located_shells();
         let npair = nsh * (nsh + 1) / 2;
@@ -236,6 +249,12 @@ impl PairBounds {
                 )));
             }
             let l = ls.l as usize;
+            let scale = if renormalize {
+                crate::contraction_rotation::contraction_scale(ls.l, ls.exponents, ls.coefficients)
+                    .map_err(|e| FerricError::Basis(format!("cosx_screen: shell {s}: {e}")))?
+            } else {
+                1.0
+            };
             sh.push(Sh {
                 l,
                 center: ls.center,
@@ -244,7 +263,7 @@ impl PairBounds {
                     .exponents
                     .iter()
                     .zip(ls.coefficients)
-                    .map(|(&a, &c)| (c * prim_norm(a, l)).abs())
+                    .map(|(&a, &c)| (c * scale * prim_norm(a, l)).abs())
                     .collect(),
                 sfac: pure_factor(l, ls.pure),
             });

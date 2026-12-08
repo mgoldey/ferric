@@ -859,7 +859,7 @@ impl MixedLadder {
         Self::with_request(
             ranks
                 .reduces()
-                .then(|| ranks.all_true(mixed_vxc_requested())),
+                .then(|| ranks.all_true(mixed_vxc_requested(), "XC: the mixed V_xc request")),
         )
     }
 
@@ -998,31 +998,26 @@ pub struct KsXc {
 /// reaching for, without the nondeterminism: the DF tensor's reservation is
 /// visible here precisely because it is still held.
 ///
-/// With no pool installed there is nothing better available, so the historical
-/// `available_budget_now` reading is kept -- that path is unchanged, which is
-/// what keeps the unbudgeted limit bit-identical.
+/// With no pool installed there is nothing better available, so the live
+/// reading is kept ([`ferric_core::memory::budget_left_now`]: RSS comes off a
+/// fixed budget and off the cgroup term of an auto one, not off
+/// `MemAvailable`, which already excludes it). The storage choice it moves is
+/// bit-identical either way.
 ///
-/// # Free heap is handed back first
-///
-/// Both the auto ceiling (`MemAvailable`) and the no-pool RSS subtraction read
-/// the allocator's retained free pages as in use, twice over, so an earlier
-/// SCF in the same process (a repeat, a ladder rung, a DF-guess pre-stage, a
-/// geometry step) could push the AO blocks to recompute. See
-/// [`ferric_core::memory::sys::release_free_heap`] for the measurement. The
-/// storage choice it can move is bit-identical either way. It runs only when
-/// one of those figures is read: an explicit (or env) budget answered by the
-/// pool's ledger reads neither, so the trim and its re-faults are skipped.
+/// The allocator's retained free heap is handed back inside the memory module
+/// before either OS figure is read, so an earlier SCF in the same process (a
+/// repeat, a ladder rung, a DF-guess pre-stage, a geometry step) no longer
+/// pushes the AO blocks to recompute (measurement:
+/// [`ferric_core::memory::sys::release_free_heap`]).
 fn grid_working_budget(memory_budget_bytes: Option<usize>) -> usize {
-    let pool = ferric_core::memory::pool::global();
-    if pool.is_none() || ferric_core::memory::budget_reads_os(memory_budget_bytes) {
-        ferric_core::memory::sys::release_free_heap();
-    }
-    let ceiling = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
-    match pool {
+    match ferric_core::memory::pool::global() {
         // Deterministic: capacity minus what THIS job has reserved.
-        Some(pool) => pool.available_bytes().min(ceiling),
-        // Unbudgeted: unchanged historical behaviour.
-        None => ferric_core::memory::available_budget_now(ceiling),
+        Some(pool) => pool
+            .available_bytes()
+            .min(ferric_core::memory::resolve_budget_bytes(
+                memory_budget_bytes,
+            )),
+        None => ferric_core::memory::budget_left_now(memory_budget_bytes),
     }
 }
 
@@ -1755,6 +1750,100 @@ impl KsXcUks {
             _nlc_charge: b.nlc_charge,
             plan: b.plan,
         })
+    }
+}
+
+/// The main grid's screened batches alone, without a V_xc evaluator: the
+/// grid a [`ScreenedFxc`] borrows when the f_xc response is needed outside
+/// an SCF (linear-response TDDFT on a UKS reference). Built by the same
+/// construction as [`KsXcUks`] (grid, shell screen, and the budget-decided
+/// resident-or-recompute AO storage, charged to the pool and warned about
+/// when the budget forces recompute), so the kernel it yields is the one
+/// the SCF's Newton step uses, on the same points.
+#[derive(Debug)]
+pub struct FxcResponseGrid {
+    grid: Vec<GridPoint>,
+    screened: ScreenedGrid,
+    _charge: Reservation,
+}
+
+impl FxcResponseGrid {
+    /// The screened main grid of `main` for an f_xc response of `xc_pol`
+    /// (resolved with `nspin = 2`), the AO storage decided against
+    /// `memory_budget_bytes` as [`KsXcUks::new_with_omega_budgeted`] decides
+    /// it. `batch.screen_thresh <= 0` keeps every shell.
+    ///
+    /// # Errors
+    ///
+    /// A VV10 functional (no NLC response is built here), an invalid batch
+    /// configuration, the grid, or a storage refusal.
+    pub fn new(
+        mol: &Molecule,
+        bs: &BasisSet,
+        xc_pol: &XcDef,
+        main: &AtomicGridConfig,
+        memory_budget_bytes: Option<usize>,
+        batch: XcBatchConfig,
+    ) -> Result<Self, KsXcError> {
+        if xc_pol.vv10.is_some() {
+            return Err(KsXcError::BatchConfig(
+                "the screened f_xc response grid has no VV10 (NLC) kernel".to_string(),
+            ));
+        }
+        let b = build_grids(
+            mol,
+            bs,
+            xc_pol,
+            main,
+            main,
+            memory_budget_bytes,
+            true,
+            (&batch, &ParallelContext::for_rank(0, 1)),
+            false,
+        )?;
+        Ok(Self {
+            grid: b.grid,
+            screened: b.screened,
+            _charge: b.charge,
+        })
+    }
+
+    /// The polarized f_xc response at `(d_a, d_b)`, as
+    /// [`UksXcContribution::polarized_fxc`] builds it for the SCF.
+    ///
+    /// # Errors
+    ///
+    /// The kernel data's memory charge, or a functional without a second
+    /// derivative.
+    pub fn polarized(
+        &self,
+        xc_pol: &XcDef,
+        (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+        no_pool_budget: &dyn Fn() -> usize,
+    ) -> Result<ScreenedFxc<'_>, String> {
+        ScreenedFxc::polarized(
+            &self.screened,
+            &self.grid,
+            xc_pol,
+            (d_a, d_b),
+            no_pool_budget,
+        )
+    }
+
+    /// Grid points.
+    pub fn npts(&self) -> usize {
+        self.grid.len()
+    }
+
+    /// Bytes charged for the AO storage (resident blocks, or the recompute
+    /// working set).
+    pub fn charged_bytes(&self) -> usize {
+        self._charge.bytes()
+    }
+
+    /// Batching and screening summary.
+    pub fn screening_stats(&self) -> XcScreeningStats {
+        self.screened.stats()
     }
 }
 

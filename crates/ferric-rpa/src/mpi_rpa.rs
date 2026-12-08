@@ -331,6 +331,7 @@ mod inner {
                 &eps_vir,
                 &stage.quad_freqs,
                 &stage.quad_weights,
+                config.memory_budget_bytes,
             )?)
         } else {
             None

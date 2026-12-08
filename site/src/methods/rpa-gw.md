@@ -415,6 +415,12 @@ operator is not the stationarity condition this response linearizes. A
 closed-shell molecule forced through the unrestricted route (Python
 `reference="unrestricted"`) gives the restricted singlets and triplets
 together.
+The f<sub>xc</sub> products of the unrestricted response use the screened
+spin-polarized kernel of the UKS SCF's Newton step: libxc is evaluated once
+at the reference, and grid batches on which a shell's value and gradient
+fall below the SCF screen (1e-10) skip that shell. Without the screen the
+products equal the dense kernel's to round-off; at the screen the roots move
+by less than 1e-12 Ha.
 
 **Fixed external charges.** Python `run_tddft(point_charges=,
 smeared_charges=)` takes the `(q, x, y, z)` and `(q, x, y, z, width)` tuples

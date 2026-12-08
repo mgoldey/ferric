@@ -351,12 +351,21 @@ impl PyTddftResult {
 ///     partitions are conventions, not observables; see the TDDFT state-character
 ///     section of the methods page.
 ///
-///     memory_budget_gb: ceiling (GiB) on the response's declared allocations. A run whose
-///     plan exceeds it raises MemoryBudgetError with a per-term breakdown BEFORE the first
-///     large allocation, so an over-large job fails in seconds instead of climbing until it
-///     is killed. It binds the dense (ia, jb) matrices or the Davidson subspace, the RI
-///     3-index build and the f_xc grid values, and not the reference SCF. Omitted, the
-///     ceiling is the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
+///     save_reference / read_reference / reference_file / read_reference_other_build:
+///     the reference SCF through a file, as on run_rimp2, for each reference
+///     above. The functional, grid and range-separation omega are part of the
+///     file's identity, and the f_xc kernel is rebuilt from the read density.
+///     An RKS reference the level-shift ladder converged beyond its first rung
+///     is not saved (a warning says so).
+///
+///     memory_budget_gb: memory budget in GiB, as in the other drivers. It is the
+///     capacity of the shared memory pool for the call, it bounds the reference SCF's
+///     RI tensors, and it is the ceiling on the response's declared allocations: the
+///     dense (ia, jb) matrices or the Davidson subspace, the RI 3-index build and the
+///     f_xc grid values. A run whose response plan exceeds it raises MemoryBudgetError
+///     with a per-term breakdown BEFORE the first large allocation, so an over-large job
+///     fails in seconds instead of climbing until it is killed. Omitted, the ceiling is
+///     the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
 ///     TddftResult.memory_projected_peak_gb reports what was declared; it is a lower bound on
 ///     the process peak, measured at 1.5 to 3.0 times smaller (see the methods page).
 #[pyfunction]
@@ -368,6 +377,8 @@ impl PyTddftResult {
     point_charges=None, smeared_charges=None,
     solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None, pcm_lebedev_order=None,
     amplitudes=false, atom_character=None, memory_budget_gb=None,
+    save_reference=None, read_reference=None, reference_file=None,
+    read_reference_other_build=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
@@ -399,7 +410,24 @@ pub(crate) fn run_tddft(
     amplitudes: bool,
     atom_character: Option<&Bound<'_, PyAny>>,
     memory_budget_gb: Option<f64>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
 ) -> PyResult<PyTddftResult> {
+    use crate::reference_file::{
+        solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference,
+        with_read_route, ReferenceFile,
+    };
+    let reference_file = ReferenceFile::new(
+        "run_tddft",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let budget = crate::budget_bytes_from_gb(memory_budget_gb);
     use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
     let atom_character = parse_atom_character(atom_character)?;
     let solver = TddftSolver::parse_config_str(solver)
@@ -479,7 +507,8 @@ pub(crate) fn run_tddft(
     // The reference is the PCM-solvated SCF (static dielectric); the same
     // ground-state model goes to the response.
     scf_cfg.pcm = tddft_pcm.as_ref().map(|p| p.pcm.clone());
-    let (scf, grid) = if let Some(xc_name) = functional {
+    scf_cfg.three_index_budget_bytes = budget.unwrap_or(0);
+    let (scf, read_from, grid) = if let Some(xc_name) = functional {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
         scf_cfg = ks_jkfit_config(scf_cfg, xc_name, parse_ri_j_precision(scf_ri_j_precision)?);
         let cfg = &mut scf_cfg;
@@ -499,12 +528,15 @@ pub(crate) fn run_tddft(
             sys.mol(),
             unrestricted,
         )?;
-        if unrestricted {
-            (sys.solve_uhf(cfg).map_err(make_err)?, grid)
+        let file = reference_file.as_ref();
+        let (scf, read_from) = if unrestricted {
+            solve_open_shell_reference(file, &sys, cfg, ferric_scf::Spin::Unrestricted)?
         } else {
-            let (lr, _) = crate::mp2::ks_ladder_planned(&sys, cfg, &df_guess)?;
-            (lr.result, grid)
-        }
+            let (scf, _rung_config, read_from) =
+                solve_ks_ladder_reference(file, &sys, cfg, &df_guess)?;
+            (scf, read_from)
+        };
+        (scf, read_from, grid)
     } else {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
         let df_guess = crate::scf::reference_plan_for(
@@ -514,13 +546,17 @@ pub(crate) fn run_tddft(
             sys.mol(),
             unrestricted,
         )?;
-        let scf = if unrestricted {
-            sys.solve_uhf(&scf_cfg)
+        let file = reference_file.as_ref();
+        let (scf, read_from) = if unrestricted {
+            solve_open_shell_reference(file, &sys, &scf_cfg, ferric_scf::Spin::Unrestricted)?
         } else {
-            sys.solve_rhf_reference(&scf_cfg, &df_guess)
-        }
-        .map_err(make_err)?;
-        (scf, ferric_dft::grid::AtomicGridConfig::default())
+            solve_rhf_reference(file, "run_tddft", &sys, &scf_cfg, &df_guess)?
+        };
+        (
+            scf,
+            read_from,
+            ferric_dft::grid::AtomicGridConfig::default(),
+        )
     };
     let scf = scf.into_converged().map_err(make_err)?;
 
@@ -557,7 +593,7 @@ pub(crate) fn run_tddft(
         spin,
         pcm: tddft_pcm,
         atom_character: atom_character.clone(),
-        memory_budget_bytes: crate::budget_bytes_from_gb(memory_budget_gb),
+        memory_budget_bytes: budget,
         ..Default::default()
     };
     // The closure borrows only Rust values (the prepared system and locals
@@ -567,7 +603,10 @@ pub(crate) fn run_tddft(
         .allow_threads(|| ferric_tddft::run_tddft_on(&dfbs, &scf, &config))
         .map_err(make_err)?;
     let certificate_data = ferric_tddft::certificate::tddft_certificate(
-        &reference_certificate(mol, &scf, &scf_cfg, &basis_set.inner),
+        &with_read_route(
+            reference_certificate(mol, &scf, &scf_cfg, &basis_set.inner),
+            read_from,
+        ),
         &auxbasis.inner.name,
         &config,
         &r,

@@ -66,8 +66,8 @@ use crate::hcore::kpoint::periodic_hcore_kpts;
 use crate::kdense_aft::KDenseAftEri;
 use crate::kpts::KPointMesh;
 use crate::kscf::{
-    solve_krks_injected, KJkKind, KPointInjection, KPointXc, KRetained, KRetainedJk, KRhfConfig,
-    KScfResult,
+    solve_krks_injected_with_guess, KJkKind, KPointInjection, KPointXc, KRetained, KRetainedJk,
+    KRhfConfig, KScfResult,
 };
 use crate::lattice::Cell;
 use crate::rsgdf::kpoint::KRsGdf;
@@ -113,6 +113,8 @@ pub struct KPeriodicXc {
     pub(crate) clocks: KXcClocks,
     /// Test hook ([`KPeriodicXc::set_serial_reduction`]).
     serial_reduction: bool,
+    /// `E_xc` of the latest successful build (closed or open shell).
+    pub(crate) last_e_xc: Option<f64>,
 }
 
 /// Accumulated per-phase time of the k-point XC builds (closed and open
@@ -298,22 +300,15 @@ pub(crate) fn conj(m: &Array2<Complex64>) -> Array2<Complex64> {
     m.mapv(|z| z.conj())
 }
 
-/// Most bytes of per-chunk results [`KPeriodicXc::fold_chunks_in_order`]
-/// holds at once (it never limits the window below one chunk).
-const FOLD_WINDOW_BYTES: usize = 256 << 20;
-
-/// Upper bound on what [`KPeriodicXc::fold_chunks_in_order`] holds at once,
-/// independent of the thread count: the window cap (or one chunk's result
-/// if larger), but never more than every chunk's. One result is the
-/// open-shell `(V_α(k), V_β(k))`, which also bounds the closed shell's.
-fn fold_window_bound(nk: usize, nbf: usize, nchunks: usize) -> usize {
-    let one = bytes_of(
+/// Bytes of one chunk's result: the open-shell `(V_α(k), V_β(k))`, which
+/// also bounds the closed shell's.
+fn fold_result_bytes(nk: usize, nbf: usize) -> usize {
+    bytes_of(
         (2 * nk as u64)
             .saturating_mul(nbf as u64)
             .saturating_mul(nbf as u64),
         std::mem::size_of::<Complex64>(),
-    );
-    one.saturating_mul(nchunks).min(FOLD_WINDOW_BYTES.max(one))
+    )
 }
 
 /// `out[g] += s · Re Σ_μ a[μ,g] b[μ,g]`. The `μ` sum of each point runs
@@ -384,7 +379,7 @@ impl KPeriodicXc {
         )?;
         ledger.reserve(
             "k-point periodic XC chunk fold window",
-            fold_window_bound(mesh.nk(), nbf, chunks.len()),
+            crate::xc_fold::fold_window_bound(fold_result_bytes(mesh.nk(), nbf), chunks.len()),
         )?;
         let (wall_s, cpu_s) = clock.elapsed();
         Ok(Self {
@@ -396,6 +391,7 @@ impl KPeriodicXc {
             },
             clocks: KXcClocks::default(),
             serial_reduction: false,
+            last_e_xc: None,
             name: functional.to_string(),
             xc,
             exx,
@@ -427,6 +423,20 @@ impl KPeriodicXc {
     /// AO count.
     pub fn nbasis(&self) -> usize {
         self.nbf
+    }
+
+    /// Bytes the Bloch AO cache keeps resident (the values, and the
+    /// gradients for GGA / meta-GGA, of every k).
+    pub fn resident_bytes(&self) -> usize {
+        let c = std::mem::size_of::<Complex64>();
+        self.chunks
+            .iter()
+            .map(|ch| {
+                ch.chi.iter().map(|m| m.len()).sum::<usize>()
+                    + ch.dchi.iter().map(|m| m.len()).sum::<usize>()
+            })
+            .sum::<usize>()
+            * c
     }
 
     /// Stage `"k XC AO cache"` (the one-off Bloch AO evaluation) and stage
@@ -580,8 +590,37 @@ impl KPointXc for KPeriodicXc {
         let clock = StageClock::start();
         let out = self.build_untimed(dm);
         self.clocks.build.record(&clock);
+        self.last_e_xc = out.as_ref().ok().map(|(e, _)| *e);
         out
     }
+}
+
+/// `E_xc` at the SCF's returned densities without a further XC build when
+/// it CONVERGED: a k-point SCF returns converged only from an iteration
+/// whose XC build ran on the very densities it returns, so the builder's
+/// latest `E_xc` IS that value (the build is deterministic: bitwise). Debug
+/// builds recompute it with `recompute` and assert the bits. An unconverged
+/// SCF returns the next density, which no build has seen: recomputed.
+pub(crate) fn converged_e_xc(
+    converged: bool,
+    last: Option<f64>,
+    recompute: impl FnOnce() -> Result<f64, FerricError>,
+) -> Result<f64, FerricError> {
+    if !converged {
+        return recompute();
+    }
+    let e = last.ok_or_else(|| {
+        FerricError::General("k-point KS: no XC build ran before convergence (internal)".into())
+    })?;
+    if cfg!(debug_assertions) {
+        let r = recompute()?;
+        assert_eq!(
+            e.to_bits(),
+            r.to_bits(),
+            "k-point KS: latest E_xc {e} vs recomputed {r}"
+        );
+    }
+    Ok(e)
 }
 
 impl KPeriodicXc {
@@ -613,27 +652,14 @@ impl KPeriodicXc {
     /// unless the serial reduction is set) and hand the results to `fold` in
     /// ASCENDING chunk order. The reduction order is therefore fixed by the
     /// chunking alone: the result is bit-identical at any thread count.
-    /// `out_bytes` (one result's size) caps the window at [`FOLD_WINDOW_BYTES`].
+    /// `out_bytes` (one result's size) caps the window (`crate::xc_fold`).
     pub(crate) fn fold_chunks_in_order<T: Send>(
         &self,
         out_bytes: usize,
         f: impl Fn(&KAoChunk) -> T + Sync,
-        mut fold: impl FnMut(T),
+        fold: impl FnMut(T),
     ) {
-        let window = if self.serial_reduction {
-            1
-        } else {
-            let by_bytes = (FOLD_WINDOW_BYTES / out_bytes.max(1)).max(1);
-            rayon::current_num_threads().clamp(1, by_bytes)
-        };
-        for w in self.chunks.chunks(window) {
-            let outs: Vec<T> = if self.serial_reduction {
-                w.iter().map(&f).collect()
-            } else {
-                w.par_iter().map(&f).collect()
-            };
-            outs.into_iter().for_each(&mut fold);
-        }
+        crate::xc_fold::fold_in_order(&self.chunks, self.serial_reduction, out_bytes, f, fold);
     }
 
     /// Test hook: evaluate the chunks one by one on the calling thread (no
@@ -801,6 +827,55 @@ pub fn solve_krks(
     solve_krks_on_grid(cell, prep, aux, mesh, &grid, cfg)
 }
 
+/// The RS-GDF config of a KS driver's fit with the budget NETTED of what is
+/// already resident beside it for the whole SCF (the Bloch AO cache of the
+/// XC and the k hcore): the fit's ledger then composes with theirs instead
+/// of each testing the whole budget. Floored at 1 byte (a fit that then
+/// needs memory refuses with its typed ledger error).
+pub(crate) fn netted_fit_config(
+    cfg: &crate::rsgdf::kpoint::KRsGdfConfig,
+    resident_beside: usize,
+) -> crate::rsgdf::kpoint::KRsGdfConfig {
+    let mut c = *cfg;
+    c.gdf.budget_bytes = Some(crate::budget::derivative_budget(
+        cfg.gdf.budget_bytes,
+        resident_beside,
+    ));
+    c
+}
+
+/// The exact exchange a KS driver's RS-GDF fit serves ([`kfit_for`]): a
+/// range-separated hybrid's `rsh`, else whether the functional has none at
+/// all (`coulomb_only`, J alone reads the fit).
+#[derive(Clone, Copy)]
+pub(crate) struct KFitExchange {
+    pub(crate) rsh: Option<RshParams>,
+    pub(crate) coulomb_only: bool,
+}
+
+/// Which fit an RS-GDF KS driver builds: the full one, or (a functional with
+/// no exact exchange at all) only the q = 0 class J reads
+/// ([`KRsGdf::build_coulomb_only`]). The `_keep` entry points take the same
+/// choice: with no exchange the k-point force and stress run the q = 0 fit
+/// class alone and build a J-only Fock guard (`rsgdf::kpoint::kderiv`'s
+/// module doc, "No exchange"), so the Coulomb-only fit serves them.
+pub(crate) fn kfit_for(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: &PreparedBasis,
+    mesh: &KPointMesh,
+    s_k: &[Array2<Complex64>],
+    cfg: &crate::rsgdf::kpoint::KRsGdfConfig,
+    exchange: KFitExchange,
+) -> Result<KRsGdf, FerricError> {
+    let KFitExchange { rsh, coulomb_only } = exchange;
+    match rsh {
+        Some(r) => KRsGdf::build_rsh(cell, prep, aux, mesh, s_k, cfg, r),
+        None if coulomb_only => KRsGdf::build_coulomb_only(cell, prep, aux, mesh, s_k, cfg),
+        None => KRsGdf::build(cell, prep, aux, mesh, s_k, cfg),
+    }
+}
+
 /// [`solve_krks`] on a caller-supplied grid (e.g. [`PeriodicGrid::uniform`],
 /// the independent-reference construction). `cfg.grid` is ignored.
 pub fn solve_krks_on_grid(
@@ -811,7 +886,7 @@ pub fn solve_krks_on_grid(
     grid: &PeriodicGrid,
     cfg: &KRksConfig,
 ) -> Result<KRksResult, FerricError> {
-    Ok(solve_krks_keep_on_grid(cell, prep, aux, mesh, grid, cfg)?.0)
+    Ok(krks_on_grid(cell, prep, aux, mesh, grid, cfg, None)?.0)
 }
 
 /// [`solve_krks`] that also returns the hcore output and J/K object the SCF
@@ -825,9 +900,24 @@ pub fn solve_krks_keep(
     mesh: &KPointMesh,
     cfg: &KRksConfig,
 ) -> Result<(KRksResult, KRetained), FerricError> {
+    solve_krks_keep_with_guess(cell, prep, aux, mesh, cfg, None)
+}
+
+/// [`solve_krks_keep`] from a starting density `dm0` (one `D(k)` per mesh
+/// point, occupation 2, e.g. the converged densities of the previous
+/// geometry of an optimisation; [`crate::kscf::solve_krks_injected_with_guess`]).
+/// `None` is bitwise [`solve_krks_keep`].
+pub fn solve_krks_keep_with_guess(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: Option<&PreparedBasis>,
+    mesh: &KPointMesh,
+    cfg: &KRksConfig,
+    dm0: Option<&[Array2<Complex64>]>,
+) -> Result<(KRksResult, KRetained), FerricError> {
     resolve_periodic_functional_rsh(&cfg.functional)?;
     let grid = PeriodicGrid::build(cell, &cfg.grid)?;
-    solve_krks_keep_on_grid(cell, prep, aux, mesh, &grid, cfg)
+    krks_on_grid(cell, prep, aux, mesh, &grid, cfg, dm0)
 }
 
 /// [`solve_krks_keep`] on a caller-supplied grid.
@@ -838,6 +928,22 @@ pub fn solve_krks_keep_on_grid(
     mesh: &KPointMesh,
     grid: &PeriodicGrid,
     cfg: &KRksConfig,
+) -> Result<(KRksResult, KRetained), FerricError> {
+    krks_on_grid(cell, prep, aux, mesh, grid, cfg, None)
+}
+
+/// The closed-shell k-point KS driver (energy and `_keep` entry points
+/// alike). A functional with no exact exchange builds the Coulomb-only fit
+/// ([`kfit_for`]): the force and stress need nothing more. `dm0`: the
+/// starting density (`None` = core guess).
+fn krks_on_grid(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: Option<&PreparedBasis>,
+    mesh: &KPointMesh,
+    grid: &PeriodicGrid,
+    cfg: &KRksConfig,
+    dm0: Option<&[Array2<Complex64>]>,
 ) -> Result<(KRksResult, KRetained), FerricError> {
     let mol = cell.mol();
     if mol.nelec() % 2 != 0 || mol.multiplicity != 1 {
@@ -875,23 +981,30 @@ pub fn solve_krks_keep_on_grid(
         a = 1.0;
     }
     let kc = &kc;
-    let hk = periodic_hcore_kpts(cell, prep, mesh, &kc.hcore)?;
     let mut timings = PbcTimings::default();
+    let clock = StageClock::start();
+    let hk = periodic_hcore_kpts(cell, prep, mesh, &kc.hcore)?;
+    timings.stop("k hcore", &clock);
     hk.record_stats(&mut timings);
+    let clock = StageClock::start();
     let retained_jk = match aux {
         None => KRetainedJk::Dense(KDenseAftEri::build(
             cell, prep, mesh, &hk.s, kc.exxdiv, &kc.dense,
         )?),
         Some(aux) => {
-            let gdf = match pxc.rsh() {
-                Some(r) => KRsGdf::build_rsh(cell, prep, aux, mesh, &hk.s, &kc.rsgdf, r)?,
-                None => KRsGdf::build(cell, prep, aux, mesh, &hk.s, &kc.rsgdf)?,
-            }
-            .with_exxdiv(kc.exxdiv);
+            let coulomb_only = a == 0.0;
+            let fit_cfg = netted_fit_config(&kc.rsgdf, pxc.resident_bytes() + hk.resident_bytes());
+            let exchange = KFitExchange {
+                rsh: pxc.rsh(),
+                coulomb_only,
+            };
+            let gdf =
+                kfit_for(cell, prep, aux, mesh, &hk.s, &fit_cfg, exchange)?.with_exxdiv(kc.exxdiv);
             crate::rsgdf::kpoint::record_stats(&mut timings, gdf.stats());
             KRetainedJk::RsGdf(gdf)
         }
     };
+    timings.stop("k J/K build", &clock);
     let jk: Box<dyn crate::kscf::KPointJk + '_> = match &retained_jk {
         KRetainedJk::Dense(e) => Box::new(e.jk_builder()),
         KRetainedJk::RsGdf(g) => Box::new(g.jk_builder()),
@@ -903,7 +1016,7 @@ pub fn solve_krks_keep_on_grid(
         jk,
     };
     let clock = StageClock::start();
-    let mut scf = solve_krks_injected(cell, mesh, &kc.scf, inj, &mut pxc, a)?;
+    let mut scf = solve_krks_injected_with_guess(cell, mesh, &kc.scf, inj, &mut pxc, a, dm0)?;
     timings.stop("k SCF", &clock);
     pxc.record_scf_timings(&mut timings);
     timings.finish(&total);
@@ -915,7 +1028,9 @@ pub fn solve_krks_keep_on_grid(
         )));
     }
     let electrons_on_grid = pxc.integrate_density(&scf.densities)?;
-    let (e_xc, _) = KPointXc::build(&mut pxc, &scf.densities)?;
+    let e_xc = converged_e_xc(scf.converged, pxc.last_e_xc, || {
+        Ok(KPointXc::build(&mut pxc, &scf.densities)?.0)
+    })?;
     let result = KRksResult {
         e_xc,
         exact_exchange_fraction: pxc.rsh().map_or(a, |r| r.c_sr),

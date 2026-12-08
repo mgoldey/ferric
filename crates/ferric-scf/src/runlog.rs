@@ -25,6 +25,14 @@
 //!
 //! Read one with e.g. `jq -c 'select(.record=="scf_iter")' ferric-run-*.json`.
 //!
+//! # Earlier runs are kept
+//!
+//! A second run with the same log path does not truncate the first one's log
+//! (a killed job's log is often its only record): `init` moves it to
+//! `<path>.1`, `<path>.2`, ... (`rotated_path`, higher is newer), so the
+//! fixed path always holds the newest run. Records are flushed per line and
+//! fsynced at a converged SCF ladder rung and at `run_end`.
+//!
 //! # Observation, never participation
 //!
 //! Logging must not move a number. Two properties enforce that:
@@ -110,7 +118,12 @@ pub fn path() -> Option<PathBuf> {
     SINK.get().and_then(|s| s.as_ref()).map(|s| s.path.clone())
 }
 
-/// Install a run log at `path`, truncating any existing file.
+/// Install a run log at `path`. A file already there (an earlier run of the
+/// same input, or a run killed part way) is never truncated: it is moved to
+/// the first free [`rotated_path`] (`<name>.1`, `<name>.2`, ... in the order
+/// the runs started), so `path` always holds the newest run and every earlier
+/// record survives. Two runs of one input started together each get their own
+/// file: the new log is created exclusively, and a lost race rotates again.
 ///
 /// Returns `false` (after one stderr warning) if the file cannot be opened —
 /// the run then proceeds with logging off, exactly as if it had never been
@@ -122,7 +135,7 @@ pub fn path() -> Option<PathBuf> {
 /// the CLI asks on every run (see `ferric_cli`'s `[output] json` handling).
 pub fn init(path: &Path) -> bool {
     let mut opened = false;
-    SINK.get_or_init(|| match std::fs::File::create(path) {
+    SINK.get_or_init(|| match open_rotating(path) {
         Ok(f) => {
             opened = true;
             Some(Sink {
@@ -154,6 +167,128 @@ pub fn init(path: &Path) -> bool {
         }
     });
     opened || log().is_some()
+}
+
+/// Where the `n`-th earlier run of `path` is kept: `path` with `.n` appended
+/// (`water.ferric.jsonl.3`). Higher numbers are newer; `path` itself is the
+/// newest of all.
+#[must_use]
+pub fn rotated_path(path: &Path, n: u32) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{n}"));
+    path.with_file_name(name)
+}
+
+/// Every log of `path`, oldest first: the rotated ones in number order, then
+/// `path` itself (the newest), each only if it exists.
+#[must_use]
+pub fn run_logs_oldest_first(path: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<(u32, PathBuf)> = Vec::new();
+    let prefix = format!(
+        "{}.",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(n) = name
+                .strip_prefix(&prefix)
+                .and_then(|r| r.parse::<u32>().ok())
+            {
+                found.push((n, entry.path()));
+            }
+        }
+    }
+    found.sort();
+    let mut out: Vec<PathBuf> = found.into_iter().map(|(_, p)| p).collect();
+    if path.exists() {
+        out.push(path.to_path_buf());
+    }
+    out
+}
+
+/// Keep an earlier log: if anything is at `path`, move it to the next rotated
+/// name ([`rotated_path`], one past the highest number in use) and leave
+/// `path` free. The one rotation rule for run logs and the batch driver's
+/// `.out`/`.err` files, so the numbering cannot diverge.
+///
+/// # Errors
+/// The move failed; `path` is then untouched.
+pub fn keep_earlier(path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    rotate_away(path)
+}
+
+/// Move whatever is at `path` to the first free rotated name. The move is a
+/// hard link then an unlink, so it never replaces an existing rotated file
+/// (`link` refuses an existing name); where links are unsupported it falls
+/// back to a rename onto a name checked free just before.
+fn rotate_away(path: &Path) -> std::io::Result<()> {
+    let next = run_logs_oldest_first(path)
+        .iter()
+        .filter_map(|p| {
+            p.file_name()?
+                .to_string_lossy()
+                .rsplit('.')
+                .next()?
+                .parse::<u32>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0)
+        + 1;
+    for n in next..next + 1000 {
+        let target = rotated_path(path, n);
+        match std::fs::hard_link(path, &target) {
+            Ok(()) => {
+                return match std::fs::remove_file(path) {
+                    // Another run moved it first: both names now hold it.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    other => other,
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // Moved away by a concurrent run already.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if !target.exists() => return std::fs::rename(path, &target),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("no free rotated run-log name"))
+}
+
+/// Create a fresh log at `path`, first rotating away any file already there.
+fn open_rotating(path: &Path) -> std::io::Result<std::fs::File> {
+    for _ in 0..16 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(f) => return Ok(f),
+            // Only an earlier LOG is moved aside. A directory (or anything
+            // else that is not a regular file) at the path is not ours to
+            // rename: the log cannot be opened there.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+                    return Err(std::io::Error::other(
+                        "the path exists and is not a regular file",
+                    ));
+                }
+                rotate_away(path)?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other(
+        "the path kept reappearing while its old log was moved aside",
+    ))
 }
 
 /// Which ladder rung is currently running, +1, or 0 for "not in a ladder".
@@ -339,6 +474,25 @@ impl RunLog {
         }
     }
 
+    /// Make every record written so far durable (`fsync`): the flushed
+    /// records survive a killed process anyway (they are in the page cache),
+    /// but only a sync survives a power loss or a node crash. Called at the
+    /// points a reader most needs to survive — a converged SCF and the run's
+    /// end — not per record. A failure warns once, like a write failure.
+    pub fn sync(self) {
+        let Some(sink) = SINK.get().and_then(|s| s.as_ref()) else {
+            return;
+        };
+        let f = match sink.file.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Err(e) = f.sync_data() {
+            drop(f);
+            self.warn_once(sink, &format!("could not sync: {e}"));
+        }
+    }
+
     fn warn_once(self, sink: &Sink, msg: &str) {
         if !sink.warned.swap(true, Ordering::SeqCst) {
             eprintln!(
@@ -447,6 +601,10 @@ impl RunLog {
                 "converged": converged,
             }),
         );
+        // A converged SCF is the expensive state a later reader most needs.
+        if converged {
+            self.sync();
+        }
     }
 
     /// Terminal record: the run's result.
@@ -470,6 +628,7 @@ impl RunLog {
                 "extra": extra,
             }),
         );
+        self.sync();
     }
 
     /// The METHOD'S ANSWER -- the number the run was launched to produce.
@@ -717,6 +876,43 @@ mod tests {
             default_path_for_input(Path::new("run.toml")),
             PathBuf::from("run.ferric.jsonl")
         );
+    }
+
+    /// A second and a third run of one input keep every earlier log, byte for
+    /// byte, under numbered names, and the fixed path holds the newest run.
+    /// Mutation (seen to fail): opening with `File::create` (truncation).
+    #[test]
+    fn opening_a_log_where_one_exists_keeps_the_old_one() {
+        let dir = std::env::temp_dir().join(format!("ferric-runlog-rot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("water.ferric.jsonl");
+        for run in ["first\n", "second\n", "third\n"] {
+            let mut f = open_rotating(&path).unwrap();
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                b"",
+                "{run}: not a fresh file"
+            );
+            f.write_all(run.as_bytes()).unwrap();
+        }
+        let logs = run_logs_oldest_first(&path);
+        assert_eq!(
+            logs,
+            [rotated_path(&path, 1), rotated_path(&path, 2), path.clone()]
+        );
+        let bodies: Vec<String> = logs
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(bodies, ["first\n", "second\n", "third\n"]);
+        // A gap (a rotated log deleted by hand) never reuses a lower number.
+        std::fs::remove_file(rotated_path(&path, 1)).unwrap();
+        drop(open_rotating(&path).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(rotated_path(&path, 3)).unwrap(),
+            "third\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

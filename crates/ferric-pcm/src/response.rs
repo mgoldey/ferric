@@ -31,7 +31,6 @@ use ferric_integrals::md3c1e::Md3c1e;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::site_basis::SiteBasis;
 use ndarray::{Array2, ArrayView2};
-use ndarray_linalg::Inverse;
 
 use crate::cavity::Tessera;
 use crate::config::ProbeKind;
@@ -50,11 +49,7 @@ impl PcmContext {
     /// [`crate::solver::solve_pcm_charges`] returns for the potential `v`
     /// (PySCF `pcm.py::_B_dot_x`'s `q_sym`).
     pub fn response_matrix(&self) -> Result<Array2<f64>, FerricError> {
-        let k_inv = self.k.inv().map_err(|e| {
-            FerricError::Lapack(format!(
-                "IEF-PCM response matrix: K is singular (degenerate cavity): {e}"
-            ))
-        })?;
+        let k_inv = self.factors.k_inverse()?;
         let q = k_inv.dot(&self.r);
         Ok(0.5 * (&q + &q.t()))
     }
@@ -377,7 +372,7 @@ mod tests {
                 .iter()
                 .map(|t| 0.1 + 0.05 * t.position[2] + 0.02 * t.position[1] * t.position[1]),
         );
-        let want = crate::solver::solve_pcm_charges(&ctx.k, &ctx.r, &v).unwrap();
+        let want = ctx.factors.solve(&ctx.r, &v).unwrap();
         let got = q.dot(&v);
         let d = (&got - &want.q)
             .iter()

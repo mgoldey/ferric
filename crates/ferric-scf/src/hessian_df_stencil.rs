@@ -126,8 +126,8 @@ pub struct StencilConfig {
     pub step: f64,
     /// Construction (mutants for tests; production is the default).
     pub variant: Variant,
-    /// libint2 precision of the engines the contracted drivers build (the
-    /// DF gradient uses 1e-14).
+    /// libint2 precision of the engines the contracted drivers build (default
+    /// [`ferric_integrals::engine_pool::DF_ERI_PRECISION`], as the DF gradient).
     pub precision: f64,
 }
 
@@ -136,7 +136,7 @@ impl Default for StencilConfig {
         StencilConfig {
             step: STEP,
             variant: Variant::Production,
-            precision: 1e-14,
+            precision: ferric_integrals::engine_pool::DF_ERI_PRECISION,
         }
     }
 }

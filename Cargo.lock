@@ -481,6 +481,7 @@ dependencies = [
  "ferric-testkit",
  "libc",
  "ndarray",
+ "num-complex",
  "rayon",
  "serde",
  "serde_json",
@@ -767,7 +768,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
- "windows-sys 0.61.2",
  "zip",
 ]
 

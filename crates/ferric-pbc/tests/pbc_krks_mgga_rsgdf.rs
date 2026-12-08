@@ -156,8 +156,9 @@ fn mgga_rsgdf_equals_dense_in_the_trivial_aux_limit() {
 fn coulomb_energy(jk: &mut dyn KPointJk, d: &[Array2<Complex64>]) -> f64 {
     let n = d[0].nrows();
     let mut j = vec![Array2::<Complex64>::zeros((n, n)); d.len()];
-    let mut k = j.clone();
-    jk.build(d, &mut j, &mut k).unwrap();
+    // J alone: a pure functional's RS-GDF fit holds the q = 0 class only and
+    // refuses an exchange build.
+    jk.build_j(d, &mut j).unwrap();
     let mut e = 0.0;
     for (dk, jk) in d.iter().zip(&j) {
         for a in 0..n {

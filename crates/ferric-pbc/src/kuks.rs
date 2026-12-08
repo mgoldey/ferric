@@ -222,6 +222,11 @@ impl KPeriodicXcPolarized {
         self.inner.exact_exchange_fraction()
     }
 
+    /// Bytes of the resident Bloch AO cache ([`KPeriodicXc::resident_bytes`]).
+    pub fn resident_bytes(&self) -> usize {
+        self.inner.resident_bytes()
+    }
+
     /// Range-separation parameters if the functional is a CAM hybrid.
     pub fn rsh(&self) -> Option<crate::rsh::RshParams> {
         self.inner.rsh()
@@ -384,6 +389,7 @@ impl KPointXcPolarized for KPeriodicXcPolarized {
         let clock = StageClock::start();
         let out = self.build_polarized_untimed(da, db);
         self.inner.clocks.build.record(&clock);
+        self.inner.last_e_xc = out.as_ref().ok().map(|(e, _, _)| *e);
         out
     }
 }
@@ -627,7 +633,9 @@ pub fn solve_kuks(
     mesh: &KPointMesh,
     cfg: &KUksConfig,
 ) -> Result<KUksResult, FerricError> {
-    Ok(solve_kuks_keep(cell, prep, aux, mesh, cfg)?.0)
+    resolve_kuks_functional(&cfg.functional)?;
+    let grid = PeriodicGrid::build(cell, &cfg.grid)?;
+    Ok(kuks_on_grid(cell, prep, aux, mesh, &grid, cfg)?.0)
 }
 
 /// [`solve_kuks`] that also returns the hcore output and J/K object the SCF ran
@@ -668,11 +676,25 @@ pub fn solve_kuks_on_grid(
     grid: &PeriodicGrid,
     cfg: &KUksConfig,
 ) -> Result<KUksResult, FerricError> {
-    Ok(solve_kuks_on_grid_keep(cell, prep, aux, mesh, grid, cfg)?.0)
+    Ok(kuks_on_grid(cell, prep, aux, mesh, grid, cfg)?.0)
 }
 
 /// [`solve_kuks_on_grid`] that also returns the retained hcore and J/K.
 pub fn solve_kuks_on_grid_keep(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: Option<&PreparedBasis>,
+    mesh: &KPointMesh,
+    grid: &PeriodicGrid,
+    cfg: &KUksConfig,
+) -> Result<(KUksResult, KRetained), FerricError> {
+    kuks_on_grid(cell, prep, aux, mesh, grid, cfg)
+}
+
+/// The k-point UKS driver (energy and `_keep` entry points alike; a
+/// functional with no exact exchange builds the Coulomb-only RS-GDF fit,
+/// [`crate::kdft::kfit_for`]).
+fn kuks_on_grid(
     cell: &Cell,
     prep: &PreparedBasis,
     aux: Option<&PreparedBasis>,
@@ -733,10 +755,18 @@ pub fn solve_kuks_on_grid_keep(
                 &dense,
             )?)
         }
-        Some(aux) => KInts::RsGdf(match rsh {
-            Some(r) => KRsGdf::build_rsh(cell, prep, aux, mesh, &hk.s, &kc.rsgdf, r)?,
-            None => KRsGdf::build(cell, prep, aux, mesh, &hk.s, &kc.rsgdf)?,
-        }),
+        Some(aux) => KInts::RsGdf(crate::kdft::kfit_for(
+            cell,
+            prep,
+            aux,
+            mesh,
+            &hk.s,
+            &crate::kdft::netted_fit_config(&kc.rsgdf, pxc.resident_bytes() + hk.resident_bytes()),
+            crate::kdft::KFitExchange {
+                rsh,
+                coulomb_only: a == 0.0,
+            },
+        )?),
     };
     // The exxdiv constant the K applies: the mesh Madelung constant, or for
     // a range-separated hybrid the mixed one the attenuated K was built with.
@@ -817,7 +847,11 @@ pub fn solve_kuks_on_grid_keep(
         );
     }
     let electrons_on_grid = pxc.integrate_density(&scf.density_alpha, &scf.density_beta)?;
-    let (e_xc, _, _) = pxc.build_polarized(&scf.density_alpha, &scf.density_beta)?;
+    let e_xc = crate::kdft::converged_e_xc(scf.converged, pxc.inner.last_e_xc, || {
+        Ok(pxc
+            .build_polarized(&scf.density_alpha, &scf.density_beta)?
+            .0)
+    })?;
     timings.finish(&total);
     let kept = KRetained {
         hk,

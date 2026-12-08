@@ -2,7 +2,7 @@
 //! CLI's pdep-rpa `task = "optimize"` calls at the starting geometry.
 //!
 //! The binding builds an exact four-centre RHF (`density_conv` 1e-9, default
-//! everything else) and calls `rpa_analytic_gradient_on` on it; the CLI's
+//! everything else, the DF-guess pre-stage where it applies) and calls `rpa_analytic_gradient_on` on it; the CLI's
 //! optimize step calls `total_rpa_gradient_by(.., RpaGradientMethod::Analytic,
 //! ..)`, which solves the same RHF and calls the same function. This test
 //! pins that the two are bit-for-bit equal, and, when
@@ -60,7 +60,12 @@ fn python_route_equals_the_cli_optimize_gradient_bit_for_bit() {
     let sys = PreparedSystem::new(mol.clone(), &obs_bs).unwrap();
     let aux = sys.prepare_aux(&aux_bs).unwrap();
     let rhf_cfg = RhfConfig::default().with_density_conv(1e-9);
-    let rhf = sys.solve_rhf(&rhf_cfg).unwrap();
+    // The binding's reference: `solve_rhf_reference` under the default
+    // DF-guess plan (`scf_df_guess=None`, `reference_plan` in
+    // ferric-python), the pre-stage the CLI's cold optimize SCF also runs
+    // since 6f0965045.
+    let plan = ferric_scf::ladder::DfGuessPlan::decide(None, &rhf_cfg, &mol, None, None).unwrap();
+    let rhf = sys.solve_rhf_reference(&rhf_cfg, &plan).unwrap();
     assert!(rhf.converged);
     let r = rpa_analytic_gradient_on(&aux, &rhf, &cfg, RingOrder::Full).unwrap();
 

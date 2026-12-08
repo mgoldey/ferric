@@ -43,6 +43,8 @@ pub mod sigma;
 /// Closed-shell singlet TDA-DFT excitation energies on an RKS reference (a
 /// validated spike; TDHF/RPAx polarizability is in [`bse`]).
 pub mod tddft;
+/// `FERRIC_TIMING` stage timers of the GW drivers.
+mod timing;
 /// Spin-unrestricted COHSEX.
 pub mod u_cohsex;
 /// Spin-unrestricted GW self-energy (U-G0W0, U-evGW0, U-evGW).
@@ -96,6 +98,28 @@ fn with_inv_dielectric(cfg: &PdepRpaConfig) -> PdepRpaConfig {
 /// do the α/β frontier states (HOMO, LUMO) of U-G0W0@UKS (OH, NH2).
 pub const DEFAULT_N_QUAD: usize = 40;
 
+/// The system every GW stage reads: the molecule, the orbital and
+/// auxiliary bases, and the two-electron operator of the RI factorization.
+#[derive(Clone, Copy)]
+pub struct GwSystem<'a> {
+    pub mol: &'a Molecule,
+    pub obs: &'a PreparedBasis,
+    pub dfbs: &'a PreparedBasis,
+    pub op: Operator,
+}
+
+impl<'a> GwSystem<'a> {
+    /// The system of `mol` in the orbital basis `obs`, RI basis `dfbs`, operator `op`.
+    pub fn new(
+        mol: &'a Molecule,
+        obs: &'a PreparedBasis,
+        dfbs: &'a PreparedBasis,
+        op: Operator,
+    ) -> Self {
+        Self { mol, obs, dfbs, op }
+    }
+}
+
 /// Top-level GW configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GwConfig {
@@ -103,6 +127,15 @@ pub struct GwConfig {
     pub method: GwMethod,
     /// Range of MOs (absolute indices into the full MO set) for which to
     /// compute quasiparticle energies. Defaults to {HOMO-2..LUMO+2}.
+    ///
+    /// evGW₀ and evGW update the orbital energies of THESE states only: every
+    /// other state keeps its mean-field energy in G (and, for evGW, in the χ₀
+    /// of W) at every outer iteration. A wider window therefore changes the
+    /// evGW₀/evGW energies of the states inside the default one.
+    ///
+    /// The dressed RI tensor and its projection onto W are built for these
+    /// rows only (`mo_b::build_window_b`); the sums over intermediate states
+    /// still run over every active MO.
     pub qp_mos: Option<std::ops::Range<usize>>,
     /// Max evGW outer iterations (ignored for G0W0/COHSEX).
     pub max_ev_iter: usize,
@@ -375,32 +408,72 @@ pub fn run_u_gw(
     // GW Σ_c requires the per-frequency inverse-dielectric stack; force it on
     // regardless of what the external caller left in `pdep_cfg` (M9 gate).
     let pdep_cfg = &with_inv_dielectric(pdep_cfg);
+    let t = timing::Stage::start("ugw:pdep(U-PDEP-RPA, W)");
     let pdep = run_u_pdep_rpa(mol, obs, dfbs, op, scf, pdep_cfg)?;
-    let (mo_b_a, mo_b_b) = mo_b::build_full_b_both_spins(
-        mol,
-        obs,
-        dfbs,
-        op,
+    t.end();
+    // As in `run_gw`: the stack is charged for its life, guards see the rest.
+    let stack = budget::StackCharge::of(&pdep)?;
+    let gw_cfg_beside = &GwConfig {
+        memory_budget_bytes: stack.beside(gw_cfg.memory_budget_bytes),
+        ..gw_cfg.clone()
+    };
+    let t = timing::Stage::start("ugw:mo_b(both spins)");
+    let mo_b_pair = mo_b::build_window_b_both_spins(
+        GwSystem::new(mol, obs, dfbs, op),
         scf,
         gw_cfg.frozen_core,
-        gw_cfg.memory_budget_bytes,
-    )?;
+        gw_cfg_beside.memory_budget_bytes,
+        qp_range.clone(),
+    );
+    t.end();
+    let (mo_b_a, mo_b_b) = mo_b_pair?;
+    let t = timing::Stage::start("gw:redress");
     let (v_dressed, dress_dev) =
         w_pdep::redress_with_check(&mo_b_a.v_inv_sqrt, &pdep.eigenpotentials)?;
+    t.end();
     eprintln!("ferric-gw [U]: redressed eigenpotentials, max |‖V_α‖² − 1| = {dress_dev:.3e}");
 
     let result = match gw_cfg.method {
         GwMethod::G0W0 => u_sigma::run_u_g0w0(
-            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg, &v_dressed, vxc_diag,
+            &mo_b_a,
+            &mo_b_b,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            &v_dressed,
+            vxc_diag,
         ),
         GwMethod::Cohsex => u_cohsex::run_u_cohsex(
-            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg, &v_dressed, vxc_diag,
+            &mo_b_a,
+            &mo_b_b,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            &v_dressed,
+            vxc_diag,
         ),
         GwMethod::EvGw0 => u_sigma::run_u_evgw0(
-            &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg, &v_dressed, vxc_diag,
+            &mo_b_a,
+            &mo_b_b,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            &v_dressed,
+            vxc_diag,
         ),
         GwMethod::EvGw => u_sigma::run_u_evgw(
-            mol, obs, dfbs, op, scf, pdep_cfg, &mo_b_a, &mo_b_b, pdep, qp_range, gw_cfg, vxc_diag,
+            mol,
+            obs,
+            dfbs,
+            op,
+            scf,
+            pdep_cfg,
+            &mo_b_a,
+            &mo_b_b,
+            (pdep, stack),
+            qp_range,
+            gw_cfg,
+            vxc_diag,
         ),
         GwMethod::ScCohsex => Err(FerricError::General(
             "U-sc-COHSEX not implemented; see plan P2.".into(),
@@ -485,6 +558,21 @@ pub fn run_gw(
     gw_cfg: &GwConfig,
     vxc_diag: Option<&ndarray::Array1<f64>>,
 ) -> Result<GwResult, FerricError> {
+    let sys = GwSystem::new(mol, obs, dfbs, op);
+    run_gw_keep_b(sys, rhf, pdep_cfg, gw_cfg, vxc_diag).map(|(gw, _)| gw)
+}
+
+/// [`run_gw`], also handing back the dressed RI tensor it built (the
+/// quasiparticle window's rows of `b_full`, every row when `qp_mos` spans all
+/// MOs), so BSE reuses it instead of building it a second time.
+pub(crate) fn run_gw_keep_b(
+    sys: GwSystem<'_>,
+    rhf: &ScfResult,
+    pdep_cfg: &PdepRpaConfig,
+    gw_cfg: &GwConfig,
+    vxc_diag: Option<&ndarray::Array1<f64>>,
+) -> Result<(GwResult, mo_b::MoB), FerricError> {
+    let GwSystem { mol, obs, dfbs, op } = sys;
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return Err(FerricError::General(
             "ferric-gw: spike supports closed-shell (RHF) only".into(),
@@ -518,46 +606,92 @@ pub fn run_gw(
     // 1. Run PDEP-RPA to get {λ_α(iω_k), V_α^dressed, B̃^P_ia}.
     //    GW Σ_c needs the inverse-dielectric stack — force the flag (M9 gate).
     let pdep_cfg = &with_inv_dielectric(pdep_cfg);
+    let t = timing::Stage::start("gw:pdep(PDEP-RPA, W)");
     let pdep = run_pdep_rpa(mol, obs, dfbs, op, rhf, pdep_cfg)?;
+    t.end();
+    // The stack stays resident through Σc: charge it for its life and guard
+    // every later tensor against what it leaves (`budget::StackCharge`).
+    let stack = budget::StackCharge::of(&pdep)?;
+    let gw_cfg_beside = &GwConfig {
+        memory_budget_bytes: stack.beside(gw_cfg.memory_budget_bytes),
+        ..gw_cfg.clone()
+    };
 
-    // 2. Build dressed B̃ tensor over ALL (m,n) MO pairs needed for Σ.
-    let mo_b = mo_b::build_full_b(
-        mol,
-        obs,
-        dfbs,
-        op,
+    // 2. Build the dressed B̃ tensor for the pairs (m, n) Σ reads: m in the
+    //    quasiparticle window, n over every active MO.
+    let t = timing::Stage::start("gw:mo_b");
+    let mo_b = mo_b::build_window_b(
+        sys,
         rhf,
         gw_cfg.frozen_core,
-        gw_cfg.memory_budget_bytes,
-    )?;
+        gw_cfg_beside.memory_budget_bytes,
+        qp_range.clone(),
+    );
+    t.end();
+    let mo_b = mo_b?;
 
     // 3. Re-dress the eigenpotentials from physical aux coefficients into
     //    mo_b's dressed basis: with B̃ = F·(Q|mn), F = mo_b.v_inv_sqrt, the
     //    dressed vector is V_dressed = F⁻ᵀ · eigenpotentials_phys.
+    let t = timing::Stage::start("gw:redress");
     let (v_dressed, dress_dev) =
         w_pdep::redress_with_check(&mo_b.v_inv_sqrt, &pdep.eigenpotentials)?;
+    t.end();
     eprintln!("ferric-gw: redressed eigenpotentials, max |‖V_α‖² − 1| = {dress_dev:.3e}");
 
     // 4. Dispatch by method.
     let result = match gw_cfg.method {
         GwMethod::Cohsex => cohsex::run_cohsex(
-            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg, vxc_diag,
+            mol,
+            rhf,
+            &mo_b,
+            &v_dressed,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            vxc_diag,
         ),
         GwMethod::G0W0 => sigma::run_g0w0(
-            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg, vxc_diag,
+            mol,
+            rhf,
+            &mo_b,
+            &v_dressed,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            vxc_diag,
         ),
         GwMethod::EvGw0 => sigma::run_evgw0(
-            mol, rhf, &mo_b, &v_dressed, pdep, qp_range, gw_cfg, vxc_diag,
+            mol,
+            rhf,
+            &mo_b,
+            &v_dressed,
+            pdep,
+            qp_range,
+            gw_cfg_beside,
+            vxc_diag,
         ),
+        // evGW rebuilds the stack: it takes the charge over and releases it
+        // with the old stack before each rebuild.
         GwMethod::EvGw => sigma::run_evgw(
-            mol, obs, dfbs, op, rhf, pdep_cfg, &mo_b, pdep, qp_range, gw_cfg, vxc_diag,
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            pdep_cfg,
+            &mo_b,
+            (pdep, stack),
+            qp_range,
+            gw_cfg,
+            vxc_diag,
         ),
         GwMethod::ScCohsex => Err(FerricError::General(
             "sc-COHSEX not implemented in spike P0; see plan P2.".into(),
         )),
     }?;
     warn_gw_unconverged(&result, gw_cfg);
-    Ok(result)
+    Ok((result, mo_b))
 }
 
 /// [`run_gw`] on the system `aux` was prepared on; see [`PreparedAux`] for

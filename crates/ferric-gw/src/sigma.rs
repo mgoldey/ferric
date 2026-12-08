@@ -36,38 +36,46 @@ use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_rpa::PdepRpaResult;
 use ferric_scf::ScfResult;
 
-/// Whether the QP sweep may fan out across rayon, and the charge for its
-/// per-worker scratch if so.
+/// How wide the QP sweep may fan out, and the charge for its per-worker
+/// scratch at that width.
 ///
 /// # What is being charged
 ///
-/// `sigma_c_at_z` allocates `v_owned` + one `wv` of `(m_modes, n_act)` and a
-/// `w_nk` of `(n_act, n_quad)` on every call, and it is called from INSIDE the
-/// `mo_indices.par_iter()` below. So the resident peak of the sweep is
-/// `n_workers ×` that, which scales with `RAYON_NUM_THREADS` and with no budget
-/// knob at all -- the same shape as the per-worker frequency scratch behind
-/// `ferric_rpa`'s 2026-07-13 over-budget incident.
+/// Each QP state's solve builds that state's screened elements once
+/// (`screened_elements`: `v_owned` + one `wv` of `(m_modes, n_act)` and a
+/// `w_nk` of `(n_act, n_quad)`), and the solves run INSIDE the sweep's
+/// `par_iter`. So the resident peak of the sweep is `width ×` that, which
+/// scales with the worker count -- the same shape as the per-worker frequency
+/// scratch behind `ferric_rpa`'s 2026-07-13 over-budget incident.
 ///
 /// # Why this one is SOFT, when `b_full` and `m_proj` are hard
 ///
 /// Because a real fallback exists and it does not touch the numerics. Every
 /// QP state's solve is independent and its row is written exactly once
-/// (`par_iter().map().collect()`, no reduction), so running the same closure in
-/// a plain serial `map` produces the SAME values in the SAME order while
-/// holding exactly ONE worker's scratch instead of `n_workers`. That is a
-/// genuine stream, not a pretend one: a soft gate whose `None` branch does not
-/// actually stream is a lie, and this one's does.
+/// (`par_iter().map().collect()`, no reduction), so running the same closure
+/// on FEWER workers produces the SAME values in the SAME order while holding
+/// only `width` workers' scratch. The gate therefore takes the WIDEST worker
+/// count whose scratch fits (`run_qp_sweep` runs it on a local pool of that
+/// width), down to one worker; it used to fall straight to serial whenever the
+/// full width did not fit.
+///
+/// # Why the result cannot depend on the width or on `RAYON_NUM_THREADS`
+///
+/// The width schedules rows; it never blocks a reduction. Every row runs on a
+/// rayon worker at every width (width 1 included: a one-thread local pool, not
+/// the calling thread), so `opt_in_blas_threads` pins the one GEMM per W
+/// matrix in `screened_elements` to one BLAS thread whatever the width, and a
+/// row's arithmetic is the same at any width and any pool size.
+/// `qp_sweep_rows_are_bit_identical_at_every_width` pins it.
 ///
 /// MEASURED, not assumed: `tests/mwe_gw_pool_is_inert_without_a_pool.rs`
-/// asserts the same frozen QP bits at `RAYON_NUM_THREADS` 1, 2, 4 and 12 --
-/// and 1 worker IS the serial path's width, so the fallback's numerics are
-/// pinned against the same constants the parallel path is. The gate's own
-/// decision is pinned separately by
+/// asserts the same frozen QP bits at `RAYON_NUM_THREADS` 1, 2, 4 and 12. The
+/// gate's own decision is pinned separately by
 /// `the_soft_qp_gate_panels_when_its_scratch_does_not_fit`, on the counter
 /// below rather than on completion; see that counter's doc for why completion
 /// is not an observable here.
 ///
-/// # And why it checks `available_bytes()` rather than just try-reserving
+/// # And why it sizes against `available_bytes()` rather than just try-reserving
 ///
 /// A bare `try_reserve` is GREEDY: it takes the scratch whenever it fits AT
 /// THAT INSTANT. Here there is no ferric-integrals plane left to starve --
@@ -78,12 +86,46 @@ use ferric_scf::ScfResult;
 /// gate must leave them their bytes rather than squeeze in ahead of them.
 /// `downstream_hard` is computed from the same `budget::m_proj_bytes` the hard
 /// charge uses, so the two cannot drift.
+#[derive(Debug)]
+pub struct QpSweepGate {
+    /// Workers the sweep runs on: `full` when the whole scratch fits, else the
+    /// widest count whose scratch fits, never below 1.
+    pub width: usize,
+    /// The live pool's worker count, the width the sweep would like.
+    pub full: usize,
+    /// Whether `width` workers' scratch is charged. `false` only at width 1
+    /// when not even one worker's scratch fits beside the downstream planes:
+    /// the sweep still has to run, holding one uncharged scratch set (the
+    /// pre-existing serial fallback's footprint).
+    pub charged: bool,
+    _scratch: Option<ferric_core::memory::pool::Reservation>,
+}
+
+impl QpSweepGate {
+    /// Whether the sweep runs narrower than the pool or uncharged.
+    pub fn panelled(&self) -> bool {
+        self.width < self.full || !self.charged
+    }
+
+    /// The full-width gate, charging nothing: the unbudgeted path.
+    fn unbudgeted(full: usize) -> Self {
+        Self {
+            width: full,
+            full,
+            charged: true,
+            _scratch: Some(ferric_core::memory::pool::Reservation::inert(
+                "GW QP sweep per-worker scratch (unbudgeted)",
+            )),
+        }
+    }
+}
+
 pub(crate) fn charge_qp_sweep_scratch(
     m_modes: usize,
     n_act: usize,
     n_quad: usize,
     downstream_hard: usize,
-) -> Option<ferric_core::memory::pool::Reservation> {
+) -> QpSweepGate {
     charge_qp_sweep_scratch_n(m_modes, n_act, n_quad, 1, downstream_hard)
 }
 
@@ -98,32 +140,156 @@ pub(crate) fn charge_qp_sweep_scratch_n(
     n_quad: usize,
     n_channels: usize,
     downstream_hard: usize,
-) -> Option<ferric_core::memory::pool::Reservation> {
-    let n_workers = rayon::current_num_threads().max(1);
-    let want =
-        crate::budget::qp_worker_scratch_bytes(m_modes, n_act, n_quad, n_workers, n_channels);
-    let label = format!("GW QP sweep per-worker scratch ({n_workers} workers)");
-    let taken = match ferric_core::memory::pool::global() {
-        // Unbudgeted: `Some(inert)` -- exactly the parallel path as before.
-        // This is the trivial limit and it is what makes the anchor test pass.
-        None => Some(ferric_core::memory::pool::Reservation::inert(label)),
+) -> QpSweepGate {
+    let full = rayon::current_num_threads().max(1);
+    let per_worker = crate::budget::qp_worker_scratch_bytes(m_modes, n_act, n_quad, 1, n_channels);
+    let gate = match ferric_core::memory::pool::global() {
+        // Unbudgeted: exactly the full-width parallel path as before. This is
+        // the trivial limit and it is what makes the anchor test pass.
+        None => QpSweepGate::unbudgeted(full),
         Some(pool) => {
-            // Take the scratch only if the downstream hard planes still fit.
-            if want.saturating_add(downstream_hard) <= pool.available_bytes() {
-                pool.try_reserve(&label, want)
-            } else {
-                None
+            // Size against what the downstream hard planes leave.
+            let free = pool.available_bytes().saturating_sub(downstream_hard);
+            let fits = (free / per_worker.max(1)).min(full);
+            let taken = (fits >= 1)
+                .then(|| {
+                    pool.try_reserve(
+                        &format!("GW QP sweep per-worker scratch ({fits} of {full} workers)"),
+                        per_worker.saturating_mul(fits),
+                    )
+                })
+                .flatten();
+            QpSweepGate {
+                width: if taken.is_some() { fits } else { 1 },
+                full,
+                charged: taken.is_some(),
+                _scratch: taken,
             }
         }
     };
-    if taken.is_none() {
+    if gate.panelled() {
         QP_SWEEP_PANELLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-    taken
+    gate
 }
 
-/// How many times a QP sweep has taken its SERIAL fallback since the process
-/// started.
+/// Run one QP sweep: `solve(index, item)` for every item, in item order, on
+/// `gate.width` workers (the live pool when that is the full width, else a
+/// local pool of exactly that width). Rows are independent and written once,
+/// so the result is the same at every width; reports a collapse to one worker
+/// ([`ferric_core::memory::warn_width_collapsed`]).
+pub(crate) fn run_qp_sweep<I, T, F>(
+    label: &'static str,
+    items: &[I],
+    gate: &QpSweepGate,
+    solve: F,
+) -> Result<Vec<T>, FerricError>
+where
+    I: Sync,
+    T: Send,
+    F: Fn(usize, &I) -> Result<T, FerricError> + Sync + Send,
+{
+    let timer = crate::timing::SweepTimer::start(label);
+    let out = run_qp_sweep_untimed(items, gate, solve);
+    timer.end();
+    out
+}
+
+/// [`run_qp_sweep`] without its stage timer.
+fn run_qp_sweep_untimed<I, T, F>(
+    items: &[I],
+    gate: &QpSweepGate,
+    solve: F,
+) -> Result<Vec<T>, FerricError>
+where
+    I: Sync,
+    T: Send,
+    F: Fn(usize, &I) -> Result<T, FerricError> + Sync + Send,
+{
+    let sweep = || {
+        items
+            .par_iter()
+            .enumerate()
+            .map(|(i, item)| solve(i, item))
+            .collect::<Result<Vec<T>, FerricError>>()
+    };
+    if gate.width >= rayon::current_num_threads() {
+        return sweep();
+    }
+    if gate.width == 1 && gate.full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            "GW QP sweep",
+            gate.width,
+            gate.full,
+            ferric_core::memory::pool::global_available_bytes().unwrap_or(0),
+            "the quasiparticle states are solved one at a time (same result, slower)",
+        );
+    }
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(gate.width.max(1))
+        .build()
+        .map_err(|e| FerricError::General(format!("GW QP sweep: local thread pool: {e}")))?
+        .install(sweep)
+}
+
+/// Every QP state's screened elements `W_{mn}(iω_k)` ([`screened_elements`]),
+/// built once for an outer loop whose W is fixed: evGW₀ changes only the
+/// propagator energies between iterations, and those enter after the screened
+/// elements (in the Σc sums at the Padé nodes), so rebuilding them every
+/// iteration repeats `n_quad` GEMMs per state for the same bits.
+///
+/// Not for evGW: there W, and with it `m_proj`, is rebuilt every iteration.
+///
+/// The cache is `n_states × n_act × n_quad` doubles, charged SOFT: when the pool
+/// cannot hold it, [`ScreenedCache::build`] returns `None` and the caller
+/// rebuilds the elements every iteration as before (the same values, the
+/// previous cost).
+pub(crate) struct ScreenedCache {
+    w_nk: Vec<Array2<f64>>,
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+impl ScreenedCache {
+    /// Build the elements of the `m_proj` rows `rows` (one per QP state, in
+    /// state order), or `None` when the pool declines the cache's bytes.
+    pub(crate) fn build(
+        label: &'static str,
+        rows: &[usize],
+        m_proj: &ndarray::Array3<f64>,
+        inv_diel_freq: &[Array2<f64>],
+    ) -> Result<Option<Self>, FerricError> {
+        let (m_modes, n_act) = (m_proj.shape()[0], m_proj.shape()[2]);
+        let n_quad = inv_diel_freq.len();
+        let bytes = crate::budget::screened_cache_bytes(rows.len(), n_act, n_quad);
+        let what = format!(
+            "GW screened-element cache ({} x {n_act}x{n_quad})",
+            rows.len()
+        );
+        let charge = match ferric_core::memory::pool::global() {
+            None => ferric_core::memory::pool::Reservation::inert("GW screened-element cache"),
+            Some(pool) => match pool.try_reserve(&what, bytes) {
+                Some(r) => r,
+                None => return Ok(None),
+            },
+        };
+        let gate = charge_qp_sweep_scratch(m_modes, n_act, n_quad, 0);
+        let w_nk = run_qp_sweep(label, rows, &gate, |_, &row| {
+            Ok(screened_elements_timed(row, m_proj, inv_diel_freq))
+        })?;
+        Ok(Some(Self {
+            w_nk,
+            _charge: charge,
+        }))
+    }
+
+    /// The screened elements of the `idx`-th state passed to `build`.
+    pub(crate) fn state(&self, idx: usize) -> &Array2<f64> {
+        &self.w_nk[idx]
+    }
+}
+
+/// How many times a QP sweep has run narrower than the pool (or uncharged)
+/// since the process started.
 ///
 /// # Why an observable counter and not "the run still completed"
 ///
@@ -166,7 +332,7 @@ pub fn charge_qp_sweep_scratch_for_test(
     n_act: usize,
     n_quad: usize,
     downstream_hard: usize,
-) -> Option<ferric_core::memory::pool::Reservation> {
+) -> QpSweepGate {
     charge_qp_sweep_scratch(m_modes, n_act, n_quad, downstream_hard)
 }
 
@@ -280,9 +446,6 @@ pub fn sigma_c_at_z(
     quad_freqs: &[f64],
     eps_act: &[f64],
 ) -> Complex64 {
-    let n_quad = quad_freqs.len();
-    let n_act = eps_act.len();
-
     // The screened matrix element W_{mn}(iω_k) = Mᵀ_{mn} · W̃_d(iω_k) · M_{mn}
     // (FULL inverse-dielectric matrix in the PDEP basis; a diagonal-only
     // form is wrong — the scalar eigenvalues λ_α(iω) live in a per-ω rotated
@@ -298,6 +461,23 @@ pub fn sigma_c_at_z(
     // the two agree to machine precision, not bit-identically.
     // w_nk[(n, k)] = screened element W_{mn}(iω_k), real.
     let w_nk = screened_elements(m_idx, m_proj, inv_diel_freq);
+    sigma_c_from_screened(z, &w_nk, quad_weights, quad_freqs, eps_act)
+}
+
+/// [`sigma_c_at_z`] given the state's screened elements `w_nk`
+/// ([`screened_elements`], `(n_act, n_quad)`). Those depend on the state and
+/// W only, not on `z`, so a caller sampling Σ_c at many `z` (the Padé nodes in
+/// [`solve_qp_for_mo_with`]) builds them once. Bit-identical to
+/// [`sigma_c_at_z`], which is this function after its own `screened_elements`.
+fn sigma_c_from_screened(
+    z: Complex64,
+    w_nk: &Array2<f64>,
+    quad_weights: &[f64],
+    quad_freqs: &[f64],
+    eps_act: &[f64],
+) -> Complex64 {
+    let n_quad = quad_freqs.len();
+    let n_act = eps_act.len();
     debug_assert_eq!(w_nk.dim(), (n_act, n_quad));
 
     let mut sigma = Complex64::new(0.0, 0.0);
@@ -523,6 +703,18 @@ pub fn sigma_c_at_z_product(
     eps_act: &[f64],
 ) -> Complex64 {
     let w_nk = screened_elements(m_idx, m_proj, inv_diel_freq);
+    sigma_c_product_from_screened(z, &w_nk, pq, eps_act)
+}
+
+/// [`sigma_c_at_z_product`] given the state's screened elements `w_nk`; see
+/// [`sigma_c_from_screened`] for why they are passed in. Bit-identical to
+/// [`sigma_c_at_z_product`].
+fn sigma_c_product_from_screened(
+    z: Complex64,
+    w_nk: &Array2<f64>,
+    pq: &ProductQuadrature,
+    eps_act: &[f64],
+) -> Complex64 {
     let iu0 = Complex64::new(0.0, pq.u0);
     let half_i = Complex64::new(0.0, 0.5);
     let mut sigma = Complex64::new(0.0, 0.0);
@@ -554,6 +746,67 @@ pub(crate) fn pade_support_omegas(pade_npts: usize) -> Vec<f64> {
         .into_iter()
         .map(|i| eval_grid[i])
         .collect()
+}
+
+/// Σ_c(m, z) at every `z` in `z_nodes`: [`sigma_c_at_z_product`] when
+/// `product` is `Some`, [`sigma_c_at_z`] otherwise, with the state's screened
+/// elements ([`screened_elements`], `n_quad` GEMMs) built ONCE rather than at
+/// every node. Each value is bit-identical to the per-node call. The QP
+/// solve reaches the same code through [`solve_qp_from_screened`]; this
+/// wrapper stays for the per-node bit test.
+#[cfg(test)]
+pub(crate) fn sigma_c_at_nodes(
+    m_loc: usize,
+    z_nodes: &[Complex64],
+    m_proj: &ndarray::Array3<f64>,
+    inv_diel_freq: &[Array2<f64>],
+    (quad_weights, quad_freqs): (&[f64], &[f64]),
+    eps_prop: &[f64],
+    product: Option<&ProductQuadrature>,
+) -> Vec<Complex64> {
+    let w_nk = screened_elements_timed(m_loc, m_proj, inv_diel_freq);
+    sigma_c_at_nodes_from_screened(
+        &w_nk,
+        z_nodes,
+        (quad_weights, quad_freqs),
+        eps_prop,
+        product,
+    )
+}
+
+/// [`screened_elements`] under the QP sweep's `screened_elements` counter.
+pub(crate) fn screened_elements_timed(
+    m_loc: usize,
+    m_proj: &ndarray::Array3<f64>,
+    inv_diel_freq: &[Array2<f64>],
+) -> Array2<f64> {
+    use crate::timing::{part_end, part_start, SweepPart};
+    let t = part_start();
+    let w_nk = screened_elements(m_loc, m_proj, inv_diel_freq);
+    part_end(SweepPart::Screened, t);
+    w_nk
+}
+
+/// [`sigma_c_at_nodes`] given the state's screened elements `w_nk`
+/// ([`screened_elements`], `(n_act, n_quad)`).
+fn sigma_c_at_nodes_from_screened(
+    w_nk: &Array2<f64>,
+    z_nodes: &[Complex64],
+    (quad_weights, quad_freqs): (&[f64], &[f64]),
+    eps_prop: &[f64],
+    product: Option<&ProductQuadrature>,
+) -> Vec<Complex64> {
+    use crate::timing::{part_end, part_start, SweepPart};
+    let t = part_start();
+    let vals = z_nodes
+        .iter()
+        .map(|&z| match product {
+            None => sigma_c_from_screened(z, w_nk, quad_weights, quad_freqs, eps_prop),
+            Some(pq) => sigma_c_product_from_screened(z, w_nk, pq, eps_prop),
+        })
+        .collect();
+    part_end(SweepPart::NodeSums, t);
+    vals
 }
 
 /// Per-MO QP solve given a fixed (m_proj, w_α(iω), quadrature, propagator-ε)
@@ -627,6 +880,49 @@ pub(crate) fn solve_qp_for_mo_with(
     static_shift: f64,
     product: Option<&ProductQuadrature>,
 ) -> Result<(f64, f64, f64, bool), FerricError> {
+    let w_nk = screened_elements_timed(m_loc, m_proj, inv_diel_freq);
+    solve_qp_from_screened(
+        &w_nk,
+        QpLevel {
+            eps_m_mf,
+            static_shift,
+        },
+        (quad_weights, quad_freqs),
+        eps_prop,
+        (pade_npts, newton_damp),
+        ef,
+        product,
+    )
+}
+
+/// The mean-field side of state `p`'s quasiparticle equation
+/// `E − ε_p − δ_p − Σ_c(E) = 0`: its mean-field energy `ε_p` and the static
+/// shift `δ_p` (Σ_x − v_xc for a KS reference, zero for HF).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QpLevel {
+    pub(crate) eps_m_mf: f64,
+    pub(crate) static_shift: f64,
+}
+
+/// [`solve_qp_for_mo_with`] given the state's screened elements `w_nk`
+/// ([`screened_elements`]): everything after them. `w_nk` depends on the
+/// state and on W only, so a driver whose W is fixed across an outer loop
+/// (evGW₀) builds it once per state ([`ScreenedCache`]) and passes it here
+/// every iteration. Bit-identical to [`solve_qp_for_mo_with`], which is this
+/// function after its own `screened_elements`.
+pub(crate) fn solve_qp_from_screened(
+    w_nk: &Array2<f64>,
+    level: QpLevel,
+    (quad_weights, quad_freqs): (&[f64], &[f64]),
+    eps_prop: &[f64],
+    (pade_npts, newton_damp): (usize, f64),
+    ef: f64,
+    product: Option<&ProductQuadrature>,
+) -> Result<(f64, f64, f64, bool), FerricError> {
+    let QpLevel {
+        eps_m_mf,
+        static_shift,
+    } = level;
     // Padé analytic-continuation nodes, matching PySCF gw_ac.
     //
     // Σc(z) is analytic (closed-form ω-integral over the PDEP quadrature, see
@@ -646,22 +942,17 @@ pub(crate) fn solve_qp_for_mo_with(
     let omegas = pade_support_omegas(pade_npts);
     // Sample Σ_c on the Fermi-shifted imaginary axis z = ef + iω'.
     let z_nodes: Vec<Complex64> = omegas.iter().map(|&w| Complex64::new(ef, w)).collect();
-    let f_vals: Vec<Complex64> = z_nodes
-        .iter()
-        .map(|&z| match product {
-            None => sigma_c_at_z(
-                m_loc,
-                z,
-                m_proj,
-                inv_diel_freq,
-                quad_weights,
-                quad_freqs,
-                eps_prop,
-            ),
-            Some(pq) => sigma_c_at_z_product(m_loc, z, m_proj, inv_diel_freq, pq, eps_prop),
-        })
-        .collect();
+    let f_vals = sigma_c_at_nodes_from_screened(
+        w_nk,
+        &z_nodes,
+        (quad_weights, quad_freqs),
+        eps_prop,
+        product,
+    );
+    let t_fit = crate::timing::part_start();
     let pade = PadeCF::fit(z_nodes, &f_vals)?;
+    crate::timing::part_end(crate::timing::SweepPart::PadeFit, t_fit);
+    let t_root = crate::timing::part_start();
     let h = 0.05;
     let sc_at_ref = pade.eval(Complex64::new(eps_m_mf, 0.0)).re;
     let dsig = pade.deriv_real(eps_m_mf, h).re;
@@ -707,6 +998,7 @@ pub(crate) fn solve_qp_for_mo_with(
         }
     }
     let sc_final = pade.eval(Complex64::new(eps_curr, 0.0)).re;
+    crate::timing::part_end(crate::timing::SweepPart::QpRoot, t_root);
     Ok((eps_curr, sc_final, z_renorm, newton_converged))
 }
 
@@ -839,21 +1131,23 @@ pub fn run_g0w0(
     // is a sequential FP accumulation (`inner += ...`, then `sigma += ...`)
     // feeding a Newton root-find that is fragile near Σc poles, so reordering
     // the summation would perturb eps_qp in a thread-count-dependent way.
-    let solve_one = |&mo_abs: &usize| {
+    let solve_one = |_: usize, &mo_abs: &usize| {
         if mo_abs < first_act {
             return Err(FerricError::General(format!(
                 "qp_mos index {mo_abs} is in the frozen-core block"
             )));
         }
         let m_loc = mo_abs - first_act;
+        // Row of this state in `b_full` / `m_proj` / Σ_x (the window).
+        let row = mo_b.row_of(m_loc)?;
         let eps_m = mo_b.eps_act[m_loc];
 
         // KS reference: shift = Σ_x − v_xc (inside the QP self-consistency).
         let shift = vxc_diag
-            .map(|v| sigma_x_all[m_loc] - v[mo_abs])
+            .map(|v| sigma_x_all[row] - v[mo_abs])
             .unwrap_or(0.0);
         let (eps_qp_m, sc_final, z_renorm, converged) = solve_qp_for_mo(
-            m_loc,
+            row,
             eps_m,
             &m_proj,
             inv_diel_freq,
@@ -867,7 +1161,7 @@ pub fn run_g0w0(
         )?;
         Ok((
             eps_m,
-            sigma_x_all[m_loc],
+            sigma_x_all[row],
             eps_qp_m,
             sc_final,
             z_renorm,
@@ -878,21 +1172,8 @@ pub fn run_g0w0(
     // charged and held above, and nothing else is built after this sweep), so
     // the soft gate's only job here is to decline when the scratch itself does
     // not fit. `run_evgw` passes a non-zero `downstream_hard`.
-    let qp_rows = match charge_qp_sweep_scratch(m_modes, mo_b.n_act, quad_freqs.len(), 0) {
-        Some(_scratch) => mo_indices
-            .par_iter()
-            .map(solve_one)
-            .collect::<Result<Vec<_>, FerricError>>()?,
-        // Panelled: one worker's scratch, same closure, same order, same
-        // values. `map` on a slice iterator is the serial twin of the
-        // order-preserving `par_iter().map().collect()` above -- each row is
-        // still written exactly once and nothing is reduced across rows, so
-        // this is bit-identical, not merely close.
-        None => mo_indices
-            .iter()
-            .map(solve_one)
-            .collect::<Result<Vec<_>, FerricError>>()?,
-    };
+    let gate = charge_qp_sweep_scratch(m_modes, mo_b.n_act, quad_freqs.len(), 0);
+    let qp_rows = run_qp_sweep("gw:qp_sweep(G0W0)", &mo_indices, &gate, solve_one)?;
     for (idx, &(eps_m, sx, eps_qp_m, sc_final, z_renorm, converged)) in qp_rows.iter().enumerate() {
         eps_mf[idx] = eps_m;
         sx_out[idx] = sx;
@@ -947,6 +1228,22 @@ pub fn run_evgw0(
     vxc_diag: Option<&Array1<f64>>,
 ) -> Result<GwResult, FerricError> {
     let _ = (mol, rhf);
+    run_evgw0_impl(mo_b, v_dressed, pdep, qp_range, gw_cfg, vxc_diag, true)
+}
+
+/// [`run_evgw0`]; `cache_screened = false` rebuilds every state's screened
+/// elements at every outer iteration (the path before [`ScreenedCache`], and
+/// the fallback when the pool declines the cache), kept so a test can hold
+/// the cached loop to it bit for bit.
+fn run_evgw0_impl(
+    mo_b: &MoB,
+    v_dressed: &Array2<f64>,
+    pdep: PdepRpaResult,
+    qp_range: std::ops::Range<usize>,
+    gw_cfg: &GwConfig,
+    vxc_diag: Option<&Array1<f64>>,
+    cache_screened: bool,
+) -> Result<GwResult, FerricError> {
     let first_act = mo_b.first_act;
     let m_modes = v_dressed.ncols();
     if pdep.eigenvalues_freq.ncols() != m_modes {
@@ -978,21 +1275,41 @@ pub fn run_evgw0(
     // (outside/before the outer self-consistency loop below) from the fixed
     // mean-field sigma_x_all/vxc_diag — see the doc comment on this function
     // for why it must NOT be recomputed per outer iteration.
+    // Each state's row in `b_full` / `m_proj` / Σ_x (the window).
+    let state_rows: Vec<usize> = mo_indices
+        .iter()
+        .map(|&mo_abs| mo_b.row_of(mo_abs - first_act))
+        .collect::<Result<_, _>>()?;
     let static_shifts: Vec<f64> = mo_indices
         .iter()
-        .map(|&mo_abs| {
-            let m_loc = mo_abs - first_act;
+        .zip(&state_rows)
+        .map(|(&mo_abs, &row)| {
             vxc_diag
-                .map(|v| sigma_x_all[m_loc] - v[mo_abs])
+                .map(|v| sigma_x_all[row] - v[mo_abs])
                 .unwrap_or(0.0)
         })
         .collect();
     for (idx, &mo_abs) in mo_indices.iter().enumerate() {
         let m_loc = mo_abs - first_act;
         eps_mf[idx] = mo_b.eps_act[m_loc];
-        sx_out[idx] = sigma_x_all[m_loc];
+        sx_out[idx] = sigma_x_all[state_rows[idx]];
         eps_qp[idx] = eps_mf[idx];
     }
+
+    // W is fixed for the whole loop: each state's screened elements are
+    // built once here (`ScreenedCache`), or every iteration when the pool
+    // declines the cache.
+    let cache = if cache_screened && gw_cfg.max_ev_iter > 0 {
+        ScreenedCache::build(
+            "gw:screened_cache(evGW0, built once)",
+            &state_rows,
+            &m_proj,
+            inv_diel_freq,
+        )?
+    } else {
+        None
+    };
+    let product = ProductQuadrature::from_scaled_gauss_legendre(&quad_freqs, &quad_weights);
 
     // Outer loop.
     let mut eps_prop = mo_b.eps_act.clone();
@@ -1007,21 +1324,29 @@ pub fn run_evgw0(
         }
         // eps_prop is a frozen snapshot for this iteration (Jacobi-style
         // update), so each QP state's solve is independent — parallelize.
-        let solve_one = |(&mo_abs, &shift): (&usize, &f64)| {
+        let solve_one = |idx: usize, &mo_abs: &usize| {
             let m_loc = mo_abs - first_act;
+            let shift = static_shifts[idx];
             let eps_m_mf = mo_b.eps_act[m_loc];
-            solve_qp_for_mo(
-                m_loc,
-                eps_m_mf,
-                &m_proj,
-                inv_diel_freq,
-                &quad_weights,
-                &quad_freqs,
+            let w_nk_owned;
+            let w_nk = match cache.as_ref() {
+                Some(c) => c.state(idx),
+                None => {
+                    w_nk_owned = screened_elements_timed(state_rows[idx], &m_proj, inv_diel_freq);
+                    &w_nk_owned
+                }
+            };
+            solve_qp_from_screened(
+                w_nk,
+                QpLevel {
+                    eps_m_mf,
+                    static_shift: shift,
+                },
+                (&quad_weights, &quad_freqs),
                 &eps_prop,
-                gw_cfg.pade_npts,
-                gw_cfg.qp_newton_damp,
+                (gw_cfg.pade_npts, gw_cfg.qp_newton_damp),
                 ef,
-                shift,
+                product.as_ref(),
             )
         };
         // evGW0 keeps ONE `m_proj` for the whole outer loop (W is frozen --
@@ -1029,20 +1354,16 @@ pub fn run_evgw0(
         // no downstream hard plane for the scratch to starve. The charge is
         // taken and released PER ITERATION, which is the point of the RAII
         // guard: an 80-iteration loop must not exhaust the pool on scratch
-        // that was freed at the end of iteration two.
-        let qp_new: Vec<(f64, f64, f64, bool)> =
-            match charge_qp_sweep_scratch(m_modes, mo_b.n_act, quad_freqs.len(), 0) {
-                Some(_scratch) => mo_indices
-                    .par_iter()
-                    .zip(static_shifts.par_iter())
-                    .map(solve_one)
-                    .collect::<Result<Vec<_>, FerricError>>()?,
-                None => mo_indices
-                    .iter()
-                    .zip(static_shifts.iter())
-                    .map(solve_one)
-                    .collect::<Result<Vec<_>, FerricError>>()?,
-            };
+        // that was freed at the end of iteration two. With the cache, a
+        // worker builds no screened elements, so its scratch has no GEMM part.
+        let sweep_modes = if cache.is_some() { 0 } else { m_modes };
+        let gate = charge_qp_sweep_scratch(sweep_modes, mo_b.n_act, quad_freqs.len(), 0);
+        let qp_new: Vec<(f64, f64, f64, bool)> = run_qp_sweep(
+            "gw:qp_sweep(evGW0 iteration)",
+            &mo_indices,
+            &gate,
+            solve_one,
+        )?;
         for (idx, &(eps_new, sc_new, z_new, converged)) in qp_new.iter().enumerate() {
             max_dev = max_dev.max((eps_new - eps_qp[idx]).abs());
             eps_qp[idx] = eps_new;
@@ -1064,6 +1385,7 @@ pub fn run_evgw0(
             break;
         }
     }
+    crate::timing::outer_iterations("gw:evGW0", iter_done, outer_converged);
     warn_if_unconverged("evGW0", &mo_indices, &qp_converged);
     if !outer_converged {
         eprintln!(
@@ -1119,7 +1441,7 @@ pub fn run_evgw(
     rhf: &ScfResult,
     pdep_cfg: &ferric_rpa::config::PdepRpaConfig,
     mo_b: &MoB,
-    pdep0: PdepRpaResult,
+    (pdep0, stack0): (PdepRpaResult, crate::budget::StackCharge),
     qp_range: std::ops::Range<usize>,
     gw_cfg: &GwConfig,
     vxc_diag: Option<&Array1<f64>>,
@@ -1129,6 +1451,7 @@ pub fn run_evgw(
     // MF eigenvalues — only the PDEP χ₀ denominators see the shifted ε's.
     let mut shifted_rhf = rhf.clone();
     let mut current_pdep = pdep0;
+    let mut stack = stack0;
     let mut current_v_dressed =
         w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &current_pdep.eigenpotentials)?;
 
@@ -1147,19 +1470,24 @@ pub fn run_evgw(
     // (outside/before the outer G+W self-consistency loop below) from the
     // fixed mean-field sigma_x_all/vxc_diag — see the doc comment on this
     // function for why it must NOT be recomputed per outer iteration.
+    // Each state's row in `b_full` / `m_proj` / Σ_x (the window).
+    let state_rows: Vec<usize> = mo_indices
+        .iter()
+        .map(|&mo_abs| mo_b.row_of(mo_abs - first_act))
+        .collect::<Result<_, _>>()?;
     let static_shifts: Vec<f64> = mo_indices
         .iter()
-        .map(|&mo_abs| {
-            let m_loc = mo_abs - first_act;
+        .zip(&state_rows)
+        .map(|(&mo_abs, &row)| {
             vxc_diag
-                .map(|v| sigma_x_all[m_loc] - v[mo_abs])
+                .map(|v| sigma_x_all[row] - v[mo_abs])
                 .unwrap_or(0.0)
         })
         .collect();
     for (idx, &mo_abs) in mo_indices.iter().enumerate() {
         let m_loc = mo_abs - first_act;
         eps_mf[idx] = mo_b.eps_act[m_loc];
-        sx_out[idx] = sigma_x_all[m_loc];
+        sx_out[idx] = sigma_x_all[state_rows[idx]];
         eps_qp[idx] = eps_mf[idx];
     }
     let mut iter_done = 0usize;
@@ -1172,11 +1500,24 @@ pub fn run_evgw(
         }
         // Rebuild PDEP on iterations > 0.
         if it > 0 {
+            // Free the old stack and its charge BEFORE the rebuild allocates
+            // the new one: holding both doubles the stack's peak.
+            current_pdep.inv_dielectric_freq = None;
+            drop(stack);
+            let t = crate::timing::Stage::start("gw:evGW:pdep_rebuild");
             current_pdep = ferric_rpa::run_pdep_rpa(mol, obs, dfbs, op, &shifted_rhf, pdep_cfg)?;
+            t.end();
+            stack = crate::budget::StackCharge::of(&current_pdep)?;
+            let t = crate::timing::Stage::start("gw:redress");
             current_v_dressed =
                 w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &current_pdep.eigenpotentials)?;
+            t.end();
         }
-        let m_proj = project_b_into_pdep(mo_b, &current_v_dressed, gw_cfg.memory_budget_bytes)?;
+        let m_proj = project_b_into_pdep(
+            mo_b,
+            &current_v_dressed,
+            stack.beside(gw_cfg.memory_budget_bytes),
+        )?;
         let inv_diel_freq = current_pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
             FerricError::General(
                 "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),
@@ -1192,10 +1533,11 @@ pub fn run_evgw(
         }
         let mut max_dev = 0.0_f64;
         // Frozen (m_proj, W, eps_prop) snapshot ⇒ independent per-state solves.
-        let solve_one = |(&mo_abs, &shift): (&usize, &f64)| {
+        let solve_one = |idx: usize, &mo_abs: &usize| {
             let m_loc = mo_abs - first_act;
+            let shift = static_shifts[idx];
             solve_qp_for_mo(
-                m_loc,
+                state_rows[idx],
                 mo_b.eps_act[m_loc],
                 &m_proj,
                 inv_diel_freq,
@@ -1216,23 +1558,14 @@ pub fn run_evgw(
         // reserving headroom for them here would refuse a job that fits.
         // Within THIS iteration, `m_proj` was charged above (hard) and is
         // already outstanding, so `available_bytes()` already reflects it.
-        let qp_new: Vec<(f64, f64, f64, bool)> = match charge_qp_sweep_scratch(
+        let gate = charge_qp_sweep_scratch(
             current_v_dressed.ncols(),
             mo_b.n_act,
             current_pdep.quad_freqs.len(),
             0,
-        ) {
-            Some(_scratch) => mo_indices
-                .par_iter()
-                .zip(static_shifts.par_iter())
-                .map(solve_one)
-                .collect::<Result<Vec<_>, FerricError>>()?,
-            None => mo_indices
-                .iter()
-                .zip(static_shifts.iter())
-                .map(solve_one)
-                .collect::<Result<Vec<_>, FerricError>>()?,
-        };
+        );
+        let qp_new: Vec<(f64, f64, f64, bool)> =
+            run_qp_sweep("gw:qp_sweep(evGW iteration)", &mo_indices, &gate, solve_one)?;
         for (idx, &(eps_new, sc_new, z_new, converged)) in qp_new.iter().enumerate() {
             max_dev = max_dev.max((eps_new - eps_qp[idx]).abs());
             eps_qp[idx] = eps_new;
@@ -1254,6 +1587,7 @@ pub fn run_evgw(
             break;
         }
     }
+    crate::timing::outer_iterations("gw:evGW", iter_done, outer_converged);
     warn_if_unconverged("evGW", &mo_indices, &qp_converged);
     if !outer_converged {
         eprintln!(
@@ -1913,5 +2247,248 @@ mod tests {
         }
         let (f, w) = ferric_rpa::quadrature::chebyshev_tan_nodes(30, 0.5);
         assert!(ProductQuadrature::from_scaled_gauss_legendre(&f, &w).is_none());
+    }
+
+    /// Anchor for hoisting the screened elements out of the Padé-node loop:
+    /// `sigma_c_at_nodes` (one `screened_elements` per state) must give, BIT
+    /// for bit, what the per-node public evaluators give (one per node), for
+    /// every state, at the real Padé support nodes, with both the plain sum
+    /// and the product rule. Multi-mode, dense, so the GEMM in
+    /// `screened_elements` is a real one.
+    /// A dense multi-mode Σc fixture: `(m_proj, W̃(iω_k), freqs, weights,
+    /// eps_act, product rule, ef)`, 6 modes, 5 active states (3 occupied),
+    /// 12-point GL(u0 = 0.5) W grid.
+    #[allow(clippy::type_complexity)]
+    fn dense_sigma_fixture() -> (
+        ndarray::Array3<f64>,
+        Vec<Array2<f64>>,
+        Vec<f64>,
+        Vec<f64>,
+        Vec<f64>,
+        ProductQuadrature,
+        f64,
+    ) {
+        let (m_modes, n_act, n_quad) = (6usize, 5usize, 12usize);
+        let val = |i: usize| ((i.wrapping_mul(2654435761) % 1000) as f64) / 500.0 - 1.0;
+        let mut c = 0usize;
+        let m_proj = ndarray::Array3::from_shape_fn((m_modes, n_act, n_act), |_| {
+            c += 1;
+            val(c)
+        });
+        let (freqs, weights) = ferric_rpa::quadrature::gauss_legendre_nodes(n_quad, 0.5);
+        let w: Vec<Array2<f64>> = (0..n_quad)
+            .map(|k| {
+                let mut d = Array2::<f64>::zeros((m_modes, m_modes));
+                for a in 0..m_modes {
+                    for b in a..m_modes {
+                        let x = 0.1 * val(1000 + 97 * k + 13 * a + b) / (1.0 + freqs[k]);
+                        d[(a, b)] = x;
+                        d[(b, a)] = x;
+                    }
+                }
+                d
+            })
+            .collect();
+        let eps_act = vec![-0.9_f64, -0.6, -0.3, 0.2, 0.7];
+        let pq = ProductQuadrature::from_scaled_gauss_legendre(&freqs, &weights)
+            .expect("scaled Gauss-Legendre is recognised");
+        let ef = fermi_level(&eps_act, 3);
+        (m_proj, w, freqs, weights, eps_act, pq, ef)
+    }
+
+    #[test]
+    fn hoisted_screened_elements_match_the_per_node_evaluators_bitwise() {
+        let (m_proj, w, freqs, weights, eps_act, pq, ef) = dense_sigma_fixture();
+        let n_act = eps_act.len();
+        let z_nodes: Vec<Complex64> = pade_support_omegas(0)
+            .iter()
+            .map(|&im| Complex64::new(ef, im))
+            .collect();
+        let bits = |v: &[Complex64]| -> Vec<(u64, u64)> {
+            v.iter().map(|z| (z.re.to_bits(), z.im.to_bits())).collect()
+        };
+        for m in 0..n_act {
+            for product in [None, Some(&pq)] {
+                let got = sigma_c_at_nodes(
+                    m,
+                    &z_nodes,
+                    &m_proj,
+                    &w,
+                    (&weights, &freqs),
+                    &eps_act,
+                    product,
+                );
+                let want: Vec<Complex64> = z_nodes
+                    .iter()
+                    .map(|&z| match product {
+                        None => sigma_c_at_z(m, z, &m_proj, &w, &weights, &freqs, &eps_act),
+                        Some(pq) => sigma_c_at_z_product(m, z, &m_proj, &w, pq, &eps_act),
+                    })
+                    .collect();
+                assert_eq!(
+                    bits(&got),
+                    bits(&want),
+                    "state {m}, product = {}",
+                    product.is_some()
+                );
+            }
+        }
+    }
+
+    /// Item-2 anchor: a QP sweep's rows do not depend on the width it runs
+    /// at. Every width (1 included) runs the rows on rayon workers of a pool
+    /// of that width, so this is `to_bits()` equality, not a tolerance.
+    #[test]
+    fn qp_sweep_rows_are_bit_identical_at_every_width() {
+        let (m_proj, w, freqs, weights, eps_act, pq, ef) = dense_sigma_fixture();
+        let states: Vec<usize> = (0..eps_act.len()).collect();
+        let solve = |_: usize, &m: &usize| {
+            solve_qp_for_mo_with(
+                m,
+                eps_act[m],
+                &m_proj,
+                &w,
+                &weights,
+                &freqs,
+                &eps_act,
+                0,
+                1.0,
+                ef,
+                0.01 * m as f64,
+                Some(&pq),
+            )
+        };
+        let bits = |rows: &[(f64, f64, f64, bool)]| -> Vec<(u64, u64, u64, bool)> {
+            rows.iter()
+                .map(|r| (r.0.to_bits(), r.1.to_bits(), r.2.to_bits(), r.3))
+                .collect()
+        };
+        let at = |width: usize| {
+            let gate = QpSweepGate {
+                width,
+                full: 4,
+                charged: true,
+                _scratch: None,
+            };
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .unwrap()
+                .install(|| run_qp_sweep("test", &states, &gate, solve).unwrap())
+        };
+        let full = at(4);
+        assert!(
+            full.iter().all(|r| r.0.is_finite() && r.0 != 0.0),
+            "vacuous fixture: {full:?}"
+        );
+        for width in [1usize, 2, 3] {
+            assert_eq!(bits(&at(width)), bits(&full), "width {width}");
+        }
+    }
+
+    /// Fixture for the evGW₀ cache anchor: water/cc-pVDZ RHF, its PDEP-RPA
+    /// (16 points, full rank) and the window-row `MoB` of `run_gw`.
+    fn water_evgw0_fixture() -> (
+        ferric_core::mol::Molecule,
+        ScfResult,
+        crate::mo_b::MoB,
+        Array2<f64>,
+        PdepRpaResult,
+    ) {
+        use ferric_core::basis;
+        use ferric_integrals::basis_bridge::PreparedBasis;
+        use ferric_integrals::operator::Operator;
+        let mol = ferric_core::mol::Molecule::parse_xyz(
+            "3\nH2O\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n",
+            0,
+            1,
+        )
+        .unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let bounds = ferric_scf::screening::SchwarzBounds::compute(op, &obs).unwrap();
+        let rhf = ferric_scf::rhf::solve_rhf(
+            &ferric_core::parallel::ParallelContext::default(),
+            &mol,
+            &obs,
+            op,
+            &bounds,
+            &ferric_scf::rhf::RhfConfig::default(),
+        )
+        .unwrap();
+        let cfg = ferric_rpa::config::PdepRpaConfig {
+            quadrature: ferric_rpa::config::QuadratureConfig {
+                scheme: ferric_rpa::config::QuadratureScheme::GaussLegendre,
+                n_points: 16,
+                u0: 0.5,
+            },
+            trunc_thresh: 0.0,
+            need_inv_dielectric_freq: true,
+            ..Default::default()
+        };
+        let pdep = ferric_rpa::run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
+        let mo_b = crate::mo_b::build_window_b(
+            crate::GwSystem::new(&mol, &obs, &dfbs, op),
+            &rhf,
+            0,
+            None,
+            1..9,
+        )
+        .unwrap();
+        let v_dressed =
+            w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &pdep.eigenpotentials).unwrap();
+        (mol, rhf, mo_b, v_dressed, pdep)
+    }
+
+    /// evGW₀ with each state's screened elements built ONCE
+    /// ([`ScreenedCache`]) is bit-identical to rebuilding them every outer
+    /// iteration: QP energies, Σc, Z, Newton flags and the iteration count, at
+    /// 1, 2 and 3 iterations and run to convergence. W is fixed in evGW₀, so
+    /// the cached elements are the same bits the rebuild produces. A cache
+    /// filled from the wrong state, frequency or row fails this.
+    #[test]
+    fn evgw0_screened_cache_is_bit_identical_to_the_per_iteration_rebuild() {
+        let (_mol, _rhf, mo_b, v_dressed, pdep) = water_evgw0_fixture();
+        for max_ev_iter in [1usize, 2, 3, 20] {
+            let cfg = GwConfig {
+                method: crate::GwMethod::EvGw0,
+                qp_mos: Some(1..9),
+                max_ev_iter,
+                ..Default::default()
+            };
+            let run = |cache: bool| {
+                run_evgw0_impl(&mo_b, &v_dressed, pdep.clone(), 1..9, &cfg, None, cache).unwrap()
+            };
+            let (cached, rebuilt) = (run(true), run(false));
+            assert_eq!(
+                cached.n_ev_iter, rebuilt.n_ev_iter,
+                "iterations ({max_ev_iter})"
+            );
+            assert_eq!(cached.outer_converged, rebuilt.outer_converged);
+            assert_eq!(cached.qp_converged, rebuilt.qp_converged);
+            for (name, a, b) in [
+                ("eps_qp", &cached.eps_qp, &rebuilt.eps_qp),
+                ("sigma_c", &cached.sigma_c, &rebuilt.sigma_c),
+                ("z", &cached.z_factor, &rebuilt.z_factor),
+                ("sigma_x", &cached.sigma_x, &rebuilt.sigma_x),
+            ] {
+                for (k, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+                    assert_eq!(
+                        x.to_bits(),
+                        y.to_bits(),
+                        "{name}[{k}] at max_ev_iter={max_ev_iter}: cached {x:e} vs rebuilt {y:e}"
+                    );
+                }
+            }
+            // Non-vacuous: the loop moved the energies off the G0W0 point.
+            if max_ev_iter == 20 {
+                assert!(
+                    cached.n_ev_iter >= 2,
+                    "evGW0 converged in {} sweep(s)",
+                    cached.n_ev_iter
+                );
+            }
+        }
     }
 }

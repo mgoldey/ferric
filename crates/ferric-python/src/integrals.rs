@@ -8,19 +8,46 @@ use super::*;
 /// (naux, n_bf, n_bf). Undressed — pair with `compute_metric_2c` and a
 /// V^{-1/2} (or Cholesky L^{-1}) factor on the Python side to form RI
 /// B-tensors. ECPs are applied to the molecule first, matching `run_rhf`.
+///
+/// The naux·n_bf² tensor is checked against `memory_budget_gb` (GiB; None =
+/// FERRIC_MEM_BUDGET_GB, else 0.8 x available memory) before it is
+/// allocated, and handed to numpy without a copy.
 #[pyfunction]
+#[pyo3(signature = (mol, basis_set, aux_basis_set, memory_budget_gb=None))]
 pub(crate) fn compute_eri3<'py>(
     py: Python<'py>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     aux_basis_set: &PyBasisSet,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let emol = ecp_molecule(mol, basis_set);
     let obs = PreparedBasis::new(&emol, &basis_set.inner).map_err(make_err)?;
     let dfbs = PreparedBasis::new(&emol, &aux_basis_set.inner).map_err(make_err)?;
-    let eri3 = ferric_integrals::threeindex::eri3_tensor(Operator::coulomb(), &obs, &dfbs)
-        .map_err(make_err)?;
-    Ok(PyArray3::from_array(py, &eri3))
+    let eri3 = eri3_checked(Operator::coulomb(), &obs, &dfbs, memory_budget_gb).py()?;
+    Ok(PyArray3::from_owned_array(py, eri3))
+}
+
+/// The dense raw (P|μν) tensor, shape (naux, nbf, nbf), after charging its
+/// bytes to the caller's budget and the process pool (`compute_eri3`,
+/// `AoIntegrals.eri3`). The charge covers the build; the caller hands the
+/// array to numpy, which owns it from then on.
+pub(crate) fn eri3_checked(
+    op: Operator,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    memory_budget_gb: Option<f64>,
+) -> Result<Array3<f64>, ferric_core::FerricError> {
+    let (naux, nbf) = (dfbs.nbasis(), obs.nbasis());
+    let _charge = crate::memory_scope::charge(
+        &format!("dense 3-index (P|mn) tensor (naux={naux}, nbf={nbf})"),
+        naux.saturating_mul(nbf)
+            .saturating_mul(nbf)
+            .saturating_mul(8),
+        budget_bytes_from_gb(memory_budget_gb),
+    )?;
+    ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)
 }
 
 /// Blocked MO-basis 3-center Coulomb integrals (P|pq), shape
@@ -81,6 +108,7 @@ pub(crate) fn compute_eri3_mo<'py>(
     omega: Option<f64>,
     r0: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let _pool = crate::memory_scope::enter(Some(memory_budget_gb));
     let emol = ecp_molecule(mol, basis_set);
     let obs = PreparedBasis::new(&emol, &basis_set.inner).map_err(make_err)?;
     let dfbs = PreparedBasis::new(&emol, &aux_basis_set.inner).map_err(make_err)?;

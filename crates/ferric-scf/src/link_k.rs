@@ -64,6 +64,20 @@ pub struct LinkK<'a, B: Bound> {
     // libint2 engine construction is serialized behind a global ctor mutex,
     // so constructing engines per fold-chunk (or per iteration) storms it.
     pool: Option<crate::engine_pool::EnginePool>,
+    /// The contraction rotation of generally contracted shells
+    /// ([`crate::direct_jk::gc_rotation`]), resolved at the first build from
+    /// the screening bounds' recorded request (`Bound::gc_bounds`; `None`
+    /// for a bound that carries no rotation slot: unrotated).
+    gc: crate::direct_jk::gc_rotation::BuilderGc,
+    /// The rotated-shell state: significant pairs on the rotated bounds and
+    /// their engines, built at the first rotated build.
+    rot: Option<RotatedLink>,
+}
+
+/// LinK's geometry-only state on the rotated shells.
+struct RotatedLink {
+    sp: SignificantPairs,
+    pool: crate::engine_pool::EnginePool,
 }
 
 impl<'a, B: Bound> std::fmt::Debug for LinkK<'a, B> {
@@ -117,28 +131,143 @@ impl<'a, B: Bound> LinkK<'a, B> {
             thresh,
             mem_budget,
             pool: None,
+            gc: Default::default(),
+            rot: None,
         }
     }
+
+    /// The rotation this builder runs (`None`: unrotated, also for a bound
+    /// without a rotation slot).
+    fn rotation(
+        &mut self,
+    ) -> Result<Option<std::sync::Arc<crate::direct_jk::gc_rotation::RotatedJk>>, FerricError> {
+        match self.bound.gc_bounds() {
+            Some(sb) => self.gc.resolve(self.prep, sb),
+            None => Ok(None),
+        }
+    }
+
+    /// The build on the rotated shells: `D' = Tᵀ D T`, the LinK walk on the
+    /// rotated basis (its own significant-pair list, a density-pair list
+    /// from `D'`), then `k = T K' Tᵀ`.
+    ///
+    /// `prior` is the caller's rank-local steps, settled in the rotated
+    /// build's first vote (its charge); the rotated engine pool, built
+    /// after it, is settled in the walk's K reduction.
+    fn build_rotated(
+        &mut self,
+        r: std::sync::Arc<crate::direct_jk::gc_rotation::RotatedJk>,
+        prior: Result<(), FerricError>,
+        d: &Array2<f64>,
+        k: &mut Array2<f64>,
+    ) -> Result<usize, FerricError> {
+        let _charge = r.charge_collective(self.ctx, prior, 2)?;
+        let rprep = &r.basis.prep;
+        if self.rot.is_none() {
+            let pool = crate::engine_pool::EnginePool::new(
+                self.op,
+                rprep,
+                ferric_integrals::engine_pool::eri_precision(),
+            )
+            .map_err(|e| {
+                crate::reduce::fail_reduction(
+                    self.ctx,
+                    e,
+                    (rprep.nbasis(), rprep.nbasis()),
+                    crate::rank_agree::stage::LINK_K,
+                )
+            })?;
+            self.rot = Some(RotatedLink {
+                sp: SignificantPairs::build(
+                    &crate::screening::LinkBound::SchwarzRef(&r.bounds),
+                    rprep.nshells(),
+                    self.thresh,
+                ),
+                pool,
+            });
+        }
+        let rot = self.rot.as_ref().expect("rotated state built above");
+        // The rotated bounds carry the same refinement table (CSB / CSAM) as
+        // the parent's; `SchwarzRef` applies it, as for the parent walk.
+        let rbound = crate::screening::LinkBound::SchwarzRef(&r.bounds);
+        let dr = r.forward(d);
+        let dp = DensityPairs::build(&dr, &rbound, rprep, self.thresh);
+        let n = dr.nrows();
+        let mut kr = Array2::<f64>::zeros((n, n));
+        let walk = LinkWalk {
+            ctx: self.ctx,
+            prep: rprep,
+            bound: &rbound,
+            sp: &rot.sp,
+            dp: &dp,
+            thresh: self.thresh,
+            mem_budget: self.mem_budget,
+            pool: &rot.pool,
+        };
+        let count = walk.run(&dr, &mut kr)?;
+        k.fill(0.0);
+        r.back_add(&kr, k)?;
+        Ok(count)
+    }
+}
+
+/// One LinK walk: everything [`KBuilder::build`] reads, on one shell basis
+/// (the parent's, or the rotated one of [`LinkK::build_rotated`]).
+struct LinkWalk<'w, Bw: Bound> {
+    ctx: &'w ParallelContext,
+    prep: &'w PreparedBasis,
+    bound: &'w Bw,
+    sp: &'w SignificantPairs,
+    dp: &'w DensityPairs,
+    thresh: f64,
+    mem_budget: usize,
+    pool: &'w crate::engine_pool::EnginePool,
 }
 
 impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
     fn build(&mut self, d: &Array2<f64>, k: &mut Array2<f64>) -> Result<usize, FerricError> {
-        crate::quartet_scatter::check_nbf_shapes(
+        let nbf = self.prep.nbasis();
+        let shapes = crate::quartet_scatter::check_nbf_shapes(
             "LinkK::build",
-            self.prep.nbasis(),
+            nbf,
             &[("d", d.dim()), ("k", k.dim())],
-        )?;
-        self.ctx.check_interrupted()?;
-
+        );
+        // The rotation is a config decision, the same on every rank, so it is
+        // resolved whatever the rank-local steps above gave: a rank that
+        // failed them still meets the build its peers run, the rotated
+        // build's first vote (its charge) or the unrotated walk's K
+        // reduction. A failed resolution is cast in the first vote, as the
+        // other direct builders' is (`fail_first_vote`).
+        let pre = shapes.and_then(|()| self.ctx.check_interrupted());
+        let pre = match self.rotation() {
+            Err(e) => {
+                let e = pre.err().unwrap_or(e);
+                return Err(crate::direct_jk::gc_rotation::fail_first_vote(self.ctx, e));
+            }
+            Ok(Some(r)) => return self.build_rotated(r, pre, d, k),
+            Ok(None) => pre,
+        };
         // One engine per rayon thread (see engine_pool) — the fold init below
         // runs once per work-chunk, so constructing an engine there storms the
-        // global libint2 ctor mutex.
-        if self.pool.is_none() {
-            self.pool = Some(crate::engine_pool::EnginePool::new(
+        // global libint2 ctor mutex. These rank-local steps come before the
+        // build's only collective (the K reduction), which a rank that failed
+        // them still enters, carrying the failure.
+        let pre = pre.and_then(|()| match self.pool {
+            Some(_) => Ok(()),
+            None => crate::engine_pool::EnginePool::new(
                 self.op,
                 self.prep,
                 ferric_integrals::engine_pool::eri_precision(),
-            )?);
+            )
+            .map(|p| self.pool = Some(p)),
+        });
+        if let Err(e) = pre {
+            return Err(crate::reduce::fail_reduction(
+                self.ctx,
+                e,
+                (nbf, nbf),
+                crate::rank_agree::stage::LINK_K,
+            ));
         }
         let pool = self.pool.as_ref().expect("pool initialized above");
 
@@ -157,7 +286,43 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
                 self.prep.nshells() * self.prep.nshells()
             );
         }
+        LinkWalk {
+            ctx: self.ctx,
+            prep: self.prep,
+            bound: self.bound,
+            sp: &self.sp,
+            dp,
+            thresh: self.thresh,
+            mem_budget: self.mem_budget,
+            pool,
+        }
+        .run(d, k)
+    }
 
+    fn update_density(&mut self, d: &Array2<f64>) {
+        // A rotated builder screens on `D'` inside `build_rotated`.
+        if self.rot.is_none() {
+            self.dp = Some(DensityPairs::build(d, self.bound, self.prep, self.thresh));
+        }
+    }
+
+    fn reset(&mut self) {
+        self.dp = None;
+    }
+
+    /// Both screens bound the dropped `K(ΔD)` contributions at
+    /// `integral_thresh`, as they bound `K(D)`'s.
+    fn incremental_exact(&self) -> bool {
+        true
+    }
+}
+
+impl<Bw: Bound> LinkWalk<'_, Bw> {
+    /// The pair-list-driven quartet walk; OVERWRITES `k`.
+    fn run(&self, d: &Array2<f64>, k: &mut Array2<f64>) -> Result<usize, FerricError> {
+        let dp = self.dp;
+        let pool = self.pool;
+        let nbf = self.prep.nbasis();
         let nsh = self.prep.nshells();
         let dims = self.prep.shell_dims();
         let offs = self.prep.shell_offsets();
@@ -189,9 +354,9 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
         // Enumerate all significant (ish, jsh) pairs as parallel work units.
         // This gives O(N) tasks with roughly equal work each (each handles ksh/lsh loops),
         // vs O(1) tasks per ish where work grows as O(N²) causing severe imbalance.
-        // Only ish >= jsh: the canonical-ownership test below (`cs1 == ish &&
-        // cs2 == jsh`, with cs1 >= cs2) rejects every quartet reached from a
-        // jsh > ish pair, so those units were pure dead iteration.
+        // Only ish >= jsh: the canonical-ownership test below rejects every
+        // quartet reached from a jsh > ish pair, so those units were pure dead
+        // iteration.
         // MPI rank striping (see `ParallelContext::stripe` doc).
         let all_pairs: Vec<(usize, usize)> = (0..nsh)
             .flat_map(|ish| {
@@ -204,182 +369,158 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
             .collect();
         let ij_pairs: Vec<(usize, usize)> = self.ctx.stripe(all_pairs);
 
-        // Deterministic, memory-bounded reduction (see direct_k / reduce.rs). The
-        // old `fold(..).reduce(..)` tree held one nbf² K partial per work-chunk
-        // and combined them in a worker-count-dependent order. Group the
-        // significant (ish,jsh) pair list, fold each group's quartets serially
-        // into one partial (reusing one `seen`/`dirty` scratch per group), and
-        // sum group partials in strict group order — bit-identical across thread
-        // counts, live set bounded to one byte-budgeted band.
-        // Group partition is a pure function of the pair list (never the thread
-        // count): group boundaries set the floating-point association of the
-        // per-group folds, so a thread-dependent partition would break
-        // bit-identity across RAYON_NUM_THREADS.
+        // Deterministic, memory-bounded reduction (see direct_k / reduce.rs):
+        // the bra-pair list is partitioned into groups as a pure function of
+        // the list (never the thread count), each group digests its quartets
+        // serially into one accumulator, and the accumulators are summed in
+        // strict group order, so K is bit-identical across RAYON_NUM_THREADS.
+        //
+        // The digest is the shared K-only pair digest
+        // (`quartet_scatter::PairSpec::k_only`, the one `DirectK` runs): per
+        // bra pair `begin`, one blocked digest per computed quartet, `end`;
+        // half partials summed in group order and finished as `Kb + Kbᵀ`
+        // (or `Kb + Ktᵀ` for a density that is not symmetric to roundoff).
         let n_pairs = ij_pairs.len();
         let group_size = crate::reduce::deterministic_group_size(n_pairs);
         let n_groups = n_pairs.div_ceil(group_size);
-        let nbf = self.prep.nbasis();
         let count_acc = std::sync::atomic::AtomicUsize::new(0);
+        let visited_acc = std::sync::atomic::AtomicUsize::new(0);
+        let t_walk = std::time::Instant::now();
 
-        let mut k_out = Array2::<f64>::zeros((nbf, nbf));
-        let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
-        crate::reduce::grouped_deterministic_sum(
-            &mut k_out,
-            n_groups,
-            nbf,
-            band_bytes,
-            |g| -> Result<Array2<f64>, FerricError> {
-                let lo = g * group_size;
-                let hi = (lo + group_size).min(n_pairs);
-                let mut k_local = Array2::<f64>::zeros((nbf, nbf));
-                // Bitvec dedup for (cs3, cs4) — size nsh² bits; ish and jsh are
-                // fixed per pair, so the scratch is reset per pair below.
-                let mut seen: Vec<u64> = vec![0u64; (nsh * nsh).div_ceil(64)];
-                let mut dirty: Vec<usize> = Vec::new();
-                let mut count = 0usize;
-                for &(ish, jsh) in &ij_pairs[lo..hi] {
-                    for &w in &dirty {
-                        seen[w] = 0;
-                    }
-                    dirty.clear();
+        let run = |g: usize, mode: &mut crate::quartet_scatter::JkMode<'_>| {
+            let acc = mode.pair_mut();
+            let lo = g * group_size;
+            let hi = (lo + group_size).min(n_pairs);
+            // Bitvec dedup for (cs3, cs4) — size nsh² bits; ish and jsh are
+            // fixed per pair, so the scratch is reset per pair below.
+            let mut seen: Vec<u64> = vec![0u64; (nsh * nsh).div_ceil(64)];
+            let mut dirty: Vec<usize> = Vec::new();
+            let mut count = 0usize;
+            let mut visited = 0usize;
+            for &(ish, jsh) in &ij_pairs[lo..hi] {
+                for &w in &dirty {
+                    seen[w] = 0;
+                }
+                dirty.clear();
+                acc.begin(dims, offs, ish, jsh);
 
-                    pool.with(|engine| {
-                        // Ket shells driven by the density: the quartet (ij|kl)
-                        // feeds K through the four blocks D[i,k], D[i,l], D[j,k],
-                        // D[j,l] (see the 8-fold scatter below), so a ket shell
-                        // ksh is needed whenever D[ish,ksh] OR D[jsh,ksh] is
-                        // significant — the sorted-merge UNION dp(ish) ∪ dp(jsh),
-                        // no Vec allocation. The ket PAIR's own significance is
-                        // enforced by lsh ∈ sp(ksh). Both ket orderings are
-                        // visited (ksh may land as cs3 or cs4), which covers all
-                        // four blocks. The former `sp(ish) ∩ dp(jsh)` only ever
-                        // checked the D[jsh,·] blocks and additionally demanded a
-                        // Schwarz-significant BRA-KET pair (ish,ksh), which the
-                        // integral does not require: on butane/def2-SVP it lost
-                        // 8% of K at the SAD guess and drove the SCF non-variational
-                        // (tests/link_scf_anchor.rs).
-                        let dp_ish = dp.partners(ish);
-                        let dp_jsh = dp.partners(jsh);
-                        let mut ai = 0;
-                        let mut bi = 0;
-                        while ai < dp_ish.len() || bi < dp_jsh.len() {
-                            let ksh = match (dp_ish.get(ai), dp_jsh.get(bi)) {
-                                (Some(&a), Some(&b)) if a == b => {
-                                    ai += 1;
-                                    bi += 1;
-                                    a
-                                }
-                                (Some(&a), Some(&b)) if a < b => {
-                                    ai += 1;
-                                    a
-                                }
-                                (Some(_), Some(&b)) => {
-                                    bi += 1;
-                                    b
-                                }
-                                (Some(&a), None) => {
-                                    ai += 1;
-                                    a
-                                }
-                                (None, Some(&b)) => {
-                                    bi += 1;
-                                    b
-                                }
-                                (None, None) => unreachable!("loop guard"),
-                            };
+                pool.with(|engine| {
+                    // Ket shells driven by the density: the quartet (ij|kl)
+                    // feeds K through the four blocks D[i,k], D[i,l], D[j,k],
+                    // D[j,l], so a ket shell ksh is needed whenever D[ish,ksh]
+                    // OR D[jsh,ksh] is significant — the sorted-merge UNION
+                    // dp(ish) ∪ dp(jsh), no Vec allocation. The ket PAIR's own
+                    // significance is enforced by lsh ∈ sp(ksh). Both ket
+                    // orderings are visited (ksh may land as cs3 or cs4), which
+                    // covers all four blocks. The former `sp(ish) ∩ dp(jsh)`
+                    // only ever checked the D[jsh,·] blocks and additionally
+                    // demanded a Schwarz-significant BRA-KET pair (ish,ksh),
+                    // which the integral does not require: on butane/def2-SVP
+                    // it lost 8% of K at the SAD guess and drove the SCF
+                    // non-variational (tests/link_scf_anchor.rs).
+                    //
+                    // Canonical ownership: only the bra pair (ish, jsh) with
+                    // (ish, jsh) >= (cs3, cs4) computes a quartet, i.e.
+                    // cs3 = max(ksh, lsh) < ish, or cs3 == ish and
+                    // cs4 = min(ksh, lsh) <= jsh. Both partner lists are
+                    // sorted ascending, so a ksh or lsh above ish ends its
+                    // loop: those kets are never owned by this pair.
+                    let dp_ish = dp.partners(ish);
+                    let dp_jsh = dp.partners(jsh);
+                    let mut ai = 0;
+                    let mut bi = 0;
+                    while ai < dp_ish.len() || bi < dp_jsh.len() {
+                        let ksh = match (dp_ish.get(ai), dp_jsh.get(bi)) {
+                            (Some(&a), Some(&b)) if a == b => {
+                                ai += 1;
+                                bi += 1;
+                                a
+                            }
+                            (Some(&a), Some(&b)) if a < b => {
+                                ai += 1;
+                                a
+                            }
+                            (Some(_), Some(&b)) => {
+                                bi += 1;
+                                b
+                            }
+                            (Some(&a), None) => {
+                                ai += 1;
+                                a
+                            }
+                            (None, Some(&b)) => {
+                                bi += 1;
+                                b
+                            }
+                            (None, None) => unreachable!("loop guard"),
+                        };
+                        if ksh > ish {
+                            break;
+                        }
 
-                            for &lsh in self.sp.partners(ksh) {
-                                let (cs1, cs2) = if ish >= jsh { (ish, jsh) } else { (jsh, ish) };
-                                let (cs3, cs4) = if ksh >= lsh { (ksh, lsh) } else { (lsh, ksh) };
-                                let (cs1, cs2, cs3, cs4) = if (cs1, cs2) >= (cs3, cs4) {
-                                    (cs1, cs2, cs3, cs4)
-                                } else {
-                                    (cs3, cs4, cs1, cs2)
-                                };
+                        for &lsh in self.sp.partners(ksh) {
+                            if lsh > ish {
+                                break;
+                            }
+                            let (cs3, cs4) = if ksh >= lsh { (ksh, lsh) } else { (lsh, ksh) };
+                            if cs3 == ish && cs4 > jsh {
+                                continue;
+                            }
+                            visited += 1;
 
-                                // Canonical ownership: only the (ish,jsh) pair where ish==cs1 and
-                                // jsh==cs2 computes this quartet, avoiding double-counting across tasks.
-                                if cs1 != ish || cs2 != jsh {
-                                    continue;
-                                }
+                            // Bitvec dedup over (cs3, cs4) — ish and jsh are fixed.
+                            let bit = cs3 * nsh + cs4;
+                            let word = bit / 64;
+                            let mask = 1u64 << (bit % 64);
+                            if seen[word] & mask != 0 {
+                                continue;
+                            }
+                            if seen[word] == 0 {
+                                dirty.push(word);
+                            }
+                            seen[word] |= mask;
 
-                                // Bitvec dedup over (cs3, cs4) — ish==cs1 and jsh==cs2 are fixed.
-                                let bit = cs3 * nsh + cs4;
-                                let word = bit / 64;
-                                let mask = 1u64 << (bit % 64);
-                                if seen[word] & mask != 0 {
-                                    continue;
-                                }
-                                if seen[word] == 0 {
-                                    dirty.push(word);
-                                }
-                                seen[word] |= mask;
+                            if self.bound.estimate(ish, jsh, cs3, cs4)
+                                * screen.dmax(ish, jsh, cs3, cs4)
+                                < thresh
+                            {
+                                continue;
+                            }
 
-                                if self.bound.estimate(cs1, cs2, cs3, cs4)
-                                    * screen.dmax(cs1, cs2, cs3, cs4)
-                                    < thresh
-                                {
-                                    continue;
-                                }
-
-                                if let Some(q) =
-                                    engine.compute_quartet(self.prep, cs1, cs2, cs3, cs4)
-                                {
-                                    count += 1;
-                                    let (n1, n2, n3, n4) =
-                                        (dims[cs1], dims[cs2], dims[cs3], dims[cs4]);
-                                    let (o1, o2, o3, o4) =
-                                        (offs[cs1], offs[cs2], offs[cs3], offs[cs4]);
-                                    let sym12 = cs1 != cs2;
-                                    let sym34 = cs3 != cs4;
-                                    let sym1234 = (cs1, cs2) != (cs3, cs4);
-
-                                    for a in 0..n1 {
-                                        for b in 0..n2 {
-                                            for c in 0..n3 {
-                                                for dd in 0..n4 {
-                                                    let v = q[((a * n2 + b) * n3 + c) * n4 + dd];
-                                                    let mu = o1 + a;
-                                                    let nu = o2 + b;
-                                                    let la = o3 + c;
-                                                    let sg = o4 + dd;
-
-                                                    k_local[(mu, la)] += d[(nu, sg)] * v;
-                                                    if sym12 {
-                                                        k_local[(nu, la)] += d[(mu, sg)] * v;
-                                                    }
-                                                    if sym34 {
-                                                        k_local[(mu, sg)] += d[(nu, la)] * v;
-                                                    }
-                                                    if sym12 && sym34 {
-                                                        k_local[(nu, sg)] += d[(mu, la)] * v;
-                                                    }
-
-                                                    if sym1234 {
-                                                        k_local[(la, mu)] += d[(sg, nu)] * v;
-                                                        if sym34 {
-                                                            k_local[(sg, mu)] += d[(la, nu)] * v;
-                                                        }
-                                                        if sym12 {
-                                                            k_local[(la, nu)] += d[(sg, mu)] * v;
-                                                        }
-                                                        if sym12 && sym34 {
-                                                            k_local[(sg, nu)] += d[(la, mu)] * v;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            if let Some(q) = engine.compute_quartet(self.prep, ish, jsh, cs3, cs4) {
+                                count += 1;
+                                acc.quartet(q, dims, offs, cs3, cs4);
                             }
                         }
-                    });
-                }
-                count_acc.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
-                Ok(k_local)
-            },
-        )?;
+                    }
+                });
+                acc.end();
+            }
+            count_acc.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+            visited_acc.fetch_add(visited, std::sync::atomic::Ordering::Relaxed);
+        };
+        let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
+        // The digest's charge vote is this walk's first collective; its fold
+        // is rank-local, so its outcome is settled in the K reduction below.
+        let out = crate::quartet_scatter::PairSpec::k_only(nbf, dims, d)
+            .sum_groups(self.ctx, n_groups, band_bytes, None, run);
+        let kernel = out
+            .as_ref()
+            .map_or_else(|_| "none".to_string(), |o| o.kernel.to_string());
+        let built = out.map(|o| {
+            o.k.into_iter()
+                .next()
+                .expect("the K-only pair digest builds K")
+        });
+        if ferric_core::timing::enabled() {
+            eprintln!(
+                "[timing] link-k build: nbf {nbf} nsh {nsh} bra pairs {n_pairs} groups {n_groups} \
+                 digest pair (K kernel {kernel}); wall {:.3} s; ket candidates {} computed {}",
+                t_walk.elapsed().as_secs_f64(),
+                visited_acc.load(std::sync::atomic::Ordering::Relaxed),
+                count_acc.load(std::sync::atomic::Ordering::Relaxed),
+            );
+        }
 
         // `k_out` is a freshly zeroed rank-LOCAL accumulator and `k` is OVERWRITTEN
         // (`assign`, not `+=`), so LinK was never exposed to the carry-over bug
@@ -395,18 +536,15 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
         // green. That is a stronger statement than the `direct_j`/`direct_k`
         // hardening, where the ordering genuinely matters but no caller exercises
         // it.
-        crate::reduce::reduce_partial_across_ranks(self.ctx, &mut k_out);
+        let k_out = crate::reduce::reduce_partial_across_ranks(
+            self.ctx,
+            built,
+            (nbf, nbf),
+            crate::rank_agree::stage::LINK_K,
+        )?;
         k.assign(&k_out);
 
         Ok(count_acc.load(std::sync::atomic::Ordering::Relaxed))
-    }
-
-    fn update_density(&mut self, d: &Array2<f64>) {
-        self.dp = Some(DensityPairs::build(d, self.bound, self.prep, self.thresh));
-    }
-
-    fn reset(&mut self) {
-        self.dp = None;
     }
 }
 
@@ -511,6 +649,43 @@ mod tests {
         link_k_with_ctx(mol, basis_name, d, &ctx)
     }
 
+    /// Contraction rotation of LinK (`LinkK::build_rotated`): exact, so the
+    /// rotated K equals the unrotated one to round-off at a converged
+    /// water/cc-pVDZ density (cc-pVDZ is generally contracted, so the
+    /// rotation is live: asserted). Seen to fail at O(1) when `back_add`
+    /// is replaced by a plain copy of the rotated K.
+    #[test]
+    fn test_link_k_rotated_matches_unrotated() {
+        use crate::direct_jk::GcRotate;
+        let water_xyz = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
+        let (d, mol) = converged_density(water_xyz, "cc-pvdz");
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let op = Operator::coulomb();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let n = prep.nbasis();
+        let build = |mode: GcRotate| {
+            let sb = SchwarzBounds::compute(op, &prep).unwrap();
+            sb.gc.set_request(Some(mode));
+            let mut link = LinkK::new(&ctx, &prep, &sb, op, 1e-12, usize::MAX);
+            let mut k = Array2::zeros((n, n));
+            link.update_density(&d);
+            link.build(&d, &mut k).unwrap();
+            (k, link.rot.is_some())
+        };
+        let (k_off, rot_off) = build(GcRotate::Off);
+        let (k_rot, rot_on) = build(GcRotate::Rot1);
+        assert!(
+            !rot_off && rot_on,
+            "rotation liveness: off={rot_off} on={rot_on}"
+        );
+        let diff = (&k_rot - &k_off)
+            .mapv(f64::abs)
+            .fold(0.0f64, |a, &b| a.max(b));
+        eprintln!("LinK rotated vs unrotated: max|dK| = {diff:.3e}");
+        assert!(diff < 1e-10, "rotated LinK K off by {diff:.3e}");
+    }
+
     #[test]
     fn test_link_k_rank_sharding_sums_to_full() {
         // Verify that LinK with rank-based sharding produces partial K matrices
@@ -605,6 +780,61 @@ mod tests {
             max_diff < 1e-10,
             "LinK K vs direct K max diff = {max_diff:.2e} (CH4/cc-pVDZ)"
         );
+    }
+
+    /// LinK's K is bitwise identical at 1, 2 and 5 worker threads, unrotated
+    /// (benzene/def2-SVP) and rotated (water/cc-pVDZ), for a full build and
+    /// a small `ΔD` build: the group partition and the ordered group sum of
+    /// the shared pair digest are pure functions of the bra-pair list.
+    #[test]
+    fn test_link_k_bitwise_across_thread_counts() {
+        use crate::direct_jk::GcRotate;
+        let cases = [
+            ("benzene", "def2-svp", GcRotate::Off),
+            ("water", "cc-pvdz", GcRotate::Auto),
+        ];
+        for (stem, basis_name, rot) in cases {
+            let text =
+                std::fs::read_to_string(format!("../../testdata/molecules/{stem}.xyz")).unwrap();
+            let mol = Molecule::parse_xyz(&text, 0, 1).unwrap();
+            let bs = basis::bundled(basis_name).unwrap();
+            let prep = PreparedBasis::new(&mol, &bs).unwrap();
+            let op = Operator::coulomb();
+            let s = ferric_integrals::oneelectron::overlap(&prep);
+            let h = ferric_integrals::oneelectron::hcore(&prep);
+            let nocc = usize::try_from(mol.nelec()).unwrap() / 2;
+            let d = crate::guess::hcore_guess(&s, &h, nocc).unwrap();
+            let dd = &d * 1e-4;
+            let n = prep.nbasis();
+            let build = |threads: usize| {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                pool.install(|| {
+                    let ctx = ferric_core::parallel::ParallelContext::default();
+                    let sb = SchwarzBounds::compute(op, &prep).unwrap();
+                    sb.gc.set_request(Some(rot));
+                    let mut link = LinkK::new(&ctx, &prep, &sb, op, 1e-12, usize::MAX);
+                    let mut out = Vec::new();
+                    for x in [&d, &dd] {
+                        let mut k = Array2::zeros((n, n));
+                        link.update_density(x);
+                        link.build(x, &mut k).unwrap();
+                        out.push(k.iter().map(|v| v.to_bits()).collect::<Vec<u64>>());
+                    }
+                    (out, link.rot.is_some())
+                })
+            };
+            let (k1, rotated) = build(1);
+            assert_eq!(rotated, rot != GcRotate::Off, "{stem}: rotation liveness");
+            for t in [2, 5] {
+                assert!(
+                    build(t).0 == k1,
+                    "{stem}/{basis_name}: K bits differ at {t} threads"
+                );
+            }
+        }
     }
 
     #[test]

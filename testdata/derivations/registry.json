@@ -1369,11 +1369,13 @@
     "ri-mp2-gradient": {
       "book": [
         "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-z-vector-equation-ferric",
-        "book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-fitted-ri-jk-reference"
+        "book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-fitted-ri-jk-reference",
+        "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-factored-k"
       ],
       "scripts": [
         "scripts/mp2_gradient_sympy.py",
-        "scripts/mp2_variant_identities.py"
+        "scripts/mp2_variant_identities.py",
+        "scripts/zvector_factored_k_sympy.py"
       ]
     },
     "rohf": {
@@ -1602,10 +1604,12 @@
     },
     "u-ri-mp2-gradient": {
       "book": [
-        "book/src/15-correlated-gradients/07-u-rimp2-gradient.md#u-rimp2-gradient-energy-weights"
+        "book/src/15-correlated-gradients/07-u-rimp2-gradient.md#u-rimp2-gradient-energy-weights",
+        "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-factored-k"
       ],
       "scripts": [
-        "scripts/u_rimp2_gradient_sympy.py"
+        "scripts/u_rimp2_gradient_sympy.py",
+        "scripts/zvector_factored_k_sympy.py"
       ]
     },
     "u-att-rimp2-gradient": {

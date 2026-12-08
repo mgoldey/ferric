@@ -179,6 +179,7 @@ pub(crate) fn run_opmp3(
     virtual_solve_radius: Option<f64>,
     virtual_boys_tau: Option<f64>,
 ) -> PyResult<PyOpmp3Result> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kind = Opmp3RefKind::parse_config_str(reference).map_err(crate::errors::input_err)?;
     let model = crate::mp2::local_model_from_kwargs(
         "run_opmp3",

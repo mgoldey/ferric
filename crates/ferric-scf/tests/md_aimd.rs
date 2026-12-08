@@ -1,8 +1,9 @@
 //! Ab initio MD (`run_aimd`, `ScfForceProvider`) on small STO-3G systems.
 //!
 //! Anchor first: with zero steps the run is one single-point SCF energy and
-//! analytic gradient, so step 0 must reproduce `solve_rhf` + `rhf_gradient`
-//! at the same geometry, and a zero correction must be bitwise no
+//! analytic gradient, so step 0 must reproduce the single-point SCF
+//! (DF-guess pre-stage, then `solve_rhf`) + `rhf_gradient` at the same
+//! geometry, and a zero correction must be bitwise no
 //! correction. The NVE tolerances below are measured drifts of the conserved
 //! energy with headroom; they hold only because the SCF is converged tightly
 //! (`density_conv = 1e-10`), since an unconverged density makes the force
@@ -16,7 +17,7 @@ use ferric_integrals::operator::Operator;
 use ferric_md::{MdConfig, Thermostat, AMU_TO_ELECTRON_MASS};
 use ferric_scf::gradient::rhf_gradient;
 use ferric_scf::md::{run_aimd, AimdConfig, AimdResult, ScfCorrection};
-use ferric_scf::rhf::{solve_rhf, RhfConfig};
+use ferric_scf::rhf::RhfConfig;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::Spin;
 use ndarray::Array2;
@@ -107,16 +108,23 @@ fn zero_steps_is_the_single_point_energy_and_gradient() {
     let bs = basis::bundled(BASIS).unwrap();
     let prep = PreparedBasis::new(&mol, &bs).unwrap();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
-    let sp = solve_rhf(&ctx, &mol, &prep, op, &bounds, &scf).unwrap();
+    // The cold SCF of a geometry driver is the single-point one: the
+    // DF-guess pre-stage, then the exact SCF.
+    let dfg =
+        ferric_scf::ladder::solve_rhf_with_df_guess(&ctx, &mol, &prep, op, &bounds, &scf, None)
+            .unwrap();
+    assert!(dfg.df_iterations > 0, "the pre-stage applies to H2/STO-3G");
+    let sp = dfg.result;
     let g = rhf_gradient(&mol, &prep, op, &bounds, &sp, None).unwrap();
 
     assert_eq!(r.md.frames.len(), 1);
     assert_eq!(r.md.n_force_evaluations, 1);
     assert_eq!(
         r.scf_iterations,
-        vec![r.last_scf.iterations],
-        "one cold SCF"
+        vec![r.last_scf.iterations + dfg.df_iterations],
+        "one cold SCF, pre-stage included"
     );
+    assert_eq!(r.last_scf.iterations, sp.iterations);
     assert_eq!(r.md.label, "rhf/sto-3g");
     assert_eq!(
         r.md.frames[0].potential.to_bits(),

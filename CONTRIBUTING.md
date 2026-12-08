@@ -88,6 +88,43 @@ uv sync --extra dev --extra reference --no-install-project --inexact
 uv run --no-sync python scripts/validation/gen_gw.py   # for example
 ```
 
+### The integration tier
+
+`scripts/integration-tier.sh` runs a fixed list of fast cross-cutting tests
+(`scripts/integration-tier.txt`): the memory-pool and plane tests, thread-count
+bit identity, open-shell state selection, one energy anchor per method family,
+the J/K screening anchors, geometry restart and the mutation-ledger sync test.
+It names tiered and `validation:` anchors explicitly, so they run even though
+`cargo test` skips ignored tests, and it runs binaries that install the
+process-wide memory pool with `--test-threads=1`.
+
+- **Run it before you report a branch done**, not only your own targeted tests: a
+  change on one branch can turn another branch's pool or anchor test red.
+- **Run it after every cherry-pick** onto an integration branch.
+- `--list` prints the plan and checks every named test exists, without
+  building. On the shared dev box the script takes the box lease itself.
+
+Every entry prints one PASS/FAIL line; an entry with named tests fails if any
+name did not run, so a renamed anchor cannot drop out silently.
+
+### Mutation testing a new anchor
+
+Use `scripts/mutate.py` instead of editing and restoring files by hand (a
+restore to the wrong path once stacked mutants). It applies one mutant at a
+time, either in a scratch worktree (`--scratch DIR`) or in your checkout with
+its warm target (`--in-place`, restoring the exact paths and checking
+`git diff` afterwards). Only a failure of the named test's own `assert!`
+counts as caught; a compile error, a panic elsewhere or a timeout does not.
+
+```bash
+scripts/mutate.py --in-place --test ferric-scf::geom_restart::fd_hessian_resumes_bit_identically \
+    --replace crates/ferric-scf/src/geom_restart.rs 'old text' 'new text' \
+    --record scripts/queue/out/<batch>/mutations.jsonl
+```
+
+`--record` appends one JSON line per mutant; cite that line, not prose, in the
+test's doc. Run it under `box-lease run` on the dev box.
+
 ### The Python development loop
 
 ```bash

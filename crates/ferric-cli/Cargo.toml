@@ -63,6 +63,9 @@ ferric-pcm = { path = "../ferric-pcm" }
 # drivers the Python periodic bindings call. No cycle: ferric-pbc does not
 # depend on ferric-cli.
 ferric-pbc = { path = "../ferric-pbc" }
+# The k-point optimizer's warm start holds the previous step's complex D(k)
+# (src/periodic.rs `KWarmStart`); the ferric-pbc spec, already in Cargo.lock.
+num-complex = "0.4"
 toml = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }

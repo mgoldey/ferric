@@ -137,7 +137,9 @@ pub use driver::{closed_shell_level_shift_ramp, open_shell_level_shift_ramp};
 pub mod fock;
 pub(crate) mod fock_assembly;
 #[doc(hidden)]
-pub use fock_assembly::dress_first_count_for_test;
+pub use fock_assembly::build_rsh_dfk_pair;
+#[doc(hidden)]
+pub use fock_assembly::{dress_first_count_for_test, rsh_dress_first_count_for_test};
 pub use fock_assembly::{resolve_jk_route, JkExchange, JkRoute};
 #[cfg(test)]
 mod ks_vxc_tests;
@@ -267,6 +269,8 @@ pub mod zvector_ks;
 pub use ks_gradient::ks_gradient_closed;
 /// Harmonic vibrational frequencies from finite-difference Hessian.
 pub mod frequencies;
+/// Per-step records, last geometry, and resume files of the geometry drivers.
+pub mod geom_restart;
 /// Analytic RHF, UHF and ROHF second derivatives (Hessian); needs libint2 with
 /// second derivatives (`LIBINT2_MAX_DERIV_ORDER >= 2`) for the four-centre terms.
 pub mod hessian;

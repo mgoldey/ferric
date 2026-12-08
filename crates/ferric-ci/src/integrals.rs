@@ -179,6 +179,7 @@ pub(crate) fn transform_ppaa_papa<'c>(
     c: ndarray::ArrayView2<'c, f64>,
     ca: ndarray::ArrayView2<'c, f64>,
 ) -> Result<(Vec<f64>, Vec<f64>), FerricError> {
+    use crate::granularity::{self, Region};
     use rayon::prelude::*;
     check_mixed(ao_eri, nbas, &[c, ca])?;
     let (n, na) = (c.ncols(), ca.ncols());
@@ -187,16 +188,17 @@ pub(crate) fn transform_ppaa_papa<'c>(
     // [w, mu, nu, la] -> [w, mu, la, nu].
     let n2 = nbas * nbas;
     let mut swapped = vec![0.0f64; first.len()];
-    swapped
-        .par_chunks_mut(n2)
-        .zip(first.par_chunks(n2))
-        .for_each(|(dst, src)| {
-            for nu in 0..nbas {
-                for la in 0..nbas {
-                    dst[la * nbas + nu] = src[nu * nbas + la];
+    granularity::run(Region::Permute, first.len(), |split| {
+        split
+            .apply(swapped.par_chunks_mut(n2).zip(first.par_chunks(n2)))
+            .for_each(|(dst, src)| {
+                for nu in 0..nbas {
+                    for la in 0..nbas {
+                        dst[la * nbas + nu] = src[nu * nbas + la];
+                    }
                 }
-            }
-        });
+            })
+    });
     drop(first);
     // nu (ca) -> [u, w, mu, la]; la (c) -> [q, u, w, mu]; mu (c) -> [p, q, u, w].
     let mut x = swapped;
@@ -206,16 +208,21 @@ pub(crate) fn transform_ppaa_papa<'c>(
     }
     // [p, q, u, v] -> [p, u, q, v].
     let mut papa = vec![0.0f64; x.len()];
-    papa.par_chunks_mut(na * n * na)
-        .zip(x.par_chunks(n * na * na))
-        .for_each(|(dst, src)| {
-            for q in 0..n {
-                for u in 0..na {
-                    let from = &src[(q * na + u) * na..(q * na + u + 1) * na];
-                    dst[(u * n + q) * na..(u * n + q + 1) * na].copy_from_slice(from);
+    granularity::run(Region::Permute, x.len(), |split| {
+        split
+            .apply(
+                papa.par_chunks_mut(na * n * na)
+                    .zip(x.par_chunks(n * na * na)),
+            )
+            .for_each(|(dst, src)| {
+                for q in 0..n {
+                    for u in 0..na {
+                        let from = &src[(q * na + u) * na..(q * na + u + 1) * na];
+                        dst[(u * n + q) * na..(u * n + q + 1) * na].copy_from_slice(from);
+                    }
                 }
-            }
-        });
+            })
+    });
     Ok((ppaa, papa))
 }
 

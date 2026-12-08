@@ -64,6 +64,12 @@ pub struct IrcConfig {
     /// mass-weighted units. Must be non-zero: AT the saddle the gradient is
     /// zero by definition, so a walk started exactly there never moves.
     pub initial_displacement: f64,
+    /// Write every point of the walk here as XYZ (Angstrom), atomically
+    /// ([`crate::geom_restart`]); the reverse branch writes after the forward
+    /// one, so after a full run the file holds the reverse endpoint. `None`
+    /// (the default) writes nothing. Each point is also a `geom_step` run-log
+    /// record (`driver` = `irc-forward` / `irc-reverse`).
+    pub last_geometry: Option<std::path::PathBuf>,
 }
 
 impl Default for IrcConfig {
@@ -73,6 +79,7 @@ impl Default for IrcConfig {
             max_steps: 200,
             g_max_thresh: 1e-4,
             initial_displacement: 0.2,
+            last_geometry: None,
         }
     }
 }
@@ -242,6 +249,8 @@ fn walk(
     let mut energy = 0.0;
     let mut converged = false;
     let mut steps = 0;
+    // Mass-weighted length of the step that reached the next point.
+    let mut last_len = 0.0;
 
     for _ in 0..config.max_steps {
         set_cart_from_mass_weighted(&mut mol, &q, sm);
@@ -258,6 +267,26 @@ fn walk(
         }
         energy = e;
         steps += 1;
+        crate::geom_restart::record_point(
+            if sign > 0.0 {
+                "irc-forward"
+            } else {
+                "irc-reverse"
+            },
+            config.last_geometry.as_deref(),
+            &mol,
+            crate::geom_restart::GeomPoint {
+                step: steps,
+                energy: e,
+                gradient: &g.to_vec(),
+                step_norm: if steps == 1 {
+                    config.initial_displacement
+                } else {
+                    last_len
+                },
+                accepted: true,
+            },
+        );
 
         let g_max = g.iter().fold(0.0f64, |a, v| a.max(v.abs()));
         if g_max < config.g_max_thresh {
@@ -288,6 +317,7 @@ fn walk(
         // SHAPE no longer matters because the endpoint is what is being
         // identified.
         let len = config.step.min(DAMPING * gn);
+        last_len = len;
         for i in 0..n3 {
             q[i] -= len * gq[i] / gn;
         }

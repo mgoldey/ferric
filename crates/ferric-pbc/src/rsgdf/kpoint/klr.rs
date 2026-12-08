@@ -525,6 +525,7 @@ impl KRsGdf {
             madelung: 0.0,
             madelung_ewald: 0.0,
             rsh: None,
+            coulomb_only: false,
             stats,
         }))
     }

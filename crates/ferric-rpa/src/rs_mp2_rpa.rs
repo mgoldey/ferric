@@ -209,7 +209,11 @@ impl std::fmt::Display for RsMp2RpaResult {
 }
 
 /// Preflight estimate (bytes) for [`rs_mp2_lr_rpa_scan`] under `budget_bytes`,
-/// with the frequency scratch at full width.
+/// with the frequency scratch at full width, for the default configuration
+/// ([`RsMp2RpaConfig::default`]: erf, `trunc_thresh = 0`, dense χ₀), whose
+/// dRPA takes the aux-basis log-det route and so holds no static eigensolve
+/// planes (`scan_drpa_planes`). A configuration that takes the eigenbasis
+/// route, or terf, is charged by [`scan_charge_for`].
 ///
 /// The driver builds one `RpaIntermediates` at a time and drops it before the
 /// next is built: the Coulomb set (MP2 spin components, plus the Coulomb dRPA
@@ -228,7 +232,32 @@ pub fn scan_peak_bytes(
     let _ = n_omega;
     let nov = shape.nocc.saturating_mul(shape.nvir);
     let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
-    crate::budget::scan_charge(shape, budget_bytes, nov, stream).total
+    // The default selects no Boys screening at any atom count (dense
+    // sparsity), so the route does not depend on the molecule.
+    let planes = scan_drpa_planes(&RsMp2RpaConfig::default(), 0);
+    charged_on_route(
+        crate::budget::scan_charge(shape, budget_bytes, nov, stream),
+        shape,
+        planes,
+    )
+    .total
+}
+
+/// `base` (a [`crate::budget::scan_charge`], which charges the static planes)
+/// with the dRPA phase holding what `planes` allocates
+/// ([`drpa_eigensolve_bytes`]; `with_drpa_scratch` re-totals from the fields).
+fn charged_on_route(
+    base: crate::budget::ScanCharge,
+    shape: crate::budget::PeakEstimateShape,
+    planes: crate::budget::EnergyRoutePlanes,
+) -> crate::budget::ScanCharge {
+    crate::budget::with_drpa_scratch(
+        crate::budget::ScanCharge {
+            drpa_hard: drpa_eigensolve_bytes(shape, planes),
+            ..base
+        },
+        0,
+    )
 }
 
 /// The preflight shape and [`crate::budget::ScanCharge`] of an rs-mp2-rpa run
@@ -244,7 +273,8 @@ pub fn scan_charge_for(
 ) -> Result<(crate::budget::PeakEstimateShape, crate::budget::ScanCharge), FerricError> {
     let shape = scan_shape(mol, obs, dfbs, cfg)?;
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
-    Ok((shape, charge_of(shape, cfg, budget)))
+    let planes = scan_drpa_planes(cfg, mol.atoms.len());
+    Ok((shape, charge_of(shape, cfg, budget, planes)))
 }
 
 /// The closed-shell preflight shape (the formula `compute_rpa_intermediates`
@@ -297,11 +327,42 @@ fn panel_budget_of(cfg: &RsMp2RpaConfig) -> Option<usize> {
     ferric_core::memory::resolve_budget(cfg.drpa.memory_budget_bytes).explicit_bytes()
 }
 
-/// [`PanelBudgets`] of a closed-shell `shape` under the set budget `budget`.
+/// Which planes the closed-shell scan's dRPA calls allocate: the route
+/// `energy_route::energy_from_intermediates_panelled` takes for the scan's
+/// energy-only configuration ([`energy_only_drpa_cfg`]). With the default
+/// `trunc_thresh = 0`, dense χ₀ and dense sparsity that is the aux-basis
+/// log-det, which forms no static eigenbasis.
+fn scan_drpa_planes(cfg: &RsMp2RpaConfig, n_atoms: usize) -> crate::budget::EnergyRoutePlanes {
+    use crate::budget::EnergyRoutePlanes;
+    match crate::energy_route::static_route_required(&energy_only_drpa_cfg(cfg), n_atoms) {
+        Some(_) => EnergyRoutePlanes::StaticEigenbasis,
+        None => EnergyRoutePlanes::AuxBasisLogDet,
+    }
+}
+
+/// The static-eigensolve planes the scan's dRPA holds on `planes`
+/// ([`crate::budget::static_eigensolve_bytes`] on the static route; none on
+/// the log-det route, whose loop reads the persistent `b_ov` itself and
+/// holds only its per-worker scratch).
+fn drpa_eigensolve_bytes(
+    shape: crate::budget::PeakEstimateShape,
+    planes: crate::budget::EnergyRoutePlanes,
+) -> usize {
+    match planes {
+        crate::budget::EnergyRoutePlanes::StaticEigenbasis => {
+            crate::budget::static_eigensolve_bytes(shape)
+        }
+        crate::budget::EnergyRoutePlanes::AuxBasisLogDet => 0,
+    }
+}
+
+/// [`PanelBudgets`] of a closed-shell `shape` under the set budget `budget`,
+/// with the dRPA on `planes`.
 fn panel_budgets(
     shape: crate::budget::PeakEstimateShape,
     cfg: &RsMp2RpaConfig,
     budget: Option<usize>,
+    planes: crate::budget::EnergyRoutePlanes,
 ) -> PanelBudgets {
     let held = if cfg.attenuator == Attenuator::Terf {
         held_b_ov_bytes(&[shape])
@@ -311,7 +372,9 @@ fn panel_budgets(
     PanelBudgets {
         drpa: crate::budget::panel_budget_beside(
             budget,
-            crate::budget::scan_dielectric_resident_bytes(shape, held),
+            crate::budget::scan_persistent_bytes(shape)
+                .saturating_add(held)
+                .saturating_add(drpa_eigensolve_bytes(shape, planes)),
         ),
         signed: crate::budget::panel_budget_beside(
             budget,
@@ -326,6 +389,10 @@ fn panel_budgets(
 /// budget leaves beside the planes resident through the dRPA
 /// ([`panel_budgets`]), so a panelled run's charge stays within the budget.
 ///
+/// On the aux-basis log-det route ([`scan_drpa_planes`]) the dRPA phase
+/// holds no static eigensolve planes, so `drpa_hard` is 0 and the phase is
+/// its frequency scratch alone.
+///
 /// With `cfg.attenuator == Terf` the charge is
 /// [`crate::budget::with_signed_lr`]: the Coulomb `b_ov` stays resident and
 /// the long-range dRPA is the signed log-det.
@@ -333,17 +400,27 @@ fn charge_of(
     shape: crate::budget::PeakEstimateShape,
     cfg: &RsMp2RpaConfig,
     budget_bytes: usize,
+    planes: crate::budget::EnergyRoutePlanes,
 ) -> crate::budget::ScanCharge {
     let nov = shape.nocc.saturating_mul(shape.nvir);
-    let panels = panel_budgets(shape, cfg, panel_budget_of(cfg));
+    let panels = panel_budgets(shape, cfg, panel_budget_of(cfg), planes);
     // The Laplace-chi0 loop ignores the allowance: charge it at full width.
     let panel_width = if crate::frequency_loop_is_panelled(&cfg.drpa) {
-        crate::energy::panel_width(shape.n_keep, nov, shape.n_workers, panels.drpa)
+        crate::energy::panel_width(
+            shape.n_keep,
+            nov,
+            crate::energy::panel_sizing_workers(shape.n_workers),
+            panels.drpa,
+        )
     } else {
         nov.max(1)
     };
     let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
-    let mut base = crate::budget::scan_charge(shape, budget_bytes, panel_width, stream);
+    let mut base = charged_on_route(
+        crate::budget::scan_charge(shape, budget_bytes, panel_width, stream),
+        shape,
+        planes,
+    );
     if !crate::frequency_loop_is_panelled(&cfg.drpa) {
         base = crate::budget::with_drpa_scratch(
             base,
@@ -385,7 +462,12 @@ fn signed_drpa_bytes(
         .map(|s| s.nocc.saturating_mul(s.nvir))
         .max()
         .unwrap_or(0);
-    let width = crate::energy::panel_width(2 * first.naux, nov, first.n_workers, allowance);
+    let width = crate::energy::panel_width(
+        2 * first.naux,
+        nov,
+        crate::energy::panel_sizing_workers(first.n_workers),
+        allowance,
+    );
     crate::budget::signed_quad_scratch_bytes(first.naux, width, first.n_workers)
 }
 
@@ -401,6 +483,10 @@ fn energy_only_drpa_cfg(cfg: &RsMp2RpaConfig) -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core: cfg.frozen_core,
         need_inv_dielectric_freq: false,
+        // The scan reads `e_rpa` only, never the per-frequency eigenvalues,
+        // so the dRPA may take the aux-basis log-det route
+        // (`energy_route::energy_from_intermediates_panelled`).
+        need_eigenvalues_freq: false,
         // The full-basis RI-dRPA diagnostic is a side output the scan never
         // reports, and its workers are sized against the whole budget beside
         // the scan's planes, uncharged by its pre-flight.
@@ -652,6 +738,7 @@ fn scan_impl(
         ops.len()
     );
     let held = if signed { held_b_ov_bytes(&[shape]) } else { 0 };
+    let planes = scan_drpa_planes(cfg, mol.atoms.len());
     // Refuses every case `panel_budgets` would size as `NoRoom`, so no loop
     // below runs on that sentinel.
     crate::budget::check_scan_resident(
@@ -659,16 +746,16 @@ fn scan_impl(
         crate::budget::ScanResident {
             persistent: crate::budget::scan_persistent_bytes(shape),
             held_coulomb: held,
-            eigensolve: crate::budget::static_eigensolve_bytes(shape),
+            eigensolve: drpa_eigensolve_bytes(shape, planes),
         },
         resolved_budget_bytes,
     )?;
-    let panels = panel_budgets(shape, cfg, panel_budget_of(cfg));
+    let panels = panel_budgets(shape, cfg, panel_budget_of(cfg), planes);
     let _persistent = ferric_core::memory::pool::reserve_global(
         &format!("{label} [metric + b_ov]"),
         crate::budget::scan_persistent_bytes(shape).saturating_add(held),
     )?;
-    let charge = charge_of(shape, cfg, resolved_budget_bytes);
+    let charge = charge_of(shape, cfg, resolved_budget_bytes, planes);
     // Decides admissibility on the unbudgeted path too, where the pool is
     // inert.
     ferric_core::memory::check_alloc(
@@ -721,14 +808,13 @@ fn scan_impl(
                 &format!("{label} [dRPA freq scratch]"),
                 charge.drpa_soft,
             );
-            let r = crate::run_pdep_rpa_from_intermediates_panelled(
+            // Energy only: the aux-basis log-det route when nothing is
+            // truncated (`energy_route`), the static eigenbasis otherwise.
+            let r = crate::energy_route::energy_from_intermediates_panelled(
                 it,
-                mol,
-                obs,
-                dfbs,
-                op,
-                rhf,
+                (mol, obs, dfbs, op, rhf),
                 (&drpa_cfg, panels.drpa),
+                false,
             )?;
             Ok(r.e_rpa)
         };
@@ -1070,18 +1156,30 @@ fn charge_of_unrestricted(
     cfg: &RsMp2RpaConfig,
     budget_bytes: usize,
 ) -> crate::budget::ScanCharge {
-    // The open-shell frequency loop (`eval_eigenvalues_at_frequencies_unrestricted`)
-    // is not panelled: it runs at full width whatever the budget, so it is
-    // charged at full width. Charging the budget-narrowed width admitted runs
-    // whose loop then held more than the charge.
-    let panel = |s: crate::budget::PeakEstimateShape| s.nocc.saturating_mul(s.nvir).max(1);
+    // The dense open-shell frequency loop panels under the allowance the
+    // dRPA calls pass it (`drpa_allowance_unrestricted`), so it is charged at
+    // the width it will take; the Laplace-chi0 loop is not panelled and is
+    // charged at full width.
+    let nov = (a.nocc.saturating_mul(a.nvir))
+        .max(b.nocc.saturating_mul(b.nvir))
+        .max(1);
+    let panel = if crate::frequency_loop_is_panelled(&cfg.drpa) {
+        crate::energy::unrestricted_panel_width(
+            a.n_keep.min(a.naux),
+            nov,
+            crate::energy::panel_sizing_workers(a.n_workers),
+            drpa_allowance_unrestricted((a, b), cfg, panel_budget_of(cfg)),
+        )
+    } else {
+        nov
+    };
     let stream = |s: crate::budget::PeakEstimateShape| {
         ferric_mp2::rimp2::mo_stream_scratch_bytes(s.naux, s.nocc.saturating_mul(s.nvir))
     };
     let base = crate::budget::scan_charge_unrestricted(
         (a, b),
         budget_bytes,
-        (panel(a), panel(b)),
+        panel,
         stream(a).max(stream(b)),
     );
     if cfg.attenuator != Attenuator::Terf {
@@ -1096,6 +1194,32 @@ fn charge_of_unrestricted(
             &[a, b],
             signed_allowance_unrestricted((a, b), cfg, panel_budget_of(cfg)),
         ),
+    )
+}
+
+/// The open-shell eigenbasis dRPA loop's panel allowance: beside both spins'
+/// persistent planes and static eigensolve planes (the projections
+/// `y_σ = Vᵀ B_σ` the loop holds among them) and a terf scan's held Coulomb
+/// `b_ov` ([`crate::budget::panel_budget_beside`]).
+fn drpa_allowance_unrestricted(
+    (a, b): (
+        crate::budget::PeakEstimateShape,
+        crate::budget::PeakEstimateShape,
+    ),
+    cfg: &RsMp2RpaConfig,
+    budget: Option<usize>,
+) -> PanelAllowance {
+    let held = if cfg.attenuator == Attenuator::Terf {
+        held_b_ov_bytes(&[a, b])
+    } else {
+        0
+    };
+    crate::budget::panel_budget_beside(
+        budget,
+        crate::budget::scan_persistent_bytes(a)
+            .saturating_add(crate::budget::scan_persistent_bytes(b))
+            .saturating_add(held)
+            .saturating_add(crate::budget::unrestricted_static_eigensolve_bytes((a, b))),
     )
 }
 
@@ -1191,12 +1315,12 @@ fn scan_impl_unrestricted(
             persistent: crate::budget::scan_persistent_bytes(sa)
                 .saturating_add(crate::budget::scan_persistent_bytes(sb)),
             held_coulomb: held,
-            eigensolve: crate::budget::static_eigensolve_bytes(sa)
-                .saturating_add(crate::budget::static_eigensolve_bytes(sb)),
+            eigensolve: crate::budget::unrestricted_static_eigensolve_bytes((sa, sb)),
         },
         resolved_budget_bytes,
     )?;
     let signed_allowance = signed_allowance_unrestricted(shapes, cfg, panel_budget_of(cfg));
+    let drpa_allowance = drpa_allowance_unrestricted(shapes, cfg, panel_budget_of(cfg));
     let charge = charge_of_unrestricted(shapes, cfg, resolved_budget_bytes);
     let _persistent = ferric_core::memory::pool::reserve_global(
         &format!("{label} [metric + b_ov, both spins]"),
@@ -1240,7 +1364,7 @@ fn scan_impl_unrestricted(
             &format!("{label} [dRPA freq scratch]"),
             charge.drpa_soft,
         );
-        Ok(crate::u_pdep_rpa_from_intermediates(a, b, uhf, &drpa_cfg)?.e_rpa)
+        Ok(crate::u_pdep_rpa_from_intermediates(a, b, uhf, (&drpa_cfg, drpa_allowance))?.e_rpa)
     };
 
     // terf long range: signed factors [B_C,σ; B_terfc,σ], signature (+, -).
@@ -1381,7 +1505,8 @@ mod tests {
     }
 
     /// The frequency panel is sized against the budget minus the planes
-    /// resident beside it. Sized against the whole budget (the previous
+    /// resident beside it (here the static-eigenbasis dRPA's, the route
+    /// that holds the most). Sized against the whole budget (the previous
     /// rule) the panelled charge is `budget + resident` and is refused; sized
     /// beside them it fits, with a panel narrower than full width. An ample
     /// budget still takes the full width and the same charge as before.
@@ -1403,9 +1528,10 @@ mod tests {
             old.total
         );
 
-        let new = charge_of(shape, &cfg, budget);
+        let st = crate::budget::EnergyRoutePlanes::StaticEigenbasis;
+        let new = charge_of(shape, &cfg, budget, st);
         assert!(new.total <= budget, "{} > {budget}", new.total);
-        let panels = panel_budgets(shape, &cfg, Some(budget));
+        let panels = panel_budgets(shape, &cfg, Some(budget), st);
         assert_eq!(
             panels.drpa,
             PanelAllowance::Scratch(budget - resident),
@@ -1416,7 +1542,7 @@ mod tests {
         assert!(width < old_width);
 
         let terf = cfg_with_budget(budget + held_b_ov_bytes(&[shape]), Attenuator::Terf);
-        let t = charge_of(shape, &terf, budget + held_b_ov_bytes(&[shape]));
+        let t = charge_of(shape, &terf, budget + held_b_ov_bytes(&[shape]), st);
         assert!(
             t.total <= budget + held_b_ov_bytes(&[shape]),
             "terf: {}",
@@ -1424,7 +1550,7 @@ mod tests {
         );
 
         let ample = 1usize << 40;
-        let wide = charge_of(shape, &cfg_with_budget(ample, Attenuator::Erf), ample);
+        let wide = charge_of(shape, &cfg_with_budget(ample, Attenuator::Erf), ample, st);
         assert_eq!(wide, scan_charge(shape, ample, nov, stream));
     }
 
@@ -1442,6 +1568,7 @@ mod tests {
         cfg.drpa.frozen_core = 0;
         let d = energy_only_drpa_cfg(&cfg);
         assert!(!d.need_inv_dielectric_freq);
+        assert!(!d.need_eigenvalues_freq);
         assert!(!d.run_diagnostics);
         assert_eq!(d.frozen_core, 3);
         assert_eq!(d.quadrature.n_points, cfg.drpa.quadrature.n_points);
@@ -1450,6 +1577,111 @@ mod tests {
             !shape.need_inv_dielectric,
             "the pre-flight charges no stack"
         );
+
+        // The route the charge follows is the route the dRPA takes: the
+        // aux-basis log-det for the default scan (nothing truncated, dense
+        // chi0), whatever the caller asked of the eigenvalues; the static
+        // eigenbasis once a mode can be dropped or chi0 is not dense.
+        use crate::budget::EnergyRoutePlanes::{AuxBasisLogDet, StaticEigenbasis};
+        let mut c = RsMp2RpaConfig::default();
+        c.drpa.need_eigenvalues_freq = true;
+        assert_eq!(scan_drpa_planes(&c, 3), AuxBasisLogDet);
+        assert!(crate::energy_route::static_route_required(&energy_only_drpa_cfg(&c), 3).is_none());
+        c.drpa.trunc_thresh = 1e-4;
+        assert_eq!(scan_drpa_planes(&c, 3), StaticEigenbasis);
+        c.drpa.trunc_thresh = 0.0;
+        c.drpa.chi0_backend = crate::config::Chi0Backend::Laplace { n_quad: 5 };
+        assert_eq!(scan_drpa_planes(&c, 3), StaticEigenbasis);
+    }
+
+    /// The log-det dRPA phase is charged its frequency scratch alone: no
+    /// static eigensolve planes (`drpa_hard = 0`), so the scan's total is
+    /// the static route's less exactly those planes whenever the dRPA phase
+    /// is the largest, and the panel is sized beside the persistent planes
+    /// only.
+    #[test]
+    fn log_det_scan_charges_no_eigensolve_planes() {
+        use crate::budget::EnergyRoutePlanes::{AuxBasisLogDet, StaticEigenbasis};
+        use crate::budget::{scan_persistent_bytes, static_eigensolve_bytes};
+        let shape = panelled_shape();
+        let budget = 1usize << 40;
+        let cfg = cfg_with_budget(budget, Attenuator::Erf);
+        let ld = charge_of(shape, &cfg, budget, AuxBasisLogDet);
+        let st = charge_of(shape, &cfg, budget, StaticEigenbasis);
+        assert_eq!(ld.drpa_hard, 0);
+        assert_eq!(st.drpa_hard, static_eigensolve_bytes(shape));
+        assert_eq!(ld.drpa_soft, st.drpa_soft, "full width either way");
+        assert_eq!(
+            ld.total,
+            ld.persistent
+                + ld.drpa_soft
+                    .max(ld.ao_resident + ld.stream_scratch)
+                    .max(ld.spin_scratch)
+        );
+        let tight = Some(scan_persistent_bytes(shape) + 30_000_000);
+        assert_eq!(
+            panel_budgets(shape, &cfg, tight, AuxBasisLogDet).drpa,
+            PanelAllowance::Scratch(30_000_000)
+        );
+    }
+
+    /// ANCHOR (scan charge = what the route holds): on water/cc-pVDZ the
+    /// smallest budget the plan admits ([`scan_charge_for`], bisected) is
+    /// the smallest the scan itself runs at: it completes there and is
+    /// refused one byte below. The static-eigenbasis charge refuses that
+    /// budget, so the eigensolve planes are no longer charged to the log-det
+    /// dRPA. Run in a one-worker pool, where the per-worker scratch is
+    /// smaller than the eigensolve planes, so a gate that still charged them
+    /// (`check_scan_resident`) would refuse at the planned minimum.
+    ///
+    /// Mutations seen to fail (applied, run, restored): the log-det route
+    /// charged `static_eigensolve_bytes` again (the plan's minimum is then
+    /// one the static charge admits); `scan_impl`'s resident check passed
+    /// `static_eigensolve_bytes(shape)` (refused at the planned minimum).
+    #[test]
+    fn smallest_admitted_scan_budget_is_the_plan() {
+        use crate::budget::EnergyRoutePlanes::StaticEigenbasis;
+        let _env_guard = crate::TEST_BUDGET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let (mol, obs, dfbs, rhf) = setup_water_cs();
+        let at = |b: usize| {
+            let mut c = RsMp2RpaConfig::default();
+            c.drpa.memory_budget_bytes = Some(b);
+            c
+        };
+        pool.install(|| {
+            let fits = |b: usize| scan_charge_for(&mol, &obs, &dfbs, &at(b)).unwrap().1.total <= b;
+            let (mut lo, mut hi) = (1usize, 1usize << 34);
+            assert!(fits(hi) && !fits(lo));
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if fits(mid) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let b_min = hi;
+            let (shape, _) = scan_charge_for(&mol, &obs, &dfbs, &at(b_min)).unwrap();
+            assert_eq!(shape.n_workers, 1);
+            let static_total = charge_of(shape, &at(b_min), b_min, StaticEigenbasis).total;
+            assert!(
+                static_total > b_min,
+                "vacuous: the static charge {static_total} also admits {b_min}"
+            );
+            let r = rs_mp2_lr_rpa(&mol, &obs, &dfbs, &rhf, &at(b_min))
+                .unwrap_or_else(|e| panic!("refused at the planned minimum {b_min}: {e}"));
+            assert!(r.e_corr.is_finite());
+            match rs_mp2_lr_rpa(&mol, &obs, &dfbs, &rhf, &at(b_min - 1)) {
+                Err(e) => assert!(e.to_string().contains("budget"), "{e}"),
+                Ok(_) => panic!("admitted below the planned minimum {b_min}"),
+            }
+        });
     }
 
     fn scan_shape_for_test() -> crate::budget::PeakEstimateShape {
@@ -1466,10 +1698,21 @@ mod tests {
         let nov = shape.nocc * shape.nvir;
         let budget = scan_dielectric_resident_bytes(shape, 0) + 30_000_000;
         let mut cfg = cfg_with_budget(budget, Attenuator::Erf);
-        let dense = charge_of(shape, &cfg, budget);
+        let dense = charge_of(
+            shape,
+            &cfg,
+            budget,
+            crate::budget::EnergyRoutePlanes::StaticEigenbasis,
+        );
         assert!(dense.drpa_soft < quad_scratch_bytes_at_width(shape, nov));
         cfg.drpa.chi0_backend = crate::config::Chi0Backend::Laplace { n_quad: 5 };
-        let laplace = charge_of(shape, &cfg, budget);
+        let planes = scan_drpa_planes(&cfg, 3);
+        assert_eq!(
+            planes,
+            crate::budget::EnergyRoutePlanes::StaticEigenbasis,
+            "the Laplace backend keeps the static route"
+        );
+        let laplace = charge_of(shape, &cfg, budget, planes);
         // Full width, plus the kernel's projection copies (the Laplace
         // branch's unscaled copy, the dense fallback's projection, scaled
         // copy and fresh m² matrix), per worker.
@@ -1547,23 +1790,28 @@ mod tests {
         assert_eq!(from(BudgetSource::Explicit), Some(b));
         assert_eq!(from(BudgetSource::AutoDetected), None);
         let unset = RsMp2RpaConfig::default();
-        let env = panel_budgets(shape, &unset, from(BudgetSource::UnifiedEnv));
+        let st = crate::budget::EnergyRoutePlanes::StaticEigenbasis;
+        let env = panel_budgets(shape, &unset, from(BudgetSource::UnifiedEnv), st);
         let w = crate::energy::panel_width(400, nov, 4, env.drpa);
         assert!(
             (1..nov).contains(&w),
             "an env budget must narrow the panel: {w}"
         );
-        let auto = panel_budgets(shape, &unset, from(BudgetSource::AutoDetected));
+        let auto = panel_budgets(shape, &unset, from(BudgetSource::AutoDetected), st);
         assert_eq!(auto.drpa, PanelAllowance::Unbudgeted);
         assert_eq!(crate::energy::panel_width(400, nov, 4, auto.drpa), nov);
     }
 
-    /// The open-shell eigenbasis frequency loop is not panelled, so its
-    /// charge is at full width under any budget; the open-shell terf signed
-    /// log-det is sized beside both spins' planes and the held tensors.
+    /// The open-shell eigenbasis frequency loop panels beside both spins'
+    /// planes, and is charged at the width it takes, so a panelled dRPA phase
+    /// fits the budget (the panelled tier is reachable); the open-shell terf
+    /// signed log-det is sized beside both spins' planes and the held tensors.
     #[test]
-    fn open_shell_charge_is_full_width_and_signed_panel_is_sized_beside() {
-        use crate::budget::{quad_scratch_bytes_at_width, scan_persistent_bytes};
+    fn open_shell_charge_is_panelled_and_signed_panel_is_sized_beside() {
+        use crate::budget::{
+            scan_persistent_bytes, unrestricted_quad_scratch_bytes_at_width,
+            unrestricted_static_eigensolve_bytes,
+        };
         let a = panelled_shape();
         let b = crate::budget::PeakEstimateShape {
             nocc: a.nocc - 1,
@@ -1571,11 +1819,30 @@ mod tests {
             nao: 0,
             ..a
         };
+        let (m, nov) = (a.naux, (a.nocc * a.nvir).max(b.nocc * b.nvir));
+        let sizing = crate::energy::panel_sizing_workers(a.n_workers);
+        let resident = scan_persistent_bytes(a)
+            + scan_persistent_bytes(b)
+            + unrestricted_static_eigensolve_bytes((a, b));
+        let budget = resident + sizing * (m * (nov / 2) + 2 * m * m) * 8;
+        let cfg = cfg_with_budget(budget, Attenuator::Erf);
+        let c = charge_of_unrestricted((a, b), &cfg, budget);
+        let w = crate::energy::unrestricted_panel_width(
+            m,
+            nov,
+            sizing,
+            drpa_allowance_unrestricted((a, b), &cfg, Some(budget)),
+        );
+        assert!((1..nov).contains(&w), "open-shell panel {w} of {nov}");
+        assert_eq!(
+            c.drpa_soft,
+            unrestricted_quad_scratch_bytes_at_width((a, b), w)
+        );
+        assert!(
+            c.persistent + c.drpa_hard + c.drpa_soft <= budget,
+            "the panelled dRPA phase must fit the budget it was sized against"
+        );
         let tight = scan_persistent_bytes(a) + scan_persistent_bytes(b) + 1_000_000;
-        let c = charge_of_unrestricted((a, b), &cfg_with_budget(tight, Attenuator::Erf), tight);
-        let full = quad_scratch_bytes_at_width(a, a.nocc * a.nvir)
-            + quad_scratch_bytes_at_width(b, b.nocc * b.nvir);
-        assert_eq!(c.drpa_soft, full);
         let terf = cfg_with_budget(tight, Attenuator::Terf);
         let resident =
             scan_persistent_bytes(a) + scan_persistent_bytes(b) + held_b_ov_bytes(&[a, b]);
@@ -2141,7 +2408,7 @@ mod tests {
             let mut b2 = b.clone();
             a2.b_ov *= s;
             b2.b_ov *= s;
-            crate::u_pdep_rpa_from_intermediates(&a2, &b2, &uhf, &cfg)
+            crate::u_pdep_rpa_from_intermediates(&a2, &b2, &uhf, (&cfg, PanelAllowance::Unbudgeted))
                 .unwrap()
                 .e_rpa
         };

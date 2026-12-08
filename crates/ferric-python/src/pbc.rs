@@ -1971,6 +1971,7 @@ fn run_uhf_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uhf_gamma", kind = PbcKind::Uhf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2036,6 +2037,7 @@ fn run_rohf_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_rohf_gamma", kind = PbcKind::Rohf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2151,6 +2153,7 @@ fn run_uks_gamma(
     sr_column_rotation: Option<bool>,
     neighbour_switch: f64,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uks_gamma", kind = PbcKind::Uks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2246,6 +2249,7 @@ fn run_roks_gamma(
     sr_column_rotation: Option<bool>,
     neighbour_switch: f64,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_roks_gamma", kind = PbcKind::Roks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2505,6 +2509,7 @@ fn run_rks_gamma(
     sr_column_rotation: Option<bool>,
     neighbour_switch: f64,
 ) -> PyResult<PyGammaRksResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rks_gamma";
     let a = pbc_args!(
         fname, kind = PbcKind::Rks(functional);
@@ -2804,6 +2809,7 @@ fn run_mp2_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaCorrelationResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_mp2_gamma";
     let mut s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -2858,6 +2864,7 @@ fn run_drpa_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaCorrelationResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_drpa_gamma";
     let mut s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -3191,11 +3198,28 @@ enum KScfRef<'a> {
 /// `k*xc*` modules) of a converged SCF through the hcore output and J/K object
 /// the SCF ran on ([`KRetained`]), with the SCF's own hcore and RS-GDF configs.
 /// The Rust side refuses a non-converged SCF and a config that disagrees with
-/// the build.
+/// the build. `kept` is `None` only for an energy-only run ([`k_solve`]).
+/// Run a k-point KS SCF through the `_keep` driver only when a force or
+/// stress was asked: an energy-only run takes the non-retaining driver, which
+/// for a functional with no exact exchange builds J only and the q = 0 fit
+/// class only (bit-identical energy, `tests/pbc_kpure_jonly.rs`).
+fn k_solve<R>(
+    s: &PbcSetup,
+    keep: impl FnOnce() -> Result<(R, KRetained), FerricError>,
+    plain: impl FnOnce() -> Result<R, FerricError>,
+) -> Result<(R, Option<KRetained>), FerricError> {
+    if s.derivs.any() {
+        let (r, kept) = keep()?;
+        Ok((r, Some(kept)))
+    } else {
+        Ok((plain()?, None))
+    }
+}
+
 fn k_derivatives(
     s: &PbcSetup,
     mesh: &KPointMesh,
-    kept: &KRetained,
+    kept: Option<&KRetained>,
     hcfg: &PeriodicHcoreConfig,
     rcfg: &KRsGdfConfig,
     scf: KScfRef<'_>,
@@ -3204,6 +3228,9 @@ fn k_derivatives(
     if !s.derivs.any() {
         return Ok(out);
     }
+    let kept = kept.ok_or_else(|| {
+        FerricError::General("internal: a k-point derivative without the retained J/K".into())
+    })?;
     // The retained hcore and J/K are charged against the same budget.
     let budget = Some(kept.derivative_budget(s.budget_bytes));
     if s.derivs.gradient {
@@ -3357,7 +3384,14 @@ fn krhf_driver(
     (cfg.jk, cfg.dense, cfg.rsgdf) = (kjk_kind(s), kdense_config(s), krsgdf_config(s));
     let (r, kept) = solve_krhf_keep(&s.cell, &s.prep, s.aux.as_ref(), mesh, &cfg)?;
     let madelung = mesh.madelung(&s.cell)?;
-    let derivs = k_derivatives(s, mesh, &kept, &cfg.hcore, &cfg.rsgdf, KScfRef::Rhf(&r))?;
+    let derivs = k_derivatives(
+        s,
+        mesh,
+        Some(&kept),
+        &cfg.hcore,
+        &cfg.rsgdf,
+        KScfRef::Rhf(&r),
+    )?;
     Ok((r, madelung, derivs))
 }
 
@@ -3409,6 +3443,7 @@ fn run_rhf_kpts(
     with_gradient: bool,
     with_stress: bool,
 ) -> PyResult<PyKpointScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rhf_kpts";
     let a = pbc_args!(
         fname, kind = PbcKind::Rhf;
@@ -3457,7 +3492,14 @@ fn kuhf_driver(
     (cfg.jk, cfg.dense, cfg.rsgdf) = (kjk_kind(s), kdense_config(s), krsgdf_config(s));
     cfg.budget_bytes = s.budget_bytes;
     let (r, kept) = solve_kuhf_keep(&s.cell, &s.prep, s.aux.as_ref(), mesh, &cfg)?;
-    let derivs = k_derivatives(s, mesh, &kept, &cfg.hcore, &cfg.rsgdf, KScfRef::Uhf(&r.scf))?;
+    let derivs = k_derivatives(
+        s,
+        mesh,
+        Some(&kept),
+        &cfg.hcore,
+        &cfg.rsgdf,
+        KScfRef::Uhf(&r.scf),
+    )?;
     Ok((r, derivs))
 }
 
@@ -3502,6 +3544,7 @@ fn run_uhf_kpts(
     with_gradient: bool,
     with_stress: bool,
 ) -> PyResult<PyKpointScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uhf_kpts", kind = PbcKind::Uhf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -3720,12 +3763,17 @@ fn krks_driver(
     (cfg.krhf.jk, cfg.krhf.dense, cfg.krhf.rsgdf) =
         (kjk_kind(s), kdense_config(s), krsgdf_config(s));
     cfg.grid = grid;
-    let (r, kept) = ferric_pbc::solve_krks_keep(&s.cell, &s.prep, s.aux.as_ref(), mesh, &cfg)?;
+    let aux = s.aux.as_ref();
+    let (r, kept) = k_solve(
+        s,
+        || ferric_pbc::solve_krks_keep(&s.cell, &s.prep, aux, mesh, &cfg),
+        || ferric_pbc::solve_krks(&s.cell, &s.prep, aux, mesh, &cfg),
+    )?;
     let madelung = ferric_pbc::rsh::kpoint_madelung(functional, &s.cell, mesh)?;
     let derivs = k_derivatives(
         s,
         mesh,
-        &kept,
+        kept.as_ref(),
         &cfg.krhf.hcore,
         &cfg.krhf.rsgdf,
         KScfRef::Rks {
@@ -3807,6 +3855,7 @@ fn run_rks_kpts(
     gdf_omega: Option<f64>,
     neighbour_switch: f64,
 ) -> PyResult<PyKpointRksResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rks_kpts";
     let a = pbc_args!(
         fname, kind = PbcKind::Rks(functional);
@@ -3918,11 +3967,16 @@ fn kuks_driver(
         (kjk_kind(s), kdense_config(s), krsgdf_config(s));
     cfg.kuhf.budget_bytes = s.budget_bytes;
     cfg.grid = grid;
-    let (r, kept) = solve_kuks_keep(&s.cell, &s.prep, s.aux.as_ref(), mesh, &cfg)?;
+    let aux = s.aux.as_ref();
+    let (r, kept) = k_solve(
+        s,
+        || solve_kuks_keep(&s.cell, &s.prep, aux, mesh, &cfg),
+        || ferric_pbc::solve_kuks(&s.cell, &s.prep, aux, mesh, &cfg),
+    )?;
     let derivs = k_derivatives(
         s,
         mesh,
-        &kept,
+        kept.as_ref(),
         &cfg.kuhf.hcore,
         &cfg.kuhf.rsgdf,
         KScfRef::Uks {
@@ -3955,12 +4009,17 @@ fn kroks_driver(
     let (r, kept, xc_cfg) = match functional {
         None => {
             let (r, kept) = solve_krohf_keep(&s.cell, &s.prep, s.aux.as_ref(), mesh, &base)?;
-            (r, kept, None)
+            (r, Some(kept), None)
         }
         Some(f) => {
             let mut cfg = ferric_pbc::kroks::KRoksConfig::new(&s.cell, s.exx, f);
             (cfg.rohf, cfg.grid) = (base, grid);
-            let (r, kept) = solve_kroks_keep(&s.cell, &s.prep, s.aux.as_ref(), mesh, &cfg)?;
+            let aux = s.aux.as_ref();
+            let (r, kept) = k_solve(
+                s,
+                || solve_kroks_keep(&s.cell, &s.prep, aux, mesh, &cfg),
+                || ferric_pbc::kroks::solve_kroks(&s.cell, &s.prep, aux, mesh, &cfg),
+            )?;
             (r, kept, Some((cfg.grid, cfg.xc.ao_threshold)))
         }
     };
@@ -3975,7 +4034,7 @@ fn kroks_driver(
     let derivs = k_derivatives(
         s,
         mesh,
-        &kept,
+        kept.as_ref(),
         &base.hcore,
         &base.rsgdf,
         KScfRef::Ro { scf: &r.scf, xc },
@@ -4047,6 +4106,7 @@ fn run_uks_kpts(
     gdf_omega: Option<f64>,
     neighbour_switch: f64,
 ) -> PyResult<PyKpointScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uks_kpts", kind = PbcKind::Uks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -4227,6 +4287,7 @@ fn run_roks_kpts(
     level_shift: Option<f64>,
     neighbour_switch: f64,
 ) -> PyResult<PyKpointScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_roks_kpts", kind = PbcKind::Roks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -4282,6 +4343,7 @@ fn run_rohf_kpts(
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
 ) -> PyResult<PyKpointScfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_rohf_kpts", kind = PbcKind::Rohf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -4629,6 +4691,7 @@ fn run_mp2_kpts(
     frozen_core: usize,
     gdf_omega: Option<f64>,
 ) -> PyResult<PyKpointCorrelationResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_mp2_kpts";
     let s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -4686,6 +4749,7 @@ fn run_drpa_kpts(
     quad_points: Option<usize>,
     gdf_omega: Option<f64>,
 ) -> PyResult<PyKpointCorrelationResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_drpa_kpts";
     let s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -4744,6 +4808,7 @@ fn auto_gdf_omega(
     sr_column_rotation: Option<bool>,
     memory_budget_gb: Option<f64>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "auto_gdf_omega";
     let mut s = pbc_setup(&PbcArgs {
         fname,

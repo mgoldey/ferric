@@ -53,8 +53,15 @@ pub const N_ANGULAR: usize = 50;
 pub const CAM: &str = "HYB_GGA_XC_CAM_B3LYP";
 /// The `[optimize]` keys: `max_steps = 1` is two evaluations and a moved
 /// geometry, `max_steps = 0` one evaluation at the input geometry.
+/// `scf_warm_start = false`: the library mirrors solve the moved geometry
+/// from the core guess, and the k-point RHF / RKS optimizer otherwise starts
+/// its second SCF from the first step's density (the same solution to the
+/// SCF threshold, 2e-12 Ha/Bohr apart in the HSE06 force, not the same bits).
 fn opt_keys(steps: usize) -> String {
-    format!("max_steps = {steps}\ng_max_thresh = 1e-9\ng_rms_thresh = 1e-9\ne_conv = 1e-14")
+    format!(
+        "max_steps = {steps}\ng_max_thresh = 1e-9\ng_rms_thresh = 1e-9\ne_conv = 1e-14\n\
+         scf_warm_start = false"
+    )
 }
 
 /// H STO-3G (the bundled digits) plus one p shell (zeta 1.0): the cheapest

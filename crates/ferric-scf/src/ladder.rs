@@ -460,7 +460,12 @@ pub fn solve_rhf_with_df_guess(
     base: &RhfConfig,
     df_aux: Option<&str>,
 ) -> Result<DfGuessResult, FerricError> {
-    with_df_pre_stage(ctx, mol, prep, op, bounds, (base, df_aux), |seed| {
+    let stage = DfPreStage {
+        base,
+        df_aux,
+        start: None,
+    };
+    with_df_pre_stage(ctx, mol, prep, op, bounds, stage, |seed| {
         let exact_cfg = seed.map_or_else(|| base.clone(), |df| seeded_from_df(base, df));
         let result = solve_rhf(ctx, mol, prep, op, bounds, &exact_cfg)?;
         // The secondary-basis guess (if any) ran inside the DF pre-stage; the
@@ -493,24 +498,63 @@ pub fn solve_rhf_ladder_with_df_guess(
     let Some(rung0) = ladder.first() else {
         return Err(FerricError::General("empty SCF ladder".into()));
     };
-    with_df_pre_stage(
-        ctx,
-        mol,
-        prep,
-        op,
-        bounds,
-        (&rung0.config, df_aux),
-        |seed| {
-            let Some(df) = seed else {
-                return solve_rhf_ladder(ctx, mol, prep, op, bounds, ladder);
-            };
-            let mut seeded = ladder.to_vec();
-            seeded[0].config = seeded_from_df(&rung0.config, df);
-            let mut lr = solve_rhf_ladder(ctx, mol, prep, op, bounds, &seeded)?;
-            lr.result = crate::basis2::carry_report(lr.result, df.guess_basis.clone());
-            Ok(lr)
-        },
-    )
+    let stage = DfPreStage {
+        base: &rung0.config,
+        df_aux,
+        start: None,
+    };
+    with_df_pre_stage(ctx, mol, prep, op, bounds, stage, |seed| {
+        let Some(df) = seed else {
+            return solve_rhf_ladder(ctx, mol, prep, op, bounds, ladder);
+        };
+        let mut seeded = ladder.to_vec();
+        seeded[0].config = seeded_from_df(&rung0.config, df);
+        let mut lr = solve_rhf_ladder(ctx, mol, prep, op, bounds, &seeded)?;
+        lr.result = crate::basis2::carry_report(lr.result, df.guess_basis.clone());
+        Ok(lr)
+    })
+}
+
+/// [`solve_rhf_with_df_guess`] whose fitted pre-stage starts from `start`
+/// (a closed-shell AO density) instead of the MINAO guess: what a geometry
+/// driver runs at a warm-started geometry
+/// ([`crate::warm_start::solve_rhf_warm`]), so the carried orbitals seed the
+/// cheap fitted iterations and the exact stage starts from the fitted fixed
+/// point. `base` must carry no starting density of its own (it is the cold
+/// config; [`df_guess_blocker`] decides on it). The exact stage, the
+/// fitted-SCF skip and the out-of-memory fallback are
+/// [`solve_rhf_with_df_guess`]'s, except that both fall back to `start`.
+/// The pre-stage fits on its default auxiliary basis
+/// ([`DF_GUESS_DEFAULT_AUX`]), as a geometry driver's does.
+///
+/// MEASURED 2026-12-05 (n-dodecane/cc-pVDZ RHF, four warm optimizer
+/// geometries): 6-7 exact builds from the carried orbitals alone, 4 after a
+/// 6-7 iteration (~2 s) fitted stage started from them; SCF 23.6-28.4 s ->
+/// 17.3-18.1 s per geometry.
+pub fn solve_rhf_with_df_guess_from(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    op: Operator,
+    bounds: &SchwarzBounds,
+    base: &RhfConfig,
+    start: &ndarray::Array2<f64>,
+) -> Result<DfGuessResult, FerricError> {
+    let mut from_start = base.clone();
+    from_start.init_guess_density = Some(start.clone());
+    let stage = DfPreStage {
+        base,
+        df_aux: None,
+        start: Some(start),
+    };
+    with_df_pre_stage(ctx, mol, prep, op, bounds, stage, |seed| {
+        let exact_cfg = seed.map_or_else(|| from_start.clone(), |df| seeded_from_df(base, df));
+        let result = solve_rhf(ctx, mol, prep, op, bounds, &exact_cfg)?;
+        Ok(match seed {
+            Some(df) => crate::basis2::carry_report(result, df.guess_basis.clone()),
+            None => result,
+        })
+    })
 }
 
 /// `base` started from the DF pre-stage's density. `init_guess_density`
@@ -521,6 +565,17 @@ fn seeded_from_df(base: &RhfConfig, df: &ScfResult) -> RhfConfig {
     exact_cfg.init_guess_density = Some(df.density_total.clone());
     exact_cfg.use_sad_guess = false;
     exact_cfg
+}
+
+/// What the DF-guess pre-stage of [`with_df_pre_stage`] runs: the cold
+/// config `base`, the auxiliary basis `df_aux` (`None`:
+/// [`DF_GUESS_DEFAULT_AUX`]) and the starting density `start` (`None`: its
+/// own MINAO guess).
+#[derive(Clone, Copy)]
+struct DfPreStage<'a> {
+    base: &'a RhfConfig,
+    df_aux: Option<&'a str>,
+    start: Option<&'a ndarray::Array2<f64>>,
 }
 
 /// The one driver behind [`solve_rhf_with_df_guess`] and
@@ -534,13 +589,33 @@ fn with_df_pre_stage<T>(
     prep: &PreparedBasis,
     op: Operator,
     bounds: &SchwarzBounds,
-    (base, df_aux): (&RhfConfig, Option<&str>),
+    stage: DfPreStage<'_>,
     exact: impl FnOnce(Option<&ScfResult>) -> Result<T, FerricError>,
 ) -> Result<DfGuessed<T>, FerricError> {
+    let DfPreStage {
+        base,
+        df_aux,
+        start,
+    } = stage;
     if df_guess_repeats_the_scf(base, df_aux) {
         return exact(None).map(DfGuessed::pre_stage_skipped);
     }
-    match run_df_guess_pre_stage(ctx, mol, prep, op, bounds, base, df_aux) {
+    let t = ferric_core::timing::Stage::start("scf:df-pre-stage");
+    let pre_stage = match start {
+        _ if PRE_STAGE_REFUSED.with(std::cell::Cell::get) => Err(FerricError::MemoryExhausted(
+            "memory pool exhausted: the DF-guess pre-stage was refused by \
+             `with_df_pre_stage_refused` (a test seam)"
+                .into(),
+        )),
+        None => run_df_guess_pre_stage(ctx, mol, prep, op, bounds, base, df_aux),
+        Some(d) => {
+            let mut df_cfg = df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX));
+            df_cfg.init_guess_density = Some(d.clone());
+            solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
+        }
+    };
+    t.end();
+    match pre_stage {
         Ok(df) => Ok(DfGuessed {
             result: exact(Some(&df))?,
             df_iterations: df.iterations,
@@ -550,7 +625,7 @@ fn with_df_pre_stage<T>(
             skipped: false,
         }),
         Err(FerricError::MemoryExhausted(reason)) if ctx.size <= 1 => {
-            warn_df_guess_fallback(base, &reason);
+            warn_df_guess_fallback(base, start.is_some(), &reason);
             Ok(DfGuessed {
                 result: exact(None)?,
                 df_iterations: 0,
@@ -562,6 +637,37 @@ fn with_df_pre_stage<T>(
         }
         Err(e) => Err(e),
     }
+}
+
+thread_local! {
+    /// [`with_df_pre_stage_refused`]'s switch on this thread.
+    static PRE_STAGE_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with every DF-guess pre-stage started on THIS thread refused as
+/// out of memory before it builds anything, so the fallback arm of
+/// [`solve_rhf_with_df_guess`] (and its siblings) runs. A test seam, not
+/// part of the API.
+///
+/// Why a seam and not a pool: the pre-stage's fitted tensors are admitted
+/// against the pool's free bytes and fall back to spilled or recomputed
+/// tiers whose charges are soft, so no pool size found makes it fall back.
+/// MEASURED 2026-12-06 (water/cc-pVDZ, pools of 1/64 to 24/64 of the DF
+/// tensor, `tests/df_guess_memory.rs`): the guess-led run and the exact stage
+/// alone run down to 4/64 and are both refused at 3/64 and below. The arm is
+/// still reachable in production: a dressed tensor the pool refuses whose
+/// spill the disk also refuses is `MemoryExhausted`. Restored when `f`
+/// returns or unwinds.
+#[doc(hidden)]
+pub fn with_df_pre_stage_refused<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRE_STAGE_REFUSED.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(PRE_STAGE_REFUSED.with(|c| c.replace(true)));
+    f()
 }
 
 /// Whether `base` already fits both J and K on the pre-stage's auxiliary
@@ -594,8 +700,8 @@ pub fn df_guess_repeats_the_scf(base: &RhfConfig, df_aux: Option<&str>) -> bool 
 
 /// Warn and log that the DF pre-stage ran out of memory and the exact stage
 /// starts from the guess `base` would otherwise use.
-fn warn_df_guess_fallback(base: &RhfConfig, reason: &str) {
-    let guess = if base.init_guess_density.is_some() {
+fn warn_df_guess_fallback(base: &RhfConfig, seeded: bool, reason: &str) {
+    let guess = if seeded || base.init_guess_density.is_some() {
         "the supplied density"
     } else if base.guess_basis.is_some() {
         "the secondary-basis guess"
@@ -720,8 +826,12 @@ pub const DF_GUESS_CLOSED_SHELL: &str =
 /// something and changes nothing else the caller asked for:
 ///
 /// - some J or K build is four-centre (exact J, or exact HF/global-hybrid
-///   exchange including LinK), so a fitted iteration is cheaper than an exact
-///   one; a fully fitted or COSX-only SCF has nothing to save;
+///   exchange including LinK) or seminumerical (COSX K), so a fitted
+///   iteration is cheaper than one of the SCF's own; a fully fitted SCF has
+///   nothing to save. COSX counts: MEASURED 2026-12-05, n-dodecane/cc-pVDZ
+///   RHF, one COSX build ~25 s against ~3 s for the whole fitted pre-stage,
+///   and RIJCOSX from the MINAO guess took 13 COSX builds plus the final-grid
+///   pass (past a 360 s timeout);
 /// - the pre-stage aux (`df_aux`, default [`DF_GUESS_DEFAULT_AUX`]) is bundled
 ///   and covers every element of `mol`;
 /// - no starting point of the caller's own: no `init_guess_density` (`dm0`),
@@ -762,8 +872,9 @@ pub fn df_guess_blocker(base: &RhfConfig, mol: &Molecule, df_aux: Option<&str>) 
         Err(e) => return Some(format!("the J/K route does not resolve: {e}")),
     };
     let exact_k = route.k_consumed && route.omega == 0.0 && !route.cosx_k && !route.k_df_routed;
-    if route.j_aux.is_some() && !exact_k {
-        return Some("no four-centre J or K build (J/K are density-fitted or COSX)".into());
+    let cosx_k = route.k_consumed && route.cosx_k;
+    if route.j_aux.is_some() && !exact_k && !cosx_k {
+        return Some("no four-centre J or K build and no COSX K (J/K are density-fitted)".into());
     }
     let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
     let aux_set = match ferric_core::basis::bundled(aux) {

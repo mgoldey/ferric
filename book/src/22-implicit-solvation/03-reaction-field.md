@@ -99,8 +99,9 @@ $\varepsilon\to 1$, the charges vanish and so does $V^{\mathrm{pcm}}$: the
 SCF is the gas-phase one.
 
 One PCM step, as the SCF calls it, is `pcm_step`. It evaluates $v$, solves
-for $q$ (section @sec:ief-operators) and builds the operator. The function body,
-unchanged:
+for $q$ against the $K$ factors that `PcmContext` built once for the
+geometry (section @sec:ief-operators), and builds the operator. The function
+body, with the geometry check at its top removed:
 
 <!-- excerpt: ferric-pcm/src/lib.rs::pcm_step -->
 ```rust
@@ -108,13 +109,18 @@ let v = ctx
     .probe
     .potential_at_tesserae(mol, prep, density, &ctx.tess)?;
 let v_arr = ndarray::Array1::from_vec(v);
-let PcmChargeResult { q, e_pcm } = solver::solve_pcm_charges(&ctx.k, &ctx.r, &v_arr)?;
+let PcmChargeResult { q, e_pcm } =
+    timed("pcm:charge_solve", || ctx.factors.solve(&ctx.r, &v_arr))?;
 let q = q
     .as_slice()
     .expect("solve_pcm_charges returns a contiguous vector");
 let v_pcm = ctx.probe.reaction_field_operator(prep, &ctx.tess, q)?;
 Ok((v_pcm, e_pcm))
 ```
+
+The removed check refuses a molecule whose geometry differs from the one the
+context was built for: its cavity and its factors of $K$ belong to that
+geometry. A geometry step builds a new `PcmContext`.
 
 The driver adds the operator to every spin Fock matrix and passes the
 energy back as a separate term (`solvent_terms`):

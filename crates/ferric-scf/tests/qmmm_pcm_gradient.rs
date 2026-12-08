@@ -171,7 +171,13 @@ fn qmmm_without_pcm_is_bit_identical_to_bare_rhf_gradient() {
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let mut c = cfg.clone();
     c.external_potential = sys.to_external_potential();
-    let r = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &c).unwrap();
+    // The same SCF entry as the dispatcher: a geometry driver's cold solve
+    // goes through the density-fitted pre-stage, which stops a few ulps from
+    // where a plain `solve_rhf` stops.
+    let mut cold = ferric_scf::warm_start::ScfWarmStart::new(false);
+    let ctx = ParallelContext::default();
+    let r = ferric_scf::warm_start::solve_rhf_warm(&ctx, &mol, &prep, op, &bounds, &c, &mut cold)
+        .unwrap();
     let g0 = rhf_gradient(&mol, &prep, op, &bounds, &r, c.external_potential.as_ref()).unwrap();
     assert_eq!(e.to_bits(), r.energy.to_bits());
     assert_eq!(g, g0, "no-PCM QM/MM gradient must be bit-identical");

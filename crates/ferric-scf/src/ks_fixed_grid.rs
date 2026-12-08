@@ -75,8 +75,7 @@ mod response_block;
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
-use ferric_dft::becke::becke_weights_and_grad;
-use ferric_dft::becke_hessian::becke_home_weight_hess;
+use ferric_dft::becke_hessian::HomeWeightTable;
 use ferric_dft::grid::{atomic_quadrature_points, build_atomic_grid_pruned, AtomicGridConfig};
 use ferric_dft::libxc::{k_mix_from_xc_def, xc_def_from_name, FunctionalFamily, XcDef};
 use ferric_dft::vxc::{above_density_floor, DensityFloor};
@@ -1356,7 +1355,10 @@ struct WeightDerivs {
 /// The weights `W_g = scale_g w^home(r_g)` of the points `g0..g1` (all of home
 /// `home`) differentiated with the points held fixed; with `f`, also the
 /// contraction `Σ_g f_g ∂²W_g` (no per-point Hessian is kept). Parallel over
-/// fixed chunks whose sums are added in order.
+/// fixed chunks whose sums are added in order. The per-point derivatives are
+/// those of `becke_home_weight_hess` (with `f`) and of
+/// `becke_weights_and_grad(..).1[home]` (without), bit for bit, through one
+/// [`HomeWeightTable`] and per-chunk scratch.
 fn weight_derivatives(
     mol: &Molecule,
     riding: &Riding,
@@ -1367,35 +1369,40 @@ fn weight_derivatives(
 ) -> WeightDerivs {
     let n3 = 3 * mol.atoms.len();
     let npts = g1 - g0;
+    let table = HomeWeightTable::new(mol);
     let chunks: Vec<(Vec<f64>, Option<Array2<f64>>)> = (0..npts)
         .step_by(WEIGHT_CHUNK)
         .collect::<Vec<_>>()
         .into_par_iter()
-        .map(|c0| {
-            let c1 = (c0 + WEIGHT_CHUNK).min(npts);
-            let mut cols = Vec::with_capacity((c1 - c0) * n3);
-            let mut hs = f.map(|_| Array2::<f64>::zeros((n3, n3)));
-            for i in c0..c1 {
-                let g = g0 + i;
-                let scale = riding.scale[g];
-                match (hs.as_mut(), f) {
-                    (Some(hs), Some(f)) => {
-                        let dw = becke_home_weight_hess(mol, pts[g], home);
-                        cols.extend(dw.grad.iter().map(|x| scale * x));
-                        let c = scale * f[i];
-                        if c != 0.0 {
-                            let hv = ArrayView2::from_shape((n3, n3), &dw.hess).expect("n3 x n3");
-                            hs.scaled_add(c, &hv);
+        .map_init(
+            || table.scratch(),
+            |s, c0| {
+                let c1 = (c0 + WEIGHT_CHUNK).min(npts);
+                let mut cols = Vec::with_capacity((c1 - c0) * n3);
+                let mut hs = f.map(|_| Array2::<f64>::zeros((n3, n3)));
+                for i in c0..c1 {
+                    let g = g0 + i;
+                    let scale = riding.scale[g];
+                    match (hs.as_mut(), f) {
+                        (Some(hs), Some(f)) => {
+                            let dw = table.derivs(pts[g], home, s);
+                            cols.extend(dw.grad.iter().map(|x| scale * x));
+                            let c = scale * f[i];
+                            if c != 0.0 {
+                                let hv =
+                                    ArrayView2::from_shape((n3, n3), dw.hess).expect("n3 x n3");
+                                hs.scaled_add(c, &hv);
+                            }
+                        }
+                        _ => {
+                            let dw = table.grad(pts[g], home, s);
+                            cols.extend(dw.iter().flatten().map(|x| scale * x));
                         }
                     }
-                    _ => {
-                        let (_, dw) = becke_weights_and_grad(mol, pts[g]);
-                        cols.extend(dw[home].iter().flatten().map(|x| scale * x));
-                    }
                 }
-            }
-            (cols, hs)
-        })
+                (cols, hs)
+            },
+        )
         .collect();
     let mut grad = Array2::<f64>::zeros((n3, npts));
     let mut hess_f = f.map(|_| Array2::<f64>::zeros((n3, n3)));

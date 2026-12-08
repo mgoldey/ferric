@@ -74,22 +74,35 @@ The particle–particle ladder Σ<sub>cd</sub> W<sub>abcd</sub> τ<sub>ij</sub><
 of closed-shell CCSD can be evaluated two ways, chosen by `[cc] ladder`
 (Python `run_ccsd(ladder=)` / `run_ccsd_t(ladder=)`):
 
-- **`dense`** holds the (ac|bd) block in core (one n<sub>v</sub>⁴ buffer, two
-  during setup) and contracts the t1 terms of W<sub>abcd</sub> with τ
-  separately, so W<sub>abcd</sub> is never formed.
+- **`dense`** holds the packed (ac|bd) rows in core:
+  ½·n<sub>v</sub>³(n<sub>v</sub>+1) numbers, about half an n<sub>v</sub>⁴
+  buffer (254 MB at n<sub>v</sub> = 89). Setup builds them from the RI
+  3-index tensors one virtual index a at a time, so no n<sub>v</sub>⁴ buffer
+  exists at any point. The t1 terms of W<sub>abcd</sub> are contracted with
+  τ separately, so W<sub>abcd</sub> is never formed.
 - **`ri`** holds neither the (ab|cd) block nor W<sub>abcd</sub>. It rebuilds
-  the (ac|bd) entries from the RI 3-index tensors every iteration in
-  a<sub>blk</sub>·n<sub>v</sub>³ panels: at most one n<sub>v</sub>⁴-sized
-  panel at full width (dense holds two n<sub>v</sub>⁴ buffers at its peak),
-  and narrower panels when the budget requires. It is the same algebra over
-  the same tensors, so it is exact: on water/cc-pVDZ |ΔE| and
-  max|Δt| are ≲ 3e-17 (round-off), and the alkane energies below agree to
-  all 10 printed digits.
+  the packed rows of W<sub>abcd</sub> from the RI 3-index tensors every
+  iteration, in panels of at most a<sub>blk</sub>·n<sub>v</sub>³ numbers
+  (pairs b ≥ a only, so a full-width panel is about the size of the dense
+  block), narrower when the budget requires. Its other buffers are the
+  t1-dressed 3-index factors, 2·N<sub>aux</sub>·n<sub>v</sub>² numbers. It is
+  the same algebra over the same tensors, so it is exact: on water/aug-cc-pVDZ
+  and propane/cc-pVDZ both routes match the unpacked contraction to
+  |ΔE| ≤ 8e-17 Ha and max|Δt| ≤ 1.4e-17 with the same iteration count
+  (`ferric-cc/tests/cs_ccsd_packed_ladder.rs`), and the butane energies
+  below agree to all 10 printed digits.
 - **`auto`** (the default) runs `dense` whenever its memory plan fits the
   budget and `ri` otherwise, so it is never refused where `ri` would run.
   When it falls back to `ri` it says so on stderr. The route taken is
   printed (`ladder = dense (auto)`), logged, and returned
   (`CcResult::ladder_route`; Python `CcResult.ladder_route`).
+
+Both routes contract over packed pairs. Because τ<sub>ij</sub><sup>cd</sup> =
+τ<sub>ji</sub><sup>dc</sup> and W<sub>abcd</sub> = W<sub>badc</sub>, the
+ladder splits into one GEMM over the pairs a ≤ b, c ≤ d, i ≤ j that are
+symmetric under the swaps and one over the antisymmetric pairs a < b, c < d,
+i < j, about a quarter of the unpacked n<sub>o</sub>²n<sub>v</sub>⁴ cost
+(derivation in the book, chapter 16, closed-shell CCSD).
 
 **Reproducibility.** Under `auto`, a closed-shell CCSD job whose dense plan
 exceeds the memory budget runs on the RI ladder instead of being refused.
@@ -99,33 +112,30 @@ can take different routes on the same input from one run to the next. The
 energies agree to round-off either way; the time does not. Set `ladder`
 explicitly, or fix the budget, for reproducible timings.
 
-Measured 2026-10-26, alkane/cc-pVDZ (cc-pvdz-ri), `OPENBLAS_NUM_THREADS=1`,
-`RAYON_NUM_THREADS=4`, routes interleaved one per process, load average 3–6
-from other jobs (`benchmarks/harness/examples/ri_ccsd_memory.rs`). RI ran at
-full block width (a<sub>blk</sub> = n<sub>v</sub>, the default-budget
-choice). Per-iteration time is (time for k iterations − setup time) / k,
-repeated 4× per route for water, 3× for C3H8 and 2× for C4H10/C5H12;
-ratios are of the medians. Peak RSS is one converged run per route.
+Measured 2026-12-06, butane/cc-pVDZ (n<sub>v</sub> = 89, cc-pvdz-ri,
+12 CCSD iterations), `RAYON_NUM_THREADS=6`, `OPENBLAS_NUM_THREADS=1`,
+`FERRIC_TIMING=1`, CLI, three runs per route interleaved, under the box
+lease (no cargo build running). RI ran at full block width (a<sub>blk</sub> =
+n<sub>v</sub>, the default-budget choice). Medians, with the range of the
+three runs; "CCSD" is the sum of the timed CCSD phases (setup and
+iterations), wall time includes the RHF.
 
-| System | n<sub>v</sub> | Per iteration, dense | Per iteration, RI | RI / dense | Peak RSS, dense | Peak RSS, RI |
-|---|---|---|---|---|---|---|
-| water | 19 | 7.8 ms | 8.3 ms | 1.06 | — | — |
-| C3H8 | 69 | 1.27 s | 1.64 s | 1.30 | 1.50 GB | 0.70 GB |
-| C4H10 | 89 | 3.2–3.7 s | 5.2–5.3 s | 1.50 | 3.79 GB | 1.67 GB |
-| C5H12 | 109 | 8.8–10.8 s | 14.5–14.6 s | 1.48 | 7.90 GB | 3.40 GB |
+| Route | pp-ladder step, all iterations | CCSD | Wall | Peak RSS |
+|---|---|---|---|---|
+| dense | 1.31 s (1.28–1.33) | 13.9 s (13.8–13.9) | 14.8 s (14.7–14.8) | 1.87 GB |
+| RI | 4.72 s (4.65–4.76) | 17.1 s (17.0–17.3) | 18.0 s (17.9–18.1) | 1.71 GB |
 
-RI is 1.3–1.5× slower per iteration from n<sub>v</sub> ≈ 70 up and uses
-2.1–2.3× less memory, which is why `auto` takes it only when `dense` does
-not fit. The RI ladder now runs one rayon job per virtual index a, and its
-result is bit-identical at any thread count. It ran single-threaded when the
-table above was measured. On hexane/cc-pVDZ (n<sub>v</sub> = 129, 12 threads,
-3 interleaved runs per build, 2026-11-14), the RI pp-ladder step fell from
-258–277 s to 57–58 s over 11 iterations, and CCSD from 381–401 s to 175–179 s.
-The dense route takes about 140–146 s on the same input. The parallel width
-equals the block width a<sub>blk</sub>, so a budget that forces narrow blocks
-also narrows the parallelism. The RI route still holds the n<sub>o</sub>·n<sub>v</sub>³
-`(ia|bc)` block in core, so it lowers the n<sub>v</sub>⁴ ceiling but does
-not remove every large tensor.
+At this size the RI ladder step is 3.6× slower than the dense one, CCSD as a
+whole 1.23× slower, and RI at full width saves only 9% of peak memory: its
+panel is about the size of the dense block. RI saves memory when the budget
+narrows its panels, which is when `auto` takes it. No dense/RI crossover
+under a budget has been measured with the packed ladder. The RI ladder runs
+one rayon job per virtual index a, and both routes are bit-identical at any
+thread count. The parallel width of the RI route equals the block width
+a<sub>blk</sub>, so a budget that forces narrow blocks also narrows the
+parallelism. Both routes hold the n<sub>o</sub>·n<sub>v</sub>³ `(ia|bc)`
+block in core, so RI lowers the ladder's ceiling but does not remove every
+large tensor.
 
 ## Frozen natural orbitals with a ΔMP2 correction
 

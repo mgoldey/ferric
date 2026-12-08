@@ -45,6 +45,8 @@ use ferric_scf::screening::{SchwarzBounds, ScreeningKind};
 use ferric_scf::uhf::solve_uhf;
 use ndarray::Array2;
 
+mod guess_insensitivity;
+
 const THRESH: f64 = 1e-12;
 const JK_TOL: f64 = 1e-11;
 const E_TOL: f64 = 1e-11;
@@ -942,6 +944,13 @@ fn child_prints_unset_config_bits() {
 /// The KS gradients through their entry points (RKS and UKS with a hybrid,
 /// so the scaled-K derivative wrappers run) and the ROHF gradient, on the
 /// SCF's bounds: rotated against unrotated within 1e-10 Eh/bohr.
+///
+/// The UKS row is NH2 (²B₁), not OH: rotated and unrotated runs converge
+/// separate SCFs, rotation changes the guess at rounding level, and OH's ²Π
+/// hole orientation is then picked by that rounding among states the KS grid
+/// separates by ~1e-6 Ha (fix-testfix, perf-2026-12-05); the 1e-10 bar would
+/// measure the orientation. `uks_gradient_reference_is_guess_insensitive`
+/// guards the NH2 row.
 #[test]
 fn ks_and_rohf_gradients_rotated_match_unrotated() {
     use ferric_scf::gradient::rohf_gradient;
@@ -982,7 +991,7 @@ fn ks_and_rohf_gradients_rotated_match_unrotated() {
     };
     for (label, stem, mult, xc) in [
         ("water RKS PBE0", "water", 1, Some("PBE0")),
-        ("OH UKS PBE0", "oh", 2, Some("PBE0")),
+        ("NH2 UKS PBE0", "nh2", 2, Some("PBE0")),
         ("NH2 ROHF", "nh2", 2, None),
     ] {
         let g0 = run(stem, mult, xc, GcRotate::Off);
@@ -995,6 +1004,38 @@ fn ks_and_rohf_gradients_rotated_match_unrotated() {
             "{label}: the gradient did not rotate"
         );
     }
+}
+
+/// The guard behind the UKS row of `ks_and_rohf_gradients_rotated_match_unrotated`:
+/// UKS PBE0 on NH2 with that test's settings (four-centre J/K, direct,
+/// unrotated) reaches one energy from the MINAO guess and three 1e-6
+/// perturbations of it, to 1e-10 Ha.
+///
+/// Mutation (seen to fail, 2026-12-05): OH in place of NH2 fails (spread
+/// recorded in the fix-testfix notes).
+#[test]
+fn uks_gradient_reference_is_guess_insensitive() {
+    let ctx = ParallelContext::default();
+    let mol = load("nh2", 2);
+    let bs = basis::bundled("cc-pvdz").unwrap();
+    let prep = PreparedBasis::new(&mol, &bs).unwrap();
+    let op = Operator::coulomb();
+    let d0 = ferric_scf::guess::minao_projection_guess(&mol, &prep, &bs).unwrap();
+    guess_insensitivity::assert_guess_insensitive("UKS NH2 PBE0", &d0, 1e-10, |d| {
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let mut c = RhfConfig::default()
+            .with_energy_conv(1e-11)
+            .with_density_conv(1e-9)
+            .with_gc_rotation(GcRotate::Off)
+            .with_init_guess_density(d);
+        c.xc = Some("PBE0".into());
+        c.df_j_aux = Some(String::new());
+        c.df_k_aux = Some(String::new());
+        c.eri = EriMode::Direct;
+        let r = solve_uhf(&ctx, &mol, &prep, &bounds, &c).unwrap();
+        assert!(r.converged);
+        r.energy
+    });
 }
 
 /// A CPHF consumer: the analytic RHF Hessian (its CPHF runs the

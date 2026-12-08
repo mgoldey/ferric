@@ -237,9 +237,10 @@ start $E_0$ lies on its side of the pole. At a root $E^*$,
 $Z(E^*) = 1/(1-\Sigma'(E^*))$ is the residue of the quasiparticle pole of
 $G$.
 
-The Newton loop, from `ferric-gw/src/sigma.rs::solve_qp_for_mo_with`:
+The Newton loop, from `ferric-gw/src/sigma.rs::solve_qp_from_screened` (the body of
+`ferric-gw/src/sigma.rs::solve_qp_for_mo_with` after the screened elements):
 
-<!-- excerpt: ferric-gw/src/sigma.rs::solve_qp_for_mo_with -->
+<!-- excerpt: ferric-gw/src/sigma.rs::solve_qp_from_screened -->
 ```rust
     for _ in 0..30 {
         let sc = pade.eval(Complex64::new(eps_curr, 0.0)).re;

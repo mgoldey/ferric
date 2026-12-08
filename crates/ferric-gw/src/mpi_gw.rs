@@ -68,8 +68,9 @@ mod inner {
     /// [`crate::sigma::run_evgw0`]/[`run_evgw`]'s inner per-iteration solve,
     /// and [`crate::u_sigma`]'s per-spin loops.
     ///
-    /// `mo_locs[i]` and `eps_mf[i]` are the ALREADY-RESOLVED local MO index
-    /// (`mo_abs - first_act`) and mean-field energy for the i-th entry of the
+    /// `mo_locs[i]` and `eps_mf[i]` are the ALREADY-RESOLVED `m_proj` row
+    /// ([`crate::mo_b::MoB::row_of`] of `mo_abs - first_act`; the active index
+    /// itself for a full-row build) and mean-field energy for the i-th entry of the
     /// (absolute) `mo_indices` list the caller is solving; `static_shifts[i]`
     /// is the per-MO Σ_x−v_xc shift (0.0 for HF references). Splits
     /// `0..mo_locs.len()` round-robin (`i % size == rank`), runs this rank's
@@ -202,8 +203,13 @@ mod inner {
             ));
         }
 
+        // The inverse-dielectric stack stays resident through the projection
+        // and the QP sweep: charge it for its life and size the later tensors
+        // beside it, as `run_gw` does (`budget::StackCharge`).
+        let stack = crate::budget::StackCharge::of(&pdep)?;
         let sigma_x_all = sigma_x_diag(mo_b);
-        let m_proj = project_b_into_pdep(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
+        let m_proj =
+            project_b_into_pdep(mo_b, v_dressed, stack.beside(gw_cfg.memory_budget_bytes))?;
         let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
             FerricError::General(
                 "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),
@@ -225,20 +231,26 @@ mod inner {
             .iter()
             .map(|&mo_abs| mo_abs - first_act)
             .collect();
+        // Each state's row in `b_full` / `m_proj` / Σ_x (all rows for a full
+        // build, the window for `build_window_b`).
+        let rows: Vec<usize> = mo_locs
+            .iter()
+            .map(|&m_loc| mo_b.row_of(m_loc))
+            .collect::<Result<_, _>>()?;
         let eps_mf_locs: Vec<f64> = mo_locs.iter().map(|&m_loc| mo_b.eps_act[m_loc]).collect();
         let static_shifts: Vec<f64> = mo_indices
             .iter()
-            .zip(mo_locs.iter())
-            .map(|(&mo_abs, &m_loc)| {
+            .zip(rows.iter())
+            .map(|(&mo_abs, &row)| {
                 vxc_diag
-                    .map(|v| sigma_x_all[m_loc] - v[mo_abs])
+                    .map(|v| sigma_x_all[row] - v[mo_abs])
                     .unwrap_or(0.0)
             })
             .collect();
 
         let qp_rows = solve_qp_for_mos_mpi(
             ctx,
-            &mo_locs,
+            &rows,
             &eps_mf_locs,
             &static_shifts,
             &m_proj,
@@ -260,13 +272,15 @@ mod inner {
         for (idx, &m_loc) in mo_locs.iter().enumerate() {
             let (eps_qp_m, sc_final, z_renorm, converged) = qp_rows[idx];
             eps_mf[idx] = mo_b.eps_act[m_loc];
-            sx_out[idx] = sigma_x_all[m_loc];
+            sx_out[idx] = sigma_x_all[rows[idx]];
             eps_qp[idx] = eps_qp_m;
             sc_out[idx] = sc_final;
             z_out[idx] = z_renorm;
             qp_converged[idx] = converged;
         }
         warn_if_unconverged("G0W0 (mpi)", &mo_indices, &qp_converged);
+        drop(m_proj);
+        drop(stack);
 
         Ok(crate::GwResult {
             mo_indices,

@@ -47,9 +47,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::cholesky_inverse_sqrt;
-use ferric_mp2::spinorbital::{asym_oovv, asym_same, build_b};
+use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::spinorbital::{asym_oovv, asym_same, ri_b};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis, Tensor};
@@ -183,12 +182,12 @@ pub fn linlccd(
     //
     // Second, a bare estimate omits `eri3_ao` (`naux·nbas²`). That
     // tensor is unambiguously live across every MO-block build here — the
-    // explicit `drop(eri3_ao)` further below exists precisely because it stays
-    // resident until then, and each conditional `build_b` reads it. The sibling
+    // explicit `drop(ri)` further below exists precisely because it stays
+    // resident until then, and each conditional `ri_b` reads it (the AO tensor lives inside `ri`). The sibling
     // `ccsd.rs` guard charges the same term. Also charged: the full `v_oovv.clone()` into
     // `oovv_t`, and the `d`/`t`/`r` amplitude working set.
     //
-    // `eri3_ao` is TRANSIENT (dead after `drop(eri3_ao)`, before the amplitude
+    // `eri3_ao` is TRANSIENT (dead after `drop(ri)`, before the amplitude
     // loop's peak); the MO blocks and amplitudes are resident.
     let naux = dfbs.nbasis();
     let oovv_elems = no2.saturating_pow(2).saturating_mul(nv2.saturating_pow(2));
@@ -284,17 +283,10 @@ pub fn linlccd(
     let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
 
     // V^{-1/2} metric and AO 3-center integrals under the requested operator.
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
 
     // Spatial dressed RI 3-index MO blocks. b_vv is built only when the pp ladder needs it.
-    let b_ov = build_b(
-        &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-        &v_inv_sqrt,
-        Axis::O,
-        Axis::V,
-    );
+    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
 
     // --- Spin-orbital antisymmetrized integral blocks ---
     let v_oovv = {
@@ -304,12 +296,7 @@ pub fn linlccd(
     let oovv_t = Tensor::new(v_oovv.clone(), [Axis::O, Axis::O, Axis::V, Axis::V]);
 
     let oooo_t = if variant.needs_oooo() {
-        let b_oo = build_b(
-            &transform_3center_oo(&eri3_ao, &c_occ),
-            &v_inv_sqrt,
-            Axis::O,
-            Axis::O,
-        );
+        let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
         let g_ijkl: ArrayD<f64> = einsum!("Pij,Pkl->ijkl", &b_oo, &b_oo);
         Some(Tensor::new(
             asym_same(&g_ijkl, no),
@@ -320,12 +307,7 @@ pub fn linlccd(
     };
 
     let vvvv_t = if variant.needs_vvvv() {
-        let b_vv = build_b(
-            &transform_3center_vv(&eri3_ao, &c_vir),
-            &v_inv_sqrt,
-            Axis::V,
-            Axis::V,
-        );
+        let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
         let g_abcd: ArrayD<f64> = einsum!("Pab,Pcd->abcd", &b_vv, &b_vv);
         Some(Tensor::new(
             asym_same(&g_abcd, nv),
@@ -335,7 +317,7 @@ pub fn linlccd(
         None
     };
 
-    drop(eri3_ao);
+    drop(ri);
 
     // Stage-seam RSS safety net: the transient `eri3_ao` has just been freed and
     // every resident MO block exists, so RSS here is directly comparable to the

@@ -37,13 +37,22 @@ ferric --json runs/benzene.jsonl input.toml
 The default path is the input file's name with `.ferric.jsonl` in place of its
 extension, written beside the input.
 
+A log already at the path is never truncated. Running the same input again
+(or restarting a killed job) moves the earlier log to `<path>.1`, then
+`<path>.2`, and so on (a higher number is a more recent run), so the fixed
+path always holds the newest run and every earlier record survives. Two
+runs of one input started at the same time each get their own file. Remove
+old logs yourself when you no longer need them.
+
 A log never fails a calculation. If the path cannot be opened or the disk
 fills, ferric warns once on stderr and the run continues.
 
 ## Format
 
 One JSON object per line, written and flushed as it happens rather than
-buffered to the end of the run. A job that is OOM-killed, hits a wall-clock limit, or is
+buffered to the end of the run, and synced to disk (`fsync`) when an SCF
+converges and at `run_end`, so those records also survive a power loss or a
+node crash. A job that is OOM-killed, hits a wall-clock limit, or is
 Ctrl-C'd at iteration 90 of 100 leaves those 90 iterations on disk. Only the
 final line may be truncated; everything before it parses.
 
@@ -117,6 +126,27 @@ One per SCF that builds an RI-J tensor: `aux` (the auxiliary basis),
 back to f64 when the f32 tensor does not fit or `jk_storage` keeps it out of
 core, and Split-RI-J reports f64). See
 [RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision).
+
+### `three_index_tier_drop`
+
+One per density-fitting tensor that no memory tier holds (a raw tensor
+spilled to disk or recomputed every pass, or a dressed band spilled beside
+what is already resident): `tensor`, `tier` (where it went), `bytes`,
+`budget_bytes` and `reason` (`"budget"`, or `"pool"` when the budget would
+have held it but the shared memory pool had no room). Such a run is slower,
+not less accurate; the record says why afterwards. Raise `[memory] budget_gb`
+or pin `[scf] jk_storage` to change it.
+
+### `ri_j_auto_split` and `guess_ri_j_auto_split`
+
+Under `jk_storage = "auto"`, an SCF whose RI-J tensor would not be held in
+memory in any tier computes J by Split-RI-J instead (no stored J tensor), and
+says so with one `ri_j_auto_split` record carrying the `reason`. Its
+`ri_j_tensor` record then shows `precision` `"f64"`. A free-atom SCF of the
+MINAO guess makes the same choice for its own tensor under a small budget, and
+records it as `guess_ri_j_auto_split` (as its iterations are
+`guess_scf_iter`), so `ri_j_auto_split` is only ever the decision of the SCF
+whose energy is the run's answer.
 
 ### `run_end`
 

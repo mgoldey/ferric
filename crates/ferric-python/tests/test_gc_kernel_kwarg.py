@@ -2,8 +2,8 @@
 
 It sets ``RhfConfig::gc_kernel`` (the CLI's ``[scf] gc_kernel``): the
 shared-primitive ``(ss|ss)`` / ``(ss|sp)`` kernel of the contraction-rotated
-direct J/K walk. ``None`` is ``"off"`` (the default, ``FERRIC_GC_KERNEL``
-unset) bit for bit; ``"auto"`` agrees with it to rounding (the Rust tests in
+direct J/K walk. ``None`` is ``"auto"`` (the default, ``FERRIC_GC_KERNEL``
+unset) bit for bit; ``"off"`` agrees with it to rounding (the Rust tests in
 ``crates/ferric-scf/tests/gc_kernel.rs`` hold the J/K-level bars); a basis
 with nothing to rotate (def2-SVP), or ``gc_rotation="off"``, is unchanged
 bit for bit; any other value (other cases and padded spellings included)
@@ -52,7 +52,7 @@ def test_gc_kernel_values_agree_and_bad_value_raises(name):
     }
     assert abs(e["auto"] - e["off"]) <= 1e-10, e
     if ENV_UNSET:
-        assert e[None] == e["off"], e
+        assert e[None] == e["auto"], e
     for bad in ("on", "OFF", "Auto", " auto"):
         with pytest.raises(ValueError, match="gc_kernel"):
             run(mol, bs, gc_kernel=bad, **extra, **EXACT, **TIGHT)

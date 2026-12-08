@@ -21,7 +21,10 @@
 //!   correction), so the summed magnitudes are at most `3A`, and the in-core
 //!   error is at most `γ_{2n² + n + 2} · 3A ≤ γ_{6n² + 3n + 6} · A`. Adding
 //!   the direct error, `|K_incore − K_direct| ≤ 2 γ_{L_K} · A` with
-//!   `L_K = 7n² + nsh² + 3n + 6` (a factor 2 to spare).
+//!   `L_K = 7n² + nsh² + 3n + 6` (a factor 2 to spare). The packed K
+//!   digest (from `PACKED_K_MIN_N` functions up; benzene here) sums the
+//!   same row and column parts with each `pair(a, b) = pair(m, l)` term
+//!   once and no correction, so the same bar covers it.
 //!
 //! `A` is computed element by element from the store's absolute-value copy
 //! and `|D|` (on that copy the correction removes exactly the doubled terms,
@@ -231,7 +234,14 @@ fn bits(a: &Array2<f64>) -> Vec<u64> {
 
 #[test]
 fn incore_bits_do_not_depend_on_the_thread_count() {
-    let (_, prep) = setup("water.xyz", "cc-pvdz");
+    // Water takes the slab K route, benzene (114 functions) the packed one.
+    for xyz in ["water.xyz", "benzene.xyz"] {
+        incore_bits_do_not_depend_on_the_thread_count_for(xyz);
+    }
+}
+
+fn incore_bits_do_not_depend_on_the_thread_count_for(xyz: &str) {
+    let (_, prep) = setup(xyz, "cc-pvdz");
     let n = prep.nbasis();
     let ds = [random_density(n, 3, true), random_density(n, 4, false)];
     let refs: Vec<&Array2<f64>> = ds.iter().collect();
@@ -252,7 +262,7 @@ fn incore_bits_do_not_depend_on_the_thread_count() {
     for t in [2, 6] {
         assert!(
             run(t) == one,
-            "in-core J/K bits differ between 1 and {t} threads"
+            "{xyz}: in-core J/K bits differ between 1 and {t} threads"
         );
     }
 }

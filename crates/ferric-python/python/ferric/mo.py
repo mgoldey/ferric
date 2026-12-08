@@ -29,11 +29,13 @@ goes through :func:`ferric.tensor.contract`.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+from ._util import _fsync_path
 from .tensor import contract
 
 __all__ = ["Reference", "ThreeIndex", "reduce", "replicate", "stream_ov"]
@@ -330,14 +332,29 @@ def stream_ov(
     it = ints.df_mo_batches(
         aux, ref.c_occ, ref.c_vir, max_gb=max_gb, batch_size=batch_size, **kw
     )
+    # Stream into `<path>.partial` and rename on completion: a killed stream
+    # leaves a visibly partial file, never a valid-looking .npy with unwritten rows.
+    final = Path(path)
+    partial = final.with_name(final.name + ".partial")
     store = np.lib.format.open_memmap(
-        Path(path), mode="w+", dtype=np.float64, shape=(it.naux, ref.nocc, ref.nvir)
+        partial, mode="w+", dtype=np.float64, shape=(it.naux, ref.nocc, ref.nvir)
     )
     bounds = []
-    for i0, i1, b in it:
-        store[:, i0:i1, :] = b
-        bounds.append((i0, i1))
-    store.flush()
+    try:
+        for i0, i1, b in it:
+            store[:, i0:i1, :] = b
+            bounds.append((i0, i1))
+        store.flush()
+        # Windows refuses to rename a file that still has a mapping open
+        # (WinError 32), so drop the mapping, rename, and map the final file.
+        store = None
+        _fsync_path(partial)
+        os.replace(partial, final)
+        store = np.load(final, mmap_mode="r+")
+    except BaseException:
+        store = None
+        partial.unlink(missing_ok=True)
+        raise
     plan = {
         "path": it.path,
         "batch_size": it.batch_size,

@@ -159,30 +159,47 @@ ascending order that does not depend on the thread count. The remaining
 dependence is the serial BLAS count, below.
 
 The RI-MP2 energy (section @sec:closed-shell-ri-mp2) shows the pattern. Each occupied orbital
-$i$ gets its own partial sums on some worker, the partials are collected
-into a vector indexed by $i$, and one thread adds them in order.
-`ferric-mp2/src/rimp2.rs::spin_components_from_blocks` is those two calls,
-the driver that `ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu`
-calls:
+$i$ gets its own partial sums on some worker, the partials are handed back in
+ascending $i$, and one thread adds them in order.
+`ferric-mp2/src/rimp2.rs::spin_components_from_blocks` is the driver that
+`ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width` calls:
 
 <!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_blocks -->
 ```rust
-let partials = pair_partials_from_blocks(pair_block, eps, dims, kappa, 0..dims.0);
+let mut partials = Vec::with_capacity(n);
+crate::worker_width::ordered_waves(
+    n,
+    width.wave_len(G_I_WIDTH, n),        // tasks per wave
+    |i| pair_partial(&pair_block, eps, dims, kappa, i),   // (e_os_i, e_ss_i)
+    |_, p| partials.push(p),             // called in ascending i
+);
 sum_pair_partials(&partials)
 ```
 
-The parallel half is `ferric-mp2/src/rimp2.rs::pair_partials_from_blocks`,
-with the body of the per-$i$ closure removed:
+The parallel half is `ferric-mp2/src/worker_width.rs::ordered_waves`. It runs
+the tasks in waves of at most `wave` at once, each wave a rayon fan-out, and
+hands each wave's results to `consume` in index order:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partials_from_blocks -->
+<!-- excerpt: ferric-mp2/src/worker_width.rs::ordered_waves -->
 ```rust
-occ.into_par_iter()                      // parallel over i
-    .map(|i| {
-        // ... (e_os_i, e_ss_i) = sum over j >= i of the pair energies
-        (e_os_i, e_ss_i)
-    })
-    .collect()                           // ordered by i, whatever worker ran it
+while i0 < n {
+    let i1 = i0.saturating_add(wave).min(n);
+    let part: Vec<T> = (i0..i1).into_par_iter().map(&task).collect();  // ordered by i
+    for (k, r) in part.into_iter().enumerate() {
+        consume(i0 + k, r);              // ascending i, whatever worker ran it
+    }
+    i0 = i1;
+}
 ```
+
+The wave length bounds how many per-$i$ blocks are alive at once. When the
+memory budget holds a block for every worker of the pool, one wave covers all
+$i$ and rayon balances the tasks. When it does not, the wave is the number of
+blocks the budget holds (`ferric-mp2/src/worker_width.rs::WorkerWidth`). The
+budget-derived width is computed from the problem size and the budget only,
+never from the thread count, and the order in which the partials reach the sum
+is the same at every wave length, so the energy has the same bits at any width
+and any pool size.
 
 The serial half is `ferric-mp2/src/rimp2.rs::sum_pair_partials`:
 
@@ -306,10 +323,11 @@ in the last digits, and two runs at one budget are bit-identical (section
 
 ## Known limits
 
-Checked 2026-11-19.
+Checked 2026-12-06.
 
-- A library or Python caller installs no pool, so each check there compares
-  its own allocation with the whole budget.
+- A Rust library caller that opens no `PoolScope` has no pool, so each check
+  there compares its own allocation with the whole budget. The Python entry
+  points each open a scoped pool for the call.
 - `OPENBLAS_NUM_THREADS` above 1 is honored and oversubscribes rayon regions.
 
 ## Sources

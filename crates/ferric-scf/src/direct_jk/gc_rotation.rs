@@ -345,16 +345,41 @@ impl RotatedJk {
     /// operator. Its bytes are charged to the memory pool for as long as it
     /// is cached; a refused reservation is an error (nothing is cached), and
     /// the walk then runs libint (`Walk::kernel`).
-    pub(crate) fn kernel_basis(&self, precision: f64) -> Result<Arc<GcKernelBasis>, FerricError> {
+    ///
+    /// The kernel data is optional and the build's own charges are not, so
+    /// it is held only while `beside` (the bytes the build still charges
+    /// after this call: the pair digest's densities and accumulators) also
+    /// fits what the pool has free beside it. Otherwise the data is refused
+    /// (and a cached copy dropped, releasing its charge), so the walk runs
+    /// libint in the room the data held. Without that, a pool that held the
+    /// data refused the build itself while a SMALLER pool, too small for the
+    /// data, ran it: water/cc-pVDZ RHF, digest refused at a pool of 9/64 of
+    /// the DF tensor while 7/64 ran (`tests/df_guess_memory.rs`,
+    /// `admission_is_monotone_in_the_pool_size`).
+    pub(crate) fn kernel_basis(
+        &self,
+        precision: f64,
+        beside: usize,
+    ) -> Result<Arc<GcKernelBasis>, FerricError> {
         let key = precision.to_bits();
         let lock = || {
             self.kernel
                 .lock()
                 .map_err(|_| FerricError::General("gc kernel: cache lock poisoned".into()))
         };
-        if let Some((k, b, _)) = lock()?.as_ref() {
-            if *k == key {
-                return Ok(b.clone());
+        {
+            let mut g = lock()?;
+            if let Some((k, b, _)) = g.as_ref() {
+                if *k == key {
+                    let b = b.clone();
+                    return match room_beside_kernel(beside) {
+                        Ok(()) => Ok(b),
+                        Err(e) => {
+                            *g = None;
+                            Err(e)
+                        }
+                    };
+                }
             }
         }
         let t0 = std::time::Instant::now();
@@ -363,6 +388,9 @@ impl RotatedJk {
             &format!("direct J/K gc kernel pair data (n={})", self.basis.nbasis()),
             built.bytes(),
         )?;
+        // Checked while the data's charge is held; on refusal `charge`
+        // drops and nothing is cached.
+        room_beside_kernel(beside)?;
         let mut g = lock()?;
         if let Some((k, b, _)) = g.as_ref() {
             if *k == key {
@@ -385,27 +413,26 @@ impl RotatedJk {
     /// [`RotatedJk::charge`] agreed across the MPI ranks of `ctx`: the
     /// rotated walk reduces its partial matrices across the ranks, so a rank
     /// whose reservation fails must not leave the others waiting in that
-    /// reduction. Every rank reserves, then all vote (a min all-reduce, as
-    /// `df_k`'s Cholesky vote); unless every rank succeeded, every rank
-    /// returns an error (its own, or one naming another rank) before any
-    /// collective of the build. A no-op vote at one rank or without `mpi`.
+    /// reduction. Every rank reserves, then all vote; unless every rank
+    /// succeeded, every rank returns an error (its own, or one naming
+    /// another rank) before any other collective of the build. It is the
+    /// rotated build's FIRST vote and is tagged as the unrotated build's
+    /// first vote is ([`crate::rank_agree::stage::JK_DIGEST`]), so a rank
+    /// that failed before it knew which build it runs
+    /// ([`fail_first_vote`]) still pairs with it. `prior` is the caller's
+    /// rank-local steps since its last collective, settled in the same vote.
+    /// A no-op vote at one rank or without `mpi`.
     pub(crate) fn charge_collective(
         &self,
         ctx: &ferric_core::parallel::ParallelContext,
+        prior: Result<(), FerricError>,
         count: usize,
     ) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
-        let local = self.charge(count);
-        if all_ranks_agree(ctx, local.is_ok()) {
-            return local;
-        }
-        match local {
-            Err(e) => Err(e),
-            Ok(_) => Err(FerricError::General(
-                "direct J/K contraction-rotation buffers: the reservation failed on another MPI \
-                 rank, so no rank runs the rotated build"
-                    .into(),
-            )),
-        }
+        crate::rank_agree::agree_ok(
+            ctx,
+            prior.and_then(|()| self.charge(count)),
+            crate::rank_agree::stage::JK_DIGEST,
+        )
     }
 
     /// The `D'` and `X'` buffers of a rotated build (`count · n²` doubles),
@@ -422,44 +449,43 @@ impl RotatedJk {
     }
 }
 
+/// Whether the pool still has `beside` bytes free (a reservation made and
+/// released at once): the build's own charges, checked while the optional
+/// kernel data is held ([`RotatedJk::kernel_basis`]).
+fn room_beside_kernel(beside: usize) -> Result<(), FerricError> {
+    ferric_core::memory::pool::reserve_global(
+        "direct J/K pair-digest charges beside the gc kernel data",
+        beside,
+    )
+    .map(drop)
+}
+
 /// `bytes` charged to the memory pool under `label` while the guard lives,
-/// on every MPI rank or on none: a rank whose reservation failed makes the
-/// others fail too, so no rank enters a build's collectives alone.
+/// on every MPI rank or on none: a rank whose reservation (or whose `prior`
+/// rank-local step) failed makes the others fail too, so no rank enters a
+/// build's collectives alone. One vote tagged `label`.
 pub(crate) fn reserve_collective(
     ctx: &ferric_core::parallel::ParallelContext,
+    prior: Result<(), FerricError>,
     label: &str,
     bytes: usize,
 ) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
-    let local = ferric_core::memory::pool::reserve_global(label, bytes);
-    if all_ranks_agree(ctx, local.is_ok()) {
-        return local;
-    }
-    match local {
-        Err(e) => Err(e),
-        Ok(_) => Err(FerricError::General(format!(
-            "{label}: the reservation failed on another MPI rank, so no rank runs the build"
-        ))),
-    }
+    let local = prior.and_then(|()| ferric_core::memory::pool::reserve_global(label, bytes));
+    crate::rank_agree::agree_ok(ctx, local, label)
 }
 
-/// Whether `local` holds on every MPI rank of `ctx` (a min all-reduce;
-/// `local` itself at one rank or without the `mpi` feature).
-pub(crate) fn all_ranks_agree(ctx: &ferric_core::parallel::ParallelContext, local: bool) -> bool {
-    #[cfg(feature = "mpi")]
-    if let Some(world) = ctx.world() {
-        use mpi::traits::CommunicatorCollectives;
-        let mine = [i32::from(local)];
-        let mut all = [0i32];
-        world.all_reduce_into(
-            &mine[..],
-            &mut all[..],
-            mpi::collective::SystemOperation::min(),
-        );
-        return all[0] == 1;
+/// The error of a four-centre build whose rank-local steps failed on this
+/// rank before its first vote: the rank still casts that vote (as failed),
+/// so the others, at the same vote whichever path they took (the rotated
+/// build's charge or the digest; one tag), fail with it.
+pub(crate) fn fail_first_vote(
+    ctx: &ferric_core::parallel::ParallelContext,
+    e: FerricError,
+) -> FerricError {
+    match crate::rank_agree::agree_ok::<()>(ctx, Err(e), crate::rank_agree::stage::JK_DIGEST) {
+        Err(e) => e,
+        Ok(()) => unreachable!("a failed vote is an error"),
     }
-    #[cfg(not(feature = "mpi"))]
-    let _ = ctx;
-    local
 }
 
 /// The contraction rotation cache of one [`SchwarzBounds`] (its `gc`
@@ -952,7 +978,7 @@ mod tests {
             assert_eq!(kb.precision().to_bits(), want.to_bits());
             kb.clone()
         };
-        assert!(Arc::ptr_eq(&first, &r.kernel_basis(want).unwrap()));
+        assert!(Arc::ptr_eq(&first, &r.kernel_basis(want, 0).unwrap()));
     }
 
     #[test]

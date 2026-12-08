@@ -112,9 +112,17 @@ fn fixture(xyz_path: Option<&str>, obs_name: &str) -> Fixture {
     }
 }
 
-/// water/STO-3G (+ cc-pVDZ-RI for MP3): nbas 7, nocc 5, nvir 2.
+/// water/STO-3G: nbas 7, nocc 5, nvir 2.
 fn water() -> Fixture {
     fixture(Some("../../testdata/molecules/water.xyz"), "sto-3g")
+}
+
+/// methane/STO-3G (+ cc-pVDZ-RI, naux 112): nbas 9, nocc 5, nvir 4. The MP3
+/// amplitude stage dominates here; at water/STO-3G the 3A² metric stage
+/// overtook it once the AO tensor stopped being charged under the 4-index
+/// stages.
+fn methane() -> Fixture {
+    fixture(Some("../../testdata/molecules/methane.xyz"), "sto-3g")
 }
 
 /// H2/cc-pVDZ (+ cc-pVDZ-RI): nbas 10, nocc 1, nvir 9.
@@ -145,11 +153,12 @@ impl Fixture {
         canonical_mp2(&self.mol, &self.obs, Operator::coulomb(), &self.rhf, 0)
     }
 
-    /// Everything MP3 holds for the whole 4-index phase: coefficients, the
-    /// metric pair, the AO 3-index tensor and the four dressed RI blocks.
+    /// Everything MP3 holds for the whole 4-index phase: coefficients and
+    /// the four dressed RI blocks (the AO 3-index tensor and the metric
+    /// factor are dropped before the first 4-index block).
     fn mp3_held(&self) -> usize {
         let (a, n, o, v) = (self.naux(), self.nbas(), self.nocc(), self.nvir());
-        n * (o + v) + 2 * a * a + a * (n * n + 2 * o * v + o * o + v * v)
+        n * (o + v) + a * (2 * o * v + o * o + v * v)
     }
     /// MP3 with the amplitude stage dominant: V⁴ + O⁴ + 4·O²V² spin-orbital.
     fn mp3_amplitude_peak(&self) -> usize {
@@ -273,12 +282,12 @@ fn mp3_ample_pool_does_not_move_the_energy_one_bit() {
     );
 }
 
-/// water/STO-3G: the amplitude stage (V⁴ + O⁴ + 4·O²V²) is the peak. The old
+/// methane/STO-3G: the amplitude stage (V⁴ + O⁴ + 4·O²V²) is the peak. The old
 /// pool charge (5·O²V²) and ceiling (2·V⁴) both sat far below it.
 #[test]
 fn mp3_high_water_is_exactly_the_amplitude_stage_peak() {
     let _s = CleanSlot::acquire();
-    let f = water();
+    let f = methane();
     let (out, outstanding, peak) = high_water(|| f.run_mp3(None));
     out.expect("ample pool");
     assert_eq!(outstanding, 0, "a reservation outlived the call");
@@ -307,7 +316,7 @@ fn mp3_high_water_is_exactly_the_vvvv_stage_peak() {
 #[test]
 fn mp3_pool_admits_at_its_peak_and_refuses_one_byte_under() {
     let _s = CleanSlot::acquire();
-    let f = water();
+    let f = methane();
     let peak = f.mp3_amplitude_peak();
     with_room(peak, || f.run_mp3(None)).expect("room for exactly the peak must admit");
     let err = match with_room(peak - 1, || f.run_mp3(None)) {
@@ -320,7 +329,7 @@ fn mp3_pool_admits_at_its_peak_and_refuses_one_byte_under() {
 #[test]
 fn mp3_ceiling_admits_at_its_peak_and_refuses_one_byte_under() {
     let _s = CleanSlot::acquire();
-    let f = water();
+    let f = methane();
     let peak = f.mp3_amplitude_peak();
     f.run_mp3(Some(peak))
         .expect("a ceiling of exactly the peak must admit");

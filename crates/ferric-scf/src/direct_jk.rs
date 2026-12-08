@@ -371,7 +371,7 @@ impl<'a> DirectJK<'a> {
         incremental: bool,
     ) -> Result<usize, FerricError> {
         let [d_total, d_a, d_b] = d;
-        crate::quartet_scatter::check_nbf_shapes(
+        let shapes = crate::quartet_scatter::check_nbf_shapes(
             "DirectJK::build_uhf",
             self.prep.nbasis(),
             &[
@@ -382,13 +382,11 @@ impl<'a> DirectJK<'a> {
                 ("k_a", k_a.dim()),
                 ("k_b", k_b.dim()),
             ],
-        )?;
-        self.ctx.check_interrupted()?;
-        if let Some(store) = crate::incore_jk::store_for(self.bounds, self.prep)? {
+        );
+        if let Some(store) = self.pre_walk(shapes)? {
             store.add_uhf(d_total, d_a, d_b, j, k_a, k_b)?;
             return Ok(store.quartets());
         }
-        self.resolve_gc()?;
         let reference = self.sym_ref.take();
         let mut scales = None;
         let sym = sym_scale(incremental, reference.as_deref());
@@ -471,17 +469,15 @@ impl<'a> DirectJK<'a> {
         k: &mut Array2<f64>,
         incremental: bool,
     ) -> Result<usize, FerricError> {
-        crate::quartet_scatter::check_nbf_shapes(
+        let shapes = crate::quartet_scatter::check_nbf_shapes(
             "DirectJK::build",
             self.prep.nbasis(),
             &[("d", d.dim()), ("j", j.dim()), ("k", k.dim())],
-        )?;
-        self.ctx.check_interrupted()?;
-        if let Some(store) = crate::incore_jk::store_for(self.bounds, self.prep)? {
+        );
+        if let Some(store) = self.pre_walk(shapes)? {
             store.add_jk(d, j, k)?;
             return Ok(store.quartets());
         }
-        self.resolve_gc()?;
         let reference = self.sym_ref.take();
         let mut scales = None;
         let sym = sym_scale(incremental, reference.as_deref());
@@ -497,6 +493,28 @@ impl<'a> DirectJK<'a> {
         };
         self.sym_ref = next_sym_ref(incremental, computed.is_ok(), reference, scales);
         computed
+    }
+
+    /// The rank-local steps before a build's first vote: `shapes` (the
+    /// caller's check), the interrupt check, the in-core store lookup and
+    /// the rotation. A failure among them is cast in the build's first vote
+    /// ([`gc_rotation::fail_first_vote`]) before it is returned, so the
+    /// other ranks fail there with this one. `Some` is the in-core store,
+    /// whose replicated build issues no collective.
+    fn pre_walk(
+        &mut self,
+        shapes: Result<(), FerricError>,
+    ) -> Result<Option<std::sync::Arc<crate::incore_jk::IncoreEri>>, FerricError> {
+        let store = shapes
+            .and_then(|()| self.ctx.check_interrupted())
+            .and_then(|()| crate::incore_jk::store_for(self.bounds, self.prep));
+        let pre = match store {
+            Ok(Some(s)) => return Ok(Some(s)),
+            Ok(None) => self.resolve_gc(),
+            Err(e) => Err(e),
+        };
+        pre.map(|()| None)
+            .map_err(|e| gc_rotation::fail_first_vote(self.ctx, e))
     }
 
     /// Whether the resolved rotation is active.
@@ -520,7 +538,7 @@ impl<'a> DirectJK<'a> {
         };
         let r: &RotatedJk = r;
         let n = r.basis.nbasis();
-        let _charge = r.charge_collective(ctx, ds.len() + outs.len())?;
+        let _charge = r.charge_collective(ctx, Ok(()), ds.len() + outs.len())?;
         let t0 = std::time::Instant::now();
         let dr: Vec<Array2<f64>> = ds.iter().map(|d| r.forward(d)).collect();
         let t_fwd = t0.elapsed().as_secs_f64();
@@ -613,10 +631,13 @@ impl Walk<'_> {
     /// The shared-primitive kernel this build runs ([`gc_kernel`]): on a
     /// rotated walk with the pair digest and the Coulomb operator, when the
     /// bounds' setting (agreed across the MPI ranks) is `auto`; `None`
-    /// otherwise.
+    /// otherwise. `beside` is what the build still charges after this (the
+    /// pair digest's `PairSpec::charged_bytes`): the optional kernel data
+    /// is admitted only with room for it (`RotatedJk::kernel_basis`).
     fn kernel(
         &self,
         digest: JkDigest,
+        beside: usize,
     ) -> Result<Option<std::sync::Arc<ferric_integrals::gc_kernel::GcKernelBasis>>, FerricError>
     {
         let Some(r) = self.rot else {
@@ -634,8 +655,8 @@ impl Walk<'_> {
         // reservation is refused runs libint, and so does every other rank
         // (the kernel changes the work list and its striping, which the
         // ranks must share).
-        let kb = r.kernel_basis(ferric_integrals::engine_pool::eri_precision());
-        if !gc_rotation::all_ranks_agree(self.ctx, kb.is_ok()) {
+        let kb = r.kernel_basis(ferric_integrals::engine_pool::eri_precision(), beside);
+        if !self.ctx.all_true(kb.is_ok(), "gc kernel: the kernel data") {
             eprintln!(
                 "note: direct J/K gc kernel off for this build: {}",
                 match &kb {
@@ -656,12 +677,11 @@ impl Walk<'_> {
     }
 
     /// The screened canonical bra-pair work list for a given shell-blocked
-    /// density-max table, plus the lazily-constructed engine pool.
+    /// density-max table (the engine pool is [`Self::ensure_pool`]'s).
     ///
     /// Factored out of [`build`](Self::build) / [`build_uhf`](Self::build_uhf)
     /// because both need the IDENTICAL list construction: the `bra_thresh`
-    /// pre-filter, the MPI rank striping, and the one-engine-per-rayon-thread
-    /// pool hoist. Keeping it in one place is what makes the open-shell path
+    /// pre-filter and the MPI rank striping. Keeping it in one place is what makes the open-shell path
     /// screen exactly as tightly as the closed-shell one instead of drifting.
     ///
     /// With the shared-primitive kernel `kernel`, the list is in its
@@ -673,24 +693,13 @@ impl Walk<'_> {
         &mut self,
         d_max_shell: &ndarray::Array2<f64>,
         kernel: Option<&ferric_integrals::gc_kernel::GcKernelBasis>,
-    ) -> Result<(Vec<(usize, usize)>, gc_kernel::Partition), FerricError> {
-        let nsh = self.prep.nshells();
+    ) -> (Vec<(usize, usize)>, gc_kernel::Partition) {
         let max_d = d_max_shell.iter().cloned().fold(0.0f64, f64::max);
-        let max_q: f64 = self.bounds.q.iter().cloned().fold(0.0f64, f64::max);
-        let bra_thresh = if max_q > 0.0 {
-            self.thresh / (max_q * max_d.max(1e-30))
-        } else {
-            self.thresh
-        };
-        let q_table = &self.bounds.q;
-        let mut shell_pairs: Vec<(usize, usize)> = Vec::new();
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                if q_table[(s1, s2)] > bra_thresh {
-                    shell_pairs.push((s1, s2));
-                }
-            }
-        }
+        let shell_pairs = crate::quartet_scatter::screened_canonical_bra_pairs(
+            &self.bounds.q,
+            max_d,
+            self.thresh,
+        );
         // MPI rank striping (see `ParallelContext::stripe` doc; size == 1
         // keeps the full list unchanged).
         let (shell_pairs, partition) = match kernel {
@@ -702,9 +711,15 @@ impl Walk<'_> {
             Some(kb) => gc_kernel::work_list(self.ctx, &shell_pairs, kb),
         };
 
-        // One engine per rayon thread (see engine_pool): constructing it in the
-        // fold init below would fire once per work-chunk and storm the global
-        // libint2 ctor mutex (catastrophic for heavy-element bases).
+        (shell_pairs, partition)
+    }
+
+    /// The one-engine-per-rayon-thread pool (see engine_pool), built at the
+    /// first walk: constructing it in the fold init would fire once per
+    /// work-chunk and storm the global libint2 ctor mutex (catastrophic for
+    /// heavy-element bases). Rank-local and fallible, so its outcome is
+    /// settled in the walk's first vote (the digest's).
+    fn ensure_pool(&mut self) -> Result<(), FerricError> {
         if self.pool.is_none() {
             *self.pool = Some(crate::engine_pool::EnginePool::new(
                 self.bounds.op,
@@ -712,7 +727,14 @@ impl Walk<'_> {
                 ferric_integrals::engine_pool::eri_precision(),
             )?);
         }
-        Ok((shell_pairs, partition))
+        Ok(())
+    }
+
+    /// The walk's first vote: the J/K digest, settling the engine pool's
+    /// build with it.
+    fn agreed_digest(&mut self) -> Result<JkDigest, FerricError> {
+        let pool = self.ensure_pool();
+        self.bounds.digest.mode_collective(self.ctx, pool)
     }
 
     /// The open-shell walk. `sym` is the pair digest's symmetry scale;
@@ -739,9 +761,11 @@ impl Walk<'_> {
         let computed_quartets = AtomicUsize::new(0);
 
         let d_max_shell = build_d_max_shell_spin_sum(self.prep, d_a, d_b);
-        let digest = self.bounds.digest.mode_collective(self.ctx)?;
-        let kernel = self.kernel(digest)?;
-        let (shell_pairs, partition) = self.screened_bra_pairs(&d_max_shell, kernel.as_deref())?;
+        let digest = self.agreed_digest()?;
+        let spec = (digest == JkDigest::Pair)
+            .then(|| PairSpec::uhf(self.prep.nbasis(), dims, d_total, d_a, d_b, sym));
+        let kernel = self.kernel(digest, spec.as_ref().map_or(0, PairSpec::charged_bytes))?;
+        let (shell_pairs, partition) = self.screened_bra_pairs(&d_max_shell, kernel.as_deref());
 
         let q_table = &self.bounds.q;
         // CSB `M` table when `[scf] screening = "csb"` selected it; `None`
@@ -791,7 +815,7 @@ impl Walk<'_> {
             }
             computed_quartets.fetch_add(local_count, Ordering::Relaxed);
         };
-        let (mut total_j, mut total_k_a, mut total_k_b) = match digest {
+        let built = match digest {
             JkDigest::Legacy => {
                 let mut total_j = Array2::<f64>::zeros((nbf, nbf));
                 let mut total_k_a = Array2::<f64>::zeros((nbf, nbf));
@@ -811,24 +835,27 @@ impl Walk<'_> {
                             _ => unreachable!("DirectJK::build_uhf's legacy walk uses JkMode::Uhf"),
                         }
                     },
-                )?;
-                (total_j, total_k_a, total_k_b)
+                )
+                .map(|()| [total_j, total_k_a, total_k_b])
             }
             JkDigest::Pair => {
-                let mut spec = PairSpec::uhf(nbf, dims, d_total, d_a, d_b, sym)
+                let mut spec = spec
+                    .expect("planned for the pair digest")
                     .with_gc_kernel(kernel.as_deref());
-                let out = spec.sum_groups(self.ctx, n_groups, band_bytes, None, run)?;
-                *scales = Some(spec.scales());
-                self.probe_kernel(digest, spec.kernel_counts());
-                let [k_a, k_b]: [Array2<f64>; 2] = out
-                    .k
-                    .try_into()
-                    .unwrap_or_else(|_| unreachable!("two spin K matrices"));
-                (
-                    out.j.expect("the open-shell pair digest builds J"),
-                    k_a,
-                    k_b,
-                )
+                spec.sum_groups(self.ctx, n_groups, band_bytes, None, run)
+                    .map(|out| {
+                        *scales = Some(spec.scales());
+                        self.probe_kernel(digest, spec.kernel_counts());
+                        let [k_a, k_b]: [Array2<f64>; 2] = out
+                            .k
+                            .try_into()
+                            .unwrap_or_else(|_| unreachable!("two spin K matrices"));
+                        [
+                            out.j.expect("the open-shell pair digest builds J"),
+                            k_a,
+                            k_b,
+                        ]
+                    })
             }
         };
 
@@ -838,9 +865,13 @@ impl Walk<'_> {
         // iteration's already-global J/K — identical on every rank, so an output-
         // buffer Allreduce would multiply them by the world size every iteration.
         // See `reduce::reduce_partial_across_ranks` for the measured failure.
-        crate::reduce::reduce_partial_across_ranks(self.ctx, &mut total_j);
-        crate::reduce::reduce_partial_across_ranks(self.ctx, &mut total_k_a);
-        crate::reduce::reduce_partial_across_ranks(self.ctx, &mut total_k_b);
+        // The walk's outcome since the last vote is settled in the first.
+        let [total_j, total_k_a, total_k_b] = crate::reduce::reduce_partials_across_ranks(
+            self.ctx,
+            built,
+            (nbf, nbf),
+            crate::rank_agree::stage::DIRECT_JK,
+        )?;
 
         *j += &total_j;
         *k_a += &total_k_a;
@@ -885,9 +916,11 @@ impl Walk<'_> {
         // uses with this reduction, and moves the screening work onto the
         // rayon workers. Shared verbatim with `build_uhf` via
         // `screened_bra_pairs` (which also hoists the engine pool).
-        let digest = self.bounds.digest.mode_collective(self.ctx)?;
-        let kernel = self.kernel(digest)?;
-        let (shell_pairs, partition) = self.screened_bra_pairs(&d_max_shell, kernel.as_deref())?;
+        let digest = self.agreed_digest()?;
+        let spec = (digest == JkDigest::Pair)
+            .then(|| PairSpec::both(self.prep.nbasis(), self.prep.shell_dims(), d, sym));
+        let kernel = self.kernel(digest, spec.as_ref().map_or(0, PairSpec::charged_bytes))?;
+        let (shell_pairs, partition) = self.screened_bra_pairs(&d_max_shell, kernel.as_deref());
 
         let q_table = &self.bounds.q;
         // CSB `M` table when `[scf] screening = "csb"` selected it; `None`
@@ -947,7 +980,7 @@ impl Walk<'_> {
         let mut band_times = crate::reduce::StreamTimes::default();
         let mut pair_report = None;
         let mut kernel_counts = None;
-        let (mut total_j, mut total_k) = match digest {
+        let built = match digest {
             JkDigest::Legacy => {
                 let mut total_j = Array2::<f64>::zeros((nbf, nbf));
                 let mut total_k = Array2::<f64>::zeros((nbf, nbf));
@@ -968,15 +1001,16 @@ impl Walk<'_> {
                         }
                     },
                     profile.as_ref().map(|_| &mut band_times),
-                )?;
-                (total_j, total_k)
+                )
+                .map(|()| [total_j, total_k])
             }
             JkDigest::Pair => {
                 // Half partials summed in group order, then `finish` (linear,
                 // so it commutes with the rank reduction below).
-                let mut spec = PairSpec::both(nbf, prep.shell_dims(), d, sym)
+                let mut spec = spec
+                    .expect("planned for the pair digest")
                     .with_gc_kernel(kernel.as_deref());
-                let mut out = spec.sum_groups(
+                spec.sum_groups(
                     self.ctx,
                     n_groups,
                     band_bytes,
@@ -986,14 +1020,16 @@ impl Walk<'_> {
                         let n = job.run(pairs, profile.as_ref(), mode);
                         computed_quartets.fetch_add(n, Ordering::Relaxed);
                     },
-                )?;
-                *scales = Some(spec.scales());
-                kernel_counts = Some(spec.kernel_counts());
-                self.probe_kernel(digest, spec.kernel_counts());
-                let k = out.k.pop().expect("the J+K pair digest builds K");
-                let j = out.j.take().expect("the J+K pair digest builds J");
-                pair_report = Some(out);
-                (j, k)
+                )
+                .map(|mut out| {
+                    *scales = Some(spec.scales());
+                    kernel_counts = Some(spec.kernel_counts());
+                    self.probe_kernel(digest, spec.kernel_counts());
+                    let k = out.k.pop().expect("the J+K pair digest builds K");
+                    let j = out.j.take().expect("the J+K pair digest builds J");
+                    pair_report = Some(out);
+                    [j, k]
+                })
             }
         };
 
@@ -1001,9 +1037,14 @@ impl Walk<'_> {
         // round. `build_incremental` delegates here with `j`/`k` already holding
         // the previous iteration's global `J(D_last)`/`K(D_last)`, so Allreducing
         // the output buffers would return `N·J(D_last) + Σ_r ΔJ_r`. See
-        // `reduce::reduce_partial_across_ranks`.
-        crate::reduce::reduce_partial_across_ranks(self.ctx, &mut total_j);
-        crate::reduce::reduce_partial_across_ranks(self.ctx, &mut total_k);
+        // `reduce::reduce_partial_across_ranks`. The walk's outcome since the
+        // last vote is settled in the first reduction.
+        let [total_j, total_k] = crate::reduce::reduce_partials_across_ranks(
+            self.ctx,
+            built,
+            (nbf, nbf),
+            crate::rank_agree::stage::DIRECT_JK,
+        )?;
 
         *j += &total_j;
         *k += &total_k;

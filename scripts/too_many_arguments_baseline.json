@@ -2,7 +2,7 @@
   "_comment": "Item-level #[allow(clippy::too_many_arguments)] per crate. Only ever lowered: scripts/too_many_arguments_ratchet.py --update-baseline.",
   "crates": {
     "benchmarks": 3,
-    "ferric-cc": 11,
+    "ferric-cc": 9,
     "ferric-cli": 22,
     "ferric-core": 3,
     "ferric-dft": 39,
