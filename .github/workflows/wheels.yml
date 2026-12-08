@@ -2397,6 +2397,8 @@ jobs:
           sparse-checkout: |
             pyproject.toml
             scripts/release-check.py
+            scripts/release_notes.py
+            CHANGELOG.md
           sparse-checkout-cone-mode: false
 
       # `wheels-cp*`: the Linux PyPI set only (wheels-cp310-abi3). It does NOT
