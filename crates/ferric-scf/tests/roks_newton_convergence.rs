@@ -129,7 +129,7 @@ fn run_tol(
 }
 
 /// Run DIIS and every second-order mode; assert each converges to the DIIS
-/// energy within 1e-7 Ha in ≤ DIIS iterations, and that it took HVPs.
+/// energy within `energy_bar` in ≤ DIIS iterations, and that it took HVPs.
 ///
 /// `ah_hvps_before_tuning` is the AH HVP count this system measured with the
 /// Davidson set up for many roots (n_seed 8, n_block 6; module doc). AH must
@@ -142,6 +142,7 @@ fn check(
     xc: &str,
     fitted: bool,
     ah_hvps_before_tuning: usize,
+    energy_bar: f64,
 ) {
     let diis = run(xyz, basis_name, xc, fitted, Mode::Diis);
     let e_ref = diis
@@ -165,9 +166,9 @@ fn check(
         if r.hvps == 0 {
             failures.push(format!("{label} {mode:?}: no ROHF HVP was made (vacuous)"));
         }
-        if (e - e_ref).abs() > 1e-7 {
+        if (e - e_ref).abs() > energy_bar {
             failures.push(format!(
-                "{label} {mode:?}: |E - E_DIIS| = {:.3e} > 1e-7",
+                "{label} {mode:?}: |E - E_DIIS| = {:.3e} > {energy_bar:.0e}",
                 (e - e_ref).abs()
             ));
         }
@@ -189,53 +190,57 @@ fn check(
 
 #[test]
 fn nh2_631g_pbe_second_order_matches_diis() {
-    check("NH2/6-31G PBE", NH2, "6-31g", "PBE", false, 66);
+    check("NH2/6-31G PBE", NH2, "6-31g", "PBE", false, 66, 1e-7);
 }
 
 #[test]
 fn nh2_ccpvdz_b3lyp_fitted_second_order_matches_diis() {
-    check("NH2/cc-pVDZ B3LYP", NH2, "cc-pvdz", "B3LYP", true, 81);
+    check("NH2/cc-pVDZ B3LYP", NH2, "cc-pvdz", "B3LYP", true, 81, 1e-7);
 }
 
 #[test]
 fn oh_ccpvdz_b3lyp_fitted_second_order_matches_diis() {
-    check("OH/cc-pVDZ B3LYP", OH, "cc-pvdz", "B3LYP", true, 117);
+    // ²Π OH: which π-hole orientation a run lands in is decided by rounding
+    // ([`GRID_ORIENTATION_BAR`]). MEASURED 2026-12-07 on one build: DIIS
+    // −75.7305239636 / −75.7305253192 / −75.7305255572 and second-order
+    // −75.7305253192 / −75.7305255572, by thread count and process history.
+    check(
+        "OH/cc-pVDZ B3LYP",
+        OH,
+        "cc-pvdz",
+        "B3LYP",
+        true,
+        117,
+        GRID_ORIENTATION_BAR,
+    );
 }
 
-/// How a second-order mode is held against DIIS on a degenerate shell.
-#[derive(Clone, Copy)]
-enum Expect {
-    /// |E − E_DIIS| ≤ 1e-7 Ha in ≤ DIIS iterations. Used ON-axis only, where
-    /// the start (SAD, cylindrically symmetric) and the C∞v geometry give
-    /// DIIS and the second-order modes the same orientation choice. It is
-    /// not strictly pinned: the grid (octahedral Lebedev, Becke weights on
-    /// the axis) leaves E(φ) of the hole angle C4v-symmetric, so axis-aligned
-    /// and diagonal holes are both stationary and differ at the grid
-    /// variance; a box whose last-bit noise tips Newton into the other
-    /// family would fail this bar. Not observed (here or on CI).
-    SameEnergy,
-    /// A hole orientation of the degenerate π shell. Off-axis (1e-5 Å) the
-    /// orientations are degenerate up to the XC grid's rotational variance,
-    /// which #172 measured at up to 3.4e-6 Ha on OH/6-31G
-    /// (`rohf_degenerate_open_shell.rs`), while the displacement itself
-    /// moves E by O(1e-10). which orientation a run lands in is box
-    /// dependent: CI (2026-11-11, head 1ba3ae744) put off-axis Newton and
-    /// soscf on OH and NO in the other one, |ΔE| 1.27e-6 / 5.57e-7, where
-    /// this box matched DIIS. So the energy bar is 1e-5 Ha (3x the variance)
-    /// and nothing is claimed about which orientation any method picks.
-    ///
-    /// Cost is held by an HVP ceiling, not by DIIS's iteration count on the
-    /// same geometry (DIIS may end in the other orientation):
-    /// * Newton / soscf: `(PCG cap 20 + 1) × N`, N the larger of DIIS's
-    ///   iteration counts to the two orientations (the off-axis run and the
-    ///   on-axis run of the same molecule). That is a run taking no more
-    ///   Newton steps than DIIS needs for either orientation, every PCG
-    ///   solve at its cap (`solve_rohf` passes cg_max_iter 20; each step
-    ///   makes one more HVP for κ⁰'s residual).
-    /// * AH: the HVP count of the many-root AH Davidson (n_seed 8,
-    ///   n_block 6) on the same case, as in `check`.
-    GridDegenerateOrientation { ah_hvps_ceiling: Option<usize> },
-}
+/// Energy bar between two runs on a degenerate π shell. The hole orientations
+/// are degenerate up to the XC grid's rotational variance, which #172 measured
+/// at up to 3.4e-6 Ha on OH/6-31G (`rohf_degenerate_open_shell.rs`); the bar is
+/// 3x that. Which orientation a run lands in is box dependent, on-axis as well
+/// as off-axis: the grid (octahedral Lebedev, Becke weights on the axis) leaves
+/// E(φ) of the hole angle C4v-symmetric, so axis-aligned and diagonal holes are
+/// both stationary. CI (2026-11-11, head 1ba3ae744) put off-axis Newton and
+/// soscf on OH and NO in the other orientation, |ΔE| 1.27e-6 / 5.57e-7. Since
+/// the open-shell guess takes J/K from the SCF's fitted or in-core builders
+/// (0ad566a94) the on-axis start no longer picks one either: on-axis OH Newton
+/// and soscf ended 8.9e-7 from DIIS at 12 threads (2026-12-07). Nothing is
+/// claimed about which orientation any method picks.
+const GRID_ORIENTATION_BAR: f64 = 1e-5;
+
+/// How a second-order mode's cost is held on a degenerate shell: an HVP
+/// ceiling, not DIIS's iteration count on the same geometry (DIIS may end in
+/// the other orientation).
+/// * `None` (Newton / soscf): `(PCG cap 20 + 1) × N`, N the larger of DIIS's
+///   iteration counts to the two orientations (this run and, for an off-axis
+///   case, the on-axis run of the same molecule). That is a run taking no more
+///   Newton steps than DIIS needs for either orientation, every PCG solve at
+///   its cap (`solve_rohf` passes cg_max_iter 20; each step makes one more HVP
+///   for κ⁰'s residual).
+/// * `Some(n)` (AH): the HVP count of the many-root AH Davidson (n_seed 8,
+///   n_block 6) on the same case, as in `check`.
+type HvpCeiling = Option<usize>;
 
 /// HVPs one ROHF Newton step can make: PCG's cap in `solve_rohf` (20) plus
 /// the residual of the diagonal guess κ⁰.
@@ -243,9 +248,8 @@ const MAX_HVPS_PER_NEWTON_STEP: usize = 21;
 
 /// The #172 degenerate open shells (²Π OH, CH and NO, PBE/6-31G, the F6 test
 /// settings energy_conv 1e-10 / density_conv 1e-8). Every listed mode must
-/// converge with ≥ 1 ROHF HVP: on-axis to the DIIS energy in ≤ DIIS
-/// iterations, off-axis to a grid-degenerate hole orientation within the
-/// HVP ceiling ([`Expect`]).
+/// converge with ≥ 1 ROHF HVP to a grid-degenerate hole orientation
+/// ([`GRID_ORIENTATION_BAR`]) within the HVP ceiling ([`HvpCeiling`]).
 ///
 /// MEASURED 2026-11-11 on this box, iterations (HVPs), DIIS / Newton /
 /// soscf / AH:
@@ -285,17 +289,15 @@ const MAX_HVPS_PER_NEWTON_STEP: usize = 21;
 /// tolerance 1e-14 (about 2× the HVPs per step) still passes.
 #[test]
 fn degenerate_pi_open_shells_second_order_match_diis() {
-    use Expect::SameEnergy as Same;
-    let orient = |ah_hvps_ceiling| Expect::GridDegenerateOrientation { ah_hvps_ceiling };
-    let newton = orient(None);
+    let newton: HvpCeiling = None;
     let mut failures = Vec::new();
     // (label, geometry, the on-axis geometry for an off-axis case, modes)
-    let cases: [(&str, &str, Option<&str>, &[(Mode, Expect)]); 4] = [
+    let cases: [(&str, &str, Option<&str>, &[(Mode, HvpCeiling)]); 4] = [
         (
             "OH/6-31G PBE on-axis",
             "2\nOH\nO 0 0 0\nH 0 0 0.97\n",
             None,
-            &[(Mode::Newton, Same), (Mode::Soscf, Same)],
+            &[(Mode::Newton, newton), (Mode::Soscf, newton)],
         ),
         (
             "OH/6-31G PBE off-axis",
@@ -304,7 +306,7 @@ fn degenerate_pi_open_shells_second_order_match_diis() {
             &[
                 (Mode::Newton, newton),
                 (Mode::Soscf, newton),
-                (Mode::Ah, orient(Some(116))),
+                (Mode::Ah, Some(116)),
             ],
         ),
         (
@@ -320,7 +322,7 @@ fn degenerate_pi_open_shells_second_order_match_diis() {
             &[
                 (Mode::Newton, newton),
                 (Mode::Soscf, newton),
-                (Mode::Ah, orient(Some(662))),
+                (Mode::Ah, Some(662)),
             ],
         ),
     ];
@@ -344,7 +346,7 @@ fn degenerate_pi_open_shells_second_order_match_diis() {
             }
             None => diis.iterations,
         };
-        for &(mode, expect) in modes {
+        for &(mode, ah_hvps_ceiling) in modes {
             let r = run_tol(xyz, "6-31g", "PBE", false, mode, tol);
             eprintln!(
                 "{label} {mode:?}: E = {:?}, iters = {} (DIIS {e_ref:.10}, {}), HVPs = {}, AH fallbacks = {}, truncations = {}",
@@ -354,10 +356,7 @@ fn degenerate_pi_open_shells_second_order_match_diis() {
                 failures.push(format!("{label} {mode:?}: not converged"));
                 continue;
             };
-            let bar = match expect {
-                Expect::SameEnergy => 1e-7,
-                Expect::GridDegenerateOrientation { .. } => 1e-5,
-            };
+            let bar = GRID_ORIENTATION_BAR;
             if (e - e_ref).abs() > bar {
                 failures.push(format!(
                     "{label} {mode:?}: |E - E_DIIS| = {:.3e} > {bar:.0e}",
@@ -367,23 +366,12 @@ fn degenerate_pi_open_shells_second_order_match_diis() {
             if r.hvps == 0 {
                 failures.push(format!("{label} {mode:?}: no ROHF HVP (vacuous)"));
             }
-            match expect {
-                Expect::SameEnergy if r.iterations > diis.iterations => {
-                    failures.push(format!(
-                        "{label} {mode:?}: {} iterations > DIIS {}",
-                        r.iterations, diis.iterations
-                    ));
-                }
-                Expect::GridDegenerateOrientation { ah_hvps_ceiling } => {
-                    let ceiling = ah_hvps_ceiling.unwrap_or(MAX_HVPS_PER_NEWTON_STEP * n_steps);
-                    if r.hvps >= ceiling {
-                        failures.push(format!(
-                            "{label} {mode:?}: {} HVPs >= ceiling {ceiling}",
-                            r.hvps
-                        ));
-                    }
-                }
-                _ => {}
+            let ceiling = ah_hvps_ceiling.unwrap_or(MAX_HVPS_PER_NEWTON_STEP * n_steps);
+            if r.hvps >= ceiling {
+                failures.push(format!(
+                    "{label} {mode:?}: {} HVPs >= ceiling {ceiling}",
+                    r.hvps
+                ));
             }
         }
     }
