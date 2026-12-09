@@ -796,6 +796,15 @@ pub(crate) struct PyBseResult {
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
 
+impl PyBseResult {
+    fn label(&self) -> &'static str {
+        match self.method.as_str() {
+            "full" => "BSE (full)",
+            _ => "BSE-TDA",
+        }
+    }
+}
+
 #[pymethods]
 impl PyBseResult {
     #[doc = method_certificate_doc!()]
@@ -845,11 +854,7 @@ impl PyBseResult {
         };
         format!(
             "{}: {} excitations, lowest={} eV, nocc={}, nvir={}",
-            if self.method == "full" {
-                "BSE (full)"
-            } else {
-                "BSE-TDA"
-            },
+            self.label(),
             self.omega.len(),
             lowest_ev,
             self.nocc,

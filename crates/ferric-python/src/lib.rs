@@ -1892,6 +1892,16 @@ fn register_progress(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// The GW / BSE entry points.
+fn add_gw_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(run_gw, m)?)?;
+    m.add_function(wrap_pyfunction!(run_u_gw, m)?)?;
+    m.add_function(wrap_pyfunction!(run_bse_tda, m)?)?;
+    m.add_function(wrap_pyfunction!(run_bse_full, m)?)?;
+    m.add_function(wrap_pyfunction!(run_tdhf_static_polarizability, m)?)?;
+    Ok(())
+}
+
 #[pymodule]
 fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Threading model (see ferric_core::blas_threads): thread stacks large
@@ -2042,11 +2052,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cc::register(m)?;
     m.add_function(wrap_pyfunction!(run_pdep_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_rs_mp2_rpa, m)?)?;
-    m.add_function(wrap_pyfunction!(run_gw, m)?)?;
-    m.add_function(wrap_pyfunction!(run_u_gw, m)?)?;
-    m.add_function(wrap_pyfunction!(run_bse_tda, m)?)?;
-    m.add_function(wrap_pyfunction!(run_bse_full, m)?)?;
-    m.add_function(wrap_pyfunction!(run_tdhf_static_polarizability, m)?)?;
+    add_gw_functions(m)?;
     m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;

@@ -383,6 +383,35 @@ impl PyTddftResult {
 ///     the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
 ///     TddftResult.memory_projected_peak_gb reports what was declared; it is a lower bound on
 ///     the process peak, measured at 1.5 to 3.0 times smaller (see the methods page).
+/// The refusals of `kernel="hartree"` (direct RPA): closed-shell, singlet, no PCM response.
+fn check_hartree_kernel(
+    kernel: ferric_tddft::ResponseKernel,
+    unrestricted: bool,
+    spin: ferric_tddft::ResponseSpin,
+    solvent: bool,
+) -> PyResult<()> {
+    if kernel != ferric_tddft::ResponseKernel::Hartree {
+        return Ok(());
+    }
+    if unrestricted {
+        return Err(crate::errors::input_err(
+            "run_tddft: kernel=\"hartree\" (direct RPA) is closed-shell only; an unrestricted \
+             reference is refused",
+        ));
+    }
+    if spin == ferric_tddft::ResponseSpin::Triplet {
+        return Err(crate::errors::input_err(
+            "run_tddft: kernel=\"hartree\" is a singlet model (a triplet has no Coulomb term)",
+        ));
+    }
+    if solvent {
+        return Err(crate::errors::input_err(
+            "run_tddft: kernel=\"hartree\" is not combined with a PCM response (solvent=)",
+        ));
+    }
+    Ok(())
+}
+
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis, functional=None, n_roots=3, method="tda",
@@ -472,22 +501,7 @@ pub(crate) fn run_tddft(
         }
     };
 
-    if kernel == ResponseKernel::Hartree && unrestricted {
-        return Err(crate::errors::input_err(
-            "run_tddft: kernel=\"hartree\" (direct RPA) is closed-shell only; an unrestricted \
-             reference is refused",
-        ));
-    }
-    if kernel == ResponseKernel::Hartree && spin == ResponseSpin::Triplet {
-        return Err(crate::errors::input_err(
-            "run_tddft: kernel=\"hartree\" is a singlet model (a triplet has no Coulomb term)",
-        ));
-    }
-    if kernel == ResponseKernel::Hartree && solvent.is_some() {
-        return Err(crate::errors::input_err(
-            "run_tddft: kernel=\"hartree\" is not combined with a PCM response (solvent=)",
-        ));
-    }
+    check_hartree_kernel(kernel, unrestricted, spin, solvent.is_some())?;
     if unrestricted && spin == ResponseSpin::Triplet {
         return Err(crate::errors::input_err(
             "run_tddft: spin=\"triplet\" on an unrestricted reference; its spin-conserving \
