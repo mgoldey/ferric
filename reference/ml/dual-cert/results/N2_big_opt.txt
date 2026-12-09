@@ -1,0 +1,9 @@
+N2 x=1.1: n_spin_orb=20 geminals=190 E_FCI=-107.65412250 E_HF=-107.49650056
+  P-only (Y=0) bound -318.556634
+  mu 1e-02 bound -107.84748902 (gap to FCI 193.367 mEh) nit 2500 t=187s
+  mu 3e-03 bound -107.71087085 (gap to FCI 56.748 mEh) nit 2269 t=355s
+  mu 1e-03 bound -107.68403669 (gap to FCI 29.914 mEh) nit 1448 t=452s
+  mu 3e-04 bound -107.67632893 (gap to FCI 22.206 mEh) nit 582 t=492s
+  mu 1e-04 bound -107.67389661 (gap to FCI 19.774 mEh) nit 410 t=519s
+  mu 3e-05 bound -107.67345421 (gap to FCI 19.332 mEh) nit 108 t=528s
+  final certified bound -107.67345421; E_FCI - bound = 19.332 mEh; violation -1.93e-02

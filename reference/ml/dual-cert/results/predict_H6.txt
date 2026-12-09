@@ -1,0 +1,12 @@
+H6: held-out prediction (loss = E_DQG - bound, mEh; GO needs loss <= 0.2*gap + 1 mEh; polish = 5/15 L-BFGS iterations)
+        loo-gp n=  9 loss median   10.020 max   54.909 | median gap 11.86 | GO-frac 0.00 | P->DQG rec. min 0.9776 | polish5 med 10.644 max 21.125 | polish15 med 6.549 max 11.689
+     loo-poly3 n=  9 loss median   47.256 max   90.415 | median gap 11.86 | GO-frac 0.00 | P->DQG rec. min 0.9466 | polish5 med 14.319 max 30.085 | polish15 med 9.963 max 20.044
+     loo-poly4 n=  9 loss median   17.060 max   45.536 | median gap 11.86 | GO-frac 0.00 | P->DQG rec. min 0.9759 | polish5 med 9.351 max 18.159 | polish15 med 8.238 max 13.759
+     loo-poly5 n=  9 loss median   13.220 max   41.041 | median gap 11.86 | GO-frac 0.00 | P->DQG rec. min 0.9773 | polish5 med 8.630 max 19.744 | polish15 med 7.902 max 14.604
+    sparse4-gp n=  7 loss median   50.998 max  114.202 | median gap 11.86 | GO-frac 0.00 | P->DQG rec. min 0.9533 | polish5 med 14.349 max 27.564 | polish15 med 10.580 max 17.102
+  sparse4-poly n=  7 loss median   50.093 max  101.204 | median gap 11.86 | GO-frac 0.00 | P->DQG rec. min 0.9587 | polish5 med 17.686 max 25.179 | polish15 med 10.705 max 17.205
+    sparse6-gp n=  5 loss median   13.729 max   63.577 | median gap 11.86 | GO-frac 0.00 | P->DQG rec. min 0.9740 | polish5 med 8.743 max 14.295 | polish15 med 6.911 max 12.764
+  sparse6-poly n=  5 loss median    8.508 max   58.026 | median gap 11.86 | GO-frac 0.00 | P->DQG rec. min 0.9763 | polish5 med 10.382 max 19.083 | polish15 med 7.182 max 13.003
+    sparse9-gp n=  2 loss median    8.145 max   11.563 | median gap 11.55 | GO-frac 0.00 | P->DQG rec. min 0.9935 | polish5 med 11.031 max 13.165 | polish15 med 7.477 max 8.986
+  sparse9-poly n=  2 loss median    6.405 max    7.612 | median gap 11.55 | GO-frac 0.00 | P->DQG rec. min 0.9965 | polish5 med 9.405 max 12.978 | polish15 med 6.799 max 9.318
+max violation (bound - E_FCI) [Eh]: -0.011789444017785033

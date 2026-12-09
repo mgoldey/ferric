@@ -1,0 +1,5 @@
+gamma contraction err 1.1102230246251565e-16
+Q formula err 2.220446049250313e-16
+G formula err 1.1102230246251565e-16
+energy err 3.552713678800501e-15
+Lagrangian identity err 5.684341886080802e-14
