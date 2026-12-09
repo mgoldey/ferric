@@ -356,3 +356,51 @@ Carried to aTZ:
 An arm with b* on the grid edge at aDZ is still carried if selected by rule 1,
 and reported as NOT FITTED at aDZ. The aDZ fit itself is a screening result:
 no aDZ b* is quoted as a parameter.
+
+# Addendum G (pre-registered 2026-12-09; no A24 or S22 interaction energy has been computed or read)
+
+State at writing: `results/a24_adz.json` holds raw fragment energies for A24
+#1-#6 only; no interaction energy, RMSD or b* has been computed from it.
+S22 has no energies at all.
+
+## Why
+At aDZ, the error against CCSD(T)/CBS mixes MP2-V's method error with aDZ
+basis incompleteness and residual BSSE, so an aDZ arm ranking against CBS
+partly ranks how well each arm absorbs basis error. A same-basis reference
+(CCSD(T)/aug-cc-pVDZ, frozen core, CP for the CP fit and non-CP for the
+non-CP fit) largely cancels the basis error and ranks arms on method error.
+
+## Change
+The aDZ SCREENING (Addendum F arm selection, rule 2) ranks arms by A24 aDZ
+CP RMSD against same-basis CCSD(T)/aDZ CP, IF an accepted table (below)
+exists when the A24 aDZ analysis starts. Otherwise it ranks against
+CCSD(T)/CBS exactly as Addendum F registered. The table is accepted or
+rejected before any MP2-V interaction energy is computed, and whichever
+reference is in force at that moment is final for the screening. Both
+rankings are reported; only the one in force selects arms.
+Unchanged: the aTZ fit, every b* quoted as a parameter, the S22 hold-out
+scoring and the falsification criteria all stay against CCSD(T)/CBS (the
+published MP2-V convention: aTZ, CBS reference). No aDZ b* is quoted.
+
+## Source and acceptance
+Preferred source: Burns, Marshall, Sherrill, JCTC 10, 49 (2014), SI
+(A24 and S22B, CP and non-CP, published geometries). Stored as
+`reference/ccsdt_adz.json` with a PROVENANCE note (file, table, page,
+units, frozen-core and DF/conventional convention as stated by the source).
+Accepted only if ALL hold:
+1. Geometries are the A24 / S22 geometries in `sets.json` (check: the
+   source's HF/aDZ or MP2/aDZ interaction energy, where given, matches
+   ferric's to 0.02 kcal/mol on at least 3 systems).
+2. Frozen core, with Ar treated as [Ne] core (A24 #20, #21); a different
+   Ar convention excludes #20/#21 from the same-basis ranking rather than
+   rejecting the table.
+3. Both CP and non-CP values exist for every system used.
+4. Anchor: ferric `run_ccsd_t` / aug-cc-pVDZ, frozen core, on A24 #2
+   (water dimer), CP and non-CP, agrees with the table to 0.01 kcal/mol.
+   Disagreement beyond that rejects the table (reported, not adjusted).
+
+## Rejected source (recorded so it is not revisited)
+arXiv 2609.13018 (transcorrelated A24): its arXiv source carries no
+supplementary data (only MAE tables), and its CCSD(T)/aVDZ values are
+all-electron and CP-only. All-electron fails condition 2 and CP-only fails
+condition 3, so it is not used even if its SI is obtained.
