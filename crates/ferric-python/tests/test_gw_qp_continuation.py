@@ -91,3 +91,24 @@ def test_zero_evaluation_cap_is_an_error(runs):
     mol, bs, aux, _ = runs
     with pytest.raises(ValueError, match="contour_max_w_evals"):
         ferric.run_gw(mol, bs, aux, qp_mos=QP_MOS, n_quad=40, contour_max_w_evals=0)
+
+
+def test_bad_option_is_rejected_before_the_reference_runs(runs, tmp_path):
+    # An invalid option must fail before the SCF, so no reference file is written.
+    mol, bs, aux, _ = runs
+    ref = tmp_path / "ref.bin"
+    with pytest.raises(ValueError, match="qp_continuation"):
+        ferric.run_gw(mol, bs, aux, qp_continuation="nope", save_reference=str(ref))
+    assert not ref.exists()
+
+
+@pytest.mark.parametrize("fn", ["run_gw", "run_u_gw"])
+def test_continuation_options_are_keyword_only(fn):
+    # Appending them as keyword-only keeps every pre-existing positional slot.
+    import inspect
+
+    params = inspect.signature(getattr(ferric, fn)).parameters
+    for name in ("qp_continuation", "contour_max_w_evals"):
+        assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
+    assert list(params)[-2:] == ["qp_continuation", "contour_max_w_evals"]
+    assert list(params).index("frozen_core") == list(params).index("qp_newton_damp") + 1

@@ -338,6 +338,15 @@ impl<'a> RealFreqScreening<'a> {
             })
             .ok_or_else(|| FerricError::General("contour: empty W quadrature".into()))?;
         let w = quad_freqs[k];
+        // The check builds the dielectric, factorizes it and holds the inverse:
+        // about three m x m matrices beside the live inverse-dielectric stack and
+        // the projected tensor. Charge them for the check's duration so an
+        // over-budget run stops with the pool's report instead of allocating
+        // past it. The QP workers' own gate runs later.
+        let _charge = ferric_core::memory::pool::reserve_global(
+            "GW contour screening check (3 x m_modes^2)",
+            self.m.saturating_mul(self.m).saturating_mul(3 * 8),
+        )?;
         let mine = self.inv_dielectric_minus_identity(-w * w)?;
         let theirs = &inv_diel_freq[k];
         let scale = theirs

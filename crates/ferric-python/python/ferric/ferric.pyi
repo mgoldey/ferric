@@ -7817,8 +7817,6 @@ def run_gw(
     ev_conv_thresh: float | None = None,
     pade_npts: int | None = None,
     qp_newton_damp: float | None = None,
-    qp_continuation: str | None = None,
-    contour_max_w_evals: int | None = None,
     frozen_core: int | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
@@ -7837,6 +7835,9 @@ def run_gw(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    *,
+    qp_continuation: str | None = None,
+    contour_max_w_evals: int | None = None,
 ) -> GwResult:
     """Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
 
@@ -7889,8 +7890,6 @@ def run_u_gw(
     ev_conv_thresh: float | None = None,
     pade_npts: int | None = None,
     qp_newton_damp: float | None = None,
-    qp_continuation: str | None = None,
-    contour_max_w_evals: int | None = None,
     frozen_core: int | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
@@ -7908,6 +7907,9 @@ def run_u_gw(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    *,
+    qp_continuation: str | None = None,
+    contour_max_w_evals: int | None = None,
 ) -> UGwResult:
     """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF (UKS/ROKS with
     ``xc``) reference.

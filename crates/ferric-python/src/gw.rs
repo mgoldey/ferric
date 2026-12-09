@@ -231,11 +231,11 @@ fn with_continuation(
     mol, basis_set, auxbasis,
     method=None, xc=None, qp_mos=None,
     max_ev_iter=None, ev_conv_thresh=None, pade_npts=None, qp_newton_damp=None,
-    qp_continuation=None, contour_max_w_evals=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false,
+    *, qp_continuation=None, contour_max_w_evals=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_gw(
     py: Python<'_>,
@@ -249,8 +249,6 @@ pub(crate) fn run_gw(
     ev_conv_thresh: Option<f64>,
     pade_npts: Option<usize>,
     qp_newton_damp: Option<f64>,
-    qp_continuation: Option<&str>,
-    contour_max_w_evals: Option<usize>,
     frozen_core: Option<usize>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
@@ -269,7 +267,15 @@ pub(crate) fn run_gw(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
 ) -> PyResult<PyGwResult> {
+    // Reject bad continuation options before any SCF runs or a reference file is written.
+    with_continuation(
+        ferric_gw::GwConfig::default(),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
     let reference_file = ReferenceFile::new(
         "run_gw",
         save_reference,
@@ -536,13 +542,13 @@ impl PyUGwResult {
     mol, basis_set, auxbasis,
     reference=None, method=None, xc=None, qp_mos=None,
     max_ev_iter=None, ev_conv_thresh=None, pade_npts=None, qp_newton_damp=None,
-    qp_continuation=None, contour_max_w_evals=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
     save_reference=None, read_reference=None, reference_file=None,
     read_reference_other_build=false,
+    *, qp_continuation=None, contour_max_w_evals=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_gw(
@@ -558,8 +564,6 @@ pub(crate) fn run_u_gw(
     ev_conv_thresh: Option<f64>,
     pade_npts: Option<usize>,
     qp_newton_damp: Option<f64>,
-    qp_continuation: Option<&str>,
-    contour_max_w_evals: Option<usize>,
     frozen_core: Option<usize>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
@@ -577,7 +581,15 @@ pub(crate) fn run_u_gw(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
 ) -> PyResult<PyUGwResult> {
+    // Reject bad continuation options before any SCF runs or a reference file is written.
+    with_continuation(
+        ferric_gw::GwConfig::default(),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
     let reference_file = ReferenceFile::new(
         "run_u_gw",
         save_reference,

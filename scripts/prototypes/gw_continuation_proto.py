@@ -802,6 +802,7 @@ def ferric_qp(label, sysm, n_quad):
     nmo = len(sysm.chans[0].e)
     kw = dict(
         method="g0w0",
+        qp_continuation="pade",  # Thiele emulation: pin Pade, not the contour default
         qp_mos=(0, nmo),
         n_quad=n_quad,
         quadrature="gauss-legendre",
