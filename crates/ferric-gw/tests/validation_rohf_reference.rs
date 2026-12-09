@@ -77,7 +77,7 @@ use std::path::{Path, PathBuf};
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
-use ferric_gw::{run_u_gw, GwConfig, GwMethod, UGwResult};
+use ferric_gw::{run_u_gw, GwConfig, GwMethod, QpContinuation, UGwResult};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::RiMp2Config;
@@ -371,12 +371,19 @@ fn gw(sys: &Sys, scf: &ScfResult, orbs: &[usize]) -> UGwResult {
         Operator::coulomb(),
         scf,
         &pdep_cfg(N_QUAD_GW),
+        // The references are PySCF `ugw_ac` (Thiele) roots, so the Padé
+        // path is pinned. Contour deformation (the default, and "hybrid"
+        // for these states) puts the OH β QP energies of MO 6 / MO 7
+        // 9.2e-6 / 5.1e-4 Ha off them (measured 2026-12-08); it is held to
+        // exact real-axis roots in `contour_deformation.rs` and
+        // `validation_gw.rs`.
         &GwConfig {
             method: GwMethod::G0W0,
             qp_mos: Some(qp),
             frozen_core: 0,
             ..Default::default()
-        },
+        }
+        .with_qp_continuation(QpContinuation::Pade),
         None,
     )
     .unwrap_or_else(|e| panic!("{}: run_u_gw failed: {e:?}", sys.label));

@@ -312,10 +312,22 @@ own default; `pdep-rpa` and the other RPA energy kinds use 20),
 defaults the HOMO and LUMO stay within 10 meV of the matched settings. Every
 quasiparticle state of the default window (HOMO−2 to LUMO+2) of G0W0@PBE
 moves ≤0.06 meV between `n_quad` 40 and 100 (CH2O, NH3), and U-G0W0@UKS on
-OH and NH2 ≤0.005 meV. The analytic continuation limits states far from ε_F
-with split spectral weight: Thiele through the exact Σc(iω) is 45 meV off
-the exact real-axis root on H2O@PBE HOMO−2 and 0.3–0.5 eV on 2s-like valence
-states. When the quasiparticle equation has several roots near the solution
+OH and NH2 ≤0.005 meV. Σc is taken to the real axis by contour
+deformation with the real-frequency W (`[gw] qp_continuation = "contour"`,
+Python `qp_continuation=`, the default for every reference), which is within
+3e-9 Ha of the exact real-axis roots on every validation set, HF and KS,
+closed and open shell. The PySCF comparisons above pin the Thiele–Padé
+continuation (`"pade"`), because PySCF `gw_ac` is one. Thiele through the
+exact Σc(iω) is 45 meV off the exact real-axis root on H2O@PBE HOMO−2,
+0.3–0.5 eV on 2s-like valence states, and on KS references up to 0.24 eV
+(NH2@UKS) for states within 0.6 Ha of ε_F; `"hybrid"` (Thiele near ε_F
+unless the fit amplifies node noise by more than 1e6, contour deformation
+elsewhere) catches only 7 of the 22 such states off by more than 1 meV.
+At the default window contour deformation costs no measurable memory and
+up to 20–30 % of the run time (benzene/cc-pVDZ@PBE, 6.5–7.0 s against
+5.4–5.5 s; within the scatter on water); solving every MO costs more
+(water@PBE, 24 MOs: 3.4 s against 0.4 s) and reports the core and far
+virtual states that have no root of weight above one half as unconverged. When the quasiparticle equation has several roots near the solution
 and Newton fails (NH2 α HOMO), ferric returns the root with the largest
 spectral weight. U-evGW₀, U-evGW and U-COHSEX on a KS reference, and any
 ROKS reference, are not compared, and such runs warn.

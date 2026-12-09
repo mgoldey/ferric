@@ -62,9 +62,8 @@ const TOL_DIRECT_VS_SEMI_QP: f64 = 1e-6;
 // ε_F were not determined to 1e-6 (measured 2026-11-28: the 18-node Thiele fit
 // amplifies relative node noise by A = 4.1e7 / 1.3e7 / 1.1e9 for OH α MO 6,
 // β MO 6, β MO 7, so last-bit differences between the two Fock constructions
-// reached 7.5e-7 Ha there). The default hybrid continuation solves those
-// states by contour deformation, which is well conditioned, and keeps Padé
-// only where its amplification is at most 1e6 (book section
+// reached 7.5e-7 Ha there). The default continuation solves every state by
+// contour deformation, which is well conditioned (book section
 // `continuation-and-qp-equation-contour-deformation`).
 
 /// MEASURE: proposed must-differ bars for `legacy` vs `semi`. The existing U-MP2
@@ -157,7 +156,7 @@ fn rpa(c: &Case, scf: &ScfResult) -> f64 {
     .e_rpa
 }
 
-/// U-G0W0 with the default continuation (hybrid).
+/// U-G0W0 with the default continuation (contour deformation).
 fn gw(c: &Case, scf: &ScfResult) -> UGwResult {
     let gw_cfg = GwConfig {
         method: GwMethod::G0W0,

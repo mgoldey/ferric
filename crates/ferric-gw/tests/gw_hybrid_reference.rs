@@ -30,9 +30,9 @@
 //!   (`exact/eps_qp_hybrid_double_counted`) are MISSED by ≥ 10× the bar.
 //!
 //! The QP comparison runs `qp_continuation = "pade"`: the reference is a
-//! Thiele continuation of the exact Σc. What the default `"hybrid"` changes
-//! (its contour-deformation states, more than 0.6 Ha from ε_F) is printed as
-//! MEASURE; the file has no real-axis roots to hold them to.
+//! Thiele continuation of the exact Σc. What the default `"contour"` changes
+//! (every state, by the Thiele continuation error) is printed as MEASURE; the
+//! file has no real-axis roots to hold them to.
 //!
 //! Mutation record (2026-11-17): deleting the two `add_exact_exchange` calls
 //! in vxc_mo.rs fails `g0w0_pbe0_h2o_vs_pyscf` and `g0w0_cam_b3lyp_h2o_vs_pyscf`
@@ -286,15 +286,15 @@ fn hybrid_case(block: &str, exact_k: bool, bars: Bars) {
         .unwrap()
     };
     let res = run(QpContinuation::Pade);
-    // MEASURE: the default hybrid continuation on the same reference.
-    let hyb = run(QpContinuation::Hybrid);
+    // MEASURE: the default (contour) continuation on the same reference.
+    let hyb = run(QpContinuation::default());
     let nocc_h = (sys.mol.nelec() / 2) as usize;
     let ef = 0.5 * (scf.eps_r()[nocc_h - 1] + scf.eps_r()[nocc_h]);
     for (k, &p) in orbs.iter().enumerate() {
         let moved = hyb.eps_qp[k] - res.eps_qp[k];
         eprintln!(
-            "{ctx}: MEASURE hybrid MO {p} ({:.2} Ha from eps_F): pade {:.10} hybrid {:.10} \
-             moved {moved:+.2e} Ha, hybrid converged {}",
+            "{ctx}: MEASURE default MO {p} ({:.2} Ha from eps_F): pade {:.10} default {:.10} \
+             moved {moved:+.2e} Ha, default converged {}",
             (res.eps_mf[k] - ef).abs(),
             res.eps_qp[k],
             hyb.eps_qp[k],

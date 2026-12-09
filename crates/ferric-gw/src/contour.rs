@@ -36,9 +36,10 @@
 //! `crate::sigma::qp_root_brackets`); a root is accepted when its weight
 //! exceeds one half ([`QP_MIN_WEIGHT`]).
 //!
-//! Under the default [`QpContinuation::Hybrid`] a state keeps the Thiele–Padé
-//! continuation when its mean-field energy lies within [`CD_WINDOW_HA`] of
-//! `ε_F` and the fit's own amplification of node noise
+//! The default, [`QpContinuation::Contour`], solves every state by contour
+//! deformation. Under [`QpContinuation::Hybrid`] a state keeps the
+//! Thiele–Padé continuation when its mean-field energy lies within
+//! [`CD_WINDOW_HA`] of `ε_F` and the fit's own amplification of node noise
 //! (`crate::pade::PadeCF::node_sensitivity`) is at most
 //! [`CD_MAX_AMPLIFICATION`]; every other state is solved by contour
 //! deformation.
@@ -63,14 +64,18 @@ pub enum QpContinuation {
     /// `|ε_p − ε_F| > CD_WINDOW_HA` or when the Padé root's amplification of
     /// node noise exceeds [`CD_MAX_AMPLIFICATION`]. The measurements behind
     /// both thresholds are in book section
-    /// `continuation-and-qp-equation-contour-deformation`.
-    #[default]
+    /// `continuation-and-qp-equation-contour-deformation`. The gate measures
+    /// how the fit amplifies noise, not its bias: on KS references in-window
+    /// Thiele roots are off by up to 8.9e-3 Ha and the gate catches 7 of the
+    /// 22 states off by more than 1 meV.
     Hybrid,
     /// Thiele–Padé continuation of Σ_c(ε_F + iω) from 18 imaginary-axis
     /// nodes (PySCF `gw_ac`) for every state.
     Pade,
     /// Contour deformation with the real-frequency W ([`crate::contour`])
-    /// for every state.
+    /// for every state (the default): within 3e-9 Ha of the exact real-axis
+    /// roots on the validation sets, HF and KS references alike.
+    #[default]
     Contour,
 }
 
@@ -378,8 +383,9 @@ impl<'a> ContourScreen<'a> {
         let pq = ProductQuadrature::from_scaled_gauss_legendre(quad_freqs, quad_weights)
             .ok_or_else(|| {
                 FerricError::General(
-                    "qp_continuation = \"contour\" needs a scaled Gauss–Legendre W quadrature \
-                     ([rpa] quadrature = \"gauss-legendre\" or \"minimax\")"
+                    "qp_continuation = \"contour\" (the default) needs a scaled Gauss–Legendre W \
+                     quadrature ([rpa] quadrature = \"gauss-legendre\" or \"minimax\"); with \
+                     another quadrature set qp_continuation = \"pade\""
                         .into(),
                 )
             })?;
@@ -905,6 +911,6 @@ mod tests {
         for bad in ["", "padé", "cd", "hybrid ", "auto"] {
             assert!(QpContinuation::parse(bad).is_err(), "{bad:?} accepted");
         }
-        assert_eq!(QpContinuation::default(), QpContinuation::Hybrid);
+        assert_eq!(QpContinuation::default(), QpContinuation::Contour);
     }
 }

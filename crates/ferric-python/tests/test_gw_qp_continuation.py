@@ -1,10 +1,12 @@
 """The ``qp_continuation`` and ``contour_max_w_evals`` keywords of ``run_gw``.
 
-``"hybrid"`` (the default) keeps the Thiele-Pade value for a state within
-0.6 Ha of eps_F unless the fit amplifies its node errors by more than 1e6,
-and solves every other state by contour deformation; ``"pade"`` and
-``"contour"`` force one route for every state. Anything else, and a zero
-evaluation cap, raise ``ValueError``. The numerics are tested in Rust
+``"contour"`` (the default) solves every state by contour deformation with
+the real-frequency W, for closed- and open-shell references alike;
+``"pade"`` takes the Thiele-Pade value for every state; ``"hybrid"`` keeps
+the Thiele-Pade value for a state within 0.6 Ha of eps_F unless the fit
+amplifies its node errors by more than 1e6, and solves every other state by
+contour deformation. Anything else, and a zero evaluation cap, raise
+``ValueError``. The numerics are tested in Rust
 (``crates/ferric-gw/tests/contour_deformation.rs``,
 ``crates/ferric-gw/tests/validation_gw.rs``); this file checks the keywords
 reach the solver.
@@ -35,9 +37,28 @@ def runs():
     return mol, bs, aux, out
 
 
-def test_default_is_hybrid(runs):
+def test_default_is_contour(runs):
     _, _, _, out = runs
-    assert np.array_equal(out[None].eps_qp, out["hybrid"].eps_qp)
+    assert np.array_equal(out[None].eps_qp, out["contour"].eps_qp)
+    # Not vacuous: the hybrid route carries the Thiele bits at the HOMO.
+    assert not np.array_equal(out[None].eps_qp, out["hybrid"].eps_qp)
+
+
+def test_open_shell_default_is_contour():
+    oh = ferric.Molecule.from_xyz_string("2\n\nO 0 0 0\nH 0 0 0.97\n", multiplicity=2)
+    bs, aux = ferric.BasisSet.bundled("sto-3g"), ferric.BasisSet.bundled("cc-pvdz-ri")
+    out = {
+        cont: ferric.run_u_gw(
+            oh, bs, aux, qp_mos=(3, 6), n_quad=40, qp_continuation=cont
+        )
+        for cont in (None, "contour", "hybrid")
+    }
+    for spin in ("eps_qp_a", "eps_qp_b"):
+        assert np.array_equal(getattr(out[None], spin), getattr(out["contour"], spin)), spin
+    assert not all(
+        np.array_equal(getattr(out[None], s), getattr(out["hybrid"], s))
+        for s in ("eps_qp_a", "eps_qp_b")
+    )
 
 
 def test_spelling_is_case_insensitive(runs):

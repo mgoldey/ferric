@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sympy proofs of the contour-deformation (CD) self-energy ferric-gw uses
-for states far from eps_F (crates/ferric-gw/src/contour.rs,
-qp_continuation = "hybrid" | "contour").
+(crates/ferric-gw/src/contour.rs; qp_continuation = "contour", the default,
+for every state, and "hybrid" for states far from eps_F).
 
 Theory: book/src/20-gw-bse/05-continuation-and-qp-equation.md, section
 "Contour deformation" (#continuation-and-qp-equation-contour-deformation).

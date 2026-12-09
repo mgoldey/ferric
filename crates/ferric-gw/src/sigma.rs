@@ -2605,8 +2605,9 @@ mod tests {
     }
 
     /// Fixture for the evGW₀ cache anchor: water/cc-pVDZ RHF, its PDEP-RPA
-    /// (16 points, full rank) and the window-row `MoB` of `run_gw` under the
-    /// default hybrid continuation (every occupied row and the window 1..9).
+    /// (16 points, full rank) and the window-row `MoB` of `run_gw` under a
+    /// continuation that may use contour deformation (every occupied row and
+    /// the window 1..9).
     fn water_evgw0_fixture() -> (
         ferric_core::mol::Molecule,
         ScfResult,

@@ -182,8 +182,8 @@ fn gw_config(
 }
 
 /// `cfg` with the real-axis continuation keywords applied: `qp_continuation`
-/// is `"hybrid"` (the default), `"pade"` or `"contour"`; `contour_max_w_evals` caps the
-/// real-frequency W evaluations per state under `"contour"`.
+/// is `"contour"` (the default), `"hybrid"` or `"pade"`; `contour_max_w_evals` caps the
+/// real-frequency W evaluations per contour-solved state.
 fn with_continuation(
     mut cfg: ferric_gw::GwConfig,
     qp_continuation: Option<&str>,

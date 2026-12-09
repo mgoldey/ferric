@@ -3175,11 +3175,11 @@ pub struct GwCfg {
     pub pade_npts: Option<usize>,
     /// Newton-step damping for the QP solver.
     pub qp_newton_damp: Option<f64>,
-    /// Real-axis continuation of Σ_c: `"hybrid"` (unset: Thiele–Padé within
-    /// 0.6 Ha of ε_F unless its amplification exceeds 1e6, contour
-    /// deformation otherwise), `"pade"` (Thiele–Padé for every state) or
-    /// `"contour"` (contour deformation with the real-frequency W for every
-    /// state). Unknown values are a hard error.
+    /// Real-axis continuation of Σ_c: `"contour"` (unset: contour
+    /// deformation with the real-frequency W for every state), `"hybrid"`
+    /// (Thiele–Padé within 0.6 Ha of ε_F unless its amplification exceeds
+    /// 1e6, contour deformation otherwise) or `"pade"` (Thiele–Padé for
+    /// every state). Unknown values are a hard error.
     pub qp_continuation: Option<String>,
     /// Cap on real-frequency W evaluations per QP state under
     /// a state solved by contour deformation. Unset → 20000.
@@ -3264,7 +3264,7 @@ impl GwCfg {
     }
 
     /// `qp_continuation` and `contour_max_w_evals` resolved: unset gives the
-    /// hybrid default and [`ferric_gw::DEFAULT_CONTOUR_MAX_W_EVALS`]; an
+    /// contour default and [`ferric_gw::DEFAULT_CONTOUR_MAX_W_EVALS`]; an
     /// unknown continuation or a zero cap is an error.
     pub fn parse_continuation(&self) -> Result<(ferric_gw::QpContinuation, usize), String> {
         let cont = self
@@ -13472,7 +13472,7 @@ kind = "tdhf-static-polarizability"
         assert_eq!(
             parse("").unwrap(),
             (
-                QpContinuation::Hybrid,
+                QpContinuation::Contour,
                 ferric_gw::DEFAULT_CONTOUR_MAX_W_EVALS
             )
         );

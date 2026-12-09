@@ -156,10 +156,10 @@ pub struct GwConfig {
     /// Newton-step damping for QP solver.
     pub qp_newton_damp: f64,
     /// How Σ_c(ω) is obtained on the real axis for the QP equation
-    /// ([`QpContinuation`]): the hybrid gate (default; Thiele–Padé near ε_F,
+    /// ([`QpContinuation`]): contour deformation everywhere (default),
+    /// Thiele–Padé everywhere, or the hybrid gate (Thiele–Padé near ε_F,
     /// contour deformation outside [`CD_WINDOW_HA`] or above
-    /// [`CD_MAX_AMPLIFICATION`]), Thiele–Padé everywhere, or contour
-    /// deformation everywhere. Except under Padé, [`run_gw`] / [`run_u_gw`]
+    /// [`CD_MAX_AMPLIFICATION`]). Except under Padé, [`run_gw`] / [`run_u_gw`]
     /// build the dressed MO tensor over every occupied row as well as the
     /// quasiparticle window, since the real-frequency W is built from its
     /// occupied–virtual block.

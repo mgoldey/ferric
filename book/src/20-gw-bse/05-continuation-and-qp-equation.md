@@ -322,11 +322,13 @@ real poles. Contour deformation needs no continuation of $\Sigma^c$.
 
 **Status.** `crates/ferric-gw/src/contour.rs` implements the method for
 G0W0, evGW₀ and evGW, closed and open shell. `[gw] qp_continuation` (Python
-`qp_continuation=`) selects it: `"hybrid"`, the default, applies the gate of
-(@eq:gw-cd-gate); `"pade"` keeps the Thiele fraction for every state;
-`"contour"` uses contour deformation for every state. BSE and the TDHF static
-polarizability always use `"pade"`. The prototype measurements below led to
-the choices; the Rust measurements follow them.
+`qp_continuation=`) selects the continuation: `"contour"`, the default, uses
+contour deformation for every state; `"hybrid"` applies the gate of
+(@eq:gw-cd-gate); `"pade"` keeps the Thiele fraction for every state. BSE and
+the TDHF static polarizability always use `"pade"`. The prototype
+measurements below led to the choices; the Rust measurements follow them, and
+section @sec:continuation-and-qp-equation-options-limits gives why contour
+deformation is the default and what it costs.
 
 **The derivation.** Section @sec:correlation-self-energy-frequency-integral
 showed that the imaginary-axis integral
@@ -471,9 +473,9 @@ rule reproduces the largest-weight exact root of every state of the three
 molecules (states with split weight, $Z$ = 0.34 to 0.88, included).
 
 **Where to switch.** Inside the conditioned region the continuation is
-accurate and costs no real-frequency $W$, and replacing it there would move
-golden values by the continuation error. The hybrid continuation keeps the
-Thiele fraction for a state only when two tests pass, and uses CD otherwise:
+well conditioned and costs no real-frequency $W$. The hybrid continuation
+keeps the Thiele fraction for a state only when two tests pass, and uses CD
+otherwise:
 
 $$ \text{CD if}\quad |\epsilon_p - \epsilon_F| > X \quad\text{or}\quad A > A_{\max},
 \qquad A = Z\left(\tfrac12\sum_k |g_k f_k|^2\right)^{1/2}, \label{eq:gw-cd-gate} $$
@@ -582,9 +584,9 @@ scan (`tests/contour_deformation.rs`,
 | OH, UHF $\alpha$ | $2.6\times10^{-13}$ | $1.8\times10^{-10}$ / $1.2\times10^{-1}$ | 4 of 19 |
 | OH, UHF $\beta$ | $2.0\times10^{-13}$ | $1.4\times10^{-9}$ / $1.3\times10^{-2}$ | 5 of 19 |
 
-Under the hybrid default every state inside 0.6 Ha keeps the Thiele bits
-and every state outside it gets the contour bits; no state inside the
-window had $A > A_{\max}$. With the window removed, the $A$ test alone sent
+Under `"hybrid"` every state inside 0.6 Ha keeps the Thiele bits and every
+state outside it gets the contour bits; no state inside the window had
+$A > A_{\max}$. With the window removed, the $A$ test alone sent
 exactly the same states to CD on these two molecules.
 
 The validation sets carry the exact real-axis roots of PySCF's pole-sum
@@ -601,12 +603,14 @@ golden settings (`*_contour_vs_exact_real_axis_roots` in
 | UKS PBE | OH, CH3, NH2 (cc-pVDZ), both spins | $3.0\times10^{-9}$ | $8.9\times10^{-3}$ | $7.1\times10^{-3}$ |
 
 The contour column is the $W$ quadrature and SCF floor; the bar is each
-block's golden bar ($10^{-6}$ Ha and the ECP and UKS bars). Outside the
-window the hybrid default moves the golden (Thiele) values onto the exact
-roots: H2O/cc-pVDZ@HF LUMO+2 by $+2.4\times10^{-7}$ Ha, N2@HF LUMO+2 by
+block's golden bar ($10^{-6}$ Ha and the ECP and UKS bars). The golden
+values are Thiele continuations (PySCF `gw_ac`, and the pole sum continued
+the same way), so those tests pin `"pade"`; the default, `"contour"`, is
+held to the exact roots by the tests above. The default moves every golden
+state by the Thiele error in the last two columns, onto the exact root: for
+example H2O/cc-pVDZ@HF LUMO+2 by $+2.4\times10^{-7}$ Ha, N2@HF LUMO+2 by
 $-3.7\times10^{-8}$, H2O@PBE LUMO+2 by $-9.6\times10^{-3}$, OH@UKS
-$\alpha$ LUMO+2 by $-1.7\times10^{-2}$; each new value is within
-$2\times10^{-9}$ Ha of the exact root.
+$\alpha$ LUMO+2 by $-1.7\times10^{-2}$.
 
 **What is proven and what is not.** The identities are proven for a sum of
 RPA poles, which is every $W$ the code builds. The prototype measures
@@ -627,7 +631,7 @@ $W$.
 | 4 | $Z_p$ at $\epsilon_p$, clamped to $[0, 1.5]$; linearized start | $O(N)$ | `solve_qp_for_mo_with` |
 | 5 | Newton, at most 30 steps, stops on $\lvert\text{step}\rvert < 10^{-7}$ Ha or $\lvert f'\rvert < 10^{-3}$ | $O(N)$ per step | `solve_qp_for_mo_with` |
 | 6 | if Newton did not converge: the root of largest weight $Z\in(0,1]$ in $\epsilon_p+\delta_p\pm1$ Ha (4001 samples) | $4001\,O(N)$ | `qp_root_by_weight` |
-| 7 | hybrid: the gate (@eq:gw-cd-gate) before step 2 (distance) and after step 6 (amplification); contour: always. The state is then solved by contour deformation | one $W(\nu)$ per crossed propagator energy per $\Sigma^c$ evaluation | `solve_qp_from_screened`, `solve_qp_contour` |
+| 7 | contour (default): always, steps 2 to 6 are skipped; hybrid: the gate (@eq:gw-cd-gate) before step 2 (distance) and after step 6 (amplification). The state is then solved by contour deformation | one $W(\nu)$ per crossed propagator energy per $\Sigma^c$ evaluation | `solve_qp_from_screened`, `solve_qp_contour` |
 
 ## Options and limits {#continuation-and-qp-equation-options-limits}
 
@@ -636,26 +640,56 @@ $W$.
 | `pade_npts` | number of continuation nodes (default 18) |
 | `qp_newton_damp` | damping of the Newton step, clamped to $[0.1, 1]$ |
 | `qp_mos` | absolute MO range for which the QP energy is solved; default HOMO−2 … LUMO+2 (`default_qp_range`; open shell `default_u_qp_range`, around $\max(n_\alpha, n_\beta)$) |
-| `qp_continuation` | `"hybrid"` (default), `"pade"` or `"contour"`, see section @sec:continuation-and-qp-equation-contour-deformation; anything else is an error. Except under `"pade"` the dressed RI tensor also holds every occupied row, and a $W$ quadrature that is not scaled Gauss–Legendre makes `"hybrid"` warn and use Thiele for every state (`"contour"` refuses it) |
+| `qp_continuation` | `"contour"` (default), `"hybrid"` or `"pade"`, see section @sec:continuation-and-qp-equation-contour-deformation; anything else is an error. Except under `"pade"` the dressed RI tensor also holds every occupied row. Contour deformation needs a scaled Gauss–Legendre $W$ quadrature (`[rpa] quadrature = "gauss-legendre"`, the default, or `"minimax"`): `"contour"` refuses any other, and `"hybrid"` warns and uses Thiele for every state |
 | `contour_max_w_evals` | real-frequency $W$ builds allowed per contour-solved state (default 20000); a state that reaches it is reported unconverged |
 
-**Known limits (2026-12-08).** The exact $\Sigma^c$ has
-$n_{\rm act}\,n_on_v$ poles, so 18 nodes give an approximation, not a
-reconstruction. Under the hybrid default the Thiele fraction still serves
-the states within 0.6 Ha of $\epsilon_F$. On HF references its error there
-is $10^{-8}$ Ha or less (Ag2: $10^{-5}$). On KS references it is not: against
-the exact real-axis roots the in-window Thiele value is off by up to
-$3.3\times10^{-3}$ Ha (90 meV, H2O/aug-cc-pVDZ@PBE HOMO−2) closed shell and
-$8.9\times10^{-3}$ Ha (0.24 eV, NH2@UKS) open shell, at states 0.15 to
-0.6 Ha from $\epsilon_F$ with $Z$ = 0.62 to 0.87. The HOMO and LUMO stay
-within 1.3 meV. The amplification test does not catch this: it measures how
-the fit amplifies noise, and these are bias, so the hybrid default sends
-only some of these states to CD (7 of the 22 in-window states off by more than 1 meV).
-The golden tests cannot see the bias either, because their references are
-Thiele continuations of the same $\Sigma^c$. `"contour"` removes it at the
-cost of real-frequency $W$ builds for every state. The default is left at
-`"hybrid"` for KS references pending a decision on the cost. The
-unconverged-state warning is the signal to look at.
+**Why contour deformation is the default (2026-12-08).** The exact
+$\Sigma^c$ has $n_{\rm act}\,n_on_v$ poles, so 18 nodes give an
+approximation, not a reconstruction. On HF references the Thiele error
+within 0.6 Ha of $\epsilon_F$ is $10^{-8}$ Ha or less (Ag2: $10^{-5}$). On
+KS references it is not: against the exact real-axis roots the in-window
+Thiele value is off by up to $3.3\times10^{-3}$ Ha (90 meV,
+H2O/aug-cc-pVDZ@PBE HOMO−2) closed shell and $8.9\times10^{-3}$ Ha
+(0.24 eV, NH2@UKS) open shell, at states 0.15 to 0.6 Ha from $\epsilon_F$
+with $Z$ = 0.62 to 0.87; the HOMO and LUMO stay within 1.3 meV. The
+amplification test of `"hybrid"` does not catch this: it measures how the
+fit amplifies noise, and these are bias, so `"hybrid"` sends only 7 of the
+22 in-window states off by more than 1 meV to CD. The golden tests cannot
+see the bias either, because their references are Thiele continuations of
+the same $\Sigma^c$. Contour deformation is within $3\times10^{-9}$ Ha of
+the exact real-axis roots on every validation set, HF and KS, closed and
+open shell (the table above), so `"contour"` is the default for every
+reference. `"hybrid"` and `"pade"` stay selectable; BSE and the TDHF static
+polarizability keep `"pade"`.
+
+**What it costs.** Measured 2026-12-08: `run_gw` end to end (SCF, PDEP,
+GW) at the defaults (`n_quad` 40, `trunc_thresh` $10^{-4}$, the window
+HOMO−2 … LUMO+2), cc-pVDZ / cc-pvdz-ri, one process per run, two runs each,
+`OPENBLAS_NUM_THREADS=1`, the rayon pool at its default, under a timing
+lease. Peak RSS is the process's `ru_maxrss`.
+
+| System | reference | `pade` (s) | `hybrid` (s) | `contour` (s) | peak RSS, all three (MB) |
+|---|---|---|---|---|---|
+| H2O | HF | 0.34, 0.46 | 0.36, 0.42 | 0.46, 0.48 | 112 |
+| H2O | PBE | 0.45, 0.50 | 0.47, 0.43 | 0.40, 0.50 | 82–97 |
+| benzene | HF | 8.2, 5.9 | 6.4, 6.9 | 7.0, 6.3 | 556 |
+| benzene | PBE | 5.4, 5.5 | 5.5, 5.7 | 6.5, 7.0 | 472–485 |
+| H2O, all 24 MOs | PBE | 0.37 | 3.0 | 3.4 | 81–84 |
+
+On the default window contour deformation costs no more than the run's
+own scatter on H2O and about 1 to 1.5 s (20 to 30 %) on benzene@PBE; the
+occupied rows it adds to the dressed RI tensor do not show in the peak
+RSS. The cost lies in the states far from $\epsilon_F$: over every MO of
+H2O@PBE the continuation takes about 3 s against 0.4 s for Thiele, and 11
+of the 24 states (the core and the far virtuals) have no root of weight
+above one half and are reported unconverged, where Thiele returns a value
+for each (the O 1s at $-20.29$ Ha, against $-19.55$ Ha by contour
+deformation). The same H2O@PBE window shows the in-window bias: HOMO−1
+moves by $2.6\times10^{-4}$ Ha (7 meV) between `hybrid` and `contour`.
+
+**Known limits (2026-12-08).** A state with no root of weight above one
+half, or one that reaches `contour_max_w_evals`, is reported unconverged;
+the unconverged-state warning is the signal to look at.
 
 ## Numerical anchors {#continuation-and-qp-equation-numerical-anchors}
 

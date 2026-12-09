@@ -6817,7 +6817,6 @@ fn run_gw(
         // Reuse the single CLI-wide `--verbose`/`-v` flag / `[scf]
         // verbose` TOML key rather than adding a parallel `[gw] verbose`.
         verbose: cfg.scf.verbose,
-        ..Default::default()
     };
     let ha_to_ev = 27.211_386_245_988_f64;
     if mol.multiplicity > 1 {
