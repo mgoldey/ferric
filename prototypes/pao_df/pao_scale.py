@@ -76,10 +76,21 @@ class PaoRun:
     correction_s: float  # full-basis builds for +DB and E[P1]
 
 
+def pao_factor(sys: System, a: np.ndarray, max_gb: float = 1.5) -> np.ndarray:
+    """df_mo(aux, A, A) assembled from df_mo_batches under a memory cap: the
+    plain call builds the whole raw (P|mu nu) (6.6 GB at C16 aug-cc-pVDZ),
+    which beside the full-basis df_jk builder was OOM-killed."""
+    m = a.shape[1]
+    out = np.empty((sys.ints.n_aux(sys.jk_aux), m, m))
+    for i0, i1, blk in sys.ints.df_mo_batches(sys.jk_aux, a, a, max_gb=max_gb):
+        out[:, i0:i1, :] = blk
+    return out
+
+
 def pao_scf(sys: System, full: FullBasis, a: np.ndarray) -> PaoRun:
     """PAO-space DF-SCF, then the dual-basis correction in the full basis."""
     t0 = time.perf_counter()
-    b = sys.ints.df_mo(sys.jk_aux, a, a)
+    b = pao_factor(sys, a)
     factor_s = time.perf_counter() - t0
     pao = df_rhf(b, a.T @ sys.s @ a, a.T @ sys.h @ a, sys.nocc, full.e_nuc)
     built = full.build_s
@@ -137,7 +148,7 @@ class PaoObjective:
         if self._p is not None:
             t = np.linalg.solve(sp, a.T @ sys.s)
             dm0 = t @ self._p @ t.T
-        b = sys.ints.df_mo(sys.jk_aux, a, a)
+        b = pao_factor(sys, a)
         scf = df_rhf(b, sp, a.T @ sys.h @ a, nocc, self.full.e_nuc, dm0, 1e-12, 1e-10)
         cp, eps = scf.mo_coeff[:, :nocc], scf.mo_energy[:nocc]
         f, _ = self.full.fock(a @ cp)
@@ -254,7 +265,7 @@ def main() -> None:
         "--polish", type=int, default=15, help="gradient steps on the long chain"
     )
     ap.add_argument("--polish-max-n", type=int, default=16)
-    ap.add_argument("--memory-gb", type=float, default=6.0)
+    ap.add_argument("--memory-gb", type=float, default=4.0)
     ap.add_argument("--cache", default=str(Path(__file__).with_name(".pao_scale_cache")))
     args = ap.parse_args()
     cache = Path(args.cache)
