@@ -35,8 +35,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import gen_tddft_refs as g  # noqa: E402
-from pyscf import dft, tdscf  # noqa: E402
+import gen_tddft_refs as g
+from pyscf import dft, tdscf
 
 OUTDIR = g.ROOT / "testdata" / "reference" / "validation" / "tddft_drpa"
 REFERENCES = {"HF": None, "PBE": "GGA_X_PBE,GGA_C_PBE"}
@@ -74,7 +74,11 @@ def run_case(mol_key, basis):
         "basis": basis,
         "response_aux": aux,
         "scf_jk_aux": g.SCF_JK_AUX,
-        "grid": {"atom_grid": list(g.MAIN_GRID), "prune": None, "radii_adjust": "becke"},
+        "grid": {
+            "atom_grid": list(g.MAIN_GRID),
+            "prune": None,
+            "radii_adjust": "becke",
+        },
         "nstates": g.NSTATES,
         "pyscf_version": g.PYSCF_VERSION,
         "generator": "scripts/validation/gen_drpa_refs.py",
@@ -108,16 +112,22 @@ def run_case(mol_key, basis):
             "nvir": nvir,
             "tda": {
                 **g.states(mf, w_tda, x_tda, nocc, nvir),
-                "omega_ev_exact_eri": [float(v * g.HARTREE2EV) for v in w_tda_ex[: g.NSTATES]],
+                "omega_ev_exact_eri": [
+                    float(v * g.HARTREE2EV) for v in w_tda_ex[: g.NSTATES]
+                ],
             },
             "casida": {
                 **g.states(mf, w_cas, xpy, nocc, nvir),
-                "omega_ev_exact_eri": [float(v * g.HARTREE2EV) for v in w_cas_ex[: g.NSTATES]],
+                "omega_ev_exact_eri": [
+                    float(v * g.HARTREE2EV) for v in w_cas_ex[: g.NSTATES]
+                ],
             },
         }
         if a_full is not None:
             w_cis, _ = g.dense_tda(a_full)
-            entry["cis_omega_ev"] = [float(v * g.HARTREE2EV) for v in w_cis[: g.NSTATES]]
+            entry["cis_omega_ev"] = [
+                float(v * g.HARTREE2EV) for v in w_cis[: g.NSTATES]
+            ]
         rec["cases"][name] = entry
         print(
             f"    TDA {[round(v, 4) for v in entry['tda']['omega_ev'][:4]]}\n"

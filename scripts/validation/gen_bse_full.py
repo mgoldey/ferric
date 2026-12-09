@@ -33,7 +33,6 @@ Usage:  python scripts/validation/gen_bse_full.py [system ...]
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -41,9 +40,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import common  # noqa: E402
-import gen_bse as gb  # noqa: E402
-import gen_gw  # noqa: E402
+import common
+import gen_bse as gb
+import gen_gw
 
 ROW = "bse_full"
 HA_TO_EV = gb.HA_TO_EV
@@ -76,9 +75,11 @@ def casida(a, b):
 
 def full_spectrum(a, b, dip_ia, n_want, check_gap=False):
     w, xpy = casida(a, b)
-    groups, next_gap = gb.degenerate_groups(w, n_want)
+    groups, _next_gap = gb.degenerate_groups(w, n_want)
     n = sum(len(g) for g in groups)
-    mu = np.sqrt(2.0) * np.einsum("dia,ian->nd", dip_ia, xpy.reshape(*dip_ia.shape[1:], -1))
+    mu = np.sqrt(2.0) * np.einsum(
+        "dia,ian->nd", dip_ia, xpy.reshape(*dip_ia.shape[1:], -1)
+    )
     f = (2.0 / 3.0) * w * np.sum(mu**2, axis=1)
     out = {
         "omega": [float(v) for v in w[:n]],
@@ -98,9 +99,8 @@ def full_spectrum(a, b, dip_ia, n_want, check_gap=False):
 
 
 def gen_one(system, basis_name):
-    from pyscf import tdscf
+    from pyscf import ao2mo, tdscf
     from pyscf.tdscf.rhf import get_ab
-    from pyscf import ao2mo
 
     xyz_rel, _ = SYSTEMS[system]
     xyz = common.MOL_DIR / xyz_rel
@@ -126,7 +126,7 @@ def gen_one(system, basis_name):
     assert np.all(np.isfinite(eps_qp))
 
     # --- kernels ------------------------------------------------------------
-    coul, bare_x, w_x, lam = gb.kernel_blocks(lpq, e_hf, nocc)
+    coul, _bare_x, w_x, _lam = gb.kernel_blocks(lpq, e_hf, nocc)
     l_ov = lpq[:, :nocc, nocc:]
     eps_t = np.eye(naux) + 4.0 * np.einsum(
         "Pia,Qia,ia->PQ", l_ov, l_ov, 1.0 / (e_hf[None, nocc:] - e_hf[:nocc, None])
@@ -164,7 +164,9 @@ def gen_one(system, basis_name):
     anchor_td = float(np.max(np.abs(td.e[:n_chk] - np.array(ref["omega"][:n_chk]))))
     assert anchor_td < 1e-8, f"Casida solve vs tdscf.TDHF: {anchor_td:.2e}"
     f_td = np.asarray(td.oscillator_strength(gauge="length"))
-    anchor_f = float(np.max(np.abs(f_td[:n_chk] - np.array(ref["osc_strength"][:n_chk]))))
+    anchor_f = float(
+        np.max(np.abs(f_td[:n_chk] - np.array(ref["osc_strength"][:n_chk])))
+    )
     assert anchor_f < 1e-6, f"oscillator strengths vs tdscf.TDHF: {anchor_f:.2e}"
 
     # --- the BSE ------------------------------------------------------------
@@ -178,17 +180,25 @@ def gen_one(system, basis_name):
     b_bare = build_b(coul, bare_ibja, 2.0, 1.0)
     full_b_bare = full_spectrum(a_bse, b_bare, dip_ia, n_cmp)
     shift = float(max(abs(x - y) for x, y in zip(full["omega"], tda["omega"])))
-    assert shift > 1e-4, "TDA and full BSE do not differ here; the reference has no teeth"
+    assert shift > 1e-4, (
+        "TDA and full BSE do not differ here; the reference has no teeth"
+    )
 
     iu = np.triu_indices(nov)
     k_a = a_bse - np.diag(d_qp.ravel())
     payload = gen_gw.header(mol, basis_name, aux_name, naux, ll)
-    payload["rhf"] = {"energy": float(mf.e_tot), "internal_stable": stable,
-                      "mo_energy": [float(x) for x in e_hf]}
+    payload["rhf"] = {
+        "energy": float(mf.e_tot),
+        "internal_stable": stable,
+        "mo_energy": [float(x) for x in e_hf],
+    }
     payload["nocc"], payload["nvir"] = nocc, nvir
-    payload["qp"] = {"eps_mf": [float(x) for x in e_hf], "eps_qp": [float(x) for x in eps_qp],
-                     "recipe": "as scripts/validation/gen_bse.py (exact dRPA pole-sum Sigma_c, "
-                               "ferric's Thiele + Newton QP rule)"}
+    payload["qp"] = {
+        "eps_mf": [float(x) for x in e_hf],
+        "eps_qp": [float(x) for x in eps_qp],
+        "recipe": "as scripts/validation/gen_bse.py (exact dRPA pole-sum Sigma_c, "
+        "ferric's Thiele + Newton QP rule)",
+    }
     payload["anchors"] = {
         "a_vs_pyscf_get_ab_exact_max": anchor_a,
         "b_vs_pyscf_get_ab_exact_max": anchor_b,
@@ -205,22 +215,41 @@ def gen_one(system, basis_name):
             abs(x - y) for x, y in zip(full["omega"], full_b_bare["omega"])
         ),
     }
-    payload["kernel_a"] = {"definition": "A - diag(e^QP_a - e^QP_i), flat ia = i*nvir + a, "
-                           "row-major upper triangle, base64 little-endian float64",
-                           "nov": nov, "upper_f64le_b64": gb.encode_kernel(k_a[iu])}
-    payload["kernel_b"] = {"definition": "B (symmetric), same layout",
-                           "nov": nov, "upper_f64le_b64": gb.encode_kernel(b_bse[iu])}
-    payload["dipole_ia"] = {"values": [[float(v) for v in dip_ia[d].ravel()] for d in range(3)]}
+    payload["kernel_a"] = {
+        "definition": "A - diag(e^QP_a - e^QP_i), flat ia = i*nvir + a, "
+        "row-major upper triangle, base64 little-endian float64",
+        "nov": nov,
+        "upper_f64le_b64": gb.encode_kernel(k_a[iu]),
+    }
+    payload["kernel_b"] = {
+        "definition": "B (symmetric), same layout",
+        "nov": nov,
+        "upper_f64le_b64": gb.encode_kernel(b_bse[iu]),
+    }
+    payload["dipole_ia"] = {
+        "values": [[float(v) for v in dip_ia[d].ravel()] for d in range(3)]
+    }
     payload["provenance"] = gen_gw.provenance(
-        xyz, basis_name, symbols, coords, aux_name, {"rhf_internal_stable": stable},
-        {"generator": "scripts/validation/gen_bse_full.py",
-         "bse": "numpy full singlet BSE, static W(0), G0W0@HF QP energies"},
+        xyz,
+        basis_name,
+        symbols,
+        coords,
+        aux_name,
+        {"rhf_internal_stable": stable},
+        {
+            "generator": "scripts/validation/gen_bse_full.py",
+            "bse": "numpy full singlet BSE, static W(0), G0W0@HF QP energies",
+        },
     )
     path = common.write_reference(ROW, system, basis_name, payload)
-    print(f"{system}/{basis_name}: nov {nov}; anchors a {anchor_a:.1e} b {anchor_b:.1e} "
-          f"TDHF {anchor_td:.1e} f {anchor_f:.1e}")
-    print(f"   full {['%.5f' % v for v in full['omega_ev']]}")
-    print(f"   TDA  {['%.5f' % (v * HA_TO_EV) for v in tda['omega']]}  (|full-TDA|max {shift:.2e} Ha)")
+    print(
+        f"{system}/{basis_name}: nov {nov}; anchors a {anchor_a:.1e} b {anchor_b:.1e} "
+        f"TDHF {anchor_td:.1e} f {anchor_f:.1e}"
+    )
+    print(f"   full {[f'{v:.5f}' for v in full['omega_ev']]}")
+    print(
+        f"   TDA  {[f'{v * HA_TO_EV:.5f}' for v in tda['omega']]}  (|full-TDA|max {shift:.2e} Ha)"
+    )
     print(f"   -> {path.relative_to(common.ROOT)}")
 
 
