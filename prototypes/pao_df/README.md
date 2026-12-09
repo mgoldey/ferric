@@ -328,3 +328,41 @@ Findings:
   P1 orbitals, is the usable screened energy.
 - The diffuse functions, not the method, set the domain size: 7 Å suffices in
   cc-pVDZ, 10 Å is not yet saturated in aug-cc-pVDZ.
+
+### Screening the aug-cc-pVDZ extension domains by integral size
+
+The 10 Å extension domains above are not saturated at C24, so the AO rows were
+chosen by size instead: an atom stays in a group's domain when some AO on it has
+|(S c)_mu,i| >= tau for one of the group's orbitals (`--screen`). Measured on a
+mid-chain C16 group first:
+
+- The rigorous Schwarz bound sum_nu Q_mu,nu |c_nu,i| is useless here: still 0.04 at
+  8.8 Å, it kept every atom at any threshold. Taking absolute values discards the
+  cancellation that makes mu*i small.
+- The overlap |(S c)_mu,i| tracks the true fitted row norm ||B_.mu i|| within a factor
+  of 2 at every distance, but not per AO: an AO whose overlap vanishes by symmetry
+  had a row of 0.43. So the decision is per atom.
+- The rows themselves decay slowly: 7e-2 at 5 Å, 4e-3 at 7.5 Å, 4e-4 at 10 Å. Even an
+  oracle keeping rows with true norm >= 4e-4 keeps 504 of 674 rows and 45 of 50 atoms.
+
+The series (+DB only; errors vs RI-JK RHF in mEh per carbon, screened minus unscreened in µEh):
+
+| tau | n | E atoms | +DB | screened - unscreened | local K (s) | K per domain (s) |
+|---|---|---|---|---|---|---|
+| 1e-3 | 12 | 29.5 | 0.721 | -5623 | 18.9 | 1.57 |
+| 1e-3 | 16 | 31.9 | -10.717 | -190580 | 26.3 | 1.64 |
+| 1e-3 | 24 | 34.2 | -244.1 | - | 46.2 | 1.92 |
+| 3e-4 | 12 | 31.0 | 1.149 | -479 | 17.6 | 1.47 |
+| 3e-4 | 16 | 33.5 | 0.958 | -3776 | 28.9 | 1.80 |
+| 3e-4 | 24 | 36.0 | 0.304 | - | 53.1 | 2.21 |
+
+(10 Å distance cut for comparison: +DB 1.190 / 1.191 / 1.187, local K 30 / 59 / 133 s.)
+
+Finding: screening makes the domains smaller and K 2.5x cheaper at C24, but +DB
+collapses, and worse with chain length. Any cut that drops rows near 1e-3 lets the
+truncated K exceed the exact K along the diffuse near-null directions, and the
+diagonalization falls into them. In aug-cc-pVDZ the rows must be kept down to roughly
+1e-4, which is about 10 Å. Making the correction cheap there needs either the
+near-linear dependence removed before screening, or every row computed with the
+screening done inside the integral code (so nothing is cut, only skipped when it is
+truly zero), rather than domains.
