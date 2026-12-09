@@ -42,9 +42,17 @@ cd "$HERE"
 # --- environment: the same wheel the first 30 fragments used ---------------
 VENV="$HERE/.venv-sweep"
 if [[ ! -x "$VENV/bin/python" ]]; then
-  python3 -m venv "$VENV"
-  "$VENV/bin/pip" install -q --upgrade pip
-  "$VENV/bin/pip" install -q "ferric==0.1.0rc12" numpy
+  # The wheel exists for CPython 3.10-3.13 only; a newer default python3 would
+  # fall back to the sdist, which needs libint2/libxc. Prefer uv with 3.13.
+  if command -v uv >/dev/null; then
+    uv venv -q --python 3.13 "$VENV"
+    uv pip install -q --python "$VENV/bin/python" "ferric==0.1.0rc12" numpy
+  else
+    python3 -c 'import sys; v = sys.version_info[:2]; sys.exit(0 if (3, 10) <= v <= (3, 13) else "need CPython 3.10-3.13 (or uv) for the ferric wheel")'
+    python3 -m venv "$VENV"
+    "$VENV/bin/pip" install -q --upgrade pip
+    "$VENV/bin/pip" install -q "ferric==0.1.0rc12" numpy
+  fi
 fi
 PY="$VENV/bin/python"
 "$PY" -c "import ferric; assert ferric.__version__ == '0.1.0rc12', ferric.__version__"
