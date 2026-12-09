@@ -45,7 +45,7 @@ cd "$HERE"
 [[ -n "$WORKERS" ]] || WORKERS=$(( $(nproc) / TPER )); (( WORKERS >= 1 )) || WORKERS=1
 
 # --- environment: one pinned wheel per results file ------------------------
-VTAG="${FERRIC##*.}"   # 0.1.0rc13 -> rc13
+VTAG="rc${FERRIC##*rc}"   # 0.1.0rc13 -> rc13
 VENV="$HERE/.venv-sweep-$VTAG"
 if [[ ! -x "$VENV/bin/python" ]]; then
   # The wheel exists for CPython 3.10-3.13 only; a newer default python3 would
