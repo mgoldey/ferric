@@ -102,3 +102,32 @@ def test_att_mp2_matches_run_attenuated_rimp2():
     )
     assert abs(e - res.mp2_corr) < 1e-8
     assert ANGSTROM_TO_BOHR > 1.0
+
+
+def test_pao_gradient_matches_central_differences(water):
+    """dE/dA = 2 (F A P' - S A W') at a converged PAO-space SCF."""
+    from pao_opt import PaoEnergy, normalize_blocks
+
+    sys, b_ao, _ = water
+    counts = sys.counts(0)
+    fun = PaoEnergy(sys, b_ao, counts)
+    x = fun.pack(normalize_blocks(sys, sys.paos("projected"), counts))
+    _, g = fun(x)
+    d = np.random.default_rng(0).standard_normal(x.size)
+    d /= np.linalg.norm(d)
+    h = 1e-4
+    fd = (fun(x + h * d)[0] - fun(x - h * d)[0]) / (2 * h)
+    assert abs(fd - g @ d) < 1e-8
+
+
+def test_optimized_paos_beat_frozen_and_stay_above_the_reference(water):
+    """Optimizing from the projected PAOs lowers the PAO-SCF energy by over
+    0.1 Eh for water and stays variational."""
+    from pao_opt import optimize_paos
+
+    sys, b_ao, ref = water
+    counts = sys.counts(0)
+    opt = optimize_paos(sys, b_ao, sys.paos("projected"), counts)
+    assert opt.converged
+    assert opt.e_start - opt.energy > 0.1
+    assert ref.e_tot < opt.energy < ref.e_tot + 0.02

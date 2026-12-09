@@ -139,14 +139,89 @@ count, M the PAO count; (N/M)² is the factor one exchange build shrinks by.
    at an accuracy no one would accept; at extra = 6, where the errors approach
    a few mEh, (N/M)² is only 2–3.
 
-So the frozen, density-shaped PAO route does not work as built. What the data
-points to next:
+So the frozen, density-shaped PAO route does not work as built. The next
+question was whether that is the PAO idea failing or the freezing.
 
-- **Optimize the PAOs** (the actual PAO-SCF of Lee and Head-Gordon), at least
-  once per geometry, to learn whether energy-optimal PAOs of minimal size reach
-  mEh accuracy. If they do not, no frozen choice will.
-- **Choose PAO spaces with virtual information**, e.g. from the Fock or a
-  response of the minimal-basis SCF, not only from its occupied density.
-- **Iterate the correction cheaply** (a few full-basis Newton steps with an
-  RI-K whose cost tracks nocc, such as occ-RI-K) rather than asking one step
-  to recover 30–300 mEh.
+## Optimized PAOs (`pao_opt.py`)
+
+`pao_opt.py` makes the PAO coefficients variational, which is the PAO-SCF of Lee
+and Head-Gordon. It minimizes the PAO-space SCF energy over each atom's block
+of A with L-BFGS, starting from the `projected` PAOs and re-converging the
+PAO-space SCF (warm-started) at every step. At a converged PAO-space SCF the
+orbital coefficients are stationary, so the gradient needs no response:
+`dE/dA = 2 (F A P' − S A W')`, masked to the atom blocks. A test checks it
+against central differences to 1e-8.
+
+```
+OPENBLAS_NUM_THREADS=1 python pao_opt.py              # ~4 min: the tables below
+```
+
+Measured 2026-12-09, same bases and fits as above, errors in mEh:
+
+| molecule | extra | M | (N/M)² | PAOs | PAO | +DB | E[P1] | evaluations |
+|---|---|---|---|---|---|---|---|---|
+| water | 0 | 7 | 34.3 | frozen | 190.3 | 31.1 | 25.5 | |
+| | | | | optimized | 8.1 | 1.09 | 0.18 | 151 |
+| water | 1 | 10 | 16.8 | optimized | 5.3 | 0.78 | 0.14 | 270 |
+| nh3 | 0 | 8 | 39.1 | frozen | 123.2 | 25.0 | 11.8 | |
+| | | | | optimized | 9.4 | 1.18 | 0.17 | 100 |
+| methane | 0 | 9 | 43.0 | frozen | 44.0 | 7.6 | 1.6 | |
+| | | | | optimized | 7.2 | 0.84 | 0.11 | 38 |
+| h2co | 0 | 12 | 28.4 | frozen | 226.0 | 33.2 | 21.0 | |
+| | | | | optimized | 13.3 | 1.62 | 0.27 | 251 |
+| h2co | 1 | 16 | 16.0 | optimized | 5.3 | 0.67 | 0.11 | 522 (cap) |
+| benzene | 0 | 36 | 28.4 | frozen | 315.7 | 67.0 | 20.2 | |
+| | | | | optimized | 50.4 | 6.02 | 0.88 | 208 |
+| benzene | 1 | 48 | 16.0 | optimized | 37.6 | 4.72 | 0.71 | 522 (cap) |
+
+"(cap)" means L-BFGS stopped at 500 iterations short of `gtol`, so those rows
+are upper bounds on what optimization reaches.
+
+S22 water dimer, kcal/mol, no counterpoise:
+
+| route | extra | E_int HF | E_int HF + attMP2 |
+|---|---|---|---|
+| full basis | | −3.811 | −5.052 |
+| frozen + DB | 0 | −4.793 | −6.757 |
+| optimized PAO only | 0 | −3.695 | |
+| optimized + DB | 0 | −3.811 | −5.037 |
+| optimized + DB | 1 | −3.806 | −5.070 |
+
+## Findings, optimized PAOs
+
+1. **Freezing was the failure, not the PAO idea.** Optimized minimal PAOs
+   are 7–13 mEh above the full basis for the small molecules (50 mEh for
+   benzene), against 44–316 mEh frozen. After the dual-basis step the error
+   is about 1 mEh per heavy atom (0.8–1.6 mEh small molecules, 6 mEh benzene),
+   and `E[P1]` is 0.1–0.9 mEh.
+2. **Interaction energies survive at minimal size.** Optimized minimal PAOs
+   plus the dual-basis step reproduce the water dimer's HF interaction energy
+   to 0.001 kcal/mol and its HF + attMP2 interaction energy to 0.015 kcal/mol
+   (0.018 at extra = 1), against 1.7 kcal/mol for the frozen route. The
+   per-heavy-atom error of item 1 is roughly additive, so it cancels between
+   dimer and monomers.
+3. **Extra PAOs help little once optimized.** Going from minimal to extra = 1
+   halves (N/M)² and cuts the `+DB` error by 22–59% (water 1.09 to 0.78,
+   benzene 6.0 to 4.7 mEh).
+4. **Optimizing them costs far more than the SCF it would replace.** Every
+   evaluation needs a full-basis Fock build for the gradient, and it took
+   38–522 evaluations (and 250–6800 warm-started PAO-space SCF iterations)
+   against ~15 builds for a full-basis SCF. So `pao_opt.py` measures what
+   optimized PAOs can do; it does not show a faster SCF.
+
+What the data points to next:
+
+- **Get optimized PAOs without optimizing them**: predict them from the local
+  geometry (the PAO-ML route), or carry them along a trajectory or a scan and
+  re-optimize rarely. With the ~1 mEh per heavy atom `+DB` errors above,
+  that is where the (N/M)² ≈ 30 exchange saving could be collected.
+- **Make the optimization cheap**: the gradient needs F A, which is a K build
+  against a rank-nocc density in the full basis; an occ-RI-K or a
+  semi-numerical K of that product, a better optimizer than L-BFGS from a
+  poor start (most evaluations are spent far from the minimum), and fewer
+  PAO-space SCF iterations per step (a coupled orbital/PAO step instead of a
+  full re-solve) are the obvious levers.
+- **Check size extensivity directly**: benzene's 6 mEh `+DB` is about
+  1 mEh per carbon; an alkane series would show whether that stays linear
+  and whether the interaction-energy cancellation holds for larger
+  fragments.
