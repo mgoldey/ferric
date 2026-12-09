@@ -1,0 +1,5 @@
+system 4 N 800 M 117 R 400 E_(T) -0.013141
+lin  in-sample (WRONG)  bias -1.49e-05 +- 1.1e-05 (-1.4 sigma)  rmse 2.15e-04
+lin  5-fold cross-fit   bias -2.74e-06 +- 1.1e-05 (-0.2 sigma)  rmse 2.20e-04
+krr  in-sample (WRONG)  bias -1.52e-05 +- 1.0e-05 (-1.5 sigma)  rmse 2.03e-04
+krr  5-fold cross-fit   bias -1.55e-06 +- 1.0e-05 (-0.1 sigma)  rmse 2.07e-04
