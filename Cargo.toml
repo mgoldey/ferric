@@ -82,6 +82,21 @@ unused_parens = "allow"
 [profile.test]
 opt-level = 2
 
+# Line tables instead of full DWARF for dev and test builds (`test` inherits
+# `dev`). A panic and a RUST_BACKTRACE=1 backtrace keep file:line; what goes
+# is variable and type information, so a debugger session that inspects
+# locals needs `CARGO_PROFILE_DEV_DEBUG=full` for that build.
+# MEASURED 2026-12-08 (cold `cargo test -p ferric-ci --no-run`, 23 test
+# executables, 3 jobs, box shared with other jobs, so the times are
+# indicative): mean executable 385 -> 153 MB, target dir 12.0 -> 5.2 GB,
+# cold build 935 -> 524 s, relink of all 23 after touching the crate
+# 533 -> 166 s. The .debug_* sections left (137 MB in the largest binary)
+# are the precompiled std's DWARF, ferric's line tables and the libint
+# shim's C++ `-g` objects (see the build-tests job in ci.yml, which strips
+# them too).
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
 
