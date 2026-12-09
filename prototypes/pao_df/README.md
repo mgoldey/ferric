@@ -225,3 +225,44 @@ What the data points to next:
   1 mEh per carbon; an alkane series would show whether that stays linear
   and whether the interaction-energy cancellation holds for larger
   fragments.
+
+## Alkane scaling (pao_scale.py)
+
+All-anti CnH2n+2, aug-cc-pVDZ, def2-universal-jkfit. PAOs optimized once on C8, then
+copied unchanged to longer chains by matching each atom's 3 Å environment.
+Errors against full-basis RI-JK RHF, mEh per carbon:
+
+| n | N | M | (N/M)² | PAO | +DB | E[P1] | PAO it |
+|---|---|---|---|---|---|---|---|
+| 8 | 346 | 58 | 35.6 | 9.497 | 1.178 | 0.179 | 17 |
+| 12 | 510 | 86 | 35.2 | 9.610 | 1.189 | 0.180 | 22 |
+| 16 | 674 | 114 | 35.0 | 9.665 | 1.194 | 0.180 | 25 |
+| 24 | 1002 | 170 | 34.7 | 9.720 | 1.199 | 0.181 | 24 |
+
+Re-optimizing the transferred PAOs (13–14 steps) changes the error by under
+0.035 mEh per carbon, so the transfer is nearly free.
+
+Wall time (s), 4-core, 15 GB machine. Full-basis J/K is ferric on all cores; PAO-space
+K is dense numpy on one core:
+
+| n | ref SCF (it) | 1 full J/K | PAO factor (once) | PAO K per it |
+|---|---|---|---|---|
+| 8 | 3.1 (14) | 1.07 | 1.07 | 0.014 |
+| 12 | 10.2 (15) | 4.69 | 3.24 | 0.091 |
+| 16 | 26.6 (15) | 36.89* | 12.98 | 0.267 |
+| 24 | 779.0* (15) | 96.44* | 97.48 | 1.172 |
+
+\* The 3-index tensor (3.3 GB at C16, 10.9 GB at C24) did not fit the memory budget
+and spilled to disk, so these are IO-bound and not comparable with the in-core rows.
+
+Findings:
+
+- The error is size-extensive: about 1.19 mEh per carbon after the correction step,
+  0.18 with E[P1], flat from C8 to C24.
+- (N/M)² stays at about 35, so the exchange flop saving is a constant prefactor.
+- PAO-space K per iteration grows as about N^3.7–3.9: dense DF-K is quartic, and the
+  prototype does no screening. PAOs lower the prefactor, not the exponent.
+- The PAO factor is about N^5 once memory-bounded batching starts recomputing
+  integrals; in a real code it would be a one-pass N^4 transform.
+- The route still needs two full-basis Fock builds (correction and E[P1]), and those
+  dominate from C16 on. Without a cheaper correction, PAOs cap the saving.
