@@ -219,6 +219,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "aux_range"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux_atoms"
       }
      ]
     },
