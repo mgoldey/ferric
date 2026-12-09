@@ -27,6 +27,9 @@ therefore pessimistic; the FLOP counts are the portable number.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import json
+import multiprocessing
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -206,6 +209,35 @@ def transfer_paos(src: System, a_src: np.ndarray, dst: System, counts_dst: list[
 # ---------------------------------------------------------------------------
 
 
+def _reference(n: int, basis: str, jk_aux: str, memory_gb: float) -> tuple[float, int, float]:
+    """Full-basis RI-JK RHF of alkane n: (energy, iterations, seconds). Run in
+    a subprocess so its density-fitting tensors are returned to the OS before
+    the PAO route builds its own (C16 aug-cc-pVDZ was OOM-killed otherwise)."""
+    mol = ferric.Molecule.from_xyz(str(MOLECULES / f"alkane_{n}.xyz"))
+    t0 = time.perf_counter()
+    ref = ferric.run_rhf(
+        mol,
+        ferric.BasisSet.bundled(basis),
+        df_j_aux=jk_aux,
+        df_k_aux=jk_aux,
+        energy_conv=1e-10,
+        density_conv=1e-8,
+        memory_budget_gb=memory_gb,
+    )
+    return ref.energy, ref.iterations, time.perf_counter() - t0
+
+
+def reference(n: int, basis: str, jk_aux: str, memory_gb: float, cache: Path):
+    path = cache / f"ref_{basis}_{jk_aux}_C{n}.json"
+    if path.exists():
+        return tuple(json.loads(path.read_text()))
+    ctx = multiprocessing.get_context("spawn")
+    with concurrent.futures.ProcessPoolExecutor(1, mp_context=ctx) as pool:
+        out = pool.submit(_reference, n, basis, jk_aux, memory_gb).result()
+    path.write_text(json.dumps(out))
+    return out
+
+
 def alkane(n: int, basis: ferric.BasisSet, jk: ferric.BasisSet) -> System:
     return System(
         ferric.Molecule.from_xyz(str(MOLECULES / f"alkane_{n}.xyz")), basis, jk
@@ -222,20 +254,30 @@ def main() -> None:
         "--polish", type=int, default=15, help="gradient steps on the long chain"
     )
     ap.add_argument("--polish-max-n", type=int, default=16)
-    ap.add_argument("--memory-gb", type=float, default=8.0)
+    ap.add_argument("--memory-gb", type=float, default=6.0)
+    ap.add_argument("--cache", default=str(Path(__file__).with_name(".pao_scale_cache")))
     args = ap.parse_args()
+    cache = Path(args.cache)
+    cache.mkdir(exist_ok=True)
     bs, jk = ferric.BasisSet.bundled(args.basis), ferric.BasisSet.bundled(args.jk_aux)
 
     # 1. Optimize the template's PAOs from the projected guess.
     tmpl = alkane(args.template, bs, jk)
-    full_t = FullBasis(tmpl)
-    t0 = time.perf_counter()
-    a_t, obj, ok = optimize(tmpl, full_t, tmpl.paos("projected"), tmpl.counts(0), 500)
-    print(
-        f"template C{args.template}: {obj.evaluations} evaluations, "
-        f"{time.perf_counter() - t0:.0f} s, converged={ok}",
-        flush=True,
-    )
+    a_path = cache / f"paos_{args.basis}_{args.jk_aux}_C{args.template}.npy"
+    if a_path.exists():
+        a_t = np.load(a_path)
+        print(f"template C{args.template}: optimized PAOs from {a_path.name}", flush=True)
+    else:
+        full_t = FullBasis(tmpl, args.memory_gb)
+        t0 = time.perf_counter()
+        a_t, obj, ok = optimize(tmpl, full_t, tmpl.paos("projected"), tmpl.counts(0), 500)
+        np.save(a_path, a_t)
+        print(
+            f"template C{args.template}: {obj.evaluations} evaluations, "
+            f"{time.perf_counter() - t0:.0f} s, converged={ok}",
+            flush=True,
+        )
+        del full_t
 
     print(
         f"\n{args.basis}, JK fit {args.jk_aux}; errors vs full-basis RI-JK RHF, mEh per carbon"
@@ -249,17 +291,7 @@ def main() -> None:
         sys = alkane(n, bs, jk)
         n_ao, counts = sys.s.shape[0], sys.counts(0)
         m = sum(counts)
-        t0 = time.perf_counter()
-        ref = ferric.run_rhf(
-            sys.mol,
-            bs,
-            df_j_aux=args.jk_aux,
-            df_k_aux=args.jk_aux,
-            energy_conv=1e-10,
-            density_conv=1e-8,
-            memory_budget_gb=args.memory_gb,
-        )
-        ref_s = time.perf_counter() - t0
+        e_ref, ref_it, ref_s = reference(n, args.basis, args.jk_aux, args.memory_gb, cache)
         full = FullBasis(sys, args.memory_gb)
         a_x = transfer_paos(tmpl, a_t, sys, counts)
         routes = [("transferred", a_x)]
@@ -274,8 +306,8 @@ def main() -> None:
                 else " " * 35
             )
             print(
-                f"{head}{label:<12}{(r.e_pao - ref.energy) * 1e3 / n:>8.3f}"
-                f"{(r.e_db - ref.energy) * 1e3 / n:>8.3f}{(r.e_p1 - ref.energy) * 1e3 / n:>8.3f}"
+                f"{head}{label:<12}{(r.e_pao - e_ref) * 1e3 / n:>8.3f}"
+                f"{(r.e_db - e_ref) * 1e3 / n:>8.3f}{(r.e_p1 - e_ref) * 1e3 / n:>8.3f}"
                 f"{r.iterations:>4}",
                 flush=True,
             )
@@ -283,7 +315,7 @@ def main() -> None:
                 transferred = r
         one_build = full.build_s / max(full.builds, 1)
         costs.append(
-            (n, n_ao, m, ref.iterations, ref_s, full.setup_s, one_build, transferred)
+            (n, n_ao, m, ref_it, ref_s, full.setup_s, one_build, transferred)
         )
 
     print("\nCost per route (s); full-basis J/K on all cores, PAO-space K numpy on one")
