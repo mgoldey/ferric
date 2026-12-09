@@ -139,6 +139,7 @@ class LocalK:
         ext_radius: float,
         core_charge: float = 0.05,
         screen: float | None = None,
+        kept: np.ndarray | None = None,
     ):
         if ext_radius < fit_radius:
             raise ValueError("ext_radius must be at least fit_radius")
@@ -147,6 +148,7 @@ class LocalK:
         self.ext_radius = ext_radius * ANGSTROM
         self.core_charge = core_charge
         self.screen = screen
+        self.kept = np.ones(sys.s.shape[0], dtype=bool) if kept is None else kept
         sym = list(sys.mol.symbols() if callable(sys.mol.symbols) else sys.mol.symbols)
         xyz = np.asarray(sys.mol.coords() if callable(sys.mol.coords) else sys.mol.coords)
         self.sym = sym
@@ -213,9 +215,11 @@ class LocalK:
         k = np.zeros((n, n))
         for d in self.domains:
             c = c_loc[np.ix_(d.aos, d.orbitals)]
-            b = d.ints.df_mo_domain(self.sys.jk_aux, np.eye(len(d.aos)), c, d.fit)
-            x = b.transpose(1, 0, 2).reshape(len(d.aos), -1)
-            k[np.ix_(d.aos, d.aos)] += 2.0 * (x @ x.T)
+            rows = np.flatnonzero(self.kept[d.aos])  # AO rows in the reduced basis
+            b = d.ints.df_mo_domain(self.sys.jk_aux, np.eye(len(d.aos))[:, rows], c, d.fit)
+            x = b.transpose(1, 0, 2).reshape(len(rows), -1)
+            idx = d.aos[rows]
+            k[np.ix_(idx, idx)] += 2.0 * (x @ x.T)
         self.build_s += time.perf_counter() - t0
         return k
 
@@ -236,8 +240,53 @@ def _submolecule(sym, xyz_bohr) -> ferric.Molecule:
 
 
 # ---------------------------------------------------------------------------
+# Removing the near-linear dependence locally
+# ---------------------------------------------------------------------------
+
+
+def local_lindep_mask(sys: System, delta: float, radius_angstrom: float = 6.0) -> np.ndarray:
+    """Kept-AO mask: a local pivoted Cholesky of the overlap.
+
+    AOs are visited from compact to diffuse (decreasing kinetic-energy diagonal),
+    and an AO is dropped when its squared residual after projection onto the AOs
+    already kept on atoms within `radius_angstrom` is below `delta`. The kept
+    functions are a subset of the original atom-centred AOs, so everything local
+    stays local; the residual is taken against neighbours only, so the cost per
+    AO is constant. The global residual can only be smaller than the local one,
+    so the reduced overlap's conditioning is checked by the caller, not assumed."""
+    s = sys.s
+    n = s.shape[0]
+    ao_atom = np.empty(n, dtype=int)
+    for at, idx in enumerate(sys.blocks):
+        ao_atom[idx] = at
+    xyz = np.asarray(sys.mol.coords() if callable(sys.mol.coords) else sys.mol.coords)
+    near = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1) <= radius_angstrom
+    t_diag = np.diag(sys.ints.kinetic()) / np.diag(s)
+    kept = np.zeros(n, dtype=bool)
+    for mu in np.argsort(-t_diag, kind="stable"):
+        nb = np.flatnonzero(kept & near[ao_atom[mu]][ao_atom])
+        r = s[mu, mu]
+        if len(nb):
+            v = s[nb, mu]
+            r -= float(v @ np.linalg.solve(s[np.ix_(nb, nb)], v))
+        kept[mu] = r / s[mu, mu] >= delta
+    return kept
+
+
+# ---------------------------------------------------------------------------
 # The screened correction step
 # ---------------------------------------------------------------------------
+
+
+def reduced_orthogonalizer(s: np.ndarray, kept: np.ndarray, lindep: float = 1e-8) -> np.ndarray:
+    """Canonical orthogonalizer of the kept AOs, embedded in the full AO space
+    (zero rows for dropped AOs)."""
+    idx = np.flatnonzero(kept)
+    w, v = np.linalg.eigh(s[np.ix_(idx, idx)])
+    good = w > lindep
+    x = np.zeros((s.shape[0], int(good.sum())))
+    x[idx] = v[:, good] / np.sqrt(w[good])
+    return x
 
 
 @dataclass
@@ -266,6 +315,7 @@ def local_correction(
     ext_radius: float,
     screen: float | None = None,
     with_p1: bool = True,
+    kept: np.ndarray | None = None,
 ) -> LocalCorrection:
     """+DB and E[P1] from the PAO-space occupied orbitals c_pao (M x nocc),
     with J from `jbuild(P)` and K from domain-local fitting."""
@@ -280,7 +330,7 @@ def local_correction(
     c0 = a @ c_loc_pao
     localize_s = time.perf_counter() - t0
 
-    lk = LocalK(sys, fit_radius, ext_radius, screen=screen)
+    lk = LocalK(sys, fit_radius, ext_radius, screen=screen, kept=kept)
     lk.setup(q_diag, c0)
 
     j_s = 0.0
@@ -293,9 +343,7 @@ def local_correction(
     e0 = 0.5 * float(np.sum(p0 * (sys.h + f0))) + e_nuc
 
     t = time.perf_counter()
-    w, v = np.linalg.eigh(sys.s)
-    keep = w > 1e-8
-    x = v[:, keep] / np.sqrt(w[keep])
+    x = reduced_orthogonalizer(sys.s, lk.kept)
     _, u = np.linalg.eigh(x.T @ f0 @ x)
     c1 = (x @ u)[:, : sys.nocc]
     diag_s = time.perf_counter() - t
@@ -350,6 +398,10 @@ def main() -> None:
         "--screen", type=float, help="overlap threshold |(Sc)_mu,i| for the AO rows (replaces --ext)"
     )
     ap.add_argument("--no-p1", action="store_true", help="skip the E[P1] build")
+    ap.add_argument(
+        "--lindep", type=float, help="drop AOs whose local squared residual is below this"
+    )
+    ap.add_argument("--lindep-radius", type=float, default=6.0)
     ap.add_argument("--exact-max-n", type=int, default=16)
     ap.add_argument("--memory-gb", type=float, default=4.0)
     ap.add_argument("--cache", default=str(Path(__file__).with_name(".pao_scale_cache")))
@@ -375,6 +427,17 @@ def main() -> None:
         counts = sys.counts(0)
         e_ref = reference(n, args.basis, args.jk_aux, args.memory_gb, cache)[0]
         a = transfer_paos(tmpl, a_t, sys, counts)
+        kept = np.ones(sys.s.shape[0], dtype=bool)
+        if args.lindep:
+            kept = local_lindep_mask(sys, args.lindep, args.lindep_radius)
+            a = a * kept[:, None]  # PAOs restricted to the kept AOs
+            idx = np.flatnonzero(kept)
+            w_min = np.linalg.eigvalsh(sys.s[np.ix_(idx, idx)])[0]
+            print(
+                f"    C{n}: kept {kept.sum()}/{len(kept)} AOs, "
+                f"min eig of S {np.linalg.eigvalsh(sys.s)[0]:.1e} -> {w_min:.1e}",
+                flush=True,
+            )
         e_nuc = sys.ints.nuclear_repulsion()
         pao = df_rhf(pao_factor(sys, a), a.T @ sys.s @ a, a.T @ sys.h @ a, sys.nocc, e_nuc)
         cp = pao.mo_coeff[:, : sys.nocc]
@@ -383,8 +446,7 @@ def main() -> None:
             full = FullBasis(sys, args.memory_gb)
             c0 = a @ cp
             f0, e0 = full.fock(c0)
-            w, v = np.linalg.eigh(sys.s)
-            x = v[:, w > 1e-8] / np.sqrt(w[w > 1e-8])
+            x = reduced_orthogonalizer(sys.s, kept)
             _, u = np.linalg.eigh(x.T @ f0 @ x)
             c1 = (x @ u)[:, : sys.nocc]
             e_db = e0 + float(np.sum((2.0 * c1 @ c1.T - 2.0 * c0 @ c0.T) * f0))
@@ -393,7 +455,7 @@ def main() -> None:
             del full
         sj = sys.ints.split_ri_j(jk)
         lc = local_correction(
-            sys, a, cp, counts, sj.j, args.fit, args.ext, args.screen, not args.no_p1
+            sys, a, cp, counts, sj.j, args.fit, args.ext, args.screen, not args.no_p1, kept
         )
         nb = 1 if args.no_p1 else 2
         d_db = f"{1e6 * (lc.e_db - exact[0]):8.1f}" if exact else f"{'-':>8}"

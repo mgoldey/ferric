@@ -366,3 +366,46 @@ diagonalization falls into them. In aug-cc-pVDZ the rows must be kept down to ro
 near-linear dependence removed before screening, or every row computed with the
 screening done inside the integral code (so nothing is cut, only skipped when it is
 truly zero), rather than domains.
+
+### Removing the near-linear dependence locally first (`--lindep`)
+
+`local_lindep_mask`: a local pivoted Cholesky of S. AOs are visited from compact to
+diffuse (kinetic-energy diagonal); an AO is dropped when its squared residual against
+the AOs already kept within 6 Å is below delta. The PAOs are restricted to the kept AOs,
+and the PAO SCF, the correction and its diagonalization all run in the reduced basis.
+"screened - unscreened" below is against the unscreened correction in the SAME reduced
+basis, so it isolates the cut; +DB is against the full-basis reference, so it also
+carries the basis lost.
+
+Conditioning bought (smallest eigenvalue of S):
+
+| | full | delta 1e-3 | delta 1e-2 | delta 3e-2 |
+|---|---|---|---|---|
+| C8 (346 AOs) | 1.0e-5 | 3.1e-5 (327 kept) | 4.0e-5 (303) | 3.9e-4 (278) |
+| C16 (674 AOs) | 7.1e-7 | 2.1e-6 (633) | 2.5e-5 (585) | 2.6e-4 (535) |
+
+aug-cc-pVDZ C12, fit 5 Å, +DB only meaningful (E[P1] diverges in every case):
+
+| delta | AOs kept | cut | screened - unscreened (µEh) | +DB (mEh/C) | local K (s) |
+|---|---|---|---|---|---|
+| none | 510 | overlap 1e-3 | -5623 | 0.721 | 18.9 |
+| 1e-2 | 444 | overlap 1e-3 | -16043 | 4.890 | 14.0 |
+| 1e-2 | 444 | ext 8 Å | -157 | 6.214 | 16.6 |
+| 1e-2 | 444 | ext 6 Å | -2.1e6 | collapsed | 10.2 |
+| 3e-2 | 407 | overlap 1e-3 | -55 | 12.266 | 14.1 |
+| 3e-2 | 407 | ext 8 Å | -7.5 | 12.270 | 14.6 |
+| 3e-2 | 407 | ext 6 Å | -1.5e5 | collapsed | 9.6 |
+
+Findings:
+
+- It works in the sense intended: at delta 3e-2 the cuts that collapsed before become
+  stable (overlap 1e-3: -5623 -> -55 µEh; 8 Å: -7.5 µEh). A 6 Å cut still collapses.
+- It costs far more than it buys. Dropping AOs until the cut is safe (delta 3e-2, 20%
+  of the AOs) raises the energy by about 11 mEh per carbon, ten times the whole
+  PAO-route error (1.19 mEh per carbon). At delta 1e-2 it already costs about 4-5 mEh per
+  carbon and the cut is still unsafe. The functions the pivoted Cholesky calls
+  dependent still carry energy, so dropping AOs is the wrong way to remove the
+  near-null space here.
+- The local residual (against neighbours within 6 Å) overestimates the global one,
+  and the conditioning grows slowly with delta, so the reduced S stays ill-conditioned
+  (2.5e-5 at delta 1e-2) until a large fraction of the diffuse functions is gone.
