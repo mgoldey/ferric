@@ -50,7 +50,7 @@ def test_split_ri_j_takes_a_stack_and_records_its_use():
     np.testing.assert_allclose(js[1], 0.5 * sj.j(d), atol=1e-12)
     (use,) = [u for u in ints.provenance()["uses"] if u["block"] == "split_ri_j"]
     assert use["aux"]["name"] == "cc-pvdz-ri"
-    assert "integral_thresh" in use["approximations"]["screening"]
+    assert use["approximations"] == [{"name": "screening", "detail": "integral_thresh 1e-12"}]
 
 
 def test_split_ri_j_refuses_a_non_symmetric_density():
