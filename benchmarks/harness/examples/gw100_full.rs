@@ -50,6 +50,12 @@ fn trunc_thresh() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// GW100_DRPA_ONLY=1 runs only the ΔSCF/ΔRPA lane and prints its raw total
+/// energies as a `DRPA_JSON` line (see `run_case`).
+fn drpa_only() -> bool {
+    std::env::var("GW100_DRPA_ONLY").is_ok_and(|s| s == "1")
+}
+
 struct Case {
     name: &'static str,
     xyz: &'static str,
@@ -277,9 +283,23 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
     // Configurable SCF convergence ladder (DF-JK default, stall/divergence abort,
     // density carried forward). Replaces the old hardcoded default->ls0.5->ls1.0
     // escalation. DF-JK makes g-function atoms (Cu/aTZ) ~28x cheaper per iter.
-    use ferric_scf::ladder::{default_ladder, solve_rhf_ladder};
+    use ferric_scf::ladder::{default_ladder, default_ladder_from, solve_rhf_ladder};
     let _t_rhf = ferric_rpa::timing::Stage::start("phase:neutral_RHF");
-    let rhf_n = match solve_rhf_ladder(&ctx, &neutral, &obs_n, op, &bounds_n, &default_ladder()) {
+    // Neutral RHF uses the same def2-universal-jkfit RI-JK as the cation UHF so the
+    // fitting error cancels in the Delta columns (the ladder forced it before
+    // 8c7fbec90, 2026-07-24; since then the neutral was exact 4-index while the
+    // cation stayed RI-JK, biasing dSCF/dRPA high by 0.3-12 meV). Default on,
+    // chosen by Matt 2026-12-09; GW100_NEUTRAL_DFJK=0 restores the exact ladder.
+    let ladder = if std::env::var("GW100_NEUTRAL_DFJK").map_or(true, |s| s != "0") {
+        default_ladder_from(
+            &RhfConfig::default()
+                .with_df_j_aux("def2-universal-jkfit")
+                .with_df_k_aux("def2-universal-jkfit"),
+        )
+    } else {
+        default_ladder()
+    };
+    let rhf_n = match solve_rhf_ladder(&ctx, &neutral, &obs_n, op, &bounds_n, &ladder) {
         Ok(lr) if lr.converged => lr.result,
         Ok(lr) => {
             eprintln!(
@@ -331,7 +351,9 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
     };
     if !g0w0_only {
         let _t_rpan = ferric_rpa::timing::Stage::start("phase:neutral_PDEP_RPA");
-        let rpa_n = run_pdep_rpa(&neutral, &obs_n, &dfbs_n, op, &rhf_n, &rpa_cfg).ok()?;
+        let rpa_n = run_pdep_rpa(&neutral, &obs_n, &dfbs_n, op, &rhf_n, &rpa_cfg)
+            .map_err(|e| eprintln!("  [!] {} neutral PDEP-RPA error: {e:?}", case.name))
+            .ok()?;
         _t_rpan.end();
 
         // DF-JK for the cation UHF (matches the neutral RHF ladder). def2-universal-jkfit
@@ -343,7 +365,7 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
             .with_df_k_aux("def2-universal-jkfit");
         let c_seed = rhf_n.mos_alpha.clone();
         let _t_uhf = ferric_rpa::timing::Stage::start("phase:cation_UHF");
-        let (uhf_c, diag_method) = match solve_uhf_with_guess(
+        let (mut uhf_c, mut diag_method) = match solve_uhf_with_guess(
             &ctx,
             &cation,
             &obs_c,
@@ -355,13 +377,30 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
             Err(_) => match solve_uhf(&ctx, &cation, &obs_c, &bounds_c, &uhf_cfg) {
                 Ok(r) => (r, "UHF(hcore)"),
                 Err(_) => {
-                    let r =
-                        solve_rohf(&ctx, &cation, &obs_c, op, &bounds_c, &RohfConfig::default())
-                            .ok()?;
+                    let rohf_cfg = RohfConfig::default()
+                        .with_df_j_aux("def2-universal-jkfit")
+                        .with_df_k_aux("def2-universal-jkfit");
+                    let r = solve_rohf(&ctx, &cation, &obs_c, op, &bounds_c, &rohf_cfg).ok()?;
                     (r, "ROHF")
                 }
             },
         };
+        // GW100_CATION_ALT=1 (diagnostic): also converge the cation UHF from the
+        // default (non-neutral-seeded) guess and keep the LOWER-energy solution,
+        // recording every attempt. Off by default: the production rows use the
+        // neutral-seeded solution above.
+        let mut cation_alt: Vec<(&'static str, f64, bool)> =
+            vec![(diag_method, uhf_c.energy, uhf_c.converged)];
+        if std::env::var("GW100_CATION_ALT").is_ok_and(|s| s == "1") && diag_method != "UHF(hcore)"
+        {
+            if let Ok(r) = solve_uhf(&ctx, &cation, &obs_c, &bounds_c, &uhf_cfg) {
+                cation_alt.push(("UHF(default-guess)", r.energy, r.converged));
+                if r.converged && r.energy < uhf_c.energy - 1e-8 {
+                    uhf_c = r;
+                    diag_method = "UHF(default-guess)";
+                }
+            }
+        }
         _t_uhf.end();
         let s_ao = oneelectron::overlap(&obs_c);
         let nelec_c = cation.nelec() as i64;
@@ -380,13 +419,61 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
 
         ip_dscf = (uhf_c.energy - rhf_n.energy) * HA_TO_EV;
         let _t_rpac = ferric_rpa::timing::Stage::start("phase:cation_UPDEP_RPA");
-        let rpa_c = run_u_pdep_rpa(&cation, &obs_c, &dfbs_c, op, &uhf_c, &rpa_cfg).ok()?;
+        let rpa_c = run_u_pdep_rpa(&cation, &obs_c, &dfbs_c, op, &uhf_c, &rpa_cfg)
+            .map_err(|e| eprintln!("  [!] {} cation U-PDEP-RPA error: {e:?}", case.name))
+            .ok()?;
         _t_rpac.end();
         ip_drpa = {
             let e_n = rhf_n.energy + rpa_n.e_rpa;
             let e_c = uhf_c.energy + rpa_c.e_rpa;
             (e_c - e_n) * HA_TO_EV
         };
+        // GW100_DRPA_ONLY=1: emit the raw total energies behind ΔSCF/ΔRPA as one
+        // JSON line (for sensitivity studies that difference them at full
+        // precision) and skip every GW column. Callers parse `DRPA_JSON `.
+        if drpa_only() {
+            let row = serde_json::json!({
+                "mol": case.name,
+                "natoms": neutral.atoms.len(),
+                "obs": obs_name,
+                "dfbs": dfbs_name,
+                "nbf": obs_n.nbasis(),
+                "naux": dfbs_n.nbasis(),
+                "trunc": trunc_thresh(),
+                "e_rhf_neutral": rhf_n.energy,
+                "e_scf_cation": uhf_c.energy,
+                "ec_rpa_neutral": rpa_n.e_rpa,
+                "ec_rpa_cation": rpa_c.e_rpa,
+                "nmodes_neutral": rpa_n.n_eigenpotentials,
+                "nmodes_cation": rpa_c.n_eigenpotentials,
+                "cation_method": diag.method,
+                "cation_converged": diag.converged,
+                "cation_s2": diag.s2,
+                "cation_s2_ideal": diag.s2_ideal,
+                "ip_koop_ev": ip_koop,
+                "ip_dscf_ev": ip_dscf,
+                "ip_drpa_ev": ip_drpa,
+                "exp_ev": if case.ip_ref.is_finite() { Some(case.ip_ref) } else { None },
+                "cation_attempts": cation_alt
+                    .iter()
+                    .map(|(m, e, c)| serde_json::json!({"method": m, "energy": e, "converged": c}))
+                    .collect::<Vec<_>>(),
+            });
+            println!("DRPA_JSON {row}");
+            return Some((
+                Ips {
+                    koop: ip_koop,
+                    dscf: ip_dscf,
+                    drpa: ip_drpa,
+                    g0w0: f64::NAN,
+                    cohsex: f64::NAN,
+                    evgw0: f64::NAN,
+                    evgw: f64::NAN,
+                    g0w0_pbe: f64::NAN,
+                },
+                diag,
+            ));
+        }
     }
 
     let pdep_cfg_gw = PdepRpaConfig {
@@ -801,9 +888,17 @@ fn main() {
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .collect();
+    // GW100_ONLY=mol1,mol2,... runs only the named molecules (after GW100_DONE).
+    let only: std::collections::HashSet<String> = std::env::var("GW100_ONLY")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
     let mut cases: Vec<Case> = cases()
         .into_iter()
         .filter(|c| !done.contains(c.name))
+        .filter(|c| only.is_empty() || only.contains(c.name))
         .collect();
     // Smaller molecules FIRST — they bank fast (full-depth) so the table fills
     // quickly; the big organics (G0W0-only) come last. Atom count = xyz line 0.
