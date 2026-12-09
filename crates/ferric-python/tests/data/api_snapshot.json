@@ -7792,6 +7792,16 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "qp_continuation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "contour_max_w_evals"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
     "name": "frozen_core"
    },
    {
@@ -12345,6 +12355,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "qp_newton_damp"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "qp_continuation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "contour_max_w_evals"
    },
    {
     "default": "None",

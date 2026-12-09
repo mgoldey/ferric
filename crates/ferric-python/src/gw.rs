@@ -190,12 +190,12 @@ fn with_continuation(
     contour_max_w_evals: Option<usize>,
 ) -> PyResult<ferric_gw::GwConfig> {
     if let Some(c) = qp_continuation {
-        cfg.qp_continuation = ferric_gw::QpContinuation::parse(c)
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        cfg.qp_continuation =
+            ferric_gw::QpContinuation::parse(c).map_err(crate::errors::input_err)?;
     }
     if let Some(n) = contour_max_w_evals {
         if n == 0 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
+            return Err(crate::errors::input_err(
                 "contour_max_w_evals must be positive",
             ));
         }
