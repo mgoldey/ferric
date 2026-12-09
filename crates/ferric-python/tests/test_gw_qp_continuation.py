@@ -54,7 +54,9 @@ def test_open_shell_default_is_contour():
         for cont in (None, "contour", "hybrid")
     }
     for spin in ("eps_qp_a", "eps_qp_b"):
-        assert np.array_equal(getattr(out[None], spin), getattr(out["contour"], spin)), spin
+        assert np.array_equal(
+            getattr(out[None], spin), getattr(out["contour"], spin)
+        ), spin
     assert not all(
         np.array_equal(getattr(out[None], s), getattr(out["hybrid"], s))
         for s in ("eps_qp_a", "eps_qp_b")
