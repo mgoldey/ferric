@@ -244,7 +244,10 @@ describe valence correlation only.
 
 `frozen_core = "auto"` freezes a small-core convention, the one pinned by
 the test `core_orbitals_matches_the_small_core_convention` in
-`ferric-core/src/mol.rs`. `ferric-core/src/mol.rs::core_orbitals` counts the
+`ferric-core/src/mol.rs`. Both front ends spell it the same way and resolve
+it through the same function: the TOML key in `[mp2]`, `[rpa]` and `[gw]`,
+and the `frozen_core=` keyword of the Python correlation bindings, which
+also expose the count itself as `Molecule.auto_frozen_core`. `ferric-core/src/mol.rs::core_orbitals` counts the
 orbitals per element:
 
 | Elements | Core orbitals |

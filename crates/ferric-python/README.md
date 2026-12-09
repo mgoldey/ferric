@@ -19,6 +19,11 @@ Represents the molecular system, storing atoms and coordinates.
   Returns the number of atoms in the molecule.
 * **`nelec(self) -> int`**:
   Returns the total number of electrons.
+* **`auto_frozen_core(self, basis_set: BasisSet = None) -> int`**:
+  Core orbitals the standard small-core convention freezes for this molecule --
+  the number `frozen_core="auto"` resolves to. Pass the orbital basis of the run
+  you are asking about and an ECP is accounted for (iodine under def2-ECP: 9,
+  not 23); omit it for the all-electron count. Ghost centers contribute 0.
 
 ---
 
@@ -74,23 +79,33 @@ and kernel; those knobs are not exposed in Python). All three are
 honoured by the RHF, UHF and ROHF solvers. See the book's *Choosing how
 exchange is built* for when each pays.
 
+The optional `frozen_core` argument accepted by the correlated solvers takes an
+orbital count, or `"auto"` for the standard small core of the molecule at hand
+(`Molecule.auto_frozen_core`, which is also what the CLI's
+`[mp2] frozen_core = "auto"` resolves to); `"none"` and `0` are the same thing,
+and so are `True`/`False` and `"auto"`/`"none"`. Omitting it correlates every
+occupied orbital, which is the default. Anything else raises before an integral
+is computed rather than quietly reading as 0. `"auto"` is resolved against the
+molecule and basis of that call with the ECP applied, so the count follows a
+basis change instead of being a number you maintain by hand.
+
 * **`run_rhf(mol: Molecule, basis_set: BasisSet, max_iter: int = None, energy_conv: float = None, k_builder: str = None) -> RhfResult`**:
   Runs a Restricted Hartree-Fock calculation.
 * **`run_optimize(mol: Molecule, basis_name: str, max_steps: int = None, e_conv: float = None) -> OptimizeResult`**:
   Runs a BFGS geometry optimization using analytical RHF nuclear gradients.
-* **`run_rimp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int = None, k_builder: str = None) -> RiMp2Result`**:
+* **`run_rimp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int | str = None, k_builder: str = None) -> RiMp2Result`**:
   Runs a Resolution-of-Identity MP2 calculation.
-* **`run_laplace_mp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, n_quad: int = None, frozen_core: int = None, k_builder: str = None) -> LaplaceMp2Result`**:
+* **`run_laplace_mp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, n_quad: int = None, frozen_core: int | str = None, k_builder: str = None) -> LaplaceMp2Result`**:
   Runs a Laplace-transformed RI-MP2 calculation.
-* **`run_attenuated_rimp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, omega: float = None, frozen_core: int = None, k_builder: str = None) -> AttenuatedMp2Result`**:
+* **`run_attenuated_rimp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, omega: float = None, frozen_core: int | str = None, k_builder: str = None) -> AttenuatedMp2Result`**:
   Runs an erfc-attenuated RI-MP2 calculation. `omega` is the range-separation parameter in Å⁻¹ (default 0.420); the MP2 operator is erfc(ω·r)/r.
-* **`run_scs_mp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, c_os: float = None, c_ss: float = None, frozen_core: int = None, k_builder: str = None) -> ScsMp2Result`**:
+* **`run_scs_mp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, c_os: float = None, c_ss: float = None, frozen_core: int | str = None, k_builder: str = None) -> ScsMp2Result`**:
   Runs Spin-Component Scaled MP2.
-* **`run_ccsd_t(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int = None, k_builder: str = None) -> CcResult`**:
+* **`run_ccsd_t(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int | str = None, k_builder: str = None) -> CcResult`**:
   Runs Coupled Cluster CCSD(T) correlation calculations.
-* **`run_eom_ccsd(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, n_roots: int = 5, conv_tol: float = 1e-6, max_iter: int = 100, max_space: int = None, frozen_core: int = None, k_builder: str = None, memory_budget_gb: float = None, ladder: str = "auto") -> EomCcsdResult`**:
+* **`run_eom_ccsd(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, n_roots: int = 5, conv_tol: float = 1e-6, max_iter: int = 100, max_space: int = None, frozen_core: int | str = None, k_builder: str = None, memory_budget_gb: float = None, ladder: str = "auto") -> EomCcsdResult`**:
   Runs EE-EOM-CCSD singlet excitation energies (right eigenvectors) on the spin-adapted closed-shell CCSD.
-* **`run_pdep_rpa(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int = None, n_quad: int = None, quadrature: str = None, u0: float = None, trunc_thresh: float = None, eigensolver_conv_thresh: float = None, run_diagnostics: bool = False, k_builder: str = None) -> PdepRpaResult`**:
+* **`run_pdep_rpa(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int | str = None, n_quad: int = None, quadrature: str = None, u0: float = None, trunc_thresh: float = None, eigensolver_conv_thresh: float = None, run_diagnostics: bool = False, k_builder: str = None) -> PdepRpaResult`**:
   Runs PDEP-RPA calculations.
 
 ---

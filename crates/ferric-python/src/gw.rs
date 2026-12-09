@@ -1,6 +1,7 @@
 //! GW and BSE bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 use crate::reference_file::{
     solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference, with_read_route,
     ReferenceFile,
@@ -226,6 +227,9 @@ fn with_continuation(
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_dft` with `xc`) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis,
@@ -249,7 +253,7 @@ pub(crate) fn run_gw(
     ev_conv_thresh: Option<f64>,
     pade_npts: Option<usize>,
     qp_newton_damp: Option<f64>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
     u0: Option<f64>,
@@ -270,6 +274,9 @@ pub(crate) fn run_gw(
     qp_continuation: Option<&str>,
     contour_max_w_evals: Option<usize>,
 ) -> PyResult<PyGwResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     // Reject bad continuation options before any SCF runs or a reference file is written.
     with_continuation(
         ferric_gw::GwConfig::default(),
@@ -537,6 +544,9 @@ impl PyUGwResult {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_uhf` / `run_rohf` (`run_uks` / `run_roks` with `xc`) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis,
@@ -564,7 +574,7 @@ pub(crate) fn run_u_gw(
     ev_conv_thresh: Option<f64>,
     pade_npts: Option<usize>,
     qp_newton_damp: Option<f64>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
     u0: Option<f64>,
@@ -584,6 +594,9 @@ pub(crate) fn run_u_gw(
     qp_continuation: Option<&str>,
     contour_max_w_evals: Option<usize>,
 ) -> PyResult<PyUGwResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     // Reject bad continuation options before any SCF runs or a reference file is written.
     with_continuation(
         ferric_gw::GwConfig::default(),
@@ -868,6 +881,9 @@ impl PyBseResult {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis,
@@ -881,7 +897,7 @@ pub(crate) fn run_bse_tda(
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
     u0: Option<f64>,
@@ -895,6 +911,9 @@ pub(crate) fn run_bse_tda(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyBseResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     use ferric_gw::bse::run_bse_tda_on;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
 
@@ -1030,6 +1049,9 @@ impl PyTdhfStaticPolarizabilityResult {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_dft` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis, xc,
@@ -1045,7 +1067,7 @@ pub(crate) fn run_tdhf_static_polarizability(
     auxbasis: &PyBasisSet,
     xc: &str,
     scissor: Option<f64>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
     u0: Option<f64>,
@@ -1060,6 +1082,9 @@ pub(crate) fn run_tdhf_static_polarizability(
     scf_ri_j_precision: Option<&str>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyTdhfStaticPolarizabilityResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     use ferric_gw::bse::run_rpax_static_polarizability_on;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
 
