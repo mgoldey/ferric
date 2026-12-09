@@ -219,11 +219,6 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "aux_range"
-      },
-      {
-       "default": "None",
-       "kind": "POSITIONAL_OR_KEYWORD",
-       "name": "aux_atoms"
       }
      ]
     },
@@ -270,6 +265,41 @@
        "default": "None",
        "kind": "KEYWORD_ONLY",
        "name": "aux_range"
+      }
+     ]
+    },
+    "df_mo_domain": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "c1"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "c2"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux_atoms"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
       }
      ]
     },

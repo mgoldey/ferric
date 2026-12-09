@@ -1,4 +1,4 @@
-"""`AoIntegrals.df_mo(..., aux_atoms=)`: a local fitting domain.
+"""`AoIntegrals.df_mo_domain(aux, c1, c2, aux_atoms)`: a local fitting domain.
 
 Anchors: a numpy fit from `eri3()` + `eri2()` restricted to the auxiliary
 functions on the listed atoms (located by `AoIntegrals(mol, aux).ao_atoms()`);
@@ -39,7 +39,7 @@ def test_aux_atoms_matches_a_numpy_fit_on_those_functions(atoms):
     raw = np.einsum("pmn,mi,na->pia", ints.eri3(aux)[keep], co, cv)
     m = ints.eri2(aux)[np.ix_(keep, keep)]
     ref = np.einsum("pq,qia->pia", np.linalg.solve(m, np.eye(len(m))), raw)
-    b = ints.df_mo(aux, co, cv, aux_atoms=atoms)
+    b = ints.df_mo_domain(aux, co, cv, atoms)
     assert b.shape == (len(keep), 5, cv.shape[1])
     # B is V^-1/2 (Q|ia), so B^T B equals (ia|Q) V^-1 (Q|jb) in any square root.
     np.testing.assert_allclose(
@@ -52,7 +52,7 @@ def test_aux_atoms_matches_a_numpy_fit_on_those_functions(atoms):
 def test_every_atom_reproduces_the_plain_call():
     _, aux, ints, c = _setup()
     np.testing.assert_allclose(
-        ints.df_mo(aux, c, c[:, :5], aux_atoms=[0, 1, 2]),
+        ints.df_mo_domain(aux, c, c[:, :5], [0, 1, 2]),
         ints.df_mo(aux, c, c[:, :5]),
         atol=1e-12,
     )
@@ -63,17 +63,17 @@ def test_a_domain_fit_is_bounded_by_the_full_fit():
     eye = np.eye(ints.nao)
     full = _gram(ints.df_mo(aux, eye, c[:, :1]))
     for atoms in ([0], [1], [0, 1]):
-        gap = full - _gram(ints.df_mo(aux, eye, c[:, :1], aux_atoms=atoms))
+        gap = full - _gram(ints.df_mo_domain(aux, eye, c[:, :1], atoms))
         assert np.linalg.eigvalsh(gap)[0] > -1e-12
 
 
 def test_aux_atoms_is_recorded_and_checked():
     _, aux, ints, c = _setup()
-    ints.df_mo(aux, c, c, aux_atoms=[1, 2])
-    (use,) = [u for u in ints.provenance()["uses"] if u["block"] == "df_mo"]
+    ints.df_mo_domain(aux, c, c, [1, 2])
+    (use,) = [u for u in ints.provenance()["uses"] if u["block"] == "df_mo_domain"]
     assert use["approximations"] == [
         {"name": "fitting_domain", "detail": "aux on 2 of 3 atoms"}
     ]
     for bad in ([], [2, 1], [1, 1], [3]):
         with pytest.raises(Exception, match="aux_atoms"):
-            ints.df_mo(aux, c, c, aux_atoms=bad)
+            ints.df_mo_domain(aux, c, c, bad)

@@ -780,7 +780,6 @@ class AoIntegrals:
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
         aux_range: tuple[int, int] | None = None,
-        aux_atoms: Sequence[int] | None = None,
     ) -> NDArray[np.float64]:
         """Fitted B^P_pq (naux, k1, k2) with (pq|rs) ~ sum_P B^P_pq B^P_rs.
         ``aux_range=(p0, p1)`` returns only rows [p0, p1), equal to
@@ -788,10 +787,20 @@ class AoIntegrals:
         function (blocks of raw integrals, never held whole), but only the
         band is kept (memory: the metric factor naux^2 plus the band). This is
         one MPI rank's share, ``ferric.parallel.world().aux_band(naux)``.
-        ``aux_atoms=[a, b, ...]`` (ascending atom indices) fits with only the
-        auxiliary functions on those atoms, metric included (a local fitting
-        domain); the first axis is then those functions, in the full order.
         """
+        ...
+    def df_mo_domain(
+        self,
+        aux: BasisSet,
+        c1: NDArray[np.float64],
+        c2: NDArray[np.float64],
+        aux_atoms: Sequence[int],
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+    ) -> NDArray[np.float64]:
+        """``df_mo`` fitted with only the auxiliary functions on ``aux_atoms``
+        (ascending atom indices), metric included: a local fitting domain.
+        The first axis is those functions, in the full set's order."""
         ...
     def df_mo_batches(
         self,
