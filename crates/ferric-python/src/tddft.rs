@@ -260,6 +260,35 @@ impl PyTddftResult {
     }
 }
 
+/// The refusals of `kernel="hartree"` (direct RPA): closed-shell, singlet, no PCM response.
+fn check_hartree_kernel(
+    kernel: ferric_tddft::ResponseKernel,
+    unrestricted: bool,
+    spin: ferric_tddft::ResponseSpin,
+    solvent: bool,
+) -> PyResult<()> {
+    if kernel != ferric_tddft::ResponseKernel::Hartree {
+        return Ok(());
+    }
+    if unrestricted {
+        return Err(crate::errors::input_err(
+            "run_tddft: kernel=\"hartree\" (direct RPA) is closed-shell only; an unrestricted \
+             reference is refused",
+        ));
+    }
+    if spin == ferric_tddft::ResponseSpin::Triplet {
+        return Err(crate::errors::input_err(
+            "run_tddft: kernel=\"hartree\" is a singlet model (a triplet has no Coulomb term)",
+        ));
+    }
+    if solvent {
+        return Err(crate::errors::input_err(
+            "run_tddft: kernel=\"hartree\" is not combined with a PCM response (solvent=)",
+        ));
+    }
+    Ok(())
+}
+
 /// Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
 ///     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
 ///     "tdhf"); a functional converges that KS reference (RI-JK,
@@ -383,35 +412,6 @@ impl PyTddftResult {
 ///     the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
 ///     TddftResult.memory_projected_peak_gb reports what was declared; it is a lower bound on
 ///     the process peak, measured at 1.5 to 3.0 times smaller (see the methods page).
-/// The refusals of `kernel="hartree"` (direct RPA): closed-shell, singlet, no PCM response.
-fn check_hartree_kernel(
-    kernel: ferric_tddft::ResponseKernel,
-    unrestricted: bool,
-    spin: ferric_tddft::ResponseSpin,
-    solvent: bool,
-) -> PyResult<()> {
-    if kernel != ferric_tddft::ResponseKernel::Hartree {
-        return Ok(());
-    }
-    if unrestricted {
-        return Err(crate::errors::input_err(
-            "run_tddft: kernel=\"hartree\" (direct RPA) is closed-shell only; an unrestricted \
-             reference is refused",
-        ));
-    }
-    if spin == ferric_tddft::ResponseSpin::Triplet {
-        return Err(crate::errors::input_err(
-            "run_tddft: kernel=\"hartree\" is a singlet model (a triplet has no Coulomb term)",
-        ));
-    }
-    if solvent {
-        return Err(crate::errors::input_err(
-            "run_tddft: kernel=\"hartree\" is not combined with a PCM response (solvent=)",
-        ));
-    }
-    Ok(())
-}
-
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis, functional=None, n_roots=3, method="tda",

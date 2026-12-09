@@ -24,7 +24,8 @@ and re-solve: that comparison contains no GW difference.
 ANCHOR (asserted here, before anything is written): the same A/B builders fed
 EXACT MO integrals, HF energies and W -> v reproduce PySCF `tdscf.rhf.get_ab`
 (A and B) to 1e-10, and the Casida solve + length-gauge oscillator strengths
-reproduce `tdscf.TDHF` (PySCF's full TDHF/RPA) to 1e-8 Ha. That ties the B
+reproduce `tdscf.TDHF` (PySCF's full TDHF/RPA) to 1e-8 Ha (energies) and 1e-6
+(oscillator strengths, dimensionless). That ties the B
 index order, the singlet factor and the (A-B)^1/2 solve to PySCF independently
 of ferric.
 

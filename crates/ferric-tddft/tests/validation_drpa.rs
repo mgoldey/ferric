@@ -74,8 +74,9 @@ fn load(mol: &str, basis_name: &str) -> Value {
     serde_json::from_str(&txt).unwrap()
 }
 
+/// The reference generator's grid: flat 75 x 110, no pruning (`gen_drpa_refs.py`'s `MAIN_GRID`).
 fn grid() -> AtomicGridConfig {
-    AtomicGridConfig::production()
+    AtomicGridConfig::default()
 }
 
 fn setup(refj: &Value, xc: Option<&str>) -> Setup {

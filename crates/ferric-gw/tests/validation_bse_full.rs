@@ -20,8 +20,9 @@
 //!
 //! The generator asserts, before it writes anything, that its A and B builders
 //! fed exact integrals, HF energies and W -> v reproduce PySCF
-//! `tdscf.rhf.get_ab` (A and B, <= 1e-13) and that its Casida solve and
-//! length-gauge oscillator strengths reproduce PySCF `tdscf.TDHF` (<= 1e-13 Ha).
+//! `tdscf.rhf.get_ab` (A and B, <= 1e-10) and that its Casida solve and
+//! length-gauge oscillator strengths reproduce PySCF `tdscf.TDHF` (energies
+//! <= 1e-8 Ha, dimensionless oscillator strengths <= 1e-6).
 //! So the index order of B, the singlet factor and the (A-B)^1/2 solve are tied
 //! to PySCF; the only BSE-specific ingredient not so tied is the screened
 //! exchange `(ib|W|aj)` of B (the same W object as the graded BSE-TDA's A).
@@ -215,6 +216,10 @@ fn check_vec(ctx: &str, what: &str, got: &[f64], want: &[f64], tol: f64) -> f64 
         eprintln!(
             "{ctx}: {:<34} ferric {g:+.10} ref {w:+.10} |d| {d:.2e}",
             format!("{what}[{k}]")
+        );
+        assert!(
+            d.is_finite(),
+            "{ctx}: {what}[{k}] is not finite (ferric {g}, ref {w})"
         );
         if d > worst.0 {
             worst = (d, k);
