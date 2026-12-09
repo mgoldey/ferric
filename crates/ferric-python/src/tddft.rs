@@ -528,7 +528,8 @@ pub(crate) fn run_tddft(
     // `dft_grid`), and the exact-exchange fraction comes from the same
     // functional. A functional without a complete kernel (VV10, a meta-GGA
     // without one) is refused before the SCF is spent on it.
-    if let Some(xc_name) = functional {
+    // `kernel="hartree"` never uses f_xc, so only the full kernel needs one.
+    if let (Some(xc_name), ferric_tddft::ResponseKernel::Full) = (functional, kernel) {
         ferric_dft::lr_kernel::resolve_response_xc(xc_name, "run_tddft")
             .map_err(crate::errors::input_err)?;
     }
