@@ -411,3 +411,16 @@ Burns 2014 SI table accepted: all four conditions pass (details and numbers in
 `reference/PROVENANCE_ccsdt_adz.md`). The same-basis CCSD(T)/aDZ reference
 (`reference/ccsdt_adz.json`) is therefore in force for the aDZ screening
 (Addendum F rule 2); CBS rankings are reported alongside, as registered.
+
+## Addendum F amendment (2026-12-09, before any interaction energy): ferric version
+
+The sweep moves from the ferric 0.1.0rc12 wheel to the 0.1.0rc13 wheel
+(17-30% faster per fragment). Equivalence check, recomputing four saved rc12
+fragments with rc13 (A24 #2 dimer and mB, #4 dimer and mB, all 36 arms and
+61 b values; `results/rc12_vs_rc13_check.json`): attMP2 correlation agrees to
+<= 8.1e-8 Ha, VV10 E_nl to <= 1.8e-9 Ha; the RHF energy differs by up to
+1.5e-6 Ha (SCF convergence end point), i.e. <= 9.4e-4 kcal/mol per fragment.
+Below the 0.02 kcal/mol floor, but versions are not mixed within one fit: all
+24 A24 systems (and S22) are computed with rc13 into `results/*_adz_rc13.json`.
+The rc12 file (`results/a24_adz.json`, #1-#6) is kept as a cross-version check
+only and enters no fit or table.

@@ -14,6 +14,8 @@
 #   --threads-per N      BLAS/rayon threads per worker (default 4)
 #   --workers N          parallel workers (default: nproc / threads-per)
 #   --commit             git add/commit/push the merged results after each set
+#   --ferric VERSION     ferric wheel to pin (default 0.1.0rc13); results go to
+#                        results/<set>_adz_<rcN>.json so versions never mix
 #   --dry-run            print the plan (remaining systems, shards) and exit
 #
 # Needs: python3 >= 3.10, an AVX2+FMA CPU, network access to PyPI once.
@@ -21,15 +23,16 @@
 # interaction energy, only raw fragment energies and timings.
 set -euo pipefail
 
-SETS="a24 s22"; TPER=4; WORKERS=""; COMMIT=0; DRY=0
+SETS="a24 s22"; TPER=4; WORKERS=""; COMMIT=0; DRY=0; FERRIC="0.1.0rc13"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --sets) SETS="$2"; shift 2 ;;
     --threads-per) TPER="$2"; shift 2 ;;
     --workers) WORKERS="$2"; shift 2 ;;
     --commit) COMMIT=1; shift ;;
+    --ferric) FERRIC="$2"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n 2,22p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,24p "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -39,23 +42,24 @@ REPO="$(cd "$HERE/../.." && pwd)"
 cd "$HERE"
 [[ -n "$WORKERS" ]] || WORKERS=$(( $(nproc) / TPER )); (( WORKERS >= 1 )) || WORKERS=1
 
-# --- environment: the same wheel the first 30 fragments used ---------------
-VENV="$HERE/.venv-sweep"
+# --- environment: one pinned wheel per results file ------------------------
+VTAG="${FERRIC##*.}"   # 0.1.0rc13 -> rc13
+VENV="$HERE/.venv-sweep-$VTAG"
 if [[ ! -x "$VENV/bin/python" ]]; then
   # The wheel exists for CPython 3.10-3.13 only; a newer default python3 would
   # fall back to the sdist, which needs libint2/libxc. Prefer uv with 3.13.
   if command -v uv >/dev/null; then
     uv venv -q --python 3.13 "$VENV"
-    uv pip install -q --python "$VENV/bin/python" "ferric==0.1.0rc12" numpy
+    uv pip install -q --python "$VENV/bin/python" "ferric==$FERRIC" numpy
   else
     python3 -c 'import sys; v = sys.version_info[:2]; sys.exit(0 if (3, 10) <= v <= (3, 13) else "need CPython 3.10-3.13 (or uv) for the ferric wheel")'
     python3 -m venv "$VENV"
     "$VENV/bin/pip" install -q --upgrade pip
-    "$VENV/bin/pip" install -q "ferric==0.1.0rc12" numpy
+    "$VENV/bin/pip" install -q "ferric==$FERRIC" numpy
   fi
 fi
 PY="$VENV/bin/python"
-"$PY" -c "import ferric; assert ferric.__version__ == '0.1.0rc12', ferric.__version__"
+"$PY" -c "import ferric, sys; v = ferric.__version__; sys.exit(0 if v == sys.argv[1] else f'ferric {v} != {sys.argv[1]}')" "$FERRIC"
 export FERRIC_TERF_TABLE_DIR="$REPO/terf-tables"
 export OPENBLAS_NUM_THREADS="$TPER" RAYON_NUM_THREADS="$TPER" OMP_NUM_THREADS="$TPER"
 ARGS=(--basis adz --arms arms_primary.json --bs bgrid.json)
@@ -63,7 +67,7 @@ FRAGS=(dimer mA_cp mB_cp mA mB)
 
 mkdir -p results/shards
 for SET in $SETS; do
-  MAIN="results/${SET}_adz.json"
+  MAIN="results/${SET}_adz_${VTAG}.json"
 
   # Systems with any fragment missing from the main file.
   mapfile -t TODO < <("$PY" - "$SET" "$MAIN" <<'EOF'
@@ -92,8 +96,8 @@ EOF
   pids=()
   for w in "${!SHARD[@]}"; do
     "$PY" harness.py --set "$SET" "${ARGS[@]}" --systems "${SHARD[$w]}" \
-      --out "results/shards/${SET}_adz.shard${w}.json" \
-      > "results/shards/${SET}_adz.shard${w}.log" 2>&1 &
+      --out "results/shards/${SET}_adz_${VTAG}.shard${w}.json" \
+      > "results/shards/${SET}_adz_${VTAG}.shard${w}.log" 2>&1 &
     pids+=($!)
   done
   fail=0
@@ -101,11 +105,11 @@ EOF
   unset SHARD
 
   # Merge every shard file for this set into the main file (meta must match).
-  "$PY" - "$SET" "$MAIN" <<'EOF'
+  "$PY" - "$SET" "$MAIN" "$VTAG" <<'EOF'
 import glob, json, os, sys
-s, main = sys.argv[1], sys.argv[2]
+s, main, vtag = sys.argv[1], sys.argv[2], sys.argv[3]
 db = json.load(open(main)) if os.path.exists(main) else None
-for f in sorted(glob.glob(f"results/shards/{s}_adz.shard*.json")):
+for f in sorted(glob.glob(f"results/shards/{s}_adz_{vtag}.shard*.json")):
     sh = json.load(open(f))
     if db is None:
         db = {"meta": sh["meta"], "fragments": {}}
@@ -124,12 +128,12 @@ EOF
   if (( COMMIT )); then
     git -C "$REPO" add "benchmarks/a24-mp2v-refit/$MAIN"
     git -C "$REPO" diff --cached --quiet || {
-      git -C "$REPO" commit -q -m "bench(a24-mp2v-refit): ${SET} aDZ sweep results (raw fragment energies)"
+      git -C "$REPO" commit -q -m "bench(a24-mp2v-refit): ${SET} aDZ sweep results, ferric ${FERRIC} (raw fragment energies)"
       git -C "$REPO" push -q || echo "push failed; commit is local" >&2
     }
   fi
   if (( fail )); then
-    echo "[$SET] a worker failed; see results/shards/${SET}_adz.shard*.log. Rerun to resume." >&2
+    echo "[$SET] a worker failed; see results/shards/${SET}_adz_${VTAG}.shard*.log. Rerun to resume." >&2
     exit 1
   fi
 done
