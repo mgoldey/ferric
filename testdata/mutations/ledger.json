@@ -346,7 +346,7 @@
     {
       "anchor": "UHF gradient",
       "patch": "testdata/mutations/uhf-gradient.patch",
-      "mutation": "gradient.rs: the beta exchange term of the UHF two-particle density pairs D_alpha with D_beta instead of D_beta with D_beta.",
+      "mutation": "gradient/deriv_walk.rs (Gamma::uhf, the production UHF two-particle density): the beta exchange term pairs D_alpha with D_beta instead of D_beta with D_beta.",
       "evidence": "crates/ferric-scf/tests/validation_geometry_optimization.rs",
       "test": "open_shell_nh2_optimization_vs_pyscf",
       "result": {
