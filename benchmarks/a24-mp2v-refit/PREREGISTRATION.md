@@ -404,3 +404,10 @@ arXiv 2609.13018 (transcorrelated A24): its arXiv source carries no
 supplementary data (only MAE tables), and its CCSD(T)/aVDZ values are
 all-electron and CP-only. All-electron fails condition 2 and CP-only fails
 condition 3, so it is not used even if its SI is obtained.
+
+## Addendum G acceptance record (2026-12-09, before any MP2-V interaction energy was computed)
+
+Burns 2014 SI table accepted: all four conditions pass (details and numbers in
+`reference/PROVENANCE_ccsdt_adz.md`). The same-basis CCSD(T)/aDZ reference
+(`reference/ccsdt_adz.json`) is therefore in force for the aDZ screening
+(Addendum F rule 2); CBS rankings are reported alongside, as registered.
