@@ -1,6 +1,7 @@
 //! KS-DFT and double-hybrid bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 use crate::method_result::MethodResult;
 use crate::scf::{scf_options_from_kwargs, FockHook};
 use ferric_core::certificate::Certificate;
@@ -454,6 +455,9 @@ fn run_wb97x_l_v_kind(
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_dft` (`run_uks` for the unrestricted route) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
@@ -463,7 +467,7 @@ pub(crate) fn run_double_hybrid(
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
     kind: &str,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     scf_max_iter: Option<usize>,
@@ -476,6 +480,9 @@ pub(crate) fn run_double_hybrid(
     omega: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyDoubleHybridResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kind_key = kind.to_lowercase().replace(['-', '_'], "");
     if kind_key == "wb97xlv" {

@@ -1,6 +1,7 @@
 //! Geometry optimisation bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 
 // ── Optimize ──
 
@@ -202,7 +203,7 @@ pub(crate) fn run_optimize(
     scf_ri_j_precision: Option<&str>,
     scf_ri_k_precision: Option<&str>,
     auxbasis: Option<&str>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     scf_jk: Option<&str>,
     jk_auxbasis: Option<&str>,
     memory_budget_gb: Option<f64>,
@@ -228,6 +229,9 @@ pub(crate) fn run_optimize(
     r0_nonbonded: Option<f64>,
     resume: Option<&str>,
 ) -> PyResult<PyOptimizeResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve_named(frozen_core, &mol.inner, basis_name)?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     // Before any setup: no method here has an X2C-1e gradient.
     refuse_relativistic_kwarg(scf_relativistic, "analytic nuclear gradient (run_optimize)")?;
@@ -1591,7 +1595,9 @@ fn oo_rimp2_setup(
         return Err(value_error(format!(
             "{caller}: method=\"oo-rimp2\" needs frozen_core=0 (got {n}): the core-active \
              and core-virtual rotations are not optimised, so the zero-response gradient is not \
-             the derivative of the frozen-core energy"
+             the derivative of the frozen-core energy. Pass 0 or \"none\" -- note that {n} may \
+             be what frozen_core=\"auto\" resolved to, which is nonzero for every molecule \
+             heavier than helium"
         )));
     }
     let jk = optimize_scf_jk(k, basis_name)?;
@@ -1959,7 +1965,7 @@ pub(crate) fn run_frequencies(
     scf_relativistic: Option<&str>,
     method: &str,
     auxbasis: Option<&str>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     rpa_gradient: Option<&str>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
@@ -1978,6 +1984,9 @@ pub(crate) fn run_frequencies(
     r0_nonbonded: Option<f64>,
     resume: Option<&str>,
 ) -> PyResult<PyFrequencyResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve_named(frozen_core, &mol.inner, basis_name)?;
     use ferric_scf::frequencies::{FrequencyConfig, FrequencyReference, HessianMethod};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     if resume.is_some() && method != "scf" {

@@ -320,6 +320,17 @@ class Molecule:
         """Atomic numbers in atom order (true Z, not reduced by ECP cores)."""
         ...
 
+    def auto_frozen_core(self, basis_set: BasisSet | None = None) -> int:
+        """Core orbitals the standard small-core convention freezes for this
+        molecule -- the number `frozen_core="auto"` resolves to.
+
+        Pass the orbital basis of the run you are asking about and an ECP
+        basis is accounted for (iodine under def2-ECP: 9, not 23), since the
+        potential has already removed those orbitals from the MO space. Omit
+        it for the all-electron count. Ghost centers contribute 0 either way.
+        """
+        ...
+
     def is_ghost(self) -> list[bool]:
         """Per-atom ghost (basis-only, zero-charge) flags, in atom order."""
         ...
@@ -4579,7 +4590,7 @@ def run_mp2_gamma(
     jk: str = "dense",
     auxbasis: BasisSet | str | None = None,
     memory_budget_gb: float | None = None,
-    frozen_core: int = 0,
+    frozen_core: int | str | None = None,
     range_split: float | bool | None = None,
     gdf_omega: float | None = None,
     sr_column_rotation: bool | None = None,
@@ -4601,7 +4612,7 @@ def run_drpa_gamma(
     jk: str = "dense",
     auxbasis: BasisSet | str | None = None,
     memory_budget_gb: float | None = None,
-    frozen_core: int = 0,
+    frozen_core: int | str | None = None,
     quad_points: int | None = None,
     range_split: float | bool | None = None,
     gdf_omega: float | None = None,
@@ -4839,7 +4850,7 @@ def run_mp2_kpts(
     jk: str = "dense",
     auxbasis: BasisSet | str | None = None,
     memory_budget_gb: float | None = None,
-    frozen_core: int = 0,
+    frozen_core: int | str | None = None,
     gdf_omega: float | None = None,
 ) -> KpointCorrelationResult:
     """k-point RHF + KMP2 in one call (exxdiv and denominators required)."""
@@ -4861,7 +4872,7 @@ def run_drpa_kpts(
     jk: str = "dense",
     auxbasis: BasisSet | str | None = None,
     memory_budget_gb: float | None = None,
-    frozen_core: int = 0,
+    frozen_core: int | str | None = None,
     energy: str = "quadrature",
     quad_points: int | None = None,
     gdf_omega: float | None = None,
@@ -5511,7 +5522,7 @@ def run_optimize(
     scf_ri_j_precision: str | None = None,
     scf_ri_k_precision: str | None = None,
     auxbasis: str | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     scf_jk: str | None = None,
     jk_auxbasis: str | None = None,
     memory_budget_gb: float | None = None,
@@ -5832,7 +5843,7 @@ def run_frequencies(
         "scf", "pdep-rpa", "att-rimp2", "rimp2", "scs-mp2", "oo-rimp2", "scs-mp2-2terfc"
     ] = "scf",
     auxbasis: str | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     rpa_gradient: Literal["fd", "analytic"] | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
@@ -6128,7 +6139,7 @@ def run_rimp2(
     mol: Molecule,
     basis_set: BasisSet,
     auxbasis: BasisSet,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     kappa: float | None = None,
@@ -6269,6 +6280,9 @@ def run_rimp2(
     cannot count valence virtuals on ECP atoms.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
     ``save_reference="ref.npz"`` writes the converged reference SCF to that
     file (the CLI's ``[scf] save_reference`` checkpoint); ``read_reference``
     reads one instead of solving it, and ``reference_file`` does both (reads
@@ -6303,7 +6317,7 @@ def run_oo_rimp2(
     mol: Molecule,
     basis_set: BasisSet,
     auxbasis: BasisSet,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     max_iter: int | None = None,
     grad_conv: float | None = None,
@@ -6342,6 +6356,9 @@ def run_oo_rimp2(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6351,7 +6368,7 @@ def run_mp3(
     mol: Molecule,
     basis_set: BasisSet,
     auxbasis: BasisSet,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_max_iter: int | None = None,
@@ -6374,6 +6391,9 @@ def run_mp3(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6385,7 +6405,7 @@ def run_opmp3(
     reference: str = "hf",
     x_ss: float | None = None,
     auxbasis: BasisSet | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     memory_budget_gb: float | None = None,
     scf_max_iter: int | None = None,
     scf_energy_conv: float | None = None,
@@ -6420,6 +6440,9 @@ def run_opmp3(
     solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
     """
     ...
 
@@ -6429,7 +6452,7 @@ def run_omega_ri(
     auxbasis: BasisSet,
     omega_bohr: float,
     method: str = "rimp2",
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     n_quad: int | None = None,
     cdd_tol: float | None = None,
     cdd_schwarz_thresh: float | None = None,
@@ -6476,7 +6499,7 @@ def run_laplace_mp2(
     basis_set: BasisSet,
     auxbasis: BasisSet,
     n_quad: int | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_jk: str | None = None,
@@ -6502,6 +6525,9 @@ def run_laplace_mp2(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6513,7 +6539,7 @@ def run_laplace_sos_mp2(
     auxbasis: BasisSet,
     c_os: float | None = None,
     n_quad: int | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     formulation: str | None = None,
     domain_cutoff_bohr: float | None = None,
     k_builder: str | None = None,
@@ -6541,6 +6567,9 @@ def run_laplace_sos_mp2(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6551,7 +6580,7 @@ def run_attenuated_rimp2(
     basis_set: BasisSet,
     auxbasis: BasisSet,
     omega: float | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_jk: str | None = None,
@@ -6581,6 +6610,9 @@ def run_attenuated_rimp2(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6591,7 +6623,7 @@ def run_terfc_rimp2(
     basis_set: BasisSet,
     auxbasis: BasisSet,
     r0: float | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_jk: str | None = None,
@@ -6624,6 +6656,9 @@ def run_terfc_rimp2(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6635,7 +6670,7 @@ def run_scs_mp2(
     auxbasis: BasisSet,
     c_os: float | None = None,
     c_ss: float | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_jk: str | None = None,
@@ -6671,6 +6706,9 @@ def run_scs_mp2(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6684,7 +6722,7 @@ def run_scs_mp2_2terfc(
     r0_nonbonded: float | None = None,
     c_os: float | None = None,
     c_ss: float | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_jk: str | None = None,
@@ -6716,6 +6754,9 @@ def run_scs_mp2_2terfc(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6731,7 +6772,7 @@ def run_mp2_v(
     omega: float | None = None,
     attenuator: str | None = None,
     vv10_damping: str | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_jk: str | None = None,
@@ -6757,6 +6798,9 @@ def run_mp2_v(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6769,7 +6813,7 @@ def run_mp2_v_scan(
     arms: Sequence[tuple[float, float | None]],
     bs: Sequence[float],
     c: float | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     nlc_grid: tuple[int, int] | None = None,
     df_j_aux: str | None = None,
     df_k_aux: str | None = None,
@@ -6795,6 +6839,9 @@ def run_mp2_v_scan(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6833,7 +6880,7 @@ def run_rs_mp2_rpa(
     basis_set: BasisSet,
     auxbasis: BasisSet,
     omega: float | Sequence[float] | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     formulation: str | Sequence[str] | None = None,
     attenuator: str | None = None,
@@ -6880,6 +6927,9 @@ def run_rs_mp2_rpa(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -7423,7 +7473,7 @@ def run_ccd(
     mol: Molecule,
     basis_set: BasisSet,
     auxbasis: BasisSet,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_max_iter: int | None = None,
@@ -7437,6 +7487,9 @@ def run_ccd(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -7446,7 +7499,7 @@ def run_ccsd(
     mol: Molecule,
     basis_set: BasisSet,
     auxbasis: BasisSet,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     ladder: str = "auto",
@@ -7502,6 +7555,9 @@ def run_ccsd(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
     ``save_reference="ref.npz"`` writes the converged reference SCF to that
     file (the CLI's ``[scf] save_reference`` checkpoint); ``read_reference``
     reads one instead of solving it, and ``reference_file`` does both (reads
@@ -7534,7 +7590,7 @@ def run_adc2(
     max_iter: int = 100,
     max_newton: int = 30,
     max_space: int | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_max_iter: int | None = None,
@@ -7558,6 +7614,9 @@ def run_adc2(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -7571,7 +7630,7 @@ def run_eom_ccsd(
     conv_tol: float = 1e-6,
     max_iter: int = 100,
     max_space: int | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     ladder: str = "auto",
@@ -7604,6 +7663,9 @@ def run_eom_ccsd(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -7613,7 +7675,7 @@ def run_ccsd_t(
     mol: Molecule,
     basis_set: BasisSet,
     auxbasis: BasisSet,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     ladder: str = "auto",
@@ -7668,6 +7730,9 @@ def run_ccsd_t(
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
     ``save_reference="ref.npz"`` writes the converged reference SCF to that
     file (the CLI's ``[scf] save_reference`` checkpoint); ``read_reference``
     reads one instead of solving it, and ``reference_file`` does both (reads
@@ -7694,7 +7759,7 @@ def run_pdep_rpa(
     mol: Molecule,
     basis_set: BasisSet,
     auxbasis: BasisSet,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
     u0: float | None = None,
@@ -7801,6 +7866,9 @@ def run_pdep_rpa(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -7817,7 +7885,7 @@ def run_gw(
     ev_conv_thresh: float | None = None,
     pade_npts: int | None = None,
     qp_newton_damp: float | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
     u0: float | None = None,
@@ -7859,6 +7927,9 @@ def run_gw(
     the one `run_rhf` (`run_dft` with `xc`) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
 
@@ -7890,7 +7961,7 @@ def run_u_gw(
     ev_conv_thresh: float | None = None,
     pade_npts: int | None = None,
     qp_newton_damp: float | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
     u0: float | None = None,
@@ -7926,6 +7997,9 @@ def run_u_gw(
     the one `run_uhf` / `run_rohf` (`run_uks` / `run_roks` with `xc`) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     qp_continuation: "contour" (default), "hybrid" or "pade". "contour"
     evaluates Sigma_c on the real axis by contour deformation with the
@@ -7947,7 +8021,7 @@ def run_bse_tda(
     mol: Molecule,
     basis_set: BasisSet,
     auxbasis: BasisSet,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
     u0: float | None = None,
@@ -7967,6 +8041,9 @@ def run_bse_tda(
     the one `run_rhf` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -7978,7 +8055,7 @@ def run_tdhf_static_polarizability(
     auxbasis: BasisSet,
     xc: str,
     scissor: float | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
     u0: float | None = None,
@@ -8003,6 +8080,9 @@ def run_tdhf_static_polarizability(
     the one `run_dft` solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -8159,7 +8239,7 @@ def run_double_hybrid(
     basis_set: BasisSet,
     auxbasis: BasisSet,
     kind: str = "b2plyp",
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_max_iter: int | None = None,
@@ -8201,6 +8281,9 @@ def run_double_hybrid(
     the one `run_dft` (`run_uks` for the unrestricted route) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -8210,7 +8293,7 @@ def run_drpa(
     mol: Molecule,
     basis_set: BasisSet,
     auxbasis: BasisSet,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     local: str | None = None,
@@ -8247,6 +8330,9 @@ def run_drpa(
     count valence virtuals on ECP atoms.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -8257,7 +8343,7 @@ def run_drpa_scan(
     basis_set: BasisSet,
     auxbasis: BasisSet,
     eps_list: list[float],
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     compute_reference: bool | None = None,
@@ -8276,6 +8362,9 @@ def run_drpa_scan(
     count valence virtuals on ECP atoms.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -8289,7 +8378,7 @@ def run_linlccd(
     local: str | None = None,
     eps: float | None = None,
     compute_reference: bool | None = None,
-    frozen_core: int | None = None,
+    frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
     scf_max_iter: int | None = None,
@@ -8318,6 +8407,9 @@ def run_linlccd(
     cannot count valence virtuals on ECP atoms.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """

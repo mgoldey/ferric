@@ -1,6 +1,7 @@
 //! RPA bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 use crate::pdep_properties::{
     cube_spec, flat3, nd, run_property_bundle, BundleJob, PropertyKwargs,
 };
@@ -196,6 +197,9 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
 #[allow(clippy::too_many_arguments)]
@@ -205,7 +209,7 @@ pub(crate) fn run_rs_mp2_rpa(
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
     omega: Option<&Bound<'_, PyAny>>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     formulation: Option<&Bound<'_, PyAny>>,
     attenuator: Option<&str>,
@@ -224,6 +228,9 @@ pub(crate) fn run_rs_mp2_rpa(
     reference_file: Option<String>,
     read_reference_other_build: bool,
 ) -> PyResult<PyObject> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let reference_file = ReferenceFile::new(
         "run_rs_mp2_rpa",
         save_reference,
@@ -845,6 +852,9 @@ impl PyPdepRpaResult {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 ///
 /// `with_inv_dielectric_freq=True` also returns the per-frequency
 /// inverse-dielectric matrices (`result.inv_dielectric_freq`, N_quad x M x M
@@ -876,7 +886,7 @@ pub(crate) fn run_pdep_rpa(
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
     u0: Option<f64>,
@@ -927,6 +937,9 @@ pub(crate) fn run_pdep_rpa(
     reference_file: Option<String>,
     read_reference_other_build: bool,
 ) -> PyResult<PyPdepRpaResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let reference_file = ReferenceFile::new(
         "run_pdep_rpa",
         save_reference,
