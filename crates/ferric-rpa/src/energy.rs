@@ -701,15 +701,23 @@ pub(crate) fn eval_eigenvalues_panelled(
 /// [`trace_log_summand_term`] removes from the eigenvalue route, aggregated
 /// over modes: `ln det ≈ Σ_α x_α` and `M − tr = −Σ_α x_α` are two independently
 /// rounded sums whose difference is `≈ −Σ_α x_α²/2`. With no eigenvalues there
-/// is no per-mode structure to expand, so it is not reformulated. The absolute
-/// error per mode is `~u·x_α`, negligible in f64; a reduced-precision (f32)
-/// evaluation of this route would not be.
+/// is no per-mode structure to expand, so it is not reformulated. The trace
+/// side is summed as `Σ (ε̃_ii − 1)` so that both sums run at the size of the
+/// `x_α` (see the body); the absolute error per mode is then `~u·x_α`,
+/// negligible in f64; a reduced-precision (f32) evaluation of this route
+/// would not be.
 fn dielectric_trace_log_summand(eps_proj: &Array2<f64>, what: &str) -> Result<f64, FerricError> {
     let m = eps_proj.nrows();
     let log_det =
         ferric_core::linalg::logdet_lu(eps_proj).map_err(|e| dielectric_lapack_err(what, e))?;
-    let trace: f64 = (0..m).map(|i| eps_proj[(i, i)]).sum();
-    Ok(log_det + (m as f64 - trace))
+    // tr(I − ε̃) as −Σ (ε̃_ii − 1), not m − Σ ε̃_ii: each ε̃_ii − 1 is exact
+    // for ε̃_ii ∈ [½, 2] (Sterbenz) and otherwise rounded at the size of Π_ii,
+    // so the sum runs at the size of tr Π. The literal `m − tr` accumulates m
+    // terms of size 1 into a total of size m, rounding every addition at up
+    // to ulp(m), and then cancels it against m: on water/cc-pVDZ (m = 84) that
+    // cost 2.8e-12 Ha in the Coulomb dRPA energy at GL-20.
+    let tr_pi: f64 = (0..m).map(|i| eps_proj[(i, i)] - 1.0).sum();
+    Ok(log_det - tr_pi)
 }
 
 /// Integrate the RPA correlation energy from per-frequency trace-log summands.
