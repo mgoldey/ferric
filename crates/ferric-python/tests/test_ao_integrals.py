@@ -242,6 +242,22 @@ def test_dipole_shifts_by_origin_times_overlap():
         np.testing.assert_allclose(d1[axis], d0[axis] - origin[axis] * s, atol=1e-12)
 
 
+def test_overlap_with():
+    """Cross overlap: the same basis gives S; two bases are transposes of each
+    other; the minimal-basis projection of a minimal AO reproduces its norm."""
+    mol, bs, ints = _water("cc-pvdz")
+    np.testing.assert_allclose(ints.overlap_with(bs), ints.overlap(), atol=1e-14)
+    small = ferric.BasisSet.bundled("sto-3g")
+    small_ints = ferric.AoIntegrals(mol, small)
+    cross = ints.overlap_with(small)
+    assert cross.shape == (24, 7)
+    np.testing.assert_allclose(cross, small_ints.overlap_with(bs).T, atol=1e-14)
+    # P = S^-1 S_xs projects sto-3g into cc-pVDZ; <k|P|k> <= <k|k> = 1, and a
+    # 1s function is almost exactly representable in cc-pVDZ.
+    proj = np.einsum("mk,mk->k", cross, np.linalg.solve(ints.overlap(), cross))
+    assert np.all(proj <= 1.0 + 1e-12) and proj[0] > 0.99
+
+
 def test_ao_bookkeeping():
     _, _, ints = _water("cc-pvdz")
     offsets = ints.shell_offsets()
