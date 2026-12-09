@@ -266,3 +266,65 @@ Findings:
   integrals; in a real code it would be a one-pass N^4 transform.
 - The route still needs two full-basis Fock builds (correction and E[P1]), and those
   dominate from C16 on. Without a cheaper correction, PAOs cap the saving.
+
+## Screened correction step (pao_local.py)
+
+The two full-basis Fock builds of the correction step (+DB, E[P1]) are replaced by
+pieces whose cost grows linearly once their domains stop growing:
+
+- J: ferric's Split-RI-J (`AoIntegrals.split_ri_j`, added for this; PR #775), no stored
+  3-index tensor.
+- K: local density fitting over Pipek-Mezey orbitals of the PAO SCF (localized in the
+  PAO space, grouped per heavy atom). Each group fits with only the auxiliary functions
+  within `fit` of its atoms (`AoIntegrals.df_mo_domain`, added for this; PR #776), and
+  keeps AO rows and orbital tails within `ext`.
+
+What did not work, kept because it decides the design:
+
+- Cutting AO rows at the fitting radius (one domain for everything). E[P0] was right to
+  1 µEh at 7 Å on C8, but the diagonalization collapsed (-36 mEh at 7 Å, -6 Eh at 5 Å).
+  A truncated K is not bounded by the exact K, and the near-linearly-dependent diffuse
+  functions of aug-cc-pVDZ (S eigenvalues down to 1e-5) turn the excess into states below
+  the occupied ones. Applying local K only to the occupied orbitals collapses the same way.
+- Restricting only the FIT keeps each orbital's fitted exchange a Coulomb projection of
+  the full fit, so K_local <= K (smallest eigenvalue of the gap >= 0), and +DB tracks
+  E[P0]. That is the scheme here; `ext` only has to reach where mu*i products vanish.
+
+Alkanes, C8 PAOs transferred. Errors vs full-basis RI-JK RHF in mEh per carbon;
+"screened - unscreened" in µEh; times in s (local K is numpy over ferric blocks, one
+core for the numpy; full J/K is ferric on 4 cores; * = spilled to disk).
+
+cc-pVDZ, fit 5 Å, ext 7 Å:
+
+| n | N | domains | +DB | E[P1] | screened - unscreened +DB / E[P1] | 1 full J/K | Split-RI-J | local K | K per domain |
+|---|---|---|---|---|---|---|---|---|---|
+| 8 | 202 | 8 | 1.841 | 0.321 | 0.5 / -24 | 0.24 | 0.60 | 3.5 | 0.44 |
+| 12 | 298 | 12 | 1.865 | 0.318 | 1.9 / -118 | 1.00 | 1.32 | 8.6 | 0.72 |
+| 16 | 394 | 16 | 1.876 | 0.316 | 3.3 / -219 | 3.15 | 2.33 | 13.9 | 0.87 |
+| 24 | 586 | 24 | 1.888 | 0.315 | - | - | 3.77 | 22.4 | 0.93 |
+
+aug-cc-pVDZ, fit 5 Å, ext 10 Å:
+
+| n | N | domains | +DB | E[P1] | screened - unscreened +DB / E[P1] | 1 full J/K | Split-RI-J | local K | K per domain |
+|---|---|---|---|---|---|---|---|---|---|
+| 8 | 346 | 8 | 1.178 | 0.180 | 4.0 / 5.8 | 1.09 | 1.05 | 9.1 | 1.14 |
+| 12 | 510 | 12 | 1.190 | -0.501 | 6.1 / -8179 | 4.48 | 2.44 | 30.3 | 2.53 |
+| 16 | 674 | 16 | 1.191 | -117.9 | -40 / -1.9e6 | 32.0* | 4.09 | 58.5 | 3.66 |
+| 24 | 1002 | 24 | 1.187 | -3759 | - | 96.4* | 10.1 | 133.2 | 5.55 |
+
+Findings:
+
+- cc-pVDZ: +DB is screened to within 3.3 µEh. K per domain levels off at about 0.9 s,
+  so local K grows as about N^1.2 from C16 to C24, against about N^4 for the full
+  build; they cross near C30.
+- aug-cc-pVDZ: +DB holds to 40 µEh at C16 (0.012 mEh per carbon at C24 against the
+  unscreened 1.199). The 10 Å extension domains are still growing at C24 (43 atoms),
+  so K per domain is not yet constant and the screened step is not cheaper anywhere
+  in this range; the full build only looks comparable because it spills to disk.
+- E[P1] is not screenable this way. Its local orbitals are P0's projected onto the
+  full-basis occupied space, which carry large cancelling coefficients along the
+  near-null diffuse directions; cutting their tails releases them (aug: -8 mEh at C12,
+  then divergent). In cc-pVDZ the same cut costs up to -0.2 mEh. +DB, which needs no
+  P1 orbitals, is the usable screened energy.
+- The diffuse functions, not the method, set the domain size: 7 Å suffices in
+  cc-pVDZ, 10 Å is not yet saturated in aug-cc-pVDZ.
