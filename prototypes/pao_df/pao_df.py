@@ -30,9 +30,13 @@ M_A v = lambda S_AA v on atom A's AO block, keeping the n_A largest:
                  projected into the large basis. No SCF at all.
     "minimal"    M_A = S_A,min P_min S_min,A from an SCF in the minimal basis
                  (STO-3G): the molecular density as atom A's functions see it.
-    "oracle"     M_A = S_A P_ref S_A from the converged full-basis density: not
-                 a method (it needs the answer), the bound on what a frozen
-                 PAO set of this size can do.
+    "oracle"     M_A = S_A P_ref S_A from the converged full-basis density. Not
+                 a method (it needs the answer), and NOT a bound either: the
+                 density's dominant directions on an atom are not the
+                 energy-optimal PAOs, and it loses to "projected" (README.md).
+
+M_A has rank about the minimal count for every source, so PAOs beyond it
+(--extra) are null-space directions of M_A: whatever eigh returns there.
 
 Run as a script for the tables in README.md. Bohr and Hartree throughout.
 """
@@ -89,7 +93,10 @@ def orthogonalizer(s: np.ndarray, lindep: float = 1e-8) -> np.ndarray:
 
 
 def paos_from_atom_matrices(
-    s: np.ndarray, blocks: list[np.ndarray], m_atoms: list[np.ndarray], counts: list[int]
+    s: np.ndarray,
+    blocks: list[np.ndarray],
+    m_atoms: list[np.ndarray],
+    counts: list[int],
 ) -> np.ndarray:
     """A (nao, M), block-diagonal by atom: the counts[a] leading solutions of
     M_a v = lambda S_aa v on each atom's AO block, S_aa-normalized."""
@@ -129,10 +136,13 @@ class System:
     def counts(self, extra: int = 0) -> list[int]:
         """PAOs per atom: the minimal count plus `extra` (capped at the block)."""
         return [
-            min(minimal_count(z) + extra, len(idx)) for z, idx in zip(self.z, self.blocks)
+            min(minimal_count(z) + extra, len(idx))
+            for z, idx in zip(self.z, self.blocks)
         ]
 
-    def paos(self, source: str, extra: int = 0, p_ref: np.ndarray | None = None) -> np.ndarray:
+    def paos(
+        self, source: str, extra: int = 0, p_ref: np.ndarray | None = None
+    ) -> np.ndarray:
         """Frozen PAO coefficients A (nao, M) from `source` (see module doc)."""
         counts = self.counts(extra)
         if source == "oracle":
@@ -145,7 +155,10 @@ class System:
         min_ints = ferric.AoIntegrals(self.mol, minimal)
         min_blocks = atom_blocks(min_ints, len(self.z))
         if source == "projected":
-            ms = [cross[np.ix_(i, j)] @ cross[np.ix_(i, j)].T for i, j in zip(self.blocks, min_blocks)]
+            ms = [
+                cross[np.ix_(i, j)] @ cross[np.ix_(i, j)].T
+                for i, j in zip(self.blocks, min_blocks)
+            ]
         elif source == "minimal":
             p_min = ferric.run_rhf(self.mol, minimal).density()
             ms = [cross[i] @ p_min @ cross[i].T for i in self.blocks]
@@ -159,7 +172,9 @@ class System:
 # ---------------------------------------------------------------------------
 
 
-def df_jk(b: np.ndarray, dm: np.ndarray, c_occ: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def df_jk(
+    b: np.ndarray, dm: np.ndarray, c_occ: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """J and K of the total density dm = 2 c_occ c_occ^T from a fitted factor
     b (naux, n, n): J = B (B : D), K = 2 sum_P (B_P C)(B_P C)^T."""
     naux, n, _ = b.shape
@@ -256,7 +271,9 @@ class Correction:
     mo_coeff: np.ndarray  # eigenvectors of F[P0]
 
 
-def dual_basis_correction(sys: System, b_ao: np.ndarray, c_occ: np.ndarray) -> Correction:
+def dual_basis_correction(
+    sys: System, b_ao: np.ndarray, c_occ: np.ndarray
+) -> Correction:
     """One full-basis Fock build of the PAO density, one diagonalization."""
     e_nuc = sys.ints.nuclear_repulsion()
     p0 = 2.0 * c_occ @ c_occ.T
@@ -286,12 +303,16 @@ def att_mp2_correlation(
     canonical orbitals of any Fock matrix. All electrons correlated."""
     co, cv = mo_coeff[:, :nocc], mo_coeff[:, nocc:]
     eo, ev = mo_energy[:nocc], mo_energy[nocc:]
-    b = ints.df_mo(ri_aux, co, cv, operator="erfc", omega=omega_per_angstrom / ANGSTROM_TO_BOHR)
+    b = ints.df_mo(
+        ri_aux, co, cv, operator="erfc", omega=omega_per_angstrom / ANGSTROM_TO_BOHR
+    )
     naux = b.shape[0]
     e = 0.0
     for i in range(nocc):
         bi = b[:, i, :]  # (P, a)
-        g = (bi.T @ b.reshape(naux, -1)).reshape(cv.shape[1], nocc, cv.shape[1])  # (a, j, b)
+        g = (bi.T @ b.reshape(naux, -1)).reshape(
+            cv.shape[1], nocc, cv.shape[1]
+        )  # (a, j, b)
         g = g.transpose(1, 0, 2)  # (j, a, b) = (ia|jb)
         denom = eo[i] + eo[:, None, None] - ev[None, :, None] - ev[None, None, :]
         e += np.sum(g * (2.0 * g - g.transpose(0, 2, 1)) / denom)
@@ -356,7 +377,12 @@ def run_system(
         }
         if ri_aux is not None:
             row["e_att"] = att_mp2_correlation(
-                sys.ints, ri_aux, corr.mo_coeff, corr.mo_energy, sys.nocc, omega_per_angstrom
+                sys.ints,
+                ri_aux,
+                corr.mo_coeff,
+                corr.mo_energy,
+                sys.nocc,
+                omega_per_angstrom,
             )
         rows[source] = row
     out = Run(
@@ -374,7 +400,9 @@ def run_system(
     return out
 
 
-def split_dimer(mol: ferric.Molecule, n_first: int) -> tuple[ferric.Molecule, ferric.Molecule]:
+def split_dimer(
+    mol: ferric.Molecule, n_first: int
+) -> tuple[ferric.Molecule, ferric.Molecule]:
     """The two monomers of a dimer, first n_first atoms and the rest, at the
     dimer geometry (no ghost functions: attenuated MP2 is used without
     counterpoise)."""
@@ -399,7 +427,9 @@ def interaction_table(basis: str, jk_aux: str, ri_aux: str, extra: int) -> None:
         d, a, b = (get(r) for r in runs)
         return (d - a - b) * MH
 
-    print(f"\nWater dimer (S22), {basis}, JK fit {jk_aux}, RI fit {ri_aux}, extra={extra}")
+    print(
+        f"\nWater dimer (S22), {basis}, JK fit {jk_aux}, RI fit {ri_aux}, extra={extra}"
+    )
     print(f"{'route':<12}{'E_int HF':>12}{'E_int HF+attMP2':>18}   kcal/mol")
     print(
         f"{'full basis':<12}{e_int(lambda r: r.e_ref):>12.3f}"
@@ -415,7 +445,9 @@ def interaction_table(basis: str, jk_aux: str, ri_aux: str, extra: int) -> None:
 def energy_table(names: list[str], basis: str, jk_aux: str, extra: int) -> None:
     """Total-energy errors (mEh) of each route, plus sizes and K costs."""
     bs, jk = ferric.BasisSet.bundled(basis), ferric.BasisSet.bundled(jk_aux)
-    print(f"\n{basis}, JK fit {jk_aux}, extra={extra}: errors vs full-basis DF-RHF, mEh")
+    print(
+        f"\n{basis}, JK fit {jk_aux}, extra={extra}: errors vs full-basis DF-RHF, mEh"
+    )
     print(
         f"{'molecule':<14}{'N':>5}{'M':>5}{'naux':>6}{'(N/M)^2':>9}  "
         f"{'source':<10}{'PAO':>9}{'+DB':>9}{'E[P1]':>9}{'it':>4}{'it_ref':>7}"

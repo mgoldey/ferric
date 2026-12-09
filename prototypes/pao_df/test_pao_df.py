@@ -40,13 +40,13 @@ def _pao_scf(sys, b_ao, a):
 
 
 def test_reference_matches_run_rhf_rijk(water):
-    """The numpy DF-RHF is ferric's RI-JK SCF with the same fitting basis."""
+    """The numpy DF-RHF is ferric's RI-J/RI-K SCF with the same fitting basis."""
     sys, _, ref = water
     e = ferric.run_rhf(
         sys.mol,
         sys.basis,
-        scf_jk="rijk",
-        jk_auxbasis=JK,
+        df_j_aux=JK,
+        df_k_aux=JK,
         energy_conv=1e-11,
         density_conv=1e-9,
     ).energy
@@ -94,11 +94,11 @@ def test_att_mp2_matches_run_attenuated_rimp2():
         scf_density_conv=1e-9,
     )
     rhf = ferric.run_rhf(
-        mol, bs, scf_jk="rijk", jk_auxbasis=JK, energy_conv=1e-11, density_conv=1e-9
+        mol, bs, df_j_aux=JK, df_k_aux=JK, energy_conv=1e-11, density_conv=1e-9
     )
     ints = ferric.AoIntegrals(mol, bs)
     e = att_mp2_correlation(
-        ints, ri, rhf.mo_coefficients(), np.asarray(rhf.mo_energies), ints.nelec // 2, 0.42
+        ints, ri, rhf.mo_coefficients(), rhf.orbital_energies(), ints.nelec // 2, 0.42
     )
-    assert abs(e - res.correlation_energy) < 1e-8
+    assert abs(e - res.mp2_corr) < 1e-8
     assert ANGSTROM_TO_BOHR > 1.0
