@@ -56281,7 +56281,7 @@
   },
   "crates/ferric-rpa/src/energy.rs::dielectric_trace_log_summand": {
     "cc": 4.0,
-    "mi": 107.62139894893704
+    "mi": 97.0
   },
   "crates/ferric-rpa/src/energy.rs::dielectric_trace_log_summand::<anonymous>": {
     "cc": 1.0,
