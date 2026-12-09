@@ -42,8 +42,10 @@
 //! window HOMO−2 … LUMO+2 of G0W0@PBE (CH2O, NH3) moves ≤ 0.06 meV between
 //! n_quad 40 and 100 (`CLOSED_NQUAD_BAR_MEV`); the plain quadrature moves CH2O HOMO−1
 //! 282 meV. The n_quad = 20 control stays within 10 meV (NH3 HOMO
-//! 0.5 meV), so the frequency-grid control is the window test's 16 points
-//! (30–35 meV). LiH is not in the set (its Li 1s at @HF
+//! 0.5 meV), so the frequency-grid control was the window test's 16 points
+//! (30–35 meV under the Thiele continuation). Since the default continuation
+//! became contour deformation (2026-12-08) 16 points miss by only
+//! 0.01–0.07 meV, so the control is 6 points (36–70 meV). LiH is not in the set (its Li 1s at @HF
 //! and its HOMO at @PBE never settled in n_quad; not re-measured).
 //! U-G0W0@UKS/PBE (OH, NH2) has its own n_quad bar
 //! (`UKS_NQUAD_BAR_MEV`, below): before 2026-11-08 its frontier states moved
@@ -58,8 +60,8 @@
 //!   differ by the measured few meV.
 //! * If the test cannot see the knob (the default is not what the run used,
 //!   or `n_points` does not reach W), the two runs agree to µeV, and so does
-//!   the n_quad = 16 control of the window tests, which must MISS by more than
-//!   their 1 meV bar (measured 30–35 meV), so this file fails if it is blind.
+//!   the n_quad = 6 control of the window tests, which must MISS by more than
+//!   their 1 meV bar (measured 36–70 meV), so this file fails if it is blind.
 
 use std::path::{Path, PathBuf};
 
@@ -348,8 +350,12 @@ fn u_g0w0_uhf_oh_defaults_within_bar() {
 /// −281 / +1.1 / −1.6 meV at 40 / 100 / 200 points, NH3 HOMO−1 +126 / +111 /
 /// −48 meV; the product rule ≤ 0.06 meV from 40 points on.
 const CLOSED_NQUAD_BAR_MEV: f64 = 1.0;
-/// The negative control's grid.
-const CLOSED_COARSE_N_QUAD: usize = 16;
+/// The negative control's grid. Under the default continuation (contour
+/// deformation, no Thiele fit to amplify the quadrature error) 16 points no
+/// longer miss: MEASURED 2026-12-08, worst window |d| to n_quad 100 at
+/// 16 / 12 / 10 / 8 / 6 points, CH2O 0.044 / 0.69 / 1.2 / 8.5 / 36 meV,
+/// NH3 0.013 / 0.12 / 2.5 / 2.0 / 38 meV. Six points miss by 30x the bar.
+const CLOSED_COARSE_N_QUAD: usize = 6;
 
 /// run_gw on one closed-shell KS SCF (as `run_gw(xc=...)` builds it), as a
 /// closure of n_quad returning every window QP energy (Ha) and asserting
@@ -426,7 +432,12 @@ fn closed_nquad_case(system: &str) {
         w40 <= CLOSED_NQUAD_BAR_MEV,
         "{ctx}: n_quad 40 vs 100 differ by {w40:.4} meV > {CLOSED_NQUAD_BAR_MEV} meV on the window"
     );
-    let wc = window_worst_mev(&ctx, "n_quad = 16", &go(CLOSED_COARSE_N_QUAD), &v);
+    let wc = window_worst_mev(
+        &ctx,
+        &format!("n_quad = {CLOSED_COARSE_N_QUAD}"),
+        &go(CLOSED_COARSE_N_QUAD),
+        &v,
+    );
     assert!(
         wc > CLOSED_NQUAD_BAR_MEV,
         "{ctx}: n_quad = {CLOSED_COARSE_N_QUAD} misses n_quad = 100 by only {wc:.4} meV; the \
@@ -453,9 +464,11 @@ fn g0w0_pbe_nh3_window_converges_in_n_quad() {
 /// ≤ 0.005 meV; with the plain quadrature the OH β HOMO moves 66 meV
 /// between 80 and 100 and was off by up to 1.7 eV at 40.
 const UKS_NQUAD_BAR_MEV: f64 = 1.0;
-/// The negative control's grid: product integration at 16 points still
-/// misses by 10–23 meV on these frontier states (prototype, notes).
-const UKS_COARSE_N_QUAD: usize = 16;
+/// The negative control's grid. Under the default continuation (contour
+/// deformation) 16 points no longer miss: MEASURED 2026-12-08, worst
+/// frontier |d| to n_quad 100 at 16 / 8 / 6 points, NH2 0.07 / 7.0 /
+/// 44 meV, OH 1.2 / 54 / 70 meV. Six points miss both by 40x the bar.
+const UKS_COARSE_N_QUAD: usize = 6;
 
 /// UKS/PBE as `run_u_gw(xc = "pbe")` builds it (RI-J/K, MOM after 5),
 /// returning a closure that runs U-G0W0 at given settings and yields the
@@ -513,7 +526,7 @@ fn pdep_at(n_quad: usize, trunc: f64) -> PdepRpaConfig {
 
 /// U-G0W0@UKS converges in n_quad: the default grid (40) vs 100 at full
 /// rank within `UKS_NQUAD_BAR_MEV`; the full defaults within the row's
-/// `BAR_MEV`; and the coarse control (16 points) MISSES the 1 meV bar, so
+/// `BAR_MEV`; and the coarse control (6 points) MISSES the 1 meV bar, so
 /// the comparison sees the frequency grid.
 fn uks_case(system: &str) {
     let go = uks_frontier(system);
@@ -531,7 +544,12 @@ fn uks_case(system: &str) {
             "{ctx}: n_quad 40 vs 100 differ by {w:.4} meV > {UKS_NQUAD_BAR_MEV} meV"
         );
         assert_defaults_within_bar(&ctx, [v[s], defaults[s]]);
-        worst_coarse = worst_coarse.max(worst_mev(&ctx, "n_quad = 16", coarse[s], v[s]));
+        worst_coarse = worst_coarse.max(worst_mev(
+            &ctx,
+            &format!("n_quad = {UKS_COARSE_N_QUAD}"),
+            coarse[s],
+            v[s],
+        ));
     }
     assert!(
         worst_coarse > UKS_NQUAD_BAR_MEV,

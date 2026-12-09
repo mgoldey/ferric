@@ -22480,8 +22480,8 @@
     "mi": 109.19711572668254
   },
   "crates/ferric-gw/src/mpi_gw.rs::run_g0w0_mpi": {
-    "cc": 13.0,
-    "mi": 50.71811921105126
+    "cc": 18.0,
+    "mi": 45.2
   },
   "crates/ferric-gw/src/mpi_gw.rs::run_g0w0_mpi::<anonymous>": {
     "cc": 1.0,

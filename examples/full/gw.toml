@@ -127,9 +127,11 @@ run_diagnostics = false         # print PDEP diagnostics
 # xc: Kohn-Sham reference functional; unset by default: Hartree-Fock reference
 
 [gw]
-method = "g0w0"       # g0w0 | cohsex | evgw0 | evgw
-pade_npts = 0         # Pade nodes; 0 = 18
-qp_newton_damp = 1.0  # quasiparticle Newton damping
+method = "g0w0"              # g0w0 | cohsex | evgw0 | evgw
+pade_npts = 0                # Pade nodes; 0 = 18
+qp_newton_damp = 1.0         # quasiparticle Newton damping
+qp_continuation = "contour"  # real-axis Sigma_c: contour | hybrid | pade
+contour_max_w_evals = 20000  # W(nu) evaluations per contour-solved state
 # qp_mos: [lo, hi) MO indices of the quasiparticles; unset by default: HOMO-2 to LUMO+2
 # max_ev_iter: not read here: only with method = "evgw0" or "evgw" (default 20)
 # ev_conv_thresh: not read here: only with method = "evgw0" or "evgw" (default 1e-4)

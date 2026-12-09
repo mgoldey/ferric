@@ -6799,6 +6799,10 @@ fn run_gw(
         need_eigenvalues_freq: true,
         verbose: cfg.scf.verbose,
     };
+    let (qp_continuation, contour_max_w_evals) = cfg
+        .gw
+        .parse_continuation()
+        .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
     let gw_cfg = ferric_gw::GwConfig {
         method: gw_method,
         qp_mos: cfg.gw.qp_mos.map(|[lo, hi]| lo..hi),
@@ -6806,6 +6810,8 @@ fn run_gw(
         ev_conv_thresh: cfg.gw.ev_conv_thresh.unwrap_or(1e-4),
         pade_npts: cfg.gw.pade_npts.unwrap_or(0),
         qp_newton_damp: cfg.gw.qp_newton_damp.unwrap_or(1.0),
+        qp_continuation,
+        contour_max_w_evals,
         frozen_core: gw_frozen_core,
         memory_budget_bytes: budget_bytes,
         // Reuse the single CLI-wide `--verbose`/`-v` flag / `[scf]

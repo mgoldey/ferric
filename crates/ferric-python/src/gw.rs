@@ -177,7 +177,31 @@ fn gw_config(
         frozen_core: pdep.frozen_core,
         memory_budget_bytes: pdep.memory_budget_bytes,
         verbose: false,
+        ..Default::default()
     }
+}
+
+/// `cfg` with the real-axis continuation keywords applied: `qp_continuation`
+/// is `"contour"` (the default), `"hybrid"` or `"pade"`; `contour_max_w_evals` caps the
+/// real-frequency W evaluations per contour-solved state.
+fn with_continuation(
+    mut cfg: ferric_gw::GwConfig,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
+) -> PyResult<ferric_gw::GwConfig> {
+    if let Some(c) = qp_continuation {
+        cfg.qp_continuation =
+            ferric_gw::QpContinuation::parse(c).map_err(crate::errors::input_err)?;
+    }
+    if let Some(n) = contour_max_w_evals {
+        if n == 0 {
+            return Err(crate::errors::input_err(
+                "contour_max_w_evals must be positive",
+            ));
+        }
+        cfg.contour_max_w_evals = n;
+    }
+    Ok(cfg)
 }
 
 /// Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
@@ -210,7 +234,8 @@ fn gw_config(
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false,
+    *, qp_continuation=None, contour_max_w_evals=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_gw(
     py: Python<'_>,
@@ -242,7 +267,15 @@ pub(crate) fn run_gw(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
 ) -> PyResult<PyGwResult> {
+    // Reject bad continuation options before any SCF runs or a reference file is written.
+    with_continuation(
+        ferric_gw::GwConfig::default(),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
     let reference_file = ReferenceFile::new(
         "run_gw",
         save_reference,
@@ -312,15 +345,19 @@ pub(crate) fn run_gw(
         memory_budget_gb,
     }
     .config(ferric_gw::DEFAULT_N_QUAD)?;
-    let gw_cfg = gw_config(
-        gw_method,
-        qp_mos,
-        max_ev_iter,
-        ev_conv_thresh,
-        pade_npts,
-        qp_newton_damp,
-        &pdep_cfg,
-    );
+    let gw_cfg = with_continuation(
+        gw_config(
+            gw_method,
+            qp_mos,
+            max_ev_iter,
+            ev_conv_thresh,
+            pade_npts,
+            qp_newton_damp,
+            &pdep_cfg,
+        ),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
 
     // The closure borrows only Rust values (the prepared system and locals
     // built above), so nothing Python-borrowed crosses the boundary; safe to
@@ -511,6 +548,7 @@ impl PyUGwResult {
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
     save_reference=None, read_reference=None, reference_file=None,
     read_reference_other_build=false,
+    *, qp_continuation=None, contour_max_w_evals=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_gw(
@@ -543,7 +581,15 @@ pub(crate) fn run_u_gw(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
 ) -> PyResult<PyUGwResult> {
+    // Reject bad continuation options before any SCF runs or a reference file is written.
+    with_continuation(
+        ferric_gw::GwConfig::default(),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
     let reference_file = ReferenceFile::new(
         "run_u_gw",
         save_reference,
@@ -639,15 +685,19 @@ pub(crate) fn run_u_gw(
         memory_budget_gb,
     }
     .config(ferric_gw::DEFAULT_N_QUAD)?;
-    let gw_cfg = gw_config(
-        gw_method,
-        qp_mos,
-        max_ev_iter,
-        ev_conv_thresh,
-        pade_npts,
-        qp_newton_damp,
-        &pdep_cfg,
-    );
+    let gw_cfg = with_continuation(
+        gw_config(
+            gw_method,
+            qp_mos,
+            max_ev_iter,
+            ev_conv_thresh,
+            pade_npts,
+            qp_newton_damp,
+            &pdep_cfg,
+        ),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
 
     let r = run_u_gw_on(
         &dfbs,

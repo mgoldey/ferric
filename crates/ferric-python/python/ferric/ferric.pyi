@@ -7835,6 +7835,9 @@ def run_gw(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    *,
+    qp_continuation: str | None = None,
+    contour_max_w_evals: int | None = None,
 ) -> GwResult:
     """Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
 
@@ -7858,6 +7861,20 @@ def run_gw(
     removed its core.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    qp_continuation: "contour" (default), "hybrid" or "pade". "contour"
+    evaluates Sigma_c on the real axis by contour deformation with the
+    real-frequency W, exact for the given W at every state (within 3e-9 Ha
+    of the exact real-axis roots on the validation sets) and costlier far
+    from the gap; "pade" continues it from 18 imaginary-axis nodes
+    (Thiele-Pade) for every state, which on KS references biases states
+    within 0.6 Ha of the Fermi level by up to 0.24 eV; "hybrid" keeps
+    Thiele-Pade for a state within 0.6 Ha of the Fermi level whose Pade root
+    amplifies node noise by at most 1e6 and uses contour deformation for the
+    others. Any other value raises
+    ValueError. contour_max_w_evals caps the real-frequency W evaluations per
+    contour-solved state (default 20000); a state that reaches it, or has no
+    root of weight above one half, is reported unconverged.
     """
     ...
 
@@ -7890,6 +7907,9 @@ def run_u_gw(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    *,
+    qp_continuation: str | None = None,
+    contour_max_w_evals: int | None = None,
 ) -> UGwResult:
     """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF (UKS/ROKS with
     ``xc``) reference.
@@ -7906,6 +7926,20 @@ def run_u_gw(
     the one `run_uhf` / `run_rohf` (`run_uks` / `run_roks` with `xc`) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    qp_continuation: "contour" (default), "hybrid" or "pade". "contour"
+    evaluates Sigma_c on the real axis by contour deformation with the
+    real-frequency W, exact for the given W at every state (within 3e-9 Ha
+    of the exact real-axis roots on the validation sets) and costlier far
+    from the gap; "pade" continues it from 18 imaginary-axis nodes
+    (Thiele-Pade) for every state, which on KS references biases states
+    within 0.6 Ha of the Fermi level by up to 0.24 eV; "hybrid" keeps
+    Thiele-Pade for a state within 0.6 Ha of the Fermi level whose Pade root
+    amplifies node noise by at most 1e6 and uses contour deformation for the
+    others. Any other value raises
+    ValueError. contour_max_w_evals caps the real-frequency W evaluations per
+    contour-solved state (default 20000); a state that reaches it, or has no
+    root of weight above one half, is reported unconverged.
     """
     ...
 

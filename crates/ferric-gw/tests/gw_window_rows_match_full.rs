@@ -35,14 +35,20 @@
 //! Covered: the tensor rows themselves; G0W0, evGW₀, evGW and COHSEX
 //! (closed shell, with and without a frozen core, with a v_xc shift so the
 //! Σ_x row lookup inside the QP equation is exercised); U-G0W0, U-evGW₀ and
-//! U-COHSEX on the NH2 radical.
+//! U-COHSEX on the NH2 radical. Under `qp_continuation = "pade"` the window
+//! is the quasiparticle window; under the default `"hybrid"` the drivers
+//! need every occupied row as well (the real-frequency W reads the
+//! occupied–virtual block), so its window runs from the first active MO to
+//! the window's end, as `run_gw` builds it, and the contour states read
+//! their row of the projection through it.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_gw::mo_b::{self, MoB};
 use ferric_gw::{
-    cohsex, sigma, u_cohsex, u_sigma, w_pdep, GwConfig, GwMethod, GwResult, GwSystem, UGwResult,
+    cohsex, sigma, u_cohsex, u_sigma, w_pdep, GwConfig, GwMethod, GwResult, GwSystem,
+    QpContinuation, UGwResult,
 };
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -357,18 +363,28 @@ fn closed_shell_drivers_on_the_window_equal_the_full_build() {
     let op = Operator::coulomb();
     let nmo = sys.scf.eps_r().len();
     let vxc = Array1::from_iter((0..nmo).map(|k| -0.3 - 0.01 * k as f64));
-    for (fc, qp) in [(0usize, 2..8), (1, 2..8)] {
+    for (fc, qp, cont) in [
+        (0usize, 2..8, QpContinuation::Pade),
+        (1, 2..8, QpContinuation::Pade),
+        (0, 2..8, QpContinuation::Hybrid),
+        (1, 2..8, QpContinuation::Contour),
+    ] {
         let pcfg = pdep_cfg(fc);
         let pdep =
             ferric_rpa::run_pdep_rpa(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.scf, &pcfg).unwrap();
         let full =
             mo_b::build_full_b(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.scf, fc, None).unwrap();
+        let rows = if cont.may_use_contour() {
+            fc..qp.end
+        } else {
+            qp.clone()
+        };
         let win = mo_b::build_window_b(
             GwSystem::new(&sys.mol, &sys.obs, &sys.dfbs, op),
             &sys.scf,
             fc,
             None,
-            qp.clone(),
+            rows,
         )
         .unwrap();
         let v = redress(&full, &pdep);
@@ -384,6 +400,7 @@ fn closed_shell_drivers_on_the_window_equal_the_full_build() {
                     qp_mos: Some(qp.clone()),
                     frozen_core: fc,
                     max_ev_iter: 4,
+                    qp_continuation: cont,
                     ..Default::default()
                 };
                 let run = |mb: &MoB| -> GwResult {
@@ -418,7 +435,7 @@ fn closed_shell_drivers_on_the_window_equal_the_full_build() {
                     }
                     .unwrap()
                 };
-                let what = format!("{method:?} fc={fc} vxc={}", vx.is_some());
+                let what = format!("{method:?} fc={fc} vxc={} {}", vx.is_some(), cont.as_str());
                 same_gw(&what, &run(&win), &run(&full));
             }
         }
@@ -432,6 +449,22 @@ fn open_shell_drivers_on_the_window_equal_the_full_build() {
     let sys = system(NH2, 2);
     let op = Operator::coulomb();
     let qp = 2..7;
+    for cont in [QpContinuation::Pade, QpContinuation::Hybrid] {
+        open_shell_window_case(&sys, op, qp.clone(), cont);
+    }
+}
+
+fn open_shell_window_case(
+    sys: &System,
+    op: Operator,
+    qp: std::ops::Range<usize>,
+    cont: QpContinuation,
+) {
+    let rows = if cont.may_use_contour() {
+        0..qp.end
+    } else {
+        qp.clone()
+    };
     let pdep =
         ferric_rpa::run_u_pdep_rpa(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.scf, &pdep_cfg(0))
             .unwrap();
@@ -443,7 +476,7 @@ fn open_shell_drivers_on_the_window_equal_the_full_build() {
         &sys.scf,
         0,
         None,
-        qp.clone(),
+        rows,
     )
     .unwrap();
     let v = redress(&fa, &pdep);
@@ -452,13 +485,14 @@ fn open_shell_drivers_on_the_window_equal_the_full_build() {
         ("alpha", &wa, &fa, sys.scf.mos_a()),
         ("beta", &wb, &fb, sys.scf.mos_b()),
     ] {
-        check_window_rows(spin, &sys, &c.to_owned(), f, w, &v);
+        check_window_rows(spin, sys, &c.to_owned(), f, w, &v);
     }
     for method in [GwMethod::G0W0, GwMethod::EvGw0, GwMethod::Cohsex] {
         let cfg = GwConfig {
             method,
             qp_mos: Some(qp.clone()),
             max_ev_iter: 4,
+            qp_continuation: cont,
             ..Default::default()
         };
         let run = |a: &MoB, b: &MoB| -> UGwResult {
@@ -471,6 +505,10 @@ fn open_shell_drivers_on_the_window_equal_the_full_build() {
             }
             .unwrap()
         };
-        same_ugw(&format!("U-{method:?}"), &run(&wa, &wb), &run(&fa, &fb));
+        same_ugw(
+            &format!("U-{method:?} {}", cont.as_str()),
+            &run(&wa, &wb),
+            &run(&fa, &fb),
+        );
     }
 }

@@ -28,6 +28,10 @@ pub mod budget;
 pub mod certificate;
 /// Closed-shell COHSEX (static screened exchange + Coulomb hole).
 pub mod cohsex;
+// Contour deformation (Σ_c on the real axis with the real-frequency W). No
+// outer `///` here, for the reason given above `assign`: contour.rs's module
+// docs use intra-doc links.
+pub mod contour;
 /// GW method variants: G0W0, evGW0, evGW, COHSEX, sc-COHSEX.
 pub mod method;
 /// Full MO-basis B-tensor (B^P_{mn}) construction for GW self-energy.
@@ -54,6 +58,9 @@ pub mod vxc_mo;
 /// PDEP-as-W: screened Coulomb from dielectric eigenpotentials.
 pub mod w_pdep;
 
+pub use contour::{
+    QpContinuation, CD_MAX_AMPLIFICATION, CD_WINDOW_HA, DEFAULT_CONTOUR_MAX_W_EVALS,
+};
 pub use method::GwMethod;
 
 use ferric_core::mol::Molecule;
@@ -148,6 +155,19 @@ pub struct GwConfig {
     pub pade_npts: usize,
     /// Newton-step damping for QP solver.
     pub qp_newton_damp: f64,
+    /// How Σ_c(ω) is obtained on the real axis for the QP equation
+    /// ([`QpContinuation`]): contour deformation everywhere (default),
+    /// Thiele–Padé everywhere, or the hybrid gate (Thiele–Padé near ε_F,
+    /// contour deformation outside [`CD_WINDOW_HA`] or above
+    /// [`CD_MAX_AMPLIFICATION`]). Except under Padé, [`run_gw`] / [`run_u_gw`]
+    /// build the dressed MO tensor over every occupied row as well as the
+    /// quasiparticle window, since the real-frequency W is built from its
+    /// occupied–virtual block.
+    pub qp_continuation: QpContinuation,
+    /// Cap on real-frequency W evaluations per QP state solved by contour
+    /// deformation; a state that reaches it is reported unconverged.
+    /// Ignored for Padé. Default [`DEFAULT_CONTOUR_MAX_W_EVALS`].
+    pub contour_max_w_evals: usize,
     /// Frozen core for both PDEP and GW (must match for self-consistency).
     pub frozen_core: usize,
     /// Optional resident-bytes ceiling propagated into the underlying
@@ -172,6 +192,8 @@ impl Default for GwConfig {
             ev_conv_thresh: 1e-4,
             pade_npts: 0,
             qp_newton_damp: 1.0,
+            qp_continuation: QpContinuation::default(),
+            contour_max_w_evals: DEFAULT_CONTOUR_MAX_W_EVALS,
             frozen_core: 0,
             memory_budget_bytes: None,
             verbose: false,
@@ -205,6 +227,11 @@ impl GwConfig {
         self.verbose = verbose;
         self
     }
+    /// Select the real-axis continuation of Σ_c ([`QpContinuation`]).
+    pub fn with_qp_continuation(mut self, c: QpContinuation) -> Self {
+        self.qp_continuation = c;
+        self
+    }
 }
 
 /// Per-MO quasiparticle result.
@@ -228,8 +255,12 @@ pub struct GwResult {
     pub z_factor: Array1<f64>,
     /// Per-state QP Newton-solve convergence flag, aligned with `mo_indices`.
     /// `false` means the Newton iteration exhausted its step budget (or hit a
-    /// near-pole `|f'|` bailout) without reaching its step-size tolerance —
-    /// the corresponding `eps_qp`/`sigma_c`/`z_factor` entries are the last
+    /// near-pole `|f'|` bailout) without reaching its step-size tolerance and
+    /// the root scan found no root either; under
+    /// [`QpContinuation::Contour`] also that no root of weight above one
+    /// half exists in the scanned window (the state is not
+    /// quasiparticle-like) or the W-evaluation cap was reached. The
+    /// corresponding `eps_qp`/`sigma_c`/`z_factor` entries are the last
     /// iterate, not a converged root. Always `true` for COHSEX (closed-form,
     /// no Newton solve). See `sigma::solve_qp_for_mo`.
     pub qp_converged: Vec<bool>,
@@ -418,12 +449,14 @@ pub fn run_u_gw(
         ..gw_cfg.clone()
     };
     let t = timing::Stage::start("ugw:mo_b(both spins)");
+    // n_α ≥ n_β: the alpha count covers both spins' occupied rows.
+    let n_alpha = (mol.nelec() as usize + mol.multiplicity).saturating_sub(1) / 2;
     let mo_b_pair = mo_b::build_window_b_both_spins(
         GwSystem::new(mol, obs, dfbs, op),
         scf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-        qp_range.clone(),
+        sigma_rows(&qp_range, n_alpha, gw_cfg, pdep_cfg),
     );
     t.end();
     let (mo_b_a, mo_b_b) = mo_b_pair?;
@@ -625,7 +658,7 @@ pub(crate) fn run_gw_keep_b(
         rhf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-        qp_range.clone(),
+        sigma_rows(&qp_range, (mol.nelec() as usize) / 2, gw_cfg, pdep_cfg),
     );
     t.end();
     let mo_b = mo_b?;
@@ -694,6 +727,32 @@ pub(crate) fn run_gw_keep_b(
     Ok((result, mo_b))
 }
 
+/// The rows (absolute MO indices) of the dressed MO tensor a Σ driver
+/// builds: the quasiparticle window `qp_range`, and when the continuation
+/// may use contour deformation (G0W0, evGW₀, evGW) also every active occupied
+/// row from the frozen core up to `n_occ`, which the real-frequency W reads
+/// (`contour::ScreeningChannel::of`). COHSEX reads the window only. Under
+/// `Hybrid` with the Chebyshev–tan W quadrature contour is unavailable and every
+/// state keeps Padé (`ContourScreen::for_config`), so the window stays narrow.
+fn sigma_rows(
+    qp_range: &std::ops::Range<usize>,
+    n_occ: usize,
+    gw_cfg: &GwConfig,
+    pdep_cfg: &PdepRpaConfig,
+) -> std::ops::Range<usize> {
+    let sigma = matches!(
+        gw_cfg.method,
+        GwMethod::G0W0 | GwMethod::EvGw0 | GwMethod::EvGw
+    );
+    let hybrid_without_contour = gw_cfg.qp_continuation == QpContinuation::Hybrid
+        && pdep_cfg.quadrature.scheme == ferric_rpa::config::QuadratureScheme::ChebyshevTan;
+    if sigma && gw_cfg.qp_continuation.may_use_contour() && !hybrid_without_contour {
+        gw_cfg.frozen_core.min(qp_range.start)..qp_range.end.max(n_occ)
+    } else {
+        qp_range.clone()
+    }
+}
+
 /// [`run_gw`] on the system `aux` was prepared on; see [`PreparedAux`] for
 /// what such an entry point reads from the system.
 /// A closed-shell system with no virtual orbitals is refused
@@ -755,4 +814,47 @@ fn default_qp_range(mol: &Molecule, rhf: &ScfResult) -> std::ops::Range<usize> {
     let lo = nocc.saturating_sub(3);
     let hi = (nocc + 3).min(nmo);
     lo..hi
+}
+
+#[cfg(test)]
+mod sigma_rows_tests {
+    use super::*;
+    use ferric_rpa::config::QuadratureScheme;
+
+    fn rows(cont: QpContinuation, scheme: QuadratureScheme) -> std::ops::Range<usize> {
+        let gw = GwConfig {
+            method: GwMethod::G0W0,
+            qp_continuation: cont,
+            ..GwConfig::default()
+        };
+        let mut pdep = PdepRpaConfig::default();
+        pdep.quadrature.scheme = scheme;
+        // 100 occupied, QP window 97..103
+        sigma_rows(&(97..103), 100, &gw, &pdep)
+    }
+
+    #[test]
+    fn contour_reads_every_occupied_row() {
+        assert_eq!(
+            rows(QpContinuation::Contour, QuadratureScheme::GaussLegendre).start,
+            0
+        );
+        assert_eq!(
+            rows(QpContinuation::Hybrid, QuadratureScheme::GaussLegendre).start,
+            0
+        );
+    }
+
+    #[test]
+    fn pade_and_hybrid_without_contour_keep_the_window() {
+        assert_eq!(
+            rows(QpContinuation::Pade, QuadratureScheme::GaussLegendre),
+            97..103
+        );
+        // Hybrid on the Chebyshev-tan W grid solves every state by Pade.
+        assert_eq!(
+            rows(QpContinuation::Hybrid, QuadratureScheme::ChebyshevTan),
+            97..103
+        );
+    }
 }

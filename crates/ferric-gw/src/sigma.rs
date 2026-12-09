@@ -26,6 +26,9 @@
 //! values and evaluate at real ω = ε^QP_m via Newton iteration.
 
 use crate::cohsex::{project_b_into_pdep, sigma_x_diag};
+use crate::contour::{
+    ContourChannel, ContourScreen, RealFreqScreening, ScreeningChannel, StateContour,
+};
 use crate::mo_b::MoB;
 use crate::pade::PadeCF;
 use crate::w_pdep;
@@ -126,7 +129,7 @@ pub(crate) fn charge_qp_sweep_scratch(
     n_quad: usize,
     downstream_hard: usize,
 ) -> QpSweepGate {
-    charge_qp_sweep_scratch_n(m_modes, n_act, n_quad, 1, downstream_hard)
+    charge_qp_sweep_scratch_n(m_modes, n_act, n_quad, 1, 0, downstream_hard)
 }
 
 /// `charge_qp_sweep_scratch` for a sweep whose ONE closure solves
@@ -134,15 +137,21 @@ pub(crate) fn charge_qp_sweep_scratch(
 ///
 /// `u_sigma::run_u_evgw0` / `run_u_evgw` are the callers: their `par_iter`
 /// closure calls `solve_qp_for_mo` once for alpha and once for beta.
+///
+/// `contour_per_worker` is the extra scratch of one contour-deformation
+/// solve ([`crate::contour::ContourScreen::worker_scratch_bytes`], 0 when no
+/// state can use it), charged per worker and channel like the rest.
 pub(crate) fn charge_qp_sweep_scratch_n(
     m_modes: usize,
     n_act: usize,
     n_quad: usize,
     n_channels: usize,
+    contour_per_worker: usize,
     downstream_hard: usize,
 ) -> QpSweepGate {
     let full = rayon::current_num_threads().max(1);
-    let per_worker = crate::budget::qp_worker_scratch_bytes(m_modes, n_act, n_quad, 1, n_channels);
+    let per_worker = crate::budget::qp_worker_scratch_bytes(m_modes, n_act, n_quad, 1, n_channels)
+        .saturating_add(contour_per_worker.saturating_mul(n_channels.max(1)));
     let gate = match ferric_core::memory::pool::global() {
         // Unbudgeted: exactly the full-width parallel path as before. This is
         // the trivial limit and it is what makes the anchor test pass.
@@ -498,7 +507,7 @@ fn sigma_c_from_screened(
 /// Screened matrix elements `W_{mn}(iω_k) = Mᵀ_{mn} · W̃_d(iω_k) · M_{mn}` for
 /// every active `n` and every matrix in `w_tilde` (one GEMM per matrix).
 /// Returns `(n_act, w_tilde.len())`.
-fn screened_elements(
+pub(crate) fn screened_elements(
     m_idx: usize,
     m_proj: &ndarray::Array3<f64>,
     w_tilde: &[Array2<f64>],
@@ -608,6 +617,21 @@ impl ProductQuadrature {
         Some(Self { x, wx, lam, u0 })
     }
 
+    /// `P(−1)`, the interpolant of `p` at `ω = 0` (`x = −1`): the `W(i0)` the
+    /// rule integrates. As a real energy crosses a propagator energy `ε_n`,
+    /// the product-rule `I_n` of [`product_kernel_term`] jumps by `−P(−1)`
+    /// (the logarithm's branch), where the exact integral jumps by `−W(0)`.
+    /// Gauss–Legendre nodes lie inside `(−1, 1)`, so `−1` is never a node.
+    pub(crate) fn value_at_zero_frequency(&self, p: &[f64]) -> f64 {
+        let (mut num, mut den) = (0.0, 0.0);
+        for (k, &xk) in self.x.iter().enumerate() {
+            let t = self.lam[k] / (-1.0 - xk);
+            num += t * p[k];
+            den += t;
+        }
+        num / den
+    }
+
     /// `∫₋₁¹ P(x)/(x − x0) dx` for the polynomial `P` interpolating `p` at
     /// the nodes: `P(x0)·ln((1−x0)/(−1−x0)) + Σ_k w_k (p_k − P(x0))/(x_k − x0)`,
     /// exact because the second integrand is a polynomial of degree n − 2.
@@ -715,20 +739,26 @@ fn sigma_c_product_from_screened(
     pq: &ProductQuadrature,
     eps_act: &[f64],
 ) -> Complex64 {
-    let iu0 = Complex64::new(0.0, pq.u0);
-    let half_i = Complex64::new(0.0, 0.5);
     let mut sigma = Complex64::new(0.0, 0.0);
     let mut p = vec![0.0f64; w_nk.ncols()];
     for (n_idx, &eps_n) in eps_act.iter().enumerate() {
         for (k, pk) in p.iter_mut().enumerate() {
             *pk = w_nk[(n_idx, k)];
         }
-        let a = z - Complex64::new(eps_n, 0.0);
-        let x1 = (a - iu0) / (a + iu0);
-        let x2 = Complex64::new(1.0, 0.0) / x1;
-        sigma += half_i * (pq.cauchy(&p, x1) - pq.cauchy(&p, x2));
+        sigma += product_kernel_term(pq, &p, z - Complex64::new(eps_n, 0.0));
     }
     -Complex64::new(1.0 / std::f64::consts::PI, 0.0) * sigma
+}
+
+/// One propagator term of [`sigma_c_at_z_product`] before the `−1/π`:
+/// `∫₀^∞ W(iω') a/(a² + ω'²) dω'` for `a = z − ε_n`, with `p` the screened
+/// element at the quadrature nodes. Shared with the contour-deformation
+/// integral `I_n(x)` ([`crate::contour`]), which is this at real `a ≠ 0`.
+pub(crate) fn product_kernel_term(pq: &ProductQuadrature, p: &[f64], a: Complex64) -> Complex64 {
+    let iu0 = Complex64::new(0.0, pq.u0);
+    let x1 = (a - iu0) / (a + iu0);
+    let x2 = Complex64::new(1.0, 0.0) / x1;
+    Complex64::new(0.0, 0.5) * (pq.cauchy(p, x1) - pq.cauchy(p, x2))
 }
 
 /// The imaginary-axis frequencies ω at which [`solve_qp_for_mo`] samples
@@ -844,6 +874,7 @@ pub(crate) fn solve_qp_for_mo(
     // KS reference it is Σ_x − v_xc and is large (~−7 eV), moving the QP root by
     // several eV — so Σ_c must be evaluated at the shifted energy, not post-hoc.
     static_shift: f64,
+    contour: Option<ContourChannel<'_, '_>>,
 ) -> Result<(f64, f64, f64, bool), FerricError> {
     solve_qp_for_mo_with(
         m_loc,
@@ -858,6 +889,7 @@ pub(crate) fn solve_qp_for_mo(
         ef,
         static_shift,
         ProductQuadrature::from_scaled_gauss_legendre(quad_freqs, quad_weights).as_ref(),
+        contour,
     )
 }
 
@@ -865,6 +897,9 @@ pub(crate) fn solve_qp_for_mo(
 /// open-shell drivers build it once). `Some` samples Σ_c(ε_F + iω) at the
 /// Padé nodes with [`sigma_c_at_z_product`]; `None` is the plain quadrature
 /// of [`sigma_c_at_z`].
+///
+/// `contour` is the screen of the run's continuation (`None`: Padé for every
+/// state); see [`solve_qp_from_screened`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_qp_for_mo_with(
     m_loc: usize,
@@ -879,6 +914,7 @@ pub(crate) fn solve_qp_for_mo_with(
     ef: f64,
     static_shift: f64,
     product: Option<&ProductQuadrature>,
+    contour: Option<ContourChannel<'_, '_>>,
 ) -> Result<(f64, f64, f64, bool), FerricError> {
     let w_nk = screened_elements_timed(m_loc, m_proj, inv_diel_freq);
     solve_qp_from_screened(
@@ -889,9 +925,9 @@ pub(crate) fn solve_qp_for_mo_with(
         },
         (quad_weights, quad_freqs),
         eps_prop,
-        (pade_npts, newton_damp),
-        ef,
+        (pade_npts, newton_damp, ef),
         product,
+        contour.map(|c| c.state(m_proj, m_loc)),
     )
 }
 
@@ -910,19 +946,43 @@ pub(crate) struct QpLevel {
 /// (evGW₀) builds it once per state ([`ScreenedCache`]) and passes it here
 /// every iteration. Bit-identical to [`solve_qp_for_mo_with`], which is this
 /// function after its own `screened_elements`.
+///
+/// `contour` selects the continuation for this state: `None` is the
+/// Thiele–Padé model below for every state
+/// ([`QpContinuation::Pade`](crate::QpContinuation::Pade)); `Some` is
+/// contour deformation ([`crate::contour::solve_qp_contour`]) for every
+/// state under [`QpContinuation::Contour`](crate::QpContinuation::Contour),
+/// and under [`QpContinuation::Hybrid`](crate::QpContinuation::Hybrid) for a
+/// state outside [`crate::contour::CD_WINDOW_HA`] of `ef` or whose Padé root
+/// amplifies node noise by more than [`crate::contour::CD_MAX_AMPLIFICATION`]
+/// ([`crate::contour::pade_amplification`]). Both run the same Newton
+/// iteration ([`qp_newton`]) and the same root scan ([`qp_root_brackets`]);
+/// only Σ_c(ω) and the acceptance of a root differ. A state that keeps Padé
+/// gets the bits it got before the option existed.
 pub(crate) fn solve_qp_from_screened(
     w_nk: &Array2<f64>,
     level: QpLevel,
     (quad_weights, quad_freqs): (&[f64], &[f64]),
     eps_prop: &[f64],
-    (pade_npts, newton_damp): (usize, f64),
-    ef: f64,
+    (pade_npts, newton_damp, ef): (usize, f64, f64),
     product: Option<&ProductQuadrature>,
+    contour: Option<StateContour<'_, '_, '_>>,
 ) -> Result<(f64, f64, f64, bool), FerricError> {
     let QpLevel {
         eps_m_mf,
         static_shift,
     } = level;
+    let by_contour = |st: StateContour<'_, '_, '_>| {
+        let t = crate::timing::part_start();
+        let row = crate::contour::solve_qp_contour(w_nk, st, eps_m_mf, eps_prop, static_shift);
+        crate::timing::part_end(crate::timing::SweepPart::QpRoot, t);
+        Ok(row)
+    };
+    if let Some(st) = contour {
+        if st.skips_pade(eps_m_mf, ef) {
+            return by_contour(st);
+        }
+    }
     // Padé analytic-continuation nodes, matching PySCF gw_ac.
     //
     // Σc(z) is analytic (closed-form ω-integral over the PDEP quadrature, see
@@ -954,37 +1014,24 @@ pub(crate) fn solve_qp_from_screened(
     crate::timing::part_end(crate::timing::SweepPart::PadeFit, t_fit);
     let t_root = crate::timing::part_start();
     let h = 0.05;
-    let sc_at_ref = pade.eval(Complex64::new(eps_m_mf, 0.0)).re;
-    let dsig = pade.deriv_real(eps_m_mf, h).re;
-    let z_renorm = (1.0 / (1.0 - dsig)).clamp(0.0, 1.5);
-    // Linearized: ε_qp = ε_mf + Z·(Σc(ε_mf) + static_shift). The static shift
-    // (Σx−vxc, KS only) enters the QP equation alongside Σc (PySCF gw_ac form
-    // zn·(sigmaR + vk − v_mf)); it is large for KS and moves the root by eV, so
-    // the self-consistent Σc below is evaluated at the correctly-shifted energy.
-    let eps_qp_lin = eps_m_mf + z_renorm * (sc_at_ref + static_shift);
-    let mut eps_curr = eps_qp_lin;
-    let damp = newton_damp.clamp(0.1, 1.0);
-    // The doc always promised this flag; it was computed and then dropped.
     // false = the 30-step cap was exhausted or Σc'(ε) ≈ 1 (singular Newton
     // slope, e.g. a QP root near a pole of the Padé model) — the returned
     // ε_qp is best-effort, not a solved fixed point.
-    let mut newton_converged = false;
-    for _ in 0..30 {
-        let sc = pade.eval(Complex64::new(eps_curr, 0.0)).re;
-        // QP residual: ε − ε_mf − static_shift − Σc(ε) = 0.
-        let f = eps_curr - eps_m_mf - static_shift - sc;
-        let dsc = pade.deriv_real(eps_curr, h).re;
-        let fprime = 1.0 - dsc;
-        if fprime.abs() < 1e-3 {
-            break;
-        }
-        let step = -damp * f / fprime;
-        eps_curr += step;
-        if step.abs() < 1e-7 {
-            newton_converged = true;
-            break;
-        }
-    }
+    let Ok(QpNewton {
+        eps: mut eps_curr,
+        z_renorm,
+        converged: mut newton_converged,
+    }) = qp_newton(
+        |x| {
+            Ok::<_, std::convert::Infallible>((
+                pade.eval(Complex64::new(x, 0.0)).re,
+                pade.deriv_real(x, h).re,
+            ))
+        },
+        eps_m_mf,
+        static_shift,
+        newton_damp,
+    );
     if !newton_converged {
         // Newton from the linearized start can wander when the QP equation has
         // several roots close together (satellite structure of Σc near the
@@ -999,67 +1046,188 @@ pub(crate) fn solve_qp_from_screened(
     }
     let sc_final = pade.eval(Complex64::new(eps_curr, 0.0)).re;
     crate::timing::part_end(crate::timing::SweepPart::QpRoot, t_root);
+    if let Some(st) = contour {
+        // Hybrid, inside the window: keep the Padé root only when the fit
+        // does not amplify node noise past the bar.
+        let a = crate::contour::pade_amplification(&pade, &f_vals, eps_curr);
+        if !(a <= crate::contour::CD_MAX_AMPLIFICATION) {
+            return by_contour(st);
+        }
+    }
     Ok((eps_curr, sc_final, z_renorm, newton_converged))
 }
 
 /// Half-width (Ha) of the window [`qp_root_by_weight`] searches, centred on
-/// `ε_mf + Δ` (the QP energy without Σc).
-const QP_ROOT_WINDOW_HA: f64 = 1.0;
+/// `ε_mf + Δ` (the QP energy without Σc). The contour search uses the same
+/// window.
+pub(crate) const QP_ROOT_WINDOW_HA: f64 = 1.0;
 /// Samples across that window (step 5e-4 Ha, 14 meV).
 const QP_ROOT_SAMPLES: usize = 4001;
+/// A sign change of the QP residual counts as a root bracket only when
+/// `|f|` is below this at both ends; at a pole of Σ_c it is large on both
+/// sides (the same test as `scripts/validation/gen_gw.py`
+/// `_qp_roots_in_window`).
+const QP_ROOT_BRACKET_MAX_RESIDUAL: f64 = 0.5;
+
+/// Result of [`qp_newton`].
+pub(crate) struct QpNewton {
+    /// The last Newton iterate (the root when `converged`).
+    pub eps: f64,
+    /// `Z = 1/(1 − Σ_c'(ε_mf))` clamped to `[0, 1.5]`, the reported
+    /// renormalization factor (taken at the mean-field energy, where the
+    /// linearized start uses it).
+    pub z_renorm: f64,
+    /// The step fell below 1e-7 Ha within 30 steps.
+    pub converged: bool,
+}
+
+/// The QP Newton iteration shared by every continuation: from the
+/// linearized start `ε_mf + Z·(Σ_c(ε_mf) + Δ)`, solve
+/// `ε − ε_mf − Δ − Σ_c(ε) = 0` with `sigma(ε) = (Σ_c(ε), Σ_c'(ε))`, at most
+/// 30 steps, stopping when `|step| < 1e-7` Ha (converged) or when
+/// `|1 − Σ_c'| < 1e-3` (a singular slope near a pole of Σ_c; not converged).
+/// `Δ = Σ_x − v_xc` (KS only) enters the equation alongside Σ_c (PySCF
+/// `gw_ac` form `zn·(sigmaR + vk − v_mf)`); it is large for KS and moves the
+/// root by eV, so Σ_c is evaluated at the shifted energy. An `Err` from
+/// `sigma` ends the iteration with it.
+pub(crate) fn qp_newton<E>(
+    mut sigma: impl FnMut(f64) -> Result<(f64, f64), E>,
+    eps_m_mf: f64,
+    static_shift: f64,
+    newton_damp: f64,
+) -> Result<QpNewton, E> {
+    let (sc_at_ref, dsig) = sigma(eps_m_mf)?;
+    let z_renorm = (1.0 / (1.0 - dsig)).clamp(0.0, 1.5);
+    let mut eps_curr = eps_m_mf + z_renorm * (sc_at_ref + static_shift);
+    let damp = newton_damp.clamp(0.1, 1.0);
+    let mut converged = false;
+    for _ in 0..30 {
+        let (sc, dsc) = sigma(eps_curr)?;
+        // QP residual: ε − ε_mf − static_shift − Σc(ε) = 0.
+        let f = eps_curr - eps_m_mf - static_shift - sc;
+        let fprime = 1.0 - dsc;
+        if fprime.abs() < 1e-3 {
+            break;
+        }
+        let step = -damp * f / fprime;
+        eps_curr += step;
+        if step.abs() < 1e-7 {
+            converged = true;
+            break;
+        }
+    }
+    Ok(QpNewton {
+        eps: eps_curr,
+        z_renorm,
+        converged,
+    })
+}
+
+/// Root brackets `(a, b, f(a), f(b))` of the QP residual `f` sampled at
+/// `samples` points across `c ± QP_ROOT_WINDOW_HA`: adjacent samples where
+/// `f` changes sign, both finite and below
+/// [`QP_ROOT_BRACKET_MAX_RESIDUAL`] in magnitude. Roots closer together than
+/// the step can be missed in pairs.
+pub(crate) fn qp_root_brackets<E>(
+    mut f: impl FnMut(f64) -> Result<f64, E>,
+    c: f64,
+    samples: usize,
+) -> Result<Vec<(f64, f64, f64, f64)>, E> {
+    let lo = c - QP_ROOT_WINDOW_HA;
+    let step = 2.0 * QP_ROOT_WINDOW_HA / (samples - 1) as f64;
+    let mut out = Vec::new();
+    let mut x_prev = lo;
+    let mut f_prev = f(lo)?;
+    for i in 1..samples {
+        let x = lo + step * i as f64;
+        let fx = f(x)?;
+        if f_prev.is_finite()
+            && fx.is_finite()
+            && f_prev.signum() != fx.signum()
+            && f_prev.abs() < QP_ROOT_BRACKET_MAX_RESIDUAL
+            && fx.abs() < QP_ROOT_BRACKET_MAX_RESIDUAL
+        {
+            out.push((x_prev, x, f_prev, fx));
+        }
+        x_prev = x;
+        f_prev = fx;
+    }
+    Ok(out)
+}
+
+/// Bisection of a bracket from [`qp_root_brackets`] to 1e-12 Ha (at most 40
+/// halvings).
+pub(crate) fn bisect_root<E>(
+    mut f: impl FnMut(f64) -> Result<f64, E>,
+    (mut a, mut b, mut fa): (f64, f64, f64),
+) -> Result<f64, E> {
+    for _ in 0..40 {
+        let m = 0.5 * (a + b);
+        let fm = f(m)?;
+        if fm.signum() == fa.signum() {
+            a = m;
+            fa = fm;
+        } else {
+            b = m;
+        }
+        if b - a < 1e-12 {
+            break;
+        }
+    }
+    Ok(0.5 * (a + b))
+}
 
 /// Every root of `f(ω) = ω − ε_mf − Δ − Re C(ω)` within
 /// `ε_mf + Δ ± QP_ROOT_WINDOW_HA`, with its weight `Z = 1/(1 − C'(ω))`;
 /// returns the root of largest `Z ∈ (0, 1]`, or `None` if there is none.
 ///
 /// A sign change of `f` between two samples is a root unless it is a pole of
-/// the Padé model, where `|f|` is large on both sides (the same `|f| < 0.5`
-/// test as `scripts/validation/gen_gw.py` `_qp_roots_in_window`). Roots
-/// closer together than the 5e-4 Ha step can be missed in pairs; the
-/// weight criterion only needs the dominant one.
+/// the Padé model ([`qp_root_brackets`]). The weight criterion only needs
+/// the dominant root.
 pub(crate) fn qp_root_by_weight(pade: &PadeCF, eps_m_mf: f64, static_shift: f64) -> Option<f64> {
     let c = eps_m_mf + static_shift;
-    let f = |x: f64| x - c - pade.eval(Complex64::new(x, 0.0)).re;
-    let lo = c - QP_ROOT_WINDOW_HA;
-    let step = 2.0 * QP_ROOT_WINDOW_HA / (QP_ROOT_SAMPLES - 1) as f64;
+    let f =
+        |x: f64| Ok::<_, std::convert::Infallible>(x - c - pade.eval(Complex64::new(x, 0.0)).re);
+    let Ok(brackets) = qp_root_brackets(f, c, QP_ROOT_SAMPLES);
     let mut best: Option<(f64, f64)> = None;
-    let mut x_prev = lo;
-    let mut f_prev = f(lo);
-    for i in 1..QP_ROOT_SAMPLES {
-        let x = lo + step * i as f64;
-        let fx = f(x);
-        if f_prev.is_finite()
-            && fx.is_finite()
-            && f_prev.signum() != fx.signum()
-            && f_prev.abs() < 0.5
-            && fx.abs() < 0.5
-        {
-            // Bisection to 1e-12 Ha (the bracket is 5e-4 wide: 30 halvings).
-            let (mut a, mut b, mut fa) = (x_prev, x, f_prev);
-            for _ in 0..40 {
-                let m = 0.5 * (a + b);
-                let fm = f(m);
-                if fm.signum() == fa.signum() {
-                    a = m;
-                    fa = fm;
-                } else {
-                    b = m;
-                }
-                if b - a < 1e-12 {
-                    break;
-                }
-            }
-            let root = 0.5 * (a + b);
-            let dsc = pade.deriv_real(root, 1e-5).re;
-            let z = 1.0 / (1.0 - dsc);
-            if z > 0.0 && z <= 1.0 && best.is_none_or(|(_, zb)| z > zb) {
-                best = Some((root, z));
-            }
+    for (a, b, fa, _) in brackets {
+        let Ok(root) = bisect_root(f, (a, b, fa));
+        let dsc = pade.deriv_real(root, 1e-5).re;
+        let z = 1.0 / (1.0 - dsc);
+        if z > 0.0 && z <= 1.0 && best.is_none_or(|(_, zb)| z > zb) {
+            best = Some((root, z));
         }
-        x_prev = x;
-        f_prev = fx;
     }
     best.map(|(x, _)| x)
+}
+
+/// The closed-shell real-frequency screening of `m_proj` (projected from
+/// `mo_b`), with W's χ₀ energies `eps_w` (active block).
+pub(crate) fn closed_shell_screening<'a>(
+    m_proj: &'a ndarray::Array3<f64>,
+    mo_b: &MoB,
+    eps_w: &'a [f64],
+) -> Result<RealFreqScreening<'a>, FerricError> {
+    Ok(RealFreqScreening::closed_shell(ScreeningChannel::of(
+        m_proj, mo_b, eps_w,
+    )?))
+}
+
+/// The contour screen of a closed-shell sweep (`None` under Padé), and the
+/// per-worker scratch it adds to the sweep's charge.
+pub(crate) fn closed_shell_screen<'a>(
+    gw_cfg: &GwConfig,
+    (m_proj, mo_b, eps_w): (&'a ndarray::Array3<f64>, &MoB, &'a [f64]),
+    inv_diel_freq: &[Array2<f64>],
+    (quad_freqs, quad_weights): (&[f64], &[f64]),
+) -> Result<Option<ContourScreen<'a>>, FerricError> {
+    ContourScreen::for_config(
+        gw_cfg,
+        || closed_shell_screening(m_proj, mo_b, eps_w),
+        inv_diel_freq,
+        quad_freqs,
+        quad_weights,
+    )
 }
 
 /// Run G0W0. `vxc_diag`, if given (KS reference), is the absolute-MO-indexed
@@ -1104,6 +1272,13 @@ pub fn run_g0w0(
 
     // Fermi level: mid-gap of the active-space mean-field spectrum.
     let ef = fermi_level(&mo_b.eps_act, mo_b.n_occ_act);
+    let screen = closed_shell_screen(
+        gw_cfg,
+        (&m_proj, mo_b, &mo_b.eps_act),
+        inv_diel_freq,
+        (&quad_freqs, &quad_weights),
+    )?;
+    let contour = screen.as_ref().map(|s| s.channel(0));
 
     // For each MO in qp_range, sample Σ_c on the imaginary axis at the PDEP
     // quadrature nodes, fit Padé, solve QP via Newton.
@@ -1158,6 +1333,7 @@ pub fn run_g0w0(
             gw_cfg.qp_newton_damp,
             ef,
             shift,
+            contour,
         )?;
         Ok((
             eps_m,
@@ -1172,7 +1348,14 @@ pub fn run_g0w0(
     // charged and held above, and nothing else is built after this sweep), so
     // the soft gate's only job here is to decline when the scratch itself does
     // not fit. `run_evgw` passes a non-zero `downstream_hard`.
-    let gate = charge_qp_sweep_scratch(m_modes, mo_b.n_act, quad_freqs.len(), 0);
+    let gate = charge_qp_sweep_scratch_n(
+        m_modes,
+        mo_b.n_act,
+        quad_freqs.len(),
+        1,
+        crate::contour::worker_scratch_of(screen.as_ref()),
+        0,
+    );
     let qp_rows = run_qp_sweep("gw:qp_sweep(G0W0)", &mo_indices, &gate, solve_one)?;
     for (idx, &(eps_m, sx, eps_qp_m, sc_final, z_renorm, converged)) in qp_rows.iter().enumerate() {
         eps_mf[idx] = eps_m;
@@ -1310,6 +1493,14 @@ fn run_evgw0_impl(
         None
     };
     let product = ProductQuadrature::from_scaled_gauss_legendre(&quad_freqs, &quad_weights);
+    // W is frozen at the mean-field energies for evGW₀.
+    let screen = closed_shell_screen(
+        gw_cfg,
+        (&m_proj, mo_b, &mo_b.eps_act),
+        inv_diel_freq,
+        (&quad_freqs, &quad_weights),
+    )?;
+    let contour = screen.as_ref().map(|s| s.channel(0));
 
     // Outer loop.
     let mut eps_prop = mo_b.eps_act.clone();
@@ -1344,9 +1535,9 @@ fn run_evgw0_impl(
                 },
                 (&quad_weights, &quad_freqs),
                 &eps_prop,
-                (gw_cfg.pade_npts, gw_cfg.qp_newton_damp),
-                ef,
+                (gw_cfg.pade_npts, gw_cfg.qp_newton_damp, ef),
                 product.as_ref(),
+                contour.map(|c| c.state(&m_proj, state_rows[idx])),
             )
         };
         // evGW0 keeps ONE `m_proj` for the whole outer loop (W is frozen --
@@ -1357,7 +1548,14 @@ fn run_evgw0_impl(
         // that was freed at the end of iteration two. With the cache, a
         // worker builds no screened elements, so its scratch has no GEMM part.
         let sweep_modes = if cache.is_some() { 0 } else { m_modes };
-        let gate = charge_qp_sweep_scratch(sweep_modes, mo_b.n_act, quad_freqs.len(), 0);
+        let gate = charge_qp_sweep_scratch_n(
+            sweep_modes,
+            mo_b.n_act,
+            quad_freqs.len(),
+            1,
+            crate::contour::worker_scratch_of(screen.as_ref()),
+            0,
+        );
         let qp_new: Vec<(f64, f64, f64, bool)> = run_qp_sweep(
             "gw:qp_sweep(evGW0 iteration)",
             &mo_indices,
@@ -1532,6 +1730,14 @@ pub fn run_evgw(
             eps_prop[m_loc] = eps_qp[idx];
         }
         let mut max_dev = 0.0_f64;
+        // W was rebuilt from the same QP-shifted energies as the propagator.
+        let screen = closed_shell_screen(
+            gw_cfg,
+            (&m_proj, mo_b, &eps_prop),
+            inv_diel_freq,
+            (&current_pdep.quad_freqs, &current_pdep.quad_weights),
+        )?;
+        let contour = screen.as_ref().map(|s| s.channel(0));
         // Frozen (m_proj, W, eps_prop) snapshot ⇒ independent per-state solves.
         let solve_one = |idx: usize, &mo_abs: &usize| {
             let m_loc = mo_abs - first_act;
@@ -1548,6 +1754,7 @@ pub fn run_evgw(
                 gw_cfg.qp_newton_damp,
                 ef,
                 shift,
+                contour,
             )
         };
         // `downstream_hard = 0` here, and that is a claim about SCOPE, not an
@@ -1558,10 +1765,12 @@ pub fn run_evgw(
         // reserving headroom for them here would refuse a job that fits.
         // Within THIS iteration, `m_proj` was charged above (hard) and is
         // already outstanding, so `available_bytes()` already reflects it.
-        let gate = charge_qp_sweep_scratch(
+        let gate = charge_qp_sweep_scratch_n(
             current_v_dressed.ncols(),
             mo_b.n_act,
             current_pdep.quad_freqs.len(),
+            1,
+            crate::contour::worker_scratch_of(screen.as_ref()),
             0,
         );
         let qp_new: Vec<(f64, f64, f64, bool)> =
@@ -1782,6 +1991,7 @@ mod tests {
             1.0,
             ef,
             0.0,
+            None,
         )
         .expect("well-conditioned Padé fit must not error");
         assert!(
@@ -1834,6 +2044,7 @@ mod tests {
             0.1, // qp_newton_damp at clamp minimum
             ef,
             0.0,
+            None,
         )
         .expect("well-conditioned Padé fit must not error");
         // The damped Newton exhausts its budget; the largest-weight fallback
@@ -1861,6 +2072,7 @@ mod tests {
             1.0,
             ef,
             0.0,
+            None,
         )
         .expect("well-conditioned Padé fit must not error");
         assert!(
@@ -2166,12 +2378,13 @@ mod tests {
             let solve = |rule: Option<&ProductQuadrature>| {
                 solve_qp_for_mo_with(
                     m, eps_act[m], &m_proj, &w, &weights, &freqs, &eps_act, 0, 1.0, ef, 0.0, rule,
+                    None,
                 )
                 .unwrap()
                 .0
             };
             let got = solve_qp_for_mo(
-                m, eps_act[m], &m_proj, &w, &weights, &freqs, &eps_act, 0, 1.0, ef, 0.0,
+                m, eps_act[m], &m_proj, &w, &weights, &freqs, &eps_act, 0, 1.0, ef, 0.0, None,
             )
             .unwrap()
             .0;
@@ -2356,6 +2569,7 @@ mod tests {
                 ef,
                 0.01 * m as f64,
                 Some(&pq),
+                None,
             )
         };
         let bits = |rows: &[(f64, f64, f64, bool)]| -> Vec<(u64, u64, u64, bool)> {
@@ -2387,7 +2601,9 @@ mod tests {
     }
 
     /// Fixture for the evGW₀ cache anchor: water/cc-pVDZ RHF, its PDEP-RPA
-    /// (16 points, full rank) and the window-row `MoB` of `run_gw`.
+    /// (16 points, full rank) and the window-row `MoB` of `run_gw` under a
+    /// continuation that may use contour deformation (every occupied row and
+    /// the window 1..9).
     fn water_evgw0_fixture() -> (
         ferric_core::mol::Molecule,
         ScfResult,
@@ -2433,7 +2649,7 @@ mod tests {
             &rhf,
             0,
             None,
-            1..9,
+            0..9,
         )
         .unwrap();
         let v_dressed =

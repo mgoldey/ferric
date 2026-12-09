@@ -144,6 +144,20 @@ pub fn qp_worker_scratch_bytes(
         .saturating_mul(n_channels.max(1))
 }
 
+/// Per-worker scratch of one contour-deformation QP solve
+/// (`crate::contour`), on top of [`qp_worker_scratch_bytes`]: the
+/// PDEP-basis dielectric `ε̃(ν)` and its LU factors (`2 m_modes²`), the
+/// scaled occupied–virtual panel (`m_modes × n_vir`) and three
+/// `m_modes`-vectors (`v`, `u`, `t`).
+pub fn contour_worker_scratch_bytes(m_modes: usize, n_vir: usize) -> usize {
+    m_modes
+        .saturating_mul(m_modes)
+        .saturating_mul(2)
+        .saturating_add(m_modes.saturating_mul(n_vir))
+        .saturating_add(m_modes.saturating_mul(3))
+        .saturating_mul(F64_BYTES)
+}
+
 /// May a ferric-gw plane of `want` bytes be taken, given that the AO 3-index
 /// source is about to be (or already is) charged by ferric-integrals?
 ///
