@@ -138,6 +138,7 @@ class LocalK:
         fit_radius: float,
         ext_radius: float,
         core_charge: float = 0.05,
+        screen: float | None = None,
     ):
         if ext_radius < fit_radius:
             raise ValueError("ext_radius must be at least fit_radius")
@@ -145,6 +146,7 @@ class LocalK:
         self.fit_radius = fit_radius * ANGSTROM
         self.ext_radius = ext_radius * ANGSTROM
         self.core_charge = core_charge
+        self.screen = screen
         sym = list(sys.mol.symbols() if callable(sys.mol.symbols) else sys.mol.symbols)
         xyz = np.asarray(sys.mol.coords() if callable(sys.mol.coords) else sys.mol.coords)
         self.sym = sym
@@ -153,22 +155,48 @@ class LocalK:
         self.setup_s = 0.0
         self.build_s = 0.0
 
-    def setup(self, q_diag: np.ndarray) -> None:
+    def setup(self, q_diag: np.ndarray, c_loc: np.ndarray | None = None) -> None:
         """Group orbitals by the heavy atom carrying most of their charge (so a
         C-H bond joins its carbon); a group's domains are the atoms within each
         radius of any atom carrying >= core_charge of any of its orbitals.
-        q_diag: (natoms, k) Mulliken charges of each local orbital."""
+        q_diag: (natoms, k) Mulliken charges of each local orbital.
+
+        With `screen` set, E is chosen by size instead of distance: an atom is
+        kept when some AO mu on it has |(S c)_mu,i| >= screen for an orbital i of
+        the group, plus every fitting atom (`ext_radius` is then unused). The
+        overlap of mu with orbital i tracks the fitted row norm ||B_.mu i|| to a
+        factor of 2 at every distance (measured, aug-cc-pVDZ C16), while the
+        rigorous Schwarz bound sum_nu Q_mu,nu |c_nu,i| was useless: it was still
+        0.04 at 8.8 Angstrom and kept every atom at any threshold, because
+        absolute values discard the cancellation that makes mu*i small. Per AO
+        the overlap is not safe (one can vanish by symmetry while the product
+        does not), so the decision is per atom."""
         t0 = time.perf_counter()
         heavy = np.array([s != "H" for s in self.sym])
         owner = np.argmax(np.where(heavy[:, None], q_diag, -np.inf), axis=0)
         if not heavy.any():
             owner = np.argmax(q_diag, axis=0)
         dist = np.linalg.norm(self.xyz[:, None, :] - self.xyz[None, :, :], axis=-1)
+        bound = None
+        if self.screen is not None:
+            if c_loc is None:
+                raise ValueError("integral screening needs the local orbitals")
+            bound = np.abs(self.sys.s @ c_loc)  # (N, k)
+            ao_atom = np.empty(bound.shape[0], dtype=int)
+            for at, idx in enumerate(self.sys.blocks):
+                ao_atom[idx] = at
         for a in np.unique(owner):
             orbs = np.flatnonzero(owner == a)
             core = np.flatnonzero((q_diag[:, orbs] >= self.core_charge).any(axis=1))
             near = dist[:, core].min(axis=1)
-            atoms = np.flatnonzero(near <= self.ext_radius)
+            if bound is None:
+                atoms = np.flatnonzero(near <= self.ext_radius)
+            else:
+                big = bound[:, orbs].max(axis=1) >= self.screen
+                keep = np.zeros(len(self.sym), dtype=bool)
+                keep[ao_atom[big]] = True
+                keep |= near <= self.fit_radius
+                atoms = np.flatnonzero(keep)
             fit = [i for i, at in enumerate(atoms) if near[at] <= self.fit_radius]
             mol = _submolecule([self.sym[i] for i in atoms], self.xyz[atoms])
             ints = ferric.AoIntegrals(mol, self.sys.basis)
@@ -236,6 +264,8 @@ def local_correction(
     jbuild,
     fit_radius: float,
     ext_radius: float,
+    screen: float | None = None,
+    with_p1: bool = True,
 ) -> LocalCorrection:
     """+DB and E[P1] from the PAO-space occupied orbitals c_pao (M x nocc),
     with J from `jbuild(P)` and K from domain-local fitting."""
@@ -250,8 +280,8 @@ def local_correction(
     c0 = a @ c_loc_pao
     localize_s = time.perf_counter() - t0
 
-    lk = LocalK(sys, fit_radius, ext_radius)
-    lk.setup(q_diag)
+    lk = LocalK(sys, fit_radius, ext_radius, screen=screen)
+    lk.setup(q_diag, c0)
 
     j_s = 0.0
     p0 = 2.0 * c0 @ c0.T
@@ -272,12 +302,14 @@ def local_correction(
     p1 = 2.0 * c1 @ c1.T
     e_db = e0 + float(np.sum((p1 - p0) * f0))
 
-    c1_loc = project_local(c0, c1, sys.s)
-    t = time.perf_counter()
-    j1 = jbuild(p1)
-    j_s += time.perf_counter() - t
-    k1 = lk.k(c1_loc)
-    e_p1 = 0.5 * float(np.sum(p1 * (2.0 * sys.h + j1 - 0.5 * k1))) + e_nuc
+    e_p1 = float("nan")
+    if with_p1:
+        c1_loc = project_local(c0, c1, sys.s)
+        t = time.perf_counter()
+        j1 = jbuild(p1)
+        j_s += time.perf_counter() - t
+        k1 = lk.k(c1_loc)
+        e_p1 = 0.5 * float(np.sum(p1 * (2.0 * sys.h + j1 - 0.5 * k1))) + e_nuc
     mean_ext, mean_fit, max_aos = lk.sizes()
     return LocalCorrection(
         e0,
@@ -314,6 +346,10 @@ def main() -> None:
     ap.add_argument("--sizes", type=int, nargs="*", default=[8, 12, 16, 24])
     ap.add_argument("--fit", type=float, default=5.0, help="fitting radius, Angstrom")
     ap.add_argument("--ext", type=float, default=7.0, help="extension radius, Angstrom")
+    ap.add_argument(
+        "--screen", type=float, help="overlap threshold |(Sc)_mu,i| for the AO rows (replaces --ext)"
+    )
+    ap.add_argument("--no-p1", action="store_true", help="skip the E[P1] build")
     ap.add_argument("--exact-max-n", type=int, default=16)
     ap.add_argument("--memory-gb", type=float, default=4.0)
     ap.add_argument("--cache", default=str(Path(__file__).with_name(".pao_scale_cache")))
@@ -324,8 +360,9 @@ def main() -> None:
     tmpl = alkane(8, bs, jk)
     a_t = np.load(cache / f"paos_{args.basis}_{args.jk_aux}_C8.npy")
 
+    ext = f"overlap screen {args.screen:g}" if args.screen else f"extension {args.ext} A"
     print(
-        f"{args.basis}, fit {args.fit} A, extension {args.ext} A; "
+        f"{args.basis}, fit {args.fit} A, {ext}; "
         "errors vs full-basis RI-JK RHF in mEh per carbon, local minus unscreened in uEh"
     )
     print(
@@ -355,7 +392,10 @@ def main() -> None:
             exact = (e_db, e_p1, full.build_s / full.builds)
             del full
         sj = sys.ints.split_ri_j(jk)
-        lc = local_correction(sys, a, cp, counts, sj.j, args.fit, args.ext)
+        lc = local_correction(
+            sys, a, cp, counts, sj.j, args.fit, args.ext, args.screen, not args.no_p1
+        )
+        nb = 1 if args.no_p1 else 2
         d_db = f"{1e6 * (lc.e_db - exact[0]):8.1f}" if exact else f"{'-':>8}"
         d_p1 = f"{1e6 * (lc.e_p1 - exact[1]):8.1f}" if exact else f"{'-':>8}"
         one = f"{exact[2]:10.2f}" if exact else f"{'-':>10}"
@@ -363,13 +403,15 @@ def main() -> None:
             f"{n:>3}{sys.s.shape[0]:>6}{lc.domains:>5}{lc.mean_ext_atoms:>6.1f}"
             f"{lc.mean_fit_atoms:>6.1f}{(lc.e_db - e_ref) * 1e3 / n:>8.3f}"
             f"{(lc.e_p1 - e_ref) * 1e3 / n:>8.3f}{d_db}{d_p1}{one}"
-            f"{lc.j_s / 2:>7.2f}{lc.k_s / 2:>8.2f}{lc.k_s / 2 / lc.domains:>7.2f}{lc.diag_s:>6.2f}",
+            f"{lc.j_s / nb:>7.2f}{lc.k_s / nb:>8.2f}{lc.k_s / nb / lc.domains:>7.2f}"
+            f"{lc.diag_s:>6.2f}",
             flush=True,
         )
         if args.json:
             row = {"basis": args.basis, "fit": args.fit, "ext": args.ext, "n": n,
                    "N": sys.s.shape[0], "e_ref": e_ref, "e_db": lc.e_db, "e_p1": lc.e_p1,
-                   "exact": exact, "j_s": lc.j_s / 2, "k_s": lc.k_s / 2,
+                   "exact": exact, "j_s": lc.j_s / nb, "k_s": lc.k_s / nb,
+                   "screen": args.screen,
                    "domains": lc.domains, "diag_s": lc.diag_s}
             with open(args.json, "a") as fh:
                 fh.write(json.dumps(row) + "\n")
