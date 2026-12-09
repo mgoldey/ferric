@@ -938,6 +938,10 @@ class AoIntegrals:
     ) -> XcFunctional:
         """The functional on run_dft's grid (same grid kwargs), built once."""
         ...
+    def split_ri_j(self, aux: BasisSet, integral_thresh: float = 1e-12) -> SplitRiJ:
+        """J-only RI-J (Split-RI-J) against `aux`: no stored 3-index tensor,
+        integrals recomputed in contracted form per build. Coulomb only."""
+        ...
     def df_jk(
         self,
         aux: BasisSet,
@@ -1191,6 +1195,18 @@ class MpiWorld:
     def aux_band(self, naux: int) -> tuple[int, int]:
         """This rank's contiguous band (p0, p1) of naux items: the first
         naux % size ranks take one extra; (0, naux) at size 1."""
+        ...
+
+class SplitRiJ:
+    """Split-RI-J Coulomb builder from AoIntegrals.split_ri_j(aux): fitted J
+    of a TOTAL symmetric density with no stored 3-index tensor."""
+
+    @property
+    def naux(self) -> int: ...
+    @property
+    def memory_bytes(self) -> int: ...
+    def j(self, density: NDArray[np.float64]) -> NDArray[np.float64]:
+        """(nao, nao) or a (k, nao, nao) stack, as AoIntegrals.jk."""
         ...
 
 class DfJk:

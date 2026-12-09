@@ -732,6 +732,24 @@
       }
      ]
     },
+    "split_ri_j": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "default": "1e-12",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "integral_thresh"
+      }
+     ]
+    },
     "ucphf": {
      "kind": "method",
      "signature": [
@@ -4472,6 +4490,30 @@
      "kind": "attribute"
     },
     "total_energy": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "SplitRiJ": {
+   "constructor": null,
+   "members": {
+    "j": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "density"
+      }
+     ]
+    },
+    "memory_bytes": {
+     "kind": "attribute"
+    },
+    "naux": {
      "kind": "attribute"
     }
    }

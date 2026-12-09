@@ -1544,6 +1544,38 @@ impl PyAoIntegrals {
             },
         })
     }
+    /// Direct Split-RI-J Coulomb builder against `aux` (J only, no K): the
+    /// builder `run_rhf` switches to when the stored RI-J tensor would not
+    /// fit in memory. It stores no 3-index tensor and recomputes the
+    /// integrals in contracted form on every build, so memory stays at the
+    /// (naux, naux) metric factor plus shell-pair data. Shell pairs and aux
+    /// shells below `integral_thresh` are skipped (`<= 0` keeps all). Plain
+    /// Coulomb operator only.
+    #[pyo3(signature = (aux, integral_thresh=1e-12))]
+    fn split_ri_j(
+        &self,
+        py: Python<'_>,
+        aux: &PyBasisSet,
+        integral_thresh: f64,
+    ) -> PyResult<PySplitRiJ> {
+        let op = Operator::coulomb();
+        let dfbs = self.aux_prep(aux)?;
+        let obs = &self.prep;
+        let b = py
+            .allow_threads(|| {
+                ferric_scf::split_rij::SplitRiJ::new(op, obs, &dfbs, integral_thresh)
+            })
+            .map_err(make_err)?;
+        self.log.note(
+            self.op_use("split_ri_j", "coulomb", None, Some(aux))
+                .with_approximation("screening", format!("integral_thresh {integral_thresh:e}")),
+        );
+        Ok(PySplitRiJ {
+            inner: b,
+            nao: obs.nbasis(),
+            naux: dfbs.nbasis(),
+        })
+    }
     /// Density-fitted J/K builders against the auxiliary basis `aux`: the
     /// RI-J and RI-K fitters `run_rhf(df_j_aux=, df_k_aux=)` uses, built
     /// once (one raw (P|μν) pass shared by both) and reused on every call.
@@ -1770,6 +1802,58 @@ impl PyDfJk {
     }
     fn __repr__(&self) -> String {
         format!("DfJk(nao={}, naux={})", self.nao, self.naux)
+    }
+}
+
+/// Split-RI-J Coulomb builder from `AoIntegrals.split_ri_j(aux)`: fitted J
+/// of a TOTAL density, with no stored 3-index tensor.
+#[pyclass]
+#[pyo3(name = "SplitRiJ")]
+struct PySplitRiJ {
+    inner: ferric_scf::split_rij::SplitRiJ,
+    nao: usize,
+    naux: usize,
+}
+
+#[pymethods]
+impl PySplitRiJ {
+    /// Number of auxiliary functions.
+    #[getter]
+    fn naux(&self) -> usize {
+        self.naux
+    }
+    /// Bytes the builder holds (metric factor and shell-pair data).
+    #[getter]
+    fn memory_bytes(&self) -> usize {
+        self.inner.memory_bytes()
+    }
+    /// Fitted Coulomb matrix J of a symmetric AO density, (nao, nao) or a
+    /// (k, nao, nao) stack.
+    fn j<'py>(
+        &self,
+        py: Python<'py>,
+        density: PyReadonlyArrayDyn<'py, f64>,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        let ds = checked_densities(density, self.nao, Hermi::Symmetric)?;
+        let b = &self.inner;
+        let nao = self.nao;
+        let js = py
+            .allow_threads(|| -> Result<Vec<Array2<f64>>, FerricError> {
+                ds.mats
+                    .iter()
+                    .map(|d| {
+                        let c = b.solve_metric(&b.fit_rhs(d)?)?;
+                        let mut j = Array2::<f64>::zeros((nao, nao));
+                        b.coulomb_from_coefficients(&c, &mut j)?;
+                        Ok(j)
+                    })
+                    .collect()
+            })
+            .map_err(make_err)?;
+        Ok(shaped(py, js, self.nao, ds.stacked))
+    }
+    fn __repr__(&self) -> String {
+        format!("SplitRiJ(nao={}, naux={})", self.nao, self.naux)
     }
 }
 
@@ -3520,6 +3604,7 @@ fn einsum(
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
+    m.add_class::<PySplitRiJ>()?;
     m.add_class::<PyDfMoBatches>()?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
