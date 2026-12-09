@@ -1,0 +1,5 @@
+H6 sto-3g R/Re=1.0 N rank=2: E=-3.21320998 pct=62.61  <S^2>=0.00000
+H6 sto-3g R/Re=1.0 spin rank=2: E=-3.23771850 pct=91.86  <S^2>=0.00294
+N2 sto-3g R/Re=2.0 spin rank=1: E=-107.42332972 pct=96.87  <S^2>=2.88558
+N2 sto-3g R/Re=1.0 spin rank=2: E=-107.61623763 pct=76.73  <S^2>=0.00829
+H2O sto-3g R/Re=1.0 spin rank=2: E=-75.01091528 pct=97.15  <S^2>=0.00007
