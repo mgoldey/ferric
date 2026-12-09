@@ -18,7 +18,9 @@
 #                        results/<set>_adz_<rcN>.json so versions never mix
 #   --dry-run            print the plan (remaining systems, shards) and exit
 #
-# Needs: python3 >= 3.10, an AVX2+FMA CPU, network access to PyPI once.
+# Needs: uv or CPython 3.10-3.13, an AVX2+FMA CPU, network access to PyPI once.
+# Outside a checkout: copy harness.py, sets.json, arms_primary.json, bgrid.json
+# next to this script and set FERRIC_TERF_TABLE_DIR to a terf-tables directory.
 # S22 stays sealed (Addendum F): this script never computes or prints an
 # interaction energy, only raw fragment energies and timings.
 set -euo pipefail
@@ -60,7 +62,7 @@ if [[ ! -x "$VENV/bin/python" ]]; then
 fi
 PY="$VENV/bin/python"
 "$PY" -c "import ferric, sys; v = ferric.__version__; sys.exit(0 if v == sys.argv[1] else f'ferric {v} != {sys.argv[1]}')" "$FERRIC"
-export FERRIC_TERF_TABLE_DIR="$REPO/terf-tables"
+export FERRIC_TERF_TABLE_DIR="${FERRIC_TERF_TABLE_DIR:-$REPO/terf-tables}"
 export OPENBLAS_NUM_THREADS="$TPER" RAYON_NUM_THREADS="$TPER" OMP_NUM_THREADS="$TPER"
 ARGS=(--basis adz --arms arms_primary.json --bs bgrid.json)
 FRAGS=(dimer mA_cp mB_cp mA mB)
