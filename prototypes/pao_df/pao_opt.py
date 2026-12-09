@@ -289,11 +289,8 @@ def main() -> None:
                 f"{label + ' + DB':<22}{x:>3}{e_int(lambda r: r[label]['e_db']):>9.3f}"
                 f"{e_int(lambda r: r[label]['e_db'] + r[label]['e_att']):>11.3f}"
             )
-            print(
-                f"{label + ' PAO only':<22}{x:>3}{e_int(lambda r: r[label][
-                        'e_pao'
-                    ]):>9.3f}"
-            )
+            e_pao = e_int(lambda r: r[label]["e_pao"])
+            print(f"{label + ' PAO only':<22}{x:>3}{e_pao:>9.3f}")
 
 
 if __name__ == "__main__":
