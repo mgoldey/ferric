@@ -450,8 +450,7 @@ pub fn run_u_evgw0(
                     },
                     quad,
                     eps_prop,
-                    newton,
-                    ef,
+                    (newton.0, newton.1, ef),
                     product.as_ref(),
                     screen.as_ref().map(|s| s.channel(ch).state(m_proj, row)),
                 )

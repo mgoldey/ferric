@@ -925,8 +925,7 @@ pub(crate) fn solve_qp_for_mo_with(
         },
         (quad_weights, quad_freqs),
         eps_prop,
-        (pade_npts, newton_damp),
-        ef,
+        (pade_npts, newton_damp, ef),
         product,
         contour.map(|c| c.state(m_proj, m_loc)),
     )
@@ -960,14 +959,12 @@ pub(crate) struct QpLevel {
 /// iteration ([`qp_newton`]) and the same root scan ([`qp_root_brackets`]);
 /// only Σ_c(ω) and the acceptance of a root differ. A state that keeps Padé
 /// gets the bits it got before the option existed.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_qp_from_screened(
     w_nk: &Array2<f64>,
     level: QpLevel,
     (quad_weights, quad_freqs): (&[f64], &[f64]),
     eps_prop: &[f64],
-    (pade_npts, newton_damp): (usize, f64),
-    ef: f64,
+    (pade_npts, newton_damp, ef): (usize, f64, f64),
     product: Option<&ProductQuadrature>,
     contour: Option<StateContour<'_, '_, '_>>,
 ) -> Result<(f64, f64, f64, bool), FerricError> {
@@ -1538,8 +1535,7 @@ fn run_evgw0_impl(
                 },
                 (&quad_weights, &quad_freqs),
                 &eps_prop,
-                (gw_cfg.pade_npts, gw_cfg.qp_newton_damp),
-                ef,
+                (gw_cfg.pade_npts, gw_cfg.qp_newton_damp, ef),
                 product.as_ref(),
                 contour.map(|c| c.state(&m_proj, state_rows[idx])),
             )
