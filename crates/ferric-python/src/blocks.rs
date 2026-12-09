@@ -692,6 +692,28 @@ impl PyAoIntegrals {
     fn overlap<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.array2(py, "overlap", oneelectron::overlap(&self.prep))
     }
+    /// Cross overlap ⟨μ | κ⟩ (nao × n_other) between this basis and `other`
+    /// placed on the same molecule, columns in `other`'s AO order (what
+    /// `AoIntegrals(mol, other)` uses). Dual-basis projections, minimal-basis
+    /// projected atomic orbitals and IAOs start from it.
+    fn overlap_with<'py>(
+        &self,
+        py: Python<'py>,
+        other: &PyBasisSet,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let (mol, bs, other) = (&self.mol, &self.bs, &other.inner);
+        let cx = py
+            .allow_threads(|| ferric_integrals::cabs::cross_overlap(mol, bs, other))
+            .map_err(make_err)?;
+        if cx.nobs != self.prep.nbasis() {
+            return Err(make_err(FerricError::Basis(format!(
+                "overlap_with: cross-overlap row count {} != nao {}",
+                cx.nobs,
+                self.prep.nbasis()
+            ))));
+        }
+        Ok(self.array2(py, "overlap_with", cx.s_or))
+    }
     /// Kinetic energy T (nao × nao).
     fn kinetic<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.array2(py, "kinetic", oneelectron::kinetic(&self.prep))
