@@ -58,8 +58,9 @@ use crate::hcore::PeriodicHcoreConfig;
 use crate::kdense_aft::{KDenseAftConfig, KDenseAftEri};
 use crate::kpts::KPointMesh;
 use crate::kscf::{
-    aufbau, diagonalize_all, herm_t, occupied_projector, orthogonalizers_with_report, KDiis,
-    KJkKind, KPointInjection, KPointJk, KRetained, KRetainedJk, KScfConfig,
+    aufbau, build_jk_or_j, diagonalize_all, herm_t, occupied_projector,
+    orthogonalizers_with_report, KDiis, KJkKind, KPointInjection, KPointJk, KRetained, KRetainedJk,
+    KScfConfig,
 };
 use crate::lattice::Cell;
 use crate::rsgdf::kpoint::{KRsGdf, KRsGdfConfig};
@@ -638,6 +639,8 @@ struct SpinJk {
 
 /// J/K per spin (linear builder, called with D_σ), honouring the
 /// `KFromTotalDensity` mutant and `N_β = 0` (J_β = K_β = 0 exactly).
+/// `exchange = false` (no exact exchange): J only, `ka` / `kb` left as they
+/// are (zero), unless a test mutant that acts on K is set.
 fn build_spin_jk(
     inj: &mut KPointInjection<'_>,
     mutation: Option<KUhfMutation>,
@@ -645,8 +648,19 @@ fn build_spin_jk(
     da: &[Array2<Complex64>],
     db: &[Array2<Complex64>],
     jk: &mut SpinJk,
+    exchange: bool,
 ) -> Result<(), FerricError> {
     let nk = da.len();
+    let exchange = exchange
+        || matches!(
+            mutation,
+            Some(
+                KUhfMutation::KFromTotalDensity
+                    | KUhfMutation::KAlphaOnBeta
+                    | KUhfMutation::KSwapSpin
+                    | KUhfMutation::KDropBeta
+            )
+        );
     let SpinJk { ja, jb, ka, kb } = jk;
     if mutation == Some(KUhfMutation::KFromTotalDensity) {
         let dt: SpinMats = da.iter().zip(db).map(|(a, b)| a + b).collect();
@@ -656,9 +670,9 @@ fn build_spin_jk(
             kb[k].assign(&ka[k]);
         }
     } else {
-        inj.jk.build(da, ja, ka)?;
+        build_jk_or_j(&mut *inj.jk, exchange, da, ja, ka)?;
         if nb > 0 {
-            inj.jk.build(db, jb, kb)?;
+            build_jk_or_j(&mut *inj.jk, exchange, db, jb, kb)?;
             match mutation {
                 Some(KUhfMutation::KAlphaOnBeta) => {
                     for k in 0..nk {
@@ -829,6 +843,11 @@ pub(crate) fn run_kuhf(
     check_orthogonalizer_rank(&x, na.max(nb), n)?;
 
     let (mut da, mut db) = initial_densities(guess, nk, n)?;
+    // The core guess: J, K, V_xc and E_xc of the exactly zero iteration-0
+    // densities are exactly zero (what `jk` holds); nothing is built.
+    let mut zero_density = guess.is_none();
+    // No exact exchange (pure KS): K enters with coefficient 0 and is not built.
+    let exchange = xc.as_ref().map_or(true, |(_, a)| *a != 0.0);
     let zeros = || -> SpinMats { (0..nk).map(|_| Array2::zeros((n, n))).collect() };
     let mut jk = SpinJk {
         ja: zeros(),
@@ -843,12 +862,14 @@ pub(crate) fn run_kuhf(
     let mut last: Option<LastEval> = None;
 
     for it in 0..cfg.max_iter {
-        build_spin_jk(&mut inj, mutation, nb, &da, &db, &mut jk)?;
+        if !zero_density {
+            build_spin_jk(&mut inj, mutation, nb, &da, &db, &mut jk, exchange)?;
+        }
         // Exact-exchange fraction: 1 for UHF, `a` for a hybrid KS.
         let a_x = xc.as_ref().map_or(1.0, |(_, a)| *a);
         let (mut fa, mut fb, e_elec) = hf_focks_and_energy(&inj, &jk, &da, &db, a_x);
         let mut energy = e_elec * inv_nk + inj.vnn;
-        if let Some((xcb, _)) = xc.as_mut() {
+        if let Some((xcb, _)) = xc.as_mut().filter(|_| !zero_density) {
             energy += add_xc_potential(&mut **xcb, &da, &db, &mut fa, &mut fb)?;
         }
         let (errs, emax) = stacked_commutators(&fa, &fb, &da, &db, &inj.s, &x);
@@ -882,6 +903,7 @@ pub(crate) fn run_kuhf(
         let (new_da, new_db) = next_densities(mesh, &f_use, &x, cfg, (na, nb), per_k)?;
         let old_da = std::mem::replace(&mut da, new_da);
         let old_db = std::mem::replace(&mut db, new_db);
+        zero_density = false;
         last = Some((energy, fa, fb, old_da, old_db, emax));
     }
     // Not converged: report the last evaluated energy with the Fock and

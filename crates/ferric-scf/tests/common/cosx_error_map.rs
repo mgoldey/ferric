@@ -102,6 +102,8 @@ fn k_cfg(mult: f64, route: Option<PrimPairSum>, opts: &Opts) -> CosxConfig {
         final_grid: None,
         fp64_multiplier: mult,
         f32_route: route,
+        // `f32_k_bound` is a parent-shell bound: the map stays on them.
+        gc_rotation: Some(ferric_scf::direct_jk::GcRotate::Off),
         ..CosxConfig::default()
     }
 }

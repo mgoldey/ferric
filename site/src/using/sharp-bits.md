@@ -254,13 +254,15 @@ When a charged allocation does not fit, the result depends on the allocation:
 Some stages print a warning when resident memory passes 110% of the budget.
 The warning never stops the run.
 
-From Python, `memory_budget_gb=` sets the same per-allocation limits, but no
-shared ledger is installed. Each check compares its own allocation with the
-whole budget, not with what the other allocations have left. Two checks
-instead subtract the process's current RSS and allow 90% of the remainder: the
-KS-DFT grid AO cache (store or recompute) and the UKS Newton/TRAH f<sub>xc</sub>
-kernel's second grid cache. The f<sub>xc</sub> check subtracts RSS in the CLI
-too.
+From Python, each call installs the same ledger for its duration, with
+`memory_budget_gb=` (or the environment / auto-detected budget) as its
+capacity, and removes it on return. Calls that overlap, a nested call from a
+`fock_hook` or a call from another thread, share the first call's ledger. Two
+checks also subtract the process's current RSS and allow 90% of the remainder:
+the KS-DFT grid AO cache (store or recompute) and the UKS Newton/TRAH
+f<sub>xc</sub> kernel's second grid cache. The f<sub>xc</sub> check subtracts
+RSS in the CLI too. Arrays a call returns to Python are numpy's and are not
+charged once the call returns.
 
 **Do:** leave room below the machine's real limit for the uncharged part. On
 a shared machine, also cap the process externally so a runaway job dies in

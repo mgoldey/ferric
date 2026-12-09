@@ -282,10 +282,7 @@ pub(crate) fn gamma_rhf_driver(
     let op = Operator::coulomb();
     // Never read on the injected path; required by the signature.
     let bounds = SchwarzBounds::compute(op, prep)?;
-    let ctx = ParallelContext::default();
-    #[allow(clippy::too_many_arguments)]
     fn inject<'a>(
-        ctx: &ParallelContext,
         cell: &ferric_pbc::Cell,
         prep: &PreparedBasis,
         bounds: &SchwarzBounds,
@@ -303,7 +300,8 @@ pub(crate) fn gamma_rhf_driver(
             xc: None,
         };
         let op = Operator::coulomb();
-        ferric_scf::rhf::solve_rhf_injected(ctx, cell.mol(), prep, op, bounds, config, inj)
+        let ctx = ParallelContext::default();
+        ferric_scf::rhf::solve_rhf_injected(&ctx, cell.mol(), prep, op, bounds, config, inj)
     }
     let derivs_of = |scf: &ScfResult,
                      jk: pbc::DerivJk<'_>,
@@ -322,6 +320,7 @@ pub(crate) fn gamma_rhf_driver(
             budget_bytes,
             // Read only by a meta-GGA RKS derivative; this is RHF.
             max_eri_bytes: ferric_pbc::dense_aft::DEFAULT_DENSE_AFT_MAX_BYTES,
+            rsgdf_cfg: None,
         };
         pbc::gamma_derivatives(&ctx, pbc::DerivMethod::Rhf(exx), want)
     };
@@ -336,7 +335,7 @@ pub(crate) fn gamma_rhf_driver(
                 *max_bytes,
             )?;
             let (j, k) = (Box::new(eri.j_builder()), Box::new(eri.k_builder()));
-            let scf = inject(&ctx, cell, prep, &bounds, config, &hc, j, k)?;
+            let scf = inject(cell, prep, &bounds, config, &hc, j, k)?;
             timings.absorb(&eri.timings());
             let d = derivs_of(&scf, pbc::DerivJk::Dense(&eri), None)?;
             (scf, Some(eri.n_g_half()), None, d)
@@ -366,7 +365,7 @@ pub(crate) fn gamma_rhf_driver(
             let st = gdf.stats();
             let counts = (st.naux, st.naux_kept, st.n_dropped);
             let (j, k) = (Box::new(gdf.j_builder()), Box::new(gdf.k_builder()));
-            let scf = inject(&ctx, cell, prep, &bounds, config, &hc, j, k)?;
+            let scf = inject(cell, prep, &bounds, config, &hc, j, k)?;
             timings.absorb(&gdf.timings());
             let fit = ferric_pbc::RsGdfGradSource {
                 gdf: &gdf,
@@ -580,10 +579,17 @@ pub(crate) fn parse_gamma_options(
 ///                default), a number > 0 = lambda. Moves the SR blocks whose
 ///                FT converges in the LR sphere (orbital primitive exponent
 ///                <= lambda*omega_gdf^2/2, aux <= lambda*omega_gdf^2) to G
-///                space; lambda <= 1 adds no G vectors. The split's
-///                primitive counters appear in `timings["counters"]`
-///                ("rsgdf split ..."). rsgdf ENERGY only: with jk="dense" or
-///                with_gradient/with_stress it is a ValueError.
+///                space; lambda <= 1 adds no G vectors (a larger lambda
+///                moves blocks whose FT need not converge in the sphere: the
+///                split energy drifts from the unsplit one, measured 5.6e-9
+///                at lambda 5, but forces and stress stay the exact
+///                derivatives of it). The split's primitive counters appear
+///                in `timings["counters"]` ("rsgdf split ..."). With
+///                jk="dense" it is a ValueError; with_gradient /
+///                with_stress differentiate it on the routes the library
+///                gate (`ferric_pbc::rsgdf::split_gate`) lists (the Gamma
+///                ROHF / ROKS stress is the routed 1x1x1 k-point stress on
+///                the SCF's own fit, `gamma_mgga::gamma_{rohf,roks}_stress_jk`).
 ///   gdf_omega    (default None) the RS-GDF Ewald split omega_gdf in **Å⁻¹**
 ///                (like `omega`; finite, > 0). None = 1 Bohr⁻¹
 ///                (`ferric_pbc::rsgdf::DEFAULT_RSGDF_OMEGA`), the default
@@ -651,6 +657,7 @@ pub(crate) fn run_rhf_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaRhfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let val_err = |m: String| crate::errors::input_err(m);
     let GammaOptions {
         exx,
@@ -670,8 +677,15 @@ pub(crate) fn run_rhf_gamma(
         gradient: with_gradient,
         stress: with_stress,
     };
-    let range_split =
-        pbc::parse_range_split("run_rhf_gamma", range_split, auxbasis.is_some(), want)?;
+    let range_split = pbc::parse_range_split("run_rhf_gamma", range_split, auxbasis.is_some())?;
+    pbc::check_split_derivs(
+        "run_rhf_gamma",
+        range_split,
+        want,
+        ferric_pbc::rsgdf::split_gate::SplitDerivRoute::Rhf,
+        None,
+        true,
+    )?;
     let gdf_omega_bohr = pbc::parse_gdf_omega("run_rhf_gamma", gdf_omega, auxbasis.is_some())?;
     let sr_column_rotation =
         pbc::parse_sr_column_rotation("run_rhf_gamma", sr_column_rotation, auxbasis.is_some())?;

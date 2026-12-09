@@ -139,19 +139,21 @@ E_{\mathrm{pcm}}/\partial P$ for the energy and the Fock matrix to describe
 one functional. That holds for the symmetric response and not for the raw
 $Qv$ (section @sec:reaction-field, equation @eq:pcm-fock-reaction-field).
 
-The body of `solve_pcm_charges` after its shape check, unchanged:
+`ferric-pcm/src/solver.rs::solve_pcm_charges` factors $K$ and a copy of
+$K^{\mathsf T}$ (`ferric-pcm/src/solver.rs::PcmFactors`) and solves against
+the factors. $K$ depends only on the cavity and $\varepsilon$, so the SCF
+builds the factors once per geometry and pays two triangular solves per
+iteration. The body of `PcmFactors::solve` after its shape check, unchanged:
 
-<!-- excerpt: ferric-pcm/src/solver.rs::solve_pcm_charges -->
+<!-- excerpt: ferric-pcm/src/solver.rs::PcmFactors::solve -->
 ```rust
 let rv = r.dot(v);
-let q1 = k.solve(&rv).map_err(|e| {
+let q1 = self.k_lu.solve(&rv).map_err(|e| {
     FerricError::Lapack(format!(
         "IEF-PCM charge solve (K q = R v) failed — singular/ill-conditioned cavity: {e}"
     ))
 })?;
-
-let k_t = k.t().to_owned();
-let kt_inv_v = k_t.solve(v).map_err(|e| {
+let kt_inv_v = self.kt_lu.solve(v).map_err(|e| {
     FerricError::Lapack(format!(
         "IEF-PCM transpose solve (Kᵀ x = v) failed — singular/ill-conditioned cavity: {e}"
     ))
@@ -166,7 +168,7 @@ let e_pcm = 0.5 * q.dot(v);
 |---|---|
 | $Rv$ | `rv` |
 | $x = K^{-1}Rv$ | `q1` |
-| $y = (K^{\mathsf T})^{-1}v$ | `kt_inv_v`, from `k_t.solve(v)` |
+| $y = (K^{\mathsf T})^{-1}v$ | `kt_inv_v`, from the factor of the $K^{\mathsf T}$ copy |
 | $R^{\mathsf T}y$ | `q2` |
 | $q$ | `q` |
 | $E_{\mathrm{pcm}}$ | `e_pcm` |

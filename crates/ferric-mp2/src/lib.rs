@@ -124,5 +124,7 @@ pub mod u_rimp2_gradient;
 pub(crate) mod vvhv_bsr;
 /// Opt-in local (threshold-sparse) build of the VV-HV localized virtuals.
 pub mod vvhv_local;
+/// Admission and worker width for fan-outs with per-worker scratch.
+pub mod worker_width;
 /// Z-vector response equations for MP2 relaxed density and gradients.
 pub mod zvector;

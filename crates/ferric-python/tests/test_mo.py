@@ -50,7 +50,14 @@ def test_reference_slices_and_denominators(water):
     assert np.array_equal(gaps, ref.e_vir[None, :] - ref.e_occ[:, None])
     d = ref.denominators()
     i, j, a, b = 1, 3, 2, 6
-    assert d[i, j, a, b] == ref.e_occ[i] + ref.e_occ[j] - ref.e_vir[a] - ref.e_vir[b]
+    # Same association as the implementation, (e_i - e_a) + (e_j - e_b): any other
+    # order agrees only to a rounding error, which depends on the orbital energies.
+    assert d[i, j, a, b] == (ref.e_occ[i] - ref.e_vir[a]) + (
+        ref.e_occ[j] - ref.e_vir[b]
+    )
+    assert d[i, j, a, b] == pytest.approx(
+        ref.e_occ[i] + ref.e_occ[j] - ref.e_vir[a] - ref.e_vir[b], rel=1e-14
+    )
     assert np.array_equal(ref.denominators("iajb"), d.transpose(0, 2, 1, 3))
     with pytest.raises(ValueError, match="layout"):
         ref.denominators("abij")

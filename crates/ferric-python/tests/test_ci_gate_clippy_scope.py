@@ -423,7 +423,7 @@ def _warning(manifest):
 
 def _install_gate(repo, tmp_path):
     """Gate plus lock lib in the clone, on a private lock, with a stub cargo."""
-    for name in ("ci-gate.sh", "cargo-lock-lib.sh", SELECTOR.name):
+    for name in ("ci-gate.sh", "cargo-lock-lib.sh", "ci-shard-plan.sh", SELECTOR.name):
         shutil.copy(SCRIPTS / name, repo / "scripts" / name)
     gate = repo / "scripts" / "ci-gate.sh"
     text = gate.read_text()

@@ -1228,7 +1228,7 @@ fn mpi_pair_major_an_f32_conversion_one_rank_cannot_hold_keeps_every_band_f64() 
     let n = obs.nbasis();
     let f32_band = (p1 - p0) * n * (n + 1) / 2 * 4;
     let short_rank = world.rank + 1 == world.size;
-    let vote = |ok: bool| world.all_true(ok);
+    let vote = |ok: bool| world.all_true(ok, "test: pair-major vote");
     let band = || {
         ThreeIndexSource::build_band(Operator::coulomb(), &obs, &dfbs, usize::MAX, p0, p1).unwrap()
     };

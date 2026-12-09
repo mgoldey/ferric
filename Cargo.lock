@@ -434,6 +434,7 @@ dependencies = [
  "ferric-integrals",
  "ferric-mp2",
  "ferric-scf",
+ "ferric-tddft",
  "ferric-tensors",
  "ferric-testkit",
  "ndarray",
@@ -480,6 +481,7 @@ dependencies = [
  "ferric-testkit",
  "libc",
  "ndarray",
+ "num-complex",
  "rayon",
  "serde",
  "serde_json",
@@ -766,7 +768,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
- "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -779,6 +780,7 @@ dependencies = [
  "ferric-gw",
  "ferric-integrals",
  "ferric-mp2",
+ "ferric-pcm",
  "ferric-scf",
  "ndarray",
  "ndarray-linalg",

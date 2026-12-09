@@ -196,7 +196,7 @@ impl Ctx {
         !self.own_start() && !self.fitted_jk() && !self.ri_default() && !self.double_hybrid()
     }
     /// The run's reference is the shared correlated one, which
-    /// `[scf] save_reference` / `read_reference` checkpoint.
+    /// `[scf] save_reference` / `read_reference` / `reference_file` checkpoint.
     fn reference_io(&self) -> bool {
         self.energy() && !self.own_start() && !self.scf_kind() && !self.double_hybrid()
     }
@@ -296,7 +296,7 @@ fn keys() -> Vec<Key> {
         key!("scf", "eri", "four-centre J/K build: auto | direct | incore", |c| if c.exact_k() { s("auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "gc_rotation", "direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_GC_ROTATE, then auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "jk_digest", "direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_JK_DIGEST, then pair") } else { Off(FOUR_CENTRE_JK) }),
-        key!("scf", "gc_kernel", "shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then off)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_GC_KERNEL, then off") } else { Off(FOUR_CENTRE) }),
+        key!("scf", "gc_kernel", "shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_GC_KERNEL, then auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "relativistic", "x2c1e: spin-free X2C-1e core Hamiltonian (energy only)", |c| {
             if c.energy() && X2C_KINDS.contains(&c.kind.as_str()) { Unset("nonrelativistic") } else { Off("energies of the X2C kinds only") }
         }),
@@ -336,7 +336,8 @@ fn keys() -> Vec<Key> {
         key!("scf", "irrep_nelec", "electrons per irrep", |_| Off("only with symmetry = true")),
         key!("scf", "save_reference", "write the converged reference SCF to this file", |c| if c.reference_io() { Unset("no file is written") } else { Off("correlated kinds with task = \"energy\" only") }),
         key!("scf", "read_reference", "read the reference SCF from a save_reference file instead of solving it", |c| if c.reference_io() { Unset("the reference SCF is solved") } else { Off("correlated kinds with task = \"energy\" only") }),
-        key!("scf", "read_reference_other_build", "accept a read_reference file written by another build", |_| Off("only with read_reference")),
+        key!("scf", "read_reference_other_build", "accept a read_reference / reference_file file written by another build", |_| Off("only with read_reference or reference_file")),
+        key!("scf", "reference_file", "read the reference SCF from this file when it exists, else solve it and save it there", |c| if c.reference_io() { Unset("the reference SCF is solved and not saved") } else { Off("correlated kinds with task = \"energy\" only") }),
         key!("scf", "ladder", "[[scf.ladder]] convergence-ladder rungs", |c| if c.is(&["rhf", "ksdft"]) { Unset("the built-in ladder; [[scf.ladder]] rungs replace it") } else { Off("rhf and ksdft only") }),
         // ---- [dft]
         key!("dft", "functional", "XC functional name (LDA, PBE, B3LYP, ...) or libxc name", |c| {
@@ -426,6 +427,8 @@ fn keys() -> Vec<Key> {
         key!("local", "cg_energy_target", "stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or \"strict\" (relres 1e-6 tightened to a 1e-10 Ha bound)", |_| Off("only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2)")),
         // ---- [cc] / [eom]
         key!("cc", "ladder", "particle-particle ladder: auto | dense | ri", |_| s("auto")),
+        key!("cc", "fno_threshold", "frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all)", |c| if c.is(&["eom-ccsd"]) { Off("ccsd and ccsd(t) only") } else { Unset("the canonical virtual space; exclusive with fno_retained") }),
+        key!("cc", "fno_retained", "frozen natural orbitals: keep the fewest MP2 natural virtuals holding this fraction of the virtual occupation, add DeltaMP2 (1 = all)", |c| if c.is(&["eom-ccsd"]) { Off("ccsd and ccsd(t) only") } else { Unset("the canonical virtual space; exclusive with fno_threshold") }),
         key!("eom", "n_roots", "lowest singlet excitations", |_| n("5")),
         key!("eom", "conv_tol", "Davidson residual norm per root", |_| n("1e-6")),
         key!("eom", "max_iter", "Davidson iterations", |_| n("100")),
@@ -476,6 +479,8 @@ fn keys() -> Vec<Key> {
         key!("gw", "ev_conv_thresh", "", |_| Off("only with method = \"evgw0\" or \"evgw\" (default 1e-4)")),
         key!("gw", "pade_npts", "Pade nodes; 0 = 18", |c| if c.is(&["gw"]) { n("0") } else { Off("gw only") }),
         key!("gw", "qp_newton_damp", "quasiparticle Newton damping", |c| if c.is(&["gw"]) { n("1.0") } else { Off("gw only") }),
+        key!("gw", "qp_continuation", "real-axis Sigma_c: contour | hybrid | pade", |c| if c.is(&["gw"]) { s("contour") } else { Off("gw only") }),
+        key!("gw", "contour_max_w_evals", "W(nu) evaluations per contour-solved state", |c| if c.is(&["gw"]) { n("20000") } else { Off("gw only") }),
         key!("gw", "frozen_core", "frozen core of W and Sigma", |_| Unset("follows [rpa] frozen_core")),
         key!("gw", "scissor", "scissor shift, Hartree", |_| Off("tdhf-static-polarizability only")),
         key!("gw", "reference", "uhf | rohf", |_| Off("open-shell gw only")),
@@ -485,6 +490,7 @@ fn keys() -> Vec<Key> {
         key!("tddft", "c_hf", "exact-exchange fraction", |_| Unset("the functional's own fraction")),
         key!("tddft", "solver", "dense | davidson | auto", |_| s("auto")),
         key!("tddft", "spin", "singlet | triplet", |_| s("singlet")),
+        key!("tddft", "pcm_solvation", "solvent response: nonequilibrium | equilibrium", |_| Off("only with [pcm] (default \"nonequilibrium\")")),
         // ---- [optimize] / [frequencies]
         key!("optimize", "max_steps", "geometry steps", |_| n("100")),
         key!("optimize", "g_max_thresh", "max gradient, Hartree/Bohr", |_| n("4.5e-4")),
@@ -495,6 +501,10 @@ fn keys() -> Vec<Key> {
         key!("optimize", "initial_hessian", "lindh | simple", |_| s("lindh")),
         key!("optimize", "trust_update", "ratio | fixed", |_| s("ratio")),
         key!("optimize", "scf_warm_start", "start each SCF from the previous geometry's orbitals", |_| n("true")),
+        key!("optimize", "cell", "fixed | full | isotropic", |_| Off("periodic [cell] runs only (default \"fixed\")")),
+        key!("optimize", "pressure", "external pressure, GPa", |_| Off("only with cell = \"full\" or \"isotropic\" (default 0)")),
+        key!("optimize", "stress_thresh", "stress residual, GPa: max |sym(sigma) + P I| (full) or |tr(sigma)/3 + P| (isotropic)", |_| Off("only with cell = \"full\" or \"isotropic\" (default 0.1)")),
+        key!("optimize", "resume", "keep the optimizer state in a resume file and continue from it: true (<input stem>.opt-resume.json) or a path", |_| Unset("no resume file is kept")),
         key!("frequencies", "hessian", "auto | analytic | analytic-moving-grid | fd", |_| s("auto")),
         key!("frequencies", "delta", "central-difference step, Bohr", |c| if c.scf_kind() { Off("finite-difference Hessians only; auto is analytic here (default 5e-3)") } else { n("5e-3") }),
         key!("frequencies", "scf_warm_start", "warm-start the displaced SCFs", |c| if c.scf_kind() { Off("finite-difference Hessians only") } else { n("false") }),
@@ -502,6 +512,7 @@ fn keys() -> Vec<Key> {
         key!("frequencies", "pressure", "thermochemistry pressure, Pa", |_| n("101325.0")),
         key!("frequencies", "symmetry_number", "rotational symmetry number", |_| n("1")),
         key!("frequencies", "ir_intensities", "IR intensities from the dipole derivative", |c| n(if c.scf_kind() { "true" } else { "false" })),
+        key!("frequencies", "resume", "keep each displaced gradient in a resume file and reuse it: true (<input stem>.freq-resume.jsonl) or a path", |_| Unset("no resume file is kept")),
         // ---- [cas] / [cas.ci] / [opmp3]
         key!("cas", "n_active", "active spatial orbitals (required)", |_| Off("required")),
         key!("cas", "n_elec_active", "[n_alpha, n_beta] active electrons (required)", |_| Off("required")),
@@ -516,7 +527,7 @@ fn keys() -> Vec<Key> {
         key!("cas", "integrals", "auto | direct | dense | ri", |_| s("auto")),
         key!("cas", "integral_thresh", "", |_| Off("only with integrals = \"direct\" (default 1e-12)")),
         key!("cas", "auxbasis", "", |_| Off("only with integrals = \"ri\", where it is required")),
-        key!("cas", "stability", "off | check | follow", |_| s("off")),
+        key!("cas", "stability", "follow | check | off", |_| s("follow")),
         key!("cas", "ci", "the [cas.ci] table below", |_| Off("written as [cas.ci]")),
         key!("cas.ci", "conv_thresh", "CI residual threshold", |_| n("1e-10")),
         key!("cas.ci", "max_subspace", "Davidson subspace before a restart", |_| n("50")),

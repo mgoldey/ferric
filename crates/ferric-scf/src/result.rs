@@ -207,6 +207,15 @@ pub struct ScfResult {
     /// response and the post-SCF paths that rebuild `h`, which refuse a
     /// relativistic reference ([`crate::x2c::refuse_relativistic`]).
     pub relativistic: Option<crate::x2c::Relativistic>,
+    /// The implicit-solvent model this SCF was converged in
+    /// (`RhfConfig::pcm`), `None` for a vacuum SCF.
+    ///
+    /// Linear-response TDDFT reads it to refuse a solvent response built on a
+    /// reference converged in a different (or no) cavity: the orbitals and
+    /// orbital energies would be inconsistent with the response kernel and the
+    /// roots silently wrong. Every constructor of `ScfResult` that does not
+    /// run a PCM SCF sets `None`.
+    pub pcm: Option<ferric_pcm::PcmConfig>,
 }
 
 /// The convergence signals the gate judged at the final iteration, plus the thresholds in force

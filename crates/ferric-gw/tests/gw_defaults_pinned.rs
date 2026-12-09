@@ -1,9 +1,10 @@
 //! Pins the GW default settings that `validation_gw_defaults.rs` calibrated
-//! (2026-11-06). Changing one of these without re-running that calibration
+//! (2026-11-06; the contour-deformation continuation default 2026-12-08).
+//! Changing one of these without re-running that calibration
 //! fails here first. Cheap, so it runs in every per-commit shard; the
 //! calibration itself is validation tier.
 
-use ferric_gw::{GwConfig, DEFAULT_N_QUAD};
+use ferric_gw::{GwConfig, QpContinuation, DEFAULT_N_QUAD};
 use ferric_rpa::config::{PdepRpaConfig, QuadratureScheme};
 
 #[test]
@@ -17,4 +18,5 @@ fn gw_defaults_are_the_calibrated_values() {
     assert_eq!(g.ev_conv_thresh, 1e-4);
     assert_eq!(g.max_ev_iter, 20);
     assert_eq!(g.pade_npts, 0);
+    assert_eq!(g.qp_continuation, QpContinuation::Contour);
 }

@@ -29,7 +29,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 import sympy  # noqa: F401  (a missing sympy must fail, not skip)
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
@@ -461,6 +460,33 @@ CASES = [
                 "FAIL [F2]",
             ),
             ("return (c @ u)[:, :k]", "return (c @ u.T)[:, :k]", "FAIL [F3]"),
+        ],
+    ),
+    (
+        "zvector_factored_k_sympy.py",
+        15,
+        [
+            ("    return g + g.T", "    return g", "FAIL [Z1]"),
+            (
+                "return j_ri(bs, d), k_factored(bs, half_transform(bs, c_o), x)",
+                "return j_ri(bs, d), k_factored(bs, half_transform(bs, x), x)",
+                "FAIL [Z2]",
+            ),
+            (
+                "return az2 / 2, scale * jz, scale * kz",
+                "return az2, scale * jz, scale * kz",
+                "FAIL [Z2]",
+            ),
+            (
+                "c_o = c[:, :nocc]  # every occupied orbital (first_occ = 0)",
+                "c_o = c[:, 1 : nocc + 1]  # every occupied orbital (first_occ = 0)",
+                "FAIL [N2]",
+            ),
+            (
+                "c_o = cs[s][:, : noccs[s]]",
+                "c_o = cs[0][:, : noccs[s]]",
+                "FAIL [Z3]",
+            ),
         ],
     ),
     (
@@ -1637,6 +1663,32 @@ CASES = [
         ],
     ),
     (
+        "cc_adc2_singlets_sympy.py",
+        10,
+        [
+            (
+                "def adc2_m11(x, theta=THETA, xi_scale=-0.5)",
+                "def adc2_m11(x, theta=THETA, xi_scale=-1.0)",
+                "FAIL [m11-jacobian]",
+            ),
+            (
+                "def k_prime(x, exchange=0.5)",
+                "def k_prime(x, exchange=1.0)",
+                "FAIL [m11-jacobian]",
+            ),
+            (
+                "G_PAB = 0.5  # G = 1 - G_PAB P_ab",
+                "G_PAB = 1.0  # G = 1 - G_PAB P_ab",
+                "FAIL [spin-orbital-spectrum]",
+            ),
+            (
+                "    return half + half.transpose(1, 0, 3, 2) if both_halves else half",
+                "    return half",
+                "FAIL [spin-orbital-spectrum]",
+            ),
+        ],
+    ),
+    (
         "cc_ccsd_eom_brute_force_sympy.py",
         60,
         [
@@ -1754,6 +1806,23 @@ CASES = [
         ],
     ),
     (
+        "fno_mp2_sympy.py",
+        15,
+        [
+            (
+                "EXCHANGE = 1.0  # density",
+                "EXCHANGE = 0.0  # density",
+                "FAIL [claim 2 density]",
+            ),
+            (
+                "SEMICANONICAL = True",
+                "SEMICANONICAL = False",
+                "FAIL [claim 3 exact limit]",
+            ),
+            ("ENERGY_EXCHANGE = 1.0", "ENERGY_EXCHANGE = 0.0", "FAIL [claim 2 energy]"),
+        ],
+    ),
+    (
         "cc_uccsd_spin_blocks_sympy.py",
         15,
         [
@@ -1780,6 +1849,14 @@ CASES = [
                 "0.5j * (cauchy(x1) + cauchy(1 / x1))",
                 "[FAIL] product rule",
             ),
+        ],
+    ),
+    (
+        "gw_contour_deformation_sympy.py",
+        10,
+        [
+            ("R_OCC_SIGN = -1", "R_OCC_SIGN = +1", "FAIL [CD1]"),
+            ("PREF_CLOSED = 4", "PREF_CLOSED = 2", "FAIL [CD2]"),
         ],
     ),
     (
@@ -2317,6 +2394,49 @@ CASES = [
                 "return 0.5 * np.sum(d * (h + f))",
                 "return np.sum(d * (h + f))",
                 "[FAIL] B4",
+            ),
+        ],
+    ),
+    (
+        "tddft_pcm_sympy.py",
+        10,
+        [
+            ("    return 0.5 * (q + q.T)\n", "    return q\n", "[FAIL] P4a"),
+            (
+                'return 2.0 if spin == "singlet" else 0.0',
+                'return 1.0 if spin == "singlet" else 0.0',
+                "[FAIL] P4b",
+            ),
+            (
+                'return 2.0 if spin == "singlet" else 0.0',
+                'return 2.0 if spin == "singlet" else 2.0',
+                "[FAIL] P2",
+            ),
+            (
+                "np.block([[li.T @ q @ lj for lj in ls] for li in ls])",
+                "np.block([[li.T @ q @ lj if li is lj else 0 * (li.T @ q @ lj) for lj in ls] for li in ls])",
+                "[FAIL] P5",
+            ),
+        ],
+    ),
+    (
+        "srsh_sympy.py",
+        10,
+        [
+            (
+                "    return [alpha + beta, -beta, omega]\n",
+                "    return [alpha + beta, beta, omega]\n",
+                "[FAIL] S1",
+            ),
+            (
+                "    return (1 - a) * e_pbe - b * e_sr\n",
+                "    return (1 - a) * e_pbe\n",
+                "[FAIL] S2",
+            ),
+            (
+                "    values = list(applied) if applied is not None else list(DEFAULTS)\n",
+                "    values = list(DEFAULTS)\n",
+                "[FAIL] S4",
             ),
         ],
     ),

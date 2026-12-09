@@ -29,17 +29,17 @@
 //!   `[b][n][a]`, then `out += B^P_ov M`.
 //!
 //! The P range is split into contiguous groups fixed by `naux` alone and the
-//! group partials are summed in order, so a product does not depend on the
-//! rayon thread count.
+//! group partials are summed in order, a budget-sized band of them at a time
+//! ([`fold_groups_in_bands`]), so a product depends on neither the rayon
+//! thread count nor the memory budget.
 
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
-use ferric_dft::lr_kernel::SingletOvFxc;
+use ferric_dft::lr_kernel::{fold_groups_in_bands, SingletOvFxc};
 use ndarray::linalg::general_mat_mul;
 use ndarray::{Array1, Array2};
-use rayon::prelude::*;
 
-/// Most partial sums the exchange reduction keeps (see the module docs).
+/// Reduction groups of the exchange products (see the module docs).
 const EXCHANGE_GROUPS: usize = 32;
 
 /// The `ov`, `oo` and `vv` RI blocks of one operator, `(naux, n·m)` each.
@@ -67,6 +67,8 @@ pub(crate) struct ResponseOperator<'a> {
     pub(crate) long_range: Option<(ExchangeTensors<'a>, f64)>,
     /// `None` for an HF reference.
     pub(crate) fxc: Option<SingletOvFxc>,
+    /// The PCM response term, scaled by `c_j` like `J` (`None`: vacuum).
+    pub(crate) pcm: Option<&'a crate::pcm::PcmKernel>,
 }
 
 /// Which exchange contractions to form.
@@ -106,9 +108,15 @@ impl ResponseOperator<'_> {
             x[(j * nvir + nb % nvir, nb / nvir)]
         });
         let ngroups = naux.clamp(1, EXCHANGE_GROUPS);
-        let parts: Vec<(Array2<f64>, Array2<f64>)> = (0..ngroups)
-            .into_par_iter()
-            .map(|g| {
+        let planes = usize::from(want.a) + usize::from(want.b);
+        let partial_bytes = (planes * nocc * width).saturating_mul(std::mem::size_of::<f64>());
+        let mut ka = Array2::<f64>::zeros((nocc, width));
+        let mut kb = Array2::<f64>::zeros((nocc, width));
+        fold_groups_in_bands(
+            "TDDFT exchange product: reduction partials",
+            ngroups,
+            partial_bytes,
+            |g| {
                 let mut oa = Array2::<f64>::zeros((nocc, if want.a { width } else { 0 }));
                 let mut ob = Array2::<f64>::zeros((nocc, if want.b { width } else { 0 }));
                 for p in g * naux / ngroups..(g + 1) * naux / ngroups {
@@ -120,18 +128,16 @@ impl ResponseOperator<'_> {
                     }
                 }
                 (oa, ob)
-            })
-            .collect();
-        let mut ka = Array2::<f64>::zeros((nocc, width));
-        let mut kb = Array2::<f64>::zeros((nocc, width));
-        for (oa, ob) in &parts {
-            if want.a {
-                ka += oa;
-            }
-            if want.b {
-                kb += ob;
-            }
-        }
+            },
+            |(oa, ob)| {
+                if want.a {
+                    ka += &oa;
+                }
+                if want.b {
+                    kb += &ob;
+                }
+            },
+        );
         (self.unpack_inb(&ka, nvec), self.unpack_inb(&kb, nvec))
     }
 
@@ -211,6 +217,9 @@ impl ResponseOperator<'_> {
                 self.c_j,
                 &acc.time("product: RI Coulomb", || self.coulomb(x)),
             );
+            if let Some(p) = self.pcm {
+                y.scaled_add(self.c_j, &acc.time("product: PCM", || p.apply(x)));
+            }
         }
         let want = Want { a: true, b: false };
         if self.c_hf != 0.0 {
@@ -241,6 +250,9 @@ impl ResponseOperator<'_> {
                 2.0 * self.c_j,
                 &acc.time("product: RI Coulomb", || self.coulomb(x)),
             );
+            if let Some(pk) = self.pcm {
+                p.scaled_add(2.0 * self.c_j, &acc.time("product: PCM", || pk.apply(x)));
+            }
         }
         let want = Want { a: true, b: true };
         if self.c_hf != 0.0 {

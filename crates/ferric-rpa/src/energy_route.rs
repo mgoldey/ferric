@@ -24,9 +24,14 @@
 //! A positive threshold keeps the static route even when it would drop nothing:
 //! `Π(0)` is close to singular in practice (`λ_min(0) − 1` measured at
 //! −3e-16 on water/cc-pVDZ with and without frozen core, 5.7e-7 on n-octane
-//! and 6.1e-7 on n-hexadecane at cc-pVDZ/cc-pVDZ-RI, 2026-11-14), so a test
-//! that every mode clears the default `1e-4` would fail on every system and
-//! cost one more `ε̃(0)` build.
+//! and 6.1e-7 on n-hexadecane at cc-pVDZ/cc-pVDZ-RI, 2026-11-14; 9.1e-7 on
+//! n-dodecane all-electron, naux 1036 of which 848 clear `1e-4`, 2026-12-05),
+//! so a test that every mode clears the default `1e-4` would fail on every
+//! system and cost one more `ε̃` build. Built and measured 2026-12-05 as a
+//! Cholesky certificate at the smallest node: it failed at n-dodecane and
+//! cost 0.11-0.15 s per run, so it was withdrawn. (The CLI printed that run
+//! as "848 / 848" kept: the denominator was the kept list's own length;
+//! [`PdepRpaResult::n_aux_modes`] is the total now.)
 
 use crate::config::{Chi0Backend, Chi0Sparsity, PdepRpaConfig};
 use crate::{energy, quadrature, PdepRpaResult};
@@ -131,7 +136,10 @@ impl RpaEnergyRoute {
 
 /// Why `config` must keep the static-eigenbasis route, decided from the
 /// configuration alone; `None` when the aux-basis log-det route may run.
-fn static_route_required(config: &PdepRpaConfig, n_atoms: usize) -> Option<&'static str> {
+pub(crate) fn static_route_required(
+    config: &PdepRpaConfig,
+    n_atoms: usize,
+) -> Option<&'static str> {
     if config.need_eigenvalues_freq {
         Some("the caller asked for the per-frequency eigenvalues")
     } else if config.need_inv_dielectric_freq {
@@ -185,7 +193,7 @@ pub fn run_pdep_rpa_energy(
         note_static_route(reason);
         return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
     }
-    let _pool_charge = crate::preflight_check_closed_shell(
+    let pool_charge = crate::preflight_check_closed_shell(
         mol,
         obs,
         dfbs,
@@ -201,7 +209,8 @@ pub fn run_pdep_rpa_energy(
     let t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
     let inter = compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
     t_setup.end();
-    run_pdep_rpa_energy_from_intermediates(&inter, mol, obs, dfbs, op, rhf, config)
+    let (eps_occ, eps_vir) = active_energies(&inter, rhf);
+    aux_basis_log_det_energy(&inter, eps_occ, eps_vir, config, pool_charge.freq)
 }
 
 /// [`run_pdep_rpa_energy`] from pre-built intermediates (the same contract as
@@ -216,13 +225,60 @@ pub fn run_pdep_rpa_energy_from_intermediates(
     rhf: &ScfResult,
     config: &PdepRpaConfig,
 ) -> Result<PdepRpaResult, FerricError> {
-    let eps_occ = &rhf.eps_r()[inter.first_occ..inter.first_occ + inter.nocc];
-    let eps_vir = &rhf.eps_r()[inter.nocc_total..inter.nocc_total + inter.nvir];
+    energy_from_intermediates_panelled(
+        inter,
+        (mol, obs, dfbs, op, rhf),
+        (config, config.memory_budget_bytes.into()),
+        true,
+    )
+}
+
+/// The system an energy entry runs on: molecule, orbital and aux bases, the
+/// operator the intermediates were built with, and the reference.
+type SystemRefs<'a> = (
+    &'a Molecule,
+    &'a PreparedBasis,
+    &'a PreparedBasis,
+    Operator,
+    &'a ScfResult,
+);
+
+/// [`run_pdep_rpa_energy_from_intermediates`] with the frequency loop's panel
+/// sized by `freq` (the rs-mp2-rpa scan passes what its budget leaves beside
+/// its resident planes). `note` prints the stderr line when the static route
+/// runs.
+pub(crate) fn energy_from_intermediates_panelled(
+    inter: &RpaIntermediates,
+    sys: SystemRefs<'_>,
+    (config, freq): (&PdepRpaConfig, energy::PanelAllowance),
+    note: bool,
+) -> Result<PdepRpaResult, FerricError> {
+    let (mol, obs, dfbs, op, rhf) = sys;
     if let Some(reason) = static_route_required(config, mol.atoms.len()) {
-        note_static_route(reason);
-        return crate::run_pdep_rpa_from_intermediates(inter, mol, obs, dfbs, op, rhf, config);
+        if note {
+            note_static_route(reason);
+        }
+        return crate::run_pdep_rpa_from_intermediates_panelled(
+            inter,
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            (config, freq),
+        );
     }
-    aux_basis_log_det_energy(inter, eps_occ, eps_vir, config)
+    let (eps_occ, eps_vir) = active_energies(inter, rhf);
+    aux_basis_log_det_energy(inter, eps_occ, eps_vir, config, freq)
+}
+
+/// The active occupied and virtual orbital energies of `inter`.
+fn active_energies<'a>(inter: &RpaIntermediates, rhf: &'a ScfResult) -> (&'a [f64], &'a [f64]) {
+    let e = rhf.eps_r();
+    (
+        &e[inter.first_occ..inter.first_occ + inter.nocc],
+        &e[inter.nocc_total..inter.nocc_total + inter.nvir],
+    )
 }
 
 /// The aux-basis log-det route itself, once it is known to apply.
@@ -231,15 +287,16 @@ fn aux_basis_log_det_energy(
     eps_occ: &[f64],
     eps_vir: &[f64],
     config: &PdepRpaConfig,
+    freq: energy::PanelAllowance,
 ) -> Result<PdepRpaResult, FerricError> {
     let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
     let t_quad = crate::timing::Stage::start("pdep:freq_quad(aux-basis logdet)");
-    let summands = energy::eval_trace_log_summands_aux_budgeted(
+    let summands = energy::eval_trace_log_summands_aux_panelled(
         &inter.b_ov,
         eps_occ,
         eps_vir,
         &quad_freqs,
-        config.memory_budget_bytes,
+        freq,
     )?;
     t_quad.end();
     let e_rpa = energy::rpa_correlation_energy_from_summands(&quad_weights, &summands);
@@ -250,6 +307,7 @@ fn aux_basis_log_det_energy(
             eps_vir,
             &quad_freqs,
             &quad_weights,
+            config.memory_budget_bytes,
         )?)
     } else {
         None

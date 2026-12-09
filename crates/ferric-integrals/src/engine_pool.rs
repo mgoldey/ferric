@@ -118,6 +118,34 @@ pub static ERI_PRECISION_VAR: ferric_core::config::ConfigVar<f64> =
         },
     };
 
+/// libint2 engine precision for the density-fitting integrals: 3-centre
+/// `(P|μν)`, 2-centre `(P|Q)` and their nuclear derivatives (RI-J/RI-K SCF,
+/// RI-MP2 and its gradient, local MP2, Laplace-local SOS-MP2, PDEP-RPA
+/// screening, the DF SCF gradient and DF Hessians).
+///
+/// Unlike the 4-centre [`ERI_PRECISION`], 1e-14 already reaches double
+/// precision in every energy and gradient it feeds. Measured 2026-12-06
+/// against precision 0 (no primitive screening), the same libint2 build,
+/// ten cases: Na2, AlH3 and CCl4 with def2-SVP and def2-TZVP /
+/// def2-universal-jkfit and cc-pVDZ / cc-pVDZ-RI, plus Na2
+/// aug-cc-pVDZ / aug-cc-pVDZ-RIFIT:
+///
+/// | precision | max abs (P\|μν) error | (P\|Q) error | worst ΔE_J, ΔE_K (fixed D) | worst ΔE_MP2 | worst Δ DF gradient |
+/// |---|---:|---:|---:|---:|---:|
+/// | 1e-14 | 7.0e-12 (Na2 TZVP) | 0 | 1.1e-12, 1.7e-13 Ha | 4.5e-14 Ha | 3.4e-12 Ha/Bohr |
+/// | 1e-16 | 5.5e-14 | 0 | 9.1e-13, 1.3e-13 Ha | 1.1e-12 Ha | 1.0e-12 Ha/Bohr |
+/// | 1e-20 | 6.1e-18 | 0 | 0, 7e-15 Ha | 4.3e-14 Ha | 1.6e-12 Ha/Bohr |
+///
+/// The 1e-14 energy and gradient deltas sit at the roundoff floor of the
+/// same quantities at 1e-16 and 1e-20 (|E_J| reaches 1268 Ha on CCl4, an
+/// ulp of 2.3e-13), so tightening would buy nothing measurable here; the
+/// raw-element error does fall monotonically with the precision (1e-14 ->
+/// ~1e-12, 1e-20 -> ~1e-18), which is libint2's primitive screen and nothing
+/// else. The 3-centre fill cost did not change with precision at these sizes.
+/// Data and harness: `scripts/queue/out/perf-2026-12-05/fix-intcorr/` in the
+/// main checkout (measure.tsv, df_precision_measure.rs).
+pub const DF_ERI_PRECISION: f64 = 1e-14;
+
 /// A pool of 2e engines, one slot per rayon worker thread (plus one spare for
 /// the calling thread / non-rayon contexts at index `len-1`).
 pub struct EnginePool {

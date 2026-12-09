@@ -133,6 +133,21 @@
 //! error against the exact-arithmetic gradient falls from 1.0e-5 to 8.5e-10
 //! at `s_min` 9e-11, the floor set by rounding the integrals themselves.
 //!
+//! # No exchange
+//!
+//! With no exchange terms (`exch` empty: a functional with no exact
+//! exchange, or a range-separated build whose full-Coulomb fit carries none)
+//! only the q = 0 class of the plain fit carries anything: `H(q)`, `Z(q)`
+//! and hence `Wm(q)` and every SR / LR / strain contraction of a q ≠ 0 class
+//! are built from the exchange term alone (the Coulomb `ρ ρ^H`, `c`, `M_g0`
+//! and `qᵀ Wm q` terms are q = 0 only). The plain fit then runs the q = 0
+//! class alone, which also accepts a [`super::KRsGdf::build_coulomb_only`]
+//! build. The force and strain are bit-identical to the every-class loop (a
+//! skipped class only added zeros; `tests/pbc_kderiv_no_exchange.rs`,
+//! against the [`KFitMutation::all_q`] oracle). The build's per-q records
+//! supply the skipped classes' dropped counts; their `‖B‖` and kept-count
+//! checks are not run (a Coulomb-only build has no such classes).
+//!
 //! # Scope
 //!
 //! Aux centres must be the cell's atoms (no `aux_jac`); the energy build must
@@ -296,6 +311,10 @@ pub(crate) struct KFitMutation {
     /// derivative (`M_g0 = −c0(ω) Σ_P q_P Z_P`; the attenuated energy has no
     /// `c0`).
     pub(crate) keep_c0: bool,
+    /// NOT a defect: every q class of the plain fit runs even with no
+    /// exchange terms (the loop before the q ≠ 0 skip, module doc "No
+    /// exchange"; the skip's bit-identity oracle, full builds only).
+    pub(crate) all_q: bool,
 }
 
 /// Which fit a derivative differentiates (module doc, "Attenuated fit").
@@ -735,7 +754,21 @@ fn kpoint_fit_core(
         n_chunks: 0,
         n_k_lr: 0,
     };
+    // No exchange: only the q = 0 class carries anything (module doc "No
+    // exchange"); the skipped classes' dropped counts come from the build.
+    if mutation.all_q && gdf.is_coulomb_only() {
+        return Err(FerricError::General(format!(
+            "{who}: the every-class oracle needs the full KRsGdf::build"
+        )));
+    }
+    let q0_only = exch.is_empty() && !mutation.all_q;
     for iq in 0..nk {
+        if q0_only && mesh.q_class(iq).1 != [0, 0, 0] {
+            if let Some(rec) = build_q_record(gdf, iq) {
+                acc.n_dropped_max = acc.n_dropped_max.max(rec.n_dropped);
+            }
+            continue;
+        }
         q_class_pass(&ctx, iq, ledger, &mut acc)?;
     }
 
@@ -1105,9 +1138,17 @@ fn check_fit_inputs(
     let n = obs.nbasis();
     let naux = aux.nbasis();
     let nk = mesh.nk();
+    if gdf.is_coulomb_only() && !exch.is_empty() {
+        return Err(FerricError::General(format!(
+            "{who}: the KRsGdf was built Coulomb-only (q = 0 class only) but the derivative has \
+             {} exchange term(s); exchange needs KRsGdf::build",
+            exch.len()
+        )));
+    }
+    let n_q_records = if gdf.is_coulomb_only() { 1 } else { nk };
     if gdf.nk() != nk
         || gdf.stats().naux != naux
-        || gdf.stats().per_q.len() != nk
+        || gdf.stats().per_q.len() != n_q_records
         || s_k.len() != nk
         || d_total.len() != nk
         || s_k.iter().chain(d_total).any(|x| x.dim() != (n, n))
@@ -1173,6 +1214,12 @@ fn q_phase(mod_t: [usize; 3], mq: [i64; 3], r: usize) -> C64 {
         t += mq[i] * c[i] * (dq / mod_t[i] as i64);
     }
     unit_root(t, dq)
+}
+
+/// The build's record of q class `iq` (a Coulomb-only build records q = 0
+/// alone).
+fn build_q_record(gdf: &KRsGdf, iq: usize) -> Option<&super::KRsGdfQStats> {
+    gdf.stats().per_q.iter().find(|r| r.iq == iq)
 }
 
 /// `J2(q)` and the per-residue `J3` accumulators exactly as the build forms
@@ -1466,7 +1513,13 @@ fn q_class_pass(
     let s: Vec<f64> = evals.to_vec();
     let keep: Vec<bool> = s.iter().map(|&x| x > g.lindep).collect();
     let nkeep = keep.iter().filter(|&&b| b).count();
-    let kept_build = ctx.gdf.stats().per_q[iq].naux_kept;
+    let kept_build = build_q_record(ctx.gdf, iq)
+        .ok_or_else(|| {
+            FerricError::General(format!(
+                "{who}: the given KRsGdf has no record of q class {iq}"
+            ))
+        })?
+        .naux_kept;
     if nkeep == 0 {
         // The attenuated build keeps a class with no K vector in the cut, or
         // with every eigenvalue under lindep and negligible kernel weights,

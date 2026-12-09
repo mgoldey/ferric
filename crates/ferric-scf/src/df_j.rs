@@ -97,6 +97,7 @@ use ferric_core::gpu::mixed_host::{gamma, U32, U64};
 use ferric_core::gpu::stats::{note_kernel_mixed, note_mixed_fallback, MixedFallback};
 use ferric_core::gpu::{DeviceSite, MixedKernel};
 use ferric_core::parallel::ParallelContext;
+use ferric_core::timing::Stage;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -766,7 +767,9 @@ impl<'a> DfJ<'a> {
             }
         }
         let screen = (pair_thresh, site);
+        let t = Stage::start("dfj:f64-tensor");
         let source = jk_source(op, mol, (obs, dfbs), budget_bytes, band, screen, &v)?;
+        t.end();
         let mut me = Self::from_source_and_metric(source, v, budget_bytes, ctx)?;
         me.route_device_by(site);
         Ok(me)
@@ -814,6 +817,7 @@ impl<'a> DfJ<'a> {
         let screen = pair_screen_with(op, obs, &v, pair_thresh, false);
         // Agreed over the ranks before anything is charged or built: one
         // short rank keeps every rank's band f64.
+        let t = Stage::start("dfj:f32-tensor");
         let built = ThreeIndexSource::build_ri_j_f32_voted(
             op,
             (obs, dfbs),
@@ -823,6 +827,7 @@ impl<'a> DfJ<'a> {
             f32_rounding(),
             &crate::rank_agree::f32_vote(ctx),
         )?;
+        t.end();
         match built {
             Ok(source) => Self::from_source_and_metric(source, v, budget_bytes, ctx).map(Ok),
             Err(why) => {
@@ -950,12 +955,14 @@ impl<'a> DfJ<'a> {
                 "RI-J set-up: injected failure (fail_ri_j_set_up_for_test)".into(),
             ));
         }
+        let t = Stage::start("dfj:metric-cholesky");
         let v_chol = v.factorizec(UPLO::Lower).map_err(|e| {
             FerricError::Lapack(format!(
                 "Cholesky of the DF-J Coulomb metric failed (V is not numerically \
                  positive definite: the auxiliary basis is linearly dependent): {e}"
             ))
         })?;
+        t.end();
         // Store ctx only when it actually implies a reduction (>1 rank); a size-1
         // ctx behaves exactly like None (full band, no all_reduce).
         let ctx = ctx.filter(|c| c.size > 1);
@@ -1088,13 +1095,16 @@ fn pair_screen_with(
     if pair_thresh <= 0.0 || device {
         return None;
     }
+    let t = Stage::start("dfj:pair-screen");
     let q_aux_max = v.diag().iter().fold(0.0_f64, |m, &x| m.max(x.abs().sqrt()));
-    PairScreen::schwarz(op, obs, q_aux_max, pair_thresh)
+    let screen = PairScreen::schwarz(op, obs, q_aux_max, pair_thresh)
         .ok()
         // Nothing dropped: keep the packed tier, whose bits every other tier
         // reproduces, rather than the same values in a different column order.
         .filter(|s| s.ncols() < s.total_pairs())
-        .map(std::sync::Arc::new)
+        .map(std::sync::Arc::new);
+    t.end();
+    screen
 }
 
 /// The pair screen [`DfJ::new_for_jk`] stores its f64 tensor under for a
@@ -1295,7 +1305,7 @@ impl DfJ<'_> {
         let pair = n * (n + 1) / 2;
 
         let mut d_p = Array1::<f64>::zeros(naux);
-        self.source.for_each_packed_block(chunk, |blk| {
+        let pass1 = self.source.for_each_packed_block(chunk, |blk| {
             let b = blk.data.nrows();
             let parts: Vec<Array1<f64>> = (0..b.div_ceil(chunk))
                 .into_par_iter()
@@ -1310,20 +1320,21 @@ impl DfJ<'_> {
                 d_p.slice_mut(ndarray::s![q0..q0 + part.len()]).assign(part);
             }
             Ok(())
-        })?;
-        self.reduce_d_p(&mut d_p);
-        let c_p = self.solve_metric(&d_p)?;
-
-        let mut acc = vec![0.0_f64; pair];
-        let band = pass2_band(n, self.budget_bytes);
-        let mut scratch = Vec::new();
-        self.source.for_each_packed_block(chunk, |blk| {
-            let c_blk = c_p.slice(ndarray::s![blk.p0..blk.p0 + blk.data.nrows()]);
-            pass2_block(&mut acc, blk.data, c_blk, chunk, band, &mut scratch);
+        });
+        let d_p = self.settle_d_p(pass1.map(|()| d_p))?;
+        let pass2 = self.solve_metric(&d_p).and_then(|c_p| {
+            let mut acc = vec![0.0_f64; pair];
+            let band = pass2_band(n, self.budget_bytes);
+            let mut scratch = Vec::new();
+            self.source.for_each_packed_block(chunk, |blk| {
+                let c_blk = c_p.slice(ndarray::s![blk.p0..blk.p0 + blk.data.nrows()]);
+                pass2_block(&mut acc, blk.data, c_blk, chunk, band, &mut scratch);
+                Ok(())
+            })?;
+            unpack_symmetric(&acc, n, j);
             Ok(())
-        })?;
-        unpack_symmetric(&acc, n, j);
-        Ok(())
+        });
+        self.settle_j(pass2, j)
     }
 
     /// Two-pass J over the pair-screened in-core tensor (see [`PairScreen`]).
@@ -1336,36 +1347,42 @@ impl DfJ<'_> {
     /// pair's J is zero; its true magnitude is at most
     /// `thresh · Σ_P |c_P| · Q_P / max_P Q_P` (the `pair_screen` module doc).
     fn build_pair_screened(&self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<(), FerricError> {
+        let source = self
+            .source
+            .pair_screened()
+            .ok_or_else(|| FerricError::General("DF-J: source is not pair-screened".into()));
+        let (naux, n, p0) = (self.source.naux(), self.source.nao(), self.source.band().0);
+        let chunk = chunk_width(n);
+        let pass1 = source.map(|(data, screen)| {
+            let w = pair_density_weights(d, screen.cols());
+            let b = data.nrows();
+            let parts: Vec<Array1<f64>> = (0..b.div_ceil(chunk))
+                .into_par_iter()
+                .map(|ci| {
+                    let q1 = ((ci + 1) * chunk).min(b);
+                    data.slice(ndarray::s![ci * chunk..q1, ..]).dot(&w)
+                })
+                .collect();
+            let mut d_p = Array1::<f64>::zeros(naux);
+            for (ci, part) in parts.iter().enumerate() {
+                let q0 = p0 + ci * chunk;
+                d_p.slice_mut(ndarray::s![q0..q0 + part.len()]).assign(part);
+            }
+            d_p
+        });
+        let d_p = self.settle_d_p(pass1)?;
         let (data, screen) = self
             .source
             .pair_screened()
-            .ok_or_else(|| FerricError::General("DF-J: source is not pair-screened".into()))?;
-        let (naux, n, p0) = (self.source.naux(), self.source.nao(), self.source.band().0);
-        let chunk = chunk_width(n);
-        let w = pair_density_weights(d, screen.cols());
-        let b = data.nrows();
-
-        let parts: Vec<Array1<f64>> = (0..b.div_ceil(chunk))
-            .into_par_iter()
-            .map(|ci| {
-                let q1 = ((ci + 1) * chunk).min(b);
-                data.slice(ndarray::s![ci * chunk..q1, ..]).dot(&w)
-            })
-            .collect();
-        let mut d_p = Array1::<f64>::zeros(naux);
-        for (ci, part) in parts.iter().enumerate() {
-            let q0 = p0 + ci * chunk;
-            d_p.slice_mut(ndarray::s![q0..q0 + part.len()]).assign(part);
-        }
-        self.reduce_d_p(&mut d_p);
-        let c_p = self.solve_metric(&d_p)?;
-
-        let mut acc = vec![0.0_f64; screen.ncols()];
-        let band = pass2_band(n, self.budget_bytes);
-        let c_blk = c_p.slice(ndarray::s![p0..p0 + b]);
-        pass2_block(&mut acc, data, c_blk, chunk, band, &mut Vec::new());
-        scatter_pair_cols(&acc, screen.cols(), j);
-        Ok(())
+            .expect("the pair-screened source of pass 1, which every rank passed");
+        let pass2 = self.solve_metric(&d_p).map(|c_p| {
+            let mut acc = vec![0.0_f64; screen.ncols()];
+            let band = pass2_band(n, self.budget_bytes);
+            let c_blk = c_p.slice(ndarray::s![p0..p0 + data.nrows()]);
+            pass2_block(&mut acc, data, c_blk, chunk, band, &mut Vec::new());
+            scatter_pair_cols(&acc, screen.cols(), j);
+        });
+        self.settle_j(pass2, j)
     }
 
     /// Pass 1 over the f32 tensor: `d_P = Σ_k f64(B̂_Pk) w_k` for this rank's
@@ -1457,13 +1474,15 @@ impl DfJ<'_> {
     /// same structure as the packed and pair-screened f64 builds, f32 entries,
     /// f64 vectors and accumulation. Counts one mixed `dfj-f32` call.
     fn build_f32(&self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<(), FerricError> {
-        let w = self.f32_weights(d)?;
-        let w = w.as_slice().unwrap_or(&[]);
-        let mut d_p = self.f32_pass1(w)?;
-        self.reduce_d_p(&mut d_p);
-        let c_p = self.solve_metric(&d_p)?;
-        let acc = self.f32_pass2(&c_p)?;
-        self.f32_scatter(&acc, j);
+        let pass1 = self
+            .f32_weights(d)
+            .and_then(|w| self.f32_pass1(w.as_slice().unwrap_or(&[])));
+        let d_p = self.settle_d_p(pass1)?;
+        let pass2 = self
+            .solve_metric(&d_p)
+            .and_then(|c_p| self.f32_pass2(&c_p))
+            .map(|acc| self.f32_scatter(&acc, j));
+        self.settle_j(pass2, j)?;
         note_kernel_mixed(MixedKernel::DfjF32);
         Ok(())
     }
@@ -1483,6 +1502,12 @@ impl DfJ<'_> {
     /// held whole, or pair-screened ([`ThreeIndexSource::kept_f64_bytes`]).
     pub fn kept_f64_bytes(&self) -> Option<usize> {
         self.source.kept_f64_bytes()
+    }
+
+    /// Bytes of the raw tensor this builder keeps resident, in whatever tier
+    /// holds it (0 when spilled or recomputed).
+    pub fn resident_tensor_bytes(&self) -> usize {
+        self.source.tensor_resident_bytes()
     }
 
     /// Is the raw tensor the pair-screened tier?
@@ -1505,6 +1530,12 @@ impl DfJ<'_> {
     /// (`crate::raw_handoff`).
     pub(crate) fn into_source(self) -> ThreeIndexSource {
         self.source
+    }
+
+    /// The raw tensor, for a gradient pass that reads it in place of
+    /// recomputing it (`crate::response_jk`).
+    pub(crate) fn source(&self) -> &ThreeIndexSource {
+        &self.source
     }
 
     /// The raw source. Test hook (tier, charged bytes, stored rows).
@@ -1533,17 +1564,43 @@ impl DfJ<'_> {
 
     /// MPI: sum the per-rank partial `d_P` (disjoint bands, zero elsewhere) so
     /// every rank holds the FULL `d_P` before the global V^{-1} coupling.
-    fn reduce_d_p(&self, d_p: &mut Array1<f64>) {
-        if let Some(ctx) = self.ctx {
-            ctx.all_reduce_sum_array(d_p);
-        }
+    ///
+    /// Settled ([`crate::rank_agree::settled_sum_array_on`]): pass 1's
+    /// outcome on this rank rides the reduction, so a rank whose pass 1
+    /// failed still enters it (with a zero `d_P`) and every rank returns an
+    /// error. The build's first collective.
+    fn settle_d_p(
+        &self,
+        pass1: Result<Array1<f64>, FerricError>,
+    ) -> Result<Array1<f64>, FerricError> {
+        let (mut d_p, local) = match pass1 {
+            Ok(v) => (v, Ok(())),
+            Err(e) => (Array1::zeros(self.source.naux()), Err(e)),
+        };
+        crate::rank_agree::settled_sum_array_on(
+            self.ctx,
+            local,
+            &mut d_p,
+            crate::rank_agree::stage::RI_J_D_P,
+        )?;
+        Ok(d_p)
     }
 
-    /// MPI: sum the per-rank partial J matrices into the full J on every rank.
-    fn reduce_j(&self, j: &mut Array2<f64>) {
-        if let Some(ctx) = self.ctx {
-            ctx.all_reduce_sum_array(j);
-        }
+    /// MPI: sum the per-rank partial J matrices into the full J on every
+    /// rank, settling `pass2` (the steps since [`Self::settle_d_p`]) in the
+    /// same reduction. The build's last collective; nothing fallible follows
+    /// it, so a caller may `?` the build on every rank alike.
+    fn settle_j(
+        &self,
+        pass2: Result<(), FerricError>,
+        j: &mut Array2<f64>,
+    ) -> Result<(), FerricError> {
+        crate::rank_agree::settled_sum_array_on(
+            self.ctx,
+            pass2,
+            j,
+            crate::rank_agree::stage::RI_J_J,
+        )
     }
 }
 
@@ -1553,7 +1610,6 @@ impl JBuilder for DfJ<'_> {
         // upload would need the f64 tensor this source no longer holds).
         if self.source.is_ri_j_f32() {
             self.build_f32(d, j)?;
-            self.reduce_j(j);
             return Ok(0);
         }
         // Device-resident path (opt-in `gpu` feature, `[gpu] mode` != off). It
@@ -1582,12 +1638,10 @@ impl JBuilder for DfJ<'_> {
         }
         if self.source.pair_screened().is_some() {
             self.build_pair_screened(d, j)?;
-            self.reduce_j(j);
             return Ok(0);
         }
         if self.source.supports_packed_stream() {
             self.build_packed(d, j)?;
-            self.reduce_j(j);
             return Ok(0);
         }
         let naux = self.source.naux();
@@ -1597,7 +1651,7 @@ impl JBuilder for DfJ<'_> {
         let d_flat = d
             .view()
             .into_shape_with_order(n * n)
-            .map_err(|e| FerricError::General(format!("D reshape: {e}")))?;
+            .map_err(|e| FerricError::General(format!("D reshape: {e}")));
 
         // Pass 1: d_P = Σ_{μν} B[P,μν] D[μν]. Each block is split into
         // rayon-parallel aux-chunks; every chunk's GEMV writes a disjoint
@@ -1605,57 +1659,60 @@ impl JBuilder for DfJ<'_> {
         // needed — the result is bit-identical regardless of thread count by
         // construction.
         let mut d_p = ndarray::Array1::<f64>::zeros(naux);
-        self.source.for_each_block(|blk| {
-            let b = blk.data.shape()[0];
-            let flat = blk
-                .data
-                .into_shape_with_order((b, n * n))
-                .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
-            let n_chunks = b.div_ceil(chunk);
-            let parts: Vec<(usize, usize, ndarray::Array1<f64>)> = (0..n_chunks)
-                .into_par_iter()
-                .map(|ci| -> Result<_, FerricError> {
-                    let q0 = ci * chunk;
-                    let q1 = (q0 + chunk).min(b);
-                    let sub = flat.slice(ndarray::s![q0..q1, ..]);
-                    let part = sub.dot(&d_flat); // (q1-q0,)
-                    Ok((q0, q1, part))
-                })
-                .collect::<Result<Vec<_>, FerricError>>()?;
-            for (q0, q1, part) in parts {
-                d_p.slice_mut(ndarray::s![blk.p0 + q0..blk.p0 + q1])
-                    .assign(&part);
-            }
-            Ok(())
-        })?;
+        let pass1 = d_flat.and_then(|d_flat| {
+            self.source.for_each_block(|blk| {
+                let b = blk.data.shape()[0];
+                let flat = blk
+                    .data
+                    .into_shape_with_order((b, n * n))
+                    .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
+                let n_chunks = b.div_ceil(chunk);
+                let parts: Vec<(usize, usize, ndarray::Array1<f64>)> = (0..n_chunks)
+                    .into_par_iter()
+                    .map(|ci| -> Result<_, FerricError> {
+                        let q0 = ci * chunk;
+                        let q1 = (q0 + chunk).min(b);
+                        let sub = flat.slice(ndarray::s![q0..q1, ..]);
+                        let part = sub.dot(&d_flat); // (q1-q0,)
+                        Ok((q0, q1, part))
+                    })
+                    .collect::<Result<Vec<_>, FerricError>>()?;
+                for (q0, q1, part) in parts {
+                    d_p.slice_mut(ndarray::s![blk.p0 + q0..blk.p0 + q1])
+                        .assign(&part);
+                }
+                Ok(())
+            })
+        });
 
-        self.reduce_d_p(&mut d_p);
+        let d_p = self.settle_d_p(pass1.map(|()| d_p))?;
 
         // c_P = V^{-1} d_P by Cholesky solve (full d_P → identical c_P on
-        // every rank).
-        let c_p = self.solve_metric(&d_p)?;
-
-        // Pass 2: J[μν] = Σ_P B[P,μν] c_P. This IS a true reduction (every P
-        // contributes to every μν), so accumulate through the ordered column
-        // fold, over rayon-parallel aux-chunks within each block.
-        let band = pass2_band(n, self.budget_bytes);
-        let mut scratch = Vec::new();
-        let mut acc = vec![0.0_f64; n * n];
-        self.source.for_each_block(|blk| {
-            let b = blk.data.shape()[0];
-            let flat = blk
-                .data
-                .into_shape_with_order((b, n * n))
-                .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
-            let c_blk = c_p.slice(ndarray::s![blk.p0..blk.p0 + b]);
-            pass2_block(&mut acc, flat, c_blk, chunk, band, &mut scratch);
+        // every rank). Pass 2's steps are settled in the J reduction.
+        let pass2 = self.solve_metric(&d_p).and_then(|c_p| {
+            // Pass 2: J[μν] = Σ_P B[P,μν] c_P. This IS a true reduction (every P
+            // contributes to every μν), so accumulate through the ordered column
+            // fold, over rayon-parallel aux-chunks within each block.
+            let band = pass2_band(n, self.budget_bytes);
+            let mut scratch = Vec::new();
+            let mut acc = vec![0.0_f64; n * n];
+            self.source.for_each_block(|blk| {
+                let b = blk.data.shape()[0];
+                let flat = blk
+                    .data
+                    .into_shape_with_order((b, n * n))
+                    .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
+                let c_blk = c_p.slice(ndarray::s![blk.p0..blk.p0 + b]);
+                pass2_block(&mut acc, flat, c_blk, chunk, band, &mut scratch);
+                Ok(())
+            })?;
+            let acc = ndarray::ArrayView2::from_shape((n, n), &acc)
+                .map_err(|e| FerricError::General(format!("J reshape: {e}")))?;
+            j.assign(&acc);
             Ok(())
-        })?;
-        let acc = ndarray::ArrayView2::from_shape((n, n), &acc)
-            .map_err(|e| FerricError::General(format!("J reshape: {e}")))?;
-        j.assign(&acc);
+        });
 
-        self.reduce_j(j);
+        self.settle_j(pass2, j)?;
 
         Ok(0)
     }

@@ -1525,8 +1525,9 @@ pub fn xc_def_from_name(name: &str) -> Result<XcDef, LibxcError> {
 
 /// [`xc_def_from_name_nspin`] with the range-separation parameter ω
 /// OVERRIDDEN (Bohr⁻¹): every component functional carrying an `_omega`
-/// external parameter gets it replaced (all other parameters keep their
-/// libxc defaults), and the definition's CAM ω follows in lockstep so the
+/// external parameter gets it replaced (all other parameters keep the
+/// values the definition applied, or libxc's defaults on a stock handle),
+/// and the definition's CAM ω follows in lockstep so the
 /// SR/LR exchange operators ferric builds agree with the semilocal kernel.
 ///
 /// Errors if NO component has an `_omega` parameter — silently ignoring an
@@ -1551,7 +1552,14 @@ pub fn xc_def_from_name_nspin_omega(
     for f in &mut def.funcs {
         let names = f.ext_param_names();
         if let Some(pos) = names.iter().position(|n| n == "_omega") {
-            let mut values = f.ext_param_defaults();
+            // Start from the parameters already applied (an SRSH-PBE(...) or
+            // wB97X-L-V definition carries non-default ones); libxc's defaults
+            // only for a stock handle. Starting from the defaults would reset
+            // alpha/beta and every fitted coefficient to stock values.
+            let mut values = match f.applied_ext_params() {
+                Some(applied) => applied.to_vec(),
+                None => f.ext_param_defaults(),
+            };
             if values.len() != names.len() {
                 return Err(LibxcError::ExtParamCount {
                     expected: names.len(),
@@ -1764,6 +1772,13 @@ pub fn wb97x_l_v_def(nspin: u32) -> Result<XcDef, LibxcError> {
 /// Build an XC definition from a functional name and spin count, using default ω.
 pub fn xc_def_from_name_nspin(name: &str, nspin: u32) -> Result<XcDef, LibxcError> {
     let upper = name.to_uppercase();
+
+    // SRSH-PBE(alpha=, eps=|beta=, omega=): CAM_PBEH with its external
+    // parameters (crate::srsh). A malformed specification is an error here,
+    // never a fall-through to the libxc name lookup.
+    if let Some(p) = crate::srsh::parse_srsh_name(name)? {
+        return crate::srsh::srsh_pbe_def(p, nspin);
+    }
 
     // ωB97X-L-V: stock ωB97X-V form with the paper's re-fitted coefficients.
     // Checked before the friendly-name layer so it cannot collide with WB97XV.

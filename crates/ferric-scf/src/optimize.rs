@@ -5,6 +5,7 @@
 //! either Cartesian coordinates (the default) or redundant internal
 //! coordinates ([`CoordSystem`](crate::optimize::CoordSystem)).
 
+use crate::geom_restart::{GeomRestart, OptPersist, OptState, SearchSpace};
 use crate::result::ScfResult;
 use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
@@ -20,6 +21,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, Solve, UPLO};
+use std::cell::RefCell;
 
 /// Which coordinate system the BFGS search runs in.
 ///
@@ -359,6 +361,10 @@ pub struct OptimizeConfig {
     /// SCF energies it reaches agree with a cold start to within the SCF's own
     /// convergence tolerance, not bitwise.
     pub scf_warm_start: bool,
+    /// What the molecular optimizers leave on disk: the last geometry and a
+    /// resume file ([`crate::geom_restart`]). The default writes nothing.
+    /// Every evaluated point is a `geom_step` run-log record regardless.
+    pub restart: GeomRestart,
 }
 
 impl Default for OptimizeConfig {
@@ -373,6 +379,7 @@ impl Default for OptimizeConfig {
             initial_hessian: None,
             trust_update: TrustUpdate::default(),
             scf_warm_start: true,
+            restart: GeomRestart::default(),
         }
     }
 }
@@ -533,22 +540,87 @@ pub fn optimize_geometry_with_scf_correction(
     op: Operator,
     rhf_config: &RhfConfig,
     opt_config: &OptimizeConfig,
+    correction: impl FnMut(&Molecule, &ScfResult) -> Result<(f64, Option<Array2<f64>>), FerricError>,
+) -> Result<OptimizeResult, FerricError> {
+    let scf = GeometryScf::new(basis_name, op, rhf_config, true);
+    optimize_rhf(ctx, mol, scf, opt_config, correction)
+}
+
+/// [`optimize_geometry`] with the density-fitted pre-stage of every
+/// geometry's SCF switched by `df_guess` ([`ScfWarmStart::with_df_guess`];
+/// [`optimize_geometry`] runs it, `true`). `false` is the SCF path from before
+/// the pre-stage reached the geometry drivers: what the recorded optimizer
+/// trajectories were captured on.
+pub fn optimize_geometry_with_df_guess(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    basis_name: &str,
+    op: Operator,
+    rhf_config: &RhfConfig,
+    opt_config: &OptimizeConfig,
+    df_guess: bool,
+) -> Result<OptimizeResult, FerricError> {
+    let scf = GeometryScf::new(basis_name, op, rhf_config, df_guess);
+    optimize_rhf(ctx, mol, scf, opt_config, |_, _| Ok((0.0, None)))
+}
+
+/// How [`optimize_rhf`] solves the SCF at every geometry: in the bundled
+/// basis `basis_name` with operator `op` under `rhf_config`, with the fitted
+/// pre-stage on or off (`df_guess`, [`ScfWarmStart::with_df_guess`]).
+#[derive(Clone, Copy)]
+struct GeometryScf<'a> {
+    basis_name: &'a str,
+    op: Operator,
+    rhf_config: &'a RhfConfig,
+    df_guess: bool,
+}
+
+impl<'a> GeometryScf<'a> {
+    fn new(basis_name: &'a str, op: Operator, rhf_config: &'a RhfConfig, df_guess: bool) -> Self {
+        Self {
+            basis_name,
+            op,
+            rhf_config,
+            df_guess,
+        }
+    }
+}
+
+/// The closed-shell optimizer behind [`optimize_geometry_with_scf_correction`]
+/// and [`optimize_geometry_with_df_guess`].
+fn optimize_rhf(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    scf: GeometryScf<'_>,
+    opt_config: &OptimizeConfig,
     mut correction: impl FnMut(&Molecule, &ScfResult) -> Result<(f64, Option<Array2<f64>>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
+    let GeometryScf {
+        basis_name,
+        op,
+        rhf_config,
+        df_guess,
+    } = scf;
     // Geometry task: an unset `ri_j_precision` resolves to f64 (jagged f32
     // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, rhf_config)?;
     let rhf_config = &rhf_config.for_geometry_task();
-    let mut warm = ScfWarmStart::new(opt_config.scf_warm_start);
-    let out = run_bfgs(mol, opt_config, |m| {
+    let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start).with_df_guess(df_guess));
+    let out = run_bfgs(mol, opt_config, Some(&warm), |m| {
         let t = Stage::start("opt-step:eval-total");
-        let (e, g, scf) =
-            compute_energy_gradient_and_result(ctx, m, basis_name, op, rhf_config, &mut warm)?;
+        let (e, g, scf) = compute_energy_gradient_and_result(
+            ctx,
+            m,
+            basis_name,
+            op,
+            rhf_config,
+            &mut warm.borrow_mut(),
+        )?;
         let out = corrected_step(ctx, m, (e, g, &scf), &mut correction);
         t.end();
         out
     });
-    print_warm_start_summary(&warm);
+    print_warm_start_summary(&warm.borrow());
     out
 }
 
@@ -637,13 +709,19 @@ pub fn optimize_geometry_uhf_with_scf_correction(
     // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, uhf_config)?;
     let uhf_config = &uhf_config.for_geometry_task();
-    let mut warm = ScfWarmStart::new(opt_config.scf_warm_start);
-    let out = run_bfgs(mol, opt_config, |m| {
-        let (e, g, scf) =
-            compute_energy_and_gradient_uhf(ctx, m, basis_name, op, uhf_config, &mut warm)?;
+    let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start));
+    let out = run_bfgs(mol, opt_config, Some(&warm), |m| {
+        let (e, g, scf) = compute_energy_and_gradient_uhf(
+            ctx,
+            m,
+            basis_name,
+            op,
+            uhf_config,
+            &mut warm.borrow_mut(),
+        )?;
         corrected_step(ctx, m, (e, g, &scf), &mut correction)
     });
-    print_warm_start_summary(&warm);
+    print_warm_start_summary(&warm.borrow());
     out
 }
 
@@ -686,13 +764,19 @@ pub fn optimize_geometry_rohf_with_scf_correction(
     // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, rohf_config)?;
     let rohf_config = &rohf_config.for_geometry_task();
-    let mut warm = ScfWarmStart::new(opt_config.scf_warm_start);
-    let out = run_bfgs(mol, opt_config, |m| {
-        let (e, g, scf) =
-            compute_energy_and_gradient_rohf(ctx, m, basis_name, op, rohf_config, &mut warm)?;
+    let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start));
+    let out = run_bfgs(mol, opt_config, Some(&warm), |m| {
+        let (e, g, scf) = compute_energy_and_gradient_rohf(
+            ctx,
+            m,
+            basis_name,
+            op,
+            rohf_config,
+            &mut warm.borrow_mut(),
+        )?;
         corrected_step(ctx, m, (e, g, &scf), &mut correction)
     });
-    print_warm_start_summary(&warm);
+    print_warm_start_summary(&warm.borrow());
     out
 }
 
@@ -702,11 +786,21 @@ pub fn optimize_geometry_rohf_with_scf_correction(
 /// differs, which is captured entirely in the closure. A thin wrapper over
 /// [`optimize_coordinates`] that flattens/unflattens the `Molecule` into a
 /// coordinate vector at the boundary.
+///
+/// `warm` is the SCF warm start the closure solves through, when it has one:
+/// its carried orbitals go into the resume file with every state and come
+/// back from it on resume ([`OptPersist::with_warm_start`]).
 fn run_bfgs(
     mol: &Molecule,
     opt_config: &OptimizeConfig,
+    warm: Option<&RefCell<ScfWarmStart>>,
     energy_and_gradient: impl FnMut(&Molecule) -> Result<(f64, Array2<f64>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
+    // Read and check a resume file before the first energy is evaluated.
+    let mut persist = OptPersist::for_molecule(mol, opt_config)?;
+    if let Some(w) = warm {
+        persist = persist.with_warm_start(w);
+    }
     if opt_config.coord_system == CoordSystem::RedundantInternal {
         // Build the coordinate system ONCE, from the starting geometry, and
         // reuse it for every step. Regenerating it mid-run would silently
@@ -722,7 +816,13 @@ fn run_bfgs(
                         coords.connectivity.interfragment_bonds.len()
                     );
                 }
-                return run_bfgs_internal(mol, &coords, opt_config, energy_and_gradient);
+                return run_bfgs_internal(
+                    mol,
+                    &coords,
+                    opt_config,
+                    &mut persist,
+                    energy_and_gradient,
+                );
             }
             Err(e) => {
                 // Falling back is better than failing: the Cartesian path
@@ -737,7 +837,7 @@ fn run_bfgs(
             }
         }
     }
-    run_bfgs_cartesian(mol, opt_config, energy_and_gradient)
+    run_bfgs_cartesian(mol, opt_config, &mut persist, energy_and_gradient)
 }
 
 /// The Cartesian search of [`run_bfgs`]: the seed from
@@ -745,16 +845,12 @@ fn run_bfgs(
 fn run_bfgs_cartesian(
     mol: &Molecule,
     opt_config: &OptimizeConfig,
+    persist: &mut OptPersist,
     mut energy_and_gradient: impl FnMut(&Molecule) -> Result<(f64, Array2<f64>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
     let x0 = flatten_molecule_coords(mol);
     let mol_template = mol.clone();
 
-    // Record every evaluation as it happens. The closure is the only place
-    // that sees them all, and threading a callback through
-    // `optimize_coordinates` would change a signature two callers share for
-    // no gain over this.
-    let mut energy_trace: Vec<f64> = Vec::new();
     let initial = opt_config
         .initial_hessian
         .unwrap_or(DEFAULT_INITIAL_HESSIAN);
@@ -768,11 +864,10 @@ fn run_bfgs_cartesian(
             }
         }
     };
-    let out = bfgs_cartesian(&x0, opt_config, &seed, |x| {
+    let out = bfgs_cartesian(&x0, opt_config, &seed, &mut |_| true, persist, |x| {
         let mut m = mol_template.clone();
         set_molecule_coords(&mut m, x);
         let (e, grad_arr) = energy_and_gradient(&m)?;
-        energy_trace.push(e);
         Ok((e, flatten_gradient(&grad_arr).to_vec()))
     })?;
 
@@ -784,7 +879,7 @@ fn run_bfgs_cartesian(
         energy: out.energy,
         steps: out.steps,
         converged: out.converged,
-        energy_trace,
+        energy_trace: out.energy_trace,
         rejected_steps: out.rejected,
         search: SearchSettings {
             coord_system: CoordSystem::Cartesian,
@@ -1018,32 +1113,110 @@ fn run_bfgs_internal(
     mol: &Molecule,
     coords: &InternalCoords,
     opt_config: &OptimizeConfig,
+    persist: &mut OptPersist,
     mut energy_and_gradient: impl FnMut(&Molecule) -> Result<(f64, Array2<f64>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
     let nq = coords.len();
     let mut current = mol.clone();
-
-    let (mut energy, grad_arr) = energy_and_gradient(&current)?;
-    // Same trace the Cartesian path records -- see `OptimizeResult::energy_trace`.
-    let mut energy_trace: Vec<f64> = vec![energy];
-    let mut grad_cart = flatten_gradient(&grad_arr);
-
-    // Inverse Hessian in internals, seeded from the empirical diagonal. BFGS
-    // updates the INVERSE, so seed with 1/k.
     let initial = opt_config
         .initial_hessian
         .unwrap_or(DEFAULT_INITIAL_HESSIAN);
-    let mut h_inv = internal_inverse_seed(coords, &current, initial)?;
-    // Positive diagonal metric of the fallback step under the ratio rule.
-    let h_seed = h_inv.clone();
+    let restored = persist.take_restored(SearchSpace::Internal, 3 * mol.atoms.len(), nq)?;
 
-    let mut prev_energy = energy;
-    let mut converged = false;
-    let mut step_idx = 0;
-    let mut rejected = 0;
-    let mut fresh_point = true;
+    // Loop state; a resumed run takes it from the file (`OptState`).
+    let mut energy;
+    let mut energy_trace: Vec<f64>;
+    let mut grad_cart;
+    let mut h_inv;
+    let h_seed;
+    let mut prev_energy;
+    let mut step_idx;
+    let mut rejected;
+    let mut fresh_point;
     // Multiplies both the distance and the angular trust radius.
-    let mut trust_scale = 1.0;
+    let mut trust_scale;
+    match restored {
+        Some(s) => {
+            // The seed metric is the one the original run built from the
+            // starting geometry, which the resume identity pins bitwise.
+            h_seed = internal_inverse_seed(coords, &current, initial)?;
+            set_molecule_coords(&mut current, &s.x);
+            energy = s.energy;
+            energy_trace = s.energy_trace;
+            grad_cart = Array1::from_vec(s.grad);
+            h_inv = s.h_inv;
+            prev_energy = s.prev_energy;
+            step_idx = s.step_idx;
+            rejected = s.rejected;
+            fresh_point = s.fresh_point;
+            trust_scale = s.trust;
+        }
+        None => {
+            let (e0, grad_arr) = energy_and_gradient(&current)?;
+            energy = e0;
+            // Same trace the Cartesian path records -- see `OptimizeResult::energy_trace`.
+            energy_trace = vec![energy];
+            grad_cart = flatten_gradient(&grad_arr);
+            persist.evaluated(
+                0,
+                &flatten_molecule_coords(&current),
+                energy,
+                grad_cart.as_slice().expect("gradient is contiguous"),
+                0.0,
+                true,
+            );
+            // Inverse Hessian in internals, seeded from the empirical
+            // diagonal. BFGS updates the INVERSE, so seed with 1/k.
+            h_inv = internal_inverse_seed(coords, &current, initial)?;
+            // Positive diagonal metric of the fallback step under the ratio rule.
+            h_seed = h_inv.clone();
+            prev_energy = energy;
+            step_idx = 0;
+            rejected = 0;
+            fresh_point = true;
+            trust_scale = 1.0;
+        }
+    }
+    let mut converged = false;
+    let save = |current: &Molecule,
+                energy: f64,
+                energy_trace: &[f64],
+                grad_cart: &Array1<f64>,
+                h_inv: &Array2<f64>,
+                (prev_energy, step_idx, rejected, fresh_point, trust_scale): (
+        f64,
+        usize,
+        usize,
+        bool,
+        f64,
+    )| {
+        if !persist.saving() {
+            return Ok(());
+        }
+        persist.save(&OptState {
+            space: SearchSpace::Internal,
+            x: flatten_molecule_coords(current),
+            energy,
+            grad: grad_cart.to_vec(),
+            h_inv: h_inv.clone(),
+            prev_energy,
+            step_idx,
+            rejected,
+            fresh_point,
+            trust: trust_scale,
+            energy_trace: energy_trace.to_vec(),
+        })
+    };
+    if step_idx == 0 {
+        save(
+            &current,
+            energy,
+            &energy_trace,
+            &grad_cart,
+            &h_inv,
+            (prev_energy, step_idx, rejected, fresh_point, trust_scale),
+        )?;
+    }
 
     println!(
         "Redundant internal coordinates: {} primitives ({} bonds, {} angles, {} dihedrals) \
@@ -1132,6 +1305,13 @@ fn run_bfgs_internal(
         let (e_new, grad_arr_new) = energy_and_gradient(&trial)?;
         energy_trace.push(e_new);
         let grad_cart_new = flatten_gradient(&grad_arr_new);
+        let trial_x = flatten_molecule_coords(&trial);
+        let achieved = trial_x
+            .iter()
+            .zip(flatten_molecule_coords(&current))
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt();
 
         let b_new = coords.b_matrix(&trial)?;
         let ginv_new = generalized_inverse(&b_new)?;
@@ -1172,6 +1352,14 @@ fn run_bfgs_internal(
             }
         };
 
+        persist.evaluated(
+            step_idx + 1,
+            &trial_x,
+            e_new,
+            grad_cart_new.as_slice().expect("gradient is contiguous"),
+            achieved,
+            accept,
+        );
         let y = &g_int_new - &g_int;
         let update = guarded_inverse_bfgs_update(&mut h_inv, &s, &y);
         if accept {
@@ -1197,6 +1385,14 @@ fn run_bfgs_internal(
         }
 
         step_idx += 1;
+        save(
+            &current,
+            energy,
+            &energy_trace,
+            &grad_cart,
+            &h_inv,
+            (prev_energy, step_idx, rejected, fresh_point, trust_scale),
+        )?;
     }
 
     Ok(OptimizeResult {
@@ -1580,7 +1776,70 @@ pub(crate) fn optimize_coordinates_seeded(
     seed: &dyn Fn(&[f64]) -> Result<Array2<f64>, FerricError>,
     f: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), FerricError>,
 ) -> Result<(Vec<f64>, f64, usize, bool), FerricError> {
-    let out = bfgs_cartesian(x0, opt_config, seed, f)?;
+    optimize_coordinates_seeded_until(x0, opt_config, seed, &mut |_| true, f)
+}
+
+/// [`optimize_coordinates`] with one more convergence condition and an optional
+/// diagonal initial inverse Hessian.
+///
+/// `also_converged(x)` is asked at a freshly accepted point `x` only after the
+/// energy, `g_max` and `g_rms` tests of `opt_config` all passed, and the run
+/// stops only when it also returns `true`. It is how a caller whose surface
+/// carries a quantity the flat gradient does not (the periodic cell relaxation
+/// follows its stress in GPa) adds that test without a second optimizer.
+/// `inverse_hessian_diag` is the diagonal of the initial inverse Hessian (and of
+/// the reset on a degenerate update pair): the coordinates of one kind may have a
+/// curvature far from 1 Hartree/Bohr^2 (a cell coordinate of a solid is
+/// two orders softer than an atom's); `None` is the identity. With `None` and
+/// `|_| true` this IS [`optimize_coordinates`], bit for bit (the extra call is
+/// the last operand of a short-circuit `&&`).
+///
+/// # Errors
+///
+/// As [`optimize_coordinates`]; also a diagonal of the wrong length or with a
+/// non-finite or non-positive entry.
+pub fn optimize_coordinates_until(
+    x0: &[f64],
+    opt_config: &OptimizeConfig,
+    inverse_hessian_diag: Option<&[f64]>,
+    also_converged: &mut dyn FnMut(&[f64]) -> bool,
+    f: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), FerricError>,
+) -> Result<(Vec<f64>, f64, usize, bool), FerricError> {
+    if opt_config.initial_hessian == Some(InitialHessian::Lindh) {
+        return Err(FerricError::General(
+            "initial_hessian = \"lindh\" needs a molecule; this optimizer (periodic \
+             cells) has none, so only \"simple\" is available"
+                .to_string(),
+        ));
+    }
+    if let Some(d) = inverse_hessian_diag {
+        if d.len() != x0.len() || d.iter().any(|v| !(v.is_finite() && *v > 0.0)) {
+            return Err(FerricError::General(format!(
+                "optimize_coordinates_until: the inverse-Hessian diagonal must have {} \
+                 finite positive entries",
+                x0.len()
+            )));
+        }
+    }
+    let diag = inverse_hessian_diag.map(<[f64]>::to_vec);
+    let seed = move |x: &[f64]| -> Result<Array2<f64>, FerricError> {
+        Ok(match &diag {
+            Some(d) => Array2::from_diag(&Array1::from_vec(d.clone())),
+            None => Array2::eye(x.len()),
+        })
+    };
+    optimize_coordinates_seeded_until(x0, opt_config, &seed, also_converged, f)
+}
+
+fn optimize_coordinates_seeded_until(
+    x0: &[f64],
+    opt_config: &OptimizeConfig,
+    seed: &dyn Fn(&[f64]) -> Result<Array2<f64>, FerricError>,
+    also_converged: &mut dyn FnMut(&[f64]) -> bool,
+    f: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), FerricError>,
+) -> Result<(Vec<f64>, f64, usize, bool), FerricError> {
+    let mut persist = OptPersist::records_only();
+    let out = bfgs_cartesian(x0, opt_config, seed, also_converged, &mut persist, f)?;
     if out.rejected > 0 {
         println!("{} step(s) rejected by the trust-radius rule", out.rejected);
     }
@@ -1594,6 +1853,8 @@ struct CartesianOutcome {
     steps: usize,
     converged: bool,
     rejected: usize,
+    /// Every evaluated energy, in order ([`OptimizeResult::energy_trace`]).
+    energy_trace: Vec<f64>,
 }
 
 /// Print one row of the step table.
@@ -1629,24 +1890,101 @@ fn bfgs_cartesian(
     x0: &[f64],
     opt_config: &OptimizeConfig,
     seed: &dyn Fn(&[f64]) -> Result<Array2<f64>, FerricError>,
+    also_converged: &mut dyn FnMut(&[f64]) -> bool,
+    persist: &mut OptPersist,
     mut f: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), FerricError>,
 ) -> Result<CartesianOutcome, FerricError> {
     let n_coord = x0.len();
-    let mut x = Array1::from_vec(x0.to_vec());
+    let restored = persist.take_restored(SearchSpace::Cartesian, n_coord, n_coord)?;
 
-    // Initial energy and gradient
-    let (mut energy, grad0) = f(x.as_slice().expect("x is contiguous"))?;
-    let mut grad = Array1::from_vec(grad0);
-
-    // Approximate inverse Hessian
-    let mut h = seed(x0)?;
-
-    let mut prev_energy = energy;
+    // Loop state; a resumed run takes it from the file (`OptState`).
+    let mut x;
+    let mut energy;
+    let mut grad;
+    let mut h;
+    let mut prev_energy;
+    let mut step_idx;
+    let mut rejected;
+    let mut fresh_point;
+    let mut radius;
+    let mut energy_trace: Vec<f64>;
+    match restored {
+        Some(s) => {
+            x = Array1::from_vec(s.x);
+            energy = s.energy;
+            grad = Array1::from_vec(s.grad);
+            h = s.h_inv;
+            prev_energy = s.prev_energy;
+            step_idx = s.step_idx;
+            rejected = s.rejected;
+            fresh_point = s.fresh_point;
+            radius = s.trust;
+            energy_trace = s.energy_trace;
+        }
+        None => {
+            x = Array1::from_vec(x0.to_vec());
+            // Initial energy and gradient
+            let (e0, grad0) = f(x.as_slice().expect("x is contiguous"))?;
+            energy = e0;
+            grad = Array1::from_vec(grad0);
+            energy_trace = vec![energy];
+            persist.evaluated(
+                0,
+                x.as_slice().expect("x is contiguous"),
+                energy,
+                grad.as_slice().expect("gradient is contiguous"),
+                0.0,
+                true,
+            );
+            // Approximate inverse Hessian
+            h = seed(x0)?;
+            prev_energy = energy;
+            step_idx = 0;
+            rejected = 0;
+            fresh_point = true;
+            radius = opt_config.trust_radius;
+        }
+    }
     let mut converged = false;
-    let mut step_idx = 0;
-    let mut rejected = 0;
-    let mut fresh_point = true;
-    let mut radius = opt_config.trust_radius;
+    let save = |x: &Array1<f64>,
+                energy: f64,
+                grad: &Array1<f64>,
+                h: &Array2<f64>,
+                energy_trace: &[f64],
+                (prev_energy, step_idx, rejected, fresh_point, radius): (
+        f64,
+        usize,
+        usize,
+        bool,
+        f64,
+    )| {
+        if !persist.saving() {
+            return Ok(());
+        }
+        persist.save(&OptState {
+            space: SearchSpace::Cartesian,
+            x: x.to_vec(),
+            energy,
+            grad: grad.to_vec(),
+            h_inv: h.clone(),
+            prev_energy,
+            step_idx,
+            rejected,
+            fresh_point,
+            trust: radius,
+            energy_trace: energy_trace.to_vec(),
+        })
+    };
+    if step_idx == 0 {
+        save(
+            &x,
+            energy,
+            &grad,
+            &h,
+            &energy_trace,
+            (prev_energy, step_idx, rejected, fresh_point, radius),
+        )?;
+    }
     let r_min = TRUST_SCALE_MIN * opt_config.trust_radius;
     let r_max = CARTESIAN_TRUST_SCALE_MAX * opt_config.trust_radius;
 
@@ -1663,6 +2001,7 @@ fn bfgs_cartesian(
                 && e_diff < opt_config.e_conv
                 && g_max < opt_config.g_max_thresh
                 && g_rms < opt_config.g_rms_thresh
+                && also_converged(x.as_slice().expect("x is contiguous"))
             {
                 converged = true;
                 break;
@@ -1681,6 +2020,7 @@ fn bfgs_cartesian(
 
         let x_trial = &x + &step;
         let (e_new, grad_new) = f(x_trial.as_slice().expect("x is contiguous"))?;
+        energy_trace.push(e_new);
         let grad_new = Array1::from_vec(grad_new);
 
         let accept = match opt_config.trust_update {
@@ -1696,6 +2036,15 @@ fn bfgs_cartesian(
                 acc
             }
         };
+
+        persist.evaluated(
+            step_idx + 1,
+            x_trial.as_slice().expect("x is contiguous"),
+            e_new,
+            grad_new.as_slice().expect("gradient is contiguous"),
+            alpha * p_norm,
+            accept,
+        );
 
         // BFGS update for H, with the pair of this step whether or not it is
         // kept: the curvature it measured is real either way.
@@ -1721,6 +2070,14 @@ fn bfgs_cartesian(
         }
 
         step_idx += 1;
+        save(
+            &x,
+            energy,
+            &grad,
+            &h,
+            &energy_trace,
+            (prev_energy, step_idx, rejected, fresh_point, radius),
+        )?;
     }
 
     Ok(CartesianOutcome {
@@ -1729,6 +2086,7 @@ fn bfgs_cartesian(
         steps: step_idx,
         converged,
         rejected,
+        energy_trace,
     })
 }
 
@@ -1760,7 +2118,7 @@ pub fn optimize_geometry_with_energy_gradient(
     opt_config: &OptimizeConfig,
     energy_and_gradient: impl FnMut(&Molecule) -> Result<(f64, Array2<f64>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
-    run_bfgs(mol, opt_config, energy_and_gradient)
+    run_bfgs(mol, opt_config, None, energy_and_gradient)
 }
 
 /// Closed-shell SCF energy, its nuclear gradient, and the converged SCF
@@ -1773,28 +2131,14 @@ pub(crate) fn compute_energy_gradient_and_result(
     rhf_config: &RhfConfig,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>, ScfResult), FerricError> {
-    let t = Stage::start("opt-step:basis+prep");
-    let bs = ferric_core::basis::bundled(basis_name)?;
-    let prep = PreparedBasis::new(mol, &bs)?;
-    t.end();
-    // Honour `[scf] screening` here too: geometry optimization rebuilds the
-    // bound at every step, and a step that silently dropped back to plain
-    // Schwarz would make the optimizer's energies inconsistent with a
-    // single-point run at the same geometry. `ScreeningKind::Schwarz` (the
-    // default) delegates verbatim to `compute`, so this is byte-identical
-    // unless CSB was explicitly selected.
-    //
-    // SCOPE: this governs the SCF only. `gradient.rs` carries its OWN inline
-    // `bounds.q[(s1,s2)] * bounds.q[(s3,s4)]` screen that does not consult
-    // `csb_m`, so the GRADIENT stays on plain Schwarz regardless. That is
-    // sound (plain Schwarz is still a rigorous bound, just looser) and is
-    // recorded as a known gap rather than silently assumed to be covered.
-    let t = Stage::start("opt-step:schwarz");
-    let bounds = SchwarzBounds::compute_for_screening(op, &prep, rhf_config.screening)?;
-    t.end();
     // Fail before the SCF if the exchange will come from a COSX setup whose
     // gradient is refused (pruned grid, or overlap fit with a KS functional) — not after it.
-    crate::gradient::preflight_cosx_restricted(rhf_config)?;
+    let (bs, prep, bounds) = step_setup(
+        ctx,
+        (mol, basis_name, op),
+        rhf_config,
+        crate::gradient::preflight_cosx_restricted,
+    )?;
     // A fresh hand-off per evaluation: the SCF keeps its raw RI-JK tensor for
     // the gradient below, which takes and drops it (`crate::raw_handoff`).
     let rhf_config =
@@ -1826,22 +2170,12 @@ pub(crate) fn compute_energy_and_gradient_uhf(
     // RSH/meta-GGA + VV10) and is FD- and PySCF-validated by
     // tests/uks_gradient.rs, tests/uks_gradient_rsh.rs and
     // tests/dft_gradient_mgga.rs.
-    let bs = ferric_core::basis::bundled(basis_name)?;
-    let prep = PreparedBasis::new(mol, &bs)?;
-    // Honour `[scf] screening` here too: geometry optimization rebuilds the
-    // bound at every step, and a step that silently dropped back to plain
-    // Schwarz would make the optimizer's energies inconsistent with a
-    // single-point run at the same geometry. `ScreeningKind::Schwarz` (the
-    // default) delegates verbatim to `compute`, so this is byte-identical
-    // unless CSB was explicitly selected.
-    //
-    // SCOPE: this governs the SCF only. `gradient.rs` carries its OWN inline
-    // `bounds.q[(s1,s2)] * bounds.q[(s3,s4)]` screen that does not consult
-    // `csb_m`, so the GRADIENT stays on plain Schwarz regardless. That is
-    // sound (plain Schwarz is still a rigorous bound, just looser) and is
-    // recorded as a known gap rather than silently assumed to be covered.
-    let bounds = SchwarzBounds::compute_for_screening(op, &prep, uhf_config.screening)?;
-    crate::gradient::preflight_cosx_unrestricted(uhf_config)?;
+    let (bs, prep, bounds) = step_setup(
+        ctx,
+        (mol, basis_name, op),
+        uhf_config,
+        crate::gradient::preflight_cosx_unrestricted,
+    )?;
     // A fresh hand-off per evaluation: the SCF keeps its raw RI-JK tensor for
     // the gradient below, which takes and drops it (`crate::raw_handoff`).
     let uhf_config =
@@ -1866,25 +2200,15 @@ pub(crate) fn compute_energy_and_gradient_rohf(
     // run to `ks_gradient_roks` (FD-validated by tests/roks_gradient.rs,
     // LDA/PBE/B3LYP/wB97X-V), or to their COSX forms when the SCF built its
     // exchange with COSX. Same shape as the UHF path above.
-    let bs = ferric_core::basis::bundled(basis_name)?;
-    let prep = PreparedBasis::new(mol, &bs)?;
-    // Honour `[scf] screening` here too: geometry optimization rebuilds the
-    // bound at every step, and a step that silently dropped back to plain
-    // Schwarz would make the optimizer's energies inconsistent with a
-    // single-point run at the same geometry. `ScreeningKind::Schwarz` (the
-    // default) delegates verbatim to `compute`, so this is byte-identical
-    // unless CSB was explicitly selected.
-    //
-    // SCOPE: this governs the SCF only. `gradient.rs` carries its OWN inline
-    // `bounds.q[(s1,s2)] * bounds.q[(s3,s4)]` screen that does not consult
-    // `csb_m`, so the GRADIENT stays on plain Schwarz regardless. That is
-    // sound (plain Schwarz is still a rigorous bound, just looser) and is
-    // recorded as a known gap rather than silently assumed to be covered.
-    let bounds = SchwarzBounds::compute_for_screening(op, &prep, rohf_config.screening)?;
     // A COSX setup whose ROHF/ROKS gradient is not implemented (the overlap
     // fit) is refused BEFORE the SCF; the gradient differentiates the
     // exchange the SCF actually built.
-    crate::gradient::preflight_cosx_restricted_open(rohf_config)?;
+    let (bs, prep, bounds) = step_setup(
+        ctx,
+        (mol, basis_name, op),
+        rohf_config,
+        crate::gradient::preflight_cosx_restricted_open,
+    )?;
     // A fresh hand-off per evaluation: the SCF keeps its raw RI-JK tensor for
     // the gradient below, which takes and drops it (`crate::raw_handoff`).
     let rohf_config = &crate::raw_handoff::with_fresh_handoff(
@@ -1904,6 +2228,47 @@ pub(crate) fn compute_energy_and_gradient_rohf(
         ),
     )?;
     Ok((res.energy, grad, res))
+}
+
+/// A geometry step's set-up before its SCF: the basis, its preparation, the
+/// screening bound and the COSX `preflight`, shared by the RHF, UHF and ROHF
+/// steps.
+///
+/// They run on each rank alone and can fail on one (the bound's integrals
+/// and allocations are rank-local), while the SCF that follows opens with
+/// collectives, so the outcome is agreed first
+/// ([`crate::rank_agree::stage::GEOMETRY_SETUP`]): a rank whose set-up
+/// failed must not leave the others in the SCF. A no-op vote on one rank.
+fn step_setup(
+    ctx: &ParallelContext,
+    (mol, basis_name, op): (&Molecule, &str, Operator),
+    config: &RhfConfig,
+    preflight: fn(&RhfConfig) -> Result<(), FerricError>,
+) -> Result<(ferric_core::basis::BasisSet, PreparedBasis, SchwarzBounds), FerricError> {
+    let setup = (|| {
+        let t = Stage::start("opt-step:basis+prep");
+        let bs = ferric_core::basis::bundled(basis_name)?;
+        let prep = PreparedBasis::new(mol, &bs)?;
+        t.end();
+        // Honour `[scf] screening` here too: geometry optimization rebuilds the
+        // bound at every step, and a step that silently dropped back to plain
+        // Schwarz would make the optimizer's energies inconsistent with a
+        // single-point run at the same geometry. `ScreeningKind::Schwarz` (the
+        // default) delegates verbatim to `compute`, so this is byte-identical
+        // unless CSB was explicitly selected.
+        //
+        // SCOPE: this governs the SCF only. `gradient.rs` carries its OWN inline
+        // `bounds.q[(s1,s2)] * bounds.q[(s3,s4)]` screen that does not consult
+        // `csb_m`, so the GRADIENT stays on plain Schwarz regardless. That is
+        // sound (plain Schwarz is still a rigorous bound, just looser) and is
+        // recorded as a known gap rather than silently assumed to be covered.
+        let t = Stage::start("opt-step:schwarz");
+        let bounds = SchwarzBounds::compute_for_screening(op, &prep, config.screening)?;
+        t.end();
+        preflight(config)?;
+        Ok((bs, prep, bounds))
+    })();
+    crate::rank_agree::agree_ok(ctx, setup, crate::rank_agree::stage::GEOMETRY_SETUP)
 }
 
 /// The gradient rank 0 computed ([`crate::driver::hold_root_state`]): each
@@ -2385,6 +2750,88 @@ mod tests {
         );
     }
 
+    /// `optimize_coordinates_until` with an always-true predicate is
+    /// `optimize_coordinates` bit for bit (same trace, same result), and a
+    /// predicate that refuses keeps the search going past the standard tests
+    /// until it accepts; it is only asked once those tests pass.
+    #[test]
+    fn extra_convergence_predicate_is_inert_when_true_and_binding_when_false() {
+        let quad = |x: &[f64]| -> Result<(f64, Vec<f64>), FerricError> {
+            let e = 0.5 * (x[0] * x[0] + 3.0 * x[1] * x[1]);
+            Ok((e, vec![x[0], 3.0 * x[1]]))
+        };
+        let cfg = OptimizeConfig {
+            trust_update: TrustUpdate::Fixed,
+            ..Default::default()
+        };
+        let x0 = [1.3, -0.7];
+        let (mut t_plain, mut t_until) = (Vec::new(), Vec::new());
+        let plain = optimize_coordinates(&x0, &cfg, |x| {
+            let r = quad(x)?;
+            t_plain.push((x.to_vec(), r.0));
+            Ok(r)
+        })
+        .expect("plain");
+        let until = optimize_coordinates_until(&x0, &cfg, None, &mut |_| true, |x| {
+            let r = quad(x)?;
+            t_until.push((x.to_vec(), r.0));
+            Ok(r)
+        })
+        .expect("until");
+        assert_eq!(plain.0, until.0);
+        assert_eq!((plain.1, plain.2, plain.3), (until.1, until.2, until.3));
+        assert_eq!(t_plain, t_until, "the evaluated points are identical");
+        assert!(plain.3, "the plain run converges");
+
+        // A predicate that refuses the first three times it is asked keeps the
+        // search going past the standard tests; it is asked only at points that
+        // already pass them.
+        let mut asks = 0;
+        let mut asked_at_loose = 0;
+        let late = optimize_coordinates_until(
+            &x0,
+            &cfg,
+            None,
+            &mut |x| {
+                let g_max = x[0].abs().max(3.0 * x[1].abs());
+                if g_max >= cfg.g_max_thresh {
+                    asked_at_loose += 1;
+                }
+                asks += 1;
+                asks > 3
+            },
+            quad,
+        )
+        .expect("late");
+        assert_eq!(asked_at_loose, 0, "asked before the standard tests passed");
+        assert!(late.3, "converges once the predicate accepts");
+        assert_eq!(asks, 4, "asked exactly until it accepted");
+        assert!(late.2 > plain.2, "{} vs {}", late.2, plain.2);
+
+        // The exact inverse Hessian diag(1, 1/3) of the quadratic as the seed
+        // is a Newton step: converged in fewer steps than the identity seed,
+        // and a malformed diagonal is refused.
+        let fast_cfg = OptimizeConfig {
+            trust_radius: 10.0,
+            ..cfg.clone()
+        };
+        let seeded = optimize_coordinates_until(
+            &x0,
+            &fast_cfg,
+            Some(&[1.0, 1.0 / 3.0]),
+            &mut |_| true,
+            quad,
+        )
+        .expect("seeded");
+        assert!(seeded.3 && seeded.2 <= 2, "{} steps", seeded.2);
+        for bad in [&[1.0][..], &[1.0, 0.0][..], &[1.0, f64::NAN][..]] {
+            let e = optimize_coordinates_until(&x0, &cfg, Some(bad), &mut |_| true, quad)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("inverse-Hessian diagonal"), "{e}");
+        }
+    }
+
     /// The guard itself: a positive-definite `H` with a `y.s < 0` pair is left
     /// unchanged (the update it would replace makes `y^T H' y = y.s < 0`), and
     /// a `y.s > 0` pair gets exactly the textbook inverse update, bit for bit.
@@ -2687,21 +3134,20 @@ mod tests {
 
     /// One optimization with the warm start on or off, keeping the
     /// per-evaluation warm-start records (the public drivers print them).
-    fn optimize_recorded(
+    fn optimize_recorded_with(
         mol: &Molecule,
         basis: &str,
         cfg: &RhfConfig,
         spin: crate::result::Spin,
-        warm_on: bool,
+        mut warm: ScfWarmStart,
     ) -> (OptimizeResult, Vec<crate::warm_start::WarmStartRecord>) {
         let ctx = ParallelContext::default();
         let op = Operator::coulomb();
         let opt = OptimizeConfig {
-            scf_warm_start: warm_on,
+            scf_warm_start: warm.enabled(),
             ..Default::default()
         };
-        let mut warm = ScfWarmStart::new(warm_on);
-        let r = run_bfgs(mol, &opt, |m| {
+        let r = run_bfgs(mol, &opt, None, |m| {
             let (e, g, _) = match spin {
                 crate::result::Spin::Restricted => {
                     compute_energy_gradient_and_result(&ctx, m, basis, op, cfg, &mut warm)?
@@ -2736,8 +3182,11 @@ mod tests {
         spin: crate::result::Spin,
     ) {
         let mol = Molecule::parse_xyz(xyz, 0, mult).unwrap();
-        let (rw, recw) = optimize_recorded(&mol, basis, &cfg, spin, true);
-        let (rc, recc) = optimize_recorded(&mol, basis, &cfg, spin, false);
+        // Both without the cold DF pre-stage: this compares the warm guess
+        // with the MINAO guess it replaces.
+        let carrier = |on: bool| ScfWarmStart::new(on).with_df_guess(false);
+        let (rw, recw) = optimize_recorded_with(&mol, basis, &cfg, spin, carrier(true));
+        let (rc, recc) = optimize_recorded_with(&mol, basis, &cfg, spin, carrier(false));
         let it = |r: &[crate::warm_start::WarmStartRecord]| -> Vec<usize> {
             r.iter()
                 .map(|x| x.iterations + x.wasted_iterations)
@@ -2776,6 +3225,96 @@ mod tests {
     }
 
     const DISTORTED_WATER: &str = "3\nH2O\nO 0 0 0\nH 0 0.9 0\nH 0 -0.3 0.85\n";
+
+    /// Item 1 of the 2026-12-05 geometry audit: in an exact-J/K
+    /// optimization the cold first geometry takes the DF-guess pre-stage, as
+    /// a single-point run does, every warm geometry a fitted stage started
+    /// from the carried orbitals, and nothing else about the search changes.
+    ///
+    /// If a stage did not run, its `df_iterations` is 0 and the exact stage
+    /// needs as many iterations as without it; if it changed the fixed
+    /// point, the energies or the path would move. The SCF is tightened so
+    /// that the two runs' residual difference is far below the bars: each
+    /// exit is within `density_conv` = 1e-10 of the fixed point, so the
+    /// energy (second order) agrees to ~1e-18 and the gradient (first order)
+    /// to ~1e-9 Ha/Bohr, which moves a BFGS step by ~1e-9 Bohr.
+    #[test]
+    fn every_geometry_takes_the_fitted_stage_and_the_path_is_unchanged() {
+        let mol = Molecule::parse_xyz(DISTORTED_WATER, 0, 1).unwrap();
+        let cfg = RhfConfig::default()
+            .with_energy_conv(1e-12)
+            .with_density_conv(1e-10);
+        let spin = crate::result::Spin::Restricted;
+        let (on, rec_on) =
+            optimize_recorded_with(&mol, "cc-pvdz", &cfg, spin, ScfWarmStart::new(true));
+        let (off, rec_off) = optimize_recorded_with(
+            &mol,
+            "cc-pvdz",
+            &cfg,
+            spin,
+            ScfWarmStart::new(true).with_df_guess(false),
+        );
+        let first =
+            |r: &[crate::warm_start::WarmStartRecord]| (r[0].df_iterations, r[0].iterations);
+        eprintln!(
+            "first geometry (DF, exact) iterations: pre-stage {:?}, without {:?}",
+            first(&rec_on),
+            first(&rec_off)
+        );
+        assert!(rec_on[0].df_iterations > 0, "the pre-stage did not run");
+        assert_eq!(rec_off[0].df_iterations, 0);
+        assert!(
+            rec_on[0].iterations < rec_off[0].iterations,
+            "the pre-stage saved no exact iterations"
+        );
+        // Warm geometries: the fitted stage starts from the carried orbitals
+        // and replaces exact iterations.
+        assert!(rec_on[1..]
+            .iter()
+            .all(|r| r.cold.is_none() && r.df_iterations > 0));
+        assert!(rec_off[1..]
+            .iter()
+            .all(|r| r.cold.is_none() && r.df_iterations == 0));
+        let exact = |r: &[crate::warm_start::WarmStartRecord]| -> usize {
+            r[1..].iter().map(|x| x.iterations).sum()
+        };
+        eprintln!(
+            "warm geometries' exact iterations: fitted stage {:?}, without {:?}",
+            rec_on[1..]
+                .iter()
+                .map(|r| (r.df_iterations, r.iterations))
+                .collect::<Vec<_>>(),
+            rec_off[1..]
+                .iter()
+                .map(|r| r.iterations)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            exact(&rec_on) < exact(&rec_off),
+            "the warm fitted stage saved no exact iterations"
+        );
+        assert!(on.converged && off.converged);
+        assert_eq!(
+            (on.steps, on.rejected_steps),
+            (off.steps, off.rejected_steps)
+        );
+        assert_eq!(on.energy_trace.len(), off.energy_trace.len());
+        let de = on
+            .energy_trace
+            .iter()
+            .zip(&off.energy_trace)
+            .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+        let dx = on
+            .mol
+            .atoms
+            .iter()
+            .zip(&off.mol.atoms)
+            .flat_map(|(a, b)| [a.x - b.x, a.y - b.y, a.zpos - b.zpos])
+            .fold(0.0f64, |m, d| m.max(d.abs()));
+        eprintln!("max |dE| over the trace {de:.2e} Ha, final max |dx| {dx:.2e} Bohr");
+        assert!(de <= 1e-10, "|dE| {de:e}");
+        assert!(dx <= 1e-8, "|dx| {dx:e}");
+    }
 
     #[test]
     fn warm_start_rhf_optimization_matches_cold() {

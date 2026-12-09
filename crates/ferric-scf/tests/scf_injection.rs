@@ -112,6 +112,18 @@ fn injectable_config() -> RhfConfig {
     RhfConfig::default().with_guess(ferric_scf::options::Guess::Core)
 }
 
+/// [`injectable_config`] with a density threshold below the incremental
+/// gate (`INCREMENTAL_DENSITY_CONV_FACTOR * integral_thresh`), so the
+/// molecular LinK route rebuilds K from the full density every iteration.
+/// By default it accumulates K from the density change, which an injected
+/// builder is never asked to do; the two then agree to rounding only.
+fn full_build_config() -> RhfConfig {
+    let cfg = injectable_config();
+    let density_conv =
+        0.5 * ferric_scf::direct_jk::INCREMENTAL_DENSITY_CONV_FACTOR * cfg.integral_thresh;
+    cfg.with_density_conv(density_conv)
+}
+
 fn assert_bitwise(label: &str, a: &ScfResult, b: &ScfResult) {
     assert!(a.converged && b.converged, "{label}: both must converge");
     assert_eq!(
@@ -136,11 +148,11 @@ fn assert_bitwise(label: &str, a: &ScfResult, b: &ScfResult) {
 #[test]
 fn injected_molecular_link_pair_reproduces_solve_rhf_bitwise() {
     let su = setup("cc-pvdz");
-    let cfg = injectable_config();
+    let cfg = full_build_config();
     let budget = resolve_three_index_budget(cfg.three_index_budget_bytes);
 
     // Reference: molecular solve_rhf through the pluggable-K arm (DirectJ + LinkK).
-    let ref_cfg = injectable_config().with_k_builder(ferric_scf::options::KBuilderKind::Link);
+    let ref_cfg = full_build_config().with_k_builder(ferric_scf::options::KBuilderKind::Link);
     let reference =
         solve_rhf(&su.ctx, &su.mol, &su.prep, su.op, &su.bounds, &ref_cfg).expect("reference");
 
@@ -149,6 +161,10 @@ fn injected_molecular_link_pair_reproduces_solve_rhf_bitwise() {
     let link_schwarz =
         SchwarzBounds::compute_for_screening(su.op, &su.prep, ScreeningKind::default())
             .expect("link schwarz");
+    // LinK follows the SCF's contraction-rotation request (set on the
+    // caller's bounds by the reference solve above), as solve_rhf's own
+    // LinK bound does.
+    link_schwarz.gc.copy_request_from(&su.bounds.gc);
     let link_bound = LinkBound::SchwarzRef(&link_schwarz);
     let (s, h, vnn) = molecular_one_electron(&su);
     let inj = PeriodicInjection {
@@ -575,9 +591,9 @@ fn assert_bitwise_uhf(label: &str, a: &ScfResult, b: &ScfResult) {
 #[test]
 fn injected_molecular_link_pair_reproduces_solve_uhf_bitwise() {
     let su = uhf_setup();
-    let cfg = injectable_config();
+    let cfg = full_build_config();
     let budget = resolve_three_index_budget(cfg.three_index_budget_bytes);
-    let ref_cfg = injectable_config().with_k_builder(ferric_scf::options::KBuilderKind::Link);
+    let ref_cfg = full_build_config().with_k_builder(ferric_scf::options::KBuilderKind::Link);
     let reference =
         solve_uhf(&su.ctx, &su.mol, &su.prep, &su.bounds, &ref_cfg).expect("reference UHF");
     // solve_uhf builds LinkK on LinkBound::SchwarzRef(bounds) with bounds.op.
@@ -887,9 +903,9 @@ fn assert_bitwise_rohf(label: &str, a: &ScfResult, b: &ScfResult) {
 #[test]
 fn injected_molecular_link_pair_reproduces_solve_rohf_bitwise() {
     let su = uhf_setup();
-    let cfg = injectable_config();
+    let cfg = full_build_config();
     let budget = resolve_three_index_budget(cfg.three_index_budget_bytes);
-    let ref_cfg = injectable_config().with_k_builder(ferric_scf::options::KBuilderKind::Link);
+    let ref_cfg = full_build_config().with_k_builder(ferric_scf::options::KBuilderKind::Link);
     let reference = solve_rohf(&su.ctx, &su.mol, &su.prep, su.op, &su.bounds, &ref_cfg)
         .expect("reference ROHF");
     let link_bound = LinkBound::SchwarzRef(&su.bounds);

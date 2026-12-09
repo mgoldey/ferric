@@ -74,22 +74,35 @@ The particle–particle ladder Σ<sub>cd</sub> W<sub>abcd</sub> τ<sub>ij</sub><
 of closed-shell CCSD can be evaluated two ways, chosen by `[cc] ladder`
 (Python `run_ccsd(ladder=)` / `run_ccsd_t(ladder=)`):
 
-- **`dense`** holds the (ac|bd) block in core (one n<sub>v</sub>⁴ buffer, two
-  during setup) and contracts the t1 terms of W<sub>abcd</sub> with τ
-  separately, so W<sub>abcd</sub> is never formed.
+- **`dense`** holds the packed (ac|bd) rows in core:
+  ½·n<sub>v</sub>³(n<sub>v</sub>+1) numbers, about half an n<sub>v</sub>⁴
+  buffer (254 MB at n<sub>v</sub> = 89). Setup builds them from the RI
+  3-index tensors one virtual index a at a time, so no n<sub>v</sub>⁴ buffer
+  exists at any point. The t1 terms of W<sub>abcd</sub> are contracted with
+  τ separately, so W<sub>abcd</sub> is never formed.
 - **`ri`** holds neither the (ab|cd) block nor W<sub>abcd</sub>. It rebuilds
-  the (ac|bd) entries from the RI 3-index tensors every iteration in
-  a<sub>blk</sub>·n<sub>v</sub>³ panels: at most one n<sub>v</sub>⁴-sized
-  panel at full width (dense holds two n<sub>v</sub>⁴ buffers at its peak),
-  and narrower panels when the budget requires. It is the same algebra over
-  the same tensors, so it is exact: on water/cc-pVDZ |ΔE| and
-  max|Δt| are ≲ 3e-17 (round-off), and the alkane energies below agree to
-  all 10 printed digits.
+  the packed rows of W<sub>abcd</sub> from the RI 3-index tensors every
+  iteration, in panels of at most a<sub>blk</sub>·n<sub>v</sub>³ numbers
+  (pairs b ≥ a only, so a full-width panel is about the size of the dense
+  block), narrower when the budget requires. Its other buffers are the
+  t1-dressed 3-index factors, 2·N<sub>aux</sub>·n<sub>v</sub>² numbers. It is
+  the same algebra over the same tensors, so it is exact: on water/aug-cc-pVDZ
+  and propane/cc-pVDZ both routes match the unpacked contraction to
+  |ΔE| ≤ 8e-17 Ha and max|Δt| ≤ 1.4e-17 with the same iteration count
+  (`ferric-cc/tests/cs_ccsd_packed_ladder.rs`), and the butane energies
+  below agree to all 10 printed digits.
 - **`auto`** (the default) runs `dense` whenever its memory plan fits the
   budget and `ri` otherwise, so it is never refused where `ri` would run.
   When it falls back to `ri` it says so on stderr. The route taken is
   printed (`ladder = dense (auto)`), logged, and returned
   (`CcResult::ladder_route`; Python `CcResult.ladder_route`).
+
+Both routes contract over packed pairs. Because τ<sub>ij</sub><sup>cd</sup> =
+τ<sub>ji</sub><sup>dc</sup> and W<sub>abcd</sub> = W<sub>badc</sub>, the
+ladder splits into one GEMM over the pairs a ≤ b, c ≤ d, i ≤ j that are
+symmetric under the swaps and one over the antisymmetric pairs a < b, c < d,
+i < j, about a quarter of the unpacked n<sub>o</sub>²n<sub>v</sub>⁴ cost
+(derivation in the book, chapter 16, closed-shell CCSD).
 
 **Reproducibility.** Under `auto`, a closed-shell CCSD job whose dense plan
 exceeds the memory budget runs on the RI ladder instead of being refused.
@@ -99,33 +112,52 @@ can take different routes on the same input from one run to the next. The
 energies agree to round-off either way; the time does not. Set `ladder`
 explicitly, or fix the budget, for reproducible timings.
 
-Measured 2026-10-26, alkane/cc-pVDZ (cc-pvdz-ri), `OPENBLAS_NUM_THREADS=1`,
-`RAYON_NUM_THREADS=4`, routes interleaved one per process, load average 3–6
-from other jobs (`benchmarks/harness/examples/ri_ccsd_memory.rs`). RI ran at
-full block width (a<sub>blk</sub> = n<sub>v</sub>, the default-budget
-choice). Per-iteration time is (time for k iterations − setup time) / k,
-repeated 4× per route for water, 3× for C3H8 and 2× for C4H10/C5H12;
-ratios are of the medians. Peak RSS is one converged run per route.
+Measured 2026-12-06, butane/cc-pVDZ (n<sub>v</sub> = 89, cc-pvdz-ri,
+12 CCSD iterations), `RAYON_NUM_THREADS=6`, `OPENBLAS_NUM_THREADS=1`,
+`FERRIC_TIMING=1`, CLI, three runs per route interleaved, under the box
+lease (no cargo build running). RI ran at full block width (a<sub>blk</sub> =
+n<sub>v</sub>, the default-budget choice). Medians, with the range of the
+three runs; "CCSD" is the sum of the timed CCSD phases (setup and
+iterations), wall time includes the RHF.
 
-| System | n<sub>v</sub> | Per iteration, dense | Per iteration, RI | RI / dense | Peak RSS, dense | Peak RSS, RI |
-|---|---|---|---|---|---|---|
-| water | 19 | 7.8 ms | 8.3 ms | 1.06 | — | — |
-| C3H8 | 69 | 1.27 s | 1.64 s | 1.30 | 1.50 GB | 0.70 GB |
-| C4H10 | 89 | 3.2–3.7 s | 5.2–5.3 s | 1.50 | 3.79 GB | 1.67 GB |
-| C5H12 | 109 | 8.8–10.8 s | 14.5–14.6 s | 1.48 | 7.90 GB | 3.40 GB |
+| Route | pp-ladder step, all iterations | CCSD | Wall | Peak RSS |
+|---|---|---|---|---|
+| dense | 1.31 s (1.28–1.33) | 13.9 s (13.8–13.9) | 14.8 s (14.7–14.8) | 1.87 GB |
+| RI | 4.72 s (4.65–4.76) | 17.1 s (17.0–17.3) | 18.0 s (17.9–18.1) | 1.71 GB |
 
-RI is 1.3–1.5× slower per iteration from n<sub>v</sub> ≈ 70 up and uses
-2.1–2.3× less memory, which is why `auto` takes it only when `dense` does
-not fit. The RI ladder now runs one rayon job per virtual index a, and its
-result is bit-identical at any thread count. It ran single-threaded when the
-table above was measured. On hexane/cc-pVDZ (n<sub>v</sub> = 129, 12 threads,
-3 interleaved runs per build, 2026-11-14), the RI pp-ladder step fell from
-258–277 s to 57–58 s over 11 iterations, and CCSD from 381–401 s to 175–179 s.
-The dense route takes about 140–146 s on the same input. The parallel width
-equals the block width a<sub>blk</sub>, so a budget that forces narrow blocks
-also narrows the parallelism. The RI route still holds the n<sub>o</sub>·n<sub>v</sub>³
-`(ia|bc)` block in core, so it lowers the n<sub>v</sub>⁴ ceiling but does
-not remove every large tensor.
+At this size the RI ladder step is 3.6× slower than the dense one, CCSD as a
+whole 1.23× slower, and RI at full width saves only 9% of peak memory: its
+panel is about the size of the dense block. RI saves memory when the budget
+narrows its panels, which is when `auto` takes it. No dense/RI crossover
+under a budget has been measured with the packed ladder. The RI ladder runs
+one rayon job per virtual index a, and both routes are bit-identical at any
+thread count. The parallel width of the RI route equals the block width
+a<sub>blk</sub>, so a budget that forces narrow blocks also narrows the
+parallelism. Both routes hold the n<sub>o</sub>·n<sub>v</sub>³ `(ia|bc)`
+block in core, so RI lowers the ladder's ceiling but does not remove every
+large tensor.
+
+## Frozen natural orbitals with a ΔMP2 correction
+
+`[cc] fno_retained = f` (or `fno_threshold = t`; Python `run_ccsd(fno_retained=)`, `run_ccsd_t(fno_retained=)`) is an opt-in truncation of the closed-shell CCSD and
+CCSD(T) virtual space. ferric builds the MP2 virtual density, diagonalizes it, keeps the natural orbitals that hold the fraction `f` of the total virtual occupation
+(or whose occupation is at least `t`), semicanonicalizes them, runs CCSD and (T) in that space, and adds the second-order correction
+ΔMP2 = E<sub>MP2</sub>(all virtuals) − E<sub>MP2</sub>(kept) to the CCSD correlation energy. The (T) energy is the one from the kept space. It is not an exact method:
+`f = 1` (or `t = 0`) reproduces the canonical energy to round-off and anything else is an approximation, which the run prints, logs and writes into its certificate
+(`fno`, with no CCSD anchor).
+
+Measured against ferric's own canonical CCSD(T) at cc-pVTZ over nine molecules (H₂, HF, H₂O, N₂, NH₃, H₂CO, CH₃OH, C₂H₄, C₂H₆; frozen core; full table in `reference/fno/`):
+
+| `fno_retained` | virtuals kept | mean / max abs total-energy error | CCSD+(T) stage time, C₂H₆ |
+|---|---|---|---|
+| `0.999` | 83% to 89% | 0.21 / 0.39 mHa | 1.9× faster |
+| `0.995` | 64% to 75% | 0.78 / 1.85 mHa | 4.8× faster |
+| `0.99` | 53% to 64% | 1.21 / 2.90 mHa | 9.1× faster |
+
+ΔMP2 cuts the error of the plain truncated CCSD(T) by a factor of 4 to 8 (mean 0.94, 4.76 and 9.67 mHa without it). The hydrogenation energy of C₂H₄ + H₂ → C₂H₆ changes by
+0.02 to 0.08 kcal/mol for these three fractions. The error grows with molecule size, and at cc-pVDZ the saving is small (1.2× to 2.2× on benzene and furan) because few
+virtuals can be dropped. Scaling the (T) energy by an MP2 or CCSD ratio was tested and made the error larger. The derivation and the sympy proof are in the
+[book section](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/09-fno.md) and `scripts/fno_mp2_sympy.py`.
 
 ## EOM-CCSD excitation energies
 
@@ -172,6 +204,48 @@ budget; otherwise it is rebuilt from the RI tensors in panels on every product,
 the same choice as the CCSD [ladder](#particle-particle-ladder-dense-or-ri).
 A job whose plan cannot fit is refused before the EOM step. Each product
 costs about one CCSD iteration.
+
+## Strict ADC(2) excitation energies
+
+**What it is.** The second-order algebraic diagrammatic construction of the
+polarization propagator, strict ADC(2), for singlet excitations of a
+closed-shell RHF reference with RI integrals. The singles block is CIS plus
+second-order terms built from the MP1 amplitudes (the symmetric part of the
+CC2 Jacobian at t<sub>1</sub> = 0); the doubles block is the orbital-energy
+difference, so the doubles are folded into a frequency-dependent singles
+matrix. Each root is found by Newton iteration on an eigenvalue of that
+matrix, with the symmetric Davidson solver of TDA-TDDFT inside. The matrix is
+symmetric, unlike the EOM-CCSD one.
+
+**Run it.** Python only:
+`ferric.run_adc2(mol, bs, aux, n_roots=5)`, which returns the excitation
+energies, each root's residual, singles weight and Newton step count, the
+MP2 correlation energy of the same amplitudes, and `x1(k)`. Closed shell
+only; refuses `multiplicity > 1`. There is no CLI kind.
+
+**Accuracy.** Not graded (no row in the
+[validation matrix](../reference/validation.md)). The anchors:
+
+| Quantity | System / basis | Reference | Agreement | Pinned by |
+|---|---|---|---|---|
+| Lowest four singlet ω and E<sub>MP2</sub> | H2O / cc-pVDZ (cc-pVDZ-RI) | PySCF DF-ADC(2), `adc/test/test_radc/test_ee_df_H2O.py` | ≤ 6.0e-8 Ha (ω), 1.2e-10 Ha (E<sub>MP2</sub>) | `ferric-cc/tests/adc2_anchors.rs` |
+| Singles block | H2O / 6-31G | ½(A + Aᵀ) of ferric's EOM-CCSD singles block at t<sub>1</sub> = 0, t<sub>2</sub> = MP1 | 3.6e-15 Ha | `ferric-cc/tests/adc2_anchors.rs` |
+| Folded Newton roots and singles weights | H2O / 6-31G | the whole singles+doubles matrix diagonalized by LAPACK | ≤ 1.7e-12 Ha | `ferric-cc/tests/adc2_anchors.rs` |
+| Singles block, coupling and metric | five-orbital model | spin-orbital ADC(2) matrix from second-quantized operators | round-off | `scripts/cc_adc2_singlets_sympy.py` |
+
+At water / cc-pVDZ the lowest singlet is 0.29647 Ha (8.07 eV), against
+0.29995 Ha for EOM-CCSD on the same system.
+
+**Limits.** Singlets only, closed shell only; no transition moments, so no
+oscillator strengths; no spin-component-scaled variants; no ADC(2)-x or
+ADC(3). A root whose Newton or Davidson iteration does not converge is an
+error, as is an ω within 1e-6 Ha of a doubles energy.
+
+**Memory and cost.** Each product costs O(n<sub>o</sub>²n<sub>v</sub>²n<sub>aux</sub>),
+the RI-CC2 scaling, and holds three n<sub>o</sub>²n<sub>v</sub>² arrays while it
+runs; the MP1 amplitudes (one n<sub>o</sub>²n<sub>v</sub>² array) and the RI
+factors stay resident. The memory plan is checked before the build. The
+derivation is [book section 16.10](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/10-adc2.md).
 
 ## LinLCCD and ωB97X-L-V
 

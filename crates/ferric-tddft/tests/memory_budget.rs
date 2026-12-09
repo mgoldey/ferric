@@ -219,3 +219,86 @@ fn hybrid_reference_runs_with_the_xc_kernel_under_an_ample_budget() {
         );
     }
 }
+
+/// The f_xc kernel's memory is charged, for a restricted and an
+/// unrestricted KS reference, under a budget of exactly the dense kernel's
+/// four `(nbf, npts)` AO planes, which holds everything else on the dense
+/// path (RI tensors and `dim²` matrices are kilobytes here):
+///
+/// * restricted: the dense kernel's planes are IN the plan, so the run is
+///   refused BEFORE the kernel is built, naming them. Before the fix the
+///   planes were allocated outside the plan and the run completed;
+/// * unrestricted: the screened polarized kernel holds no whole-grid planes;
+///   its per-point kernel data are charged by its constructor against the
+///   budget left beside the process's resident set (none here), and the
+///   refusal names that data.
+///
+/// Mutation (applied and reverted, 2026-12-05): dropping the
+/// `reserve_fxc_kernel` call from `plan_response_memory` makes the
+/// restricted run succeed and fails here.
+#[test]
+fn ks_kernel_planes_are_planned_and_refused_when_they_do_not_fit() {
+    use ferric_dft::grid::AtomicGridConfig;
+    use ferric_tddft::TddftSolver;
+    let (mol, obs, dfbs, _rhf) = fixture();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let ctx = ParallelContext::default();
+    let ks = |xc: &str| RhfConfig::default().with_xc(xc).with_density_conv(1e-8);
+    let rks = solve_rhf(&ctx, &mol, &obs, op, &bounds, &ks("PBE")).unwrap();
+    let nh2 = format!(
+        "{}/../../testdata/molecules/nh2.xyz",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let nh2 = Molecule::load_xyz_with_charge(&nh2, 0, 2).unwrap();
+    let nh2_obs = PreparedBasis::new(&nh2, &basis::bundled("sto-3g").unwrap()).unwrap();
+    let nh2_dfbs = PreparedBasis::new(&nh2, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let nh2_bounds = SchwarzBounds::compute(op, &nh2_obs).unwrap();
+    let uks = ferric_scf::uhf::solve_uhf(&ctx, &nh2, &nh2_obs, &nh2_bounds, &ks("PBE")).unwrap();
+    assert!(rks.converged && uks.converged);
+
+    let grid = AtomicGridConfig::production();
+    for (who, m, o, d, scf) in [
+        ("RKS", &mol, &obs, &dfbs, &rks),
+        ("UKS", &nh2, &nh2_obs, &nh2_dfbs, &uks),
+    ] {
+        let npts = ferric_dft::fxc::kernel_grid(m, &grid).unwrap().len();
+        let kernel_bytes = ferric_dft::fxc::dense_kernel_ao_elems(o.nbasis(), npts) * 8;
+        for method in [TddftMethod::Tda, TddftMethod::Casida] {
+            let cfg = TddftConfig {
+                n_roots: 1,
+                method,
+                xc: Some("PBE".to_string()),
+                solver: TddftSolver::Dense,
+                grid: grid.clone(),
+                ..Default::default()
+            };
+            let tight = TddftConfig {
+                memory_budget_bytes: Some(kernel_bytes),
+                ..cfg.clone()
+            };
+            let err = run_tddft(m, o, d, scf, &tight)
+                .expect_err("the kernel planes alone fill this budget");
+            assert!(
+                matches!(err, ferric_core::FerricError::MemoryExhausted(_)),
+                "{who} {method:?}: {err}"
+            );
+            let names = if who == "UKS" {
+                ferric_dft::xc_batch::SCREENED_FXC_LABEL
+            } else {
+                "f_xc kernel: AO values"
+            };
+            assert!(
+                err.to_string().contains(names),
+                "{who} {method:?}: the refusal must name the kernel: {err}"
+            );
+            let ample = TddftConfig {
+                memory_budget_bytes: Some(AMPLE),
+                ..cfg
+            };
+            let r = run_tddft(m, o, d, scf, &ample)
+                .unwrap_or_else(|e| panic!("{who} {method:?}: ample budget refused: {e}"));
+            assert!(r.fxc_included, "{who} {method:?}");
+        }
+    }
+}

@@ -52,10 +52,13 @@ def test_unsupported_combinations_are_refused_by_name(h2, h_atom, basis):
         ferric.run_rks_kpts(h_atom, lat, basis, "LDA", (1, 1, 2))
     # Open-shell SCAN runs as a UKS and a ROKS energy (#498,
     # test_pbc_open_shell_mgga_energy.py) and, on the dense-AFT J/K, with a
-    # force and stress (test_pbc_kroks_mgga_derivs.py); TPSS is closed-shell
-    # only and its ROKS energy is refused by name before any SCF.
+    # force and stress (test_pbc_kroks_mgga_derivs.py); TPSS joins them since
+    # #492 (test_pbc_kopen_functionals.py); a raw component name is refused by
+    # name before any SCF.
     with pytest.raises(ValueError, match="k-point ROKS supports"):
-        ferric.run_roks_kpts(h_atom, lat, basis, "TPSS", (1, 1, 2), with_gradient=True)
+        ferric.run_roks_kpts(
+            h_atom, lat, basis, "MGGA_X_TPSS", (1, 1, 2), with_gradient=True
+        )
     # The k-point KS stress is wired (test_pbc_kpoint_open_shell_and_stress.py).
     r = ferric.run_rks_kpts(
         h2, lat, basis, "LDA", (1, 1, 2), omega=OMEGA, with_stress=True, **GRID
@@ -113,18 +116,26 @@ def test_range_separated_hybrid_runs_on_rsgdf(h2, h_atom, basis):
     )
     assert d.energy == r.energy
     assert np.isfinite(d.gradient()).all() and np.isfinite(d.stress()).all()
-    # An unvalidated range-separated hybrid's open-shell stress is refused by
-    # name (HSE06 / CAM-B3LYP run on either J/K, #498:
-    # test_pbc_rsh_open_mgga_derivs.py).
-    with pytest.raises(
-        ValueError,
-        match="HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are validated",
-    ):
+    # wB97X's open-shell stress runs on RS-GDF since #492
+    # (test_pbc_kopen_functionals.py); VV10 hybrids stay refused.
+    r = ferric.run_uks_kpts(
+        h_atom,
+        lat,
+        basis,
+        "HYB_GGA_XC_WB97X",
+        (1, 1, 2),
+        omega=OMEGA,
+        with_stress=True,
+        **RSGDF,
+        **GRID,
+    )
+    assert np.isfinite(r.stress()).all()
+    with pytest.raises(ValueError, match="VV10"):
         ferric.run_uks_kpts(
             h_atom,
             lat,
             basis,
-            "HYB_GGA_XC_WB97X",
+            "wB97X-V",
             (1, 1, 2),
             omega=OMEGA,
             with_stress=True,
@@ -192,14 +203,36 @@ def test_gamma_meta_gga_refusals_are_early_and_exact(h2, basis):
     ):
         ferric.run_rks_gamma(h2, lat, basis, "MGGA_X_TPSS", omega=OMEGA, **GRID)
     # Forces / stress with a meta-GGA at Gamma are the 1x1x1 route on the
-    # dense-AFT J (issue #492); on RS-GDF they are refused before any SCF.
+    # SCF's own J (issue #492): SCAN / r2SCAN / TPSS on dense-AFT or RS-GDF
+    # (the RS-GDF anchors, TPSS included, are test_pbc_gamma_mgga_derivs.py),
+    # so TPSS on RS-GDF runs; the raw component name stays refused before any
+    # SCF (above) on every J.
+    r = ferric.run_rks_gamma(
+        h2,
+        lat,
+        basis,
+        "TPSS",
+        omega=OMEGA,
+        with_gradient=True,
+        with_stress=True,
+        **GRID,
+        **RSGDF,
+    )
+    assert r.converged and r.gradient().shape == (2, 3) and r.stress().shape == (3, 3)
     for kw in ("with_gradient", "with_stress"):
         with pytest.raises(
             ValueError,
-            match=r"^run_rks_gamma: functional \"SCAN\": .*dense-AFT J only",
+            match=r"^run_rks_gamma: functional \"MGGA_X_TPSS\": ",
         ):
             ferric.run_rks_gamma(
-                h2, lat, basis, "SCAN", omega=OMEGA, **{kw: True}, **GRID, **RSGDF
+                h2,
+                lat,
+                basis,
+                "MGGA_X_TPSS",
+                omega=OMEGA,
+                **{kw: True},
+                **GRID,
+                **RSGDF,
             )
 
 
@@ -231,8 +264,8 @@ def test_gamma_range_separated_hybrid_refusals(h2, h_atom, basis):
     lat = _cubic()
     # The closed- and open-shell force and stress run on either J/K for
     # HSE06 / CAM-B3LYP (#498, test_pbc_rsh_open_mgga_derivs.py); wB97X
-    # derivatives, the Gamma ROKS stress (no library entry) and VV10 stay
-    # refused by name.
+    # derivatives and VV10 stay refused by name (the Gamma ROKS stress is
+    # wired for the validated hybrids, #492).
     for kw in ({"with_gradient": True}, {"with_stress": True}):
         with pytest.raises(
             ValueError,
@@ -244,22 +277,35 @@ def test_gamma_range_separated_hybrid_refusals(h2, h_atom, basis):
             )
     with pytest.raises(
         ValueError,
-        match=r"restricted-open-shell range-separated hybrid stress.*Gamma-point ROKS "
-        r"range-separated hybrid stress has no library entry",
+        match=r"^run_roks_gamma: functional \"HYB_GGA_XC_WB97X\": .*validated for "
+        r"HSE06 / CAM-B3LYP",
     ):
         ferric.run_roks_gamma(
-            h_atom, lat, basis, "HSE06", omega=OMEGA, with_stress=True, **GRID
+            h_atom,
+            lat,
+            basis,
+            "HYB_GGA_XC_WB97X",
+            omega=OMEGA,
+            with_stress=True,
+            **GRID,
         )
     with pytest.raises(ValueError, match="VV10"):
         ferric.run_rks_gamma(h2, lat, basis, "wB97X-V", omega=OMEGA, **GRID)
 
 
-def test_gamma_range_separated_hybrid_refuses_range_split(h2, basis):
-    # range_split would shape only the Gamma J, never the attenuated K.
-    with pytest.raises(ValueError, match=r"range_split.*attenuated K"):
-        ferric.run_rks_gamma(
-            h2, _cubic(), basis, "HSE06", omega=OMEGA, range_split=True, **RSGDF, **GRID
-        )
+def test_gamma_range_separated_hybrid_takes_range_split(h2, basis):
+    # range_split partitions the exchange's full-Coulomb fit as it does the
+    # Gamma J: the energy is the unsplit one to the fit's truncation (the
+    # derivatives are anchored in test_pbc_range_split_derivs.py).
+    off = ferric.run_rks_gamma(
+        h2, _cubic(), basis, "HSE06", omega=OMEGA, **RSGDF, **GRID
+    )
+    on = ferric.run_rks_gamma(
+        h2, _cubic(), basis, "HSE06", omega=OMEGA, range_split=True, **RSGDF, **GRID
+    )
+    assert on.converged and abs(on.energy - off.energy) < 1e-9
+    c = on.timings["counters"]
+    assert c.get("rsgdf split orbital prims smooth", 0) > 0, c
 
 
 def test_gamma_dense_budget_counts_rsh(h2, basis):
@@ -276,3 +322,28 @@ def test_gamma_dense_budget_counts_rsh(h2, basis):
         ferric.run_rks_gamma(
             h2, lat, basis, "HSE06", omega=OMEGA, max_eri_gb=cap, **GRID
         )
+
+
+# Energy-only k-point KS runs take the non-retaining drivers (solve_krks /
+# solve_kuks / solve_kroks): a pure functional on RS-GDF then builds the q = 0
+# fit class only, and so does a pure functional's force or stress request (its
+# derivative reads no q != 0 class). The energy is bit-identical either way
+# (the library anchor is crates/ferric-pbc/tests/pbc_kpure_jonly.rs).
+@pytest.mark.parametrize(
+    "runner, mol",
+    [("run_rks_kpts", "h2"), ("run_uks_kpts", "h_atom"), ("run_roks_kpts", "h_atom")],
+)
+def test_energy_only_kpoint_ks_builds_the_q0_fit_class_only(
+    runner, mol, h2, h_atom, basis
+):
+    m = {"h2": h2, "h_atom": h_atom}[mol]
+    run = getattr(ferric, runner)
+    lat = _cubic()
+    kw = dict(omega=OMEGA, **RSGDF, **GRID)
+    e = run(m, lat, basis, "PBE", (1, 1, 2), **kw)
+    d = run(m, lat, basis, "PBE", (1, 1, 2), with_gradient=True, **kw)
+    assert e.converged and d.converged
+    assert e.energy == d.energy, f"{e.energy!r} vs {d.energy!r}"
+    assert e.timings["counters"]["k rsgdf q classes built"] == 1
+    assert d.timings["counters"]["k rsgdf q classes built"] == 1
+    assert d.gradient().shape[1] == 3

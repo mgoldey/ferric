@@ -12,9 +12,9 @@
 //!    Before the migration the gradient path took no reservation at all, so
 //!    the peak stayed at whatever the SCF left and the gradient was invisible
 //!    to the ledger.
-//! 2. A pool too small for the gradient's NON-BATCHABLE working set (the grid
-//!    and its `weight1` response array) REFUSES, with an error naming the
-//!    plane — rather than proceeding to an OOM kill.
+//! 2. A pool too small for the gradient's NON-BATCHABLE working set (the grid;
+//!    its `weight1` rows are formed per batch) REFUSES, with an error naming
+//!    the plane — rather than proceeding to an OOM kill.
 //! 3. A charge held by one subsystem NARROWS what the gradient may take. This
 //!    is the composition property: two planes that each fit the whole ceiling
 //!    must not both be admitted when their sum does not fit. It is the entire
@@ -36,12 +36,13 @@
 //! cannot both be reached returns arithmetic, not measurement.
 
 use ferric_core::memory::pool::{clear_global, global, install_global, MemoryPool};
+use ferric_core::memory::{reset_width_collapse_warnings, width_collapse_was_reported};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::gradient::rhf_gradient;
+use ferric_scf::gradient::{rhf_gradient, twoelectron_gradient};
 use ferric_scf::ks_gradient::ks_gradient_closed;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -49,6 +50,9 @@ use ferric_scf::ScfResult;
 use ferric_testkit::molecules::water_xyz;
 use ferric_testkit::pool::CleanSlot;
 use ndarray::Array2;
+
+#[path = "common/plane_refusals.rs"]
+mod plane_refusals;
 
 /// Converge the SCF ONCE, with no pool installed, and hand back everything the
 /// gradient needs.
@@ -136,22 +140,33 @@ fn the_hf_gradient_debits_the_pool() {
     );
 }
 
-/// Each of the two HF-gradient list planes is charged SEPARATELY, and each is
-/// named in its own refusal.
+/// Each HF-gradient plane is charged SEPARATELY, and each is named in its
+/// own refusal.
 ///
 /// # Why `the_hf_gradient_debits_the_pool` is not enough
 ///
-/// That test asserts only "the peak moved", which any ONE of the two charges
-/// satisfies. MEASURED: deleting the quartet-list charge alone left it green,
-/// and deleting the pair-list charge alone left it green; only deleting BOTH
-/// turned it red. A test that cannot tell two planes apart cannot tell you
-/// which one regressed, so it is pinned per plane here.
+/// That test asserts only "the peak moved", which any ONE charge satisfies.
+/// MEASURED (on the former flat quartet list): deleting the quartet-list
+/// charge alone left it green, and deleting the pair-list charge alone left
+/// it green. A test that cannot tell planes apart cannot tell you which one
+/// regressed, so each is pinned by name here.
 ///
-/// The probe is a pool sized to admit one list but not the other. Both lists
-/// are built before their charge is taken (deliberately — see the comments at
-/// the charge sites; sizing the build on the ledger would let the pool pick
-/// the serial-vs-parallel branch and move a number), so the refusal names
-/// whichever plane asked for more than was left.
+/// # What the planes are now
+///
+/// The four-centre walk no longer stores an `O(nsh⁴)` screened quartet list
+/// (`deriv_walk::QuartetWalk` walks bra pairs), so the old probe -- a pool of
+/// four 1e pair lists must refuse "screened quartet list" -- had nothing left
+/// to refuse it. What the 2e walk holds instead, in charge order: its density
+/// copies (`nbf²` per operand it owns), the shell-block density bound
+/// (`nsh²`), the shell-pair work list (`≤ nsh²/2` pairs) and one band of
+/// `(natoms, 3)` group partials. Each is `O(nsh²)` or smaller, the same order
+/// as the 1e pair list, so no single pool size separates them from it: the
+/// walk is probed through `twoelectron_gradient`, which charges only its own
+/// planes, by walking the capacity up and recording which plane refuses at
+/// each boundary (`plane_refusals::refusal_sequence`). Deleting any one charge
+/// removes its name from the sequence. The density is passed in a
+/// column-major copy so the walk must lay it out again, which is what the
+/// density-copies plane charges.
 #[test]
 fn each_hf_gradient_list_plane_is_charged_under_its_own_name() {
     let _s = CleanSlot::acquire();
@@ -166,12 +181,7 @@ fn each_hf_gradient_list_plane_is_charged_under_its_own_name() {
         "reachability control failed: an ample pool must admit. Got {ample:?}"
     );
 
-    // Size the two planes from the basis, so the thresholds track nsh rather
-    // than pinning one machine's byte count.
-    let nsh = fx.obs.nshells();
-    let pair_bytes = (nsh * (nsh + 1) / 2) * std::mem::size_of::<(usize, usize)>();
-
-    // --- Plane 1: the 1e shell-pair list.
+    // --- The 1e shell-pair list.
     //
     // A pool far too small for ANY list. `oneelectron_gradient` runs first, so
     // the pair list is the first plane to ask and its name must be in the
@@ -188,29 +198,46 @@ fn each_hf_gradient_list_plane_is_charged_under_its_own_name() {
         "the first refusal must name the 1e shell-pair list; got: {msg}"
     );
 
-    // --- Plane 2: the screened quartet list.
-    //
-    // THE POINT OF THIS HALF: a pool that comfortably holds the pair list but
-    // cannot hold the quartet list. Without it, deleting the quartet charge is
-    // INVISIBLE -- the pair list always refuses first and masks it. MEASURED:
-    // with only the probe above, removing the quartet-list charge left every
-    // test in this file green.
-    //
-    // The quartet list is O(nsh^4)-ish and the pair list O(nsh^2), so a pool
-    // of a few times the pair list separates them at any basis worth testing.
-    install_global(MemoryPool::with_capacity_bytes(pair_bytes * 4));
-    let mid = fx.hf_gradient();
+    // --- The four-centre walk's planes, each by name, in charge order.
+    let d_cols = fx.scf.density_r().clone().reversed_axes();
+    assert!(!d_cols.is_standard_layout());
+    // Fresh bounds: no SCF has recorded a contraction rotation on them, so the
+    // walk runs unrotated and the copy it charges is the layout copy.
+    let bounds = SchwarzBounds::compute(Operator::coulomb(), &fx.obs).expect("schwarz");
+    let run = || twoelectron_gradient(&fx.obs, Operator::coulomb(), &bounds, &d_cols).map(|_| ());
+    install_global(MemoryPool::with_capacity_bytes(8_000_000_000));
+    run().expect("ample pool must admit the 2e walk");
+    let peak = global().expect("pool").peak_bytes();
     clear_global();
-    let msg = mid.expect_err(
-        "a pool holding only a few pair lists cannot hold the O(nsh^4) \
-         screened quartet list",
+
+    reset_width_collapse_warnings();
+    let (seq, admit_min) = plane_refusals::refusal_sequence(peak, &run);
+    assert_eq!(
+        seq,
+        plane_refusals::expected(
+            "HF/KS gradient",
+            &[
+                "density copies",
+                "shell-block density bound",
+                "shell-pair work list",
+                "group partials",
+            ]
+        ),
+        "the 2e gradient walk must charge each of its planes under its own \
+         name, in this order; a missing name is a charge that was deleted"
     );
-    let msg = msg.to_string();
+
+    // The group partials are the one plane that can narrow: the smallest pool
+    // that admits the walk holds ONE partial, not the full band, and says so.
     assert!(
-        msg.contains("screened quartet list"),
-        "the SECOND refusal must name the screened quartet list -- if it names \
-         the pair list instead the threshold is mis-sized, and if it is not a \
-         refusal at all the quartet-list charge is missing; got: {msg}"
+        admit_min < peak,
+        "the smallest admitting pool ({admit_min} B) must be below the ample \
+         run's peak ({peak} B): the band of group partials did not narrow"
+    );
+    assert!(
+        width_collapse_was_reported("HF/KS gradient"),
+        "the band collapsed to one partial at {admit_min} B without a \
+         warn_width_collapsed report"
     );
 }
 
@@ -254,12 +281,20 @@ fn a_pool_too_small_refuses_the_ks_gradient_by_name() {
          also 'pass'). Got {ample:?}"
     );
 
-    // A pool that cannot hold the grid AO planes must refuse, not OOM.
-    install_global(MemoryPool::with_capacity_bytes(1_000_000));
+    // A pool that cannot hold the non-batchable grid must refuse, not OOM.
+    // The XC gradient forms its `weight1` rows per batch, so what it cannot
+    // shrink is the grid itself (32 B per point, plus w_r·w_l): half of the
+    // points' bytes cannot hold it.
+    let grid_cfg = ferric_dft::grid::AtomicGridConfig::production();
+    let npts = ferric_dft::grid::build_atomic_grid_pruned(&fx.mol, &grid_cfg, grid_cfg.prune)
+        .expect("grid")
+        .len();
+    let grid_bytes = npts * std::mem::size_of::<ferric_dft::grid::GridPoint>();
+    install_global(MemoryPool::with_capacity_bytes(grid_bytes / 2));
     let tight = fx.ks_gradient();
     clear_global();
 
-    let err = tight.expect_err("a 1 MB pool cannot hold the KS gradient's AO planes");
+    let err = tight.expect_err("a pool below the grid's own bytes cannot hold the KS gradient");
     let msg = err.to_string();
     assert!(
         msg.contains("XC gradient") || msg.contains("memory"),
@@ -297,9 +332,9 @@ fn a_pool_too_small_refuses_the_ks_gradient_by_name() {
 /// than `is_err()` (which one over-wide batch could also produce, for the
 /// wrong reason).
 ///
-/// What still REFUSES is the non-batchable part: the grid and its `weight1`
-/// response array are built before any AO plane exists and are indexed by
-/// absolute grid index, so batching cannot shrink them —
+/// What still REFUSES is the non-batchable part: the grid is built before any
+/// AO plane exists and is indexed by absolute grid index, so batching cannot
+/// shrink it —
 /// `a_pool_too_small_refuses_the_ks_gradient_by_name` covers that, and it is
 /// what keeps a truly hopeless pool from proceeding to an OOM kill.
 #[test]

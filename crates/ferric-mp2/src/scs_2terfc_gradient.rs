@@ -31,7 +31,9 @@
 //! unrestricted RI-MP2 gradient
 //! ([`crate::u_rimp2_gradient::ROHF_REFUSAL`]).
 
-use crate::gradient::{rimp2_terms_gradient_timed, solve_rhf_reference, CorrelationTerm};
+use crate::gradient::{
+    rimp2_terms_gradient_timed, solve_rhf_reference, CorrelationTerm, RhfReference,
+};
 use crate::rimp2::{RiMp2Config, SpinScaling};
 use crate::scs::{check_scs_2terfc_config, scs_mp2_2terfc, ScsMp2TerfcConfig};
 use crate::u_rimp2_gradient::{solve_reference, u_terms_gradient_timed, UCorrelation};
@@ -163,7 +165,7 @@ pub fn total_scs_mp2_2terfc_gradient_on(
 ) -> Result<(f64, Array2<f64>), FerricError> {
     let terms = closed_terms(scs_2terfc_terms(config)?);
     let ri = scs_2terfc_ri(config);
-    let (rhf, obs, dfbs, bounds) = solve_rhf_reference(
+    let reference = solve_rhf_reference(
         mol,
         obs_basis,
         aux_basis,
@@ -173,23 +175,32 @@ pub fn total_scs_mp2_2terfc_gradient_on(
         scf_jk,
         warm,
     )?;
-    let mut acc = PhaseAccumulator::new().report_on_drop("SCS-MP2(2terfc) energy + gradient");
-    let energy = acc.time("scs_mp2_2terfc energy", || {
-        scs_mp2_2terfc(mol, &obs, &dfbs, &rhf, config).map(|r| r.total_energy)
-    })?;
-    let grad = rimp2_terms_gradient_timed(
-        mol,
-        &obs,
-        &dfbs,
-        &terms,
-        &bounds,
-        &rhf,
-        &ri,
-        ext,
-        ZvectorControls::DEFAULT,
-        &mut acc,
-    )?;
-    Ok((energy, grad))
+    reference.with_kept(|r| {
+        let RhfReference {
+            rhf,
+            obs,
+            dfbs,
+            bounds,
+            ..
+        } = r;
+        let mut acc = PhaseAccumulator::new().report_on_drop("SCS-MP2(2terfc) energy + gradient");
+        let energy = acc.time("scs_mp2_2terfc energy", || {
+            scs_mp2_2terfc(mol, obs, dfbs, rhf, config).map(|r| r.total_energy)
+        })?;
+        let grad = rimp2_terms_gradient_timed(
+            mol,
+            obs,
+            dfbs,
+            &terms,
+            bounds,
+            rhf,
+            &ri,
+            ext,
+            ZvectorControls::DEFAULT,
+            &mut acc,
+        )?;
+        Ok((energy, grad))
+    })
 }
 
 /// `dE/dR`, `(natoms, 3)`, of the SCS-MP2(2terfc) total

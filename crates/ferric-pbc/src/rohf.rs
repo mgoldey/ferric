@@ -42,9 +42,8 @@
 
 use crate::dense_aft::ExxDiv;
 use crate::dft::{
-    gated_grid_and_xc, refuse_molecular_grid_knobs, resolve_periodic_functional, DynXcRef,
-    GammaUksConfig, GammaUksGridInfo, GridSource, PeriodicDftError, PeriodicGrid,
-    PeriodicGridConfig, PeriodicXcConfig,
+    gated_grid_and_xc, refuse_molecular_grid_knobs, DynXcRef, GammaUksConfig, GammaUksGridInfo,
+    GridSource, PeriodicDftError, PeriodicGrid, PeriodicGridConfig, PeriodicXcConfig,
 };
 use crate::ewald::madelung_constant;
 use crate::gamma_rsh::GammaRshExchange;
@@ -206,8 +205,8 @@ impl GammaRoksConfig {
     ///
     /// # Level shift for `a > 0` (DIIS robustness, not a different answer)
     ///
-    /// When `functional` resolves ([`resolve_periodic_functional`], the same
-    /// name check [`gamma_roks`] runs) to an exact-exchange fraction
+    /// When `functional` resolves ([`crate::dft::resolve_gamma_open_shell_functional`], which
+    /// also accepts the SCAN0 / TPSSh hybrids) to an exact-exchange fraction
     /// `a > 0`, or is a range-separated hybrid ([`gamma_roks_rsh`]), `scf.level_shift` = [`ROKS_HYBRID_LEVEL_SHIFT`] (0.05 Ha) and
     /// `scf.max_iter` = [`ROKS_HYBRID_MAX_ITER`] (600). `a = 0` (LDA/GGA)
     /// keeps the [`GammaUksConfig::new`] SCF defaults (shift 0, 200
@@ -244,8 +243,11 @@ impl GammaRoksConfig {
     pub fn new(functional: &str) -> Self {
         let u = GammaUksConfig::new(functional);
         let mut scf = u.scf;
+        // The open-shell resolver also accepts the validated SCAN0 / TPSSh
+        // hybrids (`resolve_periodic_functional` refuses every meta-GGA, which
+        // classified them as non-hybrid).
         let hybrid = crate::rsh::is_range_separated(functional)
-            || resolve_periodic_functional(functional)
+            || crate::dft::resolve_gamma_open_shell_functional(functional)
                 .map(|(_, a)| a > 0.0)
                 .unwrap_or(false);
         if hybrid {
@@ -574,11 +576,13 @@ pub fn gamma_rohf(
 /// Gamma-point ROKS with [`crate::dft::PeriodicXc`] built from `cfg.functional` on
 /// `cfg.grid` (spin-polarized evaluation, as [`crate::dft::gamma_uks`]).
 ///
-/// SCAN / r2SCAN run (ENERGY only: per-spin tau from `D_σ` in
+/// SCAN / r2SCAN / TPSS run (per-spin tau from `D_σ` in
 /// [`crate::dft::PeriodicXc::eval_polarized`], pinned to PySCF `pbc.dft.ROKS`;
-/// the ROKS force and stress refuse a meta-GGA), on the dense-AFT J/K with
-/// [`RohfSolver::Diis`] only: RS-GDF and [`RohfSolver::SecondOrder`] refuse a
-/// meta-GGA by name. Errors (by name) on refused
+/// the native ROKS force and stress refuse a meta-GGA, the routed ones are
+/// [`crate::gamma_mgga::gamma_roks_mgga_gradient`] and its siblings), on the
+/// dense-AFT or RS-GDF J/K with [`RohfSolver::Diis`] only:
+/// [`RohfSolver::SecondOrder`] refuses a meta-GGA by name, and so does the SCAN0
+/// hybrid on RS-GDF. Errors (by name) on refused
 /// functionals (range-separated hybrids, which take [`gamma_roks_rsh`]; any
 /// other meta-GGA, VV10 / double hybrids), molecular-grid knobs (`scf.xc_omega`, `scf.dft_grid`,
 /// `scf.nlc_grid`), SCF features `validate_injected_rohf` refuses, a
@@ -621,9 +625,9 @@ pub fn gamma_roks(
 /// [`gamma_roks`] with a caller-supplied spin-polarized [`XcBuilder`]
 /// (`cfg.functional`, `cfg.grid`, `cfg.xc` ignored). A builder with `a = 1`
 /// and zero `E_xc`/`V_σ` is exactly [`gamma_rohf`]. The builder is opaque, so
-/// the meta-GGA route refusals of [`gamma_roks`] (RS-GDF J/K, the
-/// second-order solver) are NOT applied here: a meta-GGA builder is validated
-/// on `GammaUhfIntegrals::DenseAft` with [`RohfSolver::Diis`] only.
+/// the meta-GGA route refusals of [`gamma_roks`] (the SCAN0 hybrid on RS-GDF
+/// J/K, the second-order solver) are NOT applied here: a meta-GGA builder is
+/// validated with [`RohfSolver::Diis`] only.
 pub fn gamma_roks_with_xc(
     cell: &Cell,
     prep: &PreparedBasis,
@@ -683,6 +687,12 @@ fn gamma_roks_rsh_impl(
     nocc_ab(cell.mol())?;
     // Cheap name checks before the grid is built.
     rsh_k.check_for("gamma_roks_rsh", &cfg.functional, cfg.exxdiv)?;
+    crate::dft::refuse_unvalidated_open_shell_mgga(
+        "ROKS",
+        &cfg.functional,
+        matches!(ints, GammaUhfIntegrals::RsGdf(_)),
+        matches!(cfg.solver, RohfSolver::SecondOrder(_)),
+    )?;
     let total = crate::timing::StageClock::start();
     let (grid, mut pxc, mut timings) = gated_grid_and_xc(
         cell,

@@ -905,8 +905,24 @@ Done:
    `ferric-python/src/reference_file.rs`; the route field names the Python
    solve (`python solve_rhf` / `python solve_uhf`), so CLI and Python files
    are never read as each other, and a refusal is an `InputError`
-   (`tests/test_reference_file.py`). Follow-ups: the other Python
-   correlated drivers (each solves its reference its own way); no file
+   (`tests/test_reference_file.py`). `reference_file` (2026-12-05) is the
+   restartable key: `reference_io::ReferenceKeys` validates the four keys
+   for both front ends and `ReferenceKeys::action` resolves it to a read
+   when the file exists (a mismatch is the read error; the file is never
+   overwritten) and to a save otherwise. The same keywords now reach the
+   Python drivers that solve the shared reference (`solve_reference`) or a
+   closed-shell RHF one (`reference_file::solve_rhf_reference`: the
+   MP2/MP3/SCS/attenuated/Laplace/MP2-V/dRPA/LinLCCD/RS-MP2+RPA/PDEP-RPA/
+   EOM-CCSD drivers and HF-reference GW). Since 2026-12-06 also
+   `run_omega_ri` (`solve_reference`), `run_u_gw` and unrestricted
+   `run_tddft` (`solve_open_shell_reference`: UHF/UKS route `python
+   solve_uhf`, ROHF/ROKS `python solve_rohf`; the checkpoint already stores
+   both spin blocks and the ROHF spin Focks, so no format change), and the
+   closed-shell Kohn-Sham references of `run_gw(xc=)` and `run_tddft`
+   (`solve_ks_ladder_reference`, route `python ks_ladder`): the identity is
+   the ladder's first-rung configuration, and a reference a later rung
+   converged is returned unsaved with a warning (a read could not tell which
+   rung's settings produced it). Follow-ups: no file
    guess (a mismatched file is refused, not used to seed the SCF); the SCF
    kinds could save once the ladder's final rung is part of the identity.
 
@@ -969,10 +985,12 @@ Done:
    strict (`auto` | `rot1` | `off`), the variable ignores case and blanks.
    Tests: `ferric-scf/tests/gc_rotation.rs`,
    `ferric-ci/tests/casscf_direct_gc_rotation.rs`,
-   `ferric-mp2/tests/rimp2_gradient_gc_rotation.rs`. Follow-ups: LinK (its
-   generic `Bound` and pair tables would need a rotated twin), CFMM near
-   field, the Hessian's second-derivative integrals (`hessian.rs` skeleton
-   and Fock derivative walks), the Python `scf_*` keyword on the geometry
+   `ferric-mp2/tests/rimp2_gradient_gc_rotation.rs`. Since 2026-12-06 LinK
+   (`LinkWalk::run` on the rotated shells), the COSX kernel
+   (`F' = Tᵀ F`, `G = T G'`, grid and fit on the parent AOs) and the
+   Hessian's skeleton and Fock-derivative walks also rotate; see the book
+   section "Direct and incremental J/K builds". Follow-ups: CFMM near
+   field, the Python `scf_*` keyword on the geometry
    and correlated drivers (and a `gc_rotation` on the Python CASSCF
    entries), the engine pool a pooled caller hands in is unused when the
    build rotates (the rotated engines come from the cache), the rotated
@@ -1095,7 +1113,7 @@ Done:
    the same canonical order; everything else goes to libint unchanged.
    Screening, counting and the reduction are unchanged, so thread-count
    bit-identity holds by construction. Switch: `GcKernel` (`auto` | `off`,
-   default `off` for this release), `RhfConfig::gc_kernel` /
+   default `auto` since 2026-12-06), `RhfConfig::gc_kernel` /
    `[scf] gc_kernel` / `FERRIC_GC_KERNEL`, resolved config > env > default
    from a `GcKernelSlot` on `SchwarzBounds` (field `gc_kernel`, shared by
    clones and the rotated bounds, like `digest`), agreed across MPI ranks
@@ -1432,9 +1450,10 @@ Next, each as its own PR following the patterns above:
     Each carried key wants a config-vs-variable bitwise test like the
     digest's, and the warning goes once every key is carried (or refused).
 
-17. Flip `[scf] gc_kernel` to `auto` by default (the shared-primitive
-    `(ss|ss)` / `(ss|sp)` kernel of the rotated direct walk; see "Done").
-    Prerequisites, each its own change first:
+17. `[scf] gc_kernel` defaults to `auto` since 2026-12-06 (the
+    shared-primitive `(ss|ss)` / `(ss|sp)` kernel of the rotated direct
+    walk; see "Done"; calibration table, heavy atoms and ECP bases included,
+    in the book section "Direct and incremental J/K builds"). Still open:
     - Memory: the kernel data is charged to the memory pool while cached
       (`GcKernelBasis::bytes`; a refused reservation runs libint on every
       rank), and each block-cache arena is capped at 8 MiB with a libint
@@ -1444,10 +1463,6 @@ Next, each as its own PR following the patterns above:
       `u32`s, 16 MB at 2000 s/p groups); build pair data only for group
       pairs that hold a significant shell pair (today every ordered s/p
       group pair is set up, most of them empty for a large molecule).
-    - A speed measurement on heavy atoms and pseudopotential bases (cc-pVTZ
-      Cl/Br, cc-pVDZ-PP on Ag/I), paired against `off`: the measured gains
-      are alkanes only.
-    - Re-measure the cc-pVDZ / aug-cc-pVDZ / cc-pVTZ table on a quiet box.
     Deferred with it, not blocking: the libint-layout helpers (pure-p
     order, function maps) duplicated between `gc_kernel.rs` and the
     digest's layout code could share one place; and the public surface of

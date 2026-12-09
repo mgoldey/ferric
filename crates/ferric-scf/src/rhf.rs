@@ -22,7 +22,6 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
-use ndarray::linalg::general_mat_mul;
 use ndarray::Array2;
 use ndarray_linalg::Eigh;
 
@@ -571,7 +570,7 @@ pub struct RhfConfig {
     /// record the SCF leaves on its bounds reaches the Newton, stability and
     /// response builds that follow, but those run `build_jk_with_pool`,
     /// which stays on libint. `None` (the default) leaves it to
-    /// `FERRIC_GC_KERNEL`, then `off`. Effective only where the rotated walk
+    /// `FERRIC_GC_KERNEL`, then `auto`. Effective only where the rotated walk
     /// runs with the pair digest; `Off` is that walk bit for bit, `Auto`
     /// moves energies by about 1e-12 Ha.
     pub gc_kernel: Option<crate::direct_jk::GcKernel>,
@@ -2437,6 +2436,10 @@ fn solve_rhf_impl(
     // into LinK on the paths that reach here without a fresh bound (COSX,
     // which reads no bound at all).
     let link_schwarz = link_screen(route.pluggable_k, op, prep, config)?;
+    if let Some(ls) = &link_schwarz {
+        // LinK follows the SCF's contraction-rotation request, as DirectJ/K do.
+        ls.gc.copy_request_from(&bounds.gc);
+    }
     let link_bound =
         crate::screening::LinkBound::SchwarzRef(link_schwarz.as_ref().unwrap_or(bounds));
     // Optional COSX grid schedule (`CosxConfig::schedule`, default off): the
@@ -2498,16 +2501,25 @@ fn solve_rhf_impl(
     let mut st = RhfState::new(&inp, d);
 
     for iter in 1..=config.max_iter {
-        ctx.check_interrupted()?;
+        // The interrupt check and the COSX schedule are rank-local steps
+        // before this iteration's first collective (inside the Fock build).
+        // Their outcome is settled in the Fock vote below rather than by an
+        // early return, which would leave the other ranks in that first
+        // collective: the build runs regardless (an interrupt makes the
+        // builders skip their quartet work, and a failed schedule switch
+        // keeps the previous, collective-free COSX builder), then the vote
+        // fails every rank.
         // COSX grid schedule: a pending coarse -> production switch rebuilds
         // the builder and restarts DIIS here, before this iteration's K.
-        crate::cosx_schedule::before_k_build(
-            &mut jk.cosx_sched,
-            iter,
-            &mut jk.k_builder,
-            &mut st.diis,
-            &k_args,
-        )?;
+        let head = ctx.check_interrupted().and_then(|()| {
+            crate::cosx_schedule::before_k_build(
+                &mut jk.cosx_sched,
+                iter,
+                &mut jk.k_builder,
+                &mut st.diis,
+                &k_args,
+            )
+        });
         // One target-Hamiltonian J/K build happens below, unconditionally, on
         // every pass of this loop. Ticking here (rather than at each of the four
         // builder branches) keeps the count builder-independent, which is what
@@ -2518,7 +2530,7 @@ fn solve_rhf_impl(
         // (Fock assembly; the hook and solvent terms): agreed, so a rank that
         // fails there never leaves the others in the broadcast below.
         let fock = jk.build_fock(&inp, &mut st, (iter, &jk_ladder), &mut phases);
-        let e_xc_joined = agree_ok(ctx, fock, stage::SCF_FOCK_BUILD)?;
+        let e_xc_joined = agree_ok(ctx, head.and(fock), stage::SCF_FOCK_BUILD)?;
         let energy = st.energy(&inp, &mut jk, e_xc_joined, hook.as_mut(), &mut phases);
         let energy = agree_ok(ctx, energy, stage::SCF_ENERGY_STAGE)?;
         // Timed only where it broadcasts (several ranks), so a one-rank
@@ -2822,6 +2834,12 @@ struct RhfJk<'a> {
     /// `None` until the first (full) build; reset to force a full rebuild on
     /// the next iteration.
     d_last_fock: Option<Array2<f64>>,
+    /// The ΔD schedule of the pluggable exchange builder (LinK, COSX):
+    /// [`crate::fock_assembly::DeltaFock`], one channel.
+    k_delta: crate::fock_assembly::DeltaFock,
+    /// The same schedule for the DirectJ beside a ΔD-fed pluggable K (LinK
+    /// with exact Coulomb): on exactly when `k_delta` is.
+    j_delta: crate::fock_assembly::DeltaFock,
     total_quartets: usize,
 }
 
@@ -2919,8 +2937,9 @@ impl<'a> RhfJk<'a> {
         // (`pyscf/scf/hf.py:1077-1083,2100-2111`) and Psi4
         // (`CompositeJK.cc:229-294`, `INCFOCK_FULL_FOCK_EVERY`) incremental-Fock
         // scheme. STRICTLY scoped to the DirectJK path (`direct_jk.is_some()`,
-        // i.e. `!df_any && k_builder.is_none()`): the DF/RI and LinkK paths keep
-        // the unconditional full rebuild (RI's fitted Fock carries a
+        // i.e. `!df_any && k_builder.is_none()`). A pluggable K (LinK, COSX)
+        // runs the same schedule through `k_delta` (`fock_assembly::DeltaFock`).
+        // The DF/RI paths keep the unconditional full rebuild (RI's fitted Fock carries a
         // naux-dependent noise floor; layering ΔD accumulation on top risks the
         // DIIS-destabilization class seen in the reverted DF-K occ-path change —
         // see df-jk-noise-floor memory). Default on, but off when
@@ -2970,6 +2989,13 @@ impl<'a> RhfJk<'a> {
                 .as_ref()
                 .is_some_and(|x| x.adds_single_potential());
         let vxc_buf = Array2::<f64>::zeros(if jxc_overlap { (n, n) } else { (0, 0) });
+        let k_delta = crate::fock_assembly::DeltaFock::new(
+            route.k_buf_consumed
+                && crate::fock_assembly::pluggable_k_incremental_enabled(
+                    config,
+                    k_builder.as_deref(),
+                ),
+        );
         Ok(RhfJk {
             xc_contrib,
             inj_jk,
@@ -2988,6 +3014,8 @@ impl<'a> RhfJk<'a> {
             k_buf: Array2::<f64>::zeros((n, n)),
             vxc_buf,
             d_last_fock: None,
+            j_delta: crate::fock_assembly::DeltaFock::new(k_delta.enabled()),
+            k_delta,
             total_quartets: 0,
         })
     }
@@ -3016,10 +3044,11 @@ impl<'a> RhfJk<'a> {
         phases: &mut ferric_core::timing::PhaseAccumulator,
     ) -> Result<Option<f64>, FerricError> {
         let d = &st.d;
-        let direct_full_rebuild = self.incremental_direct
-            && (self.d_last_fock.is_none()
-                || iter % crate::driver::INCREMENTAL_FULL_REBUILD_EVERY == 1);
-        let direct_incremental = self.incremental_direct && !direct_full_rebuild;
+        let direct_incremental = crate::driver::incremental_iteration(
+            self.incremental_direct,
+            self.d_last_fock.is_some(),
+            iter,
+        );
         if !direct_incremental {
             self.j_buf.fill(0.0);
             self.k_buf.fill(0.0);
@@ -3039,13 +3068,16 @@ impl<'a> RhfJk<'a> {
             None
         } else if inp.route.df_any {
             let e_xc_joined = self.build_df_j(d, st.d_occ.as_ref(), phases)?;
-            self.build_df_route_k(d, st.d_occ.as_ref(), phases)?;
+            self.build_df_route_k(iter, d, st.d_occ.as_ref(), phases)?;
             e_xc_joined
-        } else if let Some(lk) = self.k_builder.as_mut() {
+        } else if self.k_builder.is_some() {
             let dj = self.direct_j.as_mut().expect("DirectJ built before loop");
-            self.total_quartets += dj.build(d, &mut self.j_buf)?;
-            lk.update_density(d);
-            self.total_quartets += lk.build(d, &mut self.k_buf)?;
+            self.total_quartets +=
+                self.j_delta
+                    .build(iter, &[d], &mut [&mut self.j_buf], |src, out| {
+                        dj.build(src, out)
+                    })?;
+            self.build_pluggable_k(iter, d)?;
             if crate::link_k::link_debug() {
                 link_debug_check(inp, iter, d, &self.k_buf)?;
             }
@@ -3175,20 +3207,34 @@ impl<'a> RhfJk<'a> {
         Ok(Some(e))
     }
 
+    /// K from the pluggable builder (LinK, COSX) into the zeroed `k_buf`:
+    /// `update_density(src)` + `build(src)`, with `src` the density, or ΔD on
+    /// an incremental iteration of `k_delta`.
+    fn build_pluggable_k(&mut self, iter: usize, d: &Array2<f64>) -> Result<(), FerricError> {
+        let kb = self.k_builder.as_mut().expect("pluggable K builder");
+        self.total_quartets +=
+            self.k_delta
+                .build(iter, &[d], &mut [&mut self.k_buf], |src, out| {
+                    kb.update_density(src);
+                    kb.build(src, out)
+                })?;
+        Ok(())
+    }
+
     /// K on the DF route: the pluggable builder (RIJCOSX), else DF-K, else
     /// DirectK (only when `k_buf` is consumed).
     fn build_df_route_k(
         &mut self,
+        iter: usize,
         d: &Array2<f64>,
         d_occ: Option<&Array2<f64>>,
         phases: &mut ferric_core::timing::PhaseAccumulator,
     ) -> Result<(), FerricError> {
-        if let Some(kb) = self.k_builder.as_mut() {
+        if self.k_builder.is_some() {
             // RIJCOSX: J came from DF-J above, K from the pluggable
             // builder (COSX — the only one `resolve_k_builder` admits next
-            // to an active DF-J). No density-dependent state to refresh.
-            kb.update_density(d);
-            self.total_quartets += kb.build(d, &mut self.k_buf)?;
+            // to an active DF-J).
+            self.build_pluggable_k(iter, d)?;
         } else if let Some(dfk) = self.df_k.as_mut() {
             // O(naux·n²·nocc) C_occ half-transform instead of the
             // O(naux·n³) density contraction. `d_occ` is None on iteration 1
@@ -3274,27 +3320,9 @@ enum RhfGate {
 struct RhfState {
     d: Array2<f64>,
     f: Array2<f64>,
-    // DIIS commutator scratch, allocated once with `f` (defect F).
-    //
-    // The loop body used to compute the commutator as
-    //     let (fds, sdf) = (f.dot(&d).dot(&s), s.dot(&d).dot(&f));
-    //     let err = &fds - &sdf;
-    // which allocates FIVE n² matrices every single iteration: the two
-    // unnamed intermediates from the inner `.dot()`s, the two named products,
-    // and the difference — none reused, while the far larger `j_buf`/`k_buf`
-    // beside them were correctly hoisted. `driver::density_change` was
-    // explicitly rewritten zero-alloc for exactly this reason, so the
-    // convention already existed; this brings the commutator in line with it.
-    //
-    // `general_mat_mul(1.0, a, b, 0.0, &mut c)` is precisely what `a.dot(&b)`
-    // performs internally for `f64` (one dgemm, alpha = 1, beta = 0) — the same
-    // call, with the destination supplied instead of freshly allocated. Nothing
-    // is reassociated: the products are formed in the identical order,
-    // `(F·D)·S` and `(S·D)·F`, so the commutator is bit-identical and the SCF
-    // trajectory is unchanged.
-    fd_tmp: Array2<f64>,
-    fds: Array2<f64>,
-    sdf: Array2<f64>,
+    /// DIIS commutator scratch, reused across iterations (zero-alloc once
+    /// the shapes settle; see [`crate::diis::fds_commutator`]).
+    comm_scratch: crate::diis::CommutatorScratch,
     err: Array2<f64>,
     /// Combined DIIS driver. With the default `diis_flavor = Pulay` this is a
     /// pure-Pulay driver whose `step` is byte-identical to `Diis::step`;
@@ -3380,9 +3408,7 @@ impl RhfState {
         RhfState {
             d,
             f: Array2::zeros((n, n)),
-            fd_tmp: Array2::<f64>::zeros((n, n)),
-            fds: Array2::<f64>::zeros((n, n)),
-            sdf: Array2::<f64>::zeros((n, n)),
+            comm_scratch: Default::default(),
             err: Array2::<f64>::zeros((n, n)),
             diis: DiisDriver::new(
                 config.diis_flavor,
@@ -3507,34 +3533,22 @@ impl RhfState {
     ) -> f64 {
         let config = inp.config;
         let s = &inp.env.s;
-        // Runs once per SCF iteration, serially (this whole loop body is
-        // outside any rayon region — the JK build is the only rayon-parallel
-        // step and has already returned), so it runs at the serial BLAS thread
-        // count (`opt_in_blas_threads`: default = the rayon pool size;
-        // `[parallel] blas_threads = 1` for results bit-identical across
-        // thread counts). On a rayon worker (the SAD/free-atom SCFs in
-        // guess.rs's one-thread pool, or a caller's `pool.install`) it
-        // resolves to 1. Zero-alloc: writes into the buffers allocated with
-        // the state. Same dgemm calls in the same association as
-        // `f.dot(&d).dot(&s)` / `s.dot(&d).dot(&f)`, so bit-identical (see
-        // the `fd_tmp` note on `RhfState`).
+        // e = FDS − SDF = G − Gᵀ (F, D, S symmetric). With the cached C_occ
+        // of the current D = 2·C_occ·C_occᵀ (`d_occ`, the same cache DF-K
+        // and the XC pass use) G = 2 (F C_occ)(S C_occ)ᵀ costs n²·nocc;
+        // without it (the guess density on iteration 1, Fermi smearing)
+        // G = (F D) S. Fixed tiles on the rayon pool: the same bits at any
+        // thread count.
         let commutator_t = phases.begin("diis_commutator");
-        let (f, d) = (&self.f, &self.d);
-        let (fd_tmp, fds, sdf) = (&mut self.fd_tmp, &mut self.fds, &mut self.sdf);
-        with_blas_threads(opt_in_blas_threads(), || {
-            crate::blas_probe::record(&crate::blas_probe::DIIS_COMMUTATOR);
-            general_mat_mul(1.0, f, d, 0.0, fd_tmp);
-            general_mat_mul(1.0, fd_tmp, s, 0.0, fds);
-            general_mat_mul(1.0, s, d, 0.0, fd_tmp);
-            general_mat_mul(1.0, fd_tmp, f, 0.0, sdf);
-        });
+        crate::diis::fds_commutator(
+            &self.f,
+            s,
+            &self.d,
+            self.d_occ.as_ref().map(|c| (c, 2.0)),
+            &mut self.comm_scratch,
+            &mut self.err,
+        );
         phases.stop(commutator_t);
-        // err = fds - sdf, in place; `Zip` visits in the same (row-major)
-        // element order `&fds - &sdf` produced.
-        ndarray::Zip::from(&mut self.err)
-            .and(&self.fds)
-            .and(&self.sdf)
-            .for_each(|e, &a, &b| *e = a - b);
 
         let err = &self.err;
         let mon = &self.mon;
@@ -3773,7 +3787,7 @@ impl RhfState {
                     ctx,
                     inp.mol,
                     inp.prep,
-                    &config.cosx,
+                    &crate::fock_assembly::cosx_config_for_scf(&config.cosx, inp.bounds)?,
                     fg,
                     inp.env.ooc_budget,
                     energy,
@@ -3793,6 +3807,7 @@ impl RhfState {
             &[nocc],
         );
         Ok(ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::Restricted,
             energy,
@@ -3836,6 +3851,7 @@ impl RhfState {
     ) -> ScfResult {
         let d = &self.d;
         ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::Restricted,
             energy,
@@ -4409,7 +4425,9 @@ impl RhfState {
             self.c_prev = Some(c.clone());
         }
 
+        let density_t = phases.begin("density");
         let d_new = self.occupy(inp, &c)?;
+        phases.stop(density_t);
         // Density change ΔP = D_new − D_old — the primary convergence signal
         // (consumed at the top of the next iteration by scf_converged). Unlike
         // the DIIS commutator, ΔP drains to zero at the RI fixed point even when
@@ -4495,18 +4513,23 @@ pub fn build_jk(
     let precision = ferric_integrals::engine_pool::eri_precision();
     // On a rotated basis the engines are the cached rotated ones; no pool on
     // the parent shells is built.
-    if let Some(rot) = GcSlot::for_engines(bounds, prep, bounds.op, precision)? {
+    // Both steps are rank-local before the build's first vote (the rotation
+    // charge, or the digest): a failure is cast in that vote.
+    let first_vote = |e| crate::direct_jk::gc_rotation::fail_first_vote(ctx, e);
+    let rot = GcSlot::for_engines(bounds, prep, bounds.op, precision).map_err(first_vote)?;
+    if let Some(rot) = rot {
         return rotated_jk(
             ctx,
             thresh,
             d,
             j,
             k,
-            rot,
+            (rot, ctx.check_interrupted()),
             crate::reduce::default_band_bytes(),
         );
     }
-    let pool = crate::engine_pool::EnginePool::new(bounds.op, prep, precision)?;
+    let pool =
+        crate::engine_pool::EnginePool::new(bounds.op, prep, precision).map_err(first_vote)?;
     build_jk_with_pool(
         ctx,
         prep,
@@ -4559,13 +4582,15 @@ pub fn build_jk_with_pool(
         prep.nbasis(),
         &[("d", d.dim()), ("j", j.dim()), ("k", k.dim())],
     )?;
-    ctx.check_interrupted()?;
     if let Some(store) = crate::incore_jk::store_for(bounds, prep)? {
         store.add_jk(d, j, k)?;
         return Ok(store.quartets());
     }
-    if let Some(rot) = GcSlot::for_pool(bounds, prep, pool)? {
-        return rotated_jk(ctx, thresh, d, j, k, rot, band_bytes);
+    // Rank-local steps before the build's first vote (the rotation charge,
+    // or the digest): settled in it ([`pooled_pre`]).
+    let (rot, interrupted) = pooled_pre(ctx, bounds, prep, pool)?;
+    if let Some(rot) = rot {
+        return rotated_jk(ctx, thresh, d, j, k, (rot, interrupted), band_bytes);
     }
     // The rotated build's inner walk is reported by `rotated_jk`.
     let t0 =
@@ -4649,7 +4674,7 @@ pub fn build_jk_with_pool(
         }
         computed_quartets.fetch_add(local_count, std::sync::atomic::Ordering::Relaxed);
     };
-    let (mut total_j, mut total_k) = match bounds.digest.mode_collective(ctx)? {
+    let built = match bounds.digest.mode_collective(ctx, interrupted)? {
         JkDigest::Legacy => {
             let mut total_j = Array2::<f64>::zeros((nbf, nbf));
             let mut total_k = Array2::<f64>::zeros((nbf, nbf));
@@ -4667,25 +4692,30 @@ pub fn build_jk_with_pool(
                         _ => unreachable!("build_jk_with_pool's legacy walk uses JkMode::Both"),
                     }
                 },
-            )?;
-            (total_j, total_k)
-        }
-        JkDigest::Pair => {
-            let mut out = PairSpec::both(nbf, dims, d, SymScale::Own)
-                .sum_groups(ctx, n_groups, band_bytes, None, run)?;
-            (
-                out.j.take().expect("the J+K pair digest builds J"),
-                out.k.pop().expect("the J+K pair digest builds K"),
             )
+            .map(|()| [total_j, total_k])
         }
+        JkDigest::Pair => PairSpec::both(nbf, dims, d, SymScale::Own)
+            .sum_groups(ctx, n_groups, band_bytes, None, run)
+            .map(|mut out| {
+                [
+                    out.j.take().expect("the J+K pair digest builds J"),
+                    out.k.pop().expect("the J+K pair digest builds K"),
+                ]
+            }),
     };
 
     // MPI: reduce the rank-LOCAL partials, THEN accumulate. This function
     // ACCUMULATES onto `j`/`k` without zeroing them, so an Allreduce of the
     // output buffers would also multiply any pre-existing caller contents by the
-    // world size. See `reduce::reduce_partial_across_ranks`.
-    crate::reduce::reduce_partial_across_ranks(ctx, &mut total_j);
-    crate::reduce::reduce_partial_across_ranks(ctx, &mut total_k);
+    // world size. See `reduce::reduce_partial_across_ranks`. The build's
+    // outcome since the digest vote is settled in the first reduction.
+    let [total_j, total_k] = crate::reduce::reduce_partials_across_ranks(
+        ctx,
+        built,
+        (nbf, nbf),
+        crate::rank_agree::stage::DIRECT_JK,
+    )?;
 
     *j += &total_j;
     *k += &total_k;
@@ -4711,6 +4741,31 @@ fn report_pooled_jk(rotated: bool, wall: f64, quartets: usize) {
     eprintln!("[timing] pooled-jk build ({what}): wall {wall:.3} s, {quartets} quartets");
 }
 
+/// The rotation of a pooled build and the engines on its shells.
+type PooledRotation = (
+    std::sync::Arc<crate::direct_jk::gc_rotation::RotatedJk>,
+    std::sync::Arc<crate::engine_pool::EnginePool>,
+);
+
+/// The rank-local steps of a pooled build before its first collective:
+/// the rotation ([`GcSlot::for_pool`]) and the interrupt check. The
+/// rotation's failure is cast in the build's first vote
+/// ([`crate::direct_jk::gc_rotation::fail_first_vote`]; the rotation was
+/// being built, so the other ranks are at the rotated build's charge) and
+/// returned; the interrupt's outcome is handed back to be settled in the
+/// build's first collective (the rotation charge, the digest, or the
+/// reduction of a build without a vote).
+fn pooled_pre(
+    ctx: &ParallelContext,
+    bounds: &SchwarzBounds,
+    prep: &PreparedBasis,
+    pool: &crate::engine_pool::EnginePool,
+) -> Result<(Option<PooledRotation>, Result<(), FerricError>), FerricError> {
+    let rot = GcSlot::for_pool(bounds, prep, pool)
+        .map_err(|e| crate::direct_jk::gc_rotation::fail_first_vote(ctx, e))?;
+    Ok((rot, ctx.check_interrupted()))
+}
+
 /// A pooled J/K build on the rotated shells of `rot`
 /// ([`crate::direct_jk::gc_rotation`]): `D' = Tᵀ D T`, the unrotated walk
 /// on the rotated basis, bounds and engines, then `j += T J' Tᵀ`,
@@ -4722,14 +4777,11 @@ fn rotated_jk(
     d: &Array2<f64>,
     j: &mut Array2<f64>,
     k: &mut Array2<f64>,
-    (rot, pool): (
-        std::sync::Arc<crate::direct_jk::gc_rotation::RotatedJk>,
-        std::sync::Arc<crate::engine_pool::EnginePool>,
-    ),
+    ((rot, pool), prior): (PooledRotation, Result<(), FerricError>),
     band_bytes: usize,
 ) -> Result<usize, FerricError> {
     let t0 = std::time::Instant::now();
-    let _charge = rot.charge_collective(ctx, 3)?;
+    let _charge = rot.charge_collective(ctx, prior, 3)?;
     let dr = rot.forward(d);
     let n = dr.nrows();
     let (mut jr, mut kr) = (Array2::<f64>::zeros((n, n)), Array2::<f64>::zeros((n, n)));
@@ -4818,11 +4870,8 @@ pub fn build_jk_with_pool_homogeneous(
 /// before the build and the matrices by its inverse after.
 ///
 /// It replaces two closed-shell `(J, K)` builds (one per spin) in the UHF/UKS
-/// CPHF: the integrals are computed once and contracted with both spins
-/// (`JkMode::Uhf`), or only J is built for a pure functional (`JkMode::JOnly`).
-/// The quartet screen is the six-pairing one on `|D_α| + |D_β|`, which bounds
-/// all three matrices. Fold order is a pure function of the shell-pair list,
-/// so the result does not depend on the thread count.
+/// CPHF and three in the open-shell Newton/TRAH matvecs. See
+/// [`build_response_jk_with_pool_homogeneous`], which this calls.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_spin_jk_with_pool_homogeneous(
     ctx: &ParallelContext,
@@ -4834,61 +4883,178 @@ pub(crate) fn build_spin_jk_with_pool_homogeneous(
     pool: &crate::engine_pool::EnginePool,
     band_bytes: usize,
 ) -> Result<(Array2<f64>, Option<[Array2<f64>; 2]>), FerricError> {
-    use crate::quartet_scatter::{
-        build_d_max_shell_spin_sum, canonical_bra_pairs, scatter_bra_pair, DensityScreen, JkMode,
+    let pass = PooledPass {
+        prep,
+        bounds,
+        thresh,
+        pool,
+        band_bytes,
     };
-    ctx.check_interrupted()?;
-    if let Some(store) = crate::incore_jk::store_for(bounds, prep)? {
-        return store.spin_jk(d, exchange);
-    }
-    if let Some((rot, rpool)) = GcSlot::for_pool(bounds, prep, pool)? {
-        // The rotated build of the same call (module `direct_jk::gc_rotation`).
-        let _charge = rot.charge_collective(ctx, 6)?;
-        let (da, db) = (rot.forward(d[0]), rot.forward(d[1]));
-        let (jr, kr) = build_spin_jk_with_pool_homogeneous(
-            ctx,
-            &rot.basis.prep,
-            &rot.bounds,
-            thresh,
-            [&da, &db],
-            exchange,
-            &rpool,
-            band_bytes,
-        )?;
-        let k = match kr {
-            Some([ka, kb]) => Some([rot.back(&ka)?, rot.back(&kb)?]),
-            None => None,
-        };
-        return Ok((rot.back(&jr)?, k));
+    let (j, k) = build_response_jk_with_pool_homogeneous(ctx, pass, &d, true, exchange)?;
+    let k = match k {
+        Some(mut k) => {
+            let kb = k.pop().expect("K of the beta density");
+            let ka = k.pop().expect("K of the alpha density");
+            Some([ka, kb])
+        }
+        None => None,
+    };
+    Ok((j.expect("J was requested"), k))
+}
+
+/// One pooled quartet pass of the response J/K builds: the basis `prep`, its
+/// Schwarz `bounds`, the integral threshold `thresh`, the per-thread engine
+/// `pool` and the reduction band `band_bytes`
+/// ([`crate::reduce::resolve_band_bytes`]).
+#[derive(Clone, Copy)]
+pub(crate) struct PooledPass<'a> {
+    pub(crate) prep: &'a PreparedBasis,
+    pub(crate) bounds: &'a SchwarzBounds,
+    pub(crate) thresh: f64,
+    pub(crate) pool: &'a crate::engine_pool::EnginePool,
+    pub(crate) band_bytes: usize,
+}
+
+/// The response potentials of one or two densities `d` (a closed-shell
+/// perturbation, or the `(D_α, D_β)` of an open-shell one) from ONE quartet
+/// pass: `J[Σ d]` when `want_j`, `K[d_i]` of each when `want_k` (`None` for
+/// what was not asked for; neither asked, no pass). Homogeneous in `d`: the
+/// densities are scaled by the [`pow2_normalizer`] of their joint `max|D|`
+/// before the build and the matrices by its inverse after.
+///
+/// The integrals are computed once and contracted with every density through
+/// the build's digest ([`crate::quartet_scatter::JkDigest`]: the pair digest
+/// by default, the `JkMode` image scatter for `legacy`). The quartet screen is
+/// the six-pairing one when J is built and the four exchange pairings
+/// ([`DensityScreen::FourPairK`](crate::quartet_scatter::DensityScreen)) for
+/// K alone, on `Σ |d_i|` (an elementwise bound on every density contracted,
+/// the total included), symmetrized so it also bounds a transposed read. Fold
+/// order is a pure function of the shell-pair list, so the result does not
+/// depend on the thread count. The in-core store and the contraction
+/// rotation are honoured as in [`build_jk`].
+pub(crate) fn build_response_jk_with_pool_homogeneous(
+    ctx: &ParallelContext,
+    pass: PooledPass<'_>,
+    d: &[&Array2<f64>],
+    want_j: bool,
+    want_k: bool,
+) -> Result<(Option<Array2<f64>>, Option<Vec<Array2<f64>>>), FerricError> {
+    let PooledPass {
+        prep,
+        bounds,
+        thresh,
+        pool,
+        band_bytes,
+    } = pass;
+    use crate::quartet_scatter::{
+        build_d_max_shell, build_d_max_shell_spin_sum, canonical_bra_pairs, scatter_bra_pair,
+        DensityScreen, JkDigest, JkMode, PairSpec, SymScale,
+    };
+    assert!(
+        matches!(d.len(), 1 | 2),
+        "build_response_jk_with_pool_homogeneous takes one or two densities"
+    );
+    if !want_j && !want_k {
+        return Ok((None, None));
     }
     let nbf = prep.nbasis();
+    // The store lookup is rank-local before the build's first vote: cast in
+    // it. The store's replicated build issues no collective.
+    let store = crate::incore_jk::store_for(bounds, prep)
+        .map_err(|e| crate::direct_jk::gc_rotation::fail_first_vote(ctx, e))?;
+    if let Some(store) = store {
+        // The in-core store builds J and K together; keep what was asked for.
+        let (j, k) = if d.len() == 1 {
+            let (mut j, mut k) = (Array2::zeros((nbf, nbf)), Array2::zeros((nbf, nbf)));
+            store.add_jk(d[0], &mut j, &mut k)?;
+            (j, Some(vec![k]))
+        } else {
+            let (j, k) = store.spin_jk([d[0], d[1]], want_k)?;
+            (j, k.map(Vec::from))
+        };
+        return Ok((want_j.then_some(j), if want_k { k } else { None }));
+    }
+    let (rot, interrupted) = pooled_pre(ctx, bounds, prep, pool)?;
+    if let Some((rot, rpool)) = rot {
+        // The rotated build of the same call (module `direct_jk::gc_rotation`).
+        let _charge = rot.charge_collective(ctx, interrupted, 3 * d.len())?;
+        let dr: Vec<Array2<f64>> = d.iter().map(|x| rot.forward(x)).collect();
+        let rotated = PooledPass {
+            prep: &rot.basis.prep,
+            bounds: &rot.bounds,
+            thresh,
+            pool: &rpool,
+            band_bytes,
+        };
+        let (jr, kr) = build_response_jk_with_pool_homogeneous(
+            ctx,
+            rotated,
+            &dr.iter().collect::<Vec<_>>(),
+            want_j,
+            want_k,
+        )?;
+        let j = jr.map(|j| rot.back(&j)).transpose()?;
+        let k = kr
+            .map(|ks| {
+                ks.iter()
+                    .map(|k| rot.back(k))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        return Ok((j, k));
+    }
     let zero = || Array2::<f64>::zeros((nbf, nbf));
     let dmax = d
         .iter()
         .flat_map(|m| m.iter())
         .fold(0.0_f64, |m, v| m.max(v.abs()));
     let Some((scale, inv_scale)) = pow2_normalizer(dmax) else {
-        return Ok((zero(), exchange.then(|| [zero(), zero()])));
+        return Ok((
+            want_j.then(zero),
+            want_k.then(|| d.iter().map(|_| zero()).collect()),
+        ));
     };
-    let (ua, ub) = (inv_scale * d[0], inv_scale * d[1]);
-    let total = &ua + &ub;
+    let u: Vec<Array2<f64>> = d.iter().map(|x| inv_scale * *x).collect();
+    let open = u.len() == 2;
+    let total = if open { &u[0] + &u[1] } else { u[0].clone() };
     let dims = prep.shell_dims();
     let offs = prep.shell_offsets();
-    let d_max_shell = build_d_max_shell_spin_sum(prep, &ua, &ub);
-    let screen = DensityScreen::SixPair(&d_max_shell);
+    let mut d_max_shell = if open {
+        build_d_max_shell_spin_sum(prep, &u[0], &u[1])
+    } else {
+        build_d_max_shell(prep, &u[0])
+    };
+    // The build's first vote; the interrupt check is settled in it.
+    let digest = bounds.digest.mode_collective(ctx, interrupted)?;
+    // Legacy K of two densities has no K-only mode: it runs `JkMode::Uhf`
+    // (J discarded), so it needs the J pairings in its screen too.
+    let j_in_walk = want_j || (open && digest == JkDigest::Legacy);
+    if !j_in_walk {
+        // FourPairK needs a symmetric table (its doc); max(t, tᵀ) is one.
+        let t = d_max_shell.t().to_owned();
+        d_max_shell.zip_mut_with(&t, |a, b| *a = a.max(*b));
+    }
+    let screen = if j_in_walk {
+        DensityScreen::SixPair(&d_max_shell)
+    } else {
+        DensityScreen::FourPairK(&d_max_shell)
+    };
     let shell_pairs = ctx.stripe(canonical_bra_pairs(prep.nshells()));
     let n_pairs = shell_pairs.len();
     let group_size = crate::reduce::deterministic_group_size(n_pairs);
     let n_groups = n_pairs.div_ceil(group_size.max(1)).max(1);
+    let t0 = ferric_core::timing::enabled().then(std::time::Instant::now);
+    let quartets = std::sync::atomic::AtomicUsize::new(0);
     let run = |g: usize, mode: &mut JkMode<'_>| {
         let lo = g * group_size;
         let hi = (lo + group_size).min(n_pairs);
+        let mut count = 0usize;
         for &(s1, s2) in &shell_pairs[lo..hi] {
             if ferric_core::INTERRUPT.load(std::sync::atomic::Ordering::Relaxed) {
                 continue;
             }
             pool.with(|engine| {
-                scatter_bra_pair(
+                count += scatter_bra_pair(
                     engine,
                     prep,
                     dims,
@@ -4906,42 +5072,135 @@ pub(crate) fn build_spin_jk_with_pool_homogeneous(
                 );
             });
         }
+        quartets.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
     };
-    let mut j = zero();
-    let k = if exchange {
-        let (mut ka, mut kb) = (zero(), zero());
-        crate::reduce::grouped_deterministic_sum_triple(
-            &mut j,
-            &mut ka,
-            &mut kb,
-            n_groups,
-            nbf,
-            band_bytes,
-            |g| {
-                let mut mode = JkMode::new_uhf(nbf, &ua, &ub);
-                run(g, &mut mode);
-                match mode {
-                    JkMode::Uhf(j, ka, kb, _, _) => Ok((j, ka, kb)),
-                    _ => unreachable!("JkMode::Uhf in, JkMode::Uhf out"),
+    // The walk's outcome (sum_groups' charge vote is rank-consistent; the
+    // folds are rank-local) is settled in the first reduction below.
+    type Built = (Option<Array2<f64>>, Option<Vec<Array2<f64>>>);
+    let built: Result<Built, FerricError> = match digest {
+        JkDigest::Pair => {
+            // The bra-pair-local digest of the SCF walks: same integrals and
+            // screen, its summation order.
+            let kd: Vec<&Array2<f64>> = if want_k {
+                u.iter().collect()
+            } else {
+                Vec::new()
+            };
+            let mut spec = if want_j && want_k && !open {
+                PairSpec::both(nbf, dims, &u[0], SymScale::Own)
+            } else {
+                PairSpec::response(nbf, dims, want_j.then_some(&total), &kd)
+            };
+            spec.sum_groups(ctx, n_groups, band_bytes, None, run)
+                .map(|out| (out.j, want_k.then_some(out.k)))
+        }
+        JkDigest::Legacy => {
+            let mut a = zero();
+            let mut b = zero();
+            let mut c = zero();
+            match (open, want_j, want_k) {
+                (false, true, true) => crate::reduce::grouped_deterministic_sum_pair(
+                    &mut a,
+                    &mut b,
+                    n_groups,
+                    nbf,
+                    band_bytes,
+                    |g| {
+                        let mut mode = JkMode::new_both(nbf);
+                        run(g, &mut mode);
+                        match mode {
+                            JkMode::Both(j, k) => Ok((j, k)),
+                            _ => unreachable!("JkMode::Both in, JkMode::Both out"),
+                        }
+                    },
+                )
+                .map(|()| (Some(a), Some(vec![b]))),
+                (_, true, false) | (false, false, true) => {
+                    let j_only = want_j;
+                    crate::reduce::grouped_deterministic_sum(
+                        &mut a,
+                        n_groups,
+                        nbf,
+                        band_bytes,
+                        |g| {
+                            let mut mode = if j_only {
+                                JkMode::new_j(nbf)
+                            } else {
+                                JkMode::new_k(nbf)
+                            };
+                            run(g, &mut mode);
+                            match mode {
+                                JkMode::JOnly(m) | JkMode::KOnly(m) => Ok(m),
+                                _ => unreachable!("JkMode::JOnly/KOnly in, the same out"),
+                            }
+                        },
+                    )
+                    .map(|()| {
+                        if j_only {
+                            (Some(a), None)
+                        } else {
+                            (None, Some(vec![a]))
+                        }
+                    })
                 }
-            },
-        )?;
-        crate::reduce::reduce_partial_across_ranks(ctx, &mut ka);
-        crate::reduce::reduce_partial_across_ranks(ctx, &mut kb);
-        Some([scale * ka, scale * kb])
-    } else {
-        crate::reduce::grouped_deterministic_sum(&mut j, n_groups, nbf, band_bytes, |g| {
-            let mut mode = JkMode::new_j(nbf);
-            run(g, &mut mode);
-            match mode {
-                JkMode::JOnly(j) => Ok(j),
-                _ => unreachable!("JkMode::JOnly in, JkMode::JOnly out"),
+                (true, _, true) => crate::reduce::grouped_deterministic_sum_triple(
+                    &mut a,
+                    &mut b,
+                    &mut c,
+                    n_groups,
+                    nbf,
+                    band_bytes,
+                    |g| {
+                        let mut mode = JkMode::new_uhf(nbf, &u[0], &u[1]);
+                        run(g, &mut mode);
+                        match mode {
+                            JkMode::Uhf(j, ka, kb, _, _) => Ok((j, ka, kb)),
+                            _ => unreachable!("JkMode::Uhf in, JkMode::Uhf out"),
+                        }
+                    },
+                )
+                .map(|()| (want_j.then_some(a), Some(vec![b, c]))),
+                (_, false, false) => unreachable!("returned early"),
             }
-        })?;
-        None
+        }
     };
-    crate::reduce::reduce_partial_across_ranks(ctx, &mut j);
-    Ok((scale * j, k))
+    // J (when asked) then each K, in a fixed order on every rank; the
+    // first reduction settles the build's outcome, the rest are plain.
+    let nk = if want_k { d.len() } else { 0 };
+    let flat = built.and_then(|(j, k)| {
+        let mats: Vec<Array2<f64>> = j.into_iter().chain(k.into_iter().flatten()).collect();
+        if mats.len() == usize::from(want_j) + nk {
+            Ok(mats)
+        } else {
+            Err(FerricError::General(format!(
+                "response J/K: {} matrices built, {} expected",
+                mats.len(),
+                usize::from(want_j) + nk
+            )))
+        }
+    });
+    let stage = crate::rank_agree::stage::DIRECT_JK;
+    let mut reduced = Vec::with_capacity(usize::from(want_j) + nk);
+    match flat {
+        Err(e) => return Err(crate::reduce::fail_reduction(ctx, e, (nbf, nbf), stage)),
+        Ok(mats) => {
+            for m in mats {
+                let r = crate::reduce::reduce_partial_across_ranks(ctx, Ok(m), (nbf, nbf), stage)?;
+                reduced.push(scale * r);
+            }
+        }
+    }
+    if let Some(t0) = t0 {
+        report_pooled_jk(
+            false,
+            t0.elapsed().as_secs_f64(),
+            quartets.load(std::sync::atomic::Ordering::Relaxed),
+        );
+    }
+    let mut it = reduced.into_iter();
+    let j = if want_j { it.next() } else { None };
+    let k = want_k.then(|| it.collect());
+    Ok((j, k))
 }
 
 /// Coulomb matrices of every `jd` density and exchange matrices of every `kd`
@@ -4955,8 +5214,10 @@ pub(crate) fn build_spin_jk_with_pool_homogeneous(
 /// `|Dᵀ|`, a bound for every density. Fold order is a pure function of the
 /// shell-pair list, so the result does not depend on the thread count.
 ///
-/// Exact for NON-symmetric densities too: the
-/// [`JkMode::Multi`](crate::quartet_scatter::JkMode::Multi) scatter
+/// Exact for NON-symmetric densities too: unless every exchange density is
+/// symmetric to roundoff (then each is symmetrised, as the pair digest does,
+/// and a transposed image is its direct tile transposed), the
+/// [`JkMode::Multi`](crate::quartet_scatter::JkMode::Multi) digest
 /// applies each of the eight images `(ab|cd)` of a computed integral
 /// literally (`J[a,b] += D[c,d]·v`, `K[a,c] += D[b,d]·v`), never folding a
 /// pair of images through `D = Dᵀ`, so `K[D]` is the general
@@ -4979,19 +5240,39 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
     use crate::quartet_scatter::{
         build_d_max_shell, canonical_bra_pairs, scatter_bra_pair, DensityScreen, JkMode,
     };
-    use ndarray::{Array3, Axis};
-    ctx.check_interrupted()?;
     // Nothing to build (both matrices fitted): no pass, and no zero-width
     // partial for the fold to split into rows.
     if jd.is_empty() && kd.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    if let Some(store) = crate::incore_jk::store_for(bounds, prep)? {
+    // The store lookup is rank-local before the build's first vote (cast in
+    // it, as the rotation is in `pooled_pre`). The store's replicated build
+    // issues no collective; it is attached on every rank or on none.
+    let store = crate::incore_jk::store_for(bounds, prep)
+        .map_err(|e| crate::direct_jk::gc_rotation::fail_first_vote(ctx, e))?;
+    if let Some(store) = store {
         return store.jk_multi(jd, kd);
     }
-    if let Some((rot, rpool)) = GcSlot::for_pool(bounds, prep, pool)? {
+    let (rot, interrupted) = pooled_pre(ctx, bounds, prep, pool)?;
+    // The unrotated walk's first vote. Its only data collective is the
+    // reduction below, but a rank that failed before it knew which build
+    // it runs (the caller's set-up, the store lookup, the rotation) casts
+    // its failure in a vote tagged as every direct build's first one
+    // (`fail_first_vote`, `stage::JK_DIGEST`; the rotated build's is its
+    // charge), and must meet this build there, not in the reduction. The
+    // interrupt check is settled in the same vote.
+    let interrupted = if rot.is_none() {
+        Ok(crate::rank_agree::agree_ok(
+            ctx,
+            interrupted,
+            crate::rank_agree::stage::JK_DIGEST,
+        )?)
+    } else {
+        interrupted
+    };
+    if let Some((rot, rpool)) = rot {
         // The rotated build of the same call (module `direct_jk::gc_rotation`).
-        let _charge = rot.charge_collective(ctx, 2 * (jd.len() + kd.len()))?;
+        let _charge = rot.charge_collective(ctx, interrupted, 2 * (jd.len() + kd.len()))?;
         let jr: Vec<Array2<f64>> = jd.iter().map(|d| rot.forward(d)).collect();
         let kr: Vec<Array2<f64>> = kd.iter().map(|d| rot.forward(d)).collect();
         let (js, ks) = build_multi_jk_with_pool_homogeneous(
@@ -5010,24 +5291,16 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
         return Ok((back(js)?, back(ks)?));
     }
     let nbf = prep.nbasis();
-    // Each density scaled into max|D| ∈ (½, 1], stacked (nbf, nbf, m).
-    let stack = |ds: &[&Array2<f64>]| -> (Array3<f64>, Vec<f64>) {
-        let mut out = Array3::<f64>::zeros((nbf, nbf, ds.len()));
-        let mut scales = Vec::with_capacity(ds.len());
-        for (i, d) in ds.iter().enumerate() {
-            let dmax = d.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-            match pow2_normalizer(dmax) {
-                Some((scale, inv)) => {
-                    out.index_axis_mut(Axis(2), i).assign(&(inv * *d));
-                    scales.push(scale);
-                }
-                None => scales.push(0.0),
-            }
-        }
-        (out, scales)
-    };
-    let (jst, jscale) = stack(jd);
-    let (kst, kscale) = stack(kd);
+    // The exchange stack takes the symmetric kernel (a transposed image is
+    // the transpose of its direct tile) when every density is symmetric to
+    // roundoff, symmetrised as the pair digest symmetrises such a density
+    // (`quartet_scatter::is_symmetric_to_roundoff`): the response densities
+    // `C κ Cᵀ + (C κ Cᵀ)ᵀ` are symmetric only to GEMM rounding.
+    let k_symmetrize = kd
+        .iter()
+        .all(|d| crate::quartet_scatter::is_symmetric_to_roundoff(d, None));
+    let (jst, jscale) = stack_multi_densities(nbf, jd, false);
+    let (kst, kscale) = stack_multi_densities(nbf, kd, k_symmetrize);
     let dabs = multi_density_abs_max(nbf, &[&jst, &kst]);
     let d_max_shell = build_d_max_shell(prep, &dabs);
     let screen = DensityScreen::SixPair(&d_max_shell);
@@ -5035,18 +5308,22 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
     let offs = prep.shell_offsets();
     let shell_pairs = ctx.stripe(canonical_bra_pairs(prep.nshells()));
     let n_pairs = shell_pairs.len();
-    let group_size = crate::reduce::deterministic_group_size(n_pairs);
-    let n_groups = n_pairs.div_ceil(group_size.max(1)).max(1);
     let (mj, mk) = (jd.len(), kd.len());
-    let m = (mj + mk).max(1);
+    let ncol = mj + mk;
+    let group_size = multi_group_size(n_pairs, ncol);
+    let n_groups = n_pairs.div_ceil(group_size.max(1)).max(1);
+    let k_sym = crate::quartet_scatter::stack_is_symmetric(&kst);
     // One (nbf², mj + mk) partial per group: the band budget is shared by the
-    // m matrices each partial holds. The partials are folded onto `acc` with the
+    // matrices each partial holds. The partials are folded onto `acc` with the
     // accumulator split across threads ([`grouped_deterministic_fold_columns`]):
     // every element still receives its group additions in ascending group order,
     // so the bits are those of a serial fold and no thread count can change them.
-    let ncol = mj + mk;
+    // Each group's walk writes straight into its fold slot `y` (the interleaved
+    // layout `JkMode::Multi` scatters into): no per-group allocation or copy.
+    let t0 = ferric_core::timing::enabled().then(std::time::Instant::now);
+    let quartets = std::sync::atomic::AtomicUsize::new(0);
     let mut acc = Array2::<f64>::zeros((nbf * nbf, ncol));
-    let band = crate::reduce::band_width(nbf, band_bytes / m);
+    let band = crate::reduce::band_width(nbf, band_bytes / ncol.max(1));
     let mut scratch: Vec<Vec<f64>> = Vec::new();
     crate::reduce::grouped_deterministic_fold_columns(
         acc.as_slice_mut()
@@ -5057,13 +5334,14 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
         |g, y| {
             let lo = g * group_size;
             let hi = (lo + group_size).min(n_pairs);
-            let mut mode = JkMode::new_multi(&jst, &kst);
+            let mut mode = JkMode::new_multi(&jst, &kst, y, k_sym);
+            let mut count = 0usize;
             for &(s1, s2) in &shell_pairs[lo..hi] {
                 if ferric_core::INTERRUPT.load(std::sync::atomic::Ordering::Relaxed) {
                     continue;
                 }
                 pool.with(|engine| {
-                    scatter_bra_pair(
+                    count += scatter_bra_pair(
                         engine,
                         prep,
                         dims,
@@ -5081,27 +5359,24 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
                     );
                 });
             }
-            let JkMode::Multi(multi) = mode else {
-                unreachable!("JkMode::Multi in, JkMode::Multi out")
-            };
-            // y is the (nbf², mj + mk) partial: J columns first, then K.
-            let (js, ks) = (
-                multi
-                    .j
-                    .as_slice()
-                    .expect("a standard-layout (nbf, nbf, mj) stack"),
-                multi
-                    .k
-                    .as_slice()
-                    .expect("a standard-layout (nbf, nbf, mk) stack"),
-            );
-            for (r, row) in y.chunks_exact_mut(ncol).enumerate() {
-                row[..mj].copy_from_slice(&js[r * mj..(r + 1) * mj]);
-                row[mj..].copy_from_slice(&ks[r * mk..(r + 1) * mk]);
-            }
+            quartets.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
         },
     );
-    crate::reduce::reduce_partial_across_ranks(ctx, &mut acc);
+    if let Some(t0) = t0 {
+        eprintln!(
+            "[timing] multi-jk build (m = {mj} J + {mk} K, {n_groups} groups): wall {:.3} s, {} quartets",
+            t0.elapsed().as_secs_f64(),
+            quartets.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+    // Nothing fallible since the first vote (which settled the interrupt
+    // check); the reduction stays a settled one.
+    let acc = crate::reduce::reduce_partial_across_ranks(
+        ctx,
+        interrupted.map(|()| acc),
+        (nbf * nbf, ncol),
+        crate::rank_agree::stage::DIRECT_JK,
+    )?;
     let unstack = |lo: usize, scales: &[f64]| -> Vec<Array2<f64>> {
         scales
             .iter()
@@ -5113,6 +5388,52 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
             .collect()
     };
     Ok((unstack(0, &jscale), unstack(mj, &kscale)))
+}
+
+/// The `(nbf, nbf, m)` stack of [`build_multi_jk_with_pool_homogeneous`]:
+/// each density scaled into max|D| ∈ (½, 1] (its scale returned; 0 for a
+/// zero density, whose lane stays zero) and, with `symmetrize`, replaced by
+/// its symmetric part `½(D + Dᵀ)`, which is exactly symmetric.
+fn stack_multi_densities(
+    nbf: usize,
+    ds: &[&Array2<f64>],
+    symmetrize: bool,
+) -> (ndarray::Array3<f64>, Vec<f64>) {
+    let mut out = ndarray::Array3::<f64>::zeros((nbf, nbf, ds.len()));
+    let mut scales = Vec::with_capacity(ds.len());
+    for (i, d) in ds.iter().enumerate() {
+        let dmax = d.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        match pow2_normalizer(dmax) {
+            Some((scale, inv)) => {
+                let mut lane = out.index_axis_mut(ndarray::Axis(2), i);
+                if symmetrize {
+                    lane.assign(&((0.5 * inv) * &(*d + &d.t())));
+                } else {
+                    lane.assign(&(inv * *d));
+                }
+                scales.push(scale);
+            }
+            None => scales.push(0.0),
+        }
+    }
+    (out, scales)
+}
+
+/// Fewest reduction groups of a multi-density build: enough to keep a pool of
+/// workers fed. A constant, never the thread count, so the partition (and the
+/// fold order) stays a pure function of the work list and `m`.
+const MULTI_MIN_GROUPS: usize = 64;
+
+/// Bra pairs per reduction group of [`build_multi_jk_with_pool_homogeneous`]
+/// with `ncol` matrices per partial: [`crate::reduce::deterministic_group_size`],
+/// coarsened so the group count is at most `max(TARGET_GROUPS / ncol,
+/// MULTI_MIN_GROUPS)`. Every group zeroes and folds a dense `nbf²·ncol`
+/// partial, so at 1024 groups the zero-and-fold traffic grows with `ncol` and
+/// rivals the digest itself; the coarser partition keeps it near that of a
+/// single-density build. A pure function of `(n_pairs, ncol)`.
+fn multi_group_size(n_pairs: usize, ncol: usize) -> usize {
+    let target = (crate::reduce::TARGET_GROUPS / ncol.max(1)).max(MULTI_MIN_GROUPS);
+    crate::reduce::deterministic_group_size(n_pairs).max(n_pairs.div_ceil(target).max(1))
 }
 
 /// `max_i max(|D_i[μ,ν]|, |D_i[ν,μ]|)` over the `(nbf, nbf, m)` stacks: the
@@ -5164,12 +5485,25 @@ pub fn build_multi_jk(
         .map(|d| ("jd", d.dim()))
         .chain(kd.iter().map(|d| ("kd", d.dim())))
         .collect();
-    crate::quartet_scatter::check_nbf_shapes("build_multi_jk", prep.nbasis(), &shapes)?;
-    let pool = crate::engine_pool::EnginePool::new(
-        bounds.op,
-        prep,
-        ferric_integrals::engine_pool::eri_precision(),
-    )?;
+    // Nothing to build: no pass, no collective, on any rank (the inputs are
+    // the same on every rank), and no engine pool.
+    if jd.is_empty() && kd.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    // Both steps are rank-local before the build's first vote: a failure is
+    // cast in that vote, so no rank leaves while the others wait in it.
+    let pool = crate::quartet_scatter::check_nbf_shapes("build_multi_jk", prep.nbasis(), &shapes)
+        .and_then(|()| {
+            crate::engine_pool::EnginePool::new(
+                bounds.op,
+                prep,
+                ferric_integrals::engine_pool::eri_precision(),
+            )
+        })
+        .and_then(|p| {
+            crate::rank_agree::fault_point(crate::rank_agree::stage::MULTI_JK_SETUP).map(|()| p)
+        })
+        .map_err(|e| crate::direct_jk::gc_rotation::fail_first_vote(ctx, e))?;
     build_multi_jk_with_pool_homogeneous(
         ctx,
         prep,
@@ -5180,6 +5514,33 @@ pub fn build_multi_jk(
         &pool,
         crate::reduce::default_band_bytes(),
     )
+}
+
+/// [`build_multi_jk`] on the Schwarz bounds of `op` it computes first (the
+/// Python `AoIntegrals.jk` stack path). The bounds are rank-local, so a
+/// failure there is cast in the build's first vote
+/// (`crate::direct_jk::gc_rotation::fail_first_vote`): no rank leaves while
+/// the others wait in it. The fault-injection site is
+/// [`crate::rank_agree::stage::MULTI_JK_SCHWARZ`].
+pub fn build_multi_jk_screened(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    op: Operator,
+    thresh: f64,
+    jd: &[&Array2<f64>],
+    kd: &[&Array2<f64>],
+) -> Result<(Vec<Array2<f64>>, Vec<Array2<f64>>), FerricError> {
+    // Nothing to build: no bounds, no pass and no collective on any rank, as
+    // in `build_multi_jk`.
+    if jd.is_empty() && kd.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let bounds = SchwarzBounds::compute(op, prep)
+        .and_then(|b| {
+            crate::rank_agree::fault_point(crate::rank_agree::stage::MULTI_JK_SCHWARZ).map(|()| b)
+        })
+        .map_err(|e| crate::direct_jk::gc_rotation::fail_first_vote(ctx, e))?;
+    build_multi_jk(ctx, prep, &bounds, thresh, jd, kd)
 }
 
 /// Default linear-dependence threshold for canonical orthogonalization:
@@ -7069,34 +7430,27 @@ mod tests {
         use crate::quartet_scatter::{
             build_d_max_shell, canonical_bra_pairs, scatter_bra_pair, DensityScreen, JkMode,
         };
-        use ndarray::{Array3, Axis};
         let nbf = prep.nbasis();
-        let stack = |ds: &[&Array2<f64>]| -> (Array3<f64>, Vec<f64>) {
-            let mut out = Array3::<f64>::zeros((nbf, nbf, ds.len()));
-            let mut scales = Vec::new();
-            for (i, d) in ds.iter().enumerate() {
-                let dmax = d.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-                let (scale, inv) = pow2_normalizer(dmax).unwrap();
-                out.index_axis_mut(Axis(2), i).assign(&(inv * *d));
-                scales.push(scale);
-            }
-            (out, scales)
-        };
-        let (jst, jscale) = stack(jd);
-        let (kst, kscale) = stack(kd);
+        let k_symmetrize = kd
+            .iter()
+            .all(|d| crate::quartet_scatter::is_symmetric_to_roundoff(d, None));
+        let (jst, jscale) = super::stack_multi_densities(nbf, jd, false);
+        let (kst, kscale) = super::stack_multi_densities(nbf, kd, k_symmetrize);
         let dabs = super::multi_density_abs_max(nbf, &[&jst, &kst]);
         let d_max_shell = build_d_max_shell(prep, &dabs);
         let screen = DensityScreen::SixPair(&d_max_shell);
         let shell_pairs = ctx.stripe(canonical_bra_pairs(prep.nshells()));
         let n_pairs = shell_pairs.len();
-        let group_size = crate::reduce::deterministic_group_size(n_pairs);
-        let n_groups = n_pairs.div_ceil(group_size).max(1);
         let (mj, mk) = (jd.len(), kd.len());
+        let group_size = super::multi_group_size(n_pairs, mj + mk);
+        let n_groups = n_pairs.div_ceil(group_size).max(1);
+        let k_sym = crate::quartet_scatter::stack_is_symmetric(&kst);
         let partials: Vec<Array2<f64>> = (0..n_groups)
             .map(|g| {
                 let lo = g * group_size;
                 let hi = (lo + group_size).min(n_pairs);
-                let mut mode = JkMode::new_multi(&jst, &kst);
+                let mut part = Array2::<f64>::zeros((nbf * nbf, mj + mk));
+                let mut mode = JkMode::new_multi(&jst, &kst, part.as_slice_mut().unwrap(), k_sym);
                 for &(s1, s2) in &shell_pairs[lo..hi] {
                     pool.with(|engine| {
                         scatter_bra_pair(
@@ -7117,16 +7471,7 @@ mod tests {
                         );
                     });
                 }
-                let JkMode::Multi(multi) = mode else {
-                    unreachable!()
-                };
-                let mut part = Array2::<f64>::zeros((nbf * nbf, mj + mk));
-                let flat =
-                    |a: Array3<f64>, n: usize| a.into_shape_with_order((nbf * nbf, n)).unwrap();
-                part.slice_mut(ndarray::s![.., ..mj])
-                    .assign(&flat(multi.j, mj));
-                part.slice_mut(ndarray::s![.., mj..])
-                    .assign(&flat(multi.k, mk));
+                drop(mode);
                 part
             })
             .collect();
@@ -7148,6 +7493,223 @@ mod tests {
                 .collect()
         };
         (unstack(0, &jscale), unstack(mj, &kscale))
+    }
+
+    /// `max|a − b| / max|b|` over every matrix pair, with a label.
+    fn worst_rel(pairs: &[(&str, &Array2<f64>, &Array2<f64>)]) -> (f64, String) {
+        let mut worst = (0.0_f64, String::new());
+        for (label, a, b) in pairs {
+            let scale = b.iter().fold(0.0_f64, |m, v| m.max(v.abs())).max(1e-300);
+            let err = (*a - *b).iter().fold(0.0_f64, |m, v| m.max(v.abs())) / scale;
+            if err > worst.0 {
+                worst = (err, label.to_string());
+            }
+        }
+        worst
+    }
+
+    /// The multi-density build is the single-density builds it batches: on
+    /// water / cc-pVDZ (general contractions, so the contraction rotation is
+    /// in play) every J and K of an 8-density stack — symmetric densities of
+    /// different magnitudes (so different power-of-two normalizers) and one
+    /// non-symmetric — agrees with [`build_jk_with_pool_homogeneous`] of that
+    /// density alone to 1e-12 relative, and the open-shell triple
+    /// `J[Dα + Dβ], K[Dα], K[Dβ]` agrees with
+    /// [`build_spin_jk_with_pool_homogeneous`]. Same integrals, same images;
+    /// only the screen (the stack's elementwise max, a superset of each
+    /// density's own at this threshold's resolution) and the summation order
+    /// differ.
+    #[test]
+    fn multi_jk_matches_single_density_builds_water_ccpvdz() {
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+        let pool = crate::engine_pool::EnginePool::new(
+            bounds.op,
+            &prep,
+            ferric_integrals::engine_pool::eri_precision(),
+        )
+        .unwrap();
+        let ctx = ParallelContext::default();
+        let band = crate::reduce::default_band_bytes();
+        let thresh = 1e-13;
+        let n = prep.nbasis();
+        let density = |seed: usize, amp: f64, symmetric: bool| {
+            let mut d = Array2::<f64>::zeros((n, n));
+            let mut r: u64 = 0x9E37_79B9_7F4A_7C15 ^ (seed as u64).wrapping_mul(0x2545_F491);
+            for v in d.iter_mut() {
+                r ^= r << 13;
+                r ^= r >> 7;
+                r ^= r << 17;
+                *v = amp * (((r >> 11) as f64) / ((1u64 << 53) as f64) - 0.5);
+            }
+            if symmetric {
+                0.5 * (&d + &d.t())
+            } else {
+                d
+            }
+        };
+        let ds: Vec<Array2<f64>> = (0..8)
+            .map(|i| density(i, [1.0, 3e-3, 0.7, 40.0, 1e-6, 0.25, 2.0, 0.9][i], i != 5))
+            .collect();
+        let refs: Vec<&Array2<f64>> = ds.iter().collect();
+        let (jm, km) = build_multi_jk_with_pool_homogeneous(
+            &ctx, &prep, &bounds, thresh, &refs, &refs, &pool, band,
+        )
+        .unwrap();
+        for (i, d) in ds.iter().enumerate() {
+            let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+            build_jk_with_pool_homogeneous(
+                &ctx, &prep, &bounds, thresh, d, &mut j, &mut k, &pool, band,
+            )
+            .unwrap();
+            let (err, which) = worst_rel(&[("J", &jm[i], &j), ("K", &km[i], &k)]);
+            assert!(
+                err < 1e-12,
+                "density {i}: {which} differs by {err:e} relative"
+            );
+        }
+
+        // Open shell: one J of the total, K of each spin.
+        let (da, db) = (&ds[0], &ds[2]);
+        let total = da + db;
+        let (jm, km) = build_multi_jk_with_pool_homogeneous(
+            &ctx,
+            &prep,
+            &bounds,
+            thresh,
+            &[&total],
+            &[da, db],
+            &pool,
+            band,
+        )
+        .unwrap();
+        let (j, k) = build_spin_jk_with_pool_homogeneous(
+            &ctx,
+            &prep,
+            &bounds,
+            thresh,
+            [da, db],
+            true,
+            &pool,
+            band,
+        )
+        .unwrap();
+        let [ka, kb] = k.unwrap();
+        let (err, which) =
+            worst_rel(&[("J", &jm[0], &j), ("Ka", &km[0], &ka), ("Kb", &km[1], &kb)]);
+        assert!(
+            err < 1e-12,
+            "open shell: {which} differs by {err:e} relative"
+        );
+
+        // The response build's J-only and K-only passes (one and two
+        // densities) against the single-density J/K builds.
+        let single = |d: &Array2<f64>| {
+            let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+            build_jk_with_pool_homogeneous(
+                &ctx, &prep, &bounds, thresh, d, &mut j, &mut k, &pool, band,
+            )
+            .unwrap();
+            (j, k)
+        };
+        let pass = PooledPass {
+            prep: &prep,
+            bounds: &bounds,
+            thresh,
+            pool: &pool,
+            band_bytes: band,
+        };
+        let resp = |d: &[&Array2<f64>], want_j: bool, want_k: bool| {
+            build_response_jk_with_pool_homogeneous(&ctx, pass, d, want_j, want_k).unwrap()
+        };
+        let (j_tot, _) = single(&total);
+        let ((ja, ka_s), (_, kb_s)) = (single(da), single(db));
+        let (jo, ko) = resp(&[da], true, false);
+        assert!(ko.is_none());
+        let (jn, kn) = resp(&[da], false, true);
+        assert!(jn.is_none());
+        let (jo2, _) = resp(&[da, db], true, false);
+        let (_, kn2) = resp(&[da, db], false, true);
+        let (kn, kn2) = (kn.unwrap(), kn2.unwrap());
+        let (err, which) = worst_rel(&[
+            ("J only", &jo.unwrap(), &ja),
+            ("K only", &kn[0], &ka_s),
+            ("J only, two densities", &jo2.unwrap(), &j_tot),
+            ("K only, alpha", &kn2[0], &ka_s),
+            ("K only, beta", &kn2[1], &kb_s),
+        ]);
+        assert!(
+            err < 1e-12,
+            "response build: {which} differs by {err:e} relative"
+        );
+    }
+
+    /// Timing, not a check: one multi-density J/K build of `m` symmetric
+    /// densities against `m` single-density builds, butane / cc-pVDZ, for
+    /// `m` in `FERRIC_MULTI_BENCH_M` (default 1,8,40). Run with
+    /// `cargo test --release -p ferric-scf multi_jk_block_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn multi_jk_block_timing() {
+        let mol = Molecule::load_xyz("../../testdata/molecules/alkane_4.xyz").unwrap();
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+        let pool = crate::engine_pool::EnginePool::new(
+            bounds.op,
+            &prep,
+            ferric_integrals::engine_pool::eri_precision(),
+        )
+        .unwrap();
+        let ctx = ParallelContext::default();
+        let band = crate::reduce::default_band_bytes();
+        let n = prep.nbasis();
+        let ms: Vec<usize> = std::env::var("FERRIC_MULTI_BENCH_M")
+            .unwrap_or_else(|_| "1,8,40".into())
+            .split(',')
+            .map(|x| x.trim().parse().unwrap())
+            .collect();
+        let density = |seed: usize| {
+            let mut d = Array2::<f64>::zeros((n, n));
+            let mut r: u64 = 0x2545_F491_4F6C_DD1D ^ (seed as u64 + 1).wrapping_mul(0x9E37_79B9);
+            for v in d.iter_mut() {
+                r ^= r << 13;
+                r ^= r >> 7;
+                r ^= r << 17;
+                *v = ((r >> 11) as f64) / ((1u64 << 53) as f64) - 0.5;
+            }
+            // A response-like density: small, symmetric, decaying off-diagonal.
+            for ((i, j), v) in d.indexed_iter_mut() {
+                *v *= (-0.05 * (i as f64 - j as f64).abs()).exp();
+            }
+            0.5 * (&d + &d.t())
+        };
+        for &m in &ms {
+            let ds: Vec<Array2<f64>> = (0..m).map(density).collect();
+            let refs: Vec<&Array2<f64>> = ds.iter().collect();
+            let t = std::time::Instant::now();
+            for d in &ds {
+                let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+                build_jk_with_pool_homogeneous(
+                    &ctx, &prep, &bounds, 1e-12, d, &mut j, &mut k, &pool, band,
+                )
+                .unwrap();
+            }
+            let singles = t.elapsed().as_secs_f64();
+            let t = std::time::Instant::now();
+            build_multi_jk_with_pool_homogeneous(
+                &ctx, &prep, &bounds, 1e-12, &refs, &refs, &pool, band,
+            )
+            .unwrap();
+            let multi = t.elapsed().as_secs_f64();
+            eprintln!(
+                "[multi-bench] nbf {n} m {m}: {m} single builds {singles:.3} s, one multi \
+                 build {multi:.3} s ({:.3} s per density)",
+                multi / m as f64
+            );
+        }
     }
 }
 

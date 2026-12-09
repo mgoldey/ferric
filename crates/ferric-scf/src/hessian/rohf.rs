@@ -138,11 +138,12 @@
 //! tolerance; the unsymmetrised asymmetry is reported as in RHF/UHF.
 
 use super::{
-    add_extra_first_order, extra_charges, first_order_ao, max_abs, open_shell_two_electron,
-    parts_from_terms, pcg, rohf_occupied_factors,
+    add_extra_first_order, extra_charges, first_order_ao, fitted_coulomb, hessian_band_bytes,
+    max_abs, open_shell_two_electron, parts_from_terms, pcg, rank_local, rohf_occupied_factors,
     rohf_support::{rohf_skeleton_parts, rohf_skeleton_without_two_electron},
-    uhf_occupations, uhf_spin_densities_for, FirstOrderAo, FockSpec, OpenShellDensities, Reference,
-    ResponseTerm, RhfHessianParts, TwoElectronBuilder, OCC_CONSISTENCY_TOL,
+    uhf_occupations, uhf_spin_densities_for, FirstOrderAo, Fock1Budget, FockSpec,
+    OpenShellDensities, Reference, ResponseTerm, RhfHessianParts, TwoElectronBuilder,
+    OCC_CONSISTENCY_TOL,
 };
 use crate::hessian_df::RijMutants;
 use crate::hessian_df_k::{RikMutants, UhfDfMutants};
@@ -777,86 +778,102 @@ pub fn rohf_hessian_parts_df_mutated(
 ) -> Result<RhfHessianParts, FerricError> {
     crate::x2c::refuse_relativistic(rohf.relativistic, "analytic Hessian")?;
     let (rij_mutants, rik_mutants, uhf_mutants) = df_mutants;
-    let mapped;
-    let rohf = if is_semicanonicalized(rohf) {
-        mapped = rohf_from_semicanonical(mol, prep, rohf)?;
-        &mapped
-    } else {
-        rohf
-    };
-    let route = crate::gradient::active_df_route(rohf);
-    let mut skel = if route.is_some() {
-        rohf_skeleton_without_two_electron(mol, prep, op, bounds, rohf, config)?
-    } else {
-        rohf_skeleton_parts(mol, prep, op, bounds, rohf, config)?
-    };
     let natoms = mol.atoms.len();
-    // RI-J / RI-K: the fitted two-electron skeleton and first-order Focks, and
-    // the SCF's own builders for the response kernel `G`.
-    let fitted = match route {
-        Some(_) => {
-            let [na, nb] = uhf_occupations(mol);
-            let dens = &skel.densities;
-            Some(open_shell_two_electron(
-                ctx,
-                mol,
-                prep,
-                op,
-                bounds,
-                rohf,
-                OpenShellDensities {
-                    alpha: &dens.d_alpha,
-                    beta: &dens.d_beta,
-                    total: &dens.d_total,
-                    nocc: [na, nb],
-                    k_skeleton: 1.0,
-                    k_fock: 1.0,
-                },
-                config,
-                || rohf_occupied_factors(rohf, [na, nb], [&dens.d_alpha, &dens.d_beta]),
-                rij_mutants,
-                rik_mutants,
-                uhf_mutants,
-                &mut ferric_core::timing::PhaseAccumulator::new(),
-            )?)
-        }
-        None => None,
-    };
-    let mut g = TwoElectronBuilder::new(ctx, prep, bounds)?;
+    // The rank-local steps up to the first collective (the trusted Focks'
+    // J/K builds, or the RI-J builder's vote).
+    let (mapped, mut skel, fitted, g) = rank_local(ctx, || {
+        let mapped = if is_semicanonicalized(rohf) {
+            Some(rohf_from_semicanonical(mol, prep, rohf)?)
+        } else {
+            None
+        };
+        let rohf = mapped.as_ref().unwrap_or(rohf);
+        let route = crate::gradient::active_df_route(rohf);
+        let skel = if route.is_some() {
+            rohf_skeleton_without_two_electron(mol, prep, op, bounds, rohf, config)?
+        } else {
+            rohf_skeleton_parts(mol, prep, op, bounds, rohf, config)?
+        };
+        // RI-J / RI-K: the fitted two-electron skeleton and first-order Focks,
+        // and the SCF's own builders for the response kernel `G`.
+        let fitted = match route {
+            Some(_) => {
+                let [na, nb] = uhf_occupations(mol);
+                let dens = &skel.densities;
+                Some(open_shell_two_electron(
+                    mol,
+                    prep,
+                    op,
+                    bounds,
+                    rohf,
+                    OpenShellDensities {
+                        alpha: &dens.d_alpha,
+                        beta: &dens.d_beta,
+                        total: &dens.d_total,
+                        nocc: [na, nb],
+                        k_skeleton: 1.0,
+                        k_fock: 1.0,
+                    },
+                    config,
+                    || rohf_occupied_factors(rohf, [na, nb], [&dens.d_alpha, &dens.d_beta]),
+                    rij_mutants,
+                    rik_mutants,
+                    uhf_mutants,
+                    &mut ferric_core::timing::PhaseAccumulator::new(),
+                )?)
+            }
+            None => None,
+        };
+        let g = TwoElectronBuilder::new(ctx, prep, bounds)?;
+        Ok((mapped, skel, fitted, g))
+    })?;
+    let rohf = mapped.as_ref().unwrap_or(rohf);
+    let mut g = g.with_band_bytes(hessian_band_bytes(config));
     let mut fitted_first = None;
     if let Some(f) = fitted {
         skel.two_electron = f.two_electron;
         // The Focks below are rebuilt with the production kernel; the CPHF
         // mutants are applied to the response only (set after the rebuild).
-        g = g.fitted(f.df_j, f.df_k, false);
+        g = g.fitted(fitted_coulomb(ctx, mol, prep, rohf)?, f.df_k, false);
         fitted_first = Some((f.first, f._cphf_charge));
     }
     let dens = &skel.densities;
     let focks = trusted_focks(&g, mol, prep, rohf, dens, mutation)?;
-    if mutation != RohfMutation::UseStoredFocks {
-        // W of the rebuilt Focks, so the whole Hessian is a function of the
-        // final densities alone.
-        let w = fock_energy_weighted_density(&dens.d_alpha, &dens.d_beta, &focks);
-        skel.overlap = super::skeleton_hess_overlap(prep, natoms, &w)?;
-    }
-    let frame = Frame::new(mol, rohf, focks)?;
-    let g = g.with_uhf_mutants(*uhf_mutants);
-    let dens = &skel.densities;
-    let (mut first, _cphf_charge) = match fitted_first {
-        Some((first, charge)) => (first, charge),
-        None => {
-            let specs = [&dens.d_alpha, &dens.d_beta].map(|ds| FockSpec {
-                coulomb: &dens.d_total,
-                exchange: ds,
-                k_scale: 1.0,
-            });
-            (
-                first_order_ao(prep, op, bounds, natoms, extra_charges(config), &specs)?,
-                None,
-            )
+    // The rank-local steps between the trusted Focks' builds and the CPHF's.
+    let (frame, first, _cphf_charge) = rank_local(ctx, || {
+        if mutation != RohfMutation::UseStoredFocks {
+            // W of the rebuilt Focks, so the whole Hessian is a function of the
+            // final densities alone.
+            let w = fock_energy_weighted_density(&dens.d_alpha, &dens.d_beta, &focks);
+            skel.overlap = super::skeleton_hess_overlap(prep, natoms, &w)?;
         }
-    };
-    add_extra_first_order(&mut first, mol, prep, config)?;
+        let frame = Frame::new(mol, rohf, focks)?;
+        let (mut first, cphf_charge) = match fitted_first {
+            Some((first, charge)) => (first, charge),
+            None => {
+                let specs = [&dens.d_alpha, &dens.d_beta].map(|ds| FockSpec {
+                    coulomb: &dens.d_total,
+                    exchange: ds,
+                    k_scale: 1.0,
+                });
+                (
+                    first_order_ao(
+                        prep,
+                        op,
+                        bounds,
+                        natoms,
+                        extra_charges(config),
+                        &specs,
+                        Fock1Budget::for_run(config, false),
+                    )?,
+                    None,
+                )
+            }
+        };
+        add_extra_first_order(&mut first, mol, prep, config)?;
+        Ok((frame, first, cphf_charge))
+    })?;
+    let g = g.with_uhf_mutants(*uhf_mutants);
 
     let resp = Response {
         frame: &frame,

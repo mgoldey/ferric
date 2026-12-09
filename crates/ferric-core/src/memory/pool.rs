@@ -646,6 +646,131 @@ pub fn global_available_bytes() -> Option<usize> {
     global().map(|p| p.available_bytes())
 }
 
+impl MemoryPool {
+    /// True when `self` and `other` are the same ledger (clones of one pool).
+    pub fn same_pool(&self, other: &MemoryPool) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+/// Resolve the budget from `explicit` (the standard chain, see
+/// [`super::resolve_budget`]), install a pool of exactly that capacity as the
+/// process-global pool, and return the resolution (for the audit line).
+///
+/// This is the CLI's install path (`ferric-cli` resolves, builds the pool
+/// from `resolution.bytes`, installs it) as one function, so the printed
+/// ceiling and the enforced ledger come from the same resolution.
+pub fn install_resolved_global(explicit: Option<usize>) -> (super::BudgetResolution, MemoryPool) {
+    let resolution = super::resolve_budget(explicit);
+    let pool = MemoryPool::with_capacity_bytes(resolution.bytes);
+    install_global(pool.clone());
+    (resolution, pool)
+}
+
+/// How many [`PoolScope`]s are live, and the pool the outermost one installed
+/// (`None` when it joined a pool someone else installed, e.g. the CLI's).
+#[derive(Default)]
+struct ScopeState {
+    live: usize,
+    ours: Option<MemoryPool>,
+}
+
+fn scope_state() -> &'static Mutex<ScopeState> {
+    static STATE: OnceLock<Mutex<ScopeState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(ScopeState::default()))
+}
+
+/// A scoped installation of the process-global pool, for library entry points
+/// (the Python bindings) that, unlike the CLI, are not a whole process.
+///
+/// # Semantics
+///
+/// There is ONE ledger per process, because the gates that debit it run on
+/// rayon workers shared by every caller (a thread-local pool could not reach
+/// them).
+///
+/// - **Outermost scope, no pool installed:** resolves `explicit` through the
+///   standard chain ([`install_resolved_global`], the CLI's path) and installs
+///   that pool. When the last live scope drops, the slot is cleared again,
+///   provided it still holds this pool.
+/// - **A pool is already installed** (a scope is live on this or another
+///   thread, or the CLI / a test installed one): the new scope JOINS it. It
+///   installs nothing, its own `explicit` does not resize the ledger, and its
+///   reservations debit the shared pool. So a nested call (a driver calling
+///   another driver, the free-atom SCFs inside a property, a `fock_hook`
+///   callback that calls back into ferric) and concurrent calls from several
+///   threads together never hold more than the first scope's capacity. The
+///   joiner's own budget still bounds every allocation sized from its method
+///   config.
+/// - Entering and leaving take a mutex for the bookkeeping only; nothing is
+///   held while the caller computes, so nesting cannot deadlock.
+///
+/// Dropping a scope never touches a pool it did not install, and a
+/// [`Reservation`] still credits the pool it came from after the slot is
+/// cleared.
+#[derive(Debug)]
+#[must_use = "the pool is uninstalled when the scope is dropped"]
+pub struct PoolScope {
+    pool: MemoryPool,
+    installed: bool,
+}
+
+impl PoolScope {
+    /// Enter a scope; see the type docs for the join-or-install rule.
+    pub fn enter(explicit: Option<usize>) -> Self {
+        let mut st = scope_state().lock().unwrap_or_else(|e| e.into_inner());
+        let (pool, installed) = match global() {
+            Some(p) => (p, false),
+            None => {
+                let (_, p) = install_resolved_global(explicit);
+                // A slot emptied under a live scope (a test's
+                // `clear_global`) is refilled; the new pool becomes the one
+                // the last scope clears.
+                st.ours = Some(p.clone());
+                (p, true)
+            }
+        };
+        st.live += 1;
+        Self { pool, installed }
+    }
+
+    /// The ledger this scope debits.
+    pub fn pool(&self) -> &MemoryPool {
+        &self.pool
+    }
+
+    /// True when this scope installed the pool (rather than joining one).
+    pub fn installed(&self) -> bool {
+        self.installed
+    }
+}
+
+impl Drop for PoolScope {
+    fn drop(&mut self) {
+        let mut st = scope_state().lock().unwrap_or_else(|e| e.into_inner());
+        st.live = st.live.saturating_sub(1);
+        if st.live == 0 {
+            if let Some(ours) = st.ours.take() {
+                // Clear only our own pool: one installed since by someone
+                // else (the CLI, a test) is theirs to remove.
+                let mut slot = match global_slot().write() {
+                    Ok(g) => g,
+                    Err(e) => e.into_inner(),
+                };
+                if slot.as_ref().is_some_and(|p| p.same_pool(&ours)) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+}
+
+/// Number of live [`PoolScope`]s (0 when none is open). For tests and
+/// diagnostics.
+pub fn live_scopes() -> usize {
+    scope_state().lock().unwrap_or_else(|e| e.into_inner()).live
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

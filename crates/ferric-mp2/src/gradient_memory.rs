@@ -201,15 +201,10 @@ pub fn preflight_fitted_gradient(
 
 /// The resolved budget of a preflight and the process RSS it starts from.
 /// When the budget came from the OS (`MemAvailable`, which already excludes
-/// the allocator's retained free heap), that heap is handed back first so the
-/// RSS does not count it a second time (rationale: `ferric_dft::ks`
-/// `grid_working_budget`).
+/// the allocator's retained free heap), resolving it hands that heap back
+/// first (`ferric_core::memory`), so the RSS read after it does not count it
+/// a second time.
 fn budget_and_rss_baseline(explicit_budget: Option<usize>) -> (usize, usize) {
-    // Release before resolving: the heap handed back raises `MemAvailable`,
-    // so a budget read first would keep the lower, stale ceiling.
-    if ferric_core::memory::budget_reads_os(explicit_budget) {
-        ferric_core::memory::sys::release_free_heap();
-    }
     let budget_bytes = ferric_core::memory::resolve_budget_bytes(explicit_budget);
     let baseline = ferric_core::memory::read_own_rss_bytes().unwrap_or(0);
     (budget_bytes, baseline)

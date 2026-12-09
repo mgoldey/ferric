@@ -10,6 +10,9 @@
 //!   property averaging (conformer *generation* is out of scope; RDKit does that)
 //! - [`FerricError`] -- unified error type for the workspace
 
+/// Crash-safe file replacement (temp file, sync, rename, directory sync),
+/// shared by the SCF checkpoint and the NPZ / cube exports.
+pub mod atomic_write;
 /// Gaussian basis sets: [`BasisSet`](basis::BasisSet), [`Shell`](basis::Shell), BSE-JSON/G94 parsers, and the bundled-set registry (64 sets plus the def2 ECP file, packed into one compressed blob).
 pub mod basis;
 mod basis_util;
@@ -54,6 +57,14 @@ pub mod parallel;
 /// The SCF precision ladder shared by the mixed-precision Fock-build kernels
 /// (`xc-vxc`, `dfj-pack`, `dfk-occ`): mixed only while the density moves, f64 exit.
 pub mod precision_ladder;
+/// In-process progress callbacks for long solves
+/// ([`ProgressScope`](progress::ProgressScope)): per-iteration SCF events for a
+/// caller that runs the solve itself and wants a heartbeat before it returns.
+pub mod progress;
+// Documented by its inner module doc (agreeing rank-local outcomes across
+// MPI ranks: votes, settled reductions); an outer doc here would move its
+// intra-doc links into this file's scope.
+pub mod rank_agree;
 /// Special functions: [`special::erf`], [`special::erfc`].
 pub mod special;
 /// Abelian point-group detection (D2h and subgroups), AO representation, SO bases.

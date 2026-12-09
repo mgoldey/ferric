@@ -69,24 +69,24 @@ const JKFIT: &str = "def2-universal-jkfit";
 
 /// Stationarity bar (Ha/Bohr) over the FREE rows at the returned geometry,
 /// applied to both the analytic rows and the FD derivative of the energy on
-/// free atoms. The optimizer is asked for g_max < 1e-4 and stops well below
-/// it; each bar is ~10x the worst measured value (in the comment), so it pins
-/// the observed stop rather than restating the request.
-fn stationarity_bar(case: &Case) -> f64 {
-    if measuring() {
-        return 1.0e-4;
-    }
-    match case.name {
-        "rhf_keep" => 1.3e-5,       // measured 1.28e-6 (MM host)
-        "rhf_z1" => 9.6e-6,         // measured 9.55e-7 (MM host z, FD)
-        "rhf_rc" => 1.4e-5,         // measured 1.33e-6 (MM host)
-        "rhf_z1_631g" => 4.1e-5,    // measured 4.04e-6 (MM host)
-        "uhf_z1" => 1.7e-5,         // measured 1.66e-6 (M2)
-        "uhf_rc" => 1.6e-5,         // measured 1.58e-6 (M2)
-        "rks_rcd_within" => 2.0e-5, // measured 1.99e-6 (QM H)
-        "uks_rcd_within" => 4.4e-5, // measured 4.36e-6 (MM host z, FD)
-        other => panic!("no measured stationarity bar for {other}"),
-    }
+/// free atoms: the optimizer's own convergence request, `g_max_thresh` of
+/// [`opt_config`] (its test is g_max < thresh on the same free-row
+/// Cartesian gradient, with e_diff and g_rms).
+///
+/// The bars were once ~10x the measured stop of one run (1e-6 .. 4e-6), but
+/// where a quasi-Newton search stops below its threshold is path dependent:
+/// a last-digit change in the gradient (pair-major RI-JK with f64 J, the BLAS
+/// thread count of the runner) moves the last step, and the 2026-11 weekly
+/// stopped at 1.9e-5 (uhf_rc), 2.3e-5 (rks_rcd_within) and above the rhf_z1
+/// bar on CI while it passed locally. Those stops honour the request; a bar
+/// on the incidental stop pinned the machine, not the code. Measured stops
+/// (2026-12-03, local): rhf_keep 1.28e-6, rhf_z1 9.55e-7, rhf_rc 1.33e-6,
+/// rhf_z1_631g 4.04e-6, uhf_z1 1.66e-6, uhf_rc 1.93e-5, rks_rcd_within
+/// 2.32e-5, uks_rcd_within 4.36e-6. A wrong gradient or a search that ran
+/// out of steps still fails it: the FD derivative of the energy is checked
+/// against the same bar, and `converged` is asserted.
+fn stationarity_bar(_case: &Case) -> f64 {
+    opt_config().g_max_thresh
 }
 
 /// Absolute FD-vs-analytic bar at the minimum (Ha/Bohr). The residual there is
@@ -1649,7 +1649,7 @@ fn rhf_rcd_ethane_waters_residues() {
 // |---|---|---|---|
 // | 1 | Z1 host-charge deletion skipped (`DeleteHost => {}`) | rhf_z1, rhf_z1_631g | 0 passed / 2 failed: "embedded MM charge -0.001000 != +0.099000 expected for DeleteHost" (assert_partition). FD alone cannot see this: both paths see the same undeleted charge. |
 // | 2 | RC midpoint charge q/n -> 2q/n | rhf_rc | 0/1: "embedded MM charge -0.101000 != -0.001000 expected for RedistributedCharge" |
-// | 3 | `optimize_qmmm` Uks branch passes `None` instead of `ext` to ks_gradient_uks | uks_rcd_within | 0/1: "QM real free rows 7.735e-4 >= 5.3e-5" — the optimizer stopped where the embedded energy is not stationary |
+// | 3 | `optimize_qmmm` Uks branch passes `None` instead of `ext` to ks_gradient_uks | uks_rcd_within | 0/1: "QM real free rows 7.735e-4 >= 5.3e-5" — the optimizer stopped where the embedded energy is not stationary (bar since 2026-12-03: g_max_thresh 1e-4, still 7.7x under the mutant) |
 // | 4 | WithinRadius free set re-evaluated every step from the current geometry | rks_rcd_within, uks_rcd_within | 0/2: panic in optimize.rs (gradient length changes when the M2 atoms cross r) |
 // | 5 | full_gradient midpoint split 0.5/0.5 -> 1.0/0.0 | rhf_rc | 0/1: "at-min \|D\| 4.89e-3 >= 2.4e-7" |
 //

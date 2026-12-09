@@ -74,21 +74,17 @@
 //! anchors above and, weekly, the FD of the Gamma-point ROKS energy (real
 //! AOs, `eval_tau_uks`) against the 1x1x1 k-ROKS force and stress.
 //!
-//! Not covered: TPSS (refused, `pbc_kroks.rs`; its force / stress refused by
-//! name, `pbc_kuxc_mgga.rs`), RS-GDF J/K for ROKS meta-GGA (the SCF refuses
-//! it by name: no ROKS RS-GDF meta-GGA pin exists), the Gamma-point ROKS
-//! meta-GGA force and stress (refused) and the Python / CLI bindings
-//! (refused, #498). The 1x1x1 == Gamma ROKS energy anchor lives with the
-//! Gamma tests (`pbc_gamma_open_mgga.rs::gamma_roks_doublet_is_one_point_kroks`).
+//! Not covered here: TPSS (energy, force and stress in `pbc_kopen_tpss.rs`),
+//! RS-GDF J/K for the ROKS meta-GGA (`pbc_kroks_mgga_rsgdf.rs`, #492) and the
+//! Gamma-point ROKS meta-GGA force and stress (refused). The 1x1x1 == Gamma
+//! ROKS energy anchor lives with the Gamma tests
+//! (`pbc_gamma_open_mgga.rs::gamma_roks_doublet_is_one_point_kroks`).
 
 mod common;
 #[path = "kroks_mgga_support/mod.rs"]
 mod support;
 
-use common::*;
-use ferric_pbc::kpts::KPointMesh;
-use ferric_pbc::kroks::{solve_kroks, solve_kroks_on_grid, KRohfMutation};
-use ferric_pbc::kscf::KJkKind;
+use ferric_pbc::kroks::KRohfMutation;
 use ferric_pbc::kuks::KUksMggaMutation;
 use ferric_pbc::kuxcgrad::KUSpinMutation;
 use ferric_pbc::kuxcstress::KUStressMutation;
@@ -399,104 +395,4 @@ fn h3_kroks_scan_force_and_stress_match_fd_row() {
     );
     eprintln!("H3 {f} V^tau dropped, gate off: force miss {mf:.2e}, dE/deps miss {ms:.2e}");
     assert!(mf > MUTANT_BAR && ms > MUTANT_BAR, "{mf:e} {ms:e}");
-}
-
-/// Defence in depth: the ROKS meta-GGA force and stress refuse the RS-GDF
-/// J/K by name before any integral, even for a hand-supplied state (the SCF
-/// already refuses to make one; here a converged dense-AFT SCAN state is
-/// handed in with an RS-GDF source).
-#[test]
-fn kroks_meta_gga_derivatives_refuse_rsgdf() {
-    use ferric_pbc::dense_aft::ExxDiv;
-    use ferric_pbc::kgrad::{KGradJk, KRsGdfGradSource};
-    use ferric_pbc::kstress::KStressJk;
-    use ferric_pbc::rsgdf::kpoint::{KRsGdf, KRsGdfConfig};
-    use ferric_pbc::rsgdf::RsGdfConfig;
-    let cell = cube_cell(&H3, 2);
-    let n = [1, 1, 1];
-    let fx = deriv_fx(&cell, &s05(), n);
-    let r = kroks(&cell, &s05(), n, "SCAN", &uniform_grid(&cell));
-    let aux = prep_for(&cell, &single_s_h(1.0));
-    let kc = KRsGdfConfig {
-        gdf: RsGdfConfig {
-            omega: 0.8,
-            exxdiv: ExxDiv::Ewald,
-            budget_bytes: Some(AMPLE),
-            ..Default::default()
-        },
-        mutation: None,
-    };
-    let gdf = KRsGdf::build(&cell, &fx.prep, &aux, &fx.mesh, &fx.hk.s, &kc).unwrap();
-    let src = || KRsGdfGradSource {
-        gdf: &gdf,
-        cfg: &kc,
-        aux: &aux,
-    };
-    for f in FUNCTIONALS {
-        let e = ferric_pbc::kuxcgrad::kpoint_roks_gradient(
-            &fx.cell,
-            &fx.prep,
-            &fx.mesh,
-            &fx.hcfg,
-            &fx.hk,
-            KGradJk::RsGdf(src()),
-            &r.scf,
-            f,
-            &gcfg(&fx, None, None),
-        )
-        .expect_err("ROKS meta-GGA force on RS-GDF")
-        .to_string();
-        assert!(
-            e.contains("kpoint_roks_gradient") && e.contains("ROKS meta-GGA derivative on RS-GDF"),
-            "{f}: {e}"
-        );
-        let e = ferric_pbc::kuxcstress::kpoint_roks_stress(
-            &fx.cell,
-            &fx.prep,
-            &fx.mesh,
-            &fx.hcfg,
-            &fx.hk,
-            KStressJk::RsGdf(src()),
-            &r.scf,
-            f,
-            &scfg(&fx, None, None),
-        )
-        .expect_err("ROKS meta-GGA stress on RS-GDF")
-        .to_string();
-        assert!(
-            e.contains("kpoint_roks_stress") && e.contains("ROKS meta-GGA derivative on RS-GDF"),
-            "{f}: {e}"
-        );
-    }
-}
-
-/// The k-ROKS meta-GGA is validated on the dense-AFT J/K only: on the RS-GDF
-/// J/K it is refused by name on both entry points, before any integral (the
-/// k-UKS one IS validated on RS-GDF, `pbc_kuks_mgga_rsgdf.rs`, and its gate
-/// is not touched; PBE ROKS on RS-GDF is pinned in `pbc_kroks.rs`).
-#[test]
-fn kroks_meta_gga_on_rsgdf_is_refused() {
-    let cell = cube_cell(&H3, 2);
-    let bs = s05();
-    let prep = prep_for(&cell, &bs);
-    let aux = prep_for(&cell, &single_s_h(1.0));
-    let mesh = KPointMesh::gamma_centred(&cell, [1, 1, 1]).unwrap();
-    let grid = uniform_grid(&cell);
-    for f in FUNCTIONALS {
-        let mut cfg = kroks_cfg(&cell, f);
-        cfg.rohf.jk = KJkKind::RsGdf;
-        for e in [
-            solve_kroks(&cell, &prep, Some(&aux), &mesh, &cfg).map(|_| ()),
-            solve_kroks_on_grid(&cell, &prep, Some(&aux), &mesh, &grid, &cfg).map(|_| ()),
-        ] {
-            let e = e.expect_err("ROKS meta-GGA on RS-GDF").to_string();
-            assert!(
-                e.contains("meta-GGA on RS-GDF")
-                    && e.contains("validated on the dense-AFT J/K only"),
-                "{f}: {e}"
-            );
-        }
-    }
-    // The k-UKS gate is unchanged (SCAN on RS-GDF is #579's validated route).
-    ferric_pbc::kuks::resolve_kuks_functional("SCAN").unwrap();
 }

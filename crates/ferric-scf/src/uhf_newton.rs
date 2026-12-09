@@ -28,7 +28,7 @@
 //! preconditioner); C ← C·U.
 
 use crate::engine_pool::EnginePool;
-use crate::rhf::build_jk_with_pool_homogeneous;
+use crate::rhf::PooledPass;
 use crate::rohf_newton::FxcResponse;
 use crate::screening::SchwarzBounds;
 use ferric_core::parallel::ParallelContext;
@@ -403,11 +403,120 @@ pub fn hessian_matvec(
     // to AO via C_σ · δD_σ^MO · C_σ^T.
     let dd_a_ao = ao_from_ov(inp.c_a, k_a, na, n);
     let dd_b_ao = ao_from_ov(inp.c_b, k_b, nb, n);
+    let (want_j, want_k) = direct_wants(inp);
+    let direct = direct_spin_response(
+        ctx,
+        PooledPass {
+            prep: inp.prep,
+            bounds: inp.bounds,
+            thresh: inp.thresh,
+            pool,
+            band_bytes: crate::reduce::resolve_band_bytes(inp.ooc_budget),
+        },
+        (&dd_a_ao, &dd_b_ao),
+        want_j,
+        want_k,
+    )?;
+    matvec_from_response(inp, (k_a, k_b), (&dd_a_ao, &dd_b_ao), direct)
+}
 
-    let (mut df_a, mut df_b) = response_fock(ctx, inp, pool, (k_a, k_b), (&dd_a_ao, &dd_b_ao))?;
+/// `H·(κ_α, κ_β)` for a block of rotations at once (the Davidson expansion of
+/// a stability analysis): the direct response J/K of every pair come from ONE
+/// multi-density quartet pass
+/// (`crate::rhf::build_multi_jk_with_pool_homogeneous`: `J` of each total,
+/// `K` of each spin), so the integrals are computed once per block instead of
+/// once per vector; each product is otherwise [`hessian_matvec`]'s. Counts
+/// one HVP per pair and one direct build per pass.
+///
+/// # Errors
+///
+/// Propagates a failed J/K build or exchange response.
+pub fn hessian_matvecs(
+    ctx: &ParallelContext,
+    inp: &UhfNewtonInputs,
+    ks: &[(Array2<f64>, Array2<f64>)],
+    pool: &EnginePool,
+) -> Result<Vec<(Array2<f64>, Array2<f64>)>, FerricError> {
+    HVP_CALLS.with(|c| c.set(c.get() + ks.len()));
+    let n = inp.c_a.nrows();
+    let dds: Vec<(Array2<f64>, Array2<f64>)> = ks
+        .iter()
+        .map(|(k_a, k_b)| {
+            (
+                ao_from_ov(inp.c_a, k_a, inp.nocc_a, n),
+                ao_from_ov(inp.c_b, k_b, inp.nocc_b, n),
+            )
+        })
+        .collect();
+    let (want_j, want_k) = direct_wants(inp);
+    let totals: Vec<Array2<f64>> = if want_j {
+        dds.iter().map(|(a, b)| a + b).collect()
+    } else {
+        Vec::new()
+    };
+    let spins: Vec<&Array2<f64>> = if want_k {
+        dds.iter().flat_map(|(a, b)| [a, b]).collect()
+    } else {
+        Vec::new()
+    };
+    let (mut js, mut kks) = if want_j || want_k {
+        DIRECT_RESPONSE_BUILDS.with(|c| c.set(c.get() + 1));
+        crate::rhf::build_multi_jk_with_pool_homogeneous(
+            ctx,
+            inp.prep,
+            inp.bounds,
+            inp.thresh,
+            &totals.iter().collect::<Vec<_>>(),
+            &spins,
+            pool,
+            crate::reduce::resolve_band_bytes(inp.ooc_budget),
+        )?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    // Consumed front to back.
+    js.reverse();
+    kks.reverse();
+    ks.iter()
+        .zip(&dds)
+        .map(|((k_a, k_b), (dd_a, dd_b))| {
+            let j = if want_j { js.pop() } else { None };
+            let k = if want_k {
+                let ka = kks.pop().expect("K of the alpha density");
+                let kb = kks.pop().expect("K of the beta density");
+                Some([ka, kb])
+            } else {
+                None
+            };
+            matvec_from_response(inp, (k_a, k_b), (dd_a, dd_b), DirectSpinResponse { j, k })
+        })
+        .collect()
+}
+
+/// Which direct halves an open-shell response needs: `δJ` unless the Fock's
+/// J builder is lent, both spin `δK` only for ω = 0 exact exchange with no
+/// lent K builder (the RSH pair is fitted).
+fn direct_wants(inp: &UhfNewtonInputs) -> (bool, bool) {
+    (
+        inp.j_response.is_none(),
+        inp.rsh.is_none() && inp.k_mix_sr != 0.0 && inp.k_response.is_none(),
+    )
+}
+
+/// The rest of [`hessian_matvec`] once the direct halves are in hand.
+fn matvec_from_response(
+    inp: &UhfNewtonInputs,
+    (k_a, k_b): (&Array2<f64>, &Array2<f64>),
+    (dd_a_ao, dd_b_ao): (&Array2<f64>, &Array2<f64>),
+    direct: DirectSpinResponse,
+) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+    let n = inp.c_a.nrows();
+    let na = inp.nocc_a;
+    let nb = inp.nocc_b;
+    let (mut df_a, mut df_b) = response_fock(inp, (k_a, k_b), (dd_a_ao, dd_b_ao), direct)?;
 
     if let Some(fxc) = inp.fxc {
-        let (dvxc_a, dvxc_b) = fxc(&dd_a_ao, &dd_b_ao);
+        let (dvxc_a, dvxc_b) = fxc(dd_a_ao, dd_b_ao);
         df_a = &df_a + &dvxc_a;
         df_b = &df_b + &dvxc_b;
     }
@@ -435,7 +544,8 @@ pub fn hessian_matvec(
     Ok((h_a, h_b))
 }
 
-/// `(δF_α, δF_β)` without the XC kernel: `δJ[δD_α + δD_β] − δK_σ` per spin.
+/// `(δF_α, δF_β)` without the XC kernel: `δJ[δD_α + δD_β] − δK_σ` per spin,
+/// `direct` holding the direct halves [`direct_wants`] asked for.
 ///
 /// * `δJ`: the Fock's own J builder (`inp.j_response`) when lent, else direct.
 /// * `δK_σ`: the RSH SR/LR pair when `inp.rsh` is set; otherwise only when the
@@ -446,11 +556,10 @@ pub fn hessian_matvec(
 ///   functional builds no K: the old code built two direct K's and scaled them
 ///   by 0, so dropping them leaves `δF` bit-identical.
 fn response_fock(
-    ctx: &ParallelContext,
     inp: &UhfNewtonInputs,
-    pool: &EnginePool,
     (k_a, k_b): (&Array2<f64>, &Array2<f64>),
     (dd_a_ao, dd_b_ao): (&Array2<f64>, &Array2<f64>),
+    mut direct: DirectSpinResponse,
 ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
     // Every fitted build below (RI-J, the ± occupied-factor DF-K, the RSH
     // pair) runs OUTSIDE the SCF's J/K ladder scope; without this guard a
@@ -459,20 +568,10 @@ fn response_fock(
     // `rhf_newton::response_jk`). Direct builds do not consult the scope.
     let _f64 = crate::jk_ladder::F64BuildScope::enter();
     let dd_tot = dd_a_ao + dd_b_ao;
+    let c_k = inp.k_mix_sr;
     let dj = match inp.j_response {
         Some(jr) => jr(&dd_tot)?,
-        None => {
-            direct_jk(
-                ctx,
-                inp.prep,
-                inp.bounds,
-                inp.thresh,
-                inp.ooc_budget,
-                pool,
-                &dd_tot,
-            )?
-            .0
-        }
+        None => direct.j.take().expect("a direct J was requested"),
     };
 
     // Per-spin exchange response. The RSH branch is the ONLY branch that
@@ -485,7 +584,6 @@ fn response_fock(
         let dk_b = rsh.exchange_response(dd_b_ao)?;
         return Ok((&dj - &dk_a, &dj - &dk_b));
     }
-    let c_k = inp.k_mix_sr;
     if c_k == 0.0 {
         return Ok((dj.clone(), dj));
     }
@@ -505,44 +603,53 @@ fn response_fock(
             )
         }
         None => {
-            let direct_k = |dd: &Array2<f64>| {
-                direct_jk(
-                    ctx,
-                    inp.prep,
-                    inp.bounds,
-                    inp.thresh,
-                    inp.ooc_budget,
-                    pool,
-                    dd,
-                )
-                .map(|(_, k)| k)
-            };
-            (direct_k(dd_a_ao)?, direct_k(dd_b_ao)?)
+            let [ka, kb] = direct.k.take().expect("a direct K was requested");
+            (ka, kb)
         }
     };
     Ok((&dj - &(c_k * &dk_a), &dj - &(c_k * &dk_b)))
 }
 
-/// One direct four-centre `(J, K)` build of `dd` (counted by
-/// [`direct_response_builds_on_this_thread`]). Shared with `rohf_newton`.
-pub(crate) fn direct_jk(
+/// The direct four-centre halves of an open-shell response `δF_σ`
+/// ([`direct_spin_response`]): `J[δD_α + δD_β]` and `[K[δD_α], K[δD_β]]`,
+/// each `None` when not requested.
+pub(crate) struct DirectSpinResponse {
+    pub(crate) j: Option<Array2<f64>>,
+    pub(crate) k: Option<[Array2<f64>; 2]>,
+}
+
+/// The direct halves the open-shell matvecs (UHF/UKS and ROHF/ROKS Newton,
+/// TRAH, stability) need, from ONE quartet pass
+/// ([`crate::rhf::build_spin_jk_with_pool_homogeneous`]) instead of one full
+/// `(J, K)` pass per density (three, of which half was discarded): J of the
+/// total when `want_j`, both spin K when `want_k`, nothing (and no pass)
+/// when neither. One pass counts as one direct build
+/// ([`direct_response_builds_on_this_thread`]).
+pub(crate) fn direct_spin_response(
     ctx: &ParallelContext,
-    prep: &PreparedBasis,
-    bounds: &SchwarzBounds,
-    thresh: f64,
-    ooc_budget: usize,
-    pool: &EnginePool,
-    dd: &Array2<f64>,
-) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+    pass: PooledPass<'_>,
+    (dd_a, dd_b): (&Array2<f64>, &Array2<f64>),
+    want_j: bool,
+    want_k: bool,
+) -> Result<DirectSpinResponse, FerricError> {
+    if !want_j && !want_k {
+        return Ok(DirectSpinResponse { j: None, k: None });
+    }
     DIRECT_RESPONSE_BUILDS.with(|c| c.set(c.get() + 1));
-    let n = dd.nrows();
-    let mut j = Array2::<f64>::zeros((n, n));
-    let mut k = Array2::<f64>::zeros((n, n));
-    let band_bytes = crate::reduce::resolve_band_bytes(ooc_budget);
-    build_jk_with_pool_homogeneous(
-        ctx, prep, bounds, thresh, dd, &mut j, &mut k, pool, band_bytes,
+    let (j, k) = crate::rhf::build_spin_jk_with_pool_homogeneous(
+        ctx,
+        pass.prep,
+        pass.bounds,
+        pass.thresh,
+        [dd_a, dd_b],
+        want_k,
+        pass.pool,
+        pass.band_bytes,
     )?;
-    Ok((j, k))
+    Ok(DirectSpinResponse {
+        j: want_j.then_some(j),
+        k,
+    })
 }
 
 // ---- helpers ----

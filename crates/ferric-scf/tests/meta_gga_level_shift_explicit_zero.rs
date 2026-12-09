@@ -105,9 +105,15 @@ fn explicit_zero_turns_off_the_meta_gga_auto_shift() {
         "explicit 0 must follow the unshifted path: |dE| = {:.3e}",
         (e_auto - e_off).abs()
     );
-    // And the unshifted SCF still reaches the same state.
+    // And the unshifted SCF still reaches the same state. Required, not
+    // optional: an `if let Ok` here passed whenever the unshifted SCF failed.
     let (_, off_res) = solve(&off);
-    if let Ok(r) = off_res {
-        assert!((r.energy - auto_res.energy).abs() < 1e-8);
-    }
+    let r = off_res.expect("the unshifted SCAN/STO-3G SCF must converge");
+    assert!(r.converged, "the unshifted SCF did not converge");
+    assert!(
+        (r.energy - auto_res.energy).abs() < 1e-8,
+        "unshifted {:.12} vs auto-shifted {:.12}",
+        r.energy,
+        auto_res.energy
+    );
 }

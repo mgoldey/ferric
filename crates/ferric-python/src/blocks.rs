@@ -777,19 +777,21 @@ impl PyAoIntegrals {
     }
     /// 3-index ERIs (P|μν) against the auxiliary basis `aux`, shape
     /// (naux, nao, nao). Raw integrals: no metric is applied.
-    #[pyo3(signature = (aux, operator="coulomb", omega=None))]
+    #[pyo3(signature = (aux, operator="coulomb", omega=None, memory_budget_gb=None))]
     fn eri3<'py>(
         &self,
         py: Python<'py>,
         aux: &PyBasisSet,
         operator: &str,
         omega: Option<f64>,
+        memory_budget_gb: Option<f64>,
     ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let op = parse_operator(operator, omega)?;
         let dfbs = self.aux_prep(aux)?;
         let obs = &self.prep;
         let t = py
-            .allow_threads(|| eri3_tensor(op, obs, &dfbs))
+            .allow_threads(|| crate::integrals::eri3_checked(op, obs, &dfbs, memory_budget_gb))
             .map_err(make_err)?;
         self.log
             .note(self.op_use("eri3", operator, omega, Some(aux)));
@@ -1142,6 +1144,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let op = parse_operator(operator, omega)?;
         let d = checked_density(density, self.prep.nbasis())?;
         let prep = &self.prep;
@@ -1230,6 +1233,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let op = parse_operator(operator, omega)?;
         let d = checked_density(density, self.prep.nbasis())?;
         let (natoms, prep) = (self.mol.atoms.len(), &self.prep);
@@ -1288,6 +1292,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<(Bound<'py, PyArray3<f64>>, Bound<'py, PyArray3<f64>>)> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let op = parse_operator(operator, omega)?;
         let d = checked_density(density, self.prep.nbasis())?;
         let (natoms, prep) = (self.mol.atoms.len(), &self.prep);
@@ -1377,6 +1382,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<(f64, Bound<'py, PyArray2<f64>>)> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         if let Some(x) = &xc {
             self.same_system(x)?;
         }
@@ -1411,6 +1417,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<(f64, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let mut xc = xc;
         if let Some(x) = &xc {
             self.same_system(x)?;
@@ -1453,6 +1460,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<PyCphf> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let c = checked_coeffs(mo_coeff, self.prep.nbasis(), "mo_coeff")?;
         let frame = SpinFrame::new(&c, &mo_energy, nocc, "cphf")?;
         let spec = xc.as_ref().map(|x| x.spec());
@@ -1492,6 +1500,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<PyUcphf> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let n = self.prep.nbasis();
         let ca = checked_coeffs(mo_coeff_a, n, "mo_coeff_a")?;
         let cb = checked_coeffs(mo_coeff_b, n, "mo_coeff_b")?;
@@ -1530,6 +1539,7 @@ impl PyAoIntegrals {
         omega: Option<f64>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<PyDfJk> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let op = parse_operator(operator, omega)?;
         let budget = ferric_scf::rhf::resolve_three_index_budget(
             super::budget_bytes_from_gb(memory_budget_gb).unwrap_or(0),

@@ -945,16 +945,9 @@ pub fn minao_projection_guess(
         });
     }
 
-    // Build each unique Z's target-AO density block. Density blocks are
-    // per-Z independent (each is a self-contained free-atom SCF or no-SCF
-    // GWH build, never touching another element's data), so this is safe to
-    // parallelize across elements — unlike the per-Z SCF ITSELF, which stays
-    // on `run_serial_pool`'s single-thread rayon pool internally (existing
-    // behavior, unchanged: see free_atom_density/atomic_hcore_density). The
-    // final per-atom placement loop below is untouched and still strictly
-    // serial in ascending atom order, so the result is bit-identical to the
-    // old fully-serial cache-build — only the WALL-CLOCK order of the
-    // independent per-Z builds changes, not the math or the placement.
+    // Build each unique Z's target-AO density block, one element at a time
+    // (see the note at the loop below). The per-atom placement loop after it
+    // runs in ascending atom order.
     let lost = std::sync::Mutex::new(Vec::new());
     let build_one = |z: i32| -> Array2<f64> {
         let nao = seen[&z];
@@ -997,40 +990,26 @@ pub fn minao_projection_guess(
         }
     };
 
-    // Guard: skip the parallel machinery entirely for the (very common)
-    // single-unique-Z case — nothing to parallelize, and it avoids spinning
-    // up rayon's fan-out for a single item.
+    // One element at a time, in first-appearance order. The blocks are
+    // independent mathematically but not in memory: each free-atom solve
+    // charges the process-global pool, and its DF tier is chosen from what the
+    // pool has free at that moment. Built in parallel, one element's tensor
+    // could be refused in core because another's was still charged, and the
+    // spilled tier it then took rounds differently. MEASURED 2026-12-07,
+    // water/cc-pVDZ PBE under a pool of 20 raw tensors on an oversubscribed
+    // box: 8 of 128 runs dropped hydrogen's 2160-byte tensor to the spilled
+    // tier and moved the molecular energy by one ulp; 0 of 128 before the tier
+    // read the pool. The whole guess is tens of milliseconds, so the serial
+    // loop costs nothing that matters.
     //
     // Under MPI too: `build_one` issues NO collective. Every rank builds every
-    // unique element itself, with no communication. It used to be forced
-    // serial under a multi-rank world, because `free_atom_density` ran its
-    // `solve_rhf` against the job's live MPI context, so each element's
-    // DF-J/DF-K `Allreduce` on MPI_COMM_WORLD went out from a rayon worker:
-    // two elements' collectives in flight at once, in an order no two ranks
-    // agreed on, and MPI matched rank A's H reduce (naux 18) against rank B's
-    // O reduce (naux 77) -> MPI_ERR_TRUNCATE (water/cc-pVDZ DF-B3LYP at
-    // np=2/3/4: 9/10, 8/10, 8/10 runs aborted). The atom solve now runs on a
+    // unique element itself, with no communication: the atom solve runs on a
     // LOCAL context (see `free_atom_density`), and `atomic_hcore_density` is
-    // one-electron integrals only, so there is nothing left to order across
-    // ranks; `mpi_guess_collective_ordering` pins that, including a build
-    // only rank 0 makes. Replicating the atoms rather than splitting the
-    // elements over ranks needs no exchange of the blocks afterwards, and the
-    // whole guess is tens of milliseconds. MEASURED (def2-SVP, best of 5,
-    // max over ranks, serial-under-MPI -> local+parallel): sulfamethoxazole
-    // (5 elements) 1x6 13.5 -> 12.0 ms, 2x3 37.5 -> 16.3 ms; a 9-element
-    // C/H/N/O/S/P/F/Cl/Br probe 1x6 20.8 -> 22.2 ms, 2x3 69.7 -> 25.7 ms.
-    // The guess bits now match the single-rank guess at every layout.
-    let atom_density_cache: HashMap<i32, Array2<f64>> = if unique_zs.len() <= 1 {
-        unique_zs.iter().map(|&z| (z, build_one(z))).collect()
-    } else {
-        use rayon::prelude::*;
-        unique_zs
-            .par_iter()
-            .map(|&z| (z, build_one(z)))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .collect()
-    };
+    // one-electron integrals only, so there is nothing to order across ranks;
+    // `mpi_guess_collective_ordering` pins that, including a build only rank 0
+    // makes. The guess bits match the single-rank guess at every layout.
+    let atom_density_cache: HashMap<i32, Array2<f64>> =
+        unique_zs.iter().map(|&z| (z, build_one(z))).collect();
 
     crate::driver::report_lost_guess_blocks(
         lost.into_inner().unwrap_or_else(|p| p.into_inner()),
@@ -1096,8 +1075,110 @@ where
     }
 }
 
+/// The spin-summed density an open-shell (UHF/ROHF) guess starts from: an
+/// explicit `init_guess_density` wins, else the MINAO projection when
+/// `use_sad_guess`, else `None` (use hcore). A failed MINAO is reported and
+/// gives `None`, never an error; a wrongly shaped explicit density is an
+/// error. `solver` names the caller in messages.
+pub(crate) fn open_shell_guess_density(
+    solver: &str,
+    mol: &ferric_core::mol::Molecule,
+    prep: &ferric_integrals::basis_bridge::PreparedBasis,
+    config: &crate::rhf::RhfConfig,
+) -> Result<Option<Array2<f64>>, FerricError> {
+    let n = prep.nbasis();
+    if let Some(d0) = config.init_guess_density.as_ref() {
+        if d0.dim() != (n, n) {
+            return Err(FerricError::General(format!(
+                "{solver}: init_guess_density shape {:?} != ({n},{n})",
+                d0.dim()
+            )));
+        }
+        return Ok(Some(d0.clone()));
+    }
+    if !config.use_sad_guess {
+        return Ok(None);
+    }
+    Ok(crate::driver::minao_or_report(solver, mol, prep))
+}
+
+/// `(J[D], K[D])` at a spin-summed guess density from ONE four-centre pass on
+/// the guess bounds ([`SchwarzBounds::for_guess`](crate::screening::SchwarzBounds::for_guess)):
+/// unrotated, legacy digest, the in-core store when one is attached.
+///
+/// The open-shell guess needs `J[D]` and the per-spin `K[D_σ]` with
+/// `D_σ = w_σ·D` (UHF `w_σ = 1/2`, ROHF `w_σ = n_σ/N`). K is linear in D, so
+/// `K[D_σ] = w_σ·K[D]` and one pass serves every spin: the callers scale
+/// this K. For `w = 1/2` the scaling is exact in floating point; the only
+/// possible difference from a build AT `D/2` is density screening, which
+/// keeps every quartet the half-density build keeps and possibly a few more
+/// near the threshold (none on the `half_density_k_is_half_the_full_k`
+/// anchor, where the two agree bit for bit).
+pub(crate) fn four_centre_guess_jk(
+    ctx: &ferric_core::parallel::ParallelContext,
+    prep: &ferric_integrals::basis_bridge::PreparedBasis,
+    bounds: &crate::screening::SchwarzBounds,
+    thresh: f64,
+    d: &Array2<f64>,
+) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+    let n = prep.nbasis();
+    let mut j = Array2::<f64>::zeros((n, n));
+    let mut k = Array2::<f64>::zeros((n, n));
+    crate::rhf::build_jk(ctx, prep, &bounds.for_guess(), thresh, d, &mut j, &mut k)?;
+    Ok((j, k))
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// Anchor for the one-build open-shell guess (`uhf_guess_mos`,
+    /// `rohf_guess_mos`): K at a scaled guess density equals the scaled K,
+    /// so one J/K pass at `D` serves every spin. CH3 / cc-pVDZ (9 electrons,
+    /// ROHF weights 5/9 and 4/9), MINAO density, the guess bounds.
+    ///
+    /// With and without screening (`thresh = 0` and the default 1e-12) the
+    /// scaled-density K must equal the scaled K to 1e-14: exact for the half
+    /// (every term is halved), one rounding per term for the ROHF weights.
+    /// MEASURED 2026-12-05: 0 for w = 1/2, 1.3e-15 and 4.4e-16 for 5/9 and
+    /// 4/9, at both thresholds (no quartet sits between the two screening
+    /// cuts here). Mutation: a coarse screen in `four_centre_guess_jk`
+    /// (`thresh.max(1e-6)`) drops different quartets at D and wD and fails.
+    #[test]
+    fn half_density_k_is_half_the_full_k() {
+        let mol = ferric_core::mol::Molecule::parse_xyz(
+            "4\nCH3\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.934441 0\nH -0.5395 -0.934441 0\n",
+            0,
+            2,
+        )
+        .unwrap();
+        let bs = ferric_core::basis::bundled("cc-pvdz").unwrap();
+        let prep = ferric_integrals::basis_bridge::PreparedBasis::new(&mol, &bs).unwrap();
+        let bounds = crate::screening::SchwarzBounds::compute(
+            ferric_integrals::operator::Operator::coulomb(),
+            &prep,
+        )
+        .unwrap();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let d = minao_projection_guess(&mol, &prep, &bs).unwrap();
+        let max_abs = |a: &Array2<f64>| a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        for (thresh, tol) in [
+            (0.0, 1e-14),
+            (crate::options::DEFAULT_INTEGRAL_THRESH, 1e-14),
+        ] {
+            let (_, k) = four_centre_guess_jk(&ctx, &prep, &bounds, thresh, &d).unwrap();
+            assert!(max_abs(&k) > 1.0, "K at the guess density is not trivial");
+            for w in [0.5, 5.0 / 9.0, 4.0 / 9.0] {
+                let (_, kw) =
+                    four_centre_guess_jk(&ctx, &prep, &bounds, thresh, &(&d * w)).unwrap();
+                let diff = max_abs(&(&kw - &(&k * w)));
+                eprintln!("thresh {thresh:e} w {w:.6}: max|K[wD] - wK[D]| = {diff:.3e}");
+                assert!(
+                    diff <= tol,
+                    "thresh {thresh:e}, w {w}: max|K[wD] - wK[D]| = {diff:e} > {tol:e}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn initial_guess_parse_is_strict() {

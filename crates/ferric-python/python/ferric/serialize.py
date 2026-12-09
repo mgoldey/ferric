@@ -40,7 +40,9 @@ public non-callable attributes.
 ``read_run_log`` parses the CLI's JSON Lines run log (``--json`` /
 ``<input>.ferric.jsonl``): one object per line, each with ``record`` (kind),
 ``seq`` and ``t``; the first is ``run_start`` (``schema``, ``ferric_version``,
-``git_sha``, ``timestamp``, ``config``, ``molecule``).
+``git_sha``, ``timestamp``, ``config``, ``molecule``). The fixed path holds
+the newest run; earlier runs of the same input are kept as
+``<path>.1``, ``<path>.2``, ... (higher is newer).
 """
 
 from __future__ import annotations
@@ -78,6 +80,10 @@ _SCALARS = (bool, int, float, str, type(None))
 # list, which JSON can hold (``DfMoBatches.aux_range``).
 _PAIR_FIELDS = frozenset({"aux_range"})
 
+# Getters that return a dict (or None): written through ``_plain``. ``fno`` is
+# ``CcResult.fno``, None for a canonical result and a dict when FNO truncation ran.
+_STRUCTURED_FIELDS = frozenset({"certificate", "fno"})
+
 
 def _is_int_pair(value: Any) -> bool:
     return (
@@ -114,6 +120,12 @@ NOT_SERIALIZED: dict[str, frozenset[str]] = {
 # NOT_SERIALIZED, and requires an entry for every exported ferric class. List-
 # and dict-valued fields in it are filtered out by to_dict (module docstring).
 RESULT_SCHEMA: dict[str, ResultSchema] = {
+    "Adc2Result": _s(
+        (
+            "certificate excitation_energies mp2_correlation_energy "
+            "newton_iterations products residuals rhf_energy singles_weight"
+        ),
+    ),
     "AoIntegrals": _s("nao nelec"),
     "_NativeProgram": _s("buffer_allocs calls nbytes"),
     "AttenuatedMp2Result": _s(
@@ -150,7 +162,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "CcResult": _s(
         (
-            "certificate correlation_energy ladder_block ladder_route reference "
+            "certificate correlation_energy fno ladder_block ladder_route reference "
             "spin_components t_correction"
         ),
     ),
@@ -339,6 +351,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
         "orbital_energies gradient",
     ),
+    "ProgressScope": _s("active"),
     "QmmmOptimizeResult": _s("certificate converged energy steps"),
     "QmmmResult": _s("certificate converged e_pol energy iterations mm_energy"),
     "QmmmSystem": _s(""),
@@ -399,9 +412,16 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "TddftResult": _s(
         (
-            "c_hf c_lr certificate excitation_energies fxc_included grid "
-            "iterations method n_roots omega oscillator_strengths reference "
-            "residuals s2 s2_reference solver spin"
+            "atom_partition atom_partitions c_hf c_lr certificate "
+            "dominant_pairs excitation_energies fxc_included grid "
+            "hole_weights hole_weights_by_partition iterations "
+            "memory_budget_explicit memory_budget_gb memory_plan "
+            "memory_projected_peak_gb method n_roots omega "
+            "oscillator_strengths particle_weights "
+            "particle_weights_by_partition pcm_epsilon pcm_epsilon_response "
+            "pcm_n_tesserae pcm_solvation reference residuals s2 "
+            "s2_reference solver spin transition_dipoles x_amplitudes "
+            "y_amplitudes"
         ),
     ),
     "TdhfStaticPolarizabilityResult": _s("certificate iso nocc nvir tensor"),
@@ -491,7 +511,7 @@ def to_dict(obj: Any, arrays: bool = False) -> dict[str, Any]:
             continue
         if isinstance(value, np.generic):
             value = value.item()
-        if name == "certificate":
+        if name in _STRUCTURED_FIELDS:
             out[name] = _plain(value)
         elif isinstance(value, _SCALARS):
             out[name] = value

@@ -179,6 +179,12 @@ pub enum KGradMutation {
     /// it as a must-fail mutant. (Unsplit RS-GDF only: the range-split walks
     /// have no serial oracle.)
     SerialDerivWalks,
+    /// NOT a defect: the RS-GDF fit derivative runs every q class even with
+    /// no exchange terms (the loop before the q ≠ 0 skip; `kderiv` module
+    /// doc "No exchange"). The force must be BIT-IDENTICAL either way
+    /// (`tests/pbc_kderiv_no_exchange.rs`); needs the full `KRsGdf::build`.
+    /// Never list it as a must-fail mutant.
+    AllQClasses,
     /// RS-GDF range split: the moved blocks' derivative weights with the
     /// Gamma kernel `v_SR(|K − q|)` (BLIND at 1×1×1; prototype 1.1e-3 at
     /// H2 1×1×3).
@@ -241,6 +247,10 @@ pub enum KGradMutation {
     ExchJScaled,
     /// Hybrid scale: the exchange coefficients scaled by `a` twice (`a²`).
     ExchScaledTwice,
+    /// Hybrid scale: the whole exact-exchange derivative (dense K walks, the
+    /// fit's exchange pieces, the Madelung M-term) dropped, `a → 0` in the
+    /// assembly while the Fock the Pulay term uses keeps its `K`.
+    ExchDropped,
     /// Hybrid scale: a closed-shell spin-factor slip on the exchange
     /// coefficients (`D_s X D_s` weight 1 instead of ½).
     ExchSpinFactor,
@@ -376,6 +386,17 @@ pub enum KGradJk<'a> {
     Dense(&'a KDenseAftEri),
     /// k-point RS-GDF.
     RsGdf(KRsGdfGradSource<'a>),
+}
+
+impl KGradJk<'_> {
+    /// The range split of the RS-GDF config the force differentiates (`None`:
+    /// the dense-AFT oracle or an unsplit build).
+    pub(crate) fn range_split(&self) -> Option<crate::rsgdf::RangeSplit> {
+        match self {
+            KGradJk::Dense(_) => None,
+            KGradJk::RsGdf(s) => s.cfg.gdf.range_split,
+        }
+    }
 }
 
 /// Per-term breakdown (each `natoms × 3`, Hartree/Bohr per cell).
@@ -682,7 +703,7 @@ pub fn kpoint_rhf_gradient(
     let mut ledger = open_ledger(cell, prep, mesh, cfg, false)?;
     let vm = madelung_for(cell, mesh, exxdiv)?;
     let d = scf.densities.clone();
-    let (j, k) = jk_build(&jk, vm, &d)?;
+    let (j, k) = jk_build(&jk, vm, &d, true)?;
     let f: Vec<Array2<C64>> = (0..mesh.nk())
         .map(|q| &(&hk.h[q] + &j[q]) - &k[q].mapv(|z| z * 0.5))
         .collect();
@@ -741,8 +762,8 @@ pub fn kpoint_uhf_gradient(
     let vm = madelung_for(cell, mesh, exxdiv)?;
     let da = scf.density_alpha.clone();
     let db = scf.density_beta.clone();
-    let (ja, ka) = jk_build(&jk, vm, &da)?;
-    let (jb, kb) = jk_build(&jk, vm, &db)?;
+    let (ja, ka) = jk_build(&jk, vm, &da, true)?;
+    let (jb, kb) = jk_build(&jk, vm, &db, true)?;
     let nk = mesh.nk();
     let base: Vec<Array2<C64>> = (0..nk).map(|q| &(&hk.h[q] + &ja[q]) + &jb[q]).collect();
     let fa: Vec<Array2<C64>> = (0..nk).map(|q| &base[q] - &ka[q]).collect();
@@ -763,6 +784,34 @@ pub fn kpoint_uhf_gradient(
     )?;
     out.fock_mismatch = mismatch;
     Ok(out)
+}
+
+/// Range-split consistency of an RS-GDF source: the config must say "split"
+/// exactly when the build ran the split path. The strain differentiates the
+/// build's own partition from the CONFIG's, so a config that disagrees with the
+/// build in lambda, omega or precision changes the result only at the split
+/// tolerance (~1e-11 measured for lambda <= 1; lambda = 2 is ~1e-8, at the
+/// Fock-guard bar), but split vs unsplit would differentiate a different
+/// partition. No `lambda` is refused (module doc, "Range split").
+pub(crate) fn refuse_split_mismatch(
+    who: &str,
+    src: &KRsGdfGradSource<'_>,
+) -> Result<(), FerricError> {
+    let built = !src.gdf.stats().split_counters.is_empty();
+    let cfg_split = src.cfg.gdf.range_split;
+    if built != cfg_split.is_some() {
+        return Err(FerricError::General(format!(
+            "{who}: the RS-GDF build {} the range split but the config {}; pass the config the \
+             build used",
+            if built { "ran" } else { "did not run" },
+            if cfg_split.is_some() {
+                "requests one"
+            } else {
+                "does not"
+            }
+        )));
+    }
+    Ok(())
 }
 
 /// Shape and consistency guard: converged SCF, matching `omega`, no ECP, `S`/`h`/`D` shapes
@@ -856,6 +905,9 @@ pub(crate) fn check_inputs_rsh(
         }
         KGradJk::RsGdf(s) => {
             check_rsgdf_rsh(who, s.gdf.rsh(), rsh)?;
+            // Forces and stresses alike: the build's range split must be the
+            // config's, in both directions.
+            refuse_split_mismatch(who, s)?;
             if s.gdf.nk() != nk {
                 return Err(FerricError::General(format!(
                     "{who}: KRsGdf has {} k-points, the mesh {nk}",
@@ -971,14 +1023,24 @@ fn madelung_for(cell: &Cell, mesh: &KPointMesh, exxdiv: ExxDiv) -> Result<f64, F
 
 type KJk = (Vec<Array2<C64>>, Vec<Array2<C64>>);
 
-/// `J(k)`, `K(k)` (K with `v_M S D S`) of `dm` from the source.
-pub(crate) fn jk_build(jk: &KGradJk<'_>, vm: f64, dm: &[Array2<C64>]) -> Result<KJk, FerricError> {
+/// `J(k)`, `K(k)` (K with `v_M S D S`) of `dm` from the source. `with_k =
+/// false` (a Fock guard with no exact exchange, where K enters with
+/// coefficient 0): the RS-GDF source builds J alone ([`KRsGdf::contract_j`],
+/// bitwise the J of `contract`; it also serves a Coulomb-only build) and K
+/// is returned as zeros; the dense oracle still contracts both.
+pub(crate) fn jk_build(
+    jk: &KGradJk<'_>,
+    vm: f64,
+    dm: &[Array2<C64>],
+    with_k: bool,
+) -> Result<KJk, FerricError> {
     let nk = dm.len();
     let n = dm[0].nrows();
     let mut j: Vec<Array2<C64>> = (0..nk).map(|_| Array2::zeros((n, n))).collect();
     let mut k: Vec<Array2<C64>> = (0..nk).map(|_| Array2::zeros((n, n))).collect();
     match jk {
         KGradJk::Dense(e) => e.contract(dm, vm, &mut j, &mut k)?,
+        KGradJk::RsGdf(s) if !with_k => s.gdf.contract_j(dm, &mut j)?,
         KGradJk::RsGdf(s) => s.gdf.contract(dm, vm, &mut j, &mut k)?,
     }
     Ok((j, k))
@@ -1170,6 +1232,7 @@ impl ExchScales {
         let coeff = match mutation {
             Some(M::ExchScaledTwice) => a * a,
             Some(M::ExchSpinFactor) => 2.0 * a,
+            Some(M::ExchDropped) => 0.0,
             _ => a,
         };
         // An unscaled piece is only meaningful when exchange exists at all.
@@ -1183,10 +1246,10 @@ impl ExchScales {
         Self {
             dense: pick(M::ExchDenseUnscaled),
             fit: pick(M::ExchFitUnscaled),
-            madelung: if mutation == Some(M::ExchMadelungUnscaled) {
-                1.0
-            } else {
-                a
+            madelung: match mutation {
+                Some(M::ExchMadelungUnscaled) => 1.0,
+                Some(M::ExchDropped) => 0.0,
+                _ => a,
             },
             coulomb: if mutation == Some(M::ExchJScaled) {
                 a
@@ -1284,6 +1347,7 @@ fn rsgdf_fit_pieces(
         no_metric: mutation == Some(M::FitNoMetric),
         no_g0: mutation == Some(M::FitNoG0),
         serial_sr: mutation == Some(M::SerialDerivWalks),
+        all_q: mutation == Some(M::AllQClasses),
         split_gamma_kernel: mutation == Some(M::SplitGammaKernel),
         split_full_g0: mutation == Some(M::SplitFullG0),
         coulomb_scale: (sc.coulomb != 1.0).then_some(sc.coulomb),

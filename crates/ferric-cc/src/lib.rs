@@ -43,6 +43,8 @@ pub fn diis_history_elems(per_tensor_elems: usize, subspace: usize) -> usize {
         .saturating_mul(subspace.max(1))
 }
 
+/// Strict ADC(2) singlet excitation energies (closed-shell RHF, RI).
+pub mod adc2;
 /// Spin-orbital coupled-cluster doubles (CCD).
 pub mod ccd;
 /// Spin-orbital CCSD (coupled-cluster singles and doubles).
@@ -75,6 +77,8 @@ pub mod double_hybrid;
 pub mod eom_ccsd;
 /// Non-symmetric block Davidson for the EOM-CCSD eigenproblem.
 pub mod eom_davidson;
+/// Frozen natural orbitals with a second-order (ΔMP2) correction.
+pub mod fno;
 /// Shared CC helpers: MO integrals, amplitude utilities.
 pub mod helpers;
 /// Linearized LCCD (LinLCCD) from RI intermediates.

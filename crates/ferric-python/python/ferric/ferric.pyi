@@ -63,6 +63,53 @@ class BuildInfo(TypedDict):
 def build_info() -> BuildInfo:
     """Which build of ferric is loaded. All values are fixed at compile time."""
 
+class ScfProgressEvent(TypedDict):
+    """One SCF iteration, as ``ferric.on_progress`` hands it to the callback.
+    The same values the CLI's JSON run log records as ``scf_iter``."""
+
+    event: Literal["scf_iteration"]
+    method: str
+    rung: int | None
+    iter: int
+    energy: float
+    de: float
+    dp_rms: float
+    dp_max: float
+    err_max: float
+    grad_rms: float | None
+
+class ProgressScope:
+    """A ``with`` block during which a callable receives this thread's solver
+    progress events; made by ``ferric.on_progress``. Reusable, not
+    re-entrant, and exited on the thread that entered it."""
+
+    def __enter__(self) -> ProgressScope: ...
+    def __exit__(
+        self,
+        _exc_type: object = None,
+        _exc_value: object = None,
+        _traceback: object = None,
+    ) -> bool: ...
+    @property
+    def active(self) -> bool:
+        """Whether the scope is installed (inside its ``with`` block)."""
+        ...
+
+def on_progress(callback: Callable[[ScfProgressEvent], object]) -> ProgressScope:
+    """Report solver progress to ``callback`` for the duration of a ``with``
+    block::
+
+        with ferric.on_progress(lambda ev: print(ev["iter"], ev["energy"])):
+            res = ferric.run_dft(mol, basis, functional="PBE0")
+
+    Called on the solving thread after every iteration of the molecular SCF
+    (RHF/UHF/ROHF and their KS counterparts, every convergence-ladder rung;
+    not the free-atom SCFs of the initial guess). Covers every entry point
+    that runs an SCF on this thread. Per thread: solves on other threads are
+    not reported, nor is a solve the callback itself runs. Keep the callback
+    cheap. If it raises, the calculation continues and the first error is
+    reported as a ``RuntimeWarning``. Observing never changes a result."""
+
 def set_blas_threads(n: int | None = None) -> None:
     """OpenBLAS threads for serial sections (Fock diagonalization, DIIS, dense
     linear algebra outside parallel regions), for the rest of the process.
@@ -478,6 +525,7 @@ def run_qmmm(
     thole_a: float | None = None,
     ri_j_precision: str | None = None,
     polarization_exclusions: str | None = None,
+    memory_budget_gb: float | None = None,
 ) -> QmmmResult:
     """Embedded SCF ("rhf" default, "uhf", "rks" or "uks") energy + QM gradient + MM forces + full gradient.
 
@@ -551,6 +599,7 @@ def run_optimize_qmmm(
     scf_ri_j_precision: str | None = None,
     initial_hessian: str | None = None,
     trust_update: str | None = None,
+    memory_budget_gb: float | None = None,
 ) -> QmmmOptimizeResult:
     """Optimize a QmmmSystem's geometry. Real QM atoms always move; MM atoms move per move_mm.
 
@@ -678,6 +727,7 @@ class AoIntegrals:
         aux: BasisSet,
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
+        memory_budget_gb: float | None = None,
     ) -> NDArray[np.float64]: ...
     def eri2(
         self,
@@ -1126,9 +1176,17 @@ class MpiWorld:
     def bcast(self, a: NDArray[np.float64]) -> None:
         """Overwrite ``a`` on every rank with rank 0's values, in place."""
         ...
-    def barrier(self) -> None: ...
+    def barrier(self) -> None:
+        """Block until every rank has arrived. A tagged vote: a rank in
+        ``barrier`` while another is in ``all_true`` is a mis-paired
+        collective, and EVERY rank raises ``ComputationError``; the ranks are
+        still in step afterwards. Paired with a vote inside a ferric call on
+        another rank, it fails there too (that call panics)."""
+        ...
     def all_true(self, local: bool) -> bool:
-        """True when ``local`` is true on every rank."""
+        """True when ``local`` is true on every rank. A tagged vote, distinct
+        from ``barrier``'s: pairing the two across ranks raises
+        ``ComputationError`` on every rank."""
         ...
     def aux_band(self, naux: int) -> tuple[int, int]:
         """This rank's contiguous band (p0, p1) of naux items: the first
@@ -2836,10 +2894,53 @@ class CcResult:
         """The reference the CC ran on: "rhf", or "uhf" for an open-shell molecule."""
         ...
     @property
+    def fno(self) -> dict[str, float] | None:
+        """What an FNO truncation did (``fno_threshold=`` / ``fno_retained=``):
+        ``nv_full``, ``nv_kept``, ``retained_fraction``, ``e_mp2_full``,
+        ``e_mp2_kept``, ``delta_mp2`` (already in ``correlation_energy``) and
+        ``max_dropped_occupation``. None without a truncation."""
+        ...
+    @property
     def spin_components(self) -> dict[str, float] | None:
         """UHF reference only (None on RHF): ``e_aa``, ``e_ab``, ``e_bb`` (CCSD)
         and, from ``run_ccsd_t``, ``t_aaa``, ``t_aab``, ``t_abb``, ``t_bbb``
         (the (T) classes by occupied spins), in Hartree."""
+        ...
+
+class Adc2Result:
+    """Result of a strict ADC(2) singlet calculation (``run_adc2``)."""
+
+    @property
+    def certificate(self) -> dict[str, Any]:
+        """Validation certificate (schema of ``RhfResult.certificate``),
+        ``capability`` ``"adc2"``."""
+        ...
+
+    @property
+    def rhf_energy(self) -> float: ...
+    @property
+    def mp2_correlation_energy(self) -> float:
+        """RI-MP2 correlation energy of the MP1 amplitudes ADC(2) is built on."""
+        ...
+    @property
+    def products(self) -> int:
+        """Folded singles products ``M_eff(omega) x`` evaluated in total."""
+        ...
+    @property
+    def excitation_energies(self) -> NDArray[np.float64]:
+        """Singlet excitation energies (Hartree), ascending."""
+        ...
+    @property
+    def residuals(self) -> NDArray[np.float64]: ...
+    @property
+    def singles_weight(self) -> NDArray[np.float64]:
+        """Singles weight per root in the spin-orbital norm, ``1/(1 - theta')``."""
+        ...
+    @property
+    def newton_iterations(self) -> list[int]: ...
+    def x1(self, k: int) -> NDArray[np.float64]:
+        """Singles part ``x[i, a]`` of root ``k`` (active occupied x virtual),
+        scaled so that ``2|x|^2`` is the root's singles weight."""
         ...
 
 class EomCcsdResult:
@@ -3355,6 +3456,120 @@ class TddftResult:
         ...
 
     @property
+    def pcm_solvation(self) -> str | None:
+        """ "nonequilibrium" or "equilibrium" with solvent=; None in vacuum."""
+        ...
+
+    @property
+    def pcm_epsilon(self) -> float | None:
+        """Static dielectric of the reference's reaction field; None in vacuum."""
+        ...
+
+    @property
+    def pcm_epsilon_response(self) -> float | None:
+        """Dielectric of the solvent response term in A and B (the optical one
+        for nonequilibrium); None in vacuum."""
+        ...
+
+    @property
+    def pcm_n_tesserae(self) -> int | None:
+        """Cavity tesserae; None in vacuum."""
+        ...
+
+    @property
+    def transition_dipoles(self) -> NDArray[np.float64]:
+        """<0|r|n> per root, shape (n_roots, 3), a.u., origin 0; the sign of
+        each row is the arbitrary phase of the root. Matches PySCF
+        `td.transition_dipole()` up to that sign."""
+        ...
+
+    @property
+    def dominant_pairs(self) -> list[list[tuple[str | None, int, int, float]]]:
+        """Per root, up to three (spin, i, a, weight) pairs with weight
+        X_ia^2 - Y_ia^2 > 0.1, largest first. i and a are 0-based MO indices
+        (a absolute, >= nocc); spin is "alpha"/"beta" on an unrestricted
+        reference, None on a restricted one. All weights of a root sum to 1."""
+        ...
+
+    @property
+    def x_amplitudes(self) -> NDArray[np.float64] | None:
+        """X per root, (n_roots, dim), rows ia = i*nvir + a (alpha then beta on
+        an unrestricted reference), with amplitudes=True; else None."""
+        ...
+
+    @property
+    def atom_partition(self) -> str | None:
+        """The population analysis behind hole_weights / particle_weights: the
+        first scheme atom_character= asked for, else None."""
+        ...
+
+    @property
+    def atom_partitions(self) -> list[str]:
+        """Every analysis atom_character= asked for, in that order; empty
+        without it."""
+        ...
+
+    @property
+    def memory_projected_peak_gb(self) -> float:
+        """What the run's memory plan declared, in GB (10^9 B): the response's
+        resident and per-worker reservations plus its largest transient one.
+        This is the number the budget gate compared against, and a LOWER BOUND
+        on the process peak: it excludes the reference SCF, the integral
+        engine's buffers and the allocator's overhead. Measured ratios of real
+        peak RSS to this number are on the methods page."""
+        ...
+
+    @property
+    def memory_budget_gb(self) -> float:
+        """The ceiling those reservations were checked against, in GB: the
+        memory_budget_gb= argument when given (converted from GiB), else the
+        resolved default."""
+        ...
+
+    @property
+    def memory_budget_explicit(self) -> bool:
+        """True when that ceiling came from memory_budget_gb= rather than from
+        FERRIC_MEM_BUDGET_GB, a cgroup limit or total RAM."""
+        ...
+
+    @property
+    def memory_plan(self) -> str:
+        """The per-term breakdown of the plan, largest contributor first, as
+        the refusal message prints it."""
+        ...
+
+    @property
+    def hole_weights(self) -> NDArray[np.float64] | None:
+        """Per-atom weight of each root's hole density, (n_roots, n_atoms), in
+        the molecule's atom order, with atom_character=; else None. Each row
+        sums to 1. A Mulliken entry can be slightly negative in a diffuse
+        basis. With several schemes this is the first one asked for."""
+        ...
+
+    @property
+    def particle_weights(self) -> NDArray[np.float64] | None:
+        """Per-atom weight of each root's particle density, as
+        hole_weights."""
+        ...
+
+    @property
+    def hole_weights_by_partition(self) -> dict[str, NDArray[np.float64]] | None:
+        """{scheme: hole_weights} for every scheme atom_character= asked for;
+        None without it. The schemes share one response solve, so each array
+        equals a single-scheme run's bit for bit."""
+        ...
+
+    @property
+    def particle_weights_by_partition(self) -> dict[str, NDArray[np.float64]] | None:
+        """{scheme: particle_weights}, as hole_weights_by_partition."""
+        ...
+
+    @property
+    def y_amplitudes(self) -> NDArray[np.float64] | None:
+        """Y per root (Casida with amplitudes=True); else None."""
+        ...
+
+    @property
     def certificate(self) -> dict[str, Any]:
         """Validation certificate (same fields as ``RhfResult.certificate``):
         ``capability`` ``"tda"`` or ``"tddft"``, ``grade`` ``"proven_narrow"``
@@ -3606,8 +3821,17 @@ def run_rhf_gamma(
     range_split (default None): opt-in RS-GDF range split. None/False = off
     (the unsplit build bit for bit), True = lambda 1, a number > 0 = lambda.
     Moves the short-range blocks whose Fourier transform converges in the
-    long-range G sphere to G space (lambda <= 1 adds no G vectors). rsgdf
-    ENERGY only: ValueError with jk="dense" or with_gradient/with_stress.
+    long-range G sphere to G space (lambda <= 1 adds no G vectors; a larger
+    lambda moves blocks whose FT need not converge in the sphere, so the split
+    energy drifts from the unsplit one, but forces and stress stay the exact
+    derivatives of it). rsgdf only: ValueError with jk="dense".
+    with_gradient / with_stress differentiate the split on every Gamma route
+    (RHF, UHF, RKS, UKS, ROHF, ROKS: force and stress; the Gamma ROHF / ROKS
+    stress on RS-GDF is the 1x1x1 k-point stress on the SCF's own fit) and every
+    k-point route, for any lambda and
+    any non-meta-GGA functional and for SCAN / r2SCAN / TPSS; a hybrid meta-GGA
+    with a split is a ValueError (the
+    library gate ferric_pbc::rsgdf::split_gate).
     Every Gamma binding below takes the same range_split.
 
     gdf_omega (default None): the RS-GDF Ewald split omega_gdf in 1/Angstrom
@@ -3648,8 +3872,8 @@ def run_rhf_gamma(
 # refusals raise ValueError with their message; numerical failures (incl. SCF
 # non-convergence) raise RuntimeError. The Gamma SCF drivers (UHF/ROHF/UKS/
 # ROKS/RKS) take with_gradient / with_stress (default False) exactly as
-# run_rhf_gamma, for both jk values, except ROHF/ROKS with_stress with
-# jk="rsgdf" (ValueError: that stress exists on dense AFT only).
+# run_rhf_gamma, for both jk values (the ROHF/ROKS with_stress with
+# jk="rsgdf" is the routed 1x1x1 k-point stress on the SCF's own fit).
 
 class GammaOpenShellResult:
     """Result of run_uhf_gamma / run_rohf_gamma / run_uks_gamma / run_roks_gamma."""
@@ -4244,11 +4468,18 @@ def run_uks_gamma(
     """Gamma-point periodic UKS (LDA/GGA/global hybrids, and range-separated
     (CAM) GGA hybrids as an energy: any libxc one is accepted, "HSE06" and
     "HYB_GGA_XC_CAM_B3LYP" are pinned (open-shell "HYB_GGA_XC_WB97X": accepted,
-    not pinned); dense or RS-GDF. Their with_gradient runs for HSE06 and
-    CAM-B3LYP on jk="dense" (the 1x1x1 k-point UKS force on the SCF's
-    exchange); with_stress, with_gradient on jk="rsgdf" or for wB97X, and
-    range_split raise). Meta-GGA raises (use run_uks_kpts with mesh
-    (1, 1, 1)); VV10 raises. neighbour_cutoff in Angstrom (None = max(10
+    not pinned); dense or RS-GDF. Their with_gradient and with_stress run for
+    HSE06 and CAM-B3LYP on either J/K (the 1x1x1 k-point UKS force and stress
+    on the SCF's own exchange); either for wB97X raises. range_split with
+    with_gradient / with_stress is differentiated at any lambda for any
+    non-meta-GGA functional and SCAN / r2SCAN / TPSS (jk="rsgdf"; a hybrid meta-GGA with a split raises).
+    The pure meta-GGAs SCAN / r2SCAN / TPSS run as an energy, with_gradient and
+    with_stress on jk="dense" or jk="rsgdf" (the 1x1x1 k-point UKS force and
+    stress on the Gamma SCF; on jk="rsgdf" the k = 0 RS-GDF fit is rebuilt from
+    the Gamma J's aux basis and config); the SCAN0 / TPSSh hybrids run the same
+    energy, with_gradient and with_stress on either J (#731); the
+    range-separated LC-TMLYP on jk="dense" only (jk="rsgdf" raises); every
+    other meta-GGA (a raw component such as MGGA_X_TPSS) raises; VV10 raises. neighbour_cutoff in Angstrom (None = max(10
     Bohr, covering bound)). neighbour_switch W in Angstrom (default 0.0 = the
     hard cutoff): W > 0 tapers each image atom's presence in the grid
     partition to zero over the last W before the cutoff, so the energy is
@@ -4284,8 +4515,21 @@ def run_roks_gamma(
     neighbour_switch: float = 0.0,
 ) -> GammaOpenShellResult:
     """Gamma-point periodic ROKS (functional/grid contract of run_uks_gamma:
-    range-separated hybrids run as an energy, dense or RS-GDF, and raise with
-    with_gradient / with_stress / range_split; meta-GGA raises). max_iter=None:
+    range-separated hybrids run as an energy, dense or RS-GDF, with
+    with_gradient and with_stress for HSE06 and CAM-B3LYP on either J/K (the
+    1x1x1 k-point ROKS force and stress on the SCF's own exchange); the
+    derivatives of other range-separated hybrids raise. range_split with
+    with_gradient is differentiated at any lambda for any non-meta-GGA
+    functional or SCAN / r2SCAN / TPSS (jk="rsgdf"; a hybrid meta-GGA with a split raises). SCAN / r2SCAN /
+    TPSS run as an energy, with_gradient and with_stress on jk="dense" or
+    jk="rsgdf" (the 1x1x1 k-point ROKS force and stress on the Gamma SCF, the
+    k = 0 RS-GDF fit rebuilt on jk="rsgdf"); the SCAN0 / TPSSh hybrids run the
+    same energy, with_gradient and with_stress on either J (#731); the
+    range-separated LC-TMLYP on jk="dense" only (jk="rsgdf" raises); every
+    other meta-GGA (a raw component) raises. The plain (non-range-separated, non-meta-GGA) ROKS stress with
+    jk="rsgdf" is the 1x1x1 k-point ROKS stress on the SCF's own RS-GDF fit,
+    split or not).
+    max_iter=None:
     600 with a 0.05 Ha ramped level shift for a hybrid (a > 0 or range-separated),
     else 200 and no shift."""
     ...
@@ -4314,13 +4558,16 @@ def run_rks_gamma(
     neighbour_switch: float = 0.0,
 ) -> GammaRksResult:
     """Closed-shell Gamma-point periodic RKS; open shells raise ValueError.
-    Meta-GGA: only SCAN / r2SCAN / TPSS; with_gradient / with_stress route the
-    Gamma SCF through the 1x1x1 k-point force / stress (jk="dense" only).
+    Meta-GGA: only SCAN / r2SCAN / TPSS, the hybrids SCAN0 / TPSSh, the
+    range-separated LC-TMLYP and, energy only, M06-2X and r2SCAN0; with_gradient /
+    with_stress route the Gamma SCF through the 1x1x1 k-point force / stress on
+    the SCF's own J (SCAN / r2SCAN / TPSS / SCAN0 / TPSSh on jk="dense" or
+    jk="rsgdf"; LC-TMLYP on its own attenuated exchange, either J/K).
     Range-separated hybrids (HSE06, CAM-B3LYP, wB97X): attenuated K via the
     k = 0 point of the k-point RSH exchange (dense or RS-GDF); with_gradient /
-    with_stress run for HSE06 and CAM-B3LYP on jk="dense" (the 1x1x1 k-point
-    force and stress on the SCF's exchange) and raise with jk="rsgdf" or any
-    other range-separated hybrid (wB97X: energy only)."""
+    with_stress run for HSE06 and CAM-B3LYP on either J/K (the 1x1x1 k-point
+    force and stress on the SCF's exchange) and raise for any other
+    range-separated hybrid (wB97X: energy only)."""
     ...
 
 def run_mp2_gamma(
@@ -4393,7 +4640,7 @@ def run_rhf_kpts(
     range_split: the Gamma bindings' opt-in RS-GDF range split (jk="rsgdf").
     with_gradient / with_stress (default False) add the analytic forces and
     stress of the converged SCF (result.gradient() / result.stress(), units as
-    the Gamma bindings); range_split with either is a ValueError. The hcore and
+    the Gamma bindings), range_split included (any lambda). The hcore and
     J/K the SCF built stay in memory for the derivative and are charged
     against memory_budget_gb (jk="rsgdf"), so a derivative run needs the
     energy's tensors plus the derivative's own working set."""
@@ -4451,16 +4698,21 @@ def run_rks_kpts(
     neighbour_switch: float = 0.0,
 ) -> KpointRksResult:
     """Closed-shell k-point RKS (LDA / GGA / global hybrids and the pure
-    meta-GGAs SCAN / r2SCAN / TPSS, and the range-separated
+    meta-GGAs SCAN / r2SCAN / TPSS, the hybrid meta-GGAs SCAN0 / TPSSh (force and
+    stress on either J/K, #731) and M06-2X / r2SCAN0 (energies only, #731), the
+    range-separated meta-GGA LC-TMLYP (force and stress, #731), and the range-separated
     hybrids HSE06, CAM-B3LYP and wB97X with either J/K; with_gradient /
-    with_stress run for HSE06 and CAM-B3LYP on either J/K, wB97X is
-    energy only). VV10, hybrid meta-GGAs, and TPSS derivatives on jk="rsgdf"
-    raise
+    with_stress run for every libxc range-separated GGA hybrid on either J/K
+    (wB97X included, #492)). VV10, other meta-GGAs and
+    the M06-2X / r2SCAN0 derivatives raise
     ValueError naming the unsupported feature; ECP cells are supported,
     derivatives included. with_gradient=True gives result.gradient() (the
     analytic force, Hartree/Bohr per cell) and with_stress=True result.stress()
-    (Hartree/Bohr^3), with either jk (TPSS: jk="dense" only); range_split with either is a
-    ValueError. Set neighbour_cutoff (Angstrom)
+    (Hartree/Bohr^3), with either jk; range_split with
+    either runs for any non-meta-GGA functional and for the pure meta-GGAs
+    SCAN / r2SCAN / TPSS and the SCAN0 / TPSSh hybrids at any lambda (another
+    hybrid or range-separated meta-GGA with a split is a
+    ValueError). Set neighbour_cutoff (Angstrom)
     explicitly with with_gradient / with_stress or finite differences: the
     default depends on the atom positions in a large sparse cell and the
     derivative omits that."""
@@ -4494,14 +4746,16 @@ def run_uks_kpts(
 ) -> KpointScfResult:
     """k-point UKS (LDA / GGA / global hybrids; spin state from the Molecule's
     multiplicity, electrons per cell). Mesh, ewald_start and jk as
-    run_uhf_kpts, functional and grid as run_rks_kpts. SCAN / r2SCAN (energy
-    on either J/K; with_gradient and with_stress on jk="dense") and the
+    run_uhf_kpts, functional and grid as run_rks_kpts. SCAN / r2SCAN / TPSS
+    (energy, with_gradient and with_stress on either J/K), the SCAN0 / TPSSh
+    hybrids and the LC-TMLYP range-separated meta-GGA (energy, with_gradient
+    and with_stress on either J/K, #731; not with range_split) and the
     range-separated (CAM) GGA hybrids (energy on either J/K; any libxc one is
-    accepted, "HSE06" and "HYB_GGA_XC_CAM_B3LYP" are pinned, open-shell
-    "HYB_GGA_XC_WB97X" is accepted, not pinned; with_gradient and with_stress
-    for HSE06 and CAM-B3LYP on either J/K). Derivatives of wB97X, a meta-GGA
-    with_gradient / with_stress on jk="rsgdf", TPSS and other meta-GGAs, and
-    VV10 raise ValueError. with_gradient / with_stress as run_rks_kpts (dense
+    accepted, "HSE06" and "HYB_GGA_XC_CAM_B3LYP" are pinned against PySCF,
+    "HYB_GGA_XC_WB97X" too; with_gradient and with_stress for every libxc
+    range-separated GGA hybrid on either J/K; range_split is differentiated at
+    any lambda for any non-meta-GGA functional and SCAN / r2SCAN / TPSS, a hybrid
+    meta-GGA with a split raises). Derivatives of other meta-GGAs, and VV10 raise ValueError. with_gradient / with_stress as run_rks_kpts (dense
     or RS-GDF J/K) for LDA / GGA / global hybrids."""
     ...
 
@@ -4534,11 +4788,13 @@ def run_roks_kpts(
 ) -> KpointScfResult:
     """k-point ROKS (restricted open-shell Kohn-Sham, Roothaan effective Fock)
     with the arguments of run_uks_kpts; LDA / GGA / global hybrids and the
-    range-separated (CAM) GGA hybrids on either J/K, SCAN / r2SCAN on
-    jk="dense" only (TPSS, other meta-GGAs and a meta-GGA with jk="rsgdf"
-    raise). with_gradient / with_stress run with jk="dense" or the unsplit
-    jk="rsgdf" (range-separated hybrids: HSE06 / CAM-B3LYP, wB97X raises;
-    SCAN / r2SCAN: jk="dense"); converge grad_conv well below 1e-5 for the
+    range-separated (CAM) GGA hybrids on either J/K, SCAN / r2SCAN / TPSS on
+    either J/K (#492; the SCAN0 / TPSSh / LC-TMLYP hybrids too, #731, not with
+    range_split; other meta-GGAs raise).
+    with_gradient / with_stress run
+    with jk="dense" or jk="rsgdf" (every libxc range-separated GGA hybrid,
+    SCAN / r2SCAN / TPSS; range_split is differentiated at any lambda for any
+    non-meta-GGA functional and SCAN / r2SCAN / TPSS, a hybrid meta-GGA with a split raises); converge grad_conv well below 1e-5 for the
     stress (the ROHF orbital-gradient gate). level_shift=None: a 0.05 Ha ramped level shift for a hybrid
     (a > 0 or range-separated), else no shift; max_iter stays 200 either way.
     A float >= 0 overrides it (0.0 disables it); negative or non-finite
@@ -4567,7 +4823,8 @@ def run_rohf_kpts(
     gdf_omega: float | None = None,
 ) -> KpointScfResult:
     """k-point ROHF: run_roks_kpts without a functional (no XC result fields).
-    Forces and stress run with jk="dense" or the unsplit jk="rsgdf"."""
+    Forces and stress run with jk="dense" or jk="rsgdf", split (any lambda)
+    or unsplit."""
     ...
 
 def run_mp2_kpts(
@@ -4687,7 +4944,7 @@ def run_rhf(
     unaffected. Same kwarg on run_uhf, run_rohf, run_dft, run_uks and
     run_roks (not run_ksdft); any other value raises ValueError.
 
-    gc_kernel="auto" | "off" (default None: FERRIC_GC_KERNEL, then "off"; the
+    gc_kernel="auto" | "off" (default None: FERRIC_GC_KERNEL, then "auto"; the
     CLI's [scf] gc_kernel) lets the rotated direct J/K walk take its (ss|ss)
     and (ss|sp) quartets from a shared-primitive kernel: each group of
     columns sharing primitives is evaluated once per group quartet from one
@@ -5282,8 +5539,18 @@ def run_optimize(
     r0: float | None = None,
     r0_bonded: float | None = None,
     r0_nonbonded: float | None = None,
+    resume: str | None = None,
 ) -> OptimizeResult:
     """Geometry optimization on any surface with an analytic or finite-difference gradient.
+
+    `resume="path"` keeps the optimizer state (geometry, gradient, inverse-Hessian
+    estimate, trust radius, step count) in that file after every step and continues
+    from it when it exists. A file written by another call (method, basis, SCF
+    settings, search settings, other kwargs, starting geometry) or another build
+    raises; `max_steps` and `e_conv` may change. With `scf_warm_start=False` the
+    resumed run repeats the uninterrupted one bit for bit; with the warm start (the
+    default) the first SCF after a resume starts from the default guess, so the path
+    agrees to the SCF convergence level. Not with `fock_hook`.
 
     `method` picks the surface:
 
@@ -5408,6 +5675,7 @@ def run_optimize_uhf(
     pcm_lebedev_order: int | None = None,
     scf_warm_start: bool | None = None,
     coordinates: Literal["cartesian", "internal"] | None = None,
+    memory_budget_gb: float | None = None,
 ) -> OptimizeResult:
     """Geometry optimization (UHF): `run_optimize(..., reference="uhf")`.
 
@@ -5493,6 +5761,7 @@ def run_aimd(
     masses_amu: Sequence[float] | None = None,
     trajectory_path: str | None = None,
     energies_path: str | None = None,
+    memory_budget_gb: float | None = None,
 ) -> MdResult:
     """Born-Oppenheimer molecular dynamics on the SCF surface (HF, or KS with `xc`).
 
@@ -5584,8 +5853,14 @@ def run_frequencies(
     r0: float | None = None,
     r0_bonded: float | None = None,
     r0_nonbonded: float | None = None,
+    resume: str | None = None,
 ) -> FrequencyResult:
     """Harmonic vibrational frequencies.
+
+    `resume="path"` (`method="scf"`, finite-difference Hessians): every completed
+    displaced gradient is appended to that file, and a later call with the same
+    arguments, geometry, `delta` and build reuses the stored ones, giving a Hessian
+    bit-identical to an uninterrupted run. Anything else in the file raises.
 
     `method="pdep-rpa"`: closed-shell RHF + RI-dRPA frequencies, central differences
     (`delta`, `scf_warm_start`) of the RPA nuclear gradient (6 N_atoms gradients,
@@ -5796,6 +6071,7 @@ def run_saddle(
     scf_density_conv: float | None = None,
     scf_warm_start: bool | None = None,
     scf_ri_j_precision: str | None = None,
+    memory_budget_gb: float | None = None,
 ) -> SaddleResult:
     """Partitioned rational function optimization to a first-order saddle.
 
@@ -5835,6 +6111,7 @@ def run_irc(
     scf_density_conv: float | None = None,
     scf_warm_start: bool | None = None,
     scf_ri_j_precision: str | None = None,
+    memory_budget_gb: float | None = None,
 ) -> IrcResult:
     """Follow the intrinsic reaction coordinate both ways from a saddle.
 
@@ -5897,6 +6174,7 @@ def run_rimp2(
     relativistic: Literal["x2c1e"] | None = None,
     cg_energy_target: float | str | None = None,
     scf_df_guess: bool | None = None,
+    reference_file: str | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     with_gradient=True adds the analytic gradient of total_energy
@@ -5997,7 +6275,11 @@ def run_rimp2(
     removed its core.
     ``save_reference="ref.npz"`` writes the converged reference SCF to that
     file (the CLI's ``[scf] save_reference`` checkpoint); ``read_reference``
-    reads one instead of solving it, so no SCF iteration runs and the
+    reads one instead of solving it, and ``reference_file`` does both (reads
+    the file when it exists, else solves the SCF and saves it there; a file
+    for another calculation raises and is never overwritten), so a script
+    killed in its correlated stage re-runs without re-solving the SCF. A
+    read runs no SCF iteration and the
     correlated stage gets the stored orbitals bit for bit (its energy is the
     saving call's reference's, equal to a fresh call's at the same
     thresholds, thread count, ERI route and build). ``run_rimp2``,
@@ -6080,8 +6362,17 @@ def run_mp3(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> Mp3Result:
     """Spin-orbital MP3 via einsum.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -6153,6 +6444,10 @@ def run_omega_ri(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> OmegaRiResult:
     """Correlation energy with the omega-RI fitting metric.
 
@@ -6170,6 +6465,11 @@ def run_omega_ri(
     exchange screens, default 0 = none; ``c_os`` default 1.3), or ``"rpa"``
     (full-rank PDEP-RPA, closed shell or UHF). A key the chosen method does
     not read raises ``ValueError``. The MP2 methods are closed-shell only.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF (RHF, or UHF for an
+    open shell) through a file, as on run_rimp2 (``reference_file`` reads the
+    file when it exists, else solves the SCF and saves it there).
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -6190,8 +6490,17 @@ def run_laplace_mp2(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> LaplaceMp2Result:
     """Laplace-transform RI-MP2.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -6220,8 +6529,17 @@ def run_laplace_sos_mp2(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> SosMp2Result:
     """Laplace-transform SOS-MP2: E = c_os * E_OS.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -6247,8 +6565,17 @@ def run_attenuated_rimp2(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> AttenuatedMp2Result:
     """Attenuated RI-MP2 (erfc(omega*r)/r). omega in Angstrom^-1.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     RHF reference for a singlet; UHF reference + unrestricted RI-MP2 for
     multiplicity > 1 (`result.reference` says which; e_os = E_ab,
@@ -6278,8 +6605,17 @@ def run_terfc_rimp2(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> RiMp2Result:
     """MP2(terfc): RI-MP2 with exact tempered-erfc operator. r0 in Angstrom.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     RHF reference for a singlet; UHF reference + unrestricted RI-MP2 for
     multiplicity > 1 (`result.reference` says which).
@@ -6314,8 +6650,17 @@ def run_scs_mp2(
     scf_density_conv: float | None = None,
     relativistic: Literal["x2c1e"] | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> ScsMp2Result:
     """Spin-component-scaled MP2.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     RHF reference for a singlet; UHF reference for multiplicity > 1, with
     e_os = E_ab and e_ss = E_aa + E_bb (`result.reference` says which).
@@ -6353,8 +6698,17 @@ def run_scs_mp2_2terfc(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> ScsMp2Result:
     """SCS-MP2(2terfc): dual-attenuated SCS-MP2 with exact terfc. r0 in Angstrom.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     RHF reference for a singlet; UHF reference for multiplicity > 1, with
     e_os = E_ab and e_ss = E_aa + E_bb at both cutoffs.
@@ -6391,8 +6745,17 @@ def run_mp2_v(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> Mp2VResult:
     """MP2-V: attenuated MP2 + Eq-11-damped VV10. r0 in Angstrom, omega in Angstrom^-1.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -6455,6 +6818,7 @@ def run_vv10_variants(
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
     scf_df_guess: bool | None = None,
+    memory_budget_gb: float | None = None,
 ) -> list[float]:
     """EXPERIMENTAL (research harness). Post-HF VV10 E_nl (Ha) for alternative
     short-range weights: each spec is `(kind, r0_angstrom, r0_times_omega_or_None,
@@ -6487,8 +6851,17 @@ def run_rs_mp2_rpa(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     RHF reference for a singlet; UHF reference for multiplicity > 1, with the
     spin-summed U-MP2 and U-dRPA (eps = I + Pi_a + Pi_b) and
@@ -7089,6 +7462,9 @@ def run_ccsd(
     read_reference_other_build: bool = False,
     relativistic: Literal["x2c1e"] | None = None,
     scf_df_guess: bool | None = None,
+    fno_threshold: float | None = None,
+    fno_retained: float | None = None,
+    reference_file: str | None = None,
 ) -> CcResult:
     """Coupled-cluster singles and doubles (CCSD).
 
@@ -7107,6 +7483,19 @@ def run_ccsd(
     ``CcResult.ladder_route``. Any other value raises ValueError. An
     open-shell molecule accepts ``ladder="auto"`` only.
 
+    ``fno_threshold`` / ``fno_retained`` (closed shell only, at most one):
+    truncate the virtual space to the frozen natural orbitals of the MP2
+    density and add back the second-order correction DeltaMP2 =
+    E_MP2(all virtuals) - E_MP2(kept). ``fno_threshold=t`` keeps the natural
+    virtuals with spin-summed occupation >= t (``0`` keeps all);
+    ``fno_retained=f`` keeps the fewest holding a fraction ``f`` in (0, 1] of
+    the total virtual occupation (``1`` keeps all). ``correlation_energy``
+    includes DeltaMP2 and ``CcResult.fno`` reports what was truncated. The
+    exact limit reproduces the canonical energy; any truncation is an
+    approximation (not covered by the CCSD energy anchor) and the (T) of
+    ``run_ccsd_t`` is evaluated in the kept space without a correction.
+    A ValueError for an open-shell molecule or an out-of-range value.
+
     relativistic="x2c1e" (default None, nonrelativistic): the reference SCF
     uses the spin-free X2C-1e core Hamiltonian, as in run_rhf, and the
     correlation energy is evaluated on its orbitals (the CLI's
@@ -7119,7 +7508,11 @@ def run_ccsd(
     removed its core.
     ``save_reference="ref.npz"`` writes the converged reference SCF to that
     file (the CLI's ``[scf] save_reference`` checkpoint); ``read_reference``
-    reads one instead of solving it, so no SCF iteration runs and the
+    reads one instead of solving it, and ``reference_file`` does both (reads
+    the file when it exists, else solves the SCF and saves it there; a file
+    for another calculation raises and is never overwritten), so a script
+    killed in its correlated stage re-runs without re-solving the SCF. A
+    read runs no SCF iteration and the
     correlated stage gets the stored orbitals bit for bit (its energy is the
     saving call's reference's, equal to a fresh call's at the same
     thresholds, thread count, ERI route and build). ``run_rimp2``,
@@ -7130,6 +7523,45 @@ def run_ccsd(
     ``read_reference_other_build=True``); anything else, a missing or
     corrupted file included, raises ``InputError`` naming why, never a fresh
     SCF. CLI and Python files are not interchangeable.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+    """
+    ...
+
+def run_adc2(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet,
+    n_roots: int = 5,
+    conv_tol: float = 1e-6,
+    omega_tol: float = 1e-8,
+    max_iter: int = 100,
+    max_newton: int = 30,
+    max_space: int | None = None,
+    frozen_core: int | None = None,
+    k_builder: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
+) -> Adc2Result:
+    """Strict ADC(2) singlet excitation energies on an RHF reference.
+
+    Second-order algebraic diagrammatic construction of the polarization
+    propagator, spin-adapted, with RI integrals from ``auxbasis``. The
+    doubles block is diagonal, so the doubles are folded into a
+    frequency-dependent singles matrix and each root is found by Newton
+    iteration on its eigenvalue (symmetric Davidson inside, stopping at
+    residual ``conv_tol``; Newton stops at ``|theta - omega| < omega_tol``).
+    Cost per product is ``O(no^2 nv^2 naux)``, the RI-CC2 scaling; no
+    doubles vector is stored between products. No oscillator strengths, no
+    triplets, no ADC(2)-x or ADC(3). An unconverged root raises.
+
+    With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
+    the one `run_rhf` solves.
+    `frozen_core` counts orbitals of the valence occupied space, after the ECP has
+    removed its core.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """
@@ -7151,8 +7583,17 @@ def run_eom_ccsd(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> EomCcsdResult:
     """EE-EOM-CCSD singlet excitation energies on an RHF reference.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     Spin-adapted CCSD (amplitudes converged to |dE| < 1e-10), then the lowest
     ``n_roots`` right eigenpairs of the similarity-transformed Hamiltonian on
@@ -7188,6 +7629,9 @@ def run_ccsd_t(
     read_reference_other_build: bool = False,
     relativistic: Literal["x2c1e"] | None = None,
     scf_df_guess: bool | None = None,
+    fno_threshold: float | None = None,
+    fno_retained: float | None = None,
+    reference_file: str | None = None,
 ) -> CcResult:
     """CCSD(T): CCSD plus perturbative triples correction.
 
@@ -7205,6 +7649,19 @@ def run_ccsd_t(
     ``CcResult.ladder_route``. Any other value raises ValueError. An
     open-shell molecule accepts ``ladder="auto"`` only.
 
+    ``fno_threshold`` / ``fno_retained`` (closed shell only, at most one):
+    truncate the virtual space to the frozen natural orbitals of the MP2
+    density and add back the second-order correction DeltaMP2 =
+    E_MP2(all virtuals) - E_MP2(kept). ``fno_threshold=t`` keeps the natural
+    virtuals with spin-summed occupation >= t (``0`` keeps all);
+    ``fno_retained=f`` keeps the fewest holding a fraction ``f`` in (0, 1] of
+    the total virtual occupation (``1`` keeps all). ``correlation_energy``
+    includes DeltaMP2 and ``CcResult.fno`` reports what was truncated. The
+    exact limit reproduces the canonical energy; any truncation is an
+    approximation (not covered by the CCSD energy anchor) and the (T) of
+    ``run_ccsd_t`` is evaluated in the kept space without a correction.
+    A ValueError for an open-shell molecule or an out-of-range value.
+
     relativistic="x2c1e" (default None, nonrelativistic): the reference SCF
     uses the spin-free X2C-1e core Hamiltonian, as in run_rhf, and the
     correlation energy is evaluated on its orbitals (the CLI's
@@ -7217,7 +7674,11 @@ def run_ccsd_t(
     removed its core.
     ``save_reference="ref.npz"`` writes the converged reference SCF to that
     file (the CLI's ``[scf] save_reference`` checkpoint); ``read_reference``
-    reads one instead of solving it, so no SCF iteration runs and the
+    reads one instead of solving it, and ``reference_file`` does both (reads
+    the file when it exists, else solves the SCF and saves it there; a file
+    for another calculation raises and is never overwritten), so a script
+    killed in its correlated stage re-runs without re-solving the SCF. A
+    read runs no SCF iteration and the
     correlated stage gets the stored orbitals bit for bit (its energy is the
     saving call's reference's, equal to a fresh call's at the same
     thresholds, thread count, ERI route and build). ``run_rimp2``,
@@ -7283,8 +7744,17 @@ def run_pdep_rpa(
     with_gradient: bool = False,
     with_inv_dielectric_freq: bool = False,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> PdepRpaResult:
     """PDEP-RPA (dielectric eigendecomposition RPA).
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     point_charges / external_field / solvent embed the REFERENCE RHF, so the
     dielectric response is that of the molecule in its environment. Units match
@@ -7365,8 +7835,24 @@ def run_gw(
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
+    *,
+    qp_continuation: str | None = None,
+    contour_max_w_evals: int | None = None,
 ) -> GwResult:
     """Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there), for the HF and the KS reference alike. The
+    functional and its grids are part of the file's identity, and v_xc is
+    rebuilt from the read density, so G0W0@KS on a read reference is bitwise
+    the fresh run's. A KS reference the level-shift ladder converged beyond
+    its first rung is not saved (a warning says so).
 
     Defaults: n_quad = 40 Gauss-Legendre points for W (GW's own default; the
     RPA energy paths use 20), trunc_thresh = 1e-4, ev_conv_thresh = 1e-4 Ha.
@@ -7379,6 +7865,20 @@ def run_gw(
     removed its core.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    qp_continuation: "contour" (default), "hybrid" or "pade". "contour"
+    evaluates Sigma_c on the real axis by contour deformation with the
+    real-frequency W, exact for the given W at every state (within 3e-9 Ha
+    of the exact real-axis roots on the validation sets) and costlier far
+    from the gap; "pade" continues it from 18 imaginary-axis nodes
+    (Thiele-Pade) for every state, which on KS references biases states
+    within 0.6 Ha of the Fermi level by up to 0.24 eV; "hybrid" keeps
+    Thiele-Pade for a state within 0.6 Ha of the Fermi level whose Pade root
+    amplifies node noise by at most 1e6 and uses contour deformation for the
+    others. Any other value raises
+    ValueError. contour_max_w_evals caps the real-frequency W evaluations per
+    contour-solved state (default 20000); a state that reaches it, or has no
+    root of weight above one half, is reported unconverged.
     """
     ...
 
@@ -7407,15 +7907,43 @@ def run_u_gw(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
+    *,
+    qp_continuation: str | None = None,
+    contour_max_w_evals: int | None = None,
 ) -> UGwResult:
-    """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF reference.
+    """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF (UKS/ROKS with
+    ``xc``) reference.
 
     Same defaults as run_gw (n_quad = 40, trunc_thresh = 1e-4).
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2. The file stores both spin blocks; its identity holds the
+    reference type (UHF or ROHF), the multiplicity and the functional, so a
+    file of another reference type is refused.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_uhf` / `run_rohf` (`run_uks` / `run_roks` with `xc`) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
+
+    qp_continuation: "contour" (default), "hybrid" or "pade". "contour"
+    evaluates Sigma_c on the real axis by contour deformation with the
+    real-frequency W, exact for the given W at every state (within 3e-9 Ha
+    of the exact real-axis roots on the validation sets) and costlier far
+    from the gap; "pade" continues it from 18 imaginary-axis nodes
+    (Thiele-Pade) for every state, which on KS references biases states
+    within 0.6 Ha of the Fermi level by up to 0.24 eV; "hybrid" keeps
+    Thiele-Pade for a state within 0.6 Ha of the Fermi level whose Pade root
+    amplifies node noise by at most 1e6 and uses contour deformation for the
+    others. Any other value raises
+    ValueError. contour_max_w_evals caps the real-frequency W evaluations per
+    contour-solved state (default 20000); a state that reaches it, or has no
+    root of weight above one half, is reported unconverged.
     """
     ...
 
@@ -7503,6 +8031,19 @@ def run_tddft(
     spin: str = "singlet",
     reference: str = "auto",
     scf_df_guess: bool | None = None,
+    point_charges: list[tuple[float, float, float, float]] | None = None,
+    smeared_charges: list[tuple[float, float, float, float, float]] | None = None,
+    solvent: float | str | None = None,
+    pcm_solvation: str = "nonequilibrium",
+    pcm_eps_optical: float | None = None,
+    pcm_lebedev_order: int | None = None,
+    amplitudes: bool = False,
+    atom_character: str | Sequence[str] | None = None,
+    memory_budget_gb: float | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -7548,10 +8089,72 @@ def run_tddft(
     TddftResult.s2, and refuses spin="triplet" with a ValueError. ROHF/ROKS
     references are not offered.
 
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2, for each reference above. The functional, grid and
+    range-separation omega are part of the file's identity, and the f_xc
+    kernel is rebuilt from the read density. An RKS reference the level-shift
+    ladder converged beyond its first rung is not saved (a warning says so).
+
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` / `run_uhf` (`run_dft` / `run_uks` with `functional`) solves.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    point_charges / smeared_charges: fixed classical charges around the molecule,
+    the (q, x, y, z) and (q, x, y, z, width) tuples of `run_rhf` (charges in e,
+    coordinates and widths in Bohr, not Angstrom; width as in `run_rhf`). They are
+    added to the reference SCF's core Hamiltonian and reach the roots through its
+    orbitals and orbital energies; the response kernel has no core-Hamiltonian
+    term and is unchanged. This is electrostatic embedding: the electrochromic
+    shift of a chromophore in a fixed field (an aptamer pocket's or a solvent
+    snapshot's partial charges). The charges do not respond to the excitation
+    (no polarizable or PCM response). None or an empty list is the vacuum run,
+    bit for bit, and so is a list of zero charges. TDA and Casida, singlets and
+    triplets, RHF/RKS and UHF/UKS, HF, GGA, hybrid and range-separated hybrid
+    functionals match PySCF `qmmm.mm_charge` to <= 5.2e-7 eV (water, formaldehyde,
+    4-hydroxybenzaldehyde, NH2 / 6-31G, up to 96 charges; see the embedded TDDFT
+    row of the validation page). For a `QmmmSystem`, pass
+    `point_charges=sys.point_charges()` (and `smeared_charges=` for
+    Gaussian-smeared MM sites) with the QM region as `mol`.
+
+    solvent / pcm_solvation / pcm_eps_optical / pcm_lebedev_order: IEF-PCM
+    implicit solvation. `solvent` is a dielectric constant or a solvent name, as in
+    `run_dft` (None = vacuum); `pcm_lebedev_order` as in `run_dft`. The reference SCF
+    carries the static-dielectric reaction field, and the solvent polarisation
+    induced by each transition density is added to A and B (linear-response PCM).
+    pcm_solvation="nonequilibrium" (default, the convention for vertical absorption)
+    builds that term at the optical dielectric: `pcm_eps_optical`, or n^2 of a named
+    solvent (water 1.3328^2 = 1.776). A numeric `solvent` needs `pcm_eps_optical`.
+    "equilibrium" builds it at the static dielectric. Restricted triplets get no
+    kernel term (no charge displacement). No state-specific correction. Roots
+    match PySCF `TDSCFWithSolvent` on PySCF's cavity to <= 2e-5 eV (formaldehyde,
+    4-formylphenolate, the DFHBI phenolate, NH2 / 6-31G; see the TDDFT IEF-PCM
+    row of the validation page). TddftResult.pcm_* report what ran.
+
+    amplitudes: True keeps X (and Y for Casida) per root in
+    TddftResult.x_amplitudes / y_amplitudes (n_roots x dim; large). The
+    transition dipoles and the dominant i -> a pairs are always reported.
+
+    atom_character: "mulliken" or "lowdin", or a sequence of both, adds
+    TddftResult.hole_weights and particle_weights, (n_roots, n_atoms) arrays
+    whose rows sum to 1, so "is this root on atoms 0..30?" needs no second SCF.
+    A sequence reports every scheme in hole_weights_by_partition /
+    particle_weights_by_partition from one response solve, bit-identical to
+    separate single-scheme runs; hole_weights is then the first scheme asked
+    for, and a repeated scheme is ignored. Opt-in: it costs the AO overlap, one
+    S^1/2 for Loewdin, and O(nbasis * nmo^2) per root and scheme. Both
+    partitions are conventions, not observables; see the TDDFT state-character
+    section of the methods page.
+
+    memory_budget_gb: ceiling (GiB) on the response's declared allocations. A run whose
+    plan exceeds it raises MemoryBudgetError with a per-term breakdown BEFORE the first
+    large allocation, so an over-large job fails in seconds instead of climbing until it
+    is killed. It binds the dense (ia, jb) matrices or the Davidson subspace, the RI
+    3-index build and the f_xc grid values, and not the reference SCF. Omitted, the
+    ceiling is the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
+    TddftResult.memory_projected_peak_gb reports what was declared; it is a lower bound on
+    the process peak, measured at 1.5 to 3.0 times smaller (see the methods page).
     """
     ...
 
@@ -7623,8 +8226,17 @@ def run_drpa(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
 
     Exact by default (eps = 0, anchored to the canonical plasmon formula);
     raises MemoryError before the SCF when the exact solve cannot fit (use
@@ -7688,8 +8300,17 @@ def run_linlccd(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell. variant: "hh" (default),
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2 (``reference_file`` reads the file when it exists, else solves
+    the SCF and saves it there).
     "drivers-only" or "full". Exact by default; local="amplitude-threshold"
     with eps (required) runs the local approximation (compute_reference adds
     the exact energy as local["e_corr_exact"]). The dict carries "local" and
@@ -7717,6 +8338,7 @@ def tune_omega(
     continuation: bool | None = None,
     branch_tol: float | None = None,
     check_cation_stability: bool | None = None,
+    memory_budget_gb: float | None = None,
 ) -> dict[str, object]:
     """Optimal tuning of range-separation omega for an RSH functional.
 
@@ -7807,6 +8429,7 @@ def esp_on_surface(
     result: RhfResult | DftResult,
     vdw_scale: float = 1.4,
     n_angular: int = 110,
+    memory_budget_gb: float | None = None,
 ) -> tuple[NDArray[np.float64], list[float], int]:
     """Electrostatic potential on a van der Waals surface.
 
@@ -7823,6 +8446,7 @@ def hirshfeld_charges(
     basis_set: BasisSet,
     result: RhfResult | DftResult,
     proatom: str = "scf",
+    memory_budget_gb: float | None = None,
 ) -> list[float]:
     """Hirshfeld partial charges (units of e).
 
@@ -7854,6 +8478,7 @@ def chelpg_charges(
     mol: Molecule,
     basis_set: BasisSet,
     result: RhfResult | DftResult,
+    memory_budget_gb: float | None = None,
 ) -> list[float]:
     """CHELPG (ESP-fitted) partial charges (units of e)."""
     ...
@@ -7862,6 +8487,7 @@ def resp_charges(
     mol: Molecule,
     basis_set: BasisSet,
     result: RhfResult | DftResult,
+    memory_budget_gb: float | None = None,
 ) -> list[float]:
     """RESP (restrained ESP-fitted) partial charges (units of e)."""
     ...
@@ -7896,6 +8522,7 @@ def eval_ao_on_points(
     mol: Molecule,
     basis_set: BasisSet,
     points: NDArray[np.float64],
+    memory_budget_gb: float | None = None,
 ) -> NDArray[np.float64]:
     """AO values chi_mu(r) at arbitrary points: (N, nbasis) array, Bohr^-3/2.
     `points` is (N, 3) in Bohr."""
@@ -7906,6 +8533,7 @@ def eval_density_on_points(
     basis_set: BasisSet,
     result: RhfResult | DftResult,
     points: NDArray[np.float64],
+    memory_budget_gb: float | None = None,
 ) -> list[float]:
     """Total electron density at arbitrary points (N,3) in Bohr; e/Bohr^3."""
     ...
@@ -7916,6 +8544,7 @@ def eval_mo_on_points(
     result: RhfResult | DftResult,
     mo_indices: list[int],
     points: NDArray[np.float64],
+    memory_budget_gb: float | None = None,
 ) -> NDArray[np.float64]:
     """Restricted MO values at points (N,3) in Bohr: (N, len(mo_indices)),
     Bohr^-3/2. mo_indices are 0-based columns of mo_coefficients."""
@@ -7932,6 +8561,7 @@ def write_cube(
     padding: float = 4.0,
     origin: tuple[float, float, float] | None = None,
     shape: tuple[int, int, int] | None = None,
+    memory_budget_gb: float | None = None,
 ) -> tuple[list[float], list[int]]:
     """Write a Gaussian cube file of the density (e/Bohr^3) or a restricted MO
     (what="mo", needs mo_index). All lengths in Bohr. Grid is axis-aligned with
@@ -8015,6 +8645,7 @@ def write_response_mode_cube(
     padding: float = 4.0,
     origin: tuple[float, float, float] | None = None,
     shape: tuple[int, int, int] | None = None,
+    memory_budget_gb: float | None = None,
 ) -> tuple[list[float], list[int]]:
     """Write mode `index` as a Gaussian cube file (Bohr). normalization "l2"
     scales to integral rho^2 = 1 (orbital-like isovalues); "coulomb" writes the
@@ -8053,6 +8684,7 @@ def compute_eri3(
     mol: Molecule,
     basis_set: BasisSet,
     aux_basis_set: BasisSet,
+    memory_budget_gb: float | None = None,
 ) -> NDArray[np.float64]:
     """Raw 3-center Coulomb integrals (P|mu nu), shape (naux, n_bf, n_bf)."""
     ...
@@ -8263,7 +8895,7 @@ def run_casscf(
     casscf_integral_thresh: float | None = None,
     casscf_optimizer: str = "ah",
     casscf_auxbasis: str | None = None,
-    casscf_stability: str = "off",
+    casscf_stability: str = "follow",
 ) -> CasScfResult:
     """Two-step CASSCF from the canonical exact-J/K RHF orbitals:
     ``n_active`` active orbitals above ``n_core`` doubly occupied ones,
@@ -8290,13 +8922,15 @@ def run_casscf(
     ``"def2-universal-jkfit"``), holding ``naux * nbas^2`` doubles. RI is an
     approximation of the Hamiltonian: the energy differs from the exact one
     by the fitting error, and the certificate records it (``ri``) and is
-    capped to Proven (narrow). ``casscf_stability="check"`` computes the
-    lowest eigenvalue of the CI-relaxed orbital Hessian at the converged
-    point (Davidson, one CI linear solve per product; it costs 0.5 to 3
-    times the CASSCF itself, so the default is ``"off"``); a negative one
-    makes the point a saddle, emits a ``RuntimeWarning`` and caps the
-    certificate to ``"ungraded"``. ``"follow"`` then steps along the
-    negative mode and converges again (at most 5 times)."""
+    capped to Proven (narrow). ``casscf_stability="follow"`` (the
+    default) computes the lowest eigenvalue of the CI-relaxed orbital Hessian
+    at the converged point (Davidson, one CI linear solve per product; 0.5 to 3
+    times the CASSCF itself); at a saddle (a negative eigenvalue) the orbitals
+    step along the negative mode and converge again, and a point still
+    unstable after 5 steps is returned with ``converged=False``.
+    ``"check"`` computes the eigenvalue only: a saddle is returned, emits a
+    ``RuntimeWarning`` and caps the certificate to ``"ungraded"``. ``"off"``
+    skips the check, so the result may be a saddle."""
     ...
 
 class Nevpt2Result:
@@ -8372,7 +9006,7 @@ def run_nevpt2(
     casscf_integral_thresh: float | None = None,
     casscf_optimizer: str = "ah",
     casscf_auxbasis: str | None = None,
-    casscf_stability: str = "off",
+    casscf_stability: str = "follow",
 ) -> Nevpt2Result:
     """Strongly contracted NEVPT2 (Angeli et al., JCP 117, 9138 (2002)) on
     a CASSCF (``reference="casscf"``, the ``run_casscf`` settings) or CAS-CI

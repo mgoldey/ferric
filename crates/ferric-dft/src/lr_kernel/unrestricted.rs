@@ -11,16 +11,24 @@
 //! `(K x)_σ = C^σᵀ_occ δV_σ C^σ_vir`. Feeding a unit vector of spin τ gives
 //! column `jb τ` of both spin blocks: `δV_σ = ∫ f_στ φ_j φ_b χχ`.
 //!
-//! The kernel is built at the UKS reference `(D_α, D_β)` with the per-spin
+//! The production kernel is the SCF's screened polarized response
+//! ([`ScreenedFxc`], [`UksOvFxc::screened`]): libxc evaluated once at the
+//! reference, products on the screened batches. [`UksKernel`] is the dense
+//! AO kernel it equals with the shell screen off, kept as its oracle.
+//!
+//! Either kernel is built at the UKS reference `(D_α, D_β)` with the per-spin
 //! density screen the UKS V_xc applies (each spin block on its own `ρ_σ`):
 //! it is the derivative of the V_xc the UKS SCF converged. At a restricted
 //! point (D_α = D_β) it differs from [`SingletKernel`](super::SingletKernel),
 //! which screens on `ρ_α + ρ_β` as the RKS V_xc does, only at points where
 //! `ρ_σ` sits at the density floor.
 
-use crate::fxc::{GgaFxcKernel, MggaFxcKernel, MggaFxcReference};
-use crate::grid::AtomicGridConfig;
+use crate::fxc::{
+    kernel_grid, AoCharge, FxcKernelError, GgaFxcKernel, MggaFxcKernel, MggaFxcReference,
+};
+use crate::grid::{AtomicGridConfig, GridPoint};
 use crate::libxc::{FunctionalFamily, XcDef};
+use crate::xc_batch::ScreenedFxc;
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ndarray::{s, Array2};
@@ -63,18 +71,47 @@ impl UksKernel {
         d_a: &Array2<f64>,
         d_b: &Array2<f64>,
     ) -> Result<Self, String> {
+        let points = kernel_grid(mol, grid)?;
+        Ok(Self::on_grid(
+            mol,
+            bs,
+            def,
+            points,
+            (d_a, d_b),
+            AoCharge::GATE,
+        )?)
+    }
+
+    /// [`new`](Self::new) on a grid from [`kernel_grid`], the AO planes
+    /// charged per `charge` (see [`SingletKernel::on_grid`](super::SingletKernel::on_grid)).
+    pub fn on_grid(
+        mol: &Molecule,
+        bs: &BasisSet,
+        def: XcDef,
+        points: Vec<GridPoint>,
+        (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+        charge: AoCharge,
+    ) -> Result<Self, FxcKernelError> {
         if def
             .funcs
             .iter()
             .any(|f| f.family() == FunctionalFamily::MetaGga)
         {
-            let kernel = MggaFxcKernel::new(mol, bs, def, grid)?;
+            let kernel = MggaFxcKernel::on_grid(mol, bs, def, points, charge)?;
             let reference = Box::new(kernel.reference(d_a, d_b)?);
             Ok(Self::Mgga { kernel, reference })
         } else {
-            let kernel = GgaFxcKernel::new(mol, bs, def, grid)?;
+            let kernel = GgaFxcKernel::on_grid(mol, bs, def, points, charge)?;
             let reference = Box::new(kernel.reference_density(d_a, d_b));
             Ok(Self::Gga { kernel, reference })
+        }
+    }
+
+    /// `f64` elements of the AO values and gradients this kernel holds.
+    pub fn ao_elems(&self) -> usize {
+        match self {
+            Self::Gga { kernel, .. } => kernel.chi.len() + kernel.dchi.len(),
+            Self::Mgga { kernel, .. } => kernel.chi.len() + kernel.dchi.len(),
         }
     }
 
@@ -111,19 +148,46 @@ impl SpinOrbitals {
     }
 }
 
+/// The AO-basis spin-resolved kernel a [`UksOvFxc`] applies.
+#[derive(Debug, Clone, Copy)]
+enum UksFxcSource<'k> {
+    /// The dense kernel: whole-grid AO planes, libxc's second derivatives
+    /// re-evaluated on every product.
+    Dense(&'k UksKernel),
+    /// The SCF's screened polarized response ([`ScreenedFxc`]): kernel data
+    /// evaluated once at the reference, products on the screened batches.
+    Screened(&'k ScreenedFxc<'k>),
+}
+
 /// Matrix-free `y = K x` over the two-spin `(ia σ)` space of a UKS
 /// reference (module docs). Rows of `x` and `y`: the α pairs, then the β
 /// pairs.
 #[derive(Debug)]
 pub struct UksOvFxc<'k> {
-    kernel: &'k UksKernel,
+    kernel: UksFxcSource<'k>,
     spins: [SpinOrbitals; 2],
 }
 
 impl<'k> UksOvFxc<'k> {
-    /// The operator of `kernel` over the pairs of `spins = [α, β]`.
+    /// The operator of the dense `kernel` over the pairs of `spins = [α, β]`.
     pub fn new(kernel: &'k UksKernel, spins: [SpinOrbitals; 2]) -> Self {
-        Self { kernel, spins }
+        Self {
+            kernel: UksFxcSource::Dense(kernel),
+            spins,
+        }
+    }
+
+    /// The operator of the screened polarized response `kernel` (built at the
+    /// UKS reference, e.g. by
+    /// [`FxcResponseGrid::polarized`](crate::ks::FxcResponseGrid::polarized)).
+    /// It differs from the dense kernel only by the shell screen of the grid
+    /// it was built on (none at `screen_thresh = 0`) and by rounding. Panics
+    /// in `apply` on a restricted-reference kernel.
+    pub fn screened(kernel: &'k ScreenedFxc<'k>, spins: [SpinOrbitals; 2]) -> Self {
+        Self {
+            kernel: UksFxcSource::Screened(kernel),
+            spins,
+        }
     }
 
     /// `nocc_α·nvir_α + nocc_β·nvir_β`.
@@ -132,7 +196,8 @@ impl<'k> UksOvFxc<'k> {
     }
 
     /// `K x` for every column of `x` (`(dim, nvec)`): one AO kernel
-    /// application per column.
+    /// application per column (the screened kernel's is itself parallel
+    /// over grid batches, folded in a fixed order).
     pub fn apply(&self, x: &Array2<f64>) -> Array2<f64> {
         assert_eq!(x.nrows(), self.dim(), "UksOvFxc: x has the wrong length");
         let d_a = self.spins[0].dim();
@@ -141,7 +206,10 @@ impl<'k> UksOvFxc<'k> {
             let col = x.column(n);
             let dd_a = transition_density(&self.spins[0], col.slice(s![..d_a]));
             let dd_b = transition_density(&self.spins[1], col.slice(s![d_a..]));
-            let (dv_a, dv_b) = self.kernel.apply(&dd_a, &dd_b);
+            let (dv_a, dv_b) = match self.kernel {
+                UksFxcSource::Dense(k) => k.apply(&dd_a, &dd_b),
+                UksFxcSource::Screened(k) => k.apply_polarized(&dd_a, &dd_b),
+            };
             let mut out = y.column_mut(n);
             project(&self.spins[0], &dv_a, out.slice_mut(s![..d_a]));
             project(&self.spins[1], &dv_b, out.slice_mut(s![d_a..]));

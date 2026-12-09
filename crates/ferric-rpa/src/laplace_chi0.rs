@@ -104,6 +104,49 @@ pub fn build_laplace_for_gaps(
     LaplaceQuadrature::new(n_quad, ymin, ymax)
 }
 
+/// The per-`ia` scale `s` of one χ₀ channel's STATIC (ω = 0) dielectric
+/// `Π(0) = B diag(s²) Bᵀ`, the input of
+/// [`crate::lanczos::full_rank_static_eigs`]. `prefactor` is 4 for a
+/// closed-shell channel and 2 for one spin.
+///
+/// * `laplace = None` (dense χ₀): `s² = prefactor / e_ia`
+///   ([`crate::sternheimer::build_scale_factors_with_prefactor`] at ω = 0).
+/// * `Some(q)`: `s² = prefactor Σ_l w_l exp(−t_l e_ia)`, the node sum that
+///   [`dielectric_apply_laplace`] (`cos(0·t_l) = 1`, never the dense
+///   fallback at ω = 0) applies one GEMM per node, taken per `ia` first.
+///
+/// # Errors
+/// A negative Laplace weight: the node sum could then go negative, which
+/// has no real square root (minimax 1/x weights are positive, so this is a
+/// broken quadrature, refused rather than turned into NaN).
+pub fn static_scale_factors(
+    eps_occ: &[f64],
+    eps_vir: &[f64],
+    prefactor: f64,
+    laplace: Option<&LaplaceQuadrature>,
+) -> Result<Array1<f64>, ferric_core::FerricError> {
+    let Some(q) = laplace else {
+        return Ok(crate::sternheimer::build_scale_factors_with_prefactor(
+            eps_occ, eps_vir, 0.0, prefactor,
+        ));
+    };
+    if let Some(w) = q.weights.iter().find(|w| w.is_nan() || **w < 0.0) {
+        return Err(ferric_core::FerricError::General(format!(
+            "Laplace chi0 static scale: quadrature weight {w} is not >= 0"
+        )));
+    }
+    let e_ia = build_e_ia(eps_occ, eps_vir);
+    Ok(e_ia.mapv(|e| {
+        let sum: f64 = q
+            .points
+            .iter()
+            .zip(q.weights.iter())
+            .map(|(&t_l, &w_l)| w_l * (-t_l * e).exp())
+            .sum();
+        (prefactor * sum).sqrt()
+    }))
+}
+
 /// Laplace-separable dielectric matrix builder.
 ///
 /// Same in-place signature as [`crate::sternheimer::dielectric_matrix_from_projection_into`] but

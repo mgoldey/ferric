@@ -177,6 +177,72 @@ pub fn band_bytes_after_worker_scratch(
     band_bytes.saturating_sub(scratch)
 }
 
+/// A reduction band whose live set (the collected partials plus the workers'
+/// scratch) is charged to the shared memory pool while the caller holds it.
+pub struct ChargedBand {
+    /// Bytes for the collected partials: pass to [`grouped_deterministic_sum`].
+    pub band_bytes: usize,
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// Size a reduction band from `band_bytes` (see [`resolve_band_bytes`]) and
+/// charge what it holds to the shared pool.
+///
+/// The band and the per-worker scratch were never charged: up to the 512 MiB
+/// band plus every worker's scratch outside the ledger on each K build, so a
+/// gate deciding meanwhile saw memory that was in use. The band is first
+/// capped at what the pool has free, then the scratch comes off it
+/// ([`band_bytes_after_worker_scratch`]); the charge is the live set the width
+/// implies. A pool too full for even one partial still runs (width floors at
+/// one) with an uncharged band rather than failing, and reports the collapse
+/// through [`ferric_core::memory::warn_width_collapsed`] when the uncapped band
+/// was wider.
+///
+/// Neither the pool nor the worker count can change a result: they set only
+/// the band width, and the fold order is the ascending group order whatever
+/// the width ([`grouped_deterministic_sum`]).
+pub fn charge_band(
+    label: &'static str,
+    band_bytes: usize,
+    nbf: usize,
+    per_worker_elems: usize,
+    workers: usize,
+) -> ChargedBand {
+    use ferric_core::memory::pool;
+    let cap = band_bytes.min(pool::global_available_bytes().unwrap_or(usize::MAX));
+    let left = band_bytes_after_worker_scratch(cap, per_worker_elems, workers);
+    let width = band_width(nbf, left);
+    // A pool too full for the workers' scratch collapses the band to one
+    // partial, so the build runs one partial at a time on one core (C12
+    // CAM-B3LYP at a 1.24 GiB budget: fock_assembly 10.7 s at busy 2.2 vs
+    // 4.6 s at 1.40 GiB). Say so, as every other collapsed width does.
+    let full = band_width(
+        nbf,
+        band_bytes_after_worker_scratch(band_bytes, per_worker_elems, workers),
+    );
+    if width == 1 && full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            label,
+            width,
+            full,
+            cap,
+            "the pool's free memory holds one reduction partial at a time, so one core busy",
+        );
+    }
+    let f64s = std::mem::size_of::<f64>();
+    let live = width.saturating_mul(nbf * nbf * f64s).saturating_add(
+        width
+            .min(workers.max(1))
+            .saturating_mul(per_worker_elems.saturating_mul(f64s)),
+    );
+    let charge =
+        pool::try_reserve_global(label, live).unwrap_or_else(|| pool::Reservation::inert(label));
+    ChargedBand {
+        band_bytes: left,
+        _charge: charge,
+    }
+}
+
 /// Fixed target group count for partitioning a work list ahead of
 /// [`grouped_deterministic_sum`]. The partition MUST be a pure function of the
 /// work list — never of the thread count — because group boundaries determine
@@ -670,7 +736,8 @@ where
     Ok(())
 }
 
-/// Sum a rank-LOCAL matrix partial across the MPI world, in place.
+/// Sum a rank-LOCAL matrix partial across the MPI world, settling the
+/// rank-local build that made it in the same collective.
 ///
 /// # The contract, and why it is not "Allreduce the output buffer"
 ///
@@ -692,8 +759,14 @@ where
 ///
 /// The reduction must therefore act on the rank-local CONTRIBUTION, before it
 /// touches the caller's buffer. This helper is that operation, and callers must
-/// use it as `reduce_partial_across_ranks(ctx, &mut total)?; *out += &total;` —
-/// never the reverse order.
+/// use it as `let total = reduce_partial_across_ranks(ctx, total, dim, what)?;
+/// *out += &total;` — never the reverse order.
+///
+/// `partial` is the rank-local build's `Result`, not its `?`-ed value: a rank
+/// whose build failed still enters the reduction (with a zero `dim` matrix
+/// that carries the failure, [`reduce_partials_across_ranks`]),
+/// so every rank returns the error together and none is left waiting in it.
+/// A healthy run reduces exactly the bytes it did before.
 ///
 /// A from-scratch build whose caller zeroed the buffer is accidentally immune
 /// (the carry-over is 0, and `N·0 == 0`), but the two orderings are NOT
@@ -702,9 +775,54 @@ where
 /// at a single rank (`ParallelContext::world()` is `None` when `size == 1`).
 pub fn reduce_partial_across_ranks(
     ctx: &ferric_core::parallel::ParallelContext,
-    partial: &mut Array2<f64>,
-) {
-    ctx.all_reduce_sum_array(partial);
+    partial: Result<Array2<f64>, FerricError>,
+    dim: (usize, usize),
+    what: &str,
+) -> Result<Array2<f64>, FerricError> {
+    let [m] = reduce_partials_across_ranks(ctx, partial.map(|m| [m]), dim, what)?;
+    Ok(m)
+}
+
+/// The error of a build whose rank-local steps failed on this rank before
+/// its only collective, the `dim` partial's reduction: the rank still
+/// enters that reduction (carrying the failure, as
+/// [`reduce_partial_across_ranks`] does), so every rank fails with it.
+pub fn fail_reduction(
+    ctx: &ferric_core::parallel::ParallelContext,
+    e: FerricError,
+    dim: (usize, usize),
+    what: &str,
+) -> FerricError {
+    match reduce_partial_across_ranks(ctx, Err(e), dim, what) {
+        Err(e) => e,
+        Ok(_) => unreachable!("a failed partial is an error"),
+    }
+}
+
+/// [`reduce_partial_across_ranks`] for the `N` rank-local partials of one
+/// build (J and K, or J, K_α and K_β), each `dim`: the first reduction
+/// settles the build's outcome
+/// ([`ferric_core::rank_agree::settled_sum_array`]), so after it every rank
+/// holds the same verdict and the rest are plain reductions. A rank whose
+/// build failed enters the first reduction with zero matrices.
+pub fn reduce_partials_across_ranks<const N: usize>(
+    ctx: &ferric_core::parallel::ParallelContext,
+    partials: Result<[Array2<f64>; N], FerricError>,
+    dim: (usize, usize),
+    what: &str,
+) -> Result<[Array2<f64>; N], FerricError> {
+    let (mut ms, local) = match partials {
+        Ok(ms) => (ms, Ok(())),
+        Err(e) => (std::array::from_fn(|_| Array2::zeros(dim)), Err(e)),
+    };
+    let Some((first, rest)) = ms.split_first_mut() else {
+        return crate::rank_agree::agree_ok(ctx, local, what).map(|()| ms);
+    };
+    crate::rank_agree::settled_sum_array(ctx, local, first, what)?;
+    for m in rest {
+        ctx.all_reduce_sum_array(m);
+    }
+    Ok(ms)
 }
 
 #[cfg(test)]

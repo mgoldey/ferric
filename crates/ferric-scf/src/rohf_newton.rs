@@ -16,8 +16,9 @@
 //! which exactly preserves orthonormality.
 
 use crate::engine_pool::EnginePool;
+use crate::rhf::PooledPass;
 use crate::screening::SchwarzBounds;
-use crate::uhf_newton::{direct_jk, AoResponse, KResponse};
+use crate::uhf_newton::{direct_spin_response, AoResponse, KResponse};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -594,17 +595,6 @@ fn response_fock(
     (k_vc, k_vo, k_oc): (&Array2<f64>, &Array2<f64>, &Array2<f64>),
     (dd_a_ao, dd_b_ao): (&Array2<f64>, &Array2<f64>),
 ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
-    let direct = |dd: &Array2<f64>| {
-        direct_jk(
-            ctx,
-            inp.prep,
-            inp.bounds,
-            inp.thresh,
-            inp.ooc_budget,
-            pool,
-            dd,
-        )
-    };
     // Every fitted build below (RI-J, the ± occupied-factor DF-K, the RSH
     // pair) runs OUTSIDE the SCF's J/K ladder scope; without this guard a
     // mixed-precision device kernel would treat them as mixed, and the ±
@@ -612,9 +602,24 @@ fn response_fock(
     // `rhf_newton::response_jk`). Direct builds do not consult the scope.
     let _f64 = crate::jk_ladder::F64BuildScope::enter();
     let dd_tot = dd_a_ao + dd_b_ao;
+    let c_k = inp.k_mix_sr;
+    // The direct halves from one quartet pass (`uhf_newton::direct_spin_response`).
+    let mut direct = direct_spin_response(
+        ctx,
+        PooledPass {
+            prep: inp.prep,
+            bounds: inp.bounds,
+            thresh: inp.thresh,
+            pool,
+            band_bytes: crate::reduce::resolve_band_bytes(inp.ooc_budget),
+        },
+        (dd_a_ao, dd_b_ao),
+        inp.j_response.is_none(),
+        inp.rsh.is_none() && c_k != 0.0 && inp.k_response.is_none(),
+    )?;
     let dj = match inp.j_response {
         Some(jr) => jr(&dd_tot)?,
-        None => direct(&dd_tot)?.0,
+        None => direct.j.take().expect("a direct J was requested"),
     };
     // The RSH branch builds c_SR·δK[erfc(ω)] + c_LR·δK[erf(ω)] from the Fock's
     // own DF-K fitters (per-spin Fock ⇒ no extra factor, as in `solve_rohf`'s
@@ -624,7 +629,6 @@ fn response_fock(
         let dk_b = rsh.exchange_response(dd_b_ao)?;
         return Ok((&dj - &dk_a, &dj - &dk_b));
     }
-    let c_k = inp.k_mix_sr;
     if c_k == 0.0 {
         return Ok((dj.clone(), dj));
     }
@@ -644,7 +648,10 @@ fn response_fock(
             };
             (spin(&k_a, nc + no)?, spin(&k_b, nc)?)
         }
-        None => (direct(dd_a_ao)?.1, direct(dd_b_ao)?.1),
+        None => {
+            let [ka, kb] = direct.k.take().expect("a direct K was requested");
+            (ka, kb)
+        }
     };
     Ok((&dj - &(c_k * &dk_a), &dj - &(c_k * &dk_b)))
 }

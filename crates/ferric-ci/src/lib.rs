@@ -72,6 +72,8 @@ pub mod davidson;
 /// Molecule-to-energy CASSCF and SC-NEVPT2 drivers (RHF start included),
 /// shared by the CLI and the Python bindings.
 pub mod driver;
+/// Serial path for parallel regions below their measured crossover.
+pub mod granularity;
 /// Slater-Condon matrix elements and sigma-vector build.
 pub mod hamiltonian;
 /// Active-space MO integral transform.
@@ -119,7 +121,12 @@ pub struct CasCiConfig {
     /// Residual convergence threshold (Davidson, or the dense eigensolve; see
     /// [`DENSE_SOLVE_MAX_DETS`]).
     pub conv_thresh: f64,
-    /// Maximum Davidson subspace dimension before collapse/restart.
+    /// Maximum Davidson subspace dimension before collapse/restart. An upper
+    /// bound: when the memory budget cannot hold two bases of this many
+    /// `N_det` vectors beside the solve's other buffers, the subspace is
+    /// shrunk to what fits, down to [`MIN_DAVIDSON_SUBSPACE`] (reported
+    /// through [`ferric_core::memory::warn_width_collapsed`] when it reaches
+    /// that floor); below the floor the run is refused.
     pub max_subspace: usize,
     /// Hard Davidson iteration cap.
     pub max_iter: usize,
@@ -328,12 +335,12 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
 
     // ---- Memory pre-flight --------------------------------------------
     // Davidson holds TWO bases (v_basis + hv_basis), each up to max_subspace
-    // vectors of ndet doubles, plus seven ndet work vectors (counted below).
-    // ndet grows combinatorially with the active space, so this crosses a
-    // 23 GB box between CAS(12,14) (7.2 GB) and CAS(14,16) (105 GB) -- and
-    // before this gate nothing stopped it. max_subspace is read from config,
-    // not assumed: it is a user-settable memory knob whether or not it was
-    // designed as one. It is clamped with `.max(2)` exactly as
+    // vectors of ndet doubles, plus five ndet work vectors (counted below).
+    // ndet grows combinatorially with the active space, so at the default
+    // max_subspace = 50 this crosses a 23 GB box between CAS(12,14) (7.2 GB)
+    // and CAS(14,16) (105 GB). max_subspace is therefore a memory knob: the
+    // subspace is sized from what the budget leaves (below), with the
+    // request as its cap, clamped with `.max(2).min(ndet)` exactly as
     // `davidson_lowest` clamps it.
     //
     // `MemoryPlan::from_global_pool` re-bases the ceiling on what the
@@ -356,18 +363,13 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
         Lifetime::Resident,
         1,
     );
+    // Live alongside the bases in `davidson_lowest`: diag, x, hx, t (the
+    // residual, then the correction) and best_vec. At a collapse x and hx
+    // move into the emptied bases. `guess` is moved into v_basis, so it is
+    // already counted there.
     plan.reserve(
-        "Davidson v_basis + hv_basis",
-        ndet.saturating_mul(config.max_subspace.max(2))
-            .saturating_mul(2),
-        Lifetime::Resident,
-    );
-    // Live alongside the bases at the restart branch of `davidson_lowest`:
-    // diag, x, hx, resid, best_vec, t, x_unit. `guess` is moved into
-    // v_basis, so it is already counted there.
-    plan.reserve(
-        "Davidson diag/x/hx/resid/best_vec/t/x_unit work vectors",
-        ndet.saturating_mul(7),
+        "Davidson diag/x/hx/t/best_vec work vectors",
+        ndet.saturating_mul(5),
         Lifetime::Resident,
     );
     // Direct sigma (`sigma::DirectSigma::apply`): the output vector, the
@@ -406,6 +408,20 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
         );
         plan.reserve("RDM accumulators and dm1/dm2", resident, Lifetime::Resident);
     }
+    // The subspace takes what the reservations above leave, capped by the
+    // requested `max_subspace` (so an ample budget runs exactly as asked) and
+    // never below `MIN_DAVIDSON_SUBSPACE`: a budget that cannot hold the
+    // floor fails the commit below. Reserved last so `fit_width` sees
+    // everything else.
+    let requested = config.max_subspace.max(2).min(ndet);
+    let floor = MIN_DAVIDSON_SUBSPACE.min(requested);
+    let room = plan.remaining();
+    let max_sub = requested.min(plan.fit_width(ndet.saturating_mul(2), 1).max(floor));
+    plan.reserve(
+        &format!("Davidson v_basis + hv_basis ({max_sub} vectors each)"),
+        ndet.saturating_mul(max_sub).saturating_mul(2),
+        Lifetime::Resident,
+    );
     // Not charged: per-rayon-worker scratch of `O(n_str)` doubles (σ1/σ2
     // row coefficients, the σ3 accumulator), under 0.3 MB per worker even at
     // CAS(14,16) where the subspace above is 105 GB.
@@ -419,6 +435,16 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
     // solve, and outstanding bytes are not observable mid-run (the pool's
     // high-water mark survives the drop).
     let _mem = plan.commit()?;
+    if max_sub == floor && floor < requested {
+        ferric_core::memory::warn_width_collapsed(
+            "CAS-CI Davidson subspace",
+            max_sub,
+            requested,
+            room,
+            "the solve collapses its subspace more often (same root to conv_thresh, \
+             more iterations)",
+        );
+    }
 
     // ---- Determinant space --------------------------------------------
     let space = hamiltonian::DeterminantSpace {
@@ -436,7 +462,7 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
         matvec,
         &diag,
         config.conv_thresh,
-        config.max_subspace,
+        max_sub,
         config.max_iter,
     )?;
     let mut residual_norm = eigen_residual(&direct, &dav);
@@ -486,6 +512,12 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
         integrals: ints,
     })
 }
+
+/// Smallest Davidson subspace the memory budget may shrink
+/// [`CasCiConfig::max_subspace`] to (a smaller explicit request is kept).
+/// The Ritz vector and one correction are the bare minimum; a few more keep
+/// the collapse from degrading the solve into steepest descent.
+pub const MIN_DAVIDSON_SUBSPACE: usize = 6;
 
 /// Largest determinant space diagonalized densely when Davidson stops above
 /// `conv_thresh`: the dense `H` and its eigenvectors are `2 · 1024² · 8` B =

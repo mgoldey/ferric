@@ -2,7 +2,7 @@
 //! expand spatial chemist integrals into antisymmetrized spin-orbital `<pq||rs>`
 //! blocks (spin convention 2k=alpha, 2k+1=beta). Used by spin-orbital MP3 and CCD.
 
-use crate::mo_transform::dress_3index;
+use crate::mo_transform::{dress_3index, DressedRi};
 use ferric_tensors::{Axis, Tensor};
 use ndarray::{Array2, ArrayD, IxDyn};
 
@@ -17,6 +17,19 @@ pub fn build_b(
 ) -> Tensor<3> {
     let b = dress_3index(eri3_mo, v_inv_sqrt);
     Tensor::new(b.into_dyn(), [Axis::Aux, l1, l2])
+}
+
+/// The dressed RI block `B^P_{pq}` of `(c_left, c_right)` from a
+/// [`DressedRi`], labelled `[Aux, l1, l2]`: the call every spin-orbital and
+/// spin-adapted driver makes for its `ov`/`oo`/`vv` blocks.
+pub fn ri_b(
+    ri: &DressedRi,
+    c_left: &Array2<f64>,
+    c_right: &Array2<f64>,
+    l1: Axis,
+    l2: Axis,
+) -> Tensor<3> {
+    Tensor::new(ri.block(c_left, c_right).into_dyn(), [Axis::Aux, l1, l2])
 }
 
 /// Spin of spin-orbital index `p`: 0=alpha (even), 1=beta (odd).

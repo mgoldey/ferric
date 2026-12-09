@@ -1,0 +1,126 @@
+{
+  "pyscf_version": "2.15.1",
+  "libxc_version": "7.1.2",
+  "generator": "scripts/gen_pyscf_wb97x_refs.py",
+  "xc": {
+    "pyscf": "wB97X",
+    "ferric": "HYB_GGA_XC_WB97X",
+    "omega_bohr_inv": 0.3,
+    "c_lr": 1.0,
+    "c_sr": 0.157706
+  },
+  "grids": "XC grid (UniformGrids) and AFTDF mesh both 41^3; cell.precision 1e-11",
+  "lattice": [
+    [
+      4.6,
+      0.0,
+      0.0
+    ],
+    [
+      0.9,
+      4.3,
+      0.0
+    ],
+    [
+      0.5,
+      0.7,
+      4.8
+    ]
+  ],
+  "cells": {
+    "h3d": {
+      "atoms": [
+        [
+          0.3,
+          0.2,
+          0.1
+        ],
+        [
+          0.3,
+          0.2,
+          1.5
+        ],
+        [
+          0.3,
+          0.2,
+          2.9
+        ]
+      ],
+      "nab": [
+        2,
+        1
+      ]
+    },
+    "h2s": {
+      "atoms": [
+        [
+          0.13,
+          0.25,
+          0.31
+        ],
+        [
+          0.02,
+          0.27,
+          1.66
+        ]
+      ],
+      "nab": [
+        1,
+        1
+      ]
+    }
+  },
+  "setup": "pbc.dft.KRKS / KUKS / KROKS, AFTDF, exxdiv ewald, conv_tol 1e-12, nelec (Na Nk, Nb Nk)",
+  "rows": [
+    {
+      "cell": "h3d",
+      "spin": "UKS",
+      "kmesh": [
+        1,
+        1,
+        1
+      ],
+      "e_tot": -1.587232376724561
+    },
+    {
+      "cell": "h3d",
+      "spin": "UKS",
+      "kmesh": [
+        1,
+        1,
+        2
+      ],
+      "e_tot": -1.6694094666667705
+    },
+    {
+      "cell": "h3d",
+      "spin": "ROKS",
+      "kmesh": [
+        1,
+        1,
+        1
+      ],
+      "e_tot": -1.586481260830619
+    },
+    {
+      "cell": "h3d",
+      "spin": "ROKS",
+      "kmesh": [
+        1,
+        1,
+        2
+      ],
+      "e_tot": -1.6667422439831832
+    },
+    {
+      "cell": "h2s",
+      "spin": "RKS",
+      "kmesh": [
+        1,
+        1,
+        2
+      ],
+      "e_tot": -1.3205248313495177
+    }
+  ]
+}

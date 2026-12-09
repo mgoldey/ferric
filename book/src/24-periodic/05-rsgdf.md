@@ -181,6 +181,22 @@ $B^{\mathsf T}B$. The exchange sum runs over 24 fixed auxiliary groups
 (`EXCHANGE_AUX_GROUPS`), so every bit of $K$ depends on $N_\text{aux}$ alone,
 not on the thread count.
 
+**K from a factor of the density.** The SCF hands `RsGdfK` a density, not
+orbitals. The Gamma builder factors it by an eigendecomposition,
+$D = X_+X_+^{\mathsf T} - X_-X_-^{\mathsf T}$ with $X_\pm = V\sqrt{|\lambda|}$
+over the eigenvalues of each sign above $10^{-11}\max|\lambda|$, and forms
+$K = \sum_\kappa\big[(B_\kappa X_+)(B_\kappa X_+)^{\mathsf T} - (B_\kappa X_-)(B_\kappa X_-)^{\mathsf T}\big]$
+over the same fixed groups. For $r$ kept columns this costs about
+$4N_\text{aux}n_\text{ao}^2r$ against $4N_\text{aux}n_\text{ao}^3$, and a
+density built from $n_\text{occ}$ orbitals has $r = n_\text{occ}$. The
+builder takes the density route instead when $D$ is not symmetric to
+rounding, the eigendecomposition fails, more than $3n_\text{ao}/4$ columns are
+kept, or the factor's scratch does not fit the budget. The Madelung term is
+added from $D$ on both routes. The two routes give the same $K$ by the
+identity of the molecular signed-factor route, claim N5 of
+`scripts/scf_jk_builders_sympy.py` (section @sec:ri-j-ri-k-split-ri-j), with
+$B_\kappa$ in place of $B^P$.
+
 > **Verified equation {#eq:pbc-rsgdf-jk}** · J and K from one factor
 >
 > $J = B^{\mathsf T}(Bd)$ and $K = \sum_\kappa B_\kappa DB_\kappa^{\mathsf T}$ are the
@@ -301,7 +317,9 @@ compact-auxiliary blocks of non-smooth pairs in real space, and moves the rest
 to $\mathbf G$ space with the full kernel. For $\lambda \le 1$ every moved
 product has $1/p + 1/\alpha \ge 1/\eta^2$, so its transform decays at least as
 fast as $e^{-G^2/4\eta^2}$ and needs no $\mathbf G$ beyond the existing
-sphere. The $\mathbf G = 0$ subtraction then takes the kept charges,
+sphere. (For $\lambda > 1$ they may not, so the split energy drifts from the unsplit one; the
+force and stress stay the exact derivatives of the split energy, checked against a finite
+difference of it up to $\lambda = 12$.) The $\mathbf G = 0$ subtraction then takes the kept charges,
 $J3 \mathrel{-}= c_0(S - S_{ss})q_c^{\mathsf T}$ and
 $J2 \mathrel{-}= c_0q_cq_c^{\mathsf T}$
 (`crates/ferric-pbc/src/rsgdf/split.rs`, module documentation).
@@ -318,7 +336,7 @@ proof script; both are listed as a registry gap.
 | 3 | LR on the half $\mathbf G$ sphere, chunked: aux and pair transforms, GEMMs | $n_\text{ao}^2N_\text{aux}N_{\mathbf G}$ | `aux_ft`, `pair_ft_chunked` |
 | 4 | $\mathbf G = 0$: $J2 \mathrel{-}= c_0qq^{\mathsf T}$, $J3 \mathrel{-}= c_0Sq^{\mathsf T}$ | $n_\text{ao}^2N_\text{aux}$ | `subtract_g0` |
 | 5 | $J2 = UsU^{\mathsf T}$, keep $s >$ `lindep`, $B = (J3\,W)^{\mathsf T}$ | $N_\text{aux}^3 + n_\text{ao}^2N_\text{aux}^2$ | `fit_with_metric` |
-| 6 | per SCF iteration: $J$, $K$ from $B$, plus $v_MSDS$ | $n_\text{ao}^3N_\text{aux}$ | `RsGdfJ`, `RsGdfK` |
+| 6 | per SCF iteration: $J$, $K$ from $B$, plus $v_MSDS$ | $n_\text{ao}^2N_\text{aux}r$ through the density factor ($n_\text{ao}^3N_\text{aux}$ on the density route) | `RsGdfJ`, `RsGdfK` |
 
 The $\mathbf G = 0$ bookkeeping is one function:
 
@@ -370,7 +388,7 @@ The fit is this part of `ferric-pbc/src/rsgdf.rs::fit_with_metric`:
             w[(r, c)] = evecs[(r, k)] * sc;
         }
     }
-    let bt = j3.dot(&w); // (n², nkeep)
+    let bt = with_blas_threads(opt_in_blas_threads(), || j3.dot(&w)); // (n², nkeep)
 ```
 
 | Code | Equation |
@@ -378,7 +396,7 @@ The fit is this part of `ferric-pbc/src/rsgdf.rs::fit_with_metric`:
 | `evals`, `evecs` | $s$, $U$ of $J2 = UsU^{\mathsf T}$ |
 | `keep` | the eigenvalues $s_\kappa >$ `lindep` |
 | `w` | $W = U_\text{kept}s_\text{kept}^{-1/2}$ |
-| `bt` | $J3\,W$; its transpose is $B$ |
+| `bt` | $J3\,W$; its transpose is $B$. The product runs at the serial-section BLAS thread count of section @sec:determinism-and-memory-blas-thread-counts |
 
 An auxiliary basis with no eigenvalue above `lindep` has no fitting power in
 the $\mathbf G = 0$-dropped kernel, and the build stops with that message.
@@ -414,7 +432,7 @@ the $\mathbf G = 0$-dropped kernel, and the build stops with that message.
 | `[cell] jk`, `jk=` | `"dense"`, `"rsgdf"` | `"dense"` | the J/K builder |
 | `[cell] auxbasis`, `auxbasis=` | basis name, e.g. `"cc-pvdz-ri"` | none (required for `rsgdf`) | the fitting basis |
 | `[cell] gdf_omega`, `gdf_omega=` | positive, in `unit`$^{-1}$, or `"auto"` | 1 Bohr$^{-1}$ | the fit's $\eta$; any value gives the same energy to the fitting precision, and moves work between the real-space and reciprocal sums |
-| `[cell] range_split` | `false`, `true` ($\lambda = 1$), or $\lambda > 0$ | `false` | moves the short-range blocks whose transform converges in the long-range sphere into $\mathbf G$ space; Gamma point or `kmesh`, `task = "energy"` only; refused with a range-separated hybrid at Gamma and with `task = "optimize"` |
+| `[cell] range_split` | `false`, `true` ($\lambda = 1$), or $\lambda > 0$ | `false` | moves the short-range blocks whose transform converges in the long-range sphere into $\mathbf G$ space; Gamma point or `kmesh`; forces and stress on every route `ferric_pbc::rsgdf::split_gate` anchors (all SCF routes, LDA / GGA / global hybrids, any $\lambda$; not a meta-GGA, not the Gamma stress of plain, non-range-separated ROHF / ROKS); with a range-separated hybrid it partitions the full-Coulomb fit of the exchange (the erf-attenuated fit has no short-range sum) |
 | `[cell] sr_column_rotation` | `true`, `false` | on with `rsgdf` | evaluates the SR walk on column-rotated general contractions, back-transformed exactly |
 | `[memory] budget_gb`, `memory_budget_gb=` | GB | auto | the ledger |
 

@@ -333,6 +333,88 @@ fn mpi_gw_cross_rank_agreement_water_g0w0() {
     );
 }
 
+/// `qp_continuation = "contour"` under MPI, full MO window: every rank's
+/// `run_g0w0_mpi` result equals the serial `run_g0w0` on the same inputs (the
+/// per-MO contour solve is the same deterministic computation wherever it
+/// runs) and all ranks agree, at np 1, 2 and 3.
+#[test]
+fn mpi_gw_contour_matches_serial_water_g0w0() {
+    let ctx = ParallelContext::default();
+    let (mol, obs, dfbs, rhf, mo_b, v_dressed) = prepare_h2o_gw_inputs();
+    let op = Operator::coulomb();
+    let pcfg = pdep_cfg();
+    let gcfg = GwConfig::default().with_qp_continuation(ferric_gw::QpContinuation::Contour);
+    let nocc = (mol.nelec() as usize) / 2;
+    let nmo = rhf.eps_r().len();
+    let pdep_serial = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &pcfg).unwrap();
+    let pdep_mpi = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &pcfg).unwrap();
+    let serial = run_g0w0(
+        &mol,
+        &rhf,
+        &mo_b,
+        &v_dressed,
+        pdep_serial,
+        0..nmo,
+        &gcfg,
+        None,
+    )
+    .expect("serial contour G0W0 must run");
+    let mpi_res = run_g0w0_mpi(
+        &ctx,
+        &mol,
+        &rhf,
+        &mo_b,
+        &v_dressed,
+        pdep_mpi,
+        0..nmo,
+        &gcfg,
+        None,
+    )
+    .expect("MPI contour G0W0 must run");
+    assert_eq!(serial.mo_indices, mpi_res.mo_indices);
+    let mut worst = 0.0_f64;
+    for i in 0..serial.mo_indices.len() {
+        let mo = serial.mo_indices[i];
+        assert_eq!(
+            serial.qp_converged[i], mpi_res.qp_converged[i],
+            "MO {mo} converged-flag mismatch"
+        );
+        // The high virtuals are not quasiparticle-like: on H2O/cc-pVDZ the
+        // exact pole-sum Σc gives MO 17-23 no root of weight above one half
+        // (best Z 0.18-0.37) and MO 16 a marginal 0.506, so contour reports
+        // MO 16-23 unconverged here. The states around the gap must converge.
+        if (nocc - 3..nocc + 3).contains(&mo) {
+            assert!(
+                mpi_res.qp_converged[i],
+                "MO {mo}: contour QP did not converge"
+            );
+        }
+        for (what, a, b) in [
+            ("eps_qp", serial.eps_qp[i], mpi_res.eps_qp[i]),
+            ("sigma_c", serial.sigma_c[i], mpi_res.sigma_c[i]),
+            ("z_factor", serial.z_factor[i], mpi_res.z_factor[i]),
+        ] {
+            worst = worst.max((a - b).abs());
+            assert!(
+                (a - b).abs() < 1e-12,
+                "MO {mo} {what}: serial {a:.15} vs MPI {b:.15}"
+            );
+        }
+        assert_all_ranks_agree(
+            &ctx,
+            &format!("water contour eps_qp[mo={mo}]"),
+            mpi_res.eps_qp[i],
+            1e-12,
+        );
+    }
+    eprintln!(
+        "[contour] rank {}/{}: {} MOs, max |serial - MPI| = {worst:.3e}",
+        ctx.rank,
+        ctx.size,
+        serial.mo_indices.len()
+    );
+}
+
 /// Compute-scaling probe (mirrors `mpi_rpa_freq_compute_probe`): reports each
 /// rank's MO share and wall time on BENZENE's full MO window at cc-pVDZ
 /// (~114 MOs — same target system T8/T9/T10 used for their probes, and large

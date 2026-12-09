@@ -9,13 +9,15 @@ description = "Avogadro 2 plugin: ferric SCF energies/gradients, charges, ESP, o
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 authors = [{ name = "Matthew Goldey", email = "matthew.goldey@gmail.com" }]
-# ferric publishes cp310-cp313 manylinux x86_64 wheels only.
+# ferric publishes wheels for Linux x86_64 (manylinux_2_28), macOS arm64 and
+# Windows x86_64; the plugin is listed for those three pixi platforms below.
 requires-python = ">=3.10,<3.14"
 dependencies = [
     # 0.1.0rc11 is the first release with everything the plugin calls: run_qmmm,
     # run_optimize_qmmm and FrequencyResult.normal_modes (rc10 had those), plus
     # BasisSet.shells() and DftResult.mo_coefficients() for orbital export.
-    "ferric>=0.1.0rc11",
+    # 0.1.0rc12 is the first with macOS arm64 and Windows x86_64 wheels.
+    "ferric>=0.1.0rc12",
     "numpy>=2.0",
 ]
 
@@ -31,7 +33,7 @@ build-backend = "uv_build"
 ################################################################################
 [tool.pixi.workspace]
 channels = ["conda-forge"]
-platforms = ["linux-64"]
+platforms = ["linux-64", "osx-arm64", "win-64"]
 
 [tool.pixi.pypi-dependencies]
 avogadro-ferric = { path = ".", editable = true }

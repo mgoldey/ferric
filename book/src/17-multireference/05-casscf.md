@@ -594,7 +594,7 @@ default.
 | `optimizer`; `casscf_optimizer` | `ah`, `bfgs` | `ah` | orbital step |
 | `integrals`; `casscf_integrals` | `auto`, `direct`, `dense`, `ri` | `auto` | integral route; `ri` needs `auxbasis` and is a different Hamiltonian |
 | `integral_thresh`; `casscf_integral_thresh` | | $10^{-12}$ | Schwarz threshold of `direct` |
-| `stability`; `casscf_stability` | `off`, `check`, `follow` | `off` | second-order check |
+| `stability`; `casscf_stability` | `follow`, `check`, `off` | `follow` | second-order check; `off` may return a saddle |
 | `canonicalize` | bool | false | canonical core and virtual, natural active orbitals |
 | `auxbasis`; `casscf_auxbasis` | bundled auxiliary basis | none | required by `integrals = "ri"` |
 | `[memory] budget_gb`; `memory_budget_gb` | GB | auto | memory plan of the integrals and the CI |
@@ -891,8 +891,20 @@ mean ± sd):
 On benzene the CASSCF is dominated by its orbital-Hessian integrals; on N2
 by the CI, and each product of the check is a CI linear solve costing about
 as much as one CI root solve of a macro iteration (0.36 s against 0.43 s).
-Because the check costs about as much as the CASSCF or more,
-`[cas] stability` defaults to `"off"`.
+The check costs about as much as the CASSCF or more, yet `[cas] stability`
+defaults to `"follow"` (2026-12-07): from the symmetric RHF start the
+gradient along every irrep-mixing rotation vanishes, so whether the optimizer
+leaves a symmetric saddle is decided by round-off. Water CAS(6,6)/cc-pVDZ
+stops at $-76.0833414443$ Ha, the C2v-constrained stationary point
+($\lambda_\text{min} = -0.045$ Ha; PySCF with symmetry reaches the same
+energy), or at the minimum $-76.1134898595$ Ha (PySCF without symmetry),
+depending on the build, the integral route and the optimizer; with
+`"follow"` every route reaches the minimum. Measured 2026-12-07 (CLI phase
+totals, 6 threads; 3 runs for water, 1 for the others), CASSCF without and
+with the check: water CAS(6,6) 0.07 s and 0.41 s (0.81 s following the
+saddle), water CAS(8,8) 1.7 s and 7.1 to 7.6 s, benzene CAS(6,6) 15.7 s and
+17.0 s, N2 CAS(10,10) 8.3 s and 39.5 s (148 s following the saddle). A point
+still unstable after five follow steps is returned unconverged.
 
 **Mutations** (2026-11-14, one at a time, each failing on an assertion,
 then restored):

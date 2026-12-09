@@ -1,13 +1,13 @@
-diff --git a/crates/ferric-scf/src/gradient.rs b/crates/ferric-scf/src/gradient.rs
-index e887cdf6e..971333d50 100644
---- a/crates/ferric-scf/src/gradient.rs
-+++ b/crates/ferric-scf/src/gradient.rs
-@@ -2050,7 +2050,7 @@ fn accum_2e_grad(grad: &mut Array2<f64>, d: &Array2<f64>, dq: &[f64], blk: &Quar
- /// Two-particle density matrix element: Γ_μνλσ = 0.5*D_μν*D_λσ - 0.25*D_μλ*D_νσ
- #[inline]
- pub(crate) fn gamma(d: &Array2<f64>, mu: usize, nu: usize, la: usize, sg: usize) -> f64 {
--    0.5 * d[(mu, nu)] * d[(la, sg)] - 0.25 * d[(mu, la)] * d[(nu, sg)]
-+    0.5 * d[(mu, nu)] * d[(la, sg)] - 0.5 * d[(mu, la)] * d[(nu, sg)]
- }
+diff --git a/crates/ferric-scf/src/gradient/deriv_walk.rs b/crates/ferric-scf/src/gradient/deriv_walk.rs
+index c84cd9d..9ba1199 100644
+--- a/crates/ferric-scf/src/gradient/deriv_walk.rs
++++ b/crates/ferric-scf/src/gradient/deriv_walk.rs
+@@ -167,7 +167,7 @@ impl<'a> Gamma<'a> {
  
- /// UHF two-particle density: Γ_μνλσ = 0.5*D_μν D_λσ − 0.5*(D_α,μλ D_α,νσ + D_β,μλ D_β,νσ)
+     /// The RHF density `½ D_μν D_λσ − ¼ D_μλ D_νσ`.
+     pub(crate) fn rhf(d: &'a Array2<f64>) -> Self {
+-        Self::new().coulomb(0.5, d, d).exchange(-0.25, d, d)
++        Self::new().coulomb(0.5, d, d).exchange(-0.5, d, d)
+     }
+ 
+     /// The UHF density `½ D_μν D_λσ − ½ (D^α_μλ D^α_νσ + D^β_μλ D^β_νσ)`,

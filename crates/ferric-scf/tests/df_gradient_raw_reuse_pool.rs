@@ -36,6 +36,8 @@ const AUX: &str = "def2-universal-jkfit";
 #[test]
 fn packed_reuse_under_a_tight_pool_recomputes_instead_of_failing() {
     pool::install_global(pool::MemoryPool::with_capacity_bytes(64 << 30));
+    // The aux-major RI-JK route: the pair-major one keeps no raw tensor.
+    let _aux = ferric_scf::df_pair::override_pair_layout_for_test(false);
     let mol = Molecule::load_xyz("../../testdata/molecules/alkane_8.xyz").expect("octane");
     let bs = ferric_core::basis::bundled("def2-svp").unwrap();
     let obs = PreparedBasis::new(&mol, &bs).unwrap();

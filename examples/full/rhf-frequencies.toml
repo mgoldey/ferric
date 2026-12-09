@@ -62,7 +62,7 @@ check_stability = false  # diagnostic orbital-Hessian check of the converged SCF
 # ri_k_precision: RI-K tensor storage precision: f64 | f32; not read here: only with RI-K
 # gc_rotation: direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); unset by default: FERRIC_GC_ROTATE, then auto
 # jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); unset by default: FERRIC_JK_DIGEST, then pair
-# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then off); unset by default: FERRIC_GC_KERNEL, then off
+# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); unset by default: FERRIC_GC_KERNEL, then auto
 # relativistic: x2c1e: spin-free X2C-1e core Hamiltonian (energy only); not read here: energies of the X2C kinds only
 # cosx_grid: COSX SCF grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # cosx_final_pass: COSX final pass on a larger grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
@@ -87,7 +87,8 @@ check_stability = false  # diagnostic orbital-Hessian check of the converged SCF
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
 # save_reference: write the converged reference SCF to this file; not read here: correlated kinds with task = "energy" only
 # read_reference: read the reference SCF from a save_reference file instead of solving it; not read here: correlated kinds with task = "energy" only
-# read_reference_other_build: accept a read_reference file written by another build; not read here: only with read_reference
+# read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: only with read_reference or reference_file
+# reference_file: read the reference SCF from this file when it exists, else solve it and save it there; not read here: correlated kinds with task = "energy" only
 # ladder: [[scf.ladder]] convergence-ladder rungs; unset by default: the built-in ladder; [[scf.ladder]] rungs replace it
 
 [dft]
@@ -108,6 +109,7 @@ symmetry_number = 1    # rotational symmetry number
 ir_intensities = true  # IR intensities from the dipole derivative
 # delta: central-difference step, Bohr; not read here: finite-difference Hessians only; auto is analytic here (default 5e-3)
 # scf_warm_start: warm-start the displaced SCFs; not read here: finite-difference Hessians only
+# resume: keep each displaced gradient in a resume file and reuse it: true (<input stem>.freq-resume.jsonl) or a path; unset by default: no resume file is kept
 
 [memory]
 # budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written

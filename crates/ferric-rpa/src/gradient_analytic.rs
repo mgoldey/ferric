@@ -236,6 +236,71 @@ fn accumulate_p_oo(
     }
 }
 
+/// What [`rpa_ri_densities`] holds, on top of the RI intermediates it is
+/// handed, as a [`MemoryPlan`](ferric_core::memory::plan::MemoryPlan) against
+/// `budget_bytes`. `nov = nocc·nvir` of the ACTIVE space.
+///
+/// Read off the loop (`B = (naux, nov)`, `S = (naux, naux)`, 8 bytes each):
+///
+/// | term | shape | live |
+/// |---|---|---|
+/// | `b_ov`, `v_inv_sqrt` (the `RpaIntermediates`) | `B + S` | whole call |
+/// | `b_by_vir` (occupied-inner copy of `b_ov`) | `B` | whole loop |
+/// | `x_ov` accumulator | `B` | whole loop, then moved into the gradient |
+/// | Π build: `b_ov * g` temporary + Π | `B + S` | per frequency |
+/// | eigh: Π, `U` (the copy `eigh` diagonalizes), `U·diag(d)`, `Q` | `4 S` | per frequency |
+/// | `Q·B` with Π and `Q` still live | `B + 2 S` | per frequency |
+/// | `Q·B` + its `g`-scaled temporary or its occupied-inner copy | `2 B` | per frequency |
+///
+/// The four per-frequency phases are sequential, so they are
+/// [`Transient`](ferric_core::memory::plan::Lifetime::Transient) and only
+/// the largest counts. The loop is serial over frequencies (no rayon fan-out),
+/// so nothing here scales with the worker count.
+pub fn densities_memory_plan(
+    label: &str,
+    budget_bytes: usize,
+    naux: usize,
+    nov: usize,
+) -> ferric_core::memory::plan::MemoryPlan {
+    use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+    let b = naux.saturating_mul(nov);
+    let sq = naux.saturating_mul(naux);
+    let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, label);
+    plan.reserve("b_ov (naux,nov) RI intermediate", b, Lifetime::Resident)
+        .reserve(
+            "v_inv_sqrt (naux,naux) RI intermediate",
+            sq,
+            Lifetime::Resident,
+        )
+        .reserve(
+            "b_by_vir (naux,nov) occupied-inner copy",
+            b,
+            Lifetime::Resident,
+        )
+        .reserve("x_ov (naux,nov) accumulator", b, Lifetime::Resident)
+        .reserve(
+            "Pi build: b_ov*g temporary (naux,nov) + Pi (naux,naux)",
+            b.saturating_add(sq),
+            Lifetime::Transient,
+        )
+        .reserve(
+            "eigh: Pi, U, U*diag(d), Q (4 naux,naux)",
+            sq.saturating_mul(4),
+            Lifetime::Transient,
+        )
+        .reserve(
+            "QB (naux,nov) with Pi and Q live",
+            b.saturating_add(sq.saturating_mul(2)),
+            Lifetime::Transient,
+        )
+        .reserve(
+            "QB + its g-scaled temporary or occupied-inner copy (2 naux,nov)",
+            b.saturating_mul(2),
+            Lifetime::Transient,
+        );
+    plan
+}
+
 /// Energy and analytic gradient of `E_RHF + E_c^RPA`.
 #[derive(Debug, Clone)]
 pub struct RpaAnalyticGradient {
@@ -391,10 +456,26 @@ pub fn rpa_analytic_gradient_from_rhf(
     let ri = acc.time("intermediates (b_ov)", || {
         compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)
     })?;
-    let _charge = ferric_core::memory::pool::reserve_global(
-        "RPA analytic gradient: x, QB, BΓ scratch (3 naux·nov) + Π, eigenvectors, Q (3 naux²)",
-        3 * (ri.naux * ri.nocc * ri.nvir + ri.naux * ri.naux) * 8,
-    )?;
+    let budget = ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes);
+    // Gate BEFORE the frequency loop allocates. This was a bare
+    // `reserve_global` (inert with no pool installed, i.e. every library and
+    // Python call) charging 3 (naux·nov + naux²) against the 5 naux·nov +
+    // 4 naux² the loop actually holds; `commit` checks the ceiling with or
+    // without a pool. `_charge` lives to the end of the call: `ri.b_ov` and
+    // `x_ov` stay resident through the relaxed-gradient stage below.
+    let mut plan = densities_memory_plan(
+        &format!(
+            "RPA analytic gradient frequency loop (naux={}, nocc={}, nvir={})",
+            ri.naux, ri.nocc, ri.nvir
+        ),
+        budget,
+        ri.naux,
+        ri.nocc * ri.nvir,
+    );
+    if let Some(pool) = ferric_core::memory::pool::global() {
+        plan = plan.with_pool(&pool);
+    }
+    let _charge = plan.commit()?;
     let eps = rhf.eps_r();
     let (first, nocc_total) = (ri.first_occ, ri.nocc_total);
     let (freqs, weights) = build_quadrature(&cfg.quadrature);
@@ -410,7 +491,6 @@ pub fn rpa_analytic_gradient_from_rhf(
     })?;
     let e_c = dens.e_c;
     let inter = Mp2Intermediates::from_ri_densities(ri, dens.x_ov, dens.p_oo, dens.p_vv, e_c)?;
-    let budget = ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes);
     let gradient = ferric_mp2::gradient::relaxed_ri_gradient(
         mol, obs, dfbs, op, bounds, rhf, &inter, budget, &mut acc,
     )?;

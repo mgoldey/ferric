@@ -162,14 +162,16 @@ pub(crate) fn note_screened_fxc_build(xc_def: &ferric_dft::libxc::XcDef) {
     }
 }
 
-/// The bytes a no-pool f_xc kernel cache may take: the resolved budget
+/// The bytes a no-pool f_xc kernel cache may take: what the resolved budget
 /// (`three_index_budget_bytes` when set, else `FERRIC_MEM_BUDGET_GB` / auto)
-/// less this process's live RSS. Read only when no global pool is installed;
-/// with a pool, the screened cache is charged to the pool instead.
+/// leaves beside this process's resident memory, counted once
+/// ([`ferric_core::memory::budget_left_now`]). Read only when no global pool
+/// is installed; with a pool, the screened cache is charged to the pool
+/// instead.
 pub(crate) fn fxc_no_pool_budget(config: &RhfConfig) -> usize {
-    ferric_core::memory::available_budget_now(ferric_core::memory::resolve_budget_bytes(
+    ferric_core::memory::budget_left_now(
         (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes),
-    ))
+    )
 }
 
 /// The restricted f_xc response for an RKS Newton step at the closed-shell
@@ -205,12 +207,8 @@ pub fn restricted_fxc_response<'s>(
             (v.clone(), v)
         }));
     }
-    let grid = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
     let d_half = 0.5 * d;
-    let store = FxcKernelStore::build(mol, prep, &grid, name, config.xc_omega, &d_half, &d_half)?;
+    let store = FxcKernelStore::build_gated(mol, prep, config, name, (&d_half, &d_half))?;
     Ok(Box::new(move |a: &Array2<f64>, b: &Array2<f64>| {
         store.response()(a, b)
     }))
@@ -245,14 +243,83 @@ pub fn polarized_fxc_response<'s>(
         let (needed, avail) = budget();
         ferric_core::memory::check_alloc(label, needed, avail)?;
     }
-    let grid = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
-    let store = FxcKernelStore::build(mol, prep, &grid, name, config.xc_omega, d_a, d_b)?;
+    let store = FxcKernelStore::build_gated(mol, prep, config, name, (d_a, d_b))?;
     Ok(Box::new(move |a: &Array2<f64>, b: &Array2<f64>| {
         store.response()(a, b)
     }))
+}
+
+/// The ceiling a dense [`FxcKernelStore`] is checked against when no global
+/// memory pool is installed: what this process can still take now
+/// ([`fxc_no_pool_budget`], the budget less the live resident set — the KS
+/// grid cache among it, which the pool-less `check_ao_grid_budget` ceiling
+/// cannot see). `None` with a pool: the kernel's constructor debits the pool,
+/// which carries every live charge.
+pub(crate) fn dense_fxc_limit(config: &RhfConfig) -> Option<usize> {
+    ferric_core::memory::pool::global()
+        .is_none()
+        .then(|| fxc_no_pool_budget(config))
+}
+
+/// Which f_xc response [`dense_first_polarized_fxc_response`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FxcTier {
+    /// The dense [`FxcKernelStore`] on the configured grid.
+    Dense,
+    /// The SCF's screened response on its own grid and AO cache.
+    Screened,
+}
+
+/// The f_xc response at `(d_a, d_b)` for a caller whose verdict must not
+/// change when memory is ample (UKS internal stability): the dense
+/// [`FxcKernelStore`] when its AO planes fit — `limit` bytes without a pool
+/// ([`dense_fxc_limit`]), the pool with one, the charge held while the store
+/// lives — and otherwise the SCF's screened response when `x` has a screened
+/// grid (no duplicate AO cache), else the dense refusal with its numbers.
+///
+/// Dense first, so a run whose store fits is bit-identical to the dense-only
+/// path; [`polarized_fxc_response`] (Newton steps) is screened first.
+#[doc(hidden)]
+pub fn dense_first_polarized_fxc_response<'s>(
+    x: Option<&'s dyn ferric_dft::xc_trait::UksXcContribution>,
+    (mol, prep, config, name): (&Molecule, &PreparedBasis, &RhfConfig, &str),
+    (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+    limit: Option<usize>,
+) -> Result<(Box<crate::rohf_newton::FxcResponse<'s>>, FxcTier), FerricError> {
+    let charge = ferric_dft::fxc::AoCharge::Gate { limit };
+    let dense = match FxcKernelStore::build_charged(mol, prep, config, name, (d_a, d_b), charge) {
+        Ok(store) => {
+            let f = move |a: &Array2<f64>, b: &Array2<f64>| store.response()(a, b);
+            return Ok((Box::new(f), FxcTier::Dense));
+        }
+        Err(FerricError::MemoryExhausted(m)) => m,
+        Err(e) => return Err(e),
+    };
+    let xc_pol = fxc_xc_def(name, config.xc_omega)?;
+    let screened =
+        x.and_then(|x| x.polarized_fxc(&xc_pol, d_a, d_b, &|| fxc_no_pool_budget(config)));
+    let Some(built) = screened else {
+        return Err(FerricError::MemoryExhausted(format!(
+            "{dense}\n(no smaller tier: this XC evaluator has no screened f_xc response)"
+        )));
+    };
+    let sf = built.map_err(|e| {
+        FerricError::MemoryExhausted(format!("{dense}\n(screened f_xc tier refused too: {e})"))
+    })?;
+    note_screened_fxc_build(&xc_pol);
+    let f = move |a: &Array2<f64>, b: &Array2<f64>| sf.apply_polarized(a, b);
+    Ok((Box::new(f), FxcTier::Screened))
+}
+
+/// A dense kernel construction failure from `who`: a budget refusal stays a
+/// [`FerricError::MemoryExhausted`] (callers fall to a smaller tier on it).
+fn kernel_error(who: &'static str) -> impl Fn(ferric_dft::fxc::FxcKernelError) -> FerricError {
+    move |e| match e {
+        ferric_dft::fxc::FxcKernelError::OutOfBudget(m) => {
+            FerricError::MemoryExhausted(format!("{who}: {m}"))
+        }
+        ferric_dft::fxc::FxcKernelError::Other(m) => FerricError::General(format!("{who}: {m}")),
+    }
 }
 
 /// The spin-polarized exchange-correlation kernel f_xc at a reference
@@ -306,6 +373,9 @@ impl FxcKernelStore {
     /// to 1e-9. `None` means "use the functional's published ω", which is
     /// byte-identical to the former behaviour for every caller that has no
     /// override set.
+    ///
+    /// The kernel holds its AO planes' memory charge while the store lives
+    /// ([`ferric_dft::fxc::AoCharge::GATE`]).
     pub fn build(
         mol: &Molecule,
         prep: &PreparedBasis,
@@ -315,8 +385,66 @@ impl FxcKernelStore {
         d_a: &Array2<f64>,
         d_b: &Array2<f64>,
     ) -> Result<Self, FerricError> {
+        let charge = ferric_dft::fxc::AoCharge::GATE;
+        Self::build_on(
+            mol,
+            prep,
+            cfg,
+            (xc_name, omega_override),
+            (d_a, d_b),
+            charge,
+        )
+    }
+
+    /// [`build`](Self::build) as an SCF-side caller builds it: on the SCF's
+    /// grid (`config.dft_grid`, else the production grid) with its ω
+    /// override, the AO planes gated on [`dense_fxc_limit`] and charged for
+    /// the store's lifetime. A store that does not fit is a
+    /// [`FerricError::MemoryExhausted`] raised before the planes exist.
+    pub(crate) fn build_gated(
+        mol: &Molecule,
+        prep: &PreparedBasis,
+        config: &RhfConfig,
+        xc_name: &str,
+        d: (&Array2<f64>, &Array2<f64>),
+    ) -> Result<Self, FerricError> {
+        let charge = ferric_dft::fxc::AoCharge::Gate {
+            limit: dense_fxc_limit(config),
+        };
+        Self::build_charged(mol, prep, config, xc_name, d, charge)
+    }
+
+    /// [`build_gated`](Self::build_gated) with an explicit `charge`.
+    fn build_charged(
+        mol: &Molecule,
+        prep: &PreparedBasis,
+        config: &RhfConfig,
+        xc_name: &str,
+        d: (&Array2<f64>, &Array2<f64>),
+        charge: ferric_dft::fxc::AoCharge,
+    ) -> Result<Self, FerricError> {
+        let grid = config
+            .dft_grid
+            .clone()
+            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+        Self::build_on(mol, prep, &grid, (xc_name, config.xc_omega), d, charge)
+    }
+
+    /// The one construction path: the kernel for `xc_name` (with ω
+    /// `omega_override`) on `cfg`'s grid at `(d_a, d_b)`, its AO planes
+    /// charged per `charge`.
+    fn build_on(
+        mol: &Molecule,
+        prep: &PreparedBasis,
+        cfg: &ferric_dft::grid::AtomicGridConfig,
+        (xc_name, omega_override): (&str, Option<f64>),
+        (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+        charge: ferric_dft::fxc::AoCharge,
+    ) -> Result<Self, FerricError> {
         DENSE_FXC_BUILDS.with(|c| c.set(c.get() + 1));
         let xc_def = fxc_xc_def(xc_name, omega_override)?;
+        let grid = ferric_dft::fxc::kernel_grid(mol, cfg)
+            .map_err(|e| FerricError::General(format!("f_xc kernel grid: {e}")))?;
         let is_lda = xc_def
             .funcs
             .iter()
@@ -326,11 +454,12 @@ impl FxcKernelStore {
             .iter()
             .any(|f| f.family() == ferric_dft::libxc::FunctionalFamily::MetaGga);
         if is_mgga {
-            return Self::build_mgga(mol, prep, cfg, xc_def, (d_a, d_b));
+            return Self::build_mgga(mol, prep, (xc_def, grid, charge), (d_a, d_b));
         }
         if is_lda {
-            let kernel = ferric_dft::fxc::LdaFxcKernel::new(mol, prep.basis_set(), xc_def, cfg)
-                .map_err(|e| FerricError::General(format!("LdaFxcKernel: {e}")))?;
+            let kernel =
+                ferric_dft::fxc::LdaFxcKernel::on_grid(mol, prep.basis_set(), xc_def, grid, charge)
+                    .map_err(kernel_error("LdaFxcKernel"))?;
             let (rho_a0, rho_b0) = kernel.reference_density(d_a, d_b);
             Ok(FxcKernelStore::Lda {
                 kernel: Box::new(kernel),
@@ -338,8 +467,9 @@ impl FxcKernelStore {
                 rho_b0,
             })
         } else {
-            let kernel = ferric_dft::fxc::GgaFxcKernel::new(mol, prep.basis_set(), xc_def, cfg)
-                .map_err(|e| FerricError::General(format!("GgaFxcKernel: {e}")))?;
+            let kernel =
+                ferric_dft::fxc::GgaFxcKernel::on_grid(mol, prep.basis_set(), xc_def, grid, charge)
+                    .map_err(kernel_error("GgaFxcKernel"))?;
             let ref_dens = kernel.reference_density(d_a, d_b);
             GGA_FXC_KERNEL_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(FxcKernelStore::Gga {
@@ -353,13 +483,17 @@ impl FxcKernelStore {
     fn build_mgga(
         mol: &Molecule,
         prep: &PreparedBasis,
-        cfg: &ferric_dft::grid::AtomicGridConfig,
-        xc_def: ferric_dft::libxc::XcDef,
+        (xc_def, grid, charge): (
+            ferric_dft::libxc::XcDef,
+            Vec<ferric_dft::grid::GridPoint>,
+            ferric_dft::fxc::AoCharge,
+        ),
         (d_a, d_b): (&Array2<f64>, &Array2<f64>),
     ) -> Result<Self, FerricError> {
         let err = |e: String| FerricError::General(format!("MggaFxcKernel: {e}"));
         let kernel =
-            ferric_dft::fxc::MggaFxcKernel::new(mol, prep.basis_set(), xc_def, cfg).map_err(err)?;
+            ferric_dft::fxc::MggaFxcKernel::on_grid(mol, prep.basis_set(), xc_def, grid, charge)
+                .map_err(kernel_error("MggaFxcKernel"))?;
         let reference = kernel.reference(d_a, d_b).map_err(err)?;
         MGGA_FXC_KERNEL_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(FxcKernelStore::Mgga {
@@ -799,7 +933,7 @@ fn solve_rohf_impl(
 
     // Split the injection: (S, h, V_nn) go to the shared env builder, the J/K
     // (and XC) builders are driven in the loop.
-    let (pre_env, mut inj_jk, inj_xc) = crate::driver::split_injection(inj);
+    let (pre_env, inj_jk, inj_xc) = crate::driver::split_injection(inj);
     let injected = inj_jk.is_some();
 
     // Build UKS XC contribution once. None for pure ROHF.
@@ -855,13 +989,6 @@ fn solve_rohf_impl(
         crate::symmetric::PlainDiag::InvSqrt(&s_inv_sqrt),
     )?;
     phases.stop(orth_t);
-    let c = rohf_initial_mos(
-        &mut phases,
-        (ctx, mol, prep, bounds, config),
-        (&env, &s_inv_sqrt, &diag),
-        (nocc_double, nocc_open),
-        (initial_mos, &mut inj_jk),
-    )?;
 
     // ROHF extrapolates the effective Fock with `step` (single-spin), so two
     // n×n matrices per entry despite the α/β densities it tracks internally.
@@ -920,6 +1047,16 @@ fn solve_rohf_impl(
             omega: k_mix.omega,
         },
     )?;
+    // The guess runs on the SCF's own J/K builders (`OpenShellJk::guess_jk`),
+    // so it comes after them: the in-core store, RI-J and RI-K it uses are
+    // the ones the iterations then reuse.
+    let c = rohf_initial_mos(
+        &mut phases,
+        (ctx, mol, prep, bounds, config),
+        (&env, &s_inv_sqrt, &diag),
+        (nocc_double, nocc_open),
+        (initial_mos, &mut jk),
+    )?;
 
     // F6 occupation guard (see `crate::rohf_occupation` for the measured
     // defect and each remedy). OFF under explicit MOM, which deliberately
@@ -973,8 +1110,13 @@ fn solve_rohf_impl(
             st.c = c_probe;
             (st.d_a, st.d_b) = build_rohf_densities(&st.c, nocc_double, nocc_open);
             jk.d_last_fock = None;
+            jk.k_delta.invalidate();
+            jk.j_delta.invalidate();
         }
-        ctx.check_interrupted()?;
+        // The interrupt check is settled in the Fock vote below (as in RHF:
+        // an early return would leave the other ranks in the build's first
+        // collective; an interrupted build skips its quartet work).
+        let head = ctx.check_interrupted();
         let direct_incremental = jk.begin_iteration(iter);
         let d_total = &st.d_a + &st.d_b;
         st.record_density_change(&d_total);
@@ -992,7 +1134,7 @@ fn solve_rohf_impl(
         );
         // As in RHF: the Fock assembly and the energy stage are agreed
         // before the root-state broadcast.
-        let (f_a, f_b) = agree_ok(ctx, fock, stage::SCF_FOCK_BUILD)?;
+        let (f_a, f_b) = agree_ok(ctx, head.and(fock), stage::SCF_FOCK_BUILD)?;
         (st.f_a, st.f_b) = (f_a, f_b);
         let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases);
         let energy = agree_ok(ctx, energy, stage::SCF_ENERGY_STAGE)?;
@@ -1133,10 +1275,7 @@ fn rohf_initial_mos(
         &crate::symmetric::FockDiag<'_>,
     ),
     (nocc_double, nocc_open): (usize, usize),
-    (initial_mos, inj_jk): (
-        Option<&Array2<f64>>,
-        &mut Option<(Box<dyn JBuilder + '_>, Box<dyn KBuilder + '_>)>,
-    ),
+    (initial_mos, jk): (Option<&Array2<f64>>, &mut crate::driver::OpenShellJk<'_>),
 ) -> Result<Array2<f64>, FerricError> {
     let (s, h) = (&env.s, &env.h);
     let n = prep.nbasis();
@@ -1152,7 +1291,7 @@ fn rohf_initial_mos(
             )));
         }
         c0.clone()
-    } else if let Some((ij, ik)) = inj_jk.as_mut() {
+    } else if let Some((ij, ik)) = jk.inj_jk.as_mut() {
         // Injected (periodic) path: never the molecular build_jk / MINAO. An
         // explicit density builds the guess Fock from the INJECTED J/K;
         // otherwise the core guess, identical to the molecular hcore branch.
@@ -1173,18 +1312,9 @@ fn rohf_initial_mos(
             }
         }
     } else {
-        match rohf_guess_mos(
-            ctx,
-            mol,
-            prep,
-            bounds,
-            config,
-            h,
-            s,
-            diag,
-            nocc_double,
-            nocc_open,
-        )? {
+        match rohf_guess_mos(mol, prep, config, h, s, diag, nocc_double, nocc_open, |d| {
+            jk.guess_jk((ctx, prep, bounds, config.integral_thresh), d)
+        })? {
             Some(c_guess) => c_guess,
             None => {
                 // hcore guess: diagonalize bare h.
@@ -1344,6 +1474,8 @@ struct RohfState {
     f_a: Array2<f64>,
     f_b: Array2<f64>,
     diis: Diis,
+    /// DIIS error scratch, reused across iterations.
+    comm_scratch: crate::diis::CommutatorScratch,
     /// Convergence bookkeeping (prev energy, ΔP signals, divergence streak,
     /// stall history) — shared driver::ScfMonitor.
     mon: crate::driver::ScfMonitor,
@@ -1401,6 +1533,7 @@ impl RohfState {
             f_a: Array2::zeros((0, 0)),
             f_b: Array2::zeros((0, 0)),
             diis: Diis::new(inp.config.diis_size),
+            comm_scratch: Default::default(),
             mon: crate::driver::ScfMonitor::new(),
             prev_d_total: None,
             last_induced_dipoles: None,
@@ -1516,17 +1649,25 @@ impl RohfState {
         self.spin_focks_last = Some((f_a.clone(), f_b.clone()));
         // Serial section (outside any rayon region): serial BLAS thread count.
         let commutator_t = phases.begin("diis_commutator");
-        let (f_a_mo, f_b_mo, g_mo, err): (Array2<f64>, Array2<f64>, Array2<f64>, Array2<f64>) =
+        let (f_a_mo, f_b_mo, g_mo): (Array2<f64>, Array2<f64>, Array2<f64>) =
             with_blas_threads(opt_in_blas_threads(), || {
                 crate::blas_probe::record(&crate::blas_probe::ROHF_DIIS_ERROR);
                 let f_a_mo: Array2<f64> = c.t().dot(f_a).dot(c);
                 let f_b_mo: Array2<f64> = c.t().dot(f_b).dot(c);
                 let g_mo = rohf_gradient_mo(&f_a_mo, &f_b_mo, nocc_double, nocc_open);
-                // Antisymmetrize in MO basis, then transform back to AO.
-                let g_mo_anti: Array2<f64> = &g_mo - &g_mo.t();
-                let err = s.dot(c).dot(&g_mo_anti).dot(&c.t()).dot(s);
-                (f_a_mo, f_b_mo, g_mo, err)
+                (f_a_mo, f_b_mo, g_mo)
             });
+        // Antisymmetrize in the MO basis and transform back to AO:
+        // S C (g − gᵀ) Cᵀ S, from g's occupied columns (shared helper).
+        let mut err = Array2::zeros((0, 0));
+        crate::diis::rohf_error(
+            s,
+            c,
+            &g_mo,
+            nocc_double + nocc_open,
+            &mut self.comm_scratch,
+            &mut err,
+        );
         phases.stop(commutator_t);
         let sig = self.mon.signals(energy);
         let err_max = err.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
@@ -1685,6 +1826,7 @@ impl RohfState {
             );
         }
         let result = ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::RestrictedOpen,
             energy,
@@ -1999,6 +2141,7 @@ impl RohfState {
         let (eps_last, c_last) = guard.exit_labels(&c, eps_last, c_last, &inp.env.s);
         let density_total = &d_a + &d_b;
         ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::RestrictedOpen,
             energy: mon.prev_e,
@@ -2173,43 +2316,32 @@ pub(crate) fn build_rohf_densities(
 ///
 /// # Why the guess Fock is built with plain Coulomb J/K even under RSH/DFT
 ///
-/// This is a GUESS. `build_jk` uses `bounds.op`, the operator the whole SCF was
-/// set up with, and adds no XC. Under a range-separated or DFT reference the
-/// guess Fock is therefore not the converged Fock — which is fine and is what
-/// every SAD-style guess in every code does — but it means this function must
-/// never be mistaken for a converged-Fock builder.
+/// This is a GUESS. `guess_jk` returns `J[D]` and `K[D]` of `bounds.op`, the
+/// operator the whole SCF was set up with, and no XC. Under a range-separated
+/// or DFT reference the guess Fock is therefore not the converged Fock — which
+/// is fine and is what every SAD-style guess in every code does — but it means
+/// this function must never be mistaken for a converged-Fock builder.
+///
+/// # One J/K build
+///
+/// `guess_jk` is called once, at `D_total`. K is linear in D, so
+/// `K[D_σ] = (nocc_σ/N)·K[D_total]`. Until 2026-12-05 this ran three J/K
+/// builds (at `D_total`, `D_α` and `D_β`); the scaled K differs from a build
+/// at `D_σ` by one rounding per element (the factor is not a power of two)
+/// plus the density-screening caveat of [`crate::guess::four_centre_guess_jk`].
 #[allow(clippy::too_many_arguments)]
 fn rohf_guess_mos(
-    ctx: &ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
-    bounds: &SchwarzBounds,
     config: &RohfConfig,
     h: &Array2<f64>,
     s: &Array2<f64>,
     diag: &crate::symmetric::FockDiag<'_>,
     nocc_double: usize,
     nocc_open: usize,
+    guess_jk: impl FnOnce(&Array2<f64>) -> Result<(Array2<f64>, Array2<f64>), FerricError>,
 ) -> Result<Option<Array2<f64>>, FerricError> {
-    let n = prep.nbasis();
-
-    // Which density? An explicit one wins; otherwise the MINAO projection,
-    // which is exactly what `rhf.rs` and `uhf.rs` resolve for the same two
-    // config fields.
-    let d_total = if let Some(d0) = config.init_guess_density.as_ref() {
-        if d0.dim() != (n, n) {
-            return Err(FerricError::General(format!(
-                "ROHF: init_guess_density shape {:?} != ({n},{n})",
-                d0.dim()
-            )));
-        }
-        d0.clone()
-    } else if config.use_sad_guess {
-        match crate::driver::minao_or_report("ROHF", mol, prep) {
-            Some(d) => d,
-            None => return Ok(None),
-        }
-    } else {
+    let Some(d_total) = crate::guess::open_shell_guess_density("ROHF", mol, prep, config)? else {
         return Ok(None);
     };
 
@@ -2220,59 +2352,22 @@ fn rohf_guess_mos(
     if nelec == 0 {
         return Ok(None);
     }
-    let d_a = &d_total * (nocc_a as f64 / nelec as f64);
-    let d_b = &d_total * (nocc_b as f64 / nelec as f64);
+    let (w_a, w_b) = (nocc_a as f64 / nelec as f64, nocc_b as f64 / nelec as f64);
+    let d_a = &d_total * w_a;
+    let d_b = &d_total * w_b;
 
     // F_σ = h + J[D_α + D_β] − K[D_σ], matching this file's own assembly.
-    // The guess's own builds (`SchwarzBounds::for_guess`): unrotated and on
-    // the legacy digest, whatever the SCF's contraction rotation and digest.
-    let bounds = &bounds.for_guess();
-    let mut j = Array2::<f64>::zeros((n, n));
-    let mut k_scratch = Array2::<f64>::zeros((n, n));
-    if let Err(e) = crate::rhf::build_jk(
-        ctx,
-        prep,
-        bounds,
-        config.integral_thresh,
-        &d_total,
-        &mut j,
-        &mut k_scratch,
-    ) {
-        if crate::rhf::scf_trace() {
-            eprintln!("ROHF guess: J build at the guess density failed ({e:?}); using hcore");
+    let (j, k) = match guess_jk(&d_total) {
+        Ok(jk) => jk,
+        Err(e) => {
+            if crate::rhf::scf_trace() {
+                eprintln!("ROHF guess: J/K build at the guess density failed ({e:?}); using hcore");
+            }
+            return Ok(None);
         }
-        return Ok(None);
-    }
-    let mut k_a = Array2::<f64>::zeros((n, n));
-    if let Err(e) = crate::rhf::build_jk(
-        ctx,
-        prep,
-        bounds,
-        config.integral_thresh,
-        &d_a,
-        &mut j.clone(),
-        &mut k_a,
-    ) {
-        if crate::rhf::scf_trace() {
-            eprintln!("ROHF guess: K_alpha build failed ({e:?}); using hcore");
-        }
-        return Ok(None);
-    }
-    let mut k_b = Array2::<f64>::zeros((n, n));
-    if let Err(e) = crate::rhf::build_jk(
-        ctx,
-        prep,
-        bounds,
-        config.integral_thresh,
-        &d_b,
-        &mut j.clone(),
-        &mut k_b,
-    ) {
-        if crate::rhf::scf_trace() {
-            eprintln!("ROHF guess: K_beta build failed ({e:?}); using hcore");
-        }
-        return Ok(None);
-    }
+    };
+    let k_a = &k * w_a;
+    let k_b = &k * w_b;
     let f_a = h + &j - &k_a;
     let f_b = h + &j - &k_b;
 
@@ -2468,6 +2563,82 @@ pub(crate) fn diagonalize(
 mod tests {
     use super::*;
     use ferric_core::basis;
+
+    /// Anchor for the one-build ROHF guess: the guess MOs from ONE J/K pass
+    /// at D with `K[D_σ] = (nocc_σ/N)·K[D]` give the same α/β densities as
+    /// the pre-2026-12-05 three-pass guess (J/K at D, D_α and D_β), built
+    /// here independently. CH3 / cc-pVDZ doublet and O2 / STO-3G triplet.
+    /// Asserted to 1e-12 (one rounding per K element, plus near-threshold
+    /// density screening); MEASURED 2026-12-05: 1.0e-14 (CH3), 0 (O2). Mutation: swapping the weights (`K_α` scaled by
+    /// `nocc_β/N`) fails both systems.
+    #[test]
+    fn one_build_rohf_guess_matches_the_three_build_guess() {
+        let cases = [
+            (
+                "4\nCH3\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.934441 0\nH -0.5395 -0.934441 0\n",
+                "cc-pvdz",
+                2,
+            ),
+            ("2\nO2\nO 0 0 0\nO 0 0 1.21\n", "sto-3g", 3),
+        ];
+        for (xyz, basis_name, mult) in cases {
+            let mol = Molecule::parse_xyz(xyz, 0, mult).unwrap();
+            let bs = basis::bundled(basis_name).unwrap();
+            let prep = PreparedBasis::new(&mol, &bs).unwrap();
+            let bounds =
+                SchwarzBounds::compute(ferric_integrals::operator::Operator::coulomb(), &prep)
+                    .unwrap();
+            let s = ferric_integrals::oneelectron::overlap(&prep);
+            let h = ferric_integrals::oneelectron::hcore(&prep);
+            let x = rohf_orthogonalizer(&s).unwrap();
+            let diag =
+                crate::symmetric::FockDiag::new(None, &s, crate::symmetric::PlainDiag::InvSqrt(&x))
+                    .unwrap();
+            let config = RohfConfig::default();
+            let ctx = ParallelContext::default();
+            let thresh = config.integral_thresh;
+            let (nd, no) = rohf_nocc(&mol).unwrap();
+            let c = rohf_guess_mos(&mol, &prep, &config, &h, &s, &diag, nd, no, |d| {
+                crate::guess::four_centre_guess_jk(&ctx, &prep, &bounds, thresh, d)
+            })
+            .unwrap()
+            .expect("MINAO guess");
+
+            // The three-pass reference, as the guess was built before.
+            let d = crate::guess::minao_projection_guess(&mol, &prep, &bs).unwrap();
+            let n = prep.nbasis();
+            let gb = bounds.for_guess();
+            let nelec = (2 * nd + no) as f64;
+            let d_a = &d * ((nd + no) as f64 / nelec);
+            let d_b = &d * (nd as f64 / nelec);
+            let build = |dd: &Array2<f64>| {
+                let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+                crate::rhf::build_jk(&ctx, &prep, &gb, thresh, dd, &mut j, &mut k).unwrap();
+                (j, k)
+            };
+            let (j, _) = build(&d);
+            let (_, k_a) = build(&d_a);
+            let (_, k_b) = build(&d_b);
+            let f_a = &h + &j - &k_a;
+            let f_b = &h + &j - &k_b;
+            let r = diag
+                .run(&roothaan_fock(&f_a, &f_b, &d_a, &d_b, &s))
+                .unwrap()
+                .1;
+
+            let max_abs = |a: &Array2<f64>| a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let (na_new, nb_new) = build_rohf_densities(&c, nd, no);
+            let (na_ref, nb_ref) = build_rohf_densities(&r, nd, no);
+            let da_diff = max_abs(&(&na_new - &na_ref));
+            let db_diff = max_abs(&(&nb_new - &nb_ref));
+            eprintln!("{basis_name}: max|ΔD_α| = {da_diff:.3e}, max|ΔD_β| = {db_diff:.3e}");
+            assert!(
+                da_diff <= 1e-12 && db_diff <= 1e-12,
+                "{basis_name}: one-build ROHF guess differs from the three-build guess: \
+                 max|ΔD_α| = {da_diff:e}, max|ΔD_β| = {db_diff:e}"
+            );
+        }
+    }
 
     /// Overlap of rank 2 on 3 functions: one doubly occupied orbital fits,
     /// but 3 alpha-occupied orbitals (1 closed + 2 open) do not, so the

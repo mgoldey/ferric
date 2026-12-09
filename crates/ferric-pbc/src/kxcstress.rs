@@ -139,10 +139,9 @@
 //!
 //! # Scope
 //!
-//! LDA, GGA, meta-GGA (SCAN, r2SCAN on the dense-AFT and RS-GDF J routes;
-//! TPSS on the dense-AFT route, pinned to PySCF `krks_stress` and FD of its
-//! SCF energy; the bindings refuse TPSS on RS-GDF J, which shares the grid
-//! XC strain response and is exercised with SCAN / r2SCAN), global hybrids,
+//! LDA, GGA, meta-GGA (SCAN, r2SCAN and TPSS on the dense-AFT and RS-GDF J
+//! routes; TPSS pinned to PySCF `krks_stress` on the dense route and FD of its
+//! SCF energy on both, #492), global hybrids,
 //! and range-separated (CAM) GGA hybrids on the dense-AFT or RS-GDF J/K
 //! (below); VV10/double hybrids keep typed errors.
 //!
@@ -254,6 +253,10 @@ pub enum KXcStressMutation {
     /// Hybrid: the exchange fraction applied twice (`a²`; identity for
     /// `a = 0, 1`).
     ExchScaledTwice,
+    /// Hybrid: the exact-exchange stress (K walks, fit exchange pieces,
+    /// Madelung) dropped, `a → 0` in the assembly while the Pulay Fock keeps
+    /// its `K`.
+    ExchDropped,
     /// Hybrid: the K of the Pulay Fock built from the density of the NEXT
     /// k-point (cyclic). The Fock guard is skipped for this defect. Identity
     /// at one k-point.
@@ -532,10 +535,13 @@ impl KXcStressResponse for GridXc<'_> {
             ),
             per_chunk,
         )?;
-        let par = rayon::current_num_threads()
-            .max(1)
-            .min(self.max_live_chunks.unwrap_or(usize::MAX).max(1))
-            .min((led.remaining() / per_chunk.max(1)).max(1));
+        let par = crate::xc_fold::live_chunk_width(
+            "k-point XC stress chunks",
+            led.remaining(),
+            per_chunk,
+            points.len().div_ceil(chunk_points),
+            rayon::current_num_threads().min(self.max_live_chunks.unwrap_or(usize::MAX)),
+        );
         led.reserve(
             &format!("k-point XC stress chunks ({par} x {chunk_points} points)"),
             per_chunk.saturating_mul(par),
@@ -803,11 +809,10 @@ pub(crate) fn resolve_global_mgga_stress(
 /// * `scf` — `KRksResult::scf`.
 /// * `cfg.grid`/`cfg.ao_threshold` — the grid and AO truncation of the energy.
 ///
-/// Also meta-GGA (SCAN and r2SCAN on either J route; TPSS is validated on the
-/// dense-AFT J only, and the bindings refuse it on RS-GDF. The tau strain term is
-/// part of the grid XC response, which does not see the J route), and range-separated
-/// hybrids (HSE06 and CAM-B3LYP stress-tested; other CAM GGA hybrids such as
-/// wB97X accepted, not exercised) on the dense-AFT or RS-GDF J/K built with
+/// Also meta-GGA (SCAN, r2SCAN and TPSS on either J route: the tau strain term
+/// is part of the grid XC response, which does not see the J route), and
+/// range-separated hybrids (HSE06, CAM-B3LYP, wB97X, LRC-wPBE and wB97
+/// stress-tested, `tests/validation_wb97x_derivs.rs`) on the dense-AFT or RS-GDF J/K built with
 /// the functional's [`RshParams`] (as [`crate::kdft::solve_krks`] builds them):
 /// the exact exchange enters with fraction 1 (the fractions are inside the
 /// kernel), the exchange walks strain `4π f(K²)/K²` (module doc of
@@ -815,7 +820,9 @@ pub(crate) fn resolve_global_mgga_stress(
 /// mixed constant's.
 /// This library entry also accepts other pure meta-GGAs (e.g. raw `MGGA_*`
 /// component names) UNVALIDATED; the Python and CLI bindings refuse them
-/// through [`crate::kxcgrad::check_deriv_functional`].
+/// through [`crate::kxcgrad::check_deriv_functional`]. A meta-GGA on a
+/// range-split RS-GDF build is refused here too
+/// ([`crate::rsgdf::split_gate::check_range_split_deriv`]).
 ///
 /// Refuses (typed errors) VV10/double hybrids, a hybrid without `cfg.exxdiv`,
 /// J/K whose range separation is not the functional's, and an SCF whose
@@ -832,6 +839,17 @@ pub fn kpoint_rks_stress(
     functional: &str,
     cfg: &KRksStressConfig,
 ) -> Result<KRksStress, FerricError> {
+    crate::rsgdf::split_gate::check_library_split(
+        crate::rsgdf::split_gate::SplitDerivRoute::Rks,
+        functional,
+        crate::kstress::grad_jk(&jk).range_split(),
+        false,
+    )?;
+    crate::kxcgrad::check_entry_functional(
+        crate::kxcgrad::DerivSpin::Restricted,
+        &crate::kstress::grad_jk(&jk),
+        functional,
+    )?;
     let (xc, exx, rsh) = resolve_global_mgga_stress(functional)?;
     // A range-separated K carries its fractions inside the kernel: scale 1.
     let exch = if rsh.is_some() { 1.0 } else { exx };
@@ -1023,10 +1041,10 @@ fn rks_stress_with(
     // F = h + J - (a/2) K + V_xc; the stored Fock of the SCF must agree. K
     // carries the Madelung shift and is scaled as a whole (the energy's
     // convention); a = 0 contributes exactly nothing.
-    let (j, kmat) = jk_build(&gj, vm, &d)?;
+    let (j, kmat) = jk_build(&gj, vm, &d, exch != 0.0)?;
     let kmat = if cfg.mutation == Some(KXcStressMutation::KWrongDensity) && nk > 1 {
         let shifted: Vec<Array2<C64>> = (0..nk).map(|q| d[(q + 1) % nk].clone()).collect();
-        jk_build(&gj, vm, &shifted)?.1
+        jk_build(&gj, vm, &shifted, exch != 0.0)?.1
     } else {
         kmat
     };
@@ -1061,6 +1079,7 @@ fn rks_stress_with(
     let a_asm = match cfg.mutation {
         Some(KXcStressMutation::ExchUnscaled) if exch != 0.0 => 1.0,
         Some(KXcStressMutation::ExchScaledTwice) => exch * exch,
+        Some(KXcStressMutation::ExchDropped) => 0.0,
         _ => exch,
     };
     let mut hf = assemble(
@@ -1144,7 +1163,7 @@ pub fn kpoint_hartree_stress(
     )?;
     let mut ledger = open_ledger(prep, mesh, cfg, false)?;
     let d = scf.densities.clone();
-    let (j, _k) = jk_build(&gj, 0.0, &d)?;
+    let (j, _k) = jk_build(&gj, 0.0, &d, false)?;
     let f: Vec<Array2<C64>> = (0..mesh.nk())
         .map(|q| hermitize(&(&hk.h[q] + &j[q])))
         .collect();

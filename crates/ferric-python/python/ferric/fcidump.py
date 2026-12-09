@@ -39,6 +39,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ._util import _atomic_write
+
 __all__ = ["integrals", "read", "to_string", "write"]
 
 
@@ -123,7 +125,7 @@ def write(
     for an ``integrals == "ri"`` result (see the module docstring).
     """
     h, eri, ecore = integrals(mol, basis_set, mo_coeff, n_core, n_active)
-    Path(path).write_text(to_string(h, eri, ecore, nelec, ms2))
+    _atomic_write(path, to_string(h, eri, ecore, nelec, ms2))
 
 
 def read(path) -> dict:

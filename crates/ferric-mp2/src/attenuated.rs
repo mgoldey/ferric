@@ -314,12 +314,11 @@ fn attenuated_spin_components_screened(
                 .into(),
         ));
     }
-    let nbas = obs.nbasis();
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;
-    let nvir = nbas - nocc_total;
+    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
     let naux = dfbs.nbasis();
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
@@ -327,7 +326,9 @@ fn attenuated_spin_components_screened(
     let c_occ = c
         .slice(ndarray::s![.., first_occ..first_occ + nocc])
         .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let c_vir = c
+        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
+        .to_owned();
 
     // 2-center metric (P|Q) and its inverse-square-root. The metric itself is
     // still built dense; only the 3-index tensor is screened in this pass.

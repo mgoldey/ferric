@@ -56,6 +56,7 @@
 //! [`FerricError::MemoryExhausted`] before any large allocation.
 
 use crate::casscf::{dense_jk, CasScfConfig, CasScfResult};
+use crate::granularity::{self, Region};
 use crate::hamiltonian::DeterminantSpace;
 use crate::integrals::{dense_ao_eri, transform_eri_mixed, ActiveSpaceIntegrals};
 use crate::rdm3::{e_product_rdms, hole_rdms, nevpt_rdms};
@@ -338,49 +339,54 @@ pub fn einsum(spec: &str, ops: &[&T]) -> Result<T, FerricError> {
     let nsum: usize = ext[nout..].iter().product();
     let n_out: usize = out_shape.iter().product();
     let mut res = vec![0.0f64; n_out];
-    res.par_iter_mut().enumerate().for_each(|(o, r)| {
-        if nsum == 0 {
-            return;
-        }
-        let mut off = [0usize; MAX_OPERANDS];
-        let mut rem = o;
-        for li in (0..nout).rev() {
-            let d = rem % ext[li];
-            rem /= ext[li];
-            for k in 0..nops {
-                off[k] += d * strides[k][li];
-            }
-        }
-        let ns = nl - nout;
-        let mut dig = [0usize; MAX_LABELS];
-        let mut acc = 0.0;
-        'sum: loop {
-            let mut p = 1.0;
-            for k in 0..nops {
-                p *= slices[k][off[k]];
-            }
-            acc += p;
-            let mut j = ns;
-            loop {
-                if j == 0 {
-                    break 'sum;
+    let work = n_out.saturating_mul(nsum).saturating_mul(nops);
+    granularity::run(Region::Einsum, work, |split| {
+        split
+            .apply(res.par_iter_mut().enumerate())
+            .for_each(|(o, r)| {
+                if nsum == 0 {
+                    return;
                 }
-                j -= 1;
-                let li = nout + j;
-                dig[j] += 1;
-                for k in 0..nops {
-                    off[k] += strides[k][li];
+                let mut off = [0usize; MAX_OPERANDS];
+                let mut rem = o;
+                for li in (0..nout).rev() {
+                    let d = rem % ext[li];
+                    rem /= ext[li];
+                    for k in 0..nops {
+                        off[k] += d * strides[k][li];
+                    }
                 }
-                if dig[j] < ext[li] {
-                    break;
+                let ns = nl - nout;
+                let mut dig = [0usize; MAX_LABELS];
+                let mut acc = 0.0;
+                'sum: loop {
+                    let mut p = 1.0;
+                    for k in 0..nops {
+                        p *= slices[k][off[k]];
+                    }
+                    acc += p;
+                    let mut j = ns;
+                    loop {
+                        if j == 0 {
+                            break 'sum;
+                        }
+                        j -= 1;
+                        let li = nout + j;
+                        dig[j] += 1;
+                        for k in 0..nops {
+                            off[k] += strides[k][li];
+                        }
+                        if dig[j] < ext[li] {
+                            break;
+                        }
+                        for k in 0..nops {
+                            off[k] -= strides[k][li] * ext[li];
+                        }
+                        dig[j] = 0;
+                    }
                 }
-                for k in 0..nops {
-                    off[k] -= strides[k][li] * ext[li];
-                }
-                dig[j] = 0;
-            }
-        }
-        *r = acc;
+                *r = acc;
+            })
     });
     ArrayD::from_shape_vec(IxDyn(&out_shape), res).map_err(|e| bad(&e.to_string()))
 }

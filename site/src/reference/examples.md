@@ -93,6 +93,7 @@ See [SCF and DFT](../methods/scf.md).
 | `h2-cell-kpts-rks-opt.toml` | stretched H2 / STO-3G, 4 Å cubic cell | `ksdft` + `[cell]` 1×1×3 k-mesh / optimize | PBE0 | k-point atom relaxation at a fixed lattice, analytic k-point Kohn-Sham force (global hybrid), dense J/K. |
 | `h-cell-kpts-uks.toml` | H atom doublet / STO-3G, 4 Bohr cubic cell | `uhf` + `[dft]` + `[cell]`, 1×1×2 k-mesh | PBE | Periodic k-point open-shell Kohn-Sham (UKS), dense J/K; `rohf` gives ROKS/ROHF at a mesh. |
 | `h2-cell-rks-opt.toml` | stretched H2 / STO-3G, 4 Å cubic cell | `ksdft` PBE + `[cell]` / optimize | — | Gamma-point atom relaxation at a fixed lattice, analytic periodic force, dense J/K. |
+| `he-cell-kpts-relax.toml` | He crystal, STO-3G, sheared cell | `ksdft` LDA + `[cell]` 2×2×2 k-mesh / optimize | LDA | Variable-cell relaxation at 20 GPa (`[optimize] cell = "full"`, `pressure`, `stress_thresh`): the lattice relaxes with the atoms along the analytic stress, one SCF per step, dense J/K, smooth XC grid taper. |
 
 ## MP2 family
 

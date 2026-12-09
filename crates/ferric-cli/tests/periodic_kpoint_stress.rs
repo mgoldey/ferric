@@ -23,7 +23,7 @@
 //!   bit for bit.
 //! * Refusals are TOML-level errors: the stress gate names `[cell] stress =
 //!   true` (open-shell HSE06: UKS and ROKS, Gamma point,
-//!   optimize, correlated route, split RS-GDF, open-shell SCAN on RS-GDF);
+//!   optimize, correlated route, open-shell SCAN on RS-GDF);
 //!   hybrid meta-GGA (and ROKS meta-GGA) are refused earlier by the
 //!   k-point ENERGY gate (`[cell] kmesh with functional ...`), which does not
 //!   name the key.
@@ -469,11 +469,13 @@ fn library(c: Case, v: V, centring: MeshCentring, tag: &str) -> [[f64; 3]; 3] {
             .sigma
         }
         Route::Uks => {
-            assert!(!v.rsgdf);
             let mut k = KUksConfig::new(&cell, ExxDiv::Ewald, f);
             (k.kuhf.scf, k.kuhf.hcore, k.grid) = (scf(), hcfg, grid(v));
-            let (r, kept) = solve_kuks_keep(&cell, &prep, None, &mesh, &k).unwrap();
-            let jk = kept.stress_jk(None, &k.kuhf.rsgdf).unwrap();
+            if v.rsgdf {
+                (k.kuhf.jk, k.kuhf.rsgdf) = (ferric_pbc::KJkKind::RsGdf, rs);
+            }
+            let (r, kept) = solve_kuks_keep(&cell, &prep, aux, &mesh, &k).unwrap();
+            let jk = kept.stress_jk(aux, &k.kuhf.rsgdf).unwrap();
             let x = open(&kept, k.xc.ao_threshold);
             kpoint_uks_stress(
                 &cell,
@@ -637,6 +639,31 @@ anchor!(rks_hse06_shifted, 7, "mp", MeshCentring::MonkhorstPack);
 anchor_slow!(uks_scan_gamma_centred, 8, "gamma", MeshCentring::Gamma);
 anchor_slow!(uks_r2scan_shifted, 9, "mp", MeshCentring::MonkhorstPack);
 
+/// Issue #498: the open-shell UKS r2SCAN stress on the RS-GDF J/K
+/// (`kpoint_uks_stress` with `KStressJk::RsGdf`, cc-pVDZ-RI), CLI == library
+/// bit for bit on the H3 doublet at a 1x1x2 mesh, and a sibling that must
+/// differ: the same functional on the dense-AFT J/K (a CLI that dropped the
+/// aux basis would match it, not the RS-GDF tensor).
+const RSGDF_V: V = V {
+    rsgdf: true,
+    ..SMALL
+};
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn uks_r2scan_rsgdf_gamma_centred() {
+    check_case(CASES[9], RSGDF_V, "gamma", MeshCentring::Gamma);
+    let rs = library(CASES[9], RSGDF_V, MeshCentring::Gamma, "sib-rsgdf");
+    let dn = library(CASES[9], SMALL, MeshCentring::Gamma, "sib-dense");
+    let d = rs
+        .iter()
+        .flatten()
+        .zip(dn.iter().flatten())
+        .fold(0.0_f64, |m, (p, q)| m.max((p - q).abs()));
+    eprintln!("uks-r2scan RS-GDF vs dense: max |d sigma| {d:.2e}");
+    assert!(d > 1e-9, "RS-GDF == dense tensor: {d:e}");
+}
+
 /// The issue #498 stress routes are not their global siblings: HSE06 vs PBE0
 /// and SCAN vs PBE move the library tensor by far more than one ulp, so the
 /// bit-equal anchors above cannot pass on a mis-routed run.
@@ -682,48 +709,29 @@ fn refused(c: Case, tag: &str, kind: &str, cell: &str, method: &str) -> String {
 fn stress_refusals_name_the_toml_key() {
     let km = "kmesh = [1, 1, 2]\nstress = true";
     // The HSE06 / CAM-B3LYP stress runs on either J/K for every SCF family
-    // (anchored above, #498); an unvalidated range-separated hybrid (wB97X)
-    // is refused by the stress gate, which names the key.
+    // (anchored above, #498) and every libxc range-separated GGA hybrid does at
+    // a mesh since #492 (periodic_kopen_functionals.rs); TPSS and SCAN stress
+    // run on either J/K for RKS, UKS and ROKS (same file). What the Gamma point
+    // validates is narrower (below).
     let want = "HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are validated for \
                 HSE06 / CAM-B3LYP (HYB_GGA_XC_CAM_B3LYP) only";
-    for (route, kind) in [(Route::Uks, "uhf"), (Route::Roks, "rohf")] {
-        let c = Case {
-            tag: "ho",
-            route,
-            functional: "HYB_GGA_XC_WB97X",
-        };
-        let e = refused(c, &format!("hse-{kind}"), kind, km, "");
-        assert!(
-            e.contains("[cell] stress = true") && e.contains(want),
-            "{kind}: {e}"
-        );
-    }
-    // TPSS stress on RS-GDF J: refused by name (validated on the dense J).
-    let tpss = Case {
-        tag: "t",
-        route: Route::Rks,
-        functional: "TPSS",
-    };
-    let e = refused(
-        tpss,
-        "tpss-gdf",
-        "rhf",
-        &format!("{km}\njk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\""),
-        "",
-    );
-    assert!(
-        e.contains("[cell] stress = true") && e.contains("dense-AFT J only"),
-        "{e}"
-    );
     let rhf = CASES[0];
-    let e = refused(rhf, "gamma", "rhf", "stress = true", "");
+    // The Gamma point has the stress (`periodic_gamma_stress.rs`); the same
+    // library gate refuses an unvalidated hybrid there too, naming the key.
+    let wb = Case {
+        tag: "wb",
+        route: Route::Rks,
+        functional: "HYB_GGA_XC_WB97X",
+    };
+    let e = refused(wb, "gamma-wb", "rhf", "stress = true", "");
     assert!(
-        e.contains("[cell] stress = true") && e.contains("kmesh"),
+        e.contains("[cell] stress = true") && e.contains(want),
         "{e}"
     );
     let e = refused(rhf, "opt", "rhf", km, "task = \"optimize\"");
     assert!(
-        e.contains("[cell] stress = true") && e.contains("optimize"),
+        e.contains("[cell] stress = true is not available with method.task = \"optimize\" at a fixed lattice")
+            && e.contains("[optimize] cell = \"full\" or \"isotropic\""),
         "{e}"
     );
     let e = refused(
@@ -801,6 +809,40 @@ fn rks_cam_b3lyp_rsgdf_stress_differs_from_its_siblings() {
     let (d_b3, d_dense) = (gap(&x, &y), gap(&x, &z));
     eprintln!("CAM-B3LYP RS-GDF vs B3LYP RS-GDF {d_b3:.2e}, vs CAM-B3LYP dense {d_dense:.2e}");
     assert!(d_b3 > 1e-7, "B3LYP sibling too close: {d_b3:e}");
+    assert!(d_dense > 1e-7, "dense sibling too close: {d_dense:e}");
+}
+
+/// Issue #492: the closed-shell wB97X stress on the RS-GDF J/K (any libxc
+/// range-separated GGA hybrid at a k-mesh): CLI == library bit for bit, and it
+/// is neither the same functional on the dense-AFT J/K nor HSE06 on the same
+/// fit.
+const RKS_WB97X_RSGDF: Case = Case {
+    tag: "rks-wb97x-gdf",
+    route: Route::Rks,
+    functional: "HYB_GGA_XC_WB97X",
+};
+
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn rks_wb97x_rsgdf_equals_library_and_differs_from_its_siblings() {
+    check_case(RKS_WB97X_RSGDF, RSGDF_SMALL, "gamma", MeshCentring::Gamma);
+    let x = library(RKS_WB97X_RSGDF, RSGDF_SMALL, MeshCentring::Gamma, "sib-wb");
+    let hse = Case {
+        tag: "rks-hse-gdf",
+        route: Route::Rks,
+        functional: "HSE06",
+    };
+    let y = library(hse, RSGDF_SMALL, MeshCentring::Gamma, "sib-hse-gdf");
+    let z = library(RKS_WB97X_RSGDF, SMALL, MeshCentring::Gamma, "sib-wb-dense");
+    let gap = |p: &[[f64; 3]; 3], q: &[[f64; 3]; 3]| {
+        p.iter()
+            .flatten()
+            .zip(q.iter().flatten())
+            .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()))
+    };
+    let (d_hse, d_dense) = (gap(&x, &y), gap(&x, &z));
+    eprintln!("wB97X RS-GDF vs HSE06 RS-GDF {d_hse:.2e}, vs wB97X dense {d_dense:.2e}");
+    assert!(d_hse > 1e-7, "HSE06 sibling too close: {d_hse:e}");
     assert!(d_dense > 1e-7, "dense sibling too close: {d_dense:e}");
 }
 

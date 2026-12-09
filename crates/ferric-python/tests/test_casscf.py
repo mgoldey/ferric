@@ -151,14 +151,16 @@ def test_bfgs_optimizer(res):
 
 
 def test_stability_check(res):
-    """casscf_stability="check": the lowest CI-relaxed orbital-Hessian
-    eigenvalue at this minimum. crates/ferric-ci/tests/casscf_vs_pyscf.rs
-    puts it within 2.1e-10 of the finite-difference 0.01945655 (bar 4.4e-4);
-    the bar here is that bar. The default ("off") runs no check, and the
-    check leaves the energy bit-identical; an unknown value raises with the
+    """Second-order check: the lowest CI-relaxed orbital-Hessian eigenvalue
+    at this minimum. crates/ferric-ci/tests/casscf_vs_pyscf.rs puts it
+    within 2.1e-10 of the finite-difference 0.01945655 (bar 4.4e-4); the bar
+    here is that bar. The default ("follow") runs the check and, at this
+    minimum, takes no step; "check" gives the same eigenvalue; "off" runs no
+    check; none of them moves the energy. An unknown value raises with the
     Python keyword."""
-    assert res.stability_lowest_eigenvalue is None
-    assert res.stability_verdict is None
+    assert res.stability_verdict == "STABLE"
+    assert abs(res.stability_lowest_eigenvalue - 0.01945655) < 4.4e-4
+    assert res.stability_follow_steps == 0
     mol = ferric.Molecule.from_xyz_string(_H2O)
     chk = ferric.run_casscf(
         mol, ferric.BasisSet.bundled("6-31g"), 4, (2, 2), casscf_stability="check"
@@ -169,6 +171,12 @@ def test_stability_check(res):
     assert any(r["name"] == "stability" for r in chk.certificate["routes"])
     assert chk.certificate["grade"] == "proven"
     assert chk.e_total == res.e_total
+    off = ferric.run_casscf(
+        mol, ferric.BasisSet.bundled("6-31g"), 4, (2, 2), casscf_stability="off"
+    )
+    assert off.stability_lowest_eigenvalue is None
+    assert off.stability_verdict is None
+    assert off.e_total == res.e_total
     with pytest.raises(Exception, match=r"run_casscf: casscf_stability must be"):
         ferric.run_casscf(
             mol, ferric.BasisSet.bundled("6-31g"), 4, (2, 2), casscf_stability="on"

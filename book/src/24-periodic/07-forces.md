@@ -306,7 +306,7 @@ threshold is a function of system size.
 | SCF $k$-points equal the mesh | $\max\lvert\Delta k\rvert \le 10^{-12}$ | `kgrad.rs` `check_inputs_rsh` | roundoff |
 | RS-GDF overlap equals `hc.s` (J3 $G{=}0$ term) | $\max\lvert\Delta S\rvert \le 10^{-12}\max(1,\max\lvert S\rvert)$ | `grad.rs` `check_rsgdf_inputs` | roundoff |
 | `hcore.omega == hcore_cfg.omega` | exact `f64` equality | `grad.rs`, `kgrad.rs`, `kstress.rs` | definitional (the strain differentiates the build's own partition) |
-| Range split on the RS-GDF stress | $\lambda \le 1$ | `kstress.rs` `refuse_split_mismatch` | measured: $\lambda\le1$ matches FD to $\sim10^{-11}$, $\lambda=2$ to $\sim10^{-8}$ (the Fock-guard bar); also refused: build/config disagreeing on whether a split ran |
+| Range split on the RS-GDF stress | the config says "split" exactly when the build ran the split (no $\lambda$ bound) | `kstress.rs` `refuse_split_mismatch` | definitional: the strain differentiates the build's own partition, and split vs unsplit would differentiate a different one. Accuracy, not a gate: a config whose $\lambda$, $\omega$ or precision differs from the build's moves the stress only at the split tolerance, $\sim10^{-11}$ for $\lambda\le1$ and $\sim10^{-8}$ for $\lambda=2$ (the Fock-guard bar) |
 | Exact-exchange fraction | $\in[0,1]$ | every `*stress.rs`, `*grad.rs` entry | definitional |
 | SCF `converged` | boolean | every gradient entry (stress follows the force checks) | definitional |
 | Non-finite $E_{xc}$, $V_{xc}$, force, strain derivative | any NaN/Inf | each XC and total assembly | definitional |
@@ -326,9 +326,14 @@ density) belongs to the Gamma range-separated energy. The memory pre-flights
 
 Scope gates have no tolerance. They are functional and route allow-lists,
 each with a named-refusal test: VV10 and double hybrids on every derivative
-path; meta-GGA derivatives only for pure SCAN/r2SCAN (TPSS closed-shell dense
-only; ROKS meta-GGA on RS-GDF refused); range-separated hybrids only for the
-validated HSE06/CAM-B3LYP set; Gamma ROKS range-separated stress.
+path; meta-GGA derivatives only for the pure SCAN/r2SCAN/TPSS (k-point RKS, UKS and
+ROKS, either J/K; Gamma closed shell, UKS and ROKS, either J/K) and, on every spin, the SCAN0/TPSSh global
+hybrids (either J/K) and the range-separated meta-GGA LC-TMLYP (either J/K, except its open-shell Gamma
+route on RS-GDF, whose energy is dense-AFT only), k-point and Gamma, #731; M06-2X and r2SCAN0 are closed-shell energies only; range-separated
+hybrids: every libxc CAM GGA hybrid at a k-mesh, HSE06/CAM-B3LYP only at the
+Gamma point. (The Gamma ROHF and ROKS stress on RS-GDF has no native entry and is
+the routed 1x1x1 k-point stress on the SCF's own fit, for every functional the
+k-point ROKS stress takes.)
 
 The tests: `crates/ferric-pbc/tests/pbc_gate_tolerances.rs` brackets each
 Gamma occupation and count tolerance; `kuxcgrad.rs`
@@ -359,10 +364,18 @@ a NaN is refused.
 
 ## Limits {#forces-limits}
 
-- The lattice is fixed; there is no lattice-vector relaxation.
+- `task = "optimize"` moves the atoms at a fixed lattice unless `[optimize] cell`
+  relaxes the lattice with the stress (section @sec:stress-lattice-relaxation).
   `task = "frequencies"` is an error for a cell.
 - VV10 is refused on every periodic derivative path.
-- `range_split` is refused with `task = "optimize"`.
+- `range_split` with `task = "optimize"` or `stress = true` follows the library gate
+  (`ferric_pbc::rsgdf::split_gate`): every SCF route at the Gamma point and at a `kmesh`, for
+  LDA, GGA, global-hybrid functionals and the pure meta-GGAs SCAN / r2SCAN / TPSS, at any $\lambda$ (the force and stress are the exact
+  derivatives of the split energy; a larger $\lambda$ costs accuracy of that energy against the
+  unsplit one, not of the derivative). Refused by name: a hybrid meta-GGA with a split. The
+  Gamma-point stress of plain ROHF and of LDA / GGA / global-hybrid ROKS on a split RS-GDF J is
+  the routed 1×1×1 k-point stress on the SCF's own split fit, like the range-separated and the
+  SCAN / r2SCAN / TPSS ROKS ones.
 
 ## Sources {#forces-sources}
 

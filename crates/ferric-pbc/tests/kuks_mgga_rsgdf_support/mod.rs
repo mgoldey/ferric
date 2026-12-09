@@ -132,12 +132,22 @@ pub fn midpoint_aux(cell: &Cell, exact: bool) -> PreparedBasis {
         .prep
 }
 
+thread_local! {
+    /// The range split's `lambda` of every RS-GDF build on this thread
+    /// (`None` = unsplit, the default). `pbc_kmgga_split.rs` sets it; every
+    /// SCF, derivative source and FD displacement then runs on the same split.
+    pub static SPLIT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn rsgdf_cfg() -> KRsGdfConfig {
     KRsGdfConfig {
         gdf: RsGdfConfig {
             omega: 0.8,
             exxdiv: ExxDiv::Ewald,
             budget_bytes: Some(AMPLE),
+            range_split: SPLIT
+                .with(|s| s.get())
+                .map(ferric_pbc::rsgdf::RangeSplit::new),
             ..Default::default()
         },
         mutation: None,
@@ -252,27 +262,47 @@ pub struct Fx {
     built: BuiltJk,
 }
 
-enum BuiltJk {
+pub enum BuiltJk {
     Dense(KDenseAftEri),
     Gdf(KRsGdf),
 }
 
-fn build_jk(
+pub fn build_jk(
     jk: Jk,
     cell: &Cell,
     prep: &PreparedBasis,
     aux: &PreparedBasis,
     mesh: &KPointMesh,
     s: &[Array2<num_complex::Complex64>],
+    functional: &str,
 ) -> BuiltJk {
+    // A range-separated functional's J/K carry its own kernel (the force
+    // refuses the bare Coulomb exchange); every other functional has none.
+    let rsh = ferric_pbc::rsh::resolve_periodic_functional_rsh(functional)
+        .unwrap()
+        .2;
     match jk {
         Jk::Dense => BuiltJk::Dense(
-            KDenseAftEri::build(cell, prep, mesh, s, ExxDiv::Ewald, &Default::default()).unwrap(),
+            KDenseAftEri::build(
+                cell,
+                prep,
+                mesh,
+                s,
+                ExxDiv::Ewald,
+                &ferric_pbc::kdense_aft::KDenseAftConfig {
+                    rsh,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
         ),
         Jk::Gdf => BuiltJk::Gdf(
-            KRsGdf::build(cell, prep, aux, mesh, s, &rsgdf_cfg())
-                .unwrap()
-                .with_exxdiv(ExxDiv::Ewald),
+            match rsh {
+                Some(p) => KRsGdf::build_rsh(cell, prep, aux, mesh, s, &rsgdf_cfg(), p),
+                None => KRsGdf::build(cell, prep, aux, mesh, s, &rsgdf_cfg()),
+            }
+            .unwrap()
+            .with_exxdiv(ExxDiv::Ewald),
         ),
     }
 }
@@ -300,7 +330,7 @@ pub fn fixture(cell: Cell, n: [usize; 3], f: &str, jk: Jk, grid: KXcGrid) -> Fx 
         &PeriodicHcoreConfig::with_omega(OMEGA_HCORE),
     )
     .unwrap();
-    let built = build_jk(jk, &cell, &prep, &aux, &mesh, &hk.s);
+    let built = build_jk(jk, &cell, &prep, &aux, &mesh, &hk.s, f);
     Fx {
         cell,
         prep,
@@ -335,16 +365,21 @@ pub fn energy_like(fx: &Fx, cell: &Cell) -> f64 {
 }
 
 /// Run `body` with the fixture's J/K as both a gradient and a stress source.
-fn with_jk<T>(fx: &Fx, body: impl FnOnce(KGradJk<'_>, KStressJk<'_>) -> T) -> T {
-    match &fx.built {
+pub fn with_jk<T>(fx: &Fx, body: impl FnOnce(KGradJk<'_>, KStressJk<'_>) -> T) -> T {
+    with_built(&fx.built, &fx.aux, body)
+}
+
+/// [`with_jk`] on a J/K built by [`build_jk`] (the k-ROKS fixtures share it).
+pub fn with_built<T>(
+    built: &BuiltJk,
+    aux: &PreparedBasis,
+    body: impl FnOnce(KGradJk<'_>, KStressJk<'_>) -> T,
+) -> T {
+    match built {
         BuiltJk::Dense(eri) => body(KGradJk::Dense(eri), KStressJk::Dense(eri)),
         BuiltJk::Gdf(gdf) => {
             let kc = rsgdf_cfg();
-            let src = || KRsGdfGradSource {
-                gdf,
-                cfg: &kc,
-                aux: &fx.aux,
-            };
+            let src = || KRsGdfGradSource { gdf, cfg: &kc, aux };
             body(KGradJk::RsGdf(src()), KStressJk::RsGdf(src()))
         }
     }
@@ -363,6 +398,7 @@ pub fn try_force(
             },
             grid: fx.grid.clone(),
             mutation: xm,
+            exxdiv: Some(ExxDiv::Ewald),
             ..Default::default()
         },
         spin_mutation: sm,
@@ -400,6 +436,7 @@ pub fn try_stress(
             },
             grid: fx.grid.clone(),
             mutation: xm,
+            exxdiv: Some(ExxDiv::Ewald),
             ..Default::default()
         },
         spin_mutation: sm,
@@ -436,6 +473,7 @@ pub fn rks_twin(fx: &Fx) -> (f64, KRksGradient, KRksStress) {
             ..Default::default()
         },
         grid: fx.grid.clone(),
+        exxdiv: Some(ExxDiv::Ewald),
         ..Default::default()
     };
     let scfg = KRksStressConfig {
@@ -444,6 +482,7 @@ pub fn rks_twin(fx: &Fx) -> (f64, KRksGradient, KRksStress) {
             ..Default::default()
         },
         grid: fx.grid.clone(),
+        exxdiv: Some(ExxDiv::Ewald),
         ..Default::default()
     };
     let (g, s) = with_jk(fx, |gj, sj| {
@@ -538,18 +577,29 @@ pub fn fd_scf_stress(fx: &Fx, h: f64, comps: &[(usize, usize)]) -> Vec<f64> {
 
 /// Largest `|g[c] - fd[c]|` over the listed force components.
 pub fn force_miss(g: &Array2<f64>, fd: &[f64], comps: &[(usize, usize)]) -> f64 {
-    comps
-        .iter()
-        .zip(fd)
-        .fold(0.0_f64, |m, (&(a, x), f)| m.max((g[(a, x)] - f).abs()))
+    finite_max(
+        comps
+            .iter()
+            .zip(fd)
+            .map(|(&(a, x), f)| (g[(a, x)] - f).abs()),
+    )
+}
+
+/// `max` over `d`, but INFINITY if any residual is not finite (`f64::max`
+/// drops a NaN, which would let a NaN derivative pass a bar).
+pub fn finite_max(d: impl IntoIterator<Item = f64>) -> f64 {
+    d.into_iter().fold(0.0_f64, |m, x| {
+        if x.is_finite() {
+            m.max(x)
+        } else {
+            f64::INFINITY
+        }
+    })
 }
 
 /// Largest `|s[c] - fd[c]|` over the listed strain components.
 pub fn stress_miss(s: &Mat3, fd: &[f64], comps: &[(usize, usize)]) -> f64 {
-    comps
-        .iter()
-        .zip(fd)
-        .fold(0.0_f64, |m, (&(i, j), f)| m.max((s[i][j] - f).abs()))
+    finite_max(comps.iter().zip(fd).map(|(&(i, j), f)| (s[i][j] - f).abs()))
 }
 
 /// `Σ_k Σ |D_α − D_β|`: proof that a fixture is genuinely polarized.

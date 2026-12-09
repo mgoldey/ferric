@@ -306,33 +306,52 @@ fn t_carries_the_independently_computed_coulomb_drpa() {
     }
 }
 
-/// The preflight estimate does not grow with the number of ω points, covers
-/// each phase of one operator's set, and is tensor-sized.
+/// The preflight estimate does not grow with the number of ω points, and is
+/// exactly the persistent planes plus the largest phase of one operator's
+/// set, with the dRPA phase on the route the default configuration takes:
+/// the aux-basis log-det, which holds its per-worker scratch and no static
+/// eigensolve planes.
+///
+/// Two shapes: at `nao = 414` the in-core AO tensor (build phase) is the
+/// largest phase, at `nao = 100` the dRPA scratch is. Mutation-tested:
+/// charging the static eigensolve planes again (`scan_charge(..).total`)
+/// fails the second shape's equality; dropping the route's scratch fails it
+/// too.
 #[test]
 fn preflight_estimate_is_independent_of_the_number_of_points() {
-    let shape = ferric_rpa::budget::PeakEstimateShape {
-        naux: 1512,
-        nocc: 21,
-        nvir: 393,
-        n_quad: 1,
-        n_workers: 8,
-        n_keep: 1512,
-        grid: None,
-        need_inv_dielectric: false,
-        nao: 414,
-    };
+    use ferric_rpa::budget::{ao_tensor_bytes, quad_scratch_bytes, scan_persistent_bytes};
     let budget = 1usize << 40;
-    let one = scan_peak_bytes(shape, 1, budget);
-    assert_eq!(scan_peak_bytes(shape, 5, budget), one);
-    assert_eq!(scan_peak_bytes(shape, 50, budget), one);
-    // At an ample budget the AO tensor is in core, and the build phase holds
-    // it beside the persistent planes.
-    let ao = ferric_rpa::budget::ao_tensor_bytes(shape);
-    let persistent = ferric_rpa::budget::scan_persistent_bytes(shape);
-    assert!(one >= persistent + ao, "{one} < {persistent} + {ao}");
-    // The dRPA phase holds the eigensolve planes and the full-width scratch.
-    let drpa = ferric_rpa::budget::static_eigensolve_bytes(shape)
-        + ferric_rpa::budget::quad_scratch_bytes(shape);
-    assert!(one >= persistent + drpa);
-    assert!(one > 100_000_000, "estimate is tensor-sized: {one}");
+    for (nao, drpa_dominates) in [(414, false), (100, true)] {
+        let shape = ferric_rpa::budget::PeakEstimateShape {
+            naux: 1512,
+            nocc: 21,
+            nvir: 393,
+            n_quad: 1,
+            n_workers: 8,
+            n_keep: 1512,
+            grid: None,
+            need_inv_dielectric: false,
+            nao,
+        };
+        let one = scan_peak_bytes(shape, 1, budget);
+        assert_eq!(scan_peak_bytes(shape, 5, budget), one);
+        assert_eq!(scan_peak_bytes(shape, 50, budget), one);
+        let nov = shape.nocc * shape.nvir;
+        // At an ample budget the AO tensor is in core.
+        let build =
+            ao_tensor_bytes(shape) + ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
+        let spin = shape.n_workers * shape.nocc * shape.nvir * shape.nvir * 8;
+        let drpa = quad_scratch_bytes(shape);
+        assert_eq!(
+            drpa > build.max(spin),
+            drpa_dominates,
+            "fixture: nao = {nao} must put the largest phase where the test says"
+        );
+        assert_eq!(
+            one,
+            scan_persistent_bytes(shape) + build.max(spin).max(drpa),
+            "nao = {nao}"
+        );
+        assert!(one > 100_000_000, "estimate is tensor-sized: {one}");
+    }
 }

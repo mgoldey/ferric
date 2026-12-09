@@ -129,6 +129,34 @@ fn gamma_rsgdf_rsh_uks_stress_matches_fd() {
     }
 }
 
+/// FD of the open-shell ROKS Gamma CAM-B3LYP energy under strain
+/// (`gamma_roks_rsh_stress`, #492), on the dense-AFT and the RS-GDF exchange,
+/// ewald, the UKS test's components and steps. The h^2 truncation at h = 2e-4
+/// is the UKS row's (~1e-7); the Richardson combination removes it.
+#[test]
+#[ignore = "validation: FD of the Gamma ROKS RSH stress, dense AFT and RS-GDF"]
+fn gamma_rsh_roks_stress_h_sweep() {
+    let x = ExxDiv::Ewald;
+    for jk in [Jk::Dense, Jk::RsGdf] {
+        let g = gamma_run(cell_at(&H3D), Sp::Roks, CAM, x, jk);
+        let st = gamma_stress(&g).unwrap();
+        for (i, j) in [(2, 2), (0, 1), (1, 0)] {
+            let f1 = fd_strain_on(Sp::Roks, CAM, x, (i, j, 4e-4), jk);
+            let f2 = fd_strain_on(Sp::Roks, CAM, x, (i, j, 2e-4), jk);
+            let a = st.de_deps[i][j];
+            let (r1, r2) = ((a - f1).abs(), (a - f2).abs());
+            let rich = (a - (4.0 * f2 - f1) / 3.0).abs();
+            eprintln!(
+                "ROKS {jk:?} eps_{i}{j}: analytic {a:+.10e} |diff| h=4e-4 {r1:.2e} h=2e-4 \
+                 {r2:.2e} Richardson {rich:.2e}"
+            );
+            assert!(a.abs() > 1e-3, "a non-zero component");
+            assert!(r2 < 2e-7, "{jk:?} ({i},{j}): {r2:e}");
+            assert!(rich < 2e-8, "{jk:?} ({i},{j}) Richardson: {rich:e}");
+        }
+    }
+}
+
 /// RS-GDF vs the DENSE-AFT oracle: the Gamma RS-GDF RSH force minus the
 /// Gamma dense-AFT RSH force (both routed) is a fit error of the same order
 /// as the plain-Coulomb (PBE0) RS-GDF − dense force gap of the same aux on

@@ -111,7 +111,7 @@ fn assert_valid_exchanges(ctx: &ParallelContext, after: &str) {
         .unwrap_or_else(|e| panic!("{after}: valid all_to_all_varcount refused: {e}"));
     let var_ok = same_bits(&recv, if multi { &want } else { &send });
     assert!(
-        ctx.all_true(v_ok && var_ok),
+        ctx.all_true(v_ok && var_ok, "test: exchanges ok"),
         "{after}: a valid exchange delivered other bits on some rank \
          (this rank: all_to_all_v {v_ok}, all_to_all_varcount {var_ok})"
     );
@@ -128,7 +128,7 @@ fn assert_refused_everywhere<T: std::fmt::Debug>(
         eprintln!("[rank {}] {what}: {e}", ctx.rank);
     }
     assert!(
-        ctx.all_true(refused),
+        ctx.all_true(refused, "test: refused"),
         "{what}: some rank was not refused (this rank: {outcome:?})"
     );
     assert_valid_exchanges(ctx, what);

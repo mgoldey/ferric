@@ -77,15 +77,30 @@ fn rohf_and_level_shift_sites_follow_the_serial_blas_setting() {
         "3\nH2O\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n",
         1,
     );
-    let oh = setup("2\n\nO 0 0 0\nH 0 0 0.97\n", 2);
+    // NH2 (2B1), not OH: the threaded and single runs are separate SCFs whose
+    // inputs differ at ~1e-13, and OH's 2Pi hole orientation is picked by
+    // such rounding among ROKS-PBE states the grid separates by ~3e-6 Ha
+    // (fix-roksfix, fix-testfix, perf-2026-12-05), 3e4 times the 1e-10 bar.
+    let nh2 = setup(
+        "3\nNH2\nN 0.000000 0.000000 0.000000\nH 0.000000 0.803611 -0.634654\nH 0.000000 -0.803611 -0.634654\n",
+        2,
+    );
     let ctx = ParallelContext::default();
     let op = Operator::coulomb();
 
     let run_all = || {
         let rhf = solve_rhf(&ctx, &water.mol, &water.prep, op, &water.bounds, &cfg(None)).unwrap();
-        let uhf = solve_uhf(&ctx, &oh.mol, &oh.prep, &oh.bounds, &cfg(None)).unwrap();
-        let rohf = solve_rohf(&ctx, &oh.mol, &oh.prep, op, &oh.bounds, &cfg(None)).unwrap();
-        let roks = solve_rohf(&ctx, &oh.mol, &oh.prep, op, &oh.bounds, &cfg(Some("pbe"))).unwrap();
+        let uhf = solve_uhf(&ctx, &nh2.mol, &nh2.prep, &nh2.bounds, &cfg(None)).unwrap();
+        let rohf = solve_rohf(&ctx, &nh2.mol, &nh2.prep, op, &nh2.bounds, &cfg(None)).unwrap();
+        let roks = solve_rohf(
+            &ctx,
+            &nh2.mol,
+            &nh2.prep,
+            op,
+            &nh2.bounds,
+            &cfg(Some("pbe")),
+        )
+        .unwrap();
         [rhf, uhf, rohf, roks]
     };
     let sites = || {

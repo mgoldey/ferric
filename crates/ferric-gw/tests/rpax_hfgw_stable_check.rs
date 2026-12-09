@@ -94,6 +94,7 @@ fn hf_gw_diagonal_is_stable_water() {
         frozen_core: 0,
         memory_budget_bytes: None,
         verbose: false,
+        ..Default::default()
     };
     let gw = run_gw(&mol, &obs, &dfbs, op, &rhf, &pdep_cfg(), &gw_cfg, None).unwrap();
     let mut eps_qp = rhf.eps_r().to_vec();

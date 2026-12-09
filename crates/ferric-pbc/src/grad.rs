@@ -2581,13 +2581,25 @@ fn xc_gradient(
         )));
     }
     let chunks = LatticeAoHess::chunks(&rg.points, XC_GRAD_CHUNK);
-    let par = rayon::current_num_threads().max(1);
     // Per concurrently live chunk: χ, ∇χ, ∇∇χ (13 planes), per spin D·χ and
     // D·∇χ (≤ 8), the V_xc GEMM scratch (1); V_σ (≤ 2 n²); the per-point
-    // per-atom scratch.
+    // per-atom scratch. One chunk must fit; more run concurrently while the
+    // budget allows (the width never reads the budget through the thread
+    // count, `xc_fold::live_chunk_width`).
     let per_chunk = bytes_of((nbf * XC_GRAD_CHUNK) as u64, 22 * 8)
         .saturating_add(bytes_of((nbf * nbf) as u64, 2 * 8))
         .saturating_add(bytes_of((XC_GRAD_CHUNK * natoms * 3) as u64, 8));
+    ledger.check(
+        &format!("periodic XC gradient AO/Hessian chunk ({XC_GRAD_CHUNK} points, nbf = {nbf})"),
+        per_chunk,
+    )?;
+    let par = crate::xc_fold::live_chunk_width(
+        "periodic XC gradient chunks",
+        ledger.remaining(),
+        per_chunk,
+        chunks.len(),
+        rayon::current_num_threads(),
+    );
     ledger.reserve(
         &format!(
             "periodic XC gradient AO/Hessian chunks ({par} x {XC_GRAD_CHUNK} points, nbf = {nbf})"

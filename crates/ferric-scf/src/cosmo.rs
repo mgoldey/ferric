@@ -106,10 +106,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::special::erf;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_integrals::engine::Engine;
-use ferric_integrals::ffi::{self, CAtom};
-use ndarray::{Array1, Array2};
-use ndarray_linalg::Solve;
+use ndarray::{Array1, Array2, OwnedRepr};
+use ndarray_linalg::{FactorizeInto, LUFactorized, Solve};
 
 use ferric_pcm::cavity::switch_h;
 use ferric_pcm::matrices::gaussian_xi_table;
@@ -314,10 +312,50 @@ struct Segment {
 }
 
 /// A constructed COSMO cavity: exposed surface segments over all atomic
-/// spheres, ready for the `S` interaction matrix.
-#[derive(Debug, Clone)]
+/// spheres, and the LU factor of the segment-interaction matrix `S` (of the
+/// kind named by the config the cavity was built with). `S` depends only on
+/// the segments, so it is built and factored once per geometry, not once per
+/// SCF iteration.
+///
+/// The cavity records the nuclear coordinates it was built for, and
+/// [`cosmo_reaction_field`] refuses a molecule at any other geometry.
+#[derive(Clone)]
 pub struct CosmoCavity {
     segments: Vec<Segment>,
+    /// `(kind, LU(S))`, factored once at the serial-section BLAS width.
+    s_factor: (SMatrixKind, LUFactorized<OwnedRepr<f64>>),
+    /// `(x, y, z, ghost)` of every atom of the molecule built for.
+    geometry: Vec<([f64; 3], bool)>,
+}
+
+impl std::fmt::Debug for CosmoCavity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CosmoCavity")
+            .field("segments", &self.segments)
+            .field("s_kind", &self.s_factor.0)
+            .finish_non_exhaustive()
+    }
+}
+
+fn geometry_of(mol: &Molecule) -> Vec<([f64; 3], bool)> {
+    mol.atoms
+        .iter()
+        .map(|a| ([a.x, a.y, a.zpos], a.ghost))
+        .collect()
+}
+
+/// LU factor of the segment-interaction matrix `S` of `kind`.
+fn factor_s(
+    segments: &[Segment],
+    kind: SMatrixKind,
+) -> Result<LUFactorized<OwnedRepr<f64>>, FerricError> {
+    build_s_matrix(segments, kind)
+        .factorize_into()
+        .map_err(|e| {
+            FerricError::Lapack(format!(
+            "cosmo: segment-interaction-matrix solve failed (singular S — degenerate cavity?): {e}"
+        ))
+        })
 }
 
 impl CosmoCavity {
@@ -460,61 +498,72 @@ impl CosmoCavity {
             ));
         }
 
-        Ok(Self { segments })
+        let kind = config.s_matrix_kind;
+        let stage = ferric_core::timing::Stage::start("cosmo:factor_s");
+        let lu = ferric_core::blas_threads::with_blas_threads(
+            ferric_core::blas_threads::opt_in_blas_threads(),
+            || factor_s(&segments, kind),
+        );
+        stage.end();
+        Ok(Self {
+            segments,
+            s_factor: (kind, lu?),
+            geometry: geometry_of(mol),
+        })
     }
+}
 
-    /// Build the symmetric segment-interaction matrix `S` (n_seg x n_seg),
-    /// per `kind`:
-    ///
-    /// * [`SMatrixKind::PointCharge`]: off-diagonal bare Coulomb
-    ///   `1/|s_k - s_l|`, diagonal COSMO self-term `COSMO_XI *
-    ///   sqrt(4*pi/a_k)` (the module's original formula).
-    /// * [`SMatrixKind::GaussianSmeared`]: off-diagonal `erf(xi_kl * r_kl) /
-    ///   r_kl` where `xi_kl = xi_k*xi_l / sqrt(xi_k^2 + xi_l^2)` is the
-    ///   harmonic-combined Gaussian width of the two segments, diagonal
-    ///   `xi_k * sqrt(2/pi) / switch_fun_k` -- both exactly PySCF
-    ///   `pcm.py::get_D_S`'s formula.
-    fn build_s_matrix(&self, kind: SMatrixKind) -> Array2<f64> {
-        let n = self.segments.len();
-        let mut s = Array2::<f64>::zeros((n, n));
-        match kind {
-            SMatrixKind::PointCharge => {
-                for k in 0..n {
-                    let ak = self.segments[k].area;
-                    s[(k, k)] = COSMO_XI * (4.0 * std::f64::consts::PI / ak).sqrt();
-                    for l in 0..k {
-                        let dx = self.segments[k].pos[0] - self.segments[l].pos[0];
-                        let dy = self.segments[k].pos[1] - self.segments[l].pos[1];
-                        let dz = self.segments[k].pos[2] - self.segments[l].pos[2];
-                        let r = (dx * dx + dy * dy + dz * dz).sqrt();
-                        let v = 1.0 / r;
-                        s[(k, l)] = v;
-                        s[(l, k)] = v;
-                    }
-                }
-            }
-            SMatrixKind::GaussianSmeared => {
-                for k in 0..n {
-                    let xi_k = self.segments[k].charge_exp;
-                    let swf_k = self.segments[k].switch_fun;
-                    s[(k, k)] = xi_k * (2.0 / std::f64::consts::PI).sqrt() / swf_k;
-                    for l in 0..k {
-                        let xi_l = self.segments[l].charge_exp;
-                        let dx = self.segments[k].pos[0] - self.segments[l].pos[0];
-                        let dy = self.segments[k].pos[1] - self.segments[l].pos[1];
-                        let dz = self.segments[k].pos[2] - self.segments[l].pos[2];
-                        let r = (dx * dx + dy * dy + dz * dz).sqrt();
-                        let xi_kl = xi_k * xi_l / (xi_k * xi_k + xi_l * xi_l).sqrt();
-                        // SAFETY: erf is the C standard library error function; f64 input is always valid.
-                        let v = erf(xi_kl * r) / r;
-                        s[(k, l)] = v;
-                        s[(l, k)] = v;
-                    }
+/// Build the symmetric segment-interaction matrix `S` (n_seg x n_seg),
+/// per `kind`:
+///
+/// * [`SMatrixKind::PointCharge`]: off-diagonal bare Coulomb
+///   `1/|s_k - s_l|`, diagonal COSMO self-term `COSMO_XI *
+///   sqrt(4*pi/a_k)` (the module's original formula).
+/// * [`SMatrixKind::GaussianSmeared`]: off-diagonal `erf(xi_kl * r_kl) /
+///   r_kl` where `xi_kl = xi_k*xi_l / sqrt(xi_k^2 + xi_l^2)` is the
+///   harmonic-combined Gaussian width of the two segments, diagonal
+///   `xi_k * sqrt(2/pi) / switch_fun_k` -- both exactly PySCF
+///   `pcm.py::get_D_S`'s formula.
+fn build_s_matrix(segments: &[Segment], kind: SMatrixKind) -> Array2<f64> {
+    let n = segments.len();
+    let mut s = Array2::<f64>::zeros((n, n));
+    match kind {
+        SMatrixKind::PointCharge => {
+            for k in 0..n {
+                let ak = segments[k].area;
+                s[(k, k)] = COSMO_XI * (4.0 * std::f64::consts::PI / ak).sqrt();
+                for l in 0..k {
+                    let dx = segments[k].pos[0] - segments[l].pos[0];
+                    let dy = segments[k].pos[1] - segments[l].pos[1];
+                    let dz = segments[k].pos[2] - segments[l].pos[2];
+                    let r = (dx * dx + dy * dy + dz * dz).sqrt();
+                    let v = 1.0 / r;
+                    s[(k, l)] = v;
+                    s[(l, k)] = v;
                 }
             }
         }
-        s
+        SMatrixKind::GaussianSmeared => {
+            for k in 0..n {
+                let xi_k = segments[k].charge_exp;
+                let swf_k = segments[k].switch_fun;
+                s[(k, k)] = xi_k * (2.0 / std::f64::consts::PI).sqrt() / swf_k;
+                for l in 0..k {
+                    let xi_l = segments[l].charge_exp;
+                    let dx = segments[k].pos[0] - segments[l].pos[0];
+                    let dy = segments[k].pos[1] - segments[l].pos[1];
+                    let dz = segments[k].pos[2] - segments[l].pos[2];
+                    let r = (dx * dx + dy * dy + dz * dz).sqrt();
+                    let xi_kl = xi_k * xi_l / (xi_k * xi_k + xi_l * xi_l).sqrt();
+                    // SAFETY: erf is the C standard library error function; f64 input is always valid.
+                    let v = erf(xi_kl * r) / r;
+                    s[(k, l)] = v;
+                    s[(l, k)] = v;
+                }
+            }
+        }
     }
+    s
 }
 
 /// Result of a single COSMO reaction-field evaluation for a given density.
@@ -560,78 +609,26 @@ pub fn cosmo_reaction_field(
     }
     config.validate()?;
 
-    let n_seg = cavity.segments.len();
-    let dims = prep.shell_dims();
-    let offs = prep.shell_offsets();
-    let nsh = prep.nshells();
+    if cavity.geometry != geometry_of(mol) {
+        return Err(FerricError::General(
+            "cosmo_reaction_field: the CosmoCavity was built for a different molecular \
+             geometry (stale cavity and S factor); build a new CosmoCavity for this geometry"
+                .into(),
+        ));
+    }
 
-    // Per-segment solute potential v_k = V_nuc(s_k) + V_elec(s_k), and the
-    // per-segment AO "M matrices" contracted with the density inline (we
-    // don't need to materialize each M_k separately — only its contraction
-    // with D for v_k, and later q_k * M_k summed for V_reaction).
-    let mut v = Array1::<f64>::zeros(n_seg);
-    // Accumulate V_reaction directly is wasteful before we know q; instead
-    // cache each segment's dense M_k matrix is too memory-heavy for large
-    // bases * many segments, so we do two passes: pass 1 computes v (via
-    // D-contraction only, no matrix storage); pass 2 (after solving for q)
-    // recomputes M_k on the fly and accumulates -q_k * M_k into V_reaction.
-    // This trades some redundant integral evaluation for O(nbasis^2) memory
-    // instead of O(n_seg * nbasis^2).
-    let mut engine = Engine::new_1e(ffi::OP_NUCLEAR, prep, 1e-14)
-        .map_err(|e| FerricError::General(format!("cosmo: engine init failed: {e}")))?;
-
-    for (k, seg) in cavity.segments.iter().enumerate() {
-        // Point charge of +1 at the segment position: libint's nuclear
-        // operator returns <mu| -Z/|r-R| |nu>; with Z=+1 that's -M_k, so
-        // v_elec = -sum D*(-M_k) block = +sum D*block... concretely:
-        // V_elec(s_k) = -integral rho(r)/|r-s_k| dr = -sum_uv D_uv T_uv
-        // where T_uv = <mu|1/|r-s_k||nu>. The engine with Z=+1 returns
-        // M_uv = <mu|-1/|r-s_k|nu> = -T_uv, so V_elec = +sum D_uv M_uv.
-        let probe = [CAtom {
-            atomic_number: 1.0,
-            x: seg.pos[0],
-            y: seg.pos[1],
-            z: seg.pos[2],
-        }];
-        // SAFETY: probe is a valid CAtom slice; handle_mut() returns the live engine pointer;
-        // probe.len() fits in c_int. The shim catches C++ exceptions and returns a negative rc.
-        let rc = unsafe {
-            ffi::scf_engine_set_point_charges(
-                engine.handle_mut(),
-                probe.as_ptr(),
-                probe.len() as std::os::raw::c_int,
-            )
-        };
-        if rc < 0 {
-            return Err(FerricError::General(format!(
-                "cosmo_reaction_field: set_point_charges failed (rc={rc}) for segment {k}"
-            )));
-        }
-
-        let mut v_elec = 0.0_f64;
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                let block = engine.compute_1e_block(prep, s1, s2);
-                let n1 = dims[s1];
-                let n2 = dims[s2];
-                let o1 = offs[s1];
-                let o2 = offs[s2];
-                if s1 == s2 {
-                    for i in 0..n1 {
-                        for j in 0..n2 {
-                            v_elec += density[(o1 + i, o2 + j)] * block[i * n2 + j];
-                        }
-                    }
-                } else {
-                    for i in 0..n1 {
-                        for j in 0..n2 {
-                            v_elec += 2.0 * density[(o1 + i, o2 + j)] * block[i * n2 + j];
-                        }
-                    }
-                }
-            }
-        }
-
+    // Per-segment solute potential v_k = V_nuc(s_k) − Σ_uv D_uv (uv|1/|r−s_k|),
+    // the electronic term through the shared batched kernel of the PCM crate
+    // (libint2 for a basis it refuses).
+    let points: Vec<[f64; 3]> = cavity.segments.iter().map(|s| s.pos).collect();
+    let rep = {
+        let stage = ferric_core::timing::Stage::start("cosmo:potential_at_segments");
+        let rep = ferric_pcm::potential::electron_potential_at_points(prep, density, &points);
+        stage.end();
+        rep?
+    };
+    let mut v = Array1::<f64>::zeros(points.len());
+    for (k, (seg, v_rep)) in cavity.segments.iter().zip(&rep).enumerate() {
         // Nuclear contribution: V_nuc(s_k) = sum_A Z_A_eff / |s_k - R_A|
         // (real atoms only; ghosts contribute zero effective charge).
         let mut v_nuc = 0.0_f64;
@@ -650,14 +647,20 @@ pub fn cosmo_reaction_field(
             }
             v_nuc += atom.effective_z() as f64 / r;
         }
-
-        v[k] = v_nuc + v_elec;
+        v[k] = v_nuc - v_rep;
     }
 
-    // Solve S q = -f(eps) v for the apparent surface charges.
-    let s_mat = cavity.build_s_matrix(config.s_matrix_kind);
+    // Solve S q = -f(eps) v for the apparent surface charges, against the
+    // cavity's factor of S (a config naming another S kind factors its own).
     let rhs = -config.f_epsilon() * &v;
-    let charges = s_mat.solve(&rhs).map_err(|e| {
+    let stage = ferric_core::timing::Stage::start("cosmo:charge_solve");
+    let charges = if cavity.s_factor.0 == config.s_matrix_kind {
+        cavity.s_factor.1.solve(&rhs)
+    } else {
+        factor_s(&cavity.segments, config.s_matrix_kind)?.solve(&rhs)
+    };
+    stage.end();
+    let charges = charges.map_err(|e| {
         FerricError::Lapack(format!(
             "cosmo: segment-interaction-matrix solve failed (singular S — degenerate cavity?): {e}"
         ))
@@ -666,54 +669,20 @@ pub fn cosmo_reaction_field(
     // E_cosmo = 1/2 sum_k q_k v_k.
     let e_cosmo = 0.5 * charges.dot(&v);
 
-    // Pass 2: M_k is the engine output with a Z=+1 probe at s_k, i.e.
-    // <mu|-1/|r-s_k||nu>. The electron interaction operator for a REAL charge
-    // q_k at s_k is <mu| -q_k/|r-s_k| |nu> = q_k * M_k.
-    // Summed over segments: V_reaction = sum_k q_k * M_k.
-    let mut v_reaction = Array2::<f64>::zeros((nbas, nbas));
-    for (k, seg) in cavity.segments.iter().enumerate() {
-        let qk = charges[k];
-        if qk == 0.0 {
-            continue;
-        }
-        let probe = [CAtom {
-            atomic_number: 1.0,
-            x: seg.pos[0],
-            y: seg.pos[1],
-            z: seg.pos[2],
-        }];
-        // SAFETY: same contract as pass 1 — valid CAtom slice, live engine pointer, rc checked.
-        let rc = unsafe {
-            ffi::scf_engine_set_point_charges(
-                engine.handle_mut(),
-                probe.as_ptr(),
-                probe.len() as std::os::raw::c_int,
-            )
-        };
-        if rc < 0 {
-            return Err(FerricError::General(format!(
-                "cosmo_reaction_field: set_point_charges failed (rc={rc}) for segment {k} (pass 2)"
-            )));
-        }
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                let block = engine.compute_1e_block(prep, s1, s2);
-                let n1 = dims[s1];
-                let n2 = dims[s2];
-                let o1 = offs[s1];
-                let o2 = offs[s2];
-                for i in 0..n1 {
-                    for j in 0..n2 {
-                        let val = qk * block[i * n2 + j];
-                        v_reaction[(o1 + i, o2 + j)] += val;
-                        if s1 != s2 {
-                            v_reaction[(o2 + j, o1 + i)] += val;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // V_reaction = sum_k q_k <mu| -1/|r-s_k| |nu>: a real charge q_k at s_k
+    // acts on the electrons like a nucleus (the PCM reaction-field operator).
+    let v_reaction = {
+        let stage = ferric_core::timing::Stage::start("cosmo:reaction_field_operator");
+        let op = ferric_pcm::potential::point_charge_operator(
+            prep,
+            &points,
+            charges
+                .as_slice()
+                .expect("solve returns a contiguous vector"),
+        );
+        stage.end();
+        op?
+    };
 
     Ok(CosmoResult {
         v_reaction,
@@ -839,7 +808,7 @@ mod tests {
             ..Default::default()
         };
         let cavity = CosmoCavity::build(&mol, &cfg).unwrap();
-        let s = cavity.build_s_matrix(SMatrixKind::PointCharge);
+        let s = build_s_matrix(&cavity.segments, SMatrixKind::PointCharge);
         let n = cavity.n_segments();
         for k in 0..n {
             assert!(s[(k, k)] > 0.0, "diagonal must be positive");
@@ -860,7 +829,7 @@ mod tests {
             ..Default::default()
         };
         let cavity = CosmoCavity::build(&mol, &cfg).unwrap();
-        let s = cavity.build_s_matrix(SMatrixKind::GaussianSmeared);
+        let s = build_s_matrix(&cavity.segments, SMatrixKind::GaussianSmeared);
         let n = cavity.n_segments();
         for k in 0..n {
             assert!(s[(k, k)] > 0.0, "diagonal must be positive");
@@ -871,5 +840,133 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn water_ccpvdz() -> (Molecule, PreparedBasis) {
+        let mol = water_xyz();
+        let bs = ferric_core::basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        (mol, prep)
+    }
+
+    /// A crude, non-uniform symmetric density (enough to exercise every term).
+    fn test_density(n: usize) -> Array2<f64> {
+        Array2::from_shape_fn((n, n), |(i, j)| {
+            if i == j {
+                0.6 + 0.05 * i as f64
+            } else {
+                0.02 / (1.0 + (i + j) as f64)
+            }
+        })
+    }
+
+    /// The batched-kernel COSMO step against the per-segment libint2
+    /// construction it replaced (libint probe per segment for `v`, a fresh
+    /// LU of `S` for `q`, libint point charges for `V_reaction`). Different
+    /// integral kernels and summation order, so rounding-equal: the kernel's
+    /// per-integral bar against libint is `1e-12 * max(1, max|A|)`, giving
+    /// `|dv| <= 1e-12 * A_scale * sum|D|` (A_scale <= ~1 at segments ≥ 2 Bohr
+    /// from nuclei); `E_cosmo` is asserted at 1e-10 Ha (the brief's SCF bar),
+    /// `q` and `V_reaction` at 1e-10.
+    #[test]
+    fn reaction_field_matches_the_per_segment_libint_reference() {
+        let (mol, prep) = water_ccpvdz();
+        let d = test_density(prep.nbasis());
+        for kind in [SMatrixKind::GaussianSmeared, SMatrixKind::PointCharge] {
+            let cfg = CosmoConfig {
+                s_matrix_kind: kind,
+                ..Default::default()
+            };
+            let cavity = CosmoCavity::build(&mol, &cfg).unwrap();
+            let got = cosmo_reaction_field(&mol, &prep, &cavity, &cfg, &d).unwrap();
+
+            let pts: Vec<[f64; 3]> = cavity.segments.iter().map(|s| s.pos).collect();
+            let rep = ferric_pcm::potential::electron_potential_libint(&prep, &d, &pts).unwrap();
+            let v = Array1::from_iter(pts.iter().zip(&rep).map(|(p, r)| {
+                let nuc: f64 = mol
+                    .atoms
+                    .iter()
+                    .map(|a| {
+                        let dx = p[0] - a.x;
+                        let dy = p[1] - a.y;
+                        let dz = p[2] - a.zpos;
+                        a.effective_z() as f64 / (dx * dx + dy * dy + dz * dz).sqrt()
+                    })
+                    .sum();
+                nuc - r
+            }));
+            let rhs = -cfg.f_epsilon() * &v;
+            let q = build_s_matrix(&cavity.segments, kind).solve(&rhs).unwrap();
+            let e_ref = 0.5 * q.dot(&v);
+            let v_ref = ferric_pcm::potential::point_charge_operator_libint(
+                &prep,
+                &pts,
+                q.as_slice().unwrap(),
+            )
+            .unwrap();
+
+            let de = (got.e_cosmo - e_ref).abs();
+            let dq = (&got.charges - &q)
+                .iter()
+                .fold(0.0_f64, |m, x| m.max(x.abs()));
+            let dv = (&got.v_reaction - &v_ref)
+                .iter()
+                .fold(0.0_f64, |m, x| m.max(x.abs()));
+            eprintln!("{kind:?}: |dE| {de:.2e}, max|dq| {dq:.2e}, max|dV| {dv:.2e}, E {e_ref:.6e}");
+            assert!(e_ref.abs() > 1e-3, "{kind:?}: test must be non-trivial");
+            assert!(de <= 1e-10, "{kind:?}: |dE_cosmo| {de:e}");
+            assert!(dq <= 1e-10, "{kind:?}: max|dq| {dq:e}");
+            assert!(dv <= 1e-10, "{kind:?}: max|dV| {dv:e}");
+        }
+    }
+
+    /// The COSMO step is the same bits in pools of 1 and 6 threads (fixed
+    /// batching in the shared kernel; the factor of `S` is built where the
+    /// cavity is built, here inside each pool, so at one BLAS thread).
+    #[test]
+    fn reaction_field_is_pool_size_invariant() {
+        let (mol, prep) = water_ccpvdz();
+        let d = test_density(prep.nbasis());
+        let cfg = CosmoConfig::default();
+        let run = |n: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let cavity = CosmoCavity::build(&mol, &cfg).unwrap();
+                    cosmo_reaction_field(&mol, &prep, &cavity, &cfg, &d).unwrap()
+                })
+        };
+        let (a, b) = (run(1), run(6));
+        assert_eq!(a.e_cosmo.to_bits(), b.e_cosmo.to_bits());
+        assert!(a
+            .v_reaction
+            .iter()
+            .zip(b.v_reaction.iter())
+            .all(|(x, y)| x.to_bits() == y.to_bits()));
+    }
+
+    /// A cavity (and its factor of `S`) is tied to the geometry it was built
+    /// for: a geometry step must build a new one, never reuse the stale one.
+    #[test]
+    fn geometry_change_invalidates_the_cavity_and_s_factor() {
+        let (mol, prep) = water_ccpvdz();
+        let d = test_density(prep.nbasis());
+        let cfg = CosmoConfig::default();
+        let cavity = CosmoCavity::build(&mol, &cfg).unwrap();
+        let old = cosmo_reaction_field(&mol, &prep, &cavity, &cfg, &d).unwrap();
+
+        let mut moved = mol.clone();
+        moved.atoms[2].zpos += 0.05;
+        let bs = ferric_core::basis::bundled("cc-pvdz").unwrap();
+        let prep_moved = PreparedBasis::new(&moved, &bs).unwrap();
+        let err = cosmo_reaction_field(&moved, &prep_moved, &cavity, &cfg, &d)
+            .expect_err("a stale cavity must be refused at a new geometry");
+        assert!(err.to_string().contains("different molecular"), "{err}");
+
+        let fresh = CosmoCavity::build(&moved, &cfg).unwrap();
+        let new = cosmo_reaction_field(&moved, &prep_moved, &fresh, &cfg, &d).unwrap();
+        assert_ne!(new.e_cosmo.to_bits(), old.e_cosmo.to_bits());
     }
 }

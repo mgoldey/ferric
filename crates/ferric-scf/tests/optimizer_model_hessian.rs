@@ -11,6 +11,22 @@
 //! as `internal_coord_optimize.rs` (CI reproduced the H2 anchor to 5 ulp,
 //! 1.1e-15 Ha).
 //!
+//! The pin runs each geometry's SCF on the path it was captured on: without
+//! the density-fitted pre-stage
+//! ([`ferric_scf::optimize::optimize_geometry_with_df_guess`] with `false`).
+//! It pins the OPTIMIZER; at the default SCF thresholds the evaluated energies
+//! also carry the SCF's stopping point, which any change of SCF start moves.
+//! MEASURED 2026-12-06 (`probe_scf_path_spread`, debug-assert test profile),
+//! max |E - recorded| over each trace, on the capture's SCF code: warm start
+//! off instead of on up to 2.4e-6 Ha (ethane, internals; 4.3e-7 ethane
+//! Cartesian), the same at tight SCF (density 1e-10) up to 2.0e-6; with the
+//! fitted pre-stage up to 2.2e-6. 1 vs 6 threads: identical to 7e-14. Step
+//! counts and final energies (within 3e-9 Ha) agree in every variant. So a
+//! default-threshold trajectory is reproducible only for a fixed SCF path,
+//! and the production path (pre-stage on) is checked separately by
+//! [`the_default_scf_path_reaches_the_recorded_minima`] against a bound from
+//! the optimizer's own gates.
+//!
 //! # Hypotheses
 //!
 //! Physics: a model Hessian that separates stiff stretches from soft torsions,
@@ -80,6 +96,22 @@ fn coords(tag: &str) -> CoordSystem {
 fn run(mol: &Molecule, cfg: &OptimizeConfig) -> OptimizeResult {
     let ctx = ParallelContext::default();
     optimize_geometry(&ctx, mol, "sto-3g", Operator::coulomb(), &rhf_cfg(), cfg).unwrap()
+}
+
+/// [`run`] on the SCF path the recorded trajectories were captured on (no
+/// density-fitted pre-stage; see the module doc).
+fn run_capture_path(mol: &Molecule, cfg: &OptimizeConfig) -> OptimizeResult {
+    let ctx = ParallelContext::default();
+    ferric_scf::optimize::optimize_geometry_with_df_guess(
+        &ctx,
+        mol,
+        "sto-3g",
+        Operator::coulomb(),
+        &rhf_cfg(),
+        cfg,
+        false,
+    )
+    .unwrap()
 }
 
 fn cfg(cs: CoordSystem, ih: InitialHessian, tu: TrustUpdate) -> OptimizeConfig {
@@ -235,15 +267,17 @@ const RECORDED: &[(&str, &str, usize, &[u64])] = &[
     ),
 ];
 
-/// Energies may differ from the capture box by GEMM rounding; 1e-12 Ha is six
-/// orders below `e_conv` and about 1e3 times the measured 1.1e-15 Ha spread.
-const TRACE_BAND: f64 = 1e-12;
+/// Energies may differ from the capture box by GEMM rounding, which the
+/// optimizer amplifies step by step: 1.1e-15 Ha on the capture box, 1.25e-12 Ha
+/// at ethane's evaluation 33 on a CI runner. 1e-10 Ha is four orders below
+/// `e_conv`.
+const TRACE_BAND: f64 = 1e-10;
 
 #[test]
 fn simple_hessian_and_fixed_trust_reproduce_the_recorded_trajectories() {
     let bitwise = std::env::var("FERRIC_BITWISE_ANCHOR").is_ok_and(|v| v == "1");
     for &(tag, ctag, steps, trace) in RECORDED {
-        let r = run(
+        let r = run_capture_path(
             &molecule(tag),
             &cfg(coords(ctag), InitialHessian::Simple, TrustUpdate::Fixed),
         );
@@ -271,6 +305,141 @@ fn simple_hessian_and_fixed_trust_reproduce_the_recorded_trajectories() {
             }
         }
         assert_eq!(r.energy.to_bits(), r.energy_trace.last().unwrap().to_bits());
+    }
+}
+
+/// The production SCF path (the density-fitted pre-stage at every geometry)
+/// reaches each recorded minimum. Its trajectory is not pinned (module doc:
+/// equally valid SCF paths move a default-threshold trace by up to 2.4e-6 Ha),
+/// so the bar comes from the optimizer's gates: both runs stop with
+/// `g_rms < g_rms_thresh`, so each final energy lies within
+/// `|g|^2 / (2 k_soft) <= 3N g_rms_thresh^2 / (2 k_soft)` of the minimum, and
+/// the two within twice that. `k_soft` = 3e-3 Ha/Bohr^2 is the Cartesian
+/// curvature of a bonded torsion (`MODEL_HESSIAN_FLOOR`'s docs), the softest
+/// mode here. Measured 2026-12-06: final |dE| <= 4e-10 Ha against a bar of
+/// 2.7e-4 (water) to 7.2e-4 (ethane); the bar catches a pre-stage that changed
+/// the state the SCF converges to, not SCF-threshold noise.
+#[test]
+fn the_default_scf_path_reaches_the_recorded_minima() {
+    const K_SOFT: f64 = 3e-3;
+    for &(tag, ctag, _, trace) in RECORDED {
+        let mol = molecule(tag);
+        let oc = cfg(coords(ctag), InitialHessian::Simple, TrustUpdate::Fixed);
+        let r = run(&mol, &oc);
+        assert!(r.converged, "{tag} {ctag}");
+        let three_n = 3.0 * mol.atoms.len() as f64;
+        let bar = three_n * oc.g_rms_thresh.powi(2) / K_SOFT;
+        let want = f64::from_bits(*trace.last().unwrap());
+        let de = (r.energy - want).abs();
+        eprintln!(
+            "{tag} {ctag}: final |dE| {de:.2e} Ha (bar {bar:.2e}), steps {}",
+            r.steps
+        );
+        assert!(de <= bar, "{tag} {ctag}: final |dE| {de:e} > {bar:e}");
+    }
+}
+
+/// Measurement probe (fix-geomscf, item C): how far each RECORDED trajectory
+/// moves between equally valid SCF paths at the DEFAULT SCF thresholds, on
+/// the pre-stage-off path (the capture's), against the fitted pre-stage.
+/// Prints only. `cargo test --test optimizer_model_hessian -- --ignored
+/// --nocapture probe_scf_path_spread`.
+#[test]
+#[ignore = "measurement probe; prints the spreads"]
+fn probe_scf_path_spread() {
+    use ferric_scf::optimize::optimize_geometry_with_df_guess;
+    let ctx = ParallelContext::default();
+    let tight = RhfConfig::default()
+        .with_energy_conv(1e-12)
+        .with_density_conv(1e-10);
+    let pool1 = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    for &(tag, ctag, steps, trace) in RECORDED {
+        let mol = molecule(tag);
+        let base = cfg(coords(ctag), InitialHessian::Simple, TrustUpdate::Fixed);
+        let cold = OptimizeConfig {
+            scf_warm_start: false,
+            ..base.clone()
+        };
+        let go = |scf: &RhfConfig, oc: &OptimizeConfig, df: bool| {
+            optimize_geometry_with_df_guess(&ctx, &mol, "sto-3g", Operator::coulomb(), scf, oc, df)
+                .unwrap()
+        };
+        let variants: Vec<(&str, OptimizeResult)> = vec![
+            ("off warm", go(&rhf_cfg(), &base, false)),
+            ("off cold", go(&rhf_cfg(), &cold, false)),
+            (
+                "off warm 1thr",
+                pool1.install(|| go(&rhf_cfg(), &base, false)),
+            ),
+            ("on warm", go(&rhf_cfg(), &base, true)),
+            ("on cold", go(&rhf_cfg(), &cold, true)),
+            ("off warm tight", go(&tight, &base, false)),
+            ("on warm tight", go(&tight, &base, true)),
+        ];
+        let rec: Vec<f64> = trace.iter().map(|&b| f64::from_bits(b)).collect();
+        for (name, r) in &variants {
+            let n = r.energy_trace.len().min(rec.len());
+            let de = (0..n).fold(0.0f64, |m, k| m.max((r.energy_trace[k] - rec[k]).abs()));
+            let dfin = r.energy - rec[rec.len() - 1];
+            println!(
+                "PROBE {tag} {ctag} {name:>15}: steps {} (rec {steps}) evals {} (rec {}) \
+                 max|dE| vs rec {de:.3e} final dE {dfin:+.3e}",
+                r.steps,
+                r.energy_trace.len(),
+                rec.len()
+            );
+        }
+    }
+}
+
+/// Timing probe (fix-geomscf, item G): the same optimization with and
+/// without the fitted pre-stage, interleaved in one release binary. Env:
+/// `PROBE_XYZ` (path), `PROBE_BASIS`, `PROBE_XC` (empty = RHF),
+/// `PROBE_DF_J_AUX` (empty = exact J), `PROBE_STEPS`, `PROBE_ORDER` (e.g.
+/// "10" = on then off). Run with `FERRIC_TIMING=1`: the stage timers
+/// `opt-step:scf` and `scf:df-pre-stage` print per evaluation, the warm-start
+/// summary the exact/fitted iterations, and this the trace and the wall time.
+#[test]
+#[ignore = "timing probe; needs PROBE_* env"]
+fn probe_pre_stage_timing() {
+    use ferric_scf::optimize::optimize_geometry_with_df_guess;
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    let mol = Molecule::load_xyz(&var("PROBE_XYZ")).unwrap();
+    let mut scf = RhfConfig::default();
+    if !var("PROBE_XC").is_empty() {
+        scf = scf.with_xc(var("PROBE_XC"));
+    }
+    if !var("PROBE_DF_J_AUX").is_empty() {
+        scf = scf.with_df_j_aux(var("PROBE_DF_J_AUX"));
+    }
+    let oc = OptimizeConfig {
+        max_steps: var("PROBE_STEPS").parse().unwrap(),
+        ..Default::default()
+    };
+    let ctx = ParallelContext::default();
+    for c in var("PROBE_ORDER").chars() {
+        let on = c == '1';
+        println!("PROBE-RUN pre_stage={on}");
+        let t = std::time::Instant::now();
+        let r = optimize_geometry_with_df_guess(
+            &ctx,
+            &mol,
+            &var("PROBE_BASIS"),
+            Operator::coulomb(),
+            &scf,
+            &oc,
+            on,
+        )
+        .unwrap();
+        println!(
+            "PROBE-END pre_stage={on} wall {:.1} s steps {} trace {:?}",
+            t.elapsed().as_secs_f64(),
+            r.steps,
+            r.energy_trace
+        );
     }
 }
 

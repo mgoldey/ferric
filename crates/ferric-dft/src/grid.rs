@@ -45,24 +45,7 @@ const PAR_WORK_THRESHOLD: usize = 2_000;
 /// from an empty budget — the composition failure the `MemoryPlan` type was
 /// introduced to fix.
 pub(crate) fn grid_response_plan(npts: usize, natoms: usize) -> MemoryPlan {
-    let mut plan = MemoryPlan::resolve(None, "DFT grid + Becke weight response");
-    // `pre`: the (home atom, xyz, w_r·w_l) staging vector, dropped once the
-    // grid is built — but live *alongside* grid and weight1 while `unzip`
-    // runs, so it is not a transient in the peak-forming sense.
-    plan.reserve_sized(
-        "grid staging (home, xyz, w)",
-        npts,
-        std::mem::size_of::<(usize, [f64; 3], f64)>(),
-        Lifetime::Resident,
-        1,
-    );
-    plan.reserve_sized(
-        "grid points",
-        npts,
-        std::mem::size_of::<GridPoint>(),
-        Lifetime::Resident,
-        1,
-    );
+    let mut plan = response_grid_plan(npts, natoms);
     // The payload: weight1[g][b][α], npts · natoms · 3 f64.
     plan.reserve(
         "weight1 dw/dR [point][atom][xyz]",
@@ -81,11 +64,56 @@ pub(crate) fn grid_response_plan(npts: usize, natoms: usize) -> MemoryPlan {
     plan
 }
 
+/// Everything [`build_response_grid`] holds: the staging list, the grid points,
+/// each point's radial-angular factor and the Becke pair table. No `weight1`:
+/// its rows are formed per point by [`ResponseGrid::weight1_row`].
+pub(crate) fn response_grid_plan(npts: usize, natoms: usize) -> MemoryPlan {
+    let mut plan = MemoryPlan::resolve(None, "DFT grid + Becke weight response");
+    // `pre`: the (home atom, xyz, w_r·w_l) staging vector, dropped once the
+    // grid is built — but live *alongside* the grid while it is collected, so
+    // it is not a transient in the peak-forming sense.
+    plan.reserve_sized(
+        "grid staging (home, xyz, w)",
+        npts,
+        std::mem::size_of::<(usize, [f64; 3], f64)>(),
+        Lifetime::Resident,
+        1,
+    );
+    plan.reserve_sized(
+        "grid points",
+        npts,
+        std::mem::size_of::<GridPoint>(),
+        Lifetime::Resident,
+        1,
+    );
+    plan.reserve(
+        "grid radial-angular factors w_r·w_l",
+        npts,
+        Lifetime::Resident,
+    );
+    plan.reserve(
+        "Becke pair table (R_AB, 1/R_AB, a_AB, R_A - R_B)",
+        natoms.saturating_mul(natoms).saturating_mul(6),
+        Lifetime::Resident,
+    );
+    plan
+}
+
 /// Bytes [`build_atomic_grid_with_response`] leaves resident for its caller
 /// (grid + `weight1`), for callers that must budget around it.
 pub(crate) fn grid_response_bytes(npts: usize, natoms: usize) -> usize {
-    grid_response_plan(npts, natoms)
-        .reservations()
+    resident_after_build(&grid_response_plan(npts, natoms))
+}
+
+/// Bytes [`build_response_grid`] leaves resident for its caller (grid points,
+/// their radial-angular factors and the Becke pair table).
+pub(crate) fn response_grid_bytes(npts: usize, natoms: usize) -> usize {
+    resident_after_build(&response_grid_plan(npts, natoms))
+}
+
+/// A response plan's reservations without the staging list the builder drops.
+fn resident_after_build(plan: &MemoryPlan) -> usize {
+    plan.reservations()
         .iter()
         .filter(|r| r.label != "grid staging (home, xyz, w)")
         .map(|r| r.bytes())
@@ -166,8 +194,9 @@ pub struct AtomicGridConfig {
     ///
     /// Which points go: (a) the innermost radial shells, where `w_r ∝ r² dr`
     /// is tiny, and (b) points deep inside another atom's Becke cell, where the
-    /// home atom's partition weight underflows towards zero. (b) is most of a
-    /// large molecule's grid, so the fraction dropped grows with molecule size.
+    /// home atom's partition weight underflows towards zero. Measured on the
+    /// production grid: 9.9% of the staged points of C12H26, 11.0% of C32H66,
+    /// 12.8% of (H2O)36 (`count_home_first_skips` in `becke.rs`).
     /// A dropped point contributes `|w_g · f(r_g)| < cut · |f(r_g)|` to every
     /// quadrature, so at `1e-14` the change in any integral is far below the
     /// grid's own quadrature error.
@@ -383,7 +412,10 @@ fn weigh_points(mol: &Molecule, pre: &[(usize, [f64; 3], f64)]) -> Vec<GridPoint
 /// the pruned grid's points in [`build_atomic_grid_pruned`]'s order (the same
 /// per-atom radial counts and per-shell Lebedev orders); each point still
 /// rides its home atom, so the moving-grid Hessian applies as is.
-fn uncut_quadrature_points(mol: &Molecule, cfg: &AtomicGridConfig) -> Vec<(usize, [f64; 3], f64)> {
+pub(crate) fn uncut_quadrature_points(
+    mol: &Molecule,
+    cfg: &AtomicGridConfig,
+) -> Vec<(usize, [f64; 3], f64)> {
     if cfg.prune.is_none() {
         return flat_quadrature_points(mol, cfg);
     }
@@ -781,14 +813,11 @@ fn count_points_surviving_cut(
 /// [`MemoryPlan`] below is that check; it runs before `pre` (the first big
 /// allocation) is filled, so nothing large is resident when it fires.
 ///
-/// Follow-up, deliberately *not* done here: `weight1` is a
-/// `Vec<Vec<[f64; 3]>>`, i.e. one heap allocation **per grid point** (the
-/// `Vec::with_capacity(natoms)` in the per-point closure below). That is 500k
-/// separate allocations and 24 bytes of header each on the 50-atom case, and a
-/// flat `Array3<f64>` of `(npts, natoms, 3)` would remove both. Changing the
-/// layout would change the access pattern of every consumer in `gradient.rs`
-/// and is out of scope for a memory-accounting fix, so the plan below simply
-/// counts the headers as the real cost they are.
+/// `weight1` is a `Vec<Vec<[f64; 3]>>`, one heap allocation per grid point,
+/// and the plan counts the headers as the real cost they are. The production
+/// KS gradient does not call this: it holds a `ResponseGrid` and forms each
+/// batch's rows when the batch runs, so no `weight1` is resident there. This
+/// whole-grid form serves the COSX gradient and the dense reference paths.
 pub fn build_atomic_grid_with_response(
     mol: &Molecule,
     cfg: &AtomicGridConfig,
@@ -823,64 +852,135 @@ pub fn build_atomic_grid_with_response_pruned(
     cfg: &AtomicGridConfig,
 ) -> Result<(Vec<GridPoint>, Vec<Vec<[f64; 3]>>), FerricError> {
     let natoms = mol.atoms.len();
-    let cut = weight_cut_threshold(cfg)?;
-    // Exact without a cutoff; with one, an upper bound (the staging list `pre`
+    weight_cut_threshold(cfg)?;
+    // Exact without a cutoff; with one, an upper bound (the staging list
     // really is this long, and the cut grid and `weight1` are no longer).
     let npts = uncut_point_count(mol, cfg, cfg.prune)?;
     grid_response_plan(npts, natoms).check()?;
+    let rg = build_response_grid_unchecked(mol, cfg, npts)?;
+    // Each row is a function of its own point only, collected in order: the
+    // same bits however the points are split over threads.
+    let row = |s: &mut ResponseRowScratch, g: usize| {
+        let mut out = vec![[0.0; 3]; natoms];
+        rg.weight1_row(g, s, &mut out);
+        out
+    };
+    let n = rg.points.len();
+    let weight1: Vec<Vec<[f64; 3]>> = if n >= PAR_WORK_THRESHOLD {
+        (0..n)
+            .into_par_iter()
+            .map_init(|| rg.row_scratch(), row)
+            .collect()
+    } else {
+        let mut s = rg.row_scratch();
+        (0..n).map(|g| row(&mut s, g)).collect()
+    };
+    Ok((rg.points, weight1))
+}
 
-    let pre = response_staging(mol, cfg, npts)?;
+/// The KS gradient's grid without a stored `weight1`: the points (and weights)
+/// of [`build_atomic_grid_with_response_pruned`] — the energy grid
+/// [`build_atomic_grid_pruned`]`(mol, cfg, cfg.prune)`, bit for bit — plus each
+/// point's radial-angular factor `w_r · w_l` and the Becke pair table, so that
+/// any point's `weight1` row can be formed when it is needed
+/// ([`ResponseGrid::weight1_row`], the same bits as the stored row). Holding
+/// `npts · natoms · 3` f64 of `weight1` is what this avoids (~0.9 GB on the
+/// 98-atom C32H66 production grid).
+pub(crate) struct ResponseGrid {
+    /// The grid points, in the energy grid's order.
+    pub(crate) points: Vec<GridPoint>,
+    /// `w_r · w_l` of each point (`points[g].weight` is this times the home
+    /// atom's Becke weight).
+    scale: Vec<f64>,
+    table: BeckeTable,
+}
 
-    // Per-point work is O(natoms²) and independent across points — same
-    // order-preserving parallel map as build_atomic_grid (bit-identical to the
-    // serial loop; no reduction). Both Becke pieces go through one
-    // `BeckeTable` (pair geometry hoisted out of the per-point work) with
-    // per-thread scratch, and each returns the bits of the per-point function
-    // it replaced: `weight` those of `becke_weights_all(mol, xyz)[home]`,
-    // `home_weight_grad` those of `becke_weights_and_grad(mol, xyz).1[home]`
-    // (`home_weight_grad_is_becke_weights_and_grad_bit_for_bit`). That was
-    // ~2·natoms heap allocations and a full natoms² `dw` per point, measured at
-    // ~1 s of a 1.8 s XC gradient on sulfamethoxazole (28 atoms). On top of that,
-    // `home_weight_grad` skips the cells that are exactly zero at the point (no
-    // bits change; see its doc) and keeps no natoms² derivative matrix. The kernel
-    // alone (one thread, not this whole stage or the gradient) measured 4.5x
-    // faster on the C32H66 production grid and 2.4x on a 108-atom water cluster
-    // (`time_screened_home_weight_grad`).
-    //
-    // `None` = dropped by the weight cutoff (never, when `cut` is `None`).
-    let table = BeckeTable::new_for_grad(mol);
-    let build_point = |sc: &mut (BeckeScratch, BeckeGradScratch, Vec<[f64; 3]>),
-                       &(a_idx, xyz, scale): &(usize, [f64; 3], f64)|
-     -> Option<(GridPoint, Vec<[f64; 3]>)> {
-        // The weight VALUE is the energy grids' `becke_weights_all` value, so
-        // this grid is the energy grid bit for bit (`becke_weights_and_grad`'s
-        // own value differs by ulps), and the cutoff decision below is the
-        // energy builders' decision.
-        let weight = scale * table.weight(xyz, a_idx, &mut sc.0);
-        if let Some(cut) = cut {
-            if !survives_weight_cut(weight, cut) {
-                return None;
-            }
+/// Per-thread work space of [`ResponseGrid::weight1_row`].
+pub(crate) struct ResponseRowScratch {
+    grad: BeckeGradScratch,
+    dw_home: Vec<[f64; 3]>,
+}
+
+impl ResponseGrid {
+    /// Work space for [`Self::weight1_row`].
+    pub(crate) fn row_scratch(&self) -> ResponseRowScratch {
+        ResponseRowScratch {
+            grad: self.table.grad_scratch(),
+            dw_home: vec![[0.0; 3]; self.natoms()],
         }
-        table.home_weight_grad(xyz, a_idx, &mut sc.1, &mut sc.2);
-        let gp = GridPoint {
-            xyz,
-            weight,
-            home_atom: a_idx,
-        };
-        let row = home_weight_row(&sc.2, a_idx, natoms, scale);
-        Some((gp, row))
-    };
-    let init = || {
-        (
-            table.scratch(),
-            table.grad_scratch(),
-            vec![[0.0; 3]; natoms],
-        )
-    };
+    }
 
-    let (grid, weight1) = map_response_points(&pre, cut.is_some(), init, build_point);
-    Ok((grid, weight1))
+    pub(crate) fn natoms(&self) -> usize {
+        self.table.natoms()
+    }
+
+    /// Row `g` of [`build_atomic_grid_with_response_pruned`]'s `weight1`, bit
+    /// for bit, into `out` (length `natoms`).
+    pub(crate) fn weight1_row(&self, g: usize, s: &mut ResponseRowScratch, out: &mut [[f64; 3]]) {
+        let p = &self.points[g];
+        self.table
+            .home_weight_grad(p.xyz, p.home_atom, &mut s.grad, &mut s.dw_home);
+        home_weight_row(&s.dw_home, p.home_atom, self.scale[g], out);
+    }
+}
+
+/// [`ResponseGrid`] for `cfg` (its points are the energy grid of
+/// [`build_atomic_grid_pruned`]`(mol, cfg, cfg.prune)`, bit for bit), after
+/// checking [`response_grid_plan`] against the budget.
+pub(crate) fn build_response_grid(
+    mol: &Molecule,
+    cfg: &AtomicGridConfig,
+) -> Result<ResponseGrid, FerricError> {
+    weight_cut_threshold(cfg)?;
+    let npts = uncut_point_count(mol, cfg, cfg.prune)?;
+    response_grid_plan(npts, mol.atoms.len()).check()?;
+    build_response_grid_unchecked(mol, cfg, npts)
+}
+
+/// [`build_response_grid`] with the plan already checked; `npts` is the uncut
+/// point count.
+///
+/// The weight VALUE is the energy grids' `becke_weights_all` value
+/// ([`BeckeTable::weight`]), so this grid is the energy grid bit for bit
+/// (`becke_weights_and_grad`'s own value differs by ulps), and the cutoff
+/// decision is the energy builders' decision. Dropped points never pay for a
+/// weight derivative.
+fn build_response_grid_unchecked(
+    mol: &Molecule,
+    cfg: &AtomicGridConfig,
+    npts: usize,
+) -> Result<ResponseGrid, FerricError> {
+    let cut = weight_cut_threshold(cfg)?;
+    let pre = response_staging(mol, cfg, npts)?;
+    let table = BeckeTable::new_for_grad(mol);
+    let weigh = |s: &mut BeckeScratch, &(home_atom, xyz, scale): &(usize, [f64; 3], f64)| {
+        let weight = scale * table.weight(xyz, home_atom, s);
+        let keep = cut.is_none_or(|c| survives_weight_cut(weight, c));
+        keep.then_some((
+            GridPoint {
+                xyz,
+                weight,
+                home_atom,
+            },
+            scale,
+        ))
+    };
+    // Order-preserving map (rayon's `flatten_iter().unzip()` keeps the input
+    // order), so the grid does not depend on the thread count.
+    let (points, scale): (Vec<GridPoint>, Vec<f64>) = if pre.len() >= PAR_WORK_THRESHOLD {
+        pre.par_iter()
+            .map_init(|| table.scratch(), weigh)
+            .flatten_iter()
+            .unzip()
+    } else {
+        let mut s = table.scratch();
+        pre.iter().filter_map(|p| weigh(&mut s, p)).unzip()
+    };
+    Ok(ResponseGrid {
+        points,
+        scale,
+        table,
+    })
 }
 
 /// The un-partitioned points of [`build_atomic_grid_with_response_pruned`]:
@@ -923,69 +1023,27 @@ fn response_staging(
     Ok(pre)
 }
 
-/// Row `a_idx` of `weight1` for one point: the lab-fixed partition derivative
-/// of the home atom's Becke weight, plus `∇_r w` on the home row (PySCF's
-/// `weight1`), times the radial-angular Jacobian `scale`.
-fn home_weight_row(dw_home: &[[f64; 3]], a_idx: usize, natoms: usize, scale: f64) -> Vec<[f64; 3]> {
+/// Row `a_idx` of `weight1` for one point, into `row` (length `natoms`): the
+/// lab-fixed partition derivative of the home atom's Becke weight, plus `∇_r w`
+/// on the home row (PySCF's `weight1`), times the radial-angular Jacobian
+/// `scale`.
+fn home_weight_row(dw_home: &[[f64; 3]], a_idx: usize, scale: f64, row: &mut [[f64; 3]]) {
     // Lab-fixed partition derivative for the HOME atom's weight:
     // dw_home[c][k] is ∂w_becke^{a_idx}/∂R_c^k at fixed r.
     // PySCF's weight1 adds ∇_r w_becke to the home-atom row, then
     // multiplies through by the radial-angular Jacobian.
     let mut grad_r = [0.0_f64; 3]; // = -Σ_c dw_home[c]
-    for c in 0..natoms {
-        grad_r[0] -= dw_home[c][0];
-        grad_r[1] -= dw_home[c][1];
-        grad_r[2] -= dw_home[c][2];
+    for d in dw_home {
+        grad_r[0] -= d[0];
+        grad_r[1] -= d[1];
+        grad_r[2] -= d[2];
     }
-    let mut row = Vec::with_capacity(natoms);
-    for b in 0..natoms {
-        let mut entry = [
-            scale * dw_home[b][0],
-            scale * dw_home[b][1],
-            scale * dw_home[b][2],
-        ];
+    for (b, (entry, d)) in row.iter_mut().zip(dw_home).enumerate() {
+        *entry = [scale * d[0], scale * d[1], scale * d[2]];
         if b == a_idx {
             entry[0] += scale * grad_r[0];
             entry[1] += scale * grad_r[1];
             entry[2] += scale * grad_r[2];
-        }
-        row.push(entry);
-    }
-    row
-}
-
-/// Map `build_point` over the staged points in order: the indexed map when no
-/// cutoff can drop a point (the historical path), `filter_map` otherwise;
-/// parallel above [`PAR_WORK_THRESHOLD`]. rayon's `filter_map(..).unzip()`
-/// keeps the input order, like the serial one.
-fn map_response_points<S, I, F>(
-    pre: &[(usize, [f64; 3], f64)],
-    has_cut: bool,
-    init: I,
-    build_point: F,
-) -> (Vec<GridPoint>, Vec<Vec<[f64; 3]>>)
-where
-    I: Fn() -> S + Sync + Send,
-    F: Fn(&mut S, &(usize, [f64; 3], f64)) -> Option<(GridPoint, Vec<[f64; 3]>)> + Sync + Send,
-{
-    let par = pre.len() >= PAR_WORK_THRESHOLD;
-    let keep = |s: &mut S, p: &(usize, [f64; 3], f64)| {
-        build_point(s, p).expect("no weight cutoff: every point is kept")
-    };
-    match (has_cut, par) {
-        (false, true) => pre.par_iter().map_init(&init, keep).unzip(),
-        (false, false) => {
-            let mut s = init();
-            pre.iter().map(|p| keep(&mut s, p)).unzip()
-        }
-        (true, true) => pre
-            .par_iter()
-            .map_init(&init, |s, p| build_point(s, p))
-            .flatten_iter()
-            .unzip(),
-        (true, false) => {
-            let mut s = init();
-            pre.iter().filter_map(|p| build_point(&mut s, p)).unzip()
         }
     }
 }

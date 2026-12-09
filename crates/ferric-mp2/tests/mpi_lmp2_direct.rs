@@ -375,7 +375,7 @@ fn mpi_lmp2_direct_one_rank_fails_octane() {
     };
     let dog = Watchdog::arm(300, "uninjected baseline");
     let base = run().map(|_| ()).map_err(|e| e.to_string());
-    let base_ok = ctx.all_true(base.is_ok());
+    let base_ok = ctx.all_true(base.is_ok(), "test: base ok");
     dog.disarm();
     assert!(
         base_ok,
@@ -409,7 +409,7 @@ fn mpi_lmp2_direct_one_rank_fails_octane() {
         };
         // Vote before asserting, the watchdog still armed: a rank that
         // panicked here would leave its peers in the vote.
-        let all = ctx.all_true(mine);
+        let all = ctx.all_true(mine, "test: mine");
         dog.disarm();
         assert!(
             mine,
@@ -476,7 +476,10 @@ fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
     // the rounds, so the bits are guaranteed equal. Collectives first, the
     // watchdog armed, then the assertions.
     let (hi, lo) = ctx.all_reduce_extremes(st_tight.strip_exchange_rounds as f64);
-    let same = ctx.all_true(base.e_corr.to_bits() == tight.e_corr.to_bits());
+    let same = ctx.all_true(
+        base.e_corr.to_bits() == tight.e_corr.to_bits(),
+        "test: same bits",
+    );
     dog.disarm();
     assert_eq!(
         base.e_corr.to_bits(),
@@ -573,10 +576,10 @@ fn mpi_lmp2_direct_exchange_floor_over_scratch_octane() {
         },
     );
     // Collectives first, the watchdog armed, then the assertions.
-    let all_base = ctx.all_true(base.is_ok());
-    let all_refused = ctx.all_true(refused);
-    let all_tiny_ok = ctx.all_true(tiny.is_ok());
-    let all_gated = ctx.all_true(gated.is_ok());
+    let all_base = ctx.all_true(base.is_ok(), "test: base ok");
+    let all_refused = ctx.all_true(refused, "test: refused");
+    let all_tiny_ok = ctx.all_true(tiny.is_ok(), "test: tiny ok");
+    let all_gated = ctx.all_true(gated.is_ok(), "test: gated ok");
     dog.disarm();
     assert!(
         all_base,

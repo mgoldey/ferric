@@ -6,8 +6,9 @@ The force asks how the energy changes when one atom moves. The stress asks
 how it changes when the whole cell is deformed: the lattice vectors and the
 atoms are strained together, with fractional coordinates and Miller indices
 fixed. It is the quantity a lattice optimizer would follow, and its trace
-gives the pressure. ferric computes it analytically. There is no lattice
-relaxation driver: the stress is reported, not used.
+gives the pressure. ferric computes it analytically. The CLI uses it to relax
+the lattice (section @sec:stress-lattice-relaxation); Python returns it and the
+optimizer around it is the caller's.
 
 A strain touches every term of the periodic energy in one of three ways:
 through the volume $\Omega$, through $G^2$ in a reciprocal kernel, or through
@@ -31,7 +32,8 @@ section @sec:forces.
 | Gamma assembly | `ferric-pbc/src/stress.rs::gamma_rhf_stress` and siblings |
 | $k$-point assembly | `ferric-pbc/src/kstress.rs::kpoint_rhf_stress` and siblings |
 | Python | `with_stress=True` on the SCF entry points |
-| CLI | `[cell] stress = true`, which requires `kmesh` |
+| CLI | `[cell] stress = true`, at the Gamma point or with `kmesh` |
+| Lattice relaxation | `[optimize] cell`, `ferric-pbc/src/cellopt.rs::CellCoords` |
 
 ## What a strain moves {#stress-strain-moves}
 
@@ -326,7 +328,7 @@ only, and recorded as gaps in `testdata/derivations/registry.json`.
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `with_stress=` (Python) | `True`, `False` | `False` | Gamma point or mesh |
-| `[cell] stress` (CLI) | `true`, `false` | `false` | prints the stress; requires `kmesh` |
+| `[cell] stress` (CLI) | `true`, `false` | `false` | prints the stress; Gamma point or `kmesh` |
 
 ## Numerical anchors {#stress-numerical-anchors}
 
@@ -355,11 +357,137 @@ $k$-point, open-shell, hybrid and meta-GGA stresses are tested in
 `crates/ferric-pbc/tests/pbc_kstress.rs` and the `validation_*stress*.rs`
 files of `crates/ferric-pbc/tests/`.
 
+## Lattice relaxation {#stress-lattice-relaxation}
+
+The stress is the gradient a lattice optimizer follows. This section derives
+the variable-cell gradient the CLI optimizer uses (`[optimize] cell = "full"`
+or `"isotropic"`), and says what is held fixed so that the energy the stress
+differentiates is a smooth surface.
+
+**Coordinates.** Take the initial lattice $A_0$ (rows $\mathbf a^0_i$) as the
+reference and deform it by $F = 1 + e$ with $e$ symmetric. A symmetric strain
+has six degrees of freedom and no rigid rotation, which the energy cannot see.
+The lattice rows and the atoms are
+
+$$ \mathbf a_i = F\mathbf a^0_i,\qquad \mathbf r_A = F\tilde{\mathbf r}_A , $$
+
+so $\tilde{\mathbf r}$ is the reference-frame position and the fractional
+coordinates are those of $\tilde{\mathbf r}$ in $A_0$. The optimizer vector is
+$x = [\tilde{\mathbf r}, x_\text{cell}]$ with $x_\text{cell}$ the strain times
+$L = \Omega_0^{1/3}$ (diagonal $Le_{aa}$, off-diagonal $\sqrt2\,Le_{ab}$, so the
+Frobenius norm of $e$ is the Euclidean norm of the degrees of freedom). A cell
+coordinate is then a length: a trust radius or a gradient threshold means the
+same displacement or force for an atom and for the cell.
+
+**Gradient.** At the current $F$ a change $dF$ acts as the strain
+$\varepsilon = dF\,F^{-1}$ (the lattice $(1 + \varepsilon)F\mathbf a^0_i =
+(F + dF)\mathbf a^0_i$, the atoms likewise at fixed $\tilde{\mathbf r}$: the
+fractional coordinates stay fixed, which is what the stress differentiates). With
+$dE/d\varepsilon_{ab} = \Omega\sigma_{ab}$,
+
+$$ dE = \Omega\sum_{ab}\sigma_{ab}(dF\,F^{-1})_{ab}
+ \quad\Rightarrow\quad \frac{dE}{dF} = \Omega\,\sigma F^{-\mathsf T}. $$
+
+With an external pressure $P$ the quantity minimized is the enthalpy
+$H = E + P\Omega$, $\Omega = \Omega_0\det F$, and $d\Omega/dF = \Omega F^{-\mathsf T}$:
+
+$$ \frac{dH}{dF} = \Omega\,(\sigma + P\,\mathbb 1)F^{-\mathsf T},\qquad
+   \frac{dH}{d\tilde{\mathbf r}} = F^{\mathsf T}\frac{dE}{d\mathbf r}. $$
+
+The second is the chain rule of $\mathbf r = F\tilde{\mathbf r}$: the force is in
+the deformed frame. $F^{-\mathsf T}$ and $F^{\mathsf T}$ are invertible, so the
+full-cell stationary point is $\operatorname{sym}\sigma = -P\mathbb 1$ and $dE/d\mathbf r = 0$ whatever $F$ is;
+they set the metric of the path, and the tests below show the optimizer's
+gradient is the true gradient of $H$, not only that it vanishes in the right
+place. A symmetric $e$ sends the matrix $G = dH/dF$ onto the degrees of
+freedom as $G_{aa}$ and $G_{ab} + G_{ba}$ ($a<b$), then divides by $L$ (and by
+$\sqrt2$ for the off-diagonals). The isotropic mode, $F = (1 + e)\mathbb 1$, has
+one degree of freedom with the trace
+
+$$ \frac{dH}{de} = \sum_a \frac{dH}{dF_{aa}} = \frac{\Omega\,\operatorname{tr}(\sigma + P\mathbb 1)}{1 + e}, $$
+
+because $F^{-\mathsf T} = \mathbb 1/(1 + e)$. Its stationary point is only the
+pressure, $\operatorname{tr}\sigma/3 = -P$: a fixed shape cannot relieve
+deviatoric stress, so an isotropic relaxation does not establish
+$\sigma = -P\mathbb 1$ (at 20 GPa, $\sigma = \operatorname{diag}(-19, -20, -21)$ GPa
+is converged).
+
+**One SCF per step.** The force and the stress both start from the same
+retained SCF (the J/K object `KRetained`, or the Gamma `GradJk`), so a step runs
+one SCF at the deformed cell (`Cell::new` with the new lattice) and asks it for
+$E$, $dE/d\mathbf r$ and $\sigma$ together. The BFGS driver is the one atoms
+use; the stress adds one more convergence test after the energy and gradient
+tests have passed, below `stress_thresh` (GPa, default 0.1): the full mode tests
+$\max|\operatorname{sym}\sigma + P\mathbb 1|$, the isotropic mode
+$|\operatorname{tr}\sigma/3 + P|$ (each mode tests the residual it can drive
+to zero).
+
+**Smoothness.** The surface the stress differentiates is the energy at FROZEN
+index sets (section @sec:stress-assembling-electronic-stress). A cell
+optimization builds a new cell at every step, so it also needs the energy of one
+fixed-numerical-model family. Everything the setup sizes from the cell is held
+at the initial cell: the nuclear-attraction split $\omega$ (it was a function of
+the cell volume), the RS-GDF $\omega$ (including `"auto"`, resolved once), the
+basis and the aux basis (placed on the atoms), the XC grid settings, and the
+$k$ mesh, which is defined in fractional coordinates and so follows the cell. What the
+library selects by distance at each deformed cell is the image lists and
+$\mathbf G$ spheres of the lattice sums, at precision targets of $10^{-8}$ to
+$10^{-14}$, and the Ewald parameter of $E_{nn}$. Re-selecting a G vector at the
+cutoff steps the energy by an amount of the order of that target
+(section @sec:stress-assembling-electronic-stress), which is far below the
+optimizer's energy test ($10^{-6}$ Hartree) and the finite-difference noise the
+stress is checked against; `crates/ferric-cli/tests/periodic_cell_relax.rs`
+`energy_along_a_strain_path_has_no_step` measures it along a strain path at the
+step sizes the optimizer takes, and shows the analytic stress is the slope of
+that same surface.
+
+**What is checked.** The composite gradient is a few matrix products; its test
+is that it is the gradient of the enthalpy it claims to be. In
+`crates/ferric-pbc/tests/pbc_cellopt.rs` it equals central finite differences
+of a smooth analytic pair-potential crystal with a known virial stress, on a
+triclinic cell at strains of 15 %, with $P\ne0$, in both modes, and each of four
+deliberate defects (the sign of $\sigma$, $F^{-\mathsf T}$ dropped, the pressure
+term dropped, the atom gradient not mapped by $F^{\mathsf T}$) misses it by more
+than $10^{-4}$. Through the CLI, `periodic_cell_relax.rs` repeats it with
+ferric's own energies: finite differences of single-point `task = "energy"`
+runs at deformed cells against the gradient the optimizer followed, then the
+stationarity of a relaxed cell, and the same defects through the binary.
+
+**Initial Hessian.** BFGS starts from an inverse Hessian. An atom coordinate
+gets 1 (as the fixed-lattice optimizer). A cell coordinate $x = Le$ has the
+curvature $d^2H/dx^2 = \Omega_0 C/L^2 = CL$ for an elastic constant $C$, so it
+gets the Newton value $1/(CL)$ with an assumed $C = 100$ GPa, the order of the bulk
+modulus of an ionic or covalent solid. With the identity a solid would start
+two orders of magnitude too stiff and creep: measured on a He crystal at 20 GPa
+(a soft case, $C$ of order 20 GPa), the identity left the stress residual at
+0.2 GPa after 60 steps. A softer crystal still takes more steps while BFGS learns
+it.
+
+**Limits.** The initial cell Hessian assumes a stiffness (above), and a soft shear
+mode can leave `stress_thresh` unmet for many steps after the gradient thresholds
+are. In the small cells tried here, Gamma-point relaxations of molecular
+crystals (H$_2$, LiH) found no minimum: one $k$ point of a small cell samples
+only the band bottom, which lowered the energy at every volume. A large enough
+supercell folds the primitive cell's $k$ points onto $\Gamma$, so this is a
+statement about sampling, not about the Gamma point: check $k$-point (or
+supercell) convergence of the relaxed cell. Atoms cannot be frozen while the cell moves. There is no Python
+driver: `with_stress=True` is the stress.
+
 ## Limits {#stress-limits}
 
-- No lattice-vector relaxation.
-- Gamma-point stress is Python-only; the CLI `stress = true` requires
-  `kmesh`.
+- The CLI Gamma-point stress runs the same library entries as Python
+  `with_stress=True` and the same gates. The Gamma ROHF and ROKS stress on
+  RS-GDF J/K has no native entry; it is the 1x1x1 $k$-point stress on the SCF's
+  own fit for every functional (plain ROHF, LDA / GGA / global-hybrid ROKS, the
+  range-separated and the SCAN / r2SCAN / TPSS ROKS), which rebuilds the fit
+  from the SCF's aux basis and config, refuses an SCF whose J is not that fit
+  and charges the fit to the budget. It refuses, by name and keeping the
+  library's wording, the closed-shell M06-2X / r2SCAN0 stress (they are
+  energies only; the SCAN0 / TPSSh stress runs on every spin and either J/K,
+  and LC-TMLYP's closed shell on either J/K and open shell on the dense-AFT
+  J/K), and any open-shell Gamma meta-GGA but SCAN / r2SCAN / TPSS, SCAN0 /
+  TPSSh and LC-TMLYP (open-shell and closed-shell SCAN / r2SCAN / TPSS run on
+  either J/K).
 - VV10 is refused. Per-functional support is listed in the `stress` row of
   the `[cell]` table in `site/src/reference/input.md`.
 - The XC, ECP and RS-GDF strain terms are not derived on this page.

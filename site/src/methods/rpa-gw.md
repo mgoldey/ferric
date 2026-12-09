@@ -186,6 +186,93 @@ stays about 8× faster from C4 to C16 (C16: 165.7 s local at
 `eps = 1e-4` against about 21 s PDEP), and both grow at the same rate in that
 range. **No speedup over PDEP is claimed for local dRPA.**
 
+## RPA with exchange
+
+**What it is.** `ferric_rpa::run_rpa_variants` evaluates seven RPA
+correlation energies on one SCF reference: dRPA, SOSEX, RPAx-I, RPAx-II,
+RPAX2 and the Szabo–Ostlund variants SO1 and SO2. Every one is a choice of
+the kernel that fixes the ring amplitudes and of the interaction they are
+contracted with (Ángyán et al. 2011; Toulouse et al. 2011):
+
+| Variant | Ring amplitudes from | Energy |
+|---|---|---|
+| dRPA | direct kernel `K` | ½ tr(¹K ¹T_d) |
+| SOSEX | direct kernel | ½ tr(¹B ¹T_d), with ¹B = 2(ia\|jb) − (ib\|ja) |
+| RPAx-II | exchange kernel, singlet and triplet | ¼ tr(¹B ¹T_x) + ¾ tr(³B ³T_x) (ring CCD) |
+| SO1 | exchange kernel | ½ tr(¹B (¹T_x − ³T_x)) |
+| SO2 | exchange kernel, singlet | ½ tr(¹K ¹T_x) |
+| RPAX2 | kernel ¹B in both A and B | ½ tr(¹K ¹T) (Heßelmann 2012) |
+| RPAx-I | exchange kernel, coupling-constant integrated | ½ ∫₀¹ dα tr[(¹Q_α − 1) ¹K] |
+
+Second order, dRPA gives direct MP2 and every other variant gives MP2. A
+UHF, UKS or ROHF reference uses the spin-orbital form, where the spin-flip
+excitations enter RPAx-II; SO1 is closed shell only. It is a Rust API with no
+CLI kind or Python binding yet.
+
+**What it costs.** Each channel is a dense eigenproblem of dimension
+`no·nv` (doubled for the unrestricted spin-conserving block), O(N⁶) time and
+(no·nv)² memory, and the exchange blocks (ij\|ab) come from the RI factors in
+o²v²·naux. It is a reference implementation for atoms and small molecules,
+refused before it outgrows the memory budget. The production dRPA routes
+above do not carry over: the exchange kernel is not separable in the
+auxiliary basis.
+
+**Stability.** Every result lists, per channel, the smallest eigenvalues of
+A − B and A + B. A variant whose channel has a negative one (an RPA
+instability) is reported as unavailable with that reason, not as a number.
+dRPA and SOSEX share one channel with A − B = Δ and A + B = Δ + 2K, so they
+are real whenever the orbital gaps are positive. Eigenvalues within 1e-4 Eh
+of zero are zero modes of a symmetry-broken reference (the spin rotation of
+an open-shell UHF, a rotation among degenerate open-shell orbitals); the
+amplitudes are then the Ω → 0 limit, the result carries a note, and RPAx-I's
+coupling-constant integrand is singular at α = 1, so compare
+`coupling_points`.
+
+**What is validated.** dRPA equals PySCF's plasmon value on water/6-31G
+(both frozen-core settings) to 3e-10 Eh and the in-crate plasmon formula to
+1e-11; MP2 equals RI-MP2 and U-RI-MP2 to 1e-10; a spin-symmetric UHF gives
+the restricted energies; OH/cc-pVDZ U-dRPA matches PySCF U-RI-RPA. A
+brute-force spin-orbital construction checks the open-shell index maps, and
+the λ → 0 limits check the second-order terms (`tests/rpa_exchange_variants.rs`
+and the module's unit tests). Proven (narrow) for dRPA and MP2; the exchange
+variants rest on those identities and on the literature formulas, with no
+external numeric reference.
+
+**What is measured** (2026-12-07,
+`examples/rpa_variants_compare.rs`, cc-pVQZ / cc-pVQZ-RI, all electrons;
+CCSD(T) from the CLI on the same basis; exact correlation energies are the
+complete-basis nonrelativistic values of Chakravorty et al. 1993; ionization
+energies from NIST). Correlation energies in mEh:
+
+| | dRPA | SOSEX | RPAx-I | RPAx-II | RPAX2 | SO1 | SO2 | CCSD(T) | Exact |
+|---|---|---|---|---|---|---|---|---|---|
+| He | −63.4 | −31.7 | −39.0 | −48.9 | −33.4 | −46.7 | −42.5 | −41.0 | −42.0 |
+| Be | −80.8 | −41.2 | −58.6 | unstable | −44.3 | unstable | −72.7 | −67.2 | −94.3 |
+| Ne | −409.3 | −265.0 | −304.8 | −387.8 | −274.5 | −352.2 | −325.2 | −333.5 | −390.5 |
+| He⁺ | −16.9 | 0 | 0 | 0 | 0 | | 0 | 0 | 0 |
+
+dRPA keeps a one-electron self-correlation error (He⁺) that every exchange
+variant removes. The RHF of Be has a triplet instability (min eig(A + B) =
+−9.6e-3 Eh), so RPAx-II and SO1 have no energy there. First ionization
+energies in eV:
+
+| | HF | dRPA | SOSEX | RPAx-I | RPAx-II | RPAX2 | SO2 | CCSD(T) | Expt |
+|---|---|---|---|---|---|---|---|---|---|
+| He | 23.45 | 24.72 | 24.31 | 24.51 | 24.78 | 24.36 | 24.61 | 24.56 | 24.59 |
+| Be | 8.04 | 8.94 | 8.70 | 9.11 | unstable | 8.76 | 9.47 | 9.30 | 9.32 |
+| Ne | 19.66 | 21.36 | 21.07 | 21.33 | unstable | 21.13 | 22.89 | 21.49 | 21.56 |
+
+The UHF of Ne⁺ has a spin-flip eigenvalue of −1.1e-3 Eh that tightening the
+SCF does not move, so its RPAx-II is unavailable. On H2/cc-pVTZ the RHF
+triplet channel goes unstable between 1.0 and 1.5 Å, and from there only the
+direct and singlet-exchange variants have energies; every variant then
+underbinds against FCI, SO2 least (+46 mEh at 4 Å against dRPA's +94).
+
+The same run found that the exact dRPA route above, at its 48 frequency
+points, misses the plasmon value for all-electron Ne/cc-pVQZ by 1.3e-5 Eh;
+at 96 points the two agree to 1e-9. The core excitations need more points
+than the valence validation measured.
+
 ## GW
 
 The equations and conventions of this section, the BSE-TDA and the RPAx
@@ -225,10 +312,22 @@ own default; `pdep-rpa` and the other RPA energy kinds use 20),
 defaults the HOMO and LUMO stay within 10 meV of the matched settings. Every
 quasiparticle state of the default window (HOMO−2 to LUMO+2) of G0W0@PBE
 moves ≤0.06 meV between `n_quad` 40 and 100 (CH2O, NH3), and U-G0W0@UKS on
-OH and NH2 ≤0.005 meV. The analytic continuation limits states far from ε_F
-with split spectral weight: Thiele through the exact Σc(iω) is 45 meV off
-the exact real-axis root on H2O@PBE HOMO−2 and 0.3–0.5 eV on 2s-like valence
-states. When the quasiparticle equation has several roots near the solution
+OH and NH2 ≤0.005 meV. Σc is taken to the real axis by contour
+deformation with the real-frequency W (`[gw] qp_continuation = "contour"`,
+Python `qp_continuation=`, the default for every reference), which is within
+3e-9 Ha of the exact real-axis roots on every validation set, HF and KS,
+closed and open shell. The PySCF comparisons above pin the Thiele–Padé
+continuation (`"pade"`), because PySCF `gw_ac` is one. Thiele through the
+exact Σc(iω) is 45 meV off the exact real-axis root on H2O@PBE HOMO−2,
+0.3–0.5 eV on 2s-like valence states, and on KS references up to 0.24 eV
+(NH2@UKS) for states within 0.6 Ha of ε_F; `"hybrid"` (Thiele near ε_F
+unless the fit amplifies node noise by more than 1e6, contour deformation
+elsewhere) catches only 7 of the 22 such states off by more than 1 meV.
+At the default window contour deformation costs no measurable memory and
+up to 20–30 % of the run time (benzene/cc-pVDZ@PBE, 6.5–7.0 s against
+5.4–5.5 s; within the scatter on water); solving every MO costs more
+(water@PBE, 24 MOs: 3.4 s against 0.4 s) and reports the core and far
+virtual states that have no root of weight above one half as unconverged. When the quasiparticle equation has several roots near the solution
 and Newton fails (NH2 α HOMO), ferric returns the root with the largest
 spectral weight. U-evGW₀, U-evGW and U-COHSEX on a KS reference, and any
 ROKS reference, are not compared, and such runs warn.
@@ -328,6 +427,203 @@ operator is not the stationarity condition this response linearizes. A
 closed-shell molecule forced through the unrestricted route (Python
 `reference="unrestricted"`) gives the restricted singlets and triplets
 together.
+The f<sub>xc</sub> products of the unrestricted response use the screened
+spin-polarized kernel of the UKS SCF's Newton step: libxc is evaluated once
+at the reference, and grid batches on which a shell's value and gradient
+fall below the SCF screen (1e-10) skip that shell. Without the screen the
+products equal the dense kernel's to round-off; at the screen the roots move
+by less than 1e-12 Ha.
+
+**Fixed external charges.** Python `run_tddft(point_charges=,
+smeared_charges=)` takes the `(q, x, y, z)` and `(q, x, y, z, width)` tuples
+of `run_rhf`, in Bohr. The CLI reads `[external_potential]` point and
+smeared charges and the MM charges of `[qmmm]`. The charges enter the
+reference SCF's core Hamiltonian; A and B have no core-Hamiltonian term, so
+the response is unchanged and the charges act through the orbitals and
+orbital energies (`book/src/19-tddft/01-response.md#response-external-charges`).
+This gives the electrochromic shift of a chromophore in a fixed field, for
+example the partial charges of a binding pocket or a solvent snapshot. The
+charges do not respond to the excitation: there is no polarizable response
+term for them. A
+`QmmmSystem` goes in as `run_tddft(sys.qm_molecule(), ...,
+point_charges=sys.point_charges(), smeared_charges=sys.smeared_charges())`;
+its Thole sites are not included. The roots match PySCF `qmmm.mm_charge` to
+the same 2e-5 eV bar as the vacuum comparisons (see
+[validation](../reference/validation.md#anchors)).
+
+**State character.** `TddftResult.transition_dipoles` gives `<0|r|n>` per
+root (a.u., origin 0; the sign is the root's arbitrary phase) and
+`dominant_pairs` up to three `(spin, i, a, weight)` pairs per root with weight
+`X_ia² − Y_ia²` above 0.1 (`spin` is `"alpha"`/`"beta"` on an unrestricted
+reference). `run_tddft(amplitudes=True)` also keeps `x_amplitudes` and
+`y_amplitudes`. The dipoles match PySCF `td.transition_dipole()` up to sign to
+9.2e-7 a.u. on formaldehyde and NH2 / 6-31G (HF, B3LYP, CAM-B3LYP, TDA and
+Casida; `validation_tddft_character.rs`); the weights of each root sum to 1.
+
+**Transition-dipole direction does not label a state.** For an elongated
+chromophore every root is polarised along the long molecular axis, so the
+angle between a root's dipole and a reference dipole carries almost no
+information.
+Measured on the push-pull dye HBC530 in a stacked RNA cluster (B3LYP/TDA/def2-SVP,
+14 roots, against the isolated dye's bright state): every one of the 14 roots
+has `|cos θ| ≥ 0.70`, and the five largest are 1.00, 1.00, 1.00, 0.99 and
+0.98. A matcher built on `|cos θ|` alone accepts every root of such a dye.
+
+The discriminator is the dipole magnitude relative to the reference. In
+the same spectrum, as a fraction of the isolated bright state's `|μ_ref|²`,
+root 1 carries 0.693 and every other root at most 0.099. Direction is still
+worth keeping as a cheap filter, since a root polarised across the molecule
+is not the same state; the decision belongs to the magnitude.
+
+**Atom-resolved character.** `run_tddft(atom_character="mulliken")` (or
+`"lowdin"`, or a list of both) adds `TddftResult.hole_weights` and
+`particle_weights`, `(n_roots, n_atoms)` arrays in the molecule's atom order.
+Row `n` of `hole_weights` is the share of root `n`'s hole density on each atom,
+and of `particle_weights` its particle density; each row sums to 1. A caller
+asks "does root 5 sit on atoms 0 to 29?" by summing a slice, with no second
+SCF. `atom_partition` reports which analysis ran, and `None` means the run was
+not asked for one.
+
+A list of schemes comes out of one response solve. The analyses read the
+converged amplitudes, so the second one is another partition pass, not a
+second solve, and each array equals a separate single-scheme run's bit for bit
+(`validation_tddft_atom_character.rs`). Use it to compare the two partitions on
+a system where the solve is the expensive part. A repeated scheme is ignored,
+and `hole_weights` is the first scheme asked for.
+
+The weights answer a question oscillator strengths cannot. On a stacked dye and
+nucleobase cluster the roots that inherit a dye's bright state can carry a
+large share of their hole on the partner: 45.8 % for the Pepper dye HBC485
+stacked on nucleobases (B3LYP/TDA/def2-SVP), so what looks like one bright
+state is a mixed local and charge-transfer manifold. Summing `hole_weights` and
+`particle_weights` over the dye's atoms is what shows it.
+
+```python
+r = ferric.run_tddft(mol, bs, aux, functional="B3LYP", n_roots=14,
+                     atom_character=["mulliken", "lowdin"])
+mulliken = r.hole_weights_by_partition["mulliken"]
+lowdin = r.hole_weights_by_partition["lowdin"]
+```
+
+| Field | Meaning |
+|---|---|
+| `hole_weights[n, A]` | share of root `n`'s hole on atom `A`, for the first scheme asked for |
+| `particle_weights[n, A]` | share of root `n`'s particle on atom `A`, same scheme |
+| `hole_weights_by_partition` | `{scheme: hole_weights}` for every scheme asked for |
+| `particle_weights_by_partition` | `{scheme: particle_weights}` |
+| `atom_partition` | the first scheme, or `None` |
+| `atom_partitions` | every scheme in the order asked for; empty without the option |
+
+The root's hole and particle one-particle matrices are
+`T^h_ij = Σ_a (X_ia X_ja − Y_ia Y_ja)` and
+`T^p_ab = Σ_i (X_ia X_ib − Y_ia Y_ib)`, whose traces are the pair weights of
+the root; each is taken to the AO basis as `D = C T Cᵀ` and divided over the
+atoms. Both partitions are conventions and not observables: an atom owns no
+part of a molecular orbital. Mulliken (`Σ_{μ∈A} (D S)_{μμ}`) splits an
+overlap density evenly between its two centres and can give a negative weight
+to an individual atom in a diffuse basis; Löwdin
+(`Σ_{μ∈A} (S^{1/2} D S^{1/2})_{μμ}`) is less basis-set-sensitive and costs one
+`S^{1/2}`. The two sum to 1 either way, so they differ only in how they share
+out the same total. The option is opt-in because it costs the AO overlap, that
+`S^{1/2}` for Löwdin, and `O(nbasis · nmo²)` per root after the roots have
+converged. Measured on the DFHBI phenolate (27 atoms, def2-SVP, 297 basis
+functions, B3LYP/TDA, 10 roots, 4 threads): 0.018 s for Mulliken and 0.043 s
+for Löwdin, against 73 s for the run. The weights match a PySCF construction
+from the same amplitudes to 4.1e-7 per atom on formaldehyde / 6-31G and on
+formaldehyde plus ethylene 8 Å apart (dense solves 6.5e-8; the Davidson runs
+carry their looser residuals)
+(see [validation](../reference/validation.md#anchors)). Roots closer than
+10 meV are excluded from that comparison: inside a degenerate subspace the
+individual roots are an arbitrary rotation, so their per-atom character is not
+defined root by root.
+
+**Memory.** `run_tddft(memory_budget_gb=)` (CLI `[memory] budget_gb`) caps
+the response's declared allocations. A run whose plan exceeds the ceiling is
+refused with `MemoryBudgetError` and a per-term breakdown before the first
+large allocation: `build_b_tensors` declares the RI tensors and calls the gate
+before the MO-basis transform runs, so an over-large job fails in seconds
+instead of climbing until it is killed. Without the argument the ceiling is the
+resolved default (`FERRIC_MEM_BUDGET_GB`, a cgroup limit, or total RAM), which
+on a large host is no constraint at all. The budget binds the dense
+`(ia, jb)` matrices or the Davidson subspace, the RI 3-index build and the
+f_xc grid values; it does not bind the reference SCF.
+
+`TddftResult.memory_projected_peak_gb` reports what the plan declared and
+`memory_plan` the breakdown, so a launcher can size `n_workers × peak`. The
+certificate carries the same under `memory`.
+
+**That number is a lower bound on the process peak, not a prediction of it.**
+It counts the reservations the response declares and nothing else: not the
+reference SCF's residency, not the integral engine's buffers, not allocator
+overhead. MEASURED 2026-11-27, fractal3, 16 threads, B3LYP/TDA with the
+Davidson solver, peak RSS from `VmHWM`:
+
+| system | atoms | nbf | roots | declared | peak RSS | RSS / declared | wall |
+|---|---|---|---|---|---|---|---|
+| benzene / def2-SVP | 12 | 114 | 14 | 0.247 GB | 0.746 GB | 3.0 | 1.9 s |
+| DFHBI phenolate / def2-SVP | 27 | 297 | 6 | 1.829 GB | 3.537 GB | 1.9 | 15 s |
+| DFHBI phenolate / def2-SVP | 27 | 297 | 14 | 1.863 GB | 3.879 GB | 2.1 | 24 s |
+| DFHBI phenolate / def2-SVP | 27 | 297 | 28 | 1.924 GB | 4.576 GB | 2.4 | 37 s |
+| DFHBI phenolate / def2-TZVP | 27 | 612 | 14 | 6.727 GB | 10.310 GB | 1.5 | 92 s |
+| C20H42 / def2-SVP | 62 | 490 | 14 | 6.792 GB | 12.010 GB | 1.8 | 114 s |
+
+Read three things off that table.
+
+- **Size a launcher with the declared peak times 2 to 3**, not with the
+  declared peak. The ratio is 1.5 to 3.0 over this range and falls as the
+  system grows, because the fixed cost of the SCF and the integral engine is a
+  smaller share of a larger total.
+- **The root count barely moves the declared peak and does move the real
+  one.** From 6 to 28 roots the declaration grows 5 % (1.829 to 1.924 GB) while
+  peak RSS grows 29 % (3.537 to 4.576 GB): the dominant declared terms, the RI
+  tensors and the f_xc MO values on the grid, do not depend on the root count,
+  and the Davidson subspace and its per-iteration scratch are not declared
+  term by term. Budget by basis size; expect the roots to cost extra on top.
+- **Basis size is what drives it, not atom count.** 62 atoms at def2-SVP
+  (490 basis functions) and 27 atoms at def2-TZVP (612) declare 6.79 and
+  6.73 GB, within 1 % of each other. Over this range the declared peak goes
+  roughly as `nbf²·²`, so doubling the basis is a four- to five-fold cost. A
+  job sized by atom count alone will be wrong whenever the heavy-atom fraction
+  or the basis changes: a 96-atom dye-and-nucleobase cluster at def2-SVP has
+  been measured at 63.6 GB of resident memory and still climbing, where the
+  atom count alone suggests twice the 62-atom alkane above.
+
+The practical recipe: run one representative system, read
+`memory_projected_peak_gb`, multiply by 2.5, and pass that as
+`memory_budget_gb` for the series so that an outlier fails fast rather than
+taking the host down.
+
+**Implicit solvent (IEF-PCM).** Python `run_tddft(solvent="water")` (a name or a
+dielectric constant, as in `run_dft`) converges the reference SCF with the
+static-dielectric reaction field and adds the solvent polarisation induced by
+each transition density to A and B, where the Coulomb term sits
+(`book/src/19-tddft/07-pcm.md#pcm-kernel`). `pcm_solvation="nonequilibrium"`
+(default, for vertical absorption) builds that term at the optical dielectric
+`pcm_eps_optical` (n² of a named solvent; water 1.3328² = 1.776; a numeric
+`solvent` needs it); `"equilibrium"` uses the static one. TDA and Casida,
+singlets and triplets (no kernel term), RHF/RKS and UHF/UKS, HF, GGA, hybrid
+and range-separated functionals. On PySCF's cavity the roots match PySCF
+`TDSCFWithSolvent` to the 2e-5 eV bar; on ferric's own cavity the solvent
+shift matches PySCF's to 0.6 meV on formaldehyde (see
+[validation](../reference/validation.md#anchors)). Linear response only: no
+state-specific correction. The CLI refuses `[pcm]` on `tda` and `tddft`.
+
+**Screened range-separated hybrid (SRSH).** The functional name
+`SRSH-PBE(alpha=0.35, eps=37.5, omega=0.192)` (or `beta=` in place of `eps=`)
+is the PBE-based SRSH: exact exchange \\(\alpha\\) at short range and
+\\(\alpha + \beta = 1/\varepsilon\\) at long range, the HJS ωPBE semilocal
+split and PBE correlation (`book/src/19-tddft/08-srsh.md#srsh-def`). It is
+accepted wherever a functional name is resolved (`run_dft`, `run_uks`,
+`run_tddft`), and every path (SCF exact exchange, the libxc
+complement, the response exchange and f<sub>xc</sub>) reads the same three
+numbers from the name. The ε in the name screens the functional; it is
+independent of the PCM `solvent=` and `pcm_eps_optical=`, so SRSH in PCM sets
+both. On formaldehyde, 4-formylphenolate and NH2 / 6-31G the roots match
+PySCF (the functional assembled from `RSH`, `GGA_X_PBE`, `GGA_X_HJS_PBE` and
+`GGA_C_PBE`) to at most 3.9e-7 eV in vacuum and in IEF-PCM (see
+[validation](../reference/validation.md#anchors)). A malformed name is an
+error. ω is not tuned for you: tune it (for example by the J² condition on
+ΔSCF ionization energies) and write the result into the name.
 
 Grade: Proven (narrow): water, formaldehyde and NH3 at 6-31G and
 aug-cc-pVDZ with HF, LDA, PBE and B3LYP match PySCF `TDA`/`TDDFT` to at most
@@ -443,7 +739,10 @@ hits it as shipped, so set `scissor` to about 0.3–0.4 Ha.
 
 ## Cite
 
-PDEP: Wilson, Gygi & Galli 2008. RI-RPA quadrature: Eshuis, Yarkony & Furche
+RPA with exchange: Ángyán, Liu, Toulouse & Jansen 2011 (RPAx-I, RPAx-II);
+Toulouse, Zhu, Savin, Jansen & Ángyán 2011 (SOSEX, SO1, SO2); Heßelmann
+2012 (RPAX2); Szabo & Ostlund 1977; atomic correlation energies:
+Chakravorty et al. 1993. PDEP: Wilson, Gygi & Galli 2008. RI-RPA quadrature: Eshuis, Yarkony & Furche
 2010; minimax grids: Kaltak, Klimeš & Kresse 2014. GW: Hedin 1965; GW100:
 van Setten et al. 2015. TDDFT review: Dreuw & Head-Gordon 2005. TS:
 Tkatchenko & Scheffler 2009; MBD: Tkatchenko et al. 2012; MBD@rsSCS: Ambrosetti

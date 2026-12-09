@@ -32,6 +32,22 @@ fn in_mpi<R: Send>(py: Python<'_>, f: impl FnOnce() -> R + Send) -> R {
     })
 }
 
+/// The stage tag of `MpiWorld.barrier` (`ferric_core::rank_agree`).
+///
+/// `barrier` and `all_true` are both stage-tagged votes, with DISTINCT tags:
+/// ranks whose scripts reach different ones (one rank in `barrier`, another
+/// in `all_true`) have left lockstep, and every rank raises a
+/// `ComputationError` naming a mis-paired collective, instead of each
+/// reading the other's vote as its own. The all-reduce under both completes
+/// on every rank, so the ranks are still in step after the exception and
+/// the next matching collective works. A Python vote paired with a vote
+/// inside a ferric call fails on every rank too (the ferric side panics,
+/// raised as `PanicException`). `allreduce_sum` and `bcast` are untagged
+/// data collectives: pairing one with a vote is not detected this way.
+const BARRIER_STAGE: &str = "python: MpiWorld.barrier";
+/// The stage tag of `MpiWorld.all_true` (see [`BARRIER_STAGE`]).
+const ALL_TRUE_STAGE: &str = "python: MpiWorld.all_true";
+
 /// The MPI world of this process: `rank`, `size`, `is_root`, and the
 /// collectives a method script needs. Get it with `ferric.parallel.world()`.
 #[pyclass(name = "MpiWorld", module = "ferric")]
@@ -108,19 +124,25 @@ impl PyWorld {
         Ok(())
     }
     /// Block until every rank has arrived. A no-op at size 1.
-    fn barrier(&self, py: Python<'_>) {
+    ///
+    /// A stage-tagged vote ([`BARRIER_STAGE`]): a rank in `barrier` while
+    /// another is in `all_true` (or in a vote inside a ferric call) is a
+    /// mis-paired collective, raised as a `ComputationError` on every rank.
+    fn barrier(&self, py: Python<'_>) -> PyResult<()> {
         let ctx = self.ctx;
-        // One MIN all-reduce is a barrier: it cannot return before every
-        // rank has contributed.
-        in_mpi(py, || {
-            ctx.all_true(true);
-        });
+        // One all-reduce is a barrier: it cannot return before every rank
+        // has contributed.
+        in_mpi(py, || ctx.try_all_true(true, BARRIER_STAGE))
+            .map(|_| ())
+            .map_err(|e| crate::errors::from_core(&e))
     }
     /// `True` when `local` is true on every rank (the ranks agree on a route
-    /// before entering a collective the others might skip).
-    fn all_true(&self, py: Python<'_>, local: bool) -> bool {
+    /// before entering a collective the others might skip). A stage-tagged
+    /// vote ([`ALL_TRUE_STAGE`]), mis-paired as [`Self::barrier`] says.
+    fn all_true(&self, py: Python<'_>, local: bool) -> PyResult<bool> {
         let ctx = self.ctx;
-        in_mpi(py, || ctx.all_true(local))
+        in_mpi(py, || ctx.try_all_true(local, ALL_TRUE_STAGE))
+            .map_err(|e| crate::errors::from_core(&e))
     }
     /// The contiguous band `(p0, p1)` of `naux` items this rank owns: the
     /// first `naux % size` ranks take one extra; bands are disjoint and cover

@@ -180,7 +180,7 @@ impl ScfJk {
     }
 
     /// This choice with the reference's shared-primitive kernel setting
-    /// `kernel` (`None`: `FERRIC_GC_KERNEL`, then `off`).
+    /// `kernel` (`None`: `FERRIC_GC_KERNEL`, then `auto`).
     pub fn with_gc_kernel(mut self, kernel: Option<crate::direct_jk::GcKernel>) -> Self {
         self.gc_kernel = kernel;
         self

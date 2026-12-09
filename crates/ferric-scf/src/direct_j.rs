@@ -65,15 +65,25 @@ impl<'a> DirectJ<'a> {
     /// generally contracted shells and the rotation is on
     /// ([`crate::direct_jk::gc_rotation`]): `D' = Tᵀ D T`, this builder's
     /// walk on the rotated basis, then `x += T X' Tᵀ`. `None`: unrotated.
+    ///
+    /// `shapes` is the caller's shape check: it and the rotation's
+    /// resolution are rank-local steps before the build's first vote, so a
+    /// failure among them is cast in that vote
+    /// ([`crate::direct_jk::gc_rotation::fail_first_vote`]) before it is
+    /// returned.
     fn build_rotated(
         &mut self,
+        shapes: Result<(), FerricError>,
         d: &Array2<f64>,
         x: &mut Array2<f64>,
     ) -> Result<Option<usize>, FerricError> {
-        let Some(r) = self.gc.resolve(self.prep, self.bounds)? else {
+        let rot = shapes
+            .and_then(|()| self.gc.resolve(self.prep, self.bounds))
+            .map_err(|e| crate::direct_jk::gc_rotation::fail_first_vote(self.ctx, e))?;
+        let Some(r) = rot else {
             return Ok(None);
         };
-        let _charge = r.charge_collective(self.ctx, 2)?;
+        let _charge = r.charge_collective(self.ctx, Ok(()), 2)?;
         let dr = r.forward(d);
         let n = dr.nrows();
         let mut xr = Array2::<f64>::zeros((n, n));
@@ -95,26 +105,34 @@ impl<'a> DirectJ<'a> {
 
 impl<'a> JBuilder for DirectJ<'a> {
     fn build(&mut self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<usize, FerricError> {
-        crate::quartet_scatter::check_nbf_shapes(
+        let shapes = crate::quartet_scatter::check_nbf_shapes(
             "DirectJ::build",
             self.prep.nbasis(),
             &[("d", d.dim()), ("j", j.dim())],
-        )?;
-        if let Some(computed) = self.build_rotated(d, j)? {
+        );
+        if let Some(computed) = self.build_rotated(shapes, d, j)? {
             return Ok(computed);
         }
-        use crate::quartet_scatter::{scatter_bra_pair, DensityScreen, JkDigest, JkMode, PairSpec};
+        use crate::quartet_scatter::{
+            build_d_max_shell_symmetrized, scatter_bra_pair, screened_canonical_bra_pairs,
+            DensityScreen, JkDigest, JkMode, PairSpec,
+        };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let nsh = self.prep.nshells();
         let dims = self.prep.shell_dims();
         let offs = self.prep.shell_offsets();
-        let max_d = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
         let thresh = self.thresh;
         let computed_quartets = AtomicUsize::new(0);
 
-        let max_q: f64 = self.bounds.q.iter().cloned().fold(0.0f64, f64::max);
-        let bra_thresh = if max_q > 0.0 { thresh / max_q } else { thresh };
+        // The shell-pair Häser-Ahlrichs screen of the combined builder
+        // (`DensityScreen::SixPair`, a valid key for J: it includes the
+        // `d12`/`d34` pairings J reads) on the symmetrized table, and the
+        // same bra-pair prefilter (`screened_canonical_bra_pairs`, which
+        // includes `max_d`; the former `thresh / max Q` omitted it and so
+        // dropped bra pairs the per-quartet screen keeps whenever
+        // `max|D| > 1`).
+        let d_max_shell = build_d_max_shell_symmetrized(self.prep, d);
+        let max_d = d_max_shell.iter().cloned().fold(0.0f64, f64::max);
         let q_table = &self.bounds.q;
         // CSB `M` table when `[scf] screening = "csb"` selected it; `None`
         // (the default) leaves the hot loop on plain Schwarz, byte-identical.
@@ -135,26 +153,24 @@ impl<'a> JBuilder for DirectJ<'a> {
         // memory; grouping ~n_pairs/1024 pairs per task amortizes ket-loop
         // load imbalance across rayon's dynamic scheduling (same structure as
         // `rhf::build_jk` / DirectJK).
-        let mut shell_pairs: Vec<(usize, usize)> = Vec::new();
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                if q_table[(s1, s2)] > bra_thresh {
-                    shell_pairs.push((s1, s2));
-                }
-            }
-        }
+        let shell_pairs = screened_canonical_bra_pairs(q_table, max_d, thresh);
         // MPI rank striping (see `ParallelContext::stripe` doc; size == 1 is a no-op).
         let shell_pairs: Vec<(usize, usize)> = self.ctx.stripe(shell_pairs);
 
         // One engine per rayon thread (see engine_pool) — avoids the per-chunk
         // libint2-ctor-mutex storm that made heavy-element bases 10×+ slower.
-        if self.pool.is_none() {
-            self.pool = Some(crate::engine_pool::EnginePool::new(
+        // Rank-local and fallible: settled in the build's first vote (the
+        // digest's) below.
+        let pool_built = match self.pool {
+            Some(_) => Ok(()),
+            None => crate::engine_pool::EnginePool::new(
                 op,
                 prep,
                 ferric_integrals::engine_pool::eri_precision(),
-            )?);
-        }
+            )
+            .map(|p| self.pool = Some(p)),
+        };
+        let digest = self.bounds.digest.mode_collective(self.ctx, pool_built)?;
         let pool = self.pool.as_ref().expect("pool initialized above");
 
         // Deterministic, memory-bounded reduction (see reduce.rs). The old rayon
@@ -174,7 +190,7 @@ impl<'a> JBuilder for DirectJ<'a> {
         let nbf = prep.nbasis();
 
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
-        let screen = DensityScreen::Global(max_d);
+        let screen = DensityScreen::SixPair(&d_max_shell);
         // Accumulate into a rank-LOCAL partial rather than straight onto `j`, so
         // the MPI reduction below acts only on this rank's contribution. `j` is
         // an ACCUMULATE-onto buffer (`grouped_deterministic_sum` adds to prior
@@ -208,7 +224,7 @@ impl<'a> JBuilder for DirectJ<'a> {
             }
             computed_quartets.fetch_add(local_count, Ordering::Relaxed);
         };
-        let mut total_j = match self.bounds.digest.mode_collective(self.ctx)? {
+        let total_j = match digest {
             JkDigest::Legacy => {
                 let mut total_j = Array2::<f64>::zeros((nbf, nbf));
                 crate::reduce::grouped_deterministic_sum(
@@ -224,16 +240,21 @@ impl<'a> JBuilder for DirectJ<'a> {
                             _ => unreachable!("DirectJ::build's legacy walk uses JkMode::JOnly"),
                         }
                     },
-                )?;
-                total_j
+                )
+                .map(|()| total_j)
             }
             JkDigest::Pair => PairSpec::j_only(nbf, dims, d)
-                .sum_groups(self.ctx, n_groups, band_bytes, None, run)?
-                .j
-                .expect("the J-only pair digest builds J"),
+                .sum_groups(self.ctx, n_groups, band_bytes, None, run)
+                .map(|o| o.j.expect("the J-only pair digest builds J")),
         };
 
-        crate::reduce::reduce_partial_across_ranks(self.ctx, &mut total_j);
+        // The build's outcome since the digest vote is settled here.
+        let total_j = crate::reduce::reduce_partial_across_ranks(
+            self.ctx,
+            total_j,
+            (nbf, nbf),
+            crate::rank_agree::stage::DIRECT_J,
+        )?;
         *j += &total_j;
 
         Ok(computed_quartets.load(Ordering::SeqCst))

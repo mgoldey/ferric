@@ -410,6 +410,7 @@ pub(crate) fn run_cdft(
     scf_ri_j_precision: Option<&str>,
 ) -> PyResult<PyCdftResult> {
     use ferric_dft::cdft::{Constraint, SpinChannel};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let value_err = |msg: String| crate::errors::input_err(msg);
     // `max_outer` is this driver's own iteration; the bare SCF spellings are
     // deprecated aliases of the `scf_`-prefixed ones.

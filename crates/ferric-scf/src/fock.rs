@@ -72,6 +72,20 @@ pub trait KBuilder {
     fn exchange_grid_npts(&self) -> Option<usize> {
         None
     }
+
+    /// Whether the SCF may build this K from the density change ΔD on its
+    /// incremental iterations (`fock_assembly::DeltaFock`): `K(D_last) +
+    /// K(ΔD)` must reproduce `K(D)` to the builder's own integral threshold,
+    /// so the converged energy does not depend on the iteration history.
+    /// `false` by default. LinK: `true` (its screens are bounds at
+    /// `integral_thresh`). COSX: `false`, measured: its default pair and row
+    /// screens (`screen_thresh` 1e-7) drop a DIFFERENT set on ΔD than on D,
+    /// so the accumulated K is off by ~1e-6 (water/cc-pVDZ, mid-SCF), the
+    /// SCF-grid energy by up to ~3e-6 Ha, and benzene/cc-pVDZ RIJCOSX took
+    /// 16 iterations instead of 9 (`fock_assembly::delta_fock_tests`).
+    fn incremental_exact(&self) -> bool {
+        false
+    }
 }
 
 /// A density-dependent open-shell Fock term for

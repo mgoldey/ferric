@@ -18,9 +18,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
-use ferric_mp2::spinorbital::{asym_phys, build_b, transpose_b};
+use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::rimp2::active_occ;
+use ferric_mp2::spinorbital::{asym_phys, ri_b, transpose_b};
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
 use ndarray::{ArrayD, IxDyn};
@@ -235,30 +235,14 @@ pub fn ccsd(
     let _charge = plan.commit()?;
 
     // V^{-1/2} metric and AO 3-center integrals.
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
 
     // Spatial dressed RI 3-index MO blocks B^P_{pq}.
-    let b_ov = build_b(
-        &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-        &v_inv_sqrt,
-        Axis::O,
-        Axis::V,
-    );
-    let b_oo = build_b(
-        &transform_3center_oo(&eri3_ao, &c_occ),
-        &v_inv_sqrt,
-        Axis::O,
-        Axis::O,
-    );
-    let b_vv = build_b(
-        &transform_3center_vv(&eri3_ao, &c_vir),
-        &v_inv_sqrt,
-        Axis::V,
-        Axis::V,
-    );
+    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
+    let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
+    let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
     let b_vo = transpose_b(&b_ov);
+    drop(ri); // the AO tensor; every block it feeds is built
 
     // --- Build all 11 antisymmetrized spin-orbital <pq||rs> blocks ---
     // For <P Q || R S>: direct chemist (PR|QS), exchange chemist (PS|QR).

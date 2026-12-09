@@ -26,17 +26,12 @@ import threading
 import time
 from pathlib import Path
 
+from results_io import ROW, basis_path, locked_update
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BIN = ROOT / "target" / "release" / "examples" / "gw100_full"
 SRC = ROOT / "benchmarks" / "harness" / "examples" / "gw100_full.rs"
-METHODS = ["Koop", "dSCF", "dRPA", "G0W0", "COHSEX", "evGW", "evGW0", "G0W0pbe"]
-# Note: column order in the table is Koop dSCF dRPA G0W0 COHSEX evGW0 evGW G0W0pbe
-COLS = ["Koop", "dSCF", "dRPA", "G0W0", "COHSEX", "evGW0", "evGW", "G0W0pbe"]
-ROW = re.compile(
-    r"^(?P<mol>[A-Za-z0-9]+)\s+(?P<exp>[-+0-9.]+)\s+"
-    + r"\s+".join(rf"(?P<{m}>[-+0-9.]+|NaN)" for m in COLS)
-)
 NCORES = os.cpu_count() or 12
 MOL_BUDGET = float(os.environ.get("GW100_MOL_BUDGET", "3600"))
 # Genuine, non-completable failures. CCuN (copper cyanide) has NO experimental
@@ -78,25 +73,22 @@ def remaining(basis):
 
 
 def save_row(basis, mol, row):
-    p = HERE / f"results_{basis}.json"
-    d = json.loads(p.read_text())
-    d["molecules"][mol] = row
-    d["failed"] = [f for f in d.get("failed", []) if f != mol]
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(d, indent=2, sort_keys=True))
-    tmp.replace(p)
+    def mutate(d):
+        d["molecules"][mol] = row
+        d["failed"] = [f for f in d.get("failed", []) if f != mol]
+        return True
+
+    locked_update(basis_path(basis, HERE), mutate)
 
 
 def mark_failed(basis, mol):
-    p = HERE / f"results_{basis}.json"
-    d = json.loads(p.read_text())
-    if mol not in d["molecules"]:
-        fl = set(d.get("failed", []))
-        fl.add(mol)
-        d["failed"] = sorted(fl)
-        tmp = p.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(d, indent=2, sort_keys=True))
-        tmp.replace(p)
+    def mutate(d):
+        if mol in d["molecules"]:
+            return False
+        d["failed"] = sorted(set(d.get("failed", [])) | {mol})
+        return True
+
+    locked_update(basis_path(basis, HERE), mutate)
 
 
 def run_one(basis, mol):
@@ -138,7 +130,7 @@ def run_one(basis, mol):
         if m and m.group("mol") == mol:
             dd = m.groupdict()
             dd.pop("mol")
-            row = {k: (float(v) if v != "NaN" else None) for k, v in dd.items()}
+            row = {k: (None if v.lower() == "nan" else float(v)) for k, v in dd.items()}
             if row.get("G0W0") is not None:
                 save_row(basis, mol, row)
                 got = True

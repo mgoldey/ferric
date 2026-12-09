@@ -299,6 +299,7 @@ fn uks_cpks_factored_k_matches_the_density_path() {
         mol.atoms.len(),
         &[],
         &specs,
+        Fock1Budget::unconfigured(),
     )
     .unwrap();
     let h1 = [0, 1].map(|sp| frames[sp].to_mo_all(&first.f1[sp]));

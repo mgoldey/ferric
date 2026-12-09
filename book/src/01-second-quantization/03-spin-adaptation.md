@@ -215,10 +215,10 @@ opposite-spin.
 
 Section @sec:closed-shell-ri-mp2 uses (@eq:so-mp2-spin-adaptation) as its working equation and shows the inner loop,
 `pair_energy`, which evaluates one $(i,j)$ block. The loop that calls it,
-in `ferric-mp2/src/rimp2.rs::pair_partials_from_blocks`, visits
+in `ferric-mp2/src/rimp2.rs::pair_partial`, visits
 only $j \ge i$:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partials_from_blocks -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partial -->
 ```rust
 for j in i..nocc {
     // Symmetry weight: off-diagonal pairs stand in for their mirror.
@@ -260,29 +260,45 @@ and $\beta$ orbitals coincide, $E_{\alpha\alpha} + E_{\beta\beta} = E_{\mathrm{S
 and $E_{\alpha\beta} = E_{\mathrm{OS}}$.
 
 The same-spin kernel `ferric-mp2/src/u_rimp2.rs::same_spin_pair_kernel`
-is (@eq:so-ump2-blocks) term by term. This is its inner loop, from the branch that also
-stores amplitudes, with the loop headers and orbital-energy lookups
+is (@eq:so-ump2-blocks) term by term. Its energy comes from
+`ferric-mp2/src/u_rimp2.rs::same_spin_block_energy`, which visits only
+$j \ge i$ with the weights of the closed-shell loop above. This is the loop
+for one occupied $i$, with the $a, b$ loop headers and orbital-energy lookups
 removed:
 
-<!-- excerpt: ferric-mp2/src/u_rimp2.rs::same_spin_pair_kernel -->
+<!-- excerpt: ferric-mp2/src/u_rimp2.rs::same_spin_block_energy -->
 ```rust
-let g_ab = g_i[(a, j * nvir + b_idx)]; // (ia|jb)
-let g_ba = g_i[(b_idx, j * nvir + a)]; // (ib|ja)
-let k = g_ab - g_ba;                   // <ij||ab> for a same-spin pair
-let denom = eps_i + eps_j - eps_a - eps_b;   // -Delta
-let t_val = k / denom;                 // t = -<ij||ab> / Delta
-energy_i += t_val * k;
-t_i[(j, a, b_idx)] = t_val;
-// ... after the j, a, b loops:
-*energy_i_slot = 0.25 * energy_i;      // the same-spin 1/4
+for j in i..nocc {
+    let fac = if i == j { 1.0 } else { 2.0 };   // the (j, i) block equals (i, j)
+    let jcol = (j - i) * nvir;                   // g_i holds only the j >= i tail
+    // ...
+            let g_ab = g_i[(a, jcol + b_idx)]; // (ia|jb)
+            let g_ba = g_i[(b_idx, jcol + a)]; // (ib|ja)
+            let k = g_ab - g_ba;               // <ij||ab> for a same-spin pair
+            let denom = eps_i + eps_j - eps_a - eps_b;   // -Delta
+            let t_val = k / denom;             // t = -<ij||ab> / Delta
+            energy_ij += t_val * k;
+    // ...
+    energy_i += fac * energy_ij;
+}
+0.25 * energy_i                                // the same-spin 1/4
 ```
 
-The last line is the $\tfrac14$ of $E_{\alpha\alpha}$ in (@eq:so-ump2-blocks).
+The weight 2 is valid for the same reason as in the closed-shell case:
+$\langle ij\Vert ab\rangle$ and $\Delta$ are unchanged under the joint swap
+$i \leftrightarrow j$, $a \leftrightarrow b$. When the caller asks for
+amplitudes, `same_spin_pair_kernel` fills $t_{ij}^{ab}$ for $j \ge i$ from
+the same $j \ge i$ block and then writes $t_{ji}^{ba} = t_{ij}^{ab}$ by
+transposing the slabs it already holds.
 
-The opposite-spin kernel, `opposite_spin_pair_kernel`, has the same shape
+The last line of the excerpt is the $\tfrac14$ of $E_{\alpha\alpha}$ in (@eq:so-ump2-blocks).
+
+The opposite-spin kernel, `opposite_spin_pair_kernel`, has the same arithmetic
 with `k` replaced by the single integral $(ia|\bar\jmath\bar b)$ and no
 $\tfrac14$. Its $i$ and $\bar\jmath$ come from different orbital sets with
-different sizes, so the two spins carry separate `nocc` and `nvir`.
+different sizes, so the two spins carry separate `nocc` and `nvir`, and the
+loop visits every $\bar\jmath$: there is no $i \leftrightarrow \bar\jmath$
+swap to halve the work.
 
 > **Verified equation @eq:so-ump2-blocks** · unrestricted MP2 spin blocks
 >

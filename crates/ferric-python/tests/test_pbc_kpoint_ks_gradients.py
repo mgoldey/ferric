@@ -173,30 +173,45 @@ def test_rsgdf_hybrid_force_matches_fd(basis):
 
 
 def test_memory_budget_smaller_than_the_retained_objects_is_a_typed_error(basis):
-    # The retained hcore and J/K count against memory_budget_gb; a budget that
-    # covers only them leaves ~1 byte for the derivative, which must fail its
-    # ledger with a typed error instead of running unbounded (budget 0 would
-    # mean "unset"). 1e6 bytes: the energy-only run fits at that budget (it must
-    # SUCCEED, so the failure below is the derivative's, not the SCF build's);
-    # the gradient run has 1e6 minus the retained bytes left and fails on its
-    # first allocation.
-    kw = dict(jk="rsgdf", auxbasis="cc-pvdz-ri", memory_budget_gb=1e6 / 2**30)
-    assert _krks(H2_ATOMS, basis, "PBE", **kw).converged
-    with pytest.raises(
-        (ValueError, RuntimeError),
-        match=r"byte budget\) requires|of the \d+ byte budget",
-    ):
-        _krks(H2_ATOMS, basis, "PBE", with_gradient=True, **kw)
+    # The k fit, the resident XC cache and the retained hcore and J/K count
+    # against memory_budget_gb. 1e6 bytes does not hold them, and the run fails
+    # its ledger with a typed error instead of running unbounded (budget 0 would
+    # mean "unset"), for an energy and a gradient request alike. There is no
+    # budget the energy fits and the gradient does not: the derivative's widths
+    # collapse to their minimum instead of refusing, and measured here the
+    # gradient runs at the smallest budget the energy does (3 484 375 bytes).
+    rsgdf = dict(jk="rsgdf", auxbasis="cc-pvdz-ri")
+    for with_gradient in (False, True):
+        with pytest.raises(
+            (ValueError, RuntimeError),
+            match=r"byte budget\) requires|of the \d+ byte budget",
+        ):
+            _krks(
+                H2_ATOMS,
+                basis,
+                "PBE",
+                with_gradient=with_gradient,
+                memory_budget_gb=1e6 / 2**30,
+                **rsgdf,
+            )
+    kw = dict(memory_budget_gb=8e6 / 2**30, **rsgdf)
+    assert _krks(H2_ATOMS, basis, "PBE", with_gradient=True, **kw).converged
 
 
 def test_refusals_have_exact_wording(basis):
     # Stress is wired for the closed-shell KS route (test_pbc_kpoint_open_shell_and_stress.py).
     assert _krks(H2_ATOMS, basis, "PBE", with_stress=True).stress().shape == (3, 3)
-    with pytest.raises(ValueError, match="range_split"):
+    # A hybrid meta-GGA without a derivative anchor (M06-2X: a closed-shell energy
+    # only, #731) is refused by its functional gate before the split gate. The pure
+    # SCAN split and the closed-shell SCAN0 / TPSSh split are anchored (#731).
+    with pytest.raises(
+        ValueError,
+        match="M06-2X: the k-point RKS force and stress cover LDA, GGA, global-hybrid",
+    ):
         _krks(
             H2_ATOMS,
             basis,
-            "PBE",
+            "M06-2X",
             jk="rsgdf",
             auxbasis="cc-pvdz-ri",
             range_split=True,
@@ -207,36 +222,37 @@ def test_refusals_have_exact_wording(basis):
     with pytest.raises(
         ValueError,
         match=r'^run_rks_kpts: functional "MGGA_X_TPSS": .*meta-GGA.*\. k-point RKS supports '
-        r"LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals \(plus range-separated hybrids\) only$",
+        r"LDA, GGA, global-hybrid and SCAN / r2SCAN / TPSS meta-GGA functionals \(plus the SCAN0 / TPSSh "
+        r"hybrids, LC-TMLYP, range-separated hybrids and the M06-2X / r2SCAN0 energies\) only$",
     ):
         _krks(H2_ATOMS, basis, "MGGA_X_TPSS", with_gradient=True)
     # TPSS has a validated closed-shell force and stress (issue #492).
     t = _krks(H2_ATOMS, basis, "TPSS", with_gradient=True, with_stress=True)
     assert np.isfinite(t.gradient()).all() and np.isfinite(t.stress()).all()
-    # ... on the dense J only: RS-GDF is refused by name before the SCF.
-    for kw in ("with_gradient", "with_stress"):
-        with pytest.raises(
-            ValueError,
-            match=r"^run_rks_kpts: .*TPSS: the k-point TPSS force and "
-            r"stress are validated on the dense-AFT J only",
-        ):
-            _krks(
-                H2_ATOMS, basis, "TPSS", jk="rsgdf", auxbasis="cc-pvdz-ri", **{kw: True}
-            )
-    # Range-separated hybrids: the HSE06 / CAM-B3LYP force runs on either J/K
-    # (test_pbc_rsh_open_mgga_derivs.py); the force/stress allowlist is
-    # independent of the energy gate and refuses the unvalidated ones by name.
-    with pytest.raises(
-        ValueError,
-        match=r"^run_rks_kpts: with_gradient: General error: HYB_GGA_XC_WB97X: the "
-        r"range-separated hybrid force and stress are validated for HSE06 / CAM-B3LYP "
-        r"\(HYB_GGA_XC_CAM_B3LYP\) only; HYB_GGA_XC_WB97X runs as an energy$",
-    ):
-        _krks(
-            H2_ATOMS,
-            basis,
-            "HYB_GGA_XC_WB97X",
-            jk="rsgdf",
-            auxbasis="cc-pvdz-ri",
-            with_gradient=True,
-        )
+    # ... and on the RS-GDF J since #492 (singlet UKS == RKS, FD of the RS-GDF
+    # SCF energy: crates/ferric-pbc/tests/pbc_kopen_tpss.rs).
+    t = _krks(
+        H2_ATOMS,
+        basis,
+        "TPSS",
+        jk="rsgdf",
+        auxbasis="cc-pvdz-ri",
+        with_gradient=True,
+        with_stress=True,
+    )
+    assert np.isfinite(t.gradient()).all() and np.isfinite(t.stress()).all()
+    # Range-separated hybrids: the force runs on either J/K for every libxc
+    # range-separated GGA hybrid (wB97X since #492, test_pbc_kopen_functionals.py);
+    # the force/stress allowlist is independent of the energy gate and still
+    # refuses VV10 hybrids by name.
+    w = _krks(
+        H2_ATOMS,
+        basis,
+        "HYB_GGA_XC_WB97X",
+        jk="rsgdf",
+        auxbasis="cc-pvdz-ri",
+        with_gradient=True,
+    )
+    assert np.isfinite(w.gradient()).all()
+    with pytest.raises(ValueError, match="VV10"):
+        _krks(H2_ATOMS, basis, "wB97X-V", with_gradient=True)

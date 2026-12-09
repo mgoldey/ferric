@@ -1,6 +1,10 @@
 //! GW and BSE bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::reference_file::{
+    solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference, with_read_route,
+    ReferenceFile,
+};
 
 // ── GW (closed-shell: G0W0 / COHSEX / evGW0 / evGW) ──
 //
@@ -173,7 +177,31 @@ fn gw_config(
         frozen_core: pdep.frozen_core,
         memory_budget_bytes: pdep.memory_budget_bytes,
         verbose: false,
+        ..Default::default()
     }
+}
+
+/// `cfg` with the real-axis continuation keywords applied: `qp_continuation`
+/// is `"contour"` (the default), `"hybrid"` or `"pade"`; `contour_max_w_evals` caps the
+/// real-frequency W evaluations per contour-solved state.
+fn with_continuation(
+    mut cfg: ferric_gw::GwConfig,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
+) -> PyResult<ferric_gw::GwConfig> {
+    if let Some(c) = qp_continuation {
+        cfg.qp_continuation =
+            ferric_gw::QpContinuation::parse(c).map_err(crate::errors::input_err)?;
+    }
+    if let Some(n) = contour_max_w_evals {
+        if n == 0 {
+            return Err(crate::errors::input_err(
+                "contour_max_w_evals must be positive",
+            ));
+        }
+        cfg.contour_max_w_evals = n;
+    }
+    Ok(cfg)
 }
 
 /// Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
@@ -189,6 +217,12 @@ fn gw_config(
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
+/// `save_reference` / `read_reference` / `reference_file` /
+/// `read_reference_other_build`: the reference-file keywords of `run_rimp2`,
+/// on the HF reference or the KS one (v_xc is rebuilt from the read density).
+/// A KS reference the level-shift ladder converged beyond its first rung is
+/// not saved (a warning says so).
+///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_dft` with `xc`) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
@@ -200,7 +234,8 @@ fn gw_config(
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false,
+    *, qp_continuation=None, contour_max_w_evals=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_gw(
     py: Python<'_>,
@@ -228,8 +263,28 @@ pub(crate) fn run_gw(
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
     scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
 ) -> PyResult<PyGwResult> {
+    // Reject bad continuation options before any SCF runs or a reference file is written.
+    with_continuation(
+        ferric_gw::GwConfig::default(),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
+    let reference_file = ReferenceFile::new(
+        "run_gw",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
     use ferric_gw::{run_gw_on, vxc_mo::vxc_diagonal_mo_on_grids};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let gw_method = parse_gw_method(method)?;
 
@@ -247,11 +302,16 @@ pub(crate) fn run_gw(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
-    let (scf, cfg, vxc_diag) = if let Some(xc_name) = xc {
-        // KS reference through the level-shift ladder.
+    let (scf, cfg, vxc_diag, read_from) = if let Some(xc_name) = xc {
+        // KS reference through the level-shift ladder (a file stores a
+        // first-rung reference only).
         let cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
         let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, mol)?;
-        let (scf, cfg) = ks_ladder_reference(&sys, cfg, &df_guess)?;
+        let (scf, cfg, read_from) =
+            solve_ks_ladder_reference(reference_file.as_ref(), &sys, &cfg, &df_guess)?;
+        let scf = scf.into_converged().map_err(make_err)?;
+        // v_xc is rebuilt from the (fresh or read) density on the grids of
+        // the reference SCF.
         let (diag, _beta) = {
             // The grids this reference SCF ran on.
             let grids = ferric_scf::ks_gradient::KsGradGrids::from_config(&cfg);
@@ -266,14 +326,12 @@ pub(crate) fn run_gw(
             )
             .map_err(make_err)?
         };
-        (scf, cfg, Some(diag))
+        (scf, cfg, Some(diag), read_from)
     } else {
         let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, sys.mol())?;
-        let scf = sys
-            .solve_rhf_reference(&cfg, &df_guess)
-            .and_then(ScfResult::into_converged)
-            .map_err(make_err)?;
-        (scf, cfg, None)
+        let (scf, read_from) =
+            solve_rhf_reference(reference_file.as_ref(), "run_gw", &sys, &cfg, &df_guess)?;
+        (scf, cfg, None, read_from)
     };
 
     let pdep_cfg = PdepArgs {
@@ -287,15 +345,19 @@ pub(crate) fn run_gw(
         memory_budget_gb,
     }
     .config(ferric_gw::DEFAULT_N_QUAD)?;
-    let gw_cfg = gw_config(
-        gw_method,
-        qp_mos,
-        max_ev_iter,
-        ev_conv_thresh,
-        pade_npts,
-        qp_newton_damp,
-        &pdep_cfg,
-    );
+    let gw_cfg = with_continuation(
+        gw_config(
+            gw_method,
+            qp_mos,
+            max_ev_iter,
+            ev_conv_thresh,
+            pade_npts,
+            qp_newton_damp,
+            &pdep_cfg,
+        ),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
 
     // The closure borrows only Rust values (the prepared system and locals
     // built above), so nothing Python-borrowed crosses the boundary; safe to
@@ -324,7 +386,10 @@ pub(crate) fn run_gw(
         );
     }
     let certificate_data = ferric_gw::certificate::gw_certificate(
-        &reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+        &with_read_route(
+            reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+            read_from,
+        ),
         &auxbasis.inner.name,
         &pdep_cfg,
         &gw_cfg,
@@ -456,12 +521,18 @@ impl PyUGwResult {
 ///
 /// `reference`: "uhf" (default) | "rohf" (case-insensitive; unknown values
 /// are a hard `ValueError`). `method`/`xc`/`qp_mos`/... mirror `run_gw`'s
-/// kwarg shape exactly; `xc` set runs the open-shell KS-DFT ladder (UKS) and
-/// passes the per-spin v_xc diagonals to `ferric_gw::run_u_gw`, which puts
-/// Σx−vxc inside each spin channel's QP equation (same contract as `run_gw`).
+/// kwarg shape exactly; `xc` set runs the open-shell Kohn-Sham SCF (UKS, or
+/// ROKS with `reference="rohf"`) and passes the per-spin v_xc diagonals to
+/// `ferric_gw::run_u_gw`, which puts Σx−vxc inside each spin channel's QP
+/// equation (same contract as `run_gw`).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+///
+/// `save_reference` / `read_reference` / `reference_file` /
+/// `read_reference_other_build`: the reference-file keywords of `run_rimp2`
+/// on this UHF/ROHF/UKS/ROKS reference (both spin blocks stored; v_xc is
+/// rebuilt from the read density).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_uhf` / `run_rohf` (`run_uks` / `run_roks` with `xc`) solves.
@@ -475,6 +546,9 @@ impl PyUGwResult {
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
+    save_reference=None, read_reference=None, reference_file=None,
+    read_reference_other_build=false,
+    *, qp_continuation=None, contour_max_w_evals=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_gw(
@@ -503,8 +577,28 @@ pub(crate) fn run_u_gw(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
 ) -> PyResult<PyUGwResult> {
+    // Reject bad continuation options before any SCF runs or a reference file is written.
+    with_continuation(
+        ferric_gw::GwConfig::default(),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
+    let reference_file = ReferenceFile::new(
+        "run_u_gw",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
     use ferric_gw::{run_u_gw_on, vxc_mo::vxc_diagonal_mo_on_grids};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let gw_method = parse_gw_method(method)?;
     let reference = match reference.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
@@ -537,16 +631,19 @@ pub(crate) fn run_u_gw(
     if let Some(xc_name) = xc {
         cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
     }
-    let scf = if reference == "rohf" {
-        sys.solve_rohf(&cfg)
+    let spin = if reference == "rohf" {
+        ferric_scf::Spin::RestrictedOpen
     } else {
-        sys.solve_uhf(&cfg)
+        ferric_scf::Spin::Unrestricted
     };
-    let scf = scf.and_then(ScfResult::into_converged).map_err(make_err)?;
+    let (scf, read_from) = solve_open_shell_reference(reference_file.as_ref(), &sys, &cfg, spin)?;
     let vxc_diag = if let Some(xc_name) = xc {
         // The certificate's reference is the SCF as solved (a ROKS reference
         // is graded `rohf`), before the semi-canonical conversion below.
-        let ref_cert = reference_certificate(mol, &scf, &cfg, &basis_set.inner);
+        let ref_cert = with_read_route(
+            reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+            read_from,
+        );
         // ROKS -> semi-canonical per-spin orbitals (what run_u_gw uses
         // internally), so v_xc is diagonalized in the QP equation's own basis;
         // UKS is unchanged.
@@ -569,7 +666,10 @@ pub(crate) fn run_u_gw(
         };
         (scf, Some((diag_a, diag_b)), ref_cert)
     } else {
-        let ref_cert = reference_certificate(mol, &scf, &cfg, &basis_set.inner);
+        let ref_cert = with_read_route(
+            reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+            read_from,
+        );
         (scf, None, ref_cert)
     };
     let (scf, vxc_diag, reference_cert) = vxc_diag;
@@ -585,15 +685,19 @@ pub(crate) fn run_u_gw(
         memory_budget_gb,
     }
     .config(ferric_gw::DEFAULT_N_QUAD)?;
-    let gw_cfg = gw_config(
-        gw_method,
-        qp_mos,
-        max_ev_iter,
-        ev_conv_thresh,
-        pade_npts,
-        qp_newton_damp,
-        &pdep_cfg,
-    );
+    let gw_cfg = with_continuation(
+        gw_config(
+            gw_method,
+            qp_mos,
+            max_ev_iter,
+            ev_conv_thresh,
+            pade_npts,
+            qp_newton_damp,
+            &pdep_cfg,
+        ),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
 
     let r = run_u_gw_on(
         &dfbs,
@@ -792,6 +896,7 @@ pub(crate) fn run_bse_tda(
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyBseResult> {
     use ferric_gw::bse::run_bse_tda_on;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
@@ -956,6 +1061,7 @@ pub(crate) fn run_tdhf_static_polarizability(
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyTdhfStaticPolarizabilityResult> {
     use ferric_gw::bse::run_rpax_static_polarizability_on;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;

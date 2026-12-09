@@ -86,6 +86,11 @@
 //!   realified into ferric-rpa's real log-det pipeline; per-cell energies,
 //!   Madelung-shifted denominators as at Gamma.
 //!
+//! * [`cellopt`] — variable-cell coordinates for a periodic optimization driven
+//!   by the analytic stress: symmetric strain `F = I + e` of the initial cell,
+//!   reference-frame atoms, and the composite enthalpy gradient
+//!   (`dH/dF = Ω(σ + P I)F⁻ᵀ`, atoms `Fᵀ dE/dr`). Pure arithmetic; the CLI
+//!   `[optimize] cell` drives it.
 //! * [`ecp`] — periodic ECPs: the `apply_ecp` guard ([`check_ecp_applied`])
 //!   and the Bloch sum `V_ECP(k) = Σ_L e^{ik·L} V_L` over the per-shell-pair
 //!   kernel `ferric_integrals::ecp::ecp_block_spherical` (quadrature backend by
@@ -222,6 +227,7 @@
 //! the staging plan.
 
 pub mod budget;
+pub mod cellopt;
 /// Result certificates of periodic runs.
 pub mod certificate;
 pub mod dense_aft;
@@ -261,6 +267,7 @@ pub mod stress;
 pub mod timing;
 pub mod ucorr;
 pub mod uhf;
+mod xc_fold;
 
 pub use dense_aft::{DenseAftEri, ExxDiv};
 pub use dft::{

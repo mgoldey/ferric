@@ -109,11 +109,12 @@ measured error, $2.3\times10^{-9}$ Ha, is the quadrature error of that grid.
 >
 > <!-- verified: id=gw.sigma-c.closed-form; script=scripts/gw_self_energy_sympy.py; claim=2; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/sigma.rs::sigma_c_at_z; rust_test=ferric-gw/src/sigma.rs::sigma_c_single_pole_w_matches_closed_form_residues; registry=gw -->
 
-**The plain rule.** Replace the integral by the quadrature sum. This is the
-loop of `ferric-gw/src/sigma.rs::sigma_c_at_z`, one per state $p$, after the
-screened elements have been formed by `screened_elements` (section @sec:screened-interaction-pdep-basis):
+**The plain rule.** Replace the integral by the quadrature sum.
+`ferric-gw/src/sigma.rs::sigma_c_at_z` forms the screened elements of state $p$
+with `screened_elements` (section @sec:screened-interaction-pdep-basis) and
+passes them to `ferric-gw/src/sigma.rs::sigma_c_from_screened`, whose loop is:
 
-<!-- excerpt: ferric-gw/src/sigma.rs::sigma_c_at_z -->
+<!-- excerpt: ferric-gw/src/sigma.rs::sigma_c_from_screened -->
 ```rust
     let mut sigma = Complex64::new(0.0, 0.0);
     for n_idx in 0..n_act {
@@ -139,7 +140,11 @@ screened elements have been formed by `screened_elements` (section @sec:screened
 | $-1/\pi$ | the last line, applied after the sum over $q$ |
 
 The factor $z - \epsilon_q$ does not depend on $k$, so the code multiplies it
-in once per $q$, outside the frequency loop. A unit test
+in once per $q$, outside the frequency loop. The screened elements
+$W_{pq}(iu_k)$ depend on the state and on $W$, not on $z$, so the QP solve
+forms them once per state and evaluates every Padé node from them
+(`solve_qp_from_screened`); evGW$_0$, whose $W$ is fixed, keeps them across
+its outer iterations (section @sec:eigenvalue-self-consistency). A unit test
 (`sigma::tests::sigma_c_blas3_matches_scalar_reference`) checks the GEMM
 form of the screened elements against a scalar loop.
 
@@ -199,20 +204,30 @@ the Bernstein-ellipse parameter of $x_0$: the sum of the semi-axes of the
 ellipse with foci $\pm1$ through $x_0$ (the branch of the root with
 $\rho \ge 1$). The code switches to the plain sum where $n\ln\rho(x_0) > \ln 10^6$.
 
-The loop over states in `ferric-gw/src/sigma.rs::sigma_c_at_z_product`:
+The loop over states of `ferric-gw/src/sigma.rs::sigma_c_at_z_product`, in
+its body `ferric-gw/src/sigma.rs::sigma_c_product_from_screened`:
 
-<!-- excerpt: ferric-gw/src/sigma.rs::sigma_c_at_z_product -->
+<!-- excerpt: ferric-gw/src/sigma.rs::sigma_c_product_from_screened -->
 ```rust
     for (n_idx, &eps_n) in eps_act.iter().enumerate() {
         for (k, pk) in p.iter_mut().enumerate() {
             *pk = w_nk[(n_idx, k)];
         }
-        let a = z - Complex64::new(eps_n, 0.0);
-        let x1 = (a - iu0) / (a + iu0);
-        let x2 = Complex64::new(1.0, 0.0) / x1;
-        sigma += half_i * (pq.cauchy(&p, x1) - pq.cauchy(&p, x2));
+        sigma += product_kernel_term(pq, &p, z - Complex64::new(eps_n, 0.0));
     }
     -Complex64::new(1.0 / std::f64::consts::PI, 0.0) * sigma
+```
+
+and one term, `ferric-gw/src/sigma.rs::product_kernel_term` (shared with the
+contour-deformation integral of
+[the continuation chapter](05-continuation-and-qp-equation.md)):
+
+<!-- excerpt: ferric-gw/src/sigma.rs::product_kernel_term -->
+```rust
+    let iu0 = Complex64::new(0.0, pq.u0);
+    let x1 = (a - iu0) / (a + iu0);
+    let x2 = Complex64::new(1.0, 0.0) / x1;
+    Complex64::new(0.0, 0.5) * (pq.cauchy(p, x1) - pq.cauchy(p, x2))
 ```
 
 | Code | Equation |
@@ -221,7 +236,7 @@ The loop over states in `ferric-gw/src/sigma.rs::sigma_c_at_z_product`:
 | `a` | $\zeta_q = z - \epsilon_q$ |
 | `x1`, `x2` | $x_1$, $x_2 = 1/x_1$ |
 | `pq.cauchy(&p, x0)` | $\int_{-1}^1\mathcal P/(x-x_0)\,dx$, step 3 |
-| `half_i * (...)` | $\tfrac i2[\cdots]$ of step 2 |
+| `Complex64::new(0.0, 0.5) * (...)` | $\tfrac i2[\cdots]$ of step 2 |
 
 **Measured effect.** On OH and NH2 / cc-pVDZ at PBE the node error against the
 pole sum is $2\times10^{-8}$ Ha at 40 points and $2\times10^{-13}$ at 100, and

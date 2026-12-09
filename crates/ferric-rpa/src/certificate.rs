@@ -60,7 +60,7 @@ pub fn pdep_rpa_certificate(
                 "eigenpotentials below {:e} dropped, {} of {} kept",
                 cfg.trunc_thresh,
                 r.n_eigenpotentials,
-                r.eigenvalues_static.len()
+                r.n_aux_modes()
             ),
         );
     }
@@ -154,10 +154,14 @@ mod tests {
     fn result(converged: bool) -> PdepRpaResult {
         PdepRpaResult {
             e_rpa: -0.1,
+            // As the static route returns them: the kept modes only, out
+            // of a 5-function dressed basis. (The denominator once read
+            // `eigenvalues_static.len()`, which is the kept count: every
+            // production run printed "n of n" whatever it dropped.)
             n_eigenpotentials: 3,
-            eigenvalues_static: vec![0.0; 5],
+            eigenvalues_static: vec![0.0; 3],
             eigenpotentials: Default::default(),
-            dressed_eigenvectors: Default::default(),
+            dressed_eigenvectors: ndarray::Array2::zeros((5, 3)),
             quad_freqs: vec![],
             quad_weights: vec![],
             eigenvalues_freq: Default::default(),

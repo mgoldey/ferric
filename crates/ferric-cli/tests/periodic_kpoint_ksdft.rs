@@ -16,7 +16,7 @@ use ferric_pbc::{
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The derivative gate's refusal of an unvalidated range-separated hybrid.
+/// The Gamma-point derivative gate's refusal of an unvalidated range-separated hybrid.
 const WB97X_DERIV: &str = "HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are \
                            validated for HSE06 / CAM-B3LYP (HYB_GGA_XC_CAM_B3LYP) only";
 
@@ -149,35 +149,24 @@ fn refusal(tag: &str, kind: &str, mult: usize, dft: &str, cell: &str) -> String 
 
 #[test]
 fn unsupported_kpoint_ks_combinations_are_refused_by_name() {
-    // k-point ROKS meta-GGA: SCAN / r2SCAN run (#498,
-    // periodic_open_mgga_energy.rs); any other meta-GGA is refused by the
+    // k-point ROKS meta-GGA: SCAN / r2SCAN / TPSS run (#498, #492,
+    // periodic_open_mgga_energy.rs); a raw meta-GGA component is refused by the
     // early gate (config.rs), not a later library refusal.
-    let e = refusal("roks-meta", "rohf", 3, "[dft]\nfunctional = \"TPSS\"", "");
+    let e = refusal(
+        "roks-meta",
+        "rohf",
+        3,
+        "[dft]\nfunctional = \"MGGA_X_TPSS\"",
+        "",
+    );
     assert!(
         e.contains("meta-GGA") && e.contains("k-point ROKS supports only the pure SCAN / r2SCAN"),
         "{e}"
     );
-    // task = "optimize" with a validated range-separated hybrid runs on
-    // either J/K (periodic_rsh_open_mgga_derivs.rs); an unvalidated one
-    // (wB97X) is refused by name.
-    let toml = input(
-        "opt-hse",
-        "ksdft",
-        1,
-        "[dft]\nfunctional = \"HYB_GGA_XC_WB97X\"",
-        RSGDF_CELL,
-    );
-    let src = std::fs::read_to_string(&toml)
-        .unwrap()
-        .replace("kind = \"ksdft\"", "task = \"optimize\"\nkind = \"ksdft\"");
-    std::fs::write(&toml, src).unwrap();
-    let out = run(&toml);
-    assert!(!out.status.success(), "opt-hse");
-    let e = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        e.contains("method.task = \"optimize\"") && e.contains("validated for HSE06 / CAM-B3LYP"),
-        "opt-hse: {e}"
-    );
+    // task = "optimize" with a range-separated hybrid runs on either J/K at a
+    // mesh for every libxc range-separated GGA hybrid (wB97X included, #492:
+    // periodic_kopen_functionals.rs); only the Gamma point keeps wB97X refused
+    // (below).
 }
 
 /// The CLI range-separated hybrid on the default dense-AFT J/K is the library
@@ -283,30 +272,16 @@ fn cli_kpoint_rsh_rsgdf_equals_library_solve_krks() {
 
 /// With `jk = "rsgdf"` the range-separated energy is accepted (RKS, ROKS, and
 /// UKS: periodic_kpoint_open_shell.rs); the RKS, UKS and ROKS forces of HSE06
-/// / CAM-B3LYP run (periodic_rsh_open_mgga_derivs.rs, #498), and the UKS
-/// `task = "optimize"` of an unvalidated range-separated hybrid (wB97X) is
-/// refused by name.
+/// / CAM-B3LYP run (periodic_rsh_open_mgga_derivs.rs, #498); wB97X at a mesh runs
+/// too (periodic_kopen_functionals.rs, #492).
 #[test]
-fn cli_kpoint_rsh_rsgdf_runs_roks_and_refuses_an_unvalidated_uks_force() {
+fn cli_kpoint_rsh_rsgdf_runs_roks() {
     let hse = "[dft]\nfunctional = \"HSE06\"";
     let out = run(&input("rsgdf-roks", "rohf", 3, hse, RSGDF_CELL));
     assert!(
         out.status.success(),
         "rsgdf-roks:\n{}",
         String::from_utf8_lossy(&out.stderr)
-    );
-    let wb = "[dft]\nfunctional = \"HYB_GGA_XC_WB97X\"";
-    let toml = input("rsgdf-opt", "uhf", 3, wb, RSGDF_CELL);
-    let src = std::fs::read_to_string(&toml)
-        .unwrap()
-        .replace("kind = \"uhf\"", "task = \"optimize\"\nkind = \"uhf\"");
-    std::fs::write(&toml, src).unwrap();
-    let out = run(&toml);
-    assert!(!out.status.success(), "rsgdf-opt must be refused");
-    let e = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        e.contains("method.task = \"optimize\"") && e.contains(WB97X_DERIV),
-        "rsgdf-opt: {e}"
     );
 }
 
@@ -382,7 +357,9 @@ fn cli_gamma_rsh_equals_the_one_point_mesh_and_keeps_derivatives_refused() {
         e.contains("method.task = \"optimize\"") && e.contains(WB97X_DERIV),
         "gam-roks-opt: {e}"
     );
-    // range_split would shape only the Gamma J, never the attenuated K.
+    // range_split with a range-separated hybrid runs: it partitions the
+    // exchange's full-Coulomb fit as it does the Gamma J (anchored in
+    // `pbc_grsh_split.rs` and `periodic_range_split_derivs.rs`).
     let toml = input(
         "gam-split",
         "ksdft",
@@ -395,11 +372,10 @@ fn cli_gamma_rsh_equals_the_one_point_mesh_and_keeps_derivatives_refused() {
         .replace("kmesh = [1, 1, 2]\n", "");
     std::fs::write(&toml, src).unwrap();
     let out = run(&toml);
-    assert!(!out.status.success(), "gam-split must be refused");
-    let e = String::from_utf8_lossy(&out.stderr);
     assert!(
-        e.contains("range_split") && e.contains("attenuated K"),
-        "gam-split: {e}"
+        out.status.success(),
+        "gam-split must run: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
     // ROKS (kind = "rohf" with a functional, triplet) with RSH at Gamma runs
     // (bit anchor vs the library: periodic_rsh_open_mgga_derivs.rs) and equals

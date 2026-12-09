@@ -19,8 +19,8 @@ split is not implemented:
   k energy (the split counters prove the split ran), lambda = 1 moves
   primitives and agrees with the unsplit k energy to 1e-9 (Rust,
   crates/ferric-pbc/tests/pbc_krsgdf_split.rs, owns the physics);
-* refusals (jk="dense", with_gradient / with_stress, lambda <= 0) raise
-  ValueError, a non-number raises TypeError.
+* refusals (jk="dense", lambda <= 0) raise ValueError, a non-number raises
+  TypeError; forces and stress with a split are test_pbc_range_split_derivs.py.
 """
 
 from __future__ import annotations
@@ -150,13 +150,14 @@ def test_dense_jk_refuses_a_split(h2, basis):
 
 
 @pytest.mark.parametrize("kw", [{"with_gradient": True}, {"with_stress": True}])
-def test_derivatives_refuse_a_split(h2, basis, kw):
-    with pytest.raises(ValueError, match="range_split"):
-        _rhf(h2, basis, range_split=True, **kw)
-    with pytest.raises(ValueError, match="range_split"):
-        ferric.run_uhf_gamma(
-            h2, _lattice(), basis, jk="rsgdf", auxbasis=AUX, range_split=1.0, **kw
-        )
+def test_derivatives_accept_a_split_where_the_library_gate_does(h2, basis, kw):
+    """Gamma RHF / UHF differentiate the split (test_pbc_range_split_derivs.py
+    owns the physics); lambda above 1 is not a rule (the derivative is the
+    split energy's at any lambda)."""
+    r = _rhf(h2, basis, range_split=True, **kw)
+    assert r.converged
+    r = _rhf(h2, basis, range_split=1.5, **kw)
+    assert r.converged
 
 
 @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])

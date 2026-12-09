@@ -2,8 +2,8 @@
 //! resulting solvation ("reaction field") energy.
 
 use ferric_core::FerricError;
-use ndarray::{Array1, Array2};
-use ndarray_linalg::Solve;
+use ndarray::{Array1, Array2, OwnedRepr};
+use ndarray_linalg::{Factorize, Inverse, LUFactorized, Solve};
 
 /// Result of one IEF-PCM charge solve.
 #[derive(Debug, Clone)]
@@ -60,34 +60,110 @@ pub fn solve_pcm_charges(
     r: &Array2<f64>,
     v: &Array1<f64>,
 ) -> Result<PcmChargeResult, FerricError> {
+    check_shapes(k.shape(), r, v)?;
+    PcmFactors::new(k)?.solve(r, v)
+}
+
+fn check_shapes(k_shape: &[usize], r: &Array2<f64>, v: &Array1<f64>) -> Result<(), FerricError> {
     let n = v.len();
-    if k.shape() != [n, n] || r.shape() != [n, n] {
+    if k_shape != [n, n] || r.shape() != [n, n] {
         return Err(FerricError::General(format!(
-            "solve_pcm_charges: shape mismatch — k={:?}, r={:?}, v.len()={n}",
-            k.shape(),
+            "solve_pcm_charges: shape mismatch — k={k_shape:?}, r={:?}, v.len()={n}",
             r.shape()
         )));
     }
+    Ok(())
+}
 
-    let rv = r.dot(v);
-    let q1 = k.solve(&rv).map_err(|e| {
-        FerricError::Lapack(format!(
-            "IEF-PCM charge solve (K q = R v) failed — singular/ill-conditioned cavity: {e}"
-        ))
-    })?;
+/// The two LU factorizations [`solve_pcm_charges`] needs — of `K` and of a
+/// copy of `Kᵀ` — kept so a caller that solves many right-hand sides against
+/// one cavity (the SCF loop: `K` depends only on the cavity and `ε`) factors
+/// once and pays two `getrs` per solve instead of two `getrf`.
+///
+/// Bitwise contract: `Solve::solve` on a matrix is `factorize()` (an owned
+/// copy, then `getrf`) followed by `getrs` on that factor, so
+/// [`PcmFactors::solve`] on factors built at the same BLAS thread count gives
+/// the same bits as the factor-every-call path. The separate factor of the
+/// `Kᵀ` copy is kept for that reason (`getrs('T')` on `LU(K)` would be only
+/// rounding-equal).
+#[derive(Clone)]
+pub struct PcmFactors {
+    n: usize,
+    k_lu: LUFactorized<OwnedRepr<f64>>,
+    kt_lu: LUFactorized<OwnedRepr<f64>>,
+}
 
-    let k_t = k.t().to_owned();
-    let kt_inv_v = k_t.solve(v).map_err(|e| {
-        FerricError::Lapack(format!(
-            "IEF-PCM transpose solve (Kᵀ x = v) failed — singular/ill-conditioned cavity: {e}"
-        ))
-    })?;
-    let q2 = r.t().dot(&kt_inv_v);
+impl std::fmt::Debug for PcmFactors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PcmFactors")
+            .field("n", &self.n)
+            .finish_non_exhaustive()
+    }
+}
 
-    let q = 0.5 * (&q1 + &q2);
-    let e_pcm = 0.5 * q.dot(v);
+impl PcmFactors {
+    /// Factor `K` and `Kᵀ` at the current BLAS thread count. Returns
+    /// `Err(FerricError::Lapack(..))` when either is singular (a
+    /// degenerate/ill-conditioned cavity, e.g. two coincident tesserae).
+    pub fn new(k: &Array2<f64>) -> Result<Self, FerricError> {
+        let n = k.nrows();
+        if k.shape() != [n, n] {
+            return Err(FerricError::General(format!(
+                "PcmFactors::new: K is not square ({:?})",
+                k.shape()
+            )));
+        }
+        let k_lu = k.factorize().map_err(|e| {
+            FerricError::Lapack(format!(
+                "IEF-PCM charge solve (K q = R v) failed — singular/ill-conditioned cavity: {e}"
+            ))
+        })?;
+        let kt_lu = k.t().to_owned().factorize().map_err(|e| {
+            FerricError::Lapack(format!(
+                "IEF-PCM transpose solve (Kᵀ x = v) failed — singular/ill-conditioned cavity: {e}"
+            ))
+        })?;
+        Ok(Self { n, k_lu, kt_lu })
+    }
 
-    Ok(PcmChargeResult { q, e_pcm })
+    /// Order of the factored `K` (the tessera count).
+    pub fn n(&self) -> usize {
+        self.n
+    }
+
+    /// `K⁻¹` from the stored factor (`getri` on `LU(K)`), for the response
+    /// matrix, which needs the operator and not one solve.
+    pub fn k_inverse(&self) -> Result<Array2<f64>, FerricError> {
+        self.k_lu.inv().map_err(|e| {
+            FerricError::Lapack(format!(
+                "IEF-PCM response matrix: K is singular (degenerate cavity): {e}"
+            ))
+        })
+    }
+
+    /// [`solve_pcm_charges`] against these factors: `q = ½ [K⁻¹ R v + Rᵀ
+    /// (Kᵀ)⁻¹ v]`, `E_pcm = ½ q·v`. `r` must be the `R` built with the
+    /// factored `K`.
+    pub fn solve(&self, r: &Array2<f64>, v: &Array1<f64>) -> Result<PcmChargeResult, FerricError> {
+        check_shapes(&[self.n, self.n], r, v)?;
+        let rv = r.dot(v);
+        let q1 = self.k_lu.solve(&rv).map_err(|e| {
+            FerricError::Lapack(format!(
+                "IEF-PCM charge solve (K q = R v) failed — singular/ill-conditioned cavity: {e}"
+            ))
+        })?;
+        let kt_inv_v = self.kt_lu.solve(v).map_err(|e| {
+            FerricError::Lapack(format!(
+                "IEF-PCM transpose solve (Kᵀ x = v) failed — singular/ill-conditioned cavity: {e}"
+            ))
+        })?;
+        let q2 = r.t().dot(&kt_inv_v);
+
+        let q = 0.5 * (&q1 + &q2);
+        let e_pcm = 0.5 * q.dot(v);
+
+        Ok(PcmChargeResult { q, e_pcm })
+    }
 }
 
 #[cfg(test)]

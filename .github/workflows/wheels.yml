@@ -704,7 +704,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # RELEASING: push a `vX.Y.Z` tag; there is NOTHING TO COMMIT. main carries
+      # A tag must have a dated, non-empty section in CHANGELOG.md: it becomes
+      # the "Changes" part of the GitHub release (release-check writes it into
+      # notes.md). Same check as build-sdist's, so the long build stops too.
+      - name: The tag has a dated CHANGELOG.md section
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python3 scripts/release_notes.py "$GITHUB_REF_NAME" > /dev/null
+
+      # RELEASING: date the release's CHANGELOG.md section on main (the step
+      # above), then push a `vX.Y.Z` tag; there is NO VERSION TO COMMIT. main carries
       # a `.devN` placeholder version that release builds never ship. On a tag
       # build the version comes from the tag, and the guarantee that a release
       # wheel is never from a dirty or unidentified tree is built from gates
@@ -1350,6 +1358,14 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # A tag must have a dated, non-empty section in CHANGELOG.md: it becomes
+      # the "Changes" part of the GitHub release (release-check writes it into
+      # notes.md). Checked here, in the first seconds of the tag's run, so a
+      # tag without one fails before anything is built; publish needs this job.
+      - name: The tag has a dated CHANGELOG.md section
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python3 scripts/release_notes.py "$GITHUB_REF_NAME" > /dev/null
+
       # Same stamp as build-wheels' "Stamp the version from the tag" (that step
       # holds the rationale and the fuller verification; keep the two in step).
       - name: Stamp the version from the tag
@@ -1626,7 +1642,13 @@ jobs:
           # fails here rather than in a user's first DFT run. Water/cc-pVDZ
           # at testdata/molecules/water.xyz. References: the wheel-profile
           # extension linked against libxc 7.0.0 built with this workflow's
-          # exact configure line (2026-11-25, local gcc 13). OpenBLAS kernel
+          # exact configure line (2026-11-25, local gcc 13); the B3LYP energy
+          # and TDA root re-taken from this workflow's own wheel on 2026-12-03,
+          # after the pair-major RI-JK default (f64 RI-J where the old default
+          # stored f32) moved them by 6.7e-7 and 1.3e-7. The new B3LYP energy
+          # matches PySCF's density-fitted B3LYP on the same fit and geometry
+          # to 1.3e-9 (testdata/reference/validation/b2plyp_pyscf/
+          # h2o_cc-pvdz.json, b3lyp_control). OpenBLAS kernel
           # changes (OPENBLAS_CORETYPE Haswell/SkylakeX/Prescott) and libxc
           # 5.2 vs 7.0 moved them by at most 2e-13; 1e-8 is that margin with
           # room for compiler differences, and still far below any change of
@@ -1639,23 +1661,27 @@ jobs:
               charge=0, multiplicity=1,
           )
           dz = ferric.BasisSet.bundled("cc-pvdz")
-          for functional, ref in (("b3lyp", -76.420410867969), ("r2scan", -76.381419872775)):
+          # Every value is computed and printed before any is checked, so one
+          # failing run reports all three differences, not just the first.
+          checks = []
+          for functional, ref in (("b3lyp", -76.420410200693), ("r2scan", -76.381419872775)):
               ks = ferric.run_ksdft(water_ref, dz, functional=functional)
               print(f"{functional}/cc-pVDZ water energy: {ks.energy:.12f} (reference {ref:.12f})")
               assert ks.converged, f"{functional} SCF did not converge"
-              assert abs(ks.energy - ref) < 1e-8, (
-                  f"{functional} energy {ks.energy:.12f} differs from {ref:.12f} by "
-                  f"{abs(ks.energy - ref):.1e} -- suspect the bundled libxc"
-              )
+              checks.append((f"{functional} energy", ks.energy, ref, "the bundled libxc"))
           td = ferric.run_tddft(
               water_ref, dz, ferric.BasisSet.bundled("cc-pvdz-ri"), functional="b3lyp", n_roots=1
           )
-          root, ref = float(td.excitation_energies[0]), 0.279961936169
+          root, ref = float(td.excitation_energies[0]), 0.279961808641
           print(f"B3LYP TDA first root: {root:.12f} Ha (reference {ref:.12f})")
-          assert abs(root - ref) < 1e-8, (
-              f"TDA root {root:.12f} differs from {ref:.12f} by {abs(root - ref):.1e} "
-              "-- suspect the bundled libxc's fxc"
-          )
+          checks.append(("TDA root", root, ref, "the bundled libxc's fxc"))
+          bad = [
+              f"{name} {got:.12f} differs from {ref:.12f} by {abs(got - ref):.1e} -- suspect {who}"
+              for name, got, ref, who in checks
+              # `not <`, not `>=`: a NaN fails every comparison and must fail here.
+              if not abs(got - ref) < 1e-8
+          ]
+          assert not bad, "\n".join(bad)
 
           print("Smoke test PASSED.")
           PYEOF
@@ -2371,6 +2397,8 @@ jobs:
           sparse-checkout: |
             pyproject.toml
             scripts/release-check.py
+            scripts/release_notes.py
+            CHANGELOG.md
           sparse-checkout-cone-mode: false
 
       # `wheels-cp*`: the Linux PyPI set only (wheels-cp310-abi3). It does NOT
@@ -2433,7 +2461,14 @@ jobs:
             --platform-dir win_amd64=dist/windows-x86_64 \
             --sha256sums release-meta/SHA256SUMS \
             --build-tag "$LARGE_BUILD_TAG" --summary "$GITHUB_STEP_SUMMARY"
-          python3 scripts/release-check.py notes --version "$version" --build-tag "$LARGE_BUILD_TAG" > release-meta/notes.md
+          # On a tag the notes open with the tag's CHANGELOG.md section
+          # (the build jobs already refused a tag without one).
+          changes=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            python3 scripts/release_notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/changes.md"
+            changes=(--changes "$RUNNER_TEMP/changes.md")
+          fi
+          python3 scripts/release-check.py notes --version "$version" --build-tag "$LARGE_BUILD_TAG" "${changes[@]}" > release-meta/notes.md
           cp dist/licenses/* release-meta/
           {
             echo ""

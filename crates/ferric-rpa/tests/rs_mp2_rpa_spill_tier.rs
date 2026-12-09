@@ -239,8 +239,17 @@ fn ample_budget_is_bitwise_the_in_core_path() {
             memory_budget_bytes: Some(AMPLE),
             ..Default::default()
         };
-        let mut drpa_cfg = cfg.drpa.clone();
-        drpa_cfg.frozen_core = cfg.frozen_core;
+        // The scan's dRPA is energy-only (`energy_only_drpa_cfg`): no
+        // per-frequency eigenvalues or inverse dielectric, no diagnostic, so
+        // with nothing truncated it takes the aux-basis log-det route
+        // (bae409fc8). The pre-change pieces are the same routed entry.
+        let drpa_cfg = ferric_rpa::PdepRpaConfig {
+            frozen_core: cfg.frozen_core,
+            need_eigenvalues_freq: false,
+            need_inv_dielectric_freq: false,
+            run_diagnostics: false,
+            ..cfg.drpa.clone()
+        };
         let eps = sys.rhf.eps_r();
         let parts = |op: Operator| {
             let it = compute_rpa_intermediates(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.rhf, &ri)
@@ -253,7 +262,7 @@ fn ample_budget_is_bitwise_the_in_core_path() {
                 it.first_occ,
                 it.nocc_total,
             );
-            let e = ferric_rpa::run_pdep_rpa_from_intermediates(
+            let e = ferric_rpa::energy_route::run_pdep_rpa_energy_from_intermediates(
                 &it, &sys.mol, &sys.obs, &sys.dfbs, op, &sys.rhf, &drpa_cfg,
             )
             .unwrap()
