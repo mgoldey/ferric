@@ -701,18 +701,38 @@ impl PyAoIntegrals {
         py: Python<'py>,
         other: &PyBasisSet,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        let (mol, bs, other) = (&self.mol, &self.bs, &other.inner);
+        // The merged OBS+other basis would supply a missing element from
+        // `self.bs`, and the provenance mask would then drop its columns
+        // silently: require `other` to cover the molecule on its own, as
+        // `AoIntegrals(mol, other)` does.
+        let n_other = self.aux_prep(other)?.nbasis();
+        let (mol, bs, other_bs) = (&self.mol, &self.bs, &other.inner);
         let cx = py
-            .allow_threads(|| ferric_integrals::cabs::cross_overlap(mol, bs, other))
+            .allow_threads(|| ferric_integrals::cabs::cross_overlap(mol, bs, other_bs))
             .map_err(make_err)?;
-        if cx.nobs != self.prep.nbasis() {
+        if cx.nobs != self.prep.nbasis() || cx.nri != n_other {
             return Err(make_err(FerricError::Basis(format!(
-                "overlap_with: cross-overlap row count {} != nao {}",
+                "overlap_with: cross overlap is {} x {}, expected {} x {}",
                 cx.nobs,
-                self.prep.nbasis()
+                cx.nri,
+                self.prep.nbasis(),
+                n_other
             ))));
         }
-        Ok(self.array2(py, "overlap_with", cx.s_or))
+        // The second basis is not an RI basis, so it is recorded beside the
+        // block rather than as `aux`.
+        let rec = self.log.aux(other_bs);
+        let sources: Vec<String> = rec
+            .elements
+            .iter()
+            .map(|e| format!("Z={}: {}", e.z, e.source))
+            .collect();
+        self.log
+            .note(BlockUse::new("overlap_with").with_approximation(
+                "second_basis",
+                format!("{} ({})", rec.name, sources.join("; ")),
+            ));
+        Ok(PyArray2::from_owned_array(py, cx.s_or))
     }
     /// Kinetic energy T (nao × nao).
     fn kinetic<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
