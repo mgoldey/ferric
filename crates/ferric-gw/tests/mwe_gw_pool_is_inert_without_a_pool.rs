@@ -110,6 +110,9 @@ pub fn run(method: GwMethod) -> Vec<f64> {
         &pdep_cfg(),
         &GwConfig {
             method,
+            // The recorded values are the Padé continuation's: this file
+            // tests the memory pool, not the continuation.
+            qp_continuation: ferric_gw::QpContinuation::Pade,
             ..Default::default()
         },
         None,
@@ -312,6 +315,9 @@ fn try_run(method: GwMethod) -> Result<Vec<f64>, ferric_core::FerricError> {
         &pdep_cfg(),
         &GwConfig {
             method,
+            // The recorded values are the Padé continuation's: this file
+            // tests the memory pool, not the continuation.
+            qp_continuation: ferric_gw::QpContinuation::Pade,
             ..Default::default()
         },
         None,

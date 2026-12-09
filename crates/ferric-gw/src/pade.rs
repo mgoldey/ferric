@@ -185,14 +185,24 @@ mod tests {
     /// `node_sensitivity` against a central difference of fit+eval in each
     /// node value (`C_N` is holomorphic in `f_k`, so a real step gives
     /// `g_k`), on a GW-like setup: 8 ef-shifted nodes, evaluation on the
-    /// real axis away from them. Measured worst relative error ~1e-9 (the
+    /// real axis between them and the nearest poles. Measured worst relative error ~1e-9 (the
     /// difference's own O(h²) + rounding/h); bar 1e-6.
     #[test]
     fn node_sensitivity_matches_finite_differences() {
-        let f = |z: Complex64| {
-            Complex64::new(1.0, 0.0) / (z - Complex64::new(0.5, 0.0))
-                + Complex64::new(0.3, 0.0) / (z + Complex64::new(1.2, 0.0))
-                + Complex64::new(0.05, 0.0) / (z - Complex64::new(0.9, 0.0))
+        // 30 poles: more than the nodes, so the recursion does not terminate
+        // (fewer would make its later coefficients 0/0 noise).
+        let f = |z: Complex64| -> Complex64 {
+            (0..30)
+                .map(|j| {
+                    let t = j as f64;
+                    let p = if j % 2 == 0 {
+                        -0.5 - 0.1 * t
+                    } else {
+                        0.3 + 0.12 * t
+                    };
+                    Complex64::new(0.03 + 0.002 * t, 0.0) / (z - Complex64::new(p, 0.0))
+                })
+                .sum()
         };
         let ef = -0.1_f64;
         let n = 8usize;

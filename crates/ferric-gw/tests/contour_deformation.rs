@@ -544,6 +544,11 @@ const N_QUAD_ANCHOR: usize = 100;
 /// from the exact roots.
 const TOL_ANCHOR: f64 = 1e-10;
 
+/// The hybrid window of the specification (book equation `gw-cd-gate`,
+/// `X = 0.6` Ha), written here rather than read from the library so that a
+/// changed library window fails the routing check.
+const SPEC_WINDOW_HA: f64 = 0.6;
+
 /// One channel of the anchor: the library's QP energies under the three
 /// continuations against the exact roots, for MOs `0..nmo` of a spin.
 struct AnchorChannel<'a> {
@@ -569,7 +574,7 @@ fn check_anchor(ch: &AnchorChannel<'_>) -> f64 {
     );
     for k in 0..ch.eps_mf.len() {
         let dist = (ch.eps_mf[k] - ch.ef).abs();
-        let inside = dist <= ferric_gw::CD_WINDOW_HA;
+        let inside = dist <= SPEC_WINDOW_HA;
         let (cd, cd_ok) = (ch.contour.0[k], ch.contour.1[k]);
         let (pd, pd_ok) = (ch.pade.0[k], ch.pade.1[k]);
         let (hy, hy_ok) = (ch.hybrid.0[k], ch.hybrid.1[k]);

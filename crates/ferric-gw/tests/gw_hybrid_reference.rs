@@ -29,6 +29,11 @@
 //! * Must-miss control: PySCF's own double-counted QP energies
 //!   (`exact/eps_qp_hybrid_double_counted`) are MISSED by ≥ 10× the bar.
 //!
+//! The QP comparison runs `qp_continuation = "pade"`: the reference is a
+//! Thiele continuation of the exact Σc. What the default `"hybrid"` changes
+//! (its contour-deformation states, more than 0.6 Ha from ε_F) is printed as
+//! MEASURE; the file has no real-axis roots to hold them to.
+//!
 //! Mutation record (2026-11-17): deleting the two `add_exact_exchange` calls
 //! in vxc_mo.rs fails `g0w0_pbe0_h2o_vs_pyscf` and `g0w0_cam_b3lyp_h2o_vs_pyscf`
 //! at the v_mf assertion (see the commit message for the measured miss).
@@ -40,7 +45,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_dft::grid::AtomicGridConfig;
 use ferric_gw::vxc_mo::{vxc_diagonal_mo_on_grids, JkRoute};
-use ferric_gw::{run_gw, GwConfig, GwMethod};
+use ferric_gw::{run_gw, GwConfig, GwMethod, GwResult, QpContinuation};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::config::{Eigensolver, PdepRpaConfig, QuadratureConfig, QuadratureScheme};
@@ -250,33 +255,52 @@ fn hybrid_case(block: &str, exact_k: bool, bars: Bars) {
     );
 
     let qp = orbs[0]..orbs[orbs.len() - 1] + 1;
-    let res = run_gw(
-        &sys.mol,
-        &sys.obs,
-        &sys.dfbs,
-        Operator::coulomb(),
-        &scf,
-        &PdepRpaConfig {
-            frozen_core: 0,
-            trunc_thresh: 0.0,
-            eigensolver: Eigensolver::Lanczos,
-            quadrature: QuadratureConfig {
-                scheme: QuadratureScheme::GaussLegendre,
-                n_points: N_QUAD,
-                u0: 0.5,
+    let run = |cont: QpContinuation| -> GwResult {
+        run_gw(
+            &sys.mol,
+            &sys.obs,
+            &sys.dfbs,
+            Operator::coulomb(),
+            &scf,
+            &PdepRpaConfig {
+                frozen_core: 0,
+                trunc_thresh: 0.0,
+                eigensolver: Eigensolver::Lanczos,
+                quadrature: QuadratureConfig {
+                    scheme: QuadratureScheme::GaussLegendre,
+                    n_points: N_QUAD,
+                    u0: 0.5,
+                },
+                need_inv_dielectric_freq: true,
+                need_eigenvalues_freq: true,
+                ..Default::default()
             },
-            need_inv_dielectric_freq: true,
-            need_eigenvalues_freq: true,
-            ..Default::default()
-        },
-        &GwConfig {
-            method: GwMethod::G0W0,
-            qp_mos: Some(qp),
-            ..Default::default()
-        },
-        Some(&vmf),
-    )
-    .unwrap();
+            &GwConfig {
+                method: GwMethod::G0W0,
+                qp_mos: Some(qp.clone()),
+                ..Default::default()
+            }
+            .with_qp_continuation(cont),
+            Some(&vmf),
+        )
+        .unwrap()
+    };
+    let res = run(QpContinuation::Pade);
+    // MEASURE: the default hybrid continuation on the same reference.
+    let hyb = run(QpContinuation::Hybrid);
+    let nocc_h = (sys.mol.nelec() / 2) as usize;
+    let ef = 0.5 * (scf.eps_r()[nocc_h - 1] + scf.eps_r()[nocc_h]);
+    for (k, &p) in orbs.iter().enumerate() {
+        let moved = hyb.eps_qp[k] - res.eps_qp[k];
+        eprintln!(
+            "{ctx}: MEASURE hybrid MO {p} ({:.2} Ha from eps_F): pade {:.10} hybrid {:.10} \
+             moved {moved:+.2e} Ha, hybrid converged {}",
+            (res.eps_mf[k] - ef).abs(),
+            res.eps_qp[k],
+            hyb.eps_qp[k],
+            hyb.qp_converged[k]
+        );
+    }
     assert_eq!(res.mo_indices, orbs);
     assert!(res.qp_converged.iter().all(|&c| c), "{ctx}: QP Newton");
     let d_sx = worst(

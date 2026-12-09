@@ -42,12 +42,28 @@ Every claim asserts; the script exits nonzero on any failure.
        gw_continuation_proto.thiele_sensitivity equals an 80-digit central
        difference of the same continued fraction (N = 7).
 
+  CD6  The residue offset (contour.rs::ContourSigma::residue_offset). The
+       product rule replaces W(i w') by a polynomial P(x) in
+       x = (w' - u0)/(w' + u0), and evaluates I at real a = x - e_n through
+       the kernel term (i/2)[C(x1) - C(x2)], x1 = (a - i u0)/(a + i u0),
+       x2 = 1/x1, with C(x0) = P(x0) ln((1 - x0)/(-1 - x0)) + (a part
+       continuous at x0 = -1). As a -> 0+- both x1 and x2 tend to -1 (w' = 0)
+       and the logarithms differ by -+ i pi, so I(0+-) = -+ P(-1)/2: the
+       product-rule I jumps by -P(-1), the interpolant's W(i0), where the
+       exact I jumps by -W(0) (CD3). A residue W(nu) + c with
+       c = P(-1) - W(0) therefore makes the product-rule Sigma_c continuous
+       at x = e_n. Proven symbolically (limit of the log difference), and
+       numerically: a 12-node rule's kernel term at a = +-1e-12 against
+       P(-1)/2 at 50 digits.
+
 Negative controls: CD1 with the occupied residue's sign flipped must fail;
-CD2 with the closed-shell prefactor 2 instead of 4 must fail.
+CD2 with the closed-shell prefactor 2 instead of 4 must fail; CD6 with the
+log difference's sign flipped (LOG_JUMP_SIGN) must fail.
 
 Mutations (each turns the script red):
   - R_OCC_SIGN from -1 to +1   (marker "FAIL [CD1]")
   - PREF_CLOSED from 4 to 2   (marker "FAIL [CD2]")
+  - LOG_JUMP_SIGN from -1 to +1   (marker "FAIL [CD6]")
 
 Run: python3 scripts/gw_contour_deformation_sympy.py
 """
@@ -70,6 +86,7 @@ from gw_continuation_proto import ProductRule  # noqa: E402
 FAILED = []
 R_OCC_SIGN = -1
 PREF_CLOSED = 4
+LOG_JUMP_SIGN = -1
 
 
 def check(cond, tag, what):
@@ -353,6 +370,84 @@ check(
     err < 1e-9,
     "CD5",
     f"forward-mode dC/df_k == 80-digit central difference: rel {err:.1e}",
+)
+
+print("=== CD6  the product rule's jump at a propagator energy")
+a6, u6 = sp.symbols("a u0", positive=True)
+
+
+def log_term(x0):
+    return sp.log((1 - x0) / (-1 - x0))
+
+
+def x1_of(av):
+    return (av - sp.I * u6) / (av + sp.I * u6)
+
+
+# a -> 0+: the difference of the two log terms; a -> 0-: substitute a -> -a.
+d_plus = sp.limit(
+    sp.simplify(log_term(x1_of(a6)) - log_term(1 / x1_of(a6))).rewrite(sp.log),
+    a6,
+    0,
+    "+",
+)
+d_minus = sp.limit(
+    sp.simplify(log_term(x1_of(-a6)) - log_term(1 / x1_of(-a6))).rewrite(sp.log),
+    a6,
+    0,
+    "+",
+)
+check(
+    sp.simplify(d_plus - LOG_JUMP_SIGN * sp.I * sp.pi) == 0
+    and sp.simplify(d_minus + LOG_JUMP_SIGN * sp.I * sp.pi) == 0,
+    "CD6",
+    f"ln-term(x1) - ln-term(x2) -> {d_plus} (a -> 0+), {d_minus} (a -> 0-): -+ i pi",
+)
+# So the kernel term (i/2) P(-1) (-+ i pi) = +- pi P(-1)/2 and I = -Re/pi
+# tends to -+ P(-1)/2. Numerically, with an independent 50-digit product
+# rule: 12 Gauss-Legendre nodes mapped by w = u0 (1 + x)/(1 - x), node values
+# of a smooth W, and the full Cauchy formula at a = +-1e-12.
+mp.dps = 50
+xs_gl, ws_gl = np.polynomial.legendre.leggauss(12)
+xs6 = [mpf(float(v)) for v in xs_gl]
+ws6 = [mpf(float(v)) for v in ws_gl]
+u0_6 = mpf("0.5")
+pk = [-mpf("0.3") / (1 + (u0_6 * (1 + xk) / (1 - xk)) ** 2) for xk in xs6]
+
+
+def interp(x0):
+    """Lagrange interpolant of pk at the nodes."""
+    tot = 0
+    for k, xk in enumerate(xs6):
+        lk = 1
+        for j, xj in enumerate(xs6):
+            if j != k:
+                lk *= (x0 - xj) / (xk - xj)
+        tot += pk[k] * lk
+    return tot
+
+
+def cauchy6(x0):
+    p0 = interp(x0)
+    val = p0 * mp.log((1 - x0) / (-1 - x0))
+    for k, xk in enumerate(xs6):
+        # The GL weight of the product rule on [-1, 1] in x.
+        val += ws6[k] * (pk[k] - p0) / (xk - x0)
+    return val
+
+
+def i_of(av):
+    x1 = (av - 1j * u0_6) / (av + 1j * u0_6)
+    return -mp.re(0.5j * (cauchy6(x1) - cauchy6(1 / x1))) / mp.pi
+
+
+p_m1 = interp(mpf(-1))
+up6, dn6 = i_of(mpf("1e-12")), i_of(mpf("-1e-12"))
+err6 = max(abs(up6 + p_m1 / 2), abs(dn6 - p_m1 / 2)) / abs(p_m1)
+check(
+    err6 < 1e-9,
+    "CD6",
+    f"50-digit product rule at a = +-1e-12: I -> -+ P(-1)/2, rel {mp.nstr(err6, 3)}",
 )
 
 if FAILED:

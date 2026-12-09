@@ -237,16 +237,16 @@ start $E_0$ lies on its side of the pole. At a root $E^*$,
 $Z(E^*) = 1/(1-\Sigma'(E^*))$ is the residue of the quasiparticle pole of
 $G$.
 
-The Newton loop, from `ferric-gw/src/sigma.rs::solve_qp_from_screened` (the body of
-`ferric-gw/src/sigma.rs::solve_qp_for_mo_with` after the screened elements):
+The Newton loop, `ferric-gw/src/sigma.rs::qp_newton` (shared by the Thiele
+and contour paths of `ferric-gw/src/sigma.rs::solve_qp_from_screened`; `sigma`
+returns $\Sigma_c$ and its slope at a real energy):
 
-<!-- excerpt: ferric-gw/src/sigma.rs::solve_qp_from_screened -->
+<!-- excerpt: ferric-gw/src/sigma.rs::qp_newton -->
 ```rust
     for _ in 0..30 {
-        let sc = pade.eval(Complex64::new(eps_curr, 0.0)).re;
+        let (sc, dsc) = sigma(eps_curr)?;
         // QP residual: ε − ε_mf − static_shift − Σc(ε) = 0.
         let f = eps_curr - eps_m_mf - static_shift - sc;
-        let dsc = pade.deriv_real(eps_curr, h).re;
         let fprime = 1.0 - dsc;
         if fprime.abs() < 1e-3 {
             break;
@@ -254,7 +254,7 @@ The Newton loop, from `ferric-gw/src/sigma.rs::solve_qp_from_screened` (the body
         let step = -damp * f / fprime;
         eps_curr += step;
         if step.abs() < 1e-7 {
-            newton_converged = true;
+            converged = true;
             break;
         }
     }
@@ -320,9 +320,13 @@ at the end of this section). The amplification belongs to continuation
 itself: the data on the line do not determine the function between nearby
 real poles. Contour deformation needs no continuation of $\Sigma^c$.
 
-**Status.** This section derives the method and records the prototype
-measurements. The Rust port is pending; the code references below name the
-existing functions the port reuses.
+**Status.** `crates/ferric-gw/src/contour.rs` implements the method for
+G0W0, evGW₀ and evGW, closed and open shell. `[gw] qp_continuation` (Python
+`qp_continuation=`) selects it: `"hybrid"`, the default, applies the gate of
+(@eq:gw-cd-gate); `"pade"` keeps the Thiele fraction for every state;
+`"contour"` uses contour deformation for every state. BSE and the TDHF static
+polarizability always use `"pade"`. The prototype measurements below led to
+the choices; the Rust measurements follow them.
 
 **The derivation.** Section @sec:correlation-self-energy-frequency-integral
 showed that the imaginary-axis integral
@@ -401,19 +405,58 @@ that the sum (@eq:gw-cd-residues) makes continuous.
 > $\epsilon_F$, including a residue frequency above the first RPA pole.
 > The PDEP-type solve for $W(\nu)$ equals the Casida pole sum at real and
 > imaginary frequencies to $10^{-30}$; the prefactor 2 instead of 4 does not.
+> The product rule's $I_n$ tends to $\mp\mathcal P(-1)/2$ at
+> $x \to \epsilon_n^\pm$ (the log difference symbolically, and a 50-digit
+> 12-node rule at $a = \pm10^{-12}$), which the residue offset $c_n$
+> cancels.
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/gw_contour_deformation_sympy.py`, claims CD1 to CD4 |
-> | Negative control | the flipped occupied residue sign (CD1); prefactor 2 (CD2) |
+> | Proof | `scripts/gw_contour_deformation_sympy.py`, claims CD1 to CD4 and CD6 |
+> | Negative control | the flipped occupied residue sign (CD1); prefactor 2 (CD2); the flipped log-jump sign (CD6) |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-gw/src/sigma.rs::sigma_c_at_z_product`, `ferric-rpa/src/energy.rs::eval_inv_dielectric_matrices` |
+> | Code | `ferric-gw/src/sigma.rs::product_kernel_term`, `ferric-gw/src/contour.rs::value_slope`, `ferric-gw/src/contour.rs::screened` |
 >
-> <!-- verified: id=gw.cd.residues; script=scripts/gw_contour_deformation_sympy.py; claim=CD1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/sigma.rs::sigma_c_at_z_product, ferric-rpa/src/energy.rs::eval_inv_dielectric_matrices; registry=gw -->
+> <!-- verified: id=gw.cd.residues; script=scripts/gw_contour_deformation_sympy.py; claim=CD1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/sigma.rs::product_kernel_term, ferric-gw/src/contour.rs::value_slope, ferric-gw/src/contour.rs::screened; registry=gw -->
 
 **The quasiparticle equation on the real axis.** The CD $\Sigma^c_p(x)$
 has the real poles of the exact self-energy, so the four-point stencil with
-$h = 0.05$ Ha of `deriv_real` would straddle them. The prototype takes the
+$h = 0.05$ Ha of `deriv_real` would straddle them. The Rust code
+(`ferric-gw/src/contour.rs::solve_qp_contour`) runs the Newton iteration the Thiele path
+uses (`ferric-gw/src/sigma.rs::qp_newton`: linearized start, at most 30 steps, a step
+below $10^{-7}$ Ha).
+
+*The residue offset.* The product rule integrates the polynomial
+$\mathcal P$ that interpolates $W(i\omega')$ at the nodes, not $W$ itself.
+At $x \to \epsilon_n^\pm$ both $x_1$ and $x_2 = 1/x_1$ tend to $-1$
+($\omega' = 0$) and the two logarithms of the Cauchy formula differ by
+$\mp i\pi$, so the product-rule $I_n$ tends to $\mp\mathcal P(-1)/2$ and
+jumps by $-\mathcal P(-1) = -\tilde W_{pn}(i0)$, the interpolant at zero
+frequency, where the exact $I_n$ jumps by $-W_{pn}(0)$ (claim CD3). A
+residue $W_{pn}(\nu)$ alone would leave a step of
+$c_n = \tilde W_{pn}(i0) - W_{pn}(0)$ in $\Sigma^c$ at every propagator
+energy: $10^{-13}$ Ha at 100 nodes, but $\sim 10^{-5}$ Ha at the 8 to 16
+nodes of a production run. A root that lands on a propagator energy, which
+evGW₀ reaches by self-consistency, was then a step and not a zero of the QP
+equation (the OH/STO-3G evGW₀ case of `u_gw_ks_shift.rs` missed its
+residual by $3\times10^{-5}$ Ha). Each residue therefore carries $c_n$
+(`ferric-gw/src/contour.rs::residue_offset`, one $W(0)$ build per state
+$n$), which makes $\Sigma^c$ continuous at $\epsilon_n$ by construction
+and vanishes as the quadrature converges. At $x = \epsilon_n$ exactly the
+term is the one-sided limit $\pm\tilde W_{pn}(i0)/2$.
+
+The slope of $\Sigma^c$ is the analytic $dW/d\nu$ of
+each residue plus a central difference of $I_n$ with $h = 10^{-5}$ Ha;
+within $2h$ of a propagator energy that difference is one-sided, on the
+side where the residue is off, because $I_n$ jumps there. A root is accepted when its weight
+exceeds one half: the weights of the roots of a pole-sum QP equation add up
+to one, so at most one root passes, and it is the root of largest weight.
+If Newton's root does not pass, the code scans $\epsilon_p + \delta_p \pm 1$
+Ha at 401 points (`ferric-gw/src/sigma.rs::qp_root_brackets`, shared with the Thiele
+path), keeps the brackets where $f$ rises through zero, and bisects them in
+order of increasing secant slope until one passes. A state with no such root,
+or one that spends `contour_max_w_evals` real-frequency $W$ builds (default
+20000), is reported unconverged. The prototype takes the
 slope by a central difference with $h = 10^{-6}$ Ha, runs Newton from the
 linearized start to a step below $10^{-9}$ Ha (the product rule's
 barycentric/plain branch switch leaves jumps of order $10^{-10}$ that a
@@ -429,8 +472,8 @@ molecules (states with split weight, $Z$ = 0.34 to 0.88, included).
 
 **Where to switch.** Inside the conditioned region the continuation is
 accurate and costs no real-frequency $W$, and replacing it there would move
-golden values by the continuation error. The proposal keeps the Thiele
-fraction for a state only when two tests pass, and uses CD otherwise:
+golden values by the continuation error. The hybrid continuation keeps the
+Thiele fraction for a state only when two tests pass, and uses CD otherwise:
 
 $$ \text{CD if}\quad |\epsilon_p - \epsilon_F| > X \quad\text{or}\quad A > A_{\max},
 \qquad A = Z\left(\tfrac12\sum_k |g_k f_k|^2\right)^{1/2}, \label{eq:gw-cd-gate} $$
@@ -440,7 +483,11 @@ factor $\tfrac12$ is the variance of the real part of a circular complex
 perturbation, so $A$ is the root-mean-square response of the QP energy to
 relative node noise of unit size, the quantity the prototype measured with
 random draws; $g_k$ comes from forward-mode differentiation of the Thiele
-recursion, $O(N^3)$ for all $k$ (`thiele_sensitivity` in the prototype).
+recursion, $O(N^3)$ for all $k$ (`thiele_sensitivity` in the prototype,
+`ferric-gw/src/pade.rs::PadeCF::node_sensitivity` in the code). The code takes $|Z|$
+where the prototype took $Z$: a root of negative slope is no better
+conditioned. $Z$ is the fraction's own slope at the root, a central
+difference with $h = 10^{-6}$ Ha (`ferric-gw/src/contour.rs::pade_amplification`).
 Over 240 (state, grid) pairs the estimate is within a factor 0.27 to 590 of
 the drawn $A$, median 1.1.
 
@@ -479,9 +526,9 @@ rule changes no QP energy inside the window.
 > | Proof | `scripts/gw_contour_deformation_sympy.py`, claim CD5 |
 > | Negative control | none separate: both checks compare with an independent route |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-gw/src/pade.rs::fit`, `ferric-gw/src/sigma.rs::solve_qp_for_mo_with` |
+> | Code | `ferric-gw/src/pade.rs::node_sensitivity`, `ferric-gw/src/contour.rs::pade_amplification`, `ferric-gw/src/sigma.rs::solve_qp_from_screened` |
 >
-> <!-- verified: id=gw.cd.gate; script=scripts/gw_contour_deformation_sympy.py; claim=CD5; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/pade.rs::fit, ferric-gw/src/sigma.rs::solve_qp_for_mo_with; registry=gw -->
+> <!-- verified: id=gw.cd.gate; script=scripts/gw_contour_deformation_sympy.py; claim=CD5; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/pade.rs::node_sensitivity, ferric-gw/src/contour.rs::pade_amplification, ferric-gw/src/sigma.rs::solve_qp_from_screened; registry=gw -->
 
 **What the candidates measured.** OH (both spins), CH3 (both spins) and H2O,
 cc-pVDZ / cc-pvdz-ri, every state (115 with $d < 5$ Ha, plus the 1s cores).
@@ -520,10 +567,52 @@ conditioning beyond 0.6 Ha. CD with the residue $W$ itself continued from
 the imaginary axis (cdwac) inherits the same amplification once the residue
 frequency passes the first RPA pole.
 
+**The Rust code against the exact roots.** The anchor builds the pole sum
+of the same projected $W$ independently (an eigendecomposition of the Casida
+matrix of $K = 2Y$, or $K_\sigma = \sqrt2\,Y_\sigma$ per spin side by side
+for UHF) and finds each state's root of weight above one half by its own
+scan (`tests/contour_deformation.rs`,
+`contour_qp_roots_are_the_pole_sum_roots_{closed,open}_shell`). Measured
+2026-12-08, G0W0@HF, cc-pVDZ / cc-pvdz-ri, `trunc_thresh` $10^{-4}$, a
+100-point $W$ rule, every MO:
+
+| System | max $\lvert$CD $-$ exact$\rvert$ | Thiele: inside / outside 0.6 Ha | states with no root of $Z > 1/2$ |
+|---|---|---|---|
+| H2O, RHF | $2.7\times10^{-13}$ | $3.7\times10^{-9}$ / $8.4\times10^{-2}$ | 7 of 24, all reported unconverged |
+| OH, UHF $\alpha$ | $2.6\times10^{-13}$ | $1.8\times10^{-10}$ / $1.2\times10^{-1}$ | 4 of 19 |
+| OH, UHF $\beta$ | $2.0\times10^{-13}$ | $1.4\times10^{-9}$ / $1.3\times10^{-2}$ | 5 of 19 |
+
+Under the hybrid default every state inside 0.6 Ha keeps the Thiele bits
+and every state outside it gets the contour bits; no state inside the
+window had $A > A_{\max}$. With the window removed, the $A$ test alone sent
+exactly the same states to CD on these two molecules.
+
+The validation sets carry the exact real-axis roots of PySCF's pole-sum
+$\Sigma^c$ (`exact/real_axis_top_roots`), so the same check runs at the
+golden settings (`*_contour_vs_exact_real_axis_roots` in
+`crates/ferric-gw/tests/validation_gw.rs`; HOMO−2 … LUMO+2, n_quad = 100,
+`trunc_thresh` 0). Measured 2026-12-08, worst $\lvert\cdot -
+\text{exact}\rvert$ in Ha over the states with a root of $Z > 1/2$:
+
+| Reference | systems | contour | Thiele, inside 0.6 Ha | hybrid, inside 0.6 Ha |
+|---|---|---|---|---|
+| HF | H2O, NH3, N2 (cc-pVDZ, aug-cc-pVDZ); I2, Xe, Ag2 (aug-cc-pVDZ-PP) | $1.5\times10^{-9}$ | $9.3\times10^{-6}$ (Ag2; $\le 2.6\times10^{-8}$ otherwise) | the same |
+| PBE | H2O (cc-pVDZ, aug-cc-pVDZ), N2 | $1.3\times10^{-9}$ | $3.3\times10^{-3}$ | $3.3\times10^{-3}$ |
+| UKS PBE | OH, CH3, NH2 (cc-pVDZ), both spins | $3.0\times10^{-9}$ | $8.9\times10^{-3}$ | $7.1\times10^{-3}$ |
+
+The contour column is the $W$ quadrature and SCF floor; the bar is each
+block's golden bar ($10^{-6}$ Ha and the ECP and UKS bars). Outside the
+window the hybrid default moves the golden (Thiele) values onto the exact
+roots: H2O/cc-pVDZ@HF LUMO+2 by $+2.4\times10^{-7}$ Ha, N2@HF LUMO+2 by
+$-3.7\times10^{-8}$, H2O@PBE LUMO+2 by $-9.6\times10^{-3}$, OH@UKS
+$\alpha$ LUMO+2 by $-1.7\times10^{-2}$; each new value is within
+$2\times10^{-9}$ Ha of the exact root.
+
 **What is proven and what is not.** The identities are proven for a sum of
 RPA poles, which is every $W$ the code builds. The prototype measures
-conditioning and accuracy on three small molecules in one basis; it does not
-cover KS references, large basis sets, or PDEP truncation
+conditioning and accuracy on three small molecules in one basis, and the
+validation sets above add KS references and aug-cc-pVDZ; neither covers
+large basis sets or PDEP truncation
 ($\texttt{trunc\_thresh} > 0$), where $\tilde W(\nu)$ is the projected
 matrix and the CD answer is exact for that projection, not for the full RI
 $W$.
@@ -538,6 +627,7 @@ $W$.
 | 4 | $Z_p$ at $\epsilon_p$, clamped to $[0, 1.5]$; linearized start | $O(N)$ | `solve_qp_for_mo_with` |
 | 5 | Newton, at most 30 steps, stops on $\lvert\text{step}\rvert < 10^{-7}$ Ha or $\lvert f'\rvert < 10^{-3}$ | $O(N)$ per step | `solve_qp_for_mo_with` |
 | 6 | if Newton did not converge: the root of largest weight $Z\in(0,1]$ in $\epsilon_p+\delta_p\pm1$ Ha (4001 samples) | $4001\,O(N)$ | `qp_root_by_weight` |
+| 7 | hybrid: the gate (@eq:gw-cd-gate) before step 2 (distance) and after step 6 (amplification); contour: always. The state is then solved by contour deformation | one $W(\nu)$ per crossed propagator energy per $\Sigma^c$ evaluation | `solve_qp_from_screened`, `solve_qp_contour` |
 
 ## Options and limits {#continuation-and-qp-equation-options-limits}
 
@@ -546,13 +636,25 @@ $W$.
 | `pade_npts` | number of continuation nodes (default 18) |
 | `qp_newton_damp` | damping of the Newton step, clamped to $[0.1, 1]$ |
 | `qp_mos` | absolute MO range for which the QP energy is solved; default HOMO−2 … LUMO+2 (`default_qp_range`; open shell `default_u_qp_range`, around $\max(n_\alpha, n_\beta)$) |
+| `qp_continuation` | `"hybrid"` (default), `"pade"` or `"contour"`, see section @sec:continuation-and-qp-equation-contour-deformation; anything else is an error. Except under `"pade"` the dressed RI tensor also holds every occupied row, and a $W$ quadrature that is not scaled Gauss–Legendre makes `"hybrid"` warn and use Thiele for every state (`"contour"` refuses it) |
+| `contour_max_w_evals` | real-frequency $W$ builds allowed per contour-solved state (default 20000); a state that reaches it is reported unconverged |
 
-**Known limits (2026-11-19).** The exact $\Sigma^c$ has
+**Known limits (2026-12-08).** The exact $\Sigma^c$ has
 $n_{\rm act}\,n_on_v$ poles, so 18 nodes give an approximation, not a
-reconstruction. The error is largest for KS references,
-whose $\epsilon_{\rm HOMO}$ lies far from $\epsilon_F$, so the continuation
-extrapolates further, and for states far from $\epsilon_F$ with split
-spectral weight. This is what "narrow" means in the grade. The
+reconstruction. Under the hybrid default the Thiele fraction still serves
+the states within 0.6 Ha of $\epsilon_F$. On HF references its error there
+is $10^{-8}$ Ha or less (Ag2: $10^{-5}$). On KS references it is not: against
+the exact real-axis roots the in-window Thiele value is off by up to
+$3.3\times10^{-3}$ Ha (90 meV, H2O/aug-cc-pVDZ@PBE HOMO−2) closed shell and
+$8.9\times10^{-3}$ Ha (0.24 eV, NH2@UKS) open shell, at states 0.15 to
+0.6 Ha from $\epsilon_F$ with $Z$ = 0.62 to 0.87. The HOMO and LUMO stay
+within 1.3 meV. The amplification test does not catch this: it measures how
+the fit amplifies noise, and these are bias, so the hybrid default sends
+only some of these states to CD (7 of the 22 in-window states off by more than 1 meV).
+The golden tests cannot see the bias either, because their references are
+Thiele continuations of the same $\Sigma^c$. `"contour"` removes it at the
+cost of real-frequency $W$ builds for every state. The default is left at
+`"hybrid"` for KS references pending a decision on the cost. The
 unconverged-state warning is the signal to look at.
 
 ## Numerical anchors {#continuation-and-qp-equation-numerical-anchors}
@@ -568,6 +670,7 @@ From `site/src/reference/validation.md` (`gw` row and G0W0 anchors), at
 | G0W0@HF with ECPs | PySCF `gw_ac` | $\le 2.5\times10^{-6}$ Ha | the site's `gw` row |
 | G0W0@HF with a frozen core, H2O | PySCF `gw_ac` frozen-core reference | bar $10^{-6}$ Ha (`TOL_QP`) | `g0w0_hf_frozen_core_h2o_vs_pyscf_gw_ac` |
 | Newton solve on model self-energies, and the unconverged flag | closed form | unit tests | `sigma::tests::{qp_newton_converges_for_a_mild_self_energy,qp_newton_flags_nonconvergence_when_iteration_budget_exhausted}` |
+| G0W0@HF by contour deformation, every MO (H2O RHF; OH UHF, both spins) | the pole sum of the same projected $W$, real-axis roots of $Z > 1/2$ | $\le 2.7\times10^{-13}$ Ha (bar $10^{-10}$) | `contour_qp_roots_are_the_pole_sum_roots_{closed,open}_shell` in `crates/ferric-gw/tests/contour_deformation.rs` |
 | G0W0@PBE water smoke test | | | `crates/ferric-gw/tests/g0w0_pbe_h2o.rs` |
 
 A benchmark against experiment measures the method, not the
@@ -587,7 +690,7 @@ the PDEP truncation when it is enabled.
 | Source | What it gives |
 |---|---|
 | `scripts/gw_self_energy_sympy.py`, claims 4, 5, 6 | the proofs |
-| `scripts/gw_contour_deformation_sympy.py`, claims CD1 to CD5; `scripts/prototypes/gw_continuation_proto.py` | contour deformation: proofs and the prototype measurements |
+| `scripts/gw_contour_deformation_sympy.py`, claims CD1 to CD6; `scripts/prototypes/gw_continuation_proto.py` | contour deformation: proofs and the prototype measurements |
 | Golze, Wilhelm, van Setten and Rinke, *J. Chem. Theory Comput.* **14**, 4856 (2018) | contour deformation for molecular core and deep states |
 | Schott, Locht, Lundgren *et al.*, *Phys. Rev. B* **93**, 075104 (2016) | Padé averaging over node subsets |
 | Nakatsukasa, Sète and Trefethen, *SIAM J. Sci. Comput.* **40**, A1494 (2018) | the AAA rational approximation |

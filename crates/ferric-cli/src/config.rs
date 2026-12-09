@@ -3262,6 +3262,25 @@ impl GwCfg {
             )),
         }
     }
+
+    /// `qp_continuation` and `contour_max_w_evals` resolved: unset gives the
+    /// hybrid default and [`ferric_gw::DEFAULT_CONTOUR_MAX_W_EVALS`]; an
+    /// unknown continuation or a zero cap is an error.
+    pub fn parse_continuation(&self) -> Result<(ferric_gw::QpContinuation, usize), String> {
+        let cont = self
+            .qp_continuation
+            .as_deref()
+            .map(ferric_gw::QpContinuation::parse)
+            .transpose()
+            .map_err(|e| format!("[gw] {e}"))?
+            .unwrap_or_default();
+        let cap = match self.contour_max_w_evals {
+            Some(0) => return Err("[gw] contour_max_w_evals must be positive".to_string()),
+            Some(n) => n,
+            None => ferric_gw::DEFAULT_CONTOUR_MAX_W_EVALS,
+        };
+        Ok((cont, cap))
+    }
 }
 
 #[derive(Deserialize)]
@@ -13437,6 +13456,41 @@ kind = "tdhf-static-polarizability"
             err.contains("gw-bse"),
             "error should name the bad value: {err}"
         );
+    }
+
+    #[test]
+    fn gw_qp_continuation_is_strict() {
+        use ferric_gw::QpContinuation;
+        let parse = |toml_gw: &str| {
+            let cfg: Config = toml::from_str(&format!(
+                "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"cc-pvdz\"\n\
+                 [method]\nkind = \"gw\"\n[gw]\n{toml_gw}"
+            ))
+            .unwrap();
+            cfg.gw.parse_continuation()
+        };
+        assert_eq!(
+            parse("").unwrap(),
+            (
+                QpContinuation::Hybrid,
+                ferric_gw::DEFAULT_CONTOUR_MAX_W_EVALS
+            )
+        );
+        assert_eq!(
+            parse("qp_continuation = \"Pade\"").unwrap().0,
+            QpContinuation::Pade
+        );
+        assert_eq!(
+            parse("qp_continuation = \"contour\"\ncontour_max_w_evals = 50").unwrap(),
+            (QpContinuation::Contour, 50)
+        );
+        assert_eq!(
+            parse("qp_continuation = \"hybrid\"").unwrap().0,
+            QpContinuation::Hybrid
+        );
+        let err = parse("qp_continuation = \"cd\"").unwrap_err();
+        assert!(err.contains("cd"), "error should name the bad value: {err}");
+        assert!(parse("contour_max_w_evals = 0").is_err());
     }
 
     #[test]

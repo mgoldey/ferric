@@ -617,6 +617,21 @@ impl ProductQuadrature {
         Some(Self { x, wx, lam, u0 })
     }
 
+    /// `P(−1)`, the interpolant of `p` at `ω = 0` (`x = −1`): the `W(i0)` the
+    /// rule integrates. As a real energy crosses a propagator energy `ε_n`,
+    /// the product-rule `I_n` of [`product_kernel_term`] jumps by `−P(−1)`
+    /// (the logarithm's branch), where the exact integral jumps by `−W(0)`.
+    /// Gauss–Legendre nodes lie inside `(−1, 1)`, so `−1` is never a node.
+    pub(crate) fn value_at_zero_frequency(&self, p: &[f64]) -> f64 {
+        let (mut num, mut den) = (0.0, 0.0);
+        for (k, &xk) in self.x.iter().enumerate() {
+            let t = self.lam[k] / (-1.0 - xk);
+            num += t * p[k];
+            den += t;
+        }
+        num / den
+    }
+
     /// `∫₋₁¹ P(x)/(x − x0) dx` for the polynomial `P` interpolating `p` at
     /// the nodes: `P(x0)·ln((1−x0)/(−1−x0)) + Σ_k w_k (p_k − P(x0))/(x_k − x0)`,
     /// exact because the second integrand is a polynomial of degree n − 2.

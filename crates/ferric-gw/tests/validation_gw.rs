@@ -1950,7 +1950,7 @@ fn u_g0w0_uks_pbe_nh2_qp_vs_pyscf_ugw_ac() {
 }
 
 // ---------------------------------------------------------------------------
-// qp_continuation = "contour" vs the exact real-axis roots
+// qp_continuation: contour and the default hybrid vs the exact real-axis roots
 // ---------------------------------------------------------------------------
 //
 // `{block}/exact/real_axis_top_roots` (gen_gw.py `exact_real_axis_roots`):
@@ -1960,64 +1960,122 @@ fn u_g0w0_uks_pbe_nh2_qp_vs_pyscf_ugw_ac() {
 // root has Z > 1/2 (the quasiparticle, unique by the sum rule) ferric's
 // `contour` QP energy must be that root, at the bar of the block's Padé
 // comparison (whose budget, SCF + W quadrature + the continuation of the
-// exact Σc, contains contour's). The Padé numbers are reported against the
-// same roots: they are what the continuation itself costs.
+// exact Σc, contains contour's).
+//
+// The golden tests above run `qp_continuation = "pade"`: their references
+// (PySCF `gw_ac` and the `exact` block's textbook Thiele) are Padé
+// continuations. The default `"hybrid"` is checked here against them: each
+// of its states must carry the bits of the Padé run (so the golden holds
+// for it unchanged) or of the contour run (then it is held to the exact
+// root instead), and every state farther than 0.6 Ha from ε_F must be a
+// contour state. The table prints, per state, the golden's own value (Padé,
+// "old"), the hybrid value ("new") and the exact root: the moved goldens.
 
-/// Compare contour (asserted) and Padé (reported) QP energies of one block
-/// against its exact real-axis roots. Returns (worst contour |d|, worst
-/// Padé |d|).
+/// The hybrid window of the specification (book equation `gw-cd-gate`).
+const SPEC_WINDOW_HA: f64 = 0.6;
+
+/// One block's QP energies under the three continuations.
+struct Conts<'a> {
+    pade: &'a [f64],
+    hybrid: &'a [f64],
+    contour: &'a [f64],
+}
+
+/// Compare contour (asserted against the exact roots), hybrid (asserted:
+/// Padé or contour bits, contour outside the window) and Padé (reported)
+/// QP energies of one block. `eps_mf` and `ef` locate each state. Returns
+/// (worst contour |d|, worst Padé |d| inside the window, worst Padé |d|
+/// outside).
 fn check_real_axis_roots(
     ctx: &str,
-    r: &Value,
-    exact_ptr: &str,
+    (r, exact_ptr): (&Value, &str),
     orbs: &[usize],
-    (contour, pade): (&[f64], &[f64]),
+    (eps_mf, ef): (&[f64], f64),
+    q: Conts<'_>,
     tol: f64,
-) -> (f64, f64) {
+) -> (f64, f64, f64) {
     let roots = r
         .pointer(&format!("{exact_ptr}/real_axis_top_roots"))
         .and_then(Value::as_array)
         .unwrap_or_else(|| panic!("{ctx}: {exact_ptr}/real_axis_top_roots missing"));
     assert_eq!(roots.len(), orbs.len(), "{ctx}: one root list per orbital");
-    let (mut wc, mut wp, mut n) = (0.0f64, 0.0f64, 0usize);
+    let (mut wc, mut wp_in, mut wp_out, mut n) = (0.0f64, 0.0f64, 0.0f64, 0usize);
+    eprintln!("{ctx}: MO   d(eF)   old (pade)        new (hybrid)      exact root   route");
     for (k, &p) in orbs.iter().enumerate() {
+        let dist = (eps_mf[k] - ef).abs();
+        let inside = dist <= SPEC_WINDOW_HA;
+        let (pd, hy, cd) = (q.pade[k], q.hybrid[k], q.contour[k]);
+        let as_pade = hy.to_bits() == pd.to_bits();
+        let as_cd = hy.to_bits() == cd.to_bits();
+        assert!(
+            as_pade || as_cd,
+            "{ctx}: MO {p}: hybrid {hy:.10} is neither the Pade {pd:.10} nor the contour {cd:.10}"
+        );
+        assert!(
+            inside || as_cd,
+            "{ctx}: MO {p} ({dist:.2} Ha from eps_F): hybrid did not use contour deformation"
+        );
+        let route = if as_pade && !as_cd { "pade" } else { "contour" };
         let top = &roots[k][0];
         let (root, z) = (top[0].as_f64().unwrap(), top[1].as_f64().unwrap());
+        eprintln!(
+            "{ctx}: {p:3} {dist:7.3}  {pd:16.10}  {hy:16.10}  {root:14.10} (Z {z:.2})  {route}{}",
+            if as_pade {
+                String::new()
+            } else {
+                format!("  moved {:+.2e}", hy - pd)
+            }
+        );
         if z <= 0.5 {
-            eprintln!("{ctx}: MO {p} has no root of weight > 1/2 (top Z {z:.3}); skipped");
+            eprintln!("{ctx}: MO {p} has no root of weight > 1/2 (top Z {z:.3}); not compared");
             continue;
         }
-        let (dc, dp) = (contour[k] - root, pade[k] - root);
-        eprintln!("{ctx}: MO {p} root {root:.10} (Z {z:.3}): contour {dc:+.3e}, pade {dp:+.3e} Ha");
+        let (dc, dp) = (cd - root, pd - root);
         assert!(
             dc.abs() < tol,
-            "{ctx}: MO {p}: contour QP {:.10} misses the exact real-axis root {root:.10} by \
-             {dc:.2e} Ha (> {tol:.1e})",
-            contour[k]
+            "{ctx}: MO {p}: contour QP {cd:.10} misses the exact real-axis root {root:.10} by \
+             {dc:.2e} Ha (> {tol:.1e})"
         );
         wc = wc.max(dc.abs());
-        wp = wp.max(dp.abs());
+        if inside {
+            wp_in = wp_in.max(dp.abs());
+        } else {
+            wp_out = wp_out.max(dp.abs());
+        }
         n += 1;
     }
     assert!(n > 0, "{ctx}: no state compared");
-    eprintln!("{ctx}: {n} states: worst contour |d| {wc:.3e} Ha, worst pade |d| {wp:.3e} Ha");
-    (wc, wp)
+    eprintln!(
+        "{ctx}: {n} states: worst contour |d| {wc:.3e} Ha; Pade |d| inside {SPEC_WINDOW_HA} Ha \
+         {wp_in:.3e}, outside {wp_out:.3e}"
+    );
+    (wc, wp_in, wp_out)
 }
 
-/// One closed-shell block (`g0w0_hf` or `g0w0_pbe`), both continuations.
-/// Returns (worst contour, worst Padé) |d| to the exact roots.
+/// Mid-gap ε_F of an orbital-energy list with `n_occ` occupied.
+fn mid_gap(eps: &[f64], n_occ: usize) -> f64 {
+    0.5 * (eps[n_occ - 1] + eps[n_occ])
+}
+
+/// One closed-shell block (`g0w0_hf` or `g0w0_pbe`), all three
+/// continuations. Returns (worst contour, worst Padé inside, worst Padé
+/// outside) |d| to the exact roots.
 fn contour_roots_closed(
     sys: &Sys,
     scf: &ScfResult,
     block: &str,
     vxc: Option<&ndarray::Array1<f64>>,
     tol: f64,
-) -> (f64, f64) {
+) -> (f64, f64, f64) {
     let ctx = format!("{} {block}", sys.label);
     let orbs = vec_usize(&sys.r, &format!("/{block}/orbs"), &ctx);
     let qp = window(&orbs, &ctx);
     let run = |cont| run_closed_cont(sys, scf, (GwMethod::G0W0, cont), qp.clone(), N_QUAD, 0, vxc);
-    let (c, pd) = (run(QpContinuation::Contour), run(QpContinuation::Pade));
+    let (c, pd, hy) = (
+        run(QpContinuation::Contour),
+        run(QpContinuation::Pade),
+        run(QpContinuation::Hybrid),
+    );
     // The contour run satisfies its own QP equation.
     for (k, &p) in orbs.iter().enumerate() {
         let shift = vxc.map(|v| c.sigma_x[k] - v[p]).unwrap_or(0.0);
@@ -2027,12 +2085,17 @@ fn contour_roots_closed(
             "{ctx} contour: QP residual {resid:.2e} Ha at MO {p}"
         );
     }
+    let n_occ = (sys.mol.nelec() as usize) / 2;
     check_real_axis_roots(
         &ctx,
-        &sys.r,
-        &format!("/{block}/exact"),
+        (&sys.r, &format!("/{block}/exact")),
         &orbs,
-        (c.eps_qp.as_slice().unwrap(), pd.eps_qp.as_slice().unwrap()),
+        (c.eps_mf.as_slice().unwrap(), mid_gap(scf.eps_r(), n_occ)),
+        Conts {
+            pade: pd.eps_qp.as_slice().unwrap(),
+            hybrid: hy.eps_qp.as_slice().unwrap(),
+            contour: c.eps_qp.as_slice().unwrap(),
+        },
         tol,
     )
 }
@@ -2075,11 +2138,13 @@ fn g0w0_pbe_contour_vs_exact_real_axis_roots() {
         assert!(scf.converged, "{}: RKS did not converge", sys.label);
         let (vxc, _) = vxc_diagonal_mo(&sys.mol, &sys.obs_bs, "pbe", &scf)
             .unwrap_or_else(|e| panic!("{}: vxc_diagonal_mo: {e:?}", sys.label));
-        let (wc, wp) = contour_roots_closed(&sys, &scf, "g0w0_pbe", Some(&vxc), TOL_QP_PBE);
+        let (wc, wp_in, wp_out) =
+            contour_roots_closed(&sys, &scf, "g0w0_pbe", Some(&vxc), TOL_QP_PBE);
         // Control: at a KS start the Padé continuation of the same Σc misses
-        // the real-axis roots by far more than the bar (H2O/cc-pVDZ HOMO−2
-        // and LUMO+1), so this comparison resolves what contour removes.
+        // the real-axis roots by far more than the bar (H2O/cc-pVDZ), so this
+        // comparison resolves what contour removes.
         if (system, basis_name) == ("h2o", "cc-pvdz") {
+            let wp = wp_in.max(wp_out);
             assert!(
                 wp > MUST_MISS_FACTOR * TOL_QP_PBE && wc < TOL_QP_PBE,
                 "{}: Padé worst {wp:.2e} / contour worst {wc:.2e}: the control does not \
@@ -2099,16 +2164,39 @@ fn u_g0w0_uks_pbe_contour_vs_exact_real_axis_roots() {
         let orbs = vec_usize(&sys.r, "/u_g0w0_uks_pbe/orbs", &sys.label);
         let (c, _, _) = u_gw_at_uks_cont(&sys, &scf, &orbs, QpContinuation::Contour);
         let (pd, _, _) = u_gw_at_uks_cont(&sys, &scf, &orbs, QpContinuation::Pade);
-        for (spin, ec, ep) in [
-            ("alpha", &c.eps_qp_a, &pd.eps_qp_a),
-            ("beta", &c.eps_qp_b, &pd.eps_qp_b),
+        let (hy, _, _) = u_gw_at_uks_cont(&sys, &scf, &orbs, QpContinuation::Hybrid);
+        let nelec = sys.mol.nelec() as usize;
+        let n_a = (nelec + sys.mol.multiplicity - 1) / 2;
+        let n_b = nelec - n_a;
+        let eps_b = scf.eps_beta.as_ref().expect("UKS result is unrestricted");
+        for (spin, ec, ep, eh, mf, ef) in [
+            (
+                "alpha",
+                &c.eps_qp_a,
+                &pd.eps_qp_a,
+                &hy.eps_qp_a,
+                &c.eps_mf_a,
+                mid_gap(&scf.eps_alpha, n_a),
+            ),
+            (
+                "beta",
+                &c.eps_qp_b,
+                &pd.eps_qp_b,
+                &hy.eps_qp_b,
+                &c.eps_mf_b,
+                mid_gap(eps_b, n_b),
+            ),
         ] {
             check_real_axis_roots(
                 &format!("{} U-G0W0@UKS {spin}", sys.label),
-                &sys.r,
-                &format!("/u_g0w0_uks_pbe/{spin}/exact"),
+                (&sys.r, &format!("/u_g0w0_uks_pbe/{spin}/exact")),
                 &orbs,
-                (ec.as_slice().unwrap(), ep.as_slice().unwrap()),
+                (mf.as_slice().unwrap(), ef),
+                Conts {
+                    pade: ep.as_slice().unwrap(),
+                    hybrid: eh.as_slice().unwrap(),
+                    contour: ec.as_slice().unwrap(),
+                },
                 TOL_QP_UKS,
             );
         }

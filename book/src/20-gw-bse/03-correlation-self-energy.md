@@ -213,12 +213,21 @@ its body `ferric-gw/src/sigma.rs::sigma_c_product_from_screened`:
         for (k, pk) in p.iter_mut().enumerate() {
             *pk = w_nk[(n_idx, k)];
         }
-        let a = z - Complex64::new(eps_n, 0.0);
-        let x1 = (a - iu0) / (a + iu0);
-        let x2 = Complex64::new(1.0, 0.0) / x1;
-        sigma += half_i * (pq.cauchy(&p, x1) - pq.cauchy(&p, x2));
+        sigma += product_kernel_term(pq, &p, z - Complex64::new(eps_n, 0.0));
     }
     -Complex64::new(1.0 / std::f64::consts::PI, 0.0) * sigma
+```
+
+and one term, `ferric-gw/src/sigma.rs::product_kernel_term` (shared with the
+contour-deformation integral of
+[the continuation chapter](05-continuation-and-qp-equation.md)):
+
+<!-- excerpt: ferric-gw/src/sigma.rs::product_kernel_term -->
+```rust
+    let iu0 = Complex64::new(0.0, pq.u0);
+    let x1 = (a - iu0) / (a + iu0);
+    let x2 = Complex64::new(1.0, 0.0) / x1;
+    Complex64::new(0.0, 0.5) * (pq.cauchy(p, x1) - pq.cauchy(p, x2))
 ```
 
 | Code | Equation |
@@ -227,7 +236,7 @@ its body `ferric-gw/src/sigma.rs::sigma_c_product_from_screened`:
 | `a` | $\zeta_q = z - \epsilon_q$ |
 | `x1`, `x2` | $x_1$, $x_2 = 1/x_1$ |
 | `pq.cauchy(&p, x0)` | $\int_{-1}^1\mathcal P/(x-x_0)\,dx$, step 3 |
-| `half_i * (...)` | $\tfrac i2[\cdots]$ of step 2 |
+| `Complex64::new(0.0, 0.5) * (...)` | $\tfrac i2[\cdots]$ of step 2 |
 
 **Measured effect.** On OH and NH2 / cc-pVDZ at PBE the node error against the
 pole sum is $2\times10^{-8}$ Ha at 40 points and $2\times10^{-13}$ at 100, and

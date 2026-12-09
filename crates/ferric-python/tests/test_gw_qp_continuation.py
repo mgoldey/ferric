@@ -1,0 +1,70 @@
+"""The ``qp_continuation`` and ``contour_max_w_evals`` keywords of ``run_gw``.
+
+``"hybrid"`` (the default) keeps the Thiele-Pade value for a state within
+0.6 Ha of eps_F unless the fit amplifies its node errors by more than 1e6,
+and solves every other state by contour deformation; ``"pade"`` and
+``"contour"`` force one route for every state. Anything else, and a zero
+evaluation cap, raise ``ValueError``. The numerics are tested in Rust
+(``crates/ferric-gw/tests/contour_deformation.rs``,
+``crates/ferric-gw/tests/validation_gw.rs``); this file checks the keywords
+reach the solver.
+"""
+
+from __future__ import annotations
+
+import ferric
+import numpy as np
+import pytest
+
+WATER = "3\nwater\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n"
+# HOMO-2 .. LUMO+2 of water (5 occupied): the HOMO and LUMO are well inside
+# the 0.6 Ha window, the outer states of a minimal basis are not.
+QP_MOS = (2, 7)
+
+
+@pytest.fixture(scope="module")
+def runs():
+    mol = ferric.Molecule.from_xyz_string(WATER)
+    bs = ferric.BasisSet.bundled("sto-3g")
+    aux = ferric.BasisSet.bundled("cc-pvdz-ri")
+    out = {}
+    for cont in (None, "pade", "hybrid", "contour", "Contour"):
+        out[cont] = ferric.run_gw(
+            mol, bs, aux, qp_mos=QP_MOS, n_quad=40, qp_continuation=cont
+        )
+    return mol, bs, aux, out
+
+
+def test_default_is_hybrid(runs):
+    _, _, _, out = runs
+    assert np.array_equal(out[None].eps_qp, out["hybrid"].eps_qp)
+
+
+def test_spelling_is_case_insensitive(runs):
+    _, _, _, out = runs
+    assert np.array_equal(out["contour"].eps_qp, out["Contour"].eps_qp)
+
+
+def test_hybrid_takes_each_state_from_pade_or_contour(runs):
+    _, _, _, out = runs
+    pade, hyb, cont = (out[k].eps_qp for k in ("pade", "hybrid", "contour"))
+    homo = out["pade"].mo_indices.index(4)
+    # The HOMO is 0.4 Ha or less from eps_F at STO-3G: the Thiele bits.
+    assert hyb[homo] == pade[homo]
+    for k in range(len(hyb)):
+        assert hyb[k] == pade[k] or hyb[k] == cont[k], k
+    # The routes differ somewhere, or the keyword never reached the solver.
+    assert not np.array_equal(pade, cont)
+
+
+@pytest.mark.parametrize("bad", ["cd", "pade-contour", ""])
+def test_unknown_continuation_is_an_error(runs, bad):
+    mol, bs, aux, _ = runs
+    with pytest.raises(ValueError, match="qp_continuation"):
+        ferric.run_gw(mol, bs, aux, qp_mos=QP_MOS, n_quad=40, qp_continuation=bad)
+
+
+def test_zero_evaluation_cap_is_an_error(runs):
+    mol, bs, aux, _ = runs
+    with pytest.raises(ValueError, match="contour_max_w_evals"):
+        ferric.run_gw(mol, bs, aux, qp_mos=QP_MOS, n_quad=40, contour_max_w_evals=0)

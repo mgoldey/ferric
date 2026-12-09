@@ -52,7 +52,7 @@ use ferric_core::FerricError;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ndarray::{s, Array1, Array2, Array3, ArrayView1, ArrayView2, Axis};
 use num_complex::Complex64;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// How Σ_c(ω) is obtained on the real axis for the QP equation
 /// (`GwConfig::qp_continuation`).
@@ -547,6 +547,9 @@ pub(crate) struct ContourSigma<'w, 'v, 's, 'a> {
     eps: &'w [f64],
     ch: ContourChannel<'s, 'a>,
     evals: Cell<usize>,
+    /// `c_n = W̃(i0) − W(0)` per propagator state, filled on first use
+    /// ([`Self::residue_offset`]).
+    offsets: RefCell<Vec<Option<f64>>>,
 }
 
 impl<'w, 'v, 's, 'a> ContourSigma<'w, 'v, 's, 'a> {
@@ -560,7 +563,26 @@ impl<'w, 'v, 's, 'a> ContourSigma<'w, 'v, 's, 'a> {
             eps,
             ch: st.ch,
             evals: Cell::new(0),
+            offsets: RefCell::new(vec![None; eps.len()]),
         }
+    }
+
+    /// `c_n = W̃_pn(i0) − W_pn(0)`: the product rule's interpolant of
+    /// `W(iω)` at `ω = 0` minus the real-frequency `W(0)`. `I_n` jumps by
+    /// `−W̃(i0)` at `x = ε_n` while the residue switches on with `W(0)`, so
+    /// each residue carries `c_n` to make `Σ_c(x)` continuous there. The
+    /// offset is the interpolation error of `W` at `ω = 0` (1e-13 Ha at 100
+    /// nodes, ~1e-5 at 8 to 16); without it a root at `ε_n`, which evGW
+    /// reaches by self-consistency, would be a jump of that size rather than
+    /// a zero of the QP equation. One `W(0)` build per state `n`.
+    fn residue_offset(&self, n: usize) -> Result<f64, BudgetSpent> {
+        if let Some(c) = self.offsets.borrow()[n] {
+            return Ok(c);
+        }
+        let (w0, _) = self.w_real(n, 0.0)?;
+        let c = self.interpolated_w0(n) - w0;
+        self.offsets.borrow_mut()[n] = Some(c);
+        Ok(c)
     }
 
     fn w_real(&self, n: usize, nu: f64) -> Result<(f64, f64), BudgetSpent> {
@@ -585,22 +607,34 @@ impl<'w, 'v, 's, 'a> ContourSigma<'w, 'v, 's, 'a> {
         -t.re / std::f64::consts::PI
     }
 
-    /// Term `n` of Σ_c(x), `I_n + R_n`. At `x = ε_n` exactly it is the
-    /// one-sided limit `±W_pn(0)/2` (+ virtual, − occupied): `I_n` tends to
-    /// `∓W(0)/2` from the two sides and the residue switches on with `W(0)`,
-    /// so both sides meet there (claim CD3 of the sympy script).
+    /// `W̃_pn(i0)`, the product rule's interpolant at `ω = 0`.
+    fn interpolated_w0(&self, n: usize) -> f64 {
+        self.ch.screen.pq.value_at_zero_frequency(
+            self.w_nk
+                .row(n)
+                .as_slice()
+                .expect("w_nk rows are contiguous"),
+        )
+    }
+
+    /// Term `n` of Σ_c(x), `I_n + R_n`, the residue with its offset
+    /// [`Self::residue_offset`]. At `x = ε_n` exactly it is the one-sided
+    /// limit `±W̃_pn(i0)/2` (+ virtual, − occupied): `I_n` tends to
+    /// `∓W̃(i0)/2` from the two sides and the residue switches on with
+    /// `W(0) + c_n = W̃(i0)`, so both sides meet there (claim CD3 of the
+    /// sympy script, for the exact `W`).
     fn term(&self, n: usize, x: f64) -> Result<f64, BudgetSpent> {
         let a = x - self.eps[n];
         let occ = n < self.ch.n_occ;
         if a == 0.0 {
-            let (w0, _) = self.w_real(n, 0.0)?;
+            let w0 = self.interpolated_w0(n);
             return Ok(if occ { -0.5 * w0 } else { 0.5 * w0 });
         }
         let mut val = self.integral(n, x);
         if !occ && a > 0.0 {
-            val += self.w_real(n, a)?.0;
+            val += self.w_real(n, a)?.0 + self.residue_offset(n)?;
         } else if occ && a < 0.0 {
-            val -= self.w_real(n, -a)?.0;
+            val -= self.w_real(n, -a)?.0 + self.residue_offset(n)?;
         }
         Ok(val)
     }
@@ -642,12 +676,12 @@ impl<'w, 'v, 's, 'a> ContourSigma<'w, 'v, 's, 'a> {
             slope += (self.integral(n, x + h) - self.integral(n, x - h)) / (2.0 * h);
             if !occ && a > 0.0 {
                 let (w, dw) = self.w_real(n, a)?;
-                val += w;
+                val += w + self.residue_offset(n)?;
                 slope += dw;
             } else if occ && a < 0.0 {
                 // d/dx[−W(ε_i − x)] = +W'(ε_i − x).
                 let (w, dw) = self.w_real(n, -a)?;
-                val -= w;
+                val -= w + self.residue_offset(n)?;
                 slope += dw;
             }
         }
@@ -721,4 +755,156 @@ fn contour_root_scan(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sigma::ProductQuadrature;
+
+    /// A Σ_c-like pole sum with 40 real poles on both sides of `ε_F`. Many
+    /// more poles than nodes, so the Thiele recursion does not terminate
+    /// (a rational function of low degree interpolated by more nodes makes
+    /// its later coefficients 0/0 rounding noise).
+    fn model(z: Complex64) -> Complex64 {
+        (0..40)
+            .map(|j| {
+                let t = j as f64;
+                let p = if j % 2 == 0 {
+                    -0.6 - 0.11 * t
+                } else {
+                    0.4 + 0.13 * t
+                };
+                let r = 0.02 + 0.01 * (t * 0.7).sin().abs();
+                Complex64::new(r, 0.0) / (z - Complex64::new(p, 0.0))
+            })
+            .sum()
+    }
+
+    /// The root of `x − c − Re C(x)` from `x0` (Newton, central slope).
+    fn root(pade: &PadeCF, c: f64, x0: f64) -> f64 {
+        let mut x = x0;
+        for _ in 0..60 {
+            let h = 1e-6;
+            let f = x - c - pade.eval(Complex64::new(x, 0.0)).re;
+            let d = (pade.eval(Complex64::new(x + h, 0.0)) - pade.eval(Complex64::new(x - h, 0.0)))
+                .re
+                / (2.0 * h);
+            let step = f / (1.0 - d);
+            x -= step;
+            if step.abs() < 1e-15 {
+                break;
+            }
+        }
+        x
+    }
+
+    /// `pade_amplification` against an independent route: refit the
+    /// fraction with each node value perturbed by `h·f_k` and by `i·h·f_k`,
+    /// re-solve the QP root, and form the rms response to circular complex
+    /// relative noise, `(Σ_k (δx_k,re² + δx_k,im²) / 2h²)^{1/2}`. That is the
+    /// quantity the gate's `A` stands for (book equation `gw-cd-gate`);
+    /// dropping the ½, or `Z`, changes `A` by √2 or by `1/Z` ≠ 1 here.
+    /// Measured 2026-12-08: relative difference ~1e-6 (the refit route's own
+    /// O(h) and rounding); bar 1e-3.
+    #[test]
+    fn pade_amplification_matches_refit_response() {
+        let ef = -0.1;
+        // 8 nodes: at 18 the f64 refit is not linear in a 1e-9 relative
+        // step for every node (a perturbed node moves a near-cancelling
+        // pole–zero pair of the fraction; the forward-mode g_k there equals a
+        // 60-digit central difference, the f64 refit does not), so the
+        // independent route needs a fraction whose refit is smooth.
+        let z: Vec<Complex64> = (0..8)
+            .map(|k| Complex64::new(ef, 0.05 * 1.8f64.powi(k)))
+            .collect();
+        let f: Vec<Complex64> = z.iter().map(|&zk| model(zk)).collect();
+        let pade = PadeCF::fit(z.clone(), &f).unwrap();
+        let c = -0.3;
+        let x = root(&pade, c, c);
+        let a = pade_amplification(&pade, &f, x);
+        let h = 1e-7;
+        let mut var = 0.0;
+        for k in 0..f.len() {
+            for xi in [Complex64::new(1.0, 0.0), Complex64::new(0.0, 1.0)] {
+                let mut fp = f.clone();
+                fp[k] += f[k] * xi * h;
+                let xp = root(&PadeCF::fit(z.clone(), &fp).unwrap(), c, x);
+                var += (xp - x).powi(2);
+            }
+        }
+        let a_ref = (var / (2.0 * h * h)).sqrt();
+        let rel = (a - a_ref).abs() / a_ref;
+        eprintln!("A = {a:.6e}, refit route {a_ref:.6e}, rel {rel:.2e}, root {x:.8}");
+        assert!(a > 0.0 && a.is_finite());
+        assert!(
+            rel < 1e-3,
+            "A {a:.6e} vs refit route {a_ref:.6e} (rel {rel:.2e})"
+        );
+    }
+
+    /// The identity behind `ContourSigma::residue_offset`: the product-rule
+    /// `I_n(x) = −Re(product_kernel_term)/π` jumps by `−P(−1)`
+    /// (`value_at_zero_frequency`) as `x` crosses `ε_n`, and tends to
+    /// `∓P(−1)/2` from the two sides. Random node values at 12 and 40 nodes.
+    /// The one-sided values approach their limits like `a·ln|a|` (the kernel
+    /// against a smooth `P`), so the test asserts the approach: the error at
+    /// `a = ±1e-12` is below 1e-7 relative and below the error at `±1e-10`.
+    /// Measured 2026-12-08 (jump): 1.8e-8 → 2.3e-10 (n = 12), 1.6e-7 →
+    /// 2.1e-9 (n = 40), a factor ~80 per two decades of `a`.
+    /// Mutation (2026-12-08): `value_at_zero_frequency` at `x = +1` instead
+    /// of `−1` fails at relative error 10. Dropping the offset from the
+    /// residues fails `u_gw_ks_shift.rs::evgw0_ks_shift_enters_the_qp_equation`
+    /// (residual 3.0e-5 Ha at a root on a propagator energy).
+    #[test]
+    fn product_rule_jump_at_a_propagator_energy_is_the_interpolant_at_zero() {
+        for n in [12usize, 40] {
+            let (freqs, weights) = ferric_rpa::quadrature::gauss_legendre_nodes(n, 0.5);
+            let pq = ProductQuadrature::from_scaled_gauss_legendre(&freqs, &weights).unwrap();
+            let p: Vec<f64> = (0..n)
+                .map(|k| -0.3 / (1.0 + freqs[k] * freqs[k]) + 0.01 * ((k * 7 % 5) as f64 - 2.0))
+                .collect();
+            let i = |a: f64| {
+                -product_kernel_term(&pq, &p, Complex64::new(a, 0.0)).re / std::f64::consts::PI
+            };
+            let w0 = pq.value_at_zero_frequency(&p);
+            let errs = |h: f64| {
+                let (up, dn) = (i(h), i(-h));
+                [
+                    (up - dn + w0).abs() / w0.abs(),
+                    (up + 0.5 * w0).abs() / w0.abs(),
+                    (dn - 0.5 * w0).abs() / w0.abs(),
+                ]
+            };
+            let (coarse, fine) = (errs(1e-10), errs(1e-12));
+            eprintln!(
+                "n = {n}: rel errors (jump, above, below) at 1e-10 {coarse:?}, at 1e-12 {fine:?}"
+            );
+            for k in 0..3 {
+                assert!(
+                    fine[k] < 1e-7,
+                    "n = {n}: rel error {:.1e} at a = 1e-12",
+                    fine[k]
+                );
+                assert!(fine[k] < coarse[k], "n = {n}: no approach to the limit");
+            }
+        }
+    }
+
+    /// The config spellings parse case-insensitively; anything else errors.
+    #[test]
+    fn qp_continuation_parses_strictly() {
+        for (s, v) in [
+            ("hybrid", QpContinuation::Hybrid),
+            ("PADE", QpContinuation::Pade),
+            ("Contour", QpContinuation::Contour),
+        ] {
+            assert_eq!(QpContinuation::parse(s).unwrap(), v);
+            assert_eq!(QpContinuation::parse(v.as_str()).unwrap(), v);
+        }
+        for bad in ["", "padé", "cd", "hybrid ", "auto"] {
+            assert!(QpContinuation::parse(bad).is_err(), "{bad:?} accepted");
+        }
+        assert_eq!(QpContinuation::default(), QpContinuation::Hybrid);
+    }
 }
