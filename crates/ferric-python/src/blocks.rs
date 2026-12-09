@@ -1562,9 +1562,7 @@ impl PyAoIntegrals {
         let dfbs = self.aux_prep(aux)?;
         let obs = &self.prep;
         let b = py
-            .allow_threads(|| {
-                ferric_scf::split_rij::SplitRiJ::new(op, obs, &dfbs, integral_thresh)
-            })
+            .allow_threads(|| ferric_scf::split_rij::SplitRiJ::new(op, obs, &dfbs, integral_thresh))
             .map_err(make_err)?;
         self.log.note(
             self.op_use("split_ri_j", "coulomb", None, Some(aux))
