@@ -256,6 +256,9 @@
     "py:run_bse_tda": [
       "bse-tda"
     ],
+    "py:run_bse_full": [
+      "bse-tda"
+    ],
     "py:run_casci": [
       "casci"
     ],
