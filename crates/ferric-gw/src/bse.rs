@@ -1,10 +1,10 @@
 //! BSE (Bethe–Salpeter) singlet excitation energies: Tamm–Dancoff
-//! ([`run_bse_tda`]) and full, with the B block ([`run_bse_full`]).
+//! ([`crate::bse::run_bse_tda`]) and full, with the B block ([`crate::bse::run_bse_full`]).
 //!
 //! # Full (non-Tamm–Dancoff) BSE
 //!
-//! [`run_bse_full`] solves, on the SAME G0W0@HF quasiparticles, static W and
-//! `(ia)` window as [`run_bse_tda`] (it shares the whole driver, so the TDA
+//! [`crate::bse::run_bse_full`] solves, on the SAME G0W0@HF quasiparticles, static W and
+//! `(ia)` window as [`crate::bse::run_bse_tda`] (it shares the whole driver, so the TDA
 //! matrix A is built by the same code), the coupled singlet problem
 //!
 //! ```text
