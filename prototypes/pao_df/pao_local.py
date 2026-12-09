@@ -19,7 +19,7 @@ chain length:
       with two domains per orbital i, both atoms within a radius of the atoms
       that carry the orbital:
         F(i), radius `fit_radius`: the fitting functions P, Q (ferric's
-             `df_mo(aux_atoms=)`);
+             `df_mo_domain`);
         E(i), radius `ext_radius` > fit_radius: the AO rows mu, nu and the
              support of orbital i itself (`df_mo` on a sub-molecule of E).
       Both are fixed-size pieces of the chain, so the number of domains, not
@@ -185,7 +185,7 @@ class LocalK:
         k = np.zeros((n, n))
         for d in self.domains:
             c = c_loc[np.ix_(d.aos, d.orbitals)]
-            b = d.ints.df_mo(self.sys.jk_aux, np.eye(len(d.aos)), c, aux_atoms=d.fit)
+            b = d.ints.df_mo_domain(self.sys.jk_aux, np.eye(len(d.aos)), c, d.fit)
             x = b.transpose(1, 0, 2).reshape(len(d.aos), -1)
             k[np.ix_(d.aos, d.aos)] += 2.0 * (x @ x.T)
         self.build_s += time.perf_counter() - t0
