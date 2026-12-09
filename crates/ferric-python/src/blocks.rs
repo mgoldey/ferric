@@ -559,6 +559,31 @@ impl PyAoIntegrals {
     fn aux_prep(&self, aux: &PyBasisSet) -> PyResult<PreparedBasis> {
         PreparedBasis::new(&self.mol, &aux.inner).map_err(make_err)
     }
+    /// `aux` placed only on the atoms `atoms` (ascending, distinct, in range):
+    /// the fitting basis of a local fitting domain. Centres and order are
+    /// those of the full molecule's aux functions on those atoms.
+    fn aux_prep_on(&self, aux: &PyBasisSet, atoms: &[usize]) -> PyResult<PreparedBasis> {
+        let n = self.mol.atoms.len();
+        if atoms.is_empty() {
+            return Err(make_err("aux_atoms is empty"));
+        }
+        if atoms.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(make_err(
+                "aux_atoms must be strictly increasing (no repeats)",
+            ));
+        }
+        if let Some(&bad) = atoms.iter().find(|&&a| a >= n) {
+            return Err(make_err(format!(
+                "aux_atoms: atom {bad} out of range (molecule has {n})"
+            )));
+        }
+        let sub = Molecule {
+            atoms: atoms.iter().map(|&a| self.mol.atoms[a].clone()).collect(),
+            charge: 0,
+            multiplicity: 1,
+        };
+        PreparedBasis::new(&sub, &aux.inner).map_err(make_err)
+    }
     /// Refuse an `XcFunctional` built for another molecule or basis.
     fn same_system(&self, xc: &PyXcFunctional) -> PyResult<()> {
         let same_atoms = xc.mol.atoms.len() == self.mol.atoms.len()
@@ -1014,7 +1039,13 @@ impl PyAoIntegrals {
     /// blocks, never held whole): per call the memory is the metric factor
     /// (naux^2) plus the band, not (naux, k1, k2). This is what a rank of an
     /// MPI job asks for (`ferric.parallel.world().aux_band(naux)`).
-    #[pyo3(signature = (aux, c1, c2, operator="coulomb", omega=None, aux_range=None))]
+    ///
+    /// `aux_atoms=[a, b, ...]` (ascending atom indices) fits with only the
+    /// auxiliary functions on those atoms, metric included: a local fitting
+    /// domain. The first axis is then those functions, in the full set's
+    /// order; `c1`, `c2` still span every AO.
+    #[pyo3(signature = (aux, c1, c2, operator="coulomb", omega=None, aux_range=None, aux_atoms=None))]
+    #[allow(clippy::too_many_arguments)]
     fn df_mo<'py>(
         slf: &Bound<'py, Self>,
         aux: &PyBasisSet,
@@ -1023,13 +1054,17 @@ impl PyAoIntegrals {
         operator: &str,
         omega: Option<f64>,
         aux_range: Option<(usize, usize)>,
+        aux_atoms: Option<Vec<usize>>,
     ) -> PyResult<Bound<'py, PyArray3<f64>>> {
         let py = slf.py();
         let this = slf.get();
         let op = parse_operator(operator, omega)?;
         let n = this.prep.nbasis();
         let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
-        let dfbs = this.aux_prep(aux)?;
+        let dfbs = match &aux_atoms {
+            Some(atoms) => this.aux_prep_on(aux, atoms)?,
+            None => this.aux_prep(aux)?,
+        };
         let obs = &this.prep;
         let band = df_batches::check_aux_range(aux_range, dfbs.nbasis(), "df_mo")?;
         let b = py
@@ -1044,8 +1079,14 @@ impl PyAoIntegrals {
                 Ok(ferric_mp2::mo_transform::dress_3index(&mo, &v_is))
             })
             .map_err(make_err)?;
-        this.log
-            .note(this.op_use("df_mo", operator, omega, Some(aux)));
+        let mut u = this.op_use("df_mo", operator, omega, Some(aux));
+        if let Some(atoms) = &aux_atoms {
+            u = u.with_approximation(
+                "fitting_domain",
+                format!("aux on {} of {} atoms", atoms.len(), this.mol.atoms.len()),
+            );
+        }
+        this.log.note(u);
         Ok(PyArray3::from_owned_array(py, b))
     }
     /// `df_mo(aux, c1, c2)` streamed in batches of the first MO index:

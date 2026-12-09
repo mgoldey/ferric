@@ -780,13 +780,18 @@ class AoIntegrals:
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
         aux_range: tuple[int, int] | None = None,
+        aux_atoms: Sequence[int] | None = None,
     ) -> NDArray[np.float64]:
         """Fitted B^P_pq (naux, k1, k2) with (pq|rs) ~ sum_P B^P_pq B^P_rs.
         ``aux_range=(p0, p1)`` returns only rows [p0, p1), equal to
         ``df_mo(...)[p0:p1]``: the fit still runs over every auxiliary
         function (blocks of raw integrals, never held whole), but only the
         band is kept (memory: the metric factor naux^2 plus the band). This is
-        one MPI rank's share, ``ferric.parallel.world().aux_band(naux)``."""
+        one MPI rank's share, ``ferric.parallel.world().aux_band(naux)``.
+        ``aux_atoms=[a, b, ...]`` (ascending atom indices) fits with only the
+        auxiliary functions on those atoms, metric included (a local fitting
+        domain); the first axis is then those functions, in the full order.
+        """
         ...
     def df_mo_batches(
         self,
