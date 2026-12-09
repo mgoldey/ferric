@@ -9391,6 +9391,9 @@ fn run_tddft_arm(
         solver: cfg.tddft.solver().map_err(CliError::msg)?,
         davidson: ferric_tddft::davidson::DavidsonSettings::default(),
         spin: cfg.tddft.spin().map_err(CliError::msg)?,
+        // The CLI runs the reference's own response; the Hartree-only
+        // (direct RPA) kernel is a Python-API option.
+        kernel: ferric_tddft::ResponseKernel::Full,
         // `[pcm]`: the reference SCF ran with `rhf_config.pcm`; the response
         // takes the same ground-state model plus the response dielectric.
         pcm: rhf_config

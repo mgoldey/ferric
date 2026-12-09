@@ -16,7 +16,7 @@
 use ferric_core::certificate::{Certificate, Grade};
 use ferric_dft::grid::AtomicGridConfig;
 
-use crate::{ResponseSpin, TddftConfig, TddftMethod, TddftResult, TddftSolver};
+use crate::{ResponseKernel, ResponseSpin, TddftConfig, TddftMethod, TddftResult, TddftSolver};
 
 /// Range-separated hybrids whose singlet TDA and Casida roots have a PySCF
 /// reference (`tests/validation_tddft_rsh.rs`), compared by [`functional_key`].
@@ -47,6 +47,14 @@ pub const VALIDATED_UNRESTRICTED: &[&str] = &[
     "TPSSh",
     "HYB_GGA_XC_CAM_B3LYP",
 ];
+
+/// References (`"HF"` for none) whose Hartree-kernel (direct RPA) singlet TDA
+/// and Casida roots have a PySCF reference
+/// (`tests/validation_drpa.rs`: `tdscf.rhf.get_ab` on a zero-functional RKS
+/// object carrying the reference's orbitals, plus a direct `2(ia|jb)`
+/// construction; water and formaldehyde / 6-31G), compared by
+/// [`functional_key`].
+pub const VALIDATED_HARTREE_KERNEL: &[&str] = &["HF", "PBE"];
 
 /// SRSH-PBE short-range exact-exchange fractions α with a PySCF reference
 /// (`tests/validation_tddft_pcm.rs`, `srsh_matrix_*`: every corner of
@@ -199,6 +207,27 @@ pub fn tddft_certificate(
     if let Some(p) = result.pcm.as_ref() {
         c = c.with_approximation("pcm-response", pcm_label(p));
     }
+    if result.kernel == ResponseKernel::Hartree {
+        c = c.with_approximation(
+            "kernel",
+            "Hartree only (direct RPA / TD-Hartree): A = de + 2(ia|jb), B = 2(ia|jb); no exact \
+             exchange and no f_xc, on the orbitals and orbital energies of the reference",
+        );
+        let key = functional_key(cfg.xc.as_deref().unwrap_or("HF"));
+        if !VALIDATED_HARTREE_KERNEL
+            .iter()
+            .any(|f| functional_key(f) == key)
+        {
+            c = c.cap_grade(
+                Grade::Smoke,
+                format!(
+                    "Hartree-kernel response on {} has no PySCF reference (validated: {})",
+                    cfg.xc.as_deref().unwrap_or("HF"),
+                    VALIDATED_HARTREE_KERNEL.join(", ")
+                ),
+            );
+        }
+    }
     if let Some(why) = outside_envelope(cfg.xc.as_deref(), result.spin, result.omega) {
         c = c.cap_grade(Grade::Smoke, why);
     }
@@ -324,6 +353,7 @@ mod tests {
             s2: vec![0.0; 2],
             s2_reference: 0.0,
             fxc_included: false,
+            kernel: crate::ResponseKernel::Full,
             solver,
             residuals: vec![2e-7, 5e-7],
             iterations: if solver == TddftSolver::Davidson {

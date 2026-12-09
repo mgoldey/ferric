@@ -778,6 +778,10 @@ pub(crate) struct PyBseResult {
     pub(crate) omega: Vec<f64>,
     /// GW quasiparticle energies used for the diagonal (active block, Ha).
     pub(crate) eps_qp: Vec<f64>,
+    /// The eigenproblem solved: `"tda"` (`run_bse_tda`) or `"full"`
+    /// (`run_bse_full`, the coupled A/B problem).
+    #[pyo3(get)]
+    pub(crate) method: String,
     /// Length-gauge oscillator strengths f_n (dimensionless), same ordering
     /// as `omega`. See `ferric_gw::bse::tda_oscillator_strengths` for the
     /// convention (PySCF-cross-checked, see
@@ -840,7 +844,12 @@ impl PyBseResult {
             format!("{:.4}", self.omega[0] * 27.211_386_245_988)
         };
         format!(
-            "BSE-TDA: {} excitations, lowest={} eV, nocc={}, nvir={}",
+            "{}: {} excitations, lowest={} eV, nocc={}, nvir={}",
+            if self.method == "full" {
+                "BSE (full)"
+            } else {
+                "BSE-TDA"
+            },
             self.omega.len(),
             lowest_ev,
             self.nocc,
@@ -849,99 +858,144 @@ impl PyBseResult {
     }
 }
 
-/// BSE-TDA singlet excitation energies on a closed-shell (RHF) reference.
-///
-/// Computes G0W0@HF quasiparticle energies internally for every MO (so every
-/// particle–hole pair in the active window has a real QP energy), builds the
-/// static-screened TDA matrix, and returns its eigenvalues. Closed-shell
-/// only — `ferric_gw::bse::run_bse_tda` hard-errors on a non-restricted
-/// reference; there is no `reference`/UHF kwarg (mirrors `run_gw`'s HF-only
-/// default path, not `run_u_gw`). Kwargs mirror `run_gw`'s `[rpa]`-equivalent
-/// shape (n_quad/quadrature/u0/trunc_thresh/eigensolver_conv_thresh/
-/// k_builder/chi0_sparsity/memory_budget_gb) plus `frozen_core`, which is
-/// threaded to both the PDEP (W) build and the internal GW self-energy build
-/// for consistency, exactly like the CLI's `"bse-tda"` dispatch arm.
-///
-/// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
-///
-/// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
-/// `run_rhf` solves.
-/// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
-#[pyfunction]
-#[pyo3(signature = (
-    mol, basis_set, auxbasis,
-    frozen_core=None, n_quad=None, quadrature=None, u0=None,
-    trunc_thresh=None, eigensolver_conv_thresh=None,
-    k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,scf_df_guess=None))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_bse_tda(
-    py: Python<'_>,
-    mol: &PyMolecule,
-    basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
-    n_quad: Option<usize>,
-    quadrature: Option<&str>,
-    u0: Option<f64>,
-    trunc_thresh: Option<f64>,
-    eigensolver_conv_thresh: Option<f64>,
-    k_builder: Option<&str>,
-    chi0_sparsity: Option<&str>,
-    memory_budget_gb: Option<f64>,
-    scf_max_iter: Option<usize>,
-    scf_energy_conv: Option<f64>,
-    scf_density_conv: Option<f64>,
-    scf_df_guess: Option<bool>,
-) -> PyResult<PyBseResult> {
-    use ferric_gw::bse::run_bse_tda_on;
-    let _pool = crate::memory_scope::enter(memory_budget_gb);
+/// Defines `run_bse_tda` and `run_bse_full`: one body (one argument list, one
+/// `too_many_arguments` allow) over the driver, certificate and message label.
+macro_rules! bse_pyfunction {
+    ($name:ident, $runner:path, $cert:path, $label:literal, $doc:expr) => {
+        #[doc = $doc]
+        #[pyfunction]
+        #[pyo3(signature = (
+            mol, basis_set, auxbasis,
+            frozen_core=None, n_quad=None, quadrature=None, u0=None,
+            trunc_thresh=None, eigensolver_conv_thresh=None,
+            k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
+            scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,scf_df_guess=None))]
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn $name(
+            py: Python<'_>,
+            mol: &PyMolecule,
+            basis_set: &PyBasisSet,
+            auxbasis: &PyBasisSet,
+            frozen_core: Option<usize>,
+            n_quad: Option<usize>,
+            quadrature: Option<&str>,
+            u0: Option<f64>,
+            trunc_thresh: Option<f64>,
+            eigensolver_conv_thresh: Option<f64>,
+            k_builder: Option<&str>,
+            chi0_sparsity: Option<&str>,
+            memory_budget_gb: Option<f64>,
+            scf_max_iter: Option<usize>,
+            scf_energy_conv: Option<f64>,
+            scf_density_conv: Option<f64>,
+            scf_df_guess: Option<bool>,
+        ) -> PyResult<PyBseResult> {
+            let _pool = crate::memory_scope::enter(memory_budget_gb);
 
-    let sys = prepare(py, mol, basis_set)?;
-    let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let cfg = rhf_config_conv(
-        k_builder,
-        budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
-    )?;
-    let df_guess = crate::scf::reference_plan("run_bse_tda", scf_df_guess, &cfg, sys.mol())?;
-    let scf = sys
-        .solve_rhf_reference(&cfg, &df_guess)
-        .and_then(ScfResult::into_converged)
-        .map_err(make_err)?;
-    let mol = sys.mol();
+            let sys = prepare(py, mol, basis_set)?;
+            let dfbs = prepare_aux(py, &sys, auxbasis)?;
+            let cfg = rhf_config_conv(
+                k_builder,
+                budget_bytes_from_gb(memory_budget_gb),
+                ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+            )?;
+            let df_guess = crate::scf::reference_plan($label, scf_df_guess, &cfg, sys.mol())?;
+            let scf = sys
+                .solve_rhf_reference(&cfg, &df_guess)
+                .and_then(ScfResult::into_converged)
+                .map_err(make_err)?;
+            let mol = sys.mol();
 
-    let fc = frozen_core.unwrap_or(0);
-    let pdep_cfg = PdepArgs {
-        frozen_core: fc,
-        n_quad,
-        quadrature,
-        u0,
-        trunc_thresh,
-        eigensolver_conv_thresh,
-        chi0_sparsity,
-        memory_budget_gb,
-    }
-    .config(20)?;
+            let fc = frozen_core.unwrap_or(0);
+            let pdep_cfg = PdepArgs {
+                frozen_core: fc,
+                n_quad,
+                quadrature,
+                u0,
+                trunc_thresh,
+                eigensolver_conv_thresh,
+                chi0_sparsity,
+                memory_budget_gb,
+            }
+            .config(20)?;
 
-    let r = run_bse_tda_on(&dfbs, &scf, &pdep_cfg, fc).map_err(make_err)?;
-    let certificate_data = ferric_gw::certificate::bse_tda_certificate(
-        &reference_certificate(mol, &scf, &cfg, &basis_set.inner),
-        &auxbasis.inner.name,
-        &pdep_cfg,
-        &r,
-    );
-    Ok(PyBseResult {
-        certificate_data,
-        nocc: r.nocc,
-        nvir: r.nvir,
-        omega: r.omega,
-        eps_qp: r.eps_qp,
-        oscillator_strength: r.oscillator_strength,
-        qp_suspect_mos: r.qp_suspect_mos,
-    })
+            let r = $runner(&dfbs, &scf, &pdep_cfg, fc).map_err(make_err)?;
+            let certificate_data = $cert(
+                &reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+                &auxbasis.inner.name,
+                &pdep_cfg,
+                &r,
+            );
+            Ok(PyBseResult {
+                certificate_data,
+                nocc: r.nocc,
+                nvir: r.nvir,
+                method: r.method.name().to_string(),
+                omega: r.omega,
+                eps_qp: r.eps_qp,
+                oscillator_strength: r.oscillator_strength,
+                qp_suspect_mos: r.qp_suspect_mos,
+            })
+        }
+    };
 }
+
+bse_pyfunction!(
+    run_bse_tda,
+    ferric_gw::bse::run_bse_tda_on,
+    ferric_gw::certificate::bse_tda_certificate,
+    "run_bse_tda",
+    r#"BSE-TDA singlet excitation energies on a closed-shell (RHF) reference.
+
+Computes G0W0@HF quasiparticle energies internally for every MO (so every
+particle–hole pair in the active window has a real QP energy), builds the
+static-screened TDA matrix, and returns its eigenvalues. Closed-shell
+only — `ferric_gw::bse::run_bse_tda` hard-errors on a non-restricted
+reference; there is no `reference`/UHF kwarg (mirrors `run_gw`'s HF-only
+default path, not `run_u_gw`). Kwargs mirror `run_gw`'s `[rpa]`-equivalent
+shape (n_quad/quadrature/u0/trunc_thresh/eigensolver_conv_thresh/
+k_builder/chi0_sparsity/memory_budget_gb) plus `frozen_core`, which is
+threaded to both the PDEP (W) build and the internal GW self-energy build
+for consistency, exactly like the CLI's `"bse-tda"` dispatch arm.
+
+`scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
+with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+
+With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
+`run_rhf` solves.
+`frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core."#
+);
+
+bse_pyfunction!(
+    run_bse_full,
+    ferric_gw::bse::run_bse_full_on,
+    ferric_gw::certificate::bse_full_certificate,
+    "run_bse_full",
+    r#"Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell (RHF)
+reference: the coupled A/B problem.
+
+Same arguments, same G0W0@HF quasiparticle energies, same static screened W,
+same frozen-core window and same refusals as `run_bse_tda` (they share one
+driver, so A is the identical matrix); the difference is the B block that
+couples excitations to de-excitations,
+
+    A_ia,jb = (e_a - e_i)^QP d d + 2 (ia|jb) - (ab|W|ij)
+    B_ia,jb =                      2 (ia|bj) - (ib|W|aj)
+
+solved in the Casida form (A-B)^1/2 (A+B) (A-B)^1/2 Z = Omega^2 Z, with oscillator
+strengths from X+Y normalized to |X|^2 - |Y|^2 = 1. The lowest roots lie below
+the TDA ones by the coupling (a few to tens of meV for the small molecules
+checked). An A-B that is not positive definite, or an Omega^2 < 0, raises: the
+static kernel is unstable on those quasiparticle energies. Dense storage of about
+9 (nocc*nvir)^2 doubles.
+
+Returns the same `BseResult` as `run_bse_tda`, with `result.method == "full"`
+(`"tda"` for `run_bse_tda`); `run_bse_tda` is unchanged. Validation: the A and B
+blocks, the Casida solve and the oscillator strengths match an independent numpy
+BSE on the same quasiparticle energies (H2O cc-pVDZ and aug-cc-pVDZ, NH3 cc-pVDZ),
+whose A/B/Casida conventions are in turn checked against PySCF `tdscf.TDHF`. There
+is no comparison with a published BSE code, so the certificate is ungraded."#
+);
 
 // ── TDHF/RPAx static polarizability (closed-shell, KS reference) ──
 //

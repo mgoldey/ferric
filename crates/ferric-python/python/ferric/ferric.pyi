@@ -3312,7 +3312,13 @@ class UGwResult:
     def outer_converged(self) -> bool: ...
 
 class BseResult:
-    """Result of a BSE-TDA calculation."""
+    """Result of a BSE singlet calculation: ``run_bse_tda`` (``method == "tda"``)
+    or ``run_bse_full`` (``method == "full"``)."""
+
+    @property
+    def method(self) -> str:
+        """``"tda"`` (Tamm-Dancoff) or ``"full"`` (coupled A/B problem)."""
+        ...
 
     @property
     def certificate(self) -> dict[str, Any]:
@@ -3449,6 +3455,12 @@ class TddftResult:
     def fxc_included(self) -> bool:
         """True when the (ia|f_xc|jb) kernel block was included -- always for a
         KS reference; False only for an HF reference (CIS/TDHF)."""
+        ...
+
+    @property
+    def kernel(self) -> str:
+        """The response kernel: "full" (the reference's own exchange and f_xc) or
+        "hartree" (Coulomb only, the direct RPA)."""
         ...
 
     @property
@@ -7972,6 +7984,39 @@ def run_bse_tda(
     """
     ...
 
+def run_bse_full(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet,
+    frozen_core: int | None = None,
+    n_quad: int | None = None,
+    quadrature: str | None = None,
+    u0: float | None = None,
+    trunc_thresh: float | None = None,
+    eigensolver_conv_thresh: float | None = None,
+    k_builder: str | None = None,
+    chi0_sparsity: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
+) -> BseResult:
+    """Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell
+    RHF reference: ``run_bse_tda``'s G0W0@HF quasiparticles, static W and window,
+    with the B block (2(ia|bj) - (ib|W|aj)) that couples excitations to
+    de-excitations, solved in the Casida form. Same arguments and refusals as
+    ``run_bse_tda`` (one shared driver); ``result.method == "full"``. An
+    unstable kernel (A-B not positive definite, Omega^2 < 0) raises. Dense
+    storage of about 9 (nocc*nvir)^2 doubles.
+
+    Validated against an independent numpy BSE on the same quasiparticle
+    energies (H2O, NH3 / cc-pVDZ, H2O / aug-cc-pVDZ), whose A/B/Casida
+    conventions match PySCF ``tdscf.TDHF``; not against a published BSE code, so
+    the certificate (capability ``"bse"``) is ungraded.
+    """
+    ...
+
 def run_tdhf_static_polarizability(
     mol: Molecule,
     basis_set: BasisSet,
@@ -8040,12 +8085,21 @@ def run_tddft(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    kernel: str = "full",
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
     "tdhf"); a functional converges that KS reference (RI-JK,
     def2-universal-jkfit) and adds the (ia|f_xc|jb) kernel block to A (and B
     for Casida) on the same grid.
+
+    kernel: "full" (default) or "hartree" (alias "drpa"): the direct RPA /
+    time-dependent Hartree response, A = de + 2(ia|jb), B = 2(ia|jb), with no
+    exact exchange and no f_xc, on the orbitals and orbital energies of the
+    reference (HF with functional=None; a functional then sets only the
+    orbitals). method="tda" is the Tamm-Dancoff form, "casida" the full one.
+    Closed-shell singlets only: triplet, unrestricted and solvent= raise
+    ValueError. TddftResult.kernel and .fxc_included report it.
 
     Grid: the grid_* kwargs mean what they mean in run_dft. With none set, a
     meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X) runs

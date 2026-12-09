@@ -26,9 +26,9 @@ and states what the BSE kernel changes.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-gw/src/bse.rs::{run_bse_tda,run_cis_tda}` |
+| Rust | `ferric-gw/src/bse.rs::{run_bse_tda,run_bse_full,run_cis_tda}` |
 | CLI | `method.kind = "bse-tda"`, `[rpa]` and `[gw] frozen_core`; example `examples/water-bse-tda.toml` |
-| Python | `run_bse_tda` |
+| Python | `run_bse_tda`, `run_bse_full` |
 
 ## The matrix {#bse-tda-matrix}
 
@@ -123,13 +123,13 @@ an 8-spin-orbital Fock space, and that the Brillouin condition holds.
 >
 > <!-- verified: id=bse.tda.kernel; script=scripts/gw_self_energy_sympy.py; claim=8; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/bse.rs::run_bse_tda; rust_test=ferric-gw/tests/validation_bse.rs::bse_tda_h2o_vs_numpy; registry=bse-tda -->
 
-**The assembly.** `ferric-gw/src/bse.rs::run_bse_tda` fills the matrix with a
+**The assembly.** `ferric-gw/src/bse.rs::run_bse` (the driver `run_bse_tda` and `run_bse_full` share) fills the matrix with a
 double loop over $(ia, jb)$ and two integral closures, `bare` and
 `screened`, inside the row closure `fill_row`. Each row is written once, so
 the loop parallelizes over rows without a reduction (serial below eight
 rows):
 
-<!-- excerpt: ferric-gw/src/bse.rs::run_bse_tda -->
+<!-- excerpt: ferric-gw/src/bse.rs::run_bse -->
 ```rust
     let fill_row = |ia: usize, row: &mut [f64]| {
         let i = ia / nvir;
@@ -309,6 +309,55 @@ a mean absolute error of 0.641 eV and a mean signed error of +0.598 eV over
 in `crates/ferric-gw/tests/bse_tda_phase2_assignment.rs` recomputes those
 figures from the committed logs. It measures the method at that basis, not
 the implementation, and does not set the grade.
+
+## The full problem, with the B block {#bse-full}
+
+`run_bse_full` (Python `run_bse_full`, `result.method == "full"`) drops the
+Tamm–Dancoff approximation on the same quasiparticle energies, window and
+static $W(0)$. It shares the driver with `run_bse_tda`, so $A$ is the matrix
+above, and adds the block that couples excitations to de-excitations,
+
+$$
+B_{ia,jb} = 2(ia|bj) - (ib|W(0)|aj),
+$$
+
+filled by a second row closure with the same `bare` and `screened`
+integrals (the occupied–virtual pairs $(ib)$ and $(aj)$ go on the screened
+operator, where $A$ has the pairs $(ab)$ and $(ij)$). The excitation energies
+solve the Casida form used for TDDFT,
+
+$$
+(A-B)^{1/2}(A+B)(A-B)^{1/2}\,Z = \Omega^2 Z,\qquad
+X+Y = \Omega^{-1/2}(A-B)^{1/2}Z,
+$$
+
+with $|X|^2-|Y|^2=1$, and the oscillator strengths are those of the
+Tamm–Dancoff section with $X$ replaced by $X+Y$. A non-positive-definite
+$A-B$ or an $\Omega^2<0$ is an error: the static kernel is unstable on those
+quasiparticle energies. Storage is about nine dense $(n_{\rm occ}n_{\rm vir})^2$
+matrices, charged to the memory budget before they are allocated.
+
+The coupling lowers the roots (water / cc-pVDZ: the lowest singlet falls from
+8.458 eV to 8.423 eV). It is a different approximation, not a correction of
+the Tamm–Dancoff one: both use the static $W(0)$.
+
+**What is checked.** `crates/ferric-gw/tests/validation_bse_full.rs` compares
+$\Omega$ and $f$ with an independent numpy BSE
+(`scripts/validation/gen_bse_full.py`) that stores the quasiparticle-free
+kernels $A-{\rm diag}$ and $B$, with ferric's own quasiparticle energies on
+the diagonal: $\le 1.8\times10^{-10}$ Ha in $\Omega$ and $\le 1.4\times10^{-9}$
+in $f$ (H2O / cc-pVDZ and aug-cc-pVDZ, NH3 / cc-pVDZ). The generator asserts first
+that its $A$, $B$ builders with exact integrals, HF energies and $W\to v$
+reproduce PySCF `tdscf.rhf.get_ab` and that its Casida solve and oscillator
+strengths reproduce `tdscf.TDHF` ($\le 2\times10^{-13}$). The controls
+(reference Tamm–Dancoff, $B$ with bare exchange) are missed by at least
+$8\times10^{-4}$ Ha.
+
+**What is not.** There is no comparison with a published BSE code, so the
+certificate (capability `bse`) is ungraded and says so. The quasiparticle
+energies are those of the graded BSE-TDA row, consumed here and not
+re-validated. Only closed-shell RHF references, singlets and the three
+molecules above are covered.
 
 ## Numerical anchors {#bse-tda-numerical-anchors}
 

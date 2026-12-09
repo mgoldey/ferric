@@ -218,6 +218,44 @@ pub fn bse_tda_certificate(
     c
 }
 
+/// Full (non-Tamm-Dancoff) BSE (`bse`) on G0W0 quasiparticle energies.
+///
+/// `bse` has no row in the `method.kind` matrix, so the certificate is
+/// [`Grade::Ungraded`] with that said: the A block and the QP energies are
+/// those of the graded BSE-TDA, the B block, the Casida solve and the
+/// full-spectrum oscillator strengths are compared with an independent numpy
+/// BSE on the same QP energies (`tests/validation_bse_full.rs`, H2O and NH3 in
+/// cc-pVDZ, H2O in aug-cc-pVDZ), not with a BSE code.
+pub fn bse_full_certificate(
+    reference: &Certificate,
+    aux: &str,
+    rpa: &PdepRpaConfig,
+    r: &BseResult,
+) -> Certificate {
+    let mut c = screening(
+        Certificate::for_post_scf("bse", reference),
+        aux,
+        rpa,
+        Envelope::Matched,
+    )
+    .with_approximation(
+        "full-bse",
+        "non-Tamm-Dancoff: A and B blocks, static screened kernel, Casida form",
+    );
+    c.push_warning(
+        "full BSE is not in the graded method.kind matrix: validated against an independent \
+         numpy BSE on the same quasiparticle energies (H2O, NH3 / cc-pVDZ, H2O / aug-cc-pVDZ) \
+         and PySCF TDHF for the A/B/Casida conventions, not against a published BSE code",
+    );
+    if !r.qp_suspect_mos.is_empty() {
+        c.push_warning(format!(
+            "quasiparticle energies of MO(s) {:?} are suspect (QP solve flagged them)",
+            r.qp_suspect_mos
+        ));
+    }
+    c
+}
+
 /// Statically screened RPAx polarizability (`tdhf-static-polarizability`).
 /// `scissor` is the `[gw] scissor` shift (Ha) applied to the gaps.
 pub fn tdhf_static_polarizability_certificate(
@@ -359,6 +397,7 @@ mod tests {
     #[test]
     fn bse_and_rpax_grades_and_settings() {
         let r = BseResult {
+            method: crate::bse::BseMethod::Tda,
             omega: vec![],
             nocc: 1,
             nvir: 1,

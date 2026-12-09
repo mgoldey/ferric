@@ -2045,6 +2045,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_gw, m)?)?;
     m.add_function(wrap_pyfunction!(run_u_gw, m)?)?;
     m.add_function(wrap_pyfunction!(run_bse_tda, m)?)?;
+    m.add_function(wrap_pyfunction!(run_bse_full, m)?)?;
     m.add_function(wrap_pyfunction!(run_tdhf_static_polarizability, m)?)?;
     m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3, m)?)?;

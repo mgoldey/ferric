@@ -795,6 +795,7 @@ pub(crate) fn run_unrestricted(
         s2,
         s2_reference: so.reference(),
         fxc_included: kernel.is_some(),
+        kernel: crate::ResponseKernel::Full,
         solver,
         amplitudes,
         residuals: ur.roots.residuals,

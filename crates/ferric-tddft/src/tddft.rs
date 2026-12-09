@@ -90,6 +90,53 @@ pub enum TddftMethod {
     Casida,
 }
 
+/// Which interaction kernel the response carries.
+///
+/// [`Self::Full`] is the reference's own: Coulomb, its exact exchange and (KS)
+/// its f_xc, i.e. CIS / TDHF / TDDFT. [`Self::Hartree`] is the direct RPA
+/// (time-dependent Hartree, "dRPA"): the response of the bare Coulomb
+/// interaction alone,
+///
+/// ```text
+/// A_{ia,jb} = δ_ij δ_ab (ε_a − ε_i) + 2 (ia|jb),   B_{ia,jb} = 2 (ia|jb)
+/// ```
+///
+/// (singlets): no exact exchange `(ij|ab)`, `(ib|aj)`, no f_xc, whatever the
+/// reference. This is the polarizability GW screens with, and the response
+/// whose ring-diagram energy [`ferric_rpa`](https://docs.rs/ferric-rpa) sums.
+/// The orbitals and orbital energies are the reference's (HF, or KS if
+/// [`TddftConfig::xc`] names the functional the reference was converged with).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResponseKernel {
+    /// Coulomb + exact exchange + f_xc of the reference (CIS / TDHF / TDDFT).
+    #[default]
+    Full,
+    /// Coulomb only (direct RPA / TD-Hartree).
+    Hartree,
+}
+
+impl ResponseKernel {
+    /// `"full"` or `"hartree"` (case-insensitive; `"drpa"` is an alias of
+    /// `"hartree"`); anything else is an error.
+    pub fn parse_config_str(s: &str) -> Result<Self, FerricError> {
+        match s.to_ascii_lowercase().as_str() {
+            "full" => Ok(Self::Full),
+            "hartree" | "drpa" => Ok(Self::Hartree),
+            other => Err(FerricError::General(format!(
+                "TDDFT kernel '{other}' is not one of \"full\", \"hartree\""
+            ))),
+        }
+    }
+
+    /// Lower-case name, as the config key spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Hartree => "hartree",
+        }
+    }
+}
+
 /// Largest `dim = nocc·nvir` that [`TddftSolver::Auto`] solves densely.
 pub const AUTO_DENSE_MAX_DIM: usize = 200;
 
@@ -211,6 +258,16 @@ pub struct TddftConfig {
     /// contractions plus `O(nbasis · nmo²)` for the partition. That is small
     /// next to the response solve and not free.
     pub atom_character: Vec<AtomPartition>,
+    /// The response kernel: the reference's own ([`ResponseKernel::Full`],
+    /// default) or the Coulomb-only direct RPA ([`ResponseKernel::Hartree`]).
+    ///
+    /// `Hartree` is a closed-shell singlet model: it zeroes the exact-exchange
+    /// fractions and drops f_xc, so [`Self::xc`] only documents which
+    /// reference the orbitals came from (it is neither resolved nor read for a
+    /// kernel). It is refused with a `c_hf_override`, a triplet (the Coulomb
+    /// term is absent, A is diagonal), a PCM response and an unrestricted
+    /// reference.
+    pub kernel: ResponseKernel,
 }
 
 impl TddftConfig {
@@ -239,6 +296,7 @@ impl TddftConfig {
             spin: ResponseSpin::Singlet,
             pcm: None,
             atom_character: Vec::new(),
+            kernel: ResponseKernel::Full,
         }
     }
 }
@@ -292,6 +350,9 @@ pub struct TddftResult {
     /// every KS reference — there is no kernel-less DFT path — and false only
     /// for an HF reference, where the kernel is identically zero.
     pub fxc_included: bool,
+    /// The response kernel the roots were computed with (copied from the
+    /// config); `Hartree` means `c_hf = c_lr = 0` and no f_xc by construction.
+    pub kernel: ResponseKernel,
     /// The solver that ran ([`TddftSolver::Dense`] or
     /// [`TddftSolver::Davidson`], never `Auto`).
     pub solver: TddftSolver,
@@ -972,6 +1033,36 @@ pub(crate) fn resolve_response_xc(
         None => hf_exchange_mix(c_hf_override).map(|mix| (mix, None)),
         Some(name) => functional_exchange_mix(name, c_hf_override),
     }
+}
+
+/// [`resolve_response_xc`] for a run's config: the reference's own exchange
+/// and kernel ([`ResponseKernel::Full`]), or none of either
+/// ([`ResponseKernel::Hartree`], whose refusals fire here, before any integral
+/// work).
+pub(crate) fn resolve_config_xc(
+    config: &TddftConfig,
+) -> Result<(ExchangeMix, Option<ferric_dft::libxc::XcDef>), FerricError> {
+    if config.kernel == ResponseKernel::Full {
+        return resolve_response_xc(config.xc.as_deref(), config.c_hf_override);
+    }
+    let refuse = |why: &str| {
+        Err(FerricError::General(format!(
+            "run_tddft: the Hartree (direct RPA) kernel {why}"
+        )))
+    };
+    if config.c_hf_override.is_some() {
+        return refuse("has no exact exchange to scale; drop the c_hf override");
+    }
+    if config.spin != ResponseSpin::Singlet {
+        return refuse(
+            "is a singlet model: a triplet has no Coulomb term, so A is just the \
+             orbital-energy difference",
+        );
+    }
+    if config.pcm.is_some() {
+        return refuse("is not combined with a PCM response (not implemented)");
+    }
+    Ok((ExchangeMix::global(0.0), None))
 }
 
 /// [`resolve_response_xc`] for an HF reference: c_HF = 1 (CIS / TDHF), and
@@ -1816,7 +1907,14 @@ pub fn run_tddft(
     }
     match scf.spin {
         ferric_scf::Spin::Unrestricted => {
-            return crate::unrestricted::run_unrestricted(mol, obs, dfbs, scf, config)
+            if config.kernel == ResponseKernel::Hartree {
+                return Err(FerricError::General(
+                    "run_tddft: the Hartree (direct RPA) kernel is closed-shell only; got an \
+                     unrestricted reference"
+                        .to_string(),
+                ));
+            }
+            return crate::unrestricted::run_unrestricted(mol, obs, dfbs, scf, config);
         }
         ferric_scf::Spin::RestrictedOpen => return Err(roks_refusal()),
         ferric_scf::Spin::Restricted => {}
@@ -1824,7 +1922,7 @@ pub fn run_tddft(
     let mut acc = PhaseAccumulator::new().report_on_drop("TDDFT");
     let nocc = closed_shell_nocc(mol, scf)?;
     // Functional gate before any integral work.
-    let (mix, xc_def) = resolve_response_xc(config.xc.as_deref(), config.c_hf_override)?;
+    let (mix, xc_def) = resolve_config_xc(config)?;
     let space = OvSpace::new(scf, nocc)?;
     let dim = space.dim();
     let solver = config.solver.resolve(dim, config.n_roots.min(dim));
@@ -1911,6 +2009,7 @@ pub fn run_tddft(
         s2: vec![restricted_s2(config.spin); roots.omega.len()],
         s2_reference: 0.0,
         fxc_included,
+        kernel: config.kernel,
         solver,
         amplitudes,
         residuals: roots.residuals,
