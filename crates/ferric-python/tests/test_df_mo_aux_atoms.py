@@ -71,7 +71,9 @@ def test_aux_atoms_is_recorded_and_checked():
     _, aux, ints, c = _setup()
     ints.df_mo(aux, c, c, aux_atoms=[1, 2])
     (use,) = [u for u in ints.provenance()["uses"] if u["block"] == "df_mo"]
-    assert use["approximations"] == [{"name": "fitting_domain", "detail": "aux on 2 of 3 atoms"}]
+    assert use["approximations"] == [
+        {"name": "fitting_domain", "detail": "aux on 2 of 3 atoms"}
+    ]
     for bad in ([], [2, 1], [1, 1], [3]):
         with pytest.raises(Exception, match="aux_atoms"):
             ints.df_mo(aux, c, c, aux_atoms=bad)
