@@ -14,6 +14,11 @@ Fragments per system (frozen core on; ghost atoms via '@'):
 Usage:
   harness.py --set a24 --basis atz --arms arms_primary.json --bs bgrid.json \
       --out results/a24_atz.json [--systems 1,2,3] [--nlc 50,50] [--coulomb-mp2]
+      [--df-exact | --scf-ri-j-precision f64] [--scf-density-conv 1e-8]
+
+SCF options are off by default (ferric's DF-JK, f32 RI-J tensor, density_conv
+1e-6). When set they are recorded in meta["scf"], and a file is never resumed
+with different SCF options.
 
 arms JSON: {"arms": [{"r0": 1.00, "r0omega": null}, {"r0": 1.00, "r0omega": 4.0}, ...]}
   r0 in Angstrom; r0omega = r0*omega (dimensionless); null = published linked
@@ -88,7 +93,21 @@ def omega_from(r0, r0omega):
     return None if r0omega is None else r0omega / r0
 
 
-def run_fragment(ferric, atoms, basis, arms, bs, nlc, coulomb, df_exact=False):
+def scf_kwargs(scf):
+    """run_mp2_v_scan keywords for the SCF options recorded in meta["scf"].
+    Empty dict = ferric's defaults (DF-JK def2-universal-jkfit, f32 RI-J tensor,
+    density_conv 1e-6), which every result file before these options used."""
+    kw = {}
+    if scf.get("df_exact"):
+        kw.update(df_j_aux="exact", df_k_aux="exact")
+    if "ri_j_precision" in scf:
+        kw["scf_ri_j_precision"] = scf["ri_j_precision"]
+    if "density_conv" in scf:
+        kw["scf_density_conv"] = scf["density_conv"]
+    return kw
+
+
+def run_fragment(ferric, atoms, basis, arms, bs, nlc, coulomb, df_exact=False, scf=None):
     obs_name, aux_name = BASES[basis]
     mol = ferric.Molecule.from_xyz_string(xyz_text(atoms), 0, 1)
     obs = ferric.BasisSet.bundled(obs_name)
@@ -101,6 +120,7 @@ def run_fragment(ferric, atoms, basis, arms, bs, nlc, coulomb, df_exact=False):
     )
     if df_exact:
         kw.update(df_j_aux="exact", df_k_aux="exact")
+    kw.update(scf_kwargs(scf or {}))
     r = ferric.run_mp2_v_scan(
         mol,
         obs,
@@ -131,7 +151,34 @@ def main(argv=None):
     ap.add_argument("--nlc", default="50,50")
     ap.add_argument("--coulomb-mp2", action="store_true")
     ap.add_argument("--fragments", default="dimer,mA_cp,mB_cp,mA,mB")
+    # SCF options. None of them is on by default: without them the run is
+    # byte-for-byte the earlier harness (same meta, so old files resume).
+    g = ap.add_argument_group("SCF (default: ferric's run_mp2_v_scan defaults)")
+    g.add_argument(
+        "--df-exact",
+        action="store_true",
+        help="exact four-centre J and K instead of DF-JK (def2-universal-jkfit)",
+    )
+    g.add_argument(
+        "--scf-ri-j-precision",
+        choices=["f32", "f64"],
+        help="storage of the RI-J tensor (ferric default f32); not with --df-exact",
+    )
+    g.add_argument(
+        "--scf-density-conv",
+        type=float,
+        help="RMS density convergence of the SCF (ferric default 1e-6)",
+    )
     a = ap.parse_args(argv)
+    if a.df_exact and a.scf_ri_j_precision:
+        ap.error("--scf-ri-j-precision applies to DF-J; with --df-exact there is no RI-J tensor")
+    scf = {}
+    if a.df_exact:
+        scf["df_exact"] = True
+    if a.scf_ri_j_precision:
+        scf["ri_j_precision"] = a.scf_ri_j_precision
+    if a.scf_density_conv is not None:
+        scf["density_conv"] = a.scf_density_conv
 
     import ferric  # imported late so --help works without the extension
 
@@ -155,11 +202,15 @@ def main(argv=None):
         "coulomb_mp2": a.coulomb_mp2,
         "build": getattr(ferric, "build_info", lambda: {})(),
     }
+    if scf:  # recorded only when set, so default runs keep the old meta
+        meta["scf"] = scf
     if out.exists():
         db = json.loads(out.read_text())
         for k in ("set", "basis", "arms", "bs", "nlc", "coulomb_mp2"):
             if db["meta"][k] != meta[k]:
                 sys.exit(f"{out}: existing meta[{k}] differs; refusing to mix")
+        if db["meta"].get("scf", {}) != scf:
+            sys.exit(f"{out}: existing SCF options {db['meta'].get('scf', {})} != {scf}; refusing to mix")
     else:
         db = {"meta": meta, "fragments": {}}
     for i in ids:
@@ -168,7 +219,7 @@ def main(argv=None):
             key = f"{a.set}-{i:02d}|{tag}"
             if key in db["fragments"]:
                 continue
-            r = run_fragment(ferric, frs[tag], a.basis, arms, bs, nlc, a.coulomb_mp2)
+            r = run_fragment(ferric, frs[tag], a.basis, arms, bs, nlc, a.coulomb_mp2, scf=scf)
             db["fragments"][key] = r
             atomic_write(out, db)
             print(
