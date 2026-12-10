@@ -911,3 +911,25 @@ heavy atom collapses every cut below 10 Å exactly as full augmentation did,
 while cc-pVDZ is stable from 5 Å. Conditioning improves 5-25x but stays two
 orders of magnitude worse than cc-pVDZ, and the collapse tracks the extent of
 the diffuse functions, not the overlap condition number.
+
+Scaling the extra exponents (`ma-def2-svp@f`: f times the smallest def2-SVP
+exponent instead of 1/3), same test:
+
+| f | R (Å) | dE_sr (µEh) | b=1 | b=2 | b=3 |
+|---|---|---|---|---|---|
+| 0.5 | 5 | −1.1e8 | −71 | −59 | −0.09 |
+| 0.5 | 6 | −8.7e7 | 58 | −14 | 0.67 |
+| 0.5 | 8 | 6.2 | 0.096 | 0.0038 | 0.0002 |
+| 0.7 | 5 | −4.6e7 | 67 | −37 | 1.3 |
+| 0.7 | 6 | −2.1e7 | 85 | −12 | 0.22 |
+| 0.7 | 8 | 0.2 | 0.085 | 0.0028 | 0.0000 |
+
+Even an extra shell at 0.7 of the smallest exponent, hardly diffuse,
+collapses 5-6 Å cuts that def2-SVP/cc-pVDZ survive. Less diffuse functions
+move the safe radius in (10 Å at f = 1/3, 8 Å at 0.5 and 0.7), but at f = 0.7
+the new shell nearly duplicates the outermost valence one, so near-linear
+dependence alone suffices. The fragility is in the hard element-wise cut of
+K (it is no longer positive semidefinite, and the SCF finds the near-null
+directions where the cut error is largest), not specific to diffuse
+functions; a cut that keeps K positive semidefinite in an orthogonalized
+basis would be the next thing to try.
