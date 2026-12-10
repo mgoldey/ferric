@@ -513,3 +513,35 @@ Not an efficient guess builder: a guess 1.9 mEh/C (or even 0.3) off saves 2-4 of
 iterations, because DIIS from ferric's own guess already gains a roughly constant factor
 per iteration and the tight density threshold sets the count; the PAO SCF costs more
 than the iterations it saves.
+
+### Stopping the multi-step collapse (cc-pVDZ, `pao_refine.py`)
+
+**Re-localizing each step (`--relocalize`) does not help.** C12, 7 Å rows: after
+three steps the error is -4.6 mEh/C (dscr -60.7 mEh), against -2.17 mEh/C
+(dscr -28.3 mEh) without it. The orbital tails are not the cause.
+
+**The AO-row extension radius is.** +DB error in mEh/C against full-basis RI-JK
+RHF after k screened full-basis steps; dscr = screened - unscreened E[P_k] in µEh
+(no unscreened reference at C32: its 3-index tensor does not fit the budget).
+
+| ext | n | k=0 | k=1 | k=2 | k=3 | dscr at k=3 | step s |
+|---|---|---|---|---|---|---|---|
+| 7 Å | 24 | 1.888 | 0.034 | -0.61 | (collapses) | | 19.5 |
+| 9 Å | 16 | 1.878 | 0.068 | -0.006 | -0.105 | -1,075 | 14.5 |
+| 9 Å | 24 | 1.889 | 0.067 | -0.018 | -0.226 | -3,352 | 27 |
+| 9 Å | 32 | 1.895 | 0.067 | -0.024 | -0.290 | | 40 |
+| 11 Å | 16 | 1.878 | 0.069 | **0.0040** | -0.012 | -110 | 16.7 |
+| 11 Å | 24 | 1.889 | 0.069 | **0.0026** | -0.027 | -364 | 32 |
+| 11 Å | 32 | 1.895 | 0.069 | **0.0020** | -0.034 | | 50 |
+
+- At 11 Å two steps are stable and size-extensive to C32 (a 40 Å chain, so the
+  domains no longer cover the molecule): +DB error 0.002-0.004 mEh/C.
+- A third step still drifts below the exact energy, and the drift grows with
+  length (dscr -110 -> -364 µEh, C16 -> C24). Larger radii only postpone it; the
+  cut K is not bounded by the exact K. Stop after two steps.
+- The explicit MP1 singles on each step's orbitals ("+MP1 S") equal +DB from
+  k=1 on, and differ by 0.014 mEh/C at k=0: the singles are already inside +DB.
+- Cost: an 11 Å step costs 32 s at C24 and 50 s at C32 (about N^1.5), against
+  25 s for ferric's whole 14-iteration RI-JK SCF at C24. The step is still the
+  costly part: each domain refits integrals its neighbours already computed,
+  and nothing is cached between steps.
