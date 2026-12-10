@@ -38,6 +38,10 @@ pub(crate) struct PyTddftResult {
     /// reference, false only for an HF reference).
     #[pyo3(get)]
     pub(crate) fxc_included: bool,
+    /// The response kernel: `"full"` (the reference's own exchange and f_xc:
+    /// CIS / TDHF / TDDFT) or `"hartree"` (Coulomb only, direct RPA).
+    #[pyo3(get)]
+    pub(crate) kernel: String,
     /// The main grid the KS reference and the f_xc kernel shared, as
     /// `(n_radial, n_angular, prune, weight_cut)` (`prune` is `None` for the
     /// flat grid); `None` for an HF reference.
@@ -256,6 +260,35 @@ impl PyTddftResult {
     }
 }
 
+/// The refusals of `kernel="hartree"` (direct RPA): closed-shell, singlet, no PCM response.
+fn check_hartree_kernel(
+    kernel: ferric_tddft::ResponseKernel,
+    unrestricted: bool,
+    spin: ferric_tddft::ResponseSpin,
+    solvent: bool,
+) -> PyResult<()> {
+    if kernel != ferric_tddft::ResponseKernel::Hartree {
+        return Ok(());
+    }
+    if unrestricted {
+        return Err(crate::errors::input_err(
+            "run_tddft: kernel=\"hartree\" (direct RPA) is closed-shell only; an unrestricted \
+             reference is refused",
+        ));
+    }
+    if spin == ferric_tddft::ResponseSpin::Triplet {
+        return Err(crate::errors::input_err(
+            "run_tddft: kernel=\"hartree\" is a singlet model (a triplet has no Coulomb term)",
+        ));
+    }
+    if solvent {
+        return Err(crate::errors::input_err(
+            "run_tddft: kernel=\"hartree\" is not combined with a PCM response (solvent=)",
+        ));
+    }
+    Ok(())
+}
+
 /// Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
 ///     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
 ///     "tdhf"); a functional converges that KS reference (RI-JK,
@@ -276,6 +309,17 @@ impl PyTddftResult {
 ///     response uses a second RI tensor set fitted in the erf(omega r)/r metric.
 ///     VV10 functionals raise ValueError (no complete kernel); there is no
 ///     kernel-less DFT result.
+///
+///     kernel: "full" (default; the reference's own response: Coulomb, its exact
+///     exchange and, for a KS reference, f_xc) or "hartree" (alias "drpa"): the
+///     direct RPA / time-dependent Hartree response, A = de + 2(ia|jb),
+///     B = 2(ia|jb), with no exact exchange and no f_xc. It runs on the orbitals
+///     and orbital energies of the reference (HF with functional=None, KS with
+///     functional=...; the functional then sets only the orbitals). method="tda"
+///     is the Tamm-Dancoff form, "casida" the full one. This is the polarizability
+///     GW screens with, for its excitations. Singlets on a closed-shell reference
+///     only: triplet, unrestricted and solvent= raise ValueError. TddftResult.kernel
+///     and .fxc_included report it; c_hf, c_lr are 0.
 ///
 ///     spin: "singlet" (default) or "triplet" (no Coulomb term, the
 ///     f_aa - f_ab kernel, oscillator strengths exactly 0). A triplet Casida
@@ -378,7 +422,7 @@ impl PyTddftResult {
     solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None, pcm_lebedev_order=None,
     amplitudes=false, atom_character=None, memory_budget_gb=None,
     save_reference=None, read_reference=None, reference_file=None,
-    read_reference_other_build=false,
+    read_reference_other_build=false, kernel="full",
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
@@ -414,6 +458,7 @@ pub(crate) fn run_tddft(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    kernel: &str,
 ) -> PyResult<PyTddftResult> {
     use crate::reference_file::{
         solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference,
@@ -428,7 +473,9 @@ pub(crate) fn run_tddft(
     )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let budget = crate::budget_bytes_from_gb(memory_budget_gb);
-    use ferric_tddft::{ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
+    use ferric_tddft::{ResponseKernel, ResponseSpin, TddftConfig, TddftMethod, TddftSolver};
+    let kernel = ResponseKernel::parse_config_str(kernel)
+        .map_err(|e| crate::errors::input_err_msg(&e, format!("run_tddft: {e}")))?;
     let atom_character = parse_atom_character(atom_character)?;
     let solver = TddftSolver::parse_config_str(solver)
         .map_err(|e| crate::errors::input_err_msg(&e, format!("run_tddft: {e}")))?;
@@ -454,6 +501,7 @@ pub(crate) fn run_tddft(
         }
     };
 
+    check_hartree_kernel(kernel, unrestricted, spin, solvent.is_some())?;
     if unrestricted && spin == ResponseSpin::Triplet {
         return Err(crate::errors::input_err(
             "run_tddft: spin=\"triplet\" on an unrestricted reference; its spin-conserving \
@@ -480,7 +528,8 @@ pub(crate) fn run_tddft(
     // `dft_grid`), and the exact-exchange fraction comes from the same
     // functional. A functional without a complete kernel (VV10, a meta-GGA
     // without one) is refused before the SCF is spent on it.
-    if let Some(xc_name) = functional {
+    // `kernel="hartree"` never uses f_xc, so only the full kernel needs one.
+    if let (Some(xc_name), ferric_tddft::ResponseKernel::Full) = (functional, kernel) {
         ferric_dft::lr_kernel::resolve_response_xc(xc_name, "run_tddft")
             .map_err(crate::errors::input_err)?;
     }
@@ -591,6 +640,7 @@ pub(crate) fn run_tddft(
         grid,
         solver,
         spin,
+        kernel,
         pcm: tddft_pcm,
         atom_character: atom_character.clone(),
         memory_budget_bytes: budget,
@@ -631,6 +681,7 @@ pub(crate) fn run_tddft(
         s2_reference: r.s2_reference,
         s2: r.s2,
         fxc_included: r.fxc_included,
+        kernel: r.kernel.name().to_string(),
         grid: grid_used,
         solver: r.solver.name().to_string(),
         iterations: r.iterations,

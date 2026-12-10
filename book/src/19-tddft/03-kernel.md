@@ -164,6 +164,40 @@ TDDFT excitation energies".
 | r2SCAN water roots, 150 × 434 default vs flat 150 × 590 | $9.2\times10^{-5}$ eV (6-31G), $5.5\times10^{-6}$ eV (aug-cc-pVDZ) | `water_631g_r2scan_default_grid_matches_fine_flat_grid` in the same file |
 | r2SCAN on 75 × 110 vs flat 150 × 590 (grid error; against PySCF on one flat 75 × 110 grid the roots agree to $2.1\times10^{-6}$ eV) | $2.1\times10^{-3}$ eV | the same |
 
+## The Hartree-only kernel (direct RPA) {#kernel-hartree}
+
+`TddftConfig::kernel = ResponseKernel::Hartree` (Python `kernel="hartree"`,
+alias `"drpa"`) keeps the orbital-energy differences and the Coulomb term and
+drops everything else a reference's kernel carries,
+
+$$
+A_{ia,jb} = \delta_{ij}\delta_{ab}(\varepsilon_a-\varepsilon_i) + 2(ia|jb),
+\qquad B_{ia,jb} = 2(ia|jb),
+$$
+
+with no $(ij|ab)$ or $(ib|aj)$ exchange and no $f_{\rm xc}$ block, on the
+orbitals and orbital energies of an HF reference or, with `xc` naming the
+reference's functional, a KS reference (the functional then sets only the
+orbitals; `c_hf = c_lr = 0` and `fxc_included = false` in the result). This is
+the time-dependent Hartree response, the polarizability that GW screens with;
+its Tamm–Dancoff form (`method="tda"`) and Casida form (`method="casida"`) are
+both available, dense and Davidson. It is mostly configuration: the exchange
+contractions of the dense builders and of `ResponseOperator` are already gated
+on $c_{\rm sr}$ and $c_{\rm lr}$, so zero exchange skips them (and their RI
+tensors, which are not even built) and no kernel is constructed.
+
+Closed-shell singlets only. A triplet (no Coulomb term, $A$ is diagonal), an
+unrestricted reference, a PCM response and a `c_hf` override are refused.
+
+Checked in `crates/ferric-tddft/tests/validation_drpa.rs` against PySCF
+`tdscf.rhf.get_ab` run on an RKS object with a zero functional carrying the
+reference's orbitals, and against a direct $2(ia|jb)$ construction (the
+generator, `scripts/validation/gen_drpa_refs.py`, asserts they agree to
+$10^{-9}$ before writing): water and formaldehyde / 6-31G, HF and PBE
+references, TDA and Casida, dense and Davidson, all within $5.3\times10^{-6}$ eV
+(water HF $3.2\times10^{-7}$ eV). Not checked: other references, bases or
+molecules; the certificate is capped at Smoke outside HF and PBE.
+
 ## Sources {#kernel-sources}
 
 | Source | What it gives |

@@ -143,7 +143,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "BoysResult": _s("converged iterations"),
     "BseResult": _s(
-        "certificate eps_qp nocc nvir omega oscillator_strength qp_suspect_mos",
+        "certificate eps_qp method nocc nvir omega oscillator_strength qp_suspect_mos",
     ),
     "CasCiResult": _s(
         (
@@ -415,7 +415,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         (
             "atom_partition atom_partitions c_hf c_lr certificate "
             "dominant_pairs excitation_energies fxc_included grid "
-            "hole_weights hole_weights_by_partition iterations "
+            "hole_weights hole_weights_by_partition iterations kernel "
             "memory_budget_explicit memory_budget_gb memory_plan "
             "memory_projected_peak_gb method n_roots omega "
             "oscillator_strengths particle_weights "

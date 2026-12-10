@@ -395,6 +395,13 @@ as `response-grid`. With no
 methods match PySCF `TDA`/`TDDFT` to 1e-3 eV on the systems listed in
 [Capabilities and validation](../reference/validation.md#anchors).
 
+`kernel="hartree"` (alias `"drpa"`) runs the direct RPA instead: only the orbital
+energy differences and the Coulomb term, `A = de + 2(ia|jb)` and `B = 2(ia|jb)`,
+with no exact exchange and no f_xc, on the HF orbitals (or, with `functional=...`,
+the KS ones). Singlets on a closed-shell reference only; triplet, unrestricted and
+`solvent=` are ValueErrors. It matches PySCF to 5e-6 eV on water and formaldehyde /
+6-31G (HF and PBE references); other references are graded Smoke.
+
 `point_charges=[(q, x, y, z), ...]` and `smeared_charges=[(q, x, y, z, width), ...]`
 (Bohr, as in `run_rhf`) embed the molecule in fixed classical charges: they
 enter the reference SCF, and the roots carry the field's electrochromic
@@ -1018,6 +1025,7 @@ All start from the canonical exact-J/K RHF orbitals of a closed-shell molecule.
 | `run_gw` | Closed-shell G0W0 / COHSEX / evGW0 / evGW on an RHF or RKS reference. | `gw` |
 | `run_u_gw` | Open-shell GW variants on a UHF/UKS or ROHF reference. | `gw` with multiplicity > 1 |
 | `run_bse_tda` | BSE-TDA singlet excitation energies on a closed-shell RHF reference. | `bse-tda` |
+| `run_bse_full` | Full (non-Tamm-Dancoff) BSE singlets: `run_bse_tda`'s quasiparticles and static W with the B block, Casida form. Ungraded certificate (`bse`). | — |
 | `run_tdhf_static_polarizability` | RPAx@KS static (ω = 0) polarizability on a closed-shell KS reference. | `tdhf-static-polarizability` |
 | `run_tddft` | TDA or Casida excitations on an HF (CIS/TDHF) or KS reference, restricted or unrestricted, with the f_xc kernel and `<S^2>` per root. | `tda`, `tddft` |
 | `PdepRpaResult` | `total_energy`, `e_rpa`, `eigensolver_converged`, eigenvalues and quadrature grid, `route`, `eigenpotentials`, `dressed_eigenvectors`, and `inv_dielectric_freq` (with `with_inv_dielectric_freq=True`). | |

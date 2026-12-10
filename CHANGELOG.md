@@ -13,6 +13,20 @@ the files only.
 
 ## [Unreleased]
 
+### Added
+
+- **Direct RPA excitations.** `run_tddft(..., kernel="hartree")` (alias
+  `"drpa"`; `TddftConfig::kernel`): the time-dependent Hartree response,
+  `A = de + 2(ia|jb)`, `B = 2(ia|jb)`, no exact exchange and no f_xc, on an HF
+  or KS reference, TDA and Casida, closed-shell singlets. Matches PySCF
+  (`get_ab` with a zero functional) to 5.3e-6 eV on water and formaldehyde /
+  6-31G, HF and PBE. `TddftResult.kernel` reports it.
+- **Full (non-Tamm-Dancoff) BSE.** `run_bse_full` (Rust `run_bse_full`): the
+  coupled A/B singlet problem on the G0W0@HF quasiparticles of `run_bse_tda`,
+  which is unchanged. `BseResult.method` is `"tda"` or `"full"`. Matches an
+  independent numpy BSE on the same quasiparticle energies to 1.8e-10 Ha; no
+  comparison with a published BSE code, so its certificate is ungraded.
+
 ## [0.1.0rc13] - 2026-12-08
 
 Everything merged since 0.1.0rc12 (2026-11-16), by pull request.

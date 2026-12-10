@@ -1872,6 +1872,32 @@ CASES = [
         ],
     ),
     (
+        "bse_full_sympy.py",
+        10,
+        [
+            (
+                "b_mat[ia, jb] = 2.0 * coul_x - screened(i, b_loc, a_loc, j)",
+                "b_mat[ia, jb] = 1.0 * coul_x - screened(i, b_loc, a_loc, j)",
+                "FAIL [N1]",
+            ),
+            (
+                "b_mat[ia, jb] = 2.0 * coul_x - screened(i, b_loc, a_loc, j)",
+                "b_mat[ia, jb] = 2.0 * coul_x + screened(i, b_loc, a_loc, j)",
+                "FAIL [N1]",
+            ),
+            (
+                "m = amb_sqrt @ (a_mat + b_mat) @ amb_sqrt",
+                "m = amb_sqrt @ (a_mat - b_mat) @ amb_sqrt",
+                "FAIL [N1]",
+            ),
+            (
+                "xpy = (amb_sqrt @ z) / np.sqrt(omega)",
+                "xpy = (amb_sqrt @ z) / omega",
+                "FAIL [N3]",
+            ),
+        ],
+    ),
+    (
         "gw_bse_rpax_sympy.py",
         30,
         [

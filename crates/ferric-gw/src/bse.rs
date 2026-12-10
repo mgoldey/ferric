@@ -1,4 +1,27 @@
-//! BSE (Bethe–Salpeter) singlet excitation energies, Tamm–Dancoff approximation.
+//! BSE (Bethe–Salpeter) singlet excitation energies: Tamm–Dancoff
+//! ([`crate::bse::run_bse_tda`]) and full, with the B block ([`crate::bse::run_bse_full`]).
+//!
+//! # Full (non-Tamm–Dancoff) BSE
+//!
+//! [`crate::bse::run_bse_full`] solves, on the SAME G0W0@HF quasiparticles, static W and
+//! `(ia)` window as [`crate::bse::run_bse_tda`] (it shares the whole driver, so the TDA
+//! matrix A is built by the same code), the coupled singlet problem
+//!
+//! ```text
+//!   A_{ia,jb} = (ε_a^QP − ε_i^QP) δ_ij δ_ab + 2(ia|jb)_v − (ab|W|ij)
+//!   B_{ia,jb} =                               2(ia|bj)_v − (ib|W|aj)
+//!   (A−B)^{1/2} (A+B) (A−B)^{1/2} Z = Ω² Z,   X+Y = Ω^{-1/2} (A−B)^{1/2} Z
+//! ```
+//!
+//! the form `ferric_tddft` solves for Casida TDDFT. B couples excitations to
+//! de-excitations; the same static W enters both blocks (no dynamical
+//! screening). Oscillator strengths use `X+Y` with `|X|² − |Y|² = 1`. The
+//! `(A−B)` matrix must be positive definite and every `Ω²` positive: a
+//! violation is an RPA-type instability of the kernel and is an error, not a
+//! dropped root. Dense `O(n²)` storage and `O(n³)` solve, `n = nocc·nvir`,
+//! about 8 `n×n` matrices at the peak.
+//!
+//! The Tamm–Dancoff text below describes the shared A matrix.
 //!
 //! Solves the BSE-TDA eigenproblem `A·X = Ω·X` on the GW reference, where the
 //! singlet TDA matrix in the particle–hole `(ia)` space is
@@ -71,10 +94,49 @@ fn check_bse_dense_alloc(
     )
 }
 
-/// Result of a BSE-TDA singlet excitation calculation.
+/// Which singlet BSE eigenproblem was solved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BseMethod {
+    /// Tamm–Dancoff: `A X = Ω X` ([`run_bse_tda`]).
+    Tda,
+    /// Full: A and B coupled, `(A−B)^{1/2}(A+B)(A−B)^{1/2} Z = Ω² Z`
+    /// ([`run_bse_full`]).
+    Full,
+}
+
+impl BseMethod {
+    /// `"tda"` or `"full"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tda => "tda",
+            Self::Full => "full",
+        }
+    }
+
+    /// The driver's name in messages (`run_bse_tda` / `run_bse_full`).
+    fn driver(self) -> &'static str {
+        match self {
+            Self::Tda => "run_bse_tda",
+            Self::Full => "run_bse_full",
+        }
+    }
+
+    /// The label in diagnostics (`BSE-TDA` / `BSE-full`).
+    fn label(self) -> &'static str {
+        match self {
+            Self::Tda => "BSE-TDA",
+            Self::Full => "BSE-full",
+        }
+    }
+}
+
+/// Result of a BSE singlet excitation calculation ([`run_bse_tda`] or
+/// [`run_bse_full`]; [`Self::method`] says which).
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct BseResult {
+    /// The eigenproblem solved: Tamm–Dancoff or full.
+    pub method: BseMethod,
     /// Singlet excitation energies Ω_n (Hartree), ascending.
     pub omega: Vec<f64>,
     /// Number of active occupied orbitals in the BSE window (frozen core excluded).
@@ -116,7 +178,8 @@ impl std::fmt::Display for BseResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "BSE-TDA: {} excitations, lowest {:.4} eV (f = {:.6})",
+            "{}: {} excitations, lowest {:.4} eV (f = {:.6})",
+            self.method.label(),
             self.omega.len(),
             self.lowest_ev(),
             self.lowest_oscillator_strength()
@@ -294,20 +357,43 @@ pub fn run_bse_tda_on(
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
 ) -> Result<BseResult, FerricError> {
+    run_bse_on(aux, rhf, pdep_cfg, frozen_core, BseMethod::Tda)
+}
+
+/// [`run_bse_full`] on the system `aux` was prepared on; the checks of
+/// [`run_bse_tda_on`].
+pub fn run_bse_full_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+) -> Result<BseResult, FerricError> {
+    run_bse_on(aux, rhf, pdep_cfg, frozen_core, BseMethod::Full)
+}
+
+fn run_bse_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+    method: BseMethod,
+) -> Result<BseResult, FerricError> {
     let sys = aux.system();
     aux.check_reference(rhf)?;
     // The kernel refuses an open-shell reference with its own message.
     if rhf.spin == ferric_scf::Spin::Restricted {
-        aux.check_virtual_orbitals("run_bse_tda_on", rhf)?;
+        let name = match method {
+            BseMethod::Tda => "run_bse_tda_on",
+            BseMethod::Full => "run_bse_full_on",
+        };
+        aux.check_virtual_orbitals(name, rhf)?;
     }
-    run_bse_tda(
-        sys.mol(),
-        sys.basis(),
-        aux.basis(),
-        sys.op(),
+    run_bse(
+        (sys.mol(), sys.basis(), aux.basis(), sys.op()),
         rhf,
         pdep_cfg,
         frozen_core,
+        method,
     )
 }
 
@@ -336,10 +422,56 @@ pub fn run_bse_tda(
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
 ) -> Result<BseResult, FerricError> {
+    run_bse(
+        (mol, obs, dfbs, op),
+        rhf,
+        pdep_cfg,
+        frozen_core,
+        BseMethod::Tda,
+    )
+}
+
+/// Run the FULL (non-Tamm–Dancoff) singlet BSE on a closed-shell RHF
+/// reference: [`run_bse_tda`]'s G0W0@HF quasiparticles, static W, frozen core
+/// and `(ia)` window, with the coupling block B added and the Casida form
+/// solved (module docs). Same arguments and same refusals as [`run_bse_tda`];
+/// [`BseResult::omega`] is the lowest Ω of the coupled problem, and the
+/// oscillator strengths use the normalized `X+Y`.
+///
+/// `run_bse_tda` and this function share one driver, so the QP energies, the
+/// A matrix and the window are identical by construction; the full result is
+/// lower than the TDA one by the B-block coupling.
+pub fn run_bse_full(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+) -> Result<BseResult, FerricError> {
+    run_bse(
+        (mol, obs, dfbs, op),
+        rhf,
+        pdep_cfg,
+        frozen_core,
+        BseMethod::Full,
+    )
+}
+
+/// The shared driver of [`run_bse_tda`] and [`run_bse_full`].
+fn run_bse(
+    (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    rhf: &ScfResult,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+    method: BseMethod,
+) -> Result<BseResult, FerricError> {
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
-        return Err(FerricError::General(
-            "run_bse_tda: closed-shell (RHF) only".into(),
-        ));
+        return Err(FerricError::General(format!(
+            "{}: closed-shell (RHF) only",
+            method.driver()
+        )));
     }
     let nmo = rhf.eps_r().len();
     let nocc_total = (mol.nelec() as usize) / 2;
@@ -386,7 +518,7 @@ pub fn run_bse_tda(
         gw.z_factor.as_slice().expect("z_factor is contiguous"),
         &gw.qp_converged,
     );
-    warn_suspect_qp_in_diagonal("BSE-TDA", &qp_suspect_mos, gw.mo_indices.len());
+    warn_suspect_qp_in_diagonal(method.label(), &qp_suspect_mos, gw.mo_indices.len());
 
     // Map absolute MO index → QP energy.
     let mut eps_qp_full = rhf.eps_r().to_vec(); // fallback = HF (should be fully overwritten)
@@ -400,14 +532,23 @@ pub fn run_bse_tda(
     let nvir = nmo - nocc_total;
     let n = nocc * nvir;
     if n == 0 {
-        return Err(FerricError::General("run_bse_tda: empty (ia) space".into()));
+        return Err(FerricError::General(format!(
+            "{}: empty (ia) space",
+            method.driver()
+        )));
     }
-    // Fail-fast on the dense TDA matrix a_mat (:162, one n×n f64 buffer).
-    check_bse_dense_alloc("BSE-TDA", n, 1, pdep_cfg.memory_budget_bytes)?;
+    // Fail-fast on the dense matrices: the TDA matrix a_mat (:162, one n×n
+    // f64 buffer), or for the full problem A, B and the Casida solve's
+    // co-resident copies ([`FULL_DENSE_MATS`]).
+    let n_mats = match method {
+        BseMethod::Tda => 1,
+        BseMethod::Full => FULL_DENSE_MATS,
+    };
+    check_bse_dense_alloc(method.label(), n, n_mats, pdep_cfg.memory_budget_bytes)?;
 
     // 3. Dressed B̃^P_{pq} over all MO pairs (the one GW built: its window is
     //    every MO) + projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq.
-    full_rows("BSE-TDA", &mob)?;
+    full_rows(method.label(), &mob)?;
     let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &gw.pdep.eigenpotentials)?;
     let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?; // (M, n_act, n_act), local MO indices
     let m_modes = m_proj.shape()[0];
@@ -471,7 +612,15 @@ pub fn run_bse_tda(
     // with_blas_threads guard is needed. Serial below PAR_ROWS_THRESHOLD.
     // Bind the guard (not `_`): the charge must live as long as the matrices,
     // and `let _ = ..` would credit the bytes back at this semicolon.
-    let _dense = check_dense_response_alloc("BSE/TDA", n, 1, None)?;
+    let _dense = check_dense_response_alloc(
+        match method {
+            BseMethod::Tda => "BSE/TDA",
+            BseMethod::Full => "BSE/full",
+        },
+        n,
+        n_mats,
+        None,
+    )?;
     let mut a_mat = Array2::<f64>::zeros((n, n));
     let fill_row = |ia: usize, row: &mut [f64]| {
         let i = ia / nvir;
@@ -510,6 +659,45 @@ pub fn run_bse_tda(
         }
     }
 
+    // 4b. The full problem's coupling block, same row-independent structure:
+    //     B_{ia,jb} = 2(ia|bj)_v − (ib|W|aj), symmetric in (ia) <-> (jb).
+    //     (ia|bj) = (ia|jb) for real orbitals; (ib|W|aj) puts the OCC-VIRT
+    //     pairs (i,b) and (a,j) on the screened operator, where A has the
+    //     occ-occ / virt-virt pairs (ab|W|ij).
+    let b_mat = (method == BseMethod::Full).then(|| {
+        let mut b_mat = Array2::<f64>::zeros((n, n));
+        let fill_b_row = |ia: usize, row: &mut [f64]| {
+            let i = ia / nvir;
+            let a = ia % nvir;
+            let a_loc = nocc + a;
+            for j in 0..nocc {
+                for bb in 0..nvir {
+                    let b_loc = nocc + bb;
+                    let coul = bare(i, a_loc, j, b_loc); // (ia|jb) = (ia|bj)
+                    let scr = screened(i, b_loc, a_loc, j); // (ib|W|aj)
+                    row[j * nvir + bb] = 2.0 * coul - scr;
+                }
+            }
+        };
+        if n >= PAR_ROWS_THRESHOLD {
+            use rayon::prelude::*;
+            b_mat
+                .as_slice_mut()
+                .expect("b_mat is contiguous (row-major default)")
+                .par_chunks_mut(n)
+                .enumerate()
+                .for_each(|(ia, row)| fill_b_row(ia, row));
+        } else {
+            let flat = b_mat
+                .as_slice_mut()
+                .expect("b_mat is contiguous (row-major default)");
+            for (ia, row) in flat.chunks_mut(n).enumerate() {
+                fill_b_row(ia, row);
+            }
+        }
+        b_mat
+    });
+
     // 5. Eigenvalues (Hermitian). The nov×nov dense eigendecomposition is the
     //    dominant serial cost of BSE-TDA — raise BLAS threads on it under the
     //    opt-in guard.
@@ -519,8 +707,14 @@ pub fn run_bse_tda(
     //    (CLI/Python/tests), never from inside a rayon par_iter. So no enclosing
     //    parallel region; opt_in_blas_threads() self-guards to 1 from a rayon
     //    worker regardless, and defaults to 1 (bit-identical to today).
-    let (evals, evecs) = with_blas_threads(opt_in_blas_threads(), || a_mat.eigh(UPLO::Upper))
-        .map_err(|e| FerricError::Lapack(format!("BSE-TDA eigh: {e}")))?;
+    //    The full problem takes the Casida form of those same eigensolves
+    //    ([`solve_bse_casida`]); `evecs` is then `X+Y` (|X|²−|Y|² = 1), which
+    //    is what the oscillator strengths below contract.
+    let (evals, evecs) = match b_mat.as_ref() {
+        None => with_blas_threads(opt_in_blas_threads(), || a_mat.eigh(UPLO::Upper))
+            .map_err(|e| FerricError::Lapack(format!("BSE-TDA eigh: {e}")))?,
+        Some(b) => with_blas_threads(opt_in_blas_threads(), || solve_bse_casida(&a_mat, b))?,
+    };
     // LAPACK dsyev/dsyevd (what ndarray-linalg's eigh wraps) returns
     // eigenvalues already ascending, with evecs columns in the matching
     // order — no re-sort needed, and re-sorting `omega` alone (as this used
@@ -551,6 +745,7 @@ pub fn run_bse_tda(
 
     let eps_qp_act: Vec<f64> = (first_act..nmo).map(|p| eps_qp_full[p]).collect();
     Ok(BseResult {
+        method,
         omega,
         nocc,
         nvir,
@@ -558,6 +753,64 @@ pub fn run_bse_tda(
         oscillator_strength,
         qp_suspect_mos,
     })
+}
+
+/// `n×n` matrices held besides the `eigh` output at the peak of the full-BSE
+/// Casida solve: A, B, A+B, A−B, the eigenvectors of A−B, (A−B)^{1/2}, M and
+/// `X+Y` (`ferric_tddft` counts nine for the same solve, its Z being the
+/// ninth); [`check_dense_response_alloc`] adds one for the `eigh` output.
+const FULL_DENSE_MATS: usize = 8;
+
+/// A negative `Ω²` smaller in magnitude than this (Ha²) is round-off of a
+/// zero mode, not an instability.
+const NEGATIVE_OMEGA_SQ: f64 = 1e-10;
+
+/// The Casida form of the singlet BSE: `Ω` ascending and `X+Y` (columns, unit
+/// `|X|²−|Y|²`) of `(A−B)^{1/2} (A+B) (A−B)^{1/2} Z = Ω² Z`,
+/// `X+Y = Ω^{-1/2} (A−B)^{1/2} Z`. Errors, rather than drops a root, on a
+/// non-positive-definite `A−B` or an `Ω² < 0` (an RPA instability of the
+/// kernel on these quasiparticle gaps).
+fn solve_bse_casida(
+    a: &Array2<f64>,
+    b: &Array2<f64>,
+) -> Result<(Array1<f64>, Array2<f64>), FerricError> {
+    let n = a.nrows();
+    let (amb_vals, amb_vecs) = (a - b)
+        .eigh(UPLO::Upper)
+        .map_err(|e| FerricError::Lapack(format!("BSE-full: (A-B) eigh: {e}")))?;
+    if let Some(&lo) = amb_vals.iter().find(|&&v| v <= 0.0) {
+        return Err(FerricError::General(format!(
+            "run_bse_full: A-B has a non-positive eigenvalue {lo:.3e} Ha: the static BSE              kernel is unstable on these quasiparticle energies (Casida form undefined)"
+        )));
+    }
+    // (A−B)^{1/2} = U diag(√λ) Uᵀ
+    let mut scaled = amb_vecs.clone();
+    for (mut col, &l) in scaled.columns_mut().into_iter().zip(&amb_vals) {
+        col.mapv_inplace(|v| v * l.sqrt());
+    }
+    let amb_sqrt = scaled.dot(&amb_vecs.t());
+    let m = amb_sqrt.dot(&(a + b)).dot(&amb_sqrt);
+    let (omega_sq, z) = m
+        .eigh(UPLO::Upper)
+        .map_err(|e| FerricError::Lapack(format!("BSE-full: Casida eigh: {e}")))?;
+    if let Some(&w2) = omega_sq.iter().find(|&&v| v < -NEGATIVE_OMEGA_SQ) {
+        return Err(FerricError::General(format!(
+            "run_bse_full: Casida form has an imaginary root (Omega^2 = {w2:.3e} Ha^2): the \
+             static BSE kernel is unstable on these quasiparticle energies"
+        )));
+    }
+    let omega = omega_sq.mapv(|v| if v > 0.0 { v.sqrt() } else { 0.0 });
+    let mut xpy = amb_sqrt.dot(&z);
+    for (k, mut col) in xpy.columns_mut().into_iter().enumerate() {
+        let scale = if omega[k] > 0.0 {
+            1.0 / omega[k].sqrt()
+        } else {
+            0.0
+        };
+        col.mapv_inplace(|v| v * scale);
+    }
+    debug_assert_eq!(xpy.nrows(), n);
+    Ok((omega, xpy))
 }
 
 /// CIS / TDHF-TDA cross-check: the SAME singlet-TDA assembly as `run_bse_tda`
@@ -729,6 +982,7 @@ pub fn run_cis_tda(
 
     let eps_act: Vec<f64> = (first_act..nmo).map(|p| eps[p]).collect();
     Ok(BseResult {
+        method: BseMethod::Tda,
         omega,
         nocc,
         nvir,
