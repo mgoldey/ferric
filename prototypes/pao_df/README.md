@@ -705,3 +705,22 @@ ammonia 0.014 at omega 0.42; 0.000 at 0.2 and 0.1; all 0.000 from b=2.
 - The long-range exchange is a small, smooth perturbation of the density.
   So the expensive non-local K is needed once or twice; everything else can
   run on a K that is local by construction (item 1 decides the cost).
+
+### 1. Kernel-bounded local exchange (`kernel_local.py`): refuted in aug-cc-pVDZ
+
+C8, aug-cc-pVDZ, omega 0.42/Å, converged HF density. Max |K_{mu nu}| per
+AO-centre distance bin:
+
+| Å | full K | K_sr | K_lr |
+|---|---|---|---|
+| 0-2 | 7.2 | 6.7 | 0.50 |
+| 4-6 | 0.39 | 0.26 | 0.13 |
+| 8-10 | 0.041 | 0.027 | 0.014 |
+| 10-12 | 0.0026 | 0.0016 | 0.0010 |
+
+K_sr is about 2/3 of K at every distance: the decay is set by the diffuse AO
+PAIRS (several Å wide), not by the kernel (1/omega = 2.4 Å). Cutting K_sr
+beyond R in an SR-HF SCF collapses like the full-Coulomb cut did (dE_sr
+-1e10 µEh at 4 Å, -1e8 at 8 Å); only 10 Å is stable (+30 µEh, then 0.11 /
+0.005 / 0.0003 mEh/C after 1/2/3 full builds). The kernel does not rescue
+locality in an augmented basis; the basis does.
