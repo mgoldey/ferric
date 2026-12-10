@@ -3106,6 +3106,20 @@
       }
      ]
     },
+    "auto_frozen_core": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "basis_set"
+      }
+     ]
+    },
     "charge": {
      "kind": "attribute"
     },
@@ -7250,7 +7264,7 @@
     "name": "memory_budget_gb"
    },
    {
-    "default": "0",
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "frozen_core"
    },
@@ -7346,7 +7360,7 @@
     "name": "memory_budget_gb"
    },
    {
-    "default": "0",
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "frozen_core"
    },
@@ -8538,7 +8552,7 @@
     "name": "memory_budget_gb"
    },
    {
-    "default": "0",
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "frozen_core"
    },
@@ -8629,7 +8643,7 @@
     "name": "memory_budget_gb"
    },
    {
-    "default": "0",
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "frozen_core"
    },

@@ -66,6 +66,7 @@ macro_rules! method_certificate_doc {
 }
 
 mod errors;
+mod frozen_core;
 use errors::{_core_error_variants, _raise_core_error};
 #[macro_use]
 mod method_result;
@@ -221,6 +222,33 @@ impl PyMolecule {
     /// the accessor that accounts for those).
     fn atomic_numbers(&self) -> Vec<i32> {
         self.inner.atoms.iter().map(|a| a.z).collect()
+    }
+    /// Number of core orbitals the standard small-core convention freezes for
+    /// this molecule — the number `frozen_core="auto"` resolves to.
+    ///
+    /// `basis_set` is what makes the answer match a calculation: an effective
+    /// core potential has already removed core orbitals from the MO space, so
+    /// only the remainder can be frozen. Pass the orbital basis of the run you
+    /// are asking about and an ECP basis is accounted for (iodine under
+    /// def2-ECP: 9, not 23). Omit it and the count is the all-electron one,
+    /// which is the right answer only for an all-electron basis.
+    ///
+    /// Ghost (basis-only) centers contribute 0 either way: they carry no
+    /// electrons, so they have no core to freeze.
+    ///
+    /// ```python
+    /// mol = ferric.Molecule.from_xyz("water.xyz")
+    /// mol.auto_frozen_core()                      # 1 (oxygen's 1s)
+    /// ferric.run_rimp2(mol, bs, aux, frozen_core="auto")   # freezes that 1
+    /// ```
+    #[pyo3(signature = (basis_set=None))]
+    fn auto_frozen_core(&self, basis_set: Option<&PyBasisSet>) -> usize {
+        match basis_set {
+            None => self.inner.auto_frozen_core(),
+            Some(bs) => EcpMolecule::new(self.inner.clone(), &bs.inner)
+                .into_mol()
+                .auto_frozen_core(),
+        }
     }
     /// Per-atom ghost (basis-only center) flags, in atom order.
     ///

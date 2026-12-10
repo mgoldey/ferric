@@ -4,6 +4,7 @@
 //! (`ferric_mp2::omega_ri::fit_dressing`).
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 use ferric_mp2::omega_ri::RiFit;
 use ferric_mp2::omega_ri_cdd::{omega_ri_cdd_mp2_on, CddEnergy, OmegaRiCddConfig, PseudoOrbitals};
 
@@ -89,7 +90,7 @@ pub(crate) fn run_omega_ri(
     auxbasis: &PyBasisSet,
     omega_bohr: f64,
     method: &str,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     cdd_tol: Option<f64>,
     cdd_schwarz_thresh: Option<f64>,
@@ -105,6 +106,9 @@ pub(crate) fn run_omega_ri(
     reference_file: Option<String>,
     read_reference_other_build: bool,
 ) -> PyResult<PyOmegaRiResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let reference_file = crate::reference_file::ReferenceFile::new(
         "run_omega_ri",
         save_reference,

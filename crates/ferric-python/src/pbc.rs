@@ -21,6 +21,7 @@
 //! counts (and `frozen_core`) are VALENCE counts under an ECP.
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 use ferric_core::FerricError;
 use ferric_pbc::dense_aft::{DEFAULT_DENSE_AFT_MAX_BYTES, DEFAULT_DENSE_AFT_PRECISION};
 use ferric_pbc::drpa::DEFAULT_GAMMA_DRPA_QUAD_POINTS;
@@ -2786,7 +2787,7 @@ fn run_gamma_corr(
 #[pyo3(signature = (
     mol, lattice, basis_set, exxdiv, denominators, omega=None, max_eri_gb=None,
     max_iter=200, density_conv=1e-10, jk="dense", auxbasis=None,
-    memory_budget_gb=None, frozen_core=0, range_split=None,
+    memory_budget_gb=None, frozen_core=None, range_split=None,
     gdf_omega=None, sr_column_rotation=None,
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -2804,11 +2805,15 @@ fn run_mp2_gamma(
     jk: &str,
     auxbasis: Option<&Bound<'_, PyAny>>,
     memory_budget_gb: Option<f64>,
-    frozen_core: usize,
+    frozen_core: Option<FrozenCoreArg>,
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaCorrelationResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core =
+        crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_mp2_gamma";
     let mut s = pbc_setup(&pbc_args!(
@@ -2840,7 +2845,7 @@ fn run_mp2_gamma(
 #[pyo3(signature = (
     mol, lattice, basis_set, exxdiv, denominators, omega=None, max_eri_gb=None,
     max_iter=200, density_conv=1e-10, jk="dense", auxbasis=None,
-    memory_budget_gb=None, frozen_core=0, quad_points=None, range_split=None,
+    memory_budget_gb=None, frozen_core=None, quad_points=None, range_split=None,
     gdf_omega=None, sr_column_rotation=None,
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -2858,12 +2863,16 @@ fn run_drpa_gamma(
     jk: &str,
     auxbasis: Option<&Bound<'_, PyAny>>,
     memory_budget_gb: Option<f64>,
-    frozen_core: usize,
+    frozen_core: Option<FrozenCoreArg>,
     quad_points: Option<usize>,
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
 ) -> PyResult<PyGammaCorrelationResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core =
+        crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_drpa_gamma";
     let mut s = pbc_setup(&pbc_args!(
@@ -4667,7 +4676,7 @@ fn run_kcorr(
     mol, lattice, basis_set, mesh, exxdiv, denominators, centring="gamma",
     omega=None, max_eri_gb=None, max_iter=200, energy_conv=1e-12,
     grad_conv=1e-9, jk="dense", auxbasis=None, memory_budget_gb=None,
-    frozen_core=0,
+    frozen_core=None,
     gdf_omega=None,
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -4688,9 +4697,13 @@ fn run_mp2_kpts(
     jk: &str,
     auxbasis: Option<&Bound<'_, PyAny>>,
     memory_budget_gb: Option<f64>,
-    frozen_core: usize,
+    frozen_core: Option<FrozenCoreArg>,
     gdf_omega: Option<f64>,
 ) -> PyResult<PyKpointCorrelationResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core =
+        crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_mp2_kpts";
     let s = pbc_setup(&pbc_args!(
@@ -4723,7 +4736,7 @@ fn run_mp2_kpts(
     mol, lattice, basis_set, mesh, exxdiv, denominators, centring="gamma",
     omega=None, max_eri_gb=None, max_iter=200, energy_conv=1e-12,
     grad_conv=1e-9, jk="dense", auxbasis=None, memory_budget_gb=None,
-    frozen_core=0, energy="quadrature", quad_points=None,
+    frozen_core=None, energy="quadrature", quad_points=None,
     gdf_omega=None,
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -4744,11 +4757,15 @@ fn run_drpa_kpts(
     jk: &str,
     auxbasis: Option<&Bound<'_, PyAny>>,
     memory_budget_gb: Option<f64>,
-    frozen_core: usize,
+    frozen_core: Option<FrozenCoreArg>,
     energy: &str,
     quad_points: Option<usize>,
     gdf_omega: Option<f64>,
 ) -> PyResult<PyKpointCorrelationResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core =
+        crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_drpa_kpts";
     let s = pbc_setup(&pbc_args!(
