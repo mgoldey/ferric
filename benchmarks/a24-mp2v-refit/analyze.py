@@ -3,7 +3,15 @@
 
 Usage:
   analyze.py --train results/a24_atz.json [--holdout results/s22_atz.json ...]
-             [--convention cp|ncp] [--out analysis_a24_atz.json]
+             [--convention cp|ncp] [--ref cbs|ccsdt_adz]
+             [--exclude-r0omega 16 32] [--select] [--out analysis_a24_atz.json]
+
+--ref ccsdt_adz scores the TRAIN set against same-basis CCSD(T)/aug-cc-pVDZ
+(reference/ccsdt_adz.json, Addendum G): CP against CP, non-CP against non-CP.
+Holdouts are always scored against CBS. --exclude-r0omega drops arms declared
+invalid in the pre-registration; arms with a failed fragment (harness
+"failed" record) are dropped automatically and listed. --select prints the
+Addendum F aTZ arm selection.
 
 Everything printed is derived from the raw fragment energies; the b grid in the
 JSON is the only discretisation (minima are refined by a parabola through the
@@ -43,8 +51,12 @@ def sys_ids(db):
 def totals(db, key):
     """-> dict with 'hf' (scalar), 'mp2c' (scalar|None), 'mp2v' ndarray (n_arm,n_b)."""
     f = db["fragments"][key]
-    att = np.array([a["att_mp2_corr"] for a in f["arms"]])
-    nl = np.array([a["vv10_e_nl"] for a in f["arms"]])
+    nb = len(db["meta"]["bs"])
+    # A failed arm (harness per-group fallback) carries no energies: NaN.
+    att = np.array([np.nan if "failed" in a else a["att_mp2_corr"] for a in f["arms"]])
+    nl = np.array(
+        [np.full(nb, np.nan) if "failed" in a else a["vv10_e_nl"] for a in f["arms"]]
+    )
     hf = f["rhf_energy"]
     mp2c = f.get("mp2_coulomb_corr")
     return {
@@ -79,9 +91,17 @@ def interaction(db, convention="cp"):
     return out
 
 
-def refs(setname):
-    s = json.loads((HERE / "sets.json").read_text())[setname]["systems"]
-    return {int(i): v["ref"] for i, v in s.items()}
+def refs(setname, kind="cbs", convention="cp"):
+    """Reference interaction energies (kcal/mol). kind 'cbs': sets.json;
+    'ccsdt_adz': reference/ccsdt_adz.json, matched to the CP/non-CP convention."""
+    if kind == "cbs":
+        s = json.loads((HERE / "sets.json").read_text())[setname]["systems"]
+        return {int(i): v["ref"] for i, v in s.items()}
+    if setname != "a24":
+        raise SystemExit("ccsdt_adz reference exists for a24 only")
+    t = json.loads((HERE / "reference" / "ccsdt_adz.json").read_text())["systems"]
+    c = "cp" if convention == "cp" else "noncp"
+    return {int(i): v[c]["ccsdt"] for i, v in t.items()}
 
 
 def metrics(err):
@@ -156,20 +176,28 @@ def by_class(err, ids, cls):
     return out
 
 
-def analyze(train, holdouts, convention, class_map=None):
+def analyze(train, holdouts, convention, class_map=None, ref_kind="cbs", exclude=()):
     meta = train["meta"]
     arms, bs = meta["arms"], np.array(meta["bs"], float)
-    ref = refs(meta["set"])
+    ref = refs(meta["set"], ref_kind, convention)
     inter = interaction(train, convention)
     ids = sorted(inter)
-    res = {"convention": convention, "set": meta["set"], "basis": meta["basis"],
-           "n_systems": len(ids), "ids": ids, "bs": bs.tolist(), "arms": []}  # fmt: skip
+    res = {"convention": convention, "reference": ref_kind, "set": meta["set"],
+           "basis": meta["basis"], "n_systems": len(ids), "ids": ids,
+           "bs": bs.tolist(), "arms": [], "excluded": [], "dropped_failed": []}  # fmt: skip
     base = {}
     if all(inter[i]["mp2c"] is not None for i in ids):
         base["mp2_coulomb"] = metrics([inter[i]["mp2c"] - ref[i] for i in ids])
     base["hf"] = metrics([inter[i]["hf"] - ref[i] for i in ids])
     res["baselines"] = base
     for a, arm in enumerate(arms):
+        if arm["r0omega"] in exclude:
+            res["excluded"].append(arm)
+            continue
+        bad = [i for i in ids if not np.all(np.isfinite(inter[i]["mp2v"][a]))]
+        if bad:
+            res["dropped_failed"].append({"arm": arm, "systems": bad})
+            continue
         e_att = [inter[i]["att"][a] - ref[i] for i in ids]
         fit = fit_arm(inter, ref, ids, a, bs)
         err_fit = predict_at_b(inter, ref, ids, a, bs, fit["b"])
@@ -203,10 +231,36 @@ def analyze(train, holdouts, convention, class_map=None):
     return res
 
 
+def select_atz(res, window=0.05, extra=6, floor=0.02):
+    """Addendum F aTZ arm selection. Rule 1: linked and r0*omega = 4 at every
+    r0. Rule 2: up to `extra` more arms whose RMSD at own b* is within `window`
+    of the best arm, ranked by RMSD; RMSDs in the same `floor`-wide bin rank
+    toward the smaller r0*omega (linked counts as 1/sqrt(2))."""
+    def rw(a):
+        return 2**-0.5 if a["r0omega"] is None else a["r0omega"]
+    recs = res["arms"]
+    best = min(r["train_at_fit"]["rmsd"] for r in recs)
+    rule1 = [r for r in recs if r["arm"]["r0omega"] in (None, 4.0)]
+    cand = [r for r in recs if r not in rule1 and r["train_at_fit"]["rmsd"] <= best + window]
+    cand.sort(key=lambda r: (int(r["train_at_fit"]["rmsd"] // floor), rw(r["arm"]), r["train_at_fit"]["rmsd"]))
+    return {"best_rmsd": best, "rule1": [r["arm"] for r in rule1],
+            "rule2": [r["arm"] for r in cand[:extra]],
+            "rule2_not_taken": [r["arm"] for r in cand[extra:]],
+            "edge_in_selection": [r["arm"] for r in rule1 + cand[:extra] if r["fit"]["edge"]]}  # fmt: skip
+
+
 def fmt_table(res):
     L = [
-        f"# {res['set']} {res['basis']} convention={res['convention']} n={res['n_systems']}"
+        f"# {res['set']} {res['basis']} convention={res['convention']} "
+        f"reference={res.get('reference', 'cbs')} n={res['n_systems']}"
     ]
+    if res.get("excluded"):
+        L.append("excluded (pre-registered invalid): " + ", ".join(
+            f"r0={a['r0']} r0w={a['r0omega']}" for a in res["excluded"]))  # fmt: skip
+    if res.get("dropped_failed"):
+        L.append("dropped (failed fragments): " + ", ".join(
+            f"r0={d['arm']['r0']} r0w={d['arm']['r0omega']} sys={d['systems']}"
+            for d in res["dropped_failed"]))  # fmt: skip
     L.append("baselines: " + "; ".join(
         f"{k}: RMSD {v['rmsd']:.3f} MAE {v['mae']:.3f} max {v['max']:.3f}"
         for k, v in res["baselines"].items()))  # fmt: skip
@@ -229,12 +283,28 @@ def main(argv=None):
     ap.add_argument("--train", required=True)
     ap.add_argument("--holdout", nargs="*", default=[])
     ap.add_argument("--convention", default="cp", choices=["cp", "ncp"])
+    ap.add_argument("--ref", default="cbs", choices=["cbs", "ccsdt_adz"])
+    ap.add_argument("--exclude-r0omega", nargs="*", type=float, default=[])
+    ap.add_argument("--select", action="store_true")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     train = load(a.train)
     cm = A24_CLASS if train["meta"]["set"] == "a24" else None
-    res = analyze(train, [load(h) for h in a.holdout], a.convention, cm)
+    res = analyze(train, [load(h) for h in a.holdout], a.convention, cm,
+                  ref_kind=a.ref, exclude=set(a.exclude_r0omega))  # fmt: skip
     print(fmt_table(res))
+    if a.select:
+        sel = select_atz(res)
+        res["atz_selection"] = sel
+        def fa(x):
+            return ", ".join(f"({v['r0']},{'linked' if v['r0omega'] is None else v['r0omega']})" for v in x)
+        print(f"\naTZ selection (best RMSD {sel['best_rmsd']:.3f}):")
+        print("  rule 1:", fa(sel["rule1"]))
+        print("  rule 2:", fa(sel["rule2"]) or "(none)")
+        if sel["rule2_not_taken"]:
+            print("  within window, not taken (cap):", fa(sel["rule2_not_taken"]))
+        if sel["edge_in_selection"]:
+            print("  b* on grid edge (NOT FITTED at aDZ):", fa(sel["edge_in_selection"]))
     if a.out:
         Path(a.out).write_text(json.dumps(res, indent=1))
     return 0
