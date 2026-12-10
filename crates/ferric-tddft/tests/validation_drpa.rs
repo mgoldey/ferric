@@ -211,25 +211,25 @@ fn check(mol: &str, basis_name: &str, key: &str, xc: Option<&str>) {
 }
 
 #[test]
-#[ignore = "validation row V-DRPA: run with --ignored in release"]
+#[ignore = "validation: direct-RPA (Hartree kernel) TDDFT"]
 fn water_hf_631g() {
     check("water", "6-31g", "HF", None);
 }
 
 #[test]
-#[ignore = "validation row V-DRPA: run with --ignored in release"]
+#[ignore = "validation: direct-RPA (Hartree kernel) TDDFT"]
 fn water_pbe_631g() {
     check("water", "6-31g", "PBE", Some("PBE"));
 }
 
 #[test]
-#[ignore = "validation row V-DRPA: run with --ignored in release"]
+#[ignore = "validation: direct-RPA (Hartree kernel) TDDFT"]
 fn formaldehyde_hf_631g() {
     check("formaldehyde", "6-31g", "HF", None);
 }
 
 #[test]
-#[ignore = "validation row V-DRPA: run with --ignored in release"]
+#[ignore = "validation: direct-RPA (Hartree kernel) TDDFT"]
 fn formaldehyde_pbe_631g() {
     check("formaldehyde", "6-31g", "PBE", Some("PBE"));
 }
@@ -237,7 +237,7 @@ fn formaldehyde_pbe_631g() {
 /// The Hartree kernel is a closed-shell singlet model with no exchange to
 /// scale: the combinations that would silently mean something else are errors.
 #[test]
-#[ignore = "builds an SCF; run with --ignored"]
+#[ignore = "validation: direct-RPA (Hartree kernel) TDDFT"]
 fn hartree_kernel_refusals() {
     let refj = load("water", "6-31g");
     let s = setup(&refj, None);
