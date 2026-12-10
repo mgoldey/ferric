@@ -933,3 +933,46 @@ K (it is no longer positive semidefinite, and the SCF finds the near-null
 directions where the cut error is largest), not specific to diffuse
 functions; a cut that keeps K positive semidefinite in an orthogonalized
 basis would be the next thing to try.
+
+### Follow-up: PSD local exchange cut in a whitened basis (`psd_cut.py`)
+
+K_sr = Σ_{Q,i} v_Qi v_Qiᵀ with v_Qi = B^Q_{·i} over Pipek–Mezey occupieds;
+each vector is truncated to the atoms within R of orbital i's core atoms
+(Mulliken population > 0.1), so the cut K is PSD by construction. The cut is
+done in a whitened basis w = W v, and K_cut = M (Σ D w wᵀ D) Mᵀ with M Wᵀ = 1,
+so the uncut K is exact (checked to 1e-13). aug-cc-pVDZ, ω = 0.42 Å⁻¹. dE_sr =
+cut minus uncut SR-HF energy (µEh), then dual-basis error after b full builds
+(mEh per carbon); the uncut route gives 0.109 / 0.005 / 0.0003 on C8.
+
+| C | basis for the cut | R (Å) | dE_sr | b=1 | b=2 | b=3 |
+|---|---|---|---|---|---|---|
+| 4 | element-wise mask (old) | 3 | −2.2e9 | −4730 | −2236 | −359 |
+| 4 | raw AO vectors (PSD) | 3 | −5.9e7 | −469 | −392 | 2.5 |
+| 4 | Löwdin S^-1/2 | 3 | 4,604 | 0.144 | 0.0041 | −0.0007 |
+| 8 | raw AO vectors (PSD) | 3 | −7.7e8 | −4524 | −42923 | −1742 |
+| 8 | Löwdin | 3 | 28,676 | 0.160 | 0.0052 | −0.0006 |
+| 8 | Löwdin | 4 | 7,159 | 0.126 | 0.0049 | −0.0002 |
+| 8 | Löwdin | 6 | 3,293 | 0.110 | 0.0049 | 0.0003 |
+| 8 | (S+1e-3)^-1/2 | 3 | 262,276 | 0.264 | 0.0082 | −0.0007 |
+| 8 | (S+1e-3)^-1/2 | 4 | 101,761 | 0.149 | 0.0059 | −0.0001 |
+| 8 | (S+1e-3)^-1/2 | 6 | 22,047 | 0.112 | 0.0048 | 0.0003 |
+| 8 | (S+1e-2)^-1/2 | 3 | 623,666 | 0.603 | −0.0064 | −0.0054 |
+| 8 | (S+1e-2)^-1/2 | 6 | 119,520 | 0.247 | 0.0043 | −0.0013 |
+| 8 | (S+1e-1)^-1/2 | 3 | −1,497,860 | 10.7 | −6.4 | −0.71 |
+| 8 | (S+1e-1)^-1/2 | 6 | 158,776 | 1.80 | −0.049 | −0.024 |
+
+PSD alone does not help: the raw-AO truncation collapses as badly as the
+mask. Whitening does: the Löwdin cut is stable at every R and its error is
+erased by the full builds. But Löwdin is not local in aug-cc-pVDZ (C16,
+max |S^-1/2| per 3 Å distance bin from 0 Å: 3e2, 1e2, 48, 18, 8.2, 2.0, 0.58),
+and neither is the Cholesky whitening L^-1 (6-7 at 18-21 Å, either ordering).
+
+Regularized whitening W = (S+τ)^-1/2, M = (S+τ)^1/2 localizes it:
+max |W| at 15-18 Å is 0.58 (τ = 0), 3.3e-2 (1e-3), 1.8e-3 (1e-2), 1.2e-4
+(1e-1), while M stays local for every τ (≤ 5e-5 beyond 12 Å). The price is the
+cut error, amplified up to ~τ/λ_min in the near-null directions: τ = 1e-3 is
+stable at every R and after one full build matches the uncut route (0.112 vs
+0.109 at 6 Å); 1e-2 is stable but coarser; 1e-1 is unstable again. So τ ≈
+1e-3 gives a local, stable short-range exchange in aug-cc-pVDZ for the
+dual-operator route; whether dE_sr per carbon stays constant with chain
+length at fixed R (true locality) is the next measurement.
