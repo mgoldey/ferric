@@ -724,3 +724,19 @@ beyond R in an SR-HF SCF collapses like the full-Coulomb cut did (dE_sr
 -1e10 µEh at 4 Å, -1e8 at 8 Å); only 10 Å is stable (+30 µEh, then 0.11 /
 0.005 / 0.0003 mEh/C after 1/2/3 full builds). The kernel does not rescue
 locality in an augmented basis; the basis does.
+
+### 3. One erfc tensor for K_sr and attenuated MP2 (`shared_aux.py`)
+
+At converged HF orbitals, omega 0.42/Å, C8:
+
+| basis | aux for both | E_Ksr error | att-MP2 error | water dimer att-MP2 E_int error |
+|---|---|---|---|---|
+| cc-pVDZ | def2-universal-jkfit | (ref) | +0.38 mEh (0.05/C) | -0.003 kcal/mol |
+| cc-pVDZ | cc-pvdz-rifit | +6.5 mEh | (ref) | (ref) |
+| aug-cc-pVDZ | def2-universal-jkfit | (ref) | +0.51 mEh (0.06/C) | -0.005 kcal/mol |
+| aug-cc-pVDZ | aug-cc-pvdz-rifit | +6.0 mEh | (ref) | (ref) |
+
+Sharing works only with the JK fit: an RI fit is 6 mEh off for the SR
+exchange, while the JK fit costs att-MP2 < 0.1 mEh/C and 0.005 kcal/mol in
+E_int. The shared object is the erfc AO 3-index tensor; its half-transform
+B^P_{mu i} feeds K_sr every iteration and B^P_{ia} once at the end.
