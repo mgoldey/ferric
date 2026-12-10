@@ -797,7 +797,21 @@ class AoIntegrals:
         ``df_mo(...)[p0:p1]``: the fit still runs over every auxiliary
         function (blocks of raw integrals, never held whole), but only the
         band is kept (memory: the metric factor naux^2 plus the band). This is
-        one MPI rank's share, ``ferric.parallel.world().aux_band(naux)``."""
+        one MPI rank's share, ``ferric.parallel.world().aux_band(naux)``.
+        """
+        ...
+    def df_mo_domain(
+        self,
+        aux: BasisSet,
+        c1: NDArray[np.float64],
+        c2: NDArray[np.float64],
+        aux_atoms: Sequence[int],
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+    ) -> NDArray[np.float64]:
+        """``df_mo`` fitted with only the auxiliary functions on ``aux_atoms``
+        (ascending atom indices), metric included: a local fitting domain.
+        The first axis is those functions, in the full set's order."""
         ...
     def df_mo_batches(
         self,

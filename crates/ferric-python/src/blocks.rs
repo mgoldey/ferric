@@ -559,6 +559,62 @@ impl PyAoIntegrals {
     fn aux_prep(&self, aux: &PyBasisSet) -> PyResult<PreparedBasis> {
         PreparedBasis::new(&self.mol, &aux.inner).map_err(make_err)
     }
+    /// The fitted MO tensor of `df_mo` / `df_mo_domain` against the prepared
+    /// aux basis `dfbs`, recording the use `u`.
+    fn df_mo_with<'py>(
+        &self,
+        py: Python<'py>,
+        (c1, c2): (PyReadonlyArray2<'py, f64>, PyReadonlyArray2<'py, f64>),
+        (operator, omega): (&str, Option<f64>),
+        dfbs: PreparedBasis,
+        aux_range: Option<(usize, usize)>,
+        u: BlockUse,
+    ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+        let op = parse_operator(operator, omega)?;
+        let n = self.prep.nbasis();
+        let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
+        let obs = &self.prep;
+        let band = df_batches::check_aux_range(aux_range, dfbs.nbasis(), "df_mo")?;
+        let b = py
+            .allow_threads(|| -> Result<Array3<f64>, FerricError> {
+                if aux_range.is_some() {
+                    return df_batches::df_mo_band(op, obs, &dfbs, &c1, &c2, band);
+                }
+                let raw = eri3_tensor(op, obs, &dfbs)?;
+                let mo = ferric_mp2::mo_transform::transform_3center_ov(&raw, &c1, &c2);
+                let v = coulomb_metric_2c(op, &dfbs)?;
+                let v_is = ferric_mp2::rimp2::metric_inverse_sqrt(&v, op)?;
+                Ok(ferric_mp2::mo_transform::dress_3index(&mo, &v_is))
+            })
+            .map_err(make_err)?;
+        self.log.note(u);
+        Ok(PyArray3::from_owned_array(py, b))
+    }
+    /// `aux` placed only on the atoms `atoms` (ascending, distinct, in range):
+    /// the fitting basis of a local fitting domain. Centres and order are
+    /// those of the full molecule's aux functions on those atoms.
+    fn aux_prep_on(&self, aux: &PyBasisSet, atoms: &[usize]) -> PyResult<PreparedBasis> {
+        let n = self.mol.atoms.len();
+        if atoms.is_empty() {
+            return Err(make_err("aux_atoms is empty"));
+        }
+        if atoms.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(make_err(
+                "aux_atoms must be strictly increasing (no repeats)",
+            ));
+        }
+        if let Some(&bad) = atoms.iter().find(|&&a| a >= n) {
+            return Err(make_err(format!(
+                "aux_atoms: atom {bad} out of range (molecule has {n})"
+            )));
+        }
+        let sub = Molecule {
+            atoms: atoms.iter().map(|&a| self.mol.atoms[a].clone()).collect(),
+            charge: 0,
+            multiplicity: 1,
+        };
+        PreparedBasis::new(&sub, &aux.inner).map_err(make_err)
+    }
     /// Refuse an `XcFunctional` built for another molecule or basis.
     fn same_system(&self, xc: &PyXcFunctional) -> PyResult<()> {
         let same_atoms = xc.mol.atoms.len() == self.mol.atoms.len()
@@ -1024,29 +1080,40 @@ impl PyAoIntegrals {
         omega: Option<f64>,
         aux_range: Option<(usize, usize)>,
     ) -> PyResult<Bound<'py, PyArray3<f64>>> {
-        let py = slf.py();
         let this = slf.get();
-        let op = parse_operator(operator, omega)?;
-        let n = this.prep.nbasis();
-        let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
         let dfbs = this.aux_prep(aux)?;
-        let obs = &this.prep;
-        let band = df_batches::check_aux_range(aux_range, dfbs.nbasis(), "df_mo")?;
-        let b = py
-            .allow_threads(|| -> Result<Array3<f64>, FerricError> {
-                if aux_range.is_some() {
-                    return df_batches::df_mo_band(op, obs, &dfbs, &c1, &c2, band);
-                }
-                let raw = eri3_tensor(op, obs, &dfbs)?;
-                let mo = ferric_mp2::mo_transform::transform_3center_ov(&raw, &c1, &c2);
-                let v = coulomb_metric_2c(op, &dfbs)?;
-                let v_is = ferric_mp2::rimp2::metric_inverse_sqrt(&v, op)?;
-                Ok(ferric_mp2::mo_transform::dress_3index(&mo, &v_is))
-            })
-            .map_err(make_err)?;
-        this.log
-            .note(this.op_use("df_mo", operator, omega, Some(aux)));
-        Ok(PyArray3::from_owned_array(py, b))
+        let u = this.op_use("df_mo", operator, omega, Some(aux));
+        this.df_mo_with(slf.py(), (c1, c2), (operator, omega), dfbs, aux_range, u)
+    }
+    /// `df_mo(aux, c1, c2)` fitted with only the auxiliary functions on the
+    /// atoms `aux_atoms` (ascending, distinct), metric included: a local
+    /// fitting domain. The first axis is those functions, in the full set's
+    /// order; `c1`, `c2` still span every AO. The domain fit is a Coulomb
+    /// projection of the full one, so a Gram matrix built from it is bounded
+    /// by the full fit's.
+    #[pyo3(signature = (aux, c1, c2, aux_atoms, operator="coulomb", omega=None))]
+    fn df_mo_domain<'py>(
+        slf: &Bound<'py, Self>,
+        aux: &PyBasisSet,
+        c1: PyReadonlyArray2<'py, f64>,
+        c2: PyReadonlyArray2<'py, f64>,
+        aux_atoms: Vec<usize>,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+        let this = slf.get();
+        let dfbs = this.aux_prep_on(aux, &aux_atoms)?;
+        let u = this
+            .op_use("df_mo_domain", operator, omega, Some(aux))
+            .with_approximation(
+                "fitting_domain",
+                format!(
+                    "aux on {} of {} atoms",
+                    aux_atoms.len(),
+                    this.mol.atoms.len()
+                ),
+            );
+        this.df_mo_with(slf.py(), (c1, c2), (operator, omega), dfbs, None, u)
     }
     /// `df_mo(aux, c1, c2)` streamed in batches of the first MO index:
     /// returns a `DfMoBatches` iterator yielding `(i0, i1, B)` with

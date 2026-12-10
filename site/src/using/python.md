@@ -578,6 +578,7 @@ throughout; AOs are in ferric's shell order (`shell_offsets()`).
 | `eri()` | dense (μν\|λσ), chemists' order, refused above `max_gb` (default 2 GiB) |
 | `eri3(aux)`, `eri2(aux)` | raw (P\|μν) as (naux, nao, nao) and the metric (P\|Q) |
 | `df_mo(aux, C1, C2)` | fitted B^P_pq, (naux, k1, k2), with (pq\|rs) ≈ Σ_P B^P_pq B^P_rs (the RI-MP2 fit) |
+| `df_mo_domain(aux, C1, C2, aux_atoms)` | the same fit with only the auxiliary functions on the listed atoms (a local fitting domain) |
 | `ao2mo(C1, C2, C3, C4)` | exact (pq\|rs), integral-direct, never holding the nao⁴ AO tensor |
 | `grad_*`, `hess_*`, `cphf`, `xc_functional` | nuclear-derivative, response and XC pieces |
 | `ferric.einsum(spec, a, b, ..., scale=1.0, out=None, beta=0.0)` | the contraction engine of ferric's correlation codes ([grammar](../reference/einsum.md)); `out`/`beta` write `scale * result + beta * out` into your buffer inside the GEMM |
