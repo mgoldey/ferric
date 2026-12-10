@@ -842,3 +842,30 @@ The missing diffuse polarization needs the exchange coupling: a Coulomb-only
 response is no better than no coupling, and no better than DIIS b=2 (−0.090).
 Exact Newton reaches 0.007 in one step but costs ~10 exchange builds inside
 CG, more than the three DIIS builds that give 0.006. Not a saving.
+
+### Follow-up: COSX exchange for the augmented builds (`AoIntegrals.cosx_k`, ferric PR #780)
+
+One K build on a density, aug-cc-pVDZ alkanes, 4 threads; COSX on ferric's
+default pruned sgx (35, 194) grid with overlap fit, RI-K from a prebuilt
+def2-universal-jkfit tensor via `DfJk.k_occ`:
+
+| n | nao | COSX | RI-K tensor build | RI-K per build |
+|---|---|---|---|---|
+| 8 | 346 | 21.3 s | 3.2 s | 0.30 s |
+| 16 | 674 | 89.1 s | 24.0 s | 3.50 s |
+| 24 | 1002 | 182.7 s | (does not fit with the other runs) | — |
+
+- COSX grows as N^2.2 then N^1.8; RI-K per build as N^3.7 and its tensor as
+  N^3.0. At C16 COSX is still 25x slower per build; extrapolated, the per-build
+  crossover is near 4000 basis functions (C100+).
+- Accuracy at C8 on the default grid: −0.10 mEh in the exchange energy,
+  max |ΔK| 1e-3 against RI-K.
+- What COSX buys here is memory, not time: the RI-K tensor (N²·naux) stops
+  fitting this 15 GB machine near C24, and COSX stores nothing.
+- Production `run_rhf` on aug C8: default 60.7 s (5 iterations), with the
+  cc-pVDZ guess (`guess_basis`) 115.4 s (8 + 10 small), with COSX 301.9 s
+  (7 iterations, −0.002 mEh/C).
+
+So in the sizes reachable here the COSX route does not cut the cost of the
+augmented builds; it only removes the memory wall. The route "SR-HF in
+cc-pVDZ, then three augmented builds" would cost ~3 × 183 s at C24 with COSX.
