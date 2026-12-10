@@ -637,3 +637,35 @@ reachable from this environment). Items marked UNVERIFIED could not be confirmed
 the dual-basis step and the ~30x error drop per step; transferred (not
 re-optimized or learned) PAOs as the primary basis; attenuated MP2 on that
 reference; the MP1-on-PAO vs MP2-on-relaxed comparison.
+
+## PAO route on compiled DF-JK vs ferric's own truncated SCF (`pao_compiled.py`)
+
+cc-pVDZ alkanes, def2-universal-jkfit, every build ferric's RI-J + RI-K
+(`DfJk.k_occ`, PR #778), unscreened. Errors in mEh/C against the converged
+ferric RI-JK RHF; "ferric" = `run_rhf` from its default guess stopped after b
+iterations (wall time includes its setup).
+
+| n | builds | Roothaan DB | DIIS DB (from P0) | PAO route s | ferric E | ferric s |
+|---|---|---|---|---|---|---|
+| 12 | 3 | 0.0038 | 0.0014 | 5.5 | 0.892 | 1.4 |
+| 12 | 4 | 0.0003 | 0.0000 | 5.7 | 0.076 | 1.5 |
+| 12 | 6 | | 0.0000 | 6.1 | 0.0001 | 1.7 |
+| 16 | 4 | 0.0003 | 0.0000 | 15.7 | 0.072 | 3.2 |
+| 16 | 6 | | 0.0000 | 16.7 | 0.0001 | 4.1 |
+| 24 | 4 | 0.0003 | 0.0000 | 82.5 | 0.069 | 10.4 |
+| 24 | 6 | | 0.0000 | 95.6 | 0.0000 | 12.3 |
+
+- Without screening the steps never collapse, and DIIS scored with the
+  dual-basis energy is the best use of each build.
+- But ferric's own SCF, stopped after 6 iterations, is already within 1e-4
+  mEh/C, at a quarter to an eighth of the PAO route's time: the PAO SCF (37 s
+  at C24, dense numpy) and the Python DF-JK setup alone exceed ferric's whole
+  run. The converged reference's 14 iterations are set by the 1e-8 density
+  threshold, not by the energy.
+- C24's 6.6 s per Python build against ~1 s per ferric iteration is the
+  separate DfJk setup/memory path (not investigated). C32 did not finish.
+- Verdict for cc-pVDZ: use ferric's SCF with a loose stopping rule, score it
+  with the dual-basis energy, and run attenuated MP2 on the canonical orbitals
+  of the last Fock matrix. The PAO reference only pays where a full build is
+  far dearer than the PAO SCF (larger/augmented bases, trajectories), and only
+  with a compiled PAO SCF and PAOs that need no per-molecule optimization.
