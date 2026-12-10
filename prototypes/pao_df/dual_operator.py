@@ -25,15 +25,40 @@ from pao_df import ANGSTROM_TO_BOHR, MOLECULES, System, orthogonalizer, split_di
 MH = 627.509474
 
 
+class LeanJK:
+    """J and K with no stored 3-index tensor, for systems whose dense DF-JK
+    tensors (naux * nao^2 each) do not fit: J by Split-RI-J, K of c c^T from
+    df_mo(aux, 1, c) in aux batches (memory naux_batch * nao * nocc)."""
+
+    def __init__(self, ints, aux, operator="coulomb", omega=None, batch=400):
+        self.ints, self.aux, self.op, self.omega, self.batch = ints, aux, operator, omega, batch
+        self.eye = np.eye(ints.nao)
+        self.naux = ints.n_aux(aux)
+        self._j = ints.split_ri_j(aux) if operator == "coulomb" else None
+
+    def j(self, p):
+        return self._j.j(p)
+
+    def k_occ(self, c):
+        k = np.zeros((self.ints.nao, self.ints.nao))
+        for q0 in range(0, self.naux, self.batch):
+            b = self.ints.df_mo(self.aux, self.eye, c, self.op, self.omega,
+                                aux_range=(q0, min(q0 + self.batch, self.naux)))
+            x = b.transpose(1, 0, 2).reshape(self.ints.nao, -1)
+            k += x @ x.T
+        return k
+
+
 class Ham:
-    def __init__(self, sys: System, jk_aux, omega_ang: float | None):
+    def __init__(self, sys: System, jk_aux, omega_ang: float | None, lean: bool = False):
         self.sys, self.x = sys, orthogonalizer(sys.s)
-        self.full = sys.ints.df_jk(jk_aux)
-        self.sr = (
-            sys.ints.df_jk(jk_aux, operator="erfc", omega=omega_ang / ANGSTROM_TO_BOHR)
-            if omega_ang
-            else None
-        )
+        om = omega_ang / ANGSTROM_TO_BOHR if omega_ang else None
+        if lean:
+            self.full = LeanJK(sys.ints, jk_aux)
+            self.sr = LeanJK(sys.ints, jk_aux, "erfc", om) if omega_ang else None
+        else:
+            self.full = sys.ints.df_jk(jk_aux)
+            self.sr = sys.ints.df_jk(jk_aux, operator="erfc", omega=om) if omega_ang else None
         self.e_nuc = sys.ints.nuclear_repulsion()
 
     def fock(self, c: np.ndarray, short: bool) -> tuple[np.ndarray, float]:
@@ -47,7 +72,8 @@ class Ham:
         _, u = np.linalg.eigh(self.x.T @ f @ self.x)
         return (self.x @ u)[:, : self.sys.nocc]
 
-    def scf(self, c: np.ndarray, short: bool, builds: int, size: int = 8):
+    def scf(self, c: np.ndarray, short: bool, builds: int, size: int = 8,
+            converge: bool = False):
         """DIIS; returns (c, [(E[P_b], E_DB(F[P_b]))])."""
         s, x = self.sys.s, self.x
         fs, errs, out = [], [], []
@@ -67,7 +93,7 @@ class Ham:
             rhs[n] = -1.0
             coef = np.linalg.solve(b, rhs)[:n]
             c_new = self.aufbau(sum(w * fi for w, fi in zip(coef, fs)))
-            if np.abs(c_new @ c_new.T - c @ c.T).max() < 1e-9 and short:
+            if np.abs(c_new @ c_new.T - c @ c.T).max() < 1e-9 and (short or converge):
                 return c_new, out
             c = c_new
         return c, out

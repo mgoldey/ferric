@@ -112,6 +112,7 @@ def main() -> None:
     ap.add_argument("--cuts", type=float, nargs="+", default=[3.0, 4.0, 6.0])
     ap.add_argument("--builds", type=int, default=3)
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--lean", action="store_true", help="no stored DF tensors (C16+)")
     a = ap.parse_args()
     bs, jk = load_basis(a.basis), ferric.BasisSet.bundled(a.jk_aux)
     sys = System(ferric.Molecule.from_xyz(str(MOLECULES / f"alkane_{a.n}.xyz")), bs, jk)
@@ -121,9 +122,9 @@ def main() -> None:
                           for x in range(natom)])
     if atom_dist.max() > 60:
         atom_dist /= ANGSTROM_TO_BOHR
-    ham = Ham(sys, jk, a.omega)
+    ham = Ham(sys, jk, a.omega, lean=a.lean)
     c0 = ham.aufbau(sys.h)
-    c_ref, _ = ham.scf(c0, short=False, builds=80)
+    c_ref, _ = ham.scf(c0, short=False, builds=80, converge=True)
     e_ref = ham.fock(c_ref, short=False)[1]
     c_sr, _ = ham.scf(c0, short=True, builds=100)
     e_sr = ham.fock(c_sr, short=True)[1]
