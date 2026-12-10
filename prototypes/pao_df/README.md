@@ -1013,3 +1013,26 @@ the damping alone (uncut); "cut only" = R 4 minus R 1000:
 - After the full builds the route is flat and close to uncut: b=1 0.155 →
   0.160, b=2 0.0042 → 0.0041 mEh per carbon (uncut route: 0.109 / 0.005).
 - C16 does not fit (dense DF tensors).
+
+## Short-range exchange screening count (`sr_screen_count.py`, `sr_screen_exact.py`)
+
+Gate from a review: build an exact-erfc short-range K only if its surviving
+exchange quartets are <= ~1/3 of Coulomb LinK's at ~60 atoms. def2-SVP, converged
+RHF density, omega 0.42/A, term (mn|ls) D_ns kept above 1e-10, shell-level counts,
+ratio = erfc / Coulomb survivors.
+
+| Molecule | atoms | Schwarz bound | distance estimator (eps 1e-2 / 1e-6) | exact |
+|---|---|---|---|---|
+| butane | 14 | 0.994 | 0.993 / 0.994 | 0.968 |
+| hexane | 20 | 0.987 | 0.972 / 0.984 | 0.895 |
+| caffeine | 24 | 0.981 | 0.947 / 0.972 | - |
+| icosane | 62 | 0.971 | 0.589 / 0.681 | - |
+| danuglipron | 71 | 0.963 | 0.687 / 0.802 | - |
+
+The estimator, min(Q^e Q^e, Q^c Q^c erfc(w R_eff)), dropped no exact survivor on
+butane or hexane. AoIntegrals.jk (direct, 1e-10) erfc vs Coulomb: caffeine 2.1 vs
+1.9 s, icosane 9.7 vs 9.4 s, danuglipron 35.2 vs 33.3 s.
+
+Gate not met: 0.6-0.8 at 60-70 atoms, so at best 1.3-1.7x fewer K quartets before
+paying for the long-range fit. Exchange is already local through D, and at the
+bra-ket distances D allows the erfc kernel is close to Coulomb.
