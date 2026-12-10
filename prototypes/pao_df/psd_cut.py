@@ -73,7 +73,8 @@ class PsdHam(Ham):
         if getattr(self, "_cl", None) is not None:
             t = c @ (c.T @ (s @ self._cl))
             w_, v_ = np.linalg.eigh(t.T @ s @ t)
-            start = t @ (v_ / np.sqrt(w_)) @ v_.T
+            if w_[0] > 1e-3:  # else span(c) moved too far: localize afresh
+                start = t @ (v_ / np.sqrt(w_)) @ v_.T
         cl = pipek_mezey(start, s, blocks, tol=1e-8, max_sweeps=50)
         self._cl = cl
         q = mulliken_charges(cl, s, blocks)  # (natom, nocc, nocc)
@@ -123,10 +124,9 @@ def main() -> None:
     if atom_dist.max() > 60:
         atom_dist /= ANGSTROM_TO_BOHR
     ham = Ham(sys, jk, a.omega, lean=a.lean)
-    c0 = ham.aufbau(sys.h)
-    c_ref, _ = ham.scf(c0, short=False, builds=80, converge=True)
-    e_ref = ham.fock(c_ref, short=False)[1]
-    c_sr, _ = ham.scf(c0, short=True, builds=100)
+    from lr_cut import reference  # cached in .ref_cache/
+
+    e_ref, c_sr = reference(sys, ham, a.basis, a.n)
     e_sr = ham.fock(c_sr, short=True)[1]
     if a.check:  # uncut vectors must reproduce K_sr in both representations
         for m in ("ao", "orth", "reg@0.01"):
