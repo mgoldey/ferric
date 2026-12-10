@@ -1252,6 +1252,13 @@ class DfJk:
         """hermi and (k, nao, nao) stacks as AoIntegrals.jk; RI-K is exact
         for any D; a stack is a loop over its densities."""
         ...
+    def k_occ(self, c_occ: NDArray[np.float64]) -> NDArray[np.float64]:
+        """RI-K of D = c_occ @ c_occ.T from the coefficients (nao, m): the
+        SCF's occupied path, about m/nao of k(D)'s cost; agrees with k(D) to
+        the DF-K reassociation floor. No occupation factor: for D = 2 C C^T
+        pass sqrt(2) * C. ValueError for a row count other than nao or a
+        non-finite entry."""
+        ...
 
 class SymmetricRhfResult:
     """Result of run_rhf(symmetry=True) (point-group-blocked closed-shell RHF)

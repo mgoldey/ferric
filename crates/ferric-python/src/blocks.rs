@@ -1844,6 +1844,35 @@ impl PyDfJk {
         let ks = self.build_ks(&ds.mats, hermi)?;
         Ok(shaped(py, ks, self.nao, ds.stacked))
     }
+    /// Fitted exchange `K = Σ_P (B_P C)(B_P C)ᵀ` of the density `D = C Cᵀ`,
+    /// from the coefficients `c_occ` (nao, m) rather than from `D`: the
+    /// occupied path the SCF uses, about `m/nao` of the density path's cost
+    /// (two `naux·nao²·m` stages against two `naux·nao³`). Agrees with
+    /// `k(c_occ @ c_occ.T)` to the DF-K reassociation floor, not bitwise.
+    /// No occupation factor is applied: for a closed-shell total density
+    /// `D = 2 C Cᵀ` pass `sqrt(2) * C` (or double the result).
+    fn k_occ<'py>(
+        &mut self,
+        py: Python<'py>,
+        c_occ: numpy::PyReadonlyArray2<'py, f64>,
+    ) -> PyResult<Bound<'py, numpy::PyArray2<f64>>> {
+        let c = c_occ.as_array().to_owned();
+        if c.nrows() != self.nao {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "c_occ has {} rows; this DfJk has nao = {}",
+                c.nrows(),
+                self.nao
+            )));
+        }
+        if c.iter().any(|x| !x.is_finite()) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "c_occ has a non-finite entry",
+            ));
+        }
+        let mut k = Array2::<f64>::zeros((self.nao, self.nao));
+        self.k.build_from_occ(&c, &mut k).map_err(make_err)?;
+        Ok(numpy::PyArray2::from_owned_array(py, k))
+    }
     /// `(J, K)` of an AO density. `hermi` as `AoIntegrals.jk`: 1 (default)
     /// symmetric, checked; 0 any real density (RI-J of `(D + Dᵀ)/2`, RI-K
     /// `Σ_P B_P D B_Pᵀ`, which is exact for any D); 2 antisymmetric, checked
