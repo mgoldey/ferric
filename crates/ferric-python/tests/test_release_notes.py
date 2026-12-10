@@ -1,9 +1,9 @@
-"""A GitHub release's notes open with the tag's own CHANGELOG.md section.
+"""A GitHub release's notes open with the tag's CHANGELOG.md section, when it has one.
 
-``scripts/release_notes.py`` prints that section and refuses a tag whose
-section is missing, empty or undated. wheels.yml runs it at the start of the
-sdist and Linux wheel builds on a tag (so a release without notes fails before
-anything is published) and again in release-check, which hands the text to
+``scripts/release_notes.py`` prints that section and refuses (non-zero exit) a
+tag whose section is missing, empty or undated. wheels.yml's release-check runs
+it on a tag and uses the text only when it succeeds; otherwise github-release
+appends GitHub's generated notes and nothing fails. It hands the text to
 ``scripts/release-check.py notes --changes``. The tests run the real scripts
 and read the workflow as text (no yaml dependency). Extension-free
 (conftest.EXTENSION_FREE). Ported from attestation's
@@ -22,11 +22,6 @@ REPO = Path(__file__).resolve().parents[3]
 NOTES_SCRIPT = "scripts/release_notes.py"
 CHECK_SCRIPT = "scripts/release-check.py"
 WHEELS_YML = (REPO / ".github" / "workflows" / "wheels.yml").read_text(encoding="utf-8")
-CHECK_STEP = (
-    "      - name: The tag has a dated CHANGELOG.md section\n"
-    "        if: startsWith(github.ref, 'refs/tags/v')\n"
-    f'        run: python3 {NOTES_SCRIPT} "$GITHUB_REF_NAME" > /dev/null\n'
-)
 
 
 def _release_notes():
@@ -127,33 +122,35 @@ def test_the_real_changelog_has_an_unreleased_section_and_parses():
             assert rn.notes(f"v{m[1]}", text).strip()
 
 
-def test_notes_are_checked_at_the_start_of_both_builds_on_a_tag():
-    # a release with no dated changelog section fails BEFORE PyPI gets anything
+def test_a_tag_without_a_changelog_section_is_not_refused_by_the_builds():
+    # the changelog is optional: the builds no longer gate on it, and publish
+    # still waits for every build and for release-check
     for name in ("build-sdist", "build-wheels"):
-        job = _job(name)
-        assert CHECK_STEP in job, name
-        steps = re.findall(r"^      - (?:name|uses): (.*)$", job, re.MULTILINE)
-        assert steps[0].startswith("actions/checkout@"), name
-        assert steps[1] == "The tag has a dated CHANGELOG.md section", name
+        assert "release_notes.py" not in _job(name), name
+        assert "The tag has a dated CHANGELOG.md section" not in _job(name), name
     publish = _job("publish")
     needs = re.search(r"^    needs: \[(.*)\]$", publish, re.MULTILINE)
     assert needs is not None
     assert {"build-sdist", "build-wheels", "release-check"} <= set(needs[1].split(", "))
 
 
-def test_release_check_puts_the_changelog_section_into_the_notes_on_a_tag():
+def test_release_check_uses_the_changelog_section_only_when_it_has_one():
     job = _job("release-check")
     assert (
         f'python3 {NOTES_SCRIPT} "$GITHUB_REF_NAME" > "$RUNNER_TEMP/changes.md"' in job
     )
     assert 'changes=(--changes "$RUNNER_TEMP/changes.md")' in job
+    # a missing section falls through to GitHub's generated notes
+    assert "using GitHub's generated notes" in job
     assert re.search(
         rf'python3 {CHECK_SCRIPT} notes .* "\$\{{changes\[@\]\}}" > release-meta/notes\.md',
         job,
     )
-    # github-release publishes exactly that file, and stays the only writer
+    # github-release publishes that file plus GitHub's generated notes, and
+    # stays the only writer
     release = _job("github-release")
     assert "notes=release-meta/notes.md" in release
+    assert '--notes-file "$notes" --generate-notes' in release
     assert "needs: [publish, release-check]" in release
     assert len(re.findall(r"^\s+contents: write", WHEELS_YML, re.MULTILINE)) == 1
 

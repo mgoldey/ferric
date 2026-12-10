@@ -4,14 +4,13 @@
     v<version>   ->  ## [<version>] - <date>
 
 ``<version>`` is the canonical PEP 440 form the wheels workflow stamps
-(``0.1.0``, ``0.1.0rc13``, ``0.1.0.post1``). wheels.yml runs this twice on a
-tag: at the start of the sdist and Linux wheel builds (a tag whose section is
-missing, empty or not dated fails BEFORE anything is published), and in
-release-check, where ``scripts/release-check.py notes --changes`` puts the
-text into the release notes. Stdlib only: it runs on the runner's bare
-python3. It refuses rather than writing a release with invented or empty
-notes. Same logic as attestation's scripts/release_notes.py (attestation
-PR #74), for ferric's tag form.
+(``0.1.0``, ``0.1.0rc13``, ``0.1.0.post1``). The section is OPTIONAL:
+wheels.yml's release-check job uses it when it exists and is usable (dated and
+non-empty) and otherwise the release carries GitHub's generated notes; nothing
+is refused. The script still exits non-zero, saying why, for a missing, empty
+or undated section so the caller can tell the two cases apart. Stdlib only: it
+runs on the runner's bare python3. Same logic as attestation's
+scripts/release_notes.py (attestation PR #74), for ferric's tag form.
 """
 
 import re
