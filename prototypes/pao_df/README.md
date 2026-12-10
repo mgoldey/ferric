@@ -740,3 +740,27 @@ Sharing works only with the JK fit: an RI fit is 6 mEh off for the SR
 exchange, while the JK fit costs att-MP2 < 0.1 mEh/C and 0.005 kcal/mol in
 E_int. The shared object is the erfc AO 3-index tensor; its half-transform
 B^P_{mu i} feeds K_sr every iteration and B^P_{ia} once at the end.
+
+### 5. Frozen intra-fragment K_sr from the monomers (`fragment_ksr.py`)
+
+The dimer's short-range SCF reuses each monomer's converged K_sr block and
+updates only the inter-fragment blocks; then b full-exchange builds scored with
+the dual-basis energy. ω = 0.42 Å⁻¹, no counterpoise. HF E_int error, kcal/mol,
+against the converged full-basis HF E_int.
+
+| basis | dimer | free b=1 | frozen b=1 | free b=2 | frozen b=2 | free b=3 | frozen b=3 |
+|---|---|---|---|---|---|---|---|
+| cc-pVDZ | water | 0.004 | 0.059 | 0.000 | 0.009 | 0.000 | 0.001 |
+| cc-pVDZ | ammonia | 0.014 | 0.006 | 0.000 | 0.001 | 0.000 | 0.000 |
+| cc-pVDZ | methane | 0.007 | 0.007 | 0.001 | 0.001 | 0.000 | 0.000 |
+| cc-pVDZ | ethylene | 0.006 | 0.003 | 0.000 | 0.000 | 0.000 | 0.000 |
+| aug-cc-pVDZ | water | 0.006 | 0.082 | 0.005 | 0.008 | 0.000 | −0.005 |
+| aug-cc-pVDZ | ammonia | 0.003 | 0.008 | 0.003 | 0.000 | 0.000 | −0.003 |
+| aug-cc-pVDZ | methane | −0.001 | −0.007 | 0.000 | −0.001 | 0.000 | 0.000 |
+| aug-cc-pVDZ | ethylene | −0.003 | −0.017 | 0.000 | −0.003 | 0.000 | −0.001 |
+
+Freezing costs about one extra full build for the same accuracy, worst for the
+polar water dimer (0.06–0.08 kcal/mol at b=1), where the monomer's own exchange
+should respond to the partner. It saves only intra-fragment K_sr work in the
+short-range stage, which is already the cheap stage, so it does not pay here.
+It could matter for many-fragment clusters where the short-range SCF dominates.
