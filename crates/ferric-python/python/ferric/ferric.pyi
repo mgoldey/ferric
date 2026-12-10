@@ -6182,6 +6182,8 @@ def run_rimp2(
     cg_energy_target: float | str | None = None,
     scf_df_guess: bool | None = None,
     reference_file: str | None = None,
+    orbitals: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
+    reference_energy: float | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     with_gradient=True adds the analytic gradient of total_energy
@@ -6216,6 +6218,21 @@ def run_rimp2(
     `[local]` section: every local kwarg is a ValueError on the exact method,
     and `kappa` a ValueError on the local one. `result.local` is None for the
     exact method, else the local model dict.
+
+    Local runs only: `orbitals=(C, e)` with `reference_energy=E` runs the
+    local model on orbitals the caller supplies instead of solving an SCF.
+    C is (nbf, k), orthonormal in the AO metric (max |C^T S C - I| <= 1e-8),
+    with the lowest nelec/2 columns occupied; e are their energies,
+    ascending. They are taken as the canonical orbitals of the Fock matrix
+    S C diag(e) C^T S, which the model reads for its denominators and f_oo /
+    f_vv coupling, so they must diagonalize the Fock operator meant (e.g. a
+    dual-basis or PAO reference). `rhf_energy` is E and `total_energy` E plus
+    the correlation; `result.reference` is "supplied" and the certificate's
+    reference is an ungraded "supplied-orbitals" entry with a warning that
+    ferric did not solve or check that SCF. Each needs the other, both need
+    `local=`, and every keyword that configures the skipped SCF (k_builder,
+    scf_*, jk_auxbasis, relativistic, with_gradient, the reference-file
+    keys) is a ValueError beside them.
 
     Local runs only: `att_operator="erfc"|"terfc"` runs the local MP2 of the
     attenuated correlation (the SCF stays full Coulomb) with the CLI's `[mp2]`
