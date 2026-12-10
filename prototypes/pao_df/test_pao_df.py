@@ -131,3 +131,29 @@ def test_optimized_paos_beat_frozen_and_stay_above_the_reference(water):
     assert opt.converged
     assert opt.e_start - opt.energy > 0.1
     assert ref.e_tot < opt.energy < ref.e_tot + 0.02
+
+
+def test_lmp2_without_truncation_is_canonical_att_mp2():
+    """Pair-screened attenuated LMP2 on Pipek-Mezey orbitals, with every pair
+    kept and none weak, equals canonical attenuated RI-MP2; a distance cut
+    only ever drops pairs."""
+    from pao_lmp2 import centroids, lmp2
+    from pao_local import pipek_mezey
+
+    mol = ferric.Molecule.from_xyz(str(MOLECULES / "water.xyz"))
+    basis = ferric.BasisSet.bundled("cc-pvdz")
+    ri = ferric.BasisSet.bundled("cc-pvdz-rifit")
+    sys = System(mol, basis, ferric.BasisSet.bundled(JK))
+    ref = ferric.run_rhf(mol, basis, df_j_aux=JK, df_k_aux=JK, energy_conv=1e-11)
+    c, e = np.asarray(ref.mo_coefficients()), np.asarray(ref.orbital_energies())
+    nocc = sys.nocc
+    e_canon = att_mp2_correlation(sys.ints, ri, c, e, nocc)
+    c_loc = pipek_mezey(c[:, :nocc], sys.s, sys.blocks)
+    u = c[:, :nocc].T @ sys.s @ c_loc
+    b = sys.ints.df_mo(ri, c_loc, c[:, nocc:], operator="erfc", omega=0.42 * 0.529177210903)
+    cen = centroids(c_loc, sys)
+    full = lmp2(b, u.T @ np.diag(e[:nocc]) @ u, e[nocc:], cen, 1e9, 0.0, conv=1e-12, max_iter=500)
+    assert full.dropped == 0 and full.weak == 0
+    assert full.energy == pytest.approx(e_canon, abs=1e-8)
+    cut = lmp2(b, u.T @ np.diag(e[:nocc]) @ u, e[nocc:], cen, 0.5, 0.0)
+    assert cut.dropped > 0
