@@ -403,6 +403,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "scf_jk sos_corr total_energy"
         ),
     ),
+    "SplitRiJ": _s("memory_bytes naux"),
     "SymmetricRhfResult": _s(
         (
             "converged energy iterations max_symmetrization_shift "
