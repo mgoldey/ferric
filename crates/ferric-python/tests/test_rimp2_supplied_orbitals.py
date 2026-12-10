@@ -49,7 +49,13 @@ def test_eps_zero_on_supplied_orbitals_is_exact_attenuated_rimp2(water):
     orbitals equals the exact attenuated RI-MP2 on the same SCF."""
     mol, basis, aux, e_ref, c, e = water
     exact = ferric.run_attenuated_rimp2(
-        mol, basis, aux, omega=0.42, scf_jk="rijk", jk_auxbasis=JK, scf_energy_conv=1e-11
+        mol,
+        basis,
+        aux,
+        omega=0.42,
+        scf_jk="rijk",
+        jk_auxbasis=JK,
+        scf_energy_conv=1e-11,
     )
     sup = _local(
         mol,
@@ -67,9 +73,9 @@ def test_eps_zero_on_supplied_orbitals_is_exact_attenuated_rimp2(water):
 def test_supplied_reference_is_declared_in_the_certificate(water):
     mol, basis, aux, e_ref, c, e = water
     sup = _local(mol, basis, aux, eps=1e-5, orbitals=(c, e), reference_energy=e_ref)
-    text = repr(sup.certificate)
-    assert "supplied-orbitals" in text
-    assert "ferric did not solve or check the SCF" in text
+    cert = sup.certificate
+    assert cert["grade"] == "ungraded"
+    assert any("ferric did not solve or check the SCF" in w for w in cert["warnings"])
 
 
 @pytest.mark.parametrize(
@@ -108,14 +114,21 @@ def test_reference_energy_alone_is_refused(water):
 def test_non_orthonormal_orbitals_are_refused(water):
     mol, basis, aux, e_ref, c, e = water
     with pytest.raises(ValueError, match="not orthonormal"):
-        _local(mol, basis, aux, eps=1e-5, orbitals=(1.01 * c, e), reference_energy=e_ref)
+        _local(
+            mol, basis, aux, eps=1e-5, orbitals=(1.01 * c, e), reference_energy=e_ref
+        )
 
 
 def test_unsorted_energies_are_refused(water):
     mol, basis, aux, e_ref, c, e = water
     with pytest.raises(ValueError, match="ascending"):
         _local(
-            mol, basis, aux, eps=1e-5, orbitals=(c[:, ::-1], e[::-1]), reference_energy=e_ref
+            mol,
+            basis,
+            aux,
+            eps=1e-5,
+            orbitals=(c[:, ::-1], e[::-1]),
+            reference_energy=e_ref,
         )
 
 
