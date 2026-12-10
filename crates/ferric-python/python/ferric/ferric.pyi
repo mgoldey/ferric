@@ -720,6 +720,19 @@ class AoIntegrals:
         """Cross overlap <mu|kappa> (nao, n_other) with `other` on the same
         molecule; columns in AoIntegrals(mol, other)'s AO order."""
         ...
+    def cosx_k(
+        self,
+        density: NDArray[np.float64],
+        *,
+        grid: tuple[int, int] | tuple[int, int, str] | None = None,
+        overlap_fit: bool | None = None,
+    ) -> NDArray[np.float64]:
+        """Seminumerical (COSX) exchange K = sum (mu lam|nu sig) D_lam,sig of a
+        symmetric AO density (nao, nao), as run_rhf(k_builder="cosx") builds
+        it; Coulomb operator only. grid / overlap_fit as run_rhf's cosx_grid /
+        cosx_overlap_fit (default: pruned sgx (35, 194), overlap fit on, no
+        final pass). The grid is rebuilt on every call."""
+        ...
     def kinetic(self) -> NDArray[np.float64]: ...
     def nuclear(self) -> NDArray[np.float64]: ...
     def ecp(self) -> NDArray[np.float64] | None: ...

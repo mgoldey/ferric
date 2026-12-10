@@ -579,6 +579,7 @@ throughout; AOs are in ferric's shell order (`shell_offsets()`).
 |---|---|
 | `overlap()`, `kinetic()`, `nuclear()`, `ecp()`, `hcore()`, `dipole(origin)` | (nao, nao); `hcore()` includes the ECP; `dipole` is (3, nao, nao) |
 | `overlap_with(other_basis)` | cross overlap ⟨μ\|κ⟩, (nao, n_other), with a second basis on the same molecule, columns in `AoIntegrals(mol, other_basis)`'s AO order: dual-basis projections, minimal-basis projected atomic orbitals, IAOs |
+| `cosx_k(density, *, grid=None, overlap_fit=None)` | seminumerical (COSX) exchange of a symmetric AO density (nao, nao), the builder `run_rhf(k_builder="cosx")` uses, Coulomb operator only; `grid` and `overlap_fit` as `cosx_grid` / `cosx_overlap_fit` (default: pruned sgx (35, 194), no final pass); no RI-K tensor, the grid is rebuilt on every call |
 | `jk(D)` | (J, K) of the TOTAL density, direct and Schwarz-screened: the RHF Fock matrix is `hcore() + J - 0.5 * K` |
 | `jk(D, hermi=0)`, `jk(Ds)` | J/K of a non-symmetric D (hermi=0: J of (D + Dᵀ)/2, K general, e.g. a transition density C_v X C_oᵀ; hermi=2: antisymmetric D, J = 0); a (k, nao, nao) stack takes one integral pass. Default hermi=1 refuses an asymmetric D. `DfJk.jk` takes the same |
 | `df_jk(aux)` | a `DfJk` holding the RI-J/RI-K fit, reused for every `.jk(D)` |

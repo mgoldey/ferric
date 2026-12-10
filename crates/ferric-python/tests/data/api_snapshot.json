@@ -103,6 +103,29 @@
       }
      ]
     },
+    "cosx_k": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "density"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "grid"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "overlap_fit"
+      }
+     ]
+    },
     "cphf": {
      "kind": "method",
      "signature": [
