@@ -824,3 +824,21 @@ HF E_int error, kcal/mol:
   cheaper than the augmented short-range SCF they replace, which needs the
   augmented short-range exchange to be cheaper than full exchange: idea 1 says
   it is not.
+
+### Follow-up: one Newton step with a cheap Hessian (`newton_response.py`)
+
+Start: SR-HF in cc-pVDZ projected into aug-cc-pVDZ. One Newton step on the
+orbital rotations, solved by preconditioned CG, then one full build for the
+energy (two full augmented builds in all, like DIIS b=2). Water dimer, HF E_int
+error, kcal/mol:
+
+| Hessian coupling | E[P1] | dual-basis | CG iterations |
+|---|---|---|---|
+| none (orbital-energy diagonal) | −0.237 | −0.089 | 1 |
+| Coulomb only | −0.257 | −0.093 | 8 |
+| Coulomb + exchange (exact Newton) | −0.010 | 0.007 | 10 |
+
+The missing diffuse polarization needs the exchange coupling: a Coulomb-only
+response is no better than no coupling, and no better than DIIS b=2 (−0.090).
+Exact Newton reaches 0.007 in one step but costs ~10 exchange builds inside
+CG, more than the three DIIS builds that give 0.006. Not a saving.
