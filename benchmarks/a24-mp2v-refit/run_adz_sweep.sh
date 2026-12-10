@@ -16,6 +16,10 @@
 #   --commit             git add/commit/push the merged results after each set
 #   --ferric VERSION     ferric wheel to pin (default 0.1.0rc13); results go to
 #                        results/<set>_adz_<rcN>.json so versions never mix
+#   --arms FILE          arms JSON (default arms_primary.json)
+#   --tag NAME           suffix for the results name, e.g. "sharp" ->
+#                        results/<set>_adz_<rcN>_sharp.json (needed whenever
+#                        --arms is not the primary set, so files never mix)
 #   --dry-run            print the plan (remaining systems, shards) and exit
 #
 # Needs: uv or CPython 3.10-3.13, an AVX2+FMA CPU, network access to PyPI once.
@@ -26,6 +30,7 @@
 set -euo pipefail
 
 SETS="a24 s22"; TPER=4; WORKERS=""; COMMIT=0; DRY=0; FERRIC="0.1.0rc13"
+ARMS="arms_primary.json"; TAG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --sets) SETS="$2"; shift 2 ;;
@@ -33,6 +38,8 @@ while [[ $# -gt 0 ]]; do
     --workers) WORKERS="$2"; shift 2 ;;
     --commit) COMMIT=1; shift ;;
     --ferric) FERRIC="$2"; shift 2 ;;
+    --arms) ARMS="$2"; shift 2 ;;
+    --tag) TAG="_$2"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) sed -n 2,24p "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -45,7 +52,9 @@ cd "$HERE"
 [[ -n "$WORKERS" ]] || WORKERS=$(( $(nproc) / TPER )); (( WORKERS >= 1 )) || WORKERS=1
 
 # --- environment: one pinned wheel per results file ------------------------
-VTAG="rc${FERRIC##*rc}"   # 0.1.0rc13 -> rc13
+VTAG="rc${FERRIC##*rc}"   # 0.1.0rc13 -> rc13 (venv name)
+[[ "$ARMS" == "arms_primary.json" || -n "$TAG" ]] || { echo "--arms other than arms_primary.json needs --tag" >&2; exit 2; }
+RTAG="${VTAG}${TAG}"      # results name
 VENV="$HERE/.venv-sweep-$VTAG"
 if [[ ! -x "$VENV/bin/python" ]]; then
   # The wheel exists for CPython 3.10-3.13 only; a newer default python3 would
@@ -64,12 +73,12 @@ PY="$VENV/bin/python"
 "$PY" -c "import ferric, sys; v = ferric.__version__; sys.exit(0 if v == sys.argv[1] else f'ferric {v} != {sys.argv[1]}')" "$FERRIC"
 export FERRIC_TERF_TABLE_DIR="${FERRIC_TERF_TABLE_DIR:-$REPO/terf-tables}"
 export OPENBLAS_NUM_THREADS="$TPER" RAYON_NUM_THREADS="$TPER" OMP_NUM_THREADS="$TPER"
-ARGS=(--basis adz --arms arms_primary.json --bs bgrid.json)
+ARGS=(--basis adz --arms "$ARMS" --bs bgrid.json)
 FRAGS=(dimer mA_cp mB_cp mA mB)
 
 mkdir -p results/shards
 for SET in $SETS; do
-  MAIN="results/${SET}_adz_${VTAG}.json"
+  MAIN="results/${SET}_adz_${RTAG}.json"
 
   # Systems with any fragment missing from the main file.
   mapfile -t TODO < <("$PY" - "$SET" "$MAIN" <<'EOF'
@@ -98,8 +107,8 @@ EOF
   pids=()
   for w in "${!SHARD[@]}"; do
     "$PY" harness.py --set "$SET" "${ARGS[@]}" --systems "${SHARD[$w]}" \
-      --out "results/shards/${SET}_adz_${VTAG}.shard${w}.json" \
-      > "results/shards/${SET}_adz_${VTAG}.shard${w}.log" 2>&1 &
+      --out "results/shards/${SET}_adz_${RTAG}.shard${w}.json" \
+      > "results/shards/${SET}_adz_${RTAG}.shard${w}.log" 2>&1 &
     pids+=($!)
   done
   fail=0
@@ -107,7 +116,7 @@ EOF
   unset SHARD
 
   # Merge every shard file for this set into the main file (meta must match).
-  "$PY" - "$SET" "$MAIN" "$VTAG" <<'EOF'
+  "$PY" - "$SET" "$MAIN" "$RTAG" <<'EOF'
 import glob, json, os, sys
 s, main, vtag = sys.argv[1], sys.argv[2], sys.argv[3]
 db = json.load(open(main)) if os.path.exists(main) else None
@@ -135,7 +144,7 @@ EOF
     }
   fi
   if (( fail )); then
-    echo "[$SET] a worker failed; see results/shards/${SET}_adz_${VTAG}.shard*.log. Rerun to resume." >&2
+    echo "[$SET] a worker failed; see results/shards/${SET}_adz_${RTAG}.shard*.log. Rerun to resume." >&2
     exit 1
   fi
 done

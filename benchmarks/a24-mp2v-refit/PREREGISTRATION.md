@@ -468,3 +468,32 @@ r0*omega = 16 (s <= 256) and 32 arms fail B(a) integral validity and are NOT
 used. They may enter a fit only after recomputation with a build containing
 f6f9dd6, under a new addendum. Linked, 2, 4 and 8 arms from the rc13 sweep
 are unaffected and remain the screening set.
+
+# Addendum H (pre-registered 2026-12-10, before any rc14 number exists)
+
+## What is recomputed, and with what
+The rc13 sweep's r0*omega = 16 and 32 arms are invalid (integral defect, see
+the B(b) result above). They are recomputed, not dropped, with ferric
+0.1.0rc14 from PyPI (tag v0.1.0rc14 = 4df075fe, which contains the fix
+1274373a / PR #781): all 24 A24 systems x 5 fragments, arms
+`arms_sharp_rc14.json` = the 12 arms r0 in {0.85..1.10} x r0*omega in
+{16, 32}, plus 3 overlap arms at r0 = 1.00 (linked, 4, 8). Same basis, aux,
+b grid, NLC grid, frozen core and default SCF as the rc13 sweep. Results:
+`results/a24_adz_rc14_sharp.json`.
+
+## Version-consistency check (decides whether the arms can be combined)
+rc13 and rc14 differ in more than the fix, so before any rc14 arm is used the
+three overlap arms (which never reach the defective route: s <= 64) are
+compared with rc13: for every system, CP and non-CP interaction energy at
+every b on the grid. Pass: max |rc14 - rc13| <= 0.002 kcal/mol (10x below the
+0.02 interpretation floor). If it passes, the 12 recomputed arms join the
+rc13 linked/2/4/8 arms and the Addendum F/G screening and aTZ selection are
+rerun on all 36 arms; that 36-arm result replaces the 24-arm one. If it fails,
+all 36 arms are recomputed with rc14 before any screening is reported.
+
+## Disclosure
+Before this addendum, the Addendum F/G screening was run on the 24 valid rc13
+arms (16 and 32 excluded), and its table (linked/2/4/8, CP and non-CP, vs
+CCSD(T)/aDZ and CBS) was seen. It selected no rule-2 arm. Nothing about the
+16/32 arms was seen: their rc13 values are defective and were never analysed.
+S22 remains sealed.
