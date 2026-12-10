@@ -287,12 +287,12 @@
       "test": "rs_mp2_rpa_h2o_cc_pvdz_vs_pyscf",
       "result": {
         "patch_sha256": "e35a28064f88cfd80eb71eab2610dc03e59516d49e4f1b2a48dfeca8679fafb6",
-        "base_commit": "ef22daf7dab73341019c86ca0f1a699099ebb1d9",
+        "base_commit": "0c8f39573b55fe2250dde85410255a2dc9e77d21",
         "failing_test": "rs_mp2_rpa_h2o_cc_pvdz_vs_pyscf",
-        "assertion": "crates/ferric-rpa/tests/validation_rs_mp2_rpa_pyscf.rs:447",
+        "assertion": "crates/ferric-rpa/tests/validation_rs_mp2_rpa_pyscf.rs:440",
         "message": "h2o/cc-pvdz GL-20: B_e_corr: ferric -0.204126208447 vs PySCF -0.204030980885 (|d| 9.52e-5 Ha) exceeds the bar 6.07e-12 Ha (metric shift 3.33e-13, integral shift 6.80e-15, floor 5.73e-12)",
         "baseline_run": true,
-        "date": "2026-11-19"
+        "date": "2026-12-09"
       }
     },
     {
@@ -346,17 +346,17 @@
     {
       "anchor": "UHF gradient",
       "patch": "testdata/mutations/uhf-gradient.patch",
-      "mutation": "gradient.rs: the beta exchange term of the UHF two-particle density pairs D_alpha with D_beta instead of D_beta with D_beta.",
+      "mutation": "gradient/deriv_walk.rs (Gamma::uhf, the production UHF two-particle density): the beta exchange term pairs D_alpha with D_beta instead of D_beta with D_beta.",
       "evidence": "crates/ferric-scf/tests/validation_geometry_optimization.rs",
       "test": "open_shell_nh2_optimization_vs_pyscf",
       "result": {
-        "patch_sha256": "f5a0918c66e2e8a344a284acef6ae53d50308286289381fafca57bc8374263ba",
-        "base_commit": "b6000e209ff112679199ff7ab34814998cf0806f",
+        "patch_sha256": "da35485101180d0ee2e08f17acd50044b3401af1b9b5d847330c009434122ccd",
+        "base_commit": "0c8f39573b55fe2250dde85410255a2dc9e77d21",
         "failing_test": "open_shell_nh2_optimization_vs_pyscf",
-        "assertion": "crates/ferric-scf/tests/validation_geometry_optimization.rs:545",
+        "assertion": "crates/ferric-scf/tests/validation_geometry_optimization.rs:539",
         "message": "nh2/6-31g/uhf: the reference minimum is not stationary on ferric's surface: max|g| 1.74e-3",
         "baseline_run": true,
-        "date": "2026-11-19"
+        "date": "2026-12-09"
       }
     },
     {
