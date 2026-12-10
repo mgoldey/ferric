@@ -470,3 +470,46 @@ full-basis RI-JK RHF + exact att-RI-MP2):
   C24 solve needed 17.8 GB resident and was killed on this 15 GB machine.
 - The PAO SCF + correction is still slower than ferric's own full-basis RI-JK SCF at these
   sizes (58 vs 18 s at C24): the numpy PAO-space K and the unscreened correction build.
+
+## Option 1: screened full-basis steps after the PAO SCF (pao_refine.py)
+
+cc-pVDZ, C8 PAOs transferred; each step = Split-RI-J + domain-local K (fit 5 A, AO rows
+7 A) of the current density, one diagonalization. Errors in mEh per carbon vs full-basis
+RI-JK RHF; dscr = screened - exact E[P_k] (uEh, total).
+
+| n | k | E[P_k] | +DB of step k | dscr | cum s | ref SCF s |
+|---|---|---|---|---|---|---|
+| 12 | 0 | 12.57 | 1.865 | 9 | 10.8 | 3.8 |
+| 12 | 1 | 0.318 | **0.049** | -126 | 17.8 | |
+| 12 | 2 | -0.129 | -0.252 | -1873 | 25.0 | |
+| 16 | 0 | 12.66 | 1.876 | 14 | 20.1 | 8.1 |
+| 16 | 1 | 0.316 | **0.041** | -233 | 31.1 | |
+| 16 | 2 | -0.219 | -0.434 | -4029 | 42.0 | |
+| 24 | 0 | 12.74 | 1.888 | - | 62.9 | 24.9 |
+| 24 | 1 | 0.315 | **0.034** | - | 82.5 | |
+| 24 | 2 | -0.303 | -0.612 | - | 100.9 | |
+| 24 | 3 | -6.04 | -302 | - | 119.2 | |
+
+- One screened step is the sweet spot: its +DB estimate cuts the error 45x (1.88 ->
+  0.034-0.049 mEh/C), size-extensively, for one more linear-cost build.
+- Further steps collapse. The AO-row cut makes the local K larger than the exact one in
+  some directions (no Loewner bound), the step-k orbitals (projected from the step-0
+  local orbitals) grow tails past 7 A, and the next diagonalization feeds the error:
+  dscr grows ~16x per step and goes variationally below the reference.
+
+**PAOs as an SCF guess** (dm0 into ferric's full-basis RI-JK RHF, energy 1e-10 /
+density 1e-8; ferric's default guess takes 14 iterations):
+
+| n | dm0 from | iterations | dm0 SCF s | route s (guess + SCF) | default SCF s |
+|---|---|---|---|---|---|
+| 12 | PAO P0 | 12 | 2.4 | 5.7 | 3.8 |
+| 12 | step 1 | 11 | 2.1 | 12.9 | 3.8 |
+| 16 | PAO P0 | 12 | 5.4 | 15.1 | 8.1 |
+| 24 | PAO P0 | 12 | 17.6 | 60.5 | 24.9 |
+| 24 | step 1 | 11 | 16.5 | 79.4 | 24.9 |
+| 24 | step 3 | 10 | 14.8 | 115.7 | 24.9 |
+
+Not an efficient guess builder: a guess 1.9 mEh/C (or even 0.3) off saves 2-4 of 14
+iterations, because DIIS from ferric's own guess already gains a roughly constant factor
+per iteration and the tight density threshold sets the count; the PAO SCF costs more
+than the iterations it saves.
