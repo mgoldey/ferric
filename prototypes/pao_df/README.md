@@ -545,3 +545,35 @@ RHF after k screened full-basis steps; dscr = screened - unscreened E[P_k] in µ
   25 s for ferric's whole 14-iteration RI-JK SCF at C24. The step is still the
   costly part: each domain refits integrals its neighbours already computed,
   and nothing is cached between steps.
+
+## k-step dual basis vs MP1 + MP2 on the PAO reference (`pao_compare.py`)
+
+S22 dimers, cc-pVDZ, def2-universal-jkfit / cc-pvdz-rifit, attenuated MP2
+(erfc, omega 0.42/Å), no counterpoise. PAOs are optimized on each ISOLATED monomer
+and transferred unchanged into the dimer (nothing optimized in the dimer).
+Every full-basis build is unscreened, so these are method errors only.
+
+- DB k: k full-basis steps from P0, then the dual-basis energy of F[P_k] and
+  att-MP2 on its canonical orbitals (k + 1 builds).
+- MP1+MP2: E[P0] + singles E_S + att-MP2 doubles on the PAO reference itself,
+  semicanonical occupied/virtual blocks of F[P0] (one build).
+
+HF + att-MP2 interaction-energy error vs canonical HF + att-MP2, kcal/mol:
+
+| dimer | ref E_int | DB k=0 | DB k=1 | DB k=2 | MP1+MP2 |
+|---|---|---|---|---|---|
+| water | -7.278 | 0.141 | 0.048 | 0.003 | 0.232 |
+| ammonia | -4.500 | 0.385 | 0.063 | 0.030 | 0.546 |
+| methane | 0.006 | 0.006 | 0.000 | 0.000 | 0.014 |
+| ethylene | -0.259 | 0.009 | -0.012 | -0.004 | -0.034 |
+| benzene T | -0.732 | -0.044 | -0.020 | -0.005 | -0.196 |
+| MAE | | 0.117 | 0.028 | 0.009 | 0.204 |
+
+- The HF parts of DB k=0 and MP1+MP2 agree to 0.004 kcal/mol (E_S is the
+  leading term of the dual-basis correction), so the whole difference is in
+  the doubles: MP2 on the unrelaxed PAO reference is worse than MP2 on F[P0]'s
+  canonical orbitals, by 0.09 kcal/mol on average and 0.15 on benzene T.
+- Transferred PAOs do NOT cancel well in the polar dimers: k=0 misses water by
+  0.14 and ammonia by 0.39 kcal/mol (the monomer PAOs cannot polarize toward
+  the partner). One step fixes most of that; k=2 is within 0.03 everywhere.
+- Absolute dimer error at k=2: 0.004-0.013 mEh (HF), 0.02-0.28 mEh (total).
