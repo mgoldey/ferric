@@ -1,6 +1,6 @@
 # The Bethe–Salpeter equation in the Tamm–Dancoff approximation {#bse-tda}
 
-<!-- status: ready; registry: bse-tda -->
+<!-- status: ready; registry: bse-tda, bse-full -->
 
 A quasiparticle gap $\epsilon^{\rm QP}_a - \epsilon^{\rm QP}_i$ is the cost of
 removing an electron from $i$ and, separately, adding one to $a$. An optical
@@ -341,7 +341,45 @@ The coupling lowers the roots (water / cc-pVDZ: the lowest singlet falls from
 8.458 eV to 8.423 eV). It is a different approximation, not a correction of
 the Tamm–Dancoff one: both use the static $W(0)$.
 
-**What is checked.** `crates/ferric-gw/tests/validation_bse_full.rs` compares
+> **Verified equation {#eq:bse-full-b-block}** · the singlet B block and the Casida roots of the full BSE
+>
+> On a random closed-shell model with $W = B^{\mathsf T}\tilde\varepsilon^{-1}B$ from a
+> matrix inverse, the code's singlet $A$ and $B$ above, solved in the Casida form, give
+> roots that are, together with the triplet roots ($A=\Delta-W(ab|ij)$, $B=-W(ib|aj)$),
+> exactly the positive spectrum of the non-symmetric spin-orbital problem
+> $\begin{psmallmatrix}A&B\\-B&-A\end{psmallmatrix}$. With $B=0$ the solver returns the
+> Tamm–Dancoff roots, and the full roots lie below them.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/bse_full_sympy.py`, claims S1, N1, N2 |
+> | Negative control | $B$'s Hartree prefactor 2 to 1, its screened sign, or the $(A+B)$ factor of the Casida matrix replaced by $(A-B)$ each turn N1 red |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-gw/src/bse.rs::run_bse` |
+> | Code test | `h2o_cc_pvdz` in `crates/ferric-gw/tests/validation_bse_full.rs` |
+>
+> <!-- verified: id=bse.full.b-block; script=scripts/bse_full_sympy.py; claim=N1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/bse.rs::run_bse; rust_test=ferric-gw/tests/validation_bse_full.rs::h2o_cc_pvdz; registry=bse-full -->
+
+> **Verified equation {#eq:bse-full-casida}** · the normalization of $X+Y$ and the oscillator strengths
+>
+> The code's $X+Y=\Omega^{-1/2}(A-B)^{1/2}Z$ satisfies $X\!\cdot\!X-Y\!\cdot\!Y=1$, and the
+> singlet oscillator strength $f=\tfrac23\Omega\,|\sqrt2\,r\cdot(X+Y)|^2$ equals the one from
+> the spin-orbital transition moment of the full problem for every singlet root. Summed over
+> all roots it obeys $\sum_n f_n=\tfrac43\,r^{\mathsf T}(A-B)\,r$, where the
+> Tamm–Dancoff sum rule has $A$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/bse_full_sympy.py`, claims S2, N3, N4 |
+> | Negative control | normalizing $X+Y$ by $\Omega^{-1}$ in place of $\Omega^{-1/2}$ turns N3 red |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-gw/src/bse.rs::solve_bse_casida` |
+> | Code test | `h2o_cc_pvdz` in `crates/ferric-gw/tests/validation_bse_full.rs` |
+>
+> <!-- verified: id=bse.full.casida; script=scripts/bse_full_sympy.py; claim=N3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/bse.rs::solve_bse_casida; rust_test=ferric-gw/tests/validation_bse_full.rs::h2o_cc_pvdz; registry=bse-full -->
+
+**What is checked.** `scripts/bse_full_sympy.py` proves the spin adaptation of $B$, the Casida
+form, the normalization and the sum rule symbolically and on a small model. `crates/ferric-gw/tests/validation_bse_full.rs` compares
 $\Omega$ and $f$ with an independent numpy BSE
 (`scripts/validation/gen_bse_full.py`) that stores the quasiparticle-free
 kernels $A-{\rm diag}$ and $B$, with ferric's own quasiparticle energies on
@@ -378,4 +416,5 @@ Further tests: `crates/ferric-gw/tests/bse_oscillator_strength.rs` and
 | Source | What it gives |
 |---|---|
 | `scripts/gw_bse_rpax_sympy.py`, claims S1, S2, B1 to B4 | the proofs |
+| `scripts/bse_full_sympy.py`, claims S1, S2, N1 to N4 | the proofs of the full BSE |
 | Blase, Duchemin and Jacquemin, *Chem. Soc. Rev.* **47**, 1022 (2018) | BSE for molecules |

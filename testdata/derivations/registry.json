@@ -257,7 +257,7 @@
       "bse-tda"
     ],
     "py:run_bse_full": [
-      "bse-tda"
+      "bse-full"
     ],
     "py:run_casci": [
       "casci"
@@ -1552,6 +1552,15 @@
       "scripts": [
         "scripts/gw_bse_rpax_sympy.py",
         "scripts/tddft_response_sympy.py"
+      ]
+    },
+    "bse-full": {
+      "book": [
+        "book/src/20-gw-bse/08-bse-tda.md#bse-full",
+        "book/src/19-tddft/02-oscillator-strengths.md#oscillator-strengths-length-gauge-formula"
+      ],
+      "scripts": [
+        "scripts/bse_full_sympy.py"
       ]
     },
     "tdhf-static-polarizability": {
