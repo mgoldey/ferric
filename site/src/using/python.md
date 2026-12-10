@@ -575,6 +575,7 @@ throughout; AOs are in ferric's shell order (`shell_offsets()`).
 | `jk(D)` | (J, K) of the TOTAL density, direct and Schwarz-screened: the RHF Fock matrix is `hcore() + J - 0.5 * K` |
 | `jk(D, hermi=0)`, `jk(Ds)` | J/K of a non-symmetric D (hermi=0: J of (D + Dᵀ)/2, K general, e.g. a transition density C_v X C_oᵀ; hermi=2: antisymmetric D, J = 0); a (k, nao, nao) stack takes one integral pass. Default hermi=1 refuses an asymmetric D. `DfJk.jk` takes the same |
 | `df_jk(aux)` | a `DfJk` holding the RI-J/RI-K fit, reused for every `.jk(D)` |
+| `split_ri_j(aux)` | a `SplitRiJ`: RI-J only, `.j(D)` with no stored 3-index tensor (integrals recomputed per build) |
 | `eri()` | dense (μν\|λσ), chemists' order, refused above `max_gb` (default 2 GiB) |
 | `eri3(aux)`, `eri2(aux)` | raw (P\|μν) as (naux, nao, nao) and the metric (P\|Q) |
 | `df_mo(aux, C1, C2)` | fitted B^P_pq, (naux, k1, k2), with (pq\|rs) ≈ Σ_P B^P_pq B^P_rs (the RI-MP2 fit) |
@@ -1060,6 +1061,7 @@ These take `omega`/`r0` in raw Bohr units, unlike the `run_*` drivers.
 |---|---|---|
 | `AoIntegrals` | One-electron matrices, ERIs (dense, 3- and 2-index, MO-transformed), J/K, gradient/Hessian/response/XC pieces for one molecule and basis; see [Building blocks](#building-blocks). | — |
 | `DfJk` | From `AoIntegrals.df_jk(aux)`: RI-J/RI-K `j(D)`, `k(D)`, `jk(D)` over a fit built once. | — |
+| `SplitRiJ` | From `AoIntegrals.split_ri_j(aux)`: RI-J `j(D)` with no stored 3-index tensor. | — |
 | `XcFunctional` | From `AoIntegrals.xc_functional(name)`: E_xc, V_xc, f_xc response and XC gradient/Hessian on `run_dft`'s grid. | — |
 | `Cphf`, `Ucphf` | From `AoIntegrals.cphf(...)` / `ucphf(...)`: orbital-Hessian `matvec`, CPHF/CPKS `solve`, response `density`. | — |
 | `einsum` | Contraction of two or more operands under ferric's einsum spec grammar; three or more run as a fixed left-to-right chain of binary contractions with no order search. | — |
