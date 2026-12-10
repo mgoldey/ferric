@@ -692,6 +692,48 @@ impl PyAoIntegrals {
     fn overlap<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.array2(py, "overlap", oneelectron::overlap(&self.prep))
     }
+    /// Cross overlap ⟨μ | κ⟩ (nao × n_other) between this basis and `other`
+    /// placed on the same molecule, columns in `other`'s AO order (what
+    /// `AoIntegrals(mol, other)` uses). Dual-basis projections, minimal-basis
+    /// projected atomic orbitals and IAOs start from it.
+    fn overlap_with<'py>(
+        &self,
+        py: Python<'py>,
+        other: &PyBasisSet,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        // The merged OBS+other basis would supply a missing element from
+        // `self.bs`, and the provenance mask would then drop its columns
+        // silently: require `other` to cover the molecule on its own, as
+        // `AoIntegrals(mol, other)` does.
+        let n_other = self.aux_prep(other)?.nbasis();
+        let (mol, bs, other_bs) = (&self.mol, &self.bs, &other.inner);
+        let cx = py
+            .allow_threads(|| ferric_integrals::cabs::cross_overlap(mol, bs, other_bs))
+            .map_err(make_err)?;
+        if cx.nobs != self.prep.nbasis() || cx.nri != n_other {
+            return Err(make_err(FerricError::Basis(format!(
+                "overlap_with: cross overlap is {} x {}, expected {} x {}",
+                cx.nobs,
+                cx.nri,
+                self.prep.nbasis(),
+                n_other
+            ))));
+        }
+        // The second basis is not an RI basis, so it is recorded beside the
+        // block rather than as `aux`.
+        let rec = self.log.aux(other_bs);
+        let sources: Vec<String> = rec
+            .elements
+            .iter()
+            .map(|e| format!("Z={}: {}", e.z, e.source))
+            .collect();
+        self.log
+            .note(BlockUse::new("overlap_with").with_approximation(
+                "second_basis",
+                format!("{} ({})", rec.name, sources.join("; ")),
+            ));
+        Ok(PyArray2::from_owned_array(py, cx.s_or))
+    }
     /// Kinetic energy T (nao × nao).
     fn kinetic<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.array2(py, "kinetic", oneelectron::kinetic(&self.prep))

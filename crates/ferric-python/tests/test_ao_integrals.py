@@ -242,6 +242,46 @@ def test_dipole_shifts_by_origin_times_overlap():
         np.testing.assert_allclose(d1[axis], d0[axis] - origin[axis] * s, atol=1e-12)
 
 
+def test_overlap_with():
+    """Cross overlap: the same basis gives S; two bases are transposes of each
+    other; the minimal-basis projection of a minimal AO reproduces its norm."""
+    mol, bs, ints = _water("cc-pvdz")
+    np.testing.assert_allclose(ints.overlap_with(bs), ints.overlap(), atol=1e-14)
+    small = ferric.BasisSet.bundled("sto-3g")
+    small_ints = ferric.AoIntegrals(mol, small)
+    cross = ints.overlap_with(small)
+    assert cross.shape == (24, 7)
+    np.testing.assert_allclose(cross, small_ints.overlap_with(bs).T, atol=1e-14)
+    # P = S^-1 S_xs projects sto-3g into cc-pVDZ; <k|P|k> <= <k|k> = 1, and a
+    # 1s function is almost exactly representable in cc-pVDZ.
+    proj = np.einsum("mk,mk->k", cross, np.linalg.solve(ints.overlap(), cross))
+    assert np.all(proj <= 1.0 + 1e-12) and proj[0] > 0.99
+    # The second basis is recorded beside the block, not as an RI `aux`, and
+    # each second basis is its own configuration.
+    uses = [u for u in ints.provenance()["uses"] if u["block"] == "overlap_with"]
+    assert len(uses) == 2
+    assert all(u["aux"] is None for u in uses)
+    details = sorted(
+        a["detail"].lower()
+        for u in uses
+        for a in u["approximations"]
+        if a["name"] == "second_basis"
+    )
+    assert details[0].startswith("cc-pvdz") and details[1].startswith("sto-3g")
+
+
+def test_overlap_with_refuses_a_basis_missing_an_element():
+    """6-311++G** has no He: refused, as AoIntegrals(mol, other) refuses it,
+    rather than returning the H columns alone."""
+    mol = ferric.Molecule.from_arrays(["H", "He"], [[0, 0, 0], [0, 0, 1.5]], charge=1)
+    ints = ferric.AoIntegrals(mol, ferric.BasisSet.bundled("sto-3g"))
+    other = ferric.BasisSet.bundled("6-311++g**")
+    with pytest.raises(Exception) as direct:
+        ferric.AoIntegrals(mol, other)
+    with pytest.raises(type(direct.value)):
+        ints.overlap_with(other)
+
+
 def test_ao_bookkeeping():
     _, _, ints = _water("cc-pvdz")
     offsets = ints.shell_offsets()

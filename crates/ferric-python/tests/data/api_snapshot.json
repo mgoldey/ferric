@@ -664,6 +664,19 @@
       }
      ]
     },
+    "overlap_with": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "other"
+      }
+     ]
+    },
     "provenance": {
      "kind": "method",
      "signature": [
