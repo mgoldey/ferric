@@ -790,6 +790,64 @@ impl PyAoIntegrals {
             ));
         Ok(PyArray2::from_owned_array(py, cx.s_or))
     }
+    /// Seminumerical (COSX) exchange `K_μν = Σ_λσ (μλ|νσ) D_λσ` of a
+    /// symmetric AO density (nao × nao), the builder `run_rhf(k_builder=
+    /// "cosx")` uses: Coulomb operator only, with no RI-K tensor, so memory
+    /// stays at the grid batches. `grid` is `(radial, angular)` or
+    /// `(radial, angular, prune)` as `run_rhf`'s `cosx_grid` (default: the
+    /// pruned sgx (35, 194) SCF grid, no final pass); `overlap_fit` as
+    /// `cosx_overlap_fit` (default True). The grid is rebuilt on every call.
+    #[pyo3(signature = (density, *, grid=None, overlap_fit=None))]
+    fn cosx_k<'py>(
+        &self,
+        py: Python<'py>,
+        density: PyReadonlyArray2<'py, f64>,
+        grid: Option<&Bound<'py, PyAny>>,
+        overlap_fit: Option<bool>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let n = self.prep.nbasis();
+        let d = density.as_array().as_standard_layout().into_owned();
+        if d.dim() != (n, n) {
+            return Err(crate::errors::input_err(format!(
+                "density is {:?}; this AoIntegrals has nao = {n}",
+                d.dim()
+            )));
+        }
+        if d.iter().any(|x| !x.is_finite()) {
+            return Err(crate::errors::input_err("density has a non-finite entry"));
+        }
+        let scale = d.iter().fold(0.0_f64, |m, x| m.max(x.abs())).max(1.0);
+        if (&d - &d.t()).iter().any(|x| x.abs() > 1e-10 * scale) {
+            return Err(crate::errors::input_err(
+                "density must be symmetric (COSX symmetrizes K)",
+            ));
+        }
+        let mut cfg = ferric_scf::cosx_k::CosxConfig::default();
+        cfg.final_grid = None;
+        if let Some(g) = grid {
+            cfg.grid = crate::parse_cosx_grid("grid", g)?;
+        }
+        if let Some(f) = overlap_fit {
+            cfg.overlap_fit = f;
+        }
+        let label = format!(
+            "({}, {}, {:?}), overlap_fit={}",
+            cfg.grid.n_radial, cfg.grid.n_angular, cfg.grid.prune, cfg.overlap_fit
+        );
+        let (mol, prep) = (&self.mol, &self.prep);
+        let k = py
+            .allow_threads(|| -> Result<Array2<f64>, FerricError> {
+                let ctx = ParallelContext::default();
+                let mut ck = ferric_scf::cosx_k::CosxK::new(&ctx, mol, prep, cfg, 0)?;
+                let mut k = Array2::<f64>::zeros((n, n));
+                ck.build(&d, &mut k)?;
+                Ok(k)
+            })
+            .map_err(make_err)?;
+        self.log
+            .note(BlockUse::new("cosx_k").with_approximation("cosx_grid", label));
+        Ok(PyArray2::from_owned_array(py, k))
+    }
     /// Kinetic energy T (nao × nao).
     fn kinetic<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.array2(py, "kinetic", oneelectron::kinetic(&self.prep))
