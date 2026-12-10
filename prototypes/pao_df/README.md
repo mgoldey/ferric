@@ -788,3 +788,39 @@ direction. Small, but not negligible against attMP2's fitted accuracy, and
 ω was fitted with canonical orbitals: OO-attMP2 would need its own ω.
 Cost: 14–20 L-BFGS iterations, each a full HF + attMP2 gradient, so it is a
 benchmark tool here, not a route to cheaper SCF.
+
+### Follow-up: short-range HF in cc-pVDZ, full exchange in aug-cc-pVDZ (`dual_basis_operator.py`)
+
+Idea 1 showed short-range exchange is not sparser in aug-cc-pVDZ, so a
+short-range SCF there is not cheaper per build. In cc-pVDZ it is local. So:
+converge in the small basis, project the occupied orbitals into aug-cc-pVDZ,
+then b full-exchange DIIS builds scored with the dual-basis energy. ω = 0.42 Å⁻¹.
+
+C8, error in mEh per carbon:
+
+| start | b=1 | b=2 | b=3 |
+|---|---|---|---|
+| full HF in cc-pVDZ | 0.184 | 0.0056 | 0.0001 |
+| SR-HF in cc-pVDZ | 0.223 | 0.0029 | −0.0020 |
+| SR-HF in aug-cc-pVDZ (idea 2) | 0.109 | 0.0050 | 0.0003 |
+
+HF E_int error, kcal/mol:
+
+| dimer | HF-small b=1 | b=2 | b=3 | SR-small b=1 | b=2 | b=3 | SR-big b=1 | b=2 | b=3 |
+|---|---|---|---|---|---|---|---|---|---|
+| water | −0.600 | −0.067 | 0.006 | −0.666 | −0.090 | −0.005 | 0.006 | 0.005 | 0.000 |
+| ammonia | −0.667 | −0.115 | −0.006 | −0.728 | −0.138 | −0.011 | 0.003 | 0.003 | 0.000 |
+| methane | 0.009 | 0.000 | 0.000 | 0.008 | −0.001 | 0.000 | −0.001 | 0.000 | 0.000 |
+| ethylene | −0.080 | −0.011 | −0.001 | −0.090 | −0.014 | −0.001 | −0.003 | 0.000 | 0.000 |
+
+- In the small basis, swapping full for short-range exchange costs almost
+  nothing: the start is limited by the basis, not the operator.
+- Both small-basis starts miss the diffuse polarization of polar dimers by
+  0.6–0.7 kcal/mol after one augmented build and need three builds for
+  ~0.01 kcal/mol; the augmented short-range start is there after one.
+- So the diffuse functions must be in the SCF that the cheap stage converges.
+  A short-range SCF in cc-pVDZ followed by three augmented builds is a valid
+  route (three non-local builds instead of ~14), but only if those three are
+  cheaper than the augmented short-range SCF they replace, which needs the
+  augmented short-range exchange to be cheaper than full exchange: idea 1 says
+  it is not.
