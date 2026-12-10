@@ -976,3 +976,20 @@ stable at every R and after one full build matches the uncut route (0.112 vs
 1e-3 gives a local, stable short-range exchange in aug-cc-pVDZ for the
 dual-operator route; whether dE_sr per carbon stays constant with chain
 length at fixed R (true locality) is the next measurement.
+
+Size test of (S+1e-3)^-1/2 at R = 4 Å (cut minus uncut SR-HF energy; DB error
+in mEh per carbon after b full builds):
+
+| C | min eig(S) | dE_sr (mEh) | per carbon | b=1 | b=2 |
+|---|---|---|---|---|---|
+| 4 | 2.5e-5 | 0.69 | 0.17 | 0.119 | 0.0038 |
+| 8 | 1.0e-5 | 102 | 12.7 | 0.149 | 0.0059 |
+| 12 | 2.4e-6 | 775 | 64.5 | 0.361 | 0.0158 |
+
+Not size-consistent: the error per carbon follows the amplification bound
+τ/λ_min (40, 100, 400), and λ_min falls as the chain grows. A fixed shift buys
+locality only while the near-null directions stay shallow. C16 does not fit
+in memory here (the reference's dense DF tensors alone are ~13 GB).
+Next: damp the near-null directions, W = g (S+τ)^-1/2, M = g (S+τ)^1/2 with
+g = S (S+η)^-1, whose amplification (λ+τ)λ/(λ+η)² is bounded independently
+of λ_min (`damp@tau@eta`).

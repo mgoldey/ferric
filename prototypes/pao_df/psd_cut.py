@@ -49,9 +49,15 @@ class PsdHam(Ham):
         w, v = np.linalg.eigh(sys.s)
         # "orth": Loewdin; "reg@tau": regularized whitening W = (S + tau)^-1/2,
         # back-transform M = (S + tau)^1/2, so M W = 1 and the uncut K is exact.
-        tau = float(mode.split("@", 1)[1]) if mode.startswith("reg@") else 0.0
-        self.s_half = (v * np.sqrt(w + tau)) @ v.T
-        self.s_mhalf = (v / np.sqrt(w + tau)) @ v.T
+        # "damp@tau@eta": W = g (S+tau)^-1/2, M = g (S+tau)^1/2, g = S (S+eta)^-1:
+        # near-null directions are damped, so the cut error is amplified by at
+        # most ~(l+tau) l / (l+eta)^2 whatever lambda_min; M W = g^2, so even
+        # the uncut K is damped there (measure with a huge R).
+        parts = mode.split("@")
+        tau = float(parts[1]) if parts[0] in ("reg", "damp") else 0.0
+        g = w / (w + float(parts[2])) if parts[0] == "damp" else np.ones_like(w)
+        self.s_half = (v * (g * np.sqrt(w + tau))) @ v.T
+        self.s_mhalf = (v * (g / np.sqrt(w + tau))) @ v.T
         self.eye = np.eye(sys.s.shape[0])
         if mode == "mask":
             d = atom_dist[np.ix_(self.ao_atom, self.ao_atom)]
@@ -73,7 +79,7 @@ class PsdHam(Ham):
         q = mulliken_charges(cl, s, blocks)  # (natom, nocc, nocc)
         pops = np.einsum("aii->ai", q)
         b = self.sys.ints.df_mo(self.jk_aux, self.eye, cl, "erfc", self.omega_bohr)
-        whiten = self.mode == "orth" or self.mode.startswith("reg@")
+        whiten = self.mode == "orth" or self.mode.startswith(("reg@", "damp@"))
         if whiten:
             b = np.matmul(self.s_mhalf, b)
         k = np.zeros_like(s)
