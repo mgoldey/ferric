@@ -121,14 +121,46 @@ def run_fragment(ferric, atoms, basis, arms, bs, nlc, coulomb, df_exact=False, s
     if df_exact:
         kw.update(df_j_aux="exact", df_k_aux="exact")
     kw.update(scf_kwargs(scf or {}))
-    r = ferric.run_mp2_v_scan(
-        mol,
-        obs,
-        aux,
-        [(a["r0"], omega_from(a["r0"], a["r0omega"])) for a in arms],
-        list(bs),
-        **kw,
-    )
+
+    def scan(sub):
+        return ferric.run_mp2_v_scan(
+            mol, obs, aux, [(a["r0"], omega_from(a["r0"], a["r0omega"])) for a in sub], list(bs), **kw
+        )
+
+    try:
+        r = scan(arms)
+    except ferric.NumericalError as e:
+        # One arm whose attenuated metric is not positive definite (Addendum B
+        # (b)) aborts the whole batch. Rerun per sharpness group (same r0*omega,
+        # one SCF each) and record a failing group's arms as failed, keeping
+        # every other arm. The SCF is deterministic, so passing arms are the
+        # values the batch would have produced.
+        print(f"  batch failed ({str(e)[:90]}); rerunning per r0*omega group", flush=True)
+        groups = {}
+        for k, a in enumerate(arms):
+            groups.setdefault(a["r0omega"], []).append(k)
+        out_arms = [None] * len(arms)
+        r = None
+        for ks in groups.values():
+            sub = [arms[k] for k in ks]
+            try:
+                g = scan(sub)
+            except ferric.NumericalError as ge:
+                for k in ks:
+                    out_arms[k] = {
+                        "r0": arms[k]["r0"],
+                        "omega": omega_from(arms[k]["r0"], arms[k]["r0omega"]),
+                        "failed": str(ge),
+                    }
+                continue
+            if r is None:
+                r = g
+            for k, ga in zip(ks, g["arms"]):
+                out_arms[k] = ga
+        if r is None:
+            raise
+        r["arms"] = out_arms
+        r["failed_arms"] = sum(1 for a in out_arms if "failed" in a)
     r["frozen_core"] = kw["frozen_core"]
     r["seconds"] = time.time() - t0
     return r

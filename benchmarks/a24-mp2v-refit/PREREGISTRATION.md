@@ -424,3 +424,22 @@ Below the 0.02 kcal/mol floor, but versions are not mixed within one fit: all
 24 A24 systems (and S22) are computed with rc13 into `results/*_adz_rc13.json`.
 The rc12 file (`results/a24_adz.json`, #1-#6) is kept as a cross-version check
 only and enters no fit or table.
+
+## Addendum B(b) record: r0*omega = 32 fails metric positive-definiteness on Ar (2026-12-10, before any interaction energy)
+
+The rc13 A24 aDZ sweep stopped on a24-20|dimer and a24-21|dimer with
+`Cholesky on (P|Q): dpotrf_ ... not positive definite`. Arm by arm on A24 #20
+(aug-cc-pVDZ / aug-cc-pvdz-rifit): exactly the six r0*omega = 32 arms fail
+(every r0, 0.85-1.10 A), on the bare Ar atom (leading minor of order 2) and on
+the dimer (order 166); all 30 other arms pass. Under Addendum B(b) a
+non-positive-definite metric invalidates the arm: r0*omega = 32 is EXCLUDED
+from every A24 fit and table and reported as failed. An arm cannot be scored on
+a set it is missing systems from, so the exclusion is for the whole arm, not
+per system.
+Harness change (no effect on passing arms): when a fragment's batch fails, it
+reruns per r0*omega group (one SCF per group) and stores a failing group's
+arms with a `failed` message instead of energies. Passing arms are bit-identical
+to a single batch of the same arms (checked on a24-20|mB: max |dE| = 0.0 Ha).
+Not yet checked: whether r0*omega = 32 (or 16) is ill-conditioned but still
+Cholesky-factorizable on the other systems; Addendum B(b) asks for the minimum
+metric eigenvalue per dimer/arm before any sharp arm is used.
