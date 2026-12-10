@@ -1860,16 +1860,14 @@ impl PyDfJk {
         // C as a standard-layout matrix, and `to_owned` keeps a Fortran order.
         let c = c_occ.as_array().as_standard_layout().into_owned();
         if c.nrows() != self.nao {
-            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            return Err(crate::errors::input_err(format!(
                 "c_occ has {} rows; this DfJk has nao = {}",
                 c.nrows(),
                 self.nao
             )));
         }
         if c.iter().any(|x| !x.is_finite()) {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "c_occ has a non-finite entry",
-            ));
+            return Err(crate::errors::input_err("c_occ has a non-finite entry"));
         }
         let mut k = Array2::<f64>::zeros((self.nao, self.nao));
         self.k.build_from_occ(&c, &mut k).map_err(make_err)?;
