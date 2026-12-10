@@ -669,3 +669,39 @@ iterations (wall time includes its setup).
   of the last Fock matrix. The PAO reference only pays where a full build is
   far dearer than the PAO SCF (larger/augmented bases, trajectories), and only
   with a compiled PAO SCF and PAOs that need no per-molecule optimization.
+
+## Brainstorm: range-separated routes (from here on, not the PAO route)
+
+1. Kernel-bounded local exchange: K_sr = K[erfc(wr)/r] is local because the
+   kernel is, whatever the density's sparsity (the aug-cc-pVDZ failure was a
+   cut on full-Coulomb K, which relies on D being sparse; Laqua et al. 2025).
+   K_lr is smooth and may take a small fit.
+2. Dual-operator SCF: converge with K_sr only, then 1-2 full-exchange builds
+   scored by the dual-basis energy.
+3. One erfc 3-index tensor shared by K_sr (every iteration) and attenuated MP2.
+4. Orbital-optimized attenuated MP2 (attenuation removes the long-range,
+   small-gap pairs that make OO-MP2 overcorrelate).
+5. Transfer fragment K_sr blocks instead of PAOs.
+
+### 2. Dual-operator SCF (`dual_operator.py`)
+
+cc-pVDZ, def2-universal-jkfit, ferric DF-JK. SR-HF converged with erfc
+exchange at omega (1/Å), then b full-HF DIIS builds. Errors vs converged HF.
+
+C8, mEh per carbon, E[P] / dual-basis energy:
+
+| omega | b=1 | b=2 | b=3 |
+|---|---|---|---|
+| 0.42 | 0.496 / 0.074 | 0.041 / 0.0019 | 0.0045 / -0.0001 |
+| 0.2 | 0.012 / 0.0020 | 0.0009 / 0.0001 | 0.0001 / 0.0000 |
+| 0.1 | 0.0002 / 0.0000 | 0.0000 / 0.0000 | |
+
+HF interaction energy error (dual-basis energy), kcal/mol, b=1: water 0.004,
+ammonia 0.014 at omega 0.42; 0.000 at 0.2 and 0.1; all 0.000 from b=2.
+
+- The SR-HF density is a far better reference than the PAO density: one
+  full build gives 0.074 mEh/C at omega 0.42 (PAO: 1.86), 0.002 at 0.2.
+  Ferric's own SCF from its guess needs 4-6 full builds for this.
+- The long-range exchange is a small, smooth perturbation of the density.
+  So the expensive non-local K is needed once or twice; everything else can
+  run on a K that is local by construction (item 1 decides the cost).
