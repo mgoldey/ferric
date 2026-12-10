@@ -577,3 +577,63 @@ HF + att-MP2 interaction-energy error vs canonical HF + att-MP2, kcal/mol:
   0.14 and ammonia by 0.39 kcal/mol (the monomer PAOs cannot polarize toward
   the partner). One step fixes most of that; k=2 is within 0.03 everywhere.
 - Absolute dimer error at k=2: 0.004-0.013 mEh (HF), 0.02-0.28 mEh (total).
+
+## Related literature
+
+Checked by web search (abstracts and index records; most full texts were not
+reachable from this environment). Items marked UNVERIFIED could not be confirmed.
+
+**Closest prior art**
+- Lee & Head-Gordon, JCP 107, 9085 (1997), doi:10.1063/1.475199: PAO-SCF, the
+  method optimized here (pao_opt.py). A follow-up (Comput. Chem. 2000,
+  UNVERIFIED) adds a non-iterative second-order correction to the full basis.
+- Mao, Horn, Mardirossian, T. Head-Gordon, Skylaris & M. Head-Gordon, JCP 145,
+  044109 (2016), doi:10.1063/1.4959125: minimal adaptive basis per atom plus a
+  dual-basis-style perturbative correction; DFPC = one full-basis density update
+  and energy, close to our k=1. DFT only; whether HF or more steps were tried is
+  UNVERIFIED.
+- Schütt & VandeVondele, JCTC 14, 4168 (2018): PAO-ML, per-atom PAO transforms
+  predicted from geometry (the ML version of our transferred PAOs).
+- Berghold, Parrinello & Hutter, JCP 116, 1800 (2002), doi:10.1063/1.1431270:
+  PAOs with linear-scaling density-matrix methods (CP2K).
+
+**Dual basis**
+- Liang & Head-Gordon, JPCA 108, 3206 (2004): dual-basis SCF, one large-basis step.
+- Wolinski & Pulay, JCP 118, 9497 (2003), doi:10.1063/1.1562606; Steele, DiStasio,
+  Shao, Kong & Head-Gordon, JCP 125, 074108 (2006), doi:10.1063/1.2234371
+  (DB-RI-MP2); Steele & Head-Gordon, Mol. Phys. (2007),
+  doi:10.1080/00268970701519754 (minimal 6-4G primary basis); Steele, DiStasio &
+  Head-Gordon, JCTC 5, 1560 (2009), doi:10.1021/ct900058p (aug pairings, NCI).
+  These run MP2 on the corrected Fock matrix's canonical orbitals and treat
+  singles as small, consistent with pao_compare.py.
+- Deng, Gilbert & Gill, JCP 130, 231101 (2009), doi:10.1063/1.3152864, and JCP
+  133, 044116 (2010): HF perturbative corrections with quadratic error decay.
+- Huhtasalo & Lehtola, arXiv:2611.34694 (2026): Fock-guided pruned dual bases;
+  conclude current guess Fock matrices are not accurate enough.
+- No study of iterating the dual-basis step (2+ full-basis builds) was found;
+  the nearest is Q-Chem ALMO's "double Roothaan step" (not benchmarked here).
+
+**Singles, attenuated MP2, local MP2**
+- Ren, Tkatchenko, Rinke & Scheffler, PRL 106, 153003 (2011): singles for non-HF
+  references.
+- Goldey & Head-Gordon, JPCL 3, 3592 (2012) (attMP2, aDZ); Goldey, Dutoi &
+  Head-Gordon, PCCP 15, 15869 (2013), doi:10.1039/C3CP51826D (aTZ, terfc). The
+  omega used here (0.42/Å, erfc) has not been checked against those papers.
+- Wang et al., JCTC 19, 7577 (2023), doi:10.1021/acs.jctc.3c00744 (ferric's
+  amplitude-threshold LMP2); Wang, Ling, Shi, Shen, Wang, Liu, Li & Head-Gordon,
+  JCTC 21, 10910 (2025). No local or attenuated combination was found.
+
+**Diffuse functions and sparsity**
+- Laqua, Dittmer & Head-Gordon, JCP 162, 184107 (2025), arXiv:2502.04631:
+  diffuse functions destroy 1-PDM sparsity through the non-local S^-1; this is
+  the published explanation of the aug-cc-pVDZ local-K collapse seen here.
+  Suggests compact bases plus CABS singles.
+- Powell & Valeev, arXiv:2512.06184 (2025): dual-basis CCSD(-F12), diffuse AOs
+  only where correlation needs them.
+- Khaliullin, Head-Gordon & Bell, JCP 124, 204105 (2006), doi:10.1063/1.2191500:
+  ALMO/SCF-MI with Roothaan-step corrections.
+
+**What looks new here** (no prior report found, not proof of absence): iterating
+the dual-basis step and the ~30x error drop per step; transferred (not
+re-optimized or learned) PAOs as the primary basis; attenuated MP2 on that
+reference; the MP1-on-PAO vs MP2-on-relaxed comparison.
