@@ -961,6 +961,14 @@ the same rules, raised as `ValueError` before any SCF:
   the plain integral mask) applies to the local MP2 on both paths, in core and
   integral-direct.
   `kappa` is an error on the local MP2.
+- `run_rimp2(local="amplitude-threshold", orbitals=(C, e), reference_energy=E)`
+  runs the local MP2 on orbitals you supply instead of solving an SCF (for
+  example the dual-basis orbitals of a cheaper reference). `C` is
+  `(nbf, k)` and AO-orthonormal, `e` ascending; they are taken as the
+  canonical orbitals of the Fock matrix `S C diag(e) C^T S`. `rhf_energy` is
+  `E`, `reference` is `"supplied"`, and the certificate is ungraded with a
+  warning that ferric did not solve or check that SCF. Any keyword that
+  configures the skipped SCF is an error beside them.
 
 Every result says which model it is: `RiMp2Result.local` and the dicts'
 `"local"` key are `None` for the exact method, else a dict with `scheme`,

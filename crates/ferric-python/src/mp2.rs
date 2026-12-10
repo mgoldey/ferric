@@ -459,6 +459,15 @@ pub(crate) fn local_correlation_operator(
 /// `ValueError` on the exact method, and `kappa` is a `ValueError` on the
 /// local one (it reads only `frozen_core` and `auxbasis`).
 ///
+/// Local runs only: `orbitals=(C, e)` with `reference_energy=E` runs the
+/// local model on caller-supplied orbitals instead of solving an SCF: C is
+/// (nbf, k) and AO-orthonormal (max |C^T S C - I| <= 1e-8), lowest nelec/2
+/// occupied, e ascending; they are the canonical orbitals of the Fock matrix
+/// S C diag(e) C^T S. `rhf_energy` is E, `reference` is "supplied", and the
+/// certificate's reference is an ungraded "supplied-orbitals" entry. Both are
+/// needed together, only with `local=`, and every keyword that configures the
+/// skipped SCF is a ValueError beside them.
+///
 /// Local runs only: `att_operator="erfc"|"terfc"` runs the local MP2 of the
 /// ATTENUATED correlation (SCF stays full Coulomb) with the CLI's
 /// `[mp2]` keys of the same names: `omega` (A^-1, erfc, default 0.420),
@@ -533,7 +542,7 @@ pub(crate) fn local_correlation_operator(
 /// `[scf] relativistic` for this kind). Energies only (`with_gradient=True`
 /// raises); an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rimp2(
     py: Python<'_>,
@@ -583,7 +592,34 @@ pub(crate) fn run_rimp2(
     cg_energy_target: Option<&Bound<'_, PyAny>>,
     scf_df_guess: Option<bool>,
     reference_file: Option<String>,
+    orbitals: Option<(
+        numpy::PyReadonlyArray2<'_, f64>,
+        numpy::PyReadonlyArray1<'_, f64>,
+    )>,
+    reference_energy: Option<f64>,
 ) -> PyResult<PyRiMp2Result> {
+    let supplied = supplied_orbitals_from_kwargs(
+        orbitals,
+        reference_energy,
+        local.is_some(),
+        &[
+            ("k_builder", k_builder.is_some()),
+            ("scf_jk", scf_jk.is_some()),
+            ("jk_auxbasis", jk_auxbasis.is_some()),
+            ("scf_ri_j_precision", scf_ri_j_precision.is_some()),
+            ("scf_max_iter", scf_max_iter.is_some()),
+            ("scf_energy_conv", scf_energy_conv.is_some()),
+            ("scf_density_conv", scf_density_conv.is_some()),
+            ("scf_eri", scf_eri.is_some()),
+            ("relativistic", relativistic.is_some()),
+            ("scf_df_guess", scf_df_guess.is_some()),
+            ("with_gradient", with_gradient),
+            (
+                "save_reference/read_reference/reference_file",
+                save_reference.is_some() || read_reference.is_some() || reference_file.is_some(),
+            ),
+        ],
+    )?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
@@ -670,6 +706,7 @@ pub(crate) fn run_rimp2(
             &model,
             if sets_att { Some(&att_keys) } else { None },
             &df_guess,
+            supplied,
         );
     }
     if sets_att {
@@ -931,6 +968,177 @@ pub(crate) fn local_rhf_reference(
     Ok(solve_rhf_reference(file, who, sys, &config, &df_guess)?)
 }
 
+/// Largest |C^T S C - I| `run_rimp2(orbitals=...)` accepts: supplied orbitals
+/// must be orthonormal in the AO metric, as an SCF's are.
+const SUPPLIED_ORTHONORMALITY_TOL: f64 = 1e-8;
+
+/// Orbitals the caller passed to `run_rimp2(local=..., orbitals=(C, e),
+/// reference_energy=E)`, copied and shape-checked; the AO-metric checks need
+/// the prepared basis and run in [`SuppliedOrbitals::into_reference`].
+pub(crate) struct SuppliedOrbitals {
+    c: Array2<f64>,
+    e: Vec<f64>,
+    energy: f64,
+}
+
+/// Parse `orbitals=` / `reference_energy=`: both or neither; only with a
+/// `local=` model; and refused beside any keyword that configures the SCF this
+/// call would otherwise solve (`conflicts`: name, set?).
+fn supplied_orbitals_from_kwargs(
+    orbitals: Option<(
+        numpy::PyReadonlyArray2<'_, f64>,
+        numpy::PyReadonlyArray1<'_, f64>,
+    )>,
+    reference_energy: Option<f64>,
+    local: bool,
+    conflicts: &[(&str, bool)],
+) -> PyResult<Option<SuppliedOrbitals>> {
+    let (c, e) = match (orbitals, reference_energy) {
+        (None, None) => return Ok(None),
+        (Some(o), Some(_)) => o,
+        (Some(_), None) => {
+            return Err(crate::errors::input_err(
+                "run_rimp2: orbitals= needs reference_energy= (the energy of the reference \
+                 the orbitals belong to; total_energy is reference_energy + the correlation)",
+            ))
+        }
+        (None, Some(_)) => {
+            return Err(crate::errors::input_err(
+                "run_rimp2: reference_energy= is read only with orbitals=",
+            ))
+        }
+    };
+    if !local {
+        return Err(crate::errors::input_err(
+            "run_rimp2: orbitals= is supported by the local model only; pass \
+             local=\"amplitude-threshold\" with eps=",
+        ));
+    }
+    let set: Vec<&str> = conflicts
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(n, _)| *n)
+        .collect();
+    if !set.is_empty() {
+        return Err(crate::errors::input_err(format!(
+            "run_rimp2: orbitals= replaces the reference SCF, so {} (which configure that \
+             SCF) cannot be set with it",
+            set.join(", ")
+        )));
+    }
+    let energy = reference_energy.unwrap_or(f64::NAN);
+    if !energy.is_finite() {
+        return Err(crate::errors::input_err(
+            "run_rimp2: reference_energy must be finite",
+        ));
+    }
+    let c = c.as_array().to_owned();
+    let e = e.as_array().to_vec();
+    if c.ncols() != e.len() {
+        return Err(crate::errors::input_err(format!(
+            "run_rimp2: orbitals=(C, e) has {} columns of C but {} energies",
+            c.ncols(),
+            e.len()
+        )));
+    }
+    if !c.iter().chain(e.iter()).all(|v| v.is_finite()) {
+        return Err(crate::errors::input_err(
+            "run_rimp2: orbitals=(C, e) contains NaN or inf",
+        ));
+    }
+    if e.windows(2).any(|w| w[1] < w[0]) {
+        return Err(crate::errors::input_err(
+            "run_rimp2: orbitals=(C, e) energies must be ascending (occupied first, as an \
+             SCF orders them)",
+        ));
+    }
+    Ok(Some(SuppliedOrbitals { c, e, energy }))
+}
+
+impl SuppliedOrbitals {
+    /// The closed-shell reference the local driver reads: these orbitals,
+    /// the lowest nelec/2 occupied, density 2 C_o C_o^T and Fock
+    /// S C diag(e) C^T S (so the orbitals are its canonical eigenvectors).
+    /// Refuses orbitals that are not (nbf, k) with k >= nocc, or not
+    /// orthonormal in the AO metric.
+    fn into_reference(self, sys: &PreparedSystem) -> PyResult<ScfResult> {
+        let nbf = sys.basis().nbasis();
+        let nelec = sys.mol().nelec().max(0) as usize;
+        let nocc = nelec / 2;
+        let Self { c, e, energy } = self;
+        if c.nrows() != nbf || c.ncols() < nocc.max(1) {
+            return Err(crate::errors::input_err(format!(
+                "run_rimp2: orbitals=(C, e) has C of shape {:?}; expected ({nbf}, k) with \
+                 k >= nocc = {nocc}",
+                c.dim()
+            )));
+        }
+        let s = ferric_integrals::oneelectron::overlap(sys.basis());
+        let sc = s.dot(&c);
+        let mut dev = 0.0f64;
+        for (idx, v) in c.t().dot(&sc).indexed_iter() {
+            let want = if idx.0 == idx.1 { 1.0 } else { 0.0 };
+            dev = dev.max((v - want).abs());
+        }
+        if dev > SUPPLIED_ORTHONORMALITY_TOL {
+            return Err(crate::errors::input_err(format!(
+                "run_rimp2: orbitals=(C, e) are not orthonormal in the AO metric \
+                 (max |C^T S C - I| = {dev:.3e} > {SUPPLIED_ORTHONORMALITY_TOL:.0e})"
+            )));
+        }
+        let co = c.slice(ndarray::s![.., ..nocc]);
+        let density_alpha = co.dot(&co.t());
+        let sce = &sc * &ndarray::Array1::from(e.clone());
+        let fock_alpha = sce.dot(&sc.t());
+        Ok(ScfResult {
+            pcm: None,
+            spin: ferric_scf::Spin::Restricted,
+            energy,
+            density_total: &density_alpha * 2.0,
+            density_alpha,
+            density_beta: None,
+            mos_alpha: c,
+            mos_beta: None,
+            eps_alpha: e,
+            eps_beta: None,
+            fock_alpha,
+            fock_beta: None,
+            converged: true,
+            exit: ferric_scf::result::ScfExit::Converged,
+            iterations: 0,
+            computed_quartets: 0,
+            induced_dipoles: None,
+            stability: None,
+            stability_external: None,
+            df_jk: None,
+            rohf_spin_focks: None,
+            xc: None,
+            cosx_final: None,
+            cosx_schedule: None,
+            convergence: None,
+            guess_basis: None,
+            precision: Default::default(),
+            relativistic: None,
+        })
+    }
+}
+
+/// The reference certificate of a run on supplied orbitals: ungraded, since
+/// ferric neither solved nor checked the SCF they came from.
+fn supplied_reference_certificate() -> ferric_core::certificate::Certificate {
+    ferric_core::certificate::Certificate::ungraded("supplied-orbitals")
+        .with_build(ferric_core::certificate::BuildStamp::new(
+            ferric_build_info::VERSION,
+            ferric_build_info::COMMIT,
+            ferric_build_info::DIRTY,
+        ))
+        .warn(
+            "reference orbitals, orbital energies and reference_energy were supplied by the \
+             caller; ferric did not solve or check the SCF, and the Fock matrix is rebuilt \
+             as S C diag(e) C^T S",
+        )
+}
+
 /// `run_rimp2(local="amplitude-threshold", ...)`: the amplitude-threshold
 /// local MP2 (`ferric_mp2::lmp2_amplitude`), or the integral-direct one
 /// (`ferric_mp2::lmp2_direct`) with `integral_direct=True`. Closed-shell.
@@ -947,6 +1155,7 @@ pub(crate) fn run_rimp2_local(
     model: &ferric_cli::LocalModel,
     att_keys: Option<&ferric_cli::Mp2Cfg>,
     df_guess: &ferric_scf::ladder::DfGuessPlan,
+    supplied: Option<SuppliedOrbitals>,
 ) -> PyResult<PyRiMp2Result> {
     use ferric_mp2::lmp2_amplitude::amplitude_lmp2_on;
     use ferric_mp2::lmp2_direct::amplitude_lmp2_direct_on;
@@ -967,10 +1176,14 @@ pub(crate) fn run_rimp2_local(
     let op = local_correlation_operator(att_keys, model, &basis_set.inner.name)?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf = sys
-        .solve_rhf_reference(rhf_config, df_guess)
-        .and_then(ScfResult::into_converged)
-        .map_err(make_err)?;
+    let supplied_ref = supplied.is_some();
+    let rhf = match supplied {
+        Some(o) => o.into_reference(&sys)?,
+        None => sys
+            .solve_rhf_reference(rhf_config, df_guess)
+            .and_then(ScfResult::into_converged)
+            .map_err(make_err)?,
+    };
     let mol = sys.mol();
     let eps = model.eps[0];
     // The same builder as the CLI's `[local]` run (`LocalModel::rimp2_configs`).
@@ -996,10 +1209,13 @@ pub(crate) fn run_rimp2_local(
         &op,
     )
     .with_direct_stats(st.as_ref());
-    let mut certificate_data = ferric_mp2::certificate::local_rimp2_certificate(
-        &cert,
-        &reference_certificate(mol, &rhf, rhf_config, &basis_set.inner),
-    );
+    let reference_cert = if supplied_ref {
+        supplied_reference_certificate()
+    } else {
+        reference_certificate(mol, &rhf, rhf_config, &basis_set.inner)
+    };
+    let mut certificate_data =
+        ferric_mp2::certificate::local_rimp2_certificate(&cert, &reference_cert);
     if op.kind != ferric_integrals::operator::OperatorKind::Coulomb {
         certificate_data = certificate_data.with_approximation(
             "operator",
@@ -1026,7 +1242,7 @@ pub(crate) fn run_rimp2_local(
         total_energy: r.e_total,
         rhf_energy: rhf.energy,
         mp2_corr: r.e_corr,
-        reference: "RHF".to_string(),
+        reference: if supplied_ref { "supplied" } else { "RHF" }.to_string(),
         local: Some(d.unbind()),
         scf_jk: jk.mode.as_str().to_string(),
         jk_label: jk.label(rhf_config.k_builder),

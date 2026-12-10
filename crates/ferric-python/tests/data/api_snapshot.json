@@ -10624,6 +10624,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "reference_file"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "orbitals"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "reference_energy"
    }
   ],
   "run_rks_gamma": [
