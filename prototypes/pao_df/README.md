@@ -426,3 +426,47 @@ The V-V block is not where the error lives. Diagnostic with the exact K also on 
 cross terms (V against every other AO, which costs a full K's rows): 8 Å then holds to
 11 µEh at theta 1e-2, but 6 Å is still -7.7 mEh. So repairing the near-null space
 needs K V over all AO rows, as expensive as what it was meant to avoid. Negative.
+
+## Correlation piece: amplitude-threshold local MP2 (pao_corr.py, lmp2_amp_scan.py)
+
+ferric's Wang/Shen/Head-Gordon amplitude-threshold LMP2 (JCTC 19, 7577 (2023)) with
+erfc(0.42/A r)/r, run on supplied orbitals through
+`run_rimp2(local="amplitude-threshold", orbitals=(C, e), reference_energy=E)` (ferric PR #777).
+
+**Threshold alone** (lmp2_amp_scan.py, HF orbitals, error vs exact att-RI-MP2, times exclude the SCF):
+
+| basis | n | eps | err/C (uEh) | local s | exact s |
+|---|---|---|---|---|---|
+| cc-pVDZ | 8 | 1e-5 | 7.6 | 4.7 | 0.5 |
+| cc-pVDZ | 12 | 1e-5 | 10.4 | 15.5 | 1.4 |
+| cc-pVDZ | 16 | 1e-5 | 11.9 | 61.8 | 4.6 |
+| cc-pVDZ | 12 | 1e-6 | 0.24 | 36.0 | 1.4 |
+| cc-pVDZ | 16 | 1e-4 | 351 | 23.2 | 4.6 |
+| aug-cc-pVDZ | 8 | 1e-5 | 22.7 | 18.1 | 1.2 |
+| aug-cc-pVDZ | 12 | 1e-5 | 30.5 | 64.9 | 5.4 |
+| aug-cc-pVDZ | 8 | 1e-6 | 0.39 | 32.3 | 1.2 |
+
+eps = 1e-4 is far too loose for the attenuated operator; 1e-5 costs ~10 (cc) / ~30 (aug)
+uEh per carbon, 1e-6 under 0.4. The 1e-6 runs past C12-C16 were killed for memory.
+
+**Whole PAO route** (pao_corr.py, cc-pVDZ, C8 PAOs transferred; uEh per carbon vs
+full-basis RI-JK RHF + exact att-RI-MP2):
+
+| n | eps | HF part (+DB) | corr part | total | PAO+DB s | LMP2 s | full SCF s | exact MP2 s |
+|---|---|---|---|---|---|---|---|---|
+| 8 | 1e-5 | 1841 | 31.6 | 1873 | 1.0 | 4.7 | 0.8 | 0.3 |
+| 8 | 1e-6 | 1841 | 24.2 | 1866 | 1.0 | 7.8 | 0.8 | 0.3 |
+| 12 | 1e-5 | 1865 | 31.4 | 1896 | 4.0 | 13.8 | 2.3 | 1.2 |
+| 12 | 1e-6 | 1865 | 21.5 | 1886 | 4.0 | 32.0 | 2.3 | 1.2 |
+| 16 | 1e-5 | 1876 | 31.4 | 1908 | 10.5 | 25.0 | 5.5 | 3.9 |
+| 16 | 1e-6 | 1876 | 20.1 | 1896 | 10.5 | 61.2 | 5.5 | 3.9 |
+| 24 | 1e-5 | 1888 | 31.3 | 1919 | 57.9 | 73.8 | 18.2 | 25.8 |
+
+- The correlation energy on the +DB orbitals is within ~20 uEh/C of the HF-orbital one
+  (that is the 1e-6 column, where the threshold error is <0.3 uEh/C): the orbitals barely
+  matter to the correlation; the reference's 1.8 mEh/C dominates, size-extensively.
+- Cost: from C16 to C24 exact att-RI-MP2 grows as ~N^4.6 (3.9 -> 25.8 s), the local
+  model at 1e-5 as ~N^2.7 (25 -> 74 s); extrapolated crossover near C32-C40. At 1e-6 the
+  C24 solve needed 17.8 GB resident and was killed on this 15 GB machine.
+- The PAO SCF + correction is still slower than ferric's own full-basis RI-JK SCF at these
+  sizes (58 vs 18 s at C24): the numpy PAO-space K and the unscreened correction build.
