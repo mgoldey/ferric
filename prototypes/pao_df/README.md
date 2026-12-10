@@ -409,3 +409,20 @@ Findings:
 - The local residual (against neighbours within 6 Å) overestimates the global one,
   and the conditioning grows slowly with delta, so the reduced S stays ill-conditioned
   (2.5e-5 at delta 1e-2) until a large fraction of the diffuse functions is gone.
+
+### Exact exchange on the near-null directions of S
+
+Full basis kept; V = eigenvectors of S with eigenvalue < theta. The cut K's V-V block
+was replaced by the exact density-fitted V^T K V (cheap: `df_mo_batches(aux, V, C)`,
+1-3 s). +DB error vs the unscreened correction, µEh:
+
+| C12 cut | no fix | theta 1e-4 (22 dirs) | 1e-3 (62) | 1e-2 (113) |
+|---|---|---|---|---|
+| ext 6 Å | -6.9e7 | -1.27e7 | -1.13e7 | -1.12e7 |
+| ext 8 Å | -975 | -955 | -954 | -953 |
+| overlap 1e-3 | -5623 | -4695 | -4667 | -4660 |
+
+The V-V block is not where the error lives. Diagnostic with the exact K also on the
+cross terms (V against every other AO, which costs a full K's rows): 8 Å then holds to
+11 µEh at theta 1e-2, but 6 Å is still -7.7 mEh. So repairing the near-null space
+needs K V over all AO rows, as expensive as what it was meant to avoid. Negative.
