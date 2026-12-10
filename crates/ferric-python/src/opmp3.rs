@@ -1,6 +1,7 @@
 //! `run_opmp3`: orbital-partitioned Padé MP3 (`ferric_mp2::opmp3_driver`).
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 use ferric_mp2::local_opmp3::{local_opmp3_on, LocalOpmp3Result};
 use ferric_mp2::opmp3::WChannels;
 use ferric_mp2::opmp3_driver::{
@@ -153,6 +154,9 @@ impl PyOpmp3Result {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` / `run_rohf` (`run_dft` / `run_roks` for a functional reference) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, reference="hf", x_ss=None, auxbasis=None, frozen_core=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, local=None, eps=None, compute_reference=None, fock_screen=None, lambda_boys=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None))]
 #[allow(clippy::too_many_arguments)]
@@ -163,7 +167,7 @@ pub(crate) fn run_opmp3(
     reference: &str,
     x_ss: Option<f64>,
     auxbasis: Option<&PyBasisSet>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     memory_budget_gb: Option<f64>,
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
@@ -179,6 +183,9 @@ pub(crate) fn run_opmp3(
     virtual_solve_radius: Option<f64>,
     virtual_boys_tau: Option<f64>,
 ) -> PyResult<PyOpmp3Result> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kind = Opmp3RefKind::parse_config_str(reference).map_err(crate::errors::input_err)?;
     let model = crate::mp2::local_model_from_kwargs(

@@ -1,6 +1,7 @@
 //! Coupled-cluster bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 use crate::reference_file::{
     solve_reference, solve_rhf_reference, with_read_route, DriverError, ReferenceFile,
 };
@@ -183,6 +184,9 @@ impl PyCcResult {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
@@ -191,7 +195,7 @@ pub(crate) fn run_ccd(
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     scf_max_iter: Option<usize>,
@@ -199,6 +203,9 @@ pub(crate) fn run_ccd(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyCcResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
@@ -434,6 +441,9 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 ///
 /// `save_reference` / `read_reference` / `read_reference_other_build`: write the
 /// converged reference SCF to a file, or read one in place of the solve
@@ -455,7 +465,7 @@ pub(crate) fn run_ccsd(
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     ladder: &str,
@@ -471,6 +481,9 @@ pub(crate) fn run_ccsd(
     fno_retained: Option<f64>,
     reference_file: Option<String>,
 ) -> PyResult<PyCcResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let conv = ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv);
     let reference_file = ReferenceFile::new(
@@ -503,6 +516,9 @@ pub(crate) fn run_ccsd(
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 ///
 /// `save_reference` / `read_reference` / `read_reference_other_build`: write the
 /// converged reference SCF to a file, or read one in place of the solve
@@ -524,7 +540,7 @@ pub(crate) fn run_ccsd_t(
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     ladder: &str,
@@ -540,6 +556,9 @@ pub(crate) fn run_ccsd_t(
     fno_retained: Option<f64>,
     reference_file: Option<String>,
 ) -> PyResult<PyCcResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let conv = ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv);
     let reference_file = ReferenceFile::new(
@@ -648,6 +667,9 @@ impl PyEomCcsdResult {
 ///     the one `run_rhf` solves.
 ///     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
 ///     removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, max_iter=100, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
 #[allow(clippy::too_many_arguments)]
@@ -660,7 +682,7 @@ pub(crate) fn run_eom_ccsd(
     conv_tol: f64,
     max_iter: usize,
     max_space: Option<usize>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     ladder: &str,
@@ -673,6 +695,9 @@ pub(crate) fn run_eom_ccsd(
     reference_file: Option<String>,
     read_reference_other_build: bool,
 ) -> PyResult<PyEomCcsdResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let reference_file = ReferenceFile::new(
         "run_eom_ccsd",
         save_reference,
@@ -833,6 +858,9 @@ impl PyAdc2Result {
 ///     the one `run_rhf` solves.
 ///     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
 ///     removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, omega_tol=1e-8, max_iter=100, max_newton=30, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
 #[allow(clippy::too_many_arguments)]
@@ -847,7 +875,7 @@ pub(crate) fn run_adc2(
     max_iter: usize,
     max_newton: usize,
     max_space: Option<usize>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     scf_max_iter: Option<usize>,
@@ -855,6 +883,9 @@ pub(crate) fn run_adc2(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyAdc2Result> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     if n_roots == 0
         || max_iter == 0
         || max_newton == 0
