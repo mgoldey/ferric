@@ -443,3 +443,28 @@ to a single batch of the same arms (checked on a24-20|mB: max |dE| = 0.0 Ha).
 Not yet checked: whether r0*omega = 32 (or 16) is ill-conditioned but still
 Cholesky-factorizable on the other systems; Addendum B(b) asks for the minimum
 metric eigenvalue per dimer/arm before any sharp arm is used.
+
+## Addendum B(b) result: metric conditioning, all A24 dimers x 36 arms (2026-12-10, before any interaction energy)
+
+Root cause of the r0*omega = 32 failure: a defect in the terfc out-of-table
+integral route (`terf_G_tail`, shim.cc), not in the method. Its tail sum was
+truncated at 260 terms, which from s = phi^2 r0^2 ~ 110 cut the sum early;
+G was wrong by up to 1e4 x F_m(S) against a 50-digit reference. Only
+decoupled omega reaches s > 100 (s <= (r0*omega)^2), so linked, 2, 4 and 8
+are untouched by the bug and by the fix (code path for s <= 100 unchanged).
+Fixed in f6f9dd6 (tests/terf_tail_large_s.rs).
+
+Check, with a build of 2832c35 on blacktea (aug-cc-pvdz-rifit, dimer basis =
+CP monomer basis; `crates/ferric-mp2/examples/terfc_metric_eigs.rs`): 864
+metrics, 0 errors, 0 non-positive eigenvalues. Per arm, smallest
+lam_min(terfc)/lam_min(Coulomb) over the 24 dimers is >= 0.682 (r0*omega=32,
+r0=0.90, #24); every condition number <= 1.03e7, below the Coulomb metric's
+own maximum of 4.48e7. Summary: results/metric_eigs_a24_adz_summary.tsv
+(sha256 of the full per-dimer table on blacktea: 0b0685f4...6745).
+
+Verdict: B(b) passes for all 36 arms with the fixed integrals. Consequence for
+the data: the rc13 sweep was computed with the defective route, so its
+r0*omega = 16 (s <= 256) and 32 arms fail B(a) integral validity and are NOT
+used. They may enter a fit only after recomputation with a build containing
+f6f9dd6, under a new addendum. Linked, 2, 4 and 8 arms from the rc13 sweep
+are unaffected and remain the screening set.
