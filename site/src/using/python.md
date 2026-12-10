@@ -1068,7 +1068,7 @@ These take `omega`/`r0` in raw Bohr units, unlike the `run_*` drivers.
 | Name | Purpose | CLI |
 |---|---|---|
 | `AoIntegrals` | One-electron matrices, ERIs (dense, 3- and 2-index, MO-transformed), J/K, gradient/Hessian/response/XC pieces for one molecule and basis; see [Building blocks](#building-blocks). | — |
-| `DfJk` | From `AoIntegrals.df_jk(aux)`: RI-J/RI-K `j(D)`, `k(D)`, `jk(D)` over a fit built once. | — |
+| `DfJk` | From `AoIntegrals.df_jk(aux)`: RI-J/RI-K `j(D)`, `k(D)`, `jk(D)` over a fit built once; `k_occ(C)` is K of D = C Cᵀ from the coefficients (the SCF's occupied path, about m/nao of `k(D)`'s cost). | — |
 | `SplitRiJ` | From `AoIntegrals.split_ri_j(aux)`: RI-J `j(D)` with no stored 3-index tensor. | — |
 | `XcFunctional` | From `AoIntegrals.xc_functional(name)`: E_xc, V_xc, f_xc response and XC gradient/Hessian on `run_dft`'s grid. | — |
 | `Cphf`, `Ucphf` | From `AoIntegrals.cphf(...)` / `ucphf(...)`: orbital-Hessian `matvec`, CPHF/CPKS `solve`, response `density`. | — |

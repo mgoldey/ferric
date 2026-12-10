@@ -1799,6 +1799,19 @@
       }
      ]
     },
+    "k_occ": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "c_occ"
+      }
+     ]
+    },
     "naux": {
      "kind": "attribute"
     }
