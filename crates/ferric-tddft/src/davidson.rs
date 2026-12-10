@@ -391,12 +391,15 @@ where
 
 /// Ritz pairs of the projected Casida problem: Ω and the subspace
 /// coefficients `u` (of X+Y) and `v` (of X−Y) for each positive root, the
-/// first `n_roots` of them.
+/// first `n_roots` of them; and the X+Y directions `(A−B)^½ z` of the lowest
+/// `n_low` subspace eigenvectors, positive or not (the extra collapse
+/// directions of [`davidson_casida`]).
 fn casida_ritz(
     mp: &Array2<f64>,
     mm: &Array2<f64>,
     n_roots: usize,
-) -> Result<(Vec<f64>, Array2<f64>, Array2<f64>), FerricError> {
+    n_low: usize,
+) -> Result<CasidaRitz, FerricError> {
     let (lam, w) = symmetric_eigh(mm, "Casida (A-B) subspace")?;
     if let Some(&bad) = lam.iter().find(|&&l| l <= 0.0) {
         return Err(FerricError::General(format!(
@@ -431,8 +434,12 @@ fn casida_ritz(
         v.column_mut(k).assign(&vk);
         omegas.push(om);
     }
-    Ok((omegas, u, v))
+    let low = l_half.dot(&z.slice(s![.., ..n_low.min(m)]));
+    Ok((omegas, u, v, low))
 }
+
+/// [`casida_ritz`]'s Ω, `u`, `v` and lowest Ritz directions.
+type CasidaRitz = (Vec<f64>, Array2<f64>, Array2<f64>, Array2<f64>);
 
 /// The lowest `n_roots` positive Casida roots. `apply_pm` maps the columns of
 /// its argument to the columns of `((A+B) x, (A−B) x)`.
@@ -459,7 +466,8 @@ where
     let mut products = b.ncols();
     let mut residuals = Vec::new();
     for iter in 1..=settings.max_iter {
-        let (omegas, u, w) = casida_ritz(&b.t().dot(&pb), &b.t().dot(&mb), n_roots)?;
+        let n_low = guess.len().max(n_roots);
+        let (omegas, u, w, low) = casida_ritz(&b.t().dot(&pb), &b.t().dot(&mb), n_roots, n_low)?;
         let (xpy, xmy) = (b.dot(&u), b.dot(&w));
         let (p_xpy, m_xmy) = (pb.dot(&u), mb.dot(&w));
         let mut corr = Array2::<f64>::zeros((dim, 0));
@@ -486,9 +494,17 @@ where
             });
         }
         if b.ncols() + corr.ncols() > max_space {
-            // Collapse onto span{X+Y, X−Y} of the current target roots only
-            // (no further Ritz directions, unlike TDA), reusing the products.
-            let keep = collapse_basis(&u, &w);
+            // Collapse onto span{X+Y, X−Y} of the current target roots plus
+            // the lowest guess-count Ritz directions (as TDA), reusing the
+            // products. The extra directions matter: neither the products nor
+            // the diagonal preconditioner mix point-group irreps, so a root
+            // whose Ritz value is not yet among the targets at the collapse
+            // (it sits above a faster-converging one) would otherwise lose its
+            // irrep for good and be skipped while every returned root
+            // converges (benzene/6-31G r2SCAN triplet Casida at 4 rayon
+            // threads, `validation_tddft_rsh.rs` `benzene_r2scan`, returned
+            // the sixth root 7.42150 eV in place of the fifth, 7.42065).
+            let keep = collapse_basis(&u, &w, &low);
             b = b.dot(&keep);
             pb = pb.dot(&keep);
             mb = mb.dot(&keep);
@@ -594,11 +610,12 @@ where
 }
 
 /// Orthonormal subspace coefficients spanning the current roots' `u` and `v`
-/// (the collapse target of [`davidson_casida`]).
-fn collapse_basis(u: &Array2<f64>, w: &Array2<f64>) -> Array2<f64> {
+/// and the lowest Ritz directions `low` (the collapse target of
+/// [`davidson_casida`]).
+fn collapse_basis(u: &Array2<f64>, w: &Array2<f64>, low: &Array2<f64>) -> Array2<f64> {
     let m = u.nrows();
     let empty = Array2::<f64>::zeros((m, 0));
-    orthonormalize_against(&empty, append_columns(u, w))
+    orthonormalize_against(&empty, append_columns(&append_columns(u, w), low))
 }
 
 /// `K⁻¹ [a; b]` for the per-element model `K = [[D, −Ω], [−Ω, D]]`
