@@ -1856,7 +1856,9 @@ impl PyDfJk {
         py: Python<'py>,
         c_occ: numpy::PyReadonlyArray2<'py, f64>,
     ) -> PyResult<Bound<'py, numpy::PyArray2<f64>>> {
-        let c = c_occ.as_array().to_owned();
+        // Row-major copy whatever the caller's layout: the occupied path reads
+        // C as a standard-layout matrix, and `to_owned` keeps a Fortran order.
+        let c = c_occ.as_array().as_standard_layout().into_owned();
         if c.nrows() != self.nao {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
                 "c_occ has {} rows; this DfJk has nao = {}",

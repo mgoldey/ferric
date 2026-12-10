@@ -34,6 +34,18 @@ def test_k_occ_matches_density_path(water):
     np.testing.assert_allclose(k_occ, k_den, atol=1e-10 * np.abs(k_den).max())
 
 
+def test_k_occ_ignores_memory_layout(water):
+    """A Fortran-ordered or strided C must give the same K as a C-ordered one."""
+    _, _, ints, dfjk = water
+    c = np.random.default_rng(11).standard_normal((ints.nao, 4))
+    k_den = dfjk.k(c @ c.T)
+    tol = 1e-10 * np.abs(k_den).max()
+    wide = np.zeros((ints.nao, 8))
+    wide[:, ::2] = c
+    for variant in (np.asfortranarray(c), np.ascontiguousarray(c.T).T, wide[:, ::2]):
+        np.testing.assert_allclose(dfjk.k_occ(variant), k_den, atol=tol)
+
+
 def test_k_occ_closed_shell_fock_reproduces_rhf(water):
     mol, bs, ints, dfjk = water
     r = ferric.run_rhf(
