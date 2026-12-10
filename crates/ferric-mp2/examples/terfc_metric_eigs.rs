@@ -21,7 +21,14 @@ use ndarray_linalg::{Eigh, UPLO};
 
 const ANG: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
 const R0S: [f64; 6] = [0.85, 0.90, 0.95, 1.00, 1.05, 1.10];
-const R0W: [Option<f64>; 6] = [None, Some(2.0), Some(4.0), Some(8.0), Some(16.0), Some(32.0)];
+const R0W: [Option<f64>; 6] = [
+    None,
+    Some(2.0),
+    Some(4.0),
+    Some(8.0),
+    Some(16.0),
+    Some(32.0),
+];
 
 fn extremes(v: &ndarray::Array2<f64>) -> (f64, f64) {
     let (w, _) = v.eigh(UPLO::Lower).expect("eigh");
@@ -82,7 +89,11 @@ fn main() {
                 match threeindex::coulomb_metric_2c(op, &dfbs) {
                     Ok(v) => {
                         let (lo, hi) = extremes(&v);
-                        let cond = if lo > 0.0 { format!("{:.3e}", hi / lo) } else { "inf".into() };
+                        let cond = if lo > 0.0 {
+                            format!("{:.3e}", hi / lo)
+                        } else {
+                            "inf".into()
+                        };
                         println!(
                             "{k}\t{n}\t{r0}\t{tag}\t{lo:.6e}\t{hi:.6e}\t{cond}\t{cmin:.6e}\t{:.3e}",
                             cmax / cmin
