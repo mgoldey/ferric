@@ -993,3 +993,23 @@ in memory here (the reference's dense DF tensors alone are ~13 GB).
 Next: damp the near-null directions, W = g (S+τ)^-1/2, M = g (S+τ)^1/2 with
 g = S (S+η)^-1, whose amplification (λ+τ)λ/(λ+η)² is bounded independently
 of λ_min (`damp@tau@eta`).
+
+Damped whitening `damp@1e-3@1e-4` (τ = 1e-3, η = 1e-4). The R = 1000 Å row is
+the damping alone (uncut); "cut only" = R 4 minus R 1000:
+
+| C | R (Å) | dE_sr (mEh) | per carbon | b=1 | b=2 |
+|---|---|---|---|---|---|
+| 8 | 4 | 41.0 | 5.1 | 0.155 | 0.0042 |
+| 8 | 1000 | 21.2 | 2.65 | 0.138 | 0.0042 |
+| 12 | 4 | 131.7 | 11.0 | 0.160 | 0.0041 |
+| 12 | 1000 | 31.7 | 2.64 | 0.141 | 0.0046 |
+
+η = 1e-3 damps too much (C8: 189 mEh uncut, b=1 0.206).
+
+- The damping error is size-consistent (2.65 → 2.64 mEh per carbon).
+- The cut-only error still grows (2.5 → 8.3 mEh per carbon) but much less than
+  with the plain shift (12.7 → 64.5); with η bounding the amplification at
+  (1 + τ/η)/4 ≈ 2.75, the remaining growth is W's tail at τ = 1e-3.
+- After the full builds the route is flat and close to uncut: b=1 0.155 →
+  0.160, b=2 0.0042 → 0.0041 mEh per carbon (uncut route: 0.109 / 0.005).
+- C16 does not fit (dense DF tensors).
