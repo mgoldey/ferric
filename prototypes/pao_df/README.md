@@ -869,3 +869,45 @@ def2-universal-jkfit tensor via `DfJk.k_occ`:
 So in the sizes reachable here the COSX route does not cut the cost of the
 augmented builds; it only removes the memory wall. The route "SR-HF in
 cc-pVDZ, then three augmented builds" would cost ~3 × 183 s at C24 with COSX.
+
+### Follow-up: minimally augmented bases (`min_aug.py`)
+
+ferric bundles neither, so `min_aug.py` builds them by definition and loads
+them through `BasisSet.from_bse_json`: ma-def2-SVP (def2-SVP + one diffuse s and
+p per heavy atom at 1/3 of the smallest exponent) and jun-cc-pVDZ (aug-cc-pVDZ
+without the H diffuse and the heavy-atom diffuse d). aug-cc-pVDZ written and
+read back the same way reproduces the bundled overlap spectrum exactly.
+
+Smallest overlap eigenvalue:
+
+| basis | C8 nao | C8 min eig(S) | C16 nao | C16 min eig(S) |
+|---|---|---|---|---|
+| cc-pVDZ | 202 | 1.2e-3 | 394 | 9.3e-4 |
+| def2-SVP | 202 | 7.9e-4 | 394 | 6.2e-4 |
+| ma-def2-SVP | 234 | 7.5e-5 | 458 | 1.9e-5 |
+| jun-cc-pVDZ | 234 | 9.2e-5 | 458 | 3.5e-6 |
+| def2-SVPD | 304 | 5.8e-5 | 592 | 3.2e-5 |
+| aug-cc-pVDZ | 346 | 1.0e-5 | 674 | 7.1e-7 |
+
+Distance-cut short-range exchange (`kernel_local.py`, C8, ω = 0.42 Å⁻¹; dE_sr is
+cut minus uncut SR-HF energy in µEh, then the dual-basis error in mEh/C after b
+full builds):
+
+| basis | R (Å) | dE_sr | b=1 | b=2 | b=3 |
+|---|---|---|---|---|---|
+| cc-pVDZ | 4 | +2.3e6 | 146 | −16 | −0.46 |
+| cc-pVDZ | 5 | 184 | 0.095 | 0.0023 | −0.0005 |
+| cc-pVDZ | 6 | 13 | 0.073 | 0.0019 | −0.0001 |
+| cc-pVDZ | 7 | −0.4 | 0.074 | 0.0019 | −0.0001 |
+| ma-def2-SVP | 6 | −3.4e8 | 23 | −16 | 0.89 |
+| ma-def2-SVP | 8 | −4.6e6 | 18 | −4.3 | 0.23 |
+| ma-def2-SVP | 10 | 0 | 0.098 | 0.0039 | 0.0003 |
+| jun-cc-pVDZ | 6 | −3.2e8 | −13 | −25 | 1.1 |
+| jun-cc-pVDZ | 8 | −4.5e6 | 17 | −4.3 | 0.32 |
+| jun-cc-pVDZ | 10 | 0 | 0.10 | 0.0042 | 0.0003 |
+
+Minimal augmentation does not save local exchange: one diffuse s,p shell per
+heavy atom collapses every cut below 10 Å exactly as full augmentation did,
+while cc-pVDZ is stable from 5 Å. Conditioning improves 5-25x but stays two
+orders of magnitude worse than cc-pVDZ, and the collapse tracks the extent of
+the diffuse functions, not the overlap condition number.

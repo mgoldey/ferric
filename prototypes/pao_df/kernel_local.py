@@ -20,6 +20,7 @@ import argparse
 import ferric
 import numpy as np
 
+from min_aug import load_basis
 from dual_operator import Ham
 from pao_df import ANGSTROM_TO_BOHR, MOLECULES, System
 
@@ -58,7 +59,7 @@ def main() -> None:
     ap.add_argument("--cuts", type=float, nargs="+", default=[4.0, 6.0, 8.0, 10.0])
     ap.add_argument("--builds", type=int, default=3)
     args = ap.parse_args()
-    bs, jk = ferric.BasisSet.bundled(args.basis), ferric.BasisSet.bundled(args.jk_aux)
+    bs, jk = load_basis(args.basis), ferric.BasisSet.bundled(args.jk_aux)
     sys = System(ferric.Molecule.from_xyz(str(MOLECULES / f"alkane_{args.n}.xyz")), bs, jk)
     dist = atom_distance_matrix(sys)
     scale = 1.0 if dist.max() < 60 else 1.0 / ANGSTROM_TO_BOHR  # coords in Å or bohr
