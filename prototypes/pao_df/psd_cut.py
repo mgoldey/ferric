@@ -57,13 +57,20 @@ class PsdHam(Ham):
         if self.mode == "mask":
             return self.sr.k_occ(np.sqrt(2.0) * c) * self.k_mask
         s, blocks = self.sys.s, self.sys.blocks
-        cl = pipek_mezey(c, s, blocks, tol=1e-8, max_sweeps=50)
+        # warm start: rotate the previous localized orbitals into span(c)
+        start = c
+        if getattr(self, "_cl", None) is not None:
+            t = c @ (c.T @ (s @ self._cl))
+            w_, v_ = np.linalg.eigh(t.T @ s @ t)
+            start = t @ (v_ / np.sqrt(w_)) @ v_.T
+        cl = pipek_mezey(start, s, blocks, tol=1e-8, max_sweeps=50)
+        self._cl = cl
         q = mulliken_charges(cl, s, blocks)  # (natom, nocc, nocc)
         pops = np.einsum("aii->ai", q)
         b = self.sys.ints.df_mo(self.jk_aux, self.eye, cl, "erfc", self.omega_bohr)
         whiten = self.mode == "orth" or self.mode.startswith("reg@")
         if whiten:
-            b = np.einsum("mn,qni->qmi", self.s_mhalf, b)
+            b = np.matmul(self.s_mhalf, b)
         k = np.zeros_like(s)
         for i in range(cl.shape[1]):
             core = np.flatnonzero(pops[:, i] > 0.1)
@@ -122,7 +129,7 @@ def main() -> None:
         for r in a.cuts:
             h = PsdHam(sys, jk, a.omega, m, r, atom_dist)
             try:
-                c1, _ = h.scf(c_sr, short=True, builds=60)
+                c1, _ = h.scf(c_sr, short=True, builds=40)
                 e1 = h.fock(c1, short=True)[1]
                 _, rows = h.scf(c1, short=False, builds=a.builds)
                 print(f"  {m:>5}{r:>6.1f}{(e1 - e_sr) * 1e6:>14.1f}"
