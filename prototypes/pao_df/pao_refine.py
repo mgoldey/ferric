@@ -46,6 +46,11 @@ def main() -> None:
     ap.add_argument("--exact-max-n", type=int, default=16)
     ap.add_argument("--memory-gb", type=float, default=4.0)
     ap.add_argument("--no-guess", action="store_true", help="skip the dm0 SCF runs")
+    ap.add_argument(
+        "--relocalize",
+        action="store_true",
+        help="Pipek-Mezey re-localize each step's orbitals in the full basis and rebuild the domains",
+    )
     args = ap.parse_args()
     bs, jk = ferric.BasisSet.bundled(args.basis), ferric.BasisSet.bundled(args.jk_aux)
     tmpl = alkane(8, bs, jk)
@@ -86,13 +91,22 @@ def main() -> None:
             f"\nC{n}: N {sys.s.shape[0]}, PAO SCF {t_pao:.1f} s ({pao.iterations} it), "
             f"local setup {t_setup:.1f} s; reference SCF {it_ref} it, {t_ref:.1f} s"
         )
-        print(f"{'k':>3}{'E[P_k] err':>11}{'+DB err':>9}{'dscr':>9}{'step s':>8}{'cum s':>8}"
-              f"{'dm0 it':>7}{'dm0 s':>7}{'route s':>9}")
+        print(f"{'k':>3}{'E[P_k] err':>11}{'+DB err':>9}{'+MP1 S':>9}{'dscr':>9}{'step s':>8}{'cum s':>8}"
+              f"{'dm0 it':>7}{'dm0 s':>7}{'route s':>9}{'tail':>9}")
         c_occ = c_loc0  # current occupied space, as local orbitals
         cum = t_pao + t_setup
         for k in range(args.steps):
             t0 = time.perf_counter()
             c_l = c_occ if k == 0 else project_local(c_loc0, c_occ, sys.s)
+            if k > 0 and args.relocalize:
+                c_l = pipek_mezey(c_l, sys.s, sys.blocks)
+                q_full = np.einsum("aii->ai", mulliken_charges(c_l, sys.s, sys.blocks))
+                lk = LocalK(sys, args.fit, args.ext)
+                lk.setup(q_full, c_l)
+            tail = max(
+                float(1.0 - np.sum(c_l[d.aos][:, d.orbitals] * (sys.s[np.ix_(d.aos, d.aos)] @ c_l[d.aos][:, d.orbitals]), axis=0).min())
+                for d in lk.domains
+            )
             p = 2.0 * c_l @ c_l.T
             f = sys.h + sj.j(p) - 0.5 * lk.k(c_l)
             e_k = 0.5 * float(np.sum(p * (sys.h + f))) + e_nuc
@@ -100,6 +114,18 @@ def main() -> None:
             c_next = (x @ u)[:, : sys.nocc]
             p_next = 2.0 * c_next @ c_next.T
             e_db = e_k + float(np.sum((p_next - p) * f))
+            # first-order (MP1) singles of the non-self-consistent P_k: semicanonicalize
+            # F_k in P_k's occupied and virtual spaces, E_s = -2 sum |F_ia|^2/(e_a - e_i)
+            co = c_l @ np.linalg.inv(np.linalg.cholesky(c_l.T @ sys.s @ c_l)).T
+            q = np.eye(len(f)) - co @ co.T @ sys.s
+            cv_all = q @ x
+            wv, vv = np.linalg.eigh(cv_all.T @ sys.s @ cv_all)
+            keep = wv > 1e-6
+            cv = cv_all @ (vv[:, keep] / np.sqrt(wv[keep]))
+            eo, uo = np.linalg.eigh(co.T @ f @ co)
+            ev, uv = np.linalg.eigh(cv.T @ f @ cv)
+            f_ov = uo.T @ (co.T @ f @ cv) @ uv
+            e_s = -2.0 * float(np.sum(f_ov**2 / (ev[None, :] - eo[:, None])))
             step_s = time.perf_counter() - t0
             cum += step_s
             dscr = float("nan")
@@ -118,7 +144,8 @@ def main() -> None:
                 dm0_it, dm0_s, route = r.iterations, f"{s:.1f}", f"{cum - step_s + s:.1f}"
             print(
                 f"{k:>3}{(e_k - e_ref) * 1e3 / n:>11.4f}{(e_db - e_ref) * 1e3 / n:>9.4f}"
-                f"{dscr:>9.1f}{step_s:>8.1f}{cum:>8.1f}{dm0_it:>7}{dm0_s:>7}{route:>9}",
+                f"{(e_k + e_s - e_ref) * 1e3 / n:>9.4f}"
+                f"{dscr:>9.1f}{step_s:>8.1f}{cum:>8.1f}{dm0_it:>7}{dm0_s:>7}{route:>9}{tail:>9.1e}",
                 flush=True,
             )
             c_occ = c_next
