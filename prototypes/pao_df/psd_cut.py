@@ -33,8 +33,13 @@ from pao_local import mulliken_charges, pipek_mezey
 
 
 class PsdHam(Ham):
-    def __init__(self, sys, jk_aux, omega_ang, mode: str, radius: float, atom_dist):
-        super().__init__(sys, jk_aux, omega_ang)
+    def __init__(self, sys, jk_aux, omega_ang, mode: str, radius: float, atom_dist,
+                 base: Ham | None = None):
+        if base is None:
+            super().__init__(sys, jk_aux, omega_ang)
+        else:  # share the base's DF-JK tensors (each is naux * nao^2)
+            self.sys, self.x, self.full, self.sr, self.e_nuc = (
+                base.sys, base.x, base.full, base.sr, base.e_nuc)
         self.mode, self.radius, self.jk_aux = mode, radius, jk_aux
         self.omega_bohr = omega_ang / ANGSTROM_TO_BOHR
         self.atom_dist = atom_dist
@@ -118,7 +123,7 @@ def main() -> None:
     e_sr = ham.fock(c_sr, short=True)[1]
     if a.check:  # uncut vectors must reproduce K_sr in both representations
         for m in ("ao", "orth", "reg@0.01"):
-            h = PsdHam(sys, jk, a.omega, m, 1e9, atom_dist)
+            h = PsdHam(sys, jk, a.omega, m, 1e9, atom_dist, base=ham)
             print(m, "max |K - K_sr|:",
                   np.abs(h.k_sr(c_sr) - ham.sr.k_occ(np.sqrt(2) * c_sr)).max())
     print(f"C{a.n}, {a.basis}, N {sys.s.shape[0]}, omega {a.omega}/A; min eig(S) "
@@ -127,7 +132,7 @@ def main() -> None:
           "".join(f"{'b=' + str(b + 1) + ' DB':>11}" for b in range(a.builds)))
     for m in a.modes:
         for r in a.cuts:
-            h = PsdHam(sys, jk, a.omega, m, r, atom_dist)
+            h = PsdHam(sys, jk, a.omega, m, r, atom_dist, base=ham)
             try:
                 c1, _ = h.scf(c_sr, short=True, builds=40)
                 e1 = h.fock(c1, short=True)[1]
