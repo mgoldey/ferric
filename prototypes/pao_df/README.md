@@ -764,3 +764,27 @@ polar water dimer (0.06–0.08 kcal/mol at b=1), where the monomer's own exchang
 should respond to the partner. It saves only intra-fragment K_sr work in the
 short-range stage, which is already the cheap stage, so it does not pay here.
 It could matter for many-fragment clusters where the short-range SCF dominates.
+
+### 4. Orbital-optimized attenuated MP2 (`oo_attmp2.py`)
+
+Closed-shell Hylleraas functional with semicanonical H0, orbitals rotated by
+exp(K) from canonical HF, gradient by JAX autodiff at stationary amplitudes
+(finite-difference check agrees to 2e-8). Coulomb fit for the reference, erfc
+(ω = 0.42 Å⁻¹) for the correlation; aug-cc-pVDZ, def2-universal-jkfit for both,
+no counterpoise. E_int in kcal/mol.
+
+| dimer | method | canonical | OO | OO shift |
+|---|---|---|---|---|
+| water | attMP2 | −5.057 | −5.123 | −0.067 |
+| water | MP2 | −5.294 | −5.397 | −0.103 |
+| ammonia | attMP2 | −2.937 | −2.980 | −0.043 |
+| ammonia | MP2 | −3.424 | −3.514 | −0.090 |
+| methane | attMP2 | −0.537 | −0.554 | −0.017 |
+| methane | MP2 | −0.953 | −0.995 | −0.042 |
+
+Orbital relaxation shifts attMP2 interaction energies by 0.02–0.07 kcal/mol,
+about half to two thirds of the MP2 shift, and always in the binding
+direction. Small, but not negligible against attMP2's fitted accuracy, and
+ω was fitted with canonical orbitals: OO-attMP2 would need its own ω.
+Cost: 14–20 L-BFGS iterations, each a full HF + attMP2 gradient, so it is a
+benchmark tool here, not a route to cheaper SCF.
