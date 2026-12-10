@@ -36,7 +36,9 @@ def test_k_occ_matches_density_path(water):
 
 def test_k_occ_closed_shell_fock_reproduces_rhf(water):
     mol, bs, ints, dfjk = water
-    r = ferric.run_rhf(mol, bs, df_j_aux=JK, df_k_aux=JK, energy_conv=1e-11, density_conv=1e-9)
+    r = ferric.run_rhf(
+        mol, bs, df_j_aux=JK, df_k_aux=JK, energy_conv=1e-11, density_conv=1e-9
+    )
     nocc = ints.nelec // 2
     c = r.mo_coefficients()[:, :nocc]
     d = 2.0 * c @ c.T
