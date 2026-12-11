@@ -117,3 +117,25 @@ fn free_atom_volume_of_an_ecp_atom_uses_the_ecp() {
     let v = live_free_atom_volume(&ctx, 53, &bs, Operator::coulomb(), &base()).expect("iodine");
     assert!(v.is_finite() && v > 0.0, "iodine free volume {v}");
 }
+
+/// Catches: exact short-range exchange (`RshSrExchange::Link`, closed-shell
+/// RKS only) reaching the open-shell free-atom solve, where UKS refuses it
+/// and the HF retry silently replaces the functional's volume. O is the
+/// UHF path; the volume must be the fitted route's, bit for bit.
+#[test]
+fn free_atom_volume_solves_exact_sr_runs_on_the_fitted_route() {
+    let ctx = ParallelContext::default();
+    let bs = basis::bundled("6-31g").expect("6-31g");
+    let op = Operator::coulomb();
+    let fitted = base().with_xc("HYB_GGA_XC_WB97X");
+    let mut link = fitted.clone();
+    link.rsh_sr_exchange = ferric_scf::RshSrExchange::Link;
+    let mut hf = fitted.clone();
+    hf.xc = None;
+    let v_fit = live_free_atom_volume(&ctx, 8, &bs, op, &fitted).expect("fitted");
+    let v_link = live_free_atom_volume(&ctx, 8, &bs, op, &link).expect("link");
+    let v_hf = live_free_atom_volume(&ctx, 8, &bs, op, &hf).expect("hf");
+    assert_eq!(v_link.to_bits(), v_fit.to_bits(), "{v_link} vs {v_fit}");
+    // The check can tell the HF fallback apart from the functional.
+    assert!((v_hf - v_fit).abs() > 1e-6 * v_fit, "{v_hf} vs {v_fit}");
+}

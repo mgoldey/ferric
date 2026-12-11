@@ -51,6 +51,9 @@ def test_bad_spellings_raise(setup):
 def test_mbd_free_atom_references_run_on_link(setup):
     # The open-shell free-atom references (O) are UKS, which refuses the
     # exact route; they must be solved fitted rather than fail the energy.
+    # (That the free VOLUMES stay on the functional rather than an HF retry
+    # is checked in ferric-rpa's free_atom_volume_environment test: the
+    # dispersion energy moves by only ~5e-8 Eh here either way.)
     mol, bs = setup
     res = ferric.run_dft(mol, bs, XC, rsh_sr_exchange="link", dispersion="mbd(PBE0)")
     assert res.converged
