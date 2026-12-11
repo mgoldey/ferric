@@ -1199,6 +1199,9 @@
     "oscillator_strength": {
      "kind": "attribute"
     },
+    "pcm_full_self_energy": {
+     "kind": "attribute"
+    },
     "pcm_response_epsilon": {
      "kind": "attribute"
     },
@@ -6401,6 +6404,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "pcm_state_specific"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_full_self_energy"
    }
   ],
   "run_bse_tda": [
@@ -6535,6 +6543,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "pcm_state_specific"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_full_self_energy"
    }
   ],
   "run_casci": [
