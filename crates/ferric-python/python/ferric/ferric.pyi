@@ -782,6 +782,20 @@ class AoIntegrals:
         in one integral pass; J, K take the same shape). hermi (PySCF's): 1
         symmetric, checked; 0 any real D (J of (D + D^T)/2, K general, e.g. a
         transition density); 2 antisymmetric, checked (J = 0, K antisymmetric)."""
+    def link_k(
+        self,
+        density: NDArray[np.float64],
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+        thresh: float = 1e-12,
+        *,
+        screening: Literal["schwarz", "csb"] = "schwarz",
+        csb_rows: bool = True,
+    ) -> tuple[NDArray[np.float64], dict[str, int]]:
+        """K of a symmetric AO density from the LinK builder, plus
+        {"quartets", "csb_rows_skipped"}. screening="csb" judges quartets by
+        the combined Schwarz bound (distance-aware, rigorous for coulomb, erf,
+        erfc); csb_rows also skips whole ket rows below thresh (same K)."""
         ...
     def ao2mo(
         self,

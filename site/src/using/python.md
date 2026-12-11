@@ -582,6 +582,7 @@ throughout; AOs are in ferric's shell order (`shell_offsets()`).
 | `cosx_k(density, *, grid=None, overlap_fit=None)` | seminumerical (COSX) exchange of a symmetric AO density (nao, nao), the builder `run_rhf(k_builder="cosx")` uses, Coulomb operator only; `grid` and `overlap_fit` as `cosx_grid` / `cosx_overlap_fit` (default: pruned sgx (35, 194), no final pass); no RI-K tensor, the grid is rebuilt on every call |
 | `jk(D)` | (J, K) of the TOTAL density, direct and Schwarz-screened: the RHF Fock matrix is `hcore() + J - 0.5 * K` |
 | `jk(D, hermi=0)`, `jk(Ds)` | J/K of a non-symmetric D (hermi=0: J of (D + Dᵀ)/2, K general, e.g. a transition density C_v X C_oᵀ; hermi=2: antisymmetric D, J = 0); a (k, nao, nao) stack takes one integral pass. Default hermi=1 refuses an asymmetric D. `DfJk.jk` takes the same |
+| `link_k(D, op, omega, thresh, screening=, csb_rows=)` | K of a symmetric D from the LinK builder (`k_builder = "link"`), returned with `{"quartets", "csb_rows_skipped"}`. `screening="csb"` screens each quartet by the distance-aware combined Schwarz bound (rigorous for coulomb, erf, erfc) and, with `csb_rows=True`, skips whole ket rows below `thresh` first; K is the same with the row skip on or off |
 | `df_jk(aux)` | a `DfJk` holding the RI-J/RI-K fit, reused for every `.jk(D)` |
 | `split_ri_j(aux)` | a `SplitRiJ`: RI-J only, `.j(D)` with no stored 3-index tensor (integrals recomputed per build) |
 | `eri()` | dense (μν\|λσ), chemists' order, refused above `max_gb` (default 2 GiB) |
