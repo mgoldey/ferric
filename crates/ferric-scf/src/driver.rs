@@ -365,6 +365,8 @@ fn rsh_exchange<'a>(
             prep,
             config.screening,
         )?;
+        // The rotation request rides on the bounds the K builder reads.
+        sr.gc.set_request(config.gc_rotation);
         (None, Some(RefCell::new(lr)), Some(sr))
     } else {
         let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {

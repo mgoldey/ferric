@@ -46,3 +46,11 @@ def test_bad_spellings_raise(setup):
         ferric.run_dft(mol, bs, XC, rsh_sr_exchange="exact")
     with pytest.raises(ValueError, match="screening"):
         ferric.run_dft(mol, bs, XC, screening="qq")
+
+
+def test_mbd_free_atom_references_run_on_link(setup):
+    # The open-shell free-atom references (O) are UKS, which refuses the
+    # exact route; they must be solved fitted rather than fail the energy.
+    mol, bs = setup
+    res = ferric.run_dft(mol, bs, XC, rsh_sr_exchange="link", dispersion="mbd(PBE0)")
+    assert res.converged
