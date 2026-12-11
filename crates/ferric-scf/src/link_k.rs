@@ -72,7 +72,7 @@ pub struct LinkK<'a, B: Bound> {
     /// The rotated-shell state: significant pairs on the rotated bounds and
     /// their engines, built at the first rotated build.
     rot: Option<RotatedLink>,
-    /// Whether the CSB ket-row prefilter ([`CsbRows`]) runs when the bound
+    /// Whether the CSB ket-row prefilter (`CsbRows`) runs when the bound
     /// carries a CSB table (default on; it never changes K).
     csb_rows: bool,
     /// Ket rows the CSB prefilter skipped in the last build.
@@ -143,7 +143,7 @@ impl<'a, B: Bound> LinkK<'a, B> {
         }
     }
 
-    /// Turn the CSB ket-row prefilter ([`CsbRows`]) on or off. It is on by
+    /// Turn the CSB ket-row prefilter (`CsbRows`) on or off. It is on by
     /// default and only engages when the bound carries a CSB table; it skips
     /// only quartets the per-quartet screen would skip, so K is the same
     /// either way and this exists to measure and test that.
