@@ -1004,6 +1004,30 @@ impl PyAoIntegrals {
         self.log.note(self.op_use("csam_x", operator, omega, None));
         Ok(PyArray2::from_owned_array(py, x))
     }
+    /// CSB table `M[i, j] = sqrt(max |(μμ|νν)|)` over μ ∈ shell i, ν ∈ shell
+    /// j, shape (nshell, nshell), symmetric — the table `[scf] screening =
+    /// "csb"` uses.
+    ///
+    /// A rigorous, distance-including bound (Thompson & Ochsenfeld, J. Chem.
+    /// Phys. 147, 144101 (2017), Eq. 8): every |(μν|λσ)| in the quartet
+    /// (ij|kl) is at most `min(Q[i,j] Q[k,l], M[i,k] M[j,l], M[i,l] M[j,k])`,
+    /// with `Q` from `schwarz()` called with the SAME `operator` and `omega`.
+    /// Unlike `csam_x`, valid for `"erfc"`, the regime it is for.
+    #[pyo3(signature = (operator="coulomb", omega=None))]
+    fn csb_m<'py>(
+        &self,
+        py: Python<'py>,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let op = parse_operator(operator, omega)?;
+        let prep = &self.prep;
+        let m = py
+            .allow_threads(|| ferric_integrals::csb::csb_m_table(op, prep))
+            .map_err(make_err)?;
+        self.log.note(self.op_use("csb_m", operator, omega, None));
+        Ok(PyArray2::from_owned_array(py, m))
+    }
     /// Coulomb and exchange matrices `(J, K)` of an AO density, built by the
     /// same Schwarz-screened direct J/K the SCF uses.
     ///
