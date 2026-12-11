@@ -1105,3 +1105,26 @@ max |K_csb - K_schwarz| <= 5.2e-11 everywhere. CSB on Coulomb drops nothing and 
   integral, so the O(N^4) candidate walk is not removed. The time also includes SR J.
   Realizing the count needs a LinK-style sorted ket list per bra that breaks early on
   the CSB bound.
+
+### LinK with CSB (`link_csb_time.py`, ferric PR #787)
+
+K only (no J), LinK builder through `AoIntegrals.link_k`, def2-SVP converged
+densities, ω = 0.42 Å⁻¹, thresh 1e-10, 1 BLAS thread, shared 4-core box.
+
+| system | coulomb Schwarz | erfc Schwarz | erfc CSB | erfc CSB + rows | erfc CSB / coulomb (time) | (quartets) |
+|---|---|---|---|---|---|---|
+| C40 (122 atoms) | 26.4 s | 28.0 s | 15.5 s | 16.0 s | 0.59 | 0.46 |
+| C64 (194 atoms) | 48.7 s | 52.3 s | 26.9 s | 25.4 s | 0.55 | 0.41 |
+| water 4×4×4 (192 atoms) | 84.1 s | 116.9 s | 73.2 s | 69.6 s | 0.87 | 0.68 |
+
+- In LinK the time follows the quartet count: the O(N⁴) candidate walk that hid
+  the direct loop's CSB saving is gone. erfc + CSB is 1.8–1.9× faster than erfc
+  + Schwarz in the chains and 1.6× in water.
+- The quartet ratios match the survivor counts measured earlier (C40 0.46,
+  C64 0.41), so the earlier counting was the right predictor.
+- Coulomb gains nothing from CSB (≤1% fewer quartets).
+- The ket-row prefilter skips 1.5–13 M rows but changes the time by ≤6%, inside
+  the noise of this shared box (water coulomb even read slower with it on). The
+  skipped rows were cheap to walk; the cost is the quartets computed, which the
+  prefilter cannot change by construction. max|dK| between builds ≤ 5.2e-10.
+- erfc quartets cost ~25% more each than Coulomb ones (C40: 0.20 vs 0.16 µs).
