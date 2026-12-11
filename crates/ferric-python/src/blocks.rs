@@ -84,6 +84,36 @@ const DEFAULT_ERI_MAX_GB: f64 = 2.0;
 /// density; an asymmetric one would give a silently wrong K.
 const DENSITY_SYMMETRY_TOL: f64 = 1e-10;
 
+/// The `screening=` of `AoIntegrals.jk`: the `[scf] screening` kind, which
+/// only the single symmetric-density build takes (the multi-density build
+/// screens with Schwarz).
+fn jk_screening(
+    screening: &str,
+    stacked: bool,
+    hermi: Hermi,
+) -> PyResult<ferric_scf::screening::ScreeningKind> {
+    use ferric_scf::screening::ScreeningKind;
+    let kind = ScreeningKind::parse_config_str(screening).map_err(crate::errors::input_err)?;
+    if kind != ScreeningKind::Schwarz && (stacked || hermi != Hermi::Symmetric) {
+        return Err(crate::errors::input_err(format!(
+            "screening={screening:?} is supported only for a single symmetric density \
+             (hermi=1, shape (nao, nao)); the multi-density build screens with Schwarz"
+        )));
+    }
+    Ok(kind)
+}
+
+/// The provenance name of a screening kind ("Schwarz" for the default, as
+/// every `jk` record before the `screening=` keyword said).
+fn screening_label(kind: ferric_scf::screening::ScreeningKind) -> &'static str {
+    use ferric_scf::screening::ScreeningKind;
+    match kind {
+        ScreeningKind::Schwarz => "Schwarz",
+        ScreeningKind::Csb => "CSB",
+        ScreeningKind::Csam => "CSAM",
+    }
+}
+
 /// Parse the `operator=` / `omega=` pair strictly: `"coulomb"` takes no omega,
 /// `"erf"` and `"erfc"` require a positive one (Bohr⁻¹). Anything else is a
 /// `ValueError`, never a silent default.
@@ -1004,6 +1034,30 @@ impl PyAoIntegrals {
         self.log.note(self.op_use("csam_x", operator, omega, None));
         Ok(PyArray2::from_owned_array(py, x))
     }
+    /// CSB table `M[i, j] = sqrt(max |(μμ|νν)|)` over μ ∈ shell i, ν ∈ shell
+    /// j, shape (nshell, nshell), symmetric — the table `[scf] screening =
+    /// "csb"` uses.
+    ///
+    /// A rigorous, distance-including bound (Thompson & Ochsenfeld, J. Chem.
+    /// Phys. 147, 144101 (2017), Eq. 8): every |(μν|λσ)| in the quartet
+    /// (ij|kl) is at most `min(Q[i,j] Q[k,l], M[i,k] M[j,l], M[i,l] M[j,k])`,
+    /// with `Q` from `schwarz()` called with the SAME `operator` and `omega`.
+    /// Unlike `csam_x`, valid for `"erfc"`, the regime it is for.
+    #[pyo3(signature = (operator="coulomb", omega=None))]
+    fn csb_m<'py>(
+        &self,
+        py: Python<'py>,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let op = parse_operator(operator, omega)?;
+        let prep = &self.prep;
+        let m = py
+            .allow_threads(|| ferric_integrals::csb::csb_m_table(op, prep))
+            .map_err(make_err)?;
+        self.log.note(self.op_use("csb_m", operator, omega, None));
+        Ok(PyArray2::from_owned_array(py, m))
+    }
     /// Coulomb and exchange matrices `(J, K)` of an AO density, built by the
     /// same Schwarz-screened direct J/K the SCF uses.
     ///
@@ -1022,26 +1076,35 @@ impl PyAoIntegrals {
     /// multi-density build, which screens each density scaled to
     /// `max|D| ~ 1` (so `jk(s·D) = s·jk(D)`) — the two agree to the
     /// screening error (`blocks/jk_general.rs`).
-    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1))]
+    ///
+    /// `screening` is the `[scf] screening` knob of the SCF: `"schwarz"`
+    /// (default, Q·Q), `"csb"` (Thompson & Ochsenfeld's rigorous,
+    /// distance-including `min(Q Q, M M, M M)`, see `csb_m()`; valid for erfc)
+    /// or `"csam"` (an estimate, refused for erfc). Only the single symmetric
+    /// density build takes a non-default value.
+    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1, screening="schwarz"))]
     fn jk<'py>(
         &self,
-        py: Python<'py>,
         density: PyReadonlyArrayDyn<'py, f64>,
         operator: &str,
         omega: Option<f64>,
         thresh: f64,
         hermi: i64,
+        screening: &str,
     ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<f64>>)> {
+        let py = density.py();
         let op = parse_operator(operator, omega)?;
         let hermi = Hermi::parse(hermi)?;
         let n = self.prep.nbasis();
         let ds = checked_densities(density, n, hermi)?;
         let prep = &self.prep;
         let stacked = ds.stacked;
+        let kind = jk_screening(screening, stacked, hermi)?;
         let mats = ds.mats;
         let (js, ks) = py.allow_threads(|| -> PyResult<(Vec<Array2<f64>>, Vec<Array2<f64>>)> {
             if !stacked && hermi == Hermi::Symmetric {
-                let bounds = SchwarzBounds::compute(op, prep).map_err(make_err)?;
+                let bounds =
+                    SchwarzBounds::compute_for_screening(op, prep, kind).map_err(make_err)?;
                 let mut j = Array2::<f64>::zeros((n, n));
                 let mut k = Array2::<f64>::zeros((n, n));
                 ferric_scf::rhf::build_jk(
@@ -1058,10 +1121,11 @@ impl PyAoIntegrals {
             }
             ao_jk_multi(op, prep, thresh, &mats, hermi)
         })?;
-        self.log.note(
-            self.op_use("jk", operator, omega, None)
-                .with_approximation("screening", format!("Schwarz threshold {thresh:e} (jk)")),
-        );
+        self.log
+            .note(self.op_use("jk", operator, omega, None).with_approximation(
+                "screening",
+                format!("{} threshold {thresh:e} (jk)", screening_label(kind)),
+            ));
         Ok((shaped(py, js, n, stacked), shaped(py, ks, n, stacked)))
     }
     /// MO-basis ERIs (pq|rs) = Σ C1_μp C2_νq C3_λr C4_σs (μν|λσ), shape
