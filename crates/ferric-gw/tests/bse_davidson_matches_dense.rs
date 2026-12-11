@@ -177,3 +177,37 @@ fn davidson_matches_dense_on_a_pdep_truncated_screening() {
         "truncation did not change the lowest root ({moved:.2e}): the control is vacuous"
     );
 }
+
+/// Controls that cannot give a converged solve are refused up front, from
+/// Rust as well as Python: a NaN tolerance makes every `residual > tol` test
+/// false, so the iteration would otherwise "converge" on its first pass.
+#[test]
+fn davidson_refuses_controls_that_cannot_converge() {
+    let sys = water(None);
+    let aux = sys.psys.prepare_aux(&sys.aux_bs).unwrap();
+    let bad = |n_roots: usize, conv_tol: f64, max_iter: usize| BseSolver::Davidson {
+        n_roots,
+        settings: DavidsonSettings {
+            conv_tol,
+            max_iter,
+            ..DavidsonSettings::default()
+        },
+    };
+    for (what, solver, needle) in [
+        ("NaN tolerance", bad(4, f64::NAN, 50), "conv_tol"),
+        ("zero tolerance", bad(4, 0.0, 50), "conv_tol"),
+        ("infinite tolerance", bad(4, f64::INFINITY, 50), "conv_tol"),
+        ("no roots", bad(0, 1e-6, 50), "n_roots"),
+        ("no iterations", bad(4, 1e-6, 0), "max_iter"),
+    ] {
+        for method in [BseMethod::Tda, BseMethod::Full] {
+            let err = run_bse_solver_on(&aux, &sys.scf, None, method, &solver, &pdep_cfg(0.0), 0)
+                .expect_err(what)
+                .to_string();
+            assert!(
+                err.contains(needle),
+                "{what}: error should name {needle}: {err}"
+            );
+        }
+    }
+}

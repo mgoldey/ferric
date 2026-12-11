@@ -590,6 +590,34 @@ pub fn run_bse_full(
 }
 
 /// The shared driver of [`run_bse_tda`] and [`run_bse_full`].
+/// Refuse Davidson controls that cannot make a converged solve, before any
+/// SCF or GW work: a NaN tolerance makes every `residual > tol` test false, so
+/// the iteration would "converge" on its first pass.
+fn validate_solver(method: BseMethod, solver: &BseSolver) -> Result<(), FerricError> {
+    if let BseSolver::Davidson { n_roots, settings } = solver {
+        if *n_roots == 0 {
+            return Err(FerricError::General(format!(
+                "{}: Davidson n_roots must be at least 1",
+                method.driver()
+            )));
+        }
+        if !(settings.conv_tol.is_finite() && settings.conv_tol > 0.0) {
+            return Err(FerricError::General(format!(
+                "{}: Davidson conv_tol must be finite and positive (got {})",
+                method.driver(),
+                settings.conv_tol
+            )));
+        }
+        if settings.max_iter == 0 {
+            return Err(FerricError::General(format!(
+                "{}: Davidson max_iter must be at least 1",
+                method.driver()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn run_bse(
     (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
     rhf: &ScfResult,
@@ -599,6 +627,7 @@ fn run_bse(
     method: BseMethod,
     solver: &BseSolver,
 ) -> Result<BseResult, FerricError> {
+    validate_solver(method, solver)?;
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return Err(FerricError::General(format!(
             "{}: closed-shell (RHF) only",
@@ -1072,16 +1101,23 @@ fn bse_davidson(
         .unwrap_or_else(|| (8 * n_roots).max(24))
         .min(n);
     let bytes = davidson_bytes(b.shape()[0] + m.shape()[0], nocc, nvir, max_space);
+    let label = format!(
+        "{} matrix-free (nocc={nocc}, nvir={nvir}, {} RI factors + {} PDEP modes)",
+        method.label(),
+        b.shape()[0],
+        m.shape()[0]
+    );
+    // The historical ceiling check first (the only gate on the unbudgeted
+    // path), then the shared pool: the sliced factors and the subspace are
+    // charged beside the live `b_full` and `m_proj` (whose own charges are
+    // already in the pool, so they are not added here) and the charge is held
+    // until the solve returns.
     ferric_core::memory::check_alloc(
-        &format!(
-            "{} matrix-free (nocc={nocc}, nvir={nvir}, {} RI factors + {} PDEP modes)",
-            method.label(),
-            b.shape()[0],
-            m.shape()[0]
-        ),
+        &label,
         bytes,
         ferric_core::memory::resolve_budget_bytes(budget),
     )?;
+    let _reservation = ferric_core::memory::pool::reserve_global(&label, bytes)?;
     let f = BseFactors::new(b, m, w_red, nocc, nvir);
     let mut delta = Array1::<f64>::zeros(n);
     for i in 0..nocc {
