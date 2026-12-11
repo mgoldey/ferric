@@ -256,6 +256,57 @@ pub fn bse_full_certificate(
     c
 }
 
+/// BSE (`bse-ks`, TDA or full per `r.method`) on G0W0@KS quasiparticle
+/// energies, the Kohn–Sham-reference route of `run_bse_tda`/`run_bse_full`
+/// (`xc=`).
+///
+/// `bse-ks` has no row in the `method.kind` matrix, so the certificate is
+/// [`Grade::Ungraded`] with that said. What is checked: the G0W0@PBE0 and
+/// G0W0@CAM-B3LYP quasiparticle energies against PySCF `gw_ac`
+/// (`tests/gw_hybrid_reference.rs`), and that the BSE assembly on a KS
+/// reference is the one the HF route runs (shared driver, only the QP energies,
+/// orbitals and screening change). What is not: the excitation energies are
+/// not compared with any BSE code, and the choice of a hybrid-functional
+/// starting point is a methodological one that moves the result.
+pub fn bse_ks_certificate(
+    reference: &Certificate,
+    aux: &str,
+    rpa: &PdepRpaConfig,
+    r: &BseResult,
+) -> Certificate {
+    let (approx, note) = match r.method {
+        crate::bse::BseMethod::Tda => ("tda", "Tamm-Dancoff, statically screened kernel"),
+        crate::bse::BseMethod::Full => (
+            "full-bse",
+            "non-Tamm-Dancoff: A and B blocks, static screened kernel, Casida form",
+        ),
+    };
+    let mut c = screening(
+        Certificate::for_post_scf("bse-ks", reference),
+        aux,
+        rpa,
+        Envelope::Matched,
+    )
+    .with_approximation(approx, note)
+    .with_approximation(
+        "bse-starting-point",
+        "G0W0@KS quasiparticle energies on Kohn-Sham orbitals (Sigma_x - v_mf in the QP equation)",
+    );
+    c.push_warning(
+        "BSE on a Kohn-Sham reference is not in the graded method.kind matrix: the G0W0@KS \
+         quasiparticle energies are checked against PySCF gw_ac (H2O, PBE0 and CAM-B3LYP), the \
+         excitation energies are not compared with any BSE code, and the choice of starting \
+         point moves them",
+    );
+    if !r.qp_suspect_mos.is_empty() {
+        c.push_warning(format!(
+            "quasiparticle energies of MO(s) {:?} are suspect (QP solve flagged them)",
+            r.qp_suspect_mos
+        ));
+    }
+    c
+}
+
 /// Statically screened RPAx polarizability (`tdhf-static-polarizability`).
 /// `scissor` is the `[gw] scissor` shift (Ha) applied to the gaps.
 pub fn tdhf_static_polarizability_certificate(

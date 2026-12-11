@@ -26,6 +26,16 @@ the files only.
   which is unchanged. `BseResult.method` is `"tda"` or `"full"`. Matches an
   independent numpy BSE on the same quasiparticle energies to 1.8e-10 Ha; no
   comparison with a published BSE code, so its certificate is ungraded.
+- **BSE on a Kohn-Sham starting point.** `run_bse_tda` and `run_bse_full` take
+  `xc=` (e.g. `"pbe0"`, and `scf_ri_j_precision`): G0W0@KS quasiparticle energies
+  (the Sigma_x - v_mf shift of `run_gw(xc=)`, exact-exchange part of a hybrid
+  included) on the KS orbitals with the RPA screening on the KS energies; Rust
+  `run_bse_tda_ks_on` / `run_bse_full_ks_on`. The `xc=None` route is unchanged.
+  It is a different approximation from the HF route, not a refinement of it, and
+  its certificate is ungraded: the quasiparticle energies match PySCF `gw_ac`
+  (1.3e-9 Ha, H2O / cc-pVDZ PBE0) and the spectrum matches an independent numpy
+  BSE on the same quasiparticle energies (8e-11 Ha in Omega); no comparison with
+  a published BSE code, and one small system.
 
 ## [0.1.0rc13] - 2026-12-08
 

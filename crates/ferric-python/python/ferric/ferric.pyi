@@ -8125,6 +8125,8 @@ def run_bse_tda(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    xc: str | None = None,
+    scf_ri_j_precision: str | None = None,
 ) -> BseResult:
     """BSE-TDA singlet excitation energies on a closed-shell RHF reference.
 
@@ -8137,6 +8139,17 @@ def run_bse_tda(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    ``xc``: ``None`` (default) is the G0W0@HF route. Setting it (e.g. ``"pbe0"``) runs
+    the closed-shell KS-DFT solver first and builds the BSE on that starting point:
+    G0W0@KS quasiparticle energies (Sigma_x - v_mf inside the QP equation, v_mf including
+    the exact-exchange part of a hybrid, as ``run_gw(xc=)``), the KS orbitals and the RPA
+    screening on the KS energies; the kernel has no exchange-correlation term. A
+    different approximation from the HF route, not a refinement of it: the starting point
+    moves the excitation energies, typically by an eV or more. ``scf_ri_j_precision`` is
+    read only with ``xc``. The certificate of an ``xc`` run is ungraded (G0W0@KS checked
+    against PySCF ``gw_ac``, the BSE assembly against an independent numpy BSE on H2O /
+    cc-pVDZ with PBE0; no excitation energy compared with a published BSE code).
     """
     ...
 
@@ -8157,6 +8170,8 @@ def run_bse_full(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    xc: str | None = None,
+    scf_ri_j_precision: str | None = None,
 ) -> BseResult:
     """Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell
     RHF reference: ``run_bse_tda``'s G0W0@HF quasiparticles, static W and window,
@@ -8170,6 +8185,9 @@ def run_bse_full(
     energies (H2O, NH3 / cc-pVDZ, H2O / aug-cc-pVDZ), whose A/B/Casida
     conventions match PySCF ``tdscf.TDHF``; not against a published BSE code, so
     the certificate (capability ``"bse"``) is ungraded.
+
+    ``xc`` and ``scf_ri_j_precision`` as for ``run_bse_tda``: with ``xc`` the coupled
+    problem is solved on G0W0@KS quasiparticle energies and KS orbitals.
     """
     ...
 

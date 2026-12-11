@@ -357,7 +357,7 @@ pub fn run_bse_tda_on(
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
 ) -> Result<BseResult, FerricError> {
-    run_bse_on(aux, rhf, pdep_cfg, frozen_core, BseMethod::Tda)
+    run_bse_on(aux, rhf, None, pdep_cfg, frozen_core, BseMethod::Tda)
 }
 
 /// [`run_bse_full`] on the system `aux` was prepared on; the checks of
@@ -368,12 +368,60 @@ pub fn run_bse_full_on(
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
 ) -> Result<BseResult, FerricError> {
-    run_bse_on(aux, rhf, pdep_cfg, frozen_core, BseMethod::Full)
+    run_bse_on(aux, rhf, None, pdep_cfg, frozen_core, BseMethod::Full)
+}
+
+/// [`run_bse_tda_on`] on a closed-shell Kohn–Sham reference: G0W0@KS
+/// quasiparticle energies (Σx − v_mf inside the QP equation, `vxc_diag` from
+/// [`crate::vxc_mo::vxc_diagonal_mo_on_grids`] on the reference's own grids,
+/// the same shift [`crate::run_gw`] takes), then the statically screened BSE
+/// on the KS orbitals. `rks` is any closed-shell reference `vxc_diag` was
+/// built from: a pure functional, a global hybrid or a range-separated hybrid.
+///
+/// The BSE kernel has no exchange–correlation term of its own: the reference
+/// enters through the orbitals, the quasiparticle energies and the RPA
+/// screening, as in every BSE@GW@KS code. The result is therefore a different
+/// approximation from the HF-based [`run_bse_tda_on`], not a refinement of it.
+pub fn run_bse_tda_ks_on(
+    aux: &PreparedAux<'_>,
+    rks: &ScfResult,
+    vxc_diag: &ndarray::Array1<f64>,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+) -> Result<BseResult, FerricError> {
+    run_bse_on(
+        aux,
+        rks,
+        Some(vxc_diag),
+        pdep_cfg,
+        frozen_core,
+        BseMethod::Tda,
+    )
+}
+
+/// [`run_bse_full_on`] on a closed-shell Kohn–Sham reference: the coupled A/B
+/// problem on G0W0@KS quasiparticle energies. See [`run_bse_tda_ks_on`].
+pub fn run_bse_full_ks_on(
+    aux: &PreparedAux<'_>,
+    rks: &ScfResult,
+    vxc_diag: &ndarray::Array1<f64>,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+) -> Result<BseResult, FerricError> {
+    run_bse_on(
+        aux,
+        rks,
+        Some(vxc_diag),
+        pdep_cfg,
+        frozen_core,
+        BseMethod::Full,
+    )
 }
 
 fn run_bse_on(
     aux: &PreparedAux<'_>,
     rhf: &ScfResult,
+    vxc_diag: Option<&ndarray::Array1<f64>>,
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
     method: BseMethod,
@@ -391,6 +439,7 @@ fn run_bse_on(
     run_bse(
         (sys.mol(), sys.basis(), aux.basis(), sys.op()),
         rhf,
+        vxc_diag,
         pdep_cfg,
         frozen_core,
         method,
@@ -425,6 +474,7 @@ pub fn run_bse_tda(
     run_bse(
         (mol, obs, dfbs, op),
         rhf,
+        None,
         pdep_cfg,
         frozen_core,
         BseMethod::Tda,
@@ -453,6 +503,7 @@ pub fn run_bse_full(
     run_bse(
         (mol, obs, dfbs, op),
         rhf,
+        None,
         pdep_cfg,
         frozen_core,
         BseMethod::Full,
@@ -463,6 +514,7 @@ pub fn run_bse_full(
 fn run_bse(
     (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
     rhf: &ScfResult,
+    vxc_diag: Option<&ndarray::Array1<f64>>,
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
     method: BseMethod,
@@ -489,7 +541,8 @@ fn run_bse(
         // deformation, at many real-frequency W builds per state, and the
         // lowest Ω move by <= 1.1e-7 Ha under QP changes of these MOs
         // (`flag_suspect_qp`). Whether BSE should take the hybrid gate is
-        // left open.
+        // left open. (That is the `QpContinuation::Hybrid` option, not a
+        // hybrid functional: a KS reference takes this same continuation.)
         qp_continuation: crate::QpContinuation::Pade,
         frozen_core,
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
@@ -501,7 +554,7 @@ fn run_bse(
         rhf,
         pdep_cfg,
         &gw_cfg,
-        None,
+        vxc_diag,
     )?;
     // The inverse-dielectric stack (n_quad·M² doubles) is dead from here: BSE
     // reads the static eigenvalues and the eigenpotentials only. Its charge
@@ -1061,7 +1114,8 @@ pub fn run_bse_c6(
         // deformation, at many real-frequency W builds per state, and the
         // lowest Ω move by <= 1.1e-7 Ha under QP changes of these MOs
         // (`flag_suspect_qp`). Whether BSE should take the hybrid gate is
-        // left open.
+        // left open. (That is the `QpContinuation::Hybrid` option, not a
+        // hybrid functional: a KS reference takes this same continuation.)
         qp_continuation: crate::QpContinuation::Pade,
         frozen_core,
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,

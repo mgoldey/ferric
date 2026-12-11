@@ -879,7 +879,7 @@ impl PyBseResult {
 /// Defines `run_bse_tda` and `run_bse_full`: one body (one argument list, one
 /// `too_many_arguments` allow) over the driver, certificate and message label.
 macro_rules! bse_pyfunction {
-    ($name:ident, $runner:path, $cert:path, $label:literal, $doc:expr) => {
+    ($name:ident, $runner:path, $ks_runner:path, $cert:path, $label:literal, $doc:expr) => {
         #[doc = $doc]
         #[pyfunction]
         #[pyo3(signature = (
@@ -887,7 +887,8 @@ macro_rules! bse_pyfunction {
             frozen_core=None, n_quad=None, quadrature=None, u0=None,
             trunc_thresh=None, eigensolver_conv_thresh=None,
             k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-            scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,scf_df_guess=None))]
+            scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,scf_df_guess=None,
+            xc=None, scf_ri_j_precision=None))]
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn $name(
             py: Python<'_>,
@@ -907,6 +908,8 @@ macro_rules! bse_pyfunction {
             scf_energy_conv: Option<f64>,
             scf_density_conv: Option<f64>,
             scf_df_guess: Option<bool>,
+            xc: Option<&str>,
+            scf_ri_j_precision: Option<&str>,
         ) -> PyResult<PyBseResult> {
             // `frozen_core="auto"` becomes a number here, against the molecule
             // this call will run on and with its ECP applied.
@@ -921,11 +924,44 @@ macro_rules! bse_pyfunction {
                 budget_bytes_from_gb(memory_budget_gb),
                 ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
             )?;
-            let df_guess = crate::scf::reference_plan($label, scf_df_guess, &cfg, sys.mol())?;
-            let scf = sys
-                .solve_rhf_reference(&cfg, &df_guess)
-                .and_then(ScfResult::into_converged)
-                .map_err(make_err)?;
+            // `scf_ri_j_precision` is read (and parsed) only with a KS reference,
+            // as in `run_gw`.
+            let ri_j_precision = match xc {
+                Some(_) => parse_ri_j_precision(scf_ri_j_precision)?,
+                None => None,
+            };
+            // `xc=None`: the RHF reference of the G0W0@HF route. `xc="pbe0"`
+            // (any functional `run_dft` knows): a closed-shell KS reference
+            // through the level-shift ladder, with the v_mf diagonal built on
+            // the grids that SCF ran on, exactly as `run_gw(xc=)` does.
+            let (scf, cfg, vxc_diag) = if let Some(xc_name) = xc {
+                let cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
+                let df_guess = crate::scf::reference_plan($label, scf_df_guess, &cfg, sys.mol())?;
+                let (scf, cfg, _) =
+                    solve_ks_ladder_reference(None, &sys, &cfg, &df_guess)?;
+                let scf = scf.into_converged().map_err(make_err)?;
+                let (diag, _beta) = {
+                    let grids = ferric_scf::ks_gradient::KsGradGrids::from_config(&cfg);
+                    ferric_gw::vxc_mo::vxc_diagonal_mo_on_grids(
+                        sys.mol(),
+                        &basis_set.inner,
+                        xc_name,
+                        &scf,
+                        &grids.main,
+                        &grids.nlc,
+                        ferric_gw::vxc_mo::JkRoute::of(&cfg),
+                    )
+                    .map_err(make_err)?
+                };
+                (scf, cfg, Some(diag))
+            } else {
+                let df_guess = crate::scf::reference_plan($label, scf_df_guess, &cfg, sys.mol())?;
+                let scf = sys
+                    .solve_rhf_reference(&cfg, &df_guess)
+                    .and_then(ScfResult::into_converged)
+                    .map_err(make_err)?;
+                (scf, cfg, None)
+            };
             let mol = sys.mol();
 
             let fc = frozen_core.unwrap_or(0);
@@ -941,13 +977,21 @@ macro_rules! bse_pyfunction {
             }
             .config(20)?;
 
-            let r = $runner(&dfbs, &scf, &pdep_cfg, fc).map_err(make_err)?;
-            let certificate_data = $cert(
-                &reference_certificate(mol, &scf, &cfg, &basis_set.inner),
-                &auxbasis.inner.name,
-                &pdep_cfg,
-                &r,
-            );
+            let r = match vxc_diag.as_ref() {
+                Some(v) => $ks_runner(&dfbs, &scf, v, &pdep_cfg, fc),
+                None => $runner(&dfbs, &scf, &pdep_cfg, fc),
+            }
+            .map_err(make_err)?;
+            let reference = reference_certificate(mol, &scf, &cfg, &basis_set.inner);
+            let certificate_data = match xc {
+                Some(_) => ferric_gw::certificate::bse_ks_certificate(
+                    &reference,
+                    &auxbasis.inner.name,
+                    &pdep_cfg,
+                    &r,
+                ),
+                None => $cert(&reference, &auxbasis.inner.name, &pdep_cfg, &r),
+            };
             Ok(PyBseResult {
                 certificate_data,
                 nocc: r.nocc,
@@ -965,6 +1009,7 @@ macro_rules! bse_pyfunction {
 bse_pyfunction!(
     run_bse_tda,
     ferric_gw::bse::run_bse_tda_on,
+    ferric_gw::bse::run_bse_tda_ks_on,
     ferric_gw::certificate::bse_tda_certificate,
     "run_bse_tda",
     r#"BSE-TDA singlet excitation energies on a closed-shell (RHF) reference.
@@ -988,12 +1033,26 @@ With an ECP basis set the ECP is applied to the molecule, so the reference SCF i
 `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 Pass `"auto"` for the standard small-core count of this molecule (what
 `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
-correlate every occupied orbital."#
+correlate every occupied orbital.
+
+`xc`: `None` (default) is the G0W0@HF route above. Setting it (e.g. `"pbe0"`, any functional
+`run_dft` knows) runs the closed-shell KS-DFT solver first and builds the BSE on that
+starting point: G0W0@KS quasiparticle energies (the shift Sigma_x - v_mf inside the QP
+equation, v_mf including the exact-exchange part of a hybrid, as `run_gw(xc=)` does), the
+KS orbitals, and the RPA screening on the KS energies. The kernel has no exchange-correlation
+term of its own. This is a different approximation from the HF route, not a refinement of
+it: the starting point moves the excitation energies, typically by an eV or more.
+`scf_ri_j_precision` is read only with `xc`. Not available with an implicit solvent (BSE has
+none). The certificate of an `xc` run is ungraded: the G0W0@KS quasiparticle energies are
+checked against PySCF `gw_ac` (H2O, PBE0 and CAM-B3LYP) and the BSE assembly against an
+independent numpy BSE (H2O / cc-pVDZ, PBE0), but no excitation energy is compared with a
+published BSE code."#
 );
 
 bse_pyfunction!(
     run_bse_full,
     ferric_gw::bse::run_bse_full_on,
+    ferric_gw::bse::run_bse_full_ks_on,
     ferric_gw::certificate::bse_full_certificate,
     "run_bse_full",
     r#"Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell (RHF)
@@ -1019,7 +1078,12 @@ Returns the same `BseResult` as `run_bse_tda`, with `result.method == "full"`
 blocks, the Casida solve and the oscillator strengths match an independent numpy
 BSE on the same quasiparticle energies (H2O cc-pVDZ and aug-cc-pVDZ, NH3 cc-pVDZ),
 whose A/B/Casida conventions are in turn checked against PySCF `tdscf.TDHF`. There
-is no comparison with a published BSE code, so the certificate is ungraded."#
+is no comparison with a published BSE code, so the certificate is ungraded.
+
+`xc` and `scf_ri_j_precision` as for `run_bse_tda`: with `xc` the coupled problem is solved
+on G0W0@KS quasiparticle energies and KS orbitals. An unstable kernel raises; on a hybrid
+reference that is the usual symptom of leaving the Sigma_x - v_mf shift out, which `xc=`
+never does."#
 );
 
 // ── TDHF/RPAx static polarizability (closed-shell, KS reference) ──
