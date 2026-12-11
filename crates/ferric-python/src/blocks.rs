@@ -84,6 +84,25 @@ const DEFAULT_ERI_MAX_GB: f64 = 2.0;
 /// density; an asymmetric one would give a silently wrong K.
 const DENSITY_SYMMETRY_TOL: f64 = 1e-10;
 
+/// The `screening=` of `AoIntegrals.jk`: the `[scf] screening` kind, which
+/// only the single symmetric-density build takes (the multi-density build
+/// screens with Schwarz).
+fn jk_screening(
+    screening: &str,
+    stacked: bool,
+    hermi: Hermi,
+) -> PyResult<ferric_scf::screening::ScreeningKind> {
+    use ferric_scf::screening::ScreeningKind;
+    let kind = ScreeningKind::parse_config_str(screening).map_err(crate::errors::input_err)?;
+    if kind != ScreeningKind::Schwarz && (stacked || hermi != Hermi::Symmetric) {
+        return Err(crate::errors::input_err(format!(
+            "screening={screening:?} is supported only for a single symmetric density \
+             (hermi=1, shape (nao, nao)); the multi-density build screens with Schwarz"
+        )));
+    }
+    Ok(kind)
+}
+
 /// Parse the `operator=` / `omega=` pair strictly: `"coulomb"` takes no omega,
 /// `"erf"` and `"erfc"` require a positive one (Bohr⁻¹). Anything else is a
 /// `ValueError`, never a silent default.
@@ -1053,10 +1072,8 @@ impl PyAoIntegrals {
     /// or `"csam"` (an estimate, refused for erfc). Only the single symmetric
     /// density build takes a non-default value.
     #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1, screening="schwarz"))]
-    #[allow(clippy::too_many_arguments)]
     fn jk<'py>(
         &self,
-        py: Python<'py>,
         density: PyReadonlyArrayDyn<'py, f64>,
         operator: &str,
         omega: Option<f64>,
@@ -1064,22 +1081,14 @@ impl PyAoIntegrals {
         hermi: i64,
         screening: &str,
     ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<f64>>)> {
+        let py = density.py();
         let op = parse_operator(operator, omega)?;
         let hermi = Hermi::parse(hermi)?;
-        let kind = ferric_scf::screening::ScreeningKind::parse_config_str(screening)
-            .map_err(crate::errors::input_err)?;
         let n = self.prep.nbasis();
         let ds = checked_densities(density, n, hermi)?;
         let prep = &self.prep;
         let stacked = ds.stacked;
-        if kind != ferric_scf::screening::ScreeningKind::Schwarz
-            && (stacked || hermi != Hermi::Symmetric)
-        {
-            return Err(crate::errors::input_err(format!(
-                "screening={screening:?} is supported only for a single symmetric density \
-                 (hermi=1, shape (nao, nao)); the multi-density build screens with Schwarz"
-            )));
-        }
+        let kind = jk_screening(screening, stacked, hermi)?;
         let mats = ds.mats;
         let (js, ks) = py.allow_threads(|| -> PyResult<(Vec<Array2<f64>>, Vec<Array2<f64>>)> {
             if !stacked && hermi == Hermi::Symmetric {
