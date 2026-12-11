@@ -5,13 +5,19 @@ import ferric
 import numpy as np
 import pytest
 
-WATER = "3\nH2O\nO 0.0 0.0 0.117790\nH 0.0 0.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n"
+WATER = (
+    "3\nH2O\nO 0.0 0.0 0.117790\nH 0.0 0.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n"
+)
 
 
 @pytest.fixture(scope="module")
 def system():
     mol = ferric.Molecule.from_xyz_string(WATER)
-    return mol, ferric.BasisSet.bundled("cc-pvdz"), ferric.BasisSet.bundled("cc-pvdz-ri")
+    return (
+        mol,
+        ferric.BasisSet.bundled("cc-pvdz"),
+        ferric.BasisSet.bundled("cc-pvdz-ri"),
+    )
 
 
 @pytest.mark.parametrize("fn", ["run_bse_tda", "run_bse_full"])
@@ -22,7 +28,9 @@ def test_davidson_matches_dense(system, fn, xc):
     kw = dict(n_quad=24) if xc is None else dict(n_quad=24, xc=xc)
     dense = run(mol, bs, aux, **kw)
     dav = run(mol, bs, aux, solver="davidson", n_roots=6, davidson_conv_tol=1e-9, **kw)
-    assert dense.solver == "dense" and dense.iterations == 0 and len(dense.residuals) == 0
+    assert (
+        dense.solver == "dense" and dense.iterations == 0 and len(dense.residuals) == 0
+    )
     assert dav.solver == "davidson" and dav.iterations > 0
     assert len(dav.omega) == 6 and len(dav.residuals) == 6
     assert np.all(dav.residuals <= 1e-9)
