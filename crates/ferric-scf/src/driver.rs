@@ -316,6 +316,73 @@ fn note_xc_commit(done: &ferric_dft::xc_trait::XcCommit) {
     }
 }
 
+/// What [`rsh_exchange`] builds: the SR and LR fitters, and the erfc bounds
+/// of an exactly built SR band.
+type RshExchangeParts<'a> = (
+    Option<RefCell<DfK<'a>>>,
+    Option<RefCell<DfK<'a>>>,
+    Option<crate::screening::SchwarzBounds>,
+);
+
+/// A range-separated functional's exchange (ω > 0): the fitted SR/LR pair,
+/// or under `rsh_sr_exchange = "link"` the LR fitter plus the erfc bounds
+/// LinK screens the exact SR band with.
+fn rsh_exchange<'a>(
+    ctx: &'a ParallelContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    config: &RhfConfig,
+    omega: f64,
+    ooc_budget: usize,
+) -> Result<RshExchangeParts<'a>, FerricError> {
+    // RSH exchange is density-fitted ONLY: there is no conventional
+    // four-centre erf/erfc exchange path. The explicit opt-out
+    // `df_k_aux = Some("")` (see `solve_rhf`) cannot be honoured here, and
+    // passing it on would fail inside `basis::bundled("")` with an
+    // unrelated-looking basis error. Refuse it by name instead.
+    if config.df_k_aux.as_deref() == Some("") {
+        return Err(FerricError::General(format!(
+            "density-fitted exchange cannot be turned off for a \
+             range-separated functional (omega = {}): ferric builds RSH \
+             exchange only via RI-K. Leave df_k_aux unset or name an aux \
+             basis; df_j_aux may still be turned off.",
+            omega
+        )));
+    }
+    let precision = crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis());
+    let parts = if config.rsh_sr_exchange == crate::fock_assembly::RshSrExchange::Link {
+        let lr = crate::fock_assembly::build_rsh_lr_dfk(
+            ctx,
+            mol,
+            prep,
+            config.df_k_aux.as_deref(),
+            omega,
+            ooc_budget,
+            precision,
+        )?;
+        let sr = crate::screening::SchwarzBounds::compute_for_screening(
+            ferric_integrals::operator::Operator::erfc(omega),
+            prep,
+            config.screening,
+        )?;
+        (None, Some(RefCell::new(lr)), Some(sr))
+    } else {
+        let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
+            crate::fock_assembly::build_rsh_dfk_pair(
+                ctx,
+                mol,
+                prep,
+                config.df_k_aux.as_deref(),
+                omega,
+                ooc_budget,
+                precision,
+            )
+        })?;
+        (Some(RefCell::new(sr)), Some(RefCell::new(lr)), None)
+    };
+    Ok(parts)
+}
+
 /// Build the shared [`ScfEnv`]. `k_mix` comes from the solver's XC contribution
 /// (closed- and open-shell XC are different trait objects, so XC itself stays
 /// with the solver). The hcore is [`crate::x2c::reference_hcore`]: X2C-1e
@@ -380,51 +447,7 @@ pub(crate) fn prepare<'a>(
     };
     let ooc_budget = raw_budget(ctx, config.three_index_budget_bytes, xc_plan);
     let (dfk_sr, dfk_lr, sr_exact) = if k_mix.omega > 0.0 {
-        // RSH exchange is density-fitted ONLY: there is no conventional
-        // four-centre erf/erfc exchange path. The explicit opt-out
-        // `df_k_aux = Some("")` (see `solve_rhf`) cannot be honoured here, and
-        // passing it on would fail inside `basis::bundled("")` with an
-        // unrelated-looking basis error. Refuse it by name instead.
-        if config.df_k_aux.as_deref() == Some("") {
-            return Err(FerricError::General(format!(
-                "density-fitted exchange cannot be turned off for a \
-                 range-separated functional (omega = {}): ferric builds RSH \
-                 exchange only via RI-K. Leave df_k_aux unset or name an aux \
-                 basis; df_j_aux may still be turned off.",
-                k_mix.omega
-            )));
-        }
-        let precision = crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis());
-        if config.rsh_sr_exchange == crate::fock_assembly::RshSrExchange::Link {
-            let lr = crate::fock_assembly::build_rsh_lr_dfk(
-                ctx,
-                mol,
-                prep,
-                config.df_k_aux.as_deref(),
-                k_mix.omega,
-                ooc_budget,
-                precision,
-            )?;
-            let sr = crate::screening::SchwarzBounds::compute_for_screening(
-                ferric_integrals::operator::Operator::erfc(k_mix.omega),
-                prep,
-                config.screening,
-            )?;
-            (None, Some(RefCell::new(lr)), Some(sr))
-        } else {
-            let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
-                crate::fock_assembly::build_rsh_dfk_pair(
-                    ctx,
-                    mol,
-                    prep,
-                    config.df_k_aux.as_deref(),
-                    k_mix.omega,
-                    ooc_budget,
-                    precision,
-                )
-            })?;
-            (Some(RefCell::new(sr)), Some(RefCell::new(lr)), None)
-        }
+        rsh_exchange(ctx, mol, prep, config, k_mix.omega, ooc_budget)?
     } else {
         (None, None, None)
     };
