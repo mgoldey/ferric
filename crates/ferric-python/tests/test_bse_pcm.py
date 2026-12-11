@@ -117,7 +117,9 @@ def test_state_specific_davidson_matches_dense(system, fn):
 def test_state_specific_shrinks_the_quasiparticle_gap(system):
     mol, bs, aux = system
     local = ferric.run_bse_tda(mol, bs, aux, solvent="water", **KW)
-    state = ferric.run_bse_tda(mol, bs, aux, solvent="water", pcm_state_specific=True, **KW)
+    state = ferric.run_bse_tda(
+        mol, bs, aux, solvent="water", pcm_state_specific=True, **KW
+    )
     eq = ferric.run_bse_tda(
         mol,
         bs,
