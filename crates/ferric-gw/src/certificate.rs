@@ -518,11 +518,6 @@ mod tests {
         // still warn there.
         let r_ok = BseResult {
             qp_suspect_mos: vec![],
-            solver: "dense",
-            iterations: 0,
-            residuals: Vec::new(),
-            pcm_response_epsilon: None,
-            pcm_state_specific: false,
             ..r
         };
         let bd = bse_tda_certificate(
