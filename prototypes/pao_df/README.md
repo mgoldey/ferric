@@ -1128,3 +1128,33 @@ densities, ω = 0.42 Å⁻¹, thresh 1e-10, 1 BLAS thread, shared 4-core box.
   skipped rows were cheap to walk; the cost is the quartets computed, which the
   prefilter cannot change by construction. max|dK| between builds ≤ 5.2e-10.
 - erfc quartets cost ~25% more each than Coulomb ones (C40: 0.20 vs 0.16 µs).
+
+## How small can the long-range fitting basis be? (`lr_aux.py`, `lr_lowrank.py`)
+
+wB97X/def2-SVP (ω = 0.3), converged exact-SR density, def2-universal-jkfit
+with primitives above an exponent cut (and shells above `lmax`) dropped.
+Exchange-energy error of the fit at fixed density, against exact erf / erfc K
+(µEh; the erfc column fits the short-range band with the same basis):
+
+| system | cut | lmax | naux | erf (LR) | erfc (SR) |
+|---|---|---|---|---|---|
+| C4 | all | – | 480 | 0.0003 | 22 |
+| C4 | 1 | – | 246 | 0.17 | 8.3e5 |
+| C4 | 0.6 | – | 182 | 9.3 | 1.1e6 |
+| C20 | all | – | 2256 | 0.0013 | 112 |
+| C20 | 3 | – | 1976 | 0.0029 | 1.5e6 |
+| C20 | 1 | – | 1158 | 0.26 | 4.1e6 |
+| C20 | 1 | 2 | 1018 | 2.8 | 4.1e6 |
+| C20 | 0.6 | – | 838 | 14 | 5.5e6 |
+
+- The LR band does not need the tight functions: cut = 1 keeps 51% of the
+  aux basis at 0.26 µEh on 62 atoms (0.17 on 14), so the error grows far
+  slower than the atom count. The same cut destroys the SR fit.
+- Dropping f and higher shells costs more than dropping tight ones.
+- Global low rank (`lr_lowrank.py`: Coulomb-fitted density, erf metric,
+  top eigenmodes of V^-1/2 W V^-1/2) needs ~48% of naux on C4 for the same
+  accuracy, starts from an 18.5 µEh full-rank error, and loses locality.
+  Dropped.
+- Energies at fixed density, not SCF energies. A 2x smaller LR tensor alone
+  does not bring C40 into a 15 GB / 13 GB-disk container: RI-J's tensor is
+  the same 16.9 GB.
