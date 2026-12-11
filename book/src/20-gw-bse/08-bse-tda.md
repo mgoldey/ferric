@@ -347,7 +347,7 @@ the Tamm–Dancoff one: both use the static $W(0)$.
 > matrix inverse, the code's singlet $A$ and $B$ above, solved in the Casida form, give
 > roots that are, together with the triplet roots ($A=\Delta-W(ab|ij)$, $B=-W(ib|aj)$),
 > exactly the positive spectrum of the non-symmetric spin-orbital problem
-> $\begin{psmallmatrix}A&B\\-B&-A\end{psmallmatrix}$. With $B=0$ the solver returns the
+> $\bigl[\begin{smallmatrix}A&B\\-B&-A\end{smallmatrix}\bigr]$. With $B=0$ the solver returns the
 > Tamm–Dancoff roots, and the full roots lie below them.
 >
 > | | |
