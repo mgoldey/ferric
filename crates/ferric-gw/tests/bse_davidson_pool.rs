@@ -6,7 +6,7 @@ use ferric_core::davidson::DavidsonSettings;
 use ferric_core::memory::pool::{self, MemoryPool};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
-use ferric_gw::bse::{run_bse_solver_on, BseMethod, BseSolver};
+use ferric_gw::bse::{run_bse_solver_on, BseMethod, BseOptions, BseSolver};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::config::{Eigensolver, PdepRpaConfig, QuadratureConfig, QuadratureScheme};
@@ -54,9 +54,12 @@ fn davidson_returns_its_pool_charge() {
         &scf,
         None,
         BseMethod::Tda,
-        &BseSolver::Davidson {
-            n_roots: 4,
-            settings: DavidsonSettings::default(),
+        &BseOptions {
+            solver: BseSolver::Davidson {
+                n_roots: 4,
+                settings: DavidsonSettings::default(),
+            },
+            pcm: None,
         },
         &cfg,
         0,

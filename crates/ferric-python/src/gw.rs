@@ -813,6 +813,9 @@ pub(crate) struct PyBseResult {
     #[pyo3(get)]
     pub(crate) iterations: usize,
     pub(crate) residuals: Vec<f64>,
+    /// Dielectric of the PCM response term (`None` in vacuum).
+    #[pyo3(get)]
+    pub(crate) pcm_response_epsilon: Option<f64>,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
 
@@ -954,7 +957,9 @@ macro_rules! bse_pyfunction {
             k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
             scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,scf_df_guess=None,
             xc=None, scf_ri_j_precision=None,
-            solver=None, n_roots=None, davidson_conv_tol=None, davidson_max_iter=None))]
+            solver=None, n_roots=None, davidson_conv_tol=None, davidson_max_iter=None,
+            solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None,
+            pcm_lebedev_order=None))]
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn $name(
             py: Python<'_>,
@@ -980,8 +985,26 @@ macro_rules! bse_pyfunction {
             n_roots: Option<usize>,
             davidson_conv_tol: Option<f64>,
             davidson_max_iter: Option<usize>,
+            solvent: Option<&Bound<'_, PyAny>>,
+            pcm_solvation: &str,
+            pcm_eps_optical: Option<f64>,
+            pcm_lebedev_order: Option<usize>,
         ) -> PyResult<PyBseResult> {
             let bse_solver = parse_bse_solver(solver, n_roots, davidson_conv_tol, davidson_max_iter)?;
+            // `solvent=`: the reference SCF is solvated and the response term is added to
+            // the kernel, as in `run_tddft`.
+            let tddft_pcm = crate::tddft::tddft_pcm_config(
+                $label,
+                solvent,
+                pcm_solvation,
+                pcm_eps_optical,
+                pcm_lebedev_order,
+            )?;
+            let bse_pcm = tddft_pcm
+                .as_ref()
+                .map(|p| ferric_gw::bse_pcm::BsePcm::new(p.pcm.clone(), p.response_epsilon()))
+                .transpose()
+                .map_err(make_err)?;
             // `frozen_core="auto"` becomes a number here, against the molecule
             // this call will run on and with its ECP applied.
             let frozen_core =
@@ -990,11 +1013,12 @@ macro_rules! bse_pyfunction {
 
             let sys = prepare(py, mol, basis_set)?;
             let dfbs = prepare_aux(py, &sys, auxbasis)?;
-            let cfg = rhf_config_conv(
+            let mut cfg = rhf_config_conv(
                 k_builder,
                 budget_bytes_from_gb(memory_budget_gb),
                 ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
             )?;
+            cfg.pcm = tddft_pcm.as_ref().map(|p| p.pcm.clone());
             // `scf_ri_j_precision` is read (and parsed) only with a KS reference,
             // as in `run_gw`.
             let ri_j_precision = match xc {
@@ -1053,7 +1077,10 @@ macro_rules! bse_pyfunction {
                 &scf,
                 vxc_diag.as_ref(),
                 $method,
-                &bse_solver,
+                &ferric_gw::bse::BseOptions {
+                    solver: bse_solver,
+                    pcm: bse_pcm,
+                },
                 &pdep_cfg,
                 fc,
             )
@@ -1080,6 +1107,7 @@ macro_rules! bse_pyfunction {
                 solver: r.solver.to_string(),
                 iterations: r.iterations,
                 residuals: r.residuals,
+                pcm_response_epsilon: r.pcm_response_epsilon,
             })
         }
     };
@@ -1120,8 +1148,7 @@ equation, v_mf including the exact-exchange part of a hybrid, as `run_gw(xc=)` d
 KS orbitals, and the RPA screening on the KS energies. The kernel has no exchange-correlation
 term of its own. This is a different approximation from the HF route, not a refinement of
 it: the starting point moves the excitation energies, typically by an eV or more.
-`scf_ri_j_precision` is read only with `xc`. Not available with an implicit solvent (BSE has
-none). The certificate of an `xc` run is ungraded: the G0W0@KS quasiparticle energies are
+`scf_ri_j_precision` is read only with `xc`. The certificate of an `xc` run is ungraded: the G0W0@KS quasiparticle energies are
 checked against PySCF `gw_ac` (H2O, PBE0 and CAM-B3LYP) and the BSE assembly against an
 independent numpy BSE (H2O / cc-pVDZ, PBE0), but no excitation energy is compared with a
 published BSE code.
@@ -1135,7 +1162,19 @@ through the RI factors and the screened exchange through the same factors plus t
 oscillator strengths reproduce the dense ones to the iteration's convergence, `davidson_conv_tol`
 (residual norm in Ha, default 1e-6) within `davidson_max_iter` (default 100); a root that does not
 converge raises. `n_roots`, `davidson_conv_tol` and `davidson_max_iter` are refused with the dense
-solver. The result's `solver`, `iterations` and `residuals` say what ran."#
+solver. The result's `solver`, `iterations` and `residuals` say what ran.
+
+`solvent`, `pcm_solvation`, `pcm_eps_optical`, `pcm_lebedev_order`: IEF-PCM implicit solvent, with the
+arguments and defaults of `run_tddft` (`solvent` a dielectric constant or a solvent name; nonequilibrium
+response at the optical dielectric by default, `pcm_solvation="equilibrium"` at the static one). The
+reference SCF is solvated, so the orbitals and the mean-field energies carry the ground-state reaction
+field, and the response term of the TDDFT kernel (the singlet `2 L^T Q L` in A and B) is added to the BSE
+kernel. That is all the solvent does here: the G0W0 self-energy and the screened direct term `(ab|W|ij)`
+see no solvent, so this is the exchange-like local-field part of a PCM response and not a state-specific
+PCM-GW/BSE (which also polarises the quasiparticle energies and screens the electron-hole attraction).
+No BSE+PCM result is compared with another code; the term itself is the one `run_tddft(solvent=)` has
+validated against PySCF, and the dense and `solver="davidson"` routes agree with it. The certificate says
+so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
 );
 
 bse_pyfunction!(
@@ -1182,7 +1221,19 @@ through the RI factors and the screened exchange through the same factors plus t
 oscillator strengths reproduce the dense ones to the iteration's convergence, `davidson_conv_tol`
 (residual norm in Ha, default 1e-6) within `davidson_max_iter` (default 100); a root that does not
 converge raises. `n_roots`, `davidson_conv_tol` and `davidson_max_iter` are refused with the dense
-solver. The result's `solver`, `iterations` and `residuals` say what ran."#
+solver. The result's `solver`, `iterations` and `residuals` say what ran.
+
+`solvent`, `pcm_solvation`, `pcm_eps_optical`, `pcm_lebedev_order`: IEF-PCM implicit solvent, with the
+arguments and defaults of `run_tddft` (`solvent` a dielectric constant or a solvent name; nonequilibrium
+response at the optical dielectric by default, `pcm_solvation="equilibrium"` at the static one). The
+reference SCF is solvated, so the orbitals and the mean-field energies carry the ground-state reaction
+field, and the response term of the TDDFT kernel (the singlet `2 L^T Q L` in A and B) is added to the BSE
+kernel. That is all the solvent does here: the G0W0 self-energy and the screened direct term `(ab|W|ij)`
+see no solvent, so this is the exchange-like local-field part of a PCM response and not a state-specific
+PCM-GW/BSE (which also polarises the quasiparticle energies and screens the electron-hole attraction).
+No BSE+PCM result is compared with another code; the term itself is the one `run_tddft(solvent=)` has
+validated against PySCF, and the dense and `solver="davidson"` routes agree with it. The certificate says
+so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
 );
 
 // ── TDHF/RPAx static polarizability (closed-shell, KS reference) ──

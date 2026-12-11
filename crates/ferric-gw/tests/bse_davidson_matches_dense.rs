@@ -13,7 +13,7 @@ use ferric_core::davidson::DavidsonSettings;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_dft::grid::AtomicGridConfig;
-use ferric_gw::bse::{run_bse_solver_on, BseMethod, BseResult, BseSolver};
+use ferric_gw::bse::{run_bse_solver_on, BseMethod, BseOptions, BseResult, BseSolver};
 use ferric_gw::vxc_mo::{vxc_diagonal_mo_on_grids, JkRoute};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -101,7 +101,11 @@ fn water(xc: Option<&str>) -> Sys {
 fn run(sys: &Sys, ks: bool, method: BseMethod, solver: &BseSolver, trunc: f64) -> BseResult {
     let aux = sys.psys.prepare_aux(&sys.aux_bs).unwrap();
     let vxc = ks.then_some(&sys.vxc);
-    run_bse_solver_on(&aux, &sys.scf, vxc, method, solver, &pdep_cfg(trunc), 0)
+    let opts = BseOptions {
+        solver: solver.clone(),
+        pcm: None,
+    };
+    run_bse_solver_on(&aux, &sys.scf, vxc, method, &opts, &pdep_cfg(trunc), 0)
         .unwrap_or_else(|e| panic!("BSE ({}) failed: {e:?}", solver.name()))
 }
 
@@ -201,7 +205,11 @@ fn davidson_refuses_controls_that_cannot_converge() {
         ("no iterations", bad(4, 1e-6, 0), "max_iter"),
     ] {
         for method in [BseMethod::Tda, BseMethod::Full] {
-            let err = run_bse_solver_on(&aux, &sys.scf, None, method, &solver, &pdep_cfg(0.0), 0)
+            let opts = BseOptions {
+                solver: solver.clone(),
+                pcm: None,
+            };
+            let err = run_bse_solver_on(&aux, &sys.scf, None, method, &opts, &pdep_cfg(0.0), 0)
                 .expect_err(what)
                 .to_string();
             assert!(

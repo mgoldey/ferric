@@ -48,6 +48,18 @@ the files only.
   cc-pVDZ). `BseResult` gains `solver`, `iterations` and `residuals`. The
   Davidson solver moved from `ferric-tddft` to `ferric-core` (re-exported from
   `ferric_tddft::davidson`).
+- **PCM response in BSE.** `run_bse_tda` and `run_bse_full` take `solvent=`,
+  `pcm_solvation`, `pcm_eps_optical`, `pcm_lebedev_order` (as `run_tddft`; Rust
+  `BseOptions::pcm`, `BsePcm`): the reference SCF is solvated and the singlet
+  IEF-PCM response term of the TDDFT kernel (`2 L^T Q L` in A and B, optical
+  dielectric by default) is added to the BSE kernel, dense or `solver="davidson"`.
+  The solvent enters nowhere else: the G0W0 self-energy and the screened direct
+  term carry none, so this is the exchange-like local-field part of a PCM
+  response and not a state-specific PCM-GW/BSE. No BSE+PCM result is compared
+  with another code (the certificate says so); the term lowers every TDA root,
+  the equilibrium response more than the nonequilibrium one, a unit dielectric
+  reproduces the vacuum kernel, and the dense and Davidson routes agree to
+  1e-13 Ha. `BseResult.pcm_response_epsilon` reports it.
 
 ## [0.1.0rc13] - 2026-12-08
 

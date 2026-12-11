@@ -195,6 +195,38 @@ pub fn u_gw_certificate(
     )
 }
 
+/// What a BSE run's solver and solvent add to its certificate.
+///
+/// A Davidson solve is an approximation to the dense one (agreement to the
+/// iteration's tolerance, pinned in `tests/bse_davidson_matches_dense.rs`). A PCM
+/// response is the exchange-like local-field term of the TDDFT kernel on a
+/// solvated reference and nothing more: the GW self-energy and the screened direct
+/// term see no solvent, so the result is not a state-specific PCM-GW/BSE and no
+/// BSE+PCM number is compared with another code.
+fn bse_solver_and_solvent(mut c: Certificate, r: &BseResult) -> Certificate {
+    if r.solver == "davidson" {
+        c = c.with_approximation(
+            "eigensolver",
+            "matrix-free block Davidson for the lowest roots (RI and PDEP-mode products, no (ia) matrix)",
+        );
+    }
+    if let Some(eps) = r.pcm_response_epsilon {
+        c = c.with_approximation(
+            "pcm-response",
+            format!(
+                "IEF-PCM response term of the kernel at epsilon = {eps} on a solvated reference"
+            ),
+        );
+        c.push_warning(
+            "BSE with a PCM response adds the solvent only as the exchange-like local-field term \
+             of the TDDFT kernel and through the solvated reference orbitals: the G0W0 \
+             self-energy and the screened direct term carry no solvent, and no BSE+PCM result is \
+             compared with another code",
+        );
+    }
+    c
+}
+
 /// BSE-TDA (`bse-tda`) on G0W0 quasiparticle energies.
 pub fn bse_tda_certificate(
     reference: &Certificate,
@@ -215,7 +247,7 @@ pub fn bse_tda_certificate(
             r.qp_suspect_mos
         ));
     }
-    c
+    bse_solver_and_solvent(c, r)
 }
 
 /// Full (non-Tamm-Dancoff) BSE (`bse`) on G0W0 quasiparticle energies.
@@ -253,7 +285,7 @@ pub fn bse_full_certificate(
             r.qp_suspect_mos
         ));
     }
-    c
+    bse_solver_and_solvent(c, r)
 }
 
 /// BSE (`bse-ks`, TDA or full per `r.method`) on G0W0@KS quasiparticle
@@ -304,7 +336,7 @@ pub fn bse_ks_certificate(
             r.qp_suspect_mos
         ));
     }
-    c
+    bse_solver_and_solvent(c, r)
 }
 
 /// Statically screened RPAx polarizability (`tdhf-static-polarizability`).
@@ -458,6 +490,7 @@ mod tests {
             solver: "dense",
             iterations: 0,
             residuals: Vec::new(),
+            pcm_response_epsilon: None,
         };
         let b = bse_tda_certificate(&rhf(), "a", &rpa(100, 0.0), &r);
         assert_eq!(b.capability, "bse-tda");
@@ -471,6 +504,7 @@ mod tests {
             solver: "dense",
             iterations: 0,
             residuals: Vec::new(),
+            pcm_response_epsilon: None,
             ..r
         };
         let bd = bse_tda_certificate(

@@ -1,0 +1,91 @@
+"""`solvent=` of run_bse_tda / run_bse_full: the IEF-PCM response term in the BSE kernel on a
+solvated reference. The term itself is the one `run_tddft(solvent=)` has validated; this checks
+the keywords reach the solver, the two response models differ the right way, the dense and
+Davidson routes agree with it, and bad input is refused."""
+
+from __future__ import annotations
+
+import ferric
+import numpy as np
+import pytest
+
+WATER = (
+    "3\nH2O\nO 0.0 0.0 0.117790\nH 0.0 0.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n"
+)
+
+
+@pytest.fixture(scope="module")
+def system():
+    mol = ferric.Molecule.from_xyz_string(WATER)
+    return (
+        mol,
+        ferric.BasisSet.bundled("cc-pvdz"),
+        ferric.BasisSet.bundled("cc-pvdz-ri"),
+    )
+
+
+KW = dict(n_quad=24)
+
+
+@pytest.mark.parametrize("fn", ["run_bse_tda", "run_bse_full"])
+def test_davidson_matches_dense_with_a_solvent(system, fn):
+    mol, bs, aux = system
+    run = getattr(ferric, fn)
+    dense = run(mol, bs, aux, solvent="water", **KW)
+    dav = run(
+        mol,
+        bs,
+        aux,
+        solvent="water",
+        solver="davidson",
+        n_roots=6,
+        davidson_conv_tol=1e-10,
+        **KW,
+    )
+    assert dense.pcm_response_epsilon == pytest.approx(1.3328**2, rel=1e-3)
+    assert dav.pcm_response_epsilon == dense.pcm_response_epsilon
+    np.testing.assert_allclose(dav.omega, dense.omega[:6], atol=1e-9, rtol=0)
+    assert any("pcm-response" in a["name"] for a in dense.certificate["approximations"])
+    assert any("PCM" in w for w in dense.certificate["warnings"])
+
+
+def test_equilibrium_response_lowers_the_lowest_root_more(system):
+    mol, bs, aux = system
+    neq = ferric.run_bse_tda(mol, bs, aux, solvent="water", **KW)
+    eq = ferric.run_bse_tda(
+        mol, bs, aux, solvent="water", pcm_solvation="equilibrium", **KW
+    )
+    assert eq.pcm_response_epsilon > neq.pcm_response_epsilon
+    assert eq.omega[0] < neq.omega[0] - 1e-5
+
+
+def test_vacuum_run_reports_no_solvent(system):
+    mol, bs, aux = system
+    r = ferric.run_bse_tda(mol, bs, aux, **KW)
+    assert r.pcm_response_epsilon is None
+    assert not any("pcm" in a["name"] for a in r.certificate["approximations"])
+
+
+@pytest.mark.parametrize(
+    "kw,match",
+    [
+        (dict(pcm_eps_optical=1.7), "set solvent="),
+        (dict(pcm_lebedev_order=17), "set solvent="),
+        (dict(solvent="water", pcm_solvation="sideways"), "pcm_solvation"),
+        (dict(solvent=40.0), "optical dielectric"),
+        (
+            dict(solvent="water", pcm_solvation="equilibrium", pcm_eps_optical=1.7),
+            "equilibrium",
+        ),
+    ],
+)
+def test_bad_solvent_arguments_raise(system, kw, match):
+    mol, bs, aux = system
+    with pytest.raises(ValueError, match=match):
+        ferric.run_bse_tda(mol, bs, aux, **kw)
+
+
+def test_the_error_names_the_bse_driver(system):
+    mol, bs, aux = system
+    with pytest.raises(ValueError, match="run_bse_full"):
+        ferric.run_bse_full(mol, bs, aux, pcm_eps_optical=1.7)

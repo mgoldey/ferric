@@ -479,6 +479,11 @@ class QmmmResult:
     @property
     def converged(self) -> bool: ...
     @property
+    def pcm_response_epsilon(self) -> float | None:
+        """Dielectric of the PCM response term, ``None`` without ``solvent=``."""
+        ...
+
+    @property
     def iterations(self) -> int: ...
     @property
     def e_pol(self) -> float:
@@ -8146,6 +8151,10 @@ def run_bse_tda(
     n_roots: int | None = None,
     davidson_conv_tol: float | None = None,
     davidson_max_iter: int | None = None,
+    solvent: float | str | None = None,
+    pcm_solvation: str = "nonequilibrium",
+    pcm_eps_optical: float | None = None,
+    pcm_lebedev_order: int | None = None,
 ) -> BseResult:
     """BSE-TDA singlet excitation energies on a closed-shell RHF reference.
 
@@ -8179,6 +8188,14 @@ def run_bse_tda(
     norm in Ha, default 1e-6) within ``davidson_max_iter`` (default 100); a root that does not
     converge raises. ``n_roots``, ``davidson_conv_tol`` and ``davidson_max_iter`` are refused
     with the dense solver.
+
+    ``solvent``, ``pcm_solvation``, ``pcm_eps_optical``, ``pcm_lebedev_order``: IEF-PCM implicit
+    solvent with the arguments and defaults of ``run_tddft``. The reference SCF is solvated and
+    the singlet ``2 L^T Q L`` response term (optical dielectric by default, the static one with
+    ``pcm_solvation="equilibrium"``) is added to A and B. The solvent enters nowhere else: the
+    G0W0 self-energy and the screened direct term carry none, so this is the exchange-like
+    local-field part of a PCM response, not a state-specific PCM-GW/BSE, and no BSE+PCM result is
+    compared with another code. ``result.pcm_response_epsilon`` is the term's dielectric.
     """
     ...
 
@@ -8205,6 +8222,10 @@ def run_bse_full(
     n_roots: int | None = None,
     davidson_conv_tol: float | None = None,
     davidson_max_iter: int | None = None,
+    solvent: float | str | None = None,
+    pcm_solvation: str = "nonequilibrium",
+    pcm_eps_optical: float | None = None,
+    pcm_lebedev_order: int | None = None,
 ) -> BseResult:
     """Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell
     RHF reference: ``run_bse_tda``'s G0W0@HF quasiparticles, static W and window,
@@ -8231,6 +8252,14 @@ def run_bse_full(
     norm in Ha, default 1e-6) within ``davidson_max_iter`` (default 100); a root that does not
     converge raises. ``n_roots``, ``davidson_conv_tol`` and ``davidson_max_iter`` are refused
     with the dense solver.
+
+    ``solvent``, ``pcm_solvation``, ``pcm_eps_optical``, ``pcm_lebedev_order``: IEF-PCM implicit
+    solvent with the arguments and defaults of ``run_tddft``. The reference SCF is solvated and
+    the singlet ``2 L^T Q L`` response term (optical dielectric by default, the static one with
+    ``pcm_solvation="equilibrium"``) is added to A and B. The solvent enters nowhere else: the
+    G0W0 self-energy and the screened direct term carry none, so this is the exchange-like
+    local-field part of a PCM response, not a state-specific PCM-GW/BSE, and no BSE+PCM result is
+    compared with another code. ``result.pcm_response_epsilon`` is the term's dielectric.
     """
     ...
 

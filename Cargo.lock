@@ -573,6 +573,7 @@ dependencies = [
  "ferric-dft",
  "ferric-integrals",
  "ferric-mp2",
+ "ferric-pcm",
  "ferric-quadrature",
  "ferric-rpa",
  "ferric-scf",

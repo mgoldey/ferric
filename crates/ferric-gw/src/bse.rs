@@ -55,6 +55,7 @@
 //! gap, worse than ferric's production dRPA/PDEP C6). See
 //! `run_rpax_static_polarizability`'s doc for the full caveat.
 
+use crate::bse_pcm::{BsePcm, PcmBlock};
 use ferric_core::davidson::{davidson_casida, davidson_tda, DavidsonSettings};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -96,10 +97,11 @@ fn check_bse_dense_alloc(
 }
 
 /// How the BSE eigenproblem is solved.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum BseSolver {
     /// Build the dense `(ia)` matrices (`n = nocc·nvir`) and diagonalize them:
     /// every root, `O(n²)` memory and `O(n³)` time. The default.
+    #[default]
     Dense,
     /// Matrix-free block Davidson for the lowest `n_roots`. The products never
     /// form the `(ia)` matrices: the Coulomb term runs through the RI factors
@@ -114,6 +116,18 @@ pub enum BseSolver {
         /// Iteration controls.
         settings: DavidsonSettings,
     },
+}
+
+/// The choices of a BSE run beyond the problem (`BseMethod`) and the starting
+/// point: the eigensolver and an optional implicit solvent. `default()` is the
+/// dense solver in vacuum.
+#[derive(Debug, Clone, Default)]
+pub struct BseOptions {
+    /// The eigensolver.
+    pub solver: BseSolver,
+    /// IEF-PCM response term of the kernel ([`BsePcm`]); `None` is vacuum. The
+    /// reference SCF must have been converged with `BsePcm::pcm`.
+    pub pcm: Option<BsePcm>,
 }
 
 impl BseSolver {
@@ -199,6 +213,8 @@ pub struct BseResult {
     pub iterations: usize,
     /// Final residual norm of each Davidson root (empty for the dense solver).
     pub residuals: Vec<f64>,
+    /// Dielectric of the PCM response term (`None` in vacuum).
+    pub pcm_response_epsilon: Option<f64>,
 }
 
 impl BseResult {
@@ -403,7 +419,7 @@ pub fn run_bse_tda_on(
         pdep_cfg,
         frozen_core,
         BseMethod::Tda,
-        &BseSolver::Dense,
+        &BseOptions::default(),
     )
 }
 
@@ -422,7 +438,7 @@ pub fn run_bse_full_on(
         pdep_cfg,
         frozen_core,
         BseMethod::Full,
-        &BseSolver::Dense,
+        &BseOptions::default(),
     )
 }
 
@@ -451,7 +467,7 @@ pub fn run_bse_tda_ks_on(
         pdep_cfg,
         frozen_core,
         BseMethod::Tda,
-        &BseSolver::Dense,
+        &BseOptions::default(),
     )
 }
 
@@ -471,7 +487,7 @@ pub fn run_bse_full_ks_on(
         pdep_cfg,
         frozen_core,
         BseMethod::Full,
-        &BseSolver::Dense,
+        &BseOptions::default(),
     )
 }
 
@@ -486,11 +502,11 @@ pub fn run_bse_solver_on(
     rhf: &ScfResult,
     vxc_diag: Option<&ndarray::Array1<f64>>,
     method: BseMethod,
-    solver: &BseSolver,
+    opts: &BseOptions,
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
 ) -> Result<BseResult, FerricError> {
-    run_bse_on(aux, rhf, vxc_diag, pdep_cfg, frozen_core, method, solver)
+    run_bse_on(aux, rhf, vxc_diag, pdep_cfg, frozen_core, method, opts)
 }
 
 fn run_bse_on(
@@ -500,7 +516,7 @@ fn run_bse_on(
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
     method: BseMethod,
-    solver: &BseSolver,
+    opts: &BseOptions,
 ) -> Result<BseResult, FerricError> {
     let sys = aux.system();
     aux.check_reference(rhf)?;
@@ -519,7 +535,7 @@ fn run_bse_on(
         pdep_cfg,
         frozen_core,
         method,
-        solver,
+        opts,
     )
 }
 
@@ -555,7 +571,7 @@ pub fn run_bse_tda(
         pdep_cfg,
         frozen_core,
         BseMethod::Tda,
-        &BseSolver::Dense,
+        &BseOptions::default(),
     )
 }
 
@@ -585,7 +601,7 @@ pub fn run_bse_full(
         pdep_cfg,
         frozen_core,
         BseMethod::Full,
-        &BseSolver::Dense,
+        &BseOptions::default(),
     )
 }
 
@@ -625,9 +641,12 @@ fn run_bse(
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
     method: BseMethod,
-    solver: &BseSolver,
+    opts: &BseOptions,
 ) -> Result<BseResult, FerricError> {
-    validate_solver(method, solver)?;
+    validate_solver(method, &opts.solver)?;
+    if let Some(p) = &opts.pcm {
+        p.check_reference(rhf.pcm.as_ref(), method.driver())?;
+    }
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return Err(FerricError::General(format!(
             "{}: closed-shell (RHF) only",
@@ -702,13 +721,32 @@ fn run_bse(
     // Fail-fast on the dense matrices: the TDA matrix a_mat (:162, one n×n
     // f64 buffer), or for the full problem A, B and the Casida solve's
     // co-resident copies ([`FULL_DENSE_MATS`]).
+    // (+1: the dense PCM term is one more `n x n` matrix.)
     let n_mats = match method {
         BseMethod::Tda => 1,
         BseMethod::Full => FULL_DENSE_MATS,
-    };
-    if matches!(solver, BseSolver::Dense) {
+    } + usize::from(opts.pcm.is_some());
+    if matches!(opts.solver, BseSolver::Dense) {
         check_bse_dense_alloc(method.label(), n, n_mats, pdep_cfg.memory_budget_bytes)?;
     }
+    // The solvent's response term (the reference's orbitals are the solvated
+    // ones; see `crate::bse_pcm`). Its planes stay charged until the driver
+    // returns.
+    let (pcm_block, _pcm_charge) = match opts.pcm.as_ref() {
+        Some(p) => {
+            let (blk, charge) = PcmBlock::build(
+                p,
+                mol,
+                obs,
+                rhf.mos_r().view(),
+                (first_act, nocc_total, nvir),
+                pdep_cfg.memory_budget_bytes,
+            )?;
+            (Some(blk), Some(charge))
+        }
+        None => (None, None),
+    };
+    let pcm_response_epsilon = opts.pcm.as_ref().map(|p| p.response_epsilon);
 
     // 3. Dressed B̃^P_{pq} over all MO pairs (the one GW built: its window is
     //    every MO) + projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq.
@@ -745,13 +783,14 @@ fn run_bse(
     }
 
     // Matrix-free route: never forms the (ia) matrices.
-    if let BseSolver::Davidson { n_roots, settings } = solver {
+    if let BseSolver::Davidson { n_roots, settings } = &opts.solver {
         let out = bse_davidson(
             method,
             (&mob.b_full, &m_proj, &w_red),
             &eps_qp_full,
             (first_act, nocc_total, nocc, nvir),
             (*n_roots, settings, pdep_cfg.memory_budget_bytes),
+            pcm_block.as_ref(),
         )?;
         let mu_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
         let omega = out.eigenvalues.to_vec();
@@ -777,6 +816,7 @@ fn run_bse(
             solver: "davidson",
             iterations: out.iterations,
             residuals: out.residuals,
+            pcm_response_epsilon,
         });
     }
 
@@ -864,7 +904,7 @@ fn run_bse(
     //     (ia|bj) = (ia|jb) for real orbitals; (ib|W|aj) puts the OCC-VIRT
     //     pairs (i,b) and (a,j) on the screened operator, where A has the
     //     occ-occ / virt-virt pairs (ab|W|ij).
-    let b_mat = (method == BseMethod::Full).then(|| {
+    let mut b_mat = (method == BseMethod::Full).then(|| {
         let mut b_mat = Array2::<f64>::zeros((n, n));
         let fill_b_row = |ia: usize, row: &mut [f64]| {
             let i = ia / nvir;
@@ -897,6 +937,16 @@ fn run_bse(
         }
         b_mat
     });
+
+    // 4c. The solvent's response term sits where c_J (ia|jb) does, in A and in B
+    //     (c_J = 2 for singlets), as in the TDDFT kernel.
+    if let Some(p) = &pcm_block {
+        let term = 2.0 * p.dense();
+        a_mat += &term;
+        if let Some(b) = b_mat.as_mut() {
+            *b += &term;
+        }
+    }
 
     // 5. Eigenvalues (Hermitian). The nov×nov dense eigendecomposition is the
     //    dominant serial cost of BSE-TDA — raise BLAS threads on it under the
@@ -955,6 +1005,7 @@ fn run_bse(
         solver: "dense",
         iterations: 0,
         residuals: Vec::new(),
+        pcm_response_epsilon,
     })
 }
 
@@ -1094,6 +1145,7 @@ fn bse_davidson(
     eps_qp_full: &[f64],
     (first_act, nocc_total, nocc, nvir): (usize, usize, usize, usize),
     (n_roots, settings, budget): (usize, &DavidsonSettings, Option<usize>),
+    pcm: Option<&PcmBlock>,
 ) -> Result<ferric_core::davidson::DavidsonOutcome, FerricError> {
     let n = nocc * nvir;
     let max_space = settings
@@ -1125,7 +1177,10 @@ fn bse_davidson(
             delta[i * nvir + a] = eps_qp_full[nocc_total + a] - eps_qp_full[first_act + i];
         }
     }
-    let diag = f.diagonal(&delta);
+    let mut diag = f.diagonal(&delta);
+    if let Some(p) = pcm {
+        diag.scaled_add(2.0, &p.diagonal());
+    }
     match method {
         BseMethod::Tda => davidson_tda(
             |x: &Array2<f64>| {
@@ -1134,7 +1189,12 @@ fn bse_davidson(
                     let col = col.to_owned();
                     let (c, sa, _) = f.products(&col, false);
                     let sa = sa.into_shape_with_order(n).expect("contiguous");
-                    out.column_mut(k).assign(&(&delta * &col + 2.0 * &c - &sa));
+                    let mut y = &delta * &col + 2.0 * &c - &sa;
+                    if let Some(p) = pcm {
+                        // c_J = 2 (singlet) times the PCM term.
+                        y.scaled_add(2.0, &p.apply(&col));
+                    }
+                    out.column_mut(k).assign(&y);
                 }
                 Ok(out)
             },
@@ -1152,7 +1212,12 @@ fn bse_davidson(
                     let sa = sa.into_shape_with_order(n).expect("contiguous");
                     let sb = sb.into_shape_with_order(n).expect("contiguous");
                     let dx = &delta * &col;
-                    apb.column_mut(k).assign(&(&dx + 4.0 * &c - &sa - &sb));
+                    let mut sum = &dx + 4.0 * &c - &sa - &sb;
+                    if let Some(p) = pcm {
+                        // A and B both carry 2 (L^T Q L): (A+B) gets 4, (A-B) none.
+                        sum.scaled_add(4.0, &p.apply(&col));
+                    }
+                    apb.column_mut(k).assign(&sum);
                     amb.column_mut(k).assign(&(&dx - &sa + &sb));
                 }
                 Ok((apb, amb))
@@ -1403,6 +1468,7 @@ pub fn run_cis_tda(
         solver: "dense",
         iterations: 0,
         residuals: Vec::new(),
+        pcm_response_epsilon: None,
     })
 }
 

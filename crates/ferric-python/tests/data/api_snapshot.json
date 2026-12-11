@@ -1199,6 +1199,9 @@
     "oscillator_strength": {
      "kind": "attribute"
     },
+    "pcm_response_epsilon": {
+     "kind": "attribute"
+    },
     "qp_suspect_mos": {
      "kind": "attribute"
     },
@@ -6370,6 +6373,26 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "davidson_max_iter"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "solvent"
+   },
+   {
+    "default": "'nonequilibrium'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_solvation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_eps_optical"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_lebedev_order"
    }
   ],
   "run_bse_tda": [
@@ -6479,6 +6502,26 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "davidson_max_iter"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "solvent"
+   },
+   {
+    "default": "'nonequilibrium'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_solvation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_eps_optical"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_lebedev_order"
    }
   ],
   "run_casci": [
