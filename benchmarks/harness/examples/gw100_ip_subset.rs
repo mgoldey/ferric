@@ -37,66 +37,74 @@ use ndarray::Array2;
 
 const HARTREE_TO_EV: f64 = 27.211386245988_f64;
 
-/// Geometries (Bohr) and reference experimental IPs (eV).
-/// Source: NIST Chemistry WebBook + van Setten GW100 supplementary.
+/// Geometries (Å) are the GW100 database structures (github.com/setten/GW100
+/// `structures/<CAS>.xyz`, byte-identical under scripts/gw100/geom/; CO's file has
+/// r(CO) = 1.283 Å, the geometry the published GW100 references were computed on).
+/// Reference IPs (eV): upstream data/Experimental_HOMO_JCTC13-635-2017.json.
 struct Case {
     name: &'static str,
     xyz: &'static str,
-    /// Reference experimental vertical IP in eV (or G0W0@PBE if no exp).
+    /// Experimental vertical IP in eV.
     ip_ref: f64,
+}
+
+macro_rules! geom {
+    ($name:literal) => {
+        include_str!(concat!("../../../scripts/gw100/geom/", $name, ".xyz"))
+    };
 }
 
 fn gw100_subset() -> Vec<Case> {
     vec![
         Case {
             name: "H2",
-            xyz: "2\nH2\nH 0 0 0\nH 0 0 0.7414\n",
+            xyz: geom!("H2"),
             ip_ref: 15.43,
         },
         Case {
             name: "He",
-            xyz: "1\nHe\nHe 0 0 0\n",
+            xyz: geom!("He"),
             ip_ref: 24.59,
         },
         Case {
             name: "H2O",
-            xyz: "3\nH2O\nO 0.0 0.0 0.117790\nH 0.0 0.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n",
+            xyz: geom!("H2O"),
             ip_ref: 12.62,
         },
         Case {
             name: "NH3",
-            xyz: "4\nNH3\nN 0.0 0.0 0.116743\nH 0.94 0.0 -0.272400\nH -0.471 0.815 -0.272400\nH -0.471 -0.815 -0.272400\n",
+            xyz: geom!("NH3"),
             ip_ref: 10.82,
         },
         Case {
             name: "CH4",
-            xyz: "5\nCH4\nC 0.0 0.0 0.0\nH 0.629 0.629 0.629\nH -0.629 -0.629 0.629\nH -0.629 0.629 -0.629\nH 0.629 -0.629 -0.629\n",
+            xyz: geom!("CH4"),
             ip_ref: 13.6,
         },
         Case {
             name: "N2",
-            xyz: "2\nN2\nN 0 0 -0.5488\nN 0 0  0.5488\n",
+            xyz: geom!("N2"),
             ip_ref: 15.58,
         },
         Case {
             name: "CO",
-            xyz: "2\nCO\nC 0 0 0.000\nO 0 0 1.128\n",
+            xyz: geom!("CO"),
             ip_ref: 14.01,
         },
         Case {
             name: "F2",
-            xyz: "2\nF2\nF 0 0 -0.7095\nF 0 0  0.7095\n",
+            xyz: geom!("F2"),
             ip_ref: 15.7,
         },
         Case {
             name: "HF",
-            xyz: "2\nHF\nF 0 0 0\nH 0 0 0.917\n",
-            ip_ref: 16.04,
+            xyz: geom!("HF"),
+            ip_ref: 16.12,
         },
         Case {
             name: "C2H2",
-            xyz: "4\nC2H2\nC 0 0 -0.6011\nC 0 0  0.6011\nH 0 0 -1.6612\nH 0 0  1.6612\n",
-            ip_ref: 11.4,
+            xyz: geom!("C2H2"),
+            ip_ref: 11.49,
         },
     ]
 }

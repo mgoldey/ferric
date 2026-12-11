@@ -62,30 +62,41 @@ struct Case {
     ip_ref: f64,
 }
 
+/// A GW100 database structure (github.com/setten/GW100 `structures/<CAS>.xyz`, kept
+/// byte-identical under scripts/gw100/geom/ and shared with the PySCF cross-check).
+macro_rules! geom {
+    ($name:literal) => {
+        include_str!(concat!("../../../scripts/gw100/geom/", $name, ".xyz"))
+    };
+}
+
 fn cases() -> Vec<Case> {
+    // Every geometry is the GW100 database structure: the published reference values
+    // (CCSD(T), MOLGW G0W0@HF, TURBOMOLE G0W0@PBE) were computed on it. That includes
+    // CO, whose database file has r(CO) = 1.283 Å although its comment cites HCP92
+    // (r_e = 1.128 Å): the reference codes reproduce only at 1.283 Å, so the benchmark is
+    // defined there, and the CO row vs experiment carries that geometry error.
+    // ip_ref = upstream data/Experimental_HOMO_JCTC13-635-2017.json (NaN where none).
     vec![
         Case { name: "H2",   xyz: "2\nH2\nH 0 0 0\nH 0 0 0.7414\n", ip_ref: 15.43 },
         Case { name: "He",   xyz: "1\nHe\nHe 0 0 0\n", ip_ref: 24.59 },
-        Case { name: "H2O",  xyz: "3\nH2O\nO 0.0 0.0 0.117790\nH 0.0 0.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n", ip_ref: 12.62 },
-        Case { name: "NH3",  xyz: "4\nNH3\nN 0.0 0.0 0.116743\nH 0.94 0.0 -0.272400\nH -0.471 0.815 -0.272400\nH -0.471 -0.815 -0.272400\n", ip_ref: 10.82 },
-        Case { name: "CH4",  xyz: "5\nCH4\nC 0.0 0.0 0.0\nH 0.629 0.629 0.629\nH -0.629 -0.629 0.629\nH -0.629 0.629 -0.629\nH 0.629 -0.629 -0.629\n", ip_ref: 13.6 },
+        Case { name: "H2O",  xyz: geom!("H2O"), ip_ref: 12.62 }, // 7732-18-5
+        Case { name: "NH3",  xyz: geom!("NH3"), ip_ref: 10.82 }, // 7664-41-7
+        Case { name: "CH4",  xyz: geom!("CH4"), ip_ref: 13.6 }, // 74-82-8
         Case { name: "N2",   xyz: "2\nN2\nN 0 0 -0.5488\nN 0 0  0.5488\n", ip_ref: 15.58 },
-        Case { name: "CO",   xyz: "2\nCO\nC 0 0 -0.6442\nO 0 0  0.4828\n", ip_ref: 14.01 },
-        Case { name: "F2",   xyz: "2\nF2\nF 0 0 -0.7080\nF 0 0  0.7080\n", ip_ref: 15.70 },
+        Case { name: "CO",   xyz: geom!("CO"), ip_ref: 14.01 }, // 630-08-0
+        Case { name: "F2",   xyz: geom!("F2"), ip_ref: 15.70 }, // 7782-41-4
         Case { name: "HF",   xyz: "2\nHF\nF 0 0 0.0\nH 0 0 0.9168\n", ip_ref: 16.12 },
-        Case { name: "C2H2", xyz: "4\nC2H2\nC 0 0 -0.6014\nC 0 0  0.6014\nH 0 0 -1.6605\nH 0 0  1.6605\n", ip_ref: 11.40 },
+        Case { name: "C2H2", xyz: geom!("C2H2"), ip_ref: 11.49 }, // 74-86-2
         // --- Batch 2: first/second-row closed-shell, experimental vertical IPs ---
-        // Geometries C2H4/C2H6/CO2/HCl/H2S reused from scripts/dosd (DOSD-experimental).
-        Case { name: "C2H4", xyz: "6\nC2H4\nC 0.000000 0.000000 0.669500\nC 0.000000 0.000000 -0.669500\nH 0.000000 0.922832 1.237695\nH 0.000000 -0.922832 1.237695\nH 0.000000 0.922832 -1.237695\nH 0.000000 -0.922832 -1.237695\n", ip_ref: 10.68 },
-        Case { name: "C2H6", xyz: "8\nC2H6\nC 0.000000 0.000000 0.768000\nC 0.000000 0.000000 -0.768000\nH 0.000000 1.013302 1.164532\nH 0.877488 -0.506651 1.164532\nH -0.877488 -0.506651 1.164532\nH 0.000000 -1.013302 -1.164532\nH -0.877488 0.506651 -1.164532\nH 0.877488 0.506651 -1.164532\n", ip_ref: 11.99 },
-        Case { name: "CO2",  xyz: "3\nCO2\nC 0.000000 0.000000 0.000000\nO 0.000000 0.000000 1.162000\nO 0.000000 0.000000 -1.162000\n", ip_ref: 13.78 },
+        Case { name: "C2H4", xyz: geom!("C2H4"), ip_ref: 10.68 }, // 74-85-1
+        Case { name: "C2H6", xyz: geom!("C2H6"), ip_ref: 11.99 }, // 74-84-0
+        Case { name: "CO2",  xyz: geom!("CO2"), ip_ref: 13.773 }, // 124-38-9
         Case { name: "HCl",  xyz: "2\nHCl\nCl 0.000000 0.000000 0.000000\nH 0.000000 0.000000 1.275000\n", ip_ref: 12.79 },
-        Case { name: "H2S",  xyz: "3\nH2S\nS 0.000000 0.000000 0.103729\nH 0.000000 0.961700 -0.829834\nH 0.000000 -0.961700 -0.829834\n", ip_ref: 10.50 },
-        // HCN linear (rCH=1.064, rCN=1.156); H2CO planar C2v (rCO=1.208, rCH=1.116, HCH=116.5);
-        // CH3OH staggered Cs (standard experimental parameters).
-        Case { name: "HCN",  xyz: "3\nHCN\nH 0.0 0.0 -1.064000\nC 0.0 0.0 0.000000\nN 0.0 0.0 1.156000\n", ip_ref: 13.61 },
-        Case { name: "H2CO", xyz: "4\nH2CO\nO 0.0 0.0 0.674000\nC 0.0 0.0 -0.534000\nH 0.0 0.945000 -1.130000\nH 0.0 -0.945000 -1.130000\n", ip_ref: 10.88 },
-        Case { name: "CH3OH", xyz: "6\nCH3OH\nC 0.0 0.0 0.0\nO 0.0 0.0 1.421000\nH 1.020000 0.0 -0.360000\nH -0.510000 0.883000 -0.360000\nH -0.510000 -0.883000 -0.360000\nH 0.890000 0.0 1.760000\n", ip_ref: 10.96 },
+        Case { name: "H2S",  xyz: geom!("H2S"), ip_ref: 10.50 }, // 7783-06-4
+        Case { name: "HCN",  xyz: geom!("HCN"), ip_ref: 13.61 }, // 74-90-8
+        Case { name: "H2CO", xyz: geom!("H2CO"), ip_ref: 10.88 }, // 50-00-0
+        Case { name: "CH3OH", xyz: geom!("CH3OH"), ip_ref: 10.96 }, // 67-56-1
         // --- GW100 expansion: remaining ECP-free (Z<=36) molecules ---
         // Canonical geometries + experimental vertical IPs from the GW100
         // database (github.com/setten/GW100). CAS in trailing comment.
