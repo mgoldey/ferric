@@ -1,3 +1,4 @@
 /.min_aug_cache/
 /.ref_cache/
 /.big/
+/.lr_aux_cache/
