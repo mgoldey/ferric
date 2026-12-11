@@ -358,8 +358,8 @@ def test_jk_csb_screening_agrees_with_the_dense_contraction(operator, omega):
     j_ref = np.einsum("pqrs,rs->pq", g, d)
     k_ref = np.einsum("prqs,rs->pq", g, d)
     j, k = ints.jk(d, operator, omega, 1e-12, screening="csb")
-    np.testing.assert_allclose(j, j_ref, atol=1e-9)
-    np.testing.assert_allclose(k, k_ref, atol=1e-9)
+    np.testing.assert_allclose(j, j_ref, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(k, k_ref, rtol=0, atol=1e-9)
 
 
 def test_jk_screening_refusals():
