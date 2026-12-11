@@ -233,7 +233,9 @@ def test_csam_x_refuses_erfc_and_names_csb():
         ints.csam_x(operator="erfc", omega=0.4)
 
 
-@pytest.mark.parametrize("operator,omega", [("coulomb", None), ("erfc", 0.4), ("erf", 0.4)])
+@pytest.mark.parametrize(
+    "operator,omega", [("coulomb", None), ("erfc", 0.4), ("erf", 0.4)]
+)
 def test_csb_m_matches_its_definition_and_bounds_every_integral(operator, omega):
     """`csb_m()` is sqrt(max |(μμ|νν)|) over each shell pair, and with
     `schwarz()` of the same operator, min(Q Q, M M, M M) bounds every
@@ -250,7 +252,9 @@ def test_csb_m_matches_its_definition_and_bounds_every_integral(operator, omega)
     q = ints.schwarz(operator=operator, omega=omega)
     a, b = sh[:, None, None, None], sh[None, :, None, None]
     c, d = sh[None, None, :, None], sh[None, None, None, :]
-    bound = np.minimum(q[a, b] * q[c, d], np.minimum(m[a, c] * m[b, d], m[a, d] * m[b, c]))
+    bound = np.minimum(
+        q[a, b] * q[c, d], np.minimum(m[a, c] * m[b, d], m[a, d] * m[b, c])
+    )
     assert np.all(np.abs(g) <= bound * (1 + 1e-10) + 1e-14)
 
 
