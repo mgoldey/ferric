@@ -642,6 +642,95 @@ mod tests {
         assert!(s_vir.iter().all(|&v| v < 0.0), "virtual shifts: {s_vir:?}");
     }
 
+    /// Total SCF energy and the HOMO energy of H2O (`charge` 0) or its cation
+    /// (`charge` +1, doublet), 6-31G, in `pcm` or in vacuum.
+    fn water_energy(pcm: Option<&PcmConfig>, charge: i32) -> (f64, f64, f64) {
+        let xyz =
+            "3\nH2O\nO 0.0 0.0 0.117790\nH 0.0 0.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n";
+        let mol = Molecule::parse_xyz(xyz, charge, if charge == 0 { 1 } else { 2 }).unwrap();
+        let bs = basis::bundled("6-31g").unwrap();
+        let obs = PreparedBasis::new(&mol, &bs).unwrap();
+        let bounds = SchwarzBounds::compute(Operator::coulomb(), &obs).unwrap();
+        let mut cfg = RhfConfig::default();
+        cfg.pcm = pcm.cloned();
+        let ctx = ParallelContext::default();
+        let r = if charge == 0 {
+            solve_rhf(&ctx, &mol, &obs, Operator::coulomb(), &bounds, &cfg).unwrap()
+        } else {
+            ferric_scf::solve_uhf(&ctx, &mol, &obs, &bounds, &cfg).unwrap()
+        };
+        assert!(r.converged, "SCF (charge {charge}) did not converge");
+        let (homo, lumo) = if charge == 0 {
+            (r.eps_r()[4], r.eps_r()[5])
+        } else {
+            (0.0, 0.0)
+        };
+        (r.energy, homo, lumo)
+    }
+
+    /// Catches: the polarisation self-energy double counting the reaction
+    /// field the solvated SCF orbital energy already contains, or missing a
+    /// factor. The frozen-orbital estimate of the solvent shift of the first
+    /// ionisation energy, `-(eps_solv - eps_vac) - Sigma_pol` (Koopmans in the
+    /// solvated and the gas-phase SCF, plus the equilibrium polarisation of
+    /// the hole), and of the electron affinity, `-(eps_solv - eps_vac) -
+    /// Sigma_pol`, must agree with the shifts of the Delta-SCF energy
+    /// differences, which relax the orbitals and so differ only at second
+    /// order. A double count of the self term would be the size of Sigma_pol
+    /// itself (several eV); the check bounds the difference to a fraction of
+    /// it. The anion is unbound in this basis; the comparison is between two
+    /// energies in the same basis, not a physical electron affinity.
+    #[test]
+    fn polarisation_self_energy_reproduces_the_delta_scf_shifts() {
+        let pcm = PcmConfig::for_solvent("water")
+            .unwrap()
+            .with_lebedev_order(26)
+            .unwrap();
+        let (e0_v, homo_v, lumo_v) = water_energy(None, 0);
+        let (e0_s, homo_s, lumo_s) = water_energy(Some(&pcm), 0);
+        let (ep_v, _, _) = water_energy(None, 1);
+        let (ep_s, _, _) = water_energy(Some(&pcm), 1);
+        let (em_v, _, _) = water_energy(None, -1);
+        let (em_s, _, _) = water_energy(Some(&pcm), -1);
+        let ip_delta = (ep_s - e0_s) - (ep_v - e0_v);
+        let ea_delta = (e0_s - em_s) - (e0_v - em_v);
+
+        let w = water_scf(&pcm);
+        let cfg = BsePcm::new(pcm.clone(), pcm.epsilon)
+            .unwrap()
+            .with_state_specific(true);
+        let blk = block(&w, &cfg, false);
+        let (s_occ, s_vir) = blk.polarisation_self_energy().expect("state-specific");
+        let (sig_h, sig_l) = (s_occ[w.nocc - 1], s_vir[0]);
+        // IP = -eps_HOMO^QP and EA = -eps_LUMO^QP, with eps^QP = eps + Sigma.
+        let ip_pred = -(homo_s - homo_v) - sig_h;
+        let ea_pred = -(lumo_s - lumo_v) - sig_l;
+        let ev = 27.211386;
+        eprintln!(
+            "IP shift (eV): Delta-SCF {:.3}  predicted {:.3}  (Koopmans {:.3}, Sigma {:.3})",
+            ip_delta * ev,
+            ip_pred * ev,
+            -(homo_s - homo_v) * ev,
+            sig_h * ev
+        );
+        eprintln!(
+            "EA shift (eV): Delta-SCF {:.3}  predicted {:.3}  (Koopmans {:.3}, Sigma {:.3})",
+            ea_delta * ev,
+            ea_pred * ev,
+            -(lumo_s - lumo_v) * ev,
+            sig_l * ev
+        );
+        assert!(sig_h > 0.0 && sig_l < 0.0);
+        assert!(
+            (ip_delta - ip_pred).abs() < 0.25 * sig_h,
+            "IP: Delta-SCF {ip_delta} vs predicted {ip_pred} (Sigma {sig_h})"
+        );
+        assert!(
+            (ea_delta - ea_pred).abs() < 0.25 * sig_l.abs(),
+            "EA: Delta-SCF {ea_delta} vs predicted {ea_pred} (Sigma {sig_l})"
+        );
+    }
+
     /// Without the flag nothing but the local-field plane exists.
     #[test]
     fn local_field_only_has_no_state_specific_planes() {
