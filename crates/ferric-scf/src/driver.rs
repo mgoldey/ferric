@@ -84,6 +84,11 @@ pub(crate) struct ScfEnv<'a> {
     /// `&mut self`, so shared read-only borrows alone will not do.
     pub dfk_sr: Option<RefCell<DfK<'a>>>,
     pub dfk_lr: Option<RefCell<DfK<'a>>>,
+    /// `rsh_sr_exchange = "link"` (ω > 0 only): the screening bounds of the
+    /// erfc operator the exact short-range LinK build runs on, built once with
+    /// the SCF's `screening`. Then `dfk_sr` is `None` and only `dfk_lr` is
+    /// fitted.
+    pub sr_exact: Option<crate::screening::SchwarzBounds>,
 }
 
 /// The budget RI-J/K setup decides against, allowing for what a deferred XC
@@ -374,7 +379,7 @@ pub(crate) fn prepare<'a>(
         _ => None,
     };
     let ooc_budget = raw_budget(ctx, config.three_index_budget_bytes, xc_plan);
-    let (dfk_sr, dfk_lr) = if k_mix.omega > 0.0 {
+    let (dfk_sr, dfk_lr, sr_exact) = if k_mix.omega > 0.0 {
         // RSH exchange is density-fitted ONLY: there is no conventional
         // four-centre erf/erfc exchange path. The explicit opt-out
         // `df_k_aux = Some("")` (see `solve_rhf`) cannot be honoured here, and
@@ -389,20 +394,39 @@ pub(crate) fn prepare<'a>(
                 k_mix.omega
             )));
         }
-        let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
-            crate::fock_assembly::build_rsh_dfk_pair(
+        let precision = crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis());
+        if config.rsh_sr_exchange == crate::fock_assembly::RshSrExchange::Link {
+            let lr = crate::fock_assembly::build_rsh_lr_dfk(
                 ctx,
                 mol,
                 prep,
                 config.df_k_aux.as_deref(),
                 k_mix.omega,
                 ooc_budget,
-                crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
-            )
-        })?;
-        (Some(RefCell::new(sr)), Some(RefCell::new(lr)))
+                precision,
+            )?;
+            let sr = crate::screening::SchwarzBounds::compute_for_screening(
+                ferric_integrals::operator::Operator::erfc(k_mix.omega),
+                prep,
+                config.screening,
+            )?;
+            (None, Some(RefCell::new(lr)), Some(sr))
+        } else {
+            let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
+                crate::fock_assembly::build_rsh_dfk_pair(
+                    ctx,
+                    mol,
+                    prep,
+                    config.df_k_aux.as_deref(),
+                    k_mix.omega,
+                    ooc_budget,
+                    precision,
+                )
+            })?;
+            (Some(RefCell::new(sr)), Some(RefCell::new(lr)), None)
+        }
     } else {
-        (None, None)
+        (None, None, None)
     };
     Ok(ScfEnv {
         s,
@@ -414,6 +438,7 @@ pub(crate) fn prepare<'a>(
         polarizable_site_basis,
         dfk_sr,
         dfk_lr,
+        sr_exact,
     })
 }
 
@@ -487,6 +512,21 @@ pub(crate) fn prepare_timed<'a>(
     let env = prepare(ctx, mol, prep, config, k_mix, pre, xc_plan)?;
     phases.stop(prepare_t);
     Ok(env)
+}
+
+/// Refuse `rsh_sr_exchange = "link"` (an exact short-range build, so no
+/// short-range fitter) for `what`, which would need the SR/LR fitter pair:
+/// the orbital-Hessian response ([`rsh_response`]) or the open-shell Fock
+/// build. Without this, `rsh_response` would return `None` and the matvec
+/// would take the plain-Coulomb kernel silently.
+pub(crate) fn refuse_exact_sr(env: &ScfEnv<'_>, what: &str) -> Result<(), FerricError> {
+    if env.sr_exact.is_none() {
+        return Ok(());
+    }
+    Err(FerricError::General(format!(
+        "rsh_sr_exchange = \"link\" is not supported for {what}: it needs the \
+         density-fitted short-range fitter. Use rsh_sr_exchange = \"fitted\"."
+    )))
 }
 
 /// The ONE SR/LR exchange response every Hessian matvec in a solve uses —
@@ -567,10 +607,14 @@ pub(crate) fn build_df_fitters<'a>(
             let stored = df_k
                 .as_ref()
                 .map(|k| k.precision())
-                .or_else(|| env.dfk_sr.as_ref().map(|k| k.borrow().precision()))
+                .or_else(|| {
+                    let rsh = env.dfk_sr.as_ref().or(env.dfk_lr.as_ref());
+                    rsh.map(|k| k.borrow().precision())
+                })
                 .unwrap_or(crate::df_k::RiKPrecision::F64);
             r.with_ri_k_precision(stored)
-        });
+        })
+        .map(|r| r.with_rsh_sr_exact(env.sr_exact.is_some()));
     Ok((df_j, df_k, df_jk_route))
 }
 

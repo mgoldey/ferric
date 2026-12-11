@@ -323,6 +323,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ri_k_precision,
         integral_thresh,
         screening,
+        rsh_sr_exchange,
         eri,
         gc_rotation,
         jk_digest,
@@ -415,6 +416,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ("ri_k_precision", format!("{ri_k_precision:?}")),
         ("integral_thresh", format!("{integral_thresh:?}")),
         ("screening", format!("{screening:?}")),
+        ("rsh_sr_exchange", format!("{rsh_sr_exchange:?}")),
         // In-core and direct J/K differ in the last bits (summation order and
         // the screening the direct builder applies).
         ("eri", format!("{eri:?}")),

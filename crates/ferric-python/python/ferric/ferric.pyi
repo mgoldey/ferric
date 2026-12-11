@@ -7075,8 +7075,23 @@ def run_dft(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: bool | None = None,
+    rsh_sr_exchange: Literal["fitted", "link"] | None = None,
+    screening: Literal["schwarz", "csb", "csam"] | None = None,
 ) -> DftResult:
-    """Kohn-Sham DFT (closed-shell). fock_hook: as for run_rhf; with a
+    """Kohn-Sham DFT (closed-shell).
+
+    rsh_sr_exchange: for a range-separated hybrid, ``"link"`` builds the
+    short-range (erfc) exchange exactly with LinK every iteration and fits
+    only the long-range (erf) part; ``"fitted"`` (the default, ``None``)
+    fits both. Closed-shell only: stability analysis, Hessians and response
+    properties raise under ``"link"``; the gradient differentiates the
+    mixed energy. No effect without a range-separated functional.
+    screening: the four-centre quartet bound (``"schwarz"`` default,
+    ``"csb"``, ``"csam"``), as the CLI's ``[scf] screening``; ``"csb"`` is
+    what makes the exact short-range build pay, and ``"csam"`` is refused
+    for erfc.
+
+    fock_hook: as for run_rhf; with a
     hook every convergence-ladder rung runs with the hook applied and SOSCF
     off on the rungs that would switch it on (its orbital Hessian does not
     include the hook); dispersion and symmetry raise ValueError, and so does
@@ -7245,6 +7260,8 @@ def run_dft(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: Literal[False] | None = None,
+    rsh_sr_exchange: Literal["fitted", "link"] | None = None,
+    screening: Literal["schwarz", "csb", "csam"] | None = None,
 ) -> SymmetricRhfResult:
     """Point-group-blocked closed-shell RKS (see the ``symmetry=True``
     paragraph of the DftResult overload). Same density-fitting defaults:
@@ -7336,6 +7353,8 @@ def run_dft(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: bool | None = None,
+    rsh_sr_exchange: Literal["fitted", "link"] | None = None,
+    screening: Literal["schwarz", "csb", "csam"] | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...

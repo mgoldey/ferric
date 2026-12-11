@@ -48,6 +48,23 @@ pub(crate) fn prepare(
     without_gil(py, || PreparedSystem::new(mol, &basis.inner)).map_err(make_err)
 }
 
+/// [`prepare`] with the four-centre bounds built for `screening`
+/// (`PrepareOptions::screening`), so a config screening with the same kind
+/// runs on it.
+pub(crate) fn prepare_screened(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis: &PyBasisSet,
+    screening: ferric_scf::screening::ScreeningKind,
+) -> PyResult<PreparedSystem> {
+    let mol = mol.inner.clone();
+    let options = PrepareOptions {
+        screening,
+        ..PrepareOptions::default()
+    };
+    without_gil(py, || EcpMolecule::new(mol, &basis.inner).prepare(options)).map_err(make_err)
+}
+
 /// `EcpMolecule::prepare` with the default options, for a binding that
 /// checked the ECP molecule first.
 pub(crate) fn prepare_ecp(py: Python<'_>, ecp: EcpMolecule<'_>) -> PyResult<PreparedSystem> {

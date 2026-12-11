@@ -968,6 +968,7 @@ fn solve_rohf_impl(
         pre_env,
         crate::driver::xc_plan(xc_contrib.as_deref()),
     )?;
+    crate::driver::refuse_exact_sr(&env, "restricted open-shell (ROHF/ROKS) SCF")?;
     let rsh_response = crate::driver::rsh_response(&env, k_mix);
     let n = prep.nbasis();
     let (nocc_double, nocc_open) = rohf_nocc(mol)?;

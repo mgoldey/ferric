@@ -603,6 +603,21 @@ pub(crate) fn run_double_hybrid(
     })
 }
 
+/// `run_dft`'s `rsh_sr_exchange=` and `screening=` (already parsed: the
+/// system's bounds were built for it), set on the lowered config.
+fn apply_exchange_kwargs(
+    cfg: &mut ferric_scf::rhf::RhfConfig,
+    rsh_sr_exchange: Option<&str>,
+    screening: ferric_scf::screening::ScreeningKind,
+) -> PyResult<()> {
+    if let Some(v) = rsh_sr_exchange {
+        cfg.rsh_sr_exchange =
+            ferric_scf::RshSrExchange::parse(v).map_err(crate::errors::input_err)?;
+    }
+    cfg.screening = screening;
+    Ok(())
+}
+
 /// Kohn-Sham DFT (closed-shell). `functional` is an XC name (LDA/PBE/B3LYP/
 /// wB97X-V/…). Convergence aids match the CLI `[scf]` section: `level_shift`
 /// (Ha) and `mom_after_iter` help difficult DFT SCFs converge.
@@ -648,6 +663,17 @@ pub(crate) fn run_double_hybrid(
 ///   pure or range-separated functional. For a hybrid, `"direct"` needs
 ///   `df_k_aux=""`; `"link"` needs `df_j_aux=""` as well, because LinK
 ///   builds J and K in one four-centre pass, which RI-J replaces.
+/// - `rsh_sr_exchange` (`"fitted"` default, `"link"`): for a
+///   range-separated hybrid, `"link"` builds the short-range (erfc)
+///   exchange exactly with LinK every iteration and keeps only the
+///   long-range (erf) part density-fitted. Closed-shell only: an
+///   unrestricted or open-shell run, stability analysis, Hessians and
+///   response properties raise. The gradient differentiates the mixed
+///   energy. No effect without a range-separated functional.
+/// - `screening` (`"schwarz"` default, `"csb"`, `"csam"`): the shell-quartet
+///   bound of the four-centre builds, as `[scf] screening` in the CLI.
+///   `"csb"` is the one that pays for the short-range build above;
+///   `"csam"` is refused for erfc.
 /// - `BasisSet.n_functions(mol)` gives `nbf` (orbital basis) and the
 ///   `naux` of an auxiliary basis, for a memory estimate.
 /// - `diis_size`, `integral_thresh`, `eri`, `guess`, `smeared_charges`,
@@ -674,6 +700,7 @@ pub(crate) fn run_double_hybrid(
     smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     stability_descent=None, aurora=None, trah_trigger=None,
     gc_rotation=None, gc_kernel=None, df_guess=None,
+    rsh_sr_exchange=None, screening=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_dft(
@@ -725,6 +752,8 @@ pub(crate) fn run_dft(
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
     df_guess: Option<bool>,
+    rsh_sr_exchange: Option<&str>,
+    screening: Option<&str>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_dft", dm0.is_some(), guess, guess_basis)?;
@@ -741,7 +770,12 @@ pub(crate) fn run_dft(
     // ECP basis), so `nelec()` is the valence count the SCF occupies and
     // `dm0` is checked against it, as in `run_rhf`; every later step uses
     // this molecule.
-    let sys = prepare(py, mol, basis_set)?;
+    let screening = screening
+        .map(ferric_scf::screening::ScreeningKind::parse_config_str)
+        .transpose()
+        .map_err(crate::errors::input_err)?
+        .unwrap_or_default();
+    let sys = crate::system::prepare_screened(py, mol, basis_set, screening)?;
     let (ctx, emol, prep, op) = (sys.ctx(), sys.mol(), sys.basis(), sys.op());
     // Parse the string/PyO3 kwargs in the order the pre-`ScfOptions`
     // construction evaluated them, so a call with several bad kwargs raises
@@ -838,6 +872,7 @@ pub(crate) fn run_dft(
         .py()?;
     cfg.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
     cfg.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
+    apply_exchange_kwargs(&mut cfg, rsh_sr_exchange, screening)?;
     if cfg.symmetry {
         // The blocked solver has no pre-stage: an explicit df_guess=True is
         // refused (the plan names symmetry), an unset one stays off.
@@ -1314,6 +1349,8 @@ pub(crate) fn run_ksdft(
         None,
         // run_ksdft is the frozen pre-6b surface: none of run_dft's later
         // keywords.
+        None,
+        None,
         None,
         None,
         None,

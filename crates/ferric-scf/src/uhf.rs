@@ -853,6 +853,7 @@ fn solve_uhf_impl(
         pre_env,
         crate::driver::xc_plan(xc_contrib.as_deref()),
     )?;
+    crate::driver::refuse_exact_sr(&env, "unrestricted (UHF/UKS) SCF")?;
     let rsh_response = crate::driver::rsh_response(&env, k_mix);
     let n = prep.nbasis();
     let (nocc_a, nocc_b) = uhf_nocc(mol)?;

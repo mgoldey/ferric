@@ -838,6 +838,8 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         diis_switch_thresh: s.diis_switch_thresh,
         // Same resolved kind that selected `bounds` in `try_run`.
         screening: Some(screening),
+        // Python-only for now (`run_dft(rsh_sr_exchange=)`).
+        rsh_sr_exchange: None,
         verbose: Some(s.verbose),
     };
     // The one place the CLI picks the RI-J default by task: optimize and

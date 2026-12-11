@@ -410,6 +410,7 @@ impl ScfEntryPoint {
             // Not Python keywords.
             diis_switch_thresh: None,
             screening: None,
+            rsh_sr_exchange: None,
             verbose: None,
         })
     }

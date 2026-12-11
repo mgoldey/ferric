@@ -1414,34 +1414,22 @@ pub fn routed_two_electron_gradient(
         }
     }
 
-    // Range-separated exchange: fitted with the SCF's own aux basis and ω.
+    // Range-separated exchange: fitted with the SCF's own aux basis and ω,
+    // except a band the SCF built exactly (no fitter at all, or SR under
+    // `rsh_sr_exchange = "link"`).
     if let Some((c_sr, c_lr, omega)) = mix.rsh {
-        match route.rsh_k.as_ref() {
-            Some((aux, omega_fit)) => {
-                let dfbs = aux_basis(mol, aux)?;
-                grad += &df_jk_gradient(
-                    natoms,
-                    prep,
-                    &dfbs,
-                    Operator::erfc(*omega_fit),
-                    None,
-                    &channels(c_sr),
-                    budget,
-                )?;
-                grad += &df_jk_gradient(
-                    natoms,
-                    prep,
-                    &dfbs,
-                    Operator::erf(*omega_fit),
-                    None,
-                    &channels(c_lr),
-                    budget,
-                )?;
-            }
-            None => {
-                grad += &exact_k(Operator::erfc(omega), c_sr)?;
-                grad += &exact_k(Operator::erf(omega), c_lr)?;
-            }
+        let fit = route.rsh_k.as_ref();
+        let omega = fit.map_or(omega, |(_, w)| *w);
+        let dfbs = fit.map(|(aux, _)| aux_basis(mol, aux)).transpose()?;
+        let bands = [
+            (Operator::erfc(omega), c_sr, route.rsh_sr_exact),
+            (Operator::erf(omega), c_lr, false),
+        ];
+        for (op, c, exact) in bands {
+            grad += &match dfbs.as_ref().filter(|_| !exact) {
+                Some(b) => df_jk_gradient(natoms, prep, b, op, None, &channels(c), budget)?,
+                None => exact_k(op, c)?,
+            };
         }
     }
     Ok(grad)

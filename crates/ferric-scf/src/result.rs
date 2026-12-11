@@ -509,6 +509,10 @@ pub struct DfJkRoute {
     /// gradient of the f64 functional at the f32 SCF's density (the bound is in
     /// `crate::df_k`'s module docs).
     pub ri_k_precision: crate::df_k::RiKPrecision,
+    /// Range-separated exchange with `rsh_sr_exchange = "link"`: the
+    /// short-range (erfc) half was built EXACTLY and only the long-range
+    /// (erf) half was fitted on `rsh_k`'s aux basis.
+    pub rsh_sr_exact: bool,
 }
 
 impl DfJkRoute {
@@ -539,8 +543,16 @@ impl DfJkRoute {
                 crate::df_j::RiJPrecision::F64
             },
             ri_k_precision: crate::df_k::RiKPrecision::F64,
+            rsh_sr_exact: false,
         };
         route.is_active().then_some(route)
+    }
+
+    /// This route with the short-range half of a range-separated exchange
+    /// marked exact ([`Self::rsh_sr_exact`]).
+    pub fn with_rsh_sr_exact(mut self, exact: bool) -> Self {
+        self.rsh_sr_exact = exact && self.rsh_k.is_some();
+        self
     }
 
     /// This route with the RI-K storage precision the SCF actually used.

@@ -126,6 +126,10 @@ pub(super) struct RouteMeta {
     /// stored the f64 tensor.
     #[serde(default = "default_ri_k_precision")]
     ri_k_precision: String,
+    /// Absent in checkpoints written before the field existed: those SCFs
+    /// fitted both halves of a range-separated exchange.
+    #[serde(default)]
+    rsh_sr_exact: bool,
 }
 
 fn f64_spelling() -> String {
@@ -306,6 +310,7 @@ pub(super) fn route_to_meta(route: &DfJkRoute) -> RouteMeta {
         budget_bytes,
         ri_j_precision,
         ri_k_precision,
+        rsh_sr_exact,
     } = route;
     RouteMeta {
         j_aux: j_aux.clone(),
@@ -315,6 +320,7 @@ pub(super) fn route_to_meta(route: &DfJkRoute) -> RouteMeta {
         budget_bytes: *budget_bytes,
         ri_j_precision: ri_j_precision.as_str().to_string(),
         ri_k_precision: ri_k_precision.as_str().to_string(),
+        rsh_sr_exact: *rsh_sr_exact,
     }
 }
 
@@ -329,6 +335,7 @@ pub(super) fn route_from_meta(meta: RouteMeta) -> Result<DfJkRoute, CheckpointEr
             .map_err(|e| CheckpointError::Format(e.to_string()))?,
         ri_k_precision: crate::df_k::RiKPrecision::parse_config_str(&meta.ri_k_precision)
             .map_err(|e| CheckpointError::Format(e.to_string()))?,
+        rsh_sr_exact: meta.rsh_sr_exact,
     })
 }
 
