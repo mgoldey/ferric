@@ -413,6 +413,8 @@ VALUES = {
     "grid_prune": "none",
     "grid_weight_cut": 1e-14,
     "df_guess": True,
+    "rsh_sr_exchange": "link",
+    "screening": "csb",
 }
 
 
