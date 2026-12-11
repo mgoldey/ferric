@@ -159,8 +159,18 @@ fn dense_and_davidson_agree_with_the_pcm_term() {
                 .map(|k| (dense.oscillator_strength[k] - dav.oscillator_strength[k]).abs())
                 .fold(0.0, f64::max);
             eprintln!("{method:?} {what}: |dOmega| {worst:.2e}, |df| {worst_f:.2e}\n dense {:?}\n davidson {:?}", &dense.omega[..N_ROOTS], &dav.omega[..N_ROOTS]);
-            assert!(worst < TOL, "{method:?} {what}: Omega off by {worst:.3e}");
-            assert!(worst_f < 1e-6, "{method:?} {what}: f off by {worst_f:.3e}");
+            // Per root, so a NaN cannot hide behind `f64::max`.
+            for k in 0..N_ROOTS {
+                let (dw, df) = (
+                    (dense.omega[k] - dav.omega[k]).abs(),
+                    (dense.oscillator_strength[k] - dav.oscillator_strength[k]).abs(),
+                );
+                assert!(
+                    dw < TOL,
+                    "{method:?} {what} root {k}: Omega off by {dw:.3e}"
+                );
+                assert!(df < 1e-6, "{method:?} {what} root {k}: f off by {df:.3e}");
+            }
             assert_eq!(dense.pcm_response_epsilon, Some(pcm.response_epsilon));
             assert_eq!(dav.pcm_response_epsilon, Some(pcm.response_epsilon));
         }
@@ -305,8 +315,18 @@ fn state_specific_dense_and_davidson_agree() {
             eprintln!(
                 "{method:?} {what} (state-specific): |dOmega| {worst:.2e}, |df| {worst_f:.2e}"
             );
-            assert!(worst < TOL, "{method:?} {what}: Omega off by {worst:.3e}");
-            assert!(worst_f < 1e-6, "{method:?} {what}: f off by {worst_f:.3e}");
+            // Per root, so a NaN cannot hide behind `f64::max`.
+            for k in 0..N_ROOTS {
+                let (dw, df) = (
+                    (dense.omega[k] - dav.omega[k]).abs(),
+                    (dense.oscillator_strength[k] - dav.oscillator_strength[k]).abs(),
+                );
+                assert!(
+                    dw < TOL,
+                    "{method:?} {what} root {k}: Omega off by {dw:.3e}"
+                );
+                assert!(df < 1e-6, "{method:?} {what} root {k}: f off by {df:.3e}");
+            }
             assert!(dense.pcm_state_specific && dav.pcm_state_specific);
         }
     }
@@ -389,6 +409,7 @@ fn quasiparticle_shifts_carry_one_z_factor_per_orbital() {
     let (ln, sn) = aux(&n1);
     let (le, se) = aux(&e1);
     let nocc = ln.nocc;
+    let mut z_min = f64::INFINITY;
     for p in [0, nocc - 1, nocc, nocc + 2] {
         let occupied = p < nocc;
         let z_n = (sn.eps_qp[p] - ln.eps_qp[p]) / sigma(&n1, p, occupied);
@@ -401,7 +422,15 @@ fn quasiparticle_shifts_carry_one_z_factor_per_orbital() {
             z_n > 0.3 && z_n <= 1.05,
             "MO {p}: Z = {z_n:.4} is not a renormalisation factor"
         );
+        z_min = z_min.min(z_n);
     }
+    // A driver that dropped the Z factor would give 1 for every orbital and pass
+    // the consistency check above: at least one of these must be materially
+    // below 1 (water's quasiparticle Z are 0.85-0.95).
+    assert!(
+        z_min < 0.97,
+        "every inferred Z is ~1 (min {z_min:.4}): Z not applied?"
+    );
 }
 
 /// Catches: the polarisation self-energy missing, or the wrong way round. A
@@ -452,4 +481,45 @@ fn the_polarisation_self_energy_shrinks_the_gap() {
         "terms are not live"
     );
     assert!(n.pcm_state_specific && !local.pcm_state_specific);
+}
+
+/// Catches: the response-dielectric range being checked only in `BsePcm::new`
+/// (the fields are public, so a later assignment skipped it).
+#[test]
+fn a_response_dielectric_assigned_after_new_is_still_refused() {
+    let sys = system();
+    let mut p = neq();
+    p.response_epsilon = water_pcm().epsilon + 1.0;
+    let e = run(
+        &sys,
+        &sys.solvated,
+        BseMethod::Tda,
+        BseSolver::Dense,
+        Some(p),
+    )
+    .unwrap_err();
+    assert!(
+        e.to_string().contains("exceeds the static dielectric"),
+        "{e}"
+    );
+}
+
+/// Catches: an overflow (a panic in a checked build) sizing the Davidson
+/// workspace for an absurd root count; the request is clamped to the
+/// transition space like the core solver does.
+#[test]
+fn an_absurd_root_count_is_clamped_not_a_panic() {
+    let sys = system();
+    let solver = BseSolver::Davidson {
+        n_roots: usize::MAX,
+        settings: DavidsonSettings {
+            conv_tol: 1e-8,
+            max_iter: 200,
+            ..DavidsonSettings::default()
+        },
+    };
+    match run(&sys, &sys.solvated, BseMethod::Tda, solver, Some(neq())) {
+        Ok(r) => assert!(r.omega.len() <= r.nocc * r.nvir),
+        Err(e) => assert!(!e.to_string().contains("overflow"), "{e}"),
+    }
 }

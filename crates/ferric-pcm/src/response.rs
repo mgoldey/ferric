@@ -152,9 +152,10 @@ pub fn tessera_mo_potential_blocks(
                     for ((c_left, c_right), view) in blocks.iter().zip(views.iter_mut()) {
                         let t = c_left.t().dot(m);
                         let prod = t.dot(c_right);
-                        view.row_mut(r).assign(&ndarray::ArrayView1::from(
-                            prod.as_slice().expect("contiguous product"),
-                        ));
+                        // Logical (row-major) order whatever the product's layout.
+                        for (dst, src) in view.row_mut(r).iter_mut().zip(prod.iter()) {
+                            *dst = *src;
+                        }
                     }
                 }
                 Ok(())
@@ -369,6 +370,36 @@ mod tests {
             let worst = (g - &want).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
             assert!(worst < 1e-12, "block differs by {worst:e}");
         }
+    }
+
+    /// Catches: the per-tessera row being flattened in storage order instead of
+    /// logical order (a column-major coefficient block panicked on
+    /// `as_slice()`, or scrambled the pair ordering).
+    #[test]
+    fn column_major_coefficients_give_the_same_potentials() {
+        let (mol, prep) = water("cc-pvdz");
+        let n = prep.nbasis();
+        let cfg = PcmConfig::water().with_lebedev_order(26).unwrap();
+        let ctx = PcmContext::new(&mol, &cfg).unwrap();
+        let tess = ctx.tesserae();
+        let (a, b) = (pseudo(n, 3, 0.2), pseudo(n, 4, 1.1));
+        let f_order = |m: &Array2<f64>| {
+            use ndarray::ShapeBuilder;
+            let mut f = Array2::<f64>::zeros(m.dim().f());
+            f.assign(m);
+            f
+        };
+        let (af, bf) = (f_order(&a), f_order(&b));
+        assert!(
+            af.as_slice().is_none() || n == 1,
+            "want a column-major block"
+        );
+        let want =
+            tessera_mo_potentials(ProbeKind::Point, &prep, tess, a.view(), b.view()).unwrap();
+        let got =
+            tessera_mo_potentials(ProbeKind::Point, &prep, tess, af.view(), bf.view()).unwrap();
+        let worst = (&got - &want).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(worst < 1e-12, "layout changed the result by {worst:e}");
     }
 
     /// Catches: a sign error in `L`, a missing off-diagonal shell-pair fill,

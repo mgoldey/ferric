@@ -60,13 +60,6 @@ the files only.
   the equilibrium response more than the nonequilibrium one, a unit dielectric
   reproduces the vacuum kernel, and the dense and Davidson routes agree to
   1e-13 Ha. `BseResult.pcm_response_epsilon` reports it.
-
-## [0.1.0rc13] - 2026-12-08
-
-Everything merged since 0.1.0rc12 (2026-11-16), by pull request.
-
-### Added
-
 - **State-specific solvent in BSE.** `run_bse_tda` and `run_bse_full` take
   `pcm_state_specific=True` (Rust `BsePcm::with_state_specific`; needs
   `solvent=`) to put the solvent where the local-field term above leaves it out:
@@ -74,7 +67,9 @@ Everything merged since 0.1.0rc12 (2026-11-16), by pull request.
   (`eps_qp += Z * Sigma_pol`, `Sigma_pol = -r_pp/2` occupied and `+r_pp/2`
   virtual, `r_pp = L_pp^T Q L_pp`; both shrink the gap) and the solvent's
   screening of the electron-hole attraction (`-L^T Q L` on `(ab|ij)` in A and
-  `(ib|aj)` in B), at the response dielectric. Together they are the
+  `(ib|aj)` in B), at the response dielectric. Before the Z weighting of the
+  quasiparticle shifts (the identity is exact for `Z = 1`; the driver applies
+  `Z_p` to each orbital's `Sigma_pol` and not to the direct term) they are the
   polarisation energy of the exciton's difference density, which the tests check
   against `1/2 V^T Q V` from the orbital densities to 1e-12 Ha. Dense and
   Davidson routes agree to 1e-14 Ha, the shifts carry one Z per orbital across
@@ -89,6 +84,13 @@ Everything merged since 0.1.0rc12 (2026-11-16), by pull request.
   `BseResult.pcm_state_specific` says which model ran.
   `ferric_pcm::tessera_mo_potential_blocks` returns several `(C_l, C_r)` blocks
   in one sweep of the tessera AO matrices, written in place.
+
+## [0.1.0rc13] - 2026-12-08
+
+Everything merged since 0.1.0rc12 (2026-11-16), by pull request.
+
+### Added
+
 - **Molecular dynamics.** Ab initio (AIMD) and force-field (FFMD) dynamics
   (#672).
 - **Excited states.** ADC(2) (#764). TDDFT in fixed point charges and in

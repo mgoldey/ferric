@@ -1190,7 +1190,7 @@ see no solvent, so this is the exchange-like local-field part of a PCM response 
 every orbital of the window, `eps_qp += Z * Sigma_pol` with `Sigma_pol = -r_pp/2` for occupied and `+r_pp/2` for
 virtual orbitals (`r_pp = L_pp^T Q L_pp`, negative; both shrink the gap), and the solvent's screening of the
 electron-hole attraction (`-L^T Q L` on `(ab|ij)` in A and `(ib|aj)` in B), all at the response dielectric.
-Together they are the polarisation energy of the exciton's difference density. It is a diagonal-in-orbitals
+With `Z = 1` (the shifts are weighted by each orbital's `Z`, the direct term is not) they are the polarisation energy of the exciton's difference density. It is a diagonal-in-orbitals
 approximation (no off-diagonal self-energy, no frequency dependence of the solvent response, and the
 reference's ground-state reaction field is not subtracted from the orbital energies it already shifts).
 No BSE+PCM result is compared with another code; the local-field term is the one `run_tddft(solvent=)` has
@@ -1255,7 +1255,7 @@ see no solvent, so this is the exchange-like local-field part of a PCM response 
 every orbital of the window, `eps_qp += Z * Sigma_pol` with `Sigma_pol = -r_pp/2` for occupied and `+r_pp/2` for
 virtual orbitals (`r_pp = L_pp^T Q L_pp`, negative; both shrink the gap), and the solvent's screening of the
 electron-hole attraction (`-L^T Q L` on `(ab|ij)` in A and `(ib|aj)` in B), all at the response dielectric.
-Together they are the polarisation energy of the exciton's difference density. It is a diagonal-in-orbitals
+With `Z = 1` (the shifts are weighted by each orbital's `Z`, the direct term is not) they are the polarisation energy of the exciton's difference density. It is a diagonal-in-orbitals
 approximation (no off-diagonal self-energy, no frequency dependence of the solvent response, and the
 reference's ground-state reaction field is not subtracted from the orbital energies it already shifts).
 No BSE+PCM result is compared with another code; the local-field term is the one `run_tddft(solvent=)` has

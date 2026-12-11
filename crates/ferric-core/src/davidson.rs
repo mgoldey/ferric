@@ -157,10 +157,25 @@ fn splitmix_unit(seed: u64) -> f64 {
     (z >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
 }
 
+/// Columns of each subspace block (`B`, `A B`, ...) a solve for `n_roots`
+/// roots in `dim` dimensions allocates at most: the lower bound of the guess
+/// count (ties at the cut can add a few) and the subspace cap, sized by the
+/// same rules as [`davidson_tda`] and [`davidson_casida`] so a caller's memory
+/// charge cannot be smaller than the solver's workspace. `n_roots` is clamped
+/// to `dim` first, so a huge request cannot overflow.
+pub fn workspace_columns(settings: &DavidsonSettings, n_roots: usize, dim: usize) -> usize {
+    let n_roots = n_roots.min(dim);
+    let n_guess = n_roots
+        .saturating_mul(2)
+        .max(n_roots.saturating_add(8))
+        .min(dim);
+    resolve_space(settings, n_guess, n_roots, dim)
+}
+
 fn resolve_space(s: &DavidsonSettings, n_guess: usize, n_roots: usize, dim: usize) -> usize {
     s.max_space
-        .unwrap_or_else(|| (n_guess + 10 * n_roots).max(50))
-        .max(n_guess + n_roots)
+        .unwrap_or_else(|| n_guess.saturating_add(n_roots.saturating_mul(10)).max(50))
+        .max(n_guess.saturating_add(n_roots))
         .min(dim)
 }
 

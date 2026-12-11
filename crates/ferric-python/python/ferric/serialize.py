@@ -143,7 +143,11 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "BoysResult": _s("converged iterations"),
     "BseResult": _s(
-        "certificate eps_qp method nocc nvir omega oscillator_strength qp_suspect_mos",
+        (
+            "certificate eps_qp iterations method nocc nvir omega "
+            "oscillator_strength pcm_response_epsilon pcm_state_specific "
+            "qp_suspect_mos residuals solver"
+        ),
     ),
     "CasCiResult": _s(
         (

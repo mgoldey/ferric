@@ -649,6 +649,13 @@ fn run_bse(
     validate_solver(method, &opts.solver)?;
     if let Some(p) = &opts.pcm {
         p.check_reference(rhf.pcm.as_ref(), method.driver())?;
+        if !rhf.converged {
+            return Err(FerricError::General(format!(
+                "{}: the solvated reference SCF did not converge; a PCM response on its orbitals \
+                 would be meaningless",
+                method.driver()
+            )));
+        }
     }
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return Err(FerricError::General(format!(
@@ -724,11 +731,16 @@ fn run_bse(
     // Fail-fast on the dense matrices: the TDA matrix a_mat (:162, one n×n
     // f64 buffer), or for the full problem A, B and the Casida solve's
     // co-resident copies ([`FULL_DENSE_MATS`]).
-    // (+1: the dense PCM term is one more `n x n` matrix.)
+    // (+1: the dense PCM term is one more `n x n` matrix; the state-specific
+    // direct terms hold two more beside it, see below.)
     let n_mats = match method {
         BseMethod::Tda => 1,
         BseMethod::Full => FULL_DENSE_MATS,
-    } + usize::from(opts.pcm.is_some());
+    } + match opts.pcm.as_ref() {
+        None => 0,
+        Some(p) if p.state_specific => 3, // term, the direct contraction, A_direct
+        Some(_) => 1,
+    };
     if matches!(opts.solver, BseSolver::Dense) {
         check_bse_dense_alloc(method.label(), n, n_mats, pdep_cfg.memory_budget_bytes)?;
     }
@@ -761,8 +773,10 @@ fn run_bse(
     {
         let mut z_full = vec![1.0_f64; nmo];
         for (k, &mo) in gw.mo_indices.iter().enumerate() {
+            // Z = 0 (a clamped solve) gives no shift, as `Z * Sigma_pol` says;
+            // only a non-finite Z falls back to 1.
             let z = gw.z_factor[k];
-            if z.is_finite() && z > 0.0 {
+            if z.is_finite() && z >= 0.0 {
                 z_full[mo] = z;
             }
         }
@@ -974,13 +988,15 @@ fn run_bse(
     // 4c. The solvent's response term sits where c_J (ia|jb) does, in A and in B
     //     (c_J = 2 for singlets), as in the TDDFT kernel.
     if let Some(p) = &pcm_block {
-        let term = 2.0 * p.dense();
-        a_mat += &term;
-        if let Some(b) = b_mat.as_mut() {
-            *b += &term;
-        }
-        // State-specific: the solvent's screening of the electron-hole
-        // attraction (the self-energy half is already in `eps_qp_full`).
+        {
+            let term = 2.0 * p.dense();
+            a_mat += &term;
+            if let Some(b) = b_mat.as_mut() {
+                *b += &term;
+            }
+        } // `term` is dropped before the direct contraction below is formed.
+          // State-specific: the solvent's screening of the electron-hole
+          // attraction (the self-energy half is already in `eps_qp_full`).
         if let Some((a_dir, b_dir)) = p.dense_direct() {
             a_mat += &a_dir;
             if let (Some(b), Some(bd)) = (b_mat.as_mut(), b_dir) {
@@ -1169,12 +1185,12 @@ impl BseFactors {
 
 /// Bytes the matrix-free route holds: the sliced factors plus the Davidson
 /// subspace (a few `n × max_space` blocks).
-fn davidson_bytes(nq: usize, nocc: usize, nvir: usize, max_space: usize) -> usize {
+fn davidson_bytes(nq: usize, nocc: usize, nvir: usize, max_space: usize, blocks: usize) -> usize {
     let factors = nq.saturating_mul(nocc * nvir + nocc * nocc + nvir * nvir);
     let space = nocc
         .saturating_mul(nvir)
         .saturating_mul(max_space)
-        .saturating_mul(4);
+        .saturating_mul(blocks);
     factors.saturating_add(space).saturating_mul(8)
 }
 
@@ -1190,11 +1206,15 @@ fn bse_davidson(
     pcm: Option<&PcmBlock>,
 ) -> Result<ferric_core::davidson::DavidsonOutcome, FerricError> {
     let n = nocc * nvir;
-    let max_space = settings
-        .max_space
-        .unwrap_or_else(|| (8 * n_roots).max(24))
-        .min(n);
-    let bytes = davidson_bytes(b.shape()[0] + m.shape()[0], nocc, nvir, max_space);
+    // The subspace blocks as the core solver sizes them (its guess count floor
+    // and its cap), not as the request words them: `B`, `A B` (and `A-B` for
+    // the full problem) plus the Ritz vectors and residual correction.
+    let max_space = ferric_core::davidson::workspace_columns(settings, n_roots, n);
+    let blocks = match method {
+        BseMethod::Tda => 4,
+        BseMethod::Full => 7,
+    };
+    let bytes = davidson_bytes(b.shape()[0] + m.shape()[0], nocc, nvir, max_space, blocks);
     let label = format!(
         "{} matrix-free (nocc={nocc}, nvir={nvir}, {} RI factors + {} PDEP modes)",
         method.label(),

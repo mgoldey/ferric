@@ -8205,7 +8205,7 @@ def run_bse_tda(
     (``eps_qp += Z * Sigma_pol``, ``Sigma_pol = -r_pp/2`` occupied, ``+r_pp/2`` virtual,
     ``r_pp = L_pp^T Q L_pp``, both shrinking the gap) and the solvent's screening of the
     electron-hole attraction (``-L^T Q L`` on ``(ab|ij)`` in A and ``(ib|aj)`` in B), all at the
-    response dielectric. Together they are the polarisation energy of the exciton's difference
+    response dielectric. With ``Z = 1`` (the shifts are weighted by each orbital's ``Z``, the direct term is not) they are the polarisation energy of the exciton's difference
     density. It is a diagonal-in-orbitals approximation (no off-diagonal self-energy, no
     frequency dependence, the reference's ground-state reaction field is not subtracted) and is
     compared with no other code. Needs ``solvent=``. ``result.pcm_response_epsilon`` is the
@@ -8278,7 +8278,7 @@ def run_bse_full(
     (``eps_qp += Z * Sigma_pol``, ``Sigma_pol = -r_pp/2`` occupied, ``+r_pp/2`` virtual,
     ``r_pp = L_pp^T Q L_pp``, both shrinking the gap) and the solvent's screening of the
     electron-hole attraction (``-L^T Q L`` on ``(ab|ij)`` in A and ``(ib|aj)`` in B), all at the
-    response dielectric. Together they are the polarisation energy of the exciton's difference
+    response dielectric. With ``Z = 1`` (the shifts are weighted by each orbital's ``Z``, the direct term is not) they are the polarisation energy of the exciton's difference
     density. It is a diagonal-in-orbitals approximation (no off-diagonal self-energy, no
     frequency dependence, the reference's ground-state reaction field is not subtracted) and is
     compared with no other code. Needs ``solvent=``. ``result.pcm_response_epsilon`` is the

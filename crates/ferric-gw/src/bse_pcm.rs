@@ -27,7 +27,8 @@
 //!
 //! # State-specific (`BsePcm::state_specific`)
 //!
-//! Adds the two missing pieces, which together are the polarisation energy of
+//! Adds the two missing pieces, which together (with `Z = 1`; the driver weights
+//! each orbital's `Sigma_pol` by its `Z` and not the direct term) are the polarisation energy of
 //! the exciton's difference density `Δρ = ρ_a − ρ_i` in the response dielectric,
 //! `½ Δρᵀ (Lᵀ Q L) Δρ = ½ r_aa + ½ r_ii − L_aaᵀ Q L_ii`, with
 //! `r_pp = L_ppᵀ Q L_pp` (negative) and `L_pp[k] = <p|L^k|p>`:
@@ -103,12 +104,19 @@ impl BsePcm {
         self
     }
 
+    /// The checks of [`BsePcm::new`], again: the fields are public, so a caller
+    /// can assign a response dielectric above the static one after `new`.
+    pub(crate) fn validate(&self) -> Result<(), FerricError> {
+        Self::new(self.pcm.clone(), self.response_epsilon).map(|_| ())
+    }
+
     /// Refuse a reference SCF that was not converged in this model.
     pub(crate) fn check_reference(
         &self,
         reference: Option<&PcmConfig>,
         driver: &str,
     ) -> Result<(), FerricError> {
+        self.validate()?;
         match reference {
             Some(r) if r.same_model(&self.pcm) => Ok(()),
             Some(r) => Err(FerricError::General(format!(
@@ -160,7 +168,8 @@ fn state_specific_words(nt: usize, nocc: usize, nvir: usize, full: bool) -> usiz
     } else {
         0
     };
-    g.saturating_add(v).saturating_add(h)
+    let d = nt.saturating_mul(nocc + nvir); // the stored diagonals d_oo, d_vv
+    g.saturating_add(v).saturating_add(h).saturating_add(d)
 }
 
 impl PcmBlock {
@@ -214,6 +223,13 @@ impl PcmBlock {
             ferric_core::memory::resolve_budget_bytes(budget),
         )?;
         let reservation = pool::reserve_global(&label, resident.saturating_mul(8))?;
+        // The setup matrices (S, D, their inverse, the response matrix) and the
+        // raw `L_oo` are co-resident beside the planes until the block is built:
+        // charge them to the live pool too, and release them on return.
+        let _scratch = pool::reserve_global(
+            &format!("{label}: setup scratch"),
+            peak.saturating_sub(resident).saturating_mul(8),
+        )?;
         let resp_cfg = PcmConfig {
             epsilon: cfg.response_epsilon,
             ..cfg.pcm.clone()
@@ -537,26 +553,35 @@ mod tests {
         let n = w.nocc * w.nvir;
         let (a, b) = blk.dense_direct().expect("state-specific");
         let b = b.expect("full build has B");
-        let sym = |m: &Array2<f64>| (m - &m.t()).iter().fold(0.0_f64, |x, v| x.max(v.abs()));
-        assert!(
-            sym(&a) < 1e-12 && sym(&b) < 1e-12,
-            "{} {}",
-            sym(&a),
-            sym(&b)
-        );
+        // Element-wise, so a NaN fails (a `fold(max)` reduction skips it).
+        let close = |what: &str, x: &Array2<f64>, y: &Array2<f64>, tol: f64| {
+            assert_eq!(x.dim(), y.dim(), "{what}: shape");
+            for (u, v) in x.iter().zip(y.iter()) {
+                assert!((u - v).abs() < tol, "{what}: {u:e} vs {v:e}");
+            }
+        };
+        close("A symmetric", &a, &a.t().to_owned(), 1e-12);
+        close("B symmetric", &b, &b.t().to_owned(), 1e-12);
         let x = pseudo_vec(n, 0.4);
-        let da = (&blk.direct_a_apply(&x) - &a.dot(&x))
-            .iter()
-            .fold(0.0_f64, |m, v| m.max(v.abs()));
-        let db = (&blk.direct_b_apply(&x) - &b.dot(&x))
-            .iter()
-            .fold(0.0_f64, |m, v| m.max(v.abs()));
-        assert!(da < 1e-12, "A: matrix-free vs dense {da:e}");
-        assert!(db < 1e-12, "B: matrix-free vs dense {db:e}");
-        let dd = (&blk.direct_a_diagonal() - &a.diag())
-            .iter()
-            .fold(0.0_f64, |m, v| m.max(v.abs()));
-        assert!(dd < 1e-12, "diagonal vs dense diagonal {dd:e}");
+        let col = |v: Array1<f64>| v.insert_axis(ndarray::Axis(1));
+        close(
+            "A: matrix-free vs dense",
+            &col(blk.direct_a_apply(&x)),
+            &col(a.dot(&x)),
+            1e-12,
+        );
+        close(
+            "B: matrix-free vs dense",
+            &col(blk.direct_b_apply(&x)),
+            &col(b.dot(&x)),
+            1e-12,
+        );
+        close(
+            "diagonal vs dense diagonal",
+            &col(blk.direct_a_diagonal()),
+            &col(a.diag().to_owned()),
+            1e-12,
+        );
         // Not a vacuous pass: the terms are there.
         assert!(a.iter().any(|v| v.abs() > 1e-4) && b.iter().any(|v| v.abs() > 1e-4));
     }
