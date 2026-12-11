@@ -3,7 +3,10 @@
 Term (mu nu|lam sig) D_{nu sig} kept when bound * |D_{nu sig}| > t. Bounds:
   coulomb  Q^c_{mu nu} Q^c_{lam sig}                         (LinK's Schwarz)
   erfc-S   Q^e_{mu nu} Q^e_{lam sig}                         (Schwarz, erfc)
-  erfc-R   min(Q^e Q^e, Q^c Q^c erfc(w R_eff))               (distance-aware)
+  erfc-R   min(Q^e Q^e, Q^c Q^c erfc(w R_eff))               (distance-aware estimate)
+  CSB      min(Q Q, M_{mu lam} M_{nu sig}, M_{mu sig} M_{nu lam}), M = sqrt(max|(mu mu|lam lam)|)
+           (Thompson & Ochsenfeld 2017: RIGOROUS and distance-including), for both
+           the coulomb and the erfc kernel
 R_eff = max(0, |P_bra - P_ket| - x_bra - x_ket), P the product centre of the two
 shells' most diffuse primitives, x = sqrt(ln(1/eps)/p). erfc-R dropped no exact
 survivor on butane/hexane (sr_screen_exact.py).
@@ -46,6 +49,8 @@ def main():
     dsh = np.maximum.reduceat(np.maximum.reduceat(dm, off, axis=0), off, axis=1)
     qc = np.asarray(ints.schwarz("coulomb"))
     qe = np.asarray(ints.schwarz("erfc", w))
+    mc = np.asarray(ints.csb_m("coulomb"))
+    me = np.asarray(ints.csb_m("erfc", w))
     z, xyz = mol.atomic_numbers(), np.asarray(mol.coords_bohr())
     sat = np.asarray(ints.shell_atoms())
     amin = []
@@ -83,7 +88,7 @@ def main():
     rows = np.arange(ns)
     for label, pool in (("all", rows), ("bulk", rows[bulk_atoms[sat]])):
         pick = pool[:: max(1, len(pool) // args.sample)]
-        sc = sr = 0
+        sc = sr = scb = seb = 0
         for nu in pick:
             sig = np.nonzero(dsh[nu] * qbra[nu] * qbra > t)[0]
             if len(sig) == 0:
@@ -104,8 +109,19 @@ def main():
                 est = np.minimum(be[:, None] * ke[None, sl], bc[:, None] * kc[None, sl] * erfc(w * reff))
                 sc += int(np.count_nonzero(cpass))
                 sr += int(np.count_nonzero(est > t))
+                ll, ss, dd = ket_l[sl], ket_s[sl], dk[sl]
+                for m_, q_, b_, k_, tag in ((mc, bc, None, kc, "c"), (me, be, None, ke, "e")):
+                    mm = np.minimum(m_[mb][:, ll] * m_[nu, ss][None, :], m_[mb][:, ss] * m_[nu, ll][None, :])
+                    csb = np.minimum(q_[:, None] * k_[None, sl], mm * dd[None, :])
+                    n_ = int(np.count_nonzero(csb > t))
+                    if tag == "c":
+                        scb += n_
+                    else:
+                        seb += n_
         print(f"  {label}: sampled {len(pick)}/{len(pool)} shell rows  coulomb {sc:.3e} "
-              f"erfc-R {sr:.3e}  ratio {sr/max(sc,1):.3f}  ({time.perf_counter()-t0:.0f}s)", flush=True)
+              f"erfc-R {sr:.3e}  ratio {sr/max(sc,1):.3f} | CSB coulomb {scb:.3e} erfc {seb:.3e} "
+              f"erfc/coulomb-Schwarz {seb/max(sc,1):.3f} erfc/coulomb-CSB {seb/max(scb,1):.3f}  "
+              f"({time.perf_counter()-t0:.0f}s)", flush=True)
 
 
 if __name__ == "__main__":

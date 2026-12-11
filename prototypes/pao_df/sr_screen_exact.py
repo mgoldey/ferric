@@ -74,11 +74,23 @@ def main():
         qc = np.asarray(ints.schwarz("coulomb"))
         qe = np.asarray(ints.schwarz("erfc", w))
         amin, cen = shell_meta(mol, bas, ints)
+        mcs = {"coulomb": np.asarray(ints.csb_m("coulomb")), "erfc": np.asarray(ints.csb_m("erfc", w))}
+        qs = {"coulomb": qc, "erfc": qe}
+
+        def csb(nu, sig, op):
+            """(mu nu|lam sig) <= min(Q_mn Q_ls, M_ml M_ns, M_ms M_nl), over (mu, lam)."""
+            m_, q_ = mcs[op], qs[op]
+            mm = np.minimum(m_ * m_[nu, sig], np.outer(m_[:, sig], m_[nu, :]))
+            return np.minimum(np.outer(q_[:, nu], q_[:, sig]), mm)
         print(f"{path.split('/')[-1]}: {mol.natoms()} atoms nao={dm.shape[0]} shells={ns}", flush=True)
         t = args.thresh
         n_c = survivors(lambda nu, sig: np.outer(qc[:, nu], qc[:, sig]), dsh, t, ns)
         n_s = survivors(lambda nu, sig: np.outer(qe[:, nu], qe[:, sig]), dsh, t, ns)
         print(f"  Schwarz: coulomb {n_c:.3e}  erfc {n_s:.3e}  ratio {n_s/n_c:.3f}", flush=True)
+        n_cb = survivors(lambda nu, sig: csb(nu, sig, "coulomb"), dsh, t, ns)
+        n_eb = survivors(lambda nu, sig: csb(nu, sig, "erfc"), dsh, t, ns)
+        print(f"  CSB: coulomb {n_cb:.3e}  erfc {n_eb:.3e}  erfc/coulomb-Schwarz {n_eb/n_c:.3f}  "
+              f"erfc/coulomb-CSB {n_eb/n_cb:.3f}", flush=True)
         for eps in args.eps:
             pc, ext = pair_geom(amin, cen, eps)
 
@@ -106,6 +118,9 @@ def main():
                 del g
                 n_x = survivors(lambda nu, sig: mx[:, nu, :, sig], dsh, t, ns)
                 print(f"  exact {op}: {n_x:.3e} ({time.perf_counter()-tt:.0f}s)", flush=True)
+                worst = max(float((mx[:, nu, :, sig] / np.maximum(csb(nu, sig, op), 1e-300)).max())
+                            for nu in range(ns) for sig in range(ns))
+                print(f"    CSB {op}: max |exact|/bound over all quartets {worst:.6f} (<= 1 = rigorous)", flush=True)
                 if op == "erfc":
                     for eps, est in args._est.items():
                         bad = 0

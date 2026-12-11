@@ -1064,3 +1064,44 @@ survivors / Coulomb survivors:
 - The Schwarz-only bound never helps (0.93-0.97): any gain needs the distance-aware
   bound inside the K build. erfc-R is an estimate validated (no exact survivor
   dropped) only on butane/hexane; at large size it is not checked against exact.
+
+### Rigorous distance bound: CSB (Thompson & Ochsenfeld 2017), counted and timed
+
+ferric already had CSB, `|(mu nu|lam sig)| <= min(Q Q, M_ml M_ns, M_ms M_nl)` with
+`M = sqrt(max|(mu mu|lam lam)|)`, in its Rust screening (`[scf] screening = "csb"`).
+PR #786 exposes it to Python: `AoIntegrals.csb_m()` and `AoIntegrals.jk(...,
+screening="csb")`. `sr_screen_exact.py` checks the bound against exact quartets
+(butane, hexane: max |exact|/bound = 1.000000 for coulomb and erfc, never above).
+
+Survivor ratio, erfc / coulomb, bulk shells (`sr_screen_sparse.py`; CSB on both):
+
+| System | Atoms | erfc-R estimate | CSB (rigorous) |
+|---|---|---|---|
+| C40 | 122 | 0.418 | 0.455 |
+| C64 | 194 | 0.362 | 0.405 |
+| C96 | 290 | 0.345 | 0.379 |
+| water 3x3x3 | 81 | 0.750 | 0.923 |
+| water 4x4x4 | 192 | 0.559 | 0.766 |
+
+Direct J/K build time, `csb_k_time.py` (def2-SVP, omega 0.42 1/A, t 1e-10; noisy,
+shared 4-core box):
+
+| System | coulomb Schwarz | erfc Schwarz | erfc CSB | CSB speedup | erfc-CSB / coulomb |
+|---|---|---|---|---|---|
+| C40 | 62.0 s | 70.7 s | 41.6 s | 1.70x | 0.67 |
+| C64 | 176.4 s | 185.6 s | 122.3 s | 1.52x | 0.69 |
+| water 4x4x4 | 189.7 s | 195.8 s | 185.4 s | 1.06x | 0.98 |
+
+max |K_csb - K_schwarz| <= 5.2e-11 everywhere. CSB on Coulomb drops nothing and costs
+~8%.
+
+- 1D: CSB is ~10% looser than the estimate and still reaches 0.38.
+- 3D: CSB is much looser (0.77 vs 0.56 at 192 atoms): its M M term uses the diagonal
+  (mu mu|lam lam) and ignores how weakly each pair overlaps, which in a 3D cluster is
+  most pairs. A tighter rigorous 3D bound needs per-pair overlap (e.g. Gaussian
+  envelopes of each charge distribution).
+- Time tracks counts less well as N grows (C64: count 0.40, time 0.69): the direct
+  loop visits every (s3 <= s1, s4) candidate per bra pair and only skips the
+  integral, so the O(N^4) candidate walk is not removed. The time also includes SR J.
+  Realizing the count needs a LinK-style sorted ket list per bra that breaks early on
+  the CSB bound.
