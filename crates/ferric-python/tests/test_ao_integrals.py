@@ -335,6 +335,44 @@ def test_operator_kwargs_are_strict(kwargs, match):
         ints.jk(np.zeros((ints.nao, ints.nao)), **kwargs)
 
 
+WATER_PAIR = """6
+
+O 0.0 0.0 0.0
+H 0.0 0.757 0.587
+H 0.0 -0.757 0.587
+O 0.0 0.0 9.0
+H 0.0 0.757 9.587
+H 0.0 -0.757 9.587
+"""
+
+
+@pytest.mark.parametrize("operator,omega", [("coulomb", None), ("erfc", 0.4)])
+def test_jk_csb_screening_agrees_with_the_dense_contraction(operator, omega):
+    """`jk(screening="csb")` drops quartets by a rigorous bound, so on two
+    waters 9 A apart its J/K match the dense contraction to the threshold."""
+    mol = ferric.Molecule.from_xyz_string(WATER_PAIR)
+    bs = ferric.BasisSet.bundled("def2-svp")
+    ints = ferric.AoIntegrals(mol, bs)
+    d = ferric.run_rhf(mol, bs).density()
+    g = ints.eri(operator=operator, omega=omega)
+    j_ref = np.einsum("pqrs,rs->pq", g, d)
+    k_ref = np.einsum("prqs,rs->pq", g, d)
+    j, k = ints.jk(d, operator, omega, 1e-12, screening="csb")
+    np.testing.assert_allclose(j, j_ref, atol=1e-9)
+    np.testing.assert_allclose(k, k_ref, atol=1e-9)
+
+
+def test_jk_screening_refusals():
+    _, _, ints = _water("def2-svp")
+    d = np.eye(ints.nao)
+    with pytest.raises(ferric.InputError, match="unknown screening"):
+        ints.jk(d, screening="qqr")
+    with pytest.raises(ferric.InputError, match="single symmetric"):
+        ints.jk(np.stack([d, d]), screening="csb")
+    with pytest.raises(RuntimeError, match="csb"):
+        ints.jk(d, "erfc", 0.4, screening="csam")
+
+
 def test_jk_rejects_bad_densities():
     _, _, ints = _water("sto-3g")
     n = ints.nao

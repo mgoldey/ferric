@@ -1046,7 +1046,14 @@ impl PyAoIntegrals {
     /// multi-density build, which screens each density scaled to
     /// `max|D| ~ 1` (so `jk(s·D) = s·jk(D)`) — the two agree to the
     /// screening error (`blocks/jk_general.rs`).
-    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1))]
+    ///
+    /// `screening` is the `[scf] screening` knob of the SCF: `"schwarz"`
+    /// (default, Q·Q), `"csb"` (Thompson & Ochsenfeld's rigorous,
+    /// distance-including `min(Q Q, M M, M M)`, see `csb_m()`; valid for erfc)
+    /// or `"csam"` (an estimate, refused for erfc). Only the single symmetric
+    /// density build takes a non-default value.
+    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1, screening="schwarz"))]
+    #[allow(clippy::too_many_arguments)]
     fn jk<'py>(
         &self,
         py: Python<'py>,
@@ -1055,17 +1062,29 @@ impl PyAoIntegrals {
         omega: Option<f64>,
         thresh: f64,
         hermi: i64,
+        screening: &str,
     ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<f64>>)> {
         let op = parse_operator(operator, omega)?;
         let hermi = Hermi::parse(hermi)?;
+        let kind = ferric_scf::screening::ScreeningKind::parse_config_str(screening)
+            .map_err(crate::errors::input_err)?;
         let n = self.prep.nbasis();
         let ds = checked_densities(density, n, hermi)?;
         let prep = &self.prep;
         let stacked = ds.stacked;
+        if kind != ferric_scf::screening::ScreeningKind::Schwarz
+            && (stacked || hermi != Hermi::Symmetric)
+        {
+            return Err(crate::errors::input_err(format!(
+                "screening={screening:?} is supported only for a single symmetric density \
+                 (hermi=1, shape (nao, nao)); the multi-density build screens with Schwarz"
+            )));
+        }
         let mats = ds.mats;
         let (js, ks) = py.allow_threads(|| -> PyResult<(Vec<Array2<f64>>, Vec<Array2<f64>>)> {
             if !stacked && hermi == Hermi::Symmetric {
-                let bounds = SchwarzBounds::compute(op, prep).map_err(make_err)?;
+                let bounds =
+                    SchwarzBounds::compute_for_screening(op, prep, kind).map_err(make_err)?;
                 let mut j = Array2::<f64>::zeros((n, n));
                 let mut k = Array2::<f64>::zeros((n, n));
                 ferric_scf::rhf::build_jk(
@@ -1082,10 +1101,11 @@ impl PyAoIntegrals {
             }
             ao_jk_multi(op, prep, thresh, &mats, hermi)
         })?;
-        self.log.note(
-            self.op_use("jk", operator, omega, None)
-                .with_approximation("screening", format!("Schwarz threshold {thresh:e} (jk)")),
-        );
+        self.log
+            .note(self.op_use("jk", operator, omega, None).with_approximation(
+                "screening",
+                format!("{screening} threshold {thresh:e} (jk)"),
+            ));
         Ok((shaped(py, js, n, stacked), shaped(py, ks, n, stacked)))
     }
     /// MO-basis ERIs (pq|rs) = Σ C1_μp C2_νq C3_λr C4_σs (μν|λσ), shape

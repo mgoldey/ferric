@@ -782,11 +782,14 @@ class AoIntegrals:
         thresh: float = 1e-12,
         *,
         hermi: Literal[0, 1, 2] = 1,
+        screening: Literal["schwarz", "csb", "csam"] = "schwarz",
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """(J, K) of an AO density, (nao, nao) or a (k, nao, nao) stack (built
         in one integral pass; J, K take the same shape). hermi (PySCF's): 1
         symmetric, checked; 0 any real D (J of (D + D^T)/2, K general, e.g. a
-        transition density); 2 antisymmetric, checked (J = 0, K antisymmetric)."""
+        transition density); 2 antisymmetric, checked (J = 0, K antisymmetric).
+        screening: the SCF's `[scf] screening` bound, "csb" the rigorous
+        distance-including one (see csb_m), single symmetric density only."""
         ...
     def ao2mo(
         self,
