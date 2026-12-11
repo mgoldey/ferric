@@ -586,6 +586,7 @@ throughout; AOs are in ferric's shell order (`shell_offsets()`).
 | `df_jk(aux)` | a `DfJk` holding the RI-J/RI-K fit, reused for every `.jk(D)` |
 | `split_ri_j(aux)` | a `SplitRiJ`: RI-J only, `.j(D)` with no stored 3-index tensor (integrals recomputed per build) |
 | `eri()` | dense (μν\|λσ), chemists' order, refused above `max_gb` (default 2 GiB) |
+| `schwarz()`, `csb_m()`, `csam_x()` | shell-pair screening tables (nshell, nshell): Schwarz `Q`; CSB `M = sqrt(max\|(μμ\|νν)\|)`, with which `min(Q_ij Q_kl, M_ik M_jl, M_il M_jk)` rigorously bounds every \|(μν\|λσ)\| in (ij\|kl) and falls with the bra-ket distance (Thompson & Ochsenfeld 2017; valid for erfc); CSAM `X`, an estimate, not a bound, refused for erfc |
 | `eri3(aux)`, `eri2(aux)` | raw (P\|μν) as (naux, nao, nao) and the metric (P\|Q) |
 | `df_mo(aux, C1, C2)` | fitted B^P_pq, (naux, k1, k2), with (pq\|rs) ≈ Σ_P B^P_pq B^P_rs (the RI-MP2 fit) |
 | `df_mo_domain(aux, C1, C2, aux_atoms)` | the same fit with only the auxiliary functions on the listed atoms (a local fitting domain) |

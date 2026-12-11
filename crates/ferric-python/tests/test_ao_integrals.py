@@ -235,6 +235,31 @@ def test_csam_x_refuses_erfc_and_names_csb():
         ints.csam_x(operator="erfc", omega=0.4)
 
 
+@pytest.mark.parametrize(
+    "operator,omega", [("coulomb", None), ("erfc", 0.4), ("erf", 0.4)]
+)
+def test_csb_m_matches_its_definition_and_bounds_every_integral(operator, omega):
+    """`csb_m()` is sqrt(max |(μμ|νν)|) over each shell pair, and with
+    `schwarz()` of the same operator, min(Q Q, M M, M M) bounds every
+    |(μν|λσ)| of the dense `eri()` (Thompson & Ochsenfeld 2017, Eq. 8)."""
+    _, _, ints = _water("def2-svp")
+    sh = _ao_shell(ints)
+    nsh = sh[-1] + 1
+    m = ints.csb_m(operator=operator, omega=omega)
+    assert m.shape == (nsh, nsh)
+    np.testing.assert_array_equal(m, m.T)
+    g = ints.eri(operator=operator, omega=omega)
+    want = np.sqrt(_shell_reduce(np.maximum, np.abs(np.einsum("aabb->ab", g)), sh, 0.0))
+    np.testing.assert_allclose(m, want, rtol=1e-10, atol=1e-14)
+    q = ints.schwarz(operator=operator, omega=omega)
+    a, b = sh[:, None, None, None], sh[None, :, None, None]
+    c, d = sh[None, None, :, None], sh[None, None, None, :]
+    bound = np.minimum(
+        q[a, b] * q[c, d], np.minimum(m[a, c] * m[b, d], m[a, d] * m[b, c])
+    )
+    assert np.all(np.abs(g) <= bound * (1 + 1e-10) + 1e-14)
+
+
 def test_dipole_shifts_by_origin_times_overlap():
     _, _, ints = _water("cc-pvdz")
     origin = (0.3, -1.1, 2.0)
@@ -310,6 +335,44 @@ def test_operator_kwargs_are_strict(kwargs, match):
         ints.eri(**kwargs)
     with pytest.raises(ValueError, match=match):
         ints.jk(np.zeros((ints.nao, ints.nao)), **kwargs)
+
+
+WATER_PAIR = """6
+
+O 0.0 0.0 0.0
+H 0.0 0.757 0.587
+H 0.0 -0.757 0.587
+O 0.0 0.0 9.0
+H 0.0 0.757 9.587
+H 0.0 -0.757 9.587
+"""
+
+
+@pytest.mark.parametrize("operator,omega", [("coulomb", None), ("erfc", 0.4)])
+def test_jk_csb_screening_agrees_with_the_dense_contraction(operator, omega):
+    """`jk(screening="csb")` drops quartets by a rigorous bound, so on two
+    waters 9 A apart its J/K match the dense contraction to the threshold."""
+    mol = ferric.Molecule.from_xyz_string(WATER_PAIR)
+    bs = ferric.BasisSet.bundled("def2-svp")
+    ints = ferric.AoIntegrals(mol, bs)
+    d = ferric.run_rhf(mol, bs).density()
+    g = ints.eri(operator=operator, omega=omega)
+    j_ref = np.einsum("pqrs,rs->pq", g, d)
+    k_ref = np.einsum("prqs,rs->pq", g, d)
+    j, k = ints.jk(d, operator, omega, 1e-12, screening="csb")
+    np.testing.assert_allclose(j, j_ref, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(k, k_ref, rtol=0, atol=1e-9)
+
+
+def test_jk_screening_refusals():
+    _, _, ints = _water("def2-svp")
+    d = np.eye(ints.nao)
+    with pytest.raises(ferric.InputError, match="unknown screening"):
+        ints.jk(d, screening="qqr")
+    with pytest.raises(ferric.InputError, match="single symmetric"):
+        ints.jk(np.stack([d, d]), screening="csb")
+    with pytest.raises(RuntimeError, match="csb"):
+        ints.jk(d, "erfc", 0.4, screening="csam")
 
 
 def test_jk_rejects_bad_densities():
