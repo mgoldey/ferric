@@ -488,8 +488,13 @@ fn jk_digest_value(config: Option<crate::quartet_scatter::JkDigest>) -> String {
 /// Fields a file written before they existed lacks, with the value that file
 /// was computed under: the comparison reads the absent field as that value.
 /// `jk_digest`: every earlier build ran the 8-fold scatter, `legacy`;
-/// `gc_kernel`: every earlier build ran libint throughout, `off`.
-const ABSENT_IN_OLDER_FILES: [(&str, &str); 2] = [("jk_digest", "legacy"), ("gc_kernel", "off")];
+/// `gc_kernel`: every earlier build ran libint throughout, `off`;
+/// `rsh_sr_exchange`: every earlier build fitted both bands, `Fitted`.
+const ABSENT_IN_OLDER_FILES: [(&str, &str); 3] = [
+    ("jk_digest", "legacy"),
+    ("gc_kernel", "off"),
+    ("rsh_sr_exchange", "Fitted"),
+];
 
 /// Environment switches an SCF reads directly, with raw values compared. None has
 /// a measured effect on the answer here, so they are in on suspicion: a false

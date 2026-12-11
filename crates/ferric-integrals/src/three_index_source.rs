@@ -1107,14 +1107,15 @@ fn check_spill_disk_for(
 /// exact four-centre K, which builds no three-index tensor for exchange;
 /// `k_builder` only takes effect once RI-K is off. `needed` is the size of
 /// the dressed band being spilled (this rank's band under MPI). A
-/// range-separated functional has no exact-K route, so the remedy is scoped
-/// to ω = 0.
+/// range-separated functional keeps its long-range band fitted on every
+/// route; `rsh_sr_exchange = "link"` drops only the short-range tensor.
 fn exact_k_remedy(needed: u64) -> String {
     format!(
         " If exchange is density-fitted for HF or a global hybrid (RI-K, the default for \
          hybrid functionals), df_k_aux = \"\" selects exact four-centre K, which does not \
          build RI-K's tensor (the {:.2} GB being spilled; k_builder has no effect while RI-K \
-         is active, and range-separated functionals have no exact-K route).",
+         is active). A range-separated functional always fits its long-range band; \
+         rsh_sr_exchange = \"link\" builds the short-range band exactly and drops its tensor.",
         needed as f64 / 1e9,
     )
 }
@@ -3832,7 +3833,10 @@ mod tests {
                 .to_string()
         };
         assert_no_exact_k_remedy(&refuse(SpillKind::Raw));
-        assert_names_exact_k_remedy(&refuse(SpillKind::RiKDressed), "100.00 GB");
+        let rik = refuse(SpillKind::RiKDressed);
+        assert_names_exact_k_remedy(&rik, "100.00 GB");
+        // Range-separated functionals: the short-range band is the lever.
+        assert!(rik.contains("rsh_sr_exchange = \"link\""), "{rik}");
         // jk_storage = "direct" recomputes the raw tensor only; the RI-K band
         // spills regardless, so its refusal must not offer it.
         assert!(refuse(SpillKind::Raw).contains("jk_storage = \"direct\""));

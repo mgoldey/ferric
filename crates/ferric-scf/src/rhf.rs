@@ -3141,13 +3141,14 @@ impl<'a> RhfJk<'a> {
                 .as_ref()
                 .expect("dfk_lr built when omega>0")
                 .borrow_mut();
-            crate::fock_assembly::subtract_rsh_exchange_sr_exact(
+            self.total_quartets += crate::fock_assembly::subtract_rsh_exchange_sr_exact(
                 crate::fock_assembly::ExactSr {
                     ctx: inp.ctx,
                     prep: inp.prep,
                     bounds: sr_bounds,
                     omega: k_mix.omega,
                     thresh: inp.config.integral_thresh,
+                    budget: inp.env.ooc_budget,
                 },
                 &mut dfk_lr,
                 (&st.d, st.d_occ.as_ref(), 2.0),

@@ -835,3 +835,19 @@ fn roks_exact_gradient_matches_fd_on_a_coupled_radical() {
         2e-6,
     );
 }
+
+/// The KS Z-vector response builds both exchange bands exactly, so it
+/// refuses the mixed exact-SR / fitted-LR route instead of relaxing against
+/// a different Hessian than the SCF's.
+#[test]
+fn zvector_refuses_exact_sr() {
+    let mut cfg = base_cfg().with_xc("HYB_GGA_XC_WB97X");
+    assert!(ferric_scf::zvector_ks::unsupported_reason(&cfg).is_none());
+    cfg.rsh_sr_exchange = ferric_scf::RshSrExchange::Link;
+    let why = ferric_scf::zvector_ks::unsupported_reason(&cfg).expect("refused");
+    assert!(why.contains("rsh_sr_exchange"), "{why}");
+    // No effect (and no refusal) without a range-separated functional.
+    let mut b3 = base_cfg().with_xc("B3LYP");
+    b3.rsh_sr_exchange = ferric_scf::RshSrExchange::Link;
+    assert!(ferric_scf::zvector_ks::unsupported_reason(&b3).is_none());
+}

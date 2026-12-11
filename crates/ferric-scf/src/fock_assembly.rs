@@ -1521,14 +1521,20 @@ pub(crate) struct ExactSr<'r> {
     pub bounds: &'r crate::screening::SchwarzBounds,
     pub omega: f64,
     pub thresh: f64,
+    /// The resolved memory budget, which sizes LinK's reduction band.
+    pub budget: usize,
 }
 
-/// K[erfc(ω)] of a symmetric density, exactly, from LinK.
+/// K[erfc(ω)] of a symmetric density, exactly, from LinK, and the number of
+/// shell quartets it computed.
 ///
 /// LinK's significant-pair list is judged without the density, which holds
 /// only for `max|D| <= 1`, so the build runs on `D / s` at `thresh / s` and is
 /// scaled back (`s = max(1, max|D|)`; a total RHF density reaches ~2).
-pub(crate) fn exact_sr_k(sr: &ExactSr<'_>, d: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
+pub(crate) fn exact_sr_k(
+    sr: &ExactSr<'_>,
+    d: &Array2<f64>,
+) -> Result<(Array2<f64>, usize), FerricError> {
     use crate::fock::KBuilder;
     let s = d.iter().fold(1.0_f64, |m, x| m.max(x.abs()));
     let bound = crate::screening::LinkBound::SchwarzRef(sr.bounds);
@@ -1538,26 +1544,27 @@ pub(crate) fn exact_sr_k(sr: &ExactSr<'_>, d: &Array2<f64>) -> Result<Array2<f64
         &bound,
         Operator::erfc(sr.omega),
         sr.thresh / s,
-        usize::MAX,
+        sr.budget,
     );
     let mut k = Array2::<f64>::zeros(d.raw_dim());
-    link.build(&(d / s), &mut k)?;
+    let quartets = link.build(&(d / s), &mut k)?;
     k *= s;
-    Ok(k)
+    Ok((k, quartets))
 }
 
 /// [`subtract_rsh_exchange`] with the short-range part built exactly
 /// ([`exact_sr_k`], from the density) and only the long-range part fitted
 /// (`dfk_lr`, from the occupied orbitals when given, as there).
 /// `(d, c_occ, occ_factor)` and `(c_sr, c_lr, scale)` mean what they do there.
+/// Returns the shell quartets the short-range build computed.
 pub(crate) fn subtract_rsh_exchange_sr_exact(
     sr: ExactSr<'_>,
     dfk_lr: &mut DfK,
     (d, c_occ, occ_factor): (&Array2<f64>, Option<&Array2<f64>>, f64),
     f: &mut Array2<f64>,
     (c_sr, c_lr, scale): (f64, f64, f64),
-) -> Result<(), FerricError> {
-    let k_sr = exact_sr_k(&sr, d)?;
+) -> Result<usize, FerricError> {
+    let (k_sr, quartets) = exact_sr_k(&sr, d)?;
     f.scaled_add(-scale * c_sr, &k_sr);
     let mut k_lr = Array2::<f64>::zeros(d.raw_dim());
     let lr_scale = if let Some(c) = c_occ {
@@ -1568,7 +1575,7 @@ pub(crate) fn subtract_rsh_exchange_sr_exact(
         scale
     };
     f.scaled_add(-lr_scale * c_lr, &k_lr);
-    Ok(())
+    Ok(quartets)
 }
 
 /// `c_occ`: when `Some`, the BARE occupied MO coefficients with
