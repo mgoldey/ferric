@@ -833,6 +833,7 @@ fn run_bse(
     // orbitals (see `PcmBlock::coupled_wsolv`).
     if std::env::var_os("FERRIC_BSE_COUPLED_SCREENING_DIAG").is_some() {
         if let Some(blk) = pcm_block.as_ref().filter(|b| b.is_state_specific()) {
+            blk.report_static_cohsex();
             let b = &mob.b_full;
             let naux = b.shape()[0];
             let words = naux * (nocc * nvir + nocc + nvir) + nocc * nvir;

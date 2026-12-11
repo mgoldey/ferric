@@ -61,6 +61,24 @@ use rayon::prelude::*;
 /// (`ferric_tddft::pcm::PCM_SETUP_MATRICES`).
 const PCM_SETUP_MATRICES: usize = 8;
 
+/// How many frontier orbitals per side the COHSEX diagnostic reports.
+const FRONTIER: usize = 3;
+
+/// The static COHSEX direct self-energy of one frontier orbital `p`, in Ha:
+/// `psex = -Σ_i^occ r_pi`, `pcoh = ½ Σ_n^all r_pn` with
+/// `r_pn = L_pn^T Q L_pn` (negative), the sums over the window's orbitals;
+/// `diagonal` is the `n = p` approximation the BSE uses (`-r_pp/2` for an
+/// occupied `p`, `+r_pp/2` for a virtual one).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CohsexRow {
+    /// Index into the window's occupied (or virtual) orbitals.
+    pub index: usize,
+    pub occupied: bool,
+    pub diagonal: f64,
+    pub psex: f64,
+    pub pcoh: f64,
+}
+
 /// The solvent of a BSE run: the ground-state model its reference SCF was
 /// converged with, and the dielectric of the response term.
 #[derive(Debug, Clone)]
@@ -161,6 +179,11 @@ struct StateSpecific {
     d_oo: Array2<f64>,
     /// `L_pp` for the virtuals, `(n_tess, nvir)`.
     d_vv: Array2<f64>,
+    /// The raw `L_oo` columns of the last [`FRONTIER`] occupied orbitals `p`
+    /// (all `i`), `(n_tess, n_front * nocc)`, column `k * nocc + i` for
+    /// `p = front_first + k`: what the static COHSEX sums of the frontier read.
+    l_oo_front: Array2<f64>,
+    front_first: usize,
     nocc: usize,
     nvir: usize,
 }
@@ -268,6 +291,10 @@ impl PcmBlock {
         let l = out.pop().expect("three blocks");
         let d_oo = diagonal_columns(&l_oo, nocc);
         let d_vv = diagonal_columns(&l_vv, nvir);
+        let front_first = nocc.saturating_sub(FRONTIER);
+        let l_oo_front = l_oo
+            .slice(s![.., front_first * nocc..nocc * nocc])
+            .to_owned();
         let g_oo = q.dot(&l_oo);
         drop(l_oo);
         let h_ov = full.then(|| q.dot(&l));
@@ -281,6 +308,8 @@ impl PcmBlock {
                     h_ov,
                     d_oo,
                     d_vv,
+                    l_oo_front,
+                    front_first,
                     nocc,
                     nvir,
                 }),
@@ -512,6 +541,86 @@ impl PcmBlock {
         Ok(())
     }
 
+    /// `r_n = L_n^T Q L_n` for each column `n` of `l`.
+    fn quad_forms(&self, l: &Array2<f64>) -> Array1<f64> {
+        let ql = self.q.dot(l);
+        Array1::from_iter((0..l.ncols()).map(|n| l.column(n).dot(&ql.column(n))))
+    }
+
+    /// The full static COHSEX direct sums of the frontier orbitals (see
+    /// [`CohsexRow`]), over every occupied and virtual orbital of the window.
+    /// `None` without the state-specific planes.
+    pub(crate) fn static_cohsex_sums(&self) -> Option<Vec<CohsexRow>> {
+        let ss = self.ss.as_ref()?;
+        let (no, nv) = (ss.nocc, ss.nvir);
+        let mut rows = Vec::new();
+        // Occupied p: r_pi from the raw L_oo columns and G = Q L_oo, r_pa from L_ov.
+        for p in ss.front_first..no {
+            let k = p - ss.front_first;
+            let r_oo: Vec<f64> = (0..no)
+                .map(|i| {
+                    ss.l_oo_front
+                        .column(k * no + i)
+                        .dot(&ss.g_oo.column(p * no + i))
+                })
+                .collect();
+            let l_pv =
+                Array2::from_shape_fn((self.l.nrows(), nv), |(t, a)| self.l[[t, p * nv + a]]);
+            let r_ov = self.quad_forms(&l_pv);
+            let sum_oo: f64 = r_oo.iter().sum();
+            let sum_ov: f64 = r_ov.iter().sum();
+            rows.push(CohsexRow {
+                index: p,
+                occupied: true,
+                diagonal: -0.5 * r_oo[p],
+                psex: -sum_oo,
+                pcoh: 0.5 * (sum_oo + sum_ov),
+            });
+        }
+        // Virtual p: r_pb from L_vv, r_pi from the L_ov columns of the pair (i, p).
+        for p in 0..nv.min(FRONTIER) {
+            let l_pb =
+                Array2::from_shape_fn((self.l.nrows(), nv), |(t, b)| ss.l_vv[[t, p * nv + b]]);
+            let r_vv = self.quad_forms(&l_pb);
+            let l_ip =
+                Array2::from_shape_fn((self.l.nrows(), no), |(t, i)| self.l[[t, i * nv + p]]);
+            let r_ov = self.quad_forms(&l_ip);
+            let sum_vv: f64 = r_vv.iter().sum();
+            let sum_ov: f64 = r_ov.iter().sum();
+            rows.push(CohsexRow {
+                index: p,
+                occupied: false,
+                diagonal: 0.5 * r_vv[p],
+                psex: -sum_ov,
+                pcoh: 0.5 * (sum_ov + sum_vv),
+            });
+        }
+        Some(rows)
+    }
+
+    /// Print the full static COHSEX direct sums of the frontier orbitals next
+    /// to the diagonal approximation (a diagnostic).
+    pub(crate) fn report_static_cohsex(&self) {
+        let Some(rows) = self.static_cohsex_sums() else {
+            return;
+        };
+        let ev = 27.211_386_245_988;
+        for r in rows {
+            let full = r.psex + r.pcoh;
+            eprintln!(
+                "ferric BSE PCM static COHSEX, {} {:>3}: diagonal {:+.3} eV, full {:+.3} eV \
+                 (PSEX {:+.3}, PCOH {:+.3}), PSEX/PCOH {:.3}",
+                if r.occupied { "occupied" } else { "virtual " },
+                r.index,
+                r.diagonal * ev,
+                full * ev,
+                r.psex * ev,
+                r.pcoh * ev,
+                r.psex / r.pcoh
+            );
+        }
+    }
+
     /// `L^T Q_sym L x` for one `(ia)` vector.
     pub(crate) fn apply(&self, x: &Array1<f64>) -> Array1<f64> {
         let w = self.q.dot(&self.l.dot(x));
@@ -677,6 +786,78 @@ mod tests {
 
     fn pseudo_vec(n: usize, seed: f64) -> Array1<f64> {
         Array1::from_shape_fn(n, |i| ((i as f64 * 0.83 + seed).sin() * 0.7).tanh())
+    }
+
+    /// Catches: the static COHSEX sums of the frontier orbitals reading the
+    /// wrong pair columns (an `(i, a)` vs `(a, i)` slip, a stale `L_oo`
+    /// slice), the diagonal not being the `n = p` term of the full sum, and
+    /// a sum that drops an orbital. Reference: every `r_pn` rebuilt from an
+    /// independent AO sweep of the full MO set.
+    #[test]
+    fn static_cohsex_sums_match_an_independent_rebuild() {
+        let pcm = PcmConfig::for_solvent("water")
+            .unwrap()
+            .with_lebedev_order(26)
+            .unwrap();
+        let w = water_scf(&pcm);
+        let cfg = BsePcm::new(pcm.clone(), 1.776)
+            .unwrap()
+            .with_state_specific(true);
+        let blk = block(&w, &cfg, false);
+        let (s_occ, s_vir) = blk.polarisation_self_energy().expect("state-specific");
+        let rows = blk.static_cohsex_sums().expect("state-specific");
+        let resp = PcmConfig {
+            epsilon: 1.776,
+            ..pcm
+        };
+        let tess = ferric_pcm::build_cavity(&w.mol, &resp.cavity_config()).unwrap();
+        let ctx = PcmContext::from_tesserae(tess, &resp).unwrap();
+        let q = ctx.response_matrix().unwrap();
+        let nmo = w.nocc + w.nvir;
+        let mut n_occ_rows = 0;
+        for row in &rows {
+            let p = if row.occupied {
+                row.index
+            } else {
+                w.nocc + row.index
+            };
+            let cp = w.mos.slice(s![.., p..p + 1]);
+            // columns: (p, n) for every MO n.
+            let l = tessera_mo_potentials(ctx.probe(), &w.obs, ctx.tesserae(), cp, w.mos.view())
+                .unwrap();
+            let r: Vec<f64> = (0..nmo)
+                .map(|n| l.column(n).dot(&q.dot(&l.column(n))))
+                .collect();
+            let sum_occ: f64 = r[..w.nocc].iter().sum();
+            let sum_all: f64 = r.iter().sum();
+            assert!(
+                (row.psex + sum_occ).abs() < 1e-12,
+                "PSEX {:e} vs {:e}",
+                row.psex,
+                -sum_occ
+            );
+            assert!(
+                (row.pcoh - 0.5 * sum_all).abs() < 1e-12,
+                "PCOH {:e} vs {:e}",
+                row.pcoh,
+                0.5 * sum_all
+            );
+            let want_diag = if row.occupied {
+                s_occ[row.index]
+            } else {
+                s_vir[row.index]
+            };
+            assert!(
+                (row.diagonal - want_diag).abs() < 1e-12,
+                "diagonal {:e} vs polarisation self-energy {:e}",
+                row.diagonal,
+                want_diag
+            );
+            assert!(sum_all < 0.0, "every r_pn is negative: {sum_all:e}");
+            n_occ_rows += usize::from(row.occupied);
+        }
+        assert_eq!(n_occ_rows, w.nocc.min(FRONTIER));
+        assert_eq!(rows.len(), w.nocc.min(FRONTIER) + w.nvir.min(FRONTIER));
     }
 
     /// Catches: the matrix-free direct terms (`direct_a_apply`,

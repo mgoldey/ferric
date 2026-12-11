@@ -909,7 +909,7 @@ fn parse_bse_solver(
     match solver.unwrap_or("dense") {
         "dense" => {
             if n_roots.is_some() || conv_tol.is_some() || max_iter.is_some() {
-                return Err(pyo3::exceptions::PyValueError::new_err(
+                return Err(crate::errors::input_err(
                     "n_roots, davidson_conv_tol and davidson_max_iter apply only to solver=\"davidson\" \
                      (the dense solver returns every root)",
                 ));
@@ -919,14 +919,12 @@ fn parse_bse_solver(
         "davidson" => {
             let n_roots = n_roots.unwrap_or(8);
             if n_roots == 0 {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    "n_roots must be at least 1",
-                ));
+                return Err(crate::errors::input_err("n_roots must be at least 1"));
             }
             let mut settings = DavidsonSettings::default();
             if let Some(t) = conv_tol {
                 if !(t.is_finite() && t > 0.0) {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
+                    return Err(crate::errors::input_err(
                         "davidson_conv_tol must be positive",
                     ));
                 }
@@ -934,7 +932,7 @@ fn parse_bse_solver(
             }
             if let Some(m) = max_iter {
                 if m == 0 {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
+                    return Err(crate::errors::input_err(
                         "davidson_max_iter must be at least 1",
                     ));
                 }
@@ -942,7 +940,7 @@ fn parse_bse_solver(
             }
             Ok(ferric_gw::bse::BseSolver::Davidson { n_roots, settings })
         }
-        other => Err(pyo3::exceptions::PyValueError::new_err(format!(
+        other => Err(crate::errors::input_err(format!(
             "unknown BSE solver {other:?}; expected \"dense\" or \"davidson\""
         ))),
     }
@@ -1006,7 +1004,7 @@ macro_rules! bse_pyfunction {
                 pcm_lebedev_order,
             )?;
             if pcm_state_specific && tddft_pcm.is_none() {
-                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                return Err(crate::errors::input_err(format!(
                     "{}: pcm_state_specific=True needs solvent=",
                     $label
                 )));
