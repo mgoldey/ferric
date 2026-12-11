@@ -1163,6 +1163,9 @@
     "eps_qp": {
      "kind": "attribute"
     },
+    "iterations": {
+     "kind": "attribute"
+    },
     "lowest_ev": {
      "kind": "method",
      "signature": [
@@ -1197,6 +1200,12 @@
      "kind": "attribute"
     },
     "qp_suspect_mos": {
+     "kind": "attribute"
+    },
+    "residuals": {
+     "kind": "attribute"
+    },
+    "solver": {
      "kind": "attribute"
     }
    }
@@ -6341,6 +6350,26 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_j_precision"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "solver"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n_roots"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "davidson_conv_tol"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "davidson_max_iter"
    }
   ],
   "run_bse_tda": [
@@ -6430,6 +6459,26 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_j_precision"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "solver"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n_roots"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "davidson_conv_tol"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "davidson_max_iter"
    }
   ],
   "run_casci": [
