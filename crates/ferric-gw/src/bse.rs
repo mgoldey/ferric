@@ -839,7 +839,16 @@ fn run_bse(
     // orbitals (see `PcmBlock::coupled_wsolv`).
     if std::env::var_os("FERRIC_BSE_COUPLED_SCREENING_DIAG").is_some() {
         if let Some(blk) = pcm_block.as_ref().filter(|b| b.is_state_specific()) {
-            blk.report_static_cohsex();
+            // The report allocates `(n_tess, n)` planes: charge them, and skip
+            // the report (never the solve) when the pool cannot hold them.
+            let report_words = blk.cohsex_workspace_words();
+            match ferric_core::memory::pool::reserve_global(
+                "BSE static COHSEX report",
+                report_words.saturating_mul(8),
+            ) {
+                Ok(_guard) => blk.report_static_cohsex(),
+                Err(e) => eprintln!("ferric BSE PCM static COHSEX report skipped: {e}"),
+            }
             let b = &mob.b_full;
             let naux = b.shape()[0];
             let words = naux * (nocc * nvir + nocc + nvir) + nocc * nvir;

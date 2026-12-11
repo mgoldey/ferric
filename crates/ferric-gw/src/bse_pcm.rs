@@ -223,7 +223,13 @@ fn state_specific_words(nt: usize, nocc: usize, nvir: usize, full: bool) -> usiz
         0
     };
     let d = nt.saturating_mul(nocc + nvir); // the stored diagonals d_oo, d_vv
-    g.saturating_add(v).saturating_add(h).saturating_add(d)
+                                            // The raw `L_oo` columns of the frontier occupied orbitals kept for the
+                                            // COHSEX report (`StateSpecific::l_oo_front`).
+    let front = nt.saturating_mul(nocc.min(FRONTIER).saturating_mul(nocc));
+    g.saturating_add(v)
+        .saturating_add(h)
+        .saturating_add(d)
+        .saturating_add(front)
 }
 
 impl PcmBlock {
@@ -639,6 +645,19 @@ impl PcmBlock {
             });
         }
         Some(rows)
+    }
+
+    /// Words the static COHSEX report allocates at its peak: per frontier
+    /// orbital a gathered `(n_tess, m)` plane and its `Q` product, one orbital
+    /// at a time, `m = max(nocc, nvir)`.
+    pub(crate) fn cohsex_workspace_words(&self) -> usize {
+        let Some(ss) = self.ss.as_ref() else {
+            return 0;
+        };
+        self.l
+            .nrows()
+            .saturating_mul(2)
+            .saturating_mul(ss.nocc.max(ss.nvir))
     }
 
     /// Print the full static COHSEX direct sums of the frontier orbitals next

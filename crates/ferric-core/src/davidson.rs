@@ -160,9 +160,11 @@ fn splitmix_unit(seed: u64) -> f64 {
 /// Columns of each subspace block (`B`, `A B`, ...) a solve for `n_roots`
 /// roots in `dim` dimensions allocates at most: the lower bound of the guess
 /// count (ties at the cut can add a few, see [`guess_count`]), the subspace
-/// cap, and the `n_roots` columns a restart can append beyond it (the collapse
-/// keeps the target directions and the corrections are then appended without a
-/// second width check), sized by the same rules as [`davidson_tda`] and
+/// cap, and the `2 * n_roots` columns a restart can append beyond it (the
+/// collapse keeps the target directions and the corrections are then appended
+/// without a second width check: one per unconverged root for the
+/// Tamm-Dancoff solver, two (`X+Y` and `X-Y`) for the Casida one, so the
+/// larger bound covers both), sized by the same rules as [`davidson_tda`] and
 /// [`davidson_casida`] so a caller's memory charge cannot be smaller than the
 /// solver's workspace. `n_roots` is clamped to `dim` first, so a huge request
 /// cannot overflow.
@@ -173,7 +175,7 @@ pub fn workspace_columns(settings: &DavidsonSettings, n_roots: usize, dim: usize
         .max(n_roots.saturating_add(8))
         .min(dim);
     resolve_space(settings, n_guess, n_roots, dim)
-        .saturating_add(n_roots)
+        .saturating_add(n_roots.saturating_mul(2))
         .min(dim)
 }
 
@@ -711,6 +713,23 @@ fn casida_correction(
 
 #[cfg(test)]
 mod tests {
+
+    /// Catches: the workspace bound counting one restart correction per root
+    /// where the Casida solver appends two (`X+Y` and `X-Y`): with a tight
+    /// `max_space` the collapse keeps `resolve_space` columns and the appended
+    /// corrections then reach `retained + 2 * n_roots`.
+    #[test]
+    fn workspace_bound_covers_two_casida_corrections_per_root() {
+        let settings = DavidsonSettings {
+            max_space: Some(1),
+            ..DavidsonSettings::default()
+        };
+        // 5 roots: 13 guesses, retained space max(1, 13 + 5) = 18, plus 2 * 5.
+        assert_eq!(workspace_columns(&settings, 5, 80), 28);
+        // Never above the dimension, and a huge request cannot overflow.
+        assert_eq!(workspace_columns(&settings, 5, 20), 20);
+        assert_eq!(workspace_columns(&settings, usize::MAX, 30), 30);
+    }
     use super::*;
     use ndarray_linalg::{Eigh, UPLO};
 
