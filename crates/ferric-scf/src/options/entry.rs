@@ -86,10 +86,14 @@ pub enum ScfKnob {
     /// `df_guess=` ([`ScfKwargs::df_guess`]): the DF pre-stage, decided by
     /// `ladder::DfGuessPlan` rather than lowered into `ScfOptions`.
     DfGuess,
+    /// `rsh_sr_exchange=` ([`ScfKwargs::rsh_sr_exchange`]).
+    RshSrExchange,
+    /// `screening=` ([`ScfKwargs::screening`]).
+    Screening,
 }
 
 /// Every [`ScfKnob`], for checks that walk them all.
-pub const ALL_SCF_KNOBS: [ScfKnob; 12] = [
+pub const ALL_SCF_KNOBS: [ScfKnob; 14] = [
     ScfKnob::Diis,
     ScfKnob::SmearingSigma,
     ScfKnob::Soscf,
@@ -102,6 +106,8 @@ pub const ALL_SCF_KNOBS: [ScfKnob; 12] = [
     ScfKnob::DftGrid,
     ScfKnob::Dispersion,
     ScfKnob::DfGuess,
+    ScfKnob::RshSrExchange,
+    ScfKnob::Screening,
 ];
 
 impl ScfKnob {
@@ -125,6 +131,8 @@ impl ScfKnob {
             ],
             ScfKnob::Dispersion => &["dispersion"],
             ScfKnob::DfGuess => &["df_guess"],
+            ScfKnob::RshSrExchange => &["rsh_sr_exchange"],
+            ScfKnob::Screening => &["screening"],
         }
     }
 
@@ -144,6 +152,8 @@ impl ScfKnob {
             ScfKnob::DftGrid => kw.dft_grid.is_some(),
             ScfKnob::Dispersion => kw.dispersion,
             ScfKnob::DfGuess => kw.df_guess,
+            ScfKnob::RshSrExchange => kw.rsh_sr_exchange.is_some(),
+            ScfKnob::Screening => kw.screening.is_some(),
         }
     }
 }
@@ -176,6 +186,14 @@ const HF_NO_DISPERSION: &str =
 const DISPERSION_RESULT: &str =
     "UhfResult has no e_scf / e_dispersion / dispersion_model fields to report a dispersion \
      correction in";
+
+const HF_NO_RSH: &str = "Hartree-Fock has no range-separated exchange to split";
+const RSH_SR_CLOSED_SHELL: &str =
+    "the exact short-range exchange route is closed-shell RKS only (driver::refuse_exact_sr \
+     refuses it in solve_uhf and solve_rohf)";
+const SCREENING_DFT_ONLY: &str =
+    "only run_dft prepares its system for a chosen quartet bound so far \
+     (system::prepare_screened); the CLI's [scf] screening reaches every solver";
 
 impl ScfEntryPoint {
     /// The Python name (`"run_rhf"`, ...).
@@ -210,6 +228,8 @@ impl ScfEntryPoint {
                 (K::Functional, HF_NO_FUNCTIONAL),
                 (K::DftGrid, HF_NO_GRID),
                 (K::Dispersion, HF_NO_DISPERSION),
+                (K::RshSrExchange, HF_NO_RSH),
+                (K::Screening, SCREENING_DFT_ONLY),
             ],
             ScfEntryPoint::Uhf => &[
                 (K::Diis, DIIS_RHF_ONLY),
@@ -220,6 +240,8 @@ impl ScfEntryPoint {
                 (K::DftGrid, HF_NO_GRID),
                 (K::Dispersion, HF_NO_DISPERSION),
                 (K::DfGuess, DF_GUESS_CLOSED_SHELL),
+                (K::RshSrExchange, HF_NO_RSH),
+                (K::Screening, SCREENING_DFT_ONLY),
             ],
             ScfEntryPoint::Rohf => &[
                 (K::Diis, DIIS_RHF_ONLY),
@@ -233,6 +255,8 @@ impl ScfEntryPoint {
                 (K::DftGrid, HF_NO_GRID),
                 (K::Dispersion, HF_NO_DISPERSION),
                 (K::DfGuess, DF_GUESS_CLOSED_SHELL),
+                (K::RshSrExchange, HF_NO_RSH),
+                (K::Screening, SCREENING_DFT_ONLY),
             ],
             ScfEntryPoint::Dft => &[
                 (K::Diis, LADDER_OWNS),
@@ -247,6 +271,8 @@ impl ScfEntryPoint {
                 (K::Symmetry, SYMMETRY_OPEN),
                 (K::Dispersion, DISPERSION_RESULT),
                 (K::DfGuess, DF_GUESS_CLOSED_SHELL),
+                (K::RshSrExchange, RSH_SR_CLOSED_SHELL),
+                (K::Screening, SCREENING_DFT_ONLY),
             ],
             ScfEntryPoint::Roks => &[
                 (K::Diis, DIIS_RHF_ONLY),
@@ -258,6 +284,8 @@ impl ScfEntryPoint {
                 (K::MomReference, MOM_REFERENCE_UHF_ONLY),
                 (K::Dispersion, DISPERSION_RESULT),
                 (K::DfGuess, DF_GUESS_CLOSED_SHELL),
+                (K::RshSrExchange, RSH_SR_CLOSED_SHELL),
+                (K::Screening, SCREENING_DFT_ONLY),
             ],
         }
     }
@@ -339,6 +367,8 @@ impl ScfEntryPoint {
             // check above reads it.
             dispersion: _,
             df_guess: _,
+            rsh_sr_exchange,
+            screening,
         } = kw;
         let ks = self.is_kohn_sham();
         let xc = self.functional(functional)?.map(str::to_string);
@@ -409,8 +439,8 @@ impl ScfEntryPoint {
             dft_grid,
             // Not Python keywords.
             diis_switch_thresh: None,
-            screening: None,
-            rsh_sr_exchange: None,
+            screening,
+            rsh_sr_exchange,
             verbose: None,
         })
     }
@@ -495,6 +525,11 @@ pub struct ScfKwargs<'a> {
     /// the binding decides the pre-stage with `ladder::DfGuessPlan`; this is
     /// here so [`ScfEntryPoint::refused`] covers every keyword.
     pub df_guess: bool,
+    /// `rsh_sr_exchange=` (`run_dft` only).
+    pub rsh_sr_exchange: Option<crate::RshSrExchange>,
+    /// `screening=` (`run_dft` only; the binding also prepares its system
+    /// for it).
+    pub screening: Option<crate::screening::ScreeningKind>,
 }
 
 /// [`ScfEntryPoint::options`]'s refusal.
@@ -588,6 +623,8 @@ mod tests {
             }
             ScfKnob::Dispersion => kw.dispersion = true,
             ScfKnob::DfGuess => kw.df_guess = true,
+            ScfKnob::RshSrExchange => kw.rsh_sr_exchange = Some(crate::RshSrExchange::Link),
+            ScfKnob::Screening => kw.screening = Some(crate::screening::ScreeningKind::Csb),
         };
         for entry in ALL {
             for &(knob, reason) in entry.refused() {

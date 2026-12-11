@@ -936,6 +936,9 @@ mod tests {
             // Post-SCF; no `RhfConfig` field to compare.
             dispersion: false,
             df_guess: false,
+            // Added after the oracles' surface: omitted.
+            rsh_sr_exchange: None,
+            screening: None,
         }
     }
 

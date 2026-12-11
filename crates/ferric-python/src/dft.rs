@@ -603,21 +603,6 @@ pub(crate) fn run_double_hybrid(
     })
 }
 
-/// `run_dft`'s `rsh_sr_exchange=` and `screening=` (already parsed: the
-/// system's bounds were built for it), set on the lowered config.
-fn apply_exchange_kwargs(
-    cfg: &mut ferric_scf::rhf::RhfConfig,
-    rsh_sr_exchange: Option<&str>,
-    screening: ferric_scf::screening::ScreeningKind,
-) -> PyResult<()> {
-    if let Some(v) = rsh_sr_exchange {
-        cfg.rsh_sr_exchange =
-            ferric_scf::RshSrExchange::parse(v).map_err(crate::errors::input_err)?;
-    }
-    cfg.screening = screening;
-    Ok(())
-}
-
 /// Kohn-Sham DFT (closed-shell). `functional` is an XC name (LDA/PBE/B3LYP/
 /// wB97X-V/…). Convergence aids match the CLI `[scf]` section: `level_shift`
 /// (Ha) and `mom_after_iter` help difficult DFT SCFs converge.
@@ -773,9 +758,12 @@ pub(crate) fn run_dft(
     let screening = screening
         .map(ferric_scf::screening::ScreeningKind::parse_config_str)
         .transpose()
-        .map_err(crate::errors::input_err)?
-        .unwrap_or_default();
-    let sys = crate::system::prepare_screened(py, mol, basis_set, screening)?;
+        .map_err(crate::errors::input_err)?;
+    let rsh_sr_exchange = rsh_sr_exchange
+        .map(ferric_scf::RshSrExchange::parse)
+        .transpose()
+        .map_err(crate::errors::input_err)?;
+    let sys = crate::system::prepare_screened(py, mol, basis_set, screening.unwrap_or_default())?;
     let (ctx, emol, prep, op) = (sys.ctx(), sys.mol(), sys.basis(), sys.op());
     // Parse the string/PyO3 kwargs in the order the pre-`ScfOptions`
     // construction evaluated them, so a call with several bad kwargs raises
@@ -864,6 +852,8 @@ pub(crate) fn run_dft(
         dft_grid,
         dispersion: dispersion.is_some(),
         df_guess: df_guess.is_some(),
+        rsh_sr_exchange,
+        screening,
         ..ScfKwargs::default()
     };
     let options = scf_options_from_kwargs(ScfEntryPoint::Dft, kw)?;
@@ -872,7 +862,6 @@ pub(crate) fn run_dft(
         .py()?;
     cfg.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
     cfg.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
-    apply_exchange_kwargs(&mut cfg, rsh_sr_exchange, screening)?;
     if cfg.symmetry {
         // The blocked solver has no pre-stage: an explicit df_guess=True is
         // refused (the plan names symmetry), an unset one stays off.
