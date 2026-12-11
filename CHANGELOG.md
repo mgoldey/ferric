@@ -15,6 +15,19 @@ the files only.
 
 ### Added
 
+- **Open-shell PDEP-RPA from Python.** `run_u_pdep_rpa(mol, basis, aux, *,
+  reference="uhf"|"rohf", dm0=None, ...)`: the CLI's open-shell `pdep-rpa`
+  (`ferric_rpa::run_u_pdep_rpa`) with `run_pdep_rpa`'s quadrature and
+  truncation keywords. `dm0=(D_alpha, D_beta)` starts the reference from the
+  caller's converged spin densities (a solution found with another guess);
+  the reference-file keywords and `df_j_aux` / `df_k_aux` work as on
+  `run_u_gw`. A closed-shell molecule equals `run_pdep_rpa`; OH matches
+  PySCF U-RI-RPA.
+- **RI-JK references for GW.** `run_gw` / `run_u_gw` take keyword-only
+  `df_j_aux` / `df_k_aux` (run_rhf's spellings, checked before the SCF), so
+  the reference SCF can be the GW100 harness's RI-JK one and a reference file
+  saved from an RI-JK SCF can be read. Unset keeps today's references.
+
 - **Direct RPA excitations.** `run_tddft(..., kernel="hartree")` (alias
   `"drpa"`; `TddftConfig::kernel`): the time-dependent Hartree response,
   `A = de + 2(ia|jb)`, `B = 2(ia|jb)`, no exact exchange and no f_xc, on an HF
