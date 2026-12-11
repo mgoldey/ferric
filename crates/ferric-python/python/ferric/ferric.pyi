@@ -479,11 +479,6 @@ class QmmmResult:
     @property
     def converged(self) -> bool: ...
     @property
-    def pcm_response_epsilon(self) -> float | None:
-        """Dielectric of the PCM response term, ``None`` without ``solvent=``."""
-        ...
-
-    @property
     def iterations(self) -> int: ...
     @property
     def e_pol(self) -> float:
@@ -3438,6 +3433,16 @@ class BseResult:
     @property
     def residuals(self) -> NDArray[np.float64]:
         """Final residual norm of each Davidson root (Ha); empty for the dense solver."""
+        ...
+
+    @property
+    def pcm_response_epsilon(self) -> float | None:
+        """Dielectric of the PCM response term, ``None`` without ``solvent=``."""
+        ...
+
+    @property
+    def pcm_state_specific(self) -> bool:
+        """Whether the solvent also entered the quasiparticle energies and the direct term."""
         ...
 
     @property
@@ -8155,6 +8160,7 @@ def run_bse_tda(
     pcm_solvation: str = "nonequilibrium",
     pcm_eps_optical: float | None = None,
     pcm_lebedev_order: int | None = None,
+    pcm_state_specific: bool = False,
 ) -> BseResult:
     """BSE-TDA singlet excitation energies on a closed-shell RHF reference.
 
@@ -8192,10 +8198,18 @@ def run_bse_tda(
     ``solvent``, ``pcm_solvation``, ``pcm_eps_optical``, ``pcm_lebedev_order``: IEF-PCM implicit
     solvent with the arguments and defaults of ``run_tddft``. The reference SCF is solvated and
     the singlet ``2 L^T Q L`` response term (optical dielectric by default, the static one with
-    ``pcm_solvation="equilibrium"``) is added to A and B. The solvent enters nowhere else: the
-    G0W0 self-energy and the screened direct term carry none, so this is the exchange-like
-    local-field part of a PCM response, not a state-specific PCM-GW/BSE, and no BSE+PCM result is
-    compared with another code. ``result.pcm_response_epsilon`` is the term's dielectric.
+    ``pcm_solvation="equilibrium"``) is added to A and B. By default the solvent enters nowhere
+    else: the G0W0 self-energy and the screened direct term carry none, so that is the
+    exchange-like local-field part of a PCM response only. ``pcm_state_specific=True`` adds the
+    rest: a diagonal polarisation self-energy shift of every orbital of the window
+    (``eps_qp += Z * Sigma_pol``, ``Sigma_pol = -r_pp/2`` occupied, ``+r_pp/2`` virtual,
+    ``r_pp = L_pp^T Q L_pp``, both shrinking the gap) and the solvent's screening of the
+    electron-hole attraction (``-L^T Q L`` on ``(ab|ij)`` in A and ``(ib|aj)`` in B), all at the
+    response dielectric. Together they are the polarisation energy of the exciton's difference
+    density. It is a diagonal-in-orbitals approximation (no off-diagonal self-energy, no
+    frequency dependence, the reference's ground-state reaction field is not subtracted) and is
+    compared with no other code. Needs ``solvent=``. ``result.pcm_response_epsilon`` is the
+    term's dielectric and ``result.pcm_state_specific`` says which model ran.
     """
     ...
 
@@ -8226,6 +8240,7 @@ def run_bse_full(
     pcm_solvation: str = "nonequilibrium",
     pcm_eps_optical: float | None = None,
     pcm_lebedev_order: int | None = None,
+    pcm_state_specific: bool = False,
 ) -> BseResult:
     """Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell
     RHF reference: ``run_bse_tda``'s G0W0@HF quasiparticles, static W and window,
@@ -8256,10 +8271,18 @@ def run_bse_full(
     ``solvent``, ``pcm_solvation``, ``pcm_eps_optical``, ``pcm_lebedev_order``: IEF-PCM implicit
     solvent with the arguments and defaults of ``run_tddft``. The reference SCF is solvated and
     the singlet ``2 L^T Q L`` response term (optical dielectric by default, the static one with
-    ``pcm_solvation="equilibrium"``) is added to A and B. The solvent enters nowhere else: the
-    G0W0 self-energy and the screened direct term carry none, so this is the exchange-like
-    local-field part of a PCM response, not a state-specific PCM-GW/BSE, and no BSE+PCM result is
-    compared with another code. ``result.pcm_response_epsilon`` is the term's dielectric.
+    ``pcm_solvation="equilibrium"``) is added to A and B. By default the solvent enters nowhere
+    else: the G0W0 self-energy and the screened direct term carry none, so that is the
+    exchange-like local-field part of a PCM response only. ``pcm_state_specific=True`` adds the
+    rest: a diagonal polarisation self-energy shift of every orbital of the window
+    (``eps_qp += Z * Sigma_pol``, ``Sigma_pol = -r_pp/2`` occupied, ``+r_pp/2`` virtual,
+    ``r_pp = L_pp^T Q L_pp``, both shrinking the gap) and the solvent's screening of the
+    electron-hole attraction (``-L^T Q L`` on ``(ab|ij)`` in A and ``(ib|aj)`` in B), all at the
+    response dielectric. Together they are the polarisation energy of the exciton's difference
+    density. It is a diagonal-in-orbitals approximation (no off-diagonal self-energy, no
+    frequency dependence, the reference's ground-state reaction field is not subtracted) and is
+    compared with no other code. Needs ``solvent=``. ``result.pcm_response_epsilon`` is the
+    term's dielectric and ``result.pcm_state_specific`` says which model ran.
     """
     ...
 

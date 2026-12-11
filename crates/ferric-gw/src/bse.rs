@@ -215,6 +215,9 @@ pub struct BseResult {
     pub residuals: Vec<f64>,
     /// Dielectric of the PCM response term (`None` in vacuum).
     pub pcm_response_epsilon: Option<f64>,
+    /// Whether the solvent also entered the quasiparticle energies and the
+    /// direct term (`BsePcm::state_specific`), not only the local-field term.
+    pub pcm_state_specific: bool,
 }
 
 impl BseResult {
@@ -741,12 +744,41 @@ fn run_bse(
                 rhf.mos_r().view(),
                 (first_act, nocc_total, nvir),
                 pdep_cfg.memory_budget_bytes,
+                matches!(method, BseMethod::Full),
             )?;
             (Some(blk), Some(charge))
         }
         None => (None, None),
     };
     let pcm_response_epsilon = opts.pcm.as_ref().map(|p| p.response_epsilon);
+    let pcm_state_specific = pcm_block.as_ref().is_some_and(PcmBlock::is_state_specific);
+    // State-specific solvent: the polarisation self-energy of every orbital of
+    // the window, as the first-order-exact quasiparticle shift Z * Sigma_pol
+    // (see `crate::bse_pcm`). The direct-term halves enter the kernels below.
+    if let Some((sig_occ, sig_vir)) = pcm_block
+        .as_ref()
+        .and_then(PcmBlock::polarisation_self_energy)
+    {
+        let mut z_full = vec![1.0_f64; nmo];
+        for (k, &mo) in gw.mo_indices.iter().enumerate() {
+            let z = gw.z_factor[k];
+            if z.is_finite() && z > 0.0 {
+                z_full[mo] = z;
+            }
+        }
+        for (i, sg) in sig_occ.iter().enumerate() {
+            eps_qp_full[first_act + i] += z_full[first_act + i] * sg;
+        }
+        for (a, sg) in sig_vir.iter().enumerate() {
+            eps_qp_full[nocc_total + a] += z_full[nocc_total + a] * sg;
+        }
+        let ev = 27.211_386_245_988;
+        eprintln!(
+            "ferric BSE PCM (state-specific): polarisation shift of HOMO {:+.3} eV, LUMO {:+.3} eV",
+            z_full[nocc_total - 1] * sig_occ[nocc - 1] * ev,
+            z_full[nocc_total] * sig_vir[0] * ev
+        );
+    }
 
     // 3. Dressed B̃^P_{pq} over all MO pairs (the one GW built: its window is
     //    every MO) + projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq.
@@ -817,6 +849,7 @@ fn run_bse(
             iterations: out.iterations,
             residuals: out.residuals,
             pcm_response_epsilon,
+            pcm_state_specific,
         });
     }
 
@@ -946,6 +979,14 @@ fn run_bse(
         if let Some(b) = b_mat.as_mut() {
             *b += &term;
         }
+        // State-specific: the solvent's screening of the electron-hole
+        // attraction (the self-energy half is already in `eps_qp_full`).
+        if let Some((a_dir, b_dir)) = p.dense_direct() {
+            a_mat += &a_dir;
+            if let (Some(b), Some(bd)) = (b_mat.as_mut(), b_dir) {
+                *b += &bd;
+            }
+        }
     }
 
     // 5. Eigenvalues (Hermitian). The nov×nov dense eigendecomposition is the
@@ -1006,6 +1047,7 @@ fn run_bse(
         iterations: 0,
         residuals: Vec::new(),
         pcm_response_epsilon,
+        pcm_state_specific,
     })
 }
 
@@ -1180,6 +1222,7 @@ fn bse_davidson(
     let mut diag = f.diagonal(&delta);
     if let Some(p) = pcm {
         diag.scaled_add(2.0, &p.diagonal());
+        diag += &p.direct_a_diagonal();
     }
     match method {
         BseMethod::Tda => davidson_tda(
@@ -1193,6 +1236,7 @@ fn bse_davidson(
                     if let Some(p) = pcm {
                         // c_J = 2 (singlet) times the PCM term.
                         y.scaled_add(2.0, &p.apply(&col));
+                        y += &p.direct_a_apply(&col);
                     }
                     out.column_mut(k).assign(&y);
                 }
@@ -1213,12 +1257,19 @@ fn bse_davidson(
                     let sb = sb.into_shape_with_order(n).expect("contiguous");
                     let dx = &delta * &col;
                     let mut sum = &dx + 4.0 * &c - &sa - &sb;
+                    let mut dif = &dx - &sa + &sb;
                     if let Some(p) = pcm {
                         // A and B both carry 2 (L^T Q L): (A+B) gets 4, (A-B) none.
                         sum.scaled_add(4.0, &p.apply(&col));
+                        // State-specific direct terms: A_d x and B_d x.
+                        let (ad, bd) = (p.direct_a_apply(&col), p.direct_b_apply(&col));
+                        sum += &ad;
+                        sum += &bd;
+                        dif += &ad;
+                        dif -= &bd;
                     }
                     apb.column_mut(k).assign(&sum);
-                    amb.column_mut(k).assign(&(&dx - &sa + &sb));
+                    amb.column_mut(k).assign(&dif);
                 }
                 Ok((apb, amb))
             },
@@ -1469,6 +1520,7 @@ pub fn run_cis_tda(
         iterations: 0,
         residuals: Vec::new(),
         pcm_response_epsilon: None,
+        pcm_state_specific: false,
     })
 }
 

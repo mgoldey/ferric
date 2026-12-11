@@ -89,3 +89,55 @@ def test_the_error_names_the_bse_driver(system):
     mol, bs, aux = system
     with pytest.raises(ValueError, match="run_bse_full"):
         ferric.run_bse_full(mol, bs, aux, pcm_eps_optical=1.7)
+
+
+@pytest.mark.parametrize("fn", ["run_bse_tda", "run_bse_full"])
+def test_state_specific_davidson_matches_dense(system, fn):
+    mol, bs, aux = system
+    run = getattr(ferric, fn)
+    dense = run(mol, bs, aux, solvent="water", pcm_state_specific=True, **KW)
+    dav = run(
+        mol,
+        bs,
+        aux,
+        solvent="water",
+        pcm_state_specific=True,
+        solver="davidson",
+        n_roots=6,
+        davidson_conv_tol=1e-10,
+        **KW,
+    )
+    assert dense.pcm_state_specific and dav.pcm_state_specific
+    np.testing.assert_allclose(dav.omega, dense.omega[:6], atol=1e-9, rtol=0)
+    names = [a["name"] for a in dense.certificate["approximations"]]
+    assert "pcm-state-specific" in names and "pcm-response" in names
+    assert any("diagonal-in-orbitals" in w for w in dense.certificate["warnings"])
+
+
+def test_state_specific_shrinks_the_quasiparticle_gap(system):
+    mol, bs, aux = system
+    local = ferric.run_bse_tda(mol, bs, aux, solvent="water", **KW)
+    state = ferric.run_bse_tda(mol, bs, aux, solvent="water", pcm_state_specific=True, **KW)
+    eq = ferric.run_bse_tda(
+        mol,
+        bs,
+        aux,
+        solvent="water",
+        pcm_solvation="equilibrium",
+        pcm_state_specific=True,
+        **KW,
+    )
+    assert not local.pcm_state_specific
+    nocc = local.nocc
+    gap = lambda r: r.eps_qp[nocc] - r.eps_qp[nocc - 1]  # noqa: E731
+    assert gap(state) < gap(local) - 1e-3
+    assert gap(eq) < gap(state) - 1e-3
+    assert not any(
+        "pcm-state-specific" in a["name"] for a in local.certificate["approximations"]
+    )
+
+
+def test_state_specific_needs_a_solvent(system):
+    mol, bs, aux = system
+    with pytest.raises(ValueError, match="needs solvent"):
+        ferric.run_bse_tda(mol, bs, aux, pcm_state_specific=True, **KW)

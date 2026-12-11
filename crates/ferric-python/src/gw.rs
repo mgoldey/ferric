@@ -816,6 +816,10 @@ pub(crate) struct PyBseResult {
     /// Dielectric of the PCM response term (`None` in vacuum).
     #[pyo3(get)]
     pub(crate) pcm_response_epsilon: Option<f64>,
+    /// Whether the solvent also entered the quasiparticle energies and the
+    /// direct term (`pcm_state_specific=True`).
+    #[pyo3(get)]
+    pub(crate) pcm_state_specific: bool,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
 
@@ -959,7 +963,7 @@ macro_rules! bse_pyfunction {
             xc=None, scf_ri_j_precision=None,
             solver=None, n_roots=None, davidson_conv_tol=None, davidson_max_iter=None,
             solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None,
-            pcm_lebedev_order=None))]
+            pcm_lebedev_order=None, pcm_state_specific=false))]
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn $name(
             py: Python<'_>,
@@ -989,6 +993,7 @@ macro_rules! bse_pyfunction {
             pcm_solvation: &str,
             pcm_eps_optical: Option<f64>,
             pcm_lebedev_order: Option<usize>,
+            pcm_state_specific: bool,
         ) -> PyResult<PyBseResult> {
             let bse_solver = parse_bse_solver(solver, n_roots, davidson_conv_tol, davidson_max_iter)?;
             // `solvent=`: the reference SCF is solvated and the response term is added to
@@ -1000,9 +1005,18 @@ macro_rules! bse_pyfunction {
                 pcm_eps_optical,
                 pcm_lebedev_order,
             )?;
+            if pcm_state_specific && tddft_pcm.is_none() {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "{}: pcm_state_specific=True needs solvent=",
+                    $label
+                )));
+            }
             let bse_pcm = tddft_pcm
                 .as_ref()
-                .map(|p| ferric_gw::bse_pcm::BsePcm::new(p.pcm.clone(), p.response_epsilon()))
+                .map(|p| {
+                    ferric_gw::bse_pcm::BsePcm::new(p.pcm.clone(), p.response_epsilon())
+                        .map(|b| b.with_state_specific(pcm_state_specific))
+                })
                 .transpose()
                 .map_err(make_err)?;
             // `frozen_core="auto"` becomes a number here, against the molecule
@@ -1108,6 +1122,7 @@ macro_rules! bse_pyfunction {
                 iterations: r.iterations,
                 residuals: r.residuals,
                 pcm_response_epsilon: r.pcm_response_epsilon,
+                pcm_state_specific: r.pcm_state_specific,
             })
         }
     };
@@ -1169,12 +1184,18 @@ arguments and defaults of `run_tddft` (`solvent` a dielectric constant or a solv
 response at the optical dielectric by default, `pcm_solvation="equilibrium"` at the static one). The
 reference SCF is solvated, so the orbitals and the mean-field energies carry the ground-state reaction
 field, and the response term of the TDDFT kernel (the singlet `2 L^T Q L` in A and B) is added to the BSE
-kernel. That is all the solvent does here: the G0W0 self-energy and the screened direct term `(ab|W|ij)`
-see no solvent, so this is the exchange-like local-field part of a PCM response and not a state-specific
-PCM-GW/BSE (which also polarises the quasiparticle energies and screens the electron-hole attraction).
-No BSE+PCM result is compared with another code; the term itself is the one `run_tddft(solvent=)` has
-validated against PySCF, and the dense and `solver="davidson"` routes agree with it. The certificate says
-so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
+kernel. By default that is all the solvent does here: the G0W0 self-energy and the screened direct term `(ab|W|ij)`
+see no solvent, so this is the exchange-like local-field part of a PCM response only.
+`pcm_state_specific=True` adds the rest (it needs `solvent=`): a diagonal polarisation self-energy shift of
+every orbital of the window, `eps_qp += Z * Sigma_pol` with `Sigma_pol = -r_pp/2` for occupied and `+r_pp/2` for
+virtual orbitals (`r_pp = L_pp^T Q L_pp`, negative; both shrink the gap), and the solvent's screening of the
+electron-hole attraction (`-L^T Q L` on `(ab|ij)` in A and `(ib|aj)` in B), all at the response dielectric.
+Together they are the polarisation energy of the exciton's difference density. It is a diagonal-in-orbitals
+approximation (no off-diagonal self-energy, no frequency dependence of the solvent response, and the
+reference's ground-state reaction field is not subtracted from the orbital energies it already shifts).
+No BSE+PCM result is compared with another code; the local-field term is the one `run_tddft(solvent=)` has
+validated against PySCF, and the dense and `solver="davidson"` routes agree for both models. The certificate
+says so. `result.pcm_state_specific` says which model ran. so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
 );
 
 bse_pyfunction!(
@@ -1228,12 +1249,18 @@ arguments and defaults of `run_tddft` (`solvent` a dielectric constant or a solv
 response at the optical dielectric by default, `pcm_solvation="equilibrium"` at the static one). The
 reference SCF is solvated, so the orbitals and the mean-field energies carry the ground-state reaction
 field, and the response term of the TDDFT kernel (the singlet `2 L^T Q L` in A and B) is added to the BSE
-kernel. That is all the solvent does here: the G0W0 self-energy and the screened direct term `(ab|W|ij)`
-see no solvent, so this is the exchange-like local-field part of a PCM response and not a state-specific
-PCM-GW/BSE (which also polarises the quasiparticle energies and screens the electron-hole attraction).
-No BSE+PCM result is compared with another code; the term itself is the one `run_tddft(solvent=)` has
-validated against PySCF, and the dense and `solver="davidson"` routes agree with it. The certificate says
-so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
+kernel. By default that is all the solvent does here: the G0W0 self-energy and the screened direct term `(ab|W|ij)`
+see no solvent, so this is the exchange-like local-field part of a PCM response only.
+`pcm_state_specific=True` adds the rest (it needs `solvent=`): a diagonal polarisation self-energy shift of
+every orbital of the window, `eps_qp += Z * Sigma_pol` with `Sigma_pol = -r_pp/2` for occupied and `+r_pp/2` for
+virtual orbitals (`r_pp = L_pp^T Q L_pp`, negative; both shrink the gap), and the solvent's screening of the
+electron-hole attraction (`-L^T Q L` on `(ab|ij)` in A and `(ib|aj)` in B), all at the response dielectric.
+Together they are the polarisation energy of the exciton's difference density. It is a diagonal-in-orbitals
+approximation (no off-diagonal self-energy, no frequency dependence of the solvent response, and the
+reference's ground-state reaction field is not subtracted from the orbital energies it already shifts).
+No BSE+PCM result is compared with another code; the local-field term is the one `run_tddft(solvent=)` has
+validated against PySCF, and the dense and `solver="davidson"` routes agree for both models. The certificate
+says so. `result.pcm_state_specific` says which model ran. so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
 );
 
 // ── TDHF/RPAx static polarizability (closed-shell, KS reference) ──

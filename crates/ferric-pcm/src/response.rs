@@ -91,44 +91,77 @@ pub fn tessera_mo_potentials(
     c_left: ArrayView2<'_, f64>,
     c_right: ArrayView2<'_, f64>,
 ) -> Result<Array2<f64>, FerricError> {
+    let mut out = tessera_mo_potential_blocks(probe, prep, tess, &[(c_left, c_right)])?;
+    Ok(out.remove(0))
+}
+
+/// [`tessera_mo_potentials`] for several `(C_l, C_r)` pairs in one sweep of the
+/// per-tessera AO matrices (the occupied-virtual, occupied-occupied and
+/// virtual-virtual blocks of a state-specific solvent term share them: one
+/// integral pass instead of one per block). Block `b` of the result is
+/// `tessera_mo_potentials(.., blocks[b].0, blocks[b].1)`.
+pub fn tessera_mo_potential_blocks(
+    probe: ProbeKind,
+    prep: &PreparedBasis,
+    tess: &[Tessera],
+    blocks: &[(ArrayView2<'_, f64>, ArrayView2<'_, f64>)],
+) -> Result<Vec<Array2<f64>>, FerricError> {
     let nbf = prep.nbasis();
-    if c_left.nrows() != nbf || c_right.nrows() != nbf {
-        return Err(FerricError::General(format!(
-            "tessera_mo_potentials: coefficient rows {} / {} != nbasis {nbf}",
-            c_left.nrows(),
-            c_right.nrows()
-        )));
+    for (c_left, c_right) in blocks {
+        if c_left.nrows() != nbf || c_right.nrows() != nbf {
+            return Err(FerricError::General(format!(
+                "tessera_mo_potentials: coefficient rows {} / {} != nbasis {nbf}",
+                c_left.nrows(),
+                c_right.nrows()
+            )));
+        }
     }
-    let width = c_left.ncols() * c_right.ncols();
     let ao = AoSource::new(probe, prep, tess)?;
-    let rows: Vec<Vec<f64>> = (0..tess.len())
-        .collect::<Vec<_>>()
-        .par_chunks(MO_CHUNK)
+    let mut outs: Vec<Array2<f64>> = blocks
+        .iter()
+        .map(|(l, r)| Array2::<f64>::zeros((tess.len(), l.ncols() * r.ncols())))
+        .collect();
+    // Hand each worker the disjoint row chunks of every block, so the result is
+    // written in place (no second copy of the planes: a virtual-virtual block of
+    // a large molecule is gigabytes).
+    let mut chunk_iters: Vec<_> = outs
+        .iter_mut()
+        .map(|o| o.axis_chunks_iter_mut(ndarray::Axis(0), MO_CHUNK))
+        .collect();
+    let n_chunks = tess.len().div_ceil(MO_CHUNK);
+    let jobs: Vec<Vec<ndarray::ArrayViewMut2<'_, f64>>> = (0..n_chunks)
+        .map(|_| {
+            chunk_iters
+                .iter_mut()
+                .map(|it| it.next().expect("one chunk per block per index"))
+                .collect()
+        })
+        .collect();
+    jobs.into_par_iter()
+        .enumerate()
         .map_init(
             || ao.worker(),
-            |w, ks| -> Result<Vec<Vec<f64>>, FerricError> {
+            |w, (c, mut views)| -> Result<(), FerricError> {
                 let w = w
                     .as_mut()
                     .map_err(|e| FerricError::General(e.to_string()))?;
-                let mats = ao.matrices(w, ks)?;
-                Ok(mats
-                    .iter()
-                    .map(|m| {
+                let lo = c * MO_CHUNK;
+                let ks: Vec<usize> = (lo..(lo + MO_CHUNK).min(tess.len())).collect();
+                let mats = ao.matrices(w, &ks)?;
+                for (r, m) in mats.iter().enumerate() {
+                    for ((c_left, c_right), view) in blocks.iter().zip(views.iter_mut()) {
                         let t = c_left.t().dot(m);
-                        t.dot(&c_right).iter().copied().collect()
-                    })
-                    .collect())
+                        let prod = t.dot(c_right);
+                        view.row_mut(r).assign(&ndarray::ArrayView1::from(
+                            prod.as_slice().expect("contiguous product"),
+                        ));
+                    }
+                }
+                Ok(())
             },
         )
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect();
-    let mut out = Array2::<f64>::zeros((tess.len(), width));
-    for (mut row, r) in out.rows_mut().into_iter().zip(&rows) {
-        row.assign(&ndarray::ArrayView1::from(r.as_slice()));
-    }
-    Ok(out)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(outs)
 }
 
 /// Where the per-tessera AO matrices come from.
@@ -304,6 +337,38 @@ mod tests {
         Array2::from_shape_fn((r, c), |(i, j)| {
             ((i as f64 * 1.37 + j as f64 * 0.71 + seed).sin() * 0.5).tanh()
         })
+    }
+
+    /// Catches: the one-sweep multi-block path crossing its blocks' columns or
+    /// rows (the in-place chunk writes), or dropping the tail chunk. Each block
+    /// must equal its own `tessera_mo_potentials` call, for a tessera count that
+    /// is not a multiple of the chunk size.
+    #[test]
+    fn potential_blocks_equal_separate_calls() {
+        let (mol, prep) = water("cc-pvdz");
+        let n = prep.nbasis();
+        let cfg = PcmConfig::water().with_lebedev_order(26).unwrap();
+        let ctx = PcmContext::new(&mol, &cfg).unwrap();
+        // Drop a few tesserae so the last chunk is short.
+        let tess = &ctx.tesserae()[..ctx.tesserae().len() - 3];
+        assert!(
+            !tess.len().is_multiple_of(MO_CHUNK),
+            "want a ragged tail chunk"
+        );
+        let (a, b, c) = (pseudo(n, 3, 0.2), pseudo(n, 5, 1.1), pseudo(n, 2, 2.7));
+        let blocks = [
+            (a.view(), b.view()),
+            (a.view(), a.view()),
+            (c.view(), b.view()),
+        ];
+        let got = tessera_mo_potential_blocks(ProbeKind::Point, &prep, tess, &blocks).unwrap();
+        assert_eq!(got.len(), 3);
+        for ((l, r), g) in blocks.iter().zip(&got) {
+            let want = tessera_mo_potentials(ProbeKind::Point, &prep, tess, *l, *r).unwrap();
+            assert_eq!(g.dim(), want.dim());
+            let worst = (g - &want).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            assert!(worst < 1e-12, "block differs by {worst:e}");
+        }
     }
 
     /// Catches: a sign error in `L`, a missing off-diagonal shell-pair fill,

@@ -50,6 +50,8 @@ fn pdep_cfg() -> PdepRpaConfig {
 }
 
 struct Sys {
+    mol: Molecule,
+    obs: PreparedBasis,
     psys: PreparedSystem,
     aux_bs: ferric_core::basis::BasisSet,
     solvated: ScfResult,
@@ -84,8 +86,10 @@ fn system() -> Sys {
     };
     let solvated = scf(Some(water_pcm()));
     let vacuum = scf(None);
-    let psys = PreparedSystem::new(mol, &obs_bs).unwrap();
+    let psys = PreparedSystem::new(mol.clone(), &obs_bs).unwrap();
     Sys {
+        mol,
+        obs,
         psys,
         aux_bs,
         solvated,
@@ -262,4 +266,190 @@ fn response_dielectrics_outside_the_physical_range_are_refused() {
     for bad in [f64::NAN, 1.0, 0.5, f64::INFINITY, p.epsilon + 1.0] {
         assert!(BsePcm::new(p.clone(), bad).is_err(), "{bad}");
     }
+}
+
+fn ss(p: BsePcm) -> BsePcm {
+    p.with_state_specific(true)
+}
+
+fn gap(r: &BseResult) -> f64 {
+    r.eps_qp[r.nocc] - r.eps_qp[r.nocc - 1]
+}
+
+/// Catches: the state-specific direct and self-energy terms being different
+/// operators in the dense and matrix-free routes (the direct `(ab|ij)` /
+/// `(ib|aj)` products, their diagonal, the Z-scaled shifts), for TDA and full,
+/// nonequilibrium and equilibrium.
+#[test]
+fn state_specific_dense_and_davidson_agree() {
+    let sys = system();
+    for method in [BseMethod::Tda, BseMethod::Full] {
+        for (what, pcm) in [("nonequilibrium", neq()), ("equilibrium", eq())] {
+            let pcm = ss(pcm);
+            let dense = run(
+                &sys,
+                &sys.solvated,
+                method,
+                BseSolver::Dense,
+                Some(pcm.clone()),
+            )
+            .unwrap_or_else(|e| panic!("{method:?} {what} dense: {e}"));
+            let dav = run(&sys, &sys.solvated, method, davidson(), Some(pcm))
+                .unwrap_or_else(|e| panic!("{method:?} {what} davidson: {e}"));
+            let worst = (0..N_ROOTS)
+                .map(|k| (dense.omega[k] - dav.omega[k]).abs())
+                .fold(0.0, f64::max);
+            let worst_f = (0..N_ROOTS)
+                .map(|k| (dense.oscillator_strength[k] - dav.oscillator_strength[k]).abs())
+                .fold(0.0, f64::max);
+            eprintln!(
+                "{method:?} {what} (state-specific): |dOmega| {worst:.2e}, |df| {worst_f:.2e}"
+            );
+            assert!(worst < TOL, "{method:?} {what}: Omega off by {worst:.3e}");
+            assert!(worst_f < 1e-6, "{method:?} {what}: f off by {worst_f:.3e}");
+            assert!(dense.pcm_state_specific && dav.pcm_state_specific);
+        }
+    }
+}
+
+/// Catches: the state-specific terms not vanishing with the response medium
+/// (a stray bare-Coulomb piece in the direct term), which the unit dielectric
+/// has `Q -> 0` for.
+#[test]
+fn state_specific_unit_dielectric_reproduces_the_run_without_the_term() {
+    let sys = system();
+    let none = run(&sys, &sys.solvated, BseMethod::Full, BseSolver::Dense, None).unwrap();
+    let unit = ss(BsePcm::new(water_pcm(), 1.0 + 1e-10).unwrap());
+    let with = run(
+        &sys,
+        &sys.solvated,
+        BseMethod::Full,
+        BseSolver::Dense,
+        Some(unit),
+    )
+    .unwrap();
+    for k in 0..N_ROOTS {
+        assert!(
+            (none.omega[k] - with.omega[k]).abs() < 1e-8,
+            "root {k}: {:.3e}",
+            (none.omega[k] - with.omega[k]).abs()
+        );
+    }
+}
+
+/// Catches: a wrong sign or scale of the quasiparticle shift. The shift of
+/// orbital `p` is `Z_p * Sigma_pol,p`, so for the same G0W0 step (the GW does
+/// not see the PCM options) the ratio shift / `Sigma_pol` (computed here from
+/// the tessera potentials of that orbital alone, at each response dielectric)
+/// must be the one `Z_p` in both the nonequilibrium and the equilibrium run,
+/// and a sensible renormalisation factor.
+#[test]
+fn quasiparticle_shifts_carry_one_z_factor_per_orbital() {
+    let sys = system();
+    let aux = |pcm: &BsePcm| {
+        let local = run(
+            &sys,
+            &sys.solvated,
+            BseMethod::Tda,
+            BseSolver::Dense,
+            Some(pcm.clone()),
+        )
+        .unwrap();
+        let state = run(
+            &sys,
+            &sys.solvated,
+            BseMethod::Tda,
+            BseSolver::Dense,
+            Some(ss(pcm.clone())),
+        )
+        .unwrap();
+        (local, state)
+    };
+    let sigma = |pcm: &BsePcm, p: usize, occupied: bool| -> f64 {
+        let resp = PcmConfig {
+            epsilon: pcm.response_epsilon,
+            ..pcm.pcm.clone()
+        };
+        let tess = ferric_pcm::build_cavity(&sys.mol, &resp.cavity_config()).unwrap();
+        let ctx = ferric_pcm::PcmContext::from_tesserae(tess, &resp).unwrap();
+        let q = ctx.response_matrix().unwrap();
+        let mos = sys.solvated.mos_r();
+        let c = mos.slice(ndarray::s![.., p..p + 1]);
+        let l =
+            ferric_pcm::tessera_mo_potentials(ctx.probe(), &sys.obs, ctx.tesserae(), c, c).unwrap();
+        let v = l.column(0);
+        let r = v.dot(&q.dot(&v));
+        if occupied {
+            -0.5 * r
+        } else {
+            0.5 * r
+        }
+    };
+    let (n1, e1) = (neq(), eq());
+    let (ln, sn) = aux(&n1);
+    let (le, se) = aux(&e1);
+    let nocc = ln.nocc;
+    for p in [0, nocc - 1, nocc, nocc + 2] {
+        let occupied = p < nocc;
+        let z_n = (sn.eps_qp[p] - ln.eps_qp[p]) / sigma(&n1, p, occupied);
+        let z_e = (se.eps_qp[p] - le.eps_qp[p]) / sigma(&e1, p, occupied);
+        assert!(
+            (z_n - z_e).abs() < 1e-6,
+            "MO {p}: Z from the neq run {z_n:.6}, from the eq run {z_e:.6}"
+        );
+        assert!(
+            z_n > 0.3 && z_n <= 1.05,
+            "MO {p}: Z = {z_n:.4} is not a renormalisation factor"
+        );
+    }
+}
+
+/// Catches: the polarisation self-energy missing, or the wrong way round. A
+/// polarisable medium shrinks the quasiparticle gap (an added electron and a
+/// hole are both stabilised), the equilibrium response more than the
+/// nonequilibrium one, and the state-specific roots differ from the
+/// local-field-only ones by far more than the solver tolerance.
+#[test]
+fn the_polarisation_self_energy_shrinks_the_gap() {
+    let sys = system();
+    let local = run(
+        &sys,
+        &sys.solvated,
+        BseMethod::Tda,
+        BseSolver::Dense,
+        Some(neq()),
+    )
+    .unwrap();
+    let n = run(
+        &sys,
+        &sys.solvated,
+        BseMethod::Tda,
+        BseSolver::Dense,
+        Some(ss(neq())),
+    )
+    .unwrap();
+    let e = run(
+        &sys,
+        &sys.solvated,
+        BseMethod::Tda,
+        BseSolver::Dense,
+        Some(ss(eq())),
+    )
+    .unwrap();
+    eprintln!(
+        "QP gap (eV): local-field {:.4}, state-specific neq {:.4}, eq {:.4}\nlowest root (Ha): local-field {:.6}, neq {:.6}, eq {:.6}",
+        gap(&local) * 27.2114,
+        gap(&n) * 27.2114,
+        gap(&e) * 27.2114,
+        local.omega[0],
+        n.omega[0],
+        e.omega[0]
+    );
+    assert!(gap(&n) < gap(&local) - 1e-3, "neq gap did not shrink");
+    assert!(gap(&e) < gap(&n) - 1e-3, "eq did not shrink more than neq");
+    assert!(
+        (n.omega[0] - local.omega[0]).abs() > 1e-4,
+        "terms are not live"
+    );
+    assert!(n.pcm_state_specific && !local.pcm_state_specific);
 }

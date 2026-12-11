@@ -67,6 +67,28 @@ Everything merged since 0.1.0rc12 (2026-11-16), by pull request.
 
 ### Added
 
+- **State-specific solvent in BSE.** `run_bse_tda` and `run_bse_full` take
+  `pcm_state_specific=True` (Rust `BsePcm::with_state_specific`; needs
+  `solvent=`) to put the solvent where the local-field term above leaves it out:
+  a diagonal polarisation self-energy shift of every orbital of the window
+  (`eps_qp += Z * Sigma_pol`, `Sigma_pol = -r_pp/2` occupied and `+r_pp/2`
+  virtual, `r_pp = L_pp^T Q L_pp`; both shrink the gap) and the solvent's
+  screening of the electron-hole attraction (`-L^T Q L` on `(ab|ij)` in A and
+  `(ib|aj)` in B), at the response dielectric. Together they are the
+  polarisation energy of the exciton's difference density, which the tests check
+  against `1/2 V^T Q V` from the orbital densities to 1e-12 Ha. Dense and
+  Davidson routes agree to 1e-14 Ha, the shifts carry one Z per orbital across
+  the two response dielectrics, a unit dielectric reproduces the run without it,
+  and the equilibrium response shrinks the quasiparticle gap more than the
+  nonequilibrium one. The direct term is matrix-free (`Q L_oo`, `L_vv` and, for
+  the full problem, `Q L_ov` planes, charged to the memory pool). It is a
+  diagonal-in-orbitals approximation: no off-diagonal self-energy, no frequency
+  dependence of the solvent response, and the reference's ground-state reaction
+  field is not subtracted from the orbital energies it already shifts; no BSE
+  result with it is compared with another code and the certificate says so.
+  `BseResult.pcm_state_specific` says which model ran.
+  `ferric_pcm::tessera_mo_potential_blocks` returns several `(C_l, C_r)` blocks
+  in one sweep of the tessera AO matrices, written in place.
 - **Molecular dynamics.** Ab initio (AIMD) and force-field (FFMD) dynamics
   (#672).
 - **Excited states.** ADC(2) (#764). TDDFT in fixed point charges and in

@@ -16,23 +16,45 @@
 //! response matrix at the response dielectric (the optical one for the default
 //! nonequilibrium response, the static one for equilibrium).
 //!
-//! # What this is not
+//! # Local-field only (the default)
 //!
 //! The solvent enters the BSE only here and through the reference orbitals. It
 //! does **not** enter the GW self-energy (no solvent polarisation of the
 //! quasiparticle energies: the G0W0 step is the gas-phase formalism evaluated on
 //! the solvated reference) nor the screened direct term `(ab|W|ij)` (the
-//! screening of the electron-hole attraction is the molecule's alone). Those are
-//! the terms of a state-specific PCM-GW/BSE; they largely cancel each other in a
-//! neutral excitation, and omitting both leaves the exchange-like local-field term
-//! this module adds. The certificate says so.
+//! screening of the electron-hole attraction is the molecule's alone). The
+//! certificate says so.
+//!
+//! # State-specific (`BsePcm::state_specific`)
+//!
+//! Adds the two missing pieces, which together are the polarisation energy of
+//! the exciton's difference density `Δρ = ρ_a − ρ_i` in the response dielectric,
+//! `½ Δρᵀ (Lᵀ Q L) Δρ = ½ r_aa + ½ r_ii − L_aaᵀ Q L_ii`, with
+//! `r_pp = L_ppᵀ Q L_pp` (negative) and `L_pp[k] = <p|L^k|p>`:
+//!
+//! * the **self-energy** terms `Σ_pol,pp = +½ r_pp` (virtual: an added electron
+//!   is stabilised) and `−½ r_pp` (occupied: a hole is stabilised, so the
+//!   orbital energy rises), applied as the first-order-exact quasiparticle
+//!   shift `ε_qp,p += Z_p Σ_pol,pp` (`Z_p` the G0W0 renormalisation factor);
+//! * the **direct** terms `A_{ia,jb} −= L^T Q L` on `(ab|ij)` and
+//!   `B_{ia,jb} −= L^T Q L` on `(ib|aj)`: the solvent's screening of the
+//!   electron-hole attraction, with the same `Q` as the local-field term.
+//!
+//! This is a diagonal-in-orbitals self-energy correction in the spirit of
+//! state-specific PCM-GW/BSE (Duchemin, Jacquemin and Blase, J. Chem. Phys. 144,
+//! 164106 (2016)), not a reproduction of that method: ferric has no off-diagonal
+//! `Σ_pol`, no frequency dependence of the solvent response, and the reference's
+//! ground-state reaction field (static dielectric) is not subtracted from the
+//! orbital energies it already shifts. No other code was compared. The
+//! certificate says so.
 
 use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_pcm::{tessera_mo_potentials, PcmConfig, PcmContext};
+use ferric_pcm::{tessera_mo_potential_blocks, PcmConfig, PcmContext};
 use ndarray::{s, Array1, Array2, ArrayView2};
+use rayon::prelude::*;
 
 /// `(n_tess)^2` matrices alive at once while the response matrix is built
 /// (`ferric_tddft::pcm::PCM_SETUP_MATRICES`).
@@ -48,6 +70,9 @@ pub struct BsePcm {
     /// Dielectric of the response term: the optical one (nonequilibrium) or
     /// `pcm.epsilon` (equilibrium).
     pub response_epsilon: f64,
+    /// Also put the solvent in the quasiparticle energies and the direct term
+    /// (see the module docs). Default `false`: the local-field term only.
+    pub state_specific: bool,
 }
 
 impl BsePcm {
@@ -67,7 +92,15 @@ impl BsePcm {
         Ok(Self {
             pcm,
             response_epsilon,
+            state_specific: false,
         })
+    }
+
+    /// Switch the state-specific terms on or off.
+    #[must_use]
+    pub fn with_state_specific(mut self, on: bool) -> Self {
+        self.state_specific = on;
+        self
     }
 
     /// Refuse a reference SCF that was not converged in this model.
@@ -98,6 +131,36 @@ pub(crate) struct PcmBlock {
     l: Array2<f64>,
     /// `(n_tess, n_tess)`.
     q: Array2<f64>,
+    /// The state-specific planes, when asked for.
+    ss: Option<StateSpecific>,
+}
+
+/// The planes of the state-specific terms.
+struct StateSpecific {
+    /// `Q · L_oo`, `(n_tess, nocc²)`, column `i * nocc + j`.
+    g_oo: Array2<f64>,
+    /// `L_vv`, `(n_tess, nvir²)`, column `a * nvir + b`.
+    l_vv: Array2<f64>,
+    /// `Q · L_ov`, `(n_tess, nocc * nvir)`; only the full problem reads it.
+    h_ov: Option<Array2<f64>>,
+    /// `L_pp` for the occupied window, `(n_tess, nocc)`.
+    d_oo: Array2<f64>,
+    /// `L_pp` for the virtuals, `(n_tess, nvir)`.
+    d_vv: Array2<f64>,
+    nocc: usize,
+    nvir: usize,
+}
+
+/// Bytes (f64s) of the state-specific planes, besides `L` and `Q`.
+fn state_specific_words(nt: usize, nocc: usize, nvir: usize, full: bool) -> usize {
+    let g = nt.saturating_mul(nocc * nocc);
+    let v = nt.saturating_mul(nvir * nvir);
+    let h = if full {
+        nt.saturating_mul(nocc * nvir)
+    } else {
+        0
+    };
+    g.saturating_add(v).saturating_add(h)
 }
 
 impl PcmBlock {
@@ -113,6 +176,7 @@ impl PcmBlock {
         mos: ArrayView2<'_, f64>,
         window: (usize, usize, usize),
         budget: Option<usize>,
+        full: bool,
     ) -> Result<(Self, Reservation), FerricError> {
         let (first_act, nocc_total, nvir) = window;
         let nocc = nocc_total - first_act;
@@ -122,10 +186,28 @@ impl PcmBlock {
             None => ferric_pcm::build_cavity(mol, &cfg.pcm.cavity_config())?,
         };
         let nt = tess.len();
-        let resident = nt.saturating_mul(n).saturating_add(nt.saturating_mul(nt));
-        let peak =
-            resident.saturating_add(PCM_SETUP_MATRICES.saturating_mul(nt.saturating_mul(nt)));
-        let label = format!("BSE PCM response (n_tess = {nt}, nocc*nvir = {n})");
+        let mut resident = nt.saturating_mul(n).saturating_add(nt.saturating_mul(nt));
+        if cfg.state_specific {
+            resident = resident.saturating_add(state_specific_words(nt, nocc, nvir, full));
+        }
+        // Transient while the planes are built: the raw `L_oo` before `Q L_oo`
+        // replaces it, and (for the full problem) the raw `L_ov` beside `Q L_ov`.
+        let transient = if cfg.state_specific {
+            nt.saturating_mul(nocc * nocc)
+        } else {
+            0
+        };
+        let peak = resident
+            .saturating_add(transient)
+            .saturating_add(PCM_SETUP_MATRICES.saturating_mul(nt.saturating_mul(nt)));
+        let label = format!(
+            "BSE PCM response{} (n_tess = {nt}, nocc = {nocc}, nvir = {nvir})",
+            if cfg.state_specific {
+                " (state-specific)"
+            } else {
+                ""
+            }
+        );
         ferric_core::memory::check_alloc(
             &label,
             peak.saturating_mul(8),
@@ -140,8 +222,195 @@ impl PcmBlock {
         let q = ctx.response_matrix()?;
         let c_occ = mos.slice(s![.., first_act..nocc_total]);
         let c_vir = mos.slice(s![.., nocc_total..nocc_total + nvir]);
-        let l = tessera_mo_potentials(ctx.probe(), obs, ctx.tesserae(), c_occ, c_vir)?;
-        Ok((Self { l, q }, reservation))
+        if !cfg.state_specific {
+            let mut out =
+                tessera_mo_potential_blocks(ctx.probe(), obs, ctx.tesserae(), &[(c_occ, c_vir)])?;
+            return Ok((
+                Self {
+                    l: out.remove(0),
+                    q,
+                    ss: None,
+                },
+                reservation,
+            ));
+        }
+        // One AO sweep for the three blocks.
+        let mut out = tessera_mo_potential_blocks(
+            ctx.probe(),
+            obs,
+            ctx.tesserae(),
+            &[(c_occ, c_vir), (c_occ, c_occ), (c_vir, c_vir)],
+        )?;
+        let l_vv = out.pop().expect("three blocks");
+        let l_oo = out.pop().expect("three blocks");
+        let l = out.pop().expect("three blocks");
+        let d_oo = diagonal_columns(&l_oo, nocc);
+        let d_vv = diagonal_columns(&l_vv, nvir);
+        let g_oo = q.dot(&l_oo);
+        drop(l_oo);
+        let h_ov = full.then(|| q.dot(&l));
+        Ok((
+            Self {
+                l,
+                q,
+                ss: Some(StateSpecific {
+                    g_oo,
+                    l_vv,
+                    h_ov,
+                    d_oo,
+                    d_vv,
+                    nocc,
+                    nvir,
+                }),
+            },
+            reservation,
+        ))
+    }
+
+    /// Whether the state-specific planes are present.
+    pub(crate) fn is_state_specific(&self) -> bool {
+        self.ss.is_some()
+    }
+
+    /// The raw polarisation self-energies `(Σ_pol(occupied), Σ_pol(virtual))`
+    /// in Ha: `-r_pp/2` for each occupied orbital of the window (positive: a
+    /// hole is stabilised, so the orbital energy rises) and `+r_pp/2` for each
+    /// virtual (negative), `r_pp = L_pp^T Q L_pp`. `None` without the
+    /// state-specific planes.
+    pub(crate) fn polarisation_self_energy(&self) -> Option<(Array1<f64>, Array1<f64>)> {
+        let ss = self.ss.as_ref()?;
+        let r = |d: &Array2<f64>| -> Array1<f64> {
+            let qd = self.q.dot(d);
+            Array1::from_iter((0..d.ncols()).map(|p| d.column(p).dot(&qd.column(p))))
+        };
+        let occ = r(&ss.d_oo).mapv(|v| -0.5 * v);
+        let vir = r(&ss.d_vv).mapv(|v| 0.5 * v);
+        Some((occ, vir))
+    }
+
+    /// The direct term of A on one `(ia)` vector: `-Σ_k G_k X L_vv^k`, with
+    /// `G_k = (Q L_oo)_k`. Zero without the state-specific planes.
+    pub(crate) fn direct_a_apply(&self, x: &Array1<f64>) -> Array1<f64> {
+        let Some(ss) = self.ss.as_ref() else {
+            return Array1::zeros(x.len());
+        };
+        let (no, nv) = (ss.nocc, ss.nvir);
+        let xm = x
+            .view()
+            .into_shape_with_order((no, nv))
+            .expect("(nocc, nvir)");
+        let nt = ss.g_oo.nrows();
+        let y = (0..nt)
+            .into_par_iter()
+            .fold(
+                || Array2::<f64>::zeros((no, nv)),
+                |mut acc, k| {
+                    let g = ss
+                        .g_oo
+                        .row(k)
+                        .into_shape_with_order((no, no))
+                        .expect("(nocc, nocc)");
+                    let v = ss
+                        .l_vv
+                        .row(k)
+                        .into_shape_with_order((nv, nv))
+                        .expect("(nvir, nvir)");
+                    acc -= &g.dot(&xm).dot(&v);
+                    acc
+                },
+            )
+            .reduce(|| Array2::<f64>::zeros((no, nv)), |a, b| a + b);
+        Array1::from_iter(y.iter().copied())
+    }
+
+    /// The direct term of B on one `(ia)` vector: `-Σ_k (L_ov^k Xᵀ) H_k`, with
+    /// `H_k = (Q L_ov)_k`. Zero without the state-specific planes.
+    pub(crate) fn direct_b_apply(&self, x: &Array1<f64>) -> Array1<f64> {
+        let Some(ss) = self.ss.as_ref() else {
+            return Array1::zeros(x.len());
+        };
+        let h = ss
+            .h_ov
+            .as_ref()
+            .expect("the full problem builds Q L_ov (PcmBlock::build full=true)");
+        let (no, nv) = (ss.nocc, ss.nvir);
+        let xt = x
+            .view()
+            .into_shape_with_order((no, nv))
+            .expect("(nocc, nvir)")
+            .t()
+            .to_owned();
+        let nt = self.l.nrows();
+        let y = (0..nt)
+            .into_par_iter()
+            .fold(
+                || Array2::<f64>::zeros((no, nv)),
+                |mut acc, k| {
+                    let l = self
+                        .l
+                        .row(k)
+                        .into_shape_with_order((no, nv))
+                        .expect("(nocc, nvir)");
+                    let hk = h
+                        .row(k)
+                        .into_shape_with_order((no, nv))
+                        .expect("(nocc, nvir)");
+                    acc -= &l.dot(&xt).dot(&hk);
+                    acc
+                },
+            )
+            .reduce(|| Array2::<f64>::zeros((no, nv)), |a, b| a + b);
+        Array1::from_iter(y.iter().copied())
+    }
+
+    /// The diagonal of the direct term of A: `-L_aa^T Q L_ii` at `(ia, ia)`.
+    pub(crate) fn direct_a_diagonal(&self) -> Array1<f64> {
+        let Some(ss) = self.ss.as_ref() else {
+            return Array1::zeros(self.l.ncols());
+        };
+        let (no, nv) = (ss.nocc, ss.nvir);
+        let m = ss.d_vv.t().dot(&self.q.dot(&ss.d_oo)); // (nvir, nocc)
+        Array1::from_iter(
+            (0..no)
+                .flat_map(|i| (0..nv).map(move |a| (i, a)))
+                .map(|(i, a)| -m[(a, i)]),
+        )
+    }
+
+    /// The dense direct terms `(A_direct, B_direct)`, each `(n, n)`, or `None`
+    /// without the state-specific planes. `B_direct` is `None` for a TDA build.
+    pub(crate) fn dense_direct(&self) -> Option<(Array2<f64>, Option<Array2<f64>>)> {
+        let ss = self.ss.as_ref()?;
+        let (no, nv) = (ss.nocc, ss.nvir);
+        let n = no * nv;
+        // A[(ia),(jb)] = -sum_k G^k_ij Lvv^k_ab.
+        let t = ss.g_oo.t().dot(&ss.l_vv); // ((ij), (ab))
+        let mut a = Array2::<f64>::zeros((n, n));
+        for i in 0..no {
+            for j in 0..no {
+                for aa in 0..nv {
+                    for b in 0..nv {
+                        a[(i * nv + aa, j * nv + b)] = -t[(i * no + j, aa * nv + b)];
+                    }
+                }
+            }
+        }
+        let b = ss.h_ov.as_ref().map(|h| {
+            // B[(ia),(jb)] = -sum_k Lov^k_ib H^k_ja.
+            let t2 = self.l.t().dot(h); // ((ib), (ja))
+            let mut bm = Array2::<f64>::zeros((n, n));
+            for i in 0..no {
+                for j in 0..no {
+                    for aa in 0..nv {
+                        for bb in 0..nv {
+                            bm[(i * nv + aa, j * nv + bb)] = -t2[(i * nv + bb, j * nv + aa)];
+                        }
+                    }
+                }
+            }
+            bm
+        });
+        Some((a, b))
     }
 
     /// `L^T Q_sym L x` for one `(ia)` vector.
@@ -173,5 +442,194 @@ impl PcmBlock {
             c0 = c1;
         }
         d
+    }
+}
+
+/// Columns `p * n + p` of a `(n_tess, n * n)` plane: the `(n_tess, n)` diagonal
+/// potentials `L_pp`.
+fn diagonal_columns(plane: &Array2<f64>, n: usize) -> Array2<f64> {
+    let mut d = Array2::<f64>::zeros((plane.nrows(), n));
+    for p in 0..n {
+        d.column_mut(p).assign(&plane.column(p * n + p));
+    }
+    d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferric_core::basis;
+    use ferric_core::parallel::ParallelContext;
+    use ferric_integrals::operator::Operator;
+    use ferric_pcm::tessera_mo_potentials;
+    use ferric_scf::rhf::{solve_rhf, RhfConfig};
+    use ferric_scf::screening::SchwarzBounds;
+
+    struct Water {
+        mol: Molecule,
+        obs: PreparedBasis,
+        mos: Array2<f64>,
+        nocc: usize,
+        nvir: usize,
+    }
+
+    fn water_scf(pcm: &PcmConfig) -> Water {
+        let xyz =
+            "3\nH2O\nO 0.0 0.0 0.117790\nH 0.0 0.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n";
+        let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
+        let bs = basis::bundled("6-31g").unwrap();
+        let obs = PreparedBasis::new(&mol, &bs).unwrap();
+        let bounds = SchwarzBounds::compute(Operator::coulomb(), &obs).unwrap();
+        let mut cfg = RhfConfig::default();
+        cfg.pcm = Some(pcm.clone());
+        let r = solve_rhf(
+            &ParallelContext::default(),
+            &mol,
+            &obs,
+            Operator::coulomb(),
+            &bounds,
+            &cfg,
+        )
+        .unwrap();
+        let nocc = mol.nelec() as usize / 2;
+        let nmo = r.eps_r().len();
+        Water {
+            mol,
+            obs,
+            mos: r.mos_r().to_owned(),
+            nocc,
+            nvir: nmo - nocc,
+        }
+    }
+
+    fn block(w: &Water, cfg: &BsePcm, full: bool) -> PcmBlock {
+        PcmBlock::build(
+            cfg,
+            &w.mol,
+            &w.obs,
+            w.mos.view(),
+            (0, w.nocc, w.nvir),
+            None,
+            full,
+        )
+        .unwrap()
+        .0
+    }
+
+    fn pseudo_vec(n: usize, seed: f64) -> Array1<f64> {
+        Array1::from_shape_fn(n, |i| ((i as f64 * 0.83 + seed).sin() * 0.7).tanh())
+    }
+
+    /// Catches: the matrix-free direct terms (`direct_a_apply`,
+    /// `direct_b_apply`) and the dense ones (`dense_direct`) being different
+    /// operators (an index slip in the `(ab|ij)` / `(ib|aj)` pairing, a missing
+    /// transpose), a non-symmetric A or B, and a diagonal that does not match.
+    /// The Davidson route reads the first group, the dense route the second.
+    #[test]
+    fn direct_terms_matrix_free_equals_dense() {
+        let pcm = PcmConfig::for_solvent("water")
+            .unwrap()
+            .with_lebedev_order(26)
+            .unwrap();
+        let w = water_scf(&pcm);
+        let cfg = BsePcm::new(pcm, 1.776).unwrap().with_state_specific(true);
+        let blk = block(&w, &cfg, true);
+        let n = w.nocc * w.nvir;
+        let (a, b) = blk.dense_direct().expect("state-specific");
+        let b = b.expect("full build has B");
+        let sym = |m: &Array2<f64>| (m - &m.t()).iter().fold(0.0_f64, |x, v| x.max(v.abs()));
+        assert!(
+            sym(&a) < 1e-12 && sym(&b) < 1e-12,
+            "{} {}",
+            sym(&a),
+            sym(&b)
+        );
+        let x = pseudo_vec(n, 0.4);
+        let da = (&blk.direct_a_apply(&x) - &a.dot(&x))
+            .iter()
+            .fold(0.0_f64, |m, v| m.max(v.abs()));
+        let db = (&blk.direct_b_apply(&x) - &b.dot(&x))
+            .iter()
+            .fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(da < 1e-12, "A: matrix-free vs dense {da:e}");
+        assert!(db < 1e-12, "B: matrix-free vs dense {db:e}");
+        let dd = (&blk.direct_a_diagonal() - &a.diag())
+            .iter()
+            .fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(dd < 1e-12, "diagonal vs dense diagonal {dd:e}");
+        // Not a vacuous pass: the terms are there.
+        assert!(a.iter().any(|v| v.abs() > 1e-4) && b.iter().any(|v| v.abs() > 1e-4));
+    }
+
+    /// Catches a wrong sign or factor in `Sigma_pol` or in the direct diagonal:
+    /// for every `(i, a)` the added diagonal energy, the self-energy shifts
+    /// plus the direct diagonal, must equal the polarisation energy of the
+    /// difference density, `1/2 V^T Q V` with `V = L_aa - L_ii`, computed from
+    /// the tessera potentials of the two orbital densities directly (not from
+    /// the diagonal planes the code stores). It must be negative: a neutral
+    /// excitation is stabilised by a polarisable medium.
+    #[test]
+    fn diagonal_energy_is_the_polarisation_energy_of_the_exciton() {
+        let pcm = PcmConfig::for_solvent("water")
+            .unwrap()
+            .with_lebedev_order(26)
+            .unwrap();
+        let w = water_scf(&pcm);
+        let cfg = BsePcm::new(pcm.clone(), 1.776)
+            .unwrap()
+            .with_state_specific(true);
+        let blk = block(&w, &cfg, false);
+        let (s_occ, s_vir) = blk.polarisation_self_energy().expect("state-specific");
+        let d_dir = blk.direct_a_diagonal();
+        let resp = PcmConfig {
+            epsilon: 1.776,
+            ..pcm
+        };
+        let tess = ferric_pcm::build_cavity(&w.mol, &resp.cavity_config()).unwrap();
+        let ctx = PcmContext::from_tesserae(tess, &resp).unwrap();
+        let q = ctx.response_matrix().unwrap();
+        let mut checked = 0;
+        for i in [0, w.nocc - 1] {
+            for a in [0, w.nvir - 1] {
+                let c = ndarray::concatenate![
+                    ndarray::Axis(1),
+                    w.mos.slice(s![.., a + w.nocc..a + w.nocc + 1]),
+                    w.mos.slice(s![.., i..i + 1])
+                ];
+                let l =
+                    tessera_mo_potentials(ctx.probe(), &w.obs, ctx.tesserae(), c.view(), c.view())
+                        .unwrap();
+                // columns: (aa, ai, ia, ii)
+                let v = &l.column(0) - &l.column(3);
+                let want = 0.5 * v.dot(&q.dot(&v));
+                let got = s_vir[a] - s_occ[i] + d_dir[i * w.nvir + a];
+                assert!(
+                    (got - want).abs() < 1e-12,
+                    "(i={i}, a={a}): shifts+direct {got:e} vs 1/2 V^T Q V {want:e}"
+                );
+                assert!(want < 0.0, "polarisation energy must stabilise: {want:e}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 4);
+        // Both quasiparticle shifts shrink the gap: occupied up, virtual down.
+        assert!(s_occ.iter().all(|&v| v > 0.0), "occupied shifts: {s_occ:?}");
+        assert!(s_vir.iter().all(|&v| v < 0.0), "virtual shifts: {s_vir:?}");
+    }
+
+    /// Without the flag nothing but the local-field plane exists.
+    #[test]
+    fn local_field_only_has_no_state_specific_planes() {
+        let pcm = PcmConfig::for_solvent("water")
+            .unwrap()
+            .with_lebedev_order(26)
+            .unwrap();
+        let w = water_scf(&pcm);
+        let blk = block(&w, &BsePcm::new(pcm, 1.776).unwrap(), false);
+        assert!(!blk.is_state_specific());
+        assert!(blk.polarisation_self_energy().is_none());
+        assert!(blk.dense_direct().is_none());
+        let x = pseudo_vec(w.nocc * w.nvir, 1.0);
+        assert!(blk.direct_a_apply(&x).iter().all(|&v| v == 0.0));
     }
 }

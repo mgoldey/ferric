@@ -217,12 +217,28 @@ fn bse_solver_and_solvent(mut c: Certificate, r: &BseResult) -> Certificate {
                 "IEF-PCM response term of the kernel at epsilon = {eps} on a solvated reference"
             ),
         );
-        c.push_warning(
-            "BSE with a PCM response adds the solvent only as the exchange-like local-field term \
-             of the TDDFT kernel and through the solvated reference orbitals: the G0W0 \
-             self-energy and the screened direct term carry no solvent, and no BSE+PCM result is \
-             compared with another code",
-        );
+        if r.pcm_state_specific {
+            c = c.with_approximation(
+                "pcm-state-specific",
+                "diagonal polarisation self-energy shift of the quasiparticle energies \
+                 (first order, times Z) and the solvent's screening of the direct term, both at \
+                 the response dielectric"
+                    .to_string(),
+            );
+            c.push_warning(
+                "BSE with a state-specific PCM response is a diagonal-in-orbitals approximation: \
+                 no off-diagonal polarisation self-energy, no frequency dependence of the solvent \
+                 response, the reference's ground-state reaction field is not subtracted from the \
+                 orbital energies, and the result is compared with no other code",
+            );
+        } else {
+            c.push_warning(
+                "BSE with a PCM response adds the solvent only as the exchange-like local-field \
+                 term of the TDDFT kernel and through the solvated reference orbitals: the G0W0 \
+                 self-energy and the screened direct term carry no solvent, and no BSE+PCM result \
+                 is compared with another code",
+            );
+        }
     }
     c
 }
@@ -491,6 +507,7 @@ mod tests {
             iterations: 0,
             residuals: Vec::new(),
             pcm_response_epsilon: None,
+            pcm_state_specific: false,
         };
         let b = bse_tda_certificate(&rhf(), "a", &rpa(100, 0.0), &r);
         assert_eq!(b.capability, "bse-tda");
@@ -505,6 +522,7 @@ mod tests {
             iterations: 0,
             residuals: Vec::new(),
             pcm_response_epsilon: None,
+            pcm_state_specific: false,
             ..r
         };
         let bd = bse_tda_certificate(
