@@ -828,25 +828,39 @@ fn run_bse(
         );
     }
 
+    // Diagnostic only (never changes a result, never aborts the solve): the
+    // additive and the coupled static solvent self-energy of the frontier
+    // orbitals (see `PcmBlock::coupled_wsolv`).
     if std::env::var_os("FERRIC_BSE_COUPLED_SCREENING_DIAG").is_some() {
-        if let Some(blk) = pcm_block.as_ref() {
+        if let Some(blk) = pcm_block.as_ref().filter(|b| b.is_state_specific()) {
             let b = &mob.b_full;
             let naux = b.shape()[0];
-            let (o, v) = (0..nocc, nocc..nocc + nvir);
-            let b_ov = b
-                .slice(ndarray::s![.., o.clone(), v.clone()])
-                .to_owned()
-                .into_shape_with_order((naux, nocc * nvir))
-                .expect("contiguous");
-            let b_oo = Array2::from_shape_fn((naux, nocc), |(q, i)| b[[q, i, i]]);
-            let b_vv = Array2::from_shape_fn((naux, nvir), |(q, a)| b[[q, nocc + a, nocc + a]]);
-            let mut delta = Array1::<f64>::zeros(nocc * nvir);
-            for i in 0..nocc {
-                for a in 0..nvir {
-                    delta[i * nvir + a] = rhf.eps_r()[nocc_total + a] - rhf.eps_r()[first_act + i];
+            let words = naux * (nocc * nvir + nocc + nvir) + nocc * nvir;
+            let label = "BSE coupled-screening diagnostic copies";
+            match ferric_core::memory::pool::reserve_global(label, words * 8) {
+                Ok(_guard) => {
+                    let (o, v) = (0..nocc, nocc..nocc + nvir);
+                    let b_ov = b
+                        .slice(ndarray::s![.., o.clone(), v.clone()])
+                        .to_owned()
+                        .into_shape_with_order((naux, nocc * nvir))
+                        .expect("contiguous");
+                    let b_oo = Array2::from_shape_fn((naux, nocc), |(q, i)| b[[q, i, i]]);
+                    let b_vv =
+                        Array2::from_shape_fn((naux, nvir), |(q, a)| b[[q, nocc + a, nocc + a]]);
+                    let mut delta = Array1::<f64>::zeros(nocc * nvir);
+                    for i in 0..nocc {
+                        for a in 0..nvir {
+                            delta[i * nvir + a] =
+                                rhf.eps_r()[nocc_total + a] - rhf.eps_r()[first_act + i];
+                        }
+                    }
+                    if let Err(e) = blk.report_coupled_screening(&b_ov, &delta, &b_oo, &b_vv) {
+                        eprintln!("ferric BSE PCM coupled screening diagnostic skipped: {e}");
+                    }
                 }
+                Err(e) => eprintln!("ferric BSE PCM coupled screening diagnostic skipped: {e}"),
             }
-            blk.report_coupled_screening(&b_ov, &delta, &b_oo, &b_vv)?;
         }
     }
 
@@ -1213,7 +1227,16 @@ fn davidson_bytes(nq: usize, nocc: usize, nvir: usize, max_space: usize, blocks:
         .saturating_mul(nvir)
         .saturating_mul(max_space)
         .saturating_mul(blocks);
-    factors.saturating_add(space).saturating_mul(8)
+    // The projected problem: the subspace matrices, a symmetric copy, the
+    // eigensolver's own copy and its divide-and-conquer work are `max_space`
+    // squared each (the full problem holds two projected matrices).
+    let projected = max_space
+        .saturating_mul(max_space)
+        .saturating_mul(2 * blocks + 2);
+    factors
+        .saturating_add(space)
+        .saturating_add(projected)
+        .saturating_mul(8)
 }
 
 /// The lowest `n_roots` BSE roots, matrix-free (see [`BseSolver::Davidson`]).
@@ -1266,6 +1289,24 @@ fn bse_davidson(
         diag.scaled_add(2.0, &p.diagonal());
         diag += &p.direct_a_diagonal();
     }
+    // The reservation above assumed the lower bound of the guess count; a
+    // tied diagonal starts from more columns. Reserve the difference now that
+    // the diagonal is known (held with the first reservation's lifetime).
+    let nominal = n_roots
+        .min(n)
+        .saturating_mul(2)
+        .max(n_roots.min(n).saturating_add(8))
+        .min(n);
+    let actual = ferric_core::davidson::guess_count(&diag, n_roots);
+    let _tie_reservation = if actual > nominal {
+        let extra = (actual - nominal).saturating_mul(n).saturating_mul(blocks) * 8;
+        Some(ferric_core::memory::pool::reserve_global(
+            &format!("{label} (tied-diagonal guess columns)"),
+            extra,
+        )?)
+    } else {
+        None
+    };
     match method {
         BseMethod::Tda => davidson_tda(
             |x: &Array2<f64>| {

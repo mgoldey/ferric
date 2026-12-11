@@ -159,10 +159,13 @@ fn splitmix_unit(seed: u64) -> f64 {
 
 /// Columns of each subspace block (`B`, `A B`, ...) a solve for `n_roots`
 /// roots in `dim` dimensions allocates at most: the lower bound of the guess
-/// count (ties at the cut can add a few) and the subspace cap, sized by the
-/// same rules as [`davidson_tda`] and [`davidson_casida`] so a caller's memory
-/// charge cannot be smaller than the solver's workspace. `n_roots` is clamped
-/// to `dim` first, so a huge request cannot overflow.
+/// count (ties at the cut can add a few, see [`guess_count`]), the subspace
+/// cap, and the `n_roots` columns a restart can append beyond it (the collapse
+/// keeps the target directions and the corrections are then appended without a
+/// second width check), sized by the same rules as [`davidson_tda`] and
+/// [`davidson_casida`] so a caller's memory charge cannot be smaller than the
+/// solver's workspace. `n_roots` is clamped to `dim` first, so a huge request
+/// cannot overflow.
 pub fn workspace_columns(settings: &DavidsonSettings, n_roots: usize, dim: usize) -> usize {
     let n_roots = n_roots.min(dim);
     let n_guess = n_roots
@@ -170,6 +173,17 @@ pub fn workspace_columns(settings: &DavidsonSettings, n_roots: usize, dim: usize
         .max(n_roots.saturating_add(8))
         .min(dim);
     resolve_space(settings, n_guess, n_roots, dim)
+        .saturating_add(n_roots)
+        .min(dim)
+}
+
+/// The number of guess vectors a solve for `n_roots` roots with diagonal
+/// `diag` starts from: [`workspace_columns`] assumes the lower bound, and a
+/// tied diagonal (equal entries at the cut) raises it. A caller that reserves
+/// memory for the lower bound reserves the difference once the diagonal is
+/// known.
+pub fn guess_count(diag: &Array1<f64>, n_roots: usize) -> usize {
+    guess_indices(diag, n_roots.min(diag.len())).len()
 }
 
 fn resolve_space(s: &DavidsonSettings, n_guess: usize, n_roots: usize, dim: usize) -> usize {

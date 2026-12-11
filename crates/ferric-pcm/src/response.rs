@@ -340,6 +340,42 @@ mod tests {
         })
     }
 
+    /// Catches: a product that comes out column-major (not just inputs that
+    /// are): with one AO a `1 x 2` row-major left block and a `1 x 2`
+    /// column-major right block give a column-major `2 x 2` product in
+    /// ndarray, and reading it through `as_slice()` panics or, copying in
+    /// storage order, transposes the pair ordering. The result must equal the
+    /// one from row-major blocks, in logical `(l, r)` order.
+    #[test]
+    fn a_column_major_product_is_read_in_logical_order() {
+        use ndarray::ShapeBuilder;
+        let mol = Molecule::parse_xyz("1\nHe\nHe 0.0 0.0 0.0\n", 0, 1).unwrap();
+        let bs = basis::bundled("sto-3g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        assert_eq!(prep.nbasis(), 1, "the one-AO case");
+        let cfg = PcmConfig::water().with_lebedev_order(26).unwrap();
+        let ctx = PcmContext::new(&mol, &cfg).unwrap();
+        let tess = ctx.tesserae();
+        let left = Array2::from_shape_vec((1, 2), vec![0.7, -0.4]).unwrap();
+        let right_c = Array2::from_shape_vec((1, 2), vec![0.3, 1.1]).unwrap();
+        let mut right_f = Array2::<f64>::zeros((1, 2).f());
+        right_f.assign(&right_c);
+        let want =
+            tessera_mo_potentials(ProbeKind::Point, &prep, tess, left.view(), right_c.view())
+                .unwrap();
+        let got = tessera_mo_potentials(ProbeKind::Point, &prep, tess, left.view(), right_f.view())
+            .unwrap();
+        assert_eq!(got.ncols(), 4);
+        let worst = (&got - &want).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(worst < 1e-12, "layout changed the result by {worst:e}");
+        // The (0,1) and (1,0) pair columns differ (left != right), so a
+        // transposed read would show.
+        let asym = (&got.column(1) - &got.column(2))
+            .iter()
+            .fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(asym > 1e-6, "the pair columns must differ: {asym:e}");
+    }
+
     /// Catches: the one-sweep multi-block path crossing its blocks' columns or
     /// rows (the in-place chunk writes), or dropping the tail chunk. Each block
     /// must equal its own `tessera_mo_potentials` call, for a tessera count that

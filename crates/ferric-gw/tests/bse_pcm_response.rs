@@ -409,11 +409,46 @@ fn quasiparticle_shifts_carry_one_z_factor_per_orbital() {
     let (ln, sn) = aux(&n1);
     let (le, se) = aux(&e1);
     let nocc = ln.nocc;
+    // The G0W0 step's own renormalisation factors (the driver's settings; the
+    // GW does not see the PCM options), to compare the inferred scale with
+    // each orbital's own Z, not just with the other run.
+    let gw = {
+        let aux = sys.psys.prepare_aux(&sys.aux_bs).unwrap();
+        let nmo = sys.solvated.eps_r().len();
+        let gw_cfg = ferric_gw::GwConfig {
+            method: ferric_gw::GwMethod::G0W0,
+            qp_mos: Some(0..nmo),
+            max_ev_iter: 0,
+            ev_conv_thresh: 1e-4,
+            pade_npts: 0,
+            qp_newton_damp: 1.0,
+            qp_continuation: ferric_gw::QpContinuation::Pade,
+            frozen_core: 0,
+            ..Default::default()
+        };
+        ferric_gw::run_gw_on(&aux, &sys.solvated, None, &pdep_cfg(), &gw_cfg).unwrap()
+    };
+    let z_gw = |p: usize| -> f64 {
+        let k = gw.mo_indices.iter().position(|&m| m == p).unwrap();
+        let z = gw.z_factor[k];
+        if z.is_finite() && z >= 0.0 {
+            z
+        } else {
+            1.0
+        }
+    };
+    let mut z_seen = Vec::new();
     let mut z_min = f64::INFINITY;
     for p in [0, nocc - 1, nocc, nocc + 2] {
         let occupied = p < nocc;
         let z_n = (sn.eps_qp[p] - ln.eps_qp[p]) / sigma(&n1, p, occupied);
         let z_e = (se.eps_qp[p] - le.eps_qp[p]) / sigma(&e1, p, occupied);
+        assert!(
+            (z_n - z_gw(p)).abs() < 1e-6,
+            "MO {p}: inferred scale {z_n:.6} vs the GW's own Z {:.6}",
+            z_gw(p)
+        );
+        z_seen.push(z_n);
         assert!(
             (z_n - z_e).abs() < 1e-6,
             "MO {p}: Z from the neq run {z_n:.6}, from the eq run {z_e:.6}"
@@ -431,6 +466,12 @@ fn quasiparticle_shifts_carry_one_z_factor_per_orbital() {
         z_min < 0.97,
         "every inferred Z is ~1 (min {z_min:.4}): Z not applied?"
     );
+    // One shared factor for every orbital (say 0.9 * Sigma_pol throughout)
+    // would match no orbital's own Z; the orbitals' Z also differ here.
+    let spread = z_seen
+        .iter()
+        .fold(0.0_f64, |m, &z| m.max((z - z_seen[0]).abs()));
+    assert!(spread > 1e-3, "the orbitals share one Z: {z_seen:?}");
 }
 
 /// Catches: the polarisation self-energy missing, or the wrong way round. A
@@ -505,21 +546,38 @@ fn a_response_dielectric_assigned_after_new_is_still_refused() {
 }
 
 /// Catches: an overflow (a panic in a checked build) sizing the Davidson
-/// workspace for an absurd root count; the request is clamped to the
-/// transition space like the core solver does.
+/// workspace for an absurd root count, and a wrong clamp: the request must be
+/// served exactly like a request for the whole transition space (the control),
+/// with the same number of roots and the same spectrum, not an error and not
+/// a truncated list.
 #[test]
 fn an_absurd_root_count_is_clamped_not_a_panic() {
     let sys = system();
-    let solver = BseSolver::Davidson {
-        n_roots: usize::MAX,
-        settings: DavidsonSettings {
-            conv_tol: 1e-8,
-            max_iter: 200,
-            ..DavidsonSettings::default()
-        },
+    let solve = |n_roots: usize| {
+        let solver = BseSolver::Davidson {
+            n_roots,
+            settings: DavidsonSettings {
+                conv_tol: 1e-8,
+                max_iter: 200,
+                ..DavidsonSettings::default()
+            },
+        };
+        run(&sys, &sys.solvated, BseMethod::Tda, solver, Some(neq()))
     };
-    match run(&sys, &sys.solvated, BseMethod::Tda, solver, Some(neq())) {
-        Ok(r) => assert!(r.omega.len() <= r.nocc * r.nvir),
-        Err(e) => assert!(!e.to_string().contains("overflow"), "{e}"),
+    let probe = run(
+        &sys,
+        &sys.solvated,
+        BseMethod::Tda,
+        BseSolver::Dense,
+        Some(neq()),
+    )
+    .unwrap();
+    let dim = probe.nocc * probe.nvir;
+    let control = solve(dim).expect("a request for the whole transition space");
+    let huge = solve(usize::MAX).expect("the clamped request");
+    assert_eq!(control.omega.len(), dim);
+    assert_eq!(huge.omega.len(), control.omega.len());
+    for (k, (a, b)) in huge.omega.iter().zip(control.omega.iter()).enumerate() {
+        assert!((a - b).abs() < 1e-8, "root {k}: {a} vs {b}");
     }
 }

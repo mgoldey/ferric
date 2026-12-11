@@ -77,8 +77,14 @@ pub struct BsePcm {
 }
 
 impl BsePcm {
-    /// Validates `1 < response_epsilon <= pcm.epsilon`.
+    /// Validates `1 < response_epsilon <= pcm.epsilon`, both finite.
     pub fn new(pcm: PcmConfig, response_epsilon: f64) -> Result<Self, FerricError> {
+        if !pcm.epsilon.is_finite() || pcm.epsilon <= 1.0 {
+            return Err(FerricError::General(format!(
+                "BSE PCM static dielectric must be finite and > 1.0, got {}",
+                pcm.epsilon
+            )));
+        }
         if !response_epsilon.is_finite() || response_epsilon <= 1.0 {
             return Err(FerricError::General(format!(
                 "BSE PCM response dielectric must be finite and > 1.0, got {response_epsilon}"
@@ -441,7 +447,10 @@ impl PcmBlock {
     /// (closed shell, `A + B = Delta + 4 (V + F)` on the `(ia)` pairs, the
     /// transitions of the window only). The solute's polarisability reduces
     /// the field the solvent sees, and the solvent's reaction field reduces
-    /// the solute's response, so coupled < additive in magnitude.
+    /// the solute's response. Which of the two is larger in magnitude is not
+    /// fixed by the algebra (the cross term between the solute's response to
+    /// the bare charge and the solvent's field can have either sign); the
+    /// computed values decide.
     ///
     /// `b_ov` is `(naux, n)` (column `i * nvir + a`), `b_pp` the bare RI
     /// factors of `|p|^2`, `l_pp` its tessera potentials, `delta` the
@@ -509,10 +518,28 @@ impl PcmBlock {
         self.l.t().dot(&w)
     }
 
-    /// The dense `(n, n)` term, symmetrised.
+    /// The dense `(n, n)` term, symmetrised. Built in column blocks, so the
+    /// `(n_tess, n)` product `Q L` never exists at once and the peak is the
+    /// result alone (symmetrised in place).
     pub(crate) fn dense(&self) -> Array2<f64> {
-        let m = self.l.t().dot(&self.q.dot(&self.l));
-        0.5 * (&m + &m.t())
+        const BLOCK: usize = 1024;
+        let n = self.l.ncols();
+        let mut m = Array2::<f64>::zeros((n, n));
+        let mut c0 = 0;
+        while c0 < n {
+            let c1 = (c0 + BLOCK).min(n);
+            let ql = self.q.dot(&self.l.slice(s![.., c0..c1]));
+            m.slice_mut(s![.., c0..c1]).assign(&self.l.t().dot(&ql));
+            c0 = c1;
+        }
+        for i in 0..n {
+            for j in i + 1..n {
+                let v = 0.5 * (m[[i, j]] + m[[j, i]]);
+                m[[i, j]] = v;
+                m[[j, i]] = v;
+            }
+        }
+        m
     }
 
     /// The diagonal of the term, in column blocks so the `(n_tess, n)` product
