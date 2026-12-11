@@ -56,7 +56,7 @@ def test_the_starting_point_changes_the_spectrum(runs):
 def test_the_full_problem_lies_below_the_tda_on_the_same_quasiparticle_energies(runs):
     out, _ = runs
     tda, full = out[("tda", "pbe0")], out[("full", "pbe0")]
-    assert tda.eps_qp == full.eps_qp
+    assert np.array_equal(tda.eps_qp, full.eps_qp)
     assert full.omega[0] < tda.omega[0]
 
 
@@ -78,8 +78,8 @@ def test_a_ks_run_is_ungraded_and_says_why(runs):
 def test_the_default_route_is_unchanged_by_the_keyword(runs):
     out, (mol, bs, aux) = runs
     again = ferric.run_bse_tda(mol, bs, aux, n_quad=40, xc=None)
-    assert again.omega == out[("tda", None)].omega
-    assert again.eps_qp == out[("tda", None)].eps_qp
+    assert np.array_equal(again.omega, out[("tda", None)].omega)
+    assert np.array_equal(again.eps_qp, out[("tda", None)].eps_qp)
 
 
 def test_an_unknown_functional_is_refused(runs):
