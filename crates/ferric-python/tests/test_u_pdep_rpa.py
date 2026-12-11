@@ -166,6 +166,47 @@ def test_dm0_keeps_the_entry_on_the_callers_stationary_point():
     assert abs(ext.e_rpa - own.e_rpa) > 1e-4
 
 
+def test_dm0_core_hole_is_held_from_the_first_iteration():
+    # The water cation's O 1s core hole (neutral RHF orbitals, beta 1s
+    # emptied). With MOM delayed to iteration 5 the aufbau steps refill the
+    # hole (a state ~19 Ha lower); the entry must stay on the supplied state,
+    # i.e. match run_uhf(mom_reference="initial").
+    neutral, obs, aux = _mol(WATER), _bs("sto-3g"), _bs("cc-pvdz-ri")
+    c = ferric.run_rhf(neutral, obs, energy_conv=1e-11, density_conv=1e-9)
+    c = c.mo_coefficients()
+    d_a, d_b = c[:, :5] @ c[:, :5].T, c[:, 1:5] @ c[:, 1:5].T
+    cation = _mol(WATER, 1, 2)
+    held = ferric.run_uhf(
+        cation, obs, dm0=(d_a, d_b), mom_reference="initial",
+        energy_conv=1e-11, density_conv=1e-9,
+    )
+    refilled = ferric.run_uhf(
+        cation, obs, dm0=(d_a, d_b), mom_after_iter=1,
+        energy_conv=1e-11, density_conv=1e-9,
+    )
+    assert refilled.energy < held.energy - 1.0  # reachability of the artifact
+    r = ferric.run_u_pdep_rpa(cation, obs, aux, dm0=(d_a, d_b), **TIGHT_SCF)
+    assert abs(r.rhf_energy - held.energy) < 1e-8, (r.rhf_energy, held.energy)
+
+
+def test_closed_shell_dm0_restarts_on_its_own_density():
+    # A closed-shell start used to have its beta HOMO/LUMO turned by 0.1 rad,
+    # so a converged pair took many iterations and could leave its state.
+    mol, obs = _mol(WATER), _bs("cc-pvdz")
+    rhf = ferric.run_rhf(mol, obs, energy_conv=1e-11, density_conv=1e-9)
+    d = rhf.density() / 2.0
+    again = ferric.run_uhf(mol, obs, dm0=(d, d), energy_conv=1e-11, density_conv=1e-9)
+    assert again.iterations <= 2, again.iterations
+    assert abs(again.energy - rhf.energy) < 1e-9
+
+
+def test_zero_quadrature_points_is_refused():
+    with pytest.raises(ValueError, match="n_quad"):
+        ferric.run_u_pdep_rpa(
+            _mol(OH, 0, 2), _bs("sto-3g"), _bs("cc-pvdz-ri"), n_quad=0
+        )
+
+
 def test_rohf_reference_runs_and_differs_from_uhf():
     mol, obs, aux = _mol(OH, 0, 2), _bs("cc-pvdz"), _bs("cc-pvdz-ri")
     rohf = ferric.run_rohf(mol, obs, energy_conv=1e-11, density_conv=1e-9)

@@ -201,6 +201,13 @@ pub struct RhfConfig {
     /// starting occupation from the first diagonalization, PySCF's
     /// `scf.addons.mom_occ`; it requires `mom_after_iter = 0`.
     pub mom_reference: crate::mom::MomReference,
+    /// UHF/UKS only: turn the β HOMO and LUMO by 0.1 rad at the start of a
+    /// closed-shell (`nocc_α = nocc_β`) run so it can leave the restricted
+    /// saddle. Default `true`. [`crate::uhf::solve_uhf_from_spin_densities`]
+    /// clears it: a supplied density names the state to start from, so a
+    /// converged closed-shell density restarts on itself instead of being
+    /// pushed toward a spin-broken solution.
+    pub uhf_mix_beta_frontier: bool,
     /// ROHF/ROKS only (ignored by every other solver): the F6 occupation guard
     /// in `solve_rohf` — hole-swap lock for degenerate open shells, orbital-
     /// gradient guard on convergence, and the single-swap energy witness that
@@ -626,6 +633,7 @@ impl Default for RhfConfig {
             trah: crate::trah::TrahConfig::default(),
             mom_after_iter: 0,
             mom_reference: crate::mom::MomReference::Previous,
+            uhf_mix_beta_frontier: true,
             rohf_occupation_guard: true,
             constraints: Vec::new(),
             cdft_lambda_tol: 1e-5,

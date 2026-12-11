@@ -1210,6 +1210,11 @@ pub(crate) fn run_u_pdep_rpa(
              names a stored reference; pass one of them"
         )));
     }
+    if n_quad == Some(0) {
+        return Err(crate::errors::input_err(format!(
+            "{WHO}: n_quad must be at least 1 (got 0)"
+        )));
+    }
     let df_aux = crate::DfAuxKwargs::new(WHO, df_j_aux, df_k_aux)?;
     let scheme = QuadratureScheme::parse_config_str(quadrature)
         .map_err(|e| crate::errors::input_err(format!("quadrature: {e}")))?;
@@ -1249,6 +1254,15 @@ pub(crate) fn run_u_pdep_rpa(
                 ferric_scf::Spin::RestrictedOpen => crate::blocks::OpenShell::Rohf,
                 _ => crate::blocks::OpenShell::Uhf,
             };
+            // A supplied density names the starting state: hold its occupied
+            // set from the first iteration, or the delayed MOM's aufbau steps
+            // refill a non-aufbau hole before MOM starts. ROHF has no such
+            // reference (MomReference::Initial is UHF/UKS only), so its
+            // occupation follows aufbau from the density's orbitals.
+            if matches!(kind, crate::blocks::OpenShell::Uhf) {
+                scf_config.mom_reference = ferric_scf::mom::MomReference::Initial;
+                scf_config.mom_after_iter = 0;
+            }
             let (r, _) =
                 crate::blocks::solve_open_shell(py, kind, &sys, &scf_config, None, Some(&d))?;
             (r.into_converged().map_err(make_err)?, None)

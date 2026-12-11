@@ -1758,6 +1758,7 @@ mod tests {
             trah: _,                      // default
             mom_after_iter: _,            // lowered
             mom_reference: _,             // lowered
+            uhf_mix_beta_frontier: _,     // default (cleared by solve_uhf_from_spin_densities)
             rohf_occupation_guard: _,     // default
             constraints: _,               // default (cDFT)
             cdft_lambda_tol: _,           // default (cDFT)

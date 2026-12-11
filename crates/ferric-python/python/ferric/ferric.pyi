@@ -7955,7 +7955,9 @@ def run_pdep_rpa(
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
 
-    A multiplicity > 1 raises ValueError; open-shell PDEP-RPA is run_u_pdep_rpa.
+    An open-shell molecule (multiplicity > 1) raises RuntimeError; with
+    with_gradient=True the gradient scope refuses it with ValueError before any
+    integral is computed. Open-shell PDEP-RPA is run_u_pdep_rpa.
     """
     ...
 
@@ -8006,7 +8008,12 @@ def run_u_pdep_rpa(
     elsewhere (another guess, another stationary point), pass its spin
     densities as ``dm0=(D_alpha, D_beta)``, checked as run_uhf checks it (traces
     must match the molecule's alpha / beta electron counts): a converged pair
-    restarts at that solution in one or two iterations. Or store it with
+    restarts at that solution in one or two iterations, including a closed-shell
+    pair (no spin-symmetry-breaking turn is applied to a supplied density). A
+    UHF reference holds the density's occupied set from the first iteration
+    (``mom_reference="initial"``), so a non-aufbau pair stays on its state; a
+    ROHF reference has no such option and follows aufbau from the density's
+    orbitals. Or store it with
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=`` (run_u_gw's keywords; the file's identity
     holds the reference type, multiplicity and J/K route). dm0 together with
