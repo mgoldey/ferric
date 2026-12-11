@@ -72,11 +72,6 @@ pub struct LinkK<'a, B: Bound> {
     /// The rotated-shell state: significant pairs on the rotated bounds and
     /// their engines, built at the first rotated build.
     rot: Option<RotatedLink>,
-    /// Whether the CSB ket-row prefilter (`CsbRows`) runs when the bound
-    /// carries a CSB table (default on; it never changes K).
-    csb_rows: bool,
-    /// Ket rows the CSB prefilter skipped in the last build.
-    csb_rows_skipped: std::sync::atomic::AtomicUsize,
 }
 
 /// LinK's geometry-only state on the rotated shells.
@@ -138,25 +133,7 @@ impl<'a, B: Bound> LinkK<'a, B> {
             pool: None,
             gc: Default::default(),
             rot: None,
-            csb_rows: true,
-            csb_rows_skipped: std::sync::atomic::AtomicUsize::new(0),
         }
-    }
-
-    /// Turn the CSB ket-row prefilter (`CsbRows`) on or off. It is on by
-    /// default and only engages when the bound carries a CSB table; it skips
-    /// only quartets the per-quartet screen would skip, so K is the same
-    /// either way and this exists to measure and test that.
-    pub fn with_csb_rows(mut self, on: bool) -> Self {
-        self.csb_rows = on;
-        self
-    }
-
-    /// Ket rows the CSB prefilter skipped in the last build (0 without a CSB
-    /// table or with the prefilter off).
-    pub fn csb_rows_skipped(&self) -> usize {
-        self.csb_rows_skipped
-            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The rotation this builder runs (`None`: unrotated, also for a bound
@@ -226,144 +203,11 @@ impl<'a, B: Bound> LinkK<'a, B> {
             thresh: self.thresh,
             mem_budget: self.mem_budget,
             pool: &rot.pool,
-            csb_rows: self.csb_rows,
-            rows_skipped_out: &self.csb_rows_skipped,
         };
         let count = walk.run(&dr, &mut kr)?;
         k.fill(0.0);
         r.back_add(&kr, k)?;
         Ok(count)
-    }
-}
-
-/// Ascending, duplicate-free union of two ascending index lists, without
-/// allocating: the ket-shell walk over `dp(ish) ∪ dp(jsh)`.
-struct SortedUnion<'s> {
-    a: &'s [usize],
-    b: &'s [usize],
-}
-
-impl<'s> SortedUnion<'s> {
-    fn new(a: &'s [usize], b: &'s [usize]) -> Self {
-        Self { a, b }
-    }
-}
-
-impl Iterator for SortedUnion<'_> {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<usize> {
-        let (x, y) = (self.a.first().copied(), self.b.first().copied());
-        let take_a = match (x, y) {
-            (None, None) => return None,
-            (Some(x), Some(y)) => x <= y,
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-        };
-        let v = if take_a { x } else { y }?;
-        if take_a {
-            self.a = &self.a[1..];
-        }
-        if y == Some(v) {
-            self.b = &self.b[1..];
-        }
-        Some(v)
-    }
-}
-
-/// CSB ket-ROW prefilter for one LinK walk.
-///
-/// LinK visits, per bra pair `(i, j)`, every ket shell `k` in `dp(i) ∪ dp(j)`
-/// and then every `l` in `sp(k)`, applying the quartet bound to each. With a
-/// CSB table attached (Thompson & Ochsenfeld 2017, Eq. 8) the quartet bound
-/// is `min(Q_ij Q_kl, M_ik M_jl, M_il M_jk) · max(D_ik, D_il, D_jk, D_jl)`,
-/// and for the attenuated operators most of those rows are negligible as a
-/// WHOLE: the `M` factors fall with the bra-ket distance. This bounds the
-/// row before its `l` loop, so such a row costs one test instead of
-/// `|sp(k)|`:
-///
-/// ```text
-///   max over l ∈ sp(k) of the quartet bound
-///     ≤ min(Q_ij · Q̂_k, M_ik · M̂[k, j], M̂[k, i] · M_jk)
-///       · max(D_ik, D_jk, D̂[k, i], D̂[k, j])
-/// ```
-///
-/// with `Q̂_k = max_{l∈sp(k)} Q_kl`, `M̂[k, x] = max_{l∈sp(k)} M_xl` and
-/// `D̂[k, x] = max_{l∈sp(k)} D_xl`: each factor of every term is replaced by
-/// its maximum over the `l` the row visits, so the row bound is never below
-/// any quartet bound in it and a skipped row skips only quartets the quartet
-/// screen would have skipped. K is therefore unchanged bit for bit; only the
-/// candidate walk shrinks.
-///
-/// Built only when the walk's bound carries a CSB table (`gc_bounds()` with
-/// `csb_m`, i.e. `LinkBound::SchwarzRef` over `compute_for_screening(.., Csb)`
-/// bounds), whose `estimate` is exactly the Eq. (8) `min` above.
-struct CsbRows<'r> {
-    q: &'r Array2<f64>,
-    m: &'r Array2<f64>,
-    d: &'r Array2<f64>,
-    q_hat: Vec<f64>,
-    /// `M̂`, row `k`, column `x`.
-    m_hat: Array2<f64>,
-    /// `D̂`, row `k`, column `x`.
-    d_hat: Array2<f64>,
-}
-
-impl<'r> CsbRows<'r> {
-    fn new(
-        q: &'r Array2<f64>,
-        m: &'r Array2<f64>,
-        d: &'r Array2<f64>,
-        sp: &SignificantPairs,
-    ) -> Self {
-        use rayon::prelude::*;
-        let nsh = q.nrows();
-        let rows: Vec<(f64, Vec<f64>, Vec<f64>)> = (0..nsh)
-            .into_par_iter()
-            .map(|k| {
-                let ls = sp.partners(k);
-                let qh = ls.iter().map(|&l| q[(k, l)]).fold(0.0f64, f64::max);
-                let mut mh = vec![0.0f64; nsh];
-                let mut dh = vec![0.0f64; nsh];
-                for x in 0..nsh {
-                    let (mrow, drow) = (m.row(x), d.row(x));
-                    for &l in ls {
-                        mh[x] = mh[x].max(mrow[l]);
-                        dh[x] = dh[x].max(drow[l]);
-                    }
-                }
-                (qh, mh, dh)
-            })
-            .collect();
-        let mut q_hat = Vec::with_capacity(nsh);
-        let mut m_hat = Array2::<f64>::zeros((nsh, nsh));
-        let mut d_hat = Array2::<f64>::zeros((nsh, nsh));
-        for (k, (qh, mh, dh)) in rows.into_iter().enumerate() {
-            q_hat.push(qh);
-            m_hat.row_mut(k).assign(&ndarray::ArrayView1::from(&mh));
-            d_hat.row_mut(k).assign(&ndarray::ArrayView1::from(&dh));
-        }
-        CsbRows {
-            q,
-            m,
-            d,
-            q_hat,
-            m_hat,
-            d_hat,
-        }
-    }
-
-    /// The bound on every quartet `(i j|k l)`, `l ∈ sp(k)`, of the row.
-    #[inline]
-    fn row_bound(&self, i: usize, j: usize, k: usize) -> f64 {
-        let integral = (self.q[(i, j)] * self.q_hat[k])
-            .min(self.m[(i, k)] * self.m_hat[(k, j)])
-            .min(self.m_hat[(k, i)] * self.m[(j, k)]);
-        let dens = self.d[(i, k)]
-            .max(self.d[(j, k)])
-            .max(self.d_hat[(k, i)])
-            .max(self.d_hat[(k, j)]);
-        integral * dens
     }
 }
 
@@ -378,10 +222,6 @@ struct LinkWalk<'w, Bw: Bound> {
     thresh: f64,
     mem_budget: usize,
     pool: &'w crate::engine_pool::EnginePool,
-    /// [`LinkK::with_csb_rows`].
-    csb_rows: bool,
-    /// Where the walk reports its skipped CSB ket rows.
-    rows_skipped_out: &'w std::sync::atomic::AtomicUsize,
 }
 
 impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
@@ -455,8 +295,6 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
             thresh: self.thresh,
             mem_budget: self.mem_budget,
             pool,
-            csb_rows: self.csb_rows,
-            rows_skipped_out: &self.csb_rows_skipped,
         }
         .run(d, k)
     }
@@ -512,15 +350,6 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
         // K-only builder screen strictly tighter than the J+K sweep.
         let d_max_shell = crate::quartet_scatter::build_d_max_shell(self.prep, d);
         let screen = crate::quartet_scatter::DensityScreen::FourPairK(&d_max_shell);
-        // CSB ket-row prefilter (see `CsbRows`): only with a CSB table, whose
-        // quartet estimate it bounds.
-        let csb_rows = self
-            .bound
-            .gc_bounds()
-            .filter(|_| self.csb_rows)
-            .and_then(|b| b.csb_m.as_ref().map(|m| (&b.q, m)))
-            .map(|(q, m)| CsbRows::new(q, m, &d_max_shell, self.sp));
-        let rows_skipped_acc = std::sync::atomic::AtomicUsize::new(0);
 
         // Enumerate all significant (ish, jsh) pairs as parallel work units.
         // This gives O(N) tasks with roughly equal work each (each handles ksh/lsh loops),
@@ -568,7 +397,6 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
             let mut dirty: Vec<usize> = Vec::new();
             let mut count = 0usize;
             let mut visited = 0usize;
-            let mut rows_skipped = 0usize;
             for &(ish, jsh) in &ij_pairs[lo..hi] {
                 for &w in &dirty {
                     seen[w] = 0;
@@ -599,15 +427,35 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
                     // loop: those kets are never owned by this pair.
                     let dp_ish = dp.partners(ish);
                     let dp_jsh = dp.partners(jsh);
-                    for ksh in SortedUnion::new(dp_ish, dp_jsh) {
+                    let mut ai = 0;
+                    let mut bi = 0;
+                    while ai < dp_ish.len() || bi < dp_jsh.len() {
+                        let ksh = match (dp_ish.get(ai), dp_jsh.get(bi)) {
+                            (Some(&a), Some(&b)) if a == b => {
+                                ai += 1;
+                                bi += 1;
+                                a
+                            }
+                            (Some(&a), Some(&b)) if a < b => {
+                                ai += 1;
+                                a
+                            }
+                            (Some(_), Some(&b)) => {
+                                bi += 1;
+                                b
+                            }
+                            (Some(&a), None) => {
+                                ai += 1;
+                                a
+                            }
+                            (None, Some(&b)) => {
+                                bi += 1;
+                                b
+                            }
+                            (None, None) => unreachable!("loop guard"),
+                        };
                         if ksh > ish {
                             break;
-                        }
-                        if let Some(r) = &csb_rows {
-                            if r.row_bound(ish, jsh, ksh) < thresh {
-                                rows_skipped += 1;
-                                continue;
-                            }
                         }
 
                         for &lsh in self.sp.partners(ksh) {
@@ -650,7 +498,6 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
             }
             count_acc.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
             visited_acc.fetch_add(visited, std::sync::atomic::Ordering::Relaxed);
-            rows_skipped_acc.fetch_add(rows_skipped, std::sync::atomic::Ordering::Relaxed);
         };
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
         // The digest's charge vote is this walk's first collective; its fold
@@ -668,12 +515,10 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
         if ferric_core::timing::enabled() {
             eprintln!(
                 "[timing] link-k build: nbf {nbf} nsh {nsh} bra pairs {n_pairs} groups {n_groups} \
-                 digest pair (K kernel {kernel}); wall {:.3} s; ket candidates {} computed {}; \
-                 csb rows skipped {}",
+                 digest pair (K kernel {kernel}); wall {:.3} s; ket candidates {} computed {}",
                 t_walk.elapsed().as_secs_f64(),
                 visited_acc.load(std::sync::atomic::Ordering::Relaxed),
                 count_acc.load(std::sync::atomic::Ordering::Relaxed),
-                rows_skipped_acc.load(std::sync::atomic::Ordering::Relaxed),
             );
         }
 
@@ -699,10 +544,6 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
         )?;
         k.assign(&k_out);
 
-        self.rows_skipped_out.store(
-            rows_skipped_acc.load(std::sync::atomic::Ordering::Relaxed),
-            std::sync::atomic::Ordering::Relaxed,
-        );
         Ok(count_acc.load(std::sync::atomic::Ordering::Relaxed))
     }
 }
@@ -710,15 +551,6 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_sorted_union_merges_without_duplicates() {
-        let u: Vec<usize> = SortedUnion::new(&[0, 2, 5, 7], &[1, 2, 7, 9]).collect();
-        assert_eq!(u, vec![0, 1, 2, 5, 7, 9]);
-        assert_eq!(SortedUnion::new(&[], &[3]).collect::<Vec<_>>(), vec![3]);
-        assert_eq!(SortedUnion::new(&[4], &[]).collect::<Vec<_>>(), vec![4]);
-        assert_eq!(SortedUnion::new(&[], &[]).count(), 0);
-    }
     use crate::fock::KBuilder;
     use crate::qqr::QqrBounds;
     use crate::rhf::{build_jk, solve_rhf, RhfConfig};
@@ -877,59 +709,6 @@ mod tests {
         assert!(
             max_diff < 1e-10,
             "LinK rank0+rank1 sum vs full K max diff = {max_diff:.2e} (water/STO-3G)"
-        );
-    }
-
-    /// The CSB ket-row prefilter skips rows only where every quartet would
-    /// fail the quartet screen: with it on, short-range (erfc) K is bit for
-    /// bit the K with it off, the same quartets are computed, rows ARE
-    /// skipped (non-vacuity), and K matches a tight direct build.
-    #[test]
-    fn test_link_k_csb_rows_skip_rows_and_keep_k() {
-        use crate::screening::{LinkBound, ScreeningKind};
-        // A chain, where D decays slowly enough that LinK's density lists keep
-        // ket shells the short-range kernel has already killed.
-        let xyz = std::fs::read_to_string("../../testdata/molecules/alkane_8.xyz").unwrap();
-        let (d, mol) = converged_density(&xyz, "6-31g");
-        let bs = basis::bundled("6-31g").unwrap();
-        let prep = PreparedBasis::new(&mol, &bs).unwrap();
-        let op = Operator::erfc(1.0);
-        let csb = SchwarzBounds::compute_for_screening(op, &prep, ScreeningKind::Csb).unwrap();
-        let bound = LinkBound::SchwarzRef(&csb);
-        let ctx = ferric_core::parallel::ParallelContext::default();
-        let n = prep.nbasis();
-        let thresh = 1e-10;
-        let run = |on: bool| {
-            let mut link =
-                LinkK::new(&ctx, &prep, &bound, op, thresh, usize::MAX).with_csb_rows(on);
-            link.update_density(&d);
-            let mut k = Array2::zeros((n, n));
-            let count = link.build(&d, &mut k).unwrap();
-            (k, count, link.csb_rows_skipped())
-        };
-        let (k_on, count_on, skipped_on) = run(true);
-        let (k_off, count_off, skipped_off) = run(false);
-        assert!(
-            skipped_on > 0,
-            "the prefilter skipped no row: the test is vacuous"
-        );
-        assert_eq!(skipped_off, 0);
-        assert_eq!(
-            count_on, count_off,
-            "the prefilter changed which quartets are computed"
-        );
-        assert_eq!(k_on, k_off, "the prefilter changed K");
-
-        let schwarz = SchwarzBounds::compute(op, &prep).unwrap();
-        let mut j_ref = Array2::zeros((n, n));
-        let mut k_ref = Array2::zeros((n, n));
-        build_jk(&ctx, &prep, &schwarz, 1e-14, &d, &mut j_ref, &mut k_ref).unwrap();
-        let diff = (&k_on - &k_ref)
-            .mapv(f64::abs)
-            .fold(0.0f64, |a, &b| a.max(b));
-        assert!(
-            diff < 1e-8,
-            "LinK+CSB erfc K vs direct K max diff = {diff:.2e}"
         );
     }
 

@@ -799,12 +799,11 @@ class AoIntegrals:
         thresh: float = 1e-12,
         *,
         screening: Literal["schwarz", "csb"] = "schwarz",
-        csb_rows: bool = True,
     ) -> tuple[NDArray[np.float64], dict[str, int]]:
         """K of a symmetric AO density from the LinK builder, plus
-        {"quartets", "csb_rows_skipped"}. screening="csb" judges quartets by
-        the combined Schwarz bound (distance-aware, rigorous for coulomb, erf,
-        erfc); csb_rows also skips whole ket rows below thresh (same K)."""
+        {"quartets"}. screening="csb" judges quartets by the combined Schwarz
+        bound (distance-aware, rigorous for coulomb, erf, erfc). Built as
+        s * LinK(D / s) with thresh / s, s = max(1, max|D|)."""
         ...
     def ao2mo(
         self,

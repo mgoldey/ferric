@@ -721,11 +721,6 @@
        "default": "'schwarz'",
        "kind": "KEYWORD_ONLY",
        "name": "screening"
-      },
-      {
-       "default": "True",
-       "kind": "KEYWORD_ONLY",
-       "name": "csb_rows"
       }
      ]
     },

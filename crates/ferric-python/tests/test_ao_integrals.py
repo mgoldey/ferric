@@ -577,23 +577,31 @@ def test_einsum_chain_refusals_name_the_reason(spec, shapes, match):
 OCTANE = Path(__file__).resolve().parents[3] / "testdata" / "molecules" / "alkane_8.xyz"
 
 
-def test_link_k_csb_matches_jk_and_the_row_skip_changes_nothing():
-    """On a chain the short-range kernel dies before the density does, so the
-    CSB row skip fires; it skips only quartets the quartet screen would."""
+def test_link_k_csb_matches_jk_with_fewer_quartets():
+    """On a chain the short-range kernel dies before the density does, so CSB
+    (which sees the bra-ket distance) computes fewer erfc quartets than
+    Schwarz; both stay on the dense-contraction K."""
     mol = ferric.Molecule.from_xyz(str(OCTANE))
     bs = ferric.BasisSet.bundled("6-31g")
     ints = ferric.AoIntegrals(mol, bs)
     d = ferric.run_rhf(mol, bs, energy_conv=1e-9, density_conv=1e-7).density()
     _, k_ref = ints.jk(d, "erfc", 1.0, 1e-14)
     k_sz, st_sz = ints.link_k(d, "erfc", 1.0, 1e-10)
-    k_on, st_on = ints.link_k(d, "erfc", 1.0, 1e-10, screening="csb")
-    k_off, st_off = ints.link_k(d, "erfc", 1.0, 1e-10, screening="csb", csb_rows=False)
-    assert st_sz["csb_rows_skipped"] == 0 and st_off["csb_rows_skipped"] == 0
-    assert st_on["csb_rows_skipped"] > 0
-    assert st_on["quartets"] == st_off["quartets"] < st_sz["quartets"]
-    np.testing.assert_array_equal(k_on, k_off)
-    for k in (k_sz, k_on):
+    k_csb, st_csb = ints.link_k(d, "erfc", 1.0, 1e-10, screening="csb")
+    assert st_csb["quartets"] < st_sz["quartets"]
+    for k in (k_sz, k_csb):
         np.testing.assert_allclose(k, k_ref, rtol=0, atol=1e-8)
+
+
+def test_link_k_pair_list_sees_the_density_scale():
+    """LinK's pair list is judged without D. One s shell with D = [[2]] and
+    thresh between e and 2e (e = (ss|ss)): unscaled, the only pair would fail
+    `e > thresh` and K would be 0; the true K is 2e."""
+    mol = ferric.Molecule.from_xyz_string("1\n\nHe 0 0 0\n")
+    ints = ferric.AoIntegrals(mol, ferric.BasisSet.bundled("sto-3g"))
+    e = float(ints.eri()[0, 0, 0, 0])
+    k, _ = ints.link_k(np.array([[2.0]]), thresh=1.5 * e)
+    np.testing.assert_allclose(k, [[2.0 * e]], rtol=1e-12)
 
 
 def test_link_k_refusals():

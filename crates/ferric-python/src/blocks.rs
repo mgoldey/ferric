@@ -1129,19 +1129,22 @@ impl PyAoIntegrals {
         Ok((shaped(py, js, n, stacked), shaped(py, ks, n, stacked)))
     }
     /// Exchange matrix `K` of a symmetric AO density from the LinK builder
-    /// (the SCF's `k_builder = "link"`), plus its work counters.
+    /// (the SCF's `k_builder = "link"`), plus its work counter.
     ///
     /// `screening="schwarz"` judges each quartet by `Q_ij Q_kl`;
     /// `screening="csb"` by the combined Schwarz bound (`csb_m()`), which
     /// includes the bra-ket distance and is rigorous for `coulomb`, `erf`
-    /// and `erfc`. With CSB, `csb_rows=True` (default) also skips whole ket
-    /// rows `(ij|k·)` whose bound over every `l` is below `thresh`, before
-    /// the `l` loop; it skips only quartets the per-quartet screen would
-    /// skip, so `K` is identical with it on or off.
+    /// and `erfc`.
+    ///
+    /// LinK's significant-pair list is judged without the density, which is
+    /// a necessary condition only for `max|D| <= 1`. So a density is built as
+    /// `s * LinK(D / s)` with `thresh / s`, `s = max(1, max|D|)` (the
+    /// convention of `jk`'s multi-density build): a unit-scale density is
+    /// built exactly as given.
     ///
     /// Returns `(K, stats)`, `stats` a dict with `quartets` (shell quartets
-    /// computed) and `csb_rows_skipped`.
-    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, screening="schwarz", csb_rows=true))]
+    /// computed).
+    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, screening="schwarz"))]
     fn link_k<'py>(
         &self,
         density: PyReadonlyArray2<'py, f64>,
@@ -1149,7 +1152,6 @@ impl PyAoIntegrals {
         omega: Option<f64>,
         thresh: f64,
         screening: &str,
-        csb_rows: bool,
     ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, pyo3::types::PyDict>)> {
         use ferric_scf::screening::{LinkBound, ScreeningKind};
         let py = density.py();
@@ -1176,17 +1178,23 @@ impl PyAoIntegrals {
             return Err(crate::errors::input_err("density must be symmetric"));
         }
         let prep = &self.prep;
-        let (k, quartets, skipped) = py
-            .allow_threads(|| -> Result<(Array2<f64>, usize, usize), FerricError> {
+        let (k, quartets) = py
+            .allow_threads(|| -> Result<(Array2<f64>, usize), FerricError> {
                 let ctx = ParallelContext::default();
                 let sb = SchwarzBounds::compute_for_screening(op, prep, kind)?;
                 let bound = LinkBound::SchwarzRef(&sb);
-                let mut link =
-                    ferric_scf::link_k::LinkK::new(&ctx, prep, &bound, op, thresh, usize::MAX)
-                        .with_csb_rows(csb_rows);
+                let mut link = ferric_scf::link_k::LinkK::new(
+                    &ctx,
+                    prep,
+                    &bound,
+                    op,
+                    thresh / scale,
+                    usize::MAX,
+                );
                 let mut k = Array2::<f64>::zeros((n, n));
-                let quartets = link.build(&d, &mut k)?;
-                Ok((k, quartets, link.csb_rows_skipped()))
+                let quartets = link.build(&(&d / scale), &mut k)?;
+                k *= scale;
+                Ok((k, quartets))
             })
             .map_err(make_err)?;
         let label = screening_label(kind);
@@ -1196,7 +1204,6 @@ impl PyAoIntegrals {
         );
         let stats = pyo3::types::PyDict::new(py);
         stats.set_item("quartets", quartets)?;
-        stats.set_item("csb_rows_skipped", skipped)?;
         Ok((PyArray2::from_owned_array(py, k), stats))
     }
     /// MO-basis ERIs (pq|rs) = Σ C1_μp C2_νq C3_λr C4_σs (μν|λσ), shape
