@@ -1036,3 +1036,31 @@ butane or hexane. AoIntegrals.jk (direct, 1e-10) erfc vs Coulomb: caffeine 2.1 v
 Gate not met: 0.6-0.8 at 60-70 atoms, so at best 1.3-1.7x fewer K quartets before
 paying for the long-range fit. Exchange is already local through D, and at the
 bra-ket distances D allows the erfc kernel is close to Coulomb.
+
+### Large systems: the ratio falls with size (corrects the conclusion above)
+
+The 14–71 atom counts above were too small for screening to reach its asymptote.
+`sr_screen_sparse.py` (exact Schwarz counts over all rows; the distance-aware
+erfc-R bound on a stride sample of shell rows; "bulk" = shells on atoms within half
+the maximum radius of the centroid) on converged def2-SVP RHF densities from
+`dump_density.py` (direct ERIs, LinK), omega 0.42 1/A, t 1e-10. Ratio = erfc-R
+survivors / Coulomb survivors:
+
+| System | Atoms | Schwarz-only | erfc-R all | erfc-R bulk |
+|---|---|---|---|---|
+| icosane | 62 | 0.971 | 0.59 | - |
+| C40 | 122 | 0.960 | 0.427 | 0.420 |
+| C64 | 194 | 0.955 | 0.392 | 0.360 |
+| C96 | 290 | 0.953 | 0.372 | 0.348 |
+| water 3x3x3 (`water_box.py`) | 81 | 0.945 | 0.680 | 0.750 |
+| water 4x4x4 | 192 | 0.932 | 0.458 | 0.559 |
+
+- 1D: the bulk ratio is levelling off near 0.34, i.e. at the 1/3 gate. Coulomb
+  survivors per bulk row stopped growing between C64 and C96 (density-matrix decay
+  reached), so this is the asymptote, not a transient.
+- 3D water: still falling at 192 atoms (bulk 0.75 -> 0.56); both counts per row are
+  still growing, Coulomb faster (3x vs 2.3x). The 375-atom cluster density needs
+  ~3-4 h of SCF, beyond one 2 h job here, so it is not measured.
+- The Schwarz-only bound never helps (0.93-0.97): any gain needs the distance-aware
+  bound inside the K build. erfc-R is an estimate validated (no exact survivor
+  dropped) only on butane/hexane; at large size it is not checked against exact.
