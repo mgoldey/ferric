@@ -828,6 +828,28 @@ fn run_bse(
         );
     }
 
+    if std::env::var_os("FERRIC_BSE_COUPLED_SCREENING_DIAG").is_some() {
+        if let Some(blk) = pcm_block.as_ref() {
+            let b = &mob.b_full;
+            let naux = b.shape()[0];
+            let (o, v) = (0..nocc, nocc..nocc + nvir);
+            let b_ov = b
+                .slice(ndarray::s![.., o.clone(), v.clone()])
+                .to_owned()
+                .into_shape_with_order((naux, nocc * nvir))
+                .expect("contiguous");
+            let b_oo = Array2::from_shape_fn((naux, nocc), |(q, i)| b[[q, i, i]]);
+            let b_vv = Array2::from_shape_fn((naux, nvir), |(q, a)| b[[q, nocc + a, nocc + a]]);
+            let mut delta = Array1::<f64>::zeros(nocc * nvir);
+            for i in 0..nocc {
+                for a in 0..nvir {
+                    delta[i * nvir + a] = rhf.eps_r()[nocc_total + a] - rhf.eps_r()[first_act + i];
+                }
+            }
+            blk.report_coupled_screening(&b_ov, &delta, &b_oo, &b_vv)?;
+        }
+    }
+
     // Matrix-free route: never forms the (ia) matrices.
     if let BseSolver::Davidson { n_roots, settings } = &opts.solver {
         let out = bse_davidson(

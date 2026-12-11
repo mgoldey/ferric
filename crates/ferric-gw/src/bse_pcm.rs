@@ -429,6 +429,80 @@ impl PcmBlock {
         Some((a, b))
     }
 
+    /// Static solvent contribution to the screened self-energy of orbital
+    /// `p`, additive and coupled: `(1/2) <pp| W_solv |pp>` for the added or
+    /// removed charge density `|p|^2`.
+    ///
+    /// The additive value is `r_pp = L_pp^T Q L_pp` (the solvent polarised
+    /// by the bare charge, on top of the solute's own RPA screening). The
+    /// coupled value is `W_tot - W_RPA` with `W_tot = (v + F) + (v + F) chi
+    /// (v + F)`, where the solute's static RPA response `chi` is itself
+    /// screened by the solvent's reaction-field kernel `F = L^T Q L`
+    /// (closed shell, `A + B = Delta + 4 (V + F)` on the `(ia)` pairs, the
+    /// transitions of the window only). The solute's polarisability reduces
+    /// the field the solvent sees, and the solvent's reaction field reduces
+    /// the solute's response, so coupled < additive in magnitude.
+    ///
+    /// `b_ov` is `(naux, n)` (column `i * nvir + a`), `b_pp` the bare RI
+    /// factors of `|p|^2`, `l_pp` its tessera potentials, `delta` the
+    /// transition energies of the screening. Returns `(additive, coupled)`,
+    /// both `<pp| W_solv |pp>` (negative); the caller applies the `+-1/2`.
+    pub(crate) fn coupled_wsolv(
+        &self,
+        b_ov: &Array2<f64>,
+        delta: &Array1<f64>,
+        b_pp: &Array1<f64>,
+        l_pp: &Array1<f64>,
+    ) -> Result<(f64, f64), FerricError> {
+        let mv = |x: &Array1<f64>| -> Array1<f64> { delta * x + 4.0 * b_ov.t().dot(&b_ov.dot(x)) };
+        let mvf = |x: &Array1<f64>| -> Array1<f64> { mv(x) + 4.0 * self.apply(x) };
+        let g = b_ov.t().dot(b_pp);
+        let bb = b_pp.dot(b_pp);
+        let ql = self.q.dot(l_pp);
+        let f = self.l.t().dot(&ql);
+        let fpp = l_pp.dot(&ql);
+        let w0 = bb - 4.0 * g.dot(&pcg(&mv, &g, delta)?);
+        let gt = &g + &f;
+        let wt = (bb + fpp) - 4.0 * gt.dot(&pcg(&mvf, &gt, delta)?);
+        Ok((fpp, wt - w0))
+    }
+
+    /// Print the additive and the coupled static solvent self-energy of the
+    /// frontier orbitals (a diagnostic; see [`PcmBlock::coupled_wsolv`]).
+    pub(crate) fn report_coupled_screening(
+        &self,
+        b_ov: &Array2<f64>,
+        delta: &Array1<f64>,
+        b_oo_diag: &Array2<f64>,
+        b_vv_diag: &Array2<f64>,
+    ) -> Result<(), FerricError> {
+        let ss = self.ss.as_ref().ok_or_else(|| {
+            FerricError::General("coupled screening needs the state-specific planes".into())
+        })?;
+        let ev = 27.211_386_245_988;
+        let (no, nv) = (ss.nocc, ss.nvir);
+        let occ: Vec<usize> = (0..no.min(3)).map(|k| no - 1 - k).collect();
+        let vir: Vec<usize> = (0..nv.min(3)).collect();
+        for (label, orbs, sign) in [("occupied", occ, -0.5), ("virtual", vir, 0.5)] {
+            for p in orbs {
+                let (b_pp, l_pp) = if label == "occupied" {
+                    (b_oo_diag.column(p).to_owned(), ss.d_oo.column(p).to_owned())
+                } else {
+                    (b_vv_diag.column(p).to_owned(), ss.d_vv.column(p).to_owned())
+                };
+                let (add, coupled) = self.coupled_wsolv(b_ov, delta, &b_pp, &l_pp)?;
+                eprintln!(
+                    "ferric BSE PCM coupled screening, {label} {p:>3}: additive {:+.3} eV, \
+                     coupled {:+.3} eV, ratio {:.3}",
+                    sign * add * ev,
+                    sign * coupled * ev,
+                    coupled / add
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// `L^T Q_sym L x` for one `(ia)` vector.
     pub(crate) fn apply(&self, x: &Array1<f64>) -> Array1<f64> {
         let w = self.q.dot(&self.l.dot(x));
@@ -469,6 +543,48 @@ fn diagonal_columns(plane: &Array2<f64>, n: usize) -> Array2<f64> {
         d.column_mut(p).assign(&plane.column(p * n + p));
     }
     d
+}
+
+/// Jacobi-preconditioned conjugate gradients for the symmetric positive
+/// definite `m x = rhs`, preconditioner `diag`, to a relative residual of
+/// `1e-10`. Fails on a non-positive curvature (an unstable response) or on
+/// reaching the iteration cap.
+fn pcg(
+    m: &dyn Fn(&Array1<f64>) -> Array1<f64>,
+    rhs: &Array1<f64>,
+    diag: &Array1<f64>,
+) -> Result<Array1<f64>, FerricError> {
+    let norm = rhs.dot(rhs).sqrt();
+    let mut x = Array1::<f64>::zeros(rhs.len());
+    if norm == 0.0 {
+        return Ok(x);
+    }
+    let mut r = rhs.clone();
+    let mut z = &r / diag;
+    let mut d = z.clone();
+    let mut rz = r.dot(&z);
+    for _ in 0..1000 {
+        let md = m(&d);
+        let curv = d.dot(&md);
+        if !(curv > 0.0) {
+            return Err(FerricError::General(
+                "the coupled static response is not positive definite".into(),
+            ));
+        }
+        let alpha = rz / curv;
+        x.scaled_add(alpha, &d);
+        r.scaled_add(-alpha, &md);
+        if r.dot(&r).sqrt() <= 1e-10 * norm {
+            return Ok(x);
+        }
+        z = &r / diag;
+        let rz_new = r.dot(&z);
+        d = &z + (rz_new / rz) * &d;
+        rz = rz_new;
+    }
+    Err(FerricError::General(
+        "the coupled static response did not converge".into(),
+    ))
 }
 
 #[cfg(test)]
@@ -728,6 +844,96 @@ mod tests {
         assert!(
             (ea_delta - ea_pred).abs() < 0.25 * sig_l.abs(),
             "EA: Delta-SCF {ea_delta} vs predicted {ea_pred} (Sigma {sig_l})"
+        );
+    }
+
+    /// Catches: the conjugate-gradient solve not solving the two linear
+    /// systems of the coupled static screening (a wrong operator, or a
+    /// preconditioner that changes the answer), and the coupled value not
+    /// tending to the additive one when the solute does not respond
+    /// (transition energies to infinity). The dense reference solves
+    /// `M x = g` by Gaussian elimination on the explicit matrices. The sign
+    /// and size of the coupling for a real solute are not constrained here
+    /// (the toy kernel is not a Coulomb kernel); the dye run reports them.
+    #[test]
+    fn coupled_screening_matches_a_dense_solve_and_tends_to_the_additive_value() {
+        let pcm = PcmConfig::for_solvent("water")
+            .unwrap()
+            .with_lebedev_order(26)
+            .unwrap();
+        let w = water_scf(&pcm);
+        let cfg = BsePcm::new(pcm.clone(), 1.776)
+            .unwrap()
+            .with_state_specific(true);
+        let blk = block(&w, &cfg, false);
+        let n = w.nocc * w.nvir;
+        let naux = 7;
+        let b_ov = Array2::from_shape_fn((naux, n), |(q, k)| {
+            0.35 * ((q as f64 * 1.7 + k as f64 * 0.61).sin())
+        });
+        let b_pp = pseudo_vec(naux, 3.0);
+        let ss = blk.ss.as_ref().unwrap();
+        let l_pp = ss.d_oo.column(w.nocc - 1).to_owned();
+        let solve = |m: &Array2<f64>, rhs: &Array1<f64>| -> Array1<f64> {
+            let mut a = m.clone();
+            let mut x = rhs.clone();
+            for c in 0..n {
+                let piv = (c..n)
+                    .max_by(|&i, &j| a[[i, c]].abs().total_cmp(&a[[j, c]].abs()))
+                    .unwrap();
+                for k in 0..n {
+                    a.swap([c, k], [piv, k]);
+                }
+                x.swap(c, piv);
+                for r in c + 1..n {
+                    let f = a[[r, c]] / a[[c, c]];
+                    for k in c..n {
+                        let t = a[[c, k]];
+                        a[[r, k]] -= f * t;
+                    }
+                    let t = x[c];
+                    x[r] -= f * t;
+                }
+            }
+            for c in (0..n).rev() {
+                let mut v = x[c];
+                for k in c + 1..n {
+                    v -= a[[c, k]] * x[k];
+                }
+                x[c] = v / a[[c, c]];
+            }
+            x
+        };
+        let mut ratio_last = 0.0;
+        for scale in [0.3, 3.0, 1e6] {
+            let delta = Array1::from_shape_fn(n, |k| scale * (0.5 + 0.4 * (k as f64 * 0.3).sin()));
+            let (add, coupled) = blk.coupled_wsolv(&b_ov, &delta, &b_pp, &l_pp).unwrap();
+            let v = b_ov.t().dot(&b_ov);
+            let f_mat = blk.dense();
+            let mut m0 = 4.0 * &v;
+            for k in 0..n {
+                m0[[k, k]] += delta[k];
+            }
+            let m1 = &m0 + &(4.0 * &f_mat);
+            let g = b_ov.t().dot(&b_pp);
+            let bb = b_pp.dot(&b_pp);
+            let ql = blk.q.dot(&l_pp);
+            let f = blk.l.t().dot(&ql);
+            let fpp = l_pp.dot(&ql);
+            let gt = &g + &f;
+            let w0 = bb - 4.0 * g.dot(&solve(&m0, &g));
+            let wt = bb + fpp - 4.0 * gt.dot(&solve(&m1, &gt));
+            assert!((add - fpp).abs() < 1e-14);
+            assert!(
+                (coupled - (wt - w0)).abs() < 1e-8 * add.abs(),
+                "scale {scale}: CG {coupled} vs dense {}",
+                wt - w0
+            );
+            ratio_last = coupled / add;
+        }
+        assert!(
+            (ratio_last - 1.0).abs() < 1e-5,
+            "no solute response must give the additive value: {ratio_last}"
         );
     }
 
