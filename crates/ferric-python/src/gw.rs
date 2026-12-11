@@ -806,6 +806,13 @@ pub(crate) struct PyBseResult {
     /// unaffected, and the measured effect of these MOs on the lowest
     /// excitations is ~4 orders of magnitude below their own uncertainty.
     pub(crate) qp_suspect_mos: Vec<usize>,
+    /// The eigensolver that ran: `"dense"` or `"davidson"`.
+    #[pyo3(get)]
+    pub(crate) solver: String,
+    /// Davidson iterations (0 for the dense solver).
+    #[pyo3(get)]
+    pub(crate) iterations: usize,
+    pub(crate) residuals: Vec<f64>,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
 
@@ -843,6 +850,11 @@ impl PyBseResult {
     fn qp_suspect_mos(&self) -> Vec<usize> {
         self.qp_suspect_mos.clone()
     }
+    /// Final residual norm of each Davidson root (Ha); empty for the dense solver.
+    #[getter]
+    fn residuals<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.residuals)
+    }
     /// Lowest singlet excitation energy in eV.
     fn lowest_ev(&self) -> f64 {
         self.omega[0] * 27.211_386_245_988
@@ -853,10 +865,11 @@ impl PyBseResult {
     }
     fn __repr__(&self) -> String {
         format!(
-            "BseResult(nocc={}, nvir={}, n_excitations={})",
+            "BseResult(nocc={}, nvir={}, n_excitations={}, solver={:?})",
             self.nocc,
             self.nvir,
             self.omega.len(),
+            self.solver,
         )
     }
     fn __str__(&self) -> String {
@@ -876,10 +889,62 @@ impl PyBseResult {
     }
 }
 
+/// The `solver=` of `run_bse_tda` / `run_bse_full`: `None` or `"dense"` builds
+/// the dense `(ia)` matrices; `"davidson"` is the matrix-free solver for the
+/// lowest `n_roots` roots (default 8).
+fn parse_bse_solver(
+    solver: Option<&str>,
+    n_roots: Option<usize>,
+    conv_tol: Option<f64>,
+    max_iter: Option<usize>,
+) -> PyResult<ferric_gw::bse::BseSolver> {
+    use ferric_core::davidson::DavidsonSettings;
+    match solver.unwrap_or("dense") {
+        "dense" => {
+            if n_roots.is_some() || conv_tol.is_some() || max_iter.is_some() {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "n_roots, davidson_conv_tol and davidson_max_iter apply only to solver=\"davidson\" \
+                     (the dense solver returns every root)",
+                ));
+            }
+            Ok(ferric_gw::bse::BseSolver::Dense)
+        }
+        "davidson" => {
+            let n_roots = n_roots.unwrap_or(8);
+            if n_roots == 0 {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "n_roots must be at least 1",
+                ));
+            }
+            let mut settings = DavidsonSettings::default();
+            if let Some(t) = conv_tol {
+                if !(t.is_finite() && t > 0.0) {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "davidson_conv_tol must be positive",
+                    ));
+                }
+                settings.conv_tol = t;
+            }
+            if let Some(m) = max_iter {
+                if m == 0 {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "davidson_max_iter must be at least 1",
+                    ));
+                }
+                settings.max_iter = m;
+            }
+            Ok(ferric_gw::bse::BseSolver::Davidson { n_roots, settings })
+        }
+        other => Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "unknown BSE solver {other:?}; expected \"dense\" or \"davidson\""
+        ))),
+    }
+}
+
 /// Defines `run_bse_tda` and `run_bse_full`: one body (one argument list, one
 /// `too_many_arguments` allow) over the driver, certificate and message label.
 macro_rules! bse_pyfunction {
-    ($name:ident, $runner:path, $ks_runner:path, $cert:path, $label:literal, $doc:expr) => {
+    ($name:ident, $method:expr, $cert:path, $label:literal, $doc:expr) => {
         #[doc = $doc]
         #[pyfunction]
         #[pyo3(signature = (
@@ -888,7 +953,8 @@ macro_rules! bse_pyfunction {
             trunc_thresh=None, eigensolver_conv_thresh=None,
             k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
             scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,scf_df_guess=None,
-            xc=None, scf_ri_j_precision=None))]
+            xc=None, scf_ri_j_precision=None,
+            solver=None, n_roots=None, davidson_conv_tol=None, davidson_max_iter=None))]
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn $name(
             py: Python<'_>,
@@ -910,7 +976,12 @@ macro_rules! bse_pyfunction {
             scf_df_guess: Option<bool>,
             xc: Option<&str>,
             scf_ri_j_precision: Option<&str>,
+            solver: Option<&str>,
+            n_roots: Option<usize>,
+            davidson_conv_tol: Option<f64>,
+            davidson_max_iter: Option<usize>,
         ) -> PyResult<PyBseResult> {
+            let bse_solver = parse_bse_solver(solver, n_roots, davidson_conv_tol, davidson_max_iter)?;
             // `frozen_core="auto"` becomes a number here, against the molecule
             // this call will run on and with its ECP applied.
             let frozen_core =
@@ -977,10 +1048,15 @@ macro_rules! bse_pyfunction {
             }
             .config(20)?;
 
-            let r = match vxc_diag.as_ref() {
-                Some(v) => $ks_runner(&dfbs, &scf, v, &pdep_cfg, fc),
-                None => $runner(&dfbs, &scf, &pdep_cfg, fc),
-            }
+            let r = ferric_gw::bse::run_bse_solver_on(
+                &dfbs,
+                &scf,
+                vxc_diag.as_ref(),
+                $method,
+                &bse_solver,
+                &pdep_cfg,
+                fc,
+            )
             .map_err(make_err)?;
             let reference = reference_certificate(mol, &scf, &cfg, &basis_set.inner);
             let certificate_data = match xc {
@@ -1001,6 +1077,9 @@ macro_rules! bse_pyfunction {
                 eps_qp: r.eps_qp,
                 oscillator_strength: r.oscillator_strength,
                 qp_suspect_mos: r.qp_suspect_mos,
+                solver: r.solver.to_string(),
+                iterations: r.iterations,
+                residuals: r.residuals,
             })
         }
     };
@@ -1008,8 +1087,7 @@ macro_rules! bse_pyfunction {
 
 bse_pyfunction!(
     run_bse_tda,
-    ferric_gw::bse::run_bse_tda_on,
-    ferric_gw::bse::run_bse_tda_ks_on,
+    ferric_gw::bse::BseMethod::Tda,
     ferric_gw::certificate::bse_tda_certificate,
     "run_bse_tda",
     r#"BSE-TDA singlet excitation energies on a closed-shell (RHF) reference.
@@ -1046,13 +1124,23 @@ it: the starting point moves the excitation energies, typically by an eV or more
 none). The certificate of an `xc` run is ungraded: the G0W0@KS quasiparticle energies are
 checked against PySCF `gw_ac` (H2O, PBE0 and CAM-B3LYP) and the BSE assembly against an
 independent numpy BSE (H2O / cc-pVDZ, PBE0), but no excitation energy is compared with a
-published BSE code."#
+published BSE code.
+
+`solver`: `None` or `"dense"` (default) builds the dense `(nocc*nvir)^2` matrices and returns every
+root (the full problem holds about 9 such matrices). `"davidson"` is matrix-free and returns only
+the lowest `n_roots` (default 8): the products never form an `(ia)` matrix. The Coulomb term runs
+through the RI factors and the screened exchange through the same factors plus the PDEP modes
+(`W = v + sum_a w_a M_a M_a`; `trunc_thresh` truncates the modes), so memory scales with
+`(N_aux + N_pdep) * nmo^2` instead of `(nocc*nvir)^2`. The lowest `n_roots` roots and their
+oscillator strengths reproduce the dense ones to the iteration's convergence, `davidson_conv_tol`
+(residual norm in Ha, default 1e-6) within `davidson_max_iter` (default 100); a root that does not
+converge raises. `n_roots`, `davidson_conv_tol` and `davidson_max_iter` are refused with the dense
+solver. The result's `solver`, `iterations` and `residuals` say what ran."#
 );
 
 bse_pyfunction!(
     run_bse_full,
-    ferric_gw::bse::run_bse_full_on,
-    ferric_gw::bse::run_bse_full_ks_on,
+    ferric_gw::bse::BseMethod::Full,
     ferric_gw::certificate::bse_full_certificate,
     "run_bse_full",
     r#"Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell (RHF)
@@ -1083,7 +1171,18 @@ is no comparison with a published BSE code, so the certificate is ungraded.
 `xc` and `scf_ri_j_precision` as for `run_bse_tda`: with `xc` the coupled problem is solved
 on G0W0@KS quasiparticle energies and KS orbitals. An unstable kernel raises; on a hybrid
 reference that is the usual symptom of leaving the Sigma_x - v_mf shift out, which `xc=`
-never does."#
+never does.
+
+`solver`: `None` or `"dense"` (default) builds the dense `(nocc*nvir)^2` matrices and returns every
+root (the full problem holds about 9 such matrices). `"davidson"` is matrix-free and returns only
+the lowest `n_roots` (default 8): the products never form an `(ia)` matrix. The Coulomb term runs
+through the RI factors and the screened exchange through the same factors plus the PDEP modes
+(`W = v + sum_a w_a M_a M_a`; `trunc_thresh` truncates the modes), so memory scales with
+`(N_aux + N_pdep) * nmo^2` instead of `(nocc*nvir)^2`. The lowest `n_roots` roots and their
+oscillator strengths reproduce the dense ones to the iteration's convergence, `davidson_conv_tol`
+(residual norm in Ha, default 1e-6) within `davidson_max_iter` (default 100); a root that does not
+converge raises. `n_roots`, `davidson_conv_tol` and `davidson_max_iter` are refused with the dense
+solver. The result's `solver`, `iterations` and `residuals` say what ran."#
 );
 
 // ── TDHF/RPAx static polarizability (closed-shell, KS reference) ──

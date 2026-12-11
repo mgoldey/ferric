@@ -40,12 +40,26 @@
 //! returned number, and so is a negative Casida `Ω²` (an instability of the
 //! reference in the run's spin channel).
 
-use ferric_core::FerricError;
+use crate::FerricError;
 use ndarray::{s, Array1, Array2, Axis};
-use ndarray_linalg::{Eigh, UPLO};
 
 /// Ritz values at or below this are not roots (the dense path's cut).
 pub const POSITIVE_ROOT: f64 = 1e-10;
+
+/// An `Ω²` below `−NEGATIVE_OMEGA_SQ` (Ha²) is an instability of the
+/// reference in the run's spin channel, refused rather than dropped from the
+/// root list. The dense path's positive-root cut, mirrored.
+pub const NEGATIVE_OMEGA_SQ: f64 = POSITIVE_ROOT;
+
+/// The error for a Casida `Ω² < 0` (`book/src/19-tddft/05-triplets.md#triplets-spin-blocks`).
+pub fn negative_omega_sq_error(w2: f64) -> FerricError {
+    FerricError::General(format!(
+        "TDDFT: Casida has an imaginary root (Omega^2 = {w2:.6e} Ha^2): A+B is not \
+         positive definite, so the reference is unstable in this spin channel (for \
+         spin = triplet, a triplet instability). Refused rather than dropped from the \
+         roots; TDA has no such failure."
+    ))
+}
 
 /// A correction whose norm after two Gram–Schmidt passes is below this
 /// fraction of its norm before is treated as already spanned (two passes
@@ -192,7 +206,8 @@ fn append_columns(a: &Array2<f64>, b: &Array2<f64>) -> Array2<f64> {
 
 fn symmetric_eigh(m: &Array2<f64>, what: &str) -> Result<(Array1<f64>, Array2<f64>), FerricError> {
     let sym = 0.5 * (m + &m.t());
-    sym.eigh(UPLO::Lower)
+    crate::linalg::eigh_dc(&sym, crate::linalg::Uplo::Upper)
+        .map(|(w, v)| (Array1::from(w), v))
         .map_err(|e| FerricError::General(format!("Davidson: {what} diagonalization failed: {e}")))
 }
 
@@ -327,11 +342,8 @@ where
     for iter in 1..=settings.max_iter {
         let (theta, y) = symmetric_eigh(&v.t().dot(&av), kind)?;
         if problem.refuse_negative {
-            if let Some(&w2) = theta
-                .iter()
-                .find(|&&w| w < -crate::tddft::NEGATIVE_OMEGA_SQ)
-            {
-                return Err(crate::tddft::negative_omega_sq_error(w2));
+            if let Some(&w2) = theta.iter().find(|&&w| w < -NEGATIVE_OMEGA_SQ) {
+                return Err(negative_omega_sq_error(w2));
             }
         }
         let tg = targets(&theta, n_roots);
@@ -418,8 +430,8 @@ fn casida_ritz(
     let (om2, z) = symmetric_eigh(&h, "Casida subspace")?;
     // A negative subspace Ω² means Vᵀ(A+B)V, hence A+B, is indefinite: an
     // instability of the reference, refused as the dense path does.
-    if let Some(&w2) = om2.iter().find(|&&w| w < -crate::tddft::NEGATIVE_OMEGA_SQ) {
-        return Err(crate::tddft::negative_omega_sq_error(w2));
+    if let Some(&w2) = om2.iter().find(|&&w| w < -NEGATIVE_OMEGA_SQ) {
+        return Err(negative_omega_sq_error(w2));
     }
     let tg = targets(&om2, n_roots);
     let m = mp.nrows();
@@ -671,6 +683,7 @@ fn casida_correction(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ndarray_linalg::{Eigh, UPLO};
 
     struct Xorshift64(u64);
     impl Xorshift64 {

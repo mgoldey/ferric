@@ -3421,6 +3421,21 @@ class BseResult:
         ...
 
     @property
+    def solver(self) -> str:
+        """``"dense"`` (every root) or ``"davidson"`` (the lowest ``n_roots``, matrix-free)."""
+        ...
+
+    @property
+    def iterations(self) -> int:
+        """Davidson iterations (0 for the dense solver)."""
+        ...
+
+    @property
+    def residuals(self) -> NDArray[np.float64]:
+        """Final residual norm of each Davidson root (Ha); empty for the dense solver."""
+        ...
+
+    @property
     def qp_suspect_mos(self) -> list[int]:
         """Absolute MO indices whose G0W0 quasiparticle solve is poorly
         determined and still entered the TDA diagonal (empty in the healthy
@@ -8127,6 +8142,10 @@ def run_bse_tda(
     scf_df_guess: bool | None = None,
     xc: str | None = None,
     scf_ri_j_precision: str | None = None,
+    solver: str | None = None,
+    n_roots: int | None = None,
+    davidson_conv_tol: float | None = None,
+    davidson_max_iter: int | None = None,
 ) -> BseResult:
     """BSE-TDA singlet excitation energies on a closed-shell RHF reference.
 
@@ -8150,6 +8169,16 @@ def run_bse_tda(
     read only with ``xc``. The certificate of an ``xc`` run is ungraded (G0W0@KS checked
     against PySCF ``gw_ac``, the BSE assembly against an independent numpy BSE on H2O /
     cc-pVDZ with PBE0; no excitation energy compared with a published BSE code).
+
+    ``solver``: ``None`` or ``"dense"`` builds the dense ``(nocc*nvir)^2`` matrices and
+    returns every root. ``"davidson"`` is matrix-free and returns only the lowest
+    ``n_roots`` (default 8): the Coulomb term runs through the RI factors and the screened
+    exchange through the same factors plus the PDEP modes (``trunc_thresh`` truncates them),
+    so memory scales with ``(N_aux + N_pdep) * nmo^2`` instead of ``(nocc*nvir)^2``. The
+    roots and oscillator strengths reproduce the dense ones to ``davidson_conv_tol`` (residual
+    norm in Ha, default 1e-6) within ``davidson_max_iter`` (default 100); a root that does not
+    converge raises. ``n_roots``, ``davidson_conv_tol`` and ``davidson_max_iter`` are refused
+    with the dense solver.
     """
     ...
 
@@ -8172,6 +8201,10 @@ def run_bse_full(
     scf_df_guess: bool | None = None,
     xc: str | None = None,
     scf_ri_j_precision: str | None = None,
+    solver: str | None = None,
+    n_roots: int | None = None,
+    davidson_conv_tol: float | None = None,
+    davidson_max_iter: int | None = None,
 ) -> BseResult:
     """Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell
     RHF reference: ``run_bse_tda``'s G0W0@HF quasiparticles, static W and window,
@@ -8188,6 +8221,16 @@ def run_bse_full(
 
     ``xc`` and ``scf_ri_j_precision`` as for ``run_bse_tda``: with ``xc`` the coupled
     problem is solved on G0W0@KS quasiparticle energies and KS orbitals.
+
+    ``solver``: ``None`` or ``"dense"`` builds the dense ``(nocc*nvir)^2`` matrices and
+    returns every root. ``"davidson"`` is matrix-free and returns only the lowest
+    ``n_roots`` (default 8): the Coulomb term runs through the RI factors and the screened
+    exchange through the same factors plus the PDEP modes (``trunc_thresh`` truncates them),
+    so memory scales with ``(N_aux + N_pdep) * nmo^2`` instead of ``(nocc*nvir)^2``. The
+    roots and oscillator strengths reproduce the dense ones to ``davidson_conv_tol`` (residual
+    norm in Ha, default 1e-6) within ``davidson_max_iter`` (default 100); a root that does not
+    converge raises. ``n_roots``, ``davidson_conv_tol`` and ``davidson_max_iter`` are refused
+    with the dense solver.
     """
     ...
 

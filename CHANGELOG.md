@@ -36,6 +36,18 @@ the files only.
   (1.3e-9 Ha, H2O / cc-pVDZ PBE0) and the spectrum matches an independent numpy
   BSE on the same quasiparticle energies (8e-11 Ha in Omega); no comparison with
   a published BSE code, and one small system.
+- **Matrix-free BSE.** `run_bse_tda` and `run_bse_full` take `solver="davidson"`
+  (`n_roots`, `davidson_conv_tol`, `davidson_max_iter`; Rust
+  `BseSolver::Davidson`, `run_bse_solver_on`): a block Davidson solve for the
+  lowest roots that never forms the `(nocc*nvir)^2` matrices. The Coulomb term
+  runs through the RI factors and the screened exchange through the same
+  factors plus the PDEP modes (`trunc_thresh` truncates them), so memory follows
+  `(N_aux + N_pdep) * nmo^2`; the dense `eigh` route (the default) is unchanged.
+  The lowest roots and oscillator strengths match the dense solver to 3e-13 Ha
+  (TDA and full, HF and PBE0 starting points, truncated and full PDEP, H2O /
+  cc-pVDZ). `BseResult` gains `solver`, `iterations` and `residuals`. The
+  Davidson solver moved from `ferric-tddft` to `ferric-core` (re-exported from
+  `ferric_tddft::davidson`).
 
 ## [0.1.0rc13] - 2026-12-08
 

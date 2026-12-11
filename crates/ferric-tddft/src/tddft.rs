@@ -1386,20 +1386,7 @@ pub(crate) fn solve_casida(
     Ok((omega, xpy))
 }
 
-/// An `Ω²` below `−NEGATIVE_OMEGA_SQ` (Ha²) is an instability of the
-/// reference in the run's spin channel, refused rather than dropped from the
-/// root list. The dense path's positive-root cut, mirrored.
-pub(crate) const NEGATIVE_OMEGA_SQ: f64 = crate::davidson::POSITIVE_ROOT;
-
-/// The error for a Casida `Ω² < 0` (`book/src/19-tddft/05-triplets.md#triplets-spin-blocks`).
-pub(crate) fn negative_omega_sq_error(w2: f64) -> FerricError {
-    FerricError::General(format!(
-        "TDDFT: Casida has an imaginary root (Omega^2 = {w2:.6e} Ha^2): A+B is not \
-         positive definite, so the reference is unstable in this spin channel (for \
-         spin = triplet, a triplet instability). Refused rather than dropped from the \
-         roots; TDA has no such failure."
-    ))
-}
+pub(crate) use ferric_core::davidson::{negative_omega_sq_error, NEGATIVE_OMEGA_SQ};
 
 /// Indices of the lowest `n_roots` positive eigenvalues, ascending.
 fn lowest_positive_roots(eigenvalues: &Array1<f64>, n_roots: usize) -> Vec<usize> {

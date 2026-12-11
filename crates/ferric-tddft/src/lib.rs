@@ -5,7 +5,9 @@
 
 pub mod certificate;
 pub mod character;
-pub mod davidson;
+/// The block Davidson solvers live in `ferric_core::davidson` (the BSE drivers in
+/// `ferric-gw` use them too); re-exported here under their original path.
+pub use ferric_core::davidson;
 mod matvec;
 mod pcm;
 pub mod tddft;

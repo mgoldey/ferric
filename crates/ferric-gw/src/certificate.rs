@@ -455,6 +455,9 @@ mod tests {
             eps_qp: vec![],
             oscillator_strength: vec![],
             qp_suspect_mos: vec![2],
+            solver: "dense",
+            iterations: 0,
+            residuals: Vec::new(),
         };
         let b = bse_tda_certificate(&rhf(), "a", &rpa(100, 0.0), &r);
         assert_eq!(b.capability, "bse-tda");
@@ -465,6 +468,9 @@ mod tests {
         // still warn there.
         let r_ok = BseResult {
             qp_suspect_mos: vec![],
+            solver: "dense",
+            iterations: 0,
+            residuals: Vec::new(),
             ..r
         };
         let bd = bse_tda_certificate(
