@@ -1202,6 +1202,9 @@
     "pcm_response_epsilon": {
      "kind": "attribute"
     },
+    "pcm_state_specific": {
+     "kind": "attribute"
+    },
     "qp_suspect_mos": {
      "kind": "attribute"
     },
@@ -6393,6 +6396,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "pcm_lebedev_order"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_state_specific"
    }
   ],
   "run_bse_tda": [
@@ -6522,6 +6530,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "pcm_lebedev_order"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pcm_state_specific"
    }
   ],
   "run_casci": [
