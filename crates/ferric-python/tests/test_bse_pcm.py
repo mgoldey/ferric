@@ -143,3 +143,41 @@ def test_state_specific_needs_a_solvent(system):
     mol, bs, aux = system
     with pytest.raises(ValueError, match="needs solvent"):
         ferric.run_bse_tda(mol, bs, aux, pcm_state_specific=True, **KW)
+
+
+@pytest.mark.parametrize("fn", ["run_bse_tda", "run_bse_full"])
+def test_full_self_energy_davidson_matches_dense_and_moves_the_gap(system, fn):
+    mol, bs, aux = system
+    run = getattr(ferric, fn)
+    kw = dict(solvent="water", pcm_state_specific=True, **KW)
+    diag = run(mol, bs, aux, **kw)
+    dense = run(mol, bs, aux, pcm_full_self_energy=True, **kw)
+    dav = run(
+        mol,
+        bs,
+        aux,
+        pcm_full_self_energy=True,
+        solver="davidson",
+        n_roots=6,
+        davidson_conv_tol=1e-10,
+        **kw,
+    )
+    assert dense.pcm_full_self_energy and dav.pcm_full_self_energy
+    assert not diag.pcm_full_self_energy
+    np.testing.assert_allclose(dav.omega, dense.omega[:6], atol=1e-9, rtol=0)
+    nocc = dense.nocc
+    gap = lambda r: r.eps_qp[nocc] - r.eps_qp[nocc - 1]  # noqa: E731
+    assert abs(gap(dense) - gap(diag)) > 1e-4
+    names = [a["name"] for a in dense.certificate["approximations"]]
+    assert "pcm-full-cohsex" in names
+    assert not any(
+        a["name"] == "pcm-full-cohsex" for a in diag.certificate["approximations"]
+    )
+
+
+def test_full_self_energy_needs_the_state_specific_terms(system):
+    mol, bs, aux = system
+    with pytest.raises(ValueError, match="pcm_state_specific"):
+        ferric.run_bse_tda(
+            mol, bs, aux, solvent="water", pcm_full_self_energy=True, **KW
+        )

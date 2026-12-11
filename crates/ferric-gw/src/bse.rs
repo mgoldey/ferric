@@ -218,6 +218,9 @@ pub struct BseResult {
     /// Whether the solvent also entered the quasiparticle energies and the
     /// direct term (`BsePcm::state_specific`), not only the local-field term.
     pub pcm_state_specific: bool,
+    /// Whether that polarisation self-energy was the full static COHSEX sum
+    /// (`BsePcm::full_self_energy`) and not its `n = p` term.
+    pub pcm_full_self_energy: bool,
 }
 
 impl BseResult {
@@ -764,6 +767,9 @@ fn run_bse(
     };
     let pcm_response_epsilon = opts.pcm.as_ref().map(|p| p.response_epsilon);
     let pcm_state_specific = pcm_block.as_ref().is_some_and(PcmBlock::is_state_specific);
+    let pcm_full_self_energy = pcm_block
+        .as_ref()
+        .is_some_and(PcmBlock::is_full_self_energy);
     // State-specific solvent: the polarisation self-energy of every orbital of
     // the window, as the first-order-exact quasiparticle shift Z * Sigma_pol
     // (see `crate::bse_pcm`). The direct-term halves enter the kernels below.
@@ -901,6 +907,7 @@ fn run_bse(
             residuals: out.residuals,
             pcm_response_epsilon,
             pcm_state_specific,
+            pcm_full_self_energy,
         });
     }
 
@@ -1101,6 +1108,7 @@ fn run_bse(
         residuals: Vec::new(),
         pcm_response_epsilon,
         pcm_state_specific,
+        pcm_full_self_energy,
     })
 }
 
@@ -1605,6 +1613,7 @@ pub fn run_cis_tda(
         residuals: Vec::new(),
         pcm_response_epsilon: None,
         pcm_state_specific: false,
+        pcm_full_self_energy: false,
     })
 }
 

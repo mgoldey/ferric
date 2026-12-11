@@ -820,6 +820,10 @@ pub(crate) struct PyBseResult {
     /// direct term (`pcm_state_specific=True`).
     #[pyo3(get)]
     pub(crate) pcm_state_specific: bool,
+    /// Whether that self-energy was the full static COHSEX sum
+    /// (`pcm_full_self_energy=True`).
+    #[pyo3(get)]
+    pub(crate) pcm_full_self_energy: bool,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
 
@@ -961,7 +965,8 @@ macro_rules! bse_pyfunction {
             xc=None, scf_ri_j_precision=None,
             solver=None, n_roots=None, davidson_conv_tol=None, davidson_max_iter=None,
             solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None,
-            pcm_lebedev_order=None, pcm_state_specific=false))]
+            pcm_lebedev_order=None, pcm_state_specific=false,
+            pcm_full_self_energy=false))]
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn $name(
             py: Python<'_>,
@@ -992,6 +997,7 @@ macro_rules! bse_pyfunction {
             pcm_eps_optical: Option<f64>,
             pcm_lebedev_order: Option<usize>,
             pcm_state_specific: bool,
+            pcm_full_self_energy: bool,
         ) -> PyResult<PyBseResult> {
             let bse_solver = parse_bse_solver(solver, n_roots, davidson_conv_tol, davidson_max_iter)?;
             // `solvent=`: the reference SCF is solvated and the response term is added to
@@ -1009,11 +1015,20 @@ macro_rules! bse_pyfunction {
                     $label
                 )));
             }
+            if pcm_full_self_energy && !pcm_state_specific {
+                return Err(crate::errors::input_err(format!(
+                    "{}: pcm_full_self_energy=True needs pcm_state_specific=True",
+                    $label
+                )));
+            }
             let bse_pcm = tddft_pcm
                 .as_ref()
                 .map(|p| {
                     ferric_gw::bse_pcm::BsePcm::new(p.pcm.clone(), p.response_epsilon())
-                        .map(|b| b.with_state_specific(pcm_state_specific))
+                        .map(|b| {
+                            b.with_state_specific(pcm_state_specific)
+                                .with_full_self_energy(pcm_full_self_energy)
+                        })
                 })
                 .transpose()
                 .map_err(make_err)?;
@@ -1121,6 +1136,7 @@ macro_rules! bse_pyfunction {
                 residuals: r.residuals,
                 pcm_response_epsilon: r.pcm_response_epsilon,
                 pcm_state_specific: r.pcm_state_specific,
+                pcm_full_self_energy: r.pcm_full_self_energy,
             })
         }
     };
@@ -1193,7 +1209,7 @@ approximation (no off-diagonal self-energy, no frequency dependence of the solve
 reference's ground-state reaction field is not subtracted from the orbital energies it already shifts).
 No BSE+PCM result is compared with another code; the local-field term is the one `run_tddft(solvent=)` has
 validated against PySCF, and the dense and `solver="davidson"` routes agree for both models. The certificate
-says so. `result.pcm_state_specific` says which model ran. so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
+says so. `pcm_full_self_energy=True` (needs `pcm_state_specific=True`) replaces each orbital's n = p self-energy by the full static COHSEX direct sum over the window; `result.pcm_full_self_energy` says which ran. `result.pcm_state_specific` says which model ran. so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
 );
 
 bse_pyfunction!(
@@ -1258,7 +1274,7 @@ approximation (no off-diagonal self-energy, no frequency dependence of the solve
 reference's ground-state reaction field is not subtracted from the orbital energies it already shifts).
 No BSE+PCM result is compared with another code; the local-field term is the one `run_tddft(solvent=)` has
 validated against PySCF, and the dense and `solver="davidson"` routes agree for both models. The certificate
-says so. `result.pcm_state_specific` says which model ran. so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
+says so. `pcm_full_self_energy=True` (needs `pcm_state_specific=True`) replaces each orbital's n = p self-energy by the full static COHSEX direct sum over the window; `result.pcm_full_self_energy` says which ran. `result.pcm_state_specific` says which model ran. so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
 );
 
 // ── TDHF/RPAx static polarizability (closed-shell, KS reference) ──

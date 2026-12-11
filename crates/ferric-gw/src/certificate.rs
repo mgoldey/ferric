@@ -225,12 +225,30 @@ fn bse_solver_and_solvent(mut c: Certificate, r: &BseResult) -> Certificate {
                  the response dielectric"
                     .to_string(),
             );
-            c.push_warning(
-                "BSE with a state-specific PCM response is a diagonal-in-orbitals approximation: \
-                 no off-diagonal polarisation self-energy, no frequency dependence of the solvent \
-                 response, the reference's ground-state reaction field is not subtracted from the \
-                 orbital energies, and the result is compared with no other code",
-            );
+            if r.pcm_full_self_energy {
+                c = c.with_approximation(
+                    "pcm-full-cohsex",
+                    "the polarisation self-energy of every orbital is the full static COHSEX \
+                     direct sum over the window's orbitals (screened exchange plus Coulomb hole), \
+                     not its n = p term"
+                        .to_string(),
+                );
+                c.push_warning(
+                    "BSE with the full static COHSEX solvent self-energy has no off-diagonal \
+                     self-energy, no frequency dependence of the solvent response, no solute \
+                     screening of the reaction field, and its Coulomb-hole sum depends on the \
+                     basis; the reference's ground-state reaction field is not subtracted from \
+                     the orbital energies, and the result is compared with no other code",
+                );
+            } else {
+                c.push_warning(
+                    "BSE with a state-specific PCM response is a diagonal-in-orbitals \
+                     approximation: no off-diagonal polarisation self-energy, no frequency \
+                     dependence of the solvent response, the reference's ground-state reaction \
+                     field is not subtracted from the orbital energies, and the result is \
+                     compared with no other code",
+                );
+            }
         } else {
             c.push_warning(
                 "BSE with a PCM response adds the solvent only as the exchange-like local-field \
@@ -508,6 +526,7 @@ mod tests {
             residuals: Vec::new(),
             pcm_response_epsilon: None,
             pcm_state_specific: false,
+            pcm_full_self_energy: false,
         };
         let b = bse_tda_certificate(&rhf(), "a", &rpa(100, 0.0), &r);
         assert_eq!(b.capability, "bse-tda");

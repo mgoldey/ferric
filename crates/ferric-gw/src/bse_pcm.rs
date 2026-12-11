@@ -92,6 +92,11 @@ pub struct BsePcm {
     /// Also put the solvent in the quasiparticle energies and the direct term
     /// (see the module docs). Default `false`: the local-field term only.
     pub state_specific: bool,
+    /// With `state_specific`: the polarisation self-energy of each orbital as
+    /// the full static COHSEX direct sum over every orbital of the window
+    /// (`½(Σ_a r_pa − Σ_i r_pi)`), instead of its `n = p` term. Needs
+    /// `state_specific`. Default `false`.
+    pub full_self_energy: bool,
 }
 
 impl BsePcm {
@@ -118,7 +123,16 @@ impl BsePcm {
             pcm,
             response_epsilon,
             state_specific: false,
+            full_self_energy: false,
         })
+    }
+
+    /// Use the full static COHSEX sums for the polarisation self-energy
+    /// (needs [`BsePcm::with_state_specific`]).
+    #[must_use]
+    pub fn with_full_self_energy(mut self, on: bool) -> Self {
+        self.full_self_energy = on;
+        self
     }
 
     /// Switch the state-specific terms on or off.
@@ -131,7 +145,15 @@ impl BsePcm {
     /// The checks of [`BsePcm::new`], again: the fields are public, so a caller
     /// can assign a response dielectric above the static one after `new`.
     pub(crate) fn validate(&self) -> Result<(), FerricError> {
-        Self::new(self.pcm.clone(), self.response_epsilon).map(|_| ())
+        Self::new(self.pcm.clone(), self.response_epsilon)?;
+        if self.full_self_energy && !self.state_specific {
+            return Err(FerricError::General(
+                "BSE PCM: the full COHSEX self-energy is a state-specific term; set \
+                 state_specific as well"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Refuse a reference SCF that was not converged in this model.
@@ -184,6 +206,9 @@ struct StateSpecific {
     /// `p = front_first + k`: what the static COHSEX sums of the frontier read.
     l_oo_front: Array2<f64>,
     front_first: usize,
+    /// The full static COHSEX self-energies `(occupied, virtual)` when asked
+    /// for (`BsePcm::full_self_energy`).
+    sigma_full: Option<(Array1<f64>, Array1<f64>)>,
     nocc: usize,
     nvir: usize,
 }
@@ -231,7 +256,13 @@ impl PcmBlock {
         // Transient while the planes are built: the raw `L_oo` before `Q L_oo`
         // replaces it, and (for the full problem) the raw `L_ov` beside `Q L_ov`.
         let transient = if cfg.state_specific {
+            // `L_oo`, and for the full self-energy the blocked `Q L` products.
             nt.saturating_mul(nocc * nocc)
+                .saturating_add(if cfg.full_self_energy {
+                    nt.saturating_mul(2 * 1024)
+                } else {
+                    0
+                })
         } else {
             0
         };
@@ -296,6 +327,9 @@ impl PcmBlock {
             .slice(s![.., front_first * nocc..nocc * nocc])
             .to_owned();
         let g_oo = q.dot(&l_oo);
+        let sigma_full = cfg
+            .full_self_energy
+            .then(|| full_self_energy(&q, &l, &l_oo, &g_oo, &l_vv, nocc, nvir));
         drop(l_oo);
         let h_ov = full.then(|| q.dot(&l));
         Ok((
@@ -310,6 +344,7 @@ impl PcmBlock {
                     d_vv,
                     l_oo_front,
                     front_first,
+                    sigma_full,
                     nocc,
                     nvir,
                 }),
@@ -323,6 +358,11 @@ impl PcmBlock {
         self.ss.is_some()
     }
 
+    /// Whether the self-energies are the full static COHSEX sums.
+    pub(crate) fn is_full_self_energy(&self) -> bool {
+        self.ss.as_ref().is_some_and(|s| s.sigma_full.is_some())
+    }
+
     /// The raw polarisation self-energies `(Σ_pol(occupied), Σ_pol(virtual))`
     /// in Ha: `-r_pp/2` for each occupied orbital of the window (positive: a
     /// hole is stabilised, so the orbital energy rises) and `+r_pp/2` for each
@@ -330,6 +370,9 @@ impl PcmBlock {
     /// state-specific planes.
     pub(crate) fn polarisation_self_energy(&self) -> Option<(Array1<f64>, Array1<f64>)> {
         let ss = self.ss.as_ref()?;
+        if let Some((occ, vir)) = ss.sigma_full.as_ref() {
+            return Some((occ.clone(), vir.clone()));
+        }
         let r = |d: &Array2<f64>| -> Array1<f64> {
             let qd = self.q.dot(d);
             Array1::from_iter((0..d.ncols()).map(|p| d.column(p).dot(&qd.column(p))))
@@ -673,6 +716,57 @@ impl PcmBlock {
 
 /// Columns `p * n + p` of a `(n_tess, n * n)` plane: the `(n_tess, n)` diagonal
 /// potentials `L_pp`.
+/// `r_c = L_c^T Q L_c` for every column `c` of `l`, in column blocks so the
+/// `(n_tess, ncols)` product `Q L` never exists at once.
+fn quad_forms_blocked(q: &Array2<f64>, l: &Array2<f64>) -> Array1<f64> {
+    const BLOCK: usize = 1024;
+    let n = l.ncols();
+    let mut r = Array1::<f64>::zeros(n);
+    let mut c0 = 0;
+    while c0 < n {
+        let c1 = (c0 + BLOCK).min(n);
+        let lb = l.slice(s![.., c0..c1]);
+        let ql = q.dot(&lb);
+        for c in c0..c1 {
+            r[c] = lb.column(c - c0).dot(&ql.column(c - c0));
+        }
+        c0 = c1;
+    }
+    r
+}
+
+/// The full static COHSEX direct self-energy of every orbital of the window,
+/// `½(Σ_a r_pa − Σ_i r_pi)` (`PSEX + PCOH`, with `r_pn = L_pn^T Q L_pn`, the
+/// sums over the window's virtual and occupied orbitals), as `(occupied,
+/// virtual)`. The `n = p` term alone is `-r_pp/2` (occupied) and `+r_pp/2`
+/// (virtual), the diagonal approximation. `g_oo = Q l_oo` is already built.
+fn full_self_energy(
+    q: &Array2<f64>,
+    l_ov: &Array2<f64>,
+    l_oo: &Array2<f64>,
+    g_oo: &Array2<f64>,
+    l_vv: &Array2<f64>,
+    nocc: usize,
+    nvir: usize,
+) -> (Array1<f64>, Array1<f64>) {
+    // r_oo[p * nocc + i] = L_pi . (Q L_pi)
+    let r_oo: Array1<f64> =
+        Array1::from_iter((0..nocc * nocc).map(|c| l_oo.column(c).dot(&g_oo.column(c))));
+    let r_ov = quad_forms_blocked(q, l_ov); // [i * nvir + a]
+    let r_vv = quad_forms_blocked(q, l_vv); // [a * nvir + b]
+    let occ = Array1::from_iter((0..nocc).map(|p| {
+        let s_vir: f64 = (0..nvir).map(|a| r_ov[p * nvir + a]).sum();
+        let s_occ: f64 = (0..nocc).map(|i| r_oo[p * nocc + i]).sum();
+        0.5 * (s_vir - s_occ)
+    }));
+    let vir = Array1::from_iter((0..nvir).map(|a| {
+        let s_vir: f64 = (0..nvir).map(|b| r_vv[a * nvir + b]).sum();
+        let s_occ: f64 = (0..nocc).map(|i| r_ov[i * nvir + a]).sum();
+        0.5 * (s_vir - s_occ)
+    }));
+    (occ, vir)
+}
+
 fn diagonal_columns(plane: &Array2<f64>, n: usize) -> Array2<f64> {
     let mut d = Array2::<f64>::zeros((plane.nrows(), n));
     for p in 0..n {
@@ -858,6 +952,75 @@ mod tests {
         }
         assert_eq!(n_occ_rows, w.nocc.min(FRONTIER));
         assert_eq!(rows.len(), w.nocc.min(FRONTIER) + w.nvir.min(FRONTIER));
+    }
+
+    /// Catches: the full self-energy reading the wrong pair block for a
+    /// virtual or occupied orbital (`Sigma_p = (sum_a r_pa - sum_i r_pi) / 2`
+    /// for EVERY orbital of the window), and the full mode not being the
+    /// diagonal one plus the `n != p` terms. Reference: every `r_pn` rebuilt
+    /// from an independent AO sweep.
+    #[test]
+    fn full_self_energy_is_the_complete_cohsex_sum_for_every_orbital() {
+        let pcm = PcmConfig::for_solvent("water")
+            .unwrap()
+            .with_lebedev_order(26)
+            .unwrap();
+        let w = water_scf(&pcm);
+        let diag_cfg = BsePcm::new(pcm.clone(), 1.776)
+            .unwrap()
+            .with_state_specific(true);
+        let full_cfg = diag_cfg.clone().with_full_self_energy(true);
+        let (d_occ, d_vir) = block(&w, &diag_cfg, false)
+            .polarisation_self_energy()
+            .unwrap();
+        let blk = block(&w, &full_cfg, false);
+        assert!(blk.is_full_self_energy());
+        let (f_occ, f_vir) = blk.polarisation_self_energy().unwrap();
+        let resp = PcmConfig {
+            epsilon: 1.776,
+            ..pcm
+        };
+        let tess = ferric_pcm::build_cavity(&w.mol, &resp.cavity_config()).unwrap();
+        let ctx = PcmContext::from_tesserae(tess, &resp).unwrap();
+        let q = ctx.response_matrix().unwrap();
+        let nmo = w.nocc + w.nvir;
+        let mut max_dev = 0.0f64;
+        for p in 0..nmo {
+            let cp = w.mos.slice(s![.., p..p + 1]);
+            let l = tessera_mo_potentials(ctx.probe(), &w.obs, ctx.tesserae(), cp, w.mos.view())
+                .unwrap();
+            let r: Vec<f64> = (0..nmo)
+                .map(|n| l.column(n).dot(&q.dot(&l.column(n))))
+                .collect();
+            let want = 0.5 * (r[w.nocc..].iter().sum::<f64>() - r[..w.nocc].iter().sum::<f64>());
+            let got = if p < w.nocc {
+                f_occ[p]
+            } else {
+                f_vir[p - w.nocc]
+            };
+            assert!(
+                (got - want).abs() < 1e-12,
+                "orbital {p}: full {got:e} vs rebuilt {want:e}"
+            );
+            // the n = p term is the diagonal value.
+            let diag = if p < w.nocc {
+                d_occ[p]
+            } else {
+                d_vir[p - w.nocc]
+            };
+            let diag_from_r = if p < w.nocc { -0.5 * r[p] } else { 0.5 * r[p] };
+            assert!((diag - diag_from_r).abs() < 1e-12);
+            max_dev = max_dev.max((got - diag).abs());
+        }
+        assert!(
+            max_dev > 1e-4,
+            "the full sums must differ from the diagonal ones, max {max_dev:e}"
+        );
+        // Needs the state-specific planes.
+        let bad = BsePcm::new(resp.clone(), 1.776)
+            .unwrap()
+            .with_full_self_energy(true);
+        assert!(bad.validate().is_err());
     }
 
     /// Catches: the matrix-free direct terms (`direct_a_apply`,

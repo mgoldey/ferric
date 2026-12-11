@@ -332,6 +332,50 @@ fn state_specific_dense_and_davidson_agree() {
     }
 }
 
+/// Catches: the full static COHSEX self-energy being applied differently by the
+/// dense and matrix-free routes, the flag not reaching the result, the full
+/// sums not changing the quasiparticle gap (a silent fall-back to the
+/// diagonal term), and the full mode accepted without the state-specific
+/// terms.
+#[test]
+fn full_self_energy_dense_and_davidson_agree_and_differ_from_the_diagonal() {
+    let sys = system();
+    for method in [BseMethod::Tda, BseMethod::Full] {
+        let diag = ss(neq());
+        let full = ss(neq()).with_full_self_energy(true);
+        let run_with = |solver: BseSolver, pcm: &BsePcm| {
+            run(&sys, &sys.solvated, method, solver, Some(pcm.clone())).unwrap()
+        };
+        let dense = run_with(BseSolver::Dense, &full);
+        let dav = run_with(davidson(), &full);
+        let base = run_with(BseSolver::Dense, &diag);
+        assert!(dense.pcm_full_self_energy && dav.pcm_full_self_energy);
+        assert!(!base.pcm_full_self_energy);
+        for k in 0..N_ROOTS {
+            let dw = (dense.omega[k] - dav.omega[k]).abs();
+            assert!(dw < TOL, "{method:?} root {k}: dense vs davidson {dw:.3e}");
+        }
+        let shift = (gap(&dense) - gap(&base)).abs();
+        assert!(
+            shift > 1e-4,
+            "{method:?}: the full sums left the gap unchanged ({shift:e})"
+        );
+        assert!(
+            (dense.omega[0] - base.omega[0]).abs() > 1e-5,
+            "{method:?}: the lowest root did not move"
+        );
+    }
+    let bad = neq().with_full_self_energy(true); // not state-specific
+    assert!(run(
+        &sys,
+        &sys.solvated,
+        BseMethod::Tda,
+        BseSolver::Dense,
+        Some(bad)
+    )
+    .is_err());
+}
+
 /// Catches: the state-specific terms not vanishing with the response medium
 /// (a stray bare-Coulomb piece in the direct term), which the unit dielectric
 /// has `Q -> 0` for.

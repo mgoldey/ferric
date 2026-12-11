@@ -145,7 +145,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "BseResult": _s(
         (
             "certificate eps_qp iterations method nocc nvir omega "
-            "oscillator_strength pcm_response_epsilon pcm_state_specific "
+            "oscillator_strength pcm_full_self_energy pcm_response_epsilon "
+            "pcm_state_specific "
             "qp_suspect_mos residuals solver"
         ),
     ),

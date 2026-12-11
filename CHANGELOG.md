@@ -84,6 +84,17 @@ the files only.
   `BseResult.pcm_state_specific` says which model ran.
   `ferric_pcm::tessera_mo_potential_blocks` returns several `(C_l, C_r)` blocks
   in one sweep of the tessera AO matrices, written in place.
+- **Full static COHSEX solvent self-energy in BSE.** `pcm_full_self_energy=True`
+  (Rust `BsePcm::with_full_self_energy`; needs `pcm_state_specific=True`)
+  replaces each orbital's `n = p` polarisation self-energy by the full static
+  COHSEX direct sum over the window's orbitals,
+  `Sigma_p = (sum_a r_pa - sum_i r_pi) / 2` with `r_pn = L_pn^T Q L_pn`
+  (screened exchange plus Coulomb hole). The direct kernel term was already the
+  full pair sum and is unchanged. The sums are built in column blocks beside the
+  existing planes, and the unit tests rebuild every `r_pn` from an independent
+  AO sweep (1e-12 Ha). `BseResult.pcm_full_self_energy` says which ran, and
+  the certificate records `pcm-full-cohsex`. There is no solute screening of the
+  reaction field, and the Coulomb-hole sum depends on the basis.
 
 ## [0.1.0rc13] - 2026-12-08
 

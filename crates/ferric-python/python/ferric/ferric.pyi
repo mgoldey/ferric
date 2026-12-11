@@ -3446,6 +3446,11 @@ class BseResult:
         ...
 
     @property
+    def pcm_full_self_energy(self) -> bool:
+        """Whether the polarisation self-energy was the full static COHSEX sum."""
+        ...
+
+    @property
     def qp_suspect_mos(self) -> list[int]:
         """Absolute MO indices whose G0W0 quasiparticle solve is poorly
         determined and still entered the TDA diagonal (empty in the healthy
@@ -8161,6 +8166,7 @@ def run_bse_tda(
     pcm_eps_optical: float | None = None,
     pcm_lebedev_order: int | None = None,
     pcm_state_specific: bool = False,
+    pcm_full_self_energy: bool = False,
 ) -> BseResult:
     """BSE-TDA singlet excitation energies on a closed-shell RHF reference.
 
@@ -8210,6 +8216,10 @@ def run_bse_tda(
     frequency dependence, the reference's ground-state reaction field is not subtracted) and is
     compared with no other code. Needs ``solvent=``. ``result.pcm_response_epsilon`` is the
     term's dielectric and ``result.pcm_state_specific`` says which model ran.
+    ``pcm_full_self_energy=True`` (needs ``pcm_state_specific=True``) replaces each orbital's
+    ``n = p`` self-energy by the full static COHSEX direct sum over the window,
+    ``Sigma_p = (sum_a r_pa - sum_i r_pi) / 2`` (screened exchange plus Coulomb hole); the direct
+    kernel term is unchanged. ``result.pcm_full_self_energy`` says which ran.
     """
     ...
 
@@ -8241,6 +8251,7 @@ def run_bse_full(
     pcm_eps_optical: float | None = None,
     pcm_lebedev_order: int | None = None,
     pcm_state_specific: bool = False,
+    pcm_full_self_energy: bool = False,
 ) -> BseResult:
     """Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell
     RHF reference: ``run_bse_tda``'s G0W0@HF quasiparticles, static W and window,
@@ -8283,6 +8294,10 @@ def run_bse_full(
     frequency dependence, the reference's ground-state reaction field is not subtracted) and is
     compared with no other code. Needs ``solvent=``. ``result.pcm_response_epsilon`` is the
     term's dielectric and ``result.pcm_state_specific`` says which model ran.
+    ``pcm_full_self_energy=True`` (needs ``pcm_state_specific=True``) replaces each orbital's
+    ``n = p`` self-energy by the full static COHSEX direct sum over the window,
+    ``Sigma_p = (sum_a r_pa - sum_i r_pi) / 2`` (screened exchange plus Coulomb hole); the direct
+    kernel term is unchanged. ``result.pcm_full_self_energy`` says which ran.
     """
     ...
 
