@@ -1,0 +1,3 @@
+water2: o=10 v=38 naux~; SCF+loc+g+rimp2-free build 0.38s | g(ovov) 126 ms | J+residual of a guess 16 ms | Jacobi basis B0..B2 31 ms | semicanonical exact solve 2 ms | PCG from 0 to 1e-10: 6 its | from t1: 5 its | each it ~4 ms
+propane: o=13 v=69 naux~; SCF+loc+g+rimp2-free build 0.98s | g(ovov) 224 ms | J+residual of a guess 12 ms | Jacobi basis B0..B2 15 ms | semicanonical exact solve 10 ms | PCG from 0 to 1e-10: 6 its | from t1: 5 its | each it ~23 ms
+water3: o=15 v=57 naux~; SCF+loc+g+rimp2-free build 0.68s | g(ovov) 175 ms | J+residual of a guess 12 ms | Jacobi basis B0..B2 14 ms | semicanonical exact solve 9 ms | PCG from 0 to 1e-10: 7 its | from t1: 6 its | each it ~19 ms
