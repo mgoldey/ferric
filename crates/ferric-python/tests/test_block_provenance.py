@@ -112,6 +112,11 @@ def test_uses_collapse_and_count_and_carry_operator_xc_and_screening():
     assert jk[0]["approximations"] == [
         {"name": "screening", "detail": "Schwarz threshold 1e-10 (jk)"}
     ]
+    ints.jk(d, thresh=1e-10, screening="csb")
+    csb = [u for u in _uses(ints.provenance(), "jk") if u["operator"] == "coulomb"]
+    assert {"name": "screening", "detail": "CSB threshold 1e-10 (jk)"} in [
+        a for u in csb for a in u["approximations"]
+    ]
     (veff,) = _uses(rec, "veff")
     assert veff["xc"].startswith("pbe on ("), veff
     assert _uses(rec, "xc_functional")[0]["xc"] == veff["xc"]

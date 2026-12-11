@@ -103,6 +103,17 @@ fn jk_screening(
     Ok(kind)
 }
 
+/// The provenance name of a screening kind ("Schwarz" for the default, as
+/// every `jk` record before the `screening=` keyword said).
+fn screening_label(kind: ferric_scf::screening::ScreeningKind) -> &'static str {
+    use ferric_scf::screening::ScreeningKind;
+    match kind {
+        ScreeningKind::Schwarz => "Schwarz",
+        ScreeningKind::Csb => "CSB",
+        ScreeningKind::Csam => "CSAM",
+    }
+}
+
 /// Parse the `operator=` / `omega=` pair strictly: `"coulomb"` takes no omega,
 /// `"erf"` and `"erfc"` require a positive one (Bohr⁻¹). Anything else is a
 /// `ValueError`, never a silent default.
@@ -1113,7 +1124,7 @@ impl PyAoIntegrals {
         self.log
             .note(self.op_use("jk", operator, omega, None).with_approximation(
                 "screening",
-                format!("{screening} threshold {thresh:e} (jk)"),
+                format!("{} threshold {thresh:e} (jk)", screening_label(kind)),
             ));
         Ok((shaped(py, js, n, stacked), shaped(py, ks, n, stacked)))
     }
