@@ -497,3 +497,23 @@ arms (16 and 32 excluded), and its table (linked/2/4/8, CP and non-CP, vs
 CCSD(T)/aDZ and CBS) was seen. It selected no rule-2 arm. Nothing about the
 16/32 arms was seen: their rc13 values are defective and were never analysed.
 S22 remains sealed.
+
+## Addendum H result (2026-12-11)
+rc14 sweep (`results/a24_adz_rc14_sharp.json`, sha256 dda7b92d...0265, on
+blacktea) finished: 120 fragments, 0 failed arms. Overlap check, 24 systems x
+CP/non-CP x 3 arms at every b: max |rc14 - rc13| = 0 (bit-identical), max
+|dHF| = 0 Ha. PASS. The 12 rc14 16/32 arms were combined with the rc13
+linked/2/4/8 arms (`combine_rc13_rc14.py`, combined file sha256
+37383c3b...8816) and the screening rerun on all 36 arms
+(`analysis/a24_adz_36arm_*.txt`).
+
+In-force screening (CP vs CCSD(T)/aDZ, Addendum G): best arm RMSD 0.136
+kcal/mol (r0 = 1.10, linked); every linked arm 0.136-0.139; decoupled omega is
+monotonically worse with sharpness (2: 0.21-0.30, 4: 0.31-0.52, 8: 0.35-0.61,
+16: 0.36-0.64, 32: 0.36-0.65; 16 and 32 are within ~0.01 of 8). No arm is
+within 0.05 of the best besides the linked arms, so rule 2 selects nothing.
+Carried to aTZ: the 12 rule-1 arms (linked and r0*omega = 4 at every r0).
+Reported alongside, not in force: non-CP vs CCSD(T)/aDZ gives the same
+picture (linked 0.117-0.124). Against CBS the aDZ b* sits on the lower grid
+edge (5.0) for most CP arms and the upper edge (20.0) for most non-CP arms:
+NOT FITTED at aDZ (basis error dominates), as Addendum G anticipated.
