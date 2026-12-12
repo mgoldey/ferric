@@ -261,14 +261,24 @@ impl PcmBlock {
         let mut resident = nt.saturating_mul(n).saturating_add(nt.saturating_mul(nt));
         if cfg.state_specific {
             resident = resident.saturating_add(state_specific_words(nt, nocc, nvir, full));
+            if cfg.full_self_energy {
+                // The stored full COHSEX self-energies, `(nocc, nvir)`, live
+                // as long as the block.
+                resident = resident.saturating_add(nocc.saturating_add(nvir));
+            }
         }
         // Transient while the planes are built: the raw `L_oo` before `Q L_oo`
         // replaces it, and (for the full problem) the raw `L_ov` beside `Q L_ov`.
         let transient = if cfg.state_specific {
-            // `L_oo`, and for the full self-energy the blocked `Q L` products.
+            // `L_oo`, and for the full self-energy the blocked `Q L` products
+            // and the quadratic-form results `r_oo`, `r_ov`, `r_vv` that
+            // `full_self_energy` holds at once.
             nt.saturating_mul(nocc * nocc)
                 .saturating_add(if cfg.full_self_energy {
                     nt.saturating_mul(2 * 1024)
+                        .saturating_add(nocc.saturating_mul(nocc))
+                        .saturating_add(n)
+                        .saturating_add(nvir.saturating_mul(nvir))
                 } else {
                     0
                 })
@@ -696,7 +706,9 @@ impl PcmBlock {
     /// result at a time: the `(n_tess, BLOCK)` product `Q L` and the
     /// `(n, BLOCK)` block of `L^T (Q L)` before it is copied in.
     pub(crate) fn dense_scratch_words(&self) -> usize {
-        DENSE_BLOCK.saturating_mul(self.l.nrows().saturating_add(self.l.ncols()))
+        DENSE_BLOCK
+            .min(self.l.ncols())
+            .saturating_mul(self.l.nrows().saturating_add(self.l.ncols()))
     }
 
     /// The dense `(n, n)` term, symmetrised. Built in column blocks, so the
