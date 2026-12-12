@@ -1134,7 +1134,10 @@ impl PyAoIntegrals {
     /// `screening="schwarz"` judges each quartet by `Q_ij Q_kl`;
     /// `screening="csb"` by the combined Schwarz bound (`csb_m()`), which
     /// includes the bra-ket distance and is rigorous for `coulomb`, `erf`
-    /// and `erfc`.
+    /// and `erfc`; `screening="csam"` by the combined Schwarz approximation
+    /// (`csam_x()`), a NON-rigorous estimate that can fall below a true
+    /// integral, for `coulomb` and `erf` only (`erfc` is refused and names
+    /// `"csb"`).
     ///
     /// LinK's significant-pair list is judged without the density, which is
     /// a necessary condition only for `max|D| <= 1`. So a density is built as
@@ -1156,15 +1159,14 @@ impl PyAoIntegrals {
         use ferric_scf::screening::{LinkBound, ScreeningKind};
         let py = density.py();
         let op = parse_operator(operator, omega)?;
-        let kind = match screening {
-            "schwarz" => ScreeningKind::Schwarz,
-            "csb" => ScreeningKind::Csb,
-            other => {
-                return Err(crate::errors::input_err(format!(
-                    "screening={other:?}; expected 'schwarz' or 'csb'"
-                )))
-            }
-        };
+        let kind = ScreeningKind::parse_config_str(screening).map_err(crate::errors::input_err)?;
+        if kind == ScreeningKind::Csam && operator == "erfc" {
+            // CSAM's estimate is not defined for short-range kernels
+            // (Thompson & Ochsenfeld recommend CSB there).
+            return Err(crate::errors::input_err(
+                "screening=\"csam\" does not support operator=\"erfc\"; use screening=\"csb\"",
+            ));
+        }
         let n = self.prep.nbasis();
         let d = density.as_array().as_standard_layout().into_owned();
         if d.dim() != (n, n) || d.iter().any(|x| !x.is_finite()) {

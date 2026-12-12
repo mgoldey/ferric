@@ -593,6 +593,22 @@ def test_link_k_csb_matches_jk_with_fewer_quartets():
         np.testing.assert_allclose(k, k_ref, rtol=0, atol=1e-8)
 
 
+@pytest.mark.parametrize("operator, omega", [("coulomb", None), ("erf", 0.3)])
+def test_link_k_csam_matches_jk_with_no_more_quartets(operator, omega):
+    """CSAM is an estimate, not a bound, but at 1e-10 its K stays on the
+    dense contraction; it engages (no more quartets than Schwarz, strictly
+    fewer on a chain) rather than being ignored."""
+    mol = ferric.Molecule.from_xyz(str(OCTANE))
+    bs = ferric.BasisSet.bundled("6-31g")
+    ints = ferric.AoIntegrals(mol, bs)
+    d = ferric.run_rhf(mol, bs, energy_conv=1e-9, density_conv=1e-7).density()
+    _, k_ref = ints.jk(d, operator, omega, 1e-14)
+    k_sz, st_sz = ints.link_k(d, operator, omega, 1e-10)
+    k_csam, st_csam = ints.link_k(d, operator, omega, 1e-10, screening="csam")
+    assert st_csam["quartets"] < st_sz["quartets"]
+    np.testing.assert_allclose(k_csam, k_ref, rtol=0, atol=1e-8)
+
+
 def test_link_k_pair_list_sees_the_density_scale():
     """LinK's pair list is judged without D. One s shell with D = [[2]] and
     thresh between e and 2e (e = (ss|ss)): unscaled, the only pair would fail
@@ -607,6 +623,8 @@ def test_link_k_pair_list_sees_the_density_scale():
 def test_link_k_refusals():
     ints, d = _scf_density("sto-3g")
     with pytest.raises(ValueError, match="screening"):
-        ints.link_k(d, screening="csam")
+        ints.link_k(d, screening="qq")
+    with pytest.raises(ValueError, match="csb"):
+        ints.link_k(d, "erfc", 1.0, screening="csam")
     with pytest.raises(ValueError, match="symmetric"):
         ints.link_k(d + np.triu(np.ones_like(d), 1))
