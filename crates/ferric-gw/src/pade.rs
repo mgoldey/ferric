@@ -53,8 +53,16 @@ impl PadeCF {
                     return Err(FerricError::Convergence(format!(
                         "Padé fit: degenerate Thiele recursion at order p={p}, sample k={k} \
                          (den=0 — repeated support point z[{k}]==z[{}], or g_prev[{k}] hit a \
-                         continued-fraction pole); cannot continue analytic continuation",
-                        p - 1
+                         continued-fraction pole); cannot continue analytic continuation \
+                         [|num| = {:.3e}, |g_prev[{k}]| = {:.3e}, |f[0]| = {:.3e}, \
+                         |f[{k}]| = {:.3e}, |z[{k}] - z[{}]| = {:.3e}]",
+                        p - 1,
+                        num.norm(),
+                        g_prev[k].norm(),
+                        f[0].norm(),
+                        f[k].norm(),
+                        p - 1,
+                        (z[k] - z[p - 1]).norm()
                     )));
                 }
                 let quotient = num / den;

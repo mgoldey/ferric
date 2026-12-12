@@ -1539,6 +1539,16 @@ fn run_evgw0_impl(
                 product.as_ref(),
                 contour.map(|c| c.state(&m_proj, state_rows[idx])),
             )
+            .map_err(|e| match e {
+                // Name the state: a failed continuation of one orbital is
+                // otherwise indistinguishable from any other.
+                FerricError::Convergence(m) => FerricError::Convergence(format!(
+                    "quasiparticle state MO {mo_abs} (eps_mf = {eps_m_mf:.6} Ha, \
+                     max |W_nk| = {:.3e}): {m}",
+                    w_nk.iter().fold(0.0_f64, |a, &x| a.max(x.abs()))
+                )),
+                other => other,
+            })
         };
         // evGW0 keeps ONE `m_proj` for the whole outer loop (W is frozen --
         // that is what distinguishes evGW0 from evGW), so like G0W0 there is
