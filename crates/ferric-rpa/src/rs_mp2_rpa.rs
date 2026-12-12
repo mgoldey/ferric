@@ -674,6 +674,79 @@ pub fn rs_mp2_lr_rpa_scan(
     scan_impl(mol, obs, dfbs, rhf, cfg, &ops, formulations)
 }
 
+/// [`rs_mp2_lr_rpa_r0_scan`] on the system `aux` was prepared on (see
+/// [`PreparedAux`]): `rhf` is checked against that system first.
+pub fn rs_mp2_lr_rpa_r0_scan_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    r0s: &[f64],
+    formulations: &[RsMp2RpaFormulation],
+) -> Result<Vec<RsMp2RpaResult>, FerricError> {
+    let sys = aux.system();
+    aux.check_reference(rhf)?;
+    aux.check_virtual_orbitals("rs_mp2_lr_rpa_r0_scan_on", rhf)?;
+    rs_mp2_lr_rpa_r0_scan(
+        sys.mol(),
+        sys.basis(),
+        aux.basis(),
+        rhf,
+        cfg,
+        r0s,
+        formulations,
+    )
+}
+
+/// SR-MP2 + LR-RPA (terf split) at several seam radii r0 in one run.
+///
+/// The r0 counterpart of [`rs_mp2_lr_rpa_scan`]: one result per (r0,
+/// formulation), r0-major (`out[i * formulations.len() + j]`), each
+/// bit-identical to a separate [`rs_mp2_lr_rpa`] call with `cfg.r0 = r0s[i]`
+/// and that formulation. `r0s` are Bohr; `cfg.r0` and `cfg.formulation` are
+/// ignored. `cfg.terf_omega` is honoured as at a single point: `None` keeps the
+/// curvature link ω = 1/(r0·√2) at every r0, `Some(ω)` holds ω fixed.
+///
+/// What is shared is the same as for the ω scan: the reference SCF (the
+/// caller's), the Coulomb RI intermediates and MP2 spin components, and (when
+/// T is requested) the Coulomb dRPA. Per r0 only the terfc set and the
+/// formulation's attenuated dRPA are built. Before this existed, a CLI
+/// `r0_sweep` re-ran the whole correlation stage per r0.
+///
+/// # Errors
+/// `cfg.attenuator` other than `Terf`, empty `r0s`, or a non-finite or
+/// non-positive r0 are [`FerricError::General`]; the formulation checks are
+/// those of [`rs_mp2_lr_rpa_scan`].
+pub fn rs_mp2_lr_rpa_r0_scan(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    r0s: &[f64],
+    formulations: &[RsMp2RpaFormulation],
+) -> Result<Vec<RsMp2RpaResult>, FerricError> {
+    if cfg.attenuator != Attenuator::Terf {
+        return Err(FerricError::General(
+            "rs-mp2-rpa r0 scan needs the terf attenuator (r0 means nothing for erf)".into(),
+        ));
+    }
+    if r0s.is_empty() {
+        return Err(FerricError::General(
+            "rs-mp2-rpa r0 scan needs at least one r0".into(),
+        ));
+    }
+    if let Some(r0) = r0s.iter().find(|r| !r.is_finite() || **r <= 0.0) {
+        return Err(FerricError::General(format!(
+            "rs-mp2-rpa r0 scan r0 must be finite and > 0 (got {r0})"
+        )));
+    }
+    let ops: Vec<(Operator, Operator)> = r0s
+        .iter()
+        .map(|&r0| operators_from_cfg(&RsMp2RpaConfig { r0, ..cfg.clone() }))
+        .collect();
+    scan_impl(mol, obs, dfbs, rhf, cfg, &ops, formulations)
+}
+
 /// Shared driver: one result per (operator pair, formulation), pair-major.
 fn scan_impl(
     mol: &Molecule,
