@@ -1334,7 +1334,24 @@ pub fn run_g0w0(
             ef,
             shift,
             contour,
-        )?;
+        )
+        .map_err(|e| match e {
+            // Name the state: a failed continuation of one orbital is
+            // otherwise indistinguishable from any other.
+            FerricError::Convergence(m) => FerricError::Convergence(format!(
+                "quasiparticle state MO {mo_abs} (eps_mf = {eps_m:.6} Ha): {m}"
+            )),
+            other => other,
+        })?;
+        if sc_final == 0.0 && z_renorm == 1.0 {
+            // Σc is exactly 0 at every sampled node: the state has no screened
+            // coupling at all (a null or fully decoupled orbital), so its
+            // quasiparticle energy is the mean-field one by construction.
+            eprintln!(
+                "ferric-gw: MO {mo_abs} (eps_mf = {eps_m:.6} Ha) has an identically zero \
+                 correlation self-energy; its quasiparticle energy is the mean-field one"
+            );
+        }
         Ok((
             eps_m,
             sigma_x_all[row],

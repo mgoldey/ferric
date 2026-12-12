@@ -36,6 +36,12 @@ impl PadeCF {
     /// (`g_prev[k] == 0`) drives that denominator to zero, and the quotient
     /// silently becomes NaN/Inf — which would otherwise flow uncaught into
     /// downstream GW quasiparticle energies. Fail loudly instead.
+    ///
+    /// The one zero denominator that is not an error is `0/0`
+    /// (`g_prev[p-1] == g_prev[k]` and `g_prev[k] == 0`): the fraction has
+    /// terminated exactly, the coefficient is 0, and an all-zero `f` fits the
+    /// model `C == 0`. A non-zero numerator over a zero denominator is still a
+    /// pole and still an error.
     pub fn fit(z: Vec<Complex64>, f: &[Complex64]) -> Result<Self, FerricError> {
         let n = z.len();
         assert_eq!(f.len(), n, "Padé fit: z and f length mismatch");
@@ -49,6 +55,16 @@ impl PadeCF {
             for k in p..n {
                 let num = g_prev[p - 1] - g_prev[k];
                 let den = (z[k] - z[p - 1]) * g_prev[k];
+                if den == Complex64::new(0.0, 0.0) && num == Complex64::new(0.0, 0.0) {
+                    // 0/0: the continued fraction has terminated exactly (every
+                    // sample from `k` on equals the running fraction's value),
+                    // so this and every later Thiele coefficient is 0. The case
+                    // that matters in practice is a state whose Σc vanishes at
+                    // every node (all `f == 0`): the model is then exactly 0,
+                    // not an error.
+                    g_curr[k] = Complex64::new(0.0, 0.0);
+                    continue;
+                }
                 if den == Complex64::new(0.0, 0.0) {
                     return Err(FerricError::Convergence(format!(
                         "Padé fit: degenerate Thiele recursion at order p={p}, sample k={k} \
@@ -287,6 +303,57 @@ mod tests {
             (val.re - exact).abs() < 1e-6 && val.im.abs() < 1e-6,
             "Padé real-axis eval failed: got {val:?}, exact {exact}"
         );
+    }
+
+    /// A state whose Σc is exactly zero at every node is the model C == 0,
+    /// not a breakdown (0/0 in the Thiele recursion).
+    #[test]
+    fn fit_of_an_identically_zero_function_is_the_zero_model() {
+        let z: Vec<Complex64> = [0.0_f64, 0.05, 0.2, 0.9]
+            .iter()
+            .map(|&w| Complex64::new(-0.3, w))
+            .collect();
+        let f = vec![Complex64::new(0.0, 0.0); z.len()];
+        let pade = PadeCF::fit(z, &f).expect("a zero self-energy must fit, not error");
+        for x in [-1.0_f64, -0.3, 0.0, 0.7] {
+            let v = pade.eval(Complex64::new(x, 0.0));
+            assert_eq!(v, Complex64::new(0.0, 0.0), "C({x}) = {v:?}");
+            assert_eq!(pade.deriv_real(x, 0.05), Complex64::new(0.0, 0.0));
+        }
+    }
+
+    /// A fraction that terminates before the last node (f is a degree-1
+    /// rational) must still reproduce every sample.
+    #[test]
+    fn fit_of_an_exactly_terminating_fraction_reproduces_the_samples() {
+        let z: Vec<Complex64> = [0.1_f64, 0.4, 0.9, 1.7, 3.0]
+            .iter()
+            .map(|&w| Complex64::new(0.0, w))
+            .collect();
+        let f: Vec<Complex64> = z
+            .iter()
+            .map(|&zi| Complex64::new(2.0, 0.0) / (zi + Complex64::new(1.5, 0.0)))
+            .collect();
+        let pade = PadeCF::fit(z.clone(), &f).expect("terminating fraction fits");
+        for (zi, fi) in z.iter().zip(&f) {
+            assert!((pade.eval(*zi) - fi).norm() < 1e-10, "sample at {zi:?}");
+        }
+    }
+
+    /// A non-zero numerator over a zero denominator is a real pole and stays
+    /// an error (here f[1] == 0 while f[0] != 0).
+    #[test]
+    fn fit_still_errors_on_a_zero_sample_beside_a_nonzero_one() {
+        let z: Vec<Complex64> = [0.1_f64, 0.4, 0.9]
+            .iter()
+            .map(|&w| Complex64::new(0.0, w))
+            .collect();
+        let f = vec![
+            Complex64::new(1.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.5, 0.0),
+        ];
+        assert!(PadeCF::fit(z, &f).is_err());
     }
 
     /// A repeated support node (z_1 == z_0) drives the Thiele recursion's
