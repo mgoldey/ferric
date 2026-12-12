@@ -195,6 +195,72 @@ pub fn u_gw_certificate(
     )
 }
 
+/// What a BSE run's solver and solvent add to its certificate.
+///
+/// A Davidson solve is an approximation to the dense one (agreement to the
+/// iteration's tolerance, pinned in `tests/bse_davidson_matches_dense.rs`). A PCM
+/// response is the exchange-like local-field term of the TDDFT kernel on a
+/// solvated reference and nothing more: the GW self-energy and the screened direct
+/// term see no solvent, so the result is not a state-specific PCM-GW/BSE and no
+/// BSE+PCM number is compared with another code.
+fn bse_solver_and_solvent(mut c: Certificate, r: &BseResult) -> Certificate {
+    if r.solver == "davidson" {
+        c = c.with_approximation(
+            "eigensolver",
+            "matrix-free block Davidson for the lowest roots (RI and PDEP-mode products, no (ia) matrix)",
+        );
+    }
+    if let Some(eps) = r.pcm_response_epsilon {
+        c = c.with_approximation(
+            "pcm-response",
+            format!(
+                "IEF-PCM response term of the kernel at epsilon = {eps} on a solvated reference"
+            ),
+        );
+        if r.pcm_state_specific {
+            c = c.with_approximation(
+                "pcm-state-specific",
+                "diagonal polarisation self-energy shift of the quasiparticle energies \
+                 (first order, times Z) and the solvent's screening of the direct term, both at \
+                 the response dielectric"
+                    .to_string(),
+            );
+            if r.pcm_full_self_energy {
+                c = c.with_approximation(
+                    "pcm-full-cohsex",
+                    "the polarisation self-energy of every orbital is the full static COHSEX \
+                     direct sum over the window's orbitals (screened exchange plus Coulomb hole), \
+                     not its n = p term"
+                        .to_string(),
+                );
+                c.push_warning(
+                    "BSE with the full static COHSEX solvent self-energy has no off-diagonal \
+                     self-energy, no frequency dependence of the solvent response, no solute \
+                     screening of the reaction field, and its Coulomb-hole sum depends on the \
+                     basis; the reference's ground-state reaction field is not subtracted from \
+                     the orbital energies, and the result is compared with no other code",
+                );
+            } else {
+                c.push_warning(
+                    "BSE with a state-specific PCM response is a diagonal-in-orbitals \
+                     approximation: no off-diagonal polarisation self-energy, no frequency \
+                     dependence of the solvent response, the reference's ground-state reaction \
+                     field is not subtracted from the orbital energies, and the result is \
+                     compared with no other code",
+                );
+            }
+        } else {
+            c.push_warning(
+                "BSE with a PCM response adds the solvent only as the exchange-like local-field \
+                 term of the TDDFT kernel and through the solvated reference orbitals: the G0W0 \
+                 self-energy and the screened direct term carry no solvent, and no BSE+PCM result \
+                 is compared with another code",
+            );
+        }
+    }
+    c
+}
+
 /// BSE-TDA (`bse-tda`) on G0W0 quasiparticle energies.
 pub fn bse_tda_certificate(
     reference: &Certificate,
@@ -215,7 +281,7 @@ pub fn bse_tda_certificate(
             r.qp_suspect_mos
         ));
     }
-    c
+    bse_solver_and_solvent(c, r)
 }
 
 /// Full (non-Tamm-Dancoff) BSE (`bse`) on G0W0 quasiparticle energies.
@@ -253,7 +319,58 @@ pub fn bse_full_certificate(
             r.qp_suspect_mos
         ));
     }
-    c
+    bse_solver_and_solvent(c, r)
+}
+
+/// BSE (`bse-ks`, TDA or full per `r.method`) on G0W0@KS quasiparticle
+/// energies, the Kohn–Sham-reference route of `run_bse_tda`/`run_bse_full`
+/// (`xc=`).
+///
+/// `bse-ks` has no row in the `method.kind` matrix, so the certificate is
+/// [`Grade::Ungraded`] with that said. What is checked: the G0W0@PBE0 and
+/// G0W0@CAM-B3LYP quasiparticle energies against PySCF `gw_ac`
+/// (`tests/gw_hybrid_reference.rs`), and that the BSE assembly on a KS
+/// reference is the one the HF route runs (shared driver, only the QP energies,
+/// orbitals and screening change). What is not: the excitation energies are
+/// not compared with any BSE code, and the choice of a hybrid-functional
+/// starting point is a methodological one that moves the result.
+pub fn bse_ks_certificate(
+    reference: &Certificate,
+    aux: &str,
+    rpa: &PdepRpaConfig,
+    r: &BseResult,
+) -> Certificate {
+    let (approx, note) = match r.method {
+        crate::bse::BseMethod::Tda => ("tda", "Tamm-Dancoff, statically screened kernel"),
+        crate::bse::BseMethod::Full => (
+            "full-bse",
+            "non-Tamm-Dancoff: A and B blocks, static screened kernel, Casida form",
+        ),
+    };
+    let mut c = screening(
+        Certificate::for_post_scf("bse-ks", reference),
+        aux,
+        rpa,
+        Envelope::Matched,
+    )
+    .with_approximation(approx, note)
+    .with_approximation(
+        "bse-starting-point",
+        "G0W0@KS quasiparticle energies on Kohn-Sham orbitals (Sigma_x - v_mf in the QP equation)",
+    );
+    c.push_warning(
+        "BSE on a Kohn-Sham reference is not in the graded method.kind matrix: the G0W0@KS \
+         quasiparticle energies are checked against PySCF gw_ac (H2O, PBE0 and CAM-B3LYP), the \
+         excitation energies are not compared with any BSE code, and the choice of starting \
+         point moves them",
+    );
+    if !r.qp_suspect_mos.is_empty() {
+        c.push_warning(format!(
+            "quasiparticle energies of MO(s) {:?} are suspect (QP solve flagged them)",
+            r.qp_suspect_mos
+        ));
+    }
+    bse_solver_and_solvent(c, r)
 }
 
 /// Statically screened RPAx polarizability (`tdhf-static-polarizability`).
@@ -404,6 +521,12 @@ mod tests {
             eps_qp: vec![],
             oscillator_strength: vec![],
             qp_suspect_mos: vec![2],
+            solver: "dense",
+            iterations: 0,
+            residuals: Vec::new(),
+            pcm_response_epsilon: None,
+            pcm_state_specific: false,
+            pcm_full_self_energy: false,
         };
         let b = bse_tda_certificate(&rhf(), "a", &rpa(100, 0.0), &r);
         assert_eq!(b.capability, "bse-tda");

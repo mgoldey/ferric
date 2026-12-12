@@ -91,44 +91,78 @@ pub fn tessera_mo_potentials(
     c_left: ArrayView2<'_, f64>,
     c_right: ArrayView2<'_, f64>,
 ) -> Result<Array2<f64>, FerricError> {
+    let mut out = tessera_mo_potential_blocks(probe, prep, tess, &[(c_left, c_right)])?;
+    Ok(out.remove(0))
+}
+
+/// [`tessera_mo_potentials`] for several `(C_l, C_r)` pairs in one sweep of the
+/// per-tessera AO matrices (the occupied-virtual, occupied-occupied and
+/// virtual-virtual blocks of a state-specific solvent term share them: one
+/// integral pass instead of one per block). Block `b` of the result is
+/// `tessera_mo_potentials(.., blocks[b].0, blocks[b].1)`.
+pub fn tessera_mo_potential_blocks(
+    probe: ProbeKind,
+    prep: &PreparedBasis,
+    tess: &[Tessera],
+    blocks: &[(ArrayView2<'_, f64>, ArrayView2<'_, f64>)],
+) -> Result<Vec<Array2<f64>>, FerricError> {
     let nbf = prep.nbasis();
-    if c_left.nrows() != nbf || c_right.nrows() != nbf {
-        return Err(FerricError::General(format!(
-            "tessera_mo_potentials: coefficient rows {} / {} != nbasis {nbf}",
-            c_left.nrows(),
-            c_right.nrows()
-        )));
+    for (c_left, c_right) in blocks {
+        if c_left.nrows() != nbf || c_right.nrows() != nbf {
+            return Err(FerricError::General(format!(
+                "tessera_mo_potentials: coefficient rows {} / {} != nbasis {nbf}",
+                c_left.nrows(),
+                c_right.nrows()
+            )));
+        }
     }
-    let width = c_left.ncols() * c_right.ncols();
     let ao = AoSource::new(probe, prep, tess)?;
-    let rows: Vec<Vec<f64>> = (0..tess.len())
-        .collect::<Vec<_>>()
-        .par_chunks(MO_CHUNK)
+    let mut outs: Vec<Array2<f64>> = blocks
+        .iter()
+        .map(|(l, r)| Array2::<f64>::zeros((tess.len(), l.ncols() * r.ncols())))
+        .collect();
+    // Hand each worker the disjoint row chunks of every block, so the result is
+    // written in place (no second copy of the planes: a virtual-virtual block of
+    // a large molecule is gigabytes).
+    let mut chunk_iters: Vec<_> = outs
+        .iter_mut()
+        .map(|o| o.axis_chunks_iter_mut(ndarray::Axis(0), MO_CHUNK))
+        .collect();
+    let n_chunks = tess.len().div_ceil(MO_CHUNK);
+    let jobs: Vec<Vec<ndarray::ArrayViewMut2<'_, f64>>> = (0..n_chunks)
+        .map(|_| {
+            chunk_iters
+                .iter_mut()
+                .map(|it| it.next().expect("one chunk per block per index"))
+                .collect()
+        })
+        .collect();
+    jobs.into_par_iter()
+        .enumerate()
         .map_init(
             || ao.worker(),
-            |w, ks| -> Result<Vec<Vec<f64>>, FerricError> {
+            |w, (c, mut views)| -> Result<(), FerricError> {
                 let w = w
                     .as_mut()
                     .map_err(|e| FerricError::General(e.to_string()))?;
-                let mats = ao.matrices(w, ks)?;
-                Ok(mats
-                    .iter()
-                    .map(|m| {
+                let lo = c * MO_CHUNK;
+                let ks: Vec<usize> = (lo..(lo + MO_CHUNK).min(tess.len())).collect();
+                let mats = ao.matrices(w, &ks)?;
+                for (r, m) in mats.iter().enumerate() {
+                    for ((c_left, c_right), view) in blocks.iter().zip(views.iter_mut()) {
                         let t = c_left.t().dot(m);
-                        t.dot(&c_right).iter().copied().collect()
-                    })
-                    .collect())
+                        let prod = t.dot(c_right);
+                        // Logical (row-major) order whatever the product's layout.
+                        for (dst, src) in view.row_mut(r).iter_mut().zip(prod.iter()) {
+                            *dst = *src;
+                        }
+                    }
+                }
+                Ok(())
             },
         )
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect();
-    let mut out = Array2::<f64>::zeros((tess.len(), width));
-    for (mut row, r) in out.rows_mut().into_iter().zip(&rows) {
-        row.assign(&ndarray::ArrayView1::from(r.as_slice()));
-    }
-    Ok(out)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(outs)
 }
 
 /// Where the per-tessera AO matrices come from.
@@ -304,6 +338,104 @@ mod tests {
         Array2::from_shape_fn((r, c), |(i, j)| {
             ((i as f64 * 1.37 + j as f64 * 0.71 + seed).sin() * 0.5).tanh()
         })
+    }
+
+    /// Catches: a product that comes out column-major (not just inputs that
+    /// are): with one AO a `1 x 2` row-major left block and a `1 x 2`
+    /// column-major right block give a column-major `2 x 2` product in
+    /// ndarray, and reading it through `as_slice()` panics or, copying in
+    /// storage order, transposes the pair ordering. The result must equal the
+    /// one from row-major blocks, in logical `(l, r)` order.
+    #[test]
+    fn a_column_major_product_is_read_in_logical_order() {
+        use ndarray::ShapeBuilder;
+        let mol = Molecule::parse_xyz("1\nHe\nHe 0.0 0.0 0.0\n", 0, 1).unwrap();
+        let bs = basis::bundled("sto-3g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        assert_eq!(prep.nbasis(), 1, "the one-AO case");
+        let cfg = PcmConfig::water().with_lebedev_order(26).unwrap();
+        let ctx = PcmContext::new(&mol, &cfg).unwrap();
+        let tess = ctx.tesserae();
+        let left = Array2::from_shape_vec((1, 2), vec![0.7, -0.4]).unwrap();
+        let right_c = Array2::from_shape_vec((1, 2), vec![0.3, 1.1]).unwrap();
+        let mut right_f = Array2::<f64>::zeros((1, 2).f());
+        right_f.assign(&right_c);
+        let want =
+            tessera_mo_potentials(ProbeKind::Point, &prep, tess, left.view(), right_c.view())
+                .unwrap();
+        let got = tessera_mo_potentials(ProbeKind::Point, &prep, tess, left.view(), right_f.view())
+            .unwrap();
+        assert_eq!(got.ncols(), 4);
+        let worst = (&got - &want).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(worst < 1e-12, "layout changed the result by {worst:e}");
+        // The (0,1) and (1,0) pair columns differ (left != right), so a
+        // transposed read would show.
+        let asym = (&got.column(1) - &got.column(2))
+            .iter()
+            .fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(asym > 1e-6, "the pair columns must differ: {asym:e}");
+    }
+
+    /// Catches: the one-sweep multi-block path crossing its blocks' columns or
+    /// rows (the in-place chunk writes), or dropping the tail chunk. Each block
+    /// must equal its own `tessera_mo_potentials` call, for a tessera count that
+    /// is not a multiple of the chunk size.
+    #[test]
+    fn potential_blocks_equal_separate_calls() {
+        let (mol, prep) = water("cc-pvdz");
+        let n = prep.nbasis();
+        let cfg = PcmConfig::water().with_lebedev_order(26).unwrap();
+        let ctx = PcmContext::new(&mol, &cfg).unwrap();
+        // Drop a few tesserae so the last chunk is short.
+        let tess = &ctx.tesserae()[..ctx.tesserae().len() - 3];
+        assert!(
+            !tess.len().is_multiple_of(MO_CHUNK),
+            "want a ragged tail chunk"
+        );
+        let (a, b, c) = (pseudo(n, 3, 0.2), pseudo(n, 5, 1.1), pseudo(n, 2, 2.7));
+        let blocks = [
+            (a.view(), b.view()),
+            (a.view(), a.view()),
+            (c.view(), b.view()),
+        ];
+        let got = tessera_mo_potential_blocks(ProbeKind::Point, &prep, tess, &blocks).unwrap();
+        assert_eq!(got.len(), 3);
+        for ((l, r), g) in blocks.iter().zip(&got) {
+            let want = tessera_mo_potentials(ProbeKind::Point, &prep, tess, *l, *r).unwrap();
+            assert_eq!(g.dim(), want.dim());
+            let worst = (g - &want).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            assert!(worst < 1e-12, "block differs by {worst:e}");
+        }
+    }
+
+    /// Catches: the per-tessera row being flattened in storage order instead of
+    /// logical order (a column-major coefficient block panicked on
+    /// `as_slice()`, or scrambled the pair ordering).
+    #[test]
+    fn column_major_coefficients_give_the_same_potentials() {
+        let (mol, prep) = water("cc-pvdz");
+        let n = prep.nbasis();
+        let cfg = PcmConfig::water().with_lebedev_order(26).unwrap();
+        let ctx = PcmContext::new(&mol, &cfg).unwrap();
+        let tess = ctx.tesserae();
+        let (a, b) = (pseudo(n, 3, 0.2), pseudo(n, 4, 1.1));
+        let f_order = |m: &Array2<f64>| {
+            use ndarray::ShapeBuilder;
+            let mut f = Array2::<f64>::zeros(m.dim().f());
+            f.assign(m);
+            f
+        };
+        let (af, bf) = (f_order(&a), f_order(&b));
+        assert!(
+            af.as_slice().is_none() || n == 1,
+            "want a column-major block"
+        );
+        let want =
+            tessera_mo_potentials(ProbeKind::Point, &prep, tess, a.view(), b.view()).unwrap();
+        let got =
+            tessera_mo_potentials(ProbeKind::Point, &prep, tess, af.view(), bf.view()).unwrap();
+        let worst = (&got - &want).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(worst < 1e-12, "layout changed the result by {worst:e}");
     }
 
     /// Catches: a sign error in `L`, a missing off-diagonal shell-pair fill,

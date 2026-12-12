@@ -3421,6 +3421,36 @@ class BseResult:
         ...
 
     @property
+    def solver(self) -> str:
+        """``"dense"`` (every root) or ``"davidson"`` (the lowest ``n_roots``, matrix-free)."""
+        ...
+
+    @property
+    def iterations(self) -> int:
+        """Davidson iterations (0 for the dense solver)."""
+        ...
+
+    @property
+    def residuals(self) -> NDArray[np.float64]:
+        """Final residual norm of each Davidson root (Ha); empty for the dense solver."""
+        ...
+
+    @property
+    def pcm_response_epsilon(self) -> float | None:
+        """Dielectric of the PCM response term, ``None`` without ``solvent=``."""
+        ...
+
+    @property
+    def pcm_state_specific(self) -> bool:
+        """Whether the solvent also entered the quasiparticle energies and the direct term."""
+        ...
+
+    @property
+    def pcm_full_self_energy(self) -> bool:
+        """Whether the polarisation self-energy was the full static COHSEX sum."""
+        ...
+
+    @property
     def qp_suspect_mos(self) -> list[int]:
         """Absolute MO indices whose G0W0 quasiparticle solve is poorly
         determined and still entered the TDA diagonal (empty in the healthy
@@ -8145,6 +8175,18 @@ def run_bse_tda(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    xc: str | None = None,
+    scf_ri_j_precision: str | None = None,
+    solver: str | None = None,
+    n_roots: int | None = None,
+    davidson_conv_tol: float | None = None,
+    davidson_max_iter: int | None = None,
+    solvent: float | str | None = None,
+    pcm_solvation: str = "nonequilibrium",
+    pcm_eps_optical: float | None = None,
+    pcm_lebedev_order: int | None = None,
+    pcm_state_specific: bool = False,
+    pcm_full_self_energy: bool = False,
 ) -> BseResult:
     """BSE-TDA singlet excitation energies on a closed-shell RHF reference.
 
@@ -8157,6 +8199,47 @@ def run_bse_tda(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    ``xc``: ``None`` (default) is the G0W0@HF route. Setting it (e.g. ``"pbe0"``) runs
+    the closed-shell KS-DFT solver first and builds the BSE on that starting point:
+    G0W0@KS quasiparticle energies (Sigma_x - v_mf inside the QP equation, v_mf including
+    the exact-exchange part of a hybrid, as ``run_gw(xc=)``), the KS orbitals and the RPA
+    screening on the KS energies; the kernel has no exchange-correlation term. A
+    different approximation from the HF route, not a refinement of it: the starting point
+    moves the excitation energies, typically by an eV or more. ``scf_ri_j_precision`` is
+    read only with ``xc``. The certificate of an ``xc`` run is ungraded (G0W0@KS checked
+    against PySCF ``gw_ac``, the BSE assembly against an independent numpy BSE on H2O /
+    cc-pVDZ with PBE0; no excitation energy compared with a published BSE code).
+
+    ``solver``: ``None`` or ``"dense"`` builds the dense ``(nocc*nvir)^2`` matrices and
+    returns every root. ``"davidson"`` is matrix-free and returns only the lowest
+    ``n_roots`` (default 8): the Coulomb term runs through the RI factors and the screened
+    exchange through the same factors plus the PDEP modes (``trunc_thresh`` truncates them),
+    so memory scales with ``(N_aux + N_pdep) * nmo^2`` instead of ``(nocc*nvir)^2``. The
+    roots and oscillator strengths reproduce the dense ones to ``davidson_conv_tol`` (residual
+    norm in Ha, default 1e-6) within ``davidson_max_iter`` (default 100); a root that does not
+    converge raises. ``n_roots``, ``davidson_conv_tol`` and ``davidson_max_iter`` are refused
+    with the dense solver.
+
+    ``solvent``, ``pcm_solvation``, ``pcm_eps_optical``, ``pcm_lebedev_order``: IEF-PCM implicit
+    solvent with the arguments and defaults of ``run_tddft``. The reference SCF is solvated and
+    the singlet ``2 L^T Q L`` response term (optical dielectric by default, the static one with
+    ``pcm_solvation="equilibrium"``) is added to A and B. By default the solvent enters nowhere
+    else: the G0W0 self-energy and the screened direct term carry none, so that is the
+    exchange-like local-field part of a PCM response only. ``pcm_state_specific=True`` adds the
+    rest: a diagonal polarisation self-energy shift of every orbital of the window
+    (``eps_qp += Z * Sigma_pol``, ``Sigma_pol = -r_pp/2`` occupied, ``+r_pp/2`` virtual,
+    ``r_pp = L_pp^T Q L_pp``, both shrinking the gap) and the solvent's screening of the
+    electron-hole attraction (``-L^T Q L`` on ``(ab|ij)`` in A and ``(ib|aj)`` in B), all at the
+    response dielectric. With ``Z = 1`` (the shifts are weighted by each orbital's ``Z``, the direct term is not) they are the polarisation energy of the exciton's difference
+    density. It is a diagonal-in-orbitals approximation (no off-diagonal self-energy, no
+    frequency dependence, the reference's ground-state reaction field is not subtracted) and is
+    compared with no other code. Needs ``solvent=``. ``result.pcm_response_epsilon`` is the
+    term's dielectric and ``result.pcm_state_specific`` says which model ran.
+    ``pcm_full_self_energy=True`` (needs ``pcm_state_specific=True``) replaces each orbital's
+    ``n = p`` self-energy by the full static COHSEX direct sum over the window,
+    ``Sigma_p = (sum_a r_pa - sum_i r_pi) / 2`` (screened exchange plus Coulomb hole); the direct
+    kernel term is unchanged. ``result.pcm_full_self_energy`` says which ran.
     """
     ...
 
@@ -8177,6 +8260,18 @@ def run_bse_full(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    xc: str | None = None,
+    scf_ri_j_precision: str | None = None,
+    solver: str | None = None,
+    n_roots: int | None = None,
+    davidson_conv_tol: float | None = None,
+    davidson_max_iter: int | None = None,
+    solvent: float | str | None = None,
+    pcm_solvation: str = "nonequilibrium",
+    pcm_eps_optical: float | None = None,
+    pcm_lebedev_order: int | None = None,
+    pcm_state_specific: bool = False,
+    pcm_full_self_energy: bool = False,
 ) -> BseResult:
     """Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell
     RHF reference: ``run_bse_tda``'s G0W0@HF quasiparticles, static W and window,
@@ -8190,6 +8285,39 @@ def run_bse_full(
     energies (H2O, NH3 / cc-pVDZ, H2O / aug-cc-pVDZ), whose A/B/Casida
     conventions match PySCF ``tdscf.TDHF``; not against a published BSE code, so
     the certificate (capability ``"bse"``) is ungraded.
+
+    ``xc`` and ``scf_ri_j_precision`` as for ``run_bse_tda``: with ``xc`` the coupled
+    problem is solved on G0W0@KS quasiparticle energies and KS orbitals.
+
+    ``solver``: ``None`` or ``"dense"`` builds the dense ``(nocc*nvir)^2`` matrices and
+    returns every root. ``"davidson"`` is matrix-free and returns only the lowest
+    ``n_roots`` (default 8): the Coulomb term runs through the RI factors and the screened
+    exchange through the same factors plus the PDEP modes (``trunc_thresh`` truncates them),
+    so memory scales with ``(N_aux + N_pdep) * nmo^2`` instead of ``(nocc*nvir)^2``. The
+    roots and oscillator strengths reproduce the dense ones to ``davidson_conv_tol`` (residual
+    norm in Ha, default 1e-6) within ``davidson_max_iter`` (default 100); a root that does not
+    converge raises. ``n_roots``, ``davidson_conv_tol`` and ``davidson_max_iter`` are refused
+    with the dense solver.
+
+    ``solvent``, ``pcm_solvation``, ``pcm_eps_optical``, ``pcm_lebedev_order``: IEF-PCM implicit
+    solvent with the arguments and defaults of ``run_tddft``. The reference SCF is solvated and
+    the singlet ``2 L^T Q L`` response term (optical dielectric by default, the static one with
+    ``pcm_solvation="equilibrium"``) is added to A and B. By default the solvent enters nowhere
+    else: the G0W0 self-energy and the screened direct term carry none, so that is the
+    exchange-like local-field part of a PCM response only. ``pcm_state_specific=True`` adds the
+    rest: a diagonal polarisation self-energy shift of every orbital of the window
+    (``eps_qp += Z * Sigma_pol``, ``Sigma_pol = -r_pp/2`` occupied, ``+r_pp/2`` virtual,
+    ``r_pp = L_pp^T Q L_pp``, both shrinking the gap) and the solvent's screening of the
+    electron-hole attraction (``-L^T Q L`` on ``(ab|ij)`` in A and ``(ib|aj)`` in B), all at the
+    response dielectric. With ``Z = 1`` (the shifts are weighted by each orbital's ``Z``, the direct term is not) they are the polarisation energy of the exciton's difference
+    density. It is a diagonal-in-orbitals approximation (no off-diagonal self-energy, no
+    frequency dependence, the reference's ground-state reaction field is not subtracted) and is
+    compared with no other code. Needs ``solvent=``. ``result.pcm_response_epsilon`` is the
+    term's dielectric and ``result.pcm_state_specific`` says which model ran.
+    ``pcm_full_self_energy=True`` (needs ``pcm_state_specific=True``) replaces each orbital's
+    ``n = p`` self-energy by the full static COHSEX direct sum over the window,
+    ``Sigma_p = (sum_a r_pa - sum_i r_pi) / 2`` (screened exchange plus Coulomb hole); the direct
+    kernel term is unchanged. ``result.pcm_full_self_energy`` says which ran.
     """
     ...
 

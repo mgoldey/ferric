@@ -314,7 +314,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 
 | Label | Section | Sources | Code | Status |
 |---|---|---|---|---|
-| `response` | Response matrices, TDA and the Casida equations | R tddft *gap* (text exists, no proof; a script is in progress on `docs/derivations-backfill`) | `ferric-tddft/src/tddft.rs::run_tddft`, `ferric-tddft/src/davidson.rs::{davidson_tda,davidson_casida}` | ready |
+| `response` | Response matrices, TDA and the Casida equations | R tddft *gap* (text exists, no proof; a script is in progress on `docs/derivations-backfill`) | `ferric-tddft/src/tddft.rs::run_tddft`, `ferric-core/src/davidson.rs::{davidson_tda,davidson_casida}` | ready |
 | `oscillator-strengths` | Transition dipoles and oscillator strengths | none | `ferric-tddft/src/tddft.rs::run_tddft` | ready |
 | `kernel` | The kernel and the functional gate | none | `ferric-dft/src/lr_kernel.rs::resolve_response_xc` | ready |
 | `rsh` | Range-separated hybrids | none | `ferric-scf/src/rsh_response.rs::exchange_response` | ready |

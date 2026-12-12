@@ -17,6 +17,8 @@ The derivations, proofs and measurements for `ferric-core` are in the ferric boo
 | Distributed RI-MP2 by auxiliary bands | `distributed-rimp2` | [`book/src/11-rimp2-algorithms/07-distributed-rimp2.md`](../../book/src/11-rimp2-algorithms/07-distributed-rimp2.md) | `scripts/mp2_variant_identities.py` | `rimp2alg.aux-band-decomposition` |
 | Hartree–Fock Hessian and coupled-perturbed equations | `hf-hessian` | [`book/src/14-derivatives/04-hf-hessian.md`](../../book/src/14-derivatives/04-hf-hessian.md) | `scripts/hessian_one_electron_ops_sympy.py` | `scf.hess.one-electron-operator` |
 | Geometry optimization, saddle points and reaction paths | `geometry-search` | [`book/src/14-derivatives/08-geometry-search.md`](../../book/src/14-derivatives/08-geometry-search.md) | `scripts/lindh_hessian_sympy.py` | `geom.lindh` |
+| Strict ADC(2) singlet excitation energies | `adc2` | [`book/src/16-coupled-cluster/10-adc2.md`](../../book/src/16-coupled-cluster/10-adc2.md) | — | — |
+| Response matrices, TDA and the Casida equations | `response` | [`book/src/19-tddft/01-response.md`](../../book/src/19-tddft/01-response.md) | `scripts/tddft_response_sympy.py` | `td.casida.reduction`, `td.davidson.casida-ritz`, `td.davidson.olsen` |
 | Point charges, smeared charges and uniform fields | `external-potentials` | [`book/src/23-embedding/01-external-potentials.md`](../../book/src/23-embedding/01-external-potentials.md) | `scripts/external_potential_sympy.py` | `ext.smeared.classical` |
 | Many-body dispersion | `mbd` | [`book/src/25-dispersion/03-mbd.md`](../../book/src/25-dispersion/03-mbd.md) | — | — |
 | Notation and conventions | `notation` | [`book/src/00-notation.md`](../../book/src/00-notation.md) | — | — |

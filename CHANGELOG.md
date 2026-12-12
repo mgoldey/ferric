@@ -26,6 +26,75 @@ the files only.
   which is unchanged. `BseResult.method` is `"tda"` or `"full"`. Matches an
   independent numpy BSE on the same quasiparticle energies to 1.8e-10 Ha; no
   comparison with a published BSE code, so its certificate is ungraded.
+- **BSE on a Kohn-Sham starting point.** `run_bse_tda` and `run_bse_full` take
+  `xc=` (e.g. `"pbe0"`, and `scf_ri_j_precision`): G0W0@KS quasiparticle energies
+  (the Sigma_x - v_mf shift of `run_gw(xc=)`, exact-exchange part of a hybrid
+  included) on the KS orbitals with the RPA screening on the KS energies; Rust
+  `run_bse_tda_ks_on` / `run_bse_full_ks_on`. The `xc=None` route is unchanged.
+  It is a different approximation from the HF route, not a refinement of it, and
+  its certificate is ungraded: the quasiparticle energies match PySCF `gw_ac`
+  (1.3e-9 Ha, H2O / cc-pVDZ PBE0) and the spectrum matches an independent numpy
+  BSE on the same quasiparticle energies (8e-11 Ha in Omega); no comparison with
+  a published BSE code, and one small system.
+- **Matrix-free BSE.** `run_bse_tda` and `run_bse_full` take `solver="davidson"`
+  (`n_roots`, `davidson_conv_tol`, `davidson_max_iter`; Rust
+  `BseSolver::Davidson`, `run_bse_solver_on`): a block Davidson solve for the
+  lowest roots that never forms the `(nocc*nvir)^2` matrices. The Coulomb term
+  runs through the RI factors and the screened exchange through the same
+  factors plus the PDEP modes (`trunc_thresh` truncates them), so memory follows
+  `(N_aux + N_pdep) * nmo^2`; the dense `eigh` route (the default) is unchanged.
+  The lowest roots and oscillator strengths match the dense solver to 3e-13 Ha
+  (TDA and full, HF and PBE0 starting points, truncated and full PDEP, H2O /
+  cc-pVDZ). `BseResult` gains `solver`, `iterations` and `residuals`. The
+  Davidson solver moved from `ferric-tddft` to `ferric-core` (re-exported from
+  `ferric_tddft::davidson`).
+- **PCM response in BSE.** `run_bse_tda` and `run_bse_full` take `solvent=`,
+  `pcm_solvation`, `pcm_eps_optical`, `pcm_lebedev_order` (as `run_tddft`; Rust
+  `BseOptions::pcm`, `BsePcm`): the reference SCF is solvated and the singlet
+  IEF-PCM response term of the TDDFT kernel (`2 L^T Q L` in A and B, optical
+  dielectric by default) is added to the BSE kernel, dense or `solver="davidson"`.
+  The solvent enters nowhere else: the G0W0 self-energy and the screened direct
+  term carry none, so this is the exchange-like local-field part of a PCM
+  response and not a state-specific PCM-GW/BSE. No BSE+PCM result is compared
+  with another code (the certificate says so); the term lowers every TDA root,
+  the equilibrium response more than the nonequilibrium one, a unit dielectric
+  reproduces the vacuum kernel, and the dense and Davidson routes agree to
+  1e-13 Ha. `BseResult.pcm_response_epsilon` reports it.
+- **State-specific solvent in BSE.** `run_bse_tda` and `run_bse_full` take
+  `pcm_state_specific=True` (Rust `BsePcm::with_state_specific`; needs
+  `solvent=`) to put the solvent where the local-field term above leaves it out:
+  a diagonal polarisation self-energy shift of every orbital of the window
+  (`eps_qp += Z * Sigma_pol`, `Sigma_pol = -r_pp/2` occupied and `+r_pp/2`
+  virtual, `r_pp = L_pp^T Q L_pp`; both shrink the gap) and the solvent's
+  screening of the electron-hole attraction (`-L^T Q L` on `(ab|ij)` in A and
+  `(ib|aj)` in B), at the response dielectric. Before the Z weighting of the
+  quasiparticle shifts (the identity is exact for `Z = 1`; the driver applies
+  `Z_p` to each orbital's `Sigma_pol` and not to the direct term) they are the
+  polarisation energy of the exciton's difference density, which the tests check
+  against `1/2 V^T Q V` from the orbital densities to 1e-12 Ha. Dense and
+  Davidson routes agree to 1e-14 Ha, the shifts carry one Z per orbital across
+  the two response dielectrics, a unit dielectric reproduces the run without it,
+  and the equilibrium response shrinks the quasiparticle gap more than the
+  nonequilibrium one. The direct term is matrix-free (`Q L_oo`, `L_vv` and, for
+  the full problem, `Q L_ov` planes, charged to the memory pool). It is a
+  diagonal-in-orbitals approximation: no off-diagonal self-energy, no frequency
+  dependence of the solvent response, and the reference's ground-state reaction
+  field is not subtracted from the orbital energies it already shifts; no BSE
+  result with it is compared with another code and the certificate says so.
+  `BseResult.pcm_state_specific` says which model ran.
+  `ferric_pcm::tessera_mo_potential_blocks` returns several `(C_l, C_r)` blocks
+  in one sweep of the tessera AO matrices, written in place.
+- **Full static COHSEX solvent self-energy in BSE.** `pcm_full_self_energy=True`
+  (Rust `BsePcm::with_full_self_energy`; needs `pcm_state_specific=True`)
+  replaces each orbital's `n = p` polarisation self-energy by the full static
+  COHSEX direct sum over the window's orbitals,
+  `Sigma_p = (sum_a r_pa - sum_i r_pi) / 2` with `r_pn = L_pn^T Q L_pn`
+  (screened exchange plus Coulomb hole). The direct kernel term was already the
+  full pair sum and is unchanged. The sums are built in column blocks beside the
+  existing planes, and the unit tests rebuild every `r_pn` from an independent
+  AO sweep (1e-12 Ha). `BseResult.pcm_full_self_energy` says which ran, and
+  the certificate records `pcm-full-cohsex`. There is no solute screening of the
+  reaction field, and the Coulomb-hole sum depends on the basis.
 
 ## [0.1.0rc13] - 2026-12-08
 

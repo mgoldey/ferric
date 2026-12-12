@@ -141,7 +141,13 @@ impl PcmConfig {
             (Some(a), Some(b)) => {
                 a.len() == b.len()
                     && a.iter().zip(b).all(|(x, y)| {
-                        x.position == y.position && x.area == y.area && x.charge_exp == y.charge_exp
+                        // Every field the S and D matrices read.
+                        x.position == y.position
+                            && x.normal == y.normal
+                            && x.area == y.area
+                            && x.sphere_radius == y.sphere_radius
+                            && x.charge_exp == y.charge_exp
+                            && x.switch_fun == y.switch_fun
                     })
             }
             _ => false,
@@ -379,5 +385,34 @@ mod tests {
         assert_eq!(cfg.lebedev_order, 110);
         assert_eq!(cfg.probe, ProbeKind::Point);
         assert!(cfg.cavity.is_none());
+    }
+
+    /// Catches: an explicit cavity whose S/D-relevant fields differ (here the
+    /// switching function, which changes the S diagonal) being accepted as the
+    /// reference's model, and an unchanged explicit cavity being refused.
+    #[test]
+    fn same_model_compares_every_tessera_field_the_matrices_read() {
+        let t = |switch_fun: f64| crate::Tessera {
+            position: [0.0, 0.0, 1.0],
+            normal: [0.0, 0.0, 1.0],
+            area: 0.5,
+            sphere_radius: 2.0,
+            atom_index: 0,
+            charge_exp: 1.3,
+            switch_fun,
+        };
+        let with = |tess: Vec<crate::Tessera>| PcmConfig {
+            cavity: Some(tess),
+            ..PcmConfig::water()
+        };
+        let base = with(vec![t(1.0)]);
+        assert!(base.same_model(&with(vec![t(1.0)])));
+        assert!(!base.same_model(&with(vec![t(2.0)])));
+        let mut moved = t(1.0);
+        moved.sphere_radius = 2.5;
+        assert!(!base.same_model(&with(vec![moved])));
+        let mut tilted = t(1.0);
+        tilted.normal = [0.0, 1.0, 0.0];
+        assert!(!base.same_model(&with(vec![tilted])));
     }
 }
