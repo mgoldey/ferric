@@ -177,12 +177,20 @@ def test_dm0_core_hole_is_held_from_the_first_iteration():
     d_a, d_b = c[:, :5] @ c[:, :5].T, c[:, 1:5] @ c[:, 1:5].T
     cation = _mol(WATER, 1, 2)
     held = ferric.run_uhf(
-        cation, obs, dm0=(d_a, d_b), mom_reference="initial",
-        energy_conv=1e-11, density_conv=1e-9,
+        cation,
+        obs,
+        dm0=(d_a, d_b),
+        mom_reference="initial",
+        energy_conv=1e-11,
+        density_conv=1e-9,
     )
     refilled = ferric.run_uhf(
-        cation, obs, dm0=(d_a, d_b), mom_after_iter=1,
-        energy_conv=1e-11, density_conv=1e-9,
+        cation,
+        obs,
+        dm0=(d_a, d_b),
+        mom_after_iter=1,
+        energy_conv=1e-11,
+        density_conv=1e-9,
     )
     assert refilled.energy < held.energy - 1.0  # reachability of the artifact
     r = ferric.run_u_pdep_rpa(cation, obs, aux, dm0=(d_a, d_b), **TIGHT_SCF)
