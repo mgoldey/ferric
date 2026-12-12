@@ -765,6 +765,15 @@ fn run_bse(
         }
         None => (None, None),
     };
+    // The dense contraction `L^T Q L` runs in column blocks beside the live A
+    // matrix: fail fast on that scratch, which the `n x n` count above omits.
+    if let (BseSolver::Dense, Some(blk)) = (&opts.solver, pcm_block.as_ref()) {
+        ferric_core::memory::check_alloc(
+            "BSE PCM dense assembly scratch",
+            blk.dense_scratch_words().saturating_mul(8),
+            ferric_core::memory::resolve_budget_bytes(pdep_cfg.memory_budget_bytes),
+        )?;
+    }
     let pcm_response_epsilon = opts.pcm.as_ref().map(|p| p.response_epsilon);
     let pcm_state_specific = pcm_block.as_ref().is_some_and(PcmBlock::is_state_specific);
     let pcm_full_self_energy = pcm_block

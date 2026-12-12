@@ -61,6 +61,9 @@ use rayon::prelude::*;
 /// (`ferric_tddft::pcm::PCM_SETUP_MATRICES`).
 const PCM_SETUP_MATRICES: usize = 8;
 
+/// Column block of the dense `L^T Q L` contraction.
+const DENSE_BLOCK: usize = 1024;
+
 /// How many frontier orbitals per side the COHSEX diagnostic reports.
 const FRONTIER: usize = 3;
 
@@ -689,11 +692,18 @@ impl PcmBlock {
         self.l.t().dot(&w)
     }
 
+    /// Words of the scratch [`PcmBlock::dense`] holds beside its `(n, n)`
+    /// result at a time: the `(n_tess, BLOCK)` product `Q L` and the
+    /// `(n, BLOCK)` block of `L^T (Q L)` before it is copied in.
+    pub(crate) fn dense_scratch_words(&self) -> usize {
+        DENSE_BLOCK.saturating_mul(self.l.nrows().saturating_add(self.l.ncols()))
+    }
+
     /// The dense `(n, n)` term, symmetrised. Built in column blocks, so the
     /// `(n_tess, n)` product `Q L` never exists at once and the peak is the
     /// result alone (symmetrised in place).
     pub(crate) fn dense(&self) -> Array2<f64> {
-        const BLOCK: usize = 1024;
+        const BLOCK: usize = DENSE_BLOCK;
         let n = self.l.ncols();
         let mut m = Array2::<f64>::zeros((n, n));
         let mut c0 = 0;
