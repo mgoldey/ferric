@@ -528,6 +528,9 @@
     "py:run_u_gw": [
       "u-gw"
     ],
+    "py:run_u_pdep_rpa": [
+      "u-pdep-rpa"
+    ],
     "py:run_uhf": [
       "uhf",
       "fock-hook-gradient",

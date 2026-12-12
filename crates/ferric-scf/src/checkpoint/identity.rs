@@ -332,6 +332,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // `use_sad_guess` and `trah_trigger` have a measured difference. The rest
         // are here because nothing shows them to be path-only.
         use_sad_guess,
+        uhf_mix_beta_frontier,
         init_guess_density,
         guess_basis,
         trah_trigger,
@@ -442,6 +443,10 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
     ];
     let state_selecting = [
         ("use_sad_guess", format!("{use_sad_guess:?}")),
+        (
+            "uhf_mix_beta_frontier",
+            format!("{uhf_mix_beta_frontier:?}"),
+        ),
         (
             "init_guess_density",
             format!("{:?}", init_guess_density.as_ref().map(density_value)),

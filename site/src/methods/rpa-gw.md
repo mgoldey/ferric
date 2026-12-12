@@ -83,7 +83,12 @@ on an imaginary-frequency quadrature.
 - **U-PDEP-RPA**, open shell over a spin-summed dielectric. From the CLI, set
   `method.kind = "pdep-rpa"` with `multiplicity > 1` and `task = "energy"`: the
   CLI solves UHF (UKS with `[rpa] xc`) with MOM after 5 iterations and runs
-  U-PDEP-RPA on it. It is CLI-only: Python `run_pdep_rpa` is closed shell only.
+  U-PDEP-RPA on it. From Python, `ferric.run_u_pdep_rpa(mol, basis, aux)` runs
+  the same code (`reference="uhf"` or `"rohf"`; Python `run_pdep_rpa` stays
+  closed shell). It solves the reference itself, or starts from the caller's
+  converged spin densities with `dm0=(D_alpha, D_beta)` (taken from a
+  `run_uhf` / `run_rohf` result) to stay on a solution found with another
+  guess; `df_j_aux` / `df_k_aux` give an RI-JK reference.
   The library (`ferric_rpa::run_u_pdep_rpa`) also accepts a ROHF (or ROKS)
   reference, which it semi-canonicalizes first: each spin uses the orbitals and
   energies of its own Fock matrix, diagonalized in its occupied and virtual
@@ -295,7 +300,10 @@ static, add it to the quasiparticle energy.
 `ferric.run_gw`, `run_u_gw`. The open-shell reference is UHF by default;
 `[gw] reference = "rohf"` (Python `run_u_gw(reference="rohf")`) uses ROHF
 instead, or ROKS with `[rpa] xc` (`examples/oh-ugw-rohf.toml`), semi-canonicalized
-per spin as for U-PDEP-RPA.
+per spin as for U-PDEP-RPA. Both Python drivers take keyword-only `df_j_aux` /
+`df_k_aux` for an RI-JK reference SCF (for example `"def2-universal-jkfit"`,
+as the GW100 harness uses); a reference file saved from such an SCF is read
+back only by a call naming the same aux bases.
 
 **Accuracy.** Proven (narrow). At matched settings (`[rpa] n_quad = 100`,
 `trunc_thresh = 0`) G0W0@HF matches PySCF `gw_ac` to ≤1.6e-7 Ha. Against

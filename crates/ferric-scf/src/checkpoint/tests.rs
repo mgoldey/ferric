@@ -988,6 +988,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("use_sad_guess", StateSelecting, |s| {
             s.config.use_sad_guess = false;
         }),
+        ("uhf_mix_beta_frontier", StateSelecting, |s| {
+            s.config.uhf_mix_beta_frontier = false;
+        }),
         ("init_guess_density", StateSelecting, |s| {
             s.config.init_guess_density = Some(Array2::zeros((7, 7)));
         }),

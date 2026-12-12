@@ -111,6 +111,23 @@ fn parse_gw_method(method: Option<&str>) -> PyResult<ferric_gw::GwMethod> {
     )
 }
 
+/// `reference` of the open-shell drivers (`run_u_gw`, `run_u_pdep_rpa`):
+/// "uhf" (default) or "rohf", case-insensitive; anything else is a
+/// `ValueError` naming `closed_shell_entry`, the driver for an RHF reference.
+pub(crate) fn parse_open_shell_reference(
+    reference: Option<&str>,
+    closed_shell_entry: &str,
+) -> PyResult<ferric_scf::Spin> {
+    match reference.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("uhf") => Ok(ferric_scf::Spin::Unrestricted),
+        Some("rohf") => Ok(ferric_scf::Spin::RestrictedOpen),
+        Some(other) => Err(crate::errors::input_err(format!(
+            "reference: unknown value \"{other}\"; expected \"uhf\" or \"rohf\" \
+             (a closed-shell RHF reference is {closed_shell_entry}'s)"
+        ))),
+    }
+}
+
 /// The PDEP screening (W) keywords shared by `run_gw`, `run_u_gw`,
 /// `run_bse_tda` and `run_tdhf_static_polarizability`.
 struct PdepArgs<'a> {
@@ -239,7 +256,7 @@ fn with_continuation(
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false,
-    *, qp_continuation=None, contour_max_w_evals=None))]
+    *, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_gw(
     py: Python<'_>,
@@ -273,6 +290,8 @@ pub(crate) fn run_gw(
     read_reference_other_build: bool,
     qp_continuation: Option<&str>,
     contour_max_w_evals: Option<usize>,
+    df_j_aux: Option<&str>,
+    df_k_aux: Option<&str>,
 ) -> PyResult<PyGwResult> {
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -283,6 +302,7 @@ pub(crate) fn run_gw(
         qp_continuation,
         contour_max_w_evals,
     )?;
+    let df_aux = crate::DfAuxKwargs::new("run_gw", df_j_aux, df_k_aux)?;
     let reference_file = ReferenceFile::new(
         "run_gw",
         save_reference,
@@ -312,7 +332,7 @@ pub(crate) fn run_gw(
     let (scf, cfg, vxc_diag, read_from) = if let Some(xc_name) = xc {
         // KS reference through the level-shift ladder (a file stores a
         // first-rung reference only).
-        let cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
+        let cfg = df_aux.apply(ks_jkfit_config(cfg, xc_name, ri_j_precision));
         let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, mol)?;
         let (scf, cfg, read_from) =
             solve_ks_ladder_reference(reference_file.as_ref(), &sys, &cfg, &df_guess)?;
@@ -335,6 +355,7 @@ pub(crate) fn run_gw(
         };
         (scf, cfg, Some(diag), read_from)
     } else {
+        let cfg = df_aux.apply(cfg);
         let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, sys.mol())?;
         let (scf, read_from) =
             solve_rhf_reference(reference_file.as_ref(), "run_gw", &sys, &cfg, &df_guess)?;
@@ -558,7 +579,7 @@ impl PyUGwResult {
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
     save_reference=None, read_reference=None, reference_file=None,
     read_reference_other_build=false,
-    *, qp_continuation=None, contour_max_w_evals=None,
+    *, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_gw(
@@ -593,6 +614,8 @@ pub(crate) fn run_u_gw(
     read_reference_other_build: bool,
     qp_continuation: Option<&str>,
     contour_max_w_evals: Option<usize>,
+    df_j_aux: Option<&str>,
+    df_k_aux: Option<&str>,
 ) -> PyResult<PyUGwResult> {
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -603,6 +626,7 @@ pub(crate) fn run_u_gw(
         qp_continuation,
         contour_max_w_evals,
     )?;
+    let df_aux = crate::DfAuxKwargs::new("run_u_gw", df_j_aux, df_k_aux)?;
     let reference_file = ReferenceFile::new(
         "run_u_gw",
         save_reference,
@@ -614,15 +638,7 @@ pub(crate) fn run_u_gw(
     let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let gw_method = parse_gw_method(method)?;
-    let reference = match reference.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        None | Some("uhf") => "uhf",
-        Some("rohf") => "rohf",
-        Some(other) => {
-            return Err(crate::errors::input_err(format!(
-                "reference: unknown value \"{other}\"; expected \"uhf\" or \"rohf\""
-            )));
-        }
-    };
+    let spin = parse_open_shell_reference(reference, "run_gw")?;
 
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
@@ -644,11 +660,7 @@ pub(crate) fn run_u_gw(
     if let Some(xc_name) = xc {
         cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
     }
-    let spin = if reference == "rohf" {
-        ferric_scf::Spin::RestrictedOpen
-    } else {
-        ferric_scf::Spin::Unrestricted
-    };
+    let cfg = df_aux.apply(cfg);
     let (scf, read_from) = solve_open_shell_reference(reference_file.as_ref(), &sys, &cfg, spin)?;
     let vxc_diag = if let Some(xc_name) = xc {
         // The certificate's reference is the SCF as solved (a ROKS reference
