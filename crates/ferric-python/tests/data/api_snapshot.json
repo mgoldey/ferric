@@ -691,6 +691,39 @@
       }
      ]
     },
+    "link_k": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "density"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      },
+      {
+       "default": "1e-12",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "thresh"
+      },
+      {
+       "default": "'schwarz'",
+       "kind": "KEYWORD_ONLY",
+       "name": "screening"
+      }
+     ]
+    },
     "n_aux": {
      "kind": "method",
      "signature": [

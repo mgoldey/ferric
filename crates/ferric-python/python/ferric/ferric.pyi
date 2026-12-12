@@ -791,6 +791,22 @@ class AoIntegrals:
         screening: the SCF's `[scf] screening` bound, "csb" the rigorous
         distance-including one (see csb_m), single symmetric density only."""
         ...
+    def link_k(
+        self,
+        density: NDArray[np.float64],
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+        thresh: float = 1e-12,
+        *,
+        screening: Literal["schwarz", "csb", "csam"] = "schwarz",
+    ) -> tuple[NDArray[np.float64], dict[str, int]]:
+        """K of a symmetric AO density from the LinK builder, plus
+        {"quartets"}. screening="csb" judges quartets by the combined Schwarz
+        bound (distance-aware, rigorous for coulomb, erf, erfc);
+        screening="csam" by the combined Schwarz approximation (non-rigorous,
+        coulomb and erf only). Built as
+        s * LinK(D / s) with thresh / s, s = max(1, max|D|)."""
+        ...
     def ao2mo(
         self,
         c1: NDArray[np.float64],
