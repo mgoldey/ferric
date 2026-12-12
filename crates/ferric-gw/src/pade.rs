@@ -27,6 +27,45 @@ pub struct PadeCF {
     pub coeffs: Vec<Complex64>,
 }
 
+/// One Thiele quotient `num / den` of order `p`, sample `k`.
+///
+/// `0/0` is the exact termination of the continued fraction (see
+/// [`PadeCF::fit`]) and gives the coefficient 0. A zero denominator under a
+/// non-zero numerator is a repeated support point or a pole of the running
+/// fraction, and a non-finite quotient is refused: both are errors. `seen` is
+/// `[|g_prev[k]|, |f[0]|, |f[k]|, |z[k] - z[p-1]|]`, quoted in the message.
+fn thiele_quotient(
+    (num, den): (Complex64, Complex64),
+    (p, k): (usize, usize),
+    seen: [f64; 4],
+) -> Result<Complex64, FerricError> {
+    let zero = Complex64::new(0.0, 0.0);
+    if den == zero {
+        if num == zero {
+            return Ok(zero);
+        }
+        let [g, f0, fk, dz] = seen;
+        return Err(FerricError::Convergence(format!(
+            "Padé fit: degenerate Thiele recursion at order p={p}, sample k={k} \
+             (den=0 — repeated support point z[{k}]==z[{}], or g_prev[{k}] hit a \
+             continued-fraction pole); cannot continue analytic continuation \
+             [|num| = {:.3e}, |g_prev[{k}]| = {g:.3e}, |f[0]| = {f0:.3e}, \
+             |f[{k}]| = {fk:.3e}, |z[{k}] - z[{}]| = {dz:.3e}]",
+            p - 1,
+            num.norm(),
+            p - 1,
+        )));
+    }
+    let quotient = num / den;
+    if !quotient.is_finite() {
+        return Err(FerricError::Convergence(format!(
+            "Padé fit: non-finite Thiele coefficient at order p={p}, sample k={k} \
+             (got {quotient:?}); refusing to propagate NaN/Inf into GW self-energy"
+        )));
+    }
+    Ok(quotient)
+}
+
 impl PadeCF {
     /// Construct from N support pairs (z_k, f(z_k)).
     ///
@@ -55,40 +94,13 @@ impl PadeCF {
             for k in p..n {
                 let num = g_prev[p - 1] - g_prev[k];
                 let den = (z[k] - z[p - 1]) * g_prev[k];
-                if den == Complex64::new(0.0, 0.0) && num == Complex64::new(0.0, 0.0) {
-                    // 0/0: the continued fraction has terminated exactly (every
-                    // sample from `k` on equals the running fraction's value),
-                    // so this and every later Thiele coefficient is 0. The case
-                    // that matters in practice is a state whose Σc vanishes at
-                    // every node (all `f == 0`): the model is then exactly 0,
-                    // not an error.
-                    g_curr[k] = Complex64::new(0.0, 0.0);
-                    continue;
-                }
-                if den == Complex64::new(0.0, 0.0) {
-                    return Err(FerricError::Convergence(format!(
-                        "Padé fit: degenerate Thiele recursion at order p={p}, sample k={k} \
-                         (den=0 — repeated support point z[{k}]==z[{}], or g_prev[{k}] hit a \
-                         continued-fraction pole); cannot continue analytic continuation \
-                         [|num| = {:.3e}, |g_prev[{k}]| = {:.3e}, |f[0]| = {:.3e}, \
-                         |f[{k}]| = {:.3e}, |z[{k}] - z[{}]| = {:.3e}]",
-                        p - 1,
-                        num.norm(),
-                        g_prev[k].norm(),
-                        f[0].norm(),
-                        f[k].norm(),
-                        p - 1,
-                        (z[k] - z[p - 1]).norm()
-                    )));
-                }
-                let quotient = num / den;
-                if !quotient.is_finite() {
-                    return Err(FerricError::Convergence(format!(
-                        "Padé fit: non-finite Thiele coefficient at order p={p}, sample k={k} \
-                         (got {quotient:?}); refusing to propagate NaN/Inf into GW self-energy"
-                    )));
-                }
-                g_curr[k] = quotient;
+                let seen = [
+                    g_prev[k].norm(),
+                    f[0].norm(),
+                    f[k].norm(),
+                    (z[k] - z[p - 1]).norm(),
+                ];
+                g_curr[k] = thiele_quotient((num, den), (p, k), seen)?;
             }
             coeffs[p] = g_curr[p];
             g_prev = g_curr;
