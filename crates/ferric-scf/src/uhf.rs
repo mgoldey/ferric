@@ -604,9 +604,9 @@ pub fn solve_uhf_with_hook(
 /// (`spin_natural_orbitals`), so the first iteration runs at `D_σ` itself
 /// when `D_σ` is idempotent with `nocc_σ` electrons (a converged SCF
 /// density), and at its `nocc_σ`-orbital aufbau projection otherwise.
-/// `guess_basis` does not apply. As for any start, a closed shell
-/// (`nocc_α = nocc_β`) has its β HOMO and LUMO turned by 0.1 rad when the
-/// overlap retains a virtual orbital.
+/// `guess_basis` does not apply. The β HOMO/LUMO turn of a closed-shell start
+/// (`UhfConfig::uhf_mix_beta_frontier`) is skipped here, so a converged
+/// closed-shell density restarts on its own stationary state.
 pub fn solve_uhf_from_spin_densities(
     ctx: &ParallelContext,
     mol: &Molecule,
@@ -618,6 +618,9 @@ pub fn solve_uhf_from_spin_densities(
 ) -> Result<ScfResult, FerricError> {
     let s = ferric_integrals::oneelectron::overlap(prep);
     let (nocc_a, nocc_b) = nocc_ab(mol)?;
+    let mut config = config.clone();
+    config.uhf_mix_beta_frontier = false;
+    let config = &config;
     let c_a = spin_natural_orbitals(&s, densities.0, nocc_a, "alpha")?;
     let c_b = spin_natural_orbitals(&s, densities.1, nocc_b, "beta")?;
     let Some(hook) = hook else {
@@ -1190,7 +1193,13 @@ fn uhf_initial_mos(
         let _ = hcore_guess(s, h, nocc_a.max(1))?; // sanity check it succeeds
         (diag_a.run(h)?.1, diag_b.run(h)?.1)
     };
-    mix_beta_homo_lumo(&mut c_b, nocc_a, nocc_b, x.ncols(), blocked);
+    mix_beta_homo_lumo(
+        &mut c_b,
+        nocc_a,
+        nocc_b,
+        x.ncols(),
+        blocked || !config.uhf_mix_beta_frontier,
+    );
     phases.stop(guess_t);
     Ok((c_a, c_b))
 }

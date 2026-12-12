@@ -7998,6 +7998,74 @@ def run_pdep_rpa(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    An open-shell molecule (multiplicity > 1) raises RuntimeError; with
+    with_gradient=True the gradient scope refuses it with ValueError before any
+    integral is computed. Open-shell PDEP-RPA is run_u_pdep_rpa.
+    """
+    ...
+
+def run_u_pdep_rpa(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet,
+    *,
+    reference: str | None = None,
+    dm0: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
+    frozen_core: int | str | None = None,
+    n_quad: int | None = None,
+    quadrature: str | None = None,
+    u0: float | None = None,
+    trunc_thresh: float | None = None,
+    eigensolver_conv_thresh: float | None = None,
+    k_builder: str | None = None,
+    chi0_sparsity: str | None = None,
+    df_j_aux: str | None = None,
+    df_k_aux: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
+) -> PdepRpaResult:
+    """Open-shell PDEP-RPA (U-PDEP-RPA): the RPA correlation energy from the
+    spin-summed dielectric eps = I + Pi_alpha + Pi_beta, on a UHF reference
+    (``reference="uhf"``, the default) or a ROHF one (``reference="rohf"``,
+    semi-canonicalized per spin). The CLI's ``pdep-rpa`` kind on a molecule
+    with multiplicity > 1 runs the same code. Every keyword is keyword-only.
+
+    A closed-shell molecule is accepted (its UHF is the RHF and the energy is
+    run_pdep_rpa's). Any other ``reference`` raises ValueError.
+
+    The quadrature, truncation and eigensolver keywords and their defaults are
+    run_pdep_rpa's (n_quad = 20 Gauss-Legendre, trunc_thresh = 1e-4).
+    chi0_sparsity "boys" (or "auto" resolving to it) is closed-shell only and
+    raises ValueError before the SCF.
+
+    The reference SCF is solved here with run_uhf / run_rohf's settings
+    (exact J/K unless df_j_aux / df_k_aux name an aux basis, with run_rhf's
+    spellings; an unknown name raises ValueError before the SCF), MOM-pinned
+    after 5 DIIS iterations as in run_u_gw. To use a reference converged
+    elsewhere (another guess, another stationary point), pass its spin
+    densities as ``dm0=(D_alpha, D_beta)``, checked as run_uhf checks it (traces
+    must match the molecule's alpha / beta electron counts): a converged pair
+    restarts at that solution in one or two iterations, including a closed-shell
+    pair (no spin-symmetry-breaking turn is applied to a supplied density). A
+    UHF reference holds the density's occupied set from the first iteration
+    (``mom_reference="initial"``), so a non-aufbau pair stays on its state; a
+    ROHF reference has no such option and follows aufbau from the density's
+    orbitals. Or store it with
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=`` (run_u_gw's keywords; the file's identity
+    holds the reference type, multiplicity and J/K route). dm0 together with
+    a reference-file keyword raises ValueError.
+
+    The result is a PdepRpaResult: ``rhf_energy`` holds the UHF / ROHF
+    reference energy, ``total_energy`` = reference + ``e_rpa``. The property
+    bundle, gradient and inverse-dielectric stack are not offered.
     """
     ...
 
@@ -8033,6 +8101,8 @@ def run_gw(
     *,
     qp_continuation: str | None = None,
     contour_max_w_evals: int | None = None,
+    df_j_aux: str | None = None,
+    df_k_aux: str | None = None,
 ) -> GwResult:
     """Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
 
@@ -8073,6 +8143,14 @@ def run_gw(
     ValueError. contour_max_w_evals caps the real-frequency W evaluations per
     contour-solved state (default 20000); a state that reaches it, or has no
     root of weight above one half, is reported unconverged.
+
+    df_j_aux / df_k_aux (keyword-only): density-fitted J / K for the reference
+    SCF, with run_rhf's spellings ("" / "exact" / "none" / "off" /
+    "conventional" select four-centre integrals). Unset keeps exact J/K on an
+    HF reference and RI-JK on "def2-universal-jkfit" with ``xc``. A name that
+    is not a bundled basis raises ValueError before the SCF. Both are part of a
+    reference file's identity, so a file saved with RI-JK is read back only by
+    a call naming the same aux bases (any other raises ValueError).
     """
     ...
 
@@ -8108,6 +8186,8 @@ def run_u_gw(
     *,
     qp_continuation: str | None = None,
     contour_max_w_evals: int | None = None,
+    df_j_aux: str | None = None,
+    df_k_aux: str | None = None,
 ) -> UGwResult:
     """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF (UKS/ROKS with
     ``xc``) reference.
@@ -8141,6 +8221,14 @@ def run_u_gw(
     ValueError. contour_max_w_evals caps the real-frequency W evaluations per
     contour-solved state (default 20000); a state that reaches it, or has no
     root of weight above one half, is reported unconverged.
+
+    df_j_aux / df_k_aux (keyword-only): density-fitted J / K for the reference
+    SCF, with run_rhf's spellings ("" / "exact" / "none" / "off" /
+    "conventional" select four-centre integrals). Unset keeps exact J/K on an
+    HF reference and RI-JK on "def2-universal-jkfit" with ``xc``. A name that
+    is not a bundled basis raises ValueError before the SCF. Both are part of a
+    reference file's identity, so a file saved with RI-JK is read back only by
+    a call naming the same aux bases (any other raises ValueError).
     """
     ...
 

@@ -1265,7 +1265,6 @@ pub(crate) fn run_rimp2_local(
 /// bound, ~10% of truncation error). `diis=0` maps to `None` (disables
 /// DIIS); `eps_rtol_factor=0.0` maps to `None` (disables the eps-link,
 /// which is also the eps=0 behavior regardless — see the Rust doc).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn drpa_config(
     eps: Option<f64>,
     frozen_core: Option<usize>,

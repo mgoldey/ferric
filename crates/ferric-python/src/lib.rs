@@ -666,6 +666,56 @@ fn resolve_df_aux(requested: Option<&str>, default_aux: &str) -> Option<String> 
     }
 }
 
+/// The `df_j_aux` / `df_k_aux` pair of a correlated driver's reference SCF
+/// (`run_pdep_rpa`, `run_u_pdep_rpa`, `run_gw`, `run_u_gw`), checked before
+/// any integral is computed. Each value has `run_rhf`'s spellings
+/// (`ferric_scf::rhf::normalize_df_aux`): an opt-out spelling is the `""`
+/// sentinel (exact four-centre), `None` leaves the driver's own default. A
+/// name that is not a bundled basis raises `ValueError` here, before the SCF,
+/// rather than at the first Fock build.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DfAuxKwargs {
+    pub(crate) j: Option<String>,
+    pub(crate) k: Option<String>,
+}
+
+impl DfAuxKwargs {
+    pub(crate) fn new(who: &str, j: Option<&str>, k: Option<&str>) -> PyResult<Self> {
+        let one = |key: &str, v: Option<&str>| -> PyResult<Option<String>> {
+            let Some(v) = v else { return Ok(None) };
+            let n = ferric_scf::rhf::normalize_df_aux(v);
+            if !n.is_empty() && ferric_core::basis::bundled_stem(&n).is_none() {
+                return Err(crate::errors::input_err(format!(
+                    "{who}: {key} = {v:?} is not a bundled auxiliary basis; name one \
+                     (e.g. \"def2-universal-jkfit\") or pass \"exact\" for four-centre integrals"
+                )));
+            }
+            Ok(Some(n))
+        };
+        Ok(Self {
+            j: one("df_j_aux", j)?,
+            k: one("df_k_aux", k)?,
+        })
+    }
+
+    /// Whether either key was given.
+    pub(crate) fn any(&self) -> bool {
+        self.j.is_some() || self.k.is_some()
+    }
+
+    /// `cfg` with each GIVEN key applied; an unset key keeps `cfg`'s value
+    /// (exact J/K for Hartree-Fock, the RI-JK default of a Kohn-Sham reference).
+    pub(crate) fn apply(&self, mut cfg: RhfConfig) -> RhfConfig {
+        if let Some(j) = &self.j {
+            cfg.df_j_aux = Some(j.clone());
+        }
+        if let Some(k) = &self.k {
+            cfg.df_k_aux = Some(k.clone());
+        }
+        cfg
+    }
+}
+
 /// `df_j_aux` / `df_k_aux` of a geometry driver (`run_optimize`,
 /// `run_frequencies`): the CLI's rule, one for both surfaces. With `xc` an
 /// unset aux is `def2-universal-jkfit` (`ferric_scf::scf_jk::DEFAULT_SCF_JK_AUX`)
@@ -2079,6 +2129,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMbdRsscsResult>()?;
     cc::register(m)?;
     m.add_function(wrap_pyfunction!(run_pdep_rpa, m)?)?;
+    m.add_function(wrap_pyfunction!(run_u_pdep_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_rs_mp2_rpa, m)?)?;
     add_gw_functions(m)?;
     m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
