@@ -360,10 +360,17 @@ fn rsh_exchange<'a>(
             ooc_budget,
             precision,
         )?;
+        // CSAM's estimate is not defined for a short-range kernel; the
+        // paper (Thompson & Ochsenfeld 2017) recommends CSB there, which is
+        // also rigorous. Schwarz and CSB pass through unchanged.
+        let sr_kind = match config.screening {
+            crate::screening::ScreeningKind::Csam => crate::screening::ScreeningKind::Csb,
+            kind => kind,
+        };
         let sr = crate::screening::SchwarzBounds::compute_for_screening(
             ferric_integrals::operator::Operator::erfc(omega),
             prep,
-            config.screening,
+            sr_kind,
         )?;
         // The rotation request rides on the bounds the K builder reads.
         sr.gc.set_request(config.gc_rotation);

@@ -214,7 +214,9 @@ For a range-separated functional, `rsh_sr_exchange="link"` builds the
 short-range exchange exactly with LinK each iteration and fits only the
 long-range part; pair it with `screening="csb"`, the quartet bound that makes
 the short-range build cheaper than a Coulomb one (closed-shell only; stability,
-Hessians and response properties raise under it).
+Hessians and response properties raise under it). `screening="csam"` also works:
+the non-rigorous CSAM estimate screens the Coulomb-side builds, and the
+short-range build uses CSB, since CSAM is not defined for erfc.
 Pass `df_j_aux="exact"` for conventional four-centre Coulomb when you
 compare against an exact-Coulomb code. `run_uks`, `run_roks`, `run_optimize` and
 `run_frequencies` with `xc=` take the same default for RKS, UKS and ROKS alike, so a

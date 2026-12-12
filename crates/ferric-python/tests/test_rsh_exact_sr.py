@@ -32,6 +32,17 @@ def test_link_moves_the_energy_by_the_short_range_fit_error(setup):
     assert abs(csb - link) < 1e-8
 
 
+def test_csam_runs_short_range_on_csb(setup):
+    # CSAM refuses erfc; the exact SR bounds fall back to CSB (rigorous),
+    # so the SR exchange matches the CSB run and only the Coulomb-side
+    # estimate differs.
+    mol, bs = setup
+    csb = ferric.run_dft(mol, bs, XC, rsh_sr_exchange="link", screening="csb")
+    csam = ferric.run_dft(mol, bs, XC, rsh_sr_exchange="link", screening="csam")
+    assert csam.converged
+    assert abs(csam.total_energy - csb.total_energy) < 1e-7
+
+
 def test_fitted_is_the_default(setup):
     mol, bs = setup
     assert (

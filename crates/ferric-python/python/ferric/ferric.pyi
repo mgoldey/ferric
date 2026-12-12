@@ -7088,8 +7088,9 @@ def run_dft(
     mixed energy. No effect without a range-separated functional.
     screening: the four-centre quartet bound (``"schwarz"`` default,
     ``"csb"``, ``"csam"``), as the CLI's ``[scf] screening``; ``"csb"`` is
-    what makes the exact short-range build pay, and ``"csam"`` is refused
-    for erfc.
+    what makes the exact short-range build pay, and ``"csam"``
+    (non-rigorous) screens the Coulomb-side builds while the short-range
+    build stays on ``"csb"`` (CSAM is not defined for erfc).
 
     fock_hook: as for run_rhf; with a
     hook every convergence-ladder rung runs with the hook applied and SOSCF

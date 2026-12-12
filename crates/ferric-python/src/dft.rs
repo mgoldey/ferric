@@ -658,7 +658,8 @@ pub(crate) fn run_double_hybrid(
 /// - `screening` (`"schwarz"` default, `"csb"`, `"csam"`): the shell-quartet
 ///   bound of the four-centre builds, as `[scf] screening` in the CLI.
 ///   `"csb"` is the one that pays for the short-range build above;
-///   `"csam"` is refused for erfc.
+///   `"csam"` (non-rigorous) screens the Coulomb-side builds and leaves the
+///   short-range build on `"csb"`, since CSAM is not defined for erfc.
 /// - `BasisSet.n_functions(mol)` gives `nbf` (orbital basis) and the
 ///   `naux` of an auxiliary basis, for a memory estimate.
 /// - `diis_size`, `integral_thresh`, `eri`, `guess`, `smeared_charges`,
