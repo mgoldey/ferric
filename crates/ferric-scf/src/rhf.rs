@@ -529,6 +529,16 @@ pub struct RhfConfig {
     /// only here gets that refinement on closed-shell LinK alone — legal, just
     /// unusual.
     pub screening: crate::screening::ScreeningKind,
+    /// `[scf] rsh_sr_exchange`: how a range-separated functional's
+    /// SHORT-range (erfc) exchange is built. `Fitted` (the default) keeps the
+    /// SR/LR density-fitted pair. `Link` builds the SR part exactly with LinK
+    /// every iteration, screened by `screening` (`Csb` sees the bra-ket
+    /// distance, which is where erfc exchange gets sparse), and keeps only the
+    /// long-range (erf) part fitted. Ignored at omega = 0. Closed-shell RKS
+    /// only: open-shell solvers, stability analysis and the response-based
+    /// paths (CPHF, Hessians) refuse it; the analytic gradient differentiates
+    /// the same mixed energy.
+    pub rsh_sr_exchange: crate::fock_assembly::RshSrExchange,
     /// Internal: the slot through which this config's SCF hands its raw RI-JK
     /// tensor to the gradient that follows it ([`crate::raw_handoff`]).
     /// Installed by the drivers that run an SCF and then its gradient
@@ -650,6 +660,7 @@ impl Default for RhfConfig {
             symmetry: false,
             irrep_nelec: None,
             screening: crate::screening::ScreeningKind::default(),
+            rsh_sr_exchange: crate::fock_assembly::RshSrExchange::Fitted,
             raw_handoff: None,
             eri: crate::incore_jk::EriMode::Auto,
             eri_route: Default::default(),
@@ -2402,6 +2413,9 @@ fn solve_rhf_impl(
         pre_env,
         crate::driver::xc_plan(xc_contrib.as_deref()),
     )?;
+    if config.check_stability || config.scf_stability_descent {
+        crate::driver::refuse_exact_sr(&env, "stability analysis")?;
+    }
     let rsh_response = crate::driver::rsh_response(&env, k_mix);
     let n = prep.nbasis();
     let nocc = rhf_nocc(mol)?;
@@ -3119,7 +3133,29 @@ impl<'a> RhfJk<'a> {
         let f = &mut st.f;
         f.assign(&inp.env.h);
         *f += &self.j_buf;
-        if k_mix.omega > 0.0 {
+        if let (true, Some(sr_bounds)) = (k_mix.omega > 0.0, inp.env.sr_exact.as_ref()) {
+            // `rsh_sr_exchange = "link"`: SR exactly (LinK on erfc), LR fitted.
+            let mut dfk_lr = inp
+                .env
+                .dfk_lr
+                .as_ref()
+                .expect("dfk_lr built when omega>0")
+                .borrow_mut();
+            self.total_quartets += crate::fock_assembly::subtract_rsh_exchange_sr_exact(
+                crate::fock_assembly::ExactSr {
+                    ctx: inp.ctx,
+                    prep: inp.prep,
+                    bounds: sr_bounds,
+                    omega: k_mix.omega,
+                    thresh: inp.config.integral_thresh,
+                    budget: inp.env.ooc_budget,
+                },
+                &mut dfk_lr,
+                (&st.d, st.d_occ.as_ref(), 2.0),
+                f,
+                (k_mix.sr, k_mix.lr, 0.5),
+            )?;
+        } else if k_mix.omega > 0.0 {
             // Range-separated: SR/LR DfK fitters were built once before the
             // loop (geometry-only). Only the D-dependent contraction runs here.
             let mut dfk_sr = inp

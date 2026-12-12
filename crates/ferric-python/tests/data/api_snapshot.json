@@ -7182,6 +7182,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rsh_sr_exchange"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "screening"
    }
   ],
   "run_double_hybrid": [

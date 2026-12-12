@@ -500,6 +500,63 @@ fn wb97x_rsh_gradient_matches_fd() {
     assert!(err_old > 4e-6, "wB97X: old pairing only {err_old:.3e} off");
 }
 
+/// `rsh_sr_exchange = Link`: short-range exchange exact (LinK, CSB), long
+/// range still fitted. The energy moves from the all-fitted one by the SR
+/// fitting error only (a few µEh on water/6-31G), the route records the
+/// mixed build, and the gradient of the MIXED energy matches finite
+/// differences of that same energy as tightly as the all-fitted one does.
+#[test]
+fn wb97x_exact_sr_energy_and_gradient_match_fd() {
+    use ferric_scf::RshSrExchange;
+    let xc = "HYB_GGA_XC_WB97X";
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let bs = basis::bundled("6-31g").unwrap();
+    let fitted = base_cfg().with_xc(xc);
+    let mut cfg = fitted.clone();
+    cfg.rsh_sr_exchange = RshSrExchange::Link;
+    cfg.screening = ferric_scf::screening::ScreeningKind::parse_config_str("csb").unwrap();
+    let res_fit = solve(Kind::Rhf, &mol, &bs, &fitted);
+    let e_fit = res_fit.energy;
+    let res = solve(Kind::Rhf, &mol, &bs, &cfg);
+    let route = res.df_jk.clone().expect("route recorded");
+    assert!(route.rsh_sr_exact && route.rsh_k.is_some(), "{route:?}");
+    let de = (res.energy - e_fit).abs();
+    eprintln!("wB97X water/6-31G: |E(link SR) - E(fitted SR)| = {de:.2e}");
+    assert!(
+        de > 1e-9 && de < 1e-4,
+        "SR route change moved E by {de:.2e}"
+    );
+    let g = analytic(Kind::Rhf, Some(xc), &mol, &bs, &res);
+    let g_fd = fd(Kind::Rhf, &mol, &bs, &cfg, res.density_total());
+    let err = max_abs_diff(&g, &g_fd);
+    let g_fit = analytic(Kind::Rhf, Some(xc), &mol, &bs, &res_fit);
+    let moved = max_abs_diff(&g, &g_fit);
+    eprintln!("wB97X exact-SR: max|analytic - FD| = {err:.3e}; vs fitted gradient {moved:.3e}");
+    // The two energies differ, so must the gradients: a gradient that
+    // ignored the route would match the fitted one exactly.
+    assert!(
+        moved > 1e-7,
+        "exact-SR gradient equals the fitted one ({moved:.3e})"
+    );
+    assert!(err < 2e-6, "exact-SR gradient misses FD by {err:.3e}");
+}
+
+/// Open shells have no exact-SR path: the run refuses rather than silently
+/// falling back to the fitted pair.
+#[test]
+fn uks_refuses_exact_sr() {
+    let xc = "HYB_GGA_XC_WB97X";
+    let mol = Molecule::parse_xyz(HO2, 0, 2).unwrap();
+    let bs = basis::bundled("6-31g").unwrap();
+    let prep = PreparedBasis::new(&mol, &bs).unwrap();
+    let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+    let mut cfg = base_cfg().with_xc(xc);
+    cfg.rsh_sr_exchange = ferric_scf::RshSrExchange::Link;
+    let err = solve_uhf(&ParallelContext::default(), &mol, &prep, &bounds, &cfg)
+        .expect_err("UKS with exact SR must refuse");
+    assert!(err.to_string().contains("rsh_sr_exchange"), "{err}");
+}
+
 // -------------------------------------------------------------- cross-code --
 
 #[derive(Deserialize)]
@@ -777,4 +834,20 @@ fn roks_exact_gradient_matches_fd_on_a_coupled_radical() {
         "sto-3g",
         2e-6,
     );
+}
+
+/// The KS Z-vector response builds both exchange bands exactly, so it
+/// refuses the mixed exact-SR / fitted-LR route instead of relaxing against
+/// a different Hessian than the SCF's.
+#[test]
+fn zvector_refuses_exact_sr() {
+    let mut cfg = base_cfg().with_xc("HYB_GGA_XC_WB97X");
+    assert!(ferric_scf::zvector_ks::unsupported_reason(&cfg).is_none());
+    cfg.rsh_sr_exchange = ferric_scf::RshSrExchange::Link;
+    let why = ferric_scf::zvector_ks::unsupported_reason(&cfg).expect("refused");
+    assert!(why.contains("rsh_sr_exchange"), "{why}");
+    // No effect (and no refusal) without a range-separated functional.
+    let mut b3 = base_cfg().with_xc("B3LYP");
+    b3.rsh_sr_exchange = ferric_scf::RshSrExchange::Link;
+    assert!(ferric_scf::zvector_ks::unsupported_reason(&b3).is_none());
 }

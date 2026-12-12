@@ -323,6 +323,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ri_k_precision,
         integral_thresh,
         screening,
+        rsh_sr_exchange,
         eri,
         gc_rotation,
         jk_digest,
@@ -415,6 +416,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ("ri_k_precision", format!("{ri_k_precision:?}")),
         ("integral_thresh", format!("{integral_thresh:?}")),
         ("screening", format!("{screening:?}")),
+        ("rsh_sr_exchange", format!("{rsh_sr_exchange:?}")),
         // In-core and direct J/K differ in the last bits (summation order and
         // the screening the direct builder applies).
         ("eri", format!("{eri:?}")),
@@ -486,8 +488,13 @@ fn jk_digest_value(config: Option<crate::quartet_scatter::JkDigest>) -> String {
 /// Fields a file written before they existed lacks, with the value that file
 /// was computed under: the comparison reads the absent field as that value.
 /// `jk_digest`: every earlier build ran the 8-fold scatter, `legacy`;
-/// `gc_kernel`: every earlier build ran libint throughout, `off`.
-const ABSENT_IN_OLDER_FILES: [(&str, &str); 2] = [("jk_digest", "legacy"), ("gc_kernel", "off")];
+/// `gc_kernel`: every earlier build ran libint throughout, `off`;
+/// `rsh_sr_exchange`: every earlier build fitted both bands, `Fitted`.
+const ABSENT_IN_OLDER_FILES: [(&str, &str); 3] = [
+    ("jk_digest", "legacy"),
+    ("gc_kernel", "off"),
+    ("rsh_sr_exchange", "Fitted"),
+];
 
 /// Environment switches an SCF reads directly, with raw values compared. None has
 /// a measured effect on the answer here, so they are in on suspicion: a false

@@ -920,6 +920,56 @@ fn yield_device_to_k(df_j: &mut Option<RiJ<'_>>, df_k: &Option<DfK<'_>>) {
 #[cfg(not(feature = "gpu"))]
 fn yield_device_to_k(_df_j: &mut Option<RiJ<'_>>, _df_k: &Option<DfK<'_>>) {}
 
+/// How a range-separated functional's short-range (erfc) exchange is built
+/// ([`crate::rhf::RhfConfig::rsh_sr_exchange`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RshSrExchange {
+    /// The SR/LR density-fitted pair (`build_rsh_dfk_pair`).
+    #[default]
+    Fitted,
+    /// SR exactly with LinK each iteration, LR fitted (`build_rsh_lr_dfk`).
+    Link,
+}
+
+impl RshSrExchange {
+    /// `"fitted"` or `"link"` (case-insensitive).
+    pub fn parse(s: &str) -> Result<Self, FerricError> {
+        match s.to_ascii_lowercase().as_str() {
+            "fitted" => Ok(Self::Fitted),
+            "link" => Ok(Self::Link),
+            other => Err(FerricError::General(format!(
+                "rsh_sr_exchange = {other:?}: expected \"fitted\" or \"link\""
+            ))),
+        }
+    }
+}
+
+/// The long-range (erf) [`DfK`] fitter alone, for
+/// [`RshSrExchange::Link`]: the short-range part is built exactly, so only
+/// this band is held (against the whole budget).
+pub fn build_rsh_lr_dfk<'a>(
+    ctx: &'a ParallelContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    df_k_aux: Option<&str>,
+    omega: f64,
+    ooc_budget: usize,
+    k_precision: crate::df_k::RiKPrecision,
+) -> Result<DfK<'a>, FerricError> {
+    install_tier_drop_note();
+    let aux_name = rsh_pair_aux(df_k_aux);
+    let dfbs_set = ferric_core::basis::bundled(aux_name)?;
+    let dfbs_prep = PreparedBasis::new(mol, &dfbs_set)?;
+    rsh_fitter(
+        ctx,
+        mol,
+        (prep, &dfbs_prep),
+        Operator::erf(omega),
+        ooc_budget,
+        k_precision,
+    )
+}
+
 /// Build the geometry-only SR/LR [`DfK`] fitter pair for a range-separated
 /// hybrid: `(K[erfc(ω)], K[erf(ω)])`. Called once before the SCF loop; only
 /// the D-dependent contraction (see `subtract_rsh_exchange`) runs per
@@ -1460,6 +1510,72 @@ impl DeltaFock {
         self.last = Some(ds.iter().map(|d| (*d).clone()).collect());
         Ok(q)
     }
+}
+
+/// What the exact short-range build of [`subtract_rsh_exchange_sr_exact`]
+/// runs on.
+pub(crate) struct ExactSr<'r> {
+    pub ctx: &'r ParallelContext,
+    pub prep: &'r PreparedBasis,
+    /// Screening bounds of `erfc(omega)` ([`crate::driver::ScfEnv::sr_exact`]).
+    pub bounds: &'r crate::screening::SchwarzBounds,
+    pub omega: f64,
+    pub thresh: f64,
+    /// The resolved memory budget, which sizes LinK's reduction band.
+    pub budget: usize,
+}
+
+/// K[erfc(ω)] of a symmetric density, exactly, from LinK, and the number of
+/// shell quartets it computed.
+///
+/// LinK's significant-pair list is judged without the density, which holds
+/// only for `max|D| <= 1`, so the build runs on `D / s` at `thresh / s` and is
+/// scaled back (`s = max(1, max|D|)`; a total RHF density reaches ~2).
+pub(crate) fn exact_sr_k(
+    sr: &ExactSr<'_>,
+    d: &Array2<f64>,
+) -> Result<(Array2<f64>, usize), FerricError> {
+    use crate::fock::KBuilder;
+    let s = d.iter().fold(1.0_f64, |m, x| m.max(x.abs()));
+    let bound = crate::screening::LinkBound::SchwarzRef(sr.bounds);
+    let mut link = crate::link_k::LinkK::new(
+        sr.ctx,
+        sr.prep,
+        &bound,
+        Operator::erfc(sr.omega),
+        sr.thresh / s,
+        sr.budget,
+    );
+    let mut k = Array2::<f64>::zeros(d.raw_dim());
+    let quartets = link.build(&(d / s), &mut k)?;
+    k *= s;
+    Ok((k, quartets))
+}
+
+/// [`subtract_rsh_exchange`] with the short-range part built exactly
+/// ([`exact_sr_k`], from the density) and only the long-range part fitted
+/// (`dfk_lr`, from the occupied orbitals when given, as there).
+/// `(d, c_occ, occ_factor)` and `(c_sr, c_lr, scale)` mean what they do there.
+/// Returns the shell quartets the short-range build computed.
+pub(crate) fn subtract_rsh_exchange_sr_exact(
+    sr: ExactSr<'_>,
+    dfk_lr: &mut DfK,
+    (d, c_occ, occ_factor): (&Array2<f64>, Option<&Array2<f64>>, f64),
+    f: &mut Array2<f64>,
+    (c_sr, c_lr, scale): (f64, f64, f64),
+) -> Result<usize, FerricError> {
+    let (k_sr, quartets) = exact_sr_k(&sr, d)?;
+    f.scaled_add(-scale * c_sr, &k_sr);
+    let mut k_lr = Array2::<f64>::zeros(d.raw_dim());
+    let lr_scale = if let Some(c) = c_occ {
+        dfk_lr.build_from_occ(c, &mut k_lr)?;
+        scale * occ_factor
+    } else {
+        dfk_lr.build(d, &mut k_lr)?;
+        scale
+    };
+    f.scaled_add(-lr_scale * c_lr, &k_lr);
+    Ok(quartets)
 }
 
 /// `c_occ`: when `Some`, the BARE occupied MO coefficients with

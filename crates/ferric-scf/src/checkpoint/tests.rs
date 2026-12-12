@@ -156,6 +156,8 @@ fn route() -> DfJkRoute {
         ri_j_precision: crate::df_j::RiJPrecision::F64,
         // The frozen v1 file predates the field, which reads back as f64.
         ri_k_precision: crate::df_k::RiKPrecision::F64,
+        // The frozen v1 file predates the field: both halves fitted.
+        rsh_sr_exact: false,
     }
 }
 
@@ -1100,6 +1102,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         }),
         ("screening", Route, |s| {
             s.config.screening = crate::screening::ScreeningKind::Csb;
+        }),
+        ("rsh_sr_exchange", Route, |s| {
+            s.config.rsh_sr_exchange = crate::RshSrExchange::Link;
         }),
         ("eri", Route, |s| {
             s.config.eri = crate::incore_jk::EriMode::Direct;

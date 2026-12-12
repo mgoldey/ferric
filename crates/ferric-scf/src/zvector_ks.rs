@@ -250,6 +250,13 @@ pub struct RelaxationGradient {
     pub stopped_at_floor: bool,
 }
 
+/// A range-separated functional under `rsh_sr_exchange = "link"`, whose
+/// mixed exchange the response does not build.
+fn exact_sr_route(config: &RhfConfig, def: &ferric_dft::libxc::XcDef) -> bool {
+    config.rsh_sr_exchange == crate::RshSrExchange::Link
+        && ferric_dft::libxc::k_mix_from_xc_def(def).omega > 0.0
+}
+
 /// Why a closed-shell Z-vector cannot be formed for `config`, or `None`.
 pub fn unsupported_reason(config: &RhfConfig) -> Option<String> {
     let xc = match config.xc.as_deref() {
@@ -269,6 +276,13 @@ pub fn unsupported_reason(config: &RhfConfig) -> Option<String> {
                 "'{xc}' carries VV10 nonlocal correlation: there is no VV10 kernel for the \
                  orbital Hessian"
             ))
+        }
+        Ok(def) if exact_sr_route(config, &def) => {
+            return Some(
+                "rsh_sr_exchange = \"link\": the response is not implemented for the mixed \
+                 exact-SR / fitted-LR exchange route"
+                    .into(),
+            )
         }
         Ok(_) => {}
     }

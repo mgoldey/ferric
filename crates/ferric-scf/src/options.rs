@@ -419,6 +419,8 @@ pub struct ScfOptions {
     pub diis_switch_thresh: Option<f64>,
     /// [`RhfConfig::screening`].
     pub screening: Option<crate::screening::ScreeningKind>,
+    /// [`RhfConfig::rsh_sr_exchange`].
+    pub rsh_sr_exchange: Option<crate::fock_assembly::RshSrExchange>,
     /// [`RhfConfig::verbose`].
     pub verbose: Option<bool>,
 }
@@ -483,6 +485,7 @@ impl ScfOptions {
             dft_grid,
             diis_switch_thresh,
             screening,
+            rsh_sr_exchange,
             verbose,
         } = self;
 
@@ -594,6 +597,9 @@ impl ScfOptions {
         c.ri_j_task = ri_j_task;
         if let Some(v) = screening {
             c.screening = v;
+        }
+        if let Some(v) = rsh_sr_exchange {
+            c.rsh_sr_exchange = v;
         }
         if let Some(v) = verbose {
             c.verbose = v;
@@ -930,6 +936,9 @@ mod tests {
             // Post-SCF; no `RhfConfig` field to compare.
             dispersion: false,
             df_guess: false,
+            // Added after the oracles' surface: omitted.
+            rsh_sr_exchange: None,
+            screening: None,
         }
     }
 
@@ -1781,6 +1790,7 @@ mod tests {
             symmetry: _,                  // lowered
             irrep_nelec: _,               // lowered
             screening: _,                 // lowered
+            rsh_sr_exchange: _,           // lowered
             raw_handoff: _,               // default
             eri: _,                       // lowered
             gc_rotation: _,               // default (not an entry-point knob)
