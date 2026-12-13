@@ -141,7 +141,7 @@ pub(super) struct RouteMeta {
 /// A caller-built fitting basis, bit for bit (floats as bit patterns).
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FitBasisMeta {
+pub(super) struct FitBasisMeta {
     name: String,
     /// `(Z, shells, ECP)` in ascending `Z`.
     elements: Vec<(i32, Vec<ShellMeta>, Option<EcpMeta>)>,
