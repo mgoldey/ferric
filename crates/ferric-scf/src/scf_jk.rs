@@ -322,18 +322,20 @@ pub struct EffectiveJk {
     pub k_builder: Option<KBuilderKind>,
 }
 
+/// The label of a config's fit, `None` for unset or [`AuxBasis::Off`].
+fn fit_label(aux: &Option<AuxBasis>) -> Option<String> {
+    aux.as_ref()
+        .and_then(AuxBasis::fit)
+        .map(|f| f.label().to_string())
+}
+
 /// Classify `cfg`'s J/K fields the way the HF solvers act on them
 /// (`fock_assembly::resolve_k_builder` for `need_k`, `omega = 0`): unset
 /// and [`AuxBasis::Off`] fit nothing; a DF-K, or a DF-J with a non-COSX
 /// builder, overrides `k_builder`. The fits are named by
 /// [`label`](crate::FitBasis::label).
 pub fn effective_jk(cfg: &RhfConfig) -> EffectiveJk {
-    let fit = |a: &Option<AuxBasis>| {
-        a.as_ref()
-            .and_then(AuxBasis::fit)
-            .map(|f| f.label().to_string())
-    };
-    let (j_aux, k_aux) = (fit(&cfg.df_j_aux), fit(&cfg.df_k_aux));
+    let (j_aux, k_aux) = (fit_label(&cfg.df_j_aux), fit_label(&cfg.df_k_aux));
     let kb = cfg.k_builder.filter(|k| *k != KBuilderKind::Direct);
     let overridden = k_aux.is_some() || (j_aux.is_some() && kb != Some(KBuilderKind::Cosx));
     let k_builder = if overridden { None } else { kb };

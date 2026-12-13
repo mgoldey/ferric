@@ -158,6 +158,18 @@ const DF_INCREMENTS_INNER_DENSITY_CONV: f64 = 1e-6;
 /// descending" bound only, per `scf_converged`'s doc).
 const DF_INCREMENTS_INNER_ENERGY_CONV: f64 = 1e-5;
 
+/// The fitting basis the DF increments use: `aux` must name one (an
+/// opt-out spelling turns fitting off, which the increments cannot do).
+fn increments_fit(aux: &str) -> Result<crate::FitBasis, FerricError> {
+    match crate::options::AuxBasis::parse(aux)? {
+        crate::options::AuxBasis::Fit(fit) => Ok(fit),
+        crate::options::AuxBasis::Off => Err(FerricError::General(format!(
+            "df_guess_aux = {aux:?} turns density fitting off; DF increments need an \
+             auxiliary basis"
+        ))),
+    }
+}
+
 /// Two-stage-plus-correction SCF: (1) a loose DF-guess pre-stage builds a
 /// starting density `D0` (`ladder::run_df_guess_pre_stage`, the same
 /// helper `solve_rhf_with_df_guess` uses); (2) ONE exact 4-index Fock build at
@@ -248,15 +260,7 @@ pub fn solve_rhf_with_df_increments(
     df_aux: Option<&str>,
 ) -> Result<DfIncrementsResult, FerricError> {
     let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
-    let fit = match crate::options::AuxBasis::parse(aux)? {
-        crate::options::AuxBasis::Fit(fit) => fit,
-        crate::options::AuxBasis::Off => {
-            return Err(FerricError::General(format!(
-                "df_guess_aux = {aux:?} turns density fitting off; DF increments need an \
-                 auxiliary basis"
-            )))
-        }
-    };
+    let fit = increments_fit(aux)?;
     let probe = ferric_core::gpu::provenance::PrecisionProbe::start();
 
     // ---- Stage 1: DF-guess pre-stage -> D0 -------------------------------

@@ -450,6 +450,25 @@ fn operator_from_meta(meta: OperatorMeta) -> Result<Operator, CheckpointError> {
     Ok(op)
 }
 
+/// A route's fits as the labels the meta stores, collecting each set that is
+/// not bundled once (in first-use order) for [`RouteMeta::custom_aux`].
+#[derive(Default)]
+struct AuxLabels {
+    custom: Vec<FitBasisMeta>,
+    seen: Vec<String>,
+}
+
+impl AuxLabels {
+    fn label(&mut self, fit: &crate::FitBasis) -> String {
+        let l = fit.label().to_string();
+        if !fit.is_bundled() && !self.seen.contains(&l) {
+            self.seen.push(l.clone());
+            self.custom.push(fit_basis_to_meta(fit));
+        }
+        l
+    }
+}
+
 pub(super) fn route_to_meta(route: &DfJkRoute) -> RouteMeta {
     let DfJkRoute {
         j_aux,
@@ -461,49 +480,78 @@ pub(super) fn route_to_meta(route: &DfJkRoute) -> RouteMeta {
         ri_k_precision,
         rsh_sr_exact,
     } = route;
-    let mut custom_aux: Vec<FitBasisMeta> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    let mut label = |fit: &crate::FitBasis| {
-        let l = fit.label().to_string();
-        if !fit.is_bundled() && !seen.contains(&l) {
-            seen.push(l.clone());
-            custom_aux.push(fit_basis_to_meta(fit));
-        }
-        l
-    };
+    let mut aux = AuxLabels::default();
+    let j_aux = j_aux.as_ref().map(|f| aux.label(f));
+    let k_aux = k_aux.as_ref().map(|f| aux.label(f));
+    let rsh_k = rsh_k.as_ref().map(|(f, w)| (aux.label(f), *w));
     RouteMeta {
-        j_aux: j_aux.as_ref().map(&mut label),
-        k_aux: k_aux.as_ref().map(&mut label),
-        rsh_k: rsh_k.as_ref().map(|(a, w)| (label(a), *w)),
+        j_aux,
+        k_aux,
+        rsh_k,
         op: operator_to_meta(op),
         budget_bytes: *budget_bytes,
         ri_j_precision: ri_j_precision.as_str().to_string(),
         ri_k_precision: ri_k_precision.as_str().to_string(),
         rsh_sr_exact: *rsh_sr_exact,
-        custom_aux,
+        custom_aux: aux.custom,
     }
 }
 
+/// The stored labels back as fits: a set the file embeds, else a bundled one.
+struct AuxSets(Vec<crate::FitBasis>);
+
+impl AuxSets {
+    fn fit(&self, label: Option<String>) -> Result<Option<crate::FitBasis>, CheckpointError> {
+        label.map(|l| fit_basis_from_label(l, &self.0)).transpose()
+    }
+
+    fn rsh(
+        &self,
+        pair: Option<(String, f64)>,
+    ) -> Result<Option<(crate::FitBasis, f64)>, CheckpointError> {
+        pair.map(|(l, w)| fit_basis_from_label(l, &self.0).map(|f| (f, w)))
+            .transpose()
+    }
+
+    /// `(j_aux, k_aux, rsh_k)` of a stored route.
+    #[allow(clippy::type_complexity)]
+    fn route_fits(
+        &self,
+        meta: (Option<String>, Option<String>, Option<(String, f64)>),
+    ) -> Result<
+        (
+            Option<crate::FitBasis>,
+            Option<crate::FitBasis>,
+            Option<(crate::FitBasis, f64)>,
+        ),
+        CheckpointError,
+    > {
+        Ok((self.fit(meta.0)?, self.fit(meta.1)?, self.rsh(meta.2)?))
+    }
+}
+
+fn precision_err(e: impl std::fmt::Display) -> CheckpointError {
+    CheckpointError::Format(e.to_string())
+}
+
 pub(super) fn route_from_meta(meta: RouteMeta) -> Result<DfJkRoute, CheckpointError> {
-    let custom: Vec<crate::FitBasis> = meta
-        .custom_aux
-        .into_iter()
-        .map(fit_basis_from_meta)
-        .collect();
-    let fit = |label: Option<String>| label.map(|l| fit_basis_from_label(l, &custom)).transpose();
+    let sets = AuxSets(
+        meta.custom_aux
+            .into_iter()
+            .map(fit_basis_from_meta)
+            .collect(),
+    );
+    let (j_aux, k_aux, rsh_k) = sets.route_fits((meta.j_aux, meta.k_aux, meta.rsh_k))?;
     Ok(DfJkRoute {
-        j_aux: fit(meta.j_aux)?,
-        k_aux: fit(meta.k_aux)?,
-        rsh_k: meta
-            .rsh_k
-            .map(|(l, w)| fit_basis_from_label(l, &custom).map(|f| (f, w)))
-            .transpose()?,
+        j_aux,
+        k_aux,
+        rsh_k,
         op: operator_from_meta(meta.op)?,
         budget_bytes: meta.budget_bytes,
         ri_j_precision: crate::df_j::RiJPrecision::parse_config_str(&meta.ri_j_precision)
-            .map_err(|e| CheckpointError::Format(e.to_string()))?,
+            .map_err(precision_err)?,
         ri_k_precision: crate::df_k::RiKPrecision::parse_config_str(&meta.ri_k_precision)
-            .map_err(|e| CheckpointError::Format(e.to_string()))?,
+            .map_err(precision_err)?,
         rsh_sr_exact: meta.rsh_sr_exact,
     })
 }

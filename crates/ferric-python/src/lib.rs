@@ -671,12 +671,18 @@ impl<'py> FromPyObject<'py> for AuxArg {
                 ob.get_type().name()?
             )));
         };
-        AuxBasis::parse(name).map(Self).map_err(|_| {
-            crate::errors::input_err(format!(
-                "{name:?} is not a bundled auxiliary basis; name one \
-                 (e.g. \"def2-universal-jkfit\"), pass a BasisSet, or pass \"exact\" for \
-                 four-centre integrals"
-            ))
+        // A `BasisError` (also a `ValueError`), as when an unknown name
+        // reached the first fit: "basis error: unknown bundled basis: <name>
+        // (...)", with what to pass instead.
+        AuxBasis::parse(name).map(Self).map_err(|e| {
+            crate::errors::input_err_msg(
+                &e,
+                format!(
+                    "basis error: unknown bundled basis: {name} ({name:?} is not a bundled \
+                     auxiliary basis; name one (e.g. \"def2-universal-jkfit\"), pass a \
+                     BasisSet, or pass \"exact\" for four-centre integrals)"
+                ),
+            )
         })
     }
 }

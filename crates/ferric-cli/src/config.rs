@@ -4196,6 +4196,14 @@ impl OmittedJk {
             why,
         }
     }
+
+    /// The default fitting basis, as a basis (`None` for the exact route).
+    fn fit(&self) -> Result<Option<ferric_scf::FitBasis>, String> {
+        self.aux
+            .map(ferric_scf::FitBasis::bundled)
+            .transpose()
+            .map_err(|e| format!("[scf] jk_aux: {e}"))
+    }
 }
 
 /// The kinds whose `optimize` / `frequencies` gradient re-solves its
@@ -4359,6 +4367,21 @@ impl ScfCfg {
         parse_aux_key("df_j_aux", self.df_j_aux.as_deref())
     }
 
+    /// Both keys, [`ScfCfg::df_j_aux_resolved`] then
+    /// [`ScfCfg::df_k_aux_resolved`].
+    #[allow(clippy::type_complexity)]
+    pub fn df_aux_resolved(
+        &self,
+    ) -> Result<
+        (
+            Option<ferric_scf::options::AuxBasis>,
+            Option<ferric_scf::options::AuxBasis>,
+        ),
+        String,
+    > {
+        Ok((self.df_j_aux_resolved()?, self.df_k_aux_resolved()?))
+    }
+
     /// As [`ScfCfg::df_j_aux_resolved`], for `[scf] df_k_aux`.
     pub fn df_k_aux_resolved(&self) -> Result<Option<ferric_scf::options::AuxBasis>, String> {
         parse_aux_key("df_k_aux", self.df_k_aux.as_deref())
@@ -4423,9 +4446,8 @@ impl ScfCfg {
                         .to_string(),
                 );
             }
-            let fitted = [self.df_j_aux_resolved()?, self.df_k_aux_resolved()?]
-                .iter()
-                .any(|a| a.as_ref().is_some_and(|a| a.fit().is_some()));
+            let (j, k) = self.df_aux_resolved()?;
+            let fitted = [j, k].iter().flatten().any(|a| a.fit().is_some());
             if kind == "oo-rimp2" && fitted {
                 return Err(
                     "[scf] df_j_aux / df_k_aux are refused for method.kind = \"oo-rimp2\": \
@@ -4445,10 +4467,8 @@ impl ScfCfg {
             ScfJkKeys::CLI,
         )?;
         if self.jk.is_none() {
-            if let Some(aux) = omitted.aux {
-                jk.aux = Some(
-                    ferric_scf::FitBasis::bundled(aux).map_err(|e| format!("[scf] jk_aux: {e}"))?,
-                );
+            if let Some(fit) = omitted.fit()? {
+                jk.aux = Some(fit);
             }
         }
         refuse_scf_jk_for_kind(kind, task, &jk)?;

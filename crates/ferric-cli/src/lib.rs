@@ -762,10 +762,11 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     // A written key goes through the shared spelling parser
     // ("exact"/"none"/"off"/... mean no density fitting, as in the Python
     // bindings); the kind default is already an `AuxBasis`.
-    let df_j_aux = config::parse_aux_key("[scf] df_j_aux", s.df_j_aux.as_deref())
-        .map_err(|e| format!("{input_path}: {e}"))
-        .map_err(CliError::msg)?
-        .or(df_j_default);
+    let (df_j_written, df_k_written) = s
+        .df_aux_resolved()
+        .map_err(|e| format!("{input_path}: [scf] {e}"))
+        .map_err(CliError::msg)?;
+    let df_j_aux = df_j_written.or(df_j_default);
     // `[scf] k_builder` (`ScfCfg::k_builder_kind`), the last fallible step
     // here: an unknown spelling was the solver's refusal, after everything
     // else. Named with the file, in the form of the load-time errors.
@@ -776,9 +777,6 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     // RIJCOSX: `k_builder = "cosx"` replaces RI-K, so the RI-K default is not
     // applied under it (the shared rule; an explicit `df_k_aux` next to COSX
     // is refused by the SCF as a conflict).
-    let df_k_written = config::parse_aux_key("[scf] df_k_aux", s.df_k_aux.as_deref())
-        .map_err(|e| format!("{input_path}: {e}"))
-        .map_err(CliError::msg)?;
     let df_k_aux = df_k_aux_or_default(k_builder, df_k_written, df_k_default);
     let options = ScfOptions {
         max_iter: Some(s.max_iter),
