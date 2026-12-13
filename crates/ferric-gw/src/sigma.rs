@@ -893,6 +893,36 @@ pub(crate) fn solve_qp_for_mo(
     )
 }
 
+/// Name the quasiparticle state in a failed continuation: an error from one
+/// orbital's fit is otherwise indistinguishable from any other's.
+fn name_qp_state(e: FerricError, mo_abs: usize, eps_mf: f64) -> FerricError {
+    match e {
+        FerricError::Convergence(m) => FerricError::Convergence(format!(
+            "quasiparticle state MO {mo_abs} (eps_mf = {eps_mf:.6} Ha): {m}"
+        )),
+        other => other,
+    }
+}
+
+/// Say so when a state's Σc is exactly zero at every sampled node: it has no
+/// screened coupling at all, so its quasiparticle energy is the mean-field one
+/// by construction. The SCF pads the functions it drops for linear dependence
+/// back as zero columns at the sentinel energy 1e6 Ha; those are the usual
+/// case, and the line says so.
+fn note_zero_sigma_c(mo_abs: usize, eps_mf: f64, (sc_final, z_renorm): (f64, f64)) {
+    if sc_final == 0.0 && z_renorm == 1.0 {
+        let why = if eps_mf >= 1.0e5 {
+            " (a placeholder for a basis function removed as linearly dependent)"
+        } else {
+            ""
+        };
+        eprintln!(
+            "ferric-gw: MO {mo_abs} (eps_mf = {eps_mf:.6} Ha){why} has an identically zero \
+             correlation self-energy; its quasiparticle energy is the mean-field one"
+        );
+    }
+}
+
 /// [`solve_qp_for_mo`] with the product-integration rule passed in (the
 /// open-shell drivers build it once). `Some` samples Σ_c(ε_F + iω) at the
 /// Padé nodes with [`sigma_c_at_z_product`]; `None` is the plain quadrature
@@ -1334,7 +1364,9 @@ pub fn run_g0w0(
             ef,
             shift,
             contour,
-        )?;
+        )
+        .map_err(|e| name_qp_state(e, mo_abs, eps_m))?;
+        note_zero_sigma_c(mo_abs, eps_m, (sc_final, z_renorm));
         Ok((
             eps_m,
             sigma_x_all[row],
@@ -1539,6 +1571,16 @@ fn run_evgw0_impl(
                 product.as_ref(),
                 contour.map(|c| c.state(&m_proj, state_rows[idx])),
             )
+            .map_err(|e| match e {
+                // Name the state: a failed continuation of one orbital is
+                // otherwise indistinguishable from any other.
+                FerricError::Convergence(m) => FerricError::Convergence(format!(
+                    "quasiparticle state MO {mo_abs} (eps_mf = {eps_m_mf:.6} Ha, \
+                     max |W_nk| = {:.3e}): {m}",
+                    w_nk.iter().fold(0.0_f64, |a, &x| a.max(x.abs()))
+                )),
+                other => other,
+            })
         };
         // evGW0 keeps ONE `m_proj` for the whole outer loop (W is frozen --
         // that is what distinguishes evGW0 from evGW), so like G0W0 there is

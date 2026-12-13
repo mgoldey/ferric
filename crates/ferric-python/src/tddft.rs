@@ -508,7 +508,13 @@ pub(crate) fn run_tddft(
              roots are not spin-adapted. Run the default and read TddftResult.s2.",
         ));
     }
-    let tddft_pcm = tddft_pcm_config(solvent, pcm_solvation, pcm_eps_optical, pcm_lebedev_order)?;
+    let tddft_pcm = tddft_pcm_config(
+        "run_tddft",
+        solvent,
+        pcm_solvation,
+        pcm_eps_optical,
+        pcm_lebedev_order,
+    )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let mol = sys.mol();
@@ -773,7 +779,8 @@ fn atom_weight_array(
 
 /// The `solvent=` kwargs of `run_tddft` as the response's PCM model: the
 /// ground-state `PcmConfig` of `run_dft` plus the response dielectric.
-fn tddft_pcm_config(
+pub(crate) fn tddft_pcm_config(
+    driver: &str,
     solvent: Option<&Bound<'_, PyAny>>,
     pcm_solvation: &str,
     pcm_eps_optical: Option<f64>,
@@ -781,14 +788,14 @@ fn tddft_pcm_config(
 ) -> PyResult<Option<ferric_tddft::TddftPcm>> {
     let Some(pcm) = build_pcm_config(solvent, pcm_lebedev_order)? else {
         if pcm_eps_optical.is_some() || pcm_lebedev_order.is_some() {
-            return Err(crate::errors::input_err(
-                "run_tddft: pcm_eps_optical / pcm_lebedev_order configure the solvent; set \
-                 solvent= as well",
-            ));
+            return Err(crate::errors::input_err(format!(
+                "{driver}: pcm_eps_optical / pcm_lebedev_order configure the solvent; set \
+                 solvent= as well"
+            )));
         }
         // Still parse the mode, so a typo is an error in vacuum too.
         ferric_tddft::PcmSolvation::parse_mode(pcm_solvation)
-            .map_err(|e| crate::errors::input_err(format!("run_tddft: pcm_solvation: {e}")))?;
+            .map_err(|e| crate::errors::input_err(format!("{driver}: pcm_solvation: {e}")))?;
         return Ok(None);
     };
     let name = solvent.and_then(|o| o.extract::<String>().ok());
@@ -799,5 +806,5 @@ fn tddft_pcm_config(
         Some(pcm_solvation),
     )
     .map(Some)
-    .map_err(|e| crate::errors::input_err(format!("run_tddft: {e}")))
+    .map_err(|e| crate::errors::input_err(format!("{driver}: {e}")))
 }

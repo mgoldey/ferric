@@ -21,6 +21,8 @@
 pub mod assign;
 /// Bethe-Salpeter equation (BSE-TDA) for optical excitations.
 pub mod bse;
+/// IEF-PCM response term of the BSE kernel.
+pub mod bse_pcm;
 /// Plane sizes for ferric-gw's large tensors, shared by the pool gates and
 /// their tests so the two cannot drift.
 pub mod budget;

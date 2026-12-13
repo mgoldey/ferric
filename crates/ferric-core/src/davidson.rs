@@ -40,12 +40,26 @@
 //! returned number, and so is a negative Casida `Ω²` (an instability of the
 //! reference in the run's spin channel).
 
-use ferric_core::FerricError;
+use crate::FerricError;
 use ndarray::{s, Array1, Array2, Axis};
-use ndarray_linalg::{Eigh, UPLO};
 
 /// Ritz values at or below this are not roots (the dense path's cut).
 pub const POSITIVE_ROOT: f64 = 1e-10;
+
+/// An `Ω²` below `−NEGATIVE_OMEGA_SQ` (Ha²) is an instability of the
+/// reference in the run's spin channel, refused rather than dropped from the
+/// root list. The dense path's positive-root cut, mirrored.
+pub const NEGATIVE_OMEGA_SQ: f64 = POSITIVE_ROOT;
+
+/// The error for a Casida `Ω² < 0` (`book/src/19-tddft/05-triplets.md#triplets-spin-blocks`).
+pub fn negative_omega_sq_error(w2: f64) -> FerricError {
+    FerricError::General(format!(
+        "TDDFT: Casida has an imaginary root (Omega^2 = {w2:.6e} Ha^2): A+B is not \
+         positive definite, so the reference is unstable in this spin channel (for \
+         spin = triplet, a triplet instability). Refused rather than dropped from the \
+         roots; TDA has no such failure."
+    ))
+}
 
 /// A correction whose norm after two Gram–Schmidt passes is below this
 /// fraction of its norm before is treated as already spanned (two passes
@@ -143,10 +157,41 @@ fn splitmix_unit(seed: u64) -> f64 {
     (z >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
 }
 
+/// Columns of each subspace block (`B`, `A B`, ...) a solve for `n_roots`
+/// roots in `dim` dimensions allocates at most: the lower bound of the guess
+/// count (ties at the cut can add a few, see [`guess_count`]), the subspace
+/// cap, and the `2 * n_roots` columns a restart can append beyond it (the
+/// collapse keeps the target directions and the corrections are then appended
+/// without a second width check: one per unconverged root for the
+/// Tamm-Dancoff solver, two (`X+Y` and `X-Y`) for the Casida one, so the
+/// larger bound covers both), sized by the same rules as [`davidson_tda`] and
+/// [`davidson_casida`] so a caller's memory charge cannot be smaller than the
+/// solver's workspace. `n_roots` is clamped to `dim` first, so a huge request
+/// cannot overflow.
+pub fn workspace_columns(settings: &DavidsonSettings, n_roots: usize, dim: usize) -> usize {
+    let n_roots = n_roots.min(dim);
+    let n_guess = n_roots
+        .saturating_mul(2)
+        .max(n_roots.saturating_add(8))
+        .min(dim);
+    resolve_space(settings, n_guess, n_roots, dim)
+        .saturating_add(n_roots.saturating_mul(2))
+        .min(dim)
+}
+
+/// The number of guess vectors a solve for `n_roots` roots with diagonal
+/// `diag` starts from: [`workspace_columns`] assumes the lower bound, and a
+/// tied diagonal (equal entries at the cut) raises it. A caller that reserves
+/// memory for the lower bound reserves the difference once the diagonal is
+/// known.
+pub fn guess_count(diag: &Array1<f64>, n_roots: usize) -> usize {
+    guess_indices(diag, n_roots.min(diag.len())).len()
+}
+
 fn resolve_space(s: &DavidsonSettings, n_guess: usize, n_roots: usize, dim: usize) -> usize {
     s.max_space
-        .unwrap_or_else(|| (n_guess + 10 * n_roots).max(50))
-        .max(n_guess + n_roots)
+        .unwrap_or_else(|| n_guess.saturating_add(n_roots.saturating_mul(10)).max(50))
+        .max(n_guess.saturating_add(n_roots))
         .min(dim)
 }
 
@@ -192,7 +237,8 @@ fn append_columns(a: &Array2<f64>, b: &Array2<f64>) -> Array2<f64> {
 
 fn symmetric_eigh(m: &Array2<f64>, what: &str) -> Result<(Array1<f64>, Array2<f64>), FerricError> {
     let sym = 0.5 * (m + &m.t());
-    sym.eigh(UPLO::Lower)
+    crate::linalg::eigh_dc(&sym, crate::linalg::Uplo::Upper)
+        .map(|(w, v)| (Array1::from(w), v))
         .map_err(|e| FerricError::General(format!("Davidson: {what} diagonalization failed: {e}")))
 }
 
@@ -327,11 +373,8 @@ where
     for iter in 1..=settings.max_iter {
         let (theta, y) = symmetric_eigh(&v.t().dot(&av), kind)?;
         if problem.refuse_negative {
-            if let Some(&w2) = theta
-                .iter()
-                .find(|&&w| w < -crate::tddft::NEGATIVE_OMEGA_SQ)
-            {
-                return Err(crate::tddft::negative_omega_sq_error(w2));
+            if let Some(&w2) = theta.iter().find(|&&w| w < -NEGATIVE_OMEGA_SQ) {
+                return Err(negative_omega_sq_error(w2));
             }
         }
         let tg = targets(&theta, n_roots);
@@ -418,8 +461,8 @@ fn casida_ritz(
     let (om2, z) = symmetric_eigh(&h, "Casida subspace")?;
     // A negative subspace Ω² means Vᵀ(A+B)V, hence A+B, is indefinite: an
     // instability of the reference, refused as the dense path does.
-    if let Some(&w2) = om2.iter().find(|&&w| w < -crate::tddft::NEGATIVE_OMEGA_SQ) {
-        return Err(crate::tddft::negative_omega_sq_error(w2));
+    if let Some(&w2) = om2.iter().find(|&&w| w < -NEGATIVE_OMEGA_SQ) {
+        return Err(negative_omega_sq_error(w2));
     }
     let tg = targets(&om2, n_roots);
     let m = mp.nrows();
@@ -670,7 +713,25 @@ fn casida_correction(
 
 #[cfg(test)]
 mod tests {
+
+    /// Catches: the workspace bound counting one restart correction per root
+    /// where the Casida solver appends two (`X+Y` and `X-Y`): with a tight
+    /// `max_space` the collapse keeps `resolve_space` columns and the appended
+    /// corrections then reach `retained + 2 * n_roots`.
+    #[test]
+    fn workspace_bound_covers_two_casida_corrections_per_root() {
+        let settings = DavidsonSettings {
+            max_space: Some(1),
+            ..DavidsonSettings::default()
+        };
+        // 5 roots: 13 guesses, retained space max(1, 13 + 5) = 18, plus 2 * 5.
+        assert_eq!(workspace_columns(&settings, 5, 80), 28);
+        // Never above the dimension, and a huge request cannot overflow.
+        assert_eq!(workspace_columns(&settings, 5, 20), 20);
+        assert_eq!(workspace_columns(&settings, usize::MAX, 30), 30);
+    }
     use super::*;
+    use ndarray_linalg::{Eigh, UPLO};
 
     struct Xorshift64(u64);
     impl Xorshift64 {

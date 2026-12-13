@@ -77,7 +77,7 @@ pub use config::{
     NAMED_SOLVENT_REFRACTIVE_INDEX, SUPPORTED_LEBEDEV_ORDERS,
 };
 pub use gradient::{pcm_gradient, pcm_gradient_parts, PcmGradient};
-pub use response::tessera_mo_potentials;
+pub use response::{tessera_mo_potential_blocks, tessera_mo_potentials};
 pub use solver::{PcmChargeResult, PcmFactors};
 
 /// Geometry-only PCM state built ONCE before the SCF loop (cavity + S/D/K/R

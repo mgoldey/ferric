@@ -181,6 +181,15 @@ The text also has 2072 distinct backticked snake_case names that are not in this
 | `ferric-core/src/blas_threads.rs::opt_in_blas_threads_with` | function | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md) |
 | `ferric-core/src/blas_threads.rs::serial_width_with` | function | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md) |
 | `ferric-core/src/blas_threads.rs::with_blas_threads` | function | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md) |
+| `ferric-core/src/davidson.rs::casida_correction` | function | [19.1](19-tddft/01-response.md) |
+| `ferric-core/src/davidson.rs::casida_matches_dense_solve` | test | [19.1](19-tddft/01-response.md) |
+| `ferric-core/src/davidson.rs::casida_ritz` | function | [19.1](19-tddft/01-response.md) |
+| `ferric-core/src/davidson.rs::davidson_casida` | function | [19.1](19-tddft/01-response.md) |
+| `ferric-core/src/davidson.rs::davidson_tda` | function | [16.10](16-coupled-cluster/10-adc2.md), [19.1](19-tddft/01-response.md) |
+| `ferric-core/src/davidson.rs::diagonal_correction` | function | [19.1](19-tddft/01-response.md) |
+| `ferric-core/src/davidson.rs::guess_indices` | function | [19.1](19-tddft/01-response.md) |
+| `ferric-core/src/davidson.rs::guess_vectors` | function | [19.1](19-tddft/01-response.md) |
+| `ferric-core/src/davidson.rs::tda_matches_dense_eigh` | test | [19.1](19-tddft/01-response.md) |
 | `ferric-core/src/external_potential.rs::ExternalPotential` | type | [23.1](23-embedding/01-external-potentials.md) |
 | `ferric-core/src/external_potential.rs::charge_nuclear_energy` | function | [23.1](23-embedding/01-external-potentials.md) |
 | `ferric-core/src/external_potential.rs::charge_nuclear_hessian` | function | [14.4](14-derivatives/04-hf-hessian.md), [23.1](23-embedding/01-external-potentials.md) |
@@ -1670,15 +1679,6 @@ The text also has 2072 distinct backticked snake_case names that are not in this
 
 | Item | Kind | Sections |
 |---|---|---|
-| `ferric-tddft/src/davidson.rs::casida_correction` | function | [19.1](19-tddft/01-response.md) |
-| `ferric-tddft/src/davidson.rs::casida_matches_dense_solve` | test | [19.1](19-tddft/01-response.md) |
-| `ferric-tddft/src/davidson.rs::casida_ritz` | function | [19.1](19-tddft/01-response.md) |
-| `ferric-tddft/src/davidson.rs::davidson_casida` | function | [19.1](19-tddft/01-response.md) |
-| `ferric-tddft/src/davidson.rs::davidson_tda` | function | [16.10](16-coupled-cluster/10-adc2.md), [19.1](19-tddft/01-response.md) |
-| `ferric-tddft/src/davidson.rs::diagonal_correction` | function | [19.1](19-tddft/01-response.md) |
-| `ferric-tddft/src/davidson.rs::guess_indices` | function | [19.1](19-tddft/01-response.md) |
-| `ferric-tddft/src/davidson.rs::guess_vectors` | function | [19.1](19-tddft/01-response.md) |
-| `ferric-tddft/src/davidson.rs::tda_matches_dense_eigh` | test | [19.1](19-tddft/01-response.md) |
 | `ferric-tddft/src/pcm.rs::TddftPcm` | type | [19.7](19-tddft/07-pcm.md) |
 | `ferric-tddft/src/pcm.rs::dense` | function | [19.7](19-tddft/07-pcm.md) |
 | `ferric-tddft/src/tddft.rs::AUTO_DENSE_MAX_DIM` | constant | [19.1](19-tddft/01-response.md) |
