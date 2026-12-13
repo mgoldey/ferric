@@ -78,8 +78,8 @@ pub fn has_deriv2() -> bool {
 pub fn config(xc: &str) -> RhfConfig {
     RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_dft_grid(grid_cfg())
         .with_max_iter(300)
         .with_energy_conv(1e-13)

@@ -57,7 +57,7 @@ const H: f64 = 5e-4;
 const BAR: f64 = 2e-7;
 
 fn rijk() -> ScfJk {
-    ScfJk::rijk(JK_AUX)
+    ScfJk::rijk(ferric_scf::FitBasis::bundled(JK_AUX).unwrap())
 }
 
 /// `E_HF + E_MP2` on `scf_jk`, the SCF converged as tightly as the gradient's.

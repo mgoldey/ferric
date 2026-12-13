@@ -206,8 +206,8 @@ fn converged_scf(
         .with_energy_conv(1e-10)
         .with_density_conv(1e-8)
         .with_max_iter(200)
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_ri_j_precision(RiJPrecision::F64);
     cfg.ri_k_precision = Some(RiKPrecision::F64);
     let res = if restricted_open {
@@ -544,9 +544,9 @@ fn newton_matches_diis(xyz: &str, mult: usize, xc: Option<&str>, hybrid: bool, r
         // As in uhf_newton_smoke / rohf_newton_smoke: the UKS tests shift,
         // the ROKS ones do not (the ROKS Newton step uses its own shift floor).
         .with_level_shift(if rohf { 0.0 } else { 0.2 })
-        .with_df_j_aux(AUX);
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap());
     cfg_diis.xc = xc.map(Into::into);
-    cfg_diis.df_k_aux = hybrid.then(|| AUX.into());
+    cfg_diis.df_k_aux = hybrid.then(|| ferric_scf::options::AuxBasis::parse(AUX).unwrap());
     let mut cfg_newton = cfg_diis.clone();
     cfg_newton.newton_trigger = 1e-2;
     let solve = |cfg: &RhfConfig| {

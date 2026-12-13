@@ -407,8 +407,8 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
             format!("{:?}", k_builder.map(crate::options::KBuilderKind::as_str)),
         ),
         ("cosx", format!("{cosx:?}")),
-        ("df_j_aux", format!("{df_j_aux:?}")),
-        ("df_k_aux", format!("{df_k_aux:?}")),
+        ("df_j_aux", aux_identity(df_j_aux.as_ref())),
+        ("df_k_aux", aux_identity(df_k_aux.as_ref())),
         ("ri_j_precision", format!("{ri_j_precision:?}")),
         // Picks the default of an unset `ri_j_precision` (f64 for geometry).
         ("ri_j_task", format!("{ri_j_task:?}")),
@@ -1051,4 +1051,18 @@ pub(super) fn check(
         file_hash: ck.file_hash,
         format_version: FORMAT_VERSION,
     })
+}
+
+/// The identity spelling of a `df_j_aux` / `df_k_aux` request: what the
+/// field's `Option<String>` Debug form was before the config carried a
+/// basis (`None`, `Some("")` for an opt-out, `Some("<name>")`), so existing
+/// checkpoints keep matching. A set that is not bundled is named by its
+/// label, `<name>#<content fingerprint>`.
+fn aux_identity(aux: Option<&crate::options::AuxBasis>) -> String {
+    use crate::options::AuxBasis;
+    let name = aux.map(|a| match a {
+        AuxBasis::Off => "",
+        AuxBasis::Fit(f) => f.label(),
+    });
+    format!("{name:?}")
 }

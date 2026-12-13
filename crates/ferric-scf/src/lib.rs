@@ -114,6 +114,10 @@ pub mod checkpoint;
 pub mod result;
 pub use result::{DfJkRoute, ScfResult, Spin};
 
+// Documented by the module's own `//!` docs.
+pub mod fit_basis;
+pub use fit_basis::FitBasis;
+
 /// Frontend-neutral SCF options (`ScfOptions`) and their pure lowering to
 /// `RhfConfig`, plus the named SCF defaults.
 pub mod options;

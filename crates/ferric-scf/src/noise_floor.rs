@@ -147,10 +147,10 @@ pub fn is_characterised(config: &crate::rhf::RhfConfig) -> bool {
         && config.screening == crate::screening::ScreeningKind::default()
 }
 
-/// True when a density-fitting aux request means "fit" (`None` and the empty
-/// opt-out sentinel do not).
-pub fn aux_is_fitted(aux: Option<&str>) -> bool {
-    aux.is_some_and(|s| !s.is_empty())
+/// True when a density-fitting aux request means "fit" (`None` and
+/// [`AuxBasis::Off`](crate::options::AuxBasis::Off) do not).
+pub fn aux_is_fitted(aux: Option<&crate::options::AuxBasis>) -> bool {
+    aux.is_some_and(|a| a.fit().is_some())
 }
 
 /// Whether the closed-shell solver will take the incremental direct J/K path
@@ -166,8 +166,8 @@ pub fn incremental_direct_expected(
     family == SolverFamily::ClosedShell
         && incremental_enabled
         && is_characterised(config)
-        && !aux_is_fitted(config.df_j_aux.as_deref())
-        && !aux_is_fitted(config.df_k_aux.as_deref())
+        && !aux_is_fitted(config.df_j_aux.as_ref())
+        && !aux_is_fitted(config.df_k_aux.as_ref())
 }
 
 /// The floor for a configuration, or `None` outside the measured scope
@@ -533,19 +533,19 @@ mod tests {
             SolverFamily::OpenShell,
             true
         ));
-        c.df_j_aux = Some("def2-universal-jkfit".into());
+        c.df_j_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         assert!(!incremental_direct_expected(
             &c,
             SolverFamily::ClosedShell,
             true
         ));
-        c.df_j_aux = Some(String::new()); // "exact" sentinel: not fitted
+        c.df_j_aux = Some(crate::options::AuxBasis::Off); // "exact" sentinel: not fitted
         assert!(incremental_direct_expected(
             &c,
             SolverFamily::ClosedShell,
             true
         ));
-        c.df_k_aux = Some("def2-universal-jkfit".into());
+        c.df_k_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         assert!(!incremental_direct_expected(
             &c,
             SolverFamily::ClosedShell,
@@ -591,7 +591,7 @@ mod tests {
             energy_conv_warning_with(&big, 239, &c, SolverFamily::OpenShell, true).is_none(),
             "open-shell solvers rebuild J/K every iteration: rounding-level floor"
         );
-        c.df_j_aux = Some("def2-universal-jkfit".into());
+        c.df_j_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         assert!(energy_conv_warning_with(&big, 239, &c, SolverFamily::ClosedShell, true).is_none());
     }
 

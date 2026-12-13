@@ -794,8 +794,8 @@ fn scf(sys: &System, f32: bool) -> ScfResult {
         .with_energy_conv(1e-6)
         .with_density_conv(1e-9)
         .with_max_iter(200)
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_ri_j_precision(precision(f32));
     cfg.three_index_budget_bytes = 3 << 30;
     let _r = Request::set(None);

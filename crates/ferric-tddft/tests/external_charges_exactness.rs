@@ -56,8 +56,12 @@ fn empty_and_zero_charges_reproduce_the_vacuum_roots_bit_for_bit() {
         let solve = |ext: Option<ExternalPotential>| {
             let mut cfg = RhfConfig::default()
                 .with_dft_grid(grid.clone())
-                .with_df_j_aux("def2-universal-jkfit".to_string())
-                .with_df_k_aux("def2-universal-jkfit".to_string())
+                .with_df_j_aux(
+                    ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+                )
+                .with_df_k_aux(
+                    ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+                )
                 .with_density_conv(1e-8)
                 .with_external_potential(ext);
             cfg.xc = xc.map(str::to_string);

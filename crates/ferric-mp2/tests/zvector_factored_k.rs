@@ -35,7 +35,7 @@ const WATER: &str = "3\nwater, off C2v\nO 0.02 -0.01 0.117790\nH 0.0 0.785453 -0
 const OH: &str = "2\nOH\nO 0.0 0.0 0.0\nH 0.05 0.0 0.9697\n";
 
 fn rijk() -> ScfJk {
-    ScfJk::rijk("def2-universal-jkfit")
+    ScfJk::rijk(ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap())
 }
 
 /// Run `grad` factored, then on the forced density path; assert the

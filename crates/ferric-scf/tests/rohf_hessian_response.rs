@@ -131,8 +131,8 @@ fn scf_config() -> RhfConfig {
         .with_max_iter(500)
         .with_energy_conv(1e-12)
         .with_density_conv(1e-10)
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
 }
 
 fn prep_for(m: &Molecule, basis_name: &str) -> (PreparedBasis, SchwarzBounds) {

@@ -64,7 +64,7 @@ fn run_case(label: &str, xyz: &str, xc: &str, expected_file: &str) {
         // PySCF references were generated on the flat 75 x 110 grid.
         .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(ENERGY_CONV)
         .with_density_conv(DENSITY_CONV);
     let res = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();
@@ -178,7 +178,7 @@ fn run_uks_case(label: &str, xyz: &str, mult: usize, xc: &str, expected_file: &s
         // PySCF references were generated on the flat 75 x 110 grid.
         .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(ENERGY_CONV)
         .with_density_conv(DENSITY_CONV)
         .with_max_iter(500);
@@ -278,7 +278,7 @@ fn scan_gradient_ccpvdz_d_shell_vs_pyscf() {
         // PySCF references were generated on the flat 75 x 110 grid.
         .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
         .with_xc("SCAN")
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(ENERGY_CONV)
         .with_density_conv(DENSITY_CONV);
     let res = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();

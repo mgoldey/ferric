@@ -79,7 +79,7 @@ fn exact() -> ScfJk {
 }
 
 fn rijk() -> ScfJk {
-    ScfJk::rijk("def2-universal-jkfit")
+    ScfJk::rijk(ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap())
 }
 
 fn bs(name: &str) -> BasisSet {

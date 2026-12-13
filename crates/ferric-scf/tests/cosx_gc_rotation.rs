@@ -152,7 +152,7 @@ fn rotated_screen_error_stays_below_the_screen_bar() {
         let mut rc = RhfConfig::default()
             .with_k_builder(KBuilderKind::Cosx)
             .with_cosx(cfg(GcRotate::Off, true));
-        rc.df_j_aux = Some("def2-universal-jkfit".into());
+        rc.df_j_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &rc).expect("rhf");
         let d = r.density_r();
         let n = prep.nbasis();
@@ -240,7 +240,8 @@ fn rotated_scf_energy_and_iterations_match_parent() {
             let mut c = RhfConfig::default()
                 .with_k_builder(KBuilderKind::Cosx)
                 .with_cosx(cfg(rot, false));
-            c.df_j_aux = Some("def2-universal-jkfit".into());
+            c.df_j_aux =
+                Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
             solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &c).expect("rhf")
         };
         let (off, rot) = (run(GcRotate::Off), run(GcRotate::Auto));
@@ -287,7 +288,7 @@ fn final_pass_follows_the_scf_gc_rotation() {
         .with_k_builder(KBuilderKind::Cosx)
         .with_cosx(cosx.clone())
         .with_gc_rotation(GcRotate::Off);
-    rc.df_j_aux = Some("def2-universal-jkfit".into());
+    rc.df_j_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &rc).expect("rhf");
     let fp = r.cosx_final.expect("final pass ran");
     let reported = fp.e_final - fp.e_scf_grid;
@@ -488,7 +489,7 @@ fn rotated_screen_validation_sweep() {
         let mut rc = RhfConfig::default()
             .with_k_builder(KBuilderKind::Cosx)
             .with_cosx(c);
-        rc.df_j_aux = Some("def2-universal-jkfit".into());
+        rc.df_j_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         rc.max_iter = 40;
         let t0 = std::time::Instant::now();
         let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &rc).expect("rhf");

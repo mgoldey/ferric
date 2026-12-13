@@ -310,8 +310,8 @@ fn injected_xc_builder_reproduces_molecular_ks() {
             .clone()
             .with_xc(xc)
             // Exact four-centre J/K, as the injected DirectJ/DirectK.
-            .with_df_j_aux(String::new())
-            .with_df_k_aux(String::new());
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+            .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
         let reference = solve_rhf(&su.ctx, &su.mol, &su.prep, su.op, &su.bounds, &ref_cfg)
             .expect("molecular KS");
         let inj = injected(xc, None);
@@ -395,8 +395,18 @@ fn rejected_cases() -> Vec<(&'static str, RhfConfig)> {
             "k_builder",
             base().with_k_builder(ferric_scf::options::KBuilderKind::Direct),
         ),
-        ("df_j_aux", base().with_df_j_aux("def2-universal-jkfit")),
-        ("df_k_aux", base().with_df_k_aux("def2-universal-jkfit")),
+        (
+            "df_j_aux",
+            base().with_df_j_aux(
+                ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+            ),
+        ),
+        (
+            "df_k_aux",
+            base().with_df_k_aux(
+                ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+            ),
+        ),
         ("xc", base().with_xc("PBE")),
         ("newton_trigger", {
             let mut c = base();
@@ -1136,8 +1146,8 @@ fn injected_polarized_xc_builder_reproduces_molecular_roks() {
             .clone()
             .with_xc(xc)
             // Exact four-centre J/K, as the injected DirectJ/DirectK.
-            .with_df_j_aux(String::new())
-            .with_df_k_aux(String::new());
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+            .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
         let reference = solve_rohf(&su.ctx, &su.mol, &su.prep, su.op, &su.bounds, &ref_cfg)
             .expect("molecular ROKS");
         let inj = injected(xc, None);

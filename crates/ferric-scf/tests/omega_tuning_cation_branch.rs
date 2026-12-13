@@ -271,7 +271,7 @@ fn the_continuation_seed_reaches_the_cation_through_eval_j_seeded() {
     let ctx = ParallelContext::default();
     let c = cfg(
         RhfConfig::default()
-            .with_df_j_aux(String::new())
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
             .with_energy_conv(1e-9)
             .with_density_conv(1e-7)
             .with_max_iter(300),
@@ -360,7 +360,7 @@ fn an_impossibly_tight_branch_tolerance_fires() {
     let (mol, prep, bounds) = load("n2.xyz", "sto-3g");
     let ctx = ParallelContext::default();
     let base = RhfConfig::default()
-        .with_df_j_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
         .with_max_iter(300);
@@ -413,7 +413,7 @@ fn branch_tol_none_disables_the_check_entirely() {
     let (mol, prep, bounds) = load("n2.xyz", "sto-3g");
     let ctx = ParallelContext::default();
     let base = RhfConfig::default()
-        .with_df_j_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
         .with_max_iter(300);

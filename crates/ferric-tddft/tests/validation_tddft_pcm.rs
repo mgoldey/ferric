@@ -214,8 +214,8 @@ fn setup(refj: &Value, xc: Option<&str>, pcm: Option<PcmConfig>) -> Setup {
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let mut cfg = RhfConfig::default()
         .with_dft_grid(flat_grid())
-        .with_df_j_aux(SCF_JK_AUX.to_string())
-        .with_df_k_aux(SCF_JK_AUX.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(SCF_JK_AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(SCF_JK_AUX).unwrap())
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_density_conv(1e-8)
         .with_max_iter(300);

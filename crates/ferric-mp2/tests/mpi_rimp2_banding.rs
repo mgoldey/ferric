@@ -115,8 +115,8 @@ fn water() -> Molecule {
 /// RI-MP2 correctness claims rest on a known-good RHF reference.
 fn df_rhf_config() -> RhfConfig {
     RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         // energy_conv is DELIBERATELY left at its 1e-3 default.
         //
         // This config used to force `energy_conv: 1e-10`, which made

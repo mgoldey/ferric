@@ -248,6 +248,15 @@ pub fn solve_rhf_with_df_increments(
     df_aux: Option<&str>,
 ) -> Result<DfIncrementsResult, FerricError> {
     let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
+    let fit = match crate::options::AuxBasis::parse(aux)? {
+        crate::options::AuxBasis::Fit(fit) => fit,
+        crate::options::AuxBasis::Off => {
+            return Err(FerricError::General(format!(
+                "df_guess_aux = {aux:?} turns density fitting off; DF increments need an \
+                 auxiliary basis"
+            )))
+        }
+    };
     let probe = ferric_core::gpu::provenance::PrecisionProbe::start();
 
     // ---- Stage 1: DF-guess pre-stage -> D0 -------------------------------
@@ -333,8 +342,8 @@ pub fn solve_rhf_with_df_increments(
         mol,
         op,
         prep,
-        Some(aux),
-        Some(aux),
+        Some(&fit),
+        Some(&fit),
         ooc_budget,
         0.0,
         // The increments correct an EXACT reference Fock matrix, so their DF

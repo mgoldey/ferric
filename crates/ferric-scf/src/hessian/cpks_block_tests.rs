@@ -51,8 +51,8 @@ fn distorted_water(charge: i32, mult: usize) -> (Molecule, PreparedBasis, Schwar
 fn scf_config(xc: &str) -> RhfConfig {
     RhfConfig {
         xc: Some(xc.into()),
-        df_j_aux: Some(AUX.into()),
-        df_k_aux: Some(String::new()),
+        df_j_aux: Some(crate::options::AuxBasis::parse(AUX).unwrap()),
+        df_k_aux: Some(crate::options::AuxBasis::Off),
         ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
         dft_grid: Some(grid_cfg()),
         energy_conv: 1e-12,

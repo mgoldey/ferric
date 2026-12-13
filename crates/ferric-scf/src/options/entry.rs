@@ -389,7 +389,6 @@ impl ScfEntryPoint {
         // no RI-K default; a NAMED df_k_aux with HF exchange or a global
         // hybrid is the SCF's conflict). Hartree-Fock: exact J and K unless
         // named.
-        let (df_j_aux, df_k_aux) = (df_j_aux.map(AuxBasis::parse), df_k_aux.map(AuxBasis::parse));
         let (df_j_aux, df_k_aux) = if ks {
             let (j, k) = ks_jk_fit_defaults(k_builder, df_j_aux, df_k_aux, AuxBasis::default_jk());
             (Some(j), k)
@@ -468,10 +467,11 @@ pub struct ScfKwargs<'a> {
     /// The resolved `cosx_*` keywords (the default COSX settings when the
     /// entry point offers them and none is passed).
     pub cosx: Option<crate::cosx_k::CosxConfig>,
-    /// `df_j_aux=` (any spelling; see [`AuxBasis::parse`]).
-    pub df_j_aux: Option<&'a str>,
-    /// `df_k_aux=` (any spelling; see [`AuxBasis::parse`]).
-    pub df_k_aux: Option<&'a str>,
+    /// `df_j_aux=`: a name parsed by [`AuxBasis::parse`], or a basis the
+    /// caller built.
+    pub df_j_aux: Option<AuxBasis>,
+    /// `df_k_aux=`, as `df_j_aux`.
+    pub df_k_aux: Option<AuxBasis>,
     /// `ri_j_precision=`.
     pub ri_j_precision: Option<crate::df_j::RiJPrecision>,
     /// `ri_k_precision=`.

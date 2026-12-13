@@ -290,8 +290,8 @@ pub(crate) fn run_gw(
     read_reference_other_build: bool,
     qp_continuation: Option<&str>,
     contour_max_w_evals: Option<usize>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyGwResult> {
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -302,7 +302,7 @@ pub(crate) fn run_gw(
         qp_continuation,
         contour_max_w_evals,
     )?;
-    let df_aux = crate::DfAuxKwargs::new("run_gw", df_j_aux, df_k_aux)?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     let reference_file = ReferenceFile::new(
         "run_gw",
         save_reference,
@@ -614,8 +614,8 @@ pub(crate) fn run_u_gw(
     read_reference_other_build: bool,
     qp_continuation: Option<&str>,
     contour_max_w_evals: Option<usize>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyUGwResult> {
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -626,7 +626,7 @@ pub(crate) fn run_u_gw(
         qp_continuation,
         contour_max_w_evals,
     )?;
-    let df_aux = crate::DfAuxKwargs::new("run_u_gw", df_j_aux, df_k_aux)?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     let reference_file = ReferenceFile::new(
         "run_u_gw",
         save_reference,

@@ -481,13 +481,13 @@ impl ConvergenceReport {
 pub struct DfJkRoute {
     /// Auxiliary basis of the RI-J fit (`DfJ`, Cholesky-solved Coulomb-metric
     /// fit), or `None` for exact four-centre Coulomb.
-    pub j_aux: Option<String>,
+    pub j_aux: Option<crate::FitBasis>,
     /// Auxiliary basis of the ω = 0 RI-K fit (`DfK`, HF / global-hybrid
     /// exchange), or `None` when that exchange was exact or not consumed.
-    pub k_aux: Option<String>,
+    pub k_aux: Option<crate::FitBasis>,
     /// Range-separated exchange: the aux basis and ω of the SR (erfc) / LR
     /// (erf) `DfK` fitter pair. `None` for ω = 0 functionals.
-    pub rsh_k: Option<(String, f64)>,
+    pub rsh_k: Option<(crate::FitBasis, f64)>,
     /// Operator of the RI-J and ω = 0 RI-K fits (the SCF's Coulomb operator).
     pub op: Operator,
     /// Resolved three-index memory budget of the SCF, reused to bound the
@@ -516,28 +516,24 @@ pub struct DfJkRoute {
 }
 
 impl DfJkRoute {
-    /// Record the effective builders. Empty names are the "do not fit"
-    /// sentinel and are dropped; returns `None` when nothing was fitted, so an
+    /// Record the effective builders; returns `None` when nothing was fitted, so an
     /// all-exact SCF carries no route at all and its gradient takes the
     /// unchanged exact path.
     pub fn from_scf(
-        j_aux: Option<&str>,
-        k_aux: Option<&str>,
-        rsh_k: Option<(&str, f64)>,
+        j_aux: Option<&crate::FitBasis>,
+        k_aux: Option<&crate::FitBasis>,
+        rsh_k: Option<(&crate::FitBasis, f64)>,
         op: Operator,
         budget_bytes: usize,
         ri_j_precision: crate::df_j::RiJPrecision,
     ) -> Option<Self> {
-        let clean = |s: Option<&str>| s.filter(|s| !s.is_empty()).map(str::to_string);
         let route = DfJkRoute {
-            j_aux: clean(j_aux),
-            k_aux: clean(k_aux),
-            rsh_k: rsh_k
-                .filter(|(s, _)| !s.is_empty())
-                .map(|(s, w)| (s.to_string(), w)),
+            j_aux: j_aux.cloned(),
+            k_aux: k_aux.cloned(),
+            rsh_k: rsh_k.map(|(s, w)| (s.clone(), w)),
             op,
             budget_bytes,
-            ri_j_precision: if j_aux.is_some_and(|s| !s.is_empty()) {
+            ri_j_precision: if j_aux.is_some() {
                 ri_j_precision
             } else {
                 crate::df_j::RiJPrecision::F64

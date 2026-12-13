@@ -194,9 +194,9 @@ fn fd_anchor(xc: &str, k_mix: f64, screen_thresh: f64) -> Anchor {
         .with_max_iter(200)
         .with_level_shift(0.2)
         .with_dft_grid(grid.clone())
-        .with_df_j_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_ri_j_precision(RiJPrecision::F64);
-    cfg.df_k_aux = (k_mix != 0.0).then(|| AUX.into());
+    cfg.df_k_aux = (k_mix != 0.0).then(|| ferric_scf::options::AuxBasis::parse(AUX).unwrap());
     cfg.ri_k_precision = Some(ferric_scf::df_k::RiKPrecision::F64);
     let res = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
     assert!(res.converged);
@@ -412,8 +412,8 @@ fn newton_matches_diis_screened(xc: &str, hybrid: bool) {
         .with_density_conv(1e-7)
         .with_max_iter(200)
         .with_level_shift(0.2)
-        .with_df_j_aux(AUX);
-    cfg_diis.df_k_aux = hybrid.then(|| AUX.into());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap());
+    cfg_diis.df_k_aux = hybrid.then(|| ferric_scf::options::AuxBasis::parse(AUX).unwrap());
     let mut cfg_newton = cfg_diis.clone();
     cfg_newton.newton_trigger = 1e-2;
     let r_diis = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg_diis).unwrap();
@@ -571,7 +571,7 @@ fn screened_fxc_hvp_matches_fd_oh_uks_pbe() {
         .with_max_iter(200)
         .with_level_shift(0.2)
         .with_dft_grid(grid.clone())
-        .with_df_j_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_ri_j_precision(RiJPrecision::F64);
     let res = ferric_scf::uhf::solve_uhf(&ctx, &mol, &prep, &bounds, &cfg).unwrap();
     assert!(res.converged);
@@ -748,8 +748,8 @@ fn open_shell_cfg(xc: &str, hybrid: bool) -> RhfConfig {
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
         .with_max_iter(200)
-        .with_df_j_aux(AUX);
-    c.df_k_aux = hybrid.then(|| AUX.into());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap());
+    c.df_k_aux = hybrid.then(|| ferric_scf::options::AuxBasis::parse(AUX).unwrap());
     c
 }
 

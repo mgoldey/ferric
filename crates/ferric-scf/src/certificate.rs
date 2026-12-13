@@ -166,7 +166,7 @@ fn approximations(
     // Density fitting: what the solver recorded it ran, not what was asked.
     let route = result.df_jk.as_ref();
     if let Some(r) = route.filter(|r| r.j_aux.is_some()) {
-        let a = r.j_aux.as_deref().unwrap_or_default();
+        let a = r.j_aux.as_ref().map_or("", crate::FitBasis::label);
         // What ran, then what was requested and why (`explicit`, or the
         // default: f64 for geometry/frequency tasks and beside a fitted ω = 0
         // K, the recorded `k_aux`).
@@ -190,7 +190,7 @@ fn approximations(
     let k_storage = route
         .map(|r| format!(", {} tensor storage", r.ri_k_precision))
         .unwrap_or_default();
-    if let Some(a) = route.and_then(|r| r.k_aux.as_deref()) {
+    if let Some(a) = route.and_then(|r| r.k_aux.as_ref()) {
         out.push(("ri-k", format!("aux {a}{k_storage}")));
     }
     if let Some((a, w)) = route.and_then(|r| r.rsh_k.as_ref()) {
@@ -775,8 +775,8 @@ pub fn qmmm_final_point_scf(
     scf.external_potential = sys.to_external_potential();
     if let QmmmMethod::Rks(xc) | QmmmMethod::Uks(xc) = &cfg.method {
         scf.xc = Some(xc.clone());
-        scf.df_j_aux = Some("def2-universal-jkfit".to_string());
-        scf.df_k_aux = Some("def2-universal-jkfit".to_string());
+        scf.df_j_aux = Some(crate::options::AuxBasis::default_jk());
+        scf.df_k_aux = Some(crate::options::AuxBasis::default_jk());
     }
     let r = match cfg.method {
         QmmmMethod::Rhf | QmmmMethod::Rks(_) => solve_rhf(ctx, &mol, &prep, op, &bounds, &scf)?,

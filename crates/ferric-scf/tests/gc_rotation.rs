@@ -858,8 +858,8 @@ fn consumers(request: Option<Option<GcRotate>>) -> Vec<Array2<f64>> {
         .with_gc_rotation(GcRotate::Off);
     cfg.xc = Some("PBE0".into());
     // Four-centre J and K (a functional defaults to RI-JK).
-    cfg.df_j_aux = Some(String::new());
-    cfg.df_k_aux = Some(String::new());
+    cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
+    cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
     cfg.eri = EriMode::Direct;
     let res = solve_rhf(&ctx, &mol, &prep, op, &scf_bounds, &cfg).unwrap();
     assert!(res.converged);
@@ -968,8 +968,8 @@ fn ks_and_rohf_gradients_rotated_match_unrotated() {
             .with_gc_rotation(mode);
         c.xc = xc.map(Into::into);
         // Four-centre J and K (a functional defaults to RI-JK).
-        c.df_j_aux = Some(String::new());
-        c.df_k_aux = Some(String::new());
+        c.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
+        c.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
         c.eri = EriMode::Direct;
         match (mult, xc) {
             (1, Some(x)) => {
@@ -1029,8 +1029,8 @@ fn uks_gradient_reference_is_guess_insensitive() {
             .with_gc_rotation(GcRotate::Off)
             .with_init_guess_density(d);
         c.xc = Some("PBE0".into());
-        c.df_j_aux = Some(String::new());
-        c.df_k_aux = Some(String::new());
+        c.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
+        c.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
         c.eri = EriMode::Direct;
         let r = solve_uhf(&ctx, &mol, &prep, &bounds, &c).unwrap();
         assert!(r.converged);

@@ -268,7 +268,8 @@ fn oh_uks_lda_descends_to_the_minimum_from_inside_its_basin() {
 /// iterations, 13° unconverged at 200). With the DF-J response: 12 and 8.
 #[test]
 fn oh_uks_lda_ri_j_converges_at_tilted_orientations() {
-    let cfg = lda(1e-10, 1e-9).with_df_j_aux("def2-universal-jkfit");
+    let cfg = lda(1e-10, 1e-9)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     for tilt in [5.0, 13.0] {
         let s = sys(tilt);
         let r = solve_uhf(
@@ -333,8 +334,8 @@ fn oh_uks_pbe_hole_orientation_is_below_the_gw_bars_on_99x590() {
     let cfg = RhfConfig::default()
         .with_xc("pbe")
         // Exact J/K and the flat grid, as validation_gw's OH UKS row.
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_dft_grid(ferric_dft::grid::AtomicGridConfig {
             n_radial: 99,
             n_angular: 590,

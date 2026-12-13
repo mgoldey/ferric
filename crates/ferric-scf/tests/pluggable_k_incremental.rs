@@ -151,7 +151,7 @@ fn link() -> RhfConfig {
 fn rijcosx() -> RhfConfig {
     RhfConfig::default()
         .with_k_builder(KBuilderKind::Cosx)
-        .with_df_j_aux(JK)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JK).unwrap())
 }
 
 #[test]

@@ -386,7 +386,7 @@ mod tests {
             .with_max_iter(300)
             .for_geometry_task();
         if fit {
-            ScfJk::rijk("def2-universal-jkfit").apply(&mut cfg);
+            ScfJk::rijk(ferric_scf::FitBasis::default_jk()).apply(&mut cfg);
         }
         cfg
     }

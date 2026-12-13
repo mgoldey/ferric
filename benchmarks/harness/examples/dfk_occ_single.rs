@@ -24,8 +24,8 @@ fn main() {
     let ctx = ParallelContext::default();
     // Converge first so we compare at a physically meaningful C_occ.
     let cfg = RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::default_jk())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk());
     let r = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();
     let nocc = (mol.nelec() / 2) as usize;
     let c_occ = r.mos_r().slice(ndarray::s![.., ..nocc]).to_owned();

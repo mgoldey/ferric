@@ -291,8 +291,8 @@ fn config(
             RhfConfig::default()
                 .with_xc(ferric_xc(xc))
                 // Exact four-centre J and K, matching PySCF RKS without density_fit.
-                .with_df_j_aux(String::new())
-                .with_df_k_aux(String::new())
+                .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+                .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
                 .with_external_potential(ext)
                 .with_energy_conv(1e-10)
                 .with_density_conv(1e-8)

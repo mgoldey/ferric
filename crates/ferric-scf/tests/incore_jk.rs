@@ -392,8 +392,8 @@ fn incore_on_a_fitted_route_is_an_error_and_auto_clears_the_slot() {
             .converged
     );
     assert!(bounds.incore.get().is_some());
-    cfg.df_j_aux = Some("def2-universal-jkfit".into());
-    cfg.df_k_aux = Some("def2-universal-jkfit".into());
+    cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+    cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let e = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap_err();
     assert!(e.to_string().contains("eri = \"incore\" needs"), "{e}");
     cfg.eri = EriMode::Auto;

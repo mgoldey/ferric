@@ -341,7 +341,7 @@ fn ks_config(exact_j: bool) -> RhfConfig {
         .with_xc(WB97X_L_V_NAME.to_string());
     assert!(cfg.nlc_grid.is_none(), "default VV10 grid expected");
     if exact_j {
-        cfg.df_j_aux = Some(String::new());
+        cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
     }
     assert!(
         cfg.df_k_aux.is_none(),

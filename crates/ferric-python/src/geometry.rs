@@ -198,8 +198,8 @@ pub(crate) fn run_optimize(
     reference: Option<&str>,
     xc: Option<&str>,
     dispersion: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     scf_ri_j_precision: Option<&str>,
     scf_ri_k_precision: Option<&str>,
     auxbasis: Option<&str>,
@@ -280,8 +280,8 @@ pub(crate) fn run_optimize(
     .py()?;
     ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut cfg);
     cfg.xc = xc.map(str::to_string);
-    cfg.df_j_aux = crate::geometry_df_aux(xc, df_j_aux);
-    cfg.df_k_aux = crate::geometry_df_aux(xc, df_k_aux);
+    cfg.df_j_aux = crate::geometry_df_aux(xc, k.df_j_aux.clone());
+    cfg.df_k_aux = crate::geometry_df_aux(xc, k.df_k_aux.clone());
     geometry_task_scf(&mut cfg, scf_ri_j_precision)?;
     cfg.ri_k_precision = parse_ri_k_precision(scf_ri_k_precision)?;
     cfg.eri = crate::scf::parse_eri(scf_eri)?;
@@ -453,8 +453,8 @@ pub(crate) enum OptimizeMethod {
 pub(crate) struct OptimizeKwargs<'a> {
     xc: Option<&'a str>,
     dispersion: Option<&'a str>,
-    df_j_aux: Option<&'a str>,
-    df_k_aux: Option<&'a str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     scf_ri_j_precision: Option<&'a str>,
     scf_ri_k_precision: Option<&'a str>,
     auxbasis: Option<&'a str>,
@@ -1518,7 +1518,10 @@ fn optimize_scf_jk(k: &OptimizeKwargs, basis_name: &str) -> PyResult<ferric_scf:
     let mut jk = ScfJk::resolve(k.scf_jk, k.jk_auxbasis, None, default, ScfJkKeys::PYTHON)
         .map_err(|e| value_error(format!("run_optimize: {e}")))?;
     if k.scf_jk.is_none() && jk.mode == ScfJkMode::RiJk {
-        jk.aux = Some(matched_jk_aux(basis_name).to_string());
+        jk.aux = Some(
+            ferric_scf::FitBasis::bundled(matched_jk_aux(basis_name))
+                .map_err(|e| value_error(format!("run_optimize: {e}")))?,
+        );
     }
     Ok(jk)
 }
@@ -1953,8 +1956,8 @@ pub(crate) fn run_frequencies(
     max_iter: Option<usize>,
     energy_conv: Option<f64>,
     density_conv: Option<f64>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     scf_ri_k_precision: Option<&str>,
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,

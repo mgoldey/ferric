@@ -473,8 +473,8 @@ fn probe_armed() -> bool {
 /// exactly what it was written to measure.
 fn df_cfg(kb: Option<&str>) -> RhfConfig {
     cfg(kb)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_max_iter(400)
 }
 
@@ -572,8 +572,8 @@ const DF_WARN_DIRECT: &str =
 /// orbital basis, and STO-3G keeps the three SCF pairs cheap.
 fn df_cfg_small(kb: Option<&str>) -> RhfConfig {
     cfg(kb)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
 }
 
 fn assert_inert(label: &str, plain: &ScfResult, with_kb: &ScfResult) {

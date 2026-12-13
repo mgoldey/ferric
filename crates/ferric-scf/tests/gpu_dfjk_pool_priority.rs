@@ -55,8 +55,8 @@ fn a_pool_that_fits_k_but_not_j_and_k_gives_the_card_to_k() {
     let cfg = RhfConfig::default()
         .with_density_conv(1e-6)
         .with_max_iter(4)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let a = stats();
     // A few iterations are enough: both tensors are placed on the first build.
     let _ = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg);

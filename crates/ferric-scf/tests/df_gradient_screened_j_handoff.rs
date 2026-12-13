@@ -55,7 +55,7 @@ fn config(thresh: f64) -> RhfConfig {
     {
         let mut c = RhfConfig::default()
             .with_xc("PBE")
-            .with_df_j_aux(AUX)
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
             .with_energy_conv(1e-11)
             .with_density_conv(1e-9);
         c.df_k_aux = None;

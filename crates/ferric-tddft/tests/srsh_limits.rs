@@ -78,8 +78,8 @@ fn scf(s: &Sys, xc: &str, pcm: Option<PcmConfig>) -> ScfResult {
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &s.obs).unwrap();
     let mut cfg = RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit".to_string())
-        .with_df_k_aux("def2-universal-jkfit".to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_density_conv(1e-10);
     cfg.xc = Some(xc.to_string());

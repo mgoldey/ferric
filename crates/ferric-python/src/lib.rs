@@ -639,11 +639,52 @@ fn rhf_config_conv(
     Ok(cfg)
 }
 
-/// Resolve a `df_*_aux` kwarg into an `RhfConfig` auxiliary-basis setting.
+/// A `df_j_aux` / `df_k_aux` argument: the name of a bundled fitting basis,
+/// an opt-out spelling (`""`, `"exact"`, `"none"`, `"off"`, ... — exact
+/// four-centre integrals), or a [`BasisSet`](PyBasisSet) object used as the
+/// fitting basis itself (e.g. one built with `BasisSet.from_bse_json`).
 ///
-/// `None` keeps the caller-facing DEFAULT (density fitting on, which is what
-/// every ferric DFT entry point has always done). An explicit `""`, `"none"`
-/// or `"exact"` selects conventional four-centre Coulomb instead.
+/// A name that is not a bundled basis raises `ValueError` when the argument
+/// is read, before any integral is computed. A `BasisSet` whose shells equal
+/// a bundled set's is that bundled set, so passing
+/// `BasisSet.bundled("def2-universal-jkfit")` is the same run as passing the
+/// name.
+#[derive(Clone, Debug)]
+pub(crate) struct AuxArg(pub(crate) ferric_scf::options::AuxBasis);
+
+impl AuxArg {
+    pub(crate) fn into_inner(self) -> ferric_scf::options::AuxBasis {
+        self.0
+    }
+}
+
+impl<'py> FromPyObject<'py> for AuxArg {
+    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+        use ferric_scf::options::AuxBasis;
+        if let Ok(b) = ob.downcast::<PyBasisSet>() {
+            let set = b.get().inner.clone();
+            return Ok(Self(AuxBasis::Fit(ferric_scf::FitBasis::new(set))));
+        }
+        let Ok(name) = ob.extract::<&str>() else {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "a fitting basis must be a bundled basis name (str) or a BasisSet, not {}",
+                ob.get_type().name()?
+            )));
+        };
+        AuxBasis::parse(name).map(Self).map_err(|e| {
+            crate::errors::input_err(format!(
+                "{e}; name a bundled auxiliary basis (e.g. \"def2-universal-jkfit\"), pass a \
+                 BasisSet, or pass \"exact\" for four-centre integrals"
+            ))
+        })
+    }
+}
+
+/// `requested`, or RI-JK through [`DEFAULT_SCF_JK_AUX`] when the argument
+/// was omitted. An opt-out spelling arrives as
+/// [`AuxBasis::Off`](ferric_scf::options::AuxBasis::Off), which the SCF reads
+/// as "explicitly do not density-fit"; returning `None` here would mean
+/// "unset", which the auto-default then fills back in.
 ///
 /// Why this exists: `run_dft` hardcoded RI-J with no override, so a caller
 /// comparing ferric against an exact-Coulomb reference measured the RI-J
@@ -651,19 +692,12 @@ fn rhf_config_conv(
 /// MEASURED at PBE/STO-3G against conventional J: water 0.28, benzene 1.16,
 /// and a 71-atom drug molecule 9.5 kcal/mol.
 ///
-/// An unrecognised basis NAME is passed through unchanged so the SCF layer
-/// reports it, rather than being silently replaced by the default (which
-/// would turn a typo into a quiet change of method).
-fn resolve_df_aux(requested: Option<&str>, default_aux: &str) -> Option<String> {
-    match requested {
-        None => Some(default_aux.to_string()),
-        // Every opt-out spelling becomes Some(""), the SENTINEL the SCF layer
-        // reads as "explicitly do not density-fit". Returning None here would
-        // mean "unset", which the auto-default then fills back in. The
-        // spelling list is shared with run_rhf/run_uhf/run_rohf and the CLI
-        // (`ferric_scf::rhf::normalize_df_aux`).
-        Some(v) => Some(ferric_scf::rhf::normalize_df_aux(v)),
-    }
+/// [`DEFAULT_SCF_JK_AUX`]: ferric_scf::scf_jk::DEFAULT_SCF_JK_AUX
+fn resolve_df_aux(requested: Option<AuxArg>) -> Option<ferric_scf::options::AuxBasis> {
+    Some(requested.map_or_else(
+        ferric_scf::options::AuxBasis::default_jk,
+        AuxArg::into_inner,
+    ))
 }
 
 /// The `df_j_aux` / `df_k_aux` pair of a correlated driver's reference SCF
@@ -675,27 +709,16 @@ fn resolve_df_aux(requested: Option<&str>, default_aux: &str) -> Option<String> 
 /// rather than at the first Fock build.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DfAuxKwargs {
-    pub(crate) j: Option<String>,
-    pub(crate) k: Option<String>,
+    pub(crate) j: Option<ferric_scf::options::AuxBasis>,
+    pub(crate) k: Option<ferric_scf::options::AuxBasis>,
 }
 
 impl DfAuxKwargs {
-    pub(crate) fn new(who: &str, j: Option<&str>, k: Option<&str>) -> PyResult<Self> {
-        let one = |key: &str, v: Option<&str>| -> PyResult<Option<String>> {
-            let Some(v) = v else { return Ok(None) };
-            let n = ferric_scf::rhf::normalize_df_aux(v);
-            if !n.is_empty() && ferric_core::basis::bundled_stem(&n).is_none() {
-                return Err(crate::errors::input_err(format!(
-                    "{who}: {key} = {v:?} is not a bundled auxiliary basis; name one \
-                     (e.g. \"def2-universal-jkfit\") or pass \"exact\" for four-centre integrals"
-                )));
-            }
-            Ok(Some(n))
-        };
-        Ok(Self {
-            j: one("df_j_aux", j)?,
-            k: one("df_k_aux", k)?,
-        })
+    pub(crate) fn new(j: Option<AuxArg>, k: Option<AuxArg>) -> Self {
+        Self {
+            j: j.map(AuxArg::into_inner),
+            k: k.map(AuxArg::into_inner),
+        }
     }
 
     /// Whether either key was given.
@@ -728,10 +751,13 @@ impl DfAuxKwargs {
 /// RKS the fitted surface and UKS/ROKS the exact one for the same
 /// `run_optimize` call; the KS energy entry points (`run_dft`, `run_uks`,
 /// `run_roks`) and the CLI fit for every spin case.
-fn geometry_df_aux(xc: Option<&str>, requested: Option<&str>) -> Option<String> {
+fn geometry_df_aux(
+    xc: Option<&str>,
+    requested: Option<AuxArg>,
+) -> Option<ferric_scf::options::AuxBasis> {
     match xc {
-        Some(_) => resolve_df_aux(requested, ferric_scf::scf_jk::DEFAULT_SCF_JK_AUX),
-        None => requested.map(ferric_scf::rhf::normalize_df_aux),
+        Some(_) => resolve_df_aux(requested),
+        None => requested.map(AuxArg::into_inner),
     }
 }
 

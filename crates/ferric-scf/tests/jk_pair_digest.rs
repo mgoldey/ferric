@@ -716,9 +716,9 @@ fn consumers(digest: Option<JkDigest>) -> Consumers {
         // PBE0 (the range-separated SCF builds its K by RI-K only, but its
         // Z-vector's response K is four-centre, on fresh bounds per
         // operator).
-        cfg.df_j_aux = Some(String::new());
+        cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
         if xc == "PBE0" {
-            cfg.df_k_aux = Some(String::new());
+            cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
         }
         cfg.eri = EriMode::Direct;
         cfg.jk_digest = digest;
@@ -935,8 +935,10 @@ fn open_shell_guess_builds_do_not_follow_the_digest() {
             probed(|| {
                 let b = SchwarzBounds::compute(op, &prep).unwrap();
                 let mut c = RhfConfig::default();
-                c.df_j_aux = Some("def2-universal-jkfit".into());
-                c.df_k_aux = Some("def2-universal-jkfit".into());
+                c.df_j_aux =
+                    Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+                c.df_k_aux =
+                    Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
                 c.jk_digest = Some(digest);
                 let r = if rohf {
                     ferric_scf::rohf::solve_rohf(&ctx, &mol, &prep, op, &b, &c).unwrap()

@@ -99,8 +99,8 @@ fn auto_is_analytic_for_plain_rhf_and_matches_fd() {
 fn auto_falls_back_for_unsupported_configurations() {
     // Fitted J/K next to an external potential is untested and refused.
     let ri = RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_external_potential(ExternalPotential {
             point_charges: vec![PointCharge {
                 q: 0.3,
@@ -178,8 +178,8 @@ fn ri_j_with_exact_k_is_analytic_where_the_engines_exist_and_falls_back_otherwis
     // makes the probe refuse and Auto fall back to finite differences of the
     // DF gradient, with no error. Either branch checks the frequencies agree.
     let scf = RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux(String::new());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     let bs = basis::bundled("sto-3g").unwrap();
     let prep = PreparedBasis::new(&water(), &bs).unwrap();
     let probe = analytic_hessian_available(&water(), &prep, Operator::coulomb(), &scf);
@@ -226,8 +226,8 @@ fn ri_k_is_analytic_alone_and_with_ri_j_and_matches_fd() {
         ("RI-J + RI-K", "def2-universal-jkfit".to_string()),
     ] {
         let scf = RhfConfig::default()
-            .with_df_j_aux(j_aux)
-            .with_df_k_aux("def2-universal-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(&j_aux).unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         let probe = analytic_hessian_available(&water(), &prep, Operator::coulomb(), &scf);
         let auto = run(&scf, &FrequencyConfig::default());
         let fd = run(
@@ -420,8 +420,8 @@ fn density_fitting_is_analytic_and_matches_fd(reference: FrequencyReference) {
         ),
     ] {
         let scf = RhfConfig::default()
-            .with_df_j_aux(j_aux)
-            .with_df_k_aux(k_aux);
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(j_aux).unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse(k_aux).unwrap());
         let run = |hessian| {
             harmonic_frequencies(
                 &ParallelContext::default(),
@@ -480,7 +480,8 @@ fn density_fitting_with_an_ecp_passes_the_probe_for_every_reference() {
     if !has_deriv2() {
         return;
     }
-    let scf = RhfConfig::default().with_df_j_aux("def2-universal-jkfit");
+    let scf = RhfConfig::default()
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let svp = basis::bundled("def2-svp").unwrap();
     let mut hi = Molecule::parse_xyz("2\nHI\nH 0 0 0\nI 0 0 1.75\n", 0, 1).unwrap();
     hi.apply_ecp(&svp);
@@ -758,8 +759,8 @@ fn ri_j_with_an_ecp_is_analytic_and_matches_fd() {
     let mut hi = Molecule::parse_xyz("2\nHI\nH 0 0 0\nI 0 0 1.75\n", 0, 1).unwrap();
     hi.apply_ecp(&svp);
     let scf = RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux(String::new());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     let prep = PreparedBasis::new(&hi, &svp).unwrap();
     let probe = analytic_hessian_available(&hi, &prep, Operator::coulomb(), &scf);
     probe.expect("RI-J + ECP is analytic");

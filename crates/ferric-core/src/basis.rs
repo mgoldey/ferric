@@ -71,6 +71,41 @@ impl BasisSet {
         self.ecps.get(&z)
     }
 
+    /// A 16-hex-digit fingerprint of the basis CONTENT (every element's
+    /// shells and ECP, by ascending Z; the name is not part of it): two sets
+    /// with the same fingerprint hold the same numbers to the last ulp. Used
+    /// to identify a basis that has no bundled name, e.g. a fitting basis a
+    /// caller built or trimmed. FNV-1a 64, so an identity check, not a
+    /// security one.
+    ///
+    /// ```
+    /// let a = ferric_core::basis::bundled("sto-3g").unwrap();
+    /// let mut b = a.clone();
+    /// b.name = "renamed".into();
+    /// assert_eq!(a.content_fingerprint(), b.content_fingerprint());
+    /// b.shells.get_mut(&1).unwrap()[0].exponents[0] *= 1.01;
+    /// assert_ne!(a.content_fingerprint(), b.content_fingerprint());
+    /// ```
+    pub fn content_fingerprint(&self) -> String {
+        let mut zs: Vec<i32> = self
+            .shells
+            .keys()
+            .chain(self.ecps.keys())
+            .copied()
+            .collect();
+        zs.sort_unstable();
+        zs.dedup();
+        let mut text = String::new();
+        for z in zs {
+            text.push_str(&format!("Z={z}\n"));
+            text.push_str(&canonical_text(
+                self.for_element(z).unwrap_or(&[]),
+                self.ecp_for_element(z),
+            ));
+        }
+        format!("{:016x}", fnv1a64(text.as_bytes()))
+    }
+
     /// Atomic numbers this basis has shells for, ascending.
     pub fn elements(&self) -> Vec<i32> {
         let mut zs: Vec<i32> = self.shells.keys().copied().collect();
@@ -432,6 +467,38 @@ fn parse_g94(text: &str, name: &str) -> Result<BasisSet, FerricError> {
         shells,
         ecps: HashMap::new(),
     })
+}
+
+/// 64-bit FNV-1a: tiny, dependency-free and stable across Rust releases
+/// (unlike `DefaultHasher`).
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Canonical text of one element: per shell `l`, `pure`, every exponent and
+/// every contraction coefficient (Rust's round-trip `{:?}` of the f64, so one
+/// ulp shows), in load order, then the element's ECP if it has one.
+fn canonical_text(shells: &[Shell], ecp: Option<&EcpDef>) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    for sh in shells {
+        let _ = writeln!(
+            s,
+            "l={} pure={} exp={:?} coef={:?}",
+            sh.l, sh.pure, sh.exponents, sh.coefficients
+        );
+    }
+    if let Some(e) = ecp {
+        let _ = writeln!(s, "ecp n_core={}", e.n_core);
+        for ch in &e.shells {
+            let terms: Vec<(f64, i32, f64)> =
+                ch.terms.iter().map(|t| (t.coef, t.r_exp, t.gexp)).collect();
+            let _ = writeln!(s, "ecp l={} terms={terms:?}", ch.angular_momentum);
+        }
+    }
+    s
 }
 
 // --- Bundled basis sets ---

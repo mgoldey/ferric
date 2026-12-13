@@ -204,8 +204,12 @@ pub(super) fn open_shell_two_electron(
     // that phase (a typed error when it does not fit the pool).
     let cphf_charge = match route_k {
         Some(r) => {
-            let name = r.k_aux.as_deref().unwrap_or_default();
-            let naux = crate::df_gradient::aux_basis(mol, name)?.nbasis();
+            let aux = r.k_aux.as_ref().ok_or_else(|| {
+                FerricError::General(
+                    "analytic RI-K Hessian: the SCF route has no RI-K basis".into(),
+                )
+            })?;
+            let naux = aux.prepare(mol)?.nbasis();
             let noccs: Vec<usize> = nocc.iter().copied().filter(|&m| m > 0).collect();
             Some(crate::hessian_df_k::reserve_cphf_phase(
                 natoms,

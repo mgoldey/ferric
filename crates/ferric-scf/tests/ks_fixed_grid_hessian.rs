@@ -94,8 +94,8 @@ fn water() -> Molecule {
 fn hessian_config() -> RhfConfig {
     RhfConfig::default()
         .with_xc("LDA")
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_dft_grid(grid_cfg())
 }
 
@@ -714,7 +714,8 @@ fn unsupported_configurations_are_refused_naming_the_next_unit() {
         )
         .unwrap()
     };
-    let inert = run(&hessian_config().with_df_k_aux("def2-universal-jkfit"));
+    let inert = run(&hessian_config()
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap()));
     let d = max_abs_diff(&inert, &run(&hessian_config()));
     assert!(
         d < 1e-12,
@@ -723,7 +724,8 @@ fn unsupported_configurations_are_refused_naming_the_next_unit() {
     // An exact-J SCF presented as an RI-J one: the rebuilt Fock matrix differs
     // by the fitting error (RI-J itself is supported: ks_rij_fixed_grid_hessian.rs).
     let msg = refusal_with(
-        &hessian_config().with_df_j_aux("def2-universal-jkfit"),
+        &hessian_config()
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
         &r,
         res,
     );

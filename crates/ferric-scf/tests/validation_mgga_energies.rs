@@ -270,7 +270,7 @@ fn rks_config(xc: &str, j: &str) -> RhfConfig {
         // The references are PySCF on the flat (75,110) grid (gen_mgga_energies.py:
         // prune=None), not the pruned KS default AtomicGridConfig::production().
         .with_dft_grid(AtomicGridConfig::default());
-    c.df_j_aux = df_j_aux;
+    c.df_j_aux = df_j_aux.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
     c
 }
 
@@ -279,7 +279,7 @@ fn rks_config(xc: &str, j: &str) -> RhfConfig {
 fn uks_config(xc: &str) -> RhfConfig {
     RhfConfig::default()
         .with_xc(ferric_xc(xc))
-        .with_df_j_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         // The PySCF references fit J in f64; pin it (the f32 RI-J default's
         // storage rounding is 1e-7..1e-6 Ha, far above this test's bar).
         .with_ri_j_precision(RiJPrecision::F64)
@@ -292,7 +292,10 @@ fn uks_config(xc: &str) -> RhfConfig {
 }
 
 fn assert_j_route(res: &ScfResult, j: &str, ctx: &str) {
-    let j_aux = res.df_jk.as_ref().and_then(|r| r.j_aux.clone());
+    let j_aux = res
+        .df_jk
+        .as_ref()
+        .and_then(|r| r.j_aux.as_ref().map(|f| f.label().to_string()));
     match j {
         "rij" => assert_eq!(
             j_aux.as_deref(),

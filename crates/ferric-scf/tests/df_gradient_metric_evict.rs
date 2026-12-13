@@ -41,8 +41,8 @@ fn an_evicted_metric_is_recomputed_and_the_gradient_is_unchanged() {
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let base = RhfConfig::default()
         .with_xc("B3LYP")
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .for_geometry_task();
     let cfg = with_fresh_handoff(&base);
     let ctx = ParallelContext::default();

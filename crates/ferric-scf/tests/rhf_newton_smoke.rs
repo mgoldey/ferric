@@ -537,8 +537,8 @@ fn fitted_newton_hvp_matches_finite_difference_of_the_fitted_gradient() {
         .with_energy_conv(1e-10)
         .with_density_conv(1e-8)
         .with_max_iter(200)
-        .with_df_j_aux(aux_name)
-        .with_df_k_aux(aux_name)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(aux_name).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(aux_name).unwrap())
         .with_ri_j_precision(RiJPrecision::F64);
     cfg.ri_k_precision = Some(ferric_scf::df_k::RiKPrecision::F64);
     let res = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
@@ -683,8 +683,8 @@ fn newton_matches_diis_with_fitted_response(xyz: &str, basis_name: &str, xc: &st
         .with_density_conv(1e-7)
         .with_max_iter(200)
         .with_level_shift(0.2)
-        .with_df_j_aux(aux);
-    cfg_diis.df_k_aux = hybrid.then(|| aux.into());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(aux).unwrap());
+    cfg_diis.df_k_aux = hybrid.then(|| ferric_scf::options::AuxBasis::parse(aux).unwrap());
     let mut cfg_newton = cfg_diis.clone();
     cfg_newton.newton_trigger = 1e-2;
     let r_diis = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg_diis).unwrap();

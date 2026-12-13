@@ -577,8 +577,12 @@ mod tests {
         let cfg = RhfConfig {
             ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
             xc: case.xc.map(Into::into),
-            df_j_aux: case.jk_aux.map(Into::into),
-            df_k_aux: case.jk_aux.map(Into::into),
+            df_j_aux: case
+                .jk_aux
+                .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
+            df_k_aux: case
+                .jk_aux
+                .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
             energy_conv: 1e-8,
             density_conv: 1e-8,
             max_iter: 300,
@@ -738,7 +742,7 @@ mod tests {
             jk_aux: Some(JKFIT),
         });
         let (aux, omega) = res.df_jk.unwrap().rsh_k.expect("RSH route");
-        let dfbs = crate::df_gradient::aux_basis(&mol(WATER, 0, 1), &aux).unwrap();
+        let dfbs = aux.prepare(&mol(WATER, 0, 1)).unwrap();
         let v =
             ferric_integrals::threeindex::coulomb_metric_2c(Operator::erf(omega), &dfbs).unwrap();
         let (lam, _) = ferric_core::linalg::eigh_dc(&v, ferric_core::linalg::Uplo::Upper).unwrap();

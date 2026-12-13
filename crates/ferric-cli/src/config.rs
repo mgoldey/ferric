@@ -12,7 +12,10 @@ pub const DEFAULT_CORRELATION_AUX: &str = "cc-pvdz-ri";
 /// name for it); kept as its own constant so this default is unchanged.
 pub const TDDFT_DEFAULT_AUX: &str = "cc-pvdz-rifit";
 /// JK-fit auxiliary basis the CLI defaults RI-J/RI-K to for KS-DFT and the
-/// RPA/GW/TDDFT references.
+/// RPA/GW/TDDFT references. The runtime default is
+/// [`AuxBasis::default_jk`](ferric_scf::options::AuxBasis::default_jk); this
+/// name is what the generated examples and tests print.
+#[cfg(test)]
 pub const DEFAULT_SCF_JK_AUX: &str = ferric_scf::options::DEFAULT_JK_AUX;
 
 #[derive(Deserialize)]
@@ -4352,17 +4355,13 @@ impl ScfCfg {
     /// Before this, `""` worked but `"exact"`/`"none"`/`"off"` -- which the
     /// Python `run_dft` accepts -- reached `basis::bundled` as basis names and
     /// failed with "unknown bundled basis: exact".
-    pub fn df_j_aux_resolved(&self) -> Option<String> {
-        self.df_j_aux
-            .as_deref()
-            .map(ferric_scf::rhf::normalize_df_aux)
+    pub fn df_j_aux_resolved(&self) -> Result<Option<ferric_scf::options::AuxBasis>, String> {
+        parse_aux_key("df_j_aux", self.df_j_aux.as_deref())
     }
 
     /// As [`ScfCfg::df_j_aux_resolved`], for `[scf] df_k_aux`.
-    pub fn df_k_aux_resolved(&self) -> Option<String> {
-        self.df_k_aux
-            .as_deref()
-            .map(ferric_scf::rhf::normalize_df_aux)
+    pub fn df_k_aux_resolved(&self) -> Result<Option<ferric_scf::options::AuxBasis>, String> {
+        parse_aux_key("df_k_aux", self.df_k_aux.as_deref())
     }
 
     /// `[scf] jk` / `jk_aux` resolved by the shared `ferric_scf::scf_jk`
@@ -4424,9 +4423,9 @@ impl ScfCfg {
                         .to_string(),
                 );
             }
-            let fitted = [self.df_j_aux_resolved(), self.df_k_aux_resolved()]
+            let fitted = [self.df_j_aux_resolved()?, self.df_k_aux_resolved()?]
                 .iter()
-                .any(|a| a.as_deref().is_some_and(|s| !s.is_empty()));
+                .any(|a| a.as_ref().is_some_and(|a| a.fit().is_some()));
             if kind == "oo-rimp2" && fitted {
                 return Err(
                     "[scf] df_j_aux / df_k_aux are refused for method.kind = \"oo-rimp2\": \
@@ -4447,7 +4446,9 @@ impl ScfCfg {
         )?;
         if self.jk.is_none() {
             if let Some(aux) = omitted.aux {
-                jk.aux = Some(aux.to_string());
+                jk.aux = Some(
+                    ferric_scf::FitBasis::bundled(aux).map_err(|e| format!("[scf] jk_aux: {e}"))?,
+                );
             }
         }
         refuse_scf_jk_for_kind(kind, task, &jk)?;
@@ -4935,11 +4936,11 @@ impl ScfCfg {
                     cfg.max_iter = v;
                 }
                 // Same spelling parser as `[scf] df_j_aux` / `df_k_aux`.
-                if let Some(v) = r.df_j_aux.as_deref() {
-                    cfg.df_j_aux = Some(ferric_scf::rhf::normalize_df_aux(v));
+                if let Some(v) = parse_aux_key("[[scf.ladder]] df_j_aux", r.df_j_aux.as_deref())? {
+                    cfg.df_j_aux = Some(v);
                 }
-                if let Some(v) = r.df_k_aux.as_deref() {
-                    cfg.df_k_aux = Some(ferric_scf::rhf::normalize_df_aux(v));
+                if let Some(v) = parse_aux_key("[[scf.ladder]] df_k_aux", r.df_k_aux.as_deref())? {
+                    cfg.df_k_aux = Some(v);
                 }
                 cfg.stall_window = r.stall_window;
                 cfg.divergence_tol = r.divergence_tol;
@@ -5206,7 +5207,7 @@ impl Config {
         Option<ferric_scf::options::AuxBasis>,
     ) {
         let kind = self.method.kind.as_str();
-        let jk = || Some(ferric_scf::options::AuxBasis::named(DEFAULT_SCF_JK_AUX));
+        let jk = || Some(ferric_scf::options::AuxBasis::default_jk());
         if let Some(functional) = self.ks_functional() {
             (Some(functional), jk(), jk())
         } else if RPA_XC_KINDS.contains(&kind) && self.rpa.xc.is_some() {
@@ -6438,13 +6439,30 @@ impl Config {
 }
 
 /// A resolved `df_j_aux`/`df_k_aux` value, or RI-JK via
-/// [`DEFAULT_SCF_JK_AUX`] when the key was omitted (`None`). `Some("")` (the
-/// explicit no-fit sentinel) and a named aux are kept as they are.
-pub fn jk_aux_or_default(aux: &Option<String>) -> Option<String> {
+/// `ferric_scf::options::DEFAULT_JK_AUX` when the key was omitted (`None`). An explicit
+/// no-fit ([`AuxBasis::Off`](ferric_scf::options::AuxBasis::Off)) and a
+/// fitting basis are kept as they are.
+pub fn jk_aux_or_default(
+    aux: &Option<ferric_scf::options::AuxBasis>,
+) -> Option<ferric_scf::options::AuxBasis> {
     Some(
         aux.clone()
-            .unwrap_or_else(|| DEFAULT_SCF_JK_AUX.to_string()),
+            .unwrap_or_else(ferric_scf::options::AuxBasis::default_jk),
     )
+}
+
+/// A written `df_j_aux`/`df_k_aux`-style key through the shared spelling
+/// parser ([`AuxBasis::parse`](ferric_scf::options::AuxBasis::parse)):
+/// "exact"/"none"/"off"/`""` mean no fit, anything else must name a bundled
+/// fitting basis. Omitted stays `None`. The error names `key`.
+pub fn parse_aux_key(
+    key: &str,
+    value: Option<&str>,
+) -> Result<Option<ferric_scf::options::AuxBasis>, String> {
+    value
+        .map(ferric_scf::options::AuxBasis::parse)
+        .transpose()
+        .map_err(|e| format!("{key}: {e}"))
 }
 
 /// One line saying which Coulomb/exchange path an SCF (RHF/RKS, UHF/UKS,
@@ -6536,7 +6554,7 @@ mod compat_guard_tests {
     #[test]
     fn scf_xc_and_aux_defaults_table() {
         use ferric_scf::options::AuxBasis;
-        let jk = || Some(AuxBasis::Named("def2-universal-jkfit".into()));
+        let jk = || Some(AuxBasis::parse("def2-universal-jkfit").unwrap());
         let xc = |s: &str| Some(s.to_string());
         let cases: Vec<(
             &str,
@@ -6774,7 +6792,7 @@ mod compat_guard_tests {
 
         // Every KS SCF kind gets the same RI-JK default, so `uhf` + PBE and
         // `ksdft` + PBE on the same doublet are the same calculation.
-        let jk = Some(ferric_scf::options::AuxBasis::named(DEFAULT_SCF_JK_AUX));
+        let jk = Some(ferric_scf::options::AuxBasis::default_jk());
         assert_eq!(
             cfg("uhf", "energy", pbe).scf_xc_and_aux_defaults(),
             (Some("PBE".to_string()), jk.clone(), jk.clone())
@@ -7156,10 +7174,16 @@ mod compat_guard_tests {
         // shared default), rs-mp2-rpa's RI-JK, off the governed kinds None.
         let unset = choice("rimp2", "energy", "").unwrap().unwrap();
         assert_eq!(unset.mode, ScfJkMode::RiJk);
-        assert_eq!(unset.aux.as_deref(), Some("def2-universal-jkfit"));
+        assert_eq!(
+            unset.aux.as_ref().map(ferric_scf::FitBasis::label),
+            Some("def2-universal-jkfit")
+        );
         let rs_default = choice("rs-mp2-rpa", "energy", "").unwrap().unwrap();
         assert_eq!(rs_default.mode, ScfJkMode::RiJk);
-        assert_eq!(rs_default.aux.as_deref(), Some("def2-universal-jkfit"));
+        assert_eq!(
+            rs_default.aux.as_ref().map(ferric_scf::FitBasis::label),
+            Some("def2-universal-jkfit")
+        );
         assert_eq!(choice("rhf", "energy", ""), Ok(None));
         // The MP2 optimizations take the same fitted default; an explicit
         // "exact" still wins.
@@ -7170,7 +7194,7 @@ mod compat_guard_tests {
             let opt_default = choice(kind, task, "").unwrap().unwrap();
             assert_eq!(opt_default.mode, ScfJkMode::RiJk, "{kind}");
             assert_eq!(
-                opt_default.aux.as_deref(),
+                opt_default.aux.as_ref().map(ferric_scf::FitBasis::label),
                 Some("def2-universal-jkfit"),
                 "{kind}"
             );
@@ -7193,7 +7217,11 @@ mod compat_guard_tests {
         for task in ["optimize", "frequencies"] {
             let opt = open(task).unwrap().unwrap();
             assert_eq!(opt.mode, ScfJkMode::RiJk, "{task}");
-            assert_eq!(opt.aux.as_deref(), Some("def2-universal-jkfit"), "{task}");
+            assert_eq!(
+                opt.aux.as_ref().map(ferric_scf::FitBasis::label),
+                Some("def2-universal-jkfit"),
+                "{task}"
+            );
         }
         let energy = open("energy").unwrap().unwrap();
         assert_eq!((energy.mode, energy.aux), (ScfJkMode::Exact, None));
@@ -7260,7 +7288,10 @@ mod compat_guard_tests {
             .unwrap()
             .unwrap();
         assert_eq!(rijk.mode, ScfJkMode::RiJk);
-        assert_eq!(rijk.aux.as_deref(), Some("def2-universal-jkfit"));
+        assert_eq!(
+            rijk.aux.as_ref().map(ferric_scf::FitBasis::label),
+            Some("def2-universal-jkfit")
+        );
         let mut rc = ferric_scf::rhf::RhfConfig::default();
         choice(
             "rimp2",
@@ -7270,14 +7301,19 @@ mod compat_guard_tests {
         .unwrap()
         .unwrap()
         .apply(&mut rc);
-        assert_eq!(rc.df_j_aux.as_deref(), Some("cc-pvtz-jkfit"));
+        assert_eq!(
+            rc.df_j_aux
+                .as_ref()
+                .map(ferric_scf::options::AuxBasis::label),
+            Some("cc-pvtz-jkfit")
+        );
         assert_eq!(
             (rc.df_k_aux, rc.k_builder),
             (None, Some(ferric_scf::options::KBuilderKind::Cosx))
         );
         let mut rs = ferric_scf::rhf::RhfConfig::default()
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         choice("rs-mp2-rpa", "energy", "jk = \"exact\"\n")
             .unwrap()
             .unwrap()
@@ -7429,7 +7465,10 @@ mod compat_guard_tests {
             .unwrap()
             .unwrap();
         assert_eq!(rijk_opt.mode, ScfJkMode::RiJk);
-        assert_eq!(rijk_opt.aux.as_deref(), Some("def2-universal-jkfit"));
+        assert_eq!(
+            rijk_opt.aux.as_ref().map(ferric_scf::FitBasis::label),
+            Some("def2-universal-jkfit")
+        );
         let scs_opt = choice("scs-mp2", "optimize", "jk = \"rijk\"\n")
             .unwrap()
             .unwrap();
@@ -7520,15 +7559,23 @@ mod compat_guard_tests {
             "[scf]\ndf_j_aux = \"exact\"\ndf_k_aux = \"None\"\n\
              [[scf.ladder]]\ndf_j_aux = \"off\"\n",
         );
-        assert_eq!(c.scf.df_j_aux_resolved().as_deref(), Some(""));
-        assert_eq!(c.scf.df_k_aux_resolved().as_deref(), Some(""));
+        use ferric_scf::options::AuxBasis;
+        assert_eq!(c.scf.df_j_aux_resolved(), Ok(Some(AuxBasis::Off)));
+        assert_eq!(c.scf.df_k_aux_resolved(), Ok(Some(AuxBasis::Off)));
         let rungs = c
             .scf
-            .build_ladder(
-                &ferric_scf::rhf::RhfConfig::default().with_df_j_aux("def2-universal-jkfit"),
-            )
+            .build_ladder(&ferric_scf::rhf::RhfConfig::default().with_df_j_aux(
+                ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+            ))
             .unwrap();
-        assert_eq!(rungs[0].config.df_j_aux.as_deref(), Some(""));
+        assert_eq!(
+            rungs[0]
+                .config
+                .df_j_aux
+                .as_ref()
+                .map(ferric_scf::options::AuxBasis::label),
+            Some("")
+        );
         // Anchors: a basis name and an omitted key are unchanged.
         let named = cfg(
             "rhf",
@@ -7536,10 +7583,22 @@ mod compat_guard_tests {
             "[scf]\ndf_j_aux = \"def2-universal-jkfit\"\n",
         );
         assert_eq!(
-            named.scf.df_j_aux_resolved().as_deref(),
+            named
+                .scf
+                .df_j_aux_resolved()
+                .unwrap()
+                .as_ref()
+                .map(AuxBasis::label),
             Some("def2-universal-jkfit")
         );
-        assert_eq!(cfg("rhf", "energy", "").scf.df_j_aux_resolved(), None);
+        assert_eq!(cfg("rhf", "energy", "").scf.df_j_aux_resolved(), Ok(None));
+        // An unknown name is now refused at the key, not at the first fit.
+        let bad = cfg("rhf", "energy", "[scf]\ndf_j_aux = \"no-such-jkfit\"\n");
+        assert!(bad
+            .scf
+            .df_j_aux_resolved()
+            .unwrap_err()
+            .contains("df_j_aux"));
     }
 
     /// Pre-fix the log printed `RI-JK via ` (empty) for `df_j_aux = ""`.
@@ -14181,13 +14240,25 @@ kind = "rhf"
         // If the user already set df_j_aux/df_k_aux in [scf], the default
         // escalation must not clobber it with def2-universal-jkfit.
         let base = ferric_scf::rhf::RhfConfig::default()
-            .with_df_j_aux("cc-pvdz-jkfit")
-            .with_df_k_aux("cc-pvdz-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("cc-pvdz-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("cc-pvdz-jkfit").unwrap());
         let cfg = ScfCfg::default();
         let built = cfg.build_ladder(&base).unwrap();
         for rung in &built {
-            assert_eq!(rung.config.df_j_aux.as_deref(), Some("cc-pvdz-jkfit"));
-            assert_eq!(rung.config.df_k_aux.as_deref(), Some("cc-pvdz-jkfit"));
+            assert_eq!(
+                rung.config
+                    .df_j_aux
+                    .as_ref()
+                    .map(ferric_scf::options::AuxBasis::label),
+                Some("cc-pvdz-jkfit")
+            );
+            assert_eq!(
+                rung.config
+                    .df_k_aux
+                    .as_ref()
+                    .map(ferric_scf::options::AuxBasis::label),
+                Some("cc-pvdz-jkfit")
+            );
         }
     }
 

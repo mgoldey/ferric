@@ -3289,8 +3289,8 @@ mod tests {
         let op = Operator::coulomb();
         let bounds = SchwarzBounds::compute(op, &prep).unwrap();
         let cfg = RhfConfig::default()
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit")
+            .with_df_j_aux(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
             .with_energy_conv(1e-8)
             .with_density_conv(1e-6);
         let res = solve_rhf(

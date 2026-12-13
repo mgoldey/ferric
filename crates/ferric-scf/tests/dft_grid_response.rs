@@ -31,8 +31,8 @@ fn run(xc: &str, basis_name: &str) -> ndarray::Array2<f64> {
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let cfg = RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let rhf = solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
     ks_gradient_closed(&mol, &obs, &bs, op, &bounds, xc, &rhf, None).unwrap()
 }
@@ -89,8 +89,8 @@ fn uks_b3lyp_h2o_ccpvdz_translational_invariance() {
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let cfg = RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         // energy_conv/density_conv intentionally left at the crate default
         // (see `run()` above and rhf.rs's RhfConfig::default doc comment):
         // dp_rms is the real convergence signal under DF, ΔE floors well

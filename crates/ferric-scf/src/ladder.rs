@@ -2,6 +2,7 @@
 //! carrying each rung's final density into the next, aborting a stuck rung early.
 
 use crate::basis2::GuessBasisReport;
+use crate::options::AuxBasis;
 use crate::result::{ScfExit, ScfResult};
 use crate::rhf::{solve_rhf, RhfConfig};
 use crate::screening::SchwarzBounds;
@@ -608,11 +609,12 @@ fn with_df_pre_stage<T>(
                 .into(),
         )),
         None => run_df_guess_pre_stage(ctx, mol, prep, op, bounds, base, df_aux),
-        Some(d) => {
-            let mut df_cfg = df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX));
-            df_cfg.init_guess_density = Some(d.clone());
-            solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
-        }
+        Some(d) => df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX)).and_then(
+            |mut df_cfg| {
+                df_cfg.init_guess_density = Some(d.clone());
+                solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
+            },
+        ),
     };
     t.end();
     match pre_stage {
@@ -684,17 +686,14 @@ pub fn with_df_pre_stage_refused<R>(f: impl FnOnce() -> R) -> R {
 /// `solve_rhf` calls, where nothing ties them to the geometry they were built
 /// for.
 ///
-/// Aux names compare case-insensitively after [`crate::rhf::normalize_df_aux`];
-/// an alias spelling of the same set is not recognized, and the pre-stage then
-/// runs as before.
+/// The bases compare by content, so an alias spelling of the same set counts.
 pub fn df_guess_repeats_the_scf(base: &RhfConfig, df_aux: Option<&str>) -> bool {
-    let pre_stage_aux = crate::rhf::normalize_df_aux(df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX));
-    let fitted_on_pre_stage_aux = |aux: &Option<String>| {
-        aux.as_deref().is_some_and(|a| {
-            let a = crate::rhf::normalize_df_aux(a);
-            !a.is_empty() && a.eq_ignore_ascii_case(&pre_stage_aux)
-        })
+    let Ok(AuxBasis::Fit(pre_stage_aux)) = AuxBasis::parse(df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX))
+    else {
+        return false;
     };
+    let fitted_on_pre_stage_aux =
+        |aux: &Option<AuxBasis>| aux.as_ref().and_then(AuxBasis::fit) == Some(&pre_stage_aux);
     fitted_on_pre_stage_aux(&base.df_j_aux) && fitted_on_pre_stage_aux(&base.df_k_aux)
 }
 
@@ -739,18 +738,28 @@ pub(crate) fn run_df_guess_pre_stage(
     base: &RhfConfig,
     df_aux: Option<&str>,
 ) -> Result<ScfResult, FerricError> {
-    let df_cfg = df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX));
+    let df_cfg = df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX))?;
     solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
 }
 
-/// The DF pre-stage's config from the exact stage's `base`, fitted on `aux`.
+/// The DF pre-stage's config from the exact stage's `base`, fitted on the
+/// bundled set `aux` (an unknown name, or an opt-out spelling, is an error).
 /// It carries no raw hand-off ([`crate::raw_handoff::without_handoff`]): a
 /// gradient that follows the exact stage reads that stage's tensors only, so
 /// the fitted pre-stage must never deposit a tensor or metric into its slot.
-fn df_pre_stage_config(base: &RhfConfig, aux: &str) -> RhfConfig {
+fn df_pre_stage_config(base: &RhfConfig, aux: &str) -> Result<RhfConfig, FerricError> {
+    let fit = match AuxBasis::parse(aux)? {
+        AuxBasis::Fit(fit) => fit,
+        AuxBasis::Off => {
+            return Err(FerricError::General(format!(
+                "df_guess_aux = {aux:?} turns density fitting off; the DF-guess pre-stage needs \
+                 an auxiliary basis"
+            )))
+        }
+    };
     let mut df_cfg = crate::raw_handoff::without_handoff(base);
-    df_cfg.df_j_aux = Some(aux.to_string());
-    df_cfg.df_k_aux = Some(aux.to_string());
+    df_cfg.df_j_aux = Some(AuxBasis::Fit(fit.clone()));
+    df_cfg.df_k_aux = Some(AuxBasis::Fit(fit));
     // The fitted pre-stage has no in-core route; `[scf] eri` applies to the
     // exact stage after it.
     df_cfg.eri = crate::incore_jk::EriMode::Auto;
@@ -811,7 +820,7 @@ fn df_pre_stage_config(base: &RhfConfig, aux: &str) -> RhfConfig {
     // The DF stage still wants its own fast route to a starting density,
     // exactly like an un-laddered `solve_rhf` call would.
     df_cfg.init_guess_density = None;
-    df_cfg
+    Ok(df_cfg)
 }
 
 /// Why there is no DF-guess pre-stage on an open shell: the reason
@@ -1070,7 +1079,7 @@ pub fn ksdft_ladder(base: &RhfConfig) -> Vec<Rung> {
                 c.k_builder,
                 c.df_j_aux.take(),
                 c.df_k_aux.take(),
-                crate::options::DEFAULT_JK_AUX.to_string(),
+                AuxBasis::default_jk(),
             );
             (c.df_j_aux, c.df_k_aux) = (Some(j), k);
         }
@@ -1130,10 +1139,16 @@ mod tests {
     fn the_pre_stage_config_carries_no_raw_handoff() {
         let base = crate::raw_handoff::with_fresh_handoff(&RhfConfig::default());
         assert!(base.raw_handoff.is_some());
-        let df = df_pre_stage_config(&base, DF_GUESS_DEFAULT_AUX);
+        let df = df_pre_stage_config(&base, DF_GUESS_DEFAULT_AUX).unwrap();
         assert!(df.raw_handoff.is_none());
-        assert_eq!(df.df_j_aux.as_deref(), Some(DF_GUESS_DEFAULT_AUX));
-        assert_eq!(df.df_k_aux.as_deref(), Some(DF_GUESS_DEFAULT_AUX));
+        assert_eq!(
+            df.df_j_aux.as_ref().map(crate::options::AuxBasis::label),
+            Some(DF_GUESS_DEFAULT_AUX)
+        );
+        assert_eq!(
+            df.df_k_aux.as_ref().map(crate::options::AuxBasis::label),
+            Some(DF_GUESS_DEFAULT_AUX)
+        );
     }
 
     #[test]
@@ -1336,11 +1351,13 @@ mod tests {
         let old = |c: &mut RhfConfig| {
             if c.xc.is_some() {
                 if c.df_j_aux.is_none() {
-                    c.df_j_aux = Some("def2-universal-jkfit".to_string());
+                    c.df_j_aux =
+                        Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
                 }
                 // RIJCOSX: COSX replaces RI-K, so no RI-K default under it.
                 if c.df_k_aux.is_none() && c.k_builder != Some(KBuilderKind::Cosx) {
-                    c.df_k_aux = Some("def2-universal-jkfit".to_string());
+                    c.df_k_aux =
+                        Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
                 }
             }
         };
@@ -1357,8 +1374,8 @@ mod tests {
                     for kb in kinds {
                         let base = RhfConfig {
                             xc: xc.map(str::to_string),
-                            df_j_aux: j.map(str::to_string),
-                            df_k_aux: k.map(str::to_string),
+                            df_j_aux: j.map(|a| crate::options::AuxBasis::parse(a).unwrap()),
+                            df_k_aux: k.map(|a| crate::options::AuxBasis::parse(a).unwrap()),
                             k_builder: kb,
                             ..RhfConfig::default()
                         };

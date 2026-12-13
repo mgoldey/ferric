@@ -171,8 +171,8 @@ fn reference(system: &str, basis_name: &str) -> Value {
 fn ks_config(tight: bool) -> RhfConfig {
     RhfConfig::default()
         .with_xc(DoubleHybridKind::DsdPbep86.xc_name())
-        .with_df_j_aux(JKFIT.to_string())
-        .with_df_k_aux(JKFIT.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap())
         .with_ri_j_precision(RiJPrecision::F64)
         .with_energy_conv(if tight { 1e-12 } else { 1e-10 })
         .with_density_conv(if tight { 1e-10 } else { 1e-8 })

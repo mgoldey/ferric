@@ -42,8 +42,8 @@ const AUX: &str = "def2-universal-jkfit";
 
 fn rijk_geometry_config() -> RhfConfig {
     RhfConfig::default()
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .for_geometry_task()
 }
 

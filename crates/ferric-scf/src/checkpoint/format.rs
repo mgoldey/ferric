@@ -130,6 +130,155 @@ pub(super) struct RouteMeta {
     /// fitted both halves of a range-separated exchange.
     #[serde(default)]
     rsh_sr_exact: bool,
+    /// The fitting bases the labels above name that are not bundled
+    /// ([`crate::FitBasis::is_bundled`]), stored exactly so the checkpoint
+    /// does not depend on the process that wrote it. Omitted when every fit
+    /// is bundled, so such a checkpoint reads as before the field existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) custom_aux: Vec<FitBasisMeta>,
+}
+
+/// A caller-built fitting basis, bit for bit (floats as bit patterns).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FitBasisMeta {
+    name: String,
+    /// `(Z, shells, ECP)` in ascending `Z`.
+    elements: Vec<(i32, Vec<ShellMeta>, Option<EcpMeta>)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShellMeta {
+    l: i32,
+    pure: bool,
+    exponents: Vec<u64>,
+    coefficients: Vec<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EcpMeta {
+    n_core: i32,
+    /// `(l, [(coef, r_exp, gexp)])` per channel.
+    channels: Vec<(i32, Vec<(u64, i32, u64)>)>,
+}
+
+fn bits(v: &[f64]) -> Vec<u64> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
+fn floats(v: &[u64]) -> Vec<f64> {
+    v.iter().map(|&b| f64::from_bits(b)).collect()
+}
+
+fn fit_basis_to_meta(fit: &crate::FitBasis) -> FitBasisMeta {
+    use ferric_core::basis::BasisSet;
+    let set: &BasisSet = fit.set();
+    let mut zs: Vec<i32> = set.shells.keys().chain(set.ecps.keys()).copied().collect();
+    zs.sort_unstable();
+    zs.dedup();
+    let elements = zs
+        .into_iter()
+        .map(|z| {
+            let shells = set
+                .for_element(z)
+                .unwrap_or(&[])
+                .iter()
+                .map(|sh| ShellMeta {
+                    l: sh.l,
+                    pure: sh.pure,
+                    exponents: bits(&sh.exponents),
+                    coefficients: bits(&sh.coefficients),
+                })
+                .collect();
+            let ecp = set.ecp_for_element(z).map(|e| EcpMeta {
+                n_core: e.n_core,
+                channels: e
+                    .shells
+                    .iter()
+                    .map(|ch| {
+                        let terms = ch
+                            .terms
+                            .iter()
+                            .map(|t| (t.coef.to_bits(), t.r_exp, t.gexp.to_bits()))
+                            .collect();
+                        (ch.angular_momentum, terms)
+                    })
+                    .collect(),
+            });
+            (z, shells, ecp)
+        })
+        .collect();
+    FitBasisMeta {
+        name: set.name.clone(),
+        elements,
+    }
+}
+
+fn fit_basis_from_meta(meta: FitBasisMeta) -> crate::FitBasis {
+    use ferric_core::basis::{BasisSet, Shell};
+    use ferric_core::ecp::{EcpDef, EcpShell, EcpTerm};
+    let mut set = BasisSet {
+        name: meta.name,
+        shells: Default::default(),
+        ecps: Default::default(),
+    };
+    for (z, shells, ecp) in meta.elements {
+        if !shells.is_empty() {
+            let shells = shells
+                .into_iter()
+                .map(|sh| Shell {
+                    l: sh.l,
+                    pure: sh.pure,
+                    exponents: floats(&sh.exponents),
+                    coefficients: floats(&sh.coefficients),
+                })
+                .collect();
+            set.shells.insert(z, shells);
+        }
+        if let Some(e) = ecp {
+            let shells = e
+                .channels
+                .into_iter()
+                .map(|(l, terms)| EcpShell {
+                    angular_momentum: l,
+                    terms: terms
+                        .into_iter()
+                        .map(|(c, r, g)| EcpTerm {
+                            coef: f64::from_bits(c),
+                            r_exp: r,
+                            gexp: f64::from_bits(g),
+                        })
+                        .collect(),
+                })
+                .collect();
+            set.ecps.insert(
+                z,
+                EcpDef {
+                    n_core: e.n_core,
+                    shells,
+                },
+            );
+        }
+    }
+    crate::FitBasis::new(set)
+}
+
+/// The fitting basis a route label names: an embedded custom set whose
+/// content still has that label, else the bundled set of that name.
+fn fit_basis_from_label(
+    label: String,
+    custom: &[crate::FitBasis],
+) -> Result<crate::FitBasis, CheckpointError> {
+    if let Some(fit) = custom.iter().find(|f| f.label() == label) {
+        return Ok(fit.clone());
+    }
+    crate::FitBasis::bundled(&label).map_err(|e| {
+        CheckpointError::Format(format!(
+            "route aux basis {label:?} is neither embedded nor bundled: {e}"
+        ))
+    })
 }
 
 fn f64_spelling() -> String {
@@ -312,23 +461,43 @@ pub(super) fn route_to_meta(route: &DfJkRoute) -> RouteMeta {
         ri_k_precision,
         rsh_sr_exact,
     } = route;
+    let mut custom_aux: Vec<FitBasisMeta> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut label = |fit: &crate::FitBasis| {
+        let l = fit.label().to_string();
+        if !fit.is_bundled() && !seen.contains(&l) {
+            seen.push(l.clone());
+            custom_aux.push(fit_basis_to_meta(fit));
+        }
+        l
+    };
     RouteMeta {
-        j_aux: j_aux.clone(),
-        k_aux: k_aux.clone(),
-        rsh_k: rsh_k.clone(),
+        j_aux: j_aux.as_ref().map(&mut label),
+        k_aux: k_aux.as_ref().map(&mut label),
+        rsh_k: rsh_k.as_ref().map(|(a, w)| (label(a), *w)),
         op: operator_to_meta(op),
         budget_bytes: *budget_bytes,
         ri_j_precision: ri_j_precision.as_str().to_string(),
         ri_k_precision: ri_k_precision.as_str().to_string(),
         rsh_sr_exact: *rsh_sr_exact,
+        custom_aux,
     }
 }
 
 pub(super) fn route_from_meta(meta: RouteMeta) -> Result<DfJkRoute, CheckpointError> {
+    let custom: Vec<crate::FitBasis> = meta
+        .custom_aux
+        .into_iter()
+        .map(fit_basis_from_meta)
+        .collect();
+    let fit = |label: Option<String>| label.map(|l| fit_basis_from_label(l, &custom)).transpose();
     Ok(DfJkRoute {
-        j_aux: meta.j_aux,
-        k_aux: meta.k_aux,
-        rsh_k: meta.rsh_k,
+        j_aux: fit(meta.j_aux)?,
+        k_aux: fit(meta.k_aux)?,
+        rsh_k: meta
+            .rsh_k
+            .map(|(l, w)| fit_basis_from_label(l, &custom).map(|f| (f, w)))
+            .transpose()?,
         op: operator_from_meta(meta.op)?,
         budget_bytes: meta.budget_bytes,
         ri_j_precision: crate::df_j::RiJPrecision::parse_config_str(&meta.ri_j_precision)

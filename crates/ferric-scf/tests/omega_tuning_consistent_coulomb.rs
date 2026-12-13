@@ -30,7 +30,7 @@ fn cfg_with(df_j_aux: Option<&str>) -> OmegaTuneConfig {
         functional: FUNCTIONAL.into(),
         scf: {
             let mut c = RhfConfig::default();
-            c.df_j_aux = df_j_aux.map(str::to_string);
+            c.df_j_aux = df_j_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
             c
         },
         ..Default::default()
@@ -41,7 +41,10 @@ fn cfg_with(df_j_aux: Option<&str>) -> OmegaTuneConfig {
 fn unset_resolves_to_exact_j_and_a_named_aux_passes_through() {
     let unset = state_scf_config(&cfg_with(None), 0.4).expect("unset is accepted");
     assert_eq!(
-        unset.df_j_aux.as_deref(),
+        unset
+            .df_j_aux
+            .as_ref()
+            .map(ferric_scf::options::AuxBasis::label),
         Some(""),
         "unset must resolve to exact J"
     );
@@ -50,7 +53,8 @@ fn unset_resolves_to_exact_j_and_a_named_aux_passes_through() {
         state_scf_config(&cfg_with(Some("")), 0.4)
             .expect("explicit exact J is accepted")
             .df_j_aux
-            .as_deref(),
+            .as_ref()
+            .map(ferric_scf::options::AuxBasis::label),
         Some(""),
         "explicit exact J must pass through"
     );
@@ -58,13 +62,16 @@ fn unset_resolves_to_exact_j_and_a_named_aux_passes_through() {
         state_scf_config(&cfg_with(Some("cc-pvdz-jkfit")), 0.4)
             .expect("a named aux reaches both states")
             .df_j_aux
-            .as_deref(),
+            .as_ref()
+            .map(ferric_scf::options::AuxBasis::label),
         Some("cc-pvdz-jkfit"),
     );
 }
 
 fn j_route(r: &ScfResult) -> Option<String> {
-    r.df_jk.as_ref().and_then(|d| d.j_aux.clone())
+    r.df_jk
+        .as_ref()
+        .and_then(|d| d.j_aux.as_ref().map(|f| f.label().to_string()))
 }
 
 /// End to end on water/STO-3G, ωB97X-V at ω = 0.4: the neutral RKS and the

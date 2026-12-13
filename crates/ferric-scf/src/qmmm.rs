@@ -2263,8 +2263,8 @@ pub(crate) fn qmmm_qm_energy_and_gradient_warm(
         QmmmMethod::Rhf | QmmmMethod::Rks(_) => {
             if let QmmmMethod::Rks(xc) = method {
                 scf_cfg.xc = Some(xc.clone());
-                scf_cfg.df_j_aux = Some("def2-universal-jkfit".to_string());
-                scf_cfg.df_k_aux = Some("def2-universal-jkfit".to_string());
+                scf_cfg.df_j_aux = Some(crate::options::AuxBasis::default_jk());
+                scf_cfg.df_k_aux = Some(crate::options::AuxBasis::default_jk());
             }
             let r =
                 crate::warm_start::solve_rhf_warm(ctx, &mol, &prep, op, &bounds, &scf_cfg, warm)?;
@@ -2277,8 +2277,8 @@ pub(crate) fn qmmm_qm_energy_and_gradient_warm(
         QmmmMethod::Uhf | QmmmMethod::Uks(_) => {
             if let QmmmMethod::Uks(xc) = method {
                 scf_cfg.xc = Some(xc.clone());
-                scf_cfg.df_j_aux = Some("def2-universal-jkfit".to_string());
-                scf_cfg.df_k_aux = Some("def2-universal-jkfit".to_string());
+                scf_cfg.df_j_aux = Some(crate::options::AuxBasis::default_jk());
+                scf_cfg.df_k_aux = Some(crate::options::AuxBasis::default_jk());
             }
             let r = crate::warm_start::solve_uhf_warm(ctx, &mol, &prep, &bounds, &scf_cfg, warm)?;
             let g = crate::gradient::unrestricted_scf_gradient(

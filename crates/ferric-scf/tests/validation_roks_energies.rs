@@ -218,7 +218,7 @@ fn roks_config(xc: &str) -> RhfConfig {
     };
     let mut cfg = RhfConfig::default()
         .with_xc(ferric_xc(xc))
-        .with_df_j_aux(AUX.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         // The PySCF references fit J in f64; pin it (the f32 RI-J default's
         // storage rounding is 1e-7..1e-6 Ha, far above this test's bar).
         .with_ri_j_precision(RiJPrecision::F64)
@@ -229,7 +229,7 @@ fn roks_config(xc: &str) -> RhfConfig {
         // The references are PySCF on the flat (75,110) grid (generator: prune=None),
         // not the pruned KS default AtomicGridConfig::production().
         .with_dft_grid(AtomicGridConfig::default());
-    cfg.df_k_aux = df_k_aux;
+    cfg.df_k_aux = df_k_aux.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
     // The F6 occupation guard is what makes OH converge to its ground state;
     // it is ON by default and must stay on here (the CLI sets it true).
     assert!(cfg.rohf_occupation_guard, "F6 occupation guard must be on");

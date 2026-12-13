@@ -20,7 +20,7 @@ fn lda_h2_converges_and_is_lower_than_hf() {
 
     let lda_cfg = RhfConfig::default()
         .with_xc("LDA")
-        .with_df_j_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let ks = solve_rhf(&ctx, &mol, &obs, op, &bounds, &lda_cfg).unwrap();
     eprintln!("LDA energy: {:.6}", ks.energy);
     eprintln!("converged: {}, iters: {}", ks.converged, ks.iterations);

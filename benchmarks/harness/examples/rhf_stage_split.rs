@@ -36,8 +36,8 @@ fn main() {
     );
 
     let cfg = RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::default_jk())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk());
     let t = Instant::now();
     let r = solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
     let tot = t.elapsed().as_secs_f64();

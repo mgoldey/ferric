@@ -1864,8 +1864,8 @@ mod cutoff_tests {
         let ctx = ParallelContext::default();
         let cfg = RhfConfig::default()
             .with_xc("wB97X-V")
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit")
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
             .with_energy_conv(1e-10)
             .with_density_conv(1e-8);
         let res = solve_rhf(&ctx, mol, &obs, op, &bounds, &cfg).unwrap();

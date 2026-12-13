@@ -80,8 +80,10 @@ fn print_ks_bits_table() {
             };
             clear_global();
             install_global(MemoryPool::with_capacity_bytes(p));
-            let mut c = RhfConfig::default().with_xc(xc).with_df_j_aux(AUX);
-            c.df_k_aux = (xc != "PBE").then(|| AUX.into());
+            let mut c = RhfConfig::default()
+                .with_xc(xc)
+                .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap());
+            c.df_k_aux = (xc != "PBE").then(|| ferric_scf::options::AuxBasis::parse(AUX).unwrap());
             c.three_index_budget_bytes = p;
             c.dft_grid = small.then_some(AtomicGridConfig {
                 n_radial: 30,

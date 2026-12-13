@@ -83,7 +83,7 @@ fn water() -> Sys {
 fn cfg(budget: usize, max_iter: usize) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc("PBE")
-        .with_df_j_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_max_iter(max_iter);
     c.three_index_budget_bytes = budget;
     c
@@ -172,7 +172,9 @@ fn raising_the_budget_never_turns_a_running_rhf_job_into_a_refused_one() {
 fn raising_the_budget_never_turns_a_running_hybrid_job_into_a_refused_one() {
     let _s = slot();
     sweep_with(Solver::Rhf, |p, n| {
-        cfg(p, n).with_xc("B3LYP").with_df_k_aux(AUX)
+        cfg(p, n)
+            .with_xc("B3LYP")
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
     });
 }
 
@@ -308,8 +310,8 @@ fn energy_is_the_same_for_every_xc_mode_and_thread_count() {
 fn vv10_cfg(budget: usize, max_iter: usize) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc("wB97X-V")
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_max_iter(max_iter)
         .with_dft_grid(AtomicGridConfig {
             n_radial: 30,

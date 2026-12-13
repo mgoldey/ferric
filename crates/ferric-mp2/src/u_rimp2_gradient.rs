@@ -1065,7 +1065,7 @@ pub(crate) fn solve_reference(
     if scf_jk.gc_kernel.is_some() {
         cfg.gc_kernel = scf_jk.gc_kernel;
     }
-    if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_deref()) {
+    if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_ref()) {
         let shape = crate::gradient_memory::UnrestrictedFittedGradientShape::new(
             mol,
             &obs,
@@ -1142,7 +1142,7 @@ mod tests {
             .with_density_conv(1e-11)
             .for_geometry_task();
         if let Some(aux) = route {
-            ScfJk::rijk(aux).apply(&mut cfg);
+            ScfJk::rijk(ferric_scf::FitBasis::bundled(aux).unwrap()).apply(&mut cfg);
         }
         let ctx = ferric_core::parallel::ParallelContext::default();
         let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();

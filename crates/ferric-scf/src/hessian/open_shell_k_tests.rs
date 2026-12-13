@@ -108,8 +108,8 @@ impl UhfCase {
         let ctx = ParallelContext::default();
         let (mol, prep, bounds) = distorted_water(charge, mult);
         let cfg = RhfConfig {
-            df_j_aux: Some(AUX.into()),
-            df_k_aux: Some(AUX.into()),
+            df_j_aux: Some(crate::options::AuxBasis::parse(AUX).unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse(AUX).unwrap()),
             ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
             energy_conv: 1e-12,
             density_conv: 1e-10,
@@ -256,8 +256,8 @@ fn uks_cpks_factored_k_matches_the_density_path() {
     let (mol, prep, bounds) = distorted_water(1, 2);
     let cfg = RhfConfig {
         xc: Some("B3LYP".into()),
-        df_j_aux: Some(AUX.into()),
-        df_k_aux: Some(AUX.into()),
+        df_j_aux: Some(crate::options::AuxBasis::parse(AUX).unwrap()),
+        df_k_aux: Some(crate::options::AuxBasis::parse(AUX).unwrap()),
         ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
         dft_grid: Some(grid_cfg.clone()),
         energy_conv: 1e-12,

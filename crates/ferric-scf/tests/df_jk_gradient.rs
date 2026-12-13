@@ -250,8 +250,8 @@ fn check_differential(
     let exact_cfg = fitted
         .clone()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
 
     let res_f = solve(kind, &mol, &bs, &fitted);
     assert!(
@@ -292,8 +292,8 @@ fn check_differential(
 
 fn df(j: bool, k: bool) -> RhfConfig {
     let mut c = base_cfg().with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64);
-    c.df_j_aux = j.then(|| JKFIT.to_string());
-    c.df_k_aux = k.then(|| JKFIT.to_string());
+    c.df_j_aux = j.then(|| ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
+    c.df_k_aux = k.then(|| ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
     c
 }
 
@@ -678,7 +678,7 @@ fn scf_records_the_df_route_it_used() {
                 .with_density_conv(1e-7),
         )
     };
-    let j = Some(JKFIT.to_string());
+    let j = Some(ferric_scf::FitBasis::bundled(JKFIT).unwrap());
 
     // Plain HF: nothing fitted, no route (exact gradient path).
     assert!(rhf(RhfConfig::default()).df_jk.is_none());
@@ -687,7 +687,7 @@ fn scf_records_the_df_route_it_used() {
         let mut c = RhfConfig::default()
             .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
             .with_xc("PBE");
-        c.df_k_aux = j.clone();
+        c.df_k_aux = j.clone().map(ferric_scf::options::AuxBasis::Fit);
         c
     })
     .df_jk
@@ -707,8 +707,8 @@ fn scf_records_the_df_route_it_used() {
     assert!(rhf(RhfConfig::default()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_xc("B3LYP")
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new()))
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off))
     .df_jk
     .is_none());
     // RSH: RI-J + the SR/LR pair at the functional's ω; no ω = 0 DF-K.
@@ -719,7 +719,7 @@ fn scf_records_the_df_route_it_used() {
     .unwrap();
     assert_eq!(r.k_aux, None);
     let (aux, omega) = r.rsh_k.clone().unwrap();
-    assert_eq!(aux, JKFIT);
+    assert_eq!(aux.label(), JKFIT);
     assert!((omega - 0.3).abs() < 1e-12, "wB97X ω = {omega}");
     // Open shell: no auto-default, so PBE UKS without names is all exact...
     assert!(uhf(RhfConfig::default()
@@ -732,8 +732,8 @@ fn scf_records_the_df_route_it_used() {
         let mut c = RhfConfig::default()
             .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
             .with_xc("B3LYP");
-        c.df_j_aux = j.clone();
-        c.df_k_aux = j.clone();
+        c.df_j_aux = j.clone().map(ferric_scf::options::AuxBasis::Fit);
+        c.df_k_aux = j.clone().map(ferric_scf::options::AuxBasis::Fit);
         c
     })
     .df_jk
@@ -765,8 +765,8 @@ fn exact_jk_gradient_is_bit_identical_to_the_unrouted_path() {
         base_cfg(),
         base_cfg()
             .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-            .with_df_j_aux(String::new())
-            .with_df_k_aux(String::new()),
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+            .with_df_k_aux(ferric_scf::options::AuxBasis::Off),
     ] {
         let res = solve(Kind::Rhf, &mol, &bs, &cfg);
         assert!(

@@ -372,8 +372,8 @@ fn free_atom_density(
                 // time). MEASURED on benzene/aug-cc-pVTZ: the single carbon atom
                 // took 1.85 s = 23% of the whole RHF run and 61% of all its
                 // serial time; with RI-JK the whole MINAO guess is 59 ms.
-                df_j_aux: Some(crate::fock_assembly::DEFAULT_JK_AUX.to_string()),
-                df_k_aux: Some(crate::fock_assembly::DEFAULT_JK_AUX.to_string()),
+                df_j_aux: Some(crate::options::AuxBasis::default_jk()),
+                df_k_aux: Some(crate::options::AuxBasis::default_jk()),
                 // f64 tensor: an atom's RI-J tensor is tiny, and a guess that
                 // follows the f32 default would make an explicit
                 // `ri_j_precision = "f64"` SCF start elsewhere than the f64
@@ -398,8 +398,8 @@ fn free_atom_density(
                 mom_after_iter: 5,
                 use_sad_guess: false,
                 // RI-JK for the same reason as the closed-shell branch above.
-                df_j_aux: Some(crate::fock_assembly::DEFAULT_JK_AUX.to_string()),
-                df_k_aux: Some(crate::fock_assembly::DEFAULT_JK_AUX.to_string()),
+                df_j_aux: Some(crate::options::AuxBasis::default_jk()),
+                df_k_aux: Some(crate::options::AuxBasis::default_jk()),
                 // f64 tensor: an atom's RI-J tensor is tiny, and a guess that
                 // follows the f32 default would make an explicit
                 // `ri_j_precision = "f64"` SCF start elsewhere than the f64
@@ -1502,7 +1502,9 @@ mod tests {
                 let ctx = ParallelContext::default();
                 let cfg = RhfConfig {
                     xc: Some("PBE".into()),
-                    df_j_aux: Some("def2-universal-jkfit".into()),
+                    df_j_aux: Some(
+                        crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+                    ),
                     density_conv: 1e-6,
                     max_iter: 200,
                     ..Default::default() // MINAO (use_sad_guess defaults true)

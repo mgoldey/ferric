@@ -34,7 +34,7 @@ fn check(label: &str, mol: &Molecule, jk_aux: &str, frozen_core: usize) {
             Operator::coulomb(),
             &cfg,
             None,
-            &ScfJk::rijk(jk_aux),
+            &ScfJk::rijk(ferric_scf::FitBasis::bundled(jk_aux).unwrap()),
             &mut ScfWarmStart::new(false),
         )
         .unwrap()

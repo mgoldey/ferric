@@ -130,8 +130,8 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let mut cfg = RhfConfig::default()
         .with_dft_grid(flat_grid())
-        .with_df_j_aux("def2-universal-jkfit".to_string())
-        .with_df_k_aux("def2-universal-jkfit".to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_density_conv(1e-8)
         .with_max_iter(300);

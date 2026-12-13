@@ -242,7 +242,13 @@ that may build K on the device), RI-J's at most `naux_J * nbf * (nbf + 1) / 2`
 four-centre K and builds no RI-K tensor. While RI-K is active `k_builder` is
 ignored with a warning: `k_builder="direct"` needs `df_k_aux=""`, and
 `"link"` needs `df_j_aux=""` as well, since RI-J replaces the four-centre
-pass LinK builds J and K in. The RI-K tensor is held
+pass LinK builds J and K in. Wherever a driver takes `df_j_aux` / `df_k_aux`, the value
+may also be a `BasisSet` object, which is then the fitting basis itself; a
+trimmed or edited fitting set built with `BasisSet.from_bse_json` runs
+through the same SCF, gradients, Hessians and checkpoints as a bundled one. A
+`BasisSet` equal to a bundled set (`BasisSet.bundled("def2-universal-jkfit")`)
+is that set, so it gives the same run as its name, and an unknown name raises
+`ValueError` before any integral is computed. The RI-K tensor is held
 as its packed
 symmetric half; `ri_k_precision="f32"` (opt-in; `scf_ri_k_precision` on
 `run_cdft` and `run_frequencies`) stores it in f32 for another factor of

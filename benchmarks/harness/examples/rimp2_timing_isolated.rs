@@ -20,8 +20,8 @@ fn main() {
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
 
     let rhf_cfg = RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::default_jk())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk())
         .with_max_iter(100)
         .with_energy_conv(1e-8)
         .with_density_conv(1e-7);

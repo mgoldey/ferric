@@ -84,8 +84,8 @@ fn ri_jk_rhf_within(
 /// The RI-JK RHF configuration of [`ri_jk_rhf_within`].
 fn ri_jk_config(request: Option<RiJPrecision>, budget_bytes: usize) -> RhfConfig {
     let mut cfg = RhfConfig::default()
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_density_conv(1e-9)
         .with_max_iter(100);
     cfg.three_index_budget_bytes = budget_bytes;
@@ -972,8 +972,8 @@ fn mpi_pair_major_a_failed_ri_j_set_up_on_one_rank_fails_every_rank() {
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let cfg = RhfConfig::default()
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_density_conv(1e-9)
         .with_max_iter(100);
     let _layout = override_pair_layout_for_test(false);
@@ -1030,8 +1030,8 @@ fn mpi_pair_major_rank_different_tiers_keep_the_scf_in_lockstep() {
         let band_bytes = (p1 - p0) * n * (n + 1) / 2 * 8;
         let bounds = SchwarzBounds::compute(op, &obs).unwrap();
         let mut cfg = RhfConfig::default()
-            .with_df_j_aux(AUX)
-            .with_df_k_aux(AUX)
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
             .with_density_conv(1e-9)
             .with_max_iter(100);
         // The short-pool test's configuration: declined on several ranks,

@@ -723,8 +723,8 @@ fn rhf(mol: &Molecule, prep: &PreparedBasis, arm: Arm) -> Run {
         .with_energy_conv(1e-3) // a loose "not still descending" bound; dP is the real gate
         .with_density_conv(1e-8)
         .with_max_iter(200)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let _s = if matches!(arm, Arm::Mixed | Arm::Truncated) {
         Seams::allow_dfj()
     } else {

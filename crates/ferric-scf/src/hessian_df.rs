@@ -128,7 +128,6 @@
 //! the exact path's first-order Fock matrices and the `G^x` accumulators
 //! (about three more `3N · nbf²` matrices), which are not charged here.
 
-use crate::df_gradient::aux_basis;
 use crate::df_j::RiJPrecision;
 use crate::df_k::metric_lindep_cut;
 use crate::hessian_df_stencil::{
@@ -468,10 +467,10 @@ pub fn rij_terms(
     d: &Array2<f64>,
     mutants: &RijMutants,
 ) -> Result<RijTerms, FerricError> {
-    let name = route.j_aux.as_deref().ok_or_else(|| {
+    let name = route.j_aux.as_ref().ok_or_else(|| {
         FerricError::General("analytic RI-J Hessian: the SCF route has no RI-J basis".into())
     })?;
-    let dfbs = aux_basis(mol, name)?;
+    let dfbs = name.prepare(mol)?;
     rij_terms_with_aux_at_precision(
         mol.atoms.len(),
         obs,
@@ -620,15 +619,10 @@ pub fn rij_first(
     c_fixed: Option<&Array1<f64>>,
 ) -> Result<RijFirst, FerricError> {
     let mutants = RijMutants::default();
-    let name = route.j_aux.as_deref().ok_or_else(|| {
+    let name = route.j_aux.as_ref().ok_or_else(|| {
         FerricError::General("analytic RI-J Hessian: the SCF route has no RI-J basis".into())
     })?;
-    let fit = Fit::new(
-        aux_basis(mol, name)?,
-        route.op,
-        route.budget_bytes,
-        &mutants,
-    )?;
+    let fit = Fit::new(name.prepare(mol)?, route.op, route.budget_bytes, &mutants)?;
     let natoms = mol.atoms.len();
     let mut source = ThreeIndexSource::build(fit.op, obs, &fit.dfbs, fit.budget)?;
     let j_f32 = route.ri_j_precision == RiJPrecision::F32;
