@@ -671,10 +671,11 @@ impl<'py> FromPyObject<'py> for AuxArg {
                 ob.get_type().name()?
             )));
         };
-        AuxBasis::parse(name).map(Self).map_err(|e| {
+        AuxBasis::parse(name).map(Self).map_err(|_| {
             crate::errors::input_err(format!(
-                "{e}; name a bundled auxiliary basis (e.g. \"def2-universal-jkfit\"), pass a \
-                 BasisSet, or pass \"exact\" for four-centre integrals"
+                "{name:?} is not a bundled auxiliary basis; name one \
+                 (e.g. \"def2-universal-jkfit\"), pass a BasisSet, or pass \"exact\" for \
+                 four-centre integrals"
             ))
         })
     }

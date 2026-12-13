@@ -10,9 +10,11 @@ Anchors:
    bit-identical to passing the name.
 2. CONTENT, NOT NAME: the full set re-read from JSON under another name fits
    to the same energy (the fit depends on the shells only).
-3. ROUTE REACHED: a trimmed set (tight functions dropped) moves the energy off
-   the full-set energy by more than noise while staying within a few mEh of
-   the exact four-centre energy (it is still a fit of the same Hamiltonian).
+3. ROUTE REACHED: a trimmed set (oxygen's g shell dropped, 113 -> 104
+   functions on water) moves the energy off the full-set energy by more than
+   noise (MEASURED +2.1e-5 Eh on water / cc-pVDZ) while staying within 1e-3
+   Eh of the exact four-centre energy (it is still a fit of the same
+   Hamiltonian).
 4. IDENTITY: a reference file saved with the trimmed set is read back by a
    call with the same set (rebuilt from the same JSON) and refused by the
    full set, by the name, and by exact J/K.
@@ -51,16 +53,16 @@ def _shell(l, exps, coefs):
     }
 
 
-def _jk_json(path, name, max_tightest=None):
+def _jk_json(path, name, lmax=None):
     """def2-universal-jkfit for H and O as BSE JSON, optionally without the
-    shells whose most diffuse exponent is above `max_tightest`."""
+    shells above angular momentum `lmax`."""
     full = ferric.BasisSet.bundled(JK)
     elements = {
         str(z): {
             "electron_shells": [
                 _shell(l, e, c)
                 for l, _pure, e, c in full.shells(z)
-                if max_tightest is None or min(e) <= max_tightest
+                if lmax is None or l <= lmax
             ]
         }
         for z in ELEMENTS
@@ -81,7 +83,7 @@ def e_named(setup):
 
 @pytest.fixture
 def trimmed(tmp_path):
-    return _jk_json(tmp_path / "trimmed.json", "jk-trimmed", max_tightest=1.0)
+    return _jk_json(tmp_path / "trimmed.json", "jk-trimmed", lmax=3)
 
 
 def test_bundled_object_is_the_name(setup, e_named):
@@ -110,9 +112,9 @@ def test_a_trimmed_set_is_the_fit_used(setup, e_named, trimmed):
     r = ferric.run_rhf(*setup, df_j_aux=trimmed, df_k_aux=trimmed)
     exact = ferric.run_rhf(*setup).energy
     # a different fit: measurably off the full set, still a fit of the
-    # same Hamiltonian (within a few mEh of the exact four-centre energy)
-    assert abs(r.energy - e_named) > 1e-7
-    assert abs(r.energy - exact) < 1e-2
+    # same Hamiltonian
+    assert abs(r.energy - e_named) > 1e-6
+    assert abs(r.energy - exact) < 1e-3
     # J and K can differ: only RI-K trimmed
     k_only = ferric.run_rhf(*setup, df_j_aux=JK, df_k_aux=trimmed).energy
     assert k_only not in (r.energy, e_named)
@@ -126,7 +128,7 @@ def test_a_reference_file_records_the_custom_set(setup, trimmed, tmp_path):
     first = ferric.run_gw(
         mol, obs, ri, method="cohsex", save_reference=path, df_j_aux=trimmed, df_k_aux=trimmed
     )
-    rebuilt = _jk_json(tmp_path / "again.json", "jk-trimmed", max_tightest=1.0)
+    rebuilt = _jk_json(tmp_path / "again.json", "jk-trimmed", lmax=3)
     again = ferric.run_gw(
         mol, obs, ri, read_reference=path, df_j_aux=rebuilt, df_k_aux=rebuilt, **kw
     )
