@@ -1158,3 +1158,23 @@ Exchange-energy error of the fit at fixed density, against exact erf / erfc K
 - Energies at fixed density, not SCF energies. A 2x smaller LR tensor alone
   does not bring C40 into a 15 GB / 13 GB-disk container: RI-J's tensor is
   the same 16.9 GB.
+
+### Trimmed long-range fitting basis in a whole SCF (`lr_aux_scf.py`)
+
+wB97X/def2-SVP, short-range exchange exact (LinK + CSB), long-range exchange
+fitted with `df_k_aux` = def2-universal-jkfit or a trimmed copy passed as a
+`BasisSet` (ferric #790); the Coulomb fit stays full. 4 threads, shared box.
+
+| LR fit basis | C4 fns | C4 dE (uEh) | C20 fns | C20 dE (uEh) | C20 wall (s) |
+|---|---|---|---|---|---|
+| full (bundled name) | 480 | 0 | 2256 | 0 | 110.5 |
+| full, rebuilt from JSON | 480 | 0.00 | 2256 | -0.00 | 107.1 |
+| exponent <= 1 | 246 | 0.17 | 1158 | 0.25 | 81.8 |
+| exponent <= 1, l <= 2 | 218 | 2.37 | 1018 | 2.79 | 78.0 |
+| exponent <= 0.6 | 182 | 9.34 | 838 | 14.00 | 79.1 |
+
+Every run took 10 iterations. The SCF energy error equals the fixed-density
+error (variational fit). Going from 14 to 62 atoms the exponent<=1 error moves
+0.17 -> 0.25 uEh, far less than the atom count, so the error per atom falls.
+Halving the LR basis cuts the whole C20 SCF by ~26% (110 -> 82 s); the
+remaining time is the exact SR exchange, the Coulomb fit and the XC grid.
