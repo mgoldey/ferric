@@ -44,10 +44,10 @@ def _mol():
     return ferric.Molecule.from_xyz_string(WATER, charge=0, multiplicity=1)
 
 
-def _shell(l, exps, coefs):
+def _shell(ang, exps, coefs):
     return {
         "function_type": "gto_spherical",
-        "angular_momentum": [l],
+        "angular_momentum": [ang],
         "exponents": [repr(float(e)) for e in exps],
         "coefficients": [[repr(float(c)) for c in coefs]],
     }
@@ -60,9 +60,9 @@ def _jk_json(path, name, lmax=None):
     elements = {
         str(z): {
             "electron_shells": [
-                _shell(l, e, c)
-                for l, _pure, e, c in full.shells(z)
-                if lmax is None or l <= lmax
+                _shell(ang, e, c)
+                for ang, _pure, e, c in full.shells(z)
+                if lmax is None or ang <= lmax
             ]
         }
         for z in ELEMENTS
@@ -126,7 +126,13 @@ def test_a_reference_file_records_the_custom_set(setup, trimmed, tmp_path):
     path = str(tmp_path / "custom.ref")
     kw = {"method": "cohsex", "read_reference_other_build": True}
     first = ferric.run_gw(
-        mol, obs, ri, method="cohsex", save_reference=path, df_j_aux=trimmed, df_k_aux=trimmed
+        mol,
+        obs,
+        ri,
+        method="cohsex",
+        save_reference=path,
+        df_j_aux=trimmed,
+        df_k_aux=trimmed,
     )
     rebuilt = _jk_json(tmp_path / "again.json", "jk-trimmed", lmax=3)
     again = ferric.run_gw(
