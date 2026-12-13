@@ -90,7 +90,7 @@ fn ks(symmetry: bool) -> RhfConfig {
 }
 
 fn exact_j(mut c: RhfConfig) -> RhfConfig {
-    c.df_j_aux = Some(String::new());
+    c.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
     c
 }
 

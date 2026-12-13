@@ -834,7 +834,7 @@ fn pbe_config() -> RhfConfig {
         .with_xc("pbe")
         // Exact J, as the reference (an empty name is the explicit opt-out of
         // the RI-J auto-default in rhf.rs `resolve_aux`).
-        .with_df_j_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
         // KS densities floor above 1e-10 on the grid (KS-DFT row uses 1e-8).
         .with_density_conv(1e-10)
         // The references are PySCF on the flat (75,110) grid (gen_gw.py),
@@ -1492,8 +1492,8 @@ fn uks_pbe_config(grid: &AtomicGridConfig) -> RhfConfig {
         // density fitting"; solve_uhf's build_df_jk filters it to None). The
         // CLI's default for `gw` + `[rpa] xc` is RI-J/RI-K with the JK aux —
         // that choice is the fitting error, not what this row measures.
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         // The references are PySCF on a flat grid ([`uks_grid`]), not the
         // pruned KS default AtomicGridConfig::production().
         .with_dft_grid(grid.clone())

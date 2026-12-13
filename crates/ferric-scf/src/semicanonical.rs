@@ -276,7 +276,7 @@ pub fn semicanonicalize(
             ctx,
             mol,
             prep,
-            None,
+            &crate::FitBasis::default_jk(),
             k_mix.omega,
             ooc_budget,
             crate::df_k::RiKPrecision::F64,

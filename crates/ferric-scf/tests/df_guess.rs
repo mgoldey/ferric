@@ -287,8 +287,8 @@ fn water_ccpvdz_fitted(
     let mut base = RhfConfig::default()
         .with_energy_conv(1e-10)
         .with_density_conv(1e-9);
-    base.df_j_aux = j_aux.map(str::to_string);
-    base.df_k_aux = k_aux.map(str::to_string);
+    base.df_j_aux = j_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
+    base.df_k_aux = k_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
     (mol, prep, bounds, base)
 }
 

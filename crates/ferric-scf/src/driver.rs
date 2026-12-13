@@ -335,12 +335,10 @@ fn rsh_exchange<'a>(
     omega: f64,
     ooc_budget: usize,
 ) -> Result<RshExchangeParts<'a>, FerricError> {
-    // RSH exchange is density-fitted ONLY: there is no conventional
-    // four-centre erf/erfc exchange path. The explicit opt-out
-    // `df_k_aux = Some("")` (see `solve_rhf`) cannot be honoured here, and
-    // passing it on would fail inside `basis::bundled("")` with an
-    // unrelated-looking basis error. Refuse it by name instead.
-    if config.df_k_aux.as_deref() == Some("") {
+    // RSH exchange is density-fitted ONLY (at least its long-range half):
+    // there is no conventional four-centre erf exchange path, so the explicit
+    // opt-out `df_k_aux = AuxBasis::Off` cannot be honoured. Refuse it by name.
+    let Some(aux) = crate::fock_assembly::rsh_pair_aux(config.df_k_aux.as_ref()) else {
         return Err(FerricError::General(format!(
             "density-fitted exchange cannot be turned off for a \
              range-separated functional (omega = {}): ferric builds RSH \
@@ -348,17 +346,11 @@ fn rsh_exchange<'a>(
              basis; df_j_aux may still be turned off.",
             omega
         )));
-    }
+    };
     let precision = crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis());
     let parts = if config.rsh_sr_exchange == crate::fock_assembly::RshSrExchange::Link {
         let lr = crate::fock_assembly::build_rsh_lr_dfk(
-            ctx,
-            mol,
-            prep,
-            config.df_k_aux.as_deref(),
-            omega,
-            ooc_budget,
-            precision,
+            ctx, mol, prep, &aux, omega, ooc_budget, precision,
         )?;
         // CSAM's estimate is not defined for a short-range kernel; the
         // paper (Thompson & Ochsenfeld 2017) recommends CSB there, which is
@@ -378,13 +370,7 @@ fn rsh_exchange<'a>(
     } else {
         let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
             crate::fock_assembly::build_rsh_dfk_pair(
-                ctx,
-                mol,
-                prep,
-                config.df_k_aux.as_deref(),
-                omega,
-                ooc_budget,
-                precision,
+                ctx, mol, prep, &aux, omega, ooc_budget, precision,
             )
         })?;
         (Some(RefCell::new(sr)), Some(RefCell::new(lr)), None)
@@ -611,8 +597,8 @@ pub(crate) fn build_df_fitters<'a>(
             mol,
             op,
             prep,
-            jk_route.j_aux.as_deref(),
-            jk_route.k_aux.as_deref(),
+            jk_route.j_aux.as_ref(),
+            jk_route.k_aux.as_ref(),
             env.ooc_budget,
             config.integral_thresh,
             config.resolved_ri_j_precision(
@@ -2090,8 +2076,8 @@ mod fock_eigensolver_tests {
                    H -0.6276 0.6276 -0.6276\nH 0.6276 -0.6276 -0.6276\n";
         let cfg = RhfConfig {
             xc: Some("B3LYP".into()),
-            df_j_aux: Some("def2-universal-jkfit".into()),
-            df_k_aux: Some("def2-universal-jkfit".into()),
+            df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
             energy_conv: 1e-10,
             density_conv: 1e-8,
             ..Default::default()
@@ -2118,8 +2104,8 @@ mod fock_eigensolver_tests {
             }
         }
         let cfg = RhfConfig {
-            df_j_aux: Some("def2-universal-jkfit".into()),
-            df_k_aux: Some("def2-universal-jkfit".into()),
+            df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
             // f64: f32 storage rounds symmetry-equivalent integrals (equal to
             // ~1e-15) to different f32 neighbours and splits this e1g block by
             // 9.5e-9 (measured), which is not what this eigensolver test probes.

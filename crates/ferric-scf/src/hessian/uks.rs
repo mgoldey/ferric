@@ -37,6 +37,7 @@ use super::ks::{
 use super::uhf_df::{open_shell_two_electron, OpenShellDensities};
 use super::*;
 use crate::ks_fixed_grid::{FixedGridKs, GridMode, PolarizedKs, XcGeometry, XcMutants};
+use crate::options::AuxBasis;
 use ferric_dft::libxc::xc_def_from_name;
 
 /// Typed refusals for everything outside UKS LDA/GGA (pure or global hybrid)
@@ -161,16 +162,13 @@ pub fn uks_moving_grid_hessian_check(
     grid.check_response_table(2 * prep.nbasis())?;
     // `solve_uhf` fits J (K) only over a NAMED auxiliary basis: unset means
     // exact (unlike the closed-shell KS SCF, which defaults to RI-J).
-    let resolve = |requested: &Option<String>| match requested.as_deref() {
-        None | Some("") => Some(String::new()),
-        Some(n) => Some(n.to_string()),
-    };
+    let resolve = |requested: &Option<AuxBasis>| Some(requested.clone().unwrap_or(AuxBasis::Off));
     let exx = grid.exact_exchange();
     let hf = RhfConfig {
         xc: None,
         df_j_aux: resolve(&config.df_j_aux),
         df_k_aux: if exx == 0.0 {
-            Some(String::new())
+            Some(AuxBasis::Off)
         } else {
             resolve(&config.df_k_aux)
         },

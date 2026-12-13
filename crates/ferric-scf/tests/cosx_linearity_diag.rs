@@ -118,8 +118,8 @@ fn cosx_k_second_difference_per_mask_variant() {
     let ctx = ParallelContext::default();
     let aux = "def2-universal-jkfit".to_string();
     let mut cfg = RhfConfig::default().with_density_conv(1e-8);
-    cfg.df_j_aux = Some(aux.clone());
-    cfg.df_k_aux = Some(aux);
+    cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::parse(&aux.clone()).unwrap());
+    cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::parse(&aux).unwrap());
     let res = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).expect("rhf");
     assert!(res.converged, "reference RHF did not converge");
     let d0 = res.density_total.clone();

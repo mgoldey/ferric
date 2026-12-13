@@ -125,8 +125,8 @@ fn water() -> Molecule {
 fn hessian_config(xc: &str, j: Option<&str>, k: Option<&str>) -> RhfConfig {
     RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux(j.unwrap_or(""))
-        .with_df_k_aux(k.unwrap_or(""))
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(j.unwrap_or_default()).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(k.unwrap_or_default()).unwrap())
         .with_dft_grid(grid_cfg())
 }
 
@@ -694,7 +694,10 @@ fn production_ri_jk_scf_result_gives_the_same_hessian() {
         .df_jk
         .as_ref()
         .expect("the hybrid SCF should have fitted");
-    assert_eq!(route.k_aux.as_deref(), Some(AUX));
+    assert_eq!(
+        route.k_aux.as_ref().map(ferric_scf::FitBasis::label),
+        Some(AUX)
+    );
     let run = |c: &RhfConfig| {
         rks_fixed_grid_hessian(
             &ctx,
@@ -713,9 +716,11 @@ fn production_ri_jk_scf_result_gives_the_same_hessian() {
     assert!(diff < 5e-10, "{diff:.3e}");
 
     // A configuration stating exact K for a fitted-K SCF.
-    let err = run(&cfg.clone().with_df_k_aux(String::new()))
-        .unwrap_err()
-        .to_string();
+    let err = run(&cfg
+        .clone()
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off))
+    .unwrap_err()
+    .to_string();
     assert!(
         err.contains("fitted K over") && err.contains("df_k_aux"),
         "{err}"

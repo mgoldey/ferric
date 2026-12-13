@@ -41,11 +41,11 @@ pub fn pool() -> rayon::ThreadPool {
 fn rhf_cfg(cosx: CosxConfig, cosx_k: bool) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_cosx(cosx)
-        .with_df_j_aux(JK.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JK).unwrap())
         .with_df_k_aux(if cosx_k {
-            String::new()
+            ferric_scf::options::AuxBasis::Off
         } else {
-            JK.to_string()
+            ferric_scf::options::AuxBasis::parse(JK).unwrap()
         })
         .with_energy_conv(1e-9)
         .with_density_conv(1e-8);

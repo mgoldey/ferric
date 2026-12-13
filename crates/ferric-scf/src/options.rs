@@ -217,50 +217,48 @@ pub fn ks_jk_fit_defaults<T: Clone>(
 }
 
 /// A density-fitting auxiliary basis choice for [`RhfConfig::df_j_aux`] /
-/// [`RhfConfig::df_k_aux`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// [`RhfConfig::df_k_aux`] (`None` there is the solver's default).
+#[derive(Debug, Clone, PartialEq)]
 pub enum AuxBasis {
-    /// Explicitly no density fitting (exact four-centre J or K). Lowers to
-    /// the `Some("")` sentinel `RhfConfig` uses for an explicit opt-out.
+    /// Explicitly no density fitting (exact four-centre J or K).
     Off,
-    /// A named auxiliary basis (trimmed; validated later by `basis::bundled`).
-    /// Build it with [`AuxBasis::named`] or [`AuxBasis::parse`], which
-    /// normalise the spelling; the variant is public for pattern matching.
-    Named(String),
+    /// Fit on this basis: a bundled set ([`AuxBasis::parse`]) or one the
+    /// caller built ([`FitBasis::new`](crate::FitBasis::new)).
+    Fit(crate::FitBasis),
 }
 
 impl AuxBasis {
     /// Parse a user spelling: any of
     /// [`DF_AUX_OFF_SPELLINGS`](crate::rhf::DF_AUX_OFF_SPELLINGS)
-    /// (case-insensitive, trimmed) is [`AuxBasis::Off`], anything else a
-    /// basis name (see [`normalize_df_aux`](crate::rhf::normalize_df_aux)).
-    pub fn parse(value: &str) -> Self {
+    /// (case-insensitive, trimmed) is [`AuxBasis::Off`], anything else the
+    /// bundled set of that name (trimmed; an unknown name is an error here,
+    /// not at the first fit).
+    pub fn parse(value: &str) -> Result<Self, FerricError> {
         let name = crate::rhf::normalize_df_aux(value);
         if name.is_empty() {
-            Self::Off
+            Ok(Self::Off)
         } else {
-            Self::Named(name)
+            crate::FitBasis::bundled(&name).map(Self::Fit)
         }
-    }
-
-    /// A basis named by a frontend (a default, not user input), through the
-    /// same trim / opt-out normalisation as [`AuxBasis::parse`], so a name
-    /// cannot reach [`AuxBasis::Named`] untrimmed or as an opt-out spelling.
-    pub fn named(name: &str) -> Self {
-        Self::parse(name)
     }
 
     /// [`DEFAULT_JK_AUX`], the auxiliary basis the Kohn-Sham entry points
     /// fit with when the caller names none.
     pub fn default_jk() -> Self {
-        Self::named(DEFAULT_JK_AUX)
+        Self::Fit(crate::FitBasis::default_jk())
     }
 
-    /// The `RhfConfig` string form (`""` for [`AuxBasis::Off`]).
-    fn into_config_string(self) -> String {
+    /// The fit's [`label`](crate::FitBasis::label), `""` for [`AuxBasis::Off`]
+    /// (the spelling the config's string form used for an opt-out).
+    pub fn label(&self) -> &str {
+        self.fit().map_or("", crate::FitBasis::label)
+    }
+
+    /// The basis fitted on, `None` for [`AuxBasis::Off`].
+    pub fn fit(&self) -> Option<&crate::FitBasis> {
         match self {
-            Self::Off => String::new(),
-            Self::Named(name) => name,
+            Self::Off => None,
+            Self::Fit(f) => Some(f),
         }
     }
 }
@@ -515,10 +513,10 @@ impl ScfOptions {
             c.cosx = v;
         }
         if let Some(v) = df_j_aux {
-            c.df_j_aux = Some(v.into_config_string());
+            c.df_j_aux = Some(v);
         }
         if let Some(v) = df_k_aux {
-            c.df_k_aux = Some(v.into_config_string());
+            c.df_k_aux = Some(v);
         }
         if ri_j_precision.is_some() {
             c.ri_j_precision = ri_j_precision;
@@ -744,8 +742,12 @@ mod tests {
             integral_thresh: k.integral_thresh.unwrap_or(1e-12),
             k_builder: kb(k.k_builder),
             cosx: k.cosx.unwrap(),
-            df_j_aux: k.df_j_aux.map(crate::rhf::normalize_df_aux),
-            df_k_aux: k.df_k_aux.map(crate::rhf::normalize_df_aux),
+            df_j_aux: k
+                .df_j_aux
+                .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
+            df_k_aux: k
+                .df_k_aux
+                .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
             ri_j_precision: k.ri_j_precision,
             ri_k_precision: k.ri_k_precision,
             level_shift: k.level_shift.unwrap_or(0.0),
@@ -784,8 +786,12 @@ mod tests {
             integral_thresh: k.integral_thresh.unwrap_or(1e-12),
             k_builder: kb(k.k_builder),
             cosx: k.cosx.unwrap(),
-            df_j_aux: k.df_j_aux.map(crate::rhf::normalize_df_aux),
-            df_k_aux: k.df_k_aux.map(crate::rhf::normalize_df_aux),
+            df_j_aux: k
+                .df_j_aux
+                .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
+            df_k_aux: k
+                .df_k_aux
+                .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
             ri_j_precision: k.ri_j_precision,
             ri_k_precision: k.ri_k_precision,
             level_shift: k.level_shift.unwrap_or(0.0),
@@ -813,8 +819,12 @@ mod tests {
             diis_size: k.diis_size.unwrap_or(8),
             integral_thresh: k.integral_thresh.unwrap_or(1e-12),
             k_builder: kb(k.k_builder),
-            df_j_aux: k.df_j_aux.map(crate::rhf::normalize_df_aux),
-            df_k_aux: k.df_k_aux.map(crate::rhf::normalize_df_aux),
+            df_j_aux: k
+                .df_j_aux
+                .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
+            df_k_aux: k
+                .df_k_aux
+                .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
             ri_j_precision: k.ri_j_precision,
             ri_k_precision: k.ri_k_precision,
             level_shift: k.level_shift.unwrap_or(0.0),
@@ -874,8 +884,8 @@ mod tests {
             } else {
                 CosxConfig::default()
             }),
-            df_j_aux: k.df_j_aux,
-            df_k_aux: k.df_k_aux,
+            df_j_aux: k.df_j_aux.map(|a| AuxBasis::parse(a).unwrap()),
+            df_k_aux: k.df_k_aux.map(|a| AuxBasis::parse(a).unwrap()),
             ri_j_precision: k.ri_j_precision,
             ri_k_precision: k.ri_k_precision,
             level_shift: k.level_shift,
@@ -1172,11 +1182,8 @@ mod tests {
         }
     }
 
-    fn old_resolve_df_aux(requested: Option<&str>, default_aux: &str) -> Option<String> {
-        match requested {
-            None => Some(default_aux.to_string()),
-            Some(v) => Some(crate::rhf::normalize_df_aux(v)),
-        }
+    fn old_resolve_df_aux(requested: Option<&str>, default_aux: &str) -> Option<AuxBasis> {
+        Some(AuxBasis::parse(requested.unwrap_or(default_aux)).unwrap())
     }
 
     /// `run_dft` before the lowering. `k.cosx` is what `resolve_cosx_kwargs`
@@ -1327,10 +1334,16 @@ mod tests {
             let c = new_run_open_ks(k.clone(), "PBE0", sad);
             assert_eq!(c.k_builder, Some(KBuilderKind::Cosx));
             assert_eq!(c.df_k_aux, None);
-            assert_eq!(c.df_j_aux.as_deref(), Some(DEFAULT_JK_AUX));
+            assert_eq!(
+                c.df_j_aux.as_ref().map(crate::options::AuxBasis::label),
+                Some(DEFAULT_JK_AUX)
+            );
             // The old construction kept the RI-K default (the bug).
             let old = old_run_open_ks(k.clone(), "PBE0", sad);
-            assert_eq!(old.df_k_aux.as_deref(), Some(DEFAULT_JK_AUX));
+            assert_eq!(
+                old.df_k_aux.as_ref().map(crate::options::AuxBasis::label),
+                Some(DEFAULT_JK_AUX)
+            );
         }
         // An explicit df_k_aux still wins (and stays the SCF's conflict).
         let k = Kw {
@@ -1338,7 +1351,10 @@ mod tests {
             ..k
         };
         assert_eq!(
-            new_run_open_ks(k, "PBE0", true).df_k_aux.as_deref(),
+            new_run_open_ks(k, "PBE0", true)
+                .df_k_aux
+                .as_ref()
+                .map(crate::options::AuxBasis::label),
             Some(DEFAULT_JK_AUX)
         );
         // Without COSX the RI-K default is unchanged.
@@ -1348,7 +1364,11 @@ mod tests {
                 ..Kw::default()
             };
             let c = new_run_open_ks(k, "PBE0", true);
-            assert_eq!(c.df_k_aux.as_deref(), Some(DEFAULT_JK_AUX), "{kb:?}");
+            assert_eq!(
+                c.df_k_aux.as_ref().map(crate::options::AuxBasis::label),
+                Some(DEFAULT_JK_AUX),
+                "{kb:?}"
+            );
         }
     }
 
@@ -1397,7 +1417,10 @@ mod tests {
         check_ks(&k, "cosx defaults");
         let c = new_run_dft(k);
         assert_eq!(c.df_k_aux, None);
-        assert_eq!(c.df_j_aux.as_deref(), Some(DEFAULT_JK_AUX));
+        assert_eq!(
+            c.df_j_aux.as_ref().map(crate::options::AuxBasis::label),
+            Some(DEFAULT_JK_AUX)
+        );
     }
 
     #[test]
@@ -1602,15 +1625,15 @@ mod tests {
 
     #[test]
     fn rijcosx_rule_drops_only_the_ri_k_default() {
-        let named = |s: &str| Some(AuxBasis::named(s));
+        let named = |s: &str| Some(AuxBasis::parse(s).unwrap());
         let d = named(DEFAULT_JK_AUX);
         assert_eq!(
             df_k_aux_or_default(Some(KBuilderKind::Cosx), None, d.clone()),
             None
         );
         assert_eq!(
-            df_k_aux_or_default(Some(KBuilderKind::Cosx), named("x"), d.clone()),
-            named("x")
+            df_k_aux_or_default(Some(KBuilderKind::Cosx), named("cc-pvtz-jkfit"), d.clone()),
+            named("cc-pvtz-jkfit")
         );
         assert_eq!(
             df_k_aux_or_default(Some(KBuilderKind::Cosx), Some(AuxBasis::Off), d.clone()),
@@ -1623,22 +1646,16 @@ mod tests {
     }
 
     #[test]
-    fn aux_basis_parse_maps_opt_outs_to_off() {
+    fn aux_basis_parse_maps_opt_outs_to_off_and_names_to_bundled_sets() {
         for s in ["", "  ", "none", "OFF", " Exact ", "conventional"] {
-            assert_eq!(AuxBasis::parse(s), AuxBasis::Off, "{s:?}");
+            assert_eq!(AuxBasis::parse(s).unwrap(), AuxBasis::Off, "{s:?}");
         }
-        assert_eq!(
-            AuxBasis::parse(" def2-universal-jkfit "),
-            AuxBasis::Named("def2-universal-jkfit".into())
-        );
-        // `named` normalises exactly as `parse` does.
-        for s in [" def2-svp-jkfit ", "EXACT", "", DEFAULT_JK_AUX] {
-            assert_eq!(AuxBasis::named(s), AuxBasis::parse(s), "{s:?}");
-        }
-        assert_eq!(
-            AuxBasis::default_jk(),
-            AuxBasis::Named(DEFAULT_JK_AUX.into())
-        );
+        let jk = AuxBasis::parse(" def2-universal-jkfit ").unwrap();
+        assert_eq!(jk.label(), "def2-universal-jkfit");
+        assert_eq!(jk, AuxBasis::default_jk());
+        assert_eq!(AuxBasis::Off.label(), "");
+        // An unknown name fails here, not at the first fit.
+        assert!(AuxBasis::parse("no-such-fit").is_err());
     }
 
     #[test]
@@ -1967,8 +1984,12 @@ mod tests {
                 diis_size: c.diis_size.unwrap_or(defaults.diis_size),
                 integral_thresh: c.integral_thresh.unwrap_or(defaults.integral_thresh),
                 k_builder: c.k_builder,
-                df_j_aux: c.df_j_aux.map(crate::rhf::normalize_df_aux),
-                df_k_aux: c.df_k_aux.map(crate::rhf::normalize_df_aux),
+                df_j_aux: c
+                    .df_j_aux
+                    .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
+                df_k_aux: c
+                    .df_k_aux
+                    .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
                 ri_j_precision: c.ri_j_precision,
                 ri_k_precision: c.ri_k_precision,
                 level_shift: c.level_shift.unwrap_or(defaults.level_shift),
@@ -1987,8 +2008,12 @@ mod tests {
                 diis_size: c.diis_size,
                 integral_thresh: c.integral_thresh,
                 k_builder: c.k_builder,
-                df_j_aux: c.df_j_aux.map(AuxBasis::parse),
-                df_k_aux: c.df_k_aux.map(AuxBasis::parse),
+                df_j_aux: c
+                    .df_j_aux
+                    .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
+                df_k_aux: c
+                    .df_k_aux
+                    .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
                 ri_j_precision: c.ri_j_precision,
                 ri_k_precision: c.ri_k_precision,
                 mom_after_iter: c.mom_after_iter,

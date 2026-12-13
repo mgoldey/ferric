@@ -842,7 +842,7 @@ pub(crate) fn run_rimp2_exact(
         local: None,
         scf_jk: jk.mode.as_str().to_string(),
         jk_label: jk.label(rhf_config.k_builder),
-        jk_auxbasis: jk.aux,
+        jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
         precision_rec: r.precision,
         scf_precision_rec: r.scf_precision,
         certificate_data: r.certificate,
@@ -926,9 +926,9 @@ pub(crate) fn ks_jkfit_config(
     ri_j_precision: Option<ferric_scf::df_j::RiJPrecision>,
 ) -> RhfConfig {
     cfg.xc = Some(xc.to_string());
-    cfg.df_j_aux = Some("def2-universal-jkfit".to_string());
+    cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::default_jk());
     cfg.ri_j_precision = ri_j_precision;
-    cfg.df_k_aux = Some("def2-universal-jkfit".to_string());
+    cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::default_jk());
     cfg
 }
 
@@ -1246,7 +1246,7 @@ pub(crate) fn run_rimp2_local(
         local: Some(d.unbind()),
         scf_jk: jk.mode.as_str().to_string(),
         jk_label: jk.label(rhf_config.k_builder),
-        jk_auxbasis: jk.aux.clone(),
+        jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
         // The local model's energy is its own CPU f64 kernel, not
         // `rimp2-energy`: nothing in it can run mixed.
         precision_rec: ferric_core::gpu::provenance::PrecisionRecord::f64(),
@@ -2142,7 +2142,7 @@ pub(crate) fn run_oo_rimp2(
         grad_norm: r.grad_norm,
         scf_jk: jk.mode.as_str().to_string(),
         jk_label: jk.label(rhf_config.k_builder),
-        jk_auxbasis: jk.aux,
+        jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
         certificate_data,
         gradient_data,
     })
@@ -2447,7 +2447,7 @@ pub(crate) fn run_laplace_mp2(
         e_ss: r.e_ss,
         scf_jk: jk.mode.as_str().to_string(),
         jk_label: jk.label(rhf_config.k_builder),
-        jk_auxbasis: jk.aux,
+        jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
         certificate_data,
     })
 }
@@ -2651,7 +2651,7 @@ pub(crate) fn run_laplace_sos_mp2(
         },
         scf_jk: jk.mode.as_str().to_string(),
         jk_label: jk.label(rhf_config.k_builder),
-        jk_auxbasis: jk.aux,
+        jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
         certificate_data,
     })
 }
@@ -2804,7 +2804,7 @@ pub(crate) fn run_attenuated_rimp2(
         e_ss: r.spin_components.e_ss,
         scf_jk: jk.mode.as_str().to_string(),
         jk_label: jk.label(rhf_config.k_builder),
-        jk_auxbasis: jk.aux,
+        jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
         certificate_data,
     })
 }
@@ -2922,7 +2922,7 @@ pub(crate) fn run_terfc_rimp2(
         local: None,
         scf_jk: jk.mode.as_str().to_string(),
         jk_label: jk.label(rhf_config.k_builder),
-        jk_auxbasis: jk.aux,
+        jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
         precision_rec: mp2.precision,
         scf_precision_rec: rhf.precision.clone(),
         certificate_data,
@@ -2983,7 +2983,7 @@ impl PyScsMp2Result {
             e_ss: r.e_ss,
             scf_jk: jk.mode.as_str().to_string(),
             jk_label: jk.label(k_builder),
-            jk_auxbasis: jk.aux,
+            jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
             certificate_data,
         }
     }
@@ -3432,7 +3432,7 @@ pub(crate) fn run_mp2_v(
         n_nlc_points: r.n_nlc_points,
         scf_jk: jk.mode.as_str().to_string(),
         jk_label: jk.label(rhf_config.k_builder),
-        jk_auxbasis: jk.aux,
+        jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
         certificate_data,
     })
 }
@@ -3473,8 +3473,8 @@ pub(crate) fn run_mp2_v_scan(
     c: Option<f64>,
     frozen_core: Option<FrozenCoreArg>,
     nlc_grid: Option<(usize, usize)>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     include_coulomb_mp2: bool,
@@ -3505,9 +3505,9 @@ pub(crate) fn run_mp2_v_scan(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
-    rcfg.df_j_aux = resolve_df_aux(df_j_aux, "def2-universal-jkfit");
+    rcfg.df_j_aux = crate::resolve_df_aux(df_j_aux);
     rcfg.ri_j_precision = ri_j_precision;
-    rcfg.df_k_aux = resolve_df_aux(df_k_aux, "def2-universal-jkfit");
+    rcfg.df_k_aux = crate::resolve_df_aux(df_k_aux);
     let df_guess = crate::scf::reference_plan("run_mp2_v_scan", scf_df_guess, &rcfg, sys.mol())?;
     let rhf = sys
         .solve_rhf_reference(&rcfg, &df_guess)
@@ -3592,8 +3592,8 @@ pub(crate) fn run_vv10_variants(
     b: f64,
     c: f64,
     nlc_grid: Option<(usize, usize)>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
@@ -3610,9 +3610,9 @@ pub(crate) fn run_vv10_variants(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
     )?;
-    rcfg.df_j_aux = resolve_df_aux(df_j_aux, "def2-universal-jkfit");
+    rcfg.df_j_aux = crate::resolve_df_aux(df_j_aux);
     rcfg.ri_j_precision = parse_ri_j_precision(scf_ri_j_precision)?;
-    rcfg.df_k_aux = resolve_df_aux(df_k_aux, "def2-universal-jkfit");
+    rcfg.df_k_aux = crate::resolve_df_aux(df_k_aux);
     let df_guess = crate::scf::reference_plan("run_vv10_variants", scf_df_guess, &rcfg, sys.mol())?;
     let rhf = sys
         .solve_rhf_reference(&rcfg, &df_guess)

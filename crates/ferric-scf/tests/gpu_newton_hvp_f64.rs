@@ -132,8 +132,8 @@ fn newton_hvp_fitted_jk_runs_f64_under_mixed_settings() {
     let cfg = RhfConfig::default()
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_ri_j_precision(RiJPrecision::F64);
     let res = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
     assert!(res.converged);
@@ -222,8 +222,8 @@ fn open_shell_newton_hvp_fitted_jk_runs_f64_under_mixed_settings() {
     let cfg = RhfConfig::default()
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_ri_j_precision(RiJPrecision::F64);
     let res = ferric_scf::uhf::solve_uhf(&ctx, &mol, &prep, &bounds, &cfg).unwrap();
     assert!(res.converged);

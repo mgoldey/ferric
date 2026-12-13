@@ -97,8 +97,10 @@ fn run_tol(
         .with_energy_conv(energy_conv)
         .with_density_conv(density_conv)
         .with_max_iter(200);
-    cfg.df_j_aux = aux.clone();
-    cfg.df_k_aux = aux;
+    cfg.df_j_aux = aux
+        .clone()
+        .map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
+    cfg.df_k_aux = aux.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
     match mode {
         Mode::Diis => {}
         Mode::Newton => cfg.newton_trigger = 1e-2,

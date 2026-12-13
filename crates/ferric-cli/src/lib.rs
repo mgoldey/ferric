@@ -676,7 +676,7 @@ struct ScfConfigInputs<'a> {
 /// error. Most were already validated by `load_config`; an error here still
 /// fails the run rather than dropping the key.
 fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig, CliError> {
-    use ferric_scf::options::{df_k_aux_or_default, AuxBasis, Guess, ScfOptions, TrahTrigger};
+    use ferric_scf::options::{df_k_aux_or_default, Guess, ScfOptions, TrahTrigger};
     let ScfConfigInputs {
         input_path,
         task,
@@ -762,7 +762,11 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     // A written key goes through the shared spelling parser
     // ("exact"/"none"/"off"/... mean no density fitting, as in the Python
     // bindings); the kind default is already an `AuxBasis`.
-    let df_j_aux = s.df_j_aux.as_deref().map(AuxBasis::parse).or(df_j_default);
+    let (df_j_written, df_k_written) = s
+        .df_aux_resolved()
+        .map_err(|e| format!("{input_path}: [scf] {e}"))
+        .map_err(CliError::msg)?;
+    let df_j_aux = df_j_written.or(df_j_default);
     // `[scf] k_builder` (`ScfCfg::k_builder_kind`), the last fallible step
     // here: an unknown spelling was the solver's refusal, after everything
     // else. Named with the file, in the form of the load-time errors.
@@ -773,11 +777,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     // RIJCOSX: `k_builder = "cosx"` replaces RI-K, so the RI-K default is not
     // applied under it (the shared rule; an explicit `df_k_aux` next to COSX
     // is refused by the SCF as a conflict).
-    let df_k_aux = df_k_aux_or_default(
-        k_builder,
-        s.df_k_aux.as_deref().map(AuxBasis::parse),
-        df_k_default,
-    );
+    let df_k_aux = df_k_aux_or_default(k_builder, df_k_written, df_k_default);
     let options = ScfOptions {
         max_iter: Some(s.max_iter),
         energy_conv: Some(s.energy_conv),
@@ -1363,8 +1363,8 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
                 "max_iter": cfg.scf.max_iter,
                 "energy_conv": cfg.scf.energy_conv,
                 "density_conv": cfg.scf.density_conv,
-                "df_j_aux": rhf_config.df_j_aux,
-                "df_k_aux": rhf_config.df_k_aux,
+                "df_j_aux": rhf_config.df_j_aux.as_ref().map(ferric_scf::options::AuxBasis::label),
+                "df_k_aux": rhf_config.df_k_aux.as_ref().map(ferric_scf::options::AuxBasis::label),
                 // As requested (`null` = default), the precision that
                 // resolves to and why (`explicit`, `geometry-task default`,
                 // ...); the run's `ri_j_tensor` note records the precision
@@ -2587,15 +2587,19 @@ fn log_jk_path(scf: &RhfConfig, open_shell: bool) {
         eprintln!(
             "[ferric] SCF J/K: {}",
             config::describe_jk_path(
-                scf.df_j_aux.as_deref(),
-                scf.df_k_aux.as_deref(),
+                scf.df_j_aux
+                    .as_ref()
+                    .map(ferric_scf::options::AuxBasis::label),
+                scf.df_k_aux
+                    .as_ref()
+                    .map(ferric_scf::options::AuxBasis::label),
                 exchange.k_consumed()
             )
         );
         return;
     };
     let (exchange_used, rsh) = (route.k_consumed, route.omega > 0.0);
-    let df_j = route.j_aux.as_deref();
+    let df_j = route.j_aux.as_ref().map(ferric_scf::FitBasis::label);
     if scf.k_builder == Some(ferric_scf::options::KBuilderKind::Cosx) && exchange_used && !rsh {
         let j = df_j.filter(|s| !s.is_empty()).map_or_else(
             || "exact J (four-centre)".to_string(),
@@ -2628,8 +2632,9 @@ fn log_jk_path(scf: &RhfConfig, open_shell: bool) {
     }
     let df_k = route
         .k_aux
-        .as_deref()
-        .or(route.rsh_pair.as_ref().map(|(a, _)| a.as_str()));
+        .as_ref()
+        .map(ferric_scf::FitBasis::label)
+        .or(route.rsh_pair.as_ref().map(|(a, _)| a.label()));
     eprintln!(
         "[ferric] SCF J/K: {}",
         config::describe_jk_path(df_j, df_k, exchange_used)
@@ -8355,7 +8360,9 @@ fn rimp2_gradient_scf_jk(
     let route = ferric_scf::scf_jk::effective_jk(rhf_config);
     let jk = match (route.mode, route.j_aux) {
         ("exact", _) => ferric_scf::scf_jk::ScfJk::exact(),
-        ("rijk", Some(aux)) => ferric_scf::scf_jk::ScfJk::rijk(aux),
+        ("rijk", Some(aux)) => ferric_scf::scf_jk::ScfJk::rijk(
+            ferric_scf::FitBasis::bundled(&aux).map_err(|e| e.to_string())?,
+        ),
         (other, _) => {
             return Err(format!(
                 "method.kind = \"{kind}\", task = \"optimize\" or \"frequencies\" differentiates a \
@@ -10107,8 +10114,8 @@ mod scf_config_lowering_tests {
     /// The inputs `run` computes before the literal, computed the same way.
     struct Pre {
         xc: Option<String>,
-        df_j_default: Option<String>,
-        df_k_default: Option<String>,
+        df_j_default: Option<ferric_scf::options::AuxBasis>,
+        df_k_default: Option<ferric_scf::options::AuxBasis>,
         grid_prune: Option<ferric_dft::prune::PruneScheme>,
         screening_kind: ferric_scf::screening::ScreeningKind,
         budget_bytes: Option<usize>,
@@ -10126,16 +10133,8 @@ mod scf_config_lowering_tests {
                 ferric_scf::screening::ScreeningKind::parse_config_str(s)
             })
             .ok()?;
-        // The defaults `run` computed, in the `Option<String>` form the
-        // literal consumed (`scf_xc_and_aux_defaults` now returns `AuxBasis`).
+        // The defaults `run` computed.
         let (xc, df_j_default, df_k_default) = cfg.scf_xc_and_aux_defaults();
-        let as_string = |a: Option<ferric_scf::options::AuxBasis>| {
-            a.map(|a| match a {
-                ferric_scf::options::AuxBasis::Named(n) => n,
-                ferric_scf::options::AuxBasis::Off => String::new(),
-            })
-        };
-        let (df_j_default, df_k_default) = (as_string(df_j_default), as_string(df_k_default));
         Some(Pre {
             xc,
             df_j_default,
@@ -10187,7 +10186,7 @@ mod scf_config_lowering_tests {
             .scf
             .cosx_config(router_allowed)
             .unwrap_or_else(|e| panic!("error: {e}"));
-        c.df_j_aux = cfg.scf.df_j_aux_resolved().or(df_j_default);
+        c.df_j_aux = cfg.scf.df_j_aux_resolved().unwrap().or(df_j_default);
         c.ri_j_precision = cfg
             .scf
             .ri_j_precision_resolved()
@@ -10197,14 +10196,13 @@ mod scf_config_lowering_tests {
             .scf
             .ri_k_precision_resolved()
             .unwrap_or_else(|e| panic!("error: {e}"));
-        c.df_k_aux =
-            cfg.scf
-                .df_k_aux_resolved()
-                .or(if cfg.scf.k_builder.as_deref() == Some("cosx") {
-                    None
-                } else {
-                    df_k_default
-                });
+        c.df_k_aux = cfg.scf.df_k_aux_resolved().unwrap().or(
+            if cfg.scf.k_builder.as_deref() == Some("cosx") {
+                None
+            } else {
+                df_k_default
+            },
+        );
         c.xc = xc;
         c.dft_grid = cfg
             .main_dft_grid(grid_prune)
@@ -10362,11 +10360,12 @@ mod scf_config_lowering_tests {
         use ferric_scf::options::KBuilderKind;
         let hf = RhfConfig::default();
         let rijk = RhfConfig::default()
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit");
-        let rij_direct_k = RhfConfig::default().with_df_j_aux("def2-universal-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+        let rij_direct_k = RhfConfig::default()
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         let rijcosx = RhfConfig::default()
-            .with_df_j_aux("def2-universal-jkfit")
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
             .with_k_builder(KBuilderKind::Cosx);
         // The cosx-a backend runs the parent shells: gc_rotation is inert there.
         let rijcosx_a = rijcosx.clone().with_cosx(ferric_scf::cosx_k::CosxConfig {
@@ -10378,8 +10377,8 @@ mod scf_config_lowering_tests {
         let wb97x = RhfConfig::default().with_xc("HYB_GGA_XC_WB97X");
         let pbe0_exact = RhfConfig::default()
             .with_xc("PBE0")
-            .with_df_j_aux("")
-            .with_df_k_aux("");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+            .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
         let rimp2 = ("rimp2", "optimize");
         let ksdft = ("ksdft", "energy");
         for (name, c, open, run, warns) in [
@@ -10508,12 +10507,17 @@ mod scf_config_lowering_tests {
         use ferric_scf::quartet_scatter::JkDigest;
         use ferric_scf::scf_jk::ScfJk;
         let fitted = |c: &mut ferric_scf::rhf::RhfConfig| {
-            c.df_j_aux = Some("def2-universal-jkfit".into());
-            c.df_k_aux = Some("def2-universal-jkfit".into());
+            c.df_j_aux =
+                Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+            c.df_k_aux =
+                Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         };
         for (fit, want) in [
             (false, ScfJk::exact()),
-            (true, ScfJk::rijk("def2-universal-jkfit")),
+            (
+                true,
+                ScfJk::rijk(ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap()),
+            ),
         ] {
             let mut c = ferric_scf::rhf::RhfConfig::default();
             if fit {

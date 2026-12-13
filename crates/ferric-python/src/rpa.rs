@@ -381,7 +381,7 @@ pub(crate) fn run_rs_mp2_rpa(
             e_delta_drpa_sr: r.e_delta_drpa_sr,
             scf_jk: jk.mode.as_str().to_string(),
             jk_label: jk.label(cfg_rhf.k_builder),
-            jk_auxbasis: jk.aux.clone(),
+            jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
             certificate_data,
         });
     }
@@ -923,8 +923,8 @@ pub(crate) fn run_pdep_rpa(
     compute_c6: Option<bool>,
     c6_source: Option<&str>,
     c6_partition: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     export_eigpot_prefix: Option<&str>,
     export_eigpot_count: Option<usize>,
     cube_spacing: Option<f64>,
@@ -947,7 +947,7 @@ pub(crate) fn run_pdep_rpa(
         reference_file,
         read_reference_other_build,
     )?;
-    let df_aux = crate::DfAuxKwargs::new("run_pdep_rpa", df_j_aux, df_k_aux)?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     use ferric_rpa::config::{QuadratureConfig, QuadratureScheme, SternheimerConfig};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let prop_kwargs = PropertyKwargs {
@@ -1181,8 +1181,8 @@ pub(crate) fn run_u_pdep_rpa(
     eigensolver_conv_thresh: Option<f64>,
     k_builder: Option<&str>,
     chi0_sparsity: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     memory_budget_gb: Option<f64>,
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
@@ -1215,7 +1215,7 @@ pub(crate) fn run_u_pdep_rpa(
             "{WHO}: n_quad must be at least 1 (got 0)"
         )));
     }
-    let df_aux = crate::DfAuxKwargs::new(WHO, df_j_aux, df_k_aux)?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     let scheme = QuadratureScheme::parse_config_str(quadrature)
         .map_err(|e| crate::errors::input_err(format!("quadrature: {e}")))?;
     let chi0_sparsity = Chi0Sparsity::parse_config_str(chi0_sparsity).map_err(make_err)?;

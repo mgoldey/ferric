@@ -15,6 +15,15 @@ the files only.
 
 ### Added
 
+- **Custom fitting bases.** Every Python `df_j_aux` / `df_k_aux` keyword
+  also takes a `BasisSet` object, used as the fitting basis itself (for
+  example a trimmed set from `BasisSet.from_bse_json`). The SCF config now
+  carries the basis rather than its name (`ferric_scf::FitBasis`), so the
+  SCF, gradients, Hessians, response and checkpoints all fit with the same
+  set; a checkpoint embeds a set that is not bundled. A `BasisSet` equal to a
+  bundled one is that bundled set and gives the identical run. An unknown
+  fitting-basis name now raises `ValueError` (CLI: an error naming the key)
+  when the input is read, not at the first fit.
 - **Open-shell PDEP-RPA from Python.** `run_u_pdep_rpa(mol, basis, aux, *,
   reference="uhf"|"rohf", dm0=None, ...)`: the CLI's open-shell `pdep-rpa`
   (`ferric_rpa::run_u_pdep_rpa`) with `run_pdep_rpa`'s quadrature and

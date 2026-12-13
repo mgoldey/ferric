@@ -284,7 +284,11 @@ impl PyCdftResult {
 /// not its Debug form, which also carries the symbol as typed ("He" vs "he")
 /// and would refuse two identical Hamiltonians.
 pub(crate) fn cdft_hamiltonian_key(emol: &Molecule, config: &RhfConfig) -> String {
-    let effective_aux = |a: &Option<String>| a.clone().filter(|s| !s.is_empty());
+    let effective_aux = |a: &Option<ferric_scf::options::AuxBasis>| {
+        a.as_ref()
+            .and_then(|a| a.fit())
+            .map(|f| f.label().to_string())
+    };
     let nuclei: Vec<(i32, bool, i32, [u64; 3])> = emol
         .atoms
         .iter()
@@ -393,8 +397,8 @@ pub(crate) fn run_cdft(
     diis_size: Option<usize>,
     integral_thresh: Option<f64>,
     k_builder: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     scf_ri_k_precision: Option<&str>,
     level_shift: Option<f64>,
     mom_after_iter: Option<usize>,
@@ -569,8 +573,8 @@ pub(crate) fn run_cdft(
         // Same shared parser as run_rhf/run_uhf/run_dft, so "exact"/"off" mean
         // exact J/K here too and cdft_coupling's Hamiltonian key sees one
         // spelling for one Hamiltonian.
-        df_j_aux: df_j_aux.map(ferric_scf::options::AuxBasis::parse),
-        df_k_aux: df_k_aux.map(ferric_scf::options::AuxBasis::parse),
+        df_j_aux: df_j_aux.map(crate::AuxArg::into_inner),
+        df_k_aux: df_k_aux.map(crate::AuxArg::into_inner),
         ri_j_precision: parse_ri_j_precision(scf_ri_j_precision)?,
         ri_k_precision: parse_ri_k_precision(scf_ri_k_precision)?,
         mom_after_iter,

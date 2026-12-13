@@ -92,8 +92,8 @@ fn scf_config(j_aux: &str, k_aux: &str) -> RhfConfig {
         .with_max_iter(200)
         .with_energy_conv(1e-14)
         .with_density_conv(1e-12)
-        .with_df_j_aux(j_aux.to_string())
-        .with_df_k_aux(k_aux.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(j_aux).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(k_aux).unwrap())
 }
 
 struct Setup {
@@ -114,12 +114,12 @@ fn setup(mol: &Molecule, basis_name: &str, j_aux: &str, k_aux: &str) -> Setup {
     assert!(rhf.converged, "{basis_name}/{k_aux}: SCF did not converge");
     let route = rhf.df_jk.as_ref().expect("a DF route");
     assert_eq!(
-        route.k_aux.as_deref(),
+        route.k_aux.as_ref().map(ferric_scf::FitBasis::label),
         Some(k_aux).filter(|k| !k.is_empty()),
         "RI-K route"
     );
     assert_eq!(
-        route.j_aux.as_deref(),
+        route.j_aux.as_ref().map(ferric_scf::FitBasis::label),
         Some(j_aux).filter(|j| !j.is_empty()),
         "RI-J route"
     );
@@ -1120,8 +1120,8 @@ fn df_off_configurations_are_unchanged_by_the_exchange_branch() {
             .with_max_iter(200)
             .with_energy_conv(1e-12)
             .with_density_conv(1e-10)
-            .with_df_j_aux(String::new());
-        cfg.df_k_aux = df_k;
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off);
+        cfg.df_k_aux = df_k.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
         let rhf = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg).unwrap();
         assert!(rhf.df_jk.is_none());
         rhf_hessian(

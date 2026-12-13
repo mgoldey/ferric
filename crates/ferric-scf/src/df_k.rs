@@ -3288,8 +3288,8 @@ H 0.93 0 -0.26
         let config = RhfConfig {
             energy_conv: 1e-12,
             density_conv: 1e-10,
-            df_j_aux: Some("def2-universal-jkfit".into()),
-            df_k_aux: Some("def2-universal-jkfit".into()),
+            df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
             ..Default::default()
         };
         let result = solve_rhf(&ctx, &mol, &obs, op, &bounds, &config).unwrap();

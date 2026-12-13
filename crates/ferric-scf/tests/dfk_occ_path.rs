@@ -89,8 +89,8 @@ fn rhf_dfjk_energy(mol: &Molecule, prep: &PreparedBasis, force_density: bool) ->
         .with_energy_conv(1e-3)
         .with_density_conv(1e-8)
         .with_max_iter(200)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let ctx = ParallelContext::default();
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if force_density {
@@ -115,8 +115,8 @@ fn uhf_dfjk_energy(mol: &Molecule, prep: &PreparedBasis, force_density: bool) ->
         .with_energy_conv(1e-3)
         .with_density_conv(1e-8)
         .with_max_iter(300)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let ctx = ParallelContext::default();
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if force_density {
@@ -157,8 +157,8 @@ fn dfk_occ_path_caller_scaling_matches_true_density_build() {
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let ctx = ParallelContext::default();
     let cfg = RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let res = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
 
     let nocc = (mol.nelec() / 2) as usize;

@@ -47,8 +47,8 @@ fn config(route: Route, level_shift: f64) -> RhfConfig {
         .with_density_conv(1e-7)
         .with_max_iter(200)
         .with_level_shift(level_shift)
-        .with_df_j_aux(j)
-        .with_df_k_aux(k);
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(j).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(k).unwrap());
     c.k_builder = kb;
     c
 }

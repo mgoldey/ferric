@@ -96,6 +96,7 @@ use crate::gradient::build_energy_weighted_density;
 use crate::hessian_df::RijMutants;
 use crate::hessian_df_k::RikMutants;
 use crate::ks_fixed_grid::{FixedGridKs, GridMode, XcGeometry, XcMutants};
+use crate::options::AuxBasis;
 use crate::result::{ScfResult, Spin};
 use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
@@ -329,10 +330,10 @@ pub fn rks_moving_grid_hessian_check(
             .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production),
     )?;
     grid.check_response_table(prep.nbasis())?;
-    let resolve = |requested: &Option<String>, needed: bool| match requested.as_deref() {
-        None if needed => Some(crate::fock_assembly::DEFAULT_JK_AUX.to_string()),
-        None | Some("") => Some(String::new()),
-        Some(n) => Some(n.to_string()),
+    let resolve = |requested: &Option<AuxBasis>, needed: bool| match requested {
+        None if needed => Some(AuxBasis::default_jk()),
+        None => Some(AuxBasis::Off),
+        Some(a) => Some(a.clone()),
     };
     let hf = RhfConfig {
         xc: None,
@@ -343,7 +344,7 @@ pub fn rks_moving_grid_hessian_check(
     // A pure functional builds no K, whatever `df_k_aux` names.
     let hf = if grid.exact_exchange() == 0.0 {
         RhfConfig {
-            df_k_aux: Some(String::new()),
+            df_k_aux: Some(AuxBasis::Off),
             ..hf
         }
     } else {
@@ -425,23 +426,23 @@ pub(super) fn checklist_config(
     // A pure functional never builds K (the SCF's consumption gate), so a named
     // `df_k_aux` is inert for it and the route records no exchange fit.
     if exx == 0.0 {
-        hf.df_k_aux = Some(String::new());
+        hf.df_k_aux = Some(AuxBasis::Off);
     }
     let Some(route) = crate::gradient::active_df_route(rks) else {
         return Ok(hf);
     };
-    let default = Some(crate::fock_assembly::DEFAULT_JK_AUX);
-    if hf.df_j_aux.is_none() && route.j_aux.as_deref() == default {
-        hf.df_j_aux = route.j_aux.clone();
+    let default = Some(crate::FitBasis::default_jk());
+    if hf.df_j_aux.is_none() && route.j_aux == default {
+        hf.df_j_aux = route.j_aux.clone().map(AuxBasis::Fit);
     }
-    if hf.df_k_aux.is_none() && route.k_aux.as_deref() == default {
-        hf.df_k_aux = route.k_aux.clone();
+    if hf.df_k_aux.is_none() && route.k_aux == default {
+        hf.df_k_aux = route.k_aux.clone().map(AuxBasis::Fit);
     }
     for (what, stated, recorded, named) in [
         ("J", &hf.df_j_aux, &route.j_aux, &config.df_j_aux),
         ("K", &hf.df_k_aux, &route.k_aux, &config.df_k_aux),
     ] {
-        if stated.clone().filter(|v| !v.is_empty()) != *recorded {
+        if stated.as_ref().and_then(AuxBasis::fit) != recorded.as_ref() {
             let key = if what == "J" { "df_j_aux" } else { "df_k_aux" };
             return Err(FerricError::General(format!(
                 "the analytic Kohn-Sham Hessian: the SCF fitted {what} over {recorded:?} but the \
@@ -495,7 +496,7 @@ pub struct KsFits<'a> {
 fn resolve_j_fit(
     rks: &ScfResult,
     config: &RhfConfig,
-) -> Option<(String, usize, crate::df_j::RiJPrecision)> {
+) -> Option<(crate::FitBasis, usize, crate::df_j::RiJPrecision)> {
     if let Some(r) = crate::gradient::active_df_route(rks) {
         return r
             .j_aux
@@ -503,7 +504,7 @@ fn resolve_j_fit(
             .map(|n| (n, r.budget_bytes, r.ri_j_precision));
     }
     // No route: the injected fixed-grid SCF, whose `DfJ::new` is f64.
-    let name = config.df_j_aux.clone().filter(|v| !v.is_empty())?;
+    let name = config.df_j_aux.as_ref().and_then(AuxBasis::fit).cloned()?;
     Some((
         name,
         crate::rhf::resolve_three_index_budget(config.three_index_budget_bytes),
@@ -513,14 +514,18 @@ fn resolve_j_fit(
 
 /// [`resolve_j_fit`] for the exchange: `None` for exact K and for a pure
 /// functional (`exx = 0`, whose SCF never builds K).
-fn resolve_k_fit(rks: &ScfResult, config: &RhfConfig, exx: f64) -> Option<(String, usize)> {
+fn resolve_k_fit(
+    rks: &ScfResult,
+    config: &RhfConfig,
+    exx: f64,
+) -> Option<(crate::FitBasis, usize)> {
     if exx == 0.0 {
         return None;
     }
     if let Some(r) = crate::gradient::active_df_route(rks) {
         return r.k_aux.clone().map(|n| (n, r.budget_bytes));
     }
-    let name = config.df_k_aux.clone().filter(|v| !v.is_empty())?;
+    let name = config.df_k_aux.as_ref().and_then(AuxBasis::fit).cloned()?;
     Some((
         name,
         crate::rhf::resolve_three_index_budget(config.three_index_budget_bytes),
@@ -797,7 +802,7 @@ fn ks_hessian_parts_in_mode(
     let k_fit = resolve_k_fit(rks, config, exx);
     let hf_config = checklist_config(rks, config, exx)?;
     check_supported_except_functional(Reference::Rhf, mol, prep, op, bounds, rks, &hf_config)?;
-    let aux = |name: String| move || crate::df_gradient::aux_basis(mol, &name);
+    let aux = |fit: crate::FitBasis| move || fit.prepare(mol);
     let j_factory = j_fit.clone().map(|(n, _, _)| aux(n));
     let k_factory = k_fit.clone().map(|(n, _)| aux(n));
     let jf = j_factory

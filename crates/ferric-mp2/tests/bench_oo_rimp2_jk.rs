@@ -73,8 +73,10 @@ fn bench_oo_rimp2_jk_routes() {
         &bounds,
         &{
             let mut c = RhfConfig::default();
-            c.df_j_aux = jk_aux.clone();
-            c.df_k_aux = jk_aux;
+            c.df_j_aux = jk_aux
+                .clone()
+                .map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
+            c.df_k_aux = jk_aux.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
             c
         }
         .for_geometry_task(),

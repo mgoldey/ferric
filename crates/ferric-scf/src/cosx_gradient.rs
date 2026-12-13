@@ -250,7 +250,7 @@ pub fn scf_exchange_is_cosx(
     let need_k = !has_xc || k_mix.sr != 0.0;
     crate::fock_assembly::cosx_replaces_df_k(
         config.k_builder,
-        config.df_k_aux.as_deref(),
+        config.df_k_aux.as_ref(),
         need_k && k_mix.omega == 0.0,
     )
 }
@@ -1042,10 +1042,10 @@ pub fn fitted_exchange_response_routed(
         },
         0,
     )?;
-    let j_aux = j_route.and_then(|r| r.j_aux.as_deref().map(|a| (a, r)));
+    let j_aux = j_route.and_then(|r| r.j_aux.as_ref().map(|a| (a, r)));
     let mut jb: Box<dyn JBuilder + '_> = match j_aux {
         Some((aux, route)) => {
-            let dfbs = PreparedBasis::new(mol, &ferric_core::basis::bundled(aux)?)?;
+            let dfbs = aux.prepare(mol)?;
             // The response J reads the integrals at the SCF's RI-J precision.
             if route.ri_j_precision == crate::df_j::RiJPrecision::F32 {
                 Box::new(crate::df_j::DfJ::new_with_precision(

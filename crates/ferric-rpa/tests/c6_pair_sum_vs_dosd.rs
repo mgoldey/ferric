@@ -184,8 +184,8 @@ fn molecular_c6_matches_dosd_n2o() {
 
     let scf_cfg = RhfConfig::default()
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &scf_cfg).unwrap();
 
     // Mirrors scripts/dosd2/runs/augccpvdz/n2o_rpa_pbe.toml exactly:

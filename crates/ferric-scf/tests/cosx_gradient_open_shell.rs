@@ -95,8 +95,8 @@ fn cosx_pruned() -> CosxConfig {
 fn scf_cfg(xc: Option<&str>, cosx: Option<CosxConfig>) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_cosx(cosx.clone().unwrap_or_default())
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_energy_conv(1e-9)
         .with_density_conv(1e-10)
         .with_max_iter(300);

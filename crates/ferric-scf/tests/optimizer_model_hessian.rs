@@ -413,7 +413,8 @@ fn probe_pre_stage_timing() {
         scf = scf.with_xc(var("PROBE_XC"));
     }
     if !var("PROBE_DF_J_AUX").is_empty() {
-        scf = scf.with_df_j_aux(var("PROBE_DF_J_AUX"));
+        scf = scf
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(&var("PROBE_DF_J_AUX")).unwrap());
     }
     let oc = OptimizeConfig {
         max_steps: var("PROBE_STEPS").parse().unwrap(),

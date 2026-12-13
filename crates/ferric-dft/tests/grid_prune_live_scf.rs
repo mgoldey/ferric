@@ -116,7 +116,7 @@ fn run_scf(xyz: &str, basis_name: &str, xc: &str, prune: Option<PruneScheme>) ->
 
     let mut cfg = RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-10)
         // dft_lda.rs uses 1e-7 here; PBE/B3LYP use 1e-8. Take the tighter of
         // the two everywhere so the SCF floor cannot be mistaken for a
@@ -136,7 +136,7 @@ fn run_scf(xyz: &str, basis_name: &str, xc: &str, prune: Option<PruneScheme>) ->
     // that matters: an unfitted K would change the energy by far more than
     // pruning does and would swamp the effect under test.
     cfg.df_k_aux = if xc == "B3LYP" {
-        Some("def2-universal-jkfit".into())
+        Some(ferric_scf::options::AuxBasis::default_jk())
     } else {
         None
     };
@@ -468,7 +468,7 @@ fn vv10_nlc_grid_survives_a_pruned_main_grid() {
     let ctx = ParallelContext::default();
     let mut cfg = RhfConfig::default()
         .with_xc("wB97X-V")
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-8)
         .with_density_conv(1e-6)
         .with_dft_grid(AtomicGridConfig {

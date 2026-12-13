@@ -20,7 +20,7 @@
 //! (an opt-out spelling), and a `k_builder` that the mode would silently
 //! override are all errors, never a quiet pick.
 
-use crate::options::KBuilderKind;
+use crate::options::{AuxBasis, KBuilderKind};
 use crate::rhf::RhfConfig;
 
 /// The JK-fitting basis `"rijk"` / `"rijcosx"` use when none is named: the
@@ -128,14 +128,14 @@ pub const OO_BUILDS_EXACT_OR_RIJK: &str = "orbital-optimised MP2 rebuilds J/K at
 /// [`ScfJk::exact`], [`ScfJk::rijk`] or [`ScfJk::resolve`] (each leaves the
 /// digest unset) and [`ScfJk::with_jk_digest`]; the same holds for the
 /// reference's `gc_kernel` ([`ScfJk::with_gc_kernel`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ScfJk {
     /// How J and K are built.
     pub mode: ScfJkMode,
-    /// JK-fitting basis name; `None` exactly when `mode` is
+    /// JK-fitting basis; `None` exactly when `mode` is
     /// [`ScfJkMode::Exact`].
-    pub aux: Option<String>,
+    pub aux: Option<crate::FitBasis>,
     /// The digest of the reference's direct four-centre J/K builds
     /// ([`RhfConfig::jk_digest`]): `None` leaves the reference config's own
     /// value (unset: `FERRIC_JK_DIGEST`, then `pair`). Read only by the drivers that build their reference
@@ -161,12 +161,10 @@ impl ScfJk {
     }
 
     /// RI-J + RI-K on the JK-fitting basis `aux` (`"rijk"`), digest unset.
-    /// The name is taken as given (see [`Self::resolve`] for the checked
-    /// spelling).
-    pub fn rijk(aux: impl Into<String>) -> Self {
+    pub fn rijk(aux: crate::FitBasis) -> Self {
         Self {
             mode: ScfJkMode::RiJk,
-            aux: Some(aux.into()),
+            aux: Some(aux),
             jk_digest: None,
             gc_kernel: None,
         }
@@ -222,7 +220,10 @@ impl ScfJk {
                     m = keys.mode
                 ))
             }
-            (_, None) => Some(DEFAULT_SCF_JK_AUX.to_string()),
+            (_, None) => Some(
+                crate::FitBasis::bundled(DEFAULT_SCF_JK_AUX)
+                    .map_err(|e| format!("{}: {e}", keys.aux))?,
+            ),
             (_, Some(a)) => Some(checked_aux(mode, a, keys)?),
         };
         Ok(Self {
@@ -256,7 +257,7 @@ impl ScfJk {
     /// lacks "jkfit"): an MP2-fit (`-ri`/`-rifit`) basis used for K costs
     /// mHa-scale error. `None` when there is nothing to warn about.
     pub fn aux_warning(&self, keys: ScfJkKeys) -> Option<String> {
-        let aux = self.aux.as_deref()?;
+        let aux = self.aux.as_ref()?.label();
         (!aux.to_ascii_lowercase().contains("jkfit")).then(|| {
             format!(
                 "{} = \"{aux}\" is not a JK-fitting set (its name lacks \"jkfit\"); an \
@@ -291,12 +292,12 @@ impl ScfJk {
                 cfg.df_k_aux = None;
             }
             ScfJkMode::RiJk => {
-                cfg.df_j_aux = self.aux.clone();
-                cfg.df_k_aux = self.aux.clone();
+                cfg.df_j_aux = self.aux.clone().map(AuxBasis::Fit);
+                cfg.df_k_aux = self.aux.clone().map(AuxBasis::Fit);
                 cfg.k_builder = None;
             }
             ScfJkMode::RiJCosx => {
-                cfg.df_j_aux = self.aux.clone();
+                cfg.df_j_aux = self.aux.clone().map(AuxBasis::Fit);
                 cfg.df_k_aux = None;
                 cfg.k_builder = Some(KBuilderKind::Cosx);
             }
@@ -321,13 +322,20 @@ pub struct EffectiveJk {
     pub k_builder: Option<KBuilderKind>,
 }
 
+/// The label of a config's fit, `None` for unset or [`AuxBasis::Off`].
+fn fit_label(aux: &Option<AuxBasis>) -> Option<String> {
+    aux.as_ref()
+        .and_then(AuxBasis::fit)
+        .map(|f| f.label().to_string())
+}
+
 /// Classify `cfg`'s J/K fields the way the HF solvers act on them
-/// (`fock_assembly::resolve_k_builder` for `need_k`, `omega = 0`): a fit
-/// name of `""` is the "do not fit" sentinel; a DF-K, or a DF-J with a
-/// non-COSX builder, overrides `k_builder`.
+/// (`fock_assembly::resolve_k_builder` for `need_k`, `omega = 0`): unset
+/// and [`AuxBasis::Off`] fit nothing; a DF-K, or a DF-J with a non-COSX
+/// builder, overrides `k_builder`. The fits are named by
+/// [`label`](crate::FitBasis::label).
 pub fn effective_jk(cfg: &RhfConfig) -> EffectiveJk {
-    let fit = |a: &Option<String>| a.clone().filter(|s| !s.is_empty());
-    let (j_aux, k_aux) = (fit(&cfg.df_j_aux), fit(&cfg.df_k_aux));
+    let (j_aux, k_aux) = (fit_label(&cfg.df_j_aux), fit_label(&cfg.df_k_aux));
     let kb = cfg.k_builder.filter(|k| *k != KBuilderKind::Direct);
     let overridden = k_aux.is_some() || (j_aux.is_some() && kb != Some(KBuilderKind::Cosx));
     let k_builder = if overridden { None } else { kb };
@@ -365,7 +373,7 @@ fn check_k_builder(
     }
 }
 
-fn checked_aux(mode: ScfJkMode, aux: &str, keys: ScfJkKeys) -> Result<String, String> {
+fn checked_aux(mode: ScfJkMode, aux: &str, keys: ScfJkKeys) -> Result<crate::FitBasis, String> {
     let name = crate::rhf::normalize_df_aux(aux);
     if name.is_empty() {
         return Err(format!(
@@ -376,8 +384,7 @@ fn checked_aux(mode: ScfJkMode, aux: &str, keys: ScfJkKeys) -> Result<String, St
             m = keys.mode
         ));
     }
-    ferric_core::basis::bundled(&name).map_err(|e| format!("{} = \"{name}\": {e}", keys.aux))?;
-    Ok(name)
+    crate::FitBasis::bundled(&name).map_err(|e| format!("{} = \"{name}\": {e}", keys.aux))
 }
 
 #[cfg(test)]
@@ -426,14 +433,29 @@ mod tests {
     fn rijk_sets_both_fits_to_the_same_jk_basis_and_clears_k_builder() {
         let jk = resolved(Some("rijk"), None, None);
         let cfg = applied(&jk, None);
-        assert_eq!(cfg.df_j_aux.as_deref(), Some(DEFAULT_SCF_JK_AUX));
-        assert_eq!(cfg.df_k_aux.as_deref(), Some(DEFAULT_SCF_JK_AUX));
+        assert_eq!(
+            cfg.df_j_aux.as_ref().map(crate::options::AuxBasis::label),
+            Some(DEFAULT_SCF_JK_AUX)
+        );
+        assert_eq!(
+            cfg.df_k_aux.as_ref().map(crate::options::AuxBasis::label),
+            Some(DEFAULT_SCF_JK_AUX)
+        );
         assert_eq!(cfg.k_builder, None);
         let named = resolved(Some("rijk"), Some(" cc-pvtz-jkfit "), None);
-        assert_eq!(named.aux.as_deref(), Some("cc-pvtz-jkfit"));
+        assert_eq!(
+            named.aux.as_ref().map(crate::FitBasis::label),
+            Some("cc-pvtz-jkfit")
+        );
         let cfg = applied(&named, None);
-        assert_eq!(cfg.df_j_aux.as_deref(), Some("cc-pvtz-jkfit"));
-        assert_eq!(cfg.df_k_aux.as_deref(), Some("cc-pvtz-jkfit"));
+        assert_eq!(
+            cfg.df_j_aux.as_ref().map(crate::options::AuxBasis::label),
+            Some("cc-pvtz-jkfit")
+        );
+        assert_eq!(
+            cfg.df_k_aux.as_ref().map(crate::options::AuxBasis::label),
+            Some("cc-pvtz-jkfit")
+        );
     }
 
     #[test]
@@ -441,7 +463,10 @@ mod tests {
         for kb in [None, Some("cosx")] {
             let jk = resolved(Some("rijcosx"), None, kb);
             let cfg = applied(&jk, kb);
-            assert_eq!(cfg.df_j_aux.as_deref(), Some(DEFAULT_SCF_JK_AUX));
+            assert_eq!(
+                cfg.df_j_aux.as_ref().map(crate::options::AuxBasis::label),
+                Some(DEFAULT_SCF_JK_AUX)
+            );
             assert_eq!(cfg.df_k_aux, None);
             assert_eq!(cfg.k_builder, Some(KBuilderKind::Cosx));
         }
@@ -450,8 +475,8 @@ mod tests {
     #[test]
     fn exact_on_a_config_that_had_fits_clears_them() {
         let mut cfg = RhfConfig {
-            df_j_aux: Some(DEFAULT_SCF_JK_AUX.into()),
-            df_k_aux: Some(DEFAULT_SCF_JK_AUX.into()),
+            df_j_aux: Some(crate::options::AuxBasis::parse(DEFAULT_SCF_JK_AUX).unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse(DEFAULT_SCF_JK_AUX).unwrap()),
             ..Default::default()
         };
         resolved(Some("exact"), None, None).apply(&mut cfg);
@@ -554,8 +579,8 @@ mod tests {
     fn effective_jk_reports_what_the_scf_builds() {
         let route = |j: Option<&str>, k: Option<&str>, kb: Option<&str>| {
             effective_jk(&RhfConfig {
-                df_j_aux: j.map(str::to_string),
-                df_k_aux: k.map(str::to_string),
+                df_j_aux: j.map(|a| crate::options::AuxBasis::parse(a).unwrap()),
+                df_k_aux: k.map(|a| crate::options::AuxBasis::parse(a).unwrap()),
                 k_builder: kind(kb),
                 ..Default::default()
             })

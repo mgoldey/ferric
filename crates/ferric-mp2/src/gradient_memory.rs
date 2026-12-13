@@ -57,15 +57,15 @@ pub struct FittedGradientShape {
 
 impl FittedGradientShape {
     /// The shapes of `mol` in `obs` with correlation aux `dfbs` and JK aux
-    /// `jk_aux` (a bundled name), `frozen_core` frozen orbitals.
+    /// `jk_aux`, `frozen_core` frozen orbitals.
     pub fn new(
         mol: &Molecule,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
-        jk_aux: &str,
+        jk_aux: &ferric_scf::FitBasis,
         frozen_core: usize,
     ) -> Result<Self, FerricError> {
-        let jk = PreparedBasis::new(mol, &ferric_core::basis::bundled(jk_aux)?)?;
+        let jk = jk_aux.prepare(mol)?;
         let nocc_total = (mol.nelec() as usize) / 2;
         Ok(FittedGradientShape {
             nao: obs.nbasis(),
@@ -243,10 +243,10 @@ impl UnrestrictedFittedGradientShape {
         mol: &Molecule,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
-        jk_aux: &str,
+        jk_aux: &ferric_scf::FitBasis,
         frozen_core: usize,
     ) -> Result<Self, FerricError> {
-        let jk = PreparedBasis::new(mol, &ferric_core::basis::bundled(jk_aux)?)?;
+        let jk = jk_aux.prepare(mol)?;
         let nelec = mol.nelec() as usize;
         let two_s = mol.multiplicity.saturating_sub(1);
         if two_s > nelec || !(nelec - two_s).is_multiple_of(2) {

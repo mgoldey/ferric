@@ -18,41 +18,11 @@
 //! exponent x1.01 on H in `sto-3g.json`, and one exponent x1.01 on Rb in
 //! `def2-svp.json`.
 
-use super::{bundled, load_bse_json, BasisSet, Shell, REGISTRY};
-use crate::ecp::EcpDef;
+use super::{bundled, canonical_text, fnv1a64, load_bse_json, BasisSet, REGISTRY};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 const FROZEN_FILE: &str = "src/basis/frozen_fingerprints.txt";
-
-/// 64-bit FNV-1a: tiny, dependency-free and stable across Rust releases
-/// (unlike `DefaultHasher`).
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
-}
-
-/// Canonical text of one element: shells in load order, then the ECP.
-fn canonical_text(shells: &[Shell], ecp: Option<&EcpDef>) -> String {
-    let mut s = String::new();
-    for sh in shells {
-        let _ = writeln!(
-            s,
-            "l={} pure={} exp={:?} coef={:?}",
-            sh.l, sh.pure, sh.exponents, sh.coefficients
-        );
-    }
-    if let Some(e) = ecp {
-        let _ = writeln!(s, "ecp n_core={}", e.n_core);
-        for ch in &e.shells {
-            let terms: Vec<(f64, i32, f64)> =
-                ch.terms.iter().map(|t| (t.coef, t.r_exp, t.gexp)).collect();
-            let _ = writeln!(s, "ecp l={} terms={terms:?}", ch.angular_momentum);
-        }
-    }
-    s
-}
 
 /// Element -> hex hash for every element of `bs`.
 fn fingerprints(bs: &BasisSet) -> BTreeMap<i32, String> {

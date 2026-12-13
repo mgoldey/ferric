@@ -98,7 +98,7 @@ fn scs_config(scaling: (f64, f64), frozen_core: usize) -> ScsMp2Config {
 }
 
 fn rijk() -> ScfJk {
-    ScfJk::rijk("def2-universal-jkfit")
+    ScfJk::rijk(ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap())
 }
 
 /// One geometry's prepared bases, bounds and tight RHF on `jk`.

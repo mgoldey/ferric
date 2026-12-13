@@ -104,8 +104,8 @@ fn rsh() -> JkExchange {
 
 fn cfg(j: Option<&str>, k: Option<&str>, kb: Option<&str>) -> RhfConfig {
     let mut c = RhfConfig::default();
-    c.df_j_aux = j.map(str::to_string);
-    c.df_k_aux = k.map(str::to_string);
+    c.df_j_aux = j.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
+    c.df_k_aux = k.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
     c.k_builder = ferric_scf::options::KBuilderKind::parse_opt(kb).expect("spelling");
     c
 }
@@ -117,8 +117,8 @@ fn route(x: JkExchange, spin: Spin, j: Option<&str>, k: Option<&str>) -> JkRoute
 const OPEN: [Spin; 2] = [Spin::Unrestricted, Spin::RestrictedOpen];
 const ALL: [Spin; 3] = [Spin::Restricted, Spin::Unrestricted, Spin::RestrictedOpen];
 
-fn s(x: &str) -> Option<String> {
-    Some(x.to_string())
+fn s(x: &str) -> Option<ferric_scf::FitBasis> {
+    Some(ferric_scf::FitBasis::bundled(x).unwrap())
 }
 
 /// The J column of the table. MUTATION: give the open-shell arm `None` for
@@ -173,10 +173,10 @@ fn route_table_k() {
         let r = route(rsh(), spin, None, None);
         assert_eq!(
             (r.k_aux, r.rsh_pair, r.k_df_routed),
-            (None, Some((AUX.into(), 0.33)), true)
+            (None, Some((s(AUX).unwrap(), 0.33)), true)
         );
         let r = route(rsh(), spin, None, Some(OTHER));
-        assert_eq!(r.rsh_pair, Some((OTHER.into(), 0.33)));
+        assert_eq!(r.rsh_pair, Some((s(OTHER).unwrap(), 0.33)));
     }
     // The restricted auto-default for a hybrid; none for the open shells.
     assert_eq!(route(hybrid(), Spin::Restricted, None, None).k_aux, s(AUX));
@@ -195,7 +195,11 @@ fn route_table_k_builder() {
     use ferric_scf::options::KBuilderKind as K;
     for spin in ALL {
         let c = resolve_jk_route(&cfg(Some(AUX), None, Some("cosx")), hybrid(), spin).unwrap();
-        assert!(c.cosx_k && c.k_aux.is_none() && c.j_aux.as_deref() == Some(AUX));
+        assert!(
+            c.cosx_k
+                && c.k_aux.is_none()
+                && c.j_aux.as_ref().map(ferric_scf::FitBasis::label) == Some(AUX)
+        );
         assert_eq!(
             c.pluggable_k(Some(K::Cosx)),
             Some(K::Cosx),
@@ -391,7 +395,10 @@ fn open_shell_rsh_fitted_j_moves_by_the_ri_j_error() {
         let fitted = solve(&cation, spin, &tight(cam, Some(AUX), Some(AUX), None));
         let exact = solve(&cation, spin, &tight(cam, Some(""), Some(AUX), None));
         assert_eq!(
-            fitted.df_jk.as_ref().and_then(|r| r.j_aux.as_deref()),
+            fitted
+                .df_jk
+                .as_ref()
+                .and_then(|r| r.j_aux.as_ref().map(ferric_scf::FitBasis::label)),
             Some(AUX),
             "{spin:?}: J was not fitted"
         );
@@ -416,11 +423,15 @@ fn closed_shell_uks_cam_b3lyp_equals_rks() {
     let rks = solve(&water, Spin::Restricted, &config);
     let uks = solve(&water, Spin::Unrestricted, &config);
     assert_eq!(
-        rks.df_jk.as_ref().and_then(|r| r.j_aux.as_deref()),
+        rks.df_jk
+            .as_ref()
+            .and_then(|r| r.j_aux.as_ref().map(ferric_scf::FitBasis::label)),
         Some(AUX)
     );
     assert_eq!(
-        uks.df_jk.as_ref().and_then(|r| r.j_aux.as_deref()),
+        uks.df_jk
+            .as_ref()
+            .and_then(|r| r.j_aux.as_ref().map(ferric_scf::FitBasis::label)),
         Some(AUX)
     );
     let d = (uks.energy - rks.energy).abs();

@@ -1271,11 +1271,6 @@ fn exchange_channels<'a>(dens: TwoElectronDensity<'a>, scale: f64) -> Vec<DfKCha
     }
 }
 
-pub(crate) fn aux_basis(mol: &Molecule, name: &str) -> Result<PreparedBasis, FerricError> {
-    let bs = ferric_core::basis::bundled(name)?;
-    PreparedBasis::new(mol, &bs)
-}
-
 /// RI-J gradient `∂E_J^DF(D)/∂R` alone, with the aux basis, operator and
 /// budget the SCF recorded in `route` — the Coulomb half of a RIJCOSX
 /// gradient (exchange from COSX, see `crate::cosx_gradient`). Errors if the
@@ -1286,10 +1281,10 @@ pub(crate) fn df_j_gradient(
     route: &DfJkRoute,
     d: &Array2<f64>,
 ) -> Result<Array2<f64>, FerricError> {
-    let ja = route.j_aux.as_deref().ok_or_else(|| {
+    let ja = route.j_aux.as_ref().ok_or_else(|| {
         FerricError::General("df_j_gradient: the SCF route has no RI-J aux basis".into())
     })?;
-    let dfbs = aux_basis(mol, ja)?;
+    let dfbs = ja.prepare(mol)?;
     df_jk_gradient_at_precision(
         mol.atoms.len(),
         prep,
@@ -1348,10 +1343,10 @@ pub fn routed_two_electron_gradient(
         }
     };
 
-    let j_df = route.j_aux.as_deref();
+    let j_df = route.j_aux.as_ref();
     let k0_needed = mix.rsh.is_none() && mix.c_k != 0.0;
     let k0_df = if k0_needed {
-        route.k_aux.as_deref()
+        route.k_aux.as_ref()
     } else {
         None
     };
@@ -1371,36 +1366,36 @@ pub fn routed_two_electron_gradient(
         (Some(ja), Some(ka)) if ja == ka => {
             // The SCF's raw tensor, when its driver kept one for this
             // gradient (`crate::raw_handoff::with_kept_raw`).
-            let dfbs = aux_basis(mol, ja)?;
+            let dfbs = ja.prepare(mol)?;
             grad += &df_jk_gradient_with_raw(
                 mol,
-                (prep, &dfbs, ja),
+                (prep, &dfbs, ja.label()),
                 route.op,
                 Some(&d_total),
                 &channels(mix.c_k),
                 budget,
                 route.ri_j_precision,
-                crate::raw_handoff::take_active(mol, prep, &dfbs, ja, route.op),
+                crate::raw_handoff::take_active(mol, prep, &dfbs, ja.label(), route.op),
             )?;
         }
         _ => {
             // The J-only pass of a pure functional (or of a separate K aux)
             // reads the SCF's RI-J tensor when its driver kept one.
             if let Some(ja) = j_df {
-                let dfbs = aux_basis(mol, ja)?;
+                let dfbs = ja.prepare(mol)?;
                 grad += &df_jk_gradient_with_raw(
                     mol,
-                    (prep, &dfbs, ja),
+                    (prep, &dfbs, ja.label()),
                     route.op,
                     Some(&d_total),
                     &[],
                     budget,
                     route.ri_j_precision,
-                    crate::raw_handoff::take_active(mol, prep, &dfbs, ja, route.op),
+                    crate::raw_handoff::take_active(mol, prep, &dfbs, ja.label(), route.op),
                 )?;
             }
             if let Some(ka) = k0_df {
-                let dfbs = aux_basis(mol, ka)?;
+                let dfbs = ka.prepare(mol)?;
                 grad += &df_jk_gradient(
                     natoms,
                     prep,
@@ -1420,7 +1415,7 @@ pub fn routed_two_electron_gradient(
     if let Some((c_sr, c_lr, omega)) = mix.rsh {
         let fit = route.rsh_k.as_ref();
         let omega = fit.map_or(omega, |(_, w)| *w);
-        let dfbs = fit.map(|(aux, _)| aux_basis(mol, aux)).transpose()?;
+        let dfbs = fit.map(|(aux, _)| aux.prepare(mol)).transpose()?;
         let bands = [
             (Operator::erfc(omega), c_sr, route.rsh_sr_exact),
             (Operator::erf(omega), c_lr, false),

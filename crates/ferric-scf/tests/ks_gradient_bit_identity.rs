@@ -99,8 +99,10 @@ fn cfg(xc: &str, exact: bool, cosx_cfg: Option<CosxConfig>) -> RhfConfig {
     c.k_builder = cosx_cfg
         .as_ref()
         .map(|_| ferric_scf::options::KBuilderKind::Cosx);
-    c.df_j_aux = off.clone();
-    c.df_k_aux = off;
+    c.df_j_aux = off
+        .clone()
+        .map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
+    c.df_k_aux = off.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
     c
 }
 

@@ -4465,7 +4465,7 @@
   },
   "crates/ferric-cli/src/config.rs::empty_ladder_default_escalation_does_not_override_user_df_aux": {
     "cc": 2.0,
-    "mi": 96.06920908130934
+    "mi": 86.5118338918228
   },
   "crates/ferric-cli/src/config.rs::empty_ladder_default_escalation_honors_base_scf_block": {
     "cc": 2.0,
@@ -5776,8 +5776,8 @@
     "mi": 132.2515302053208
   },
   "crates/ferric-cli/src/config.rs::jk_aux_or_default": {
-    "cc": 2.0,
-    "mi": 118.03555623102923
+    "cc": 1.0,
+    "mi": 112.5468528940522
   },
   "crates/ferric-cli/src/config.rs::jk_aux_or_default::<anonymous>": {
     "cc": 1.0,
@@ -6517,7 +6517,7 @@
   },
   "crates/ferric-cli/src/config.rs::scf_df_aux_uses_the_shared_opt_out_spellings": {
     "cc": 1.0,
-    "mi": 82.82977787081052
+    "mi": 72.5066758809646
   },
   "crates/ferric-cli/src/config.rs::scf_df_guess_key_parses_and_defaults_off": {
     "cc": 1.0,
@@ -8792,8 +8792,8 @@
     "mi": 153.0837736153568
   },
   "crates/ferric-cli/src/lib.rs::try_scf_config": {
-    "cc": 26.0,
-    "mi": 38.65674386821274
+    "cc": 31.0,
+    "mi": 36.63568536512793
   },
   "crates/ferric-cli/src/lib.rs::try_scf_config::<anonymous>": {
     "cc": 1.0,
@@ -60336,8 +60336,8 @@
     "mi": 153.97676999581998
   },
   "crates/ferric-scf/src/checkpoint/format.rs::route_from_meta": {
-    "cc": 6.0,
-    "mi": 98.05352646875079
+    "cc": 5.0,
+    "mi": 88.73997996831042
   },
   "crates/ferric-scf/src/checkpoint/format.rs::route_from_meta::<anonymous>": {
     "cc": 1.0,
@@ -60348,8 +60348,8 @@
     "mi": 154.40593499075717
   },
   "crates/ferric-scf/src/checkpoint/format.rs::route_to_meta": {
-    "cc": 1.0,
-    "mi": 93.99741356418535
+    "cc": 4.0,
+    "mi": 83.7495346008036
   },
   "crates/ferric-scf/src/checkpoint/format.rs::serialize": {
     "cc": 1.0,
@@ -75497,11 +75497,11 @@
   },
   "crates/ferric-scf/src/scf_jk.rs::rijcosx_fits_j_only_and_selects_cosx_exchange": {
     "cc": 2.0,
-    "mi": 105.13044825199027
+    "mi": 99.85211518265066
   },
   "crates/ferric-scf/src/scf_jk.rs::rijk_sets_both_fits_to_the_same_jk_basis_and_clears_k_builder": {
     "cc": 1.0,
-    "mi": 97.77858055007735
+    "mi": 83.38664646325509
   },
   "crates/ferric-scf/src/scf_jk.rs::strict_parse_and_conflicts_are_errors": {
     "cc": 5.0,

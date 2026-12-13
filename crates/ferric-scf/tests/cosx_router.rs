@@ -45,8 +45,8 @@ fn setup(mol: Molecule, basis: &str) -> Setup {
     let prep = PreparedBasis::new(&mol, &bs).expect("prep");
     let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).expect("schwarz");
     let cfg = RhfConfig::default()
-        .with_df_j_aux(JK.to_string())
-        .with_df_k_aux(JK.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JK).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(JK).unwrap())
         .with_energy_conv(1e-10)
         .with_density_conv(1e-8);
     let r = solve_rhf(
@@ -368,8 +368,8 @@ fn rijcosx_scf_energy_is_bit_identical_with_the_router_on() {
                 fp64_multiplier: m,
                 ..CosxConfig::default()
             })
-            .with_df_j_aux(JK.to_string())
-            .with_df_k_aux(String::new())
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JK).unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
             .with_energy_conv(1e-9)
             .with_density_conv(1e-8);
         pool().install(|| {

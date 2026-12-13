@@ -488,15 +488,11 @@ fn kept_raw(
     occ: &[usize],
 ) -> Result<KeptRaw, &'static str> {
     let route = route.ok_or("nothing density-fitted")?;
-    let aux = route
-        .j_aux
-        .as_deref()
-        .ok_or("RI-J is not fitted")?
-        .to_owned();
+    let aux = route.j_aux.as_ref().ok_or("RI-J is not fitted")?;
     // Only a shared aux basis puts exchange channels in the gradient's pass
     // over this tensor; a pure functional (no fitted K) or a separate K aux
     // leaves a J-only pass.
-    let exchange_ranks = if route.k_aux.as_deref() == Some(aux.as_str()) {
+    let exchange_ranks = if route.k_aux.as_ref() == Some(aux) {
         occ
     } else {
         &[]
@@ -543,7 +539,7 @@ fn kept_raw(
     };
     Ok(KeptRaw {
         raw: j.into_source(),
-        aux,
+        aux: aux.label().to_string(),
         op: route.op,
         geometry_hash: geometry_hash(mol, prep),
     })

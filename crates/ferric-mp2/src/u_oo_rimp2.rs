@@ -1428,8 +1428,8 @@ mod tests {
                         .with_max_iter(200)
                         .with_energy_conv(1e-11)
                         .with_density_conv(1e-9);
-                    c.df_j_aux = jk_aux.map(str::to_string);
-                    c.df_k_aux = jk_aux.map(str::to_string);
+                    c.df_j_aux = jk_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
+                    c.df_k_aux = jk_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
                     c
                 }
                 .for_geometry_task(),
@@ -1781,8 +1781,8 @@ mod tests {
             &RhfConfig::default()
                 .with_energy_conv(1e-11)
                 .with_density_conv(1e-9)
-                .with_df_j_aux(JK_AUX)
-                .with_df_k_aux(JK_AUX)
+                .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JK_AUX).unwrap())
+                .with_df_k_aux(ferric_scf::options::AuxBasis::parse(JK_AUX).unwrap())
                 .for_geometry_task(),
         )
         .unwrap();

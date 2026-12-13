@@ -160,12 +160,12 @@ fn h2o(r: &Value) -> H2o {
 fn ks_config(xc: &str, exact_k: bool) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
         .with_max_iter(400)
         .with_energy_conv(1e-11)
         .with_density_conv(1e-10)
         .with_dft_grid(AtomicGridConfig::default());
-    c.df_k_aux = exact_k.then(String::new);
+    c.df_k_aux = exact_k.then_some(ferric_scf::options::AuxBasis::Off);
     c
 }
 
@@ -388,7 +388,7 @@ fn pure_functional_has_no_k_term() {
     let grid = AtomicGridConfig::default();
     let cfg = RhfConfig::default()
         .with_xc("pbe")
-        .with_df_j_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
         .with_dft_grid(grid.clone());
     let scf = solve_rhf(
         &ParallelContext::default(),

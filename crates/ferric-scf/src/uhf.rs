@@ -4426,7 +4426,7 @@ mod tests {
         let run = |fractional_occ: bool| {
             let cfg = UhfConfig {
                 max_iter: 100,
-                df_k_aux: Some("def2-universal-jkfit".to_string()),
+                df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
                 fractional_occ,
                 ..Default::default()
             };
@@ -4477,7 +4477,7 @@ mod tests {
                 xc: Some("HYB_GGA_XC_O3LYP".to_string()),
                 fractional_occ: true,
                 max_iter: 200,
-                df_k_aux: df_k_aux.map(str::to_string),
+                df_k_aux: df_k_aux.map(|a| crate::options::AuxBasis::parse(a).unwrap()),
                 ..Default::default()
             };
             solve_uhf(&ctx, &mol, &prep, &bounds, &cfg).unwrap()
@@ -4621,7 +4621,7 @@ mod tests {
                 xc: Some("HYB_GGA_XC_O3LYP".to_string()),
                 fractional_occ: true,
                 max_iter: 200,
-                df_k_aux: Some("def2-universal-jkfit".to_string()),
+                df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
                 newton_trigger,
                 trah_trigger,
                 ..Default::default()
@@ -4679,8 +4679,8 @@ mod tests {
 
         let cfg_df = UhfConfig {
             max_iter: 100,
-            df_j_aux: Some("def2-universal-jkfit".to_string()),
-            df_k_aux: Some("def2-universal-jkfit".to_string()),
+            df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
             ..Default::default()
         };
         let r_df = solve_uhf(&ctx, &mol, &prep, &bounds, &cfg_df).unwrap();

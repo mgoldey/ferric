@@ -131,6 +131,8 @@ fn base(budget: usize) -> RhfConfig {
 fn raising_the_budget_never_refuses_a_running_split_aux_pair() {
     let _s = slot();
     sweep_scf("RHF RI-J/DF-K on two aux bases", |p| {
-        base(p).with_df_j_aux(AUX).with_df_k_aux(OTHER_AUX)
+        base(p)
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse(OTHER_AUX).unwrap())
     });
 }

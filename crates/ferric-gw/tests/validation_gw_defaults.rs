@@ -177,8 +177,8 @@ fn scf_config(xc: Option<&str>) -> RhfConfig {
     if let Some(x) = xc {
         // As `run_gw(xc=...)` and the CLI KS reference: RI-J/RI-K.
         c.xc = Some(x.into());
-        c.df_j_aux = Some("def2-universal-jkfit".into());
-        c.df_k_aux = Some("def2-universal-jkfit".into());
+        c.df_j_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+        c.df_k_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     }
     c
 }

@@ -200,6 +200,7 @@ use crate::hessian_field::{
 };
 use crate::hessian_smeared::{smeared_first_derivative_matrices, smeared_skeleton_hessian};
 use crate::ks_fixed_grid::MoRows;
+use crate::options::AuxBasis;
 use crate::result::{ScfResult, Spin};
 use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
@@ -569,8 +570,12 @@ fn rhf_skeleton_and_first_order<'a>(
     // Charge the first-order Fock / CPHF phase that follows the RI-K terms.
     let _cphf_charge = match route_k {
         Some(r) => {
-            let name = r.k_aux.as_deref().unwrap_or_default();
-            let naux = crate::df_gradient::aux_basis(mol, name)?.nbasis();
+            let aux = r.k_aux.as_ref().ok_or_else(|| {
+                FerricError::General(
+                    "analytic RI-K Hessian: the SCF route has no RI-K basis".into(),
+                )
+            })?;
+            let naux = aux.prepare(mol)?.nbasis();
             Some(crate::hessian_df_k::reserve_cphf_phase(
                 natoms,
                 prep.nbasis(),
@@ -654,10 +659,10 @@ fn df_j_builder(
     prep: &PreparedBasis,
     route: &crate::result::DfJkRoute,
 ) -> Result<crate::df_j::DfJ<'static>, FerricError> {
-    let name = route.j_aux.as_deref().ok_or_else(|| {
+    let name = route.j_aux.as_ref().ok_or_else(|| {
         FerricError::General("analytic RI-J Hessian: the SCF route has no RI-J basis".into())
     })?;
-    let dfbs = crate::df_gradient::aux_basis(mol, name)?;
+    let dfbs = name.prepare(mol)?;
     // The CPHF response J reads the integrals at the SCF's RI-J precision.
     crate::df_j::DfJ::new_with_precision_on(
         Some(ctx),
@@ -679,10 +684,10 @@ fn df_k_builder(
     prep: &PreparedBasis,
     route: &crate::result::DfJkRoute,
 ) -> Result<crate::df_k::DfK<'static>, FerricError> {
-    let name = route.k_aux.as_deref().ok_or_else(|| {
+    let name = route.k_aux.as_ref().ok_or_else(|| {
         FerricError::General("analytic RI-K Hessian: the SCF route has no RI-K basis".into())
     })?;
-    let dfbs = crate::df_gradient::aux_basis(mol, name)?;
+    let dfbs = name.prepare(mol)?;
     crate::df_k::DfK::new_with_precision(
         route.op,
         prep,
@@ -1391,7 +1396,7 @@ fn check_supported_except_functional(
 /// configuration; an ECP composes, see the module docs).
 fn df_route_refusal(res: &ScfResult, config: &RhfConfig) -> Option<String> {
     let route = crate::gradient::active_df_route(res)?;
-    let clean = |s: &Option<String>| s.clone().filter(|v| !v.is_empty());
+    let clean = |s: &Option<AuxBasis>| s.as_ref().and_then(AuxBasis::fit).cloned();
     if route.rsh_k.is_some() {
         return Some("a range-separated density-fitted exchange SCF".into());
     }
@@ -1646,7 +1651,7 @@ pub fn analytic_uhf_hessian_available(
 /// and never built (`skeleton_hess_2e` is not called), so a libint2 without
 /// four-centre second derivatives (conda-forge win-64 2.13.1) still serves it.
 fn needs_four_centre(config: &RhfConfig, exchange: bool) -> bool {
-    let fitted = |n: &Option<String>| n.as_deref().is_some_and(|v| !v.is_empty());
+    let fitted = |n: &Option<AuxBasis>| n.as_ref().is_some_and(|a| a.fit().is_some());
     !fitted(&config.df_j_aux) || (exchange && !fitted(&config.df_k_aux))
 }
 
@@ -1739,7 +1744,7 @@ fn ri_engine_check(
     config: &RhfConfig,
     gate: MetricGate,
 ) -> Result<Option<crate::hessian_df_k::RikConditioning>, FerricError> {
-    let named = |n: &Option<String>| n.clone().filter(|v| !v.is_empty());
+    let named = |n: &Option<AuxBasis>| n.as_ref().and_then(AuxBasis::fit).cloned();
     let (j_name, k_name) = (named(&config.df_j_aux), named(&config.df_k_aux));
     let mut conditioning = None;
     if j_name.is_none() && k_name.is_none() {
@@ -1754,7 +1759,7 @@ fn ri_engine_check(
                 reference.label()
             ))
         };
-        let dfbs = crate::df_gradient::aux_basis(mol, &name).map_err(fail)?;
+        let dfbs = name.prepare(mol).map_err(fail)?;
         Engine::new_3center_deriv(op, prep, &dfbs, DF_ERI_PRECISION).map_err(fail)?;
         Engine::new_2center_deriv(op, &dfbs, DF_ERI_PRECISION).map_err(fail)?;
         if exchange {
@@ -1838,7 +1843,7 @@ fn operator_refusal(op: Operator) -> Option<String> {
 }
 
 fn config_refusal(config: &RhfConfig) -> Result<Option<&'static str>, FerricError> {
-    let named = |s: &Option<String>| s.as_deref().is_some_and(|v| !v.is_empty());
+    let named = |s: &Option<AuxBasis>| s.as_ref().is_some_and(|a| a.fit().is_some());
     let checks = [
         (
             crate::cosx_gradient::scf_exchange_is_cosx(config, false)?,

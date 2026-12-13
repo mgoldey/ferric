@@ -59,8 +59,8 @@ fn run(solver: &str, ratio: Option<f64>) {
     };
     let mut c = RhfConfig::default()
         .with_xc("wB97X-V")
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_max_iter(1);
     c.three_index_budget_bytes = p;
     c.dft_grid = grid(30, 50);

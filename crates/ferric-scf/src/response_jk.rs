@@ -235,10 +235,10 @@ impl<'a> ResponseJk<'a> {
                 )))
             }
         };
-        let dfbs = crate::df_gradient::aux_basis(mol, &aux)?;
+        let dfbs = aux.prepare(mol)?;
         // The reference SCF's raw tensor, when its driver installed a
         // hand-off ([`crate::raw_handoff::with_kept`]) and it matches.
-        let kept = crate::raw_handoff::take_active(mol, prep, &dfbs, &aux, route.op);
+        let kept = crate::raw_handoff::take_active(mol, prep, &dfbs, aux.label(), route.op);
         let (j, k) = fitted_pair(Some(ctx), route, prep, &dfbs, kept)?;
         Ok(ResponseJk {
             ctx,
@@ -553,7 +553,7 @@ fn fitted_bilinear_gradient_reading(
             ))
         }
     };
-    let dfbs = crate::df_gradient::aux_basis(mol, aux)?;
+    let dfbs = aux.prepare(mol)?;
     let u = 0.5 * &(d1 + d2);
     let v = 0.5 * &(d1 - d2);
     let mut owned = signed_channels(&u, -0.25)?;
@@ -589,7 +589,7 @@ fn fitted_bilinear_gradient_reading(
 
 /// The aux basis of an RI-JK route (`j_aux == k_aux`, no range separation),
 /// or an error naming `who`.
-fn rijk_aux<'r>(route: &'r DfJkRoute, who: &str) -> Result<&'r String, FerricError> {
+fn rijk_aux<'r>(route: &'r DfJkRoute, who: &str) -> Result<&'r crate::FitBasis, FerricError> {
     match (&route.j_aux, &route.k_aux, &route.rsh_k) {
         (Some(j), Some(k), None) if j == k => Ok(j),
         _ => Err(FerricError::General(format!(
@@ -629,7 +629,7 @@ fn fitted_bilinear_gradient_open_reading(
     held: Option<&ThreeIndexSource>,
 ) -> Result<Array2<f64>, FerricError> {
     let aux = rijk_aux(route, "fitted_bilinear_gradient_open")?;
-    let dfbs = crate::df_gradient::aux_basis(mol, aux)?;
+    let dfbs = aux.prepare(mol)?;
     let half = |a: &Array2<f64>, b: &Array2<f64>, s: f64| 0.5 * &(a + &(s * b));
     let (ua, ub) = (half(x.0, y.0, 1.0), half(x.1, y.1, 1.0));
     let (va, vb) = (half(x.0, y.0, -1.0), half(x.1, y.1, -1.0));
@@ -688,8 +688,8 @@ mod tests {
         }
         .for_geometry_task();
         if fit {
-            cfg.df_j_aux = Some("def2-universal-jkfit".into());
-            cfg.df_k_aux = Some("def2-universal-jkfit".into());
+            cfg.df_j_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+            cfg.df_k_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         }
         let ctx = ParallelContext::default();
         let scf = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
@@ -866,7 +866,7 @@ mod tests {
         let (mol, prep, _, scf) = setup(true);
         let route = scf.df_jk.clone().expect("RI-JK route");
         assert_eq!(route.ri_j_precision, crate::df_j::RiJPrecision::F64);
-        let dfbs = crate::df_gradient::aux_basis(&mol, route.j_aux.as_deref().unwrap()).unwrap();
+        let dfbs = route.j_aux.as_ref().unwrap().prepare(&mol).unwrap();
         let (mut j_shared, mut k_shared) = fitted_pair(None, &route, &prep, &dfbs, None).unwrap();
         let mut j_alone = crate::df_j::DfJ::new_with_precision(
             route.op,
@@ -910,8 +910,8 @@ mod tests {
         let op = Operator::coulomb();
         let mut cfg = RhfConfig {
             density_conv: 1e-9,
-            df_j_aux: Some("def2-universal-jkfit".into()),
-            df_k_aux: Some("def2-universal-jkfit".into()),
+            df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
             ..Default::default()
         }
         .for_geometry_task();
@@ -926,7 +926,7 @@ mod tests {
             .unwrap();
         let (on_kept, left) = crate::raw_handoff::with_kept(Some(&handoff), || {
             let jk = ResponseJk::for_scf(&ctx, &mol, &prep, &bounds, &scf).unwrap();
-            let dfbs = crate::df_gradient::aux_basis(&mol, "def2-universal-jkfit").unwrap();
+            let dfbs = crate::FitBasis::default_jk().prepare(&mol).unwrap();
             let left =
                 crate::raw_handoff::take_active(&mol, &prep, &dfbs, "def2-universal-jkfit", op);
             (jk.jk(&d, 1e-12).unwrap(), left.is_some())
@@ -1022,8 +1022,8 @@ mod tests {
         }
         .for_geometry_task();
         if fit {
-            cfg.df_j_aux = Some("def2-universal-jkfit".into());
-            cfg.df_k_aux = Some("def2-universal-jkfit".into());
+            cfg.df_j_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+            cfg.df_k_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         }
         let ctx = ParallelContext::default();
         let scf = crate::uhf::solve_uhf(&ctx, &mol, &prep, &bounds, &cfg).unwrap();

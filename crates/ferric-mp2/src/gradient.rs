@@ -1294,7 +1294,7 @@ pub(crate) fn solve_rhf_reference(
     if scf_jk.gc_kernel.is_some() {
         rhf_cfg.gc_kernel = scf_jk.gc_kernel;
     }
-    if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_deref()) {
+    if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_ref()) {
         // The fitted route keeps the reference's RI-J/RI-K tensors through
         // the gradient: check the whole peak before any integral, and size
         // the reference's tensors by the same budget.

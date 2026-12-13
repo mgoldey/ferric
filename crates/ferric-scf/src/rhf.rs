@@ -80,15 +80,18 @@ pub struct RhfConfig {
     /// COSX knobs (grid, overlap fit, screen); only read when
     /// `k_builder == Some(KBuilderKind::Cosx)`.
     pub cosx: crate::cosx_k::CosxConfig,
-    /// Optional auxiliary basis for density-fitted Coulomb (RI-J). When set, J is
+    /// Auxiliary basis for density-fitted Coulomb (RI-J). When fitted, J is
     /// built from precomputed 3-center ERIs in O(N^2 · naux) per iteration instead
-    /// of contracting full 4-index ERIs.
-    pub df_j_aux: Option<String>,
-    /// Optional auxiliary basis for density-fitted exchange (RI-K). When set, K is
+    /// of contracting full 4-index ERIs. `None` is the solver's default (fitted
+    /// on [`DEFAULT_JK_AUX`](crate::options::DEFAULT_JK_AUX) for a restricted
+    /// Kohn-Sham functional, else exact), `Some(AuxBasis::Off)` exact.
+    pub df_j_aux: Option<crate::options::AuxBasis>,
+    /// Auxiliary basis for density-fitted exchange (RI-K), with the same `None` /
+    /// `Off` meanings as [`Self::df_j_aux`]. When fitted, K is
     /// built from the V^{-1/2}-dressed 3-center tensor in O(N^3 · naux) GEMMs.
     /// Should be a JK-fit basis (e.g. `def2-universal-jkfit`), not an RI/MP2-fit
     /// basis, which would introduce mHa-scale error in K.
-    pub df_k_aux: Option<String>,
+    pub df_k_aux: Option<crate::options::AuxBasis>,
     /// Storage precision of the RI-J raw 3-index tensor (`[scf]
     /// ri_j_precision`, Python `ri_j_precision=`): `None` = the default for
     /// [`Self::ri_j_task`]
@@ -829,14 +832,14 @@ impl RhfConfig {
     }
     /// Set the auxiliary basis for density-fitted Coulomb (RI-J).
     #[must_use]
-    pub fn with_df_j_aux(mut self, aux: impl Into<String>) -> Self {
-        self.df_j_aux = Some(aux.into());
+    pub fn with_df_j_aux(mut self, aux: crate::options::AuxBasis) -> Self {
+        self.df_j_aux = Some(aux);
         self
     }
     /// Set the auxiliary basis for density-fitted exchange (RI-K).
     #[must_use]
-    pub fn with_df_k_aux(mut self, aux: impl Into<String>) -> Self {
-        self.df_k_aux = Some(aux.into());
+    pub fn with_df_k_aux(mut self, aux: crate::options::AuxBasis) -> Self {
+        self.df_k_aux = Some(aux);
         self
     }
     /// Enable verbose per-iteration SCF output.
@@ -6425,8 +6428,8 @@ mod tests {
         let ctx = ParallelContext::default();
         let config = RhfConfig {
             max_iter: 400,
-            df_j_aux: Some("def2-universal-jkfit".into()),
-            df_k_aux: Some("def2-universal-jkfit".into()),
+            df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
             mom_after_iter: 80,
             ..Default::default()
         };
@@ -7318,7 +7321,7 @@ mod tests {
         let bounds = SchwarzBounds::compute(op, &prep).unwrap();
         let config = RhfConfig {
             xc: xc.map(str::to_string),
-            df_k_aux: df_k_aux.map(str::to_string),
+            df_k_aux: df_k_aux.map(|a| crate::options::AuxBasis::parse(a).unwrap()),
             ..Default::default()
         };
         let before = crate::fock_assembly::DF_K_BUILT.with(|c| c.get());
@@ -7910,18 +7913,24 @@ mod construction_oracle {
             (
                 "df_j_aux",
                 |b| RhfConfig {
-                    df_j_aux: Some("def2-universal-jkfit".to_string()),
+                    df_j_aux: Some(
+                        crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+                    ),
                     ..b
                 },
-                |b| b.with_df_j_aux("def2-universal-jkfit"),
+                |b| {
+                    b.with_df_j_aux(
+                        crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+                    )
+                },
             ),
             (
                 "df_k_aux",
                 |b| RhfConfig {
-                    df_k_aux: Some(String::new()),
+                    df_k_aux: Some(crate::options::AuxBasis::Off),
                     ..b
                 },
-                |b| b.with_df_k_aux(""),
+                |b| b.with_df_k_aux(crate::options::AuxBasis::Off),
             ),
             (
                 "k_builder",
@@ -8037,8 +8046,8 @@ mod construction_oracle {
             .with_energy_conv(2e-4)
             .with_level_shift(0.5)
             .with_xc("B3LYP")
-            .with_df_j_aux("cc-pvdz-jkfit")
-            .with_df_k_aux("cc-pvdz-jkfit")
+            .with_df_j_aux(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
+            .with_df_k_aux(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
             .with_k_builder(KBuilderKind::Link)
             .with_ri_j_precision(RiJPrecision::F32)
             .with_external_potential(ExternalPotential::default())

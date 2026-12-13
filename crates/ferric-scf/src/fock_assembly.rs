@@ -70,7 +70,7 @@
 use crate::df_j::{DfJ, ResolvedRiJPrecision, RiJPrecision};
 use crate::df_k::{DfK, PairRoute};
 use crate::fock::KBuilder;
-use crate::options::KBuilderKind;
+use crate::options::{AuxBasis, KBuilderKind};
 use crate::rank_agree::agree_ok;
 use crate::split_rij::RiJ;
 use ferric_core::mol::Molecule;
@@ -136,12 +136,12 @@ impl JkExchange {
 #[derive(Clone, Debug, PartialEq)]
 pub struct JkRoute {
     /// Auxiliary basis of RI-J, or `None` for four-centre J.
-    pub j_aux: Option<String>,
+    pub j_aux: Option<crate::FitBasis>,
     /// Auxiliary basis of the ω = 0 RI-K (HF / global-hybrid exchange), or
     /// `None` when that exchange is exact, COSX, or not consumed.
-    pub k_aux: Option<String>,
+    pub k_aux: Option<crate::FitBasis>,
     /// Range-separated exchange: aux basis and ω of the SR/LR `DfK` pair.
-    pub rsh_pair: Option<(String, f64)>,
+    pub rsh_pair: Option<(crate::FitBasis, f64)>,
     /// `k_builder = "cosx"` supplies the ω = 0 exchange in place of RI-K.
     pub cosx_k: bool,
     /// Exchange is density-fitted, or a requested fit was dropped because
@@ -155,9 +155,13 @@ pub struct JkRoute {
 }
 
 /// The aux basis of a range-separated SR/LR fitter pair: `df_k_aux`, else
-/// `DEFAULT_JK_AUX`. One rule for `build_rsh_dfk_pair` and the route.
-fn rsh_pair_aux(df_k_aux: Option<&str>) -> &str {
-    df_k_aux.unwrap_or(DEFAULT_JK_AUX)
+/// `DEFAULT_JK_AUX`; `None` for an explicit `AuxBasis::Off`. One rule for
+/// `build_rsh_dfk_pair` and the route.
+pub(crate) fn rsh_pair_aux(df_k_aux: Option<&AuxBasis>) -> Option<crate::FitBasis> {
+    match df_k_aux {
+        None => Some(crate::FitBasis::default_jk()),
+        Some(a) => a.fit().cloned(),
+    }
 }
 
 /// Resolve the J/K route of an SCF: what `config`'s `df_j_aux`, `df_k_aux`
@@ -165,7 +169,7 @@ fn rsh_pair_aux(df_k_aux: Option<&str>) -> &str {
 /// the module doc lists every case. `Spin::Unrestricted` and
 /// `Spin::RestrictedOpen` resolve identically.
 ///
-/// `Err` for `k_builder = "cosx"` next to a named `df_k_aux` (two builders
+/// `Err` for `k_builder = "cosx"` next to a fitted `df_k_aux` (two builders
 /// for one exchange matrix, `cosx_replaces_df_k`).
 pub fn resolve_jk_route(
     config: &crate::rhf::RhfConfig,
@@ -175,15 +179,14 @@ pub fn resolve_jk_route(
     let restricted = spin == crate::result::Spin::Restricted;
     let omega = exchange.k_mix.omega;
     let k_consumed = exchange.k_consumed();
-    // The restricted solver auto-defaults a functional's fits; `""` is the
+    // The restricted solver auto-defaults a functional's fits; `Off` is the
     // explicit four-centre opt-out on every solver.
     let auto_j = restricted && exchange.functional;
     let auto_k = auto_j && (exchange.k_mix.sr > 0.0 || omega > 0.0);
-    let resolve = |requested: Option<&str>, auto: bool| -> Option<String> {
+    let resolve = |requested: Option<&AuxBasis>, auto: bool| -> Option<crate::FitBasis> {
         match requested {
-            None => auto.then(|| DEFAULT_JK_AUX.to_string()),
-            Some("") => None,
-            Some(name) => Some(name.to_string()),
+            None => auto.then(crate::FitBasis::default_jk),
+            Some(a) => a.fit().cloned(),
         }
     };
     // The K that a single ω = 0 exchange builder supplies reaches F only for
@@ -192,21 +195,22 @@ pub fn resolve_jk_route(
     let k_single_consumed = k_consumed && omega == 0.0;
     let cosx_k = cosx_replaces_df_k(
         config.k_builder,
-        config.df_k_aux.as_deref(),
+        config.df_k_aux.as_ref(),
         k_single_consumed,
     )?;
     let k_aux = if k_single_consumed && !cosx_k {
-        resolve(config.df_k_aux.as_deref(), auto_k)
+        resolve(config.df_k_aux.as_ref(), auto_k)
     } else {
         None
     };
-    let named_k = config.df_k_aux.as_deref().is_some_and(|s| !s.is_empty());
-    let rsh_pair = (omega > 0.0)
-        .then(|| rsh_pair_aux(config.df_k_aux.as_deref()))
-        .filter(|a| !a.is_empty())
-        .map(|a| (a.to_string(), omega));
+    let named_k = config.df_k_aux.as_ref().is_some_and(|a| a.fit().is_some());
+    let rsh_pair = if omega > 0.0 {
+        rsh_pair_aux(config.df_k_aux.as_ref()).map(|a| (a, omega))
+    } else {
+        None
+    };
     Ok(JkRoute {
-        j_aux: resolve(config.df_j_aux.as_deref(), auto_j),
+        j_aux: resolve(config.df_j_aux.as_ref(), auto_j),
         k_df_routed: k_aux.is_some() || omega > 0.0 || (!k_consumed && named_k),
         k_aux,
         rsh_pair,
@@ -226,9 +230,9 @@ impl JkRoute {
         ri_j_precision: RiJPrecision,
     ) -> Option<crate::result::DfJkRoute> {
         crate::result::DfJkRoute::from_scf(
-            self.j_aux.as_deref(),
-            self.k_aux.as_deref(),
-            self.rsh_pair.as_ref().map(|(a, w)| (a.as_str(), *w)),
+            self.j_aux.as_ref(),
+            self.k_aux.as_ref(),
+            self.rsh_pair.as_ref().map(|(a, w)| (a, *w)),
             op,
             budget_bytes,
             ri_j_precision,
@@ -248,14 +252,9 @@ impl JkRoute {
     /// this route: the RI-J aux, the ω = 0 RI-K aux and the SR/LR pair.
     /// Storage precisions are not part of the route.
     pub fn matches_record(&self, record: Option<&crate::result::DfJkRoute>) -> bool {
-        let rsh = self.rsh_pair.as_ref().map(|(a, w)| (a.as_str(), *w));
         match record {
-            None => self.j_aux.is_none() && self.k_aux.is_none() && rsh.is_none(),
-            Some(r) => {
-                r.j_aux == self.j_aux
-                    && r.k_aux == self.k_aux
-                    && r.rsh_k.as_ref().map(|(a, w)| (a.as_str(), *w)) == rsh
-            }
+            None => self.j_aux.is_none() && self.k_aux.is_none() && self.rsh_pair.is_none(),
+            Some(r) => r.j_aux == self.j_aux && r.k_aux == self.k_aux && r.rsh_k == self.rsh_pair,
         }
     }
 
@@ -317,8 +316,8 @@ pub(crate) fn build_df_jk<'a>(
     mol: &Molecule,
     op: Operator,
     prep: &PreparedBasis,
-    j_aux: Option<&str>,
-    k_aux: Option<&str>,
+    j_aux: Option<&crate::FitBasis>,
+    k_aux: Option<&crate::FitBasis>,
     ooc_budget: usize,
     j_pair_thresh: f64,
     resolved: ResolvedRiJPrecision,
@@ -348,7 +347,7 @@ pub(crate) fn build_df_jk<'a>(
         rl.note(
             "ri_j_tensor",
             serde_json::json!({
-                "aux": j_aux,
+                "aux": j_aux.map(crate::FitBasis::label),
                 "precision_requested": j_precision.as_str(),
                 "precision_source": resolved.source.as_str(),
                 "precision": j.precision().as_str(),
@@ -386,23 +385,18 @@ fn build_df_jk_impl<'a>(
     mol: &Molecule,
     op: Operator,
     prep: &PreparedBasis,
-    (j_aux, k_aux): (Option<&str>, Option<&str>),
+    (j_aux, k_aux): (Option<&crate::FitBasis>, Option<&crate::FitBasis>),
     ooc_budget: usize,
     (j_pair_thresh, j_site): (f64, ferric_core::gpu::DeviceSite),
     j_precision: RiJPrecision,
     k_request: DfKRequest,
 ) -> Result<(Option<RiJ<'a>>, Option<DfK<'a>>), FerricError> {
     let k_precision = k_request.precision;
-    // `Some("")` is the explicit "do not density-fit" sentinel (see
-    // `solve_rhf`); UHF/ROHF pass the config straight through, so honour it
-    // here rather than letting it reach `basis::bundled("")`.
-    let j_aux = j_aux.filter(|s| !s.is_empty());
-    let k_aux = k_aux.filter(|s| !s.is_empty());
     if j_aux.is_none() && k_aux.is_none() {
         return Ok((None, None));
     }
     install_tier_drop_note();
-    // Shared PreparedBasis only when both names are set AND identical —
+    // Shared PreparedBasis only when both bases are set AND identical —
     // otherwise each requested side builds its own (still only once per
     // side, same as before).
     if let (Some(ja), Some(ka)) = (j_aux, k_aux) {
@@ -412,8 +406,7 @@ fn build_df_jk_impl<'a>(
             if ctx.size > 1 {
                 warn_split_bypassed("it runs on one rank only, and this run has several");
             }
-            let dfbs_set = ferric_core::basis::bundled(ja)?;
-            let dfbs = PreparedBasis::new(mol, &dfbs_set)?;
+            let dfbs = ja.prepare(mol)?;
             // Same aux basis on both sides: build the raw (P|μν) tensor ONCE and
             // let both consumers share it. DfJ and DfK were each calling into
             // ThreeIndexSource independently, generating the identical ~95.6M
@@ -602,8 +595,7 @@ fn build_df_jk_impl<'a>(
         }
     }
     let mut df_j = if let Some(aux_name) = j_aux {
-        let dfbs_set = ferric_core::basis::bundled(aux_name)?;
-        let dfbs = PreparedBasis::new(mol, &dfbs_set)?;
+        let dfbs = aux_name.prepare(mol)?;
         Some(j_only_builder(
             ctx,
             mol,
@@ -617,8 +609,7 @@ fn build_df_jk_impl<'a>(
         None
     };
     let df_k = if let Some(aux_name) = k_aux {
-        let dfbs_set = ferric_core::basis::bundled(aux_name)?;
-        let dfbs = PreparedBasis::new(mol, &dfbs_set)?;
+        let dfbs = aux_name.prepare(mol)?;
         // RI-J's tensor on its own aux basis stays resident for the whole SCF:
         // DF-K decides against what it leaves, so the pair cannot hold more
         // than the budget between them (with a pool, the pool already says so).
@@ -951,15 +942,13 @@ pub fn build_rsh_lr_dfk<'a>(
     ctx: &'a ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
-    df_k_aux: Option<&str>,
+    aux: &crate::FitBasis,
     omega: f64,
     ooc_budget: usize,
     k_precision: crate::df_k::RiKPrecision,
 ) -> Result<DfK<'a>, FerricError> {
     install_tier_drop_note();
-    let aux_name = rsh_pair_aux(df_k_aux);
-    let dfbs_set = ferric_core::basis::bundled(aux_name)?;
-    let dfbs_prep = PreparedBasis::new(mol, &dfbs_set)?;
+    let dfbs_prep = aux.prepare(mol)?;
     rsh_fitter(
         ctx,
         mol,
@@ -973,20 +962,18 @@ pub fn build_rsh_lr_dfk<'a>(
 /// Build the geometry-only SR/LR [`DfK`] fitter pair for a range-separated
 /// hybrid: `(K[erfc(ω)], K[erf(ω)])`. Called once before the SCF loop; only
 /// the D-dependent contraction (see `subtract_rsh_exchange`) runs per
-/// iteration. `df_k_aux = None` falls back to `DEFAULT_JK_AUX`.
+/// iteration. `aux` is the route's pair basis (see `rsh_pair_aux`).
 pub fn build_rsh_dfk_pair<'a>(
     ctx: &'a ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
-    df_k_aux: Option<&str>,
+    aux: &crate::FitBasis,
     omega: f64,
     ooc_budget: usize,
     k_precision: crate::df_k::RiKPrecision,
 ) -> Result<(DfK<'a>, DfK<'a>), FerricError> {
     install_tier_drop_note();
-    let aux_name = rsh_pair_aux(df_k_aux);
-    let dfbs_set = ferric_core::basis::bundled(aux_name)?;
-    let dfbs_prep = PreparedBasis::new(mol, &dfbs_set)?;
+    let dfbs_prep = aux.prepare(mol)?;
     let bases = (prep, &dfbs_prep);
     let sr = rsh_fitter(
         ctx,
@@ -1214,13 +1201,13 @@ pub(crate) fn k_builder_ignored_warning(
 ///   `df_k_aux = ""` (the exact sentinel) or unset are accepted.
 pub(crate) fn cosx_replaces_df_k(
     k_builder: Option<KBuilderKind>,
-    df_k_aux: Option<&str>,
+    df_k_aux: Option<&AuxBasis>,
     k_consumed_w0: bool,
 ) -> Result<bool, FerricError> {
     if k_builder != Some(KBuilderKind::Cosx) || !k_consumed_w0 {
         return Ok(false);
     }
-    if let Some(name) = df_k_aux.filter(|s| !s.is_empty()) {
+    if let Some(name) = df_k_aux.and_then(AuxBasis::fit) {
         return Err(FerricError::General(format!(
             "k_builder = \"cosx\" conflicts with df_k_aux = \"{name}\": both name a builder for the \
              same exchange matrix. COSX is the exchange builder of the RIJCOSX composite (DF-J for \
@@ -1688,13 +1675,14 @@ mod tests {
         ));
         let ctx = ParallelContext::default();
         let op = Operator::coulomb();
+        let jk = crate::FitBasis::default_jk();
         let build = |budget: usize| {
             build_df_jk_impl(
                 &ctx,
                 &mol,
                 op,
                 &prep,
-                (Some(DEFAULT_JK_AUX), Some(DEFAULT_JK_AUX)),
+                (Some(&jk), Some(&jk)),
                 budget,
                 (0.0, ferric_core::gpu::DeviceSite::plain(nao)),
                 RiJPrecision::F32,

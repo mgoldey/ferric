@@ -42,7 +42,7 @@ fn a_spilled_tensor_is_noted_in_the_run_log() {
             &ctx,
             &mol,
             &prep,
-            Some(AUX),
+            &ferric_scf::FitBasis::bundled(AUX).unwrap(),
             0.33,
             budget,
             RiKPrecision::F64,

@@ -641,6 +641,13 @@ pub(crate) fn run_double_hybrid(
 ///   - `k_builder="cosx"`: COSX replaces RI-K (RIJCOSX), RI-J stays on;
 ///     a named `df_k_aux` next to it raises.
 ///
+/// A `df_j_aux` / `df_k_aux` value may also be a `BasisSet`, used as the
+/// fitting basis itself (for example a trimmed set built with
+/// `BasisSet.from_bse_json`). A `BasisSet` equal to a bundled one, such as
+/// `BasisSet.bundled("def2-universal-jkfit")`, is that bundled basis and
+/// gives the same run as its name. An unknown name raises `ValueError`
+/// before any integral is computed.
+///
 /// - `k_builder` (`"direct"`, `"link"`, `"cosx"`) picks the
 ///   exact-exchange builder and is honoured only where exchange is not
 ///   density-fitted. While RI-K is active (the hybrid default) `"direct"`
@@ -705,8 +712,8 @@ pub(crate) fn run_dft(
     external_field: Option<(f64, f64, f64)>,
     memory_budget_gb: Option<f64>,
     dispersion: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     grid_radial: Option<usize>,
     grid_angular: Option<usize>,
@@ -824,8 +831,8 @@ pub(crate) fn run_dft(
         integral_thresh,
         k_builder,
         cosx: Some(cosx),
-        df_j_aux,
-        df_k_aux,
+        df_j_aux: df_j_aux.map(crate::AuxArg::into_inner),
+        df_k_aux: df_k_aux.map(crate::AuxArg::into_inner),
         ri_j_precision,
         ri_k_precision,
         // An explicit level_shift (0 included) turns off the meta-GGA
@@ -1285,8 +1292,8 @@ pub(crate) fn run_ksdft(
     external_field: Option<(f64, f64, f64)>,
     memory_budget_gb: Option<f64>,
     dispersion: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     grid_radial: Option<usize>,
     grid_angular: Option<usize>,
@@ -1392,8 +1399,8 @@ struct OpenKsKwargs<'a, 'py> {
     point_charges: Option<Vec<(f64, f64, f64, f64)>>,
     external_field: Option<(f64, f64, f64)>,
     memory_budget_gb: Option<f64>,
-    df_j_aux: Option<&'a str>,
-    df_k_aux: Option<&'a str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&'a str>,
     ri_j_precision: Option<&'a str>,
     grid_radial: Option<usize>,
@@ -1531,8 +1538,8 @@ fn run_open_ks(
         integral_thresh,
         k_builder,
         cosx: Some(cosx),
-        df_j_aux,
-        df_k_aux,
+        df_j_aux: df_j_aux.map(crate::AuxArg::into_inner),
+        df_k_aux: df_k_aux.map(crate::AuxArg::into_inner),
         ri_j_precision,
         ri_k_precision,
         level_shift,
@@ -1664,8 +1671,8 @@ pub(crate) fn run_uks<'py>(
     point_charges: Option<Vec<(f64, f64, f64, f64)>>,
     external_field: Option<(f64, f64, f64)>,
     memory_budget_gb: Option<f64>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     ri_j_precision: Option<&str>,
     grid_radial: Option<usize>,
@@ -1787,8 +1794,8 @@ pub(crate) fn run_roks<'py>(
     point_charges: Option<Vec<(f64, f64, f64, f64)>>,
     external_field: Option<(f64, f64, f64)>,
     memory_budget_gb: Option<f64>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     ri_j_precision: Option<&str>,
     grid_radial: Option<usize>,

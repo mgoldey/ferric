@@ -95,8 +95,8 @@ fn cosx_screen_sweep_cell() {
     // one is unreachable on the RI noise floor). Direct: tighter is cheap.
     let scf_cfg = if env_flag("COSX_SS_DFJK") {
         RhfConfig::default()
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit")
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
     } else {
         RhfConfig::default()
             .with_energy_conv(1e-10)

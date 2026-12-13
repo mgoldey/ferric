@@ -300,10 +300,10 @@ fn run_with_reference_config(
     let mut base = scf_cfg.clone();
     base.xc = Some(WB97X_L_V_NAME.to_string());
     if base.df_j_aux.is_none() {
-        base.df_j_aux = Some("def2-universal-jkfit".to_string());
+        base.df_j_aux = Some(ferric_scf::options::AuxBasis::default_jk());
     }
     if base.df_k_aux.is_none() {
-        base.df_k_aux = Some("def2-universal-jkfit".to_string());
+        base.df_k_aux = Some(ferric_scf::options::AuxBasis::default_jk());
     }
 
     let (lr, reached) = ferric_scf::ladder::solve_ksdft_ladder(ctx, mol, obs, bounds, &base)?;

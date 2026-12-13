@@ -16,7 +16,7 @@ use rayon::prelude::*;
 fn rhf_cfg(xc: &str, hybrid: bool) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         // energy_conv follows rhf.rs's documented convergence philosophy
         // (RhfConfig::default doc comment): dp_rms is the real convergence
         // signal; ΔE floors with naux (DF-J/DF-K are in play here) and is
@@ -31,7 +31,7 @@ fn rhf_cfg(xc: &str, hybrid: bool) -> RhfConfig {
         .with_density_conv(1e-8)
         .with_max_iter(500);
     c.df_k_aux = if hybrid {
-        Some("def2-universal-jkfit".into())
+        Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
     } else {
         None
     };

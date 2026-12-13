@@ -147,9 +147,9 @@ fn orbitals(spin: Spin, nao: usize) -> OrbitalState {
 
 fn route() -> DfJkRoute {
     DfJkRoute {
-        j_aux: Some("def2-universal-jkfit".to_string()),
+        j_aux: Some(crate::FitBasis::bundled("def2-universal-jkfit").unwrap()),
         k_aux: None,
-        rsh_k: Some(("cc-pvdz-jkfit".to_string(), 0.3)),
+        rsh_k: Some((crate::FitBasis::bundled("cc-pvtz-jkfit").unwrap(), 0.3)),
         op: Operator::erfc(0.4),
         budget_bytes: 123_456_789,
         // The frozen v1 file predates the field, which reads back as f64.
@@ -171,6 +171,49 @@ fn an_f32_ri_j_route_round_trips() {
     };
     let back = format::route_from_meta(format::route_to_meta(&route)).unwrap();
     assert_eq!(back, route);
+}
+
+/// A fitting basis that is not bundled travels inside the file: the route
+/// reads back with the same set (equal by content, same label), through the
+/// JSON meta the file stores. A route of bundled sets only writes no
+/// `custom_aux` key, so those files are byte-identical to before the field.
+#[test]
+fn a_custom_fit_basis_round_trips_inside_the_route() {
+    let mut set = ferric_core::basis::bundled("def2-universal-jkfit").unwrap();
+    set.shells.get_mut(&8).unwrap().pop();
+    set.shells.get_mut(&1).unwrap()[0].exponents[0] *= 1.25;
+    let custom = crate::FitBasis::new(set);
+    assert!(!custom.is_bundled());
+    let custom_route = DfJkRoute {
+        j_aux: Some(custom.clone()),
+        k_aux: Some(custom.clone()),
+        ..route()
+    };
+    let json = serde_json::to_vec(&format::route_to_meta(&custom_route)).unwrap();
+    let meta: format::RouteMeta = serde_json::from_slice(&json).unwrap();
+    let back = format::route_from_meta(meta).unwrap();
+    assert_eq!(back, custom_route);
+    let back_j = back.j_aux.unwrap();
+    assert_eq!(back_j.label(), custom.label());
+    assert_eq!(back_j.set().shells, custom.set().shells);
+
+    let bundled = serde_json::to_string(&format::route_to_meta(&route())).unwrap();
+    assert!(!bundled.contains("custom_aux"), "{bundled}");
+}
+
+/// A label naming a custom set the file does not carry is a format error,
+/// not a silent fall-back to a bundled set of a similar name.
+#[test]
+fn a_custom_label_without_its_set_is_refused() {
+    let mut set = ferric_core::basis::bundled("def2-universal-jkfit").unwrap();
+    set.shells.get_mut(&8).unwrap().pop();
+    let route = DfJkRoute {
+        j_aux: Some(crate::FitBasis::new(set)),
+        ..route()
+    };
+    let mut meta = format::route_to_meta(&route);
+    meta.custom_aux.clear();
+    assert!(format::route_from_meta(meta).is_err());
 }
 
 fn report() -> ConvergenceReport {
@@ -1086,10 +1129,10 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
             s.config.cosx.overlap_fit = !s.config.cosx.overlap_fit
         }),
         ("df_j_aux", Route, |s| {
-            s.config.df_j_aux = Some("cc-pvdz-jkfit".to_string())
+            s.config.df_j_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("df_k_aux", Route, |s| {
-            s.config.df_k_aux = Some("cc-pvdz-jkfit".to_string())
+            s.config.df_k_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("ri_j_precision", Route, |s| {
             s.config.ri_j_precision = Some(crate::df_j::RiJPrecision::F64)
@@ -1146,8 +1189,8 @@ fn a_change_between_two_values_is_seen_not_only_presence() {
     let mut base = Scenario::water(Spin::Restricted);
     base.config.xc = Some("PBE".to_string());
     base.config.k_builder = Some(crate::options::KBuilderKind::Link);
-    base.config.df_j_aux = Some("def2-universal-jkfit".to_string());
-    base.config.df_k_aux = Some("def2-universal-jkfit".to_string());
+    base.config.df_j_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+    base.config.df_k_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     base.config.xc_omega = Some(0.3);
     base.config.smearing_sigma = Some(1e-3);
     let table: [(&str, Mutator); 6] = [
@@ -1156,10 +1199,10 @@ fn a_change_between_two_values_is_seen_not_only_presence() {
             s.config.k_builder = Some(crate::options::KBuilderKind::Cosx)
         }),
         ("df_j_aux", |s| {
-            s.config.df_j_aux = Some("cc-pvdz-jkfit".to_string())
+            s.config.df_j_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("df_k_aux", |s| {
-            s.config.df_k_aux = Some("cc-pvdz-jkfit".to_string())
+            s.config.df_k_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("xc_omega", |s| {
             s.config.xc_omega = Some(0.30000000000000004)
@@ -2486,8 +2529,8 @@ fn full_config() -> RhfConfig {
         smearing_sigma: Some(1e-3),
         irrep_nelec: Some(vec![("A1".to_string(), 8), ("B2".to_string(), 2)]),
         k_builder: Some(crate::options::KBuilderKind::Cosx),
-        df_j_aux: Some("def2-universal-jkfit".to_string()),
-        df_k_aux: Some("def2-universal-jkfit".to_string()),
+        df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+        df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
         external_potential: Some(ExternalPotential {
             point_charges: vec![PointCharge {
                 q: 0.5,

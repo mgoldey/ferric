@@ -58,8 +58,8 @@ fn packed_reuse_under_a_tight_pool_recomputes_instead_of_failing() {
         &{
             let mut c = RhfConfig::default()
                 .with_xc("B3LYP")
-                .with_df_j_aux(AUX)
-                .with_df_k_aux(AUX);
+                .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+                .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap());
             c.three_index_budget_bytes = budget;
             c
         }

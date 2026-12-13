@@ -106,7 +106,7 @@ fn run_case_basis(label: &str, xyz: &str, basis_name: &str, expected_file: &str)
     // (energy AND convergence both wrong) stays visible in the output.
     let cfg = RhfConfig::default()
         .with_xc("LDA")
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         // LDA has no exact exchange — no df_k_aux needed.
         .with_energy_conv(1e-10)
         .with_density_conv(1e-7)

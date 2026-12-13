@@ -39,7 +39,7 @@ fn pure_functional_rks_builds_ri_j_on_the_device() {
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let cfg = RhfConfig::default()
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_density_conv(1e-6)
         .with_max_iter(6);
     let (a, ov0) = (stats(), JXC_OVERLAP_BUILDS.load(Ordering::Relaxed));

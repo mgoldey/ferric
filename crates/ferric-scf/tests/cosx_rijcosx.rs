@@ -138,8 +138,12 @@ fn sgx(cfg: CosxConfig, n_radial: usize) -> CosxConfig {
 fn cfg(xc: Option<&str>, j_fit: bool, cosx: Option<CosxConfig>) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_cosx(cosx.clone().unwrap_or_default())
-        .with_df_j_aux(if j_fit { JK.to_string() } else { String::new() })
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(if j_fit {
+            ferric_scf::options::AuxBasis::parse(JK).unwrap()
+        } else {
+            ferric_scf::options::AuxBasis::Off
+        })
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_energy_conv(1e-8)
         .with_density_conv(1e-10)
         .with_max_iter(300)
@@ -227,7 +231,9 @@ fn rijcosx_dispatch_rules() {
         .with_xc("B3LYP");
     assert!(scf_exchange_is_cosx(&auto, false).unwrap());
     // A named DF-K next to COSX is a conflict, in the predicate AND the SCF.
-    let conflict = named_j.clone().with_df_k_aux(JK);
+    let conflict = named_j
+        .clone()
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(JK).unwrap());
     let err = scf_exchange_is_cosx(&conflict, false).unwrap_err();
     assert!(format!("{err}").contains("df_k_aux"), "{err}");
     let mol = mol_of(WATER, 1);
@@ -379,13 +385,19 @@ fn b3lyp_auto_default_is_rijcosx() {
         .with_energy_conv(1e-8)
         .with_density_conv(1e-9)
         .with_max_iter(300);
-    let named = auto.clone().with_df_j_aux(JK).with_df_k_aux(String::new());
+    let named = auto
+        .clone()
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JK).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     let a = solve_r(&mol, "sto-3g", &auto);
     let b = solve_r(&mol, "sto-3g", &named);
     println!("B3LYP auto {:.12} named {:.12}", a.energy, b.energy);
     assert_eq!(a.energy.to_bits(), b.energy.to_bits());
     let route = a.df_jk.as_ref().expect("RI-J route recorded");
-    assert_eq!(route.j_aux.as_deref(), Some(JK));
+    assert_eq!(
+        route.j_aux.as_ref().map(ferric_scf::FitBasis::label),
+        Some(JK)
+    );
     assert!(route.k_aux.is_none(), "COSX replaced the RI-K auto-default");
 }
 

@@ -96,8 +96,8 @@ fn singlet_uks_hessian_equals_the_rks_hessian() {
     // analytic Hessian follows whichever precision the SCF recorded.
     let ri = |xc: &str| {
         config(xc)
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit")
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
             .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
     };
     let cases: Vec<(&str, RhfConfig)> = vec![
@@ -140,7 +140,12 @@ fn singlet_uks_hessian_equals_the_rks_hessian() {
         let mut m = KsFixedGridMutants::default();
         m.xc.spin.total_kernel = true;
         let ht = mutated(&u, &cfg, xc, &m);
-        let ri_label = if cfg.df_j_aux.as_deref().is_some_and(|n| !n.is_empty()) {
+        let ri_label = if cfg
+            .df_j_aux
+            .as_ref()
+            .map(ferric_scf::options::AuxBasis::label)
+            .is_some_and(|n| !n.is_empty())
+        {
             "RI-J/K"
         } else {
             "exact"
@@ -213,8 +218,8 @@ fn uks_hessian_matches_fd_of_the_production_gradient() {
     // analytic Hessian follows whichever precision the SCF recorded.
     let ri = |xc: &str| {
         config(xc)
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit")
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
             .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
     };
     for (label, cfg) in [("NH2 RI-J", ri("PBE")), ("NH2 RI-J/RI-K", ri("B3LYP"))] {
@@ -247,8 +252,8 @@ fn uks_hessian_matches_fd_at_6_31g() {
     // analytic Hessian follows whichever precision the SCF recorded.
     let ri = |xc: &str| {
         config(xc)
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit")
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
             .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
     };
     for (label, cfg) in [
@@ -419,8 +424,8 @@ fn factored_cpks_exchange_equals_the_density_path_hessian() {
     }
     let xc = "B3LYP";
     let cfg = config(xc)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64);
     for (label, mol) in [("NH2", nh2()), ("O2 triplet", o2())] {
         let p = scf(&mol, "6-31g", &cfg);

@@ -131,8 +131,8 @@ fn scf_config(j_aux: &str, k_aux: &str) -> RhfConfig {
         .with_max_iter(300)
         .with_energy_conv(1e-14)
         .with_density_conv(1e-12)
-        .with_df_j_aux(j_aux.to_string())
-        .with_df_k_aux(k_aux.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(j_aux).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(k_aux).unwrap())
 }
 
 struct Setup {
@@ -200,11 +200,11 @@ fn setup_with(
     } else {
         let route = uhf.df_jk.as_ref().expect("a DF route");
         assert_eq!(
-            route.j_aux.as_deref(),
+            route.j_aux.as_ref().map(ferric_scf::FitBasis::label),
             Some(j_aux).filter(|v| !v.is_empty())
         );
         assert_eq!(
-            route.k_aux.as_deref(),
+            route.k_aux.as_ref().map(ferric_scf::FitBasis::label),
             Some(k_aux).filter(|v| !v.is_empty())
         );
     }
@@ -1611,7 +1611,7 @@ fn route_and_state_inconsistencies_are_refused() {
     };
     // A route whose RI-K basis differs from the configuration's.
     let mut bad = s.uhf.clone();
-    bad.df_jk.as_mut().unwrap().k_aux = Some("cc-pvdz-ri".into());
+    bad.df_jk.as_mut().unwrap().k_aux = Some(ferric_scf::FitBasis::bundled("cc-pvdz-ri").unwrap());
     let e = hess(&bad, &s.cfg).unwrap_err().to_string();
     assert!(
         e.contains("RI-K") && e.contains("differs from the configuration"),
@@ -1619,7 +1619,10 @@ fn route_and_state_inconsistencies_are_refused() {
     );
     // Range-separated fitted exchange in the route.
     let mut rsh = s.uhf.clone();
-    rsh.df_jk.as_mut().unwrap().rsh_k = Some(("def2-universal-jkfit".into(), 0.3));
+    rsh.df_jk.as_mut().unwrap().rsh_k = Some((
+        ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap(),
+        0.3,
+    ));
     assert!(hess(&rsh, &s.cfg).is_err());
     // A spin density that is not built from its first nocc MOs (here the α
     // occupied and a virtual MO exchanged): typed error, not a wrong Hessian.
@@ -1659,8 +1662,10 @@ fn an_unset_and_an_empty_fitting_name_give_the_same_exact_uhf_hessian() {
             .with_max_iter(300)
             .with_energy_conv(1e-12)
             .with_density_conv(1e-10);
-        cfg.df_j_aux = aux.clone();
-        cfg.df_k_aux = aux;
+        cfg.df_j_aux = aux
+            .clone()
+            .map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
+        cfg.df_k_aux = aux.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
         let uhf = solve_uhf(&ParallelContext::default(), &mol, &prep, &bounds, &cfg).unwrap();
         assert!(uhf.df_jk.is_none());
         uhf_hessian_parts(

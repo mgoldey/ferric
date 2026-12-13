@@ -66,8 +66,8 @@ fn eigh_route() -> ferric_scf::df_k::DfkMetricOverrideGuard {
 fn geometry_config(xc: &str, aux: &str) -> RhfConfig {
     RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux(aux)
-        .with_df_k_aux(aux)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(aux).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(aux).unwrap())
         .for_geometry_task()
 }
 

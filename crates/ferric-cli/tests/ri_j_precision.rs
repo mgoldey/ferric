@@ -125,7 +125,7 @@ fn library_energy(p: RiJPrecision) -> f64 {
         .with_max_iter(200)
         .with_energy_conv(1e-12)
         .with_density_conv(1e-10)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_ri_j_precision(p);
     solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg)
         .unwrap()

@@ -580,7 +580,8 @@ fn measure_full_pipeline_fd() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1e-3);
     let only: Option<String> = std::env::var("MBD_FD_ONLY").ok();
-    let ri_j = rks_pbe().with_df_j_aux("def2-universal-jkfit");
+    let ri_j = rks_pbe()
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let with_xc = |xc: &str| rks_pbe().with_xc(xc.to_string());
     let cases: Vec<(&str, &str, RhfConfig, &str)> = vec![
         ("H2O", H2O_XYZ, rks_pbe(), "PBE"),

@@ -537,7 +537,7 @@ fn measure_roks_full_pipeline_fd() {
             }
             let label = format!("{name}/6-31G {tag}");
             let mut cfg = ks(xc);
-            cfg.df_j_aux = j_aux.map(str::to_string);
+            cfg.df_j_aux = j_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
             let mbd_cfg = MbdRsscsConfig::for_functional(xc).expect("beta");
             let mol = Molecule::parse_xyz(xyz, 0, mult).expect("mol");
             let cache = MbdFreeAtomCache::build(&ctx, &mol, &bs, op, &cfg).expect("cache");

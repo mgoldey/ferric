@@ -332,8 +332,8 @@ fn uks_config(xc: &str) -> RhfConfig {
         // The references are PySCF on the flat (75,110) grid (generator: prune=None),
         // not the pruned KS default AtomicGridConfig::production().
         .with_dft_grid(AtomicGridConfig::default());
-    c.df_j_aux = df_j_aux;
-    c.df_k_aux = df_k_aux;
+    c.df_j_aux = df_j_aux.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
+    c.df_k_aux = df_k_aux.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
     c
 }
 
@@ -352,7 +352,7 @@ fn rks_config(xc: &str) -> RhfConfig {
     };
     let mut c = RhfConfig::default()
         .with_xc(ferric_xc(xc))
-        .with_df_j_aux(df_j_aux)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(&df_j_aux).unwrap())
         // The PySCF references fit J in f64; pin it (the f32 RI-J default's
         // storage rounding is 1e-7..1e-6 Ha, far above this test's bar).
         .with_ri_j_precision(RiJPrecision::F64)
@@ -361,7 +361,7 @@ fn rks_config(xc: &str) -> RhfConfig {
         // The references are PySCF on the flat (75,110) grid (generator: prune=None),
         // not the pruned KS default AtomicGridConfig::production().
         .with_dft_grid(AtomicGridConfig::default());
-    c.df_k_aux = df_k_aux;
+    c.df_k_aux = df_k_aux.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
     c
 }
 

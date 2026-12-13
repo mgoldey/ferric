@@ -65,7 +65,7 @@ fn try_ksdft(basis: &str) -> Result<f64, String> {
     let cfg = RhfConfig::default()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg)
         .map(|r| r.energy)
         .map_err(|e| e.to_string())

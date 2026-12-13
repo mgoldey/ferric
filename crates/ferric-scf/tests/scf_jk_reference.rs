@@ -48,8 +48,8 @@ fn through_rule(mode: &str, aux: Option<&str>) -> RhfConfig {
 
 fn named(j: Option<&str>, k: Option<&str>, k_builder: Option<&str>) -> RhfConfig {
     let mut c = RhfConfig::default();
-    c.df_j_aux = j.map(str::to_string);
-    c.df_k_aux = k.map(str::to_string);
+    c.df_j_aux = j.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
+    c.df_k_aux = k.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
     c.k_builder = ferric_scf::options::KBuilderKind::parse_opt(k_builder).expect("spelling");
     c
 }

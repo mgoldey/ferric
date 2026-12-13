@@ -83,8 +83,8 @@ fn config() -> RhfConfig {
         .with_max_iter(300)
         .with_energy_conv(1e-12)
         .with_density_conv(1e-10)
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
 }
 
 fn ecp_mol(xyz: &str, charge: i32, mult: usize, bs: &BasisSet) -> Molecule {

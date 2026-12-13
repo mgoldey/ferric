@@ -67,8 +67,8 @@ enum Ref {
 fn b3lyp_geometry_config() -> RhfConfig {
     RhfConfig::default()
         .with_xc("B3LYP")
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .for_geometry_task()
 }
 

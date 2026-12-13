@@ -87,7 +87,7 @@ fn rsh_bands_stay_in_core_beside_each_other_and_k_is_the_ample_k() {
             &ctx,
             &mol,
             &prep,
-            Some(AUX),
+            &ferric_scf::FitBasis::bundled(AUX).unwrap(),
             OMEGA,
             budget,
             RiKPrecision::F64,

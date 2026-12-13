@@ -41,7 +41,7 @@ fn cfg_for(xc: &str) -> RhfConfig {
         // PySCF references were generated on the flat 75 x 110 grid.
         .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-9)
         .with_density_conv(1e-8)
         .with_max_iter(500)
@@ -437,7 +437,7 @@ fn uhf_cfg(xc: &str) -> RhfConfig {
         // PySCF references were generated on the flat 75 x 110 grid.
         .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-9)
         .with_density_conv(1e-8)
         .with_max_iter(500)

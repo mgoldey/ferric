@@ -929,8 +929,8 @@ mod factored_k_tests {
         let bounds = SchwarzBounds::compute(op, &prep).unwrap();
         let aux = "def2-universal-jkfit";
         let cfg = RhfConfig {
-            df_j_aux: Some(aux.into()),
-            df_k_aux: Some(aux.into()),
+            df_j_aux: Some(crate::options::AuxBasis::parse(aux).unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse(aux).unwrap()),
             ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
             energy_conv: 1e-12,
             density_conv: 1e-10,

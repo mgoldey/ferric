@@ -90,8 +90,12 @@ pub fn config(fit: Fit) -> RhfConfig {
         .with_max_iter(300)
         .with_energy_conv(1e-12)
         .with_density_conv(1e-10)
-        .with_df_j_aux(j.unwrap_or_default())
-        .with_df_k_aux(k.unwrap_or_default())
+        .with_df_j_aux(
+            ferric_scf::options::AuxBasis::parse(j.as_deref().unwrap_or_default()).unwrap(),
+        )
+        .with_df_k_aux(
+            ferric_scf::options::AuxBasis::parse(k.as_deref().unwrap_or_default()).unwrap(),
+        )
 }
 
 pub fn ecp_mol(xyz: &str, mult: usize, bs: &BasisSet) -> Molecule {

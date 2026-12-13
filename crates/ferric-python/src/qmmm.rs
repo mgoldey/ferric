@@ -651,9 +651,9 @@ pub(crate) fn run_qmmm(
         // RI-J always on for KS-DFT (matches run_ksdft's density_fit
         // convention); RI-K only matters for hybrids but is harmless
         // otherwise (bypassed when k_mix.sr == 0 and k_mix.omega == 0).
-        config.df_j_aux = Some("def2-universal-jkfit".to_string());
+        config.df_j_aux = Some(ferric_scf::options::AuxBasis::default_jk());
         config.ri_j_precision = parse_ri_j_precision(ri_j_precision)?;
-        config.df_k_aux = Some("def2-universal-jkfit".to_string());
+        config.df_k_aux = Some(ferric_scf::options::AuxBasis::default_jk());
     }
     let ext = config.external_potential.as_ref();
     let (r, qm_grad) = match method {

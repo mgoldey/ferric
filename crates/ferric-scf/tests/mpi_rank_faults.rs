@@ -250,7 +250,9 @@ fn mpi_rank_faults_a_cphf_application_on_one_rank_fails_every_rank() {
 
 /// An RI-JK configuration (RI-J and RI-K on the def2 JK-fit basis).
 fn ri_jk_config() -> RhfConfig {
-    config().with_df_j_aux(AUX).with_df_k_aux(AUX)
+    config()
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
 }
 
 /// The exact four-centre J/K built directly every iteration (never from
@@ -601,8 +603,8 @@ fn mpi_rank_faults_a_hessian_walk_charge_on_one_rank_fails_every_rank() {
     let rohf = ferric_scf::rohf::solve_rohf(&world, &open, &op_, op, &ob, &config()).unwrap();
     let pbe_cfg = config()
         .with_xc("pbe")
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     let pbe = solve_rhf(&world, &closed, &cp, op, &cb, &pbe_cfg).unwrap();
     use ferric_scf::hessian as h;
     every_rank_fails(&world, stage::WALK_PLANE, || {

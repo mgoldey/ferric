@@ -904,8 +904,8 @@ fn the_df_path_reaches_one_state_from_both_guesses() {
     let sys = ch3("cc-pvdz");
     let df = |sad: bool, dconv: f64, econv: f64| {
         let mut c = tight_cfg()
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit")
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
             .with_max_iter(2000)
             .with_density_conv(dconv)
             .with_energy_conv(econv);

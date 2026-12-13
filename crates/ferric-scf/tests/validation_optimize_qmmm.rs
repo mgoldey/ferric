@@ -645,8 +645,8 @@ fn evaluate_with(
         }
         QmmmMethod::Rks(xc) => {
             scf_cfg.xc = Some(xc.clone());
-            scf_cfg.df_j_aux = Some(JKFIT.to_string());
-            scf_cfg.df_k_aux = Some(JKFIT.to_string());
+            scf_cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
+            scf_cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
             let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &scf_cfg).unwrap();
             let g = want_grad.then(|| {
                 ks_gradient_closed(&mol, &prep, &bs, op, &bounds, xc, &r, ext.as_ref()).unwrap()
@@ -655,8 +655,8 @@ fn evaluate_with(
         }
         QmmmMethod::Uks(xc) => {
             scf_cfg.xc = Some(xc.clone());
-            scf_cfg.df_j_aux = Some(JKFIT.to_string());
-            scf_cfg.df_k_aux = Some(JKFIT.to_string());
+            scf_cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
+            scf_cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
             let r = solve_uhf(&ctx, &mol, &prep, &bounds, &scf_cfg).unwrap();
             let g = want_grad.then(|| {
                 ks_gradient_uks(&mol, &prep, &bs, op, &bounds, xc, &r, ext.as_ref()).unwrap()
@@ -719,15 +719,15 @@ fn vacuum_gradient(case: &Case, atoms: &[QmmmAtom]) -> Array2<f64> {
         }
         QmmmMethod::Rks(xc) => {
             cfg.xc = Some(xc.clone());
-            cfg.df_j_aux = Some(JKFIT.to_string());
-            cfg.df_k_aux = Some(JKFIT.to_string());
+            cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
+            cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
             let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
             ks_gradient_closed(&mol, &prep, &bs, op, &bounds, xc, &r, None).unwrap()
         }
         QmmmMethod::Uks(xc) => {
             cfg.xc = Some(xc.clone());
-            cfg.df_j_aux = Some(JKFIT.to_string());
-            cfg.df_k_aux = Some(JKFIT.to_string());
+            cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
+            cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
             let r = solve_uhf(&ctx, &mol, &prep, &bounds, &cfg).unwrap();
             ks_gradient_uks(&mol, &prep, &bs, op, &bounds, xc, &r, None).unwrap()
         }
@@ -1386,8 +1386,8 @@ fn anchor(method: QmmmMethod) {
     let mut plain_cfg = scf.clone();
     if let QmmmMethod::Rks(xc) | QmmmMethod::Uks(xc) = &method {
         plain_cfg.xc = Some(xc.clone());
-        plain_cfg.df_j_aux = Some(JKFIT.to_string());
-        plain_cfg.df_k_aux = Some(JKFIT.to_string());
+        plain_cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
+        plain_cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
     }
     let op = Operator::coulomb();
     let plain = match method {
