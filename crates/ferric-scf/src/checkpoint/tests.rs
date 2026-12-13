@@ -149,7 +149,7 @@ fn route() -> DfJkRoute {
     DfJkRoute {
         j_aux: Some(crate::FitBasis::bundled("def2-universal-jkfit").unwrap()),
         k_aux: None,
-        rsh_k: Some((crate::FitBasis::bundled("cc-pvdz-jkfit").unwrap(), 0.3)),
+        rsh_k: Some((crate::FitBasis::bundled("cc-pvtz-jkfit").unwrap(), 0.3)),
         op: Operator::erfc(0.4),
         budget_bytes: 123_456_789,
         // The frozen v1 file predates the field, which reads back as f64.
@@ -1129,10 +1129,10 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
             s.config.cosx.overlap_fit = !s.config.cosx.overlap_fit
         }),
         ("df_j_aux", Route, |s| {
-            s.config.df_j_aux = Some(crate::options::AuxBasis::parse("cc-pvdz-jkfit").unwrap())
+            s.config.df_j_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("df_k_aux", Route, |s| {
-            s.config.df_k_aux = Some(crate::options::AuxBasis::parse("cc-pvdz-jkfit").unwrap())
+            s.config.df_k_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("ri_j_precision", Route, |s| {
             s.config.ri_j_precision = Some(crate::df_j::RiJPrecision::F64)
@@ -1199,10 +1199,10 @@ fn a_change_between_two_values_is_seen_not_only_presence() {
             s.config.k_builder = Some(crate::options::KBuilderKind::Cosx)
         }),
         ("df_j_aux", |s| {
-            s.config.df_j_aux = Some(crate::options::AuxBasis::parse("cc-pvdz-jkfit").unwrap())
+            s.config.df_j_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("df_k_aux", |s| {
-            s.config.df_k_aux = Some(crate::options::AuxBasis::parse("cc-pvdz-jkfit").unwrap())
+            s.config.df_k_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("xc_omega", |s| {
             s.config.xc_omega = Some(0.30000000000000004)

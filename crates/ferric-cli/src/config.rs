@@ -14240,8 +14240,8 @@ kind = "rhf"
         // If the user already set df_j_aux/df_k_aux in [scf], the default
         // escalation must not clobber it with def2-universal-jkfit.
         let base = ferric_scf::rhf::RhfConfig::default()
-            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("cc-pvdz-jkfit").unwrap())
-            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("cc-pvdz-jkfit").unwrap());
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap());
         let cfg = ScfCfg::default();
         let built = cfg.build_ladder(&base).unwrap();
         for rung in &built {
@@ -14250,14 +14250,14 @@ kind = "rhf"
                     .df_j_aux
                     .as_ref()
                     .map(ferric_scf::options::AuxBasis::label),
-                Some("cc-pvdz-jkfit")
+                Some("cc-pvtz-jkfit")
             );
             assert_eq!(
                 rung.config
                     .df_k_aux
                     .as_ref()
                     .map(ferric_scf::options::AuxBasis::label),
-                Some("cc-pvdz-jkfit")
+                Some("cc-pvtz-jkfit")
             );
         }
     }

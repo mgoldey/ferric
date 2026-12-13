@@ -59,12 +59,12 @@ fn unset_resolves_to_exact_j_and_a_named_aux_passes_through() {
         "explicit exact J must pass through"
     );
     assert_eq!(
-        state_scf_config(&cfg_with(Some("cc-pvdz-jkfit")), 0.4)
+        state_scf_config(&cfg_with(Some("cc-pvtz-jkfit")), 0.4)
             .expect("a named aux reaches both states")
             .df_j_aux
             .as_ref()
             .map(ferric_scf::options::AuxBasis::label),
-        Some("cc-pvdz-jkfit"),
+        Some("cc-pvtz-jkfit"),
     );
 }
 

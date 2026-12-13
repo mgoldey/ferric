@@ -1632,8 +1632,8 @@ mod tests {
             None
         );
         assert_eq!(
-            df_k_aux_or_default(Some(KBuilderKind::Cosx), named("cc-pvdz-jkfit"), d.clone()),
-            named("cc-pvdz-jkfit")
+            df_k_aux_or_default(Some(KBuilderKind::Cosx), named("cc-pvtz-jkfit"), d.clone()),
+            named("cc-pvtz-jkfit")
         );
         assert_eq!(
             df_k_aux_or_default(Some(KBuilderKind::Cosx), Some(AuxBasis::Off), d.clone()),
