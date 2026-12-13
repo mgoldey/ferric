@@ -184,15 +184,15 @@ fn a_custom_fit_basis_round_trips_inside_the_route() {
     set.shells.get_mut(&1).unwrap()[0].exponents[0] *= 1.25;
     let custom = crate::FitBasis::new(set);
     assert!(!custom.is_bundled());
-    let route = DfJkRoute {
+    let custom_route = DfJkRoute {
         j_aux: Some(custom.clone()),
         k_aux: Some(custom.clone()),
         ..route()
     };
-    let json = serde_json::to_vec(&format::route_to_meta(&route)).unwrap();
+    let json = serde_json::to_vec(&format::route_to_meta(&custom_route)).unwrap();
     let meta: format::RouteMeta = serde_json::from_slice(&json).unwrap();
     let back = format::route_from_meta(meta).unwrap();
-    assert_eq!(back, route);
+    assert_eq!(back, custom_route);
     let back_j = back.j_aux.unwrap();
     assert_eq!(back_j.label(), custom.label());
     assert_eq!(back_j.set().shells, custom.set().shells);
