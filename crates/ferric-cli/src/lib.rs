@@ -4459,13 +4459,27 @@ fn run_rs_mp2_rpa_r0_sweep(
         ctx.dfbs, ctx.result, &rs_cfg, &r0s, forms,
     )
     .map_err(CliError::msg)?;
+    print_r0_points(ctx, &rs_cfg, r0s_ang, forms, &results);
+    Ok(())
+}
+
+/// One printed block per (r0, formulation) of a terf r0 scan, r0-major.
+fn print_r0_points(
+    ctx: &RsScanCtx<'_>,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    r0s_ang: &[f64],
+    forms: &[ferric_rpa::RsMp2RpaFormulation],
+    results: &[ferric_rpa::RsMp2RpaResult],
+) {
+    let cfg = ctx.cfg;
     let omega_ang_inv = cfg.mp2.omega.unwrap_or(0.420);
     let n = results.len();
     for (k, r) in results.iter().enumerate() {
         let (i, j) = (k / forms.len(), k % forms.len());
         let mut point = rs_cfg.clone();
+        point.attenuator = ferric_rpa::rs_mp2_rpa::Attenuator::Terf;
         point.formulation = forms[j];
-        point.r0 = r0s[i];
+        point.r0 = r0s_ang[i] * ferric_core::units::ANGSTROM_TO_BOHR;
         println!(
             "\n===== r0 sweep point {}/{}: r0 = {:.4} Å, {:?} =====",
             k + 1,
@@ -4487,7 +4501,53 @@ fn run_rs_mp2_rpa_r0_sweep(
             true,
         );
     }
-    Ok(())
+}
+
+/// One printed block per (ω, formulation) of an ω scan, ω-major. With
+/// `attenuator` Terf each ω is the decoupled seam sharpness at `r0_ang`.
+#[allow(clippy::too_many_arguments)]
+fn print_omega_points(
+    ctx: &RsScanCtx<'_>,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    attenuator: ferric_rpa::rs_mp2_rpa::Attenuator,
+    omegas_ang: &[f64],
+    r0_ang: f64,
+    forms: &[ferric_rpa::RsMp2RpaFormulation],
+    results: &[ferric_rpa::RsMp2RpaResult],
+) {
+    use ferric_rpa::rs_mp2_rpa::Attenuator;
+    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let n = results.len();
+    for (k, r) in results.iter().enumerate() {
+        let (i, j) = (k / forms.len(), k % forms.len());
+        let mut point = rs_cfg.clone();
+        point.attenuator = attenuator;
+        point.formulation = forms[j];
+        match attenuator {
+            Attenuator::Erf => point.omega = omegas_ang[i] * to_bohr,
+            Attenuator::Terf => point.terf_omega = Some(omegas_ang[i] * to_bohr),
+        }
+        println!(
+            "\n===== scan point {}/{}: ω = {:.4} Å⁻¹, {:?} =====",
+            k + 1,
+            n,
+            omegas_ang[i],
+            forms[j]
+        );
+        print_rs_mp2_rpa_block(
+            ctx.cfg,
+            ctx.bs,
+            ctx.prep,
+            ctx.aux_name,
+            ctx.result,
+            &point,
+            omegas_ang[i],
+            r0_ang,
+            ctx.scf_cert,
+            r,
+            true,
+        );
+    }
 }
 
 /// `[mp2] omega_scan` / `formulations`: one `rs_mp2_lr_rpa_scan` call (one
@@ -4519,12 +4579,15 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
             }
         }],
     };
+    let both = cfg.mp2.attenuator.as_deref() == Some("both");
     let attenuator = match cfg.mp2.attenuator.as_deref().unwrap_or("erf") {
         "erf" => Attenuator::Erf,
-        "terf" => Attenuator::Terf,
+        // "both": erf omega_scan + terf r0_sweep on one SCF and one Coulomb
+        // stage; the run is charged and configured as terf.
+        "terf" | "both" => Attenuator::Terf,
         other => {
             return Err(CliError::msg(format!(
-                "unknown [mp2] attenuator = \"{other}\""
+                "unknown [mp2] attenuator = \"{other}\"; expected \"erf\", \"terf\" or \"both\""
             )))
         }
     };
@@ -4556,6 +4619,27 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
     // r0): ω follows r0 unless terf_omega is set. Sending it through the ω
     // scan instead would read [mp2] omega (default 0.42) as a decoupled
     // terf_omega and drop the curvature link without saying so.
+    if both {
+        let r0s_ang = parse_r0_sweep(cfg, attenuator)?.ok_or_else(|| {
+            CliError::msg("[mp2] attenuator = \"both\" needs r0_sweep (terf) and omega_scan (erf)")
+        })?;
+        if cfg.mp2.omega_scan.is_none() {
+            return Err(CliError::msg(
+                "[mp2] attenuator = \"both\" needs omega_scan (erf) and r0_sweep (terf)",
+            ));
+        }
+        let r0s: Vec<f64> = r0s_ang
+            .iter()
+            .map(|r| r * ferric_core::units::ANGSTROM_TO_BOHR)
+            .collect();
+        let (erf, terf) = ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_erf_terf_scan_on(
+            ctx.dfbs, ctx.result, &rs_cfg, &omegas, &r0s, &forms,
+        )
+        .map_err(CliError::msg)?;
+        print_omega_points(ctx, &rs_cfg, Attenuator::Erf, &omegas_ang, r0_ang, &forms, &erf);
+        print_r0_points(ctx, &rs_cfg, &r0s_ang, &forms, &terf);
+        return Ok(());
+    }
     let r0s_ang = match parse_r0_sweep(cfg, attenuator)? {
         Some(s) => Some(s),
         None if attenuator == Attenuator::Terf && cfg.mp2.omega_scan.is_none() => {
@@ -4570,36 +4654,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
         ctx.dfbs, ctx.result, &rs_cfg, &omegas, &forms,
     )
     .map_err(CliError::msg)?;
-    let n = results.len();
-    for (k, r) in results.iter().enumerate() {
-        let (i, j) = (k / forms.len(), k % forms.len());
-        let mut point = rs_cfg.clone();
-        point.formulation = forms[j];
-        match attenuator {
-            Attenuator::Erf => point.omega = omegas[i],
-            Attenuator::Terf => point.terf_omega = Some(omegas[i]),
-        }
-        println!(
-            "\n===== scan point {}/{}: ω = {:.4} Å⁻¹, {:?} =====",
-            k + 1,
-            n,
-            omegas_ang[i],
-            forms[j]
-        );
-        print_rs_mp2_rpa_block(
-            cfg,
-            ctx.bs,
-            ctx.prep,
-            ctx.aux_name,
-            ctx.result,
-            &point,
-            omegas_ang[i],
-            r0_ang,
-            ctx.scf_cert,
-            r,
-            true,
-        );
-    }
+    print_omega_points(ctx, &rs_cfg, attenuator, &omegas_ang, r0_ang, &forms, &results);
     Ok(())
 }
 

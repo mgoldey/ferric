@@ -92,7 +92,8 @@ pub mod timing;
 
 pub use lanczos::{run_lanczos_full_rank, run_lanczos_seeded, LanczosResult};
 pub use rs_mp2_rpa::{
-    rs_mp2_lr_rpa, rs_mp2_lr_rpa_on, rs_mp2_lr_rpa_r0_scan, rs_mp2_lr_rpa_r0_scan_on,
+    rs_mp2_lr_rpa, rs_mp2_lr_rpa_erf_terf_scan, rs_mp2_lr_rpa_erf_terf_scan_on,
+    rs_mp2_lr_rpa_on, rs_mp2_lr_rpa_r0_scan, rs_mp2_lr_rpa_r0_scan_on,
     rs_mp2_lr_rpa_scan, rs_mp2_lr_rpa_scan_on, RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult,
 };
 

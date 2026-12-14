@@ -2291,6 +2291,8 @@ pub struct Mp2Cfg {
     /// SR-MP2 + LR-RPA range-separation kernel (for rs-mp2-rpa):
     ///
     ///   "erf"  (default) — LR=erf(ωr)/r, SR=erfc(ωr)/r, parameterized by `omega` (Å⁻¹).
+    ///   "both"           — `omega_scan` (erf) and `r0_sweep` (terf) in one run: one
+    ///                      SCF and one Coulomb stage for both scans (closed shell).
     ///   "terf"           — tempered Dutoi/Goldey split: LR=terf(r,r0)/r, SR=terfc(r,r0)/r
     ///                      with terf+terfc=Coulomb exactly; parameterized by `r0` (Å).
     ///                      When "terf", `omega` is IGNORED (ω=1/(r0·√2) is derived).
@@ -2507,6 +2509,13 @@ impl Mp2Cfg {
     /// keys they replace. Unknown names, duplicates, empty lists and
     /// non-positive ω are errors, never silently dropped.
     pub fn validate_rs_scan_keys(&self, kind: &str) -> Result<(), String> {
+        if self.attenuator.as_deref() == Some("both")
+            && (self.omega_scan.is_none() || self.r0_sweep.is_none())
+        {
+            return Err("[mp2] attenuator = \"both\" needs omega_scan (erf ω, Å⁻¹) and \
+                        r0_sweep (terf r0, Å)"
+                .to_string());
+        }
         if self.omega_scan.is_none() && self.formulations.is_none() {
             return Ok(());
         }
@@ -2522,9 +2531,12 @@ impl Mp2Cfg {
                     "[mp2] omega_scan must be a non-empty list of finite ω > 0 (Å⁻¹), got {ws:?}"
                 ));
             }
+            // attenuator = "both": omega_scan is the erf scan and r0_sweep the
+            // terf scan of one combined run.
+            let both = self.attenuator.as_deref() == Some("both");
             for (key, set) in [
                 ("omega", self.omega.is_some()),
-                ("r0_sweep", self.r0_sweep.is_some()),
+                ("r0_sweep", self.r0_sweep.is_some() && !both),
                 ("terf_omega", self.terf_omega.is_some()),
             ] {
                 if set {
@@ -15900,6 +15912,14 @@ mod cli_wired_keys_tests {
         )
         .validate_cli_wired_keys()
         .unwrap();
+        cfg(
+            "rs-mp2-rpa",
+            "energy",
+            1,
+            "[mp2]\nattenuator = \"both\"\nomega_scan = [0.2]\nr0_sweep = [1.0]\n",
+        )
+        .validate_cli_wired_keys()
+        .unwrap();
         for (body, needle) in [
             ("[mp2]\nomega_scan = []\n", "non-empty"),
             (
@@ -15913,6 +15933,10 @@ mod cli_wired_keys_tests {
             (
                 "[mp2]\nomega_scan = [0.2]\nr0_sweep = [1.0]\n",
                 "mutually exclusive",
+            ),
+            (
+                "[mp2]\nattenuator = \"both\"\nr0_sweep = [1.0]\n",
+                "needs omega_scan",
             ),
             ("[mp2]\nformulations = []\n", "must not be empty"),
             ("[mp2]\nformulations = [\"t\"]\n", "unknown"),
