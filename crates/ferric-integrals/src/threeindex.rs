@@ -86,7 +86,7 @@ pub const PAR_ERI3_TRIPLE_THRESHOLD: usize = 10_000;
 
 /// Build 3-center integrals (P|mn), shape (naux, nbasis, nbasis).
 ///
-/// Parallelized over `(aux shell, s1)` tasks ([`fill_band`]), one pooled
+/// Parallelized over `(aux shell, s1)` tasks (`fill_band`), one pooled
 /// `Engine` per rayon worker, once the shell-triple count clears
 /// [`PAR_ERI3_TRIPLE_THRESHOLD`]; serial below it. Tasks write disjoint
 /// elements, so the raw-pointer scatter is data-race-free and bit-identical
@@ -301,7 +301,7 @@ fn eri3_tensor_with_screen(
 /// Build raw (P|μν) for aux rows [p0, p1) only, returned as (p1-p0, nbas, nbas).
 /// Same values as the corresponding slice of `eri3_tensor`.
 ///
-/// Parallelized exactly like [`eri3_tensor`] ([`fill_band`]: `(aux shell, s1)`
+/// Parallelized exactly like [`eri3_tensor`] (`fill_band`: `(aux shell, s1)`
 /// tasks over the aux shells overlapping `[p0, p1)`, serial below
 /// [`PAR_ERI3_TRIPLE_THRESHOLD`]). Tasks write disjoint elements and every
 /// element is written exactly once, so the output is bit-identical to the
@@ -370,7 +370,7 @@ pub fn eri3_block_screened(
 /// Returns `(tensor, n_kept, n_total)` where the shell-triple counts let
 /// callers report screening effectiveness without re-walking the loop.
 ///
-/// Built like [`eri3_tensor`] (the shared [`fill_band`]; one pooled
+/// Built like [`eri3_tensor`] (the shared `fill_band`; one pooled
 /// `Engine` per rayon worker above [`PAR_ERI3_TRIPLE_THRESHOLD`], disjoint
 /// raw-pointer scatter). Screening decisions are evaluated per
 /// `(sp, s1, s2)` triple with the same bound and threshold as the serial
@@ -407,7 +407,7 @@ pub fn eri3_tensor_screened(
 ///
 /// Skipped blocks remain zero. Returns `(tensor, n_kept, n_total)`.
 ///
-/// Built like [`eri3_tensor`] (the shared [`fill_band`]; one pooled
+/// Built like [`eri3_tensor`] (the shared `fill_band`; one pooled
 /// `Engine` per rayon worker above [`PAR_ERI3_TRIPLE_THRESHOLD`], disjoint
 /// raw-pointer scatter). The QQR bound is evaluated per
 /// `(sp, s1, s2)` triple with the same threshold as the serial loop

@@ -2504,18 +2504,30 @@ pub enum AttRimp2Op {
 }
 
 impl Mp2Cfg {
+    /// `[mp2] attenuator = "both"`: an erf omega_scan and a terf r0_sweep in
+    /// one rs-mp2-rpa run.
+    fn is_both_attenuator(&self) -> bool {
+        self.attenuator.as_deref() == Some("both")
+    }
+
+    /// `attenuator = "both"` needs both of its point lists.
+    fn validate_both_attenuator(&self) -> Result<(), String> {
+        if self.is_both_attenuator() && (self.omega_scan.is_none() || self.r0_sweep.is_none()) {
+            return Err(
+                "[mp2] attenuator = \"both\" needs omega_scan (erf ω, Å⁻¹) and \
+                        r0_sweep (terf r0, Å)"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
     /// `[mp2] omega_scan` / `formulations` (rs-mp2-rpa multi-point run): read by
     /// `method.kind = "rs-mp2-rpa"` only, and exclusive with the single-point
     /// keys they replace. Unknown names, duplicates, empty lists and
     /// non-positive ω are errors, never silently dropped.
     pub fn validate_rs_scan_keys(&self, kind: &str) -> Result<(), String> {
-        if self.attenuator.as_deref() == Some("both")
-            && (self.omega_scan.is_none() || self.r0_sweep.is_none())
-        {
-            return Err("[mp2] attenuator = \"both\" needs omega_scan (erf ω, Å⁻¹) and \
-                        r0_sweep (terf r0, Å)"
-                .to_string());
-        }
+        self.validate_both_attenuator()?;
         if self.omega_scan.is_none() && self.formulations.is_none() {
             return Ok(());
         }
@@ -2533,10 +2545,12 @@ impl Mp2Cfg {
             }
             // attenuator = "both": omega_scan is the erf scan and r0_sweep the
             // terf scan of one combined run.
-            let both = self.attenuator.as_deref() == Some("both");
             for (key, set) in [
                 ("omega", self.omega.is_some()),
-                ("r0_sweep", self.r0_sweep.is_some() && !both),
+                (
+                    "r0_sweep",
+                    self.r0_sweep.is_some() && !self.is_both_attenuator(),
+                ),
                 ("terf_omega", self.terf_omega.is_some()),
             ] {
                 if set {
@@ -15912,14 +15926,6 @@ mod cli_wired_keys_tests {
         )
         .validate_cli_wired_keys()
         .unwrap();
-        cfg(
-            "rs-mp2-rpa",
-            "energy",
-            1,
-            "[mp2]\nattenuator = \"both\"\nomega_scan = [0.2]\nr0_sweep = [1.0]\n",
-        )
-        .validate_cli_wired_keys()
-        .unwrap();
         for (body, needle) in [
             ("[mp2]\nomega_scan = []\n", "non-empty"),
             (
@@ -15933,10 +15939,6 @@ mod cli_wired_keys_tests {
             (
                 "[mp2]\nomega_scan = [0.2]\nr0_sweep = [1.0]\n",
                 "mutually exclusive",
-            ),
-            (
-                "[mp2]\nattenuator = \"both\"\nr0_sweep = [1.0]\n",
-                "needs omega_scan",
             ),
             ("[mp2]\nformulations = []\n", "must not be empty"),
             ("[mp2]\nformulations = [\"t\"]\n", "unknown"),
@@ -15955,6 +15957,24 @@ mod cli_wired_keys_tests {
             &cfg("rimp2", "energy", 1, "[mp2]\nomega_scan = [0.2]\n"),
             "rs-mp2-rpa",
         );
+    }
+
+    #[test]
+    fn rs_scan_both_needs_omega_scan_and_r0_sweep() {
+        cfg(
+            "rs-mp2-rpa",
+            "energy",
+            1,
+            "[mp2]\nattenuator = \"both\"\nomega_scan = [0.2]\nr0_sweep = [1.0]\n",
+        )
+        .validate_cli_wired_keys()
+        .unwrap();
+        for body in [
+            "[mp2]\nattenuator = \"both\"\nr0_sweep = [1.0]\n",
+            "[mp2]\nattenuator = \"both\"\nomega_scan = [0.2]\n",
+        ] {
+            refused(&cfg("rs-mp2-rpa", "energy", 1, body), "needs omega_scan");
+        }
     }
 
     #[test]

@@ -1276,17 +1276,21 @@ fn unpack_lower_triangle(src: &[f64], nao: usize, b: usize, dst: &mut Array3<f64
     flat[..b * plane]
         .par_chunks_exact_mut(plane)
         .zip(src[..b * pair].par_chunks_exact(pair))
-        .for_each(|(row, packed)| {
-            let mut k = 0usize;
-            for mu in 0..nao {
-                for nu in 0..=mu {
-                    let v = packed[k];
-                    row[mu * nao + nu] = v;
-                    row[nu * nao + mu] = v;
-                    k += 1;
-                }
-            }
-        });
+        .for_each(|(row, packed)| unpack_plane(packed, nao, row));
+}
+
+/// One aux row of [`unpack_lower_triangle`]: the packed `(μ, ν ≤ μ)` values
+/// into both triangles of the `nao × nao` plane `row`.
+fn unpack_plane(packed: &[f64], nao: usize, row: &mut [f64]) {
+    let mut k = 0usize;
+    for mu in 0..nao {
+        for nu in 0..=mu {
+            let v = packed[k];
+            row[mu * nao + nu] = v;
+            row[nu * nao + mu] = v;
+            k += 1;
+        }
+    }
 }
 
 /// One aux-block of raw (P|μν) in the PACKED lower-μν layout: `data` is

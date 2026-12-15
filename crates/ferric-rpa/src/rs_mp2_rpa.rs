@@ -753,8 +753,7 @@ pub fn rs_mp2_lr_rpa_erf_terf_scan_on(
     aux: &PreparedAux<'_>,
     rhf: &ScfResult,
     cfg: &RsMp2RpaConfig,
-    omegas: &[f64],
-    r0s: &[f64],
+    grid: ErfTerfGrid<'_>,
     formulations: &[RsMp2RpaFormulation],
 ) -> Result<(Vec<RsMp2RpaResult>, Vec<RsMp2RpaResult>), FerricError> {
     let sys = aux.system();
@@ -766,17 +765,24 @@ pub fn rs_mp2_lr_rpa_erf_terf_scan_on(
         aux.basis(),
         rhf,
         cfg,
-        omegas,
-        r0s,
+        grid,
         formulations,
     )
 }
 
+/// The two point lists of [`rs_mp2_lr_rpa_erf_terf_scan`]: erf ω values
+/// (Bohr⁻¹) and terf r0 values (Bohr).
+#[derive(Debug, Clone, Copy)]
+pub struct ErfTerfGrid<'a> {
+    pub omegas: &'a [f64],
+    pub r0s: &'a [f64],
+}
+
 /// The erf ω scan and the terf r0 scan in one run (closed shell).
 ///
-/// Returns `(erf, terf)`: `erf[i * formulations.len() + j]` is `omegas[i]`
+/// Returns `(erf, terf)`: `erf[i * formulations.len() + j]` is `grid.omegas[i]`
 /// (Bohr⁻¹, erf/erfc split) with `formulations[j]`, as from
-/// [`rs_mp2_lr_rpa_scan`] with `Erf`; `terf[...]` is `r0s[i]` (Bohr) as from
+/// [`rs_mp2_lr_rpa_scan`] with `Erf`; `terf[...]` is `grid.r0s[i]` (Bohr) as from
 /// [`rs_mp2_lr_rpa_r0_scan`], `cfg.terf_omega` honoured the same way.
 /// `cfg.attenuator`, `cfg.omega`, `cfg.r0` and `cfg.formulation` are ignored.
 ///
@@ -789,15 +795,13 @@ pub fn rs_mp2_lr_rpa_erf_terf_scan_on(
 /// Either list empty, a non-finite or non-positive value, an open-shell
 /// reference, and the checks of [`rs_mp2_lr_rpa_scan`] and
 /// [`rs_mp2_lr_rpa_r0_scan`].
-#[allow(clippy::too_many_arguments)]
 pub fn rs_mp2_lr_rpa_erf_terf_scan(
     mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     rhf: &ScfResult,
     cfg: &RsMp2RpaConfig,
-    omegas: &[f64],
-    r0s: &[f64],
+    ErfTerfGrid { omegas, r0s }: ErfTerfGrid<'_>,
     formulations: &[RsMp2RpaFormulation],
 ) -> Result<(Vec<RsMp2RpaResult>, Vec<RsMp2RpaResult>), FerricError> {
     if omegas.is_empty() || r0s.is_empty() {
@@ -827,10 +831,12 @@ pub fn rs_mp2_lr_rpa_erf_terf_scan(
     let ops: Vec<(Operator, Operator)> = omegas
         .iter()
         .map(|&w| (Operator::erf(w), Operator::erfc(w)))
-        .chain(
-            r0s.iter()
-                .map(|&r0| operators_from_cfg(&RsMp2RpaConfig { r0, ..terf_cfg.clone() })),
-        )
+        .chain(r0s.iter().map(|&r0| {
+            operators_from_cfg(&RsMp2RpaConfig {
+                r0,
+                ..terf_cfg.clone()
+            })
+        }))
         .collect();
     let mut out = scan_impl(mol, obs, dfbs, rhf, &terf_cfg, &ops, formulations)?;
     let terf = out.split_off(omegas.len() * formulations.len());

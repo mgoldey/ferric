@@ -34,8 +34,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::rs_mp2_rpa::{
     rs_mp2_lr_rpa, rs_mp2_lr_rpa_erf_terf_scan, rs_mp2_lr_rpa_r0_scan, rs_mp2_lr_rpa_scan,
-    scan_peak_bytes, Attenuator, RsMp2RpaConfig,
-    RsMp2RpaFormulation, RsMp2RpaResult,
+    scan_peak_bytes, Attenuator, ErfTerfGrid, RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -225,18 +224,29 @@ fn erf_terf_scan_is_bitwise_the_separate_scans() {
     let ws = omegas_bohr();
     let r0s = [2.0, 3.18];
     let base = RsMp2RpaConfig::default();
-    let (erf, terf) =
-        rs_mp2_lr_rpa_erf_terf_scan(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &base, &ws, &r0s, &BOTH)
-            .unwrap();
+    let (erf, terf) = rs_mp2_lr_rpa_erf_terf_scan(
+        &sys.mol,
+        &sys.obs,
+        &sys.dfbs,
+        &sys.rhf,
+        &base,
+        ErfTerfGrid {
+            omegas: &ws,
+            r0s: &r0s,
+        },
+        &BOTH,
+    )
+    .unwrap();
     let erf_ref =
         rs_mp2_lr_rpa_scan(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &base, &ws, &BOTH).unwrap();
     let terf_cfg = RsMp2RpaConfig {
         attenuator: Attenuator::Terf,
         ..Default::default()
     };
-    let terf_ref =
-        rs_mp2_lr_rpa_r0_scan(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &terf_cfg, &r0s, &BOTH)
-            .unwrap();
+    let terf_ref = rs_mp2_lr_rpa_r0_scan(
+        &sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &terf_cfg, &r0s, &BOTH,
+    )
+    .unwrap();
     assert_eq!((erf.len(), terf.len()), (erf_ref.len(), terf_ref.len()));
     for (k, (a, b)) in erf.iter().zip(&erf_ref).enumerate() {
         assert_bitwise(&format!("erf point {k}"), a, b);
@@ -244,10 +254,24 @@ fn erf_terf_scan_is_bitwise_the_separate_scans() {
     for (k, (a, b)) in terf.iter().zip(&terf_ref).enumerate() {
         assert_bitwise(&format!("terf point {k}"), a, b);
     }
-    assert!(erf[0].e_corr != terf[0].e_corr, "erf and terf points must differ");
     assert!(
-        rs_mp2_lr_rpa_erf_terf_scan(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &base, &[], &r0s, &BOTH)
-            .is_err(),
+        erf[0].e_corr != terf[0].e_corr,
+        "erf and terf points must differ"
+    );
+    assert!(
+        rs_mp2_lr_rpa_erf_terf_scan(
+            &sys.mol,
+            &sys.obs,
+            &sys.dfbs,
+            &sys.rhf,
+            &base,
+            ErfTerfGrid {
+                omegas: &[],
+                r0s: &r0s
+            },
+            &BOTH
+        )
+        .is_err(),
         "empty omegas"
     );
 }
