@@ -1270,6 +1270,9 @@ fn unpack_lower_triangle(src: &[f64], nao: usize, b: usize, dst: &mut Array3<f64
     let pair = packed_pair_len(nao);
     let plane = nao * nao;
     assert!(src.len() >= b * pair && dst.len() >= b * plane);
+    if plane == 0 {
+        return;
+    }
     let flat = dst
         .as_slice_mut()
         .expect("unpack scratch is standard layout");
@@ -2440,7 +2443,7 @@ impl ThreeIndexSource {
         match &self.backend {
             Backend::InCore(eri) => Ok(eri.slice(ndarray::s![l0..l1, .., ..])),
             Backend::InCorePacked { packed, .. } => {
-                if scratch.dim() != (l1 - l0, nao, nao) {
+                if scratch.dim() != (l1 - l0, nao, nao) || !scratch.is_standard_layout() {
                     *scratch = Array3::zeros((l1 - l0, nao, nao));
                 }
                 let rows = packed.slice(ndarray::s![l0..l1, ..]);

@@ -22,7 +22,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.len() < 4 {
         return Err("usage: eri3_screen_census <xyz> <basis> <aux> [erfc:w] [terfc:r0] ...".into());
     }
-    let mol = Molecule::parse_xyz(&std::fs::read_to_string(&args[1])?, 0, 1)?;
+    // Geometry only: the multiplicity just has to match the electron count
+    // parity (singlet, else doublet for an odd-electron XYZ).
+    let xyz = std::fs::read_to_string(&args[1])?;
+    let mol = Molecule::parse_xyz(&xyz, 0, 1).or_else(|_| Molecule::parse_xyz(&xyz, 0, 2))?;
     let obs = PreparedBasis::new(&mol, &bundled(&args[2])?)?;
     let dfbs = PreparedBasis::new(&mol, &bundled(&args[3])?)?;
     let mut ops = vec![("coulomb".to_string(), Operator::coulomb())];
@@ -51,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let t0 = std::time::Instant::now();
         let q = schwarz(*op, &obs)?;
         let q3 = schwarz3_aux(*op, &dfbs)?;
+        let t_tables = t0.elapsed().as_secs_f64();
         let mut kept = [0usize; 4];
         let mut kept_w = [0f64; 4];
         let (mut total, mut total_w) = (0usize, 0f64);
@@ -70,7 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        print!("{name:>14} ({:.1} s tables)", t0.elapsed().as_secs_f64());
+        print!("{name:>14} ({t_tables:.1} s tables)");
         for (k, &t) in threshes.iter().enumerate() {
             print!(
                 "  {t:.0e}: {:.1}% triples / {:.1}% work",

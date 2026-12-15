@@ -130,12 +130,18 @@ fn r0_sweep_matches_separate_single_r0_runs() {
         return;
     };
 
-    let swept = corr_energies(&run(&toml_for("r0_sweep = [0.75, 1.0]"), "sweep", &tdir));
+    let out = run(&toml_for("r0_sweep = [0.75, 1.0]"), "sweep", &tdir);
+    let swept = corr_energies(&out);
     assert_eq!(
         swept.len(),
         2,
         "expected one result block per r0, got {swept:?}"
     );
+    // Each block's header records the ω that point used, 1/(r0·√2), not
+    // [mp2] omega: 0.9428 Å⁻¹ at r0 = 0.75 Å and 0.7071 Å⁻¹ at r0 = 1.0 Å.
+    for w in ["ω=0.943 Å⁻¹", "ω=0.707 Å⁻¹"] {
+        assert!(out.contains(w), "missing per-point header {w:?}");
+    }
 
     let a = corr_energies(&run(&toml_for("r0 = 0.75"), "single_a", &tdir));
     let b = corr_energies(&run(&toml_for("r0 = 1.0"), "single_b", &tdir));

@@ -4472,7 +4472,6 @@ fn print_r0_points(
     results: &[ferric_rpa::RsMp2RpaResult],
 ) {
     let cfg = ctx.cfg;
-    let omega_ang_inv = cfg.mp2.omega.unwrap_or(0.420);
     let n = results.len();
     for (k, r) in results.iter().enumerate() {
         let (i, j) = (k / forms.len(), k % forms.len());
@@ -4480,6 +4479,11 @@ fn print_r0_points(
         point.attenuator = ferric_rpa::rs_mp2_rpa::Attenuator::Terf;
         point.formulation = forms[j];
         point.r0 = r0s_ang[i] * ferric_core::units::ANGSTROM_TO_BOHR;
+        // The ω this point used: [mp2] terf_omega, else 1/(r0·√2) from r0.
+        let omega_bohr = point
+            .terf_omega
+            .unwrap_or(1.0 / (point.r0 * std::f64::consts::SQRT_2));
+        let omega_ang_inv = omega_bohr / ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
         println!(
             "\n===== r0 sweep point {}/{}: r0 = {:.4} Å, {:?} =====",
             k + 1,
