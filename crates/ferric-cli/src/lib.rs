@@ -4141,7 +4141,8 @@ fn run_rs_mp2_rpa(
 ) -> Result<(), CliError> {
     let (mol, prep) = (sys.mol(), sys.basis());
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
-    if cfg.mp2.omega_scan.is_some() || cfg.mp2.formulations.is_some() {
+    if cfg.mp2.omega_scan.is_some() || cfg.mp2.formulations.is_some() || cfg.mp2.r0_sweep.is_some()
+    {
         let ctx = RsScanCtx {
             cfg,
             mol,
@@ -4185,41 +4186,6 @@ fn run_rs_mp2_rpa(
         eprintln!("warning: [mp2] omega is ignored when attenuator = \"terf\" (ω is derived from r0 = {r0_ang} Å = {r0:.4} Bohr as ω = 1/(r0·√2))");
     }
 
-    // [mp2] r0_sweep: evaluate several r0 in one job, reusing the SCF above.
-    // The SCF is already done by the time we get here, so each extra point
-    // costs only the correlation stage — that is the whole point (an N-point
-    // scan for ~1 SCF instead of N).
-    let r0_sweep: Option<Vec<f64>> = cfg.mp2.r0_sweep.as_ref().map(|v| {
-        let mut s: Vec<f64> = v.clone();
-        // NaN must NOT panic here. TOML accepts the `nan` literal, so this is
-        // reachable from user config — and the finiteness check below is
-        // written precisely to reject it with an actionable message. An
-        // `.expect()` here fired FIRST and turned that clean diagnostic into a
-        // raw backtrace, defeating the validation. Sort NaN-tolerantly and let
-        // the real check do its job.
-        s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        s.dedup();
-        s
-    });
-    if let Some(s) = &r0_sweep {
-        if s.is_empty() {
-            return Err(CliError::msg("[mp2] r0_sweep is empty".to_string()));
-        }
-        if s.iter().any(|&x| !(x > 0.0) || !x.is_finite()) {
-            return Err(CliError::msg(format!(
-                "[mp2] r0_sweep values must be finite and > 0 (got {s:?})"
-            )));
-        }
-        if !matches!(attenuator, ferric_rpa::rs_mp2_rpa::Attenuator::Terf) {
-            return Err(CliError::msg(
-                "[mp2] r0_sweep requires attenuator = \"terf\" (r0 is meaningless for erf)"
-                    .to_string(),
-            ));
-        }
-        if cfg.mp2.r0.is_some() {
-            eprintln!("warning: [mp2] r0 is ignored when r0_sweep is set");
-        }
-    }
     let mut rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
         omega: omega_ang_inv * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
         attenuator,
@@ -4248,41 +4214,24 @@ fn run_rs_mp2_rpa(
         eprintln!("[warning] {line}");
     }
 
-    // One point per r0 in the sweep (or just the single configured r0). The
-    // SCF `result` is shared across all of them by construction.
-    let points: Vec<f64> = r0_sweep.clone().unwrap_or_else(|| vec![r0_ang]);
-    let n_points = points.len();
-    for (k, r0_ang_k) in points.into_iter().enumerate() {
-        rs_cfg.r0 = r0_ang_k * ANG2BOHR_R0;
-        if n_points > 1 {
-            println!(
-                "\n===== r0 sweep point {}/{}: r0 = {:.4} Å =====",
-                k + 1,
-                n_points,
-                r0_ang_k
-            );
-        }
-        emit_rs_mp2_rpa_point(
-            cfg,
-            bs,
-            &dfbs,
-            &aux_name,
-            result,
-            &rs_cfg,
-            omega_ang_inv,
-            r0_ang_k,
-            scf_cert,
-        )?;
-    }
+    emit_rs_mp2_rpa_point(
+        cfg,
+        bs,
+        &dfbs,
+        &aux_name,
+        result,
+        &rs_cfg,
+        omega_ang_inv,
+        r0_ang,
+        scf_cert,
+    )?;
     Ok(())
 }
 
 /// Solve and print ONE `rs-mp2-rpa` point at the r0 already set in `rs_cfg`.
 ///
-/// Split out of [`run_rs_mp2_rpa`] so `[mp2] r0_sweep` can call it once per r0
-/// against a single converged SCF. The printed block is byte-identical to the
-/// single-point output, so existing parsers (`benchmarks/grid/*.py`) keep
-/// working on both layouts.
+/// The single-point path of [`run_rs_mp2_rpa`]; `[mp2] r0_sweep` now goes
+/// through [`run_rs_mp2_rpa_r0_sweep`], which shares the Coulomb stage.
 #[allow(clippy::too_many_arguments)]
 fn emit_rs_mp2_rpa_point(
     cfg: &Config,
@@ -4428,6 +4377,9 @@ fn print_rs_mp2_rpa_block(
         });
         if scan {
             detail["omega_ang_inv"] = serde_json::json!(omega_ang_inv);
+            if rs_cfg.attenuator == ferric_rpa::rs_mp2_rpa::Attenuator::Terf {
+                detail["r0_ang"] = serde_json::json!(r0_ang);
+            }
             detail["formulation"] = serde_json::json!(match rs_cfg.formulation {
                 ferric_rpa::RsMp2RpaFormulation::DeltaLr => "delta-lr",
                 ferric_rpa::RsMp2RpaFormulation::CoupledRings => "coupled-rings",
@@ -4452,51 +4404,249 @@ struct RsScanCtx<'a> {
     scf_cert: &'a Certificate,
 }
 
+/// `[mp2] r0_sweep`, sorted and de-duplicated, or `None` when unset. Empty,
+/// non-finite and non-positive values and a non-terf attenuator are errors
+/// (TOML accepts `nan`, so the sort is NaN-tolerant and the finiteness check
+/// below reports it instead of a panic).
+fn parse_r0_sweep(
+    cfg: &Config,
+    attenuator: ferric_rpa::rs_mp2_rpa::Attenuator,
+) -> Result<Option<Vec<f64>>, CliError> {
+    let Some(v) = cfg.mp2.r0_sweep.as_ref() else {
+        return Ok(None);
+    };
+    let mut s = v.clone();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    s.dedup();
+    if s.is_empty() {
+        return Err(CliError::msg("[mp2] r0_sweep is empty".to_string()));
+    }
+    if s.iter().any(|&x| !(x > 0.0) || !x.is_finite()) {
+        return Err(CliError::msg(format!(
+            "[mp2] r0_sweep values must be finite and > 0 (got {s:?})"
+        )));
+    }
+    if attenuator != ferric_rpa::rs_mp2_rpa::Attenuator::Terf {
+        return Err(CliError::msg(
+            "[mp2] r0_sweep requires attenuator = \"terf\" (r0 is meaningless for erf)".to_string(),
+        ));
+    }
+    if cfg.mp2.r0.is_some() {
+        eprintln!("warning: [mp2] r0 is ignored when r0_sweep is set");
+    }
+    Ok(Some(s))
+}
+
+/// `[mp2] r0_sweep`: one `rs_mp2_lr_rpa_r0_scan` call. The reference SCF,
+/// the Coulomb RI intermediates and MP2, and (for T) the Coulomb dRPA are
+/// built once; each r0 adds its terfc set and attenuated dRPA. One printed
+/// block per (r0, formulation), r0-major. `[mp2] terf_omega` holds ω fixed
+/// across the sweep; unset keeps ω = 1/(r0·√2) at every r0.
+fn run_rs_mp2_rpa_r0_sweep(
+    ctx: &RsScanCtx<'_>,
+    mut rs_cfg: ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    r0s_ang: &[f64],
+    forms: &[ferric_rpa::RsMp2RpaFormulation],
+) -> Result<(), CliError> {
+    let cfg = ctx.cfg;
+    let ang2bohr = ferric_core::units::ANGSTROM_TO_BOHR;
+    rs_cfg.terf_omega = cfg
+        .mp2
+        .terf_omega
+        .map(|w| w * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV);
+    let r0s: Vec<f64> = r0s_ang.iter().map(|r| r * ang2bohr).collect();
+    let results = ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_r0_scan_on(
+        ctx.dfbs, ctx.result, &rs_cfg, &r0s, forms,
+    )
+    .map_err(CliError::msg)?;
+    print_r0_points(ctx, &rs_cfg, r0s_ang, forms, &results);
+    Ok(())
+}
+
+/// One printed block per (r0, formulation) of a terf r0 scan, r0-major.
+fn print_r0_points(
+    ctx: &RsScanCtx<'_>,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    r0s_ang: &[f64],
+    forms: &[ferric_rpa::RsMp2RpaFormulation],
+    results: &[ferric_rpa::RsMp2RpaResult],
+) {
+    let cfg = ctx.cfg;
+    let n = results.len();
+    for (k, r) in results.iter().enumerate() {
+        let (i, j) = (k / forms.len(), k % forms.len());
+        let mut point = rs_cfg.clone();
+        point.attenuator = ferric_rpa::rs_mp2_rpa::Attenuator::Terf;
+        point.formulation = forms[j];
+        point.r0 = r0s_ang[i] * ferric_core::units::ANGSTROM_TO_BOHR;
+        // The ω this point used: [mp2] terf_omega, else 1/(r0·√2) from r0.
+        let omega_bohr = point
+            .terf_omega
+            .unwrap_or(1.0 / (point.r0 * std::f64::consts::SQRT_2));
+        let omega_ang_inv = omega_bohr / ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+        println!(
+            "\n===== r0 sweep point {}/{}: r0 = {:.4} Å, {:?} =====",
+            k + 1,
+            n,
+            r0s_ang[i],
+            forms[j]
+        );
+        print_rs_mp2_rpa_block(
+            cfg,
+            ctx.bs,
+            ctx.prep,
+            ctx.aux_name,
+            ctx.result,
+            &point,
+            omega_ang_inv,
+            r0s_ang[i],
+            ctx.scf_cert,
+            r,
+            true,
+        );
+    }
+}
+
+/// The ω axis of a printed ω scan: the ω values (Å⁻¹) and what they mean.
+/// With `attenuator` Erf each ω is the erf/erfc split; with Terf each ω is
+/// the decoupled seam sharpness at `r0_ang`.
+#[derive(Clone, Copy)]
+struct OmegaAxis<'a> {
+    attenuator: ferric_rpa::rs_mp2_rpa::Attenuator,
+    omegas_ang: &'a [f64],
+    r0_ang: f64,
+}
+
+/// One printed block per (ω, formulation) of an ω scan, ω-major.
+fn print_omega_points(
+    ctx: &RsScanCtx<'_>,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    axis: OmegaAxis<'_>,
+    forms: &[ferric_rpa::RsMp2RpaFormulation],
+    results: &[ferric_rpa::RsMp2RpaResult],
+) {
+    use ferric_rpa::rs_mp2_rpa::Attenuator;
+    let OmegaAxis {
+        attenuator,
+        omegas_ang,
+        r0_ang,
+    } = axis;
+    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let n = results.len();
+    for (k, r) in results.iter().enumerate() {
+        let (i, j) = (k / forms.len(), k % forms.len());
+        let mut point = rs_cfg.clone();
+        point.attenuator = attenuator;
+        point.formulation = forms[j];
+        match attenuator {
+            Attenuator::Erf => point.omega = omegas_ang[i] * to_bohr,
+            Attenuator::Terf => point.terf_omega = Some(omegas_ang[i] * to_bohr),
+        }
+        println!(
+            "\n===== scan point {}/{}: ω = {:.4} Å⁻¹, {:?} =====",
+            k + 1,
+            n,
+            omegas_ang[i],
+            forms[j]
+        );
+        print_rs_mp2_rpa_block(
+            ctx.cfg,
+            ctx.bs,
+            ctx.prep,
+            ctx.aux_name,
+            ctx.result,
+            &point,
+            omegas_ang[i],
+            r0_ang,
+            ctx.scf_cert,
+            r,
+            true,
+        );
+    }
+}
+
+/// `[mp2] formulations` (or the single `formulation`, default delta-lr) of an
+/// rs-mp2-rpa scan, parsed strictly.
+fn rs_scan_formulations(cfg: &Config) -> Result<Vec<ferric_rpa::RsMp2RpaFormulation>, CliError> {
+    use ferric_rpa::RsMp2RpaFormulation as Form;
+    let parse = |f: &str, key: &str| match f {
+        "delta-lr" => Ok(Form::DeltaLr),
+        "coupled-rings" => Ok(Form::CoupledRings),
+        other => Err(CliError::msg(format!("unknown [mp2] {key} \"{other}\""))),
+    };
+    match &cfg.mp2.formulations {
+        Some(v) => v.iter().map(|f| parse(f, "formulations entry")).collect(),
+        None => Ok(vec![parse(
+            cfg.mp2.formulation.as_deref().unwrap_or("delta-lr"),
+            "formulation =",
+        )?]),
+    }
+}
+
+/// `[mp2] attenuator` of an rs-mp2-rpa scan, and whether it is `"both"`
+/// (erf omega_scan + terf r0_sweep on one SCF and one Coulomb stage; the run
+/// is charged and configured as terf).
+fn rs_scan_attenuator(
+    cfg: &Config,
+) -> Result<(ferric_rpa::rs_mp2_rpa::Attenuator, bool), CliError> {
+    use ferric_rpa::rs_mp2_rpa::Attenuator;
+    match cfg.mp2.attenuator.as_deref().unwrap_or("erf") {
+        "erf" => Ok((Attenuator::Erf, false)),
+        "terf" => Ok((Attenuator::Terf, false)),
+        "both" => Ok((Attenuator::Terf, true)),
+        other => Err(CliError::msg(format!(
+            "unknown [mp2] attenuator = \"{other}\"; expected \"erf\", \"terf\" or \"both\""
+        ))),
+    }
+}
+
+/// `[mp2] attenuator = "both"`: the erf `omega_scan` and the terf `r0_sweep`
+/// in one `rs_mp2_lr_rpa_erf_terf_scan_on` call, printed erf blocks first.
+fn run_rs_mp2_rpa_both(
+    ctx: &RsScanCtx<'_>,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    erf_axis: OmegaAxis<'_>,
+    forms: &[ferric_rpa::RsMp2RpaFormulation],
+) -> Result<(), CliError> {
+    let need =
+        || CliError::msg("[mp2] attenuator = \"both\" needs omega_scan (erf) and r0_sweep (terf)");
+    let r0s_ang = parse_r0_sweep(ctx.cfg, rs_cfg.attenuator)?.ok_or_else(need)?;
+    if ctx.cfg.mp2.omega_scan.is_none() {
+        return Err(need());
+    }
+    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let omegas: Vec<f64> = erf_axis.omegas_ang.iter().map(|w| w * to_bohr).collect();
+    let r0s: Vec<f64> = r0s_ang
+        .iter()
+        .map(|r| r * ferric_core::units::ANGSTROM_TO_BOHR)
+        .collect();
+    let grid = ferric_rpa::ErfTerfGrid {
+        omegas: &omegas,
+        r0s: &r0s,
+    };
+    let (erf, terf) = ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_erf_terf_scan_on(
+        ctx.dfbs, ctx.result, rs_cfg, grid, forms,
+    )
+    .map_err(CliError::msg)?;
+    print_omega_points(ctx, rs_cfg, erf_axis, forms, &erf);
+    print_r0_points(ctx, rs_cfg, &r0s_ang, forms, &terf);
+    Ok(())
+}
+
 /// `[mp2] omega_scan` / `formulations`: one `rs_mp2_lr_rpa_scan` call (one
 /// reference SCF, one Coulomb stage), then one printed block per (ω,
 /// formulation), ω-major. Keys were validated by
 /// `Mp2Cfg::validate_rs_scan_keys`; the names are re-parsed strictly here.
 fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
     use ferric_rpa::rs_mp2_rpa::Attenuator;
-    use ferric_rpa::RsMp2RpaFormulation as Form;
     let RsScanCtx { cfg, mol, .. } = *ctx;
-    let forms: Vec<Form> = match &cfg.mp2.formulations {
-        Some(v) => v
-            .iter()
-            .map(|f| match f.as_str() {
-                "delta-lr" => Ok(Form::DeltaLr),
-                "coupled-rings" => Ok(Form::CoupledRings),
-                other => Err(CliError::msg(format!(
-                    "unknown [mp2] formulations entry \"{other}\""
-                ))),
-            })
-            .collect::<Result<_, _>>()?,
-        None => vec![match cfg.mp2.formulation.as_deref().unwrap_or("delta-lr") {
-            "delta-lr" => Form::DeltaLr,
-            "coupled-rings" => Form::CoupledRings,
-            other => {
-                return Err(CliError::msg(format!(
-                    "unknown [mp2] formulation = \"{other}\""
-                )))
-            }
-        }],
-    };
-    let attenuator = match cfg.mp2.attenuator.as_deref().unwrap_or("erf") {
-        "erf" => Attenuator::Erf,
-        "terf" => Attenuator::Terf,
-        other => {
-            return Err(CliError::msg(format!(
-                "unknown [mp2] attenuator = \"{other}\""
-            )))
-        }
-    };
+    let forms = rs_scan_formulations(cfg)?;
+    let (attenuator, both) = rs_scan_attenuator(cfg)?;
     let omegas_ang: Vec<f64> = cfg
         .mp2
         .omega_scan
         .clone()
         .unwrap_or_else(|| vec![cfg.mp2.omega.unwrap_or(0.420)]);
-    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
-    let omegas: Vec<f64> = omegas_ang.iter().map(|w| w * to_bohr).collect();
     let r0_ang = cfg
         .mp2
         .r0
@@ -4514,40 +4664,36 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
     for line in rs_mp2_rpa_notices(matches!(attenuator, Attenuator::Terf)) {
         eprintln!("[warning] {line}");
     }
+    let mut axis = OmegaAxis {
+        attenuator,
+        omegas_ang: &omegas_ang,
+        r0_ang,
+    };
+    if both {
+        axis.attenuator = Attenuator::Erf;
+        return run_rs_mp2_rpa_both(ctx, &rs_cfg, axis, &forms);
+    }
+    // terf without omega_scan is an r0 run (a sweep, or the one configured
+    // r0): ω follows r0 unless terf_omega is set. Sending it through the ω
+    // scan instead would read [mp2] omega (default 0.42) as a decoupled
+    // terf_omega and drop the curvature link without saying so.
+    let r0s_ang = match parse_r0_sweep(cfg, attenuator)? {
+        Some(s) => Some(s),
+        None if attenuator == Attenuator::Terf && cfg.mp2.omega_scan.is_none() => {
+            Some(vec![r0_ang])
+        }
+        None => None,
+    };
+    if let Some(r0s_ang) = r0s_ang {
+        return run_rs_mp2_rpa_r0_sweep(ctx, rs_cfg, &r0s_ang, &forms);
+    }
+    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let omegas: Vec<f64> = omegas_ang.iter().map(|w| w * to_bohr).collect();
     let results = ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_scan_on(
         ctx.dfbs, ctx.result, &rs_cfg, &omegas, &forms,
     )
     .map_err(CliError::msg)?;
-    let n = results.len();
-    for (k, r) in results.iter().enumerate() {
-        let (i, j) = (k / forms.len(), k % forms.len());
-        let mut point = rs_cfg.clone();
-        point.formulation = forms[j];
-        match attenuator {
-            Attenuator::Erf => point.omega = omegas[i],
-            Attenuator::Terf => point.terf_omega = Some(omegas[i]),
-        }
-        println!(
-            "\n===== scan point {}/{}: ω = {:.4} Å⁻¹, {:?} =====",
-            k + 1,
-            n,
-            omegas_ang[i],
-            forms[j]
-        );
-        print_rs_mp2_rpa_block(
-            cfg,
-            ctx.bs,
-            ctx.prep,
-            ctx.aux_name,
-            ctx.result,
-            &point,
-            omegas_ang[i],
-            r0_ang,
-            ctx.scf_cert,
-            r,
-            true,
-        );
-    }
+    print_omega_points(ctx, &rs_cfg, axis, &forms, &results);
     Ok(())
 }
 

@@ -1237,6 +1237,13 @@ pub fn compute_vv10_weighted_energy_scan(
     }
     let cells =
         (npts >= CELL_LIST_MIN_PTS).then(|| CellList::build(&xyz, &active, NLC_CUTOFF_BOHR));
+    // kp point-major (`kpt[p * nb + k]`): the pair loop reads all b at one p.
+    let mut kpt = vec![0.0_f64; npts * nb];
+    for (k, kk) in kp.iter().enumerate() {
+        for (p, &v) in kk.iter().enumerate() {
+            kpt[p * nb + k] = v;
+        }
+    }
 
     let row_fn = |i: usize| -> Vec<f64> {
         let mut acc = vec![0.0_f64; na * nb];
@@ -1247,33 +1254,40 @@ pub fn compute_vv10_weighted_energy_scan(
         let w0i = w0[i];
         let mut den = vec![0.0_f64; nb];
         let mut ok = vec![false; nb];
+        let kpi: Vec<f64> = (0..nb).map(|k| kp[k][i]).collect();
+        // The per-b loops below are branch-free so they vectorize: a pair
+        // whose denominator is unusable adds +0.0 instead of being skipped.
+        // Every kept term is the same `t_num / den` in the same order, and
+        // the accumulators are never -0.0 (all terms are >= 0), so the result
+        // is bit-identical to the skipping loop and to the single-combination
+        // kernel (`energy_scan_matches_single_combination_bitwise`).
         let mut visit = |p: usize, acc: &mut Vec<f64>| {
             let dx = xyz[p][0] - xi[0];
             let dy = xyz[p][1] - xi[1];
             let dz = xyz[p][2] - xi[2];
             let r2 = dx * dx + dy * dy + dz * dz;
+            let (r2w0p, r2w0i) = (r2 * w0[p], r2 * w0i);
             let mut any = false;
-            for k in 0..nb {
-                let gp_val = r2 * w0[p] + kp[k][p];
-                let gi_val = r2 * w0i + kp[k][i];
+            for (k, (dk, okk)) in den.iter_mut().zip(ok.iter_mut()).enumerate() {
+                let gp_val = r2w0p + kpt[p * nb + k];
+                let gi_val = r2w0i + kpi[k];
                 let gt_val = gi_val + gp_val;
-                ok[k] = !(gi_val < 1e-30 || gp_val < 1e-30 || gt_val < 1e-30);
-                den[k] = gi_val * gp_val * gt_val;
-                any |= ok[k];
+                *okk = !(gi_val < 1e-30 || gp_val < 1e-30 || gt_val < 1e-30);
+                *dk = gi_val * gp_val * gt_val;
+                any |= *okk;
             }
             if !any {
                 return;
             }
-            for (a, d) in dampings.iter().enumerate() {
+            for (d, row) in dampings.iter().zip(acc.chunks_exact_mut(nb)) {
                 let t_num = if d.is_identity() {
                     rho_w[p]
                 } else {
                     rho_w[p] * d.factor_from_r2(r2)
                 };
-                for k in 0..nb {
-                    if ok[k] {
-                        acc[a * nb + k] += t_num / den[k];
-                    }
+                for ((a, &dk), &okk) in row.iter_mut().zip(&den).zip(&ok) {
+                    let q = t_num / dk;
+                    *a += if okk { q } else { 0.0 };
                 }
             }
         };

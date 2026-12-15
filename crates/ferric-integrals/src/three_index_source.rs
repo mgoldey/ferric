@@ -1260,19 +1260,38 @@ fn pack_lower_triangle_in_place(blk: &mut Array3<f64>, nao: usize) -> Result<usi
 /// This is what keeps the packing a pure STORAGE change: `for_each_block`
 /// already hands out a view of `scratch`, so unpacking here means every
 /// consumer still sees the identical `(b, nao, nao)` values it saw before.
+///
+/// A pure copy, one aux row per rayon task: it ran serially and was ~9% of
+/// the wall time of a 920-bf rs-mp2-rpa scan (MEASURED 2026-12-14). Each row
+/// is filled from its own packed row only, so the result does not depend on
+/// the thread count.
 fn unpack_lower_triangle(src: &[f64], nao: usize, b: usize, dst: &mut Array3<f64>) {
+    use rayon::prelude::*;
     let pair = packed_pair_len(nao);
-    debug_assert!(src.len() >= b * pair);
-    for pl in 0..b {
-        let base = pl * pair;
-        let mut k = 0usize;
-        for mu in 0..nao {
-            for nu in 0..=mu {
-                let v = src[base + k];
-                dst[(pl, mu, nu)] = v;
-                dst[(pl, nu, mu)] = v;
-                k += 1;
-            }
+    let plane = nao * nao;
+    assert!(src.len() >= b * pair && dst.len() >= b * plane);
+    if plane == 0 {
+        return;
+    }
+    let flat = dst
+        .as_slice_mut()
+        .expect("unpack scratch is standard layout");
+    flat[..b * plane]
+        .par_chunks_exact_mut(plane)
+        .zip(src[..b * pair].par_chunks_exact(pair))
+        .for_each(|(row, packed)| unpack_plane(packed, nao, row));
+}
+
+/// One aux row of [`unpack_lower_triangle`]: the packed `(μ, ν ≤ μ)` values
+/// into both triangles of the `nao × nao` plane `row`.
+fn unpack_plane(packed: &[f64], nao: usize, row: &mut [f64]) {
+    let mut k = 0usize;
+    for mu in 0..nao {
+        for nu in 0..=mu {
+            let v = packed[k];
+            row[mu * nao + nu] = v;
+            row[nu * nao + mu] = v;
+            k += 1;
         }
     }
 }
@@ -2424,7 +2443,7 @@ impl ThreeIndexSource {
         match &self.backend {
             Backend::InCore(eri) => Ok(eri.slice(ndarray::s![l0..l1, .., ..])),
             Backend::InCorePacked { packed, .. } => {
-                if scratch.dim() != (l1 - l0, nao, nao) {
+                if scratch.dim() != (l1 - l0, nao, nao) || !scratch.is_standard_layout() {
                     *scratch = Array3::zeros((l1 - l0, nao, nao));
                 }
                 let rows = packed.slice(ndarray::s![l0..l1, ..]);

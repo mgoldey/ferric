@@ -92,7 +92,19 @@ fn corr_energies(stdout: &str) -> Vec<String> {
         .collect()
 }
 
+fn energies_with(stdout: &str, label: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(label))
+        .map(|s| s.trim_start_matches([' ', '=']).trim().to_string())
+        .collect()
+}
+
 fn toml_for(r0_line: &str) -> String {
+    toml_with(r0_line, "formulation = \"delta-lr\"")
+}
+
+fn toml_with(r0_line: &str, form_line: &str) -> String {
     format!(
         r#"
 [molecule]
@@ -105,7 +117,7 @@ kind = "rs-mp2-rpa"
 auxbasis = "cc-pvdz-ri"
 attenuator = "terf"
 {r0_line}
-formulation = "delta-lr"
+{form_line}
 frozen_core = 1
 "#
     )
@@ -118,12 +130,18 @@ fn r0_sweep_matches_separate_single_r0_runs() {
         return;
     };
 
-    let swept = corr_energies(&run(&toml_for("r0_sweep = [0.75, 1.0]"), "sweep", &tdir));
+    let out = run(&toml_for("r0_sweep = [0.75, 1.0]"), "sweep", &tdir);
+    let swept = corr_energies(&out);
     assert_eq!(
         swept.len(),
         2,
         "expected one result block per r0, got {swept:?}"
     );
+    // Each block's header records the ω that point used, 1/(r0·√2), not
+    // [mp2] omega: 0.9428 Å⁻¹ at r0 = 0.75 Å and 0.7071 Å⁻¹ at r0 = 1.0 Å.
+    for w in ["ω=0.943 Å⁻¹", "ω=0.707 Å⁻¹"] {
+        assert!(out.contains(w), "missing per-point header {w:?}");
+    }
 
     let a = corr_energies(&run(&toml_for("r0 = 0.75"), "single_a", &tdir));
     let b = corr_energies(&run(&toml_for("r0 = 1.0"), "single_b", &tdir));
@@ -143,6 +161,52 @@ fn r0_sweep_matches_separate_single_r0_runs() {
         a[0], b[0],
         "r0 = 0.75 and r0 = 1.0 produced identical energies — r0 may be ignored"
     );
+}
+
+/// B and T in one sweep: the shared Coulomb stage (MP2 and T's Coulomb dRPA)
+/// must not leak between r0 points or formulations. Each block must equal the
+/// separate single-point run with that r0 and formulation.
+#[test]
+fn r0_sweep_with_formulations_matches_single_points() {
+    let Some(tdir) = terf_dir() else {
+        eprintln!("skipping: terf interpolation tables not found");
+        return;
+    };
+    let both = "formulations = [\"delta-lr\", \"coupled-rings\"]";
+    let out = run(
+        &toml_with("r0_sweep = [0.75, 1.0]", both),
+        "sweep_bt",
+        &tdir,
+    );
+    let b = energies_with(&out, "E_corr Δ-form (B)");
+    let t = energies_with(&out, "E_corr coupled (T)");
+    assert_eq!(
+        (b.len(), t.len()),
+        (2, 2),
+        "one B and one T block per r0:\n{out}"
+    );
+    for (i, r0) in ["0.75", "1.0"].iter().enumerate() {
+        let line = format!("r0 = {r0}");
+        let sb = energies_with(
+            &run(
+                &toml_with(&line, "formulation = \"delta-lr\""),
+                &format!("b{i}"),
+                &tdir,
+            ),
+            "E_corr Δ-form (B)",
+        );
+        let st = energies_with(
+            &run(
+                &toml_with(&line, "formulation = \"coupled-rings\""),
+                &format!("t{i}"),
+                &tdir,
+            ),
+            "E_corr coupled (T)",
+        );
+        assert_eq!(b[i], sb[0], "B at r0 = {r0}: sweep vs single point");
+        assert_eq!(t[i], st[0], "T at r0 = {r0}: sweep vs single point");
+    }
+    assert_ne!(t[0], t[1], "T identical at both r0: r0 may be ignored");
 }
 
 #[test]
