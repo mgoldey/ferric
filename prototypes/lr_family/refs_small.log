@@ -1,0 +1,16 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -76.3377406812  CONVERGED
+  [ref SCF water: E=-76.3377406812 10 it 1s]
+water: E_exact=-1.5931433908 (link_k 0.0s) jkfit-exact 0.0002 uEh [1s]
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -460.6551486608  CONVERGED
+  [ref SCF hcl: E=-460.6551486608 9 it 0s]
+hcl: E_exact=-2.8897811841 (link_k 0.0s) jkfit-exact 0.0001 uEh [1s]
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 12/200 iters, E = -2613.7386390542  CONVERGED
+  [ref SCF ch3br: E=-2613.7386390542 12 it 5s]
+ch3br: E_exact=-7.1289644467 (link_k 0.5s) jkfit-exact 0.0005 uEh [6s]
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -158.2944030398  CONVERGED
+  [ref SCF alkane_4: E=-158.2944030398 10 it 20s]
+alkane_4: E_exact=-5.2791075048 (link_k 1.3s) jkfit-exact 0.0002 uEh [21s]

@@ -22,7 +22,7 @@ All tests: wB97X/def2-SVP (ω = 0.3 bohr⁻¹) unless noted; "LR" = the erf part
 | Stochastic LR with control variate (lr_stochastic) | refuted as speedup | yes per atom with CV | yes in expectation | vectors → ∞ | O(N_s · ...) | ~10⁴ vectors for 1 µEh at C20 |
 | Crude-fit SCF + one-shot fine LR correction (lr_stochastic) | **works** | yes (C4 0.05, C20 0.04 µEh) | yes | fine fit → exact | removes the fine fit from every iteration but one | energy not variational: forces need a Z-vector |
 | ISDF / interpolation points for LR (lr_isdf) | **refuted** | no (C4→C10: −10→−66 µEh at 160 pts/atom) | partly | points → ∞, but ~1 µEh needs ~160 pts/atom (5–10× jkfit aux); Gram cond ~1e25 | K/iter O(N_ao² N_pts) ~10× cheaper than exact, but setup (selection+W+V) dominates | point count is set by sharp AO products, not the smooth erf kernel; LS-THC untested |
-| Block-diagonal local LR fit (lr_local_fit) | running | ? | ? | domain radius → ∞ | O(N) | robust-fit PSD risk |
+| Block-diagonal local LR fit (lr_local_fit) | **partial**: extended-domain robust fit holds accuracy; pure PARI refuted | extensive per CH2 (~0.01 µEh/CH2 at R6) | yes (distance domains) | domain radius R → ∞ recovers global ω fit; robust error ≥0, quadratic in residual | domain bounded (232 aux/pair C20, 240 C40) but large (35%/17% of basis); 3D larger | PARI robust goes indefinite (−1.1e-3); no SCF/timings yet; next: residual-chosen domains |
 | Fewer exact K builds per SCF (few_builds) | running | ? | ? | rebuild frequency → every iteration | cuts the build count, not the per-build cost | |
 | Frozen-PAO / local-correction routes (pao_df) | shelved | per-atom errors grew with aug | yes | – | – | see pao_df README |
 

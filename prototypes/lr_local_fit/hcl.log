@@ -1,0 +1,20 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -460.6551486608  CONVERGED
+hcl: nat=2 nao=23 naux=51 nocc=9 |D-2CC^T|=5.0e-14 boys conv=False
+  exact K: min eig (K c = l S c) = 1.99e-04
+  exact erf K 0.0s  E_LR=-2.889781184
+  eri3 0.0s rss=0.11GB
+  global(numpy chol) vs ferric df_jk: dE=-0.0000 uEh max|dK|=9.0e-13
+      global  plain dE(exact)=     0.035 uEh dE(global)=     0.000 max|dK|=2.90e-06 min eig K,S=1.98e-04 occ=5.84e-01 dom mean=51 max=51  [0s rss=0.11GB]
+      global robust dE(exact)=     0.035 uEh dE(global)=     0.000 max|dK|=2.90e-06 min eig K,S=1.98e-04 occ=5.84e-01 dom mean=51 max=51  [0s rss=0.11GB]
+        pari  plain dE(exact)=    10.141 uEh dE(global)=    10.106 max|dK|=1.11e-04 min eig K,S=2.40e-04 occ=5.84e-01 dom mean=38 max=51  [0s rss=0.11GB]
+        pari robust dE(exact)=     0.058 uEh dE(global)=     0.022 max|dK|=5.36e-06 min eig K,S=1.87e-04 occ=5.84e-01 dom mean=38 max=51  [0s rss=0.11GB]
+     pari_R4  plain dE(exact)=     0.035 uEh dE(global)=     0.000 max|dK|=2.90e-06 min eig K,S=1.98e-04 occ=5.84e-01 dom mean=51 max=51  [0s rss=0.11GB]
+     pari_R4 robust dE(exact)=     0.035 uEh dE(global)=     0.000 max|dK|=2.90e-06 min eig K,S=1.98e-04 occ=5.84e-01 dom mean=51 max=51  [0s rss=0.11GB]
+     pari_R6  plain dE(exact)=     0.035 uEh dE(global)=     0.000 max|dK|=2.90e-06 min eig K,S=1.98e-04 occ=5.84e-01 dom mean=51 max=51  [0s rss=0.11GB]
+     pari_R6 robust dE(exact)=     0.035 uEh dE(global)=     0.000 max|dK|=2.90e-06 min eig K,S=1.98e-04 occ=5.84e-01 dom mean=51 max=51  [0s rss=0.11GB]
+       mi_R4  plain dE(exact)=     0.035 uEh dE(global)=     0.000 max|dK|=2.90e-06 min eig K,S=1.98e-04 occ=5.84e-01 dom mean=51 max=51  [0s rss=0.11GB]
+       mi_R4 robust dE(exact)=     0.035 uEh dE(global)=     0.000 max|dK|=2.90e-06 min eig K,S=1.98e-04 occ=5.84e-01 dom mean=51 max=51  [0s rss=0.11GB]
+       mi_R6  plain dE(exact)=     0.035 uEh dE(global)=     0.000 max|dK|=2.90e-06 min eig K,S=1.98e-04 occ=5.84e-01 dom mean=51 max=51  [0s rss=0.11GB]
+       mi_R6 robust dE(exact)=     0.035 uEh dE(global)=     0.000 max|dK|=2.90e-06 min eig K,S=1.98e-04 occ=5.84e-01 dom mean=51 max=51  [0s rss=0.11GB]
+  done 0s maxrss=0.11GB
