@@ -1,0 +1,12 @@
+{"n": 20, "omega_J": 0.3, "nao": 490, "shell_pairs": 14111, "sr_quartets": 22920793, "coulomb_quartets": 99567216, "sr_partners_per_pair": 3248.641910566225, "r_cut": 20.0}
+{"n": 20, "omega_J": 0.6, "nao": 490, "shell_pairs": 14111, "sr_quartets": 14997304, "coulomb_quartets": 99567216, "sr_partners_per_pair": 2125.6188788888103, "r_cut": 15.25}
+{"n": 20, "omega_J": 1.0, "nao": 490, "shell_pairs": 14111, "sr_quartets": 11956597, "coulomb_quartets": 99567216, "sr_partners_per_pair": 1694.6491389695982, "r_cut": 14.0}
+{"n": 40, "omega_J": 0.3, "nao": 970, "shell_pairs": 30231, "sr_quartets": 51453933, "coulomb_quartets": 456971796, "sr_partners_per_pair": 3404.0510072442194, "r_cut": 20.0}
+{"n": 40, "omega_J": 0.6, "nao": 970, "shell_pairs": 30231, "sr_quartets": 32878724, "coulomb_quartets": 456971796, "sr_partners_per_pair": 2175.166153947934, "r_cut": 15.25}
+{"n": 40, "omega_J": 1.0, "nao": 970, "shell_pairs": 30231, "sr_quartets": 26011977, "coulomb_quartets": 456971796, "sr_partners_per_pair": 1720.881016175449, "r_cut": 14.0}
+{"n": 64, "omega_J": 0.3, "nao": 1546, "shell_pairs": 49575, "sr_quartets": 85693701, "coulomb_quartets": 1228865100, "sr_partners_per_pair": 3457.1336762481087, "r_cut": 20.0}
+{"n": 64, "omega_J": 0.6, "nao": 1546, "shell_pairs": 49575, "sr_quartets": 54336428, "coulomb_quartets": 1228865100, "sr_partners_per_pair": 2192.08988401412, "r_cut": 15.25}
+{"n": 64, "omega_J": 1.0, "nao": 1546, "shell_pairs": 49575, "sr_quartets": 42878433, "coulomb_quartets": 1228865100, "sr_partners_per_pair": 1729.8409682299546, "r_cut": 14.0}
+{"n": 8, "omega_J": 0.3, "nao": 202, "shell_pairs": 4434, "sr_quartets": 5797640, "coulomb_quartets": 9832395, "sr_partners_per_pair": 2615.083446098331, "r_cut": 20.0}
+{"n": 8, "omega_J": 0.6, "nao": 202, "shell_pairs": 4434, "sr_quartets": 4268452, "coulomb_quartets": 9832395, "sr_partners_per_pair": 1925.3279206134416, "r_cut": 15.25}
+{"n": 8, "omega_J": 1.0, "nao": 202, "shell_pairs": 4434, "sr_quartets": 3523369, "coulomb_quartets": 9832395, "sr_partners_per_pair": 1589.2507893549841, "r_cut": 14.0}
