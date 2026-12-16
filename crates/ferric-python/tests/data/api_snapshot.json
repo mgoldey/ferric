@@ -453,6 +453,42 @@
       }
      ]
     },
+    "eri3_block": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux_atoms"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "ao_atoms_left"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "ao_atoms_right"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      }
+     ]
+    },
     "grad_hcore": {
      "kind": "method",
      "signature": [
