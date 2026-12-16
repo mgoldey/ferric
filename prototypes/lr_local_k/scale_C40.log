@@ -1,0 +1,6 @@
+C40: nat=122 nao=970 nocc=161 naux=None |D-2CC^T|=2.8e-13 boys conv=True (1.4s)
+  exact link_k erf: 189.41s E_LR=-50.140163861 quartets=185652414 rss=0.22GB
+  atom fit=pair R=6 tc=1e-06 tm=1e-05: 41.00s [eri3_block 18.41 contract 3.81 fit 14.79 kloc 3.93 other 0.07; domains 0.15] |L|=74.8 |M|=47.5 |D|=58.7 atoms (aux 778/1200) GF=356.29 Gtrip=0.40 dE=1.103 uEh mineig=8.83e-05 rss=0.69GB
+  atom fit=pair R=6 tc=1e-06 tm=0.0001: 29.15s [eri3_block 14.92 contract 2.17 fit 9.90 kloc 2.07 other 0.09; domains 0.19] |L|=64.1 |M|=33.2 |D|=46.3 atoms (aux 614/880) GF=177.09 Gtrip=0.33 dE=1.797 uEh mineig=8.88e-05 rss=0.69GB
+  atom fit=lmo  R=6 tc=1e-06 tm=1e-05: 34.65s [eri3_block 21.16 contract 3.69 fit 5.62 kloc 4.07 other 0.11; domains 0.16] |L|=74.8 |M|=47.5 |D|=58.7 atoms (aux 778/1200) GF=350.71 Gtrip=0.40 dE=0.774 uEh mineig=8.88e-05 rss=0.71GB
+  atom fit=lmo  R=6 tc=1e-06 tm=0.0001: 25.44s [eri3_block 18.01 contract 2.29 fit 3.10 kloc 1.94 other 0.11; domains 0.26] |L|=64.1 |M|=33.2 |D|=46.3 atoms (aux 614/880) GF=160.15 Gtrip=0.33 dE=1.475 uEh mineig=8.93e-05 rss=0.71GB

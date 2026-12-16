@@ -36,7 +36,7 @@ VARIANTS = {
     # global hybrid: one RI-K band at omega = 0
     "pbe0": ("HYB_GGA_XC_PBEH", dict()),
     # pure GGA: RI-J + XC only
-    "pbe": ("GGA_XC_PBE", dict()),
+    "pbe": ("PBE", dict()),
     # the failing call on a small grid (XC share)
     "wb97x_link_smallgrid": (
         "HYB_GGA_XC_WB97X",
@@ -72,8 +72,49 @@ def mem_available_kb() -> int:
 
 
 # The machine is shared: abort this probe (not the other jobs) before the
-# kernel OOM killer has to choose.
+# kernel OOM killer has to choose. Both the host's MemAvailable and the room
+# left in this process's (v1) memory cgroup (limit less its anonymous memory)
+# are watched: the OOM kills on the
+# test box were the cgroup's, not the machine's.
 GUARD_KB = int(float(os.environ.get("MEMPROBE_GUARD_GB", "1.5")) * 1e6)
+
+
+def cgroup_v1_memory_dir() -> str | None:
+    with open("/proc/self/cgroup") as f:
+        for line in f:
+            parts = line.strip().split(":", 2)
+            if len(parts) == 3 and "memory" in parts[1].split(","):
+                return "/sys/fs/cgroup/memory" + parts[2]
+    return None
+
+
+CG_DIR = cgroup_v1_memory_dir()
+
+
+def cgroup_sample() -> dict:
+    """The memory cgroup (v1) this probe is charged to: usage and its dirty pages."""
+    if not CG_DIR:
+        return {}
+    out = {}
+    try:
+        with open(CG_DIR + "/memory.usage_in_bytes") as f:
+            out["usage"] = int(f.read())
+        with open(CG_DIR + "/memory.stat") as f:
+            for line in f:
+                k, v = line.split()
+                if k in ("rss", "cache", "dirty", "writeback", "inactive_file"):
+                    out[k] = int(v)
+    except OSError:
+        pass
+    return out
+
+
+def cg_limit_gb():
+    try:
+        with open(CG_DIR + "/memory.limit_in_bytes") as f:
+            return int(f.read()) / 1e9
+    except (OSError, TypeError):
+        return None
 
 
 def pool_state():
@@ -126,6 +167,8 @@ def main() -> None:
                 os.write(real_err, ln + b"\n")
 
     samples: list[tuple[float, int, int]] = []  # t, rss kB, pool outstanding B
+    cg_samples: list[tuple[float, dict]] = []
+    peak_cg: dict = {}
     occ_changes: list[tuple[float, int, str]] = []  # t, rss kB, occupancy report
     peak = {"rss_kb": 0, "pool": 0, "occ_at_rss_peak": None, "occ_at_pool_peak": None, "t": 0.0}
     stop = threading.Event()
@@ -133,7 +176,12 @@ def main() -> None:
     def sampler() -> None:
         while not stop.is_set():
             rss = status_kb("VmRSS")
-            if mem_available_kb() < GUARD_KB:
+            cg_now = cgroup_sample()
+            cg_room_kb = None
+            if cg_now and cg_limit_gb():
+                # anonymous memory only: page cache is reclaimed under pressure
+                cg_room_kb = (cg_limit_gb() * 1e9 - cg_now.get("rss", 0)) / 1e3
+            if mem_available_kb() < GUARD_KB or (cg_room_kb is not None and cg_room_kb < GUARD_KB):
                 os.write(real_err, f"GUARD: MemAvailable below guard at rss {rss} kB\n".encode())
                 print("SUMMARY " + json.dumps({"n": args.n, "variant": args.variant,
                       "budget_gb": args.budget, "error": "aborted by MemAvailable guard",
@@ -147,6 +195,11 @@ def main() -> None:
             out = (st or {}).get("outstanding_bytes") or 0
             t = time.perf_counter() - t0
             samples.append((round(t, 3), rss, out))
+            cg = cgroup_sample()
+            if cg:
+                cg_samples.append((round(t, 3), cg))
+                for k in ("usage", "dirty", "writeback"):
+                    peak_cg[k] = max(peak_cg.get(k, 0), cg.get(k, 0))
             occ = (st or {}).get("occupancy")
             body = occ.split("\n", 1)[-1] if occ else None
             if occ and (not occ_changes or occ_changes[-1][3] != body):
@@ -190,13 +243,16 @@ def main() -> None:
         "peak_rss_t": round(peak["t"], 2),
         "pool_peak_gb": peak["pool"] / 1e9,
         "pool_capacity_gb": ((final_state or {}).get("capacity_bytes") or 0) / 1e9,
+        "cgroup_peak_gb": {k: v / 1e9 for k, v in peak_cg.items()},
+        "cgroup_limit_gb": cg_limit_gb(),
         "occ_at_rss_peak": peak["occ_at_rss_peak"],
         "occ_at_pool_peak": peak["occ_at_pool_peak"],
     }
     print("SUMMARY " + json.dumps(summary), flush=True)
     if args.out:
         Path(args.out).write_text(json.dumps({**summary, "samples": samples, "stderr": lines,
-                                                "occupancy": [o[:3] for o in occ_changes]}))
+                                                "occupancy": [o[:3] for o in occ_changes],
+                                                "cgroup": cg_samples[::10]}))
 
 
 if __name__ == "__main__":

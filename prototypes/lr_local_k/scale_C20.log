@@ -9,3 +9,7 @@ C20: nat=62 nao=490 nocc=81 naux=None |D-2CC^T|=2.3e-13 boys conv=True (0.1s)
          0.031 GB  resident      DF-K read-back block
          0.015 GB  resident      DF-K packed read buffer
 
+  global df_jk: setup 10.28s k 12.09s E_LR=-25.196371839 dE=0.486 uEh rss=1.96GB
+  atom fit=pair R=6 tc=1e-06 tm=1e-05: 11.62s [eri3_block 4.08 contract 0.93 fit 5.38 kloc 1.20 other 0.03; domains 0.04] |L|=58.1 |M|=42.2 |D|=49.9 atoms (aux 656/810) GF=115.56 Gtrip=0.10 dE=0.676 uEh mineig=8.71e-05 rss=1.96GB
+  atom fit=pair R=6 tc=1e-06 tm=0.0001: 9.74s [eri3_block 4.49 contract 0.70 fit 3.81 kloc 0.71 other 0.04; domains 0.05] |L|=53.0 |M|=31.6 |D|=41.7 atoms (aux 548/810) GF=70.44 Gtrip=0.10 dE=0.670 uEh mineig=8.75e-05 rss=1.96GB
+  atom fit=pair R=6 tc=1e-06 tm=0.0003: 8.88s [eri3_block 4.85 contract 0.62 fit 2.89 kloc 0.48 other 0.04; domains 0.03] |L|=50.1 |M|=27.1 |D|=37.3 atoms (aux 491/800) GF=51.08 Gtrip=0.10 dE=0.395 uEh mineig=8.85e-05 rss=1.96GB

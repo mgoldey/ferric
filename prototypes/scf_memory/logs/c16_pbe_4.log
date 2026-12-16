@@ -1,0 +1,2 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+SUMMARY {"n": 16, "variant": "pbe", "budget_gb": 4.0, "nbf": 394, "naux_jkfit": 1812, "energy": null, "iters": null, "error": "ComputationError: General error: KsXc init for GGA_XC_PBE: Libxc(UnknownName(\"GGA_XC_PBE\"))", "wall_s": 0.1, "vmhwm_gb": 0.052428800000000005, "peak_rss_gb": 0.049057792, "peak_rss_t": 0.05, "pool_peak_gb": 0.0, "pool_capacity_gb": 0.0, "occ_at_rss_peak": "  memory pool: 0.000 GB outstanding of 4.295 GB (peak 0.000 GB)\n", "occ_at_pool_peak": null}

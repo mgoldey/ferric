@@ -52,8 +52,11 @@ def rss() -> float:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
 
 
-def density(n: int) -> np.ndarray:
-    """RHF/def2-SVP density: lr_local_fit's (pao_df cache) for C4/C20, else ours."""
+def density(n: int, proj: bool = False) -> np.ndarray:
+    """RHF/def2-SVP density: lr_local_fit's (pao_df cache) for C4/C20, else ours.
+    proj: the STO-3G-projected timing density (projected_density.py)."""
+    if proj:
+        return np.load(CACHE / f"Dproj_C{n}.npy")
     pao = ROOT / f"prototypes/pao_df/.lr_aux_cache/D_C{n}.npy"
     return np.load(pao if pao.exists() else CACHE / f"D_C{n}.npy")
 
@@ -232,17 +235,18 @@ def main() -> None:
     ap.add_argument("--global", dest="glob", action="store_true", help="global omega fit by df_jk")
     ap.add_argument("--eig", action="store_true", help="min eig of K c = l S c")
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--proj", action="store_true", help="use the STO-3G-projected density")
     ap.add_argument("--mode", nargs="*", default=["atom"], choices=["atom", "lmo"])
     ap.add_argument("--fit", nargs="*", default=["pair"], choices=["pair", "lmo"],
                     help="pair: lr_local_fit's (A, i) domains; lmo: one domain D_i per LMO")
     a = ap.parse_args()
 
-    out = {"n": a.n, "R": a.R}
+    out = {"n": a.n, "R": a.R, "proj": a.proj}
     mol = ferric.Molecule.from_xyz(str(ROOT / f"testdata/molecules/alkane_{a.n}.xyz"))
     bs = ferric.BasisSet.bundled("def2-svp")
     ints = ferric.AoIntegrals(mol, bs)
     aux = omega_basis(mol.atomic_numbers())
-    D = density(a.n)
+    D = density(a.n, a.proj)
     S = np.asarray(ints.overlap())
     e = lambda K: -0.25 * float(np.sum(D * K))  # noqa: E731
     mineig = lambda K: float(sl.eigh(K, S, eigvals_only=True, subset_by_index=[0, 0])[0])  # noqa: E731

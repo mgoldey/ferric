@@ -1,0 +1,12 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[OOC build] naux=1812 band=[0,1812) nao=394 needed=2.25GB packed=1.13GB budget=4.29GB -> InCore
+[OOC dress] naux=1812 band=[0,1812) nao=394 needed=1.13GB budget=4.29GB -> PackedF64
+[OOC build] naux=1812 band=[0,1812) nao=394 needed=2.25GB packed=1.13GB budget=3.17GB -> InCorePacked
+[OOC dress] naux=1812 band=[0,1812) nao=394 needed=1.13GB budget=3.17GB -> PackedF64
+[OOC build] jk_storage=auto nao=14 band=[0,75) budget=9.22GB -> InCore
+[OOC dress] naux=75 band=[0,75) nao=14 needed=0.00GB budget=9.22GB -> PackedF64
+[OOC build] jk_storage=auto nao=5 band=[0,18) budget=9.22GB -> InCore
+[OOC dress] naux=18 band=[0,18) nao=5 needed=0.00GB budget=9.22GB -> PackedF64
+[OOC build] jk_storage=auto nao=394 band=[0,1812) budget=4.29GB -> InCoreF32 (42296 columns, pair-screened, 0.31GB, build block 1586 rows)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -629.5957560708  CONVERGED
+SUMMARY {"n": 16, "variant": "wb97x_fitted", "budget_gb": 4.0, "nbf": 394, "naux_jkfit": 1812, "energy": -629.5957560708086, "iters": 10, "error": null, "wall_s": 105.6, "vmhwm_gb": 3.972829184, "peak_rss_gb": 3.97326336, "peak_rss_t": 105.02, "pool_peak_gb": 4.136335776, "pool_capacity_gb": 0.0, "occ_at_rss_peak": "  memory pool: 4.136 GB outstanding of 4.295 GB (peak 4.136 GB)\n         2.256 GB  DF 3-index dressed B[P,mn] packed\n         1.037 GB  KS-DFT grid AO cache (screened batches)\n         0.536 GB  DF-K reduction band\n         0.307 GB  DF 3-index (P|mn) in-core packed, pair-screened, f32\n", "occ_at_pool_peak": "  memory pool: 4.136 GB outstanding of 4.295 GB (peak 4.136 GB)\n         2.256 GB  DF 3-index dressed B[P,mn] packed\n         1.037 GB  KS-DFT grid AO cache (screened batches)\n         0.536 GB  DF-K reduction band\n         0.307 GB  DF 3-index (P|mn) in-core packed, pair-screened, f32\n"}
