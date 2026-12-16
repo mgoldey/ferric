@@ -518,6 +518,19 @@ struct KetLists {
     pairs: Vec<usize>,
     /// `W(a, b)` at `w[(a, b)]`.
     w: Array2<f64>,
+    /// The memory-pool charge for `start`, `pairs` and `w`, held as long
+    /// as the lists are.
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// Bytes [`KetLists`] can hold for `nsh` shells: `W` (`nsh²`), `start`
+/// (`nsh + 1`) and at most every canonical pair in `pairs`. An upper bound,
+/// so the charge is taken before any of them is allocated.
+fn ket_list_bytes(nsh: usize) -> Option<usize> {
+    let pairs = nsh.checked_mul(nsh + 1)? / 2;
+    let w = nsh.checked_mul(nsh)?;
+    let words = w.checked_add(nsh + 1)?.checked_add(pairs)?;
+    words.checked_mul(std::mem::size_of::<f64>().max(std::mem::size_of::<usize>()))
 }
 
 /// Whether every entry is finite and `>= 0`; its largest entry if so.
@@ -539,7 +552,9 @@ impl<'a> CsbScreen<'a> {
         thresh: f64,
     ) -> Self {
         let table = screen.table();
-        let kets = Self::ket_lists(q, m, table, thresh);
+        let kets = Self::ket_lists(q, m, table, thresh, |label, bytes| {
+            ferric_core::memory::pool::try_reserve_global(label, bytes)
+        });
         CsbScreen {
             m,
             q,
@@ -554,6 +569,7 @@ impl<'a> CsbScreen<'a> {
         m: &Array2<f64>,
         table: &Array2<f64>,
         thresh: f64,
+        reserve: impl FnOnce(&str, usize) -> Option<ferric_core::memory::pool::Reservation>,
     ) -> Option<KetLists> {
         let nsh = m.nrows();
         let q_max = finite_nonneg_max(q)?;
@@ -569,6 +585,9 @@ impl<'a> CsbScreen<'a> {
         if !usable {
             return None;
         }
+        // Charged before anything is allocated. A pool that cannot hold the
+        // lists gives the full walk, whose J/K are the same bit for bit.
+        let charge = reserve("direct J/K CSB ket lists", ket_list_bytes(nsh)?)?;
         let mut start = Vec::with_capacity(nsh + 1);
         let mut pairs = Vec::new();
         start.push(0);
@@ -589,6 +608,7 @@ impl<'a> CsbScreen<'a> {
             start,
             pairs,
             w,
+            _charge: charge,
         })
     }
 
@@ -3840,5 +3860,25 @@ mod tests {
         assert!(CsbScreen::new(&ok, &x, &screen, 1e-10).kets.is_none());
         let xs = DensityScreen::SixPair(&x);
         assert!(CsbScreen::new(&ok, &ok, &xs, 1e-10).kets.is_some());
+    }
+
+    #[test]
+    fn csb_ket_lists_are_charged_and_fall_back_when_the_pool_is_full() {
+        use ferric_core::memory::pool::MemoryPool;
+        let ok = Array2::from_shape_fn((3, 3), |(i, j)| 1.0 / (1.0 + (i + j) as f64));
+        let t = Array2::from_elem((3, 3), 0.5);
+        let need = ket_list_bytes(3).unwrap();
+        // A pool that fits the lists holds their charge while they live.
+        let pool = MemoryPool::with_capacity_bytes(need);
+        let kets = CsbScreen::ket_lists(&ok, &ok, &t, 1e-10, |l, b| pool.try_reserve(l, b));
+        assert!(kets.is_some());
+        assert_eq!(pool.available_bytes(), 0);
+        drop(kets);
+        assert_eq!(pool.available_bytes(), need);
+        // One byte short: no lists, so the walk is the full one.
+        let small = MemoryPool::with_capacity_bytes(need - 1);
+        let none = CsbScreen::ket_lists(&ok, &ok, &t, 1e-10, |l, b| small.try_reserve(l, b));
+        assert!(none.is_none());
+        assert_eq!(small.available_bytes(), need - 1);
     }
 }
