@@ -151,7 +151,179 @@ Pure-Python helpers under `ferric.*` (not part of the compiled API; their option
 * **`ferric.mlip`**: `write_extxyz`, `write_asedb`, `frames`, `to_atoms` (QCSchema results or `FerricCalculator` atoms -> extended XYZ / ASE database, eV and eV/Angstrom, level-of-theory metadata; writing needs `pip install "ferric[ase]"`).
 * **`ferric.ase`** (`pip install "ferric[ase]"`) and **`ferric.viz`** (py3Dmol): ASE calculator and 3-D views.
 
-## 5. Errors
+## 5. Range-separated hybrids at scale
+
+A range-separated hybrid (ωB97X, CAM-B3LYP, ...) splits exchange into a
+short-range band, `erfc(ω r)/r`, and a long-range band, `erf(ω r)/r`. By
+default `run_dft` density-fits both bands on `df_k_aux`
+(`def2-universal-jkfit`). On a large molecule three choices set the cost:
+
+| Keyword | Values | What it changes |
+|---|---|---|
+| `screening` | `"schwarz"` (default), `"csb"`, `"csam"` | the bound that decides which shell quartets the four-centre builds compute |
+| `rsh_sr_exchange` | `"fitted"` (default), `"link"` | `"link"` builds the short-range band exactly with LinK each iteration; only the long-range band is fitted |
+| `df_j_aux`, `df_k_aux` | a bundled name, or a `BasisSet` | the fitting basis; a `BasisSet` object is used as the basis itself |
+
+### Worked example: ωB97X on an alkane
+
+```python
+import json
+
+import ferric
+
+mol = ferric.Molecule.from_xyz("testdata/molecules/alkane_20.xyz")
+bs = ferric.BasisSet.bundled("def2-svp")
+XC = "HYB_GGA_XC_WB97X"  # omega = 0.3 Bohr^-1
+
+# 1. Exact short-range exchange (LinK), screened by CSB; long range fitted.
+res = ferric.run_dft(mol, bs, XC, rsh_sr_exchange="link", screening="csb")
+
+
+# 2. A smaller long-range fitting basis: def2-universal-jkfit without the
+#    primitives tighter than exponent 1 (an example cut, see the limits below).
+def trimmed_jkfit(path, cut=1.0):
+    full = ferric.BasisSet.bundled("def2-universal-jkfit")
+    elements = {}
+    for z in full.elements():
+        shells = []
+        for l, _pure, exps, coefs in full.shells(z):
+            keep = [(e, c) for e, c in zip(exps, coefs) if e <= cut]
+            if keep:
+                shells.append({
+                    "function_type": "gto_spherical",
+                    "angular_momentum": [l],
+                    "exponents": [repr(e) for e, _ in keep],
+                    "coefficients": [[repr(c) for _, c in keep]],
+                })
+        if shells:
+            elements[str(z)] = {"electron_shells": shells}
+    with open(path, "w") as f:
+        json.dump({"name": "jkfit-cut1", "elements": elements}, f)
+    return ferric.BasisSet.from_bse_json(path)
+
+
+lr_fit = trimmed_jkfit("jkfit-cut1.json")
+res_small = ferric.run_dft(
+    mol, bs, XC, rsh_sr_exchange="link", screening="csb", df_k_aux=lr_fit
+)
+print(res.total_energy, res_small.total_energy)
+
+# 3. The same builds as numpy blocks, for prototyping (omega in Bohr^-1).
+ints = ferric.AoIntegrals(mol, bs)
+D = res.density()
+J, K = ints.jk(D, "erfc", 0.3, 1e-10, screening="csb")
+K_sr, stats = ints.link_k(D, "erfc", 0.3, 1e-10, screening="csb")
+print(stats["quartets"])
+```
+
+`df_j_aux` is left at its default, so Coulomb keeps the full fitting basis.
+Under `rsh_sr_exchange="link"` the `df_k_aux` basis fits only the long-range
+band. The example's output is not shown here because it was not run for this
+guide.
+
+### Choosing `screening`
+
+The Schwarz bound `Q_ij Q_kl` does not see attenuation: an erfc quartet gets
+almost the same bound as a Coulomb one, even when the bra and the ket are far
+apart and the integral is near zero. The combined Schwarz bound (CSB,
+Thompson and Ochsenfeld, J. Chem. Phys. 147, 144101 (2017)) takes
+`min(Q_ij Q_kl, M_ik M_jl, M_il M_jk)` with `M = sqrt(max |(μμ|νν)|)`
+(`AoIntegrals.csb_m()`). The `M` terms fall with the bra-ket distance. CSB is
+rigorous for `coulomb`, `erf` and `erfc`, and it is never looser than
+Schwarz. So:
+
+- Use `"csb"` for short-range (erfc) builds. That is where it saves work.
+- For Coulomb builds CSB changes little. With LinK it drops at most 1% of the
+  quartets; in the direct `jk` build it dropped none and cost about 8% more
+  (prototype study below).
+- `"csam"` is an estimate, not a bound: it can fall below a true integral.
+  `jk` and `link_k` refuse it for erfc. `run_dft` accepts it and builds the
+  short-range band with CSB instead.
+
+Accuracy: CSB drops only quartets below the threshold, so the result moves
+by no more than the screening error. On a converged density the largest
+`|K_csb - K_schwarz|` was 5.2e-11 (direct `jk`, C40, C64 and a 192-atom
+water cluster, def2-SVP, ω = 0.42 Å⁻¹, threshold 1e-10). In an SCF,
+`test_rsh_exact_sr.py` requires the CSB and Schwarz energies to agree to
+1e-8 Eh.
+
+Measured cost (K only, LinK, def2-SVP converged densities, erfc ω = 0.42 Å⁻¹,
+threshold 1e-10, 1 BLAS thread, shared 4-core machine; from PR #787):
+
+| System | Coulomb, Schwarz | erfc, Schwarz | erfc, CSB |
+|---|---|---|---|
+| C40H82 | 26.4 s / 167 M quartets | 28.0 s / 161 M | 15.5 s / 77 M |
+| C64H130 | 48.7 s / 316 M | 52.3 s / 304 M | 26.9 s / 130 M |
+| (H2O)64 cube | 84.1 s / 562 M | 116.9 s / 528 M | 73.2 s / 381 M |
+
+With LinK the time follows the quartet count. Erfc exchange with CSB is
+1.6 to 1.9 times faster than with Schwarz, and faster than Coulomb exchange.
+The direct `jk` build gains less: on the same systems (J and K, erfc, CSB
+against Schwarz) it was 1.70x faster on C40, 1.52x on C64 and 1.06x on the
+water cluster. The direct loop still walks every ket candidate and skips
+only the integral. These direct-build numbers and the 5.2e-11 above come
+from the short-range exchange prototype study (`prototypes/pao_df/README.md`
+on the `ccr-9f91f068-2enito` branch), not from a test.
+
+Limits:
+
+- `jk(screening=...)`: a non-default value works only for a single
+  symmetric density (`hermi=1`, shape `(nao, nao)`). A stacked or
+  non-symmetric density raises `InputError`; that build screens with
+  Schwarz.
+- CSB is refused for terf and terfc operators.
+- In 3-D clusters CSB is looser than in chains: the `M` terms use the
+  diagonal `(μμ|λλ)` and ignore how weakly each pair overlaps.
+
+### `rsh_sr_exchange="link"`
+
+The short-range exchange is built exactly with LinK every iteration, at the
+SCF's `integral_thresh` (default 1e-12), screened by `screening`. Only the
+long-range band is fitted, so the run holds one RI-K tensor instead of two.
+The analytic gradient differentiates this mixed energy.
+
+- On water / 6-31G ωB97X the energy moves by 7.7 µEh from the all-fitted
+  route (PR #789; pinned by `wb97x_exact_sr_energy_and_gradient_match_fd` in
+  `crates/ferric-scf/tests/df_jk_gradient.rs`). That is the short-range fit
+  error the route removes.
+- Closed-shell RKS only. UKS, ROKS, stability analysis, Hessians and response
+  properties raise. Use `"fitted"` there.
+- Python only: there is no CLI TOML key yet.
+- Pair it with `screening="csb"`. With `"schwarz"` the short-range build
+  costs about as much as a Coulomb one (table above).
+- The density is scaled before the LinK build: LinK's pair list ignores the
+  density, which is safe only for `max|D| <= 1`, so the build runs on `D/s`
+  at `thresh/s` with `s = max(1, max|D|)` and is scaled back. `link_k` does
+  the same.
+
+### A custom fitting basis
+
+Every `df_j_aux` / `df_k_aux` keyword takes a bundled name or a `BasisSet`
+(`BasisSet.bundled`, `BasisSet.from_bse_json`). The SCF config carries the
+basis itself, so the SCF, gradients, Hessians, response and checkpoints all
+fit with the same set.
+
+- A `BasisSet` with the same shells as a bundled set is that set:
+  `df_k_aux=BasisSet.bundled("def2-universal-jkfit")` gives the same run as
+  the name.
+- Any other set is recorded as `<name>#<fingerprint>`, and a checkpoint or
+  reference file embeds it. A reference file saved with a custom set is read
+  back only by a call with the same set.
+- An unknown name raises `BasisError` (a `ValueError`) before any integral
+  is computed. A wrong type raises `TypeError`.
+- Not yet: `jk_auxbasis` (`run_optimize` and the MP2 drivers) takes a name
+  only.
+
+How small can the long-range basis be? In the prototype study above
+(wB97X/def2-SVP, exact short range, full Coulomb fit), the exponent <= 1 cut
+of `def2-universal-jkfit` kept 1158 of 2256 functions on C20H42, moved the
+SCF energy by 0.25 µEh and cut the SCF from 110.5 s to 81.8 s. The error
+depends on the element: the same cut gave 6.9 µEh on HBr and 2.1 µEh on HCl.
+The same cut ruins a short-range fit, so trim `df_k_aux` only together with
+`rsh_sr_exchange="link"`. Check a trimmed set against the full one on your
+own molecules before you rely on it.
+
+## 6. Errors
 
 Every exception ferric raises for a failed computation derives from
 `ferric.FerricError` **and** from the builtin class it raised before the
