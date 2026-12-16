@@ -47,4 +47,4 @@ for it in range(1, 301):
 pick = {f"{t}": round(e, 6) for t, e in hist if t in (1, 2, 5, 10, 20, 30, 50, 100, 200, 300) or t == hist[-1][0]}
 print(json.dumps(dict(mol=a.name, omega=w, naux=len(g), fit_err_uEh=(E0 - Eex) * 1e6,
                       Minv_max_by_dist_bohr=decay, M_max_by_dist_bohr=mdec,
-                      pcg_iters_to_1e-4uEh=hist[-1][0], pcg_err_uEh=pick)), flush=True)
+                      pcg_iters=hist[-1][0], pcg_err_uEh=pick)), flush=True)
