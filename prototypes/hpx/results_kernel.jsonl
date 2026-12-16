@@ -1,0 +1,16 @@
+{"kernel": "window", "l": 8, "tau": 2.0, "min_over_max": -0.03929593635448335, "first_negative_k": 0.5710000000000001, "min_ratio_to_erf_k_le_3": -4945884101.065163}
+{"kernel": "window", "l": 10, "tau": 2.0, "min_over_max": -0.030831212931103958, "first_negative_k": 0.48, "min_ratio_to_erf_k_le_3": -9800694185.174625}
+{"kernel": "window", "l": 12, "tau": 2.0, "min_over_max": -0.024384746708682868, "first_negative_k": 0.41500000000000004, "min_ratio_to_erf_k_le_3": -16096519607.667877}
+{"kernel": "window", "l": 14, "tau": 2.0, "min_over_max": -0.019559165286855043, "first_negative_k": 0.366, "min_ratio_to_erf_k_le_3": -23503046018.3269}
+{"kernel": "window", "l": 8, "tau": 2.5, "min_over_max": -0.037358723671611783, "first_negative_k": 0.558, "min_ratio_to_erf_k_le_3": -1084963677.503421}
+{"kernel": "window", "l": 10, "tau": 2.5, "min_over_max": -0.02941499503137209, "first_negative_k": 0.47100000000000003, "min_ratio_to_erf_k_le_3": -2569795507.8603115}
+{"kernel": "window", "l": 12, "tau": 2.5, "min_over_max": -0.023341973878603445, "first_negative_k": 0.40800000000000003, "min_ratio_to_erf_k_le_3": -4808946319.815035}
+{"kernel": "window", "l": 14, "tau": 2.5, "min_over_max": -0.01877819054745372, "first_negative_k": 0.361, "min_ratio_to_erf_k_le_3": -7754862831.37468}
+{"kernel": "window", "l": 8, "tau": 3.0, "min_over_max": -0.035387336838203415, "first_negative_k": 0.546, "min_ratio_to_erf_k_le_3": -246082206.4570176}
+{"kernel": "window", "l": 10, "tau": 3.0, "min_over_max": -0.027973601581392022, "first_negative_k": 0.463, "min_ratio_to_erf_k_le_3": -666881532.1613156}
+{"kernel": "window", "l": 12, "tau": 3.0, "min_over_max": -0.02227542475552085, "first_negative_k": 0.402, "min_ratio_to_erf_k_le_3": -1381434182.3035872}
+{"kernel": "window", "l": 14, "tau": 3.0, "min_over_max": -0.01797718538193512, "first_negative_k": 0.356, "min_ratio_to_erf_k_le_3": -2410428007.964419}
+{"kernel": "sag", "l": 8, "R": 11.0, "min_over_max": 4.979774069265721e-28}
+{"kernel": "sag", "l": 10, "R": 13.0, "min_over_max": 1.0993100211318132e-26}
+{"kernel": "sag", "l": 12, "R": 15.0, "min_over_max": 3.9648783121677744e-27}
+{"kernel": "sag", "l": 14, "R": 17.0, "min_over_max": 1.8125244657041887e-28}
