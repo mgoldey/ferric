@@ -4,3 +4,11 @@ W16 30/80 99s rss=0.15GB
 W16 40/80 141s rss=0.15GB
 W16 50/80 173s rss=0.15GB
 W16 60/80 218s rss=0.15GB
+W16 70/80 267s rss=0.15GB
+W16 80/80 312s rss=0.15GB
+{"seconds": 312.46909802500886, "quartets": 653822236, "name": "W16", "thresh": 1e-11, "nocc": 80, "nao": 384, "E_pairs": -25.479822536027392, "asym": 2.3250517008085315e-10, "threads": 2} wall 313s
+W16 10/80 51s rss=0.12GB
+W16 20/80 104s rss=0.12GB
+W16 30/80 152s rss=0.12GB
+W16 40/80 209s rss=0.13GB
+W16 50/80 266s rss=0.13GB

@@ -1,0 +1,14 @@
+{"kind": "scipy_fft", "n": 16, "padded": 4096, "seconds": 0.00010480100172571838, "ns_per_nlogn": 2.132181838495247}
+{"kind": "scipy_fft", "n": 24, "padded": 13824, "seconds": 0.00021752599786850624, "ns_per_nlogn": 1.1439851888878472}
+{"kind": "scipy_fft", "n": 32, "padded": 32768, "seconds": 0.0004353119984443765, "ns_per_nlogn": 0.8856445280850759}
+{"kind": "scipy_fft", "n": 40, "padded": 64000, "seconds": 0.0010594739978841972, "ns_per_nlogn": 1.0368598824702804}
+{"kind": "scipy_fft", "n": 48, "padded": 110592, "seconds": 0.0019030840012419503, "ns_per_nlogn": 1.0270527031252192}
+{"kind": "scipy_fft", "n": 64, "padded": 262144, "seconds": 0.004367476998595521, "ns_per_nlogn": 0.9255890313456897}
+{"kind": "scipy_fft", "n": 80, "padded": 512000, "seconds": 0.010555826000199886, "ns_per_nlogn": 1.087054842931729}
+{"kind": "scipy_fft", "n": 96, "padded": 884736, "seconds": 0.017158606999146286, "ns_per_nlogn": 0.9817338537301437}
+{"kind": "ferric_fft", "name": "W16", "h": 1.0, "shape": [36, 36, 40], "padded": [72, 72, 80], "seconds": 0.007051607997709652, "ns_per_nlogn": 0.91112961029252}
+{"kind": "ferric_fft", "name": "W16", "h": 1.2, "shape": [30, 30, 34], "padded": [60, 60, 70], "seconds": 0.006011814002704341, "ns_per_nlogn": 1.3295613556231043}
+{"kind": "ferric_fft", "name": "W32", "h": 1.0, "shape": [42, 42, 42], "padded": [84, 84, 84], "seconds": 0.020259781998902326, "ns_per_nlogn": 1.7824498615389772}
+{"kind": "ferric_fft", "name": "W32", "h": 1.2, "shape": [36, 35, 35], "padded": [72, 70, 70], "seconds": 0.022990369001490762, "ns_per_nlogn": 3.536124845524474}
+{"kind": "ferric_fft", "name": "W64", "h": 1.0, "shape": [47, 42, 42], "padded": [96, 84, 84], "seconds": 0.04249290900042979, "ns_per_nlogn": 3.238665279184472}
+{"kind": "ferric_fft", "name": "W64", "h": 1.2, "shape": [39, 36, 36], "padded": [80, 72, 72], "seconds": 0.06128479500330286, "ns_per_nlogn": 7.918533107108692}

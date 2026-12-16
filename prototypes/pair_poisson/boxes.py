@@ -25,6 +25,7 @@ import sys
 import time
 
 import numpy as np
+from scipy.special import erf
 
 import common
 import ferric
@@ -36,6 +37,7 @@ HS = (1.0, 1.2)
 PAIR_CUT = 1e-11            # pairs evaluated: e_ij >= this (the loosest pair cut reported)
 PHI_FLOOR = 1e-10           # per-LMO crop: |φ| >= this (product >= 1e-8 needs |φ| >= 1e-8/max|φ|)
 B32 = (common.BETA / np.pi) ** 1.5
+LOGBIN = 10.0 ** np.arange(-14, 2.01, 0.05)   # Becke-count bins in |φ| (conservative)
 
 
 def becke_grid(mol):
@@ -49,6 +51,41 @@ def becke_grid(mol):
     g.level = 3
     g.build(with_non0tab=False)
     return np.asarray(g.coords), np.asarray(g.weights)
+
+
+def kern(r):
+    """erf(ωr)/r and its r-derivative (finite at r = 0)."""
+    w = common.OMEGA
+    r = np.maximum(r, 1e-8)
+    k = erf(w * r) / r
+    dk = (2 * w / np.sqrt(np.pi) * np.exp(-(w * r) ** 2) * r - erf(w * r)) / r**2
+    return k, dk
+
+
+def trunc_first_order(pr, rho, m, X):
+    """First-order energy lost by dropping ρ outside supp m: 2 (ρ_in | erf | ρ_out), with
+    ρ_in as monopole + dipole about its |ρ| centroid, ρ_out on a stride-2 subgrid (|ρ| >= 1e-13).
+    Positive = the pair energy e_ij is underestimated (E_K too high by this)."""
+    hv3 = HV**3
+    w = np.where(m, rho, 0.0)
+    W = w.sum(dtype=np.float64)
+    R = np.array([np.einsum("ijk,i->", w, X[0]), np.einsum("ijk,j->", w, X[1]),
+                  np.einsum("ijk,k->", w, X[2])]) / W
+    pin = np.where(m, pr, 0.0)
+    Q = float(pin.sum(dtype=np.float64)) * hv3
+    d = np.array([np.einsum("ijk,i->", pin, X[0] - R[0]), np.einsum("ijk,j->", pin, X[1] - R[1]),
+                  np.einsum("ijk,k->", pin, X[2] - R[2])]) * hv3
+    sub = (slice(None, None, 2),) * 3
+    o = (~m[sub]) & (rho[sub] >= 1e-13)
+    if not o.any():
+        return 0.0
+    ii = np.nonzero(o)
+    q = pr[sub][o].astype(np.float64) * 8 * hv3
+    rv = np.column_stack([X[a][::2][ii[a]] - R[a] for a in range(3)])
+    dist = np.sqrt((rv**2).sum(1))
+    k, dk = kern(dist)
+    V = Q * k - (rv @ d) / np.maximum(dist, 1e-8) * dk
+    return 2.0 * float((q * V).sum())
 
 
 def lmo_values(mol, bs, C, pts, batch=20000):
@@ -92,7 +129,7 @@ def main(name: str):
     for ix in xs:
         v = lmo_values(mol, bs, C, slab_pts(ix)).reshape(n[1], n[2], nocc)
         m = np.abs(v) >= PHI_FLOOR
-        anyy, anyz = m.any(2), m.any(1)
+        anyy, anyz = m.any(1), m.any(0)
         for i in np.nonzero(m.any((0, 1)))[0]:
             jy = np.nonzero(anyy[:, i])[0]
             jz = np.nonzero(anyz[:, i])[0]
@@ -124,18 +161,19 @@ def main(name: str):
     out_mass = np.zeros((npair, nv))
     wbk = np.zeros((npair, nv))
     s_unif = np.zeros(npair)
+    dE_tr = np.zeros((npair, nv))
     origin = lambda i: lo + HV * bmin[i]
 
     # per-LMO envelopes: bbox of {|φ_i| >= t} from three 1D max-profiles (exact for any t),
     # Becke points in {|φ_i| >= t} from the values sorted once
-    prof, srt, cnb = [], [], []
+    prof, cnb = [], np.zeros((nocc, len(LOGBIN) + 1))
     for i in range(nocc):
         a = np.abs(crops[i])
         prof.append([a.max(axis=tuple(b for b in range(3) if b != k)) for k in range(3)])
-        nbi = nbecke[tuple(slice(bmin[i, k], bmax[i, k] + 1) for k in range(3))].ravel()
-        o = np.argsort(a.ravel())[::-1]
-        srt.append(a.ravel()[o])
-        cnb.append(np.cumsum(nbi[o]))
+        nbi = nbecke[tuple(slice(bmin[i, k], bmax[i, k] + 1) for k in range(3))]
+        b = np.searchsorted(LOGBIN, a[nbi > 0].ravel(), side="right")   # bin q: LOGBIN[q-1] <= v
+        h = np.bincount(b, weights=nbi[nbi > 0].ravel(), minlength=len(LOGBIN) + 1)
+        cnb[i] = np.cumsum(h[::-1])[::-1]           # cnb[i, q] = Becke pts with v >= LOGBIN[q-1]
 
     def phi_thresh_box(i, thr):
         if prof[i][0].max() < thr:
@@ -145,9 +183,8 @@ def main(name: str):
             x = np.nonzero(prof[i][k] >= thr)[0]
             lo_.append(x[0])
             hi_.append(x[-1])
-        q = np.searchsorted(-srt[i], -thr, side="right")      # count of values >= thr
-        return origin(i) + HV * np.array(lo_), origin(i) + HV * np.array(hi_), \
-            float(cnb[i][q - 1]) if q else 0.0
+        q = max(int(np.searchsorted(LOGBIN, thr, side="right")), 1)  # LOGBIN[q-1] <= thr
+        return origin(i) + HV * np.array(lo_), origin(i) + HV * np.array(hi_), float(cnb[i, q])
 
     for p, (i, j) in enumerate(zip(iu, ju)):
         a0 = np.maximum(bmin[i], bmin[j])
@@ -156,7 +193,9 @@ def main(name: str):
         if np.all(a1 >= a0):
             sl_i = tuple(slice(a0[a] - bmin[i, a], a1[a] - bmin[i, a] + 1) for a in range(3))
             sl_j = tuple(slice(a0[a] - bmin[j, a], a1[a] - bmin[j, a] + 1) for a in range(3))
-            rho = np.abs(crops[i][sl_i] * crops[j][sl_j])
+            pr = crops[i][sl_i] * crops[j][sl_j]
+            rho = np.abs(pr)
+            X = [axes[a][a0[a]:a1[a] + 1] for a in range(3)]
             nb = nbecke[tuple(slice(a0[a], a1[a] + 1) for a in range(3))]
             tot = float(rho.sum(dtype=np.float64)) * HV**3
             s_unif[p] = tot
@@ -170,6 +209,7 @@ def main(name: str):
                     vol[p, k] = m.sum() * HV**3
                     nbk[p, k] = nb[m].sum()
                     out_mass[p, k] = tot - float(rho[m].sum(dtype=np.float64)) * HV**3
+                    dE_tr[p, k] = (1.0 if i == j else 2.0) * trunc_first_order(pr, rho, m, X)
                 else:
                     out_mass[p, k] = tot
         for k, c in enumerate(VCUTS):
@@ -183,7 +223,7 @@ def main(name: str):
             print(f"  pair {p}/{npair} ({time.perf_counter()-t0:.0f}s)", flush=True)
     np.savez(common.CACHE / f"boxes_{name}.npz", i=iu, j=ju, e_ij=e[iu, ju], s_ij=s[iu, ju],
              s_unif=s_unif, sup_lo=sup_lo, sup_hi=sup_hi, vol=vol, nbecke=nbk,
-             out_mass=out_mass, wlo=wlo, whi=whi, wbecke=wbk, s_full=s, e_full=e,
+             out_mass=out_mass, dE_trunc=dE_tr, wlo=wlo, whi=whi, wbecke=wbk, s_full=s, e_full=e,
              vcuts=np.array(VCUTS), hv=HV, lattice_origin=np.zeros(3))
     print(f"{name}: {npair} pairs, {time.perf_counter()-t0:.0f}s, rss={common.rss():.2f}GB",
           flush=True)
