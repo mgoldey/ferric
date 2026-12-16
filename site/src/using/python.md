@@ -598,6 +598,7 @@ throughout; AOs are in ferric's shell order (`shell_offsets()`).
 | `link_k(D, op, omega, thresh, screening=)` | K of a symmetric D from the LinK builder (`k_builder = "link"`), returned with `{"quartets"}`. `screening="csb"` screens each quartet by the distance-aware combined Schwarz bound (rigorous for coulomb, erf, erfc); `screening="csam"` by the combined Schwarz approximation (non-rigorous: it can underestimate an integral; coulomb and erf only). LinK's pair list ignores D, so D is built as `s · LinK(D/s)` with `thresh/s`, `s = max(1, max\|D\|)` |
 | `df_jk(aux)` | a `DfJk` holding the RI-J/RI-K fit, reused for every `.jk(D)` |
 | `split_ri_j(aux)` | a `SplitRiJ`: RI-J only, `.j(D)` with no stored 3-index tensor (integrals recomputed per build) |
+| `grid_lr_coulomb(omega, h, margin=10.0, eps=1e-11)` | a `GridLrCoulomb`: `.build(D)` gives `(M, E)`, the long-range (erf(omega r)/r) electrostatics of the whole neutral charge on a uniform grid of spacing `h` (bohr): `M = J^LR[D] + V_ne^LR` = dE/dD, `E` includes E_nn^LR. Pair a short-range (erfc) J with it to get the full Coulomb terms; exact as h -> 0 (h ~ 0.3/omega) |
 | `eri()` | dense (μν\|λσ), chemists' order, refused above `max_gb` (default 2 GiB) |
 | `schwarz()`, `csb_m()`, `csam_x()` | shell-pair screening tables (nshell, nshell): Schwarz `Q`; CSB `M = sqrt(max\|(μμ\|νν)\|)`, with which `min(Q_ij Q_kl, M_ik M_jl, M_il M_jk)` rigorously bounds every \|(μν\|λσ)\| in (ij\|kl) and falls with the bra-ket distance (Thompson & Ochsenfeld 2017; valid for erfc); CSAM `X`, an estimate, not a bound, refused for erfc |
 | `eri3(aux)`, `eri2(aux)` | raw (P\|μν) as (naux, nao, nao) and the metric (P\|Q) |
@@ -1086,6 +1087,7 @@ These take `omega`/`r0` in raw Bohr units, unlike the `run_*` drivers.
 | `AoIntegrals` | One-electron matrices, ERIs (dense, 3- and 2-index, MO-transformed), J/K, gradient/Hessian/response/XC pieces for one molecule and basis; see [Building blocks](#building-blocks). | — |
 | `DfJk` | From `AoIntegrals.df_jk(aux)`: RI-J/RI-K `j(D)`, `k(D)`, `jk(D)` over a fit built once; `k_occ(C)` is K of D = C Cᵀ from the coefficients (the SCF's occupied path, about m/nao of `k(D)`'s cost). | — |
 | `SplitRiJ` | From `AoIntegrals.split_ri_j(aux)`: RI-J `j(D)` with no stored 3-index tensor. | — |
+| `GridLrCoulomb` | From `AoIntegrals.grid_lr_coulomb(omega, h)`: long-range electrostatics `build(D) -> (M, E)` on a uniform grid (analytic collocation of the smoothed pair products, one isolated FFT convolution). | — |
 | `XcFunctional` | From `AoIntegrals.xc_functional(name)`: E_xc, V_xc, f_xc response and XC gradient/Hessian on `run_dft`'s grid. | — |
 | `Cphf`, `Ucphf` | From `AoIntegrals.cphf(...)` / `ucphf(...)`: orbital-Hessian `matvec`, CPHF/CPKS `solve`, response `density`. | — |
 | `einsum` | Contraction of two or more operands under ferric's einsum spec grammar; three or more run as a fixed left-to-right chain of binary contractions with no order search. | — |

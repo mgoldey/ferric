@@ -47,6 +47,7 @@
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
 mod df_batches;
+mod grid_lr;
 mod jk_general;
 mod provenance;
 
@@ -69,6 +70,7 @@ use ferric_scf::df_k::DfK;
 use ferric_scf::fock::{JBuilder, KBuilder};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::PreparedSystem;
+use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
 use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
@@ -1842,6 +1844,38 @@ impl PyAoIntegrals {
             nao: obs.nbasis(),
             naux: dfbs.nbasis(),
         })
+    }
+    /// Long-range electrostatics on a uniform grid: a `GridLrCoulomb` whose
+    /// `build(D)` gives `(M, E)` for the erf(omega r)/r part of the whole
+    /// neutral charge (electrons and nuclei). `M = J^LR[D] + V_ne^LR` is
+    /// dE/dD and `E` includes `E_nn^LR`. Each AO pair product, smoothed by a
+    /// Gaussian, is collocated analytically on a grid of spacing `h` (bohr)
+    /// reaching `margin` bohr beyond the nuclei; the residual kernel is one
+    /// isolated FFT convolution. Exact as `h -> 0` (the error falls like
+    /// exp(-c/h^2); h ~ 0.3/omega is accurate to ~1e-4 uEh per atom).
+    /// Primitive pairs are collocated where their smoothed value exceeds
+    /// `eps`. No pair data is stored: memory is a few copies of the grid.
+    #[pyo3(signature = (omega, h, margin=10.0, eps=1e-11))]
+    fn grid_lr_coulomb(
+        &self,
+        py: Python<'_>,
+        omega: f64,
+        h: f64,
+        margin: f64,
+        eps: f64,
+    ) -> PyResult<PyGridLrCoulomb> {
+        let prep = &self.prep;
+        let inner = py
+            .allow_threads(|| ferric_scf::grid_lr::GridLrCoulomb::new(prep, omega, h, margin, eps))
+            .map_err(crate::errors::input_err)?;
+        self.log.note(
+            self.op_use("grid_lr_coulomb", "erf", Some(omega), None)
+                .with_approximation(
+                    "grid",
+                    format!("h {h} bohr, margin {margin} bohr, eps {eps:e}"),
+                ),
+        );
+        Ok(PyGridLrCoulomb { inner })
     }
     /// Density-fitted J/K builders against the auxiliary basis `aux`: the
     /// RI-J and RI-K fitters `run_rhf(df_j_aux=, df_k_aux=)` uses, built
@@ -3901,6 +3935,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
     m.add_class::<PySplitRiJ>()?;
+    m.add_class::<PyGridLrCoulomb>()?;
     m.add_class::<PyDfMoBatches>()?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
