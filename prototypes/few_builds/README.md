@@ -321,6 +321,13 @@ exact SCF; "exact" counts every LinK build, verification included.
 | C8 | stitch F (C6) | COSX g1 / g2 | L4 noverify | 6 | 1 | 6 | 0.0000 exact at final (gate passes) |
 | C20 | MINAO | COSX g1 | **L4>V** | **9** | **2** | 9 | 0.0000 |
 | C20 | stitch F (C8) | COSX g1 | **L4>V** | **6** | **2** | 6 | 0.0000 |
+| C20 | MINAO | COSX g2 | **L4>V** | **9** | **2** | 9 | 0.0000 |
+| C20 | MINAO | COSX g0 | L4>V | 10 | 2 | 10 | 0.0000 |
+
+Mean per-build wall time inside these SCF runs (exact LinK erfc / COSX erfc;
+loaded box, so the ratio is the useful number): C8 g0 6.3 / 9.1 s, g1
+6.9-8.0 / 22.6-30.6 s, g2 13.3 / 55 s; C20 stitched g1 36.1 / 76.4 s, g2
+40.0 / 113.0 s, g0 34.0 / 35.2 s.
 
 (`log_C8_cosx_g1.txt` ran on the first wheel, whose erfc screen used the
 Coulomb pair bound. `log_C8_cosx_g1b.txt` repeats its MINAO L4>V and C>V rows
@@ -333,8 +340,8 @@ What the rows say:
   iteration counts equal to the all-exact loop (9 MINAO, 6 stitched) on g1 and
   g2. Nothing wanders, unlike LinK at 1e-6 or 1e-7.
 - **The cheap level's error costs iterations, not exact builds.** On g0
-  (-895 µEh fixed-density error, 20x g1) L4>V takes +1 iteration from MINAO
-  and +2 from the stitched guess, and C>V takes +1 per grid step coarser
+  (-895 µEh fixed-density error at C8, 20x g1) L4>V takes +1 iteration from
+  MINAO (C8 and C20) and +2 from the stitched guess (C8), and C>V takes +1 per grid step coarser
   (11/12/13 for g2/g1/g0). The exact-build count stays at 2 everywhere.
 - `C noverify` + one exact energy is variational as before (g2: 0.0034 µEh)
   but the density fails ferric's gate (max dD), so the verify build is needed.
@@ -432,8 +439,8 @@ LinK erfc, linear in D, and near-linear in cost. Remaining candidates:
 
 ### Not tested (round 2)
 
-- C40 SCF iterations/error (memory/time, above). C>V at C20 was dropped for
-  time; the C8 pattern was not re-checked there.
+- C40 SCF iterations/error (memory/time, above). C>V and the noverify schedules
+  were not run at C20.
 - 3D systems (water clusters), where COSX's per-point pair count grows
   faster than a chain's and LinK's SR advantage is larger. That would not
   help COSX.
