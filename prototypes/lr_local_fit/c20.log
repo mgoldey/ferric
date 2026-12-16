@@ -16,3 +16,5 @@ alkane_20: nat=62 nao=490 naux=810 nocc=81 |D-2CC^T|=2.3e-13 boys conv=True
        mi_R4 robust dE(exact)=     1.758 uEh dE(global)=     1.272 max|dK|=9.93e-07 min eig K,S=8.41e-05 occ=5.68e-01 dom mean=157 max=240  [162s rss=2.44GB]
        mi_R6  plain dE(exact)=     0.675 uEh dE(global)=     0.190 max|dK|=5.34e-07 min eig K,S=8.75e-05 occ=5.68e-01 dom mean=333 max=420  [314s rss=2.44GB]
        mi_R6 robust dE(exact)=     0.671 uEh dE(global)=     0.185 max|dK|=5.34e-07 min eig K,S=8.71e-05 occ=5.68e-01 dom mean=333 max=420  [314s rss=2.44GB]
+       mi_R8  plain dE(exact)=     0.570 uEh dE(global)=     0.084 max|dK|=4.69e-07 min eig K,S=8.75e-05 occ=5.68e-01 dom mean=411 max=560  [523s rss=2.44GB]
+       mi_R8 robust dE(exact)=     0.568 uEh dE(global)=     0.083 max|dK|=4.69e-07 min eig K,S=8.74e-05 occ=5.68e-01 dom mean=411 max=560  [523s rss=2.44GB]
