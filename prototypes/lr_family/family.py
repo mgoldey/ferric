@@ -13,8 +13,9 @@ THE FAMILY (DEPTH = "tri", `family_basis(zs, n)`), level n = 1, 2, 3, ...:
            the n_l tightest grid points (raw a = b0 x / (1 - x)).
            (M_RULE = "0" is the first version, n_l = L + 1 - l: depth-starved, see README.)
 Per element only the AO basis' own l_max enters, so the choice is per element
-(size-consistent). As n -> inf: spacing -> 0, diffuse end x_lo = e^{-(L+1/2) h}
--> 0 (depth ~ sqrt(n)), top exponent -> inf, l_max -> inf. Level 1 is 3s2p on H
+(size-consistent). As n -> inf: spacing -> 0, diffuse end x_lo = e^{-(L+3/2) h}
+-> 0 (depth ~ sqrt(n); NOTE for n <= 8 the depth is ~flat, raw bottom exponent
+0.14-0.18 on C), top exponent -> inf, l_max -> inf. Level 1 is 3s2p on H
 and 5s4p3d2f on every atom with d functions in def2-SVP (C-F, Cl, Br): the
 lr_grid recipe's row-3 shell counts, now for every row, with no row table.
 
