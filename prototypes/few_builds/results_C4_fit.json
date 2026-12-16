@@ -1,0 +1,47 @@
+[
+ {
+  "n": 4,
+  "guess": "minao",
+  "schedule": "X",
+  "cheap_kind": "fit",
+  "iters": 9,
+  "exact": 9,
+  "cheap": 0,
+  "de_uEh": 1.830358087318018e-05,
+  "verified": true,
+  "log": "XXXXXXXXX",
+  "wall": 13.569602391999979,
+  "t_exact": 9.425271430999942,
+  "t_cheap": 0.0
+ },
+ {
+  "n": 4,
+  "guess": "minao",
+  "schedule": "C>V",
+  "cheap_kind": "fit",
+  "iters": 9,
+  "exact": 1,
+  "cheap": 9,
+  "de_uEh": 0.0002779643182293512,
+  "verified": true,
+  "log": "CCCCCCCCCV",
+  "wall": 9.560754310000107,
+  "t_exact": 1.1847574959999747,
+  "t_cheap": 1.7617452159998948
+ },
+ {
+  "n": 4,
+  "guess": "minao",
+  "schedule": "A>V",
+  "cheap_kind": "fit",
+  "iters": 9,
+  "exact": 2,
+  "cheap": 8,
+  "de_uEh": 8.662937034387141e-05,
+  "verified": true,
+  "log": "ACCCCCCCCV",
+  "wall": 8.798010805000104,
+  "t_exact": 1.3036838260001105,
+  "t_cheap": 1.4427807119998306
+ }
+]

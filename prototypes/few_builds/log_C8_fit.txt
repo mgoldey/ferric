@@ -1,0 +1,17 @@
+[scf-ladder] hooked rung 0/4 -> MaxIter after 1/1 iters, E = -317.7478400766
+[scf-ladder] hooked rung 1/4 -> Converged after 9/60 iters, E = -315.3948764741
+C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 179s); template C4
+[scf-ladder] hooked rung 0/4 -> MaxIter after 1/1 iters, E = -317.7478400766
+[scf-ladder] hooked rung 1/4 -> Converged after 9/60 iters, E = -315.3948764741
+  stitched D: 0.61 of atom-pair blocks filled, max|D~ - Dref| 8.2e-02
+  guess minao: E[D0] - E_ref = -2352.968 mEh, rms(D0 - Dref) 2.3e-02
+  guess stitchD: E[D0] - E_ref = 14.422 mEh, rms(D0 - Dref) 3.4e-03
+  guess stitchF: E[D0] - E_ref = 9704.132 mEh, rms(D0 - Dref) 1.2e+01
+  cheap K_sr at D_ref: dE_x = 44.5 uEh
+   guess      schedule iters exact cheap    dE uEh log
+   minao             X     9     9     0    0.0002 XXXXXXXXX
+   minao           C>V    11     2    11    0.0000 CCCCCCCCCvCCV
+   minao           A>V    11     3    10    0.0000 ACCCCCCCCvCCV
+   minao         A/4>V     9     4     6    0.0000 ACCCACCCAV
+   minao         A/3>V     9     4     6    0.0000 ACCACCACCV
+   minao  C>V keepdiis    12     2    12    0.0000 CCCCCCCCCvCCCV

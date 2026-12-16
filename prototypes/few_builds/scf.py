@@ -1,19 +1,27 @@
 """DIIS SCF with a schedule of exact and cheap short-range exchange builds.
 
-schedule names (K_sr used to build F at iteration it):
-  exact      : K_exact(D_n) every iteration (the reference loop).
-  cheap      : K_cheap(D_n) only (never exact) -- the fitted-SR route.
-  inc:m      : K_exact(D_ref) + K_cheap(D_n - D_ref); D_ref <- D_n by an exact
-               rebuild every m iterations (m=0: only the first).
-  final      : cheap-only until converged, then switch to inc:0 from that density.
-Convergence is ferric's gate: rms(dD) < 1e-6, max(dD) < 1e-5, |dE| < 1e-3, all
-judged with whatever K the loop is using. After the loop the converged density
-is ALWAYS re-scored with an exact build (E_check, counted separately), and a
-"verified" variant keeps iterating with inc until the exact-anchored Fock
-reproduces the gate.
+K_sr used to build F at density D:
+  no anchor yet : K_cheap(D)                                  (pure cheap)
+  anchor (Dr,Kr): Kr + K_cheap(D - Dr),  Kr = K_exact(Dr)      (incremental / dual level)
+K_cheap is linear in D, so the incremental K's error is the cheap builder's
+error on (D - Dr) only, and it vanishes as D -> Dr.
+
+Schedule knobs:
+  exact        : K_exact(D) every iteration (the reference loop; no extra check).
+  anchor_start : the first build is exact (anchor at the guess); else cheap-only
+                 until the cheap SCF converges.
+  every        : re-anchor (exact build at the current D) every `every` builds.
+Termination: when the loop converges on its approximate operator (ferric's gate:
+rms(dD) < 1e-6, max(dD) < 1e-5, |dE| < 1e-3), the candidate density is VERIFIED
+by one exact build there: the exact Fock is diagonalized and the gate re-applied.
+Pass -> the reported energy is E_exact(candidate). Fail -> that exact build becomes
+the new anchor and the SCF continues. So every reported energy is an exact-K
+energy of the final density, and every exact build is counted.
 """
 
 from __future__ import annotations
+
+import time
 
 import numpy as np
 
@@ -46,78 +54,94 @@ class Diis:
 
 
 class CheapK:
-    """Cheap short-range exchange: fitted erfc K (aux = AUX or a given basis),
-    or a loose-threshold LinK. Counted in sys.stats['cheap']."""
+    """Cheap short-range exchange of any symmetric D (linear in D).
 
-    def __init__(self, sys: System, kind: str = "fit", aux=None, thresh: float = 1e-7):
-        self.sys, self.kind, self.aux, self.thresh = sys, kind, aux, thresh
+    kind='fit'  : density-fitted erfc K (System.k_sr_fit: stored DfJk or df_mo route)
+    kind='link' : LinK + CSB at a loose threshold."""
+
+    def __init__(self, sys: System, kind: str = "fit", thresh: float = 1e-7):
+        self.sys, self.kind, self.thresh = sys, kind, thresh
 
     def __call__(self, d):
-        import time
-
         t = time.perf_counter()
         if self.kind == "fit":
-            k = self.sys.k_fit(d, "erfc", self.aux)
+            k = self.sys.k_sr_fit(d)
         else:
-            k, _ = self.sys.ints.link_k(d, operator="erfc", omega=self.sys.omega,
-                                        thresh=self.thresh, screening="csb")
-            k = np.asarray(k)
+            k = np.asarray(self.sys.ints.link_k(d, operator="erfc", omega=self.sys.omega,
+                                                thresh=self.thresh, screening="csb")[0])
         self.sys.stats["t_cheap"] += time.perf_counter() - t
         self.sys.stats["cheap"] += 1
         return k
 
 
-def run(sys: System, d0: np.ndarray, schedule: str, cheap: CheapK | None = None,
+def _gate(dd, de):
+    rms, mx = float(np.sqrt(np.mean(dd**2))), float(np.abs(dd).max())
+    return rms < DENSITY_CONV and mx < 10 * DENSITY_CONV and de < 1e-3, rms
+
+
+def run(sys: System, d0: np.ndarray, *, exact: bool = False, cheap: CheapK | None = None,
+        anchor_start: bool = False, every: int | None = None, reset_diis: bool = True,
         max_iter: int = 60, verbose: bool = False) -> dict:
     s, x = sys.s, sys.x
     diis = Diis()
     d = d0.copy()
     d_ref = k_ref = None
-    mode = schedule
-    every = None
-    if schedule.startswith("inc:"):
-        every = int(schedule.split(":")[1])
     e_old = None
-    hist = []
     since = 0
-    switched = False
+    ex0 = sys.stats["exact"]
+    log = []
+
+    def anchor(dd):
+        nonlocal d_ref, k_ref, since
+        d_ref, k_ref, since = dd.copy(), sys.k_sr_exact(dd), 0
+        return k_ref
+
     for it in range(1, max_iter + 1):
-        if mode == "exact":
-            k_sr = sys.k_sr_exact(d)
-        elif mode == "cheap" or (mode == "final" and not switched):
+        tag = "C"
+        if exact:
+            k_sr, tag = sys.k_sr_exact(d), "X"
+        elif (k_ref is None and anchor_start and it == 1) or (
+            k_ref is not None and every and since >= every
+        ):
+            k_sr, tag = anchor(d), "A"
+        elif k_ref is None:
             k_sr = cheap(d)
-        else:  # incremental
-            if k_ref is None or (every and since >= every):
-                d_ref, k_ref = d.copy(), sys.k_sr_exact(d)
-                since = 0
-                k_sr = k_ref
-            else:
-                k_sr = k_ref + cheap(d - d_ref)
-            since += 1
+        else:
+            k_sr = k_ref + cheap(d - d_ref)
+        since += 1
         f, e = sys.fock(d, k_sr)
         err = x.T @ (f @ d @ s - s @ d @ f) @ x
         d_new, _ = sys.aufbau(diis(f, err))
-        dd = d_new - d
-        rms, mx = float(np.sqrt(np.mean(dd**2))), float(np.abs(dd).max())
         de = abs(e - e_old) if e_old is not None else np.inf
-        hist.append((it, e, rms, float(np.abs(err).max()), sys.stats["exact"]))
+        ok, rms = _gate(d_new - d, de)
+        log.append(tag)
         if verbose:
-            print(f"  it {it:2d} E {e:.10f} rms {rms:.2e} max {mx:.2e} err {np.abs(err).max():.2e}"
-                  f" exact {sys.stats['exact']}", flush=True)
+            print(f"  it {it:2d} {tag} E {e:.10f} rms {rms:.2e} err {np.abs(err).max():.2e}",
+                  flush=True)
         e_old = e
-        conv = rms < DENSITY_CONV and mx < 10 * DENSITY_CONV and de < 1e-3
-        if conv:
-            if mode == "final" and not switched:
-                # converged on the cheap operator: anchor and keep going
-                switched = True
-                mode = "inc:0"
-                every = 0
-                k_ref = None
-                diis.reset()
-                e_old = None
-                d = d_new
-                continue
-            d = d_new
-            return {"iters": it, "e_loop": e, "d": d, "hist": hist, "converged": True}
         d = d_new
-    return {"iters": max_iter, "e_loop": e, "d": d, "hist": hist, "converged": False}
+        if not ok:
+            continue
+        if exact:
+            return _done(sys, it, e, d, ex0, log, verified=True)
+        # verify the candidate with one exact build
+        kx = sys.k_sr_exact(d)
+        fx, ex = sys.fock(d, kx)
+        dx, _ = sys.aufbau(fx)
+        ok_x, rms_x = _gate(dx - d, 0.0)
+        log.append("V" if ok_x else "v")
+        if verbose:
+            print(f"  verify E {ex:.10f} exact-gate rms {rms_x:.2e} {'PASS' if ok_x else 'fail'}",
+                  flush=True)
+        if ok_x:
+            return _done(sys, it, ex, d, ex0, log, verified=True)
+        d_ref, k_ref, since = d.copy(), kx, 0  # the check becomes the anchor
+        if reset_diis:
+            diis.reset()
+        e_old = None
+    return _done(sys, max_iter, e, d, ex0, log, verified=False)
+
+
+def _done(sys, it, e, d, ex0, log, verified):
+    return {"iters": it, "energy": e, "d": d, "exact": sys.stats["exact"] - ex0,
+            "verified": verified, "log": "".join(log)}

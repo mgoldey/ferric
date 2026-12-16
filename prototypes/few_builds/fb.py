@@ -31,8 +31,12 @@ def factor(d: np.ndarray, tol: float = 1e-11) -> tuple[np.ndarray, np.ndarray]:
 
 
 class System:
-    def __init__(self, n: int, basis: str = "def2-svp"):
-        self.n = n
+    def __init__(self, n: int, basis: str = "def2-svp", max_gb: float = 0.5,
+                 stored: bool | None = None, lr_aux=None, sr_aux=None):
+        """stored: keep ferric DfJk tensors for K_erf and the cheap K_erfc (small
+        systems); default = stored when the two tensors fit ~1.2 GB. lr_aux: fitting
+        basis for K_erf (default AUX); sr_aux: for the cheap fitted K_erfc."""
+        self.n, self.max_gb = n, max_gb
         self.mol = ferric.Molecule.from_xyz(str(ROOT / f"testdata/molecules/alkane_{n}.xyz"))
         self.bs = ferric.BasisSet.bundled(basis)
         self.aux = ferric.BasisSet.bundled(AUX)
@@ -48,6 +52,13 @@ class System:
         self.c_sr, self.c_lr, self.omega = self.xcf.exchange_mix
         self.jb = self.ints.split_ri_j(self.aux)
         self.eye = np.eye(self.nao)
+        self.lr_aux = lr_aux or self.aux
+        self.sr_aux = sr_aux or self.aux
+        words = (self.ints.n_aux(self.lr_aux) + self.ints.n_aux(self.sr_aux)) * self.nao**2
+        self.stored = stored if stored is not None else words * 8 < 1.2e9
+        self._lr = self._sr = None
+        if self.stored:
+            self._lr = self.ints.df_jk(self.lr_aux, operator="erf", omega=self.omega)
         self.stats = {"exact": 0, "cheap": 0, "t_exact": 0.0, "t_cheap": 0.0,
                       "t_lr": 0.0, "t_j": 0.0, "t_xc": 0.0, "quartets": 0}
 
@@ -58,9 +69,9 @@ class System:
         for sign, c in zip((1.0, -1.0), factor(d)):
             if c.shape[1] == 0:
                 continue
-            for i0 in range(0, c.shape[1], 64):
-                b = self.ints.df_mo(aux, c[:, i0:i0 + 64], self.eye, op, self.omega)
-                x = b.reshape(-1, self.nao)
+            for _i0, _i1, b in self.ints.df_mo_batches(aux, c, self.eye, max_gb=self.max_gb,
+                                                        operator=op, omega=self.omega):
+                x = np.asarray(b).reshape(-1, self.nao)
                 k += sign * (x.T @ x)
         return k
 
@@ -73,9 +84,17 @@ class System:
         self.stats["quartets"] += st["quartets"]
         return np.asarray(k)
 
+    def k_sr_fit(self, d: np.ndarray) -> np.ndarray:
+        """The cheap builder: fitted erfc K (no LinK)."""
+        if self.stored:
+            if self._sr is None:
+                self._sr = self.ints.df_jk(self.sr_aux, operator="erfc", omega=self.omega)
+            return np.asarray(self._sr.k(d))
+        return self.k_fit(d, "erfc", self.sr_aux)
+
     def k_lr(self, d: np.ndarray) -> np.ndarray:
         t = time.perf_counter()
-        k = self.k_fit(d, "erf")
+        k = np.asarray(self._lr.k(d)) if self.stored else self.k_fit(d, "erf", self.lr_aux)
         self.stats["t_lr"] += time.perf_counter() - t
         return k
 

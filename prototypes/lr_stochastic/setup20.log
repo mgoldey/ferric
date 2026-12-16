@@ -1,1 +1,6 @@
-nohup: failed to run command '/usr/bin/time': No such file or directory
+C20: B full naux=2256 (66s)
+C20: B c1 naux=1158 (23s)
+C20: B c06 naux=838 (9s)
+C20: B c045 naux=818 (9s)
+C20: B c03 naux=402 (7s)
+C20: B c01 naux=102 (2s)

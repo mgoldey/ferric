@@ -1,0 +1,21 @@
+exact erf jk 71.7s
+E_K,LR exact = -25.196372325 nao=490 nocc=81
+DF jkfit naux=2256 build 43.7s k 29.0s dE=0.0012 uEh maxK=2.49e-10 maxrss=6.54GB
+DF trim1 naux=1158 build 15.2s k 14.3s dE=0.2581 uEh maxK=2.27e-07 maxrss=6.54GB
+h=1.2 grid=(58, 22, 21) (26796 pts, padded 214368)
+K route: one orbital (nao=490 Poisson + projection) 4.4s -> x81 = 358s
+  6/81 colloc 13s contract 9s pairs+FFT 5s maxrss=6.54GB
+  12/81 colloc 24s contract 16s pairs+FFT 10s maxrss=6.54GB
+  18/81 colloc 37s contract 24s pairs+FFT 15s maxrss=6.54GB
+  24/81 colloc 50s contract 33s pairs+FFT 20s maxrss=6.54GB
+  30/81 colloc 64s contract 42s pairs+FFT 24s maxrss=6.54GB
+  36/81 colloc 78s contract 51s pairs+FFT 28s maxrss=6.54GB
+  42/81 colloc 91s contract 59s pairs+FFT 32s maxrss=6.54GB
+  48/81 colloc 103s contract 68s pairs+FFT 35s maxrss=6.54GB
+  54/81 colloc 115s contract 76s pairs+FFT 37s maxrss=6.54GB
+  60/81 colloc 128s contract 84s pairs+FFT 39s maxrss=6.54GB
+  66/81 colloc 141s contract 93s pairs+FFT 41s maxrss=6.54GB
+  72/81 colloc 154s contract 101s pairs+FFT 42s maxrss=6.54GB
+  78/81 colloc 168s contract 110s pairs+FFT 43s maxrss=6.54GB
+  81/81 colloc 180s contract 115s pairs+FFT 43s maxrss=6.54GB
+RESULT n=20 h=1.2 dE=-0.2699 uEh total 344s

@@ -30,7 +30,7 @@ CACHE = Path(
         "/tmp/claude-0/-home-user/37b0fb18-072d-5ab7-963f-01d12f03848d/scratchpad/lrs_cache",
     )
 )
-CUTS = {"full": 1e9, "c1": 1.0, "c03": 0.3, "c01": 0.1}
+CUTS = {"full": 1e9, "c1": 1.0, "c06": 0.6, "c045": 0.45, "c03": 0.3, "c01": 0.1}
 
 
 def system(n: int):
@@ -72,8 +72,16 @@ def main(n: int) -> None:
             continue
         t = time.perf_counter()
         aux, naux = trimmed(mol, cut, 9)
-        bm = ints.df_mo(aux, np.eye(ints.nao), c_occ, operator="erf", omega=OMEGA)
-        np.save(out, np.asarray(bm, dtype=np.float64))
+        # streamed (the one-shot df_mo of the full aux basis at C20 exceeded 7 GB)
+        tmp = out.with_suffix(".part.npy")
+        bm = np.lib.format.open_memmap(tmp, mode="w+", shape=(naux, ints.nao, nocc))
+        it = ints.df_mo_batches(aux, c_occ, np.eye(ints.nao), max_gb=1.0,
+                                operator="erf", omega=OMEGA)
+        for i0, i1, blk in it:
+            bm[:, :, i0:i1] = np.asarray(blk).transpose(0, 2, 1)
+        bm.flush()
+        del bm
+        tmp.rename(out)
         print(f"C{n}: B {tag} naux={naux} ({time.perf_counter()-t:.0f}s)", flush=True)
 
 
