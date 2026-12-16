@@ -7,3 +7,4 @@ C8: nao 202 nocc 33 stored-LR True setup 4s
   ace:sr:ad0.01:reset    outer  5 exactSR  5 LR  19 fock  19 inner [5, 5, 5, 3] dE 0.00056 uEh  wall 59s t_ace 0.00s
   ace:sr:k3:reset        outer  5 exactSR  5 LR  13 fock  13 inner [3, 3, 3, 3] dE 0.00119 uEh  wall 46s t_ace 0.00s
   ace:sr:k6:reset        outer  5 exactSR  5 LR  25 fock  25 inner [6, 6, 6, 6] dE 0.00051 uEh  wall 70s t_ace 0.00s
+  ace:sr:tol1e-4:reset   outer 15 exactSR 15 LR  22 fock  22 inner [5, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] dE 0.00017 uEh  wall 134s t_ace 0.01s
