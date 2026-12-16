@@ -1,2 +1,9 @@
 C20 J:svp-rifit          t   4.03s  response error / total response 7.15e-04
 C20 Klr:trim0.3          t   4.24s  response error / total response 3.58e-05
+C20 Ksr:fit-jkfit        t 110.58s  response error / total response 2.02e-05
+C20 Ksr:fit-svp-rifit    t  50.70s  response error / total response 2.58e-05
+C20 Ksr:frozen           t   0.00s  response error / total response 3.38e-02
+C20 exact J      t   5.84s  |response| / total 0.511
+C20 exact Klr    t  25.33s  |response| / total 0.654
+C20 exact Ksr    t  49.05s  |response| / total 0.034
+C20 exact XC     t   1.74s  |response| / total 0.044

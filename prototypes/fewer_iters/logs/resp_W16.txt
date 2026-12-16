@@ -1,0 +1,10 @@
+W16 J:svp-rifit          t   3.05s  response error / total response 1.29e-03
+W16 Klr:trim0.3          t   2.17s  response error / total response 3.17e-04
+W16 Ksr:fit-jkfit        t  37.64s  response error / total response 6.61e-05
+W16 Ksr:fit-svp-rifit    t  21.44s  response error / total response 8.86e-05
+W16 Ksr:frozen           t   0.00s  response error / total response 4.54e-02
+W16 Ksr:link1e-8         t   8.14s  response error / total response 2.27e-07
+W16 exact J      t   4.09s  |response| / total 0.754
+W16 exact Klr    t   8.89s  |response| / total 0.562
+W16 exact Ksr    t  29.48s  |response| / total 0.045
+W16 exact XC     t   0.96s  |response| / total 0.089
