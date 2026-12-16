@@ -186,12 +186,19 @@ pub fn check_gradient_supported(cfg: &CosxConfig) -> Result<(), FerricError> {
     // response of `build_atomic_grid_with_response_pruned` is per point, and
     // per-shell Lebedev orders only change which points exist (FD-validated
     // on the `sgx` grid in `tests/cosx_gradient.rs`).
-    if cfg.operator != ferric_integrals::operator::Operator::coulomb() {
-        return Err(FerricError::General(
-            "COSX gradient: the Coulomb operator only (CosxConfig::operator is erf/erfc)".into(),
-        ));
-    }
+    check_coulomb_operator(cfg)?;
     validate_grid(&cfg.grid)
+}
+
+/// Refuse an erf/erfc COSX operator: the gradient differentiates the Coulomb
+/// kernel only.
+fn check_coulomb_operator(cfg: &CosxConfig) -> Result<(), FerricError> {
+    if cfg.operator == ferric_integrals::operator::Operator::coulomb() {
+        return Ok(());
+    }
+    Err(FerricError::General(
+        "COSX gradient: the Coulomb operator only (CosxConfig::operator is erf/erfc)".into(),
+    ))
 }
 
 /// Refuse the overlap-fitted COSX gradient for a Kohn–Sham functional.
