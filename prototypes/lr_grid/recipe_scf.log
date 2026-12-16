@@ -22,3 +22,5 @@ raw exponents per l (n=5): [1.62, 0.54, 0.3, 0.196, 0.138]
 [scf-ladder] rung 0 -> Converged after 14/200 iters, E = -1174.7970907265  CONVERGED
   [ref SCF sulfamethoxazole: 343s]
 [scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 14/200 iters, E = -1174.7970906351  CONVERGED
+ sulfamethoxazole SCF dE=   0.091 uEh frac=0.378 naux=581 [272s] maxrss=1.76GB

@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 CACHE = HERE / ".cache"
 
 
-def converged(sys: System, tag: str):
+def converged(sys: System, tag: str, start: np.ndarray | None = None):
     """Tightly converged exact density, energy and Fock (cached)."""
     CACHE.mkdir(exist_ok=True)
     f = CACHE / f"{tag}.npz"
@@ -33,7 +33,7 @@ def converged(sys: System, tag: str):
         return z["d"], float(z["e"]), z["f"], int(z["iters"])
     saved = scf.DENSITY_CONV
     scf.DENSITY_CONV = 1e-9
-    r = run(sys, minao_guess(sys), exact=True, max_iter=80)
+    r = run(sys, minao_guess(sys) if start is None else start, exact=True, max_iter=80)
     scf.DENSITY_CONV = saved
     d = r["d"]
     fk, e = sys.fock(d, sys.k_sr_exact(d))
@@ -59,12 +59,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("n", type=int)
     ap.add_argument("template", type=int)
-    ap.add_argument("--schedules", nargs="+", default=list(SCHEDULES))
+    ap.add_argument("--schedules", nargs="*", default=list(SCHEDULES))
     ap.add_argument("--guesses", nargs="+", default=["minao", "stitchD", "stitchF"])
     ap.add_argument("--cheap", default="fit", help="fit | link:<thresh>")
     ap.add_argument("--lr-trim", action="store_true", help="LR fit basis exponent<=1 (C20 speed)")
     ap.add_argument("-v", action="store_true")
     ap.add_argument("--tag", default="")
+    ap.add_argument("--start", help="start density for the tight reference loop")
+    ap.add_argument("--no-diag", action="store_true", help="skip guess/cheap diagnostics")
     args = ap.parse_args()
 
     kw = {}
@@ -81,7 +83,9 @@ def main():
     sys = System(args.n, **kw)
     tsys = System(args.template)
     t0 = time.perf_counter()
-    d_ref, e_ref, _, it_ref = converged(sys, f"C{args.n}")
+    start = np.load(args.start) if args.start else None
+    d_ref, e_ref, _, it_ref = converged(sys, f"C{args.n}{'_lrtrim' if args.lr_trim else ''}",
+                                        start)
     td, te, tf, _ = converged(tsys, f"C{args.template}")
     print(f"C{args.n}: nao {sys.nao}, E_ref {e_ref:.10f} ({it_ref} iters to 1e-9, "
           f"{time.perf_counter()-t0:.0f}s); template C{args.template}", flush=True)
@@ -101,6 +105,8 @@ def main():
         elif g == "ref":
             guesses[g] = d_ref
     for g, d0 in guesses.items():
+        if args.no_diag:
+            break
         e0 = sys.energy_exact(d0)
         print(f"  guess {g}: E[D0] - E_ref = {(e0 - e_ref)*1e3:.3f} mEh, "
               f"rms(D0 - Dref) {np.sqrt(np.mean((d0 - d_ref)**2)):.1e}", flush=True)
@@ -110,9 +116,10 @@ def main():
     else:
         cheap = CheapK(sys, "link", float(args.cheap.split(":")[1]))
     # fixed-density error of the cheap builder
-    k_c, k_x = cheap(d_ref), sys.k_sr_exact(d_ref)
-    print(f"  cheap K_sr at D_ref: dE_x = {-0.25*sys.c_sr*np.sum(d_ref*(k_c-k_x))*1e6:.1f} uEh",
-          flush=True)
+    if not args.no_diag:
+        k_c, k_x = cheap(d_ref), sys.k_sr_exact(d_ref)
+        print(f"  cheap K_sr at D_ref: dE_x = {-0.25*sys.c_sr*np.sum(d_ref*(k_c-k_x))*1e6:.1f} uEh",
+              flush=True)
 
     rows = []
     print(f"{'guess':>8} {'schedule':>13} {'iters':>5} {'exact':>5} {'cheap':>5} "

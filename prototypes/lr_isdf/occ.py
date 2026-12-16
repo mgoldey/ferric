@@ -10,7 +10,7 @@ OM = 0.3
 mol = ferric.Molecule.from_xyz(f'/home/user/ferric/testdata/molecules/alkane_{n}.xyz')
 bs = ferric.BasisSet.bundled('def2-svp'); aux = ferric.BasisSet.bundled(lr_aux.AUX)
 ints = ferric.AoIntegrals(mol, bs); nao = ints.nao; nat = mol.natoms(); nocc = ints.nelec // 2
-D = np.load(lr_aux.CACHE / f'D_C{n}.npy')
+D = isdf.density(n, mol, bs)
 C, _ = occupied_from_density(D, ints.overlap(), nocc)
 Bo = np.asarray(ints.df_mo(aux, C, C, operator='erf', omega=OM))  # (naux, nocc, nocc)
 Edf = -0.5 * np.einsum('pij,pij->', Bo, Bo)

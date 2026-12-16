@@ -1,0 +1,3 @@
+C4 nao=106 natoms=14 E_LR exact=-5.279107505 jk 0.77s link_k 0.73s dE_link=0.0000
+DF naux=480 B build 0.50s numpy K 0.12s dE(DF-exact)=0.0005 uEh maxdK=2.1e-10
+candidates 26575 (1898/atom), Phi+W 18.3s rss 0.45GB

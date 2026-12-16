@@ -20,3 +20,11 @@ C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 62s); template C6
  stitchD          L3>V     7     2     6    0.0000 CACCCCCV
  stitchD          L4>V     7     2     6    0.0000 CCCACCCV
  stitchD   L4 noverify     7     1     6    0.0002 CCCACCC  [exact-at-final 0.0000 uEh, gate pass rms 3.8e-08]
+ stitchD    C noverify     7     0     7   44.5270 CCCCCCC  [exact-at-final 0.0005 uEh, gate FAIL rms 8.7e-07]
+ stitchF             X     6     6     0    0.0001 XXXXXX
+ stitchF           A>V     6     2     5    0.0000 ACCCCCV
+ stitchF          L3>V     6     2     5    0.0000 CCACCCV
+ stitchF          L4>V     6     2     5    0.0000 CCCACCV
+ stitchF   L4 noverify     6     1     5    0.0007 CCCACC  [exact-at-final 0.0000 uEh, gate pass rms 4.5e-08]
+ stitchF    C noverify     6     0     6   44.5271 CCCCCC  [exact-at-final 0.0005 uEh, gate FAIL rms 8.7e-07]
+per-build seconds: exact 6.18  cheap 0.94

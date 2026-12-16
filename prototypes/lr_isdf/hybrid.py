@@ -15,7 +15,7 @@ OM = 0.3
 mol = ferric.Molecule.from_xyz(f'/home/user/ferric/testdata/molecules/alkane_{a.n}.xyz')
 bs = ferric.BasisSet.bundled('def2-svp'); aux = ferric.BasisSet.bundled(lr_aux.AUX)
 ints = ferric.AoIntegrals(mol, bs); nao = ints.nao; nat = mol.natoms()
-D = np.load(lr_aux.CACHE / f'D_C{a.n}.npy')
+D = isdf.density(a.n, mol, bs)
 B = np.asarray(ints.df_mo(aux, np.eye(nao), np.eye(nao), operator='erf', omega=OM))
 Kdf = isdf.df_K(B, D); Edf = -0.25 * np.sum(D * Kdf)
 # max exponent per AO

@@ -137,3 +137,16 @@ def df_K(B, D):
     naux, nao, _ = B.shape
     T = (B.reshape(naux * nao, nao) @ D).reshape(naux, nao, nao)
     return np.einsum("pmk,pnk->mn", T, B, optimize=True)
+
+
+def density(n, mol, bs):
+    """Converged wB97X/def2-SVP density: pao_df's cache, else our own (.cache/)."""
+    from pathlib import Path
+    for f in (Path('/home/user/ferric/prototypes/pao_df/.lr_aux_cache') / f'D_C{n}.npy',
+              Path(__file__).with_name('.cache') / f'D_C{n}.npy'):
+        if f.exists():
+            return np.load(f)
+    r = ferric.run_dft(mol, bs, 'HYB_GGA_XC_WB97X', rsh_sr_exchange='link', screening='csb')
+    d = np.asarray(r.density())
+    np.save(f, d)
+    return d

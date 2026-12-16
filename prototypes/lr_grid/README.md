@@ -187,7 +187,7 @@ fraction of the full set's functions. The comparison columns are copied from
 | HCl | 0.035 @ 0.35 | 2.12 @ 0.36 | 0.98 @ 0.49 | 0.98 @ 0.49 |
 | HF | 0.033 @ 0.37 | 1.10 @ 0.34 | 0.45 @ 0.49 | 0.25 @ 0.60 |
 | CH3Br | 0.185 @ 0.23 | 1.60 @ 0.31 | 1.45 @ 0.37 | 0.34 @ 0.42 |
-| sulfamethoxazole | SULFA | 0.16 @ 0.48 | 0.08 @ 0.57 | 0.03 @ 0.64 |
+| sulfamethoxazole | 0.091 @ 0.38 | 0.16 @ 0.48 | 0.08 @ 0.57 | 0.03 @ 0.64 |
 | C20H42 (fixed D, vs exact erf) | 0.486 @ 0.36 | 0.26 @ 0.51 | | |
 
 Fixed density only, against the full fit (the cut≤1 SCF error is in
@@ -223,10 +223,12 @@ and the shell counts follow from the element's row.
 
 Against the exponent ≤ 1 cut:
 
-- The recipe is smaller everywhere and more accurate on 18 of 20 molecules.
+- The recipe is smaller on 17 of 20 molecules. It is about 1.1× larger on
+  HF and SiF4, where the cut keeps few F functions, and the same size on
+  CCl4. It is more accurate on 17 of 20.
 - Heavy atoms improve 10–50×: HBr goes from 6.85 to 0.13 µEh.
-- Butane and benzene are the exceptions. The cut's 0.05–0.17 µEh beats the
-  recipe's 0.21–0.27, but the cut needs 1.4× more functions to get there.
+- Butane, benzene and C20 are the exceptions. The cut's 0.05–0.26 µEh beats the
+  recipe's 0.21–0.49, but the cut needs about 1.4× more functions to get there.
 
 Against the per-element CD at 1e-7, the recipe needs about half the functions
 and stays inside the 1 µEh bar.

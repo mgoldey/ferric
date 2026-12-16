@@ -31,7 +31,7 @@ def factor(d: np.ndarray, tol: float = 1e-11) -> tuple[np.ndarray, np.ndarray]:
 
 
 class System:
-    def __init__(self, n: int, basis: str = "def2-svp", max_gb: float = 0.5,
+    def __init__(self, n: int, basis: str = "def2-svp", max_gb: float = 0.3,
                  stored: bool | None = None, lr_aux=None, sr_aux=None):
         """stored: keep ferric DfJk tensors for K_erf and the cheap K_erfc (small
         systems); default = stored when the two tensors fit ~1.2 GB. lr_aux: fitting
@@ -141,8 +141,11 @@ def minao_guess(sys: System) -> np.ndarray:
             seen.append(np.array(d))
         return 0.0, np.zeros_like(d)
 
-    try:
-        ferric.run_dft(sys.mol, sys.bs, XC, max_iter=1, fock_hook=hook)
-    except Exception:  # noqa: BLE001 -- max_iter=1 does not converge; only the guess matters
-        pass
+    # run_rhf four-centre direct: no fitted tensors (memory), same MINAO guess as
+    # run_dft (checked identical on C4); max_iter=1 only warns.
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ferric.run_rhf(sys.mol, sys.bs, max_iter=1, fock_hook=hook, eri="direct")
     return seen[0]
