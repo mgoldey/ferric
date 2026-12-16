@@ -79,6 +79,7 @@ class LocalK:
         self.ao_of = [np.flatnonzero(ao_at == A) for A in range(nat)]
         aux_at = np.array(ferric.AoIntegrals(mol, aux).ao_atoms())
         self.naux_atom = np.bincount(aux_at, minlength=nat)
+        self.aux_off = np.concatenate([[0], np.cumsum(self.naux_atom)])
         dist = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1)
         dci = np.linalg.norm(cent[:, None] - xyz[None], axis=-1)  # (nocc, nat)
         # M_i: atoms whose functions meet phi_i, max_{mu on A} |(S C)_mu,i| >=
@@ -92,6 +93,7 @@ class LocalK:
         qmax = np.array([np.abs(SC[a]).max(0) for a in self.ao_of])  # (nat, nocc)
         smax = np.array([[np.abs(S[np.ix_(a, b)]).max() for b in self.ao_of] for a in self.ao_of])
         nbr = smax >= tc
+        self.nbr = nbr
         self.near = dist <= R  # (nat, nat)
         self.dom = []
         for i in range(C.shape[1]):
@@ -113,33 +115,93 @@ class LocalK:
             "D_aux_max": max(self.naux_atom[d[2]].sum() for d in self.dom),
         }
 
-    def build(self, V):
-        """K (robust), the time split, and a flop count of the dense algebra."""
-        nao = sum(len(a) for a in self.ao_of)
-        K = np.zeros((nao, nao))
-        t = dict(eri3_block=0.0, contract=0.0, fit=0.0, kloc=0.0, other=0.0)
-        flops = dict(contract=0.0, fit=0.0, kloc=0.0)
-        n_solves = 0
-        t_all = time.perf_counter()
+    def _aux_index(self, atoms):
+        """Global aux indices of the functions on `atoms` (ascending)."""
+        return np.concatenate([np.arange(self.aux_off[A], self.aux_off[A + 1]) for A in atoms])
+
+    def x_lmo(self, t, flops):
+        """X_i = (P|mu i) on D_i x M_i, one eri3_block per LMO (L_i = right side)."""
         for i, (L, M, Dm, ci) in enumerate(self.dom):
             t0 = time.perf_counter()
             blk, ia, il, ir = self.ints.eri3_block(
                 self.aux, Dm.tolist(), M.tolist(), L.tolist(), operator="erf", omega=OMEGA)
             t1 = time.perf_counter()
             nP, nM, nL = blk.shape
-            X = blk.reshape(nP * nM, nL) @ self.C[ir, i]
-            X = X.reshape(nP, nM)
+            X = (blk.reshape(nP * nM, nL) @ self.C[ir, i]).reshape(nP, nM)
             flops["contract"] += 2.0 * nP * nM * nL
+            flops["triples_ao"] += nP * nM * nL
+            t["eri3_block"] += t1 - t0
+            t["contract"] += time.perf_counter() - t1
+            yield i, X, ia, il
+
+    def x_atom(self, t, flops):
+        """The same X_i, from one eri3_block per mu-atom A: (P|mu lam) for P on
+        the union of the D_i of the LMOs whose M_i holds A, mu on A, lam on A's
+        AO-pair neighbours, computed once and contracted with every such LMO.
+        No integral is computed twice."""
+        nocc = len(self.dom)
+        ia_i = [self._aux_index(d[2]) for d in self.dom]
+        mcols = []  # per LMO: {A: column offset in M_i's AO list}
+        X = []
+        for L, M, Dm, ci in self.dom:
+            off, c = {}, 0
+            for A in M:
+                off[A] = c
+                c += len(self.ao_of[A])
+            mcols.append(off)
+            X.append(np.zeros((len(ia_i[len(X)]), c)))
+        users = [[] for _ in self.ao_of]
+        for i, d in enumerate(self.dom):
+            for A in d[1]:
+                users[A].append(i)
+        for A, I in enumerate(users):
+            if not I:
+                continue
+            Dhat = np.unique(np.concatenate([self.dom[i][2] for i in I]))
+            t0 = time.perf_counter()
+            blk, ia, il, ir = self.ints.eri3_block(
+                self.aux, Dhat.tolist(), [A], np.flatnonzero(self.nbr[A]).tolist(),
+                operator="erf", omega=OMEGA)
+            t1 = time.perf_counter()
+            nP, nA, nR = blk.shape
+            Y = (blk.reshape(nP * nA, nR) @ self.C[np.ix_(ir, I)]).reshape(nP, nA, len(I))
+            flops["contract"] += 2.0 * nP * nA * nR * len(I)
+            flops["triples_ao"] += nP * nA * nR
+            for k, i in enumerate(I):
+                rows = np.searchsorted(ia, ia_i[i])
+                c = mcols[i][A]
+                X[i][:, c:c + nA] = Y[rows, :, k]
+            t["eri3_block"] += t1 - t0
+            t["contract"] += time.perf_counter() - t1
+        for i in range(nocc):
+            il = np.concatenate([self.ao_of[A] for A in self.dom[i][1]])
+            yield i, X[i], ia_i[i], il
+
+    def build(self, V, mode="atom", fit="pair"):
+        """K (robust), the time split, and a flop count of the dense algebra."""
+        nao = sum(len(a) for a in self.ao_of)
+        K = np.zeros((nao, nao))
+        t = dict(eri3_block=0.0, contract=0.0, fit=0.0, kloc=0.0, other=0.0)
+        flops = dict(contract=0.0, fit=0.0, kloc=0.0, triples_ao=0.0)
+        n_solves = 0
+        t_all = time.perf_counter()
+        xs = self.x_atom(t, flops) if mode == "atom" else self.x_lmo(t, flops)
+        for i, X, ia, il in xs:
+            L, M, Dm, ci = self.dom[i]
+            nP, nM = X.shape
             t2 = time.perf_counter()
             Vd = V[np.ix_(ia, ia)]
-            # aux atom of each local aux row, and AO atom of each local mu column
-            p_atom = np.repeat(Dm, self.naux_atom[Dm])
+            p_atom = np.repeat(Dm, self.naux_atom[Dm])  # aux atom of each local row
             Cf = np.zeros_like(X)
             col0 = 0
+            if fit == "lmo":  # one domain per LMO: all of D_i, one factorization
+                Cf = sl.cho_solve(sl.cho_factor(Vd, check_finite=False), X, check_finite=False)
+                flops["fit"] += nP**3 / 3 + 2.0 * nP * nP * nM
+                n_solves += 1
+                M = []
             for A in M:
                 nA = len(self.ao_of[A])
-                keep = self.near[A] | ci
-                d = np.flatnonzero(keep[p_atom])
+                d = np.flatnonzero((self.near[A] | ci)[p_atom])
                 cols = slice(col0, col0 + nA)
                 Cf[d, cols] = sl.cho_solve(
                     sl.cho_factor(Vd[np.ix_(d, d)], check_finite=False),
@@ -153,11 +215,8 @@ class LocalK:
             kl = cx + cx.T - Cf.T @ (Vd @ Cf)
             K[np.ix_(il, il)] += 2.0 * kl
             flops["kloc"] += 2.0 * nP * nM * nM * 2 + 2.0 * nP * nP * nM
-            t4 = time.perf_counter()
-            t["eri3_block"] += t1 - t0
-            t["contract"] += t2 - t1
             t["fit"] += t3 - t2
-            t["kloc"] += t4 - t3
+            t["kloc"] += time.perf_counter() - t3
         t["total"] = time.perf_counter() - t_all
         t["other"] = t["total"] - sum(v for k, v in t.items() if k not in ("total", "other"))
         return 0.5 * (K + K.T), t, flops, n_solves
@@ -173,6 +232,9 @@ def main() -> None:
     ap.add_argument("--global", dest="glob", action="store_true", help="global omega fit by df_jk")
     ap.add_argument("--eig", action="store_true", help="min eig of K c = l S c")
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--mode", nargs="*", default=["atom"], choices=["atom", "lmo"])
+    ap.add_argument("--fit", nargs="*", default=["pair"], choices=["pair", "lmo"],
+                    help="pair: lr_local_fit's (A, i) domains; lmo: one domain D_i per LMO")
     a = ap.parse_args()
 
     out = {"n": a.n, "R": a.R}
@@ -228,21 +290,23 @@ def main() -> None:
         del Kg
 
     out["runs"] = []
-    for tc in a.tc:
-        for tm in a.tm:
+    for mode, fit, tc, tm in [(m, f, c, t) for m in a.mode for f in a.fit for c in a.tc
+                              for t in a.tm]:
+        if True:
             t = time.perf_counter()
             lk = LocalK(mol, bs, ints, aux, C, cent, R=a.R, tc=tc, tm=tm)
             t_dom = time.perf_counter() - t
             st = lk.stats()
-            K, tt, fl, ns = lk.build(V)
-            r = {"tc": tc, "tm": tm, "t_domains": t_dom, "time": tt, "flops": fl,
+            K, tt, fl, ns = lk.build(V, mode, fit)
+            r = {"mode": mode, "fit": fit, "tc": tc, "tm": tm, "t_domains": t_dom, "time": tt, "flops": fl,
                  "n_solves": ns, "E": e(K), **{k: float(v) for k, v in st.items()}}
-            msg = (f"  local R={a.R:g} tc={tc:g} tm={tm:g}: {tt['total']:.2f}s "
+            msg = (f"  {mode:4s} fit={fit:4s} R={a.R:g} tc={tc:g} tm={tm:g}: {tt['total']:.2f}s "
                    f"[eri3_block {tt['eri3_block']:.2f} contract {tt['contract']:.2f} "
                    f"fit {tt['fit']:.2f} kloc {tt['kloc']:.2f} other {tt['other']:.2f}; "
                    f"domains {t_dom:.2f}] |L|={st['L_atoms']:.1f} |M|={st['M_atoms']:.1f} "
                    f"|D|={st['D_atoms']:.1f} atoms (aux {st['D_aux']:.0f}/{st['D_aux_max']}) "
-                   f"GF={sum(fl.values()) / 1e9:.2f}")
+                   f"GF={(fl['contract'] + fl['fit'] + fl['kloc']) / 1e9:.2f} "
+                   f"Gtrip={fl['triples_ao'] / 1e9:.2f}")
             if ex is not None:
                 r["dE"] = (e(K) - ex) * 1e6
                 msg += f" dE={r['dE']:.3f} uEh"

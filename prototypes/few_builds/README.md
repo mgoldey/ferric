@@ -23,7 +23,9 @@ levers measured separately:
 | `experiment.py` | guess × schedule grid; `python experiment.py N TEMPLATE [--cheap fit|link:THRESH] [--lr-trim]`. |
 | `ferric_dm0.py` | lever 1 in ferric's own `run_dft` (dm0=). |
 | `incr_cost.py` | is an incremental exact LinK build (of ΔD) already cheap? |
-| `results_*.json`, `log_*.txt` | raw output of every run in the tables. |
+| `results_*.json`, `log_*.txt` | raw output of every run in the tables (`results_C8_fit.json` = C4 template, `_t6` = C6 template; C20 one file per run). |
+| `.cache/` | tightly converged reference densities/Fock matrices (npz), reused as templates. |
+| `run_c20.sh`, `run_c20b.sh` | the sequential C20 chain (one process at a time, ~2.3 GB peak each). |
 
 Run with `. ./env.sh; $PY experiment.py 8 6` (1 thread everywhere).
 
@@ -83,7 +85,7 @@ Iterations to ferric's gate (exact builds every iteration):
 |---|---|---|---|---|
 | C8 (from C6) | ferric `run_dft` (dm0) | 10 | 8 | 7 |
 | C8 (from C6) | my loop | 9 | 7 | 6 |
-| C20 (from C8) | my loop | 9 | (pending) | 6 |
+| C20 (from C8) | my loop | 9 | 6 | 6 |
 
 Lever 1 alone: 9 → 6 exact builds (−33%), same at C8 and C20.
 

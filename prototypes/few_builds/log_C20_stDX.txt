@@ -1,3 +1,5 @@
 C20: nao 490, E_ref -786.6963032050 (6 iters to 1e-9, 0s); template C8
   stitched D: 0.57 of atom-pair blocks filled, max|D~ - Dref| 1.4e-02
    guess      schedule iters exact cheap    dE uEh log
+ stitchD             X     6     6     0    0.0004 XXXXXX
+per-build seconds: exact 31.81  cheap 0.00
