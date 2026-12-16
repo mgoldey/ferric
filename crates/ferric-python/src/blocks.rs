@@ -76,6 +76,15 @@ use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
 
+/// `AoIntegrals.eri3_block`'s result: the block and its aux / left / right
+/// function indices.
+type Eri3Block<'py> = (
+    Bound<'py, PyArray3<f64>>,
+    Bound<'py, numpy::PyArray1<i64>>,
+    Bound<'py, numpy::PyArray1<i64>>,
+    Bound<'py, numpy::PyArray1<i64>>,
+);
+
 /// Default cap on the dense `eri()` tensor, in GiB.
 const DEFAULT_ERI_MAX_GB: f64 = 2.0;
 
@@ -960,6 +969,109 @@ impl PyAoIntegrals {
         self.log
             .note(self.op_use("eri3", operator, omega, Some(aux)));
         Ok(PyArray3::from_owned_array(py, t))
+    }
+    /// A block of `eri3`: the raw (P|μν) for P on the atoms `aux_atoms`, μ on
+    /// the atoms `ao_atoms_left` and ν on `ao_atoms_right` (default: the
+    /// left atoms). Each atom list is ascending and distinct, like
+    /// `df_mo_domain`'s `aux_atoms`.
+    ///
+    /// Returns `(eri, aux_index, left_index, right_index)`: `eri` of shape
+    /// (len(aux_index), len(left_index), len(right_index)), and the indices
+    /// of those functions in the full aux basis (`eri3`'s first axis) and in
+    /// this basis, so `eri == eri3(aux)[np.ix_(aux_index, left_index,
+    /// right_index)]` (to the last bit or so: the aux basis is placed on the
+    /// sub-molecule). Only the block's shell triples are computed, so the
+    /// cost is proportional to the block; nothing of size nao² is formed.
+    #[pyo3(signature = (aux, aux_atoms, ao_atoms_left, ao_atoms_right=None, operator="coulomb", omega=None))]
+    fn eri3_block<'py>(
+        slf: &Bound<'py, Self>,
+        aux: &PyBasisSet,
+        aux_atoms: Vec<usize>,
+        ao_atoms_left: Vec<usize>,
+        ao_atoms_right: Option<Vec<usize>>,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<Eri3Block<'py>> {
+        let (this, py) = (slf.get(), slf.py());
+        let op = parse_operator(operator, omega)?;
+        let dfbs = this.aux_prep_on(aux, &aux_atoms)?;
+        let right_atoms = ao_atoms_right.unwrap_or_else(|| ao_atoms_left.clone());
+        let natoms = this.mol.atoms.len();
+        for (name, atoms) in [
+            ("ao_atoms_left", &ao_atoms_left),
+            ("ao_atoms_right", &right_atoms),
+        ] {
+            if atoms.windows(2).any(|w| w[0] >= w[1]) {
+                return Err(make_err(format!(
+                    "{name} must be strictly increasing (no repeats)"
+                )));
+            }
+            if let Some(&bad) = atoms.iter().find(|&&a| a >= natoms) {
+                return Err(make_err(format!(
+                    "{name}: atom {bad} out of range (molecule has {natoms})"
+                )));
+            }
+        }
+        // Shells (and their functions) of this basis on a set of atoms.
+        let on_atoms = |pb: &PreparedBasis, atoms: &[usize]| -> (Vec<usize>, Vec<i64>) {
+            let mut shells = Vec::new();
+            let mut index = Vec::new();
+            for (s, (&a, (&d, &o))) in pb
+                .shell_to_atom()
+                .iter()
+                .zip(pb.shell_dims().iter().zip(pb.shell_offsets()))
+                .enumerate()
+            {
+                if atoms.binary_search(&a).is_ok() {
+                    shells.push(s);
+                    index.extend((o..o + d).map(|i| i as i64));
+                }
+            }
+            (shells, index)
+        };
+        let (left, left_index) = on_atoms(&this.prep, &ao_atoms_left);
+        let (right, right_index) = on_atoms(&this.prep, &right_atoms);
+        let (_, aux_index) = on_atoms(&this.aux_prep(aux)?, &aux_atoms);
+        debug_assert_eq!(aux_index.len(), dfbs.nbasis());
+        let bytes = dfbs
+            .nbasis()
+            .saturating_mul(left_index.len())
+            .saturating_mul(right_index.len())
+            .saturating_mul(8);
+        let obs = &this.prep;
+        let t = py
+            .allow_threads(|| -> Result<Array3<f64>, FerricError> {
+                let _charge = crate::memory_scope::charge(
+                    &format!(
+                        "3-index (P|mn) block ({}, {}, {})",
+                        dfbs.nbasis(),
+                        left_index.len(),
+                        right_index.len()
+                    ),
+                    bytes,
+                    None,
+                )?;
+                ferric_integrals::threeindex::eri3_shell_block(op, obs, &dfbs, &left, &right)
+            })
+            .map_err(make_err)?;
+        this.log.note(
+            this.op_use("eri3_block", operator, omega, Some(aux))
+                .with_approximation(
+                    "block",
+                    format!(
+                        "aux on {} / AO on {} x {} of {natoms} atoms",
+                        aux_atoms.len(),
+                        ao_atoms_left.len(),
+                        right_atoms.len()
+                    ),
+                ),
+        );
+        Ok((
+            PyArray3::from_owned_array(py, t),
+            numpy::PyArray1::from_vec(py, aux_index),
+            numpy::PyArray1::from_vec(py, left_index),
+            numpy::PyArray1::from_vec(py, right_index),
+        ))
     }
     /// 2-index ERIs (P|Q) of the auxiliary basis `aux` (the fitting metric
     /// when `operator` is the fitted kernel), shape (naux, naux).

@@ -15,6 +15,14 @@ the files only.
 
 ### Added
 
+- **3-index integral blocks from Python.** `AoIntegrals.eri3_block(aux,
+  aux_atoms, ao_atoms_left, ao_atoms_right=None, operator=..., omega=...)`
+  returns `(eri, aux_index, left_index, right_index)`: the raw (P|μν) for the
+  aux functions on `aux_atoms` and the AOs on the two atom lists, equal to
+  `eri3(aux)[np.ix_(aux_index, left_index, right_index)]`. Only the block's
+  shell triples are computed (`ferric_integrals::threeindex::
+  eri3_shell_block`), so local-fitting prototypes no longer build the whole
+  naux·nao² tensor to slice it.
 - **Custom fitting bases.** Every Python `df_j_aux` / `df_k_aux` keyword
   also takes a `BasisSet` object, used as the fitting basis itself (for
   example a trimmed set from `BasisSet.from_bse_json`). The SCF config now
