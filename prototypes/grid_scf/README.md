@@ -112,3 +112,46 @@ pass; identical to Schwarz screening to 1e-11.
 C16 -> C32: Schwarz x5.7 (~N^2.5), CSB J+K x3.2 (~N^1.7), LinK K x2.5 (~N^1.3). So J+K
 together cost 1.4x K alone at C32; no new builder is needed for the route, though the fused
 pass scales a little worse than LinK (it is not density-screened per quartet the way LinK is).
+
+## Compiled grid (`ferric.GridLrCoulomb`, ferric PR #795; `grid_bench.py`)
+
+`AoIntegrals.grid_lr_coulomb(omega, h, margin=10.0, eps=1e-11, memory_budget_gb=None)`
+returns a set-up object; `.build(D) -> (M, E)` is `System.grid_lr` compiled (Rust,
+rayon over primitive pairs, realfft/rustfft Hockney, no pair blocks stored: memory is the
+grid). Against the Python prototype at the hcore density: ethane E 2e-12, max|dM| 3.5e-11;
+butane E 4.9e-12, max|dM| 9.2e-11 (per-primitive boxes vs the prototype's union box).
+
+One build at a fixed density (STO-3G HF projected to def2-SVP, cached), alkane_N
+def2-SVP, 2 rayon threads, OPENBLAS_NUM_THREADS=1. Times in seconds, setup / build.
+
+| N | nao | pairs | grid w0.3 h1.0 | grid w0.15 h2.0 | split RI-J | jk erfc w0.3 csb (J+K) |
+|---|---|---|---|---|---|---|
+| 8 | 202 | 4,460 | 0.014 / 0.128 | 0.004 / 0.064 | 0.046 / 0.557 | 5.11 |
+| 16 | 394 | 10,957 | 0.021 / 0.223 | 0.012 / 0.174 | 0.192 / 1.686 | 17.5 |
+| 32 | 778 | 23,949 | 0.041 / 0.576 | 0.026 / 0.344 | 0.808 / 5.339 | 60.0 |
+| 64 | 1546 | 49,933 | 0.093 / 1.195 | 0.076 / 0.733 | 4.84 / 18.14 | 398 |
+| 96 | 2314 | 75,917 | 0.142 / 1.906 | 0.106 / 1.133 | 15.25 / 37.60 | > ~1100 (killed) |
+
+Fitted exponents of the build time (log-log least squares over N >= 16; last step in
+parentheses): grid w0.3/h1.0 N^1.18 (1.15), grid w0.15/h2.0 N^1.05 (1.07), split RI-J
+build N^1.73 (1.80) and its setup N^2.44 (2.83), jk erfc csb N^2.25 over C16-C64 (C32 ->
+C64 step 2.73).
+
+- Grid shapes at w0.3/h1.0: 41x26x25 ... 249x26x25 (only the chain axis grows); the stored
+  grid is 1.2-6.9 MB, so process RSS is 0.09-0.25 GB at every size. Split RI-J peaks at
+  2.05 GB at C96.
+- The grid build is 0.6-2% of the short-range jk pass it pairs with at every size, so the
+  LR J + V_ne^LR leg is no longer the bottleneck; the SR erfc pass is (and scales worse than
+  its C8-C32 behaviour suggested: x6.6 from C32 to C64).
+- The C96 jk run was stopped by the 30-minute background time limit after ~19 minutes on
+  that call, so only a lower bound is given.
+- jk C32 here (60 s) is faster than the 91 s in the table above: different density
+  (projected vs converged HF) and thread settings, so compare within a table only.
+
+### Full SCF, compiled vs Python grid (`grid_scf.py --compiled`)
+
+C8 HF/def2-SVP, grid mode w0.3 h1.0: compiled E = -313.20931814279265, Python grid
+E = -313.2093181428709 (diff 7.8e-11), 18 iterations each; total 137.7 s vs 185.5 s,
+peak RSS 0.12 GB vs 1.64 GB. The Python grid mode stores every pair block and needs ~4-6 GB
+at C16, over this machine's budget, so the C16/C32 comparison against the Python grid mode
+was not run.
