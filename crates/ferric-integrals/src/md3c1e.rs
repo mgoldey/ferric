@@ -70,7 +70,7 @@
 //!
 //! # Range-separated kernels (erf / erfc)
 //!
-//! [`Md3c1e::with_point_kernel`] swaps `1/|r - r_g|` for the attenuated
+//! [`Md3c1e::with_point_kernel`](crate::md3c1e::Md3c1e::with_point_kernel) swaps `1/|r - r_g|` for the attenuated
 //! `erf(ω|r - r_g|)/|r - r_g|` or `erfc(ω|r - r_g|)/|r - r_g|` (the point-charge
 //! potentials range-separated hybrids need). Only the Boys seed changes.
 //! Writing `erf(ωr)/r = (2/√π) ∫_0^ω e^{-s²r²} ds` and integrating the primitive

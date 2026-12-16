@@ -68,7 +68,7 @@
 //!
 //! # Short-range (erfc) attenuation
 //!
-//! [`PairBounds::attenuate_erfc`] tightens the bound for the kernel
+//! [`PairBounds::attenuate_erfc`](crate::cosx_screen::PairBounds::attenuate_erfc) tightens the bound for the kernel
 //! `erfc(ω|r - C|)/|r - C|` (range-separated COSX). With `T = q R²` and
 //! `t = ω/√(ω² + q)` the Gaussian integral becomes
 //! `(2π/q) ∫_t^1 e^{-T u²} du <= (2π/q) (1 - t) e^{-t² T}` (the integrand
