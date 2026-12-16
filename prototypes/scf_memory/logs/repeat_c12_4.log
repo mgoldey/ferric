@@ -1,0 +1,10 @@
+C12 budget 4.0: rss before 0.03 GB
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -472.4953855622  CONVERGED
+call 0: E -472.4953855622  peak 1.54 GB  rss after 0.76 GB  198s
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -472.4953855622  CONVERGED
+call 1: E -472.4953855622  peak 2.20 GB  rss after 0.76 GB  190s
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -472.4953855622  CONVERGED
+call 2: E -472.4953855622  peak 2.20 GB  rss after 0.76 GB  225s

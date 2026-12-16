@@ -1,2 +1,8 @@
 [scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
-SUMMARY {"n": 16, "variant": "pbe", "budget_gb": 4.0, "nbf": 394, "naux_jkfit": 1812, "energy": null, "iters": null, "error": "ComputationError: General error: KsXc init for GGA_XC_PBE: Libxc(UnknownName(\"GGA_XC_PBE\"))", "wall_s": 0.1, "vmhwm_gb": 0.052428800000000005, "peak_rss_gb": 0.049057792, "peak_rss_t": 0.05, "pool_peak_gb": 0.0, "pool_capacity_gb": 0.0, "occ_at_rss_peak": "  memory pool: 0.000 GB outstanding of 4.295 GB (peak 0.000 GB)\n", "occ_at_pool_peak": null}
+[OOC build] jk_storage=auto nao=14 band=[0,75) budget=9.35GB -> InCore
+[OOC dress] naux=75 band=[0,75) nao=14 needed=0.00GB budget=9.35GB -> PackedF64
+[OOC build] jk_storage=auto nao=5 band=[0,18) budget=9.35GB -> InCore
+[OOC dress] naux=18 band=[0,18) nao=5 needed=0.00GB budget=9.35GB -> PackedF64
+[OOC build] jk_storage=auto nao=394 band=[0,1812) budget=4.29GB -> InCoreF32 (42296 columns, pair-screened, 0.31GB, build block 1586 rows)
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -628.8149543160  CONVERGED
+SUMMARY {"n": 16, "variant": "pbe", "budget_gb": 4.0, "nbf": 394, "naux_jkfit": 1812, "energy": -628.8149543159886, "iters": 11, "error": null, "wall_s": 22.5, "vmhwm_gb": 1.463320576, "peak_rss_gb": 1.463554048, "peak_rss_t": 22.42, "pool_peak_gb": 1.34382768, "pool_capacity_gb": 0.0, "cgroup_peak_gb": {"usage": 11.921252352, "dirty": 0.064249856, "writeback": 4.096e-06}, "cgroup_limit_gb": 14.33823232, "occ_at_rss_peak": "  memory pool: 1.344 GB outstanding of 4.295 GB (peak 1.344 GB)\n         1.037 GB  KS-DFT grid AO cache (screened batches)\n         0.307 GB  DF 3-index (P|mn) in-core packed, pair-screened, f32\n", "occ_at_pool_peak": "  memory pool: 1.344 GB outstanding of 4.295 GB (peak 1.344 GB)\n         1.037 GB  KS-DFT grid AO cache (screened batches)\n         0.307 GB  DF 3-index (P|mn) in-core packed, pair-screened, f32\n"}

@@ -55,7 +55,7 @@ def main() -> None:
         f = HERE / f"traces/c{n}_{variant}_{budget}.json"
         if f.exists():
             d = json.loads(f.read_text())
-            if d.get("aborted"):
+            if d.get("aborted") or d.get("error"):
                 continue
             rows[n] = d
     if not rows:

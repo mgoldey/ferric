@@ -1,0 +1,11 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[jk_storage] auto: the raw 3-index tensor (2.17 GB packed) and DF-K's dressed band (2.17 GB) do not fit the memory budget (4.29 GB) together; raw is recomputed once to dress K and not held
+[OOC build] jk_storage=auto nao=490 band=[0,2256) budget=4.29GB -> Recompute (dress first: streamed once for DF-K, 128-row block)
+[OOC dress] naux=2256 band=[0,2256) nao=490 needed=2.17GB budget=4.29GB -> PackedF64 (raw streamed once)
+[OOC build] jk_storage=auto nao=14 band=[0,75) budget=10.34GB -> InCore
+[OOC dress] naux=75 band=[0,75) nao=14 needed=0.00GB budget=10.34GB -> PackedF64
+[OOC build] jk_storage=auto nao=5 band=[0,18) budget=10.34GB -> InCore
+[OOC dress] naux=18 band=[0,18) nao=5 needed=0.00GB budget=10.34GB -> PackedF64
+[OOC build] jk_storage=auto nao=490 band=[0,2256) budget=4.29GB -> InCoreF32 (54888 columns, pair-screened, 0.50GB, build block 1222 rows)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -786.6963041401  CONVERGED
+SUMMARY {"n": 20, "variant": "wb97x_link", "budget_gb": 4.0, "nbf": 490, "naux_jkfit": 2256, "energy": -786.6963041400836, "iters": 10, "error": null, "wall_s": 520.3, "vmhwm_gb": 4.4371025920000005, "peak_rss_gb": 4.437577728, "peak_rss_t": 517.29, "pool_peak_gb": 4.293772384, "pool_capacity_gb": 0.0, "cgroup_peak_gb": {"usage": 13.373202432, "dirty": 0.068022272, "writeback": 0.016781312}, "cgroup_limit_gb": 14.33823232, "occ_at_rss_peak": "  memory pool: 4.294 GB outstanding of 4.295 GB (peak 4.294 GB)\n         2.171 GB  DF 3-index dressed B[P,mn] packed\n         1.344 GB  KS-DFT grid AO cache (screened batches)\n         0.495 GB  DF 3-index (P|mn) in-core packed, pair-screened, f32\n         0.283 GB  DF-K reduction band\n", "occ_at_pool_peak": "  memory pool: 4.294 GB outstanding of 4.295 GB (peak 4.294 GB)\n         2.171 GB  DF 3-index dressed B[P,mn] packed\n         1.344 GB  KS-DFT grid AO cache (screened batches)\n         0.495 GB  DF 3-index (P|mn) in-core packed, pair-screened, f32\n         0.283 GB  DF-K reduction band\n"}
