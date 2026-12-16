@@ -196,6 +196,7 @@ def main():
     ap.add_argument("--purify", action="store_true",
                     help="start from 2 C C^T of the guess' nocc top natural orbitals (all LR kinds "
                          "then see the same idempotent start; local K needs D = 2 C C^T)")
+    ap.add_argument("--eval-at", type=Path, help="skip the SCF; energy at this density")
     ap.add_argument("--probe-at", type=Path, help="skip the SCF; probe at this density")
     ap.add_argument("--at", type=Path, help="also evaluate this LR at the density in this .npy")
     a = ap.parse_args()
@@ -204,6 +205,15 @@ def main():
     print(f"C{a.n} nao={s.nao} nocc={s.nocc} naux(family-1)={lr.naux} lr={a.lr} tm={a.tm} "
           f"warm={a.warm}", flush=True)
     t = time.perf_counter()
+    if a.eval_at:  # this LR's total energy at a stored density, no SCF
+        d = np.load(a.eval_at)
+        w, u = sl.eigh(s.s @ d @ s.s, s.s)
+        c = u[:, ::-1][:, : s.nocc]
+        e_at = energy(s, lr, 2 * c @ c.T, c)[0]
+        print(f"  E at {a.eval_at.name}: {e_at:.10f}", flush=True)
+        if a.json:
+            a.json.write_text(json.dumps({"E_at": e_at, "at": str(a.eval_at), "lr": a.lr, "tm": a.tm}))
+        return
     if a.probe_at:
         d = np.load(a.probe_at)
         w, u = sl.eigh(s.s @ d @ s.s, s.s)

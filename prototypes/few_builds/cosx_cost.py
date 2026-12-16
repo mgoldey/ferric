@@ -42,6 +42,26 @@ def density(n):
         f = HERE / ".cache" / f"{tag}.npz"
         if f.exists():
             return np.load(f)["d"], f"reference ({tag})"
+    st = HERE / ".cache" / f"C{n}_stitchF20.npy"
+    if st.exists():
+        return np.load(st), "stitched C20 Fock, aufbau"
+    if (HERE / ".cache" / "C20_lrtrim.npz").exists():
+        # A converged-like density: the C20 Fock stitched on (README lever 1:
+        # +0.034 mEh at C20 from C8). The MINAO guess is nearly atom-block
+        # diagonal, which LinK's density screening exploits (C40: 23 s), so it
+        # is NOT a fair density for timing.
+        from stitch import stitch
+
+        src, dst = _Mol(20), _Mol(n)
+        si, di = ferric.AoIntegrals(src.mol, src.bs), ferric.AoIntegrals(dst.mol, dst.bs)
+        ft, _ = stitch(si, np.load(HERE / ".cache" / "C20_lrtrim.npz")["f"], di, src.mol, dst.mol)
+        w, u = np.linalg.eigh(di.overlap())
+        x = u / np.sqrt(w)
+        _, v = np.linalg.eigh(x.T @ ft @ x)
+        c = (x @ v)[:, : di.nelec // 2]
+        d = 2.0 * c @ c.T
+        np.save(st, d)
+        return d, "stitched C20 Fock, aufbau"
     return minao_guess(_Mol(n)), "MINAO guess"
 
 

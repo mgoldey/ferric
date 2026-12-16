@@ -1,2 +1,4 @@
 water_64 [Dwater_64_proj]: nat=192 nao=1536 naux=4096 nocc=320 boys 12.6s conv=True
   exact erf link_k: 746.2s (1 thr) E_LR=-102.396001086 rss=0.34GB
+  tm=1e-05: |M| 79.9 (max 151) atoms / 624 AO, |L| 188.6, |D| 129.6 atoms (max 189) / aux 2802 (max 4032), nbr AO 607, X 4.78 GB, triples 3.51e9, fit 6386.6 GF; core (31 LMOs) |M| 119.0 atoms / 930 AO, |D| 172.1 atoms / 3704 aux
+     build 1726.1s [eri3 1207.9 contract 119.1 fit 234.3 kloc 136.8] groups 8 recompute 6.99 dE=-2.786 uEh rss=1.30GB
