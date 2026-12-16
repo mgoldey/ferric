@@ -1,0 +1,16 @@
+C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 0s); template C6
+  guess minao: E[D0] - E_ref = -2352.968 mEh, rms(D0 - Dref) 2.3e-02
+  guess stitchF: E[D0] - E_ref = 0.145 mEh, rms(D0 - Dref) 2.1e-03
+  cheap K_sr at D_ref: dE_x = 39.6 uEh
+   guess      schedule iters exact cheap    dE uEh log
+   minao             X     9     9     0    0.0002 XXXXXXXXX
+   minao          L4>V     9     2     9    0.0000 CCCCCACCCV
+   minao           C>V    12     2    13    0.0000 CCCCCCCCCvCCCV
+   minao   L4 noverify     9     1     9   -0.0105 CCCCCACCC  [exact-at-final 0.0000 uEh, gate pass rms 1.0e-07]
+   minao    C noverify     9     0     9   39.6388 CCCCCCCCC  [exact-at-final 0.0395 uEh, gate FAIL rms 7.8e-06]
+ stitchF             X     6     6     0    0.0001 XXXXXX
+ stitchF          L4>V     6     2     6    0.0000 CCCACCV
+ stitchF           C>V     9     2    10    0.0000 CCCCCCvCCCV
+ stitchF   L4 noverify     6     1     6   -0.0135 CCCACC  [exact-at-final 0.0000 uEh, gate pass rms 9.1e-08]
+ stitchF    C noverify     6     0     6   39.6387 CCCCCC  [exact-at-final 0.0395 uEh, gate FAIL rms 7.8e-06]
+per-build seconds: exact 8.01  cheap 30.60

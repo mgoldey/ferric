@@ -1,0 +1,14 @@
+C8 nao=202 nocc=33 naux(family-1)=530 lr=local tm=1e-05 warm=False
+  it  1 E -316.9589778219 rms 2.38e-02 max 5.10e-01 err 2.43e+00 4.1s boys  16 sw 0.0s |M| 26.0 |D| 26.0
+  it  2 E -315.2981464943 rms 5.04e-03 max 1.22e-01 err 8.83e-02 12.7s boys  11 sw 0.0s |M| 25.9 |D| 26.0 flips M 2 D 0 (atoms 4)
+  it  3 E -315.3610123423 rms 1.88e-03 max 5.01e-02 err 5.74e-02 12.3s boys  11 sw 0.0s |M| 25.9 |D| 26.0 flips M 0 D 0 (atoms 0)
+  it  4 E -315.3945825198 rms 3.42e-04 max 4.93e-03 err 3.53e-03 9.2s boys  10 sw 0.0s |M| 25.9 |D| 26.0 flips M 0 D 0 (atoms 0)
+  it  5 E -315.3949079005 rms 5.62e-05 max 1.14e-03 err 8.72e-04 11.6s boys  10 sw 0.0s |M| 25.9 |D| 26.0 flips M 0 D 0 (atoms 0)
+  it  6 E -315.3949195730 rms 1.95e-05 max 3.61e-04 err 3.08e-04 10.6s boys  11 sw 0.0s |M| 25.9 |D| 26.0 flips M 0 D 0 (atoms 0)
+  it  7 E -315.3949211880 rms 5.67e-06 max 1.15e-04 err 4.38e-05 10.9s boys  10 sw 0.0s |M| 25.9 |D| 26.0 flips M 0 D 0 (atoms 0)
+  it  8 E -315.3949212472 rms 1.19e-06 max 2.60e-05 err 1.26e-05 11.9s boys  11 sw 0.0s |M| 25.9 |D| 26.0 flips M 0 D 0 (atoms 0)
+  it  9 E -315.3949212503 rms 4.22e-07 max 1.01e-05 err 6.06e-06 11.0s boys  11 sw 0.0s |M| 25.9 |D| 26.0 flips M 0 D 0 (atoms 0)
+  it 10 E -315.3949212507 rms 1.20e-07 max 2.45e-06 err 9.77e-07 12.9s boys  11 sw 0.0s |M| 25.9 |D| 26.0 flips M 0 D 0 (atoms 0)
+  it 11 E -315.3949212508 rms 3.21e-08 max 6.39e-07 err 2.85e-07 11.6s boys  11 sw 0.0s |M| 25.9 |D| 26.0 flips M 0 D 0 (atoms 0)
+  it 12 E -315.3949212508 rms 3.34e-09 max 9.23e-08 err 3.11e-08 12.3s boys  11 sw 0.0s |M| 25.9 |D| 26.0 flips M 0 D 0 (atoms 0)
+DONE C8 local: E -315.3949212508 gate@10 iters 12 conv=True 133s

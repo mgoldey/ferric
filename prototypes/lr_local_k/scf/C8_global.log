@@ -1,0 +1,15 @@
+C8 nao=202 nocc=33 naux(family-1)=530 lr=global tm=1e-05 warm=False
+  it  1 E -313.9220432888 rms 1.55e-02 max 3.28e-01 err 4.25e-01 29.4s
+  it  2 E -315.0542219633 rms 7.70e-03 max 2.31e-01 err 1.75e-01 30.1s
+  it  3 E -315.3513398102 rms 2.08e-03 max 5.15e-02 err 6.74e-02 29.7s
+  it  4 E -315.3948198714 rms 1.53e-04 max 3.93e-03 err 1.94e-03 23.2s
+  it  5 E -315.3948990070 rms 5.56e-05 max 1.75e-03 err 1.17e-03 22.5s
+  it  6 E -315.3949201725 rms 1.77e-05 max 3.96e-04 err 2.39e-04 21.4s
+  it  7 E -315.3949212060 rms 4.64e-06 max 1.30e-04 err 5.60e-05 19.3s
+  it  8 E -315.3949212449 rms 1.46e-06 max 3.69e-05 err 2.16e-05 15.1s
+  it  9 E -315.3949212501 rms 3.54e-07 max 7.85e-06 err 4.21e-06 15.1s
+  it 10 E -315.3949212504 rms 9.28e-08 max 1.68e-06 err 1.08e-06 16.3s
+  it 11 E -315.3949212504 rms 2.11e-08 max 4.62e-07 err 1.84e-07 16.0s
+  it 12 E -315.3949212504 rms 2.51e-09 max 8.76e-08 err 4.26e-08 18.3s
+DONE C8 global: E -315.3949212504 gate@9 iters 12 conv=True 262s
+  E at Dscf_C8_exact.npy: -315.3949212504

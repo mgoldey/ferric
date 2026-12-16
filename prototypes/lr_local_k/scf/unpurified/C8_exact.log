@@ -1,0 +1,14 @@
+C8 nao=202 nocc=33 naux(family-1)=530 lr=exact tm=1e-05 warm=False
+  it  1 E -317.7478897413 rms 2.36e-02 max 5.13e-01 err 2.43e+00 3.0s
+  it  2 E -315.3211766164 rms 4.27e-03 max 1.23e-01 err 7.67e-02 21.9s
+  it  3 E -315.3688491356 rms 1.65e-03 max 4.74e-02 err 4.94e-02 22.0s
+  it  4 E -315.3946881155 rms 2.56e-04 max 4.75e-03 err 3.41e-03 27.1s
+  it  5 E -315.3949131500 rms 4.24e-05 max 8.81e-04 err 6.97e-04 25.8s
+  it  6 E -315.3949203058 rms 1.42e-05 max 3.36e-04 err 2.43e-04 26.4s
+  it  7 E -315.3949212250 rms 4.12e-06 max 7.92e-05 err 3.73e-05 30.1s
+  it  8 E -315.3949212540 rms 7.70e-07 max 2.14e-05 err 8.69e-06 31.7s
+  it  9 E -315.3949212554 rms 2.53e-07 max 6.03e-06 err 2.53e-06 22.0s
+  it 10 E -315.3949212555 rms 7.59e-08 max 1.83e-06 err 5.81e-07 16.9s
+  it 11 E -315.3949212555 rms 2.31e-08 max 5.16e-07 err 1.35e-07 18.5s
+  it 12 E -315.3949212555 rms 2.08e-09 max 5.24e-08 err 2.99e-08 16.5s
+DONE C8 exact: E -315.3949212555 gate@9 iters 12 conv=True 264s
