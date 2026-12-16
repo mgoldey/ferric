@@ -4,7 +4,10 @@ import json
 import tempfile
 
 import ferric
+import family
 from family import AO, Case, level, shells_for
+
+family.M_RULE = "0"  # this attribution was run on the first version (n_l = L + 1 - l)
 
 AOB = ferric.BasisSet.bundled(AO)
 
