@@ -237,9 +237,7 @@ threshold 1e-10, 1 BLAS thread, shared 4-core machine; from PR #787):
 
 With LinK the time follows the quartet count. Erfc exchange with CSB is
 1.6 to 1.9 times faster than with Schwarz, and faster than Coulomb exchange.
-The direct `jk` build computes J and K together and visits every ket
-candidate of a bra pair, skipping only the integral, so it gains less from
-CSB than LinK does.
+These are LinK timings; PR #787 did not time the direct `jk` build.
 
 Limits:
 

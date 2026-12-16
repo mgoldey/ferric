@@ -447,8 +447,7 @@ machine):
 
 In LinK the time follows the quartet count, and erfc with CSB is 1.6 to 1.9
 times faster than erfc with Schwarz; Coulomb exchange is unchanged by CSB.
-The direct J/K loop gains less: it visits every ket candidate of a bra pair
-and skips only the integral, so the walk itself stays $O(N^4)$.
+These are LinK timings; PR #787 did not time the direct J/K build.
 
 The water cluster keeps a larger share of its quartets under CSB than the
 chains do (381 M of 528 M, against 130 M of 304 M on C64). The $MM$ terms use
