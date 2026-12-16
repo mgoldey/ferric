@@ -20,3 +20,8 @@ C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 179s); template C4
  stitchD           A>V     8     2     7    0.0000 ACCCCCCCV
  stitchD         A/4>V     8     3     6    0.0000 ACCCACCCV
  stitchD         A/3>V     8     4     5    0.0000 ACCACCACV
+ stitchD  C>V keepdiis    12     3    12    0.0000 CCCCCCCCvCCvCCV
+ stitchF             X    10    10     0    0.0001 XXXXXXXXXX
+ stitchF           C>V    12     2    12    0.0000 CCCCCCCCCCvCCV
+ stitchF           A>V    13     3    12    0.0000 ACCCCCCCCCvCCCV
+ stitchF         A/4>V    11     4     8    0.0000 ACCCACCCACCV

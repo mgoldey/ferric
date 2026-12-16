@@ -1,0 +1,72 @@
+ alkane_4 nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.15 dE= 0.395 uEh frac=0.354
+ alkane_4 nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.2 dE= 0.619 uEh frac=0.354
+ alkane_4 nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.25 dE= 0.816 uEh frac=0.354
+ alkane_4 nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.15 dE= 0.223 uEh frac=0.354
+ alkane_4 nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.2 dE= 0.235 uEh frac=0.354
+ alkane_4 nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.25 dE= 0.304 uEh frac=0.354
+ alkane_4 nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.15 dE= 0.362 uEh frac=0.354
+ alkane_4 nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.2 dE= 0.211 uEh frac=0.354
+ alkane_4 nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.25 dE= 0.172 uEh frac=0.354
+ alkane_4 nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.15 dE= 0.181 uEh frac=0.429
+ alkane_4 nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.2 dE= 0.302 uEh frac=0.429
+ alkane_4 nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.25 dE= 0.385 uEh frac=0.429
+ alkane_4 nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.15 dE= 0.090 uEh frac=0.429
+ alkane_4 nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.2 dE= 0.112 uEh frac=0.429
+ alkane_4 nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.25 dE= 0.156 uEh frac=0.429
+ alkane_4 nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.15 dE= 0.142 uEh frac=0.429
+ alkane_4 nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.2 dE= 0.090 uEh frac=0.429
+ alkane_4 nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.25 dE= 0.083 uEh frac=0.429
+ water nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.15 dE= 0.480 uEh frac=0.354
+ water nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.2 dE= 0.812 uEh frac=0.354
+ water nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.25 dE= 1.235 uEh frac=0.354
+ water nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.15 dE= 0.093 uEh frac=0.354
+ water nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.2 dE= 0.162 uEh frac=0.354
+ water nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.25 dE= 0.270 uEh frac=0.354
+ water nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.15 dE= 0.057 uEh frac=0.354
+ water nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.2 dE= 0.058 uEh frac=0.354
+ water nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.25 dE= 0.088 uEh frac=0.354
+ water nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.15 dE= 0.339 uEh frac=0.434
+ water nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.2 dE= 0.639 uEh frac=0.434
+ water nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.25 dE= 1.024 uEh frac=0.434
+ water nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.15 dE= 0.071 uEh frac=0.434
+ water nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.2 dE= 0.141 uEh frac=0.434
+ water nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.25 dE= 0.247 uEh frac=0.434
+ water nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.15 dE= 0.042 uEh frac=0.434
+ water nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.2 dE= 0.045 uEh frac=0.434
+ water nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.25 dE= 0.072 uEh frac=0.434
+ hcl nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.15 dE= 1.205 uEh frac=0.240
+ hcl nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.2 dE= 2.417 uEh frac=0.240
+ hcl nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.25 dE= 4.532 uEh frac=0.240
+ hcl nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.15 dE= 0.354 uEh frac=0.240
+ hcl nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.2 dE= 0.631 uEh frac=0.240
+ hcl nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.25 dE= 1.272 uEh frac=0.240
+ hcl nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.15 dE= 0.500 uEh frac=0.240
+ hcl nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.2 dE= 0.335 uEh frac=0.240
+ hcl nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.25 dE= 0.393 uEh frac=0.240
+ hcl nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.15 dE= 1.087 uEh frac=0.301
+ hcl nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.2 dE= 2.289 uEh frac=0.301
+ hcl nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.25 dE= 4.397 uEh frac=0.301
+ hcl nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.15 dE= 0.333 uEh frac=0.301
+ hcl nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.2 dE= 0.615 uEh frac=0.301
+ hcl nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.25 dE= 1.256 uEh frac=0.301
+ hcl nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.15 dE= 0.452 uEh frac=0.301
+ hcl nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.2 dE= 0.299 uEh frac=0.301
+ hcl nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.25 dE= 0.355 uEh frac=0.301
+ ch3br nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.15 dE= 2.969 uEh frac=0.190
+ ch3br nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.2 dE= 5.448 uEh frac=0.190
+ ch3br nl= 4,3,2,1 H= 2,1 x0=0.8 r=1.25 dE= 9.510 uEh frac=0.190
+ ch3br nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.15 dE= 1.240 uEh frac=0.190
+ ch3br nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.2 dE= 1.677 uEh frac=0.190
+ ch3br nl= 4,3,2,1 H= 2,1 x0=0.85 r=1.25 dE= 2.800 uEh frac=0.190
+ ch3br nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.15 dE= 1.732 uEh frac=0.190
+ ch3br nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.2 dE= 1.153 uEh frac=0.190
+ ch3br nl= 4,3,2,1 H= 2,1 x0=0.9 r=1.25 dE= 0.999 uEh frac=0.190
+ ch3br nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.15 dE= 2.380 uEh frac=0.235
+ ch3br nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.2 dE= 4.451 uEh frac=0.235
+ ch3br nl=4,3,2,1,1 H= 2,1 x0=0.8 r=1.25 dE= 7.949 uEh frac=0.235
+ ch3br nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.15 dE= 0.957 uEh frac=0.235
+ ch3br nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.2 dE= 1.335 uEh frac=0.235
+ ch3br nl=4,3,2,1,1 H= 2,1 x0=0.85 r=1.25 dE= 2.299 uEh frac=0.235
+ ch3br nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.15 dE= 1.354 uEh frac=0.235
+ ch3br nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.2 dE= 0.887 uEh frac=0.235
+ ch3br nl=4,3,2,1,1 H= 2,1 x0=0.9 r=1.25 dE= 0.767 uEh frac=0.235

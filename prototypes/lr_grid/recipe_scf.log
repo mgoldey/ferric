@@ -1,0 +1,21 @@
+Z 1 n_l [2, 1]
+Z 6 n_l [4, 3, 2, 1]
+Z 17 n_l [5, 4, 3, 2]
+Z 35 n_l [5, 4, 3, 2]
+raw exponents per l (n=5): [1.62, 0.54, 0.3, 0.196, 0.138]
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -158.2944028284  CONVERGED
+         alkane_4 SCF dE=   0.211 uEh frac=0.354 naux=170 [17s] maxrss=0.29GB
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -76.3377406231  CONVERGED
+            water SCF dE=   0.058 uEh frac=0.354 naux=40 [0s] maxrss=0.29GB
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -460.6551486254  CONVERGED
+              hcl SCF dE=   0.035 uEh frac=0.349 naux=51 [0s] maxrss=0.29GB
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -100.3310423879  CONVERGED
+               hf SCF dE=   0.033 uEh frac=0.368 naux=35 [0s] maxrss=0.29GB
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 12/200 iters, E = -2613.7386388690  CONVERGED
+            ch3br SCF dE=   0.185 uEh frac=0.230 naux=91 [5s] maxrss=0.29GB
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)

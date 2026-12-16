@@ -81,7 +81,11 @@ def _gate(dd, de):
 
 def run(sys: System, d0: np.ndarray, *, exact: bool = False, cheap: CheapK | None = None,
         anchor_start: bool = False, every: int | None = None, reset_diis: bool = True,
+        loose: float | None = None, verify: bool = True,
         max_iter: int = 60, verbose: bool = False) -> dict:
+    """loose: run cheap-only until rms(dD) < loose, then anchor (exact build) there.
+    verify=False: stop on the incremental operator's own convergence and report its
+    energy; the exact check is still computed but NOT counted (diagnostic only)."""
     s, x = sys.s, sys.x
     diis = Diis()
     d = d0.copy()
@@ -90,6 +94,7 @@ def run(sys: System, d0: np.ndarray, *, exact: bool = False, cheap: CheapK | Non
     since = 0
     ex0 = sys.stats["exact"]
     log = []
+    rms = np.inf
 
     def anchor(dd):
         nonlocal d_ref, k_ref, since
@@ -102,7 +107,7 @@ def run(sys: System, d0: np.ndarray, *, exact: bool = False, cheap: CheapK | Non
             k_sr, tag = sys.k_sr_exact(d), "X"
         elif (k_ref is None and anchor_start and it == 1) or (
             k_ref is not None and every and since >= every
-        ):
+        ) or (k_ref is None and loose and rms < loose):
             k_sr, tag = anchor(d), "A"
         elif k_ref is None:
             k_sr = cheap(d)
@@ -124,6 +129,15 @@ def run(sys: System, d0: np.ndarray, *, exact: bool = False, cheap: CheapK | Non
             continue
         if exact:
             return _done(sys, it, e, d, ex0, log, verified=True)
+        if not verify:
+            st = dict(sys.stats)
+            kx = sys.k_sr_exact(d)
+            fx, ex = sys.fock(d, kx)
+            sys.stats.update({k: st[k] for k in ("exact", "t_exact", "quartets")})
+            ok_x, rms_x = _gate(sys.aufbau(fx)[0] - d, 0.0)
+            r = _done(sys, it, e, d, ex0, log, verified=False)
+            r.update(e_exact_diag=ex, gate_diag=ok_x, rms_diag=rms_x)
+            return r
         # verify the candidate with one exact build
         kx = sys.k_sr_exact(d)
         fx, ex = sys.fock(d, kx)
@@ -144,4 +158,4 @@ def run(sys: System, d0: np.ndarray, *, exact: bool = False, cheap: CheapK | Non
 
 def _done(sys, it, e, d, ex0, log, verified):
     return {"iters": it, "energy": e, "d": d, "exact": sys.stats["exact"] - ex0,
-            "verified": verified, "log": "".join(log)}
+            "verified": verified, "log": "".join(log), "fock": len(log)}

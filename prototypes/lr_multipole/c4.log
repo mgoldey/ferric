@@ -1,0 +1,32 @@
+C4: nao 106 nocc 17  omega 0.3
+exact erf jk 0.93s  link_k 1.05s (|dK| 7.6e-11)
+E_LR exact = -5.27910750
+moments to degree 12 (455 monomials): 1.7s + shift 1.7s
+exact pairs (ao2mo) 6.6s; check -sum = -5.27910750 vs -5.27910750
+
+ENERGY: order N (terms up to r12^2N), E_N - E_exact (uEh)
+  N         dE uEh    dE/atom  max|pair err|     diag i=j      offdiag
+  0    -475626.247 -33973.303      40146.986  -521899.487    46273.240
+  1     148058.065  10575.576      12685.914   149596.385    -1538.321
+  2     -90205.170  -6443.226       6995.210   -73661.447   -16543.723
+  3      82205.363   5871.812       5554.916    55068.884    27136.479
+  4     -95496.869  -6821.205       6066.659   -55177.954   -40318.915
+  5     130535.284   9323.949      10442.404    67212.305    63322.979
+  6    -198809.326 -14200.666      19079.306   -92880.946  -105928.380
+
+per-pair |error| at N=nmax, by centroid distance (bohr):
+  [   0,1e-09) n=   17 max  19079.306 uEh  sum  92880.946  |exact| max 3.36e-01
+  [1e-09,   3) n=   86 max   4040.366 uEh  sum  33508.486  |exact| max 9.61e-04
+  [   3,   6) n=  134 max   4415.550 uEh  sum  38958.568  |exact| max 1.21e-04
+  [   6,  10) n=   52 max   7049.794 uEh  sum  43294.354  |exact| max 2.99e-05
+worst pair (np.int64(4), np.int64(4)): exact 0.29915456, partial sums ['0.33851375', '0.28815697', '0.30440198', '0.29471176', '0.30522122', '0.28871215', '0.31823386']
+
+K MATRIX
+N=0 (deg 0, 1 mono): max|dK| 8.30e-02  dE -475626.247 uEh  contraction 0.00s
+N=1 (deg 2, 10 mono): max|dK| 3.83e-02  dE 148058.065 uEh  contraction 0.00s
+N=2 (deg 4, 35 mono): max|dK| 6.07e-02  dE -90205.170 uEh  contraction 0.00s
+N=3 (deg 6, 84 mono): max|dK| 2.38e-01  dE 82205.363 uEh  contraction 0.00s
+N=4 (deg 8, 165 mono): max|dK| 7.66e-01  dE -95496.869 uEh  contraction 0.00s
+N=5 (deg 10, 286 mono): max|dK| 2.11e+00  dE 130535.284 uEh  contraction 0.01s
+N=6 (deg 12, 455 mono): max|dK| 5.17e+00  dE -198809.326 uEh  contraction 0.02s
+peak RSS 0.13 GB

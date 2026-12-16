@@ -48,6 +48,10 @@ SCHEDULES = {
     "A/4>V": dict(anchor_start=True, every=4),
     "A/3>V": dict(anchor_start=True, every=3),
     "C>V keepdiis": dict(reset_diis=False),
+    "L3>V": dict(loose=1e-3),
+    "L4>V": dict(loose=1e-4),
+    "L4 noverify": dict(loose=1e-4, verify=False),
+    "C noverify": dict(verify=False),
 }
 
 
@@ -60,6 +64,7 @@ def main():
     ap.add_argument("--cheap", default="fit", help="fit | link:<thresh>")
     ap.add_argument("--lr-trim", action="store_true", help="LR fit basis exponent<=1 (C20 speed)")
     ap.add_argument("-v", action="store_true")
+    ap.add_argument("--tag", default="")
     args = ap.parse_args()
 
     kw = {}
@@ -121,13 +126,19 @@ def main():
                        iters=r["iters"], exact=r["exact"],
                        cheap=sys.stats["cheap"] - st0["cheap"],
                        de_uEh=(r["energy"] - e_ref) * 1e6, verified=r["verified"],
-                       log=r["log"], wall=time.perf_counter() - t,
+                       log=r["log"], fock=r["fock"], wall=time.perf_counter() - t,
+                       de_exact_diag_uEh=(r["e_exact_diag"] - e_ref) * 1e6
+                       if "e_exact_diag" in r else None,
+                       gate_diag=r.get("gate_diag"), rms_diag=r.get("rms_diag"),
                        t_exact=sys.stats["t_exact"] - st0["t_exact"],
                        t_cheap=sys.stats["t_cheap"] - st0["t_cheap"])
             rows.append(row)
             print(f"{g:>8} {name:>13} {row['iters']:>5} {row['exact']:>5} {row['cheap']:>5} "
-                  f"{row['de_uEh']:>9.4f} {row['log']}", flush=True)
-    out = HERE / f"results_C{args.n}_{args.cheap.replace(':', '')}.json"
+                  f"{row['de_uEh']:>9.4f} {row['log']}"
+                  + (f"  [exact-at-final {row['de_exact_diag_uEh']:.4f} uEh, gate "
+                     f"{'pass' if row['gate_diag'] else 'FAIL'} rms {row['rms_diag']:.1e}]"
+                     if row["de_exact_diag_uEh"] is not None else ""), flush=True)
+    out = HERE / f"results_C{args.n}_{args.cheap.replace(':', '')}{args.tag}.json"
     out.write_text(json.dumps(rows, indent=1))
     print("per-build seconds: exact %.2f  cheap %.2f" % (
         sys.stats["t_exact"] / max(sys.stats["exact"], 1),
