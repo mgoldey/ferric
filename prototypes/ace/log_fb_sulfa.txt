@@ -1,0 +1,1 @@
+{'system': 'sulfa', 'nao': 297, 'config': 'fb:L4>V(fit)', 'exact_sr': 2, 'fock': 13, 'iters': 12, 'log': 'CCCCCCACCCCCV', 'verified': True, 'de_uEh': 0.00018962964531965554, 'wall': 433.89491608699973}

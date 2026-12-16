@@ -1,0 +1,14 @@
+[
+ {
+  "system": "C16",
+  "nao": 394,
+  "config": "fb:L4>V(fit)",
+  "exact_sr": 2,
+  "fock": 10,
+  "iters": 9,
+  "log": "CCCCCACCCV",
+  "verified": true,
+  "de_uEh": -2.2737367544323206e-06,
+  "wall": 719.1436944340003
+ }
+]

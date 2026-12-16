@@ -1,1 +1,2 @@
 C20_lrtrim: nao 490 nocc 81 stored-LR False setup 14s
+  reference E -786.6963032050; baseline X: 9 exact builds, dE 0.0003 uEh, wall 682s
