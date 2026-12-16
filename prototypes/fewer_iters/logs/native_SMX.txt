@@ -36,3 +36,6 @@
 {"name": "SMX", "variant": "aurora", "iterations": 10, "energy": -1174.7969353699275, "converged": true, "wall": 62.64136841100117, "extra": {"df_guess": {"ran": false, "reason": "no four-centre J or K build and no COSX K (J/K are density-fitted)", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 2.34412}
 [scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
 [ferric] guess_basis sto-3g: secondary SCF (100 functions) converged in 14 iterations, E = -1160.8995433661; projection = fock
+[scf-ladder] rung 0 -> Converged after 14/200 iters, E = -1174.7969353699  CONVERGED
+{"name": "SMX", "variant": "guess_basis=sto-3g", "iterations": 14, "energy": -1174.7969353698998, "converged": true, "wall": 83.51639747899753, "extra": {"df_guess": {"ran": false, "reason": "a secondary-basis guess was requested", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": {"basis": "sto-3g", "projection": "fock", "iterations": 14, "energy": -1160.8995433661482, "nbasis_guess": 100, "nbasis_target": 297, "converged": true, "unconverged_reason": null, "used_as_guess": true}}, "peak_gb": 2.350976}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
