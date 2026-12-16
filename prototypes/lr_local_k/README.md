@@ -2,7 +2,16 @@
 
 ## Verdict
 
-**It works, and the cost is linear in practice.**
+> **Update (SCF, 3D, size consistency — see "SCF, 3D water and size
+> consistency" below):** in an SCF on alkanes the local K behaves exactly
+> like the global fit (same iteration counts, energy within 0.01 µEh of an
+> exact-LR SCF, domain flips harmless). In 3D it fails: in water clusters the
+> domains do not saturate by 128 waters, the t_m = 1e-5 cut that held 1D to
+> 1 µEh gives −2.8 µEh at 64 waters and grows faster than linearly, and the
+> build is no faster than exact erf LinK. The 1D verdict below holds for
+> chains only.
+
+**It works, and the cost is linear in practice (1D).**
 
 - **Accuracy.** The robust local fit of LR (erf, ω = 0.3) exchange builds K
   from `AoIntegrals.eri3_block` blocks. With one aux domain per LMO it
@@ -260,6 +269,291 @@ already spills under a 2 GB budget.
    a custom K callback.
 5. **Measure 3D domain sizes.** Try a water cluster first; the 1D result does
    not predict 3D.
+
+## SCF, 3D water and size consistency
+
+Everything in this section uses the ω-family **level-1** aux basis
+(`lr_family/family.py`, `family_basis(zs, 1)`: 9 functions on H, 46 on C/O),
+not `omega_basis`, so "global" means the global level-1 fit. The local K is
+`fit=lmo`, `mode=atom`, R = 6 bohr, t_p (`--tc`) = 1e-6. One thread, on a
+shared machine at load 3–7, so times are ±30% or worse; ratios between runs
+made at the same time are better than absolute numbers.
+
+### 1. In the SCF (`scf_local.py`, `scf/`)
+
+`scf_local.py` is few_builds' wB97X loop (`fb.System`: split-RI-J with
+jkfit, exact SR K_erfc by LinK + CSB every iteration, V_xc from
+`XcFunctional.eval`, DIIS(8)) with the LR K built three ways:
+
+- **exact:** `link_k(D, "erf", 0.3, thresh=1e-11, screening="csb")`;
+- **global:** the level-1 fit through `df_mo` (nothing naux·nao² stored);
+- **local:** Boys LMOs of the current density every iteration, then the
+  local K. `--warm` starts Boys from the previous LMOs rotated onto the new
+  occupied space (Procrustes); cold starts from the canonical MOs.
+
+All runs start from the same idempotent guess, 2CCᵀ of the MINAO guess'
+top natural orbitals (`--purify`). The local K needs D = 2CCᵀ; from the raw,
+non-idempotent MINAO density the local run took one more iteration to the
+gate (10 vs 9, `scf/unpurified/`), only because its first Fock used a
+different density. The loop runs to rms(ΔD) < 1e-8; "gate" is the first
+iteration that passes ferric's gate (rms 1e-6, max 1e-5, |ΔE| 1e-3).
+
+| system | LR K | gate | iters to 1e-8 | E_SCF − E_SCF(exact) | fixed-density error at the exact-SCF D |
+|---|---|---|---|---|---|
+| C8 (nao 202, naux 530) | exact | 9 | 12 | 0 (−315.3949212555) | 0 |
+| | global level 1 | 9 | 12 | +0.0051 µEh | +0.0051 µEh |
+| | local t_m 1e-5, cold / warm | 9 / 9 | 12 / 12 | +0.0047 µEh | +0.0047 µEh |
+| C20 (nao 490, naux 1298) | exact | 9 | 12 | 0 (−786.6963034615) | 0 |
+| | global level 1 | 9 | 12 | +0.0063 µEh | +0.0063 µEh |
+| | local t_m 1e-5, cold / warm | 9 / 9 | 12 / 12 | +0.0103 µEh | +0.0105 µEh |
+| | local t_m 1e-4, warm | 9 | 12 | +0.0071 µEh | +0.0048 µEh |
+
+- **Same iterations.** Every variant passes the gate at iteration 9 and
+  reaches 1e-8 at iteration 12. The local SCF's energies match the exact
+  SCF's to 2e-8 Eh at every iteration; the trajectories are the same.
+- **The converged error is the fixed-density error.** At t_m = 1e-5 the SCF
+  error equals the error of the local K at the exact SCF density to 0.2 nEh
+  (it is 0.2 nEh lower, as a variational energy should be). The density
+  error is second order: E_exact at the local SCF's density is only 0.5 nEh
+  above E_exact at its own.
+- **At t_m = 1e-4 the SCF energy is 2.3 nEh above the same functional at the
+  exact density.** A variational SCF would sit below it. This is the size of
+  the domain noise and of the gap between the local Fock and the true
+  gradient of the local energy (probe below); it is far below the fit error
+  that matters (µEh).
+
+**Domain flips.** LMOs are matched between iterations by largest overlap.
+"Flipped" means M_i or D_i gained or lost an atom (C20, 81 LMOs):
+
+| iteration | 2 | 3 | 4 | 5 | 6 | 7–12 |
+|---|---|---|---|---|---|---|
+| t_m 1e-5: LMOs with M_i changed / D_i changed | 76 / 66 | 10 / 6 | 36 / 24 | 16 / 16 | 6 / 4 | 0 / 0 |
+| t_m 1e-4 | 61 / 58 | 10 / 4 | 9 / 4 | 0 / 0 | 0 / 0 | 0 / 0 |
+| rms(ΔD) after the iteration | 5e-3 | 1.3e-3 | 1e-4 | 4e-5 | 1e-5 | ≤ 2.7e-6 |
+
+The domains freeze once rms(ΔD) is about 1e-5, three iterations before the
+gate. The flips that happen earlier leave no mark on DIIS: the error vector
+and energies follow the exact run. Cold and warm Boys give the same LMOs
+and the same energies to 1e-10; warm only cuts the Boys sweeps from 11–12
+to 7 → 2. Boys takes 0.1 s per iteration at C20, so it does not matter here
+(it is 82–197 s for 640 orbitals, below).
+
+**Smoothness probe** (`--probe-at`, `scf/C20_probe_*.log`). At the converged
+local density, E_local(D(ε)) along a random occupied–virtual rotation
+(ε = ±1e-4 … ±2e-3). A random rotation is delocalized, so it flips many
+domains: 9–78 of 81 LMOs change M_i relative to ε = 0 at t_m = 1e-5. Even so:
+
+- dE is quadratic: dE/ε² = 8.98, 8.90, 8.89 and 8.88 Eh at |ε| = 1e-4,
+  5e-4, 1e-3 and 2e-3.
+- The odd part, (dE(+ε) − dE(−ε))/2, is +0.7, +0.8, −0.03 and −1.6 nEh. It
+  does not grow with ε, so it is noise, not a gradient error. **The domain
+  noise in the energy is about 1 nEh (0.001 µEh).**
+- At t_m = 1e-4, probed off its own minimum, the Fock predicts a slope
+  of −1.5e-5 Eh per unit ε. The odd part gives −1.0e-9, −0.3e-9, −1.6e-9
+  and −18.5e-9 Eh at the four ε (the Fock's: −1.5, −7.6, −15 and −30 nEh).
+  It is noisy at the few-nEh level, and the Fock is not exactly the energy's
+  gradient.
+
+**Cost per SCF iteration at C20** (LR part only, loaded machine): exact
+101 s, global (`df_mo`, recomputing its integrals) 65 s, local 27–34 s.
+
+### 2. 3D: water clusters (`water.py`, `local_k3d.py`, `radius.py`, `water/`)
+
+**Geometry.** A simple-cubic lattice of rigid waters at liquid number
+density (a = 3.104 Å), each randomly oriented (seed 0) with intermolecular
+O···H ≥ 1.65 Å and H···H ≥ 1.9 Å. A cluster of n waters is the n nearest
+the centre of an 8³ box, so the clusters are nested spheres, with the outermost
+atom at 11.5, 15.7 and 19.6 bohr from the centre for n = 32, 64 and 128. It is not a liquid (6 neighbours at 3.10 Å, no
+H-bond network), but the atom density is right, and that sets the domain
+size.
+
+**Density.** Converged RHF/STO-3G orbitals projected into def2-SVP and
+S-orthonormalized (`projected_density.py`'s recipe). The STO-3G HOMO–LUMO gaps
+are 0.87, 0.79, 0.71 and 0.72 Eh at 8, 32, 64 and 128 waters. **The projected density is about 10% too
+local:** at 16 waters the real RHF/def2-SVP density gives |M| = 43.7 atoms
+against 39.8 at t_m = 1e-5, and 31.9 against 28.1 at 1e-4, the same 10% as
+the chains. Domains of real densities are therefore larger than every
+number below.
+
+**`local_k3d.py`** is the same K as `LocalK.build(V, "atom", "lmo")`, checked
+to 4e-15. local_k.py keeps every X_i at once (15.8 GB at 128 waters) and
+makes one `eri3_block` per atom over the union of the D_i. Instead,
+local_k3d.py splits the LMOs into spatially compact groups whose X_i fit a
+budget (`--xgb 0.8` GB), runs the atom-blocked pass per group, and cuts each
+block along λ to ≤ 0.25 GB. Integrals that two groups share are computed
+twice. "Recompute" is the integral count over the unbatched count.
+
+#### Domain sizes (same cuts as the 1D study; mean over all LMOs / the LMOs within 6 bohr of the centre)
+
+| waters | atoms | nao | naux | t_m | \|M\| atoms all / core | \|D\| atoms all / core | \|D\| aux all / core | X, all LMOs |
+|---|---|---|---|---|---|---|---|---|
+| 16 | 48 | 384 | 1024 | 1e-5 | 39.8 / 45.0 | 47.1 / 47.9 | 1010 / 1023 | 0.21 GB |
+| 32 | 96 | 768 | 2048 | 1e-5 | 59.4 / 78.8 | 85.3 / 94.2 | 1850 / 2017 | 1.1 GB |
+| 64 | 192 | 1536 | 4096 | 1e-5 | 79.9 / 119.0 | 129.6 / 172.1 | 2802 / 3704 | 4.8 GB |
+| 128 | 384 | 3072 | 8192 | 1e-5 | 95.9 / 156.4 | 171.8 / 280.6 | 3718 / 6066 | 15.8 GB |
+| 128 | | | | 1e-4 | 51.1 / 75.9 | 111.4 / 187.2 | 2411 / 4065 | 5.5 GB |
+| 128 | | | | 1e-6 | 163.6 / 266.7 | 249.2 / 354.9 | 5428 / 7648 | 39.4 GB |
+| bulk estimate | | | | 1e-5 | ≈ 160 | ≈ 480 | ≈ 10 000 | |
+| C40 chain (1D, for scale) | 122 | 970 | 1610 | 1e-5 / 1e-4 | 33–48 | ≈ 46 | 600–800 | |
+
+**The domains do not saturate by 128 waters.** The core LMOs' D_i still
+grows from 64 to 128 waters (172 → 281 atoms) and still reaches the
+surface. `radius.py` measures how fast ⟨μ|φ_i⟩ decays around a core LMO:
+
+- log₁₀ q(A, i) falls 0.29–0.32 per bohr (median, 8–18 bohr). The spread
+  about that is 0.63 decades.
+- At t_m = 1e-5, the farthest M atom of a core LMO is at 15.0 bohr in the
+  64 cluster (median) and 17.1 bohr in the 128 cluster. 94% of core LMOs
+  reach the 128 cluster's surface.
+- Integrating P(q ≥ t_m | d) over a bulk liquid's atom density gives
+  |M| ≈ 160 atoms (55 waters) at 1e-5. The 64 and 128 clusters give 156 and
+  164, and the 128 core LMOs already hold 156, so **M saturates near 128
+  waters.**
+- D_i pads M_i by R = 6 bohr: about 480 atoms (160 waters, ≈ 10 000 aux)
+  per LMO. That number comes from a sphere model; a cluster big enough to
+  contain it needs about 370 waters for the central LMO alone.
+
+So in bulk water **each LMO fits in about 10 000 aux functions**, against
+600–800 in a chain: 13× the size, and about 2000× the Cholesky work per
+LMO. At t_m = 1e-4 the bulk |M| is about 77 atoms and |D| about 290 atoms
+(≈ 6200 aux).
+
+#### Accuracy (dE = E_LR(local) − E_LR(exact erf LinK), µEh, at the projected densities)
+
+| waters | global level 1 | local t_m 1e-6 | 3e-6 | **1e-5** | 3e-5 | 1e-4 |
+|---|---|---|---|---|---|---|
+| 8 | +0.007 | +0.007 | | −0.005 | | −0.082 |
+| 16 | +0.007 | +0.007 | | **−0.102** | | −0.752 |
+| 16, real RHF/SVP density | | +0.009 | | +0.006 | | −0.199 |
+| 32 | +0.006 | −0.010 | −0.102 | **−0.785** | −3.21 | −8.69 |
+| 64 | – | – | – | **−2.79** | – | −31.5 |
+
+- **The truncation error grows faster than the cluster** at t_m = 1e-5:
+  −0.10, −0.79 and −2.79 µEh at 16, 32 and 64 waters, a factor of 7.7 and
+  then 3.5 per doubling. It will stay superlinear until the domains
+  saturate. Per water it is −0.024 at 32 and −0.044 at 64. The chain's was
+  0.006 per atom at C40, and constant.
+- **It is negative,** below exact, as it was at t_m = 1e-4 in the chains.
+  The global fit sits at +0.006–0.007 µEh at every size.
+- **It converges to the global fit as t_m → 0:** at 32 waters, t_m = 1e-6
+  gives −0.010 (global +0.006).
+  - But at 32 waters t_m = 1e-6 already puts 83 of 96 atoms in M.
+  - At 128 waters, t_m = 1e-6 has core LMOs with |M| = 267 and |D| = 355
+    atoms out of 384, so the "local" fit there is a global fit per LMO.
+- **t_m = 1e-4 is out:** −31.5 µEh at 64 waters.
+
+#### Time of one LR K build (one thread, s)
+
+| waters | exact erf LinK | global level 1: df_jk setup + k(D) | local t_m 1e-5 (measured) | groups / recompute | local, unbatched (est.) | local t_m 1e-4 |
+|---|---|---|---|---|---|---|
+| 8 | 2.8–6.6 | 1.3 + 0.8 | 1.6 | 1 / 1.0 | 1.6 | 1.5 |
+| 16 | 18.7 | 10.9 + 9.6 | 10.2 | 1 / 1.0 | 10.2 | 8.8 |
+| 32 | 163–174 | 9.7 GB tensor: not run (`df_mo` route 456–542) | 107–163 | 2 / 2.0 | 78–113 | 54.5 |
+| 64 | 746 | 77 GB tensor | 1726 | 8 / 7.0 | ≈ 560 | 822 (4 / 3.2) |
+| 128 | EXACT128 | 620 GB tensor | not run | 30 / 13.2 (0.8 GB); 11 / 6.6 (2 GB) | ≈ 2800 (15.8 GB of X) | |
+
+"Unbatched (est.)" removes the recompute: the measured integral and
+contraction times are divided by the recompute factor, and fits and K are
+kept as measured. At 128 waters nothing was built. That row is the counted
+work at rates measured at 64 waters on the same machine:
+
+- 16.5e9 AO-level triples at 20 M/s gives 810 s;
+- 32 TFLOP of fits at 17 GFLOP/s gives 1870 s.
+
+The same estimator gives the 32-water build to ±30%.
+
+**Where the 3D build goes:** the fits. At 64 waters, `fit` + `kloc` is
+370 s and the integrals are 173 s (unbatched). The fit work Σ|D_i|³/3 grows
+from 0.9 TFLOP (32 waters) to 6.4 (64) and 32 (128). The bulk estimate is
+about 1.7 TFLOP per water, or about 100 s per water at 17 GFLOP/s, for the
+fits alone, once the domains saturate.
+
+**Crossovers:**
+
+- **Exact erf LinK.** At t_m = 1e-5 the local build wins only below about
+  32 waters, where the domains are the whole cluster. There it is a global
+  fit done LMO by LMO. At 64 waters, with a 4 GB peak, it is 2.3× slower
+  than LinK (1726 vs 746 s). Unbatched it would be 1.3× faster, but that
+  needs 4.8 GB of X.
+- **At 128 waters.** EXACT128SENTENCE
+- **The global level-1 fit.** It is as fast as the local build per
+  iteration at 16 waters (9.6 vs 10.2 s), but its naux·nao² tensor leaves a 4 GB
+  budget at about 24 waters.
+- **Asymptotically.** In bulk the local fit's cost is linear at about 100
+  s per water. Exact erf LinK would have to exceed that per water before
+  the local route paid. It is about 12 s per water at 64 waters
+  (EXACT128PERWATER at 128), and it should level off too once its density
+  matrix range is inside the cluster. **No crossover was found, and with
+  t_m = 1e-5 the local error (µEh) is 100–1000× the global fit's.**
+
+### 3. Size consistency (`sizecons.py`, `sizecons/`)
+
+**Far apart, D_AB = D_A ⊕ D_B** (block-diagonal monomer densities, RHF/def2-SVP):
+
+| | err(A) | err(B) | err(AB) | err(AB) − err(A) − err(B) |
+|---|---|---|---|---|
+| water···water 50 Å, local t_m 1e-5 and 1e-4 | +0.007765 | +0.007765 | +0.015530 | +2.9e-9 µEh |
+| water···water 50 Å, global level 1 (`df_mo`) | +0.007782 | +0.007781 | +0.015569 | +5.4e-6 µEh |
+| C8···C8 30 Å, local t_m 1e-5 | +0.004238 | +0.004238 | +0.008477 | 0 |
+| C8···C8 30 Å, local t_m 1e-4 | +0.030070 | +0.030070 | +0.060139 | −7e-9 µEh |
+| C8···C8 30 Å, global level 1 (`df_mo`) | +0.005068 | +0.004340 | +0.008945 | −4.6e-4 µEh |
+
+**The local error is exactly additive.** Boys keeps every LMO on one
+fragment, and no M_i or D_i crosses the gap. The ⊕ structure is then exact,
+to the last digits. The global fit is additive only to its numerical floor:
+its C8 monomer and the same monomer translated already differ by 7e-4 µEh.
+
+**Water dimer scan** (O···O 3.0–16 Å along the lattice direction, each
+point with its own RHF/def2-SVP density; `sizecons/scan.log`):
+
+- **At t_m = 1e-5 the curve is smooth.**
+  - The local error tracks the global fit's to ≤ 0.0005 µEh at every
+    distance.
+  - The non-additive part (err(AB) − both monomers') goes from −0.008 µEh
+    at 3 Å to below 1e-4 µEh from 6.5 Å, and to below 1e-6 µEh from 12 Å,
+    where the domains stop crossing.
+  - The steps between neighbouring points are ≤ 0.001 µEh.
+- **At t_m = 1e-4 it is not smooth.** Domain membership changes between
+  4 and 6 Å, and the error jumps by +0.005, +0.007, −0.007, −0.016 and
+  +0.020 µEh between neighbouring 0.25 Å points. That is a kinked binding
+  curve at the 0.02 µEh level, harmless for energies, but a force-field-style
+  discontinuity.
+
+### Verdict of this section
+
+1. **SCF: works.** The local K drops into the DIIS loop with no change:
+   - It takes the same iterations as the global and the exact LR (gate 9,
+     1e-8 at 12) at C8 and C20.
+   - The converged error equals the fixed-density error (+0.010 µEh at
+     C20).
+   - Domain flips stop three iterations before the gate, and their energy
+     noise is about 1 nEh.
+   - Re-localizing every iteration costs nothing in 1D. Warm-started Boys
+     only saves sweeps.
+2. **3D: fails as built.**
+   - The domains need about 10 000 aux functions per LMO in bulk water and
+     do not saturate by 128 waters.
+   - t_m = 1e-5 costs −2.8 µEh at 64 waters, growing superlinearly.
+   - The build is no faster than exact erf LinK at 64 waters under a 4 GB
+     peak.
+   - The route needs a much cheaper treatment of the μ beyond about 10 bohr
+     (Next 1–2) before it can compete in 3D. Making 1D domains smaller is
+     not enough.
+3. **Size consistency: exact** for separated fragments. It is smooth at
+   t_m = 1e-5 and kinked at 1e-4.
+
+**Not tested:**
+
+- an SCF in 3D;
+- an SCF at C40+;
+- real (non-projected) densities beyond 16 waters, which are about 10% less
+  local;
+- clusters large enough to contain a saturated D_i (about 370+ waters);
+- the 128-water local build and its error;
+- a liquid geometry (MD snapshot) instead of the lattice;
+- multi-threaded times;
+- gradients (the t_m = 1e-4 probe shows the local Fock is not exactly the
+  energy's gradient).
 
 ## Files
 
