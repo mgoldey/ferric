@@ -1,0 +1,2 @@
+water_32 [Dwater_32_svp]: nat=96 nao=768 naux=2048 nocc=160 boys 1.0s conv=True
+  exact erf link_k: 115.2s (1 thr) E_LR=-50.951888648 rss=0.16GB

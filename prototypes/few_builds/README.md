@@ -320,6 +320,7 @@ exact SCF; "exact" counts every LinK build, verification included.
 | C8 | stitch F (C6) | COSX g0 / g1 / g2 | C>V | 10 / 9 / 8 | 2 | 11 / 10 / 9 | 0.0000 |
 | C8 | stitch F (C6) | COSX g1 / g2 | L4 noverify | 6 | 1 | 6 | 0.0000 exact at final (gate passes) |
 | C20 | MINAO | COSX g1 | **L4>V** | **9** | **2** | 9 | 0.0000 |
+| C20 | stitch F (C8) | COSX g1 | **L4>V** | **6** | **2** | 6 | 0.0000 |
 
 (`log_C8_cosx_g1.txt` ran on the first wheel, whose erfc screen used the
 Coulomb pair bound. `log_C8_cosx_g1b.txt` repeats its MINAO L4>V and C>V rows
