@@ -147,9 +147,17 @@ def main(name: str):
                                               bmin[i, 2]:bmax[i, 2] + 1, i]
     print(f"  sampled ({time.perf_counter()-t0:.0f}s) rss={common.rss():.2f}GB", flush=True)
     # --- 3. per pair (i <= j, e_ij >= PAIR_CUT)
-    iu, ju = np.triu_indices(nocc)
-    keep = np.maximum(e[iu, ju], e[ju, iu]) >= PAIR_CUT
-    iu, ju = iu[keep], ju[keep]
+    # ordered pairs (i, j) for every built column j (all of them unless pairs.py sampled);
+    # weights turn sums over these into estimates over all unordered / ordered pairs
+    cols = np.nonzero(~np.isnan(e[0]))[0]
+    es = np.where(np.isnan(e.T), e, 0.5 * (e + e.T))      # symmetrize where both are built
+    jj, ii = np.meshgrid(cols, np.arange(nocc), indexing="ij")
+    jj, ii = jj.ravel(), ii.ravel()
+    keep = es[ii, jj] >= PAIR_CUT
+    iu, ju = ii[keep], jj[keep]
+    scale = nocc / len(cols)
+    w_unord = scale * np.where(iu == ju, 1.0, 0.5)
+    w_ord = np.full(len(iu), scale)
     npair = len(iu)
     nv = len(VCUTS)
     sup_lo = np.full((npair, nv, 3), np.nan)
@@ -212,7 +220,7 @@ def main(name: str):
                     vol[p, k] = m.sum() * HV**3
                     nbk[p, k] = nb[m].sum()
                     out_mass[p, k] = tot - float(rho[m].sum(dtype=np.float64)) * HV**3
-                    dE_tr[p, k] = (1.0 if i == j else 2.0) * trunc_first_order(pr, rho, m, X)
+                    dE_tr[p, k] = trunc_first_order(pr, rho, m, X)
                 else:
                     out_mass[p, k] = tot
         for k, c in enumerate(VCUTS):
@@ -224,9 +232,9 @@ def main(name: str):
                 wbk[p, k] = sum(b[2] for b in boxes)
         if p % 2000 == 0:
             print(f"  pair {p}/{npair} ({time.perf_counter()-t0:.0f}s)", flush=True)
-    np.savez(common.CACHE / f"boxes_{name}.npz", i=iu, j=ju, e_ij=e[iu, ju], s_ij=s[iu, ju],
+    np.savez(common.CACHE / f"boxes_{name}.npz", i=iu, j=ju, e_ij=es[iu, ju], w_unord=w_unord, w_ord=w_ord, cols=cols, s_ij=s[iu, ju],
              s_unif=s_unif, sup_lo=sup_lo, sup_hi=sup_hi, vol=vol, nbecke=nbk,
-             out_mass=out_mass, dE_trunc=dE_tr, edge=edge, wlo=wlo, whi=whi, wbecke=wbk, s_full=s, e_full=e,
+             out_mass=out_mass, dE_trunc=dE_tr, edge=edge, wlo=wlo, whi=whi, wbecke=wbk, s_full=s, e_full=es,
              vcuts=np.array(VCUTS), hv=HV, lattice_origin=np.zeros(3))
     print(f"{name}: {npair} pairs, {time.perf_counter()-t0:.0f}s, rss={common.rss():.2f}GB",
           flush=True)

@@ -62,41 +62,53 @@ def exact_E(name):
     return None
 
 
-def pair_stats(name, e, units):
+def pair_stats(name, e, cols, units):
+    """Per-LMO statistics from the built columns (all of them unless pairs.py sampled)."""
     nocc = e.shape[0]
+    E = e[:, cols]                       # column j = LMO j's partners
+    scale = nocc / len(cols)
+    self_ = np.zeros_like(E, dtype=bool)
+    self_[cols, np.arange(len(cols))] = True
     rows = []
+
+    def summary(cut):
+        keep = E >= cut
+        n = keep.sum(0)
+        unord = scale * float((keep & self_).sum() + 0.5 * (keep & ~self_).sum())
+        drop = -1e6 * scale * float(E[~keep].sum())
+        return keep, n, unord, drop
+
     for cut in PAIR_CUTS:
-        keep = e >= cut
-        rows.append(dict(name=name, kind="pairs", e_cut=cut, nocc=nocc,
-                         partners_mean=float(keep.sum(1).mean()),
-                         partners_max=int(keep.sum(1).max()),
-                         unordered_kept=int((np.triu(keep | keep.T)).sum()),
-                         dropped_uEh=-1e6 * float(e[~keep].sum()),
-                         dropped_uEh_per_unit=-1e6 * float(e[~keep].sum()) / units))
+        keep, n, unord, drop = summary(cut)
+        rows.append(dict(name=name, kind="pairs", e_cut=cut, nocc=nocc, columns=len(cols),
+                         partners_mean=float(n.mean()), partners_max=int(n.max()),
+                         unordered_kept=unord, dropped_uEh=drop,
+                         dropped_uEh_per_unit=drop / units))
     # cut that meets TARGET_PER_WATER: scan a fine log grid, largest cut that still meets it
-    cuts = 10.0 ** np.arange(-8, -13.01, -0.05)
-    for c in cuts:
-        drop = -1e6 * float(e[e < c].sum()) / units
-        if abs(drop) <= TARGET_PER_WATER:
-            keep = e >= c
+    for c in 10.0 ** np.arange(-8, -13.01, -0.05):
+        keep, n, unord, drop = summary(c)
+        if abs(drop / units) <= TARGET_PER_WATER:
             rows.append(dict(name=name, kind="target_cut", target_uEh_per_unit=TARGET_PER_WATER,
-                             e_cut=float(c), dropped_uEh_per_unit=drop,
-                             partners_mean=float(keep.sum(1).mean()),
-                             unordered_kept=int(np.triu(keep | keep.T).sum())))
+                             e_cut=float(c), dropped_uEh_per_unit=drop / units,
+                             partners_mean=float(n.mean()), unordered_kept=unord))
             break
     return rows
 
 
-def bound_stats(name, s, e, units):
-    b = TWO_OMEGA_SQRTPI * s**2
+def bound_stats(name, s, e, cols, units):
+    """The brainstorm's screen: e_ij <= (2ω/√π) s_ij², s_ij = ∫|φ_iφ_j| (rigorous)."""
+    E = e[:, cols]
+    b = TWO_OMEGA_SQRTPI * s[:, cols] ** 2
+    scale = e.shape[0] / len(cols)
     rows = []
     for cut in PAIR_CUTS:
         keep = b >= cut
+        pos = E > 1e-13
         rows.append(dict(name=name, kind="bound_pairs", e_cut=cut,
-                         partners_mean=float(keep.sum(1).mean()),
-                         dropped_bound_uEh=-1e6 * float(b[~keep].sum()),
-                         dropped_true_uEh=-1e6 * float(e[~keep].sum()),
-                         bound_over_true_median=float(np.median(b[e > 1e-14] / e[e > 1e-14]))))
+                         partners_mean=float(keep.sum(0).mean()),
+                         dropped_bound_uEh=-1e6 * scale * float(b[~keep].sum()),
+                         dropped_true_uEh=-1e6 * scale * float(E[~keep].sum()),
+                         bound_over_true_median=float(np.median(b[pos] / E[pos]))))
     return rows
 
 
@@ -126,45 +138,48 @@ def main(names):
         units = common.nwater_units(name)
         z = np.load(common.CACHE / f"boxes_{name}.npz")
         e = z["e_full"]
-        e = 0.5 * (e + e.T)
+        cols = z["cols"]
         s = z["s_full"]
-        out += pair_stats(name, e, units)
-        out += bound_stats(name, s, e, units)
+        out += pair_stats(name, e, cols, units)
+        out += bound_stats(name, s, e, cols, units)
         E_ex = exact_E(name)
-        meta = dict(name=name, kind="meta", nocc=e.shape[0], units=units,
-                    E_pairs=-float(e.sum()), E_exact=E_ex,
-                    dE_pairs_uEh=1e6 * (-float(e.sum()) - E_ex) if E_ex else None,
+        full = len(cols) == e.shape[0]
+        E_p = -float(e.sum()) if full else None
+        meta = dict(name=name, kind="meta", nocc=e.shape[0], columns=len(cols), units=units,
+                    E_pairs=E_p, E_exact=E_ex,
+                    dE_pairs_uEh=1e6 * (E_p - E_ex) if (E_ex and full) else None,
                     t_link_2thr=link_time(name), fft_ns_per_nlogn=rates)
         out.append(meta)
         tl = meta["t_link_2thr"]
-        ez = np.maximum(z["e_ij"], 0)
-        pair_e = np.maximum(e[z["i"], z["j"]], e[z["j"], z["i"]])
+        pair_e = z["e_ij"]
+        wu_all, wo_all = z["w_unord"], z["w_ord"]
         for cut in PAIR_CUTS:
             sel = pair_e >= cut
             for ci, c in enumerate(z["vcuts"]):
                 # value truncation: first-order energy lost (monopole+dipole estimate, boxes.py)
                 # and the rigorous bound on what remains once that term is corrected, (δ|v|δ)
                 dm = z["out_mass"][sel, ci]
-                mult = np.where(z["i"][sel] == z["j"][sel], 1.0, 2.0)
-                first = z["dE_trunc"][sel, ci]
-                second = TWO_OMEGA_SQRTPI * dm**2 * mult
+                wu, wo = wu_all[sel], wo_all[sel]
+                first = z["dE_trunc"][sel, ci] * wo
+                second = TWO_OMEGA_SQRTPI * dm**2 * wo
+                avg = lambda x: float((x * wu).sum() / wu.sum())
                 for h in HS:
                     rb = boxes(z, cut, ci, h, "rho")
                     wb = boxes(z, cut, ci, h, "W")
                     row = dict(name=name, kind="boxes", e_cut=cut, vcut=float(c), h=h,
-                               n_pairs=int(sel.sum()),
+                               n_pairs=float(wu.sum()),
                                missing_support=int((~rb["ok"][sel]).sum()),
-                               rho_side_mean=float(rb["side"][sel].mean()),
+                               rho_side_mean=avg(rb["side"][sel]),
                                rho_side_max=float(rb["side"][sel].max()),
-                               rho_pts_mean=float(rb["pts"][sel].mean()),
-                               rho_padded_mean=float(rb["padded"][sel].mean()),
-                               W_side_mean=float(wb["side"][sel].mean()),
+                               rho_pts_mean=avg(rb["pts"][sel]),
+                               rho_padded_mean=avg(rb["padded"][sel]),
+                               W_side_mean=avg(wb["side"][sel]),
                                W_side_max=float(wb["side"][sel].max()),
-                               W_pts_mean=float(wb["pts"][sel].mean()),
-                               W_padded_mean=float(wb["padded"][sel].mean()),
-                               margin_mean=float(rb["m"][sel].mean()),
-                               becke_supp_mean=float(z["nbecke"][sel, ci].mean()),
-                               becke_W_mean=float(z["wbecke"][sel, ci].mean()),
+                               W_pts_mean=avg(wb["pts"][sel]),
+                               W_padded_mean=avg(wb["padded"][sel]),
+                               margin_mean=avg(rb["m"][sel]),
+                               becke_supp_mean=avg(z["nbecke"][sel, ci]),
+                               becke_W_mean=avg(z["wbecke"][sel, ci]),
                                edge_pairs=int(z["edge"][sel, ci].sum()),
                                trunc_first_uEh_per_unit=1e6 * float(first.sum()) / units,
                                trunc_first_self_uEh_per_unit=1e6 * float(
@@ -172,14 +187,14 @@ def main(names):
                                trunc_second_bound_uEh_per_unit=1e6 * float(second.sum()) / units)
                     for kind, bx in (("rho", rb), ("W", wb)):
                         npd = bx["padded"][sel].astype(float)
-                        nlogn = float((npd * np.log2(np.maximum(npd, 2))).sum())
+                        nlogn = float((wu * npd * np.log2(np.maximum(npd, 2))).sum())
                         L3 = bx["L"][sel] ** 3
-                        spread = float((2 * L3 * z["nbecke"][sel, ci]).sum())
-                        gather = float((2 * L3 * z["wbecke"][sel, ci]).sum()) if kind == "W" \
-                            else spread
+                        spread = float((wu * 2 * L3 * z["nbecke"][sel, ci]).sum())
+                        gather = float((wu * 2 * L3 * z["wbecke"][sel, ci]).sum()) \
+                            if kind == "W" else spread
                         t_fft = {k: v * 1e-9 * nlogn for k, v in rates.items()}
                         t_col = (spread + gather) / FLOPS
-                        row[f"{kind}_sum_padded"] = float(npd.sum())
+                        row[f"{kind}_sum_padded"] = float((wu * npd).sum())
                         row[f"{kind}_sum_nlogn"] = nlogn
                         row[f"{kind}_t_fft_scipy"] = t_fft["scipy"]
                         row[f"{kind}_t_fft_ferric"] = t_fft["ferric"]
@@ -195,7 +210,7 @@ def main(names):
         if r["kind"] in ("pairs", "target_cut", "meta"):
             print(json.dumps(r))
         elif r["kind"] == "boxes" and r["h"] == 1.0:
-            print(f"{r['name']} e>={r['e_cut']:.0e} c={r['vcut']:.0e} h=1.0 pairs={r['n_pairs']} "
+            print(f"{r['name']} e>={r['e_cut']:.0e} c={r['vcut']:.0e} h=1.0 pairs={r['n_pairs']:.0f} "
                   f"rho side {r['rho_side_mean']:.1f} pts {r['rho_pts_mean']:.0f} "
                   f"pad {r['rho_padded_mean']:.0f} | W side {r['W_side_mean']:.1f} "
                   f"pts {r['W_pts_mean']:.0f} | m {r['margin_mean']:.1f} becke {r['becke_supp_mean']:.0f}"
