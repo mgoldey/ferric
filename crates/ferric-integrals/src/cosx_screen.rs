@@ -461,8 +461,12 @@ impl PairBounds {
                 "cosx_screen: pair bounds are already erfc-attenuated".into(),
             ));
         }
-        let w2 = omega * omega;
-        let att = |q: f64| (w2 * q / (w2 + q), 1.0 - (w2 / (w2 + q)).sqrt());
+        // ω²q/(ω²+q) and ω²/(ω²+q) as q/(1+r), 1/(1+r) with r = q/ω/ω, so a
+        // huge ω never squares to infinity (limits q and 1, not NaN).
+        let att = |q: f64| {
+            let r = q / omega / omega;
+            (q / (1.0 + r), 1.0 - (1.0 / (1.0 + r)).sqrt())
+        };
         for idx in 0..self.coarse.len() {
             let (lo, hi) = (
                 self.term_start[idx] as usize,

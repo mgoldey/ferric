@@ -55,8 +55,18 @@ fn water() -> (Molecule, PreparedBasis) {
     (mol, prep)
 }
 
+/// `max` that poisons on NaN (`f64::max` drops it), so a nonfinite element
+/// fails the tolerance instead of reading as zero error.
+fn nan_max(m: f64, v: f64) -> f64 {
+    if v.is_nan() {
+        f64::INFINITY
+    } else {
+        m.max(v)
+    }
+}
+
 fn max_abs_diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    (a - b).mapv(f64::abs).fold(0.0_f64, |m, &v| m.max(v))
+    (a - b).mapv(f64::abs).fold(0.0_f64, |m, &v| nan_max(m, v))
 }
 
 /// Probe points: off-atom, ON the oxygen nucleus (T = 0 in every Boys call)
@@ -116,7 +126,7 @@ fn erf_point_kernel_matches_quadrature() {
                 let quad: f64 = (0..pts.len())
                     .map(|i| chi[(mu, i)] * chi[(nu, i)] * kw[i])
                     .sum();
-                worst = worst.max((a[(q, mu, nu)] - quad).abs());
+                worst = nan_max(worst, (a[(q, mu, nu)] - quad).abs());
             }
         }
     }
@@ -137,7 +147,7 @@ fn erf_plus_erfc_is_coulomb_and_default_is_coulomb() {
     let asr = a_matrices(&prep, PointKernel::Erfc { omega: OMEGA }, &pts);
     let worst = (&ae + &asr - &ac)
         .mapv(f64::abs)
-        .fold(0.0_f64, |m, &v| m.max(v));
+        .fold(0.0_f64, |m, &v| nan_max(m, v));
     println!("max|A_erf + A_erfc - A_coul| = {worst:.3e}");
     assert!(worst < 1e-12, "erf + erfc != coulomb: {worst:.3e}");
     // erfc carries the short range: on the nucleus its block is not small,
@@ -340,7 +350,7 @@ fn erfc_pair_bound_never_underestimates() {
                 let mut mx = 0.0_f64;
                 for i in 0..kern.shell_dim(s1) {
                     for j in 0..kern.shell_dim(s2) {
-                        mx = mx.max(a[(q, o1 + i, o2 + j)].abs());
+                        mx = nan_max(mx, a[(q, o1 + i, o2 + j)].abs());
                     }
                 }
                 let fine = att.estimate(s1, s2, r);
@@ -361,7 +371,7 @@ fn erfc_pair_bound_never_underestimates() {
                 assert!(fine <= coul.estimate(s1, s2, r) * (1.0 + 1e-12));
                 assert!(coarse <= coul.coarse_estimate(s1, s2, r) * (1.0 + 1e-12));
                 if fine > 1e-12 {
-                    worst_ratio = worst_ratio.max(mx / fine);
+                    worst_ratio = nan_max(worst_ratio, mx / fine);
                 }
                 if att.coarse_estimate(s1, s2, r) < 1e-3 * coul.coarse_estimate(s1, s2, r) {
                     tighter_1e3 += 1;
@@ -409,4 +419,19 @@ fn erfc_screen_error_is_below_the_screen_bar() {
     let d = max_abs_diff(&k_scr, &k_all);
     println!("erfc screened vs unscreened: max|dK| = {d:.3e}, kept {kept} of {total}");
     assert!(d < 1e-8, "{d:.3e}");
+}
+
+#[test]
+fn composite_operator_has_no_point_kernel() {
+    use ferric_integrals::operator::{Operator, OperatorKind};
+    let op = Operator::composite(&[(2.0, OperatorKind::Coulomb, 0.0)]);
+    assert!(PointKernel::from_operator(&op).is_err());
+}
+
+#[test]
+fn huge_omega_kernel_stays_finite() {
+    let (mol, prep) = water();
+    let pts = probes(&mol);
+    let a = a_matrices(&prep, PointKernel::Erf { omega: 1e155 }, &pts);
+    assert!(a.iter().all(|v| v.is_finite()));
 }

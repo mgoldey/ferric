@@ -540,6 +540,14 @@ impl PointKernel {
     /// an error, never a silent Coulomb.
     pub fn from_operator(op: &crate::operator::Operator) -> Result<Self, FerricError> {
         use crate::operator::OperatorKind;
+        // A composite stores its components separately and keeps Coulomb as a
+        // placeholder kind, so matching `kind` would read it as unit Coulomb.
+        if op.is_composite() {
+            return Err(FerricError::General(
+                "md3c1e: no point-charge kernel for a composite operator; supported: coulomb, erf, erfc"
+                    .into(),
+            ));
+        }
         let k = match op.kind {
             OperatorKind::Coulomb => Self::Coulomb,
             OperatorKind::ErfCoulomb => Self::Erf { omega: op.omega },
@@ -571,10 +579,9 @@ impl PointKernel {
     fn t2(self, p: f64) -> Option<f64> {
         match self {
             Self::Coulomb => None,
-            Self::Erf { omega } | Self::Erfc { omega } => {
-                let w2 = omega * omega;
-                Some(w2 / (w2 + p))
-            }
+            // 1/(1 + p/ω²), divided in two steps so a huge ω never squares
+            // to infinity (the ratio tends to 1, not NaN).
+            Self::Erf { omega } | Self::Erfc { omega } => Some(1.0 / (1.0 + p / omega / omega)),
         }
     }
 }
