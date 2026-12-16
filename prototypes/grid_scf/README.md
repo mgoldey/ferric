@@ -97,3 +97,18 @@ resolution -- so the small-omega_J choice stands.
 - So the whole route for wB97X is: ONE erfc pass (CSB-screened) giving SR-J and SR-K, the
   LR K fitted (omega-family), LR J + V_ne on the grid. Every piece linear in 1D.
 - Missing in ferric: a CSB-screened J (and a fused J+K) for erfc.
+
+## ferric already has the fused SR pass (`srjk_time.py`, HF density, omega=0.3)
+
+`AoIntegrals.jk(D, operator="erfc", screening="csb")` (ferric #786) builds SR J and K in one
+pass; identical to Schwarz screening to 1e-11.
+
+| system | jk erfc, Schwarz | jk erfc, CSB (J+K) | LinK K only (csb) |
+|---|---|---|---|
+| C8 | 6.7 s | 6.4 s | 6.7 s |
+| C16 | 33.4 s | 28.5 s | 26.6 s |
+| C32 | 190.9 s | 91.4 s | 66.1 s |
+
+C16 -> C32: Schwarz x5.7 (~N^2.5), CSB J+K x3.2 (~N^1.7), LinK K x2.5 (~N^1.3). So J+K
+together cost 1.4x K alone at C32; no new builder is needed for the route, though the fused
+pass scales a little worse than LinK (it is not density-screened per quartet the way LinK is).

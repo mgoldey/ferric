@@ -1,2 +1,3 @@
 {"n": 8, "nao": 202, "t_jk_schwarz": 6.7, "t_jk_csb": 6.39, "csb_vs_schwarz_max_dJ": 5.52935475184313e-12, "max_dK": 2.5317626161304287e-13, "t_link_k_csb": 6.72}
 {"n": 16, "nao": 394, "t_jk_schwarz": 33.42, "t_jk_csb": 28.47, "csb_vs_schwarz_max_dJ": 7.113420963378303e-12, "max_dK": 5.084755458692673e-13, "t_link_k_csb": 26.58}
+{"n": 32, "nao": 778, "t_jk_schwarz": 190.85, "t_jk_csb": 91.37, "csb_vs_schwarz_max_dJ": 1.1236345187626284e-11, "max_dK": 5.16945281670976e-13, "t_link_k_csb": 66.06}
