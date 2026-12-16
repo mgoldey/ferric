@@ -750,7 +750,8 @@ impl Walk<'_> {
         scales: &mut Option<Vec<f64>>,
     ) -> Result<usize, FerricError> {
         use crate::quartet_scatter::{
-            build_d_max_shell_spin_sum, scatter_bra_pair, DensityScreen, JkMode, PairSpec,
+            build_d_max_shell_spin_sum, scatter_bra_pair, CsbScreen, DensityScreen, JkMode,
+            PairSpec,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -797,6 +798,10 @@ impl Walk<'_> {
 
         let n_groups = partition.n_groups();
         let screen = DensityScreen::SixPair(&d_max_shell);
+        // The CSB screen over `m_table`, with its ket lists (built once per
+        // build; see `CsbScreen`).
+        let csb = m_table.map(|m| CsbScreen::new(q_table, m, &screen, thresh));
+        let csb = csb.as_ref();
 
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
         // One group's bra pairs scattered into `mode`.
@@ -808,8 +813,8 @@ impl Walk<'_> {
                 }
                 pool.with(|engine| {
                     local_count += scatter_bra_pair(
-                        engine, prep, dims, offs, q_table, m_table, x_table, &screen, thresh,
-                        d_total, s1, s2, mode, true,
+                        engine, prep, dims, offs, q_table, csb, x_table, &screen, thresh, d_total,
+                        s1, s2, mode, true,
                     );
                 });
             }
@@ -891,7 +896,9 @@ impl Walk<'_> {
         sym: crate::quartet_scatter::SymScale<'_>,
         scales: &mut Option<Vec<f64>>,
     ) -> Result<usize, FerricError> {
-        use crate::quartet_scatter::{build_d_max_shell, DensityScreen, JkMode, PairSpec};
+        use crate::quartet_scatter::{
+            build_d_max_shell, CsbScreen, DensityScreen, JkMode, PairSpec,
+        };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let profile_t0 = ferric_core::timing::enabled().then(std::time::Instant::now);
@@ -964,6 +971,9 @@ impl Walk<'_> {
         let n_pairs = shell_pairs.len();
         let n_groups = partition.n_groups();
         let screen = DensityScreen::SixPair(&d_max_shell);
+        // The CSB screen over `m_table`, with its ket lists (built once per
+        // build; see `CsbScreen`).
+        let csb = m_table.map(|m| CsbScreen::new(q_table, m, &screen, self.thresh));
 
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
         let profile = profile_t0.map(|t0| BuildProfile::new(t0, n_pairs, n_groups, digest));
@@ -971,7 +981,7 @@ impl Walk<'_> {
             pool,
             prep,
             q_table,
-            m_table,
+            csb: csb.as_ref(),
             x_table,
             screen: &screen,
             thresh: self.thresh,
@@ -1069,7 +1079,7 @@ struct GroupJob<'g> {
     pool: &'g crate::engine_pool::EnginePool,
     prep: &'g PreparedBasis,
     q_table: &'g Array2<f64>,
-    m_table: Option<&'g Array2<f64>>,
+    csb: Option<&'g crate::quartet_scatter::CsbScreen<'g>>,
     x_table: Option<&'g Array2<f64>>,
     screen: &'g crate::quartet_scatter::DensityScreen<'g>,
     thresh: f64,
@@ -1100,7 +1110,7 @@ impl GroupJob<'_> {
             }
             let (q, m, x, scr, t) = (
                 self.q_table,
-                self.m_table,
+                self.csb,
                 self.x_table,
                 self.screen,
                 self.thresh,
