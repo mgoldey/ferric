@@ -1,14 +1,33 @@
-Traceback (most recent call last):
-  File "/home/user/ferric/prototypes/fewer_iters/exp.py", line 28, in <module>
-    d0, ginfo = G.make(g, s)
-                ^^^^^^^^^^^^
-  File "/home/user/ferric/prototypes/fewer_iters/guesses.py", line 47, in make
-    return fragment_guess(s, float(r), how or "F")
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/user/ferric/prototypes/fewer_iters/guesses.py", line 139, in fragment_guess
-    f, d, fat, it, mu = run_fragment(fr, sym, xyz, basis)
-                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/user/ferric/prototypes/fewer_iters/guesses.py", line 114, in run_fragment
-    mol = ferric.Molecule.from_xyz_string(f"{len(lines)}\nfrag\n" + "\n".join(lines) + "\n")
-          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-ferric.InputError: General error: inconsistent charge/multiplicity: 25 electrons with multiplicity 1 implies n_alpha = (25 + 1 - 1) / 2 = 25/2, which is not a non-negative integer no greater than the electron count. An odd electron count needs an even multiplicity (2, 4, ...) and vice versa; multiplicity - 1 (unpaired electrons) must also not exceed the electron count.
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -192.9155046319  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -285.0702410020  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -301.0906019940  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -301.0906019940  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 15/200 iters, E = -775.2569171298  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 15/200 iters, E = -681.9392263309  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -835.6014575785  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -780.2850727681  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -287.3195734461  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -287.3195734461  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -211.1099682609  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -287.3195734461  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -780.2850727681  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -301.0906019940  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -285.0702410020  CONVERGED
+SMX guess frag:2.6:D: rms(D0-Dref) 5.49e-03 max 1.2e-01 {'n_frag': 15, 'frag_atoms_mean': 12.533333333333333, 'frag_atoms_max': 17, 'frag_iters': [10, 11, 10, 10, 15, 15, 11, 10, 10, 10, 10, 10, 10, 10, 11], 'filled': 0.41500300422859343, 'frag_wall': 85.81874492800125, 'guess_wall': 85.81881891800003}
+  frag:2.6:D         X: iters  11 exact 11 cheap   0 equiv 11.00 dE +0.0023 uEh  XXXXXXXXXXX  (t_x 31.4s t_c 0.00s)
+  frag:2.6:D dc:lite+sh: iters  12 exact  2 cheap  12 equiv 6.55 dE +0.0002 uEh  cccccAmmmmmmV  (t_x 30.7s t_c 11.63s)

@@ -1,0 +1,38 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -192.9155046319  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -285.0702410020  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -301.0906019940  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -301.0906019940  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 15/200 iters, E = -775.2569171298  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 15/200 iters, E = -681.9392263309  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -835.6014575785  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -780.2850727681  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -287.3195734461  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -287.3195734461  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -211.1099682609  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -287.3195734461  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -780.2850727681  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -301.0906019940  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -285.0702410020  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 14/200 iters, E = -1174.7969353699  CONVERGED
+{"name": "SMX", "variant": "default", "iterations": 14, "energy": -1174.7969353698852, "converged": true, "wall": 69.83633429099427, "extra": {"df_guess": {"ran": false, "reason": "no four-centre J or K build and no COSX K (J/K are density-fitted)", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 2.343276}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -1174.7969353699  CONVERGED
+{"name": "SMX", "variant": "aurora", "iterations": 10, "energy": -1174.7969353699275, "converged": true, "wall": 62.64136841100117, "extra": {"df_guess": {"ran": false, "reason": "no four-centre J or K build and no COSX K (J/K are density-fitted)", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 2.34412}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[ferric] guess_basis sto-3g: secondary SCF (100 functions) converged in 14 iterations, E = -1160.8995433661; projection = fock

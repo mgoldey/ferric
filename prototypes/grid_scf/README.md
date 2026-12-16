@@ -73,3 +73,11 @@ Equal accuracy needs h ~ 0.3/omega_J, and the collocation cost per pair grows ~o
 shrink with h), while the SR work falls only ~2x from 0.3 to 1.0. So raising omega_J is a
 bad trade: keep omega_J small (0.15-0.3) and make the SHORT-RANGE half cheap. Iterations
 are identical (13) at every setting.
+
+## Multigrid does not help this split (`multigrid_count.py`, C20)
+
+Each smoothed pair times the potential has bandwidth ~ q + wr^2 with wr >= omega_J, so no
+pair can sit on a grid coarser than ~1/omega_J: every one of 14,719 pairs lands on the
+finest level at every omega_J (0.15-1.0). Points per pair on one grid: 10.9k (0.15, h=2.0),
+22.7k (0.3), 85.7k (0.6), 312k (1.0). The potential's bandwidth, not the density's, sets the
+resolution -- so the small-omega_J choice stands.

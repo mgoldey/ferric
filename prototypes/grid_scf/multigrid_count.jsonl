@@ -1,0 +1,4 @@
+{"n": 20, "omega": 0.15, "h_fine": 2.0, "pairs": 14719, "single_pts_per_pair": 10934, "multigrid_pts_per_pair": 10934, "pairs_per_level": {"0": 14719}}
+{"n": 20, "omega": 0.3, "h_fine": 1.0, "pairs": 14719, "single_pts_per_pair": 22719, "multigrid_pts_per_pair": 22719, "pairs_per_level": {"0": 14719}}
+{"n": 20, "omega": 0.6, "h_fine": 0.5, "pairs": 14719, "single_pts_per_pair": 85746, "multigrid_pts_per_pair": 85746, "pairs_per_level": {"0": 14719}}
+{"n": 20, "omega": 1.0, "h_fine": 0.3, "pairs": 14719, "single_pts_per_pair": 311702, "multigrid_pts_per_pair": 311702, "pairs_per_level": {"0": 14719}}
