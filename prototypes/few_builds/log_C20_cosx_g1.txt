@@ -1,2 +1,3 @@
 C20: nao 490, E_ref -786.6963032050 (6 iters to 1e-9, 0s); template C8
    guess      schedule iters exact cheap    dE uEh log
+   minao          L4>V     9     2     9    0.0000 CCCCCACCCV

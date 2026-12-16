@@ -1,2 +1,9 @@
 {"n": 8, "grid": "25,110,none", "npts": 71500, "pair_pts": 179890164, "prim_pts": 490411852, "pairs_per_pt": 2515.9463496503495, "cosx_wall": 44.09807936500147, "link_wall": 15.843863871999929, "quartets": 7845157}
 {"n": 20, "grid": "25,110,none", "npts": 170500, "pair_pts": 609157632, "prim_pts": 1594113024, "pairs_per_pt": 3572.772035190616, "cosx_wall": 147.97332679900137, "link_wall": 67.16427544500038, "quartets": 40032792}
+{"n": 40, "grid": "25,110,none", "npts": 335500, "pair_pts": 1323578380, "prim_pts": 3430726812, "pairs_per_pt": 3945.092041728763, "cosx_wall": 251.98265092300062}
+{"n": 8, "grid": "20,50,none", "npts": 26000, "pair_pts": 75991728, "prim_pts": 210334352, "pairs_per_pt": 2922.7587692307693, "cosx_wall": 12.599896265001007}
+{"n": 20, "grid": "20,50,none", "npts": 62000, "pair_pts": 277280480, "prim_pts": 731222304, "pairs_per_pt": 4472.265806451613, "cosx_wall": 40.69156286799989}
+{"n": 40, "grid": "20,50,none", "npts": 122000, "pair_pts": 612583392, "prim_pts": 1598380096, "pairs_per_pt": 5021.175344262295, "cosx_wall": 98.32905664400096}
+{"n": 8, "grid": "20,50,none", "npts": 26000, "pair_pts": 75991728, "prim_pts": 210334352, "pairs_per_pt": 2922.7587692307693, "cosx_wall": 12.154966854999657, "link_wall": 9.762041863999912, "quartets": 7845157}
+{"n": 20, "grid": "20,50,none", "npts": 62000, "pair_pts": 277280480, "prim_pts": 731222304, "pairs_per_pt": 4472.265806451613, "cosx_wall": 48.98613360600211, "link_wall": 53.453410373000224, "quartets": 40032792}
+{"n": 40, "grid": "20,50,none", "npts": 122000, "pair_pts": 612583392, "prim_pts": 1598380096, "pairs_per_pt": 5021.175344262295, "cosx_wall": 125.85355304100085, "link_wall": 133.6482386079988, "quartets": 94039778}

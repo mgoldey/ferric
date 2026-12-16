@@ -1,3 +1,5 @@
 water_8 proj: RHF E=-599.716119 conv=True gap=0.866 Eh 10s -> /home/user/ferric/prototypes/lr_local_k/.cache/Dwater_8_proj.npy
 water_32 proj: RHF E=-2398.821659 conv=True gap=0.785 Eh 290s -> /home/user/ferric/prototypes/lr_local_k/.cache/Dwater_32_proj.npy
 water_64 proj: RHF E=-4797.683566 conv=True gap=0.708 Eh 1358s -> /home/user/ferric/prototypes/lr_local_k/.cache/Dwater_64_proj.npy
+water_128 proj: RHF E=-9595.426839 conv=True gap=0.715 Eh 6234s -> /home/user/ferric/prototypes/lr_local_k/.cache/Dwater_128_proj.npy
+water_16 svp: RHF E=-1215.424930 conv=True gap=0.534 Eh 167s -> /home/user/ferric/prototypes/lr_local_k/.cache/Dwater_16_svp.npy

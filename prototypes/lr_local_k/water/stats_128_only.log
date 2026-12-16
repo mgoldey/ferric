@@ -1,0 +1,4 @@
+water_128 [Dwater_128_proj]: nat=384 nao=3072 naux=8192 nocc=640 boys 81.9s conv=True
+  tm=1e-06: |M| 163.6 (max 324) atoms / 1314 AO, |L| 365.6, |D| 249.2 atoms (max 384) / aux 5428 (max 8192), nbr AO 727, X 39.38 GB, triples 16.66e9, fit 100187.3 GF; core (36 LMOs) |M| 266.7 atoms / 2142 AO, |D| 354.9 atoms / 7648 aux rss=0.79GB
+  tm=1e-05: |M| 95.9 (max 206) atoms / 745 AO, |L| 331.1, |D| 171.8 atoms (max 338) / aux 3718 (max 7260), nbr AO 727, X 15.83 GB, triples 16.48e9, fit 32116.4 GF; core (36 LMOs) |M| 156.4 atoms / 1213 AO, |D| 280.6 atoms / 6066 aux rss=0.79GB
+  tm=0.0001: |M| 51.1 (max 97) atoms / 387 AO, |L| 282.0, |D| 111.4 atoms (max 230) / aux 2411 (max 4956), nbr AO 727, X 5.46 GB, triples 14.20e9, fit 8449.3 GF; core (36 LMOs) |M| 75.9 atoms / 565 AO, |D| 187.2 atoms / 4065 aux rss=0.79GB

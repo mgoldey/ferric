@@ -1,0 +1,8 @@
+water_16 [Dwater_16_svp]: nat=48 nao=384 naux=1024 nocc=80 boys 0.1s conv=True
+  exact erf link_k: 21.4s (1 thr) E_LR=-25.479822560 rss=0.11GB
+  tm=1e-06: |M| 47.3 (max 48) atoms / 378 AO, |L| 48.0, |D| 48.0 atoms (max 48) / aux 1024 (max 1024), nbr AO 321, X 0.25 GB, triples 0.12e9, fit 92.1 GF; core (21 LMOs) |M| 48.0 atoms / 384 AO, |D| 48.0 atoms / 1024 aux
+     build 15.6s [eri3 6.3 contract 0.9 fit 4.9 kloc 2.8] groups 1 recompute 1.00 dE=0.009 uEh rss=0.40GB
+  tm=1e-05: |M| 43.7 (max 48) atoms / 348 AO, |L| 48.0, |D| 47.3 atoms (max 48) / aux 1012 (max 1024), nbr AO 321, X 0.23 GB, triples 0.12e9, fit 85.3 GF; core (21 LMOs) |M| 46.8 atoms / 373 AO, |D| 48.0 atoms / 1024 aux
+     build 13.8s [eri3 5.6 contract 0.8 fit 4.3 kloc 2.5] groups 1 recompute 1.00 dE=0.006 uEh rss=0.40GB
+  tm=0.0001: |M| 31.9 (max 48) atoms / 246 AO, |L| 48.0, |D| 44.0 atoms (max 48) / aux 946 (max 1024), nbr AO 321, X 0.15 GB, triples 0.12e9, fit 61.8 GF; core (21 LMOs) |M| 39.4 atoms / 306 AO, |D| 47.1 atoms / 1007 aux
+     build 11.9s [eri3 5.5 contract 0.6 fit 3.7 kloc 1.7] groups 1 recompute 1.00 dE=-0.199 uEh rss=0.40GB
