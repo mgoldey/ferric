@@ -1,0 +1,44 @@
+# Grid electrostatics in a full SCF (omega_J split)
+
+`grid_scf.py`: closed-shell HF in def2-SVP with the electrostatics split by a free
+`omega_J` (not the functional's omega). Short range analytic (exact 4c erfc J here, V_ne^SR =
+V_ne - V_ne^LR with V_ne^LR from unit Gaussian charges of exponent omega_J^2 via eri3);
+the long-range part of the whole NEUTRAL charge (electrons + nuclei) collocated on one
+uniform grid (spacing h), one Hockney FFT, collocated back. Exchange is plain exact K:
+the electrostatics are functional-independent. Modes `exact | split | grid`; `split`
+(both halves analytic) reproduces exact to 1e-7 uEh, checking the bookkeeping.
+
+## Results (errors vs exact HF, uEh)
+
+| system | omega_J | h | error | per atom | iterations (exact) |
+|---|---|---|---|---|---|
+| C2 | 0.3 | 1.0 | 0.00017 | 2e-5 | 11 (11) |
+| C4 | 0.3 | 1.0 / 1.2 / 1.5 | 0.00045 / 1.14 / 334 | 3.2e-5 / 0.081 / 24 | 13 (13) |
+| C8 | 0.3 | 1.0 / 1.2 / 1.5 | 0.00079 / 2.25 / 709 | 3.0e-5 / 0.087 / 27 | 18 (18) |
+| C8 | 0.2 | 1.5 / 2.0 | 0.0020 / 16.5 | 8e-5 / 0.63 | 18 (18) |
+| C8 | 0.15 | 1.5 / 2.0 | 0.24 / 0.11 | 0.009 / 0.004 | 18 (18) |
+
+- Iterations are identical in every run, even where the grid is far too coarse: the grid
+  error is an energy offset, not a convergence problem.
+- Extensive: per-atom error flat C4 -> C8 at every h.
+- One knob with a clear limit: the error falls ~exp(-c/h^2) (1000x per 0.2 bohr at
+  omega_J=0.3); a smaller omega_J halves the needed resolution (h=2.0 bohr at
+  omega_J=0.15: 3,822 points for C8) at the price of a longer short range.
+- Size consistency (C4 dimer, 20 bohr apart, vs 2 x C4): h=1.0: 0.00081 vs 0.00090
+  (9e-5 uEh apart); h=1.2: 1.96 vs 2.28.
+- Egg-box (grid shifted by h/4, h/2 on C4): h=1.0: +0.00045, +0.0000068, -0.00043;
+  h=1.2: +1.14, +0.015, -1.11. At coarse h the error is mostly position-dependent
+  (egg-box), which is also what the dimer mismatch is -- so size consistency holds to the
+  egg-box amplitude, set by h.
+- Timings mean nothing yet: the SR J is exact 4c and the collocation is Python.
+
+## Short-range J by fitting (`srj_fit.py`, `srj_local.py`)
+
+- Fit in the erfc metric (def2-universal-jkfit): -26 uEh per carbon (C4 -114, C8 -212,
+  C16 -410), extensive, independent of omega_J (0.2/0.3/1.0) -- the usual RI-J error.
+- NOT local as a global fit: the erfc metric decays (6e-13 by 30-60 bohr) but its inverse
+  does not (C16: 0.007 of max at 30-60 bohr; condition number ~1e8 from the aux basis's
+  near dependence, not the kernel). Atom-block-Jacobi PCG does not converge in 300
+  iterations (C8 still -60 uEh, C16 -2300 uEh).
+- Next: a LOCAL robust fit (each pair from nearby aux functions, Dunlap's robust energy):
+  error second order, and every remaining contraction goes through the sparse erfc metric.
