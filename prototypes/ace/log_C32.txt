@@ -1,1 +1,2 @@
 C32_lrtrim: nao 778 nocc 129 stored-LR False setup 40s
+  reference E -1257.9976788288; baseline X: 9 exact builds, dE 0.0004 uEh, wall 4423s
