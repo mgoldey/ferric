@@ -81,3 +81,19 @@ pair can sit on a grid coarser than ~1/omega_J: every one of 14,719 pairs lands 
 finest level at every omega_J (0.15-1.0). Points per pair on one grid: 10.9k (0.15, h=2.0),
 22.7k (0.3), 85.7k (0.6), 312k (1.0). The potential's bandwidth, not the density's, sets the
 resolution -- so the small-omega_J choice stands.
+
+## One short-range pass for J and K (omega_J = omega_K = 0.3; `srjk_work.py`, HF density)
+
+| system | shell pairs | SR-K quartets (LinK, csb) | SR-J quartets (CSB bound x Dmax) | SR-J, Schwarz only | J/K | SR LinK K time |
+|---|---|---|---|---|---|---|
+| C8 | 4,496 | 7.8M (1,739/pair) | 14.5M (3,235/pair) | 14.6M | 1.86 | 9.2 s |
+| C16 | 11,079 | 28.9M (2,611/pair) | 53.6M (4,839/pair) | 75.9M | 1.85 | 31 s |
+| C32 | 24,231 | 71.5M (2,952/pair) | 132M (5,460/pair) | 341M | 1.85 | 101 s |
+
+- With the rigorous CSB bound, SR-J work is a constant 1.85x SR-K work and both level off
+  per pair (C16 -> C32: +13% J, +13% K): linear. With Schwarz alone (what `jk` uses), SR-J
+  grows quadratically (341M at C32, 2.6x the CSB count), because for erfc Schwarz cannot
+  see distance.
+- So the whole route for wB97X is: ONE erfc pass (CSB-screened) giving SR-J and SR-K, the
+  LR K fitted (omega-family), LR J + V_ne on the grid. Every piece linear in 1D.
+- Missing in ferric: a CSB-screened J (and a fused J+K) for erfc.

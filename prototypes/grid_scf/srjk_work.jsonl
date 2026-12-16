@@ -1,1 +1,3 @@
 {"n": 8, "nao": 202, "shell_pairs": 4496, "t_link_k_sr": 9.2, "k_quartets": 7819995, "j_quartets_csb": 14546233, "j_quartets_schwarz": 14628555, "j_over_k": 1.8601332865302345}
+{"n": 16, "nao": 394, "shell_pairs": 11079, "t_link_k_sr": 30.97, "k_quartets": 28928200, "j_quartets_csb": 53610648, "j_quartets_schwarz": 75923258, "j_over_k": 1.8532313797609252}
+{"n": 32, "nao": 778, "shell_pairs": 24231, "t_link_k_sr": 100.64, "k_quartets": 71538883, "j_quartets_csb": 132315729, "j_quartets_schwarz": 340844328, "j_over_k": 1.8495638099353606}
