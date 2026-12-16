@@ -7,3 +7,6 @@ C8: 26 atoms, 202 AOs, exact link_k 4.6s (cached run)
   C8   recipe: naux   330  dE     0.2615 uEh  per atom 0.01006  per CH2 0.03268  setup 0.4s  K 0.4s
   C8        1: naux   330  dE     0.3054 uEh  per atom 0.01174  per CH2 0.03817  setup 0.5s  K 0.3s
   C8        2: naux   692  dE     0.0053 uEh  per atom 0.00020  per CH2 0.00066  setup 1.4s  K 0.6s
+  C8        3: naux  1268  dE     0.0007 uEh  per atom 0.00003  per CH2 0.00009  setup 3.4s  K 1.2s
+C12: 38 atoms, 298 AOs, exact link_k 12.2s (cached run)
+  C12  recipe: naux   490  dE     0.3349 uEh  per atom 0.00881  per CH2 0.02791  setup 1.5s  K 1.5s
