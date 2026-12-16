@@ -42,3 +42,20 @@ the electrostatics are functional-independent. Modes `exact | split | grid`; `sp
   iterations (C8 still -60 uEh, C16 -2300 uEh).
 - Next: a LOCAL robust fit (each pair from nearby aux functions, Dunlap's robust energy):
   error second order, and every remaining contraction goes through the sparse erfc metric.
+
+## Local robust SR-J fit (`srj_robust.py`): error of the LOCAL fit relative to the global fit
+
+| r_dom (bohr) | C4 | C8 | C16 | per 3 atoms C4 / C8 / C16 | mean aux per pair (C16) |
+|---|---|---|---|---|---|
+| 0 | -189 | -418 | | | 68 (C8) |
+| 4 | -7.1 | -18.8 | -40.7 | 1.53 / 2.17 / 2.44 | 300 |
+| 6 | -0.69 | -4.7 | -11.5 | 0.15 / 0.55 / 0.69 | 862 |
+| 8 | | | -1.63 | - / - / 0.10 | 1050 |
+| 10 | -0.001 | -0.19 | | | 850 (C8) |
+
+On top of the global fit's own -8.2 uEh/atom (C16 -410). The robust form is essential
+(plain local fit: 1e3-1e5 uEh off); the Fock matrix is the exact derivative (D.J = 2E to
+1e-12). Per-atom error approaches a constant from C8 to C16 (r=4: +13%), i.e. extensive
+once domains saturate; r_dom -> infinity is the global fit. The cost problem: domains are
+large (862 aux at r=6 in a CHAIN, of 1812) and will be far larger in 3D -- the same
+domain-size wall the local LR exchange fit hit in water.
