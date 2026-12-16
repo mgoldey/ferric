@@ -607,9 +607,10 @@ pub struct CosxConfig {
     /// The two-electron kernel the exchange is built for: `Operator::coulomb()`
     /// (the default), `Operator::erf(ω)` or `Operator::erfc(ω)`. Only the
     /// point-charge potential `A^g` changes (`ferric_integrals::md3c1e`,
-    /// "Range-separated kernels"); `X`, the masks, the screen (the Coulomb
-    /// pair bound stays valid since `0 <= erf/r, erfc/r <= 1/r`) and the
-    /// overlap fit (geometry-only) are operator-independent. md3c1e backend
+    /// "Range-separated kernels"); `X`, the masks and the overlap fit
+    /// (geometry-only) are operator-independent. The screen keeps the
+    /// Coulomb pair bound for erf (valid: `0 <= erf/r <= 1/r`) and uses the
+    /// erfc-attenuated one for erfc (`PairBounds::attenuate_erfc`). md3c1e backend
     /// and f64 only: an attenuated operator with `CosxBackend::CosxA` or
     /// `fp64_multiplier > 0` is refused. The SCF drivers and the COSX
     /// gradient still refuse anything but Coulomb.
@@ -1130,6 +1131,12 @@ impl<'a> CosxK<'a> {
             Some(_) if rotated => Some(PairBounds::build_renormalized(kprep)?),
             Some(_) => Some(PairBounds::build(kprep)?),
             None => None,
+        };
+        // The short-range kernel decays as a Gaussian beyond ~1/ω: bound it
+        // so (the Coulomb 1/R bound is valid but keeps pairs erfc kills).
+        let bounds = match (bounds, point_kernel) {
+            (Some(b), PointKernel::Erfc { omega }) => Some(b.attenuate_erfc(omega)?),
+            (b, _) => b,
         };
         let s_ao = cfg
             .overlap_fit

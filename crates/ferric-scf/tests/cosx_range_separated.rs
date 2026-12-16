@@ -245,9 +245,11 @@ fn range_separated_cosx_converges_to_exact_k() {
     }
 }
 
-/// `K_erf + K_erfc = K_coulomb` on one grid (screen and fit are
-/// operator-independent, and K is linear in the kernel), with the default
-/// screened, sparse, fitted builder.
+/// `K_erf + K_erfc = K_coulomb` on one grid with the default screened,
+/// sparse, fitted builder. The fit is operator-independent and K is linear in
+/// the kernel; erf and Coulomb share the Coulomb pair bound but erfc screens
+/// with the attenuated one, so the identity holds to the screen's precision
+/// (3.3e-11 measured), not to round-off (9e-16 before erfc had its own bound).
 #[test]
 fn k_erf_plus_k_erfc_is_k_coulomb() {
     let s = converged_density();
@@ -257,7 +259,7 @@ fn k_erf_plus_k_erfc_is_k_coulomb() {
     let ks = cosx_k(&s, Operator::erfc(OMEGA), g, true);
     let worst = max_abs_diff(&(&ke + &ks), &kc);
     println!("max|K_erf + K_erfc - K_coul| = {worst:.3e}");
-    assert!(worst < 1e-10, "{worst:.3e}");
+    assert!(worst < 1e-9, "{worst:.3e}");
 }
 
 #[test]
@@ -299,4 +301,112 @@ fn refusals() {
         .map(|_| ())
         .unwrap_err();
     assert!(e.to_string().contains("Coulomb operator only"), "{e}");
+}
+
+/// The erfc-attenuated pair bound (`PairBounds::attenuate_erfc`): over every
+/// shell pair and probe point (molecular grid points plus a line out to 30
+/// Bohr), `max|A_erfc block| <= estimate <= coarse <= sphere(r, 0)`, the
+/// attenuated bound never exceeds the Coulomb one, and far away it is orders
+/// tighter (that is what it is for).
+#[test]
+fn erfc_pair_bound_never_underestimates() {
+    use ferric_integrals::cosx_screen::PairBounds;
+    let (mol, prep) = water();
+    let g = AtomicGridConfig {
+        n_radial: 12,
+        n_angular: 26,
+        ..Default::default()
+    };
+    let mut pts: Vec<[f64; 3]> = build_atomic_grid_pruned(&mol, &g, None)
+        .expect("grid")
+        .iter()
+        .map(|p| p.xyz)
+        .collect();
+    pts.extend((0..60).map(|i| [0.13 + 0.5 * i as f64, -0.07, 0.21 + 0.1 * i as f64]));
+    let a = a_matrices(&prep, PointKernel::Erfc { omega: OMEGA }, &pts);
+    let coul = PairBounds::build(&prep).unwrap();
+    let att = PairBounds::build(&prep)
+        .unwrap()
+        .attenuate_erfc(OMEGA)
+        .unwrap();
+    assert_eq!(att.erfc_omega(), Some(OMEGA));
+    let kern = Md3c1e::new(&prep).unwrap();
+    let nsh = kern.nshells();
+    let (mut worst_ratio, mut tighter_1e3) = (0.0_f64, 0usize);
+    for (q, r) in pts.iter().enumerate() {
+        for s1 in 0..nsh {
+            for s2 in 0..=s1 {
+                let (o1, o2) = (kern.shell_offset(s1), kern.shell_offset(s2));
+                let mut mx = 0.0_f64;
+                for i in 0..kern.shell_dim(s1) {
+                    for j in 0..kern.shell_dim(s2) {
+                        mx = mx.max(a[(q, o1 + i, o2 + j)].abs());
+                    }
+                }
+                let fine = att.estimate(s1, s2, r);
+                let coarse = att.coarse_estimate(s1, s2, r);
+                let sphere = att.coarse_estimate_sphere(s1, s2, r, 0.0);
+                // 1e-14: the erfc block is F_n - t^{2n+1} F_n, so far away its
+                // computed value carries ~1e-16 of the Coulomb block as noise
+                // (seen: |A| 1.0e-17 against a bound of 7.3e-18).
+                assert!(
+                    mx <= fine + 1e-14,
+                    "pair ({s1},{s2}) point {q}: |A| {mx:.3e} > bound {fine:.3e}"
+                );
+                assert!(
+                    fine <= coarse * (1.0 + 1e-12),
+                    "fine {fine:.3e} > coarse {coarse:.3e}"
+                );
+                assert!(coarse <= sphere * (1.0 + 1e-12));
+                assert!(fine <= coul.estimate(s1, s2, r) * (1.0 + 1e-12));
+                assert!(coarse <= coul.coarse_estimate(s1, s2, r) * (1.0 + 1e-12));
+                if fine > 1e-12 {
+                    worst_ratio = worst_ratio.max(mx / fine);
+                }
+                if att.coarse_estimate(s1, s2, r) < 1e-3 * coul.coarse_estimate(s1, s2, r) {
+                    tighter_1e3 += 1;
+                }
+            }
+        }
+    }
+    println!("erfc bound: max |A|/bound (bound > 1e-12) {worst_ratio:.3}, coarse >1e3x tighter on {tighter_1e3} (pair, point)s");
+    assert!(tighter_1e3 > 0);
+    assert!(PairBounds::build(&prep)
+        .unwrap()
+        .attenuate_erfc(0.0)
+        .is_err());
+    assert!(
+        att.attenuate_erfc(OMEGA).is_err(),
+        "double attenuation must be refused"
+    );
+}
+
+/// The default (screened, t = 1e-7) erfc COSX K against the unscreened one
+/// on the same grid: the attenuated screen drops only what it may.
+#[test]
+fn erfc_screen_error_is_below_the_screen_bar() {
+    let s = converged_density();
+    let ctx = ParallelContext::default();
+    let n = s.prep.nbasis();
+    let build = |screen: Option<f64>| {
+        let cfg = CosxConfig {
+            grid: flat(50, 194),
+            operator: Operator::erfc(OMEGA),
+            screen_thresh: screen,
+            ..CosxConfig::flat_reference()
+        };
+        let mut kb = CosxK::new(&ctx, &s.mol, &s.prep, cfg, usize::MAX).unwrap();
+        let mut k = Array2::zeros((n, n));
+        kb.build(&s.d, &mut k).unwrap();
+        (
+            k,
+            kb.last_timings().pairs_kept,
+            kb.last_timings().pairs_total,
+        )
+    };
+    let (k_scr, kept, total) = build(Some(ferric_scf::cosx_k::COSX_DEFAULT_SCREEN_THRESH));
+    let (k_all, _, _) = build(None);
+    let d = max_abs_diff(&k_scr, &k_all);
+    println!("erfc screened vs unscreened: max|dK| = {d:.3e}, kept {kept} of {total}");
+    assert!(d < 1e-8, "{d:.3e}");
 }

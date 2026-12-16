@@ -66,6 +66,22 @@
 //! `1/R^2`, but are bounded here as `1/R`. Tightness is REPORTED by the anchor
 //! (`true/bound` distribution), not assumed.
 //!
+//! # Short-range (erfc) attenuation
+//!
+//! [`PairBounds::attenuate_erfc`] tightens the bound for the kernel
+//! `erfc(ω|r - C|)/|r - C|` (range-separated COSX). With `T = q R²` and
+//! `t = ω/√(ω² + q)` the Gaussian integral becomes
+//! `(2π/q) ∫_t^1 e^{-T u²} du <= (2π/q) (1 - t) e^{-t² T}` (the integrand
+//! falls with `u`), so each term of the sum above (`q = p` for `k = 0`,
+//! `q = p/2` for `k >= 1`) is ALSO bounded by `β (1 - t) e^{-a R²}`,
+//! `a = ω² q/(ω² + q)`, and the attenuated term is the `min` of the two. For
+//! the coarse bound every product centre has `R >= R_c` and `a >= a_min`, so
+//! `coarse <= min(coulomb coarse, Σ β (1 - t) e^{-a_min R_c²})`. Without the
+//! call (Coulomb, and the erf kernel, which is not short-range) every bound is
+//! the Coulomb one bit for bit. The Coulomb `1/R` bound is valid for erfc but
+//! keeps every pair the density screen does not drop at any range; at C20
+//! (def2-SVP) it kept 1.8x the pairs per point it kept at C8.
+//!
 //! # Cost
 //!
 //! [`PairBounds::estimate`](crate::cosx_screen::PairBounds::estimate) costs one `sqrt`, one division and ~6 flops per
@@ -135,6 +151,44 @@ struct PrimTerm {
     g0: f64,
     /// `½ sqrt(2π/p)`: `F_0^+(p R^2 / 2) = min(1, g1 / R)`.
     g1: f64,
+    /// erfc attenuation of the `k = 0` term: `beta0 * c0 * exp(-a0 R^2)` also
+    /// bounds it (module doc, "Short-range (erfc) attenuation"); `a0 = 0`,
+    /// `c0 = 1` until [`PairBounds::attenuate_erfc`].
+    a0: f64,
+    /// `1 - t` of the `k = 0` term.
+    c0: f64,
+    /// As `a0`, for the `k >= 1` terms (exponent `p / 2`).
+    a1: f64,
+    /// `1 - t` of the `k >= 1` terms.
+    c1: f64,
+}
+
+impl PrimTerm {
+    /// The Coulomb term at distance `d` (`F_0^+` form).
+    #[inline]
+    fn coulomb(&self, d: f64) -> f64 {
+        if d <= self.g0 {
+            // Both F_0^+ factors saturate at 1 (g1 > g0).
+            self.beta0 + self.beta1
+        } else {
+            let inv = 1.0 / d;
+            self.beta0 * (self.g0 * inv) + self.beta1 * (self.g1 * inv).min(1.0)
+        }
+    }
+
+    /// The erfc-attenuated term: per component the min of the Coulomb factor
+    /// and `(1 - t) exp(-a d^2)`.
+    #[inline]
+    fn erfc(&self, d: f64) -> f64 {
+        let d2 = d * d;
+        let (f0, f1) = if d <= self.g0 {
+            (1.0, 1.0)
+        } else {
+            (self.g0 / d, (self.g1 / d).min(1.0))
+        };
+        self.beta0 * f0.min(self.c0 * (-self.a0 * d2).exp())
+            + self.beta1 * f1.min(self.c1 * (-self.a1 * d2).exp())
+    }
 }
 
 /// Per-shell-pair screening data, precomputed once per geometry.
@@ -150,6 +204,9 @@ pub struct PairBounds {
     terms: Vec<PrimTerm>,
     /// Per pair, the single-sqrt coarse bound's data (see [`PairBounds::coarse_estimate`]).
     coarse: Vec<Coarse>,
+    /// `Some(ω)` after [`PairBounds::attenuate_erfc`]: every estimate is the
+    /// erfc-attenuated one.
+    erfc_omega: Option<f64>,
 }
 
 /// Per-shell-pair data for the coarse (one-sqrt) bound: every product centre
@@ -164,6 +221,28 @@ struct Coarse {
     total: f64,
     /// `Σ (beta0 g0 + beta1 g1)`: the far-field numerator, `estimate <= sum_bg / R_c`.
     sum_bg: f64,
+    /// erfc only: `Σ (beta0 c0 + beta1 c1)` (slack included), the attenuated
+    /// bound's value at `R_c = 0`.
+    sum_c: f64,
+    /// erfc only: the smallest attenuation exponent over the pair's terms.
+    a_min: f64,
+}
+
+impl Coarse {
+    /// The coarse bound at `R_c` (`<= 0`: the region reaches the pair).
+    #[inline]
+    fn at(&self, rc: f64, erfc: bool) -> f64 {
+        let coul = if rc <= 0.0 {
+            self.total
+        } else {
+            self.total.min(self.sum_bg / rc)
+        };
+        if !erfc {
+            return coul;
+        }
+        let r = rc.max(0.0);
+        coul.min(self.sum_c * (-self.a_min * r * r).exp())
+    }
 }
 
 #[inline]
@@ -326,6 +405,10 @@ impl PairBounds {
                             beta1: beta1 * ROUNDING_SLACK,
                             g0,
                             g1,
+                            a0: 0.0,
+                            c0: 1.0,
+                            a1: 0.0,
+                            c1: 1.0,
                         });
                     }
                 }
@@ -346,6 +429,8 @@ impl PairBounds {
                     half: 0.5 * ab,
                     total: tot * ROUNDING_SLACK * COARSE_SLACK,
                     sum_bg: sum_bg * ROUNDING_SLACK * COARSE_SLACK,
+                    sum_c: tot * ROUNDING_SLACK * COARSE_SLACK,
+                    a_min: 0.0,
                 });
             }
         }
@@ -355,7 +440,55 @@ impl PairBounds {
             term_start,
             terms,
             coarse,
+            erfc_omega: None,
         })
+    }
+
+    /// Bound the short-range kernel `erfc(ω|r - C|)/|r - C|` instead of
+    /// `1/|r - C|` (module doc, "Short-range (erfc) attenuation"): every
+    /// estimate becomes the min of the Coulomb one and the Gaussian-decaying
+    /// one, so it still never underestimates the erfc block and never exceeds
+    /// the Coulomb bound. Errors on a non-finite or non-positive ω, or when
+    /// already attenuated.
+    pub fn attenuate_erfc(mut self, omega: f64) -> Result<Self, FerricError> {
+        if !(omega.is_finite() && omega > 0.0) {
+            return Err(FerricError::General(format!(
+                "cosx_screen: erfc attenuation needs a finite omega > 0 (got {omega})"
+            )));
+        }
+        if self.erfc_omega.is_some() {
+            return Err(FerricError::General(
+                "cosx_screen: pair bounds are already erfc-attenuated".into(),
+            ));
+        }
+        let w2 = omega * omega;
+        let att = |q: f64| (w2 * q / (w2 + q), 1.0 - (w2 / (w2 + q)).sqrt());
+        for idx in 0..self.coarse.len() {
+            let (lo, hi) = (
+                self.term_start[idx] as usize,
+                self.term_start[idx + 1] as usize,
+            );
+            let mut sum_c = 0.0_f64;
+            let mut a_min = f64::INFINITY;
+            for t in &mut self.terms[lo..hi] {
+                // g0 = ½ sqrt(π/p)
+                let p = std::f64::consts::PI / (4.0 * t.g0 * t.g0);
+                (t.a0, t.c0) = att(p);
+                (t.a1, t.c1) = att(0.5 * p);
+                sum_c += t.beta0 * t.c0 + t.beta1 * t.c1;
+                a_min = a_min.min(t.a1);
+            }
+            let c = &mut self.coarse[idx];
+            c.sum_c = sum_c * COARSE_SLACK;
+            c.a_min = if a_min.is_finite() { a_min } else { 0.0 };
+        }
+        self.erfc_omega = Some(omega);
+        Ok(self)
+    }
+
+    /// `Some(ω)` when the bounds are erfc-attenuated ([`PairBounds::attenuate_erfc`]).
+    pub fn erfc_omega(&self) -> Option<f64> {
+        self.erfc_omega
     }
 
     /// Number of shells this was built for.
@@ -373,7 +506,7 @@ impl PairBounds {
     #[inline]
     pub fn max_estimate(&self, s1: usize, s2: usize) -> f64 {
         let (s1, s2) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
-        self.coarse[tri(s1, s2)].total
+        self.coarse[tri(s1, s2)].at(0.0, self.erfc_omega.is_some())
     }
 
     /// One-sqrt upper bound on [`PairBounds::estimate`]`(s1, s2, r)`:
@@ -390,11 +523,7 @@ impl PairBounds {
         let dy = r[1] - c.mid[1];
         let dz = r[2] - c.mid[2];
         let rc = (dx * dx + dy * dy + dz * dz).sqrt() - c.half;
-        if rc <= 0.0 {
-            c.total
-        } else {
-            c.total.min(c.sum_bg / rc)
-        }
+        c.at(rc, self.erfc_omega.is_some())
     }
 
     /// Upper bound on [`PairBounds::estimate`]`(s1, s2, r)` for EVERY `r`
@@ -416,11 +545,7 @@ impl PairBounds {
         let dy = centre[1] - c.mid[1];
         let dz = centre[2] - c.mid[2];
         let rc = (dx * dx + dy * dy + dz * dz).sqrt() - radius - c.half;
-        if rc <= 0.0 {
-            c.total
-        } else {
-            c.total.min(c.sum_bg / rc)
-        }
+        c.at(rc, self.erfc_omega.is_some())
     }
 
     /// Upper bound on [`PairBounds::estimate`]`(s1, s2, r)` for EVERY `r` in
@@ -470,11 +595,7 @@ impl PairBounds {
         let dy = (c.mid[1] - hi[1]).max(lo[1] - c.mid[1]).max(0.0);
         let dz = (c.mid[2] - hi[2]).max(lo[2] - c.mid[2]).max(0.0);
         let rc = (dx * dx + dy * dy + dz * dz).sqrt() - c.half;
-        if rc <= 0.0 {
-            c.total
-        } else {
-            c.total.min(c.sum_bg / rc)
-        }
+        c.at(rc, self.erfc_omega.is_some())
     }
 
     /// DIAGNOSTIC twin of [`PairBounds::coarse_estimate_box`] with the pair
@@ -498,11 +619,7 @@ impl PairBounds {
         let dy = (c.mid[1] - hi[1]).max(lo[1] - c.mid[1]).max(0.0);
         let dz = (c.mid[2] - hi[2]).max(lo[2] - c.mid[2]).max(0.0);
         let rc = (dx * dx + dy * dy + dz * dz).sqrt();
-        if rc <= 0.0 {
-            c.total
-        } else {
-            c.total.min(c.sum_bg / rc)
-        }
+        c.at(rc, self.erfc_omega.is_some())
     }
 
     /// `estimate(s1, s2, r) >= threshold`, evaluated cheaply: an O(1)
@@ -514,25 +631,21 @@ impl PairBounds {
     pub fn exceeds(&self, s1: usize, s2: usize, r: &[f64; 3], threshold: f64) -> bool {
         let (s1, s2) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
         let idx = tri(s1, s2);
-        if self.coarse[idx].total < threshold || self.coarse_estimate(s1, s2, r) < threshold {
+        if self.max_estimate(s1, s2) < threshold || self.coarse_estimate(s1, s2, r) < threshold {
             return false;
         }
         let (lo, hi) = (
             self.term_start[idx] as usize,
             self.term_start[idx + 1] as usize,
         );
+        let erfc = self.erfc_omega.is_some();
         let mut acc = 0.0_f64;
         for t in &self.terms[lo..hi] {
             let dx = r[0] - t.cen[0];
             let dy = r[1] - t.cen[1];
             let dz = r[2] - t.cen[2];
             let d = (dx * dx + dy * dy + dz * dz).sqrt();
-            acc += if d <= t.g0 {
-                t.beta0 + t.beta1
-            } else {
-                let inv = 1.0 / d;
-                t.beta0 * (t.g0 * inv) + t.beta1 * (t.g1 * inv).min(1.0)
-            };
+            acc += if erfc { t.erfc(d) } else { t.coulomb(d) };
             if acc >= threshold {
                 return true;
             }
@@ -549,19 +662,14 @@ impl PairBounds {
             self.term_start[idx] as usize,
             self.term_start[idx + 1] as usize,
         );
+        let erfc = self.erfc_omega.is_some();
         let mut acc = 0.0_f64;
         for t in &self.terms[lo..hi] {
             let dx = r[0] - t.cen[0];
             let dy = r[1] - t.cen[1];
             let dz = r[2] - t.cen[2];
             let d = (dx * dx + dy * dy + dz * dz).sqrt();
-            if d <= t.g0 {
-                // Both F_0^+ factors saturate at 1 (g1 > g0).
-                acc += t.beta0 + t.beta1;
-            } else {
-                let inv = 1.0 / d;
-                acc += t.beta0 * (t.g0 * inv) + t.beta1 * (t.g1 * inv).min(1.0);
-            }
+            acc += if erfc { t.erfc(d) } else { t.coulomb(d) };
         }
         acc
     }

@@ -21,7 +21,9 @@ the files only.
   `erfc(ωr)/r` (spelled as `link_k`'s), still with no RI tensor. The md3c1e
   point-charge integrals take the kernel (`ferric_integrals::md3c1e::
   PointKernel`, a Boys-argument scaling); `ferric_scf::cosx_k::CosxConfig::
-  operator` carries it in Rust. The overlap fit and the screen are unchanged.
+  operator` carries it in Rust. The overlap fit is unchanged; for erfc the
+  pair screen uses an erfc-attenuated bound (`ferric_integrals::cosx_screen::
+  PairBounds::attenuate_erfc`), so pairs beyond the short range are dropped.
   The SCF drivers and the COSX gradient still accept Coulomb only. The default
   (Coulomb) path is unchanged.
 - **Custom fitting bases.** Every Python `df_j_aux` / `df_k_aux` keyword
