@@ -1,1 +1,4 @@
 sulfa: nao 297 nocc 66 stored-LR False setup 9s
+  reference E -1174.7970933088; baseline X: 12 exact builds, dE 0.0012 uEh, wall 682s
+  ace:sr:k3:reset        outer  8 exactSR  8 LR  22 fock  22 inner [3, 3, 3, 3, 3, 3, 3] dE 0.00018 uEh  wall 515s t_ace 0.01s maxrss 1.15 GB
+  ace:sr:tol1e-6:reset   outer  7 exactSR  7 LR  43 fock  43 inner [12, 9, 8, 6, 4, 3] dE 0.00047 uEh  wall 921s t_ace 0.01s maxrss 1.15 GB

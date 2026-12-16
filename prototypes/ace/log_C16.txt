@@ -1,1 +1,3 @@
 C16: nao 394 nocc 65 stored-LR False setup 16s
+  reference E -629.5958446860; baseline X: 9 exact builds, dE 0.0003 uEh, wall 809s
+  ace:sr:k3:reset        outer  5 exactSR  5 LR  13 fock  13 inner [3, 3, 3, 3] dE 0.00251 uEh  wall 582s t_ace 0.01s maxrss 1.55 GB

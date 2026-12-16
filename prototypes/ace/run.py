@@ -92,6 +92,7 @@ def main():
     ap.add_argument("--lr-trim", action="store_true")
     ap.add_argument("--configs", nargs="*", default=[])
     ap.add_argument("-v", action="store_true")
+    ap.add_argument("--guess", default="minao", help="minao | stitchF:N (few_builds' C<N> Fock)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     t = time.perf_counter()
@@ -101,19 +102,31 @@ def main():
     print(f"{tag}: nao {sys.nao} nocc {sys.nocc} stored-LR {sys.stored} "
           f"setup {time.perf_counter()-t:.0f}s", flush=True)
     d_ref, e_ref, base = reference(sys, tag, d0, a.v)
+    if a.guess.startswith("stitchF"):
+        from fb import System
+        from stitch import stitch
+
+        nt = int(a.guess.split(":")[1])
+        z = np.load(f"/home/user/ferric/prototypes/few_builds/.cache/C{nt}.npz")
+        tsys = System(nt)
+        ft, _ = stitch(tsys.ints, z["f"], sys.ints, tsys.mol, sys.mol)
+        d0 = sys.aufbau_c(ft)[0]
+        del tsys
+        print(f"  guess stitchF from C{nt}", flush=True)
     print(f"  reference E {e_ref:.10f}; baseline X: {base['iters']} exact builds, "
           f"dE {(base['energy']-e_ref)*1e6:.4f} uEh, wall {base['wall']:.0f}s", flush=True)
     out = HERE / (a.out or f"results_{tag}.json")
     rows = json.loads(out.read_text()) if out.exists() else []
     if not any(r.get("config") == "X" for r in rows):
-        rows.append(dict(system=tag, nao=sys.nao, nocc=sys.nocc, config="X",
+        rows.append(dict(system=tag, nao=sys.nao, nocc=sys.nocc, config="X", guess="minao",
                          exact_sr=base["iters"], lr_builds=base["iters"], fock=base["iters"],
                          de_uEh=(base["energy"] - e_ref) * 1e6, wall=base["wall"],
                          t_exact=base["t_exact"], t_lr=base["t_lr"], t_j=base["t_j"],
                          t_xc=base["t_xc"], e_ref=e_ref))
     for cfg in a.configs:
-        r = ace.ace_scf(sys, d0, verbose=a.v, **parse(cfg))
-        row = dict(system=tag, nao=sys.nao, nocc=sys.nocc, config=cfg,
+        r = ace.ace_scf(sys, d0, verbose=a.v, **parse(cfg.split("@")[0]))
+        cfg = cfg if a.guess == "minao" else f"{cfg}@{a.guess}"
+        row = dict(system=tag, nao=sys.nao, nocc=sys.nocc, config=cfg, guess=a.guess,
                    **{k: v for k, v in r.items() if k not in ("d", "energy")},
                    de_uEh=(r["energy"] - e_ref) * 1e6,
                    rms_vs_ref=float(np.sqrt(np.mean((r["d"] - d_ref) ** 2))))

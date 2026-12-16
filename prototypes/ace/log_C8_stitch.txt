@@ -1,0 +1,5 @@
+C8: nao 202 nocc 33 stored-LR True setup 4s
+  guess stitchF from C6
+  reference E -315.3949212553; baseline X: 9 exact builds, dE 0.0002 uEh, wall 72s
+  ace:sr:k3:reset@stitchF:6 outer  4 exactSR  4 LR  10 fock  10 inner [3, 3, 3] dE 0.00001 uEh  wall 45s t_ace 0.00s maxrss 1.17 GB
+  ace:sr:tol1e-6:reset@stitchF:6 outer  4 exactSR  4 LR  13 fock  13 inner [6, 4, 2] dE 0.00001 uEh  wall 53s t_ace 0.00s maxrss 1.17 GB

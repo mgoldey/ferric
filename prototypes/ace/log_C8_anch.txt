@@ -1,0 +1,5 @@
+C8: nao 202 nocc 33 stored-LR True setup 4s
+  reference E -315.3949212553; baseline X: 9 exact builds, dE 0.0002 uEh, wall 72s
+  anchfit:sr:k3:reset    outer  4 exactSR  4 LR  10 fock  10 inner [3, 3, 3] dE 0.00004 uEh  wall 52s t_ace 4.29s maxrss 1.20 GB
+  anchfit:sr:tol1e-6:reset outer  3 exactSR  3 LR  12 fock  12 inner [9, 2] dE 0.00001 uEh  wall 47s t_ace 1.64s maxrss 1.20 GB
+  acefit:sr:tol1e-6:reset outer  3 exactSR  3 LR  12 fock  12 inner [9, 2] dE 0.00001 uEh  wall 47s t_ace 1.80s maxrss 1.20 GB

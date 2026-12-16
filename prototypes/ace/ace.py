@@ -115,6 +115,8 @@ def compress(k, c, s, mode="ace"):
     if mode == "occri":
         sc = s @ c
         return w @ sc.T + sc @ w.T - sc @ m @ sc.T
+    if mode == "ace_indef":  # K - K_fit is indefinite: W M^-1 W^T via a solve, no Cholesky
+        return w @ np.linalg.solve(m, w.T)
     lo = np.linalg.cholesky(m)
     xi = solve_triangular(lo, w.T, lower=True).T  # W L^{-T}
     return xi @ xi.T
@@ -155,7 +157,12 @@ def ace_scf(sys: Sys, d0, *, mode="ace", which="sr", inner=None, inner_tol=None,
             break
         # ---- compress ----------------------------------------------------
         t = time.perf_counter()
-        if which == "sr":
+        if mode in ("anchfit", "acefit"):  # dual level: K_x(D_n) - K_fit(D_n) [+ACE] + K_fit(D)
+            kf_n = sys.k_sr_fit(d)
+            base = k_sr - kf_n
+            a_sr = base if mode == "anchfit" else compress(base, c, sys.s, "ace_indef")
+            a_lr = a_tot = None
+        elif which == "sr":
             a_sr, a_lr, a_tot = compress(k_sr, c, sys.s, mode), None, None
         elif which == "lr":
             a_sr, a_lr, a_tot = None, compress(k_lr, c, sys.s, mode), None
@@ -196,7 +203,9 @@ def ace_scf(sys: Sys, d0, *, mode="ace", which="sr", inner=None, inner_tol=None,
                     d, c = d_new, c_new
                     break
             d, c = d_new, c_new
-            if which == "sr":
+            if mode in ("anchfit", "acefit"):
+                ff, e = sys.fock_parts(d, a_sr + sys.k_sr_fit(d))
+            elif which == "sr":
                 ff, e = sys.fock_parts(d, a_sr)
             elif which == "lr":
                 ff, e = sys.fock_parts(d, sys.k_sr_exact(d), a_lr)
