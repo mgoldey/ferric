@@ -73,7 +73,8 @@ def reference(sys, tag, d0, verbose):
 
 def parse(cfg: str) -> dict:
     p = cfg.split(":")
-    kw = dict(mode=p[0], which=p[1], keep_diis="reset" not in p[3:])
+    kw = dict(mode=p[0], which=p[1], keep_diis="reset" not in p[3:] and "odiis" not in p[3:],
+              odiis="odiis" in p[3:])
     inn = p[2]
     if inn.startswith("k"):
         kw["inner"] = int(inn[1:])

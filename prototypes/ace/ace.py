@@ -121,7 +121,7 @@ def compress(k, c, s, mode="ace"):
 
 
 def ace_scf(sys: Sys, d0, *, mode="ace", which="sr", inner=None, inner_tol=None,
-            adaptive=None, keep_diis=True, max_outer=40, max_inner=40, verbose=False):
+            adaptive=None, keep_diis=True, odiis=False, max_outer=40, max_inner=40, verbose=False):
     """which: 'sr' (compress K_sr; K_lr fitted every Fock), 'joint' (one compression
     of c_sr K_sr + c_lr K_lr), 'both' (separate compressions), 'lr' (compress K_lr,
     exact K_sr every Fock -- no SR saving).
@@ -133,7 +133,7 @@ def ace_scf(sys: Sys, d0, *, mode="ace", which="sr", inner=None, inner_tol=None,
     t0 = time.perf_counter()
     d = d0.copy()
     c = sys.natural_c(d)
-    diis = Diis()
+    diis, odiis_ = Diis(), Diis()
     log, outer_rms, inner_counts = [], [], []
     e_x = None
     for outer in range(1, max_outer + 1):
@@ -167,6 +167,10 @@ def ace_scf(sys: Sys, d0, *, mode="ace", which="sr", inner=None, inner_tol=None,
         sys.stats["t_ace"] += time.perf_counter() - t
         if not keep_diis:
             diis.reset()
+        x_err = sys.x.T @ (f @ d @ sys.s - sys.s @ d @ f) @ sys.x
+        if odiis:  # outer DIIS over exact Fock matrices only; inner DIIS starts fresh
+            f_start = odiis_(f, x_err)
+            diis.reset()
         # ---- inner loop: first step from the exact Fock --------------------
         e_old = e_x
         ff = f
@@ -176,7 +180,11 @@ def ace_scf(sys: Sys, d0, *, mode="ace", which="sr", inner=None, inner_tol=None,
         n_in = 0
         while True:
             err = sys.x.T @ (ff @ d @ sys.s - sys.s @ d @ ff) @ sys.x
-            d_new, c_new = sys.aufbau_c(diis(ff, err))
+            if odiis and n_in == 0:
+                diis(ff, err)  # seed the inner subspace with the exact Fock
+                d_new, c_new = sys.aufbau_c(f_start)
+            else:
+                d_new, c_new = sys.aufbau_c(diis(ff, err))
             n_in += 1
             if inner is not None and n_in >= inner:
                 d, c = d_new, c_new

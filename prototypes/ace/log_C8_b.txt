@@ -6,3 +6,4 @@ C8: nao 202 nocc 33 stored-LR True setup 6s
   occri:sr:k4            outer 13 exactSR 13 LR  49 fock  49 inner [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4] dE 0.00011 uEh  wall 218s t_ace 0.01s
   occri:sr:tol1e-6       outer 20 exactSR 20 LR  53 fock  53 inner [9, 1, 1, 1, 1, 1, 1, 1, 6, 1, 1, 1, 11, 1, 2, 1, 5, 1, 6] dE 0.00002 uEh  wall 299s t_ace 0.01s
   occri:sr:ad0.1         outer  7 exactSR  7 LR  19 fock  19 inner [4, 1, 4, 5, 1, 3] dE 0.00024 uEh  wall 91s t_ace 0.00s
+  ace:joint:k4           outer 28 exactSR 28 LR  28 fock 109 inner [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4] dE 0.00078 uEh  wall 300s t_ace 0.02s
