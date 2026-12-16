@@ -166,6 +166,8 @@ if __name__ == "__main__":
                     if h is not None:
                         out["t_setup"] = s.setup_grid(h, shift=a.shift)
                         out["grid_pts"] = int(np.prod(s.grid.n))
+                        out["pts_per_pair"] = float(np.mean([b[4][0, 0].size for b in s.blocks]))
+                        out["n_pairs"] = len(s.blocks)
                     r, D = s.scf(mode)
                     out.update(r)
                     if mode == "exact":

@@ -1,0 +1,10 @@
+{"n": 16, "omega": null, "pairs": 10559, "quartets": 83903660, "partners_per_pair": 7946.174827161663}
+{"n": 16, "omega": 0.3, "pairs": 10503, "quartets": 81807616, "partners_per_pair": 7788.976102066076}
+{"n": 16, "omega": 0.6, "pairs": 10367, "quartets": 79547390, "partners_per_pair": 7673.134947429343}
+{"n": 16, "omega": 1.0, "pairs": 10299, "quartets": 77175977, "partners_per_pair": 7493.5408292067195}
+{"n": 16, "omega": 2.0, "pairs": 10209, "quartets": 73343116, "partners_per_pair": 7184.162601626016}
+{"n": 32, "omega": null, "pairs": 23023, "quartets": 380535916, "partners_per_pair": 16528.511314772186}
+{"n": 32, "omega": 0.3, "pairs": 22855, "quartets": 369906528, "partners_per_pair": 16184.927936994092}
+{"n": 32, "omega": 0.6, "pairs": 22495, "quartets": 358541118, "partners_per_pair": 15938.702733940876}
+{"n": 32, "omega": 1.0, "pairs": 22331, "quartets": 346737001, "partners_per_pair": 15527.15959876405}
+{"n": 32, "omega": 2.0, "pairs": 22113, "quartets": 327823788, "partners_per_pair": 14824.935015601683}
