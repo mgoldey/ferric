@@ -118,6 +118,30 @@ the files only.
   the certificate records `pcm-full-cohsex`. There is no solute screening of the
   reaction field, and the Coulomb-hole sum depends on the basis.
 
+### Fixed
+
+- **The auto memory budget under a cgroup-v1 limit ignored the cgroup's other
+  processes.** It read the static `memory.limit_in_bytes`, so a job sharing a
+  v1 cgroup with others budgeted 0.8 x the whole limit (or of the host's
+  `MemAvailable`, which counts memory the cgroup cannot give) and could be
+  killed by the cgroup's OOM killer. The v1 branch now walks the cgroup and its
+  ancestors like the v2 one: the room is the limit less what the others hold,
+  less page cache that is not inactive. An explicit `memory_budget_gb` /
+  `[memory] budget_gb` / `FERRIC_MEM_BUDGET_GB` is unchanged.
+- **A cgroup with no room left got the 2 GiB fallback budget.** A detected
+  reading of zero (v1 or v2: neighbours filled the cgroup) was treated as a
+  failed detection. The auto budget is now floored at 256 MiB
+  (`MIN_AUTO_BUDGET_BYTES`) instead, so budget-aware code batches or refuses
+  rather than planning for memory the cgroup does not have. The 2 GiB fallback
+  is kept for detection that fails outright.
+- **Freed heap outlived a Python call.** glibc keeps freed blocks below its
+  mmap threshold (the XC grid's AO batches, per-build scratch) in its arenas,
+  and with an explicit `memory_budget_gb` no budget gate trimmed them, so the
+  next `run_*` call in the same process held them beside its own budget
+  (C12H26 wB97X/def2-SVP at `memory_budget_gb=4`: peak 1.54 GB, then 2.20 GB).
+  Closing the outermost memory-pool scope (the end of each Python entry point)
+  now hands the free heap back (`malloc_trim`, ~50 ms per GB).
+
 ## [0.1.0rc13] - 2026-12-08
 
 Everything merged since 0.1.0rc12 (2026-11-16), by pull request.

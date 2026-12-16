@@ -110,3 +110,34 @@ fn resolving_the_auto_budget_releases_the_freed_heap() {
         "resolving the auto budget left the freed heap resident: {retained} -> {after} bytes"
     );
 }
+
+/// Catches: an entry point that returns with its freed heap still resident.
+/// With an explicit budget no gate reads RSS or `MemAvailable`, so nothing
+/// trimmed it, and the next Python call held it beside its own whole budget
+/// (C12H26 wB97X, `memory_budget_gb=4`: peak 1.54 GB, then 2.20 GB). Closing
+/// the outermost scope hands it back; a nested scope closing does not, since
+/// its caller is still running.
+#[test]
+fn closing_the_outermost_pool_scope_releases_the_freed_heap() {
+    use ferric_core::memory::pool::{scope_close_trims_for_test, PoolScope};
+    let _g = RSS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(ferric_core::memory::pool::live_scopes(), 0);
+    let outer = PoolScope::enter(Some(1 << 30));
+    assert!(outer.installed());
+    let (fence, _, retained) = retain_freed_heap();
+    let trims = scope_close_trims_for_test();
+    drop(PoolScope::enter(Some(1 << 30)));
+    assert_eq!(
+        scope_close_trims_for_test(),
+        trims,
+        "a nested scope closing trimmed under its live caller"
+    );
+    drop(outer);
+    let after = own_rss_bytes().unwrap();
+    std::hint::black_box(&fence);
+    assert_eq!(scope_close_trims_for_test(), trims + 1);
+    assert!(
+        retained >= after + TOTAL / 2,
+        "closing the pool scope left the freed heap resident: {retained} -> {after} bytes"
+    );
+}
