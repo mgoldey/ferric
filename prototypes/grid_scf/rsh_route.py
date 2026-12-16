@@ -182,7 +182,9 @@ class Route:
         grid LR electrostatics vs analytic split; family LR K fit vs exact LinK erf."""
         out = {}
         Jlr = np.asarray(s.ints.jk(D, operator="erf", omega=s.w)[0])
-        e_an = float(np.vdot(D, 0.5 * Jlr + s.Vne_lr)) + s.Enn_lr - s.self_lr
+        # the compiled build's E is 1/2<rho|erf/r|rho> + E_nn^LR with the point-nucleus LR
+        # self energy already removed, i.e. exactly this analytic expression
+        e_an = float(np.vdot(D, 0.5 * Jlr + s.Vne_lr)) + s.Enn_lr
         out["dE_grid"] = s.parts["Eg"] - e_an
         Kex = np.asarray(s.ints.link_k(D, operator="erf", omega=s.w, thresh=1e-12,
                                        screening="csb")[0])

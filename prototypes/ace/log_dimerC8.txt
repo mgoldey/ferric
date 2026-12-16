@@ -1,3 +1,4 @@
 dimerC8: nao 404 nocc 66 stored-LR False setup 8s
   reference E -630.7898423883; baseline X: 9 exact builds, dE 0.0003 uEh, wall 445s
   ace:sr:k3:reset        outer  5 exactSR  5 LR  13 fock  13 inner [3, 3, 3, 3] dE 0.00241 uEh  wall 528s t_ace 0.01s maxrss 1.46 GB
+  ace:sr:tol1e-6:reset   outer  5 exactSR  5 LR  25 fock  25 inner [9, 7, 5, 3] dE 0.00107 uEh  wall 982s t_ace 0.01s maxrss 1.47 GB
