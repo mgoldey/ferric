@@ -19,3 +19,4 @@ C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 62s); template C6
  stitchD           A>V     7     2     6    0.0000 ACCCCCCV
  stitchD          L3>V     7     2     6    0.0000 CACCCCCV
  stitchD          L4>V     7     2     6    0.0000 CCCACCCV
+ stitchD   L4 noverify     7     1     6    0.0002 CCCACCC  [exact-at-final 0.0000 uEh, gate pass rms 3.8e-08]
