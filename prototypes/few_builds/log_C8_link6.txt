@@ -4,3 +4,11 @@ C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 0s); template C6
   cheap K_sr at D_ref: dE_x = -0.4 uEh
    guess      schedule iters exact cheap    dE uEh log
    minao           A>V    35     8    34   -0.0000 ACCCCCCCCvCCCCCCvCCCCCCCvCCCCvCCCCvCCCvCCV
+   minao          L4>V    43    11    42    0.0000 CCCCCACCCCCCvCCCCCCvCCCCvCCCCCvCCCvCCCvCCCvCCCvCCvCCV
+   minao   L4 noverify    12     1    11   -7.2010 CCCCCACCCCCC  [exact-at-final 0.0013 uEh, gate FAIL rms 4.2e-06]
+   minao    C noverify     9     0     9   -0.4284 CCCCCCCCC  [exact-at-final 0.0013 uEh, gate FAIL rms 5.9e-06]
+ stitchF           A>V    40    12    39    0.0000 ACCCCCvCCCCCCvCCCCCvCCCvCCCvCCCvCCCvCCCvCCCvCCCvCCV
+ stitchF          L4>V    57     8    56    0.0000 CCCACCCCCCCCCCCvCCCCCCCCCCCCCCvCCCCCCCCCCCCCCvCCCvCCCCCvCCCCvCCV
+ stitchF   L4 noverify    15     1    14   -0.0023 CCCACCCCCCCCCCC  [exact-at-final 0.0013 uEh, gate FAIL rms 5.3e-06]
+ stitchF    C noverify     6     0     6   -0.4285 CCCCCC  [exact-at-final 0.0013 uEh, gate FAIL rms 5.9e-06]
+per-build seconds: exact 5.44  cheap 0.52

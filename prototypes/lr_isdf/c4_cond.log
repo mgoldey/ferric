@@ -1,0 +1,18 @@
+ppa 80: cond(G) = 5.16e+24
+   G^+ rcond 1e-10: dE  -670.1522 uEh maxdK 3.52e-04
+   G^+ rcond 1e-12: dE  -100.8696 uEh maxdK 1.76e-04
+   G^+ rcond 1e-14: dE     1.7311 uEh maxdK 1.79e-04
+   G^+ rcond 1e-16: dE    29.9667 uEh maxdK 1.79e-04
+   QR lstsq (rank 1120): dE    30.8387 uEh maxdK 1.76e-04
+ppa 120: cond(G) = 2.83e+25
+   G^+ rcond 1e-10: dE  -885.1251 uEh maxdK 2.76e-04
+   G^+ rcond 1e-12: dE   -20.4506 uEh maxdK 5.09e-05
+   G^+ rcond 1e-14: dE    -3.9645 uEh maxdK 2.93e-05
+   G^+ rcond 1e-16: dE    -1.1819 uEh maxdK 2.66e-05
+   QR lstsq (rank 1679): dE    -0.4578 uEh maxdK 2.61e-05
+ppa 160: cond(G) = 1.92e+25
+   G^+ rcond 1e-10: dE -1124.7553 uEh maxdK 3.33e-04
+   G^+ rcond 1e-12: dE     1.2525 uEh maxdK 3.42e-05
+   G^+ rcond 1e-14: dE   -22.7161 uEh maxdK 2.56e-05
+   G^+ rcond 1e-16: dE  -125.1277 uEh maxdK 2.01e-04
+   QR lstsq (rank 2238): dE    -1.2735 uEh maxdK 4.30e-06

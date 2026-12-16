@@ -1,0 +1,24 @@
+alkane_4: nat=14 nao=106 naux=170 nocc=17 |D-2CC^T|=4.2e-14 boys conv=True
+  exact K: min eig (K c = l S c) = 9.72e-05
+  exact erf K 0.7s  E_LR=-5.279107505
+  eri3 0.0s rss=0.10GB
+  global(numpy chol) vs ferric df_jk: dE=-0.0000 uEh max|dK|=5.5e-12
+      global  plain dE(exact)=     0.212 uEh dE(global)=     0.000 max|dK|=4.69e-07 min eig K,S=9.61e-05 occ=5.75e-01 dom mean=170 max=170  [1s rss=0.15GB]
+      global robust dE(exact)=     0.212 uEh dE(global)=     0.000 max|dK|=4.69e-07 min eig K,S=9.61e-05 occ=5.75e-01 dom mean=170 max=170  [1s rss=0.15GB]
+        pari  plain dE(exact)=   123.121 uEh dE(global)=   122.910 max|dK|=1.14e-04 min eig K,S=2.03e-04 occ=5.75e-01 dom mean=23 max=60  [1s rss=0.15GB]
+        pari robust dE(exact)=     6.916 uEh dE(global)=     6.704 max|dK|=2.34e-05 min eig K,S=-1.00e-04 occ=5.75e-01 dom mean=23 max=60  [1s rss=0.15GB]
+     pari_R4  plain dE(exact)=    -0.386 uEh dE(global)=    -0.598 max|dK|=5.00e-06 min eig K,S=9.43e-05 occ=5.75e-01 dom mean=93 max=150  [1s rss=0.15GB]
+     pari_R4 robust dE(exact)=     0.635 uEh dE(global)=     0.424 max|dK|=1.60e-06 min eig K,S=9.15e-05 occ=5.75e-01 dom mean=93 max=150  [1s rss=0.15GB]
+     pari_R6  plain dE(exact)=     0.175 uEh dE(global)=    -0.037 max|dK|=1.57e-06 min eig K,S=9.58e-05 occ=5.75e-01 dom mean=161 max=170  [1s rss=0.15GB]
+     pari_R6 robust dE(exact)=     0.240 uEh dE(global)=     0.028 max|dK|=5.98e-07 min eig K,S=9.58e-05 occ=5.75e-01 dom mean=161 max=170  [1s rss=0.15GB]
+     pari_R8  plain dE(exact)=     0.219 uEh dE(global)=     0.008 max|dK|=4.83e-07 min eig K,S=9.60e-05 occ=5.75e-01 dom mean=168 max=170  [2s rss=0.15GB]
+     pari_R8 robust dE(exact)=     0.215 uEh dE(global)=     0.003 max|dK|=4.76e-07 min eig K,S=9.60e-05 occ=5.75e-01 dom mean=168 max=170  [2s rss=0.15GB]
+       mi_R4  plain dE(exact)=     0.494 uEh dE(global)=     0.282 max|dK|=1.01e-06 min eig K,S=9.63e-05 occ=5.75e-01 dom mean=117 max=160  [2s rss=0.15GB]
+       mi_R4 robust dE(exact)=     0.466 uEh dE(global)=     0.254 max|dK|=1.01e-06 min eig K,S=9.42e-05 occ=5.75e-01 dom mean=117 max=160  [2s rss=0.15GB]
+       mi_R6  plain dE(exact)=     0.233 uEh dE(global)=     0.021 max|dK|=5.46e-07 min eig K,S=9.59e-05 occ=5.75e-01 dom mean=162 max=170  [2s rss=0.15GB]
+       mi_R6 robust dE(exact)=     0.233 uEh dE(global)=     0.022 max|dK|=5.46e-07 min eig K,S=9.58e-05 occ=5.75e-01 dom mean=162 max=170  [2s rss=0.15GB]
+       mi_R8  plain dE(exact)=     0.216 uEh dE(global)=     0.004 max|dK|=4.76e-07 min eig K,S=9.60e-05 occ=5.75e-01 dom mean=169 max=170  [2s rss=0.15GB]
+       mi_R8 robust dE(exact)=     0.214 uEh dE(global)=     0.003 max|dK|=4.76e-07 min eig K,S=9.60e-05 occ=5.75e-01 dom mean=169 max=170  [2s rss=0.15GB]
+      mi_R10  plain dE(exact)=     0.212 uEh dE(global)=     0.000 max|dK|=4.69e-07 min eig K,S=9.61e-05 occ=5.75e-01 dom mean=170 max=170  [2s rss=0.15GB]
+      mi_R10 robust dE(exact)=     0.212 uEh dE(global)=     0.000 max|dK|=4.69e-07 min eig K,S=9.61e-05 occ=5.75e-01 dom mean=170 max=170  [2s rss=0.15GB]
+  done 2s maxrss=0.15GB

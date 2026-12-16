@@ -1,0 +1,5 @@
+C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 0s); template C6
+  guess minao: E[D0] - E_ref = -2352.968 mEh, rms(D0 - Dref) 2.3e-02
+  cheap K_sr at D_ref: dE_x = 0.0 uEh
+   guess      schedule iters exact cheap    dE uEh log
+   minao          L4>V     9     2     8    0.0000 CCCCCACCCV

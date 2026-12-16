@@ -1,0 +1,37 @@
+# SCF scaling ideas: scorecard
+
+Judged on what matters for scaling, not raw timings:
+
+- **Extensive**: the per-atom energy error stays flat as the system grows.
+- **Consistent**: the error for A···B at infinite separation equals A's plus B's. Practically: the method's
+  choices are made per atom or per element, never from the whole molecule.
+- **Limit**: the method has a tunable parameter whose limit recovers the exact answer.
+- **Scaling**: the asymptotic time/memory exponent of the step it replaces.
+
+All tests: wB97X/def2-SVP (ω = 0.3 bohr⁻¹) unless noted; "LR" = the erf part of exchange,
+"SR" = the erfc part. Details and logs are in each directory's README.
+
+| Idea (dir) | Status | Extensive? | Consistent? | Parameter → limit | Scaling of the replaced step | Notes |
+|---|---|---|---|---|---|---|
+| Exact SR exchange, LinK + CSB (merged ferric #787/#789) | in ferric | exact | exact | threshold → 0 | → O(N) quartets for gapped systems; SR/Coulomb quartet ratio 0.35 in alkanes, < 0.56 in water clusters and still falling | the CSB bound is what makes SR cheaper than Coulomb K |
+| Exponent cut of jkfit for LR fit (pao_df) | superseded | yes in chains (C4 0.17, C20 0.25 µEh) | yes (per element) | cut → ∞ | same as global DF | hand-tuned; element-dependent error (HBr 6.9 µEh) |
+| erf-metric atomic Cholesky selection (pao_df/lr_aux_cd.py) | works, not smaller | yes | yes | tol → 0 | same as global DF | keeps 42–77% at tol 1e-7 |
+| ω-derived LR basis (lr_grid/lr_basis.py) | **promising** | grows mildly (C4 0.21 → C20 0.49 µEh) — needs C40 | yes (per element) | denser exponent ratio / more shells → complete in the smoothed space (not yet shown as a clean series) | global DF, but 17–39% of jkfit | exponents follow from ω (2ω²·0.9/1.2^k); 2 global constants chosen once |
+| Coarse-grid FFT LR exchange (lr_grid/lrgrid.py) | refuted on cost | yes (C4 0.12, C20 0.27 µEh at h = 1.2) | yes | spacing → 0 | ~N^2.5, 6× slower than exact at C20 | spacing predicted from ω; memory is its only edge |
+| Small-r moment expansion of LR exchange (lr_multipole) | refuted | – | – | order → ∞ diverges at ω = 0.3 | would be cheap | converges only for ω ≲ 0.1 |
+| Stochastic LR with control variate (lr_stochastic) | refuted as speedup | yes per atom with CV | yes in expectation | vectors → ∞ | O(N_s · ...) | ~10⁴ vectors for 1 µEh at C20 |
+| Crude-fit SCF + one-shot fine LR correction (lr_stochastic) | **works** | yes (C4 0.05, C20 0.04 µEh) | yes | fine fit → exact | removes the fine fit from every iteration but one | energy not variational: forces need a Z-vector |
+| ISDF / interpolation points for LR (lr_isdf) | running | ? | ? | points → ∞ | O(N_ao² N_pts) | |
+| Block-diagonal local LR fit (lr_local_fit) | running | ? | ? | domain radius → ∞ | O(N) | robust-fit PSD risk |
+| Fewer exact K builds per SCF (few_builds) | running | ? | ? | rebuild frequency → every iteration | cuts the build count, not the per-build cost | |
+| Frozen-PAO / local-correction routes (pao_df) | shelved | per-atom errors grew with aug | yes | – | – | see pao_df README |
+
+## Open questions for the next iterations
+
+1. Does the ω-derived basis stay under 1 µEh at C40, and does adding one d shell (the knob the agent
+   found) make its error extensive rather than slowly growing?
+2. Can the ω-derived basis be written as a convergent family (exponent ratio, l_max) with a clean
+   limit, so it is a method with an error control rather than a recipe?
+3. Combined: ω-basis SCF + one-shot fine correction — expected near-exact, untested.
+4. Survivor-count scaling in 3D (water 375 atoms) is still unmeasured; that is where the SR split
+   should pay most.

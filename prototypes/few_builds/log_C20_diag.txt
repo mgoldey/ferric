@@ -3,3 +3,6 @@ C20: nao 490, E_ref -786.6963032050 (6 iters to 1e-9, 405s); template C8
   guess minao: E[D0] - E_ref = -6458.893 mEh, rms(D0 - Dref) 1.5e-02
   guess stitchD: E[D0] - E_ref = 1.315 mEh, rms(D0 - Dref) 5.0e-04
   guess stitchF: E[D0] - E_ref = 0.034 mEh, rms(D0 - Dref) 3.5e-04
+  cheap K_sr at D_ref: dE_x = 111.7 uEh
+   guess      schedule iters exact cheap    dE uEh log
+per-build seconds: exact 27.13  cheap 92.30

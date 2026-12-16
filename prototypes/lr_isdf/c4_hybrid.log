@@ -1,0 +1,23 @@
+tight cut 1000000000.0: 0 tight AOs of 106; selection 7.1s
+  ppa   5.0 k    70 dE 1282339.3985 uEh  maxdK 5.20e-01
+  ppa  10.0 k   140 dE  221749.1035 uEh  maxdK 1.35e-01
+  ppa  15.0 k   210 dE  116580.5136 uEh  maxdK 5.29e-02
+  ppa  20.0 k   280 dE    2893.4221 uEh  maxdK 1.97e-02
+  ppa  30.0 k   420 dE   -4882.7892 uEh  maxdK 5.42e-03
+  ppa  40.0 k   560 dE   -1515.0181 uEh  maxdK 2.14e-03
+tight cut 100.0: 4 tight AOs of 106; selection 7.4s
+  ppa   5.0 k    70 dE  804190.8823 uEh  maxdK 2.69e-01
+  ppa  10.0 k   140 dE    5616.2118 uEh  maxdK 6.11e-02
+  ppa  15.0 k   210 dE  -17419.0305 uEh  maxdK 3.09e-02
+  ppa  20.0 k   280 dE    2981.9524 uEh  maxdK 1.66e-02
+  ppa  30.0 k   420 dE   -2729.6566 uEh  maxdK 3.16e-03
+  ppa  40.0 k   560 dE    -503.6272 uEh  maxdK 1.20e-03
+tight cut 5.0: 26 tight AOs of 106; selection 7.0s
+  ppa   5.0 k    70 dE    8992.6621 uEh  maxdK 4.12e-02
+  ppa  10.0 k   140 dE    1546.4692 uEh  maxdK 1.85e-02
+  ppa  15.0 k   210 dE   -2059.8104 uEh  maxdK 1.05e-02
+  ppa  20.0 k   280 dE   -2147.6056 uEh  maxdK 7.63e-03
+  ppa  30.0 k   420 dE   -2673.4520 uEh  maxdK 4.89e-03
+  ppa  40.0 k   560 dE    -410.9126 uEh  maxdK 7.27e-04
+
+[exited with code 0]
