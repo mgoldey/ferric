@@ -1,8 +1,11 @@
-Traceback (most recent call last):
-  File "/home/user/ferric/prototypes/lr_isdf/run.py", line 22, in <module>
-    D = np.load(lr_aux.CACHE / f'D_C{a.n}.npy')
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/user/ferric/.venv/lib/python3.11/site-packages/numpy/lib/_npyio_impl.py", line 454, in load
-    fid = stack.enter_context(open(os.fspath(file), "rb"))
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-FileNotFoundError: [Errno 2] No such file or directory: '/home/user/ferric/prototypes/pao_df/.lr_aux_cache/D_C10.npy'
+C10 nao=250 natoms=32 E_LR exact=-12.748074243 jk 9.04s link_k 8.12s dE_link=-0.0001
+DF naux=1146 B build 7.15s numpy K 2.06s dE(DF-exact)=-0.0002 uEh maxdK=1.7e-10
+candidates 20868 (652/atom), Phi+W 0.1s rss 2.34GB
+W for selected 34.6s
+selection l2w: 5120 pts in 194.5s
+ppa   k   dE_vsDF(uEh)  dE_vsExact  maxdK_vsDF  maxdK_vsExact  tV(s)  tK(s)  C/H share
+ 40.0  1280  131576.5653 131576.5652    3.03e-02     3.03e-02   0.58  0.051  671.0/609
+ 80.0  2560   -2666.7771  -2666.7773    8.61e-04     8.61e-04   3.80  0.190  1153.0/1407
+120.0  3840    -105.8582   -105.8583    1.06e-04     1.06e-04  10.80  0.396  1615.0/2225
+160.0  5120     -66.2248    -66.2250    3.40e-05     3.40e-05  24.61  0.693  2014.0/3106
+peak rss 2.34GB

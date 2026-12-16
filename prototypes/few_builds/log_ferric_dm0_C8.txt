@@ -1,0 +1,3 @@
+C8    default (MINAO): 10 iterations, E -315.3949210011, dE +0.000 uEh
+C8    stitchD from C6:  8 iterations, E -315.3949210011, dE -0.000 uEh
+C8    stitchF from C6:  7 iterations, E -315.3949210011, dE -0.000 uEh
