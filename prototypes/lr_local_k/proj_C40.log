@@ -1,3 +1,0 @@
-C40: nat=122 nao=970 nocc=161 naux=None |D-2CC^T|=2.7e-13 boys conv=True (1.9s)
-  atom fit=pair R=6 tc=1e-06 tm=0.0001: 31.57s [eri3_block 16.75 contract 2.51 fit 10.22 kloc 2.03 other 0.07; domains 0.23] |L|=62.0 |M|=30.6 |D|=43.9 atoms (aux 582/880) GF=153.57 Gtrip=0.33 rss=0.42GB
-  atom fit=lmo  R=6 tc=1e-06 tm=0.0001: 29.34s [eri3_block 20.93 contract 3.31 fit 3.12 kloc 1.87 other 0.11; domains 0.21] |L|=62.0 |M|=30.6 |D|=43.9 atoms (aux 582/880) GF=138.47 Gtrip=0.33 rss=0.47GB

@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).parent
-GFLOPS = 10.0  # assumed single-core dense-algebra rate for the compiled estimate
+GFLOPS = 10.0  # assumed rate for the global DF-K flop model
 
 
 def load(prefix):
@@ -66,19 +66,19 @@ def main():
 
     print("\naccuracy and domains (dE vs exact link_k, uEh; min eig of K c = l S c):")
     print("| C | fit | tm | dE | min eig | exact min eig | |M| atoms | |D| atoms | D aux mean/max |"
-          " time split eri3/contract/fit/kloc (s) | GFLOP | compiled est. (s) |")
+          " time split eri3/contract/fit/kloc/other (s) | GFLOP | dense GFLOP/s |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for n in ns:
         d = sc[n]
         for r in sorted(d["runs"], key=lambda r: (r.get("fit", "pair"), -r["tm"])):
             t = r["time"]
             gf = (r["flops"]["contract"] + r["flops"]["fit"] + r["flops"]["kloc"]) / 1e9
-            est = t["eri3_block"] + gf / GFLOPS
+            rate = gf / (t["contract"] + t["fit"] + t["kloc"])
             print(f"| {n} | {r.get('fit', 'pair')} | {r['tm']:g} | {r.get('dE', np.nan):.3f} | "
                   f"{r.get('mineig', np.nan):.2e} | {d.get('mineig_exact', np.nan):.2e} | "
                   f"{r['M_atoms']:.1f} | {r['D_atoms']:.1f} | {r['D_aux']:.0f}/{r['D_aux_max']:.0f} | "
-                  f"{t['eri3_block']:.1f}/{t['contract']:.1f}/{t['fit']:.1f}/{t['kloc']:.1f} | "
-                  f"{gf:.0f} | {est:.1f} |")
+                  f"{t['eri3_block']:.1f}/{t['contract']:.1f}/{t['fit']:.1f}/{t['kloc']:.1f}/"
+                  f"{t['other']:.2f} | {gf:.0f} | {rate:.0f} |")
 
     if proj:
         print("\nprojected (STO-3G -> def2-SVP) timing density:")

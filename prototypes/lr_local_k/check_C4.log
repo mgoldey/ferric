@@ -1,0 +1,7 @@
+C4: nat=14 nao=106 nocc=17 naux=None |D-2CC^T|=4.2e-14 boys conv=True (0.0s)
+  exact link_k erf: 1.06s E_LR=-5.279107505 quartets=987267 rss=0.09GB
+  global df_jk: setup 0.10s k 0.07s E_LR=-5.279107293 dE=0.212 uEh rss=0.13GB
+  lmo  fit=pair R=6 tc=0 tm=0: 1.27s [eri3_block 1.10 contract 0.04 fit 0.12 kloc 0.01 other 0.00; domains 0.00] |L|=14.0 |M|=14.0 |D|=14.0 atoms (aux 170/170) GF=0.74 Gtrip=0.03 dE=0.233 uEh mineig=9.58e-05 rss=0.13GB
+  lmo  fit=lmo  R=6 tc=0 tm=0: 1.46s [eri3_block 1.38 contract 0.03 fit 0.03 kloc 0.01 other 0.00; domains 0.00] |L|=14.0 |M|=14.0 |D|=14.0 atoms (aux 170/170) GF=0.43 Gtrip=0.03 dE=0.212 uEh mineig=9.61e-05 rss=0.13GB
+  atom fit=pair R=6 tc=0 tm=0: 0.26s [eri3_block 0.13 contract 0.01 fit 0.10 kloc 0.01 other 0.00; domains 0.00] |L|=14.0 |M|=14.0 |D|=14.0 atoms (aux 170/170) GF=0.74 Gtrip=0.00 dE=0.233 uEh mineig=9.58e-05 rss=0.13GB
+  atom fit=lmo  R=6 tc=0 tm=0: 0.17s [eri3_block 0.13 contract 0.01 fit 0.02 kloc 0.01 other 0.00; domains 0.00] |L|=14.0 |M|=14.0 |D|=14.0 atoms (aux 170/170) GF=0.43 Gtrip=0.00 dE=0.212 uEh mineig=9.61e-05 rss=0.13GB

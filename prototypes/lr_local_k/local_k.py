@@ -7,8 +7,9 @@ centroid, and
 
     K = 2 sum_i (X_i^T Cf_i + Cf_i^T X_i - Cf_i^T V Cf_i),   X_i = (P|mu i).
 
-lr_local_fit built the full (P|mu nu) tensor and sliced it. Here every LMO
-touches only its own block, built by `AoIntegrals.eri3_block`:
+lr_local_fit built the full (P|mu nu) tensor and sliced it, and fitted every
+(mu, i) pair (nao * nocc fits: quadratic). Here each LMO keeps only the mu
+that meet it, and the integrals come in blocks from `AoIntegrals.eri3_block`:
 
     M_i  atoms whose mu meet i:       max_{mu on A} |(S C)_mu,i| >= t_m
     L_i  AO-pair neighbours of M_i:   max_{mu on A, lam on B} |S_mu,lam| >= t_p
@@ -16,16 +17,26 @@ touches only its own block, built by `AoIntegrals.eri3_block`:
     D_i  aux atoms within R of M_i or of i's centroid (the union of the
          (A, i) domains, A in M_i)
 
-    X_i[P, mu] = sum_lam (P|mu lam) C_lam,i   P in D_i, mu in M_i, lam in L_i
-    Cf_i[d(A,i), mu in A] = V[d, d]^-1 X_i[d, mu in A]   (one solve per A)
+    X_i[P, mu] = sum_lam (P|mu lam) C_lam,i   P in D_i, mu in M_i, lam near mu
+    fit=pair: Cf_i[d(A,i), mu on A] = V[d, d]^-1 X_i[d, mu on A]  (lr_local_fit's
+              (A, i) domain d = atoms within R of A or of i's centroid; one
+              Cholesky per (A, i))
+    fit=lmo:  Cf_i = V[D_i, D_i]^-1 X_i  (one domain per LMO, one Cholesky)
     K[M_i, M_i] += 2 (X^T Cf + Cf^T X - Cf^T V_DD Cf)
 
-|L_i|, |M_i|, |D_i| are bounded for a gapped system, so the work per LMO is
-bounded and the build is linear in the number of LMOs. t_c = t_m = 0 is
+mode=atom (default) computes X with one eri3_block per mu-atom A, (P on the
+union of the D_i that need A | mu on A, lam on A's pair neighbours), shared by
+every LMO whose M_i holds A; mode=lmo calls eri3_block once per LMO (M_i x L_i),
+recomputing every triple shared between LMOs (~10x slower at C12).
+
+|M_i|, |L_i|, |D_i| are bounded for a gapped system, so the work per LMO is
+bounded and the build is linear in the number of LMOs. --tc 0 --tm 0 is
 lr_local_fit's mi_R exactly (every atom on both AO sides).
 
-Usage: local_k.py NAME [--R 6] [--tc 1e-3] [--tm 1e-4] [--exact] [--global]
-                       [--check-full] [--eig]
+Usage: local_k.py N [--R 6] [--tc 1e-6] [--tm 1e-5 1e-4] [--fit pair lmo]
+                    [--mode atom lmo] [--exact] [--global] [--eig] [--proj]
+                    [--repeat 2] [--json OUT]
+  N is the alkane chain length (testdata/molecules/alkane_N.xyz, def2-SVP).
 """
 
 from __future__ import annotations
@@ -157,20 +168,20 @@ class LocalK:
         for i, d in enumerate(self.dom):
             for A in d[1]:
                 users[A].append(i)
-        for A, I in enumerate(users):
-            if not I:
+        for A, ia_users in enumerate(users):
+            if not ia_users:
                 continue
-            Dhat = np.unique(np.concatenate([self.dom[i][2] for i in I]))
+            Dhat = np.unique(np.concatenate([self.dom[i][2] for i in ia_users]))
             t0 = time.perf_counter()
             blk, ia, il, ir = self.ints.eri3_block(
                 self.aux, Dhat.tolist(), [A], np.flatnonzero(self.nbr[A]).tolist(),
                 operator="erf", omega=OMEGA)
             t1 = time.perf_counter()
             nP, nA, nR = blk.shape
-            Y = (blk.reshape(nP * nA, nR) @ self.C[np.ix_(ir, I)]).reshape(nP, nA, len(I))
-            flops["contract"] += 2.0 * nP * nA * nR * len(I)
+            Y = (blk.reshape(nP * nA, nR) @ self.C[np.ix_(ir, ia_users)]).reshape(nP, nA, len(ia_users))
+            flops["contract"] += 2.0 * nP * nA * nR * len(ia_users)
             flops["triples_ao"] += nP * nA * nR
-            for k, i in enumerate(I):
+            for k, i in enumerate(ia_users):
                 rows = np.searchsorted(ia, ia_i[i])
                 c = mcols[i][A]
                 X[i][:, c:c + nA] = Y[rows, :, k]
@@ -256,10 +267,9 @@ def main() -> None:
     C, cent, conv = lmos(mol, bs, S, D)
     out["t_localize"] = time.perf_counter() - t
     nao, nocc = C.shape
-    naux = ferric.AoIntegrals(mol, aux).nbasis() if hasattr(ferric.AoIntegrals, "nbasis") else None
-    out.update(nat=mol.natoms(), nao=nao, nocc=nocc, naux=naux, boys_conv=conv,
+    out.update(nat=mol.natoms(), nao=nao, nocc=nocc, boys_conv=conv,
                idem=float(np.abs(D - 2 * C @ C.T).max()))
-    print(f"C{a.n}: nat={mol.natoms()} nao={nao} nocc={nocc} naux={naux} "
+    print(f"C{a.n}: nat={mol.natoms()} nao={nao} nocc={nocc} "
           f"|D-2CC^T|={out['idem']:.1e} boys conv={conv} ({out['t_localize']:.1f}s)", flush=True)
 
     t = time.perf_counter()
