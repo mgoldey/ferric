@@ -59,3 +59,17 @@ On top of the global fit's own -8.2 uEh/atom (C16 -410). The robust form is esse
 once domains saturate; r_dom -> infinity is the global fit. The cost problem: domains are
 large (862 aux at r=6 in a CHAIN, of 1812) and will be far larger in 3D -- the same
 domain-size wall the local LR exchange fit hit in water.
+
+## The omega_J dial (C4 SCF, `omega_cost.jsonl`; SR counts from beyond_k/srj.jsonl)
+
+| omega_J | h | error/atom (uEh) | grid points per pair | SR partners per pair (C20) |
+|---|---|---|---|---|
+| 0.3 | 1.0 | 3e-5 | 11,209 | 3,250 |
+| 0.6 | 0.5 | -5e-5 | 32,377 | 2,130 |
+| 1.0 | 0.3 | 2e-4 | 103,796 | 1,690 |
+
+Equal accuracy needs h ~ 0.3/omega_J, and the collocation cost per pair grows ~omega_J^2.3
+(a diffuse pair's box is set by its own exponent, not by the smoothing, so it does not
+shrink with h), while the SR work falls only ~2x from 0.3 to 1.0. So raising omega_J is a
+bad trade: keep omega_J small (0.15-0.3) and make the SHORT-RANGE half cheap. Iterations
+are identical (13) at every setting.

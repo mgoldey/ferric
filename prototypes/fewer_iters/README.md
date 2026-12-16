@@ -14,7 +14,57 @@ water. The criteria:
 - **Asymptotics**: the build count must not grow with system size. Raw timings
   come second.
 
-@@VERDICT@@
+## Verdict
+
+**The number of full-accuracy Fock builds is solved, but their cost is not.**
+
+**What works: anchored defect correction (DC) holds the count at 2.** Every
+iteration runs on a cheap but complete Fock model. That model is corrected by the
+exact Fock at one anchor density and checked by one exact build at the end. This
+needs **2 full-accuracy builds** (anchor + verification, the floor of any verified
+SCF here) at every size tested: C8, C12, C20, sulfamethoxazole, 8 and 16 waters.
+The default guess needs 9–12. The answer is the exact SCF: |ΔE| ≤ 0.0001 µEh
+against a 1e-9 reference, and every run passed ferric's gate on the exact Fock.
+
+The count is set by one measurable number, q: the relative error of the cheap
+model's Fock RESPONSE. q is a ratio of local quantities and did not move with size:
+
+| cheap model | q | exact builds | sizes measured |
+|---|---|---|---|
+| `lite` | ≲ 1e-3 | 2 | C8 → C20, 8 → 16 waters |
+| SR exchange frozen | 0.034–0.048 | 4 (sulfamethoxazole: 5) | C8, C12, W8, W16 |
+
+**What does not work yet: the cheap builds are not cheap.** The total number of
+builds stays at the default iteration count + 1. A `lite` cheap build costs
+r = 0.3 (C8) → 0.6 (W16) → 0.96 (C20) of an exact one, because its SR-exchange fit
+is a dense N⁴ contraction while exact LinK + CSB SR exchange is near-linear. In
+exact-build equivalents:
+
+| | C8 | C12 | C20 | SMX | W8 | W16 |
+|---|---|---|---|---|---|---|
+| DC (`lite`) | 4.6–5.2 | 5.7 | 10.6 | 8.6 | 5.9 | 8.6 |
+| default | 9 | 9 | 9 | 12 | 10 | 11 |
+
+DC is a net loss at C20. The scalable model (SR exchange frozen, r ≈ 0.2–0.3) breaks
+even at best: 8.5–13.6 vs 9–12.
+
+What would make DC pay is the cheap-builder problem `few_builds` already named,
+now with a sharper spec. The cheap model needs an SR-exchange RESPONSE that scales
+near-linearly and is accurate to ~3% of itself (SR exchange is only 3–5% of the
+total Fock response). It also needs J, K_erf and V_xc pieces that are each ≲ 1e-3
+of the total response.
+
+**Guesses help less than expected, by a size-independent margin:**
+
+- **Overlapping-fragment density** (any molecule; fragment radius R is the
+  parameter, R → ∞ is the exact density; size-consistent by construction): 9 → 7
+  iterations on C8, C12 and C20, 10 → 8 on 8 waters, 11 → 9 on 16 waters. Its
+  fragment SCFs cost 1–5 exact builds here.
+- **Superposition of isolated-molecule densities** (R = 0 for water): nearly free
+  (≤ 0.2 builds), 1 iteration fewer at 8 and 16 waters.
+- **Minimal-basis SCF projected up:** saves 0–1.
+- **ferric's own AURORA quasi-Newton:** 10 → 9 (C8), 11 → 9 (W8).
+
 
 ## Setup
 
@@ -35,7 +85,8 @@ The **cheap Fock models** are complete Fock matrices from cheaper pieces:
 |---|---|---|---|---|---|
 | `lite` | same RI-J | fit, jkfit exponents ≤ 0.3 | dense fit, def2-svp-rifit | production grid | N⁴ (the SR fit) |
 | `litenosr` | same RI-J | fit, jkfit exponents ≤ 0.3 | frozen (no response) | production grid | the LR-fit and RI-J costs only |
-| `fit`, `nosr`, `nok` (first round) | same | trim ≤ 1 / frozen | jkfit fit / frozen | coarse 40×50 grid | |
+| `fit` / `nosr` / `nok` (first round) | same | trim ≤ 1 / trim ≤ 1 / frozen | jkfit fit / frozen / frozen | coarse 40×50 flat grid | |
+| `fitfx` / `nosrfx` | as `fit` / `nosr` | | | production grid | |
 
 ### SCF and counting (`scf2.py`)
 
@@ -78,7 +129,12 @@ Two facts frame every number below:
 
 | system | atoms | nao | default iterations (this loop, MINAO) | ferric `run_dft` default | s per exact build (shared box) |
 |---|---|---|---|---|---|
-@@SYSTEMS@@
+| C8 | 26 | 202 | 9 | 10 | — |
+| C12 | 38 | 298 | 9 | — | 21 |
+| C20 | 62 | 490 | 9 | — | 62 |
+| SMX | 28 | 297 | 12 | — | 27 |
+| W8 | 24 | 192 | 10 | 11 | 7 |
+| W16 | 48 | 384 | 11 | — | 45 |
 
 The water clusters (`make_water.py`, `geom/`) are the 8 and 16 sites of a simple
 cubic lattice nearest the centre of a 4×4×4 block, at a = 3.104 Å (1.00 g/cm³).
@@ -94,7 +150,21 @@ At the converged density D, with a perturbation δ = 1e-3 × the unit-rms direct
 exact piece's. The table gives the error relative to the total exact Fock response
 ‖ΔF_exact‖. Times are one call at D.
 
-@@RESP@@
+| piece | C8 | SMX | W8 |
+|---|---|---|---|
+| exact J: share of the total response | 0.522 (1.6 s) | 0.452 (3.0 s) | 0.744 (1.0 s) |
+| exact K_erf: share | 0.650 (1.6 s) | 0.732 (4.5 s) | 0.577 (0.8 s) |
+| exact K_erfc: share | 0.034 (11.6 s) | 0.048 (29.1 s) | 0.047 (5.2 s) |
+| exact V_xc: share | 0.046 (0.7 s) | 0.056 (1.0 s) | 0.092 (0.3 s) |
+| J with def2-svp-rifit | 7.1e-04 (0.8 s) | 1.1e-03 (2.5 s) | 1.3e-03 (0.5 s) |
+| K_erf fit, jkfit exp ≤ 0.3 (lite) | 5.5e-05 (0.4 s) | 3.0e-05 (1.6 s) | 4.0e-04 (0.2 s) |
+| K_erfc fit, jkfit | 2.2e-05 (2.8 s) | 5.2e-05 (14.3 s) | 6.8e-05 (2.4 s) |
+| K_erfc fit, def2-svp-rifit (lite) | 2.5e-05 (1.9 s) | 2.1e-04 (7.9 s) | 9.1e-05 (1.7 s) |
+| K_erfc frozen (litenosr) | 3.4e-02 (0.0 s) | 4.8e-02 (0.0 s) | 4.7e-02 (0.0 s) |
+| K_erfc LinK at 1e-8 | 1.6e-07 (6.2 s) | 2.5e-07 (10.6 s) | 2.2e-07 (3.0 s) |
+| V_xc on 50×110 flat | 1.1e-04 (0.6 s) | — | 8.8e-04 (0.4 s) |
+| V_xc on 40×50 flat (first round) | 2.9e-03 (0.2 s) | — | 2.7e-03 (0.3 s) |
+| V_xc on 30×26 flat | 5.0e-03 (0.1 s) | — | 7.0e-03 (0.1 s) |
 
 - **The SR-exchange response is only 3.4–4.8% of the total Fock response.** J and
   K_erf dominate, and largely cancel.
@@ -116,22 +186,98 @@ exact piece's. The table gives the error relative to the total exact Fock respon
 X exact iteration, c cheap pre-phase, A anchor, m model iteration, v/V failed/passed
 verification. dE = E_exact(final density) − E_ref.
 
-@@DC@@
+| system | start | mode | exact builds | cheap builds | total builds | log | exact-equivalent | default (all exact) | dE µEh |
+|---|---|---|---|---|---|---|---|---|---|
+| C8 | minao | dc:lite | 2 | 10 | 12 | `cccccAmmmmV` | 5.2 | 9 | +0.0000 |
+| C8 | minao | dc:litenosr | 4 | 24 | 28 | `cccccAmmmmmmmvmmmmmvmmmmV` | 9.0 | 9 | +0.0002 |
+| C8 | frag:2.6:D | dc:lite | 2 | 8 | 10 | `cccAmmmmV` | 4.9 | 9 | -0.0000 |
+| C8 | minao | dc:lite+sh | 2 | 9 | 11 | `cccccAmmmV` | 5.0 | 9 | -0.0000 |
+| C8 | minao | dc:litenosr+sh | 4 | 21 | 25 | `cccccAmmmmmmvmmmmmvmmV` | 8.5 | 9 | +0.0002 |
+| C8 | basis:sto-3g | dc:lite | 2 | 9 | 11 | `cccccAmmmV` | 4.8 | 9 | +0.0000 |
+| C12 | minao | dc:lite | 2 | 9 | 11 | `cccccAmmmV` | 5.7 | 9 | +0.0000 |
+| C12 | minao | dc:litenosr | 4 | 25 | 29 | `cccccAmmmmmmmvmmmmmmvmmmmV` | 10.4 | 9 | +0.0002 |
+| C12 | frag:2.6:D | dc:lite | 2 | 8 | 10 | `cccAmmmmV` | 4.9 | 9 | -0.0000 |
+| C12 | basis:sto-3g | dc:lite | 2 | 9 | 11 | `cccccAmmmV` | 5.3 | 9 | +0.0000 |
+| C20 | minao | dc:lite+sh | 2 | 9 | 11 | `cccccAmmmV` | 10.6 | 9 | +0.0000 |
+| SMX | minao | dc:lite | 2 | 14 | 16 | `ccccccAmmmmmmmV` | 8.6 | 12 | +0.0000 |
+| SMX | minao | dc:litenosr | 5 | 34 | 39 | `cccccccAmmmmmmmmmvmmmmmmmvmmmmmvmmV` | 13.6 | 12 | +0.0002 |
+| W8 | minao | dc:lite | 2 | 10 | 12 | `cccccAmmmmV` | 5.9 | 10 | +0.0001 |
+| W8 | minao | dc:litenosr | 4 | 26 | 30 | `ccccccAmmmmmmmmvmmmmmmvmmmV` | 10.3 | 10 | +0.0005 |
+| W8 | frag:0:D | dc:lite | 2 | 10 | 12 | `cccccAmmmmV` | 5.8 | 10 | +0.0000 |
+| W8 | frag:3.2:D | dc:lite | 2 | 9 | 11 | `cccAmmmmmV` | 5.4 | 10 | +0.0000 |
+| W8 | basis:sto-3g | dc:lite | 2 | 11 | 13 | `ccccccAmmmmV` | 6.1 | 10 | +0.0000 |
+| W16 | minao | dc:lite+sh | 2 | 11 | 13 | `cccccAmmmmmV` | 8.6 | 11 | +0.0000 |
+| W16 | minao | dc:litenosr+sh | 4 | 25 | 29 | `cccccAmmmmmmmmvmmmmmmmvmmV` | 11.5 | 11 | +0.0007 |
+| W16 | frag:0:D | dc:lite+sh | 2 | 10 | 12 | `cccccAmmmmV` | 8.0 | 11 | +0.0000 |
+| W16 | frag:3.2:D | dc:lite+sh | 2 | 9 | 11 | `cccAmmmmmV` | 7.4 | 11 | +0.0000 |
+
+Variants (first-round models, options and anchor positions; `+ms` multi-secant defect, `+g` anchor at the guess, `+kd` keep the unshifted DIIS history, `+lk<κ>` LinK on ΔD as the SR response):
+
+| system | start | mode | exact builds | cheap builds | total builds | log | exact-equivalent | default (all exact) | dE µEh |
+|---|---|---|---|---|---|---|---|---|---|
+| C8 | minao | dc:nok | 9 | 49 | 58 | `ccccccAmmmmmmvmmmmmmmvmmmmmvmmmmmvmmmmvmmmmvmmvmmV` | 14.5 | 9 | +0.0002 |
+| C8 | minao | dc:nosr | 4 | 24 | 28 | `cccccAmmmmmmmvmmmmmvmmmmV` | 7.6 | 9 | +0.0002 |
+| C8 | minao | dc:nosr+ms | 4 | 23 | 27 | `cccccAmmmmmmmvmmmmmvmmmV` | 8.8 | 9 | +0.0000 |
+| C8 | minao | dc:nosr+g | 5 | 26 | 31 | `AmmmmmmmmvmmmmmmmvmmmmmvmmV` | 11.1 | 9 | +0.0001 |
+| C8 | minao | dc:nosr+g,ms | 5 | 26 | 31 | `AmmmmmmmmvmmmmmmmvmmmmmvmmV` | 11.3 | 9 | +0.0000 |
+| C8 | minao | dc:fit | 3 | 15 | 18 | `cccccAmmmmmvmmmV` | 7.3 | 9 | -0.0000 |
+| C8 | minao | dc:fit+ms | 3 | 15 | 18 | `cccccAmmmmmvmmmV` | 7.7 | 9 | -0.0000 |
+| C8 | minao | dc:fitfx | 2 | 10 | 12 | `cccccAmmmmV` | 7.7 | 9 | -0.0000 |
+| C8 | minao | dc:nosrfx | 4 | 24 | 28 | `cccccAmmmmmmmvmmmmmvmmmmV` | 12.2 | 9 | +0.0002 |
+| C8 | minao | dc:nosr+kd | 7 | 36 | 43 | `cccccAmmmmmmmvmmmmmmmmmvmmvmmvmmvmmmV` | 16.8 | 9 | +0.0002 |
+| C8 | minao | dc:fit+kd | 4 | 17 | 21 | `cccccAmmmmmvmmvmmV` | 9.3 | 9 | +0.0000 |
+| C8 | minao | dc:lite+g | 3 | 13 | 16 | `AmmmmmmmmvmmmV` | 6.4 | 9 | +0.0000 |
+| C8 | minao | dc:litenosr+sh,lk1e-3 | 3 | 20 | 23 | `cccccAmmmmmmmmvmmmmmV` | 8.0 | 9 | +0.0001 |
+| C8 | minao | dc:litenosr+sh,lk1e-4 | 3 | 15 | 18 | `cccccAmmmmmmvmmV` | 7.1 | 9 | +0.0000 |
+| C8 | minao | dc:lite+sh (anchor 0.001) | 2 | 9 | 11 | `ccccAmmmmV` | 4.6 | 9 | +0.0000 |
+| C8 | minao | dc:lite+sh (anchor 0.01) | 2 | 9 | 11 | `ccAmmmmmmV` | 5.2 | 9 | +0.0000 |
+| C12 | minao | dc:lite+g | 3 | 13 | 16 | `AmmmmmmmmvmmmV` | 7.0 | 9 | +0.0000 |
+| SMX | minao | dc:lite+g | 3 | 17 | 20 | `AmmmmmmmmmmmvmmmmV` | 8.5 | 12 | +0.0001 |
+| W8 | minao | dc:lite+g | 3 | 15 | 18 | `AmmmmmmmmmvmmmmV` | 7.5 | 10 | +0.0000 |
+| W8 | minao | dc:lite+sh (anchor 0.001) | 2 | 10 | 12 | `ccccAmmmmmV` | 5.7 | 10 | +0.0000 |
 
 ### 3. Guesses (all-exact loop unless the mode says DC)
 
-@@GUESS@@
+| system | guess | rms(D0 − D_ref) | guess cost (exact builds) | all-exact iterations | default | DC lite: exact + cheap |
+|---|---|---|---|---|---|---|
+| C8 | minao | 2.3e-02 | 0.0 | 9 | 9 | 2 + 10, 2 + 9 |
+| C8 | frag:2.6:D | 4.1e-03 | 2.8 | 7 | 9 | 2 + 8 |
+| C8 | frag:4.0:D | 1.9e-03 | 5.1 | 7 | 9 | — |
+| C8 | basis:sto-3g | 9.4e-03 | 0.9 | 8 | 9 | 2 + 9 |
+| C8 | basis:pcseg-0 | 7.1e-03 | 1.0 | 8 | 9 | — |
+| C12 | minao | 1.9e-02 | 0.0 | 9 | 9 | 2 + 9 |
+| C12 | frag:2.6:D | 3.9e-03 | 2.2 | 7 | 9 | 2 + 8 |
+| C12 | basis:sto-3g | 8.1e-03 | 1.1 | 8 | 9 | 2 + 9 |
+| C20 | minao | 1.5e-02 | 0.0 | 9 | 9 | 2 + 9 |
+| C20 | frag:2.6:D | 3.3e-03 | 1.3 | 7 | 9 | — |
+| SMX | minao | 2.2e-02 | 0.0 | 12 | 12 | 2 + 14 |
+| W8 | minao | 2.2e-02 | 0.0 | 10 | 10 | 2 + 10 |
+| W8 | frag:0:D | 6.9e-03 | 0.2 | 9 | 10 | 2 + 10 |
+| W8 | frag:3.2:D | 2.2e-03 | 2.1 | 8 | 10 | 2 + 9 |
+| W8 | basis:sto-3g | 1.7e-02 | 1.5 | 10 | 10 | 2 + 11 |
+| W16 | minao | 1.6e-02 | 0.0 | 11 | 11 | 2 + 11 |
+| W16 | frag:0:D | 4.7e-03 | 0.1 | 10 | 11 | 2 + 10 |
+| W16 | frag:3.2:D | 1.5e-03 | 1.0 | 9 | 11 | 2 + 9 |
 
 ferric's own solver (`ferric_native.py`: run_dft with its own RI-K operator,
 convergence ladder and gate):
 
-@@NATIVE@@
+| system | default (MINAO) | aurora=True | guess_basis=sto-3g | dm0 = fragment density |
+|---|---|---|---|---|
+| C8 | 10 | 9 | 9 | 8 (frag:2.6:D) |
+| W8 | 11 | 9 | 11 | 10 (frag:0:D) |
 
 ## Ideas, ranked
 
 | # | idea | builds vs default (where measured) | extensive / consistent | parameter → limit | how the count scales | status |
 |---|---|---|---|---|---|---|
-@@RANK@@
+| 1 | **DC with a complete cheap model (`lite`) + defect-shifted DIIS** | exact builds 2 vs 9–12 at every size; exact-equivalent 4.6–5.9 vs 9–10 up to C12/W8, 10.6 vs 9 at C20 | the converged answer is the exact SCF (verified); model choices are per element (aux basis) and per atom (grid), so q is local | the model's fidelity (aux size, grid) changes only the COST, never the answer; q → 0 gives 2 builds, the floor | exact builds flat (2) from C8 to C20 and 8 to 16 waters, as q predicts; cheap-build cost ∝ the dense SR fit (N⁴), so the saving shrinks with size | **works for the count; needs a scalable SR-response builder to pay** |
+| 2 | DC with SR exchange frozen (`litenosr`) | exact 4 (C8, C12, W8, W16), 5 (SMX); equivalents 8.5–13.6 vs 9–12 | as above | as above | exact builds flat in size; every piece of the model is a ferric production piece already (RI-J, LR fit, XC), so its cost scales as they do | works, but no net saving |
+| 3 | Overlapping-fragment density guess (`frag:R:D`) | all-exact iterations 7 vs 9 (C8, C12, C20), 8 vs 10 (W8), 9 vs 11 (W16); guess costs 1–5 builds | consistent by construction (a fragment sees only atoms within R); D0(A···B) = D0(A) ⊕ D0(B) | R → ∞: each fragment is the whole molecule, D0 = the SCF density | saving flat in size (−2 at every size); cost O(N R³), so it pays only for large N or cheap fragments | works, small |
+| 4 | Superposition of isolated-molecule densities (`frag:0:D`, water) | 9 vs 10 (W8), 10 vs 11 (W16), cost ≤ 0.2 builds | exactly additive | the R = 0 end of #3 | flat | **works, nearly free; molecular clusters only** |
+| 5 | ferric AURORA (native) | 9 vs 10 (C8), 9 vs 11 (W8) | n/a (changes the path, not the answer) | none | not measured at size | in ferric already |
+| 6 | Minimal-basis SCF projected up (`basis:sto-3g`) | 8 vs 9 (C8, C12), 10 vs 10 (W8); cost ~1 build | consistent (the small-basis SCF of A···B is A ⊕ B) | basis → target basis | flat | marginal |
+| 7 | DC with LinK on ΔD as the SR response (`+lk`) | exact 3 (C8), equivalents 7.1 vs 9 | as #1 | κ (relative threshold) | scalable (LinK) but ~0.3 of a build per model iteration at C8 | partial; C8 only |
 
 ### What did not work (and why it matters)
 
