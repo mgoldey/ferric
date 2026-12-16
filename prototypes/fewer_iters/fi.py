@@ -146,15 +146,18 @@ class Sys:
         return r
 
     def fock_cheap(self, d, level: str):
-        """level: 'fit' (K_erfc fitted, K_erf fitted, coarse XC), 'nosr' (K_erfc
-        frozen = 0 response), 'nok' (both K frozen), 'fitfinexc' (fit, production XC).
-        Frozen pieces contribute 0 here; the anchored model adds them back at D_ref."""
+        """level: 'fit'  K_erfc fitted (jkfit), K_erf fitted, coarse XC grid
+                  'nosr' K_erfc frozen (0 response here), K_erf fitted, coarse XC
+                  'nok'  both K frozen, coarse XC
+           suffix 'fx' (fitfx, nosrfx, nokfx): the production XC grid instead.
+        Frozen pieces contribute 0 here; the anchored model adds them back at D_a."""
         t0 = time.perf_counter()
         self.n["cheap"] += 1
-        exc, vxc = self.vxc(d, cheap=level != "fitfinexc")
+        base, fine = (level[:-2], True) if level.endswith("fx") else (level, False)
+        exc, vxc = self.vxc(d, cheap=not fine)
         z = np.zeros_like(d)
-        ksr = self.k_sr_fit(d) if level in ("fit", "fitfinexc") else z
-        klr = self.k_lr(d) if level in ("fit", "fitfinexc", "nosr") else z
+        ksr = self.k_sr_fit(d) if base == "fit" else z
+        klr = self.k_lr(d) if base in ("fit", "nosr") else z
         r = self._assemble(d, self.j(d), ksr, klr, exc, vxc)
         self._tick("F_cheap", t0)
         return r

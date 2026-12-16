@@ -72,7 +72,7 @@ class Defect:
 
 
 def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_iter=60,
-        verbose=False, tight=None, secant=False):
+        verbose=False, tight=None, secant=False, keep_diis=False):
     """mode 'exact' | 'dc'. tight: for mode exact, keep going to rms < tight and report
     the iteration where `conv` first passed (the reference run)."""
     x, s = sys.x, sys.s
@@ -142,6 +142,7 @@ def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_i
             return out(it, ex, d, True)
         fc, ec = sys.fock_cheap(d, level)
         anchor.add(d.copy(), fx - fc, ex - ec)
-        diis.reset()
+        if not keep_diis:
+            diis.reset()
         e_old = None
     return out(max_iter, e, d, False)
