@@ -144,6 +144,7 @@ def test_attributes_provenance_and_refusals():
         dict(omega=0.3, h=1e110),
         dict(omega=1e155, h=1.0),
         dict(omega=1e-155, h=1.0),
+        dict(omega=1e110, h=1.0, margin=0.0),
     ]:
         with pytest.raises(ferric.InputError, match="grid long-range"):
             ints.grid_lr_coulomb(**kw)

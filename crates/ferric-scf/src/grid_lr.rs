@@ -58,7 +58,7 @@
 //! density-independent, so `E` stays a quadratic form in `D` and `M` is its
 //! exact derivative.
 
-use ferric_core::memory::pool::{reserve_global, Reservation};
+use ferric_core::memory::pool::{global, reserve_global, MemoryPool, Reservation};
 use ferric_core::memory::{check_alloc, resolve_budget_bytes};
 use ferric_core::special::erf;
 use ferric_core::FerricError;
@@ -232,6 +232,9 @@ pub struct GridLrCoulomb {
     budget: Option<usize>,
     /// The pool charge for the stored grids, held for this object's lifetime.
     _held: Reservation,
+    /// The pool `_held` debits (`None` when no pool was installed): a build
+    /// running under another pool charges the stored grids there as well.
+    held_pool: Option<MemoryPool>,
 }
 
 impl std::fmt::Debug for GridLrCoulomb {
@@ -339,7 +342,12 @@ impl GridLrCoulomb {
     /// `budget` (bytes; `None` = the resolved default, `FERRIC_MEM_BUDGET_GB`
     /// or the auto-detected one) and the process memory pool before anything
     /// is allocated and held until construction ends; the stored grids then
-    /// stay charged to the pool while this object lives. A refusal is
+    /// stay charged to that pool while this object lives. A build that runs
+    /// under a different pool (Python installs one per call) charges them to
+    /// that pool for its duration. Between builds, a pool installed after
+    /// construction does not see them: the pool is a per-run ledger, and an
+    /// object that outlives the run that made it is not charged to later
+    /// ones. A refusal is
     /// [`FerricError::MemoryExhausted`]. Every [`build`](Self::build) admits
     /// its own scratch ([`build_bytes`](Self::build_bytes)) the same way.
     pub fn new(
@@ -367,6 +375,13 @@ impl GridLrCoulomb {
             .iter()
             .map(|a| ([a.x, a.y, a.z], a.atomic_number))
             .collect();
+        // The largest smoothed-nucleus value, Z (beta/pi)^{3/2}, must be
+        // finite or the source grid holds inf (omega = 1e110 overflows it).
+        let zmax = atoms.iter().fold(1.0_f64, |m, a| m.max(a.1.abs()));
+        positive(
+            zmax * (beta / std::f64::consts::PI).powf(1.5),
+            "the smoothed-nucleus peak Z (beta/pi)^1.5",
+        )?;
         let coords: Vec<[f64; 3]> = atoms.iter().map(|a| a.0).collect();
         let grid = UniformGrid::around(&coords, h, margin)?;
         let too_big = |shape: [usize; 3]| {
@@ -412,11 +427,17 @@ impl GridLrCoulomb {
             }
         }
         let nuclei = smoothed_nuclei(&atoms, &grid, beta);
+        if nuclei.iter().any(|v| !v.is_finite()) {
+            return Err(FerricError::General(format!(
+                "grid long-range Coulomb: the smoothed nuclei overflow at omega = {omega}"
+            )));
+        }
         let self_energy =
             atoms.iter().map(|a| a.1 * a.1).sum::<f64>() * omega / std::f64::consts::PI.sqrt();
         let conv = Hockney::new(grid.n, padded, h, wr);
         drop(setup);
         let held = admit(&format!("stored grids (grid {:?})", grid.n), stored, budget)?;
+        let held_pool = if held.is_inert() { None } else { global() };
         Ok(Self {
             nao: prep.nbasis(),
             omega,
@@ -431,6 +452,7 @@ impl GridLrCoulomb {
             conv,
             budget,
             _held: held,
+            held_pool,
         })
     }
 
@@ -484,6 +506,39 @@ impl GridLrCoulomb {
         8usize.saturating_mul(grids.saturating_add(cplx).saturating_add(ao))
     }
 
+    /// Admit one build: its scratch plus the stored grids against the
+    /// caller's budget, and the scratch debited from the process pool. The
+    /// stored grids are debited too when the installed pool is not the one
+    /// construction charged (a Python call opens its own pool per call, so
+    /// the construction pool is gone by the time `build` runs).
+    fn admit_build(&self, threads: usize) -> Result<(Reservation, Reservation), FerricError> {
+        let scratch = self.build_bytes(threads);
+        let label = "grid long-range Coulomb: build scratch";
+        check_alloc(
+            label,
+            scratch.saturating_add(self.memory_bytes()),
+            resolve_budget_bytes(self.budget),
+        )
+        .map_err(|e| match e {
+            FerricError::General(msg) => FerricError::MemoryExhausted(msg),
+            other => other,
+        })?;
+        let current = global();
+        let charged_here = match (&self.held_pool, &current) {
+            (Some(held), Some(cur)) => held.same_pool(cur),
+            _ => false,
+        };
+        let stored = if charged_here || current.is_none() {
+            Reservation::inert("grid long-range Coulomb: stored grids")
+        } else {
+            reserve_global(
+                "grid long-range Coulomb: stored grids (this build's pool)",
+                self.memory_bytes(),
+            )?
+        };
+        Ok((stored, reserve_global(label, scratch)?))
+    }
+
     /// `(M, E)` and the grid's electron count for the symmetric AO density
     /// `d` (a TOTAL density, `2 C_occ C_occᵀ` closed shell).
     pub fn build(&self, d: &Array2<f64>) -> Result<GridLrBuild, FerricError> {
@@ -495,7 +550,7 @@ impl GridLrCoulomb {
             )));
         }
         let threads = rayon::current_num_threads().max(1);
-        let _scratch = admit("build scratch", self.build_bytes(threads), self.budget)?;
+        let _scratch = self.admit_build(threads)?;
         let rho = self.density_on_grid(d);
         let h3 = self.grid.h.powi(3);
         let electrons = rho.par_iter().sum::<f64>() * h3;

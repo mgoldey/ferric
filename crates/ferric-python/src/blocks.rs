@@ -1861,7 +1861,10 @@ impl PyAoIntegrals {
     /// data is stored: memory is a few copies of the grid. Set-up and every
     /// build are admitted against `memory_budget_gb` (default: the
     /// FERRIC_MEM_BUDGET_GB / auto-detected budget) and the process memory
-    /// pool before allocating; a refusal raises `MemoryBudgetError`.
+    /// pool before allocating; a refusal raises `MemoryBudgetError`. Each
+    /// build charges the stored grids to its own call's pool, but between
+    /// builds they are not charged to other calls, as with the `df_jk` and
+    /// `split_ri_j` objects.
     #[pyo3(signature = (omega, h, margin=10.0, eps=1e-11, memory_budget_gb=None))]
     fn grid_lr_coulomb(
         &self,

@@ -1022,7 +1022,9 @@ class AoIntegrals:
         screening) control separate errors, so h -> 0 converges to the
         truncated, screened result. Set-up and builds are admitted against
         memory_budget_gb and the process memory pool (MemoryBudgetError when
-        they do not fit). Raises InputError unless omega, h, h^3 and eps are
+        they do not fit); each build charges the stored grids to its own
+        call's pool, but between builds they are not charged to other calls,
+        as with the df_jk and split_ri_j objects. Raises InputError unless omega, h, h^3 and eps are
         finite and > 0 and margin is finite and >= 0."""
         ...
     def df_jk(
