@@ -7,3 +7,11 @@ alkane_8: E_exact=-10.2584155762 (link_k 4.6s) jkfit-exact 0.0002 uEh [79s]
   [ref SCF alkane_12: E=-472.4953852283 10 it 135s]
 alkane_12: E_exact=-15.2377338667 (link_k 12.2s) [147s]
 [scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -786.6963036553  CONVERGED
+  [ref SCF alkane_20: E=-786.6963036553 10 it 315s]
+alkane_20: E_exact=-25.1963725189 (link_k 35.1s) [350s]
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[ferric] warning: 3-index tensor (6.07 GB) exceeds the memory budget and is being spilled to disk in /tmp. This is a performance cliff, not just a memory tradeoff: every pass over it (each SCF iteration for RI-J, each read of a post-SCF stage) re-reads the ENTIRE spilled tensor, so each pass pays roughly (tensor size / disk bandwidth) in pure IO on top of its compute — at 6.07 GB and ~150 MB/s that is ~1 min per pass. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB to keep it in core, or use a smaller auxiliary basis.
+[ferric] warning: 3-index tensor (6.07 GB) exceeds the memory budget and is being spilled to disk in /tmp. This is a performance cliff, not just a memory tradeoff: DfK::build re-reads the ENTIRE spilled tensor on every SCF iteration, so each iteration pays roughly (tensor size / disk bandwidth) in pure IO on top of its compute — at 6.07 GB and ~150 MB/s that is ~1 min per iteration. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB to keep it in core, or use a smaller auxiliary basis. If exchange is density-fitted for HF or a global hybrid (RI-K, the default for hybrid functionals), df_k_aux = "" selects exact four-centre K, which does not build RI-K's tensor (the 6.07 GB being spilled; k_builder has no effect while RI-K is active). A range-separated functional always fits its long-range band; rsh_sr_exchange = "link" builds the short-range band exactly and drops its tensor.
+[ferric] WARNING: holding the DF dressing to the memory budget takes 26 passes over the raw 3-index tensor (~157.7 GB of IO). Raise [memory] budget_gb to reduce it.
+warning: KS-DFT grid AO blocks recomputed every Fock build (bit-identical, slower): the screened AO blocks need 2.401 GB, which the memory budget cannot hold beside what is already resident

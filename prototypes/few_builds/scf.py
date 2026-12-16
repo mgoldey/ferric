@@ -62,6 +62,16 @@ class CheapK:
     def __init__(self, sys: System, kind: str = "fit", thresh: float = 1e-7):
         self.sys, self.kind, self.thresh = sys, kind, thresh
 
+    def diff(self, d, d_ref):
+        """K_cheap(d - d_ref). The fit is exactly linear, so K(d) - K(d_ref) with
+        K(d_ref) cached per anchor (rank nocc per call instead of 2 nocc); LinK's
+        density-weighted screening is not, so it builds the difference itself."""
+        if self.kind != "fit":
+            return self(d - d_ref)
+        if getattr(self, "_ref", None) is not d_ref:
+            self._ref, self._kref = d_ref, self(d_ref)
+        return self(d) - self._kref
+
     def __call__(self, d):
         t = time.perf_counter()
         if self.kind == "fit":
@@ -112,7 +122,7 @@ def run(sys: System, d0: np.ndarray, *, exact: bool = False, cheap: CheapK | Non
         elif k_ref is None:
             k_sr = cheap(d)
         else:
-            k_sr = k_ref + cheap(d - d_ref)
+            k_sr = k_ref + cheap.diff(d, d_ref)
         since += 1
         f, e = sys.fock(d, k_sr)
         err = x.T @ (f @ d @ s - s @ d @ f) @ x

@@ -1,0 +1,30 @@
+C20: 62 atoms, 490 AOs, exact link_k 35.1s (cached run)
+  C20  recipe: naux   810  dE     0.4862 uEh  per atom 0.00784  per CH2 0.02431  setup 6.8s  K 9.0s
+  C20       1: naux   810  dE     0.5703 uEh  per atom 0.00920  per CH2 0.02852  setup 7.1s  K 9.4s
+[ferric] warning: 3-index tensor (1.62 GB) exceeds the memory budget and is being spilled to disk in /tmp. This is a performance cliff, not just a memory tradeoff: DfK::build re-reads the ENTIRE spilled tensor on every SCF iteration, so each iteration pays roughly (tensor size / disk bandwidth) in pure IO on top of its compute — at 1.62 GB and ~150 MB/s that is ~0 min per iteration. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB to keep it in core, or use a smaller auxiliary basis. If exchange is density-fitted for HF or a global hybrid (RI-K, the default for hybrid functionals), df_k_aux = "" selects exact four-centre K, which does not build RI-K's tensor (the 1.62 GB being spilled; k_builder has no effect while RI-K is active). A range-separated functional always fits its long-range band; rsh_sr_exchange = "link" builds the short-range band exactly and drops its tensor.
+  C20       2: naux  1688  dE     0.0152 uEh  per atom 0.00025  per CH2 0.00076  setup 24.1s  K 18.7s
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -629.5958449431  CONVERGED
+  [ref SCF alkane_16: E=-629.5958449431 10 it 232s]
+alkane_16: E_exact=-20.2170532295 (link_k 22.8s) [255s]
+C16: 50 atoms, 394 AOs, exact link_k 22.8s (cached run)
+  C16  recipe: naux   650  dE     0.4107 uEh  per atom 0.00821  per CH2 0.02567  setup 3.4s  K 3.6s
+  C16       1: naux   650  dE     0.4813 uEh  per atom 0.00963  per CH2 0.03008  setup 3.2s  K 3.5s
+  C16       2: naux  1356  dE     0.0121 uEh  per atom 0.00024  per CH2 0.00076  setup 9.3s  K 7.3s
+[ferric] DF dressed tensor (3.075 GB) fits the budget but not beside what is already resident; spilling it to disk
+[ferric] warning: 3-index tensor (1.54 GB) exceeds the memory budget and is being spilled to disk in /tmp. This is a performance cliff, not just a memory tradeoff: DfK::build re-reads the ENTIRE spilled tensor on every SCF iteration, so each iteration pays roughly (tensor size / disk bandwidth) in pure IO on top of its compute — at 1.54 GB and ~150 MB/s that is ~0 min per iteration. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB to keep it in core, or use a smaller auxiliary basis. If exchange is density-fitted for HF or a global hybrid (RI-K, the default for hybrid functionals), df_k_aux = "" selects exact four-centre K, which does not build RI-K's tensor (the 1.54 GB being spilled; k_builder has no effect while RI-K is active). A range-separated functional always fits its long-range band; rsh_sr_exchange = "link" builds the short-range band exactly and drops its tensor.
+[ferric] WARNING: the spilled DF J/K path cannot fit the byte budget in the phases below, even at its minimum widths:
+  memory plan [DF dressing (spilled)]: peak 3.451 GB of 3.221 GB budget
+         3.075 GB  resident      raw tensor resident
+         0.159 GB  resident      unpacked Q block
+         0.098 GB  resident      dressing metric
+         0.079 GB  resident      dressing GEMM contrib
+         0.040 GB  resident      dressing packed accum
+         0.000 GB  resident      raw packed stream
+  memory plan [DF-K read-back in the SCF]: peak 3.996 GB of 3.221 GB budget
+         3.075 GB  resident      raw tensor resident
+         0.884 GB  resident      DF-J metric, DF-K reduction and worker scratch
+         0.025 GB  resident      DF-K read-back block
+         0.012 GB  resident      DF-K packed read buffer
+
+  C16       3: naux  2476  dE     0.0033 uEh  per atom 0.00007  per CH2 0.00020  setup 47.3s  K 14.9s

@@ -1,0 +1,21 @@
+[
+ {
+  "n": 20,
+  "guess": "minao",
+  "schedule": "L4>V",
+  "cheap_kind": "fit",
+  "iters": 9,
+  "exact": 2,
+  "cheap": 8,
+  "de_uEh": 3.5925040720030665e-05,
+  "verified": true,
+  "log": "CCCCCACCCV",
+  "fock": 10,
+  "wall": 1629.2607696169998,
+  "de_exact_diag_uEh": null,
+  "gate_diag": null,
+  "rms_diag": null,
+  "t_exact": 58.04014063499926,
+  "t_cheap": 1255.727510613
+ }
+]

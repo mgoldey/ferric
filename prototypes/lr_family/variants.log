@@ -1,0 +1,22 @@
+m=1 n=1 water=  0.0084@64 hcl=  0.0263@55 ch3br=  0.0445@119 alkane_4=  0.0037@274 alkane_8=  0.0043@530 alkane_12=  0.0068@786
+m=1 n=2 water=  0.0000@126 hcl=  0.0000@103 ch3br=  0.0009@229 alkane_4= -0.0000@550 alkane_8=  0.0010@1054 alkane_12=  0.0017@1558
+m=1 n=3 water= -0.0000@219 hcl= -0.0001@173 ch3br= -0.0003@392 alkane_4=  0.0001@968 alkane_8=  0.0005@1844 alkane_12=  0.0019@2720
+m=n n=1 water=  0.0084@64 hcl=  0.0263@55 ch3br=  0.0445@119 alkane_4=  0.0037@274 alkane_8=  0.0043@530 alkane_12=  0.0068@786
+m=n n=2 water=  0.0001@169 hcl=  0.0000@137 ch3br=  0.0001@306 alkane_4=  0.0002@740 alkane_8=  0.0011@1416 alkane_12=  0.0021@2092
+[ferric] DF dressed tensor (3.137 GB) fits the budget but not beside what is already resident; spilling it to disk
+[ferric] warning: 3-index tensor (1.57 GB) exceeds the memory budget and is being spilled to disk in /tmp. This is a performance cliff, not just a memory tradeoff: DfK::build re-reads the ENTIRE spilled tensor on every SCF iteration, so each iteration pays roughly (tensor size / disk bandwidth) in pure IO on top of its compute — at 1.57 GB and ~150 MB/s that is ~0 min per iteration. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB to keep it in core, or use a smaller auxiliary basis. If exchange is density-fitted for HF or a global hybrid (RI-K, the default for hybrid functionals), df_k_aux = "" selects exact four-centre K, which does not build RI-K's tensor (the 1.57 GB being spilled; k_builder has no effect while RI-K is active). A range-separated functional always fits its long-range band; rsh_sr_exchange = "link" builds the short-range band exactly and drops its tensor.
+[ferric] WARNING: the spilled DF J/K path cannot fit the byte budget in the phases below, even at its minimum widths:
+  memory plan [DF dressing (spilled)]: peak 3.608 GB of 3.221 GB budget
+         3.137 GB  resident      raw tensor resident
+         0.312 GB  resident      dressing metric
+         0.091 GB  resident      unpacked Q block
+         0.045 GB  resident      dressing GEMM contrib
+         0.023 GB  resident      dressing packed accum
+         0.000 GB  resident      raw packed stream
+  memory plan [DF-K read-back in the SCF]: peak 4.080 GB of 3.221 GB budget
+         3.137 GB  resident      raw tensor resident
+         0.915 GB  resident      DF-J metric, DF-K reduction and worker scratch
+         0.018 GB  resident      DF-K read-back block
+         0.009 GB  resident      DF-K packed read buffer
+
+m=n n=3 water=  0.0001@355 hcl=  0.0001@277 ch3br=  0.0007@632 alkane_4=  0.0002@1576 alkane_8=  0.0019@2996 alkane_12=  0.0033@4416

@@ -9,13 +9,14 @@ x in (0, 1); tight functions pile up at x -> 1.
 THE FAMILY (DEPTH = "tri", `family_basis(zs, n)`), level n = 1, 2, 3, ...:
   grid     u = -ln x on u_k = (k + 1/2) h_n, h_n = H1 / sqrt(n)   (H1 = ln 1.2)
   l_max    L = 2 l_max(AO, element) - 2 + n
-  shells   channel l (0..L) holds n_l = L + 1 - l one-primitive spherical shells,
+  shells   channel l (0..L) holds n_l = L + 2 - l one-primitive spherical shells,
            the n_l tightest grid points (raw a = b0 x / (1 - x)).
+           (M_RULE = "0" is the first version, n_l = L + 1 - l: depth-starved, see README.)
 Per element only the AO basis' own l_max enters, so the choice is per element
 (size-consistent). As n -> inf: spacing -> 0, diffuse end x_lo = e^{-(L+1/2) h}
--> 0 (depth ~ sqrt(n)), top exponent -> inf, l_max -> inf. Level 1 is the
-lr_grid recipe for H and C-F (2s1p; 4s3p2d1f); for Cl/Br it is one shell per l
-smaller than that recipe's row rule.
+-> 0 (depth ~ sqrt(n)), top exponent -> inf, l_max -> inf. Level 1 is 3s2p on H
+and 5s4p3d2f on every atom with d functions in def2-SVP (C-F, Cl, Br): the
+lr_grid recipe's row-3 shell counts, now for every row, with no row table.
 
 The other DEPTH modes ("ao", "omega", "slope") are the variants scanned on the
 way (see README); `make_basis` exposes the raw knobs (h, c_U, dL).
@@ -43,6 +44,13 @@ B0 = 2 * OMEGA * OMEGA
 TOP = "half"
 DEPTH = "tri"  # scan variants: "omega": U = c_U ln 2; "ao": U = c_U (-ln x(a_min)); "slope"
 H1 = math.log(1.2)
+M_RULE = "1"  # extra shells per channel: "0", "1", or "n" (= level, recovered from h)
+
+
+def EXTRA(h: float) -> int:
+    if M_RULE == "n":
+        return round((H1 / h) ** 2)
+    return int(M_RULE)
 
 
 def xs(a: float) -> float:
@@ -71,7 +79,7 @@ def shells_for(z: int, ao: ferric.BasisSet, h: float, c_u: float, dl: int,
     out = []
     for l in range(big_l + 1):
         if DEPTH == "tri":  # n_l = L + 1 - l shells: depth of channel l is (L + 1 - l) h
-            ul = (big_l + 1 - l) * h - 1e-9
+            ul = (big_l + 1 - l + EXTRA(h)) * h - 1e-9
         elif DEPTH == "slope":
             ul = c_u * math.log(2.0) * (big_l + 1 - l) / 4
         else:

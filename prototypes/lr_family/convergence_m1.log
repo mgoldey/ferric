@@ -1,0 +1,31 @@
+M_RULE=1
+water: jkfit (113) 0.00017 uEh
+  recipe:    0.05827 uEh  naux    40  frac 0.35
+       1:    0.00842 uEh  naux    64  frac 0.57
+       2:    0.00001 uEh  naux   126  frac 1.12
+       3:   -0.00004 uEh  naux   219  frac 1.94
+       4:   -0.00000 uEh  naux   349  frac 3.09
+hf: jkfit (95) 0.00015 uEh
+  recipe:    0.03324 uEh  naux    35  frac 0.37
+       1:    0.00562 uEh  naux    55  frac 0.58
+       2:   -0.00003 uEh  naux   103  frac 1.08
+       3:    0.00002 uEh  naux   173  frac 1.82
+       4:    0.00006 uEh  naux   269  frac 2.83
+hcl: jkfit (146) 0.00009 uEh
+  recipe:    0.03544 uEh  naux    51  frac 0.35
+       1:    0.02631 uEh  naux    55  frac 0.38
+       2:    0.00003 uEh  naux   103  frac 0.71
+       3:   -0.00005 uEh  naux   173  frac 1.18
+       4:   -0.00001 uEh  naux   269  frac 1.84
+ch3br: jkfit (395) 0.00050 uEh
+  recipe:    0.18576 uEh  naux    91  frac 0.23
+       1:    0.04449 uEh  naux   119  frac 0.30
+       2:    0.00088 uEh  naux   229  frac 0.58
+       3:   -0.00032 uEh  naux   392  frac 0.99
+       4:    0.00047 uEh  naux   618  frac 1.56
+alkane_4: jkfit (480) 0.00018 uEh
+  recipe:    0.21158 uEh  naux   170  frac 0.35
+       1:    0.00375 uEh  naux   274  frac 0.57
+       2:   -0.00000 uEh  naux   550  frac 1.15
+       3:    0.00005 uEh  naux   968  frac 2.02
+       4:    0.00009 uEh  naux  1556  frac 3.24

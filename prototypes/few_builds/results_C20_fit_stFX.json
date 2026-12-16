@@ -1,0 +1,21 @@
+[
+ {
+  "n": 20,
+  "guess": "stitchF",
+  "schedule": "X",
+  "cheap_kind": "fit",
+  "iters": 6,
+  "exact": 6,
+  "cheap": 0,
+  "de_uEh": 4.3655745685100555e-05,
+  "verified": true,
+  "log": "XXXXXX",
+  "fock": 6,
+  "wall": 337.5610666249995,
+  "de_exact_diag_uEh": null,
+  "gate_diag": null,
+  "rms_diag": null,
+  "t_exact": 176.12227533400073,
+  "t_cheap": 0.0
+ }
+]

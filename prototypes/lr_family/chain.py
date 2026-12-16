@@ -19,8 +19,11 @@ from lr_basis import omega_basis  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("--n", type=int, nargs="+", default=[4, 8, 12, 20])
 ap.add_argument("--levels", nargs="+", default=["1", "2", "recipe"])
+ap.add_argument("--m", default="1", help="family depth rule (M_RULE)")
 ap.add_argument("--budget", type=float, default=3.0)
 a = ap.parse_args()
+import family  # noqa: E402
+family.M_RULE = a.m
 for n in a.n:
     c = Case(f"alkane_{n}", budget=a.budget, jkfit=False)
     na = c.mol.natoms()
@@ -35,7 +38,7 @@ for n in a.n:
         k = np.asarray(jk.k(c.D))
         t2 = time.perf_counter()
         de = (e_of(c.D, k) - c.e_exact) * 1e6
-        print(f"  C{n:<3} {lev:>6}: naux {aux.n_functions(c.mol):5d}  dE {de:10.4f} uEh  "
+        print(f"  C{n:<3} m={a.m} {lev:>6}: naux {aux.n_functions(c.mol):5d}  dE {de:10.4f} uEh  "
               f"per atom {de / na:.5f}  per CH2 {de / n:.5f}  setup {t1 - t0:.1f}s  K {t2 - t1:.1f}s",
               flush=True)
         del jk, k
