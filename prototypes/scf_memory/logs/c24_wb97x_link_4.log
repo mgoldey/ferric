@@ -21,3 +21,5 @@
 [OOC build] jk_storage=auto nao=5 band=[0,18) budget=11.04GB -> InCore
 [OOC dress] naux=18 band=[0,18) nao=5 needed=0.00GB budget=11.04GB -> PackedF64
 [OOC build] jk_storage=auto nao=586 band=[0,2700) budget=4.29GB -> InCoreF32 (67480 columns, pair-screened, 0.73GB, build block 994 rows)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -943.7967637414  CONVERGED
+SUMMARY {"n": 24, "variant": "wb97x_link", "budget_gb": 4.0, "nbf": 586, "naux_jkfit": 2700, "energy": -943.7967637413979, "iters": 10, "error": null, "wall_s": 775.2, "vmhwm_gb": 4.256968704, "peak_rss_gb": 4.255936512, "peak_rss_t": 28.27, "pool_peak_gb": 3.747971616, "pool_capacity_gb": 0.0, "cgroup_peak_gb": {"usage": 14.338220032, "dirty": 0.63197184, "writeback": 0.1260544}, "cgroup_limit_gb": 14.33823232, "occ_at_rss_peak": "  memory pool: 3.715 GB outstanding of 4.295 GB (peak 3.715 GB)\n         3.715 GB  DF 3-index (P|mn) in-core packed\n", "occ_at_pool_peak": "  memory pool: 3.748 GB outstanding of 4.295 GB (peak 3.748 GB)\n         3.715 GB  DF 3-index (P|mn) in-core packed\n         0.033 GB  DF 3-index dressed B[P,mn] spill scratch\n"}

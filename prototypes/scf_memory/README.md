@@ -41,15 +41,22 @@ run: the box is shared.
 The pool's reservations equal the closed forms to the MB, so the C40 column
 for the DF tensors is arithmetic, not a fit.
 
-| phase (pool label) | C8 | C12 | C16 | C20 | growth | C40 |
-|---|---|---|---|---|---|---|
-| LR erf raw (P\|mn), set-up only ("DF 3-index (P\|mn) in-core") | 0.30 | 0.97 | 2.25 | recomputed | nbf^3.0 | **33.7** |
-| LR erf dressed band, whole SCF ("dressed B[P,mn] packed") | 0.15 | 0.49 | 1.13 | 2.17 | nbf^3.0 | **16.9** (f32 8.4) |
-| XC grid AO cache ("KS-DFT grid AO cache") | 0.45 | 0.75 | 1.04 | 1.34 | nbf^1.2 | 3.0 |
-| RI-J tensor, f32 pair-screened | 0.06 | 0.16 | 0.31 | 0.50 | nbf^2.2 | 2.3 |
-| DF-K reduction band (per K build, transient) | 0.54 | 0.54 | 0.54 | 0.28 | <= budget/4 | 0.5 |
-| LinK SR buffers, CSB bounds, DIIS (8 x F and error, 1 thread): no pool label; in the ~0.15 GB RSS-pool gap | - | - | - | - | nbf^2 | ~0.2 (estimate) |
-| **peak RSS** | 0.77 | 1.58 | 3.54 | 4.44 (4 GB cap) | | wants ~51 at set-up, ~23 in the SCF |
+| phase (pool label) | C8 | C12 | C16 | C20 | C24 | growth | C40 |
+|---|---|---|---|---|---|---|---|
+| LR erf raw (P\|mn), set-up only ("DF 3-index (P\|mn) in-core") | 0.30 | 0.97 | 2.25 | recomputed | 3.72 packed | nbf^3.0 | **33.7** (16.9 packed) |
+| LR erf dressed band, whole SCF ("dressed B[P,mn] packed") | 0.15 | 0.49 | 1.13 | 2.17 | spilled | nbf^3.0 | **16.9** (f32 8.4) |
+| XC grid AO cache ("KS-DFT grid AO cache") | 0.45 | 0.75 | 1.04 | 1.34 | 1.67 | nbf^1.2 | 3.0 |
+| RI-J tensor, f32 pair-screened | 0.06 | 0.16 | 0.31 | 0.50 | 0.73 | nbf^2.2 | 2.2 |
+| DF-K reduction band (per K build, transient) | 0.54 | 0.54 | 0.54 | 0.28 | 0.54 | <= budget/4 | 0.5 |
+| LinK SR buffers, CSB bounds, DIIS (8 x F and error, 1 thread): no pool label; in the ~0.15 GB RSS-pool gap | - | - | - | - | - | nbf^2 | ~0.2 (estimate) |
+| **peak RSS** | 0.77 | 1.58 | 3.54 | 4.44 | 4.26 | | wants ~51 at set-up, ~23 in the SCF |
+
+C8-C16 columns: unset budget and `memory_budget_gb=4` gave identical
+reservations. C20 and C24: `memory_budget_gb=4`, where the LR tensor no longer
+fits (C20: raw recomputed in one dress-first stream, band in core; C24: raw
+held packed, band spilled to disk and re-read every iteration, 775 s against
+520 s for C20). The unset budget was not run past C16: it would have planned
+against ~10 GB of a cgroup other jobs share.
 
 - Set-up peak = LR raw + LR band held together while dressing (C16: 2.25 +
   1.13 = 3.39 GB pool, 3.54 GB RSS at t = 22 s); then raw is dropped and the
@@ -80,9 +87,11 @@ the band spills, and the XC grid switches to recomputing its AO blocks.
 | C16 | 2 (2.147) | 2.10 | 1.94 |
 | C20 | 2 (2.147) | 2.02 | 2.13 |
 | C20 | 4 (4.295) | 4.29 | 4.44 |
+| C24 | 4 (4.295) | 3.75 | 4.26 |
 
 RSS exceeds the pool by ~0.15 GB (interpreter, libraries, small buffers), flat
-in N. Exceptions found:
+in N, except while a spilled band is dressed (C24: 0.54 GB, below). C24 at 1
+and 2 GB could not run: the spill partition had 4 GB free. Exceptions found:
 
 1. **Freed heap outlives a call** (fixed on the branch below). glibc keeps
    freed sub-mmap-threshold blocks (AO batches, per-build scratch) in its
@@ -97,7 +106,13 @@ in N. Exceptions found:
 3. The MINAO free-atom guess SCFs resolve their own (auto) budget, not the
    caller's (`[OOC build] ... nao=14 ... budget=11.45GB` with
    `memory_budget_gb=4`). Tiny tensors, so harmless.
-4. `df_j_aux=""` runs a DF pre-stage first and leaves 1.4 GB of free heap
+4. The spilled-band dressing scratch (unpacked Q block, GEMM contribution,
+   metric, accumulator) is planned but not reserved: C24 at 4 GB, RSS 4.26 GB
+   with 3.72 GB reserved, and ferric's own warning "memory plan [DF dressing
+   (spilled)]: peak 4.447 GB of 4.295 GB budget". Its plan for the SCF
+   read-back also counts the raw tensor as resident (4.755 GB) after it was
+   dropped, so that warning over-reports.
+5. `df_j_aux=""` runs a DF pre-stage first and leaves 1.4 GB of free heap
    resident into the main SCF (C16: RSS 4.79 GB vs 3.39 GB pool, over the
    4.29 GB budget). Same cause as 1, within one call.
 
