@@ -13,7 +13,10 @@ functional-independent. Modes:
            checks the bookkeeping, must equal exact to ~1e-10
   grid   : LR on the grid, grid spacing h (exact as h -> 0)
 
-usage: grid_scf.py --mol alkane_8 --modes exact split grid --h 1.0 0.8 --omega 0.3
+  --compiled : grid mode through ferric's compiled AoIntegrals.grid_lr_coulomb (same
+               algorithm; N_grid is not reported, no --shift)
+
+usage: grid_scf.py --mol alkane_8 --modes exact split grid --h 1.0 0.8 --omega 0.3 [--compiled]
 """
 import argparse, json, math, resource, sys, time
 import numpy as np
@@ -69,8 +72,14 @@ class System:
         s.Vne_sr = s.Vne - s.Vne_lr
         w_, v_ = np.linalg.eigh(s.S); s.X = v_ / np.sqrt(w_)
 
-    def setup_grid(s, h, margin=10.0, shift=0.0, eps=1e-11):
+    def setup_grid(s, h, margin=10.0, shift=0.0, eps=1e-11, compiled=False):
         t0 = time.perf_counter()
+        s.compiled = compiled
+        if compiled:
+            assert shift == 0.0, "--compiled has no grid shift"
+            s.h = h; s.glr = s.ints.grid_lr_coulomb(s.w, h, margin=margin, eps=eps)
+            s.beta, s.wr = s.glr.beta, s.glr.wr
+            return time.perf_counter() - t0
         s.h = h; s.beta = lg.optimal_beta(s.w); s.wr = lg.kernel_split(s.w, s.beta)
         s.shells = lg.build_shells(s.mol, s.bs)
         s.grid = lg.make_grid(s.R, h, margin); s.grid.origin = s.grid.origin + shift * h
@@ -85,6 +94,9 @@ class System:
 
     def grid_lr(s, D):
         """(M, E): M = d E_LR / d D (J_LR + V_ne^LR on the grid), E = LR energy incl. E_nn^LR."""
+        if getattr(s, "compiled", False):
+            M, E = s.glr.build(np.ascontiguousarray(0.5 * (D + D.T)))
+            return np.asarray(M), E, float("nan")
         rho = np.zeros(s.grid.n)
         for A, B, lo, hi, blk in s.blocks:
             sa, sb = s.shells[A], s.shells[B]
@@ -151,6 +163,7 @@ if __name__ == "__main__":
     ap.add_argument("--omega", type=float, nargs="+", default=[0.3])
     ap.add_argument("--shift", type=float, default=0.0)
     ap.add_argument("--basis", default="def2-svp")
+    ap.add_argument("--compiled", action="store_true")
     a = ap.parse_args()
     bs = ferric.BasisSet.bundled(a.basis)
     for name in a.mol:
@@ -164,10 +177,15 @@ if __name__ == "__main__":
                         continue
                     out = {"mol": name, "natom": len(s.Z), "nao": s.nao, "mode": mode, "omega": w, "h": h}
                     if h is not None:
-                        out["t_setup"] = s.setup_grid(h, shift=a.shift)
-                        out["grid_pts"] = int(np.prod(s.grid.n))
-                        out["pts_per_pair"] = float(np.mean([b[4][0, 0].size for b in s.blocks]))
-                        out["n_pairs"] = len(s.blocks)
+                        out["t_setup"] = s.setup_grid(h, shift=a.shift, compiled=a.compiled)
+                        out["compiled"] = a.compiled
+                        if a.compiled:
+                            out["grid_pts"] = int(np.prod(s.glr.shape))
+                            out["n_pairs"] = s.glr.n_pairs
+                        else:
+                            out["grid_pts"] = int(np.prod(s.grid.n))
+                            out["pts_per_pair"] = float(np.mean([b[4][0, 0].size for b in s.blocks]))
+                            out["n_pairs"] = len(s.blocks)
                     r, D = s.scf(mode)
                     out.update(r)
                     if mode == "exact":
