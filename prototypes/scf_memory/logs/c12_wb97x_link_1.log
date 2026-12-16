@@ -1,0 +1,2 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+warning: KS-DFT grid AO blocks recomputed every Fock build (bit-identical, slower): the screened AO blocks need 0.660 GB, which the memory budget cannot hold beside what is already resident
