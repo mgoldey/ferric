@@ -28,3 +28,4 @@
 + /home/user/ferric/.venv/bin/python hpx.py sphere W8 40 7.5
 {"name": "W8", "nk": 4291, "nq": 312, "nao": 192, "nocc": 40, "t_setup": 0.052308960002847016, "t_k": 68.9931706339994, "t_per_k": 0.016078576237240596, "M0_minus_S": 5.327067569416008e-15, "fit_resid": 1.4493630084684543e-14, "rss_gb": 0.124188}
 + /home/user/ferric/.venv/bin/python hpx.py sphere W8 32 10
+{"name": "W8", "nk": 7049, "nq": 312, "nao": 192, "nocc": 40, "t_setup": 0.050464695999835385, "t_k": 114.41089979599928, "t_per_k": 0.016230798665909957, "M0_minus_S": 5.327067569416008e-15, "fit_resid": 1.4493630084684543e-14, "rss_gb": 0.124232}
