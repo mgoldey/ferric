@@ -1,0 +1,30 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -119.0190923819  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -158.2943359844  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694661310  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694209437  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694211778  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694210582  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694211780  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694209436  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694208445  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694665337  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -158.2943358959  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -119.0190925763  CONVERGED
+C12 guess frag:2.6:D: rms(D0-Dref) 3.86e-03 max 8.1e-02 {'n_frag': 12, 'frag_atoms_mean': 15.5, 'frag_atoms_max': 17, 'frag_iters': [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9], 'filled': 0.3670330165307869, 'frag_wall': 41.40073062900046, 'guess_wall': 41.40081657799965}
+  frag:2.6:D         X: iters   7 exact  7 cheap   0 equiv 7.00 dE +0.0004 uEh  XXXXXXX  (t_x 19.1s t_c 0.00s)
+  frag:2.6:D   dc:lite: iters   8 exact  2 cheap   8 equiv 4.94 dE -0.0000 uEh  cccAmmmmV  (t_x 19.6s t_c 7.21s)
+C12 guess basis:sto-3g: rms(D0-Dref) 8.11e-03 max 1.5e-01 {'small_nao': 86, 'small_builds': 5, 'small_wall': 22.83414131000245, 'guess_wall': 22.83640187399942}
+  basis:sto-3g         X: iters   8 exact  8 cheap   0 equiv 8.00 dE +0.0004 uEh  XXXXXXXX  (t_x 21.0s t_c 7.21s)
+  basis:sto-3g   dc:lite: iters   9 exact  2 cheap   9 equiv 5.28 dE +0.0000 uEh  cccccAmmmV  (t_x 21.1s t_c 7.70s)

@@ -118,6 +118,19 @@ class Sys:
         self._tick("k_sr_fit", t0)
         return r
 
+    def k_sr_delta(self, dd, kappa):
+        """SR exchange of a density CHANGE by LinK + CSB with an absolute threshold
+        kappa * rms(dd): LinK's density-weighted screen is homogeneous in dd, so the
+        relative accuracy is fixed while the cost falls with |dd| (link_delta.py).
+        Timed as part of the cheap build."""
+        t0 = time.perf_counter()
+        th = max(kappa * float(np.sqrt(np.mean(dd ** 2))), 1e-14)
+        k, _st = self.ints.link_k(dd, operator="erfc", omega=self.omega, thresh=th,
+                                  screening="csb")
+        self._tick("F_cheap", t0)
+        self._tick("k_sr_delta", t0)
+        return np.asarray(k)
+
     def vxc(self, d, cheap=False):
         t0 = time.perf_counter()
         if cheap:

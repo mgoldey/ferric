@@ -1,0 +1,14 @@
+Traceback (most recent call last):
+  File "/home/user/ferric/prototypes/fewer_iters/exp.py", line 28, in <module>
+    d0, ginfo = G.make(g, s)
+                ^^^^^^^^^^^^
+  File "/home/user/ferric/prototypes/fewer_iters/guesses.py", line 47, in make
+    return fragment_guess(s, float(r), how or "F")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/ferric/prototypes/fewer_iters/guesses.py", line 139, in fragment_guess
+    f, d, fat, it, mu = run_fragment(fr, sym, xyz, basis)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/ferric/prototypes/fewer_iters/guesses.py", line 114, in run_fragment
+    mol = ferric.Molecule.from_xyz_string(f"{len(lines)}\nfrag\n" + "\n".join(lines) + "\n")
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ferric.InputError: General error: inconsistent charge/multiplicity: 25 electrons with multiplicity 1 implies n_alpha = (25 + 1 - 1) / 2 = 25/2, which is not a non-negative integer no greater than the electron count. An odd electron count needs an even multiplicity (2, 4, ...) and vice versa; multiplicity - 1 (unpaired electrons) must also not exceed the electron count.

@@ -1,2 +1,4 @@
 C12 guess minao: rms(D0-Dref) 1.93e-02 max 4.9e-01 {'guess_wall': 3.6418253400006506}
        minao   dc:lite: iters   9 exact  2 cheap   9 equiv 5.65 dE +0.0000 uEh  cccccAmmmV  (t_x 20.2s t_c 8.21s)
+       minao dc:litenosr: iters  23 exact  4 cheap  25 equiv 10.43 dE +0.0002 uEh  cccccAmmmmmmmvmmmmmmvmmmmV  (t_x 19.8s t_c 5.09s)
+       minao dc:lite+g: iters  12 exact  3 cheap  13 equiv 7.01 dE +0.0000 uEh  AmmmmmmmmvmmmV  (t_x 18.3s t_c 5.64s)

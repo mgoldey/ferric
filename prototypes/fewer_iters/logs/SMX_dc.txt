@@ -1,0 +1,4 @@
+SMX guess minao: rms(D0-Dref) 2.25e-02 max 5.7e-01 {'guess_wall': 4.782368125001085}
+       minao   dc:lite: iters  14 exact  2 cheap  14 equiv 8.56 dE +0.0000 uEh  ccccccAmmmmmmmV  (t_x 29.6s t_c 13.88s)
+       minao dc:litenosr: iters  31 exact  5 cheap  34 equiv 13.55 dE +0.0002 uEh  cccccccAmmmmmmmmmvmmmmmmmvmmmmmvmmV  (t_x 28.3s t_c 7.11s)
+       minao dc:lite+g: iters  16 exact  3 cheap  17 equiv 8.47 dE +0.0001 uEh  AmmmmmmmmmmmvmmmmV  (t_x 27.1s t_c 8.73s)

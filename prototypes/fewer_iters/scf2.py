@@ -80,7 +80,7 @@ class Defect:
 
 
 def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_iter=60,
-        verbose=False, tight=None, secant=False, keep_diis=False, shift=False):
+        verbose=False, tight=None, secant=False, keep_diis=False, shift=False, sr_delta=None):
     """mode 'exact' | 'dc'. tight: for mode exact, keep going to rms < tight and report
     the iteration where `conv` first passed (the reference run)."""
     x, s = sys.x, sys.s
@@ -121,6 +121,8 @@ def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_i
             fc, ec = sys.fock_cheap(d, level)
             df, dE = anchor(d)
             f, e, tag = fc + df, ec + dE, "m"
+            if sr_delta:  # SR exchange response by LinK on D - D_a (relative threshold)
+                f = f - 0.5 * sys.c_sr * sys.k_sr_delta(d - anchor.ds[-1], sr_delta)
         err = x.T @ (f @ d @ s - s @ d @ f) @ x
         d_new, _ = sys.aufbau(diis(f, err, d))
         de = abs(e - e_old) if e_old is not None else np.inf

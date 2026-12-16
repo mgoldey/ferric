@@ -1,0 +1,10 @@
+SMX J:svp-rifit          t   2.50s  response error / total response 1.13e-03
+SMX Klr:trim0.3          t   1.55s  response error / total response 3.03e-05
+SMX Ksr:fit-jkfit        t  14.33s  response error / total response 5.17e-05
+SMX Ksr:fit-svp-rifit    t   7.87s  response error / total response 2.10e-04
+SMX Ksr:frozen           t   0.00s  response error / total response 4.77e-02
+SMX Ksr:link1e-8         t  10.57s  response error / total response 2.48e-07
+SMX exact J      t   3.04s  |response| / total 0.452
+SMX exact Klr    t   4.48s  |response| / total 0.732
+SMX exact Ksr    t  29.06s  |response| / total 0.048
+SMX exact XC     t   1.04s  |response| / total 0.056
