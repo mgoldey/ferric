@@ -446,18 +446,15 @@ machine):
 | (H2O)64 cube | 84.1 s / 562 M | 116.9 s / 528 M | 73.2 s / 381 M |
 
 In LinK the time follows the quartet count, and erfc with CSB is 1.6 to 1.9
-times faster than erfc with Schwarz. The direct J/K loop gains less. The
-short-range exchange prototype study (prototypes/pao_df/README.md on the
-`ccr-9f91f068-2enito` branch; not a test) timed `jk(screening="csb")` on the
-same systems at 1.70 times faster than Schwarz on C40, 1.52 on C64 and 1.06
-on the water cluster, with $\max|K_{\rm CSB} - K_{\rm Schwarz}| \le$ 5.2e-11.
-The direct loop visits every ket candidate of a bra pair and skips only the
-integral, so the walk itself stays $O(N^4)$. On Coulomb, the same study
-found that CSB dropped no direct-loop quartet and at most 1% of LinK's.
+times faster than erfc with Schwarz; Coulomb exchange is unchanged by CSB.
+The direct J/K loop gains less: it visits every ket candidate of a bra pair
+and skips only the integral, so the walk itself stays $O(N^4)$.
 
-In a three-dimensional cluster CSB is looser than in a chain. The $MM$ terms
-use the diagonal $(\mu\mu|\lambda\lambda)$, which ignores how weakly
-$\chi_\mu$ and $\chi_\nu$ overlap; in a cluster most pairs are of that kind.
+The water cluster keeps a larger share of its quartets under CSB than the
+chains do (381 M of 528 M, against 130 M of 304 M on C64). The $MM$ terms use
+the diagonal $(\mu\mu|\lambda\lambda)$, which does not see how weakly
+$\chi_\mu$ and $\chi_\nu$ overlap, so they bound a quartet tightly only when
+the bra and the ket are far apart.
 
 ## Numerical anchors {#schwarz-numerical-anchors}
 

@@ -167,8 +167,6 @@ default `run_dft` density-fits both bands on `df_k_aux`
 ### Worked example: ωB97X on an alkane
 
 ```python
-import json
-
 import ferric
 
 mol = ferric.Molecule.from_xyz("testdata/molecules/alkane_20.xyz")
@@ -178,35 +176,18 @@ XC = "HYB_GGA_XC_WB97X"  # omega = 0.3 Bohr^-1
 # 1. Exact short-range exchange (LinK), screened by CSB; long range fitted.
 res = ferric.run_dft(mol, bs, XC, rsh_sr_exchange="link", screening="csb")
 
-
-# 2. A smaller long-range fitting basis: def2-universal-jkfit without the
-#    primitives tighter than exponent 1 (an example cut, see the limits below).
-def trimmed_jkfit(path, cut=1.0):
-    full = ferric.BasisSet.bundled("def2-universal-jkfit")
-    elements = {}
-    for z in full.elements():
-        shells = []
-        for l, _pure, exps, coefs in full.shells(z):
-            keep = [(e, c) for e, c in zip(exps, coefs) if e <= cut]
-            if keep:
-                shells.append({
-                    "function_type": "gto_spherical",
-                    "angular_momentum": [l],
-                    "exponents": [repr(e) for e, _ in keep],
-                    "coefficients": [[repr(c) for _, c in keep]],
-                })
-        if shells:
-            elements[str(z)] = {"electron_shells": shells}
-    with open(path, "w") as f:
-        json.dump({"name": "jkfit-cut1", "elements": elements}, f)
-    return ferric.BasisSet.from_bse_json(path)
-
-
-lr_fit = trimmed_jkfit("jkfit-cut1.json")
-res_small = ferric.run_dft(
-    mol, bs, XC, rsh_sr_exchange="link", screening="csb", df_k_aux=lr_fit
+# 2. Your own fitting basis, from a Basis Set Exchange JSON file. Under
+#    rsh_sr_exchange="link", df_k_aux fits only the long-range band.
+my_fit = ferric.BasisSet.from_bse_json("my-jkfit.json")
+res_fit = ferric.run_dft(
+    mol, bs, XC, rsh_sr_exchange="link", screening="csb", df_k_aux=my_fit
 )
-print(res.total_energy, res_small.total_energy)
+
+# A BasisSet equal to a bundled set is that set: this is the same run as res.
+jkfit = ferric.BasisSet.bundled("def2-universal-jkfit")
+res_same = ferric.run_dft(
+    mol, bs, XC, rsh_sr_exchange="link", screening="csb", df_k_aux=jkfit
+)
 
 # 3. The same builds as numpy blocks, for prototyping (omega in Bohr^-1).
 ints = ferric.AoIntegrals(mol, bs)
@@ -216,9 +197,8 @@ K_sr, stats = ints.link_k(D, "erfc", 0.3, 1e-10, screening="csb")
 print(stats["quartets"])
 ```
 
-`df_j_aux` is left at its default, so Coulomb keeps the full fitting basis.
-Under `rsh_sr_exchange="link"` the `df_k_aux` basis fits only the long-range
-band. The example's output is not shown here because it was not run for this
+`df_j_aux` is left at its default, so Coulomb keeps the default fitting
+basis. The example's output is not shown here because it was not run for this
 guide.
 
 ### Choosing `screening`
@@ -233,18 +213,17 @@ rigorous for `coulomb`, `erf` and `erfc`, and it is never looser than
 Schwarz. So:
 
 - Use `"csb"` for short-range (erfc) builds. That is where it saves work.
-- For Coulomb builds CSB changes little. With LinK it drops at most 1% of the
-  quartets; in the direct `jk` build it dropped none and cost about 8% more
-  (prototype study below).
+- For Coulomb builds CSB changes little: PR #787 measured Coulomb exchange
+  as unchanged by it.
 - `"csam"` is an estimate, not a bound: it can fall below a true integral.
   `jk` and `link_k` refuse it for erfc. `run_dft` accepts it and builds the
   short-range band with CSB instead.
 
 Accuracy: CSB drops only quartets below the threshold, so the result moves
-by no more than the screening error. On a converged density the largest
-`|K_csb - K_schwarz|` was 5.2e-11 (direct `jk`, C40, C64 and a 192-atom
-water cluster, def2-SVP, ω = 0.42 Å⁻¹, threshold 1e-10). In an SCF,
-`test_rsh_exact_sr.py` requires the CSB and Schwarz energies to agree to
+by no more than the screening error. The tests pin it: `jk(screening="csb")`
+matches the dense contraction to 1e-9 (two waters 9 Å apart, Coulomb and
+erfc), `link_k(screening="csb")` matches it to 1e-8 (octane, erfc), and in an
+SCF `test_rsh_exact_sr.py` requires the CSB and Schwarz energies to agree to
 1e-8 Eh.
 
 Measured cost (K only, LinK, def2-SVP converged densities, erfc ω = 0.42 Å⁻¹,
@@ -258,12 +237,9 @@ threshold 1e-10, 1 BLAS thread, shared 4-core machine; from PR #787):
 
 With LinK the time follows the quartet count. Erfc exchange with CSB is
 1.6 to 1.9 times faster than with Schwarz, and faster than Coulomb exchange.
-The direct `jk` build gains less: on the same systems (J and K, erfc, CSB
-against Schwarz) it was 1.70x faster on C40, 1.52x on C64 and 1.06x on the
-water cluster. The direct loop still walks every ket candidate and skips
-only the integral. These direct-build numbers and the 5.2e-11 above come
-from the short-range exchange prototype study (`prototypes/pao_df/README.md`
-on the `ccr-9f91f068-2enito` branch), not from a test.
+The direct `jk` build computes J and K together and visits every ket
+candidate of a bra pair, skipping only the integral, so it gains less from
+CSB than LinK does.
 
 Limits:
 
@@ -272,8 +248,8 @@ Limits:
   non-symmetric density raises `InputError`; that build screens with
   Schwarz.
 - CSB is refused for terf and terfc operators.
-- In 3-D clusters CSB is looser than in chains: the `M` terms use the
-  diagonal `(μμ|λλ)` and ignore how weakly each pair overlaps.
+- In a 3-D cluster CSB removes fewer quartets than in a chain (the water
+  row of the table: 381 M of 528 M kept, against 130 M of 304 M on C64).
 
 ### `rsh_sr_exchange="link"`
 
@@ -306,22 +282,13 @@ fit with the same set.
 - A `BasisSet` with the same shells as a bundled set is that set:
   `df_k_aux=BasisSet.bundled("def2-universal-jkfit")` gives the same run as
   the name.
-- Any other set is recorded as `<name>#<fingerprint>`, and a checkpoint or
-  reference file embeds it. A reference file saved with a custom set is read
-  back only by a call with the same set.
+- Any other set is recorded as `<name>#<fingerprint>`, and a checkpoint
+  embeds it. A reference file saved with a custom set is read back only by a
+  call with the same set.
 - An unknown name raises `BasisError` (a `ValueError`) before any integral
   is computed. A wrong type raises `TypeError`.
 - Not yet: `jk_auxbasis` (`run_optimize` and the MP2 drivers) takes a name
   only.
-
-How small can the long-range basis be? In the prototype study above
-(wB97X/def2-SVP, exact short range, full Coulomb fit), the exponent <= 1 cut
-of `def2-universal-jkfit` kept 1158 of 2256 functions on C20H42, moved the
-SCF energy by 0.25 µEh and cut the SCF from 110.5 s to 81.8 s. The error
-depends on the element: the same cut gave 6.9 µEh on HBr and 2.1 µEh on HCl.
-The same cut ruins a short-range fit, so trim `df_k_aux` only together with
-`rsh_sr_exchange="link"`. Check a trimmed set against the full one on your
-own molecules before you rely on it.
 
 ## 6. Errors
 

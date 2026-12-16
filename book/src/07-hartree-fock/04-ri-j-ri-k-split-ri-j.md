@@ -460,9 +460,8 @@ Python reads every `df_j_aux` / `df_k_aux` keyword through one extractor,
 `BasisSet` becomes `FitBasis::new` of it, anything else is a `TypeError`.
 `jk_auxbasis` (`run_optimize` and the MP2 drivers) still takes a name only.
 
-A trimmed long-range fitting basis is the main use; section
-@sec:hybrids-exact-sr-exchange builds only the long-range band from
-`df_k_aux`.
+Under `rsh_sr_exchange = "link"` (section @sec:hybrids-exact-sr-exchange)
+`df_k_aux` fits only the long-range band.
 
 | What | Test |
 |---|---|
