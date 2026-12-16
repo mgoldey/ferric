@@ -1,0 +1,7 @@
+exact: E(dimer, block D) - 2 E(mono) = -0.000000 uEh
+dimer SCF D vs block D max|dD| = 8.45e-07
+ jkfit: mono 0.000166  2x mono 0.000333  dimer(SCF D) 0.000410  dimer(block D) 0.000410  block - 2 mono 7.74e-05 uEh
+recipe: mono 0.058269  2x mono 0.116539  dimer(SCF D) 0.116513  dimer(block D) 0.116512  block - 2 mono -2.63e-05 uEh
+     1: mono 0.008424  2x mono 0.016848  dimer(SCF D) 0.016805  dimer(block D) 0.016805  block - 2 mono -4.24e-05 uEh
+     2: mono 0.000014  2x mono 0.000029  dimer(SCF D) 0.000075  dimer(block D) 0.000075  block - 2 mono 4.64e-05 uEh
+     3: mono -0.000039  2x mono -0.000077  dimer(SCF D) -0.000081  dimer(block D) -0.000081  block - 2 mono -3.61e-06 uEh

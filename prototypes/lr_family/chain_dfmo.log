@@ -1,0 +1,30 @@
+alkane_4 [.cache/D_alkane_4.npy]: 14 atoms, nocc 17, exact -5.2791075048 (link_k 1s)
+    m0:1: naux   170  dE 0.2455 uEh  per atom 0.01754  per C 0.06138  [df_mo 0s]
+  recipe: naux   170  dE 0.2116 uEh  per atom 0.01511  per C 0.05290  [df_mo 0s]
+    m1:1: naux   274  dE 0.0035 uEh  per atom 0.00025  per C 0.00088  [df_mo 0s]
+    m1:2: naux   550  dE 0.0002 uEh  per atom 0.00001  per C 0.00005  [df_mo 0s]
+alkane_8 [.cache/D_alkane_8.npy]: 26 atoms, nocc 33, exact -10.2584155762 (link_k 5s)
+    m0:1: naux   330  dE 0.3055 uEh  per atom 0.01175  per C 0.03819  [df_mo 0s]
+  recipe: naux   330  dE 0.2614 uEh  per atom 0.01005  per C 0.03267  [df_mo 0s]
+    m1:1: naux   530  dE 0.0051 uEh  per atom 0.00020  per C 0.00064  [df_mo 1s]
+    m1:2: naux  1054  dE 0.0003 uEh  per atom 0.00001  per C 0.00003  [df_mo 2s]
+alkane_12 [.cache/D_alkane_12.npy]: 38 atoms, nocc 49, exact -15.2377338667 (link_k 13s)
+    m0:1: naux   490  dE 0.3921 uEh  per atom 0.01032  per C 0.03267  [df_mo 1s]
+  recipe: naux   490  dE 0.3348 uEh  per atom 0.00881  per C 0.02790  [df_mo 1s]
+    m1:1: naux   786  dE 0.0066 uEh  per atom 0.00017  per C 0.00055  [df_mo 2s]
+    m1:2: naux  1558  dE 0.0001 uEh  per atom 0.00000  per C 0.00001  [df_mo 6s]
+alkane_16 [.cache/D_alkane_16.npy]: 50 atoms, nocc 65, exact -20.2170532295 (link_k 28s)
+    m0:1: naux   650  dE 0.4810 uEh  per atom 0.00962  per C 0.03006  [df_mo 4s]
+  recipe: naux   650  dE 0.4104 uEh  per atom 0.00821  per C 0.02565  [df_mo 5s]
+    m1:1: naux  1042  dE 0.0085 uEh  per atom 0.00017  per C 0.00053  [df_mo 6s]
+    m1:2: naux  2062  dE 0.0005 uEh  per atom 0.00001  per C 0.00003  [df_mo 14s]
+alkane_20 [.cache/D_alkane_20.npy]: 62 atoms, nocc 81, exact -25.1963725189 (link_k 47s)
+    m0:1: naux   810  dE 0.5702 uEh  per atom 0.00920  per C 0.02851  [df_mo 6s]
+  recipe: naux   810  dE 0.4865 uEh  per atom 0.00785  per C 0.02432  [df_mo 5s]
+    m1:1: naux  1298  dE 0.0063 uEh  per atom 0.00010  per C 0.00031  [df_mo 9s]
+    m1:2: naux  2566  dE 0.0003 uEh  per atom 0.00000  per C 0.00001  [df_mo 37s]
+alkane_24 [.cache/D_alkane_24.npy]: 74 atoms, nocc 97, exact -30.1756906490 (link_k 83s)
+    m0:1: naux   970  dE 0.6595 uEh  per atom 0.00891  per C 0.02748  [df_mo 12s]
+  recipe: naux   970  dE 0.5621 uEh  per atom 0.00760  per C 0.02342  [df_mo 12s]
+    m1:1: naux  1554  dE 0.0100 uEh  per atom 0.00014  per C 0.00042  [df_mo 23s]
+    m1:2: naux  3070  dE 0.0009 uEh  per atom 0.00001  per C 0.00004  [df_mo 64s]

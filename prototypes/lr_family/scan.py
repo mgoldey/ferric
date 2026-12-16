@@ -13,6 +13,7 @@ ap.add_argument("--dl", type=int, nargs="+", default=[-1])
 a = ap.parse_args()
 import family
 family.DEPTH = a.depth
+family.M_RULE = "0"
 cases = [Case(m) for m in a.mols]
 for h in a.h:
     for cu in a.cu:

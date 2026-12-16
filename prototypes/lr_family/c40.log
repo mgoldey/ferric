@@ -1,0 +1,5 @@
+alkane_40 [/home/user/ferric/prototypes/pao_df/.big/alkane_40.npy]: 122 atoms, nocc 161, exact -50.1401638609 (link_k 355s)
+    m0:1: naux  1610  dE 0.9135 uEh  per atom 0.00749  per C 0.02284  [df_mo 98s]
+  recipe: naux  1610  dE 0.7818 uEh  per atom 0.00641  per C 0.01955  [df_mo 92s]
+    m1:1: naux  2578  dE 0.0097 uEh  per atom 0.00008  per C 0.00024  [df_mo 136s]
+    m1:2: naux  5086  dE 0.0012 uEh  per atom 0.00001  per C 0.00003  [df_mo 485s]

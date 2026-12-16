@@ -1,0 +1,251 @@
+"""Linear-cost (mu, i) robust local fit of long-range (erf, omega = 0.3) exchange.
+
+The scheme is lr_local_fit's `mi_R` robust fit (see ../lr_local_fit/README.md):
+each half-transformed product (mu i), mu on atom A, i a Boys LMO, is fitted
+with the omega-basis aux functions on the atoms within R bohr of A or of i's
+centroid, and
+
+    K = 2 sum_i (X_i^T Cf_i + Cf_i^T X_i - Cf_i^T V Cf_i),   X_i = (P|mu i).
+
+lr_local_fit built the full (P|mu nu) tensor and sliced it. Here every LMO
+touches only its own block, built by `AoIntegrals.eri3_block`:
+
+    L_i  atoms carrying i:            max_{lam on A} |C_lam,i| >= t_c
+    M_i  atoms whose mu meet i:       max_{mu on A} (|S| |C_i|)_mu >= t_m
+    D_i  aux atoms within R of M_i or of i's centroid (the union of the
+         (A, i) domains, A in M_i)
+
+    X_i[P, mu] = sum_lam (P|mu lam) C_lam,i   P in D_i, mu in M_i, lam in L_i
+    Cf_i[d(A,i), mu in A] = V[d, d]^-1 X_i[d, mu in A]   (one solve per A)
+    K[M_i, M_i] += 2 (X^T Cf + Cf^T X - Cf^T V_DD Cf)
+
+|L_i|, |M_i|, |D_i| are bounded for a gapped system, so the work per LMO is
+bounded and the build is linear in the number of LMOs. t_c = t_m = 0 is
+lr_local_fit's mi_R exactly (every atom on both AO sides).
+
+Usage: local_k.py NAME [--R 6] [--tc 1e-3] [--tm 1e-4] [--exact] [--global]
+                       [--check-full] [--eig]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import resource
+import time
+from pathlib import Path
+
+import numpy as np
+import scipy.linalg as sl
+
+import ferric
+from lr_basis import omega_basis
+
+ROOT = Path("/home/user/ferric")
+OMEGA = 0.3
+HERE = Path(__file__).parent
+CACHE = HERE / ".cache"
+
+
+def rss() -> float:
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
+
+
+def density(n: int) -> np.ndarray:
+    """RHF/def2-SVP density: lr_local_fit's (pao_df cache) for C4/C20, else ours."""
+    pao = ROOT / f"prototypes/pao_df/.lr_aux_cache/D_C{n}.npy"
+    return np.load(pao if pao.exists() else CACHE / f"D_C{n}.npy")
+
+
+def lmos(mol, bs, S, D):
+    """Boys LMOs with D = 2 C C^T, and their centroids (lr_local_fit's recipe)."""
+    w, U = sl.eigh(S @ D @ S, S)
+    occ = w > 1.0
+    C = U[:, occ] * np.sqrt(w[occ] / 2)
+    bo = ferric.boys_localize(mol, bs, C)
+    return np.asarray(bo.c_loc()), np.array(bo.centers()), bool(bo.converged)
+
+
+class LocalK:
+    """The per-LMO domains of a molecule, and the robust local K built from them."""
+
+    def __init__(self, mol, bs, ints, aux, C, cent, R=6.0, tc=1e-3, tm=1e-4):
+        self.ints, self.aux, self.C = ints, aux, C
+        xyz = np.array(mol.coords_bohr())
+        nat = len(xyz)
+        S = np.asarray(ints.overlap())
+        ao_at = np.array(ints.ao_atoms())
+        self.ao_of = [np.flatnonzero(ao_at == A) for A in range(nat)]
+        aux_at = np.array(ferric.AoIntegrals(mol, aux).ao_atoms())
+        self.naux_atom = np.bincount(aux_at, minlength=nat)
+        dist = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1)
+        dci = np.linalg.norm(cent[:, None] - xyz[None], axis=-1)  # (nocc, nat)
+        q = np.abs(S) @ np.abs(C)  # |S||C|: how much each mu meets each LMO
+        amax = lambda m: np.array([np.abs(m[self.ao_of[A]]).max(0) for A in range(nat)])  # noqa: E731
+        cmax, qmax = amax(C), amax(q)  # (nat, nocc)
+        self.near = dist <= R  # (nat, nat)
+        self.dom = []
+        for i in range(C.shape[1]):
+            L = np.flatnonzero(cmax[:, i] >= tc)
+            M = np.flatnonzero(qmax[:, i] >= tm)
+            ci = dci[i] <= R
+            Dm = np.flatnonzero(self.near[M].any(0) | ci)
+            self.dom.append((L, M, Dm, ci))
+        self.R = R
+
+    def stats(self):
+        f = lambda k: np.array([len(d[k]) for d in self.dom])  # noqa: E731
+        ao = lambda atoms: sum(len(self.ao_of[A]) for A in atoms)  # noqa: E731
+        return {
+            "L_atoms": f(0).mean(), "M_atoms": f(1).mean(), "D_atoms": f(2).mean(),
+            "L_ao": np.mean([ao(d[0]) for d in self.dom]),
+            "M_ao": np.mean([ao(d[1]) for d in self.dom]),
+            "D_aux": np.mean([self.naux_atom[d[2]].sum() for d in self.dom]),
+            "D_aux_max": max(self.naux_atom[d[2]].sum() for d in self.dom),
+        }
+
+    def build(self, V):
+        """K (robust), the time split, and a flop count of the dense algebra."""
+        nao = sum(len(a) for a in self.ao_of)
+        K = np.zeros((nao, nao))
+        t = dict(eri3_block=0.0, contract=0.0, fit=0.0, kloc=0.0, other=0.0)
+        flops = dict(contract=0.0, fit=0.0, kloc=0.0)
+        n_solves = 0
+        t_all = time.perf_counter()
+        for i, (L, M, Dm, ci) in enumerate(self.dom):
+            t0 = time.perf_counter()
+            blk, ia, il, ir = self.ints.eri3_block(
+                self.aux, Dm.tolist(), M.tolist(), L.tolist(), operator="erf", omega=OMEGA)
+            t1 = time.perf_counter()
+            nP, nM, nL = blk.shape
+            X = blk.reshape(nP * nM, nL) @ self.C[ir, i]
+            X = X.reshape(nP, nM)
+            flops["contract"] += 2.0 * nP * nM * nL
+            t2 = time.perf_counter()
+            Vd = V[np.ix_(ia, ia)]
+            # aux atom of each local aux row, and AO atom of each local mu column
+            p_atom = np.repeat(Dm, self.naux_atom[Dm])
+            Cf = np.zeros_like(X)
+            col0 = 0
+            for A in M:
+                nA = len(self.ao_of[A])
+                keep = self.near[A] | ci
+                d = np.flatnonzero(keep[p_atom])
+                cols = slice(col0, col0 + nA)
+                Cf[d, cols] = sl.cho_solve(
+                    sl.cho_factor(Vd[np.ix_(d, d)], check_finite=False),
+                    X[d, cols], check_finite=False)
+                nd = len(d)
+                flops["fit"] += nd**3 / 3 + 2.0 * nd * nd * nA
+                n_solves += 1
+                col0 += nA
+            t3 = time.perf_counter()
+            cx = Cf.T @ X
+            kl = cx + cx.T - Cf.T @ (Vd @ Cf)
+            K[np.ix_(il, il)] += 2.0 * kl
+            flops["kloc"] += 2.0 * nP * nM * nM * 2 + 2.0 * nP * nP * nM
+            t4 = time.perf_counter()
+            t["eri3_block"] += t1 - t0
+            t["contract"] += t2 - t1
+            t["fit"] += t3 - t2
+            t["kloc"] += t4 - t3
+        t["total"] = time.perf_counter() - t_all
+        t["other"] = t["total"] - sum(v for k, v in t.items() if k not in ("total", "other"))
+        return 0.5 * (K + K.T), t, flops, n_solves
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("n", type=int, help="alkane chain length")
+    ap.add_argument("--R", type=float, default=6.0)
+    ap.add_argument("--tc", type=float, nargs="*", default=[1e-3])
+    ap.add_argument("--tm", type=float, nargs="*", default=[1e-4])
+    ap.add_argument("--exact", action="store_true", help="exact erf K by link_k (thresh 1e-11, csb)")
+    ap.add_argument("--global", dest="glob", action="store_true", help="global omega fit by df_jk")
+    ap.add_argument("--eig", action="store_true", help="min eig of K c = l S c")
+    ap.add_argument("--json", type=Path)
+    a = ap.parse_args()
+
+    out = {"n": a.n, "R": a.R}
+    mol = ferric.Molecule.from_xyz(str(ROOT / f"testdata/molecules/alkane_{a.n}.xyz"))
+    bs = ferric.BasisSet.bundled("def2-svp")
+    ints = ferric.AoIntegrals(mol, bs)
+    aux = omega_basis(mol.atomic_numbers())
+    D = density(a.n)
+    S = np.asarray(ints.overlap())
+    e = lambda K: -0.25 * float(np.sum(D * K))  # noqa: E731
+    mineig = lambda K: float(sl.eigh(K, S, eigvals_only=True, subset_by_index=[0, 0])[0])  # noqa: E731
+
+    t = time.perf_counter()
+    C, cent, conv = lmos(mol, bs, S, D)
+    out["t_localize"] = time.perf_counter() - t
+    nao, nocc = C.shape
+    naux = ferric.AoIntegrals(mol, aux).nbasis() if hasattr(ferric.AoIntegrals, "nbasis") else None
+    out.update(nat=mol.natoms(), nao=nao, nocc=nocc, naux=naux, boys_conv=conv,
+               idem=float(np.abs(D - 2 * C @ C.T).max()))
+    print(f"C{a.n}: nat={mol.natoms()} nao={nao} nocc={nocc} naux={naux} "
+          f"|D-2CC^T|={out['idem']:.1e} boys conv={conv} ({out['t_localize']:.1f}s)", flush=True)
+
+    t = time.perf_counter()
+    V = np.asarray(ints.eri2(aux, operator="erf", omega=OMEGA))
+    out["t_metric"] = time.perf_counter() - t
+    out["naux"] = len(V)
+
+    ex = None
+    if a.exact:
+        t = time.perf_counter()
+        Kx, st = ints.link_k(D, operator="erf", omega=OMEGA, thresh=1e-11, screening="csb")
+        out["t_exact"] = time.perf_counter() - t
+        Kx = np.asarray(Kx)
+        ex = e(Kx)
+        out["E_exact"] = ex
+        print(f"  exact link_k erf: {out['t_exact']:.2f}s E_LR={ex:.9f} quartets={st['quartets']}"
+              f" rss={rss():.2f}GB", flush=True)
+        if a.eig:
+            out["mineig_exact"] = mineig(Kx)
+    if a.glob:
+        t = time.perf_counter()
+        df = ints.df_jk(aux, operator="erf", omega=OMEGA, memory_budget_gb=2)
+        t1 = time.perf_counter()
+        Kg = np.asarray(df.k(D))
+        t2 = time.perf_counter()
+        del df
+        out.update(t_global_setup=t1 - t, t_global_k=t2 - t1, E_global=e(Kg))
+        msg = f"  global df_jk: setup {t1 - t:.2f}s k {t2 - t1:.2f}s E_LR={e(Kg):.9f}"
+        if ex is not None:
+            out["dE_global"] = (e(Kg) - ex) * 1e6
+            msg += f" dE={out['dE_global']:.3f} uEh"
+        print(msg + f" rss={rss():.2f}GB", flush=True)
+        del Kg
+
+    out["runs"] = []
+    for tc in a.tc:
+        for tm in a.tm:
+            t = time.perf_counter()
+            lk = LocalK(mol, bs, ints, aux, C, cent, R=a.R, tc=tc, tm=tm)
+            t_dom = time.perf_counter() - t
+            st = lk.stats()
+            K, tt, fl, ns = lk.build(V)
+            r = {"tc": tc, "tm": tm, "t_domains": t_dom, "time": tt, "flops": fl,
+                 "n_solves": ns, "E": e(K), **{k: float(v) for k, v in st.items()}}
+            msg = (f"  local R={a.R:g} tc={tc:g} tm={tm:g}: {tt['total']:.2f}s "
+                   f"[eri3_block {tt['eri3_block']:.2f} contract {tt['contract']:.2f} "
+                   f"fit {tt['fit']:.2f} kloc {tt['kloc']:.2f} other {tt['other']:.2f}; "
+                   f"domains {t_dom:.2f}] |L|={st['L_atoms']:.1f} |M|={st['M_atoms']:.1f} "
+                   f"|D|={st['D_atoms']:.1f} atoms (aux {st['D_aux']:.0f}/{st['D_aux_max']}) "
+                   f"GF={sum(fl.values()) / 1e9:.2f}")
+            if ex is not None:
+                r["dE"] = (e(K) - ex) * 1e6
+                msg += f" dE={r['dE']:.3f} uEh"
+            if a.eig:
+                r["mineig"] = mineig(K)
+                msg += f" mineig={r['mineig']:.2e}"
+            print(msg + f" rss={rss():.2f}GB", flush=True)
+            out["runs"].append(r)
+    out["maxrss_gb"] = rss()
+    if a.json:
+        a.json.write_text(json.dumps(out, indent=1, default=float))
+
+
+if __name__ == "__main__":
+    main()

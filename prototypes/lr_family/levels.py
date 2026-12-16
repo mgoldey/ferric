@@ -9,8 +9,10 @@ ap.add_argument("--mols", nargs="+", default=["water", "hcl", "ch3br", "alkane_4
 ap.add_argument("--h1", type=float, nargs="+", default=[0.18])
 ap.add_argument("--p", type=float, nargs="+", default=[0.5])
 ap.add_argument("--n", type=int, nargs="+", default=[1, 2, 3])
+ap.add_argument("--m", default="0", help="M_RULE (0 = the first version scanned here)")
 a = ap.parse_args()
 family.DEPTH = "tri"
+family.M_RULE = a.m
 cases = [Case(m) for m in a.mols]
 for h1 in a.h1:
     for p in a.p:

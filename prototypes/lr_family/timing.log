@@ -1,0 +1,39 @@
+C8   nao 202  exact link_k(erf, 1e-11)     6.0s  7191000 quartets
+C8   recipe naux   330 setup     0.6s  K    0.5s  K again    0.4s  dE 0.2615 uEh
+C8        1 naux   530 setup     0.9s  K    0.9s  K again    0.7s  dE 0.0043 uEh
+C12  nao 298  exact link_k(erf, 1e-11)    16.9s  18840460 quartets
+C12  recipe naux   490 setup     2.2s  K    1.9s  K again    1.7s  dE 0.3349 uEh
+C12       1 naux   786 setup     3.7s  K    2.9s  K again    2.5s  dE 0.0068 uEh
+C16  nao 394  exact link_k(erf, 1e-11)    32.2s  35080458 quartets
+C16  recipe naux   650 setup     4.8s  K    5.3s  K again    5.2s  dE 0.4107 uEh
+C16       1 naux  1042 setup     9.1s  K    8.2s  K again    8.0s  dE 0.0094 uEh
+C20  nao 490  exact link_k(erf, 1e-11)    49.7s  55161933 quartets
+C20  recipe naux   810 setup     9.5s  K   11.4s  K again    9.7s  dE 0.4862 uEh
+[ferric] DF dressed tensor (2.493 GB) fits the budget but not beside what is already resident; spilling it to disk
+[ferric] warning: 3-index tensor (1.25 GB) exceeds the memory budget and is being spilled to disk in /tmp. This is a performance cliff, not just a memory tradeoff: DfK::build re-reads the ENTIRE spilled tensor on every SCF iteration, so each iteration pays roughly (tensor size / disk bandwidth) in pure IO on top of its compute — at 1.25 GB and ~150 MB/s that is ~0 min per iteration. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB to keep it in core, or use a smaller auxiliary basis. If exchange is density-fitted for HF or a global hybrid (RI-K, the default for hybrid functionals), df_k_aux = "" selects exact four-centre K, which does not build RI-K's tensor (the 1.25 GB being spilled; k_builder has no effect while RI-K is active). A range-separated functional always fits its long-range band; rsh_sr_exchange = "link" builds the short-range band exactly and drops its tensor.
+[ferric] WARNING: the spilled DF J/K path cannot fit the byte budget in the phases below, even at its minimum widths:
+  memory plan [DF-K read-back in the SCF]: peak 3.458 GB of 3.221 GB budget
+         2.493 GB  resident      raw tensor resident
+         0.919 GB  resident      DF-J metric, DF-K reduction and worker scratch
+         0.031 GB  resident      DF-K read-back block
+         0.015 GB  resident      DF-K packed read buffer
+
+C20       1 naux  1298 setup    19.6s  K   21.6s  K again   22.0s  dE 0.0103 uEh
+C24  nao 586  exact link_k(erf, 1e-11)    59.4s  78380454 quartets
+[ferric] DF dressed tensor (2.665 GB) fits the budget but not beside what is already resident; spilling it to disk
+[ferric] WARNING: the spilled DF J/K path cannot fit the byte budget in the phases below, even at its minimum widths:
+  memory plan [DF dressing (spilled)]: peak 3.295 GB of 3.221 GB budget
+         2.665 GB  resident      raw tensor resident
+         0.352 GB  resident      unpacked Q block
+         0.176 GB  resident      dressing GEMM contrib
+         0.088 GB  resident      dressing packed accum
+         0.015 GB  resident      dressing metric
+         0.000 GB  resident      raw packed stream
+  memory plan [DF-K read-back in the SCF]: peak 3.654 GB of 3.221 GB budget
+         2.665 GB  resident      raw tensor resident
+         0.940 GB  resident      DF-J metric, DF-K reduction and worker scratch
+         0.033 GB  resident      DF-K read-back block
+         0.017 GB  resident      DF-K packed read buffer
+
+C24  recipe naux   970 setup    25.1s  K   24.8s  K again   24.9s  dE 0.5625 uEh
+C24       1 naux  1554 setup    32.0s  K   39.0s  K again   39.0s  dE 0.0165 uEh

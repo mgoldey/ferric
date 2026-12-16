@@ -1,0 +1,12 @@
+RHF alkane_12: E=-469.2324204235 174s
+RHF alkane_20: E=-781.2786125647 649s
+alkane_12 [.cache/Drhf_alkane_12.npy]: 38 atoms, nocc 49, exact -15.2509673415 (link_k 1e-11: 23s)
+    m0:1: naux   490  dE 0.3615 uEh  per atom 0.00951  per C 0.03012  [df_mo 2s]
+  recipe: naux   490  dE 0.3094 uEh  per atom 0.00814  per C 0.02578  [df_mo 2s]
+    m1:1: naux   786  dE 0.0065 uEh  per atom 0.00017  per C 0.00054  [df_mo 4s]
+    m1:2: naux  1558  dE 0.0002 uEh  per atom 0.00001  per C 0.00002  [df_mo 12s]
+alkane_20 [.cache/Drhf_alkane_20.npy]: 62 atoms, nocc 81, exact -25.2193090855 (link_k 1e-11: 69s)
+    m0:1: naux   810  dE 0.5189 uEh  per atom 0.00837  per C 0.02595  [df_mo 9s]
+  recipe: naux   810  dE 0.4440 uEh  per atom 0.00716  per C 0.02220  [df_mo 9s]
+    m1:1: naux  1298  dE 0.0061 uEh  per atom 0.00010  per C 0.00030  [df_mo 16s]
+    m1:2: naux  2566  dE 0.0003 uEh  per atom 0.00000  per C 0.00001  [df_mo 70s]
