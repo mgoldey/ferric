@@ -1,2 +1,5 @@
 C20: fine LR fit = exponent <= 1 (1158 fns)
 [scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -786.6963038831  CONVERGED
+  fine SCF: E = -786.6963038831, 10 it, 425s
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)

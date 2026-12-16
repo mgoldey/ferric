@@ -1178,3 +1178,31 @@ error (variational fit). Going from 14 to 62 atoms the exponent<=1 error moves
 0.17 -> 0.25 uEh, far less than the atom count, so the error per atom falls.
 Halving the LR basis cuts the whole C20 SCF by ~26% (110 -> 82 s); the
 remaining time is the exact SR exchange, the Coulomb fit and the XC grid.
+
+### The exponent cut across elements, and a kernel-chosen replacement
+
+`lr_aux_elements.py` (log: `lr_aux_elements.log`): the exponent <= 1 cut's
+SCF error is element- and environment-dependent: 6.9 uEh on HBr, 2.7 GeH4,
+2.1 HCl, 0.66 water, but 0.05 benzene and 0.16 sulfamethoxazole (17 heavy
+atoms). Neighbouring atoms' fit functions cover what each atom's cut drops,
+so the error is not additive over atoms; isolated heavy atoms are the worst
+case. Exponent <= 3 is exact everywhere (<= 0.01 uEh); <= 0.6 fails (22-650).
+
+`lr_aux_cd.py` (log: `lr_aux_cd.log`): per-element pivoted Cholesky of the
+erf metric, whole shells, one relative tolerance. Error (uEh) @ fraction kept:
+
+| molecule | cut exp<=1 | CD 1e-5 | CD 1e-6 | CD 1e-7 |
+|---|---|---|---|---|
+| butane | 0.17 @ 0.51 | 0.50 @ 0.51 | 0.02 @ 0.74 | 0.01 @ 0.77 |
+| water | 0.66 @ 0.45 | 4.92 @ 0.49 | 0.18 @ 0.60 | 0.04 @ 0.69 |
+| HCl | 2.12 @ 0.36 | 32.6 @ 0.32 | 0.98 @ 0.49 | 0.98 @ 0.49 |
+| HF | 1.10 @ 0.34 | 26.8 @ 0.41 | 0.45 @ 0.49 | 0.25 @ 0.60 |
+| SiF4 | 0.71 @ 0.35 | 6.44 @ 0.35 | 0.87 @ 0.39 | 0.25 @ 0.49 |
+| CH3Br | 1.60 @ 0.31 | 68.3 @ 0.27 | 1.45 @ 0.37 | 0.34 @ 0.42 |
+| sulfamethoxazole | 0.16 @ 0.48 | 1.20 @ 0.43 | 0.08 @ 0.57 | 0.03 @ 0.64 |
+
+Verdict: the Cholesky selection removes the per-element choice and bounds the
+worst case (1e-7: every molecule <= 1 uEh), but at EQUAL size it compresses
+no better than the exponent cut; at 1e-7 it keeps 42-77% of the functions.
+It selects per atom, so it cannot use the neighbour coverage that makes the
+cut look good in larger molecules.
