@@ -155,3 +155,20 @@ E = -313.2093181428709 (diff 7.8e-11), 18 iterations each; total 137.7 s vs 185.
 peak RSS 0.12 GB vs 1.64 GB. The Python grid mode stores every pair block and needs ~4-6 GB
 at C16, over this machine's budget, so the C16/C32 comparison against the Python grid mode
 was not run.
+
+## The short-range J+K pass jumps at C64: candidate checks, not integrals (2026-12-16)
+
+`srjk_step.py`, projected STO-3G density, def2-SVP, erfc ω = 0.3, 2 threads:
+
+| N | nao | `link_k` erfc CSB (K) | `jk` erfc CSB (J+K) | ratio |
+|---|---|---|---|---|
+| 32 | 778 | 28.1 s | 43.3 s | 1.5 |
+| 48 | 1162 | 46.6 s | 122.1 s | 2.6 |
+| 64 | 1546 | 107.9 s | 528.1 s | 4.9 |
+
+Earlier quartet counting put CSB-screened J survivors at ~1.85× LinK's K survivors, flat
+per pair, so the growing gap is not integrals. `quartet_scatter::scatter_bra_pair_probed`
+loops every surviving bra pair over ALL ket shell pairs `(s3 ≤ s1, s4)` and applies the
+CSB test to each candidate: O(N) bra pairs × O(nsh²) kets = O(N³) checks. Pruning the
+ket loop to shells near s1 or s2 in the M table (a necessary condition of the same test,
+same iteration order, so bitwise-identical J and K) is being done as its own ferric PR.
