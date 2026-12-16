@@ -1,1 +1,1 @@
-bash: line 1: /usr/bin/time: No such file or directory
+C20_lrtrim: nao 490 nocc 81 stored-LR False setup 14s
