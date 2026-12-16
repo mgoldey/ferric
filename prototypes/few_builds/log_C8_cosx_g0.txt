@@ -8,3 +8,5 @@ C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 0s); template C6
    minao    C noverify     9     0     9 -895.4266 CCCCCCCCC  [exact-at-final 3.3389 uEh, gate FAIL rms 6.6e-05]
  stitchF          L4>V     8     2     8    0.0000 CCCACCCCV
  stitchF           C>V    10     2    11    0.0000 CCCCCCvCCCCV
+ stitchF    C noverify     6     0     6 -895.4287 CCCCCC  [exact-at-final 3.3382 uEh, gate FAIL rms 6.6e-05]
+per-build seconds: exact 6.25  cheap 9.11
