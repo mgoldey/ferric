@@ -67,3 +67,4 @@ W16 guess frag:0:D: rms(D0-Dref) 4.72e-03 max 1.8e-01 {'n_frag': 16, 'frag_atoms
 [scf-ladder] rung 0 -> Converged after 9/200 iters, E = -152.6798399209  CONVERGED
 W16 guess frag:3.2:D: rms(D0-Dref) 1.46e-03 max 5.7e-02 {'n_frag': 16, 'frag_atoms_mean': 12.375, 'frag_atoms_max': 21, 'frag_iters': [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9], 'filled': 0.2578125, 'frag_wall': 40.7694958639986, 'guess_wall': 40.769598122999014}
   frag:3.2:D         X: iters   9 exact  9 cheap   0 equiv 9.00 dE +0.0001 uEh  XXXXXXXXX  (t_x 39.0s t_c 25.13s)
+  frag:3.2:D dc:lite+sh: iters   9 exact  2 cheap   9 equiv 7.40 dE +0.0000 uEh  cccAmmmmmV  (t_x 38.4s t_c 23.04s)
