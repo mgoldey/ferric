@@ -100,18 +100,29 @@ def units(sym, xyz):
     return heavy, us, bonds
 
 
+ZNUC = {"H": 1, "C": 6, "N": 7, "O": 8, "S": 16}
+
+
 def fragments(sym, xyz, r):
     heavy, us, bonds = units(sym, xyz)
     out = []
     for h in heavy:
-        mem = [v for v in heavy if np.linalg.norm(xyz[v] - xyz[h]) <= r]
-        atoms = sorted(a for v in mem for a in us[v])
-        caps = []
-        for a, b in bonds:
-            for x, y in ((a, b), (b, a)):
-                if x in mem and y not in mem:
-                    u = (xyz[y] - xyz[x]) / np.linalg.norm(xyz[y] - xyz[x])
-                    caps.append(xyz[x] + XH[sym[x]] * u)
+        near = sorted(heavy, key=lambda v: np.linalg.norm(xyz[v] - xyz[h]))
+        mem = [v for v in near if np.linalg.norm(xyz[v] - xyz[h]) <= r]
+        while True:
+            atoms = sorted(a for v in mem for a in us[v])
+            caps = []
+            for a, b in bonds:
+                for x, y in ((a, b), (b, a)):
+                    if x in mem and y not in mem:
+                        u = (xyz[y] - xyz[x]) / np.linalg.norm(xyz[y] - xyz[x])
+                        caps.append(xyz[x] + XH[sym[x]] * u)
+            nel = sum(ZNUC[sym[a]] for a in atoms) + len(caps)
+            if nel % 2 == 0 or len(mem) == len(near):
+                break
+            # a cut multiple (aromatic) bond left an odd count: grow by the next-nearest
+            # unit, a choice that depends only on the core's surroundings
+            mem.append(near[len(mem)])
         out.append(dict(core=us[h], atoms=atoms, caps=caps))
     return out
 

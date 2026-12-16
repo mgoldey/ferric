@@ -1,0 +1,8 @@
+  File "/home/user/ferric/prototypes/grid_scf/srj_local.py", line 50
+    pcg_iters_to_1e-4uEh=hist[-1][0], pcg_err_uEh=pick)), flush=True)
+                    ^
+SyntaxError: invalid decimal literal
+  File "/home/user/ferric/prototypes/grid_scf/srj_local.py", line 50
+    pcg_iters_to_1e-4uEh=hist[-1][0], pcg_err_uEh=pick)), flush=True)
+                    ^
+SyntaxError: invalid decimal literal
