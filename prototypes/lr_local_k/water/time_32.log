@@ -1,0 +1,9 @@
+ 10:17:49 up  6:37,  0 user,  load average: 2.92, 2.43, 2.86
+water_32 [Dwater_32_proj]: nat=96 nao=768 naux=2048 nocc=160 boys 1.1s conv=True
+  exact erf link_k: 174.4s (1 thr) E_LR=-51.197696485 rss=0.16GB
+  global family-1 fit (df_mo): 456.1s E_LR=-51.197696480 dE=0.006 uEh nocc=160 rss=0.72GB
+  tm=1e-05: |M| 59.4 (max 94) atoms / 467 AO, |L| 96.0, |D| 85.3 atoms (max 96) / aux 1850 (max 2048), nbr AO 470, X 1.14 GB, triples 0.69e9, fit 895.5 GF; core (37 LMOs) |M| 78.8 atoms / 626 AO, |D| 
+     build 162.9s [eri3 76.9 contract 11.7 fit 44.0 kloc 24.9] groups 2 recompute 2.00 dE=-0.785 uEh (vs global -0.791) rss=0.96GB
+ 10:31:05 up  6:50,  0 user,  load average: 6.05, 4.79, 3.83
+
+[exited with code 0]

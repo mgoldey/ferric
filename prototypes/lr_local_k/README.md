@@ -268,7 +268,8 @@ already spills under a 2 GB budget.
    SCF iterations and use a linear-scaling localizer, then run an SCF through
    a custom K callback.
 5. **Measure 3D domain sizes.** Try a water cluster first; the 1D result does
-   not predict 3D.
+   not predict 3D. (Done below: the domains are about 13× larger in aux
+   count, and t_m = 1e-5 is not accurate enough in 3D.)
 
 ## SCF, 3D water and size consistency
 
@@ -564,7 +565,28 @@ point with its own RHF/def2-SVP density; `sizecons/scan.log`):
   - `projected_density.py`: the C40/C64 timing densities.
   - `env.sh`: the environment settings. It needs a wheel of branch
     `feat/python-eri3-block`, which adds `AoIntegrals.eri3_block`.
-- **Outputs:** `time_C{8,12,20,40}.{log,json}`,
-  `time_proj_C{40,64}.{log,json}`, `check_C4.log`, `check_C20.log`.
+  - `scf_local.py`: the wB97X SCF with exact / global / local LR K
+    (`--warm`, `--purify`, `--at`, `--eval-at`, `--probe-at`). It imports
+    `../few_builds/{fb,scf}.py` and `../lr_family/family.py`, so run it with
+    those on `PYTHONPATH` (it adds them itself).
+  - `scf/run_scf.sh`, `scf/run_scf2.sh`: the SCF runs in the order made.
+  - `water.py`: the cluster geometries, the projected and the RHF/def2-SVP
+    densities, and the dimer geometries.
+  - `local_k3d.py`: the memory-bounded build, domain statistics, and exact
+    and global references.
+  - `radius.py`: the decay of ⟨μ|φ_i⟩ and the bulk domain estimate.
+  - `water/recompute.py`: counts the recompute of the LMO grouping.
+  - `water/global_dfjk.py`: the stored global fit at 8 and 16 waters.
+  - `sizecons.py`: the `far` and `scan` size-consistency tests.
+- **Outputs:**
+  - `time_C{8,12,20,40}.{log,json}`, `time_proj_C{40,64}.{log,json}`,
+    `check_C4.log`, `check_C20.log`.
+  - `scf/*.{log,json}` (`scf/unpurified/` holds the first C8 runs, made from
+    the raw MINAO guess).
+  - `water/acc_*`, `water/stats_128*`, `water/radius_*`,
+    `water/recompute_*`, `water/time_32.json`, `water/exact_*.json` (cached
+    exact energies and times), `water/global_dfjk.*`, `water/dens.log`.
+  - `sizecons/{far,scan}.log` and `sizecons/sizecons_{far,scan}.json`.
 - **`.cache/`:** the C8, C12 and C40 RHF densities, converged with
-  `../pao_df/dump_density.py`, and the projected densities. Not committed.
+  `../pao_df/dump_density.py`, the projected densities, the SCF densities and
+  the water geometries and densities (75 MB at 128 waters). Not committed.

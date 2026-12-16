@@ -112,7 +112,7 @@ def far():
                   f"AB-(A+B) {nonadd:+.2e} uEh", flush=True)
         for k in [k for k in rAB if k[:2] in ("M_", "D_")]:
             print(f"  {k:8s} A {rA[k]:.2f} AB {rAB[k]:.2f} atoms per LMO", flush=True)
-    (HERE / "sizecons_far.json").write_text(json.dumps(res, indent=1))
+    (HERE / "sizecons/sizecons_far.json").write_text(json.dumps(res, indent=1))
 
 
 def scan():
@@ -134,7 +134,7 @@ def scan():
         msg += f"  |M| {o['M_1e-05']:.1f}/{o['M_0.0001']:.1f} |D| {o['D_1e-05']:.1f}/{o['D_0.0001']:.1f}"
         print(msg, flush=True)
         rows.append(row)
-    (HERE / "sizecons_scan.json").write_text(json.dumps({"mono": mono, "rows": rows}, indent=1))
+    (HERE / "sizecons/sizecons_scan.json").write_text(json.dumps({"mono": mono, "rows": rows}, indent=1))
 
 
 if __name__ == "__main__":
