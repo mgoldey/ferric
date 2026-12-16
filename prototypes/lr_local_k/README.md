@@ -369,12 +369,24 @@ H-bond network), but the atom density is right, and that sets the domain
 size.
 
 **Density.** Converged RHF/STO-3G orbitals projected into def2-SVP and
-S-orthonormalized (`projected_density.py`'s recipe). The STO-3G HOMO–LUMO gaps
-are 0.87, 0.79, 0.71 and 0.72 Eh at 8, 32, 64 and 128 waters. **The projected density is about 10% too
-local:** at 16 waters the real RHF/def2-SVP density gives |M| = 43.7 atoms
-against 39.8 at t_m = 1e-5, and 31.9 against 28.1 at 1e-4, the same 10% as
-the chains. Domains of real densities are therefore larger than every
-number below.
+S-orthonormalized (`projected_density.py`'s recipe). The STO-3G HOMO–LUMO
+gaps are 0.87, 0.79, 0.71 and 0.72 Eh at 8, 32, 64 and 128 waters.
+
+**The projected density is too local, and more so in 3D than in the
+chains.** Real RHF/def2-SVP densities were run at 16 and 32 waters (gaps
+0.53 and 0.51 Eh):
+
+| | \|M\| atoms, t_m 1e-5 | \|M\| atoms, t_m 1e-4 | log₁₀ q decay per bohr (8–11 bohr) | bulk \|M\| estimate (from 32 waters), 1e-5 |
+|---|---|---|---|---|
+| 16 waters, projected / real | 39.8 / 43.7 (+10%) | 28.1 / 31.9 (+14%) | | |
+| 32 waters, projected / real | 59.4 / 73.7 (+24%) | 36.5 / 43.9 (+20%) | −0.28 / −0.20 | 181 / 326 atoms |
+
+The 1D chains showed the same 10% at C40. In water at 32 waters, the
+real density's ⟨μ|φ_i⟩ decays 30% more slowly, so the bulk domain
+*volume* would be about 1.8× the projected one. **Every 3D domain size and
+cost below is a lower bound.** The real-density bulk estimate is
+|M| ≈ 300 atoms, |D| ≈ 750 atoms, ≈ 16 000 aux per LMO. It comes from a
+32-water cluster only (8–11 bohr of decay data), so it is rough.
 
 **`local_k3d.py`** is the same K as `LocalK.build(V, "atom", "lmo")`, checked
 to 4e-15. local_k.py keeps every X_i at once (15.8 GB at 128 waters) and
@@ -394,7 +406,9 @@ twice. "Recompute" is the integral count over the unbatched count.
 | 128 | 384 | 3072 | 8192 | 1e-5 | 95.9 / 156.4 | 171.8 / 280.6 | 3718 / 6066 | 15.8 GB |
 | 128 | | | | 1e-4 | 51.1 / 75.9 | 111.4 / 187.2 | 2411 / 4065 | 5.5 GB |
 | 128 | | | | 1e-6 | 163.6 / 266.7 | 249.2 / 354.9 | 5428 / 7648 | 39.4 GB |
-| bulk estimate | | | | 1e-5 | ≈ 160 | ≈ 480 | ≈ 10 000 | |
+| bulk estimate (projected D) | | | | 1e-5 | ≈ 160 | ≈ 480 | ≈ 10 000 | |
+| 32, real RHF/SVP D | 96 | 768 | 2048 | 1e-5 | 73.7 / 86.9 | 90.3 / 94.7 | 1939 / 2030 | 1.5 GB |
+| bulk estimate (real D, rough) | | | | 1e-5 | ≈ 300 | ≈ 750 | ≈ 16 000 | |
 | C40 chain (1D, for scale) | 122 | 970 | 1610 | 1e-5 / 1e-4 | 33–48 | ≈ 46 | 600–800 | |
 
 **The domains do not saturate by 128 waters.** The core LMOs' D_i still
@@ -427,6 +441,7 @@ LMO. At t_m = 1e-4 the bulk |M| is about 77 atoms and |D| about 290 atoms
 | 16 | +0.007 | +0.007 | | **−0.102** | | −0.752 |
 | 16, real RHF/SVP density | | +0.009 | | +0.006 | | −0.199 |
 | 32 | +0.006 | −0.010 | −0.102 | **−0.785** | −3.21 | −8.69 |
+| 32, real RHF/SVP density | | | | −0.033 | | −2.18 |
 | 64 | – | – | – | **−2.79** | – | −31.5 |
 
 - **The truncation error grows faster than the cluster** at t_m = 1e-5:
@@ -442,6 +457,11 @@ LMO. At t_m = 1e-4 the bulk |M| is about 77 atoms and |D| about 290 atoms
   - At 128 waters, t_m = 1e-6 has core LMOs with |M| = 267 and |D| = 355
     atoms out of 384, so the "local" fit there is a global fit per LMO.
 - **t_m = 1e-4 is out:** −31.5 µEh at 64 waters.
+- **The real density's smaller error at 32 waters (−0.033 µEh) is not a
+  better cut.** Its domains already hold 74 of the 96 atoms, so less is
+  truncated. The truncation error appears once the cluster outgrows the
+  domain, and the real density's domains are larger. At 64+ waters it would
+  follow the projected density's growth, shifted to larger clusters.
 
 #### Time of one LR K build (one thread, s)
 

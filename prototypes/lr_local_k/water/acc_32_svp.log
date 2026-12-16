@@ -1,2 +1,6 @@
 water_32 [Dwater_32_svp]: nat=96 nao=768 naux=2048 nocc=160 boys 1.0s conv=True
   exact erf link_k: 115.2s (1 thr) E_LR=-50.951888648 rss=0.16GB
+  tm=1e-05: |M| 73.7 (max 96) atoms / 581 AO, |L| 96.0, |D| 90.3 atoms (max 96) / aux 1939 (max 2048), nbr AO 470, X 1.48 GB, triples 0.69e9, fit 1142.3 GF; core (39 LMOs) |M| 86.9 atoms / 690 AO, |D| 94.7 atoms / 2030 aux
+     build 121.3s [eri3 48.4 contract 7.9 fit 37.7 kloc 23.2] groups 2 recompute 2.00 dE=-0.033 uEh rss=1.09GB
+  tm=0.0001: |M| 43.9 (max 80) atoms / 332 AO, |L| 95.8, |D| 73.2 atoms (max 96) / aux 1589 (max 2048), nbr AO 470, X 0.73 GB, triples 0.69e9, fit 566.7 GF; core (39 LMOs) |M| 62.5 atoms / 477 AO, |D| 88.4 atoms / 1906 aux
+     build 57.8s [eri3 23.1 contract 4.4 fit 19.1 kloc 9.2] groups 1 recompute 1.00 dE=-2.177 uEh rss=1.09GB
