@@ -67,6 +67,8 @@ if __name__ == "__main__":
                 e, nk, neg, _ = lattice_energy(name, P, lambda k: kernel.vhat_sag(k, R), km)
                 print(f"{name} P={P:g} sag R={R:g} kmax={km}: Nk={nk} dE={1e6*(e-ex):+.4f} uEh")
     for p in sorted(CACHE.glob(f"sph_{name}_*.npz")):
+        if not f_complete(p):
+            continue
         _, _, nrad, smax = p.stem.split("_")
         e, nk = sphere_energy(name, int(nrad), float(smax))
         print(f"{name} sphere nrad={nrad} smax={smax}: Nk={nk} dE={1e6*(e-ex):+.4f} uEh")

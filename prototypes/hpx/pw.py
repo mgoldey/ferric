@@ -148,20 +148,19 @@ class PlaneWaveAO:
         t = self._table(d, k)[self.gidx[d]]
         return np.ascontiguousarray(t.real), np.ascontiguousarray(t.imag)
 
-    def zz_lattice(self, n: np.ndarray, Pc: float, Cq: np.ndarray, log=None) -> np.ndarray:
-        """‖Cqᵀ G_G Cq‖² on lattice vectors G = 2πn/Pc. The 1D factors take only 2·nmax+1
-        values per direction, so they are tabulated once (n >= 0; F(-n) = conj F(n))."""
+    def iter_lattice(self, n: np.ndarray, Pc: float):
+        """Yield (index, Re G, Im G) for lattice vectors G = 2πn/Pc. The 1D factors take only
+        2·nmax+1 values per direction, so they are tabulated once (n >= 0; F(-n) = conj F(n))."""
         nmax = int(np.abs(n).max())
         dk = 2 * np.pi / Pc
         Fy = [self._gathered(1, dk * j) for j in range(nmax + 1)]
         Fz = [self._gathered(2, dk * j) for j in range(nmax + 1)]
-        out = np.empty(len(n))
         nq = self.nq
         Gr, Gi = np.empty(nq * nq), np.empty(nq * nq)
-        t1, t2 = np.empty(nq * nq), np.empty(nq * nq)
+        t1 = np.empty(nq * nq)
         order = np.lexsort((n[:, 2], n[:, 1], n[:, 0]))
         cur_x = cur_xy = None
-        for cnt, idx in enumerate(order):
+        for idx in order:
             nx, ny, nz = n[idx]
             if nx != cur_x:
                 xr, xi = self._gathered(0, dk * nx)
@@ -173,24 +172,22 @@ class PlaneWaveAO:
                 xyi = xr * yi + xi * yr
                 cur_xy = (nx, ny)
             zr, zi = Fz[abs(nz)]
-            sgn = 1.0 if nz >= 0 else -1.0  # nz < 0: multiply by conj(F_z(|nz|))
+            if nz < 0:
+                zi = -zi  # conj(F_z(|nz|))
             np.multiply(xyr, zr, out=Gr)
             np.multiply(xyi, zi, out=t1)
-            if sgn > 0:
-                Gr -= t1
-            else:
-                Gr += t1
+            Gr -= t1
             np.multiply(xyr, zi, out=Gi)
-            np.multiply(xyi, zr, out=t2)
-            if sgn > 0:
-                Gi += t2
-            else:
-                Gi *= -1.0
-                Gi += t2
-            a = Gr.reshape(nq, nq) @ Cq
-            b = Gi.reshape(nq, nq) @ Cq
-            zr_ = Cq.T @ a
-            zi_ = Cq.T @ b
+            np.multiply(xyi, zr, out=t1)
+            Gi += t1
+            yield idx, Gr.reshape(nq, nq), Gi.reshape(nq, nq)
+
+    def zz_lattice(self, n: np.ndarray, Pc: float, Cq: np.ndarray, log=None) -> np.ndarray:
+        """‖Cqᵀ G_G Cq‖² on lattice vectors G = 2πn/Pc."""
+        out = np.empty(len(n))
+        for cnt, (idx, Gr, Gi) in enumerate(self.iter_lattice(n, Pc)):
+            zr_ = Cq.T @ (Gr @ Cq)
+            zi_ = Cq.T @ (Gi @ Cq)
             out[idx] = (zr_ * zr_).sum() + (zi_ * zi_).sum()
             if log and cnt % 1000 == 0:
                 log(cnt)
