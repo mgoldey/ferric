@@ -1,3 +1,4 @@
 C20 nao=490 nocc=81 naux(family-1)=1298 lr=local tm=0.0001 warm=True
   it  1 E -783.1802131611 rms 1.03e-02 max 3.28e-01 err 4.42e-01 93.0s boys  11 sw 0.2s |M| 35.6 |D| 45.3
   it  2 E -785.9390401309 rms 4.98e-03 max 2.35e-01 err 1.76e-01 88.7s boys   7 sw 0.1s |M| 31.6 |D| 41.7 flips M 61 D 58 (atoms 318)
+  it  3 E -786.5942039104 rms 1.34e-03 max 5.60e-02 err 6.53e-02 79.9s boys   7 sw 0.0s |M| 31.8 |D| 41.8 flips M 10 D 4 (atoms 10)
