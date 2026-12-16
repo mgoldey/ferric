@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import resource
 import sys as _s
 import time
 from pathlib import Path
@@ -120,7 +121,8 @@ def main():
         print(f"  {cfg:<22} outer {r['outer']:2d} exactSR {row['exact_sr']:2d} "
               f"LR {row['lr_builds']:3d} fock {row['fock']:3d} inner {r['inner']} "
               f"dE {row['de_uEh']:.5f} uEh {'' if r['converged'] else 'NOT CONVERGED'} "
-              f"wall {r['wall']:.0f}s t_ace {r['t_ace']:.2f}s", flush=True)
+              f"wall {r['wall']:.0f}s t_ace {r['t_ace']:.2f}s "
+              f"maxrss {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1e6:.2f} GB", flush=True)
         out.write_text(json.dumps(rows, indent=1))
     out.write_text(json.dumps(rows, indent=1))
 

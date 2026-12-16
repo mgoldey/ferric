@@ -1,0 +1,1 @@
+C16: nao 394 nocc 65 stored-LR False setup 16s

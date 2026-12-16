@@ -1,0 +1,1 @@
+sulfa: nao 297 nocc 66 stored-LR False setup 9s
