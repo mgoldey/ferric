@@ -1,0 +1,11 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -315.3948764741  CONVERGED
+{"name": "C8", "variant": "default", "iterations": 10, "energy": -315.39487647411266, "converged": true, "wall": 16.447153439999965, "extra": {"df_guess": {"ran": false, "reason": "no four-centre J or K build and no COSX K (J/K are density-fitted)", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 0.90874}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -315.3948764741  CONVERGED
+{"name": "C8", "variant": "aurora", "iterations": 9, "energy": -315.3948764741205, "converged": true, "wall": 15.82961577399692, "extra": {"df_guess": {"ran": false, "reason": "no four-centre J or K build and no COSX K (J/K are density-fitted)", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 0.977948}
+Traceback (most recent call last):
+  File "/home/user/ferric/prototypes/fewer_iters/ferric_native.py", line 26, in <module>
+    r = ferric.run_dft(mol, bs, XC, **kw)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ferric.InputError: run_dft: General error: df_guess = true does not apply here: no four-centre J or K build and no COSX K (J/K are density-fitted)

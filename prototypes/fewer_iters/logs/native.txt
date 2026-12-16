@@ -1,0 +1,58 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -119.0190923819  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -158.2943359844  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694661310  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694209437  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694211778  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694661712  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -158.2943357380  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -119.0190923567  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -315.3948764741  CONVERGED
+{"name": "C8", "variant": "default", "iterations": 10, "energy": -315.39487647411266, "converged": true, "wall": 14.21650911400502, "extra": {"df_guess": {"ran": false, "reason": "no four-centre J or K build and no COSX K (J/K are density-fitted)", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 0.953116}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -315.3948764741  CONVERGED
+{"name": "C8", "variant": "aurora", "iterations": 9, "energy": -315.3948764741205, "converged": true, "wall": 12.710678739997093, "extra": {"df_guess": {"ran": false, "reason": "no four-centre J or K build and no COSX K (J/K are density-fitted)", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 1.008068}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[ferric] guess_basis sto-3g: secondary SCF (58 functions) converged in 8 iterations, E = -311.9516529184; projection = fock
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -315.3948764741  CONVERGED
+{"name": "C8", "variant": "guess_basis=sto-3g", "iterations": 9, "energy": -315.39487647411494, "converged": true, "wall": 17.188277749999543, "extra": {"df_guess": {"ran": false, "reason": "a secondary-basis guess was requested", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": {"basis": "sto-3g", "projection": "fock", "iterations": 8, "energy": -311.9516529183746, "nbasis_guess": 58, "nbasis_target": 202, "converged": true, "unconverged_reason": null, "used_as_guess": true}}, "peak_gb": 1.008068}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -315.3948764741  CONVERGED
+{"name": "C8", "variant": "dm0=frag:2.6:D", "iterations": 8, "energy": -315.3948764741028, "converged": true, "wall": 11.744559717997618, "extra": {"df_guess": {"ran": false, "reason": "a starting density (dm0) was supplied", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 1.008068}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.3376867348  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.3377173885  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.3377155160  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.3377158787  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.3376758929  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.3376969966  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.3376889515  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.3376793270  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -610.7508082663  CONVERGED
+{"name": "W8", "variant": "default", "iterations": 11, "energy": -610.7508082662597, "converged": true, "wall": 12.17631137999706, "extra": {"df_guess": {"ran": false, "reason": "no four-centre J or K build and no COSX K (J/K are density-fitted)", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 0.77696}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -610.7508082663  CONVERGED
+{"name": "W8", "variant": "aurora", "iterations": 9, "energy": -610.7508082662793, "converged": true, "wall": 11.181102889000613, "extra": {"df_guess": {"ran": false, "reason": "no four-centre J or K build and no COSX K (J/K are density-fitted)", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 0.800884}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[ferric] guess_basis sto-3g: secondary SCF (56 functions) converged in 9 iterations, E = -602.4654178734; projection = fock
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -610.7508082662  CONVERGED
+{"name": "W8", "variant": "guess_basis=sto-3g", "iterations": 11, "energy": -610.7508082662181, "converged": true, "wall": 14.816187639000418, "extra": {"df_guess": {"ran": false, "reason": "a secondary-basis guess was requested", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": {"basis": "sto-3g", "projection": "fock", "iterations": 9, "energy": -602.4654178734148, "nbasis_guess": 56, "nbasis_target": 192, "converged": true, "unconverged_reason": null, "used_as_guess": true}}, "peak_gb": 0.800884}
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -610.7508082663  CONVERGED
+{"name": "W8", "variant": "dm0=frag:0:D", "iterations": 10, "energy": -610.7508082662524, "converged": true, "wall": 12.24670715600223, "extra": {"df_guess": {"ran": false, "reason": "a starting density (dm0) was supplied", "aux": "def2-universal-jkfit", "df_iterations": 0, "df_converged": false, "df_energy": null, "fallback": null}, "guess_basis": null}, "peak_gb": 0.801876}
