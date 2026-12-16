@@ -20,6 +20,7 @@ list tests, then read how `LinkK` combines them with a per-quartet screen.
 |---|---|
 | Rust | `ferric-scf/src/pairs.rs::{SignificantPairs,DensityPairs,intersect_sorted}` |
 | Consumer | `ferric-scf/src/link_k.rs::LinkK` |
+| CSB ket lists of the direct build | `ferric-scf/src/quartet_scatter.rs::{CsbScreen,scatter_bra_pair}` |
 
 ## Geometry pairs {#pair-lists-geometry-pairs}
 
@@ -152,6 +153,131 @@ cost and not the result. At threshold $0$ every pair with a positive bound is
 kept, which is the trivial limit
 (`crates/ferric-scf/tests/screening_exactness.rs`).
 
+## Ket lists for the CSB direct build {#pair-lists-csb-ket-lists}
+
+The direct J/K builders (section @sec:direct-and-incremental) have no
+density lists. For each surviving bra pair $(s_1, s_2)$ the scatter,
+`ferric-scf/src/quartet_scatter.rs::scatter_bra_pair`, visits every
+canonical ket $(s_3, s_4)$ with $s_3 \le s_1$ and applies the per-quartet
+test to each. Under `screening = "csb"` and an erfc kernel the quartets that
+pass grow linearly with the molecule, but the candidates checked grow as
+$O(N)$ bra pairs times $O(n_{\rm sh}^2)$ kets, $O(N^3)$ in all. On def2-SVP
+alkanes at $\mathrm{erfc}(0.3)$ the checks, not the integrals, became the
+cost: the J+K build took 4.30 times LinK's $K$ time at C64 (PR #796).
+
+`ferric-scf/src/quartet_scatter.rs::CsbScreen` removes the candidates that
+cannot pass. It is built once per build from the same $Q$, $M$, density
+table $d$ and threshold $\tau$ that the scatter receives. Write
+$Q_{\max}$, $M_{\max}$ and $D$ for the largest entries of $Q$, $M$ and the
+density table. Two lists:
+
+$$ \mathrm{pairs}(b) = \{\, c \le b : Q_{\max}\,Q_{bc}\,D \ge \tau \,\}, \qquad W(a, b) = \max_{c \in \mathrm{pairs}(b)} M_{ac} . $$
+
+For each bra pair, a third shell $s_3$ is skipped outright unless
+
+$$ M_{s_1s_3}\,W(s_2, s_3)\,D \ge \tau \quad\text{and}\quad W(s_1, s_3)\,M_{s_2s_3}\,D \ge \tau , $$
+
+and otherwise only $s_4 \in \mathrm{pairs}(s_3)$ with $s_4 \le s_{4,\max}$ is
+visited, in ascending order. The per-quartet test, the CSB minimum times the
+density key, is unchanged and still decides.
+
+### Why the lists drop nothing the test keeps
+
+The test keeps a quartet when $\min(Q_{12}Q_{34}, M_{13}M_{24},
+M_{14}M_{23})\cdot d_{\max} \ge \tau$, where $d_{\max} \le D$. A kept quartet
+satisfies all three products against $\tau$, so:
+
+1. From the $QQ$ term and $Q_{12} \le Q_{\max}$:
+   $Q_{\max}Q_{34}D \ge Q_{12}Q_{34}d_{\max} \ge \tau$. So $s_4 \in
+   \mathrm{pairs}(s_3)$.
+2. Since $s_4 \in \mathrm{pairs}(s_3)$, $M_{24} \le W(s_2, s_3)$ and
+   $M_{14} \le W(s_1, s_3)$ by the definition of $W$. From the two $MM$ terms:
+   $M_{13}W(s_2, s_3)D \ge M_{13}M_{24}d_{\max} \ge \tau$ and
+   $W(s_1, s_3)M_{23}D \ge M_{14}M_{23}d_{\max} \ge \tau$.
+
+Both conditions are necessary, so the lists only skip candidates the test
+would skip. The code makes the same argument in floating point. Every
+operand is non-negative and IEEE rounding is monotone, so
+$a \le a'$ and $b \le b'$ give $\mathrm{fl}(ab) \le \mathrm{fl}(a'b')$; each
+inequality above holds with every product rounded as the code rounds it
+(`fl(fl(Qmax·Q[s3,c])·D) >= thresh` and so on, in the type documentation of
+`CsbScreen`).
+
+That argument needs guards, and `CsbScreen::new` checks them first: every
+entry of $Q$, $M$ and the density table finite and $\ge 0$;
+$\mathrm{fl}(\mathrm{fl}(Q_{\max}^2)D)$ and $\mathrm{fl}(\mathrm{fl}(M_{\max}^2)D)$
+finite; and $\tau > 0$. If any guard fails there are no lists, and the walk
+is the full one.
+
+### Why a test on one $M$ entry cannot prune
+
+Under erfc, $M_{ac} = |(aa|cc)|^{1/2}$ of two distant shells should be tiny.
+libint2 forms the erfc integral as Coulomb minus erf, and the cancellation
+leaves $(aa|cc)$ at the $10^{-18}$ roundoff level, so the computed $M$ sits
+near $10^{-9}$ (C12H26 / STO-3G, $\mathrm{erfc}(1.0)$, in `CsbScreen`'s
+documentation). A test of one entry times $M_{\max} \approx 1$ then keeps
+every shell at $\tau = 10^{-10}$. What prunes is the product of two small
+entries, a ket pair with both shells far from the bra, and Schwarz removes
+the ket pairs that straddle (one shell near, one far), since $Q_{34}$ decays
+with the overlap of $s_3$ and $s_4$. The lists use both, as the test does.
+
+### The code
+
+The $s_3$ test and the $s_4$ list of one bra pair,
+`ferric-scf/src/quartet_scatter.rs::BraKets::s4s`:
+
+<!-- excerpt: ferric-scf/src/quartet_scatter.rs::BraKets::s4s -->
+```rust
+let (d, t) = (self.lists.d_max, self.thresh);
+let near = (self.m1[s3] * self.w2[s3]) * d >= t && (self.w1[s3] * self.m2[s3]) * d >= t; // condition 2
+if !near {
+    return KetShells(Some(&[]));                                    // skip this s3
+}
+let k = self.lists;
+let all = &k.pairs[k.start[s3]..k.start[s3 + 1]];                   // pairs(s3), ascending
+KetShells(Some(&all[..all.partition_point(|&c| c <= s4max)]))      // s4 <= s4max
+```
+
+Points about it:
+
+- **The order is the canonical one.** The kept $(s_3, s_4)$ come in the same
+  ascending order as the full loop, and nothing before the per-quartet test
+  has an effect. So the quartets computed, their order, and J and K are bit
+  for bit those of the full walk.
+- **Without an $M$ table nothing changes.** Plain Schwarz (no `CsbScreen`)
+  takes the canonical loop: position $i$ is shell $i$. CSAM is not touched.
+- **Cost of the lists.** `pairs` is built once per build; $W$ is an
+  $n_{\rm sh}\times n_{\rm sh}$ table, as large as $M$. The $s_3$ test is two
+  products per shell, $O(n_{\rm sh})$ per bra pair, and the candidates left
+  are the ket pairs near the bra, bounded per bra pair as the molecule grows.
+- **Callers.** Every builder that passes an $M$ table: `DirectJK` (closed and
+  open shell), `DirectJ`, `DirectK`, and in `rhf.rs` `build_jk_with_pool`,
+  the response walk, the multi-density walk and the serial test oracle. LinK
+  has its own loop (section @sec:pair-lists-link-uses-lists).
+- **A screen built for other inputs is refused.** In debug builds the
+  scatter checks that the `CsbScreen` was built for its own $Q$ table,
+  density table and threshold.
+
+### Measured
+
+From PR #796: alkanes, def2-SVP, $\mathrm{erfc}(0.3)$, projected STO-3G
+density, two threads, `AoIntegrals.jk(..., screening="csb")`. The before and
+after columns are back-to-back runs on a shared machine.
+
+| | candidates before | candidates after | survivors |
+|---|---|---|---|
+| C32 | 2.91e9 | 6.56e8 | 76,287,951 |
+| C64 | 4.50e10 | 2.81e9 | 167,768,049 |
+
+| | J+K before | J+K after | LinK K | J+K / LinK |
+|---|---|---|---|---|
+| C32 (778 functions) | 43.1 s | 32.0 s | 27–29 s | 1.51 → 1.19 |
+| C48 (1162) | 122.1 s | 58.4 s | 46 s | 2.63 → 1.26 |
+| C64 (1546) | 288.9 s | 82.9 s | 67–71 s | 4.30 → 1.17 |
+
+The survivors are identical before and after. The fused short-range J+K now
+costs about 1.2 times LinK's K alone at every size.
+
 ## An open point in the geometry list {#pair-lists-open-point-geometry-list}
 
 The geometry list drops the density factor, which is the necessary condition
@@ -174,6 +300,8 @@ threshold sweep on alkane_8, pass on the systems they run.
 | LinK K at a threshold sweep against the dense K (alkane_8, Schwarz and QQR) | `crates/ferric-scf/tests/screening_exactness.rs` | per test |
 | the screen is reachable: some quartets are skipped | `crates/ferric-scf/tests/link_screen_reachability.rs` | per test |
 | `intersect_sorted` | unit tests in `crates/ferric-scf/src/pairs.rs` | exact |
+| CSB ket lists: J and K equal bit for bit with and without the lists, survivor and computed counts equal, candidates down by more than a third (C12H26 / STO-3G, $\mathrm{erfc}(1.0)$, J+K and K only; measured 1,325,900 to 749,666) | `crates/ferric-scf/src/quartet_scatter.rs` unit test `csb_ket_lists_are_bit_identical_and_prune` | `to_bits()` equal |
+| CSB ket-list guards: a non-finite or negative table, or $\tau \le 0$, gives no lists | same file, `csb_ket_lists_need_finite_nonnegative_tables` | per test |
 
 ## Sources
 
