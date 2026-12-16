@@ -753,6 +753,24 @@ class AoIntegrals:
         omega: float | None = None,
         memory_budget_gb: float | None = None,
     ) -> NDArray[np.float64]: ...
+    def eri3_block(
+        self,
+        aux: BasisSet,
+        aux_atoms: Sequence[int],
+        ao_atoms_left: Sequence[int],
+        ao_atoms_right: Sequence[int] | None = None,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+    ) -> tuple[
+        NDArray[np.float64], NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]
+    ]:
+        """A block of eri3: (P|mu nu) for P on aux_atoms, mu on ao_atoms_left,
+        nu on ao_atoms_right (default: the left atoms); each list ascending
+        and distinct. Returns (eri, aux_index, left_index, right_index) with
+        eri == eri3(aux)[np.ix_(aux_index, left_index, right_index)]: the
+        indices are into the full aux basis and this basis. Only the block's
+        shell triples are computed (cost proportional to the block)."""
+        ...
     def eri2(
         self,
         aux: BasisSet,

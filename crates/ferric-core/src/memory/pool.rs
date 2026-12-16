@@ -749,6 +749,7 @@ impl Drop for PoolScope {
     fn drop(&mut self) {
         let mut st = scope_state().lock().unwrap_or_else(|e| e.into_inner());
         st.live = st.live.saturating_sub(1);
+        let mut closed = false;
         if st.live == 0 {
             if let Some(ours) = st.ours.take() {
                 // Clear only our own pool: one installed since by someone
@@ -760,9 +761,35 @@ impl Drop for PoolScope {
                 if slot.as_ref().is_some_and(|p| p.same_pool(&ours)) {
                     *slot = None;
                 }
+                closed = true;
             }
         }
+        drop(st);
+        if closed {
+            // The entry point is over and its reservations are released, but
+            // glibc keeps the freed blocks below its mmap threshold (the XC
+            // grid's AO batches, most of the per-build scratch) in its arenas,
+            // uncharged to any pool. A budget gate trims them only when it
+            // reads RSS or `MemAvailable`, which an explicit budget never
+            // does, so the next call in this Python process held them beside
+            // its own whole budget. MEASURED, C12H26 wB97X/def2-SVP
+            // (rsh_sr_exchange="link", memory_budget_gb=4) three times in one
+            // process: RSS 0.76 GB after each call with nothing reserved, peak
+            // 1.54 GB on the first call and 2.20 GB on the second. One trim per
+            // call costs ~50 ms per GB released.
+            super::sys::release_free_heap();
+            SCOPE_CLOSE_TRIMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
+}
+
+static SCOPE_CLOSE_TRIMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many times closing the outermost [`PoolScope`] that installed its pool
+/// handed the free heap back. Test hook.
+#[doc(hidden)]
+pub fn scope_close_trims_for_test() -> usize {
+    SCOPE_CLOSE_TRIMS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Number of live [`PoolScope`]s (0 when none is open). For tests and
