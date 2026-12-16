@@ -142,11 +142,12 @@ def main(names):
         for cut in PAIR_CUTS:
             sel = pair_e >= cut
             for ci, c in enumerate(z["vcuts"]):
-                # truncation indicator: |ρ| mass outside supp_c and its rigorous energy bound
+                # value truncation: first-order energy lost (monopole+dipole estimate, boxes.py)
+                # and the rigorous bound on what remains once that term is corrected, (δ|v|δ)
                 dm = z["out_mass"][sel, ci]
-                sm = z["s_unif"][sel]
                 mult = np.where(z["i"][sel] == z["j"][sel], 1.0, 2.0)
-                bound = TWO_OMEGA_SQRTPI * (2 * sm * dm + dm**2) * mult
+                first = z["dE_trunc"][sel, ci]
+                second = TWO_OMEGA_SQRTPI * dm**2 * mult
                 for h in HS:
                     rb = boxes(z, cut, ci, h, "rho")
                     wb = boxes(z, cut, ci, h, "W")
@@ -164,8 +165,11 @@ def main(names):
                                margin_mean=float(rb["m"][sel].mean()),
                                becke_supp_mean=float(z["nbecke"][sel, ci].mean()),
                                becke_W_mean=float(z["wbecke"][sel, ci].mean()),
-                               out_mass_bound_uEh=1e6 * float(bound.sum()),
-                               out_mass_bound_uEh_per_unit=1e6 * float(bound.sum()) / units)
+                               edge_pairs=int(z["edge"][sel, ci].sum()),
+                               trunc_first_uEh_per_unit=1e6 * float(first.sum()) / units,
+                               trunc_first_self_uEh_per_unit=1e6 * float(
+                                   first[z["i"][sel] == z["j"][sel]].sum()) / units,
+                               trunc_second_bound_uEh_per_unit=1e6 * float(second.sum()) / units)
                     for kind, bx in (("rho", rb), ("W", wb)):
                         npd = bx["padded"][sel].astype(float)
                         nlogn = float((npd * np.log2(np.maximum(npd, 2))).sum())
@@ -197,8 +201,9 @@ def main(names):
                   f"pts {r['W_pts_mean']:.0f} | m {r['margin_mean']:.1f} becke {r['becke_supp_mean']:.0f}"
                   f"/{r['becke_W_mean']:.0f} | t_fft rho {r['rho_t_fft_scipy']:.1f}s W "
                   f"{r['W_t_fft_scipy']:.1f}s colloc rho {r['rho_t_colloc']:.1f} W "
-                  f"{r['W_t_colloc']:.1f} | link {meta['t_link_2thr']} | trunc bound "
-                  f"{r['out_mass_bound_uEh_per_unit']:.3g}/unit")
+                  f"{r['W_t_colloc']:.1f} | link {meta['t_link_2thr']:.0f} | trunc 1st "
+                  f"{r['trunc_first_uEh_per_unit']:.3g} 2nd<= {r['trunc_second_bound_uEh_per_unit']:.2g}"
+                  f" /unit edge {r['edge_pairs']}")
 
 
 if __name__ == "__main__":

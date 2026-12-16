@@ -31,11 +31,11 @@ import common
 import ferric
 
 HV = 0.5                    # sampling spacing (bohr) for value supports
-PAD = 10.0                  # sampling box beyond the outermost atom (bohr)
-VCUTS = (1e-6, 1e-8)
+PAD = 12.0                  # sampling box beyond the outermost atom (bohr)
+VCUTS = (1e-6, 1e-8, 1e-10)
 HS = (1.0, 1.2)
 PAIR_CUT = 1e-11            # pairs evaluated: e_ij >= this (the loosest pair cut reported)
-PHI_FLOOR = 1e-10           # per-LMO crop: |φ| >= this (product >= 1e-8 needs |φ| >= 1e-8/max|φ|)
+PHI_FLOOR = 1e-11           # per-LMO crop: |φ| >= this
 B32 = (common.BETA / np.pi) ** 1.5
 LOGBIN = 10.0 ** np.arange(-14, 2.01, 0.05)   # Becke-count bins in |φ| (conservative)
 
@@ -162,6 +162,7 @@ def main(name: str):
     wbk = np.zeros((npair, nv))
     s_unif = np.zeros(npair)
     dE_tr = np.zeros((npair, nv))
+    edge = np.zeros((npair, nv), dtype=bool)
     origin = lambda i: lo + HV * bmin[i]
 
     # per-LMO envelopes: bbox of {|φ_i| >= t} from three 1D max-profiles (exact for any t),
@@ -206,6 +207,8 @@ def main(name: str):
                            for a in range(3)]
                     sup_lo[p, k] = lo + HV * (a0 + [x[0] for x in idx])
                     sup_hi[p, k] = lo + HV * (a0 + [x[-1] for x in idx])
+                    edge[p, k] = any(a0[a] + idx[a][0] == 0 or a0[a] + idx[a][-1] == n[a] - 1
+                                     for a in range(3))
                     vol[p, k] = m.sum() * HV**3
                     nbk[p, k] = nb[m].sum()
                     out_mass[p, k] = tot - float(rho[m].sum(dtype=np.float64)) * HV**3
@@ -223,7 +226,7 @@ def main(name: str):
             print(f"  pair {p}/{npair} ({time.perf_counter()-t0:.0f}s)", flush=True)
     np.savez(common.CACHE / f"boxes_{name}.npz", i=iu, j=ju, e_ij=e[iu, ju], s_ij=s[iu, ju],
              s_unif=s_unif, sup_lo=sup_lo, sup_hi=sup_hi, vol=vol, nbecke=nbk,
-             out_mass=out_mass, dE_trunc=dE_tr, wlo=wlo, whi=whi, wbecke=wbk, s_full=s, e_full=e,
+             out_mass=out_mass, dE_trunc=dE_tr, edge=edge, wlo=wlo, whi=whi, wbecke=wbk, s_full=s, e_full=e,
              vcuts=np.array(VCUTS), hv=HV, lattice_origin=np.zeros(3))
     print(f"{name}: {npair} pairs, {time.perf_counter()-t0:.0f}s, rss={common.rss():.2f}GB",
           flush=True)
