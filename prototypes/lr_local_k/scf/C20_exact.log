@@ -3,3 +3,12 @@ C20 nao=490 nocc=81 naux(family-1)=1298 lr=exact tm=1e-05 warm=False
   it  2 E -785.9390399748 rms 4.98e-03 max 2.35e-01 err 1.76e-01 269.0s
   it  3 E -786.5942038789 rms 1.34e-03 max 5.60e-02 err 6.53e-02 170.2s
   it  4 E -786.6960731360 rms 1.03e-04 max 5.91e-03 err 1.85e-03 100.1s
+  it  5 E -786.6962500475 rms 3.82e-05 max 2.10e-03 err 9.71e-04 144.3s
+  it  6 E -786.6963012609 rms 1.03e-05 max 4.83e-04 err 1.96e-04 189.4s
+  it  7 E -786.6963033671 rms 2.73e-06 max 1.28e-04 err 4.81e-05 231.4s
+  it  8 E -786.6963034476 rms 9.03e-07 max 3.95e-05 err 1.75e-05 230.3s
+  it  9 E -786.6963034608 rms 2.05e-07 max 7.49e-06 err 4.50e-06 196.0s
+  it 10 E -786.6963034614 rms 5.80e-08 max 1.86e-06 err 1.10e-06 189.1s
+  it 11 E -786.6963034615 rms 1.37e-08 max 4.56e-07 err 2.17e-07 182.4s
+  it 12 E -786.6963034615 rms 4.12e-09 max 1.38e-07 err 7.92e-08 186.6s
+DONE C20 exact: E -786.6963034615 gate@9 iters 12 conv=True 2341s

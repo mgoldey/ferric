@@ -1,0 +1,2 @@
+water_64 [Dwater_64_proj]: nat=192 nao=1536 naux=4096 nocc=320 boys 12.6s conv=True
+  exact erf link_k: 746.2s (1 thr) E_LR=-102.396001086 rss=0.34GB

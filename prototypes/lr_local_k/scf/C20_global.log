@@ -1,0 +1,7 @@
+C20 nao=490 nocc=81 naux(family-1)=1298 lr=global tm=1e-05 warm=False
+  it  1 E -783.1802136612 rms 1.03e-02 max 3.28e-01 err 4.42e-01 168.1s
+  it  2 E -785.9390399642 rms 4.98e-03 max 2.35e-01 err 1.76e-01 169.1s
+  it  3 E -786.5942038728 rms 1.34e-03 max 5.60e-02 err 6.53e-02 166.2s
+  it  4 E -786.6960731298 rms 1.03e-04 max 5.91e-03 err 1.85e-03 164.4s
+  it  5 E -786.6962500413 rms 3.82e-05 max 2.10e-03 err 9.71e-04 128.5s
+  it  6 E -786.6963012547 rms 1.03e-05 max 4.83e-04 err 1.96e-04 132.2s

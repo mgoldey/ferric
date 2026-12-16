@@ -1,0 +1,5 @@
+C20: nao 490, density = reference (C20_lrtrim)
+  LinK+CSB erfc 1e-12: 96.32 s
+  COSX erfc 25,110,none: 160.82 s (K(delta) 53.35 s), ratio LinK/COSX 0.6; dE_K 460.1 uEh (x c_sr for E), max|dK| 4.9e-04; increment max|K_x(delta)| 1.1e-04: err diff 4.1e-08 direct 7.5e-07, defect 7.4e-07
+  COSX erfc 35,194,sgx: 212.06 s (K(delta) 106.72 s), ratio LinK/COSX 0.5; dE_K 374.3 uEh (x c_sr for E), max|dK| 1.1e-04; increment max|K_x(delta)| 1.1e-04: err diff 2.7e-08 direct 1.1e-06, defect 1.0e-06
+  peak RSS 0.19 GB

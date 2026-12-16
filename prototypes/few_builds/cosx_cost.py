@@ -62,19 +62,23 @@ def main():
     d, what = density(args.n)
     print(f"C{args.n}: nao {ints.nao}, density = {what}", flush=True)
 
+    quartets = []
+
     def link(x):
-        return np.asarray(ints.link_k(x, operator="erfc", omega=OMEGA, thresh=1e-12,
-                                      screening="csb")[0])
+        k, st = ints.link_k(x, operator="erfc", omega=OMEGA, thresh=1e-12, screening="csb")
+        quartets.append(int(st["quartets"]))
+        return np.asarray(k)
 
     kx, t_link = timed(lambda: link(d))
-    print(f"  LinK+CSB erfc 1e-12: {t_link:.2f} s", flush=True)
+    print(f"  LinK+CSB erfc 1e-12: {t_link:.2f} s, {quartets[0]} quartets", flush=True)
     rng = np.random.default_rng(0)
     g0 = minao_guess(m) if what.startswith("reference") else None
     shape = (g0 - d) if g0 is not None else rng.standard_normal(d.shape) * np.abs(d)
     shape = 0.5 * (shape + shape.T)
     delta = shape * (1e-5 / np.sqrt(np.mean(shape**2)))
     kx_delta = link(delta)
-    row = dict(n=args.n, nao=ints.nao, density=what, t_link=t_link, grids=[])
+    row = dict(n=args.n, nao=ints.nao, density=what, t_link=t_link, quartets=quartets[0],
+               grids=[])
     for gs in args.grids:
         p = gs.split(",")
         grid = (int(p[0]), int(p[1]), p[2] if len(p) > 2 else "none")

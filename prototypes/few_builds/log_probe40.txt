@@ -1,0 +1,3 @@
+C40 nao 970 setup 33.8s rss 2.86 GB
+guess rss 2.88 GB
+killed after >8 min in the first Fock build (LR fit), RSS 2.99 GB at kill
