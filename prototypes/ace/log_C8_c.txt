@@ -1,0 +1,9 @@
+C8: nao 202 nocc 33 stored-LR True setup 4s
+  reference E -315.3949212553; baseline X: 9 exact builds, dE 0.0002 uEh, wall 72s
+  ace:sr:tol1e-6:odiis   outer  5 exactSR  5 LR  23 fock  23 inner [9, 7, 4, 2] dE 0.00054 uEh  wall 66s t_ace 0.00s
+  ace:sr:k3:odiis        outer  5 exactSR  5 LR  13 fock  13 inner [3, 3, 3, 3] dE 0.00091 uEh  wall 48s t_ace 0.00s
+  ace:sr:k4:odiis        outer  5 exactSR  5 LR  17 fock  17 inner [4, 4, 4, 4] dE 0.00055 uEh  wall 55s t_ace 0.00s
+  ace:sr:ad0.1:reset     outer  5 exactSR  5 LR  16 fock  16 inner [4, 4, 4, 3] dE 0.00066 uEh  wall 53s t_ace 0.00s
+  ace:sr:ad0.01:reset    outer  5 exactSR  5 LR  19 fock  19 inner [5, 5, 5, 3] dE 0.00056 uEh  wall 59s t_ace 0.00s
+  ace:sr:k3:reset        outer  5 exactSR  5 LR  13 fock  13 inner [3, 3, 3, 3] dE 0.00119 uEh  wall 46s t_ace 0.00s
+  ace:sr:k6:reset        outer  5 exactSR  5 LR  25 fock  25 inner [6, 6, 6, 6] dE 0.00051 uEh  wall 70s t_ace 0.00s
