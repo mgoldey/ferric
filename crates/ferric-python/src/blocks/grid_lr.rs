@@ -15,6 +15,8 @@ use pyo3::prelude::*;
 #[pyo3(name = "GridLrCoulomb")]
 pub(super) struct PyGridLrCoulomb {
     pub(super) inner: ferric_scf::grid_lr::GridLrCoulomb,
+    /// The budget it was built under; every build reopens the pool scope with it.
+    pub(super) memory_budget_gb: Option<f64>,
 }
 
 #[pymethods]
@@ -77,13 +79,16 @@ impl PyGridLrCoulomb {
     fn memory_bytes(&self) -> usize {
         self.inner.memory_bytes()
     }
-    /// `(M, E)` for a symmetric TOTAL AO density (nao, nao).
+    /// `(M, E)` for a symmetric TOTAL AO density (nao, nao). The build's
+    /// scratch is admitted against the set-up's `memory_budget_gb` and the
+    /// process memory pool first (`MemoryBudgetError` when it does not fit).
     fn build<'py>(
         &self,
         py: Python<'py>,
         density: PyReadonlyArray2<'py, f64>,
     ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
         let d = checked_density(density, self.inner.nao())?;
+        let _pool = crate::memory_scope::enter(self.memory_budget_gb);
         let b = &self.inner;
         let out = py.allow_threads(|| b.build(&d)).map_err(make_err)?;
         Ok((PyArray2::from_owned_array(py, out.matrix), out.energy))

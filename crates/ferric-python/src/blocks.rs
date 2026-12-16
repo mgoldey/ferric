@@ -1851,11 +1851,18 @@ impl PyAoIntegrals {
     /// dE/dD and `E` includes `E_nn^LR`. Each AO pair product, smoothed by a
     /// Gaussian, is collocated analytically on a grid of spacing `h` (bohr)
     /// reaching `margin` bohr beyond the nuclei; the residual kernel is one
-    /// isolated FFT convolution. Exact as `h -> 0` (the error falls like
-    /// exp(-c/h^2); h ~ 0.3/omega is accurate to ~1e-4 uEh per atom).
-    /// Primitive pairs are collocated where their smoothed value exceeds
-    /// `eps`. No pair data is stored: memory is a few copies of the grid.
-    #[pyo3(signature = (omega, h, margin=10.0, eps=1e-11))]
+    /// isolated FFT convolution. Three separate errors: reducing `h` reduces
+    /// the discretization error only (it falls like exp(-c/h^2); h ~
+    /// 0.3/omega is accurate to ~1e-4 uEh per atom with the defaults);
+    /// `margin` controls the truncation of the density at the grid's edge and
+    /// `eps` the screening of primitive pairs (collocated where their smoothed
+    /// value exceeds `eps`). As h -> 0 the result converges to the
+    /// margin-truncated, eps-screened value, not to the exact one. No pair
+    /// data is stored: memory is a few copies of the grid. Set-up and every
+    /// build are admitted against `memory_budget_gb` (default: the
+    /// FERRIC_MEM_BUDGET_GB / auto-detected budget) and the process memory
+    /// pool before allocating; a refusal raises `MemoryBudgetError`.
+    #[pyo3(signature = (omega, h, margin=10.0, eps=1e-11, memory_budget_gb=None))]
     fn grid_lr_coulomb(
         &self,
         py: Python<'_>,
@@ -1863,11 +1870,19 @@ impl PyAoIntegrals {
         h: f64,
         margin: f64,
         eps: f64,
+        memory_budget_gb: Option<f64>,
     ) -> PyResult<PyGridLrCoulomb> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
+        let budget = super::budget_bytes_from_gb(memory_budget_gb);
         let prep = &self.prep;
         let inner = py
-            .allow_threads(|| ferric_scf::grid_lr::GridLrCoulomb::new(prep, omega, h, margin, eps))
-            .map_err(crate::errors::input_err)?;
+            .allow_threads(|| {
+                ferric_scf::grid_lr::GridLrCoulomb::new(prep, omega, h, margin, eps, budget)
+            })
+            .map_err(|e| match e {
+                FerricError::MemoryExhausted(_) => make_err(e),
+                other => crate::errors::input_err(other),
+            })?;
         self.log.note(
             self.op_use("grid_lr_coulomb", "erf", Some(omega), None)
                 .with_approximation(
@@ -1875,7 +1890,10 @@ impl PyAoIntegrals {
                     format!("h {h} bohr, margin {margin} bohr, eps {eps:e}"),
                 ),
         );
-        Ok(PyGridLrCoulomb { inner })
+        Ok(PyGridLrCoulomb {
+            inner,
+            memory_budget_gb,
+        })
     }
     /// Density-fitted J/K builders against the auxiliary basis `aux`: the
     /// RI-J and RI-K fitters `run_rhf(df_j_aux=, df_k_aux=)` uses, built

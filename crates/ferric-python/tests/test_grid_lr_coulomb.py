@@ -91,17 +91,17 @@ def test_matches_the_python_prototype(name):
         REF["omega"], REF["h"], margin=REF["margin"], eps=REF["eps"]
     )
     assert g.shape == tuple(ref["shape"])
-    np.testing.assert_allclose(g.origin, ref["origin"], atol=1e-12)
+    np.testing.assert_allclose(g.origin, ref["origin"], atol=1e-12, rtol=0)
     m, e = g.build(d)
     assert abs(e - ref["E"]) < 1e-10
     np.testing.assert_array_equal(m, m.T)
     if "M_upper" in ref:
         np.testing.assert_allclose(
-            m[np.triu_indices(ref["nao"])], ref["M_upper"], atol=3e-10
+            m[np.triu_indices(ref["nao"])], ref["M_upper"], atol=3e-10, rtol=0
         )
     else:
-        np.testing.assert_allclose(np.diag(m), ref["M_diag"], atol=3e-10)
-        np.testing.assert_allclose(m[0], ref["M_row0"], atol=3e-10)
+        np.testing.assert_allclose(np.diag(m), ref["M_diag"], atol=3e-10, rtol=0)
+        np.testing.assert_allclose(m[0], ref["M_row0"], atol=3e-10, rtol=0)
         assert abs(np.linalg.norm(m) - ref["M_fro"]) < 1e-8
 
 
@@ -140,9 +140,16 @@ def test_attributes_provenance_and_refusals():
         dict(omega=0.3, h=float("nan")),
         dict(omega=0.3, h=1.0, margin=-1.0),
         dict(omega=0.3, h=1.0, eps=0.0),
+        dict(omega=0.3, h=1e-20),
+        dict(omega=0.3, h=1e110),
+        dict(omega=1e155, h=1.0),
+        dict(omega=1e-155, h=1.0),
     ]:
         with pytest.raises(ferric.InputError, match="grid long-range"):
             ints.grid_lr_coulomb(**kw)
+
+    with pytest.raises(ferric.MemoryBudgetError):
+        ints.grid_lr_coulomb(0.3, 1.0, memory_budget_gb=1e-6)
 
     d = _hcore_density(ints)
     bad = d.copy()

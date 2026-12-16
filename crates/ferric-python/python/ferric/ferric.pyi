@@ -1005,15 +1005,25 @@ class AoIntegrals:
         integrals recomputed in contracted form per build. Coulomb only."""
         ...
     def grid_lr_coulomb(
-        self, omega: float, h: float, margin: float = 10.0, eps: float = 1e-11
+        self,
+        omega: float,
+        h: float,
+        margin: float = 10.0,
+        eps: float = 1e-11,
+        memory_budget_gb: float | None = None,
     ) -> GridLrCoulomb:
         """Long-range (erf(omega r)/r) electrostatics of the whole neutral
         charge on a uniform grid of spacing h (bohr) reaching margin bohr
         past the nuclei: build(D) -> (M, E), M = J^LR[D] + V_ne^LR = dE/dD,
         E including E_nn^LR. Smoothed pair products are collocated
         analytically (eps: collocation threshold); one isolated FFT
-        convolution. Exact as h -> 0. Raises InputError unless omega, h and
-        eps are finite and > 0 and margin is finite and >= 0."""
+        convolution. Reducing h reduces the discretization error only;
+        margin (density truncated at the grid's edge) and eps (primitive
+        screening) control separate errors, so h -> 0 converges to the
+        truncated, screened result. Set-up and builds are admitted against
+        memory_budget_gb and the process memory pool (MemoryBudgetError when
+        they do not fit). Raises InputError unless omega, h, h^3 and eps are
+        finite and > 0 and margin is finite and >= 0."""
         ...
     def df_jk(
         self,

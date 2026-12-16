@@ -535,6 +535,11 @@
        "default": "1e-11",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "eps"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "memory_budget_gb"
       }
      ]
     },

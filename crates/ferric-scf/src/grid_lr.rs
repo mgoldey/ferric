@@ -58,6 +58,8 @@
 //! density-independent, so `E` stays a quadratic form in `D` and `M` is its
 //! exact derivative.
 
+use ferric_core::memory::pool::{reserve_global, Reservation};
+use ferric_core::memory::{check_alloc, resolve_budget_bytes};
 use ferric_core::special::erf;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -111,7 +113,10 @@ impl UniformGrid {
     /// The grid of spacing `h` covering the bounding box of `coords` widened
     /// by `margin` on every side, centred on that box:
     /// `n_d = ⌈(hi_d − lo_d)/h⌉ + 1`.
-    pub fn around(coords: &[[f64; 3]], h: f64, margin: f64) -> Self {
+    ///
+    /// Refuses an axis whose point count is not finite or exceeds
+    /// [`MAX_PADDED_POINTS`] (checked in floating point, before any cast).
+    pub fn around(coords: &[[f64; 3]], h: f64, margin: f64) -> Result<Self, FerricError> {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         for c in coords {
@@ -120,9 +125,19 @@ impl UniformGrid {
                 hi[d] = hi[d].max(c[d] + margin);
             }
         }
-        let n = [0, 1, 2].map(|d| ((hi[d] - lo[d]) / h).ceil() as usize + 1);
+        let mut n = [0usize; 3];
+        for d in 0..3 {
+            let points = ((hi[d] - lo[d]) / h).ceil() + 1.0;
+            if !(points.is_finite() && points >= 1.0 && points <= MAX_PADDED_POINTS as f64) {
+                return Err(FerricError::General(format!(
+                    "grid long-range Coulomb: axis {d} needs {points:e} points at h = {h} \
+                     (limit {MAX_PADDED_POINTS}); use a larger h or a smaller margin"
+                )));
+            }
+            n[d] = points as usize;
+        }
         let origin = [0, 1, 2].map(|d| 0.5 * (lo[d] + hi[d]) - h * (n[d] - 1) as f64 * 0.5);
-        Self { origin, h, n }
+        Ok(Self { origin, h, n })
     }
     /// Number of points.
     pub fn len(&self) -> usize {
@@ -212,6 +227,11 @@ pub struct GridLrCoulomb {
     nuclei: Vec<f64>,
     self_energy: f64,
     conv: Hockney,
+    /// The caller's memory budget (bytes; `None` = the resolved default),
+    /// checked again by every build.
+    budget: Option<usize>,
+    /// The pool charge for the stored grids, held for this object's lifetime.
+    _held: Reservation,
 }
 
 impl std::fmt::Debug for GridLrCoulomb {
@@ -235,6 +255,37 @@ fn positive(x: f64, what: &str) -> Result<f64, FerricError> {
             "grid long-range Coulomb: {what} must be finite and > 0, got {x}"
         )))
     }
+}
+
+/// Admit `bytes` for `label`: against the caller's `budget` (resolved like
+/// every other gate) and debited from the process memory pool when one is
+/// installed. Refusal is [`FerricError::MemoryExhausted`].
+fn admit(label: &str, bytes: usize, budget: Option<usize>) -> Result<Reservation, FerricError> {
+    let label = format!("grid long-range Coulomb: {label}");
+    check_alloc(&label, bytes, resolve_budget_bytes(budget)).map_err(|e| match e {
+        FerricError::General(msg) => FerricError::MemoryExhausted(msg),
+        other => other,
+    })?;
+    reserve_global(&label, bytes)
+}
+
+/// Bytes of the stored grids: smoothed nuclei and the transformed kernel.
+fn stored_bytes(n: [usize; 3], big: [usize; 3]) -> usize {
+    8usize.saturating_mul(
+        n.iter()
+            .product::<usize>()
+            .saturating_add(big[0] * big[1] * (big[2] / 2 + 1)),
+    )
+}
+
+/// Peak bytes of construction on top of the stored grids: the real-space
+/// kernel on the padded grid and two complex padded arrays (the transform
+/// and its x-pass copy).
+fn setup_scratch_bytes(big: [usize; 3]) -> usize {
+    let real = big[0] * big[1] * big[2];
+    let cplx = big[0] * big[1] * (big[2] / 2 + 1);
+    real.saturating_mul(8)
+        .saturating_add(cplx.saturating_mul(32))
 }
 
 fn shells_of(prep: &PreparedBasis) -> Result<Vec<GridShell>, FerricError> {
@@ -278,45 +329,76 @@ impl GridLrCoulomb {
     /// and collocation threshold `eps`. Nuclear charges are the basis's
     /// effective ones (ECP cores removed, ghosts zero).
     ///
-    /// Refuses a non-finite or non-positive `omega`, `h` or `eps`, a negative
-    /// or non-finite `margin`, a shell above l = 4, and a padded grid above
-    /// [`MAX_PADDED_POINTS`].
+    /// Refuses a non-finite or non-positive `omega`, `h` or `eps`, an `h`
+    /// whose volume element `h³` is not finite, an `omega` whose `β` or `ω_r`
+    /// is not finite and positive, a negative or non-finite `margin`, a shell
+    /// above l = 4, and a padded grid above [`MAX_PADDED_POINTS`].
+    ///
+    /// Memory: the construction peak (the real-space kernel and two complex
+    /// arrays on the padded grid, plus the stored grids) is admitted against
+    /// `budget` (bytes; `None` = the resolved default, `FERRIC_MEM_BUDGET_GB`
+    /// or the auto-detected one) and the process memory pool before anything
+    /// is allocated and held until construction ends; the stored grids then
+    /// stay charged to the pool while this object lives. A refusal is
+    /// [`FerricError::MemoryExhausted`]. Every [`build`](Self::build) admits
+    /// its own scratch ([`build_bytes`](Self::build_bytes)) the same way.
     pub fn new(
         prep: &PreparedBasis,
         omega: f64,
         h: f64,
         margin: f64,
         eps: f64,
+        budget: Option<usize>,
     ) -> Result<Self, FerricError> {
         let omega = positive(omega, "omega")?;
         let h = positive(h, "h (grid spacing)")?;
+        positive(h.powi(3), "h^3 (the grid's volume element)")?;
         let eps = positive(eps, "eps")?;
         if !(margin.is_finite() && margin >= 0.0) {
             return Err(FerricError::General(format!(
                 "grid long-range Coulomb: margin must be finite and >= 0, got {margin}"
             )));
         }
-        let beta = optimal_beta(omega);
-        let wr = residual_omega(omega, beta).expect("optimal beta exceeds 2 omega^2");
+        let beta = positive(optimal_beta(omega), "the smoothing exponent beta")?;
+        let wr = residual_omega(omega, beta).unwrap_or(f64::NAN);
+        let wr = positive(wr, "the residual kernel parameter wr")?;
         let atoms: Vec<([f64; 3], f64)> = prep
             .atoms()
             .iter()
             .map(|a| ([a.x, a.y, a.z], a.atomic_number))
             .collect();
         let coords: Vec<[f64; 3]> = atoms.iter().map(|a| a.0).collect();
-        let grid = UniformGrid::around(&coords, h, margin);
-        let padded = padded_shape(grid.n);
-        let npad = padded
-            .iter()
-            .try_fold(1usize, |acc, &m| acc.checked_mul(m))
-            .filter(|&p| p <= MAX_PADDED_POINTS);
-        if npad.is_none() {
-            return Err(FerricError::General(format!(
-                "grid long-range Coulomb: grid {:?} at h = {h} pads to {padded:?} points, above \
+        let grid = UniformGrid::around(&coords, h, margin)?;
+        let too_big = |shape: [usize; 3]| {
+            shape
+                .iter()
+                .try_fold(1usize, |acc, &m| acc.checked_mul(m))
+                .is_none_or(|p| p > MAX_PADDED_POINTS)
+        };
+        let refuse = |shape: [usize; 3]| {
+            FerricError::General(format!(
+                "grid long-range Coulomb: grid {:?} at h = {h} pads to {shape:?} points, above \
                  the limit of {MAX_PADDED_POINTS}; use a larger h or a smaller margin",
                 grid.n
-            )));
+            ))
+        };
+        // The doubled axes first (the least any padding needs), so a hopeless
+        // shape is refused before the smooth-length search.
+        let doubled = grid.n.map(|m| m.saturating_mul(2));
+        if too_big(doubled) {
+            return Err(refuse(doubled));
         }
+        let padded = padded_shape(grid.n);
+        if too_big(padded) {
+            return Err(refuse(padded));
+        }
+        let stored = stored_bytes(grid.n, padded);
+        // Held while constructing; swapped for the stored grids' charge at the end.
+        let setup = admit(
+            &format!("set-up (padded grid {padded:?})"),
+            stored.saturating_add(setup_scratch_bytes(padded)),
+            budget,
+        )?;
         let shells = shells_of(prep)?;
         let mut pairs = Vec::new();
         for a in 0..shells.len() {
@@ -333,6 +415,8 @@ impl GridLrCoulomb {
         let self_energy =
             atoms.iter().map(|a| a.1 * a.1).sum::<f64>() * omega / std::f64::consts::PI.sqrt();
         let conv = Hockney::new(grid.n, padded, h, wr);
+        drop(setup);
+        let held = admit(&format!("stored grids (grid {:?})", grid.n), stored, budget)?;
         Ok(Self {
             nao: prep.nbasis(),
             omega,
@@ -345,6 +429,8 @@ impl GridLrCoulomb {
             nuclei,
             self_energy,
             conv,
+            budget,
+            _held: held,
         })
     }
 
@@ -386,11 +472,16 @@ impl GridLrCoulomb {
     }
     /// Peak bytes one [`build`](Self::build) allocates on top of
     /// [`memory_bytes`](Self::memory_bytes) with `threads` rayon threads: one
-    /// grid per thread, the source and potential, and two complex padded
-    /// arrays.
+    /// grid per thread plus the source and potential, two complex padded
+    /// arrays, and the AO-matrix assembly (the `nao × nao` result and the
+    /// per-pair blocks, at most another `nao × nao`). Per-worker scratch of
+    /// one primitive pair's box is not counted.
     pub fn build_bytes(&self, threads: usize) -> usize {
         let [n0, n1, n2] = self.conv.big;
-        8 * self.grid.len() * (threads + 2) + 2 * 16 * n0 * n1 * (n2 / 2 + 1)
+        let grids = self.grid.len().saturating_mul(threads.saturating_add(2));
+        let cplx = (n0 * n1 * (n2 / 2 + 1)).saturating_mul(4);
+        let ao = self.nao.saturating_mul(self.nao).saturating_mul(2);
+        8usize.saturating_mul(grids.saturating_add(cplx).saturating_add(ao))
     }
 
     /// `(M, E)` and the grid's electron count for the symmetric AO density
@@ -403,6 +494,8 @@ impl GridLrCoulomb {
                 n = self.nao
             )));
         }
+        let threads = rayon::current_num_threads().max(1);
+        let _scratch = admit("build scratch", self.build_bytes(threads), self.budget)?;
         let rho = self.density_on_grid(d);
         let h3 = self.grid.h.powi(3);
         let electrons = rho.par_iter().sum::<f64>() * h3;
@@ -1099,7 +1192,7 @@ mod tests {
 
     #[test]
     fn grid_is_centred_and_covers_the_margin() {
-        let g = UniformGrid::around(&[[0.0, 0.0, 0.0], [3.0, 1.0, 0.0]], 1.0, 10.0);
+        let g = UniformGrid::around(&[[0.0, 0.0, 0.0], [3.0, 1.0, 0.0]], 1.0, 10.0).unwrap();
         assert_eq!(g.n, [24, 22, 21]);
         for d in 0..3 {
             let mid = g.origin[d] + 0.5 * g.h * (g.n[d] - 1) as f64;
@@ -1153,7 +1246,9 @@ mod tests {
                             }
                         }
                     }
-                    worst = worst.max((v[idx(i, j, k)] - s * h.powi(3)).abs());
+                    let err = (v[idx(i, j, k)] - s * h.powi(3)).abs();
+                    assert!(err.is_finite(), "non-finite potential at {i},{j},{k}");
+                    worst = worst.max(err);
                 }
             }
         }

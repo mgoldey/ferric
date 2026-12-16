@@ -14,6 +14,7 @@
 use ferric_core::basis::{self, BasisSet, Shell};
 use ferric_core::mol::Molecule;
 use ferric_core::special::erf;
+use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::oneelectron;
@@ -164,7 +165,7 @@ fn converges_to_the_exact_long_range_terms() {
     let (m_ref, e_ref) = exact(&mol, &prep, &d);
     let mut prev = f64::INFINITY;
     for (h, bar) in [(1.5, 1e-4), (1.2, 1e-6), (1.0, 2e-9)] {
-        let g = GridLrCoulomb::new(&prep, OMEGA, h, 10.0, 1e-11).unwrap();
+        let g = GridLrCoulomb::new(&prep, OMEGA, h, 10.0, 1e-11, None).unwrap();
         let out = g.build(&d).unwrap();
         let de = (out.energy - e_ref).abs();
         let dm = max_abs(&(&out.matrix - &m_ref));
@@ -189,7 +190,7 @@ fn matrix_is_the_exact_derivative_of_the_energy() {
     let x = Array2::from_shape_fn((n, n), |(i, j)| {
         ((i * 7 + j * 7 + i * j) % 13) as f64 / 13.0 - 0.5
     });
-    let g = GridLrCoulomb::new(&prep, OMEGA, 1.2, 8.0, 1e-11).unwrap();
+    let g = GridLrCoulomb::new(&prep, OMEGA, 1.2, 8.0, 1e-11, None).unwrap();
     let dl = 0.25;
     let ep = g.build(&(&d + &(dl * &x))).unwrap().energy;
     let em = g.build(&(&d - &(dl * &x))).unwrap().energy;
@@ -217,10 +218,33 @@ fn refuses_bad_parameters() {
         (0.3, 1.0, f64::INFINITY, 1e-11),
         (0.3, 1.0, 10.0, 0.0),
         (0.3, 1e-4, 10.0, 1e-11),
+        (0.3, 1e-20, 10.0, 1e-11),
+        (0.3, 1e110, 10.0, 1e-11),
+        (1e155, 1.0, 10.0, 1e-11),
+        (1e154, 1.0, 10.0, 1e-11),
+        (1e-155, 1.0, 10.0, 1e-11),
     ] {
-        let err = GridLrCoulomb::new(&prep, w, h, margin, eps).unwrap_err();
+        let err = GridLrCoulomb::new(&prep, w, h, margin, eps, None).unwrap_err();
         assert!(err.to_string().contains("grid long-range"), "{err}");
     }
-    let g = GridLrCoulomb::new(&prep, OMEGA, 1.5, 6.0, 1e-11).unwrap();
+    let g = GridLrCoulomb::new(&prep, OMEGA, 1.5, 6.0, 1e-11, None).unwrap();
     assert!(g.build(&Array2::zeros((3, 3))).is_err());
+}
+
+/// A budget below the set-up peak is refused before allocation, as
+/// `MemoryExhausted`; one that covers it gives the same result.
+#[test]
+fn respects_the_memory_budget() {
+    let (_, prep) = ethane();
+    let err = GridLrCoulomb::new(&prep, OMEGA, 1.0, 10.0, 1e-11, Some(1000)).unwrap_err();
+    assert!(matches!(err, FerricError::MemoryExhausted(_)), "{err}");
+    let free = GridLrCoulomb::new(&prep, OMEGA, 1.0, 10.0, 1e-11, None).unwrap();
+    let roomy = GridLrCoulomb::new(&prep, OMEGA, 1.0, 10.0, 1e-11, Some(1 << 30)).unwrap();
+    let d = Array2::<f64>::eye(prep.nbasis());
+    // Thread-local grids are summed in scheduling order, so equal to rounding.
+    let (a, b) = (
+        free.build(&d).unwrap().energy,
+        roomy.build(&d).unwrap().energy,
+    );
+    assert!((a - b).abs() < 1e-10 * a.abs(), "{a} vs {b}");
 }
