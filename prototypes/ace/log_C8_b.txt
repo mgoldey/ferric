@@ -1,0 +1,8 @@
+C8: nao 202 nocc 33 stored-LR True setup 6s
+  reference E -315.3949212553; baseline X: 9 exact builds, dE 0.0002 uEh, wall 72s
+  frozen:sr:k4           outer  5 exactSR  5 LR  17 fock  17 inner [4, 4, 4, 4] dE 0.00008 uEh  wall 91s t_ace 0.00s
+  frozen:sr:tol1e-6      outer 20 exactSR 20 LR  41 fock  41 inner [9, 1, 1, 1, 1, 1, 1, 1, 6, 1, 1, 7, 1, 1, 1, 1, 1, 1, 3] dE 0.00001 uEh  wall 290s t_ace 0.00s
+  frozen:sr:ad0.1        outer 12 exactSR 12 LR  25 fock  25 inner [4, 1, 5, 1, 1, 5, 1, 1, 1, 2, 2] dE 0.00020 uEh  wall 155s t_ace 0.00s
+  occri:sr:k4            outer 13 exactSR 13 LR  49 fock  49 inner [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4] dE 0.00011 uEh  wall 218s t_ace 0.01s
+  occri:sr:tol1e-6       outer 20 exactSR 20 LR  53 fock  53 inner [9, 1, 1, 1, 1, 1, 1, 1, 6, 1, 1, 1, 11, 1, 2, 1, 5, 1, 6] dE 0.00002 uEh  wall 299s t_ace 0.01s
+  occri:sr:ad0.1         outer  7 exactSR  7 LR  19 fock  19 inner [4, 1, 4, 5, 1, 3] dE 0.00024 uEh  wall 91s t_ace 0.00s
