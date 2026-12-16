@@ -1,0 +1,2 @@
+C8: nao 202, density = reference (C8)
+  LinK+CSB erfc 1e-12: 7.48 s
