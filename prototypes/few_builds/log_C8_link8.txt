@@ -3,3 +3,5 @@ C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 0s); template C6
   cheap K_sr at D_ref: dE_x = 0.0 uEh
    guess      schedule iters exact cheap    dE uEh log
    minao          L4>V     9     2     8    0.0000 CCCCCACCCV
+   minao    C noverify     9     0     9    0.0019 CCCCCCCCC  [exact-at-final 0.0000 uEh, gate pass rms 8.1e-08]
+per-build seconds: exact 4.41  cheap 2.96

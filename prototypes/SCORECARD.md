@@ -21,7 +21,7 @@ All tests: wB97X/def2-SVP (ω = 0.3 bohr⁻¹) unless noted; "LR" = the erf part
 | Small-r moment expansion of LR exchange (lr_multipole) | refuted | – | – | order → ∞ diverges at ω = 0.3 | would be cheap | converges only for ω ≲ 0.1 |
 | Stochastic LR with control variate (lr_stochastic) | refuted as speedup | yes per atom with CV | yes in expectation | vectors → ∞ | O(N_s · ...) | ~10⁴ vectors for 1 µEh at C20 |
 | Crude-fit SCF + one-shot fine LR correction (lr_stochastic) | **works** | yes (C4 0.05, C20 0.04 µEh) | yes | fine fit → exact | removes the fine fit from every iteration but one | energy not variational: forces need a Z-vector |
-| ISDF / interpolation points for LR (lr_isdf) | running | ? | ? | points → ∞ | O(N_ao² N_pts) | |
+| ISDF / interpolation points for LR (lr_isdf) | **refuted** | no (C4→C10: −10→−66 µEh at 160 pts/atom) | partly | points → ∞, but ~1 µEh needs ~160 pts/atom (5–10× jkfit aux); Gram cond ~1e25 | K/iter O(N_ao² N_pts) ~10× cheaper than exact, but setup (selection+W+V) dominates | point count is set by sharp AO products, not the smooth erf kernel; LS-THC untested |
 | Block-diagonal local LR fit (lr_local_fit) | running | ? | ? | domain radius → ∞ | O(N) | robust-fit PSD risk |
 | Fewer exact K builds per SCF (few_builds) | running | ? | ? | rebuild frequency → every iteration | cuts the build count, not the per-build cost | |
 | Frozen-PAO / local-correction routes (pao_df) | shelved | per-atom errors grew with aug | yes | – | – | see pao_df README |
