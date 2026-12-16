@@ -13,6 +13,7 @@ All tests: wB97X/def2-SVP (ω = 0.3 bohr⁻¹) unless noted; "LR" = the erf part
 
 | Idea (dir) | Status | Extensive? | Consistent? | Parameter → limit | Scaling of the replaced step | Notes |
 |---|---|---|---|---|---|---|
+| ω_J-split electrostatics on a coarse grid (beyond_k) | promising, fixed density only | yes for the NEUTRAL source (1.1e-4 µEh/C at h=1.0, flat C8–C40); electrons-only J is NOT | grid shift ±0.0008 µEh at h=1.0 | grid spacing h → 0 (ω_J only moves cost) | replaces split RI-J (~N^2.1, the post-K bottleneck: 75 s/build at C96), V_ne and the metric Cholesky; collocation linear per pair | SR half needs a local erfc RI-J (none in ferric); no SCF, no 3D, no erf V_ne integral yet |
 | Exact SR exchange, LinK + CSB (merged ferric #787/#789) | in ferric | exact | exact | threshold → 0 | → O(N) quartets for gapped systems; SR/Coulomb quartet ratio 0.35 in alkanes, < 0.56 in water clusters and still falling | the CSB bound is what makes SR cheaper than Coulomb K |
 | Exponent cut of jkfit for LR fit (pao_df) | superseded | yes in chains (C4 0.17, C20 0.25 µEh) | yes (per element) | cut → ∞ | same as global DF | hand-tuned; element-dependent error (HBr 6.9 µEh) |
 | erf-metric atomic Cholesky selection (pao_df/lr_aux_cd.py) | works, not smaller | yes | yes | tol → 0 | same as global DF | keeps 42–77% at tol 1e-7 |

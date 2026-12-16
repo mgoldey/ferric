@@ -59,6 +59,9 @@ class Sys:
         self.aux = ferric.BasisSet.bundled(AUX)
         self.lr_aux = trimmed(self.mol, lr_trim, 9)[0] if lr_trim else self.aux
         self.sr_aux = ferric.BasisSet.bundled(sr_fit_aux)
+        # the 'lite' model's cheaper fits (resp.py: response errors 5e-5 / 2.5e-5 at C8)
+        self.lr03 = trimmed(self.mol, 0.3, 9)[0]
+        self.small_aux = ferric.BasisSet.bundled("def2-svp-rifit")
         self.ints = ferric.AoIntegrals(self.mol, self.bs)
         self.nao, self.nocc = self.ints.nao, self.ints.nelec // 2
         self.s, self.h = self.ints.overlap(), self.ints.hcore()
@@ -96,9 +99,9 @@ class Sys:
         self._tick("j", t0)
         return r
 
-    def k_lr(self, d):
+    def k_lr(self, d, aux=None):
         t0 = time.perf_counter()
-        r = self.k_fit(d, "erf", self.lr_aux)
+        r = self.k_fit(d, "erf", aux or self.lr_aux)
         self._tick("k_lr", t0)
         return r
 
@@ -109,9 +112,9 @@ class Sys:
         self._tick("k_sr_exact", t0)
         return np.asarray(k)
 
-    def k_sr_fit(self, d):
+    def k_sr_fit(self, d, aux=None):
         t0 = time.perf_counter()
-        r = self.k_fit(d, "erfc", self.sr_aux)
+        r = self.k_fit(d, "erfc", aux or self.sr_aux)
         self._tick("k_sr_fit", t0)
         return r
 
@@ -146,16 +149,26 @@ class Sys:
         return r
 
     def fock_cheap(self, d, level: str):
-        """level: 'fit'  K_erfc fitted (jkfit), K_erf fitted, coarse XC grid
+        """level: 'lite' K_erfc fitted (def2-svp-rifit), K_erf fitted (jkfit exponents
+                  <= 0.3), production XC, same J  -- the default model
+                  'litenosr' the same with K_erfc frozen (no fit: scalable pieces only)
+                  'fit'  K_erfc fitted (jkfit), K_erf fitted, coarse XC grid
                   'nosr' K_erfc frozen (0 response here), K_erf fitted, coarse XC
                   'nok'  both K frozen, coarse XC
            suffix 'fx' (fitfx, nosrfx, nokfx): the production XC grid instead.
         Frozen pieces contribute 0 here; the anchored model adds them back at D_a."""
         t0 = time.perf_counter()
         self.n["cheap"] += 1
+        z = np.zeros_like(d)
+        if level in ("lite", "litenosr"):
+            exc, vxc = self.vxc(d)
+            ksr = self.k_sr_fit(d, self.small_aux) if level == "lite" else z
+            klr = self.k_lr(d, self.lr03)
+            r = self._assemble(d, self.j(d), ksr, klr, exc, vxc)
+            self._tick("F_cheap", t0)
+            return r
         base, fine = (level[:-2], True) if level.endswith("fx") else (level, False)
         exc, vxc = self.vxc(d, cheap=not fine)
-        z = np.zeros_like(d)
         ksr = self.k_sr_fit(d) if base == "fit" else z
         klr = self.k_lr(d) if base in ("fit", "nosr") else z
         r = self._assemble(d, self.j(d), ksr, klr, exc, vxc)

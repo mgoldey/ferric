@@ -1,0 +1,4 @@
+W8 guess minao: rms(D0-Dref) 2.24e-02 max 4.2e-01 {'guess_wall': 1.516080992998468}
+       minao   dc:lite: iters  10 exact  2 cheap  10 equiv 5.87 dE +0.0001 uEh  cccccAmmmmV  (t_x 6.4s t_c 2.46s)
+       minao dc:litenosr: iters  24 exact  4 cheap  26 equiv 10.32 dE +0.0005 uEh  ccccccAmmmmmmmmvmmmmmmvmmmV  (t_x 6.4s t_c 1.57s)
+       minao dc:lite+g: iters  14 exact  3 cheap  15 equiv 7.54 dE +0.0000 uEh  AmmmmmmmmmvmmmmV  (t_x 6.3s t_c 1.90s)

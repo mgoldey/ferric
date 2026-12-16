@@ -1,0 +1,1 @@
+W16 guess minao: rms(D0-Dref) 1.58e-02 max 4.2e-01 {'guess_wall': 6.2135062870002}

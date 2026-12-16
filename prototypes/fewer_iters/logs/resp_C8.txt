@@ -1,0 +1,13 @@
+C8 J:svp-rifit          t   0.79s  response error / total response 7.15e-04
+C8 Klr:trim0.3          t   0.41s  response error / total response 5.48e-05
+C8 Ksr:fit-jkfit        t   2.84s  response error / total response 2.18e-05
+C8 Ksr:fit-svp-rifit    t   1.85s  response error / total response 2.51e-05
+C8 Ksr:frozen           t   0.00s  response error / total response 3.39e-02
+C8 Ksr:link1e-8         t   6.23s  response error / total response 1.65e-07
+C8 XC:50x110            t   0.64s  response error / total response 1.10e-04
+C8 XC:40x50             t   0.24s  response error / total response 2.92e-03
+C8 XC:30x26             t   0.13s  response error / total response 5.03e-03
+C8 exact J      t   1.62s  |response| / total 0.522
+C8 exact Klr    t   1.60s  |response| / total 0.650
+C8 exact Ksr    t  11.62s  |response| / total 0.034
+C8 exact XC     t   0.66s  |response| / total 0.046

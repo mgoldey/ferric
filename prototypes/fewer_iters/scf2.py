@@ -18,13 +18,21 @@ GATE = 1e-6
 
 class Diis:
     def __init__(self, size=8):
-        self.size, self.fs, self.es = size, [], []
+        self.size, self.fs, self.es, self.ds = size, [], [], []
 
     def reset(self):
-        self.fs, self.es = [], []
+        self.fs, self.es, self.ds = [], [], []
 
-    def __call__(self, f, err):
+    def shift(self, df, s, x):
+        """Re-express the stored history on a new model F_c + df: every stored Fock gets
+        the defect added and its commutator error is recomputed at its own density, so
+        an anchor (or re-anchor) does not restart DIIS from an empty subspace."""
+        self.fs = [f + df for f in self.fs]
+        self.es = [x.T @ (f @ d @ s - s @ d @ f) @ x for f, d in zip(self.fs, self.ds)]
+
+    def __call__(self, f, err, d=None):
         self.fs, self.es = (self.fs + [f])[-self.size:], (self.es + [err])[-self.size:]
+        self.ds = (self.ds + [d])[-self.size:]
         n = len(self.fs)
         b = -np.ones((n + 1, n + 1))
         b[n, n] = 0.0
@@ -72,7 +80,7 @@ class Defect:
 
 
 def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_iter=60,
-        verbose=False, tight=None, secant=False, keep_diis=False):
+        verbose=False, tight=None, secant=False, keep_diis=False, shift=False):
     """mode 'exact' | 'dc'. tight: for mode exact, keep going to rms < tight and report
     the iteration where `conv` first passed (the reference run)."""
     x, s = sys.x, sys.s
@@ -104,14 +112,17 @@ def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_i
             fc, ec = sys.fock_cheap(d, level)
             anchor = Defect(secant)
             anchor.add(d.copy(), fx - fc, ex - ec)
-            diis.reset()
+            if shift:
+                diis.shift(fx - fc, s, x)
+            else:
+                diis.reset()
             f, e, tag = fx, ex, "A"
         else:
             fc, ec = sys.fock_cheap(d, level)
             df, dE = anchor(d)
             f, e, tag = fc + df, ec + dE, "m"
         err = x.T @ (f @ d @ s - s @ d @ f) @ x
-        d_new, _ = sys.aufbau(diis(f, err))
+        d_new, _ = sys.aufbau(diis(f, err, d))
         de = abs(e - e_old) if e_old is not None else np.inf
         ok, rms, mx = gate(d_new - d, de, conv)
         log.append(tag)
@@ -141,8 +152,11 @@ def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_i
         if okx:
             return out(it, ex, d, True)
         fc, ec = sys.fock_cheap(d, level)
+        old = anchor(d)[0]
         anchor.add(d.copy(), fx - fc, ex - ec)
-        if not keep_diis:
+        if shift:
+            diis.shift(anchor(d)[0] - old, s, x)
+        elif not keep_diis:
             diis.reset()
         e_old = None
     return out(max_iter, e, d, False)

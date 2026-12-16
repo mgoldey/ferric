@@ -1,0 +1,22 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -119.0190923819  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -158.2943359844  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694661310  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694209437  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694211778  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -197.5694661712  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -158.2943357380  CONVERGED
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -119.0190923567  CONVERGED
+C8 guess frag:2.6:D: rms(D0-Dref) 4.09e-03 max 8.4e-02 {'n_frag': 8, 'frag_atoms_mean': 14.75, 'frag_atoms_max': 17, 'frag_iters': [9, 9, 9, 9, 9, 9, 9, 9], 'filled': 0.5164689736300363, 'frag_wall': 28.93777519700234, 'guess_wall': 28.93783508499837}
+  frag:2.6:D         X: iters   7 exact  7 cheap   0 equiv 7.00 dE +0.0003 uEh  XXXXXXX  (t_x 10.4s t_c 0.00s)
+  frag:2.6:D   dc:lite: iters   8 exact  2 cheap   8 equiv 4.93 dE -0.0000 uEh  cccAmmmmV  (t_x 10.2s t_c 3.74s)
+C8 guess basis:sto-3g: rms(D0-Dref) 9.41e-03 max 1.6e-01 {'small_nao': 58, 'small_builds': 5, 'small_wall': 10.10287524299929, 'guess_wall': 10.106751095998334}
+  basis:sto-3g         X: iters   8 exact  8 cheap   0 equiv 8.00 dE +0.0003 uEh  XXXXXXXX  (t_x 10.8s t_c 3.74s)
+  basis:sto-3g   dc:lite: iters   9 exact  2 cheap   9 equiv 4.85 dE +0.0000 uEh  cccccAmmmV  (t_x 10.7s t_c 3.38s)
