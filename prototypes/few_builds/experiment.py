@@ -61,7 +61,8 @@ def main():
     ap.add_argument("template", type=int)
     ap.add_argument("--schedules", nargs="*", default=list(SCHEDULES))
     ap.add_argument("--guesses", nargs="+", default=["minao", "stitchD", "stitchF"])
-    ap.add_argument("--cheap", default="fit", help="fit | link:<thresh>")
+    ap.add_argument("--cheap", default="fit",
+                    help="fit | link:<thresh> | cosx:R,A[,PRUNE][:nofit][:direct]")
     ap.add_argument("--lr-trim", action="store_true", help="LR fit basis exponent<=1 (C20 speed)")
     ap.add_argument("-v", action="store_true")
     ap.add_argument("--tag", default="")
@@ -113,6 +114,12 @@ def main():
 
     if args.cheap == "fit":
         cheap = CheapK(sys, "fit")
+    elif args.cheap.startswith("cosx:"):
+        parts = args.cheap.split(":")
+        g = parts[1].split(",")
+        grid = (int(g[0]), int(g[1]), g[2] if len(g) > 2 else "none")
+        cheap = CheapK(sys, "cosx", grid=grid, fit="nofit" not in parts[2:],
+                       direct="direct" in parts[2:])
     else:
         cheap = CheapK(sys, "link", float(args.cheap.split(":")[1]))
     # fixed-density error of the cheap builder
@@ -145,7 +152,7 @@ def main():
                   + (f"  [exact-at-final {row['de_exact_diag_uEh']:.4f} uEh, gate "
                      f"{'pass' if row['gate_diag'] else 'FAIL'} rms {row['rms_diag']:.1e}]"
                      if row["de_exact_diag_uEh"] is not None else ""), flush=True)
-    out = HERE / f"results_C{args.n}_{args.cheap.replace(':', '')}{args.tag}.json"
+    out = HERE / f"results_C{args.n}_{args.cheap.replace(':', '').replace(',', '-')}{args.tag}.json"
     out.write_text(json.dumps(rows, indent=1))
     print("per-build seconds: exact %.2f  cheap %.2f" % (
         sys.stats["t_exact"] / max(sys.stats["exact"], 1),

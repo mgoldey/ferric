@@ -235,6 +235,7 @@ def main() -> None:
     ap.add_argument("--global", dest="glob", action="store_true", help="global omega fit by df_jk")
     ap.add_argument("--eig", action="store_true", help="min eig of K c = l S c")
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--repeat", type=int, default=1, help="local builds per setting (min time)")
     ap.add_argument("--proj", action="store_true", help="use the STO-3G-projected density")
     ap.add_argument("--mode", nargs="*", default=["atom"], choices=["atom", "lmo"])
     ap.add_argument("--fit", nargs="*", default=["pair"], choices=["pair", "lmo"],
@@ -302,6 +303,9 @@ def main() -> None:
             t_dom = time.perf_counter() - t
             st = lk.stats()
             K, tt, fl, ns = lk.build(V, mode, fit)
+            for _ in range(a.repeat - 1):  # keep the fastest build (shared, loaded machine)
+                tt2 = lk.build(V, mode, fit)[1]
+                tt = tt2 if tt2["total"] < tt["total"] else tt
             r = {"mode": mode, "fit": fit, "tc": tc, "tm": tm, "t_domains": t_dom, "time": tt, "flops": fl,
                  "n_solves": ns, "E": e(K), **{k: float(v) for k, v in st.items()}}
             msg = (f"  {mode:4s} fit={fit:4s} R={a.R:g} tc={tc:g} tm={tm:g}: {tt['total']:.2f}s "

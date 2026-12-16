@@ -1,0 +1,16 @@
+C20: nat=62 nao=490 nocc=81 naux=None |D-2CC^T|=2.3e-13 boys conv=True (0.1s)
+  exact link_k erf: 38.81s E_LR=-25.196372326 quartets=55161955 rss=0.12GB
+[ferric] DF dressed tensor (1.556 GB) fits the budget but not beside what is already resident; spilling it to disk
+[ferric] warning: 3-index tensor (0.78 GB) exceeds the memory budget and is being spilled to disk in /tmp. This is a performance cliff, not just a memory tradeoff: DfK::build re-reads the ENTIRE spilled tensor on every SCF iteration, so each iteration pays roughly (tensor size / disk bandwidth) in pure IO on top of its compute — at 0.78 GB and ~150 MB/s that is ~0 min per iteration. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB to keep it in core, or use a smaller auxiliary basis. If exchange is density-fitted for HF or a global hybrid (RI-K, the default for hybrid functionals), df_k_aux = "" selects exact four-centre K, which does not build RI-K's tensor (the 0.78 GB being spilled; k_builder has no effect while RI-K is active). A range-separated functional always fits its long-range band; rsh_sr_exchange = "link" builds the short-range band exactly and drops its tensor.
+[ferric] WARNING: the spilled DF J/K path cannot fit the byte budget in the phases below, even at its minimum widths:
+  memory plan [DF-K read-back in the SCF]: peak 2.513 GB of 2.147 GB budget
+         1.556 GB  resident      raw tensor resident
+         0.911 GB  resident      DF-J metric, DF-K reduction and worker scratch
+         0.031 GB  resident      DF-K read-back block
+         0.015 GB  resident      DF-K packed read buffer
+
+  global df_jk: setup 9.31s k 12.17s E_LR=-25.196371839 dE=0.486 uEh rss=1.96GB
+  atom fit=pair R=6 tc=1e-06 tm=1e-05: 13.76s [eri3_block 5.30 contract 0.90 fit 6.18 kloc 1.33 other 0.05; domains 0.05] |L|=58.1 |M|=42.2 |D|=49.9 atoms (aux 656/810) GF=115.56 Gtrip=0.10 dE=0.676 uEh mineig=8.71e-05 rss=1.96GB
+  atom fit=pair R=6 tc=1e-06 tm=0.0001: 10.91s [eri3_block 5.45 contract 0.77 fit 3.93 kloc 0.73 other 0.04; domains 0.04] |L|=53.0 |M|=31.6 |D|=41.7 atoms (aux 548/810) GF=70.44 Gtrip=0.10 dE=0.670 uEh mineig=8.75e-05 rss=1.96GB
+  atom fit=lmo  R=6 tc=1e-06 tm=1e-05: 9.48s [eri3_block 5.40 contract 0.92 fit 1.84 kloc 1.26 other 0.06; domains 0.05] |L|=58.1 |M|=42.2 |D|=49.9 atoms (aux 656/810) GF=101.00 Gtrip=0.10 dE=0.491 uEh mineig=8.76e-05 rss=1.96GB
+  atom fit=lmo  R=6 tc=1e-06 tm=0.0001: 7.58s [eri3_block 5.03 contract 0.77 fit 1.08 kloc 0.66 other 0.04; domains 0.05] |L|=53.0 |M|=31.6 |D|=41.7 atoms (aux 548/810) GF=59.35 Gtrip=0.10 dE=0.489 uEh mineig=8.80e-05 rss=1.96GB

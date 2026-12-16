@@ -1,0 +1,4 @@
+C64: nat=194 nao=1546 nocc=257 naux=None |D-2CC^T|=2.9e-13 boys conv=True (5.9s)
+  exact link_k erf: 431.54s E_LR=-80.200598661 quartets=396044176 rss=0.39GB
+  atom fit=pair R=6 tc=1e-06 tm=0.0001: 44.12s [eri3_block 24.40 contract 3.52 fit 13.36 kloc 2.73 other 0.11; domains 0.65] |L|=66.0 |M|=31.4 |D|=45.7 atoms (aux 608/880) GF=269.11 Gtrip=0.59 dE=1.873 uEh rss=0.72GB
+  atom fit=lmo  R=6 tc=1e-06 tm=0.0001: 31.90s [eri3_block 21.78 contract 3.46 fit 4.11 kloc 2.44 other 0.12; domains 0.57] |L|=66.0 |M|=31.4 |D|=45.7 atoms (aux 608/880) GF=247.25 Gtrip=0.59 dE=1.575 uEh rss=0.72GB

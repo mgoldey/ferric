@@ -57,16 +57,24 @@ class CheapK:
     """Cheap short-range exchange of any symmetric D (linear in D).
 
     kind='fit'  : density-fitted erfc K (System.k_sr_fit: stored DfJk or df_mo route)
-    kind='link' : LinK + CSB at a loose threshold."""
+    kind='link' : LinK + CSB at a loose threshold.
+    kind='cosx' : seminumerical erfc K (AoIntegrals.cosx_k(operator='erfc')) on
+                  `grid`, overlap fit `fit`. Linear in D up to its density-driven
+                  screen (t = 1e-7 on bound * max|D X|) and the sparse |D| mask.
+                  direct=False builds the anchored increment as K(d) - K(d_ref)
+                  (K(d_ref) cached per anchor, both at full density, so the
+                  screen sees the same density scale); direct=True as K(d - d_ref)."""
 
-    def __init__(self, sys: System, kind: str = "fit", thresh: float = 1e-7):
+    def __init__(self, sys: System, kind: str = "fit", thresh: float = 1e-7,
+                 grid=(35, 194, "sgx"), fit: bool = True, direct: bool = False):
         self.sys, self.kind, self.thresh = sys, kind, thresh
+        self.grid, self.fit, self.direct = tuple(grid), fit, direct
 
     def diff(self, d, d_ref):
         """K_cheap(d - d_ref). The fit is exactly linear, so K(d) - K(d_ref) with
         K(d_ref) cached per anchor (rank nocc per call instead of 2 nocc); LinK's
         density-weighted screening is not, so it builds the difference itself."""
-        if self.kind != "fit":
+        if self.kind == "link" or (self.kind == "cosx" and self.direct):
             return self(d - d_ref)
         if getattr(self, "_ref", None) is not d_ref:
             self._ref, self._kref = d_ref, self(d_ref)
@@ -76,6 +84,9 @@ class CheapK:
         t = time.perf_counter()
         if self.kind == "fit":
             k = self.sys.k_sr_fit(d)
+        elif self.kind == "cosx":
+            k = np.asarray(self.sys.ints.cosx_k(d, grid=self.grid, overlap_fit=self.fit,
+                                                operator="erfc", omega=self.sys.omega))
         else:
             k = np.asarray(self.sys.ints.link_k(d, operator="erfc", omega=self.sys.omega,
                                                 thresh=self.thresh, screening="csb")[0])

@@ -1,4 +1,4 @@
-"""Tables and scaling exponents from the scale_C*.json / fitlmo_C*.json runs.
+"""Tables and scaling exponents from timing.sh's time_C*.json / time_proj_C*.json.
 
 Exponents are least-squares slopes of log(time) vs log(nao), over all sizes
 and over the last two (the local slope steepens until its domains saturate).
@@ -36,9 +36,9 @@ def slope(x, y):
 
 
 def main():
-    sc, fl = load("scale"), load("fitlmo")
-    for n, d in fl.items():  # fit=lmo runs of C8-C20 live in their own files
-        sc.setdefault(n, d)["runs"] = sc[n]["runs"] + [r for r in d["runs"] if r not in sc[n]["runs"]]
+    sc = load("time")
+    proj = {d["n"]: d for d in (json.loads(f.read_text())
+                                for f in sorted(HERE.glob("time_proj_C*.json")))}
     ns = list(sc)
     print("| C | nao | nocc | naux | exact link_k (s) | global setup + k (s) | "
           "local pair tm1e-4 (s) | local lmo-fit tm1e-4 (s) |")
@@ -79,6 +79,27 @@ def main():
                   f"{r['M_atoms']:.1f} | {r['D_atoms']:.1f} | {r['D_aux']:.0f}/{r['D_aux_max']:.0f} | "
                   f"{t['eri3_block']:.1f}/{t['contract']:.1f}/{t['fit']:.1f}/{t['kloc']:.1f} | "
                   f"{gf:.0f} | {est:.1f} |")
+
+    if proj:
+        print("\nprojected (STO-3G -> def2-SVP) timing density:")
+        print("| C | nao | exact link_k (s) | local pair (s) | local lmo-fit (s) | |M| | |D| | GFLOP pair |")
+        print("|---|---|---|---|---|---|---|---|")
+        pn = sorted(proj)
+        for n in pn:
+            d = proj[n]
+            rp, rl = run(d, "pair", 1e-4), run(d, "lmo", 1e-4)
+            gf = sum(rp["flops"][k] for k in ("contract", "fit", "kloc")) / 1e9
+            print(f"| {n} | {d['nao']} | {d.get('t_exact', np.nan):.1f} | {rp['time']['total']:.1f} | "
+                  f"{rl['time']['total']:.1f} | {rp['M_atoms']:.1f} | {rp['D_atoms']:.1f} | {gf:.0f} |")
+        if len(pn) >= 2:
+            x = [proj[n]["nao"] for n in pn]
+            for k, f in (("exact", lambda d: d.get("t_exact", np.nan)),
+                         ("pair", lambda d: run(d, "pair", 1e-4)["time"]["total"]),
+                         ("lmo", lambda d: run(d, "lmo", 1e-4)["time"]["total"]),
+                         ("pair GFLOP", lambda d: sum(run(d, "pair", 1e-4)["flops"][k]
+                                                      for k in ("contract", "fit", "kloc"))),
+                         ("Gtriples", lambda d: run(d, "pair", 1e-4)["flops"]["triples_ao"])):
+                print(f"  exponent C{pn[0]}->C{pn[-1]} {k}: {slope(x, [f(proj[n]) for n in pn]):.2f}")
 
     print("\nglobal DF-K flop model 4 naux nao^2 nocc (in-core, no spill) at "
           f"{GFLOPS:g} GFLOP/s:")
