@@ -44,8 +44,35 @@ def gate(dd, de, conv=GATE):
     return rms < conv and mx < 10 * conv and de < 1e-3, rms, mx
 
 
+class Defect:
+    """The model's correction delta(D) ~ F_exact(D) - F_cheap(D) from anchors.
+
+    secant=False: delta(D) = delta(D_k) (the latest anchor; the plain DC model).
+    secant=True : multi-secant, delta(D) = delta_k + sum_j a_j (delta_j - delta_k) with
+                  a = argmin ||(D - D_k) - sum_j a_j (D_j - D_k)||, i.e. the defect's
+                  response is learned along every direction an exact build has seen."""
+
+    def __init__(self, secant=False, keep=6):
+        self.secant, self.keep = secant, keep
+        self.ds, self.dfs, self.des = [], [], []
+
+    def add(self, d, df, de):
+        self.ds, self.dfs, self.des = ((self.ds + [d])[-self.keep:], (self.dfs + [df])[-self.keep:],
+                                       (self.des + [de])[-self.keep:])
+
+    def __call__(self, d):
+        dk, fk, ek = self.ds[-1], self.dfs[-1], self.des[-1]
+        if not self.secant or len(self.ds) < 2:
+            return fk, ek
+        a_mat = np.stack([(dj - dk).ravel() for dj in self.ds[:-1]], axis=1)
+        a, *_ = np.linalg.lstsq(a_mat, (d - dk).ravel(), rcond=1e-10)
+        f = fk + sum(aj * (fj - fk) for aj, fj in zip(a, self.dfs[:-1]))
+        e = ek + sum(aj * (ej - ek) for aj, ej in zip(a, self.des[:-1]))
+        return f, e
+
+
 def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_iter=60,
-        verbose=False, tight=None):
+        verbose=False, tight=None, secant=False):
     """mode 'exact' | 'dc'. tight: for mode exact, keep going to rms < tight and report
     the iteration where `conv` first passed (the reference run)."""
     x, s = sys.x, sys.s
@@ -55,7 +82,7 @@ def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_i
     rms = np.inf
     ex0, ch0 = sys.n["exact"], sys.n["cheap"]
     t0 = dict(sys.t)
-    anchor = None  # (dF, dE)
+    anchor = None  # Defect once the first exact build is made
     log, first_pass = [], None
     t_start = time.perf_counter()
 
@@ -69,18 +96,20 @@ def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_i
         if mode == "exact":
             f, e = sys.fock_exact(d)
             tag = "X"
-        elif anchor is None and rms >= anchor_rms:
+        elif anchor is None and anchor_rms != np.inf and rms >= anchor_rms:
             f, e = sys.fock_cheap(d, level)
             tag = "c"
         elif anchor is None:
             fx, ex = sys.fock_exact(d)
             fc, ec = sys.fock_cheap(d, level)
-            anchor = (fx - fc, ex - ec)
+            anchor = Defect(secant)
+            anchor.add(d.copy(), fx - fc, ex - ec)
             diis.reset()
             f, e, tag = fx, ex, "A"
         else:
             fc, ec = sys.fock_cheap(d, level)
-            f, e, tag = fc + anchor[0], ec + anchor[1], "m"
+            df, dE = anchor(d)
+            f, e, tag = fc + df, ec + dE, "m"
         err = x.T @ (f @ d @ s - s @ d @ f) @ x
         d_new, _ = sys.aufbau(diis(f, err))
         de = abs(e - e_old) if e_old is not None else np.inf
@@ -94,7 +123,7 @@ def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_i
                 first_pass = it
             if tight is None and ok:
                 return out(it, e, d, True)
-            if tight is not None and gate(d_new - d, 0.0, tight)[0] is not None and rms < tight:
+            if tight is not None and rms < tight:
                 return out(it, e, d, True)
             continue
         if not ok or anchor is None:
@@ -112,7 +141,7 @@ def run(sys, d0, *, mode="exact", level="nok", anchor_rms=1e-4, conv=GATE, max_i
         if okx:
             return out(it, ex, d, True)
         fc, ec = sys.fock_cheap(d, level)
-        anchor = (fx - fc, ex - ec)
+        anchor.add(d.copy(), fx - fc, ex - ec)
         diis.reset()
         e_old = None
     return out(max_iter, e, d, False)

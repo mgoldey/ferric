@@ -33,7 +33,10 @@ for g in a.guesses:
     for m in a.modes:
         mode, _, level = m.partition(":")
         mode = "exact" if mode == "X" else mode
-        r = run(s, d0, mode=mode, level=level or "nok", anchor_rms=a.anchor, verbose=a.v)
+        level, _, opt = level.partition("+")
+        anc = float("inf") if "g" in opt.split(",") else a.anchor  # +g: anchor at the guess
+        r = run(s, d0, mode=mode, level=level or "nok", anchor_rms=anc, verbose=a.v,
+                secant="ms" in opt.split(","))
         tx = s.t.get("F_exact", 0) / max(s.n["exact"], 1)
         tc = s.t.get("F_cheap", 0) / max(s.n["cheap"], 1)
         row = dict(name=a.name, nao=s.nao, guess=g, mode=m, anchor=a.anchor, xc_cheap=a.xc_cheap,
