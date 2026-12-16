@@ -118,6 +118,17 @@ the files only.
   the certificate records `pcm-full-cohsex`. There is no solute screening of the
   reaction field, and the Coulomb-hole sum depends on the basis.
 
+### Fixed
+
+- **The auto memory budget under a cgroup-v1 limit ignored the cgroup's other
+  processes.** It read the static `memory.limit_in_bytes`, so a job sharing a
+  v1 cgroup with others budgeted 0.8 x the whole limit (or of the host's
+  `MemAvailable`, which counts memory the cgroup cannot give) and could be
+  killed by the cgroup's OOM killer. The v1 branch now walks the cgroup and its
+  ancestors like the v2 one: the room is the limit less what the others hold,
+  less page cache that is not inactive. An explicit `memory_budget_gb` /
+  `[memory] budget_gb` / `FERRIC_MEM_BUDGET_GB` is unchanged.
+
 ## [0.1.0rc13] - 2026-12-08
 
 Everything merged since 0.1.0rc12 (2026-11-16), by pull request.

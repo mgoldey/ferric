@@ -1084,9 +1084,11 @@ pub fn auto_budget_after(
 /// ([`sys::available_ram_bytes`]). Returns `None` if nothing can be read
 /// (unsupported platform, sandboxed, or missing files) so the caller falls back.
 ///
-/// - cgroup v2: `/sys/fs/cgroup/memory.max` (`"max"` means no limit).
-/// - cgroup v1: `/sys/fs/cgroup/memory/memory.limit_in_bytes` (a sentinel near
-///   `u64::MAX`/`i64::MAX` means no limit).
+/// - cgroup v2: the room under `memory.max` / `memory.high` ("max" means no
+///   limit) net of other processes ([`cgroup_v2_room_at`]).
+/// - cgroup v1: the room under `memory.limit_in_bytes` (a sentinel near
+///   `u64::MAX`/`i64::MAX` means no limit) net of other processes
+///   ([`cgroup_v1_room_at`]).
 /// - Linux `/proc/meminfo` `MemAvailable:` (kB); macOS `host_statistics64`;
 ///   Windows `GlobalMemoryStatusEx`.
 pub fn detect_available_bytes() -> Option<usize> {
@@ -1132,22 +1134,67 @@ fn detect_cgroup_limit_bytes() -> Option<usize> {
     if let Some(b) = detect_cgroup_v2_limit_bytes() {
         return Some(b);
     }
-    // v1 fallback: the controller mount is flat and the path from
-    // /proc/self/cgroup is relative to the memory controller root.
-    if let Some(rel) = read_proc_self_cgroup_v1_memory_path() {
-        let p = format!("/sys/fs/cgroup/memory{rel}/memory.limit_in_bytes");
-        if let Ok(s) = std::fs::read_to_string(&p) {
-            if let Some(b) = parse_cgroup_v1_limit(&s) {
-                return Some(b);
+    // v1 fallback: the path from /proc/self/cgroup is relative to the memory
+    // controller's mount. The walk ends at the mount root, which is also the
+    // whole answer when that path is not visible here (a container without a
+    // cgroup namespace sees the host's path over its own mount).
+    let rel = read_proc_self_cgroup_v1_memory_path().unwrap_or_default();
+    cgroup_v1_room_at(
+        std::path::Path::new("/sys/fs/cgroup/memory"),
+        &rel,
+        read_own_rss_bytes().unwrap_or(0),
+    )
+}
+
+/// The cgroup-v1 counterpart of [`cgroup_v2_room_at`]: from the cgroup `rel`
+/// up to `root` (the `memory` controller's mount, a synthetic tree in tests),
+/// the minimum over the levels that set a `memory.limit_in_bytes` of
+/// [`cgroup_level_room`], with `memory.usage_in_bytes` as the charge and
+/// `memory.stat`'s `total_inactive_file` (else `inactive_file`) as its
+/// reclaimable page cache. A level that is not there is skipped.
+///
+/// # Why not just `memory.limit_in_bytes`
+///
+/// Until 2026-12-16 the v1 branch returned the static limit, shared with every
+/// other process in the cgroup, while the v2 branch already netted out what
+/// the others hold. MEASURED on a 16 GB box whose tool processes share one v1
+/// cgroup (limit 14.34 GB, `use_hierarchy` 1): a C12H26 wB97X/def2-SVP SCF
+/// resolved its auto budget to 0.8 x 14.34 = 11.47 GB while the cgroup's other
+/// processes held several GB of it, and the box's OOM kills were the cgroup's
+/// (`CONSTRAINT_MEMCG`), not the machine's. Page cache (a spilled 3-index
+/// tensor's included) is charged to the same cgroup, so only its inactive part
+/// counts as room, as on v2.
+#[doc(hidden)]
+pub fn cgroup_v1_room_at(root: &std::path::Path, rel: &str, own_rss: usize) -> Option<usize> {
+    let read = |dir: &std::path::Path, f: &str| std::fs::read_to_string(dir.join(f)).ok();
+    let mut best: Option<usize> = None;
+    let mut cur: &str = rel.trim_end_matches('/');
+    loop {
+        let dir = root.join(cur.trim_start_matches('/'));
+        let limit = read(&dir, "memory.limit_in_bytes").and_then(|s| parse_cgroup_v1_limit(&s));
+        if limit.is_some() {
+            let usage = read(&dir, "memory.usage_in_bytes")
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(clamp_u64_to_usize);
+            let inactive_file = read(&dir, "memory.stat")
+                .and_then(|s| {
+                    parse_cgroup_stat_field(&s, "total_inactive_file")
+                        .or_else(|| parse_cgroup_stat_field(&s, "inactive_file"))
+                })
+                .unwrap_or(0);
+            if let Some(room) = cgroup_level_room(limit, None, usage, inactive_file, own_rss) {
+                best = Some(best.map_or(room, |b: usize| b.min(room)));
             }
         }
-    }
-    if let Ok(s) = std::fs::read_to_string("/sys/fs/cgroup/memory/memory.limit_in_bytes") {
-        if let Some(b) = parse_cgroup_v1_limit(&s) {
-            return Some(b);
+        if cur.is_empty() {
+            break;
         }
+        cur = match cur.rfind('/') {
+            Some(i) => &cur[..i],
+            None => "",
+        };
     }
-    None
+    best
 }
 
 /// cgroup v2: what this process may still hold under its cgroup and every
@@ -1999,6 +2046,87 @@ mod tests {
             cgroup_level_room(None, Some(4 * G), Some(9 * G), 0, G),
             Some(0)
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// REGRESSION (2026-12-16): the v1 branch returned the static
+    /// `memory.limit_in_bytes`, so processes sharing the cgroup did not shrink
+    /// the auto budget, and an SCF planned against memory they held. It now
+    /// nets them out exactly as v2 does, at the tightest level.
+    #[test]
+    fn cgroup_v1_room_is_the_tightest_level_net_of_other_processes() {
+        const G: usize = 1 << 30;
+        let root = std::env::temp_dir().join(format!("ferric-cgroup-v1-{}", std::process::id()));
+        let level = |rel: &str, files: &[(&str, String)]| {
+            let d = root.join(rel);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in files {
+                std::fs::write(d.join(f), v).unwrap();
+            }
+        };
+        // The shared tool cgroup: 14 GiB limit, 12 GiB charged, of which 1 GiB
+        // is inactive page cache; this process holds 2 GiB of the charge. The
+        // others hold 9 GiB, so this process may grow to 14 - 9 = 5 GiB, not 14.
+        level(
+            "process_api/job/tools",
+            &[
+                ("memory.limit_in_bytes", format!("{}\n", 14 * G)),
+                ("memory.usage_in_bytes", format!("{}\n", 12 * G)),
+                (
+                    "memory.stat",
+                    format!(
+                        "cache 1\nrss 1\ninactive_file 7\nhierarchical_memory_limit 1\n\
+                         total_inactive_file {}\n",
+                        G
+                    ),
+                ),
+            ],
+        );
+        // Unlimited parent and root (the v1 sentinel) add nothing.
+        level(
+            "process_api/job",
+            &[("memory.limit_in_bytes", "9223372036854771712\n".into())],
+        );
+        level(
+            "",
+            &[("memory.limit_in_bytes", "9223372036854771712\n".into())],
+        );
+        let room = |rel: &str, rss| cgroup_v1_room_at(&root, rel, rss);
+        assert_eq!(room("/process_api/job/tools", 2 * G), Some(5 * G));
+        // Its own RSS is in the room, so allocating does not shrink it.
+        assert_eq!(room("/process_api/job/tools", 4 * G), Some(7 * G));
+        // A stat without the hierarchical field falls back to `inactive_file`.
+        level(
+            "process_api/job/flat",
+            &[
+                ("memory.limit_in_bytes", format!("{}", 6 * G)),
+                ("memory.usage_in_bytes", format!("{}", 3 * G)),
+                ("memory.stat", format!("inactive_file {}\n", G)),
+            ],
+        );
+        assert_eq!(room("/process_api/job/flat", 0), Some(4 * G));
+        // A path not visible here (no cgroup namespace) ends at the mount root:
+        // a limited root is the answer, an unlimited one is none.
+        assert_eq!(room("/docker/abc", 0), None);
+        level(
+            "",
+            &[
+                ("memory.limit_in_bytes", format!("{}", 8 * G)),
+                ("memory.usage_in_bytes", format!("{}", 2 * G)),
+            ],
+        );
+        assert_eq!(room("/docker/abc", 0), Some(6 * G));
+        // A tighter parent wins over a looser child.
+        assert_eq!(room("/process_api/job/tools", 2 * G), Some(5 * G));
+        assert_eq!(room("/process_api/job/flat", 0), Some(4 * G));
+        level(
+            "process_api/job",
+            &[
+                ("memory.limit_in_bytes", format!("{}", 3 * G)),
+                ("memory.usage_in_bytes", "0".into()),
+            ],
+        );
+        assert_eq!(room("/process_api/job/flat", 0), Some(3 * G));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
