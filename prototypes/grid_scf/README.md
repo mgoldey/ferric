@@ -172,3 +172,21 @@ loops every surviving bra pair over ALL ket shell pairs `(s3 ≤ s1, s4)` and ap
 CSB test to each candidate: O(N) bra pairs × O(nsh²) kets = O(N³) checks. Pruning the
 ket loop to shells near s1 or s2 in the M table (a necessary condition of the same test,
 same iteration order, so bitwise-identical J and K) is being done as its own ferric PR.
+
+### Fixed: CSB ket neighbour lists (ferric PR #796)
+
+The jump above was the scatter checking every ket pair for every surviving bra
+pair (O(N^3) bound checks). PR #796 builds, once per build, each shell's
+Schwarz partners and the largest M from a shell to those partners, skips an s3
+that fails both CSB products, and walks only partner s4. J/K are bitwise
+identical (survivor counts equal); candidates at C64 fall 4.5e10 -> 2.8e9.
+
+| | main jk | #796 jk | link_k | jk/LinK |
+|---|---|---|---|---|
+| C32 | 43.1 s | 32.0 s | ~28 s | 1.51 -> 1.19 |
+| C48 | 122.1 s | 58.4 s | ~46 s | 2.63 -> 1.26 |
+| C64 | 288.9 s | 82.9 s | ~70 s | 4.30 -> 1.17 |
+
+C32 -> C64 the fused SR J+K now grows as N^1.4 (was N^2.7), the same as LinK K
+alone. Shared box, back-to-back runs: expect noise. Raw: srjk_step_csbket.jsonl,
+srjk_step_main.jsonl.

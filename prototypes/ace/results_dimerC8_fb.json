@@ -1,0 +1,14 @@
+[
+ {
+  "system": "dimerC8",
+  "nao": 404,
+  "config": "fb:L4>V(fit)",
+  "exact_sr": 2,
+  "fock": 10,
+  "iters": 9,
+  "log": "CCCCCACCCV",
+  "verified": true,
+  "de_uEh": 4.1154635255225e-05,
+  "wall": 739.2110540459998
+ }
+]

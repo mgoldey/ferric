@@ -1,1 +1,2 @@
-bash: line 1: /usr/bin/time: No such file or directory
+dimerC8: nao 404 nocc 66 stored-LR False setup 8s
+  reference E -630.7898423883; baseline X: 9 exact builds, dE 0.0003 uEh, wall 445s

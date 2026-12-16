@@ -1,3 +1,5 @@
 C20_lrtrim: nao 490 nocc 81 stored-LR False setup 14s
   reference E -786.6963032050; baseline X: 9 exact builds, dE 0.0003 uEh, wall 682s
   ace:sr:k3:reset        outer  5 exactSR  5 LR  13 fock  13 inner [3, 3, 3, 3] dE 0.00319 uEh  wall 629s t_ace 0.01s maxrss 1.83 GB
+  ace:sr:tol1e-6:reset   outer  5 exactSR  5 LR  25 fock  25 inner [9, 7, 5, 3] dE 0.00151 uEh  wall 1155s t_ace 0.01s maxrss 1.85 GB
+  ace:joint:tol1e-6:reset outer 10 exactSR 10 LR  10 fock  48 inner [9, 7, 7, 6, 5, 4, 4, 3, 2] dE 0.00141 uEh  wall 761s t_ace 0.03s maxrss 1.85 GB
