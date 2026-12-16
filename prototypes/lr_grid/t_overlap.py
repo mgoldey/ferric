@@ -4,7 +4,7 @@ mol=ferric.Molecule.from_xyz('/home/user/ferric/testdata/molecules/alkane_4.xyz'
 ints=ferric.AoIntegrals(mol,bs); S=ints.overlap(); nao=ints.nao
 sh=build_shells(mol,bs)
 coords=np.array(mol.coords_bohr())
-for beta,h in ((0.3,1.0),(0.3,0.7),(float('inf'),0.15)):
+for beta,h in ((0.3,1.0),(0.3,0.7)):
     g=make_grid(coords,h,12.0 if beta<1e9 else 6.0)
     t=time.perf_counter(); bl=collocate_all(sh,g,beta); t1=time.perf_counter()-t
     Sg=np.zeros((nao,nao))
