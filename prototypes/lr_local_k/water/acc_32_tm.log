@@ -1,0 +1,8 @@
+water_32 [Dwater_32_proj]: nat=96 nao=768 naux=2048 nocc=160 boys 1.9s conv=True
+  exact erf link_k: 162.6s (1 thr) E_LR=-51.197696485 rss=0.13GB
+  tm=1e-06: |M| 83.4 (max 96) atoms / 669 AO, |L| 96.0, |D| 94.4 atoms (max 96) / aux 2022 (max 2048), nbr AO 470, X 1.74 GB, triples 0.69e9, fit 1324.8 GF; core (37 LMOs) |M| 93.2 atoms / 745 AO, |D| 95.9 atoms / 2048 aux
+     build 239.2s [eri3 135.0 contract 14.1 fit 50.7 kloc 33.9] groups 4 recompute 4.00 dE=-0.010 uEh rss=0.79GB
+  tm=3e-06: |M| 72.8 (max 96) atoms / 578 AO, |L| 96.0, |D| 91.5 atoms (max 96) / aux 1968 (max 2048), nbr AO 470, X 1.48 GB, triples 0.69e9, fit 1150.8 GF; core (37 LMOs) |M| 88.0 atoms / 701 AO, |D| 95.6 atoms / 2042 aux
+     build 122.1s [eri3 46.8 contract 7.3 fit 39.8 kloc 24.6] groups 2 recompute 2.00 dE=-0.102 uEh rss=1.08GB
+  tm=3e-05: |M| 47.7 (max 88) atoms / 368 AO, |L| 96.0, |D| 76.5 atoms (max 96) / aux 1673 (max 2048), nbr AO 470, X 0.83 GB, triples 0.69e9, fit 641.6 GF; core (37 LMOs) |M| 67.5 atoms / 527 AO, |D| 90.5 atoms / 1960 aux
+     build 100.8s [eri3 53.4 contract 6.3 fit 25.8 kloc 13.1] groups 2 recompute 2.00 dE=-3.214 uEh rss=1.08GB

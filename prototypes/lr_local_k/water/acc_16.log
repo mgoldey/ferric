@@ -1,0 +1,9 @@
+water_16 [Dwater_16_proj]: nat=48 nao=384 naux=1024 nocc=80 boys 0.2s conv=True
+  exact erf link_k: 18.7s (1 thr) E_LR=-25.599285286 rss=0.11GB
+  global family-1 fit (df_mo): 10.4s E_LR=-25.599285278 dE=0.008 uEh nocc=80 rss=0.54GB
+  tm=1e-06: |M| 46.7 (max 48) atoms / 374 AO, |L| 48.0, |D| 48.0 atoms (max 48) / aux 1024 (max 1024), nbr AO 321, X 0.24 GB, triples 0.12e9, fit 91.3 GF; core (20 LMOs) |M| 47.8 atoms / 382 AO, |D| 48.0 atoms / 1024 aux
+     build 12.4s [eri3 4.6 contract 0.8 fit 4.0 kloc 2.3] groups 1 recompute 1.00 dE=0.007 uEh (vs global -0.001) rss=0.54GB
+  tm=1e-05: |M| 39.8 (max 48) atoms / 316 AO, |L| 48.0, |D| 47.1 atoms (max 48) / aux 1010 (max 1024), nbr AO 321, X 0.21 GB, triples 0.12e9, fit 79.7 GF; core (20 LMOs) |M| 45.0 atoms / 359 AO, |D| 47.9 atoms / 1023 aux
+     build 10.2s [eri3 3.9 contract 0.7 fit 3.4 kloc 1.7] groups 1 recompute 1.00 dE=-0.102 uEh (vs global -0.110) rss=0.54GB
+  tm=0.0001: |M| 28.1 (max 42) atoms / 217 AO, |L| 48.0, |D| 42.4 atoms (max 48) / aux 916 (max 1024), nbr AO 321, X 0.13 GB, triples 0.12e9, fit 53.3 GF; core (20 LMOs) |M| 35.2 atoms / 274 AO, |D| 46.5 atoms / 998 aux
+     build 8.8s [eri3 4.5 contract 0.6 fit 2.4 kloc 1.0] groups 1 recompute 1.00 dE=-0.752 uEh (vs global -0.760) rss=0.54GB

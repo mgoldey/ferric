@@ -1,0 +1,2 @@
+C20 nao=490 nocc=81 naux(family-1)=1298 lr=global tm=1e-05 warm=False
+  E at Dscf_C20_exact.npy: -786.6963034552

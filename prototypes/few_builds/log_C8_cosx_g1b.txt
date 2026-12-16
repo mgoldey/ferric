@@ -1,0 +1,5 @@
+C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 0s); template C6
+   guess      schedule iters exact cheap    dE uEh log
+   minao          L4>V     9     2     9    0.0000 CCCCCACCCV
+   minao           C>V    12     2    13    0.0000 CCCCCCCCCvCCCV
+per-build seconds: exact 6.85  cheap 22.61

@@ -1,0 +1,9 @@
+C20 nao=490 nocc=81 naux(family-1)=1298 lr=local tm=0.0001 warm=False
+  probe eps -2.0e-03 dE +3.573270e-05 lin -3.049430e-08 resid +3.576e-05 flips M 17 D 14
+  probe eps -1.0e-03 dE +8.929619e-06 lin -1.524715e-08 resid +8.945e-06 flips M 9 D 6
+  probe eps -5.0e-04 dE +2.226864e-06 lin -7.623574e-09 resid +2.234e-06 flips M 5 D 2
+  probe eps -1.0e-04 dE +8.865709e-08 lin -1.524715e-09 resid +9.018e-08 flips M 0 D 0
+  probe eps +1.0e-04 dE +8.674078e-08 lin +1.524715e-09 resid +8.522e-08 flips M 1 D 0
+  probe eps +5.0e-04 dE +2.226284e-06 lin +7.623574e-09 resid +2.219e-06 flips M 2 D 0
+  probe eps +1.0e-03 dE +8.926431e-06 lin +1.524715e-08 resid +8.911e-06 flips M 7 D 4
+  probe eps +2.0e-03 dE +3.569569e-05 lin +3.049430e-08 resid +3.567e-05 flips M 12 D 9

@@ -1,0 +1,40 @@
+[
+ {
+  "n": 8,
+  "guess": "minao",
+  "schedule": "L4>V",
+  "cheap_kind": "cosx:25,110,none",
+  "iters": 9,
+  "exact": 2,
+  "cheap": 9,
+  "de_uEh": 1.9667822925839573e-05,
+  "verified": true,
+  "log": "CCCCCACCCV",
+  "fock": 10,
+  "wall": 269.95824632199947,
+  "de_exact_diag_uEh": null,
+  "gate_diag": null,
+  "rms_diag": null,
+  "t_exact": 14.720369091002794,
+  "t_cheap": 230.9777865319993
+ },
+ {
+  "n": 8,
+  "guess": "minao",
+  "schedule": "C>V",
+  "cheap_kind": "cosx:25,110,none",
+  "iters": 12,
+  "exact": 2,
+  "cheap": 13,
+  "de_uEh": 1.3642420526593924e-05,
+  "verified": true,
+  "log": "CCCCCCCCCvCCCV",
+  "fock": 14,
+  "wall": 306.8784240760033,
+  "de_exact_diag_uEh": null,
+  "gate_diag": null,
+  "rms_diag": null,
+  "t_exact": 12.672514330002741,
+  "t_cheap": 266.3653066999941
+ }
+]
