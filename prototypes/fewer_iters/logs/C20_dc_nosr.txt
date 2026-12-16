@@ -1,1 +1,2 @@
 C20 guess minao: rms(D0-Dref) 1.52e-02 max 4.9e-01 {'guess_wall': 10.989575727995543}
+       minao dc:litenosr+sh: iters  21 exact  4 cheap  23 equiv 7.51 dE +0.0004 uEh  cccccAmmmmmmmvmmmmmmvmmV  (t_x 61.8s t_c 9.44s)
