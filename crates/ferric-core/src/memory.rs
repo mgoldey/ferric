@@ -150,6 +150,16 @@ pub const ENV_LEGACY_ERI3: &str = "FERRIC_ERI3_BUDGET_GB";
 /// headroom for the OS page cache, BLAS scratch, and the non-tensor working set).
 pub const AUTO_FRACTION: f64 = 0.8;
 
+/// Smallest budget the auto-detected tier returns: 256 MiB.
+///
+/// Detection that *succeeds* but finds no room (a cgroup its neighbours have
+/// filled, or a limit read just before it was raised) is a real reading, not a
+/// failed one. It used to land on the 2 GiB [`DEFAULT_BUDGET_BYTES`] fallback,
+/// which plans for memory the cgroup does not have. This floor keeps such a
+/// reading small: budget-aware code takes its batched paths or refuses with a
+/// budget error rather than being OOM-killed partway through.
+pub const MIN_AUTO_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
 /// Convert a GiB figure to bytes, saturating (never panics on absurd input).
 /// NaN or non-positive input maps to 0 (treated as "unset" by callers); `+inf`
 /// saturates to `usize::MAX` (an explicitly unlimited budget).
@@ -631,17 +641,17 @@ fn resolve_tiers(
     if let Some(r) = env {
         return r;
     }
-    // 4. Auto: 0.8 × detected available RAM.
+    // 4. Auto: 0.8 × detected available RAM, never below
+    //    MIN_AUTO_BUDGET_BYTES. A zero reading is detected "no room", not a
+    //    failed detection, so it must not reach the 2 GiB fallback.
     if let Some(avail) = detect() {
-        let budget = (avail as f64 * AUTO_FRACTION) as usize;
-        if budget > 0 {
-            return BudgetResolution {
-                bytes: budget,
-                source: BudgetSource::AutoDetected,
-            };
-        }
+        let budget = ((avail as f64 * AUTO_FRACTION) as usize).max(MIN_AUTO_BUDGET_BYTES);
+        return BudgetResolution {
+            bytes: budget,
+            source: BudgetSource::AutoDetected,
+        };
     }
-    // 5. Final fallback, loudly.
+    // 5. Final fallback (detection failed), loudly.
     on_fallback(&fallback_warning());
     BudgetResolution {
         bytes: DEFAULT_BUDGET_BYTES,
@@ -1881,16 +1891,27 @@ mod tests {
         assert!(msg.contains("[memory] budget_gb"), "{msg}");
         assert!(msg.contains(ENV_UNIFIED), "{msg}");
 
-        // A zero reading is a failed detection too.
-        let mut zero_seen = false;
-        let r = resolve_budget_with(None, || Some(0), |_| zero_seen = true);
-        assert_eq!(r.source, BudgetSource::Fallback);
-        assert!(zero_seen);
-
-        // Detected, env and explicit budgets are silent.
+        // A zero reading is detected "no room", not a failed detection: it
+        // takes the small floor, silently, never the 2 GiB fallback.
         let mut quiet = true;
+        let r = resolve_budget_with(None, || Some(0), |_| quiet = false);
+        assert_eq!(
+            (r.source, r.bytes),
+            (BudgetSource::AutoDetected, MIN_AUTO_BUDGET_BYTES)
+        );
+
+        // Detected, env and explicit budgets are silent; a tiny reading is
+        // floored, a large one is 0.8 of it.
         let r = resolve_budget_with(None, || Some(1000), |_| quiet = false);
-        assert_eq!((r.source, r.bytes), (BudgetSource::AutoDetected, 800));
+        assert_eq!(
+            (r.source, r.bytes),
+            (BudgetSource::AutoDetected, MIN_AUTO_BUDGET_BYTES)
+        );
+        let r = resolve_budget_with(None, || Some(10_000_000_000), |_| quiet = false);
+        assert_eq!(
+            (r.source, r.bytes),
+            (BudgetSource::AutoDetected, 8_000_000_000)
+        );
         let r = resolve_budget_with(Some(5), || None, |_| quiet = false);
         assert_eq!(r.source, BudgetSource::Explicit);
         std::env::set_var(ENV_UNIFIED, "3");

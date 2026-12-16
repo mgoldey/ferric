@@ -128,6 +128,12 @@ the files only.
   ancestors like the v2 one: the room is the limit less what the others hold,
   less page cache that is not inactive. An explicit `memory_budget_gb` /
   `[memory] budget_gb` / `FERRIC_MEM_BUDGET_GB` is unchanged.
+- **A cgroup with no room left got the 2 GiB fallback budget.** A detected
+  reading of zero (v1 or v2: neighbours filled the cgroup) was treated as a
+  failed detection. The auto budget is now floored at 256 MiB
+  (`MIN_AUTO_BUDGET_BYTES`) instead, so budget-aware code batches or refuses
+  rather than planning for memory the cgroup does not have. The 2 GiB fallback
+  is kept for detection that fails outright.
 - **Freed heap outlived a Python call.** glibc keeps freed blocks below its
   mmap threshold (the XC grid's AO batches, per-build scratch) in its arenas,
   and with an explicit `memory_budget_gb` no budget gate trimmed them, so the
