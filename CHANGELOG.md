@@ -128,6 +128,13 @@ the files only.
   ancestors like the v2 one: the room is the limit less what the others hold,
   less page cache that is not inactive. An explicit `memory_budget_gb` /
   `[memory] budget_gb` / `FERRIC_MEM_BUDGET_GB` is unchanged.
+- **Freed heap outlived a Python call.** glibc keeps freed blocks below its
+  mmap threshold (the XC grid's AO batches, per-build scratch) in its arenas,
+  and with an explicit `memory_budget_gb` no budget gate trimmed them, so the
+  next `run_*` call in the same process held them beside its own budget
+  (C12H26 wB97X/def2-SVP at `memory_budget_gb=4`: peak 1.54 GB, then 2.20 GB).
+  Closing the outermost memory-pool scope (the end of each Python entry point)
+  now hands the free heap back (`malloc_trim`, ~50 ms per GB).
 
 ## [0.1.0rc13] - 2026-12-08
 
