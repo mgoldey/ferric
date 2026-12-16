@@ -1,1 +1,5 @@
 C8 guess minao: rms(D0-Dref) 2.32e-02 max 4.9e-01 {'guess_wall': 1.5492761800014705}
+       minao  dc:fitfx: iters  10 exact  2 cheap  10 equiv 7.71 dE -0.0000 uEh  cccccAmmmmV  (t_x 8.6s t_c 4.92s)
+       minao dc:nosrfx: iters  22 exact  4 cheap  24 equiv 12.18 dE +0.0002 uEh  cccccAmmmmmmmvmmmmmvmmmmV  (t_x 8.6s t_c 2.95s)
+       minao dc:nosr+kd: iters  31 exact  7 cheap  36 equiv 16.78 dE +0.0002 uEh  cccccAmmmmmmmvmmmmmmmmmvmmvmmvmmvmmmV  (t_x 9.2s t_c 2.50s)
+       minao dc:fit+kd: iters  15 exact  4 cheap  17 equiv 9.33 dE +0.0000 uEh  cccccAmmmmmvmmvmmV  (t_x 9.8s t_c 3.08s)

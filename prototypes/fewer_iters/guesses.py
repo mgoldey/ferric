@@ -13,6 +13,9 @@
                    (if B is in it) and from the one cored on B's unit, averaged;
                    absent pairs are 0. F: aufbau of the assembled Fock;
                    D: natural orbitals of the assembled density (top nocc).
+                   F is assembled as F - mu S (mu = the fragment's mid-gap), which
+                   decays like the density, then mu S is added back: zero-filling
+                   far blocks of F itself broke the guess (rms(dD) ~ 14 at C8).
                    R -> infinity: every fragment is the whole molecule, D0 = the SCF.
 """
 from __future__ import annotations
@@ -111,14 +114,16 @@ def run_fragment(fr, sym, xyz, basis):
     mol = ferric.Molecule.from_xyz_string(f"{len(lines)}\nfrag\n" + "\n".join(lines) + "\n")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = ferric.run_dft(mol, ferric.BasisSet.bundled(basis), "wb97x", density_conv=1e-5)
+        res = ferric.run_dft(mol, ferric.BasisSet.bundled(basis), "HYB_GGA_XC_WB97X", density_conv=1e-5)
     c = np.asarray(res.mo_coefficients())
     eps = np.asarray(res.orbital_energies())
     ints = ferric.AoIntegrals(mol, ferric.BasisSet.bundled(basis))
     sm = ints.overlap()
-    f = sm @ c @ np.diag(eps) @ c.T @ sm
+    nocc = ints.nelec // 2
+    mu = 0.5 * (eps[nocc - 1] + eps[nocc])  # mid-gap: F - mu S decays like D, so
+    f = sm @ c @ np.diag(eps - mu) @ c.T @ sm  # zero-filled far blocks cost little
     aoat = np.asarray(ints.ao_atoms())
-    return f, np.asarray(res.density()), aoat, int(getattr(res, "iterations", -1) or -1)
+    return f, np.asarray(res.density()), aoat, int(getattr(res, "iterations", -1) or -1), mu
 
 
 def fragment_guess(s, r, how="F", basis="def2-svp"):
@@ -129,9 +134,10 @@ def fragment_guess(s, r, how="F", basis="def2-svp"):
     acc = np.zeros((s.nao, s.nao))
     wt = np.zeros((s.nao, s.nao))
     frs = fragments(sym, xyz, r)
-    iters, sizes = [], []
+    iters, sizes, mus = [], [], []
     for fr in frs:
-        f, d, fat, it = run_fragment(fr, sym, xyz, basis)
+        f, d, fat, it, mu = run_fragment(fr, sym, xyz, basis)
+        mus.append(mu)
         m = f if how == "F" else d
         iters.append(it)
         sizes.append(len(fr["atoms"]) + len(fr["caps"]))
@@ -145,8 +151,8 @@ def fragment_guess(s, r, how="F", basis="def2-svp"):
                 wt[np.ix_(slices[b], slices[a])] += 1.0
     m = np.where(wt > 0, acc / np.maximum(wt, 1), 0.0)
     filled = float((wt > 0).mean())
-    if how == "F":
-        d0 = s.aufbau(m)[0]
+    if how == "F":  # F - mu S assembled; add mu S back with the mean mid-gap
+        d0 = s.aufbau(m + float(np.mean(mus)) * s.s)[0]
     else:
         c = occ_orbitals(m, s.s, s.nocc)
         d0 = 2.0 * c @ c.T
