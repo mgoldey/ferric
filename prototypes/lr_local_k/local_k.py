@@ -10,8 +10,9 @@ centroid, and
 lr_local_fit built the full (P|mu nu) tensor and sliced it. Here every LMO
 touches only its own block, built by `AoIntegrals.eri3_block`:
 
-    L_i  atoms carrying i:            max_{lam on A} |C_lam,i| >= t_c
-    M_i  atoms whose mu meet i:       max_{mu on A} (|S| |C_i|)_mu >= t_m
+    M_i  atoms whose mu meet i:       max_{mu on A} |(S C)_mu,i| >= t_m
+    L_i  AO-pair neighbours of M_i:   max_{mu on A, lam on B} |S_mu,lam| >= t_p
+         (t_p is the --tc option; C is never truncated)
     D_i  aux atoms within R of M_i or of i's centroid (the union of the
          (A, i) domains, A in M_i)
 
@@ -80,14 +81,22 @@ class LocalK:
         self.naux_atom = np.bincount(aux_at, minlength=nat)
         dist = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1)
         dci = np.linalg.norm(cent[:, None] - xyz[None], axis=-1)  # (nocc, nat)
-        q = np.abs(S) @ np.abs(C)  # |S||C|: how much each mu meets each LMO
-        amax = lambda m: np.array([np.abs(m[self.ao_of[A]]).max(0) for A in range(nat)])  # noqa: E731
-        cmax, qmax = amax(C), amax(q)  # (nat, nocc)
+        # M_i: atoms whose functions meet phi_i, max_{mu on A} |(S C)_mu,i| >=
+        # t_m. (S C)_mu,i = <mu|phi_i> decays like the populations; the raw
+        # coefficients do NOT (they keep ~1e-3 tails 20 bohr out, cancelling
+        # in the non-orthogonal basis), so C itself is never cut.
+        # L_i: the AO-pair neighbours of M_i, max |S_AB| >= t_p. For mu on A,
+        # mu phi_i only needs the lam near A, and the cancellation that makes
+        # phi_i small near A happens among exactly those lam.
+        SC = S @ C
+        qmax = np.array([np.abs(SC[a]).max(0) for a in self.ao_of])  # (nat, nocc)
+        smax = np.array([[np.abs(S[np.ix_(a, b)]).max() for b in self.ao_of] for a in self.ao_of])
+        nbr = smax >= tc
         self.near = dist <= R  # (nat, nat)
         self.dom = []
         for i in range(C.shape[1]):
-            L = np.flatnonzero(cmax[:, i] >= tc)
             M = np.flatnonzero(qmax[:, i] >= tm)
+            L = np.flatnonzero(nbr[M].any(0))
             ci = dci[i] <= R
             Dm = np.flatnonzero(self.near[M].any(0) | ci)
             self.dom.append((L, M, Dm, ci))
