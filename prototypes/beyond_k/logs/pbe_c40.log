@@ -1,0 +1,87 @@
+[timing] prepare:basis+schwarz                                447.7 ms  cpu    0.440 s  busy  0.98
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[timing] xc:becke_grid                                      24097.8 ms  cpu   23.878 s  busy  0.99
+[timing] xc:screen                                            365.0 ms  cpu    0.357 s  busy  0.98
+[timing] ks:build-grids                                     24463.6 ms  cpu   24.235 s  busy  0.99
+[OOC build] jk_storage=auto nao=14 band=[0,75) budget=10.06GB -> InCore
+[timing] eri2:metric                                            0.8 ms  cpu    0.001 s  busy  1.00
+[timing] dfk:metric-eigh                                        1.0 ms  cpu    0.001 s  busy  0.96
+[timing] dfk:metric-inv-sqrt-gemm                               0.0 ms  cpu    0.000 s  busy  0.99
+[OOC dress] naux=75 band=[0,75) nao=14 needed=0.00GB budget=10.06GB -> PackedF64
+[timing] dfk:dress-gemm                                         0.1 ms  cpu    0.000 s  busy  1.00
+[timing] dfk:dress                                              0.4 ms  cpu    0.000 s  busy  0.60
+[timing] eri2:metric                                            0.8 ms  cpu    0.001 s  busy  1.00
+[timing] dfj:metric-cholesky                                    0.1 ms  cpu    0.000 s  busy  1.00
+[timing] UHF (free-atom guess) phase totals (accumulated):
+[timing]   phase                                   sec    calls       %   busy
+[timing]   setup:prepare                         0.003        1   20.1%   0.98
+[timing]   setup:orthogonalizer                  0.000        1    1.4%   1.00
+[timing]   setup:df_fitters                      0.009        1   64.3%   0.84
+[timing]   setup:guess                           0.000        1    1.0%   1.00
+[timing]   jk_build                              0.001        9    8.5%   1.00
+[timing]   energy_trace                          0.000        9    0.1%   1.00
+[timing]   xc_digest                             0.000        9    0.0%   0.80
+[timing]   solvent_terms                         0.000        9    0.0%   1.01
+[timing]   diis_commutator                       0.000        9    0.4%   1.01
+[timing]   diis_extrapolate                      0.000        8    0.4%   1.00
+[timing]   diagonalize                           0.001        8    3.6%   1.00
+[timing]   TOTAL (timed phases)                  0.014                    0.90
+[OOC build] jk_storage=auto nao=5 band=[0,18) budget=10.06GB -> InCore
+[timing] eri2:metric                                            0.1 ms  cpu    0.000 s  busy  0.98
+[timing] dfk:metric-eigh                                        0.1 ms  cpu    0.000 s  busy  0.99
+[timing] dfk:metric-inv-sqrt-gemm                               0.0 ms  cpu    0.000 s  busy  0.98
+[OOC dress] naux=18 band=[0,18) nao=5 needed=0.00GB budget=10.06GB -> PackedF64
+[timing] dfk:dress-gemm                                         0.0 ms  cpu    0.000 s  busy  0.98
+[timing] dfk:dress                                              0.4 ms  cpu    0.000 s  busy  0.51
+[timing] eri2:metric                                            0.1 ms  cpu    0.000 s  busy  1.00
+[timing] dfj:metric-cholesky                                    0.0 ms  cpu    0.000 s  busy  1.00
+[timing] UHF (free-atom guess) phase totals (accumulated):
+[timing]   phase                                   sec    calls       %   busy
+[timing]   setup:prepare                         0.000        1    9.4%   1.00
+[timing]   setup:orthogonalizer                  0.000        1    0.6%   1.00
+[timing]   setup:df_fitters                      0.003        1   81.5%   0.72
+[timing]   setup:guess                           0.000        1    5.3%   1.01
+[timing]   jk_build                              0.000        2    2.4%   1.00
+[timing]   energy_trace                          0.000        2    0.1%   0.98
+[timing]   xc_digest                             0.000        2    0.0%   1.05
+[timing]   solvent_terms                         0.000        2    0.0%   1.02
+[timing]   diis_commutator                       0.000        2    0.3%   1.03
+[timing]   diis_extrapolate                      0.000        1    0.1%   0.99
+[timing]   diagonalize                           0.000        1    0.3%   1.01
+[timing]   TOTAL (timed phases)                  0.004                    0.77
+[timing] eri2:metric                                          517.6 ms  cpu    0.494 s  busy  0.95
+[timing] dfj:pair-screen                                      442.0 ms  cpu    0.438 s  busy  0.99
+[timing] eri2:metric                                          733.0 ms  cpu    0.729 s  busy  0.99
+[timing] dfj:pair-screen                                      431.0 ms  cpu    0.431 s  busy  1.00
+[OOC build] jk_storage=auto nao=970 band=[0,4476) budget=2.36GB -> InCoreF32 (117848 columns, pair-screened, 2.11GB, build block 267 rows)
+[timing] RI-J f32 tensor build phase totals (accumulated):
+[timing]   phase                                   sec    calls       %   busy
+[timing]   f32 tensor alloc (zeroed)             0.000        1    0.0%   1.00
+[timing]   fill and round (kept pairs)          23.477        1  100.0%   0.99
+[timing]   TOTAL (timed phases)                 23.477                    0.99
+[timing] dfj:f32-tensor                                     23477.4 ms  cpu   23.242 s  busy  0.99
+[timing] dfj:metric-cholesky                                  831.2 ms  cpu    0.821 s  busy  0.99
+warning: KS-DFT grid AO blocks recomputed every Fock build (bit-identical, slower): the screened AO blocks need 2.401 GB, which the memory budget cannot hold beside what is already resident; the 0.622 GB per-build working set does not fit either and runs uncharged, so the job can exceed its budget by at least that much (other scratch is not charged either)
+[timing] ks:commit-storage                                      0.2 ms  cpu    0.000 s  busy  0.36
+ferric WARNING [RHF converged]: resident memory 3.14 GB exceeds 110% of the 2.36 GB budget (observability only — this stage already ran; if this recurs, raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB or shrink the system)
+[timing] RKS phase totals (accumulated):
+[timing]   phase                                   sec    calls       %   busy
+[timing]   setup:prepare                         4.024        1    4.5%   0.99
+[timing]   setup:guess                           0.047        1    0.1%   0.74
+[timing]   setup:df_fitters                     26.453        1   29.8%   0.99
+[timing]   setup:orthogonalizer                  0.976        1    1.1%   0.99
+[timing]   jk_xc_wall                           51.395       11   57.9%   0.99
+[timing]   fock_assembly                         0.034       11    0.0%   0.99
+[timing]   energy_trace                          0.055       11    0.1%   1.00
+[timing]   xc_fold                               0.012       11    0.0%   1.00
+[timing]   solvent_terms                         0.000       11    0.0%   0.98
+[timing]   diis_commutator                       0.953       11    1.1%   0.98
+[timing]   diis_extrapolate                      0.193       10    0.2%   0.99
+[timing]   diagonalize                           4.563       10    5.1%   0.99
+[timing]   density                               0.073       10    0.1%   0.99
+[timing]   TOTAL (timed phases)                 88.778                    0.99
+[timing]   overlapped (concurrent, not in TOTAL):
+[timing]   ~jk_build                            11.406       11              -
+[timing]   ~xc_digest                           39.988       11              -
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -1570.2556395745  CONVERGED
+RESULT C40 PBE {} nbf=970 iters=11 E=-1570.2556395745 wall=114.51s peakRSS=3.07GB
