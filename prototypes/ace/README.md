@@ -69,7 +69,8 @@ gate is the baseline count X. C8 and C20 reproduce few_builds' cached references
 | `results_*.json`, `log_*.txt` | Raw rows. `C8_a`/`C8_b` hold the keep-DIIS grid, `C8_c`/`C8_d` the reset/odiis grid, `C8_anch` the ACE + fit composition, `C8_stitch` the stitched guess, and `*_fb` the few_builds L4>V reruns. |
 
 Run with `. ../few_builds/env.sh; $PY run.py C8 --configs ace:sr:k3:reset`. Everything ran
-single-threaded with peak RSS of at most 2.9 GB (C32). C20 and C32 use the LR fit basis
+single-threaded with peak RSS of at most 3.0 GB (C32: 2.97 GB). The C32 run was stopped
+after `ace:sr:k3:reset`; its `tol1e-6` and `joint` rows were not run. C20 and C32 use the LR fit basis
 trimmed to exponents ≤ 1 (`--lr-trim`, as few_builds did for C20), in their reference as
 well.
 
@@ -91,7 +92,7 @@ as much as the SR build, so walls are indicative only.
 | C8, stitched F guess (C6) | 202 | 6 (few_builds) | 2 | **4** | 10 | 3 | — / 0.00001 | — / 45 |
 | C16 | 394 | 9 | 2 | **5** | 13 (9) | 3 | 0.0003 / 0.0025 | 809 / 582 |
 | C20 (LR trim) | 490 | 9 | 2 | **5** | 13 (9) | 3 | 0.0003 / 0.0032 | 682 / 629 |
-| C32 (LR trim) | 778 | 9 | not run | **C32_ACE** | C32_FOCK | 3 | 0.0004 / C32_ERR | 4423 / C32_WALL |
+| C32 (LR trim) | 778 | 9 | not run | **5** | 13 (9) | 3 | 0.0004 / 0.0051 | 4423 / 4850 |
 | sulfamethoxazole | 297 | 12 | 2 | **7** (8 with k3) | 19 (12) | 3 | 0.0012 / 0.0001 | 682 / 468 |
 | C8 dimer, 50 bohr | 404 | 9 | 2 | **5** | 13 (9) | 3 | 0.0004 / 0.0024 | 445 / 528 |
 
@@ -111,7 +112,7 @@ Verification rms(dD) at each exact build (`ace:sr:k3:reset`):
 | C8 | 2.4e-2 | 8.1e-4 | 5.8e-5 | 4.7e-6 | **4.2e-7** | | | |
 | C16 | 1.7e-2 | 6.1e-4 | 4.5e-5 | 3.7e-6 | **3.3e-7** | | | |
 | C20 | 1.6e-2 | 5.6e-4 | 4.1e-5 | 3.4e-6 | **3.0e-7** | | | |
-| C32 | C32_SEQ | | | | | | | |
+| C32 | 1.2e-2 | 4.5e-04 | 3.3e-5 | 2.8e-6 | **2.5e-7** | | | |
 | C8 dimer | 1.7e-2 | 5.7e-4 | 4.1e-5 | 3.3e-6 | **3.0e-7** | | | |
 | sulfa | 2.2e-2 | 1.8e-3 | 1.8e-4 | 2.6e-5 | 5.7e-6 | 1.4e-6 | 3.8e-7 | **1.1e-7** |
 | C8, joint SR+LR ACE | 2.4e-2 | 3.7e-3 | 1.0e-3 | 3.1e-4 | 9.7e-5 | 3.1e-5 | 1.0e-5 | … 10 builds |
@@ -171,7 +172,8 @@ In a Gaussian basis the compression costs O(N_ao² n_occ) once per exact build, 
 frozen operator is then an N_ao² matrix added to F. Measured single-thread
 (`cost_ace.json`): 0.4 ms (C8), 2.4 ms (C20), 9 ms (C32) per compression; applying ξ to
 the occupied block takes 0.02–1.1 ms. One exact LinK K_erfc build costs 5 s (C8), 31 s
-(C20) and about 3–4 min (C32) in the same runs. The ratio is 10⁻⁴ or below: ACE's cost is
+(C20) and 44 s (C32) in the same runs. At C32 the harness' unstored LR fit costs 345 s per
+build. The ratio is 10⁻⁴ or below: ACE's cost is
 zero for practical purposes. It is also zero for the `frozen` variant. **ACE's low rank,
 which is what it is for in plane waves (no N_pw² matrix can be stored), buys nothing
 here.** What remains is the schedule: exact K every few Fock builds, DIIS reset at each.
@@ -181,7 +183,7 @@ here.** What remains is the schedule: exact K every few Fock builds, DIIS reset 
 The C8 dimer at 50 bohr needs 5 exact builds, the same as one C8 (X: 9 and 9), with an
 identical outer rms sequence. E(dimer) − 2E(C8) = +0.12 µEh at the references; that is the
 interaction at 50 bohr plus numerical noise (not separated), and each SCF's own final
-error is < 0.003 µEh. The counts are flat over C8 → C16 → C20 (→ C32), and their
+error is < 0.003 µEh. The counts are flat over C8 → C16 → C20 → C32, and their
 convergence sequences agree to two digits. **Verdict on scaling: the exact-build count is
 size-intensive.**
 
@@ -201,8 +203,8 @@ supplies the linear response but costs N⁴. Net, as a few-builds strategy ACE i
 **scalable but modest**: 5 builds with nothing else needed, versus 2 that need a cheap,
 linear, scalable SR builder that ferric does not have (few_builds rounds 1–2).
 
-In this harness, with unstored LR fits as expensive as LinK SR, the 13 Fock builds made
-the wall times about even with X. In `run_dft`, where the LR fit is stored for small
+In this harness, with unstored LR fits as expensive as LinK SR (C32: 8× more), the 13 Fock
+builds made the wall times about even with X. In `run_dft`, where the LR fit is stored for small
 systems and LinK erfc dominates, the expected SR-exchange saving is about 9/5.
 
 ## Limits (one parameter → exact limit)
