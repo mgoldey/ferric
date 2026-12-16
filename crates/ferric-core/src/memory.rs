@@ -1193,6 +1193,18 @@ pub fn cgroup_v1_room_at(root: &std::path::Path, rel: &str, own_rss: usize) -> O
             Some(i) => &cur[..i],
             None => "",
         };
+        // A parent with `memory.use_hierarchy` 0 is not charged for its
+        // children, so neither it nor any level above it limits this process.
+        // The process's own flag governs only its children and is not read; a
+        // missing file keeps the walk going.
+        let parent = root.join(cur.trim_start_matches('/'));
+        if read(&parent, "memory.use_hierarchy")
+            .as_deref()
+            .map(str::trim)
+            == Some("0")
+        {
+            break;
+        }
     }
     best
 }
@@ -2105,6 +2117,28 @@ mod tests {
             ],
         );
         assert_eq!(room("/process_api/job/flat", 0), Some(4 * G));
+        // A parent with use_hierarchy 0 is not charged for its children, so
+        // its tight limit (2 GiB, all used) must not shrink the child's room.
+        level(
+            "nohier",
+            &[
+                ("memory.limit_in_bytes", format!("{}", 2 * G)),
+                ("memory.usage_in_bytes", format!("{}", 2 * G)),
+                ("memory.use_hierarchy", "0\n".into()),
+            ],
+        );
+        level(
+            "nohier/child",
+            &[
+                ("memory.limit_in_bytes", format!("{}", 8 * G)),
+                ("memory.usage_in_bytes", format!("{}", G)),
+                ("memory.use_hierarchy", "0\n".into()),
+            ],
+        );
+        assert_eq!(room("/nohier/child", G), Some(8 * G));
+        // With use_hierarchy 1 the same parent does limit it.
+        std::fs::write(root.join("nohier/memory.use_hierarchy"), "1\n").unwrap();
+        assert_eq!(room("/nohier/child", G), Some(G));
         // A path not visible here (no cgroup namespace) ends at the mount root:
         // a limited root is the answer, an unlimited one is none.
         assert_eq!(room("/docker/abc", 0), None);
