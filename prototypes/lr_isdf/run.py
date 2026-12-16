@@ -50,5 +50,5 @@ for ppa in a.ppa:
     E = -0.25 * np.sum(D * K)
     zc = np.array(mol.atomic_numbers())[own[sel]]
     print(f'{ppa:5.1f} {k:5d} {(E-Edf)*1e6:12.4f} {(E-Eex)*1e6:11.4f} {np.abs(K-Kdf).max():11.2e} {np.abs(K-Kex).max():12.2e} {tv:6.2f} {tk:6.3f}  {np.sum(zc==6)/max(1,np.sum(mol.atomic_numbers()==np.int64(6)) if False else 1)}/{np.sum(zc==1)}', flush=True)
-np.save(f'/home/user/ferric/prototypes/lr_isdf/.piv_C{a.n}_{a.sel}.npy', np.stack([pts[piv].T.ravel()]) if False else piv)
+pass
 print(f'peak rss {rss():.2f}GB')

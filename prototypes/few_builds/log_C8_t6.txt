@@ -10,3 +10,12 @@ C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 62s); template C6
   cheap K_sr at D_ref: dE_x = 44.5 uEh
    guess      schedule iters exact cheap    dE uEh log
    minao             X     9     9     0    0.0002 XXXXXXXXX
+   minao           A>V    11     3    10    0.0000 ACCCCCCCCvCCV
+   minao          L3>V     9     2     8    0.0000 CCCCACCCCV
+   minao          L4>V     9     2     8    0.0000 CCCCCACCCV
+   minao   L4 noverify     9     1     8    0.0001 CCCCCACCC  [exact-at-final 0.0000 uEh, gate pass rms 7.1e-08]
+   minao    C noverify     9     0     9   44.5272 CCCCCCCCC  [exact-at-final 0.0005 uEh, gate FAIL rms 8.9e-07]
+ stitchD             X     7     7     0    0.0001 XXXXXXX
+ stitchD           A>V     7     2     6    0.0000 ACCCCCCV
+ stitchD          L3>V     7     2     6    0.0000 CACCCCCV
+ stitchD          L4>V     7     2     6    0.0000 CCCACCCV

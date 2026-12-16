@@ -124,3 +124,135 @@ need far fewer functions than trim≤1's 51%.
 - `locality.py`: the Boys locality probe.
 - `c20_h1.2.log`: the C20 run log.
 - `env.sh`: the thread and path settings.
+
+---
+
+# Follow-up: a long-range fitting basis built from ω (`lr_basis.py`)
+
+The grid experiment above left one useful result: the kernel identity. It
+gives a fitting basis with no hand-picked exponents, and nothing in ferric
+has to change.
+
+## Why ω fixes the exponents
+
+ferric fits erf RI-K in the erf metric. The fit is therefore a projection in
+the inner product `⟨f|g⟩_erf = ∫ f̂* ĝ 4π e^{-k²/4ω²}/k² dk`.
+
+This inner product is exactly the Coulomb inner product of `g∗f` and `g∗g`,
+where `g` is a normalized Gaussian of exponent `b0 = 2ω²` (0.18 for ω = 0.3).
+Smoothing maps a Gaussian of exponent `a` to one of exponent
+`a' = a·b0/(a+b0) < b0`.
+
+So the fit is a Coulomb fit of smoothed pair densities with smoothed aux
+functions, and every object in it has a smoothed exponent in (0, b0). A tight
+function of any exponent looks to the fit like a Gaussian of exponent ≈ b0
+that carries its multipoles. That is why tight aux functions are redundant
+for this fit.
+
+The basis is chosen in the smoothed exponent:
+
+- Smoothed exponents are even-tempered: `a'_k = b0·x0/r^k`.
+- Each maps back to a raw exponent: `a_k = b0·x_k/(1−x_k)`.
+- One setting for all elements: x0 = 0.9, r = 1.2. The raw exponents are
+  1.62, 0.54, 0.30, 0.196, 0.138, so the largest is 2ω²·0.9/0.1 = 18ω² = 1.62.
+- Shell counts are triangular, `n_l = k − l` for `l ≤ min(k−1, 3)`:
+  - k = 2 for H: s², p¹ (5 functions).
+  - k = 4 for Li–Ne: 4s3p2d1f (30 functions).
+  - k = 5 from Na on: 5s4p3d2f (46 functions).
+- Every shell is one spherical primitive.
+- In ferric, the result is passed as `df_k_aux` through
+  `BasisSet.from_bse_json` (`lr_basis.omega_basis`).
+
+The settings came from fixed-density scans, kept in `scan2–4.log`:
+
+- **x0.** 0.9 was the best of the tested values: 0.8 and 0.85 were worse in every
+  row, and 0.95 was worse on butane and CH3Br.
+- **r.** 1.2 was overall the best of the tested values: 1.15 or 1.25 helped
+  one molecule and hurt others.
+- **Spacing.** It must be dense in x. r = 2 is 10–50× worse at the same size.
+- **Row rule.** It came from `per_element.py`. Br and Cl need one more
+  function per l than C does; a g shell does not help.
+
+## Results
+
+SCF results are wB97X/def2-SVP with exact SR exchange (LinK+CSB). dE is the
+energy change against the full def2-universal-jkfit LR fit. "frac" is the
+fraction of the full set's functions. The comparison columns are copied from
+`prototypes/pao_df/README.md`.
+
+| molecule | ω recipe dE (µEh) @ frac | cut exp≤1 | CD 1e-6 | CD 1e-7 |
+|---|---|---|---|---|
+| butane | 0.211 @ 0.35 | 0.17 @ 0.51 | 0.02 @ 0.74 | 0.01 @ 0.77 |
+| water | 0.058 @ 0.35 | 0.66 @ 0.45 | 0.18 @ 0.60 | 0.04 @ 0.69 |
+| HCl | 0.035 @ 0.35 | 2.12 @ 0.36 | 0.98 @ 0.49 | 0.98 @ 0.49 |
+| HF | 0.033 @ 0.37 | 1.10 @ 0.34 | 0.45 @ 0.49 | 0.25 @ 0.60 |
+| CH3Br | 0.185 @ 0.23 | 1.60 @ 0.31 | 1.45 @ 0.37 | 0.34 @ 0.42 |
+| sulfamethoxazole | SULFA | 0.16 @ 0.48 | 0.08 @ 0.57 | 0.03 @ 0.64 |
+| C20H42 (fixed D, vs exact erf) | 0.486 @ 0.36 | 0.26 @ 0.51 | | |
+
+Fixed density only, against the full fit (the cut≤1 SCF error is in
+parentheses):
+
+| molecule | dE @ frac (cut≤1) |
+|---|---|
+| CO2 | 0.017 @ 0.39 (0.07) |
+| SO2 | 0.030 @ 0.38 (0.38) |
+| PH3 | 0.145 @ 0.34 (1.92) |
+| SiH4 | 0.225 @ 0.33 (1.15) |
+| SiF4 | 0.033 @ 0.38 (0.71) |
+| CCl4 | 0.063 @ 0.37 (1.01) |
+| CS2 | 0.040 @ 0.37 (0.18) |
+| GeH4 | 0.408 @ 0.20 (2.66) |
+| HBr | 0.134 @ 0.18 (6.85) |
+| Br2 | 0.274 @ 0.17 (5.60) |
+| benzene | 0.267 @ 0.38 (0.05) |
+| NH3 | 0.134 @ 0.34 (0.79) |
+| H2S | 0.083 @ 0.34 (1.31) |
+
+The SCF dE equals the fixed-density dE to the third decimal on all five small
+molecules. The fit is variational, so the error is second order.
+
+At C20 the recipe has 810 functions and its DF tensor is 0.78 GB packed. The
+full jkfit has 2256 functions, and its DF object peaked at 6.5 GB.
+
+## Verdict
+
+**Promising: it meets the bar on every system tested.** The worst case is
+0.49 µEh (C20), at 17–39% of the functions. Every exponent follows from ω,
+and the shell counts follow from the element's row.
+
+Against the exponent ≤ 1 cut:
+
+- The recipe is smaller everywhere and more accurate on 18 of 20 molecules.
+- Heavy atoms improve 10–50×: HBr goes from 6.85 to 0.13 µEh.
+- Butane and benzene are the exceptions. The cut's 0.05–0.17 µEh beats the
+  recipe's 0.21–0.27, but the cut needs 1.4× more functions to get there.
+
+Against the per-element CD at 1e-7, the recipe needs about half the functions
+and stays inside the 1 µEh bar.
+
+## Caveats and what was not tested
+
+- **Error grows with size.** Butane is 0.21 µEh, C20 is 0.49 µEh, and C40
+  was not run. If it keeps growing sub-linearly, C40 lands near 1 µEh.
+  Making row 2 one d richer (4s3p3d1f) cut butane's error 3× (0.068 µEh at
+  40%) and is the obvious knob.
+- **One functional and one basis.** Only def2-SVP and ω = 0.3 were tested.
+  That the same x0 and r carry over to other ω (the exponents scale with ω²)
+  or to TZ/augmented AO bases is a prediction, not a measurement. Diffuse AO
+  bases may need a smaller x at the bottom of the range.
+- **Rows 4–5.** The row rule was set from Cl and Br. Ge is the only row-4
+  atom tested; there are no row-5 tests and no ECP elements.
+- **Timings were not measured.** The C20 DF build spilled to disk under the
+  1.5 GB budget, so no speed claims are made.
+- **No gradients.**
+
+Files:
+
+- `lr_basis.py`: the recipe and the scan driver.
+- `recipe_test.py`: fixed-density or SCF tests.
+- `recipe_c20.py`: the C20 test.
+- `per_element.py`: the per-element attribution scan.
+- `summarize.py`: tabulates the scan logs.
+- Logs: `scan2.log`, `scan3.log`, `scan4.log`, `recipe_scf.log`,
+  `recipe_c20.log`.

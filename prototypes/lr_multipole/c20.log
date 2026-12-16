@@ -1,0 +1,18 @@
+C20: nao 490 nocc 81  omega 0.3
+exact erf jk 55.91s  link_k 38.95s (|dK| 1.8e-10)
+E_LR exact = -25.19637233
+moments to degree 8 (165 monomials): 18.2s + shift 1.6s
+
+ENERGY: order N (terms up to r12^2N), E_N - E_exact (uEh)
+  N         dE uEh    dE/atom
+  0   -2223241.435 -35858.733
+  1     719720.361  11608.393
+  2    -488780.809  -7883.561
+  3     555162.658   8954.236
+  4   -1038357.035 -16747.694
+
+K MATRIX
+N=1 (deg 2, 10 mono): max|dK| 3.83e-02  dE 719720.361 uEh  contraction 0.03s
+N=2 (deg 4, 35 mono): max|dK| 6.68e-02  dE -488780.809 uEh  contraction 0.05s
+N=4 (deg 8, 165 mono): max|dK| 6.19e+00  dE -1038357.035 uEh  contraction 0.18s
+peak RSS 0.24 GB

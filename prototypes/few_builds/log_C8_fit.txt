@@ -25,3 +25,6 @@ C8: nao 202, E_ref -315.3949212553 (14 iters to 1e-9, 179s); template C4
  stitchF           C>V    12     2    12    0.0000 CCCCCCCCCCvCCV
  stitchF           A>V    13     3    12    0.0000 ACCCCCCCCCvCCCV
  stitchF         A/4>V    11     4     8    0.0000 ACCCACCCACCV
+ stitchF         A/3>V    10     5     6    0.0000 ACCACCACCAV
+ stitchF  C>V keepdiis    14     3    14    0.0000 CCCCCCCCCCvCCvCCV
+per-build seconds: exact 6.62  cheap 0.95

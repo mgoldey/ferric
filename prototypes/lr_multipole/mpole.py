@@ -231,10 +231,5 @@ def timed(f, *a, **k):
     return r, time.perf_counter() - t
 
 
-def spread(ints, C, R):
-    """sqrt(<r^2> - <r>^2) per LMO, from the dipole and the moment code (set later)."""
-    return None
-
-
 if __name__ == "__main__":
     print(len(monomials(8)), math.pi)
