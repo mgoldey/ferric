@@ -89,6 +89,14 @@ def units(sym, xyz):
     us = {h: [h] + [i for i, o in owner.items() if o == h] for h in heavy}
     bonds = [(a, b) for ai, a in enumerate(heavy) for b in heavy[ai + 1:]
              if np.linalg.norm(xyz[a] - xyz[b]) < 1.15 * (RCOV[sym[a]] + RCOV[sym[b]])]
+    # a terminal heavy atom with no hydrogens (=O of S=O / C=O) joins its neighbour's
+    # unit, so a cut never splits a multiple bond (an odd-electron fragment otherwise)
+    deg = {h: [b for a, b in bonds if a == h] + [a for a, b in bonds if b == h] for h in heavy}
+    for h in list(us):
+        if len(deg[h]) == 1 and len(us[h]) == 1 and deg[h][0] in us:
+            us[deg[h][0]] += us.pop(h)
+            heavy.remove(h)
+    bonds = [(a, b) for a, b in bonds if a in us and b in us]
     return heavy, us, bonds
 
 
