@@ -1,0 +1,8 @@
+C32: becke 1099104 pts, s_ij done 65s rss=0.54GB
+  crops 0.31 GB, mean crop 607860 pts (94s)
+  sampled (122s) rss=0.56GB
+  pair 0/7935 (124s)
+  pair 2000/7935 (172s)
+  pair 4000/7935 (220s)
+  pair 6000/7935 (269s)
+C32: 7935 pairs, 316s, rss=0.56GB
