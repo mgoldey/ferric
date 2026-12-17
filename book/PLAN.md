@@ -294,6 +294,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `open-shell-dielectric` | Open-shell dielectric | R u-pdep-rpa | `ferric-rpa/src/lib.rs::run_u_pdep_rpa`, `ferric-rpa/src/sternheimer.rs::dielectric_matrix_unrestricted` | ready |
 | `laplace-ao-chi0` | Imaginary-time and AO forms of $\chi_0$ | none | `ferric-rpa/src/laplace_chi0.rs::dielectric_matrix_laplace`, `ferric-rpa/src/ao_rpa.rs::ao_rpa_correlation_energy` | ready |
 | `local-drpa` | Ring amplitudes with a threshold: local dRPA | W §12; M rpa-gw "Exact and local dRPA" | `ferric-mp2/src/drpa_amplitude.rs::{amplitude_drpa,amplitude_drpa_direct}`, `ferric-mp2/src/rccd_family.rs::{rccd,sosex}` | verify |
+| `rpax-plasmon` | RPA with exchange: the TDHF-kernel plasmon energy | M rpa-gw "RPA with exchange"; `scripts/rpax_plasmon_sympy.py` | `ferric-rpa/src/exchange_variants.rs::{RingProblem,run_rpax}` | verify |
 
 **GW and the Bethe–Salpeter equation** (chapter `gw-bse`)
 
@@ -462,7 +463,7 @@ registry row and are the largest block of `gap` sections.
 | VI. Derivatives | 12 | 3 | 0 | 0 | 15 |
 | VII. Coupled cluster | 7 | 3 | 0 | 0 | 10 |
 | VIII. Multireference | 6 | 0 | 0 | 0 | 6 |
-| IX. RPA, PDEP and GW | 14 | 0 | 0 | 1 | 15 |
+| IX. RPA, PDEP and GW | 14 | 0 | 0 | 2 | 16 |
 | X. Response and excited states | 9 | 2 | 0 | 0 | 11 |
 | XI. Environment | 5 | 4 | 0 | 0 | 9 |
 | XII. Periodic systems | 6 | 3 | 0 | 0 | 9 |
@@ -471,9 +472,9 @@ registry row and are the largest block of `gap` sections.
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 3 | 0 | 1 | 0 | 4 |
-| **Total** | **103** | **54** | **8** | **8** | **173** |
+| **Total** | **103** | **54** | **8** | **9** | **174** |
 
-173 sections: 60% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
+174 sections: 59% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

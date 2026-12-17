@@ -29,6 +29,7 @@ use ferric_mp2::drpa_amplitude::{canonical_plasmon_drpa, AmplitudeDrpaConfig};
 use ferric_mp2::rimp2::{ri_mp2, RiMp2Config};
 use ferric_mp2::u_rimp2::u_ri_mp2;
 use ferric_rpa::exchange_variants::build_ring_problem;
+use ferric_rpa::RingIntegrals::{Exact, Ri};
 use ferric_rpa::{run_rpa_variants, run_rpax, RpaVariant, RpaVariantsConfig, RpaVariantsResult};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -312,7 +313,16 @@ fn rpax_second_order_is_ri_mp2_and_exchange_off_is_drpa() {
     let s = water_631g();
     let scf = rhf(&s);
     for fc in [0usize, 1] {
-        let x = run_rpax(&s.mol, &s.obs, &s.dfbs, Operator::coulomb(), &scf, fc, None).unwrap();
+        let x = run_rpax(
+            &s.mol,
+            &s.obs,
+            Ri(&s.dfbs),
+            Operator::coulomb(),
+            &scf,
+            fc,
+            None,
+        )
+        .unwrap();
         let mp2 = ri_mp2(
             &s.mol,
             &s.obs,
@@ -335,9 +345,16 @@ fn rpax_second_order_is_ri_mp2_and_exchange_off_is_drpa() {
         let ii = run(&s, &scf, fc).energy(RpaVariant::RpaxII).unwrap();
         assert!((e - ii).abs() < 1e-10, "fc {fc}: RPAx {e} vs RPAx-II {ii}");
 
-        let mut p =
-            build_ring_problem(&s.mol, &s.obs, &s.dfbs, Operator::coulomb(), &scf, fc, None)
-                .unwrap();
+        let mut p = build_ring_problem(
+            &s.mol,
+            &s.obs,
+            Ri(&s.dfbs),
+            Operator::coulomb(),
+            &scf,
+            fc,
+            None,
+        )
+        .unwrap();
         let k = p.direct.k.clone().unwrap();
         p.direct.a_x = k.clone();
         p.direct.b_x = k;
@@ -418,7 +435,7 @@ fn rpax_matches_the_prototype_on_water_adz() {
             -0.23484727045665466,
         ),
     ] {
-        let x = run_rpax(&s.mol, &s.obs, &s.dfbs, op, &scf, 1, None).unwrap();
+        let x = run_rpax(&s.mol, &s.obs, Ri(&s.dfbs), op, &scf, 1, None).unwrap();
         let (es, et) = (
             x.channels[0].plasmon.unwrap(),
             x.channels[1].plasmon.unwrap(),
@@ -454,7 +471,7 @@ fn rpax_erfc_second_order_is_attenuated_ri_mp2() {
     let s = water_631g();
     let scf = rhf(&s);
     let op = Operator::erfc(0.3);
-    let x = run_rpax(&s.mol, &s.obs, &s.dfbs, op, &scf, 1, None).unwrap();
+    let x = run_rpax(&s.mol, &s.obs, Ri(&s.dfbs), op, &scf, 1, None).unwrap();
     let mp2 = ri_mp2(
         &s.mol,
         &s.obs,
@@ -473,7 +490,16 @@ fn rpax_erfc_second_order_is_attenuated_ri_mp2() {
         "erfc RPAx E2 {} vs attenuated RI-MP2 {mp2}",
         x.second_order
     );
-    let coulomb = run_rpax(&s.mol, &s.obs, &s.dfbs, Operator::coulomb(), &scf, 1, None).unwrap();
+    let coulomb = run_rpax(
+        &s.mol,
+        &s.obs,
+        Ri(&s.dfbs),
+        Operator::coulomb(),
+        &scf,
+        1,
+        None,
+    )
+    .unwrap();
     let (e, ec) = (x.energy().unwrap(), coulomb.energy().unwrap());
     assert!(e < 0.0 && e > ec, "erfc {e} vs Coulomb {ec}");
 }
@@ -486,7 +512,7 @@ fn rpax_reports_the_stretched_h2_triplet_instability() {
     let x = run_rpax(
         &st.mol,
         &st.obs,
-        &st.dfbs,
+        Ri(&st.dfbs),
         Operator::coulomb(),
         &rhf(&st),
         0,
@@ -504,4 +530,49 @@ fn rpax_reports_the_stretched_h2_triplet_instability() {
         .min_omega_sq
         .expect("one of A -+ B stays positive definite");
     assert!(w2 < 0.0, "{w2}");
+}
+
+/// Exact four-centre route (`RingIntegrals::Exact`) on water/6-31G, frozen
+/// core 1: its second-order term is canonical (exact-ERI) MP2 to 1e-10 Eh,
+/// Coulomb and erfc(0.3). The RI-minus-exact RPAx difference (cc-pVDZ-RI) is
+/// reported next to the RI-MP2-minus-canonical-MP2 difference and must be of
+/// the same size: the fit error of the ring blocks is the fit error of MP2's.
+#[test]
+fn rpax_exact_route_is_canonical_mp2_and_ri_error_matches_mp2s() {
+    use ferric_mp2::canonical::canonical_mp2;
+    let s = water_631g();
+    let scf = rhf(&s);
+    for op in [Operator::coulomb(), Operator::erfc(0.3)] {
+        let exact = run_rpax(&s.mol, &s.obs, Exact, op, &scf, 1, None).unwrap();
+        let ri = run_rpax(&s.mol, &s.obs, Ri(&s.dfbs), op, &scf, 1, None).unwrap();
+        let mp2_exact = canonical_mp2(&s.mol, &s.obs, op, &scf, 1).unwrap();
+        assert!(
+            (exact.second_order - mp2_exact).abs() < 1e-10,
+            "{:?}: exact-route RPAx E2 {} vs canonical MP2 {mp2_exact}",
+            op.kind,
+            exact.second_order
+        );
+        let d_rpax = ri.energy().unwrap() - exact.energy().unwrap();
+        let d_mp2 = ri.second_order - mp2_exact;
+        eprintln!(
+            "{:?}: RPAx exact {:.12} RI {:.12} (RI - exact {d_rpax:+.3e}); \
+             MP2 exact {mp2_exact:.12} RI {:.12} (RI - exact {d_mp2:+.3e}); ratio {:.3}",
+            op.kind,
+            exact.energy().unwrap(),
+            ri.energy().unwrap(),
+            ri.second_order,
+            d_rpax / d_mp2
+        );
+        let ratio = (d_rpax / d_mp2).abs();
+        assert!(
+            d_mp2.abs() > 1e-7,
+            "{:?}: RI-MP2 fit error {d_mp2}",
+            op.kind
+        );
+        assert!(
+            (0.2..5.0).contains(&ratio),
+            "{:?}: RPAx RI error {d_rpax} vs MP2 RI error {d_mp2}",
+            op.kind
+        );
+    }
 }

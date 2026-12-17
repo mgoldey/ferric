@@ -119,8 +119,8 @@ pub use dispersion::{
     DispersionPartition, DynamicPolarizability,
 };
 pub use exchange_variants::{
-    rpax_peak_bytes, run_rpa_variants, run_rpax, ChannelStability, RingProblem, RpaVariant,
-    RpaVariantsConfig, RpaVariantsResult, RpaxChannel, RpaxResult, VariantOutcome,
+    rpax_peak_bytes, run_rpa_variants, run_rpax, ChannelStability, RingIntegrals, RingProblem,
+    RpaVariant, RpaVariantsConfig, RpaVariantsResult, RpaxChannel, RpaxResult, VariantOutcome,
 };
 pub use screen::{build_screened_bov, build_screened_bov_boys, ScreenedBov};
 

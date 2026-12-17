@@ -8887,6 +8887,35 @@ def run_drpa_scan(
     """
     ...
 
+def run_rpax(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet | None,
+    rhf: RhfResult,
+    frozen_core: int | str | None = None,
+    operator: str | tuple[str, float] | tuple[str, float | None, float | None] | None = None,
+) -> dict[str, object]:
+    """RPAx (TDHF kernel) correlation energy on a closed-shell RHF result,
+    ``1/2 [E_pl(singlet) + 3 E_pl(triplet)]`` by the dense plasmon formula.
+
+    ``operator``: ``"coulomb"`` (default), ``("erf", omega)``,
+    ``("erfc", omega)``, or ``("terf"|"terfc", omega, r0)``; omega in
+    Bohr^-1, r0 in Bohr. J, J' and X' all use it.
+
+    ``auxbasis``: a fitting basis selects the RI route (the default use);
+    ``None`` selects exact four-centre integrals (nbas^4 memory, small
+    molecules, Coulomb/erf/erfc only). Both routes factor J, J' and X' the
+    same way, so the second-order term is the MP2 of the chosen route.
+
+    The dict carries ``e_corr`` and ``total_energy`` (None when a channel is
+    unstable, never NaN), ``rhf_energy``, ``second_order`` (equal to RI-MP2),
+    ``mp2``, ``route`` (``"ri"`` or ``"exact"``), ``stable``, ``channels`` (``channel``, ``weight``, ``plasmon``,
+    ``second_order``, ``min_omega_sq``, ``min_eig_a_plus_b``,
+    ``min_eig_a_minus_b``, ``stable``) and ``certificate`` (capability
+    ``"rpax"``). Dense (no*nv)^2 channels under the global memory pool.
+    """
+    ...
+
 def run_linlccd(
     mol: Molecule,
     basis_set: BasisSet,

@@ -5120,7 +5120,7 @@ const OPEN_SHELL_SCF_KINDS: &[&str] = &["uhf", "rohf", "ksdft"];
 /// stops before the basis is even loaded. (`run_optimize`/`run_frequencies`
 /// also refuse every kind they do not handle, but only after the geometry,
 /// basis and memory pool are set up.)
-const ENERGY_ONLY_KINDS: &[&str] = &["ccd", "ccsd(t)", "eom-ccsd", "drpa"];
+const ENERGY_ONLY_KINDS: &[&str] = &["ccd", "ccsd(t)", "eom-ccsd", "drpa", "rpax"];
 
 /// `method.kind`s whose Kohn-Sham reference is chosen by `[rpa] xc` (the same
 /// list `run()` uses to turn `[rpa] xc` into the SCF functional).
@@ -5508,6 +5508,9 @@ impl Config {
                  kind = \"ccsd\" or \"ccsd(t)\" (spin-blocked UCCSD on a UHF reference)",
                 if kind == "ccd" { "CCD" } else { "EOM-CCSD" }
             ),
+            "rpax" => "RPAx runs on a closed-shell RHF reference only (library: \
+                       ferric_rpa::run_rpax also takes a UHF reference)"
+                .to_string(),
             "drpa" => "dRPA (exact or local) runs on a single restricted occupied space; \
                        no open-shell variant exists in the CLI (open-shell RPA is \
                        kind = \"pdep-rpa\")"
@@ -6424,7 +6427,7 @@ impl Config {
     ///   open-shell molecule (every local path localizes one restricted
     ///   occupied space);
     /// * `[mp2] linlccd_variant` on any kind but `linlccd`;
-    /// * any other `[mp2]` key on `drpa`, `linlccd` or a local `rimp2`, which
+    /// * any other `[mp2]` key on `drpa`, `rpax`, `linlccd` or a local `rimp2`, which
     ///   read only `auxbasis` and `frozen_core` (plus `linlccd_variant` for
     ///   `linlccd`). The set of keys a file wrote comes from serde
     ///   ([`Mp2Cfg::set_keys`]), so a new `[mp2]` field is covered without
@@ -6451,7 +6454,7 @@ impl Config {
             ));
         }
         let read: Option<&[&str]> = match (kind, &model) {
-            ("drpa", _) => Some(&["auxbasis"][..]),
+            ("drpa" | "rpax", _) => Some(&["auxbasis"][..]),
             ("linlccd", _) => Some(&["auxbasis", "linlccd_variant"][..]),
             ("rimp2", Some(_)) => Some(&["auxbasis"][..]),
             ("att-rimp2", Some(_)) => {

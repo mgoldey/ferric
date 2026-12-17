@@ -20,7 +20,7 @@ The grades are those of `site/src/reference/validation.md`, which is the authori
 
 The Energy column is the kind's grade. `task = "optimize"` and `task = "frequencies"` are graded separately by the certificate (`TASK_KIND_ROWS` and `TASK_KIND_GRADE_CAPS` in the `ferric-core` certificate module): a task row takes the lower of the kind's grade and its ceiling, and a task with no row is not graded. `task = "md"` is not graded. The Chapters column comes from the registry's routes for the kind; a kind with no route shows its family name.
 
-32 kinds: 17 Proven, 12 Proven (narrow), 3 Smoke.
+33 kinds: 17 Proven, 13 Proven (narrow), 3 Smoke.
 
 | `method.kind` | Chapters | Python | Energy | `optimize` | `frequencies` |
 |---|---|---|---|---|---|
@@ -48,6 +48,7 @@ The Energy column is the kind's grade. `task = "optimize"` and `task = "frequenc
 | `eom-ccsd` | [16](16-coupled-cluster/index.md) | `run_eom_ccsd` | Proven (narrow) | not graded | not graded |
 | `linlccd` | [16](16-coupled-cluster/index.md) | `run_linlccd` | Proven (narrow) | not graded | not graded |
 | `drpa` | [18](18-rpa/index.md) | `run_drpa`, `run_drpa_scan` (local ε scan) | Proven (narrow) | not graded | not graded |
+| `rpax` | [18](18-rpa/index.md) | `run_rpax` | Proven (narrow) | not graded | not graded |
 | `wb97x-l-v` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md) | none | Proven (narrow) | not graded | not graded |
 | `b2plyp` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md), [25](25-dispersion/index.md) | `run_double_hybrid(kind="b2plyp")` | Proven | not graded | not graded |
 | `dsd-pbep86` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md), [25](25-dispersion/index.md) | `run_double_hybrid(kind="dsd-pbep86")` | Proven | not graded | not graded |
