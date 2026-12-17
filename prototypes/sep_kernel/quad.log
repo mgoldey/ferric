@@ -12,3 +12,4 @@
 {"R_bohr": 50.0, "tol": 1e-06, "gl": 20, "gl_sq": 22, "log_gl": 21, "log_gl_u0": -4.5, "log_gl_tail_order": 3, "log_tr": null, "log_tr_u0": null, "log_tr_tail_order": null, "geo_gl": 28, "geo_gl_cfg": [0.35, 7, 4, 3], "opt": 9}
 {"R_bohr": 50.0, "tol": 1e-08, "gl": 25, "gl_sq": 27, "log_gl": 29, "log_gl_u0": -5.0, "log_gl_tail_order": 3, "log_tr": null, "log_tr_u0": null, "log_tr_tail_order": null, "geo_gl": 49, "geo_gl_cfg": [0.5, 7, 7, 3], "opt": 16}
 {"R_bohr": 50.0, "tol": 1e-10, "gl": 28, "gl_sq": 32, "log_gl": 38, "log_gl_u0": -5.5, "log_gl_tail_order": 3, "log_tr": null, "log_tr_u0": null, "log_tr_tail_order": null, "geo_gl": 64, "geo_gl_cfg": [0.5, 8, 8, 3], "opt": 22}
+{"R_bohr": 100.0, "tol": 1e-06, "gl": 29, "gl_sq": 28, "log_gl": 24, "log_gl_u0": -5.0, "log_gl_tail_order": 3, "log_tr": null, "log_tr_u0": null, "log_tr_tail_order": null, "geo_gl": 35, "geo_gl_cfg": [0.35, 7, 5, 3], "opt": 12}
