@@ -190,3 +190,116 @@ identical (survivor counts equal); candidates at C64 fall 4.5e10 -> 2.8e9.
 C32 -> C64 the fused SR J+K now grows as N^1.4 (was N^2.7), the same as LinK K
 alone. Shared box, back-to-back runs: expect noise. Raw: srjk_step_csbket.jsonl,
 srjk_step_main.jsonl.
+
+## The whole wB97X SCF from the scalable pieces (`rsh_route.py`, 2026-12-16/17)
+
+`rsh_route.py` assembles the closed-shell wB97X/def2-SVP Fock matrix from ferric's pieces
+(omega = omega_J = 0.3, ferric main + PR #795 + PR #796 merged locally, never pushed):
+
+    F = T + V_ne^SR + J^SR + M_grid - 1/2 (c_sr K^SR + c_lr K^LR) + V_xc
+
+| piece | call | notes |
+|---|---|---|
+| SR J + SR K | `jk(D, "erfc", 0.3, screening="csb")` | one fused pass (#796) |
+| LR J + V_ne^LR | `grid_lr_coulomb(0.3, h=1.0).build(D)` | neutral charge on one grid (#795); V_ne^SR = V_ne - V_ne^LR with V_ne^LR analytic as in `grid_scf.py`, built per 16-atom chunk with `eri3_block` (#793) |
+| LR K, `--lrk fit` | `df_jk(family_basis(level=1), "erf", 0.3).k(D)` | lr_family level 1 (C 5s4p3d2f, H 3s2p) |
+| LR K, `--lrk link` | `link_k(D, "erf", 0.3, screening="csb")` | exact LinK |
+| semi-local XC | `xc_functional("HYB_GGA_XC_WB97X").eval(D)` | run_dft's grid; `exchange_mix` = (0.157706, 1.0, 0.3) |
+
+No ferric binding was missing: the XC evaluator (`AoIntegrals.xc_functional`) is already
+in Python, so no new PR. DIIS on the commutator (8 vectors); convergence is run_dft's gate
+(rms dD < 1e-6, max|dD| < 1e-5, |dE| < 1e-3, on the total density). Both the route and
+run_dft start from the same STO-3G RHF density projected to def2-SVP (`dm0=`). Two rayon
+threads, two BLAS threads.
+
+### Validation at C8 (Eh)
+
+| route | E | run_dft reference (same dm0) | E_ref | route - ref | iterations (ref) |
+|---|---|---|---|---|---|
+| LR K fit (level 1) | -315.394722763970 | 4c J, LinK SR K, LR K fit with the same level-1 basis | -315.394722765073 | **+1.1e-9** | 8 (9) |
+| LR K exact (LinK) | -315.394722768814 | 4c J, LinK SR K, LR K fit with jkfit | -315.394722769592 | **+7.8e-10** | 8 (9) |
+| | | run_dft defaults (RI-J and RI-K on jkfit) | -315.394876473974 | +1.5e-4 | (9) |
+
+- The route agrees with the matched run_dft to 1e-9 Eh, four orders inside the 1e-5 target.
+- Fixed-density attribution at the converged density: the grid's LR electrostatics vs the
+  analytic split is +8.4e-10 Eh (that is most of the 1.1e-9 against the matched reference,
+  which shares the fit); the level-1 LR K fit vs exact erf K is +4.8e-9 Eh. So against an
+  all-exact wB97X the fit dominates; against the matched run_dft the grid does.
+- The 1.5e-4 Eh gap to run_dft's defaults is run_dft's own RI-J (+ fitted SR K) error, not the
+  route's: with 4c J and exact SR K, run_dft lands on the route.
+- C32: route (exact LR K) -1257.996928546765 vs matched run_dft (fit LR K) -1257.996928527886:
+  -1.9e-8, the level-1 fit error at C32 (route with the fit at iteration 7: +2.3e-8 above the
+  exact-LR-K route at iteration 7, same sign and size). Iterations 8 (run_dft 9).
+
+### Per-piece cost per Fock build (s), quiet machine
+
+Fixed density (the projected guess), one Fock build, min of 2 (`--bench 2`,
+`rsh_route_bench_quiet.jsonl`), LR K = exact LinK. C8-C64 ran on an idle box (load 1.4-2.9,
+i.e. this run alone); C96 ran after another agent restarted (load 5-6), so its column reads
+high.
+
+| N | nao | SR J+K (erfc, csb) | grid LR J | LR K (erf LinK) | XC | total | set-up* | peak RSS |
+|---|---|---|---|---|---|---|---|---|
+| 8 | 202 | 2.21 | 0.07 | 1.77 | 0.17 | 4.2 | 1.2 | 0.54 GB |
+| 32 | 778 | 23.7 | 0.35 | 38.4 | 0.90 | 63.3 | 6.2 | 2.51 GB |
+| 64 | 1546 | 61.3 | 0.74 | 129.5 | 1.88 | 193.4 | 31.0 | 5.13 GB |
+| 96 (load 5-6) | 2314 | 119.9 | 1.17 | 242.3 | 2.98 | 366.3 | 85.0 | 7.51 GB |
+
+\* once per SCF: one-electron integrals, the XC grid, V_ne^LR by `eri3_block`, grid set-up.
+
+Growth exponents (local, ln t ratio / ln N ratio):
+
+| piece | C8 -> C32 | C32 -> C64 | C64 -> C96 (loaded) | fit C32-C96 |
+|---|---|---|---|---|
+| SR J+K | 1.71 | **1.37** | 1.65 | 1.48 |
+| grid LR J | 1.11 | 1.09 | 1.14 | 1.10 |
+| LR K (LinK erf) | 2.22 | **1.75** | 1.55 | 1.68 |
+| XC | 1.22 | 1.07 | 1.14 | 1.09 |
+| total | 1.95 | 1.61 | 1.58 | 1.55 |
+
+Diagonalisation + DIIS (from the SCFs, noisy) is 1-5 s per iteration at C64-C96: not a factor yet.
+
+### Full SCFs (shared machine, load 4-8)
+
+| N | LR K | iterations (run_dft) | per-iteration median: SR / grid / LR K / XC / diag (s) | SCF wall | peak RSS | run_dft (matched) wall, RSS |
+|---|---|---|---|---|---|---|
+| 8 | fit | 8 (9) | 3.64 / 0.10 / 0.45 / 0.25 / 0.01 | 36 s | 0.86 GB | 55 s (defaults: 12 s) |
+| 8 | LinK | 8 (9) | 3.82 / 0.11 / 3.14 / 0.25 / 0.01 | 59 s | 0.55 GB | 66 s |
+| 32 | fit | 7 done, killed in 8 (see below) | 30.6 / 0.47 / 62.0 / 1.02 / 0.22 | - | 7.6 GB | 985 s, 9 it, 7.6 GB |
+| 32 | LinK | 8 (9) | 57.8 / 0.84 / 105.4 / 2.19 / 1.12 | 1297 s | 2.6 GB | |
+| 64 | LinK | 9 | 108.8 / 1.29 / 208.1 / 2.79 / 2.79 | 3236 s | 5.6 GB | not runnable (below) |
+| 96 | LinK | 3 iterations only (timing) | 148.7 / 1.43 / 260.6 / 3.37 / 4.87 | (1273 s for 3) | 7.75 GB | not runnable |
+
+Iterations stay at 8-9 from C8 to C64, as in run_dft. These timings carry 1.5-2x load noise
+(the C32 SR pass took 24 s quiet and 30-73 s here), so the exponents come from the quiet
+table above.
+
+### What did not work
+
+- **The fitted LR K does not scale and does not fit.** Level 1 costs 0.45 s at C8 and 37-62 s
+  at C32 (N^3.2), against LinK erf's 1.8 / 38 s. `df_jk` keeps the raw packed tensor
+  resident (5.0 GB at C32, naux 2066) and stores the dressed one as full squares
+  (naux*nao^2, 10 GB), so at C32 it fits neither 15 GB of RAM nor the 6.5 GB free on /tmp
+  (the spill needs 5.0 GB + a 2 GB margin). Spilled to /dev/shm instead, the SCF ran 7
+  iterations and was OOM-killed (the box's shared memory cgroup) in the 8th; the kill also
+  took one other process in that cgroup. At C64 the packed tensor alone is 39 GB.
+  run_dft itself does C32 with this fit (raw recomputed once, not held; 7.6 GB peak) but
+  not C64 (39 GB), and its jkfit defaults (naux 3588 at C32, 7140 at C64) are larger still,
+  so **no run_dft reference exists at C64 or C96** on this machine.
+- C96 was timed for 3 iterations, not converged (the SCF would take ~1 h of LR K alone).
+
+### The next bottleneck
+
+**LR exchange.** With exact LinK erf it is 1.6x the SR J+K pass at C32 and 2.0-2.1x at C64-C96 (129 s of
+193 s per build at C64, quiet) and grows faster: N^1.75 from C32 to C64 against N^1.37 for
+the fused SR pass, the grid LR J (N^1.1, under 1% of a build) and XC (N^1.1, 1%). The
+fitted alternative breaks even with LinK erf around C32 and is N^3 in time and memory.
+So the next piece to make near-linear is LR K: a local fit with bounded domains
+(`lr_local_k`: ~N^1.1 in 1D) or an erf LinK that screens as hard as the erfc one.
+Memory is a separate, linear wall: the XC functional object holds ~1.9 GB at C32 (the
+route's 2.5 GB peak is mostly it; 7.5 GB at C96), and set-up (XC grid + V_ne^LR) reaches
+85 s at C96.
+
+Raw: `rsh_route.jsonl` (C8 validations, full SCFs, run_dft references, the partial C32 fit
+run), `rsh_route_3it.jsonl` (3-iteration runs under load), `rsh_route_bench.jsonl` (the
+same bench under load 6-7), `rsh_route_bench_quiet.jsonl` (the table above).
