@@ -41,6 +41,7 @@
   - [7.4 RI-J, RI-K and Split-RI-J](07-hartree-fock/04-ri-j-ri-k-split-ri-j.md)
   - [7.5 LinK, seminumerical exchange (COSX) and CFMM](07-hartree-fock/05-link-cosx-cfmm.md)
   - [7.6 Fock hooks](07-hartree-fock/06-fock-hooks.md)
+  - [7.7 Long-range electrostatics on a grid](07-hartree-fock/07-grid-lr-coulomb.md)
 - [8. Convergence](08-convergence/index.md)
   - [8.1 DIIS and its variants](08-convergence/01-diis.md)
   - [8.2 Level shift, MOM and smearing](08-convergence/02-level-shift-mom-smearing.md)

@@ -25,6 +25,10 @@ ndarray-linalg = { workspace = true }
 ndarray-npy = { version = "0.9", default-features = false, features = ["npz"] }
 openblas-src = { workspace = true }
 rayon = { workspace = true }
+# Pure-Rust FFTs for grid_lr's isolated (Hockney) convolution. MIT / MIT OR
+# Apache-2.0, pinned exactly.
+realfft = "=3.5.1"
+rustfft = "=6.4.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
