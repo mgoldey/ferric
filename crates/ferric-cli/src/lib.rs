@@ -5975,10 +5975,13 @@ const DRPA_DIIS_SUBSPACE: usize = 8;
 
 /// Where an exact dRPA that does not fit should go instead.
 const EXACT_DRPA_MEMORY_HINT: &str =
-    "hint: exact dRPA holds the dressed (P|ia) tensor, the aux metric and one naux x naux \
-     dielectric per worker. A smaller [mp2] auxbasis, more frozen core ([mp2] frozen_core), \
-     a larger [memory] budget_gb, or [local] scheme = \"amplitude-threshold\" with a stated eps \
-     (the local approximation) reduce it.";
+    "hint: exact dRPA holds the dressed (P|ia) tensor and the aux metric for the whole run, and \
+     one naux x naux dielectric per worker. While the tensor is built the (P|mn) AO tensor \
+     is held at the tier the budget admits (in core, packed, or spilled to disk), so a smaller \
+     budget already takes the cheaper tier before it refuses; the figure below is the \
+     cheapest tier's. A smaller [mp2] auxbasis, more frozen core ([mp2] frozen_core), a larger \
+     [memory] budget_gb, or [local] scheme = \"amplitude-threshold\" with a stated eps (the \
+     local approximation) reduce it.";
 
 /// Refuse an EXACT `drpa` run whose frequency route cannot fit the memory
 /// budget, BEFORE the SCF: the same charge `run_pdep_rpa_energy`'s preflight
@@ -5994,19 +5997,32 @@ fn preflight_exact_drpa(
     }
     let (_, dfbs) = correlation_aux(cfg, sys)?;
     let rpa_cfg = ferric_rpa::exact_drpa_config(cfg.mp2.frozen_core.resolve(mol), budget);
-    let need = ferric_rpa::aux_route_charge_bytes_on(&dfbs, &rpa_cfg)?;
+    let charge = ferric_rpa::aux_route_charge_on(&dfbs, &rpa_cfg)?;
     let have = ferric_core::memory::resolve_budget(budget);
-    if need > have.bytes {
-        let gib = |b: usize| b as f64 / (1024.0 * 1024.0 * 1024.0);
-        return Err(CliError::verbatim(format!(
-            "error: exact dRPA (kind = \"drpa\", no [local]) needs ~{:.2} GiB, over the {:.2} GiB \
-             memory budget [source: {}]; refused before the SCF.\n{EXACT_DRPA_MEMORY_HINT}",
-            gib(need),
-            gib(have.bytes),
-            have.source.label()
-        )));
+    if charge.total > have.bytes {
+        return Err(CliError::verbatim(exact_drpa_refusal(&charge, &have)));
     }
     Ok(())
+}
+
+/// The refusal text of [`preflight_exact_drpa`]: the figure, the AO tier it
+/// was planned at, the planes held for the whole run, and the budget.
+fn exact_drpa_refusal(
+    charge: &ferric_rpa::budget::ScanCharge,
+    have: &ferric_core::memory::BudgetResolution,
+) -> String {
+    let gib = |b: usize| b as f64 / (1024.0 * 1024.0 * 1024.0);
+    format!(
+        "error: exact dRPA (kind = \"drpa\", no [local]) needs ~{:.2} GiB at the {} AO tier \
+         ({:.2} GiB of planes held for the whole run, then the larger of the AO-tensor \
+         phase and the dRPA phase), over the {:.2} GiB memory budget [source: {}]; refused \
+         before the SCF.\n{EXACT_DRPA_MEMORY_HINT}",
+        gib(charge.total),
+        charge.ao_tier.name(),
+        gib(charge.persistent),
+        gib(have.bytes),
+        have.source.label()
+    )
 }
 
 /// Refuse, BEFORE the SCF, an energy run of a kind whose correlated stage is
