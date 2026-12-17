@@ -55,7 +55,7 @@ r₁₂⁴.
 | 50 | 1e-10 | 28 | 32 | 38 | – |
 | **100** | 1e-6 | 29 | 28 | 24 | 12 |
 | **100** | **1e-8** | **35** | **35** | **35** | **19** |
-| 100 | 1e-10 | R100_1E10 |
+| 100 | 1e-10 | 42 | 42 | 47 | not run (fit too slow; > 19) |
 
 Notes on the rules:
 - The substitution t = ωs is only a rescale, so plain Gauss–Legendre on [0, ω] is the baseline.

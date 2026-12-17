@@ -8,3 +8,5 @@
   val = C * (np.exp(-np.outer(x ** 2, nodes ** 2)) @ weights)
 {"R_bohr": 100.0, "tol": 1e-06, "gl": 29, "gl_sq": 28, "log_gl": 24, "log_gl_u0": -5.0, "opt": 12}
 {"R_bohr": 100.0, "tol": 1e-08, "gl": 35, "gl_sq": 35, "log_gl": 35, "log_gl_u0": -5.5, "opt": 19}
+gl 42 gl_sq 42
+log_gl (47, np.float64(-6.5))
