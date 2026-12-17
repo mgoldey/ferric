@@ -5667,6 +5667,15 @@ pub fn amplitude_lmp2_direct(
         }
         None => rhf,
     };
+    agree_on_stripe(
+        dcfg,
+        "the early memory check",
+        crate::lmp2_amplitude::lmp2_memory_check(
+            (mol, dfbs, rhf),
+            cfg,
+            crate::lmp2_amplitude::LocalMp2Memory::direct(cfg.eps),
+        ),
+    )?;
     // The virtual space is built on each rank alone and can fail on one
     // (its full-space check is an environment read per process), while the
     // strip build that follows is collective: agreed first.

@@ -1286,6 +1286,7 @@ pub fn amplitude_lmp2(
     cfg: &AmplitudeLmp2Config,
 ) -> Result<AmplitudeLmp2Result, FerricError> {
     require_hf_reference(rhf, "lmp2_amplitude")?;
+    lmp2_memory_check((mol, dfbs, rhf), cfg, LocalMp2Memory::in_core(cfg))?;
     let (vvhv, t_spaces_s, report) =
         checked_vvhv_with(mol, obs, obs_bs, rhf, "lmp2_amplitude", &cfg.virtual_space)?;
     let mut r = amplitude_lmp2_with_virtuals(mol, obs, dfbs, op, rhf, cfg, &vvhv)?;
@@ -1293,6 +1294,89 @@ pub fn amplitude_lmp2(
     r.virtual_space = report;
     eprintln!("lmp2_amplitude: {}", r.virtual_space.log_line(&r.timings));
     Ok(r)
+}
+
+/// The local MP2's part of the early memory check
+/// ([`crate::local_memory::local_memory_check`]). In core it runs on the
+/// global RI factor (with per-pair domain fits when `fit_radius_bohr` is
+/// set, which form no global whitened copy); at ε = 0 the PCG holds its
+/// [`crate::ragged::PCG_RESIDENT_VECTORS`] amplitude vectors beside the full
+/// pair space, while the gather plan is optional (the plan-free matvec is
+/// the smallest tier). At ε > 0 the ragged sets scale with the pattern and
+/// the integral-direct strips with the locality maps; both are charged when
+/// they exist, so the smallest tier adds nothing here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalMp2Memory {
+    /// The run's ε.
+    pub eps: f64,
+    /// The shared integral planes of the route.
+    pub route: crate::local_memory::LocalRoute,
+}
+
+impl LocalMp2Memory {
+    /// The in-core route of `cfg`.
+    pub fn in_core(cfg: &AmplitudeLmp2Config) -> Self {
+        use crate::local_memory::LocalRoute;
+        Self {
+            eps: cfg.eps,
+            route: match cfg.fit_radius_bohr {
+                None => LocalRoute::GlobalFactor,
+                Some(_) => LocalRoute::GlobalFactorDomainFits,
+            },
+        }
+    }
+
+    /// The integral-direct route ([`crate::lmp2_direct`]).
+    pub fn direct(eps: f64) -> Self {
+        Self {
+            eps,
+            route: crate::local_memory::LocalRoute::OwnIntegrals,
+        }
+    }
+}
+
+impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
+    fn route(&self) -> crate::local_memory::LocalRoute {
+        self.route
+    }
+
+    fn eps(&self) -> f64 {
+        self.eps
+    }
+
+    fn reserve_minimum(
+        &self,
+        s: &crate::local_memory::LocalShapes,
+        plan: &mut ferric_core::memory::plan::MemoryPlan,
+    ) -> String {
+        if self.route == crate::local_memory::LocalRoute::OwnIntegrals {
+            return "integral-direct strips and pair blocks (charged after the locality maps)"
+                .into();
+        }
+        if self.eps != 0.0 {
+            return "eps-pattern plan-free PCG (charged by the solver)".into();
+        }
+        let amplitudes = (s.no * s.no).saturating_mul(s.nv * s.nv);
+        plan.reserve(
+            "exact PCG amplitude vectors",
+            crate::ragged::PCG_RESIDENT_VECTORS.saturating_mul(amplitudes),
+            ferric_core::memory::plan::Lifetime::Transient,
+        );
+        "exact (eps = 0) plan-free PCG".into()
+    }
+}
+
+/// The early memory check of a local MP2 run on the reference `rhf`
+/// ([`crate::local_memory::local_memory_check`] with `model`), before the
+/// VV-HV space, the localization and any integral.
+pub fn lmp2_memory_check(
+    (mol, dfbs, rhf): (&Molecule, &PreparedBasis, &ScfResult),
+    cfg: &AmplitudeLmp2Config,
+    model: LocalMp2Memory,
+) -> Result<(), FerricError> {
+    use crate::local_memory::{local_memory_check, LocalShapes};
+    let s = LocalShapes::of_reference(mol, rhf, dfbs.nbasis(), cfg.frozen_core)?;
+    local_memory_check("amplitude LMP2", &model, &s, cfg.eri3_budget_bytes).map(drop)
 }
 
 /// Number of probe vectors [`probe_vvhv`] applies.
@@ -1753,6 +1837,13 @@ pub fn assemble_basis_on_spaces(
         ..
     } = sp.clone();
     let c_vloc = &vvhv.c_vloc;
+    let shapes = crate::local_memory::LocalShapes {
+        nbas: obs.nbasis(),
+        naux: dfbs.nbasis(),
+        no,
+        nv,
+    };
+    crate::local_memory::check_basis_planes(&shapes, eri3_budget)?;
     let budget = eri3_budget_bytes(eri3_budget);
     let b3 = eri3_mo_ov_blocked(op, obs, dfbs, &c_locc, c_vloc, budget)?;
     let naux = b3.shape()[0];
