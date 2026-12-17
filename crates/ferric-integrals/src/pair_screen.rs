@@ -138,6 +138,18 @@ fn poly_moment(ka: usize, kb: usize, pa: f64, pb: f64, p: f64, off: usize) -> f6
     s
 }
 
+/// The scalars of one primitive pair that the moment factor reads: the two
+/// exponents, the offsets `|PA|`, `|PB|` of the product centre from each
+/// shell centre, and the total exponent `p = ea + eb` (for the worst-case
+/// envelope, the largest exponents, `|PA| = |PB| = R` and the smallest `p`).
+#[derive(Clone, Copy)]
+struct PrimPair {
+    ea: f64,
+    eb: f64,
+    pa: f64,
+    pb: f64,
+    p: f64,
+}
 impl PairScreen {
     /// Build the per-shell screening data. `threshold <= 0` keeps every pair.
     pub fn new(prep: &PreparedBasis, op: ScreenOp, threshold: f64) -> Self {
@@ -186,18 +198,9 @@ impl PairScreen {
     }
 
     /// The `(S|T|V)`-specific polynomial-moment factor of one primitive pair.
-    /// `ea`/`eb` only enter T's gradient coefficients (`2a`, `2b`).
-    #[allow(clippy::too_many_arguments)]
-    fn prim_factor(
-        &self,
-        a: &ScreenShell,
-        b: &ScreenShell,
-        ea: f64,
-        eb: f64,
-        pa: f64,
-        pb: f64,
-        p: f64,
-    ) -> f64 {
+    /// `q.ea`/`q.eb` only enter T's gradient coefficients (`2a`, `2b`).
+    fn prim_factor(&self, a: &ScreenShell, b: &ScreenShell, q: PrimPair) -> f64 {
+        let PrimPair { ea, eb, pa, pb, p } = q;
         match self.op {
             ScreenOp::Overlap => poly_moment(a.l, b.l, pa, pb, p, 3),
             ScreenOp::Nuclear(ztot) => ztot * poly_moment(a.l, b.l, pa, pb, p, 2),
@@ -232,7 +235,7 @@ impl PairScreen {
                 }
                 let (pa, pb) = (eb * r / p, ea * r / p);
                 let amp = (a.coefs[i] * b.coefs[j]).abs() * a.g * b.g * k;
-                tot += amp * self.prim_factor(a, b, ea, eb, pa, pb, p);
+                tot += amp * self.prim_factor(a, b, PrimPair { ea, eb, pa, pb, p });
             }
         }
         tot
@@ -253,7 +256,17 @@ impl PairScreen {
             * a.g
             * b.g
             * k
-            * self.prim_factor(a, b, a.a_max, b.a_max, r, r, a.a_min + b.a_min)
+            * self.prim_factor(
+                a,
+                b,
+                PrimPair {
+                    ea: a.a_max,
+                    eb: b.a_max,
+                    pa: r,
+                    pb: r,
+                    p: a.a_min + b.a_min,
+                },
+            )
     }
 
     /// `true` when the `(s1, s2)` block must be computed.
