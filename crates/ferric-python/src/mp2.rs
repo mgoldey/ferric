@@ -1613,10 +1613,13 @@ pub(crate) fn run_drpa_scan(
 
 /// Linearized ladder CCD on an RHF reference (closed-shell). `variant`:
 /// `"hh"` (default, LinLCCD(hh)), `"drivers-only"` (no ladder; reproduces
-/// RI-MP2) or `"full"` (hh + pp ladders, CCD-like VVVV memory) — the CLI's
-/// `[mp2] linlccd_variant` spellings, parsed by the same strict parser.
+/// RI-MP2) or `"full"` (hh + pp ladders; the pp ladder through the CCSD
+/// packed-pair machinery) — the CLI's `[mp2] linlccd_variant` spellings,
+/// parsed by the same strict parser.
 ///
-/// EXACT by default (`ferric_cc::linlccd::linlccd`, the CLI `linlccd`).
+/// Canonical by default: the closed-shell spin-adapted RI
+/// `ferric_cc::linlccd::linlccd` (the CLI `linlccd` with `[mp2]
+/// linlccd_integrals = "ri"`; the exact-integral route is CLI/library only).
 /// `local="amplitude-threshold"` with `eps=` (required; no default) runs the
 /// amplitude-threshold LinLCCD in the localized basis; `eps=0` reproduces the
 /// exact method of the same variant. `compute_reference=True` (local only)
@@ -1774,7 +1777,7 @@ pub(crate) fn run_linlccd(
             ),
             read_from,
         ),
-        &auxbasis.inner.name,
+        Some(&auxbasis.inner.name),
         fc,
         var,
         local_cert,

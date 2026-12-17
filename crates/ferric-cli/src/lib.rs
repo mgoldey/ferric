@@ -34,7 +34,7 @@ use ferric_cc::ccd::ccd_on;
 use ferric_cc::ccsd_closed_shell::ccsd_closed_shell_on;
 use ferric_cc::ccsd_t_closed_shell::ccsd_t_closed_shell_on;
 use ferric_cc::double_hybrid::{run_wb97x_l_v_on, DoubleHybridConfig};
-use ferric_cc::linlccd::linlccd_on;
+use ferric_cc::linlccd::{linlccd_on, LinLccdIntegrals};
 use ferric_cc::CcConfig;
 use ferric_core::basis;
 use ferric_core::basis::BasisSet;
@@ -1540,6 +1540,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // is refused here, before the SCF.
     preflight_exact_drpa(&cfg, &sys, budget_bytes)?;
     preflight_rpax(&cfg, &sys, budget_bytes)?;
+    preflight_linlccd(&cfg, &sys, budget_bytes)?;
     preflight_ri_mp2_mo_side(&cfg, &sys, method, budget_bytes)?;
 
     // RHF and closed-shell KS-DFT both run through `solve_rhf` (KS-DFT is
@@ -5179,8 +5180,11 @@ fn run_ccsd(
 /// (`hh` default = LinLCCD(hh); `drivers-only` reproduces RI-MP2; `full`
 /// adds the pp ladder with CCD-like VVVV memory).
 ///
-/// Exact by default: the canonical `ferric_cc::linlccd::linlccd`, which
-/// supports all three variants. With `[local] scheme = "amplitude-threshold"`
+/// Canonical by default: the closed-shell spin-adapted RI
+/// `ferric_cc::linlccd::linlccd` (`[mp2] linlccd_integrals = "ri"`), or the
+/// exact-integral spin-orbital `ferric_cc::linlccd_exact::linlccd_exact`
+/// (`"exact"`, no aux basis); both support all three variants and are
+/// preflighted before the SCF (`preflight_linlccd`). With `[local] scheme = "amplitude-threshold"`
 /// it is the amplitude-threshold LinLCCD in the localized basis
 /// (`ferric_cc::linlccd_amplitude`); `eps = 0` reproduces the exact method of
 /// the same variant. Aux basis as `run_ccsd` (`[mp2] auxbasis`, default
@@ -5205,72 +5209,31 @@ fn run_linlccd(
         ));
     }
     let variant = cfg.mp2.linlccd_variant().map_err(CliError::msg)?;
+    let integrals = cfg.mp2.linlccd_integrals().map_err(CliError::msg)?;
     let model = cfg.local_model().map_err(CliError::msg)?;
     let method = format!("LinLCCD({})", variant.as_str());
-    let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
-    let frozen_core = cfg.mp2.frozen_core.resolve(mol);
+    let aux = linlccd_aux(cfg, sys, integrals)?;
+    let dfbs = aux.as_ref().map(|(_, dfbs)| dfbs);
+    let cc_config = CcConfig {
+        frozen_core: cfg.mp2.frozen_core.resolve(mol),
+        memory_budget_bytes: budget_bytes,
+        ..Default::default()
+    };
+    let canonical = || linlccd_canonical(sys, result, dfbs, &cc_config, variant);
     let (e_corr, local, cg_converged) = match &model {
         None => {
-            let cc_config = CcConfig {
-                frozen_core,
-                memory_budget_bytes: budget_bytes,
-                ..Default::default()
-            };
-            let cc = linlccd_on(&dfbs, result, &cc_config, variant)?;
+            let e = canonical()?;
             println!("{}", model_label(&method, None));
-            (cc.correlation_energy, None, true)
+            (e, None, true)
         }
-        Some(m) => {
-            use ferric_cc::linlccd_amplitude::{amplitude_linlccd_on, AmplitudeLinLccdConfig};
-            let eps = m.eps[0];
-            let r = amplitude_linlccd_on(
-                &dfbs,
-                result,
-                &AmplitudeLinLccdConfig {
-                    eps,
-                    frozen_core,
-                    eri3_budget_bytes: budget_bytes,
-                    ..Default::default()
-                },
-                variant,
-            )?;
-            let local = LocalPrint {
-                eps,
-                keep_fraction: r.keep_fraction,
-                integral_direct: false,
-            };
-            println!("{}", model_label(&method, Some(&local)));
-            println!(
-                "  keep {:.4}  cg {}  relres {:.2e}  converged {}",
-                r.keep_fraction, r.cg_iterations, r.cg_relres, r.cg_converged
-            );
-            if !r.cg_converged {
-                eprintln!(
-                    "warning: local LinLCCD PCG did not converge (relres {:.2e} after {} \
-                     iterations)",
-                    r.cg_relres, r.cg_iterations
-                );
-            }
-            (r.e_corr, Some(local), r.cg_converged)
-        }
+        Some(m) => local_linlccd(m, dfbs, result, &cc_config, variant, &method)?,
     };
     // `[local] reference = true`: the exact LinLCCD of the same variant (the
     // canonical solve), and the local error against it.
     let e_ref = match &model {
-        Some(m) if m.reference => Some(
-            linlccd_on(
-                &dfbs,
-                result,
-                &CcConfig {
-                    frozen_core,
-                    memory_budget_bytes: budget_bytes,
-                    ..Default::default()
-                },
-                variant,
-            )
-            .map_err(|e| CliError::msg(format!("exact LinLCCD reference: {e}")))?
-            .correlation_energy,
-        ),
+        Some(m) if m.reference => {
+            Some(canonical().map_err(|e| CliError::msg(format!("exact LinLCCD reference: {e}")))?)
+        }
         _ => None,
     };
     if model.is_some() {
@@ -5284,9 +5247,12 @@ fn run_linlccd(
             println!("{line}");
         }
     }
+    let aux_name = aux.as_ref().map(|(name, _)| name.as_str());
     println!(
-        "{method}/{} (aux: {}) on {}",
-        bs.name, aux_name, cfg.molecule.xyz
+        "{method}/{} ({}) on {}",
+        bs.name,
+        aux_name.map_or("exact integrals".to_string(), |name| format!("aux: {name}")),
+        cfg.molecule.xyz
     );
     println!("  nbasis     = {}", prep.nbasis());
     println!("  RHF energy = {:.10} Hartree", result.energy);
@@ -5294,8 +5260,8 @@ fn run_linlccd(
     println!("  Total      = {:.10} Hartree", result.energy + e_corr);
     let cert = print_certificate(&ferric_cc::certificate::linlccd_certificate(
         scf_cert,
-        &aux_name,
-        frozen_core,
+        aux_name,
+        cc_config.frozen_core,
         variant,
         local.as_ref().map(|l| (l.eps, l.keep_fraction)),
         cg_converged,
@@ -5306,6 +5272,7 @@ fn run_linlccd(
             result.energy + e_corr,
             serde_json::json!({
                 "variant": variant.as_str(),
+                "integrals": integrals.as_str(),
                 "e_corr": e_corr,
                 // null unless a local run opted in to the exact reference
                 "e_corr_exact": e_ref,
@@ -5317,6 +5284,93 @@ fn run_linlccd(
         );
     }
     Ok(())
+}
+
+/// The RI aux basis of a `linlccd` run: [`correlation_aux`] under
+/// `linlccd_integrals = "ri"`, `None` under `"exact"` (which fits nothing).
+fn linlccd_aux<'s>(
+    cfg: &Config,
+    sys: &'s PreparedSystem,
+    integrals: LinLccdIntegrals,
+) -> Result<Option<(String, PreparedAux<'s>)>, CliError> {
+    match integrals {
+        LinLccdIntegrals::Ri => Ok(Some(correlation_aux(cfg, sys)?)),
+        LinLccdIntegrals::Exact => Ok(None),
+    }
+}
+
+/// The canonical LinLCCD correlation energy: the closed-shell RI solver on
+/// `dfbs`, or with no aux basis the exact-integral spin-orbital route.
+fn linlccd_canonical(
+    sys: &PreparedSystem,
+    result: &ferric_scf::result::ScfResult,
+    dfbs: Option<&PreparedAux<'_>>,
+    cc: &CcConfig,
+    variant: ferric_cc::linlccd::LadderVariant,
+) -> Result<f64, CliError> {
+    let r = match dfbs {
+        Some(dfbs) => linlccd_on(dfbs, result, cc, variant)?,
+        None => ferric_cc::linlccd_exact::linlccd_exact(
+            sys.mol(),
+            sys.basis(),
+            sys.op(),
+            result,
+            cc,
+            variant,
+        )?,
+    };
+    Ok(r.correlation_energy)
+}
+
+/// The `[local]` amplitude-threshold LinLCCD of `run_linlccd`: energy, the
+/// printed local record and whether the PCG converged. It needs the RI aux
+/// basis (`Config::validate_local` refuses `[local]` with the exact route
+/// first; this is the library-level guard).
+fn local_linlccd(
+    m: &config::LocalModel,
+    dfbs: Option<&PreparedAux<'_>>,
+    result: &ferric_scf::result::ScfResult,
+    cc: &CcConfig,
+    variant: ferric_cc::linlccd::LadderVariant,
+    method: &str,
+) -> Result<(f64, Option<LocalPrint>, bool), CliError> {
+    use ferric_cc::linlccd_amplitude::{amplitude_linlccd_on, AmplitudeLinLccdConfig};
+    let dfbs = dfbs.ok_or_else(|| {
+        CliError::msg(
+            "[local] LinLCCD runs on RI integrals; [mp2] linlccd_integrals = \"exact\" has \
+             no local form"
+                .to_string(),
+        )
+    })?;
+    let eps = m.eps[0];
+    let r = amplitude_linlccd_on(
+        dfbs,
+        result,
+        &AmplitudeLinLccdConfig {
+            eps,
+            frozen_core: cc.frozen_core,
+            eri3_budget_bytes: cc.memory_budget_bytes,
+            ..Default::default()
+        },
+        variant,
+    )?;
+    let local = LocalPrint {
+        eps,
+        keep_fraction: r.keep_fraction,
+        integral_direct: false,
+    };
+    println!("{}", model_label(method, Some(&local)));
+    println!(
+        "  keep {:.4}  cg {}  relres {:.2e}  converged {}",
+        r.keep_fraction, r.cg_iterations, r.cg_relres, r.cg_converged
+    );
+    if !r.cg_converged {
+        eprintln!(
+            "warning: local LinLCCD PCG did not converge (relres {:.2e} after {} iterations)",
+            r.cg_relres, r.cg_iterations
+        );
+    }
+    Ok((r.e_corr, Some(local), r.cg_converged))
 }
 
 /// The `[mp2] auxbasis` (default [`config::DEFAULT_CORRELATION_AUX`]) name and
@@ -5967,6 +6021,65 @@ fn preflight_rpax(
         )));
     }
     Ok(())
+}
+
+/// Refuse a canonical `linlccd` run whose minimum cannot fit the memory
+/// budget, BEFORE the SCF: the plan the solver commits after it, from shapes
+/// alone (`ferric_cc::linlccd_closed_shell::cs_linlccd_plan` for the RI
+/// route, which already shrinks the DIIS history and the pp-ladder route to
+/// what fits, so only a budget that cannot hold the solve with no history is
+/// refused; `ferric_cc::linlccd_exact::exact_linlccd_memory_plan` for
+/// `"exact"`). Every basis function counts as an orbital, so a linearly
+/// dependent basis can be refused here and admitted after the SCF, never
+/// the reverse. A `[local]` run has its own budget and is not checked.
+fn preflight_linlccd(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    if cfg.method.kind != "linlccd" || !matches!(cfg.local_model(), Ok(None)) {
+        return Ok(());
+    }
+    let mol = sys.mol();
+    let variant = cfg.mp2.linlccd_variant().map_err(CliError::msg)?;
+    let integrals = cfg.mp2.linlccd_integrals().map_err(CliError::msg)?;
+    let nocc = (mol.nelec().max(0) as usize) / 2;
+    let nbas = sys.basis().nbasis();
+    let cc = CcConfig {
+        memory_budget_bytes: budget,
+        ..Default::default()
+    };
+    let shape = ferric_cc::linlccd::LinLccdShape {
+        no: nocc.saturating_sub(cfg.mp2.frozen_core.resolve(mol)),
+        nv: nbas.saturating_sub(nocc),
+        nbas,
+        naux: 0,
+        diis_subspace: cc.diis_subspace,
+    };
+    let bytes = ferric_core::memory::resolve_budget_bytes(budget);
+    let plan = match integrals {
+        LinLccdIntegrals::Ri => {
+            let (_, dfbs) = correlation_aux(cfg, sys)?;
+            let shape = ferric_cc::linlccd::LinLccdShape {
+                naux: dfbs.basis().nbasis(),
+                ..shape
+            };
+            ferric_cc::linlccd_closed_shell::cs_linlccd_plan(shape, variant, &cc, bytes)?.plan
+        }
+        LinLccdIntegrals::Exact => {
+            ferric_cc::linlccd_exact::exact_linlccd_memory_plan(shape, variant, bytes)
+        }
+    };
+    plan.check().map_err(|e| {
+        CliError::verbatim(format!(
+            "error: method.kind = \"linlccd\" ({} integrals, variant {}) does not fit the \
+             memory budget; refused before the SCF.\n{e}\nhint: more frozen core ([mp2] \
+             frozen_core), a smaller basis, variant \"hh\" instead of \"full\", or a larger \
+             [memory] budget_gb reduce it.",
+            integrals.as_str(),
+            variant.as_str()
+        ))
+    })
 }
 
 /// DIIS subspace of the CLI's `[local]` dRPA Riccati solve (the Python
