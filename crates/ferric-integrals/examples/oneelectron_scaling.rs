@@ -21,7 +21,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let prep = PreparedBasis::new(&mol, &bs)?;
     let t_prep = t0.elapsed().as_secs_f64();
     // optional 3rd arg: pair threshold (0 = unscreened), 4th: repetitions (min kept)
-    let thr: f64 = args.get(3).map_or(1e-14, |s| s.parse().unwrap());
+    let thr: f64 = args
+        .get(3)
+        .map_or(ferric_integrals::pair_screen::DEFAULT_PAIR_THRESHOLD, |s| {
+            s.parse().unwrap()
+        });
     let reps: usize = args.get(4).map_or(3, |s| s.parse().unwrap());
     let best = |f: &dyn Fn() -> ndarray::Array2<f64>| {
         let mut tmin = f64::INFINITY;

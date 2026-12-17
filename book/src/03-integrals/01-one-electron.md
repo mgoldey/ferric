@@ -157,8 +157,8 @@ Four points about it:
   e^{-\mu_{ij} R_{AB}^2}$ times exact Gaussian radial moments of the
   polynomial factor, with $\mu_{ij} = ab/(a+b)$ for primitive exponents $a$,
   $b$, and skips the pair when the bound is under
-  `ferric-integrals/src/pair_screen.rs::DEFAULT_PAIR_THRESHOLD` ($10^{-14}$,
-  the engines' precision). For $V$ the potential of a radial density is
+  `ferric-integrals/src/pair_screen.rs::DEFAULT_PAIR_THRESHOLD` ($10^{-30}$). For $V$
+  the potential of a radial density is
   largest at its centre, so one bound with $\sum_C |Z_C|$ covers every
   nucleus. Kept blocks are the same libint2 calls as before, so they are
   bit-identical; a skipped block is exactly zero, as libint2 itself returns
@@ -166,6 +166,14 @@ Four points about it:
   the threshold, with `0.0` for no screening. Kept pairs still sum over all
   nuclei because the $1/R$ tail of $V$ does not decay, so $V$ scales as
   $N^2$, not $N$.
+
+  The default is far below the engines' $10^{-14}$ precision because a cutoff
+  is a distance at which atoms stop coupling. A symmetric molecule split there
+  has an exactly degenerate core guess: H$_2$ in STO-3G at 11 Å, cut at
+  $10^{-14}$, converged to a localized ionic RHF state with zero correlation
+  energy. At $10^{-30}$ that happens beyond about 15 Å in minimal bases, for
+  about 1.3× the $V$ time of $10^{-14}$ (C128 in def2-SVP: 3.2 s against
+  2.0 s, and 26.4 s unscreened).
 
 ### Multipoles
 

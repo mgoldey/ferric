@@ -40,10 +40,18 @@
 
 use crate::basis_bridge::PreparedBasis;
 
-/// Default pair threshold: the precision the one-electron libint2 engines are
-/// built with (`1e-14`), applied to the largest magnitude a dropped element
+/// Default pair threshold, applied to the largest magnitude a dropped element
 /// could have. With `N` basis functions the Frobenius error is below `N × thr`.
-pub const DEFAULT_PAIR_THRESHOLD: f64 = 1e-14;
+///
+/// It sits far below the engines' own `1e-14` precision on purpose. Every
+/// cutoff zeroes the coupling between atoms beyond some distance, and a
+/// symmetric molecule whose two halves lose all coupling gets an exactly
+/// degenerate core guess: H2 in STO-3G at 11 Å fell to a localized ionic RHF
+/// state at `1e-14`. At `1e-30` that cliff moves to about 15 Å in minimal
+/// bases (unscreened, f64 underflow puts it near 48 Å), for about 1.3× the
+/// `V` time of `1e-14`. Pass `0.0` to a `*_with_threshold` function for no
+/// screening.
+pub const DEFAULT_PAIR_THRESHOLD: f64 = 1e-30;
 
 /// Which matrix a screen is for: decides which bounds are evaluated.
 #[derive(Clone, Copy, Debug)]

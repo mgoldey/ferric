@@ -290,12 +290,15 @@ request):
 - The KS gradient screens exact zeros of the Becke weight derivative (#707).
 - **One-electron setup skips far shell pairs.** `overlap`, `kinetic`,
   `nuclear` and `nuclear_with_external` bound each shell pair's block
-  (`ferric_integrals::pair_screen`) and skip pairs under `1e-14`; libint2's
+  (`ferric_integrals::pair_screen`) and skip pairs under `1e-30`; libint2's
   one-body engine screens nothing, so `V` was `N^3` (about 3.0 in the measured
   exponent). On linear alkanes in def2-SVP, `V` at C128 (3082 functions) goes
-  from 26.4 s to 2.0 s, exponent 3.0 to 2.1, with a largest element error of
-  `7e-16` against the unscreened matrices. Kept blocks are bit-identical.
-  `*_with_threshold` variants take the threshold (`0.0` = unscreened).
+  from 26.4 s to 3.2 s, exponent 3.0 to 2.1. Kept blocks are bit-identical.
+  `*_with_threshold` variants take the threshold (`0.0` = unscreened). The
+  default is far below the engines' `1e-14` because any cutoff decouples atoms
+  beyond some distance: at `1e-14`, H2 in STO-3G at 11 Å lost all coupling and
+  RHF fell to a localized ionic state. At `1e-30` that happens beyond about
+  15 Å in minimal bases.
 
 ### Fixed
 
