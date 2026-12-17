@@ -1710,6 +1710,24 @@ pub fn assemble_basis(
     let t_loc0 = std::time::Instant::now();
     let sp = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, cfg.lambda_boys_spec())?;
     let t_loc_s = t_loc0.elapsed().as_secs_f64();
+    assemble_basis_on_spaces((obs, dfbs), op, (&sp, vvhv), cfg.eri3_budget_bytes, t_loc_s)
+}
+
+/// The operator-dependent half of [`assemble_basis`]: the unwhitened RI
+/// factor `(P|op|ia)` and the metric `(P|op|Q)` of `op` on already-built
+/// [`LocalizedSpaces`]. The spaces (Boys occupieds, VV-HV virtuals, Fock
+/// blocks, centroids) do not depend on the operator, so a caller that needs
+/// several operators on one localization (the ranges of a range-separated
+/// method) builds the spaces once and calls this per operator; each result is
+/// bit-identical to [`assemble_basis`] at that operator. `t_loc_s` is the
+/// localization wall time to record in the result.
+pub fn assemble_basis_on_spaces(
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    op: Operator,
+    (sp, vvhv): (&LocalizedSpaces, &VvHv),
+    eri3_budget: Option<usize>,
+    t_loc_s: f64,
+) -> Result<LocalizedBasis, FerricError> {
     let LocalizedSpaces {
         c_locc,
         f_oo,
@@ -1720,9 +1738,9 @@ pub fn assemble_basis(
         nv,
         lambda_boys,
         ..
-    } = sp;
+    } = sp.clone();
     let c_vloc = &vvhv.c_vloc;
-    let budget = eri3_budget_bytes(cfg.eri3_budget_bytes);
+    let budget = eri3_budget_bytes(eri3_budget);
     let b3 = eri3_mo_ov_blocked(op, obs, dfbs, &c_locc, c_vloc, budget)?;
     let naux = b3.shape()[0];
     let v2c = coulomb_metric_2c(op, dfbs)?;
@@ -2765,6 +2783,23 @@ pub fn amplitude_lmp2_with_virtuals(
     // ---- basis stage: NO 4-index object is formed here ----
     let t0 = std::time::Instant::now();
     let lb = assemble_basis(mol, obs, dfbs, op, rhf, cfg, vvhv)?;
+    amplitude_lmp2_from_basis((mol, obs, dfbs), op, rhf, (cfg, vvhv), &lb, t0)
+}
+
+/// [`amplitude_lmp2_with_virtuals`] from an already-assembled
+/// [`LocalizedBasis`] for `op` (the ε-dependent stage: ragged assembly, PCG
+/// solve, Hylleraas energy). `t_start` is when the caller began the basis
+/// stage, so the assembly timing keeps its meaning. Lets a caller share one
+/// localization across operators ([`assemble_basis_on_spaces`]).
+pub fn amplitude_lmp2_from_basis(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    op: Operator,
+    rhf: &ScfResult,
+    (cfg, vvhv): (&AmplitudeLmp2Config, &VvHv),
+    lb: &LocalizedBasis,
+    t_start: std::time::Instant,
+) -> Result<AmplitudeLmp2Result, FerricError> {
+    let t0 = t_start;
     let (no, nv) = (lb.no, lb.nv);
     let f_oo = &lb.f_oo;
 
@@ -2772,7 +2807,7 @@ pub fn amplitude_lmp2_with_virtuals(
         mol,
         dfbs,
         op,
-        &lb,
+        lb,
         cfg.eps,
         1.0,
         cfg.pair_gate_cal,
