@@ -211,6 +211,7 @@ pub const SUPPORTED_METHOD_KINDS: &[&str] = &[
     "eom-ccsd",
     "linlccd",
     "drpa",
+    "rpax",
     "wb97x-l-v",
     "b2plyp",
     "dsd-pbep86",
@@ -1538,6 +1539,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // An exact `drpa`, or an RI-MP2-family energy whose MO side cannot fit,
     // is refused here, before the SCF.
     preflight_exact_drpa(&cfg, &sys, budget_bytes)?;
+    preflight_rpax(&cfg, &sys, budget_bytes)?;
     preflight_ri_mp2_mo_side(&cfg, &sys, method, budget_bytes)?;
 
     // RHF and closed-shell KS-DFT both run through `solve_rhf` (KS-DFT is
@@ -1834,6 +1836,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         "ccsd(t)" => run_ccsd_t(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
         "eom-ccsd" => run_eom_ccsd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
         "drpa" => run_drpa(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+        "rpax" => run_rpax(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
         "laplace-mp2" => run_laplace_mp2(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
         "laplace-sos-mp2" => {
             run_laplace_sos_mp2(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?
@@ -1895,6 +1898,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         "eom-ccsd",
         "linlccd",
         "drpa",
+        "rpax",
         "mp2-v",
         "rs-mp2-rpa",
         "pdep-rpa",
@@ -5851,6 +5855,124 @@ fn run_exact_drpa(
                 "certificate": cert,
             }),
         );
+    }
+    Ok(())
+}
+
+/// `method.kind = "rpax"`: the RPAx (TDHF-kernel) correlation energy, RI route
+/// (`[mp2] auxbasis`, the only CLI route; exact integrals are library and
+/// Python only), on a
+/// closed-shell RHF reference, `½[E_pl(S) + 3 E_pl(T)]` by the dense
+/// plasmon formula (`ferric_rpa::run_rpax`), Coulomb operator. Prints both
+/// channels, their smallest Ω² and the second-order term (MP2). An unstable
+/// channel has no energy: its Ω² is printed and the run is an error.
+fn run_rpax(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    result: &ferric_scf::result::ScfResult,
+    budget_bytes: Option<usize>,
+    scf_cert: &Certificate,
+) -> Result<(), CliError> {
+    let (mol, op) = (sys.mol(), sys.op());
+    require_restricted(result, "rpax")?;
+    let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
+    dfbs.check_restricted_reference(result)?;
+    let fc = cfg.mp2.frozen_core.resolve(mol);
+    let r = ferric_rpa::run_rpax(
+        mol,
+        sys.basis(),
+        ferric_rpa::RingIntegrals::Ri(dfbs.basis()),
+        op,
+        result,
+        fc,
+        budget_bytes,
+    )?;
+    println!("RPAx (TDHF kernel, RI integrals, dense plasmon formula)");
+    println!("  basis / aux           = {} / {aux_name}", bs.name);
+    println!("  RHF energy            = {:.10} Ha", result.energy);
+    for c in &r.channels {
+        let e = c
+            .plasmon
+            .map_or("unstable".to_string(), |e| format!("{e:.10} Ha"));
+        let w2 = c
+            .stability
+            .min_omega_sq
+            .map_or("undefined".to_string(), |w| format!("{w:.6e}"));
+        println!(
+            "  {:<21} = {e} (weight {}; E2 {:.10}; min Omega^2 {w2})",
+            c.channel, c.weight, c.second_order
+        );
+    }
+    println!("  second order (= MP2)  = {:.10} Ha", r.second_order);
+    let e_corr = r.energy()?;
+    let e_total = result.energy + e_corr;
+    println!("  E_corr(RPAx)          = {e_corr:.10} Ha");
+    println!("  total energy          = {e_total:.10} Ha");
+    let cert = print_certificate(&ferric_rpa::certificate::rpax_certificate(
+        scf_cert, &aux_name, fc, &op,
+    ));
+    if let Some(rl) = ferric_scf::runlog::log() {
+        let channels: Vec<serde_json::Value> = r
+            .channels
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "channel": c.channel,
+                    "weight": c.weight,
+                    "plasmon": c.plasmon,
+                    "second_order": c.second_order,
+                    "min_omega_sq": c.stability.min_omega_sq,
+                })
+            })
+            .collect();
+        rl.result(
+            "rpax",
+            e_total,
+            serde_json::json!({
+                "e_corr": e_corr,
+                "second_order": r.second_order,
+                "channels": channels,
+                "e_scf_reference": result.energy,
+                "scf_converged": result.converged,
+                "certificate": cert,
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// Refuse an `rpax` run whose dense channels cannot fit the memory budget,
+/// BEFORE the SCF: `ferric_rpa::rpax_peak_bytes`, the charge `run_rpax`
+/// makes after it. Every basis function counts as an orbital, so a linearly
+/// dependent basis can be refused here and admitted after the SCF, never
+/// the reverse.
+fn preflight_rpax(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    if cfg.method.kind != "rpax" {
+        return Ok(());
+    }
+    let mol = sys.mol();
+    let (_, dfbs) = correlation_aux(cfg, sys)?;
+    let nocc = (mol.nelec() as usize) / 2;
+    let no = nocc.saturating_sub(cfg.mp2.frozen_core.resolve(mol));
+    let nv = sys.basis().nbasis().saturating_sub(nocc);
+    let need = ferric_rpa::rpax_peak_bytes(no, nv, dfbs.basis().nbasis(), sys.op());
+    let have = ferric_core::memory::resolve_budget(budget);
+    if need > have.bytes {
+        let gib = |b: usize| b as f64 / (1024.0 * 1024.0 * 1024.0);
+        return Err(CliError::verbatim(format!(
+            "error: rpax needs ~{:.2} GiB for its dense (no*nv)^2 channels (no = {no}, \
+             nv = {nv}), over the {:.2} GiB memory budget [source: {}]; refused before the \
+             SCF. A smaller basis, more frozen core ([mp2] frozen_core) or a larger [memory] \
+             budget_gb reduce it; there is no lower-memory RPAx route.",
+            gib(need),
+            gib(have.bytes),
+            have.source.label()
+        )));
     }
     Ok(())
 }

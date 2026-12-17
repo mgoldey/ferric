@@ -882,7 +882,9 @@ const RING_SOLVE_MATRICES: usize = 10;
 /// virtual orbitals and `naux` fitting functions under `op`: the larger of
 /// building the ring problem ([`construction_peak_bytes`]) and the channel
 /// solve (the held blocks plus one channel's dense eigensolve). For a
-/// refusal before the SCF; [`run_rpax`] charges the same terms.
+/// refusal before the SCF; [`run_rpax`] charges the same terms. RI route:
+/// the factor terms are `naux · (ov + o² + v²)` (the `(P|ab)` band, `naux ·
+/// v²`, is the largest), small next to the dense `(ov)²` blocks.
 pub fn rpax_peak_bytes(no: usize, nv: usize, naux: usize, op: Operator) -> usize {
     let n = no.saturating_mul(nv);
     let build = construction_peak_bytes(&[(no, nv)], naux, op);
@@ -1261,14 +1263,17 @@ fn construction_peak_bytes(dims: &[(usize, usize)], naux: usize, op: Operator) -
     construction_bytes(dims, naux).saturating_add(held)
 }
 
-/// Refuse a [`RingProblem`] whose construction does not fit in `budget` bytes.
+/// Refuse a [`RingProblem`] whose construction does not fit in `budget`
+/// bytes: `naux` factor rows per spin and `factor_build` bytes of setting the
+/// factors up ([`RingIntegrals::rank_bound`],
+/// [`RingIntegrals::factor_build_bytes`]).
 fn preflight_construction(
     dims: &[(usize, usize)],
-    naux: usize,
+    (naux, factor_build): (usize, usize),
     op: Operator,
     budget: usize,
 ) -> Result<(), FerricError> {
-    let need = construction_peak_bytes(dims, naux, op);
+    let need = construction_peak_bytes(dims, naux, op).saturating_add(factor_build);
     if need > budget {
         return Err(FerricError::General(format!(
             "rpa variants: building the dense ring blocks for {dims:?} active (occupied, \
@@ -1281,26 +1286,184 @@ fn preflight_construction(
     Ok(())
 }
 
-/// Whitened RI factors `(b_ov, b_oo, b_vv)` for one spin.
-fn spin_factors(
-    src: &mut ThreeIndexSource,
-    v_inv_sqrt: &Array2<f64>,
-    c_occ: &Array2<f64>,
-    c_vir: &Array2<f64>,
-    eps_o: Vec<f64>,
-    eps_v: Vec<f64>,
-) -> Result<SpinFactors, FerricError> {
-    use ferric_mp2::rimp2::stream_dressed_mo_band;
-    let b_ov = stream_dressed_mo_band(src, v_inv_sqrt, c_occ, c_vir, None)?;
-    let b_oo = stream_dressed_mo_band(src, v_inv_sqrt, c_occ, c_occ, None)?;
-    let b_vv = stream_dressed_mo_band(src, v_inv_sqrt, c_vir, c_vir, None)?;
-    Ok(SpinFactors {
-        eps_o,
-        eps_v,
-        b_ov,
-        b_oo,
-        b_vv,
-    })
+/// Which two-electron integrals the ring blocks `J`, `J'` and `X'` are
+/// built from. Both routes produce factors `L` with `(pq|rs) = Σ_P L_P,pq
+/// L_P,rs`, so every block of a problem comes from one factorization.
+#[derive(Debug, Clone, Copy)]
+pub enum RingIntegrals<'a> {
+    /// Density fitting in this auxiliary basis: `L = V^{-1/2} (P|op|pq)`
+    /// (the RI-MP2 factors, [`ferric_mp2::rimp2::stream_dressed_mo_band`]).
+    Ri(&'a PreparedBasis),
+    /// Exact four-centre integrals: the dense AO tensor
+    /// ([`ferric_mp2::canonical::dense_ao_eri`]) factorized exactly by a
+    /// symmetric eigendecomposition over AO pairs. `nbas⁴` memory and
+    /// `O(nbas⁶)` time: small molecules only. Needs an operator whose kernel
+    /// is positive semidefinite (Coulomb, erf, erfc); an indefinite one is
+    /// refused.
+    Exact,
+}
+
+impl RingIntegrals<'_> {
+    /// Factor rows of this route on `obs`: the aux count, or the number of AO
+    /// pairs `nbas (nbas + 1) / 2` that bounds the exact factorization's rank.
+    fn rank_bound(&self, obs: &PreparedBasis) -> usize {
+        match self {
+            RingIntegrals::Ri(dfbs) => dfbs.nbasis(),
+            RingIntegrals::Exact => ao_pairs(obs.nbasis()),
+        }
+    }
+
+    /// Bytes of building the factors, before any MO band exists: none
+    /// beyond the bands for RI (streamed); for the exact route the dense AO
+    /// tensor plus the packed pair matrix, its eigenvectors and the factors.
+    fn factor_build_bytes(&self, obs: &PreparedBasis) -> usize {
+        match self {
+            RingIntegrals::Ri(_) => 0,
+            RingIntegrals::Exact => exact_factor_bytes(obs.nbasis()),
+        }
+    }
+}
+
+/// `nbas (nbas + 1) / 2`.
+fn ao_pairs(nbas: usize) -> usize {
+    nbas.saturating_mul(nbas.saturating_add(1)) / 2
+}
+
+/// Peak bytes of [`exact_ao_factors`]: the `nbas⁴` AO tensor while the
+/// packed `P × P` pair matrix (`P = nbas (nbas + 1) / 2`) is filled, then
+/// that matrix, its eigenvectors and the eigensolver workspace (three
+/// `P × P`), plus the `P × nbas²` factors.
+fn exact_factor_bytes(nbas: usize) -> usize {
+    let n2 = nbas.saturating_mul(nbas);
+    let pairs = ao_pairs(nbas);
+    let pp = pairs.saturating_mul(pairs);
+    n2.saturating_mul(n2)
+        .saturating_add(pp)
+        .max(pp.saturating_mul(3))
+        .saturating_add(pairs.saturating_mul(n2))
+        .saturating_mul(8)
+}
+
+/// Relative size of the most negative eigenvalue of the AO pair matrix that
+/// is still read as rounding of a positive semidefinite kernel.
+const EXACT_PSD_TOL: f64 = 1e-10;
+
+/// Exact AO factors `L` (rank, nbas²) with `(μν|λσ) = Σ_P L_P,μν L_P,λσ`:
+/// the eigendecomposition `G = U diag(w) Uᵀ` of the packed pair matrix
+/// `G_(μ≥ν),(λ≥σ) = (μν|λσ)`, `L_P = √w_P U_P` unpacked symmetrically.
+/// Eigenvalues `w ≤ 0` (rounding of a semidefinite kernel) are dropped; a
+/// negative one beyond [`EXACT_PSD_TOL`] of the largest is an indefinite
+/// operator and an error.
+fn exact_ao_factors(obs: &PreparedBasis, op: Operator) -> Result<Array2<f64>, FerricError> {
+    let nbas = obs.nbasis();
+    let _charge = ferric_core::memory::pool::reserve_global(
+        &format!("exact ring-block integrals: dense AO ERI and pair factors (nbas={nbas})"),
+        exact_factor_bytes(nbas),
+    )?;
+    let pair_idx: Vec<(usize, usize)> = (0..nbas)
+        .flat_map(|m| (0..=m).map(move |n| (m, n)))
+        .collect();
+    let g = {
+        let ao = ferric_mp2::canonical::dense_ao_eri(obs, op)?;
+        let at = |(m, n): (usize, usize), (l, t): (usize, usize)| {
+            ao[((m * nbas + n) * nbas + l) * nbas + t]
+        };
+        Array2::from_shape_fn((pair_idx.len(), pair_idx.len()), |(p, q)| {
+            at(pair_idx[p], pair_idx[q])
+        })
+    };
+    let (w, u) = ferric_core::linalg::eigh_dc(&g, ferric_core::linalg::Uplo::Upper)?;
+    drop(g);
+    let w_max = w.iter().fold(0.0f64, |m, &x| m.max(x));
+    let w_min = w.iter().fold(0.0f64, |m, &x| m.min(x));
+    if w_min < -EXACT_PSD_TOL * w_max {
+        return Err(FerricError::General(format!(
+            "rpa ring blocks: the exact-integral route needs a positive semidefinite \
+             operator; the AO pair matrix of {op:?} has eigenvalue {w_min:.3e} \
+             (largest {w_max:.3e}). Use the RI route for this operator"
+        )));
+    }
+    let keep: Vec<usize> = (0..w.len()).filter(|&k| w[k] > 0.0).collect();
+    let mut l = Array2::<f64>::zeros((keep.len(), nbas * nbas));
+    for (r, &k) in keep.iter().enumerate() {
+        let sw = w[k].sqrt();
+        for (p, &(m, n)) in pair_idx.iter().enumerate() {
+            let x = sw * u[(p, k)];
+            l[(r, m * nbas + n)] = x;
+            l[(r, n * nbas + m)] = x;
+        }
+    }
+    Ok(l)
+}
+
+/// The factor source of one [`RingIntegrals`] route, set up once per
+/// problem and asked for MO bands `(naux, n_left · n_right)`, row-major in
+/// `(p, q)` like [`ferric_mp2::rimp2::stream_dressed_mo_band`].
+enum FactorSource {
+    Ri {
+        src: Box<ThreeIndexSource>,
+        v_inv_sqrt: Array2<f64>,
+    },
+    Exact {
+        nbas: usize,
+        l: Array2<f64>,
+    },
+}
+
+impl FactorSource {
+    fn new(
+        ints: RingIntegrals<'_>,
+        obs: &PreparedBasis,
+        op: Operator,
+        budget: usize,
+    ) -> Result<Self, FerricError> {
+        Ok(match ints {
+            RingIntegrals::Ri(dfbs) => {
+                let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
+                FactorSource::Ri {
+                    v_inv_sqrt: ferric_mp2::rimp2::metric_inverse_sqrt(&v2c, op)?,
+                    src: Box::new(ThreeIndexSource::build(op, obs, dfbs, budget)?),
+                }
+            }
+            RingIntegrals::Exact => FactorSource::Exact {
+                nbas: obs.nbasis(),
+                l: exact_ao_factors(obs, op)?,
+            },
+        })
+    }
+
+    /// `L_P,pq` for `p` over the columns of `c_left`, `q` over `c_right`.
+    fn band(
+        &mut self,
+        c_left: &Array2<f64>,
+        c_right: &Array2<f64>,
+    ) -> Result<Array2<f64>, FerricError> {
+        match self {
+            FactorSource::Ri { src, v_inv_sqrt } => {
+                ferric_mp2::rimp2::stream_dressed_mo_band(src, v_inv_sqrt, c_left, c_right, None)
+            }
+            FactorSource::Exact { nbas, l } => {
+                let (rank, nb) = (l.nrows(), *nbas);
+                let (nl, nr) = (c_left.ncols(), c_right.ncols());
+                // (P μ, ν) · C_right → (P μ, q), then C_leftᵀ per P.
+                let half = l
+                    .view()
+                    .into_shape_with_order((rank * nb, nb))
+                    .map_err(|e| FerricError::General(format!("exact factors reshape: {e}")))?
+                    .dot(c_right);
+                let mut out = Array2::<f64>::zeros((rank, nl * nr));
+                for p in 0..rank {
+                    let pq = c_left.t().dot(&half.slice(s![p * nb..(p + 1) * nb, ..]));
+                    out.row_mut(p).assign(
+                        &pq.into_shape_with_order(nl * nr).map_err(|e| {
+                            FerricError::General(format!("exact band reshape: {e}"))
+                        })?,
+                    );
+                }
+                Ok(out)
+            }
+        }
+    }
 }
 
 /// Rotate `c` (columns) to diagonalize `cᵀ F c`; returns the rotated
@@ -1340,7 +1503,7 @@ fn occupations(mol: &Molecule, scf: &ScfResult) -> (usize, usize) {
 pub fn build_ring_problem(
     mol: &Molecule,
     obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
+    ints: RingIntegrals<'_>,
     op: Operator,
     scf: &ScfResult,
     frozen_core: usize,
@@ -1361,14 +1524,15 @@ pub fn build_ring_problem(
             Spin::Restricted => vec![dim(na)?],
             _ => vec![dim(na)?, dim(nb)?],
         };
-        preflight_construction(&dims, dfbs.nbasis(), op, budget)?;
+        let factors = (ints.rank_bound(obs), ints.factor_build_bytes(obs));
+        preflight_construction(&dims, factors, op, budget)?;
     }
     if mol.multiplicity != 1 && scf.spin == Spin::Restricted {
         return Err(FerricError::General(
             "rpa variants: a restricted reference must be closed shell".into(),
         ));
     }
-    let one = |op: Operator| ring_problem_for(mol, obs, dfbs, op, scf, frozen_core, budget);
+    let one = |op: Operator| ring_problem_for(mol, obs, ints, op, scf, frozen_core, budget);
     if is_signed(op) {
         // terf = Coulomb − terfc, each fitted in its own positive definite
         // metric (rs-mp2-rpa forms its terf rings the same way).
@@ -1384,17 +1548,15 @@ pub fn build_ring_problem(
 fn ring_problem_for(
     mol: &Molecule,
     obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
+    ints: RingIntegrals<'_>,
     op: Operator,
     scf: &ScfResult,
     frozen_core: usize,
     budget: usize,
 ) -> Result<RingProblem, FerricError> {
-    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let vis = ferric_mp2::rimp2::metric_inverse_sqrt(&v2c, op)?;
-    let mut src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
+    let mut src = FactorSource::new(ints, obs, op, budget)?;
     let nmo = scf.mos_a().ncols();
-    let make = |src: &mut ThreeIndexSource,
+    let make = |src: &mut FactorSource,
                 c: &Array2<f64>,
                 f_ao: &Array2<f64>,
                 nocc: usize|
@@ -1402,7 +1564,13 @@ fn ring_problem_for(
         ferric_mp2::rimp2::active_occ(nocc, frozen_core)?;
         let (co, eo) = semicanonical(&c.slice(s![.., frozen_core..nocc]).to_owned(), f_ao)?;
         let (cv, ev) = semicanonical(&c.slice(s![.., nocc..nmo]).to_owned(), f_ao)?;
-        spin_factors(src, &vis, &co, &cv, eo, ev)
+        Ok(SpinFactors {
+            b_ov: src.band(&co, &cv)?,
+            b_oo: src.band(&co, &co)?,
+            b_vv: src.band(&cv, &cv)?,
+            eps_o: eo,
+            eps_v: ev,
+        })
     };
     let (na, nb) = occupations(mol, scf);
     match scf.spin {
@@ -1437,7 +1605,7 @@ pub fn run_rpa_variants(
     let problem = build_ring_problem(
         mol,
         obs,
-        dfbs,
+        RingIntegrals::Ri(dfbs),
         op,
         scf,
         cfg.frozen_core,
@@ -1452,17 +1620,19 @@ pub fn run_rpa_variants(
 /// The RPAx (TDHF-kernel) correlation energy of an SCF reference under the
 /// interaction `op` (Coulomb, erf, erfc, terfc; terf as Coulomb minus terfc):
 /// [`build_ring_problem`], then [`RingProblem::rpax`]. Every block, `J`,
-/// `J'` and `X'`, comes from the same operator.
+/// `J'` and `X'`, comes from the same operator and the same integral route
+/// `ints` (RI in an aux basis, the default of the CLI and Python, or exact
+/// four-centre integrals for small molecules).
 pub fn run_rpax(
     mol: &Molecule,
     obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
+    ints: RingIntegrals<'_>,
     op: Operator,
     scf: &ScfResult,
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
 ) -> Result<RpaxResult, FerricError> {
-    let problem = build_ring_problem(mol, obs, dfbs, op, scf, frozen_core, memory_budget_bytes)?;
+    let problem = build_ring_problem(mol, obs, ints, op, scf, frozen_core, memory_budget_bytes)?;
     let mut res = problem.rpax(memory_budget_bytes)?;
     res.reference_energy = scf.energy;
     Ok(res)
@@ -1945,10 +2115,14 @@ mod tests {
     fn construction_preflight_counts_factors_and_blocks() {
         // Restricted, o = 10, v = 25, naux = 0: 8 blocks of 250×250 doubles.
         assert_eq!(construction_bytes(&[(10, 25)], 0), 8 * 250 * 250 * 8);
-        assert!(preflight_construction(&[(10, 25)], 0, Operator::coulomb(), 1 << 20).is_err());
-        assert!(
-            preflight_construction(&[(10, 25)], 0, Operator::coulomb(), 8 * 250 * 250 * 8).is_ok()
-        );
+        assert!(preflight_construction(&[(10, 25)], (0, 0), Operator::coulomb(), 1 << 20).is_err());
+        assert!(preflight_construction(
+            &[(10, 25)],
+            (0, 0),
+            Operator::coulomb(),
+            8 * 250 * 250 * 8
+        )
+        .is_ok());
         // The factors: naux (ov + oo + vv) per spin.
         assert_eq!(
             construction_bytes(&[(2, 3)], 7) - construction_bytes(&[(2, 3)], 0),

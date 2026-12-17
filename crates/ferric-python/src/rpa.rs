@@ -1409,3 +1409,115 @@ pub(crate) fn run_u_pdep_rpa(
         eigenvalues_freq: r.eigenvalues_freq,
     })
 }
+
+// ── RPAx (TDHF-kernel) correlation energy ──
+
+/// `operator=` of [`run_rpax`]: a name (`"coulomb"`), `(name, omega)` for
+/// erf/erfc, or `(name, omega, r0)` for terf/terfc, in the raw Bohr units
+/// of [`crate::integrals::resolve_operator`].
+#[derive(FromPyObject)]
+pub(crate) enum OperatorSpec {
+    Name(String),
+    Omega((String, f64)),
+    Full((String, Option<f64>, Option<f64>)),
+}
+
+impl OperatorSpec {
+    fn resolve(&self) -> PyResult<Operator> {
+        let (name, omega, r0) = match self {
+            OperatorSpec::Name(n) => (n.as_str(), None, None),
+            OperatorSpec::Omega((n, w)) => (n.as_str(), Some(*w), None),
+            OperatorSpec::Full((n, w, r)) => (n.as_str(), *w, *r),
+        };
+        crate::integrals::resolve_operator(name, omega, r0)
+    }
+}
+
+/// RPAx (TDHF kernel) correlation energy on a closed-shell RHF result:
+/// `E = ½[E_pl(singlet) + 3 E_pl(triplet)]`, each channel's plasmon energy
+/// `½(ΣΩ − tr A)` from a dense eigensolve of `(A−B)^½(A+B)(A−B)^½`
+/// (`ferric_rpa::run_rpax`). `rhf` must be solved on `mol` / `basis_set`.
+///
+/// `auxbasis` selects the integral route of `J = (ia|jb)`, `J' = (ij|ab)`
+/// and `X' = (ib|ja)`, all from one factorization: a basis set is RI
+/// (`V^{-1/2}(P|pq)` in that fitting basis, the default route); `None` is
+/// exact four-centre integrals (dense `nbas⁴` AO tensor, small molecules,
+/// Coulomb/erf/erfc only).
+///
+/// `operator=` sets the interaction of every block (J, J′ and X′ alike):
+/// `"coulomb"` (default), `("erf", omega)`, `("erfc", omega)`, or
+/// `("terf", omega, r0)` / `("terfc", omega, r0)` (`omega=None` takes the
+/// Dutoi-linked value); omega in Bohr⁻¹, r0 in Bohr. The global memory pool
+/// is the budget; a run that cannot fit raises before the eigensolves.
+///
+/// Returns a dict: `e_corr` (None when a channel is unstable), `total_energy`
+/// (None likewise), `rhf_energy`, `second_order` (`½[E2(S) + 3E2(T)]`, equal
+/// to the MP2 of the same route), `mp2` (that MP2), `route` (`"ri"` or
+/// `"exact"`), `stable`, `channels`
+/// (one dict per channel: `channel`, `weight`, `plasmon` (None when
+/// unstable), `second_order`, `min_omega_sq` (the smallest Ω²; ≤ 0 is the
+/// instability), `min_eig_a_plus_b`, `min_eig_a_minus_b`, `stable`) and
+/// `certificate`. An unstable channel never yields a NaN.
+#[pyfunction]
+#[pyo3(signature = (mol, basis_set, auxbasis, rhf, frozen_core=None, operator=None))]
+pub(crate) fn run_rpax(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
+    rhf: PyRef<'_, PyRhfResult>,
+    frozen_core: Option<FrozenCoreArg>,
+    operator: Option<OperatorSpec>,
+) -> PyResult<Py<pyo3::types::PyDict>> {
+    let fc = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
+    let op = match &operator {
+        Some(spec) => spec.resolve()?,
+        None => Operator::coulomb(),
+    };
+    let sys = prepare(py, mol, basis_set)?;
+    let dfbs = auxbasis.map(|a| prepare_aux(py, &sys, a)).transpose()?;
+    let scf = Arc::clone(&rhf.scf_data);
+    sys.check_restricted_reference(&scf).map_err(make_err)?;
+    let (ints, route, aux_label) = match &dfbs {
+        Some(d) => (
+            ferric_rpa::RingIntegrals::Ri(d.basis()),
+            "ri",
+            auxbasis.map_or(String::new(), |a| a.inner.name.clone()),
+        ),
+        None => (
+            ferric_rpa::RingIntegrals::Exact,
+            "exact",
+            "exact".to_string(),
+        ),
+    };
+    let r = py
+        .allow_threads(|| ferric_rpa::run_rpax(sys.mol(), sys.basis(), ints, op, &scf, fc, None))
+        .map_err(make_err)?;
+    let d = pyo3::types::PyDict::new(py);
+    let e_corr = r.e_corr;
+    d.set_item("e_corr", e_corr)?;
+    d.set_item("total_energy", r.total_energy())?;
+    d.set_item("rhf_energy", r.reference_energy)?;
+    d.set_item("second_order", r.second_order)?;
+    d.set_item("mp2", r.mp2)?;
+    d.set_item("route", route)?;
+    d.set_item("stable", e_corr.is_some())?;
+    let channels = pyo3::types::PyList::empty(py);
+    for c in &r.channels {
+        let cd = pyo3::types::PyDict::new(py);
+        cd.set_item("channel", &c.channel)?;
+        cd.set_item("weight", c.weight)?;
+        cd.set_item("plasmon", c.plasmon)?;
+        cd.set_item("second_order", c.second_order)?;
+        cd.set_item("min_omega_sq", c.stability.min_omega_sq)?;
+        cd.set_item("min_eig_a_plus_b", c.stability.min_eig_a_plus_b)?;
+        cd.set_item("min_eig_a_minus_b", c.stability.min_eig_a_minus_b)?;
+        cd.set_item("stable", c.stability.stable)?;
+        channels.append(cd)?;
+    }
+    d.set_item("channels", channels)?;
+    let certificate =
+        ferric_rpa::certificate::rpax_certificate(&rhf.certificate_data, &aux_label, fc, &op);
+    d.set_item("certificate", certificate_dict(py, &certificate)?)?;
+    Ok(d.unbind())
+}
