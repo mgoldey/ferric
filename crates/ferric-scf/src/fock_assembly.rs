@@ -1310,7 +1310,7 @@ pub(crate) fn build_pluggable_k<'a, B: crate::screening::Bound + Sync>(
             // Seminumerical exchange is defined against the 1/r kernel only;
             // an attenuated (erf/erfc) or geminal operator has no COSX form
             // here. Refused rather than silently computing Coulomb exchange.
-            if op != Operator::coulomb() {
+            if op != Operator::coulomb() || cosx_cfg.operator != Operator::coulomb() {
                 return Err(FerricError::General(
                     "k_builder = \"cosx\" supports the Coulomb operator only".into(),
                 ));

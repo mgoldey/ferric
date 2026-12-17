@@ -426,6 +426,11 @@ three-index tensor does not fit the budget
 stores nothing of size $N_{\rm aux}N^2$, and pays one three-index integral
 evaluation per build.
 
+A third route keeps only the short-range part of $J$ analytic and builds the
+long-range part, with the nuclear attraction, on a uniform grid
+(section @sec:grid-lr-coulomb). It is a Python building block, not an SCF
+option.
+
 ## Numerical anchors {#ri-j-ri-k-split-ri-j-numerical-anchors}
 
 The fitting error is a property of the auxiliary basis and grows with system

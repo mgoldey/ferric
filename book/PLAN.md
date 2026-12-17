@@ -147,6 +147,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `ri-j-ri-k-split-ri-j` | RI-J, RI-K and Split-RI-J | M scf "Choosing how exchange is built"; module docs of `df_j.rs`, `df_k.rs` | `ferric-scf/src/df_j.rs::DfJ`, `ferric-scf/src/df_k.rs::DfK`, `ferric-scf/src/split_rij.rs::SplitRiJ` | ready |
 | `link-cosx-cfmm` | LinK, seminumerical exchange (COSX) and CFMM | M scf | `ferric-scf/src/link_k.rs::LinkK`, `ferric-scf/src/cosx_k.rs::CosxK`, `ferric-scf/src/cfmm.rs::CfmmJ` | ready |
 | `fock-hooks` | Fock hooks | none | `ferric-scf/src/rhf.rs::{solve_rhf_with_hook,validate_fock_hook}` | edit |
+| `grid-lr-coulomb` | Long-range electrostatics on a grid | PR #795; module docs of `grid_lr.rs` | `ferric-scf/src/grid_lr.rs::GridLrCoulomb` | edit |
 
 **Convergence** (chapter `convergence`)
 
@@ -455,7 +456,7 @@ registry row and are the largest block of `gap` sections.
 | 0. Front matter | 1 | 1 | 0 | 0 | 2 |
 | I. Foundations | 0 | 7 | 0 | 0 | 7 |
 | II. Integrals, screening and density fitting | 1 | 15 | 1 | 1 | 18 |
-| III. Self-consistent field | 8 | 3 | 0 | 0 | 11 |
+| III. Self-consistent field | 8 | 4 | 0 | 0 | 12 |
 | IV. Density functional theory | 7 | 0 | 0 | 0 | 7 |
 | V. The MP2 family | 20 | 3 | 1 | 6 | 30 |
 | VI. Derivatives | 12 | 3 | 0 | 0 | 15 |
@@ -470,9 +471,9 @@ registry row and are the largest block of `gap` sections.
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 3 | 0 | 1 | 0 | 4 |
-| **Total** | **103** | **53** | **8** | **8** | **172** |
+| **Total** | **103** | **54** | **8** | **8** | **173** |
 
-172 sections: 60% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
+173 sections: 60% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

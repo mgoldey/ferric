@@ -389,6 +389,12 @@ impl Md3c1e {
         pts: &[[f64; 3]],
         out_len: usize,
     ) -> Result<bool, FerricError> {
+        if self.point_kernel != PointKernel::Coulomb {
+            return Err(FerricError::General(format!(
+                "md3c1e::{what}: the f32 block is Coulomb-only (kernel {:?})",
+                self.point_kernel
+            )));
+        }
         let nsh = self.shells.len();
         if s1 >= nsh || s2 >= nsh {
             return Err(FerricError::General(format!(

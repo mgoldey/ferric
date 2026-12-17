@@ -64,3 +64,54 @@ def test_provenance_records_grid(water):
     ints, p = water
     ints.cosx_k(p, grid=(20, 110))
     assert "cosx_k" in str(ints.provenance())
+
+
+OMEGA = 0.3
+
+
+@pytest.mark.parametrize("operator", ["erfc", "erf"])
+def test_range_separated_converges_to_link_k(water, operator):
+    ints, p = water
+    k_exact, _ = ints.link_k(p, operator=operator, omega=OMEGA)
+    errs = [
+        np.abs(ints.cosx_k(p, grid=g, operator=operator, omega=OMEGA) - k_exact).max()
+        for g in [(35, 110, "none"), (50, 194, "none"), (75, 302, "none")]
+    ]
+    assert errs[0] > errs[1] > errs[2], errs
+    assert errs[2] < 2e-6, errs
+
+
+def test_erf_plus_erfc_is_coulomb(water):
+    ints, p = water
+    g = (50, 194, "none")
+    kc = ints.cosx_k(p, grid=g)
+    ks = ints.cosx_k(p, grid=g, operator="erfc", omega=OMEGA)
+    kl = ints.cosx_k(p, grid=g, operator="erf", omega=OMEGA)
+    # erfc screens with its own (attenuated) pair bound, so the identity holds
+    # to the screen's precision (1.8e-9 measured here), not to round-off.
+    assert np.abs(ks + kl - kc).max() < 1e-8
+    # the short-range part is the smaller one at omega = 0.3
+    assert np.abs(ks).max() < np.abs(kc).max()
+
+
+def test_default_operator_is_coulomb(water):
+    ints, p = water
+    assert np.array_equal(ints.cosx_k(p), ints.cosx_k(p, operator="coulomb"))
+
+
+def test_range_separated_linear_in_density_unfitted_and_fitted(water):
+    ints, p = water
+    for fit in (False, True):
+        k1 = ints.cosx_k(p, operator="erfc", omega=OMEGA, overlap_fit=fit)
+        k2 = ints.cosx_k(3.0 * p, operator="erfc", omega=OMEGA, overlap_fit=fit)
+        assert np.allclose(k2, 3.0 * k1, atol=1e-10)
+
+
+def test_operator_refusals(water):
+    ints, p = water
+    with pytest.raises(ValueError, match="omega"):
+        ints.cosx_k(p, operator="coulomb", omega=OMEGA)
+    with pytest.raises(ValueError, match="omega"):
+        ints.cosx_k(p, operator="erfc")
+    with pytest.raises(ValueError, match="unknown operator"):
+        ints.cosx_k(p, operator="yukawa", omega=1.0)

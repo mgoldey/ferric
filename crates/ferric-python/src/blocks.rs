@@ -47,6 +47,7 @@
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
 mod df_batches;
+mod grid_lr;
 mod jk_general;
 mod provenance;
 
@@ -69,12 +70,22 @@ use ferric_scf::df_k::DfK;
 use ferric_scf::fock::{JBuilder, KBuilder};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::PreparedSystem;
+use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
 use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
 use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
+
+/// `AoIntegrals.eri3_block`'s result: the block and its aux / left / right
+/// function indices.
+type Eri3Block<'py> = (
+    Bound<'py, PyArray3<f64>>,
+    Bound<'py, numpy::PyArray1<i64>>,
+    Bound<'py, numpy::PyArray1<i64>>,
+    Bound<'py, numpy::PyArray1<i64>>,
+);
 
 /// Default cap on the dense `eri()` tensor, in GiB.
 const DEFAULT_ERI_MAX_GB: f64 = 2.0;
@@ -820,21 +831,28 @@ impl PyAoIntegrals {
             ));
         Ok(PyArray2::from_owned_array(py, cx.s_or))
     }
-    /// Seminumerical (COSX) exchange `K_μν = Σ_λσ (μλ|νσ) D_λσ` of a
+    /// Seminumerical (COSX) exchange `K_μν = Σ_λσ (μλ|g|νσ) D_λσ` of a
     /// symmetric AO density (nao × nao), the builder `run_rhf(k_builder=
-    /// "cosx")` uses: Coulomb operator only, with no RI-K tensor, so memory
-    /// stays at the grid batches. `grid` is `(radial, angular)` or
-    /// `(radial, angular, prune)` as `run_rhf`'s `cosx_grid` (default: the
-    /// pruned sgx (35, 194) SCF grid, no final pass); `overlap_fit` as
-    /// `cosx_overlap_fit` (default True). The grid is rebuilt on every call.
-    #[pyo3(signature = (density, *, grid=None, overlap_fit=None))]
+    /// "cosx")` uses, with no RI-K tensor, so memory stays at the grid
+    /// batches. `operator` / `omega` select the kernel `g` as for `link_k`:
+    /// `"coulomb"` (default, no omega), `"erf"` or `"erfc"` with `omega > 0`
+    /// in Bohr⁻¹ — only the point-charge potential integrals change (the
+    /// screen and the overlap fit are operator-independent). `grid` is
+    /// `(radial, angular)` or `(radial, angular, prune)` as `run_rhf`'s
+    /// `cosx_grid` (default: the pruned sgx (35, 194) SCF grid, no final
+    /// pass); `overlap_fit` as `cosx_overlap_fit` (default True). The grid
+    /// is rebuilt on every call.
+    #[pyo3(signature = (density, *, grid=None, overlap_fit=None, operator="coulomb", omega=None))]
     fn cosx_k<'py>(
         &self,
         py: Python<'py>,
         density: PyReadonlyArray2<'py, f64>,
         grid: Option<&Bound<'py, PyAny>>,
         overlap_fit: Option<bool>,
+        operator: &str,
+        omega: Option<f64>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let op = parse_operator(operator, omega)?;
         let n = self.prep.nbasis();
         let d = density.as_array().as_standard_layout().into_owned();
         if d.dim() != (n, n) {
@@ -860,9 +878,14 @@ impl PyAoIntegrals {
         if let Some(f) = overlap_fit {
             cfg.overlap_fit = f;
         }
+        cfg.operator = op;
         let label = format!(
-            "({}, {}, {:?}), overlap_fit={}",
-            cfg.grid.n_radial, cfg.grid.n_angular, cfg.grid.prune, cfg.overlap_fit
+            "({}, {}, {:?}), overlap_fit={}, operator={operator}{}",
+            cfg.grid.n_radial,
+            cfg.grid.n_angular,
+            cfg.grid.prune,
+            cfg.overlap_fit,
+            omega.map_or(String::new(), |w| format!(", omega={w}"))
         );
         let (mol, prep) = (&self.mol, &self.prep);
         let k = py
@@ -960,6 +983,109 @@ impl PyAoIntegrals {
         self.log
             .note(self.op_use("eri3", operator, omega, Some(aux)));
         Ok(PyArray3::from_owned_array(py, t))
+    }
+    /// A block of `eri3`: the raw (P|μν) for P on the atoms `aux_atoms`, μ on
+    /// the atoms `ao_atoms_left` and ν on `ao_atoms_right` (default: the
+    /// left atoms). Each atom list is ascending and distinct, like
+    /// `df_mo_domain`'s `aux_atoms`.
+    ///
+    /// Returns `(eri, aux_index, left_index, right_index)`: `eri` of shape
+    /// (len(aux_index), len(left_index), len(right_index)), and the indices
+    /// of those functions in the full aux basis (`eri3`'s first axis) and in
+    /// this basis, so `eri == eri3(aux)[np.ix_(aux_index, left_index,
+    /// right_index)]` (to the last bit or so: the aux basis is placed on the
+    /// sub-molecule). Only the block's shell triples are computed, so the
+    /// cost is proportional to the block; nothing of size nao² is formed.
+    #[pyo3(signature = (aux, aux_atoms, ao_atoms_left, ao_atoms_right=None, operator="coulomb", omega=None))]
+    fn eri3_block<'py>(
+        slf: &Bound<'py, Self>,
+        aux: &PyBasisSet,
+        aux_atoms: Vec<usize>,
+        ao_atoms_left: Vec<usize>,
+        ao_atoms_right: Option<Vec<usize>>,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<Eri3Block<'py>> {
+        let (this, py) = (slf.get(), slf.py());
+        let op = parse_operator(operator, omega)?;
+        let dfbs = this.aux_prep_on(aux, &aux_atoms)?;
+        let right_atoms = ao_atoms_right.unwrap_or_else(|| ao_atoms_left.clone());
+        let natoms = this.mol.atoms.len();
+        for (name, atoms) in [
+            ("ao_atoms_left", &ao_atoms_left),
+            ("ao_atoms_right", &right_atoms),
+        ] {
+            if atoms.windows(2).any(|w| w[0] >= w[1]) {
+                return Err(make_err(format!(
+                    "{name} must be strictly increasing (no repeats)"
+                )));
+            }
+            if let Some(&bad) = atoms.iter().find(|&&a| a >= natoms) {
+                return Err(make_err(format!(
+                    "{name}: atom {bad} out of range (molecule has {natoms})"
+                )));
+            }
+        }
+        // Shells (and their functions) of this basis on a set of atoms.
+        let on_atoms = |pb: &PreparedBasis, atoms: &[usize]| -> (Vec<usize>, Vec<i64>) {
+            let mut shells = Vec::new();
+            let mut index = Vec::new();
+            for (s, (&a, (&d, &o))) in pb
+                .shell_to_atom()
+                .iter()
+                .zip(pb.shell_dims().iter().zip(pb.shell_offsets()))
+                .enumerate()
+            {
+                if atoms.binary_search(&a).is_ok() {
+                    shells.push(s);
+                    index.extend((o..o + d).map(|i| i as i64));
+                }
+            }
+            (shells, index)
+        };
+        let (left, left_index) = on_atoms(&this.prep, &ao_atoms_left);
+        let (right, right_index) = on_atoms(&this.prep, &right_atoms);
+        let (_, aux_index) = on_atoms(&this.aux_prep(aux)?, &aux_atoms);
+        debug_assert_eq!(aux_index.len(), dfbs.nbasis());
+        let bytes = dfbs
+            .nbasis()
+            .saturating_mul(left_index.len())
+            .saturating_mul(right_index.len())
+            .saturating_mul(8);
+        let obs = &this.prep;
+        let t = py
+            .allow_threads(|| -> Result<Array3<f64>, FerricError> {
+                let _charge = crate::memory_scope::charge(
+                    &format!(
+                        "3-index (P|mn) block ({}, {}, {})",
+                        dfbs.nbasis(),
+                        left_index.len(),
+                        right_index.len()
+                    ),
+                    bytes,
+                    None,
+                )?;
+                ferric_integrals::threeindex::eri3_shell_block(op, obs, &dfbs, &left, &right)
+            })
+            .map_err(make_err)?;
+        this.log.note(
+            this.op_use("eri3_block", operator, omega, Some(aux))
+                .with_approximation(
+                    "block",
+                    format!(
+                        "aux on {} / AO on {} x {} of {natoms} atoms",
+                        aux_atoms.len(),
+                        ao_atoms_left.len(),
+                        right_atoms.len()
+                    ),
+                ),
+        );
+        Ok((
+            PyArray3::from_owned_array(py, t),
+            numpy::PyArray1::from_vec(py, aux_index),
+            numpy::PyArray1::from_vec(py, left_index),
+            numpy::PyArray1::from_vec(py, right_index),
+        ))
     }
     /// 2-index ERIs (P|Q) of the auxiliary basis `aux` (the fitting metric
     /// when `operator` is the fitted kernel), shape (naux, naux).
@@ -1841,6 +1967,59 @@ impl PyAoIntegrals {
             inner: b,
             nao: obs.nbasis(),
             naux: dfbs.nbasis(),
+        })
+    }
+    /// Long-range electrostatics on a uniform grid: a `GridLrCoulomb` whose
+    /// `build(D)` gives `(M, E)` for the erf(omega r)/r part of the whole
+    /// neutral charge (electrons and nuclei). `M = J^LR[D] + V_ne^LR` is
+    /// dE/dD and `E` includes `E_nn^LR`. Each AO pair product, smoothed by a
+    /// Gaussian, is collocated analytically on a grid of spacing `h` (bohr)
+    /// reaching `margin` bohr beyond the nuclei; the residual kernel is one
+    /// isolated FFT convolution. Three separate errors: reducing `h` reduces
+    /// the discretization error only (it falls like exp(-c/h^2); h ~
+    /// 0.3/omega is accurate to ~1e-4 uEh per atom with the defaults);
+    /// `margin` controls the truncation of the density at the grid's edge and
+    /// `eps` the screening of primitive pairs (collocated where their smoothed
+    /// value exceeds `eps`). As h -> 0 the result converges to the
+    /// margin-truncated, eps-screened value, not to the exact one. No pair
+    /// data is stored: memory is a few copies of the grid. Set-up and every
+    /// build are admitted against `memory_budget_gb` (default: the
+    /// FERRIC_MEM_BUDGET_GB / auto-detected budget) and the process memory
+    /// pool before allocating; a refusal raises `MemoryBudgetError`. Each
+    /// build charges the stored grids to its own call's pool, but between
+    /// builds they are not charged to other calls, as with the `df_jk` and
+    /// `split_ri_j` objects.
+    #[pyo3(signature = (omega, h, margin=10.0, eps=1e-11, memory_budget_gb=None))]
+    fn grid_lr_coulomb(
+        &self,
+        py: Python<'_>,
+        omega: f64,
+        h: f64,
+        margin: f64,
+        eps: f64,
+        memory_budget_gb: Option<f64>,
+    ) -> PyResult<PyGridLrCoulomb> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
+        let budget = super::budget_bytes_from_gb(memory_budget_gb);
+        let prep = &self.prep;
+        let inner = py
+            .allow_threads(|| {
+                ferric_scf::grid_lr::GridLrCoulomb::new(prep, omega, h, margin, eps, budget)
+            })
+            .map_err(|e| match e {
+                FerricError::MemoryExhausted(_) => make_err(e),
+                other => crate::errors::input_err(other),
+            })?;
+        self.log.note(
+            self.op_use("grid_lr_coulomb", "erf", Some(omega), None)
+                .with_approximation(
+                    "grid",
+                    format!("h {h} bohr, margin {margin} bohr, eps {eps:e}"),
+                ),
+        );
+        Ok(PyGridLrCoulomb {
+            inner,
+            memory_budget_gb,
         })
     }
     /// Density-fitted J/K builders against the auxiliary basis `aux`: the
@@ -3901,6 +4080,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
     m.add_class::<PySplitRiJ>()?;
+    m.add_class::<PyGridLrCoulomb>()?;
     m.add_class::<PyDfMoBatches>()?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
