@@ -2032,12 +2032,8 @@ impl LocalCfg {
             }
             return Ok(None);
         }
-        let check_eps = |what: &str, e: f64| -> Result<(), String> {
-            if e.is_finite() && e >= 0.0 {
-                Ok(())
-            } else {
-                Err(format!("[local] {what} must be finite and >= 0 (got {e})"))
-            }
+        let check_eps = |what: &str, e: f64| {
+            ferric_mp2::lmp2_amplitude::check_eps(&format!("[local] {what}"), e)
         };
         let (eps, is_sweep) = match (self.eps, &self.eps_sweep) {
             (Some(_), Some(_)) => {

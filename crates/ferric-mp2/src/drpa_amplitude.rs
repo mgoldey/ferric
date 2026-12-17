@@ -111,6 +111,17 @@ pub struct AmplitudeDrpaConfig {
     pub eps_rtol_factor: Option<f64>,
 }
 
+impl AmplitudeDrpaConfig {
+    /// The localized-basis assembly configuration of this dRPA run
+    /// ([`AmplitudeLmp2Config::plain_boys`]: plain-Boys occupieds, `eps`,
+    /// `frozen_core` and the 3-index budget from this config, every other
+    /// field at its default). The one derivation every dRPA entry point and
+    /// [`crate::local_operators::LocalOperatorSession`] share.
+    pub fn assembly_config(&self) -> AmplitudeLmp2Config {
+        AmplitudeLmp2Config::plain_boys(self.eps, self.frozen_core, self.eri3_budget_bytes)
+    }
+}
+
 impl Default for AmplitudeDrpaConfig {
     fn default() -> Self {
         Self {
@@ -310,8 +321,7 @@ pub fn amplitude_drpa_with_virtuals(
     cfg: &AmplitudeDrpaConfig,
     vvhv: &VvHv,
 ) -> Result<AmplitudeDrpaResult, FerricError> {
-    let lcfg = AmplitudeLmp2Config::plain_boys(cfg.eps, cfg.frozen_core, cfg.eri3_budget_bytes);
-    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &lcfg, vvhv)?;
+    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &cfg.assembly_config(), vvhv)?;
     amplitude_drpa_from_basis(mol, obs, dfbs, op, rhf, cfg, &lb)
 }
 
@@ -341,9 +351,7 @@ pub fn amplitude_drpa_scan(
     // Fock blocks + unwhitened RI B once). Built with eps=0 in the local
     // AmplitudeLmp2Config since that struct's `eps` field is unused by
     // assemble_basis itself (see its body: eps never appears).
-    let lcfg =
-        AmplitudeLmp2Config::plain_boys(0.0, base_cfg.frozen_core, base_cfg.eri3_budget_bytes);
-    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &lcfg, &vvhv)?;
+    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &base_cfg.assembly_config(), &vvhv)?;
     let mut out = Vec::with_capacity(eps_list.len());
     for &eps in eps_list {
         let cfg = AmplitudeDrpaConfig {
@@ -402,9 +410,7 @@ pub fn amplitude_drpa_scan_timed(
     use std::time::Instant;
     let t_prefix = Instant::now();
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "drpa_amplitude")?;
-    let lcfg =
-        AmplitudeLmp2Config::plain_boys(0.0, base_cfg.frozen_core, base_cfg.eri3_budget_bytes);
-    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &lcfg, &vvhv)?;
+    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &base_cfg.assembly_config(), &vvhv)?;
     let prefix_wall_s = t_prefix.elapsed().as_secs_f64();
     let mut out = Vec::with_capacity(eps_list.len());
     let mut walls = Vec::with_capacity(eps_list.len());
@@ -458,6 +464,8 @@ pub fn amplitude_drpa_on_basis(
     lb: &crate::lmp2_amplitude::LocalizedBasis,
     second_order: bool,
 ) -> Result<(AmplitudeDrpaResult, Option<f64>), FerricError> {
+    crate::lmp2_amplitude::check_eps("amplitude dRPA: eps", cfg.eps)
+        .map_err(FerricError::General)?;
     // B = 2 (ia|jb), assembled directly onto ragged blocks (scale = 2.0;
     // the eps mask therefore acts on |B| exactly as the dense V1 did)
     let (rg, _gated) =

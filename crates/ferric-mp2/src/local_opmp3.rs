@@ -110,12 +110,8 @@ fn check_local_config(
                 .to_string(),
         })
     };
-    if !(local.eps.is_finite() && local.eps >= 0.0) {
-        return Err(FerricError::General(format!(
-            "local OP-MP3: eps must be finite and >= 0, got {}",
-            local.eps
-        )));
-    }
+    crate::lmp2_amplitude::check_eps("local OP-MP3: eps", local.eps)
+        .map_err(FerricError::General)?;
     if local.frozen_core != config.frozen_core {
         return Err(FerricError::General(format!(
             "local OP-MP3: the local frozen_core ({}) differs from the OP-MP3 one ({})",

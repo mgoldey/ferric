@@ -80,14 +80,8 @@ impl LocalEps {
 
     /// ε must be finite and ≥ 0. `who` names the method in the error.
     pub fn validate(&self, who: &str) -> Result<(), FerricError> {
-        if self.eps.is_finite() && self.eps >= 0.0 {
-            Ok(())
-        } else {
-            Err(FerricError::General(format!(
-                "{who} local: eps must be finite and >= 0 (got {})",
-                self.eps
-            )))
-        }
+        crate::lmp2_amplitude::check_eps(&format!("{who} local: eps"), self.eps)
+            .map_err(FerricError::General)
     }
 }
 
@@ -175,17 +169,17 @@ impl<'a> LocalOperatorSession<'a> {
     ) -> Result<Self, FerricError> {
         let (mol, obs, obs_set, dfbs) = system;
         local.validate(who)?;
-        let lcfg = AmplitudeLmp2Config {
-            cg_energy_target: local.cg_energy_target,
-            fock_screen: None,
-            ..AmplitudeLmp2Config::plain_boys(local.eps, frozen_core, budget)
-        };
         let dcfg = AmplitudeDrpaConfig {
             eps: local.eps,
             frozen_core,
             eri3_budget_bytes: budget,
             diis: Some(DRPA_DIIS_SUBSPACE),
             ..Default::default()
+        };
+        // The dRPA's own assembly config, plus the PCG stop for the MP2.
+        let lcfg = AmplitudeLmp2Config {
+            cg_energy_target: local.cg_energy_target,
+            ..dcfg.assembly_config()
         };
         // The localization is operator- and point-independent: built once.
         let (vvhv, _) = checked_vvhv(mol, obs, obs_set, rhf, who)?;
