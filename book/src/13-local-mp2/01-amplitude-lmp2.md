@@ -1539,6 +1539,25 @@ four reproduce canonical RI-MP2 to $4\times10^{-12}$ Ha.
   canonical RI-MP2 that forms the same global tensor, so a run with it on
   is not reduced-cost. Without it the printout says the canonical energy
   was not computed.
+- Every local method takes one early memory check
+  (`ferric-mp2/src/local_memory.rs::local_memory_check`) before the VV-HV
+  space, the localization and any integral; the CLI takes it before the
+  SCF, on the shapes known then. It charges the planes the method holds at
+  its smallest tier: the localized spaces, the global three-index tensor,
+  its metric and (during the pair assembly) its whitened copy, the full
+  pair space at $\varepsilon = 0$, and the method's own planes (local MP2
+  at $\varepsilon = 0$: the PCG vectors; the plan-free matvec is the
+  smallest tier). Planes whose size depends on the pattern at
+  $\varepsilon > 0$ are charged by the solvers when the pattern exists, so
+  a tight budget runs the cheaper tier and is not refused for them. A
+  refusal names the tier, the bytes it needs and the budget. The check
+  admits a run at exactly the minimum it reports
+  (`crates/ferric-mp2/tests/local_memory_check.rs`,
+  `crates/ferric-cli/tests/local_memory_preflight_cli.rs`). The same check
+  covers local dRPA, the local range-separated MP2 + RPA, local LinLCCD
+  and local OP-MP3, each supplying its own planes. Before the SCF every
+  basis function counts as an orbital, so a linearly dependent basis can be
+  refused there and admitted after it, never the reverse.
 
 ## Options that change the equation {#amplitude-lmp2-options-change-equation}
 

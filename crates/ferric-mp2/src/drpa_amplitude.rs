@@ -306,8 +306,36 @@ pub fn amplitude_drpa(
     rhf: &ScfResult,
     cfg: &AmplitudeDrpaConfig,
 ) -> Result<AmplitudeDrpaResult, FerricError> {
+    drpa_memory_check((mol, dfbs, rhf), cfg, cfg.eps)?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "drpa_amplitude")?;
     amplitude_drpa_with_virtuals(mol, obs, dfbs, op, rhf, cfg, &vvhv)
+}
+
+/// The early memory check of a local dRPA run whose smallest ε is `eps`
+/// ([`crate::local_memory::local_memory_check`] with [`LocalDrpaMemory`]),
+/// before the VV-HV space, the localization and any integral.
+fn drpa_memory_check(
+    (mol, dfbs, rhf): (&Molecule, &PreparedBasis, &ScfResult),
+    cfg: &AmplitudeDrpaConfig,
+    eps: f64,
+) -> Result<(), FerricError> {
+    use crate::local_memory::{local_memory_check, LocalShapes};
+    let s = LocalShapes::of_reference(mol, rhf, dfbs.nbasis(), cfg.frozen_core)?;
+    let model = LocalDrpaMemory {
+        eps,
+        diis: cfg.diis,
+    };
+    local_memory_check("amplitude dRPA", &model, &s, cfg.eri3_budget_bytes).map(drop)
+}
+
+/// The smallest ε of a scan (its largest pattern); `fallback` for an empty
+/// list.
+fn smallest_eps(eps_list: &[f64], fallback: f64) -> f64 {
+    eps_list
+        .iter()
+        .copied()
+        .reduce(f64::min)
+        .unwrap_or(fallback)
 }
 
 /// Mutation-test / caller-supplied-virtuals entry point — RAGGED path
@@ -345,6 +373,11 @@ pub fn amplitude_drpa_scan(
     base_cfg: &AmplitudeDrpaConfig,
     eps_list: &[f64],
 ) -> Result<Vec<AmplitudeDrpaResult>, FerricError> {
+    drpa_memory_check(
+        (mol, dfbs, rhf),
+        base_cfg,
+        smallest_eps(eps_list, base_cfg.eps),
+    )?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "drpa_amplitude")?;
     // assemble_basis takes no `eps` — it is exactly the eps-independent
     // prefix (RHF is already solved by the caller; this pays localization +
@@ -408,6 +441,11 @@ pub fn amplitude_drpa_scan_timed(
     eps_list: &[f64],
 ) -> Result<(Vec<AmplitudeDrpaResult>, f64, Vec<f64>), FerricError> {
     use std::time::Instant;
+    drpa_memory_check(
+        (mol, dfbs, rhf),
+        base_cfg,
+        smallest_eps(eps_list, base_cfg.eps),
+    )?;
     let t_prefix = Instant::now();
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "drpa_amplitude")?;
     let lb = assemble_basis(mol, obs, dfbs, op, rhf, &base_cfg.assembly_config(), &vvhv)?;
@@ -546,15 +584,22 @@ pub fn riccati_solve_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
 ///
 /// Excludes the 3-index RI tensors of the localized basis, which are
 /// `naux·no·nv` (a factor `no·nv/naux` smaller than one ragged set) and are
-/// charged by their own path. Callers use it to refuse an exact run that
-/// cannot fit BEFORE the SCF, rather than after the assembly.
+/// charged by their own path. The early check of a local run
+/// ([`LocalDrpaMemory`] in [`crate::local_memory::local_memory_check`])
+/// charges its two halves beside those tensors.
 pub fn exact_drpa_peak_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize {
+    crate::local_memory::exact_ragged_bytes(no, nv)
+        .saturating_add(exact_riccati_work_bytes(no, nv, diis))
+}
+
+/// The part of [`exact_drpa_peak_bytes`] the Riccati solve allocates on top
+/// of the assembled ε = 0 pair space
+/// ([`crate::local_memory::exact_ragged_bytes`]): the working sets, the DIIS
+/// history at subspace `diis` and the ring-product plan.
+pub fn exact_riccati_work_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize {
     let pairs = no.saturating_mul(no);
     let nv2 = nv.saturating_mul(nv);
     let idx = std::mem::size_of::<(usize, usize)>();
-    // per pair: j_blk, denom, fvv_aa, fvv_bb (f64) + pat (u8) + da, db,
-    // pos_da, pos_db (usize, each nv long)
-    let ragged = pairs.saturating_mul(nv2.saturating_mul(4 * 8 + 1).saturating_add(4 * 8 * nv));
     let work = pairs
         .saturating_mul(nv2)
         .saturating_mul(8 * (RICCATI_WORK_COPIES + diis_copies(diis)));
@@ -563,7 +608,45 @@ pub fn exact_drpa_peak_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize
     let plan = pairs
         .saturating_mul(no)
         .saturating_mul(nv2.saturating_mul(8).saturating_add(3 * nv * idx));
-    ragged.saturating_add(work).saturating_add(plan)
+    work.saturating_add(plan)
+}
+
+/// The local dRPA's part of the early memory check
+/// ([`crate::local_memory::local_memory_check`]): on the global RI factor; at
+/// ε = 0 the Riccati solve's working sets, DIIS history and ring plan
+/// ([`exact_riccati_work_bytes`]) beside the full pair space the shared
+/// check charges. At ε > 0 they scale with the pattern and are charged by
+/// the solve itself, so the smallest tier adds nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalDrpaMemory {
+    /// The smallest ε of the run.
+    pub eps: f64,
+    /// The DIIS subspace of the Riccati solve.
+    pub diis: Option<usize>,
+}
+
+impl crate::local_memory::LocalMemoryModel for LocalDrpaMemory {
+    fn eps(&self) -> f64 {
+        self.eps
+    }
+
+    fn reserve_minimum(
+        &self,
+        s: &crate::local_memory::LocalShapes,
+        plan: &mut ferric_core::memory::plan::MemoryPlan,
+    ) -> String {
+        if self.eps != 0.0 {
+            return "eps-pattern Riccati solve (charged by the solve)".into();
+        }
+        plan.reserve_sized(
+            "exact Riccati working sets, DIIS history and ring plan",
+            exact_riccati_work_bytes(s.no, s.nv, self.diis),
+            1,
+            ferric_core::memory::plan::Lifetime::Transient,
+            1,
+        );
+        "exact (eps = 0) Riccati solve".into()
+    }
 }
 
 /// The ring operands of the Riccati residual at `t`: `u = B + BT` and

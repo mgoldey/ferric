@@ -10,8 +10,8 @@
 //! 1. [`LocalOperatorSession::new`] builds the operator- and
 //!    point-independent part ONCE: the plain-Boys occupied localization, the
 //!    VV-HV virtual space and the localized Fock blocks
-//!    ([`localized_spaces_lambda`]), after the memory pre-flight
-//!    ([`local_operator_preflight`]);
+//!    ([`localized_spaces_lambda`]), after the shared early memory check
+//!    ([`crate::local_memory::local_memory_check`]);
 //! 2. [`LocalOperatorSession::terms`] takes one [`Operator`]: its RI factor
 //!    `(P|op|ia)` with its own metric on the shared spaces
 //!    ([`assemble_basis_on_spaces`], the same `V_op^{-1/2}` fit the exact RI
@@ -47,16 +47,17 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ScfResult;
 
-use crate::drpa_amplitude::{amplitude_drpa_on_basis, exact_drpa_peak_bytes, AmplitudeDrpaConfig};
+use crate::drpa_amplitude::{amplitude_drpa_on_basis, AmplitudeDrpaConfig, LocalDrpaMemory};
 use crate::lmp2_amplitude::{
     amplitude_lmp2_from_basis, assemble_basis_on_spaces, checked_vvhv, localized_spaces_lambda,
     AmplitudeLmp2Config, CgEnergyTarget, LocalizedSpaces, VvHv,
 };
+use crate::local_memory::{local_memory_check, LocalShapes};
 
 /// DIIS subspace of the local dRPA Riccati solve, as every production
 /// amplitude-dRPA run (the plain damped iteration misses 1e-12 inside 500
 /// steps on water).
-const DRPA_DIIS_SUBSPACE: usize = 6;
+pub const DRPA_DIIS_SUBSPACE: usize = 6;
 
 /// The explicit ε setting of a local run. There is no default: a local
 /// approximation is never on unless the caller states its ε.
@@ -97,42 +98,6 @@ pub struct LocalOperatorTerms {
     pub ring: f64,
 }
 
-/// The pre-flight a local run takes before any 3-index tensor exists: refuse
-/// a run whose resident planes cannot fit the budget.
-///
-/// `(no, nv)` are the active occupied and localized virtual counts. Charged:
-/// the RI factor `(P|op|ia)` and metric of ONE operator (a session holds one
-/// operator's basis at a time and drops it before the next), and, at ε = 0
-/// where the pattern keeps everything, the dRPA Riccati peak
-/// ([`exact_drpa_peak_bytes`], the closed form the exact local-dRPA callers
-/// use). At ε > 0 the ragged sets and the solve are smaller than that bound
-/// and are charged by the solvers themselves when they are built
-/// (`charge_mo_side` in `riccati_masked_solve` and the LMP2 assembly), so
-/// charging the bound there would refuse runs that fit.
-pub fn local_operator_preflight(
-    who: &str,
-    (naux, nbasis): (usize, usize),
-    (no, nv): (usize, usize),
-    (eps, diis, budget): (f64, Option<usize>, Option<usize>),
-) -> Result<(), FerricError> {
-    let factor = naux.saturating_mul(no).saturating_mul(nv).saturating_mul(8);
-    let metric = naux.saturating_mul(naux).saturating_mul(8);
-    let ring = if eps == 0.0 {
-        exact_drpa_peak_bytes(no, nv, diis)
-    } else {
-        0
-    };
-    ferric_core::memory::check_alloc(
-        &format!(
-            "{who} local preflight (naux={naux}, no={no}, nv={nv}, nbasis={nbasis}, eps={eps:e}; \
-             RI factor + metric of one operator{})",
-            if ring > 0 { " + exact dRPA peak" } else { "" }
-        ),
-        factor.saturating_add(metric).saturating_add(ring),
-        ferric_core::memory::resolve_budget_bytes(budget),
-    )
-}
-
 /// One localization shared by every operator and every point of a local run
 /// (see the module docs).
 pub struct LocalOperatorSession<'a> {
@@ -149,7 +114,7 @@ pub struct LocalOperatorSession<'a> {
 }
 
 impl<'a> LocalOperatorSession<'a> {
-    /// Validate ε, take the pre-flight, and localize once.
+    /// Validate ε, take the early memory check, and localize once.
     ///
     /// `system` is the molecule, the orbital basis (prepared and as a
     /// [`BasisSet`]) and the aux basis; `who` names the method in errors and
@@ -181,16 +146,16 @@ impl<'a> LocalOperatorSession<'a> {
             cg_energy_target: local.cg_energy_target,
             ..dcfg.assembly_config()
         };
+        // One operator's basis is held at a time (dropped before the next),
+        // and the dRPA terms are the larger of the two on it.
+        let shapes = LocalShapes::of_reference(mol, rhf, dfbs.nbasis(), frozen_core)?;
+        let model = LocalDrpaMemory {
+            eps: local.eps,
+            diis: dcfg.diis,
+        };
+        local_memory_check(who, &model, &shapes, budget)?;
         // The localization is operator- and point-independent: built once.
         let (vvhv, _) = checked_vvhv(mol, obs, obs_set, rhf, who)?;
-        let nocc = (mol.nelec() as usize) / 2;
-        let no = crate::rimp2::active_occ(nocc, frozen_core)?;
-        local_operator_preflight(
-            who,
-            (dfbs.nbasis(), obs.nbasis()),
-            (no, vvhv.c_vloc.ncols()),
-            (local.eps, dcfg.diis, budget),
-        )?;
         let t_loc = std::time::Instant::now();
         let spaces =
             localized_spaces_lambda(mol, obs, rhf, frozen_core, &vvhv, lcfg.lambda_boys_spec())?;

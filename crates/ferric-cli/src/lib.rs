@@ -6081,10 +6081,86 @@ fn preflight_linlccd(
 /// binding's default).
 const DRPA_DIIS_SUBSPACE: usize = 8;
 
+/// The local method `method` runs under `model`, as the shared early memory
+/// check sees it (`ferric_mp2::local_memory`): the route and solver settings
+/// the run takes after the SCF, at the smallest ε of the run. `None` for a
+/// kind with no local route here (`opmp3` is checked by [`preflight_opmp3`]).
+fn local_memory_model(
+    cfg: &Config,
+    method: &str,
+    model: &config::LocalModel,
+    (frozen_core, budget): (usize, Option<usize>),
+) -> Result<Option<Box<dyn ferric_mp2::local_memory::LocalMemoryModel>>, CliError> {
+    use ferric_mp2::drpa_amplitude::LocalDrpaMemory;
+    use ferric_mp2::lmp2_amplitude::LocalMp2Memory;
+    let eps = model.eps.iter().copied().fold(f64::INFINITY, f64::min);
+    Ok(Some(match method {
+        "rimp2" | "att-rimp2" => Box::new(match model.rimp2_configs(frozen_core, budget) {
+            (_, Some(_)) if model.direct.is_some() => LocalMp2Memory::direct(eps),
+            (lcfg, _) => LocalMp2Memory::in_core(&lcfg),
+        }),
+        "drpa" => Box::new(LocalDrpaMemory {
+            eps,
+            diis: Some(DRPA_DIIS_SUBSPACE),
+        }),
+        "rs-mp2-rpa" => Box::new(LocalDrpaMemory {
+            eps,
+            diis: Some(ferric_mp2::local_operators::DRPA_DIIS_SUBSPACE),
+        }),
+        "linlccd" => Box::new(ferric_cc::linlccd_amplitude::LocalLinLccdMemory {
+            eps,
+            variant: cfg.mp2.linlccd_variant().map_err(CliError::msg)?,
+        }),
+        _ => return Ok(None),
+    }))
+}
+
+/// The refusal of a `[local]` run whose smallest tier cannot fit, before the
+/// SCF.
+fn local_refusal(method: &str, e: ferric_core::FerricError) -> CliError {
+    CliError::verbatim(format!(
+        "error: method.kind = \"{method}\" with [local]: the local run does not fit the \
+         memory budget at its smallest tier; refused before the SCF.\n{e}"
+    ))
+}
+
+/// Refuse, BEFORE the SCF, a `[local]` run whose smallest tier cannot fit
+/// the memory budget: the shared early check every local method takes after
+/// the SCF (`ferric_mp2::local_memory::local_memory_check`), on the shapes
+/// known now. Every basis function counts as an orbital, so a linearly
+/// dependent basis can be refused here and admitted after the SCF, never the
+/// reverse.
+fn preflight_local(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    method: &str,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let Ok(Some(model)) = cfg.local_model() else {
+        return Ok(());
+    };
+    let mol = sys.mol();
+    let frozen_core = cfg.mp2.frozen_core.resolve(mol);
+    let Some(mem) = local_memory_model(cfg, method, &model, (frozen_core, budget))? else {
+        return Ok(());
+    };
+    let (_, dfbs) = correlation_aux(cfg, sys)?;
+    let shapes = ferric_mp2::local_memory::LocalShapes::pre_scf(
+        mol,
+        sys.basis().nbasis(),
+        dfbs.basis().nbasis(),
+        frozen_core,
+    )?;
+    ferric_mp2::local_memory::local_memory_check(method, mem.as_ref(), &shapes, budget)
+        .map(drop)
+        .map_err(|e| local_refusal(method, e))
+}
+
 /// Every pre-SCF memory refusal of a correlation method, in one place: an
-/// exact `drpa`, an `rpax`, a `linlccd`, an `opmp3`, or an RI-MP2-family
-/// energy whose MO side cannot fit is refused here, before the SCF. Each
-/// check is a no-op for the kinds it does not cover.
+/// exact `drpa`, an `rpax`, a `linlccd`, an `opmp3`, a `[local]` run of any
+/// kind, or an RI-MP2-family energy whose MO side cannot fit is refused
+/// here, before the SCF. Each check is a no-op for the kinds it does not
+/// cover.
 pub(crate) fn preflight_correlation(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -6095,6 +6171,7 @@ pub(crate) fn preflight_correlation(
     preflight_rpax(cfg, sys, budget)?;
     preflight_linlccd(cfg, sys, budget)?;
     preflight_opmp3(cfg, sys, budget)?;
+    preflight_local(cfg, sys, method, budget)?;
     preflight_ri_mp2_mo_side(cfg, sys, method, budget)
 }
 
@@ -6103,8 +6180,10 @@ pub(crate) fn preflight_correlation(
 /// SCF ([`ferric_mp2::opmp3_driver::opmp3_preflight`]), on the route it will
 /// take (closed-shell RI for a singlet with `integrals = "ri"`, at the
 /// narrowest pp-ladder panel; the spin-blocked U-MP3 otherwise). A `[local]`
-/// run without `[local] reference` runs no canonical stage and is not
-/// checked (the local model has its own budget).
+/// run takes the shared early local check
+/// (`ferric_mp2::local_opmp3::local_opmp3_memory_check`) first, and the
+/// canonical one only with `[local] reference` (without it no canonical
+/// stage runs).
 fn preflight_opmp3(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -6113,9 +6192,6 @@ fn preflight_opmp3(
     let Some(plan) = cfg.opmp3_plan.as_ref() else {
         return Ok(());
     };
-    if matches!(plan.local, Some((_, false))) {
-        return Ok(());
-    }
     let naux = plan
         .auxbasis
         .as_deref()
@@ -6124,6 +6200,19 @@ fn preflight_opmp3(
             Ok(sys.prepare_aux(&a).map_err(CliError::msg)?.basis().nbasis())
         })
         .transpose()?;
+    if let (Some((lcfg, reference)), Some(naux)) = (&plan.local, naux) {
+        let shapes = ferric_mp2::local_memory::LocalShapes::pre_scf(
+            sys.mol(),
+            sys.basis().nbasis(),
+            naux,
+            plan.config.frozen_core,
+        )?;
+        ferric_mp2::local_opmp3::local_opmp3_memory_check(&shapes, &plan.config, lcfg)
+            .map_err(|e| local_refusal("opmp3", e))?;
+        if !reference {
+            return Ok(());
+        }
+    }
     let bytes = ferric_core::memory::resolve_budget_bytes(budget);
     ferric_mp2::opmp3_driver::opmp3_preflight(
         sys.mol(),
