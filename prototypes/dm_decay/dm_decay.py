@@ -327,6 +327,8 @@ def main():
     ap.add_argument("--skip-extent", action="store_true")
     ap.add_argument("--spacing", type=float, default=0.7)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--build", type=float, nargs="*", default=list(ERR_BUILD),
+                    help="thresholds that also get a K[dD] build (others: first order only)")
     a = ap.parse_args()
     t0 = time.perf_counter()
     dfile = a.dens or str(HERE / ".cache" / f"D_{a.name}_{a.basis}.npy")
@@ -358,7 +360,7 @@ def main():
         print(f"  exact erf LinK K[D]: {out['t_link_ref']:.0f}s quartets={st['quartets']:.3e}"
               f" E_LR={Eref:.9f}", flush=True)
         for nm, rep in reps.items():
-            out["reps"][nm]["err"] = errors(rep, ints, D, K, heavy, check=a.check)
+            out["reps"][nm]["err"] = errors(rep, ints, D, K, heavy, check=a.check, build=tuple(a.build))
 
     if not a.skip_extent:
         t = time.perf_counter()

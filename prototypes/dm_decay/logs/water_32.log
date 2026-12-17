@@ -1,0 +1,39 @@
+water_32 def2-svp: nat=96 heavy=32 nao=768
+  S eig range 1.10e-02 .. 5.24e+00
+  Boys: 160 LMOs, converged=True, 1s, |D-2CC^T|=4.0e-14
+  ao         reach@1e-4/6/8 = 21.6 22.8 22.8  rows@1e-6 mean=640.9
+  lowdin     reach@1e-4/6/8 = 18.2 22.8 22.8  rows@1e-6 mean=651.6
+  chol-morton reach@1e-4/6/8 = 20.3 22.8 22.8  rows@1e-6 mean=710.2
+  lmo        reach@1e-4/6/8 = 20.8 22.1 22.1  rows@1e-6 mean=668.6
+  lmo_orth   reach@1e-4/6/8 = 17.3 22.1 22.1  rows@1e-6 mean=626.1
+  exact erf LinK K[D]: 98s quartets=1.949e+08 E_LR=-50.951888252
+    ao        t=1e-03 dE= +7273.461 uEh (1st  +7273.461) kept=0.093 0s
+    ao        t=3e-04 dE=  +514.789 uEh (1st   +595.921) kept=0.176 42s
+    ao        t=1e-04 dE=   +21.808 uEh (1st    +31.403) kept=0.284 36s
+    ao        t=3e-05 dE=    -7.521 uEh (1st     -6.664) kept=0.429 25s
+    ao        t=1e-05 dE=    -0.127 uEh (1st     -0.044) kept=0.574 17s
+    ao        t=3e-06 dE=    +0.008 uEh (1st     +0.008) kept=0.724 0s
+    ao        t=1e-06 dE=    -0.016 uEh (1st     -0.015) kept=0.835 7s
+    ao        t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.962 0s
+    ao        t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.995 0s
+    lowdin    t=1e-03 dE= +1648.143 uEh (1st  +1648.143) kept=0.105 0s
+    lowdin    t=3e-04 dE=  +108.688 uEh (1st   +175.005) kept=0.182 49s
+    lowdin    t=1e-04 dE=   +11.660 uEh (1st    +19.913) kept=0.276 38s
+    lowdin    t=3e-05 dE=    +0.995 uEh (1st     +1.776) kept=0.413 35s
+    lowdin    t=1e-05 dE=    +0.097 uEh (1st     +0.176) kept=0.563 28s
+    lowdin    t=3e-06 dE=    +0.022 uEh (1st     +0.022) kept=0.728 0s
+    lowdin    t=1e-06 dE=    +0.000 uEh (1st     +0.001) kept=0.848 15s
+    lowdin    t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.972 0s
+    lowdin    t=1e-08 dE=    -0.000 uEh (1st     -0.000) kept=0.996 0s
+    chol-morton t=1e-03 dE= +3049.039 uEh (1st  +3049.039) kept=0.160 0s
+    chol-morton t=3e-04 dE=  +237.813 uEh (1st   +321.237) kept=0.273 45s
+    chol-morton t=1e-04 dE=   +26.991 uEh (1st    +36.142) kept=0.407 42s
+    chol-morton t=3e-05 dE=    +2.171 uEh (1st     +2.882) kept=0.572 38s
+    chol-morton t=1e-05 dE=    +0.156 uEh (1st     +0.215) kept=0.719 28s
+    chol-morton t=3e-06 dE=    +0.010 uEh (1st     +0.010) kept=0.848 0s
+    chol-morton t=1e-06 dE=    +0.000 uEh (1st     +0.001) kept=0.925 16s
+    chol-morton t=1e-07 dE=    +0.000 uEh (1st     +0.000) kept=0.989 0s
+    chol-morton t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.999 0s
+    lmo       t=1e-03 dE= -1119.608 uEh (1st  -1119.608) kept=0.102 0s
+    lmo       t=3e-04 dE=  -184.413 uEh (1st    -58.386) kept=0.183 44s
+    lmo       t=1e-04 dE=   -39.019 uEh (1st    -23.242) kept=0.295 35s

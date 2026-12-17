@@ -8,3 +8,54 @@ alkane_32 def2-svp: nat=98 heavy=32 nao=778
   lmo_orth   reach@1e-4/6/8 = 22.4 38.9 62.4  rows@1e-6 mean=393.6
   exact erf LinK K[D]: 89s quartets=1.512e+08 E_LR=-40.171821886
     ao        t=1e-03 dE= -7352.944 uEh (1st  -7352.944) kept=0.100 0s
+    ao        t=3e-04 dE= +2051.307 uEh (1st  +2101.757) kept=0.157 52s
+    ao        t=1e-04 dE=  +140.816 uEh (1st   +145.617) kept=0.217 49s
+    ao        t=3e-05 dE=   -35.261 uEh (1st    -34.819) kept=0.285 40s
+    ao        t=1e-05 dE=   -10.343 uEh (1st    -10.307) kept=0.360 30s
+    ao        t=3e-06 dE=    -0.352 uEh (1st     -0.352) kept=0.441 0s
+    ao        t=1e-06 dE=    -0.011 uEh (1st     -0.010) kept=0.511 22s
+    ao        t=1e-07 dE=    +0.000 uEh (1st     +0.000) kept=0.637 0s
+    ao        t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.732 0s
+    lowdin    t=1e-03 dE= +1280.005 uEh (1st  +1280.005) kept=0.155 0s
+    lowdin    t=3e-04 dE=    +5.995 uEh (1st    +38.963) kept=0.220 61s
+    lowdin    t=1e-04 dE=    +5.708 uEh (1st     +8.600) kept=0.279 54s
+    lowdin    t=3e-05 dE=    +0.741 uEh (1st     +0.987) kept=0.343 55s
+    lowdin    t=1e-05 dE=    +0.001 uEh (1st     +0.021) kept=0.406 49s
+    lowdin    t=3e-06 dE=    +0.004 uEh (1st     +0.004) kept=0.472 0s
+    lowdin    t=1e-06 dE=    +0.000 uEh (1st     +0.001) kept=0.528 37s
+    lowdin    t=1e-07 dE=    +0.000 uEh (1st     +0.000) kept=0.640 0s
+    lowdin    t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.729 0s
+    chol-axis t=1e-03 dE= +1177.954 uEh (1st  +1177.954) kept=0.161 0s
+    chol-axis t=3e-04 dE=   +28.153 uEh (1st    +60.796) kept=0.221 59s
+    chol-axis t=1e-04 dE=    +2.457 uEh (1st     +5.441) kept=0.280 57s
+    chol-axis t=3e-05 dE=    +1.252 uEh (1st     +1.474) kept=0.347 61s
+    chol-axis t=1e-05 dE=    +0.162 uEh (1st     +0.182) kept=0.409 60s
+    chol-axis t=3e-06 dE=    +0.013 uEh (1st     +0.013) kept=0.477 0s
+    chol-axis t=1e-06 dE=    +0.000 uEh (1st     +0.001) kept=0.537 40s
+    chol-axis t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.652 0s
+    chol-axis t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.744 0s
+    lmo       t=1e-03 dE= +4497.639 uEh (1st  +4497.639) kept=0.126 0s
+    lmo       t=3e-04 dE=  +243.118 uEh (1st   +310.337) kept=0.197 57s
+    lmo       t=1e-04 dE=   +45.217 uEh (1st    +51.929) kept=0.259 51s
+    lmo       t=3e-05 dE=    +2.403 uEh (1st     +2.998) kept=0.342 47s
+    lmo       t=1e-05 dE=    -0.473 uEh (1st     -0.421) kept=0.429 42s
+    lmo       t=3e-06 dE=    -0.013 uEh (1st     -0.013) kept=0.515 0s
+    lmo       t=1e-06 dE=    -0.004 uEh (1st     -0.004) kept=0.589 24s
+    lmo       t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.720 0s
+    lmo       t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.822 0s
+    lmo_orth  t=1e-03 dE= +1334.423 uEh (1st  +1334.423) kept=0.151 0s
+    lmo_orth  t=3e-04 dE=  +103.219 uEh (1st   +149.267) kept=0.206 62s
+    lmo_orth  t=1e-04 dE=    +5.591 uEh (1st     +9.444) kept=0.260 53s
+    lmo_orth  t=3e-05 dE=    +0.862 uEh (1st     +1.270) kept=0.311 52s
+    lmo_orth  t=1e-05 dE=    +0.074 uEh (1st     +0.110) kept=0.378 49s
+    lmo_orth  t=3e-06 dE=    +0.006 uEh (1st     +0.006) kept=0.442 0s
+    lmo_orth  t=1e-06 dE=    +0.001 uEh (1st     +0.002) kept=0.506 31s
+    lmo_orth  t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.642 0s
+    lmo_orth  t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.754 0s
+    extent grid 145x42x41 = 0.25M points
+  sampled extents 48s
+  ao         extent@1e-6 mean/max = 5.9/9.9 bohr bound mean nan pairs/function=216
+  lowdin     extent@1e-6 mean/max = 37.1/57.0 bohr bound mean 47.2 pairs/function=769
+  chol-axis  extent@1e-6 mean/max = 39.1/68.5 bohr bound mean 41.9 pairs/function=765
+  lmo        extent@1e-6 mean/max = 31.4/38.1 bohr bound mean 44.3 pairs/function=nan
+  wrote alkane_32_def2-svp.json  total 1331s
