@@ -50,6 +50,20 @@
 //! not, so the plasmon energy is NOT a drop-in diagnostic substitute and is
 //! deliberately not offered as one.
 //!
+//! ## This is not the TDHF-kernel RPAx energy
+//!
+//! The RPAx correlation energy with the physical TDHF kernel
+//! (`A + B = Δ + 4J − J' − X'`, `A − B = Δ − J' + X'` singlet,
+//! `A ± B = Δ − J' ∓ X'` triplet, `E = ½[E_pl(S) + 3E_pl(T)]`) is
+//! `ferric_rpa::exchange_variants::RingProblem::rpax` (CLI
+//! `method.kind = "rpax"`; the same energy as that module's RPAx-II). The
+//! channels here share its `B` but take `A = Δ + B` and weight 1:1, so
+//! their second-order term is `E_OS + 2 E_SS = MP2 + E_SS`, not MP2
+//! (`tests/rccd_family.rs::rccd_second_order_is_mp2_plus_same_spin_not_mp2`;
+//! RPAx's is MP2 exactly), and the neon C6 ratio to uncoupled HF is 0.79
+//! here against 1.02 for the TDHF kernel. Use that route for RPAx
+//! dispersion; these numbers are unchanged.
+//!
 //! ## Triplet instability is EXPECTED, not exceptional
 //!
 //! The "−" channel diverges once the RHF reference becomes triplet-unstable

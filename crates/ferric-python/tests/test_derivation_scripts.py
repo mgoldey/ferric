@@ -2705,6 +2705,24 @@ CASES = [
         ],
     ),
     (
+        "rpax_plasmon_sympy.py",
+        15,
+        [
+            ("MB_HALF = 0.5", "MB_HALF = 1.0", "FAIL [e2-identity]"),
+            ("TRIPLET_MULT = 3.0", "TRIPLET_MULT = 1.0", "FAIL [plasmon-vs-definition]"),
+            (
+                "singlet = (k - jp, k - xp)",
+                "singlet = (0.5 * k - jp, k - xp)",
+                "FAIL [plasmon-vs-definition]",
+            ),
+            (
+                "triplet = (-jp, -xp)",
+                "triplet = (jp, -xp)",
+                "FAIL [spectrum-vs-spin-orbital]",
+            ),
+        ],
+    ),
+    (
         "rpa_quadrature_sympy.py",
         15,
         [
