@@ -1,7 +1,8 @@
 """RHF/def2-SVP density for W64 (the only one missing), same recipe as hpx/systems.py.
 
 Two stages, each cached, because a reboot killed a 2.5 h cold exact SCF:
-  1. exact direct J + COSX K SCF from the default guess -> .cache/D_W64_cosx.npy
+  1. exact direct J + COSX K SCF from lr_local_k's STO-3G-projected density (dm0: the default
+     guess builds a 68 GB DF tensor at W64) -> .cache/D_W64_cosx.npy
   2. the exact SCF of hpx/systems.py (eri=direct, k_builder=link, density_conv 1e-7) with
      dm0 = stage 1, which only shortens the iteration count -> .cache/D_W64.npy
 """
@@ -27,7 +28,8 @@ def main(name="W64"):
     if not f1.exists():
         t = time.perf_counter()
         r = ferric.run_rhf(mol, bs, density_conv=1e-6, eri="direct", df_j_aux="", df_k_aux="",
-                           k_builder="cosx", memory_budget_gb=3.0)
+                           k_builder="cosx", memory_budget_gb=3.0,
+                           dm0=np.load(systems.LK / f"Dwater_{name[1:]}_proj.npy"))
         C = np.asarray(r.mo_coefficients())[:, :nocc]
         np.save(f1, 2 * C @ C.T)
         print(f"{name} stage 1 (direct J + COSX K): E={r.energy:.8f} conv={r.converged} "
