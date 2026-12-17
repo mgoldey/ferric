@@ -151,71 +151,150 @@ Pure-Python helpers under `ferric.*` (not part of the compiled API; their option
 * **`ferric.mlip`**: `write_extxyz`, `write_asedb`, `frames`, `to_atoms` (QCSchema results or `FerricCalculator` atoms -> extended XYZ / ASE database, eV and eV/Angstrom, level-of-theory metadata; writing needs `pip install "ferric[ase]"`).
 * **`ferric.ase`** (`pip install "ferric[ase]"`) and **`ferric.viz`** (py3Dmol): ASE calculator and 3-D views.
 
-## 5. Errors
+## 5. Range-separated hybrids at scale
 
-Every exception ferric raises for a failed computation derives from
-`ferric.FerricError` **and** from the builtin class it raised before the
-hierarchy existed, so `except RuntimeError` / `except ValueError` /
-`except NotImplementedError` handlers keep working and messages are unchanged.
+A range-separated hybrid (ωB97X, CAM-B3LYP, ...) splits exchange into a
+short-range band, `erfc(ω r)/r`, and a long-range band, `erf(ω r)/r`. By
+default `run_dft` density-fits both bands on `df_k_aux`
+(`def2-universal-jkfit`). On a large molecule three choices set the cost:
 
-| class | also | meaning |
+| Keyword | Values | What it changes |
 |---|---|---|
-| `ConvergenceError` | `RuntimeError` | a typed non-convergence (`ScfConvergence`, `Convergence`): SCF, CC, a response solver, the orbital optimisation |
-| `BasisError` | `InputError`, `RuntimeError` | an unknown, unparsable or non-covering basis set / ECP (also a `ValueError`: `BasisSet.bundled` raised that, the `run_*` drivers `RuntimeError`) |
-| `NumericalError` | `RuntimeError` | a typed linear-algebra failure (`Lapack`) |
-| `MemoryBudgetError` | `RuntimeError` | a typed memory refusal (`MemoryExhausted`) |
-| `UnsupportedError` | `NotImplementedError` | a valid option combination the method does not implement (`Unsupported`) |
-| `InputError` | `ValueError` | an invalid argument or option value |
-| `ComputationError` | `RuntimeError` | any other failure that carries no type |
+| `screening` | `"schwarz"` (default), `"csb"`, `"csam"` | the bound that decides which shell quartets the four-centre builds compute |
+| `rsh_sr_exchange` | `"fitted"` (default), `"link"` | `"link"` builds the short-range band exactly with LinK each iteration; only the long-range band is fitted |
+| `df_j_aux`, `df_k_aux` | a bundled name, or a `BasisSet` | the fitting basis; a `BasisSet` object is used as the basis itself |
 
-The classes follow the *typed* failure the Rust code returns, not the topic. A
-failure still returned as untyped text is a `ComputationError` even when it
-is "really" a convergence or memory problem (the pre-flight memory check in
-`ferric-core` is one, an unknown functional another), so
-`except ferric.ComputationError` is **not** "all runtime failures": catch
-`RuntimeError` for that, or `FerricError` for everything ferric raises on
-purpose.
+### Worked example: ωB97X on an alkane
 
 ```python
-try:
-    ferric.run_frequencies(mol, "def2-svp", scf_max_iter=20)
-except ferric.ConvergenceError:
-    ...  # retry with a level shift
-except ferric.InputError:
-    ...  # fix the call
+import ferric
+
+mol = ferric.Molecule.from_xyz("testdata/molecules/alkane_20.xyz")
+bs = ferric.BasisSet.bundled("def2-svp")
+XC = "HYB_GGA_XC_WB97X"  # omega = 0.3 Bohr^-1
+
+# 1. Exact short-range exchange (LinK), screened by CSB; long range fitted.
+res = ferric.run_dft(mol, bs, XC, rsh_sr_exchange="link", screening="csb")
+
+# 2. Your own fitting basis, from a Basis Set Exchange JSON file. Under
+#    rsh_sr_exchange="link", df_k_aux fits only the long-range band.
+my_fit = ferric.BasisSet.from_bse_json("my-jkfit.json")
+res_fit = ferric.run_dft(
+    mol, bs, XC, rsh_sr_exchange="link", screening="csb", df_k_aux=my_fit
+)
+
+# A BasisSet equal to a bundled set is that set: this is the same run as res.
+jkfit = ferric.BasisSet.bundled("def2-universal-jkfit")
+res_same = ferric.run_dft(
+    mol, bs, XC, rsh_sr_exchange="link", screening="csb", df_k_aux=jkfit
+)
+
+# 3. The same builds as numpy blocks, for prototyping (omega in Bohr^-1).
+ints = ferric.AoIntegrals(mol, bs)
+D = res.density()
+J, K = ints.jk(D, "erfc", 0.3, 1e-10, screening="csb")
+K_sr, stats = ints.link_k(D, "erfc", 0.3, 1e-10, screening="csb")
+print(stats["quartets"])
 ```
 
-Things to know when upgrading:
+`df_j_aux` is left at its default, so Coulomb keeps the default fitting
+basis. The example's output is not shown here because it was not run for this
+guide.
 
-- `type(e).__name__` and the traceback's first token change
-  (`ValueError: ...` is now `ferric.InputError: ...`). The message after it
-  is the same text. Code that compares the class name or parses the
-  traceback line must be updated; `isinstance` and `except` are unaffected.
-- A failure that carries `FerricError::Unsupported` and was raised through a
-  plain `RuntimeError` (the local OP-MP3 refusals in `run_opmp3`, for
-  example) is now an `UnsupportedError`, so `except NotImplementedError`
-  (including the handlers in `ferric.ase`) now catches it. It is still a
-  `RuntimeError`.
-- A bad auxiliary basis from a driver is a `BasisError`, which is also a
-  `ValueError`: `except ValueError` now catches it.
-- `ferric.qcschema.run` classifies by these classes (see its docstring): a
-  driver basis failure is `input_error` (it was `execution_error`).
+### Choosing `screening`
 
-What stays plain (not in the hierarchy): `TypeError` from argument
-conversion; `configure_gpu` / `configure_precision` and the GPU settings
-helpers, `set_blas_threads` and the libint test hook (plain `ValueError` /
-`RuntimeError`); `Molecule.from_xyz`'s `OSError` for a missing file and the MD
-writers' `OSError`; `NotImplementedError` from the symmetry-frame accessors
-(`density`, `mo_coefficients`, `gradient` of a `symmetry=True` result);
-exceptions raised by pure-Python helpers (`ferric.ase`, `ferric.serialize`,
-...); and Rust panics (`pyo3_runtime.PanicException`). The periodic drivers
-map `General` and `MemoryExhausted` refusals to `InputError`, as they raised
-`ValueError` before.
+The Schwarz bound `Q_ij Q_kl` does not see attenuation: an erfc quartet gets
+almost the same bound as a Coulomb one, even when the bra and the ket are far
+apart and the integral is near zero. The combined Schwarz bound (CSB,
+Thompson and Ochsenfeld, J. Chem. Phys. 147, 144101 (2017)) takes
+`min(Q_ij Q_kl, M_ik M_jl, M_il M_jk)` with `M = sqrt(max |(μμ|νν)|)`
+(`AoIntegrals.csb_m()`). The `M` terms fall with the bra-ket distance. CSB is
+rigorous for `coulomb`, `erf` and `erfc`, and it is never looser than
+Schwarz. So:
 
-See `ARCHITECTURE.md` ("Errors") for the mapping from the Rust `FerricError`
-variants and the rule for method authors.
+- Use `"csb"` for short-range (erfc) builds. That is where it saves work.
+- For Coulomb builds CSB changes little: PR #787 measured Coulomb exchange
+  as unchanged by it.
+- `"csam"` is an estimate, not a bound: it can fall below a true integral.
+  `jk` and `link_k` refuse it for erfc. With `rsh_sr_exchange="link"`,
+  `run_dft` accepts it and builds the exact short-range band with CSB
+  instead. Under the default `rsh_sr_exchange="fitted"` both exchange bands
+  are fitted and no four-centre short-range band is built.
 
-## Long-range electrostatics on a grid
+Accuracy: the screen is density-weighted. A quartet is skipped when its
+bound times the largest density element it multiplies falls below the
+threshold, so the threshold limits each dropped contribution to the
+matrix, not each dropped integral, and is not a global error bound by
+itself. The tests pin it: `jk(screening="csb")`
+matches the dense contraction to 1e-9 (two waters 9 Å apart, Coulomb and
+erfc), `link_k(screening="csb")` matches it to 1e-8 (octane, erfc), and in an
+SCF `test_rsh_exact_sr.py` requires the CSB and Schwarz energies to agree to
+1e-8 Eh.
+
+Measured cost (K only, LinK, def2-SVP converged densities, erfc ω = 0.42 Å⁻¹,
+threshold 1e-10, 1 BLAS thread, shared 4-core machine; from PR #787):
+
+| System | Coulomb, Schwarz | erfc, Schwarz | erfc, CSB |
+|---|---|---|---|
+| C40H82 | 26.4 s / 167 M quartets | 28.0 s / 161 M | 15.5 s / 77 M |
+| C64H130 | 48.7 s / 316 M | 52.3 s / 304 M | 26.9 s / 130 M |
+| (H2O)64 cube | 84.1 s / 562 M | 116.9 s / 528 M | 73.2 s / 381 M |
+
+With LinK the time follows the quartet count. Erfc exchange with CSB is
+1.6 to 1.9 times faster than with Schwarz, and faster than Coulomb exchange.
+These are LinK timings; PR #787 did not time the direct `jk` build.
+
+Limits:
+
+- `jk(screening=...)`: a non-default value works only for a single
+  symmetric density (`hermi=1`, shape `(nao, nao)`). A stacked or
+  non-symmetric density raises `InputError`; that build screens with
+  Schwarz.
+- CSB is refused for terf and terfc operators.
+- In a 3-D cluster CSB removes fewer quartets than in a chain (the water
+  row of the table: 381 M of 528 M kept, against 130 M of 304 M on C64).
+
+### `rsh_sr_exchange="link"`
+
+The short-range exchange is built exactly with LinK every iteration, at the
+SCF's `integral_thresh` (default 1e-12), screened by `screening`. Only the
+long-range band is fitted, so the run holds one RI-K tensor instead of two.
+The analytic gradient differentiates this mixed energy.
+
+- On water / 6-31G ωB97X the energy moves by 7.7 µEh from the all-fitted
+  route (measured in PR #789). That is the short-range fit error the route
+  removes. `wb97x_exact_sr_energy_and_gradient_match_fd` in
+  `crates/ferric-scf/tests/df_jk_gradient.rs` checks only that the move is
+  between 1e-9 and 1e-4 Eh.
+- Closed-shell RKS only. UKS, ROKS, stability analysis, Hessians and response
+  properties raise. Use `"fitted"` there.
+- Python only: there is no CLI TOML key yet.
+- Pair it with `screening="csb"`. With `"schwarz"` the short-range build
+  costs about as much as a Coulomb one (table above).
+- The density is scaled before the LinK build: LinK's pair list ignores the
+  density, which is safe only for `max|D| <= 1`, so the build runs on `D/s`
+  at `thresh/s` with `s = max(1, max|D|)` and is scaled back. `link_k` does
+  the same.
+
+### A custom fitting basis
+
+Every `df_j_aux` / `df_k_aux` keyword takes a bundled name or a `BasisSet`
+(`BasisSet.bundled`, `BasisSet.from_bse_json`). The SCF config carries the
+basis itself, so the SCF, gradients, Hessians, response and checkpoints all
+fit with the same set.
+
+- A `BasisSet` with the same shells as a bundled set is that set:
+  `df_k_aux=BasisSet.bundled("def2-universal-jkfit")` gives the same run as
+  the name.
+- Any other set is recorded as `<name>#<fingerprint>`, and a checkpoint
+  embeds it. A reference file saved with a custom set is read back only by a
+  call with the same set.
+- An unknown name raises `BasisError` (a `ValueError`) before any integral
+  is computed. A wrong type raises `TypeError`.
+- Not yet: `jk_auxbasis` (`run_optimize` and the MP2 drivers) takes a name
+  only.
+
+### Long-range electrostatics on a grid
 
 `AoIntegrals.grid_lr_coulomb(omega, h, margin=10.0, eps=1e-11,
 memory_budget_gb=None)` sets up a `GridLrCoulomb` once per geometry. Its
@@ -228,7 +307,7 @@ memory_budget_gb=None)` sets up a `GridLrCoulomb` once per geometry. Its
 electrons and the nuclei together, as one neutral charge, on one uniform
 grid.
 
-### The ω_J split
+#### The ω_J split
 
 Split the Coulomb kernel at a free parameter `ω_J`:
 
@@ -303,7 +382,7 @@ E_coul = float(np.vdot(D, 0.5 * J_sr + V_sr)) + E_nn_sr + E_lr
 The output is not shown here because the example was not run for this
 guide.
 
-### Parameters, accuracy and cost
+#### Parameters, accuracy and cost
 
 | Parameter | Unit | Meaning |
 |---|---|---|
@@ -336,7 +415,7 @@ Over N ≥ 16 the build time grows as N^1.18 (ω_J 0.3, h 1.0) and N^1.05
 the expensive part of the split: in the same runs the grid build was 0.6–2%
 of the short-range `jk` pass it pairs with.
 
-### Memory and limits
+#### Memory and limits
 
 - No pair data is stored. The object holds two grids, the smoothed nuclei
   and the transformed kernel: 1.2–6.9 MB from C8 to C96 at `h` = 1.0
@@ -353,3 +432,67 @@ of the short-range `jk` pass it pairs with.
   `UnsupportedError`.
 - Nuclear charges are the basis's effective ones: ECP cores are removed and
   ghost atoms carry no charge.
+
+## 6. Errors
+
+Every exception ferric raises for a failed computation derives from
+`ferric.FerricError` **and** from the builtin class it raised before the
+hierarchy existed, so `except RuntimeError` / `except ValueError` /
+`except NotImplementedError` handlers keep working and messages are unchanged.
+
+| class | also | meaning |
+|---|---|---|
+| `ConvergenceError` | `RuntimeError` | a typed non-convergence (`ScfConvergence`, `Convergence`): SCF, CC, a response solver, the orbital optimisation |
+| `BasisError` | `InputError`, `RuntimeError` | an unknown, unparsable or non-covering basis set / ECP (also a `ValueError`: `BasisSet.bundled` raised that, the `run_*` drivers `RuntimeError`) |
+| `NumericalError` | `RuntimeError` | a typed linear-algebra failure (`Lapack`) |
+| `MemoryBudgetError` | `RuntimeError` | a typed memory refusal (`MemoryExhausted`) |
+| `UnsupportedError` | `NotImplementedError` | a valid option combination the method does not implement (`Unsupported`) |
+| `InputError` | `ValueError` | an invalid argument or option value |
+| `ComputationError` | `RuntimeError` | any other failure that carries no type |
+
+The classes follow the *typed* failure the Rust code returns, not the topic. A
+failure still returned as untyped text is a `ComputationError` even when it
+is "really" a convergence or memory problem (the pre-flight memory check in
+`ferric-core` is one, an unknown functional another), so
+`except ferric.ComputationError` is **not** "all runtime failures": catch
+`RuntimeError` for that, or `FerricError` for everything ferric raises on
+purpose.
+
+```python
+try:
+    ferric.run_frequencies(mol, "def2-svp", scf_max_iter=20)
+except ferric.ConvergenceError:
+    ...  # retry with a level shift
+except ferric.InputError:
+    ...  # fix the call
+```
+
+Things to know when upgrading:
+
+- `type(e).__name__` and the traceback's first token change
+  (`ValueError: ...` is now `ferric.InputError: ...`). The message after it
+  is the same text. Code that compares the class name or parses the
+  traceback line must be updated; `isinstance` and `except` are unaffected.
+- A failure that carries `FerricError::Unsupported` and was raised through a
+  plain `RuntimeError` (the local OP-MP3 refusals in `run_opmp3`, for
+  example) is now an `UnsupportedError`, so `except NotImplementedError`
+  (including the handlers in `ferric.ase`) now catches it. It is still a
+  `RuntimeError`.
+- A bad auxiliary basis from a driver is a `BasisError`, which is also a
+  `ValueError`: `except ValueError` now catches it.
+- `ferric.qcschema.run` classifies by these classes (see its docstring): a
+  driver basis failure is `input_error` (it was `execution_error`).
+
+What stays plain (not in the hierarchy): `TypeError` from argument
+conversion; `configure_gpu` / `configure_precision` and the GPU settings
+helpers, `set_blas_threads` and the libint test hook (plain `ValueError` /
+`RuntimeError`); `Molecule.from_xyz`'s `OSError` for a missing file and the MD
+writers' `OSError`; `NotImplementedError` from the symmetry-frame accessors
+(`density`, `mo_coefficients`, `gradient` of a `symmetry=True` result);
+exceptions raised by pure-Python helpers (`ferric.ase`, `ferric.serialize`,
+...); and Rust panics (`pyo3_runtime.PanicException`). The periodic drivers
+map `General` and `MemoryExhausted` refusals to `InputError`, as they raised
+`ValueError` before.
+
+See `ARCHITECTURE.md` ("Errors") for the mapping from the Rust `FerricError`
+variants and the rule for method authors.

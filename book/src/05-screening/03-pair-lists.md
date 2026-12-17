@@ -292,6 +292,19 @@ $K$ has not been measured: no committed test compares LinK with and without
 the factor $D_{\max}$ in this test. The LinK anchors below, including the
 threshold sweep on alkane_8, pass on the systems they run.
 
+Two callers of `LinkK` close the gap themselves, and the SCF's own
+`k_builder = "link"` does not. Python's `AoIntegrals.link_k` and the exact
+short-range exchange of a range-separated SCF
+(`ferric-scf/src/fock_assembly.rs::exact_sr_k`) build $s\,K[D/s]$ at
+threshold $\tau/s$ with $s = \max(1, \max|D|)$. The per-quartet test is the
+same as on $D$ at $\tau$, and the list on $D/s$ is a necessary condition,
+since $\max|D/s| \le 1$ (section @sec:hybrids-exact-sr-exchange). A density
+with $\max|D| \le 1$ is built as given. The test
+`test_link_k_pair_list_sees_the_density_scale` in
+`crates/ferric-python/tests/test_ao_integrals.py` uses one helium $s$ shell
+with $D = [[2]]$ and a threshold between $e = (ss|ss)$ and $2e$: without the
+scaling the only pair fails $e > \tau$ and $K = 0$; with it $K = 2e$.
+
 ## Numerical anchors {#pair-lists-numerical-anchors}
 
 | What | Test | Bar |

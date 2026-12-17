@@ -388,6 +388,73 @@ through the $(\mu\mu|\lambda\lambda)$ integrals themselves, as it enters $Q$
 through $(\mu\nu|\mu\nu)$. There is no separate geometric factor that could
 count it twice.
 
+## Where CSB is used, and what it saves {#schwarz-csb-consumers}
+
+The SCF selects the bound with `[scf] screening`
+(`ferric-scf/src/screening.rs::ScreeningKind`: `schwarz`, `csb`, `csam`).
+`ferric-scf/src/screening.rs::SchwarzBounds`'s `compute_for_screening` builds
+the $Q$ table and attaches at most one refinement table: $M$ for `csb`, the
+CSAM table for `csam`. Every four-centre builder reads that one value. The
+direct J/K loops read `csb_m` from it, and LinK reads it through
+`ferric-scf/src/screening.rs::LinkBound`'s `SchwarzRef` arm, whose estimate
+repeats the `min` above, seeded with the Schwarz product. A value with
+neither table returns the bare Schwarz product, so the default build is
+unchanged.
+
+Three callers reach CSB from Python, all through the same
+`compute_for_screening`:
+
+| Caller | Python | Rust |
+|---|---|---|
+| the $M$ table | `AoIntegrals.csb_m(operator, omega)` | `ferric-integrals/src/csb.rs::csb_m_table` |
+| direct J/K | `AoIntegrals.jk(D, ..., screening=)` | `ferric-python/src/blocks.rs::jk_screening`, then `ferric-scf/src/rhf.rs::build_jk` |
+| LinK K | `AoIntegrals.link_k(D, ..., screening=)` | `LinkBound::SchwarzRef` into `ferric-scf/src/link_k.rs::LinkK` |
+| the exact short-range band of an RSH SCF | `run_dft(rsh_sr_exchange="link", screening=)` | section @sec:hybrids-exact-sr-exchange |
+
+Rules the bindings keep:
+
+- **`jk` takes a non-default bound for one symmetric density only.**
+  `jk_screening` refuses `"csb"` and `"csam"` for a stacked density or
+  `hermi` other than 1, because the multi-density build screens with
+  Schwarz. The default `"schwarz"` path is the build it was before.
+- **CSAM never screens erfc.** `csam_x_table` refuses a short-range kernel and
+  names `"csb"`, so `jk` raises from inside `compute_for_screening`. `link_k`
+  refuses before any work. The SCF's exact short-range route replaces CSAM by
+  CSB for its erfc bounds and keeps CSAM for the Coulomb-side builds.
+- **The record names the bound.** `ferric-python/src/blocks.rs::screening_label`
+  writes "Schwarz", "CSB" or "CSAM" into the provenance note of each `jk` and
+  `link_k` call.
+
+Why does CSB pay for erfc and not for Coulomb? The Schwarz factor
+$Q_{\mu\nu}$ of a short-range kernel is close to the Coulomb one, because it
+measures the self-repulsion of one compact cloud
+(section @sec:schwarz-bound-admitted-kernels). $M_{\mu\lambda}$ is the
+repulsion of two clouds a distance $R$ apart. For normalized functions and
+well-separated clouds, $(\mu\mu|\lambda\lambda) \approx 1/R$ under Coulomb and
+$\operatorname{erfc}(\omega R)/R$ under erfc. So under erfc the $MM$ terms die
+once $R$ exceeds a few times $1/\omega$, while under Coulomb they fall only
+as $1/R$ and rarely beat $QQ$.
+
+Measured in pull request #787 (K only, LinK, def2-SVP converged densities,
+erfc $\omega$ = 0.42 Å⁻¹, threshold `1e-10`, one BLAS thread, shared 4-core
+machine):
+
+| System | Coulomb, Schwarz | erfc, Schwarz | erfc, CSB |
+|---|---|---|---|
+| C40H82 | 26.4 s / 167 M quartets | 28.0 s / 161 M | 15.5 s / 77 M |
+| C64H130 | 48.7 s / 316 M | 52.3 s / 304 M | 26.9 s / 130 M |
+| (H2O)64 cube | 84.1 s / 562 M | 116.9 s / 528 M | 73.2 s / 381 M |
+
+In LinK the time follows the quartet count, and erfc with CSB is 1.6 to 1.9
+times faster than erfc with Schwarz; Coulomb exchange is unchanged by CSB.
+These are LinK timings; PR #787 did not time the direct J/K build.
+
+The water cluster keeps a larger share of its quartets under CSB than the
+chains do (381 M of 528 M, against 130 M of 304 M on C64). The $MM$ terms use
+the diagonal $(\mu\mu|\lambda\lambda)$, which does not see how weakly
+$\chi_\mu$ and $\chi_\nu$ overlap, so they bound a quartet tightly only when
+the bra and the ket are far apart.
+
 ## Numerical anchors {#schwarz-numerical-anchors}
 
 | What | Test | Bar |
@@ -397,6 +464,10 @@ count it twice.
 | terfc quartet bound on water / cc-pVDZ | `crates/ferric-integrals/tests/eri4_terfc_schwarz_validity.rs` | bound/true $\ge 1$ |
 | positive-definite kernels have nonnegative diagonals; terf does not | `crates/ferric-integrals/tests/operator_positivity_gate.rs` | sign |
 | CSB valid, never looser than Schwarz, equal to it in the trivial limit, RHF energy unchanged | `crates/ferric-scf/tests/csb_screening.rs` | per test |
+| `csb_m()` equals $\sqrt{\max|(\mu\mu|\nu\nu)|}$ from the dense `eri()`, and the CSB minimum bounds every element (water / def2-SVP; Coulomb, erf 0.4, erfc 0.4) | `crates/ferric-python/tests/test_ao_integrals.py` (`test_csb_m_matches_its_definition_and_bounds_every_integral`) | bound $\ge$ true |
+| `jk(screening="csb")` against the dense contraction, two waters 9 Å apart, Coulomb and erfc 0.4 | same file, `test_jk_csb_screening_agrees_with_the_dense_contraction` | 1e-9 |
+| `link_k(screening="csb")` computes fewer erfc quartets than Schwarz and matches the dense K (octane / 6-31G, erfc $\omega = 1$, threshold 1e-10) | same file, `test_link_k_csb_matches_jk_with_fewer_quartets` | 1e-8 |
+| refusals: unknown name, stacked density with `"csb"`, `"csam"` with erfc | same file, `test_jk_screening_refusals`, `test_link_k_refusals` | must raise |
 
 The Fourier form of the self-interaction and the diffuse-pair limit $x/4$
 in section @sec:schwarz-bound-admitted-kernels are claims fourier-self and
