@@ -583,6 +583,103 @@ fn refuse_unsupported_signed_drpa(cfg: &RsMp2RpaConfig, mol: &Molecule) -> Resul
     }
 }
 
+/// One point of a scan: the long-range and short-range operators whose sum is
+/// the Coulomb operator (erf/erfc, or terf/terfc).
+///
+/// The eight public entry points differ only in which points they build and
+/// how they validate the inputs; [`rs_mp2_lr_rpa_points`] is the one driver
+/// they all call.
+#[derive(Debug, Clone, Copy)]
+pub struct ScanPoint {
+    pub lr: Operator,
+    pub sr: Operator,
+}
+
+impl ScanPoint {
+    /// erf(ω)/erfc(ω), ω in Bohr⁻¹.
+    pub fn erf(omega: f64) -> Self {
+        Self {
+            lr: Operator::erf(omega),
+            sr: Operator::erfc(omega),
+        }
+    }
+
+    /// terf/terfc at seam radius `r0` (Bohr) with the independent sharpness
+    /// `omega` (Bohr⁻¹).
+    pub fn terf_with_omega(r0: f64, omega: f64) -> Self {
+        Self {
+            lr: Operator::terf_with_omega(r0, omega),
+            sr: Operator::terfc_with_omega(r0, omega),
+        }
+    }
+}
+
+/// `values` finite and > 0, else a [`FerricError::General`] naming `what`.
+fn check_finite_positive(what: &str, values: &[f64]) -> Result<(), FerricError> {
+    match values.iter().find(|x| !x.is_finite() || **x <= 0.0) {
+        Some(x) => Err(FerricError::General(format!(
+            "rs-mp2-rpa {what} must be finite and > 0 (got {x})"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Runs `f` on the system `aux` was prepared on, after checking `rhf`
+/// against it ([`PreparedAux::check_reference`]) and refusing a system with
+/// no virtual orbitals ([`PreparedAux::check_virtual_orbitals`], reported
+/// under `name`).
+fn with_checked_aux<T>(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    name: &str,
+    f: impl FnOnce(&Molecule, &PreparedBasis, &PreparedBasis) -> Result<T, FerricError>,
+) -> Result<T, FerricError> {
+    let sys = aux.system();
+    aux.check_reference(rhf)?;
+    aux.check_virtual_orbitals(name, rhf)?;
+    f(sys.mol(), sys.basis(), aux.basis())
+}
+
+/// [`rs_mp2_lr_rpa_points`] on the system `aux` was prepared on (see
+/// [`PreparedAux`]): `rhf` is checked against that system first.
+pub fn rs_mp2_lr_rpa_points_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    points: &[ScanPoint],
+    formulations: &[RsMp2RpaFormulation],
+) -> Result<Vec<RsMp2RpaResult>, FerricError> {
+    with_checked_aux(aux, rhf, "rs_mp2_lr_rpa_points_on", |mol, obs, dfbs| {
+        rs_mp2_lr_rpa_points(mol, obs, dfbs, rhf, cfg, points, formulations)
+    })
+}
+
+/// SR-MP2 + LR-RPA at an explicit list of (long-range, short-range) operator
+/// points: one result per (point, formulation), point-major
+/// (`out[i * formulations.len() + j]`). The scan, r0-scan, erf+terf-scan and
+/// single-point entry points are this call with the points they build.
+///
+/// `cfg.attenuator` must match the points (erf points need `Erf`, any terf
+/// point needs `Terf`), `cfg.formulation` is ignored in favour of
+/// `formulations`, and the Coulomb stage is computed once for all points.
+///
+/// # Errors
+/// An empty or repeated formulation, or operators that do not match
+/// `cfg.attenuator`, are [`FerricError::General`]. An empty `points` returns
+/// an empty list.
+pub fn rs_mp2_lr_rpa_points(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    points: &[ScanPoint],
+    formulations: &[RsMp2RpaFormulation],
+) -> Result<Vec<RsMp2RpaResult>, FerricError> {
+    let ops: Vec<(Operator, Operator)> = points.iter().map(|p| (p.lr, p.sr)).collect();
+    scan_impl(mol, obs, dfbs, rhf, cfg, &ops, formulations)
+}
+
 /// [`rs_mp2_lr_rpa`] on the system `aux` was prepared on (see [`PreparedAux`]):
 /// `rhf` is checked against that system first
 /// ([`PreparedAux::check_reference`]).
@@ -593,10 +690,9 @@ pub fn rs_mp2_lr_rpa_on(
     rhf: &ScfResult,
     cfg: &RsMp2RpaConfig,
 ) -> Result<RsMp2RpaResult, FerricError> {
-    let sys = aux.system();
-    aux.check_reference(rhf)?;
-    aux.check_virtual_orbitals("rs_mp2_lr_rpa_on", rhf)?;
-    rs_mp2_lr_rpa(sys.mol(), sys.basis(), aux.basis(), rhf, cfg)
+    with_checked_aux(aux, rhf, "rs_mp2_lr_rpa_on", |mol, obs, dfbs| {
+        rs_mp2_lr_rpa(mol, obs, dfbs, rhf, cfg)
+    })
 }
 
 /// SR-MP2 + LR-RPA, Δ-form (B) or coupled-rings (T).
@@ -616,8 +712,8 @@ pub fn rs_mp2_lr_rpa(
     rhf: &ScfResult,
     cfg: &RsMp2RpaConfig,
 ) -> Result<RsMp2RpaResult, FerricError> {
-    let ops = [operators_from_cfg(cfg)];
-    let mut out = scan_impl(mol, obs, dfbs, rhf, cfg, &ops, &[cfg.formulation])?;
+    let points = [operators_from_cfg(cfg)];
+    let mut out = rs_mp2_lr_rpa_points(mol, obs, dfbs, rhf, cfg, &points, &[cfg.formulation])?;
     out.pop()
         .ok_or_else(|| FerricError::General("rs-mp2-rpa produced no result".into()))
 }
@@ -627,15 +723,15 @@ pub fn rs_mp2_lr_rpa(
 /// `Erf` uses erf(ω)/erfc(ω); `Terf` uses the tempered terf(r0)/terfc(r0)
 /// (ω derived from r0 unless `terf_omega` overrides it). terf + terfc =
 /// Coulomb exactly, so the telescoping and exact limits are unchanged.
-fn operators_from_cfg(cfg: &RsMp2RpaConfig) -> (Operator, Operator) {
+fn operators_from_cfg(cfg: &RsMp2RpaConfig) -> ScanPoint {
     match cfg.attenuator {
-        Attenuator::Erf => (Operator::erf(cfg.omega), Operator::erfc(cfg.omega)),
+        Attenuator::Erf => ScanPoint::erf(cfg.omega),
         Attenuator::Terf => match cfg.terf_omega {
-            Some(w) => (
-                Operator::terf_with_omega(cfg.r0, w),
-                Operator::terfc_with_omega(cfg.r0, w),
-            ),
-            None => (Operator::terf(cfg.r0), Operator::terfc(cfg.r0)),
+            Some(w) => ScanPoint::terf_with_omega(cfg.r0, w),
+            None => ScanPoint {
+                lr: Operator::terf(cfg.r0),
+                sr: Operator::terfc(cfg.r0),
+            },
         },
     }
 }
@@ -652,18 +748,9 @@ pub fn rs_mp2_lr_rpa_scan_on(
     omegas: &[f64],
     formulations: &[RsMp2RpaFormulation],
 ) -> Result<Vec<RsMp2RpaResult>, FerricError> {
-    let sys = aux.system();
-    aux.check_reference(rhf)?;
-    aux.check_virtual_orbitals("rs_mp2_lr_rpa_scan_on", rhf)?;
-    rs_mp2_lr_rpa_scan(
-        sys.mol(),
-        sys.basis(),
-        aux.basis(),
-        rhf,
-        cfg,
-        omegas,
-        formulations,
-    )
+    with_checked_aux(aux, rhf, "rs_mp2_lr_rpa_scan_on", |mol, obs, dfbs| {
+        rs_mp2_lr_rpa_scan(mol, obs, dfbs, rhf, cfg, omegas, formulations)
+    })
 }
 
 /// SR-MP2 + LR-RPA at several ω values and formulations in one run.
@@ -708,22 +795,15 @@ pub fn rs_mp2_lr_rpa_scan(
             "rs-mp2-rpa scan needs at least one omega".into(),
         ));
     }
-    if let Some(w) = omegas.iter().find(|w| !w.is_finite() || **w <= 0.0) {
-        return Err(FerricError::General(format!(
-            "rs-mp2-rpa scan omega must be finite and > 0 (got {w})"
-        )));
-    }
-    let ops: Vec<(Operator, Operator)> = omegas
+    check_finite_positive("scan omega", omegas)?;
+    let points: Vec<ScanPoint> = omegas
         .iter()
         .map(|&w| match cfg.attenuator {
-            Attenuator::Erf => (Operator::erf(w), Operator::erfc(w)),
-            Attenuator::Terf => (
-                Operator::terf_with_omega(cfg.r0, w),
-                Operator::terfc_with_omega(cfg.r0, w),
-            ),
+            Attenuator::Erf => ScanPoint::erf(w),
+            Attenuator::Terf => ScanPoint::terf_with_omega(cfg.r0, w),
         })
         .collect();
-    scan_impl(mol, obs, dfbs, rhf, cfg, &ops, formulations)
+    rs_mp2_lr_rpa_points(mol, obs, dfbs, rhf, cfg, &points, formulations)
 }
 
 /// [`rs_mp2_lr_rpa_r0_scan`] on the system `aux` was prepared on (see
@@ -735,18 +815,9 @@ pub fn rs_mp2_lr_rpa_r0_scan_on(
     r0s: &[f64],
     formulations: &[RsMp2RpaFormulation],
 ) -> Result<Vec<RsMp2RpaResult>, FerricError> {
-    let sys = aux.system();
-    aux.check_reference(rhf)?;
-    aux.check_virtual_orbitals("rs_mp2_lr_rpa_r0_scan_on", rhf)?;
-    rs_mp2_lr_rpa_r0_scan(
-        sys.mol(),
-        sys.basis(),
-        aux.basis(),
-        rhf,
-        cfg,
-        r0s,
-        formulations,
-    )
+    with_checked_aux(aux, rhf, "rs_mp2_lr_rpa_r0_scan_on", |mol, obs, dfbs| {
+        rs_mp2_lr_rpa_r0_scan(mol, obs, dfbs, rhf, cfg, r0s, formulations)
+    })
 }
 
 /// SR-MP2 + LR-RPA (terf split) at several seam radii r0 in one run.
@@ -787,16 +858,12 @@ pub fn rs_mp2_lr_rpa_r0_scan(
             "rs-mp2-rpa r0 scan needs at least one r0".into(),
         ));
     }
-    if let Some(r0) = r0s.iter().find(|r| !r.is_finite() || **r <= 0.0) {
-        return Err(FerricError::General(format!(
-            "rs-mp2-rpa r0 scan r0 must be finite and > 0 (got {r0})"
-        )));
-    }
-    let ops: Vec<(Operator, Operator)> = r0s
+    check_finite_positive("r0 scan r0", r0s)?;
+    let points: Vec<ScanPoint> = r0s
         .iter()
         .map(|&r0| operators_from_cfg(&RsMp2RpaConfig { r0, ..cfg.clone() }))
         .collect();
-    scan_impl(mol, obs, dfbs, rhf, cfg, &ops, formulations)
+    rs_mp2_lr_rpa_points(mol, obs, dfbs, rhf, cfg, &points, formulations)
 }
 
 /// [`rs_mp2_lr_rpa_erf_terf_scan`] on the system `aux` was prepared on (see
@@ -808,17 +875,11 @@ pub fn rs_mp2_lr_rpa_erf_terf_scan_on(
     grid: ErfTerfGrid<'_>,
     formulations: &[RsMp2RpaFormulation],
 ) -> Result<(Vec<RsMp2RpaResult>, Vec<RsMp2RpaResult>), FerricError> {
-    let sys = aux.system();
-    aux.check_reference(rhf)?;
-    aux.check_virtual_orbitals("rs_mp2_lr_rpa_erf_terf_scan_on", rhf)?;
-    rs_mp2_lr_rpa_erf_terf_scan(
-        sys.mol(),
-        sys.basis(),
-        aux.basis(),
+    with_checked_aux(
+        aux,
         rhf,
-        cfg,
-        grid,
-        formulations,
+        "rs_mp2_lr_rpa_erf_terf_scan_on",
+        |mol, obs, dfbs| rs_mp2_lr_rpa_erf_terf_scan(mol, obs, dfbs, rhf, cfg, grid, formulations),
     )
 }
 
@@ -861,15 +922,10 @@ pub fn rs_mp2_lr_rpa_erf_terf_scan(
             "rs-mp2-rpa erf+terf scan needs at least one omega and one r0".into(),
         ));
     }
-    if let Some(x) = omegas
-        .iter()
-        .chain(r0s)
-        .find(|x| !x.is_finite() || **x <= 0.0)
-    {
-        return Err(FerricError::General(format!(
-            "rs-mp2-rpa erf+terf scan values must be finite and > 0 (got {x})"
-        )));
-    }
+    check_finite_positive(
+        "erf+terf scan values",
+        &omegas.iter().chain(r0s).copied().collect::<Vec<f64>>(),
+    )?;
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return Err(FerricError::General(
             "rs-mp2-rpa erf+terf scan is closed-shell only; run the erf and terf scans separately"
@@ -880,9 +936,9 @@ pub fn rs_mp2_lr_rpa_erf_terf_scan(
         attenuator: Attenuator::Terf,
         ..cfg.clone()
     };
-    let ops: Vec<(Operator, Operator)> = omegas
+    let points: Vec<ScanPoint> = omegas
         .iter()
-        .map(|&w| (Operator::erf(w), Operator::erfc(w)))
+        .map(|&w| ScanPoint::erf(w))
         .chain(r0s.iter().map(|&r0| {
             operators_from_cfg(&RsMp2RpaConfig {
                 r0,
@@ -890,7 +946,7 @@ pub fn rs_mp2_lr_rpa_erf_terf_scan(
             })
         }))
         .collect();
-    let mut out = scan_impl(mol, obs, dfbs, rhf, &terf_cfg, &ops, formulations)?;
+    let mut out = rs_mp2_lr_rpa_points(mol, obs, dfbs, rhf, &terf_cfg, &points, formulations)?;
     let terf = out.split_off(omegas.len() * formulations.len());
     Ok((out, terf))
 }
