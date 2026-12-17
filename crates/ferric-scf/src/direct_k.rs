@@ -111,7 +111,7 @@ impl<'a> KBuilder for DirectK<'a> {
         }
         use crate::quartet_scatter::{
             build_d_max_shell_symmetrized, scatter_bra_pair, screened_canonical_bra_pairs,
-            DensityScreen, JkDigest, JkMode, PairSpec,
+            CsbScreen, DensityScreen, JkDigest, JkMode, PairSpec,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -169,6 +169,14 @@ impl<'a> KBuilder for DirectK<'a> {
 
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
         let screen = DensityScreen::FourPairK(&d_max_shell);
+        // CSB screen (with its ket lists) when `[scf] screening = "csb"`
+        // selected it; `None` (the default) is plain Schwarz, byte-identical.
+        let csb = self
+            .bounds
+            .csb_m
+            .as_ref()
+            .map(|m| CsbScreen::new(&self.bounds.q, m, &screen, self.thresh));
+        let csb = csb.as_ref();
         // Rank-LOCAL partial, reduced below before it reaches `k`. `k` is an
         // ACCUMULATE-onto buffer, so Allreducing `k` itself would multiply any
         // pre-existing caller contents by the world size — the bug that WAS live
@@ -194,7 +202,7 @@ impl<'a> KBuilder for DirectK<'a> {
                         dims,
                         offs,
                         &self.bounds.q,
-                        self.bounds.csb_m.as_ref(),
+                        csb,
                         self.bounds.csam_x.as_ref(),
                         &screen,
                         self.thresh,
