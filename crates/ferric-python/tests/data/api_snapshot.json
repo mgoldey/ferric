@@ -123,6 +123,16 @@
        "default": "None",
        "kind": "KEYWORD_ONLY",
        "name": "overlap_fit"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "KEYWORD_ONLY",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "omega"
       }
      ]
     },

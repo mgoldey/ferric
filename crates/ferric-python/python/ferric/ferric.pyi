@@ -726,12 +726,16 @@ class AoIntegrals:
         *,
         grid: tuple[int, int] | tuple[int, int, str] | None = None,
         overlap_fit: bool | None = None,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
     ) -> NDArray[np.float64]:
-        """Seminumerical (COSX) exchange K = sum (mu lam|nu sig) D_lam,sig of a
-        symmetric AO density (nao, nao), as run_rhf(k_builder="cosx") builds
-        it; Coulomb operator only. grid / overlap_fit as run_rhf's cosx_grid /
-        cosx_overlap_fit (default: pruned sgx (35, 194), overlap fit on, no
-        final pass). The grid is rebuilt on every call."""
+        """Seminumerical (COSX) exchange K = sum (mu lam|g|nu sig) D_lam,sig of
+        a symmetric AO density (nao, nao), as run_rhf(k_builder="cosx") builds
+        it. operator / omega pick the kernel g as for link_k: "coulomb"
+        (default, no omega), "erf" or "erfc" with omega > 0 (Bohr^-1); only
+        the point-charge potential integrals change. grid / overlap_fit as
+        run_rhf's cosx_grid / cosx_overlap_fit (default: pruned sgx (35, 194),
+        overlap fit on, no final pass). The grid is rebuilt on every call."""
         ...
     def kinetic(self) -> NDArray[np.float64]: ...
     def nuclear(self) -> NDArray[np.float64]: ...

@@ -831,21 +831,28 @@ impl PyAoIntegrals {
             ));
         Ok(PyArray2::from_owned_array(py, cx.s_or))
     }
-    /// Seminumerical (COSX) exchange `K_μν = Σ_λσ (μλ|νσ) D_λσ` of a
+    /// Seminumerical (COSX) exchange `K_μν = Σ_λσ (μλ|g|νσ) D_λσ` of a
     /// symmetric AO density (nao × nao), the builder `run_rhf(k_builder=
-    /// "cosx")` uses: Coulomb operator only, with no RI-K tensor, so memory
-    /// stays at the grid batches. `grid` is `(radial, angular)` or
-    /// `(radial, angular, prune)` as `run_rhf`'s `cosx_grid` (default: the
-    /// pruned sgx (35, 194) SCF grid, no final pass); `overlap_fit` as
-    /// `cosx_overlap_fit` (default True). The grid is rebuilt on every call.
-    #[pyo3(signature = (density, *, grid=None, overlap_fit=None))]
+    /// "cosx")` uses, with no RI-K tensor, so memory stays at the grid
+    /// batches. `operator` / `omega` select the kernel `g` as for `link_k`:
+    /// `"coulomb"` (default, no omega), `"erf"` or `"erfc"` with `omega > 0`
+    /// in Bohr⁻¹ — only the point-charge potential integrals change (the
+    /// screen and the overlap fit are operator-independent). `grid` is
+    /// `(radial, angular)` or `(radial, angular, prune)` as `run_rhf`'s
+    /// `cosx_grid` (default: the pruned sgx (35, 194) SCF grid, no final
+    /// pass); `overlap_fit` as `cosx_overlap_fit` (default True). The grid
+    /// is rebuilt on every call.
+    #[pyo3(signature = (density, *, grid=None, overlap_fit=None, operator="coulomb", omega=None))]
     fn cosx_k<'py>(
         &self,
         py: Python<'py>,
         density: PyReadonlyArray2<'py, f64>,
         grid: Option<&Bound<'py, PyAny>>,
         overlap_fit: Option<bool>,
+        operator: &str,
+        omega: Option<f64>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let op = parse_operator(operator, omega)?;
         let n = self.prep.nbasis();
         let d = density.as_array().as_standard_layout().into_owned();
         if d.dim() != (n, n) {
@@ -871,9 +878,14 @@ impl PyAoIntegrals {
         if let Some(f) = overlap_fit {
             cfg.overlap_fit = f;
         }
+        cfg.operator = op;
         let label = format!(
-            "({}, {}, {:?}), overlap_fit={}",
-            cfg.grid.n_radial, cfg.grid.n_angular, cfg.grid.prune, cfg.overlap_fit
+            "({}, {}, {:?}), overlap_fit={}, operator={operator}{}",
+            cfg.grid.n_radial,
+            cfg.grid.n_angular,
+            cfg.grid.prune,
+            cfg.overlap_fit,
+            omega.map_or(String::new(), |w| format!(", omega={w}"))
         );
         let (mol, prep) = (&self.mol, &self.prep);
         let k = py
