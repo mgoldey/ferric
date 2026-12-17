@@ -20,7 +20,7 @@ max|dD| < 10 density_conv, |dE| < energy_conv (defaults 1e-6, 1e-3; dD of the to
 Guess: STO-3G RHF projected to def2-SVP (cached), passed to run_dft too as dm0 (--ref).
 
 usage: rsh_route.py alkane_8 [--lrk fit|link] [--ref] [--ref-only] [--h 1.0] [--level 1]
-                    [--density-conv 1e-6] [--max-iter 60] [--out rsh_route.jsonl]
+                    [--density-conv 1e-6] [--max-iter 60] [--bench REPS] [--out rsh_route.jsonl]
 """
 import argparse
 import json
@@ -217,6 +217,8 @@ if __name__ == "__main__":
     ap.add_argument("--ref-default", action="store_true",
                     help="ref-only: plain run_dft defaults (RI-J + fitted SR/LR K, jkfit)")
     ap.add_argument("--attrib", action="store_true", help="fixed-density error attribution")
+    ap.add_argument("--bench", type=int, default=0,
+                    help="no SCF: time each piece REPS times at the guess density, keep the min")
     ap.add_argument("--out", default=str(HERE / "rsh_route.jsonl"))
     a = ap.parse_args()
     bs = ferric.BasisSet.bundled("def2-svp")
@@ -241,6 +243,19 @@ if __name__ == "__main__":
                    naux=s.naux, h=a.h, omega=s.w, c_sr=s.c_sr, c_lr=s.c_lr,
                    grid_shape=list(s.glr.shape), t_one_electron=s.t_one,
                    t_grid_setup=s.t_grid_setup, t_lrk_setup=s.t_lrk_setup)
+        if a.bench:
+            reps = []
+            for _ in range(a.bench):
+                reps.append(s.fock(D0)[2])
+                reps[-1]["load1"] = os.getloadavg()[0]
+                print("  bench", reps[-1], flush=True)
+            keys = ("sr_jk", "grid_lr_j", "lr_k", "xc")
+            rec.update(kind="bench", reps=reps, best={k: min(t[k] for t in reps) for k in keys},
+                       peak_rss_GB=rss_gb())
+            print(json.dumps({k: v for k, v in rec.items() if k != "reps"}), flush=True)
+            with open(a.out, "a") as fh:
+                fh.write(json.dumps(rec) + "\n")
+            sys.exit(0)
         r, D = s.scf(D0, maxit=a.max_iter, dconv=a.density_conv)
         rec.update(r)
         keys = ("sr_jk", "grid_lr_j", "lr_k", "xc", "diag_diis")
