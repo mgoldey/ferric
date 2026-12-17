@@ -200,11 +200,17 @@ quartet is canonical in the fourth index,
 
 <!-- excerpt: ferric-scf/src/quartet_scatter.rs::scatter_bra_pair_probed -->
 ```rust
-let s4max = if s3 == s1 { s2 } else { s3 };
-        for s4 in 0..=s4max {
+let s4max = if s3 == s1 { s2 } else { s3 };            // s4 <= s3, and s4 <= s2 when s3 = s1
+// ...
+for i4 in 0..s4s.len(s4max) {
+    let s4 = s4s.at(i4);                               // every s4 <= s4max, or the CSB ket list
 ```
 
-and skipped by one comparison, with `bound` the Schwarz product
+Without CSB ket lists `s4s` is the canonical loop, and position `i4` is shell
+`i4`. Under `screening = "csb"` it is the ket list of
+section @sec:pair-lists-csb-ket-lists, which skips only candidates the
+comparison below would skip. A candidate is
+skipped by one comparison, with `bound` the Schwarz product
 $Q_{s_1s_2}Q_{s_3s_4}$ unless a tighter `[scf] screening` bound is selected:
 
 <!-- excerpt: ferric-scf/src/quartet_scatter.rs::scatter_bra_pair_probed -->

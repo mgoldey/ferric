@@ -253,6 +253,9 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
         "density gradient",
     ),
+    "GridLrCoulomb": _s(
+        "beta eps h memory_bytes n_pairs nao omega origin padded_shape shape wr"
+    ),
     "GwResult": _s(
         (
             "certificate eps_mf eps_qp mo_indices n_ev_iter outer_converged "

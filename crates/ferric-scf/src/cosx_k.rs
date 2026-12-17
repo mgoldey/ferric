@@ -112,6 +112,11 @@
 //! builder holds no density-dependent state (`update_density` is a no-op) and
 //! its `S_num` overlap-fit factor is geometry-only, so K(D_α) is unaffected by
 //! an interleaved K(D_β) build — anchored in `tests/k_builder_open_shell.rs`.
+//! `CosxConfig::operator` builds the exchange of the range-separated kernels
+//! `erf(ωr)/r` / `erfc(ωr)/r` instead (md3c1e backend, f64; only `A^g`
+//! changes), for callers that drive `CosxK` directly (the Python
+//! `AoIntegrals.cosx_k(operator=...)`); the SCF drivers and the COSX gradient
+//! accept the Coulomb operator only.
 //! Single MPI rank only — a multi-rank
 //! `ParallelContext` is refused at construction rather than silently
 //! computing the full K on every rank. Weights enter as `sqrt(|w|)`, as in
@@ -132,7 +137,8 @@ use ferric_integrals::contraction_rotation::RotatedBasis;
 use ferric_integrals::cosx_a::{a_matrix_at_point_with, CosxScreen, PairBounds};
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
-use ferric_integrals::md3c1e::{Md3c1e, Md3c1eScratch, PrimPairSum, MAX_LTOT};
+use ferric_integrals::md3c1e::{Md3c1e, Md3c1eScratch, PointKernel, PrimPairSum, MAX_LTOT};
+use ferric_integrals::operator::Operator;
 use ndarray::Array2;
 use ndarray_linalg::{Cholesky, Diag, SolveTriangular, UPLO};
 use rayon::prelude::*;
@@ -598,6 +604,17 @@ pub struct CosxConfig {
     /// nothing to rotate (def2, Pople, pcseg) and the cosx-a backend run the
     /// parent shells bit for bit under every value.
     pub gc_rotation: Option<GcRotate>,
+    /// The two-electron kernel the exchange is built for: `Operator::coulomb()`
+    /// (the default), `Operator::erf(ω)` or `Operator::erfc(ω)`. Only the
+    /// point-charge potential `A^g` changes (`ferric_integrals::md3c1e`,
+    /// "Range-separated kernels"); `X`, the masks and the overlap fit
+    /// (geometry-only) are operator-independent. The screen keeps the
+    /// Coulomb pair bound for erf (valid: `0 <= erf/r <= 1/r`) and uses the
+    /// erfc-attenuated one for erfc (`PairBounds::attenuate_erfc`). md3c1e backend
+    /// and f64 only: an attenuated operator with `CosxBackend::CosxA` or
+    /// `fp64_multiplier > 0` is refused. The SCF drivers and the COSX
+    /// gradient still refuse anything but Coulomb.
+    pub operator: Operator,
 }
 
 /// The record of a COSX final-grid pass ([`CosxConfig::final_grid`]).
@@ -789,6 +806,7 @@ impl CosxConfig {
             final_pass_explicit: false,
             schedule: None,
             gc_rotation: None,
+            operator: Operator::coulomb(),
         }
     }
 }
@@ -1033,6 +1051,24 @@ impl<'a> CosxK<'a> {
             )));
         }
         validate_grid(&cfg.grid)?;
+        let point_kernel = PointKernel::from_operator(&cfg.operator)
+            .map_err(|e| FerricError::General(format!("CosxK: {e}")))?;
+        if point_kernel != PointKernel::Coulomb {
+            if cfg.backend != CosxBackend::Md3c1e {
+                return Err(FerricError::General(
+                    "CosxK: an erf/erfc operator is implemented for the md3c1e backend only \
+                     (the cosx-a backend is libint2's Coulomb nuclear engine)"
+                        .into(),
+                ));
+            }
+            if cfg.fp64_multiplier > 0.0 {
+                return Err(FerricError::General(
+                    "CosxK: fp64_multiplier > 0 (the f32 router) is Coulomb-only; use 0 with an \
+                     erf/erfc operator"
+                        .into(),
+                ));
+            }
+        }
         let mut phases = PhaseAccumulator::new();
         let tok = phases.begin("cosx:grid+bounds (new)");
         let grid = build_atomic_grid_pruned(mol, &cfg.grid, cfg.grid.prune)?;
@@ -1066,11 +1102,15 @@ impl<'a> CosxK<'a> {
             }
         };
         let kernel = match cfg.backend {
-            CosxBackend::Md3c1e => Some(make_kernel(kprep).map_err(|e| {
-                FerricError::General(format!(
-                    "CosxK: the md3c1e backend cannot handle this basis ({e}); select cosx_backend = \"cosx-a\""
-                ))
-            })?),
+            CosxBackend::Md3c1e => Some(
+                make_kernel(kprep)
+                    .map_err(|e| {
+                        FerricError::General(format!(
+                            "CosxK: the md3c1e backend cannot handle this basis ({e}); select cosx_backend = \"cosx-a\""
+                        ))
+                    })?
+                    .with_point_kernel(point_kernel)?,
+            ),
             CosxBackend::CosxA => None,
         };
 
@@ -1091,6 +1131,12 @@ impl<'a> CosxK<'a> {
             Some(_) if rotated => Some(PairBounds::build_renormalized(kprep)?),
             Some(_) => Some(PairBounds::build(kprep)?),
             None => None,
+        };
+        // The short-range kernel decays as a Gaussian beyond ~1/ω: bound it
+        // so (the Coulomb 1/R bound is valid but keeps pairs erfc kills).
+        let bounds = match (bounds, point_kernel) {
+            (Some(b), PointKernel::Erfc { omega }) => Some(b.attenuate_erfc(omega)?),
+            (b, _) => b,
         };
         let s_ao = cfg
             .overlap_fit

@@ -1398,6 +1398,13 @@ The text also has 2095 distinct backticked snake_case names that are not in this
 | `ferric-scf/src/gradient.rs::with_fock_hook_gradient` | function | [7.6](07-hartree-fock/06-fock-hooks.md), [14.7](14-derivatives/07-fock-hook-gradient.md) |
 | `ferric-scf/src/gradient.rs::with_pcm_gradient` | function | [22.4](22-implicit-solvation/04-gradient.md) |
 | `ferric-scf/src/gradient/deriv_walk.rs::Gamma` | type | [14.4](14-derivatives/04-hf-hessian.md) |
+| `ferric-scf/src/grid_lr.rs::GridLrBuild` | type | [7.7](07-hartree-fock/07-grid-lr-coulomb.md) |
+| `ferric-scf/src/grid_lr.rs::GridLrCoulomb` | type | [7.7](07-hartree-fock/07-grid-lr-coulomb.md) |
+| `ferric-scf/src/grid_lr.rs::GridLrCoulomb::build` | function | [7.7](07-hartree-fock/07-grid-lr-coulomb.md) |
+| `ferric-scf/src/grid_lr.rs::UniformGrid` | type | [7.7](07-hartree-fock/07-grid-lr-coulomb.md) |
+| `ferric-scf/src/grid_lr.rs::hermite_gauss_axes` | function | [7.7](07-hartree-fock/07-grid-lr-coulomb.md) |
+| `ferric-scf/src/grid_lr.rs::optimal_beta` | function | [7.7](07-hartree-fock/07-grid-lr-coulomb.md) |
+| `ferric-scf/src/grid_lr.rs::residual_omega` | function | [7.7](07-hartree-fock/07-grid-lr-coulomb.md) |
 | `ferric-scf/src/guess.rs::atomic_hcore_density` | function | [7.2](07-hartree-fock/02-orthogonalization-and-guesses.md) |
 | `ferric-scf/src/guess.rs::hcore_guess` | function | [7.2](07-hartree-fock/02-orthogonalization-and-guesses.md) |
 | `ferric-scf/src/guess.rs::minao_projection_guess` | function | [7.2](07-hartree-fock/02-orthogonalization-and-guesses.md) |
@@ -1557,11 +1564,13 @@ The text also has 2095 distinct backticked snake_case names that are not in this
 | `ferric-scf/src/qmmm.rs::with_boundary_charges` | function | [23.2](23-embedding/02-qmmm-boundaries.md) |
 | `ferric-scf/src/qmmm.rs::with_link_atoms` | function | [23.2](23-embedding/02-qmmm-boundaries.md) |
 | `ferric-scf/src/qqr.rs::QqrBounds` | type | [5.2](05-screening/02-qqr.md) |
+| `ferric-scf/src/quartet_scatter.rs::BraKets::s4s` | function | [5.3](05-screening/03-pair-lists.md) |
+| `ferric-scf/src/quartet_scatter.rs::CsbScreen` | type | [5.3](05-screening/03-pair-lists.md) |
 | `ferric-scf/src/quartet_scatter.rs::DensityScreen` | type | [7.3](07-hartree-fock/03-direct-and-incremental.md) |
 | `ferric-scf/src/quartet_scatter.rs::PairSpec` | type | [7.3](07-hartree-fock/03-direct-and-incremental.md) |
 | `ferric-scf/src/quartet_scatter.rs::digest_j` | function | [7.3](07-hartree-fock/03-direct-and-incremental.md) |
 | `ferric-scf/src/quartet_scatter.rs::pair_quartet` | function | [7.3](07-hartree-fock/03-direct-and-incremental.md) |
-| `ferric-scf/src/quartet_scatter.rs::scatter_bra_pair` | function | [7.3](07-hartree-fock/03-direct-and-incremental.md) |
+| `ferric-scf/src/quartet_scatter.rs::scatter_bra_pair` | function | [5.3](05-screening/03-pair-lists.md), [7.3](07-hartree-fock/03-direct-and-incremental.md) |
 | `ferric-scf/src/quartet_scatter.rs::scatter_bra_pair_probed` | function | [7.3](07-hartree-fock/03-direct-and-incremental.md) |
 | `ferric-scf/src/response_jk.rs::ResponseJk` | type | [12.1](12-oo-laplace/01-oo-rimp2.md) |
 | `ferric-scf/src/response_jk.rs::factored_response_jk_is_the_density_path_to_rounding` | test | [15.1](15-correlated-gradients/01-lagrangian-zvector.md) |

@@ -115,7 +115,7 @@ impl<'a> JBuilder for DirectJ<'a> {
         }
         use crate::quartet_scatter::{
             build_d_max_shell_symmetrized, scatter_bra_pair, screened_canonical_bra_pairs,
-            DensityScreen, JkDigest, JkMode, PairSpec,
+            CsbScreen, DensityScreen, JkDigest, JkMode, PairSpec,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -134,11 +134,8 @@ impl<'a> JBuilder for DirectJ<'a> {
         let d_max_shell = build_d_max_shell_symmetrized(self.prep, d);
         let max_d = d_max_shell.iter().cloned().fold(0.0f64, f64::max);
         let q_table = &self.bounds.q;
-        // CSB `M` table when `[scf] screening = "csb"` selected it; `None`
-        // (the default) leaves the hot loop on plain Schwarz, byte-identical.
-        let m_table = self.bounds.csb_m.as_ref();
         // CSAM `X` table when `[scf] screening = "csam"` selected it. Mutually
-        // exclusive with `m_table` by construction (one `ScreeningKind` match
+        // exclusive with the CSB `M` table by construction (one `ScreeningKind` match
         // in `compute_for_screening` attaches at most one); `None` for both is
         // the byte-identical plain-Schwarz default.
         let x_table = self.bounds.csam_x.as_ref();
@@ -191,6 +188,15 @@ impl<'a> JBuilder for DirectJ<'a> {
 
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
         let screen = DensityScreen::SixPair(&d_max_shell);
+        // CSB screen (with its ket lists) when `[scf] screening = "csb"`
+        // selected it; `None` (the default) leaves the hot loop on plain
+        // Schwarz, byte-identical.
+        let csb = self
+            .bounds
+            .csb_m
+            .as_ref()
+            .map(|m| CsbScreen::new(q_table, m, &screen, thresh));
+        let csb = csb.as_ref();
         // Accumulate into a rank-LOCAL partial rather than straight onto `j`, so
         // the MPI reduction below acts only on this rank's contribution. `j` is
         // an ACCUMULATE-onto buffer (`grouped_deterministic_sum` adds to prior
@@ -217,8 +223,8 @@ impl<'a> JBuilder for DirectJ<'a> {
                 }
                 pool.with(|engine| {
                     local_count += scatter_bra_pair(
-                        engine, prep, dims, offs, q_table, m_table, x_table, &screen, thresh, d,
-                        s1, s2, mode, true,
+                        engine, prep, dims, offs, q_table, csb, x_table, &screen, thresh, d, s1,
+                        s2, mode, true,
                     );
                 });
             }

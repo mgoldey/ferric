@@ -470,6 +470,10 @@ Under `rsh_sr_exchange = "link"` (section @sec:hybrids-exact-sr-exchange)
 | a reference file saved with a custom set is read back only with that set | same file, `test_a_reference_file_records_the_custom_set` |
 | unknown name and wrong type refused | same file, `test_an_unknown_name_and_a_wrong_type_are_refused` |
 | a custom set round-trips inside a checkpoint route; a label without its set is refused | `crates/ferric-scf/src/checkpoint/tests.rs` (`a_custom_fit_basis_round_trips_inside_the_route`, `a_custom_label_without_its_set_is_refused`) |
+A third route keeps only the short-range part of $J$ analytic and builds the
+long-range part, with the nuclear attraction, on a uniform grid
+(section @sec:grid-lr-coulomb). It is a Python building block, not an SCF
+option.
 
 ## Numerical anchors {#ri-j-ri-k-split-ri-j-numerical-anchors}
 
