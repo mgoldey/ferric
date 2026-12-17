@@ -96,21 +96,26 @@ pub fn u_cc_certificate(
     with_anchor_in_scope(c, "CCSD", false)
 }
 
-/// LinLCCD (`linlccd`) with `variant`; `local` is `(eps, keep_fraction)`
-/// under `[local]`, `None` for the exact method. A local PCG that did not
-/// converge is a warning (the run still reports its energy).
+/// LinLCCD (`linlccd`) with `variant`; `aux` is the RI basis (`None` for
+/// the exact-integral route, which fits nothing); `local` is
+/// `(eps, keep_fraction)` under `[local]`, `None` for the canonical method.
+/// A local PCG that did not converge is a warning (the run still reports
+/// its energy).
 pub fn linlccd_certificate(
     reference: &Certificate,
-    aux: &str,
+    aux: Option<&str>,
     frozen_core: usize,
     variant: LadderVariant,
     local: Option<(f64, f64)>,
     cg_converged: bool,
 ) -> Certificate {
-    let mut c = Certificate::for_post_scf("linlccd", reference)
-        .with_ri(aux)
-        .with_frozen_core(frozen_core)
-        .with_approximation("variant", variant.as_str());
+    let c = Certificate::for_post_scf("linlccd", reference);
+    let mut c = match aux {
+        Some(aux) => c.with_ri(aux),
+        None => c,
+    }
+    .with_frozen_core(frozen_core)
+    .with_approximation("variant", variant.as_str());
     if let Some((eps, keep)) = local {
         c = with_amplitude_threshold(c, eps, keep);
     }
@@ -229,10 +234,10 @@ mod tests {
     fn linlccd_exact_and_local() {
         let rhf = Certificate::for_method_kind("rhf");
         let v = LadderVariant::Hh;
-        let exact = linlccd_certificate(&rhf, "a", 0, v, None, true);
+        let exact = linlccd_certificate(&rhf, Some("a"), 0, v, None, true);
         assert_eq!(exact.grade, Grade::ProvenNarrow);
         assert_eq!(exact.approximations[1].detail, v.as_str());
-        let local = linlccd_certificate(&rhf, "a", 0, v, Some((1e-5, 0.5)), false);
+        let local = linlccd_certificate(&rhf, Some("a"), 0, v, Some((1e-5, 0.5)), false);
         assert_eq!(local.grade, Grade::Ungraded);
         assert_eq!(local.warnings.len(), 2, "{:?}", local.warnings);
         assert!(local.warnings[1].contains("PCG did not converge"));

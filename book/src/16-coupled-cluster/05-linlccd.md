@@ -20,8 +20,8 @@ $n_v^4$ block. It is the correlation half of the ωB97X-L-V double hybrid
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-cc/src/linlccd.rs::{linlccd,LadderVariant}`, `ferric-cc/src/linlccd_u.rs::u_linlccd`, `ferric-cc/src/linlccd_exact.rs::linlccd_exact` |
-| CLI | `method.kind = "linlccd"`, `[mp2] linlccd_variant` (`examples/water-linlccd.toml`) |
+| Rust | `ferric-cc/src/linlccd.rs::{linlccd,LadderVariant,linlccd_spin_orbital}`, `ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd_plan`, `ferric-cc/src/linlccd_u.rs::u_linlccd`, `ferric-cc/src/linlccd_exact.rs::linlccd_exact` |
+| CLI | `method.kind = "linlccd"`, `[mp2] linlccd_variant`, `[mp2] linlccd_integrals` (`examples/water-linlccd.toml`) |
 | Python | `run_linlccd(variant=)` |
 
 ## The equations {#linlccd-equations}
@@ -101,8 +101,11 @@ LinLCCD hh           -0.174085347014
 LinLCCD full         -0.151102449778
 ```
 
-**Spin-orbital solver** (`linlccd.rs`, restricted orbitals; `linlccd_u.rs`,
-unrestricted). With canonical orbitals the Fock part is $\Delta t$, so the
+**Spin-orbital solver** (`ferric-cc/src/linlccd.rs::linlccd_spin_orbital` and
+`linlccd_exact.rs`, restricted orbitals; `linlccd_u.rs`, unrestricted). The
+closed-shell default is the spatial solver of section
+@sec:linlccd-closed-shell-ri; the restricted spin-orbital routes are its
+oracle and the exact-integral reference. With canonical orbitals the Fock part is $\Delta t$, so the
 solver is the CCD loop with terms removed: Jacobi iteration with DIIS on
 $t \leftarrow -r/\Delta$, starting from the MP2 guess
 $t = -\langle ij\|ab\rangle/\Delta$, where $r$ is the non-Fock part of the
@@ -113,19 +116,20 @@ $$r_{ij}^{ab} = \langle ij\|ab\rangle + \tfrac12\sum_{kl}\langle kl\|ij\rangle t
 
 $$E_c = \tfrac14\sum_{ijab}\langle ij\|ab\rangle\, t_{ij}^{ab}.$$
 
-The residual in `ferric-cc/src/linlccd.rs::linlccd`, verbatim:
+The residual in `ferric-cc/src/linlccd.rs::solve_spin_orbital` (the loop
+both restricted spin-orbital routes share), verbatim:
 
-<!-- excerpt: ferric-cc/src/linlccd.rs::linlccd -->
+<!-- excerpt: ferric-cc/src/linlccd.rs::solve_spin_orbital -->
 ```rust
         let mut r = v_oovv.clone();
 
         // hh ladder: 0.5 <kl||ij> t_klab
-        if let Some(oooo) = &oooo_t {
+        if let Some(oooo) = &oooo {
             let x: ArrayD<f64> = einsum!("klij,klab->ijab", oooo, &t_t);
             r = r + 0.5 * x;
         }
         // pp ladder: 0.5 <ab||cd> t_ijcd   (Full only)
-        if let Some(vvvv) = &vvvv_t {
+        if let Some(vvvv) = &vvvv {
             let x: ArrayD<f64> = einsum!("ijcd,abcd->ijab", &t_t, vvvv);
             r = r + 0.5 * x;
         }
@@ -188,16 +192,107 @@ with an independent numpy linear solve on PySCF density-fitted integrals,
 and with the ladder off with PySCF `DFMP2`. The ωB97X-L-V scaling of the same
 equations is section @sec:wb97x-l-v.
 
+## The closed-shell RI solver {#linlccd-closed-shell-ri}
+
+`linlccd` (the CLI and Python default, `[mp2] linlccd_integrals = "ri"`)
+solves the spatial equations above on an RHF reference, with every integral
+from the dressed RI factors of `[mp2] auxbasis`,
+$B^P_{pq} = \sum_Q (pq|Q)\,[V^{-1/2}]_{QP}$, so $(pq|rs) = \sum_P B^P_{pq}B^P_{rs}$
+(`ferric_mp2::mo_transform::DressedRi`, the blocks RI-MP2 uses). The code
+stores the amplitude at $[i,j,a,b]$: $T_{ij}^{ab} = T_{iajb}$. LinLCCD has
+no ring or crossed-ring term, so the driver, the Fock part and the two
+ladders are everything there is to adapt; the ring-retaining closed-shell
+LCCD/CEPA(0) is a different method (`ferric-mp2/src/lccd_cepa0.rs`).
+
+**The amplitude symmetry.** The spin-orbital amplitude is antisymmetric in
+$i\leftrightarrow j$ and in $a\leftrightarrow b$ separately. Swapping both
+in the $\alpha\beta$ block gives $t_{j\beta i\alpha}^{b\beta a\alpha} =
+t_{i\alpha j\beta}^{a\alpha b\beta}$, and relabelling the spins (the
+reference is closed shell) maps that to $t_{j\alpha i\beta}^{b\alpha a\beta}$, so
+$T_{ij}^{ab} = T_{ji}^{ba}$. The residual keeps the symmetry, because the
+driver $(ia|jb)$, $\Delta_{ij}^{ab}$ and both ladder kernels are invariant
+under the joint swap, and so does every DIIS combination. The pp ladder
+below reads only $i\le j$ and relies on it.
+
+**Working equations.** With $D_{ij}^{ab} = \varepsilon_i + \varepsilon_j -
+\varepsilon_a - \varepsilon_b = -\Delta_{ij}^{ab}$ the equation is the fixed
+point of $T \leftarrow R/D$ with
+
+$$R_{ij}^{ab} = (ia|jb) + \sum_{kl} W_{ij,kl}\,T_{kl}^{ab}
++ \sum_{cd}(ac|bd)\,T_{ij}^{cd},\qquad W_{ij,kl} = (ik|jl) = \sum_P B^P_{ik}B^P_{jl}.$$
+
+- $(ia|jb) = \sum_P B^P_{ia}B^P_{jb}$ is one GEMM, built once.
+- The hh ladder is one GEMM per iteration: $W$ as an $n_o^2\times n_o^2$
+  matrix times $T$ as $n_o^2\times n_v^2$, accumulated into $R$ in place,
+  $n_o^4n_v^2$ flops. $W$ ($n_o^4$) is built once from $B_{oo}$.
+- The pp ladder is the closed-shell CCSD particle–particle machinery of
+  `ferric-cc/src/ri_ladder.rs` at $t_1 = 0$. Split $T$ and
+  $W_{abcd} = (ac|bd)$ into parts symmetric and antisymmetric under
+  $c\leftrightarrow d$: $\tau^\pm_{ij,cd} = \tfrac12(T_{ij}^{cd}\pm T_{ij}^{dc})$,
+  $W^\pm_{ab,cd} = \tfrac12(W_{abcd}\pm W_{abdc})$. The cross terms vanish, so
+  $Z = \sum_{cd}W_{abcd}T_{ij}^{cd} = Z^+ + Z^-$ with $Z^\pm = \sum_{cd}W^\pm\tau^\pm$.
+  $Z^+$ is symmetric in $(i,j)$ and in $(a,b)$, $Z^-$ antisymmetric in both
+  (from $W_{abcd} = W_{badc}$ and $T_{ij}^{ab} = T_{ji}^{ba}$), so each is one
+  GEMM over packed pairs $i\le j$, $a\le b$, $c\le d$ ($Z^-$: strict), the
+  off-diagonal $c<d$ weight 2 folded into the packed rows
+  $C^+_{ab,cd} = W_{abcd} + W_{abdc}$ ($c<d$), $W_{abcc}$ ($c=d$) and
+  $C^-_{ab,cd} = W_{abcd} - W_{abdc}$: about $n_o^2n_v^4/4$ flops.
+  The route is `CcConfig::ladder`, resolved as for CCSD:
+  `ri_ladder::packed_dense_ladder` over the resident packed rows
+  (`packed_vacbd`, $n_v^2\cdot n_v(n_v+1)/2$, built from $B_{vv}$ one $a$ at
+  a time, so no $n_v^4$ chemist block exists), or
+  `ri_ladder::ri_ladder_contract_bare`, which never holds them and rebuilds
+  $W_{abcd} = \sum_P B^P_{ac}B^P_{bd}$ in pair-packed $a$-panels of width
+  $b$ every iteration ($\approx N_{\rm aux}n_v^4/2$ flops, panel
+  $n_v^2(bn_v - b(b-1)/2)$ elements). Contracting each pair instead through
+  $X^P_{ij,ad} = \sum_c B^P_{ac}T_{ij}^{cd}$ costs $2N_{\rm aux}n_o^2n_v^3$,
+  more than the panel rebuild once $n_o^2 > n_v/4$.
+- $E_c = \sum_{ijab}(ia|jb)\,(2T_{ij}^{ab} - T_{ij}^{ba})$
+  (`ferric-cc/src/linlccd_closed_shell.rs::cs_energy`).
+
+> **Verified equation {#eq:cc-linlccd-closed-shell-ri}** · the closed-shell RI working equations are the spin-orbital LinLCCD
+>
+> On the random RI integrals of claim 6, the transcribed closed-shell
+> solver (integrals from $B$; hh as the $W\,T$ GEMM; pp through the packed
+> $C^\pm$, $\tau^\pm$ split with $W_{abcd}$ rebuilt from $B$; Jacobi to the
+> fixed point) gives the spin-orbital energy and the $\alpha\beta$ amplitude
+> block for all three variants, and the packed pp ladder equals
+> $\sum_{cd}(ac|bd)T_{ij}^{cd}$ on a random pair-symmetric $T$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`, claim 8 |
+> | Negative control | $C^+$ without $W_{abdc}$; the runner's mutation $C^- = W_{abcd} + W_{abdc}$ |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd`, `ferric-cc/src/ri_ladder.rs::ri_ladder_contract_bare` |
+> | Code test | `closed_shell_matches_spin_orbital_every_variant` in `crates/ferric-cc/tests/linlccd_closed_shell.rs` |
+>
+> <!-- verified: id=cc.linlccd.closed-shell-ri; script=scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py; claim=8; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd; rust_test=ferric-cc/tests/linlccd_closed_shell.rs::closed_shell_matches_spin_orbital_every_variant; registry=linlccd -->
+
+**Memory.** Every $n_o^2n_v^2$ tensor is 16 times smaller than its
+spin-orbital counterpart, no antisymmetrized block is stored, and `Full`
+holds at most the packed rows (about $n_v^4/2$ against $(2n_v)^4 = 16n_v^4$),
+or under the RI route none. The plan
+(`ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd_memory_plan`) charges as resident
+$(ia|jb)$, $D$, $T$, $R$ and the DIIS step's three columns
+($7n_o^2n_v^2$), $W$ ($n_o^4$), the pp operand and the DIIS history
+($2n\,n_o^2n_v^2$ for depth $n$); as transients the setup (`eri3_ao` and the
+dressed blocks), the $(ia|jb)$ GEMM image and the ladder scratch.
+`cs_linlccd_plan` takes the requested DIIS depth with the best pp route
+that fits, then one vector less, down to plain Jacobi with no history (a
+warning says so), and refuses only when even that does not fit; the CLI
+makes the same decision from the shapes before the SCF.
+
 ## The algorithm {#linlccd-algorithm}
 
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
-| 1 | RHF (or UHF; ROHF semicanonicalized first); $B^P_{pq}$ | $N_{\rm aux}N^2n$ | |
-| 2 | antisymmetrized OOVV and OOOO blocks; VVVV only for `Full` | $N_{\rm aux}n_o^4$ | `needs_vvvv` |
-| 3 | MP2 guess $t = -\langle ij\|ab\rangle/\Delta$ | | |
-| 4 | residual: driver, hh ladder, and for `Full` the pp ladder | $n_o^4n_v^2$ (hh), $n_o^2n_v^4$ (pp) | `linlccd` (`einsum!` on the stored blocks) |
-| 5 | $t \leftarrow -r/\Delta$ with DIIS until the energy changes by less than `energy_conv` | | |
-| 6 | $E_c = \tfrac14\sum\langle ij\|ab\rangle t$ | | |
+| 1 | RHF; $B^P_{ov}$, $B^P_{oo}$ (hh), $B^P_{vv}$ (`Full`) | $N_{\rm aux}N^2n$ | `cs_linlccd` |
+| 2 | $(ia|jb)$, $W_{ij,kl}$; for `Full` the packed $(ac|bd)$ rows (dense route) | $N_{\rm aux}n_o^2n_v^2$ | `cs_linlccd` |
+| 3 | MP2 guess $T = (ia|jb)/D$ | | |
+| 4 | residual: driver, hh GEMM, and for `Full` the packed pp ladder | $n_o^4n_v^2$ (hh), $n_o^2n_v^4/4$ (+ $N_{\rm aux}n_v^4/2$ RI route) (pp) | `residual` |
+| 5 | $T \leftarrow R/D$ with DIIS (depth from the plan) until the energy changes by less than `energy_conv` | | `ferric-cc/src/ccsd_closed_shell.rs::diis_jacobi_step` |
+| 6 | $E_c = \sum(ia|jb)(2T_{ij}^{ab} - T_{ij}^{ba})$ | | `cs_energy` |
 
 Unlike `ccd`, whose stopping threshold is fixed, `linlccd` reads
 `CcConfig::energy_conv`.
@@ -207,6 +302,7 @@ Unlike `ccd`, whose stopping threshold is fixed, `linlccd` reads
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `[mp2] linlccd_variant`, `variant=` | `hh`, `drivers-only`, `full` | `hh` | ladder terms kept; unknown spellings are errors |
+| `[mp2] linlccd_integrals` | `ri`, `exact` | `ri` | closed-shell RI solver, or the exact-integral spin-orbital reference (`linlccd_exact`; no `[local]`); unknown spellings are errors |
 | `[mp2] auxbasis`, `auxbasis` | basis name | | RI basis of the integrals |
 | `[mp2] frozen_core`, `frozen_core=` | integer | 0 | frozen occupied orbitals |
 | `[local]` section, `local=`, `eps=` | see section @sec:local-cc | exact | amplitude-threshold approximation |
@@ -221,16 +317,41 @@ Unlike `ccd`, whose stopping threshold is fixed, `linlccd` reads
 | the same, unrestricted | OH (UHF) / 6-31G, cc-pVDZ | $1.2\times10^{-12}$ Ha | `crates/ferric-cc/tests/validation_linlccd.rs` |
 | ladder off vs RI-MP2 | same | $1.1\times10^{-16}$ | `crates/ferric-cc/tests/validation_linlccd.rs` |
 | exact canonical LinLCCD, every variant | H2O, NH3 / 6-31G, cc-pVDZ | $\le 4.4\times10^{-13}$ Ha | `crates/ferric-cc/tests/validation_linlccd_amplitude.rs` |
+| closed-shell RI vs spin-orbital RI, same integrals, every variant | H2O / cc-pVDZ, cc-pvdz-ri, all electrons | $\le 1.0\times10^{-12}$ Ha ($T$: $\le 3.1\times10^{-12}$) | `crates/ferric-cc/tests/linlccd_closed_shell.rs` |
+| closed-shell `drivers-only` vs RI-MP2 | H2O / aug-cc-pVDZ, aug-cc-pvdz-ri, fc 1 | $5.6\times10^{-16}$ Ha | `crates/ferric-cc/tests/linlccd_closed_shell.rs` |
+| RI error (vs `linlccd_exact`): drivers-only, hh, full | H2O / cc-pVDZ, cc-pvdz-ri, all electrons | $+1.50\times10^{-5}$, $+8.8\times10^{-6}$, $-3.78\times10^{-5}$ Ha | `crates/ferric-cc/tests/linlccd_closed_shell.rs` |
+| RI and dense pp-ladder routes of `Full` | H2O / cc-pVDZ | $0$ (printed to $10^{-14}$) | `crates/ferric-cc/tests/linlccd_closed_shell.rs` |
+
+The `full` RI error is 2.5 times that of MP2 because the fitted
+virtual–virtual densities of $(ac|bd)$ enter it. The spin-orbital RI solver
+gives the same number, so this comes from the fit, not from the spin
+adaptation. Pinned closed-shell RI correlation energies (aug-cc-pVDZ,
+aug-cc-pvdz-ri, no counterpoise, `energy_conv` $10^{-12}$): water (fc 1)
+hh $-0.185422138132$, full $-0.159910240191$; the S22 water dimer (fc 2) hh
+$-0.373523392127$, full $-0.322374699957$ Ha.
+
+Planned peaks at the S22 formic acid dimer shape (aug-cc-pVDZ,
+aug-cc-pvdz-ri, fc 6: $n_o = 18$, $n_v = 150$, $N_{\rm aux} = 524$, DIIS 6;
+`s22_formic_acid_dimer_plan_peaks`):
+
+| Variant | spin-orbital RI | closed-shell RI |
+|---|---|---|
+| `hh` | 17.88 GB | 1.25 GB |
+| `full` | 147.45 GB | 3.38 GB (dense pp rows), 1.35 GB (RI pp route, block 1) |
 
 ## Sources {#linlccd-sources}
 
 | Source | What it gives |
 |---|---|
 | Carter-Fenk, JPCA 129, 7251 (2025), eqs. 7 and 14 | the method and the hh truncation |
-| `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py` | claim 6 |
+| `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py` | claims 6 and 8 |
 
-**Known limits (2026-11-15).** The CLI and Python run closed shell only; the
-open-shell solver `u_linlccd` is library-only. No program we can run
+**Known limits (2026-12-17).** The CLI and Python run closed shell only; the
+open-shell solver `u_linlccd` is library-only and the closed-shell RI solver
+refuses an unrestricted reference. The exact-integral route
+(`linlccd_integrals = "exact"`) is reachable from the CLI and the library,
+not from Python. LinLCCD keeps no ring terms by design; the ring-retaining
+linearized doubles is CEPA(0). No program we can run
 implements LinLCCD(hh), so the energy anchors are an independent numpy
 solve; the only cross-program number is the Be₂ bond energy of section
 @sec:wb97x-l-v.

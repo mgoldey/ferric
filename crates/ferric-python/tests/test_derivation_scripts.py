@@ -1803,6 +1803,11 @@ CASES = [
                 "iajb * (T - T.transpose(0, 3, 2, 1))",
                 "[FAIL] claim 6",
             ),
+            (
+                "[[w[a, b, c, d] - w[a, b, d, c] for (c, d) in v_lt]",
+                "[[w[a, b, c, d] + w[a, b, d, c] for (c, d) in v_lt]",
+                "[FAIL] claim 8",
+            ),
         ],
     ),
     (
